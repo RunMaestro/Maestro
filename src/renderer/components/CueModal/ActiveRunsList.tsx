@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2, StopCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { CueRunResult } from '../../hooks/useCue';
-import { getModalActions } from '../../stores/modalStore';
+import { openConfirmModal } from '../../stores/modalStore';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { cueService } from '../../services/cue';
 import { parsePeekOutput, type PeekLine } from '../../utils/peekOutputParser';
@@ -93,7 +93,7 @@ export function ActiveRunsList({
 						<div className="flex items-center gap-3 px-3 py-2">
 							<button
 								onClick={() =>
-									getModalActions().showConfirmation(`Stop run "${run.subscriptionName}"?`, () =>
+									openConfirmModal(`Stop run "${run.subscriptionName}"?`, () =>
 										onStopRun(run.runId)
 									)
 								}

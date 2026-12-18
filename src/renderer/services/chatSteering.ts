@@ -22,11 +22,12 @@
  * listener both run outside the click that started the steer.
  */
 
-import type { LogEntry, PendingSteer, QueuedItem, Session } from '../types';
-import type {
-	QueueSteerResult,
-	SteerBubbleState,
-	SteeringResultFrame,
+import type { AITab, LogEntry, PendingSteer, QueuedItem, Session } from '../types';
+import {
+	steerRefusalSentence,
+	type QueueSteerResult,
+	type SteerBubbleState,
+	type SteeringResultFrame,
 } from '../../shared/chatSteering';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { updateSessionWith, useSessionStore } from '../stores/sessionStore';
@@ -35,7 +36,38 @@ import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { resolveTurnProvider } from '../utils/providerTabSessions';
 import { resolveQueuedItemTarget } from '../utils/tabHelpers';
 import { generateId } from '../utils/ids';
-import { describeSteerBlocked, getSteerEligibility } from '../utils/executionQueue';
+import { hostedTargetOf, type HostedTarget } from './hostedTurns';
+import { steerMirrorQueuedItem } from './peerMirror';
+import {
+	describeSteerBlocked,
+	getSteerEligibility,
+	recoverQueuedItem,
+} from '../utils/executionQueue';
+import type { CodexTransport } from '../../shared/codexTransport';
+import { mapAgentAiTabs } from '../../shared/maestro-lib/translation/session';
+import { parseSessionId } from '../utils/sessionIdParser';
+
+/** Track main's actual transport on the tab whose running process can be steered. */
+export function applyCodexTransport(
+	processKey: string,
+	transport: CodexTransport | undefined
+): void {
+	const { actualSessionId, tabId } = parseSessionId(processKey);
+	// Forced parallel processes share a tab but are not the queue's steering target.
+	if (!tabId || processKey !== `${actualSessionId}-ai-${tabId}`) return;
+	updateSessionWith(actualSessionId, (session) => {
+		const tab =
+			session.aiTabs.find((tab) => tab.id === tabId) ??
+			session.orphanedThinkingTabs?.find((tab) => tab.id === tabId);
+		if (!tab || tab.turnCodexTransport === transport) return session;
+		return {
+			...session,
+			...mapAgentAiTabs(session, (tab: AITab) =>
+				tab.id === tabId ? { ...tab, turnCodexTransport: transport } : tab
+			),
+		};
+	});
+}
 
 /**
  * Steers whose socket answer has not come back yet, keyed `sessionId:itemId`. The
@@ -174,7 +206,7 @@ export function returnPendingSteersToQueue(
 			next = mapTabLogs(next, p.tabId, (logs) => logs.filter((l) => l.id !== p.logEntryId));
 		}
 		if (!next.executionQueue.some((i) => i.id === p.item.id)) {
-			restored.push({ ...p.item, paused: paused || undefined });
+			restored.push(recoverQueuedItem({ ...p.item, paused: paused || undefined }));
 		}
 	}
 	return { ...next, executionQueue: [...restored, ...next.executionQueue] };
@@ -206,8 +238,34 @@ export function settlePendingSteers(
 	return next;
 }
 
+function notifyRefused(
+	sessionId: string,
+	tabId: string,
+	name: string,
+	result: Pick<QueueSteerResult, 'refusal' | 'detail'>
+): void {
+	notifyToast({
+		flashWhenToastsOff: true,
+		color: 'yellow',
+		title: 'Could not steer this turn',
+		message: `${steerRefusalSentence(result, `${name} could not take the message right now.`)} It stays queued.`,
+		sessionId,
+		tabId,
+	});
+}
+
+function notifySteeringUnavailable(detail?: string): void {
+	notifyToast({
+		flashWhenToastsOff: true,
+		color: 'yellow',
+		title: 'Steering unavailable',
+		message: detail ?? 'This client cannot steer a running turn.',
+	});
+}
+
 function notifyUnconfirmed(sessionId: string, tabId: string, provider?: Session['toolType']): void {
 	notifyToast({
+		flashWhenToastsOff: true,
 		color: 'orange',
 		title: 'Steering result unconfirmed',
 		message: `${labelFor(sessionId, tabId, provider)} may or may not have received the message, so it has been paused rather than sent twice. Resume it if the agent never answered it.`,
@@ -248,15 +306,14 @@ export async function steerQueuedItem(
 		return { outcome: 'not-found', detail: `no queued item ${itemId} for agent ${sessionId}` };
 	}
 
+	// A hosted agent's message waits on its host, which runs this same steer on its own queue.
+	if (item.hostQueued) return steerHostQueuedItem(session, item, flightKey);
+
 	const steer = window.maestro?.process?.steer;
 	if (!steer) {
 		// Web renderer, or a build without the bridge. Say so rather than leaving
 		// the click silent.
-		notifyToast({
-			color: 'yellow',
-			title: 'Steering unavailable',
-			message: 'This client cannot steer a running turn.',
-		});
+		notifySteeringUnavailable();
 		return { outcome: 'unavailable', detail: 'this client cannot steer a running turn' };
 	}
 
@@ -348,13 +405,7 @@ export async function steerQueuedItem(
 					p.steerId === provisionalId ? { ...p, steerId } : p
 				),
 			}));
-			notifyToast({
-				color: 'green',
-				title: 'Sent to the running turn',
-				message: `${name} has your message. If it never takes it, it goes back in the queue.`,
-				sessionId,
-				tabId: target.tabId,
-			});
+			// No toast: the steer bubble in the transcript already shows it was sent.
 			const early = earlyVerdicts.get(`${processKey}:${steerId}`);
 			if (early) {
 				earlyVerdicts.delete(`${processKey}:${steerId}`);
@@ -374,13 +425,7 @@ export async function steerQueuedItem(
 		// of the queue, live, and it sends normally when the turn ends.
 		if (result.verdict === 'refused') {
 			updateSessionWith(sessionId, (s) => returnPendingSteersToQueue(s, provisional, false));
-			notifyToast({
-				color: 'yellow',
-				title: 'Could not steer this turn',
-				message: `${result.detail ?? `${name} could not take the message right now.`} It stays queued.`,
-				sessionId,
-				tabId: target.tabId,
-			});
+			notifyRefused(sessionId, target.tabId, name, result);
 			return {
 				outcome: 'refused',
 				verdict: result.verdict,
@@ -405,14 +450,101 @@ export async function steerQueuedItem(
 }
 
 /**
- * Window event that runs Steer Running Turn. The composer owns the behavior (it
- * holds the draft and `processInput`, see `runSteerSend` in useInputKeyDown), so
- * the window keyboard handler and the command palette ask for it by name rather
- * than each deciding what an empty draft means.
+ * Steer a hosted agent's queued message. The host runs {@link steerQueuedItem} on its own queue
+ * (it parks the message, types it, and puts it back if the agent never takes it), so nothing is
+ * parked here: the host's queue update takes the card away or brings it back. This side checks
+ * the same eligibility first and reports the outcome with the same toasts a local steer shows.
+ */
+async function steerHostQueuedItem(
+	session: Session,
+	item: QueuedItem,
+	flightKey: string
+): Promise<QueueSteerResult> {
+	const host = hostedTargetOf(session);
+	const target = resolveQueuedItemTarget(session, item);
+	const eligibility = getSteerEligibility(session, item);
+	if (!host || !eligibility.canSteer || !target || !item.text?.trim()) {
+		return {
+			outcome: 'not-steerable',
+			blockedReason: eligibility.blockedReason ?? 'no-target-tab',
+			detail: 'the message stays queued and sends when the current turn ends',
+		};
+	}
+	return runHostSteer(session, host, target.tabId, item.id, flightKey);
+}
+
+/** One steer on the host, reported with the toasts a local steer shows. */
+async function runHostSteer(
+	session: Session,
+	host: HostedTarget,
+	tabId: string,
+	itemId: string,
+	flightKey: string
+): Promise<QueueSteerResult> {
+	steersInFlight.add(flightKey);
+	let result: QueueSteerResult | null;
+	try {
+		result = await steerMirrorQueuedItem(host.address ?? host.peerId, host.agentId, itemId);
+	} finally {
+		steersInFlight.delete(flightKey);
+	}
+	// The host could not be reached or refused the call: already a red toast, and the message
+	// still waits on the host.
+	if (!result) return { outcome: 'unavailable', detail: 'the host did not take the steer' };
+	const name = agentLabel(session, tabId);
+	switch (result.outcome) {
+		case 'delivered':
+			// No toast: the steer bubble in the transcript already shows it was sent.
+			break;
+		case 'refused':
+			notifyRefused(session.id, tabId, name, result);
+			break;
+		case 'unconfirmed':
+			// The host paused it rather than send it twice, as a local steer does.
+			notifyUnconfirmed(session.id, tabId);
+			break;
+		case 'unavailable':
+			notifySteeringUnavailable(result.detail);
+			break;
+		default:
+			// `settled` needs no word, and `not-steerable` / `not-found` are the caller's to explain.
+			break;
+	}
+	return result;
+}
+
+/**
+ * Steer Running Turn with a draft, on a hosted agent: the draft went to the host, which queued it
+ * behind the running turn as `itemId` (a local Steer queues it first, too). The host's queue
+ * update has not reached this record yet, so the steer names the host's item directly; the host
+ * checks it as it checks a click on its own card. A message that cannot be steered stays queued
+ * there, and says why, as {@link steerQueuedItemOrExplain} does.
+ */
+export async function steerHostedSentMessage(
+	session: Session,
+	tabId: string,
+	itemId: string
+): Promise<QueueSteerResult> {
+	const host = hostedTargetOf(session);
+	if (!host) return { outcome: 'not-found', detail: `no host for agent ${session.id}` };
+	const result = await runHostSteer(session, host, tabId, itemId, `${session.id}:${itemId}`);
+	if (result.outcome === 'not-steerable') {
+		notifySteerBlocked(session.id, tabId, result.blockedReason);
+	}
+	return result;
+}
+
+/**
+ * Window event that runs Steer Running Turn. The composer of the surface on
+ * screen owns the behavior (it holds the draft): `runSteerSend` in
+ * useInputKeyDown for an AI tab, and `GroupChatInput`'s for a group chat, each
+ * answering only while its surface is the one shown. So the window keyboard
+ * handler and the command palette ask for it by name rather than each deciding
+ * what an empty draft means.
  */
 export const STEER_SEND_EVENT = 'maestro:steerSend';
 
-/** Ask the composer to run Steer Running Turn on the active tab. */
+/** Ask the composer on screen (an AI tab's, or the group chat's) to run Steer Running Turn. */
 export function requestSteerSend(): void {
 	window.dispatchEvent(new CustomEvent(STEER_SEND_EVENT));
 }
@@ -426,6 +558,7 @@ function notifySteerBlocked(sessionId: string, tabId: string | undefined, reason
 	// A message with a steer already in flight is parked, not queued.
 	const stays = reason === 'steer-in-flight' ? '' : ' The message stays queued.';
 	notifyToast({
+		flashWhenToastsOff: true,
 		color: 'yellow',
 		title: 'Could not steer this turn',
 		message: `${describeSteerBlocked(reason)}${stays}`,
@@ -516,12 +649,13 @@ export function applySteeringVerdict(processKey: string, verdict: SteeringResult
 
 	switch (verdict.verdict) {
 		case 'absorbed':
-			// The running turn changed course. The success toast already went out.
+			// The running turn changed course. The bubble's header says so; no toast.
 			updateSessionWith(sessionId, (s) => settlePendingSteers(s, ids, 'absorbed'));
 			return;
 		case 'queued':
 			updateSessionWith(sessionId, (s) => settlePendingSteers(s, ids, 'queued'));
 			notifyToast({
+				flashWhenToastsOff: true,
 				color: 'theme',
 				title: 'Steer runs after this turn',
 				message: `${name} could not fold it into the running turn, so it answers it as a follow-up.`,
@@ -535,6 +669,7 @@ export function applySteeringVerdict(processKey: string, verdict: SteeringResult
 			// the verdict asks the caller for.
 			updateSessionWith(sessionId, (s) => returnPendingSteersToQueue(s, ids, false));
 			notifyToast({
+				flashWhenToastsOff: true,
 				color: 'yellow',
 				title: 'Steer returned to the queue',
 				message: `The turn ended before ${name} took your message, so it will send next.`,

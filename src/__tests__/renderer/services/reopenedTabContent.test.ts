@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../../renderer/types';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { createMockAITab, createMockFileTab, createMockSession, resetStore } from '../../helpers';
 
 const loadResumableSession = vi.fn();
 const readFilePreviewContent = vi.fn();
 const notifyToast = vi.fn();
 
-vi.mock('../../../renderer/services/resumableSession', () => ({
+vi.mock('../../../renderer/services/resumableSession', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/resumableSession')>()),
 	loadResumableSession: (...args: unknown[]) => loadResumableSession(...args),
 }));
 vi.mock('../../../renderer/hooks/tabs/internal/filePreviewTabHelpers', () => ({
@@ -71,6 +73,12 @@ describe('reopenedTabContent', () => {
 			],
 			filePreviewTabs: [
 				createMockFileTab({ id: 'stripped', path: '/a.md', content: '' }),
+				createMockFileTab({
+					id: 'projected',
+					path: '/projected.md',
+					content: '',
+					contentEvicted: true,
+				}),
 				createMockFileTab({ id: 'untitled', path: '', content: '' }),
 				createMockFileTab({ id: 'loading', path: '/b.md', content: '', isLoading: true }),
 				createMockFileTab({ id: 'editing', path: '/c.md', content: '', editContent: 'x' }),
@@ -82,6 +90,7 @@ describe('reopenedTabContent', () => {
 		expect(needs('ai', 'fresh')).toBe(false);
 		expect(needs('ai', 'loaded')).toBe(false);
 		expect(needs('file', 'stripped')).toBe(true);
+		expect(needs('file', 'projected')).toBe(false);
 		expect(needs('file', 'untitled')).toBe(false);
 		expect(needs('file', 'loading')).toBe(false);
 		expect(needs('file', 'editing')).toBe(false);
@@ -102,6 +111,67 @@ describe('reopenedTabContent', () => {
 			})
 		);
 		expect(current().aiTabs[0].logs).toEqual(transcript);
+	});
+
+	it.each([false, true])(
+		'hydrates a retained Grok tab only while its scope is current (changed: %s)',
+		async (changed) => {
+			const session = { ...strippedAiSession(), toolType: 'grok' } as const;
+			const binding = {
+				version: 1,
+				state: 'bound',
+				provider: 'grok',
+				nativeSessionId: 'provider-1',
+				accountRef: 'account',
+				host: { kind: 'local', identity: 'fixture-host' },
+				cwd: '/test/project',
+			} as const;
+			session.aiTabs[0] = { ...session.aiTabs[0], nativeSessionBinding: binding };
+			seed(session);
+			const read = Promise.withResolvers<unknown>();
+			loadResumableSession.mockReturnValue(read.promise);
+
+			const pending = loadReopenedTabContent(session.id, { type: 'ai', id: 'ai-1' });
+			expect(loadResumableSession).toHaveBeenCalledWith(
+				expect.objectContaining({
+					ownerAgentId: session.id,
+					toolType: 'grok',
+					nativeSessionBinding: binding,
+				})
+			);
+			if (changed) seed({ ...session, cwd: '/different' });
+			read.resolve({ messages: transcript, name: null, starred: false });
+			expect(await pending).toBe(changed ? 'skipped' : 'loaded');
+			expect(current().aiTabs[0].logs).toEqual(changed ? [] : transcript);
+		}
+	);
+
+	it("adopts the origin record's pins only when the reopened tab carries none", async () => {
+		const pin = (id: string) => ({
+			id,
+			logId: 'm1',
+			source: 'user' as const,
+			timestamp: 1,
+			title: 'hello',
+			excerpt: 'hello',
+			pinnedAt: 2,
+		});
+		seed(strippedAiSession());
+		loadResumableSession.mockResolvedValue({
+			messages: transcript,
+			name: null,
+			starred: false,
+			pinnedMessages: [pin('stored')],
+		});
+		await loadReopenedTabContent('session-1', { type: 'ai', id: 'ai-1' });
+		expect(current().aiTabs[0].pinnedMessages).toEqual([pin('stored')]);
+
+		__resetReopenedTabContentForTests();
+		const own = strippedAiSession();
+		own.aiTabs[0] = { ...own.aiTabs[0], pinnedMessages: [pin('own')] };
+		seed(own);
+		await loadReopenedTabContent('session-1', { type: 'ai', id: 'ai-1' });
+		expect(current().aiTabs[0].pinnedMessages).toEqual([pin('own')]);
 	});
 
 	it('never overwrites logs that arrived while the read was in flight', async () => {
@@ -130,6 +200,23 @@ describe('reopenedTabContent', () => {
 		expect(current().aiTabs[0].logs).toHaveLength(1);
 		expect(current().aiTabs[0].logs[0].text).toBe(REOPENED_TRANSCRIPT_UNAVAILABLE_TEXT);
 		expect(current().aiTabs[0].agentSessionId).toBe('provider-1');
+	});
+
+	it("never reads a hosted agent's tab: its transcript comes from the host", async () => {
+		useSettingsStore.setState({ federationHostedAgents: true });
+		try {
+			seed({ ...strippedAiSession(), liftedTo: { peer: 'box', agentId: 'h1', at: 1 } } as Session);
+			expect(needsReopenedTabContent(current(), { type: 'ai', id: 'ai-1' })).toBe(false);
+
+			await expect(loadReopenedTabContent('session-1', { type: 'ai', id: 'ai-1' })).resolves.toBe(
+				'skipped'
+			);
+			expect(loadResumableSession).not.toHaveBeenCalled();
+			// A failed host read leaves the tab empty, never a false "provider lost it" note.
+			expect(current().aiTabs[0].logs).toEqual([]);
+		} finally {
+			useSettingsStore.setState({ federationHostedAgents: false });
+		}
 	});
 
 	it('reports a failed read once and does not retry it this run', async () => {
@@ -162,6 +249,29 @@ describe('reopenedTabContent', () => {
 			'loaded'
 		);
 		expect(current().filePreviewTabs[0]).toMatchObject({ content: '# A', lastModified: 99 });
+	});
+
+	it('skips projected contentEvicted file tabs so they use the fallback-aware hydration path without error toasts', async () => {
+		const projected = createMockFileTab({
+			id: 'file-evicted',
+			path: '/projected.md',
+			content: '',
+			contentEvicted: true,
+		});
+		seed(
+			createMockSession({
+				filePreviewTabs: [projected],
+				activeFileTabId: projected.id,
+				unifiedTabOrder: [{ type: 'file', id: projected.id }],
+			})
+		);
+		readFilePreviewContent.mockRejectedValue(new Error('ENOENT'));
+
+		await expect(
+			loadReopenedTabContent('session-1', { type: 'file', id: 'file-evicted' })
+		).resolves.toBe('skipped');
+		expect(readFilePreviewContent).not.toHaveBeenCalled();
+		expect(notifyToast).not.toHaveBeenCalled();
 	});
 
 	it('the store subscriber fills the visible reopened tab with one read', async () => {

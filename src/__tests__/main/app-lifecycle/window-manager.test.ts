@@ -88,6 +88,7 @@ const mockWebContents = {
 	}),
 	setWindowOpenHandler: vi.fn(),
 	reload: vi.fn(),
+	isDestroyed: vi.fn().mockReturnValue(false),
 	session: {
 		setPermissionRequestHandler: vi.fn(),
 	},
@@ -97,6 +98,7 @@ const mockWindowInstance = {
 	loadURL: vi.fn(),
 	loadFile: vi.fn(),
 	maximize: vi.fn(),
+	showInactive: vi.fn(),
 	setFullScreen: vi.fn(),
 	setMinimumSize: vi.fn(),
 	isMaximized: vi.fn().mockReturnValue(false),
@@ -125,6 +127,7 @@ class MockBrowserWindow {
 	loadURL = mockWindowInstance.loadURL;
 	loadFile = mockWindowInstance.loadFile;
 	maximize = mockWindowInstance.maximize;
+	showInactive = mockWindowInstance.showInactive;
 	setFullScreen = mockWindowInstance.setFullScreen;
 	setMinimumSize = mockWindowInstance.setMinimumSize;
 	isMaximized = mockWindowInstance.isMaximized;
@@ -324,6 +327,7 @@ describe('app-lifecycle/window-manager', () => {
 		mockWindowInstance.isFullScreen.mockReturnValue(false);
 		mockWindowInstance.isMinimized.mockReturnValue(false);
 		mockWindowInstance.isDestroyed.mockReturnValue(false);
+		mockWebContents.isDestroyed.mockReturnValue(false);
 		mockWindowInstance.setMinimumSize.mockClear();
 		mockWindowInstance.getBounds.mockReturnValue({ x: 100, y: 100, width: 1200, height: 800 });
 		mockWebContents.getType.mockReturnValue('window');
@@ -335,64 +339,111 @@ describe('app-lifecycle/window-manager', () => {
 		vi.restoreAllMocks();
 	});
 
+	type Deps = WindowManagerDependencies;
+
+	async function makeWindowManager(overrides: Partial<Deps> = {}) {
+		const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+		return createWindowManager({
+			windowStateStore: mockWindowStateStore as unknown as Deps['windowStateStore'],
+			isDevelopment: false,
+			preloadPath: '/path/to/preload.js',
+			rendererProductionUrl: 'app://app/index.html',
+			devServerUrl: 'http://localhost:5173',
+			useNativeTitleBar: false,
+			autoHideMenuBar: false,
+			...overrides,
+		});
+	}
+
+	async function createManagedWindow(overrides: Partial<Deps> = {}) {
+		const windowManager = await makeWindowManager(overrides);
+		return { windowManager, window: windowManager.createWindow() };
+	}
+
+	async function attachBrowserGuest(overrides: Partial<Deps> = {}) {
+		await createManagedWindow(overrides);
+		webContentsEventHandlers.get('did-attach-webview')?.({} as any, mockGuestWebContents as any);
+	}
+
+	function keyDownInput(key: string, overrides: Record<string, unknown> = {}) {
+		return {
+			type: 'keyDown',
+			key,
+			code: key.length === 1 ? `Key${key.toUpperCase()}` : key,
+			meta: false,
+			control: false,
+			alt: false,
+			shift: false,
+			...overrides,
+		};
+	}
+
 	describe('createWindowManager', () => {
 		it('should create a window manager with createWindow method', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
+			const windowManager = await makeWindowManager();
 
 			expect(windowManager).toHaveProperty('createWindow');
 			expect(typeof windowManager.createWindow).toBe('function');
 		});
 	});
 
+	describe('demo show-inactive switch', () => {
+		const build = (showInactive?: boolean) =>
+			makeWindowManager(showInactive === undefined ? {} : { showInactive });
+
+		it('creates the window hidden and shows it without activating when set', async () => {
+			(await build(true)).createWindow();
+			expect(lastBrowserWindowOptions?.show).toBe(false);
+			expect(mockWindowInstance.showInactive).toHaveBeenCalledTimes(1);
+		});
+
+		it('shows inactive before a restored maximize, which would otherwise activate it', async () => {
+			mockWindowStateStore.store.isMaximized = true;
+			(await build(true)).createWindow();
+			const showOrder = mockWindowInstance.showInactive.mock.invocationCallOrder[0];
+			const maximizeOrder = mockWindowInstance.maximize.mock.invocationCallOrder[0];
+			expect(showOrder).toBeLessThan(maximizeOrder);
+		});
+
+		it('keeps the default activating show when not set', async () => {
+			(await build()).createWindow();
+			expect(lastBrowserWindowOptions).not.toHaveProperty('show');
+			expect(mockWindowInstance.showInactive).not.toHaveBeenCalled();
+		});
+
+		const restoredWindow = (destroyed = false) => ({
+			focus: vi.fn(),
+			isDestroyed: vi.fn(() => destroyed),
+		});
+		type RestoredWindow = Parameters<Awaited<ReturnType<typeof build>>['focusRestoredWindow']>[0];
+
+		it.each([
+			['does not focus the window a layout restore selected when set', true, 0],
+			['focuses the window a layout restore selected when not set', undefined, 1],
+		])('%s', async (_label, showInactive, expectedCalls) => {
+			const win = restoredWindow();
+			(await build(showInactive)).focusRestoredWindow(win as unknown as RestoredWindow);
+			expect(win.focus).toHaveBeenCalledTimes(expectedCalls);
+		});
+
+		it('skips a destroyed or missing restored window', async () => {
+			const win = restoredWindow(true);
+			const manager = await build();
+			manager.focusRestoredWindow(win as unknown as RestoredWindow);
+			manager.focusRestoredWindow(undefined);
+			expect(win.focus).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('createWindow', () => {
 		it('should create BrowserWindow and return it', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			const result = windowManager.createWindow();
+			const { window: result } = await createManagedWindow();
 
 			expect(result).toBeInstanceOf(MockBrowserWindow);
 		});
 
 		it('enables webviewTag while keeping sandboxed renderer prefs', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			expect(lastBrowserWindowOptions?.webPreferences).toMatchObject({
 				additionalArguments: ['--maestro-cli-path=/resolved/maestro-cli.js'],
@@ -404,43 +455,16 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('restores on-screen saved coordinates as-is', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			expect(lastBrowserWindowOptions?.x).toBe(50);
 			expect(lastBrowserWindowOptions?.y).toBe(50);
 		});
 
 		it('restores the primary from passed bounds + sessionIds (multi-window restore)', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
 			const { WindowRegistry } = await import('../../../main/window-registry');
 			const registry = new WindowRegistry();
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-				windowRegistry: registry,
-			});
+			const windowManager = await makeWindowManager({ windowRegistry: registry });
 
 			// The saved primary's bounds win over the legacy store (50,50), and its
 			// agents are registered so the renderer can scope its tab strips.
@@ -469,130 +493,54 @@ describe('app-lifecycle/window-manager', () => {
 				isFullScreen: false,
 			};
 
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			// Centered on the primary 1920x1080 work area for a 1000x600 window.
 			expect(lastBrowserWindowOptions?.x).toBe(460);
 			expect(lastBrowserWindowOptions?.y).toBe(240);
 		});
 
-		const makeManager = async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-			return createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-		};
-
 		describe('window size constraints', () => {
-			it('keeps the design minimum on a display large enough to hold it', async () => {
-				// Default display is 1920x1080; the 1000x600 design minimum fits.
-				const windowManager = await makeManager();
-				windowManager.createWindow();
-
-				expect(lastBrowserWindowOptions?.minWidth).toBe(1000);
-				expect(lastBrowserWindowOptions?.minHeight).toBe(600);
-				// Saved 1400x900 fits, so it is used unchanged.
-				expect(lastBrowserWindowOptions?.width).toBe(1400);
-				expect(lastBrowserWindowOptions?.height).toBe(900);
-			});
-
-			it('relaxes the minimum height to the work area on a small scaled display', async () => {
-				// A 1366x768 screen at 125% scale reports a ~1093x593 DIP work area
-				// (panel subtracted). The 600 design-min height exceeds 593, which is
-				// what makes native maximize no-op. It must be clamped to 593.
-				mockScreen.state.displays = [{ workArea: { x: 0, y: 0, width: 1093, height: 593 } }];
-
-				const windowManager = await makeManager();
-				windowManager.createWindow();
-
-				expect(lastBrowserWindowOptions?.minHeight).toBe(593);
-				// Width design-min (1000) still fits inside 1093, so it is unchanged.
-				expect(lastBrowserWindowOptions?.minWidth).toBe(1000);
-				// The saved 1400x900 size is clamped to the work area so the window
-				// does not spawn larger than the screen.
-				expect(lastBrowserWindowOptions?.width).toBe(1093);
-				expect(lastBrowserWindowOptions?.height).toBe(593);
-			});
-
-			it('relaxes both minimums on a display smaller than the design minimum', async () => {
-				mockScreen.state.displays = [{ workArea: { x: 0, y: 0, width: 900, height: 500 } }];
-
-				const windowManager = await makeManager();
-				windowManager.createWindow();
-
-				expect(lastBrowserWindowOptions?.minWidth).toBe(900);
-				expect(lastBrowserWindowOptions?.minHeight).toBe(500);
+			it.each([
+				[
+					'keeps the design minimum on a display large enough to hold it',
+					null,
+					{ minWidth: 1000, minHeight: 600, width: 1400, height: 900 },
+				],
+				[
+					'relaxes the minimum height to the work area on a small scaled display',
+					{ x: 0, y: 0, width: 1093, height: 593 },
+					{ minWidth: 1000, minHeight: 593, width: 1093, height: 593 },
+				],
+				[
+					'relaxes both minimums on a display smaller than the design minimum',
+					{ x: 0, y: 0, width: 900, height: 500 },
+					{ minWidth: 900, minHeight: 500 },
+				],
+			] as const)('%s', async (_label, workArea, expected) => {
+				if (workArea) mockScreen.state.displays = [{ workArea }];
+				await createManagedWindow();
+				expect(lastBrowserWindowOptions).toMatchObject(expected);
 			});
 
 			it('re-clamps the minimum size when the display metrics change', async () => {
-				const windowManager = await makeManager();
-				windowManager.createWindow();
+				await createManagedWindow();
 				mockWindowInstance.setMinimumSize.mockClear();
 
 				// Simulate the user rescaling their display so the work area shrinks
 				// below the design minimum while the app is running.
 				mockScreen.state.displays = [{ workArea: { x: 0, y: 0, width: 1093, height: 593 } }];
-				// getBounds reports the window on that display.
 				mockWindowInstance.getBounds.mockReturnValue({ x: 0, y: 0, width: 1093, height: 593 });
 				mockScreen.emitDisplayMetricsChanged();
 
 				expect(mockWindowInstance.setMinimumSize).toHaveBeenCalledWith(1000, 593);
 			});
 
-			it('re-clamps the minimum size when the window moves onto a smaller display', async () => {
-				// Dragging onto an already-connected smaller display does NOT fire
-				// display-metrics-changed, so the window's own `moved` event must
-				// re-clamp against the destination work area.
-				const windowManager = await makeManager();
-				windowManager.createWindow();
-				expect(windowMoveHandler).not.toBeNull();
-				mockWindowInstance.setMinimumSize.mockClear();
-
-				// A second, smaller display exists; the window drags onto it.
-				mockScreen.state.displays = [
-					{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
-					{ workArea: { x: 1920, y: 0, width: 1093, height: 593 } },
-				];
-				mockWindowInstance.getBounds.mockReturnValue({
-					x: 1920,
-					y: 0,
-					width: 1093,
-					height: 593,
-				});
-
-				windowMoveHandler!();
-
-				expect(mockWindowInstance.setMinimumSize).toHaveBeenCalledWith(1000, 593);
-			});
-
-			it('re-asserts the minimum only once while the same-bounds move repeats', async () => {
-				// On GTK the `moved` event fires repeatedly through a single drag.
-				// The change-guard must collapse identical re-clamps into one
-				// setMinimumSize call so we do not churn on every tick.
-				const windowManager = await makeManager();
-				windowManager.createWindow();
+			it.each([
+				['re-clamps the minimum size when the window moves onto a smaller display', 1],
+				['re-asserts the minimum only once while the same-bounds move repeats', 2],
+			])('%s', async (_label, moveCount) => {
+				await createManagedWindow();
 				expect(windowMoveHandler).not.toBeNull();
 				mockWindowInstance.setMinimumSize.mockClear();
 
@@ -600,40 +548,25 @@ describe('app-lifecycle/window-manager', () => {
 					{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
 					{ workArea: { x: 1920, y: 0, width: 1093, height: 593 } },
 				];
-				mockWindowInstance.getBounds.mockReturnValue({
-					x: 1920,
-					y: 0,
-					width: 1093,
-					height: 593,
-				});
+				mockWindowInstance.getBounds.mockReturnValue({ x: 1920, y: 0, width: 1093, height: 593 });
 
-				windowMoveHandler!();
-				windowMoveHandler!();
+				for (let i = 0; i < moveCount; i++) windowMoveHandler!();
 
 				expect(mockWindowInstance.setMinimumSize).toHaveBeenCalledTimes(1);
 				expect(mockWindowInstance.setMinimumSize).toHaveBeenCalledWith(1000, 593);
 			});
 
 			it('re-clamps the minimum size once immediately after window creation', async () => {
-				// Constraints computed from raw saved x/y can resolve against a
-				// different display than the window opens on; the post-creation
-				// reclamp corrects the minimum against the true getBounds() position.
-				const windowManager = await makeManager();
-				windowManager.createWindow();
+				await createManagedWindow();
 
-				// Default getBounds (1200x800 on the 1920x1080 display) yields the
-				// design minimum, applied once as the window comes up.
 				expect(mockWindowInstance.setMinimumSize).toHaveBeenCalledTimes(1);
 				expect(mockWindowInstance.setMinimumSize).toHaveBeenCalledWith(1000, 600);
 			});
 
 			it('stops re-clamping after the window is closed', async () => {
-				const windowManager = await makeManager();
-				windowManager.createWindow();
+				await createManagedWindow();
 				expect(windowClosedHandlers.length).toBeGreaterThan(0);
 
-				// The window is gone; its metrics listener must be removed so it does
-				// not fire against a destroyed window.
 				for (const handler of windowClosedHandlers) handler();
 				mockWindowInstance.setMinimumSize.mockClear();
 				mockScreen.state.displays = [{ workArea: { x: 0, y: 0, width: 800, height: 500 } }];
@@ -644,21 +577,7 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('does not persist bounds while the window is minimized', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			mockWindowInstance.isMinimized.mockReturnValue(true);
 			mockWindowInstance.getBounds.mockReturnValue({
@@ -670,30 +589,17 @@ describe('app-lifecycle/window-manager', () => {
 
 			windowCloseHandler?.();
 
-			const setKeys = mockWindowStateStore.set.mock.calls.map((call: unknown[]) => call[0]);
-			expect(setKeys).not.toContain('x');
-			expect(setKeys).not.toContain('y');
-			expect(setKeys).not.toContain('width');
-			expect(setKeys).not.toContain('height');
-			expect(setKeys).toContain('isMaximized');
+			expect(mockWindowStateStore.set).toHaveBeenCalledTimes(1);
+			const savedState = mockWindowStateStore.set.mock.calls[0][0] as Record<string, unknown>;
+			expect(savedState).not.toHaveProperty('x');
+			expect(savedState).not.toHaveProperty('y');
+			expect(savedState).not.toHaveProperty('width');
+			expect(savedState).not.toHaveProperty('height');
+			expect(savedState).toEqual({ isMaximized: false, isFullScreen: false });
 		});
 
 		it('blocks unsafe webview attachments that use disallowed partitions or URLs', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			const handler = webContentsEventHandlers.get('will-attach-webview');
 			expect(handler).toBeTruthy();
@@ -715,21 +621,7 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('gates webview attachment on the two minted browser-tab partition schemes', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			const handler = webContentsEventHandlers.get('will-attach-webview');
 			expect(handler).toBeTruthy();
@@ -780,26 +672,7 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('hardens attached browser-tab guests with popup and navigation restrictions', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const attachHandler = webContentsEventHandlers.get('did-attach-webview');
-			expect(attachHandler).toBeTruthy();
-
-			attachHandler?.({} as any, mockGuestWebContents as any);
+			await attachBrowserGuest();
 
 			expect(mockGuestWebContents.setWindowOpenHandler).toHaveBeenCalledWith(expect.any(Function));
 			expect(mockGuestWebContents.on).toHaveBeenCalledWith('will-navigate', expect.any(Function));
@@ -807,23 +680,7 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('blocks unsafe browser-tab guest navigations after attachment', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-			const attachHandler = webContentsEventHandlers.get('did-attach-webview');
-			attachHandler?.({} as any, mockGuestWebContents as any);
+			await attachBrowserGuest();
 
 			const navigateHandler = guestWebContentsEventHandlers.get('will-navigate');
 			expect(navigateHandler).toBeTruthy();
@@ -845,42 +702,14 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('denies browser-tab guest popup requests in the main process', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-			const attachHandler = webContentsEventHandlers.get('did-attach-webview');
-			attachHandler?.({} as any, mockGuestWebContents as any);
+			await attachBrowserGuest();
 
 			const handler = mockGuestWebContents.setWindowOpenHandler.mock.calls[0][0];
 			expect(handler({ url: 'https://popup.example.com' })).toEqual({ action: 'deny' });
 		});
-		it('attaches a plugin panel webview on its own partition with forced broker-only prefs', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
 
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/dist/main/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-			windowManager.createWindow();
+		it('attaches a plugin panel webview on its own partition with forced broker-only prefs', async () => {
+			await createManagedWindow({ preloadPath: '/dist/main/preload.js' });
 
 			const handler = webContentsEventHandlers.get('will-attach-webview');
 			const preventDefault = vi.fn();
@@ -912,20 +741,7 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('blocks a plugin panel attachment whose document belongs to ANOTHER plugin', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/dist/main/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-			windowManager.createWindow();
+			await createManagedWindow({ preloadPath: '/dist/main/preload.js' });
 
 			const handler = webContentsEventHandlers.get('will-attach-webview');
 
@@ -946,20 +762,7 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('locks down an attached plugin panel guest and skips ALL browser-tab conveniences', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/dist/main/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-			windowManager.createWindow();
+			await createManagedWindow({ preloadPath: '/dist/main/preload.js' });
 
 			// Attach the partition first so the session is marked as panel-owned.
 			const willAttach = webContentsEventHandlers.get('will-attach-webview');
@@ -1006,23 +809,11 @@ describe('app-lifecycle/window-manager', () => {
 			const DATAVIEW_URL = 'dataview-guest://sandbox/guest.html';
 
 			async function createDataviewWindow(serving: boolean) {
-				const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
 				// Same module registry as the window manager, so this wires the check it reads.
 				const guestHost = await import('../../../main/dataview/guest-host');
 				const { dataviewGuestPartition } = await import('../../../shared/dataview/sandboxHost');
 				guestHost.setDataviewJsServingCheck(() => serving);
-				const windowManager = createWindowManager({
-					windowStateStore: mockWindowStateStore as unknown as Parameters<
-						typeof createWindowManager
-					>[0]['windowStateStore'],
-					isDevelopment: false,
-					preloadPath: '/dist/main/preload.js',
-					rendererProductionUrl: 'app://app/index.html',
-					devServerUrl: 'http://localhost:5173',
-					useNativeTitleBar: false,
-					autoHideMenuBar: false,
-				});
-				windowManager.createWindow();
+				await createManagedWindow({ preloadPath: '/dist/main/preload.js' });
 				return { partition: dataviewGuestPartition('/vault', null) };
 			}
 
@@ -1157,138 +948,52 @@ describe('app-lifecycle/window-manager', () => {
 
 		it('should maximize window if saved state is maximized', async () => {
 			mockWindowStateStore.store.isMaximized = true;
-
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			expect(mockWindowInstance.maximize).toHaveBeenCalled();
 		});
 
 		it('should set fullscreen if saved state is fullscreen', async () => {
 			mockWindowStateStore.store.isFullScreen = true;
-
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			expect(mockWindowInstance.setFullScreen).toHaveBeenCalledWith(true);
 			expect(mockWindowInstance.maximize).not.toHaveBeenCalled();
 		});
 
-		it('should load production renderer via the app:// protocol in production mode', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+		it.each([
+			[
+				'production renderer via the app:// protocol in production mode',
+				false,
+				'app://app/index.html',
+			],
+			['dev server URL in development mode', true, 'http://localhost:5173'],
+		])('should load %s', async (_label, isDevelopment, expectedUrl) => {
+			await createManagedWindow({ isDevelopment });
 
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			expect(mockWindowInstance.loadURL).toHaveBeenCalledWith('app://app/index.html');
-			expect(mockWindowInstance.loadFile).not.toHaveBeenCalled();
-		});
-
-		it('should load dev server URL in development mode', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: true,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			expect(mockWindowInstance.loadURL).toHaveBeenCalledWith('http://localhost:5173');
+			expect(mockWindowInstance.loadURL).toHaveBeenCalledWith(expectedUrl);
 			expect(mockWindowInstance.loadFile).not.toHaveBeenCalled();
 		});
 
 		it('should initialize auto-updater in production mode', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+			await createManagedWindow();
 
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			expect(mockInitAutoUpdater).toHaveBeenCalled();
+			await vi.waitFor(() => expect(mockInitAutoUpdater).toHaveBeenCalled());
 		});
 
 		it('passes onBeforeQuitAndInstall to auto-updater that invokes confirmQuit', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
 			const confirmQuit = vi.fn();
 			const getConfirmQuit = vi.fn(() => confirmQuit);
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-				getConfirmQuit,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow({ getConfirmQuit });
 
 			// initAutoUpdater(window, options)
-			expect(mockInitAutoUpdater).toHaveBeenCalledWith(
-				expect.anything(),
-				expect.objectContaining({ onBeforeQuitAndInstall: expect.any(Function) })
+			await vi.waitFor(() =>
+				expect(mockInitAutoUpdater).toHaveBeenCalledWith(
+					expect.anything(),
+					expect.objectContaining({ onBeforeQuitAndInstall: expect.any(Function) })
+				)
 			);
 
-			// Pull the option and confirm it routes to confirmQuit
 			const options = mockInitAutoUpdater.mock.calls[0][1] as {
 				onBeforeQuitAndInstall: () => void;
 			};
@@ -1299,23 +1004,9 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('onBeforeQuitAndInstall is a no-op when quit handler is not yet wired', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+			await createManagedWindow({ getConfirmQuit: () => null });
 
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-				getConfirmQuit: () => null,
-			});
-
-			windowManager.createWindow();
-
+			await vi.waitFor(() => expect(mockInitAutoUpdater).toHaveBeenCalled());
 			const options = mockInitAutoUpdater.mock.calls[0][1] as {
 				onBeforeQuitAndInstall: () => void;
 			};
@@ -1323,98 +1014,43 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('should register stub handlers in development mode', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: true,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow({ isDevelopment: true });
 
 			expect(mockInitAutoUpdater).not.toHaveBeenCalled();
-			// Should register stub handlers
 			expect(mockHandle).toHaveBeenCalled();
 		});
 
-		it('should save window state on close', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+		it('should save window state on close in a single batched write', async () => {
+			await createManagedWindow();
 
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			// Trigger close handler
 			expect(windowCloseHandler).not.toBeNull();
 			windowCloseHandler!();
 
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('x', 100);
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('y', 100);
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('width', 1200);
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('height', 800);
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('isMaximized', false);
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('isFullScreen', false);
+			expect(mockWindowStateStore.set).toHaveBeenCalledTimes(1);
+			expect(mockWindowStateStore.set).toHaveBeenCalledWith({
+				x: 100,
+				y: 100,
+				width: 1200,
+				height: 800,
+				isMaximized: false,
+				isFullScreen: false,
+			});
 		});
 
 		it('should not save bounds when maximized', async () => {
 			mockWindowInstance.isMaximized.mockReturnValue(true);
-
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 			windowCloseHandler!();
 
-			// Should save isMaximized but not bounds
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('isMaximized', true);
-			expect(mockWindowStateStore.set).not.toHaveBeenCalledWith('x', expect.anything());
-			expect(mockWindowStateStore.set).not.toHaveBeenCalledWith('y', expect.anything());
+			expect(mockWindowStateStore.set).toHaveBeenCalledTimes(1);
+			expect(mockWindowStateStore.set).toHaveBeenCalledWith({
+				isMaximized: true,
+				isFullScreen: false,
+			});
 		});
 
 		it('should log window creation details', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			expect(mockLogger.info).toHaveBeenCalledWith(
 				'Browser window created',
@@ -1429,324 +1065,88 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('should set up window open handler to deny all popups', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			expect(mockWebContents.setWindowOpenHandler).toHaveBeenCalledWith(expect.any(Function));
-
-			// Verify the handler denies all requests
 			const handler = mockWebContents.setWindowOpenHandler.mock.calls[0][0];
-			const result = handler({ url: 'https://evil.example.com' });
-			expect(result).toEqual({ action: 'deny' });
+			expect(handler({ url: 'https://evil.example.com' })).toEqual({ action: 'deny' });
 		});
 
 		it('should set up will-navigate handler', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+			await createManagedWindow();
 
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			// Verify will-navigate handler was registered
 			expect(mockWebContents.on).toHaveBeenCalledWith('will-navigate', expect.any(Function));
 		});
 
-		it('should block navigation to external URLs in production', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+		it.each([
+			[
+				'should block navigation to external URLs in production',
+				false,
+				[['https://evil.example.com', true]],
+			],
+			[
+				'should allow navigation to the renderer entry URL in production',
+				false,
+				[['app://app/index.html', false]],
+			],
+			[
+				'should block navigation outside the renderer origin in production',
+				false,
+				[['file:///etc/passwd', true]],
+			],
+			[
+				'regression: should block file:// navigation to other files inside the renderer directory in production',
+				false,
+				[['file:///path/to/TEST-PLAN-0.16.15-RC.md', true]],
+			],
+			[
+				'should block file:// navigation with a query string or fragment appended to the entry HTML',
+				false,
+				[
+					['file:///path/to/index.html?foo=bar', true],
+					['file:///path/to/index.html#hash', true],
+					['file:///path/to/index.htmlx', true],
+				],
+			],
+			[
+				'should block dev server navigation in production mode',
+				false,
+				[['http://localhost:5173/', true]],
+			],
+			[
+				'should allow only the dev server entry document in development mode',
+				true,
+				[
+					['http://localhost:5173/', false],
+					['http://localhost:5173/some/path', true],
+				],
+			],
+			[
+				'should block file:// navigation in development mode',
+				true,
+				[['file:///path/to/index.html', true]],
+			],
+		] as const)('%s', async (_label, isDevelopment, cases) => {
+			await createManagedWindow({ isDevelopment });
+			const navigateHandler = webContentsEventHandlers.get('will-navigate');
+			expect(navigateHandler).toBeDefined();
 
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			// Find the will-navigate handler
-			const willNavigateCall = mockWebContents.on.mock.calls.find(
-				(call: unknown[]) => call[0] === 'will-navigate'
-			);
-			expect(willNavigateCall).toBeDefined();
-			const navigateHandler = willNavigateCall![1];
-
-			// Should block external URL
-			const mockEvent = { preventDefault: vi.fn() };
-			navigateHandler(mockEvent, 'https://evil.example.com');
-			expect(mockEvent.preventDefault).toHaveBeenCalled();
-		});
-
-		it('should allow navigation to the renderer entry URL in production', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const willNavigateCall = mockWebContents.on.mock.calls.find(
-				(call: unknown[]) => call[0] === 'will-navigate'
-			);
-			const navigateHandler = willNavigateCall![1];
-
-			// Should allow navigation to the renderer entry URL itself.
-			const mockEvent = { preventDefault: vi.fn() };
-			navigateHandler(mockEvent, 'app://app/index.html');
-			expect(mockEvent.preventDefault).not.toHaveBeenCalled();
-		});
-
-		it('should block navigation outside the renderer origin in production', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const willNavigateCall = mockWebContents.on.mock.calls.find(
-				(call: unknown[]) => call[0] === 'will-navigate'
-			);
-			const navigateHandler = willNavigateCall![1];
-
-			// Anything not on the app:// renderer origin must be blocked - file://
-			// is now off-limits too because the renderer is served via app:// only.
-			const mockEvent = { preventDefault: vi.fn() };
-			navigateHandler(mockEvent, 'file:///etc/passwd');
-			expect(mockEvent.preventDefault).toHaveBeenCalled();
-		});
-
-		it('regression: should block file:// navigation to other files inside the renderer directory in production', async () => {
-			// A relative <a href="foo.md"> in chat output resolves against the
-			// current page URL (the renderer's index.html), producing a file://
-			// URL inside the renderer dir. The previous "directory prefix" check
-			// allowed that through, unloading the app to a non-existent file.
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const willNavigateCall = mockWebContents.on.mock.calls.find(
-				(call: unknown[]) => call[0] === 'will-navigate'
-			);
-			const navigateHandler = willNavigateCall![1];
-
-			const mockEvent = { preventDefault: vi.fn() };
-			navigateHandler(mockEvent, 'file:///path/to/TEST-PLAN-0.16.15-RC.md');
-			expect(mockEvent.preventDefault).toHaveBeenCalled();
-		});
-
-		it('should block file:// navigation with a query string or fragment appended to the entry HTML', async () => {
-			// Exact-match check: even if the path matches the renderer entry,
-			// any added query/fragment is treated as different navigation.
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const willNavigateCall = mockWebContents.on.mock.calls.find(
-				(call: unknown[]) => call[0] === 'will-navigate'
-			);
-			const navigateHandler = willNavigateCall![1];
-
-			for (const url of [
-				'file:///path/to/index.html?foo=bar',
-				'file:///path/to/index.html#hash',
-				'file:///path/to/index.htmlx', // suffix that "starts with" the entry
-			]) {
+			for (const [url, shouldBlock] of cases) {
 				const mockEvent = { preventDefault: vi.fn() };
-				navigateHandler(mockEvent, url);
-				expect(mockEvent.preventDefault).toHaveBeenCalled();
+				navigateHandler!(mockEvent, url);
+				if (shouldBlock) expect(mockEvent.preventDefault).toHaveBeenCalled();
+				else expect(mockEvent.preventDefault).not.toHaveBeenCalled();
 			}
 		});
 
-		it('should block dev server navigation in production mode', async () => {
-			// In production the dev-server origin is not on the allowlist.
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const willNavigateCall = mockWebContents.on.mock.calls.find(
-				(call: unknown[]) => call[0] === 'will-navigate'
-			);
-			const navigateHandler = willNavigateCall![1];
-
-			const mockEvent = { preventDefault: vi.fn() };
-			navigateHandler(mockEvent, 'http://localhost:5173/');
-			expect(mockEvent.preventDefault).toHaveBeenCalled();
-		});
-
-		it('should allow only the dev server entry document in development mode', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: true,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const willNavigateCall = mockWebContents.on.mock.calls.find(
-				(call: unknown[]) => call[0] === 'will-navigate'
-			);
-			const navigateHandler = willNavigateCall![1];
-
-			// The dev guard now matches production: only the app's own entry document
-			// (origin AND root pathname) may load top-level. The root URL is allowed
-			// so HMR/full-reloads keep working.
-			const rootEvent = { preventDefault: vi.fn() };
-			navigateHandler(rootEvent, 'http://localhost:5173/');
-			expect(rootEvent.preventDefault).not.toHaveBeenCalled();
-
-			// Same-origin sub-paths are blocked - page content belongs in a <webview>
-			// browser tab, never the top-level frame.
-			const subPathEvent = { preventDefault: vi.fn() };
-			navigateHandler(subPathEvent, 'http://localhost:5173/some/path');
-			expect(subPathEvent.preventDefault).toHaveBeenCalled();
-		});
-
-		it('should block file:// navigation in development mode', async () => {
-			// Dev mode only allows the dev-server origin, not local file:// URLs
-			// (the renderer is served from Vite, not from disk).
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: true,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const willNavigateCall = mockWebContents.on.mock.calls.find(
-				(call: unknown[]) => call[0] === 'will-navigate'
-			);
-			const navigateHandler = willNavigateCall![1];
-
-			const mockEvent = { preventDefault: vi.fn() };
-			navigateHandler(mockEvent, 'file:///path/to/index.html');
-			expect(mockEvent.preventDefault).toHaveBeenCalled();
-		});
-
 		it('should register a single will-navigate handler regardless of how many navigation events fire', async () => {
-			// Regression for review feedback: rendererFileUrl/devUrl should be
-			// computed once at setup, not per-event. Easiest observable proof is
-			// that the handler is registered exactly once on the webContents.
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			const willNavigateCalls = mockWebContents.on.mock.calls.filter(
 				(call: unknown[]) => call[0] === 'will-navigate'
 			);
 			expect(willNavigateCalls).toHaveLength(1);
 
-			// Drive the handler many times - behavior should be stable and the
-			// allowed URL should still match exactly on every invocation.
 			const navigateHandler = willNavigateCalls[0][1];
 			for (let i = 0; i < 5; i++) {
 				const allowed = { preventDefault: vi.fn() };
@@ -1760,102 +1160,30 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('should omit titleBarStyle when useNativeTitleBar is true', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: true,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow({ useNativeTitleBar: true });
 
 			expect(lastBrowserWindowOptions).not.toHaveProperty('titleBarStyle');
 		});
 
 		it('should include autoHideMenuBar when autoHideMenuBar is true', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: true,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow({ autoHideMenuBar: true });
 
 			expect(lastBrowserWindowOptions).toHaveProperty('autoHideMenuBar', true);
 		});
 
-		it('should set the window icon when a Linux icon resolves', async () => {
-			mockResolveLinuxWindowIconPath.mockReturnValueOnce('/opt/Maestro/resources/icon.png');
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+		it.each([
+			['should set the window icon when a Linux icon resolves', '/opt/Maestro/resources/icon.png'],
+			['should omit the window icon when no Linux icon resolves', undefined],
+		])('%s', async (_label, resolvedIcon) => {
+			if (resolvedIcon) mockResolveLinuxWindowIconPath.mockReturnValueOnce(resolvedIcon);
+			await createManagedWindow();
 
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			expect(lastBrowserWindowOptions).toHaveProperty('icon', '/opt/Maestro/resources/icon.png');
-		});
-
-		it('should omit the window icon when no Linux icon resolves', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			expect(lastBrowserWindowOptions).not.toHaveProperty('icon');
+			if (resolvedIcon) expect(lastBrowserWindowOptions).toHaveProperty('icon', resolvedIcon);
+			else expect(lastBrowserWindowOptions).not.toHaveProperty('icon');
 		});
 
 		it('should allow clipboard permissions and deny all others', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			expect(mockWebContents.session.setPermissionRequestHandler).toHaveBeenCalledWith(
 				expect.any(Function)
@@ -1863,18 +1191,13 @@ describe('app-lifecycle/window-manager', () => {
 
 			const handler = mockWebContents.session.setPermissionRequestHandler.mock.calls[0][0];
 
-			// Clipboard permissions should be allowed
-			const allowedCb = vi.fn();
-			handler(mockWebContents, 'clipboard-read', allowedCb);
-			expect(allowedCb).toHaveBeenCalledWith(true);
+			for (const perm of ['clipboard-read', 'clipboard-sanitized-write']) {
+				const cb = vi.fn();
+				handler(mockWebContents, perm, cb);
+				expect(cb).toHaveBeenCalledWith(true);
+			}
 
-			const writeCb = vi.fn();
-			handler(mockWebContents, 'clipboard-sanitized-write', writeCb);
-			expect(writeCb).toHaveBeenCalledWith(true);
-
-			// All other permissions should be denied
-			const deniedPermissions = ['camera', 'microphone', 'geolocation', 'notifications', 'midi'];
-			for (const perm of deniedPermissions) {
+			for (const perm of ['camera', 'microphone', 'geolocation', 'notifications', 'midi']) {
 				const cb = vi.fn();
 				handler(null, perm, cb);
 				expect(cb).toHaveBeenCalledWith(false);
@@ -1882,128 +1205,44 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('injects shortcut listener into browser-tab guests on dom-ready and did-navigate', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+			await attachBrowserGuest();
 
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const attachHandler = webContentsEventHandlers.get('did-attach-webview');
-			attachHandler?.({} as any, mockGuestWebContents as any);
-
-			// Should register dom-ready and did-navigate handlers for injection
 			expect(mockGuestWebContents.on).toHaveBeenCalledWith('dom-ready', expect.any(Function));
 			expect(mockGuestWebContents.on).toHaveBeenCalledWith('did-navigate', expect.any(Function));
 
-			// Trigger dom-ready - should call executeJavaScript
-			const domReadyHandler = mockGuestWebContents.on.mock.calls.find(
-				(call: unknown[]) => call[0] === 'dom-ready'
-			)?.[1];
-			domReadyHandler?.();
+			guestWebContentsEventHandlers.get('dom-ready')?.();
 			expect(mockGuestWebContents.executeJavaScript).toHaveBeenCalled();
 		});
 
-		it('forwards keyboard shortcuts from browser-tab guest via console-message', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
+		it.each([
+			[
+				'forwards keyboard shortcuts from browser-tab guest via console-message',
+				`__MAESTRO_KEY__${JSON.stringify({ key: 't', code: 'KeyT', meta: true, control: false, alt: false, shift: false })}`,
+				true,
+			],
+			['ignores console-message events without the __MAESTRO_KEY__ prefix', 'Hello world', false],
+		])('%s', async (_label, message, shouldForward) => {
+			await attachBrowserGuest();
 
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const attachHandler = webContentsEventHandlers.get('did-attach-webview');
-			attachHandler?.({} as any, mockGuestWebContents as any);
-
-			const consoleHandler = mockGuestWebContents.on.mock.calls.find(
-				(call: unknown[]) => call[0] === 'console-message'
-			)?.[1];
+			const consoleHandler = guestWebContentsEventHandlers.get('console-message');
 			expect(consoleHandler).toBeDefined();
+			consoleHandler?.({}, 1, message, 0, '');
 
-			// console-message args: (event, level, message, line, sourceId)
-			// level=1 (info), message is args[2]
-			const payload = JSON.stringify({
-				key: 't',
-				code: 'KeyT',
-				meta: true,
-				control: false,
-				alt: false,
-				shift: false,
-			});
-			consoleHandler?.({}, 1, `__MAESTRO_KEY__${payload}`, 0, '');
-
-			expect(mockWebContents.send).toHaveBeenCalledWith(
-				'browser-tab:shortcutKey',
-				expect.objectContaining({ key: 't', meta: true })
-			);
-		});
-
-		it('ignores console-message events without the __MAESTRO_KEY__ prefix', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const attachHandler = webContentsEventHandlers.get('did-attach-webview');
-			attachHandler?.({} as any, mockGuestWebContents as any);
-
-			const consoleHandler = mockGuestWebContents.on.mock.calls.find(
-				(call: unknown[]) => call[0] === 'console-message'
-			)?.[1];
-
-			// Regular console message - should not forward
-			consoleHandler?.({}, 1, 'Hello world', 0, '');
-			expect(mockWebContents.send).not.toHaveBeenCalledWith(
-				'browser-tab:shortcutKey',
-				expect.anything()
-			);
+			if (shouldForward) {
+				expect(mockWebContents.send).toHaveBeenCalledWith(
+					'browser-tab:shortcutKey',
+					expect.objectContaining({ key: 't', meta: true })
+				);
+			} else {
+				expect(mockWebContents.send).not.toHaveBeenCalledWith(
+					'browser-tab:shortcutKey',
+					expect.anything()
+				);
+			}
 		});
 
 		it('denies clipboard permission requests from browser-tab guests', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
+			await createManagedWindow();
 
 			const handler = mockWebContents.session.setPermissionRequestHandler.mock.calls[0][0];
 			const callback = vi.fn();
@@ -2021,69 +1260,24 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('pastes into browser-tab form fields via guest.paste() on Cmd/Ctrl+V (#1063)', async () => {
-			// The permission handler denies `clipboard-read` to webviews, so
-			// Chromium's native Cmd/Ctrl+V silently fails inside browser-tab form
-			// fields. The before-input-event handler must intercept the paste chord
-			// and drive the privileged guest.paste() instead.
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const attachHandler = webContentsEventHandlers.get('did-attach-webview');
-			attachHandler?.({} as any, mockGuestWebContents as any);
+			await attachBrowserGuest();
 
 			const beforeInputHandler = guestWebContentsEventHandlers.get('before-input-event');
 			expect(beforeInputHandler).toBeDefined();
 
-			// Cmd+V (macOS)
-			const metaEvent = { preventDefault: vi.fn() };
-			beforeInputHandler?.(metaEvent, {
-				type: 'keyDown',
-				key: 'v',
-				code: 'KeyV',
-				meta: true,
-				control: false,
-				alt: false,
-				shift: false,
-			});
-			expect(metaEvent.preventDefault).toHaveBeenCalled();
-			expect(mockGuestWebContents.paste).toHaveBeenCalledTimes(1);
+			// Cmd+V (macOS) and Ctrl+V (Windows/Linux)
+			for (const [idx, mods] of [{ meta: true }, { control: true }].entries()) {
+				const ev = { preventDefault: vi.fn() };
+				beforeInputHandler?.(ev, keyDownInput('v', mods));
+				expect(ev.preventDefault).toHaveBeenCalled();
+				expect(mockGuestWebContents.paste).toHaveBeenCalledTimes(idx + 1);
+			}
 
-			// Ctrl+V (Windows/Linux)
-			const ctrlEvent = { preventDefault: vi.fn() };
-			beforeInputHandler?.(ctrlEvent, {
-				type: 'keyDown',
-				key: 'v',
-				code: 'KeyV',
-				meta: false,
-				control: true,
-				alt: false,
-				shift: false,
-			});
-			expect(ctrlEvent.preventDefault).toHaveBeenCalled();
-			expect(mockGuestWebContents.paste).toHaveBeenCalledTimes(2);
-
-			// The paste chord must NOT also be forwarded to the renderer as an app
-			// shortcut - it is fully consumed here.
 			expect(mockWebContents.send).not.toHaveBeenCalledWith(
 				'browser-tab:shortcutKey',
 				expect.objectContaining({ key: 'v' })
 			);
 
-			// The page-level fallback must also exclude V from its passthrough
-			// list. Otherwise it can race the privileged paste path above.
 			guestWebContentsEventHandlers.get('dom-ready')?.();
 			const injectedScript = mockGuestWebContents.executeJavaScript.mock.calls.at(-1)?.[0];
 			expect(injectedScript).toContain("'acxz'.indexOf(k)");
@@ -2091,56 +1285,19 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('does not hijack non-paste edit chords or plain "v" on browser-tab guests', async () => {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const attachHandler = webContentsEventHandlers.get('did-attach-webview');
-			attachHandler?.({} as any, mockGuestWebContents as any);
+			await attachBrowserGuest();
 
 			const beforeInputHandler = guestWebContentsEventHandlers.get('before-input-event');
 
 			// Plain "v" (no modifier) is normal typing - must pass through untouched.
 			const plainEvent = { preventDefault: vi.fn() };
-			beforeInputHandler?.(plainEvent, {
-				type: 'keyDown',
-				key: 'v',
-				code: 'KeyV',
-				meta: false,
-				control: false,
-				alt: false,
-				shift: false,
-			});
+			beforeInputHandler?.(plainEvent, keyDownInput('v'));
 			expect(plainEvent.preventDefault).not.toHaveBeenCalled();
 
-			// Cmd+Shift+V (paste-and-match-style etc.) is not the plain paste chord.
+			// Cmd+Shift+V is not the plain paste chord; forwarded as app shortcut.
 			const shiftEvent = { preventDefault: vi.fn() };
-			beforeInputHandler?.(shiftEvent, {
-				type: 'keyDown',
-				key: 'v',
-				code: 'KeyV',
-				meta: true,
-				control: false,
-				alt: false,
-				shift: true,
-			});
+			beforeInputHandler?.(shiftEvent, keyDownInput('v', { meta: true, shift: true }));
 
-			// Cmd+Shift+V is not the plain paste chord, so the handler must NOT
-			// drive the privileged paste path. It is also not a text-editing
-			// passthrough, so it is consumed (preventDefault) and forwarded to the
-			// renderer as an app shortcut rather than reaching the page.
 			expect(mockGuestWebContents.paste).not.toHaveBeenCalled();
 			expect(shiftEvent.preventDefault).toHaveBeenCalled();
 			expect(mockWebContents.send).toHaveBeenCalledWith(
@@ -2150,27 +1307,7 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('does not forward bare modifier keydowns, so Cmd+V still reaches the page', async () => {
-			// Pressing Cmd alone fires a keyDown for "Meta" before the V arrives.
-			// Forwarding it made the renderer blur the webview, so the paste chord
-			// landed outside the page and nothing was pasted.
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
-			});
-
-			windowManager.createWindow();
-
-			const attachHandler = webContentsEventHandlers.get('did-attach-webview');
-			attachHandler?.({} as any, mockGuestWebContents as any);
+			await attachBrowserGuest();
 
 			const beforeInputHandler = guestWebContentsEventHandlers.get('before-input-event');
 
@@ -2182,14 +1319,7 @@ describe('app-lifecycle/window-manager', () => {
 			];
 			for (const press of modifierPresses) {
 				const event = { preventDefault: vi.fn() };
-				beforeInputHandler?.(event, {
-					type: 'keyDown',
-					meta: false,
-					control: false,
-					alt: false,
-					shift: false,
-					...press,
-				});
+				beforeInputHandler?.(event, keyDownInput(press.key, press));
 				expect(event.preventDefault).not.toHaveBeenCalled();
 			}
 			expect(mockWebContents.send).not.toHaveBeenCalledWith(
@@ -2197,8 +1327,6 @@ describe('app-lifecycle/window-manager', () => {
 				expect.anything()
 			);
 
-			// The page-level fallback listener must skip bare modifiers too, or it
-			// forwards them through console-message and causes the same blur.
 			guestWebContentsEventHandlers.get('dom-ready')?.();
 			const injectedScript = mockGuestWebContents.executeJavaScript.mock.calls.at(-1)?.[0];
 			expect(injectedScript).toContain('/^(Meta|Control|Alt|Shift)$/.test(e.key)');
@@ -2208,44 +1336,19 @@ describe('app-lifecycle/window-manager', () => {
 		// `'render-process-gone'`. These tests pin the wiring so a future
 		// revert can't silently drop renderer-crash reporting.
 		describe('webContents crash event wiring', () => {
-			it('registers a render-process-gone listener', async () => {
-				const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-				const windowManager = createWindowManager({
-					windowStateStore: mockWindowStateStore as unknown as Parameters<
-						typeof createWindowManager
-					>[0]['windowStateStore'],
-					isDevelopment: false,
-					preloadPath: '/path/to/preload.js',
-					rendererProductionUrl: 'app://app/index.html',
-					devServerUrl: 'http://localhost:5173',
-					useNativeTitleBar: false,
-					autoHideMenuBar: false,
-				});
-
-				windowManager.createWindow();
-
-				expect(webContentsEventHandlers.has('render-process-gone')).toBe(true);
+			beforeEach(() => {
+				vi.useFakeTimers();
+			});
+			afterEach(() => {
+				vi.useRealTimers();
 			});
 
-			it('does not register the deprecated crashed listener', async () => {
-				const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-
-				const windowManager = createWindowManager({
-					windowStateStore: mockWindowStateStore as unknown as Parameters<
-						typeof createWindowManager
-					>[0]['windowStateStore'],
-					isDevelopment: false,
-					preloadPath: '/path/to/preload.js',
-					rendererProductionUrl: 'app://app/index.html',
-					devServerUrl: 'http://localhost:5173',
-					useNativeTitleBar: false,
-					autoHideMenuBar: false,
-				});
-
-				windowManager.createWindow();
-
-				expect(webContentsEventHandlers.has('crashed')).toBe(false);
+			it.each([
+				['registers a render-process-gone listener', 'render-process-gone', true],
+				['does not register the deprecated crashed listener', 'crashed', false],
+			])('%s', async (_label, eventName, expected) => {
+				await createManagedWindow();
+				expect(webContentsEventHandlers.has(eventName)).toBe(expected);
 			});
 
 			async function fireRenderProcessGone(
@@ -2253,65 +1356,80 @@ describe('app-lifecycle/window-manager', () => {
 				exitCode: number,
 				getIsQuitting?: () => boolean
 			) {
-				const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-				const windowManager = createWindowManager({
-					windowStateStore: mockWindowStateStore as unknown as Parameters<
-						typeof createWindowManager
-					>[0]['windowStateStore'],
-					isDevelopment: false,
-					preloadPath: '/path/to/preload.js',
-					rendererProductionUrl: 'app://app/index.html',
-					devServerUrl: 'http://localhost:5173',
-					useNativeTitleBar: false,
-					autoHideMenuBar: false,
-					getIsQuitting,
-				});
-				windowManager.createWindow();
-				const handler = webContentsEventHandlers.get('render-process-gone');
-				handler?.({}, { reason, exitCode });
+				await createManagedWindow({ getIsQuitting });
+				webContentsEventHandlers.get('render-process-gone')?.({}, { reason, exitCode });
 			}
 
 			// MAESTRO-4X/4Y: intentional terminations (signal-killed / clean exit)
 			// must not be reported as fatal crashes - that buries real crashes.
-			it('does not report Sentry for an intentionally killed renderer (MAESTRO-4X)', async () => {
-				await fireRenderProcessGone('killed', 15);
+			it.each([
+				['an intentionally killed renderer (MAESTRO-4X)', 'killed', 15],
+				['a clean-exit renderer', 'clean-exit', 0],
+			])('does not report Sentry for %s', async (_label, reason, exitCode) => {
+				await fireRenderProcessGone(reason, exitCode);
 				await Promise.resolve();
 				expect(sentryCaptureMessageMock).not.toHaveBeenCalled();
 			});
 
-			it('does not report Sentry for a clean-exit renderer', async () => {
-				await fireRenderProcessGone('clean-exit', 0);
-				await Promise.resolve();
-				expect(sentryCaptureMessageMock).not.toHaveBeenCalled();
+			describe('renderer console errors', () => {
+				async function fireConsoleError(message: string, sourceId: string) {
+					await createManagedWindow();
+					// console-message args: (event, level, message, line, sourceId); 3 = error
+					webContentsEventHandlers.get('console-message')?.({}, 3, message, 424, sourceId);
+				}
+
+				const capturedMessages = () =>
+					(sentryCaptureMessageMock.mock.calls as unknown[][]).map(([m]) => m);
+
+				it('reports an uncaught error from the app renderer', async () => {
+					await fireConsoleError(
+						'Uncaught TypeError: v is not a function',
+						'app://app/assets/index.js'
+					);
+					await vi.waitFor(() =>
+						expect(capturedMessages()).toContain(
+							'Renderer error: Uncaught TypeError: v is not a function'
+						)
+					);
+				});
+
+				// MAESTRO-18D: an agent-written Concerto page threw in its own frame and
+				// the error was filed as a Maestro renderer bug.
+				it('does not report an error thrown inside a Concerto document', async () => {
+					await fireConsoleError(
+						'Uncaught TypeError: v is not a function',
+						'maestro-concerto://render/?surface=movement&id=kb-dash&revision=1'
+					);
+					// An app error after it proves the lazy Sentry import has settled.
+					await fireConsoleError(
+						'Uncaught ReferenceError: x is not defined',
+						'app://app/index.html'
+					);
+					await vi.waitFor(() =>
+						expect(capturedMessages()).toContain(
+							'Renderer error: Uncaught ReferenceError: x is not defined'
+						)
+					);
+					expect(capturedMessages()).not.toContain(
+						'Renderer error: Uncaught TypeError: v is not a function'
+					);
+				});
 			});
 
 			describe('reload after the renderer exits', () => {
 				beforeEach(() => {
-					vi.useFakeTimers();
 					mockWebContents.reload.mockClear();
 				});
-				afterEach(() => {
-					vi.useRealTimers();
-				});
 
-				it('reloads after a crash', async () => {
-					await fireRenderProcessGone('crashed', 139, () => false);
+				it.each([
+					['reloads after a crash', 'crashed', 139, false, 1],
+					['reloads a renderer killed while the app keeps running', 'killed', 15, false, 1],
+					['does not reload a renderer killed by the app quitting', 'killed', 15, true, 0],
+					['does not reload after a clean exit', 'clean-exit', 0, false, 0],
+				])('%s', async (_label, reason, exitCode, quitting, expectedReloads) => {
+					await fireRenderProcessGone(reason, exitCode, () => quitting);
 					vi.advanceTimersByTime(1000);
-					expect(mockWebContents.reload).toHaveBeenCalledTimes(1);
-				});
-
-				// A stray `pkill -f` from an agent's shell SIGTERMs the renderer while
-				// the app keeps running; skipping the reload left the window black.
-				it('reloads a renderer killed while the app keeps running', async () => {
-					await fireRenderProcessGone('killed', 15, () => false);
-					vi.advanceTimersByTime(1000);
-					expect(mockWebContents.reload).toHaveBeenCalledTimes(1);
-				});
-
-				it('does not reload a renderer killed by the app quitting', async () => {
-					await fireRenderProcessGone('killed', 15, () => true);
-					vi.advanceTimersByTime(1000);
-					expect(mockWebContents.reload).not.toHaveBeenCalled();
+					expect(mockWebContents.reload).toHaveBeenCalledTimes(expectedReloads);
 				});
 
 				it('does not reload when the app starts quitting before the reload fires', async () => {
@@ -2322,10 +1440,174 @@ describe('app-lifecycle/window-manager', () => {
 					expect(mockWebContents.reload).not.toHaveBeenCalled();
 				});
 
-				it('does not reload after a clean exit', async () => {
-					await fireRenderProcessGone('clean-exit', 0, () => false);
+				// MAESTRO-164/165: a renderer that cannot launch dies on every reload.
+				// The uncapped reload looped forever, one fatal Sentry event per pass.
+				it('stops the quick reloads of a renderer that keeps failing to launch', async () => {
+					const { MAX_RENDERER_RELOADS } =
+						await import('../../../main/app-lifecycle/window-crash-handlers');
+					await fireRenderProcessGone('launch-failed', 1002, () => false);
+					const handler = webContentsEventHandlers.get('render-process-gone')!;
+					for (let i = 0; i < 10; i++) {
+						vi.advanceTimersByTime(1000);
+						handler({}, { reason: 'launch-failed', exitCode: 1002 });
+					}
 					vi.advanceTimersByTime(1000);
-					expect(mockWebContents.reload).not.toHaveBeenCalled();
+					expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS);
+				});
+
+				// Two exits for one death share the queued reload and one budget slot,
+				// so the renderer still gets every reload it is owed afterwards.
+				it('shares one queued reload between exits that arrive before it fires', async () => {
+					const { MAX_RENDERER_RELOADS } =
+						await import('../../../main/app-lifecycle/window-crash-handlers');
+					await fireRenderProcessGone('crashed', 139, () => false);
+					const handler = webContentsEventHandlers.get('render-process-gone')!;
+					handler({}, { reason: 'crashed', exitCode: 139 });
+					vi.advanceTimersByTime(1000);
+					expect(mockWebContents.reload).toHaveBeenCalledTimes(1);
+
+					for (let i = 1; i < MAX_RENDERER_RELOADS; i++) {
+						handler({}, { reason: 'crashed', exitCode: 139 });
+						vi.advanceTimersByTime(1000);
+					}
+					expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS);
+
+					handler({}, { reason: 'crashed', exitCode: 139 });
+					vi.advanceTimersByTime(1000);
+					expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS);
+				});
+
+				it.each([
+					['window', () => mockWindowInstance.isDestroyed.mockReturnValue(true)],
+					['webContents', () => mockWebContents.isDestroyed.mockReturnValue(true)],
+				])(
+					'does not reload a %s destroyed while its reload was pending',
+					async (_target, markDestroyed) => {
+						await fireRenderProcessGone('crashed', 139, () => false);
+						markDestroyed();
+						vi.advanceTimersByTime(1000);
+						expect(mockWebContents.reload).not.toHaveBeenCalled();
+					}
+				);
+
+				it('keeps reloading crashes that are spread out in time', async () => {
+					const { MAX_RENDERER_RELOADS, RENDERER_RELOAD_WINDOW_MS } =
+						await import('../../../main/app-lifecycle/window-crash-handlers');
+					await fireRenderProcessGone('crashed', 139, () => false);
+					const handler = webContentsEventHandlers.get('render-process-gone')!;
+					for (let i = 0; i < MAX_RENDERER_RELOADS + 2; i++) {
+						vi.advanceTimersByTime(RENDERER_RELOAD_WINDOW_MS);
+						handler({}, { reason: 'crashed', exitCode: 139 });
+					}
+					vi.advanceTimersByTime(1000);
+					expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 3);
+				});
+
+				// A headless host never sees the dead window, so giving up for good left
+				// Maestro looking connected while every renderer request timed out.
+				describe('recovery after the crash-loop give-up', () => {
+					const messagesFor = (text: string) =>
+						(sentryCaptureMessageMock.mock.calls as unknown[][]).filter(([m]) => m === text);
+
+					// Drives a launch-failed crash loop to the give-up. Returns the handler;
+					// the clock ends 10 s after the first exit, 7 s after the give-up.
+					async function driveCrashLoop(getIsQuitting: () => boolean = () => false) {
+						await fireRenderProcessGone('launch-failed', 1002, getIsQuitting);
+						// Let the lazily imported Sentry module load before the burst.
+						await vi.waitFor(() => expect(sentryCaptureMessageMock).toHaveBeenCalled());
+						const handler = webContentsEventHandlers.get('render-process-gone')!;
+						for (let i = 0; i < 10; i++) {
+							vi.advanceTimersByTime(1000);
+							handler({}, { reason: 'launch-failed', exitCode: 1002 });
+						}
+						return handler;
+					}
+
+					it('retries the reload on a doubling backoff', async () => {
+						const { MAX_RENDERER_RELOADS, RENDERER_RECOVERY_BASE_DELAY_MS } =
+							await import('../../../main/app-lifecycle/window-crash-handlers');
+						const handler = await driveCrashLoop();
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS);
+
+						// First retry lands one base delay after the give-up.
+						vi.advanceTimersByTime(RENDERER_RECOVERY_BASE_DELAY_MS - 10_000);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS);
+						vi.advanceTimersByTime(10_000);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 1);
+
+						// That reload dies too: the next retry waits twice as long.
+						handler({}, { reason: 'launch-failed', exitCode: 1002 });
+						vi.advanceTimersByTime(2 * RENDERER_RECOVERY_BASE_DELAY_MS - 1);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 1);
+						vi.advanceTimersByTime(1);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 2);
+					});
+
+					// MAESTRO-164/165: the give-up is reported once; retries add no events.
+					it('sends no Sentry event for a failed retry', async () => {
+						const { MAX_RENDERER_RELOADS, rendererRecoveryDelayMs } =
+							await import('../../../main/app-lifecycle/window-crash-handlers');
+						const handler = await driveCrashLoop();
+						// Each retry's reload dies as soon as it runs.
+						for (let i = 0; i < 5; i++) {
+							vi.advanceTimersByTime(rendererRecoveryDelayMs(i));
+							handler({}, { reason: 'launch-failed', exitCode: 1002 });
+						}
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 5);
+						await Promise.resolve();
+
+						expect(
+							messagesFor('Renderer crash loop, stopped reloading: launch-failed')
+						).toHaveLength(1);
+						expect(messagesFor('Renderer process gone: launch-failed')).toHaveLength(
+							MAX_RENDERER_RELOADS
+						);
+					});
+
+					it('treats a crash after the renderer recovered as a new crash', async () => {
+						const {
+							MAX_RENDERER_RELOADS,
+							RENDERER_RECOVERY_BASE_DELAY_MS,
+							RENDERER_RELOAD_WINDOW_MS,
+						} = await import('../../../main/app-lifecycle/window-crash-handlers');
+						const handler = await driveCrashLoop();
+						vi.advanceTimersByTime(RENDERER_RECOVERY_BASE_DELAY_MS);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 1);
+
+						// The recovered renderer stays up a full window, then crashes.
+						vi.advanceTimersByTime(RENDERER_RELOAD_WINDOW_MS);
+						handler({}, { reason: 'crashed', exitCode: 139 });
+						vi.advanceTimersByTime(1000);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS + 2);
+						await vi.waitFor(() =>
+							expect(messagesFor('Renderer process gone: crashed')).toHaveLength(1)
+						);
+					});
+
+					it('does not run a recovery reload once the app is quitting', async () => {
+						const { MAX_RENDERER_RELOADS, RENDERER_RECOVERY_BASE_DELAY_MS } =
+							await import('../../../main/app-lifecycle/window-crash-handlers');
+						let quitting = false;
+						await driveCrashLoop(() => quitting);
+						quitting = true;
+						vi.advanceTimersByTime(RENDERER_RECOVERY_BASE_DELAY_MS);
+						expect(mockWebContents.reload).toHaveBeenCalledTimes(MAX_RENDERER_RELOADS);
+					});
+
+					it('caps the backoff at one hour', async () => {
+						const {
+							rendererRecoveryDelayMs,
+							RENDERER_RECOVERY_BASE_DELAY_MS,
+							RENDERER_RECOVERY_MAX_DELAY_MS,
+						} = await import('../../../main/app-lifecycle/window-crash-handlers');
+						expect(RENDERER_RECOVERY_BASE_DELAY_MS).toBe(5 * 60_000);
+						expect(RENDERER_RECOVERY_MAX_DELAY_MS).toBe(60 * 60_000);
+						expect(rendererRecoveryDelayMs(0)).toBe(RENDERER_RECOVERY_BASE_DELAY_MS);
+						expect(rendererRecoveryDelayMs(1)).toBe(2 * RENDERER_RECOVERY_BASE_DELAY_MS);
+						expect(rendererRecoveryDelayMs(3)).toBe(8 * RENDERER_RECOVERY_BASE_DELAY_MS);
+						expect(rendererRecoveryDelayMs(4)).toBe(RENDERER_RECOVERY_MAX_DELAY_MS);
+						expect(rendererRecoveryDelayMs(40)).toBe(RENDERER_RECOVERY_MAX_DELAY_MS);
+					});
 				});
 			});
 
@@ -2338,6 +1620,32 @@ describe('app-lifecycle/window-manager', () => {
 					)
 				);
 			});
+
+			// MAESTRO-164/165: report a crash loop once, not once per failed launch.
+			it('reports a crash loop once instead of every failed launch', async () => {
+				const { MAX_RENDERER_RELOADS } =
+					await import('../../../main/app-lifecycle/window-crash-handlers');
+				await fireRenderProcessGone('launch-failed', 1002, () => false);
+				// Let the lazily imported Sentry module load before the burst.
+				await vi.waitFor(() => expect(sentryCaptureMessageMock).toHaveBeenCalled());
+				const handler = webContentsEventHandlers.get('render-process-gone')!;
+				// Each relaunch dies again once its reload fires.
+				for (let i = 0; i < 10; i++) {
+					vi.advanceTimersByTime(1000);
+					handler({}, { reason: 'launch-failed', exitCode: 1002 });
+				}
+
+				const messagesFor = (text: string) =>
+					(sentryCaptureMessageMock.mock.calls as unknown[][]).filter(([m]) => m === text);
+				await vi.waitFor(() =>
+					expect(messagesFor('Renderer crash loop, stopped reloading: launch-failed')).toHaveLength(
+						1
+					)
+				);
+				expect(messagesFor('Renderer process gone: launch-failed')).toHaveLength(
+					MAX_RENDERER_RELOADS
+				);
+			});
 		});
 	});
 
@@ -2345,27 +1653,8 @@ describe('app-lifecycle/window-manager', () => {
 	// default context menu from Electron, so guest-webview-security wires one onto
 	// the attached guest webContents. All actions target the guest, not the host.
 	describe('browser-tab context menu (#1065)', () => {
-		const baseDeps = {
-			isDevelopment: false,
-			preloadPath: '/path/to/preload.js',
-			rendererProductionUrl: 'app://app/index.html',
-			devServerUrl: 'http://localhost:5173',
-			useNativeTitleBar: false,
-			autoHideMenuBar: false,
-		};
-
-		// Attaches a browser-tab guest and returns its `context-menu` handler.
 		async function attachGuestAndGetContextMenuHandler() {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-			const windowManager = createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Parameters<
-					typeof createWindowManager
-				>[0]['windowStateStore'],
-				...baseDeps,
-			});
-			windowManager.createWindow();
-			const attachHandler = webContentsEventHandlers.get('did-attach-webview');
-			attachHandler?.({} as any, mockGuestWebContents as any);
+			await attachBrowserGuest();
 			return guestWebContentsEventHandlers.get('context-menu');
 		}
 
@@ -2600,8 +1889,6 @@ describe('app-lifecycle/window-manager', () => {
 	// and keeps its bare renderer URL ("exactly as before"); secondary windows
 	// self-identify via a ?windowId= query and are tracked in the registry.
 	describe('registry-backed creation', () => {
-		type Deps = WindowManagerDependencies;
-
 		function makeRegistry() {
 			return {
 				create: vi.fn(),
@@ -2623,18 +1910,13 @@ describe('app-lifecycle/window-manager', () => {
 			return { send, browserWindow };
 		}
 
-		async function makeManager(overrides: Partial<Deps> = {}) {
-			const { createWindowManager } = await import('../../../main/app-lifecycle/window-manager');
-			return createWindowManager({
-				windowStateStore: mockWindowStateStore as unknown as Deps['windowStateStore'],
-				isDevelopment: false,
-				preloadPath: '/path/to/preload.js',
-				rendererProductionUrl: 'app://app/index.html',
-				devServerUrl: 'http://localhost:5173',
-				useNativeTitleBar: false,
-				autoHideMenuBar: false,
+		async function makeRegistryManager(overrides: Partial<Deps> = {}) {
+			const registry = makeRegistry();
+			const windowManager = await makeWindowManager({
+				windowRegistry: registry as unknown as Deps['windowRegistry'],
 				...overrides,
 			});
+			return { registry, windowManager };
 		}
 
 		/** The most recently registered 'closed' handler on the created window. */
@@ -2645,15 +1927,12 @@ describe('app-lifecycle/window-manager', () => {
 		}
 
 		it('exposes createSecondaryWindow on the window manager', async () => {
-			const windowManager = await makeManager();
+			const windowManager = await makeWindowManager();
 			expect(typeof windowManager.createSecondaryWindow).toBe('function');
 		});
 
 		it('registers the primary window as isMain when a registry is provided', async () => {
-			const registry = makeRegistry();
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
-			});
+			const { registry, windowManager } = await makeRegistryManager();
 
 			windowManager.createWindow();
 
@@ -2664,10 +1943,7 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('keeps the primary renderer URL free of a windowId query (exactly as before)', async () => {
-			const registry = makeRegistry();
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
-			});
+			const { windowManager } = await makeRegistryManager();
 
 			windowManager.createWindow();
 
@@ -2675,15 +1951,12 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('works without a registry (primary is simply not tracked)', async () => {
-			const windowManager = await makeManager();
+			const windowManager = await makeWindowManager();
 			expect(() => windowManager.createWindow()).not.toThrow();
 		});
 
 		it('appends ?windowId= to a secondary renderer URL and registers it (isMain:false)', async () => {
-			const registry = makeRegistry();
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
-			});
+			const { registry, windowManager } = await makeRegistryManager();
 
 			windowManager.createSecondaryWindow(['agent-1', 'agent-2']);
 
@@ -2697,37 +1970,24 @@ describe('app-lifecycle/window-manager', () => {
 				sessionIds: string[];
 			};
 			expect(createArg).toMatchObject({ isMain: false, sessionIds: ['agent-1', 'agent-2'] });
-			// The id in the URL is exactly the id tracked in the registry.
 			expect(loadedUrl).toContain(`windowId=${createArg.windowId}`);
 		});
 
 		it('off-screen guards a secondary window the same as the primary', async () => {
-			const registry = makeRegistry();
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
-			});
+			const { windowManager } = await makeRegistryManager();
 
-			// -32000 is the Windows minimized-window sentinel; it must be repositioned
-			// so the secondary window can never spawn off every visible display.
 			windowManager.createSecondaryWindow(['agent-1'], { x: -32000, y: -32000 });
 
-			// Centered on the primary 1920x1080 work area for the default 1400x900 size.
 			expect(lastBrowserWindowOptions?.x).toBe(260);
 			expect(lastBrowserWindowOptions?.y).toBe(90);
 		});
 
 		it('restores a secondary window onto its still-connected secondary display', async () => {
-			// End-to-end "remember which display": a window saved on a still-present
-			// second monitor must spawn back on that monitor (coords kept), not be
-			// yanked to the primary. Two side-by-side 1920x1080 displays.
 			mockScreen.state.displays = [
 				{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
 				{ workArea: { x: 1920, y: 0, width: 1920, height: 1080 } },
 			];
-			const registry = makeRegistry();
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
-			});
+			const { windowManager } = await makeRegistryManager();
 
 			windowManager.createSecondaryWindow(['agent-1'], {
 				x: 2000,
@@ -2741,54 +2001,32 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('falls back the primary window to the primary display when its saved monitor is gone', async () => {
-			// The primary restore path (createWindow with saved bounds, used by
-			// restoreWindows) must honor the same off-screen guard: a monitor that has
-			// since been unplugged repositions the window onto the primary display.
-			const registry = makeRegistry();
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
-			});
+			const { windowManager } = await makeRegistryManager();
 
-			// Only the primary display exists (beforeEach reset); these bounds name a
-			// now-removed monitor to the right.
 			windowManager.createWindow({ bounds: { x: 2000, y: 100, width: 800, height: 600 } });
 
-			// Centered on the primary 1920x1080 work area for an 800x600 window.
 			expect(lastBrowserWindowOptions?.x).toBe(560);
 			expect(lastBrowserWindowOptions?.y).toBe(240);
 		});
 
 		it('allows reloading a secondary window to its own windowId URL, blocks others', async () => {
-			const registry = makeRegistry();
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
-			});
+			const { windowManager } = await makeRegistryManager();
 
 			windowManager.createSecondaryWindow(['agent-1']);
 			const loadedUrl = mockWindowInstance.loadURL.mock.calls.at(-1)?.[0] as string;
+			const navigateHandler = webContentsEventHandlers.get('will-navigate')!;
 
-			const willNavigateCall = mockWebContents.on.mock.calls.find(
-				(call: unknown[]) => call[0] === 'will-navigate'
-			);
-			const navigateHandler = willNavigateCall![1];
-
-			// The window's own entry URL (with ?windowId=) is allowed so a
-			// programmatic reload to the same URL is not blocked.
 			const allowed = { preventDefault: vi.fn() };
 			navigateHandler(allowed, loadedUrl);
 			expect(allowed.preventDefault).not.toHaveBeenCalled();
 
-			// The bare entry URL (a different document for this window) is blocked.
 			const blocked = { preventDefault: vi.fn() };
 			navigateHandler(blocked, 'app://app/index.html');
 			expect(blocked.preventDefault).toHaveBeenCalled();
 		});
 
 		it('removes a secondary window from the registry when it closes', async () => {
-			const registry = makeRegistry();
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
-			});
+			const { registry, windowManager } = await makeRegistryManager();
 
 			windowManager.createSecondaryWindow(['agent-1']);
 			const createArg = registry.create.mock.calls[0][0] as { windowId: string };
@@ -2801,9 +2039,7 @@ describe('app-lifecycle/window-manager', () => {
 		});
 
 		it('skips secondary-window registry cleanup on close while the app is quitting', async () => {
-			const registry = makeRegistry();
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
+			const { registry, windowManager } = await makeRegistryManager({
 				getIsQuitting: () => true,
 			});
 
@@ -2811,18 +2047,14 @@ describe('app-lifecycle/window-manager', () => {
 			lastClosedHandler()?.();
 
 			expect(registry.remove).not.toHaveBeenCalled();
-			// No ownership reclaim either - the registry dies with the process.
 			expect(registry.reclaimSessionsToPrimary).not.toHaveBeenCalled();
 		});
 
 		it('reclaims a closing secondary window agents into the primary BEFORE removing it', async () => {
-			const registry = makeRegistry();
+			const { registry, windowManager } = await makeRegistryManager();
 			registry.reclaimSessionsToPrimary.mockReturnValue({
 				movedSessionIds: ['agent-1'],
 				primaryWindowId: 'main',
-			});
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
 			});
 
 			windowManager.createSecondaryWindow(['agent-1']);
@@ -2830,8 +2062,6 @@ describe('app-lifecycle/window-manager', () => {
 
 			lastClosedHandler()?.();
 
-			// Reclaim runs against the still-registered window, THEN it is removed -
-			// so no agent is ever orphaned.
 			expect(registry.reclaimSessionsToPrimary).toHaveBeenCalledWith(createArg.windowId);
 			expect(registry.remove).toHaveBeenCalledWith(createArg.windowId);
 			const reclaimOrder = registry.reclaimSessionsToPrimary.mock.invocationCallOrder[0];
@@ -2839,73 +2069,43 @@ describe('app-lifecycle/window-manager', () => {
 			expect(reclaimOrder).toBeLessThan(removeOrder);
 		});
 
-		it('toasts the primary window when a closing secondary window had agents reclaimed', async () => {
-			const registry = makeRegistry();
+		it.each([
+			[
+				'toasts the primary window when a closing secondary window had agents reclaimed',
+				['agent-1', 'agent-2'],
+				'2 agents moved to main window',
+			],
+			[
+				'uses the singular noun when exactly one agent is reclaimed',
+				['agent-1'],
+				'1 agent moved to main window',
+			],
+			['does not toast when the closing secondary window owned no agents', [], null],
+		])('%s', async (_label, movedSessionIds, expectedMessage) => {
+			const { registry, windowManager } = await makeRegistryManager();
 			const primary = makePrimaryWithSend();
 			registry.reclaimSessionsToPrimary.mockReturnValue({
-				movedSessionIds: ['agent-1', 'agent-2'],
+				movedSessionIds,
 				primaryWindowId: 'main',
 			});
 			registry.getPrimary.mockReturnValue(primary as never);
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
-			});
 
-			windowManager.createSecondaryWindow(['agent-1', 'agent-2']);
+			windowManager.createSecondaryWindow(movedSessionIds);
 			lastClosedHandler()?.();
 
-			expect(primary.send).toHaveBeenCalledWith(
-				'remote:notifyToast',
-				expect.objectContaining({ message: '2 agents moved to main window' })
-			);
-		});
-
-		it('uses the singular noun when exactly one agent is reclaimed', async () => {
-			const registry = makeRegistry();
-			const primary = makePrimaryWithSend();
-			registry.reclaimSessionsToPrimary.mockReturnValue({
-				movedSessionIds: ['agent-1'],
-				primaryWindowId: 'main',
-			});
-			registry.getPrimary.mockReturnValue(primary as never);
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
-			});
-
-			windowManager.createSecondaryWindow(['agent-1']);
-			lastClosedHandler()?.();
-
-			expect(primary.send).toHaveBeenCalledWith(
-				'remote:notifyToast',
-				expect.objectContaining({ message: '1 agent moved to main window' })
-			);
-		});
-
-		it('does not toast when the closing secondary window owned no agents', async () => {
-			const registry = makeRegistry();
-			const primary = makePrimaryWithSend();
-			registry.reclaimSessionsToPrimary.mockReturnValue({
-				movedSessionIds: [],
-				primaryWindowId: 'main',
-			});
-			registry.getPrimary.mockReturnValue(primary as never);
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
-			});
-
-			windowManager.createSecondaryWindow([]);
-			lastClosedHandler()?.();
-
-			// The window is still removed, but there is nothing to announce.
-			expect(registry.remove).toHaveBeenCalled();
-			expect(primary.send).not.toHaveBeenCalled();
+			if (expectedMessage) {
+				expect(primary.send).toHaveBeenCalledWith(
+					'remote:notifyToast',
+					expect.objectContaining({ message: expectedMessage })
+				);
+			} else {
+				expect(registry.remove).toHaveBeenCalled();
+				expect(primary.send).not.toHaveBeenCalled();
+			}
 		});
 
 		it('does not initialize the auto-updater for secondary windows', async () => {
-			const registry = makeRegistry();
-			const windowManager = await makeManager({
-				windowRegistry: registry as unknown as Deps['windowRegistry'],
-			});
+			const { windowManager } = await makeRegistryManager();
 
 			windowManager.createSecondaryWindow(['agent-1']);
 
@@ -2913,94 +2113,119 @@ describe('app-lifecycle/window-manager', () => {
 		});
 	});
 
+	describe('window-shell-first creation (createWindowShell + loadWindow)', () => {
+		it('creates and hardens the primary dark shell without calling loadURL until loadWindow()', async () => {
+			const { WindowRegistry } = await import('../../../main/window-registry');
+			const registry = new WindowRegistry();
+			const windowManager = await makeWindowManager({ windowRegistry: registry });
+
+			const shell = windowManager.createWindowShell({
+				sessionIds: ['agent-1'],
+				bounds: { id: 'win-primary', x: 120, y: 140, width: 1300, height: 850 },
+			});
+
+			expect(shell.windowId).toBe('win-primary');
+			expect(shell.isMain).toBe(true);
+			expect(lastBrowserWindowOptions).toMatchObject({
+				x: 120,
+				y: 140,
+				width: 1300,
+				height: 850,
+				backgroundColor: '#0b0b0d',
+			});
+			// Security and lifecycle guards are wired immediately on shell creation.
+			expect(webContentsEventHandlers.has('will-attach-webview')).toBe(true);
+			expect(webContentsEventHandlers.has('will-navigate')).toBe(true);
+			// Registry knows about the primary immediately.
+			expect(registry.getPrimary()?.id).toBe('win-primary');
+			// Neither loadURL nor auto-updater has fired yet.
+			expect(mockWindowInstance.loadURL).not.toHaveBeenCalled();
+			expect(mockInitAutoUpdater).not.toHaveBeenCalled();
+
+			// Calling loadWindow() triggers loadURL once; repeated calls are idempotent.
+			windowManager.loadWindow(shell);
+			windowManager.loadWindow(shell);
+			expect(mockWindowInstance.loadURL).toHaveBeenCalledTimes(1);
+			expect(mockWindowInstance.loadURL).toHaveBeenCalledWith('app://app/index.html');
+		});
+
+		it('preserves showInactive demo behavior in createWindowShell()', async () => {
+			mockWindowStateStore.store.isMaximized = true;
+			const windowManager = await makeWindowManager({ showInactive: true });
+
+			windowManager.createWindowShell();
+
+			expect(lastBrowserWindowOptions?.show).toBe(false);
+			expect(mockWindowInstance.showInactive).toHaveBeenCalledTimes(1);
+			expect(mockWindowInstance.maximize).toHaveBeenCalledTimes(1);
+			expect(mockWindowInstance.loadURL).not.toHaveBeenCalled();
+		});
+
+		it('skips loadURL when the window shell was destroyed before loadWindow()', async () => {
+			const windowManager = await makeWindowManager();
+			const shell = windowManager.createWindowShell();
+			mockWindowInstance.isDestroyed.mockReturnValue(true);
+
+			windowManager.loadWindow(shell);
+
+			expect(mockWindowInstance.loadURL).not.toHaveBeenCalled();
+		});
+	});
+
 	// Display-configuration handling: saved bounds are validated against the
 	// current displays (via screen.getDisplayMatching) and an off-screen window
 	// (removed monitor / minimized sentinel) is repositioned onto the primary.
 	describe('resolveVisibleWindowPosition', () => {
-		it('returns undefined x/y when no position was saved (Electron places it)', async () => {
+		const PRIMARY = { workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
+
+		it.each([
+			[
+				'returns undefined x/y when no position was saved (Electron places it)',
+				null,
+				{ width: 800, height: 600 },
+				{},
+			],
+			[
+				'keeps on-screen saved coordinates as-is',
+				null,
+				{ x: 100, y: 100, width: 800, height: 600 },
+				{ x: 100, y: 100 },
+			],
+			[
+				'keeps coordinates on a secondary monitor that is still connected',
+				[PRIMARY, { workArea: { x: 1920, y: 0, width: 1920, height: 1080 } }],
+				{ x: 2000, y: 100, width: 800, height: 600 },
+				{ x: 2000, y: 100 },
+			],
+			[
+				'keeps coordinates on a monitor positioned to the left of primary (negative origin)',
+				[PRIMARY, { workArea: { x: -1920, y: 0, width: 1920, height: 1080 } }],
+				{ x: -1800, y: 100, width: 800, height: 600 },
+				{ x: -1800, y: 100 },
+			],
+			[
+				'repositions onto the primary display when the saved monitor was removed',
+				null,
+				{ x: 2000, y: 100, width: 800, height: 600 },
+				{ x: 560, y: 240 },
+			],
+			[
+				'repositions the Windows minimized sentinel (-32000) onto the primary',
+				null,
+				{ x: -32000, y: -32000, width: 1000, height: 600 },
+				{ x: 460, y: 240 },
+			],
+			[
+				'repositions a window whose title bar sits below the work area bottom margin',
+				null,
+				{ x: 100, y: 1050, width: 800, height: 600 },
+				{ x: 560, y: 240 },
+			],
+		])('%s', async (_label, displays, bounds, expected) => {
+			if (displays) mockScreen.state.displays = displays;
 			const { resolveVisibleWindowPosition } =
 				await import('../../../main/app-lifecycle/window-position');
-
-			expect(resolveVisibleWindowPosition({ width: 800, height: 600 })).toEqual({});
-		});
-
-		it('keeps on-screen saved coordinates as-is', async () => {
-			const { resolveVisibleWindowPosition } =
-				await import('../../../main/app-lifecycle/window-position');
-
-			expect(resolveVisibleWindowPosition({ x: 100, y: 100, width: 800, height: 600 })).toEqual({
-				x: 100,
-				y: 100,
-			});
-		});
-
-		it('keeps coordinates on a secondary monitor that is still connected', async () => {
-			// Two side-by-side 1920x1080 monitors; the window lives on the right one.
-			mockScreen.state.displays = [
-				{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
-				{ workArea: { x: 1920, y: 0, width: 1920, height: 1080 } },
-			];
-
-			const { resolveVisibleWindowPosition } =
-				await import('../../../main/app-lifecycle/window-position');
-
-			expect(resolveVisibleWindowPosition({ x: 2000, y: 100, width: 800, height: 600 })).toEqual({
-				x: 2000,
-				y: 100,
-			});
-		});
-
-		it('keeps coordinates on a monitor positioned to the left of primary (negative origin)', async () => {
-			// A monitor placed to the LEFT of the primary has a negative origin, so a
-			// window living on it is saved with negative x. This is the common
-			// real-world layout the positive-x case above does not exercise.
-			mockScreen.state.displays = [
-				{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
-				{ workArea: { x: -1920, y: 0, width: 1920, height: 1080 } },
-			];
-
-			const { resolveVisibleWindowPosition } =
-				await import('../../../main/app-lifecycle/window-position');
-
-			expect(resolveVisibleWindowPosition({ x: -1800, y: 100, width: 800, height: 600 })).toEqual({
-				x: -1800,
-				y: 100,
-			});
-		});
-
-		it('repositions onto the primary display when the saved monitor was removed', async () => {
-			// Only the primary remains; the window was saved on a now-unplugged
-			// monitor to the right (x:2000), so getDisplayMatching falls back to the
-			// primary and the reachability check fails.
-			const { resolveVisibleWindowPosition } =
-				await import('../../../main/app-lifecycle/window-position');
-
-			// Centered on the primary 1920x1080 work area for an 800x600 window.
-			expect(resolveVisibleWindowPosition({ x: 2000, y: 100, width: 800, height: 600 })).toEqual({
-				x: 560,
-				y: 240,
-			});
-		});
-
-		it('repositions the Windows minimized sentinel (-32000) onto the primary', async () => {
-			const { resolveVisibleWindowPosition } =
-				await import('../../../main/app-lifecycle/window-position');
-
-			expect(
-				resolveVisibleWindowPosition({ x: -32000, y: -32000, width: 1000, height: 600 })
-			).toEqual({ x: 460, y: 240 });
-		});
-
-		it('repositions a window whose title bar sits below the work area bottom margin', async () => {
-			const { resolveVisibleWindowPosition } =
-				await import('../../../main/app-lifecycle/window-position');
-
-			// y:1050 puts the title bar (≈1066) past the 1000px reachable limit on a
-			// 1080-tall work area, so the title bar can't be grabbed - reposition it.
-			expect(resolveVisibleWindowPosition({ x: 100, y: 1050, width: 800, height: 600 })).toEqual({
-				x: 560,
-				y: 240,
-			});
+			expect(resolveVisibleWindowPosition(bounds)).toEqual(expected);
 		});
 	});
 });

@@ -10,12 +10,14 @@ An agent that another agent may reach is its **peer**. The list of an agent's pe
 
 The feature has four parts. Each has its own section below.
 
-| Part                                            | What it is                                                         | Where you set it                                                      |
-| ----------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------- |
-| [Roster](#where-peers-come-from)                | Who one agent may reach, and how                                   | The **Peers** tab of Edit Agent                                       |
-| [Group defaults](#a-roster-for-new-agents)      | The roster a new agent in a group starts with                      | The **Peers** tab of Group Settings                                   |
-| [Consultation budget](#the-consultation-budget) | The most agent turns one of your messages can set in motion        | **Settings > General**                                                |
-| [Delegation Graph](#the-delegation-graph)       | Every roster drawn as one picture, which you can also edit by hand | The hamburger menu, Quick Actions, or an agent or group's right-click |
+| Part                                            | What it is                                                         | Where you set it                                  |
+| ----------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------- |
+| [Roster](#where-peers-come-from)                | Who one agent may reach, and how                                   | The **Peers** tab of Edit Agent                   |
+| [Group defaults](#a-roster-for-new-agents)      | The roster a new agent in a group starts with                      | The **Peers** tab of Group Settings               |
+| [Consultation budget](#the-consultation-budget) | The most agent turns one of your messages can set in motion        | **Settings > General**                            |
+| [Delegation Graph](#the-delegation-graph)       | Every roster drawn as one picture, which you can also edit by hand | Quick Actions, or an agent or group's right-click |
+
+Agent Delegation is part of every install. It is not an [Encore Feature](./encore-features), so there is nothing to switch on, and it works the same in the [web interface](./remote-control).
 
 ## Why It Exists
 
@@ -41,7 +43,7 @@ The two squares combine into four labels, which are the ones the agent reads:
 | off | lit | **Delegate only**                                                          |
 | off | off | **No access** (an exclusion, see [Precedence](#precedence-and-exclusions)) |
 
-A consult runs **as the peer**. It takes the peer's own model, Run on target, and gateway, so the answer is what the peer would have said. A hand-off from an agent is marked in that agent's transcript so you can see who reached whom.
+A consult runs **as the peer**. It takes the peer's own model, model source, and gateway, so the answer is what the peer would have said. A hand-off from an agent is marked in that agent's transcript so you can see who reached whom.
 
 ### A Relationship Has One Direction
 
@@ -63,13 +65,29 @@ The agent resolves names to agent IDs, checks existing grants, applies the autho
 
 ## Where Peers Come From
 
-Open **Edit Agent** (right-click an agent in the Left Bar, or `Cmd+K` then "Edit Agent") and go to the **Peers** tab. The same tab is in the New Agent dialog. Three sources feed a roster, and the tab has one control for each:
+Open **Edit Agent** (right-click an agent in the Left Bar, or `Cmd+K` then "Edit Agent") and go to the **Peers** tab. The same tab is in the New Agent dialog. Six sources feed a roster, and the tab has one control for each:
 
 - **Add Peer** adds an **explicit row**. Pick the agent, light R and/or W, and optionally write a note.
+- **All agents** is the **all-agents grant**: it covers every other agent, in any group or none, including agents you create later. Use it for an agent that coordinates the whole fleet.
+- **Group leads** is the **group leads grant**: it covers the [Group Lead](#group-leads) of every group.
+- **Sub-group leads** is the **sub-group leads grant**: it covers the leads of the groups nested directly in this agent's own group.
 - **Peers in my group** is one checkbox with its own R and W squares. It is the **group grant**: it covers every other agent in the same group.
 - **Worktree family** is the **worktree grant**, the same idea for worktrees: the worktree parent, the sibling worktrees, and this agent's own worktree children.
 
 The **note** on an explicit row is the hint the agent reads for when to reach that peer ("owns the billing schema, ask before changing a migration"). It is guidance, not a change to the access rule. Write notes the way you would brief a new teammate.
+
+A row picks one agent from a filterable list, and each agent can have only one row. **Add Peer** is disabled when there is nobody left to add: its tooltip reads "There are no other agents yet" or "Every other agent already has a row". The trash button on a row is **Remove peer**. Two row states carry a warning under the row:
+
+- A row for an agent that was deleted shows "Agent no longer exists" in the picker, and the warning "This agent no longer exists - the row grants nothing. Remove it or pick another agent."
+- A row with neither square lit shows "No access selected - this row excludes the agent, even when a grant above covers it." See [Precedence and Exclusions](#precedence-and-exclusions).
+
+### How peers see this agent
+
+The Peers tab also has the field **How peers see this agent**. Here an agent describes its own specialty and when to call on it, for example "Owns API design and backend services. Consult for endpoint contracts, data models, and service debugging." The text is shared with every agent that can reach this one as a peer, including group and worktree peers. It shows in their prompt as the **Specialty** column (see [What the Agent Sees](#what-the-agent-sees)).
+
+A note and a specialty answer different questions. The note is written on the roster of the agent that reaches out, about one peer. The specialty is written once on the peer itself, and every agent that can reach it reads the same text. Neither one changes who may reach whom.
+
+The field is in Edit Agent and the New Agent dialog. It is not in Group Settings, because it describes one agent, not a group. From the CLI, set it with `maestro-cli update-agent <agent> --peer-description "<text>"`, and pass an empty string to clear it. `maestro-cli show agent <agent>` prints it as **Peer description**. `maestro-cli list agents -d` prints every agent's specialty under its name (`peerDescription` in `--json`), and `list agents --reachable -d` lists only the agents the calling agent may reach, each with its access. The list is for finding the right agent; it grants nothing.
 
 ### Groups and worktrees are resolved live
 
@@ -80,22 +98,43 @@ The group and worktree checkboxes do not copy a list of agents. They store a gra
 - A group grant covers the agent's own group only. A group nested inside another is a separate team, and neither the parent group nor a child group is reached.
 - An agent that is in no group has nobody for the group grant to cover. The checkbox says so.
 
-When the group grant and the worktree grant both cover one peer, the peer gets the union of the two, so either one granting a square grants it.
+When more than one grant covers one peer, the peer gets the union of them, so any one granting a square grants it.
+
+## Group Leads
+
+A group can name one of its members its **Group Lead**: the group's gateway in your org structure. Set it in **Group Settings** (right-click a group, then "Group Settings...") on the **Peers** tab, under **Group Lead**. The lead carries a medal mark beside its name in the Left Bar, and it is drawn as a hub on the Delegation Graph.
+
+A lead changes who can reach whom only through the grants that name leads:
+
+- An agent with **Group leads** reaches the lead of every group. With that one grant, a coordinator reaches each team through its lead instead of through every member.
+- An agent with **Sub-group leads** reaches the leads of the groups nested directly in its own group. Give it to a parent group's lead, and nested groups become a chain of command.
+- The lead reaches its own team through its own **Peers in my group** grant, like any member. When the lead you pick has that grant off, Group Settings says so and offers to turn it on.
+
+Work handed to a lead goes on from there: the lead's turn runs with the lead's own peers, so it decides which member of its team takes the work. A peer that leads a group is marked "lead of" that group in the agent's peer table, and the lead itself is told that it leads.
+
+An `@mention` of a group still reaches every member of the group. To reach only the lead, mention the lead by name.
+
+A lead counts only while it is a member of its group. Move it out or delete it, and the group has no lead until you pick another one. Maestro never picks a member for you.
 
 ## Precedence and Exclusions
 
-The three sources are applied in this order:
+The sources are applied in this order:
 
 1. The **group grant** adds every other agent in the agent's group.
-2. The **worktree grant** adds the worktree family, merged with the group grant by union.
-3. An **explicit row** then **replaces** whatever the grants gave that peer. It does not add to them.
+2. The **worktree grant** adds the worktree family.
+3. The **sub-group leads grant** adds the leads of the groups nested in the agent's group.
+4. The **group leads grant** adds the lead of every group.
+5. The **all-agents grant** adds every other agent.
+6. An **explicit row** then **replaces** whatever the grants gave that peer. It does not add to them.
+
+Grants 2 to 5 merge with the grants above them by union.
 
 Because a row replaces rather than adds, one row can both raise and lower access:
 
 - A group grant of **R** plus a row of **R + W** for one agent gives that agent full access and leaves the others consult only.
 - A row with **neither square lit** is an **exclusion**. The group grant covers everyone else, and that one agent is left out. The Peers tab flags such a row so it is never mistaken for an empty one.
 
-Deleting a row is different from lighting no squares. Deleting restores whatever the group or worktree grant says about that agent. An exclusion keeps the agent out.
+Deleting a row is different from lighting no squares. Deleting restores whatever the grants say about that agent. An exclusion keeps the agent out.
 
 An agent is never its own peer, and a row that points at an agent that no longer exists resolves to nobody.
 
@@ -106,11 +145,13 @@ The roster is rendered into the agent's system prompt as a `## Peer Agents` sect
 ```markdown
 ## Peer Agents
 
-| Agent    | Agent ID    | Access             | Notes                  |
-| -------- | ----------- | ------------------ | ---------------------- |
-| Frontend | `a1b2c3...` | Consult + Delegate | Owns the checkout flow |
-| Docs     | `d4e5f6...` | Delegate only      |                        |
+| Agent    | Agent ID    | Access             | Specialty                  | Notes                  |
+| -------- | ----------- | ------------------ | -------------------------- | ---------------------- |
+| Frontend | `a1b2c3...` | Consult + Delegate | Owns the React web client. | Owns the checkout flow |
+| Docs     | `d4e5f6...` | Delegate only      |                            |                        |
 ```
+
+The **Specialty** column appears only when at least one peer has a [specialty](#how-peers-see-this-agent), and the **Notes** column only when at least one row has a note. An agent with no reachable peer gets no `## Peer Agents` section at all.
 
 Below the table the prompt teaches only the commands the roster allows, so an agent whose peers are all consult only is never shown the delegate command. It also tells the agent to decide for itself, from the notes and what it knows of each peer's scope, whether a peer is the right one to reach, and to tell you which peer it reached and why.
 
@@ -133,7 +174,9 @@ Do not confuse this with the group grant itself. They answer two different quest
 
 So a group default of "Peers in my group: R" gives every new agent a live group grant, and that is usually the one line a team needs.
 
-Editing a group's defaults does not change the agents already in it, unless you [publish](./features#publishing-a-save-to-existing-agents) the save. A publish **replaces** each agent's explicit rows with the group's rows. It does not merge them, and the publish dialog names that before you confirm. A group Maestro made for a git worktree family has no Group Settings.
+Editing a group's defaults does not change the agents already in it, unless you [publish](./features#publishing-a-save-to-existing-agents) the save. A publish **replaces** each agent's explicit rows with the group's rows. It does not merge them, and the publish dialog names that before you confirm. The **Published to** toast is the undo: click it to put back what the publish changed. The undo does not survive a restart of Maestro. A group Maestro made for a git worktree family has no Group Settings.
+
+From the CLI, read a group's defaults with `maestro-cli group-settings <group-id>`, and set its roster with the [same flags](#from-the-cli) on `maestro-cli update-group-settings <group-id>`. Add `--publish --yes` to write the change into the agents already in the group. The CLI has no undo for a publish.
 
 ## Group Chats and Moderators Have No Peers
 
@@ -151,13 +194,25 @@ The **consultation budget** is one number: the most consults and delegations tha
 | `0`          | Peer consults and delegations are switched off entirely.            |
 | `1` to `500` | A tighter or looser bound. There is no unlimited.                   |
 
-Change it in **Settings > General > Consultation Budget**, or from the CLI:
+Change it in **Settings > General > Consultation Budget**, in the field **Peer consults and delegations per message**, or from the CLI:
 
 ```bash
 maestro-cli settings set maxConsultationsPerTurn 10
 ```
 
-The agent is told how much is left as each turn starts, so it can ration its consults instead of finding the ceiling by hitting it. When the budget is spent, the next `ask` or `dispatch` is **refused by name**, with the count and the setting that controls it, so the agent knows the peer was never reached and does not mistake a refusal for an empty answer.
+The field takes a whole number from 0 to 500. A value set from the CLI is rounded down and held to that range, and a value that is not a number counts as the default, `25`.
+
+The agent is told how much is left as each turn starts, so it can ration its consults instead of finding the ceiling by hitting it. Its prompt carries a **Budget** line that says how many of the consults and delegations this message allows are left, that all of them are spent, or that the budget is 0 and peer consults are switched off.
+
+When the budget is spent, the next `ask` or `dispatch` is **refused by name**, so the agent knows the peer was never reached and does not mistake a refusal for an empty answer. Nothing is sent to the peer. The refusal reads one of these:
+
+| Case                                 | Message starts with                                                                                                                                                       |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The budget is `0`                    | "Peer consults and delegations are switched off, so nothing was sent: the consultation budget is 0."                                                                      |
+| The chain has spent the whole budget | "Consultation budget exhausted, so nothing was sent: the agents working on this message have spent _N_ of _N_ consults and delegations." It tells the agent not to retry. |
+| Maestro could not read the count     | "Consultation budget unavailable, so nothing was sent."                                                                                                                   |
+
+The first two end by naming the `maxConsultationsPerTurn` setting and where to change it. The third adds the reason the count could not be read.
 
 ## The Delegation Graph
 
@@ -167,14 +222,15 @@ The graph reads the same three sources the Peers tab writes, and in Edit it writ
 
 ### Opening It
 
-| Where              | How                                                             | Opens on              |
-| ------------------ | --------------------------------------------------------------- | --------------------- |
-| **Hamburger menu** | **Delegation Graph**                                            | Every agent           |
-| **Quick Actions**  | `Cmd+K` / `Ctrl+K`, then **Delegation Graph**                   | Every agent           |
-| **Quick Actions**  | `Cmd+K` / `Ctrl+K`, then **Delegation Graph:** and a group name | That group            |
-| **Left Bar**       | Right-click a group header, then **Delegation Graph**           | That group            |
-| **Left Bar**       | Right-click a linked agent, then **View Delegation Graph**      | Its connected cluster |
-| **CLI**            | `maestro-cli open delegation-graph [--group <group-id>]`        | Either of the two     |
+| Where             | How                                                                      | Opens on                |
+| ----------------- | ------------------------------------------------------------------------ | ----------------------- |
+| **Quick Actions** | `Cmd+K` / `Ctrl+K`, then **Delegation Graph**                            | Every agent             |
+| **Quick Actions** | `Cmd+K` / `Ctrl+K`, then **Delegation Graph:** and a group name          | That group              |
+| **Left Bar**      | Right-click a group header, then **Delegation Graph**                    | That group              |
+| **Left Bar**      | Right-click a linked agent, then **Agent Tools > View Delegation Graph** | Its connected cluster   |
+| **CLI**           | `maestro-cli open delegation-graph [--group <group-id>]`                 | Every agent, or a group |
+
+The Quick Actions list has one **Delegation Graph:** entry for every group, hidden groups and worktree groups included. The CLI opens every agent or one group. It cannot open an agent's cluster; open the graph and pick the agent instead. The CLI also accepts `delegation`, `delegations`, `peer-graph`, and `peers-graph` in place of `delegation-graph`.
 
 The graph has no keyboard shortcut by default. You can give it one in **Settings > Shortcuts** (see [Keyboard Shortcuts](./keyboard-shortcuts)).
 
@@ -184,7 +240,7 @@ The first control in the toolbar picks the **scope**: **All agents**, one group,
 
 A group's graph draws the agents of that group, and also any agent outside the group that an arrow joins to one of them. It does not draw an arrow between two agents that are both outside the group. Switch to **All agents** to see those.
 
-An agent's cluster follows both incoming and outgoing arrows, including indirect connections and agents in other groups. From the global view, select a linked agent and choose **Show cluster**, or double-click a node in View. **Show all agents** returns to the fleet. If the cluster's anchor agent is deleted, the graph returns to all agents.
+An agent's cluster follows both incoming and outgoing arrows, including indirect connections and agents in other groups. From the global view, select a linked agent and choose **Show cluster**, or double-click or right-click a node in View. While you are on a cluster, the scope list shows it as **Cluster:** and the agent's name. **Show all agents** returns to the fleet. If the cluster's anchor agent is deleted, the graph returns to all agents.
 
 **Hide unconnected** hides agents with no incoming or outgoing arrows in the current scope, in both View and Edit. It defaults to off and remembers your choice across scopes and reopening. It changes only what is shown. Agents you add in Edit remain visible so you can connect them; switching to View hides them until they have a relationship. If every agent is hidden, turn the filter off to show them again.
 
@@ -214,17 +270,19 @@ To learn more about one relationship or one agent:
 
 - **Hover an arrow in Edit** to read it as a sentence ("Backend may consult Frontend"), with the source that produced it and the note on the row.
 - **Click an agent** to highlight its relationships. A panel lists who it **can reach** and who it is **reachable by**, and has an **Open Peers tab** button that takes you to that agent's settings.
-- **Legend** in the toolbar explains the lines and cluster navigation, and counts the agents, arrows, and mutual pairs on screen. In Edit it also explains node borders.
+- **Legend** in the toolbar explains the lines and cluster navigation, and counts the agents, arrows, and mutual pairs on screen. In Edit it also explains node borders. The legend is open the first time, and the graph remembers whether you closed it.
 
 ### Arranging the Graph
 
 The toolbar wraps to fit the window. Its layout menu offers **Hierarchical** (top-down rows), **Force**, **Radial**, **Mind Map**, and **Lobes**, and shows **Manual** after you drag an agent. Use arrow keys to move through the menu, Enter to apply a layout, or Escape to close it. The global view defaults to **Lobes**, which groups linked communities, including disconnected clusters. Group and agent-cluster views default to **Hierarchical**. The graph remembers a layout you choose for each scope. **Fit** brings the whole graph into view, and the minimap provides an overview.
 
-Press **Cmd+E** / **Ctrl+E** to toggle View and Edit. In either mode, press **L** to cycle layouts, **F** to fit the graph, **S** to switch the scroll wheel between zoom and pan, and **+ / -** to increase or decrease node spacing. Hold **Shift** while scrolling to use the other scroll action. The legend includes clickable shortcut hints. **O** opens the selected agent's Peers tab; **Space** shows its connected cluster. In View, use the arrow keys to select agents. Shortcuts leave text fields and open relationship or confirmation editors alone. Unmodified shortcuts leave selectors alone, and cycling away from Manual asks before replacing your placement.
+Press **Cmd+E** / **Ctrl+E** to toggle View and Edit. In either mode, press **L** to cycle layouts, **F** to fit the graph, **S** to switch the scroll wheel between zoom and pan, and **+ / -** to increase or decrease node spacing. Hold **Shift** while scrolling to use the other scroll action. The **Scroll: Zoom** / **Scroll: Pan** button in the toolbar does the same as **S**, and the graph remembers your choice. The legend includes clickable shortcut hints. **O** opens the selected agent's Peers tab; **Space** shows its connected cluster. In View, use the arrow keys to select agents. Shortcuts leave text fields and open relationship or confirmation editors alone. Unmodified shortcuts leave selectors alone, and cycling away from Manual asks before replacing your placement.
 
 Edit layouts keep disconnected teams in separate blocks and reserve room for the full agent cards. Mind Map and Lobes preserve their branches and communities when making room for cards. Apply a layout again to rearrange a saved graph with this spacing. Dense mutual relationships can still cross; select an agent to dim unrelated edges or show its connected cluster to reduce the graph's scope.
 
-You can drag any agent to a new place, in either mode. The scope is then marked **Manual**, and Maestro leaves every agent where you put it. Positions are saved for each scope separately and are still there after you restart the app. Manual placement hides the algorithm's cluster outlines. **Reset layout** forgets the arrangement and returns to Lobes globally, or Hierarchical for a group or agent cluster.
+You can drag any agent to a new place, in either mode. The scope is then marked **Manual**, and Maestro leaves every agent where you put it. Positions are saved for each scope separately and are still there after you restart the app. Manual placement hides the algorithm's cluster outlines. **Reset layout** forgets the arrangement and returns to Lobes globally, or Hierarchical for a group or agent cluster. It asks first, and it is disabled while the scope has nothing saved.
+
+The layouts and positions are kept in the `delegationGraphLayouts` setting, one entry per scope: `all`, `group:<group-id>`, or `agent:<agent-id>`. Read them with `maestro-cli settings get delegationGraphLayouts`, and reset one scope with `maestro-cli settings reset delegationGraphLayouts.<scope key>`. An open graph picks up the change.
 
 Moving a box changes where an agent is drawn. It never changes who the agent can reach.
 
@@ -279,7 +337,7 @@ Turning off both squares on an arrow that exists does the same thing. The button
 
 #### Adding an agent to a group's graph
 
-A group's graph leaves out every agent that no arrow joins to the group, so there is no box to draw an arrow to. In Edit, the **Add agent** control in the toolbar lists those agents under the group each one is in. Pick one and it appears on the canvas.
+A group's graph leaves out every agent that no arrow joins to the group, so there is no box to draw an arrow to. In Edit, the **Add agent** control in the toolbar lists those agents under the group each one is in. Pick one and it appears on the canvas. You can also drag an agent from the Left Bar onto the canvas: the drop point reads "Drop to add" and the agent's name, or says the agent is already on this graph and selects it.
 
 Adding an agent to the graph **does not move it into the group** and changes nothing about it. It is a way to get a box to connect to:
 
@@ -302,29 +360,52 @@ maestro-cli update-agent Backend --peer-note "Frontend:owns the checkout flow"
 # Delete a row. This is not the same as :none
 maestro-cli update-agent Backend --remove-peer Docs
 
-# The two derived grants: r, w, rw, or off
+# The derived grants: r, w, rw, or off
 maestro-cli update-agent Backend --group-peers r --worktree-peers rw
+
+# Every other agent, now and later
+maestro-cli update-agent Coordinator --all-peers r
+
+# Group Leads: name a lead, then reach every lead (or the nested groups' leads)
+maestro-cli update-group-settings <group-id> --lead "Isabelle Quinn"
+maestro-cli update-agent Coordinator --lead-peers rw
+maestro-cli update-agent "Isabelle Quinn" --sub-lead-peers rw
 ```
 
-| Flag                               | Does                                                                                   |
-| ---------------------------------- | -------------------------------------------------------------------------------------- |
-| `--peer <agent>:<r\|w\|rw\|none>`  | Sets one explicit row. Repeatable.                                                     |
-| `--peer-note <agent>:<text>`       | Sets the note on a row. Repeatable. Needs a row, and empty text clears it.             |
-| `--remove-peer <agent>`            | Deletes a row, so the group and worktree grants apply to that agent again. Repeatable. |
-| `--group-peers <r\|w\|rw\|off>`    | Sets the group grant. `off` clears it.                                                 |
-| `--worktree-peers <r\|w\|rw\|off>` | Sets the worktree grant. `off` clears it.                                              |
+| Flag                               | Does                                                                                     |
+| ---------------------------------- | ---------------------------------------------------------------------------------------- |
+| `--peer <agent>:<r\|w\|rw\|none>`  | Sets one explicit row. Repeatable.                                                       |
+| `--peer-note <agent>:<text>`       | Sets the note on a row. Repeatable. Needs a row, and empty text clears it.               |
+| `--remove-peer <agent>`            | Deletes a row, so the grants apply to that agent again. Repeatable.                      |
+| `--group-peers <r\|w\|rw\|off>`    | Sets the group grant. `off` clears it.                                                   |
+| `--worktree-peers <r\|w\|rw\|off>` | Sets the worktree grant. `off` clears it.                                                |
+| `--all-peers <r\|w\|rw\|off>`      | Sets the all-agents grant. `off` clears it.                                              |
+| `--lead-peers <r\|w\|rw\|off>`     | Sets the group leads grant. `off` clears it.                                             |
+| `--sub-lead-peers <r\|w\|rw\|off>` | Sets the sub-group leads grant. `off` clears it.                                         |
+| `--peer-description <text>`        | Sets this agent's own [specialty](#how-peers-see-this-agent). An empty string clears it. |
 
-These flags are a **patch**: naming one peer leaves the other rows alone. The same flags work on `update-group-settings`, so a [group's defaults](#a-roster-for-new-agents) can be set the same way.
+These flags are a **patch**: naming one peer leaves the other rows alone. The roster flags (all but `--peer-description`) work on `update-group-settings` too, so a [group's defaults](#a-roster-for-new-agents) can be set the same way.
+
+`create-agent` takes `--peer`, `--peer-note`, `--group-peers`, `--worktree-peers`, `--all-peers`, `--lead-peers`, and `--sub-lead-peers` for the roster a new agent starts with. With `--group <group-id>`, the new agent starts from that group's defaults, its peers included, and the flags you pass override them. Add `--no-group-defaults` to create a bare agent in the group instead. `create-agent` has no `--peer-description`; set the specialty with `update-agent` after the agent exists.
+
+An edit that cannot be applied is refused, and nothing is written. The refusal is one of these:
+
+- "An agent cannot be its own peer."
+- `Peer "<id>" is not an agent.`
+- `"<id>" is both given access and removed in one edit.`
+- `"<id>" has a note and is removed in one edit.`
+- `"<id>" has no peer row to carry a note. Give it access in the same edit.`
 
 The graph's gestures are these same flags. The CLI has no drawing mode and does not need one:
 
-| On the graph                                | From the CLI                                 |
-| ------------------------------------------- | -------------------------------------------- |
-| Draw or change an arrow from A to B         | `update-agent A --peer B:<r\|w\|rw>`         |
-| Write or change its note                    | `update-agent A --peer-note "B:<text>"`      |
-| **Delete edge**                             | `update-agent A --remove-peer B`             |
-| **Exclude peer** or **Save as excluded**    | `update-agent A --peer B:none`               |
-| Open the graph, on every agent or one group | `open delegation-graph [--group <group-id>]` |
+| On the graph                                | From the CLI                                            |
+| ------------------------------------------- | ------------------------------------------------------- |
+| Draw or change an arrow from A to B         | `update-agent A --peer B:<r\|w\|rw>`                    |
+| Write or change its note                    | `update-agent A --peer-note "B:<text>"`                 |
+| **Delete edge**                             | `update-agent A --remove-peer B`                        |
+| **Exclude peer** or **Save as excluded**    | `update-agent A --peer B:none`                          |
+| Open the graph, on every agent or one group | `open delegation-graph [--group <group-id>]`            |
+| Pick a group's Group Lead (Group Settings)  | `update-group-settings <group-id> --lead <agent\|none>` |
 
 To answer "who can this agent reach?" without opening a modal, read it back:
 
@@ -353,3 +434,4 @@ It prints one block per agent, with the arrows that leave it and the agents that
 - [Groups](./features#groups) - Group Settings, the defaults a new agent starts with, and publishing them
 - [Git Worktrees](./git-worktrees) - the worktree family a worktree grant covers
 - [CLI Reference](./cli-reference) - the full flag list for `update-agent`, `show agent`, and `delegation graph`
+- [Keyboard Shortcuts](./keyboard-shortcuts#delegation-graph) - the keys inside the Delegation Graph, and how to give it a chord

@@ -17,10 +17,10 @@
  *      de-duped by session id).
  *   2. `peerAccessLabel` / `hasAnyPeerAccess` / `mergePeerAccess` - the words
  *      and the bit arithmetic for one access pair, shared by explicit rows and
- *      by the group and worktree grants.
+ *      by the derived grants (`PEER_GRANT_FIELDS`).
  *   3. `resolvePeerRoster` - who an agent's peers are right now. The one place
- *      the precedence between explicit rows, the group grant, and the worktree
- *      grant lives. `hasPeerGrant` is its cheap pre-check, and
+ *      the precedence between explicit rows and the derived grants (group,
+ *      worktree, sub-group leads, group leads, all agents) lives. `hasPeerGrant` is its cheap pre-check, and
  *      `resolvePeerRosterForPrompt` is the one call every system prompt
  *      builder makes, so the builders cannot disagree either.
  *   4. `formatPeerAgentsForPrompt` - the markdown block substituted into
@@ -30,15 +30,17 @@
  *      (`./consultBudget`) when the builder knows it.
  *
  * Unlike an Additional Directory, an explicit row with NEITHER bit set is not
- * inert. It is an exclusion: it overrides a group or worktree grant that would
- * otherwise cover that peer. Nothing here may drop such a row.
+ * inert. It is an exclusion: it overrides a group, worktree or all-agents grant
+ * that would otherwise cover that peer. Nothing here may drop such a row.
  *
  * This module is bundled into the renderer, so it imports nothing that reaches
  * `fs`, `os`, or Electron.
  */
 
 import { sanitizeDescriptionCell } from './additionalDirectories';
+import { DISPATCH_CALLBACK_TURN_RULE } from './agentDelegation';
 import { remainingConsultBudget, type ConsultBudgetStatus } from './consultBudget';
+import { resolveGroupLeads, type PeerRosterGroup } from './groupLead';
 import type { PeerAccess, PeerAgent } from './types';
 
 /**
@@ -47,8 +49,8 @@ import type { PeerAccess, PeerAgent } from './types';
  * row's squares survive).
  *
  * Rows with neither `read` nor `write` are KEPT. Here they are meaningful: an
- * explicit row with no access excludes that peer from a group or worktree
- * grant, so dropping it would silently hand the access back.
+ * explicit row with no access excludes that peer from a group, worktree or
+ * all-agents grant, so dropping it would silently hand the access back.
  *
  * Returns undefined when nothing survives, so the session field stays absent
  * rather than persisting an empty array on every agent.
@@ -89,8 +91,8 @@ export function hasAnyPeerAccess(access: PeerAccess): boolean {
 }
 
 /**
- * Union two access pairs. Used where the group grant and the worktree grant
- * both cover one peer: each is an additive statement by the same user about
+ * Union two access pairs. Used where more than one grant (group, worktree, all
+ * agents) covers one peer: each is an additive statement by the same user about
  * the same peer, so either one granting a bit grants it.
  */
 export function mergePeerAccess(a: PeerAccess, b: PeerAccess): PeerAccess {
@@ -152,7 +154,7 @@ export function parsePeerAccessWord(word: string): PeerAccess | undefined {
 }
 
 /**
- * Read the word a derived grant (the group or the worktree checkbox) takes:
+ * Read the word a derived grant (the group, worktree or all-agents checkbox) takes:
  * `r`, `w`, `rw`, or `off`. `off` is `null`, which clears the field. A grant
  * with neither bit set would grant nothing, so `none` is not a grant word.
  * Returns undefined for anything else.
@@ -176,7 +178,7 @@ export interface PeerAgentEdits {
 	notes?: Array<{ sessionId: string; description: string }>;
 	/**
 	 * Rows to delete outright. Unlike a row with no access, which excludes the
-	 * peer, deleting restores whatever a group or worktree grant says.
+	 * peer, deleting restores whatever a group, worktree or all-agents grant says.
 	 */
 	remove?: string[];
 }
@@ -354,6 +356,43 @@ export function parsePeerAgentEdits(
 }
 
 /**
+ * Read a whole list of explicit rows that arrived over a wire (a Federation
+ * host taking a hosted agent's rows): `null` (no rows) or a list of
+ * `{ sessionId, read, write, description? }`, normalized the way a form save
+ * is. An empty list reads as `null`, so the field stays absent.
+ */
+export function parsePeerAgentRows(
+	raw: unknown
+): { ok: true; peerAgents: PeerAgent[] | null } | { ok: false; error: string } {
+	if (raw === null) return { ok: true, peerAgents: null };
+	if (!Array.isArray(raw)) return { ok: false, error: 'peerAgents must be a list or null.' };
+	const rows: PeerAgent[] = [];
+	for (const row of raw) {
+		if (
+			!isRecord(row) ||
+			typeof row.sessionId !== 'string' ||
+			!row.sessionId.trim() ||
+			typeof row.read !== 'boolean' ||
+			typeof row.write !== 'boolean' ||
+			(row.description !== undefined && typeof row.description !== 'string')
+		) {
+			return {
+				ok: false,
+				error:
+					'Each peerAgents entry needs a sessionId, read and write (and an optional description).',
+			};
+		}
+		rows.push({
+			sessionId: row.sessionId,
+			read: row.read,
+			write: row.write,
+			...(typeof row.description === 'string' ? { description: row.description } : {}),
+		});
+	}
+	return { ok: true, peerAgents: normalizePeerAgents(rows) ?? null };
+}
+
+/**
  * Read a derived grant that arrived over a wire: `null` (off) or a pair with at
  * least one bit set. A pair with neither bit grants nothing, so storing one
  * would only look like a grant in the settings form.
@@ -378,8 +417,12 @@ export interface ResolvedPeer extends PeerAccess {
 	/** Live display name, resolved now rather than persisted. */
 	name: string;
 	description?: string;
+	/** The peer's own advertised specialty, separate from the caller's note. */
+	peerDescription?: string;
 	/** Which grant produced this peer, for UI provenance and logging. */
-	source: 'explicit' | 'group' | 'worktree';
+	source: 'explicit' | 'group' | 'worktree' | 'subLead' | 'lead' | 'all';
+	/** The name of the group this peer leads, when it is a Group Lead (`./groupLead`). */
+	leadOf?: string;
 }
 
 /**
@@ -390,6 +433,9 @@ export interface ResolvedPeer extends PeerAccess {
 export const PEER_GRANT_LABELS: Record<PeerGrantSource, string> = {
 	group: 'Peers in my group',
 	worktree: 'Worktree family',
+	subLead: 'Sub-group leads',
+	lead: 'Group leads',
+	all: 'All agents',
 };
 
 /** A derived grant: a source of peers that has no row behind it. */
@@ -405,23 +451,92 @@ export type GrantedPeer = ResolvedPeer & { source: PeerGrantSource };
 export interface PeerRosterInput {
 	id: string;
 	name: string;
+	peerDescription?: string;
 	groupId?: string;
 	parentSessionId?: string;
 	peerAgents?: PeerAgent[];
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
+	subLeadPeerAccess?: PeerAccess;
+	leadPeerAccess?: PeerAccess;
+	allPeerAccess?: PeerAccess;
 }
 
 /**
- * The three stored sources of an agent's peer roster, as a settings form hands
- * them to a save: the explicit rows (already through `normalizePeerAgents`),
- * the group grant and the worktree grant. An absent field means that source
- * is off, so a save writes all three and a cleared one is removed.
+ * The stored grant fields, one per derived source. Code that walks the grants
+ * (validation, sync, equality, the settings forms) reads this list, so a new
+ * grant is one entry here and one in `PEER_GRANT_SOURCE_OF_FIELD`.
  */
-export type PeerGrants = Pick<
-	PeerRosterInput,
-	'peerAgents' | 'groupPeerAccess' | 'worktreePeerAccess'
->;
+export const PEER_GRANT_FIELDS = [
+	'groupPeerAccess',
+	'worktreePeerAccess',
+	'subLeadPeerAccess',
+	'leadPeerAccess',
+	'allPeerAccess',
+] as const;
+
+/** One stored grant field of an agent. */
+export type PeerGrantField = (typeof PEER_GRANT_FIELDS)[number];
+
+/** The grant source each stored field produces. */
+export const PEER_GRANT_SOURCE_OF_FIELD: Record<PeerGrantField, PeerGrantSource> = {
+	groupPeerAccess: 'group',
+	worktreePeerAccess: 'worktree',
+	subLeadPeerAccess: 'subLead',
+	leadPeerAccess: 'lead',
+	allPeerAccess: 'all',
+};
+
+/** An agent's derived grants as one map. An absent field is that grant switched off. */
+export type PeerGrantAccessMap = Partial<Record<PeerGrantField, PeerAccess>>;
+
+/**
+ * Copy an agent's derived grants into a map a form can edit, each pair cloned
+ * so the form never mutates the record it was opened on.
+ */
+export function peerGrantAccessMap(source: PeerGrantAccessMap | undefined): PeerGrantAccessMap {
+	const map: PeerGrantAccessMap = {};
+	for (const field of PEER_GRANT_FIELDS) {
+		const access = source?.[field];
+		if (access) map[field] = { ...access };
+	}
+	return map;
+}
+
+/** `grants` with one grant set, or removed when `access` is undefined (switched off). */
+export function withPeerGrant(
+	grants: PeerGrantAccessMap,
+	field: PeerGrantField,
+	access: PeerAccess | undefined
+): PeerGrantAccessMap {
+	const next = { ...grants };
+	if (access) next[field] = access;
+	else delete next[field];
+	return next;
+}
+
+/**
+ * Every grant field written explicitly, absent ones as `undefined`, so a save
+ * that spreads it clears a grant the form switched off instead of leaving the
+ * stored one behind.
+ */
+export function writtenPeerGrantFields(
+	grants: PeerGrantAccessMap
+): Record<PeerGrantField, PeerAccess | undefined> {
+	return Object.fromEntries(PEER_GRANT_FIELDS.map((field) => [field, grants[field]])) as Record<
+		PeerGrantField,
+		PeerAccess | undefined
+	>;
+}
+
+/**
+ * The stored sources of an agent's peer roster, as a settings form hands them
+ * to a save: the explicit rows (already through `normalizePeerAgents`) and
+ * every derived grant. An absent field means that source is off, so a save
+ * writes every one and a cleared one is removed. The agent's own advertised
+ * specialty travels with these fields from the Peers tab.
+ */
+export type PeerGrants = Pick<PeerRosterInput, 'peerAgents' | 'peerDescription' | PeerGrantField>;
 
 /**
  * The agent a roster is resolved FOR. Its own name is never read (a roster
@@ -431,8 +546,8 @@ export type PeerGrants = Pick<
 export type PeerRosterSubject = Omit<PeerRosterInput, 'name'>;
 
 /**
- * Whether any of an agent's three sources could put a peer in its roster: an
- * explicit row with access, or a group or worktree grant with access. A row
+ * Whether any of an agent's sources could put a peer in its roster: an
+ * explicit row with access, or a derived grant with access. A row
  * with neither bit set does not count by itself, because an exclusion with no
  * grant to exclude from yields nobody.
  *
@@ -443,85 +558,101 @@ export type PeerRosterSubject = Omit<PeerRosterInput, 'name'>;
 export function hasPeerGrant(session: PeerRosterSubject): boolean {
 	return (
 		!!session.peerAgents?.some(hasAnyPeerAccess) ||
-		(!!session.groupPeerAccess && hasAnyPeerAccess(session.groupPeerAccess)) ||
-		(!!session.worktreePeerAccess && hasAnyPeerAccess(session.worktreePeerAccess))
+		PEER_GRANT_FIELDS.some((field) => {
+			const grant = session[field];
+			return !!grant && hasAnyPeerAccess(grant);
+		})
 	);
 }
 
 /**
- * Resolve the peers an agent may reach right now, from its three stored
- * sources and the live agent list. Nothing here is persisted: the roster is
- * rebuilt each time, so moving an agent into a group, renaming it, or deleting
- * it reshapes the roster with no further configuration.
+ * Resolve the peers an agent may reach right now, from its stored sources, the
+ * live agent list and the group list (for Group Leads, `./groupLead`). Nothing
+ * here is persisted: the roster is rebuilt each time, so moving an agent into a
+ * group, renaming it, picking a new lead, or deleting it reshapes the roster
+ * with no further configuration.
  *
- * Precedence, in this order:
+ * Precedence, in this order. The derived grants are applied narrowest first;
+ * a peer a narrower grant already covers gets the UNION of the access pairs and
+ * keeps the narrower source, so provenance names the specific grant:
  *
  *   1. The group grant adds every other agent in the agent's own group.
  *   2. The worktree grant adds the worktree family: the agent's worktree
  *      parent, its sibling worktree children, and its own worktree children.
- *      A peer both grants cover gets the UNION of the two access pairs and
- *      keeps `source: 'group'`.
- *   3. An explicit row REPLACES whatever the grants gave that peer. It does
+ *   3. The sub-group leads grant adds the lead of every group nested directly
+ *      in the agent's own group (`Group.parentGroupId`).
+ *   4. The group leads grant adds the lead of every group.
+ *   5. The all-agents grant adds every other agent, including agents created
+ *      after it was set.
+ *   6. An explicit row REPLACES whatever the grants gave that peer. It does
  *      not union with them. That is what lets a row lower a peer's access, and
  *      what makes a row with neither bit set an exclusion.
- *   4. A peer left with no access is dropped, and so is the agent itself.
+ *   7. A peer left with no access is dropped, and so is the agent itself.
  *
  * A row whose session id matches no live agent is dropped instead of rendered
  * as a dead name. The result is sorted by name so the prompt table is stable.
+ * A peer that leads a group carries that group's name in `leadOf`.
  *
  * The group grant covers the agent's OWN `groupId` only. A group can sit
  * inside another (`Group.parentGroupId`), and this deliberately reaches
  * neither the parent group nor a child group: "peers in my group" means the
- * agents listed beside this one, and a nested group is a separate team.
+ * agents listed beside this one, and a nested group is a separate team. Its
+ * lead is what the sub-group leads grant reaches.
  */
 export function resolvePeerRoster(
 	session: PeerRosterSubject,
-	allSessions: readonly PeerRosterInput[]
+	allSessions: readonly PeerRosterInput[],
+	groups: readonly PeerRosterGroup[] = []
 ): ResolvedPeer[] {
 	if (!hasPeerGrant(session)) return [];
 
 	const roster = new Map<string, ResolvedPeer>();
 	const others = allSessions.filter((other) => other.id !== session.id);
+	const leads = resolveGroupLeads(groups, allSessions);
 
-	const { groupId, groupPeerAccess, worktreePeerAccess, parentSessionId } = session;
+	const { groupId, parentSessionId } = session;
 
-	if (groupPeerAccess && groupId) {
+	const grant = (
+		access: PeerAccess | undefined,
+		source: PeerGrantSource,
+		covers: (other: PeerRosterInput) => boolean
+	): void => {
+		if (!access) return;
 		for (const other of others) {
-			if (other.groupId !== groupId) continue;
-			roster.set(other.id, {
-				sessionId: other.id,
-				name: other.name,
-				read: groupPeerAccess.read,
-				write: groupPeerAccess.write,
-				source: 'group',
-			});
-		}
-	}
-
-	if (worktreePeerAccess) {
-		for (const other of others) {
-			// The parent, then the siblings (guarded: two agents with no parent at
-			// all are not siblings), then this agent's own worktree children.
-			const isFamily =
-				(!!parentSessionId &&
-					(other.id === parentSessionId || other.parentSessionId === parentSessionId)) ||
-				other.parentSessionId === session.id;
-			if (!isFamily) continue;
-			const fromGroup = roster.get(other.id);
+			if (!covers(other)) continue;
+			const narrower = roster.get(other.id);
 			roster.set(
 				other.id,
-				fromGroup
-					? { ...fromGroup, ...mergePeerAccess(fromGroup, worktreePeerAccess) }
+				narrower
+					? { ...narrower, ...mergePeerAccess(narrower, access) }
 					: {
 							sessionId: other.id,
 							name: other.name,
-							read: worktreePeerAccess.read,
-							write: worktreePeerAccess.write,
-							source: 'worktree',
+							read: access.read,
+							write: access.write,
+							source,
 						}
 			);
 		}
-	}
+	};
+
+	grant(groupId ? session.groupPeerAccess : undefined, 'group', (o) => o.groupId === groupId);
+	// The parent, then the siblings (guarded: two agents with no parent at all
+	// are not siblings), then this agent's own worktree children.
+	grant(
+		session.worktreePeerAccess,
+		'worktree',
+		(o) =>
+			(!!parentSessionId && (o.id === parentSessionId || o.parentSessionId === parentSessionId)) ||
+			o.parentSessionId === session.id
+	);
+	grant(
+		groupId ? session.subLeadPeerAccess : undefined,
+		'subLead',
+		(o) => leads.get(o.id)?.parentGroupId === groupId
+	);
+	grant(session.leadPeerAccess, 'lead', (o) => leads.has(o.id));
+	grant(session.allPeerAccess, 'all', () => true);
 
 	// Explicit rows go last and replace the whole entry. Normalized first, so a
 	// list that was never cleaned resolves the way its persisted form would.
@@ -541,11 +672,20 @@ export function resolvePeerRoster(
 
 	return [...roster.values()]
 		.filter(hasAnyPeerAccess)
+		.map((peer) => {
+			const peerDescription = liveById.get(peer.sessionId)?.peerDescription?.trim();
+			const leadOf = leads.get(peer.sessionId)?.name;
+			return {
+				...peer,
+				...(peerDescription ? { peerDescription } : {}),
+				...(leadOf ? { leadOf } : {}),
+			};
+		})
 		.sort((a, b) => a.name.localeCompare(b.name) || a.sessionId.localeCompare(b.sessionId));
 }
 
 /**
- * What the group and worktree grants ALONE give an agent for one peer: its
+ * What the derived grants ALONE give an agent for one peer: its
  * roster with the explicit rows set aside. Undefined when no grant reaches
  * that peer.
  *
@@ -561,9 +701,10 @@ export function resolvePeerRoster(
 export function resolveGrantedPeer(
 	session: PeerRosterSubject,
 	allSessions: readonly PeerRosterInput[],
-	peerId: string
+	peerId: string,
+	groups: readonly PeerRosterGroup[] = []
 ): GrantedPeer | undefined {
-	return resolvePeerRoster({ ...session, peerAgents: undefined }, allSessions).find(
+	return resolvePeerRoster({ ...session, peerAgents: undefined }, allSessions, groups).find(
 		(peer): peer is GrantedPeer => peer.sessionId === peerId && peer.source !== 'explicit'
 	);
 }
@@ -576,16 +717,17 @@ export function resolveGrantedPeer(
  * Every builder of the Maestro system prompt calls this and nothing else, each
  * with its own way to read the agent list (the renderer's store, the main
  * process's store, the CLI's sessions file). The grants come from `session`,
- * the record of the agent being spawned. `readAgents` runs only past the
- * `hasPeerGrant` guard, so an agent with no peers costs one check per spawn
- * and not a read of every agent.
+ * the record of the agent being spawned. `readAgents` and `readGroups` run only
+ * past the `hasPeerGrant` guard, so an agent with no peers costs one check per
+ * spawn and not a read of every agent.
  */
 export function resolvePeerRosterForPrompt(
 	session: PeerRosterSubject,
-	readAgents: () => readonly PeerRosterInput[]
+	readAgents: () => readonly PeerRosterInput[],
+	readGroups: () => readonly PeerRosterGroup[]
 ): ResolvedPeer[] | undefined {
 	if (!hasPeerGrant(session)) return undefined;
-	return resolvePeerRoster(session, readAgents());
+	return resolvePeerRoster(session, readAgents(), readGroups());
 }
 
 /** One stored explicit row, with the live name of the agent it points at. */
@@ -598,7 +740,7 @@ export interface PeerConfigurationRow extends PeerAccess {
 	description: string | null;
 }
 
-/** One derived grant (group or worktree) as stored. */
+/** One derived grant as stored. */
 export interface PeerGrantReport extends PeerAccess {
 	/** True when the grant is set and carries at least one bit. */
 	on: boolean;
@@ -623,6 +765,9 @@ export interface PeerConfigurationReport {
 	rows: PeerConfigurationRow[];
 	groupGrant: PeerGrantReport;
 	worktreeGrant: PeerGrantReport;
+	subLeadGrant: PeerGrantReport;
+	leadGrant: PeerGrantReport;
+	allGrant: PeerGrantReport;
 	roster: ResolvedPeerReport[];
 }
 
@@ -640,7 +785,8 @@ function describePeerGrant(grant: PeerAccess | undefined): PeerGrantReport {
  */
 export function describePeerConfiguration(
 	session: PeerRosterInput,
-	allSessions: readonly PeerRosterInput[]
+	allSessions: readonly PeerRosterInput[],
+	groups: readonly PeerRosterGroup[] = []
 ): PeerConfigurationReport {
 	const nameById = new Map(allSessions.map((other) => [other.id, other.name]));
 	const rows = (normalizePeerAgents(session.peerAgents) ?? []).map(
@@ -653,7 +799,7 @@ export function describePeerConfiguration(
 			description: row.description ?? null,
 		})
 	);
-	const roster = resolvePeerRoster(session, allSessions).map(
+	const roster = resolvePeerRoster(session, allSessions, groups).map(
 		(peer): ResolvedPeerReport => ({
 			...peer,
 			access: peerAccessLabel(peer),
@@ -664,6 +810,9 @@ export function describePeerConfiguration(
 		rows,
 		groupGrant: describePeerGrant(session.groupPeerAccess),
 		worktreeGrant: describePeerGrant(session.worktreePeerAccess),
+		subLeadGrant: describePeerGrant(session.subLeadPeerAccess),
+		leadGrant: describePeerGrant(session.leadPeerAccess),
+		allGrant: describePeerGrant(session.allPeerAccess),
 		roster,
 	};
 }
@@ -689,6 +838,11 @@ export interface PeerPromptOptions {
 	 * sentence is then left out, never replaced by a placeholder.
 	 */
 	budget?: ConsultBudgetStatus;
+	/**
+	 * The name of the group this agent leads (`groupLedBy()` in `./groupLead`).
+	 * The block then tells it that work for its group comes through it.
+	 */
+	leadsGroup?: string;
 }
 
 /**
@@ -736,27 +890,33 @@ export function formatPeerAgentsForPrompt(
 	const reachable = peers.filter(hasAnyPeerAccess);
 	if (reachable.length === 0) return '';
 
-	// Only widen the table with a Notes column when at least one peer carries a
-	// description - otherwise the block stays the lean three-column table.
+	// Only add optional columns when a peer carries that kind of description.
 	const hasNotes = reachable.some((p) => p.description?.trim());
+	const hasSpecialties = reachable.some((p) => p.peerDescription?.trim());
 	const canConsult = reachable.some((p) => p.read);
 	const canDelegate = reachable.some((p) => p.write);
 
 	const rows = reachable
 		.map((p) => {
-			const cells = [sanitizeDescriptionCell(p.name), `\`${p.sessionId}\``, peerAccessLabel(p)];
+			const name = p.leadOf ? `${p.name} (lead of ${p.leadOf})` : p.name;
+			const cells = [sanitizeDescriptionCell(name), `\`${p.sessionId}\``, peerAccessLabel(p)];
+			if (hasSpecialties) cells.push(sanitizeDescriptionCell(p.peerDescription ?? ''));
 			if (hasNotes) cells.push(sanitizeDescriptionCell(p.description ?? ''));
 			return `| ${cells.join(' | ')} |`;
 		})
 		.join('\n');
 
-	const header = hasNotes
-		? '| Agent | Agent ID | Access | Notes |\n| ----- | -------- | ------ | ----- |'
-		: '| Agent | Agent ID | Access |\n| ----- | -------- | ------ |';
+	const columns = ['Agent', 'Agent ID', 'Access'];
+	if (hasSpecialties) columns.push('Specialty');
+	if (hasNotes) columns.push('Notes');
+	const separators = ['-----', '--------', '------', ...columns.slice(3).map(() => '-----')];
+	const header = `| ${columns.join(' | ')} |\n| ${separators.join(' | ')} |`;
 
 	const cli = options.cliCommand?.trim() || 'maestro-cli';
 	const self = options.agentId?.trim() || '<your-agent-id>';
 	const budgetLine = consultBudgetLine(options.budget);
+	const leadsGroup = options.leadsGroup?.trim();
+	const hasLeads = reachable.some((p) => p.leadOf);
 
 	const howTo = [
 		// `--from` is left off on purpose: `ask` defaults it to the agent the
@@ -770,11 +930,21 @@ export function formatPeerAgentsForPrompt(
 		// tab, so `dispatch` refuses `--notify-on-complete` without a tab.
 		...(canDelegate
 			? [
-					`- **Delegate** (access includes \`Delegate\`): \`${cli} dispatch <agent-id> "<task>" --new-tab --notify-on-complete ${self}\` hands the work to a new tab of the peer and wakes you with a turn when it finishes. Use it when you are handing off work rather than asking a question.`,
+					`- **Delegate** (access includes \`Delegate\`): \`${cli} dispatch <agent-id> "<task>" --new-tab --notify-on-complete ${self}\` hands the work to a new tab of the peer and wakes you with a turn when it finishes. Use it when you are handing off work rather than asking a question. ${DISPATCH_CALLBACK_TURN_RULE}`,
 				]
 			: []),
 		...(budgetLine ? [budgetLine] : []),
-		`- Decide for yourself, from ${hasNotes ? 'the Notes column and ' : ''}what you know of a peer's scope, whether it is the right one to reach. Reaching outside this roster on your own is out of bounds. Say so instead. If the user asks to configure collaboration, read \`${cli} prompts get _maestro-cli\` for the setup procedure. Ask about unresolved access and direction before changing grants; never widen access merely to complete a task. After a user-authorized change, verify the live roster with \`${cli} show agent ${self} --json\` before using it: this table is a snapshot.`,
+		...(leadsGroup
+			? [
+					`- **You lead ${sanitizeDescriptionCell(leadsGroup)}.** Agents outside the group bring its work to you. Decide which member of your team is the right one for it, delegate or consult accordingly, and report back to whoever asked; do the work yourself only when no member fits.`,
+				]
+			: []),
+		...(hasLeads
+			? [
+					'- A peer marked "lead of" a group is that group\'s gateway: bring work meant for that group to its lead, and let the lead route it to the right member.',
+				]
+			: []),
+		`- Decide for yourself, from ${hasSpecialties ? 'the Specialty column, ' : ''}${hasNotes ? 'the Notes column and ' : ''}what you know of a peer's scope, whether it is the right one to reach. Reaching outside this roster on your own is out of bounds. Say so instead. If the user asks to configure collaboration, read \`${cli} prompts get _maestro-cli\` for the setup procedure. Ask about unresolved access and direction before changing grants; never widen access merely to complete a task. After a user-authorized change, verify the live roster with \`${cli} show agent ${self} --json\` before using it: this table is a snapshot.`,
 		'- Tell the user which peer you reached and why, so a consult or a delegation never happens invisibly.',
 	].join('\n');
 
@@ -786,6 +956,7 @@ The Conductor has authorized you to reach these agents on your own, without bein
 - **Consult only** - ask the peer questions; never put work into it.
 - **Delegate only** - hand the peer work; never ask it a question.
 ${hasNotes ? '\nThe Notes column is a hint from the Conductor on what a peer is for or when to use it; treat it as guidance, not as a change to the access rule.\n' : ''}
+${hasSpecialties ? "\nThe Specialty column is each peer's own advertised description. Use it to choose a peer; it does not change the access rule.\n" : ''}
 ${header}
 ${rows}
 

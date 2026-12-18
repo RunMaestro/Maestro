@@ -193,14 +193,14 @@ The unit and the image set `MAESTRO_SERVER_MODE=1`, so a Cue agent does not inhe
 
 - system variables (`PATH`, `HOME`, `USER`, `LANG`, `TMPDIR` and the like), proxy and TLS trust variables (`HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS` and the like), and common toolchain homes;
 - every name starting with `LC_`, `XDG_`, `SSH_` or `MAESTRO_`;
-- the provider names Maestro knows: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `MAX_THINKING_TOKENS`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CODEX_HOME`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT`, `FACTORY_API_KEY`, `FACTORY_PROJECT_DIR`, `FACTORY_DISABLE_KEYRING`, `FACTORY_LOG_FILE`, `COPILOT_HOME`, `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`;
+- the provider names Maestro knows: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `MAX_THINKING_TOKENS`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CODEX_HOME`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT`, `FACTORY_API_KEY`, `FACTORY_PROJECT_DIR`, `FACTORY_DISABLE_KEYRING`, `FACTORY_LOG_FILE`, `COPILOT_HOME`, `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `GROK_HOME`, `GROK_AUTH_PATH`, `GROK_AUTH`, `XAI_API_KEY`, `GEMINI_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_GEMINI_BASE_URL`, `AGY_CLI_DISABLE_AUTO_UPDATE`, `ANTIGRAVITY_PYTHON`, `GOOGLE_GENAI_USE_VERTEXAI`;
 - the names you list, comma separated, in `MAESTRO_SERVER_ENV_ALLOW`;
 - the agent's declared secrets.
 
-Everything else stays with the engine. A key that passes reaches the agents of every provider, not only its own. A provider key not in the list (for example an OpenCode `GEMINI_API_KEY`, or the AWS or Google credentials behind `CLAUDE_CODE_USE_BEDROCK` and `CLAUDE_CODE_USE_VERTEX`) needs a line such as:
+Everything else stays with the engine. A key that passes reaches the agents of every provider, not only its own. A provider key not in the list (for example an OpenCode `OPENROUTER_API_KEY`, or the AWS or Google credentials behind `CLAUDE_CODE_USE_BEDROCK` and `CLAUDE_CODE_USE_VERTEX`) needs a line such as:
 
 ```bash
-MAESTRO_SERVER_ENV_ALLOW=GEMINI_API_KEY,AWS_PROFILE,AWS_REGION
+MAESTRO_SERVER_ENV_ALLOW=OPENROUTER_API_KEY,AWS_PROFILE,AWS_REGION
 ```
 
 On a VM these variables go in `/etc/maestro/maestro.env` (`sudo nano /etc/maestro/maestro.env`, one `KEY=value` per line). In a container they go in an env file passed with `--env-file maestro.env`, or `env_file` in Compose.
@@ -285,13 +285,15 @@ Each workspace in a bundle is bound to a folder that must already exist, usually
 sudo -H -u maestro git clone https://github.com/acme/app.git /srv/maestro/app
 
 # A pipeline
-sudo -H -u maestro maestro-cli bundle import /tmp/pipeline.zip --workspace app=/srv/maestro/app
+sudo -H -u maestro maestro-cli bundle import /tmp/pipeline.zip --workspace app=/srv/maestro/app --start-active
 
 # An agent, with its playbooks and Auto Run documents
-sudo -H -u maestro maestro-cli bundle import /tmp/agent.zip --workspace app=/srv/maestro/app
+sudo -H -u maestro maestro-cli bundle import /tmp/agent.zip --workspace app=/srv/maestro/app --start-active
 ```
 
 The zip must be readable by the `maestro` user, so copy it somewhere like `/tmp` first.
+
+An import is safe by default. Without `--start-active`, every subscription arrives switched off, and `cue engine check` then reports `nothing-to-run`. Add `--allow-shell` for a bundle with shell command steps, `--allow-mcp` for one with MCP servers, and `--allow-executables` for one with executable skill scripts; without them, such a bundle is refused. A risky subscription setting stops the import with exit code `6` until you approve it. See [Sharing Pipelines and Agents](./maestro-cue-bundles#from-the-command-line) and [Cue Safety and Limits](./maestro-cue-safety).
 
 ### Import in a container
 
@@ -302,12 +304,12 @@ docker run --rm -v maestro-work:/srv/maestro --entrypoint git \
 docker run --rm \
   -v maestro-home:/var/lib/maestro -v maestro-work:/srv/maestro \
   -v "$PWD/pipeline.zip:/tmp/pipeline.zip:ro" \
-  maestro-cue bundle import /tmp/pipeline.zip --workspace app=/srv/maestro/app
+  maestro-cue bundle import /tmp/pipeline.zip --workspace app=/srv/maestro/app --start-active
 
 docker run --rm \
   -v maestro-home:/var/lib/maestro -v maestro-work:/srv/maestro \
   -v "$PWD/agent.zip:/tmp/agent.zip:ro" \
-  maestro-cue bundle import /tmp/agent.zip --workspace app=/srv/maestro/app
+  maestro-cue bundle import /tmp/agent.zip --workspace app=/srv/maestro/app --start-active
 ```
 
 Then list what landed:
@@ -346,7 +348,7 @@ docker run --rm --env-file maestro.env \
 
 - **Disabled subscriptions are ignored.** A subscription with `enabled: false` adds no gap: it needs no `gh`, webhook secret, provider binary or target agent until it is enabled. A `cue.yaml` that does not parse is still reported.
 - **One owner per workspace.** When several agents share a workspace, only the owner runs its unpinned subscriptions, so only the owner is checked for them: the agent named by `settings.owner_agent_id` (id, or display name), else the first agent listed. If `owner_agent_id` matches no agent there, or more than one by name, the engine runs none of them and the check reports it as a `cue-config` gap naming the setting and the workspace. A subscription with `agent_id` runs only on that agent, and only when the agent's own workspace holds it; one pinned to an agent in another workspace is reported as `unknown-agent`. An exported agent that does not own its workspace brings only the subscriptions pinned to it and no `owner_agent_id`, so it runs on the server what it ran on the desktop (see [Agents that share a workspace](./maestro-cue-bundles#agents-that-share-a-workspace)).
-- **Nothing to run.** A data directory with no agents, or with agents but no enabled subscription on any of them, has a `nothing-to-run` gap: the check exits 1, `--require-ready` refuses to start, and `/readyz` answers 503. That is almost always a bundle that was never imported. An exported agent brings its own subscriptions, if it had any. A server that only runs agents on demand needs no engine: leave the service off.
+- **Nothing to run.** A data directory with no agents, or with agents but no enabled subscription on any of them, has a `nothing-to-run` gap: the check exits 1, `--require-ready` refuses to start, and `/readyz` answers 503. That is almost always a bundle that was never imported, or one imported without `--start-active`, which leaves every subscription switched off. An exported agent brings its own subscriptions, if it had any. A server that only runs agents on demand needs no engine: leave the service off.
 - **`install.sh --enable`** runs the check before it enables the service. On `nothing-to-run` it still installs everything, leaves the service disabled, says why, and exits 3. Any other gap is left to the service, which judges secrets in its own environment.
 - **Not checked:** whether a provider or `gh` is signed in. Run one turn to prove a sign-in (see [Run an exported agent on demand](#run-an-exported-agent-on-demand)).
 
@@ -557,6 +559,7 @@ Before the `2xx`, nothing is recorded. A crash while Maestro is still checking a
 ### Limits
 
 - From the stop signal until the engine exits, including after a second stop signal cuts the drain short, the listener stays open: a delivery to a path it listens on (with the right secret or signature) is answered `503` with `Retry-After: 30` and nothing is recorded, so the sender should retry. The listener closes as the engine exits. A stopped engine has no listener at all, and the connection is refused (a proxy answers `502`).
+- SusFactor is optional until it is connected. With no `ODIN_API_TOKEN`, an account 0DIN refuses (401 or 403), or an API that cannot be reached, the event runs unscreened: the log says so and the run's event payload carries `susfactorUnscreened` with the reason. `susfactor_fail_mode` applies only when a connected SusFactor returns no usable score. A score at or above the threshold always blocks, and a managed policy that requires the scan still blocks when SusFactor is not connected.
 - The SusFactor check runs before the answer, so a slow 0DIN call delays it (each call gives up after 3 to 5 seconds). A sender that stops waiting first (GitHub waits 10 seconds) records a failure although the delivery runs; its retry is then a duplicate and fires nothing.
 - A full queue drops its oldest event, and `queue_size: 0` drops a delivery that arrives while the agent is busy. A subscription with no prompt, or a fan-out target that does not exist, does not run. Each of these is logged, and the delivery still counts as handled.
 - After a crash (not a drain), a queued delivery that has waited longer than its subscription's `timeout_minutes` by the time Maestro is back is dropped as stale and shown as timed out in the activity log. A drain stamps the queue so that rule does not apply.
@@ -595,6 +598,21 @@ Debug output (the `[CueDebug]` lines printed when a `cue.yaml` reloads) is left 
 
 `sudo systemctl stop maestro-cue` and `docker stop -t 120 maestro-cue` drain: new events are queued, active runs get up to 90 seconds to finish, and whatever is queued runs after the next start. A run still starting when it is stopped (loading, or waiting on its SSH connection) is cancelled and never starts its agent, and the engine waits for it before it exits. A second stop signal cuts the drain short. A script that stops the engine with `maestro-cli cue engine stop` should pass `--wait-ms 120000`, since that command waits only 5 seconds by default.
 
+### Safety rules on a server
+
+The engine keeps to the same [safety rules](./maestro-cue-safety) as the desktop, with one difference: nobody is there to approve a run, so a run that the desktop would pause is blocked at once. The run history records it as blocked, and the log names the rule. By default (the Balanced preset) a connected SusFactor that gives no score blocks the item too.
+
+- Read and change the preset with `maestro-cli cue policy preset get --data-dir /var/lib/maestro/data` and `preset set`.
+- Grant an override before you start the engine, for example `maestro-cli cue policy waive cue.risk.shell-untrusted-payload --scope subscription --subscription triage --reason "Reviewed" --data-dir /var/lib/maestro/data`.
+- A critical override needs a signing key. If the server has no OS credential store, pass `--policy-key-file <path>` (a key file with mode `0400` or `0600`).
+- `maestro-cli cue policy audit --data-dir ...` lists every decision, and `cue susfactor list --data-dir ...` lists quarantined items.
+
+### Notifications to a webhook
+
+A server has no window for toasts. Start the engine with `--notify-webhook <url>` to have it POST a JSON notice to that URL for every `action: notify` run (`cue.notify`), every run that failed on an expired agent login (`agent.auth_expired`), and every run a safety rule blocked (`cue.policy_blocked`).
+
+The URL must be `http://` or `https://`. The engine refuses a URL that points at a loopback, private, link-local, or cloud metadata address, and a plain `http://` URL with a user name and password. It sends to the address it checked and does not follow redirects. To allow a private target, approve `cue.risk.outbound-webhook-target`.
+
 ### Sleep and pause
 
 If the host sleeps or the engine is paused (a VM suspend, a closed laptop lid, `kill -STOP`) for 2 minutes or more, the engine notices within 30 seconds of waking and catches up: each interval (`time.heartbeat`) and scheduled (`time.scheduled`) trigger that came due during the gap runs once, however many times it came due, and GitHub triggers poll straight away. A trigger whose own timer already ran after the wake is not run a second time, and an interval trigger's next run comes one interval after its catch-up. The log shows one `Sleep detected` line with the length of the gap. A clock set backward catches up nothing, and neither does an engine that is stopping.
@@ -606,7 +624,7 @@ Import needs the engine stopped: it refuses while one is running against the dat
 ```bash
 # VM
 sudo systemctl stop maestro-cue
-sudo -H -u maestro maestro-cli bundle import /tmp/new.zip --workspace app=/srv/maestro/app
+sudo -H -u maestro maestro-cli bundle import /tmp/new.zip --workspace app=/srv/maestro/app --start-active
 sudo -H -u maestro sh -c 'set -a; . /etc/maestro/maestro.env; set +a; exec maestro-cli cue engine check'
 sudo systemctl start maestro-cue
 
@@ -615,7 +633,7 @@ docker stop -t 120 maestro-cue
 docker run --rm \
   -v maestro-home:/var/lib/maestro -v maestro-work:/srv/maestro \
   -v "$PWD/new.zip:/tmp/new.zip:ro" \
-  maestro-cue bundle import /tmp/new.zip --workspace app=/srv/maestro/app
+  maestro-cue bundle import /tmp/new.zip --workspace app=/srv/maestro/app --start-active
 docker start maestro-cue
 ```
 

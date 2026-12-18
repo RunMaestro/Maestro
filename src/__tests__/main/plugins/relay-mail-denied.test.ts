@@ -20,9 +20,6 @@ vi.mock('electron', () => ({
 	app: { getPath: () => path.resolve('/fixture/private-data') },
 	utilityProcess: { fork },
 }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 vi.mock('../../../main/plugins/plugin-manager-singleton', () => ({
 	getActivePluginManager: () => active.manager,
 	isPluginsFeatureEnabled: () => true,
@@ -51,8 +48,11 @@ import type {
 } from '../../../main/web-server/handlers/messageHandlers/types';
 import { RELAY_PUBLISHER_KEY } from '../../../shared/plugins/relay-identity';
 
-const source = fs.readFileSync(path.join(__dirname, '../../../main/index.ts'), 'utf8');
-const sf = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
+const source = fs.readFileSync(
+	path.join(__dirname, '../../../main/plugins/bootstrap-plugins.ts'),
+	'utf8'
+);
+const sf = ts.createSourceFile('bootstrap-plugins.ts', source, ts.ScriptTarget.Latest, true);
 const owner = 'fixture-relay-agent';
 const proofBase = path.resolve('/fixture/private-data');
 
@@ -307,7 +307,7 @@ describe('Relay authenticated MCP actual host path', () => {
 							},
 						} as MessageHandlerContext;
 						if (message.type === 'plugins_list_tools')
-							handlePluginsListTools(ctx, client, message as WebClientMessage);
+							await handlePluginsListTools(ctx, client, message as WebClientMessage);
 						else await handlePluginsCallTool(ctx, client, message as WebClientMessage);
 						return response as T;
 					},
@@ -404,4 +404,87 @@ it('keeps ordinary verified tool admission independent of unavailable sealed plu
 		admit({ id: 'sh.maestro.relay', source: '/fixture', manifest: { permissions: [] } })
 	).not.toThrow();
 	expect(unavailable).not.toHaveBeenCalled();
+});
+
+it('automatic context transfer enters the composer with unattended provenance', () => {
+	const text = fs.readFileSync(path.join(__dirname, '../../../renderer/App.tsx'), 'utf8');
+	const file = ts.createSourceFile(
+		'App.tsx',
+		text,
+		ts.ScriptTarget.Latest,
+		true,
+		ts.ScriptKind.TSX
+	);
+	let effect: ts.CallExpression | undefined;
+	const visit = (node: ts.Node): void => {
+		if (
+			ts.isCallExpression(node) &&
+			node.expression.getText(file) === 'useEffect' &&
+			node.arguments[0]?.getText(file).includes('autoSendOnActivate')
+		)
+			effect = node;
+		ts.forEachChild(node, visit);
+	};
+	visit(file);
+	expect(effect).toBeDefined();
+	// Execute the actual App admission effect, including its delayed target checks.
+	const run = new Function(
+		'activeSession',
+		'getActiveTab',
+		'updateAiTab',
+		'setTimeout',
+		'useSessionStore',
+		'activeSessionIdRef',
+		'processInput',
+		'clearTimeout',
+		`return (${effect!.arguments[0].getText(file)})();`
+	);
+	const session = { id: owner, aiTabs: [{ id: 'fixture-tab', autoSendOnActivate: true }] };
+	const processInput = vi.fn();
+	run(
+		session,
+		(s: typeof session) => s.aiTabs[0],
+		vi.fn(),
+		(callback: () => void) => {
+			callback();
+			return 1;
+		},
+		{ getState: () => ({ sessions: [session] }) },
+		{ current: owner },
+		processInput,
+		vi.fn()
+	);
+	expect(processInput).toHaveBeenCalledWith(undefined, { querySource: 'auto' });
+});
+
+it.each([
+	{ querySource: 'user', unattended: false },
+	{ querySource: 'auto', unattended: true },
+	{ querySource: 'cue', unattended: true },
+	{ querySource: undefined, unattended: true },
+])('desktop proof admission preserves $querySource provenance', ({ querySource, unattended }) => {
+	const text = fs.readFileSync(
+		path.join(__dirname, '../../../main/ipc/handlers/process/handle-spawn.ts'),
+		'utf8'
+	);
+	const file = ts.createSourceFile('handle-spawn.ts', text, ts.ScriptTarget.Latest, true);
+	let issuance: ts.CallExpression | undefined;
+	const visit = (node: ts.Node): void => {
+		if (
+			ts.isCallExpression(node) &&
+			node.expression.getText(file) === 'pluginToolRunIdentity.issue'
+		)
+			issuance = node;
+		ts.forEachChild(node, visit);
+	};
+	visit(file);
+	expect(issuance?.arguments.length).toBe(4);
+	// Execute the actual shipped admission expression, not a copied boolean policy.
+	const stamp = new Function('config', `return ${issuance!.arguments[3].getText(file)}`);
+	const run = pluginToolRunIdentity.issue(owner, undefined, undefined, stamp({ querySource }));
+	try {
+		expect(pluginToolRunIdentity.resolveVerified(run).unattended).toBe(unattended);
+	} finally {
+		pluginToolRunIdentity.revoke(run);
+	}
 });

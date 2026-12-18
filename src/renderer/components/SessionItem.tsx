@@ -1,17 +1,22 @@
 import { useHasHeadlessActivity } from '../stores/headlessActivityStore';
 import React, { memo } from 'react';
+import { shallow } from 'zustand/shallow';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
 import {
 	Activity,
 	GitBranch,
 	Bot,
 	Bookmark,
 	AlertCircle,
-	Server,
 	FolderTree,
 	ChevronRight,
+	Award,
+	Crown,
 	Pin,
+	Terminal,
 } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
+import { revealActiveProps } from '../hooks/ui/useRevealActiveItem';
 import { LongPressable, longPressMouseEvent } from './shared/LongPressable';
 import { GroupPill } from './ui/GroupPill';
 import { WorktreePill } from './ui/WorktreePill';
@@ -20,19 +25,41 @@ import { StartupCommandIndicator } from './SessionList/StartupCommandIndicator';
 import { WizardIndicator } from './SessionList/WizardIndicator';
 import { AgentVoiceIndicator } from './SessionList/AgentVoiceIndicator';
 import { WindowBadge } from './SessionList/WindowBadge';
+import { AgentModePill } from './SessionList/AgentModePill';
 import { AutoRunErrorBadge } from './SessionList/AutoRunErrorBadge';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
-import { useSettingsStore } from '../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { useSessionStore } from '../stores/sessionStore';
+import { groupLedBy } from '../../shared/groupLead';
 import { useSessionHasActiveOutage } from '../stores/retryStore';
 import { useBatchStore } from '../stores/batchStore';
 import { useAutoResumeEntry } from '../stores/autoRunResumeStore';
 import { useSessionIsBeingConsulted } from '../stores/crossAgentInFlightStore';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { COLORBLIND_STATUS_COLORS } from '../constants/colorblindPalettes';
-import { getConnectingColor } from '../utils/theme';
-import { hasUnreadVisibleTab } from '../utils/tabHelpers';
+import { activeStatusHalo, getConnectingColor } from '../utils/theme';
+import { isImeComposing } from '../utils/ime';
+import { getTabDisplayName, hasUnreadVisibleTab } from '../utils/tabHelpers';
+import { studioActivityAge } from '../utils/studioThreads';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { inlineErrorText } from '../../shared/failureScreen';
 import type { Session, Group, Theme } from '../types';
+
+/**
+ * The active tab and the most recent activity for a Studio agent row.
+ * Null when the agent has no AI tab.
+ */
+function studioRecent(session: Session): { tabName: string; at: number | null } | null {
+	const tabs = session.aiTabs ?? [];
+	const tab = tabs.find((t) => t.id === session.activeTabId) ?? tabs[0];
+	if (!tab) return null;
+	let at: number | null = null;
+	for (const t of tabs) {
+		const last = t.logs[t.logs.length - 1]?.timestamp;
+		if (last !== undefined && (at === null || last > at)) at = last;
+	}
+	return { tabName: getTabDisplayName(tab), at };
+}
 
 // ============================================================================
 // SessionItem - Unified session item component for all list contexts
@@ -52,12 +79,22 @@ export function hasNoClaudeProviderSession(session: Session): boolean {
 	return !session.aiTabs?.some((tab) => tab.agentSessionId);
 }
 
+/** Status labels from getEnhancedStatusColor that mean "an agent is working". */
+const STUDIO_BUSY_LABELS: Record<string, true> = {
+	'Auto Run active': true,
+	'Answering a consult': true,
+	'Running headless turn': true,
+	Thinking: true,
+	'Running command': true,
+};
+
 /**
  * Maps session state (plus batch / disconnected overrides) to a status color,
- * an animation flag, and a human-readable label used for the status dot tooltip.
+ * an `active` flag (draws the static busy glow), and a human-readable label
+ * used for the status dot tooltip.
  *
  * Special cases:
- * - `isInBatch`: always warning + pulse (Auto Run takes precedence over agent state)
+ * - `isInBatch`: always warning + busy halo (Auto Run takes precedence over agent state)
  * - `isBeingConsulted`: a cross-agent `@mention` runs under a synthetic process
  *   id and a hidden tab, so it never reaches `session.state` - without this the
  *   agent draws a green "Ready" dot for the whole time it is working
@@ -71,7 +108,7 @@ export function getEnhancedStatusColor(
 	hasActiveOutage: boolean = false,
 	isBeingConsulted: boolean = false,
 	hasHeadlessActivity: boolean = false
-): { color: string; animate: boolean; label: string } {
+): { color: string; active: boolean; label: string } {
 	const success = colorBlindMode ? COLORBLIND_STATUS_COLORS.success : theme.colors.success;
 	const warning = colorBlindMode ? COLORBLIND_STATUS_COLORS.warning : theme.colors.warning;
 	const error = colorBlindMode ? COLORBLIND_STATUS_COLORS.error : theme.colors.error;
@@ -80,14 +117,14 @@ export function getEnhancedStatusColor(
 		: getConnectingColor(theme);
 
 	// Agent Resilience: an active outage (auto-retry backing off) is a "stuck,
-	// needs attention" state. Pulsing orange, ranked above batch/agent state so a
+	// needs attention" state. Orange with the busy halo, ranked above batch/agent state so a
 	// stalled agent is unmistakable in the Left Bar.
 	if (hasActiveOutage) {
-		return { color: connecting, animate: true, label: 'Auto-retrying (stuck)' };
+		return { color: connecting, active: true, label: 'Auto-retrying (stuck)' };
 	}
 
 	if (isInBatch) {
-		return { color: warning, animate: true, label: 'Auto Run active' };
+		return { color: warning, active: true, label: 'Auto Run active' };
 	}
 
 	// Ranked ABOVE the hollow-dot signal on purpose. A consult spawns into a tab
@@ -97,20 +134,20 @@ export function getEnhancedStatusColor(
 	// exists to show. Ranked BELOW the agent's own `busy`, which keeps its more
 	// specific "Thinking" / "Running command" label; both draw the same dot.
 	if (isBeingConsulted && session.state !== 'busy') {
-		return { color: warning, animate: true, label: 'Answering a consult' };
+		return { color: warning, active: true, label: 'Answering a consult' };
 	}
 
 	if (hasHeadlessActivity) {
-		return { color: warning, animate: true, label: 'Running headless turn' };
+		return { color: warning, active: true, label: 'Running headless turn' };
 	}
 
 	if (hasNoClaudeProviderSession(session)) {
-		return { color: theme.colors.textDim, animate: false, label: 'No active Claude session' };
+		return { color: theme.colors.textDim, active: false, label: 'No active Claude session' };
 	}
 
 	switch (session.state) {
 		case 'idle':
-			return { color: success, animate: false, label: 'Ready' };
+			return { color: success, active: false, label: 'Ready' };
 		case 'busy':
 			// `busySource` separates an agent turn from a shell command run in the
 			// same row. Both are legitimately busy, but only the AI one is counted
@@ -118,17 +155,17 @@ export function getEnhancedStatusColor(
 			// Left Bar look like it is lying when the pill lists no such agent.
 			return {
 				color: warning,
-				animate: true,
+				active: true,
 				label: session.busySource === 'terminal' ? 'Running command' : 'Thinking',
 			};
 		case 'error':
-			return { color: error, animate: false, label: 'Error' };
+			return { color: error, active: false, label: 'Error' };
 		case 'connecting':
-			return { color: connecting, animate: true, label: 'Connecting' };
+			return { color: connecting, active: true, label: 'Connecting' };
 		case 'waiting_input':
-			return { color: theme.colors.accent, animate: true, label: 'Waiting for input' };
+			return { color: theme.colors.accent, active: true, label: 'Waiting for input' };
 		default:
-			return { color: theme.colors.textDim, animate: false, label: 'Unknown' };
+			return { color: theme.colors.textDim, active: false, label: 'Unknown' };
 	}
 }
 
@@ -142,10 +179,53 @@ export function getEnhancedStatusColor(
  */
 export type SessionItemVariant = 'bookmark' | 'group' | 'flat' | 'ungrouped' | 'worktree';
 
+/**
+ * Shared sidebar display settings lifted once in `SessionList` and passed down
+ * to each `SessionItem` so N mounted rows share 1 `useSettingsStore` subscription
+ * instead of ~13*N individual subscriptions.
+ */
+export interface SessionItemDisplayPrefs {
+	showWorktreePill: boolean;
+	showWorktreeBranchName: boolean;
+	showWorktreeProvider: boolean;
+	showLeftPanelLocationPills: boolean;
+	showLeftPanelGitIndicator: boolean;
+	showLeftPanelCueIndicator: boolean;
+	showLeftPanelStartupCommandIndicator: boolean;
+	showGroupLabelInBookmarks: boolean;
+	showFullGroupLabelInBookmarks: boolean;
+	maestroCueEnabled: boolean;
+	colorBlindMode: boolean;
+	primaryAgentId: string | null;
+	studio: boolean;
+}
+
+export function selectSessionItemDisplayPrefs(
+	s: ReturnType<typeof useSettingsStore.getState>
+): SessionItemDisplayPrefs {
+	return {
+		showWorktreePill: s.showWorktreePill,
+		showWorktreeBranchName: s.showWorktreeBranchName,
+		showWorktreeProvider: s.showWorktreeProvider,
+		showLeftPanelLocationPills: s.showLeftPanelLocationPills,
+		showLeftPanelGitIndicator: s.showLeftPanelGitIndicator,
+		showLeftPanelCueIndicator: s.showLeftPanelCueIndicator,
+		showLeftPanelStartupCommandIndicator: s.showLeftPanelStartupCommandIndicator,
+		showGroupLabelInBookmarks: s.showGroupLabelInBookmarks,
+		showFullGroupLabelInBookmarks: s.showFullGroupLabelInBookmarks,
+		maestroCueEnabled: Boolean(s.encoreFeatures.maestroCue),
+		colorBlindMode: s.colorBlindMode,
+		primaryAgentId: s.primaryAgentId ?? null,
+		studio: selectStudioEnabled(s),
+	};
+}
+
 export interface SessionItemProps {
 	session: Session;
 	variant: SessionItemVariant;
 	theme: Theme;
+	/** Pre-selected sidebar display preferences from `SessionList` (optional fallback to store for standalone tests). */
+	displayPrefs?: SessionItemDisplayPrefs;
 
 	// State
 	isActive: boolean;
@@ -169,6 +249,7 @@ export interface SessionItemProps {
 	jumpNumber?: string | null; // Session jump shortcut number (1-9, 0)
 	cueSubscriptionCount?: number; // Number of active Cue subscriptions (0 or undefined = no indicator)
 	cueActiveRun?: boolean; // Whether a Cue pipeline is currently running for this agent
+	cueFailingCount?: number; // Cue subscriptions on this agent past their failure-alert threshold
 	wizardActive?: boolean; // Inline wizard active on at least one tab of this agent
 	wizardGeneratingDocs?: boolean; // Wizard is generating Auto Run documents (drives pulse)
 	worktreeChildCount?: number; // Number of worktree children (used for collapsed count badge)
@@ -207,10 +288,15 @@ export interface SessionItemProps {
  * - Group/Flat/Ungrouped variants show bookmark icon on hover (unless bookmarked)
  * - Flat variant has slightly different styling (mx-3 vs ml-4)
  */
-export const SessionItem = memo(function SessionItem({
+type SessionItemInnerProps = SessionItemProps & {
+	displayPrefs: SessionItemDisplayPrefs;
+};
+
+const SessionItemInner = memo(function SessionItemInner({
 	session,
 	variant,
 	theme,
+	displayPrefs,
 	isActive,
 	isKeyboardSelected,
 	isDragging,
@@ -224,6 +310,7 @@ export const SessionItem = memo(function SessionItem({
 	jumpNumber,
 	cueSubscriptionCount,
 	cueActiveRun,
+	cueFailingCount,
 	wizardActive = false,
 	wizardGeneratingDocs = false,
 	worktreeChildCount,
@@ -238,20 +325,27 @@ export const SessionItem = memo(function SessionItem({
 	onStartRename,
 	onToggleBookmark,
 	onToggleWorktrees,
-}: SessionItemProps) {
-	const showWorktreePill = useSettingsStore((s) => s.showWorktreePill);
-	const showWorktreeBranchName = useSettingsStore((s) => s.showWorktreeBranchName);
-	const showWorktreeProvider = useSettingsStore((s) => s.showWorktreeProvider);
-	const showLeftPanelLocationPills = useSettingsStore((s) => s.showLeftPanelLocationPills);
-	const showLeftPanelGitIndicator = useSettingsStore((s) => s.showLeftPanelGitIndicator);
-	const showLeftPanelCueIndicator = useSettingsStore((s) => s.showLeftPanelCueIndicator);
-	const showLeftPanelStartupCommandIndicator = useSettingsStore(
-		(s) => s.showLeftPanelStartupCommandIndicator
+}: SessionItemInnerProps) {
+	const {
+		showWorktreePill,
+		showWorktreeBranchName,
+		showWorktreeProvider,
+		showLeftPanelLocationPills,
+		showLeftPanelGitIndicator,
+		showLeftPanelCueIndicator,
+		showLeftPanelStartupCommandIndicator,
+		showGroupLabelInBookmarks,
+		showFullGroupLabelInBookmarks,
+		maestroCueEnabled,
+		colorBlindMode,
+		primaryAgentId,
+		studio,
+	} = displayPrefs;
+	const isPrimaryAgent = primaryAgentId === session.id;
+	// The Group Lead mark: the group names this agent and it is still a member.
+	const leadOfGroup = useSessionStore((s) =>
+		session.groupId ? groupLedBy(session, s.groups)?.name : undefined
 	);
-	const showGroupLabelInBookmarks = useSettingsStore((s) => s.showGroupLabelInBookmarks);
-	const showFullGroupLabelInBookmarks = useSettingsStore((s) => s.showFullGroupLabelInBookmarks);
-	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
-	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
 	// Phone: the row is the name and the status dot. The provider line, location
 	// pills, git count, bookmark toggle, and the Cue / startup-command glyphs all
 	// come off - on a 390px drawer they crowded the name down to a few characters,
@@ -287,19 +381,23 @@ export const SessionItem = memo(function SessionItem({
 	const worktreesExpanded = session.worktreesExpanded ?? true;
 	const showCollapsedCountBadge =
 		isWorktreeParent && !worktreesExpanded && (worktreeChildCount ?? 0) > 0;
-	// Location pills: SSH indicator always shown (even in bookmarks) since it
-	// signals where prompts will run. GIT/LOCAL are suppressed in the bookmark
-	// variant to keep the row compact.
-	const showLocationPills =
+	// The GIT pill. Where prompts run (LOCAL / REMOTE / HOSTED) is the mode pill in the meta row,
+	// the same for every mode, so this pill says only "git repository" and is suppressed in the
+	// bookmark variant to keep the row compact.
+	const showGitPill =
 		showLeftPanelLocationPills &&
 		variant !== 'worktree' &&
+		variant !== 'bookmark' &&
 		session.toolType !== 'terminal' &&
-		!phone;
-	const showGitLocalBadge = showLocationPills && variant !== 'bookmark';
+		!phone &&
+		session.isGitRepo;
+
+	// Studio: the active tab and last-activity line under the name.
+	const recent = studio ? studioRecent(session) : null;
 
 	// Status indicator: enhanced color/animation/label, plus hollow signal for
 	// Claude Code agents that haven't bound to a provider session yet. A stuck
-	// Agent Resilience outage overrides to pulsing orange (needs attention).
+	// Agent Resilience outage overrides to orange (needs attention).
 	const hasActiveOutage = useSessionHasActiveOutage(session.id);
 	// Auto Run stopped on an error. Read straight from the stores rather than
 	// threaded down as props: SessionList renders this row from two call sites
@@ -354,6 +452,9 @@ export const SessionItem = memo(function SessionItem({
 		<LongPressable
 			key={`${variant}-${groupId || ''}-${session.id}`}
 			data-nav-key={navDomKey}
+			{...revealActiveProps(studio && isActive)}
+			// Styling hook only (studio.css); the inline style below stays the source of truth.
+			data-row-active={isActive || undefined}
 			draggable={!dragDisabled}
 			onDragStart={dragDisabled ? undefined : onDragStart}
 			onDragOver={dragDisabled ? undefined : onDragOver}
@@ -389,7 +490,8 @@ export const SessionItem = memo(function SessionItem({
 							// Commit through onBlur only - calling onFinishRename here AND
 							// letting blur fire would double-fire the IPC. Forcing blur on
 							// Enter funnels both code paths through the single handler.
-							if (e.key === 'Enter') {
+							// An Enter that confirms an IME candidate is left to the input method.
+							if (e.key === 'Enter' && !isImeComposing(e)) {
 								e.preventDefault();
 								e.currentTarget.blur();
 							}
@@ -454,18 +556,58 @@ export const SessionItem = memo(function SessionItem({
 								<Pin size={11} style={{ color: theme.colors.accent }} />
 							</span>
 						)}
+						{/* Primary Agent marker (#2050): the app-level default receiver of
+						    the user's input. Settings > General > Primary Agent. */}
+						{isPrimaryAgent && (
+							<span
+								className="shrink-0 inline-flex"
+								title="Primary Agent"
+								aria-label="Primary Agent"
+							>
+								<Crown size={11} style={{ color: theme.colors.accent }} />
+							</span>
+						)}
+						{/* Group Lead marker: this agent is its group's gateway
+						    (Group Settings > General > Group Lead). */}
+						{leadOfGroup && (
+							<span
+								className="shrink-0 inline-flex"
+								title={`Group Lead of ${leadOfGroup}`}
+								aria-label={`Group Lead of ${leadOfGroup}`}
+								data-testid="session-group-lead"
+							>
+								<Award size={11} style={{ color: theme.colors.warning }} />
+							</span>
+						)}
+						{/* Studio agent glyph: visually distinguishes long-lasting Agents from
+						    lightweight project Threads at a glance. */}
+						{studio && variant !== 'worktree' && !session.isPianola && !isPrimaryAgent && (
+							<span className="shrink-0 inline-flex" data-studio-agent-icon aria-hidden="true">
+								{session.toolType === 'terminal' ? (
+									<Terminal className="w-3.5 h-3.5" />
+								) : (
+									<Bot className="w-3.5 h-3.5" />
+								)}
+							</span>
+						)}
 						<span
 							className={`row-name font-medium truncate ${variant === 'worktree' ? 'text-xs' : 'text-sm'}`}
 							style={{ color: theme.colors.textMain }}
 						>
 							{session.name}
 						</span>
-						{/* Maestro Cue indicator: subscriptions registered (and pulsing when running).
+						{studio && variant !== 'worktree' && session.toolType !== 'terminal' && !phone && (
+							<span data-studio-agent-cli aria-hidden="true">
+								{getAgentDisplayName(session.toolType)}
+							</span>
+						)}
+						{/* Maestro Cue indicator: subscriptions registered (and glowing when running).
 						    Hidden when the Cue Encore Feature is off, or when the user has hidden it. */}
 						{cueIndicatorVisible && (
 							<CueIndicator
 								subscriptionCount={cueSubscriptionCount ?? 0}
 								activeRun={!!cueActiveRun}
+								failingCount={cueFailingCount ?? 0}
 							/>
 						)}
 						{/* Persistent-terminal indicator: agent has at least one terminal tab with
@@ -534,10 +676,16 @@ export const SessionItem = memo(function SessionItem({
 							</div>
 						)}
 						<Activity className="row-provider-icon w-3 h-3" />{' '}
-						<span className="row-provider">
-							{getAgentDisplayName(session.toolType)}
-							{session.sessionSshRemoteConfig?.enabled ? ' (SSH)' : ''}
+						<span className="row-provider">{getAgentDisplayName(session.toolType)}</span>
+						<AgentModePill theme={theme} session={session} />
+					</div>
+				)}
+				{studio && recent && variant !== 'worktree' && !phone && (
+					<div className="row-recent text-2xs" data-row-recent>
+						<span data-row-recent-tab title={recent.tabName}>
+							{recent.tabName}
 						</span>
+						{recent.at !== null && <span data-row-recent-at>{studioActivityAge(recent.at)}</span>}
 					</div>
 				)}
 				{/* Host-owned secondary actions stay outside session identity and SSH/status indicators. */}
@@ -558,7 +706,7 @@ export const SessionItem = memo(function SessionItem({
 				{variant === 'bookmark' && group && showGroupLabelInBookmarks && !phone && (
 					<GroupPill theme={theme} group={group} full={showFullGroupLabelInBookmarks} />
 				)}
-				{/* Git Dirty Indicator (only in wide mode) - placed before GIT/LOCAL for vertical alignment */}
+				{/* Git Dirty Indicator (only in wide mode) - placed before GIT for vertical alignment */}
 				{showLeftPanelGitIndicator &&
 					leftSidebarOpen &&
 					!phone &&
@@ -574,63 +722,18 @@ export const SessionItem = memo(function SessionItem({
 						</div>
 					)}
 
-				{/* Location Indicator Pills */}
-				{showLocationPills &&
-					(session.isGitRepo ? (
-						/* Git repo: Show server icon pill (if remote) + GIT pill */
-						<>
-							{session.sessionSshRemoteConfig?.enabled && (
-								<div
-									className="px-1.5 py-0.5 rounded text-3xs font-bold flex items-center"
-									style={{
-										backgroundColor: theme.colors.warning + '30',
-										color: theme.colors.warning,
-									}}
-									title="Running on remote host via SSH"
-								>
-									<Server className="w-3 h-3" />
-								</div>
-							)}
-							{showGitLocalBadge && (
-								<div
-									className="px-1.5 py-0.5 rounded text-3xs font-bold uppercase"
-									style={{
-										backgroundColor: theme.colors.accent + '30',
-										color: theme.colors.accent,
-									}}
-									title="Git repository"
-								>
-									GIT
-								</div>
-							)}
-						</>
-					) : session.sessionSshRemoteConfig?.enabled ? (
-						/* Plain directory on remote: always show REMOTE */
-						<div
-							className="px-1.5 py-0.5 rounded text-3xs font-bold uppercase"
-							style={{
-								backgroundColor: theme.colors.warning + '30',
-								color: theme.colors.warning,
-							}}
-							title="Running on remote host via SSH"
-						>
-							REMOTE
-						</div>
-					) : (
-						/* Plain local directory: LOCAL pill suppressed in bookmark variant */
-						showGitLocalBadge && (
-							<div
-								className="px-1.5 py-0.5 rounded text-3xs font-bold uppercase"
-								style={{
-									backgroundColor: theme.colors.textDim + '20',
-									color: theme.colors.textDim,
-								}}
-								title="Local directory (not a git repo)"
-							>
-								LOCAL
-							</div>
-						)
-					))}
+				{showGitPill && (
+					<div
+						className="px-1.5 py-0.5 rounded text-3xs font-bold uppercase"
+						style={{
+							backgroundColor: theme.colors.accent + '30',
+							color: theme.colors.accent,
+						}}
+						title="Git repository"
+					>
+						GIT
+					</div>
+				)}
 
 				{/* AUTO Mode Indicator */}
 				{isInBatch && (
@@ -652,7 +755,7 @@ export const SessionItem = memo(function SessionItem({
 					<div
 						className="flex items-center gap-1 px-1.5 py-0.5 rounded text-3xs font-bold uppercase"
 						style={{ backgroundColor: theme.colors.error + '30', color: theme.colors.error }}
-						title={`Error: ${session.agentError.message}`}
+						title={`Error: ${inlineErrorText(session.agentError.message)}`}
 					>
 						<AlertCircle className="w-2.5 h-2.5" />
 						ERR
@@ -697,18 +800,16 @@ export const SessionItem = memo(function SessionItem({
 
 				{/* AI Status Indicator with Unread Badge */}
 				<div className="relative w-2 h-2 ml-auto">
-					{/* Pulse ring: only renders for animated states, sits behind the dot */}
-					{statusInfo.animate && (
-						<span
-							className="absolute inset-0 rounded-full animate-ping"
-							style={{ backgroundColor: statusInfo.color, opacity: 0.3 }}
-							aria-hidden="true"
-						/>
-					)}
 					{/* Core status dot: filled by default, hollow when Claude has no provider session.
 					    Busy CLI activity overrides the generic "Thinking" tooltip with the playbook name. */}
 					<div
 						className="relative w-2 h-2 rounded-full"
+						// A resting dot (ready, or not yet bound) carries no news; Studio fades it.
+						data-status-rest={
+							isDisconnected || (session.state === 'idle' && !statusInfo.active) || undefined
+						}
+						// Working (not stuck, connecting, or waiting on the user); Studio draws a spinner ring.
+						data-status-busy={STUDIO_BUSY_LABELS[statusInfo.label] || undefined}
 						style={
 							isDisconnected
 								? {
@@ -717,7 +818,9 @@ export const SessionItem = memo(function SessionItem({
 									}
 								: {
 										backgroundColor: statusInfo.color,
-										boxShadow: statusInfo.animate ? `0 0 6px ${statusInfo.color}60` : undefined,
+										// Static, never a looping ring: one `animate-ping` per busy
+										// row was 30,102 style recalcs in a 45s idle trace.
+										boxShadow: statusInfo.active ? activeStatusHalo(statusInfo.color) : undefined,
 									}
 						}
 						title={
@@ -732,12 +835,29 @@ export const SessionItem = memo(function SessionItem({
 							className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full"
 							style={{ backgroundColor: theme.colors.error }}
 							title="Unread messages"
+							data-unread-badge
 						/>
 					)}
 				</div>
 			</div>
 		</LongPressable>
 	);
+});
+
+const SessionItemWithStorePrefs = memo(function SessionItemWithStorePrefs(props: SessionItemProps) {
+	const displayPrefs = useStoreWithEqualityFn(
+		useSettingsStore,
+		selectSessionItemDisplayPrefs,
+		shallow
+	);
+	return <SessionItemInner {...props} displayPrefs={displayPrefs} />;
+});
+
+export const SessionItem = memo(function SessionItem(props: SessionItemProps) {
+	if (props.displayPrefs) {
+		return <SessionItemInner {...props} displayPrefs={props.displayPrefs} />;
+	}
+	return <SessionItemWithStorePrefs {...props} />;
 });
 
 export default SessionItem;

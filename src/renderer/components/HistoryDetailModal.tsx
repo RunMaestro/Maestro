@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
 	X,
@@ -18,28 +18,35 @@ import {
 	Check,
 } from 'lucide-react';
 import type { Theme, HistoryEntry, ToolType } from '../types';
+import { getStatusForeground } from '../../shared/colorContrast';
 import type { FileNode } from '../types/fileTree';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
+import { useSwipeNavigation } from '../hooks/ui/useSwipeNavigation';
 import { trackShortcutUsage } from '../utils/shortcutTracking';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { formatElapsedTime } from '../utils/formatters';
-import { formatTimestamp } from '../../shared/formatters';
+import { formatElapsedTime, formatTimestamp } from '../../shared/formatters';
 import { humanizeCueEventType } from '../../shared/cue/cue-summary';
 import { getTokenSourcePill } from '../../shared/claudeTokenModeLabel';
 import { stripAnsiCodes } from '../../shared/stringUtils';
 import { stripMaestroMarkers } from '../../shared/goalDriven/goalMarkers';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { DataviewSourceProvider } from './Markdown/components/DataviewSourceContext';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
 import { calculateContextDisplay, calculateDisplayInputTokens } from '../utils/contextUsage';
 import { getContextColor } from '../utils/theme';
 import { DoubleCheck, getPillColor, getEntryIcon, hasRunOutcome } from './History';
 import { HoverTooltip } from './ui/HoverTooltip';
+import { GhostIconButton } from './ui/GhostIconButton';
 import { safeClipboardWrite } from '../utils/clipboard';
+import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { ResizeHandles } from './ui/ResizeHandles';
 import { useSettingsStore } from '../stores/settingsStore';
+import { selectSessionById, useSessionStore } from '../stores/sessionStore';
+import type { HistoryEntryItemProps } from './History/HistoryEntryItem';
+import { clampHistoryEntry } from '../../shared/history';
 
 interface HistoryDetailModalProps {
 	theme: Theme;
@@ -51,7 +58,7 @@ interface HistoryDetailModalProps {
 	 * the entry displays; without it the restored tab falls back to the id octet
 	 * even though the modal it was launched from was showing the real name.
 	 */
-	onResumeSession?: (agentSessionId: string, projectPath?: string, sessionName?: string) => void;
+	onResumeSession?: HistoryEntryItemProps['onOpenSessionAsTab'];
 	onDelete?: (entryId: string) => void;
 	onUpdate?: (entryId: string, updates: { validated?: boolean }) => Promise<boolean>;
 	// Navigation props for prev/next
@@ -94,6 +101,29 @@ export function HistoryDetailModal({
 	onCloseRef.current = onClose;
 	const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 	const deleteButtonRef = useRef<HTMLButtonElement>(null);
+	const resumeRequestRef = useRef(0);
+	useLayoutEffect(() => {
+		return () => {
+			// Navigation or unmount must not let an old resume close a new selection.
+			resumeRequestRef.current++;
+		};
+	}, [entry]);
+	const handleResume = useCallback(async () => {
+		if (!onResumeSession || !entry.agentSessionId) return;
+		const request = ++resumeRequestRef.current;
+		const resumed = await onResumeSession(
+			entry.agentSessionId,
+			entry.projectPath,
+			entry.sessionName,
+			{
+				targetSessionId: entry.sessionId,
+				nativeSessionBinding: entry.nativeSessionBinding
+					? structuredClone(entry.nativeSessionBinding)
+					: undefined,
+			}
+		);
+		if (resumed === true && resumeRequestRef.current === request) onCloseRef.current();
+	}, [entry, onResumeSession]);
 
 	// Generate prose styles for consistent markdown rendering (same as TerminalOutput)
 	const proseStyles = useMemo(
@@ -120,6 +150,12 @@ export function HistoryDetailModal({
 			onNavigate(filteredEntries[newIndex], newIndex);
 		}
 	}, [hasNext, filteredEntries, currentIndex, onNavigate]);
+
+	const swipeNavigation = useSwipeNavigation({
+		onPrevious: hasPrev ? goToPrev : undefined,
+		onNext: hasNext ? goToNext : undefined,
+		enabled: !showDeleteConfirm,
+	});
 
 	useModalLayer(MODAL_PRIORITIES.CONFIRM, undefined, () => {
 		if (showDeleteConfirm) {
@@ -154,12 +190,9 @@ export function HistoryDetailModal({
 			if (!onResumeSession || !entry.agentSessionId) return;
 			ke.preventDefault();
 			trackShortcutUsage('historyJumpToSession');
-			onResumeSession(entry.agentSessionId, entry.projectPath, entry.sessionName);
-			onClose();
+			void handleResume();
 		}
 	});
-
-	const formatTime = (timestamp: number) => formatTimestamp(timestamp, 'datetime');
 
 	// Pill color + icon come from the shared History helpers so this modal can
 	// never drift from the list rows behind it (it used to re-declare both,
@@ -190,9 +223,14 @@ export function HistoryDetailModal({
 	// For USER entries:
 	//   - summary = the synopsis text
 	//   - fullResponse = may contain more context
-	const rawResponse = entry.fullResponse || entry.summary || '';
+	// Clamp first: an entry written before the storage caps existed can hold
+	// megabytes, and this text goes through markdown rendering.
+	const shown = clampHistoryEntry(entry);
+	const rawResponse = shown.fullResponse || shown.summary || '';
 	// Strip ANSI, then the internal `<!-- maestro:... -->` control markers the Auto
 	// Run engine reads (progress/goal-complete/deadlock/halt) - users shouldn't see them.
+	// An entry can outlive its agent, or come from another machine's shared History: no vault to query then.
+	const dataviewAgentId = useSessionStore((s) => selectSessionById(entry.sessionId ?? '')(s)?.id);
 	const cleanResponse = stripMaestroMarkers(stripAnsiCodes(rawResponse));
 	const resizableModal = useResizableModal({
 		resizeKey: 'history-detail',
@@ -232,6 +270,7 @@ export function HistoryDetailModal({
 					borderColor: theme.colors.border,
 				}}
 				data-modal-resize-key="history-detail"
+				{...swipeNavigation}
 			>
 				<ResizeHandles
 					onResizeStart={resizableModal.onResizeStart}
@@ -246,12 +285,14 @@ export function HistoryDetailModal({
 					style={{ borderColor: theme.colors.border }}
 				>
 					{/* Close button - absolute top right */}
-					<button
+					<GhostIconButton
 						onClick={onClose}
-						className="absolute top-4 right-4 p-1 rounded hover:bg-white/10 transition-colors"
+						ariaLabel="Close"
+						color={theme.colors.textDim}
+						className="absolute top-4 right-4"
 					>
-						<X className="w-5 h-5" style={{ color: theme.colors.textDim }} />
-					</button>
+						<X className="w-5 h-5" />
+					</GhostIconButton>
 
 					<div className="flex flex-col gap-3 pr-8">
 						{/* Agent Name - shown as prominent header when available (from Director's Notes) */}
@@ -305,7 +346,10 @@ export function HistoryDetailModal({
 								>
 									{entry.success ? (
 										entry.validated ? (
-											<DoubleCheck className="w-4 h-4" style={{ color: '#ffffff' }} />
+											<DoubleCheck
+												className="w-4 h-4"
+												style={{ color: getStatusForeground(theme.colors, 'success') }}
+											/>
 										) : (
 											<CheckCircle className="w-4 h-4" style={{ color: theme.colors.success }} />
 										)
@@ -399,14 +443,7 @@ export function HistoryDetailModal({
 									{/* Resume button - styled with same padding as other pills */}
 									{onResumeSession && (
 										<button
-											onClick={() => {
-												onResumeSession(
-													entry.agentSessionId!,
-													entry.projectPath,
-													entry.sessionName
-												);
-												onClose();
-											}}
+											onClick={handleResume}
 											className="flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold uppercase transition-colors hover:opacity-80"
 											style={{
 												backgroundColor: theme.colors.success + '20',
@@ -490,7 +527,7 @@ export function HistoryDetailModal({
 
 							{/* Timestamp - right-justified (last element pushes to the right edge) */}
 							<span className="text-xs ml-auto" style={{ color: theme.colors.textDim }}>
-								{formatTime(entry.timestamp)}
+								{formatTimestamp(entry.timestamp, 'datetime')}
 							</span>
 						</div>
 					</div>
@@ -608,7 +645,14 @@ export function HistoryDetailModal({
 
 							{/* Cost */}
 							{entry.usageStats && entry.usageStats.totalCostUsd > 0 && (
-								<span className="text-xs font-mono font-bold px-2 py-0.5 rounded-full border border-green-500/30 text-green-500 bg-green-500/10">
+								<span
+									className="text-xs font-mono font-bold px-2 py-0.5 rounded-full border"
+									style={{
+										color: theme.colors.success,
+										borderColor: `color-mix(in srgb, ${theme.colors.success} 30%, transparent)`,
+										backgroundColor: `color-mix(in srgb, ${theme.colors.success} 10%, transparent)`,
+									}}
+								>
 									${entry.usageStats.totalCostUsd.toFixed(2)}
 								</span>
 							)}
@@ -627,18 +671,20 @@ export function HistoryDetailModal({
 							This run produced no captured output.
 						</p>
 					) : (
-						<MarkdownRenderer
-							content={cleanResponse}
-							theme={theme}
-							onCopy={(text) => safeClipboardWrite(text)}
-							fileTree={fileTree}
-							cwd={cwd}
-							projectRoot={projectRoot}
-							onFileClick={onFileClick}
-							enableBionifyReadingMode={bionifyReadingMode}
-							chatLineBreaks
-							chatMath
-						/>
+						<DataviewSourceProvider agentId={dataviewAgentId}>
+							<MarkdownRenderer
+								content={cleanResponse}
+								theme={theme}
+								onCopy={copyTextWithFlash}
+								fileTree={fileTree}
+								cwd={cwd}
+								projectRoot={projectRoot}
+								onFileClick={onFileClick}
+								enableBionifyReadingMode={bionifyReadingMode}
+								chatLineBreaks
+								chatMath
+							/>
+						</DataviewSourceProvider>
 					)}
 				</div>
 

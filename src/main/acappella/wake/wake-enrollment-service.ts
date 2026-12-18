@@ -508,8 +508,11 @@ export class WakeEnrollmentService {
 	}
 
 	private async emitStatus(phrase: string): Promise<WakeEnrollmentStatus> {
+		const run = this.recording;
 		const status = await this.status(phrase);
-		this.deps.emit({ type: 'status', status });
+		// A run that started or stopped during the read reports itself when it
+		// does. This read would say the run ended before its recording landed.
+		if (this.recording === run) this.deps.emit({ type: 'status', status });
 		return status;
 	}
 }

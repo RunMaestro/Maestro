@@ -1,5 +1,5 @@
 /**
- * Tests for VACUUM scheduling, clearOldData, and database maintenance.
+ * Tests for VACUUM scheduling and database maintenance.
  *
  * Note: better-sqlite3 is a native module compiled for Electron's Node version.
  * Direct testing with the native module in vitest is not possible without
@@ -11,86 +11,15 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import * as path from 'path';
-import * as os from 'os';
+import { createStatsDbMocks, resetStatsDbMocks } from './statsTestHarness';
 
-// Track Database constructor calls to verify file path
-let lastDbPath: string | null = null;
+const mocks = createStatsDbMocks();
+const { mockDb, mockStatement, mockFs } = mocks;
 
-// Store mock references so they can be accessed in tests
-const mockStatement = {
-	run: vi.fn(() => ({ changes: 1 })),
-	get: vi.fn(() => ({ count: 0, total_duration: 0 })),
-	all: vi.fn(() => []),
-};
-
-const mockDb = {
-	pragma: vi.fn(() => [{ user_version: 0 }]),
-	prepare: vi.fn(() => mockStatement),
-	close: vi.fn(),
-	// Transaction mock that immediately executes the function
-	transaction: vi.fn((fn: () => void) => {
-		return () => fn();
-	}),
-};
-
-// Mock better-sqlite3 as a class
-vi.mock('better-sqlite3', () => {
-	return {
-		default: class MockDatabase {
-			constructor(dbPath: string) {
-				lastDbPath = dbPath;
-			}
-			pragma = mockDb.pragma;
-			prepare = mockDb.prepare;
-			close = mockDb.close;
-			transaction = mockDb.transaction;
-		},
-	};
-});
-
-// Mock electron's app module with trackable userData path
-const mockUserDataPath = path.join(os.tmpdir(), 'maestro-test-stats-db');
-vi.mock('electron', () => ({
-	app: {
-		getPath: vi.fn((name: string) => {
-			if (name === 'userData') return mockUserDataPath;
-			return os.tmpdir();
-		}),
-	},
-}));
-
-// Track fs calls
-const mockFsExistsSync = vi.fn(() => true);
-const mockFsMkdirSync = vi.fn();
-const mockFsCopyFileSync = vi.fn();
-const mockFsUnlinkSync = vi.fn();
-const mockFsRenameSync = vi.fn();
-const mockFsStatSync = vi.fn(() => ({ size: 1024 }));
-const mockFsReadFileSync = vi.fn(() => '0'); // Default: old timestamp (triggers vacuum check)
-const mockFsWriteFileSync = vi.fn();
-
-// Mock fs
-vi.mock('fs', () => ({
-	existsSync: (...args: unknown[]) => mockFsExistsSync(...args),
-	mkdirSync: (...args: unknown[]) => mockFsMkdirSync(...args),
-	copyFileSync: (...args: unknown[]) => mockFsCopyFileSync(...args),
-	unlinkSync: (...args: unknown[]) => mockFsUnlinkSync(...args),
-	renameSync: (...args: unknown[]) => mockFsRenameSync(...args),
-	statSync: (...args: unknown[]) => mockFsStatSync(...args),
-	readFileSync: (...args: unknown[]) => mockFsReadFileSync(...args),
-	writeFileSync: (...args: unknown[]) => mockFsWriteFileSync(...args),
-}));
-
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('better-sqlite3', () => mocks.betterSqlite3Module());
+vi.mock('electron', () => mocks.electronModule());
+vi.mock('fs', () => mocks.fsModule());
+vi.mock('../../../main/utils/logger', () => mocks.loggerModule());
 
 // Import types only - we'll test the type definitions
 import type {
@@ -105,14 +34,9 @@ import type {
 
 describe('Database VACUUM functionality', () => {
 	beforeEach(() => {
-		vi.clearAllMocks();
-		lastDbPath = null;
-		mockDb.pragma.mockReturnValue([{ user_version: 0 }]);
-		mockDb.prepare.mockReturnValue(mockStatement);
-		mockStatement.run.mockReturnValue({ changes: 1 });
-		mockFsExistsSync.mockReturnValue(true);
+		resetStatsDbMocks(mocks);
 		// Reset statSync to throw by default (simulates file not existing)
-		mockFsStatSync.mockImplementation(() => {
+		mockFs.statSync.mockImplementation(() => {
 			throw new Error('ENOENT: no such file or directory');
 		});
 	});
@@ -357,26 +281,33 @@ describe('Database VACUUM functionality', () => {
 	});
 
 	describe('initialize with vacuumIfNeeded integration', () => {
-		it('should call vacuumIfNeededWeekly during initialization', async () => {
-			const { logger } = await import('../../../main/utils/logger');
+		it('should call vacuumIfNeededWeekly via deferred maintenance timer after initialization', async () => {
+			vi.useFakeTimers();
+			try {
+				const { logger } = await import('../../../main/utils/logger');
 
-			// Clear logger mocks before test
-			vi.mocked(logger.debug).mockClear();
+				// Clear logger mocks before test
+				vi.mocked(logger.debug).mockClear();
 
-			// Mock timestamp file as old (0 = epoch, triggers vacuum check)
-			mockFsReadFileSync.mockReturnValue('0');
+				// Mock timestamp file as old (0 = epoch, triggers vacuum check)
+				mockFs.readFileSync.mockReturnValue('0');
 
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
 
-			db.initialize();
+				db.initialize();
+				await vi.advanceTimersByTimeAsync(10_000);
 
-			// With old timestamp, vacuumIfNeededWeekly should proceed to call vacuumIfNeeded
-			// which logs "below vacuum threshold" for small databases (mocked as 1024 bytes)
-			expect(logger.debug).toHaveBeenCalledWith(
-				expect.stringContaining('below vacuum threshold'),
-				expect.any(String)
-			);
+				// With old timestamp, vacuumIfNeededWeekly should proceed to call vacuumIfNeeded
+				// which logs "below vacuum threshold" for small databases (mocked as 1024 bytes)
+				expect(logger.debug).toHaveBeenCalledWith(
+					expect.stringContaining('below vacuum threshold'),
+					expect.any(String)
+				);
+				db.close();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('should complete initialization even if vacuum would fail', async () => {
@@ -452,148 +383,6 @@ describe('Database VACUUM functionality', () => {
 			expect(result.vacuumed).toBe(true);
 			expect(result.result).toBeDefined();
 			expect(result.result?.success).toBe(true);
-		});
-	});
-
-	describe('clearOldData method', () => {
-		beforeEach(() => {
-			vi.clearAllMocks();
-			vi.resetModules();
-		});
-
-		it('should return error when database is not initialized', async () => {
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			// Don't initialize
-
-			const result = db.clearOldData(30);
-
-			expect(result.success).toBe(false);
-			expect(result.deletedQueryEvents).toBe(0);
-			expect(result.deletedAutoRunSessions).toBe(0);
-			expect(result.deletedAutoRunTasks).toBe(0);
-			expect(result.error).toBe('Database not initialized');
-		});
-
-		it('should return error when olderThanDays is 0 or negative', async () => {
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
-
-			const resultZero = db.clearOldData(0);
-			expect(resultZero.success).toBe(false);
-			expect(resultZero.error).toBe('olderThanDays must be greater than 0');
-
-			const resultNegative = db.clearOldData(-10);
-			expect(resultNegative.success).toBe(false);
-			expect(resultNegative.error).toBe('olderThanDays must be greater than 0');
-		});
-
-		it('should successfully clear old data with valid parameters', async () => {
-			// Mock prepare to return statements with expected behavior
-			mockStatement.all.mockReturnValue([{ id: 'session-1' }, { id: 'session-2' }]);
-			mockStatement.run.mockReturnValue({ changes: 5 });
-
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
-
-			const result = db.clearOldData(30);
-
-			expect(result.success).toBe(true);
-			expect(result.deletedQueryEvents).toBe(5);
-			expect(result.deletedAutoRunSessions).toBe(5);
-			expect(result.deletedAutoRunTasks).toBe(5);
-			expect(result.error).toBeUndefined();
-		});
-
-		it('should handle empty results (no old data)', async () => {
-			mockStatement.all.mockReturnValue([]);
-			mockStatement.run.mockReturnValue({ changes: 0 });
-
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
-
-			const result = db.clearOldData(365);
-
-			expect(result.success).toBe(true);
-			expect(result.deletedQueryEvents).toBe(0);
-			expect(result.deletedAutoRunSessions).toBe(0);
-			expect(result.deletedAutoRunTasks).toBe(0);
-			expect(result.error).toBeUndefined();
-		});
-
-		it('should calculate correct cutoff time based on days', async () => {
-			let capturedCutoffTime: number | null = null;
-
-			mockDb.prepare.mockImplementation((sql: string) => {
-				return {
-					run: vi.fn((cutoff: number) => {
-						if (sql.includes('DELETE FROM query_events')) {
-							capturedCutoffTime = cutoff;
-						}
-						return { changes: 0 };
-					}),
-					get: mockStatement.get,
-					all: vi.fn(() => []),
-				};
-			});
-
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
-
-			const beforeCall = Date.now();
-			db.clearOldData(7);
-			const afterCall = Date.now();
-
-			// Cutoff should be approximately 7 days ago
-			const expectedCutoff = beforeCall - 7 * 24 * 60 * 60 * 1000;
-			expect(capturedCutoffTime).not.toBeNull();
-			expect(capturedCutoffTime!).toBeGreaterThanOrEqual(expectedCutoff - 1000);
-			expect(capturedCutoffTime!).toBeLessThanOrEqual(afterCall - 7 * 24 * 60 * 60 * 1000 + 1000);
-		});
-
-		it('should handle database errors gracefully', async () => {
-			mockDb.prepare.mockImplementation((sql: string) => {
-				if (sql.includes('DELETE FROM query_events')) {
-					return {
-						run: vi.fn(() => {
-							throw new Error('Database locked');
-						}),
-					};
-				}
-				return mockStatement;
-			});
-
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
-
-			const result = db.clearOldData(30);
-
-			expect(result.success).toBe(false);
-			expect(result.error).toBe('Database locked');
-			expect(result.deletedQueryEvents).toBe(0);
-			expect(result.deletedAutoRunSessions).toBe(0);
-			expect(result.deletedAutoRunTasks).toBe(0);
-		});
-
-		it('should support various time periods', async () => {
-			mockStatement.all.mockReturnValue([]);
-			mockStatement.run.mockReturnValue({ changes: 0 });
-
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
-
-			// Test common time periods from Settings UI
-			const periods = [7, 30, 90, 180, 365];
-			for (const days of periods) {
-				const result = db.clearOldData(days);
-				expect(result.success).toBe(true);
-			}
 		});
 	});
 

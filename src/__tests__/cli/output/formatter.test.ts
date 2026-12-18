@@ -26,9 +26,11 @@ import {
 	formatWarning,
 	formatSessions,
 	formatSshRemotes,
+	formatDetectedProviders,
 	formatDirectorNotesHistory,
 	formatDelegationGraph,
 	formatTextTable,
+	formatAppStats,
 	type GroupDisplay,
 	type AgentDisplay,
 	type PlaybookDisplay,
@@ -46,6 +48,7 @@ import {
 	type DelegationGraphScope,
 } from '../../../shared/delegationGraph';
 import type { PeerRosterInput } from '../../../shared/peerAgents';
+import { createAppStatsSnapshot, createLocalModelResources } from '../../helpers/appStatsSnapshot';
 
 // Store original process.stdout.isTTY
 const originalIsTTY = process.stdout.isTTY;
@@ -220,6 +223,35 @@ describe('formatter', () => {
 			expect(result).toContain('agent-abc123');
 		});
 
+		it("should name each row's group and tag a hidden one", () => {
+			const result = formatAgents([
+				{ id: 'a1', name: 'Shown', toolType: 'codex', cwd: '/a', groupName: 'Active' },
+				{
+					id: 'a2',
+					name: 'Parked',
+					toolType: 'codex',
+					cwd: '/b',
+					groupName: 'Retired',
+					groupHidden: true,
+				},
+			]);
+			const lines = result.split('\n');
+			const shown = lines.find((line) => line.includes('Shown'))!;
+			const parked = lines.find((line) => line.includes('Parked'))!;
+			expect(shown).toContain('[Active]');
+			expect(shown).not.toContain('[hidden group]');
+			expect(parked).toContain('[Retired]');
+			expect(parked).toContain('[hidden group]');
+		});
+
+		it('should not repeat the group on each row when the list is one group', () => {
+			const result = formatAgents(
+				[{ id: 'a1', name: 'Shown', toolType: 'codex', cwd: '/a', groupName: 'Active' }],
+				'Active'
+			);
+			expect(result.split('\n').find((line) => line.includes('Shown'))).not.toContain('in Active');
+		});
+
 		it('should format multiple agents', () => {
 			const agents: AgentDisplay[] = [
 				{
@@ -241,6 +273,98 @@ describe('formatter', () => {
 			expect(result).toContain('(2)');
 			expect(result).toContain('Agent One');
 			expect(result).toContain('Agent Two');
+		});
+
+		it('titles a peer list and tags peer rows with the peer and a peer:id target', () => {
+			const agents: AgentDisplay[] = [
+				{ id: 'h1', name: 'Remote', toolType: 'codex', cwd: '/srv/h1', peer: 'build-box' },
+			];
+
+			const result = formatAgents(agents, undefined, { peer: 'build-box' });
+
+			expect(result).toContain('on peer build-box');
+			expect(result).toContain('@build-box');
+			expect(result).toContain('build-box:h1');
+			expect(formatAgents([], undefined, { peer: 'build-box' })).toContain(
+				'No agents found on peer build-box.'
+			);
+		});
+
+		it('adds a "moved to peer:agentId" line for a lifted agent only', () => {
+			const agents: AgentDisplay[] = [
+				{
+					id: 'a1',
+					name: 'Lifted',
+					toolType: 'claude-code',
+					cwd: '/p',
+					liftedTo: 'build-box:host-1',
+				},
+				{ id: 'a2', name: 'Local', toolType: 'claude-code', cwd: '/q' },
+			];
+
+			const result = formatAgents(agents);
+
+			expect(result).toContain('moved to build-box:host-1');
+			expect(result.match(/moved to/g)).toHaveLength(1);
+		});
+
+		it('names the group on each row and marks a hidden group', () => {
+			const agents: AgentDisplay[] = [
+				{ id: 'a1', name: 'Docs', toolType: 'claude-code', cwd: '/p', groupName: 'Core' },
+				{
+					id: 'a2',
+					name: 'Infra',
+					toolType: 'claude-code',
+					cwd: '/q',
+					groupName: 'Parked',
+					groupHidden: true,
+				},
+			];
+
+			const result = formatAgents(agents);
+
+			expect(result).toContain('[Core]');
+			expect(result).toContain('[Parked]');
+			expect(result.match(/\[hidden group\]/g)).toHaveLength(1);
+		});
+
+		it('leaves the per-row group out when the whole list is one group', () => {
+			const agents: AgentDisplay[] = [
+				{ id: 'a1', name: 'Docs', toolType: 'claude-code', cwd: '/p', groupName: 'Core' },
+			];
+
+			expect(formatAgents(agents, 'Core')).not.toContain('[Core]');
+		});
+
+		it('prints the peer description only with descriptions on, on one clean line', () => {
+			const agents: AgentDisplay[] = [
+				{
+					id: 'a1',
+					name: 'Docs',
+					toolType: 'claude-code',
+					cwd: '/p',
+					peerDescription: 'Owns the docs\nsite\u001b[31m',
+				},
+			];
+
+			expect(formatAgents(agents)).not.toContain('Owns the docs');
+			const result = formatAgents(agents, undefined, { descriptions: true });
+			expect(result).toContain('Owns the docs site');
+			expect(result).not.toContain('\u001b[31m');
+		});
+
+		it('shows the access label and titles a --reachable list with the caller', () => {
+			const agents: AgentDisplay[] = [
+				{ id: 'a1', name: 'Infra', toolType: 'codex', cwd: '/p', access: 'Consult only' },
+			];
+
+			const result = formatAgents(agents, undefined, { reachableFrom: 'Caller' });
+
+			expect(result).toContain('reachable from Caller');
+			expect(result).toContain('(Consult only)');
+			expect(formatAgents([], undefined, { reachableFrom: 'Caller' })).toContain(
+				'No agents reachable from Caller.'
+			);
 		});
 
 		it('should show group name in title when provided', () => {
@@ -1002,6 +1126,46 @@ describe('formatter', () => {
 			recentHistory: [],
 		};
 
+		it("lists what waits on a hosted agent's settings, and what the host cannot take", () => {
+			const result = formatAgentDetail({
+				...baseAgent,
+				federation: {
+					host: 'box:host-1',
+					stateKnown: true,
+					fields: {
+						model: { scope: 'shared', label: 'From host', why: 'w', pending: true, conflict: false },
+						nudgeMessage: {
+							scope: 'shared',
+							label: 'From host',
+							why: 'w',
+							pending: false,
+							conflict: true,
+						},
+						tierTargets: {
+							scope: 'not-synced',
+							label: 'Not synced yet',
+							why: 'w',
+							pending: false,
+							conflict: false,
+						},
+					},
+				},
+			});
+			expect(result).toContain('FEDERATION');
+			expect(result).toContain('box:host-1');
+			expect(result).toMatch(/Pending.*model/);
+			expect(result).toMatch(/Conflict.*nudgeMessage/);
+			expect(result).toContain('tierTargets');
+		});
+
+		it('says when the desktop could not report what waits', () => {
+			const result = formatAgentDetail({
+				...baseAgent,
+				federation: { host: 'box:host-1', stateKnown: false, stateError: 'not running', fields: {} },
+			});
+			expect(result).toContain('unknown (not running)');
+		});
+
 		it('should format basic agent details', () => {
 			const result = formatAgentDetail(baseAgent);
 
@@ -1016,6 +1180,29 @@ describe('formatter', () => {
 			expect(result).toContain('/home/user/project');
 		});
 
+		it('shows the Codex cyber access program and a model warning', () => {
+			const result = formatAgentDetail({
+				...baseAgent,
+				toolType: 'codex',
+				cyberAccessProgram: 'daybreak_blue',
+				codexModelWarning: 'gpt-6-astra does not support Daybreak Blue on this account',
+			});
+
+			expect(result).toContain('Cyber access');
+			expect(result).toContain('Daybreak Blue');
+			expect(result).toContain('Model warning');
+			expect(result).toContain('gpt-6-astra does not support Daybreak Blue');
+		});
+
+		it('labels an unset Codex agent as following config.toml', () => {
+			const result = formatAgentDetail({ ...baseAgent, toolType: 'codex' });
+			expect(result).toContain('Codex default (config.toml)');
+		});
+
+		it('omits the cyber access row for a non-Codex agent', () => {
+			expect(formatAgentDetail(baseAgent)).not.toContain('Cyber access');
+		});
+
 		it('should show group name when provided', () => {
 			const agent: AgentDetailDisplay = {
 				...baseAgent,
@@ -1026,6 +1213,21 @@ describe('formatter', () => {
 
 			expect(result).toContain('Group:');
 			expect(result).toContain('My Group');
+		});
+
+		it("shows the agent's advertised specialty", () => {
+			expect(formatAgentDetail({ ...baseAgent, peerDescription: 'Builds labs' })).toContain(
+				'Builds labs'
+			);
+		});
+
+		it('should tag a hidden group', () => {
+			expect(
+				formatAgentDetail({ ...baseAgent, groupName: 'Retired', groupHidden: true })
+			).toContain('[hidden group]');
+			expect(formatAgentDetail({ ...baseAgent, groupName: 'Live' })).not.toContain(
+				'[hidden group]'
+			);
 		});
 
 		it('should show the Codex transport for a Codex agent only', () => {
@@ -1041,30 +1243,30 @@ describe('formatter', () => {
 			expect(claude).not.toContain('Codex transport:');
 		});
 
-		it('should show the Run on target only for an agent on a source', () => {
+		it('should show the model source only for an agent on a source', () => {
 			const onSource = formatAgentDetail({
 				...baseAgent,
 				runOn: { type: 'source', endpointId: 'ep-ollama', model: 'qwen3', contextTokens: 65536 },
 				runOnLabel: 'qwen3 on Ollama',
 			});
-			expect(onSource).toContain('Run on:');
+			expect(onSource).toContain('Model source:');
 			expect(onSource).toContain('qwen3 on Ollama');
 			expect(onSource).toContain('(context 65536 tokens)');
 
 			// The provider's own model is the default, like any unset setting.
 			const onProvider = formatAgentDetail({ ...baseAgent, runOn: { type: 'provider' } });
-			expect(onProvider).not.toContain('Run on:');
+			expect(onProvider).not.toContain('Model source:');
 		});
 
-		it('should say why a stored Run on target cannot be used', () => {
+		it('should say why a stored model source cannot be used', () => {
 			const result = formatAgentDetail({
 				...baseAgent,
 				runOn: { type: 'source' },
-				runOnProblem: 'A Run on target names a source.',
+				runOnProblem: 'A model source names a source.',
 			});
 
-			expect(result).toContain('Run on:');
-			expect(result).toContain('unusable target: A Run on target names a source.');
+			expect(result).toContain('Model source:');
+			expect(result).toContain('unusable: A model source names a source.');
 		});
 
 		it('should show every tier with the layer its value came from', () => {
@@ -1124,6 +1326,9 @@ describe('formatter', () => {
 					],
 					groupGrant: { on: true, read: true, write: true, access: 'Consult + Delegate' },
 					worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
+					subLeadGrant: { on: false, read: false, write: false, access: 'Off' },
+					leadGrant: { on: false, read: false, write: false, access: 'Off' },
+					allGrant: { on: false, read: false, write: false, access: 'Off' },
 					roster: [
 						{
 							sessionId: 'a-1',
@@ -1142,6 +1347,7 @@ describe('formatter', () => {
 							access: 'Consult + Delegate',
 							description: null,
 							source: 'group',
+							leadOf: 'Backend',
 						},
 					],
 				},
@@ -1150,6 +1356,9 @@ describe('formatter', () => {
 			expect(result).toContain('PEERS');
 			expect(result).toMatch(/Group peers:\s+Consult \+ Delegate/);
 			expect(result).toMatch(/Worktree peers:\s+off/);
+			expect(result).toMatch(/Group leads:\s+off/);
+			expect(result).toMatch(/Sub-group leads:\s+off/);
+			expect(result).toContain('lead of Backend');
 			expect(result).toContain('Knows the auth module');
 			expect(result).toContain('(no live agent)');
 			expect(result).toContain('Can reach:');
@@ -1165,6 +1374,9 @@ describe('formatter', () => {
 					rows: [],
 					groupGrant: { on: true, read: true, write: false, access: 'Consult only' },
 					worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
+					subLeadGrant: { on: false, read: false, write: false, access: 'Off' },
+					leadGrant: { on: false, read: false, write: false, access: 'Off' },
+					allGrant: { on: false, read: false, write: false, access: 'Off' },
 					roster: [],
 				},
 			});
@@ -1178,6 +1390,9 @@ describe('formatter', () => {
 				rows: [],
 				groupGrant: { on: false, read: false, write: false, access: 'Off' },
 				worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
+				subLeadGrant: { on: false, read: false, write: false, access: 'Off' },
+				leadGrant: { on: false, read: false, write: false, access: 'Off' },
+				allGrant: { on: false, read: false, write: false, access: 'Off' },
 				roster: [],
 			};
 			expect(formatAgentDetail(baseAgent)).not.toContain('PEERS');
@@ -1205,9 +1420,22 @@ describe('formatter', () => {
 
 			const broken = formatAgentDetail({
 				...baseAgent,
-				backgroundRequestsProblem: 'A Run on target names a model.',
+				backgroundRequestsProblem: 'A model source names a model.',
 			});
-			expect(broken).toContain('unusable target: A Run on target names a model.');
+			expect(broken).toContain('unusable target: A model source names a model.');
+		});
+
+		it('should show the Control Mode only when it is native', () => {
+			const native = formatAgentDetail({ ...baseAgent, harnessControlMode: 'native' });
+			expect(native).toContain('Control mode:');
+			expect(native).toContain('native');
+
+			expect(formatAgentDetail({ ...baseAgent, harnessControlMode: 'current' })).not.toContain(
+				'Control mode:'
+			);
+			expect(formatAgentDetail({ ...baseAgent, harnessControlMode: null })).not.toContain(
+				'Control mode:'
+			);
 		});
 
 		it('should show auto run folder when provided', () => {
@@ -1763,6 +1991,117 @@ describe('formatter', () => {
 		});
 	});
 
+	// ============================================================================
+	// formatDetectedProviders Tests
+	// ============================================================================
+
+	describe('formatDetectedProviders', () => {
+		const found = {
+			id: 'claude-code',
+			name: 'Claude Code',
+			binaryName: 'claude',
+			available: true,
+			path: '/usr/local/bin/claude',
+			customPath: null,
+			status: 'ok' as const,
+			version: '2.1.0',
+			error: null,
+		};
+		const missing = {
+			id: 'codex',
+			name: 'Codex',
+			binaryName: 'codex',
+			available: false,
+			path: null,
+			customPath: null,
+			status: 'not_installed' as const,
+			version: null,
+			error: null,
+		};
+
+		it('says so when there are no providers', () => {
+			expect(formatDetectedProviders([])).toContain('No providers.');
+		});
+
+		it('counts the found providers and shows where each was found', () => {
+			const result = formatDetectedProviders([found, missing]);
+			expect(result).toContain('PROVIDERS (1 of 2 found)');
+			expect(result).toContain('Claude Code (claude-code) found 2.1.0');
+			expect(result).toContain('/usr/local/bin/claude');
+			expect(result).toContain('Codex (codex) not found');
+			expect(result).toContain('looks for codex');
+		});
+
+		it('names a readiness problem that found / not found does not cover', () => {
+			const result = formatDetectedProviders([
+				{ ...found, status: 'auth_required', error: 'Not logged in' },
+			]);
+			expect(result).toContain('[auth required]');
+			expect(result).toContain('Not logged in');
+			expect(formatDetectedProviders([found])).not.toContain('[ok]');
+			expect(formatDetectedProviders([missing])).not.toContain('[not installed]');
+		});
+
+		it('explains why a rechecked provider is still missing, and how to install it', () => {
+			const result = formatDetectedProviders([missing], {
+				agentId: 'codex',
+				available: false,
+				path: null,
+				binaryName: 'codex',
+				envPath: '/usr/bin:/bin',
+				homeDir: '/home/dev',
+				platform: 'linux',
+				whichCommand: 'which',
+				error: 'which codex failed (exit code 1): Binary not found in PATH\n',
+			});
+			expect(result).toContain('Why codex was not found');
+			expect(result).toContain('Looked for: codex with which (linux)');
+			// The lookup's trailing newline does not leave a blank line before PATH.
+			expect(result).toContain(
+				'Result: which codex failed (exit code 1): Binary not found in PATH\n  PATH: /usr/bin:/bin'
+			);
+			expect(result).toContain('Install command: maestro-cli install-command codex');
+			expect(result).not.toContain('--platform');
+		});
+
+		it('names the remote installer when the check ran on an SSH remote', () => {
+			const result = formatDetectedProviders(
+				[missing],
+				{
+					agentId: 'codex',
+					available: false,
+					path: null,
+					binaryName: 'codex',
+					envPath: '',
+					homeDir: '',
+					platform: 'unknown',
+					whichCommand: 'command -v',
+					error: 'command -v codex found nothing on build-box',
+				},
+				{ onSshRemote: true }
+			);
+			// The install runs in the remote's POSIX shell, whatever this machine is.
+			expect(result).toContain(
+				'Install command: maestro-cli install-command codex --platform linux'
+			);
+		});
+
+		it('adds no explanation for a provider the recheck found', () => {
+			const result = formatDetectedProviders([found], {
+				agentId: 'claude-code',
+				available: true,
+				path: '/usr/local/bin/claude',
+				binaryName: 'claude',
+				envPath: '/usr/bin',
+				homeDir: '/home/dev',
+				platform: 'linux',
+				whichCommand: 'which',
+				error: null,
+			});
+			expect(result).not.toContain('was not found');
+		});
+	});
+
 	describe('formatTextTable', () => {
 		const headers = ['NAME', 'ROLE', 'NOTE'];
 		const rows = [
@@ -1800,6 +2139,45 @@ describe('formatter', () => {
 			expect(formatTextTable(['A', 'B'], [['one\ntwo', 'x\ty'], ['z']])).toBe(
 				['A        B', 'one two  x y', 'z'].join('\n')
 			);
+		});
+	});
+
+	describe('formatAppStats', () => {
+		it('reports totals, the model server, in-process models and disk per model', () => {
+			const out = formatAppStats(createAppStatsSnapshot());
+			expect(out).toContain('APPLICATION STATS');
+			expect(out).toMatch(/Maestro\s+6\.\d+ GB/);
+			expect(out).toContain('7 processes');
+			expect(out).toContain('18.5% CPU');
+			expect(out).toContain('pid 7000, 1 of 1 loaded');
+			// A resident model is named from the disk list, with where it lives.
+			expect(out).toContain('Parakeet TDT (speech)');
+			expect(out).toContain('LOCAL MODELS DISK');
+			expect(out).toMatch(/Qwen3 4B\s+text-gen\s+3\.0 GB/);
+		});
+
+		it('says when nothing is loaded and the server is stopped', () => {
+			const resources = createLocalModelResources();
+			const out = formatAppStats(
+				createAppStatsSnapshot({
+					localModels: {
+						...resources,
+						inProcess: { textModel: null, encoders: [], speechToText: [] },
+						modelServer: { ...resources.modelServer, state: 'stopped', pid: null, usage: null },
+					},
+				})
+			);
+			expect(out).toContain('no models loaded');
+			expect(out).toMatch(/Model server\s+stopped/);
+		});
+
+		it('warns when the process trees could not be measured', () => {
+			const snapshot = createAppStatsSnapshot();
+			const out = formatAppStats({
+				...snapshot,
+				totals: { ...snapshot.totals, processTreesMeasured: false },
+			});
+			expect(out).toContain('could not be measured');
 		});
 	});
 });

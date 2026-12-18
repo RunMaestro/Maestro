@@ -16,6 +16,7 @@
 
 import type { GroupChatState, ModeratorConfig } from '../../group-chat-types';
 import { logger } from '../host';
+import { moderatorImagesRefusal } from './image-gate';
 import type { GroupChatEngine } from './router';
 import type { GroupChatStore } from './storage';
 import type { GroupChat, GroupChatEventSink, GroupChatLauncher } from './types';
@@ -35,6 +36,7 @@ export interface GroupChatOperationsOptions {
 		| 'clearAllParticipantSessions'
 		| 'clearPendingParticipants'
 		| 'routeUserMessage'
+		| 'forgetWorkflow'
 	>;
 	/** How a turn starts. Absent: a message is logged and nothing runs, which a caller words. */
 	launcher(): GroupChatLauncher | undefined;
@@ -95,6 +97,7 @@ export function createGroupChatOperations(options: GroupChatOperationsOptions) {
 	/** Stop everything a chat has running, then delete it. */
 	async function deleteChat(chatId: string): Promise<void> {
 		await stopRound(chatId);
+		await engine.forgetWorkflow(chatId);
 		await store.deleteGroupChat(chatId);
 	}
 
@@ -110,7 +113,10 @@ export function createGroupChatOperations(options: GroupChatOperationsOptions) {
 
 	/** Archiving stops the chat's processes: an archived room does not work. */
 	async function archiveChat(chatId: string, archived: boolean): Promise<GroupChat> {
-		if (archived) await stopRound(chatId);
+		if (archived) {
+			await stopRound(chatId);
+			await engine.forgetWorkflow(chatId);
+		}
 		return store.updateGroupChat(chatId, { archived });
 	}
 
@@ -131,8 +137,12 @@ export function createGroupChatOperations(options: GroupChatOperationsOptions) {
 		message: string,
 		sendOptions: SendMessageOptions = {}
 	): Promise<void> {
-		if (!engine.isModeratorActive(chatId)) {
-			const chat = await store.loadGroupChat(chatId);
+		const needsModerator = !engine.isModeratorActive(chatId);
+		const chat =
+			sendOptions.images?.length || needsModerator ? await store.loadGroupChat(chatId) : null;
+		const refusal = moderatorImagesRefusal(chat, sendOptions.images);
+		if (refusal) throw new Error(refusal);
+		if (needsModerator) {
 			if (!chat) throw new Error(`Group chat not found: ${chatId}`);
 			await engine.spawnModerator(chat);
 		}

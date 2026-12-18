@@ -3,14 +3,21 @@ import {
 	KIND_FILTERS,
 	VISIT_GAP_MS,
 	buildHistogram,
+	buildStory,
 	chooseBarStepMs,
 	eventKey,
 	groupIntoVisits,
+	isTitleRedundant,
 	kindsForFilters,
+	limitStory,
 	rangeStartMs,
+	sumStoryApps,
+	summarizeWindowPlaces,
 	urlHostLabel,
 	type KindFilterId,
 } from '../../../../renderer/components/ComputerHistory/timelineModel';
+import type { ActivityBucket, DigestWithBody } from '../../../../shared/computer-history/reader';
+import { ROLLUP_MS, SEGMENT_MS } from '../../../../shared/computer-history/paths';
 import type { StoredEvent } from '../../../../shared/computer-history/types';
 
 const T0 = Date.parse('2026-10-03T14:15:00.000Z');
@@ -128,5 +135,133 @@ describe('histogram', () => {
 		expect(sum((b) => b.byApp.b ?? 0)).toBe(30_000);
 		expect(bars.find((b) => b.byApp.b)!.timed).toBe(true);
 		expect(bars.length).toBeGreaterThanOrEqual(2);
+	});
+});
+
+describe('isTitleRedundant', () => {
+	it('is true for a missing title or one that only repeats the app name', () => {
+		expect(isTitleRedundant('Messages', undefined)).toBe(true);
+		expect(isTitleRedundant('Messages', ' messages ')).toBe(true);
+		expect(isTitleRedundant('Messages', '+1 555 0100')).toBe(false);
+	});
+});
+
+describe('story', () => {
+	// A 6-hour block start (UTC-aligned, like the roll-up scheduler's).
+	const BLOCK = Date.parse('2026-10-03T12:00:00.000Z');
+	const w = (i: number) => BLOCK + i * SEGMENT_MS;
+	function bucket(startMs: number, apps: Record<string, [number, number]>): ActivityBucket {
+		const counts: Record<string, number> = {};
+		const active: Record<string, number> = {};
+		for (const [id, [events, ms]] of Object.entries(apps)) {
+			counts[id] = events;
+			active[id] = ms;
+		}
+		return {
+			startMs,
+			events: Object.values(counts).reduce((a, b) => a + b, 0),
+			apps: counts,
+			activeMs: active,
+		};
+	}
+	function digest(kind: '15m' | '6h', startMs: number): DigestWithBody {
+		return {
+			kind,
+			file: `digests/${kind}-${startMs}.md`,
+			startMs,
+			endMs: startMs + (kind === '6h' ? ROLLUP_MS : SEGMENT_MS),
+			body: `**${kind} at ${startMs}**`,
+		};
+	}
+	const buckets = [
+		bucket(w(0), { [slack.id]: [3, 60_000] }),
+		bucket(w(1), { [slack.id]: [1, 30_000], [chrome.id]: [5, 400_000] }),
+		// The next block.
+		bucket(BLOCK + ROLLUP_MS, { [chrome.id]: [2, 10_000] }),
+	];
+	const range = { sinceMs: BLOCK - ROLLUP_MS, untilMs: BLOCK + 2 * ROLLUP_MS };
+
+	it('groups windows under their blocks, newest first, with digests attached', () => {
+		const story = buildStory({
+			...range,
+			buckets,
+			digests: [digest('15m', w(1)), digest('6h', BLOCK)],
+		});
+		expect(story.map((b) => b.startMs)).toEqual([BLOCK + ROLLUP_MS, BLOCK]);
+		const [, block] = story;
+		expect(block.rollup?.kind).toBe('6h');
+		expect(block.windows.map((x) => x.startMs)).toEqual([w(1), w(0)]);
+		expect(block.windows[0].digest?.startMs).toBe(w(1));
+		expect(block.windows[1].digest).toBeUndefined();
+		// Apps heaviest first by foreground time; block time sums its windows.
+		expect(block.windows[0].apps.map((a) => a.id)).toEqual([chrome.id, slack.id]);
+		expect(block.activeMs).toBe(490_000);
+	});
+
+	it('keeps only windows where a selected app was active', () => {
+		const story = buildStory({ ...range, buckets, digests: [], apps: new Set([slack.id]) });
+		expect(story).toHaveLength(1);
+		expect(story[0].windows.map((x) => x.startMs)).toEqual([w(1), w(0)]);
+	});
+
+	it('keeps only windows overlapping a focused span', () => {
+		const story = buildStory({ buckets, digests: [], sinceMs: w(1), untilMs: w(2) });
+		expect(story.flatMap((b) => b.windows.map((x) => x.startMs))).toEqual([w(1)]);
+	});
+
+	it('while searching, keeps matched windows and a matched roll-up on its own', () => {
+		const story = buildStory({
+			...range,
+			buckets,
+			digests: [digest('15m', w(0)), digest('6h', BLOCK + ROLLUP_MS)],
+			matchesOnly: true,
+		});
+		expect(story.map((b) => [b.startMs, b.windows.map((x) => x.startMs)])).toEqual([
+			[BLOCK + ROLLUP_MS, []],
+			[BLOCK, [w(0)]],
+		]);
+		expect(story[0].rollup).toBeDefined();
+	});
+
+	it('limits to the newest windows and counts the rest', () => {
+		const story = buildStory({ ...range, buckets, digests: [] });
+		const { blocks, hidden } = limitStory(story, 2);
+		expect(blocks.flatMap((b) => b.windows.map((x) => x.startMs))).toEqual([
+			BLOCK + ROLLUP_MS,
+			w(1),
+		]);
+		expect(hidden).toBe(1);
+	});
+
+	it('sums apps across windows', () => {
+		const story = buildStory({ ...range, buckets, digests: [] });
+		expect(sumStoryApps(story[1].windows)).toEqual([
+			{ id: chrome.id, activeMs: 400_000, events: 5 },
+			{ id: slack.id, activeMs: 90_000, events: 4 },
+		]);
+	});
+});
+
+describe('summarizeWindowPlaces', () => {
+	it('lists distinct windows and hosts oldest first, skipping titles that repeat the app', () => {
+		const places = summarizeWindowPlaces([
+			ev(2, 2000, {
+				kind: 'window.changed',
+				app: chrome,
+				window: { title: 'Docs', url: 'https://a.example/x' },
+			}),
+			ev(1, 1000, { kind: 'app.activated', app: slack, window: { title: 'general' } }),
+			ev(3, 3000, {
+				kind: 'window.changed',
+				app: chrome,
+				window: { title: 'Docs', url: 'https://a.example/y' },
+			}),
+			ev(4, 4000, { kind: 'window.changed', app: chrome, window: { title: 'Chrome' } }),
+		]);
+		expect(places.windows).toEqual([
+			{ appName: 'Slack', title: 'general' },
+			{ appName: 'Chrome', title: 'Docs' },
+		]);
+		expect(places.hosts).toEqual(['a.example']);
 	});
 });

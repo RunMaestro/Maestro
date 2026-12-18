@@ -9,11 +9,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockBuildSshCommandWithStdin = vi.fn();
-vi.mock('../../../main/utils/ssh-command-builder', () => ({
+vi.mock('../../../shared/maestro-lib/launch/ssh-command-builder', () => ({
 	buildSshCommandWithStdin: (...args: unknown[]) => mockBuildSshCommandWithStdin(...args),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
+vi.mock('../../../shared/maestro-lib/host', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 

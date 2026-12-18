@@ -7,13 +7,18 @@
  * the shared CodeCopyButton.
  */
 
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import type { ExtraProps } from 'react-markdown';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import type { Theme } from '../../../types';
-import { getSyntaxStyle } from '../../../utils/syntaxTheme';
 import { SyntaxHighlightBoundary } from '../../SyntaxHighlightBoundary';
 import { CodeCopyButton } from '../../CodeFence/CodeCopyButton';
+import { isOpenFence } from '../remarkOpenDataviewFence';
+
+// Lazy-load react-syntax-highlighter + refractor/all (~600 KB) so initial app
+// startup never parses Prism grammars unless a document code fence is rendered.
+const LazyPrismHighlightedCode = lazy(() =>
+	import('./PrismHighlightedCodeImpl').then((m) => ({ default: m.PrismHighlightedCodeImpl }))
+);
 
 export interface PrismCodeBlockOptions {
 	theme: Theme;
@@ -47,58 +52,47 @@ export interface PrismHighlightedCodeProps {
  * a custom language renderer that declines to render (Dataview outside its
  * surfaces) can show the fence exactly as an ordinary code block.
  */
-export function PrismHighlightedCode({
-	code,
-	language,
-	theme,
-	codeBlockStyle,
-	sourceLine,
-}: PrismHighlightedCodeProps) {
-	// Use light/dark base style depending on theme mode, then override text
-	// color & background so plain-text / unknown-language code blocks match
-	// inline code across all themes.
-	const baseStyle = getSyntaxStyle(theme.mode);
-	const themedStyle = {
-		...baseStyle,
-		'pre[class*="language-"]': {
-			...(baseStyle as any)['pre[class*="language-"]'],
-			color: theme.colors.textMain,
-			background: theme.colors.bgActivity,
-		},
-		'code[class*="language-"]': {
-			...(baseStyle as any)['code[class*="language-"]'],
-			color: theme.colors.textMain,
-		},
-	};
-	// The margin lives on the wrapper so the copy button's top-right anchor
-	// is the block's visible corner, not the margin box.
-	return React.createElement(
+export function PrismHighlightedCode(props: PrismHighlightedCodeProps) {
+	const { code, theme, codeBlockStyle, sourceLine } = props;
+	const fallback = React.createElement(
 		'div',
 		{
 			className: 'relative',
 			style: { margin: codeBlockStyle?.margin ?? '0.5em 0' },
 			...(sourceLine !== undefined ? { 'data-source-line': sourceLine } : null),
 		},
-		React.createElement(SyntaxHighlightBoundary, {
-			code,
-			theme,
-			children: React.createElement(SyntaxHighlighter, {
-				language,
-				style: themedStyle,
-				customStyle: {
+		React.createElement(
+			'pre',
+			{
+				translate: 'no',
+				style: {
 					margin: 0,
 					padding: codeBlockStyle?.padding ?? '1em',
 					background: codeBlockStyle?.backgroundColor ?? theme.colors.bgActivity,
+					color: theme.colors.textMain,
+					fontFamily: 'var(--maestro-font-mono, ui-monospace, SFMono-Regular, monospace)',
 					fontSize: codeBlockStyle?.fontSize ?? '0.9em',
+					lineHeight: 1.5,
 					borderRadius: codeBlockStyle?.borderRadius ?? '6px',
+					overflowX: 'auto',
 				},
-				PreTag: 'div',
-				translate: 'no',
-				children: code,
-			}),
-		}),
+			},
+			React.createElement('code', null, code)
+		),
 		React.createElement(CodeCopyButton, { code, theme })
 	);
+
+	// Keep SyntaxHighlightBoundary OUTSIDE Suspense so chunk load failures fall
+	// back to plain code instead of crashing the app to the root ErrorBoundary.
+	return React.createElement(SyntaxHighlightBoundary, {
+		code,
+		theme,
+		children: React.createElement(
+			Suspense,
+			{ fallback },
+			React.createElement(LazyPrismHighlightedCode, props)
+		),
+	});
 }
 
 export function createPrismCodeBlock(options: PrismCodeBlockOptions) {
@@ -124,7 +118,11 @@ export function createPrismCodeBlock(options: PrismCodeBlockOptions) {
 
 			// Check for custom language renderer (e.g., mermaid). Own keys only: a
 			// `constructor` or `toString` fence must not reach Object.prototype.
-			if (Object.prototype.hasOwnProperty.call(customLanguageRenderers, language)) {
+			// A fence still being written stays code until it closes.
+			if (
+				Object.prototype.hasOwnProperty.call(customLanguageRenderers, language) &&
+				!isOpenFence(codeElement.props)
+			) {
 				const CustomRenderer = customLanguageRenderers[language];
 				const rendered = React.createElement(CustomRenderer, { code: codeContent, theme });
 				// The custom element replaces the `pre`, so its line tag would be lost.

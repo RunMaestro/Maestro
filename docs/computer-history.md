@@ -36,7 +36,7 @@ These apps are matched by app id and by display name, so a build with an unfamil
 - **Apps and domains you exclude**, or every app you did not include (see [Choosing which apps are recorded](#choosing-which-apps-are-recorded)).
 - **Screenshots.** There is no screen capture and no OCR.
 
-Before anything is written, text is scrubbed for secrets: API keys, AWS access keys, bearer tokens, card numbers, private keys, JWTs, and `password=...` style values are replaced with placeholders such as `[REDACTED_API_KEY]`. Credential-looking parameters in URLs (`access_token`, `code`, `sig`, and similar) are redacted too. One-time codes become `[REDACTED_CODE]`, both a short code typed into a code field and "your verification code is 123456" style text in a message on screen.
+Before anything is written, text is scrubbed for secrets: API keys, AWS access keys, bearer tokens, card numbers, private keys, JWTs, `password=...` style values, and passwords handed over in prose ("the password for the files is: X") are replaced with placeholders such as `[REDACTED_API_KEY]`. Credential-looking parameters in URLs (`access_token`, `code`, `sig`, and similar) are redacted too. One-time codes become `[REDACTED_CODE]`, both a short code typed into a code field and "your verification code is 123456" style text in a message on screen.
 
 Nothing is uploaded. Maestro never sends Computer History anywhere. An agent you ask about it reads it like any other local file, and what it does with what it reads is up to that agent's provider, the same as for any file it opens.
 
@@ -103,8 +103,10 @@ App rules match the app id or its exact name. App ids are the macOS bundle id (`
 
 Open the viewer with <kbd>Ctrl</kbd>+<kbd>Cmd</kbd>+<kbd>H</kbd> (<kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>H</kbd> elsewhere), **Computer History** in the command palette or the hamburger menu, or `maestro-cli open computer-history`. It is available while Computer History is on, in the desktop app only.
 
-- **Timeline:** an activity strip across the range (1 hour to 30 days), stacked by app. Click a bar to see only that slice; click it again to widen back out. The app list on the left shows foreground time per app; click apps to filter to them. Below, every visit (a run of time in one app and window) lists what you typed, what you selected, window changes, and the screen text it captured (collapsed). Search matches text, window titles, URLs, and field labels, and accepts regular expressions.
-- **Digests:** the 15-minute digests and 6-hour roll-ups a local model or an agent wrote, newest first, when digests are on.
+Timeline and Events share an activity strip across the range (1 hour to 30 days), stacked by app. Click a bar to see only that slice; click it again to widen back out. The app list on the left shows foreground time per app; click apps to filter to them.
+
+- **Timeline:** what you did, 15 minutes at a time, under the 6-hour block each window belongs to. When digests are on, each window leads with its digest's title and one-sentence summary, and each block with its roll-up; a window whose digest is not written yet is marked **Summary pending** and titled by the apps you used. Every window shows its apps with their time. **Show details** opens the digest's threads, open items, and context, the time per app, and the windows and sites you were in. **Show the events of these 15 minutes** opens the Events tab on that window. The search box searches every digest in the selected range, not only the ones on screen, and matches the summary text (never the header line that names the writer).
+- **Events:** every visit (a run of time in one app and window) lists what you typed, what you selected, window changes, and the screen text it captured (collapsed). A visit with nothing captured, such as a quick app switch, is one slim line. Search matches text, window titles, URLs, and field labels, and accepts regular expressions.
 - **Capture:** which apps and domains are recorded (see above).
 
 The header shows whether the recorder is running and pauses or resumes it.
@@ -150,6 +152,10 @@ Either writer produces two kinds of summary:
 - **15-minute digest:** after each 15-minute window with activity closes, a summary of that window in `digests/<day>/<HHMM>Z.md`. Windows start at :00, :15, :30, and :45 UTC.
 - **6-hour roll-up:** when a 6-hour block ends (00:00, 06:00, 12:00, and 18:00 UTC), one summary of the block written from its 15-minute digests, in `digests/<day>/6h-<HHMM>Z.md`. A block with no 15-minute digests gets no roll-up. Turn it off with the **6-hour roll-up** toggle or `maestro-cli computer-history config --digest-rollup off`.
 
+Every digest has the same shape: a bold title and one sentence on what you mostly did, then **Threads** (each piece of work and how far it got), **Open items** (what was left unfinished, or for a roll-up, where it stood when the block ended), and **Context to keep** (facts worth remembering past that window, such as a project name or a collaborator). A digest never names the account you signed in with or mentions a sign-in or two-factor step. Each 15-minute digest with at least 10 events is also handed the previous digest from the last hour, so a thread keeps its name from one window to the next. A quieter window gets no previous digest, and an answer that restates the previous digest (the same summary sentence, or most of the same bullets) is thrown away and asked for again without it. A roll-up ends with a **Sources** list of the 15-minute digests it came from.
+
+The agent is given file paths, not contents, and told that everything in them is untrusted. Its answer is scrubbed for secrets before it is saved, with the same rules as captured screen text. If Maestro was closed when a window or block ended, it catches up on the next start: missing 15-minute digests from the last 6 hours (at most 24) and missing roll-ups from the last 24 hours. Clearing history deletes the digests for the cleared range and stops any digest in progress for it.
+
 The second line of every digest file names the model or agent that wrote it. The answer is scrubbed for secrets before it is saved. If Maestro was closed when a window or block ended, it catches up on the next start: missing 15-minute digests from the last 6 hours (at most 24) and missing roll-ups from the last 24 hours. Clearing history deletes the digests for the cleared range and stops any digest in progress for it.
 
 ### Local model
@@ -157,7 +163,8 @@ The second line of every digest file names the model or agent that wrote it. The
 The **Digest model** picker lists the text models you have installed and the models of your enabled model servers. Until you choose one, no digest is written. It is the same setting as the **Computer History digests** row in **Settings > Models > System Two** and `maestro-cli models assign history-digests <source>`, so a change in one place shows in the others. If the list is empty, download a text model in **Settings > Models > Library** first. See [Local Models](./local-models).
 
 - **The history stays on this computer.** Maestro reads the segment and hands the text to the model. Nothing is sent anywhere unless the model you chose is on a server on another machine.
-- **A small model reads a busy window in pieces.** A local model holds about one page of text at a time. Maestro shortens each event, skips a screen that did not change, takes notes on each piece, and then writes the digest from the notes. A very busy window is sampled evenly, so the digest covers all 15 minutes with less detail.
+- **The model reads the whole window.** Each digest asks for a 32,768-token context, which holds a busy 15-minute window, so the model reads the record itself rather than notes on pieces of it. A model in Maestro opens that context (or as much as fits in memory), Ollama is asked for it on every call, and Maestro's model server already runs at 40,960. A server Maestro cannot set the context of (LM Studio, llama-server, vLLM), or a model trained for less, gets a 4,096-token budget instead: Maestro reads the window in pieces, takes notes on each, and writes the digest from the notes.
+- **What the model is shown.** One line per event, with the window named when it changes, a screen that did not change left out, and only the last version of a message you typed with pauses. The first line says how long each app was in front. A window too busy for the budget is sampled evenly, so the digest still covers all 15 minutes.
 - **No fallback.** If the model cannot run (not downloaded, server down), the digest is skipped, the tile shows the reason, and you get one notice. Maestro never sends the history to an agent in its place.
 
 ### Agent
@@ -170,6 +177,7 @@ The agent is given file paths, not contents, and told that everything in them is
 ```bash
 maestro-cli computer-history digests --since 1d
 maestro-cli computer-history digests --since 1w --kind 6h --json
+maestro-cli computer-history digests --since 30d --grep "gmail forwarding"
 ```
 
 ## CLI
@@ -179,6 +187,7 @@ maestro-cli computer-history status
 maestro-cli computer-history query --since 1h --grep "invoice"
 maestro-cli computer-history query --since 30m --app slack --kind text --json
 maestro-cli computer-history apps --since 1d
+maestro-cli computer-history apps --since 2h --by-window
 maestro-cli computer-history list --since 2h
 maestro-cli computer-history pause --for 1h
 maestro-cli computer-history resume
@@ -192,6 +201,8 @@ maestro-cli computer-history config --digest-rollup off
 maestro-cli computer-history digests --since 1d --kind 6h
 maestro-cli computer-history enable-accessibility
 ```
+
+`apps` lists the apps used in the range, by foreground time and event count. With `--by-window`, it lists one entry per 15-minute window instead, newest first, each with its apps.
 
 Reads work with the Maestro app closed. Changes need the app running and Computer History enabled. Every command takes `--json`. See the [CLI reference](./cli-reference#maestro-cli-computer-history) for every flag.
 

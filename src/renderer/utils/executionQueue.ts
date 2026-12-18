@@ -10,7 +10,8 @@ import { projectTabProvider, resolveTurnProvider } from './providerTabSessions';
  * taking index 0. A connection hold is an ordering barrier: later items cannot
  * overtake a prompt whose delivery state is still unknown. A consult hold
  * (`awaitingConsult`) is the same barrier scoped to one tab: that tab's turn is
- * not finished until the agents it consulted have replied.
+ * not finished until the agents it consulted have replied. Pending admission
+ * likewise blocks its tab, independently of the user's pause flag.
  */
 
 import type {
@@ -18,8 +19,10 @@ import type {
 	LogEntry,
 	QueuedItem,
 	QueuedItemEditPatch,
+	QueuedTranslationHold,
 	Session,
 	SessionState,
+	ToolType,
 } from '../types';
 import { generateId } from './ids';
 import { isAutoModel } from '../../shared/autoModel';
@@ -28,8 +31,16 @@ import {
 	startsWithTuiCommandPrefix,
 	steeringTextTooLong,
 } from '../../shared/chatSteering';
-import { resolveCodexTransport } from '../../shared/codexTransport';
+import { queuedItemRunsReadOnly } from '../../shared/queuedTurnSettings';
+import { supportsNativeSteering } from '../../shared/maestro-lib/providers/native-control';
+import {
+	findQueueMergeTarget,
+	joinMergedQueueImages,
+	joinMergedQueueText,
+	moveQueueEntry,
+} from '../../shared/maestro-lib/turns/queue';
 import { isSessionRemote } from './sessionHelpers';
+import { hostRunView } from './hostedSession';
 import {
 	getBusyTabs,
 	getTabDisplayName,
@@ -64,6 +75,11 @@ import {
  * which reads the session store - a dependency a pure queue utility must not take
  * on. Callers that can resolve a mention pass it; the rest omit it and leave the
  * item's existing flags alone.
+ *
+ * `slashCommand` is the same kind of caller-derived fact: the edited text is one
+ * of the user's slash commands (`/commit`), so the item becomes that COMMAND,
+ * exactly as the composer would have queued it. Left a message, the drain sends
+ * the literal text and the provider refuses it as an unknown command.
  */
 export function applyQueuedItemEdit(
 	queue: QueuedItem[],
@@ -71,23 +87,68 @@ export function applyQueuedItemEdit(
 	patch: QueuedItemEditPatch,
 	crossAgent?: Pick<QueuedItem, 'crossAgentOnly' | 'mentionRouting'> & {
 		crossAgentMention: boolean;
-	}
+	},
+	slashCommand?: QueuedSlashCommand
 ): QueuedItem[] {
 	return queue.map((item) => {
-		if (item.id !== itemId) return item;
+		// An item still waiting on admission is not the user's to edit yet.
+		if (item.id !== itemId || item.pendingAdmissionId) return item;
 		let turnSettings = patch.turnSettings;
 		if (turnSettings?.route && (item.text !== patch.text || !isAutoModel(turnSettings.model))) {
 			const { route: _staleRoute, ...withoutRoute } = turnSettings;
 			turnSettings = withoutRoute;
 		}
-		return {
+		const edited: QueuedItem = {
 			...item,
 			text: patch.text,
 			images: patch.images,
 			turnSettings,
 			...(crossAgent ?? {}),
 		};
+		if (!slashCommand) {
+			if (edited.type !== 'command') return edited;
+			// A command edited into ordinary text is a message again: the drain reads `command`
+			// before `text`, so a stale command would run in place of what the user typed.
+			return {
+				...edited,
+				type: 'message',
+				command: undefined,
+				commandArgs: undefined,
+				commandDescription: undefined,
+			};
+		}
+		return toQueuedCommandItem(edited, slashCommand);
 	});
+}
+
+/**
+ * Turn a queued MESSAGE into the slash COMMAND its text names, as the composer
+ * would have queued it: the text becomes `command` + `commandArgs`, and the
+ * `@mention` flags and their routing go (a command consults nobody). Everything
+ * else on the item (id, tab, images, turn settings) is kept.
+ */
+export function toQueuedCommandItem(
+	item: QueuedItem,
+	slashCommand: QueuedSlashCommand
+): QueuedItem {
+	return {
+		...item,
+		type: 'command',
+		text: undefined,
+		command: slashCommand.command,
+		commandArgs: slashCommand.commandArgs,
+		commandDescription: slashCommand.description,
+		crossAgentMention: undefined,
+		crossAgentOnly: undefined,
+		mentionRouting: undefined,
+	};
+}
+
+/** A slash command a queued message's text resolves to (see `matchQueuedSlashCommand`). */
+export interface QueuedSlashCommand {
+	command: string;
+	commandArgs: string;
+	description?: string;
 }
 
 /**
@@ -95,7 +156,13 @@ export function applyQueuedItemEdit(
  * cross-agent consult holds it.
  */
 export function isRunnableQueueItem(item: QueuedItem): boolean {
-	return !item.paused && !item.waitingForConnection && !item.awaitingConsult;
+	return (
+		!item.hostQueued &&
+		!item.paused &&
+		!item.waitingForConnection &&
+		!item.awaitingConsult &&
+		!item.pendingAdmissionId
+	);
 }
 
 /**
@@ -125,21 +192,35 @@ export function dropConsultHold(queue: QueuedItem[], tabId: string | undefined):
  * actually run, or -1. The ONE place the dispatch order is decided:
  *
  * - a connection hold is a barrier for the whole queue (delivery state unknown);
- * - a consult hold is a barrier for ITS TAB only: that tab's turn is not done
- *   until the reply lands, while other tabs carry on;
- * - a paused item is simply skipped.
+ * - consult and admission holds are barriers for their tab only;
+ * - a paused item, and a hosted agent's host queue item (`hostQueued`), is simply skipped;
+ * - an item `isHeld` names (a retry, a busy tab, a collision back-off: see
+ *   `queueItemHold` in `queueHolds.ts`) is a barrier for its tab only, so one
+ *   tab's hold never freezes another tab's work and each tab keeps its order.
  */
-function firstRunnableQueueIndex(queue: QueuedItem[]): number {
-	const consultBlockedTabs = new Set<string>();
+function firstRunnableQueueIndex(
+	queue: QueuedItem[],
+	includeAdmission = false,
+	isHeld?: (item: QueuedItem) => boolean
+): number {
+	const blockedTabs = new Set<string>();
 	for (let index = 0; index < queue.length; index += 1) {
 		const item = queue[index];
 		if (item.waitingForConnection) return -1;
-		if (item.awaitingConsult) {
-			consultBlockedTabs.add(item.tabId);
+		if (
+			item.awaitingConsult ||
+			(item.pendingAdmissionId && (!includeAdmission || item.paused || item.admissionRelease))
+		) {
+			blockedTabs.add(item.tabId);
 			continue;
 		}
-		if (consultBlockedTabs.has(item.tabId)) continue;
-		if (item.paused) continue;
+		if (blockedTabs.has(item.tabId)) continue;
+		// A hosted agent's host runs its own queue: the card is only a view of it.
+		if (item.paused || item.hostQueued) continue;
+		if (isHeld?.(item)) {
+			blockedTabs.add(item.tabId);
+			continue;
+		}
 		return index;
 	}
 	return -1;
@@ -151,9 +232,28 @@ export function releaseConnectionHeldQueueItems(queue: QueuedItem[]): QueuedItem
 	return queue.map(({ waitingForConnection: _waiting, ...item }) => item);
 }
 
-/** The first item that would actually run, or undefined if all are held/empty. */
-export function nextRunnableQueueItem(queue: QueuedItem[]): QueuedItem | undefined {
-	const index = firstRunnableQueueIndex(queue);
+/**
+ * The first item that would actually run, or undefined if all are held/empty.
+ * `isHeld` skips an item and every later item of its tab (see
+ * {@link firstRunnableQueueIndex}).
+ */
+export function nextRunnableQueueItem(
+	queue: QueuedItem[],
+	isHeld?: (item: QueuedItem) => boolean
+): QueuedItem | undefined {
+	const index = firstRunnableQueueIndex(queue, false, isHeld);
+	return index >= 0 ? queue[index] : undefined;
+}
+
+/** Candidate for the owning queue consumer only. This projection is a hint to
+ * the host, never a renderer release: ordinary dequeue/force/resume keep their
+ * existing admission barrier. The row stays intact through native admission.
+ * `isHeld` as {@link nextRunnableQueueItem}. */
+export function nextQueueDrainItem(
+	queue: QueuedItem[],
+	isHeld?: (item: QueuedItem) => boolean
+): QueuedItem | undefined {
+	const index = firstRunnableQueueIndex(queue, true, isHeld);
 	return index >= 0 ? queue[index] : undefined;
 }
 
@@ -163,16 +263,19 @@ export function hasRunnableQueueItem(queue: QueuedItem[]): boolean {
 }
 
 /**
- * Remove the first runnable (non-paused) item from the queue, preserving the
- * order of everything else (including any paused items ahead of it). Returns
- * the dequeued item plus the remaining queue. When nothing is runnable, `item`
- * is null and `remaining` is the queue unchanged.
+ * Remove the first runnable (non-paused, not `isHeld`) item from the queue,
+ * preserving the order of everything else (including any held items ahead of
+ * it). Returns the dequeued item plus the remaining queue. When nothing is
+ * runnable, `item` is null and `remaining` is the queue unchanged.
  */
-export function takeNextRunnableQueueItem(queue: QueuedItem[]): {
+export function takeNextRunnableQueueItem(
+	queue: QueuedItem[],
+	isHeld?: (item: QueuedItem) => boolean
+): {
 	item: QueuedItem | null;
 	remaining: QueuedItem[];
 } {
-	const index = firstRunnableQueueIndex(queue);
+	const index = firstRunnableQueueIndex(queue, false, isHeld);
 	if (index < 0) return { item: null, remaining: queue };
 	return {
 		item: queue[index],
@@ -202,7 +305,11 @@ export function hasWorkAheadOfNewMessage(
 	if (opts.autoRunActive) return true;
 	if (getBusyTabs(session, { includeOrphans: true }).length > 0) return true;
 	return (session.executionQueue ?? []).some(
-		(item) => item.waitingForConnection || !!item.awaitingConsult || isRunnableQueueItem(item)
+		(item) =>
+			item.waitingForConnection ||
+			!!item.awaitingConsult ||
+			!!item.pendingAdmissionId ||
+			isRunnableQueueItem(item)
 	);
 }
 
@@ -239,6 +346,17 @@ export function applyQueuedItemRelease(session: Session, tabId: string | undefin
 					busySource: undefined,
 					thinkingStartTime: undefined,
 				}),
+	};
+}
+
+/** A failed attempt restores the same queue ID as a newer incarnation. */
+export function recoverQueuedItem(item: QueuedItem, existing?: QueuedItem): QueuedItem {
+	return {
+		...item,
+		dispatchRecoveryGeneration: Math.max(
+			(item.dispatchRecoveryGeneration ?? 0) + 1,
+			existing?.dispatchRecoveryGeneration ?? 0
+		),
 	};
 }
 
@@ -283,11 +401,24 @@ export function applyQueuedItemRelease(session: Session, tabId: string | undefin
  * again the same way on the next tick, so the item comes back `paused`: still
  * there, still editable, still one click from Force Send, but not spinning the
  * queue against a wall.
+ *
+ * `translationHold` says the failure was a context translation that needs the
+ * user's review. The restored item carries it (the card's Review Translation
+ * button, `queue list`); any other failure clears a hold an earlier attempt left.
+ *
+ * `waitForConnection` is a dispatch the web-desktop bridge refused locally while
+ * it reconnects (`isBridgeNotSentError`): the host never received it. The tab is
+ * released (nothing runs) and the item comes back `waitingForConnection`, not
+ * paused: the reconnect reconcile releases it and the queue drains it then.
  */
 export function applyQueuedItemDispatchFailure(
 	session: Session,
 	item: QueuedItem,
-	opts: { collision: boolean }
+	opts: {
+		collision: boolean;
+		translationHold?: QueuedTranslationHold;
+		waitForConnection?: boolean;
+	}
 ): Session {
 	const released = stripQueuedItemCard(
 		opts.collision ? session : applyQueuedItemRelease(session, item.tabId),
@@ -300,12 +431,45 @@ export function applyQueuedItemDispatchFailure(
 	const queue = item.crossAgentMention
 		? dropConsultHold(released.executionQueue ?? [], item.tabId)
 		: (released.executionQueue ?? []);
-	const restored: QueuedItem = opts.collision ? item : { ...item, paused: true };
-	const executionQueue = queue.some((i) => i.id === item.id)
+	const existing = queue.find((queued) => queued.id === item.id);
+	const held = withTranslationHold(item, opts.translationHold);
+	const restored = recoverQueuedItem(
+		opts.collision
+			? held
+			: opts.waitForConnection
+				? { ...held, waitingForConnection: true }
+				: { ...held, paused: true },
+		existing
+	);
+	const executionQueue = existing
 		? queue.map((i) => (i.id === item.id ? restored : i))
 		: [restored, ...queue];
 
 	return { ...released, executionQueue };
+}
+
+/** `item` with `hold` as its translation hold, or with none. */
+function withTranslationHold(item: QueuedItem, hold?: QueuedTranslationHold): QueuedItem {
+	const { translationHold: _previous, ...rest } = item;
+	return hold ? { ...rest, translationHold: hold } : rest;
+}
+
+/**
+ * The queue once a context translation to `provider` committed for `tabIds`: the
+ * messages that translation held run again. The review was the user's go-ahead,
+ * so each comes back un-paused and the queue drains it.
+ */
+export function releaseTranslationHolds(
+	queue: QueuedItem[],
+	tabIds: ReadonlySet<string>,
+	provider: ToolType
+): QueuedItem[] {
+	if (!queue.some((item) => item.translationHold && tabIds.has(item.tabId))) return queue;
+	return queue.map((item) =>
+		item.translationHold?.provider === provider && tabIds.has(item.tabId)
+			? { ...withTranslationHold(item), paused: false }
+			: item
+	);
 }
 
 /**
@@ -434,7 +598,8 @@ export function resetSpawnCollisionsForTest(): void {
  * among themselves and written back to their original slots, so queued items
  * belonging to other tabs keep their absolute positions. Without `tabId` the
  * whole queue is reordered. Out-of-range or no-op moves return the queue
- * unchanged (same reference).
+ * unchanged (same reference). Pending admission holds cannot move or be crossed
+ * by work on their tab: reordering must not let that work bypass the hold.
  */
 export function reorderQueueItem(
 	queue: QueuedItem[],
@@ -442,44 +607,14 @@ export function reorderQueueItem(
 	toIndex: number,
 	tabId?: string
 ): QueuedItem[] {
-	if (!tabId) {
-		const len = queue.length;
-		if (
-			fromIndex === toIndex ||
-			fromIndex < 0 ||
-			fromIndex >= len ||
-			toIndex < 0 ||
-			toIndex >= len
-		) {
-			return queue;
-		}
-		const next = [...queue];
-		const [removed] = next.splice(fromIndex, 1);
-		next.splice(toIndex, 0, removed);
-		return next;
-	}
-
-	// Tab-scoped reorder: collect this tab's items and the slots they occupy.
-	const slots: number[] = [];
-	const items: QueuedItem[] = [];
-	queue.forEach((item, i) => {
-		if (item.tabId === tabId) {
-			slots.push(i);
-			items.push(item);
-		}
-	});
-	const len = items.length;
-	if (fromIndex === toIndex || fromIndex < 0 || fromIndex >= len || toIndex < 0 || toIndex >= len) {
-		return queue;
-	}
-	const reordered = [...items];
-	const [removed] = reordered.splice(fromIndex, 1);
-	reordered.splice(toIndex, 0, removed);
-	const next = [...queue];
-	slots.forEach((pos, idx) => {
-		next[pos] = reordered[idx];
-	});
-	return next;
+	const inScope = tabId ? (item: QueuedItem) => item.tabId === tabId : undefined;
+	const scoped = inScope ? queue.filter(inScope) : queue;
+	const moved = scoped[fromIndex];
+	if (!moved || toIndex < 0 || toIndex >= scoped.length) return queue;
+	// A pending admission hold neither moves nor is crossed by work on its tab.
+	const crossed = scoped.slice(Math.min(fromIndex, toIndex), Math.max(fromIndex, toIndex) + 1);
+	if (crossed.some((item) => item.pendingAdmissionId && item.tabId === moved.tabId)) return queue;
+	return moveQueueEntry(queue, fromIndex, toIndex, inScope) as QueuedItem[];
 }
 
 /**
@@ -489,25 +624,23 @@ export function reorderQueueItem(
  * already underway.
  */
 function isMergeableQueueItem(item: QueuedItem): boolean {
-	return item.type === 'message' && !item.crossAgentOnly && !item.awaitingConsult;
+	return (
+		item.type === 'message' &&
+		!item.crossAgentOnly &&
+		!item.awaitingConsult &&
+		!item.pendingAdmissionId
+	);
 }
 
 /**
  * The item a "merge into the message above" would fold `itemId` into: the
  * nearest EARLIER item for the same tab, since that is the card drawn directly
  * above it in the tab's queue. Null when there is none, or when either side is
- * not a plain message (see {@link isMergeableQueueItem}).
+ * not a plain message (see {@link isMergeableQueueItem}). The rule itself is
+ * `findQueueMergeTarget`, which a headless host's queue uses too.
  */
 export function findQueuedMergeTarget(queue: QueuedItem[], itemId: string): QueuedItem | null {
-	const index = queue.findIndex((i) => i.id === itemId);
-	if (index <= 0) return null;
-	const item = queue[index];
-	if (!isMergeableQueueItem(item)) return null;
-	for (let i = index - 1; i >= 0; i--) {
-		if (queue[i].tabId !== item.tabId) continue;
-		return isMergeableQueueItem(queue[i]) ? queue[i] : null;
-	}
-	return null;
+	return findQueueMergeTarget(queue, itemId, isMergeableQueueItem);
 }
 
 /**
@@ -526,17 +659,14 @@ export function mergeQueuedItemIntoPrevious(
 	const target = findQueuedMergeTarget(queue, itemId);
 	const item = queue.find((i) => i.id === itemId);
 	if (!target || !item) return null;
-	// Exactly one blank line between the two, so the second reads as its own
-	// paragraph: trailing whitespace of the first and leading blank lines of the
-	// second are dropped (the second's own indentation is kept).
-	const text = [target.text?.replace(/\s+$/, ''), item.text?.replace(/^(\s*\n)+/, '')]
-		.filter((t) => t && t.trim())
-		.join('\n\n');
-	const images = [...(target.images ?? []), ...(item.images ?? [])];
+	const text = joinMergedQueueText(target.text, item.text);
+	const images = joinMergedQueueImages(target.images, item.images);
 	const merged: QueuedItem = {
 		...target,
+		// Combining queued data cannot promote automatic/unknown work to a human turn.
+		querySource: target.querySource === 'user' ? item.querySource : target.querySource,
 		text,
-		images: images.length > 0 ? images : undefined,
+		images,
 		crossAgentMention: target.crossAgentMention || item.crossAgentMention || undefined,
 		mentionRouting: target.mentionRouting ?? item.mentionRouting,
 	};
@@ -611,10 +741,12 @@ export function getQueueBusyContext(
 
 /** Why a queued item cannot be force sent right now. */
 export type ForceSendBlockedReason =
+	| 'pending-admission'
 	| 'no-target-tab'
 	| 'target-tab-busy'
 	| 'needs-forced-parallel'
-	| 'awaiting-consult';
+	| 'awaiting-consult'
+	| 'translation-review';
 
 export interface ForceSendEligibility extends QueueBusyContext {
 	/** Sending now means running alongside another tab's in-flight turn. */
@@ -631,25 +763,34 @@ export interface ForceSendEligibility extends QueueBusyContext {
  * breaks the sequential-per-agent rule that keeps two turns off the same files,
  * so that case stays gated behind the Forced Parallel Execution setting. Every
  * other case (jumping the queue order, releasing a held item) is always allowed.
+ *
+ * An item held for a context translation review (`translationHold`) is not: every send of it
+ * passes the same translation gate, so a forced send fails exactly as the held one did. Sending
+ * it WITHOUT the translated context would start the tab over on the new provider, which is
+ * Switch Without Conversion, not Force Send. Review Translation is its way out.
  */
 export function getForceSendEligibility(
 	session: Session,
-	item: Pick<QueuedItem, 'tabId' | 'awaitingConsult'>,
+	item: Pick<QueuedItem, 'tabId' | 'awaitingConsult' | 'pendingAdmissionId' | 'translationHold'>,
 	opts: { forcedParallelEnabled: boolean }
 ): ForceSendEligibility {
 	const busy = getQueueBusyContext(session, item);
 	const requiresParallel = busy.otherBusyTabs.length > 0;
 	// A consult hold has nothing to send yet: its text is the reply, which has not
 	// arrived. Forcing it would hand the agent an empty continuation.
-	const blockedReason: ForceSendBlockedReason | undefined = item.awaitingConsult
-		? 'awaiting-consult'
-		: !resolveQueuedItemTarget(session, item)
-			? 'no-target-tab'
-			: busy.targetTabBusy
-				? 'target-tab-busy'
-				: requiresParallel && !opts.forcedParallelEnabled
-					? 'needs-forced-parallel'
-					: undefined;
+	const blockedReason: ForceSendBlockedReason | undefined = item.pendingAdmissionId
+		? 'pending-admission'
+		: item.awaitingConsult
+			? 'awaiting-consult'
+			: item.translationHold
+				? 'translation-review'
+				: !resolveQueuedItemTarget(session, item)
+					? 'no-target-tab'
+					: busy.targetTabBusy
+						? 'target-tab-busy'
+						: requiresParallel && !opts.forcedParallelEnabled
+							? 'needs-forced-parallel'
+							: undefined;
 	return { ...busy, requiresParallel, canForce: !blockedReason, blockedReason };
 }
 
@@ -661,7 +802,9 @@ export function getForceSendEligibility(
  * cannot act on from the card: an item with no tab left to run on could never be
  * sent, and an item whose own tab is already mid-turn is simply waiting its turn
  * - a tab runs one turn at a time, so the wait resolves itself and offering
- * "Force Send" there reads as a control that refuses to work. Only
+ * "Force Send" there reads as a control that refuses to work. A message held for
+ * a translation review has its own control on the card (Review Translation), and
+ * a Force Send beside it could only fail the same way. Only
  * `needs-forced-parallel` stays visible (dimmed), because clicking it opens
  * ForcedParallelRequiredModal, which links straight to the setting that unlocks it.
  *
@@ -675,7 +818,9 @@ export function shouldOfferForceSend(
 	return (
 		eligibility.blockedReason !== 'no-target-tab' &&
 		eligibility.blockedReason !== 'target-tab-busy' &&
-		eligibility.blockedReason !== 'awaiting-consult'
+		eligibility.blockedReason !== 'awaiting-consult' &&
+		eligibility.blockedReason !== 'pending-admission' &&
+		eligibility.blockedReason !== 'translation-review'
 	);
 }
 
@@ -691,6 +836,8 @@ export function shouldOfferForceSend(
 export function getForceSendTitle(eligibility: ForceSendEligibility): string {
 	const otherBusyCount = eligibility.otherBusyTabs.length;
 	switch (eligibility.blockedReason) {
+		case 'pending-admission':
+			return 'Waiting for supervision admission';
 		case 'target-tab-busy':
 			return 'This tab is already working - the message runs when the current turn finishes';
 		case 'needs-forced-parallel':
@@ -699,6 +846,8 @@ export function getForceSendTitle(eligibility: ForceSendEligibility): string {
 			return 'This message has no tab left to run on';
 		case 'awaiting-consult':
 			return 'Waiting for the consulted agent to reply - this runs as soon as it does';
+		case 'translation-review':
+			return 'This message waits on a context translation review - Review Translation sends it';
 		default:
 			return eligibility.requiresParallel
 				? `Send now, running in parallel with ${otherBusyCount} other working tab${otherBusyCount === 1 ? '' : 's'}`
@@ -708,10 +857,12 @@ export function getForceSendTitle(eligibility: ForceSendEligibility): string {
 
 /** Why a queued message cannot be steered into the running turn right now. */
 export type SteerBlockedReason =
+	| 'pending-admission'
 	| 'no-target-tab'
 	| 'tab-not-working'
 	| 'not-claude'
 	| 'provider-mismatch'
+	| 'grok-no-input-op'
 	| 'codex-exec'
 	| 'api-token-source'
 	| 'nothing-to-type'
@@ -722,10 +873,12 @@ export type SteerBlockedReason =
 	| 'too-long'
 	| 'paused'
 	| 'waiting-for-connection'
-	| 'ssh-remote'
+	| 'native-local-only'
+	| 'maestro-p-outdated'
 	| 'steer-in-flight'
 	| 'tui-command-prefix'
-	| 'read-only';
+	| 'read-only'
+	| 'dispatch-callback';
 
 export interface SteerEligibility {
 	canSteer: boolean;
@@ -747,12 +900,9 @@ function findQueueTargetTab(session: Session, tabId: string): AITab | undefined 
 function queuedItemWantsReadOnly(
 	session: Session,
 	tabId: string,
-	item: Pick<QueuedItem, 'readOnlyMode'>
+	item: Pick<QueuedItem, 'readOnlyMode' | 'turnReadOnly'>
 ): boolean {
-	const tab = findQueueTargetTab(session, tabId);
-	return (
-		item.readOnlyMode === true || tab?.readOnlyMode === true || tab?.permissionMode === 'readonly'
-	);
+	return queuedItemRunsReadOnly(item, findQueueTargetTab(session, tabId));
 }
 
 /**
@@ -767,6 +917,22 @@ function runningTurnIsReadOnly(session: Session, tabId: string): boolean {
 		if (logs[i].source === 'user') return logs[i].readOnly === true;
 	}
 	return false;
+}
+
+/**
+ * Whether the agent's SSH remote runs a maestro-p too old to relay a steer, as
+ * the most recent spawn recorded it. Read only while the agent runs on that remote:
+ * a hosted agent (judged through `hostRunView`, which drops the SSH fields) or one
+ * moved back to this machine keeps a stale record until its next spawn rewrites it,
+ * and that record says nothing about where its turns run now.
+ */
+export function remoteMaestroPCannotSteer(
+	session: Pick<Session, 'claudeInteractive' | 'sshRemoteId' | 'sessionSshRemoteConfig'>
+): boolean {
+	return (
+		session.claudeInteractive?.steeringUnavailable === 'maestro-p-outdated' &&
+		isSessionRemote(session)
+	);
 }
 
 /**
@@ -786,6 +952,20 @@ function runningTurnIsReadOnly(session: Session, tabId: string): boolean {
  * opted into the app-server transport (`turn/steer`); see
  * docs/agent-guides/CODEX-APP-SERVER.md.
  *
+ * A Grok turn is never steerable, on either of its routes: the native headless
+ * route has no input channel into a running turn, and the negotiated ACP route
+ * advertises no in-progress input operation (`GROK_ACP_PORT_SUPPORT.steering` and
+ * `grokSteeringAvailability()` in src/shared/maestro-lib/grok/route.ts, which main
+ * answers every Grok steer from). Checked first so every Grok agent names the
+ * provider gap, the one that holds wherever it runs.
+ *
+ * Where the agent runs does not change the answer: a Claude TUI turn on an SSH
+ * remote steers through the remote's own maestro-p (see `sendRemoteSteeringRequest`
+ * in src/main/process-manager/steering-client.ts), so local, SSH and hosted agents
+ * get the same reasons. The remote facts that can stop it are recorded by the
+ * spawn (`claudeInteractive.steeringUnavailable`) or are the transport's own
+ * limit (`native-local-only`).
+ *
  * `dynamic` mode is the interesting case and the reason this reads
  * `session.claudeInteractive.mode` rather than the configured token mode. A dynamic
  * agent starts interactive and falls back to API when usage crosses the limit
@@ -797,13 +977,13 @@ function runningTurnIsReadOnly(session: Session, tabId: string): boolean {
  *
  * Neither is worth guessing around, because this predicate decides whether to SHOW
  * a control, and the truth is established at the moment it is used: maestro-p opens
- * a steering channel only for a local interactive turn, so a steer against a turn
+ * a steering channel only for an interactive turn, so a steer against a turn
  * that is really on API finds nothing listening and comes back `refused` with
  * `not-running`, leaving the message queued. Being wrong here costs a button that
  * declines with a reason; being wrong the other way hides a working feature.
  */
 export function getSteerEligibility(
-	session: Session,
+	agent: Session,
 	item: Pick<
 		QueuedItem,
 		| 'tabId'
@@ -813,15 +993,29 @@ export function getSteerEligibility(
 		| 'awaitingConsult'
 		| 'crossAgentMention'
 		| 'agentContext'
+		| 'agentNotes'
 		| 'paused'
 		| 'waitingForConnection'
+		| 'pendingAdmissionId'
 		| 'readOnlyMode'
+		| 'dispatchCallback'
+		| 'hostQueued'
 	>
 ): SteerEligibility {
+	// A hosted agent's message waits on its host, which runs the turn on its own machine: it is
+	// judged as the host judges it, not as an SSH agent's.
+	let session = item.hostQueued ? hostRunView(agent) : agent;
+	if (item.pendingAdmissionId) return { canSteer: false, blockedReason: 'pending-admission' };
 	const target = resolveQueuedItemTarget(session, item);
 	if (!target) {
 		return { canSteer: false, blockedReason: 'no-target-tab' };
 	}
+	// A dispatch callback is another agent reporting back. Steering TYPES text
+	// into the running turn as if the user wrote it, so the report (and the
+	// untrusted output fenced inside it) would land mid-thread in a turn about
+	// something else. It waits and runs as its own turn when the tab is idle,
+	// which is the delivery dispatch callbacks were built around.
+	if (item.dispatchCallback) return { canSteer: false, blockedReason: 'dispatch-callback' };
 	// Busy-ness comes from the SAME helper Force Send reads, so the two controls
 	// cannot disagree about whether a tab is mid-turn - which would let a card offer
 	// both, or neither.
@@ -834,24 +1028,38 @@ export function getSteerEligibility(
 		return { canSteer: false, blockedReason: 'provider-mismatch' };
 	const runningClaudeMode = session.claudeInteractive?.mode;
 	session = projectTabProvider(session, runningTab, resolveTurnProvider(runningTab, session)).agent;
-	if (session.toolType === 'codex') {
-		// A Codex turn is steerable only on the opt-in app-server transport, which
-		// accepts `turn/steer` while a turn runs, locally or over SSH (the protocol
-		// rides the ssh client's stdio). `codex exec` (the default) accepts nothing
-		// once the turn has started. An app-server agent can still run a given turn
-		// on exec (images, an unsupported arg); main answers that steer `refused`
-		// with `not-running`, so the routing is not re-derived here.
-		if (resolveCodexTransport(session) !== 'app-server') {
+	if (session.toolType === 'grok') {
+		// Same answer main gives (refused, `this turn is not steerable - ...`), so the
+		// control is never offered for a steer the active transport would refuse. A
+		// port that grows a steering operation must change this in the same change.
+		return { canSteer: false, blockedReason: 'grok-no-input-op' };
+	}
+	const claudeTuiActive =
+		session.toolType === 'claude-code' && session.claudeInteractive?.mode === 'interactive';
+	const nativeSteering =
+		!claudeTuiActive &&
+		session.harnessControlMode === 'native' &&
+		supportsNativeSteering(session.toolType);
+	if (nativeSteering) {
+		// LOCKED (parity F2): native control never starts a turn over SSH (handle-spawn
+		// refuses the spawn: "Native ACP control is currently local-only"), so there is
+		// no remote turn for its adapter's in-turn channel to reach. Named as the
+		// transport's limit, which the agent settings can change, not as a mode rule.
+		if (isSessionRemote(session)) return { canSteer: false, blockedReason: 'native-local-only' };
+	} else if (session.toolType === 'codex') {
+		if (runningTab?.turnCodexTransport !== 'app-server') {
 			return { canSteer: false, blockedReason: 'codex-exec' };
 		}
-	} else if (isSessionRemote(session)) {
-		// A Claude TUI on another host has no local socket to type into. Main would
-		// refuse every attempt, so the button would be a control that can only decline.
-		return { canSteer: false, blockedReason: 'ssh-remote' };
 	} else if (session.toolType !== 'claude-code') {
 		return { canSteer: false, blockedReason: 'not-claude' };
 	} else if (runningClaudeMode !== 'interactive') {
 		return { canSteer: false, blockedReason: 'api-token-source' };
+	} else if (remoteMaestroPCannotSteer(session)) {
+		// A Claude TUI steers wherever it runs: on an SSH remote the spawn names a
+		// socket there and main relays the steer through the remote's own maestro-p.
+		// The one remote fact that stops it is a maestro-p too old to relay, which the
+		// spawn records, so the control declines before anyone clicks.
+		return { canSteer: false, blockedReason: 'maestro-p-outdated' };
 	}
 	// Steering TYPES text into the composer, so an item with nothing to type has
 	// nothing to steer with.
@@ -865,7 +1073,11 @@ export function getSteerEligibility(
 	// leading `!` switches the editor to bash mode. Neither is the message the user
 	// queued, so it waits and dispatches normally. Codex receives `turn/steer` as
 	// plain input, so it is unaffected.
-	if (session.toolType === 'claude-code' && startsWithTuiCommandPrefix(item.text)) {
+	if (
+		session.toolType === 'claude-code' &&
+		!nativeSteering &&
+		startsWithTuiCommandPrefix(item.text)
+	) {
 		return { canSteer: false, blockedReason: 'tui-command-prefix' };
 	}
 	if (item.waitingForConnection) {
@@ -899,7 +1111,9 @@ export function getSteerEligibility(
 	if (item.crossAgentMention) return { canSteer: false, blockedReason: 'cross-agent-mention' };
 	// A released hold carries the consult's replies in agentContext, which only the
 	// spawn prepends. Typing the visible text alone would lose the replies.
-	if (item.agentContext) return { canSteer: false, blockedReason: 'has-agent-context' };
+	if (item.agentContext || item.agentNotes) {
+		return { canSteer: false, blockedReason: 'has-agent-context' };
+	}
 	// Over the per-frame cap maestro-p accepts; it would be refused, so it waits and
 	// sends normally instead. Same predicate as the client and server.
 	if (steeringTextTooLong(item.text)) return { canSteer: false, blockedReason: 'too-long' };
@@ -946,13 +1160,16 @@ export function getSteerTitle(eligibility: SteerEligibility): string {
  * keyboard steer has no control to hide, so it has to say why nothing happened.
  */
 const STEER_BLOCKED_DETAILS: Record<SteerBlockedReason, string> = {
+	'pending-admission': 'The message is waiting for supervision admission.',
 	'no-target-tab': 'The tab this message was queued on is gone.',
 	'tab-not-working': 'No turn is running on this tab, so there is nothing to steer.',
 	'not-claude': 'This provider cannot take a message while a turn is running.',
 	'provider-mismatch':
 		'This message was queued for another provider and must wait for its own turn.',
+	'grok-no-input-op':
+		'Grok offers no way to add a message to a running turn, on either of its transports.',
 	'codex-exec':
-		'This Codex agent runs on the exec transport. Set Codex Transport to app server to steer it.',
+		'This Codex turn has no confirmed app-server transport. Image turns and other exec fallbacks must finish before queued messages run.',
 	'api-token-source':
 		'This turn is running on the API token source, which takes no input until it ends.',
 	'nothing-to-type': 'The message has no text to steer with.',
@@ -964,11 +1181,15 @@ const STEER_BLOCKED_DETAILS: Record<SteerBlockedReason, string> = {
 	'too-long': `${STEERING_TOO_LONG_DETAIL[0].toUpperCase()}${STEERING_TOO_LONG_DETAIL.slice(1)}.`,
 	paused: 'The message is paused. Resume it from its queued card.',
 	'waiting-for-connection': 'The message is waiting for the agent to reconnect.',
-	'ssh-remote': 'A turn on an SSH remote cannot be steered.',
+	'native-local-only':
+		'Native control runs only on this machine, so it cannot run this agent over SSH. Select the current transport in the agent settings to run and steer it.',
+	'maestro-p-outdated': 'Update maestro-p on this remote to steer.',
 	'steer-in-flight': 'A steer for this message is already waiting for an answer.',
 	'tui-command-prefix':
 		'A message that starts with / or ! would run as a command in the running turn.',
 	'read-only': 'The message is read-only and the running turn is not.',
+	'dispatch-callback':
+		'A dispatch result runs as its own turn once this tab is idle, never inside the running one.',
 };
 
 const STEER_BLOCKED_FALLBACK = 'The running turn cannot take this message right now.';
@@ -992,18 +1213,23 @@ export function describeSteerBlocked(reason: string | undefined): string {
  * The target is resolved orphan-aware, so an item queued on a since-closed tab
  * still lands on that tab's background transcript rather than the active one.
  */
-export function applyQueuedItemDispatch(session: Session, item: QueuedItem): Session {
+export function applyQueuedItemDispatch(
+	session: Session,
+	item: QueuedItem,
+	appendUserLog = true
+): Session {
 	if (!session.executionQueue?.some((i) => i.id === item.id)) return session;
 	const target = resolveQueuedItemTarget(session, item);
 	if (!target) return session;
 
+	const markRunning = appendUserLog ? markTabRunningQueuedItem : markTabRunningTurn;
 	const aiTabs = session.aiTabs.map((tab) =>
-		tab.id === target.tabId ? markTabRunningQueuedItem(tab, item, session) : tab
+		tab.id === target.tabId ? markRunning(tab, item, session) : tab
 	);
 	const orphans =
 		target.location === 'orphan' && session.orphanedThinkingTabs
 			? session.orphanedThinkingTabs.map((tab) =>
-					tab.id === target.tabId ? markTabRunningQueuedItem(tab, item, session) : tab
+					tab.id === target.tabId ? markRunning(tab, item, session) : tab
 				)
 			: session.orphanedThinkingTabs;
 

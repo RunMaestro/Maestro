@@ -13,7 +13,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { gitService } from '../services/git';
 import { notifyToast } from '../stores/notificationStore';
-import { buildWorktreeSession } from './worktreeSession';
+import { buildWorktreeSession, recordWorktreeAgentsCreated } from './worktreeSession';
 import {
 	markWorktreePathAsRecentlyCreated,
 	clearRecentlyCreatedWorktreePath,
@@ -22,7 +22,9 @@ import {
 	sessionOwnedByParent,
 } from './worktreeDedup';
 import { sanitizeGitBranchName } from '../../shared/gitUtils';
+import { isPairedStationSession, PAIRED_STATION_LOCAL_OP_UNAVAILABLE } from './sessionHelpers';
 import { runWorktreeSetupScript } from './worktreeSetupScript';
+import { startGroupOnboarding } from '../services/groupLifecycle';
 
 /**
  * TTL for the pre-`git worktree add` dedup mark. Sized to comfortably outlast a
@@ -56,6 +58,16 @@ export async function spawnWorktreeAgentAndDispatch(
 	parentSession: Session,
 	config: BatchRunConfig
 ): Promise<string | null> {
+	if (isPairedStationSession(parentSession)) {
+		notifyToast({
+			color: 'orange',
+			title: 'Unavailable for paired station',
+			message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+			project: parentSession.name,
+			sessionId: parentSession.id,
+		});
+		return null;
+	}
 	const sshRemoteId = getSshRemoteId(parentSession);
 	const target = config.worktreeTarget!;
 	let worktreePath: string;
@@ -256,7 +268,11 @@ export async function spawnWorktreeAgentAndDispatch(
 				...prev.map((s) => (s.id === parentSession.id ? { ...s, worktreesExpanded: true } : s)),
 				newSession,
 			]);
+		recordWorktreeAgentsCreated([newSession]);
 		dispatchSessionId = newSession.id;
+		// The group's Onboarding prompt, when it has one. It queues in its own tab,
+		// beside whatever this spawn dispatches.
+		startGroupOnboarding(newSession.id);
 	}
 
 	// Step 6: Populate config.worktree for PR creation if requested

@@ -30,6 +30,7 @@ import { captureException } from './sentry';
 import type { GraphBucket } from '../../shared/history';
 
 const LOG_CONTEXT = '[HistoryBucketCache]';
+const MAX_MEM_CACHE_ENTRIES = 128;
 
 /** Bump to invalidate every existing cache entry on disk. */
 // v3: added the `agent` series / `agentCount` (cross-agent consults split out of
@@ -129,9 +130,22 @@ export class HistoryBucketCache {
 	 * disk I/O. Cold path: reads via fs/promises so it doesn't block other
 	 * IPC handlers behind a sync read while the activity graph initializes.
 	 */
+	private setMemCache(cacheKey: string, data: CachedBucketData): void {
+		this.memCache.delete(cacheKey);
+		this.memCache.set(cacheKey, data);
+		while (this.memCache.size > MAX_MEM_CACHE_ENTRIES) {
+			const oldest = this.memCache.keys().next().value;
+			if (oldest === undefined) break;
+			this.memCache.delete(oldest);
+		}
+	}
+
 	async get(cacheKey: string, expectedFingerprint: string): Promise<CachedBucketData | null> {
 		const mem = this.memCache.get(cacheKey);
-		if (mem && mem.sourceFingerprint === expectedFingerprint) return mem;
+		if (mem && mem.sourceFingerprint === expectedFingerprint) {
+			this.setMemCache(cacheKey, mem);
+			return mem;
+		}
 
 		// De-dupe in-flight reads for the same key. Without this, a renderer
 		// that asks for the same bucket twice in quick succession (e.g. graph
@@ -149,7 +163,7 @@ export class HistoryBucketCache {
 				const raw = await fsp.readFile(fp, 'utf-8');
 				const data = JSON.parse(raw) as CachedBucketData;
 				if (data.version !== HISTORY_BUCKET_CACHE_VERSION) return null;
-				this.memCache.set(cacheKey, data);
+				this.setMemCache(cacheKey, data);
 				return data;
 			} catch (err) {
 				const code = (err as NodeJS.ErrnoException).code;
@@ -169,7 +183,7 @@ export class HistoryBucketCache {
 	}
 
 	async set(data: CachedBucketData): Promise<void> {
-		this.memCache.set(data.cacheKey, data);
+		this.setMemCache(data.cacheKey, data);
 		try {
 			await this.ensureDir();
 			await fsp.writeFile(this.filePathFor(data.cacheKey), JSON.stringify(data), 'utf-8');

@@ -1,5 +1,6 @@
 import { Spinner } from '../../ui/Spinner';
 import type { Theme } from '../../../types';
+import { getBasename } from '../../../../shared/formatters';
 
 interface FileTreeLoadingProgressProps {
 	theme: Theme;
@@ -8,27 +9,26 @@ interface FileTreeLoadingProgressProps {
 		filesFound: number;
 		currentDirectory: string;
 	};
-	isRemote: boolean;
+	/** Stops the walk. Offered in every mode: a large local tree is as slow to scan as a remote one. */
 	onCancel?: () => void;
 }
 
 export function FileTreeLoadingProgress({
 	theme,
 	progress,
-	isRemote,
 	onCancel,
 }: FileTreeLoadingProgressProps) {
 	const currentFolder = progress?.currentDirectory
-		? progress.currentDirectory.split('/').pop() || progress.currentDirectory
+		? getBasename(progress.currentDirectory) || progress.currentDirectory
 		: '';
 
 	return (
-		<div className="flex flex-col items-center justify-center gap-3 py-8">
+		<div data-file-tree-loading className="flex flex-col items-center justify-center gap-3 py-8">
 			<Spinner size={24} color={theme.colors.accent} />
 
 			<div className="text-center">
-				<div className="text-xs" style={{ color: theme.colors.textMain }}>
-					{isRemote ? 'Loading remote files...' : 'Loading files...'}
+				<div className="text-xs" role="status" style={{ color: theme.colors.textMain }}>
+					Loading files...
 				</div>
 
 				{progress && (progress.directoriesScanned > 0 || progress.filesFound > 0) && (

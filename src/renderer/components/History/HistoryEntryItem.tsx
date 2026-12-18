@@ -9,17 +9,23 @@ import {
 	User,
 	ChevronDown,
 	ChevronRight,
+	Ticket,
 } from 'lucide-react';
-import type { Theme, HistoryEntry, ToolType } from '../../types';
+import type { Theme, HistoryEntry } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { formatElapsedTime } from '../../utils/formatters';
 import { stripMarkdown } from '../../utils/textProcessing';
 import { DoubleCheck, getPillColor, getEntryIcon, hasRunOutcome } from './historyConstants';
 import { formatCount, formatTimestamp } from '../../../shared/formatters';
 import { humanizeCueEventType } from '../../../shared/cue/cue-summary';
+import { historySummaryPreview } from '../../../shared/history';
 import { getTokenSourcePill } from '../../../shared/claudeTokenModeLabel';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { CueGroupRuns } from './CueGroupRuns';
+import { hasAutoRunProgramme } from '../../../shared/autoRunProgramme';
+import { openAutoRunProgrammeForEntry } from '../../services/autoRunProgramme';
 import type { CueGroupExpansionApi } from '../../hooks/history/useExpandedCueGroups';
+import type { ResumeSessionOptions } from '../../hooks/agent/useAgentSessionManagement';
 
 export interface HistoryEntryItemProps {
 	entry: HistoryEntry;
@@ -31,8 +37,8 @@ export interface HistoryEntryItemProps {
 		agentSessionId: string,
 		projectPath?: string,
 		sessionName?: string,
-		provider?: ToolType
-	) => void;
+		opts?: ResumeSessionOptions
+	) => boolean | void | Promise<boolean | void>;
 	onOpenAboutModal?: () => void;
 	/** When true, displays the agentName field prominently in the entry header (used in unified history view) */
 	showAgentName?: boolean;
@@ -71,6 +77,8 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 		showProviderModePill && entry.tokenSource
 			? getTokenSourcePill({ mode: entry.tokenSource, reason: entry.tokenSourceReason })
 			: null;
+	// The run's final entry carries its programme; older runs never recorded one.
+	const hasProgramme = hasAutoRunProgramme(entry);
 	const tokenPillColor = tokenPill
 		? tokenPill.isTui
 			? theme.colors.accent
@@ -144,11 +152,17 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 								e.stopPropagation();
 								// Hand the label on this pill to the restore: it IS the tab's name,
 								// and nothing downstream can recover it once the tab is closed.
-								onOpenSessionAsTab?.(
+								void onOpenSessionAsTab?.(
 									entry.agentSessionId!,
 									entry.projectPath,
 									entry.sessionName,
-									entry.provider
+									{
+										targetSessionId: entry.sessionId,
+										nativeSessionBinding: entry.nativeSessionBinding
+											? structuredClone(entry.nativeSessionBinding)
+											: undefined,
+										...(entry.provider ? { provider: entry.provider } : {}),
+									}
 								);
 							}}
 							className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold transition-colors hover:opacity-80 min-w-0 flex-shrink ${entry.sessionName ? '' : 'font-mono uppercase'}`}
@@ -227,7 +241,10 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 						>
 							{entry.success ? (
 								entry.validated ? (
-									<DoubleCheck className="w-3 h-3" style={{ color: '#ffffff' }} />
+									<DoubleCheck
+										className="w-3 h-3"
+										style={{ color: getStatusForeground(theme.colors, 'success') }}
+									/>
 								) : (
 									<Check className="w-3 h-3" style={{ color: theme.colors.success }} />
 								)
@@ -257,7 +274,9 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 				</span>
 			</div>
 
-			{/* Summary - 3 lines max, strip markdown for list view */}
+			{/* Summary - 3 lines max, strip markdown for list view. The preview cap
+			    runs BEFORE stripMarkdown: a multi-megabyte summary must never reach
+			    the regexes or the layout engine. */}
 			<p
 				className="text-xs leading-relaxed overflow-hidden"
 				style={{
@@ -267,7 +286,9 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 					WebkitBoxOrient: 'vertical' as const,
 				}}
 			>
-				{entry.summary ? stripMarkdown(entry.summary) : 'No summary available'}
+				{entry.summary
+					? stripMarkdown(historySummaryPreview(entry.summary))
+					: 'No summary available'}
 			</p>
 
 			{/* CUE metadata subtitle. A grouped row spends the same line on what
@@ -318,6 +339,7 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 				(entry.usageStats && entry.usageStats.totalCostUsd > 0) ||
 				tokenPill ||
 				entry.achievementAction ||
+				hasProgramme ||
 				entry.userName ||
 				entry.hostname) && (
 				<div
@@ -379,10 +401,29 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 							View Achievements
 						</button>
 					)}
+					{/* Auto Run programme - on the final entry of a finished run */}
+					{hasProgramme && (
+						<button
+							onClick={(e) => {
+								e.stopPropagation();
+								void openAutoRunProgrammeForEntry(entry);
+							}}
+							className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold transition-colors hover:opacity-80 ${entry.achievementAction ? '' : 'ml-auto'}`}
+							style={{
+								backgroundColor: theme.colors.accent + '20',
+								color: theme.colors.accent,
+								border: `1px solid ${theme.colors.accent}40`,
+							}}
+							title="View this run as a theatre programme"
+						>
+							<Ticket className="w-3 h-3" />
+							View programme
+						</button>
+					)}
 					{/* Sender pill - shown for turns a logged-in browser sent */}
 					{entry.userName && (
 						<span
-							className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-2xs font-mono font-bold ${entry.achievementAction ? '' : 'ml-auto'}`}
+							className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-2xs font-mono font-bold ${entry.achievementAction || hasProgramme ? '' : 'ml-auto'}`}
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								color: theme.colors.textDim,
@@ -397,7 +438,7 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 					{/* Remote hostname pill - shown for entries from other hosts */}
 					{entry.hostname && (
 						<span
-							className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-2xs font-mono font-bold ${entry.achievementAction || entry.userName ? '' : 'ml-auto'}`}
+							className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-2xs font-mono font-bold ${entry.achievementAction || hasProgramme || entry.userName ? '' : 'ml-auto'}`}
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								color: theme.colors.textDim,

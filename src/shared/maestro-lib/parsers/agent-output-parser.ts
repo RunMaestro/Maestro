@@ -26,9 +26,12 @@
  * ```
  */
 
-import type { ToolType, AgentError, CallUsage } from '../../types';
+import type { ToolType, AgentError, CallUsage, UsageStats } from '../../types';
 import { isValidAgentId } from '../../agentIds';
 import type { ClaudeCostState } from '../../claudeCostTracker';
+import type { ModelRefusal } from '../../modelRefusal';
+import type { CallTimingSignal } from '../../tokenSpeed';
+import type { TurnTerminal } from '../streaming/turn-outcome';
 
 // Re-export error types for convenience
 export type { AgentError, AgentErrorType } from '../../types';
@@ -43,6 +46,80 @@ function isValidToolType(id: string): id is ToolType {
 	return isValidAgentId(id);
 }
 
+/** A reported plan item, using the existing update_plan input shape. */
+export interface ParsedPlanEntry {
+	/** Only a provider-supplied identity; position and wording are not identities. */
+	id?: string;
+	step: string;
+	status: 'pending' | 'in_progress' | 'completed' | 'cancelled' | 'unsupported';
+	providerStatus?: unknown;
+	priority?: string;
+	providerMeta?: Record<string, unknown>;
+}
+
+/**
+ * Plan snapshots travel through toolState and the existing tool-event consumer
+ * port. The update operation is complete; that says nothing about its items.
+ * Consumers replace the ordered list only within this owner's capture, and
+ * must not turn unsupported/cancelled items into completed work.
+ */
+export interface ParsedPlanState {
+	status: 'completed';
+	input: { plan: ParsedPlanEntry[] };
+	planUpdate: {
+		reporting: 'snapshot';
+		/** Monotonic arrival order within this capture, not a provider revision. */
+		revision: number;
+		providerSessionId: string;
+		turnId: string;
+		scopeId?: string;
+		processGeneration?: string;
+		requestId?: string | number;
+		promptId?: string;
+		eventId?: string;
+	};
+}
+
+/**
+ * A provider-reported child (subagent) as one capture observed it. Every field
+ * is what the provider reported; nothing is derived from task prose. Fields the
+ * provider did not report are named in `unavailable` instead of being guessed.
+ * Persona, role and capability mode are behavioral configuration the provider
+ * applied, never a permission boundary Maestro enforces.
+ */
+export interface ParsedSubagentState {
+	/**
+	 * `closed-with-parent` is the capture's own closure: the parent turn settled
+	 * while the child had reported no finish, and the owned process ends with it.
+	 */
+	lifecycle: 'spawned' | 'progress' | 'finished' | 'closed-with-parent';
+	/** Monotonic: a finished child never returns to running on a late progress report. */
+	status: 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown';
+	providerStatus?: string;
+	agentType?: string;
+	description?: string;
+	/** The child's reported model, which may differ from the parent's. */
+	model?: string;
+	persona?: string;
+	role?: string;
+	capabilityMode?: string;
+	contextSource?: string;
+	resumedFrom?: string;
+	error?: string;
+	output?: string;
+	/** Counters the provider reported; contextTokens is window occupancy, not spend. */
+	progress?: {
+		durationMs?: number;
+		turnCount?: number;
+		toolCallCount?: number;
+		contextTokens?: number;
+		contextWindowTokens?: number;
+		toolsUsed?: string[];
+		errorCount?: number;
+	};
+	unavailable: string[];
+}
+
 /**
  * Normalized parsed event from agent output.
  * All agent-specific formats are transformed into this common structure.
@@ -55,18 +132,36 @@ export interface ParsedEvent {
 	 * - 'tool_use': Agent is using a tool (file read, bash, etc.)
 	 * - 'result': Final result/response from agent
 	 * - 'error': Error occurred
+	 * - 'warning': Nonfatal diagnostic to display separately from the answer
 	 * - 'usage': Token usage statistics
 	 * - 'system': System-level messages (not user-facing content)
 	 */
-	type: 'init' | 'text' | 'tool_use' | 'result' | 'error' | 'usage' | 'system';
+	type: 'init' | 'text' | 'tool_use' | 'result' | 'error' | 'warning' | 'usage' | 'system';
 
 	/**
 	 * Session ID for conversation continuity (if available)
 	 */
 	sessionId?: string;
 
+	/** Model named by this provider event, never a configuration fallback. */
+	reportedModel?: string;
+
 	/**
-	 * Text content (for 'text', 'result', 'error' types)
+	 * The model the provider says this turn runs on, read from its own payload
+	 * (Claude Code's `init`, the Codex thread). Never a configured or requested
+	 * model: a turn sent on Auto with no model named shows this as what it ran on.
+	 */
+	servedModel?: string;
+
+	/**
+	 * Structured settlement, when supplied by the protocol/lifecycle adapter.
+	 * A terminal envelope is not necessarily success; partial output and usage
+	 * remain useful on refusal, cancellation, timeout and incomplete turns.
+	 */
+	terminal?: TurnTerminal;
+
+	/**
+	 * Text content (for 'text', 'result', 'error', 'warning' types)
 	 */
 	text?: string;
 
@@ -95,9 +190,27 @@ export interface ParsedEvent {
 	 */
 	parentToolUseId?: string;
 
-	/**
-	 * Token usage statistics (for 'usage' type)
-	 */
+	/** Reported provider lineage when a child session has no parent tool-call ID. */
+	sessionRelation?: {
+		parentSessionId?: string;
+		parentTurnId?: string;
+		childSessionId?: string;
+		subagentId?: string;
+		attemptId?: string;
+		/**
+		 * True when the child session itself produced this event (its prose, tools
+		 * or opaque updates) and the parent capture routed it. Child prose is never
+		 * the parent's answer and child usage is never added to parent spend.
+		 */
+		nested?: boolean;
+		/** The tracked child's state after this event; absent when lineage was not admitted. */
+		child?: ParsedSubagentState;
+	};
+
+	/** Stable provider model-step identity; distinguishes equal per-step usage from replay. */
+	usageEventId?: string;
+
+	/** Token usage statistics. */
 	usage?: {
 		inputTokens: number;
 		outputTokens: number;
@@ -124,6 +237,8 @@ export interface ParsedEvent {
 		 */
 		model?: string;
 		costUsd?: number;
+		/** Exact cost, completeness and report scope before legacy numeric defaults. */
+		accounting?: UsageStats['accounting'];
 		/**
 		 * Reasoning/thinking tokens (separate from outputTokens)
 		 * Some models like OpenAI o3/o4-mini report reasoning tokens separately.
@@ -140,13 +255,7 @@ export interface ParsedEvent {
 		 * physically sent to the model. Copied straight onto `UsageStats.absoluteUsage`
 		 * by StdoutHandler.buildUsageStats.
 		 */
-		absoluteUsage?: {
-			inputTokens: number;
-			outputTokens: number;
-			cacheReadInputTokens: number;
-			cacheCreationInputTokens: number;
-			reasoningTokens: number;
-		};
+		absoluteUsage?: UsageStats['absoluteUsage'];
 	};
 
 	/**
@@ -278,6 +387,50 @@ export interface AgentOutputParser {
 	 * @returns Usage stats or null if not present
 	 */
 	extractUsage(event: ParsedEvent): ParsedEvent['usage'] | null;
+
+	/**
+	 * Read one per-call timing mark off a raw stream event, for providers whose
+	 * `AgentCapabilities.tokenSpeedMeasurement` is `'stream'` (and transcript
+	 * providers running on an SSH host). The main process stamps each mark with
+	 * its arrival time and turns them into timed calls with `StreamCallTimer`
+	 * (`src/shared/tokenSpeed.ts`).
+	 *
+	 * Optional: a parser without it reports no token speed from the stream.
+	 * Return `null` for every event that is not a call boundary. An `end` must
+	 * carry THAT call's usage (never a running session total), with input
+	 * counting every prompt token the call processed (fresh, cache writes and
+	 * cache reads) and output including reasoning.
+	 *
+	 * @param raw - The raw JSON object as the provider emitted it
+	 */
+	extractCallTiming?(raw: unknown): CallTimingSignal | null;
+
+	/**
+	 * A nonfatal notice the user must see that rides on an event the parser
+	 * otherwise turns into something else (e.g. Claude's assistant message that
+	 * ended in a cyber-safeguard refusal: the event is still the assistant's
+	 * text, and the refusal would be silent). The main process shows it on the
+	 * same channel as a `warning` event. Runs before `parseJsonObject`.
+	 *
+	 * Optional. Return `null` for every event without a notice, and return a
+	 * given notice once (a provider can repeat one message across events).
+	 *
+	 * @param raw - The raw JSON object as the provider emitted it
+	 */
+	extractNotice?(raw: unknown): string | null;
+
+	/**
+	 * The refusal a turn ended on, returned once, on the event that ends the
+	 * turn. Stateful: the host passes it every raw event exactly once, before
+	 * `detectErrorFromParsed`, because a provider can also report a refused turn
+	 * as a failed one. A refusal the provider recovered from by itself is not
+	 * returned.
+	 *
+	 * Optional. Implement it only from the provider's structured evidence.
+	 *
+	 * @param raw - The raw JSON object as the provider emitted it
+	 */
+	extractRefusal?(raw: unknown): ModelRefusal | null;
 
 	/**
 	 * Extract slash commands from an event (if present)

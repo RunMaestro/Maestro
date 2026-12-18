@@ -1,3 +1,5 @@
+import { useOwnedSideEffectGate } from './internal/useOwnedSessionGate';
+import { subscribeRelayConversations } from '../../services/relayConversations';
 /**
  * useAgentListeners - coordinator for the 11 IPC process event listeners that
  * route agent lifecycle events (data, exit, error, usage, etc.) into the
@@ -19,6 +21,7 @@ import { subscribeHeadlessActivity } from '../../stores/headlessActivityStore';
 import { useEffect, useRef } from 'react';
 import type { ToolProgressState, UseAgentListenersDeps } from './internal/types';
 import { useAgentSlashCommandsListener } from './internal/useAgentSlashCommandsListener';
+import { useAgentServedModelListener } from './internal/useAgentServedModelListener';
 import { useAgentStderrListener } from './internal/useAgentStderrListener';
 import { useAgentCommandExitListener } from './internal/useAgentCommandExitListener';
 import { useAgentUsageListener } from './internal/useAgentUsageListener';
@@ -34,14 +37,17 @@ import { useAgentDataListener } from './internal/useAgentDataListener';
 import { useAgentUserInputListener } from './internal/useAgentUserInputListener';
 import { useAgentErrorListener } from './internal/useAgentErrorListener';
 import { useAgentExitListener } from './internal/useAgentExitListener';
+import { useModelRefusalListener } from './internal/useModelRefusalListener';
 import { registerContextCompactionSpawner } from '../../services/contextCompaction';
+
+import { getPrompt } from '../../services/promptCache';
 
 export type { BatchedUpdater, UseAgentListenersDeps } from './internal/types';
 export { getErrorTitleForType } from './internal/helpers/errorTitles';
-export {
-	loadAgentListenersPrompts,
-	getAutorunSynopsisPrompt,
-} from './internal/helpers/autorunSynopsisPrompt';
+
+export function getAutorunSynopsisPrompt(): string {
+	return getPrompt('autorun-synopsis');
+}
 
 // ============================================================================
 // Hook
@@ -50,9 +56,9 @@ export {
 /**
  * Registers all IPC process event listeners for agent lifecycle management.
  *
- * Handles: onData, onExit, onSessionId, onSlashCommands, onStderr,
+ * Handles: onData, onExit, onSessionId, onSlashCommands, onServedModel, onStderr,
  * onCommandExit, onUsage, onAgentError, onThinkingChunk, onSshRemote,
- * onToolExecution, onSteeringVerdict.
+ * onToolExecution, onSteeringVerdict, onModelRefusal.
  *
  * Call once in App.tsx. Empty dependency array - runs on mount, cleans up on unmount.
  */
@@ -85,6 +91,7 @@ export function useAgentListeners(deps: UseAgentListenersDeps): void {
 	});
 	useAgentSessionIdListener({ batchedUpdater: deps.batchedUpdater });
 	useAgentSlashCommandsListener();
+	useAgentServedModelListener();
 	useAgentStderrListener({ batchedUpdater: deps.batchedUpdater });
 	useAgentCommandExitListener();
 	useAgentUsageListener({
@@ -99,6 +106,11 @@ export function useAgentListeners(deps: UseAgentListenersDeps): void {
 		activeHiddenToolRef,
 	});
 	useEffect(subscribeHeadlessActivity, []);
+	const relayOwner = useOwnedSideEffectGate();
+	useEffect(
+		() => subscribeRelayConversations((id) => relayOwner.current?.(id) === true),
+		[relayOwner]
+	);
 	useAgentThinkingListener();
 	useThoughtStreamCaptureListener();
 	useAgentSshRemoteListener();
@@ -111,6 +123,7 @@ export function useAgentListeners(deps: UseAgentListenersDeps): void {
 	// Chat steering: settles a steer the queue already let go of, re-queueing it
 	// when claude never took it.
 	useSteeringVerdictListener();
+	useModelRefusalListener();
 
 	// Coordinator-level cleanup: clear the shared ref Map on unmount so any
 	// orphan tool entries are released for GC.

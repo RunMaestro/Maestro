@@ -10,6 +10,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventEmitter } from 'events';
+import { createRequire } from 'node:module';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
@@ -27,15 +28,6 @@ vi.mock('node-pty', () => ({
 	spawn: (...args: unknown[]) => {
 		mockPtySpawn(...args);
 		return mockPtyProcess;
-	},
-}));
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
 	},
 }));
 
@@ -63,6 +55,7 @@ import { PtySpawner } from '../../../../main/process-manager/spawners/PtySpawner
 import type { ManagedProcess, ProcessConfig } from '../../../../main/process-manager/types';
 import { resolveShellPath } from '../../../../main/process-manager/utils/pathResolver';
 import { isWindows } from '../../../../shared/platformDetection';
+import { logger } from '../../../../main/utils/logger';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -94,6 +87,7 @@ function createBaseConfig(overrides: Partial<ProcessConfig> = {}): ProcessConfig
 describe('PtySpawner', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		vi.mocked(isWindows).mockReturnValue(false);
 		mockPtyProcess.onData.mockImplementation(() => {});
 		mockPtyProcess.onExit.mockImplementation(() => {});
 	});
@@ -121,6 +115,75 @@ describe('PtySpawner', () => {
 			expect(args).toContain('--no-rcs');
 		});
 
+		it('passes the entire one-shot script as a shell argument instead of typing it into stdin', () => {
+			const { spawner } = createTestContext();
+			const command = "read -rs -p 'Fixture prompt: ' answer\nprintf 'complete\\n'";
+			spawner.spawn(createBaseConfig({ shell: 'bash', oneShotCommand: command }));
+
+			expect(mockPtySpawn).toHaveBeenCalledWith(
+				'bash',
+				['-l', '-i', '-c', command],
+				expect.objectContaining({ cwd: '/home/user' })
+			);
+		});
+
+		it('preserves quotes and line breaks in the Windows PowerShell encoded command', () => {
+			vi.mocked(isWindows).mockReturnValue(true);
+			const { spawner } = createTestContext();
+			const command = 'Read-Host "Input"\r\nWrite-Output "complete"';
+			spawner.spawn(createBaseConfig({ shell: 'powershell.exe', oneShotCommand: command }));
+
+			const [, args] = mockPtySpawn.mock.calls[0];
+			expect(args).toEqual(['-EncodedCommand', expect.any(String)]);
+			expect(Buffer.from(args[1], 'base64').toString('utf16le')).toBe(command);
+		});
+
+		it('passes a multiline script intact to Bash on WSL', () => {
+			vi.mocked(isWindows).mockReturnValue(true);
+			const { spawner } = createTestContext();
+			const command = 'read -r answer\nprintf "%s\\n" "$answer"';
+			spawner.spawn(createBaseConfig({ shell: 'wsl.exe', oneShotCommand: command }));
+
+			expect(mockPtySpawn).toHaveBeenCalledWith(
+				'wsl.exe',
+				['--exec', 'bash', '-l', '-i', '-c', command],
+				expect.anything()
+			);
+		});
+
+		it.each([
+			['echo complete', '', 'cmd.exe /d /s /c "echo complete"'],
+			[
+				String.raw`"C:\Program Files\Git\bin\git.exe" --version`,
+				'/q',
+				String.raw`cmd.exe /q /d /s /c ""C:\Program Files\Git\bin\git.exe" --version"`,
+			],
+		])('preserves %s in the Windows command line', (command, shellArgs, expected) => {
+			vi.mocked(isWindows).mockReturnValue(true);
+			const { spawner } = createTestContext();
+			const { argsToCommandLine } = createRequire(import.meta.url)(
+				'node-pty/lib/windowsPtyAgent'
+			) as { argsToCommandLine: (file: string, args: string[] | string) => string };
+			spawner.spawn(createBaseConfig({ shell: 'cmd.exe', shellArgs, oneShotCommand: command }));
+
+			const [file, args] = mockPtySpawn.mock.calls[0];
+			expect(argsToCommandLine(file, args)).toBe(expected);
+		});
+
+		it('rejects a multiline command before starting Windows Command Prompt', () => {
+			vi.mocked(isWindows).mockReturnValue(true);
+			const { spawner } = createTestContext();
+			const result = spawner.spawn(
+				createBaseConfig({ shell: 'cmd.exe', oneShotCommand: 'echo first\r\necho second' })
+			);
+
+			expect(result).toMatchObject({
+				success: false,
+				error: expect.stringContaining('Select PowerShell'),
+			});
+			expect(mockPtySpawn).not.toHaveBeenCalled();
+		});
+
 		it('returns success with pid from PTY process', () => {
 			const { spawner } = createTestContext();
 			const result = spawner.spawn(createBaseConfig({ shell: 'bash' }));
@@ -129,6 +192,41 @@ describe('PtySpawner', () => {
 			expect(result.pid).toBe(99999);
 		});
 	});
+
+	it.each(['local', 'SSH', 'PowerShell'] as const)(
+		'keeps a %s one-shot script out of process diagnostics',
+		(mode) => {
+			const debug = vi.spyOn(logger, 'debug');
+			const error = vi.spyOn(logger, 'error');
+			try {
+				const script = 'echo private-fixture';
+				const encodedScript = Buffer.from(script, 'utf16le').toString('base64');
+				vi.mocked(isWindows).mockReturnValue(mode === 'PowerShell');
+				const config = createBaseConfig({
+					oneShotCommand: script,
+					...(mode === 'PowerShell' && { shell: 'powershell.exe' }),
+					...(mode === 'SSH' && { shell: undefined, command: 'ssh', args: ['fixture', script] }),
+				});
+				const { spawner, processes } = createTestContext();
+
+				expect(spawner.spawn(config).success).toBe(true);
+				expect(processes.get(config.sessionId)?.args).toBeUndefined();
+				expect(JSON.stringify(debug.mock.calls)).not.toContain(script);
+				expect(JSON.stringify(debug.mock.calls)).not.toContain(encodedScript);
+
+				mockPtySpawn.mockImplementationOnce(() => {
+					throw new Error(mode === 'PowerShell' ? encodedScript : script);
+				});
+				expect(spawner.spawn(config).success).toBe(false);
+				expect(error).toHaveBeenCalled();
+				expect(JSON.stringify(error.mock.calls)).not.toContain(script);
+				expect(JSON.stringify(error.mock.calls)).not.toContain(encodedScript);
+			} finally {
+				debug.mockRestore();
+				error.mockRestore();
+			}
+		}
+	);
 
 	describe('SSH terminal (toolType=terminal, no shell provided)', () => {
 		it('uses command and args directly without -l/-i flags', () => {
@@ -371,10 +469,27 @@ describe('PtySpawner', () => {
 		});
 
 		it('ignores late data from the superseded PTY', () => {
-			const { bufferManager, firstOnData } = spawnTwoGenerations();
+			const { emitter, bufferManager, firstOnData } = spawnTwoGenerations();
+			const onData = vi.fn();
+			emitter.on('data', onData);
 
 			firstOnData('stale terminal output');
 
+			expect(onData).not.toHaveBeenCalled();
+			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
+		});
+
+		it('emits live PTY data directly on emitter without redundant 50ms DataBufferManager delay', () => {
+			const { emitter, bufferManager, spawner } = createTestContext();
+			const onData = vi.fn();
+			emitter.on('data', onData);
+
+			spawner.spawn(createBaseConfig({ sessionId: 'sess-1-terminal-tab-1', shell: 'zsh' }));
+			const onPtyData = mockPtyProcess.onData.mock.calls.at(-1)![0] as (data: string) => void;
+
+			onPtyData('echo hi\r\n');
+
+			expect(onData).toHaveBeenCalledWith('sess-1-terminal-tab-1', 'echo hi\r\n');
 			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
 		});
 

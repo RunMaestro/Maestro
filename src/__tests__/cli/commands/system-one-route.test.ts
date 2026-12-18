@@ -24,6 +24,7 @@ vi.mock('../../../cli/services/storage', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../cli/services/storage')>()),
 	...storage,
 }));
+vi.mock('../../../cli/services/local-model-settings', () => storage);
 
 import {
 	formatModelRouteDryRun,
@@ -193,14 +194,14 @@ describe('s1 route', () => {
 		expect(jsonOut().withinSendTimeout).toBe(true);
 	});
 
-	it('exits 6 when the router is off', async () => {
+	it('exits 8 when the router is off', async () => {
 		mockBridge(() => ({ success: true, result: skipped() }));
 
 		expect(await exitCode(() => systemOneRoute(PROMPT, {}))).toBe(ExitCode.Refused);
 		expect(printed()).toContain('Auto (router off): The model-routing task is off.');
 
 		logSpy.mockClear();
-		expect(await exitCode(() => systemOneRoute(PROMPT, { json: true }))).toBe(6);
+		expect(await exitCode(() => systemOneRoute(PROMPT, { json: true }))).toBe(ExitCode.Refused);
 		expect(jsonOut()).toMatchObject({
 			success: false,
 			skipped: 'off',
@@ -279,7 +280,7 @@ describe('s1 route', () => {
 				toolType: 'claude-code',
 				support: { model: true, effort: true },
 				model,
-				label: `Auto → medium · ${model}`,
+				label: model,
 			});
 			expect(out.agent).not.toHaveProperty('refusal');
 			expect(out.agent.notes[0]).toContain(`${ENGINE.label} chose tier medium, effort low.`);
@@ -295,7 +296,6 @@ describe('s1 route', () => {
 
 			const out = printed();
 			expect(out).toContain('Backend (Claude Code), at a session start:');
-			expect(out).toContain(`Auto → medium · ${model}`);
 			expect(out).toMatch(new RegExp(`Model\\s+${model}`));
 			expect(out).toContain('Auto picks the model and the effort for each turn.');
 		});
@@ -311,7 +311,7 @@ describe('s1 route', () => {
 
 			expect(jsonOut().agent).toMatchObject({
 				model: 'my-own-sonnet',
-				label: 'Auto → medium · my-own-sonnet',
+				label: 'my-own-sonnet',
 			});
 		});
 
@@ -325,7 +325,7 @@ describe('s1 route', () => {
 			);
 			const out = jsonOut();
 			expect(out.success).toBe(false);
-			expect(out.agent.label).toBe('Auto (router off)');
+			expect(out.agent.label).toBe('Auto');
 			expect(out.agent).not.toHaveProperty('model');
 		});
 
@@ -465,7 +465,7 @@ describe('resolveRouteForAgent', () => {
 			toolType: 'claude-code',
 			support: { model: true, effort: true },
 			model,
-			label: `Auto → high · ${model}`,
+			label: model,
 		});
 		expect(resolution.runOn).toBeUndefined();
 		expect(resolution.refusal).toBeUndefined();
@@ -491,7 +491,7 @@ describe('resolveRouteForAgent', () => {
 
 		expect(resolution.model).toBeUndefined();
 		expect(resolution.effort).toBe('high');
-		expect(resolution.label).toBe('Auto (no decision)');
+		expect(resolution.label).toBe('Auto');
 		expect(resolution.notes[0]).toContain('The router did not answer in 5000 ms.');
 	});
 
@@ -551,7 +551,7 @@ describe('formatModelRouteDryRun', () => {
 				name: 'Backend',
 				toolType: 'claude-code',
 				support: { model: true, effort: true },
-				label: 'Auto → medium · qwen3.5-4b · Maestro',
+				label: 'qwen3.5-4b · Maestro',
 				model: 'qwen3.5-4b',
 				effort: 'low',
 				runOn: 'qwen3.5-4b · Maestro',
@@ -561,7 +561,6 @@ describe('formatModelRouteDryRun', () => {
 		});
 
 		expect(text).toContain('Backend (Claude Code), at a session start:');
-		expect(text).toContain('  Auto → medium · qwen3.5-4b · Maestro');
 		expect(text).toMatch(/Model\s+qwen3\.5-4b/);
 		expect(text).toMatch(/Effort\s+low/);
 		expect(text).toMatch(/Runs on\s+qwen3\.5-4b · Maestro/);
@@ -579,7 +578,7 @@ describe('formatModelRouteDryRun', () => {
 				name: 'Scratch',
 				toolType: 'opencode',
 				support: { model: false, effort: false },
-				label: 'Auto → medium',
+				label: 'Auto',
 				notes: [],
 			},
 		});

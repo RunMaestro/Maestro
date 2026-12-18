@@ -1,98 +1,8 @@
 /**
  * Tests for shared stats type definitions.
- *
- * Note: better-sqlite3 is a native module compiled for Electron's Node version.
- * Direct testing with the native module in vitest is not possible without
- * electron-rebuild for the vitest runtime. These tests use mocked database
- * operations to verify the logic without requiring the actual native module.
- *
- * For full integration testing of the SQLite database, use the Electron test
- * environment (e2e tests) where the native module is properly loaded.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import * as path from 'path';
-import * as os from 'os';
-
-// Track Database constructor calls to verify file path
-let lastDbPath: string | null = null;
-
-// Store mock references so they can be accessed in tests
-const mockStatement = {
-	run: vi.fn(() => ({ changes: 1 })),
-	get: vi.fn(() => ({ count: 0, total_duration: 0 })),
-	all: vi.fn(() => []),
-};
-
-const mockDb = {
-	pragma: vi.fn(() => [{ user_version: 0 }]),
-	prepare: vi.fn(() => mockStatement),
-	close: vi.fn(),
-	// Transaction mock that immediately executes the function
-	transaction: vi.fn((fn: () => void) => {
-		return () => fn();
-	}),
-};
-
-// Mock better-sqlite3 as a class
-vi.mock('better-sqlite3', () => {
-	return {
-		default: class MockDatabase {
-			constructor(dbPath: string) {
-				lastDbPath = dbPath;
-			}
-			pragma = mockDb.pragma;
-			prepare = mockDb.prepare;
-			close = mockDb.close;
-			transaction = mockDb.transaction;
-		},
-	};
-});
-
-// Mock electron's app module with trackable userData path
-const mockUserDataPath = path.join(os.tmpdir(), 'maestro-test-stats-db');
-vi.mock('electron', () => ({
-	app: {
-		getPath: vi.fn((name: string) => {
-			if (name === 'userData') return mockUserDataPath;
-			return os.tmpdir();
-		}),
-	},
-}));
-
-// Track fs calls
-const mockFsExistsSync = vi.fn(() => true);
-const mockFsMkdirSync = vi.fn();
-const mockFsCopyFileSync = vi.fn();
-const mockFsUnlinkSync = vi.fn();
-const mockFsRenameSync = vi.fn();
-const mockFsStatSync = vi.fn(() => ({ size: 1024 }));
-const mockFsReadFileSync = vi.fn(() => '0'); // Default: old timestamp (triggers vacuum check)
-const mockFsWriteFileSync = vi.fn();
-
-// Mock fs
-vi.mock('fs', () => ({
-	existsSync: (...args: unknown[]) => mockFsExistsSync(...args),
-	mkdirSync: (...args: unknown[]) => mockFsMkdirSync(...args),
-	copyFileSync: (...args: unknown[]) => mockFsCopyFileSync(...args),
-	unlinkSync: (...args: unknown[]) => mockFsUnlinkSync(...args),
-	renameSync: (...args: unknown[]) => mockFsRenameSync(...args),
-	statSync: (...args: unknown[]) => mockFsStatSync(...args),
-	readFileSync: (...args: unknown[]) => mockFsReadFileSync(...args),
-	writeFileSync: (...args: unknown[]) => mockFsWriteFileSync(...args),
-}));
-
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
-// Import types only - we'll test the type definitions
+import { describe, it, expect } from 'vitest';
 import type {
 	QueryEvent,
 	AutoRunSession,
@@ -275,7 +185,22 @@ describe('stats-types.ts', () => {
 
 	describe('StatsAggregation interface', () => {
 		it('should define proper aggregation structure', () => {
-			const aggregation: StatsAggregation = {
+			const aggregation: Pick<
+				StatsAggregation,
+				| 'totalQueries'
+				| 'totalDuration'
+				| 'avgDuration'
+				| 'byAgent'
+				| 'bySource'
+				| 'byLocation'
+				| 'byDay'
+				| 'byHour'
+				| 'window'
+				| 'earliestQueryAt'
+				| 'streak'
+				| 'totalSessions'
+				| 'byAgentWorktree'
+			> = {
 				totalQueries: 100,
 				totalDuration: 500000,
 				avgDuration: 5000,
@@ -285,6 +210,7 @@ describe('stats-types.ts', () => {
 				},
 				bySource: { user: 60, auto: 40 },
 				byLocation: { local: 80, remote: 20 },
+				// Gap-filled over `window`: one row per day
 				byDay: [
 					{ date: '2024-01-01', count: 10, duration: 50000 },
 					{ date: '2024-01-02', count: 15, duration: 75000 },
@@ -293,28 +219,27 @@ describe('stats-types.ts', () => {
 					{ hour: 9, count: 20, duration: 100000 },
 					{ hour: 10, count: 25, duration: 125000 },
 				],
-				// Session lifecycle fields
+				window: { startYmd: '2024-01-01', endYmd: '2024-01-02' },
+				earliestQueryAt: Date.UTC(2023, 11, 1),
+				streak: { current: 2, longest: 9 },
+				// Distinct agents with at least one query in the range
 				totalSessions: 15,
-				sessionsByAgent: {
-					'claude-code': 10,
-					opencode: 5,
+				byAgentWorktree: {
+					'claude-code': {
+						worktree: { count: 20, duration: 100000 },
+						parent: { count: 50, duration: 250000 },
+					},
 				},
-				sessionsByDay: [
-					{ date: '2024-01-01', count: 3 },
-					{ date: '2024-01-02', count: 5 },
-				],
-				avgSessionDuration: 1800000,
 			};
 
 			expect(aggregation.totalQueries).toBe(100);
 			expect(aggregation.byAgent['claude-code'].count).toBe(70);
 			expect(aggregation.bySource.user).toBe(60);
 			expect(aggregation.byDay).toHaveLength(2);
-			// Session lifecycle assertions
+			expect(aggregation.window.endYmd).toBe('2024-01-02');
+			expect(aggregation.streak.longest).toBe(9);
 			expect(aggregation.totalSessions).toBe(15);
-			expect(aggregation.sessionsByAgent['claude-code']).toBe(10);
-			expect(aggregation.sessionsByDay).toHaveLength(2);
-			expect(aggregation.avgSessionDuration).toBe(1800000);
+			expect(aggregation.byAgentWorktree['claude-code'].worktree.count).toBe(20);
 		});
 	});
 });

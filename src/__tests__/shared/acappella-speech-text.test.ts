@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { prepareSpeechText } from '../../shared/acappella/speech-text';
+import { normalizeSpokenPhrase, prepareSpeechText } from '../../shared/acappella/speech-text';
 import {
 	buildSpeechVocabulary,
 	normalizeSpeechVocabulary,
@@ -54,5 +54,17 @@ describe('speech vocabulary', () => {
 			Array.from({ length: 500 }, (_, i) => `agent ${i} ${'x'.repeat(55)}`)
 		);
 		expect(terms.join(', ').length).toBeLessThanOrEqual(MAX_SPEECH_VOCABULARY_CHARS);
+	});
+});
+
+describe('normalizeSpokenPhrase', () => {
+	it('folds case, apostrophes and punctuation so spoken and typed forms compare equal', () => {
+		expect(normalizeSpokenPhrase("What's  NEXT?!")).toBe('whats next');
+		expect(normalizeSpokenPhrase('Send it, please.')).toBe('send it please');
+		expect(normalizeSpokenPhrase('the auth-bug tab')).toBe('the auth bug tab');
+	});
+
+	it('reads text with nothing speakable as empty', () => {
+		expect(normalizeSpokenPhrase(' ... ')).toBe('');
 	});
 });

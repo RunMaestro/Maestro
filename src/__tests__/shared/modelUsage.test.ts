@@ -5,7 +5,13 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { ModelUsageAccumulator, claudeModelUsage } from '../../shared/modelUsage';
+import {
+	ModelUsageAccumulator,
+	claudeModelUsage,
+	repriceableSplits,
+	withCurrentPrices,
+} from '../../shared/modelUsage';
+import type { ModelTokenUsage, SessionTokenBreakdown } from '../../shared/tokenUsage';
 import { calculateModelCost, type ModelCost } from '../../shared/modelPricing';
 
 describe('ModelUsageAccumulator', () => {
@@ -139,6 +145,7 @@ describe('claudeModelUsage', () => {
 				outputTokens: 20,
 				cacheReadTokens: 5,
 				cacheCreationTokens: 3,
+				cacheCreation1hTokens: 1,
 				costUsd: 1.23,
 			},
 		];
@@ -151,6 +158,7 @@ describe('claudeModelUsage', () => {
 				outputTokens: 20,
 				cacheReadTokens: 5,
 				cacheCreationTokens: 3,
+				cacheCreation1hTokens: 1,
 				costUsd: 1.23,
 				costEstimated: true,
 			},
@@ -159,5 +167,117 @@ describe('claudeModelUsage', () => {
 
 	it('returns an empty array for an empty split', () => {
 		expect(claudeModelUsage([])).toEqual([]);
+	});
+});
+
+describe('the 1-hour cache-write split', () => {
+	it('names the 1-hour share only when every record that wrote to the cache named it', () => {
+		const acc = new ModelUsageAccumulator();
+		acc.add('claude-opus-4-8', {
+			inputTokens: 10,
+			outputTokens: 1,
+			cacheCreationTokens: 4,
+			cacheCreation1hTokens: 3,
+		});
+		acc.add('claude-opus-4-8', {
+			inputTokens: 10,
+			outputTokens: 1,
+			cacheCreationTokens: 2,
+			cacheCreation1hTokens: 1,
+		});
+		acc.add('claude-sonnet-4-6', {
+			inputTokens: 10,
+			outputTokens: 1,
+			cacheCreationTokens: 4,
+			cacheCreation1hTokens: 3,
+		});
+		acc.add('claude-sonnet-4-6', { inputTokens: 10, outputTokens: 1, cacheCreationTokens: 2 });
+		const [opus, sonnet] = acc.finalize();
+		expect(opus.cacheCreation1hTokens).toBe(4);
+		// One record could not tell, so the bucket cannot be priced again.
+		expect(sonnet).not.toHaveProperty('cacheCreation1hTokens');
+	});
+});
+
+function bucket(over: Partial<ModelTokenUsage> = {}): ModelTokenUsage {
+	return {
+		model: 'claude-opus-4-8',
+		inputTokens: 1000,
+		outputTokens: 200,
+		cacheReadTokens: 5000,
+		cacheCreationTokens: 300,
+		cacheCreation1hTokens: 100,
+		costUsd: 999,
+		costEstimated: true,
+		...over,
+	};
+}
+
+function breakdown(byModel: ModelTokenUsage[], agentType = 'claude-code'): SessionTokenBreakdown {
+	return {
+		sessionId: 's1',
+		agentType,
+		projectPath: '/p',
+		accountKey: 'default',
+		timestampMs: 0,
+		byModel,
+		inputTokens: 0,
+		outputTokens: 0,
+		cacheReadTokens: 0,
+		cacheCreationTokens: 0,
+		costUsd: byModel.reduce((sum, m) => sum + m.costUsd, 0),
+		costEstimated: true,
+		coverage: 'full',
+	};
+}
+
+describe('withCurrentPrices', () => {
+	it('prices a frozen rate-table cost again from its split and sums the session', () => {
+		const stale = bucket();
+		const kept = bucket({
+			model: 'claude-sonnet-4-6',
+			cacheCreation1hTokens: undefined,
+			costUsd: 7,
+		});
+		const result = withCurrentPrices(breakdown([stale, kept]));
+		const current = calculateModelCost(stale, 'claude-opus-4-8');
+		expect(result.byModel[0].costUsd).toBeCloseTo(current, 9);
+		// No complete split: the cost stays as it was priced.
+		expect(result.byModel[1].costUsd).toBe(7);
+		expect(result.costUsd).toBeCloseTo(current + 7, 9);
+	});
+
+	it('leaves a provider-reported cost and a breakdown already at current prices alone', () => {
+		const reported = breakdown([bucket({ costEstimated: false })]);
+		expect(withCurrentPrices(reported)).toBe(reported);
+		const fresh = bucket();
+		fresh.costUsd = calculateModelCost(fresh, 'claude-opus-4-8');
+		const current = breakdown([fresh]);
+		expect(withCurrentPrices(current)).toBe(current);
+	});
+
+	it("puts a Codex bucket's cache reads back into its input before pricing", () => {
+		const codex = bucket({
+			model: 'gpt-5.5',
+			inputTokens: 400,
+			cacheReadTokens: 600,
+			cacheCreationTokens: 0,
+			cacheCreation1hTokens: 0,
+		});
+		const result = withCurrentPrices(breakdown([codex], 'codex'));
+		expect(result.byModel[0].costUsd).toBeCloseTo(
+			calculateModelCost({ inputTokens: 1000, outputTokens: 200, cacheReadTokens: 600 }, 'gpt-5.5'),
+			9
+		);
+	});
+});
+
+describe('repriceableSplits', () => {
+	it('is all or nothing, so a split never drops a frozen cost beside it', () => {
+		expect(repriceableSplits([bucket()], false)).toHaveLength(1);
+		expect(
+			repriceableSplits([bucket(), bucket({ cacheCreation1hTokens: undefined })], false)
+		).toBeUndefined();
+		expect(repriceableSplits([], false)).toBeUndefined();
 	});
 });

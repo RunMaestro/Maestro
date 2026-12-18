@@ -25,9 +25,11 @@ import * as path from 'path';
 import { app } from 'electron';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
+import { atomicWriteFile } from '../../utils/atomic-json-store';
 import type { SessionTokenBreakdown } from '../../../shared/tokenUsage';
 
 const LOG_CONTEXT = '[TokenUsageCache]';
+const PERSIST_DEBOUNCE_MS = 50;
 
 /**
  * Bump to invalidate every persisted entry (e.g. when the breakdown shape
@@ -42,8 +44,17 @@ const LOG_CONTEXT = '[TokenUsageCache]';
  * v7 carries per-call token speed buckets (`speed`).
  * v8 reads Grok session totals from usage.json; every Grok session cached
  * before that holds zeros under an unchanged fingerprint.
+ * v9 stores Codex input as fresh tokens only (cached reads were counted inside
+ * it AND in `cacheReadTokens`, so every Codex total counted them twice). main
+ * shipped that fix as its v8, the number rc gave the Grok fix, so both caches
+ * stamped v8 are stale for one of the two and v9 drops them all.
+ * v10 per-model buckets name their 1-hour cache writes (`cacheCreation1hTokens`),
+ * so `withCurrentPrices` can price a cached session again at today's table; a
+ * v9 bucket cannot be, and would keep the price it was parsed at forever.
+ * main shipped its 1-hour cache-write repricing as its v9; v10 covers it, since
+ * every cached session is priced again at today's table.
  */
-export const TOKEN_USAGE_CACHE_VERSION = 8;
+export const TOKEN_USAGE_CACHE_VERSION = 10;
 
 /** One cached session: the fingerprint it was derived at plus the derived breakdown. */
 interface CachedSession {
@@ -58,15 +69,8 @@ interface TokenUsageCacheFile {
 	sessions: Record<string, CachedSession>;
 }
 
-/** Stable cache key for a session across agents. */
-export function tokenCacheKey(agentType: string, sessionId: string): string {
-	return `${agentType}:${sessionId}`;
-}
-
-/** Fingerprint a session from the cheap metadata `listSessions` already returns. */
-export function sessionFingerprint(modifiedAt: string, sizeBytes: number): string {
-	return `${modifiedAt}-${sizeBytes}`;
-}
+// The keys live in a module with no Electron import, so a plain-Node host can share them.
+export { sessionFingerprint, tokenCacheKey } from './token-usage-keys';
 
 /**
  * In-memory map backed by a single JSON file under `userData`. Lazy-loaded on
@@ -77,6 +81,9 @@ export class TokenUsageCache {
 	private readonly filePath: string;
 	private loaded = false;
 	private dirty = false;
+	private persistTimer: ReturnType<typeof setTimeout> | null = null;
+	private pendingWaiters: Array<() => void> = [];
+	private writeInFlight: Promise<void> | null = null;
 
 	constructor(filePath?: string) {
 		this.filePath = filePath ?? path.join(app.getPath('userData'), 'token-usage-cache.json');
@@ -133,19 +140,72 @@ export class TokenUsageCache {
 		return pruned;
 	}
 
-	/** Persist to disk if anything changed since the last write. */
+	/**
+	 * Persist to disk if anything changed since the last write.
+	 * Coalesces bursty callers within a short debounce window into a single
+	 * atomic write; resolves once that write has landed on disk.
+	 */
 	async persist(): Promise<void> {
-		if (!this.dirty) return;
-		const payload: TokenUsageCacheFile = {
-			version: TOKEN_USAGE_CACHE_VERSION,
-			savedAt: Date.now(),
-			sessions: Object.fromEntries(this.mem),
+		if (!this.dirty && !this.persistTimer && !this.writeInFlight) return;
+		if (!this.dirty && this.writeInFlight && !this.persistTimer) {
+			await this.writeInFlight;
+			return;
+		}
+
+		return new Promise<void>((resolve) => {
+			this.pendingWaiters.push(resolve);
+			if (this.persistTimer) {
+				clearTimeout(this.persistTimer);
+			}
+			const timer = setTimeout(() => {
+				if (this.persistTimer === timer) {
+					this.persistTimer = null;
+				}
+				void this.flushPersist();
+			}, PERSIST_DEBOUNCE_MS);
+			if (typeof timer.unref === 'function') {
+				timer.unref();
+			}
+			this.persistTimer = timer;
+		});
+	}
+
+	private async flushPersist(): Promise<void> {
+		const waiters = this.pendingWaiters;
+		this.pendingWaiters = [];
+
+		const run = async (): Promise<void> => {
+			if (this.writeInFlight) {
+				await this.writeInFlight;
+			}
+			while (this.dirty) {
+				this.dirty = false;
+				const payload: TokenUsageCacheFile = {
+					version: TOKEN_USAGE_CACHE_VERSION,
+					savedAt: Date.now(),
+					sessions: Object.fromEntries(this.mem),
+				};
+				try {
+					await atomicWriteFile(this.filePath, JSON.stringify(payload));
+				} catch (error) {
+					this.dirty = true;
+					void captureException(error);
+					break;
+				}
+			}
 		};
+
+		const inFlight = run();
+		this.writeInFlight = inFlight;
 		try {
-			await fsp.writeFile(this.filePath, JSON.stringify(payload), 'utf-8');
-			this.dirty = false;
-		} catch (error) {
-			void captureException(error);
+			await inFlight;
+		} finally {
+			if (this.writeInFlight === inFlight) {
+				this.writeInFlight = null;
+			}
+			for (const resolve of waiters) {
+				resolve();
+			}
 		}
 	}
 }

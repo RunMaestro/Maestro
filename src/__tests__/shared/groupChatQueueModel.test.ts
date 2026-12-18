@@ -16,6 +16,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	canDrain,
 	completeHead,
+	editItem,
 	emptyQueueState,
 	enqueueMessage,
 	failHead,
@@ -29,6 +30,7 @@ import {
 	requeueFailedAtFront,
 	resumeQueue,
 	unmarkSending,
+	groupChatQueueEditRefusal,
 } from '../../shared/groupChatQueueModel';
 import type { GroupChatQueuedItem } from '../../shared/group-chat-types';
 
@@ -247,5 +249,50 @@ describe('reading a queue off disk', () => {
 
 	it('accepts a well-formed empty queue', () => {
 		expect(parseQueueState({ items: [], paused: false })).toEqual({ items: [], paused: false });
+	});
+});
+
+describe('editing a queued message', () => {
+	it('replaces the text and images and keeps the item where it was', () => {
+		const state = queueOf('1', '2', '3');
+		const { state: next, outcome } = editItem(state, '2', { text: '  new text ', images: ['img'] });
+
+		expect(outcome).toBe('saved');
+		expect(next.items.map((i) => i.id)).toEqual(['1', '2', '3']);
+		expect(next.items[1]).toMatchObject({ id: '2', text: 'new text', images: ['img'] });
+		expect(state.items[1].text).toBe('msg-2');
+	});
+
+	it('keeps the images when the edit names none, and drops them on an empty list', () => {
+		const state = { items: [{ ...item('1'), images: ['a'] }], paused: false };
+
+		expect(editItem(state, '1', { text: 'x' }).state.items[0].images).toEqual(['a']);
+		expect(editItem(state, '1', { text: 'x', images: [] }).state.items[0]).not.toHaveProperty(
+			'images'
+		);
+	});
+
+	it('keeps a held item held', () => {
+		const state = { items: [{ ...item('1'), failed: true, failureReason: 'r' }], paused: true };
+
+		expect(editItem(state, '1', { text: 'x' }).state.items[0]).toMatchObject({
+			failed: true,
+			failureReason: 'r',
+		});
+	});
+
+	it('refuses an item in flight, a missing one, and an edit that leaves nothing to send', () => {
+		const state = markSending(queueOf('1', '2'), '1');
+
+		for (const [id, patch, outcome] of [
+			['1', { text: 'x' }, 'sending'],
+			['9', { text: 'x' }, 'not-found'],
+			['2', { text: '   ', images: [] }, 'empty'],
+		] as const) {
+			const result = editItem(state, id, patch);
+			expect(result.outcome).toBe(outcome);
+			expect(result.state).toBe(state);
+			expect(groupChatQueueEditRefusal(outcome)).toEqual(expect.any(String));
+		}
 	});
 });

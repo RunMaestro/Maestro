@@ -93,8 +93,10 @@ beforeEach(() => {
 });
 
 describe('draftPullRequest', () => {
-	it('is off by default, without reading the repository or asking a model', async () => {
-		vi.mocked(readLocalModelAssignments).mockReturnValue({});
+	it('is off while it inherits a provider Housekeeping model, without reading the repository or asking a model', async () => {
+		// The default: the task inherits the Housekeeping model, and a provider
+		// one resolves to off because drafting has no agent path.
+		vi.mocked(readLocalModelAssignments).mockReturnValue({ 'git-drafts': { type: 'off' } });
 
 		const result = await draftPullRequest({ cwd: CWD, baseBranch: 'main' });
 
@@ -250,13 +252,13 @@ describe('draftPullRequest', () => {
 		});
 	});
 
-	it('refuses the Utility Agent: the task has no agent path to keep', async () => {
-		vi.mocked(runLocalTask).mockResolvedValue({ status: 'use-utility-agent' });
+	it('refuses a provider Model Map slot: the task has no agent path to keep', async () => {
+		vi.mocked(runLocalTask).mockResolvedValue({ status: 'use-provider' });
 
 		const result = await draftPullRequest({ cwd: CWD, baseBranch: 'main' });
 
 		expect(result).toMatchObject({ success: false, status: 'unavailable' });
-		expect(result.success === false && result.error).toMatch(/cannot run on the Utility Agent/);
+		expect(result.success === false && result.error).toMatch(/cannot run on a provider agent/);
 	});
 
 	it('names the model when its reply is not a usable draft', async () => {

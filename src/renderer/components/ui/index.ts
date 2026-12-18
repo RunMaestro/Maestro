@@ -48,6 +48,8 @@ export type { PagerProps } from './Pager';
 
 export { HeaderActionButton } from './HeaderActionButton';
 export type { HeaderActionButtonProps } from './HeaderActionButton';
+export { DataSummaryStrip, DataSummaryCount, DataSummaryFacts } from './DataSummaryStrip';
+export type { DataSummaryFact } from './DataSummaryStrip';
 
 export { GhostIconButton } from './GhostIconButton';
 export type { GhostIconButtonProps } from './GhostIconButton';
@@ -73,6 +75,8 @@ export type { GroupPillProps } from './GroupPill';
 export { TurnSettingPills } from './TurnSettingPills';
 export type { TurnSettingPillsProps } from './TurnSettingPills';
 
+export { FITTING_PILL_GRID, FittingPillRow } from './FittingPillRow';
+
 export { HoverTooltip } from './HoverTooltip';
 export type { HoverTooltipProps } from './HoverTooltip';
 
@@ -89,6 +93,9 @@ export type { KeycapProps, KeycapHintProps, KeycapTone } from './Keycap';
 
 export { CopyIconButton } from './CopyIconButton';
 export type { CopyIconButtonProps } from './CopyIconButton';
+
+export { RemoveBadgeButton } from './RemoveBadgeButton';
+export type { RemoveBadgeButtonProps } from './RemoveBadgeButton';
 
 export { FontScaleControl } from './FontScaleControl';
 export type { FontScaleControlProps } from './FontScaleControl';
@@ -113,5 +120,41 @@ export type { CountBadgeProps } from './CountBadge';
 export { MiniBadge } from './MiniBadge';
 export type { MiniBadgeProps } from './MiniBadge';
 
+export { StartTruncatedText } from './StartTruncatedText';
+export type { StartTruncatedTextProps } from './StartTruncatedText';
+
 export { ShortcutHint, shortcutSuffix } from './ShortcutHint';
 export type { ShortcutHintProps } from './ShortcutHint';
+
+export { CelebrationOverlay, CELEBRATION_CONFETTI_COLORS } from './CelebrationOverlay';
+export type {
+	CelebrationOverlayProps,
+	CelebrationOverlayRenderProps,
+	ConfettiLauncher,
+} from './CelebrationOverlay';
+
+export { CatalogBrowserModal } from './CatalogBrowserModal';
+export type { CatalogBrowserModalProps } from './CatalogBrowserModal';
+
+export {
+	ContextMenu,
+	ContextMenuItem,
+	ContextMenuDivider,
+	ContextMenuFlyout,
+	useFlyoutSubmenu,
+} from './ContextMenu';
+export type {
+	ContextMenuProps,
+	ContextMenuItemProps,
+	ContextMenuDividerProps,
+	ContextMenuFlyoutProps,
+} from './ContextMenu';
+
+export { SearchPaletteModal } from './SearchPaletteModal';
+export type { SearchPaletteModalProps } from './SearchPaletteModal';
+
+export { HighlightSnippet } from './HighlightSnippet';
+export type { HighlightSnippetProps } from './HighlightSnippet';
+
+export { OnboardingStepFooter } from './OnboardingStepFooter';
+export type { OnboardingStepFooterProps } from './OnboardingStepFooter';

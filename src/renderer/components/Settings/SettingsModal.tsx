@@ -26,13 +26,13 @@ import {
 	Info,
 	HardDrive,
 } from 'lucide-react';
-import { useSettings } from '../../hooks';
+import { useSettings } from '../../hooks/settings/useSettings';
 import type { Theme, SettingsTab } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
-import { useOptionalContentFits } from '../../hooks/ui/useOptionalLabelFits';
+import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { ResizeHandles } from '../ui/ResizeHandles';
 import { useModalTabCycling } from '../ui/ModalTabStrip';
@@ -44,6 +44,7 @@ import { OpenSpecCommandsPanel } from '../OpenSpecCommandsPanel';
 import { BmadCommandsPanel } from '../BmadCommandsPanel';
 import { NotificationsPanel } from '../NotificationsPanel';
 import { SshRemotesSection } from './SshRemotesSection';
+import { FederationAutomationSection } from './FederationAutomationSection';
 import { SshRemoteIgnoreSection } from './SshRemoteIgnoreSection';
 import { GeneralTab } from './tabs/GeneralTab';
 import { DisplayTab } from './tabs/DisplayTab';
@@ -171,6 +172,7 @@ function SettingsTabButton({
 	const Chevron = expanded ? ChevronDown : ChevronRight;
 	const tabButton = (
 		<button
+			{...revealActiveProps(isActive)}
 			onClick={onClick}
 			className={`flex items-center gap-2.5 ${padding} ${child ? 'text-[13px]' : 'text-sm'} text-left transition-colors cursor-pointer ${vertical ? 'w-full' : 'flex-shrink-0'} ${isActive ? 'font-bold' : 'opacity-70 hover:opacity-100'}`}
 			style={{
@@ -335,6 +337,10 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 	const [activeTab, setActiveTab] = useState<SettingsTabId>(
 		() => initialTab || lastOpenSettingsTab || 'general'
 	);
+	// Both tab navs scroll (the sidebar on a short window, the strip on a
+	// phone), and Settings reopens on the last tab, which can sit past the fold.
+	// Only one nav is mounted at a time, so they share the one ref.
+	const tabNavRef = useRevealActiveItem<HTMLElement>(activeTab);
 	const resizableModal = useResizableModal({
 		resizeKey: 'settings',
 		defaultSize: { width: 1200, height: 900 },
@@ -348,7 +354,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 	// On xs phones the fixed 248px sidebar leaves too little room for content,
 	// so collapse the two-column layout into a horizontal tab strip above the
 	// content. sm and up keep the pixel-identical sidebar layout.
-	const { isXs } = useViewportBreakpoint();
+	const { isNarrow } = useViewportBreakpoint();
 
 	const handleSearchActiveChange = useCallback((active: boolean) => {
 		setSearchActive(active);
@@ -623,30 +629,33 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 			modelsNav.panel === 'library',
 	});
 
-	// By default, a subtree in the sidebar stays expanded while every row fits without
-	// scrolling the sidebar, and collapses to "open only under the selected tab"
-	// when it would not. Measured, not a breakpoint: the font size is a user
-	// setting, and plugin settings pages add rows. The key re-measures when the
-	// rows change or the sidebar is mounted again.
-	const sidebarRef = useRef<HTMLElement>(null);
-	const subtreesFit = useOptionalContentFits(sidebarRef, {
-		axis: 'height',
-		contentKey: `${isOpen}:${isXs}:${tabItems.length}`,
-	});
-	// A manual disclosure choice takes precedence over the automatic fit rule.
+	// A subtree in the sidebar starts collapsed and opens only under the selected
+	// tab, so a long subtree (Models) does not crowd the list. A manual disclosure
+	// choice takes precedence over that default.
 	const [subtreeExpansion, setSubtreeExpansion] = useState<Partial<Record<SettingsTabId, boolean>>>(
 		{}
 	);
+	// Navigating to a view inside a subtree (a sidebar row, or a card on the
+	// Models Overview that opens a panel) drops a manual collapse of that tab, so
+	// the selected row is visible. Adjusted during render, not in an effect, so
+	// the sidebar never paints a frame with the selection hidden.
+	const [expansionViewKey, setExpansionViewKey] = useState(activeViewKey);
+	if (expansionViewKey !== activeViewKey) {
+		setExpansionViewKey(activeViewKey);
+		if (subtreeExpansion[activeTab] === false) {
+			setSubtreeExpansion((previous) => ({ ...previous, [activeTab]: undefined }));
+		}
+	}
 
 	// The sidebar rows, for either orientation: every tab, and its subtree when
-	// it is open or the sidebar has room for it, unless toggled manually. The phone
-	// strip scrolls sideways anyway, so there it shows only under the selected tab.
+	// its tab is selected, unless toggled manually. The phone strip shows a
+	// subtree only under the selected tab.
 	const renderNavItems = (orientation: 'vertical' | 'horizontal') =>
 		tabItems.map((tab) => {
 			const isActive = activeTab === tab.id;
 			const expanded = tab.children
 				? orientation === 'vertical'
-					? (subtreeExpansion[tab.id] ?? (isActive || subtreesFit))
+					? (subtreeExpansion[tab.id] ?? isActive)
 					: isActive
 				: undefined;
 			const landing = tab.landing;
@@ -732,7 +741,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							setQuery={search.setQuery}
 							inputRef={search.inputRef}
 							isActive={search.isActive}
-							results={search.results}
+							resultCount={search.groups.length}
 							onClear={search.clear}
 						/>
 					</div>
@@ -746,20 +755,23 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 					<SettingsSearchResults
 						theme={theme}
 						query={search.query}
-						results={search.results}
-						onNavigate={handleSearchNavigate}
-						selectedIndex={search.selectedIndex}
-						setSelectedIndex={search.setSelectedIndex}
+						groups={search.groups}
+						isOpen={isOpen}
+						resultsRef={search.resultsRef}
+						unfiltered={search.unfiltered}
+						onToggleUnfiltered={search.toggleUnfiltered}
+						onNavigate={search.navigate}
 					/>
 				)}
 
-				{/* Body: Sidebar + Content (two-column on sm+, stacked on xs) */}
+				{/* Body: Sidebar + Content (two-column on md+, stacked on xs/sm) */}
 				<div
-					className={`flex ${isXs ? 'flex-col' : ''} flex-1 min-h-0 overflow-hidden ${searchActive ? 'hidden' : ''}`}
+					className={`flex ${isNarrow ? 'flex-col' : ''} flex-1 min-h-0 overflow-hidden ${searchActive ? 'hidden' : ''}`}
 				>
-					{isXs ? (
-						/* Horizontal tab strip above content (xs phones) */
+					{isNarrow ? (
+						/* Horizontal tab strip above content (xs/sm) */
 						<nav
+							ref={tabNavRef}
 							className="flex-shrink-0 flex border-b overflow-x-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 							aria-label="Settings tabs"
@@ -767,10 +779,10 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							{renderNavItems('horizontal')}
 						</nav>
 					) : (
-						/* Left Sidebar Tabs (sm and up) */
+						/* Left Sidebar Tabs (md and up) */
 						<nav
-							ref={sidebarRef}
-							className="w-[248px] flex-shrink-0 border-r py-2 overflow-y-auto scrollbar-thin"
+							ref={tabNavRef}
+							className="w-[196px] lg:w-[248px] flex-shrink-0 border-r py-2 overflow-y-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 							aria-label="Settings tabs"
 						>
@@ -791,7 +803,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 					>
 						{activeTab === 'general' && <GeneralTab theme={theme} isOpen={isOpen} />}
 
-						{activeTab === 'display' && <DisplayTab theme={theme} />}
+						{activeTab === 'display' && <DisplayTab theme={theme} isOpen={isOpen} />}
 
 						{activeTab === 'shortcuts' && (
 							<ShortcutsTab
@@ -899,6 +911,9 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							<div className="space-y-5">
 								<div data-setting-id="ssh-remotes">
 									<SshRemotesSection theme={theme} />
+								</div>
+								<div data-setting-id="ssh-federation-automation">
+									<FederationAutomationSection theme={theme} />
 								</div>
 								<div data-setting-id="ssh-ignore-patterns">
 									<SshRemoteIgnoreSection

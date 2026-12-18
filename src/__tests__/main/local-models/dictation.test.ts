@@ -19,6 +19,17 @@ import os from 'os';
 import path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+const localClip = vi.hoisted(() => ({
+	assignments: {} as Record<string, unknown>,
+	transcribe: vi.fn(),
+}));
+vi.mock('../../../main/local-models/sources', () => ({
+	readLocalModelAssignments: () => localClip.assignments,
+}));
+vi.mock('../../../main/local-models/speech-to-text', () => ({
+	transcribeSpeech: localClip.transcribe,
+}));
+
 const router = vi.hoisted(() => ({ runSpeechToTextTask: vi.fn() }));
 const readiness = vi.hoisted(() => ({ resolveTaskReadiness: vi.fn() }));
 const correction = vi.hoisted(() => ({ run: vi.fn() }));
@@ -43,11 +54,13 @@ import {
 	stopDictation,
 	transcribeAudioFileRequest,
 	transcribeClip,
-	type DictationClip,
-	type DictationMicrophone,
+	resolveLocalClipTranscriber,
+	transcribeDictationClipRequest,
 } from '../../../main/local-models/dictation';
 import type {
+	DictationClip,
 	DictationInterruption,
+	DictationMicrophone,
 	DictationStartResult,
 } from '../../../shared/local-models/dictation';
 import { encodeWav } from '../../../shared/audio/pcm';
@@ -86,6 +99,8 @@ function fakeMicrophone(
 beforeEach(() => {
 	__resetDictation();
 	correction.run.mockReset().mockImplementation(async (text: string) => text);
+	localClip.assignments = {};
+	localClip.transcribe.mockReset().mockResolvedValue({ text: 'synthetic fixture', audioMs: 1000 });
 	router.runSpeechToTextTask.mockReset().mockResolvedValue({
 		status: 'ok',
 		text: 'Ship it.',
@@ -318,6 +333,21 @@ describe('stopDictation', () => {
 });
 
 describe('cancelDictation', () => {
+	it('cancels while microphone stop is releasing the clip, before transcription starts', async () => {
+		const clip = deferred<DictationClip>();
+		const { microphone } = fakeMicrophone();
+		microphone.stop.mockReturnValueOnce(clip.promise);
+		registerDictationMicrophone(microphone);
+		await startDictation('window:1');
+
+		const stopping = stopDictation('window:1');
+		await cancelDictation('window:1');
+		clip.resolve(CLIP);
+
+		await expect(stopping).resolves.toEqual({ status: 'cancelled' });
+		expect(router.runSpeechToTextTask).not.toHaveBeenCalled();
+	});
+
 	it('discards a recording without transcribing it', async () => {
 		const { microphone } = fakeMicrophone();
 		registerDictationMicrophone(microphone);
@@ -403,6 +433,94 @@ describe('interruptions and the microphone registration', () => {
 	});
 });
 
+describe('transcribeDictationClipRequest', () => {
+	/** A clip as a browser sends it: a 16-bit WAV as a data: URL. */
+	function wavDataUrl(samples: Int16Array, sampleRate = 16000): string {
+		return `data:audio/wav;base64,${Buffer.from(encodeWav(samples, sampleRate)).toString('base64')}`;
+	}
+
+	it('decodes a browser clip and answers like a recording made here', async () => {
+		const result = await transcribeDictationClipRequest('client:browser-1', {
+			audio: wavDataUrl(new Int16Array([0, 16384, -16384, 32767])),
+		});
+
+		expect(result).toEqual({ status: 'ok', text: 'Ship it.', audioMs: 1000 });
+		const [taskId, input] = router.runSpeechToTextTask.mock.calls[0];
+		expect(taskId).toBe('dictation');
+		expect(input.sampleRate).toBe(16000);
+		expect(input.audio).toHaveLength(4);
+		expect(input.audio[1]).toBeCloseTo(0.5, 2);
+	});
+
+	it('carries a recording that ended on its own through to the answer', async () => {
+		const interruption = { code: 'max-duration', message: 'Stopped after 5 minutes.' } as const;
+		await expect(
+			transcribeDictationClipRequest('client:browser-1', {
+				audio: wavDataUrl(new Int16Array(16)),
+				interruption,
+			})
+		).resolves.toMatchObject({ status: 'ok', interruption });
+	});
+
+	it('drops an interruption whose code it does not know', async () => {
+		const result = await transcribeDictationClipRequest('client:browser-1', {
+			audio: wavDataUrl(new Int16Array(16)),
+			interruption: { code: 'made-up', message: 'x' },
+		});
+		expect(result).not.toHaveProperty('interruption');
+	});
+
+	it('answers a task that is off, never throws for it', async () => {
+		router.runSpeechToTextTask.mockResolvedValue({ status: 'off' });
+		await expect(
+			transcribeDictationClipRequest('client:browser-1', { audio: wavDataUrl(new Int16Array(16)) })
+		).resolves.toEqual({ status: 'off' });
+	});
+
+	it.each([
+		['no audio', {}],
+		['a non-WAV data URL', { audio: 'data:image/png;base64,AAAA' }],
+		['a bare string', { audio: 'RIFF' }],
+		['nothing at all', null],
+	])('refuses %s by name', async (_label, request) => {
+		await expect(transcribeDictationClipRequest('client:browser-1', request)).rejects.toThrow(
+			/dictation clip/
+		);
+		expect(router.runSpeechToTextTask).not.toHaveBeenCalled();
+	});
+
+	it('refuses a clip longer than a dictation may be, before decoding it', async () => {
+		const tooLong = 'A'.repeat(40 * 1024 * 1024);
+		await expect(
+			transcribeDictationClipRequest('client:browser-1', {
+				audio: `data:audio/wav;base64,${tooLong}`,
+			})
+		).rejects.toThrow(/at most 5 minutes/);
+		expect(router.runSpeechToTextTask).not.toHaveBeenCalled();
+	});
+
+	it("is aborted by its own caller's cancel, and by nobody else's", async () => {
+		let signal: AbortSignal | undefined;
+		const result = deferred<unknown>();
+		router.runSpeechToTextTask.mockImplementation(async (_task, input) => {
+			signal = input.signal;
+			return result.promise;
+		});
+		const pending = transcribeDictationClipRequest('client:browser-1', {
+			audio: wavDataUrl(new Int16Array(16)),
+		});
+		await vi.waitFor(() => expect(signal).toBeDefined());
+
+		await cancelDictation('client:browser-2');
+		expect(signal!.aborted).toBe(false);
+		await cancelDictation('client:browser-1');
+		expect(signal!.aborted).toBe(true);
+
+		result.resolve({ status: 'cancelled' });
+		await expect(pending).resolves.toEqual({ status: 'cancelled' });
+	});
+});
+
 describe('transcribeAudioFileRequest', () => {
 	let dir: string;
 
@@ -467,4 +585,43 @@ describe('transcribeAudioFileRequest', () => {
 		);
 		expect(router.runSpeechToTextTask).not.toHaveBeenCalled();
 	});
+});
+
+describe('local-only Dictation snapshot', () => {
+	it.each(['whisper-base', 'whisper-small'])(
+		'keeps selected %s across settings changes while readiness is pending',
+		async (modelId) => {
+			const gate = deferred<{ state: string; reason?: string }>();
+			localClip.assignments = {
+				dictation: { type: 'local', modelId, language: 'de' },
+			};
+			readiness.resolveTaskReadiness.mockReturnValueOnce(gate.promise);
+			const pending = resolveLocalClipTranscriber();
+			localClip.assignments.dictation = { type: 'endpoint', endpointId: 'cloud', model: 'paid' };
+			gate.resolve({ state: 'ready' });
+			const snapshot = await pending;
+			expect(snapshot.modelId).toBe(modelId);
+			expect(snapshot.language).toBe('de');
+			await snapshot.transcribe(CLIP.audio, CLIP.sampleRate, { language: 'de' });
+			expect(localClip.transcribe).toHaveBeenCalledWith(
+				{ type: 'local', modelId, language: 'de' },
+				CLIP.audio,
+				CLIP.sampleRate,
+				{ language: 'de' }
+			);
+		}
+	);
+	it.each([{ type: 'off' }, { type: 'endpoint', endpointId: 'cloud', model: 'paid' }])(
+		'refuses $type without probing or invoking it',
+		async (assignment) => {
+			localClip.assignments = { dictation: assignment };
+			const snapshot = await resolveLocalClipTranscriber();
+			expect(snapshot.reason).toBe(assignment.type === 'off' ? 'off' : 'local-required');
+			expect(readiness.resolveTaskReadiness).not.toHaveBeenCalled();
+			await expect(
+				snapshot.transcribe(CLIP.audio, CLIP.sampleRate, { language: 'de' })
+			).rejects.toMatchObject({ code: 'model-unsupported' });
+			expect(localClip.transcribe).not.toHaveBeenCalled();
+		}
+	);
 });

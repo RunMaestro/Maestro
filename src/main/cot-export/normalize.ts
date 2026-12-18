@@ -100,7 +100,7 @@ import type {
 import { parsedUsageToStats } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { ParsedEvent } from '../parsers/agent-output-parser';
 import { extractReasoningSummaryText, isCodexRetryNotice } from '../parsers/codex-output-parser';
-import { getToolStatus } from '../process-manager/handlers/StdoutHandler';
+import { getToolStatus } from '../process-manager/utils/toolResultBlocks';
 import { sha256Hex } from './hash-chain';
 
 // ============================================================================

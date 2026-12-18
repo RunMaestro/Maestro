@@ -71,6 +71,7 @@ vi.mock('electron', () => ({
 		isDestroyed() {
 			return false;
 		}
+		destroy = vi.fn();
 		setContentSize(width: number, height: number) {
 			this.width = width;
 			this.height = height;
@@ -79,9 +80,11 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../../main/app-lifecycle/guest-webview-security', () => ({
 	attachBrowserPageSecurity: vi.fn(),
+	hardenBrowserTabSession: vi.fn(),
 	isAllowedBrowserTabUrl: (url: string) => url.startsWith('https://'),
 }));
 
+import { hardenBrowserTabSession } from '../../../main/app-lifecycle/guest-webview-security';
 import {
 	closeBrowserRelayClient,
 	registerBrowserRelayHandlers,
@@ -177,6 +180,7 @@ describe('shared host browser page', () => {
 			expect(ipc.native.debugger.sendCommand).toHaveBeenCalledWith('Input.insertText', {
 				text: 'continue form',
 			});
+			ipc.native.emit('did-start-navigation', {}, 'https://example.com/form2', false, true);
 			pixelRatioRead.mockRejectedValueOnce(new Error('Navigation interrupted the ratio read'));
 			await expect(invoke('browser:relayFrame', remote, lease, remoteSize)).rejects.toThrow(
 				'Navigation interrupted'
@@ -284,5 +288,127 @@ describe('shared host browser page', () => {
 		await hostInput;
 		expect(await result).toMatchObject({ message: expect.stringContaining('lease expired') });
 		expect(send.mock.calls).toEqual([['Input.insertText', { text: 'host' }]]);
+	});
+
+	it('puts an offscreen page under the browser-tab permission policy of its tab session (RC-F10)', async () => {
+		vi.mocked(hardenBrowserTabSession).mockClear();
+		await invoke(
+			'browser:pageOpen',
+			{ sender: owner.webContents },
+			target,
+			'host-view',
+			nativeSize
+		);
+
+		const { session } = ipc.windows[0].webContents as unknown as {
+			session: {
+				setPermissionRequestHandler: ReturnType<typeof vi.fn>;
+				setPermissionCheckHandler: ReturnType<typeof vi.fn>;
+			};
+		};
+		expect(hardenBrowserTabSession).toHaveBeenCalledTimes(1);
+		expect(hardenBrowserTabSession).toHaveBeenCalledWith(session);
+		// The page installs no handler of its own, which would replace the one the
+		// tab's webview shares on this session.
+		expect(session.setPermissionRequestHandler).not.toHaveBeenCalled();
+		expect(session.setPermissionCheckHandler).not.toHaveBeenCalled();
+	});
+
+	it('closes a live page and treats a page that is already gone as closed (MAESTRO-17P)', async () => {
+		const native = { sender: owner.webContents };
+		// Never opened: nothing to close, and nothing to report.
+		await expect(invoke('browser:pageClose', native, target)).resolves.toBeUndefined();
+
+		await invoke('browser:pageOpen', native, target, 'host-view', nativeSize);
+		const window = ipc.windows[0] as WindowFixture & { destroy: ReturnType<typeof vi.fn> };
+		await invoke('browser:pageClose', native, target);
+		expect(window.destroy).toHaveBeenCalledTimes(1);
+
+		// The tab's guest unmounted before the renderer's close arrived, which
+		// drops the page entry. The close must still settle cleanly.
+		window.webContents.emit('destroyed');
+		await expect(invoke('browser:pageClose', native, target)).resolves.toBeUndefined();
+		expect(window.destroy).toHaveBeenCalledTimes(1);
+	});
+
+	it('reads devicePixelRatio live on every native capture while deduplicating identical frames by revision', async () => {
+		let currentDpr = 2;
+		const pixelRatioRead = vi.fn().mockImplementation(async () => currentDpr);
+		let jpegPayload = Buffer.from('same-frame');
+		const capturePage = vi.fn().mockImplementation(async () => ({
+			isEmpty: () => false,
+			getSize: () => nativeSize,
+			toJPEG: () => jpegPayload,
+		}));
+		ipc.native = Object.assign(new EventEmitter(), {
+			id: 42,
+			hostWebContents: owner.webContents,
+			session: ipc.nativeSession,
+			getType: () => 'webview',
+			isDestroyed: () => false,
+			getURL: () => 'https://example.com/steady',
+			getTitle: () => 'Steady',
+			isLoading: () => false,
+			navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+			capturePage,
+			executeJavaScriptInIsolatedWorld: pixelRatioRead,
+			loadURL: vi.fn(),
+			debugger: { isAttached: () => true, sendCommand: vi.fn().mockResolvedValue(undefined) },
+		});
+		const lease = await invoke('browser:relayOpen', remote, target, remoteSize);
+		const first = (await invoke('browser:relayFrame', remote, lease, remoteSize)) as {
+			frameRevision: number;
+			dataUrl: string;
+			unchanged?: boolean;
+		};
+		expect(first.frameRevision).toBe(1);
+		expect(first.dataUrl).toContain('data:image/jpeg;base64,');
+		expect(first.unchanged).toBeUndefined();
+		expect(pixelRatioRead).toHaveBeenCalledTimes(1);
+
+		// Identical bytes + matching lastFrameRevision -> unchanged: true, while DPR is still read live
+		// so zoom changes take effect even without a zoom-changed event or physical size change.
+		currentDpr = 1.5;
+		const second = (await invoke(
+			'browser:relayFrame',
+			remote,
+			lease,
+			remoteSize,
+			first.frameRevision
+		)) as { frameRevision: number; dataUrl: string; unchanged?: boolean };
+		expect(second.frameRevision).toBe(1);
+		expect(second.unchanged).toBe(true);
+		expect(second.dataUrl).toBe('');
+		expect(pixelRatioRead).toHaveBeenCalledTimes(2);
+
+		// Input mapping reflects the live updated DPR immediately.
+		await invoke('browser:relayInput', remote, lease, {
+			type: 'mouseWheel',
+			x: 600,
+			y: 400,
+			deltaX: 0,
+			deltaY: 60,
+		});
+		expect(ipc.native.debugger.sendCommand).toHaveBeenLastCalledWith(
+			'Input.dispatchMouseEvent',
+			expect.objectContaining({
+				x: Math.round(600 / 1.5),
+				y: Math.round(400 / 1.5),
+			})
+		);
+
+		// Changing bytes bumps frameRevision and returns fresh dataUrl.
+		jpegPayload = Buffer.from('updated-frame');
+		const third = (await invoke(
+			'browser:relayFrame',
+			remote,
+			lease,
+			remoteSize,
+			first.frameRevision
+		)) as { frameRevision: number; dataUrl: string; unchanged?: boolean };
+		expect(third.frameRevision).toBe(2);
+		expect(third.unchanged).toBeUndefined();
+		expect(third.dataUrl).toContain('data:image/jpeg;base64,');
+		expect(pixelRatioRead).toHaveBeenCalledTimes(3);
 	});
 });

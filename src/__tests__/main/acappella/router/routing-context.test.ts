@@ -13,6 +13,7 @@ import {
 	buildRoutingContext,
 	buildRoutingRoster,
 	deriveTabTopic,
+	readTabBriefing,
 	serializeRoutingContext,
 } from '../../../../main/acappella/router/routing-context';
 import type { StoredSession } from '../../../../main/stores/types';
@@ -251,5 +252,40 @@ describe('buildRoutingContext', () => {
 		const text = serializeRoutingContext(context);
 		expect(text).toContain('Earlier in this conversation:');
 		expect(text).toContain('what broke');
+	});
+});
+
+describe('readTabBriefing', () => {
+	it('reads the named tab from its stored transcript', () => {
+		const briefing = readTabBriefing(
+			{ agentSessionId: 'agent-backend', tabId: 'tab-auth' },
+			sessions
+		);
+
+		expect(briefing).toMatchObject({
+			agentName: 'Backend',
+			tabId: 'tab-auth',
+			tabName: 'Auth Refactor',
+			latestReply: 'done',
+		});
+		expect(briefing?.recent.map((line) => line.role)).toEqual(['user', 'agent']);
+	});
+
+	it("reads the agent's active tab when no tab is named", () => {
+		const stored = sessions();
+		stored[0].activeTabId = 'tab-auth';
+		expect(readTabBriefing({ agentSessionId: 'agent-backend' }, () => stored)?.tabId).toBe(
+			'tab-auth'
+		);
+	});
+
+	it('is null for an agent or tab that is gone, or a tab with nothing said yet', () => {
+		expect(readTabBriefing({ agentSessionId: 'nobody' }, sessions)).toBeNull();
+		expect(
+			readTabBriefing({ agentSessionId: 'agent-backend', tabId: 'gone' }, sessions)
+		).toBeNull();
+		expect(
+			readTabBriefing({ agentSessionId: 'agent-backend', tabId: 'tab-db' }, sessions)
+		).toBeNull();
 	});
 });

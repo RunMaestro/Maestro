@@ -29,7 +29,7 @@
  */
 
 import { memo } from 'react';
-import { AlertTriangle, Loader2, Mic, MicOff, Radio, Volume2 } from 'lucide-react';
+import { AlertTriangle, Loader2, Mic, MicOff, Radio, Volume2, type LucideIcon } from 'lucide-react';
 import type { Theme } from '../../types';
 import { readableTextOn } from '../../../shared/colorContrast';
 import {
@@ -46,6 +46,19 @@ import { selectVoiceAudioLevel, useVoiceSessionStore } from '../../stores/voiceS
  * barely move; the square root spends the range where the voice actually is.
  */
 const METER_FULL_SCALE = 0.25;
+
+/**
+ * The glyph each state draws. The indicator wraps it in a ring; a toolbar that
+ * draws its icons as bare outlines (the Left Bar footer) uses the glyph alone.
+ */
+export const VOICE_STATE_GLYPHS: Record<VoiceHudVisualState, LucideIcon> = {
+	'idle-armed': Radio,
+	paused: MicOff,
+	listening: Mic,
+	thinking: Loader2,
+	speaking: Volume2,
+	error: AlertTriangle,
+};
 
 export function meterFill(level: number): number {
 	if (!Number.isFinite(level) || level <= 0) return 0;

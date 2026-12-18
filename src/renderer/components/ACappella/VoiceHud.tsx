@@ -7,22 +7,11 @@
  * renders nothing until there is something to show: a live session, an error
  * worth reading, or the dev harness in a development build.
  *
- * **Minimize and close are different actions, and must stay that way.**
- * Minimize hides the widget and leaves the session running, handing the
- * indicator to `VoiceStatusIndicator` in the Left Bar header; close ENDS the
- * session. That pairing is the opposite of the media player's, and deliberately
- * so: there, sound is the evidence that something is still running, so hiding
- * the widget is safe. Here, silence is - a microphone with no visible surface is
- * one the user cannot see, so the button that hides the widget must leave an
- * indicator behind, and the button that looks like an exit must actually close
- * the floor.
+ * Desktop minimize and close return control to the Left Bar dock while keeping
+ * the session and microphone active. The footer icon remains the session toggle.
+ * In the browser and dev harness, close ends the session. The talk button shuts
+ * the microphone without ending the session.
  *
- * **Only Escape closes it.** Escape and the ESC pill are the one way the widget
- * leaves the screen. The talk button shuts the MICROPHONE and keeps the session;
- * a session that ends on its own (the idle timeout, the stop word) leaves the
- * widget where it was, showing a closed microphone one click from open. A
- * control row where one button quietly hangs up, or a panel that vanishes while
- * someone is reading it, is a surface people stop trusting.
  * In the browser build, blocking modals temporarily hide the in-app HUD.
  * Desktop widgets stay visible over other apps and Spaces.
  *
@@ -61,7 +50,7 @@ import {
 	type VoiceHudPosition,
 } from '../../../shared/acappella/ui-prefs';
 import { DEFAULT_TTS_VOLUME } from '../../../shared/acappella/voice-controls';
-import { VOICE_LISTEN_MODE_LABELS } from '../../../shared/acappella/listen-mode';
+import { VOICE_LISTEN_MODE_LABELS, wakeWaitLabel } from '../../../shared/acappella/listen-mode';
 import type { MicIssue } from '../../../shared/acappella/protocol';
 import { micSettingsLabel, micSettingsUrl } from '../../../shared/acappella/mic-settings';
 import { getPlatform } from '../../utils/platformUtils';
@@ -194,6 +183,7 @@ export function VoiceHud({
 	const lostEvents = useVoiceSessionStore((s) => s.lostEvents);
 	const dismissed = useVoiceSessionStore((s) => s.dismissed);
 	const listenPaused = useVoiceSessionStore((s) => s.listenPaused);
+	const wakeWait = useVoiceSessionStore((s) => s.wakeWait);
 	const surfaced = useVoiceSessionStore((s) => s.surfaced);
 	/**
 	 * The paired device holding the floor, or null for this machine's own
@@ -321,18 +311,21 @@ export function VoiceHud({
 
 	// Escape and the ESC pill do exactly the same thing, from one callback: end
 	// the session, then hide. Stopping an already-idle session is a no-op in the
-	// service, so closing the harness (idle, HUD open) works too. It is also the
-	// ONLY thing that hides the widget, and it takes the "just for now" wait with
-	// it, so the next conversation starts on the stored default.
+	// service, so closing the harness (idle, HUD open) works too. Closing the
+	// desktop widget instead hands the live session back to the dock.
 	const handleClose = useCallback(() => {
 		setWaitPickerOpen(false);
 		if (relayCommand({ type: 'close' })) return;
+		if (desktopAuthority && active) {
+			setMinimized(true);
+			return;
+		}
 		void actions.stop();
 		setMinimized(false);
 		setDismissed(true);
 		setWaitPickerOpen(false);
 		void setSendWait(null).catch(() => undefined);
-	}, [actions, setDismissed, setMinimized, setSendWait, relayCommand]);
+	}, [actions, setDismissed, setMinimized, setSendWait, relayCommand, desktopAuthority, active]);
 
 	// The other button. It does NOT touch the session, or the microphone.
 	const handleMinimize = useCallback(() => {
@@ -408,8 +401,32 @@ export function VoiceHud({
 		if (active && !documentSession && !floatingWindow) setDismissed(false);
 	}, [active, documentSession, setDismissed, floatingWindow]);
 
+	// Every session starts docked in the Left Bar, whatever the last one did. The
+	// Conductor is the default way to use voice and it is talked to, not looked
+	// at, so the full HUD stays two clicks away (start, then expand). `minimized`
+	// lives in memory across sessions, and without this a HUD the user expanded,
+	// or a close that left it un-minimized, opened the NEXT session expanded. The
+	// first session a window sees starts from the store's docked default.
+	const sessionId = useVoiceSessionStore((s) => s.sessionId);
+	const lastSessionIdRef = useRef(sessionId);
+	useEffect(() => {
+		if (floatingWindow || !sessionId) return;
+		const previous = lastSessionIdRef.current;
+		lastSessionIdRef.current = sessionId;
+		if (previous && previous !== sessionId) setMinimized(true);
+	}, [floatingWindow, sessionId, setMinimized]);
+
 	const micIssue = mic?.issue ?? null;
 	const { hasOpenModal } = useLayerStack();
+
+	// A session lives in the Left Bar dock until asked for, and the dock can show
+	// that something is wrong but not explain it. A refusal or a microphone
+	// problem therefore brings the full widget up on its own: the one case where
+	// the HUD is worth the space without being asked.
+	const hasProblem = !!error || !!micIssue;
+	useEffect(() => {
+		if (enabled && !floatingWindow && hasProblem) setMinimized(false);
+	}, [enabled, floatingWindow, hasProblem, setMinimized]);
 
 	/**
 	 * Every reason the widget is on screen, in one place.
@@ -538,6 +555,12 @@ export function VoiceHud({
 						listenMode: u.listenMode,
 						holdWhileBusy: u.holdWhileBusy,
 						defaultMode: u.defaultMode,
+						captionsEnabled: u.captionsEnabled,
+						captionsShowYou: u.captionsShowYou,
+						captionsPosition: u.captionsPosition,
+						captionsSize: u.captionsSize,
+						captionsFont: u.captionsFont,
+						captionsOpacity: u.captionsOpacity,
 						loaded: u.loaded,
 						minimized: u.minimized,
 						muted: u.muted,
@@ -717,9 +740,13 @@ export function VoiceHud({
 	// put the identical sentence on screen twice, one of them in red.
 	const showError = error && !(micIssue && error.code === 'audio-capture-failed');
 
-	const stateLabel = remoteDevice
-		? `${VOICE_HUD_STATE_LABELS[visualState]} on ${remoteDevice}`
-		: VOICE_HUD_STATE_LABELS[visualState];
+	// Asleep in Wake word mode the microphone is open and nothing said is taken
+	// down until the phrase: "Say hey jarvis", never "Listening".
+	const baseStateLabel =
+		wakeWait && visualState === 'listening'
+			? wakeWaitLabel(wakeWait)
+			: VOICE_HUD_STATE_LABELS[visualState];
+	const stateLabel = remoteDevice ? `${baseStateLabel} on ${remoteDevice}` : baseStateLabel;
 	const placement = position ?? { top: 0, left: 0 };
 
 	/*
@@ -743,7 +770,7 @@ export function VoiceHud({
 	);
 
 	// Minimized: the widget leaves the workspace entirely and its indicator is
-	// `VoiceStatusIndicator` in the Left Bar header, next to the media player's.
+	// `VoiceDock` at the foot of the Left Bar, where every session starts.
 	// It used to collapse to a floating pill parked at the HUD's own position,
 	// which is the one place a "get it out of the way" control must not leave
 	// something - the pill sat over the same work the widget was covering. The
@@ -996,7 +1023,7 @@ export function VoiceHud({
 				{/* The send panel (wait slider and send phrase), opened from the chip in
 				    the row below it. Hands-free only: in push-to-talk the release is
 				    the send. */}
-				{waitPickerOpen && sendWait && listenMode === 'hands-free' && (
+				{waitPickerOpen && sendWait && listenMode !== 'push-to-talk' && (
 					<VoiceWaitPicker
 						theme={theme}
 						sendWait={sendWait}
@@ -1083,7 +1110,7 @@ export function VoiceHud({
 			title={`${scope.label}${scope.tabLabel ? ` / ${scope.tabLabel}` : ''}`}
 			subtitle={stateLabel}
 			onClose={handleClose}
-			closeLabel="End voice session (Esc)"
+			closeLabel="Return to voice dock (Esc)"
 			actions={
 				<>
 					{visualState === 'speaking' && speech && (

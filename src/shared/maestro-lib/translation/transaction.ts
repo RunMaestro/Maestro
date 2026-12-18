@@ -5,8 +5,17 @@ import { localTranslationFs } from './local-fs';
 import * as path from 'node:path';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
 import { canonicalJson } from '../../canonicalJson';
-import { translationHash, nativeRecordKey, translationArtifact } from './identity';
-import { extractNativeConversation } from './native-records';
+import {
+	translationHash,
+	nativeRecordKey,
+	nativeTranscriptRoot,
+	translationArtifact,
+} from './identity';
+import {
+	encodeGrokSessionSnapshot,
+	extractGrokConversation,
+	extractNativeConversation,
+} from './native-records';
 import { TranslationArchive, type TranslationJournal } from './archive';
 import { TranslationRegistry } from './registry';
 import type {
@@ -37,6 +46,11 @@ export interface TranslationTransactionHost {
 	commit(journal: TranslationJournal): Promise<void>;
 	isCommitted(operationId: string): Promise<boolean>;
 	codex?: TranslationRpc;
+	/**
+	 * The model a staged destination session names for one tab (a Grok summary
+	 * requires one). Never the source model; undefined when none is selected.
+	 */
+	destinationModel?(tabId: string): string | undefined;
 }
 
 const operations = createKeyedWriteQueue();
@@ -51,8 +65,10 @@ async function translationWriteRoot(
 	nativeFs: TranslationFs = localTranslationFs
 ): Promise<string> {
 	const paths = nativeFs?.paths ?? path;
+	// A native transcript artifact (a staged Claude or Grok file, a Codex rollout) is confined to
+	// the folder that provider keeps transcripts in, for its staging, readback and rollback alike.
 	if (!journal.resourceWrites.includes(write))
-		return journal.plan.destination.nativeSessionRoot ?? journal.plan.destination.accountRoot;
+		return nativeTranscriptRoot(journal.plan.destination, paths);
 	if (write.gitExcludeBlock) {
 		const git = await resolveProjectGit?.(journal.plan.destination.projectRoot);
 		if (!git || paths.resolve(write.path) !== paths.join(git.commonDirectory, 'info', 'exclude'))
@@ -267,6 +283,7 @@ export async function applyTranslation(
 					destination: plan.destination,
 					codex: host.codex,
 					nativeFs,
+					destinationModel: host.destinationModel?.(conversation.tabId),
 					recordIntent: async (mapping) => {
 						journal.mappings = [
 							...journal.mappings.filter((m) => m.tabId !== mapping.tabId),
@@ -353,6 +370,14 @@ export async function applyTranslation(
 					destination: plan.destination,
 					scope: plan.scope,
 					binding: resourceBindingHash(journal.resources),
+					// A reused import is verified against a freshly rendered index, so a
+					// changed index template must start a new import, never reuse the old one.
+					index: translationKnowledgePrompt(
+						'',
+						journal.resources,
+						plan.destination.projectRoot,
+						paths
+					),
 					resources: journal.resources.map((resource) => ({
 						path: resource.relativePath,
 						kind: resource.kind,
@@ -398,7 +423,12 @@ export async function applyTranslation(
 					);
 				}
 				const indexPath = paths.join(directory, 'knowledge-index.md');
-				const index = translationKnowledgePrompt(directory, journal.resources, paths);
+				const index = translationKnowledgePrompt(
+					directory,
+					journal.resources,
+					plan.destination.projectRoot,
+					paths
+				);
 				await stageResourceWrite(
 					archive,
 					journal,
@@ -490,6 +520,40 @@ function assertTabScope(journal: TranslationJournal): void {
 		throw new Error('Single-tab journal contains an unrelated conversation or mapping');
 }
 
+/**
+ * A Grok stage creates `<sessions>/<cwd>/<new UUID>/` exclusively, under the UUID
+ * the journal recorded before the mkdir, so the directory is this operation's.
+ * Rollback removes it only when empty: anything else in it is native work
+ * written after staging and is retained, like a changed file. The native
+ * filesystem port has no directory removal, so a remote (SSH) destination keeps
+ * the empty directory; Grok ignores a session folder without its files.
+ */
+async function removeStagedGrokSessionDirectory(
+	journal: TranslationJournal,
+	mapping: TranslationJournal['mappings'][number],
+	nativeFs: TranslationFs = localTranslationFs
+): Promise<void> {
+	const paths = nativeFs?.paths ?? path;
+	const first = mapping.artifacts[0];
+	if (!first || !mapping.destinationSessionId) return;
+	const directory = paths.dirname(first.path);
+	if (
+		paths.basename(directory) !== mapping.destinationSessionId ||
+		mapping.artifacts.some((artifact) => paths.dirname(artifact.path) !== directory)
+	)
+		return;
+	await assertTranslationTarget(
+		directory,
+		nativeTranscriptRoot(journal.plan.destination, paths),
+		nativeFs
+	);
+	if (!nativeFs.rmdir) return;
+	await nativeFs.rmdir(directory).catch((error) => {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EEXIST') throw error;
+	});
+}
+
 export async function verifyTranslationWrites(
 	journal: TranslationJournal,
 	knowledgeRoot: string,
@@ -520,7 +584,12 @@ export async function verifyTranslationWrites(
 		await assertTranslationTarget(index, directory, nativeFs);
 		if (
 			(await nativeFs.readFile(index)).toString('utf8') !==
-			translationKnowledgePrompt(directory, journal.resources, paths)
+			translationKnowledgePrompt(
+				directory,
+				journal.resources,
+				journal.plan.destination.projectRoot,
+				paths
+			)
 		)
 			throw new Error('Previously imported knowledge index changed since preflight');
 	}
@@ -560,7 +629,25 @@ export async function verifyTranslationWrites(
 		)
 			throw new Error(`Destination readback changed: ${write.path}`);
 		const mapping = journal.mappings.find((m) => m.artifacts.includes(write));
-		if (mapping) {
+		if (mapping && journal.plan.destination.provider === 'grok') {
+			// A Grok session is two files read as one snapshot, keyed by Grok's own native IDs.
+			if (write !== mapping.artifacts[0]) continue;
+			const summary = mapping.artifacts[1];
+			if (!summary) throw new Error('Grok destination summary is missing from the journal');
+			const readback = extractGrokConversation(
+				journal.plan.destination,
+				mapping.tabId,
+				mapping.destinationSessionId!,
+				encodeGrokSessionSnapshot({
+					summary: await nativeFs.readFile(summary.path),
+					transcript: bytes,
+				})
+			);
+			for (const record of readback.records)
+				destinationObserved[
+					nativeRecordKey(journal.plan.destination, mapping.destinationSessionId!, record.nativeId)
+				] = record.semanticHash;
+		} else if (mapping) {
 			const readback = extractNativeConversation(
 				journal.plan.destination,
 				mapping.tabId,
@@ -787,6 +874,9 @@ export async function recoverTranslation(
 						if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 					});
 			}
+			if (journal.plan.destination.provider === 'grok')
+				for (const mapping of journal.mappings)
+					await removeStagedGrokSessionDirectory(journal, mapping, nativeFs);
 
 			journal.state = 'rolled-back';
 		} else {

@@ -12,10 +12,12 @@ vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn((id: string) => id),
 	readActiveAgentId: vi.fn(() => undefined),
 	readGroups: vi.fn(() => [] as Group[]),
-	readLocalModelEndpoints: vi.fn(() => []),
 	readSessions: vi.fn(() => []),
 	readSettingValue: vi.fn(() => undefined),
 	readSshRemotes: vi.fn(() => []),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readLocalModelEndpoints: vi.fn(() => []),
 }));
 
 import { groupSettings } from '../../../cli/commands/group-settings';

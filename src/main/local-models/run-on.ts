@@ -1,7 +1,7 @@
 /**
- * Run on, in a process that can reach the sources.
+ * Model source, in a process that can reach the sources.
  *
- * `resolveRunOnLaunch` (shared) decides what an agent's Run on target does to a
+ * `resolveRunOnLaunch` (shared) decides what an agent's model source does to a
  * launch from data it is handed. This module hands it that data: the source's
  * record, its key, and the answer to "can this source serve the model right
  * now". Every spawn surface goes through it, so none can send a turn to the
@@ -60,8 +60,11 @@ import {
 } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
 import type { AgentSshRemoteConfig } from '../../shared/types';
 import { logger } from '../utils/logger';
+import { writeCodexModelCatalog } from './codex-model-catalog';
 import { listEndpointModels, type EndpointModel } from './endpoint-client';
 import { isLocalModelEndpointError } from './errors';
+
+const LOG_CONTEXT = 'RunOn';
 
 /** How many of a source's models a "does not serve" refusal names. */
 const SERVED_MODELS_SHOWN = 5;
@@ -89,7 +92,7 @@ export interface AgentRunOnDeps {
 
 let deps: AgentRunOnDeps | null = null;
 
-/** Point Run on at this process's stores and model server. Starts nothing. */
+/** Point the model source lookup at this process's stores and model server. Starts nothing. */
 export function configureAgentRunOn(next: AgentRunOnDeps): void {
 	deps = next;
 }
@@ -104,7 +107,7 @@ function requireDeps(): AgentRunOnDeps {
 		// A programming error, and one that must not be survivable: carrying on
 		// would run the agent on its provider's model.
 		throw new Error(
-			'An agent with a Run on target was launched before configureAgentRunOn() was called.'
+			'An agent with a model source was launched before configureAgentRunOn() was called.'
 		);
 	}
 	return deps;
@@ -178,7 +181,7 @@ function servedDetail(models: readonly EndpointModel[]): string {
 }
 
 /**
- * Look an agent's Run on target up and make sure its source can serve the
+ * Look an agent's model source up and make sure its source can serve the
  * model: the step every launch takes before it is planned. `none` for an agent
  * on its provider's model, which costs one parse and reads no store.
  */
@@ -195,7 +198,7 @@ export async function prepareAgentRunOn(
 			target: request.target as RunOnTarget,
 		});
 		if (refusal.kind === 'refused') return refusal;
-		throw new Error('A malformed Run on target was not refused.');
+		throw new Error('A malformed model source was not refused.');
 	}
 	if (parsed.target.type === 'provider') return { kind: 'none' };
 	const target = parsed.target;
@@ -215,12 +218,20 @@ export async function prepareAgentRunOn(
 	if (checked.kind !== 'inject' || !known) {
 		// A source target is injected or refused. Anything else is a bug, and it
 		// must not read as "runs on the provider".
-		throw new Error('A Run on source target resolved to neither a launch nor a refusal.');
+		throw new Error('A model source naming a source resolved to neither a launch nor a refusal.');
 	}
+
+	const support = agentRunOnSupport(request.toolType);
+	const modelCatalogPath = await prepareModelCatalog(
+		support.supported ? support.modelCatalog : undefined,
+		target.model,
+		checked.contextTokens,
+		remote
+	);
 
 	const ready = (endpoint: LocalModelEndpoint, sourceKey?: string): AgentRunOnPreparation => ({
 		kind: 'ready',
-		runOn: { toolType: request.toolType, target, endpoint, key: sourceKey },
+		runOn: { toolType: request.toolType, target, endpoint, key: sourceKey, modelCatalogPath },
 		model: target.model,
 		label: runOnTargetLabel(target, [endpoint]),
 	});
@@ -228,7 +239,6 @@ export async function prepareAgentRunOn(
 	// An agent that sets the base URL itself is not sent to the source, so its
 	// launch does not depend on the source being up, and starting the model
 	// server for it would load a model nothing asks for.
-	const support = agentRunOnSupport(request.toolType);
 	const routesItself =
 		support.supported &&
 		support.baseUrlEnvVar !== undefined &&
@@ -252,6 +262,33 @@ export async function prepareAgentRunOn(
 		return runOnUnavailable('run-on-model-not-served', target, known, servedDetail(models));
 	}
 	return ready(known, key);
+}
+
+/**
+ * The file that describes the model to a harness that needs one
+ * (`AgentRunOnSupport.modelCatalog`), or undefined to launch without it. A
+ * catalog is a quality of the launch, not a condition of it: one that cannot be
+ * written is logged and the harness runs on its own fallback for an unknown
+ * model. It is written on THIS host, so a launch on an SSH remote goes without.
+ */
+async function prepareModelCatalog(
+	kind: 'codex' | undefined,
+	model: string,
+	contextTokens: number,
+	remote: { name: string } | null
+): Promise<string | undefined> {
+	if (kind !== 'codex') return undefined;
+	if (remote) {
+		logger.info(
+			`No Codex model catalog for ${model}: the agent runs on SSH remote "${remote.name}", and the catalog is written on this machine`,
+			LOG_CONTEXT
+		);
+		return undefined;
+	}
+	const written = await writeCodexModelCatalog(model, contextTokens);
+	if (written.ok) return written.path;
+	logger.warn(`No Codex model catalog for ${model}: ${written.reason}`, LOG_CONTEXT);
+	return undefined;
 }
 
 /** A source, ready to be sent one request: its record (for its address) and its key. */
@@ -354,7 +391,7 @@ export type SpawnRunOnResult =
 	| { ok: false; error: string };
 
 /**
- * Apply an agent's Run on target to a spawn that does not build a launch plan
+ * Apply an agent's model source to a spawn that does not build a launch plan
  * (a Group Chat participant, a cross-agent consult). The same steps the
  * plan-based paths take, in one call so a new spawn site cannot do half of
  * them: read the agent's stored target, make sure its source can serve the
@@ -363,7 +400,7 @@ export type SpawnRunOnResult =
  * the spawn with; it never falls back to the provider's model.
  *
  * When `runOn` comes back set, the caller must NOT apply the agent's gateway
- * (`applyAgentGatewayToSpawn`): a Run on target takes its place.
+ * (`applyAgentGatewayToSpawn`): a model source takes its place.
  */
 export async function applyAgentRunOnToSpawn(input: SpawnRunOnInput): Promise<SpawnRunOnResult> {
 	const unchanged: SpawnRunOnResult = {
@@ -391,7 +428,7 @@ export async function applyAgentRunOnToSpawn(input: SpawnRunOnInput): Promise<Sp
 	if (resolved.kind !== 'inject') {
 		// As in prepareAgentRunOn: a prepared source target never resolves to
 		// nothing, and must not be spawned as if it had.
-		throw new Error('A prepared Run on target resolved to neither a launch nor a refusal.');
+		throw new Error('A prepared model source resolved to neither a launch nor a refusal.');
 	}
 
 	const applied = applyRunOnToLaunch({
@@ -429,7 +466,7 @@ export function logRunOnLaunch(
 	launch: { sessionId: string; toolType: string },
 	runOn: LaunchPlanRunOn
 ): void {
-	logger.info(`Running ${launch.toolType} on ${runOn.model} (Run on)`, logContext, {
+	logger.info(`Running ${launch.toolType} on ${runOn.model} (model source)`, logContext, {
 		sessionId: launch.sessionId,
 		model: runOn.model,
 		contextTokens: runOn.contextTokens,

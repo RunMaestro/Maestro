@@ -91,10 +91,36 @@ const walked = walk(program);
 const paths = new Set(walked.map((entry) => entry.path));
 
 describe('maestro-cli command tree', () => {
+	it('declares explicit global scope on both timeline commands', () => {
+		for (const words of [['timeline'], ['timeline', 'show']]) {
+			const command = descendCommandTree(words).command;
+			expect(declaredFlags(command).has('--global')).toBe(true);
+			expect(command.options.find((option) => option.long === '--agent')?.description).toContain(
+				'default: calling agent'
+			);
+		}
+	});
+
 	it('registers host start, status and stop', () => {
 		for (const command of ['host', 'host start', 'host status', 'host stop']) {
 			expect(paths.has(command), command).toBe(true);
 		}
+	});
+
+	it('registers bounded original recovery and examples on the existing proxy block command', () => {
+		const command = descendCommandTree(['models', 'proxy', 'block']).command;
+		const lines = command.options.find((option) => option.long === '--lines');
+
+		expect(lines?.flags).toBe('--lines <start:end>');
+		expect(lines?.required).toBe(true);
+		expect(lines?.description).toContain('requires --original');
+		expect(lines?.description).toContain('completeness');
+		expect(examplesFor('models proxy block')).toContain(
+			'maestro-cli models proxy block <hash> --original --lines 10:30'
+		);
+		expect(examplesFor('models proxy block')).toContain(
+			'maestro-cli models proxy block <hash> --original --lines 10:30 --json'
+		);
 	});
 
 	it('registers every command docs/cli-reference.md documents', () => {
@@ -245,6 +271,19 @@ describe('maestro-cli reference', () => {
 		expect(section).toContain('```bash');
 		for (const example of examplesFor('voice wake add')) {
 			expect(section).toContain(example);
+		}
+	});
+
+	it('includes macOS, Windows, and Linux examples for stdin-secret commands', () => {
+		for (const cmd of [
+			'voice credentials set',
+			'voice devices turn-credential set',
+			's1 key set',
+		]) {
+			const examples = examplesFor(cmd).join('\n');
+			expect(examples).toContain('pbpaste | maestro-cli');
+			expect(examples).toContain('Get-Clipboard | maestro-cli');
+			expect(examples).toContain('wl-paste | maestro-cli');
 		}
 	});
 });

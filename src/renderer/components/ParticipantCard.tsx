@@ -25,8 +25,10 @@ import { formatTimestamp, formatRelativeTime } from '../../shared/formatters';
 import { DURATION_MS } from '../../shared/duration';
 import { notifyToast } from '../stores/notificationStore';
 import { logger } from '../utils/logger';
-import { SshRemotePill } from './ui/SshRemotePill';
 import { GhostIconButton } from './ui/GhostIconButton';
+import { AgentModePill } from './SessionList/AgentModePill';
+import { useSessionStore } from '../stores/sessionStore';
+import { findSessionForParticipantName } from '../../shared/group-chat-types';
 
 interface ParticipantCardProps {
 	theme: Theme;
@@ -67,6 +69,12 @@ export function ParticipantCard({
 	const [confirmRemove, setConfirmRemove] = useState(false);
 	const [peekOpen, setPeekOpen] = useState(false);
 	const peekRef = useRef<HTMLPreElement>(null);
+	// The agent this participant was added from: its mode pill is the one the Left Bar draws.
+	const sourceAgent = useSessionStore((state) =>
+		participant.sourceSessionId
+			? state.sessions.find((s) => s.id === participant.sourceSessionId)
+			: findSessionForParticipantName(participant.name, state.sessions)
+	);
 
 	// Parse raw JSONL into formatted output
 	const formattedOutput = useMemo(() => {
@@ -111,8 +119,13 @@ export function ParticipantCard({
 		}
 	};
 
-	// Context usage percentage (default to 0 if not set)
-	const contextUsage = participant.contextUsage ?? 0;
+	// Only measured percentages are available; absent or sentinel values must not imply zero.
+	const contextUsage =
+		typeof participant.contextUsage === 'number' &&
+		Number.isFinite(participant.contextUsage) &&
+		participant.contextUsage >= 0
+			? participant.contextUsage
+			: undefined;
 
 	// Always show reset button (useful for disconnected sessions, not just high context)
 	const showResetButton = onContextReset && groupChatId && !isResetting;
@@ -174,6 +187,7 @@ export function ParticipantCard({
 				>
 					{participant.name}
 				</span>
+				{sourceAgent && <AgentModePill theme={theme} session={sourceAgent} />}
 				{/* Session ID pill */}
 				{isPending ? (
 					<span
@@ -203,12 +217,6 @@ export function ParticipantCard({
 				)}
 			</div>
 
-			{participant.sshRemoteName && (
-				<div className="flex mt-1.5">
-					<SshRemotePill remoteName={participant.sshRemoteName} size="sm" className="max-w-full" />
-				</div>
-			)}
-
 			{/* Stats row: message count + last time (left), agent type (right) */}
 			<div
 				className="text-xs mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1"
@@ -230,10 +238,17 @@ export function ParticipantCard({
 
 			{/* Context gauge + optional cost */}
 			<div className="mt-2 flex flex-wrap items-center gap-2">
-				<div className="min-w-[2.5rem] flex-1" title={`Context usage: ${contextUsage}%`}>
+				<div
+					className="min-w-[2.5rem] flex-1"
+					title={
+						contextUsage !== undefined
+							? `Context usage: ${contextUsage}%`
+							: 'Context usage unavailable'
+					}
+				>
 					<div className="mb-1">
 						<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-							{contextUsage}%
+							{contextUsage !== undefined ? `${contextUsage}%` : 'Unavailable'}
 						</span>
 					</div>
 					<div
@@ -245,13 +260,15 @@ export function ParticipantCard({
 						aria-valuemax={100}
 						style={{ backgroundColor: theme.colors.border }}
 					>
-						<div
-							className="h-full rounded-full transition-all"
-							style={{
-								width: `${contextUsage}%`,
-								backgroundColor: contextUsage > 80 ? theme.colors.warning : theme.colors.accent,
-							}}
-						/>
+						{contextUsage !== undefined && (
+							<div
+								className="h-full rounded-full transition-all"
+								style={{
+									width: `${contextUsage}%`,
+									backgroundColor: contextUsage > 80 ? theme.colors.warning : theme.colors.accent,
+								}}
+							/>
+						)}
 					</div>
 				</div>
 				{/* Cost pill (optional) */}

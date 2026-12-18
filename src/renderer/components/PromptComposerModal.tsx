@@ -17,9 +17,12 @@ import {
 } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
 import type { Theme, ThinkingMode, Session, Group } from '../types';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
-import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import { CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
+import { useCrewStore } from '../stores/crewStore';
+import { useSettingsStore } from '../stores/settingsStore';
+import { computeCrewWorkspaceHash, useResolvedCrewWorkspaceHash } from '../utils/crewWorkspaceHash';
+import { isSessionRemote } from '../utils/sessionHelpers';
 import { estimateTokenCount } from '../../shared/formatters';
 import { getReadOnlyModeLabel, getReadOnlyModeTooltip } from '../../shared/agentMetadata';
 import {
@@ -35,8 +38,10 @@ import {
 import { formatFileMention } from '../../shared/mentionPatterns';
 import { useAtMentionCompletion } from '../hooks/input/useAtMentionCompletion';
 import { useModalStore } from '../stores/modalStore';
-import { ResizeHandles } from './ui/ResizeHandles';
+import { Modal } from './ui/Modal';
 import { displayImageSrc } from '../utils/sessionImageSrc';
+import { isImeComposing } from '../utils/ime';
+import { pasteTextWithoutBlankLineEdges } from '../utils/pasteText';
 
 const EMPTY_STAGED_IMAGES: string[] = [];
 
@@ -128,6 +133,48 @@ export function PromptComposerModal({
 	const mentionListRef = useRef<HTMLDivElement>(null);
 	const selectedMentionRef = useRef<HTMLButtonElement>(null);
 	const hasAgentMentions = sessions != null && sessions.length > 0;
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const composerWorkspacePath = activeSession?.cwd || activeSession?.projectRoot || null;
+	const composerWorkspaceScopeKey = activeSession
+		? `${activeSession.id}::${composerWorkspacePath ?? ''}`
+		: '';
+	const composerSessionIsRemote = isSessionRemote(activeSession);
+	const { hash: resolvedComposerWorkspaceHash } = useResolvedCrewWorkspaceHash({
+		path: composerWorkspacePath,
+		isRemote: composerSessionIsRemote,
+		enabled: crewEnabled && isOpen && Boolean(activeSession),
+	});
+	const composerWorkspaceHash = resolvedComposerWorkspaceHash ?? null;
+	const mountedRef = useRef(true);
+	const isOpenRef = useRef(isOpen);
+	isOpenRef.current = isOpen;
+	const composerScopeKeyRef = useRef(composerWorkspaceScopeKey);
+	composerScopeKeyRef.current = composerWorkspaceScopeKey;
+	const pendingSendRef = useRef(false);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+			pendingSendRef.current = false;
+		};
+	}, []);
+
+	useEffect(() => {
+		if (!isOpen) {
+			pendingSendRef.current = false;
+		}
+	}, [isOpen]);
+
+	// Invalidate any stale or in-flight shared squad draft when the recipient session/workspace changes.
+	const prevComposerScopeRef = useRef<string>(composerWorkspaceScopeKey);
+	useEffect(() => {
+		if (prevComposerScopeRef.current === composerWorkspaceScopeKey) return;
+		prevComposerScopeRef.current = composerWorkspaceScopeKey;
+		if (crewEnabled && isOpen && activeSession) {
+			useCrewStore.getState().clearActiveDraft();
+		}
+	}, [crewEnabled, isOpen, activeSession, composerWorkspaceScopeKey]);
 
 	// File @mention completion (same as InputArea)
 	const { getSuggestions: getFileSuggestions } = useAtMentionCompletion(activeSession ?? null);
@@ -162,22 +209,16 @@ export function PromptComposerModal({
 		}
 	}, [isOpen]);
 
-	// Register with layer stack for Escape handling
-	useModalLayer(
-		MODAL_PRIORITIES.PROMPT_COMPOSER,
-		undefined,
-		() => {
-			// If mention dropdown is open, close it instead of the modal
-			if (showMentionsRef.current) {
-				setShowMentions(false);
-				return;
-			}
-			// Save the current value back before closing
-			onSubmitRef.current(valueRef.current);
-			onCloseRef.current();
-		},
-		{ enabled: isOpen }
-	);
+	const handlePromptEscape = () => {
+		// If mention dropdown is open, close it instead of the modal
+		if (showMentionsRef.current) {
+			setShowMentions(false);
+			return;
+		}
+		// Save the current value back before closing
+		onSubmitRef.current(valueRef.current);
+		onCloseRef.current();
+	};
 
 	// Build agent/group mentionable items (group chat mode)
 	const agentMentionItems = useMemo(() => {
@@ -323,22 +364,63 @@ export function PromptComposerModal({
 	const promptComposerResizeKey = isFullscreen
 		? 'prompt-composer-fullscreen'
 		: 'prompt-composer-compact';
-	const resizableModal = useResizableModal({
-		resizeKey: promptComposerResizeKey,
-		defaultSize: isFullscreen ? { width: 1200, height: 760 } : { width: 960, height: 680 },
-		minSize: { width: 680, height: 440 },
-		enabled: isOpen,
-	});
 
 	if (!isOpen) return null;
 
 	const handleSend = () => {
-		if (!value.trim()) return;
-		onSend(value);
-		onClose();
+		if (!value.trim() || pendingSendRef.current) return;
+
+		const finishSend = (resolvedHash: string | null, hadWorkspacePath: boolean) => {
+			// Verify shared Crew draft ownership before direct send consumes activeDraft.
+			if (crewEnabled && activeSession) {
+				const crewState = useCrewStore.getState();
+				const draft = crewState.activeDraft;
+				if (draft?.workspaceHash) {
+					if (hadWorkspacePath && !resolvedHash) {
+						// Ownership could not be verified: keep the modal open and preserve the draft
+						// rather than silently discarding the squad selection and sending without Crew.
+						return;
+					}
+					if (!resolvedHash || draft.workspaceHash !== resolvedHash) {
+						crewState.clearActiveDraft();
+					}
+				}
+			}
+			onSendRef.current(valueRef.current);
+			onCloseRef.current();
+		};
+
+		// If a workspace-bound draft is present while the expanded composer's canonical
+		// workspace hash is still resolving, await resolution before deciding ownership
+		// instead of silently clearing a valid matching draft.
+		if (crewEnabled && activeSession) {
+			const draft = useCrewStore.getState().activeDraft;
+			if (draft?.workspaceHash && !composerWorkspaceHash && composerWorkspacePath) {
+				const sendScopeKey = composerWorkspaceScopeKey;
+				pendingSendRef.current = true;
+				void computeCrewWorkspaceHash(composerWorkspacePath, undefined, {
+					resolveOnHost: !composerSessionIsRemote,
+				})
+					.then((resolved) => {
+						if (!mountedRef.current || !isOpenRef.current) return;
+						if (composerScopeKeyRef.current !== sendScopeKey) return;
+						finishSend(resolved ?? null, true);
+					})
+					.catch(() => {
+						// Preserve draft and keep modal open on resolution failure.
+					})
+					.finally(() => {
+						pendingSendRef.current = false;
+					});
+				return;
+			}
+		}
+
+		finishSend(composerWorkspaceHash, Boolean(composerWorkspacePath));
 	};
 
 	const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+		if (e.key === 'Enter' && isImeComposing(e)) return;
 		// Handle mention dropdown navigation
 		if (showMentions && filteredMentions.length > 0) {
 			if (e.key === 'ArrowDown') {
@@ -414,31 +496,13 @@ export function PromptComposerModal({
 		}
 	};
 
-	// Handle paste for images and text (with whitespace trimming)
+	// Handle paste for images. A text paste loses only the blank lines around
+	// it (no full trim: dictation tools append a trailing space on purpose).
 	const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
 		const items = e.clipboardData.items;
 		const hasImage = Array.from(items).some((item) => item.type.startsWith('image/'));
-
-		// Handle text paste with whitespace trimming (when no images)
 		if (!hasImage) {
-			const text = e.clipboardData.getData('text/plain');
-			if (text) {
-				const trimmedText = text.trim();
-				// Only intercept if trimming actually changed the text
-				if (trimmedText !== text) {
-					e.preventDefault();
-					const target = e.target as HTMLTextAreaElement;
-					const start = target.selectionStart ?? 0;
-					const end = target.selectionEnd ?? 0;
-					const currentValue = target.value;
-					const pastedValue = currentValue.slice(0, start) + trimmedText + currentValue.slice(end);
-					handleValueChange(pastedValue);
-					// Set cursor position after the pasted text
-					requestAnimationFrame(() => {
-						target.selectionStart = target.selectionEnd = start + trimmedText.length;
-					});
-				}
-			}
+			pasteTextWithoutBlankLineEdges(e);
 			return;
 		}
 
@@ -486,392 +550,384 @@ export function PromptComposerModal({
 
 	const tokenCount = estimateTokenCount(value);
 
-	return (
-		<div
-			className="fixed inset-0 z-50 flex items-center justify-center"
-			style={{ backgroundColor: 'rgba(0,0,0,0.7)' }}
-			onClick={() => {
-				onSubmit(value);
-				onClose();
-			}}
-		>
-			<button
-				type="button"
-				className="absolute inset-0"
-				tabIndex={-1}
-				onClick={(e) => {
-					e.stopPropagation();
-					onSubmit(value);
-					onClose();
-				}}
-				aria-label="Close prompt composer"
-			/>
-			<div
-				ref={resizableModal.modalRef}
-				className="relative z-10 shadow-2xl flex flex-col overflow-hidden rounded-xl border"
-				onClick={(e) => e.stopPropagation()}
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgMain,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key={promptComposerResizeKey}
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
+	const handleDismiss = () => {
+		onSubmit(value);
+		onClose();
+	};
 
-				{/* Header */}
+	return (
+		<Modal
+			theme={theme}
+			title="Prompt Composer"
+			priority={MODAL_PRIORITIES.PROMPT_COMPOSER}
+			onClose={handleDismiss}
+			onEscape={handlePromptEscape}
+			closeOnBackdropClick
+			zIndex={50}
+			showHeader={false}
+			surfaceColor="bgMain"
+			resizeKey={promptComposerResizeKey}
+			defaultSize={isFullscreen ? { width: 1200, height: 760 } : { width: 960, height: 680 }}
+			minSize={{ width: 680, height: 440 }}
+			initialFocusRef={textareaRef}
+			cardClassName="rounded-xl"
+			contentClassName="flex-1 flex flex-col min-h-0 overflow-hidden"
+		>
+			{/* Header */}
+			<div
+				className="flex items-center justify-between px-4 py-3 border-b"
+				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
+			>
+				<div className="flex items-center gap-2">
+					<PenLine className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<span className="font-medium" style={{ color: theme.colors.textMain }}>
+						Prompt Composer
+					</span>
+					<span className="text-sm opacity-60" style={{ color: theme.colors.textDim }}>
+						- {sessionName}
+					</span>
+				</div>
+				<div className="flex items-center gap-1">
+					<GhostIconButton
+						onClick={toggleFullscreen}
+						padding="p-1.5"
+						title={isFullscreen ? 'Collapse' : 'Expand to full screen'}
+					>
+						{isFullscreen ? (
+							<Minimize2 className="w-5 h-5" style={{ color: theme.colors.textDim }} />
+						) : (
+							<Maximize2 className="w-5 h-5" style={{ color: theme.colors.textDim }} />
+						)}
+					</GhostIconButton>
+					<GhostIconButton
+						onClick={() => {
+							onSubmit(value);
+							onClose();
+						}}
+						padding="p-1.5"
+						title="Close (Escape)"
+					>
+						<X className="w-5 h-5" style={{ color: theme.colors.textDim }} />
+					</GhostIconButton>
+				</div>
+			</div>
+
+			{/* Staged Images Thumbnails */}
+			{stagedImages.length > 0 && (
 				<div
-					className="flex items-center justify-between px-4 py-3 border-b"
+					className="flex gap-2 px-4 py-3 overflow-x-auto overflow-y-visible scrollbar-thin border-b"
 					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 				>
-					<div className="flex items-center gap-2">
-						<PenLine className="w-5 h-5" style={{ color: theme.colors.accent }} />
-						<span className="font-medium" style={{ color: theme.colors.textMain }}>
-							Prompt Composer
-						</span>
-						<span className="text-sm opacity-60" style={{ color: theme.colors.textDim }}>
-							- {sessionName}
-						</span>
-					</div>
-					<div className="flex items-center gap-1">
-						<GhostIconButton
-							onClick={toggleFullscreen}
-							padding="p-1.5"
-							title={isFullscreen ? 'Collapse' : 'Expand to full screen'}
-						>
-							{isFullscreen ? (
-								<Minimize2 className="w-5 h-5" style={{ color: theme.colors.textDim }} />
-							) : (
-								<Maximize2 className="w-5 h-5" style={{ color: theme.colors.textDim }} />
+					{stagedImages.map((img, idx) => (
+						<div key={img} className="relative group shrink-0">
+							<img
+								src={displayImageSrc(img)}
+								alt={`Prompt composer staged image ${idx + 1}`}
+								className="h-16 rounded border cursor-pointer hover:opacity-80 transition-opacity"
+								style={{
+									borderColor: theme.colors.border,
+									objectFit: 'contain',
+									maxWidth: '200px',
+								}}
+								role="button"
+								tabIndex={0}
+								onClick={() => onOpenLightbox?.(img, stagedImages, 'staged')}
+								onKeyDown={(e) => {
+									if (e.key === 'Enter' || e.key === ' ') {
+										e.preventDefault();
+										onOpenLightbox?.(img, stagedImages, 'staged');
+									}
+								}}
+								title={`Click to view (${formatShortcutKeys(['Meta', 'Shift', 'l'])})`}
+							/>
+							{setStagedImages && (
+								<button
+									onClick={(e) => {
+										e.stopPropagation();
+										setStagedImages((prev) => prev.filter((_, i) => i !== idx));
+									}}
+									className="absolute top-0.5 right-0.5 bg-red-500 text-white rounded-full p-1 shadow-md hover:bg-red-600 transition-colors opacity-90 hover:opacity-100"
+								>
+									<X className="w-3 h-3" />
+								</button>
 							)}
-						</GhostIconButton>
-						<GhostIconButton
-							onClick={() => {
-								onSubmit(value);
-								onClose();
-							}}
-							padding="p-1.5"
-							title="Close (Escape)"
-						>
-							<X className="w-5 h-5" style={{ color: theme.colors.textDim }} />
-						</GhostIconButton>
-					</div>
+						</div>
+					))}
 				</div>
+			)}
 
-				{/* Staged Images Thumbnails */}
-				{stagedImages.length > 0 && (
+			{/* Textarea */}
+			<div className="flex-1 p-4 overflow-hidden relative flex flex-col">
+				{/* Mention dropdown (positioned above textarea) */}
+				{showMentions && filteredMentions.length > 0 && (
 					<div
-						className="flex gap-2 px-4 py-3 overflow-x-auto overflow-y-visible scrollbar-thin border-b"
-						style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
+						ref={mentionListRef}
+						className="rounded-lg border p-1 max-h-48 overflow-y-auto mb-2 shrink-0"
+						style={{
+							backgroundColor: theme.colors.bgSidebar,
+							borderColor: theme.colors.border,
+						}}
 					>
-						{stagedImages.map((img, idx) => (
-							<div key={img} className="relative group shrink-0">
-								<img
-									src={displayImageSrc(img)}
-									alt={`Prompt composer staged image ${idx + 1}`}
-									className="h-16 rounded border cursor-pointer hover:opacity-80 transition-opacity"
+						{filteredMentions.map((item, index) => {
+							const key =
+								item.type === 'group'
+									? `group-${item.group.id}`
+									: item.type === 'file'
+										? `file-${item.fullPath}`
+										: item.sessionId;
+							return (
+								<button
+									key={key}
+									ref={index === selectedMentionIndex ? selectedMentionRef : null}
+									onClick={() => insertMention(item)}
+									className="w-full text-left px-3 py-1.5 rounded text-sm transition-colors flex items-center gap-2"
 									style={{
-										borderColor: theme.colors.border,
-										objectFit: 'contain',
-										maxWidth: '200px',
+										color: theme.colors.textMain,
+										backgroundColor:
+											index === selectedMentionIndex ? `${theme.colors.accent}20` : 'transparent',
 									}}
-									role="button"
-									tabIndex={0}
-									onClick={() => onOpenLightbox?.(img, stagedImages, 'staged')}
-									onKeyDown={(e) => {
-										if (e.key === 'Enter' || e.key === ' ') {
-											e.preventDefault();
-											onOpenLightbox?.(img, stagedImages, 'staged');
-										}
-									}}
-									title={`Click to view (${formatShortcutKeys(['Meta', 'Shift', 'l'])})`}
-								/>
-								{setStagedImages && (
-									<button
-										onClick={(e) => {
-											e.stopPropagation();
-											setStagedImages((prev) => prev.filter((_, i) => i !== idx));
-										}}
-										className="absolute top-0.5 right-0.5 bg-red-500 text-white rounded-full p-1 shadow-md hover:bg-red-600 transition-colors opacity-90 hover:opacity-100"
-									>
-										<X className="w-3 h-3" />
-									</button>
-								)}
-							</div>
-						))}
-					</div>
-				)}
-
-				{/* Textarea */}
-				<div className="flex-1 p-4 overflow-hidden relative flex flex-col">
-					{/* Mention dropdown (positioned above textarea) */}
-					{showMentions && filteredMentions.length > 0 && (
-						<div
-							ref={mentionListRef}
-							className="rounded-lg border p-1 max-h-48 overflow-y-auto mb-2 shrink-0"
-							style={{
-								backgroundColor: theme.colors.bgSidebar,
-								borderColor: theme.colors.border,
-							}}
-						>
-							{filteredMentions.map((item, index) => {
-								const key =
-									item.type === 'group'
-										? `group-${item.group.id}`
-										: item.type === 'file'
-											? `file-${item.fullPath}`
-											: item.sessionId;
-								return (
-									<button
-										key={key}
-										ref={index === selectedMentionIndex ? selectedMentionRef : null}
-										onClick={() => insertMention(item)}
-										className="w-full text-left px-3 py-1.5 rounded text-sm transition-colors flex items-center gap-2"
-										style={{
-											color: theme.colors.textMain,
-											backgroundColor:
-												index === selectedMentionIndex ? `${theme.colors.accent}20` : 'transparent',
-										}}
-									>
-										{item.type === 'file' ? (
-											<>
-												{item.fileType === 'folder' ? (
-													<Folder
-														className="w-3.5 h-3.5 shrink-0"
-														style={{ color: theme.colors.warning }}
-													/>
-												) : (
-													<File
-														className="w-3.5 h-3.5 shrink-0"
-														style={{ color: theme.colors.textDim }}
-													/>
-												)}
-												<span className="flex-1 truncate font-mono">{item.fullPath}</span>
-												{item.source === 'autorun' && (
-													<span
-														className="text-3xs px-1 py-0.5 rounded shrink-0"
-														style={{
-															backgroundColor: `${theme.colors.accent}30`,
-															color: theme.colors.accent,
-														}}
-													>
-														Auto Run
-													</span>
-												)}
-												<span className="text-2xs opacity-40 shrink-0">{item.fileType}</span>
-											</>
-										) : item.type === 'group' ? (
-											<>
-												<Users
+								>
+									{item.type === 'file' ? (
+										<>
+											{item.fileType === 'folder' ? (
+												<Folder
 													className="w-3.5 h-3.5 shrink-0"
-													style={{ color: theme.colors.accent }}
+													style={{ color: theme.colors.warning }}
 												/>
-												<span>{item.group.emoji}</span>
-												<span>@{item.mentionName}</span>
+											) : (
+												<File
+													className="w-3.5 h-3.5 shrink-0"
+													style={{ color: theme.colors.textDim }}
+												/>
+											)}
+											<span className="flex-1 truncate font-mono">{item.fullPath}</span>
+											{item.source === 'autorun' && (
 												<span
-													className="ml-auto text-2xs px-1.5 py-0.5 rounded-full"
+													className="text-3xs px-1 py-0.5 rounded shrink-0"
 													style={{
-														backgroundColor: `${theme.colors.accent}20`,
+														backgroundColor: `${theme.colors.accent}30`,
 														color: theme.colors.accent,
 													}}
 												>
-													group · {item.memberCount}
+													Auto Run
 												</span>
-											</>
-										) : (
-											<>
-												<span>@{item.mentionName}</span>
-												{item.name !== item.mentionName && (
-													<span className="text-xs" style={{ color: theme.colors.textDim }}>
-														({item.name})
-													</span>
-												)}
-												<span className="ml-auto text-xs" style={{ color: theme.colors.textDim }}>
-													{item.agentId}
+											)}
+											<span className="text-2xs opacity-40 shrink-0">{item.fileType}</span>
+										</>
+									) : item.type === 'group' ? (
+										<>
+											<Users
+												className="w-3.5 h-3.5 shrink-0"
+												style={{ color: theme.colors.accent }}
+											/>
+											<span>{item.group.emoji}</span>
+											<span>@{item.mentionName}</span>
+											<span
+												className="ml-auto text-2xs px-1.5 py-0.5 rounded-full"
+												style={{
+													backgroundColor: `${theme.colors.accent}20`,
+													color: theme.colors.accent,
+												}}
+											>
+												group · {item.memberCount}
+											</span>
+										</>
+									) : (
+										<>
+											<span>@{item.mentionName}</span>
+											{item.name !== item.mentionName && (
+												<span className="text-xs" style={{ color: theme.colors.textDim }}>
+													({item.name})
 												</span>
-											</>
-										)}
-									</button>
-								);
-							})}
-						</div>
+											)}
+											<span className="ml-auto text-xs" style={{ color: theme.colors.textDim }}>
+												{item.agentId}
+											</span>
+										</>
+									)}
+								</button>
+							);
+						})}
+					</div>
+				)}
+				<textarea
+					ref={textareaRef}
+					value={value}
+					onChange={(e) => handleValueChange(e.target.value)}
+					onKeyDown={handleKeyDown}
+					onPaste={handlePaste}
+					className="w-full h-full bg-transparent resize-none outline-none text-base leading-relaxed scrollbar-thin"
+					style={{ color: theme.colors.textMain }}
+					placeholder={
+						hasAgentMentions
+							? 'Write your prompt here... (@ to mention agents)'
+							: 'Write your prompt here... (@ to reference files)'
+					}
+				/>
+			</div>
+
+			{/* Footer */}
+			<div
+				className="flex items-center justify-between px-4 py-3 border-t"
+				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
+			>
+				{/* Left side: stats and image button */}
+				<div className="flex items-center gap-3">
+					{/* Image attachment button */}
+					{setStagedImages && (
+						<>
+							<button
+								onClick={() => fileInputRef.current?.click()}
+								className="p-1.5 rounded hover:bg-white/10 transition-colors opacity-60 hover:opacity-100"
+								title="Attach Image"
+							>
+								<ImageIcon className="w-4 h-4" style={{ color: theme.colors.textDim }} />
+							</button>
+							<input
+								ref={fileInputRef}
+								type="file"
+								accept="image/*"
+								multiple
+								className="hidden"
+								onChange={handleFileInputChange}
+							/>
+						</>
 					)}
-					<textarea
-						ref={textareaRef}
-						value={value}
-						onChange={(e) => handleValueChange(e.target.value)}
-						onKeyDown={handleKeyDown}
-						onPaste={handlePaste}
-						className="w-full h-full bg-transparent resize-none outline-none text-base leading-relaxed scrollbar-thin"
-						style={{ color: theme.colors.textMain }}
-						placeholder={
-							hasAgentMentions
-								? 'Write your prompt here... (@ to mention agents)'
-								: 'Write your prompt here... (@ to reference files)'
-						}
-					/>
+					<div className="text-xs flex items-center gap-3" style={{ color: theme.colors.textDim }}>
+						<span>{value.length} characters</span>
+						<span>~{tokenCount.toLocaleString('en-US')} tokens</span>
+					</div>
 				</div>
 
-				{/* Footer */}
-				<div
-					className="flex items-center justify-between px-4 py-3 border-t"
-					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
-				>
-					{/* Left side: stats and image button */}
-					<div className="flex items-center gap-3">
-						{/* Image attachment button */}
-						{setStagedImages && (
-							<>
-								<button
-									onClick={() => fileInputRef.current?.click()}
-									className="p-1.5 rounded hover:bg-white/10 transition-colors opacity-60 hover:opacity-100"
-									title="Attach Image"
-								>
-									<ImageIcon className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-								</button>
-								<input
-									ref={fileInputRef}
-									type="file"
-									accept="image/*"
-									multiple
-									className="hidden"
-									onChange={handleFileInputChange}
-								/>
-							</>
-						)}
-						<div
-							className="text-xs flex items-center gap-3"
-							style={{ color: theme.colors.textDim }}
-						>
-							<span>{value.length} characters</span>
-							<span>~{tokenCount.toLocaleString('en-US')} tokens</span>
-						</div>
-					</div>
-
-					{/* Right side: toggles and send button */}
-					<div className="flex items-center gap-2">
-						{/* Save to History toggle */}
-						{onToggleTabSaveToHistory && (
-							<button
-								onClick={onToggleTabSaveToHistory}
-								className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all ${
-									tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'
-								}`}
-								style={{
-									backgroundColor: tabSaveToHistory ? `${theme.colors.accent}25` : 'transparent',
-									color: tabSaveToHistory ? theme.colors.accent : theme.colors.textDim,
-									border: tabSaveToHistory
-										? `1px solid ${theme.colors.accent}50`
-										: '1px solid transparent',
-								}}
-								title={`Save to History (${formatShortcutKeys(['Meta', 's'])}) - Synopsis added after each completion`}
-							>
-								<History className="w-3 h-3" />
-								<span>History</span>
-							</button>
-						)}
-
-						{/* Read-only mode toggle */}
-						{onToggleTabReadOnlyMode && (
-							<button
-								onClick={onToggleTabReadOnlyMode}
-								className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all ${
-									tabReadOnlyMode ? '' : 'opacity-40 hover:opacity-70'
-								}`}
-								style={{
-									backgroundColor: tabReadOnlyMode ? `${theme.colors.warning}25` : 'transparent',
-									color: tabReadOnlyMode ? theme.colors.warning : theme.colors.textDim,
-									border: tabReadOnlyMode
-										? `1px solid ${theme.colors.warning}50`
-										: '1px solid transparent',
-								}}
-								title={
-									agentId
-										? getReadOnlyModeTooltip(agentId)
-										: "Toggle Read-Only mode (agent won't modify files)"
-								}
-							>
-								<Eye className="w-3 h-3" />
-								<span>{agentId ? getReadOnlyModeLabel(agentId) : 'Read-Only'}</span>
-							</button>
-						)}
-
-						{/* Show Thinking toggle - three states: 'off' | 'on' | 'sticky' */}
-						{supportsThinking && onToggleTabShowThinking && (
-							<button
-								onClick={onToggleTabShowThinking}
-								className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all ${
-									tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'
-								}`}
-								style={{
-									backgroundColor:
-										tabShowThinking === 'sticky'
-											? `${theme.colors.warning}30`
-											: tabShowThinking === 'on'
-												? `${theme.colors.accentText}25`
-												: 'transparent',
-									color:
-										tabShowThinking === 'sticky'
-											? theme.colors.warning
-											: tabShowThinking === 'on'
-												? theme.colors.accentText
-												: theme.colors.textDim,
-									border:
-										tabShowThinking === 'sticky'
-											? `1px solid ${theme.colors.warning}50`
-											: tabShowThinking === 'on'
-												? `1px solid ${theme.colors.accentText}50`
-												: '1px solid transparent',
-								}}
-								title={
-									tabShowThinking === 'off'
-										? 'Show Thinking - Click to stream AI reasoning'
-										: tabShowThinking === 'on'
-											? 'Thinking (temporary) - Click for sticky mode'
-											: 'Thinking (sticky) - Click to turn off'
-								}
-							>
-								<Brain className="w-3 h-3" />
-								<span>Thinking</span>
-								{tabShowThinking === 'sticky' && <Pin className="w-2.5 h-2.5" />}
-							</button>
-						)}
-
-						{/* Enter to send toggle */}
-						{onToggleEnterToSend && (
-							<button
-								onClick={onToggleEnterToSend}
-								className="flex items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5"
-								title={formatEnterToSendTooltip(enterToSend)}
-							>
-								<Keyboard className="w-3 h-3" style={{ color: theme.colors.textDim }} />
-								<span style={{ color: theme.colors.textDim }}>
-									{formatEnterToSend(enterToSend)}
-								</span>
-							</button>
-						)}
-
-						{/* Send button */}
+				{/* Right side: toggles and send button */}
+				<div className="flex items-center gap-2">
+					{/* Save to History toggle */}
+					{onToggleTabSaveToHistory && (
 						<button
-							onClick={handleSend}
-							disabled={!value.trim()}
-							className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed ml-2"
+							onClick={onToggleTabSaveToHistory}
+							className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all ${
+								tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'
+							}`}
 							style={{
-								backgroundColor: theme.colors.accent,
-								color: theme.colors.accentForeground,
+								backgroundColor: tabSaveToHistory ? `${theme.colors.accent}25` : 'transparent',
+								color: tabSaveToHistory ? theme.colors.accent : theme.colors.textDim,
+								border: tabSaveToHistory
+									? `1px solid ${theme.colors.accent}50`
+									: '1px solid transparent',
 							}}
+							title={`Save to History (${formatShortcutKeys(['Meta', 's'])}) - Synopsis added after each completion`}
 						>
-							<Send className="w-4 h-4" />
-							Send
+							<History className="w-3 h-3" />
+							<span>History</span>
 						</button>
-					</div>
+					)}
+
+					{/* Read-only mode toggle */}
+					{onToggleTabReadOnlyMode && (
+						<button
+							onClick={onToggleTabReadOnlyMode}
+							className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all ${
+								tabReadOnlyMode ? '' : 'opacity-40 hover:opacity-70'
+							}`}
+							style={{
+								backgroundColor: tabReadOnlyMode ? `${theme.colors.warning}25` : 'transparent',
+								color: tabReadOnlyMode ? theme.colors.warning : theme.colors.textDim,
+								border: tabReadOnlyMode
+									? `1px solid ${theme.colors.warning}50`
+									: '1px solid transparent',
+							}}
+							title={
+								agentId
+									? getReadOnlyModeTooltip(agentId)
+									: "Toggle Read-Only mode (agent won't modify files)"
+							}
+						>
+							<Eye className="w-3 h-3" />
+							<span>{agentId ? getReadOnlyModeLabel(agentId) : 'Read-Only'}</span>
+						</button>
+					)}
+
+					{/* Show Thinking toggle - three states: 'off' | 'on' | 'sticky' */}
+					{supportsThinking && onToggleTabShowThinking && (
+						<button
+							onClick={onToggleTabShowThinking}
+							className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all ${
+								tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'
+							}`}
+							style={{
+								backgroundColor:
+									tabShowThinking === 'sticky'
+										? `${theme.colors.warning}30`
+										: tabShowThinking === 'on'
+											? `${theme.colors.accentText}25`
+											: 'transparent',
+								color:
+									tabShowThinking === 'sticky'
+										? theme.colors.warning
+										: tabShowThinking === 'on'
+											? theme.colors.accentText
+											: theme.colors.textDim,
+								border:
+									tabShowThinking === 'sticky'
+										? `1px solid ${theme.colors.warning}50`
+										: tabShowThinking === 'on'
+											? `1px solid ${theme.colors.accentText}50`
+											: '1px solid transparent',
+							}}
+							title={
+								tabShowThinking === 'off'
+									? 'Show Thinking - Click to stream AI reasoning'
+									: tabShowThinking === 'on'
+										? 'Thinking (temporary) - Click for sticky mode'
+										: 'Thinking (sticky) - Click to turn off'
+							}
+						>
+							<Brain className="w-3 h-3" />
+							<span>Thinking</span>
+							{tabShowThinking === 'sticky' && <Pin className="w-2.5 h-2.5" />}
+						</button>
+					)}
+
+					{/* Crew Squad Draft Picker (hidden unless encoreFeatures.crew is enabled; attached seamlessly on send) */}
+					<CrewSquadDraftPicker
+						theme={theme}
+						surface="prompt-modal"
+						{...(activeSession
+							? {
+									workspaceHash: composerWorkspaceHash,
+									workspacePath: composerWorkspacePath,
+									workspaceScopeKey: composerWorkspaceScopeKey,
+								}
+							: {})}
+					/>
+
+					{/* Enter to send toggle */}
+					{onToggleEnterToSend && (
+						<button
+							onClick={onToggleEnterToSend}
+							className="flex items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5"
+							title={formatEnterToSendTooltip(enterToSend)}
+						>
+							<Keyboard className="w-3 h-3" style={{ color: theme.colors.textDim }} />
+							<span style={{ color: theme.colors.textDim }}>{formatEnterToSend(enterToSend)}</span>
+						</button>
+					)}
+
+					{/* Send button */}
+					<button
+						onClick={handleSend}
+						disabled={!value.trim()}
+						className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed ml-2"
+						style={{
+							backgroundColor: theme.colors.accent,
+							color: theme.colors.accentForeground,
+						}}
+					>
+						<Send className="w-4 h-4" />
+						Send
+					</button>
 				</div>
 			</div>
-		</div>
+		</Modal>
 	);
 }

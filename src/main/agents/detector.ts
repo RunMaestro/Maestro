@@ -16,9 +16,23 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { createHash } from 'crypto';
 import { execFileNoThrow } from '../utils/execFile';
 import { logger } from '../utils/logger';
-import { fetchWithTimeout } from '../utils/fetchWithTimeout';
+import {
+	copilotModelList,
+	fetchCopilotModelsFromApi,
+	readCopilotConfiguredModel,
+} from './copilot-model-catalog';
+import {
+	CLI_MODEL_LIST_TIMEOUT_MS,
+	DROID_LIST_MODELS_ARGS,
+	PI_LIST_MODELS_ARGS,
+	parseDroidModelList,
+	parsePiModelList,
+	readHermesModelList,
+	readQwenModelList,
+} from './cli-model-catalogs';
 import { captureException } from '../utils/sentry';
 import { getAgentCapabilities } from './capabilities';
 import {
@@ -26,18 +40,27 @@ import {
 	checkCustomPath,
 	findAllBinaryPaths,
 	getExpandedEnv,
+	type BinaryDetectionResult,
+	type BinaryLookupAttempt,
 } from './path-prober';
 import { AGENT_DEFINITIONS, type AgentConfig } from './definitions';
 import { resolveConfigDirKeyFromEnv } from './claudeSpawnCore';
 import { discoverModelsFromLocalConfigs } from './opencode-config';
+import {
+	CLAUDE_CATALOG_SUBDIR,
+	CLAUDE_MODEL_ALIASES,
+	claudeCatalogModelIds,
+	isClaudeCatalogFileName,
+	type ClaudeCatalogFileText,
+} from './claude-model-catalog';
 import { isWindows } from '../../shared/platformDetection';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
 import {
-	codexCatalogModels,
+	parseCodexModelsCache,
 	staleTierModels,
-	type CodexCatalogModel,
 	type HarnessCatalogModel,
 } from '../../shared/modelTiers';
+import { parseOmpModelsJson, readCodexModelsCacheFile } from './model-discovery';
 import { capabilitySnapshots } from './capability-snapshot';
 import {
 	setOmpModelCatalog,
@@ -46,53 +69,149 @@ import {
 	buildOmpPrimeEnv,
 } from './omp-model-catalog';
 import { isBlankEnvValue } from '../../shared/agentEnvironment';
+import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
+import { resolveAgentAccountKey } from '../../shared/providerProfiles';
+import { canonicalJson } from '../../shared/canonicalJson';
+import type { AgentDiscoveryResult } from '../../shared/types';
+import type { GrokAcpConfigurationObservation } from '../../shared/maestro-lib/grok/acp-turn';
+import type { TurnProcessSpec } from '../../shared/maestro-lib/run/start-turn';
+import {
+	buildAgentEnvironment,
+	type BuildAgentEnvironmentOptions,
+} from '../../shared/maestro-lib/launch/env';
+import type { SshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
+import {
+	antigravityEffortUnion,
+	parseAntigravityModelList,
+	type AntigravityModelCatalog,
+} from '../../shared/antigravityModels';
 
 const LOG_CONTEXT = 'AgentDetector';
 
-const MODELS_DEV_API_URL = 'https://models.dev/api.json';
-const MODELS_DEV_FETCH_TIMEOUT_MS = 3000;
-
-/** Read the user's configured Copilot CLI model from ~/.copilot/config.json (if present). */
-function readCopilotConfiguredModel(): string | null {
-	try {
-		const configPath = path.join(os.homedir(), '.copilot', 'config.json');
-		const configContent = fs.readFileSync(configPath, 'utf8');
-		const config = JSON.parse(configContent);
-		if (typeof config?.model === 'string' && config.model.length > 0) {
-			return config.model;
-		}
-	} catch {
-		// Config may not exist or be malformed - fall through to null.
-	}
-	return null;
+/** A record's own entry, never one inherited from `Object.prototype`. */
+function ownEntry<T>(record: Record<string, T>, key: string): T | undefined {
+	return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
 }
 
 /**
- * Fetch the list of Copilot CLI models from the models.dev catalog.
- * Returns null when the request fails or the schema doesn't match; callers
- * should fall back to the user-configured model in that case.
+ * The menu a Grok `models_cache.json` read gives when nothing better is known:
+ * its models, or the efforts it lists for `model`. Undefined when the cache
+ * says nothing for the question (no cache, or no model named for an effort).
+ * Local discovery without a live observation and SSH remote discovery both
+ * answer from this.
  */
-async function fetchCopilotModelsFromApi(): Promise<string[] | null> {
+export function grokCacheOptions(
+	cache: GrokModelsCacheRead | null,
+	isModel: boolean,
+	model: string | undefined
+): string[] | undefined {
+	if (!cache) return undefined;
+	if (isModel) return cache.models;
+	return model ? ownEntry(cache.efforts, model) : undefined;
+}
+
+/** What Maestro takes from Grok's own `$GROK_HOME/models_cache.json`. */
+export interface GrokModelsCacheRead {
+	/** Visible model ids, in the order the cache lists them. */
+	models: string[];
+	/** Context window in tokens by model id, for models that report one. */
+	contextWindows: Record<string, number>;
+	/** Reasoning-effort values by model id, for models that support effort. */
+	efforts: Record<string, string[]>;
+}
+
+/**
+ * Read the model catalog the Grok binary maintains in its account directory.
+ * Only model ids, `info.context_window` and `info.reasoning_efforts[].value`
+ * are taken: the file also carries `identity`, `auth_method`, `origin`, and a
+ * per-model `api_key`, `env_key` and `api_base_url`, none of which may leave it.
+ * Returns null when the file is absent, malformed, or lists no visible model.
+ */
+export function readGrokModelsCache(accountDir: string): GrokModelsCacheRead | null {
+	let text: string;
 	try {
-		const response = await fetchWithTimeout(MODELS_DEV_API_URL, {}, MODELS_DEV_FETCH_TIMEOUT_MS);
-		if (!response.ok) {
-			return null;
-		}
-		const data = (await response.json()) as Record<string, unknown>;
-		const copilotProvider = data?.['github-copilot'] as
-			| { models?: Record<string, unknown> }
-			| undefined;
-		const models = copilotProvider?.models;
-		if (models && typeof models === 'object') {
-			return Object.keys(models).sort();
-		}
-		return null;
-	} catch (err) {
-		logger.warn('Failed to fetch models from models.dev for copilot-cli', LOG_CONTEXT, {
-			error: String(err),
-		});
+		text = fs.readFileSync(path.join(accountDir, 'models_cache.json'), 'utf8');
+	} catch {
+		logger.debug('Grok models_cache.json unavailable or malformed', LOG_CONTEXT);
 		return null;
 	}
+	return parseGrokModelsCache(text);
+}
+
+/**
+ * Parse the text of a Grok `models_cache.json`, wherever it was read (this
+ * machine's disk, or an SSH remote's through {@link probeRemoteGrokContextWindows}).
+ * Takes the same fields as {@link readGrokModelsCache}; null when malformed.
+ */
+export function parseGrokModelsCache(text: string): GrokModelsCacheRead | null {
+	try {
+		const cache = parseJsonWithBom<{ models?: unknown }>(text);
+		const entries = cache?.models;
+		if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
+			throw new Error('models_cache.json has no models map');
+		}
+		const models: string[] = [];
+		const windows: Array<[string, number]> = [];
+		const efforts: Array<[string, string[]]> = [];
+		for (const [id, entry] of Object.entries(entries as Record<string, unknown>)) {
+			const info = (entry as { info?: Record<string, unknown> } | null)?.info;
+			if (!id.trim() || !info || typeof info !== 'object' || info.hidden === true) continue;
+			models.push(id);
+			const window = info.context_window;
+			if (typeof window === 'number' && Number.isSafeInteger(window) && window > 0) {
+				windows.push([id, window]);
+			}
+			if (info.supports_reasoning_effort !== false && Array.isArray(info.reasoning_efforts)) {
+				const values = info.reasoning_efforts
+					.map((effort) => (effort as { value?: unknown } | null)?.value)
+					.filter((value): value is string => typeof value === 'string' && value.trim() !== '');
+				if (values.length > 0) efforts.push([id, [...new Set(values)]]);
+			}
+		}
+		if (models.length === 0) throw new Error('models_cache.json lists no visible model');
+		return {
+			models,
+			contextWindows: Object.fromEntries(windows),
+			efforts: Object.fromEntries(efforts),
+		};
+	} catch {
+		logger.debug('Grok models_cache.json unavailable or malformed', LOG_CONTEXT);
+		return null;
+	}
+}
+
+/**
+ * Keep a Grok snapshot's per-account windows in step with the account's
+ * models_cache.json: replace that account's entry, or drop it when the cache
+ * is absent, malformed or reports no window, so the gauge goes unknown rather
+ * than keeping a stale size. Only a snapshot already marked ok is patched;
+ * detection owns the readiness status. `remoteId` names the SSH remote whose
+ * snapshot holds the account (absent for this machine), so a remote or hosted
+ * agent's gauge reads the windows its own machine's account reported.
+ */
+export function recordGrokAccountContextWindows(
+	accountKey: string | null,
+	read: GrokModelsCacheRead | null,
+	options: { selectedModel?: string; observedDefaultModel?: string; remoteId?: string } = {}
+): void {
+	const { selectedModel, observedDefaultModel, remoteId } = options;
+	const previous = capabilitySnapshots.get('grok', remoteId);
+	if (!accountKey || previous?.status !== 'ok') return;
+	const all = { ...previous.accountModelContextWindows };
+	const before = ownEntry(all, accountKey);
+	const defaultModel =
+		observedDefaultModel?.trim() || (selectedModel?.trim() ? before?.defaultModel : undefined);
+	if (read && Object.keys(read.contextWindows).length > 0) {
+		all[accountKey] = { windows: read.contextWindows, ...(defaultModel ? { defaultModel } : {}) };
+	} else {
+		delete all[accountKey];
+	}
+	if (canonicalJson(before ?? null) === canonicalJson(ownEntry(all, accountKey) ?? null)) return;
+	capabilitySnapshots.markOk(
+		'grok',
+		{ accountModelContextWindows: Object.keys(all).length > 0 ? all : undefined },
+		remoteId
+	);
 }
 
 // ============ Codex model discovery ============
@@ -103,74 +222,20 @@ async function fetchCopilotModelsFromApi(): Promise<string[] | null> {
  * when the file is missing or unreadable: a fresh install has not written it.
  */
 function readCodexModelCatalog(): HarnessCatalogModel[] | null {
+	let cacheContent: string;
 	try {
 		const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-		const cacheContent = fs.readFileSync(path.join(codexHome, 'models_cache.json'), 'utf8');
-		const cache = parseJsonWithBom<{ models?: CodexCatalogModel[] }>(cacheContent);
-		return Array.isArray(cache.models) ? codexCatalogModels(cache.models) : null;
+		cacheContent = fs.readFileSync(path.join(codexHome, 'models_cache.json'), 'utf8');
 	} catch {
 		logger.debug('Could not read Codex models_cache.json for model discovery', LOG_CONTEXT);
 		return null;
 	}
+	const catalog = parseCodexModelsCache(cacheContent);
+	if (!catalog) logger.debug('Codex models_cache.json lists no models array', LOG_CONTEXT);
+	return catalog;
 }
 
 // ============ Claude Code model discovery ============
-
-/**
- * Tier aliases Claude Code always accepts, each resolving to the current model
- * in that tier. `[1m]` variants select the 1M extended context window and need
- * extra usage enabled at claude.ai/settings/usage; the CLI offers them for opus
- * and sonnet only.
- *
- * Not every model has an alias - limited-access models are reachable only by
- * their full ID - so this list is a floor, never the whole picture. The sources
- * below fill in the rest.
- */
-const CLAUDE_MODEL_ALIASES = ['fable', 'sonnet', 'opus', 'haiku', 'opus[1m]', 'sonnet[1m]'];
-
-/**
- * Model catalog the Claude Code CLI caches to render its own `/model` picker,
- * relative to the Claude config directory.
- */
-const CLAUDE_CATALOG_SUBDIR = ['cache', 'model-catalog'];
-
-/**
- * Surface key for Claude Code inside the catalog. The catalog also carries
- * `chat`, `cowork` and others, whose model lists differ.
- */
-const CLAUDE_CATALOG_SURFACE = 'cc';
-
-/** One entry of a surface's model selector, in either catalog shape. */
-interface ClaudeCatalogSelectorConfig {
-	models?: Array<{ id?: string }>;
-}
-
-/**
- * The CLI's cached catalog, in both shapes seen in the wild.
- *
- * Shape A (observed on CLI 2.1.257): one `published-<hash>.json` holding every
- * surface, keyed by name under `document.surfaces`, each with an array of
- * selector configs.
- *
- * Shape B (observed on CLI 2.1.294): one `<uuid>-<hash>-<surface>.json` per
- * surface, the surface named in a field rather than a key, and a single
- * selector config object instead of an array.
- *
- * This is an undocumented cache that has already been reshaped once between two
- * patch releases, so both shapes are read and neither is required.
- */
-interface ClaudeCatalogFile {
-	document?: {
-		surfaces?: Record<
-			string,
-			{ model_selector_config?: ClaudeCatalogSelectorConfig | ClaudeCatalogSelectorConfig[] }
-		>;
-	};
-	catalog?: {
-		surface?: string;
-		config?: ClaudeCatalogSelectorConfig | ClaudeCatalogSelectorConfig[];
-	};
-}
 
 interface ClaudeConfigFile {
 	projects?: Record<string, { lastModelUsage?: Record<string, unknown> }>;
@@ -178,14 +243,6 @@ interface ClaudeConfigFile {
 
 interface ClaudeStatsCacheFile {
 	modelUsage?: Record<string, unknown>;
-}
-
-/** Tolerate a field that is a single object in one CLI build and an array in another. */
-function asConfigList(
-	value: ClaudeCatalogSelectorConfig | ClaudeCatalogSelectorConfig[] | undefined
-): ClaudeCatalogSelectorConfig[] {
-	if (!value) return [];
-	return Array.isArray(value) ? value : [value];
 }
 
 /**
@@ -224,24 +281,6 @@ function resolveClaudeConfigJsonPath(): string {
 		: path.join(os.homedir(), '.claude.json');
 }
 
-/** Model IDs the `cc` surface offers, from whichever catalog shape this file is in. */
-function readCatalogSurfaceModelIds(file: ClaudeCatalogFile): string[] {
-	const configs = [
-		...asConfigList(file.document?.surfaces?.[CLAUDE_CATALOG_SURFACE]?.model_selector_config),
-		...(file.catalog?.surface === CLAUDE_CATALOG_SURFACE ? asConfigList(file.catalog.config) : []),
-	];
-
-	const ids: string[] = [];
-	for (const config of configs) {
-		for (const model of config?.models ?? []) {
-			if (typeof model?.id === 'string' && model.id && !ids.includes(model.id)) {
-				ids.push(model.id);
-			}
-		}
-	}
-	return ids;
-}
-
 /**
  * Model IDs from the CLI's cached model catalog.
  *
@@ -262,31 +301,21 @@ function readClaudeCatalogModelIds(): string[] {
 	const dir = path.join(resolveClaudeConfigDir(), ...CLAUDE_CATALOG_SUBDIR);
 	let entries: string[];
 	try {
-		entries = fs
-			.readdirSync(dir)
-			.filter((name) => name.endsWith('.json') && name !== 'published-floor.json');
+		entries = fs.readdirSync(dir).filter(isClaudeCatalogFileName);
 	} catch {
 		logger.debug('No Claude model catalog cache for model discovery', LOG_CONTEXT);
 		return [];
 	}
 
-	const ids: string[] = [];
-	for (const entry of entries) {
+	const files: ClaudeCatalogFileText[] = [];
+	for (const name of entries) {
 		try {
-			const catalog = parseJsonWithBom<ClaudeCatalogFile>(
-				fs.readFileSync(path.join(dir, entry), 'utf8')
-			);
-			for (const id of readCatalogSurfaceModelIds(catalog)) {
-				if (!ids.includes(id)) {
-					ids.push(id);
-				}
-			}
+			files.push({ name, text: fs.readFileSync(path.join(dir, name), 'utf8') });
 		} catch {
-			// A half-written or superseded catalog file should not cost us the others.
-			logger.debug(`Could not read Claude model catalog ${entry}`, LOG_CONTEXT);
+			logger.debug(`Could not read Claude model catalog ${name}`, LOG_CONTEXT);
 		}
 	}
-	return ids;
+	return claudeCatalogModelIds(files);
 }
 
 /**
@@ -348,23 +377,81 @@ function readClaudeStatsCacheModelIds(): string[] {
 /** Default cache TTL: 5 minutes (model lists don't change frequently) */
 const DEFAULT_MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 
+/** Host-selected context, never inferred from another account's native cache. */
+export interface ModelDiscoveryContext {
+	environment: BuildAgentEnvironmentOptions;
+	cwd: string;
+	customPath?: string;
+	/** Remote discovery belongs to the remote host; this detector is local. */
+	target: SshLaunchTarget;
+	/** Keep an explicit selection even when discovery is unavailable. */
+	model?: string;
+	effort?: string;
+	/**
+	 * Host-owned revision covering file-based auth, endpoint and project config.
+	 * An owned ACP observation port must supply one when the caller cannot.
+	 */
+	configGeneration?: string;
+	/** Host-owned cancellation; never serialize an AbortSignal over IPC. */
+	signal?: AbortSignal;
+}
+
+export interface AgentDetectorDeps {
+	/** Provider-settings context when no individual agent was selected. */
+	modelDiscoveryContext?: (agentId: string) => ModelDiscoveryContext | undefined;
+	/**
+	 * Read only, no spawn/RPC: the host returns a current owned-process observation
+	 * for this exact selection, or undefined. It owns auth/config-file invalidation,
+	 * actual executable/version and local account/host identity. Never persist/log
+	 * the launch environment; return the actual launch receipt, not echoed input.
+	 * Production wiring belongs to the route owner, not the renderer or detector.
+	 */
+	grokAcpObservation?: (
+		selection: Pick<TurnProcessSpec, 'command' | 'env' | 'cwd'> & { model?: string }
+	) =>
+		| {
+				launch: Pick<TurnProcessSpec, 'command' | 'env' | 'cwd'>;
+				agentVersion: string;
+				configGeneration: string;
+				observation: GrokAcpConfigurationObservation;
+		  }
+		| undefined;
+}
+
 export class AgentDetector {
 	private cachedAgents: AgentConfig[] | null = null;
 	private detectionInProgress: Promise<AgentConfig[]> | null = null;
+	private singleAgentCache: Map<string, AgentConfig> = new Map();
+	private singleAgentInProgress: Map<string, Promise<AgentConfig>> = new Map();
+	/** Bumped whenever customPaths or caches are invalidated so stale in-flight probes cannot publish. */
+	private detectionGeneration = 0;
 	private customPaths: Record<string, string> = {};
-	// Cache for model discovery results: agentId -> { models, timestamp }
+	// The which/where lookup each agent's last detection ran, keyed by agent id.
+	// Lets a refresh diagnostic report what detection searched instead of
+	// re-running a second lookup against a different PATH.
+	private lookupAttempts: Map<string, BinaryLookupAttempt> = new Map();
+	// Model discovery: provider ID, or Grok's ephemeral selected-context key.
 	private modelCache: Map<string, { models: string[]; timestamp: number }> = new Map();
 	// Cache for config option discovery: "agentId:optionKey" -> { options, timestamp }
 	private configOptionCache: Map<string, { options: string[]; timestamp: number }> = new Map();
+	/** The last `agy models` read, so effort discovery reuses it instead of a second probe. */
+	private antigravityCatalog: { catalog: AntigravityModelCatalog; timestamp: number } | null = null;
+	/** Bumped by every Antigravity cache clear; a read started before it may not write after. */
+	private antigravityGeneration = 0;
+	/** The one `agy models` read in flight, shared by the model and effort menus. */
+	private antigravityRead: Promise<AntigravityModelCatalog | null> | null = null;
 	// Configurable cache TTL (useful for testing or different environments)
 	private readonly modelCacheTtlMs: number;
+	private readonly deps: AgentDetectorDeps;
 
 	/**
 	 * Create an AgentDetector instance
 	 * @param modelCacheTtlMs - Model cache TTL in milliseconds (default: 5 minutes)
+	 * @param deps - Grok selected-context discovery: the provider-settings context and the owned ACP observation
 	 */
-	constructor(modelCacheTtlMs: number = DEFAULT_MODEL_CACHE_TTL_MS) {
+	constructor(modelCacheTtlMs: number = DEFAULT_MODEL_CACHE_TTL_MS, deps: AgentDetectorDeps = {}) {
 		this.modelCacheTtlMs = modelCacheTtlMs;
+		this.deps = deps;
 	}
 
 	/**
@@ -372,8 +459,14 @@ export class AgentDetector {
 	 */
 	setCustomPaths(paths: Record<string, string>): void {
 		this.customPaths = paths;
-		// Clear cache when custom paths change
+		// Invalidate both completed caches and in-flight probes so a probe started
+		// before the edit cannot overwrite caches or be joined by post-edit callers.
+		this.detectionGeneration++;
 		this.cachedAgents = null;
+		this.detectionInProgress = null;
+		this.singleAgentCache.clear();
+		this.singleAgentInProgress.clear();
+		this.clearModelCache('grok');
 	}
 
 	/**
@@ -397,27 +490,38 @@ export class AgentDetector {
 			return this.detectionInProgress;
 		}
 
-		// Start detection and track the promise
-		this.detectionInProgress = this.doDetectAgents();
+		// Start detection and track the promise for the current generation
+		const generation = this.detectionGeneration;
+		const run = this.doDetectAgents(generation);
+		this.detectionInProgress = run;
 		try {
-			return await this.detectionInProgress;
+			return await run;
 		} finally {
-			this.detectionInProgress = null;
+			if (this.detectionInProgress === run) {
+				this.detectionInProgress = null;
+			}
 		}
 	}
 
 	/**
-	 * Internal method that performs the actual agent detection
+	 * Probe a single agent definition and cache its result.
 	 */
-	private async doDetectAgents(): Promise<AgentConfig[]> {
-		const agents: AgentConfig[] = [];
-		const expandedEnv = getExpandedEnv();
+	private async detectSingleAgentDef(
+		agentDef: (typeof AGENT_DEFINITIONS)[number],
+		expandedEnv: NodeJS.ProcessEnv,
+		generation: number = this.detectionGeneration
+	): Promise<AgentConfig> {
+		if (this.detectionGeneration === generation) {
+			const cached = this.singleAgentCache.get(agentDef.id);
+			if (cached) return cached;
 
-		logger.info(`Agent detection starting. PATH: ${expandedEnv.PATH}`, LOG_CONTEXT);
+			const inFlight = this.singleAgentInProgress.get(agentDef.id);
+			if (inFlight) return inFlight;
+		}
 
-		for (const agentDef of AGENT_DEFINITIONS) {
+		const work = (async (): Promise<AgentConfig> => {
 			const customPath = this.customPaths[agentDef.id];
-			let detection: { exists: boolean; path?: string };
+			let detection: BinaryDetectionResult;
 			let resolvedCustomPath: string | undefined;
 
 			// If user has specified a custom path, check that first
@@ -449,7 +553,7 @@ export class AgentDetector {
 					// Don't log bash as missing since it's always present, log others as warnings
 					logger.warn(
 						`Agent "${agentDef.name}" (binary: ${agentDef.binaryName}) not found. ` +
-							`Searched in PATH: ${expandedEnv.PATH}`,
+							`Searched in PATH: ${detection.lookup?.searchedPath ?? expandedEnv.PATH}`,
 						LOG_CONTEXT
 					);
 				}
@@ -463,12 +567,6 @@ export class AgentDetector {
 			if (detection.exists && agentDef.binaryName !== 'bash') {
 				try {
 					const found = await findAllBinaryPaths(agentDef.binaryName);
-					// Always include the active path (custom or detected) so the
-					// chooser reflects what is currently in use, even if it isn't
-					// one of the auto-probed locations. Compared by canonical path, not
-					// raw string, so a symlink alias (or a Windows casing difference)
-					// that resolves to an entry already in `found` doesn't show up as a
-					// second, phantom install.
 					const active = detection.path;
 					let isActiveAlreadyFound = false;
 					if (active) {
@@ -492,29 +590,27 @@ export class AgentDetector {
 				}
 			}
 
-			agents.push({
+			const result: AgentConfig = {
 				...agentDef,
 				available: detection.exists,
 				path: detection.path,
 				customPath: resolvedCustomPath,
 				allPaths,
 				capabilities: getAgentCapabilities(agentDef.id),
-			});
+			};
+
+			// Discard stale-generation side effects (capability snapshots, OMP catalog
+			// warming, and single-agent cache) if custom paths or caches changed in flight.
+			if (this.detectionGeneration !== generation) {
+				return result;
+			}
 
 			// Mirror detection into the capability snapshot store so the
 			// renderer has a persisted readiness pill for every agent. Skip
 			// the internal `terminal` agent - it isn't user-facing.
-			//
-			// Each agent is only written when its observed state actually
-			// changed (status differs, or the detected path differs). This
-			// keeps full-detection runs (incl. reprobe-driven ones) from
-			// firing `snapshot-updated` broadcasts for every unchanged agent.
 			if (agentDef.id !== 'terminal') {
 				const existing = capabilitySnapshots.get(agentDef.id);
 				if (detection.exists) {
-					// Preserve any reactive auth_required state set by a recent
-					// spawn failure - detection alone shouldn't clear it. The
-					// next successful spawn (or explicit re-probe) flips it back.
 					if (existing?.status === 'auth_required') {
 						// no-op: leave reactive state intact
 					} else if (existing?.status !== 'ok' || existing.path !== detection.path) {
@@ -528,22 +624,54 @@ export class AgentDetector {
 			// Warm the default-identity omp context-window catalog the moment omp
 			// is detected, so a user's first prompt already has the real per-turn
 			// window resolved instead of losing a cold-start race against the
-			// spawn-time prime cap. Non-blocking: the catalog's own TTL/dedupe
-			// guards against repeated primes, and custom-path/env sessions still
-			// prime their own identity at spawn time.
+			// spawn-time prime cap.
 			if (agentDef.id === 'omp' && detection.exists && detection.path) {
-				// Prime with the same env-construction the spawn path uses
-				// (expanded PATH + the binary's own dir first) so a bun-based
-				// `omp` at ~/.bun/bin resolves its co-located runtime here too.
-				// getExpandedEnv() alone omits ~/.bun/bin, so the eager warm-up
-				// would lose the very cold-start race it exists to win.
 				primeOmpModelCatalog(
 					detection.path,
 					buildOmpPrimeEnv(detection.path),
 					computeOmpCatalogKey(detection.path, undefined)
 				);
 			}
+
+			// Kept per agent like the single-agent cache: a re-probe of one agent
+			// replaces only its own lookup.
+			if (detection.lookup) {
+				this.lookupAttempts.set(agentDef.id, detection.lookup);
+			} else {
+				this.lookupAttempts.delete(agentDef.id);
+			}
+
+			this.singleAgentCache.set(agentDef.id, result);
+			return result;
+		})();
+
+		if (this.detectionGeneration === generation) {
+			this.singleAgentInProgress.set(agentDef.id, work);
 		}
+		try {
+			return await work;
+		} finally {
+			if (this.singleAgentInProgress.get(agentDef.id) === work) {
+				this.singleAgentInProgress.delete(agentDef.id);
+			}
+		}
+	}
+
+	/**
+	 * Internal method that performs the actual agent detection
+	 */
+	private async doDetectAgents(generation: number): Promise<AgentConfig[]> {
+		const expandedEnv = getExpandedEnv();
+
+		logger.info(`Agent detection starting. PATH: ${expandedEnv.PATH}`, LOG_CONTEXT);
+
+		// Probe all agent definitions in parallel so Windows PATH/where lookups
+		// overlap instead of serializing 14 sequential process spawns (~2.5s -> ~0.2s).
+		const agents = await Promise.all(
+			AGENT_DEFINITIONS.map((agentDef) =>
+				this.detectSingleAgentDef(agentDef, expandedEnv, generation)
+			)
+		);
 
 		const availableAgents = agents.filter((a) => a.available);
 
@@ -571,31 +699,74 @@ export class AgentDetector {
 			);
 		}
 
-		this.cachedAgents = agents;
+		if (this.detectionGeneration === generation) {
+			this.cachedAgents = agents;
+		}
 		return agents;
 	}
 
 	/**
-	 * Get a specific agent by ID
+	 * The `which` / `where` lookup the last detection ran for an agent, or
+	 * undefined when detection did not need one (found by direct probe or at a
+	 * valid custom path). Its `searchedPath` includes login-shell additions.
+	 */
+	getLookupAttempt(agentId: string): BinaryLookupAttempt | undefined {
+		return this.lookupAttempts.get(agentId);
+	}
+
+	/**
+	 * Get a specific agent by ID.
+	 * Probes only the requested agent when the full catalog is not cached yet so
+	 * startup validation of one provider does not spawn probes for unrelated CLIs.
 	 */
 	async getAgent(agentId: string): Promise<AgentConfig | null> {
-		const agents = await this.detectAgents();
-		return agents.find((a) => a.id === agentId) || null;
+		if (this.cachedAgents) {
+			return this.cachedAgents.find((a) => a.id === agentId) || null;
+		}
+		const singleCached = this.singleAgentCache.get(agentId);
+		if (singleCached) {
+			return singleCached;
+		}
+		const agentDef = AGENT_DEFINITIONS.find((a) => a.id === agentId);
+		if (!agentDef) {
+			return null;
+		}
+		return this.detectSingleAgentDef(agentDef, getExpandedEnv());
+	}
+
+	/**
+	 * Return IDs of agents already detected as available without spawning any probes.
+	 */
+	getCachedAvailableAgentIds(): string[] {
+		if (!this.cachedAgents) return [];
+		return this.cachedAgents.filter((a) => a.available).map((a) => a.id);
 	}
 
 	/**
 	 * Clear the cache (useful if PATH changes)
 	 */
 	clearCache(): void {
+		this.detectionGeneration++;
 		this.cachedAgents = null;
+		this.detectionInProgress = null;
+		this.singleAgentCache.clear();
+		this.singleAgentInProgress.clear();
+		this.lookupAttempts = new Map();
 	}
 
 	/**
 	 * Clear the model cache for a specific agent or all agents
 	 */
 	clearModelCache(agentId?: string): void {
+		if (!agentId || agentId === 'antigravity') {
+			this.antigravityCatalog = null;
+			this.antigravityGeneration++;
+			this.antigravityRead = null;
+		}
 		if (agentId) {
-			this.modelCache.delete(agentId);
+			for (const key of this.modelCache.keys()) {
+				if (key === agentId || key.startsWith(`${agentId}:`)) this.modelCache.delete(key);
+			}
 			// Also clear config option caches for this agent
 			for (const key of this.configOptionCache.keys()) {
 				if (key.startsWith(`${agentId}:`)) {
@@ -616,7 +787,20 @@ export class AgentDetector {
 	 * @param forceRefresh - If true, bypass cache and fetch fresh model list
 	 * @returns Array of model names, or empty array if agent doesn't support model discovery
 	 */
-	async discoverModels(agentId: string, forceRefresh = false): Promise<string[]> {
+	async discoverModels(
+		agentId: string,
+		forceRefresh = false,
+		context?: ModelDiscoveryContext
+	): Promise<string[]> {
+		if (agentId === 'grok') {
+			return (
+				await this.discoverGrokOptions(
+					context ?? this.deps.modelDiscoveryContext?.(agentId),
+					'model',
+					forceRefresh
+				)
+			).options;
+		}
 		const agent = await this.getAgent(agentId);
 
 		if (!agent || !agent.available) {
@@ -639,20 +823,171 @@ export class AgentDetector {
 			}
 		}
 
-		// Run agent-specific model discovery command
+		// Run agent-specific model discovery command. The model and effort menus
+		// share one `agy models` read, so a forced refresh of either drops both.
+		if (forceRefresh && agentId === 'antigravity') this.clearModelCache('antigravity');
+		const antigravityGeneration = this.antigravityGeneration;
 		const models = await this.runModelDiscovery(agentId, agent);
 
-		// A transient `omp models --json` failure returns an empty list. Don't cache
-		// that, or the picker stays empty for the whole TTL even after the CLI
-		// recovers; let the next call retry. (omp always has a non-empty catalog.)
-		if (agentId === 'omp' && models.length === 0) {
+		// A transient `omp models --json` / `kilo models` failure returns an empty
+		// list. Don't cache that, or the picker stays empty for the whole TTL even
+		// after the CLI recovers; let the next call retry. (Both always have a
+		// non-empty catalog on a working install, so empty means failure. So does
+		// `droid exec --help`, which lists the built-in models signed in or not.)
+		if (
+			(agentId === 'omp' || agentId === 'kilo' || agentId === 'factory-droid') &&
+			models.length === 0
+		) {
+			return models;
+		}
+		// Same for a failed `agy models` (signed out, CLI updating), and for a read
+		// a refresh overtook: retry next time rather than cache a stale menu.
+		if (agentId === 'antigravity' && !this.antigravityCatalogCurrent(antigravityGeneration)) {
 			return models;
 		}
 
 		// Cache the results
-		this.modelCache.set(agentId, { models, timestamp: Date.now() });
+		this.modelCache.set(agentId, { models, timestamp: this.menuCacheTimestamp(agentId) });
 
 		return models;
+	}
+
+	/** Typed selected-context discovery keeps empty catalogs distinct from unavailable metadata. */
+	async discoverGrokOptions(
+		context: ModelDiscoveryContext | undefined,
+		optionKey = 'model',
+		forceRefresh = false
+	): Promise<AgentDiscoveryResult> {
+		const isModel = optionKey === 'model';
+		const isEffort = optionKey === 'effort' || optionKey === 'reasoningEffort';
+		const configuredValue = (
+			isModel ? context?.model : isEffort ? context?.effort : undefined
+		)?.trim();
+		const fallback = (reason: AgentDiscoveryResult['reason']): AgentDiscoveryResult => ({
+			status: configuredValue ? 'configured-fallback' : 'unavailable',
+			options: configuredValue ? [configuredValue] : [],
+			configuredValue: configuredValue || undefined,
+			reason,
+		});
+		if (!context) return fallback('missing-context');
+		if (context.target.kind !== 'local') return fallback('remote-unqualified');
+		if (!path.isAbsolute(context.cwd)) return fallback('missing-context');
+		if (!isModel && !isEffort) return fallback('metadata-unavailable');
+		if (context.signal?.aborted) return fallback('discovery-unavailable');
+		try {
+			const readObservation = this.deps.grokAcpObservation;
+			// Pre-turn discovery has no contained probe route. Even --version remains
+			// refused by runProviderProbe (grok-probe.ts); do not create a second spawn path.
+			// Without an owned observation the account's models_cache.json, which the
+			// binary itself maintains, is the only menu and window source.
+			context = { ...context, environment: structuredClone(context.environment) };
+			const customPath = context.customPath?.trim() || this.customPaths.grok?.trim();
+			const binary = customPath
+				? await checkCustomPath(customPath)
+				: await checkBinaryExists('grok');
+			if (context.signal?.aborted) return fallback('discovery-unavailable');
+			if (!binary.exists || !binary.path) return fallback('executable-context-unavailable');
+			const command = binary.path;
+			const env = buildAgentEnvironment({
+				...context.environment,
+				extraPathDirs: [path.dirname(command), ...(context.environment.extraPathDirs ?? [])],
+			});
+			const accountDir = resolveAgentAccountDir(
+				{ toolType: 'grok' },
+				{ env, homeDir: os.homedir() }
+			) as string;
+			env.GROK_HOME = accountDir;
+			const accountKey = resolveAgentAccountKey('grok', { GROK_HOME: accountDir }, os.homedir());
+			const cacheRead = readGrokModelsCache(accountDir);
+			recordGrokAccountContextWindows(accountKey, cacheRead, { selectedModel: context.model });
+			const discovered = (values: string[]): AgentDiscoveryResult => {
+				const stale = configuredValue && !values.includes(configuredValue);
+				return {
+					status: stale ? 'configured-fallback' : 'discovered',
+					options: [...new Set([...values, ...(configuredValue ? [configuredValue] : [])])],
+					configuredValue: configuredValue || undefined,
+					...(stale ? { reason: 'metadata-unavailable' as const } : {}),
+				};
+			};
+			const fromCache = (
+				reason: AgentDiscoveryResult['reason'] = 'discovery-unavailable'
+			): AgentDiscoveryResult => {
+				const values = grokCacheOptions(cacheRead, isModel, context?.model);
+				return values ? discovered(values) : fallback(reason);
+			};
+			const launch = { command, env, cwd: context.cwd };
+			const owned = readObservation?.(structuredClone({ ...launch, model: context.model }));
+			if (context.signal?.aborted) return fallback('discovery-unavailable');
+			if (!owned) return fromCache();
+			const {
+				observation,
+				agentVersion,
+				configGeneration,
+				launch: actualLaunch,
+			} = structuredClone(owned);
+			const { configuration, observedAt } = observation;
+			if (
+				canonicalJson(actualLaunch) !== canonicalJson(launch) ||
+				observation.cwd !== context.cwd ||
+				!agentVersion?.trim() ||
+				configuration.agentVersion !== agentVersion ||
+				!configGeneration?.trim() ||
+				(context.configGeneration !== undefined && context.configGeneration !== configGeneration) ||
+				!observation.account?.trim() ||
+				!observation.host?.trim() ||
+				!observation.processGeneration?.trim() ||
+				!observation.sessionId?.trim() ||
+				!Number.isFinite(observedAt) ||
+				observedAt > Date.now() ||
+				Date.now() - observedAt >= this.modelCacheTtlMs
+			)
+				return fromCache();
+			// The observation names the account's current model; with none configured
+			// it is the default whose cached window the gauge may use.
+			if (!context.model?.trim() && configuration.model?.trim())
+				recordGrokAccountContextWindows(accountKey, cacheRead, {
+					observedDefaultModel: configuration.model,
+				});
+			// Only hashes/menus enter the existing ephemeral caches. Each read still
+			// requires a current host receipt, even when a matching cache entry exists.
+			const key = `grok:${createHash('sha256')
+				.update(
+					canonicalJson({
+						launch,
+						agentVersion,
+						configGeneration,
+						observation,
+						selectedModel: context.model,
+					})
+				)
+				.digest('hex')}`;
+			const modelSelector = configuration.configOptions.find(({ id }) => id === 'model');
+			const effortSelector = configuration.configOptions.find(
+				({ id }) => id === 'reasoning_effort'
+			);
+			const models =
+				observation.models?.availableModels.map(({ modelId }) => modelId) ??
+				modelSelector?.options.map(({ value }) => value);
+			const efforts =
+				configuration.model && (!context.model || context.model === configuration.model)
+					? effortSelector?.options.map(({ value }) => value)
+					: undefined;
+			const cached = isModel
+				? this.modelCache.get(key)?.models
+				: this.configOptionCache.get(key)?.options;
+			// Replace both menus together, including absence after a model change.
+			this.clearModelCache('grok');
+			if (models !== undefined) this.modelCache.set(key, { models, timestamp: observedAt });
+			if (efforts !== undefined)
+				this.configOptionCache.set(key, { options: efforts, timestamp: observedAt });
+			const values = !forceRefresh && cached !== undefined ? cached : isModel ? models : efforts;
+			if (values === undefined) return fromCache('metadata-unavailable');
+			return discovered(values);
+		} catch {
+			// Never expose native diagnostics, receipt keys or credential-bearing contexts.
+			logger.debug('Grok discovery unavailable: owned observation unavailable', LOG_CONTEXT);
+			return fallback('discovery-unavailable');
+		}
 	}
 
 	/**
@@ -812,27 +1147,56 @@ export class AgentDetector {
 					return models;
 				}
 
+				case 'kilo': {
+					// Kilo: `kilo models` prints one model per line, same as OpenCode.
+					// Unlike OpenCode this does not also read kilo.json - config-file
+					// discovery is OpenCode-only for now, so a provider defined purely in
+					// config still has to be typed into the Model field by hand.
+					const result = await execFileNoThrow(command, ['models'], undefined, env);
+
+					if (result.exitCode !== 0) {
+						logger.warn(
+							`Model discovery failed for ${agentId}: exit code ${result.exitCode}`,
+							LOG_CONTEXT,
+							{ stderr: result.stderr }
+						);
+						return [];
+					}
+
+					const models = result.stdout
+						.split('\n')
+						.map((line) => line.trim())
+						.filter((line) => line.length > 0);
+
+					logger.info(`Discovered ${models.length} models for ${agentId}`, LOG_CONTEXT, {
+						models,
+					});
+					return models;
+				}
+
+				case 'antigravity': {
+					const catalog = await this.readAntigravityCatalog(command, env);
+					logger.info(
+						`Discovered ${catalog?.models.length ?? 0} models for ${agentId} from \`agy models\``,
+						LOG_CONTEXT
+					);
+					return catalog?.models ?? [];
+				}
+
 				case 'copilot-cli': {
 					// Copilot CLI: fetch available models from models.dev API (github-copilot
 					// provider) and merge with the user's configured model from
 					// ~/.copilot/config.json. Falls back to just the configured model if the
 					// API is unavailable.
-					const userModel = readCopilotConfiguredModel();
 					const apiModels = await fetchCopilotModelsFromApi();
-
+					const models = copilotModelList(apiModels, readCopilotConfiguredModel());
 					if (apiModels !== null) {
-						const models = [...apiModels];
-						if (userModel && !models.includes(userModel)) {
-							models.unshift(userModel);
-						}
 						logger.info(
 							`Discovered ${models.length} models for ${agentId} from models.dev`,
 							LOG_CONTEXT
 						);
-						return models;
 					}
-
-					return userModel ? [userModel] : [];
+					return models;
 				}
 
 				case 'omp': {
@@ -859,13 +1223,9 @@ export class AgentDetector {
 						);
 						return [];
 					}
-					let parsed: {
-						models?: Array<{ id?: string; selector?: string; contextWindow?: number }>;
-					};
+					let ompParsed: ReturnType<typeof parseOmpModelsJson>;
 					try {
-						parsed = parseJsonWithBom<{
-							models?: Array<{ id?: string; selector?: string; contextWindow?: number }>;
-						}>(result.stdout);
+						ompParsed = parseOmpModelsJson(result.stdout);
 					} catch (parseError) {
 						captureException(parseError, {
 							operation: 'agent:modelDiscovery',
@@ -880,77 +1240,42 @@ export class AgentDetector {
 					// can resolve a model's real window without a second fetch. Key it to
 					// the default identity (this binary, no env overrides) so it warms
 					// only same-config sessions; custom-path/env sessions prime their own.
-					setOmpModelCatalog(parsed.models ?? [], computeOmpCatalogKey(command, undefined));
-					const seen = new Set<string>();
-					const models: string[] = [];
-					for (const entry of parsed.models ?? []) {
-						const modelId = entry.selector || entry.id;
-						if (modelId && !seen.has(modelId)) {
-							seen.add(modelId);
-							models.push(modelId);
-						}
-					}
-					logger.info(`Discovered ${models.length} models for ${agentId}`, LOG_CONTEXT);
-					return models;
+					setOmpModelCatalog(ompParsed.entries, computeOmpCatalogKey(command, undefined));
+					logger.info(`Discovered ${ompParsed.models.length} models for ${agentId}`, LOG_CONTEXT);
+					return ompParsed.models;
 				}
 
-				case 'grok': {
-					// Grok: read models_cache.json under GROK_HOME (default ~/.grok).
-					// Unlike Codex's `models` array, Grok's `models` is an object map
-					// keyed by model ID, each entry wrapping an `info` object that
-					// carries a `hidden` flag.
-					try {
-						const grokHome = process.env.GROK_HOME?.trim() || path.join(os.homedir(), '.grok');
-						const cachePath = path.join(grokHome, 'models_cache.json');
-						const cacheContent = fs.readFileSync(cachePath, 'utf8');
-						const cache = parseJsonWithBom<{
-							models?: Record<string, { info?: { id?: string; hidden?: boolean } }>;
-						}>(cacheContent);
-						if (cache.models && typeof cache.models === 'object') {
-							const models = Object.entries(cache.models)
-								.filter(([, entry]) => entry?.info?.hidden !== true)
-								.map(([id, entry]) => entry?.info?.id || id);
-							if (models.length > 0) {
-								logger.info(
-									`Discovered ${models.length} models for ${agentId} from models_cache.json`,
-									LOG_CONTEXT,
-									{ models }
-								);
-								return models;
-							}
-						}
-					} catch {
-						logger.debug('Could not read Grok models_cache.json for model discovery', LOG_CONTEXT);
-					}
-
-					// Fallback: parse `grok models` output. Model lines are bulleted, e.g.
-					//   * grok-4.5 (default)
-					//   - grok-composer-2.5-fast
-					const result = await execFileNoThrow(command, ['models'], undefined, env);
-					if (result.exitCode === 0) {
-						const models: string[] = [];
-						for (const line of result.stdout.split('\n')) {
-							const match = line.match(/^\s*[*-]\s+(\S+)/);
-							if (match && !models.includes(match[1])) {
-								models.push(match[1]);
-							}
-						}
-						if (models.length > 0) {
-							logger.info(
-								`Discovered ${models.length} models for ${agentId} from \`grok models\``,
-								LOG_CONTEXT,
-								{ models }
-							);
-							return models;
-						}
-					} else {
+				case 'pi':
+				case 'factory-droid': {
+					// Neither has a `models` subcommand (both would run `models` as a
+					// prompt); each prints its list from a flag that never starts a turn.
+					// Pi writes its table to stderr, so both streams are parsed.
+					const isPi = agentId === 'pi';
+					const result = await execFileNoThrow(
+						command,
+						[...(isPi ? PI_LIST_MODELS_ARGS : DROID_LIST_MODELS_ARGS)],
+						undefined,
+						{ env, input: '', timeout: CLI_MODEL_LIST_TIMEOUT_MS }
+					);
+					const output = `${result.stdout}\n${result.stderr}`;
+					const models = isPi ? parsePiModelList(output) : parseDroidModelList(output);
+					if (result.exitCode !== 0 && models.length === 0) {
 						logger.warn(
 							`CLI model discovery failed for ${agentId}: exit code ${result.exitCode}`,
 							LOG_CONTEXT,
 							{ stderr: result.stderr }
 						);
 					}
-					return [];
+					logger.info(`Discovered ${models.length} models for ${agentId}`, LOG_CONTEXT);
+					return models;
+				}
+
+				case 'qwen3-coder':
+				case 'hermes': {
+					// No listing command either; both keep their list on disk.
+					const models = agentId === 'hermes' ? readHermesModelList(env) : readQwenModelList(env);
+					logger.info(`Discovered ${models.length} models for ${agentId}`, LOG_CONTEXT);
+					return models;
 				}
 
 				default:
@@ -966,6 +1291,64 @@ export class AgentDetector {
 	}
 
 	/**
+	 * Read `agy models` once per cache window, shared by the model and effort
+	 * menus. A failed or empty read is not cached, so a CLI that was mid-update or
+	 * signed out is asked again next time; an expired catalogue is dropped before
+	 * the refresh so it cannot stand in for a failed one. A read that a cache
+	 * clear overtook does not write its result.
+	 */
+	private readAntigravityCatalog(
+		command: string,
+		env: NodeJS.ProcessEnv
+	): Promise<AntigravityModelCatalog | null> {
+		const cached = this.antigravityCatalog;
+		if (cached && Date.now() - cached.timestamp < this.modelCacheTtlMs) {
+			return Promise.resolve(cached.catalog);
+		}
+		this.antigravityCatalog = null;
+		if (this.antigravityRead) return this.antigravityRead;
+		const generation = this.antigravityGeneration;
+		const read = (async () => {
+			const result = await execFileNoThrow(command, ['models'], undefined, env);
+			if (result.exitCode !== 0) {
+				logger.warn(
+					`CLI model discovery failed for antigravity: exit code ${result.exitCode}`,
+					LOG_CONTEXT,
+					{ stderr: result.stderr }
+				);
+				return null;
+			}
+			const catalog = parseAntigravityModelList(result.stdout);
+			if (catalog.models.length === 0) return null;
+			if (generation === this.antigravityGeneration) {
+				this.antigravityCatalog = { catalog, timestamp: Date.now() };
+			}
+			return catalog;
+		})().finally(() => {
+			if (this.antigravityRead === read) this.antigravityRead = null;
+		});
+		this.antigravityRead = read;
+		return read;
+	}
+
+	/**
+	 * When a menu cache entry starts aging. Antigravity's model and effort menus
+	 * are derived from one `agy models` read, so they carry that read's time and
+	 * expire with it; a menu derived late in the catalogue's window must not
+	 * outlive it while a sibling menu has already moved to a newer read.
+	 */
+	private menuCacheTimestamp(agentId: string): number {
+		return agentId === 'antigravity' && this.antigravityCatalog
+			? this.antigravityCatalog.timestamp
+			: Date.now();
+	}
+
+	/** True when menus read under `generation` came from the current catalogue. */
+	private antigravityCatalogCurrent(generation: number): boolean {
+		return this.antigravityCatalog !== null && generation === this.antigravityGeneration;
+	}
+
+	/**
 	 * Discover available values for a dynamic select config option.
 	 * Returns an array of option values, or empty array if discovery is not supported.
 	 *
@@ -976,8 +1359,18 @@ export class AgentDetector {
 	async discoverConfigOptions(
 		agentId: string,
 		optionKey: string,
-		forceRefresh = false
+		forceRefresh = false,
+		context?: ModelDiscoveryContext
 	): Promise<string[]> {
+		if (agentId === 'grok') {
+			if (!['model', 'effort', 'reasoningEffort'].includes(optionKey)) return [];
+			const result = await this.discoverGrokOptions(
+				context ?? this.deps.modelDiscoveryContext?.(agentId),
+				optionKey,
+				forceRefresh
+			);
+			return ['', ...result.options];
+		}
 		const agent = await this.getAgent(agentId);
 
 		if (!agent || !agent.available) {
@@ -993,8 +1386,16 @@ export class AgentDetector {
 			}
 		}
 
+		if (forceRefresh && agentId === 'antigravity') this.clearModelCache('antigravity');
+		const antigravityGeneration = this.antigravityGeneration;
 		const options = await this.runConfigOptionDiscovery(agentId, optionKey);
-		this.configOptionCache.set(cacheKey, { options, timestamp: Date.now() });
+		// A failed `agy models` read falls back to the static menu, and a read a
+		// refresh overtook is stale; keep both uncached so the next request asks
+		// the current catalogue.
+		if (agentId === 'antigravity' && !this.antigravityCatalogCurrent(antigravityGeneration)) {
+			return options;
+		}
+		this.configOptionCache.set(cacheKey, { options, timestamp: this.menuCacheTimestamp(agentId) });
 		return options;
 	}
 
@@ -1079,20 +1480,11 @@ export class AgentDetector {
 					if (optionKey === 'reasoningEffort') {
 						// Codex: read reasoning levels from ~/.codex/models_cache.json
 						try {
-							const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-							const cachePath = path.join(codexHome, 'models_cache.json');
-							const cacheContent = fs.readFileSync(cachePath, 'utf8');
-							const cache = parseJsonWithBom<{
-								models?: Array<{
-									visibility?: string;
-									supported_reasoning_levels?: Array<{ effort?: string }>;
-								}>;
-							}>(cacheContent);
-							if (Array.isArray(cache.models)) {
+							const visibleModels = readCodexModelsCacheFile();
+							if (visibleModels) {
 								// Collect union of all reasoning levels across visible models
 								const levelSet = new Set<string>();
-								for (const model of cache.models) {
-									if (model.visibility === 'hide') continue;
+								for (const model of visibleModels) {
 									for (const rl of model.supported_reasoning_levels || []) {
 										if (rl.effort) levelSet.add(rl.effort);
 									}
@@ -1123,16 +1515,18 @@ export class AgentDetector {
 					break;
 				}
 
-				case 'grok': {
-					if (optionKey === 'model') {
-						// Reuse model discovery (~/.grok/models_cache.json with a
-						// `grok models` CLI fallback). Empty string = use grok's default
-						// model. When discovery returns nothing (fresh install, CLI
-						// unavailable), fall through to the static options below.
-						const models = await this.discoverModels(agentId);
-						if (models.length > 0) {
-							return ['', ...models];
-						}
+				case 'antigravity': {
+					if (optionKey === 'effort') {
+						// The efforts any model offers, read off the `agy models` suffixes.
+						// A per-model subset is enforced at launch by the CLI itself, and a
+						// refusal there is recognized by effortRejection.ts.
+						const agent = await this.getAgent(agentId);
+						const catalog = await this.readAntigravityCatalog(
+							agent?.path || agent?.command || 'agy',
+							getExpandedEnv()
+						);
+						const levels = catalog ? antigravityEffortUnion(catalog) : [];
+						if (levels.length > 0) return ['', ...levels];
 					}
 					break;
 				}

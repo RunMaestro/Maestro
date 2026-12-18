@@ -11,6 +11,11 @@
  * and a body that cannot be read, or a compressor that fails, goes out exactly
  * as it arrived.
  *
+ * Then observation: the hook that hands a read request to the read-opportunity
+ * observer runs after the body is on its way, never changes what is sent or
+ * answered, and is offered only requests the proxy read. With the real observer
+ * behind it, what it reports is potential and apart from what the proxy removed.
+ *
  * Then background routing: a side request on the provider's small model goes
  * to the agent's target with the target's key and model and nothing of the
  * provider's, every sign of a turn keeps a request on the provider byte for
@@ -19,6 +24,17 @@
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
+
+// The real observer reaches the analyzer, which reaches the compressor's imports.
+vi.mock('electron', () => ({ app: { getPath: () => '/tmp/token-proxy-server-unused' } }));
+vi.mock('../../../../main/utils/logger', () => ({
+	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+vi.mock('../../../../main/prompt-manager', () => ({
+	getPrompt: vi.fn((id: string) => `PROMPT:${id}`),
+}));
+vi.mock('../../../../main/local-models/task-router', () => ({ runLocalTask: vi.fn() }));
+
 import * as http from 'http';
 import * as zlib from 'zlib';
 import { randomBytes } from 'crypto';
@@ -32,7 +48,17 @@ import {
 	type TokenProxyServer,
 	type TokenProxyServerOptions,
 } from '../../../../main/local-models/proxy/server';
-import type { CompressRequestResult } from '../../../../main/local-models/proxy/compress';
+import type {
+	CompressRequestResult,
+	LocalRecoveryCapability,
+} from '../../../../main/local-models/proxy/compress';
+import { createOpportunityObserver } from '../../../../main/local-models/proxy/opportunity-observer';
+import {
+	body as requestBody,
+	numbered,
+	read as readStep,
+	ROOT as WORKSPACE,
+} from '../../../helpers/proxyReadRequests';
 
 interface SeenRequest {
 	method: string;
@@ -97,7 +123,10 @@ interface RunningProxy {
 
 async function startProxy(
 	upstreams: Record<string, string>,
-	extra: Pick<TokenProxyServerOptions, 'modeFor' | 'compress' | 'backgroundRouteFor'> = {}
+	extra: Pick<
+		TokenProxyServerOptions,
+		'modeFor' | 'compress' | 'backgroundRouteFor' | 'recoveryFor' | 'observe'
+	> = {}
 ): Promise<RunningProxy> {
 	const logs: TokenProxyRequestLog[] = [];
 	const proxy = createTokenProxyServer({
@@ -167,6 +196,110 @@ function lowerNames(rawHeaders: string[]): string[] {
 }
 
 describe('token proxy server', () => {
+	describe("the provider's own usage", () => {
+		const STREAM =
+			'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":7,"cache_creation_input_tokens":40,"cache_read_input_tokens":900,"output_tokens":1}}}\n\n' +
+			'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":55}}\n\n' +
+			'event: message_stop\ndata: {"type":"message_stop"}\n\n';
+
+		it('reads it from the answer it forwards, byte for byte unchanged, in passthrough', async () => {
+			const upstream = await startUpstream((_req, res) => {
+				res.writeHead(200, { 'content-type': 'text/event-stream' });
+				res.end(STREAM);
+			});
+			const { port, logs } = await startProxy({ anthropic: upstream.origin });
+
+			const answer = await send(port, { path: '/anthropic/v1/messages', body: Buffer.from('{}') });
+
+			expect(answer.body.toString('utf-8')).toBe(STREAM);
+			await vi.waitFor(() => expect(logs).toHaveLength(1));
+			expect(logs[0].providerUsage).toEqual({
+				inputTokens: 7,
+				cacheReadTokens: 900,
+				cacheWriteTokens: 40,
+				outputTokens: 55,
+				reportedness: {
+					input: 'reported',
+					cacheRead: 'reported',
+					cacheWrite: 'reported',
+					output: 'reported',
+				},
+			});
+		});
+
+		it('says which classes the answer named, and leaves the rest unreported, byte for byte unchanged', async () => {
+			const anthropicAnswer = '{"id":"msg_1","type":"message","usage":{"output_tokens":7}}';
+			// A prompt total with no cache detail: it does not say how much was uncached.
+			const openAiAnswer =
+				'{"id":"chatcmpl_1","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":3}}';
+			const upstream = await startUpstream((req, res) => {
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(req.url?.includes('/chat/completions') ? openAiAnswer : anthropicAnswer);
+			});
+			const { port, logs } = await startProxy({
+				anthropic: upstream.origin,
+				openai: upstream.origin,
+			});
+
+			const anthropic = await send(port, {
+				path: '/anthropic/v1/messages',
+				body: Buffer.from('{}'),
+			});
+			const openAi = await send(port, {
+				path: '/openai/v1/chat/completions',
+				body: Buffer.from('{}'),
+			});
+
+			expect(anthropic.body.toString('utf-8')).toBe(anthropicAnswer);
+			expect(openAi.body.toString('utf-8')).toBe(openAiAnswer);
+			await vi.waitFor(() => expect(logs).toHaveLength(2));
+			const usageOf = (route: string) => logs.find((log) => log.route === route)?.providerUsage;
+			expect(usageOf('anthropic')).toEqual({
+				inputTokens: 0,
+				cacheReadTokens: 0,
+				cacheWriteTokens: 0,
+				outputTokens: 7,
+				reportedness: {
+					input: 'unreported',
+					cacheRead: 'unreported',
+					cacheWrite: 'unreported',
+					output: 'reported',
+				},
+			});
+			expect(usageOf('openai')).toEqual({
+				inputTokens: 0,
+				cacheReadTokens: 0,
+				cacheWriteTokens: 0,
+				outputTokens: 3,
+				reportedness: {
+					input: 'unreported',
+					cacheRead: 'unreported',
+					cacheWrite: 'not-applicable',
+					output: 'reported',
+				},
+			});
+		});
+
+		it('records none for an error answer, or a request that is not a message', async () => {
+			const upstream = await startUpstream((req, res) => {
+				if (req.url?.endsWith('/v1/messages')) {
+					res.writeHead(529, { 'content-type': 'application/json' });
+					res.end('{"type":"error","usage":{"input_tokens":5}}');
+					return;
+				}
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end('{"input_tokens":12000,"usage":{"input_tokens":1}}');
+			});
+			const { port, logs } = await startProxy({ anthropic: upstream.origin });
+
+			await send(port, { path: '/anthropic/v1/messages', body: Buffer.from('{}') });
+			await send(port, { path: '/anthropic/v1/messages/count_tokens', body: Buffer.from('{}') });
+
+			await vi.waitFor(() => expect(logs).toHaveLength(2));
+			expect(logs.map((log) => log.providerUsage)).toEqual([undefined, undefined]);
+		});
+	});
+
 	describe('streaming passthrough', () => {
 		it('delivers each server-sent event as it is written, without waiting for the end', async () => {
 			let releaseSecondEvent: () => void = () => {};
@@ -777,6 +910,45 @@ describe('token proxy server', () => {
 			expect(whole).toBe('first second');
 			expect(proxy.port()).toBeNull();
 		});
+
+		it('still knows its own Host on a kept connection after a graceful close', async () => {
+			let started: () => void = () => {};
+			const firstArrived = new Promise<void>((resolve) => {
+				started = resolve;
+			});
+			let finish: () => void = () => {};
+			const mayFinish = new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+			const upstream = await startUpstream(async (_req, res) => {
+				started();
+				await mayFinish;
+				res.end('ok');
+			});
+			const { proxy, port } = await startProxy({ anthropic: upstream.origin });
+			const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+			cleanups.push(async () => agent.destroy());
+			const send = () =>
+				new Promise<{ status?: number; reused: boolean }>((resolve, reject) => {
+					const req = http.request(
+						{ host: '127.0.0.1', port, method: 'POST', path: '/anthropic/v1/messages', agent },
+						(res) => {
+							res.resume();
+							res.on('end', () => resolve({ status: res.statusCode, reused: req.reusedSocket }));
+						}
+					);
+					req.on('error', reject);
+					req.end('{}');
+				});
+
+			const first = send();
+			await firstArrived;
+			void proxy.close();
+			finish();
+
+			expect((await first).status).toBe(200);
+			expect(await send()).toEqual({ status: 200, reused: true });
+		});
 	});
 });
 
@@ -798,6 +970,7 @@ describe('token proxy server, compress mode', () => {
 					]
 				: [],
 			stats: {
+				protected: 0,
 				candidates: 1,
 				belowThreshold: 0,
 				compressed: changed ? 1 : 0,
@@ -805,7 +978,19 @@ describe('token proxy server, compress mode', () => {
 				cacheHits: 0,
 				originalTokens: changed ? 2000 : 0,
 				compressedTokens: changed ? 200 : 0,
-				compressors: { json: 0, logs: changed ? 1 : 0, 'long-lines': 0, model: 0 },
+				compressors: {
+					json: 0,
+					logs: changed ? 1 : 0,
+					'long-lines': 0,
+					model: 0,
+					'git-status': 0,
+					'git-log': 0,
+					search: 0,
+					'test-output': 0,
+					'build-output': 0,
+					'lint-output': 0,
+					'json-table': 0,
+				},
 				modelFailures: 0,
 				storeFailures: 0,
 			},
@@ -822,6 +1007,202 @@ describe('token proxy server, compress mode', () => {
 		'Content-Length',
 		String(body.length),
 	];
+
+	it.each(['compress', 'compress-early'] as const)(
+		'passes host-resolved evidence in %s without forwarding the binding prefix',
+		async (mode) => {
+			const recovery: LocalRecoveryCapability = {
+				kind: 'local-posix-cli',
+				environmentId: 'e'.repeat(64),
+				runtimePath: '/runtime',
+				cliPath: '/maestro-cli.js',
+				dataDir: '/archive',
+			};
+			const binding = 'a'.repeat(64);
+			const upstream = await startUpstream((_req, res) => {
+				res.writeHead(429);
+				res.write('retry');
+				res.end(' later');
+			});
+			const compress = vi.fn(async (_kind: string, text: string) => compressResult(text, false));
+			const recoveryFor = vi.fn(() => recovery);
+			const { port, logs } = await startProxy(
+				{
+					anthropic: upstream.origin,
+					openai: upstream.origin,
+					chatgpt: upstream.origin + '/backend-api/codex',
+				},
+				{ modeFor: () => mode, compress, recoveryFor }
+			);
+			for (const [route, suffix, kind, base] of [
+				['anthropic', '/v1/messages', 'anthropic-messages', ''],
+				['openai', '/v1/responses', 'openai-responses', ''],
+				['chatgpt', '/responses', 'openai-responses', '/backend-api/codex'],
+			]) {
+				const body = Buffer.from(original);
+				const response = await send(port, {
+					path: `/agent/a%20b/launch/${binding}/${route}${suffix}?beta=%2f&x=a%20b&x=`,
+					headers: jsonHeaders(body),
+					body,
+				});
+				expect(response.status).toBe(429);
+				expect(response.body.toString()).toBe('retry later');
+				expect(recoveryFor).toHaveBeenLastCalledWith(
+					expect.objectContaining({ agentId: 'a b', launchBinding: binding, route, kind })
+				);
+				expect(compress).toHaveBeenLastCalledWith(kind, original, {
+					early: mode === 'compress-early',
+					recovery,
+				});
+				expect(upstream.seen.at(-1)).toMatchObject({
+					url: `${base}${suffix}?beta=%2f&x=a%20b&x=`,
+					body,
+				});
+			}
+			await vi.waitFor(() => expect(logs).toHaveLength(3));
+			expect(JSON.stringify(logs)).not.toContain(binding);
+			expect(JSON.stringify(logs)).not.toContain('/archive');
+		}
+	);
+
+	it('ignores client capability claims and keeps unknown bindings without recovery', async () => {
+		const upstream = await startUpstream((_req, res) => res.end('ok'));
+		const compress = vi.fn(async (_kind: string, text: string) => compressResult(text, false));
+		const recoveryFor = vi.fn(() => undefined);
+		const { port } = await startProxy(
+			{ anthropic: upstream.origin },
+			{ modeFor: () => 'compress', compress, recoveryFor }
+		);
+		const text = JSON.stringify({
+			recovery: { kind: 'local-posix-cli', environmentId: 'e'.repeat(64) },
+			launchBinding: 'a'.repeat(64),
+			messages: [],
+		});
+		const body = Buffer.from(text);
+		for (const path of [
+			'/anthropic/v1/messages',
+			'/agent/a/anthropic/v1/messages',
+			`/agent/a/launch/${'a'.repeat(64)}/anthropic/v1/messages`,
+		]) {
+			await send(port, { path, headers: [...jsonHeaders(body), 'X-Maestro-Recovery', text], body });
+			expect(compress).toHaveBeenLastCalledWith('anthropic-messages', text, { early: false });
+			expect(upstream.seen.at(-1)?.body.equals(body)).toBe(true);
+		}
+		expect(recoveryFor).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not resolve recovery for passthrough or non-message requests', async () => {
+		const upstream = await startUpstream((_req, res) => res.end('ok'));
+		const recoveryFor = vi.fn();
+		const compress = vi.fn();
+		let mode: 'passthrough' | 'compress' = 'passthrough';
+		const { port } = await startProxy(
+			{ anthropic: upstream.origin },
+			{ modeFor: () => mode, compress, recoveryFor }
+		);
+		const prefix = `/agent/a/launch/${'a'.repeat(64)}/anthropic`;
+		const body = Buffer.from(original);
+		await send(port, { path: prefix + '/v1/messages', headers: jsonHeaders(body), body });
+		mode = 'compress';
+		await send(port, {
+			path: prefix + '/v1/messages/count_tokens',
+			headers: jsonHeaders(body),
+			body,
+		});
+		expect(compress).not.toHaveBeenCalled();
+		expect(recoveryFor).not.toHaveBeenCalled();
+	});
+
+	it('forwards original bytes if host capability resolution fails', async () => {
+		const upstream = await startUpstream((_req, res) => res.end('ok'));
+		const compress = vi.fn();
+		const { port, logs } = await startProxy(
+			{ anthropic: upstream.origin },
+			{
+				modeFor: () => 'compress',
+				compress,
+				recoveryFor: () => {
+					throw new Error('lookup unavailable');
+				},
+			}
+		);
+		const body = Buffer.from(original);
+		await send(port, {
+			path: `/agent/a/launch/${'a'.repeat(64)}/anthropic/v1/messages`,
+			headers: jsonHeaders(body),
+			body,
+		});
+		expect(upstream.seen[0].body.equals(body)).toBe(true);
+		expect(compress).not.toHaveBeenCalled();
+		await vi.waitFor(() => expect(logs).toHaveLength(1));
+		expect(logs[0].compression).toMatchObject({
+			changed: false,
+			skipped: 'failed',
+			error: 'lookup unavailable',
+		});
+	});
+
+	it('looks up recovery after buffering so revocation during upload supplies no capability', async () => {
+		const upstream = await startUpstream((_req, res) => res.end('ok'));
+		let active = true;
+		let arrived!: () => void;
+		const began = new Promise<void>((resolve) => {
+			arrived = resolve;
+		});
+		const recovery: LocalRecoveryCapability = {
+			kind: 'local-posix-cli',
+			environmentId: 'e'.repeat(64),
+			runtimePath: '/runtime',
+			cliPath: '/maestro-cli.js',
+			dataDir: '/archive',
+		};
+		const recoveryFor = vi.fn(() => (active ? recovery : undefined));
+		const compress = vi.fn(async (_kind: string, text: string) => compressResult(text, false));
+		const { port } = await startProxy(
+			{ anthropic: upstream.origin },
+			{
+				modeFor: () => {
+					arrived();
+					return 'compress';
+				},
+				compress,
+				recoveryFor,
+			}
+		);
+		const body = Buffer.from(original);
+		let request!: http.ClientRequest;
+		const finished = new Promise<void>((resolve, reject) => {
+			request = http.request(
+				{
+					host: '127.0.0.1',
+					port,
+					method: 'POST',
+					path: `/agent/a/launch/${'a'.repeat(64)}/anthropic/v1/messages`,
+					headers: [...jsonHeaders(body), 'Host', `127.0.0.1:${port}`],
+					agent: false,
+				},
+				(res) => {
+					res.resume();
+					res.on('end', resolve);
+					res.on('error', reject);
+				}
+			);
+			request.on('error', reject);
+			request.write(body.subarray(0, 1));
+		});
+		try {
+			await began;
+			expect(recoveryFor).not.toHaveBeenCalled();
+			active = false;
+			request.end(body.subarray(1));
+			await finished;
+			expect(recoveryFor).toHaveBeenCalledTimes(1);
+			expect(compress).toHaveBeenLastCalledWith('anthropic-messages', original, { early: false });
+			expect(upstream.seen[0].body.equals(body)).toBe(true);
+		} finally {
+			request.destroy();
+		}
+	});
 
 	it('tells the compressor when the agent chose to compress early', async () => {
 		const upstream = await startUpstream((_req, res) => res.end('ok'));
@@ -1090,6 +1471,42 @@ describe('token proxy server, compress mode', () => {
 		});
 	});
 
+	it('credits no compression to a request that failed after the compressor had returned', async () => {
+		const upstream = await startUpstream((_req, res) => res.end('ok'));
+		// The compressor reports a shortened body, and then the result cannot be turned into bytes.
+		const compress = vi.fn(async () => ({
+			...compressResult(shortened, true),
+			body: 42 as unknown as string,
+		}));
+		const { port, logs } = await startProxy(
+			{ anthropic: upstream.origin },
+			{ modeFor: () => 'compress', compress }
+		);
+		const body = Buffer.from(original, 'utf-8');
+
+		const answer = await send(port, {
+			path: '/agent/a/anthropic/v1/messages',
+			headers: jsonHeaders(body),
+			body,
+		});
+
+		expect(answer.status).toBe(200);
+		expect(upstream.seen[0].body.equals(body)).toBe(true);
+		await vi.waitFor(() => expect(logs).toHaveLength(1));
+		expect(logs[0].sentBytes).toBe(body.length);
+		const estimate = Math.ceil(original.length / 4);
+		expect(logs[0].compression).toMatchObject({
+			skipped: 'failed',
+			changed: false,
+			originalTokens: estimate,
+			// The request went out whole, so it is the same estimate before and after.
+			sentTokens: estimate,
+		});
+		// What the compressor counted before the failure describes a body that did not go out.
+		expect(logs[0].compression).not.toHaveProperty('stats');
+		expect(logs[0].compression).not.toHaveProperty('blocks');
+	});
+
 	it('is a passthrough when no compressor was given, whatever the mode', async () => {
 		const upstream = await startUpstream((_req, res) => res.end('ok'));
 		const { port, logs } = await startProxy(
@@ -1127,6 +1544,255 @@ describe('token proxy server, compress mode', () => {
 		expect(JSON.parse(answer.body.toString()).error.code).toBe('upstream-unreachable');
 		await vi.waitFor(() => expect(logs).toHaveLength(1));
 		expect(logs[0].outcome).toBe('upstream-failed');
+	});
+
+	describe('observation', () => {
+		/** Let the turns the server defers to run. */
+		const flush = async (): Promise<void> => {
+			for (let turn = 0; turn < 3; turn++) await new Promise((resolve) => setImmediate(resolve));
+		};
+
+		it('offers a request as the agent sent it and as the proxy sent it on', async () => {
+			const upstream = await startUpstream((_req, res) => res.end('ok'));
+			const observe = vi.fn();
+			let changed = true;
+			const compress = vi.fn(async (_kind: string, text: string) =>
+				changed ? compressResult(shortened, true) : compressResult(text, false)
+			);
+			const { port } = await startProxy(
+				{ anthropic: upstream.origin },
+				{ modeFor: () => 'compress', compress, observe }
+			);
+			const body = Buffer.from(original, 'utf-8');
+			const post = () =>
+				send(port, {
+					path: '/agent/agent-1/anthropic/v1/messages',
+					headers: jsonHeaders(body),
+					body,
+				});
+
+			await post();
+			await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(1));
+			expect(observe).toHaveBeenLastCalledWith({
+				kind: 'anthropic-messages',
+				route: 'anthropic',
+				agentId: 'agent-1',
+				sent: original,
+				forwarded: shortened,
+			});
+
+			changed = false;
+			await post();
+			await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(2));
+			const second = observe.mock.calls[1][0];
+			expect(second.sent).toBe(original);
+			expect(second.forwarded).toBe(second.sent);
+		});
+
+		it('changes nothing about a request: same bytes, headers, answer and log, even from a hook that never returns', async () => {
+			const upstream = await startUpstream((_req, res) => res.end('ok'));
+			const compress = async () => compressResult(shortened, true);
+			const hung = vi.fn(() => new Promise<void>(() => {}) as unknown as void);
+			const plain = await startProxy(
+				{ anthropic: upstream.origin },
+				{ modeFor: () => 'compress', compress }
+			);
+			const observed = await startProxy(
+				{ anthropic: upstream.origin },
+				{ modeFor: () => 'compress', compress, observe: hung }
+			);
+			const body = Buffer.from(original, 'utf-8');
+			const post = (port: number) =>
+				send(port, {
+					path: '/agent/agent-1/anthropic/v1/messages?beta=true',
+					headers: jsonHeaders(body),
+					body,
+				});
+
+			const withoutHook = await post(plain.port);
+			const withHook = await post(observed.port);
+
+			expect(hung).toHaveBeenCalledTimes(1);
+			expect(withHook.status).toBe(withoutHook.status);
+			expect(withHook.body.equals(withoutHook.body)).toBe(true);
+			expect(upstream.seen[1].url).toBe(upstream.seen[0].url);
+			expect(upstream.seen[1].rawHeaders).toEqual(upstream.seen[0].rawHeaders);
+			expect(upstream.seen[1].body.equals(upstream.seen[0].body)).toBe(true);
+			await vi.waitFor(() => {
+				expect(plain.logs).toHaveLength(1);
+				expect(observed.logs).toHaveLength(1);
+			});
+			const strip = ({ startedAt, durationMs, compression, ...rest }: TokenProxyRequestLog) => ({
+				...rest,
+				compression: { ...compression, addedLatencyMs: 0 },
+			});
+			expect(strip(observed.logs[0])).toEqual(strip(plain.logs[0]));
+		});
+
+		it('runs the hook once the compressor has finished', async () => {
+			const upstream = await startUpstream((_req, res) => res.end('ok'));
+			const order: string[] = [];
+			const compress = async (_kind: string, text: string) => {
+				order.push('compress');
+				return compressResult(text, false);
+			};
+			const { port } = await startProxy(
+				{ anthropic: upstream.origin },
+				{ modeFor: () => 'compress', compress, observe: () => void order.push('observe') }
+			);
+			const body = Buffer.from(original, 'utf-8');
+
+			await send(port, {
+				path: '/agent/a/anthropic/v1/messages',
+				headers: jsonHeaders(body),
+				body,
+			});
+			await vi.waitFor(() => expect(order).toEqual(['compress', 'observe']));
+		});
+
+		it('offers nothing it did not read', async () => {
+			const upstream = await startUpstream((_req, res) => res.end('ok'));
+			const observe = vi.fn();
+			let mode: 'passthrough' | 'compress' = 'passthrough';
+			let fail = false;
+			const compress = vi.fn(async (_kind: string, text: string) => {
+				if (fail) throw new Error('cache directory is gone');
+				return compressResult(text, false);
+			});
+			const { port } = await startProxy(
+				{ anthropic: upstream.origin, openai: upstream.origin },
+				{ modeFor: () => mode, compress, observe }
+			);
+			const body = Buffer.from(original, 'utf-8');
+			const messages = (route = 'anthropic/v1/messages') => ({
+				path: `/agent/a/${route}`,
+				headers: jsonHeaders(body),
+				body,
+			});
+
+			// Passthrough streams the body unread.
+			await send(port, messages());
+			mode = 'compress';
+			// A path that holds no message list, and a route that does not exist.
+			await send(port, messages('anthropic/v1/messages/count_tokens'));
+			await send(port, messages('nowhere/v1/messages'));
+			// Bodies the proxy could not read.
+			for (const entry of [
+				{ headers: ['Content-Encoding', 'snappy'], body: randomBytes(256) },
+				{ headers: [], body: Buffer.from([0xff, 0xfe, 0x00, 0xc3]) },
+			]) {
+				await send(port, {
+					path: '/agent/a/openai/v1/responses',
+					headers: [...entry.headers, 'Content-Length', String(entry.body.length)],
+					body: entry.body,
+				});
+			}
+			// A compressor that failed: the request went out as it arrived.
+			fail = true;
+			await send(port, messages());
+			await flush();
+
+			expect(observe).not.toHaveBeenCalled();
+		});
+
+		describe('with the real observer', () => {
+			const lines = Array.from({ length: 60 }, (_, i) => `line ${i}: text that is long enough`);
+			const notes = () => readStep(numbered(lines), { file_path: `${WORKSPACE}/docs/notes.txt` });
+			const other = () => readStep(numbered(lines), { file_path: `${WORKSPACE}/docs/other.txt` });
+
+			async function proxyWithObserver(
+				compress: (kind: string, text: string) => Promise<CompressRequestResult>
+			) {
+				const upstream = await startUpstream((_req, res) => res.end('ok'));
+				const observer = createOpportunityObserver({ rootsFor: () => [WORKSPACE] });
+				const running = await startProxy(
+					{ anthropic: upstream.origin },
+					{
+						modeFor: () => 'compress',
+						compress,
+						observe: (request) => observer.observe(request),
+					}
+				);
+				const post = (text: string) => {
+					const buffer = Buffer.from(text, 'utf-8');
+					return send(running.port, {
+						path: '/agent/agent-1/anthropic/v1/messages',
+						headers: jsonHeaders(buffer),
+						body: buffer,
+					});
+				};
+				return { upstream, observer, post, ...running };
+			}
+
+			it('reports a re-read as potential and sends the request exactly as the agent sent it', async () => {
+				const { upstream, observer, post, logs } = await proxyWithObserver(async (_kind, text) =>
+					compressResult(text, false)
+				);
+				const text = requestBody('anthropic-messages', [notes(), notes()]);
+
+				const answer = await post(text);
+				await vi.waitFor(() => expect(observer.snapshot().coverage.observed).toBe(1));
+
+				expect(answer.body.toString()).toBe('ok');
+				expect(upstream.seen[0].body.equals(Buffer.from(text, 'utf-8'))).toBe(true);
+				const report = observer.snapshot();
+				expect(report.reads).toMatchObject({ examined: 1, identical: 1 });
+				expect(report.previews).toMatchObject({ unchanged: 1 });
+				expect(report.previews.potentialTokens).toBeGreaterThan(0);
+				expect(report.recent[0]).toMatchObject({
+					kind: 'unchanged-read',
+					agentId: 'agent-1',
+					potential: { realized: false },
+				});
+				// The proxy removed nothing, and its own record says so. The opportunity
+				// is not a field of it.
+				await vi.waitFor(() => expect(logs).toHaveLength(1));
+				expect(logs[0].compression).toMatchObject({ changed: false });
+				expect(logs[0].compression?.sentTokens).toBe(logs[0].compression?.originalTokens);
+				expect(JSON.stringify(logs[0])).not.toMatch(/potential|opportunit/i);
+			});
+
+			it('counts a read once: the next request carries it in its history', async () => {
+				const { observer, post } = await proxyWithObserver(async (_kind, text) =>
+					compressResult(text, false)
+				);
+				const history = [notes(), notes()];
+
+				await post(requestBody('anthropic-messages', history));
+				await vi.waitFor(() => expect(observer.snapshot().coverage.observed).toBe(1));
+				await post(requestBody('anthropic-messages', [...history, other()]));
+				await vi.waitFor(() => expect(observer.snapshot().coverage.observed).toBe(2));
+
+				const report = observer.snapshot();
+				expect(report.reads).toMatchObject({ examined: 2, first: 1, identical: 1 });
+				expect(report.recent).toHaveLength(1);
+			});
+
+			it('does not offer as an opportunity what the proxy already removed', async () => {
+				const text = requestBody('anthropic-messages', [notes(), notes()]);
+				const shortenedBaseline = text.replace(
+					JSON.stringify(numbered(lines)),
+					JSON.stringify('[shortened by the proxy]')
+				);
+				const { observer, post, logs } = await proxyWithObserver(async () =>
+					compressResult(shortenedBaseline, true)
+				);
+
+				await post(text);
+				await vi.waitFor(() => expect(observer.snapshot().coverage.observed).toBe(1));
+				await vi.waitFor(() => expect(logs).toHaveLength(1));
+
+				// Realized: the proxy sent fewer tokens than it received.
+				expect(logs[0].compression?.sentTokens).toBeLessThan(
+					logs[0].compression?.originalTokens ?? 0
+				);
+				// Potential: the shortened baseline leaves nothing to compare against.
+				const report = observer.snapshot();
+				expect(report.previews.unsupportedByReason).toEqual({ 'baseline-replaced': 1 });
+				expect(report.previews.potentialTokens).toBe(0);
+				expect(report.recent).toEqual([]);
+			});
+		});
 	});
 });
 
@@ -1604,6 +2270,7 @@ describe('token proxy server, background routing', () => {
 				changed: true,
 				blocks: [],
 				stats: {
+					protected: 0,
 					candidates: 1,
 					belowThreshold: 0,
 					compressed: 1,
@@ -1611,7 +2278,19 @@ describe('token proxy server, background routing', () => {
 					cacheHits: 0,
 					originalTokens: 10,
 					compressedTokens: 5,
-					compressors: { json: 0, logs: 1, 'long-lines': 0, model: 0 },
+					compressors: {
+						json: 0,
+						logs: 1,
+						'long-lines': 0,
+						model: 0,
+						'git-status': 0,
+						'git-log': 0,
+						search: 0,
+						'test-output': 0,
+						'build-output': 0,
+						'lint-output': 0,
+						'json-table': 0,
+					},
 					modelFailures: 0,
 					storeFailures: 0,
 				},
@@ -1695,5 +2374,69 @@ describe('forwardableHeaders', () => {
 			'gzip',
 		];
 		expect(forwardableHeaders(headers)).toEqual(headers);
+	});
+});
+
+describe('Host header check (DNS rebinding defense)', () => {
+	async function sendWithHost(
+		port: number,
+		hostHeader: string | undefined
+	): Promise<{ status: number; body: string }> {
+		return new Promise((resolve, reject) => {
+			const headers: Record<string, string> = {};
+			if (hostHeader !== undefined) headers.host = hostHeader;
+			const req = http.request(
+				{
+					host: '127.0.0.1',
+					port,
+					method: 'GET',
+					path: '/anthropic/v1/messages',
+					headers,
+				},
+				(res) => {
+					const chunks: Buffer[] = [];
+					res.on('data', (chunk: Buffer) => chunks.push(chunk));
+					res.on('end', () =>
+						resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf-8') })
+					);
+				}
+			);
+			req.on('error', reject);
+			req.end();
+		});
+	}
+
+	it('rejects foreign or wrong-port Host headers with 421 and accepts loopback on the bound port', async () => {
+		const upstream = await startUpstream((_req, res) => {
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end('{"ok":true}');
+		});
+		const logged: TokenProxyRequestLog[] = [];
+		const proxy = createTokenProxyServer({
+			upstreams: { anthropic: upstream.origin, openai: upstream.origin },
+			onRequest: (entry) => logged.push(entry),
+		});
+		cleanups.push(() => proxy.close({ force: true }));
+		const port = await proxy.listen(0);
+
+		const foreign = await sendWithHost(port, `evil.example:${port}`);
+		// Not 403, which Claude Code reports as a failed sign-in.
+		expect(foreign.status).toBe(421);
+		expect(JSON.parse(foreign.body)).toMatchObject({
+			type: 'error',
+			error: { code: 'forbidden-host' },
+		});
+
+		const wrongPort = await sendWithHost(port, `127.0.0.1:${port + 1}`);
+		expect(wrongPort.status).toBe(421);
+
+		expect(upstream.seen).toHaveLength(0);
+
+		const okIp = await sendWithHost(port, `127.0.0.1:${port}`);
+		expect(okIp.status).toBe(200);
+		const okLocalhost = await sendWithHost(port, `localhost:${port}`);
+		expect(okLocalhost.status).toBe(200);
+		expect(upstream.seen).toHaveLength(2);
+		expect(logged.some((entry) => entry.outcome === 'host-rejected')).toBe(true);
 	});
 });

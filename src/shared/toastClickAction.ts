@@ -17,6 +17,8 @@ import type { ToolType } from './types';
  * clear error instead of a toast that silently does nothing when clicked.
  */
 
+import { CUE_MODAL_TABS, type CueSurfaceTabId } from './uiSurfaces';
+
 /**
  * Data-driven click intent for a toast. Every variant that targets a surface
  * inside an agent carries `sessionId`, because a tab is only addressable
@@ -32,6 +34,8 @@ import type { ToolType } from './types';
  *   undo-group-publish - put back the settings a Group Settings publish wrote
  *                        over. `publishId` names the snapshot the publish kept
  *                        (`renderer/services/groupDefaultsPublish.ts`).
+ *   open-surface  - open an in-app surface (e.g. Cue modal on a specific tab / escalation)
+ *   open-autorun-programme - open a finished Auto Run's printed programme (History entry id)
  */
 export type ToastClickAction =
 	| { kind: 'review-translation'; sessionId: string; tabId: string; provider: ToolType }
@@ -59,8 +63,10 @@ export type ToastClickAction =
 			url?: string;
 	  }
 	| { kind: 'open-url'; url: string }
-	| { kind: 'open-sketch'; sessionId: string; sketchId: string; name?: string }
-	| { kind: 'undo-group-publish'; publishId: string };
+	| { kind: 'undo-group-publish'; publishId: string }
+	| { kind: 'open-surface'; surface: 'cue'; tab?: CueSurfaceTabId; escalationId?: string }
+	| { kind: 'open-autorun-programme'; sessionId: string; entryId: string }
+	| { kind: 'open-sketch'; sessionId: string; sketchId: string; name?: string };
 
 /** Every valid `kind`, for validation messages and CLI help. */
 export const TOAST_CLICK_ACTION_KINDS = [
@@ -72,7 +78,11 @@ export const TOAST_CLICK_ACTION_KINDS = [
 	'open-url',
 	'open-sketch',
 	'undo-group-publish',
+	'open-surface',
+	'open-autorun-programme',
 ] as const;
+
+const VALID_CUE_TABS = new Set<string>(CUE_MODAL_TABS.map((t) => t.id));
 
 export type ToastClickActionKind = (typeof TOAST_CLICK_ACTION_KINDS)[number];
 
@@ -158,6 +168,40 @@ export function parseToastClickAction(raw: unknown): {
 				return { error: "clickAction kind 'undo-group-publish' requires publishId" };
 			}
 			return { action: { kind, publishId } };
+		}
+		case 'open-surface': {
+			const surface = str(obj, 'surface');
+			if (surface !== 'cue') {
+				return { error: "clickAction kind 'open-surface' requires surface 'cue'" };
+			}
+			const rawTab = obj.tab;
+			let tab: CueSurfaceTabId | undefined;
+			if (rawTab !== undefined && rawTab !== null && rawTab !== '') {
+				if (typeof rawTab !== 'string' || !VALID_CUE_TABS.has(rawTab)) {
+					return {
+						error: `clickAction kind 'open-surface' has invalid tab '${String(rawTab)}' for surface 'cue'`,
+					};
+				}
+				tab = rawTab as CueSurfaceTabId;
+			}
+			return {
+				action: {
+					kind,
+					surface: 'cue',
+					tab,
+					escalationId: str(obj, 'escalationId'),
+				},
+			};
+		}
+		case 'open-autorun-programme': {
+			const sessionId = str(obj, 'sessionId');
+			const entryId = str(obj, 'entryId');
+			if (!sessionId || !entryId) {
+				return {
+					error: "clickAction kind 'open-autorun-programme' requires sessionId and entryId",
+				};
+			}
+			return { action: { kind, sessionId, entryId } };
 		}
 		default:
 			return {

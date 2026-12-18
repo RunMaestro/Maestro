@@ -14,12 +14,15 @@
  */
 
 import * as fs from 'fs/promises';
+import { renameSync, unlinkSync, writeFileSync } from 'fs';
 
 import { assertSerializedJsonIsSafe } from '../../jsonUtils';
+import { createKeyedWriteQueue } from '../../keyedWriteQueue';
 
 /** Rename retries on a transient Windows lock: 3 retries at 100, 200, 400 ms. */
 const RENAME_MAX_RETRIES = 3;
 const RENAME_BASE_DELAY_MS = 100;
+const renames = createKeyedWriteQueue();
 
 let tempSequence = 0;
 
@@ -48,10 +51,37 @@ function uniqueTempPath(filePath: string): string {
  * passing `undefined`) can never be renamed over an existing good file. We
  * refuse the write instead of destroying data.
  */
-export async function atomicWriteJson(filePath: string, data: unknown): Promise<void> {
+export async function atomicWriteJson(
+	filePath: string,
+	data: unknown,
+	options?: { mode?: number; durable?: boolean }
+): Promise<void> {
 	const serialized = JSON.stringify(data, null, 2);
 	assertSerializedJsonIsSafe(serialized, filePath);
-	await atomicWriteFile(filePath, serialized);
+	await atomicWriteFile(filePath, serialized, options);
+}
+
+/**
+ * The synchronous form of {@link atomicWriteJson}, for a write that must land
+ * before the process exits (a quit handler cannot await). Same temp file +
+ * rename and the same safety gate; no rename retry, so a transient Windows
+ * lock throws and the caller reports it.
+ */
+export function atomicWriteJsonSync(filePath: string, data: unknown): void {
+	const serialized = JSON.stringify(data, null, 2);
+	assertSerializedJsonIsSafe(serialized, filePath);
+	const tmp = uniqueTempPath(filePath);
+	try {
+		writeFileSync(tmp, serialized, 'utf-8');
+		renameSync(tmp, filePath);
+	} catch (err) {
+		try {
+			unlinkSync(tmp);
+		} catch {
+			// Best effort, as in atomicWriteFile: the write's own error is the one to report.
+		}
+		throw err;
+	}
 }
 
 /**
@@ -82,7 +112,7 @@ export async function atomicWriteFile(
 		);
 		for (let attempt = 0; attempt <= RENAME_MAX_RETRIES; attempt++) {
 			try {
-				await fs.rename(tmp, filePath);
+				await renames.enqueue(filePath, () => fs.rename(tmp, filePath));
 				return;
 			} catch (err) {
 				const code = (err as NodeJS.ErrnoException).code;

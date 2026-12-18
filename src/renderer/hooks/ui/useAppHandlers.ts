@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
+import { useEventListener } from '../utils/useEventListener';
 import type { Session, FocusArea } from '../../types';
 import {
 	shouldOpenExternally,
@@ -11,9 +12,13 @@ import { selectActiveSession, useSessionStore } from '../../stores/sessionStore'
 import { useUIStore } from '../../stores/uiStore';
 import { generateId } from '../../utils/ids';
 import { isAbsolutePath } from '../../../shared/formatters';
+import { resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
 import { closeFileTab as closeFileTabHelper } from '../../utils/tabHelpers';
 import type { MediaOpenMode } from '../tabs/internal/types';
 import { logger } from '../../utils/logger';
+import { notifyToast } from '../../stores/notificationStore';
+import { openFileInDefaultApp, resolveOpenSource } from '../../services/fileActions';
+import { hostShellAvailable } from '../../services/hostShell';
 
 /**
  * If a remote-file loading tab is still in flight in the target session,
@@ -250,23 +255,48 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 	// dragover and drop at the document level, the browser can fall into a state
 	// where subsequent drag-and-drop operations are rejected after the first drop.
 	// Both events must have preventDefault() called to maintain a valid drop zone.
-	useEffect(() => {
-		const handleDragEnd = () => {
-			dragCounterRef.current = 0;
-			setIsDraggingFile(false);
-			// Session drag state is only cleared on successful drops onto groups or
-			// the ungrouped zone. If the drag ends anywhere else (released on the
-			// originating row, an empty area, ESC, or outside the window), the row
-			// would otherwise stay stuck at opacity-50 ("ghosted"). dragend always
-			// fires after drop, so clearing here is safe.
-			useUIStore.getState().setDraggingSessionId(null);
-		};
+	const doc = typeof document !== 'undefined' ? document : null;
+	const handleDragEnd = () => {
+		dragCounterRef.current = 0;
+		setIsDraggingFile(false);
+		// Session drag state is only cleared on successful drops onto groups or
+		// the ungrouped zone. If the drag ends anywhere else (released on the
+		// originating row, an empty area, ESC, or outside the window), the row
+		// would otherwise stay stuck at opacity-50 ("ghosted"). dragend always
+		// fires after drop, so clearing here is safe.
+		useUIStore.getState().setDraggingSessionId(null);
+	};
 
-		const handleDocumentDragOver = (e: DragEvent) => {
+	// dragend fires when the drag operation ends (drop or cancel)
+	useEventListener('dragend', handleDragEnd, { target: doc });
+
+	// Mouse release always ends a session drag, period. `dragend` covers the
+	// HTML5 drag lifecycle, but releasing the button is the user's mental
+	// model of "the drag is over" - clear the ghosting flag unconditionally
+	// on mouseup so a row can never stay faded once the mouse is up.
+	useEventListener(
+		'mouseup',
+		() => {
+			if (useUIStore.getState().draggingSessionId !== null) {
+				useUIStore.getState().setDraggingSessionId(null);
+			}
+		},
+		{ target: doc }
+	);
+
+	// Use capture phase for dragover/drop so they fire BEFORE React handlers that call stopPropagation().
+	// This ensures preventDefault() is called at document level even when element handlers stop bubbling.
+	useEventListener(
+		'dragover',
+		(e) => {
 			e.preventDefault();
-		};
+		},
+		{ target: doc, capture: true }
+	);
 
-		const handleDocumentDrop = (e: DragEvent) => {
+	useEventListener(
+		'drop',
+		(e) => {
 			// This fires in the CAPTURE phase (document -> target), i.e. BEFORE the
 			// bubble-phase React onDrop on a group / ungrouped zone. preventDefault()
 			// here keeps Chromium's drop zone valid for subsequent drags, but we must
@@ -277,31 +307,40 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 			// React drop (handleDropOnGroup / handleDropOnUngrouped) or, on a missed
 			// drop / cancel, by the dragend listener which always fires after drop.
 			e.preventDefault();
-		};
+		},
+		{ target: doc, capture: true }
+	);
 
-		// Escape during a drag doesn't reliably fire `dragend` for OS-initiated
-		// drags in Chromium/Electron, leaving the overlay stuck. Catch ESC
-		// directly as a fallback.
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key === 'Escape' && dragCounterRef.current > 0) {
+	// Escape during a drag doesn't reliably fire `dragend` for OS-initiated
+	// drags in Chromium/Electron, leaving the overlay stuck. Catch ESC
+	// directly as a fallback.
+	useEventListener(
+		'keydown',
+		(e) => {
+			if ((e as KeyboardEvent).key === 'Escape' && dragCounterRef.current > 0) {
 				handleDragEnd();
 			}
-		};
+		},
+		{ target: doc }
+	);
 
-		// When the cursor leaves the window entirely during an external drag,
-		// any subsequent ESC/drop happens outside our event scope. Detect this
-		// via a `dragleave` whose relatedTarget is null OR whose coordinates are
-		// at/past the viewport edge, and reset the overlay state proactively.
-		//
-		// This heuristic exists solely for the FILE-drag overlay, so gate it on
-		// an active file drag (dragCounterRef > 0), matching the ESC handler
-		// above. Internal session drags never touch dragCounterRef, and Chromium
-		// fires `dragleave` with a null relatedTarget for ordinary element-to-
-		// element transitions inside the window - without this guard those would
-		// call handleDragEnd() mid-drag, clear draggingSessionId, and silently
-		// break drag-to-group / drag-to-ungroup before the drop ever lands.
-		const handleDocumentDragLeave = (e: DragEvent) => {
+	// When the cursor leaves the window entirely during an external drag,
+	// any subsequent ESC/drop happens outside our event scope. Detect this
+	// via a `dragleave` whose relatedTarget is null OR whose coordinates are
+	// at/past the viewport edge, and reset the overlay state proactively.
+	//
+	// This heuristic exists solely for the FILE-drag overlay, so gate it on
+	// an active file drag (dragCounterRef > 0), matching the ESC handler
+	// above. Internal session drags never touch dragCounterRef, and Chromium
+	// fires `dragleave` with a null relatedTarget for ordinary element-to-
+	// element transitions inside the window - without this guard those would
+	// call handleDragEnd() mid-drag, clear draggingSessionId, and silently
+	// break drag-to-group / drag-to-ungroup before the drop ever lands.
+	useEventListener(
+		'dragleave',
+		(event) => {
 			if (dragCounterRef.current === 0) return;
+			const e = event as DragEvent;
 			const leftWindow =
 				e.relatedTarget === null ||
 				e.clientX <= 0 ||
@@ -311,37 +350,9 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 			if (leftWindow) {
 				handleDragEnd();
 			}
-		};
-
-		// Mouse release always ends a session drag, period. `dragend` covers the
-		// HTML5 drag lifecycle, but releasing the button is the user's mental
-		// model of "the drag is over" - clear the ghosting flag unconditionally
-		// on mouseup so a row can never stay faded once the mouse is up.
-		const handleMouseUp = () => {
-			if (useUIStore.getState().draggingSessionId !== null) {
-				useUIStore.getState().setDraggingSessionId(null);
-			}
-		};
-
-		// dragend fires when the drag operation ends (drop or cancel)
-		document.addEventListener('dragend', handleDragEnd);
-		document.addEventListener('mouseup', handleMouseUp);
-		// Use capture phase for dragover/drop so they fire BEFORE React handlers that call stopPropagation().
-		// This ensures preventDefault() is called at document level even when element handlers stop bubbling.
-		document.addEventListener('dragover', handleDocumentDragOver, { capture: true });
-		document.addEventListener('drop', handleDocumentDrop, { capture: true });
-		document.addEventListener('keydown', handleKeyDown);
-		document.addEventListener('dragleave', handleDocumentDragLeave);
-
-		return () => {
-			document.removeEventListener('dragend', handleDragEnd);
-			document.removeEventListener('mouseup', handleMouseUp);
-			document.removeEventListener('dragover', handleDocumentDragOver, { capture: true });
-			document.removeEventListener('drop', handleDocumentDrop, { capture: true });
-			document.removeEventListener('keydown', handleKeyDown);
-			document.removeEventListener('dragleave', handleDocumentDragLeave);
-		};
-	}, []);
+		},
+		{ target: doc }
+	);
 
 	// --- FILE HANDLERS ---
 
@@ -352,11 +363,11 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 			if (node.type !== 'file') return;
 
 			// An already-absolute `path` (e.g. from the Fuzzy File Search absolute-path
-			// open) is used verbatim. Otherwise the file tree is rooted at projectRoot,
-			// so a relative path is resolved against it (not fullPath, which can diverge
-			// from the file tree root).
+			// open) is used verbatim. Otherwise the path is relative to the directory
+			// the Files panel shows (the working directory or an additional one), so
+			// it is resolved against that root.
 			const isAbsoluteInput = isAbsolutePath(path);
-			const treeRoot = activeSession.projectRoot || activeSession.fullPath;
+			const treeRoot = resolveFileTreeRoot(activeSession);
 			const fullPath = isAbsoluteInput ? path : `${treeRoot}/${path}`;
 
 			// Get SSH remote ID - use sshRemoteId (set after AI spawns) or fall back to sessionSshRemoteConfig
@@ -374,17 +385,41 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 				activeSession.sshRemoteId || activeSession.sessionSshRemoteConfig?.remoteId || undefined;
 			const sshRemoteId = isAbsoluteInput && !sessionSshRemoteId ? undefined : sessionSshRemoteId;
 
-			// Check if file should be opened externally (only for local files)
-			if (!sshRemoteId && shouldOpenExternally(node.name)) {
-				// Show confirmation modal before opening externally (use openModal atomically)
+			// A file Maestro cannot preview opens in this machine's default app,
+			// after the same confirmation in every mode. A remote file is fetched
+			// first (openFileInDefaultApp), so the prompt means the same thing.
+			if (shouldOpenExternally(node.name)) {
 				useModalStore.getState().openModal('confirm', {
-					message: `Open "${node.name}" in external application?`,
+					message: hostShellAvailable()
+						? `Open "${node.name}" in external application?`
+						: `Download "${node.name}" to this client?`,
 					onConfirm: async () => {
-						await window.maestro.shell.openPath(fullPath);
+						await openFileInDefaultApp({ path: fullPath, sshRemoteId });
 					},
 				});
 				return;
 			}
+
+			// Media plays from this disk only, so a remote media file is fetched and
+			// handed to the player as its local copy. Everything else reads in place.
+			const source = await resolveOpenSource({ path: fullPath, sshRemoteId }, node.name).catch(
+				(error) => {
+					logger.error(
+						`Failed to fetch file: ${error instanceof Error ? error.message : String(error)}`,
+						undefined,
+						error
+					);
+					notifyToast({
+						color: 'red',
+						title: 'Open failed',
+						message: error instanceof Error ? error.message : 'Could not fetch the remote file',
+					});
+					return null;
+				}
+			);
+			if (!source) return;
+			const readPath = source.path;
+			const readRemoteId = source.sshRemoteId;
 
 			// Pin the originating session so the loading tab and final content
 			// land in the agent the user clicked from, even if they switch agents
@@ -396,14 +431,14 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 			// the user switches agents). The tab also carries the requestId we
 			// use to cancel the SSH read if the user closes it mid-load.
 			let loadRequestId: string | undefined;
-			if (sshRemoteId) {
+			if (readRemoteId) {
 				loadRequestId = generateId();
 				onOpenFileTab?.(
 					{
-						path: fullPath,
+						path: readPath,
 						name: node.name,
 						content: '',
-						sshRemoteId,
+						sshRemoteId: readRemoteId,
 						isLoading: true,
 						loadRequestId,
 					},
@@ -419,8 +454,8 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 				// Promise.all and the catch path would log "Failed to read
 				// file:" with the read content thrown away).
 				const [contentResult, statResult] = await Promise.allSettled([
-					window.maestro.fs.readFile(fullPath, sshRemoteId, loadRequestId),
-					window.maestro.fs.stat(fullPath, sshRemoteId),
+					window.maestro.fs.readFile(readPath, readRemoteId, loadRequestId),
+					window.maestro.fs.stat(readPath, readRemoteId),
 				]);
 
 				if (contentResult.status === 'rejected') {
@@ -434,7 +469,7 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 						contentResult.reason
 					);
 					if (loadRequestId) {
-						closeLoadingTabIfStillLoading(targetSessionId, fullPath, loadRequestId);
+						closeLoadingTabIfStillLoading(targetSessionId, readPath, loadRequestId);
 					}
 					return;
 				}
@@ -447,7 +482,7 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 				// closure for the loading tab if it's still hanging around.
 				if (content === null) {
 					if (loadRequestId) {
-						closeLoadingTabIfStillLoading(targetSessionId, fullPath, loadRequestId);
+						closeLoadingTabIfStillLoading(targetSessionId, readPath, loadRequestId);
 					}
 					return;
 				}
@@ -456,7 +491,7 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 				if (statResult.status === 'rejected') {
 					// Non-fatal - content is fine, just log so the failure is visible.
 					logger.warn(
-						`fs.stat failed for ${fullPath}: ${
+						`fs.stat failed for ${readPath}: ${
 							statResult.reason instanceof Error
 								? statResult.reason.message
 								: String(statResult.reason)
@@ -471,10 +506,10 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 				// flips isLoading off; for local files it opens the tab fresh.
 				onOpenFileTab?.(
 					{
-						path: fullPath,
+						path: readPath,
 						name: node.name,
 						content,
-						sshRemoteId,
+						sshRemoteId: readRemoteId,
 						lastModified,
 					},
 					{ targetSessionId, mediaMode: options?.mediaMode }
@@ -488,7 +523,7 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 				);
 				// Don't strand a loading tab if the SSH read errored out.
 				if (loadRequestId) {
-					closeLoadingTabIfStillLoading(targetSessionId, fullPath, loadRequestId);
+					closeLoadingTabIfStillLoading(targetSessionId, readPath, loadRequestId);
 				}
 			}
 		},

@@ -1,39 +1,109 @@
-import { NotificationCenterHost } from './NotificationCenter';
+import { OffboardingProgressHost } from './GroupLifecycle/OffboardingProgressHost';
 import { useSettingsStore } from '../stores/settingsStore';
-import { lazy, memo, Suspense, useMemo } from 'react';
-import { useModalActions, useModalStore } from '../stores/modalStore';
+import { memo, useMemo, useSyncExternalStore } from 'react';
+import { createRetryableLazy, LazyBoundary } from './LazyBoundary';
+import {
+	modalCloser,
+	modalOpener,
+	useModalStore,
+	selectModalOpen,
+	selectModalData,
+} from '../stores/modalStore';
+import { DraftMessagesModalHost } from './DraftMessagesModal';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useTabStore } from '../stores/tabStore';
 import { useMessageGistStore } from '../stores/messageGistStore';
 import { useActiveSession } from '../hooks/session/useActiveSession';
 import { useSessionStore } from '../stores/sessionStore';
 import { filterLiveAgents } from '../../shared/agentVisibility';
-import { notifyToast } from '../stores/notificationStore';
+import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { notifyToast, useNotificationStore } from '../stores/notificationStore';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { THEMES } from '../constants/themes';
 import { usePluginContributions } from '../hooks/usePluginContributions';
 import { mergePluginThemes } from '../utils/pluginThemes';
-import { DebugPackageModal } from './DebugPackageModal';
-import { DebugApplicationStatsModal } from './DebugApplicationStatsModal';
-import { DebugAgentProbeModal } from './DebugAgentProbeModal';
-import { WidgetGallery } from './widgets/WidgetGallery';
-import { ProfilingCaptureModal } from './ProfilingCaptureModal';
 import { useProfilingAutoStop } from '../hooks/ui/useProfilingAutoStop';
-import { WindowsWarningModal } from './WindowsWarningModal';
-import { OnboardingSeriesHost } from './OnboardingSeriesHost';
-import { AppOverlays } from './AppOverlays';
-import { GitPillModals } from './GitPillModals';
-import { PlaygroundPanel } from './PlaygroundPanel';
-import { GistPublishModal } from './GistPublishModal';
+import { useGitCommandRunNotifier } from '../hooks/git/useGitCommandRunNotifier';
+import { gitRunKey } from '../stores/gitCommandRunStore';
+import {
+	selectCurrentOnboardingStep,
+	useOnboardingSeriesStore,
+} from '../stores/onboardingSeriesStore';
+import { useImageAnnotatorStore } from './ImageAnnotator/imageAnnotatorStore';
+import {
+	finishHostFolderSelection,
+	getHostFolderRequest,
+	subscribeHostFolderRequest,
+} from '../../web-desktop/remote-file-dialog';
+import { useWizard } from './Wizard/WizardContext';
+import { fileOpRemoteId, pathPickerRemoteId, UnresolvedRemoteError } from '../services/pathPicker';
 import type { GistInfo } from './GistPublishModal';
-import { DeleteAgentConfirmModal } from './DeleteAgentConfirmModal';
-import { ImageAnnotator } from './ImageAnnotator/ImageAnnotator';
-import { MaestroWizard, WizardResumeModal } from './Wizard';
-import { TourOverlay } from './Wizard/tour';
 import type { SymphonyContributionData } from './SymphonyModal';
 import type { MindMapLayoutType } from './DocumentGraph/mindMapLayouts';
-import { HostFolderPicker } from './HostFolderPicker';
-import { AgentBundleModals } from './Bundles/AgentBundleModals';
+import type { UnifiedHistoryTabProps } from './DirectorNotes/UnifiedHistoryTab';
+
+import { NotificationCenterHost } from './NotificationCenter';
+import { LinkStationModalHost } from './LinkStationModal';
+const DebugPackageModal = createRetryableLazy(async () => ({
+	default: (await import('./DebugPackageModal')).DebugPackageModal,
+}));
+const DebugApplicationStatsModal = createRetryableLazy(async () => ({
+	default: (await import('./DebugApplicationStatsModal')).DebugApplicationStatsModal,
+}));
+const DebugAgentProbeModal = createRetryableLazy(async () => ({
+	default: (await import('./DebugAgentProbeModal')).DebugAgentProbeModal,
+}));
+const WidgetGallery = createRetryableLazy(async () => ({
+	default: (await import('./widgets/WidgetGallery')).WidgetGallery,
+}));
+const ProfilingCaptureModal = createRetryableLazy(async () => ({
+	default: (await import('./ProfilingCaptureModal')).ProfilingCaptureModal,
+}));
+const WindowsWarningModal = createRetryableLazy(async () => ({
+	default: (await import('./WindowsWarningModal')).WindowsWarningModal,
+}));
+const OnboardingSeriesHost = createRetryableLazy(async () => ({
+	default: (await import('./OnboardingSeriesHost')).OnboardingSeriesHost,
+}));
+const AppOverlays = createRetryableLazy(async () => ({
+	default: (await import('./AppOverlays')).AppOverlays,
+}));
+const GitPillModals = createRetryableLazy(async () => ({
+	default: (await import('./GitPillModals')).GitPillModals,
+}));
+const PlaygroundPanel = createRetryableLazy(async () => ({
+	default: (await import('./PlaygroundPanel')).PlaygroundPanel,
+}));
+const GistPublishModal = createRetryableLazy(async () => ({
+	default: (await import('./GistPublishModal')).GistPublishModal,
+}));
+const DeleteAgentConfirmModal = createRetryableLazy(async () => ({
+	default: (await import('./DeleteAgentConfirmModal')).DeleteAgentConfirmModal,
+}));
+const ImageAnnotator = createRetryableLazy(async () => ({
+	default: (await import('./ImageAnnotator/ImageAnnotator')).ImageAnnotator,
+}));
+const MaestroWizard = createRetryableLazy(async () => ({
+	default: (await import('./Wizard')).MaestroWizard,
+}));
+const WizardResumeModal = createRetryableLazy(async () => ({
+	default: (await import('./Wizard')).WizardResumeModal,
+}));
+const TourOverlay = createRetryableLazy(async () => ({
+	default: (await import('./Wizard/tour')).TourOverlay,
+}));
+const AutoRunProgrammeModal = createRetryableLazy(async () => ({
+	default: (await import('./AutoRunProgramme')).AutoRunProgrammeModal,
+}));
+const HostFolderPicker = createRetryableLazy(async () => ({
+	default: (await import('./HostFolderPicker')).HostFolderPicker,
+}));
+const AgentBundleModals = createRetryableLazy(async () => ({
+	default: (await import('./Bundles/AgentBundleModals')).AgentBundleModals,
+}));
+const MoveToHostModalHost = createRetryableLazy(async () => ({
+	default: (await import('./MoveToHostModal')).MoveToHostModalHost,
+}));
 
 import type {
 	Theme,
@@ -53,33 +123,126 @@ import { getBasename } from '../../shared/formatters';
 import { canOpenComputerHistory } from '../utils/computerHistoryAvailability';
 
 // Lazy-loaded components (rarely-used heavy modals)
-const SettingsModal = lazy(() =>
-	import('./Settings/SettingsModal').then((m) => ({ default: m.SettingsModal }))
-);
-const MarketplaceModal = lazy(() =>
-	import('./MarketplaceModal').then((m) => ({ default: m.MarketplaceModal }))
-);
-const SymphonyModal = lazy(() =>
-	import('./SymphonyModal').then((m) => ({ default: m.SymphonyModal }))
-);
-const DocumentGraphView = lazy(() =>
-	import('./DocumentGraph/DocumentGraphView').then((m) => ({
-		default: m.DocumentGraphView,
-	}))
-);
-const DirectorNotesModal = lazy(() =>
-	import('./DirectorNotes').then((m) => ({ default: m.DirectorNotesModal }))
-);
-const CueModal = lazy(() => import('./CueModal').then((m) => ({ default: m.CueModal })));
-const CueYamlEditor = lazy(() =>
-	import('./CueYamlEditor').then((m) => ({ default: m.CueYamlEditor }))
-);
-const PianolaModal = lazy(() =>
-	import('./PianolaModal').then((m) => ({ default: m.PianolaModal }))
-);
-const ComputerHistoryViewer = lazy(() =>
-	import('./ComputerHistory').then((m) => ({ default: m.ComputerHistoryViewer }))
-);
+const DidYouKnowModal = createRetryableLazy(async () => ({
+	default: (await import('./DidYouKnow')).DidYouKnowModal,
+}));
+const SettingsModal = createRetryableLazy(async () => ({
+	default: (await import('./Settings/SettingsModal')).SettingsModal,
+}));
+const MarketplaceModal = createRetryableLazy(async () => ({
+	default: (await import('./MarketplaceModal')).MarketplaceModal,
+}));
+const SymphonyModal = createRetryableLazy(async () => ({
+	default: (await import('./SymphonyModal')).SymphonyModal,
+}));
+const DocumentGraphView = createRetryableLazy(async () => ({
+	default: (await import('./DocumentGraph/DocumentGraphView')).DocumentGraphView,
+}));
+const DirectorNotesModal = createRetryableLazy(async () => ({
+	default: (await import('./DirectorNotes')).DirectorNotesModal,
+}));
+const CueModal = createRetryableLazy(async () => ({
+	default: (await import('./CueModal')).CueModal,
+}));
+const CueYamlEditor = createRetryableLazy(async () => ({
+	default: (await import('./CueYamlEditor')).CueYamlEditor,
+}));
+const PianolaModal = createRetryableLazy(async () => ({
+	default: (await import('./PianolaModal')).PianolaModal,
+}));
+const ComputerHistoryViewer = createRetryableLazy(async () => ({
+	default: (await import('./ComputerHistory')).ComputerHistoryViewer,
+}));
+const CrewModal = createRetryableLazy(async () => ({
+	default: (await import('./Crew/CrewModal')).CrewModal,
+}));
+
+function LazyModalErrorDialog({
+	theme,
+	label,
+	onRetry,
+	onDismiss,
+}: {
+	theme: Theme;
+	label: string;
+	onRetry: () => void;
+	onDismiss?: () => void;
+}) {
+	return (
+		<div
+			role="dialog"
+			aria-label={`Failed to load ${label}`}
+			className="fixed inset-0 z-[150] flex items-center justify-center bg-black/50 p-4"
+			onClick={
+				onDismiss
+					? () => {
+							onRetry();
+							onDismiss();
+						}
+					: undefined
+			}
+		>
+			<div
+				className="flex flex-col items-center gap-3 rounded-lg border px-5 py-4 text-center text-xs shadow-lg max-w-xs"
+				style={{
+					backgroundColor: theme.colors.bgSidebar,
+					borderColor: theme.colors.border,
+					color: theme.colors.textMain,
+				}}
+				onClick={(e) => e.stopPropagation()}
+			>
+				<span>Could not load {label}.</span>
+				<div className="flex items-center gap-2">
+					<button
+						type="button"
+						onClick={onRetry}
+						className="px-2.5 py-1 rounded border text-xs font-medium hover:opacity-80 transition-opacity"
+						style={{
+							borderColor: theme.colors.border,
+							color: theme.colors.textMain,
+						}}
+					>
+						Retry
+					</button>
+					{onDismiss && (
+						<button
+							type="button"
+							onClick={() => {
+								onRetry();
+								onDismiss();
+							}}
+							className="px-2.5 py-1 rounded text-xs font-medium hover:opacity-80 transition-opacity"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								color: theme.colors.textDim,
+							}}
+						>
+							Dismiss
+						</button>
+					)}
+				</div>
+			</div>
+		</div>
+	);
+}
+
+function renderLazyModalErrorFallback(theme: Theme, label: string, onDismiss?: () => void) {
+	return (retry: () => void) => (
+		<LazyModalErrorDialog theme={theme} label={label} onRetry={retry} onDismiss={onDismiss} />
+	);
+}
+
+function WizardLazyErrorFallback({ theme, onRetry }: { theme: Theme; onRetry: () => void }) {
+	const { closeWizard } = useWizard();
+	return (
+		<LazyModalErrorDialog
+			theme={theme}
+			label="Maestro Wizard"
+			onRetry={onRetry}
+			onDismiss={closeWizard}
+		/>
+	);
+}
 
 /**
  * Props for the AppStandaloneModals component.
@@ -114,11 +277,7 @@ export interface AppStandaloneModalsProps {
 	encoreFeatures: EncoreFeatureFlags;
 
 	// --- Director's Notes ---
-	onDirectorNotesResumeSession: (
-		sourceSessionId: string,
-		agentSessionId: string,
-		sessionName?: string
-	) => void;
+	onDirectorNotesResumeSession: NonNullable<UnifiedHistoryTabProps['onResumeSession']>;
 	onFileClick: (node: FileNode, path: string) => void;
 
 	// --- Cue ---
@@ -248,50 +407,56 @@ function AppStandaloneModalsInner({
 	// runs with the command palette closed.
 	useProfilingAutoStop();
 
-	// Self-source modal open states from stores
-	const {
-		debugPackageModalOpen,
-		windowsWarningModalOpen,
-		setWindowsWarningModalOpen,
-		openSettings,
-		setDebugPackageModalOpen,
-		debugApplicationStatsOpen,
-		setDebugApplicationStatsOpen,
-		debugAgentProbeOpen,
-		setDebugAgentProbeOpen,
-		profilingCaptureOpen,
-		setProfilingCaptureOpen,
-		playgroundOpen,
-		setPlaygroundOpen,
-		marketplaceModalOpen,
-		setMarketplaceModalOpen,
-		symphonyModalOpen,
-		setSymphonyModalOpen,
-		directorNotesOpen,
-		setDirectorNotesOpen,
-		cueModalOpen,
-		setCueModalOpen,
-		pianolaModalOpen,
-		setPianolaModalOpen,
-		computerHistoryOpen,
-		setComputerHistoryOpen,
-		cueYamlEditorOpen,
-		cueYamlEditorSessionId,
-		cueYamlEditorProjectRoot,
-		closeCueYamlEditor,
-		deleteAgentModalOpen,
-		deleteAgentSession,
-		settingsModalOpen,
-		settingsTab,
-		settingsPromptId,
-		settingsSettingId,
-		settingsNavigationRequest,
-		wizardResumeModalOpen,
-		wizardResumeState,
-		tourOpen,
-		setTourOpen,
-		tourFromWizard,
-	} = useModalActions();
+	// Self-source modal open states from stores (granular per-modal subscriptions)
+	const debugPackageModalOpen = useModalStore(selectModalOpen('debugPackage'));
+	const windowsWarningModalOpen = useModalStore(selectModalOpen('windowsWarning'));
+	const debugApplicationStatsOpen = useModalStore(selectModalOpen('debugApplicationStats'));
+	const debugAgentProbeOpen = useModalStore(selectModalOpen('debugAgentProbe'));
+	const profilingCaptureOpen = useModalStore(selectModalOpen('profilingCapture'));
+	const playgroundOpen = useModalStore(selectModalOpen('playground'));
+	const marketplaceModalOpen = useModalStore(selectModalOpen('marketplace'));
+	const symphonyModalOpen = useModalStore(selectModalOpen('symphony'));
+	const directorNotesOpen = useModalStore(selectModalOpen('directorNotes'));
+	const cueModalOpen = useModalStore(selectModalOpen('cueModal'));
+	const pianolaModalOpen = useModalStore(selectModalOpen('pianolaModal'));
+	const computerHistoryOpen = useModalStore(selectModalOpen('computerHistory'));
+	const cueYamlEditorOpen = useModalStore(selectModalOpen('cueYamlEditor'));
+	const cueYamlEditorData = useModalStore(selectModalData('cueYamlEditor'));
+	const deleteAgentModalOpen = useModalStore(selectModalOpen('deleteAgent'));
+	const deleteAgentSession = useModalStore(selectModalData('deleteAgent'))?.session ?? null;
+	const settingsModalOpen = useModalStore(selectModalOpen('settings'));
+	const settingsData = useModalStore(selectModalData('settings'));
+	const wizardResumeModalOpen = useModalStore(selectModalOpen('wizardResume'));
+	const wizardResumeState = useModalStore(selectModalData('wizardResume'))?.state ?? null;
+	const tourOpen = useModalStore(selectModalOpen('tour'));
+	const tourFromWizard = useModalStore(selectModalData('tour'))?.fromWizard ?? false;
+	const didYouKnowOpen = useModalStore(selectModalOpen('didYouKnow'));
+	const didYouKnowData = useModalStore(selectModalData('didYouKnow'));
+	const crewHqOpen = useModalStore(selectModalOpen('crewHq'));
+	const autoRunProgramme = useModalStore(selectModalData('autoRunProgramme'))?.programme;
+	const autoRunProgrammeOpen = useModalStore(selectModalOpen('autoRunProgramme'));
+	const widgetGalleryOpen = useModalStore(selectModalOpen('widgetGallery'));
+	const agentExportOpen = useModalStore(selectModalOpen('agentExport'));
+	const agentImportOpen = useModalStore(selectModalOpen('agentImport'));
+	const moveToHostOpen = useModalStore(selectModalOpen('moveToHost'));
+	const linkStationOpen = useModalStore(selectModalOpen('linkStation'));
+	const gitRunnerOpen = useModalStore(selectModalOpen('gitCommandRunner'));
+	const gitRunnerData = useModalStore(selectModalData('gitCommandRunner'));
+	const branchSwitcherOpen = useModalStore(selectModalOpen('branchSwitcher'));
+	const hasCelebrationOverlay = useModalStore(
+		(s) =>
+			Boolean(selectModalData('standingOvation')(s)) ||
+			Boolean(selectModalData('firstRunCelebration')(s)) ||
+			selectModalData('keyboardMastery')(s)?.level != null
+	);
+	const onboardingStep = useOnboardingSeriesStore(selectCurrentOnboardingStep);
+	const imageAnnotatorOpen = useImageAnnotatorStore((s) => s.isOpen);
+	const notificationCenterOpen = useNotificationStore((s) => s.notificationCenterOpen);
+	const hostFolderPending = useSyncExternalStore(subscribeHostFolderRequest, getHostFolderRequest);
+
+	// Keep background git pull/push completion notifications active even while
+	// GitPillModals itself is lazily unloaded.
+	useGitCommandRunNotifier(gitRunnerOpen && gitRunnerData ? gitRunKey(gitRunnerData) : null);
 
 	// Self-source file explorer state
 	const isGraphViewOpen = useFileExplorerStore((s) => s.isGraphViewOpen);
@@ -327,128 +492,338 @@ function AppStandaloneModalsInner({
 
 	return (
 		<>
-			<HostFolderPicker theme={theme} />
-			<AgentBundleModals theme={theme} />
-			{notificationCenterEnabled && <NotificationCenterHost theme={theme} />}
+			<LazyBoundary
+				errorFallback={
+					hostFolderPending
+						? renderLazyModalErrorFallback(theme, 'Host Folder Picker', () =>
+								finishHostFolderSelection(null)
+							)
+						: null
+				}
+			>
+				{hostFolderPending && <HostFolderPicker theme={theme} />}
+			</LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					agentExportOpen || agentImportOpen
+						? renderLazyModalErrorFallback(theme, 'Agent Bundle dialog', () => {
+								useModalStore.getState().closeModal('agentExport');
+								useModalStore.getState().closeModal('agentImport');
+							})
+						: null
+				}
+			>
+				{(agentExportOpen || agentImportOpen) && <AgentBundleModals theme={theme} />}
+			</LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					moveToHostOpen
+						? renderLazyModalErrorFallback(theme, 'Move to Host dialog', modalCloser('moveToHost'))
+						: null
+				}
+			>
+				{moveToHostOpen && <MoveToHostModalHost theme={theme} />}
+			</LazyBoundary>
+			<OffboardingProgressHost theme={theme} />
+			{linkStationOpen && <LinkStationModalHost theme={theme} />}
+			{notificationCenterEnabled && notificationCenterOpen && (
+				<NotificationCenterHost theme={theme} />
+			)}
+			<DraftMessagesModalHost theme={theme} />
 			{/* --- DEBUG PACKAGE MODAL --- */}
-			<DebugPackageModal
-				theme={theme}
-				isOpen={debugPackageModalOpen}
-				onClose={onCloseDebugPackage}
-			/>
+			<LazyBoundary
+				errorFallback={
+					debugPackageModalOpen
+						? renderLazyModalErrorFallback(theme, 'Debug Package dialog', onCloseDebugPackage)
+						: null
+				}
+			>
+				{debugPackageModalOpen && (
+					<DebugPackageModal
+						theme={theme}
+						isOpen={debugPackageModalOpen}
+						onClose={onCloseDebugPackage}
+					/>
+				)}
+			</LazyBoundary>
 
 			{/* --- WINDOWS WARNING MODAL --- */}
-			<WindowsWarningModal
-				theme={theme}
-				isOpen={windowsWarningModalOpen}
-				onClose={() => setWindowsWarningModalOpen(false)}
-				onSuppressFuture={setSuppressWindowsWarning}
-				onOpenDebugPackage={() => setDebugPackageModalOpen(true)}
-				useBetaChannel={enableBetaUpdates}
-				onSetUseBetaChannel={setEnableBetaUpdates}
-			/>
+			<LazyBoundary
+				errorFallback={
+					windowsWarningModalOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Windows Warning dialog',
+								modalCloser('windowsWarning')
+							)
+						: null
+				}
+			>
+				{windowsWarningModalOpen && (
+					<WindowsWarningModal
+						theme={theme}
+						isOpen={windowsWarningModalOpen}
+						onClose={modalCloser('windowsWarning')}
+						onSuppressFuture={setSuppressWindowsWarning}
+						onOpenDebugPackage={modalOpener('debugPackage')}
+						useBetaChannel={enableBetaUpdates}
+						onSetUseBetaChannel={setEnableBetaUpdates}
+					/>
+				)}
+			</LazyBoundary>
+
+			{/* --- DID YOU KNOW --- */}
+			<LazyBoundary
+				errorFallback={
+					didYouKnowOpen
+						? renderLazyModalErrorFallback(theme, 'Did You Know', modalCloser('didYouKnow'))
+						: null
+				}
+			>
+				{didYouKnowOpen && (
+					<DidYouKnowModal
+						theme={theme}
+						isOpen={didYouKnowOpen}
+						startTipId={didYouKnowData?.startTipId}
+						onClose={modalCloser('didYouKnow')}
+					/>
+				)}
+			</LazyBoundary>
+
+			{/* --- AUTO RUN PROGRAMME (opened on request only) --- */}
+			<LazyBoundary
+				errorFallback={
+					autoRunProgrammeOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Auto Run Programme',
+								modalCloser('autoRunProgramme')
+							)
+						: null
+				}
+			>
+				{autoRunProgrammeOpen && autoRunProgramme && (
+					<AutoRunProgrammeModal
+						theme={theme}
+						programme={autoRunProgramme}
+						onClose={modalCloser('autoRunProgramme')}
+					/>
+				)}
+			</LazyBoundary>
 
 			{/* --- FIRST-RUN SERIES: typography -> theme -> updates -> agent powers ---
 			    One step on screen at a time; see OnboardingSeriesHost. */}
-			<OnboardingSeriesHost
-				theme={theme}
-				themes={mergedThemes}
-				isReturningUser={hasAnySession}
-				onOpenSettings={(tab) => openSettings(tab)}
-				hasActiveAgent={Boolean(activeSession)}
-			/>
+			<LazyBoundary
+				errorFallback={
+					onboardingStep !== null
+						? renderLazyModalErrorFallback(theme, 'Onboarding', () =>
+								useOnboardingSeriesStore.getState().stop()
+							)
+						: null
+				}
+			>
+				{onboardingStep !== null && (
+					<OnboardingSeriesHost
+						theme={theme}
+						themes={mergedThemes}
+						isReturningUser={hasAnySession}
+						onOpenSettings={(tab) => useModalStore.getState().openModal('settings', { tab })}
+						hasActiveAgent={Boolean(activeSession)}
+					/>
+				)}
+			</LazyBoundary>
 
 			{/* --- CELEBRATION OVERLAYS --- */}
-			<AppOverlays
-				theme={theme}
-				cumulativeTimeMs={autoRunStats.cumulativeTimeMs}
-				onCloseStandingOvation={onStandingOvationClose}
-				onOpenLeaderboardRegistration={onOpenLeaderboardRegistration}
-				isLeaderboardRegistered={isLeaderboardRegistered}
-				onCloseFirstRun={onFirstRunCelebrationClose}
-				onCloseKeyboardMastery={onKeyboardMasteryCelebrationClose}
-			/>
+			<LazyBoundary
+				errorFallback={
+					hasCelebrationOverlay
+						? renderLazyModalErrorFallback(theme, 'Celebration overlay', () => {
+								onStandingOvationClose();
+								onFirstRunCelebrationClose();
+								onKeyboardMasteryCelebrationClose();
+							})
+						: null
+				}
+			>
+				{hasCelebrationOverlay && (
+					<AppOverlays
+						theme={theme}
+						cumulativeTimeMs={autoRunStats.cumulativeTimeMs}
+						onCloseStandingOvation={onStandingOvationClose}
+						onOpenLeaderboardRegistration={onOpenLeaderboardRegistration}
+						isLeaderboardRegistered={isLeaderboardRegistered}
+						onCloseFirstRun={onFirstRunCelebrationClose}
+						onCloseKeyboardMastery={onKeyboardMasteryCelebrationClose}
+					/>
+				)}
+			</LazyBoundary>
 
 			{/* --- DEVELOPER PLAYGROUND --- */}
-			{playgroundOpen && (
-				<PlaygroundPanel
-					theme={theme}
-					themeMode={theme.mode}
-					onClose={() => setPlaygroundOpen(false)}
-				/>
-			)}
+			<LazyBoundary
+				errorFallback={
+					playgroundOpen
+						? renderLazyModalErrorFallback(theme, 'Developer Playground', modalCloser('playground'))
+						: null
+				}
+			>
+				{playgroundOpen && (
+					<PlaygroundPanel
+						theme={theme}
+						themeMode={theme.mode}
+						onClose={modalCloser('playground')}
+					/>
+				)}
+			</LazyBoundary>
 
 			{/* --- GIT PILL: STREAMING PULL/PUSH CONSOLE + BRANCH SWITCHER --- */}
-			<GitPillModals theme={theme} />
+			<LazyBoundary
+				errorFallback={
+					gitRunnerOpen || branchSwitcherOpen
+						? renderLazyModalErrorFallback(theme, 'Git dialog', () => {
+								useModalStore.getState().closeModal('gitCommandRunner');
+								useModalStore.getState().closeModal('branchSwitcher');
+							})
+						: null
+				}
+			>
+				{(gitRunnerOpen || branchSwitcherOpen) && <GitPillModals theme={theme} />}
+			</LazyBoundary>
 
 			{/* --- DEBUG: VIEW APPLICATION STATS --- */}
-			{debugApplicationStatsOpen && (
-				<DebugApplicationStatsModal
-					theme={theme}
-					onClose={() => setDebugApplicationStatsOpen(false)}
-				/>
-			)}
+			<LazyBoundary
+				errorFallback={
+					debugApplicationStatsOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Application Stats',
+								modalCloser('debugApplicationStats')
+							)
+						: null
+				}
+			>
+				{debugApplicationStatsOpen && (
+					<DebugApplicationStatsModal
+						theme={theme}
+						onClose={modalCloser('debugApplicationStats')}
+					/>
+				)}
+			</LazyBoundary>
 
 			{/* --- DEBUG: RE-PROBE AGENTS --- */}
-			{debugAgentProbeOpen && (
-				<DebugAgentProbeModal theme={theme} onClose={() => setDebugAgentProbeOpen(false)} />
-			)}
+			<LazyBoundary
+				errorFallback={
+					debugAgentProbeOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Agent Probe dialog',
+								modalCloser('debugAgentProbe')
+							)
+						: null
+				}
+			>
+				{debugAgentProbeOpen && (
+					<DebugAgentProbeModal theme={theme} onClose={modalCloser('debugAgentProbe')} />
+				)}
+			</LazyBoundary>
 
 			{/* --- DEBUG: WIDGET GALLERY (self-subscribes to the widgetGallery modal) --- */}
-			<WidgetGallery theme={theme} />
+			<LazyBoundary
+				errorFallback={
+					widgetGalleryOpen
+						? renderLazyModalErrorFallback(theme, 'Widget Gallery', modalCloser('widgetGallery'))
+						: null
+				}
+			>
+				{widgetGalleryOpen && <WidgetGallery theme={theme} />}
+			</LazyBoundary>
 
 			{/* --- PERFORMANCE PROFILING: STOP + BUNDLE PROGRESS --- */}
-			{profilingCaptureOpen && (
-				<ProfilingCaptureModal theme={theme} onClose={() => setProfilingCaptureOpen(false)} />
-			)}
+			<LazyBoundary
+				errorFallback={
+					profilingCaptureOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Profiling Capture',
+								modalCloser('profilingCapture')
+							)
+						: null
+				}
+			>
+				{profilingCaptureOpen && (
+					<ProfilingCaptureModal theme={theme} onClose={modalCloser('profilingCapture')} />
+				)}
+			</LazyBoundary>
 
 			{/* --- MARKETPLACE MODAL (lazy-loaded) --- */}
-			{activeSession && activeSession.autoRunFolderPath && marketplaceModalOpen && (
-				<Suspense fallback={null}>
+			<LazyBoundary
+				errorFallback={
+					activeSession && activeSession.autoRunFolderPath && marketplaceModalOpen
+						? renderLazyModalErrorFallback(theme, 'Marketplace', modalCloser('marketplace'))
+						: null
+				}
+			>
+				{activeSession && activeSession.autoRunFolderPath && marketplaceModalOpen && (
 					<MarketplaceModal
 						theme={theme}
 						isOpen={marketplaceModalOpen}
-						onClose={() => setMarketplaceModalOpen(false)}
+						onClose={modalCloser('marketplace')}
 						autoRunFolderPath={activeSession.autoRunFolderPath}
 						sessionId={activeSession.id}
-						sshRemoteId={
-							activeSession.sshRemoteId ||
-							activeSession.sessionSshRemoteConfig?.remoteId ||
-							undefined
-						}
+						sshRemoteId={pathPickerRemoteId(activeSession)}
 						onImportComplete={onMarketplaceImportComplete}
 					/>
-				</Suspense>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- SYMPHONY MODAL (lazy-loaded) --- */}
-			{encoreFeatures.symphony && symphonyModalOpen && (
-				<Suspense fallback={null}>
+			<LazyBoundary
+				errorFallback={
+					encoreFeatures.symphony && symphonyModalOpen
+						? renderLazyModalErrorFallback(theme, 'Symphony', modalCloser('symphony'))
+						: null
+				}
+			>
+				{encoreFeatures.symphony && symphonyModalOpen && (
 					<SymphonyModal
 						theme={theme}
 						isOpen={symphonyModalOpen}
-						onClose={() => setSymphonyModalOpen(false)}
+						onClose={modalCloser('symphony')}
 						onSelectSession={(sessionId) => {
 							setActiveSessionId(sessionId);
-							setSymphonyModalOpen(false);
+							useModalStore.getState().closeModal('symphony');
 						}}
 						onStartContribution={onStartContribution}
 					/>
-				</Suspense>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- IMAGE ANNOTATOR MODAL --- */}
 			{/* Self-sources isOpen / imageDataUrl / onSave from useImageAnnotatorStore.
-			    Returns null when closed; stays mounted so the modal-layer registration
-			    is stable across open/close cycles. */}
-			<ImageAnnotator theme={theme} />
+			    Lazily mounted only while open so the drawing canvas stays off first paint. */}
+			<LazyBoundary
+				errorFallback={
+					imageAnnotatorOpen
+						? renderLazyModalErrorFallback(theme, 'Image Annotator', () =>
+								useImageAnnotatorStore.getState().closeAnnotator()
+							)
+						: null
+				}
+			>
+				{imageAnnotatorOpen && <ImageAnnotator theme={theme} />}
+			</LazyBoundary>
 
 			{/* --- DIRECTOR'S NOTES MODAL (lazy-loaded, Encore Feature) --- */}
-			{encoreFeatures.directorNotes && directorNotesOpen && (
-				<Suspense fallback={null}>
+			<LazyBoundary
+				errorFallback={
+					encoreFeatures.directorNotes && directorNotesOpen
+						? renderLazyModalErrorFallback(theme, "Director's Notes", modalCloser('directorNotes'))
+						: null
+				}
+			>
+				{encoreFeatures.directorNotes && directorNotesOpen && (
 					<DirectorNotesModal
 						theme={theme}
-						onClose={() => setDirectorNotesOpen(false)}
+						onClose={modalCloser('directorNotes')}
 						onResumeSession={onDirectorNotesResumeSession}
 						fileTree={activeSession?.fileTree}
 						cwd={activeSession?.cwd}
@@ -464,120 +839,165 @@ function AppStandaloneModalsInner({
 							onFileClick({ name: getBasename(fullPath), type: 'file' }, fullPath);
 						}}
 					/>
-				</Suspense>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- MAESTRO CUE MODAL (lazy-loaded, Encore Feature) --- */}
-			{encoreFeatures.maestroCue && cueModalOpen && (
-				<Suspense fallback={null}>
+			<LazyBoundary
+				errorFallback={
+					encoreFeatures.maestroCue && cueModalOpen
+						? renderLazyModalErrorFallback(theme, 'Maestro Cue', modalCloser('cueModal'))
+						: null
+				}
+			>
+				{encoreFeatures.maestroCue && cueModalOpen && (
 					<CueModal
 						theme={theme}
-						onClose={() => setCueModalOpen(false)}
+						onClose={modalCloser('cueModal')}
 						cueShortcutKeys={shortcuts.openCue?.keys}
 					/>
-				</Suspense>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- PIANOLA MODAL (lazy-loaded, Encore Feature) --- */}
-			{encoreFeatures.pianola && pianolaModalOpen && (
-				<Suspense fallback={null}>
-					<PianolaModal theme={theme} onClose={() => setPianolaModalOpen(false)} />
-				</Suspense>
-			)}
+			<LazyBoundary
+				errorFallback={
+					encoreFeatures.pianola && pianolaModalOpen
+						? renderLazyModalErrorFallback(theme, 'Pianola', modalCloser('pianolaModal'))
+						: null
+				}
+			>
+				{encoreFeatures.pianola && pianolaModalOpen && (
+					<PianolaModal theme={theme} onClose={modalCloser('pianolaModal')} />
+				)}
+			</LazyBoundary>
 
 			{/* --- COMPUTER HISTORY VIEWER (lazy-loaded, Encore Feature, desktop only) --- */}
-			{canOpenComputerHistory(encoreFeatures) && computerHistoryOpen && (
-				<Suspense fallback={null}>
-					<ComputerHistoryViewer theme={theme} onClose={() => setComputerHistoryOpen(false)} />
-				</Suspense>
+			<LazyBoundary
+				errorFallback={
+					canOpenComputerHistory(encoreFeatures) && computerHistoryOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Computer History Viewer',
+								modalCloser('computerHistory')
+							)
+						: null
+				}
+			>
+				{canOpenComputerHistory(encoreFeatures) && computerHistoryOpen && (
+					<ComputerHistoryViewer theme={theme} onClose={modalCloser('computerHistory')} />
+				)}
+			</LazyBoundary>
+
+			{/* --- MAESTRO CREW HQ (parked while Encore crew is enabled, outside MainPanel isolation) --- */}
+			{encoreFeatures.crew && (
+				<LazyBoundary
+					errorFallback={
+						crewHqOpen
+							? renderLazyModalErrorFallback(theme, 'Maestro Crew HQ', modalCloser('crewHq'))
+							: null
+					}
+				>
+					<CrewModal theme={theme} isOpen={crewHqOpen} onClose={modalCloser('crewHq')} />
+				</LazyBoundary>
 			)}
 
 			{/* --- MAESTRO CUE YAML EDITOR (standalone, lazy-loaded) --- */}
-			{encoreFeatures.maestroCue &&
-				cueYamlEditorOpen &&
-				cueYamlEditorSessionId &&
-				cueYamlEditorProjectRoot && (
-					<Suspense fallback={null}>
+			<LazyBoundary
+				errorFallback={
+					encoreFeatures.maestroCue &&
+					cueYamlEditorOpen &&
+					cueYamlEditorData?.sessionId &&
+					cueYamlEditorData?.projectRoot
+						? renderLazyModalErrorFallback(theme, 'Cue YAML Editor', modalCloser('cueYamlEditor'))
+						: null
+				}
+			>
+				{encoreFeatures.maestroCue &&
+					cueYamlEditorOpen &&
+					cueYamlEditorData?.sessionId &&
+					cueYamlEditorData?.projectRoot && (
 						<CueYamlEditor
-							key={cueYamlEditorSessionId}
+							key={cueYamlEditorData.sessionId}
 							isOpen={true}
-							onClose={closeCueYamlEditor}
-							projectRoot={cueYamlEditorProjectRoot}
-							sessionId={cueYamlEditorSessionId}
+							onClose={modalCloser('cueYamlEditor')}
+							projectRoot={cueYamlEditorData.projectRoot}
+							sessionId={cueYamlEditorData.sessionId}
 							theme={theme}
 						/>
-					</Suspense>
-				)}
+					)}
+			</LazyBoundary>
 
 			{/* --- GIST PUBLISH MODAL --- */}
 			{/* Supports both file preview tabs and tab context gist publishing */}
-			{gistPublishModalOpen && (activeFileTab || tabGistContent) && (
-				<GistPublishModal
-					theme={theme}
-					filename={
-						tabGistContent?.filename ??
-						(activeFileTab ? activeFileTab.name + activeFileTab.extension : 'conversation.md')
-					}
-					content={tabGistContent?.content ?? activeFileTab?.content ?? ''}
-					sourceLogs={tabGistContent?.sourceLogs}
-					onClose={() => {
-						setGistPublishModalOpen(false);
-						useTabStore.getState().setTabGistContent(null);
-					}}
-					onSuccess={(gistUrl, isPublic) => {
-						const publishedAt = Date.now();
-						// Save gist URL for the file the content came from. The toolbar
-						// button publishes the active file tab directly; a file tab's
-						// overlay menu names its own path, since the tab it was opened
-						// on need not be the active one.
-						const publishedFilePath =
-							tabGistContent?.filePath ?? (tabGistContent ? undefined : activeFileTab?.path);
-						if (publishedFilePath) {
-							saveFileGistUrl(publishedFilePath, {
-								gistUrl,
-								isPublic,
-								publishedAt,
-							});
+			<LazyBoundary
+				errorFallback={
+					gistPublishModalOpen && (activeFileTab || tabGistContent)
+						? renderLazyModalErrorFallback(theme, 'Gist Publish dialog', () => {
+								setGistPublishModalOpen(false);
+								useTabStore.getState().setTabGistContent(null);
+							})
+						: null
+				}
+			>
+				{gistPublishModalOpen && (activeFileTab || tabGistContent) && (
+					<GistPublishModal
+						theme={theme}
+						filename={
+							tabGistContent?.filename ??
+							(activeFileTab ? activeFileTab.name + activeFileTab.extension : 'conversation.md')
 						}
-						// Save gist URL for the individual message, if the publish originated from one.
-						// In-memory only - intentionally not persisted across app restarts.
-						if (tabGistContent?.messageId) {
-							useMessageGistStore.getState().setMessageGist(tabGistContent.messageId, {
-								gistUrl,
-								isPublic,
-								publishedAt,
+						content={tabGistContent?.content ?? activeFileTab?.content ?? ''}
+						sourceLogs={tabGistContent?.sourceLogs}
+						onClose={() => {
+							setGistPublishModalOpen(false);
+							useTabStore.getState().setTabGistContent(null);
+						}}
+						onSuccess={(gistUrl, isPublic) => {
+							const publishedAt = Date.now();
+							const publishedFilePath =
+								tabGistContent?.filePath ?? (tabGistContent ? undefined : activeFileTab?.path);
+							if (publishedFilePath) {
+								saveFileGistUrl(publishedFilePath, {
+									gistUrl,
+									isPublic,
+									publishedAt,
+								});
+							}
+							if (tabGistContent?.messageId) {
+								useMessageGistStore.getState().setMessageGist(tabGistContent.messageId, {
+									gistUrl,
+									isPublic,
+									publishedAt,
+								});
+							}
+							safeClipboardWrite(gistUrl);
+							logger.info(
+								`${isPublic ? 'Public' : 'Secret'} gist published: ${gistUrl}`,
+								'GistPublish'
+							);
+							notifyToast({
+								type: 'success',
+								title: 'Gist Published',
+								message: `${isPublic ? 'Public' : 'Secret'} gist created! URL copied to clipboard.`,
+								duration: 5000,
+								actionUrl: gistUrl,
+								actionLabel: 'Open Gist',
 							});
+							useTabStore.getState().setTabGistContent(null);
+						}}
+						existingGist={
+							tabGistContent?.messageId
+								? useMessageGistStore.getState().published[tabGistContent.messageId]
+								: tabGistContent?.filePath
+									? fileGistUrls[tabGistContent.filePath]
+									: activeFileTab && !tabGistContent
+										? fileGistUrls[activeFileTab.path]
+										: undefined
 						}
-						// Copy the gist URL to clipboard
-						safeClipboardWrite(gistUrl);
-						// Record the published gist URL in the system logs
-						logger.info(
-							`${isPublic ? 'Public' : 'Secret'} gist published: ${gistUrl}`,
-							'GistPublish'
-						);
-						// Show a toast notification
-						notifyToast({
-							type: 'success',
-							title: 'Gist Published',
-							message: `${isPublic ? 'Public' : 'Secret'} gist created! URL copied to clipboard.`,
-							duration: 5000,
-							actionUrl: gistUrl,
-							actionLabel: 'Open Gist',
-						});
-						// Clear tab gist content after success
-						useTabStore.getState().setTabGistContent(null);
-					}}
-					existingGist={
-						tabGistContent?.messageId
-							? useMessageGistStore.getState().published[tabGistContent.messageId]
-							: tabGistContent?.filePath
-								? fileGistUrls[tabGistContent.filePath]
-								: activeFileTab && !tabGistContent
-									? fileGistUrls[activeFileTab.path]
-									: undefined
-					}
-				/>
-			)}
+					/>
+				)}
+			</LazyBoundary>
 
 			{/* --- DOCUMENT GRAPH VIEW (Mind Map, lazy-loaded) --- */}
 			{/* Needs something to draw: either a focus document, or a scope the
@@ -585,10 +1005,20 @@ function AppStandaloneModalsInner({
 			    be `''` (the project root), so it is compared against undefined
 			    rather than tested for truthiness - `''` is falsy and the root
 			    directory is a real scope. */}
-			{(graphFocusFilePath ||
-				(graphScopeFiles && graphScopeFiles.length > 0) ||
-				graphScopeDirectory !== undefined) && (
-				<Suspense fallback={null}>
+			<LazyBoundary
+				errorFallback={
+					graphFocusFilePath ||
+					(graphScopeFiles && graphScopeFiles.length > 0) ||
+					graphScopeDirectory !== undefined
+						? renderLazyModalErrorFallback(theme, 'Document Graph', () =>
+								useFileExplorerStore.getState().closeGraphView()
+							)
+						: null
+				}
+			>
+				{(graphFocusFilePath ||
+					(graphScopeFiles && graphScopeFiles.length > 0) ||
+					graphScopeDirectory !== undefined) && (
 					<DocumentGraphView
 						isOpen={isGraphViewOpen}
 						onClose={() => {
@@ -614,6 +1044,7 @@ function AppStandaloneModalsInner({
 						// Memory viewer is graphing memories, not project documents.
 						title={graphReturnTo === 'memoryViewer' ? 'Memory Graph' : undefined}
 						theme={theme}
+						agentId={activeSession?.id}
 						rootPath={graphRootPath || activeSession?.projectRoot || activeSession?.cwd || ''}
 						onDocumentOpen={async (filePath) => {
 							// Resolve against the SAME root the graph was built with. A scoped
@@ -624,13 +1055,11 @@ function AppStandaloneModalsInner({
 								graphRootPath || activeSession?.projectRoot || activeSession?.cwd || '';
 							const fullPath = `${treeRoot}/${filePath}`;
 							const filename = filePath.split('/').pop() || filePath;
-							// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
-							// use sessionSshRemoteConfig.remoteId as fallback (see CLAUDE.md SSH Remote Sessions)
-							const sshRemoteId =
-								activeSession?.sshRemoteId ||
-								activeSession?.sessionSshRemoteConfig?.remoteId ||
-								undefined;
 							try {
+								// The gated remote id: a remote left on an agent with SSH switched off is
+								// ignored, and an SSH agent with no remote resolved throws instead of
+								// reading this machine's disk.
+								const sshRemoteId = fileOpRemoteId(pathPickerRemoteId(activeSession));
 								// Fetch content and stat in parallel for efficiency
 								const [content, stat] = await Promise.all([
 									window.maestro.fs.readFile(fullPath, sshRemoteId),
@@ -649,6 +1078,13 @@ function AppStandaloneModalsInner({
 									});
 								}
 							} catch (error) {
+								if (error instanceof UnresolvedRemoteError) {
+									notifyToast({
+										color: 'red',
+										title: 'Could not open file',
+										message: error.message,
+									});
+								}
 								logger.error('[DocumentGraph] Failed to open file:', undefined, error);
 							}
 							useFileExplorerStore.getState().setIsGraphViewOpen(false);
@@ -679,89 +1115,128 @@ function AppStandaloneModalsInner({
 							// Also update the global default for new agents
 							onLayoutTypeChange(type);
 						}}
-						// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
-						// use sessionSshRemoteConfig.remoteId as fallback (see CLAUDE.md SSH Remote Sessions)
-						sshRemoteId={
-							activeSession?.sshRemoteId ||
-							activeSession?.sessionSshRemoteConfig?.remoteId ||
-							undefined
-						}
+						sshRemoteId={pathPickerRemoteId(activeSession)}
 					/>
-				</Suspense>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* Delete Agent Confirmation Modal */}
-			{deleteAgentModalOpen && deleteAgentSession && (
-				<DeleteAgentConfirmModal
-					theme={theme}
-					agentName={deleteAgentSession.name}
-					workingDirectory={deleteAgentSession.cwd}
-					onConfirm={() => onPerformDeleteSession(deleteAgentSession, false)}
-					onConfirmAndErase={() => onPerformDeleteSession(deleteAgentSession, true)}
-					onClose={onCloseDeleteAgentModal}
-				/>
-			)}
+			<LazyBoundary
+				errorFallback={
+					deleteAgentModalOpen && deleteAgentSession
+						? renderLazyModalErrorFallback(theme, 'Delete Agent dialog', onCloseDeleteAgentModal)
+						: null
+				}
+			>
+				{deleteAgentModalOpen && deleteAgentSession && (
+					<DeleteAgentConfirmModal
+						theme={theme}
+						agentName={deleteAgentSession.name}
+						workingDirectory={deleteAgentSession.cwd}
+						sessionId={deleteAgentSession.id}
+						isWorktreeChild={Boolean(deleteAgentSession.parentSessionId)}
+						onConfirm={() => onPerformDeleteSession(deleteAgentSession, false)}
+						onConfirmAndErase={
+							readLiftedTo(deleteAgentSession.liftedTo)
+								? undefined
+								: () => onPerformDeleteSession(deleteAgentSession, true)
+						}
+						onClose={onCloseDeleteAgentModal}
+					/>
+				)}
+			</LazyBoundary>
 
 			{/* --- SETTINGS MODAL (Lazy-loaded for performance) --- */}
-			{settingsModalOpen && (
-				<Suspense fallback={null}>
+			<LazyBoundary
+				errorFallback={
+					settingsModalOpen
+						? renderLazyModalErrorFallback(theme, 'Settings', onCloseSettings)
+						: null
+				}
+			>
+				{settingsModalOpen && (
 					<SettingsModal
 						isOpen={settingsModalOpen}
 						onClose={onCloseSettings}
 						theme={theme}
 						themes={mergedThemes}
-						initialTab={settingsTab}
-						initialSelectedPromptId={settingsPromptId}
-						initialSettingId={settingsSettingId}
-						initialNavigationRequest={settingsNavigationRequest}
+						initialTab={settingsData?.tab}
+						initialSelectedPromptId={settingsData?.promptId}
+						initialSettingId={settingsData?.settingId}
+						initialNavigationRequest={settingsData}
 						hasNoAgents={hasNoAgents}
 						onThemeImportError={(msg) => setFlashNotification(msg)}
 						onThemeImportSuccess={(msg) => setFlashNotification(msg)}
 					/>
-				</Suspense>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- WIZARD RESUME MODAL (asks if user wants to resume incomplete wizard) --- */}
-			{wizardResumeModalOpen && wizardResumeState && (
-				<WizardResumeModal
-					theme={theme}
-					resumeState={wizardResumeState}
-					onResume={onWizardResume}
-					onStartFresh={onWizardStartFresh}
-					onClose={onWizardResumeClose}
-				/>
-			)}
+			<LazyBoundary
+				errorFallback={
+					wizardResumeModalOpen && wizardResumeState
+						? renderLazyModalErrorFallback(theme, 'Wizard Resume dialog', onWizardResumeClose)
+						: null
+				}
+			>
+				{wizardResumeModalOpen && wizardResumeState && (
+					<WizardResumeModal
+						theme={theme}
+						resumeState={wizardResumeState}
+						onResume={onWizardResume}
+						onStartFresh={onWizardStartFresh}
+						onClose={onWizardResumeClose}
+					/>
+				)}
+			</LazyBoundary>
 
 			{/* --- MAESTRO WIZARD (onboarding wizard for new users) --- */}
 			{/* PERF: Only mount wizard component when open to avoid running hooks/effects */}
-			{wizardIsOpen && (
-				<MaestroWizard
-					theme={theme}
-					onLaunchSession={onWizardLaunchSession}
-					onWizardStart={recordWizardStart}
-					onWizardResume={recordWizardResume}
-					onWizardAbandon={recordWizardAbandon}
-					onWizardComplete={recordWizardComplete}
-				/>
-			)}
+			<LazyBoundary
+				errorFallback={
+					wizardIsOpen ? (retry) => <WizardLazyErrorFallback theme={theme} onRetry={retry} /> : null
+				}
+			>
+				{wizardIsOpen && (
+					<MaestroWizard
+						theme={theme}
+						onLaunchSession={onWizardLaunchSession}
+						onWizardStart={recordWizardStart}
+						onWizardResume={recordWizardResume}
+						onWizardAbandon={recordWizardAbandon}
+						onWizardComplete={recordWizardComplete}
+					/>
+				)}
+			</LazyBoundary>
 
 			{/* --- TOUR OVERLAY (onboarding tour for interface guidance) --- */}
 			{/* PERF: Only mount tour component when open to avoid running hooks/effects */}
-			{tourOpen && (
-				<TourOverlay
-					theme={theme}
-					isOpen={tourOpen}
-					fromWizard={tourFromWizard}
-					shortcuts={{ ...shortcuts, ...tabShortcuts }}
-					onClose={() => {
-						setTourOpen(false);
-						setTourCompleted(true);
-					}}
-					onTourStart={recordTourStart}
-					onTourComplete={recordTourComplete}
-					onTourSkip={recordTourSkip}
-				/>
-			)}
+			<LazyBoundary
+				errorFallback={
+					tourOpen
+						? renderLazyModalErrorFallback(theme, 'Tour Overlay', () => {
+								useModalStore.getState().closeModal('tour');
+								setTourCompleted(true);
+							})
+						: null
+				}
+			>
+				{tourOpen && (
+					<TourOverlay
+						theme={theme}
+						isOpen={tourOpen}
+						fromWizard={tourFromWizard}
+						shortcuts={{ ...shortcuts, ...tabShortcuts }}
+						onClose={() => {
+							useModalStore.getState().closeModal('tour');
+							setTourCompleted(true);
+						}}
+						onTourStart={recordTourStart}
+						onTourComplete={recordTourComplete}
+						onTourSkip={recordTourSkip}
+					/>
+				)}
+			</LazyBoundary>
 
 			{/* Flash notifications now rendered globally via <CenterFlash /> in App.tsx */}
 		</>

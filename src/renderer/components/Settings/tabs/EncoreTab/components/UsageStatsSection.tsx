@@ -1,35 +1,34 @@
 import { ChevronDown } from 'lucide-react';
-import type { Theme } from '../../../../../types';
-import type { StatsTimeRange, WakatimeSettingsState } from '../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useWakatimeSettingsState } from '../hooks';
+import type { StatsTimeRange } from '../types';
 import { WakatimeSettings } from './WakatimeSettings';
-
-interface UsageStatsSectionProps {
-	theme: Theme;
-	defaultStatsTimeRange: StatsTimeRange;
-	setDefaultStatsTimeRange: (range: StatsTimeRange) => void;
-	wakatimeEnabled: boolean;
-	setWakatimeEnabled: (enabled: boolean) => void;
-	wakatimeApiKey: string;
-	wakatimeDetailedTracking: boolean;
-	setWakatimeDetailedTracking: (enabled: boolean) => void;
-	wakatimeState: WakatimeSettingsState;
-}
+// The dashboard's own range labels, so the default offered here reads exactly
+// like the dropdown it pre-selects.
+import { TIME_RANGE_OPTIONS } from '../../../../UsageDashboard/UsageDashboardModal/constants';
 
 /**
  * Usage & Stats config BODY (extension detail pane, Settings tab). Chromeless:
  * the detail-pane header carries the title/state/enable toggle.
  */
-export function UsageStatsSection({
-	theme,
-	defaultStatsTimeRange,
-	setDefaultStatsTimeRange,
-	wakatimeEnabled,
-	setWakatimeEnabled,
-	wakatimeApiKey,
-	wakatimeDetailedTracking,
-	setWakatimeDetailedTracking,
-	wakatimeState,
-}: UsageStatsSectionProps) {
+export function UsageStatsSection({ theme, isOpen }: SettingsSectionProps) {
+	const {
+		defaultStatsTimeRange,
+		setDefaultStatsTimeRange,
+		wakatimeEnabled,
+		setWakatimeEnabled,
+		wakatimeApiKey,
+		setWakatimeApiKey,
+		wakatimeDetailedTracking,
+		setWakatimeDetailedTracking,
+	} = useSettingsValues();
+	const wakatimeState = useWakatimeSettingsState({
+		isOpen,
+		wakatimeEnabled,
+		wakatimeApiKey,
+		setWakatimeApiKey,
+	});
 	return (
 		<div data-setting-id="encore-usage-stats" className="space-y-3">
 			<div className="flex items-center justify-between">
@@ -48,12 +47,11 @@ export function UsageStatsSection({
 						}}
 						aria-label="Select default lookback window"
 					>
-						<option value="day">Today</option>
-						<option value="week">This Week</option>
-						<option value="month">This Month</option>
-						<option value="quarter">This Quarter</option>
-						<option value="year">This Year</option>
-						<option value="all">All Time</option>
+						{TIME_RANGE_OPTIONS.map((option) => (
+							<option key={option.value} value={option.value}>
+								{option.label}
+							</option>
+						))}
 					</select>
 					<ChevronDown
 						className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none"

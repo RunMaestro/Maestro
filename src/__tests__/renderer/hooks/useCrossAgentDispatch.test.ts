@@ -3,8 +3,10 @@ import { act, renderHook } from '@testing-library/react';
 import {
 	accumulateCrossAgentChunk,
 	buildCrossAgentLogEntry,
+	buildConsultHistoryEntry,
 	buildConsultTabName,
 	ensureConsultTab,
+	releaseConsultTab,
 	sendCrossAgentRequest,
 	useCrossAgentDispatch,
 } from '../../../renderer/hooks/agent/useCrossAgentDispatch';
@@ -18,6 +20,8 @@ import {
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
 import type { CrossAgentResponseChunk } from '../../../shared/crossAgentTypes';
+import { REMOTE_ASKER_SESSION_PREFIX } from '../../../shared/crossAgentTypes';
+import { MAX_CONSULT_TABS_PER_AGENT } from '../../../shared/maestro-lib/agents/rules';
 
 /**
  * Isolated tests for the pure chunk-accumulation logic behind
@@ -403,6 +407,73 @@ describe('ensureConsultTab', () => {
 		expect(target.aiTabs.filter((t) => t.consultOrigin)).toHaveLength(2);
 	});
 
+	it.each([
+		['a local asker (one consult tab per asking tab)', 'scratch'],
+		['a remote asker (one consult tab per asker key)', `${REMOTE_ASKER_SESSION_PREFIX}peer`],
+	])(
+		'keeps the target at MAX_CONSULT_TABS_PER_AGENT for %s, replacing the oldest',
+		(_label, sourceSessionId) => {
+			seedTarget();
+			const ids: string[] = [];
+			for (let i = 0; i <= MAX_CONSULT_TABS_PER_AGENT; i++) {
+				const id = ensureConsultTab({
+					targetSessionId: 'target',
+					sourceSessionId,
+					sourceTabId: `asker-${i}`,
+					sourceAgentName: 'Asker',
+					question: `q-${i}`,
+				})!.targetTabId;
+				ids.push(id);
+				// The consult finished, as its terminal chunk would release it.
+				releaseConsultTab('target', id);
+			}
+
+			const target = useSessionStore.getState().sessions.find((s) => s.id === 'target')!;
+			const consults = target.aiTabs.filter((t) => t.consultOrigin);
+			expect(consults).toHaveLength(MAX_CONSULT_TABS_PER_AGENT);
+			// The first pairing was the least recently used one, so its slot went to the newest.
+			expect(consults.some((t) => t.id === ids[0])).toBe(false);
+			expect(target.unifiedTabOrder.some((ref) => ref.id === ids[0])).toBe(false);
+			expect(consults.some((t) => t.id === ids[MAX_CONSULT_TABS_PER_AGENT])).toBe(true);
+			// The person's own tab and view are untouched.
+			expect(target.aiTabs[0].id).toBe('main-tab');
+			expect(target.activeTabId).toBe('main-tab');
+		}
+	);
+
+	it("never hands a running consult's tab to a new pairing at the cap", () => {
+		seedTarget();
+		const ids: string[] = [];
+		for (let i = 0; i < MAX_CONSULT_TABS_PER_AGENT; i++) {
+			ids.push(
+				ensureConsultTab({
+					targetSessionId: 'target',
+					sourceSessionId: `${REMOTE_ASKER_SESSION_PREFIX}peer`,
+					sourceTabId: `asker-${i}`,
+					sourceAgentName: 'Asker',
+					question: `q-${i}`,
+				})!.targetTabId
+			);
+		}
+		// The oldest consult is still running; every other one finished.
+		ids.slice(1).forEach((id) => releaseConsultTab('target', id));
+
+		ensureConsultTab({
+			targetSessionId: 'target',
+			sourceSessionId: `${REMOTE_ASKER_SESSION_PREFIX}peer`,
+			sourceTabId: 'asker-new',
+			sourceAgentName: 'Asker',
+			question: 'q-new',
+		});
+
+		const target = useSessionStore.getState().sessions.find((s) => s.id === 'target')!;
+		const consults = target.aiTabs.filter((t) => t.consultOrigin);
+		expect(consults).toHaveLength(MAX_CONSULT_TABS_PER_AGENT);
+		expect(consults.some((t) => t.id === ids[0])).toBe(true);
+		expect(consults.some((t) => t.id === ids[1])).toBe(false);
+		releaseConsultTab('target', ids[0]);
+	});
+
 	it('returns null when the target session no longer exists', () => {
 		const result = ensureConsultTab({
 			targetSessionId: 'ghost',
@@ -412,6 +483,95 @@ describe('ensureConsultTab', () => {
 			question: 'anyone home?',
 		});
 		expect(result).toBeNull();
+	});
+});
+
+describe('buildConsultHistoryEntry', () => {
+	function entry(overrides: Partial<Parameters<typeof buildConsultHistoryEntry>[0]> = {}) {
+		return buildConsultHistoryEntry({
+			entryId: 'e1',
+			timestamp: 1_700_000_000_000,
+			sourceAgentName: 'Pedsidian',
+			subject: 'why was the export empty',
+			accumulated: 'Because the grooming agent timed out.',
+			historySessionId: 'tgt',
+			projectPath: '/repo',
+			...overrides,
+		});
+	}
+
+	it('records a consult as AGENT, not AUTO', () => {
+		// A consult is an ordinary message proxied in from another agent. Typing it
+		// AUTO made it render as an Auto Run task and inflated the Auto Run counts.
+		expect(entry().type).toBe('AGENT');
+	});
+
+	it('names who consulted and about what', () => {
+		expect(entry().summary).toBe('Consulted by Pedsidian: why was the export empty');
+		expect(entry().sessionName).toBe('↩ why was the export empty');
+	});
+
+	it('keeps a long subject whole in the summary and cuts only the pill label', () => {
+		// Regression: the subject was cut at the pill's 60 chars before the
+		// summary saw it, so the CSS-clamped History line ended in "..." with
+		// most of its width empty.
+		const subject =
+			"Pedram's live voice avatar (PedBot, DaddyBot to the family) needs the canvas form card wired up";
+		const e = entry({ subject });
+		expect(e.summary).toBe(`Consulted by Pedsidian: ${subject}`);
+		expect(e.sessionName).toBe("↩ Pedram's live voice avatar (PedBot, DaddyBot to the family)…");
+	});
+
+	it('falls back to the consult tab name when there is no subject', () => {
+		const e = entry({ subject: '', consultTabName: '↩ Pedsidian', targetName: 'rc' });
+		expect(e.summary).toBe('Consulted by Pedsidian');
+		expect(e.sessionName).toBe('↩ Pedsidian');
+	});
+
+	it('falls back to the target agent name when there is no tab name either', () => {
+		expect(entry({ subject: '', targetName: 'rc' }).sessionName).toBe('rc');
+	});
+
+	it('marks a clean consult successful and keeps the response as the detail', () => {
+		const e = entry();
+		expect(e.success).toBe(true);
+		expect(e.fullResponse).toBe('Because the grooming agent timed out.');
+	});
+
+	it('persists the failure reason for a consult that never answered', () => {
+		// Regression: failures accumulate no text, so the reason (which lives only
+		// on the chunk) was dropped - leaving a red X with an empty detail view.
+		const e = entry({ accumulated: '', error: 'Codex is not available.' });
+		expect(e.success).toBe(false);
+		expect(e.fullResponse).toContain('Codex is not available.');
+	});
+
+	it('keeps BOTH the partial answer and the reason when a consult fails mid-stream', () => {
+		const e = entry({ accumulated: 'I started to look and', error: 'timed out' });
+		expect(e.fullResponse).toContain('I started to look and');
+		expect(e.fullResponse).toContain('timed out');
+	});
+
+	it('leaves the detail undefined when there is nothing to show', () => {
+		expect(entry({ accumulated: '' }).fullResponse).toBeUndefined();
+	});
+
+	it('records a stopped consult as a success with a note, not as a failure', () => {
+		// The user pressing Stop is their own decision; logging it against the
+		// target as a failed consult misattributes it.
+		const e = entry({ accumulated: '', canceled: true });
+		expect(e.success).toBe(true);
+		expect(e.fullResponse).toContain('stopped by the user');
+	});
+
+	it('keeps a stopped consult partial answer alongside the stop note', () => {
+		const e = entry({ accumulated: 'I got as far as', canceled: true });
+		expect(e.fullResponse).toContain('I got as far as');
+		expect(e.fullResponse).toContain('stopped by the user');
+	});
+
+	it('stamps the calling agent so the target remembers who consulted it', () => {
+		expect(entry().sourceAgentName).toBe('Pedsidian');
 	});
 });
 

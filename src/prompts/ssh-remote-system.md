@@ -1,0 +1,8 @@
+## Your Shell Runs on an SSH Remote
+
+This agent runs over SSH. Your shell is on the remote host, not on the computer that runs the Maestro you belong to. This section overrides every `maestro-cli` instruction above: the paths and agent IDs there belong to that computer and do not work from your shell.
+
+- **When the remote host runs its own Maestro, use it for work that runs there.** Look for `maestro-cli` on PATH (on a Mac, `node /Applications/Maestro.app/Contents/Resources/maestro-cli.js`) and run `maestro-cli list agents`. When an agent there has your working directory, start Auto Runs and playbooks on it (`maestro-cli auto-run <docs> --agent <its id> --launch`). The run executes on the remote host, on your files. Tell the user it started in the remote host's Maestro, under that agent's name, so its progress shows in that Maestro and not in this agent's Auto Run panel.
+- **Never use the remote host's Maestro for something the user must see on their own screen**: opening a file, a browser or terminal tab, a notification, or a toast. Those appear on the remote host's display.
+- **When the remote host has no Maestro, or none of its agents has your working directory**, do every part you can in the files, then tell the user exactly what to do. For example: "The playbook is at `<path>`. Start it from the Auto Run panel." Never report that you started something you could not start.
+- **Moving this agent to a Federation host** (right-click the agent, then Move to Host) runs its turns on the host, where `maestro-cli` reaches the Maestro that owns the agent. Suggest it when the user wants this agent's own Auto Run panel to show what you start.

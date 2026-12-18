@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Bot } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { ShortcutKeys } from '../../ui/ShortcutHint';
@@ -18,7 +18,7 @@ interface QuickActionRowProps {
 	onClick: (action: QuickAction) => void;
 }
 
-export function QuickActionRow({
+export const QuickActionRow = memo(function QuickActionRow({
 	action,
 	isSelected,
 	showNumber,
@@ -84,7 +84,11 @@ export function QuickActionRow({
 						isSelected={isSelected}
 					/>
 				) : (
-					action.subtext && <span className="text-2xs opacity-50">{action.subtext}</span>
+					action.subtext && (
+						<span className={`text-2xs ${isSelected ? 'opacity-85' : 'opacity-60'}`}>
+							{action.subtext}
+						</span>
+					)
 				)}
 			</div>
 			{/* Length check, not just presence: an action can ship UNBOUND and still
@@ -95,7 +99,7 @@ export function QuickActionRow({
 			) : null}
 		</button>
 	);
-}
+});
 
 /**
  * The AUTO pill, filled left to right by how far the run is. A goal-mode run

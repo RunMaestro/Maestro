@@ -63,13 +63,13 @@ export class ProviderTranslationService extends NativeTranslationService {
 			},
 			providerConfig: (provider) => deps.agentConfigsStore.get('configs', {})[provider] ?? {},
 			globalEnv: () => deps.settingsStore.get('shellEnvVars', {}) as Record<string, string>,
-			isBusy: (agent) => {
+			isBusy: (agent, tabId) => {
 				const manager = deps.getProcessManager();
 				if (!manager)
 					throw new Error(
 						'Live process ownership is unavailable; native migration cannot be planned safely'
 					);
-				return isAgentBusy({ ...agent, aiTabs: translationSessionTabs(agent) }, manager);
+				return isAgentBusy({ ...agent, aiTabs: translationSessionTabs(agent, tabId) }, manager);
 			},
 			findCodexSessionFile: (id, root) => new CodexSessionStorage().findSessionFile(id, root),
 			history: (id) => getHistoryManager().getEntries(id),

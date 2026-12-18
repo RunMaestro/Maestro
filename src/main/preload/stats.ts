@@ -8,14 +8,18 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
 	QueryEvent,
 	AutoRunSession,
 	AutoRunTask,
+	AutoRunTurnsByHour,
 	SessionLifecycleEvent,
 	ShortcutUsageDay,
+	ShortcutUsageByShortcut,
 	StatsAggregation,
 	StatsTimeRange,
+	StatsTable,
 	ResilienceEvent,
 	WizardRun,
 	UsageExportFormat,
@@ -45,224 +49,99 @@ export type SessionCreatedEvent = Pick<
 	'sessionId' | 'agentType' | 'projectPath' | 'createdAt' | 'isRemote' | 'isWorktree'
 >;
 
+const invoke = bindInvoke('stats');
+
 /**
  * Creates the Stats API object for preload exposure
  */
 export function createStatsApi() {
 	return {
-		// Record a query event (interactive conversation turn)
-		recordQuery: (event: QueryEvent): Promise<string> =>
-			ipcRenderer.invoke('stats:record-query', event),
-
-		// Start an Auto Run session (returns session ID)
-		startAutoRun: (session: AutoRunSession): Promise<string> =>
-			ipcRenderer.invoke('stats:start-autorun', session),
-
-		// End an Auto Run session (update duration and completed count)
-		endAutoRun: (id: string, duration: number, tasksCompleted: number): Promise<boolean> =>
-			ipcRenderer.invoke('stats:end-autorun', id, duration, tasksCompleted),
-
-		// Record an Auto Run task completion
-		recordAutoTask: (task: AutoRunTask): Promise<string> =>
-			ipcRenderer.invoke('stats:record-task', task),
-
-		// Get query events with time range and optional filters
-		getStats: (
-			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all',
-			filters?: {
-				agentType?: string;
-				source?: 'user' | 'auto';
-				projectPath?: string;
-				sessionId?: string;
-			}
-		): Promise<
-			Array<{
-				id: string;
-				sessionId: string;
-				agentType: string;
-				source: 'user' | 'auto';
-				startTime: number;
-				duration: number;
-				projectPath?: string;
-				tabId?: string;
-			}>
-		> => ipcRenderer.invoke('stats:get-stats', range, filters),
-
-		// Get Auto Run sessions within a time range
-		getAutoRunSessions: (
-			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
-		): Promise<
-			Array<{
-				id: string;
-				sessionId: string;
-				agentType: string;
-				documentPath?: string;
-				startTime: number;
-				duration: number;
-				tasksTotal?: number;
-				tasksCompleted?: number;
-				projectPath?: string;
-			}>
-		> => ipcRenderer.invoke('stats:get-autorun-sessions', range),
-
-		// Get tasks for a specific Auto Run session
-		getAutoRunTasks: (
-			autoRunSessionId: string
-		): Promise<
-			Array<{
-				id: string;
-				autoRunSessionId: string;
-				sessionId: string;
-				agentType: string;
-				taskIndex: number;
-				taskContent?: string;
-				startTime: number;
-				duration: number;
-				success: boolean;
-			}>
-		> => ipcRenderer.invoke('stats:get-autorun-tasks', autoRunSessionId),
-
-		// Get aggregated stats for dashboard display
-		getAggregation: (
-			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
-		): Promise<StatsAggregation> => ipcRenderer.invoke('stats:get-aggregation', range),
-
+		recordQuery: invoke<[event: Omit<QueryEvent, 'id'>], string>('record-query'),
+		startAutoRun: invoke<
+			[session: Omit<AutoRunSession, 'id' | 'duration' | 'tasksCompleted'>],
+			string
+		>('start-autorun'),
+		endAutoRun: invoke<
+			[id: string, duration: number, tasksCompleted: number, tasksTotal?: number],
+			boolean
+		>('end-autorun'),
+		recordAutoTask: invoke<[task: Omit<AutoRunTask, 'id'>], string>('record-task'),
+		getStats: invoke<
+			[
+				range: StatsTimeRange,
+				filters?: {
+					agentType?: string;
+					source?: 'user' | 'auto';
+					projectPath?: string;
+					sessionId?: string;
+				},
+			],
+			QueryEvent[]
+		>('get-stats'),
+		getAutoRunSessions: invoke<[range: StatsTimeRange], AutoRunSession[]>('get-autorun-sessions'),
+		getAutoRunTurnsByHour: invoke<[range: StatsTimeRange], AutoRunTurnsByHour[]>(
+			'get-autorun-turns-by-hour'
+		),
+		getAggregation: invoke<[range: StatsTimeRange], StatsAggregation>('get-aggregation'),
 		// What every model other than a provider's own did in a range, per source,
 		// task and agent (the Models tab). Names are resolved in the main process.
 		getModelUsage: (range: StatsTimeRange = 'week'): Promise<ModelUsage> =>
 			ipcRenderer.invoke('stats:get-model-usage', range),
-
-		// Interactive vs autonomous (Auto Run + Cue) totals. Merges the stats DB
-		// and the Cue DB in the main process; defaults to all retained history,
-		// which is what the lifetime delegation score reads.
 		getDelegationTotals: (range: StatsTimeRange = 'all'): Promise<DelegationTotals> =>
 			ipcRenderer.invoke('stats:get-delegation-totals', range),
-
-		// The same split bucketed by local-time day. Days with no activity are
-		// omitted; the caller zero-fills.
 		getDelegationByDay: (range: StatsTimeRange = 'all'): Promise<DelegationDay[]> =>
 			ipcRenderer.invoke('stats:get-delegation-by-day', range),
-
-		// Token & cost usage aggregate (Cost & Tokens tab). Reads agent session
-		// storage; `force` bypasses the accessor's in-memory memo for a refresh.
-		getTokenUsage: (query: TokenUsageQuery = {}, force = false): Promise<TokenUsageAggregate> =>
-			ipcRenderer.invoke('stats:get-token-usage', query, force),
-
-		// Export every stats table for a range to `filePath`: one JSON file, or a
-		// zip with one CSV per table. Main writes the file.
-		exportUsage: (
-			range: StatsTimeRange,
-			format: UsageExportFormat,
-			filePath: string
-		): Promise<UsageExportResult> => ipcRenderer.invoke('stats:export', range, format, filePath),
-
-		// Progress of the long transcript scans behind the usage caches (a version
-		// upgrade or a first index). `getIndexingState` reads it once; the
-		// subscription follows it.
-		getIndexingState: (): Promise<StatsIndexingState> =>
-			ipcRenderer.invoke('stats:get-indexing-state'),
-		onIndexingUpdate: (callback: (state: StatsIndexingState) => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, state: StatsIndexingState) =>
-				callback(state);
-			ipcRenderer.on('stats:indexingUpdate', handler);
-			return () => ipcRenderer.removeListener('stats:indexingUpdate', handler);
-		},
-
-		// Subscribe to stats updates (for real-time dashboard refresh)
-		onStatsUpdate: (callback: () => void) => {
-			const handler = () => callback();
-			ipcRenderer.on('stats:updated', handler);
-			return () => ipcRenderer.removeListener('stats:updated', handler);
-		},
-
-		// Clear old stats data (older than specified number of days)
-		clearOldData: (
-			olderThanDays: number
-		): Promise<{
-			success: boolean;
-			deletedQueryEvents: number;
-			deletedAutoRunSessions: number;
-			deletedAutoRunTasks: number;
-			error?: string;
-		}> => ipcRenderer.invoke('stats:clear-old-data', olderThanDays),
-
-		// Get database size in bytes
-		getDatabaseSize: (): Promise<number> => ipcRenderer.invoke('stats:get-database-size'),
-
-		// Get earliest stat timestamp (null if no entries)
-		getEarliestTimestamp: (): Promise<number | null> =>
-			ipcRenderer.invoke('stats:get-earliest-timestamp'),
-
-		// Record a keyboard shortcut firing. The main process buckets `firedAt`
-		// into a local-time day and increments that day's counter. Resolves to
-		// the YYYY-MM-DD bucket, or null when stats collection is disabled.
-		recordShortcutUsage: (firedAt: number): Promise<string | null> =>
-			ipcRenderer.invoke('stats:record-shortcut-usage', firedAt),
-
-		// Get per-day shortcut usage counts within a time range. Days with no
-		// activity are omitted; the renderer is responsible for zero-filling.
-		getShortcutUsageByDay: (range: StatsTimeRange): Promise<ShortcutUsageDay[]> =>
-			ipcRenderer.invoke('stats:get-shortcut-usage-by-day', range),
-
-		// Get the total number of shortcut firings in a time range
-		getShortcutUsageTotal: (range: StatsTimeRange): Promise<number> =>
-			ipcRenderer.invoke('stats:get-shortcut-usage-total', range),
-
-		// Record an image annotation save event
-		recordImageAnnotation: (createdAt: number): Promise<string | null> =>
-			ipcRenderer.invoke('stats:record-image-annotation', createdAt),
-
-		// Record session creation (for lifecycle tracking)
-		recordResilience: (event: ResilienceEvent): Promise<string | null> =>
-			ipcRenderer.invoke('stats:record-resilience', event),
-
-		getResilience: (range: StatsTimeRange): Promise<ResilienceEvent[]> =>
-			ipcRenderer.invoke('stats:get-resilience', range),
-
-		// Upsert one Auto Run wizard run (idempotent on run.id) - called at each
-		// milestone of a wizard conversation, not just at the end.
-		recordWizardRun: (run: WizardRun): Promise<string | null> =>
-			ipcRenderer.invoke('stats:record-wizard-run', run),
-
-		getWizardRuns: (range: StatsTimeRange): Promise<WizardRun[]> =>
-			ipcRenderer.invoke('stats:get-wizard-runs', range),
-
-		recordSessionCreated: (event: SessionCreatedEvent): Promise<string | null> =>
-			ipcRenderer.invoke('stats:record-session-created', event),
-
-		// Record session closure (for lifecycle tracking)
-		recordSessionClosed: (sessionId: string, closedAt: number): Promise<boolean> =>
-			ipcRenderer.invoke('stats:record-session-closed', sessionId, closedAt),
-
-		// Get session lifecycle events within a time range
-		getSessionLifecycle: (
-			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
-		): Promise<
-			Array<{
-				id: string;
-				sessionId: string;
-				agentType: string;
-				projectPath?: string;
-				createdAt: number;
-				closedAt?: number;
-				duration?: number;
-				isRemote?: boolean;
-			}>
-		> => ipcRenderer.invoke('stats:get-session-lifecycle', range),
-
-		// Get initialization result (for showing database reset notification)
-		// Returns info about whether the database was reset due to corruption
-		getInitializationResult: (): Promise<{
-			success: boolean;
-			wasReset: boolean;
-			backupPath?: string;
-			error?: string;
-			userMessage?: string;
-		} | null> => ipcRenderer.invoke('stats:get-initialization-result'),
-
-		// Clear initialization result (after user has acknowledged the notification)
-		clearInitializationResult: (): Promise<boolean> =>
-			ipcRenderer.invoke('stats:clear-initialization-result'),
+		getTokenUsage: (
+			query: TokenUsageQuery = {},
+			force = false,
+			waitForRemote = false
+		): Promise<TokenUsageAggregate> =>
+			ipcRenderer.invoke('stats:get-token-usage', query, force, waitForRemote),
+		exportUsage: invoke<
+			[range: StatsTimeRange, format: UsageExportFormat, filePath: string],
+			UsageExportResult
+		>('export'),
+		getIndexingState: invoke<[], StatsIndexingState>('get-indexing-state'),
+		onIndexingUpdate: (callback: (state: StatsIndexingState) => void) =>
+			subscribeIpc('stats:indexingUpdate', callback),
+		onStatsUpdate: (callback: (table?: StatsTable) => void) =>
+			subscribeIpc('stats:updated', callback),
+		getDatabaseSize: invoke<[], number>('get-database-size'),
+		recordShortcutUsage: invoke<[firedAt: number, shortcutId?: string], string | null>(
+			'record-shortcut-usage'
+		),
+		getShortcutUsageByDay: invoke<[range: StatsTimeRange], ShortcutUsageDay[]>(
+			'get-shortcut-usage-by-day'
+		),
+		getShortcutUsageTotal: invoke<[range: StatsTimeRange], number>('get-shortcut-usage-total'),
+		getShortcutUsageByShortcut: invoke<[range: StatsTimeRange], ShortcutUsageByShortcut[]>(
+			'get-shortcut-usage-by-shortcut'
+		),
+		recordImageAnnotation: invoke<[createdAt: number], string | null>('record-image-annotation'),
+		recordResilience: invoke<[event: ResilienceEvent], string | null>('record-resilience'),
+		getResilience: invoke<[range: StatsTimeRange], ResilienceEvent[]>('get-resilience'),
+		recordWizardRun: invoke<[run: WizardRun], string | null>('record-wizard-run'),
+		getWizardRuns: invoke<[range: StatsTimeRange], WizardRun[]>('get-wizard-runs'),
+		recordSessionCreated: invoke<[event: SessionCreatedEvent], string | null>(
+			'record-session-created'
+		),
+		recordSessionClosed: invoke<[sessionId: string, closedAt: number], boolean>(
+			'record-session-closed'
+		),
+		getSessionLifecycle: invoke<[range: StatsTimeRange], SessionLifecycleEvent[]>(
+			'get-session-lifecycle'
+		),
+		getInitializationResult: invoke<
+			[],
+			{
+				success: boolean;
+				wasReset: boolean;
+				backupPath?: string;
+				error?: string;
+				userMessage?: string;
+			} | null
+		>('get-initialization-result'),
+		clearInitializationResult: invoke<[], boolean>('clear-initialization-result'),
 	};
 }
 

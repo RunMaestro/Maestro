@@ -8,6 +8,8 @@
  */
 
 import type { CoworkingBrowserEntry } from '../../shared/coworkingBrowser';
+import type { CoworkingInstallStatus } from '../../shared/ipcContractTypes';
+export type { CoworkingInstallStatus };
 export type {
 	BrowserConfirmPolicy,
 	BrowserInteractionKind,
@@ -88,13 +90,6 @@ export interface CoworkingMcpServerSpec {
 	 * policy is never" (Sketch Book risk K1). The other providers ignore it.
 	 */
 	autoApproveTools?: boolean;
-}
-
-/** Per-agent install status for the Coworking Setup panel. */
-export interface CoworkingInstallStatus {
-	agentId: string;
-	configPath: string;
-	installed: boolean;
 }
 
 /** Bridge RPC method names. Kept as string literals for backwards-compat. */

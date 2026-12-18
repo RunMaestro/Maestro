@@ -37,7 +37,9 @@ export interface PromptFileEntry {
 export function createPromptsApi() {
 	return {
 		// Get a single prompt by ID
-		get: (id: string): Promise<{ success: boolean; content?: string; error?: string }> =>
+		get: (
+			id: string
+		): Promise<{ success: boolean; content?: string; isModified?: boolean; error?: string }> =>
 			ipcRenderer.invoke('prompts:get', id),
 
 		// Get all prompts with metadata (for UI)

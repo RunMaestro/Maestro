@@ -12,6 +12,7 @@
 
 import type { RosterAgent, VoiceScope } from './protocol';
 import type { RouteDecision } from './route-decision';
+import type { TabBriefing } from './tab-briefing';
 
 /**
  * Where a provider runs. The registry uses this to enforce the rule that a
@@ -138,6 +139,14 @@ export interface VoiceRouteContext {
 	/** Agent the user is looking at, when a client reported one. */
 	activeAgentSessionId?: string | null;
 	/**
+	 * The agent a `conductor`-targeted request lands on, when the user named one
+	 * in Voice Controls and it is still running. With it, "no agent is clearly
+	 * meant" is an answer rather than a question: the router dispatches there
+	 * instead of asking which agent, and the executor picks it ahead of the agent
+	 * on screen.
+	 */
+	defaultAgentSessionId?: string | null;
+	/**
 	 * The file a document-scoped session is talking about.
 	 *
 	 * Carried separately from the scope so the prompt builder does not have to
@@ -150,6 +159,13 @@ export interface VoiceRouteContext {
 	document?: { path: string; name: string };
 	/** Most recent utterances this session, oldest first, for "back to" style references. */
 	recentUtterances?: string[];
+	/**
+	 * Interface controls near what was said, by the name the app gives them (a
+	 * surface, a command palette row). Present only in Conductor mode. A Brain
+	 * that answers `intent: 'operate'` puts one of these names in `prompt`, and
+	 * the Operator's planner resolves it (`shared/acappella/operator-intent.ts`).
+	 */
+	operatorCommands?: string[];
 	/**
 	 * The turn the user is answering.
 	 *
@@ -190,6 +206,13 @@ export interface VoiceRouteContext {
 	 * the turn where the choice matters most.
 	 */
 	conversational?: boolean;
+	/**
+	 * The tab the user is on, already read: what it was opened for and its latest
+	 * messages. Set after the Conductor lands on a tab (or for the tab a bound
+	 * session targets), so a question about "this" is answered from what is
+	 * actually there. See `tab-briefing.ts`.
+	 */
+	frontTab?: TabBriefing;
 }
 
 export interface VoiceConverseContext {

@@ -1,3 +1,5 @@
+import type { ManagedQueueRoutingProgress } from '../../shared/crossAgentTypes';
+import type { MentionRouting } from '../../shared/crossAgentContext';
 /**
  * Preload API for cross-agent `@mention` dispatch (Phase 03).
  *
@@ -13,20 +15,36 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type { CrossAgentSendRequest, CrossAgentResponseChunk } from '../../shared/crossAgentTypes';
 import type { ConsultBudgetStatus, ConsultChain } from '../../shared/consultBudget';
+
+const invoke = bindInvoke('cross-agent');
 
 /**
  * Creates the cross-agent API object for preload exposure.
  */
 export function createCrossAgentApi() {
 	return {
+		/** Owning desktop queue drain only; the host pins the actual plan. */
+		prepareQueue: invoke<
+			[input: { sourceSessionId: string; sourceTabId: string; dispatchId: string }],
+			{ generation: string; routing: MentionRouting; targetSessionIds: string[] }
+		>('prepare-queue'),
+		onQueueSettled: (
+			handler: (
+				result: ManagedQueueRoutingProgress & {
+					sourceSessionId: string;
+					sourceTabId: string;
+					dispatchId: string;
+				}
+			) => void
+		): (() => void) => subscribeIpc('cross-agent:queue-settled', handler),
 		/**
 		 * Dispatch a cross-agent request. Non-blocking: the target agent's response
 		 * streams back via {@link onChunk}, correlated by the returned `requestId`.
 		 */
-		send: (request: CrossAgentSendRequest): Promise<{ requestId: string }> =>
-			ipcRenderer.invoke('cross-agent:send', request),
+		send: invoke<[request: CrossAgentSendRequest], { requestId: string }>('send'),
 
 		/**
 		 * Stop every consult a source agent still has in flight (the Stop button).
@@ -50,12 +68,8 @@ export function createCrossAgentApi() {
 		 * Subscribe to streamed cross-agent response chunks.
 		 * @returns Cleanup function to unsubscribe.
 		 */
-		onChunk: (handler: (chunk: CrossAgentResponseChunk) => void): (() => void) => {
-			const wrappedHandler = (_event: Electron.IpcRendererEvent, chunk: CrossAgentResponseChunk) =>
-				handler(chunk);
-			ipcRenderer.on('cross-agent:chunk', wrappedHandler);
-			return () => ipcRenderer.removeListener('cross-agent:chunk', wrappedHandler);
-		},
+		onChunk: (handler: (chunk: CrossAgentResponseChunk) => void): (() => void) =>
+			subscribeIpc('cross-agent:chunk', handler),
 	};
 }
 

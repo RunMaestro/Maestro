@@ -18,6 +18,7 @@ import {
 	pendingAutoTurnStamp,
 	queuedAutoTurnStamp,
 	resolveAutoTurn,
+	withServedModel,
 	type AutoModelHold,
 	type AutoRouteStamp,
 	type AutoSessionLaunch,
@@ -33,6 +34,11 @@ import {
 	type RunOnTarget,
 } from '../../shared/local-models/run-on';
 import type { TierRouting } from '../../shared/modelTiers';
+import { resolveCommandTurnSettings, type CommandLevels } from '../../shared/customCommandLevels';
+import {
+	codifyTurnSettings as codifyBaseTurnSettings,
+	captureQueuedTurnSettings as captureBaseQueuedTurnSettings,
+} from '../../shared/queuedTurnSettings';
 import { useSettingsStore } from '../stores/settingsStore';
 import {
 	projectTabProvider,
@@ -64,6 +70,7 @@ export type CodifiedTurn = Pick<
 	| 'turnRunOnTarget'
 	| 'turnRouting'
 	| 'turnSessionId'
+	| 'lastReportedModel'
 >;
 
 /**
@@ -76,7 +83,7 @@ export type CodifiedTurn = Pick<
  * undefined means the agent's own default applies, and consumers render
  * nothing rather than inventing a label.
  *
- * `turnRunOn` is where the turn ran when the agent's Run on target is a source
+ * `turnRunOn` is where the turn ran when the agent's model source is a source
  * (`qwen3:latest · Ollama`). It is a label for the transcript, kept apart from
  * `turnModel` on purpose: `turnModel` is handed to the spawn as the agent's
  * model, and the launch replaces it with the target's own. `turnRunOnSource` is
@@ -103,10 +110,8 @@ export function codifyTurnSettings(
 	const effort = tab?.customEffort ?? session.customEffort;
 	if (isAutoModel(model)) return codifyAutoTurn(tab, session, effort, route);
 	return {
-		turnProvider: session.toolType,
 		turnSessionId: tab?.agentSessionId || undefined,
-		turnModel: model,
-		turnEffort: effort,
+		...codifyBaseTurnSettings(tab, session),
 		...codifiedRunOn(session),
 		turnRunOnTarget: session.runOn ?? { type: 'provider' },
 		turnRouting: undefined,
@@ -206,6 +211,7 @@ function codifyAutoTurn(
 		...codifiedAutoTurn(route ? turn : { ...turn, stamp: pendingAutoTurnStamp(hold) }, session),
 		turnSessionId: tab?.agentSessionId || undefined,
 		turnRouting: routing ?? tierRoutingOf(session),
+		lastReportedModel: undefined,
 	};
 }
 
@@ -232,6 +238,23 @@ export function settleAutoTurnOnTab(tab: AITab, session: Session, route: AutoRou
 		tab.turnRouting
 	);
 	return { ...tab, ...codifiedAutoTurn(turn, session), turnRouting: tab.turnRouting };
+}
+
+/**
+ * Record the model the provider reported a tab's Auto turn runs on: on the
+ * tab's stamp, and on every log entry the turn already wrote, which carry that
+ * same stamp object. Returns the tab unchanged when its turn is not a settled
+ * Auto turn or the model is already recorded.
+ */
+export function recordAutoServedModel(tab: AITab, model: string): AITab {
+	const stamp = tab.turnAuto;
+	if (!stamp) return tab;
+	const next = withServedModel(stamp, model);
+	if (next === stamp) return tab;
+	const logs = tab.logs.some((entry) => entry.turnAuto === stamp)
+		? tab.logs.map((entry) => (entry.turnAuto === stamp ? { ...entry, turnAuto: next } : entry))
+		: tab.logs;
+	return { ...tab, turnAuto: next, logs };
 }
 
 /** What a turn sent on Auto launches with. */
@@ -321,14 +344,54 @@ export function captureQueuedTurnSettings(
 	// tab. `route` is the router's answer when the caller already has it (a
 	// snapshot of a turn that was just settled); it means nothing on a named model.
 	const model = tab?.customModel ?? session.customModel;
-	const effort = tab?.customEffort ?? session.customEffort;
 	return {
 		provider: session.toolType,
 		runOn: structuredClone(session.runOn ?? { type: 'provider' }),
 		routing: structuredClone(tierRoutingOf(session)),
-		model,
-		effort,
+		...captureBaseQueuedTurnSettings(tab, session),
 		...(route && isAutoModel(model) ? { route } : {}),
+	};
+}
+
+/** {@link withCommandTurnLevels}'s answer: the settings to queue, or why the command must not run. */
+export type CommandTurnSettings =
+	| { settings: QueuedTurnSettings; notes: string[]; warnings: string[] }
+	| { refusal: string };
+
+/**
+ * A send's captured settings with a slash command's tier and effort applied
+ * (`shared/customCommandLevels.ts`). A command that asks for no level returns
+ * the capture unchanged. One that does replaces the model, effort and, when
+ * its tier's target decides it, the model source, and leaves Auto: the item
+ * runs on what the levels resolved to, frozen now like every queued setting.
+ * A tier whose target cannot be used refuses, and nothing may be queued.
+ */
+export function withCommandTurnLevels(
+	settings: QueuedTurnSettings,
+	toolType: Session['toolType'],
+	levels: CommandLevels | undefined
+): CommandTurnSettings {
+	const provider = settings.provider ?? toolType;
+	const resolved = resolveCommandTurnSettings(
+		provider,
+		levels,
+		settings.model,
+		settings.effort,
+		settings.routing
+	);
+	if (!resolved) return { settings, notes: [], warnings: [] };
+	if (resolved.refusal) return { refusal: resolved.refusal.message };
+	const { model: _model, effort: _effort, route: _route, runOn: capturedRunOn, ...kept } = settings;
+	const runOn = resolved.runOn ?? capturedRunOn;
+	return {
+		settings: {
+			...kept,
+			...(runOn ? { runOn } : {}),
+			...(resolved.model ? { model: resolved.model } : {}),
+			...(resolved.effort ? { effort: resolved.effort } : {}),
+		},
+		notes: resolved.notes,
+		warnings: resolved.warnings,
 	};
 }
 
@@ -380,10 +443,23 @@ export function queuedTurnPills(settings: QueuedTurnSettings | undefined): {
  * the bug this exists to prevent.
  *
  * Provider-scoped captures project that provider's parked state for launch.
- * Legacy items follow the effective tab provider. New captures freeze Run on and
+ * Legacy items follow the effective tab provider. New captures freeze the model source and
  * Auto routing inputs alongside the selection. Dispatch reads only that
  * snapshot; cache eligibility is checked against the resumed native slot.
  */
+/**
+ * Whether a queued item's frozen `turnSettings` belong to a provider the agent has since been
+ * translated off (`providerTranslationQueuedOrigins`): that model and effort are not the current
+ * provider's, so the live ones decide.
+ */
+export function queuedSettingsFromOtherProvider(
+	item: Partial<Pick<QueuedItem, 'id'>>,
+	session: Pick<Session, 'providerTranslationQueuedOrigins' | 'toolType'>
+): boolean {
+	const origin = item.id ? session.providerTranslationQueuedOrigins?.[item.id] : undefined;
+	return !!origin && origin !== session.toolType;
+}
+
 export function codifyQueuedTurnSettings(
 	item: Pick<QueuedItem, 'turnSettings'> & Partial<Pick<QueuedItem, 'id'>>,
 	tab: AITab | undefined,
@@ -399,10 +475,7 @@ export function codifyQueuedTurnSettings(
 	const live = codifyTurnSettings(tab, session);
 	if (
 		!item.turnSettings ||
-		(!item.turnSettings.provider &&
-			item.id &&
-			session.providerTranslationQueuedOrigins?.[item.id] &&
-			session.providerTranslationQueuedOrigins[item.id] !== session.toolType)
+		(!item.turnSettings.provider && queuedSettingsFromOtherProvider(item, session))
 	)
 		return live;
 	const { model, effort, route } = item.turnSettings;
@@ -416,6 +489,7 @@ export function codifyQueuedTurnSettings(
 		turnSessionId: tab?.agentSessionId || undefined,
 		turnModel: model,
 		turnEffort: effort,
+		lastReportedModel: undefined,
 		...codifiedRunOn(session),
 		turnRunOnTarget: session.runOn ?? { type: 'provider' },
 		turnRouting: undefined,

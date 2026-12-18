@@ -76,6 +76,11 @@ export interface TranslationRequest {
 	kind: AgentOutputChunk['kind'];
 	/** Aborting stops the iteration and cancels the provider call behind it. */
 	signal?: AbortSignal;
+	/**
+	 * False when nothing can answer "want the details?": a landing briefing is
+	 * not a reply `drill-down.ts` holds, so the offer would lead nowhere.
+	 */
+	offerDetail?: boolean;
 }
 
 export class ConversationalTranslator {
@@ -188,6 +193,7 @@ export class ConversationalTranslator {
 		// a headline plus a door back into it, served instantly from `drill-down.ts`.
 		// Only added when the rewrite did not think to make one.
 		if (
+			request.offerDetail !== false &&
 			spoken > 0 &&
 			source.length >= this.detailOfferChars &&
 			!ALREADY_OFFERS.test(last) &&

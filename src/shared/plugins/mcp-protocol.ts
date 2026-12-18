@@ -15,6 +15,8 @@
  * plugin contracts - so it bundles into the CLI without pulling a runtime dep.
  */
 
+import { isRecord } from '../typeGuards';
+
 /** Protocol version this server implements. */
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 /** Versions we will echo back on `initialize` if the client requests them. */
@@ -49,6 +51,11 @@ export interface McpToolServerDeps {
 	/** Invoke a tool by its advertised name. Tool errors SHOULD be returned as a
 	 *  result with `isError: true`; a thrown error is converted to one. */
 	callTool: (name: string, args: unknown) => Promise<McpToolCallResult>;
+	/**
+	 * The server's `instructions` for the model, sent in the `initialize`
+	 * result when it resolves to a non-empty string. A rejection omits them.
+	 */
+	instructions?: () => Promise<string | undefined>;
 	/** Optional diagnostics sink. MUST NOT write to stdout (reserved for MCP). */
 	onError?: (err: unknown, context: string) => void;
 }
@@ -62,10 +69,6 @@ export interface McpToolServer {
 }
 
 type JsonRpcId = string | number | null;
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-	return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
 
 // `ok`/`err` build the two JSON-RPC response envelopes; kept as helpers because
 // every method (4+ call sites) must emit byte-identical envelope shapes.
@@ -119,10 +122,18 @@ export function createMcpToolServer(deps: McpToolServerDeps): McpToolServer {
 				const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
 					? requested
 					: MCP_PROTOCOL_VERSION;
+				let instructions: string | undefined;
+				try {
+					instructions = await deps.instructions?.();
+				} catch (e) {
+					// Instructions are guidance; a failure must not fail the handshake.
+					report(e, 'initialize');
+				}
 				return ok(id, {
 					protocolVersion,
 					capabilities: { tools: { listChanged: false } },
 					serverInfo: deps.serverInfo,
+					...(typeof instructions === 'string' && instructions ? { instructions } : {}),
 				});
 			}
 			case 'ping':

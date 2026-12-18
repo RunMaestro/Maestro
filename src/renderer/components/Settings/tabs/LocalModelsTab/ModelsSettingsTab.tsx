@@ -9,15 +9,16 @@
  *   (Engines, Agent Models, Housekeeping, Speech, Search & Safety, Custom).
  * - Sources: where models come from besides the Library: model servers and
  *   user endpoints, Maestro's own model server that serves the Library's text
- *   models over HTTP, and the local VoiceStudio speech service.
+ *   models over HTTP, the local VoiceStudio speech service, and the whisper.cpp
+ *   model folder plugins such as Relay transcribe with.
  * - System One: the engine that answers typed questions (Jev, OpenJev, or a
  *   local judge) with its key and Test, then the tasks whose output is a
  *   judgment (a decision, label, score, vector or transcript), with their
  *   assignments and fail policies, then what agents may ask and spend, and
  *   the decision ledger.
- * - System Two: the tasks whose output is text for someone to read or run,
- *   with their assignments, the Utility Agent, and the harness tier defaults
- *   (which model a low, medium or high task launches on).
+ * - System Two: the Model Map, the refusal side-step switch, the tasks whose
+ *   output is text for someone to read or run, with their assignments, and the
+ *   harness tier defaults (which model a low, medium or high task launches on).
  * - Gateway: the proxy each agent's own provider traffic goes through, and
  *   what the Maestro token proxy carried.
  *
@@ -58,12 +59,14 @@ import { LocalModelsGatewaySection } from './LocalModelsGatewaySection';
 import { LocalModelsModelsSection } from './LocalModelsModelsSection';
 import { LocalModelsServerSection } from './LocalModelsServerSection';
 import { VoiceStudioSourceSection } from './VoiceStudioSourceSection';
+import { HostMediaSourceSection } from './HostMediaSourceSection';
 import { MODELS_SETTINGS_PANEL_ICONS, ModelsOverview } from './ModelsOverview';
+import { RefusalSideStepSetting } from './RefusalSideStepSetting';
 import { SystemOneAgentsSection } from './SystemOneAgentsSection';
 import { SystemOneEngineSection } from './SystemOneEngineCard';
 import { SystemOneLedgerSection } from './SystemOneLedgerSection';
 import { TierDefaultsSection } from './TierDefaultsSection';
-import { UtilityAgentSettings } from './UtilityAgentSettings';
+import { ModelMapSettings } from './ModelMapSettings';
 import type { ModelsSettingsNav } from './useModelsSettingsNav';
 
 /**
@@ -133,6 +136,7 @@ export function ModelsSettingsTab({ theme, nav }: ModelsSettingsTabProps) {
 
 			{panel === 'sources' && <LocalModelsServerSection theme={theme} />}
 			{panel === 'sources' && <VoiceStudioSourceSection theme={theme} />}
+			{panel === 'sources' && <HostMediaSourceSection theme={theme} />}
 
 			{panel === 'system-one' && <SystemOneEngineSection theme={theme} systemOne={systemOne} />}
 
@@ -177,7 +181,7 @@ export function ModelsSettingsTab({ theme, nav }: ModelsSettingsTabProps) {
 
 			{panel === 'system-two' && (
 				<>
-					<UtilityAgentSettings theme={theme} models={models} endpoints={endpoints} />
+					<ModelMapSettings theme={theme} models={models} endpoints={endpoints} />
 					<div data-setting-id="local-models-system-two">
 						<SettingsSectionHeading
 							icon={Sparkles}
@@ -185,12 +189,15 @@ export function ModelsSettingsTab({ theme, nav }: ModelsSettingsTabProps) {
 						>
 							{MODELS_SETTINGS_PANEL_LABELS['system-two']}
 						</SettingsSectionHeading>
-						<LocalModelsAssignmentsSection
-							theme={theme}
-							system="two"
-							models={models}
-							endpoints={endpoints}
-						/>
+						<div className="space-y-3">
+							<RefusalSideStepSetting theme={theme} />
+							<LocalModelsAssignmentsSection
+								theme={theme}
+								system="two"
+								models={models}
+								endpoints={endpoints}
+							/>
+						</div>
 					</div>
 					<div data-setting-id="models-tier-defaults">
 						<SettingsSectionHeading

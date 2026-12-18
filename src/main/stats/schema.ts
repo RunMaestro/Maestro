@@ -49,7 +49,12 @@ export const CREATE_QUERY_EVENTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_query_project_path ON query_events(project_path);
   CREATE INDEX IF NOT EXISTS idx_query_time_agent ON query_events(start_time, agent_type);
   CREATE INDEX IF NOT EXISTS idx_query_time_project ON query_events(start_time, project_path);
-  CREATE INDEX IF NOT EXISTS idx_query_time_source ON query_events(start_time, source)
+  CREATE INDEX IF NOT EXISTS idx_query_time_source ON query_events(start_time, source);
+  CREATE INDEX IF NOT EXISTS idx_query_source_time ON query_events(source, start_time)
+`;
+
+export const CREATE_QUERY_SOURCE_TIME_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_query_source_time ON query_events(source, start_time)
 `;
 
 // ============================================================================
@@ -73,14 +78,14 @@ export const ADD_QUERY_EVENT_TOKEN_COLUMNS = [
 ] as const;
 
 // ============================================================================
-// Query Event Model Columns (Migration v20)
+// Query Event Model Columns (Migration v22)
 // ============================================================================
 
 /**
  * Where a turn's model ran, and what Auto's router chose for it, on
  * `query_events` (see `QueryEvent` in shared/stats-types.ts). All TEXT.
  *
- * `run_on_endpoint` and `run_on_model` are the Run on source the turn launched
+ * `run_on_endpoint` and `run_on_model` are the model source the turn launched
  * on, set together, and `routed_tier` is the router's tier. Nullable with no
  * default, like the token columns: NULL means a turn on the provider's own
  * model (or one not sent on Auto), and every row from before the columns.
@@ -114,7 +119,7 @@ export const CREATE_AUTO_RUN_SESSIONS_INDEXES_SQL = `
 `;
 
 /**
- * Auto Run kind column (Migration v14).
+ * Auto Run kind column (Migration v15).
  *
  * Unlike the token columns this one DOES default: every row written before it
  * existed came from the document runner or predates goal runs, so reading those
@@ -196,6 +201,57 @@ export const CREATE_SHORTCUT_USAGE_DAILY_SQL = `
 `;
 
 // ============================================================================
+// Shortcut Usage by Shortcut (Migration v14)
+// ============================================================================
+
+/**
+ * Per-shortcut firing counts, bucketed by local day so the dashboard's range
+ * filter applies to them the same way it applies to `shortcut_usage_daily`.
+ * One row per (day, shortcut id): bounded by days x bound shortcuts.
+ */
+export const CREATE_SHORTCUT_USAGE_BY_ID_SQL = `
+  CREATE TABLE IF NOT EXISTS shortcut_usage_by_id (
+    date TEXT NOT NULL,
+    shortcut_id TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (date, shortcut_id)
+  )
+`;
+
+// ============================================================================
+// Query events by time and agent (Migration v14)
+// ============================================================================
+
+/** Serves "distinct agents with a query in range" without a table scan. */
+export const CREATE_QUERY_START_SESSION_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_query_start_session ON query_events(start_time, session_id)
+`;
+
+// ============================================================================
+// Token speed from the live stream, hourly (Migration v15)
+// ============================================================================
+
+/**
+ * Model API calls timed off a provider's live stream, summed per local clock
+ * hour, provider and model: the same `TokenSpeedBucket` shape the transcript
+ * path builds in memory, so both feed one summary. Agents measured from their
+ * transcript write here only when they ran on an SSH host. Bounded by hours x
+ * providers x models; peaks are read from these hourly sums.
+ */
+export const CREATE_TOKEN_SPEED_HOURLY_SQL = `
+  CREATE TABLE IF NOT EXISTS token_speed_hourly (
+    hour_start INTEGER NOT NULL,
+    agent_type TEXT NOT NULL,
+    model TEXT NOT NULL,
+    calls INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    PRIMARY KEY (hour_start, agent_type, model)
+  )
+`;
+
+// ============================================================================
 // Multi-Window Usage Daily (Migration v8)
 // ============================================================================
 export const CREATE_MULTI_WINDOW_USAGE_DAILY_SQL = `
@@ -273,12 +329,12 @@ export const CREATE_WIZARD_RUNS_INDEXES_SQL = `
 `;
 
 // ============================================================================
-// Local Model Runs (Migration v15, rebuilt in v20)
+// Local Model Runs (Migration v17, rebuilt in v22)
 // ============================================================================
 
 /**
  * The `local_model_runs` table under a given name. The name is a parameter
- * because SQLite cannot alter a CHECK constraint: migration v20 widens
+ * because SQLite cannot alter a CHECK constraint: migration v22 widens
  * `source_type` by building the table again beside the old one, copying every
  * row, and renaming it into place.
  */
@@ -304,7 +360,7 @@ function localModelRunsTableSql(table: string): string {
 /**
  * One row per run that reached a model other than a provider's own (see
  * `LocalModelRun` in shared/stats-types.ts). A task that was off, or handed
- * back to its Utility Agent path, ran nothing here and is not recorded.
+ * back to its provider agent path, ran nothing here and is not recorded.
  *
  * `source_type` says where the model was (`LOCAL_MODEL_RUN_SOURCE_TYPES`), and
  * the other columns read by it:
@@ -322,12 +378,12 @@ function localModelRunsTableSql(table: string): string {
  * `timeout`, ...) and NULL on success. `agent_id` is the agent the run was for,
  * and NULL when the caller knew none.
  *
- * Until v20 the CHECK allowed `local` and `endpoint` only, and there was no
+ * Until v22 the CHECK allowed `local` and `endpoint` only, and there was no
  * `agent_id`. A table created at this version already has the current shape.
  */
 export const CREATE_LOCAL_MODEL_RUNS_SQL = localModelRunsTableSql('local_model_runs');
 
-/** The name the v20 rebuild gives the new table until it is renamed into place. */
+/** The name the v22 rebuild gives the new table until it is renamed into place. */
 export const LOCAL_MODEL_RUNS_REBUILD_TABLE = 'local_model_runs_rebuild';
 
 export const CREATE_LOCAL_MODEL_RUNS_REBUILD_SQL = localModelRunsTableSql(
@@ -335,7 +391,7 @@ export const CREATE_LOCAL_MODEL_RUNS_REBUILD_SQL = localModelRunsTableSql(
 );
 
 /**
- * The columns of the table as v15 created it: what the v20 rebuild copies. They
+ * The columns of the table as v17 created it: what the v22 rebuild copies. They
  * are named one by one so the copy does not depend on column order.
  */
 export const LOCAL_MODEL_RUNS_V15_COLUMNS = [
@@ -358,7 +414,7 @@ export const CREATE_LOCAL_MODEL_RUNS_INDEXES_SQL = `
 `;
 
 /**
- * Migration v20. Kept apart from the indexes above, which v15 creates: that
+ * Migration v22. Kept apart from the indexes above, which v17 creates: that
  * migration must stay valid against a table that has no `agent_id` yet.
  */
 export const CREATE_LOCAL_MODEL_RUNS_AGENT_INDEX_SQL = `
@@ -366,7 +422,7 @@ export const CREATE_LOCAL_MODEL_RUNS_AGENT_INDEX_SQL = `
 `;
 
 // ============================================================================
-// Proxy Requests (Migration v16)
+// Proxy Requests (Migration v18)
 // ============================================================================
 
 /**
@@ -380,8 +436,11 @@ export const CREATE_LOCAL_MODEL_RUNS_AGENT_INDEX_SQL = `
  * only in `compress` mode. `compressor_counts` and `new_blocks` are JSON;
  * `new_blocks` lists only the blocks shortened for the first time in this
  * request, so a block appears in one row however many later requests resend it.
- * `routed_to` (migration v17) is the Local Models target a background request
- * was sent to in place of the provider, and NULL for every other request.
+ * `routed_to` (migration v19) is the Local Models target a background request
+ * was sent to in place of the provider, and NULL for every other request. The
+ * `provider_*_tokens` columns (migration v23) are what the provider counted.
+ * The last fourteen columns (migration v24) are the telemetry facts of the
+ * `ProxyRequest` contract: see `ADD_PROXY_REQUEST_TELEMETRY_COLUMNS`.
  */
 export const CREATE_PROXY_REQUESTS_SQL = `
   CREATE TABLE IF NOT EXISTS proxy_requests (
@@ -405,14 +464,94 @@ export const CREATE_PROXY_REQUESTS_SQL = `
     compressor_counts TEXT,
     new_blocks TEXT,
     skip_reason TEXT,
-    routed_to TEXT
+    routed_to TEXT,
+    provider_input_tokens INTEGER,
+    provider_cache_read_tokens INTEGER,
+    provider_cache_write_tokens INTEGER,
+    provider_output_tokens INTEGER,
+    effective_mode TEXT,
+    blocks_protected INTEGER,
+    blocks_vetoed_failed INTEGER,
+    blocks_vetoed_recovery INTEGER,
+    blocks_vetoed_retrieval INTEGER,
+    blocks_candidates INTEGER,
+    blocks_below_threshold INTEGER,
+    blocks_kept INTEGER,
+    blocks_store_failed INTEGER,
+    blocks_model_failed INTEGER,
+    provider_input_reportedness TEXT,
+    provider_cache_read_reportedness TEXT,
+    provider_cache_write_reportedness TEXT,
+    provider_output_reportedness TEXT
   )
 `;
 
-/** Migration v17, for a `proxy_requests` table created before the column existed. */
+/** Migration v19, for a `proxy_requests` table created before the column existed. */
 export const ADD_PROXY_REQUEST_ROUTED_TO_COLUMN_SQL = `
   ALTER TABLE proxy_requests ADD COLUMN routed_to TEXT
 `;
+
+/**
+ * Migration v23: what the provider counted for each request, from the `usage`
+ * in its answer. NULL when the answer named none, could not be read, or came
+ * from a background target. Like `routed_to`, the v18 table definition above
+ * already holds them, so a new table (or one a repair creates) has nothing for
+ * v23 to add; v23 adds them to a table an older build created.
+ */
+export const ADD_PROXY_REQUEST_PROVIDER_USAGE_COLUMNS = [
+	'provider_input_tokens',
+	'provider_cache_read_tokens',
+	'provider_cache_write_tokens',
+	'provider_output_tokens',
+] as const;
+
+/**
+ * Migration v24: the telemetry facts a request's row can state (see
+ * `ProxyEffectiveMode`, `ProxyBlockCounts` and `ProxyProviderReportedness` in
+ * shared/stats-types.ts), in the order the table lists them. The v18 table
+ * definition above already holds them, so a new table has nothing for v24 to
+ * add; v24 adds them to a table an older build created.
+ *
+ * Every column is NULL for a row written before it, and NULL means UNKNOWN, never
+ * zero or a default:
+ *
+ *   - `effective_mode` is `passthrough`, `compress` or `compress-early`. `mode`
+ *     keeps its CHECK and cannot hold the last, so a row written before v24 does
+ *     not say which compress mode carried it. v24 does not guess: it is not
+ *     filled from `mode`, and not from the agent's current setting, which may
+ *     have changed since.
+ *   - The nine `blocks_*` columns are the `ProxyBlockCounts` of a request the
+ *     proxy read, written all together or not at all (a request forwarded unread
+ *     has none). The blocks shortened are the existing `blocks_compressed`. A
+ *     counted request that found nothing holds 0.
+ *   - The four `provider_*_reportedness` columns say how each of the
+ *     `provider_*_tokens` got its number: `reported`, `derived`, `not-applicable`
+ *     or `unreported`. A row with provider tokens and no reportedness was written
+ *     before it was tracked, and its tokens are legacy: a class the answer never
+ *     named reads as 0 in them.
+ *
+ * No CHECK and no index. A CHECK cannot be widened without the table rebuild v22
+ * needed, so the text columns are open like `skip_reason`: the writer stores
+ * only values of the contract, and a reader treats a value it does not
+ * recognize as unknown. A read filters on `started_at` and `agent_id`, which are
+ * indexed; a column with three or four values would not narrow it.
+ */
+export const ADD_PROXY_REQUEST_TELEMETRY_COLUMNS = [
+	{ name: 'effective_mode', type: 'TEXT' },
+	{ name: 'blocks_protected', type: 'INTEGER' },
+	{ name: 'blocks_vetoed_failed', type: 'INTEGER' },
+	{ name: 'blocks_vetoed_recovery', type: 'INTEGER' },
+	{ name: 'blocks_vetoed_retrieval', type: 'INTEGER' },
+	{ name: 'blocks_candidates', type: 'INTEGER' },
+	{ name: 'blocks_below_threshold', type: 'INTEGER' },
+	{ name: 'blocks_kept', type: 'INTEGER' },
+	{ name: 'blocks_store_failed', type: 'INTEGER' },
+	{ name: 'blocks_model_failed', type: 'INTEGER' },
+	{ name: 'provider_input_reportedness', type: 'TEXT' },
+	{ name: 'provider_cache_read_reportedness', type: 'TEXT' },
+	{ name: 'provider_cache_write_reportedness', type: 'TEXT' },
+	{ name: 'provider_output_reportedness', type: 'TEXT' },
+] as const;
 
 export const CREATE_PROXY_REQUESTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_proxy_requests_started ON proxy_requests(started_at);
@@ -420,7 +559,7 @@ export const CREATE_PROXY_REQUESTS_INDEXES_SQL = `
 `;
 
 // ============================================================================
-// System One Decisions (Migration v18, columns added in v19)
+// System One Decisions (Migration v20, columns added in v21)
 // ============================================================================
 
 /**
@@ -432,7 +571,7 @@ export const CREATE_PROXY_REQUESTS_INDEXES_SQL = `
  * `task_id` is the task that ran, or `agent:<verb>` for a request an agent sent
  * through `maestro-cli s1`; the prefix is what a day's agent spend is summed
  * by. `tab_id` is that agent's AI tab, and `cached` is 1 for a request answered
- * from the answer cache (nothing sent, no tokens, no cost). Both came in v19.
+ * from the answer cache (nothing sent, no tokens, no cost). Both came in v21.
  *
  * `engine` is the engine that was asked, or `off` for a task assigned to System
  * One while no engine was chosen. `outcome` is what the task's fail policy did
@@ -465,7 +604,7 @@ export const CREATE_S1_DECISIONS_SQL = `
   )
 `;
 
-/** Migration v19, for an `s1_decisions` table created before the columns existed. */
+/** Migration v21, for an `s1_decisions` table created before the columns existed. */
 export const ADD_S1_DECISION_TAB_ID_COLUMN_SQL = `
   ALTER TABLE s1_decisions ADD COLUMN tab_id TEXT
 `;

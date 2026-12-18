@@ -22,6 +22,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { resolveUserDataDir } from '../paths/userDataDir';
+import {
+	atomicWriteFileSync,
+	FileLockTimeoutError,
+	withFileLockSync,
+} from '../../crossProcessLock';
+import { currentProcessIdentity, isCurrentProcess, probeProcess } from '../../processIdentity';
 
 export interface CliServerInfo {
 	port: number;
@@ -48,6 +54,148 @@ export interface CliServerInfo {
 	 * bridge with no window. Read for the host label (`headless pid 812`).
 	 */
 	hostKind?: 'headless';
+	/**
+	 * The Cue lock owner token of the process that wrote this file
+	 * (`cueEngineLockOwnerToken()`). `maestro-cli host` writes it so the CLI
+	 * can tell whether the Cue lock is that host's own engine: a pid cannot,
+	 * since two containers sharing a data directory both run as pid 1. Absent
+	 * from the desktop app and from older hosts, which the CLI reads as "not
+	 * the host's engine".
+	 */
+	cueLockToken?: string;
+	/**
+	 * Start-time token of `pid` (see `processIdentity.ts`), stamped by
+	 * {@link writeCliServerInfo}. Lets readers tell the app that wrote this file
+	 * from an unrelated process that inherited its pid after a crash. Absent
+	 * from older builds and on Windows.
+	 */
+	startToken?: string;
+}
+
+/**
+ * The live bridge of a host, as `maestro-cli host endpoint --json` prints it. The wire shape of
+ * that verb: the CLI command builds its report from this type and Federation's remote discovery
+ * (`remote-discovery.ts`) parses into it, so the two cannot drift.
+ */
+export interface HostEndpoint {
+	port: number;
+	/** Path token of the bridge WebSocket. Grants full control of the host. */
+	token: string;
+	/** Sent as the `x-maestro-cli-secret` header. Absent from a host that predates it. */
+	cliSecret?: string;
+	/** Version of the host that wrote the discovery file. */
+	version?: string;
+	pid: number;
+}
+
+/** WebSocket pathname served by a paired Maestro host's admission route. */
+export const PAIRED_CONNECT_WS_PATH = '/.well-known/maestro/connect/ws';
+
+/**
+ * A bridge reached through Maestro's paired-device admission route (Tailscale relay, LAN relay,
+ * or HTTPS/WSS tunnel) using a revocable device credential instead of an SSH forward.
+ */
+export interface PairedHostEndpoint {
+	kind: 'paired';
+	/** Full WebSocket URL: `ws://127.0.0.1:<relayPort>/.well-known/maestro/connect/ws` or `wss://<origin>/.well-known/maestro/connect/ws` */
+	wsUrl: string;
+	/** Paired device credential sent in `x-maestro-device-credential` header. */
+	credential: string;
+	/** Original host authority for loopback relays (`Host` header) so the host verifies its published origin. */
+	hostHeader?: string;
+	version?: string;
+	hostKind?: CliServerInfo['hostKind'];
+}
+
+/**
+ * A bridge a client dials directly instead of reading `cli-server.json`: either a loopback TCP
+ * endpoint (for a Federation SSH remote, the laptop end of its SSH forward) or a paired-device
+ * WebSocket endpoint (`PairedHostEndpoint`). A `HostEndpoint` or a `ForwardedHostEndpoint` is one
+ * as it stands. `pid` and `version` only label the host: the pid belongs to the far machine and is
+ * never checked here.
+ */
+export type ExplicitHostEndpoint =
+	| (Pick<HostEndpoint, 'port' | 'token' | 'cliSecret'> & {
+			kind?: 'forwarded';
+			pid?: number;
+			version?: string;
+			/** Who serves it, as the discovery file says it. Absent means the desktop app. */
+			hostKind?: CliServerInfo['hostKind'];
+	  })
+	| PairedHostEndpoint;
+
+/**
+ * Where a client finds an explicit endpoint: the endpoint itself, or a function the client calls
+ * before every connection attempt (a reconnect included), so a host that restarted on a new port
+ * is found again. An SSH forward lease's `ready` is one.
+ */
+export type ExplicitHostEndpointSource =
+	| ExplicitHostEndpoint
+	| (() => ExplicitHostEndpoint | Promise<ExplicitHostEndpoint>);
+
+/** Type guard for paired-device explicit host endpoints. */
+export function isPairedHostEndpoint(
+	endpoint: ExplicitHostEndpoint
+): endpoint is PairedHostEndpoint {
+	return endpoint.kind === 'paired';
+}
+
+/**
+ * Whether `endpoint` can be dialed:
+ * - Forwarded endpoints: a TCP port and a URL-safe path token only, so a token from another
+ *   machine cannot change the URL it is spliced into.
+ * - Paired endpoints: a loopback `ws://127.0.0.1:<port>/.well-known/maestro/connect/ws` or
+ *   `wss://<origin>/.well-known/maestro/connect/ws` URL plus a non-empty device credential.
+ */
+export function isDialableEndpoint(endpoint: ExplicitHostEndpoint): boolean {
+	if (!endpoint || typeof endpoint !== 'object') return false;
+	if (isPairedHostEndpoint(endpoint)) {
+		if (
+			typeof endpoint.credential !== 'string' ||
+			!endpoint.credential.trim() ||
+			/[\r\n\u0000-\u001f\u007f]/.test(endpoint.credential)
+		) {
+			return false;
+		}
+		if (typeof endpoint.wsUrl !== 'string' || !endpoint.wsUrl) return false;
+		if (endpoint.hostHeader !== undefined) {
+			if (
+				typeof endpoint.hostHeader !== 'string' ||
+				!endpoint.hostHeader.trim() ||
+				/[\s/?#\\\u0000-\u001f\u007f]/.test(endpoint.hostHeader)
+			) {
+				return false;
+			}
+		}
+		try {
+			const parsed = new URL(endpoint.wsUrl);
+			if (parsed.username || parsed.password || parsed.hash) return false;
+			if (parsed.pathname !== PAIRED_CONNECT_WS_PATH) return false;
+			if (parsed.protocol === 'ws:') {
+				if (parsed.hostname !== '127.0.0.1') return false;
+				const port = Number(parsed.port);
+				return Number.isInteger(port) && port > 0 && port <= 65535;
+			}
+			if (parsed.protocol === 'wss:') {
+				if (!parsed.hostname) return false;
+				if (parsed.port) {
+					const port = Number(parsed.port);
+					if (!Number.isInteger(port) || port <= 0 || port > 65535) return false;
+				}
+				return true;
+			}
+			return false;
+		} catch {
+			return false;
+		}
+	}
+	return (
+		Number.isInteger(endpoint.port) &&
+		endpoint.port > 0 &&
+		endpoint.port <= 65535 &&
+		typeof endpoint.token === 'string' &&
+		/^[\w.~-]+$/.test(endpoint.token)
+	);
 }
 
 /** Maestro's data directory, as every other reader resolves it (`resolveUserDataDir()`). */
@@ -73,8 +221,30 @@ export function cliServerInfoPath(): string {
 }
 
 /**
- * Write CLI server info atomically (write to .tmp then rename). The file holds
- * the token and the CLI secret, so it is created owner-only (0600).
+ * Run `fn` under the discovery file's cross-process lock. The lock only orders
+ * this file's writers against each other (two app processes pointed at one data
+ * directory, e.g. `dev:prod-data` next to a running production app); when
+ * `fallbackUnlocked` is true (writes), a lock timeout falls through to running
+ * `fn` unlocked, which is still safe from torn reads because every write is an
+ * atomic rename. Deletion passes `fallbackUnlocked = false` so an unlocked
+ * read-check-unlink cannot delete a peer's newer file.
+ */
+function withDiscoveryLock(userDataDir: string, fn: () => void, fallbackUnlocked = true): void {
+	try {
+		withFileLockSync(`${path.join(userDataDir, DISCOVERY_FILE)}.lock`, fn);
+	} catch (error) {
+		if (!(error instanceof FileLockTimeoutError)) throw error;
+		if (fallbackUnlocked) fn();
+	}
+}
+
+/**
+ * Write CLI server info atomically (unique temp file, then rename). The file
+ * holds the token and the CLI secret, so it is created owner-only (`0o600` on
+ * POSIX).
+ *
+ * The writing process's start token is stamped on automatically when `info`
+ * describes the calling process.
  */
 export function writeCliServerInfo(info: CliServerInfo): void {
 	writeCliServerInfoTo(getConfigDir(), info);
@@ -85,19 +255,16 @@ export function writeCliServerInfo(info: CliServerInfo): void {
  * serves the directory it was started on, which the environment may not name.
  */
 export function writeCliServerInfoTo(userDataDir: string, info: CliServerInfo): void {
-	const filePath = path.join(userDataDir, DISCOVERY_FILE);
-	if (!fs.existsSync(userDataDir)) {
-		fs.mkdirSync(userDataDir, { recursive: true });
-	}
-	const tmpPath = filePath + '.tmp';
-	// `mode` only applies when the file is created, so a .tmp left over from an
-	// older build keeps its old bits; chmod covers that case before the rename.
-	fs.writeFileSync(tmpPath, JSON.stringify(info, null, 2), {
-		encoding: 'utf-8',
-		mode: DISCOVERY_FILE_MODE,
+	const own = currentProcessIdentity();
+	const stamped: CliServerInfo =
+		info.startToken === undefined && info.pid === own.pid && own.startToken !== undefined
+			? { ...info, startToken: own.startToken }
+			: info;
+	withDiscoveryLock(userDataDir, () => {
+		atomicWriteFileSync(path.join(userDataDir, DISCOVERY_FILE), JSON.stringify(stamped, null, 2), {
+			mode: DISCOVERY_FILE_MODE,
+		});
 	});
-	fs.chmodSync(tmpPath, DISCOVERY_FILE_MODE);
-	fs.renameSync(tmpPath, filePath);
 }
 
 /**
@@ -159,10 +326,19 @@ export function isPidAlive(pid: number): boolean {
 }
 
 /**
- * Delete the CLI server discovery file (called on shutdown)
+ * Delete the CLI server discovery file (called on shutdown / server stop).
+ *
+ * Only removes a file THIS process wrote. When two app processes share a data
+ * directory, the one that quits first used to delete the survivor's discovery
+ * file, leaving the CLI unable to find a server that was still running. An
+ * unreadable file is removed (it points nowhere anyway).
  */
 export function deleteCliServerInfo(): void {
-	deleteCliServerInfoFrom(getConfigDir());
+	const userDataDir = getConfigDir();
+	removeDiscoveryFile(userDataDir, () => {
+		const info = readCliServerInfoFrom(userDataDir);
+		return !info || isCurrentProcess(info);
+	});
 }
 
 /**
@@ -171,21 +347,49 @@ export function deleteCliServerInfo(): void {
  * has already published. Without `onlyIfPid` it is removed unconditionally.
  */
 export function deleteCliServerInfoFrom(userDataDir: string, onlyIfPid?: number): void {
+	removeDiscoveryFile(
+		userDataDir,
+		() => onlyIfPid === undefined || readCliServerInfoFrom(userDataDir)?.pid === onlyIfPid
+	);
+}
+
+/**
+ * Unlink the discovery file under its lock when `shouldRemove` still holds.
+ * Never falls back to an unlocked unlink (a peer may have just published a newer
+ * file), and never throws: this runs on shutdown paths.
+ */
+function removeDiscoveryFile(userDataDir: string, shouldRemove: () => boolean): void {
 	try {
-		if (onlyIfPid !== undefined && readCliServerInfoFrom(userDataDir)?.pid !== onlyIfPid) return;
-		fs.unlinkSync(path.join(userDataDir, DISCOVERY_FILE));
+		withDiscoveryLock(
+			userDataDir,
+			() => {
+				if (!shouldRemove()) return;
+				try {
+					fs.unlinkSync(path.join(userDataDir, DISCOVERY_FILE));
+				} catch {
+					// File may not exist, ignore
+				}
+			},
+			false
+		);
 	} catch {
-		// File may not exist, ignore
+		// Shutdown path: never let discovery cleanup throw.
 	}
 }
 
 /**
  * Check if the CLI server is still running by reading the discovery file
- * and verifying the PID is alive
+ * and verifying the process that wrote it is alive.
+ *
+ * A recorded start token must also match, so a pid recycled after a crash does
+ * not read as a running server. EPERM (the process exists but this caller
+ * cannot signal it) counts as alive: this is common for sandboxed read-only
+ * monitors and must not turn a reachable desktop into a stale discovery result.
+ * The authenticated WebSocket connection remains the authoritative
+ * reachability check.
  */
 export function isCliServerRunning(): boolean {
 	const info = readCliServerInfo();
-	// The authenticated WebSocket connection remains the authoritative
-	// reachability check; this only says the recorded process still exists.
-	return info !== null && isPidAlive(info.pid);
+	if (!info) return false;
+	return probeProcess(info) === 'alive';
 }

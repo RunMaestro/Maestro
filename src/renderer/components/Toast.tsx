@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../types';
 import {
@@ -7,7 +7,7 @@ import {
 	type ToastColor,
 } from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settingsStore';
-import { openUrl } from '../utils/openUrl';
+import { hasNotificationLink, openNotificationLink } from '../services/notificationInbox';
 import { runToastClick } from '../services/toastClickActions';
 import { formatDurationParts as formatDuration, formatTimestamp } from '../../shared/formatters';
 import { getToastWidthDimensions, TOAST_VIEWPORT_GUTTER } from '../../shared/toastWidth';
@@ -19,9 +19,11 @@ import {
 	isTopToastPosition,
 	TOAST_BOTTOM_OFFSET,
 	TOAST_STACK_GAP,
+	TOAST_TAB_STRIP_CLEARANCE,
 	TOAST_TOP_OFFSET,
 	toastSidePanel,
 } from '../../shared/toastPosition';
+import { useUIStore } from '../stores/uiStore';
 import { useElementWidth } from '../hooks/ui/useElementWidth';
 import { toastBottomInset, useToastAvoidZoneStore } from '../hooks/ui/useToastAvoidZone';
 import { Z_LAYERS } from '../constants/zLayers';
@@ -298,15 +300,14 @@ const ToastItem = memo(function ToastItem({
 					</div>
 
 					{/* Action link */}
-					{toast.actionUrl && (
+					{hasNotificationLink(toast) && (
 						<button
 							type="button"
 							className="flex items-center gap-1 text-xs mt-2 hover:underline"
 							style={{ color: theme.colors.accent }}
 							onClick={(e) => {
 								e.stopPropagation();
-								useNotificationStore.getState().markNotificationRead(toast.id);
-								openUrl(toast.actionUrl!);
+								openNotificationLink(toast);
 							}}
 						>
 							<svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -427,7 +428,10 @@ export const ToastContainer = memo(function ToastContainer({
 	// regardless of the corner setting: the top band belongs to the iOS status
 	// bar, and a stack spanning the screen has no left or right to pick.
 	const phone = usePhoneLayout();
-	const stackAtTop = isTop && !phone;
+	// On ALL phone layouts, anchor toasts cleanly at the top edge below `--maestro-top-inset`
+	// so they never float mid-screen above the composer/keyboard and never cover the tab switcher.
+	const studioMobileTopToast = phone;
+	const stackAtTop = studioMobileTopToast || (isTop && !phone);
 	const stackAtLeft = isLeft && !phone;
 	const widthDimensions = phone
 		? null
@@ -486,6 +490,41 @@ export const ToastContainer = memo(function ToastContainer({
 	// applies, so a bare picker name can't fall through to serif.
 	const fontFamily = useSettingsStore((s) => withMonoFallback(s.fontFamily));
 
+	// Keep the stack off the Right Bar's Files / History / Auto Run tab strip
+	// (#1628). Only a right-side stack over an open Right Bar can reach the
+	// strip, so only that stack clears it: a top stack starts below the strip,
+	// and a bottom stack is capped below it with the overflow scrolling inside
+	// the stack. Every other stack only has to clear the title bar. Interactive
+	// toasts over the strip swallowed the clicks meant for its tabs.
+	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
+	const topOffset = studioMobileTopToast
+		? 56
+		: !stackAtLeft && rightPanelOpen
+			? TOAST_TAB_STRIP_CLEARANCE
+			: TOAST_TOP_OFFSET;
+	const bottomOffset = TOAST_BOTTOM_OFFSET + Math.max(bottomInset, playerLift);
+	// The scroller is padded (one stack gap above and below, the gutter at the
+	// sides) and pulled back out by the same negative margin, so the toasts sit
+	// exactly where they did while their shadows and the slide-in clip at the
+	// window edge rather than at the toast. The cap is a border-box height that
+	// includes that padding, so the toasts themselves never rise into the
+	// clearance band (bottom stack) or run past the bottom offset (top stack).
+	const maxHeight = studioMobileTopToast
+		? '42dvh'
+		: stackAtTop
+			? `calc(100vh - ${topOffset - TOAST_STACK_GAP}px)`
+			: `calc(100vh - ${bottomOffset + topOffset - 2 * TOAST_STACK_GAP}px)`;
+
+	// A bottom stack puts the newest toast last, so once it overflows, scroll
+	// to the end to keep that toast in view. A top stack renders reversed, so
+	// its newest toast is already at the scroll origin.
+	const scrollRef = useRef<HTMLDivElement>(null);
+	const newestToastId = toasts[toasts.length - 1]?.id;
+	useLayoutEffect(() => {
+		const scroller = scrollRef.current;
+		if (scroller && !stackAtTop) scroller.scrollTop = scroller.scrollHeight;
+	}, [newestToastId, stackAtTop]);
+
 	if (toasts.length === 0) return null;
 
 	// The stack grows away from its corner with the newest toast nearest the
@@ -493,16 +532,31 @@ export const ToastContainer = memo(function ToastContainer({
 	// stack renders reversed.
 	return createPortal(
 		<div
-			className="fixed"
+			ref={scrollRef}
+			className="fixed scrollbar-thin"
 			style={{
 				...(stackAtTop
-					? { top: TOAST_TOP_OFFSET }
+					? {
+							top: studioMobileTopToast
+								? `calc(var(--maestro-top-inset, 0px) + ${topOffset}px)`
+								: topOffset,
+						}
 					: {
 							// Whichever obstacle reaches higher wins: the composer or the
 							// floating media player. Both are measured from the window bottom.
-							bottom: TOAST_BOTTOM_OFFSET + Math.max(bottomInset, playerLift),
+							bottom: bottomOffset,
 							transition: 'bottom 200ms ease-out',
 						}),
+				maxHeight,
+				overflowX: 'hidden',
+				overflowY: 'auto',
+				paddingTop: TOAST_STACK_GAP,
+				paddingLeft: stackGutter,
+				paddingRight: stackGutter,
+				marginTop: -TOAST_STACK_GAP,
+				marginBottom: -TOAST_STACK_GAP,
+				marginLeft: -stackGutter,
+				marginRight: -stackGutter,
 				...(phone
 					? { left: TOAST_PHONE_GUTTER, right: TOAST_PHONE_GUTTER }
 					: stackAtLeft
@@ -511,7 +565,9 @@ export const ToastContainer = memo(function ToastContainer({
 				pointerEvents: 'none',
 				zIndex: Z_LAYERS.TOAST,
 				fontFamily,
-				paddingBottom: phone ? 'env(safe-area-inset-bottom, 0px)' : undefined,
+				paddingBottom: phone
+					? `calc(env(safe-area-inset-bottom, 0px) + ${TOAST_STACK_GAP}px)`
+					: TOAST_STACK_GAP,
 			}}
 			data-testid="toast-stack"
 			data-position={toastPosition}

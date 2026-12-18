@@ -40,8 +40,8 @@ vi.mock('electron-store', () => {
 });
 
 let mockUuidCounter = 0;
-vi.mock('uuid', () => ({
-	v4: vi.fn(() => `test-uuid-${++mockUuidCounter}`),
+vi.mock('../../../shared/uuid', () => ({
+	generateUUID: vi.fn(() => `test-uuid-${++mockUuidCounter}`),
 }));
 
 import * as storage from '../../../main/group-chat/group-chat-storage';

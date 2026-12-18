@@ -30,13 +30,12 @@ import * as ts from 'typescript';
 import { RELAY_PLUGIN_ID } from '../../../shared/plugins/relay-identity';
 import { getProviderProfileConfig } from '../../../shared/providerProfiles';
 
-vi.mock('../../../main/utils/logger', () => ({ logger: { warn: vi.fn() } }));
 import { PluginAuthorityError } from '../../../main/plugins/plugin-authority';
 import { PluginBackgroundSupervisor } from '../../../main/plugins/plugin-background-supervisor';
 
-const indexPath = path.join(__dirname, '../../../main/index.ts');
+const indexPath = path.join(__dirname, '../../../main/plugins/bootstrap-plugins.ts');
 const source = fs.readFileSync(indexPath, 'utf-8');
-const sf = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
+const sf = ts.createSourceFile('bootstrap-plugins.ts', source, ts.ScriptTarget.Latest, true);
 
 /** Property names of the object literal passed to the live
  * `buildHostCallHandlers({ ... })` call. */
@@ -196,6 +195,49 @@ describe('production host-handler deps wiring (FC2 - wired and gated)', () => {
 		expect(sessions[1].parentSessionId).toBe('main');
 	});
 
+	// RC-F05: Electron's shell.openExternal on a file: URL launches an app, script
+	// or installer. The plugin sink must go through openExternalUrl, which opens a
+	// file: URL like a clicked link (launchable targets are revealed, never run).
+	it.each([false, true])(
+		'routes a plugin URL through the launch guard, never shell.openExternal (DEMO_MODE %s)',
+		async (demo) => {
+			let callback: ts.ArrowFunction | undefined;
+			const visit = (node: ts.Node): void => {
+				if (
+					ts.isPropertyAssignment(node) &&
+					node.name.getText(sf) === 'openExternal' &&
+					ts.isArrowFunction(node.initializer)
+				)
+					callback = node.initializer;
+				ts.forEachChild(node, visit);
+			};
+			visit(sf);
+			expect(callback).toBeDefined();
+			const js = ts.transpileModule(`const openExternal = ${callback!.getText(sf)}`, {
+				compilerOptions: { target: ts.ScriptTarget.ES2024 },
+			}).outputText;
+			const openExternalUrl = vi.fn(async () => {});
+			const shell = { openExternal: vi.fn(), openPath: vi.fn() };
+			const openExternal = new Function(
+				'DEMO_MODE',
+				'logger',
+				'openExternalUrl',
+				'shell',
+				`${js}\nreturn openExternal;`
+			)(demo, { info: vi.fn() }, openExternalUrl, shell);
+
+			await openExternal('file:///Applications/Calculator.app', { activate: true });
+
+			expect(shell.openExternal).not.toHaveBeenCalled();
+			expect(shell.openPath).not.toHaveBeenCalled();
+			if (demo) expect(openExternalUrl).not.toHaveBeenCalled();
+			else
+				expect(openExternalUrl).toHaveBeenCalledWith('file:///Applications/Calculator.app', {
+					activate: true,
+				});
+		}
+	);
+
 	const keys = depsObjectKeys();
 
 	it('wires the act-verb sinks TOGETHER with the host-owned registry resolver', () => {
@@ -222,7 +264,7 @@ describe('production host-handler deps wiring (FC2 - wired and gated)', () => {
 		expect(keys).toContain('dispatchUnattendedAllowed');
 		expect(source).toMatch(/generateTitle: async \(agentId, firstMessage, signal\) =>/);
 		expect(source).toMatch(/return generateTabName\(/);
-		expect(source).toMatch(/useUtilityAgent: false/);
+		expect(source).toMatch(/useModelMap: false/);
 	});
 
 	it('still wires the safe read-only deps (guard targets the right call)', () => {
@@ -474,9 +516,9 @@ describe('production net:connect wiring (persistent socket sink)', () => {
 });
 
 describe('uninstall authority before optional Cue storage', () => {
-	it.each(['secret', 'receipt'])(
+	it.each(['secret', 'receipt', 'relay'])(
 		'retires other owned resources even when %s deletion fails',
-		(failure) => {
+		async (failure) => {
 			let callback: ts.ArrowFunction | undefined;
 			const visit = (node: ts.Node): void => {
 				if (
@@ -496,6 +538,10 @@ describe('uninstall authority before optional Cue storage', () => {
 			const sessions = vi.fn();
 			const groups = vi.fn();
 			const background = vi.fn();
+			const relayPurge = vi.fn(async () => {
+				await Promise.resolve();
+				if (failure === 'relay') throw new Error('Synthetic unavailable Relay ledger');
+			});
 			const code = ts.transpileModule(`const purge = ${callback!.getText(sf)}`, {
 				compilerOptions: { target: ts.ScriptTarget.ES2024 },
 			}).outputText;
@@ -511,6 +557,8 @@ describe('uninstall authority before optional Cue storage', () => {
 				'groupingRegistry',
 				'backgroundSupervisor',
 				'purgePluginEventReceipts',
+				'RELAY_PLUGIN_ID',
+				'relayConversations',
 				`${code}\nreturn purge;`
 			)(
 				{ uninstall: retired },
@@ -525,13 +573,18 @@ describe('uninstall authority before optional Cue storage', () => {
 				{ teardown: background },
 				() => {
 					if (failure === 'receipt') throw new Error('Synthetic locked Cue database');
-				}
+				},
+				'com.example.owner',
+				{ purge: relayPurge }
 			);
-			expect(() => purge('com.example.owner')).toThrow(
+			await expect(purge('com.example.owner')).rejects.toThrow(
 				failure === 'secret'
 					? 'Synthetic unavailable native keyring'
-					: 'Synthetic locked Cue database'
+					: failure === 'receipt'
+						? 'Synthetic locked Cue database'
+						: 'Synthetic unavailable Relay ledger'
 			);
+			expect(relayPurge).toHaveBeenCalledOnce();
 			for (const operation of [retired, secrets, sessions, groups, background])
 				expect(operation).toHaveBeenCalledWith('com.example.owner');
 		}

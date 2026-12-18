@@ -23,7 +23,7 @@
 //   key clear         forget the stored key
 //   test              ask one fixed question; print the answer, latency, engine
 //   ledger            the decisions of the last 30 days, newest first, by task,
-//                     outcome and time
+//                     outcome, text and time
 //
 // No verb prints a key, and no reply from the app carries one.
 //
@@ -31,7 +31,7 @@
 // cannot answer as it is set up (no key, no URL, no model); `off` is not a
 // failure. `test` exits non-zero when the engine gave no answer.
 
-import { isStdinTerminal, readStdinText } from '../services/stdin';
+import { isStdinTerminal, readStdinText, stdinSecretHint } from '../services/stdin';
 import { ExitCode, exitWith } from '../exit-codes';
 import {
 	formatSuccess,
@@ -40,13 +40,14 @@ import {
 	formatSystemOneTestResult,
 	formatWarning,
 } from '../output/formatter';
-import { parseTimeInput } from '../../shared/computer-history/timeRange';
+import { parseTimeInput } from '../../shared/timeInput';
 import {
 	LOCAL_JUDGE_DEFAULT_TIMEOUT_MS,
 	type SystemOneRemoteEngineId,
 } from '../../shared/local-models/system-one';
 import {
 	SYSTEM_ONE_LEDGER_MAX_LIMIT,
+	SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS,
 	SYSTEM_ONE_LEDGER_OUTCOME_FILTERS,
 	isSystemOneLedgerOutcomeFilter,
 	isSystemOneLedgerTaskId,
@@ -400,11 +401,7 @@ function keyEngine(options: KeyOptions): SystemOneRemoteEngineId | undefined {
  */
 function readKeyFromStdin(json: boolean | undefined): string {
 	if (isStdinTerminal()) {
-		failCommand(
-			'Pipe the key on standard input, for example: pbpaste | maestro-cli s1 key set',
-			json,
-			ExitCode.InvalidUsage
-		);
+		failCommand(stdinSecretHint('key', 's1 key set'), json, ExitCode.InvalidUsage);
 	}
 	let text: string;
 	try {
@@ -484,6 +481,7 @@ export async function systemOneTest(options: JsonOption): Promise<void> {
 interface LedgerOptions extends JsonOption {
 	task?: string;
 	outcome?: string;
+	text?: string;
 	since?: string;
 	limit?: string;
 }
@@ -510,6 +508,17 @@ export async function systemOneLedger(options: LedgerOptions): Promise<void> {
 			);
 		}
 		query.outcome = options.outcome;
+	}
+	if (options.text !== undefined) {
+		const text = options.text.trim();
+		if (text.length > SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS) {
+			failCommand(
+				`The text filter can be at most ${SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS} characters.`,
+				json,
+				ExitCode.InvalidUsage
+			);
+		}
+		if (text) query.text = text;
 	}
 	if (options.since !== undefined) {
 		const since = parseTimeInput(options.since, Date.now());

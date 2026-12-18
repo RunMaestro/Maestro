@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	assembleAutoRunTurn,
+	assembleSideQuestionTurn,
 	assembleTurn,
 	type AssembledTurn,
 	type TurnAgent,
@@ -16,6 +17,13 @@ import {
 import { READ_ONLY_PLAN_INSTRUCTION } from '../../../../shared/maestro-lib/turns/prompt';
 import { embedSystemPromptInPrompt } from '../../../../shared/embeddedSystemPrompt';
 import { FIXED_NOW, makeAgent, makeContext, makeTab } from './fixtures';
+import {
+	applyAgentConfigOverrides,
+	buildAgentArgs,
+	filterYoloArgs,
+} from '../../../../shared/maestro-lib/launch/agent-args';
+import { buildSideQuestionPrompt } from '../../../../shared/sideQuestion';
+import { AGENT_MODES, agentModeFields } from '../../../helpers/mockSession';
 
 const SEP = '\n\n---\n\n';
 
@@ -105,6 +113,37 @@ describe('the user prompt (PA1: composer rules for every message)', () => {
 			context: { prompts: { imageOnlyDefault: '', maestroSystem: undefined } },
 		});
 		expect(turn.prompt.startsWith(`CTX${SEP}rules${SEP}hello${SEP}nudge`)).toBe(true);
+	});
+
+	// Parity M7: a hosted agent's `@mention` hands its host the same agent-only text a local turn
+	// gets from the queue drain: a released consult's replies ahead of the message, the mention's
+	// notes after everything, and neither in the transcript entry.
+	it("carries an @mention's agent-only context and notes where the drain puts them (M7)", () => {
+		const turn = assemble({
+			agent: { newSessionMessage: 'rules' },
+			tab: { pendingMergedContext: 'CTX' },
+			message: { text: 'hello', agentContext: 'REPLIES', agentNotes: 'CONSULTING' },
+			toolType: 'codex',
+			context: { prompts: { imageOnlyDefault: '', maestroSystem: undefined } },
+		});
+		expect(turn.prompt).toBe(`CTX${SEP}rules${SEP}REPLIES${SEP}hello${SEP}CONSULTING`);
+		expect(turn.entry.text).toBe('hello');
+		expect(assemble().prompt).not.toContain('CONSULTING');
+	});
+
+	it('carries the agent-only text on a Maestro command too, and keeps the entry the command (M7)', () => {
+		const turn = assemble({
+			message: {
+				text: '/review a.ts',
+				command: { command: '/review', prompt: 'Review $ARGUMENTS', args: 'a.ts' },
+				agentContext: 'REPLIES',
+				agentNotes: 'CONSULTING',
+			},
+			toolType: 'codex',
+			context: { prompts: { imageOnlyDefault: '', maestroSystem: undefined } },
+		});
+		expect(turn.prompt).toBe(`REPLIES${SEP}Review a.ts${SEP}CONSULTING`);
+		expect(turn.entry.text).toBe('Review a.ts');
 	});
 });
 
@@ -205,6 +244,22 @@ describe('read-only and permission mode', () => {
 				tab: { readOnlyMode: true },
 				context: { autoRunHoldsTree: true, forceParallel: true },
 			}).readOnly
+		).toBe(true);
+	});
+
+	it("reads the sender's own read-only chip in place of the tab's, never past a readonly permission", () => {
+		expect(assemble({ message: { tabReadOnly: true } }).readOnly).toBe(true);
+		expect(assemble({ message: { tabReadOnly: true } }).permissionMode).toBe('readonly');
+		const lifted = assemble({ tab: { readOnlyMode: true }, message: { tabReadOnly: false } });
+		expect(lifted.readOnly).toBe(false);
+		expect(lifted.permissionMode).toBe('full');
+		expect(lifted.launch.readOnlyMode).toBe(false);
+		expect(
+			assemble({ tab: { permissionMode: 'readonly' }, message: { tabReadOnly: false } }).readOnly
+		).toBe(true);
+		expect(assemble({ message: { readOnly: true, tabReadOnly: false } }).readOnly).toBe(true);
+		expect(
+			assemble({ message: { tabReadOnly: false }, context: { autoRunHoldsTree: true } }).readOnly
 		).toBe(true);
 	});
 
@@ -383,13 +438,21 @@ describe('the system prompt', () => {
 		expect(turn.systemPrompt).toBe('[][]');
 	});
 
-	it('names the deprecated agent-level session id, not the tab one (F6)', () => {
+	it("names the tab's provider session, never the deprecated agent-level one (F6)", () => {
+		// The desktop's prepareMaestroSystemPrompt reads the active tab's identity.
 		const turn = assemble({
 			agent: { agentSessionId: 'legacy' },
 			tab: { agentSessionId: 'tab-sess' },
 			context: { prompts: { imageOnlyDefault: '', maestroSystem: '[{{AGENT_SESSION_ID}}]' } },
 		});
-		expect(turn.systemPrompt).toBe('[legacy]');
+		expect(turn.systemPrompt).toBe('[tab-sess]');
+		// A new tab with no provider session does not inherit the agent-level id.
+		const fresh = assemble({
+			agent: { agentSessionId: 'legacy' },
+			tab: {},
+			context: { prompts: { imageOnlyDefault: '', maestroSystem: '[{{AGENT_SESSION_ID}}]' } },
+		});
+		expect(fresh.systemPrompt).toBe('[]');
 	});
 });
 
@@ -410,12 +473,16 @@ describe('arguments', () => {
 		expect(turn.launch.args.indexOf('--foo')).toBeGreaterThan(turn.launch.args.indexOf('--print'));
 	});
 
-	it('grants additional directories through the provider flag', () => {
-		const turn = assemble({
-			agent: { additionalDirectories: [{ path: '/extra', read: true, write: true }] },
-		});
-		expect(turn.launch.args).toEqual(expect.arrayContaining(['--add-dir', '/extra']));
-	});
+	it.each(['claude-code', 'codex'])(
+		'retains %s directory flags alongside typed grants',
+		(toolType) => {
+			const grants = [{ path: '/extra', read: true, write: true }];
+			const turn = assemble({ toolType, agent: { additionalDirectories: grants } });
+			expect(turn.launch.args).toEqual(expect.arrayContaining(['--add-dir', '/extra']));
+			expect(turn.launch.additionalDirectories).toEqual(grants);
+			expect(turn.launch.additionalDirectories?.[0]).not.toBe(grants[0]);
+		}
+	);
 
 	it('prepends a Codex working directory before the exec subcommand', () => {
 		const turn = assemble({ toolType: 'codex' });
@@ -425,6 +492,104 @@ describe('arguments', () => {
 	it('takes the provider config options', () => {
 		const turn = assemble({ context: { providerConfig: { model: 'haiku' } } });
 		expect(turn.launch.args).toContain('haiku');
+	});
+});
+
+describe('Grok additional-directory launch snapshots', () => {
+	for (const remote of [false, true]) {
+		for (const resumed of [false, true]) {
+			it.each([false, true])(
+				`preserves selected grants on ${remote ? 'SSH' : 'local'} ${resumed ? 'resumed' : 'fresh'} turns (readonly=%s)`,
+				(readOnly) => {
+					const grants = [
+						{ path: '/private/read only/資料', read: true, write: false },
+						{ path: '/private/write only', read: false, write: true },
+						{ path: '/private/duplicate', read: true, write: true },
+						{ path: '/private/duplicate', read: false, write: false },
+						{ path: '/private/off', read: false, write: false },
+					];
+					const expectedGrants = grants.map((row) => ({ ...row }));
+					const ssh = remote
+						? { enabled: true, remoteId: 'selected-host', workingDirOverride: '/remote/project' }
+						: undefined;
+					const accountEnv = { GROK_HOME: remote ? '/remote/account-a' : '/local/account-a' };
+					const agent = makeAgent({
+						id: 'chosen-agent',
+						toolType: 'grok',
+						cwd: '/chosen/project',
+						customPath: '/chosen/bin/grok',
+						customEnvVars: accountEnv,
+						additionalDirectories: grants,
+						sessionSshRemoteConfig: ssh,
+					});
+					const tab = {
+						id: 'chosen-tab',
+						agentSessionId: resumed ? 'chosen-native-session' : undefined,
+						customModel: 'selected-model',
+						readOnlyMode: readOnly,
+					};
+					const { launch } = assemble({
+						agent,
+						tab,
+						context: { command: '/chosen/bin/grok' },
+					});
+					expect(launch).toMatchObject({
+						cwd: agent.cwd,
+						command: agent.customPath,
+						remoteCommand: agent.customPath,
+						sessionCustomEnvVars: accountEnv,
+						sshRemoteConfig: ssh,
+						readOnlyMode: readOnly,
+						isResuming: resumed,
+						maestroEnvVars: {
+							MAESTRO_CALLER_AGENT_ID: 'chosen-agent',
+							MAESTRO_CALLER_TAB_ID: 'chosen-tab',
+						},
+					});
+					expect(launch.args).toEqual(expect.arrayContaining(['-m', 'selected-model']));
+					if (resumed) {
+						expect(launch.args).toEqual(
+							expect.arrayContaining(['--resume', 'chosen-native-session'])
+						);
+					} else expect(launch.args).not.toContain('--resume');
+					expect(launch.additionalDirectories).toEqual(expectedGrants);
+					expect(launch.additionalDirectories).not.toBe(grants);
+					expect(launch.args).not.toContain('--add-dir');
+					// The planner, not assembly, normalizes duplicates and enforces provider support.
+					grants[0].path = '/changed/read';
+					grants[1].write = false;
+					grants.splice(2, 3);
+					grants.push({ path: '/added/later', read: true, write: true });
+					expect(launch.additionalDirectories).toEqual(expectedGrants);
+					expect(assemble({ agent, tab }).launch.additionalDirectories).toEqual(grants);
+				}
+			);
+		}
+	}
+
+	it.each([{ grants: undefined }, { grants: [] }])(
+		'keeps absent or empty Grok grants inert ($grants)',
+		({ grants }) => {
+			const { launch } = assemble({ toolType: 'grok', agent: { additionalDirectories: grants } });
+			expect(launch.additionalDirectories).toEqual(grants);
+			expect(launch.args).not.toContain('--add-dir');
+		}
+	);
+
+	it('passes an independent grant snapshot through Auto Run assembly', () => {
+		const grants = [{ path: '/private/automation', read: true, write: false }];
+		const result = assembleAutoRunTurn(
+			makeAgent({ toolType: 'grok', additionalDirectories: grants }),
+			{ prompt: 'DO THE TASK', resumeSessionId: 'grok-automation' },
+			makeContext('grok')
+		);
+		if (!result.ok) throw new Error(result.message);
+		grants[0].read = false;
+		expect(result.turn.launch.additionalDirectories).toEqual([
+			{ path: '/private/automation', read: true, write: false },
+		]);
+		expect(result.turn.launch).toMatchObject({ querySource: 'auto', isResuming: true });
+		expect(result.turn.launch.args).not.toContain('--add-dir');
 	});
 });
 
@@ -444,6 +609,8 @@ describe('the launch request (PA2, PA8, PA9)', () => {
 		expect(launch.maestroEnvVars).toEqual({
 			MAESTRO_CALLER_AGENT_ID: 'agent-1',
 			MAESTRO_CALLER_TAB_ID: 'tab-1',
+			// A hosted agent's `maestro-cli ask` / `dispatch` refuses targets off the host by name.
+			MAESTRO_HOSTED_TURN: '1',
 			MAESTRO_USER_DATA: '/data/maestro',
 		});
 	});
@@ -580,5 +747,75 @@ describe('assembleAutoRunTurn', () => {
 			makeContext('terminal')
 		);
 		expect(result).toMatchObject({ ok: false, reason: 'no-batch-mode' });
+	});
+});
+
+describe('a /btw side question (assembleSideQuestionTurn, M6)', () => {
+	/**
+	 * The arguments the desktop's `sideQuestion:ask` builds through `groomContext`: the provider's
+	 * own, read-only, the fork, the config overrides, then every tool off.
+	 */
+	function desktopSideQuestionArgs(
+		agent: TurnAgent,
+		resumeSessionId?: string,
+		model?: string
+	): string[] {
+		const provider = makeContext().provider;
+		const built = buildAgentArgs(provider, {
+			baseArgs: filterYoloArgs(provider.args ?? [], provider),
+			prompt: 'q',
+			cwd: agent.cwd,
+			readOnlyMode: true,
+			permissionMode: 'readonly',
+			agentSessionId: resumeSessionId,
+			ephemeralFork: true,
+		});
+		const resolved = applyAgentConfigOverrides(provider, built, {
+			agentConfigValues: {},
+			sessionCustomModel: model,
+		});
+		return [...resolved.args, ...(provider.noToolsArgs ?? [])];
+	}
+
+	it.each(AGENT_MODES)(
+		"gives a %s agent's tab the desktop's read-only, tool-less throwaway fork",
+		(mode) => {
+			const agent = makeAgent({
+				...(agentModeFields(mode) as Partial<TurnAgent>),
+				nudgeMessage: 'be brief',
+				newSessionMessage: 'rules',
+			});
+			const result = assembleSideQuestionTurn(
+				agent,
+				{ question: 'which file?', resumeSessionId: 'sess-1', model: 'opus' },
+				makeContext()
+			);
+			if (!result.ok) throw new Error(result.message);
+			const turn = result.turn;
+			expect(turn.launch.args).toEqual(desktopSideQuestionArgs(agent, 'sess-1', 'opus'));
+			expect(turn.prompt).toBe(buildSideQuestionPrompt('which file?'));
+			expect(turn.systemPrompt).toBeUndefined();
+			expect(turn.readOnly).toBe(true);
+			expect(turn.resumeSessionId).toBe('sess-1');
+		}
+	);
+
+	it('saves no session for a tab with none, and refuses a provider that cannot fork', () => {
+		const fresh = assembleSideQuestionTurn(makeAgent(), { question: 'q' }, makeContext());
+		if (!fresh.ok) throw new Error(fresh.message);
+		expect(fresh.turn.launch.args).toEqual(desktopSideQuestionArgs(makeAgent()));
+		expect(fresh.turn.launch.args).toContain('--no-session-persistence');
+		expect(fresh.turn.launch.args).not.toContain('--fork-session');
+
+		const codex = assembleSideQuestionTurn(
+			makeAgent({ toolType: 'codex' }),
+			{ question: 'q', resumeSessionId: 's' },
+			makeContext('codex')
+		);
+		expect(codex).toMatchObject({
+			ok: false,
+			reason: 'no-fork',
+			message: expect.stringContaining('cannot fork a session'),
+		});
 	});
 });

@@ -14,9 +14,6 @@ const { openExternal, dispatchDeepLink, fromWebContents } = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({ shell: { openExternal }, BrowserWindow: { fromWebContents } }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
-}));
 vi.mock('../../../main/deep-links', () => ({
 	parseDeepLink: (url: string) => (url.startsWith('maestro://') ? { action: 'focus' } : null),
 	dispatchDeepLink,

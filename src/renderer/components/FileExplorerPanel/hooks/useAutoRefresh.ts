@@ -4,6 +4,27 @@ import type { Session } from '../../../types';
 import type { FileTreeChanges } from '../../../utils/fileExplorer';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
+import { useEventListener } from '../../../hooks/utils/useEventListener';
+import { useUIStore } from '../../../stores/uiStore';
+import {
+	isBridgeTransportReady,
+	isExpectedBridgeError,
+	WEB_BRIDGE_STATE_EVENT,
+} from '../../../../shared/bridgeError';
+
+/** Seconds between automatic Files panel refreshes when an agent has not chosen one. */
+export const DEFAULT_FILE_TREE_AUTO_REFRESH_SECONDS = 180;
+
+/**
+ * How often an agent's Files panel re-reads its directory, in seconds (0 is off).
+ * One rule for every agent: a local, an SSH, and a hosted agent all refresh on
+ * this timer. No mode has a file watcher, so none sees a change sooner.
+ */
+export function fileTreeAutoRefreshSeconds(
+	session: Pick<Session, 'fileTreeAutoRefreshInterval'>
+): number {
+	return session.fileTreeAutoRefreshInterval ?? DEFAULT_FILE_TREE_AUTO_REFRESH_SECONDS;
+}
 
 interface UseAutoRefreshArgs {
 	sessionId: string;
@@ -49,6 +70,20 @@ export function useAutoRefresh({
 	const autoRefreshTimerRef = useRef<NodeJS.Timeout | null>(null);
 	const autoRefreshSpinTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const autoRefreshInFlightRef = useRef(false);
+	const lastRefreshAtRef = useRef<number>(Date.now());
+	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
+	const [isDocumentHidden, setIsDocumentHidden] = useState(
+		() => typeof document !== 'undefined' && document.hidden
+	);
+
+	useEffect(() => {
+		if (typeof document === 'undefined') return;
+		const onVisibilityChange = () => {
+			setIsDocumentHidden(document.hidden);
+		};
+		document.addEventListener('visibilitychange', onVisibilityChange);
+		return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+	}, []);
 
 	// Use refs to avoid recreating the timer when callbacks change
 	const refreshFileTreeRef = useRef(refreshFileTree);
@@ -64,6 +99,8 @@ export function useAutoRefresh({
 
 	// Handle refresh with animation and flash notification
 	const handleRefresh = useCallback(async () => {
+		if (!isBridgeTransportReady()) return;
+		lastRefreshAtRef.current = Date.now();
 		setIsRefreshing(true);
 
 		try {
@@ -76,44 +113,69 @@ export function useAutoRefresh({
 						: `Detected ${changes.totalChanges} change${changes.totalChanges === 1 ? '' : 's'}`;
 				onShowFlash(message);
 			}
+		} catch (error) {
+			if (!isExpectedBridgeError(error)) {
+				logger.error('[FileExplorer] Refresh failed:', undefined, error);
+				captureException(error, { extra: { sessionId, operation: 'fileExplorer.refresh' } });
+				onShowFlash?.('File refresh failed');
+			}
 		} finally {
 			// Keep spinner visible for at least 500ms for visual feedback
 			setTimeout(() => setIsRefreshing(false), 500);
 		}
 	}, [refreshFileTree, sessionId, onShowFlash]);
 
-	// Auto-refresh timer - uses refs to avoid resetting timer when callbacks change
+	/** Refresh the latest session once, sharing the timer/reconnect overlap guard. */
+	const autoRefresh = useCallback(async () => {
+		// Skip if a previous auto-refresh is still in flight
+		if (autoRefreshInFlightRef.current || !isBridgeTransportReady()) return;
+		autoRefreshInFlightRef.current = true;
+		lastRefreshAtRef.current = Date.now();
+
+		// Brief spin animation so user can see auto-refresh is active
+		setIsRefreshing(true);
+		try {
+			await refreshFileTreeRef.current(sessionIdRef.current);
+		} catch (error) {
+			if (isExpectedBridgeError(error)) return;
+			logger.error('[FileExplorer] Auto-refresh failed:', undefined, error);
+			captureException(error, {
+				extra: {
+					sessionId: sessionIdRef.current,
+					operation: 'fileExplorer.autoRefresh',
+				},
+			});
+		} finally {
+			autoRefreshSpinTimeoutRef.current = setTimeout(() => {
+				setIsRefreshing(false);
+				autoRefreshInFlightRef.current = false;
+			}, 500);
+		}
+	}, []);
+	const shouldPoll = autoRefreshInterval > 0 && rightPanelOpen && !isDocumentHidden;
+
+	useEventListener(WEB_BRIDGE_STATE_EVENT, () => void autoRefresh(), {
+		enabled: shouldPoll,
+	});
+
+	// Auto-refresh timer - pauses when the window is hidden or the right panel
+	// is closed, and performs a catch-up refresh on return if overdue.
+	const wasPollingRef = useRef(shouldPoll);
 	useEffect(() => {
 		if (autoRefreshTimerRef.current) {
 			clearInterval(autoRefreshTimerRef.current);
 			autoRefreshTimerRef.current = null;
 		}
 
-		if (autoRefreshInterval > 0) {
-			autoRefreshTimerRef.current = setInterval(async () => {
-				// Skip if a previous auto-refresh is still in flight
-				if (autoRefreshInFlightRef.current) return;
-				autoRefreshInFlightRef.current = true;
+		const wasPolling = wasPollingRef.current;
+		wasPollingRef.current = shouldPoll;
 
-				// Brief spin animation so user can see auto-refresh is active
-				setIsRefreshing(true);
-				try {
-					await refreshFileTreeRef.current(sessionIdRef.current);
-				} catch (error) {
-					logger.error('[FileExplorer] Auto-refresh failed:', undefined, error);
-					captureException(error, {
-						extra: {
-							sessionId: sessionIdRef.current,
-							operation: 'fileExplorer.autoRefresh',
-						},
-					});
-				} finally {
-					autoRefreshSpinTimeoutRef.current = setTimeout(() => {
-						setIsRefreshing(false);
-						autoRefreshInFlightRef.current = false;
-					}, 500);
-				}
-			}, autoRefreshInterval * 1000);
+		if (shouldPoll) {
+			const intervalMs = autoRefreshInterval * 1000;
+			if (!wasPolling && Date.now() - lastRefreshAtRef.current >= intervalMs) {
+				void autoRefresh();
+			}
+			autoRefreshTimerRef.current = setInterval(() => void autoRefresh(), intervalMs);
 		}
 
 		return () => {
@@ -127,7 +189,7 @@ export function useAutoRefresh({
 			}
 			autoRefreshInFlightRef.current = false;
 		};
-	}, [autoRefreshInterval]);
+	}, [autoRefreshInterval, autoRefresh, shouldPoll]);
 
 	// Hover handlers for refresh button overlay
 	const handleRefreshMouseEnter = useCallback(() => {

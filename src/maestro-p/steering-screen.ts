@@ -4,11 +4,42 @@
 // maestro-p's own business rather than shared/: these read a replayed terminal
 // grid, which only this process ever has.
 
+import { readAddDirDialog } from './add-dir-prompt';
+import { readAccountSwitchDialog } from './account-switch-prompt';
+import { readWorkspaceTrustDialog } from './workspace-trust-prompt';
+
 // The input editor renders as a full-width rule, a line opening with the prompt
 // glyph, and another full-width rule. Claude uses `❯` and has used `>`; both are
 // accepted so a glyph change does not silently disable steering.
 const EDITOR_PROMPT_RE = /^[›❯>]/;
 const RULE_RE = /^[─-]{40,}$/;
+// The box's TOP border can carry one label: claude writes the conversation
+// title, and on a resumed fork "(Branch N)", into it (2.1.341, observed on a
+// session carried to another account). Still an allowlist: a run of `─`, one
+// label, and a closing run of `─`, nothing else. The label holds no `─`, no box
+// side and no prompt or selector glyph, and the row is as wide as the box's
+// bottom rule (a long title leaves few dashes) or the `─` outnumber the label's
+// characters, so a dialog row or a transcript line never reads as a border.
+const LABELED_RULE_RE = /^(─{4,}) +([^─│›❯>\s](?:[^─│›❯>]*[^─│›❯>\s])?) +(─+)$/u;
+const RULE_MIN_WIDTH = 40;
+
+function isPlainRule(line: string): boolean {
+	return RULE_RE.test(line);
+}
+
+/**
+ * A plain rule, or the top border with claude's one embedded label, of a box
+ * whose bottom rule is `boxWidth` cells wide.
+ */
+function isTopBorder(line: string, boxWidth: number): boolean {
+	if (isPlainRule(line)) return true;
+	const match = LABELED_RULE_RE.exec(line);
+	const width = [...line].length;
+	if (!match || width < RULE_MIN_WIDTH) return false;
+	if (width === boxWidth) return true;
+	const dashes = match[1].length + match[3].length;
+	return dashes > [...match[2]].length;
+}
 
 /**
  * Most rows the editor box is allowed to span between its two rules. A typed
@@ -22,7 +53,7 @@ export const MAX_EDITOR_ROWS = 64;
  * The rows INSIDE the input editor box, prompt row first, or null when no box is
  * drawn. The box is a full-width rule, a row opening with the prompt glyph, any
  * number of continuation rows (a multi-line or soft-wrapped draft), and another
- * full-width rule. Only the LOWEST rule-delimited region is considered: claude
+ * full-width rule. The top rule may carry one label (see LABELED_RULE_RE). Only the LOWEST rule-delimited region is considered: claude
  * draws the live editor at the bottom, and anything above it is scrollback. If
  * that region is not the editor (a dialog framed below stale editor rows), the
  * answer is null rather than a search upward, which would find the stale box
@@ -31,10 +62,11 @@ export const MAX_EDITOR_ROWS = 64;
 export function findEditorRegion(screen: string): string[] | null {
 	const lines = screen.split('\n').map((l) => l.trim());
 	let bottom = lines.length - 1;
-	while (bottom >= 0 && !RULE_RE.test(lines[bottom])) bottom -= 1;
+	while (bottom >= 0 && !isPlainRule(lines[bottom])) bottom -= 1;
 	if (bottom < 2) return null;
+	const boxWidth = lines[bottom].length;
 	let top = bottom - 1;
-	while (top >= 0 && bottom - top - 1 <= MAX_EDITOR_ROWS && !RULE_RE.test(lines[top])) {
+	while (top >= 0 && bottom - top - 1 <= MAX_EDITOR_ROWS && !isTopBorder(lines[top], boxWidth)) {
 		top -= 1;
 	}
 	if (top < 0 || bottom - top - 1 > MAX_EDITOR_ROWS) return null;
@@ -69,18 +101,29 @@ export function editorIsAcceptingInput(screen: string): boolean {
 // Named dialogs, used ONLY to explain a refusal the allowlist above already
 // made. Never to decide one: if this list is the gate, a dialog missing from it
 // gets an Enter.
-const DIALOG_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-	[/trust\s*this\s*folder|Yes,?\s*I\s*trust/i, 'a workspace-trust prompt'],
-	[/Bypass\s*Permissions\s*mode/i, 'the bypass-permissions gate'],
-	[/Do you want to/i, 'a permission prompt'],
-	[/Would you like to proceed|Ready to code\?/i, 'a plan-approval prompt'],
-	[/Esc to cancel\s*·\s*Tab to amend/i, 'a confirmation prompt'],
+//
+// The workspace-trust, add-dir and account-switch dialogs are read structurally
+// (see dialog-shape.ts), not by their wording: the conversation on screen can
+// quote that wording, and a regex would then name the wrong dialog in front of a
+// real one further down the list.
+const DIALOG_PATTERNS: ReadonlyArray<readonly [(screen: string) => boolean, string]> = [
+	[(screen) => readWorkspaceTrustDialog(screen) === 'shown', 'a workspace-trust prompt'],
+	[(screen) => readAddDirDialog(screen).kind === 'shown', 'an add-directory prompt'],
+	[(screen) => readAccountSwitchDialog(screen) === 'shown', 'an account-switch prompt'],
+	[matches(/Bypass\s*Permissions\s*mode/i), 'the bypass-permissions gate'],
+	[matches(/Do you want to/i), 'a permission prompt'],
+	[matches(/Would you like to proceed|Ready to code\?/i), 'a plan-approval prompt'],
+	[matches(/Esc to cancel\s*·\s*Tab to amend/i), 'a confirmation prompt'],
 ];
+
+function matches(re: RegExp): (screen: string) => boolean {
+	return (screen) => re.test(screen);
+}
 
 /** Name the dialog on screen, for a refusal message. Null when none is recognized. */
 export function describeBlockingDialog(screen: string): string | null {
-	for (const [re, label] of DIALOG_PATTERNS) {
-		if (re.test(screen)) return label;
+	for (const [shows, label] of DIALOG_PATTERNS) {
+		if (shows(screen)) return label;
 	}
 	return null;
 }

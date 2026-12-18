@@ -7,8 +7,23 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
+import { withPlatform } from '../../../helpers/pathExpect';
 import { registerGitHandlers } from '../../../../main/ipc/handlers/git';
+import {
+	invalidateGitRemoteCache,
+	invalidateLocalGitLogCache,
+} from '../../../../main/ipc/handlers/git/read';
+import { invalidateDefaultBranchCache } from '../../../../main/ipc/handlers/git/branch';
 import * as execFile from '../../../../main/utils/execFile';
+import * as remoteGit from '../../../../main/utils/remote-git';
+import * as remoteFs from '../../../../main/utils/remote-fs';
+import * as cliDetection from '../../../../main/utils/cliDetection';
+import * as sshCommandBuilder from '../../../../main/utils/ssh-command-builder';
+import * as shellPathModule from '../../../../main/runtime/getShellPath';
+import { logger } from '../../../../main/utils/logger';
+import fsPromises from 'fs/promises';
+import chokidar from 'chokidar';
 import {
 	markWorktreeCreatedByMaestro,
 	isWorktreeCreatedByMaestro,
@@ -19,15 +34,9 @@ import path from 'path';
 import type { SshRemoteConfig } from '../../../../shared/types';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	BrowserWindow: {
-		getAllWindows: vi.fn(() => []),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock the execFile module
 vi.mock('../../../../main/utils/execFile', () => ({
@@ -37,18 +46,10 @@ vi.mock('../../../../main/utils/execFile', () => ({
 }));
 
 // Mock the SSH command builder (used by the streaming git:runCommand path)
-vi.mock('../../../../main/utils/ssh-command-builder', () => ({
+vi.mock('../../../../main/utils/ssh-command-builder', async (importOriginal) => ({
+	// The real execSshCommand runs the mocked execFileNoThrow.
+	...(await importOriginal<typeof import('../../../../main/utils/ssh-command-builder')>()),
 	buildSshCommand: vi.fn().mockResolvedValue({ command: 'ssh', args: ['host', 'git push'] }),
-}));
-
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
 }));
 
 // Mock the web-desktop bridge fanout so we can assert that worktree watcher
@@ -73,7 +74,12 @@ vi.mock('fs/promises', () => ({
 	default: {
 		access: vi.fn(),
 		readdir: vi.fn(),
+		readFile: vi.fn().mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
 		rmdir: vi.fn(),
+		// stat: resolves by default so every scanned subdirectory looks like it
+		// carries a `.git` entry and the git-based classification below runs.
+		// Tests for the precheck itself reject for specific paths.
+		stat: vi.fn().mockResolvedValue({}),
 		// realpath: identity by default so symlink-resolution paths in scanWorktreeDirectory
 		// and the chokidar discovery validator behave like a no-op in tests. Individual
 		// tests can override this via vi.mocked(fs.realpath).mockResolvedValue(...) to
@@ -107,13 +113,22 @@ vi.mock('../../../../shared/maestro-lib/launch/getShellPath', () => ({
 	getShellPath: vi.fn().mockResolvedValue('/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'),
 }));
 
+// Mock worktree-stale so unlinkDir / removeWorktree unit tests do not read the live host agent-runs ledger.
+vi.mock('../../../../main/agent-run/worktree-stale', () => ({
+	markStaleForDeletedWorktreeUsingStore: vi.fn(() => []),
+}));
+
 // Mock remote-git
 vi.mock('../../../../main/utils/remote-git', () => ({
 	execGitRemote: vi.fn(),
 	execGit: vi.fn(),
 	execGitReadOnly: vi.fn(),
+	execShellRemote: vi.fn(),
+	pollGitStatusRemote: vi.fn(),
 	isGitTimeout: (result: { exitCode: number | string }) => result.exitCode === 'ETIMEDOUT',
 	listWorktreesRemote: vi.fn(),
+	listWorktreesWithPathsRemote: vi.fn(),
+	scanWorktreeDirectoryRemote: vi.fn(),
 	resolveWorktreePathsRemote: vi.fn(),
 	resolveWorktreeAliasesRemote: vi.fn(),
 }));
@@ -179,17 +194,118 @@ vi.mock('child_process', () => {
 	return { ...mock, default: mock };
 });
 
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
-
 describe('Git IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	// Worktree watcher events now route through safeSend(getMainWindow); each
 	// test that exercises a watcher assigns its mock window here so the send
 	// path has a live window to target.
 	let currentMockWindow: any = null;
+
+	type ExecResult = { stdout: string; stderr: string; exitCode: number | string };
+	const ok = (stdout = '', stderr = ''): ExecResult => ({ stdout, stderr, exitCode: 0 });
+	const fail = (stderr = '', exitCode: number | string = 128, stdout = ''): ExecResult => ({
+		stdout,
+		stderr,
+		exitCode,
+	});
+	const invoke = (channel: string, ...args: unknown[]) =>
+		handlers.get(channel)!({} as any, ...args);
+	const mockGit = (result: ExecResult) =>
+		vi.mocked(execFile.execFileNoThrow).mockResolvedValue(result);
+	const mockGitOnce = (...results: ExecResult[]) => {
+		const mocked = vi.mocked(execFile.execFileNoThrow);
+		for (const r of results) mocked.mockResolvedValueOnce(r);
+		return mocked;
+	};
+	const SSH_REMOTE = {
+		id: 'ssh-remote-123',
+		enabled: true,
+		host: 'example.com',
+		user: 'testuser',
+		privateKeyPath: '/path/to/key',
+		knownHostsPath: '/path/to/known_hosts',
+	};
+	const makeMockWindow = (sendImpl?: (...args: any[]) => void) => ({
+		isDestroyed: vi.fn().mockReturnValue(false),
+		webContents: {
+			isDestroyed: vi.fn().mockReturnValue(false),
+			send: sendImpl ? vi.fn(sendImpl) : vi.fn(),
+		},
+	});
+	const makeMockWatcher = () => {
+		const listeners: Record<string, (...args: any[]) => any> = {};
+		const watcher = {
+			on: vi.fn((event: string, cb: (...args: any[]) => any) => {
+				listeners[event] = cb;
+				return watcher;
+			}),
+			close: vi.fn().mockResolvedValue(undefined),
+		};
+		return { watcher, listeners };
+	};
+	const buildRevParseOutput = (
+		args: readonly string[] | undefined,
+		cwdStr: string,
+		config: {
+			isInside?: boolean;
+			toplevel?: string | ((cwd: string) => string);
+			branch?: string | null;
+			gitDir?: string;
+			gitCommonDir?: string;
+			onCheck?: (cwd: string) => void;
+		}
+	): ExecResult => {
+		const lines: string[] = [];
+		if (args?.includes('--is-inside-work-tree')) {
+			config.onCheck?.(cwdStr);
+			if (config.isInside === false) return fail('fatal: not a git repository');
+			lines.push('true');
+		}
+		if (args?.includes('--show-toplevel')) {
+			const top =
+				typeof config.toplevel === 'function'
+					? config.toplevel(cwdStr)
+					: (config.toplevel ?? cwdStr);
+			lines.push(top);
+		}
+		if (args?.includes('--git-dir')) lines.push((config.gitDir ?? '.git').trim());
+		if (args?.includes('--git-common-dir')) lines.push((config.gitCommonDir ?? '.git').trim());
+		if (args?.includes('--abbrev-ref')) {
+			if (config.branch === null) {
+				return fail(
+					"fatal: ambiguous argument 'HEAD'",
+					128,
+					lines.length ? `${lines.join('\n')}\n` : ''
+				);
+			}
+			lines.push(config.branch ?? 'feature');
+		}
+		return lines.length > 0 ? ok(`${lines.join('\n')}\n`) : ok();
+	};
+	const mockWorktreeProbe = (
+		config: {
+			isInside?: boolean;
+			toplevel?: string | ((cwd: string) => string);
+			branch?: string | null;
+			gitDir?: string;
+			gitCommonDir?: string;
+			onCheck?: (cwd: string) => void;
+		} = {}
+	) =>
+		vi
+			.mocked(execFile.execFileNoThrow)
+			.mockImplementation(async (_cmd, args, cwd) =>
+				buildRevParseOutput(args, String(cwd), config)
+			);
+	const withFakeTimers = async (fn: () => Promise<void>) => {
+		vi.useFakeTimers();
+		try {
+			await fn();
+		} finally {
+			vi.useRealTimers();
+		}
+	};
 
 	beforeEach(async () => {
 		// Clear mocks
@@ -198,17 +314,19 @@ describe('Git IPC handlers', () => {
 		// The "Maestro created this worktree" registry is module-level process
 		// state; a mark left by one test would suppress another's discovery event.
 		clearWorktreeCreationMarks();
+		invalidateGitRemoteCache();
+		invalidateDefaultBranchCache();
+		vi.mocked(fsPromises.stat).mockResolvedValue({} as any);
+		vi.mocked(fsPromises.readFile).mockRejectedValue(
+			Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+		);
 
 		// Reset hoisted settings store mock to a clean state for each test
 		mockSettingsStore.get.mockReturnValue([]);
 		mockBranchSwitchBlocker.mockResolvedValue(null);
 		mockBeginRemoteSync.mockResolvedValue(() => {});
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers with mock settings store
 		registerGitHandlers({
@@ -217,7 +335,6 @@ describe('Git IPC handlers', () => {
 		});
 
 		// Set up execGit mock to dispatch to local or remote
-		const remoteGit = await import('../../../../main/utils/remote-git');
 		const dispatchGit = async (
 			args: string[],
 			localCwd: string,
@@ -243,10 +360,15 @@ describe('Git IPC handlers', () => {
 		it('should register all git handlers', () => {
 			const expectedChannels = [
 				'git:status',
+				'git:statusSummaryBatch',
 				'git:diff',
 				'git:isRepo',
 				'git:init',
 				'git:commitAll',
+				'git:stage',
+				'git:unstage',
+				'git:revert',
+				'git:reviewDiff',
 				'git:numstat',
 				'git:branch',
 				'git:remote',
@@ -286,891 +408,986 @@ describe('Git IPC handlers', () => {
 	});
 
 	describe('background read-only polls (#1739)', () => {
-		const timedOut = {
-			stdout: '',
-			stderr: 'ETIMEDOUT: process timed out after 20000ms',
-			exitCode: 'ETIMEDOUT' as const,
-		};
+		const timedOut = fail('ETIMEDOUT: process timed out after 20000ms', 'ETIMEDOUT');
 
-		it('routes status, numstat, branch and info through the read-only runner', async () => {
-			const remoteGit = await import('../../../../main/utils/remote-git');
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			for (const channel of ['git:status', 'git:numstat', 'git:branch', 'git:info']) {
-				await handlers.get(channel)!({} as any, '/test/repo');
+		it('routes status, diff, numstat, branch, branches, tags, remote, log, SSH isRepo and info through the read-only runner', async () => {
+			mockGit(ok());
+			mockSettingsStore.get.mockReturnValue([SSH_REMOTE]);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValue(ok('true\n'));
+			for (const channel of [
+				'git:status',
+				'git:diff',
+				'git:numstat',
+				'git:branch',
+				'git:branches',
+				'git:tags',
+				'git:remote',
+				'git:info',
+				'git:log',
+			]) {
+				await invoke(channel, '/test/repo');
 			}
+			// Local git:isRepo uses the filesystem fast path (no git process spawn),
+			// while SSH remote git:isRepo still routes through execGitReadOnly.
+			await invoke('git:isRepo', '/test/repo');
+			await invoke('git:isRepo', '/remote/repo', SSH_REMOTE.id);
 
 			const readOnlyArgs = vi.mocked(remoteGit.execGitReadOnly).mock.calls.map((c) => c[0]);
 			expect(readOnlyArgs).toEqual(
 				expect.arrayContaining([
 					['status', '--porcelain'],
+					['diff'],
 					['diff', '--numstat'],
 					['rev-parse', '--abbrev-ref', 'HEAD'],
+					['branch', '-a', '--format=%(refname:short)'],
+					['tag', '--list'],
+					['rev-parse', '--is-inside-work-tree'],
+					['status', '--porcelain=v1', '-b'],
 					['remote', 'get-url', 'origin'],
-					['rev-list', '--left-right', '--count', '@{upstream}...HEAD'],
+					[
+						'log',
+						'--max-count=100',
+						'--pretty=format:COMMIT_START%H|%an|%ad|%D|%s',
+						'--date=iso-strict',
+						'--shortstat',
+					],
 				])
 			);
 			expect(remoteGit.execGit).not.toHaveBeenCalled();
 		});
 
 		it('marks a timed-out status, numstat or branch reply so it is not read as clean', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue(timedOut);
-
+			mockGit(timedOut);
 			for (const channel of ['git:status', 'git:numstat', 'git:branch']) {
-				const result = await handlers.get(channel)!({} as any, '/icloud/repo');
-				expect(result).toEqual({ stdout: '', stderr: timedOut.stderr, timedOut: true });
+				expect(await invoke(channel, '/icloud/repo')).toEqual({
+					stdout: '',
+					stderr: timedOut.stderr,
+					timedOut: true,
+				});
 			}
 		});
 
 		it('marks git:info when any one of its queries timed out', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({ stdout: 'main\n', stderr: '', exitCode: 0 })
-				.mockResolvedValueOnce({ stdout: 'git@github.com:u/r.git\n', stderr: '', exitCode: 0 })
-				.mockResolvedValueOnce({ stdout: ' M a.ts\n', stderr: '', exitCode: 0 })
-				.mockResolvedValueOnce(timedOut);
-
-			const result = await handlers.get('git:info')!({} as any, '/icloud/repo');
-
-			expect(result).toEqual(
+			mockGitOnce(ok('## main...origin/main\n M a.ts\n'), timedOut);
+			expect(await invoke('git:info', '/icloud/repo')).toEqual(
 				expect.objectContaining({ branch: 'main', ahead: 0, behind: 0, timedOut: true })
 			);
 		});
 
 		it('leaves timedOut off a reply git actually answered', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			mockGit(ok());
 			for (const channel of ['git:status', 'git:numstat', 'git:branch', 'git:info']) {
-				const result = await handlers.get(channel)!({} as any, '/test/repo');
-				expect(result).not.toHaveProperty('timedOut');
+				expect(await invoke(channel, '/test/repo')).not.toHaveProperty('timedOut');
 			}
 		});
 	});
 
 	describe('git:status', () => {
-		it('should return stdout from execFileNoThrow on success', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'M  file.txt\nA  new.txt\n',
-				stderr: '',
-				exitCode: 0,
+		it.each([
+			{
+				label: 'should return stdout from execFileNoThrow on success',
+				cwd: '/test/repo',
+				response: ok('M  file.txt\nA  new.txt\n'),
+				expected: { stdout: 'M  file.txt\nA  new.txt\n', stderr: '' },
+			},
+			{
+				label: 'should return stderr when not a git repo',
+				cwd: '/not/a/repo',
+				response: fail('fatal: not a git repository'),
+				expected: { stdout: '', stderr: 'fatal: not a git repository' },
+			},
+			{
+				label: 'should pass cwd parameter correctly',
+				cwd: '/custom/path',
+				response: ok(),
+				expected: { stdout: '', stderr: '' },
+			},
+			{
+				label: 'should return empty stdout for clean repository',
+				cwd: '/clean/repo',
+				response: ok(),
+				expected: { stdout: '', stderr: '' },
+			},
+		])('$label', async ({ cwd, response, expected }) => {
+			mockGit(response);
+			const result = await invoke('git:status', cwd);
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', ['status', '--porcelain'], cwd);
+			expect(result).toEqual(expected);
+		});
+
+		it('coalesces concurrent local git:status calls without caching stale status across sequential calls', async () => {
+			let resolveFirst!: (res: ExecResult) => void;
+			vi.mocked(execFile.execFileNoThrow)
+				.mockImplementationOnce(
+					() =>
+						new Promise<ExecResult>((resolve) => {
+							resolveFirst = resolve;
+						})
+				)
+				.mockResolvedValueOnce(ok(' M changed-later.ts\n'));
+
+			const p1 = invoke('git:status', '/coalesce/repo');
+			const p2 = invoke('git:status', '/coalesce/repo/');
+			resolveFirst(ok('M  file.txt\n'));
+
+			const [r1, r2] = await Promise.all([p1, p2]);
+			expect(r1).toEqual({ stdout: 'M  file.txt\n', stderr: '' });
+			expect(r2).toEqual({ stdout: 'M  file.txt\n', stderr: '' });
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// Subsequent sequential call must run fresh, never serving stale working-tree status.
+			const r3 = await invoke('git:status', '/coalesce/repo');
+			expect(r3).toEqual({ stdout: ' M changed-later.ts\n', stderr: '' });
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+		});
+
+		it('piggybacks local git:status onto an in-flight local git:info status spawn and strips the branch header', async () => {
+			let resolveInfoStatus!: (res: ExecResult) => void;
+			vi.mocked(execFile.execFileNoThrow).mockImplementation((_cmd, args) => {
+				if (args[0] === 'status') {
+					return new Promise<ExecResult>((resolve) => {
+						resolveInfoStatus = resolve;
+					});
+				}
+				return Promise.resolve(ok('git@github.com:user/repo.git\n'));
 			});
 
-			const handler = handlers.get('git:status');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['status', '--porcelain'],
-				'/test/repo'
+			const infoPromise = invoke('git:info', '/shared-status/repo');
+			// Wait a tick so git:info finishes lookupCachedLocalRemoteUrl and starts statusPromise.
+			await vi.waitFor(() =>
+				expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+					'git',
+					['status', '--porcelain=v1', '-b'],
+					'/shared-status/repo'
+				)
 			);
-			expect(result).toEqual({
-				stdout: 'M  file.txt\nA  new.txt\n',
-				stderr: '',
+
+			const statusPromise = invoke('git:status', '/shared-status/repo');
+			resolveInfoStatus(ok('## main...origin/main [ahead 1]\n M app.ts\n'));
+
+			const [infoResult, statusResult] = await Promise.all([infoPromise, statusPromise]);
+			expect(infoResult).toMatchObject({
+				branch: 'main',
+				ahead: 1,
+				statusStdout: ' M app.ts\n',
 			});
+			expect(statusResult).toEqual({ stdout: ' M app.ts\n', stderr: '' });
+			const statusCalls = vi
+				.mocked(execFile.execFileNoThrow)
+				.mock.calls.filter((c) => c[1][0] === 'status');
+			expect(statusCalls).toHaveLength(1);
 		});
 
-		it('should return stderr when not a git repo', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
+		it('does not coalesce concurrent local git:status calls for differently cased paths on darwin', async () => {
+			await withPlatform('darwin', async () => {
+				const resolvers = new Map<string, (res: ExecResult) => void>();
+				vi.mocked(execFile.execFileNoThrow).mockImplementation((_cmd, _args, cwd) => {
+					return new Promise<ExecResult>((resolve) => {
+						resolvers.set(String(cwd), resolve);
+					});
+				});
 
-			const handler = handlers.get('git:status');
-			const result = await handler!({} as any, '/not/a/repo');
+				const upperPromise = invoke('git:status', '/case-sensitive/Repo');
+				const lowerPromise = invoke('git:status', '/case-sensitive/repo');
 
-			expect(result).toEqual({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-			});
-		});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+				resolvers.get('/case-sensitive/Repo')!(ok('M  upper.ts\n'));
+				resolvers.get('/case-sensitive/repo')!(ok('M  lower.ts\n'));
 
-		it('should pass cwd parameter correctly', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:status');
-			await handler!({} as any, '/custom/path');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['status', '--porcelain'],
-				'/custom/path'
-			);
-		});
-
-		it('should return empty stdout for clean repository', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:status');
-			const result = await handler!({} as any, '/clean/repo');
-
-			expect(result).toEqual({
-				stdout: '',
-				stderr: '',
+				const [upperResult, lowerResult] = await Promise.all([upperPromise, lowerPromise]);
+				expect(upperResult).toEqual({ stdout: 'M  upper.ts\n', stderr: '' });
+				expect(lowerResult).toEqual({ stdout: 'M  lower.ts\n', stderr: '' });
 			});
 		});
 	});
 
 	describe('git:diff', () => {
-		it('should return diff output for unstaged changes', async () => {
-			const diffOutput = `diff --git a/file.txt b/file.txt
-index abc1234..def5678 100644
---- a/file.txt
-+++ b/file.txt
-@@ -1,3 +1,4 @@
- line 1
-+new line
- line 2
- line 3`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: diffOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:diff');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', ['diff'], '/test/repo');
-			expect(result).toEqual({
-				stdout: diffOutput,
-				stderr: '',
-			});
+		it.each([
+			{
+				label: 'should return diff output for unstaged changes',
+				cwd: '/test/repo',
+				file: undefined,
+				expectedArgs: ['diff'],
+				response: ok(
+					'diff --git a/file.txt b/file.txt\nindex abc1234..def5678 100644\n--- a/file.txt\n+++ b/file.txt\n@@ -1,3 +1,4 @@\n line 1\n+new line\n line 2\n line 3'
+				),
+			},
+			{
+				label: 'should return diff for specific file when file path is provided',
+				cwd: '/test/repo',
+				file: 'specific.txt',
+				expectedArgs: ['diff', '--', 'specific.txt'],
+				response: ok(
+					'diff --git a/specific.txt b/specific.txt\nindex 1234567..abcdefg 100644\n--- a/specific.txt\n+++ b/specific.txt\n@@ -1 +1 @@\n-old content\n+new content'
+				),
+			},
+			{
+				label: 'should return empty diff when no changes exist',
+				cwd: '/test/repo',
+				file: undefined,
+				expectedArgs: ['diff'],
+				response: ok(),
+			},
+			{
+				label: 'should return stderr when not a git repo',
+				cwd: '/not/a/repo',
+				file: undefined,
+				expectedArgs: ['diff'],
+				response: fail('fatal: not a git repository'),
+			},
+		])('$label', async ({ cwd, file, expectedArgs, response }) => {
+			mockGit(response);
+			const result =
+				file === undefined ? await invoke('git:diff', cwd) : await invoke('git:diff', cwd, file);
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', expectedArgs, cwd);
+			expect(result).toEqual({ stdout: response.stdout, stderr: response.stderr });
 		});
 
-		it('should return diff for specific file when file path is provided', async () => {
-			const fileDiff = `diff --git a/specific.txt b/specific.txt
-index 1234567..abcdefg 100644
---- a/specific.txt
-+++ b/specific.txt
-@@ -1 +1 @@
--old content
-+new content`;
+		// #19: the path is bridge-reachable. Before `--`, a path of
+		// `--output=<file>` made git write the diff to that file.
+		it.each(['--output=/tmp/x', '-notes.txt'])(
+			'passes a path that starts with "-" after "--" so git reads it as a path: %s',
+			async (file) => {
+				mockGit(ok());
+				await invoke('git:diff', '/test/repo', file);
+				expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+					'git',
+					['diff', '--', file],
+					'/test/repo'
+				);
+			}
+		);
 
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: fileDiff,
-				stderr: '',
-				exitCode: 0,
+		it('passes the path after "--" over SSH too', async () => {
+			const sshRemote = { id: 'ssh-remote-123', enabled: true, host: 'example.com' };
+			mockSettingsStore.get.mockReturnValue([sshRemote]);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValue(ok());
+
+			await invoke('git:diff', '/test/repo', '--output=/tmp/x', 'ssh-remote-123');
+
+			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(['diff', '--', '--output=/tmp/x'], {
+				sshRemote,
+				remoteCwd: '/test/repo',
 			});
-
-			const handler = handlers.get('git:diff');
-			const result = await handler!({} as any, '/test/repo', 'specific.txt');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['diff', 'specific.txt'],
-				'/test/repo'
-			);
-			expect(result).toEqual({
-				stdout: fileDiff,
-				stderr: '',
-			});
-		});
-
-		it('should return empty diff when no changes exist', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:diff');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
-				stdout: '',
-				stderr: '',
-			});
-		});
-
-		it('should return stderr when not a git repo', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:diff');
-			const result = await handler!({} as any, '/not/a/repo');
-
-			expect(result).toEqual({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-			});
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
 		});
 	});
 
 	describe('git:isRepo', () => {
-		it('should return true when directory is inside a git work tree', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'true\n',
-				stderr: '',
-				exitCode: 0,
+		it('checks local worktrees via filesystem without spawning git', async () => {
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/valid/git/repo/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 			});
 
-			const handler = handlers.get('git:isRepo');
-			const result = await handler!({} as any, '/valid/git/repo');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['rev-parse', '--is-inside-work-tree'],
-				'/valid/git/repo'
-			);
-			expect(result).toBe(true);
+			expect(await invoke('git:isRepo', '/valid/git/repo')).toBe(true);
+			expect(await invoke('git:isRepo', '/not/a/repo')).toBe(false);
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+			expect(remoteGit.execGitReadOnly).not.toHaveBeenCalled();
 		});
 
-		it('should return false when not a git repository', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository (or any of the parent directories): .git',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:isRepo');
-			const result = await handler!({} as any, '/not/a/repo');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
+		it.each([
+			{
+				label: 'should return true when remote directory is inside a git work tree',
+				cwd: '/valid/git/repo',
+				response: ok('true\n'),
+				expected: true,
+			},
+			{
+				label: 'should return false when remote directory is not a git repository',
+				cwd: '/not/a/repo',
+				response: fail('fatal: not a git repository (or any of the parent directories): .git'),
+				expected: false,
+			},
+			{
+				label: 'should return false for remote non-zero exit codes',
+				cwd: '/some/path',
+				response: fail('error', 1),
+				expected: false,
+			},
+		])('$label', async ({ cwd, response, expected }) => {
+			mockSettingsStore.get.mockReturnValue([SSH_REMOTE]);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValue(response);
+			const result = await invoke('git:isRepo', cwd, SSH_REMOTE.id);
+			expect(remoteGit.execGitReadOnly).toHaveBeenCalledWith(
 				['rev-parse', '--is-inside-work-tree'],
-				'/not/a/repo'
+				cwd,
+				SSH_REMOTE,
+				cwd
 			);
-			expect(result).toBe(false);
-		});
-
-		it('should return false for non-zero exit codes', async () => {
-			// Test with different non-zero exit code
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'error',
-				exitCode: 1,
-			});
-
-			const handler = handlers.get('git:isRepo');
-			const result = await handler!({} as any, '/some/path');
-
-			expect(result).toBe(false);
+			expect(result).toBe(expected);
 		});
 	});
 
 	describe('git:numstat', () => {
-		it('should return parsed numstat output for changed files', async () => {
-			const numstatOutput = `10\t5\tfile1.ts
-3\t0\tfile2.ts
-0\t20\tfile3.ts`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: numstatOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:numstat');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['diff', '--numstat'],
-				'/test/repo'
-			);
-			expect(result).toEqual({
-				stdout: numstatOutput,
-				stderr: '',
-			});
-		});
-
-		it('should return empty stdout when no changes exist', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:numstat');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
-				stdout: '',
-				stderr: '',
-			});
-		});
-
-		it('should return stderr when not a git repo', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:numstat');
-			const result = await handler!({} as any, '/not/a/repo');
-
-			expect(result).toEqual({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-			});
-		});
-
-		it('should handle binary files in numstat output', async () => {
-			// Git uses "-\t-\t" for binary files
-			const numstatOutput = `10\t5\tfile1.ts
--\t-\timage.png`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: numstatOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:numstat');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
-				stdout: numstatOutput,
-				stderr: '',
-			});
+		it.each([
+			{
+				label: 'should return parsed numstat output for changed files',
+				cwd: '/test/repo',
+				response: ok('10\t5\tfile1.ts\n3\t0\tfile2.ts\n0\t20\tfile3.ts'),
+			},
+			{
+				label: 'should return empty stdout when no changes exist',
+				cwd: '/test/repo',
+				response: ok(),
+			},
+			{
+				label: 'should return stderr when not a git repo',
+				cwd: '/not/a/repo',
+				response: fail('fatal: not a git repository'),
+			},
+			{
+				label: 'should handle binary files in numstat output',
+				cwd: '/test/repo',
+				response: ok('10\t5\tfile1.ts\n-\t-\timage.png'),
+			},
+		])('$label', async ({ cwd, response }) => {
+			mockGit(response);
+			const result = await invoke('git:numstat', cwd);
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', ['diff', '--numstat'], cwd);
+			expect(result).toEqual({ stdout: response.stdout, stderr: response.stderr });
 		});
 	});
 
 	describe('git:branch', () => {
-		it('should return current branch name trimmed', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'main\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:branch');
-			const result = await handler!({} as any, '/test/repo');
-
+		it.each([
+			{
+				label: 'should return current branch name trimmed',
+				cwd: '/test/repo',
+				response: ok('main\n'),
+				expected: { stdout: 'main', stderr: '' },
+			},
+			{
+				label: 'should return HEAD for detached HEAD state',
+				cwd: '/test/repo',
+				response: ok('HEAD\n'),
+				expected: { stdout: 'HEAD', stderr: '' },
+			},
+			{
+				label: 'should return stderr when not a git repo',
+				cwd: '/not/a/repo',
+				response: fail('fatal: not a git repository'),
+				expected: { stdout: '', stderr: 'fatal: not a git repository' },
+			},
+			{
+				label: 'should handle feature branch names',
+				cwd: '/test/repo',
+				response: ok('feature/my-new-feature\n'),
+				expected: { stdout: 'feature/my-new-feature', stderr: '' },
+			},
+		])('$label', async ({ cwd, response, expected }) => {
+			mockGit(response);
+			const result = await invoke('git:branch', cwd);
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'git',
 				['rev-parse', '--abbrev-ref', 'HEAD'],
-				'/test/repo'
+				cwd
 			);
-			expect(result).toEqual({
-				stdout: 'main',
-				stderr: '',
-			});
+			expect(result).toEqual(expected);
 		});
 
-		it('should return HEAD for detached HEAD state', async () => {
-			// When in detached HEAD state, git rev-parse --abbrev-ref HEAD returns 'HEAD'
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'HEAD\n',
+		it('reads local .git/HEAD directly without spawning git for symbolic and detached HEADs', async () => {
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/fast/repo/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+			vi.mocked(fsPromises.readFile).mockResolvedValueOnce('ref: refs/heads/feature/fast-branch\n');
+			expect(await invoke('git:branch', '/fast/repo')).toEqual({
+				stdout: 'feature/fast-branch',
 				stderr: '',
-				exitCode: 0,
 			});
 
-			const handler = handlers.get('git:branch');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
+			vi.mocked(fsPromises.readFile).mockResolvedValueOnce(
+				'0123456789abcdef0123456789abcdef01234567\n'
+			);
+			expect(await invoke('git:branch', '/fast/repo')).toEqual({
 				stdout: 'HEAD',
 				stderr: '',
 			});
-		});
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
 
-		it('should return stderr when not a git repo', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:branch');
-			const result = await handler!({} as any, '/not/a/repo');
-
-			expect(result).toEqual({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-			});
-		});
-
-		it('should handle feature branch names', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'feature/my-new-feature\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:branch');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
-				stdout: 'feature/my-new-feature',
+			// Unexpected HEAD format falls back to execGitReadOnly.
+			vi.mocked(fsPromises.readFile).mockResolvedValueOnce('ref: refs/heads/.invalid\n');
+			mockGit(ok('reftable-branch\n'));
+			expect(await invoke('git:branch', '/fast/repo')).toEqual({
+				stdout: 'reftable-branch',
 				stderr: '',
 			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+				'git',
+				['rev-parse', '--abbrev-ref', 'HEAD'],
+				'/fast/repo'
+			);
 		});
 	});
 
 	describe('git:remote', () => {
-		it('should return remote URL for origin', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'git@github.com:user/repo.git\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:remote');
-			const result = await handler!({} as any, '/test/repo');
-
+		it.each([
+			{
+				label: 'should return remote URL for origin',
+				cwd: '/test/repo',
+				response: ok('git@github.com:user/repo.git\n'),
+				expected: { stdout: 'git@github.com:user/repo.git', stderr: '' },
+			},
+			{
+				label: 'should return HTTPS remote URL',
+				cwd: '/test/repo',
+				response: ok('https://github.com/user/repo.git\n'),
+				expected: { stdout: 'https://github.com/user/repo.git', stderr: '' },
+			},
+			{
+				label: 'should return stderr when no remote configured',
+				cwd: '/test/repo',
+				response: fail("fatal: No such remote 'origin'", 2),
+				expected: { stdout: '', stderr: "fatal: No such remote 'origin'" },
+			},
+			{
+				label: 'should return stderr when not a git repo',
+				cwd: '/not/a/repo',
+				response: fail('fatal: not a git repository'),
+				expected: { stdout: '', stderr: 'fatal: not a git repository' },
+			},
+		])('$label', async ({ cwd, response, expected }) => {
+			mockGit(response);
+			const result = await invoke('git:remote', cwd);
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'git',
 				['remote', 'get-url', 'origin'],
-				'/test/repo'
+				cwd
 			);
-			expect(result).toEqual({
-				stdout: 'git@github.com:user/repo.git',
-				stderr: '',
-			});
+			expect(result).toEqual(expected);
 		});
 
-		it('should return HTTPS remote URL', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'https://github.com/user/repo.git\n',
-				stderr: '',
-				exitCode: 0,
-			});
+		it('serves cached local remote URL while .git/config is unchanged and invalidates when mtime changes', async () => {
+			const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+			process.env.GIT_CONFIG_NOSYSTEM = '1';
+			try {
+				let configMtimeMs = 1_700_000_000_000;
+				let configSize = 240;
+				vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+					const p = String(target).replace(/\\/g, '/');
+					if (p.endsWith('/.git')) {
+						return { isDirectory: () => true, isFile: () => false } as any;
+					}
+					if (p.endsWith('/.git/config')) {
+						return {
+							isDirectory: () => false,
+							isFile: () => true,
+							mtimeMs: configMtimeMs,
+							size: configSize,
+						} as any;
+					}
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				});
+				vi.mocked(fsPromises.readFile).mockImplementation(async (target) => {
+					const p = String(target).replace(/\\/g, '/');
+					if (p.endsWith('/.git/config')) {
+						return '[core]\n\trepositoryformatversion = 0\n';
+					}
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				});
 
-			const handler = handlers.get('git:remote');
-			const result = await handler!({} as any, '/test/repo');
+				mockGitOnce(ok('git@github.com:user/v1.git\n'), ok('git@github.com:user/v2.git\n'));
 
-			expect(result).toEqual({
-				stdout: 'https://github.com/user/repo.git',
-				stderr: '',
-			});
-		});
+				expect(await invoke('git:remote', '/remote-cached/repo')).toEqual({
+					stdout: 'git@github.com:user/v1.git',
+					stderr: '',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
 
-		it('should return stderr when no remote configured', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: "fatal: No such remote 'origin'",
-				exitCode: 2,
-			});
+				// Unchanged .git/config -> cache hit, no second git spawn!
+				expect(await invoke('git:remote', '/remote-cached/repo')).toEqual({
+					stdout: 'git@github.com:user/v1.git',
+					stderr: '',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
 
-			const handler = handlers.get('git:remote');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
-				stdout: '',
-				stderr: "fatal: No such remote 'origin'",
-			});
-		});
-
-		it('should return stderr when not a git repo', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:remote');
-			const result = await handler!({} as any, '/not/a/repo');
-
-			expect(result).toEqual({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-			});
+				// Mutated .git/config -> re-queries git immediately!
+				configMtimeMs += 2000;
+				configSize = 250;
+				expect(await invoke('git:remote', '/remote-cached/repo')).toEqual({
+					stdout: 'git@github.com:user/v2.git',
+					stderr: '',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+			} finally {
+				if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+				else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
+			}
 		});
 	});
 
 	describe('git:branches', () => {
-		it('should return array of branch names', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'main\nfeature/awesome\nfix/bug-123\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:branches');
-			const result = await handler!({} as any, '/test/repo');
-
+		it.each([
+			{
+				label: 'should return array of branch names',
+				cwd: '/test/repo',
+				response: ok('main\nfeature/awesome\nfix/bug-123\n'),
+				expected: { branches: ['main', 'feature/awesome', 'fix/bug-123'] },
+			},
+			{
+				label: 'should deduplicate local and remote branches',
+				cwd: '/test/repo',
+				response: ok('main\norigin/main\nfeature/foo\norigin/feature/foo\ndevelop\n'),
+				expected: { branches: ['main', 'feature/foo', 'develop'] },
+			},
+			{
+				label: 'should filter out HEAD from branch list',
+				cwd: '/test/repo',
+				response: ok('main\nHEAD\norigin/HEAD\nfeature/test\n'),
+				expected: { branches: ['main', 'feature/test'] },
+			},
+			{
+				label: 'should return empty array when no branches exist',
+				cwd: '/test/repo',
+				response: ok(),
+				expected: { branches: [] },
+			},
+			{
+				label: 'should return empty array with stderr when not a git repo',
+				cwd: '/not/a/repo',
+				response: fail('fatal: not a git repository'),
+				expected: { branches: [], stderr: 'fatal: not a git repository' },
+			},
+		])('$label', async ({ cwd, response, expected }) => {
+			mockGit(response);
+			const result = await invoke('git:branches', cwd);
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'git',
 				['branch', '-a', '--format=%(refname:short)'],
-				'/test/repo'
+				cwd
 			);
-			expect(result).toEqual({
-				branches: ['main', 'feature/awesome', 'fix/bug-123'],
-			});
+			expect(result).toEqual(expected);
 		});
 
-		it('should deduplicate local and remote branches', async () => {
-			// When a branch exists both locally and on origin
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'main\norigin/main\nfeature/foo\norigin/feature/foo\ndevelop\n',
-				stderr: '',
-				exitCode: 0,
+		it('caches local branches while refs signature is unchanged and invalidates on ref mutation or git:switch', async () => {
+			let refsHeadsMtime = 1_700_000_000_000;
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/HEAD')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 23 } as any;
+				}
+				if (p.endsWith('/.git/refs/heads')) {
+					return {
+						isFile: () => false,
+						isDirectory: () => true,
+						mtimeMs: refsHeadsMtime,
+						size: 4096,
+					} as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 			});
 
-			const handler = handlers.get('git:branches');
-			const result = await handler!({} as any, '/test/repo');
+			mockGitOnce(
+				ok('main\nfeature/a\n'),
+				ok('main\nfeature/a\nfeature/b\n'),
+				ok(''), // git:switch
+				ok('main\nfeature/c\n')
+			);
 
-			// parseGitBranches removes 'origin/' prefix and deduplicates
-			expect(result).toEqual({
-				branches: ['main', 'feature/foo', 'develop'],
+			expect(await invoke('git:branches', '/refs-cached/repo')).toEqual({
+				branches: ['main', 'feature/a'],
 			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// Unchanged refs signature -> cache hit!
+			expect(await invoke('git:branches', '/refs-cached/repo')).toEqual({
+				branches: ['main', 'feature/a'],
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// refs/heads mtime changes -> cache miss and refresh!
+			refsHeadsMtime += 1000;
+			expect(await invoke('git:branches', '/refs-cached/repo')).toEqual({
+				branches: ['main', 'feature/a', 'feature/b'],
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+
+			// git:switch invalidates cache even if mocked mtime stayed identical
+			await invoke('git:switch', '/refs-cached/repo', 'feature/b');
+			expect(await invoke('git:branches', '/refs-cached/repo')).toEqual({
+				branches: ['main', 'feature/c'],
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(4);
 		});
 
-		it('should filter out HEAD from branch list', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'main\nHEAD\norigin/HEAD\nfeature/test\n',
-				stderr: '',
-				exitCode: 0,
+		it('bypasses local branch cache for reftable repositories', async () => {
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/HEAD')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 26 } as any;
+				}
+				if (p.endsWith('/.git/reftable/tables.list')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 16 } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 			});
+			vi.mocked(fsPromises.readFile).mockResolvedValue('ref: refs/heads/.invalid\n' as any);
 
-			const handler = handlers.get('git:branches');
-			const result = await handler!({} as any, '/test/repo');
+			mockGitOnce(ok('main\n'), ok('main\nfeature/new\n'));
 
-			// parseGitBranches filters out HEAD
-			expect(result).toEqual({
-				branches: ['main', 'feature/test'],
+			expect(await invoke('git:branches', '/reftable/repo')).toEqual({
+				branches: ['main'],
 			});
-		});
-
-		it('should return empty array when no branches exist', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
+			expect(await invoke('git:branches', '/reftable/repo')).toEqual({
+				branches: ['main', 'feature/new'],
 			});
-
-			const handler = handlers.get('git:branches');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
-				branches: [],
-			});
-		});
-
-		it('should return empty array with stderr when not a git repo', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:branches');
-			const result = await handler!({} as any, '/not/a/repo');
-
-			expect(result).toEqual({
-				branches: [],
-				stderr: 'fatal: not a git repository',
-			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
 		});
 	});
 
 	describe('git:tags', () => {
-		it('should return array of tag names', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'v1.0.0\nv1.1.0\nv2.0.0-beta\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:tags');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', ['tag', '--list'], '/test/repo');
-			expect(result).toEqual({
-				tags: ['v1.0.0', 'v1.1.0', 'v2.0.0-beta'],
-			});
+		it.each([
+			{
+				label: 'should return array of tag names',
+				cwd: '/test/repo',
+				response: ok('v1.0.0\nv1.1.0\nv2.0.0-beta\n'),
+				expected: { tags: ['v1.0.0', 'v1.1.0', 'v2.0.0-beta'] },
+			},
+			{
+				label: 'should handle tags with special characters',
+				cwd: '/test/repo',
+				response: ok('release/1.0\nhotfix-2023.01.15\nmy_tag_v1\n'),
+				expected: { tags: ['release/1.0', 'hotfix-2023.01.15', 'my_tag_v1'] },
+			},
+			{
+				label: 'should return empty array when no tags exist',
+				cwd: '/test/repo',
+				response: ok(),
+				expected: { tags: [] },
+			},
+			{
+				label: 'should return empty array with stderr when not a git repo',
+				cwd: '/not/a/repo',
+				response: fail('fatal: not a git repository'),
+				expected: { tags: [], stderr: 'fatal: not a git repository' },
+			},
+		])('$label', async ({ cwd, response, expected }) => {
+			mockGit(response);
+			const result = await invoke('git:tags', cwd);
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', ['tag', '--list'], cwd);
+			expect(result).toEqual(expected);
 		});
 
-		it('should handle tags with special characters', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'release/1.0\nhotfix-2023.01.15\nmy_tag_v1\n',
-				stderr: '',
-				exitCode: 0,
+		it('caches local tags while refs signature is unchanged and invalidates on refs/tags mtime change', async () => {
+			let refsTagsMtime = 1_700_000_000_000;
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/refs/tags')) {
+					return {
+						isFile: () => false,
+						isDirectory: () => true,
+						mtimeMs: refsTagsMtime,
+						size: 4096,
+					} as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 			});
 
-			const handler = handlers.get('git:tags');
-			const result = await handler!({} as any, '/test/repo');
+			mockGitOnce(ok('v1.0.0\n'), ok('v1.0.0\nv1.1.0\n'));
 
-			expect(result).toEqual({
-				tags: ['release/1.0', 'hotfix-2023.01.15', 'my_tag_v1'],
+			expect(await invoke('git:tags', '/tags-cached/repo')).toEqual({ tags: ['v1.0.0'] });
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// Unchanged refs/tags -> cache hit!
+			expect(await invoke('git:tags', '/tags-cached/repo')).toEqual({ tags: ['v1.0.0'] });
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// refs/tags mtime changes -> refreshes from git!
+			refsTagsMtime += 5000;
+			expect(await invoke('git:tags', '/tags-cached/repo')).toEqual({
+				tags: ['v1.0.0', 'v1.1.0'],
 			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
 		});
 
-		it('should return empty array when no tags exist', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
+		it('bypasses local tag cache for reftable repositories', async () => {
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/reftable/tables.list')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 16 } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 			});
 
-			const handler = handlers.get('git:tags');
-			const result = await handler!({} as any, '/test/repo');
+			mockGitOnce(ok('v1.0.0\n'), ok('v1.0.0\nv1.1.0\n'));
 
-			expect(result).toEqual({
-				tags: [],
+			expect(await invoke('git:tags', '/reftable-tags/repo')).toEqual({ tags: ['v1.0.0'] });
+			expect(await invoke('git:tags', '/reftable-tags/repo')).toEqual({
+				tags: ['v1.0.0', 'v1.1.0'],
 			});
-		});
-
-		it('should return empty array with stderr when not a git repo', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:tags');
-			const result = await handler!({} as any, '/not/a/repo');
-
-			expect(result).toEqual({
-				tags: [],
-				stderr: 'fatal: not a git repository',
-			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
 		});
 	});
 
 	describe('git:info', () => {
-		it('should return combined git info object with all fields', async () => {
-			// The handler runs 4 parallel git commands
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --abbrev-ref HEAD (branch)
-					stdout: 'main\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git remote get-url origin (remote)
-					stdout: 'git@github.com:user/repo.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git status --porcelain (uncommitted changes)
-					stdout: 'M  file1.ts\nA  file2.ts\n?? untracked.txt\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-list --left-right --count @{upstream}...HEAD (behind/ahead)
-					stdout: '3\t5\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:info');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
-				branch: 'main',
-				remote: 'git@github.com:user/repo.git',
-				behind: 3,
-				ahead: 5,
-				uncommittedChanges: 3,
-			});
+		it.each([
+			{
+				label: 'should return combined git info object with all fields',
+				responses: [
+					ok(
+						'## main...origin/main [ahead 5, behind 3]\nM  file1.ts\nA  file2.ts\n?? untracked.txt\n'
+					),
+					ok('git@github.com:user/repo.git\n'),
+				],
+				expected: {
+					branch: 'main',
+					remote: 'git@github.com:user/repo.git',
+					behind: 3,
+					ahead: 5,
+					uncommittedChanges: 3,
+					statusStdout: 'M  file1.ts\nA  file2.ts\n?? untracked.txt\n',
+				},
+			},
+			{
+				label: 'should return partial info when remote command fails',
+				responses: [
+					ok('## feature/my-branch...origin/feature/my-branch [ahead 2]\n'),
+					fail("fatal: No such remote 'origin'", 2),
+				],
+				expected: {
+					branch: 'feature/my-branch',
+					remote: '',
+					behind: 0,
+					ahead: 2,
+					uncommittedChanges: 0,
+					statusStdout: '',
+				},
+			},
+			{
+				label: 'should return zero behind/ahead when upstream is not set',
+				responses: [ok('## new-branch\nM  changed.ts\n'), ok('https://github.com/user/repo.git\n')],
+				expected: {
+					branch: 'new-branch',
+					remote: 'https://github.com/user/repo.git',
+					behind: 0,
+					ahead: 0,
+					uncommittedChanges: 1,
+					statusStdout: 'M  changed.ts\n',
+				},
+			},
+			{
+				label: 'should handle clean repo with no changes and in sync with upstream',
+				responses: [ok('## main...origin/main\n'), ok('git@github.com:user/repo.git\n')],
+				expected: {
+					branch: 'main',
+					remote: 'git@github.com:user/repo.git',
+					behind: 0,
+					ahead: 0,
+					uncommittedChanges: 0,
+					statusStdout: '',
+				},
+			},
+			{
+				label: 'should handle detached HEAD state',
+				responses: [ok('## HEAD (no branch)\n'), ok('git@github.com:user/repo.git\n')],
+				expected: {
+					branch: 'HEAD',
+					remote: 'git@github.com:user/repo.git',
+					behind: 0,
+					ahead: 0,
+					uncommittedChanges: 0,
+					statusStdout: '',
+				},
+			},
+		])('$label', async ({ responses, expected }) => {
+			mockGitOnce(...responses);
+			expect(await invoke('git:info', '/test/repo')).toEqual(expected);
 		});
 
-		it('should return partial info when remote command fails', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --abbrev-ref HEAD (branch)
-					stdout: 'feature/my-branch\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git remote get-url origin (remote) - fails, no remote
-					stdout: '',
-					stderr: "fatal: No such remote 'origin'",
-					exitCode: 2,
-				})
-				.mockResolvedValueOnce({
-					// git status --porcelain (uncommitted changes)
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-list --left-right --count @{upstream}...HEAD
-					stdout: '0\t2\n',
-					stderr: '',
-					exitCode: 0,
+		it('caches local origin remote URL while .git/config mtimeMs/size is unchanged and invalidates when it changes', async () => {
+			const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+			process.env.GIT_CONFIG_NOSYSTEM = '1';
+			try {
+				let configMtimeMs = 1_700_000_000_000;
+				let configSize = 256;
+				vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+					const p = String(target).replace(/\\/g, '/');
+					if (p.endsWith('/.git')) {
+						return { isDirectory: () => true, isFile: () => false } as any;
+					}
+					if (p.endsWith('/.git/config')) {
+						return {
+							isDirectory: () => false,
+							isFile: () => true,
+							mtimeMs: configMtimeMs,
+							size: configSize,
+						} as any;
+					}
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				});
+				vi.mocked(fsPromises.readFile).mockImplementation(async (target) => {
+					const p = String(target).replace(/\\/g, '/');
+					if (p.endsWith('/.git/config')) {
+						return '[core]\n\trepositoryformatversion = 0\n';
+					}
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 				});
 
-			const handler = handlers.get('git:info');
-			const result = await handler!({} as any, '/test/repo');
+				mockGitOnce(
+					ok('## main...origin/main\n'),
+					ok('git@github.com:user/repo.git\n'),
+					ok('## main...origin/main [ahead 1]\n M a.ts\n'),
+					ok('## main...origin/main\n'),
+					ok('git@github.com:user/renamed-repo.git\n')
+				);
+				const first = await invoke('git:info', '/cached/repo');
+				expect(first).toMatchObject({ branch: 'main', remote: 'git@github.com:user/repo.git' });
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
 
-			// Remote should be empty string when command fails
-			expect(result).toEqual({
-				branch: 'feature/my-branch',
-				remote: '',
-				behind: 0,
+				// Unchanged `.git/config`: steady-state poll runs only 1 git command.
+				const second = await invoke('git:info', '/cached/repo');
+				expect(second).toMatchObject({
+					branch: 'main',
+					remote: 'git@github.com:user/repo.git',
+					ahead: 1,
+					uncommittedChanges: 1,
+					statusStdout: ' M a.ts\n',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(3);
+
+				// `.git/config` modified externally: cache invalidates immediately.
+				configMtimeMs += 5000;
+				configSize = 270;
+				const third = await invoke('git:info', '/cached/repo');
+				expect(third).toMatchObject({
+					branch: 'main',
+					remote: 'git@github.com:user/renamed-repo.git',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(5);
+			} finally {
+				if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+				else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
+			}
+		});
+
+		it('does not cache failed origin lookups in git:info', async () => {
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) return { isDirectory: () => true, isFile: () => false } as any;
+				if (p.endsWith('/.git/config')) {
+					return { isDirectory: () => false, isFile: () => true, mtimeMs: 1000, size: 100 } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+
+			mockGitOnce(
+				ok('## main\n'),
+				fail("fatal: No such remote 'origin'", 2),
+				ok('## main\n'),
+				ok('https://github.com/user/new-origin.git\n')
+			);
+
+			const first = await invoke('git:info', '/no-origin/repo');
+			expect(first).toMatchObject({ branch: 'main', remote: '' });
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+
+			// Second call must re-query `remote get-url origin` instead of returning cached empty string.
+			const second = await invoke('git:info', '/no-origin/repo');
+			expect(second).toMatchObject({
+				branch: 'main',
+				remote: 'https://github.com/user/new-origin.git',
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(4);
+		});
+
+		it('batches remote git:info into one SSH poll call and skips cross-call remote URL caching', async () => {
+			const remoteConfig = {
+				id: 'ssh-remote-info',
+				name: 'devbox',
+				enabled: true,
+				host: 'devbox.example.com',
+				port: 22,
+			};
+			mockSettingsStore.get.mockReturnValue([remoteConfig]);
+			vi.mocked(remoteGit.pollGitStatusRemote)
+				.mockResolvedValueOnce({
+					statusStdout: '## main...origin/main\n',
+					statusStderr: '',
+					statusExitCode: 0,
+					remoteStdout: 'git@github.com:org/v1.git\n',
+					remoteExitCode: 0,
+				})
+				.mockResolvedValueOnce({
+					statusStdout: '## main...origin/main [ahead 2]\n M a.ts\n',
+					statusStderr: '',
+					statusExitCode: 0,
+					remoteStdout: 'git@github.com:org/v2.git\n',
+					remoteExitCode: 0,
+					numstatStdout: '7\t2\ta.ts\n',
+					numstatExitCode: 0,
+				});
+
+			const first = await invoke('git:info', '/remote/repo', 'ssh-remote-info');
+			expect(first).toMatchObject({ branch: 'main', remote: 'git@github.com:org/v1.git' });
+			expect(remoteGit.pollGitStatusRemote).toHaveBeenNthCalledWith(
+				1,
+				'/remote/repo',
+				remoteConfig,
+				{ includeNumstat: false }
+			);
+
+			const second = await invoke('git:info', '/remote/repo', 'ssh-remote-info', undefined, {
+				includeNumstat: true,
+			});
+			expect(second).toMatchObject({
+				branch: 'main',
+				remote: 'git@github.com:org/v2.git',
 				ahead: 2,
-				uncommittedChanges: 0,
-			});
-		});
-
-		it('should return zero behind/ahead when upstream is not set', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --abbrev-ref HEAD (branch)
-					stdout: 'new-branch\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git remote get-url origin (remote)
-					stdout: 'https://github.com/user/repo.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git status --porcelain (uncommitted changes)
-					stdout: 'M  changed.ts\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-list --left-right --count @{upstream}...HEAD - fails, no upstream
-					stdout: '',
-					stderr: "fatal: no upstream configured for branch 'new-branch'",
-					exitCode: 128,
-				});
-
-			const handler = handlers.get('git:info');
-			const result = await handler!({} as any, '/test/repo');
-
-			// behind/ahead should default to 0 when upstream check fails
-			expect(result).toEqual({
-				branch: 'new-branch',
-				remote: 'https://github.com/user/repo.git',
-				behind: 0,
-				ahead: 0,
 				uncommittedChanges: 1,
+				statusStdout: ' M a.ts\n',
+				numstatStdout: '7\t2\ta.ts\n',
 			});
-		});
-
-		it('should handle clean repo with no changes and in sync with upstream', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --abbrev-ref HEAD (branch)
-					stdout: 'main\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git remote get-url origin (remote)
-					stdout: 'git@github.com:user/repo.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git status --porcelain (uncommitted changes) - empty
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-list --left-right --count @{upstream}...HEAD - in sync
-					stdout: '0\t0\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:info');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
-				branch: 'main',
-				remote: 'git@github.com:user/repo.git',
-				behind: 0,
-				ahead: 0,
-				uncommittedChanges: 0,
-			});
-		});
-
-		it('should handle detached HEAD state', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --abbrev-ref HEAD (branch) - detached HEAD returns 'HEAD'
-					stdout: 'HEAD\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git remote get-url origin (remote)
-					stdout: 'git@github.com:user/repo.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git status --porcelain (uncommitted changes)
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-list - fails in detached HEAD (no upstream)
-					stdout: '',
-					stderr: 'fatal: HEAD does not point to a branch',
-					exitCode: 128,
-				});
-
-			const handler = handlers.get('git:info');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
-				branch: 'HEAD',
-				remote: 'git@github.com:user/repo.git',
-				behind: 0,
-				ahead: 0,
-				uncommittedChanges: 0,
-			});
+			expect(remoteGit.pollGitStatusRemote).toHaveBeenNthCalledWith(
+				2,
+				'/remote/repo',
+				remoteConfig,
+				{ includeNumstat: true }
+			);
+			expect(remoteGit.pollGitStatusRemote).toHaveBeenCalledTimes(2);
+			expect(remoteGit.execGitRemote).not.toHaveBeenCalled();
 		});
 	});
 
 	describe('git:log', () => {
+		const LOG_FORMAT_ARGS = [
+			'--pretty=format:COMMIT_START%H|%an|%ad|%D|%s',
+			'--date=iso-strict',
+			'--shortstat',
+		];
+
 		it('should return parsed log entries with correct structure', async () => {
-			// Mock output with COMMIT_START marker format
-			const logOutput = `COMMIT_STARTabc123456789|John Doe|2024-01-15T10:30:00+00:00|HEAD -> main, origin/main|Initial commit
+			mockGit(
+				ok(
+					'COMMIT_STARTabc123456789|John Doe|2024-01-15T10:30:00+00:00|HEAD -> main, origin/main|Initial commit\n\n 2 files changed, 50 insertions(+), 10 deletions(-)\nCOMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature\n\n 1 file changed, 25 insertions(+)'
+				)
+			);
 
- 2 files changed, 50 insertions(+), 10 deletions(-)
-COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
-
- 1 file changed, 25 insertions(+)`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: logOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:log');
-			const result = await handler!({} as any, '/test/repo');
+			const result = await invoke('git:log', '/test/repo');
 
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'git',
-				[
-					'log',
-					'--max-count=100',
-					'--pretty=format:COMMIT_START%H|%an|%ad|%D|%s',
-					'--date=iso-strict',
-					'--shortstat',
-				],
+				['log', '--max-count=100', ...LOG_FORMAT_ARGS],
 				'/test/repo'
 			);
-
 			expect(result).toEqual({
 				entries: [
 					{
@@ -1198,118 +1415,60 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 			});
 		});
 
-		it('should use custom limit parameter', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:log');
-			await handler!({} as any, '/test/repo', { limit: 50 });
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				[
-					'log',
-					'--max-count=50',
-					'--pretty=format:COMMIT_START%H|%an|%ad|%D|%s',
-					'--date=iso-strict',
-					'--shortstat',
-				],
-				'/test/repo'
-			);
-		});
-
-		it('should include search filter when provided', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:log');
-			await handler!({} as any, '/test/repo', { search: 'bugfix' });
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				[
+		it.each([
+			{
+				label: 'should use custom limit parameter',
+				options: { limit: 50 },
+				expectedArgs: ['log', '--max-count=50', ...LOG_FORMAT_ARGS],
+			},
+			{
+				label: 'should include search filter when provided',
+				options: { search: 'bugfix' },
+				expectedArgs: [
 					'log',
 					'--max-count=100',
-					'--pretty=format:COMMIT_START%H|%an|%ad|%D|%s',
-					'--date=iso-strict',
-					'--shortstat',
+					...LOG_FORMAT_ARGS,
 					'--all',
 					'--grep=bugfix',
 					'-i',
 				],
-				'/test/repo'
-			);
+			},
+		])('$label', async ({ options, expectedArgs }) => {
+			mockGit(ok());
+			await invoke('git:log', '/test/repo', options);
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', expectedArgs, '/test/repo');
 		});
 
 		it('should return empty entries when no commits exist', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:log');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
-				entries: [],
-				error: null,
-			});
+			mockGit(ok());
+			expect(await invoke('git:log', '/test/repo')).toEqual({ entries: [], error: null });
 		});
 
 		it('should return error when not a git repo', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:log');
-			const result = await handler!({} as any, '/not/a/repo');
-
-			expect(result).toEqual({
+			mockGit(fail('fatal: not a git repository'));
+			expect(await invoke('git:log', '/not/a/repo')).toEqual({
 				entries: [],
 				error: 'fatal: not a git repository',
 			});
 		});
 
 		it('should handle commit subject containing pipe characters', async () => {
-			// Pipe character in commit subject should be preserved
-			const logOutput = `COMMIT_STARTabc123|Author|2024-01-15T10:00:00+00:00||Fix: handle a | b condition
-
- 1 file changed, 5 insertions(+)`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: logOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:log');
-			const result = await handler!({} as any, '/test/repo');
-
+			mockGit(
+				ok(
+					'COMMIT_STARTabc123|Author|2024-01-15T10:00:00+00:00||Fix: handle a | b condition\n\n 1 file changed, 5 insertions(+)'
+				)
+			);
+			const result = (await invoke('git:log', '/test/repo')) as any;
 			expect(result.entries[0].subject).toBe('Fix: handle a | b condition');
 		});
 
 		it('should handle commits without shortstat (no file changes)', async () => {
-			// Merge commits or empty commits may not have shortstat
-			const logOutput = `COMMIT_STARTabc1234567890abcdef1234567890abcdef12345678|Author|2024-01-15T10:00:00+00:00|HEAD -> main|Merge branch 'feature'`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: logOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:log');
-			const result = await handler!({} as any, '/test/repo');
-
+			mockGit(
+				ok(
+					"COMMIT_STARTabc1234567890abcdef1234567890abcdef12345678|Author|2024-01-15T10:00:00+00:00|HEAD -> main|Merge branch 'feature'"
+				)
+			);
+			const result = (await invoke('git:log', '/test/repo')) as any;
 			expect(result.entries[0]).toEqual({
 				hash: 'abc1234567890abcdef1234567890abcdef12345678',
 				shortHash: 'abc1234',
@@ -1323,55 +1482,106 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 		});
 
 		it('should use SSH remote execution when sshRemoteId is provided', async () => {
-			// Mock the remote config
-			mockSettingsStore.get.mockReturnValue([
-				{
-					id: 'ssh-remote-123',
-					enabled: true,
-					host: 'example.com',
-					user: 'testuser',
-					privateKeyPath: '/path/to/key',
-					knownHostsPath: '/path/to/known_hosts',
-				},
-			]);
+			mockSettingsStore.get.mockReturnValue([SSH_REMOTE]);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValue(
+				ok(
+					'COMMIT_STARTabc123|John Doe|2024-01-15T10:30:00+00:00|HEAD -> main|Initial commit\n\n  2 files changed, 50 insertions(+), 10 deletions(-)\nCOMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature\n\n  1 file changed, 25 insertions(+)'
+				)
+			);
 
-			const remoteGit = await import('../../../../main/utils/remote-git');
-			vi.mocked(remoteGit.execGitRemote).mockResolvedValue({
-				stdout: `COMMIT_STARTabc123|John Doe|2024-01-15T10:30:00+00:00|HEAD -> main|Initial commit
-
-  2 files changed, 50 insertions(+), 10 deletions(-)
-COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
-
-  1 file changed, 25 insertions(+)`,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:log');
-			const result = await handler!({} as any, '/test/repo', undefined, 'ssh-remote-123');
+			const result = (await invoke('git:log', '/test/repo', undefined, 'ssh-remote-123')) as any;
 
 			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(
-				[
-					'log',
-					'--max-count=100',
-					'--pretty=format:COMMIT_START%H|%an|%ad|%D|%s',
-					'--date=iso-strict',
-					'--shortstat',
-				],
-				{
-					sshRemote: {
-						id: 'ssh-remote-123',
-						enabled: true,
-						host: 'example.com',
-						user: 'testuser',
-						privateKeyPath: '/path/to/key',
-						knownHostsPath: '/path/to/known_hosts',
-					},
-					remoteCwd: '/test/repo',
-				}
+				['log', '--max-count=100', ...LOG_FORMAT_ARGS],
+				{ sshRemote: SSH_REMOTE, remoteCwd: '/test/repo' }
 			);
 			expect(result.entries).toHaveLength(2);
 			expect(result.entries[0].subject).toBe('Initial commit');
+		});
+
+		it('caches local git:log while HEAD and refs signature are unchanged and invalidates on commit, switch, or explicit clear', async () => {
+			let headContent = 'ref: refs/heads/main\n';
+			let mainRefSha = '1111111111111111111111111111111111111111\n';
+			let refsHeadsMtime = 1_700_000_000_000;
+
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/HEAD')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 21 } as any;
+				}
+				if (p.endsWith('/.git/refs/heads')) {
+					return {
+						isFile: () => false,
+						isDirectory: () => true,
+						mtimeMs: refsHeadsMtime,
+						size: 4096,
+					} as any;
+				}
+				if (p.endsWith('/.git/refs/heads/main')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 41 } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+			vi.mocked(fsPromises.readFile).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git/HEAD')) return headContent as any;
+				if (p.endsWith('/.git/refs/heads/main')) return mainRefSha as any;
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+
+			const commitLine = (hash: string, subject: string) =>
+				`COMMIT_START${hash}|Author|2024-01-15T10:00:00+00:00|HEAD -> main|${subject}\n\n 1 file changed, 1 insertion(+)`;
+
+			mockGitOnce(
+				ok(commitLine('1111111111', 'First commit')),
+				ok(commitLine('1111111111', 'Limited commit')),
+				ok(commitLine('2222222222', 'Second commit')),
+				ok(commitLine('3333333333', 'Switched branch commit')),
+				ok(commitLine('4444444444', 'Ref-updated commit')),
+				ok(commitLine('5555555555', 'Post-clear commit'))
+			);
+
+			// First call populates cache
+			const first = (await invoke('git:log', '/log-cached/repo')) as any;
+			expect(first.entries[0].subject).toBe('First commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// Second identical call hits cache without spawning git
+			const second = (await invoke('git:log', '/log-cached/repo')) as any;
+			expect(second.entries[0].subject).toBe('First commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+
+			// Different options (limit) use a distinct cache key
+			const limited = (await invoke('git:log', '/log-cached/repo', { limit: 25 })) as any;
+			expect(limited.entries[0].subject).toBe('Limited commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+
+			// Commit / amend updates refs/heads/main SHA (even with identical mtime/size) -> immediate miss
+			mainRefSha = '2222222222222222222222222222222222222222\n';
+			const afterCommit = (await invoke('git:log', '/log-cached/repo')) as any;
+			expect(afterCommit.entries[0].subject).toBe('Second commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(3);
+
+			// Checkout / detached HEAD changes HEAD content -> immediate miss
+			headContent = '3333333333333333333333333333333333333333\n';
+			const afterCheckout = (await invoke('git:log', '/log-cached/repo')) as any;
+			expect(afterCheckout.entries[0].subject).toBe('Switched branch commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(4);
+
+			// Ref tree mutation (e.g. branch/ref decoration update) -> immediate miss
+			refsHeadsMtime += 1000;
+			const afterRefUpdate = (await invoke('git:log', '/log-cached/repo')) as any;
+			expect(afterRefUpdate.entries[0].subject).toBe('Ref-updated commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(5);
+
+			// Explicit invalidation clears cache even if mocked metadata is unchanged
+			invalidateLocalGitLogCache('/log-cached/repo');
+			const afterInvalidate = (await invoke('git:log', '/log-cached/repo')) as any;
+			expect(afterInvalidate.entries[0].subject).toBe('Post-clear commit');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(6);
 		});
 	});
 
@@ -1396,11 +1606,9 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 			});
 		}
 
-		function mockEvent() {
-			return {
-				sender: { isDestroyed: () => false, send: vi.fn() },
-			} as any;
-		}
+		const mockEvent = () => ({ sender: { isDestroyed: () => false, send: vi.fn() } }) as any;
+		const runCmd = (opts: Record<string, unknown>, event = mockEvent()) =>
+			handlers.get('git:runCommand')!(event, opts) as Promise<any>;
 
 		it('streams chunks to the requesting window and reports success', async () => {
 			mockStreaming(
@@ -1411,13 +1619,7 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 				{ exitCode: 0 }
 			);
 			const event = mockEvent();
-
-			const handler = handlers.get('git:runCommand');
-			const result = await handler!(event, {
-				runId: 'run-1',
-				operation: 'pull',
-				cwd: '/test/repo',
-			});
+			const result = await runCmd({ runId: 'run-1', operation: 'pull', cwd: '/test/repo' }, event);
 
 			expect(execFile.execFileStreaming).toHaveBeenCalledWith(
 				'git',
@@ -1444,11 +1646,12 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 			mockStreaming([['Fetching origin\n', 'stderr']], { exitCode: 0 });
 			mockBroadcastBridgeEvent.mockClear();
 
-			const handler = handlers.get('git:runCommand');
-			const result = await handler!(
-				{ senderFrame: null, frameId: -1, processId: -1, type: 'bridge' } as any,
-				{ runId: 'run-web', operation: 'pull', cwd: '/test/repo' }
-			);
+			const result = await runCmd({ runId: 'run-web', operation: 'pull', cwd: '/test/repo' }, {
+				senderFrame: null,
+				frameId: -1,
+				processId: -1,
+				type: 'bridge',
+			} as any);
 
 			expect(mockBroadcastBridgeEvent).toHaveBeenCalledWith('git:commandOutput', [
 				{ runId: 'run-web', stream: 'stderr', chunk: 'Fetching origin\n' },
@@ -1461,93 +1664,105 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 			});
 		});
 
+		it('coalesces adjacent same-stream git:commandOutput chunks and flushes on stream switch and completion', async () => {
+			mockStreaming(
+				[
+					['Counting objects: 10%\r', 'stderr'],
+					['Counting objects: 50%\r', 'stderr'],
+					['Counting objects: 100%\n', 'stderr'],
+					['Fast-forward\n', 'stdout'],
+					[' 1 file changed\n', 'stdout'],
+				],
+				{ exitCode: 0 }
+			);
+			const event = mockEvent();
+			const result = await runCmd(
+				{ runId: 'run-coalesce', operation: 'pull', cwd: '/test/repo' },
+				event
+			);
+
+			expect(result.success).toBe(true);
+			expect(event.sender.send).toHaveBeenCalledTimes(2);
+			expect(event.sender.send).toHaveBeenNthCalledWith(1, 'git:commandOutput', {
+				runId: 'run-coalesce',
+				stream: 'stderr',
+				chunk: 'Counting objects: 10%\rCounting objects: 50%\rCounting objects: 100%\n',
+			});
+			expect(event.sender.send).toHaveBeenNthCalledWith(2, 'git:commandOutput', {
+				runId: 'run-coalesce',
+				stream: 'stdout',
+				chunk: 'Fast-forward\n 1 file changed\n',
+			});
+		});
+
 		it('holds branch switches for a push, releases on failure, and skips fetch', async () => {
 			const release = vi.fn();
 			mockBeginRemoteSync.mockResolvedValue(release);
 			mockStreaming([], { stderr: 'pre-push hook failed\n', exitCode: 1 });
-			const handler = handlers.get('git:runCommand');
 
-			await handler!(mockEvent(), { runId: 'run-h', operation: 'push', cwd: '/test/repo' });
+			await runCmd({ runId: 'run-h', operation: 'push', cwd: '/test/repo' });
 			expect(mockBeginRemoteSync).toHaveBeenCalledWith('push', '/test/repo', undefined, undefined);
 			expect(release).toHaveBeenCalledTimes(1);
 
 			mockBeginRemoteSync.mockClear();
-			await handler!(mockEvent(), { runId: 'run-f', operation: 'fetch', cwd: '/test/repo' });
+			await runCmd({ runId: 'run-f', operation: 'fetch', cwd: '/test/repo' });
 			expect(mockBeginRemoteSync).not.toHaveBeenCalled();
 		});
 
-		it('surfaces stderr as the error on failure', async () => {
-			mockStreaming([], { stderr: 'fatal: could not read from remote\n', exitCode: 128 });
-
-			const handler = handlers.get('git:runCommand');
-			const result = await handler!(mockEvent(), {
+		it.each([
+			{
+				label: 'surfaces stderr as the error on failure',
 				runId: 'run-2',
-				operation: 'push',
-				cwd: '/test/repo',
-			});
-
-			expect(result.success).toBe(false);
-			expect(result.cancelled).toBe(false);
-			expect(result.error).toBe('fatal: could not read from remote');
-		});
-
-		it('strips ANSI colors and progress overwrites from the failure message', async () => {
-			// What a colored pre-push hook plus `--progress` actually leaves on stderr.
-			mockStreaming([], {
-				stderr:
-					'\x1b[33mwarn\x1b[39m index.html\n' +
-					'Writing objects:  50% (1/2)\rWriting objects: 100% (2/2), done.\n' +
-					"\x1b[31merror: failed to push some refs to 'origin'\x1b[0m\n",
-				exitCode: 1,
-			});
-
-			const handler = handlers.get('git:runCommand');
-			const result = await handler!(mockEvent(), {
+				streamResult: { stderr: 'fatal: could not read from remote\n', exitCode: 128 },
+				expected: {
+					success: false,
+					exitCode: 128,
+					cancelled: false,
+					error: 'fatal: could not read from remote',
+				},
+			},
+			{
+				label: 'strips ANSI colors and progress overwrites from the failure message',
 				runId: 'run-2b',
-				operation: 'push',
-				cwd: '/test/repo',
-			});
-
-			expect(result.error).toBe(
-				'warn index.html\n' +
-					'Writing objects: 100% (2/2), done.\n' +
-					"error: failed to push some refs to 'origin'"
-			);
-		});
-
-		it('reports a SIGTERM exit as cancelled rather than failed', async () => {
-			mockStreaming([], { exitCode: 'SIGTERM' });
-
-			const handler = handlers.get('git:runCommand');
-			const result = await handler!(mockEvent(), {
+				streamResult: {
+					stderr:
+						'\x1b[33mwarn\x1b[39m index.html\n' +
+						'Writing objects:  50% (1/2)\rWriting objects: 100% (2/2), done.\n' +
+						"\x1b[31merror: failed to push some refs to 'origin'\x1b[0m\n",
+					exitCode: 1,
+				},
+				expected: {
+					success: false,
+					exitCode: 1,
+					cancelled: false,
+					error:
+						'warn index.html\n' +
+						'Writing objects: 100% (2/2), done.\n' +
+						"error: failed to push some refs to 'origin'",
+				},
+			},
+			{
+				label: 'reports a SIGTERM exit as cancelled rather than failed',
 				runId: 'run-3',
-				operation: 'push',
-				cwd: '/test/repo',
-			});
-
-			expect(result).toEqual({
-				success: false,
-				exitCode: 'SIGTERM',
-				cancelled: true,
-				error: undefined,
-			});
+				streamResult: { exitCode: 'SIGTERM' },
+				expected: {
+					success: false,
+					exitCode: 'SIGTERM',
+					cancelled: true,
+					error: undefined,
+				},
+			},
+		])('$label', async ({ runId, streamResult, expected }) => {
+			mockStreaming([], streamResult);
+			const result = await runCmd({ runId, operation: 'push', cwd: '/test/repo' });
+			expect(result).toEqual(expected);
 		});
 
 		it('resolves the branch name when pushing with setUpstream', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'feature/login\n',
-				stderr: '',
-				exitCode: 0,
-			});
+			mockGit(ok('feature/login\n'));
 			mockStreaming([], { exitCode: 0 });
 
-			const handler = handlers.get('git:runCommand');
-			await handler!(mockEvent(), {
-				runId: 'run-4',
-				operation: 'push',
-				cwd: '/test/repo',
-				setUpstream: true,
-			});
+			await runCmd({ runId: 'run-4', operation: 'push', cwd: '/test/repo', setUpstream: true });
 
 			expect(execFile.execFileStreaming).toHaveBeenCalledWith(
 				'git',
@@ -1567,12 +1782,7 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 		it('forces color from git and from whatever its hooks run', async () => {
 			mockStreaming([], { exitCode: 0 });
 
-			const handler = handlers.get('git:runCommand');
-			await handler!(mockEvent(), {
-				runId: 'run-color',
-				operation: 'push',
-				cwd: '/test/repo',
-			});
+			await runCmd({ runId: 'run-color', operation: 'push', cwd: '/test/repo' });
 
 			// The console renders ANSI, but nothing in this chain is a TTY: git
 			// needs color.ui=always and a pre-push hook's tooling needs FORCE_COLOR,
@@ -1585,8 +1795,7 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 		it('fails loudly when the requested SSH remote cannot be resolved', async () => {
 			mockStreaming([], { exitCode: 0 });
 
-			const handler = handlers.get('git:runCommand');
-			const result = await handler!(mockEvent(), {
+			const result = await runCmd({
 				runId: 'run-5',
 				operation: 'pull',
 				cwd: '/test/repo',
@@ -1601,7 +1810,7 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 	});
 
 	describe('git:cancelCommand', () => {
-		it('cancels a running command and reports whether it was found', async () => {
+		function mockDeferredStreaming() {
 			const cancel = vi.fn();
 			let resolveRun: (value: any) => void = () => {};
 			vi.mocked(execFile.execFileStreaming).mockImplementation(() => ({
@@ -1610,17 +1819,24 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 				}),
 				cancel,
 			}));
+			return { cancel, resolveRun: (v: any) => resolveRun(v) };
+		}
 
-			const runPromise = handlers.get('git:runCommand')!(
+		const startPush = (runId: string) =>
+			handlers.get('git:runCommand')!(
 				{ sender: { isDestroyed: () => false, send: vi.fn() } } as any,
-				{ runId: 'run-cancel', operation: 'push', cwd: '/test/repo' }
+				{ runId, operation: 'push', cwd: '/test/repo' }
 			);
+
+		it('cancels a running command and reports whether it was found', async () => {
+			const { cancel, resolveRun } = mockDeferredStreaming();
+
+			const runPromise = startPush('run-cancel');
 			// The run registers its cancel callback only after awaiting the shell
 			// PATH lookup, so let the microtask queue drain before cancelling.
 			await vi.waitFor(() => expect(execFile.execFileStreaming).toHaveBeenCalled());
 
-			const cancelHandler = handlers.get('git:cancelCommand');
-			expect(await cancelHandler!({} as any, 'run-cancel')).toEqual({ success: true });
+			expect(await invoke('git:cancelCommand', 'run-cancel')).toEqual({ success: true });
 			expect(cancel).toHaveBeenCalled();
 
 			resolveRun({ stdout: '', stderr: '', exitCode: 'SIGTERM' });
@@ -1628,25 +1844,13 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 		});
 
 		it('honours a cancel that arrives before the process is spawned', async () => {
-			const cancel = vi.fn();
-			let resolveRun: (value: any) => void = () => {};
-			vi.mocked(execFile.execFileStreaming).mockImplementation(() => ({
-				result: new Promise((resolve) => {
-					resolveRun = resolve;
-				}),
-				cancel,
-			}));
+			const { cancel, resolveRun } = mockDeferredStreaming();
 
 			// Cancel is clickable while the run is still resolving the shell PATH
 			// and building its command; that click has to survive to the spawn.
-			expect(await handlers.get('git:cancelCommand')!({} as any, 'run-early')).toEqual({
-				success: true,
-			});
+			expect(await invoke('git:cancelCommand', 'run-early')).toEqual({ success: true });
 
-			const runPromise = handlers.get('git:runCommand')!(
-				{ sender: { isDestroyed: () => false, send: vi.fn() } } as any,
-				{ runId: 'run-early', operation: 'push', cwd: '/test/repo' }
-			);
+			const runPromise = startPush('run-early');
 			await vi.waitFor(() => expect(cancel).toHaveBeenCalled());
 
 			resolveRun({ stdout: '', stderr: '', exitCode: 'SIGTERM' });
@@ -1654,493 +1858,359 @@ COMMIT_STARTdef987654321|Jane Smith|2024-01-14T09:00:00+00:00||Add feature
 		});
 	});
 
+	describe('git:switch', () => {
+		it('switches to a normal branch', async () => {
+			mockGit(ok('', "Switched to branch 'feature/x'\n"));
+			const result = await invoke('git:switch', '/test/repo', 'feature/x');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+				'git',
+				['switch', 'feature/x'],
+				'/test/repo'
+			);
+			expect(result).toEqual({
+				success: true,
+				stdout: '',
+				stderr: "Switched to branch 'feature/x'\n",
+			});
+		});
+
+		it.each([
+			{
+				label: 'refuses --output=/tmp/x, which git would read as an option, without running git',
+				branchName: '--output=/tmp/x',
+				stderr:
+					'Invalid branch name: --output=/tmp/x (it starts with "-", so git would read it as an option)',
+			},
+			{
+				label: 'refuses -c, which git would read as an option, without running git',
+				branchName: '-c',
+				stderr: 'Invalid branch name: -c (it starts with "-", so git would read it as an option)',
+			},
+			{
+				label: 'refuses -, which git would read as an option, without running git',
+				branchName: '-',
+				stderr: 'Invalid branch name: - (it starts with "-", so git would read it as an option)',
+			},
+			{
+				label: 'refuses a missing branch name without running git',
+				branchName: undefined,
+				stderr: 'Invalid branch name: expected a non-empty string',
+			},
+		])('$label', async ({ branchName, stderr }) => {
+			expect(await invoke('git:switch', '/test/repo', branchName)).toEqual({
+				success: false,
+				stdout: '',
+				stderr,
+			});
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('git:checkoutBranch', () => {
+		// #19: `git checkout -f` throws away local changes.
+		it.each([
+			['-f', false],
+			['--output=/tmp/x', false],
+			['-f', true],
+		] as const)(
+			'refuses %s (createTracking: %s) without running git or the switch guard',
+			async (branch, createTracking) => {
+				expect(await invoke('git:checkoutBranch', '/test/repo', branch, createTracking)).toEqual({
+					success: false,
+					error: `Invalid branch name: ${branch} (it starts with "-", so git would read it as an option)`,
+				});
+				expect(mockBranchSwitchBlocker).not.toHaveBeenCalled();
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+			}
+		);
+
 		it('refuses without running git while the guard reports a blocker', async () => {
 			mockBranchSwitchBlocker.mockResolvedValue('A git push is running in this working tree.');
-
-			const handler = handlers.get('git:checkoutBranch');
-			const result = await handler!({} as any, '/test/repo', 'main');
-
-			expect(result).toEqual({
+			expect(await invoke('git:checkoutBranch', '/test/repo', 'main')).toEqual({
 				success: false,
 				error: 'A git push is running in this working tree.',
 			});
 			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
 		});
 
-		it('checks out an existing branch', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: "Switched to branch 'main'\n",
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:checkoutBranch');
-			const result = await handler!({} as any, '/test/repo', 'main');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['checkout', 'main'],
-				'/test/repo'
-			);
-			expect(result).toEqual({ success: true, output: "Switched to branch 'main'" });
-		});
-
-		it('creates a tracking branch when createTracking is set', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:checkoutBranch');
-			await handler!({} as any, '/test/repo', 'feature/x', true);
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['checkout', '-b', 'feature/x', '--track', 'origin/feature/x'],
-				'/test/repo'
-			);
-		});
-
-		it('returns the git error when the checkout fails', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'error: Your local changes would be overwritten\n',
-				exitCode: 1,
-			});
-
-			const handler = handlers.get('git:checkoutBranch');
-			const result = await handler!({} as any, '/test/repo', 'main');
-
-			expect(result).toEqual({
-				success: false,
-				error: 'error: Your local changes would be overwritten',
-			});
+		it.each([
+			{
+				label: 'checks out an existing branch',
+				args: ['/test/repo', 'main'] as const,
+				response: ok('', "Switched to branch 'main'\n"),
+				expectedGitArgs: ['checkout', 'main'],
+				expected: { success: true, output: "Switched to branch 'main'" },
+			},
+			{
+				label: 'creates a tracking branch when createTracking is set',
+				args: ['/test/repo', 'feature/x', true] as const,
+				response: ok(''),
+				expectedGitArgs: ['checkout', '-b', 'feature/x', '--track', 'origin/feature/x'],
+				expected: { success: true, output: '' },
+			},
+			{
+				label: 'returns the git error when the checkout fails',
+				args: ['/test/repo', 'main'] as const,
+				response: fail('error: Your local changes would be overwritten\n'),
+				expectedGitArgs: ['checkout', 'main'],
+				expected: { success: false, error: 'error: Your local changes would be overwritten' },
+			},
+		])('$label', async ({ args, response, expectedGitArgs, expected }) => {
+			mockGit(response);
+			const result = await invoke('git:checkoutBranch', ...args);
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', expectedGitArgs, '/test/repo');
+			expect(result).toEqual(expected);
 		});
 
 		it('fails loudly when the requested SSH remote cannot be resolved', async () => {
-			const handler = handlers.get('git:checkoutBranch');
-			const result = await handler!({} as any, '/test/repo', 'main', false, 'missing-remote');
-
-			expect(result).toEqual({ success: false, error: 'SSH remote not found: missing-remote' });
+			expect(
+				await invoke('git:checkoutBranch', '/test/repo', 'main', false, 'missing-remote')
+			).toEqual({ success: false, error: 'SSH remote not found: missing-remote' });
 			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
 		});
 	});
 
 	describe('git:commitCount', () => {
-		it('should return commit count number', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '142\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:commitCount');
-			const result = await handler!({} as any, '/test/repo');
-
+		it.each([
+			{
+				label: 'should return commit count number',
+				cwd: '/test/repo',
+				response: ok('142\n'),
+				expected: { count: 142, error: null },
+			},
+			{
+				label: 'should return 0 when repository has no commits',
+				cwd: '/empty/repo',
+				response: fail("fatal: bad revision 'HEAD'"),
+				expected: { count: 0, error: "fatal: bad revision 'HEAD'" },
+			},
+			{
+				label: 'should return error when not a git repo',
+				cwd: '/not/a/repo',
+				response: fail('fatal: not a git repository'),
+				expected: { count: 0, error: 'fatal: not a git repository' },
+			},
+			{
+				label: 'should handle large commit counts',
+				cwd: '/large/repo',
+				response: ok('50000\n'),
+				expected: { count: 50000, error: null },
+			},
+			{
+				label: 'should return 0 for non-numeric output',
+				cwd: '/test/repo',
+				response: ok('not a number\n'),
+				expected: { count: 0, error: null },
+			},
+		])('$label', async ({ cwd, response, expected }) => {
+			mockGit(response);
+			const result = await invoke('git:commitCount', cwd);
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'git',
 				['rev-list', '--count', 'HEAD'],
-				'/test/repo'
+				cwd
 			);
-			expect(result).toEqual({
-				count: 142,
-				error: null,
-			});
-		});
-
-		it('should return 0 when repository has no commits', async () => {
-			// Empty repo or unborn branch returns error
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: "fatal: bad revision 'HEAD'",
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:commitCount');
-			const result = await handler!({} as any, '/empty/repo');
-
-			expect(result).toEqual({
-				count: 0,
-				error: "fatal: bad revision 'HEAD'",
-			});
-		});
-
-		it('should return error when not a git repo', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:commitCount');
-			const result = await handler!({} as any, '/not/a/repo');
-
-			expect(result).toEqual({
-				count: 0,
-				error: 'fatal: not a git repository',
-			});
+			expect(result).toEqual(expected);
 		});
 
 		it('should use SSH remote execution when sshRemoteId is provided for git:commitCount', async () => {
-			// Mock the remote config
-			mockSettingsStore.get.mockReturnValue([
-				{
-					id: 'ssh-remote-123',
-					enabled: true,
-					host: 'example.com',
-					user: 'testuser',
-					privateKeyPath: '/path/to/key',
-					knownHostsPath: '/path/to/known_hosts',
-				},
-			]);
+			mockSettingsStore.get.mockReturnValue([SSH_REMOTE]);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValue(ok('250\n'));
 
-			const remoteGit = await import('../../../../main/utils/remote-git');
-			vi.mocked(remoteGit.execGitRemote).mockResolvedValue({
-				stdout: '250\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:commitCount');
-			const result = await handler!({} as any, '/test/repo', 'ssh-remote-123');
+			const result = await invoke('git:commitCount', '/test/repo', 'ssh-remote-123');
 
 			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(['rev-list', '--count', 'HEAD'], {
-				sshRemote: {
-					id: 'ssh-remote-123',
-					enabled: true,
-					host: 'example.com',
-					user: 'testuser',
-					privateKeyPath: '/path/to/key',
-					knownHostsPath: '/path/to/known_hosts',
-				},
+				sshRemote: SSH_REMOTE,
 				remoteCwd: '/test/repo',
 			});
-			expect(result).toEqual({
-				count: 250,
-				error: null,
-			});
-		});
-
-		it('should handle large commit counts', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '50000\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:commitCount');
-			const result = await handler!({} as any, '/large/repo');
-
-			expect(result).toEqual({
-				count: 50000,
-				error: null,
-			});
-		});
-
-		it('should return 0 for non-numeric output', async () => {
-			// Edge case: if somehow git returns non-numeric output
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: 'not a number\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:commitCount');
-			const result = await handler!({} as any, '/test/repo');
-
-			// parseInt returns NaN for "not a number", || 0 returns 0
-			expect(result).toEqual({
-				count: 0,
-				error: null,
-			});
+			expect(result).toEqual({ count: 250, error: null });
 		});
 	});
 
 	describe('git:show', () => {
-		it('should return commit details with stat and patch', async () => {
-			const showOutput = `commit abc123456789abcdef1234567890abcdef12345678
-Author: John Doe <john@example.com>
-Date:   Mon Jan 15 10:30:00 2024 +0000
-
-    Add new feature
-
- src/feature.ts | 25 +++++++++++++++++++++++++
- 1 file changed, 25 insertions(+)
-
-diff --git a/src/feature.ts b/src/feature.ts
-new file mode 100644
-index 0000000..abc1234
---- /dev/null
-+++ b/src/feature.ts
-@@ -0,0 +1,25 @@
-+// New feature code here
-+export function newFeature() {
-+  return true;
-+}`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: showOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:show');
-			const result = await handler!({} as any, '/test/repo', 'abc123456789');
-
+		it.each([
+			{
+				label: 'should return commit details with stat and patch',
+				cwd: '/test/repo',
+				rev: 'abc123456789',
+				response: ok(
+					'commit abc123456789abcdef1234567890abcdef12345678\nAuthor: John Doe <john@example.com>\n\n    Add new feature\n\n src/feature.ts | 25 +++++++++++++++++++++++++'
+				),
+			},
+			{
+				label: 'should return stderr for invalid commit hash',
+				cwd: '/test/repo',
+				rev: 'invalidhash123',
+				response: fail('fatal: bad object invalidhash123'),
+			},
+			{
+				label: 'should handle short commit hashes',
+				cwd: '/test/repo',
+				rev: 'abc1234',
+				response: ok('commit abc1234\nAuthor: Jane Doe <jane@example.com>\n\n    Fix bug'),
+			},
+			{
+				label: 'should return stderr when not a git repo',
+				cwd: '/not/a/repo',
+				rev: 'abc123',
+				response: fail('fatal: not a git repository'),
+			},
+			{
+				label: 'should handle merge commits with multiple parents',
+				cwd: '/test/repo',
+				rev: 'def789012345',
+				response: ok(
+					"commit def789012345abcdef789012345abcdef12345678\nMerge: abc1234 xyz5678\n\n    Merge branch 'feature' into main"
+				),
+			},
+		])('$label', async ({ cwd, rev, response }) => {
+			mockGit(response);
+			const result = await invoke('git:show', cwd, rev);
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'git',
-				['show', '--stat', '--patch', 'abc123456789'],
-				'/test/repo'
+				['show', '--stat', '--patch', rev],
+				cwd
 			);
-			expect(result).toEqual({
-				stdout: showOutput,
-				stderr: '',
-			});
-		});
-
-		it('should return stderr for invalid commit hash', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: bad object invalidhash123',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:show');
-			const result = await handler!({} as any, '/test/repo', 'invalidhash123');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['show', '--stat', '--patch', 'invalidhash123'],
-				'/test/repo'
-			);
-			expect(result).toEqual({
-				stdout: '',
-				stderr: 'fatal: bad object invalidhash123',
-			});
-		});
-
-		it('should handle short commit hashes', async () => {
-			const showOutput = `commit abc1234
-Author: Jane Doe <jane@example.com>
-Date:   Tue Jan 16 14:00:00 2024 +0000
-
-    Fix bug
-
- src/fix.ts | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: showOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:show');
-			const result = await handler!({} as any, '/test/repo', 'abc1234');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['show', '--stat', '--patch', 'abc1234'],
-				'/test/repo'
-			);
-			expect(result).toEqual({
-				stdout: showOutput,
-				stderr: '',
-			});
-		});
-
-		it('should return stderr when not a git repo', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:show');
-			const result = await handler!({} as any, '/not/a/repo', 'abc123');
-
-			expect(result).toEqual({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-			});
+			expect(result).toEqual({ stdout: response.stdout, stderr: response.stderr });
 		});
 
 		it('should use SSH remote execution when sshRemoteId is provided for git:show', async () => {
-			// Mock the remote config
-			mockSettingsStore.get.mockReturnValue([
-				{
-					id: 'ssh-remote-123',
-					enabled: true,
-					host: 'example.com',
-					user: 'testuser',
-					privateKeyPath: '/path/to/key',
-					knownHostsPath: '/path/to/known_hosts',
-				},
-			]);
+			mockSettingsStore.get.mockReturnValue([SSH_REMOTE]);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValue(
+				ok('commit abc123456789\nAuthor: Test Author <test@example.com>\n\n    Test commit')
+			);
 
-			const remoteGit = await import('../../../../main/utils/remote-git');
-			vi.mocked(remoteGit.execGitRemote).mockResolvedValue({
-				stdout: `commit abc123456789
-Author: Test Author <test@example.com>
-Date:   Mon Jan 15 10:30:00 2024 +0000
-
-    Test commit
-
-diff --git a/test.txt b/test.txt
-new file mode 100644
-index 0000000..abc1234
---- /dev/null
-+++ b/test.txt
-@@ -0,0 +1 @@
-+test content`,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:show');
-			const result = await handler!({} as any, '/test/repo', 'abc123456789', 'ssh-remote-123');
+			const result = await invoke('git:show', '/test/repo', 'abc123456789', 'ssh-remote-123');
 
 			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(
 				['show', '--stat', '--patch', 'abc123456789'],
-				{
-					sshRemote: {
-						id: 'ssh-remote-123',
-						enabled: true,
-						host: 'example.com',
-						user: 'testuser',
-						privateKeyPath: '/path/to/key',
-						knownHostsPath: '/path/to/known_hosts',
-					},
-					remoteCwd: '/test/repo',
-				}
+				{ sshRemote: SSH_REMOTE, remoteCwd: '/test/repo' }
 			);
-			expect(result).toEqual({
-				stdout: expect.stringContaining('Test commit'),
-				stderr: '',
-			});
+			expect(result).toEqual({ stdout: expect.stringContaining('Test commit'), stderr: '' });
 		});
 
-		it('should handle merge commits with multiple parents', async () => {
-			const mergeShowOutput = `commit def789012345abcdef789012345abcdef12345678
-Merge: abc1234 xyz5678
-Author: Developer <dev@example.com>
-Date:   Wed Jan 17 09:00:00 2024 +0000
+		// #19: `git show --output=<file>` writes the commit to that file.
+		it.each([undefined, 'ssh-remote-123'])(
+			'refuses a revision that starts with "-" without running git (sshRemoteId: %s)',
+			async (sshRemoteId) => {
+				mockSettingsStore.get.mockReturnValue([
+					{ id: 'ssh-remote-123', enabled: true, host: 'example.com' },
+				]);
 
-    Merge branch 'feature' into main
+				const result = await invoke('git:show', '/test/repo', '--output=/tmp/x', sshRemoteId);
 
- src/merged.ts | 10 ++++++++++
- 1 file changed, 10 insertions(+)`;
+				expect(result).toEqual({
+					stdout: '',
+					stderr:
+						'Invalid revision: --output=/tmp/x (it starts with "-", so git would read it as an option)',
+				});
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+				expect(remoteGit.execGitRemote).not.toHaveBeenCalled();
+			}
+		);
 
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: mergeShowOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:show');
-			const result = await handler!({} as any, '/test/repo', 'def789012345');
+		it('refuses a missing revision without running git', async () => {
+			const result = await invoke('git:show', '/test/repo', undefined);
 
 			expect(result).toEqual({
-				stdout: mergeShowOutput,
-				stderr: '',
+				stdout: '',
+				stderr: 'Invalid revision: expected a non-empty string',
 			});
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
 		});
 	});
 
 	describe('git:showFile', () => {
 		beforeEach(() => {
-			// Reset the spawnSync mock before each test in this describe block
 			mockSpawnSync.mockReset();
 		});
 
-		it('should return file content for text files', async () => {
-			const fileContent = `import React from 'react';
-
-export function Component() {
-  return <div>Hello World</div>;
-}`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: fileContent,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:showFile');
-			const result = await handler!({} as any, '/test/repo', 'HEAD', 'src/Component.tsx');
-
+		it.each([
+			{
+				label: 'should return file content for text files',
+				ref: 'HEAD',
+				filePath: 'src/Component.tsx',
+				response: ok("import React from 'react';\nexport function Component() { return <div />; }"),
+				expected: {
+					content: "import React from 'react';\nexport function Component() { return <div />; }",
+				},
+			},
+			{
+				label: 'should return error when file not found in commit',
+				ref: 'HEAD',
+				filePath: 'nonexistent.txt',
+				response: fail("fatal: path 'nonexistent.txt' does not exist in 'HEAD'"),
+				expected: { error: "fatal: path 'nonexistent.txt' does not exist in 'HEAD'" },
+			},
+			{
+				label: 'should return error for invalid commit reference',
+				ref: 'invalidref',
+				filePath: 'file.txt',
+				response: fail("fatal: invalid object name 'invalidref'"),
+				expected: { error: "fatal: invalid object name 'invalidref'" },
+			},
+			{
+				label: 'should return fallback error for text files when execFile fails with no stderr',
+				ref: 'HEAD',
+				filePath: 'missing.txt',
+				response: fail('', 1),
+				expected: { error: 'Failed to read file from git' },
+			},
+			{
+				label: 'should handle file paths with special characters',
+				ref: 'HEAD',
+				filePath: 'path with spaces/file (1).txt',
+				response: ok('content'),
+				expected: { content: 'content' },
+			},
+			{
+				label: 'reads a path that starts with "-" at a normal ref',
+				ref: 'HEAD',
+				filePath: '-notes.txt',
+				response: ok('notes'),
+				expected: { content: 'notes' },
+			},
+		])('$label', async ({ ref, filePath, response, expected }) => {
+			mockGit(response);
+			const result = await invoke('git:showFile', '/test/repo', ref, filePath);
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'git',
-				['show', 'HEAD:src/Component.tsx'],
+				['show', `${ref}:${filePath}`],
 				'/test/repo'
 			);
-			expect(result).toEqual({
-				content: fileContent,
-			});
+			expect(result).toEqual(expected);
 		});
 
-		it('should return error when file not found in commit', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: "fatal: path 'nonexistent.txt' does not exist in 'HEAD'",
+		it.each([
+			{
+				label: 'should recognize image files and read them via the async buffer exec',
+				filePath: 'assets/logo.gif',
+				exitCode: 1,
+			},
+			{
+				label: 'should return fallback error when image buffer exec fails without stderr',
+				filePath: 'missing.gif',
 				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:showFile');
-			const result = await handler!({} as any, '/test/repo', 'HEAD', 'nonexistent.txt');
-
-			expect(result).toEqual({
-				error: "fatal: path 'nonexistent.txt' does not exist in 'HEAD'",
-			});
-		});
-
-		it('should return error for invalid commit reference', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: "fatal: invalid object name 'invalidref'",
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:showFile');
-			const result = await handler!({} as any, '/test/repo', 'invalidref', 'file.txt');
-
-			expect(result).toEqual({
-				error: "fatal: invalid object name 'invalidref'",
-			});
-		});
-
-		it('should recognize image files and read them via the async buffer exec', async () => {
-			// Image files take a different code path than text files: they read raw
-			// binary via execFileBufferNoThrow (async, non-blocking) instead of
-			// execFileNoThrow. Verify the image path by checking the error response
-			// when the buffer exec returns a non-zero exit code.
+			},
+		])('$label', async ({ filePath, exitCode }) => {
 			vi.mocked(execFile.execFileBufferNoThrow).mockResolvedValue({
 				stdout: Buffer.from(''),
 				stderr: '',
-				exitCode: 1,
+				exitCode,
 			});
 
-			const handler = handlers.get('git:showFile');
-			const result = await handler!({} as any, '/test/repo', 'HEAD', 'assets/logo.gif');
+			const result = await invoke('git:showFile', '/test/repo', 'HEAD', filePath);
 
-			// Reaching this specific error proves the image (buffer-exec) path was taken.
 			expect(execFile.execFileBufferNoThrow).toHaveBeenCalledWith(
 				'git',
-				['show', 'HEAD:assets/logo.gif'],
+				['show', `HEAD:${filePath}`],
 				'/test/repo',
 				50 * 1024 * 1024
 			);
-			expect(result).toEqual({
-				error: 'Failed to read file from git',
-			});
+			expect(result).toEqual({ error: 'Failed to read file from git' });
 		});
 
 		it('should return a base64 data URL for an image read successfully', async () => {
-			// Success path is now unit-testable because the binary read goes through
-			// the mockable execFileBufferNoThrow helper (previously it used spawnSync
-			// and required integration tests).
 			const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 			vi.mocked(execFile.execFileBufferNoThrow).mockResolvedValue({
 				stdout: pngBytes,
@@ -2148,8 +2218,7 @@ export function Component() {
 				exitCode: 0,
 			});
 
-			const handler = handlers.get('git:showFile');
-			const result = await handler!({} as any, '/test/repo', 'HEAD', 'assets/logo.png');
+			const result = await invoke('git:showFile', '/test/repo', 'HEAD', 'assets/logo.png');
 
 			expect(result).toEqual({
 				content: `data:image/png;base64,${pngBytes.toString('base64')}`,
@@ -2157,104 +2226,49 @@ export function Component() {
 		});
 
 		it('should handle different git refs (tags, branches, commit hashes)', async () => {
-			const fileContent = 'version = "1.0.0"';
+			mockGit(ok('version = "1.0.0"'));
 
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: fileContent,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:showFile');
-
-			// Test with tag
-			await handler!({} as any, '/test/repo', 'v1.0.0', 'package.json');
-			expect(execFile.execFileNoThrow).toHaveBeenLastCalledWith(
-				'git',
-				['show', 'v1.0.0:package.json'],
-				'/test/repo'
-			);
-
-			// Test with branch
-			await handler!({} as any, '/test/repo', 'feature/new-feature', 'config.ts');
-			expect(execFile.execFileNoThrow).toHaveBeenLastCalledWith(
-				'git',
-				['show', 'feature/new-feature:config.ts'],
-				'/test/repo'
-			);
-
-			// Test with short commit hash
-			await handler!({} as any, '/test/repo', 'abc1234', 'README.md');
-			expect(execFile.execFileNoThrow).toHaveBeenLastCalledWith(
-				'git',
-				['show', 'abc1234:README.md'],
-				'/test/repo'
-			);
+			for (const [ref, file] of [
+				['v1.0.0', 'package.json'],
+				['feature/new-feature', 'config.ts'],
+				['abc1234', 'README.md'],
+			]) {
+				await invoke('git:showFile', '/test/repo', ref, file);
+				expect(execFile.execFileNoThrow).toHaveBeenLastCalledWith(
+					'git',
+					['show', `${ref}:${file}`],
+					'/test/repo'
+				);
+			}
 		});
 
-		it('should return fallback error when image buffer exec fails without stderr', async () => {
-			// When the buffer exec fails without a stderr message, we get the fallback error.
-			vi.mocked(execFile.execFileBufferNoThrow).mockResolvedValue({
-				stdout: Buffer.from(''),
-				stderr: '',
-				exitCode: 128,
-			});
+		// #19: the ref leads `<ref>:<path>`, so `--output=/tmp/x` as the ref made
+		// the whole argument `--output=/tmp/x:<path>` and git wrote a file there.
+		it.each(['notes.txt', 'logo.png'])(
+			'refuses a ref that starts with "-" without running git (%s)',
+			async (filePath) => {
+				const result = await invoke('git:showFile', '/test/repo', '--output=/tmp/x', filePath);
 
-			const handler = handlers.get('git:showFile');
-			const result = await handler!({} as any, '/test/repo', 'HEAD', 'missing.gif');
+				expect(result).toEqual({
+					error:
+						'Invalid ref: --output=/tmp/x (it starts with "-", so git would read it as an option)',
+				});
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+				expect(execFile.execFileBufferNoThrow).not.toHaveBeenCalled();
+			}
+		);
 
-			// The empty stderr results in the fallback error message
-			expect(result).toEqual({
-				error: 'Failed to read file from git',
-			});
-		});
-
-		it('should return fallback error for text files when execFile fails with no stderr', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 1,
-			});
-
-			const handler = handlers.get('git:showFile');
-			const result = await handler!({} as any, '/test/repo', 'HEAD', 'missing.txt');
-
-			expect(result).toEqual({
-				error: 'Failed to read file from git',
-			});
-		});
-
-		it('should handle file paths with special characters', async () => {
-			const fileContent = 'content';
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: fileContent,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:showFile');
-			await handler!({} as any, '/test/repo', 'HEAD', 'path with spaces/file (1).txt');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['show', 'HEAD:path with spaces/file (1).txt'],
-				'/test/repo'
-			);
+		it('refuses an empty ref without running git', async () => {
+			const result = await invoke('git:showFile', '/test/repo', '', 'notes.txt');
+			expect(result).toEqual({ error: 'Invalid ref: expected a non-empty string' });
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
 		});
 	});
 
 	describe('git:worktreeInfo', () => {
 		it('should return exists: false when path does not exist', async () => {
-			// Mock fs.access to throw (path doesn't exist)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockRejectedValue(new Error('ENOENT'));
-
-			const handler = handlers.get('git:worktreeInfo');
-			const result = await handler!({} as any, '/nonexistent/path');
-
-			// createIpcHandler wraps the result with success: true
-			expect(result).toEqual({
+			vi.mocked(fsPromises.access).mockRejectedValue(new Error('ENOENT'));
+			expect(await invoke('git:worktreeInfo', '/nonexistent/path')).toEqual({
 				success: true,
 				exists: false,
 				isWorktree: false,
@@ -2262,590 +2276,227 @@ export function Component() {
 		});
 
 		it('should return isWorktree: false when path exists but is not a git repo', async () => {
-			// Mock fs.access to succeed (path exists)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockResolvedValue(undefined);
-
-			// Mock git rev-parse --is-inside-work-tree to fail (not a git repo)
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:worktreeInfo');
-			const result = await handler!({} as any, '/not/a/repo');
-
-			expect(result).toEqual({
+			vi.mocked(fsPromises.access).mockResolvedValue(undefined);
+			mockGit(fail('fatal: not a git repository'));
+			expect(await invoke('git:worktreeInfo', '/not/a/repo')).toEqual({
 				success: true,
 				exists: true,
 				isWorktree: false,
 			});
 		});
 
-		it('should return worktree info when path is a worktree', async () => {
-			// Mock fs.access to succeed (path exists)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockResolvedValue(undefined);
-
-			// Setup mock responses for the sequence of git commands
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --is-inside-work-tree
-					stdout: 'true\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-dir
-					stdout: '.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-common-dir (different = worktree)
-					stdout: '/main/repo/.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --abbrev-ref HEAD (branch)
-					stdout: 'feature/my-branch\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --show-toplevel (repo root)
-					stdout: '/worktree/path\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeInfo');
-			const result = await handler!({} as any, '/worktree/path');
-
-			expect(result).toEqual({
-				success: true,
-				exists: true,
-				isWorktree: true,
-				currentBranch: 'feature/my-branch',
-				repoRoot: '/main/repo',
-			});
-		});
-
-		it('should return isWorktree: false when path is a main git repo', async () => {
-			// Mock fs.access to succeed (path exists)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockResolvedValue(undefined);
-
-			// Setup mock responses for main repo (git-dir equals git-common-dir)
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --is-inside-work-tree
-					stdout: 'true\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-dir
-					stdout: '.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-common-dir (same as git-dir = not a worktree)
-					stdout: '.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --abbrev-ref HEAD (branch)
-					stdout: 'main\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --show-toplevel (repo root)
-					stdout: '/main/repo\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeInfo');
-			const result = await handler!({} as any, '/main/repo');
-
-			expect(result).toEqual({
-				success: true,
-				exists: true,
-				isWorktree: false,
-				currentBranch: 'main',
-				repoRoot: '/main/repo',
-			});
-		});
-
-		it('should handle detached HEAD state in worktree', async () => {
-			// Mock fs.access to succeed (path exists)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockResolvedValue(undefined);
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --is-inside-work-tree
-					stdout: 'true\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-dir
-					stdout: '.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-common-dir (different = worktree)
-					stdout: '/main/repo/.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --abbrev-ref HEAD (detached HEAD)
-					stdout: 'HEAD\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --show-toplevel
-					stdout: '/worktree/path\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeInfo');
-			const result = await handler!({} as any, '/worktree/path');
-
-			expect(result).toEqual({
-				success: true,
-				exists: true,
-				isWorktree: true,
-				currentBranch: 'HEAD',
-				repoRoot: '/main/repo',
-			});
-		});
-
-		it('should handle branch command failure gracefully', async () => {
-			// Mock fs.access to succeed (path exists)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockResolvedValue(undefined);
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --is-inside-work-tree
-					stdout: 'true\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-dir
-					stdout: '.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-common-dir
-					stdout: '.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --abbrev-ref HEAD (fails - empty repo)
-					stdout: '',
-					stderr: "fatal: bad revision 'HEAD'",
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --show-toplevel
-					stdout: '/main/repo\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeInfo');
-			const result = await handler!({} as any, '/main/repo');
-
-			expect(result).toEqual({
-				success: true,
-				exists: true,
-				isWorktree: false,
-				currentBranch: undefined,
-				repoRoot: '/main/repo',
-			});
+		it.each([
+			{
+				label: 'should return worktree info when path is a worktree',
+				target: '/worktree/path',
+				responses: [ok('true\n.git\n/main/repo/.git\n/worktree/path\nfeature/my-branch\n')],
+				expected: {
+					success: true,
+					exists: true,
+					isWorktree: true,
+					currentBranch: 'feature/my-branch',
+					repoRoot: '/main/repo',
+				},
+			},
+			{
+				label: 'should return isWorktree: false when path is a main git repo',
+				target: '/main/repo',
+				responses: [ok('true\n.git\n.git\n/main/repo\nmain\n')],
+				expected: {
+					success: true,
+					exists: true,
+					isWorktree: false,
+					currentBranch: 'main',
+					repoRoot: '/main/repo',
+				},
+			},
+			{
+				label: 'should handle detached HEAD state in worktree',
+				target: '/worktree/path',
+				responses: [ok('true\n.git\n/main/repo/.git\n/worktree/path\nHEAD\n')],
+				expected: {
+					success: true,
+					exists: true,
+					isWorktree: true,
+					currentBranch: 'HEAD',
+					repoRoot: '/main/repo',
+				},
+			},
+			{
+				label: 'should handle branch command failure gracefully',
+				target: '/main/repo',
+				responses: [
+					fail("fatal: ambiguous argument 'HEAD'", 128, 'true\n.git\n.git\n/main/repo\n'),
+				],
+				expected: {
+					success: true,
+					exists: true,
+					isWorktree: false,
+					currentBranch: undefined,
+					repoRoot: '/main/repo',
+				},
+			},
+		])('$label', async ({ target, responses, expected }) => {
+			vi.mocked(fsPromises.access).mockResolvedValue(undefined);
+			mockGitOnce(...responses);
+			expect(await invoke('git:worktreeInfo', target)).toEqual(expected);
 		});
 	});
 
 	describe('git:getRepoRoot', () => {
-		it('should return repository root path', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '/Users/dev/my-project\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:getRepoRoot');
-			const result = await handler!({} as any, '/Users/dev/my-project/src');
-
+		it.each([
+			{
+				label: 'should return repository root path',
+				cwd: '/Users/dev/my-project/src',
+				response: ok('/Users/dev/my-project\n'),
+				expected: { success: true, root: '/Users/dev/my-project' },
+			},
+			{
+				label: 'should throw error when not in a git repository',
+				cwd: '/not/a/repo',
+				response: fail('fatal: not a git repository (or any of the parent directories): .git'),
+				expected: {
+					success: false,
+					error: 'Error: fatal: not a git repository (or any of the parent directories): .git',
+				},
+			},
+			{
+				label: 'should return root from deeply nested directory',
+				cwd: '/Users/dev/project/src/components/ui/buttons',
+				response: ok('/Users/dev/project\n'),
+				expected: { success: true, root: '/Users/dev/project' },
+			},
+			{
+				label: 'should handle paths with spaces',
+				cwd: '/Users/dev/My Projects/awesome project/src',
+				response: ok('/Users/dev/My Projects/awesome project\n'),
+				expected: { success: true, root: '/Users/dev/My Projects/awesome project' },
+			},
+			{
+				label: 'should return error with fallback message when stderr is empty',
+				cwd: '/some/path',
+				response: fail('', 1),
+				expected: { success: false, error: 'Error: Not a git repository' },
+			},
+		])('$label', async ({ cwd, response, expected }) => {
+			mockGit(response);
+			const result = await invoke('git:getRepoRoot', cwd);
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'git',
 				['rev-parse', '--show-toplevel'],
-				'/Users/dev/my-project/src'
+				cwd
 			);
-			// createIpcHandler wraps the result with success: true
-			expect(result).toEqual({
-				success: true,
-				root: '/Users/dev/my-project',
-			});
-		});
-
-		it('should throw error when not in a git repository', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository (or any of the parent directories): .git',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:getRepoRoot');
-			const result = await handler!({} as any, '/not/a/repo');
-
-			// createIpcHandler catches the error and returns success: false with "Error: " prefix
-			expect(result).toEqual({
-				success: false,
-				error: 'Error: fatal: not a git repository (or any of the parent directories): .git',
-			});
-		});
-
-		it('should return root from deeply nested directory', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '/Users/dev/project\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:getRepoRoot');
-			const result = await handler!({} as any, '/Users/dev/project/src/components/ui/buttons');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['rev-parse', '--show-toplevel'],
-				'/Users/dev/project/src/components/ui/buttons'
-			);
-			expect(result).toEqual({
-				success: true,
-				root: '/Users/dev/project',
-			});
-		});
-
-		it('should handle paths with spaces', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '/Users/dev/My Projects/awesome project\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:getRepoRoot');
-			const result = await handler!({} as any, '/Users/dev/My Projects/awesome project/src');
-
-			expect(result).toEqual({
-				success: true,
-				root: '/Users/dev/My Projects/awesome project',
-			});
-		});
-
-		it('should return error with fallback message when stderr is empty', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 1,
-			});
-
-			const handler = handlers.get('git:getRepoRoot');
-			const result = await handler!({} as any, '/some/path');
-
-			// When stderr is empty, the handler throws with "Not a git repository", createIpcHandler adds "Error: " prefix
-			expect(result).toEqual({
-				success: false,
-				error: 'Error: Not a git repository',
-			});
+			expect(result).toEqual(expected);
 		});
 	});
 
 	describe('git:worktreeSetup', () => {
-		it('should create worktree successfully with new branch', async () => {
-			// Mock fs.access to throw (path doesn't exist)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockRejectedValue(new Error('ENOENT'));
+		it.each([
+			{
+				label: 'should create worktree successfully with new branch',
+				worktreePath: '/worktrees/feature',
+				branch: 'feature-branch',
+				baseBranch: undefined,
+				verifyResponse: fail('fatal: Needed a single revision'),
+				addOutput: "Preparing worktree (new branch 'feature-branch')",
+				expectedAddArgs: ['worktree', 'add', '-b', 'feature-branch', '/worktrees/feature'],
+			},
+			{
+				label: 'should pass baseBranch to git worktree add when branch is new',
+				worktreePath: '/worktrees/feature',
+				branch: 'feature-from-rc',
+				baseBranch: 'rc',
+				verifyResponse: fail('fatal: Needed a single revision'),
+				addOutput: "Preparing worktree (new branch 'feature-from-rc')",
+				expectedAddArgs: ['worktree', 'add', '-b', 'feature-from-rc', '/worktrees/feature', 'rc'],
+			},
+			{
+				label: 'should ignore baseBranch when the branch already exists',
+				worktreePath: '/worktrees/existing',
+				branch: 'already-exists',
+				baseBranch: 'rc',
+				verifyResponse: ok('abc123'),
+				addOutput: '',
+				expectedAddArgs: ['worktree', 'add', '/worktrees/existing', 'already-exists'],
+			},
+			{
+				label: 'should create worktree with existing branch',
+				worktreePath: '/worktrees/existing',
+				branch: 'existing-branch',
+				baseBranch: undefined,
+				verifyResponse: ok('abc123456789'),
+				addOutput: "Preparing worktree (checking out 'existing-branch')",
+				expectedAddArgs: ['worktree', 'add', '/worktrees/existing', 'existing-branch'],
+			},
+		])(
+			'$label',
+			async ({ worktreePath, branch, baseBranch, verifyResponse, addOutput, expectedAddArgs }) => {
+				vi.mocked(fsPromises.access).mockRejectedValue(new Error('ENOENT'));
+				mockGitOnce(verifyResponse, ok(addOutput));
 
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch doesn't exist)
-					stdout: '',
-					stderr: 'fatal: Needed a single revision',
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// git worktree add -b branchName worktreePath
-					stdout: "Preparing worktree (new branch 'feature-branch')",
-					stderr: '',
-					exitCode: 0,
+				const result =
+					baseBranch !== undefined
+						? await invoke(
+								'git:worktreeSetup',
+								'/main/repo',
+								worktreePath,
+								branch,
+								undefined,
+								baseBranch
+							)
+						: await invoke('git:worktreeSetup', '/main/repo', worktreePath, branch);
+
+				expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+					'git',
+					['rev-parse', '--verify', branch],
+					'/main/repo'
+				);
+				expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', expectedAddArgs, '/main/repo');
+				expect(result).toEqual({
+					success: true,
+					created: true,
+					currentBranch: branch,
+					requestedBranch: branch,
+					branchMismatch: false,
 				});
+			}
+		);
 
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!(
-				{} as any,
-				'/main/repo',
-				'/worktrees/feature',
-				'feature-branch'
-			);
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['rev-parse', '--verify', 'feature-branch'],
-				'/main/repo'
-			);
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['worktree', 'add', '-b', 'feature-branch', '/worktrees/feature'],
-				'/main/repo'
-			);
-			expect(result).toEqual({
-				success: true,
-				created: true,
+		it.each([
+			{
+				label: 'should return existing worktree info when path already exists with same branch',
 				currentBranch: 'feature-branch',
-				requestedBranch: 'feature-branch',
 				branchMismatch: false,
-			});
-		});
-
-		it('should pass baseBranch to git worktree add when branch is new', async () => {
-			// Regression: the UI's "Base Branch" dropdown (and the CLI's
-			// --base-branch flag) historically dropped this value, so new branches
-			// always started from the main repo's HEAD instead of the user's
-			// chosen base. This test pins the wiring end-to-end.
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockRejectedValue(new Error('ENOENT'));
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// branch doesn't exist yet
-					stdout: '',
-					stderr: 'fatal: Needed a single revision',
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					stdout: "Preparing worktree (new branch 'feature-from-rc')",
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeSetup');
-			await handler!(
-				{} as any,
-				'/main/repo',
-				'/worktrees/feature',
-				'feature-from-rc',
-				undefined, // sshRemoteId
-				'rc' // baseBranch
-			);
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['worktree', 'add', '-b', 'feature-from-rc', '/worktrees/feature', 'rc'],
-				'/main/repo'
-			);
-		});
-
-		it('should ignore baseBranch when the branch already exists', async () => {
-			// Once the branch exists, `git worktree add <path> <branch>` adopts it;
-			// baseBranch would be a no-op so the handler must not pass it.
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockRejectedValue(new Error('ENOENT'));
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// branch already exists
-					stdout: 'abc123',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeSetup');
-			await handler!(
-				{} as any,
-				'/main/repo',
-				'/worktrees/existing',
-				'already-exists',
-				undefined,
-				'rc' // baseBranch - ignored when branch already exists
-			);
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['worktree', 'add', '/worktrees/existing', 'already-exists'],
-				'/main/repo'
-			);
-		});
-
-		it('should create worktree with existing branch', async () => {
-			// Mock fs.access to throw (path doesn't exist)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockRejectedValue(new Error('ENOENT'));
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch exists)
-					stdout: 'abc123456789',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git worktree add worktreePath branchName
-					stdout: "Preparing worktree (checking out 'existing-branch')",
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!(
-				{} as any,
-				'/main/repo',
-				'/worktrees/existing',
-				'existing-branch'
-			);
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['worktree', 'add', '/worktrees/existing', 'existing-branch'],
-				'/main/repo'
-			);
-			expect(result).toEqual({
-				success: true,
-				created: true,
-				currentBranch: 'existing-branch',
-				requestedBranch: 'existing-branch',
-				branchMismatch: false,
-			});
-		});
-
-		it('should return existing worktree info when path already exists with same branch', async () => {
-			// Mock fs.access to succeed (path exists)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockResolvedValue(undefined);
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --is-inside-work-tree
-					stdout: 'true\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-common-dir
-					stdout: '/main/repo/.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-dir (main repo)
-					stdout: '.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --abbrev-ref HEAD
-					stdout: 'feature-branch\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!(
-				{} as any,
-				'/main/repo',
-				'/worktrees/feature',
-				'feature-branch'
-			);
-
-			expect(result).toEqual({
-				success: true,
-				created: false,
-				currentBranch: 'feature-branch',
-				requestedBranch: 'feature-branch',
-				branchMismatch: false,
-			});
-		});
-
-		it('should return branchMismatch when existing worktree has different branch', async () => {
-			// Mock fs.access to succeed (path exists)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockResolvedValue(undefined);
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --is-inside-work-tree
-					stdout: 'true\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-common-dir
-					stdout: '/main/repo/.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-dir (main repo)
-					stdout: '.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --abbrev-ref HEAD (different branch)
-					stdout: 'other-branch\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!(
-				{} as any,
-				'/main/repo',
-				'/worktrees/feature',
-				'feature-branch'
-			);
-
-			expect(result).toEqual({
-				success: true,
-				created: false,
+			},
+			{
+				label: 'should return branchMismatch when existing worktree has different branch',
 				currentBranch: 'other-branch',
-				requestedBranch: 'feature-branch',
 				branchMismatch: true,
+			},
+		])('$label', async ({ currentBranch, branchMismatch }) => {
+			vi.mocked(fsPromises.access).mockResolvedValue(undefined);
+			mockGitOnce(ok('true\n'), ok('/main/repo/.git\n'), ok('.git\n'), ok(`${currentBranch}\n`));
+
+			expect(
+				await invoke('git:worktreeSetup', '/main/repo', '/worktrees/feature', 'feature-branch')
+			).toEqual({
+				success: true,
+				created: false,
+				currentBranch,
+				requestedBranch: 'feature-branch',
+				branchMismatch,
 			});
 		});
 
 		it('should reject nested worktree path inside main repo', async () => {
-			const handler = handlers.get('git:worktreeSetup');
-			// Worktree path is inside the main repo
-			const result = await handler!(
-				{} as any,
-				'/main/repo',
-				'/main/repo/worktrees/feature',
-				'feature-branch'
-			);
-
-			expect(result).toEqual({
+			expect(
+				await invoke(
+					'git:worktreeSetup',
+					'/main/repo',
+					'/main/repo/worktrees/feature',
+					'feature-branch'
+				)
+			).toEqual({
 				success: false,
 				error:
 					'Worktree path cannot be inside the main repository. Please use a sibling directory (e.g., ../my-worktree) instead.',
@@ -2853,72 +2504,32 @@ export function Component() {
 		});
 
 		it('should fail when path exists but is not a git repo and not empty', async () => {
-			// Mock fs.access to succeed (path exists)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockResolvedValue(undefined);
+			vi.mocked(fsPromises.access).mockResolvedValue(undefined);
+			vi.mocked(fsPromises.readdir).mockResolvedValue(['file1.txt', 'file2.txt'] as any);
+			mockGitOnce(fail('fatal: not a git repository'));
 
-			// Mock readdir to return non-empty contents
-			vi.mocked(fsPromises.default.readdir).mockResolvedValue([
-				'file1.txt' as unknown as import('fs').Dirent,
-				'file2.txt' as unknown as import('fs').Dirent,
-			]);
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
-				// git rev-parse --is-inside-work-tree (not a git repo)
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!(
-				{} as any,
-				'/main/repo',
-				'/worktrees/existing',
-				'feature-branch'
-			);
-
-			expect(result).toEqual({
+			expect(
+				await invoke('git:worktreeSetup', '/main/repo', '/worktrees/existing', 'feature-branch')
+			).toEqual({
 				success: false,
 				error: 'Path exists but is not a git worktree or repository (and is not empty)',
 			});
 		});
 
 		it('should remove empty directory and create worktree', async () => {
-			// Mock fs.access to succeed (path exists)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockResolvedValue(undefined);
+			vi.mocked(fsPromises.access).mockResolvedValue(undefined);
+			vi.mocked(fsPromises.readdir).mockResolvedValue([]);
+			vi.mocked(fsPromises.rmdir).mockResolvedValue(undefined);
+			mockGitOnce(fail('fatal: not a git repository'), ok('abc123'), ok('Preparing worktree'));
 
-			// Mock readdir to return empty directory
-			vi.mocked(fsPromises.default.readdir).mockResolvedValue([]);
+			const result = await invoke(
+				'git:worktreeSetup',
+				'/main/repo',
+				'/worktrees/empty',
+				'feature-branch'
+			);
 
-			// Mock rmdir to succeed
-			vi.mocked(fsPromises.default.rmdir).mockResolvedValue(undefined);
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --is-inside-work-tree (not a git repo)
-					stdout: '',
-					stderr: 'fatal: not a git repository',
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch exists)
-					stdout: 'abc123',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git worktree add
-					stdout: 'Preparing worktree',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!({} as any, '/main/repo', '/worktrees/empty', 'feature-branch');
-
-			expect(fsPromises.default.rmdir).toHaveBeenCalledWith(expect.stringContaining('empty'));
+			expect(fsPromises.rmdir).toHaveBeenCalledWith(expect.stringContaining('empty'));
 			expect(result).toEqual({
 				success: true,
 				created: true,
@@ -2929,86 +2540,32 @@ export function Component() {
 		});
 
 		it('should fail when worktree belongs to a different repository', async () => {
-			// Mock fs.access to succeed (path exists)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockResolvedValue(undefined);
+			vi.mocked(fsPromises.access).mockResolvedValue(undefined);
+			mockGitOnce(ok('true\n'), ok('/different/repo/.git\n'), ok('.git\n'));
 
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --is-inside-work-tree
-					stdout: 'true\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-common-dir (different repo)
-					stdout: '/different/repo/.git\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --git-dir (main repo)
-					stdout: '.git\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!(
-				{} as any,
-				'/main/repo',
-				'/worktrees/feature',
-				'feature-branch'
-			);
-
-			expect(result).toEqual({
+			expect(
+				await invoke('git:worktreeSetup', '/main/repo', '/worktrees/feature', 'feature-branch')
+			).toEqual({
 				success: false,
 				error: 'Worktree path belongs to a different repository',
 			});
 		});
 
 		it('should recover when branch is already checked out at another worktree', async () => {
-			// fs.access is called twice:
-			//  1) for the requested /worktrees/feature path (must reject - doesn't exist)
-			//  2) for the recovered /existing/wt/feature-branch path (must resolve - does exist)
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockImplementation(async (p: any) => {
+			vi.mocked(fsPromises.access).mockImplementation(async (p: any) => {
 				if (String(p) === '/existing/wt/feature-branch') return undefined;
 				throw new Error('ENOENT');
 			});
+			mockGitOnce(
+				ok('abc123456789'),
+				fail("fatal: 'feature-branch' is already checked out at '/existing/wt/feature-branch'"),
+				ok(
+					'worktree /main/repo\nHEAD aaa\nbranch refs/heads/main\n\nworktree /existing/wt/feature-branch\nHEAD bbb\nbranch refs/heads/feature-branch\n'
+				)
+			);
 
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch exists)
-					stdout: 'abc123456789',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git worktree add fails because branch already attached elsewhere
-					stdout: '',
-					stderr: "fatal: 'feature-branch' is already checked out at '/existing/wt/feature-branch'",
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// findLocalWorktreeForBranch → git worktree list --porcelain
-					stdout: [
-						'worktree /main/repo',
-						'HEAD aaa',
-						'branch refs/heads/main',
-						'',
-						'worktree /existing/wt/feature-branch',
-						'HEAD bbb',
-						'branch refs/heads/feature-branch',
-						'',
-					].join('\n'),
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!(
-				{} as any,
+			const result = await invoke(
+				'git:worktreeSetup',
 				'/main/repo',
 				'/worktrees/feature',
 				'feature-branch'
@@ -3030,122 +2587,53 @@ export function Component() {
 			);
 		});
 
-		it('should fall through to error when porcelain returns a stale worktree path that no longer exists on disk', async () => {
-			// fs.access rejects → recovered path is stale, treat as no match
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockRejectedValue(new Error('ENOENT'));
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					stdout: 'abc123',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					stdout: '',
-					stderr: "fatal: 'feature-branch' is already checked out at '/stale/path'",
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// porcelain returns the stale path
-					stdout: [
-						'worktree /main/repo',
-						'HEAD aaa',
-						'branch refs/heads/main',
-						'',
-						'worktree /stale/path',
-						'HEAD bbb',
-						'branch refs/heads/feature-branch',
-						'',
-					].join('\n'),
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!(
-				{} as any,
-				'/main/repo',
-				'/worktrees/feature',
-				'feature-branch'
-			);
-
-			expect(result).toEqual({
-				success: false,
-				error: "fatal: 'feature-branch' is already checked out at '/stale/path'",
+		it.each([
+			{
+				label: 'should fail when the branch is checked out in the main repository itself (#2189)',
+				existingAccessPath: '/main/repo',
+				addStderr: "fatal: 'feature-branch' is already checked out at '/main/repo'",
+				porcelain: 'worktree /main/repo\nHEAD aaa\nbranch refs/heads/feature-branch\n',
+				expectAccessPath: null,
+			},
+			{
+				label:
+					'should fall through to error when porcelain returns a stale worktree path that no longer exists on disk',
+				existingAccessPath: null,
+				addStderr: "fatal: 'feature-branch' is already checked out at '/stale/path'",
+				porcelain:
+					'worktree /main/repo\nHEAD aaa\nbranch refs/heads/main\n\nworktree /stale/path\nHEAD bbb\nbranch refs/heads/feature-branch\n',
+				expectAccessPath: '/stale/path',
+			},
+			{
+				label:
+					'should still surface error when branch is "already used" but porcelain lookup yields no match',
+				existingAccessPath: null,
+				addStderr: "fatal: 'feature-branch' is already used by worktree at '/gone'",
+				porcelain: 'worktree /main/repo\nHEAD aaa\nbranch refs/heads/main\n',
+				expectAccessPath: null,
+			},
+		])('$label', async ({ existingAccessPath, addStderr, porcelain, expectAccessPath }) => {
+			vi.mocked(fsPromises.access).mockImplementation(async (p: any) => {
+				if (existingAccessPath && String(p) === existingAccessPath) return undefined;
+				throw new Error('ENOENT');
 			});
-			expect(fsPromises.default.access).toHaveBeenCalledWith('/stale/path');
-		});
+			mockGitOnce(ok('abc123'), fail(addStderr), ok(porcelain));
 
-		it('should still surface error when branch is "already used" but porcelain lookup yields no match', async () => {
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockRejectedValue(new Error('ENOENT'));
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch exists)
-					stdout: 'abc123',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git worktree add fails
-					stdout: '',
-					stderr: "fatal: 'feature-branch' is already used by worktree at '/gone'",
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// porcelain returns nothing matching
-					stdout: 'worktree /main/repo\nHEAD aaa\nbranch refs/heads/main\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!(
-				{} as any,
-				'/main/repo',
-				'/worktrees/feature',
-				'feature-branch'
-			);
-
-			expect(result).toEqual({
-				success: false,
-				error: "fatal: 'feature-branch' is already used by worktree at '/gone'",
-			});
+			expect(
+				await invoke('git:worktreeSetup', '/main/repo', '/worktrees/feature', 'feature-branch')
+			).toEqual({ success: false, error: addStderr });
+			if (expectAccessPath) {
+				expect(fsPromises.access).toHaveBeenCalledWith(expectAccessPath);
+			}
 		});
 
 		it('should surface unrelated git worktree creation failures unchanged', async () => {
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fsPromises.access).mockRejectedValue(new Error('ENOENT'));
+			mockGitOnce(fail('fatal: Needed a single revision'), fail('fatal: permission denied'));
 
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch doesn't exist)
-					stdout: '',
-					stderr: 'fatal: Needed a single revision',
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// git worktree add -b fails for an unrelated reason
-					stdout: '',
-					stderr: 'fatal: permission denied',
-					exitCode: 128,
-				});
-
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!(
-				{} as any,
-				'/main/repo',
-				'/worktrees/feature',
-				'feature-branch'
-			);
-
-			expect(result).toEqual({
-				success: false,
-				error: 'fatal: permission denied',
-			});
-			// porcelain lookup must NOT run for non-"already used" errors
+			expect(
+				await invoke('git:worktreeSetup', '/main/repo', '/worktrees/feature', 'feature-branch')
+			).toEqual({ success: false, error: 'fatal: permission denied' });
 			expect(execFile.execFileNoThrow).not.toHaveBeenCalledWith(
 				'git',
 				['worktree', 'list', '--porcelain'],
@@ -3153,68 +2641,43 @@ export function Component() {
 			);
 		});
 
-		// Issue #1506: `worktree:discovered` is broadcast to EVERY renderer - each
-		// Electron window and every connected web-desktop client - and each of them
-		// answers it by building a child agent with a fresh id. Only the renderer
-		// that asked for the worktree knows it is already creating that child, so
-		// the claim has to be recorded here, in the one process they all share.
 		it('marks the requested worktree path as created by Maestro', async () => {
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockRejectedValue(new Error('ENOENT'));
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					stdout: '',
-					stderr: 'fatal: Needed a single revision',
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					stdout: "Preparing worktree (new branch 'feature-branch')",
-					stderr: '',
-					exitCode: 0,
-				});
+			vi.mocked(fsPromises.access).mockRejectedValue(new Error('ENOENT'));
+			mockGitOnce(
+				fail('fatal: Needed a single revision'),
+				ok("Preparing worktree (new branch 'feature-branch')")
+			);
 
 			expect(isWorktreeCreatedByMaestro('/worktrees/feature')).toBe(false);
-
-			const handler = handlers.get('git:worktreeSetup');
-			await handler!({} as any, '/main/repo', '/worktrees/feature', 'feature-branch');
-
+			await invoke('git:worktreeSetup', '/main/repo', '/worktrees/feature', 'feature-branch');
 			expect(isWorktreeCreatedByMaestro(path.resolve('/main/repo', '/worktrees/feature'))).toBe(
 				true
 			);
 		});
 
 		it('resolves a relative worktree path from the main repository before marking it', async () => {
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fsPromises.access).mockRejectedValue(new Error('ENOENT'));
+			mockGitOnce(fail('missing branch'), ok('Preparing worktree'));
 
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({ stdout: '', stderr: 'missing branch', exitCode: 128 })
-				.mockResolvedValueOnce({ stdout: 'Preparing worktree', stderr: '', exitCode: 0 });
+			await invoke('git:worktreeSetup', '/main/repo', '../worktrees/feature', 'feature-branch');
 
-			const handler = handlers.get('git:worktreeSetup');
-			await handler!({} as any, '/main/repo', '../worktrees/feature', 'feature-branch');
-
-			const expectedPath = path.resolve('/main/repo', '../worktrees/feature');
-			expect(isWorktreeCreatedByMaestro(expectedPath)).toBe(true);
+			expect(isWorktreeCreatedByMaestro(path.resolve('/main/repo', '../worktrees/feature'))).toBe(
+				true
+			);
 			expect(isWorktreeCreatedByMaestro('../worktrees/feature')).toBe(false);
 		});
 
 		it('releases the requested path mark when setup fails', async () => {
-			const fsPromises = await import('fs/promises');
-			vi.mocked(fsPromises.default.access).mockRejectedValue(new Error('ENOENT'));
-			vi.mocked(fsPromises.default.realpath).mockResolvedValueOnce('/physical/worktrees');
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({ stdout: '', stderr: 'missing branch', exitCode: 128 })
-				.mockResolvedValueOnce({ stdout: '', stderr: 'fatal: permission denied', exitCode: 128 });
+			vi.mocked(fsPromises.access).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fsPromises.realpath).mockResolvedValueOnce('/physical/worktrees');
+			mockGitOnce(fail('missing branch'), fail('fatal: permission denied'));
 
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!(
-				{} as any,
+			const result = (await invoke(
+				'git:worktreeSetup',
 				'/main/repo',
 				'/worktrees/feature',
 				'feature-branch'
-			);
+			)) as any;
 
 			expect(result.success).toBe(false);
 			expect(isWorktreeCreatedByMaestro('/worktrees/feature')).toBe(false);
@@ -3222,48 +2685,35 @@ export function Component() {
 		});
 
 		it('marks the recovered existing path when the branch is already checked out', async () => {
-			const fsPromises = await import('fs/promises');
-			// The requested path must NOT exist (so we take the create branch), while
-			// the recovered path must exist (or the recovery treats it as stale).
-			vi.mocked(fsPromises.default.access).mockImplementation(async (target: any) => {
+			vi.mocked(fsPromises.access).mockImplementation(async (target: any) => {
 				if (String(target) === '/elsewhere/feature') return undefined as any;
 				throw new Error('ENOENT');
 			});
-			vi.mocked(fsPromises.default.realpath)
+			vi.mocked(fsPromises.realpath)
 				.mockResolvedValueOnce('/worktrees')
 				.mockResolvedValueOnce('/physical/elsewhere');
-
 			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args) => {
-				if (args?.includes('--verify')) {
-					return { stdout: 'abc123', stderr: '', exitCode: 0 };
-				}
+				if (args?.includes('--verify')) return ok('abc123');
 				if (args?.[0] === 'worktree' && args?.[1] === 'add') {
-					return {
-						stdout: '',
-						stderr: "fatal: 'feature-branch' is already used by worktree at '/elsewhere/feature'",
-						exitCode: 128,
-					};
+					return fail(
+						"fatal: 'feature-branch' is already used by worktree at '/elsewhere/feature'"
+					);
 				}
 				if (args?.[0] === 'worktree' && args?.[1] === 'list') {
-					return {
-						stdout: 'worktree /elsewhere/feature\nHEAD abc123\nbranch refs/heads/feature-branch\n',
-						stderr: '',
-						exitCode: 0,
-					};
+					return ok(
+						'worktree /main/repo\nHEAD aaa\nbranch refs/heads/main\n\nworktree /elsewhere/feature\nHEAD abc123\nbranch refs/heads/feature-branch\n'
+					);
 				}
-				return { stdout: '', stderr: '', exitCode: 0 };
+				return ok();
 			});
 
-			const handler = handlers.get('git:worktreeSetup');
-			const result = await handler!(
-				{} as any,
+			const result = (await invoke(
+				'git:worktreeSetup',
 				'/main/repo',
 				'/worktrees/feature',
 				'feature-branch'
-			);
+			)) as any;
 
-			// The caller opens the recovered path, so that is the one the watcher
-			// must stay quiet about.
 			expect(result.existingPath).toBe('/elsewhere/feature');
 			expect(isWorktreeCreatedByMaestro('/elsewhere/feature')).toBe(true);
 			expect(isWorktreeCreatedByMaestro('/physical/elsewhere/feature')).toBe(true);
@@ -3274,10 +2724,7 @@ export function Component() {
 		it('refuses without running git while the guard reports a blocker', async () => {
 			mockBranchSwitchBlocker.mockResolvedValue('Maestro has a turn running in this working tree.');
 
-			const handler = handlers.get('git:worktreeCheckout');
-			const result = await handler!({} as any, '/worktree/path', 'feature/x', false);
-
-			expect(result).toEqual({
+			expect(await invoke('git:worktreeCheckout', '/worktree/path', 'feature/x', false)).toEqual({
 				success: false,
 				hasUncommittedChanges: false,
 				error: 'Maestro has a turn running in this working tree.',
@@ -3285,309 +2732,160 @@ export function Component() {
 			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
 		});
 
-		it('should switch branch successfully in worktree', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git status --porcelain (no uncommitted changes)
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch exists)
-					stdout: 'abc123456789',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git checkout branchName
-					stdout: "Switched to branch 'feature-branch'",
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeCheckout');
-			const result = await handler!({} as any, '/worktree/path', 'feature-branch', false);
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['status', '--porcelain'],
-				'/worktree/path'
-			);
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['rev-parse', '--verify', 'feature-branch'],
-				'/worktree/path'
-			);
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['checkout', 'feature-branch'],
-				'/worktree/path'
-			);
-			expect(result).toEqual({
-				success: true,
-				hasUncommittedChanges: false,
-			});
-		});
-
-		it('should fail when worktree has uncommitted changes', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
-				// git status --porcelain (has uncommitted changes)
-				stdout: 'M  modified.ts\nA  added.ts\n?? untracked.ts\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:worktreeCheckout');
-			const result = await handler!({} as any, '/worktree/path', 'feature-branch', false);
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['status', '--porcelain'],
-				'/worktree/path'
-			);
-			expect(result).toEqual({
-				success: false,
-				hasUncommittedChanges: true,
-				error: 'Worktree has uncommitted changes. Please commit or stash them first.',
-			});
-		});
-
-		it('should fail when branch does not exist and createIfMissing is false', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git status --porcelain (no uncommitted changes)
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch doesn't exist)
-					stdout: '',
-					stderr: 'fatal: Needed a single revision',
-					exitCode: 128,
-				});
-
-			const handler = handlers.get('git:worktreeCheckout');
-			const result = await handler!({} as any, '/worktree/path', 'nonexistent-branch', false);
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
-			expect(result).toEqual({
-				success: false,
-				hasUncommittedChanges: false,
-				error: "Branch 'nonexistent-branch' does not exist",
-			});
-		});
-
-		it('should create branch when it does not exist and createIfMissing is true', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git status --porcelain (no uncommitted changes)
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch doesn't exist)
-					stdout: '',
-					stderr: 'fatal: Needed a single revision',
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// git checkout -b branchName
-					stdout: "Switched to a new branch 'new-feature'",
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeCheckout');
-			const result = await handler!({} as any, '/worktree/path', 'new-feature', true);
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['checkout', '-b', 'new-feature'],
-				'/worktree/path'
-			);
-			expect(result).toEqual({
-				success: true,
-				hasUncommittedChanges: false,
-			});
-		});
-
-		it('should fail when git status command fails', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
-				// git status --porcelain (command fails)
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:worktreeCheckout');
-			const result = await handler!({} as any, '/not/a/worktree', 'feature-branch', false);
-
-			expect(result).toEqual({
-				success: false,
-				hasUncommittedChanges: false,
-				error: 'Failed to check git status',
-			});
-		});
-
-		it('should fail when checkout command fails', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git status --porcelain (no uncommitted changes)
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch exists)
-					stdout: 'abc123',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git checkout fails
-					stdout: '',
-					stderr: "error: pathspec 'feature-branch' did not match any file(s) known to git",
-					exitCode: 1,
-				});
-
-			const handler = handlers.get('git:worktreeCheckout');
-			const result = await handler!({} as any, '/worktree/path', 'feature-branch', false);
-
-			expect(result).toEqual({
-				success: false,
-				hasUncommittedChanges: false,
-				error: "error: pathspec 'feature-branch' did not match any file(s) known to git",
-			});
-		});
-
-		it('should return fallback error when checkout fails without stderr', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git status --porcelain (no uncommitted changes)
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch exists)
-					stdout: 'abc123',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git checkout fails without stderr
-					stdout: '',
-					stderr: '',
-					exitCode: 1,
-				});
-
-			const handler = handlers.get('git:worktreeCheckout');
-			const result = await handler!({} as any, '/worktree/path', 'feature-branch', false);
-
-			expect(result).toEqual({
-				success: false,
-				hasUncommittedChanges: false,
-				error: 'Checkout failed',
-			});
-		});
-
-		it('should handle branch names with slashes', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git status --porcelain (no uncommitted changes)
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch exists)
-					stdout: 'abc123',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git checkout
-					stdout: "Switched to branch 'feature/my-awesome-feature'",
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeCheckout');
-			const result = await handler!(
-				{} as any,
-				'/worktree/path',
-				'feature/my-awesome-feature',
-				false
-			);
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['checkout', 'feature/my-awesome-feature'],
-				'/worktree/path'
-			);
-			expect(result).toEqual({
-				success: true,
-				hasUncommittedChanges: false,
-			});
-		});
-
-		it('should detect only whitespace in status as no uncommitted changes', async () => {
-			// Edge case: status with only whitespace should be treated as clean
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git status --porcelain (only whitespace/newlines)
-					stdout: '   \n  \n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify branchName (branch exists)
-					stdout: 'abc123',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git checkout
-					stdout: "Switched to branch 'main'",
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:worktreeCheckout');
-			const result = await handler!({} as any, '/worktree/path', 'main', false);
-
-			// The handler checks statusResult.stdout.trim().length > 0
-			// "   \n  \n".trim() = "" which has length 0, so no uncommitted changes
-			expect(result).toEqual({
-				success: true,
-				hasUncommittedChanges: false,
-			});
+		it.each([
+			{
+				label: 'should switch branch successfully in worktree',
+				cwd: '/worktree/path',
+				branch: 'feature-branch',
+				createIfMissing: false,
+				responses: [ok(), ok('abc123456789'), ok("Switched to branch 'feature-branch'")],
+				expectedCalls: [
+					['status', '--porcelain'],
+					['rev-parse', '--verify', 'feature-branch'],
+					['checkout', 'feature-branch'],
+				],
+				expected: { success: true, hasUncommittedChanges: false },
+			},
+			{
+				label: 'should fail when worktree has uncommitted changes',
+				cwd: '/worktree/path',
+				branch: 'feature-branch',
+				createIfMissing: false,
+				responses: [ok('M  modified.ts\nA  added.ts\n?? untracked.ts\n')],
+				expectedCalls: [['status', '--porcelain']],
+				expected: {
+					success: false,
+					hasUncommittedChanges: true,
+					error: 'Worktree has uncommitted changes. Please commit or stash them first.',
+				},
+			},
+			{
+				label: 'should fail when branch does not exist and createIfMissing is false',
+				cwd: '/worktree/path',
+				branch: 'nonexistent-branch',
+				createIfMissing: false,
+				responses: [ok(), fail('fatal: Needed a single revision')],
+				expectedCalls: [
+					['status', '--porcelain'],
+					['rev-parse', '--verify', 'nonexistent-branch'],
+				],
+				expected: {
+					success: false,
+					hasUncommittedChanges: false,
+					error: "Branch 'nonexistent-branch' does not exist",
+				},
+			},
+			{
+				label: 'should create branch when it does not exist and createIfMissing is true',
+				cwd: '/worktree/path',
+				branch: 'new-feature',
+				createIfMissing: true,
+				responses: [
+					ok(),
+					fail('fatal: Needed a single revision'),
+					ok("Switched to a new branch 'new-feature'"),
+				],
+				expectedCalls: [
+					['status', '--porcelain'],
+					['rev-parse', '--verify', 'new-feature'],
+					['checkout', '-b', 'new-feature'],
+				],
+				expected: { success: true, hasUncommittedChanges: false },
+			},
+			{
+				label: 'should fail when git status command fails',
+				cwd: '/not/a/worktree',
+				branch: 'feature-branch',
+				createIfMissing: false,
+				responses: [fail('fatal: not a git repository')],
+				expectedCalls: [['status', '--porcelain']],
+				expected: {
+					success: false,
+					hasUncommittedChanges: false,
+					error: 'Failed to check git status',
+				},
+			},
+			{
+				label: 'should fail when checkout command fails',
+				cwd: '/worktree/path',
+				branch: 'feature-branch',
+				createIfMissing: false,
+				responses: [
+					ok(),
+					ok('abc123'),
+					fail("error: pathspec 'feature-branch' did not match any file(s) known to git", 1),
+				],
+				expectedCalls: [
+					['status', '--porcelain'],
+					['rev-parse', '--verify', 'feature-branch'],
+					['checkout', 'feature-branch'],
+				],
+				expected: {
+					success: false,
+					hasUncommittedChanges: false,
+					error: "error: pathspec 'feature-branch' did not match any file(s) known to git",
+				},
+			},
+			{
+				label: 'should return fallback error when checkout fails without stderr',
+				cwd: '/worktree/path',
+				branch: 'feature-branch',
+				createIfMissing: false,
+				responses: [ok(), ok('abc123'), fail('', 1)],
+				expectedCalls: [
+					['status', '--porcelain'],
+					['rev-parse', '--verify', 'feature-branch'],
+					['checkout', 'feature-branch'],
+				],
+				expected: { success: false, hasUncommittedChanges: false, error: 'Checkout failed' },
+			},
+			{
+				label: 'should handle branch names with slashes',
+				cwd: '/worktree/path',
+				branch: 'feature/my-awesome-feature',
+				createIfMissing: false,
+				responses: [ok(), ok('abc123'), ok("Switched to branch 'feature/my-awesome-feature'")],
+				expectedCalls: [
+					['status', '--porcelain'],
+					['rev-parse', '--verify', 'feature/my-awesome-feature'],
+					['checkout', 'feature/my-awesome-feature'],
+				],
+				expected: { success: true, hasUncommittedChanges: false },
+			},
+			{
+				label: 'should detect only whitespace in status as no uncommitted changes',
+				cwd: '/worktree/path',
+				branch: 'main',
+				createIfMissing: false,
+				responses: [ok('   \n  \n'), ok('abc123'), ok("Switched to branch 'main'")],
+				expectedCalls: [
+					['status', '--porcelain'],
+					['rev-parse', '--verify', 'main'],
+					['checkout', 'main'],
+				],
+				expected: { success: true, hasUncommittedChanges: false },
+			},
+		])('$label', async ({ cwd, branch, createIfMissing, responses, expectedCalls, expected }) => {
+			mockGitOnce(...responses);
+			const result = await invoke('git:worktreeCheckout', cwd, branch, createIfMissing);
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(expectedCalls.length);
+			for (const args of expectedCalls) {
+				expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', args, cwd);
+			}
+			expect(result).toEqual(expected);
 		});
 	});
 
 	describe('git:createPR', () => {
-		it('should create PR successfully via gh CLI', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git push -u origin HEAD
-					stdout: 'Everything up-to-date',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// gh pr create
-					stdout: 'https://github.com/user/repo/pull/123',
-					stderr: '',
-					exitCode: 0,
-				});
+		const ENRICHED_PATH = expect.objectContaining({
+			PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+		});
 
-			const handler = handlers.get('git:createPR');
-			const result = await handler!(
-				{} as any,
+		it('should create PR successfully via gh CLI', async () => {
+			mockGitOnce(ok('Everything up-to-date'), ok('https://github.com/user/repo/pull/123'));
+
+			const result = await invoke(
+				'git:createPR',
 				'/worktree/path',
 				'main',
 				'Add new feature',
@@ -3598,7 +2896,7 @@ export function Component() {
 				'git',
 				['push', '-u', 'origin', 'HEAD'],
 				'/worktree/path',
-				expect.objectContaining({ PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' })
+				ENRICHED_PATH
 			);
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'gh',
@@ -3613,125 +2911,54 @@ export function Component() {
 					'This PR adds a new feature',
 				],
 				'/worktree/path',
-				expect.objectContaining({ PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' })
+				ENRICHED_PATH
 			);
-			expect(result).toEqual({
-				success: true,
-				prUrl: 'https://github.com/user/repo/pull/123',
-			});
+			expect(result).toEqual({ success: true, prUrl: 'https://github.com/user/repo/pull/123' });
 		});
 
-		it('should return error when gh CLI is not installed', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git push -u origin HEAD
-					stdout: 'Everything up-to-date',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// gh pr create fails - not installed
-					stdout: '',
-					stderr: 'command not found: gh',
-					exitCode: 127,
-				});
-
-			const handler = handlers.get('git:createPR');
-			const result = await handler!({} as any, '/worktree/path', 'main', 'Title', 'Body');
-
-			expect(result).toEqual({
+		it.each([
+			{
+				label: 'should return error when gh CLI is not installed',
+				ghResponse: fail('command not found: gh', 127),
+				expectedError: 'GitHub CLI (gh) is not installed. Please install it to create PRs.',
+			},
+			{
+				label: 'should return error when gh is not recognized',
+				ghResponse: fail("'gh' is not recognized as an internal or external command", 1),
+				expectedError: 'GitHub CLI (gh) is not installed. Please install it to create PRs.',
+			},
+			{
+				label: 'should return error when gh pr create fails',
+				ghResponse: fail('pull request already exists for branch feature-branch', 1),
+				expectedError: 'pull request already exists for branch feature-branch',
+			},
+			{
+				label: 'should return fallback error when gh fails without stderr',
+				ghResponse: fail('', 1),
+				expectedError: 'Failed to create PR',
+			},
+		])('$label', async ({ ghResponse, expectedError }) => {
+			mockGitOnce(ok('Everything up-to-date'), ghResponse);
+			expect(await invoke('git:createPR', '/worktree/path', 'main', 'Title', 'Body')).toEqual({
 				success: false,
-				error: 'GitHub CLI (gh) is not installed. Please install it to create PRs.',
-			});
-		});
-
-		it('should return error when gh is not recognized', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git push -u origin HEAD
-					stdout: 'Everything up-to-date',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// gh pr create fails - not recognized (Windows)
-					stdout: '',
-					stderr: "'gh' is not recognized as an internal or external command",
-					exitCode: 1,
-				});
-
-			const handler = handlers.get('git:createPR');
-			const result = await handler!({} as any, '/worktree/path', 'main', 'Title', 'Body');
-
-			expect(result).toEqual({
-				success: false,
-				error: 'GitHub CLI (gh) is not installed. Please install it to create PRs.',
+				error: expectedError,
 			});
 		});
 
 		it('should return error when push fails', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
-				// git push -u origin HEAD fails
-				stdout: '',
-				stderr: 'fatal: unable to access remote repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:createPR');
-			const result = await handler!({} as any, '/worktree/path', 'main', 'Title', 'Body');
-
-			expect(result).toEqual({
+			mockGitOnce(fail('fatal: unable to access remote repository'));
+			expect(await invoke('git:createPR', '/worktree/path', 'main', 'Title', 'Body')).toEqual({
 				success: false,
 				error: 'Failed to push branch: fatal: unable to access remote repository',
 			});
 		});
 
-		it('should return error when gh pr create fails', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git push -u origin HEAD
-					stdout: 'Everything up-to-date',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// gh pr create fails with generic error
-					stdout: '',
-					stderr: 'pull request already exists for branch feature-branch',
-					exitCode: 1,
-				});
-
-			const handler = handlers.get('git:createPR');
-			const result = await handler!({} as any, '/worktree/path', 'main', 'Title', 'Body');
-
-			expect(result).toEqual({
-				success: false,
-				error: 'pull request already exists for branch feature-branch',
-			});
-		});
-
 		it('should use custom gh path when provided', async () => {
-			// Mock resolveGhPath to return the custom path
-			const cliDetection = await import('../../../../main/utils/cliDetection');
 			vi.mocked(cliDetection.resolveGhPath).mockResolvedValue('/opt/homebrew/bin/gh');
+			mockGitOnce(ok('Everything up-to-date'), ok('https://github.com/user/repo/pull/456'));
 
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git push -u origin HEAD
-					stdout: 'Everything up-to-date',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// gh pr create with custom path
-					stdout: 'https://github.com/user/repo/pull/456',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:createPR');
-			const result = await handler!(
-				{} as any,
+			const result = await invoke(
+				'git:createPR',
 				'/worktree/path',
 				'main',
 				'Title',
@@ -3744,301 +2971,290 @@ export function Component() {
 				'/opt/homebrew/bin/gh',
 				['pr', 'create', '--base', 'main', '--title', 'Title', '--body', 'Body'],
 				'/worktree/path',
-				expect.objectContaining({ PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin' })
+				ENRICHED_PATH
 			);
-			expect(result).toEqual({
-				success: true,
-				prUrl: 'https://github.com/user/repo/pull/456',
-			});
+			expect(result).toEqual({ success: true, prUrl: 'https://github.com/user/repo/pull/456' });
 		});
 
 		it('should proceed without enriched PATH when getShellPath rejects', async () => {
-			// Force getShellPath to reject
-			const shellPathModule = await import('../../../../main/runtime/getShellPath');
 			vi.mocked(shellPathModule.getShellPath).mockRejectedValueOnce(
 				new Error('Shell exited with code 1')
 			);
+			mockGitOnce(ok('Everything up-to-date'), ok('https://github.com/user/repo/pull/789'));
 
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git push -u origin HEAD
-					stdout: 'Everything up-to-date',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// gh pr create
-					stdout: 'https://github.com/user/repo/pull/789',
-					stderr: '',
-					exitCode: 0,
-				});
+			const result = await invoke('git:createPR', '/worktree/path', 'main', 'Title', 'Body');
 
-			const handler = handlers.get('git:createPR');
-			const result = await handler!({} as any, '/worktree/path', 'main', 'Title', 'Body');
-
-			// Both subprocess calls should proceed with undefined env (default)
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'git',
 				['push', '-u', 'origin', 'HEAD'],
 				'/worktree/path',
 				undefined
 			);
-			expect(result).toEqual({
-				success: true,
-				prUrl: 'https://github.com/user/repo/pull/789',
-			});
+			expect(result).toEqual({ success: true, prUrl: 'https://github.com/user/repo/pull/789' });
 		});
 
-		it('should return fallback error when gh fails without stderr', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git push -u origin HEAD
-					stdout: 'Everything up-to-date',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// gh pr create fails without stderr
-					stdout: '',
-					stderr: '',
-					exitCode: 1,
+		describe('on an SSH remote', () => {
+			const sshRemote = {
+				id: 'ssh-remote-123',
+				name: 'devbox',
+				enabled: true,
+				host: 'devbox.example.com',
+				port: 22,
+			};
+
+			beforeEach(() => {
+				mockSettingsStore.get.mockReturnValue([sshRemote]);
+			});
+
+			it('pushes and runs gh pr create on the remote, never locally', async () => {
+				vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(ok());
+				vi.mocked(sshCommandBuilder.buildSshCommand).mockResolvedValueOnce({
+					command: 'ssh',
+					args: ['devbox.example.com', 'gh pr create'],
 				});
+				mockGitOnce(ok('https://github.com/user/repo/pull/7\n'));
 
-			const handler = handlers.get('git:createPR');
-			const result = await handler!({} as any, '/worktree/path', 'main', 'Title', 'Body');
+				const result = await invoke(
+					'git:createPR',
+					'/home/user/worktrees/repo/feature',
+					'main',
+					'Title',
+					'Body',
+					'/opt/homebrew/bin/gh',
+					'ssh-remote-123'
+				);
 
-			expect(result).toEqual({
-				success: false,
-				error: 'Failed to create PR',
+				expect(remoteGit.execGitRemote).toHaveBeenCalledWith(['push', '-u', 'origin', 'HEAD'], {
+					sshRemote,
+					remoteCwd: '/home/user/worktrees/repo/feature',
+				});
+				expect(sshCommandBuilder.buildSshCommand).toHaveBeenCalledWith(sshRemote, {
+					command: 'gh',
+					args: ['pr', 'create', '--base', 'main', '--title', 'Title', '--body-file', '-'],
+					cwd: '/home/user/worktrees/repo/feature',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+				expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+					'ssh',
+					['devbox.example.com', 'gh pr create'],
+					undefined,
+					{ input: 'Body' }
+				);
+				expect(result).toEqual({ success: true, prUrl: 'https://github.com/user/repo/pull/7' });
+			});
+
+			it('stops before gh when the remote push fails', async () => {
+				vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(fail('rejected', 1));
+
+				const result = await invoke(
+					'git:createPR',
+					'/home/user/worktrees/repo/feature',
+					'main',
+					'Title',
+					'Body',
+					undefined,
+					'ssh-remote-123'
+				);
+
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+				expect(result).toEqual({ success: false, error: 'Failed to push branch: rejected' });
+			});
+
+			it('names the remote when gh is missing there', async () => {
+				vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(ok());
+				mockGitOnce(fail('sh: 1: gh: command not found', 127));
+
+				expect(
+					await invoke(
+						'git:createPR',
+						'/home/user/worktrees/repo/feature',
+						'main',
+						'Title',
+						'Body',
+						undefined,
+						'ssh-remote-123'
+					)
+				).toEqual({
+					success: false,
+					error:
+						'GitHub CLI (gh) is not installed on devbox. Please install it there to create PRs.',
+				});
+			});
+
+			it('reports an unknown SSH remote without running anything', async () => {
+				const result = await invoke(
+					'git:createPR',
+					'/home/user/worktrees/repo/feature',
+					'main',
+					'Title',
+					'Body',
+					undefined,
+					'missing-remote'
+				);
+
+				expect(remoteGit.execGitRemote).not.toHaveBeenCalled();
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+				expect(result).toEqual({ success: false, error: 'SSH remote not found: missing-remote' });
 			});
 		});
 	});
 
 	describe('git:checkGhCli', () => {
-		beforeEach(async () => {
-			// Reset the cached gh status before each test
-			const cliDetection = await import('../../../../main/utils/cliDetection');
+		const EXPANDED_ENV = { PATH: '/expanded/path:/usr/bin' };
+
+		beforeEach(() => {
 			vi.mocked(cliDetection.getCachedGhStatus).mockReturnValue(null);
-			// Reset resolveGhPath to return 'gh' by default
 			vi.mocked(cliDetection.resolveGhPath).mockResolvedValue('gh');
 		});
 
-		it('should return installed: true and authenticated: true when gh is installed and authed', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// gh --version
-					stdout:
-						'gh version 2.40.1 (2024-01-15)\nhttps://github.com/cli/cli/releases/tag/v2.40.1\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// gh auth status
-					stdout: 'github.com\n  ✓ Logged in to github.com account username (keyring)\n',
-					stderr: '',
-					exitCode: 0,
+		describe('with an SSH remote', () => {
+			const sshRemote = { id: 'ssh-remote-123', name: 'devbox', host: 'devbox.example.com' };
+
+			beforeEach(() => {
+				mockSettingsStore.get.mockReturnValue([sshRemote]);
+			});
+
+			it('runs both probes on the remote, where gh pr create runs', async () => {
+				vi.mocked(sshCommandBuilder.buildSshCommand).mockResolvedValue({
+					command: 'ssh',
+					args: ['devbox.example.com', 'gh'],
 				});
+				mockGitOnce(ok('gh version 2.40.1'), fail('not logged in', 1));
 
-			const handler = handlers.get('git:checkGhCli');
-			const result = await handler!({} as any);
+				const result = await invoke('git:checkGhCli', undefined, 'ssh-remote-123');
 
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('gh', ['--version'], undefined, {
-				PATH: '/expanded/path:/usr/bin',
+				expect(sshCommandBuilder.buildSshCommand).toHaveBeenCalledWith(sshRemote, {
+					command: 'gh',
+					args: ['--version'],
+				});
+				expect(sshCommandBuilder.buildSshCommand).toHaveBeenCalledWith(sshRemote, {
+					command: 'gh',
+					args: ['auth', 'status'],
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalledWith(
+					'gh',
+					expect.anything(),
+					expect.anything(),
+					expect.anything()
+				);
+				expect(cliDetection.setCachedGhStatus).not.toHaveBeenCalled();
+				expect(result).toEqual({ installed: true, authenticated: false });
 			});
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('gh', ['auth', 'status'], undefined, {
-				PATH: '/expanded/path:/usr/bin',
-			});
-			expect(result).toEqual({
-				installed: true,
-				authenticated: true,
+
+			it('reads a remote without gh as not installed', async () => {
+				mockGitOnce(fail('gh: command not found', 127));
+				const result = await invoke('git:checkGhCli', undefined, 'ssh-remote-123');
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+				expect(result).toEqual({ installed: false, authenticated: false });
 			});
 		});
 
-		it('should return installed: false when gh is not installed', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
-				// gh --version fails
-				stdout: '',
-				stderr: 'command not found: gh',
-				exitCode: 127,
-			});
-
-			const handler = handlers.get('git:checkGhCli');
-			const result = await handler!({} as any);
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('gh', ['--version'], undefined, {
-				PATH: '/expanded/path:/usr/bin',
-			});
-			expect(result).toEqual({
-				installed: false,
-				authenticated: false,
-			});
-		});
-
-		it('should return installed: true and authenticated: false when gh is installed but not authed', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// gh --version
-					stdout: 'gh version 2.40.1 (2024-01-15)\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// gh auth status - not authenticated
-					stdout: '',
-					stderr: 'You are not logged into any GitHub hosts. Run gh auth login to authenticate.',
-					exitCode: 1,
-				});
-
-			const handler = handlers.get('git:checkGhCli');
-			const result = await handler!({} as any);
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('gh', ['--version'], undefined, {
-				PATH: '/expanded/path:/usr/bin',
-			});
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith('gh', ['auth', 'status'], undefined, {
-				PATH: '/expanded/path:/usr/bin',
-			});
-			expect(result).toEqual({
-				installed: true,
-				authenticated: false,
-			});
+		it.each([
+			{
+				label:
+					'should return installed: true and authenticated: true when gh is installed and authed',
+				responses: [ok('gh version 2.40.1\n'), ok('github.com\n  Logged in\n')],
+				expectedCalls: 2,
+				expected: { installed: true, authenticated: true },
+			},
+			{
+				label: 'should return installed: false when gh is not installed',
+				responses: [fail('command not found: gh', 127)],
+				expectedCalls: 1,
+				expected: { installed: false, authenticated: false },
+			},
+			{
+				label:
+					'should return installed: true and authenticated: false when gh is installed but not authed',
+				responses: [
+					ok('gh version 2.40.1\n'),
+					fail('You are not logged into any GitHub hosts.', 1),
+				],
+				expectedCalls: 2,
+				expected: { installed: true, authenticated: false },
+			},
+		])('$label', async ({ responses, expectedCalls, expected }) => {
+			mockGitOnce(...responses);
+			const result = await invoke('git:checkGhCli');
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(expectedCalls);
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+				'gh',
+				['--version'],
+				undefined,
+				EXPANDED_ENV
+			);
+			if (expectedCalls === 2) {
+				expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+					'gh',
+					['auth', 'status'],
+					undefined,
+					EXPANDED_ENV
+				);
+			}
+			expect(result).toEqual(expected);
 		});
 
 		it('should use cached result when available and no custom ghPath', async () => {
-			const cliDetection = await import('../../../../main/utils/cliDetection');
 			vi.mocked(cliDetection.getCachedGhStatus).mockReturnValue({
 				installed: true,
 				authenticated: true,
 			});
 
-			const handler = handlers.get('git:checkGhCli');
-			const result = await handler!({} as any);
+			const result = await invoke('git:checkGhCli');
 
-			// Should not call execFileNoThrow because cached result is used
 			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
-			// The verdict is keyed by the resolved command, not shared across binaries.
 			expect(cliDetection.getCachedGhStatus).toHaveBeenCalledWith('gh');
-			expect(result).toEqual({
-				installed: true,
-				authenticated: true,
-			});
+			expect(result).toEqual({ installed: true, authenticated: true });
 		});
 
 		it('should bypass cache when custom ghPath is provided', async () => {
-			const cliDetection = await import('../../../../main/utils/cliDetection');
-			// Cache has a result
 			vi.mocked(cliDetection.getCachedGhStatus).mockReturnValue({
 				installed: true,
 				authenticated: true,
 			});
-			// Custom path resolved
 			vi.mocked(cliDetection.resolveGhPath).mockResolvedValue('/opt/homebrew/bin/gh');
+			mockGitOnce(ok('gh version 2.40.1\n'), fail('Not logged in', 1));
 
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// gh --version
-					stdout: 'gh version 2.40.1\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// gh auth status - not authenticated
-					stdout: '',
-					stderr: 'Not logged in',
-					exitCode: 1,
-				});
+			const result = await invoke('git:checkGhCli', '/opt/homebrew/bin/gh');
 
-			const handler = handlers.get('git:checkGhCli');
-			const result = await handler!({} as any, '/opt/homebrew/bin/gh');
-
-			// Should bypass cache and check with custom path
 			expect(cliDetection.resolveGhPath).toHaveBeenCalledWith('/opt/homebrew/bin/gh');
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'/opt/homebrew/bin/gh',
 				['--version'],
 				undefined,
-				{ PATH: '/expanded/path:/usr/bin' }
+				EXPANDED_ENV
 			);
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'/opt/homebrew/bin/gh',
 				['auth', 'status'],
 				undefined,
-				{ PATH: '/expanded/path:/usr/bin' }
+				EXPANDED_ENV
 			);
-			expect(result).toEqual({
-				installed: true,
-				authenticated: false,
-			});
+			expect(result).toEqual({ installed: true, authenticated: false });
 		});
 
 		it('should cache result when checking without custom ghPath', async () => {
-			const cliDetection = await import('../../../../main/utils/cliDetection');
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// gh --version
-					stdout: 'gh version 2.40.1\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// gh auth status
-					stdout: 'Logged in\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:checkGhCli');
-			await handler!({} as any);
-
-			// Should cache the result
+			mockGitOnce(ok('gh version 2.40.1\n'), ok('Logged in\n'));
+			await invoke('git:checkGhCli');
 			expect(cliDetection.setCachedGhStatus).toHaveBeenCalledWith('gh', true, true);
 		});
 
 		it('should not cache result when using custom ghPath', async () => {
-			const cliDetection = await import('../../../../main/utils/cliDetection');
 			vi.mocked(cliDetection.resolveGhPath).mockResolvedValue('/custom/path/gh');
-
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// gh --version
-					stdout: 'gh version 2.40.1\n',
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// gh auth status
-					stdout: 'Logged in\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:checkGhCli');
-			await handler!({} as any, '/custom/path/gh');
-
-			// Should NOT cache when custom path is used
+			mockGitOnce(ok('gh version 2.40.1\n'), ok('Logged in\n'));
+			await invoke('git:checkGhCli', '/custom/path/gh');
 			expect(cliDetection.setCachedGhStatus).not.toHaveBeenCalled();
 		});
 	});
 
 	describe('git:createGist', () => {
-		// The gist call passes BOTH the gist body on stdin and the expanded PATH,
-		// which only works via the structured option object. Dropping either one
-		// breaks it silently: no env means a gh shim cannot reach its parent tool,
-		// and no input means an empty gist.
 		it('sends the content on stdin AND the expanded env', async () => {
-			const cliDetection = await import('../../../../main/utils/cliDetection');
 			vi.mocked(cliDetection.resolveGhPath).mockResolvedValue('gh');
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
-				stdout: 'https://gist.github.com/user/abc123\n',
-				stderr: '',
-				exitCode: 0,
-			});
+			mockGitOnce(ok('https://gist.github.com/user/abc123\n'));
 
-			const handler = handlers.get('git:createGist');
-			const result = await handler!(
-				{} as any,
+			const result = await invoke(
+				'git:createGist',
 				'log.txt',
 				'gist body contents',
 				'a description',
@@ -4051,23 +3267,14 @@ export function Component() {
 				undefined,
 				{ input: 'gist body contents', env: { PATH: '/expanded/path:/usr/bin' } }
 			);
-			expect(result).toEqual({
-				success: true,
-				gistUrl: 'https://gist.github.com/user/abc123',
-			});
+			expect(result).toEqual({ success: true, gistUrl: 'https://gist.github.com/user/abc123' });
 		});
 
 		it('honors a custom ghPath', async () => {
-			const cliDetection = await import('../../../../main/utils/cliDetection');
 			vi.mocked(cliDetection.resolveGhPath).mockResolvedValue('/custom/bin/gh');
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
-				stdout: 'https://gist.github.com/user/def456\n',
-				stderr: '',
-				exitCode: 0,
-			});
+			mockGitOnce(ok('https://gist.github.com/user/def456\n'));
 
-			const handler = handlers.get('git:createGist');
-			await handler!({} as any, 'log.txt', 'body', '', false, '/custom/bin/gh');
+			await invoke('git:createGist', 'log.txt', 'body', '', false, '/custom/bin/gh');
 
 			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
 				'/custom/bin/gh',
@@ -4152,231 +3359,207 @@ export function Component() {
 	});
 
 	describe('git:getDefaultBranch', () => {
-		it('should return branch from remote when HEAD branch is available', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
-				// git remote show origin
-				stdout: `* remote origin
-  Fetch URL: git@github.com:user/repo.git
-  Push  URL: git@github.com:user/repo.git
-  HEAD branch: main
-  Remote branches:
-    develop tracked
-    main    tracked`,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:getDefaultBranch');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['remote', 'show', 'origin'],
-				'/test/repo'
+		it('should detect the default branch on the SSH remote by querying ls-remote --symref origin HEAD first', async () => {
+			mockSettingsStore.get.mockReturnValue([
+				{
+					id: 'ssh-remote-123',
+					name: 'devbox',
+					enabled: true,
+					host: 'devbox.example.com',
+					port: 22,
+				},
+			]);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(
+				ok('ref: refs/heads/master\tHEAD\nabc123\tHEAD\n')
 			);
-			// createIpcHandler wraps with success: true
-			expect(result).toEqual({
+
+			const result = await invoke('git:getDefaultBranch', '/home/dev/repo', 'ssh-remote-123');
+
+			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(
+				['ls-remote', '--symref', 'origin', 'HEAD'],
+				{
+					sshRemote: expect.objectContaining({ id: 'ssh-remote-123' }),
+					remoteCwd: '/home/dev/repo',
+				}
+			);
+			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+			expect(result).toEqual({ success: true, branch: 'master' });
+
+			// Second call within 60s TTL returns cached branch without another SSH call.
+			const cachedResult = await invoke('git:getDefaultBranch', '/home/dev/repo', 'ssh-remote-123');
+			expect(cachedResult).toEqual({ success: true, branch: 'master' });
+			expect(remoteGit.execGitRemote).toHaveBeenCalledTimes(1);
+		});
+
+		it('falls back in 1 batched SSH shell call when remote ls-remote fails without caching the offline guess', async () => {
+			mockSettingsStore.get.mockReturnValue([
+				{
+					id: 'ssh-remote-123',
+					name: 'devbox',
+					enabled: true,
+					host: 'devbox.example.com',
+					port: 22,
+				},
+			]);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(fail('fatal: unable to access'));
+			vi.mocked(remoteGit.execShellRemote).mockResolvedValueOnce(ok('SYM:origin/main\n'));
+
+			const result = await invoke('git:getDefaultBranch', '/home/dev/repo', 'ssh-remote-123');
+			expect(result).toEqual({ success: true, branch: 'main' });
+			expect(remoteGit.execShellRemote).toHaveBeenCalledTimes(1);
+
+			// Next call after reconnect must query origin live rather than returning cached fallback.
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(
+				ok('ref: refs/heads/trunk\tHEAD\nabc123\tHEAD\n')
+			);
+			const reconnected = await invoke('git:getDefaultBranch', '/home/dev/repo', 'ssh-remote-123');
+			expect(reconnected).toEqual({ success: true, branch: 'trunk' });
+		});
+
+		it.each([
+			{
+				label:
+					'should query ls-remote --symref origin HEAD first so renamed default branches are picked up',
+				responses: [ok('ref: refs/heads/main\tHEAD\nabc123\tHEAD\n')],
+				expectedCalls: [['ls-remote', '--symref', 'origin', 'HEAD']],
+				expected: { success: true, branch: 'main' },
+			},
+			{
+				label: 'should fall back to local symbolic-ref when ls-remote fails (offline)',
+				responses: [fail('fatal: unable to access remote'), ok('origin/main\n')],
+				expectedCalls: [
+					['ls-remote', '--symref', 'origin', 'HEAD'],
+					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+				],
+				expected: { success: true, branch: 'main' },
+			},
+			{
+				label: 'should return master when remote reports master as HEAD branch',
+				responses: [ok('ref: refs/heads/master\tHEAD\nabc123\tHEAD\n')],
+				expectedCalls: [['ls-remote', '--symref', 'origin', 'HEAD']],
+				expected: { success: true, branch: 'master' },
+			},
+			{
+				label:
+					'should fallback to main branch when remote and symbolic-ref fail but main exists locally',
+				responses: [
+					fail('fatal: unable to access remote'),
+					fail('fatal: not a symbolic ref'),
+					ok('abc123def456\n'),
+				],
+				expectedCalls: [
+					['ls-remote', '--symref', 'origin', 'HEAD'],
+					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+					['rev-parse', '--verify', 'main'],
+				],
+				expected: { success: true, branch: 'main' },
+			},
+			{
+				label: 'should fallback to master branch when remote, symbolic-ref, and main fail',
+				responses: [
+					fail('fatal: unable to access remote'),
+					fail('fatal: not a symbolic ref'),
+					fail('fatal: Needed a single revision'),
+					ok('abc123def456\n'),
+				],
+				expectedCalls: [
+					['ls-remote', '--symref', 'origin', 'HEAD'],
+					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+					['rev-parse', '--verify', 'master'],
+				],
+				expected: { success: true, branch: 'master' },
+			},
+			{
+				label:
+					'should return error when neither main nor master exist and remote/symbolic-ref fail',
+				responses: [
+					fail('fatal: no remote'),
+					fail('fatal: not a symbolic ref'),
+					fail('fatal: Needed a single revision'),
+					fail('fatal: Needed a single revision'),
+				],
+				expectedCalls: [['ls-remote', '--symref', 'origin', 'HEAD']],
+				expected: { success: false, error: 'Error: Could not determine default branch' },
+			},
+			{
+				label: 'should handle custom default branch names from remote',
+				responses: [ok('ref: refs/heads/develop\tHEAD\nabc123\tHEAD\n')],
+				expectedCalls: [['ls-remote', '--symref', 'origin', 'HEAD']],
+				expected: { success: true, branch: 'develop' },
+			},
+			{
+				label: 'should fallback when remote output does not contain symref HEAD line',
+				responses: [ok('abc123\tHEAD\n'), fail('fatal: not a symbolic ref'), ok('abc123\n')],
+				expectedCalls: [
+					['ls-remote', '--symref', 'origin', 'HEAD'],
+					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+					['rev-parse', '--verify', 'main'],
+				],
+				expected: { success: true, branch: 'main' },
+			},
+		])('$label', async ({ responses, expectedCalls, expected }) => {
+			mockGitOnce(...responses);
+			const result = await invoke('git:getDefaultBranch', '/test/repo');
+			for (const args of expectedCalls) {
+				expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', args, '/test/repo');
+			}
+			expect(result).toEqual(expected);
+		});
+
+		it('does not cache local offline fallback guesses so reconnecting immediately picks up origin HEAD', async () => {
+			mockGitOnce(
+				fail('fatal: unable to access remote'),
+				fail('fatal: not a symbolic ref'),
+				ok('abc123\n')
+			);
+			expect(await invoke('git:getDefaultBranch', '/test/offline-repo')).toEqual({
 				success: true,
 				branch: 'main',
 			});
-		});
 
-		it('should return master when remote reports master as HEAD branch', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
-				// git remote show origin
-				stdout: `* remote origin
-  Fetch URL: git@github.com:user/repo.git
-  Push  URL: git@github.com:user/repo.git
-  HEAD branch: master
-  Remote branches:
-    master tracked`,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:getDefaultBranch');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
+			mockGitOnce(ok('ref: refs/heads/trunk\tHEAD\nabc123\tHEAD\n'));
+			expect(await invoke('git:getDefaultBranch', '/test/offline-repo')).toEqual({
 				success: true,
-				branch: 'master',
+				branch: 'trunk',
 			});
 		});
 
-		it('should fallback to main branch when remote check fails but main exists locally', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git remote show origin - fails (no remote or network error)
-					stdout: '',
-					stderr: 'fatal: unable to access remote',
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify main - succeeds
-					stdout: 'abc123def456\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:getDefaultBranch');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['remote', 'show', 'origin'],
-				'/test/repo'
-			);
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['rev-parse', '--verify', 'main'],
-				'/test/repo'
-			);
-			expect(result).toEqual({
+		it('allows bypassing the TTL cache with bypassCache: true for live PR creation checks', async () => {
+			mockGitOnce(ok('ref: refs/heads/main\tHEAD\nabc123\tHEAD\n'));
+			expect(await invoke('git:getDefaultBranch', '/test/pr-repo')).toEqual({
 				success: true,
 				branch: 'main',
 			});
-		});
 
-		it('should fallback to master branch when remote fails and main does not exist', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git remote show origin - fails
-					stdout: '',
-					stderr: 'fatal: unable to access remote',
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify main - fails (main doesn't exist)
-					stdout: '',
-					stderr: 'fatal: Needed a single revision',
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify master - succeeds
-					stdout: 'abc123def456\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:getDefaultBranch');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['rev-parse', '--verify', 'master'],
-				'/test/repo'
-			);
-			expect(result).toEqual({
+			mockGitOnce(ok('ref: refs/heads/release\tHEAD\ndef456\tHEAD\n'));
+			expect(
+				await invoke('git:getDefaultBranch', '/test/pr-repo', undefined, { bypassCache: true })
+			).toEqual({
 				success: true,
-				branch: 'master',
-			});
-		});
-
-		it('should return error when neither main nor master exist and remote fails', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git remote show origin - fails
-					stdout: '',
-					stderr: 'fatal: no remote',
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify main - fails
-					stdout: '',
-					stderr: 'fatal: Needed a single revision',
-					exitCode: 128,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify master - fails
-					stdout: '',
-					stderr: 'fatal: Needed a single revision',
-					exitCode: 128,
-				});
-
-			const handler = handlers.get('git:getDefaultBranch');
-			const result = await handler!({} as any, '/test/repo');
-
-			// createIpcHandler wraps error with success: false and error prefix
-			expect(result).toEqual({
-				success: false,
-				error: 'Error: Could not determine default branch',
-			});
-		});
-
-		it('should handle custom default branch names from remote', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValueOnce({
-				// git remote show origin - with custom default branch
-				stdout: `* remote origin
-  Fetch URL: git@github.com:user/repo.git
-  HEAD branch: develop
-  Remote branches:
-    develop tracked`,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:getDefaultBranch');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
-				success: true,
-				branch: 'develop',
-			});
-		});
-
-		it('should fallback when remote output does not contain HEAD branch line', async () => {
-			vi.mocked(execFile.execFileNoThrow)
-				.mockResolvedValueOnce({
-					// git remote show origin - succeeds but no HEAD branch line
-					stdout: `* remote origin
-  Fetch URL: git@github.com:user/repo.git
-  Push  URL: git@github.com:user/repo.git
-  Remote branches:
-    main tracked`,
-					stderr: '',
-					exitCode: 0,
-				})
-				.mockResolvedValueOnce({
-					// git rev-parse --verify main - succeeds
-					stdout: 'abc123\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-			const handler = handlers.get('git:getDefaultBranch');
-			const result = await handler!({} as any, '/test/repo');
-
-			// Should fallback to local main branch check
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['rev-parse', '--verify', 'main'],
-				'/test/repo'
-			);
-			expect(result).toEqual({
-				success: true,
-				branch: 'main',
+				branch: 'release',
 			});
 		});
 	});
 
 	describe('git:listWorktrees', () => {
+		const SSH_CONFIG = { id: 'ssh-1', host: 'example.com', enabled: true };
+
 		it('preserves the empty-list contract for legacy SSH callers on a Git failure', async () => {
-			mockSettingsStore.get.mockReturnValue([{ id: 'ssh-1', host: 'example.com', enabled: true }]);
-			const remoteGit = await import('../../../../main/utils/remote-git');
+			mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
 			vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
 				success: false,
 				error: 'not a git repository',
 			});
-			const result = await handlers.get('git:listWorktrees')!({} as any, '/not-a-repo', 'ssh-1');
-			expect(result).toEqual({ success: true, worktrees: [] });
+			expect(await invoke('git:listWorktrees', '/not-a-repo', 'ssh-1')).toEqual({
+				success: true,
+				worktrees: [],
+			});
 		});
 
 		it.each([false, true])(
-			'resolves migrated registry aliases together with saved paths and filters child metadata (prunable: %s)',
+			'batches SSH path resolution, worktree list, and alias probing into 1 call (prunable: %s)',
 			async (isPrunable) => {
-				const sshConfig = { id: 'ssh-1', host: 'example.com', enabled: true };
-				mockSettingsStore.get.mockReturnValue([sshConfig]);
-				const remoteGit = await import('../../../../main/utils/remote-git');
+				mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
 				const saved = '/old-alias/review';
 				const alias = '/data/trees/group/review';
 				const missing = '/data/trees/group/removed';
@@ -4384,99 +3567,73 @@ export function Component() {
 				const unsafe = '/data/trees/line\nfeed';
 				const worktrees = [
 					{ path: '/data/repo.git', head: '', branch: null, isBare: true },
-					{ path: alias, head: 'abc', branch: 'review', isBare: false },
+					{
+						path: alias,
+						head: 'abc',
+						branch: 'review',
+						isBare: false,
+						resolvedPath: '/migrated-group/review',
+					},
 					{
 						path: missing,
 						head: 'def',
 						branch: 'removed',
 						isBare: false,
 						...(isPrunable ? { isPrunable: true } : {}),
+						resolvedPath: '/migrated-group/removed',
+						pathMissing: true,
 					},
-					{ path: unresolved, head: 'ghi', branch: 'unreadable', isBare: false },
-					{ path: unsafe, head: 'jkl', branch: 'unsafe', isBare: false },
+					{
+						path: unresolved,
+						head: 'ghi',
+						branch: 'unreadable',
+						isBare: false,
+						pathUnresolved: true,
+					},
+					{ path: unsafe, head: 'jkl', branch: 'unsafe', isBare: false, pathUnresolved: true },
 				];
-				vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
-					success: true,
-					data: { resolvedCwd: '/data/repo', resolvedBasePath: '/data/trees' },
-				});
-				vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
-					success: true,
-					data: worktrees,
-				});
-				vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
+				vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 					success: true,
 					data: {
-						resolvedSessionPaths: {
-							[saved]: '/migrated-group/review',
-							[alias]: '/migrated-group/review',
-							[missing]: '/migrated-group/removed',
-						},
-						missingSessionPaths: [missing],
-						unresolvedSessionPaths: [unresolved, unsafe],
+						resolvedCwd: '/data/repo',
+						resolvedBasePath: '/data/trees',
+						resolvedSessionPaths: { [saved]: '/migrated-group/review' },
+						worktrees,
 					},
 				});
 
-				const result = await handlers.get('git:listWorktrees')!(
-					{} as any,
-					'~/repo',
-					'ssh-1',
-					'~/trees',
-					[saved, saved]
-				);
+				const result = await invoke('git:listWorktrees', '~/repo', 'ssh-1', '~/trees', [
+					saved,
+					saved,
+				]);
 
-				expect(remoteGit.resolveWorktreePathsRemote).toHaveBeenCalledWith(
+				expect(remoteGit.listWorktreesWithPathsRemote).toHaveBeenCalledWith(
 					'~/repo',
 					'~/trees',
-					sshConfig,
-					[]
-				);
-				expect(remoteGit.listWorktreesRemote).toHaveBeenCalledWith('/data/repo', sshConfig);
-				expect(remoteGit.resolveWorktreeAliasesRemote).toHaveBeenCalledWith(
-					[saved, alias, missing, unresolved, unsafe],
-					sshConfig
+					[saved, saved],
+					SSH_CONFIG
 				);
 				expect(result).toEqual({
 					success: true,
 					resolvedCwd: '/data/repo',
 					resolvedBasePath: '/data/trees',
 					resolvedSessionPaths: { [saved]: '/migrated-group/review' },
-					worktrees: [
-						worktrees[0],
-						{ ...worktrees[1], resolvedPath: '/migrated-group/review' },
-						{ ...worktrees[2], resolvedPath: '/migrated-group/removed', pathMissing: true },
-						{ ...worktrees[3], pathUnresolved: true },
-						{ ...worktrees[4], pathUnresolved: true },
-					],
+					worktrees,
 				});
 			}
 		);
 
-		it('withholds reconciliation metadata when the combined alias probe fails after a healthy registry read', async () => {
-			const sshConfig = { id: 'ssh-1', host: 'example.com', enabled: true };
-			mockSettingsStore.get.mockReturnValue([sshConfig]);
-			const remoteGit = await import('../../../../main/utils/remote-git');
-			vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
-				success: true,
-				data: { resolvedCwd: '/data/repo', resolvedBasePath: '/data/trees' },
-			});
-			vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
-				success: true,
-				data: [{ path: '/data/repo', head: 'abc', branch: 'main', isBare: false }],
-			});
-			vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
+		it('withholds reconciliation metadata when the batched SSH probe fails', async () => {
+			mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
+			vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 				success: false,
 				error: 'SSH connection timed out during alias probe',
 			});
 
-			const result = await handlers.get('git:listWorktrees')!(
-				{} as any,
-				'~/repo',
-				'ssh-1',
-				'~/trees',
-				['/old-alias/deleted']
-			);
+			const result = await invoke('git:listWorktrees', '~/repo', 'ssh-1', '~/trees', [
+				'/old-alias/deleted',
+			]);
 
-			expect(remoteGit.listWorktreesRemote).toHaveBeenCalled();
 			expect(result).toMatchObject({
 				success: false,
 				error: expect.stringContaining('SSH connection timed out during alias probe'),
@@ -4486,61 +3643,67 @@ export function Component() {
 		});
 
 		it('forwards unresolved SSH aliases without withholding the healthy registry', async () => {
-			const sshConfig = { id: 'ssh-1', host: 'example.com', enabled: true };
-			mockSettingsStore.get.mockReturnValue([sshConfig]);
-			const remoteGit = await import('../../../../main/utils/remote-git');
-			const metadata = {
+			mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
+			const worktrees = [
+				{
+					path: '/data/repo',
+					head: 'abc',
+					branch: 'main',
+					isBare: false,
+					resolvedPath: '/data/repo',
+				},
+				{
+					path: '/data/trees/live',
+					head: 'def',
+					branch: 'live',
+					isBare: false,
+					resolvedPath: '/data/trees/live',
+				},
+			];
+			const payload = {
 				resolvedCwd: '/data/repo',
 				resolvedBasePath: '/data/trees',
 				unresolvedSessionPaths: ['/old-alias/unreadable'],
+				worktrees,
 			};
-			vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+			vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 				success: true,
-				data: metadata,
-			});
-			const worktrees = [
-				{ path: '/data/repo', head: 'abc', branch: 'main', isBare: false },
-				{ path: '/data/trees/live', head: 'def', branch: 'live', isBare: false },
-			];
-			vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
-				success: true,
-				data: worktrees,
-			});
-			vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
-				success: true,
-				data: {
-					resolvedSessionPaths: {
-						'/data/repo': '/data/repo',
-						'/data/trees/live': '/data/trees/live',
-					},
-					unresolvedSessionPaths: metadata.unresolvedSessionPaths,
-				},
+				data: payload,
 			});
 
-			const result = await handlers.get('git:listWorktrees')!(
-				{} as any,
-				'~/repo',
-				'ssh-1',
-				'~/trees',
-				['/old-alias/unreadable']
-			);
+			const result = await invoke('git:listWorktrees', '~/repo', 'ssh-1', '~/trees', [
+				'/old-alias/unreadable',
+			]);
 
-			expect(result).toEqual({
-				success: true,
-				worktrees: worktrees.map((entry) => ({ ...entry, resolvedPath: entry.path })),
-				...metadata,
-			});
-			expect(remoteGit.listWorktreesRemote).toHaveBeenCalledWith('/data/repo', sshConfig);
+			expect(result).toEqual({ success: true, ...payload });
 		});
 
 		it.each([false, true])(
 			'lists the SSH registry and forwards missing old aliases when a live child is present: %s',
 			async (hasLiveChild) => {
-				const sshConfig = { id: 'ssh-1', host: 'example.com', enabled: true };
-				mockSettingsStore.get.mockReturnValue([sshConfig]);
-				const remoteGit = await import('../../../../main/utils/remote-git');
+				mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
 				const sessionPaths = ['/old-alias/deleted', '/old-alias/live'];
-				const resolvedPaths = {
+				const worktrees = [
+					{
+						path: '/data/repo',
+						head: 'abc',
+						branch: 'main',
+						isBare: false,
+						resolvedPath: '/data/repo',
+					},
+					...(hasLiveChild
+						? [
+								{
+									path: '/data/trees/live',
+									head: 'def',
+									branch: 'live',
+									isBare: false,
+									resolvedPath: '/data/trees/live',
+								},
+							]
+						: []),
+				];
+				const payload = {
 					resolvedCwd: '/data/repo',
 					resolvedBasePath: '/data/trees',
 					resolvedSessionPaths: {
@@ -4548,74 +3711,44 @@ export function Component() {
 						'/old-alias/live': '/data/trees/live',
 					},
 					missingSessionPaths: ['/old-alias/deleted'],
+					worktrees,
 				};
-				vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+				vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 					success: true,
-					data: resolvedPaths,
-				});
-				const worktrees = [
-					{ path: '/data/repo', head: 'abc', branch: 'main', isBare: false },
-					...(hasLiveChild
-						? [{ path: '/data/trees/live', head: 'def', branch: 'live', isBare: false }]
-						: []),
-				];
-				vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
-					success: true,
-					data: worktrees,
-				});
-				vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
-					success: true,
-					data: {
-						resolvedSessionPaths: {
-							...resolvedPaths.resolvedSessionPaths,
-							...Object.fromEntries(worktrees.map((entry) => [entry.path, entry.path])),
-						},
-						missingSessionPaths: resolvedPaths.missingSessionPaths,
-					},
+					data: payload,
 				});
 
-				const result = await handlers.get('git:listWorktrees')!(
-					{} as any,
+				const result = await invoke(
+					'git:listWorktrees',
 					'~/repo',
 					'ssh-1',
 					'~/trees',
 					sessionPaths
 				);
 
-				expect(remoteGit.resolveWorktreePathsRemote).toHaveBeenCalledWith(
+				expect(remoteGit.listWorktreesWithPathsRemote).toHaveBeenCalledWith(
 					'~/repo',
 					'~/trees',
-					sshConfig,
-					[]
+					sessionPaths,
+					SSH_CONFIG
 				);
-				expect(remoteGit.listWorktreesRemote).toHaveBeenCalledWith('/data/repo', sshConfig);
-				expect(result).toEqual({
-					success: true,
-					worktrees: worktrees.map((entry) => ({ ...entry, resolvedPath: entry.path })),
-					...resolvedPaths,
-				});
+				expect(result).toEqual({ success: true, ...payload });
 			}
 		);
 
 		it.each(['SSH connection timed out', 'Permission denied', 'Malformed remote path output'])(
-			'does not list the SSH registry after unsafe alias resolution: %s',
+			'fails SSH discovery cleanly on batched probe error: %s',
 			async (error) => {
-				mockSettingsStore.get.mockReturnValue([
-					{ id: 'ssh-1', host: 'example.com', enabled: true },
-				]);
-				const remoteGit = await import('../../../../main/utils/remote-git');
-				vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+				mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
+				vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 					success: false,
 					error,
 				});
 
-				const result = await handlers.get('git:listWorktrees')!(
-					{} as any,
-					'~/repo',
-					'ssh-1',
-					'~/trees',
-					['/old-alias/deleted', '/old-alias/live']
-				);
+				const result = await invoke('git:listWorktrees', '~/repo', 'ssh-1', '~/trees', [
+					'/old-alias/deleted',
+					'/old-alias/live',
+				]);
 
 				expect(result).toMatchObject({ success: false, error: expect.stringContaining(error) });
 				expect(result).not.toHaveProperty('worktrees');
@@ -4624,94 +3757,50 @@ export function Component() {
 			}
 		);
 
-		it.each(['Empty remote worktree registry', 'Invalid remote worktree registry'])(
-			'does not expose missing aliases as safe removals after a failed registry read: %s',
-			async (error) => {
-				mockSettingsStore.get.mockReturnValue([
-					{ id: 'ssh-1', host: 'example.com', enabled: true },
-				]);
-				const remoteGit = await import('../../../../main/utils/remote-git');
-				const resolvedPaths = {
+		it('resolves SSH directories before listing and returns canonical paths', async () => {
+			mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
+			const worktrees = [
+				{
+					path: '/data/repo',
+					head: 'abc',
+					branch: 'main',
+					isBare: false,
+					resolvedPath: '/data/repo',
+				},
+			];
+			vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
+				success: true,
+				data: {
+					worktrees,
 					resolvedCwd: '/data/repo',
 					resolvedBasePath: '/data/trees',
-					resolvedSessionPaths: { '/old-alias/deleted': '/data/trees/deleted' },
-					missingSessionPaths: ['/old-alias/deleted'],
-				};
-				vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
-					success: true,
-					data: resolvedPaths,
-				});
-				vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({ success: false, error });
-
-				const result = await handlers.get('git:listWorktrees')!(
-					{} as any,
-					'~/repo',
-					'ssh-1',
-					'~/trees',
-					['/old-alias/deleted']
-				);
-
-				expect(result).toMatchObject({ success: false, error: expect.stringContaining(error) });
-				expect(result).not.toHaveProperty('worktrees');
-				expect(result).not.toHaveProperty('missingSessionPaths');
-				expect(remoteGit.resolveWorktreeAliasesRemote).not.toHaveBeenCalled();
-			}
-		);
-
-		it('resolves SSH directories before listing and returns canonical paths', async () => {
-			const sshConfig = { id: 'ssh-1', host: 'example.com', enabled: true };
-			mockSettingsStore.get.mockReturnValue([sshConfig]);
-			const remoteGit = await import('../../../../main/utils/remote-git');
-			vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
-				success: true,
-				data: { resolvedCwd: '/data/repo', resolvedBasePath: '/data/trees' },
-			});
-			const worktrees = [{ path: '/data/repo', head: 'abc', branch: 'main', isBare: false }];
-			vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
-				success: true,
-				data: worktrees,
-			});
-			vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
-				success: true,
-				data: { resolvedSessionPaths: { '/data/repo': '/data/repo' } },
+				},
 			});
 
-			const result = await handlers.get('git:listWorktrees')!(
-				{} as any,
-				'~/repo',
-				'ssh-1',
-				'~/trees'
-			);
+			const result = await invoke('git:listWorktrees', '~/repo', 'ssh-1', '~/trees');
 
-			expect(remoteGit.resolveWorktreePathsRemote).toHaveBeenCalledWith(
+			expect(remoteGit.listWorktreesWithPathsRemote).toHaveBeenCalledWith(
 				'~/repo',
 				'~/trees',
-				sshConfig,
-				[]
+				[],
+				SSH_CONFIG
 			);
-			expect(remoteGit.listWorktreesRemote).toHaveBeenCalledWith('/data/repo', sshConfig);
 			expect(result).toEqual({
 				success: true,
-				worktrees: worktrees.map((entry) => ({ ...entry, resolvedPath: entry.path })),
+				worktrees,
 				resolvedCwd: '/data/repo',
 				resolvedBasePath: '/data/trees',
 			});
 		});
 
 		it('fails SSH discovery when the base directory cannot be resolved', async () => {
-			mockSettingsStore.get.mockReturnValue([{ id: 'ssh-1', host: 'example.com', enabled: true }]);
-			const remoteGit = await import('../../../../main/utils/remote-git');
-			vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+			mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
+			vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 				success: false,
 				error: 'Permission denied',
 			});
 
-			const result = await handlers.get('git:listWorktrees')!(
-				{} as any,
-				'~/repo',
-				'ssh-1',
-				'~/trees'
-			);
+			const result = await invoke('git:listWorktrees', '~/repo', 'ssh-1', '~/trees');
 
 			expect(result).toMatchObject({
 				success: false,
@@ -4719,40 +3808,16 @@ export function Component() {
 			});
 			expect(remoteGit.listWorktreesRemote).not.toHaveBeenCalled();
 		});
-		it('should return list of worktrees with parsed details', async () => {
-			const porcelainOutput = `worktree /home/user/project
-HEAD abc123def456789
-branch refs/heads/main
 
-worktree /home/user/project-feature
-HEAD def456abc789012
-branch refs/heads/feature/new-feature
-
-`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: porcelainOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:listWorktrees');
-			const result = await handler!({} as any, '/home/user/project');
-
-			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
-				'git',
-				['worktree', 'list', '--porcelain'],
-				'/home/user/project'
-			);
-			expect(result).toEqual({
-				success: true,
-				worktrees: [
-					{
-						path: '/home/user/project',
-						head: 'abc123def456789',
-						branch: 'main',
-						isBare: false,
-					},
+		it.each([
+			{
+				label: 'should return list of worktrees with parsed details',
+				cwd: '/home/user/project',
+				response: ok(
+					'worktree /home/user/project\nHEAD abc123def456789\nbranch refs/heads/main\n\nworktree /home/user/project-feature\nHEAD def456abc789012\nbranch refs/heads/feature/new-feature\n\n'
+				),
+				expected: [
+					{ path: '/home/user/project', head: 'abc123def456789', branch: 'main', isBare: false },
 					{
 						path: '/home/user/project-feature',
 						head: 'def456abc789012',
@@ -4760,72 +3825,27 @@ branch refs/heads/feature/new-feature
 						isBare: false,
 					},
 				],
-			});
-		});
-
-		it('should return empty list when not a git repository', async () => {
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:listWorktrees');
-			const result = await handler!({} as any, '/not/a/repo');
-
-			expect(result).toEqual({
-				success: true,
-				worktrees: [],
-			});
-		});
-
-		it('should return empty list when no worktrees exist', async () => {
-			// Edge case: git worktree list returns nothing (shouldn't happen normally,
-			// as main repo is always listed, but testing defensive code)
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:listWorktrees');
-			const result = await handler!({} as any, '/test/repo');
-
-			expect(result).toEqual({
-				success: true,
-				worktrees: [],
-			});
-		});
-
-		it('should handle detached HEAD state in worktree', async () => {
-			const porcelainOutput = `worktree /home/user/project
-HEAD abc123def456789
-branch refs/heads/main
-
-worktree /home/user/project-detached
-HEAD def456abc789012
-detached
-
-`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: porcelainOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:listWorktrees');
-			const result = await handler!({} as any, '/home/user/project');
-
-			expect(result).toEqual({
-				success: true,
-				worktrees: [
-					{
-						path: '/home/user/project',
-						head: 'abc123def456789',
-						branch: 'main',
-						isBare: false,
-					},
+			},
+			{
+				label: 'should return empty list when not a git repository',
+				cwd: '/not/a/repo',
+				response: fail('fatal: not a git repository'),
+				expected: [],
+			},
+			{
+				label: 'should return empty list when no worktrees exist',
+				cwd: '/test/repo',
+				response: ok(),
+				expected: [],
+			},
+			{
+				label: 'should handle detached HEAD state in worktree',
+				cwd: '/home/user/project',
+				response: ok(
+					'worktree /home/user/project\nHEAD abc123def456789\nbranch refs/heads/main\n\nworktree /home/user/project-detached\nHEAD def456abc789012\ndetached\n\n'
+				),
+				expected: [
+					{ path: '/home/user/project', head: 'abc123def456789', branch: 'main', isBare: false },
 					{
 						path: '/home/user/project-detached',
 						head: 'def456abc789012',
@@ -4833,136 +3853,70 @@ detached
 						isBare: false,
 					},
 				],
-			});
-		});
-
-		it('should handle bare repository entry', async () => {
-			const porcelainOutput = `worktree /home/user/project.git
-bare
-
-`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: porcelainOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:listWorktrees');
-			const result = await handler!({} as any, '/home/user/project.git');
-
-			expect(result).toEqual({
-				success: true,
-				worktrees: [
-					{
-						path: '/home/user/project.git',
-						head: '',
-						branch: null,
-						isBare: true,
-					},
+			},
+			{
+				label: 'should handle bare repository entry',
+				cwd: '/home/user/project.git',
+				response: ok('worktree /home/user/project.git\nbare\n\n'),
+				expected: [{ path: '/home/user/project.git', head: '', branch: null, isBare: true }],
+			},
+			{
+				label: 'should handle output without trailing newline',
+				cwd: '/home/user/project',
+				response: ok('worktree /home/user/project\nHEAD abc123def456789\nbranch refs/heads/main'),
+				expected: [
+					{ path: '/home/user/project', head: 'abc123def456789', branch: 'main', isBare: false },
 				],
-			});
-		});
-
-		it('should handle output without trailing newline', async () => {
-			// Test the edge case where there's no trailing newline after the last entry
-			const porcelainOutput = `worktree /home/user/project
-HEAD abc123def456789
-branch refs/heads/main`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: porcelainOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:listWorktrees');
-			const result = await handler!({} as any, '/home/user/project');
-
-			expect(result).toEqual({
-				success: true,
-				worktrees: [
-					{
-						path: '/home/user/project',
-						head: 'abc123def456789',
-						branch: 'main',
-						isBare: false,
-					},
-				],
-			});
-		});
-
-		it('should handle multiple worktrees with various branch formats', async () => {
-			const porcelainOutput = `worktree /home/user/project
-HEAD abc123
-branch refs/heads/main
-
-worktree /home/user/worktree-1
-HEAD def456
-branch refs/heads/feature/deep/nested/branch
-
-worktree /home/user/worktree-2
-HEAD ghi789
-branch refs/heads/bugfix-123
-
-`;
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: porcelainOutput,
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('git:listWorktrees');
-			const result = await handler!({} as any, '/home/user/project');
-
-			expect(result).toEqual({
-				success: true,
-				worktrees: [
-					{
-						path: '/home/user/project',
-						head: 'abc123',
-						branch: 'main',
-						isBare: false,
-					},
+			},
+			{
+				label: 'should handle multiple worktrees with various branch formats',
+				cwd: '/home/user/project',
+				response: ok(
+					'worktree /home/user/project\nHEAD abc123\nbranch refs/heads/main\n\nworktree /home/user/worktree-1\nHEAD def456\nbranch refs/heads/feature/deep/nested/branch\n\nworktree /home/user/worktree-2\nHEAD ghi789\nbranch refs/heads/bugfix-123\n\n'
+				),
+				expected: [
+					{ path: '/home/user/project', head: 'abc123', branch: 'main', isBare: false },
 					{
 						path: '/home/user/worktree-1',
 						head: 'def456',
 						branch: 'feature/deep/nested/branch',
 						isBare: false,
 					},
-					{
-						path: '/home/user/worktree-2',
-						head: 'ghi789',
-						branch: 'bugfix-123',
-						isBare: false,
-					},
+					{ path: '/home/user/worktree-2', head: 'ghi789', branch: 'bugfix-123', isBare: false },
 				],
-			});
+			},
+		])('$label', async ({ cwd, response, expected }) => {
+			mockGit(response);
+			const result = await invoke('git:listWorktrees', cwd);
+			expect(execFile.execFileNoThrow).toHaveBeenCalledWith(
+				'git',
+				['worktree', 'list', '--porcelain'],
+				cwd
+			);
+			expect(result).toEqual({ success: true, worktrees: expected });
 		});
 	});
 
 	describe('git:scanWorktreeDirectory', () => {
-		let mockFs: typeof import('fs/promises').default;
+		const dirEntries = (...names: string[]) =>
+			names.map((name) => ({ name, isDirectory: () => true })) as any;
 
 		function respondAsWorktreeAt(
 			args: readonly string[] | undefined,
 			workPath: string,
-			{ branch = path.basename(workPath) } = {}
+			{
+				branch = path.basename(workPath),
+				gitDir = '.git',
+				gitCommonDir = '.git',
+			}: { branch?: string | null; gitDir?: string; gitCommonDir?: string } = {}
 		) {
-			const stdout = args?.includes('--is-inside-work-tree')
-				? 'true'
-				: args?.includes('--show-toplevel')
-					? workPath
-					: args?.includes('--abbrev-ref')
-						? branch
-						: '.git';
-			return { stdout, stderr: '', exitCode: 0 };
+			return buildRevParseOutput(args, workPath, {
+				toplevel: workPath,
+				branch,
+				gitDir,
+				gitCommonDir,
+			});
 		}
-
-		beforeEach(async () => {
-			mockFs = (await import('fs/promises')).default;
-		});
 
 		it.each(['identity', 'dirent', 'group-read'])(
 			'protects physical aliases of native errored candidates while discovering healthy siblings: %s',
@@ -4971,7 +3925,7 @@ branch refs/heads/bugfix-123
 				const physicalBase = path.resolve('/physical/trees');
 				const broken = path.join(base, 'broken');
 				const physicalBroken = path.join(physicalBase, 'broken');
-				vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) => {
+				vi.mocked(fsPromises.readdir).mockImplementation(async (dir: any) => {
 					if (String(dir) === broken && failure === 'group-read') {
 						throw Object.assign(new Error('EACCES: cannot read group'), { code: 'EACCES' });
 					}
@@ -4987,7 +3941,7 @@ branch refs/heads/bugfix-123
 						{ name: 'healthy', isDirectory: () => true },
 					] as any;
 				});
-				vi.mocked(mockFs.realpath).mockImplementation(async (value: any) => {
+				vi.mocked(fsPromises.realpath).mockImplementation(async (value: any) => {
 					const candidate = String(value);
 					return candidate === base || candidate.startsWith(`${base}${path.sep}`)
 						? path.join(physicalBase, path.relative(base, candidate))
@@ -4996,7 +3950,7 @@ branch refs/heads/bugfix-123
 				vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
 					const candidate = String(cwd);
 					if (candidate === broken && failure === 'group-read') {
-						return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
+						return fail('fatal: not a git repository');
 					}
 					if (candidate === broken && args?.includes('--git-dir') && failure === 'identity') {
 						throw new Error('Candidate Git metadata unavailable');
@@ -5004,13 +3958,11 @@ branch refs/heads/bugfix-123
 					return respondAsWorktreeAt(
 						args,
 						path.join(physicalBase, path.relative(base, candidate)),
-						{
-							branch: path.basename(candidate),
-						}
+						{ branch: path.basename(candidate) }
 					);
 				});
 
-				const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, base);
+				const result = (await invoke('git:scanWorktreeDirectory', base)) as any;
 
 				expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual(['healthy']);
 				expect(result.unresolvedPaths).toEqual([broken, physicalBroken]);
@@ -5024,16 +3976,12 @@ branch refs/heads/bugfix-123
 			const group = path.join(base, 'group');
 			const physicalGroup = path.resolve('/elsewhere/group');
 			const broken = path.join(group, 'broken');
-			vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) => {
-				if (String(dir) === base) {
-					return [{ name: 'group', isDirectory: () => true }] as any;
-				}
-				if (String(dir) === group) {
-					return ['broken', 'healthy'].map((name) => ({ name, isDirectory: () => true })) as any;
-				}
+			vi.mocked(fsPromises.readdir).mockImplementation(async (dir: any) => {
+				if (String(dir) === base) return dirEntries('group');
+				if (String(dir) === group) return dirEntries('broken', 'healthy');
 				return [];
 			});
-			vi.mocked(mockFs.realpath).mockImplementation(async (value: any) => {
+			vi.mocked(fsPromises.realpath).mockImplementation(async (value: any) => {
 				const candidate = String(value);
 				if (candidate === broken) {
 					throw Object.assign(new Error('ENOENT: candidate moved during scan'), { code: 'ENOENT' });
@@ -5045,14 +3993,12 @@ branch refs/heads/bugfix-123
 			});
 			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
 				const candidate = String(cwd);
-				if (candidate === group) {
-					return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
-				}
+				if (candidate === group) return fail('fatal: not a git repository');
 				if (candidate === broken) throw new Error('Candidate moved during scan');
 				return respondAsWorktreeAt(args, path.join(physicalGroup, 'healthy'));
 			});
 
-			const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, base);
+			const result = (await invoke('git:scanWorktreeDirectory', base)) as any;
 
 			expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual(['healthy']);
 			expect(result.unresolvedPaths).toEqual([broken, path.join(physicalGroup, 'broken')]);
@@ -5076,7 +4022,7 @@ branch refs/heads/bugfix-123
 								},
 							}
 						: { name: 123, isDirectory: () => true };
-				vi.mocked(mockFs.readdir).mockResolvedValue([
+				vi.mocked(fsPromises.readdir).mockResolvedValue([
 					{ name: 'before', isDirectory: () => true },
 					badEntry,
 					{ name: 'after', isDirectory: () => true },
@@ -5085,7 +4031,7 @@ branch refs/heads/bugfix-123
 					respondAsWorktreeAt(args, String(cwd))
 				);
 
-				const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, parent);
+				const result = (await invoke('git:scanWorktreeDirectory', parent)) as any;
 
 				expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual([
 					'before',
@@ -5099,21 +4045,27 @@ branch refs/heads/bugfix-123
 		it('isolates a malformed SSH directory entry without withholding its healthy siblings', async () => {
 			const parent = '/remote/trees';
 			mockSettingsStore.get.mockReturnValue([{ id: 'ssh-1', host: 'example.com', enabled: true }]);
-			const remoteFs = await import('../../../../main/utils/remote-fs');
-			vi.mocked(remoteFs.readDirRemote).mockResolvedValueOnce({
-				success: true,
-				data: [
-					{ name: 'before', isDirectory: true },
-					{ name: 123, isDirectory: true },
-					{ name: 'after', isDirectory: true },
-				] as any,
+			vi.mocked(remoteGit.scanWorktreeDirectoryRemote).mockResolvedValueOnce({
+				gitSubdirs: [
+					{
+						path: '/remote/trees/before',
+						name: 'before',
+						isWorktree: true,
+						branch: 'before',
+						repoRoot: '/remote/repo',
+					},
+					{
+						path: '/remote/trees/after',
+						name: 'after',
+						isWorktree: true,
+						branch: 'after',
+						repoRoot: '/remote/repo',
+					},
+				],
+				unresolvedPaths: [parent],
 			});
-			const remoteGit = await import('../../../../main/utils/remote-git');
-			vi.mocked(remoteGit.execGit).mockImplementation(async (args, cwd) =>
-				respondAsWorktreeAt(args, cwd, { branch: cwd.split('/').pop() || '' })
-			);
 
-			const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, parent, 'ssh-1');
+			const result = (await invoke('git:scanWorktreeDirectory', parent, 'ssh-1')) as any;
 
 			expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual([
 				'before',
@@ -5134,13 +4086,8 @@ branch refs/heads/bugfix-123
 			async (probe) => {
 				const parent = path.resolve('/parent');
 				const broken = path.join(parent, 'broken');
-				vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) =>
-					String(dir) === parent
-						? (['before', 'broken', 'after'].map((name) => ({
-								name,
-								isDirectory: () => true,
-							})) as any)
-						: []
+				vi.mocked(fsPromises.readdir).mockImplementation(async (dir: any) =>
+					String(dir) === parent ? dirEntries('before', 'broken', 'after') : []
 				);
 				vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
 					const candidate = String(cwd);
@@ -5150,7 +4097,7 @@ branch refs/heads/bugfix-123
 					return respondAsWorktreeAt(args, candidate);
 				});
 
-				const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, parent);
+				const result = (await invoke('git:scanWorktreeDirectory', parent)) as any;
 
 				expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual([
 					'before',
@@ -5166,24 +4113,18 @@ branch refs/heads/bugfix-123
 			async (probe) => {
 				const parent = path.resolve('/parent');
 				const broken = path.join(parent, 'broken');
-				vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) =>
-					String(dir) === parent
-						? (['broken', 'healthy'].map((name) => ({ name, isDirectory: () => true })) as any)
-						: []
+				vi.mocked(fsPromises.readdir).mockImplementation(async (dir: any) =>
+					String(dir) === parent ? dirEntries('broken', 'healthy') : []
 				);
 				vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
 					const candidate = String(cwd);
 					if (candidate === broken && args?.includes(probe)) {
-						return {
-							stdout: '',
-							stderr: 'fatal: cannot read candidate Git metadata',
-							exitCode: 128,
-						};
+						return fail('fatal: cannot read candidate Git metadata');
 					}
 					return respondAsWorktreeAt(args, candidate);
 				});
 
-				const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, parent);
+				const result = (await invoke('git:scanWorktreeDirectory', parent)) as any;
 
 				expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual(['healthy']);
 				expect(result.unresolvedPaths).toEqual([broken]);
@@ -5194,19 +4135,17 @@ branch refs/heads/bugfix-123
 		it('preserves the affected candidate after realpath failure while discovering its healthy sibling', async () => {
 			const parent = path.resolve('/parent');
 			const broken = path.join(parent, 'broken');
-			vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) =>
-				String(dir) === parent
-					? (['broken', 'healthy'].map((name) => ({ name, isDirectory: () => true })) as any)
-					: []
+			vi.mocked(fsPromises.readdir).mockImplementation(async (dir: any) =>
+				String(dir) === parent ? dirEntries('broken', 'healthy') : []
 			);
-			vi.mocked(mockFs.realpath).mockRejectedValueOnce(
+			vi.mocked(fsPromises.realpath).mockRejectedValueOnce(
 				Object.assign(new Error('EACCES: cannot canonicalize candidate'), { code: 'EACCES' })
 			);
 			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) =>
 				respondAsWorktreeAt(args, String(cwd))
 			);
 
-			const result = await handlers.get('git:scanWorktreeDirectory')!({} as any, parent);
+			const result = (await invoke('git:scanWorktreeDirectory', parent)) as any;
 
 			expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual(['healthy']);
 			expect(result.unresolvedPaths).toEqual([broken]);
@@ -5214,73 +4153,30 @@ branch refs/heads/bugfix-123
 		});
 
 		it('should find git repositories and worktrees in directory', async () => {
-			// Mock fs.readdir to return directory entries
-			vi.mocked(mockFs.readdir).mockResolvedValue([
-				{ name: 'main-repo', isDirectory: () => true },
-				{ name: 'worktree-feature', isDirectory: () => true },
-				{ name: 'regular-folder', isDirectory: () => true },
-			] as any);
-
-			// Mock git commands for each subdirectory
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
+			vi.mocked(fsPromises.readdir).mockResolvedValue(
+				dirEntries('main-repo', 'worktree-feature', 'regular-folder')
+			);
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
 				const cwdStr = String(cwd);
-
-				// main-repo: regular git repo
 				if (cwdStr.endsWith('main-repo')) {
-					if (args?.includes('--is-inside-work-tree')) {
-						return { stdout: 'true\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--git-dir')) {
-						return { stdout: '.git', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--git-common-dir')) {
-						return { stdout: '.git', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--abbrev-ref')) {
-						return { stdout: 'main\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--show-toplevel')) {
-						return { stdout: path.join('/parent', 'main-repo'), stderr: '', exitCode: 0 };
-					}
+					return respondAsWorktreeAt(args, path.join('/parent', 'main-repo'), { branch: 'main' });
 				}
-
-				// worktree-feature: a git worktree
 				if (cwdStr.endsWith('worktree-feature')) {
-					if (args?.includes('--is-inside-work-tree')) {
-						return { stdout: 'true\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--show-toplevel')) {
-						return { stdout: path.join('/parent', 'worktree-feature'), stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--git-dir')) {
-						return {
-							stdout: path.join('/parent', 'main-repo', '.git', 'worktrees', 'worktree-feature'),
-							stderr: '',
-							exitCode: 0,
-						};
-					}
-					if (args?.includes('--git-common-dir')) {
-						return { stdout: path.join('/parent', 'main-repo', '.git'), stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--abbrev-ref')) {
-						return { stdout: 'feature-branch\n', stderr: '', exitCode: 0 };
-					}
+					return respondAsWorktreeAt(args, path.join('/parent', 'worktree-feature'), {
+						branch: 'feature-branch',
+						gitDir: path.join('/parent', 'main-repo', '.git', 'worktrees', 'worktree-feature'),
+						gitCommonDir: path.join('/parent', 'main-repo', '.git'),
+					});
 				}
-
-				// regular-folder: not a git repo
-				if (cwdStr.endsWith('regular-folder')) {
-					if (args?.includes('--is-inside-work-tree')) {
-						return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
-					}
+				if (cwdStr.endsWith('regular-folder') && args?.includes('--is-inside-work-tree')) {
+					return fail('fatal: not a git repository');
 				}
-
-				return { stdout: '', stderr: '', exitCode: 0 };
+				return ok();
 			});
 
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/parent');
+			const result = await invoke('git:scanWorktreeDirectory', '/parent');
 
-			expect(mockFs.readdir).toHaveBeenCalledWith('/parent', { withFileTypes: true });
+			expect(fsPromises.readdir).toHaveBeenCalledWith('/parent', { withFileTypes: true });
 			expect(result).toEqual({
 				success: true,
 				gitSubdirs: [
@@ -5302,363 +4198,262 @@ branch refs/heads/bugfix-123
 			});
 		});
 
-		it('should exclude hidden directories', async () => {
-			vi.mocked(mockFs.readdir).mockResolvedValue([
-				{ name: '.git', isDirectory: () => true },
-				{ name: '.hidden', isDirectory: () => true },
-				{ name: 'visible-repo', isDirectory: () => true },
-			] as any);
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
-				const cwdStr = String(cwd);
-
-				if (cwdStr.endsWith('visible-repo')) {
-					if (args?.includes('--is-inside-work-tree')) {
-						return { stdout: 'true\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--git-dir')) {
-						return { stdout: '.git', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--git-common-dir')) {
-						return { stdout: '.git', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--abbrev-ref')) {
-						return { stdout: 'main\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--show-toplevel')) {
-						return { stdout: path.join('/parent', 'visible-repo'), stderr: '', exitCode: 0 };
-					}
+		it('does not spawn git for subdirectories without a .git entry', async () => {
+			vi.mocked(fsPromises.readdir).mockResolvedValue(dirEntries('repo', 'plain-folder'));
+			vi.mocked(fsPromises.stat).mockImplementation(async (p) => {
+				if (String(p).replace(/\\/g, '/').endsWith('plain-folder/.git')) {
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 				}
-
-				return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
+				return {} as any;
 			});
+			mockWorktreeProbe({ toplevel: path.join('/parent', 'repo'), branch: 'main' });
 
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/parent');
+			const result = (await invoke('git:scanWorktreeDirectory', '/parent')) as any;
 
-			// Should only include visible-repo, not .git or .hidden
-			expect(result).toEqual({
-				success: true,
+			expect(result.gitSubdirs.map((d: { name: string }) => d.name)).toEqual(['repo']);
+			const gitCwds = vi
+				.mocked(execFile.execFileNoThrow)
+				.mock.calls.map((c) => String(c[2]).replace(/\\/g, '/'));
+			expect(gitCwds.some((cwd) => cwd.endsWith('plain-folder'))).toBe(false);
+		});
+
+		it.each(['worktree gitfile', 'submodule gitfile', 'symlinked .git'])(
+			'discovers a root with a real %s entry',
+			async (kind) => {
+				const actualFs = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+				const os = await vi.importActual<typeof import('os')>('os');
+				const parent = await actualFs.mkdtemp(path.join(os.tmpdir(), 'maestro-git-entry-'));
+				const checkout = path.join(parent, 'checkout');
+				try {
+					await actualFs.mkdir(checkout);
+					const gitDir = path.join(parent, 'git-dir');
+					await actualFs.mkdir(gitDir);
+					if (kind === 'symlinked .git') {
+						await actualFs.symlink(
+							gitDir,
+							path.join(checkout, '.git'),
+							process.platform === 'win32' ? 'junction' : 'dir'
+						);
+					} else {
+						await actualFs.writeFile(path.join(checkout, '.git'), 'gitdir: ' + gitDir + '\n');
+					}
+					vi.mocked(fsPromises.readdir).mockResolvedValue(dirEntries('checkout'));
+					vi.mocked(fsPromises.stat).mockImplementation((p) => actualFs.stat(p) as any);
+					mockWorktreeProbe({ gitDir, gitCommonDir: gitDir, branch: gitDir });
+					const result = (await invoke('git:scanWorktreeDirectory', parent)) as any;
+					expect(result.gitSubdirs).toHaveLength(1);
+					expect(fsPromises.stat).toHaveBeenCalledWith(path.join(checkout, '.git'));
+				} finally {
+					vi.mocked(fsPromises.stat).mockResolvedValue({} as any);
+					await actualFs.rm(parent, { recursive: true, force: true });
+				}
+			}
+		);
+
+		it('preserves readdir ordering when later inspections finish first', async () => {
+			vi.mocked(fsPromises.readdir).mockResolvedValue(dirEntries('slow', 'fast'));
+			vi.mocked(fsPromises.stat).mockResolvedValue({} as any);
+			let releaseSlow!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				releaseSlow = resolve;
+			});
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
+				if (args?.includes('--is-inside-work-tree')) {
+					if (String(cwd).endsWith('slow')) await gate;
+					else releaseSlow();
+				}
+				return respondAsWorktreeAt(args, String(cwd));
+			});
+			const result = (await invoke('git:scanWorktreeDirectory', '/parent')) as any;
+			expect(result.gitSubdirs.map((entry: { name: string }) => entry.name)).toEqual([
+				'slow',
+				'fast',
+			]);
+		});
+
+		it('does not stat the host filesystem for a remote scan', async () => {
+			mockSettingsStore.get.mockReturnValue([{ id: 'ssh-1', host: 'box', user: 'me' }]);
+			vi.mocked(remoteGit.scanWorktreeDirectoryRemote).mockResolvedValueOnce({
 				gitSubdirs: [
 					{
-						path: path.join('/parent', 'visible-repo'),
-						name: 'visible-repo',
-						isWorktree: false,
+						path: '/remote/checkout',
+						name: 'checkout',
+						isWorktree: true,
 						branch: 'main',
-						repoRoot: path.join('/parent', 'visible-repo'),
+						repoRoot: '/remote/repo',
 					},
 				],
 			});
+			const result = (await invoke('git:scanWorktreeDirectory', '/remote', 'ssh-1')) as any;
+			expect(result.gitSubdirs).toHaveLength(1);
+			expect(fsPromises.stat).not.toHaveBeenCalled();
+			expect(fsPromises.readdir).not.toHaveBeenCalled();
 		});
 
-		it('should skip files (non-directories)', async () => {
-			vi.mocked(mockFs.readdir).mockResolvedValue([
-				{ name: 'repo-dir', isDirectory: () => true },
-				{ name: 'file.txt', isDirectory: () => false },
-				{ name: 'README.md', isDirectory: () => false },
-			] as any);
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
-				const cwdStr = String(cwd);
-
-				if (cwdStr.endsWith('repo-dir')) {
-					if (args?.includes('--is-inside-work-tree')) {
-						return { stdout: 'true\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--git-dir')) {
-						return { stdout: '.git', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--git-common-dir')) {
-						return { stdout: '.git', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--abbrev-ref')) {
-						return { stdout: 'develop\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--show-toplevel')) {
-						return { stdout: path.join('/parent', 'repo-dir'), stderr: '', exitCode: 0 };
-					}
+		it.each([
+			{
+				label: 'should exclude hidden directories',
+				entries: dirEntries('.git', '.hidden', 'visible-repo'),
+				repoName: 'visible-repo',
+				branch: 'main',
+			},
+			{
+				label: 'should skip files (non-directories)',
+				entries: [
+					{ name: 'repo-dir', isDirectory: () => true },
+					{ name: 'file.txt', isDirectory: () => false },
+					{ name: 'README.md', isDirectory: () => false },
+				] as any,
+				repoName: 'repo-dir',
+				branch: 'develop',
+			},
+			{
+				label: 'should handle null branch when git branch command fails',
+				entries: dirEntries('detached-repo'),
+				repoName: 'detached-repo',
+				branch: null as string | null,
+			},
+		])('$label', async ({ entries, repoName, branch }) => {
+			vi.mocked(fsPromises.readdir).mockResolvedValue(entries);
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
+				if (String(cwd).endsWith(repoName)) {
+					return respondAsWorktreeAt(args, path.join('/parent', repoName), { branch });
 				}
-
-				return { stdout: '', stderr: '', exitCode: 0 };
+				return fail('fatal: not a git repository');
 			});
 
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/parent');
-
-			// Should only include repo-dir directory
-			expect(result).toEqual({
+			expect(await invoke('git:scanWorktreeDirectory', '/parent')).toEqual({
 				success: true,
 				gitSubdirs: [
 					{
-						path: path.join('/parent', 'repo-dir'),
-						name: 'repo-dir',
+						path: path.join('/parent', repoName),
+						name: repoName,
 						isWorktree: false,
-						branch: 'develop',
-						repoRoot: path.join('/parent', 'repo-dir'),
+						branch,
+						repoRoot: path.join('/parent', repoName),
 					},
 				],
 			});
 		});
 
 		it('should return empty array when directory has no git repos', async () => {
-			vi.mocked(mockFs.readdir).mockResolvedValue([
-				{ name: 'folder1', isDirectory: () => true },
-				{ name: 'folder2', isDirectory: () => true },
-			] as any);
-
-			vi.mocked(execFile.execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'fatal: not a git repository',
-				exitCode: 128,
-			});
-
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/parent');
-
-			expect(result).toEqual({
+			vi.mocked(fsPromises.readdir).mockResolvedValue(dirEntries('folder1', 'folder2'));
+			mockGit(fail('fatal: not a git repository'));
+			expect(await invoke('git:scanWorktreeDirectory', '/parent')).toEqual({
 				success: true,
 				gitSubdirs: [],
 			});
 		});
 
 		it('should return empty array when directory is empty', async () => {
-			vi.mocked(mockFs.readdir).mockResolvedValue([]);
-
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/empty/parent');
-
-			expect(result).toEqual({
+			vi.mocked(fsPromises.readdir).mockResolvedValue([]);
+			expect(await invoke('git:scanWorktreeDirectory', '/empty/parent')).toEqual({
 				success: true,
 				gitSubdirs: [],
 			});
 		});
 
 		it('should handle readdir errors gracefully', async () => {
-			vi.mocked(mockFs.readdir).mockRejectedValue(new Error('ENOENT: no such file or directory'));
-
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/nonexistent/path');
-
-			// The handler catches errors and returns empty gitSubdirs along with
-			// scanFailed: true so the renderer knows not to bulk-remove sessions.
-			expect(result).toEqual({
+			vi.mocked(fsPromises.readdir).mockRejectedValue(
+				new Error('ENOENT: no such file or directory')
+			);
+			expect(await invoke('git:scanWorktreeDirectory', '/nonexistent/path')).toEqual({
 				success: true,
 				gitSubdirs: [],
 				scanFailed: true,
 			});
 		});
 
-		// Regression (MAESTRO-VQ): the parent path is user-supplied and can sit
-		// behind macOS TCC (Documents, Desktop) or simply carry permissions we
-		// don't hold, so readdir rejects with EPERM/EACCES. The renderer still
-		// needs scanFailed, but there is no bug of ours to report.
 		it.each(['EPERM', 'EACCES'])(
 			'reports scanFailed without a Sentry report when readdir fails with %s',
 			async (code) => {
-				vi.mocked(mockFs.readdir).mockRejectedValue(
+				vi.mocked(fsPromises.readdir).mockRejectedValue(
 					Object.assign(new Error(`${code}: operation not permitted, scandir '/protected'`), {
 						code,
 					})
 				);
 
-				const handler = handlers.get('git:scanWorktreeDirectory');
-				const result = await handler!({} as any, '/protected');
-
-				expect(result).toEqual({ success: true, gitSubdirs: [], scanFailed: true });
+				expect(await invoke('git:scanWorktreeDirectory', '/protected')).toEqual({
+					success: true,
+					gitSubdirs: [],
+					scanFailed: true,
+				});
 				expect(captureException).not.toHaveBeenCalled();
 			}
 		);
 
 		it('still reports an unexpected scan failure to Sentry', async () => {
-			vi.mocked(mockFs.readdir).mockRejectedValue(
+			vi.mocked(fsPromises.readdir).mockRejectedValue(
 				Object.assign(new Error('EIO: i/o error, scandir'), { code: 'EIO' })
 			);
 
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/failing/disk');
-
-			expect(result).toEqual({ success: true, gitSubdirs: [], scanFailed: true });
+			expect(await invoke('git:scanWorktreeDirectory', '/failing/disk')).toEqual({
+				success: true,
+				gitSubdirs: [],
+				scanFailed: true,
+			});
 			expect(captureException).toHaveBeenCalled();
 		});
 
-		it('should handle null branch when git branch command fails', async () => {
-			vi.mocked(mockFs.readdir).mockResolvedValue([
-				{ name: 'detached-repo', isDirectory: () => true },
-			] as any);
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
-				if (args?.includes('--is-inside-work-tree')) {
-					return { stdout: 'true\n', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--git-dir')) {
-					return { stdout: '.git', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--git-common-dir')) {
-					return { stdout: '.git', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--abbrev-ref')) {
-					// Branch command fails (e.g., empty repo)
-					return { stdout: '', stderr: 'fatal: ambiguous argument', exitCode: 128 };
-				}
-				if (args?.includes('--show-toplevel')) {
-					return { stdout: path.join('/parent', 'detached-repo'), stderr: '', exitCode: 0 };
-				}
-
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
-
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/parent');
-
-			expect(result).toEqual({
-				success: true,
-				gitSubdirs: [
-					{
-						path: path.join('/parent', 'detached-repo'),
-						name: 'detached-repo',
-						isWorktree: false,
-						branch: null,
-						repoRoot: path.join('/parent', 'detached-repo'),
-					},
-				],
-			});
-		});
-
 		it('should correctly calculate repo root for worktrees with relative git-common-dir', async () => {
-			vi.mocked(mockFs.readdir).mockResolvedValue([
-				{ name: 'my-worktree', isDirectory: () => true },
-			] as any);
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
-				if (args?.includes('--is-inside-work-tree')) {
-					return { stdout: 'true\n', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--show-toplevel')) {
-					return { stdout: path.join('/parent', 'my-worktree'), stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--git-dir')) {
-					// Worktree has a different git-dir
-					return { stdout: '../main-repo/.git/worktrees/my-worktree', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--git-common-dir')) {
-					// Relative path to main repo's .git
-					return { stdout: '../main-repo/.git', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--abbrev-ref')) {
-					return { stdout: 'feature-xyz\n', stderr: '', exitCode: 0 };
-				}
-
-				return { stdout: '', stderr: '', exitCode: 0 };
+			vi.mocked(fsPromises.readdir).mockResolvedValue(dirEntries('my-worktree'));
+			mockWorktreeProbe({
+				toplevel: path.join('/parent', 'my-worktree'),
+				gitDir: '../main-repo/.git/worktrees/my-worktree',
+				gitCommonDir: '../main-repo/.git',
+				branch: 'feature-xyz',
 			});
 
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/parent');
+			const result = (await invoke('git:scanWorktreeDirectory', '/parent')) as any;
 
-			// The repoRoot should be resolved from the relative git-common-dir
 			expect(result.gitSubdirs[0].isWorktree).toBe(true);
 			expect(result.gitSubdirs[0].branch).toBe('feature-xyz');
 			expect(result.gitSubdirs[0].repoRoot).toMatch(/main-repo$/);
 		});
 
 		it('should exclude subdirectories that are inside a repo but not worktree roots', async () => {
-			// Simulates a directory like "build/" inside a worktree that passes --is-inside-work-tree
-			// but whose --show-toplevel points to the parent worktree, not itself
-			vi.mocked(mockFs.readdir).mockResolvedValue([
-				{ name: 'actual-worktree', isDirectory: () => true },
-				{ name: 'build', isDirectory: () => true },
-				{ name: 'src', isDirectory: () => true },
-			] as any);
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
+			vi.mocked(fsPromises.readdir).mockResolvedValue(
+				dirEntries('actual-worktree', 'build', 'src')
+			);
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
 				const cwdStr = String(cwd).replace(/\\/g, '/');
-
 				if (cwdStr.endsWith('actual-worktree')) {
-					if (args?.includes('--is-inside-work-tree')) {
-						return { stdout: 'true\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--show-toplevel')) {
-						return { stdout: path.join('/parent', 'actual-worktree'), stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--git-dir')) {
-						return { stdout: '.git', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--git-common-dir')) {
-						return { stdout: '.git', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--abbrev-ref')) {
-						return { stdout: 'feature-branch\n', stderr: '', exitCode: 0 };
-					}
+					return respondAsWorktreeAt(args, path.join('/parent', 'actual-worktree'), {
+						branch: 'feature-branch',
+					});
 				}
-
-				// build/ and src/ are subdirectories inside actual-worktree's repo
 				if (['build', 'src'].includes(path.basename(cwdStr))) {
-					if (args?.includes('--is-inside-work-tree')) {
-						return { stdout: 'true\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--show-toplevel')) {
-						// Toplevel points to the worktree root, NOT to build/ or src/
-						return { stdout: path.join('/parent', 'actual-worktree'), stderr: '', exitCode: 0 };
-					}
+					return respondAsWorktreeAt(args, path.join('/parent', 'actual-worktree'), {
+						branch: 'feature-branch',
+					});
 				}
-
-				return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
+				return fail('fatal: not a git repository');
 			});
 
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/parent');
+			const result = (await invoke('git:scanWorktreeDirectory', '/parent')) as any;
 
-			// Only actual-worktree should be included; build/ and src/ should be filtered out
 			expect(result.gitSubdirs).toHaveLength(1);
 			expect(result.gitSubdirs[0].name).toBe('actual-worktree');
 			expect(result.gitSubdirs[0].branch).toBe('feature-branch');
 		});
 
 		it('should exclude subdirectories where --show-toplevel fails', async () => {
-			// Simulates a directory where git rev-parse --show-toplevel returns a non-zero exit code
-			// (e.g., corrupted repo, permission denied). Preserve that uncertain candidate.
-			vi.mocked(mockFs.readdir).mockResolvedValue([
-				{ name: 'good-worktree', isDirectory: () => true },
-				{ name: 'broken-repo', isDirectory: () => true },
-			] as any);
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
+			vi.mocked(fsPromises.readdir).mockResolvedValue(dirEntries('good-worktree', 'broken-repo'));
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
 				const cwdStr = String(cwd).replace(/\\/g, '/');
-
 				if (cwdStr.endsWith('good-worktree')) {
-					if (args?.includes('--is-inside-work-tree')) {
-						return { stdout: 'true\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--show-toplevel')) {
-						return { stdout: path.join('/parent', 'good-worktree'), stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--git-dir')) {
-						return { stdout: '.git', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--git-common-dir')) {
-						return { stdout: '.git', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--abbrev-ref')) {
-						return { stdout: 'main\n', stderr: '', exitCode: 0 };
-					}
+					return respondAsWorktreeAt(args, path.join('/parent', 'good-worktree'), {
+						branch: 'main',
+					});
 				}
-
 				if (path.basename(cwdStr) === 'broken-repo') {
-					if (args?.includes('--is-inside-work-tree')) {
-						return { stdout: 'true\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--show-toplevel')) {
-						// Simulate failure (e.g., permission denied, corrupted .git)
-						return { stdout: '', stderr: 'fatal: unable to read tree', exitCode: 128 };
-					}
+					return fail('fatal: unable to read tree');
 				}
-
-				return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
+				return fail('fatal: not a git repository');
 			});
 
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/parent');
+			const result = (await invoke('git:scanWorktreeDirectory', '/parent')) as any;
 
-			// Only good-worktree should be included; broken-repo should be filtered out
 			expect(result.gitSubdirs).toHaveLength(1);
 			expect(result.gitSubdirs[0].name).toBe('good-worktree');
 			expect(result.unresolvedPaths).toEqual([path.join('/parent', 'broken-repo')]);
@@ -5667,48 +4462,13 @@ branch refs/heads/bugfix-123
 		it('should accept worktrees on symlinked basePaths via realpath canonicalization', async () => {
 			const aliasPath = path.join('/home/user/worktrees', 'feature-branch');
 			const physicalPath = path.join('/data/worktrees', 'feature-branch');
-			// Regression: on Linux/Windows, if the configured basePath traverses a symlink
-			// (e.g. /home/user/work → /data/work), git rev-parse --show-toplevel returns
-			// the realpath while the constructed subdirPath does not. Without realpath
-			// canonicalization the comparison rejected every subdir and the renderer
-			// then bulk-flagged every existing worktree as removed.
-			vi.mocked(mockFs.readdir).mockResolvedValue([
-				{ name: 'feature-branch', isDirectory: () => true },
-			] as any);
+			vi.mocked(fsPromises.readdir).mockResolvedValue(dirEntries('feature-branch'));
+			vi.mocked(fsPromises.realpath).mockImplementation(async (p: any) =>
+				String(p) === aliasPath || String(p) === physicalPath ? physicalPath : String(p)
+			);
+			mockWorktreeProbe({ toplevel: physicalPath, branch: 'feature-branch' });
 
-			vi.mocked(mockFs.realpath).mockImplementation(async (p: any) => {
-				const s = String(p);
-				if (s === aliasPath) {
-					return physicalPath;
-				}
-				if (s === physicalPath) {
-					return physicalPath;
-				}
-				return s;
-			});
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (args?.includes('--is-inside-work-tree')) {
-					return { stdout: 'true\n', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--show-toplevel')) {
-					// git always returns realpath, not the symlink path
-					return { stdout: physicalPath, stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--git-dir')) {
-					return { stdout: '.git', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--git-common-dir')) {
-					return { stdout: '.git', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--abbrev-ref')) {
-					return { stdout: 'feature-branch\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
-
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/home/user/worktrees');
+			const result = (await invoke('git:scanWorktreeDirectory', '/home/user/worktrees')) as any;
 
 			expect(result.gitSubdirs).toHaveLength(1);
 			expect(result.gitSubdirs[0].branch).toBe('feature-branch');
@@ -5716,89 +4476,35 @@ branch refs/heads/bugfix-123
 		});
 
 		it('should discover nested worktrees from slash-named branches', async () => {
-			// Regression: branches like "fix/worktree-removal" produce a nested
-			// path <basePath>/fix/worktree-removal. Without one-level recursion,
-			// the scan misses these and the renderer wrongly removes the session.
-			vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) => {
-				if (String(dir) === '/parent') {
-					return [
-						// Flat worktree (existing happy path)
-						{ name: 'flat-branch', isDirectory: () => true },
-						// Group directory containing nested worktrees
-						{ name: 'fix', isDirectory: () => true },
-					] as any;
-				}
+			vi.mocked(fsPromises.readdir).mockImplementation(async (dir: any) => {
+				if (String(dir) === '/parent') return dirEntries('flat-branch', 'fix');
 				if (String(dir) === path.join('/parent', 'fix')) {
-					return [
-						{ name: 'worktree-removal', isDirectory: () => true },
-						{ name: 'files-restart', isDirectory: () => true },
-					] as any;
+					return dirEntries('worktree-removal', 'files-restart');
 				}
-				return [] as any;
+				return [];
 			});
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
+			const worktreeBranches = new Map([
+				[path.join('/parent', 'flat-branch'), 'flat-branch'],
+				[path.join('/parent', 'fix', 'worktree-removal'), 'fix/worktree-removal'],
+				[path.join('/parent', 'fix', 'files-restart'), 'fix/files-restart'],
+			]);
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
 				const cwdStr = String(cwd);
-
-				// Group directory itself is NOT a git repo
-				if (cwdStr === path.join('/parent', 'fix')) {
-					if (args?.includes('--is-inside-work-tree')) {
-						return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
-					}
-				}
-
-				// Helper: act like a real worktree at the given path
-				const respondAsWorktreeAt = (workPath: string, branch: string) => {
-					if (cwdStr === workPath) {
-						if (args?.includes('--is-inside-work-tree')) {
-							return { stdout: 'true\n', stderr: '', exitCode: 0 };
-						}
-						if (args?.includes('--show-toplevel')) {
-							return { stdout: workPath, stderr: '', exitCode: 0 };
-						}
-						if (args?.includes('--git-dir')) {
-							return {
-								stdout: `/parent/main-repo/.git/worktrees/${branch}`,
-								stderr: '',
-								exitCode: 0,
-							};
-						}
-						if (args?.includes('--git-common-dir')) {
-							return { stdout: '/parent/main-repo/.git', stderr: '', exitCode: 0 };
-						}
-						if (args?.includes('--abbrev-ref')) {
-							return { stdout: `${branch}\n`, stderr: '', exitCode: 0 };
-						}
-					}
-					return null;
-				};
-
-				return (
-					respondAsWorktreeAt(path.join('/parent', 'flat-branch'), 'flat-branch') ??
-					respondAsWorktreeAt(
-						path.join('/parent', 'fix', 'worktree-removal'),
-						'fix/worktree-removal'
-					) ??
-					respondAsWorktreeAt(
-						path.join('/parent', 'fix', 'files-restart'),
-						'fix/files-restart'
-					) ?? { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 }
-				);
+				const branch = worktreeBranches.get(cwdStr);
+				if (!branch) return fail('fatal: not a git repository');
+				return respondAsWorktreeAt(args, cwdStr, {
+					branch,
+					gitDir: `/parent/main-repo/.git/worktrees/${branch}`,
+					gitCommonDir: '/parent/main-repo/.git',
+				});
 			});
 
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/parent');
+			const result = (await invoke('git:scanWorktreeDirectory', '/parent')) as any;
 
 			const paths = (result.gitSubdirs as Array<{ path: string; branch: string }>)
 				.map((e) => e.path)
 				.sort();
-			expect(paths).toEqual(
-				[
-					path.join('/parent', 'flat-branch'),
-					path.join('/parent', 'fix', 'files-restart'),
-					path.join('/parent', 'fix', 'worktree-removal'),
-				].sort()
-			);
+			expect(paths).toEqual(Array.from(worktreeBranches.keys()).sort());
 			const nested = (result.gitSubdirs as Array<{ path: string; branch: string }>).find(
 				(e) => e.path === path.join('/parent', 'fix', 'worktree-removal')
 			);
@@ -5807,101 +4513,68 @@ branch refs/heads/bugfix-123
 		});
 
 		it('should not recurse beyond one level', async () => {
-			// MAX_DEPTH=1 means we cover <basePath>/<group>/<branch> but not deeper.
-			// Worktrees at <basePath>/a/b/c must NOT appear.
-			vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) => {
+			vi.mocked(fsPromises.readdir).mockImplementation(async (dir: any) => {
 				const s = String(dir);
-				if (s === '/parent') return [{ name: 'a', isDirectory: () => true }] as any;
-				if (s === path.join('/parent', 'a')) return [{ name: 'b', isDirectory: () => true }] as any;
-				if (s === path.join('/parent', 'a', 'b'))
-					return [{ name: 'c', isDirectory: () => true }] as any;
-				return [] as any;
+				if (s === '/parent') return dirEntries('a');
+				if (s === path.join('/parent', 'a')) return dirEntries('b');
+				if (s === path.join('/parent', 'a', 'b')) return dirEntries('c');
+				return [];
 			});
-
-			// Make every level look like "not a git repo" except the deepest one.
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
 				const cwdStr = String(cwd);
 				if (cwdStr === path.join('/parent', 'a', 'b', 'c')) {
-					if (args?.includes('--is-inside-work-tree')) {
-						return { stdout: 'true\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--show-toplevel')) {
-						return { stdout: cwdStr, stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--abbrev-ref')) {
-						return { stdout: 'too-deep\n', stderr: '', exitCode: 0 };
-					}
-					return { stdout: '.git', stderr: '', exitCode: 0 };
+					return respondAsWorktreeAt(args, cwdStr, { branch: 'too-deep' });
 				}
-				return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
+				return fail('fatal: not a git repository');
 			});
 
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/parent');
+			const result = (await invoke('git:scanWorktreeDirectory', '/parent')) as any;
 
 			expect(result.gitSubdirs).toHaveLength(0);
 			expect(result.scanFailed).toBeFalsy();
 		});
 
-		it('should set scanFailed when SSH readDirRemote fails at the top level', async () => {
-			// Regression: previously the SSH branch in readSubdirs returned null on
-			// failure, scanLevel returned [], the outer try/catch never fired, and
-			// the renderer received { gitSubdirs: [] } with no scanFailed flag.
-			// That triggered bulk-removal of every SSH worktree session whenever
-			// the remote read failed (network blip, expired auth, missing path).
+		it('should set scanFailed when batched SSH scan fails at the top level', async () => {
 			mockSettingsStore.get.mockReturnValue([
 				{ id: 'ssh-1', host: 'remote.example.com', user: 'me' },
 			]);
+			vi.mocked(remoteGit.scanWorktreeDirectoryRemote).mockResolvedValueOnce({
+				gitSubdirs: [],
+				scanFailed: true,
+			});
 
-			const remoteFs = await import('../../../../main/utils/remote-fs');
-			vi.mocked(remoteFs.readDirRemote).mockResolvedValue({
-				success: false,
-				error: 'connection timed out',
-			} as any);
-
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/remote/worktrees', 'ssh-1');
+			const result = (await invoke(
+				'git:scanWorktreeDirectory',
+				'/remote/worktrees',
+				'ssh-1'
+			)) as any;
 
 			expect(result.gitSubdirs).toEqual([]);
 			expect(result.scanFailed).toBe(true);
 		});
 
-		it('should run each SSH git probe in the discovered worktree directory', async () => {
+		it('delegates SSH scan to scanWorktreeDirectoryRemote in 1 batched call', async () => {
 			const remotePath = '/remote/worktrees/feature';
 			mockSettingsStore.get.mockReturnValue([
 				{ id: 'ssh-1', host: 'remote.example.com', user: 'me' },
 			]);
+			vi.mocked(remoteGit.scanWorktreeDirectoryRemote).mockResolvedValueOnce({
+				gitSubdirs: [
+					{
+						path: remotePath,
+						name: 'feature',
+						isWorktree: true,
+						branch: 'feature',
+						repoRoot: '/remote/repo',
+					},
+				],
+			});
 
-			const remoteFs = await import('../../../../main/utils/remote-fs');
-			vi.mocked(remoteFs.readDirRemote).mockImplementation(
-				async (dir) =>
-					({
-						success: true,
-						data:
-							String(dir) === '/remote/worktrees' ? [{ name: 'feature', isDirectory: true }] : [],
-					}) as any
-			);
-
-			const remoteGit = await import('../../../../main/utils/remote-git');
-			vi.mocked(remoteGit.execGit).mockImplementation(
-				async (args, _localCwd, _sshRemote, remoteCwd) => {
-					if (remoteCwd !== remotePath) {
-						return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
-					}
-					if (args.includes('--is-inside-work-tree'))
-						return { stdout: 'true\n', stderr: '', exitCode: 0 };
-					if (args.includes('--show-toplevel'))
-						return { stdout: `${remotePath}\n`, stderr: '', exitCode: 0 };
-					if (args.includes('--git-dir'))
-						return { stdout: '/remote/repo/.git/worktrees/feature\n', stderr: '', exitCode: 0 };
-					if (args.includes('--git-common-dir'))
-						return { stdout: '/remote/repo/.git\n', stderr: '', exitCode: 0 };
-					return { stdout: 'feature\n', stderr: '', exitCode: 0 };
-				}
-			);
-
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/remote/worktrees', 'ssh-1');
+			const result = (await invoke(
+				'git:scanWorktreeDirectory',
+				'/remote/worktrees',
+				'ssh-1'
+			)) as any;
 
 			expect(result.gitSubdirs).toEqual([
 				{
@@ -5912,107 +4585,66 @@ branch refs/heads/bugfix-123
 					repoRoot: '/remote/repo',
 				},
 			]);
-			expect(remoteGit.execGit).toHaveBeenCalledTimes(5);
-			for (const call of vi.mocked(remoteGit.execGit).mock.calls) {
-				expect(call[3]).toBe(remotePath);
-			}
+			expect(remoteGit.scanWorktreeDirectoryRemote).toHaveBeenCalledWith(
+				'/remote/worktrees',
+				expect.objectContaining({ id: 'ssh-1' })
+			);
 		});
 
 		it('should swallow read errors on nested group directories', async () => {
-			// If recursing into a group dir fails (perms, race with deletion), the
-			// rest of the scan must still succeed. Without this, a transient
-			// failure on one nested branch wipes every sibling worktree session.
-			vi.mocked(mockFs.readdir).mockImplementation(async (dir: any) => {
+			vi.mocked(fsPromises.readdir).mockImplementation(async (dir: any) => {
 				const s = String(dir);
-				if (s === '/parent') {
-					return [
-						{ name: 'good-flat', isDirectory: () => true },
-						{ name: 'broken-group', isDirectory: () => true },
-					] as any;
-				}
+				if (s === '/parent') return dirEntries('good-flat', 'broken-group');
 				if (s === path.join('/parent', 'broken-group')) {
-					const err = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
-					err.code = 'EACCES';
-					throw err;
+					throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
 				}
-				return [] as any;
+				return [];
 			});
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
 				const cwdStr = String(cwd);
 				if (cwdStr === path.join('/parent', 'good-flat')) {
-					if (args?.includes('--is-inside-work-tree')) {
-						return { stdout: 'true\n', stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--show-toplevel')) {
-						return { stdout: cwdStr, stderr: '', exitCode: 0 };
-					}
-					if (args?.includes('--abbrev-ref')) {
-						return { stdout: 'good-flat\n', stderr: '', exitCode: 0 };
-					}
-					return { stdout: '.git', stderr: '', exitCode: 0 };
+					return respondAsWorktreeAt(args, cwdStr, { branch: 'good-flat' });
 				}
-				return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
+				return fail('fatal: not a git repository');
 			});
 
-			const handler = handlers.get('git:scanWorktreeDirectory');
-			const result = await handler!({} as any, '/parent');
+			const result = (await invoke('git:scanWorktreeDirectory', '/parent')) as any;
 
 			expect(result.gitSubdirs).toHaveLength(1);
 			expect((result.gitSubdirs as Array<{ name: string }>)[0].name).toBe('good-flat');
-			// Whole-scan failure must NOT be flagged - that would trigger the renderer's
-			// removal-skip fallback; we only flag scanFailed for the top-level read.
 			expect(result.scanFailed).toBeFalsy();
 			expect(result.unresolvedPaths).toEqual([path.join('/parent', 'broken-group')]);
 		});
 	});
 
 	describe('git:watchWorktreeDirectory', () => {
-		let mockFs: typeof import('fs/promises').default;
-		let mockChokidar: typeof import('chokidar').default;
-
-		beforeEach(async () => {
-			mockFs = (await import('fs/promises')).default;
-			mockChokidar = (await import('chokidar')).default;
-		});
+		function setupWatchMocks(
+			options: { withWindow?: boolean; sendImpl?: (...args: any[]) => void } = {}
+		) {
+			vi.mocked(fsPromises.access).mockResolvedValue(undefined);
+			const { watcher, listeners } = makeMockWatcher();
+			vi.mocked(chokidar.watch).mockReturnValue(watcher as any);
+			const mockWindow = options.withWindow === false ? null : makeMockWindow(options.sendImpl);
+			currentMockWindow = mockWindow;
+			return { watcher, listeners, mockWindow };
+		}
 
 		it('contains a closing-window send race, broadcasts removals and delivers later events to the replacement window', async () => {
 			const parent = path.resolve('/watched/trees');
 			const removed = path.join(parent, 'removed');
 			const later = path.join(parent, 'later');
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
-			let onUnlinkDir: ((dir: string) => void) | undefined;
-			const mockWatcher = {
-				on: vi.fn((event: string, callback: (dir: string) => void) => {
-					if (event === 'unlinkDir') onUnlinkDir = callback;
-					return mockWatcher;
-				}),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
-			const closingWindow = {
-				isDestroyed: vi.fn().mockReturnValue(false),
-				webContents: {
-					isDestroyed: vi.fn().mockReturnValue(false),
-					send: vi.fn(() => {
-						throw new Error('Window destroyed during send');
-					}),
+			const { listeners } = setupWatchMocks({
+				sendImpl: () => {
+					throw new Error('Window destroyed during send');
 				},
-			};
-			const liveWindow = {
-				isDestroyed: vi.fn().mockReturnValue(false),
-				webContents: {
-					isDestroyed: vi.fn().mockReturnValue(false),
-					send: vi.fn(),
-				},
-			};
-			currentMockWindow = closingWindow;
-			await handlers.get('git:watchWorktreeDirectory')!({} as any, 'removal-send-race', parent);
+			});
+			const liveWindow = makeMockWindow();
+			await invoke('git:watchWorktreeDirectory', 'removal-send-race', parent);
 
 			const outcomes = [removed, later].map((dir) => {
 				try {
 					if (dir === later) currentMockWindow = liveWindow;
-					onUnlinkDir!(dir);
+					listeners.unlinkDir!(dir);
 					return 'fulfilled';
 				} catch {
 					return 'rejected';
@@ -6032,860 +4664,378 @@ branch refs/heads/bugfix-123
 		it.each(['--is-inside-work-tree', '--show-toplevel', '--abbrev-ref', 'path-parse', 'send'])(
 			'contains one failing watched worktree and still emits its healthy sibling: %s',
 			async (failure) => {
-				vi.useFakeTimers();
-				const validationTimers: Array<() => unknown> = [];
-				const timerSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback) => {
-					validationTimers.push(callback as () => unknown);
-					return validationTimers.length as unknown as ReturnType<typeof setTimeout>;
-				});
-				try {
-					const parent = path.resolve('/watched/trees');
-					const broken = path.join(parent, 'broken');
-					const healthy = path.join(parent, 'healthy');
-					vi.mocked(mockFs.access).mockResolvedValue(undefined);
-					let onAddDir: ((dir: string) => Promise<void>) | undefined;
-					const mockWatcher = {
-						on: vi.fn((event: string, callback: (dir: string) => Promise<void>) => {
-							if (event === 'addDir') onAddDir = callback;
-							return mockWatcher;
-						}),
-						close: vi.fn().mockResolvedValue(undefined),
-					};
-					vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
-					const emittedPaths: string[] = [];
-					const mockWindow = {
-						isDestroyed: vi.fn().mockReturnValue(false),
-						webContents: {
-							isDestroyed: vi.fn().mockReturnValue(false),
-							send: vi.fn((_channel: string, data: { worktree: { path: string } }) => {
+				await withFakeTimers(async () => {
+					const validationTimers: Array<() => unknown> = [];
+					const timerSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback) => {
+						validationTimers.push(callback as () => unknown);
+						return validationTimers.length as unknown as ReturnType<typeof setTimeout>;
+					});
+					try {
+						const parent = path.resolve('/watched/trees');
+						const broken = path.join(parent, 'broken');
+						const healthy = path.join(parent, 'healthy');
+						const emittedPaths: string[] = [];
+						const { listeners } = setupWatchMocks({
+							sendImpl: (_channel: string, data: { worktree: { path: string } }) => {
 								if (failure === 'send' && data.worktree.path === broken) {
 									throw new Error('Window destroyed during send');
 								}
 								emittedPaths.push(data.worktree.path);
-							}),
-						},
-					};
-					currentMockWindow = mockWindow;
-					vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
-						if (String(cwd) === broken && args?.includes(failure)) {
-							throw new Error('Candidate probe failed');
-						}
-						if (
-							String(cwd) === broken &&
-							failure === 'path-parse' &&
-							args?.includes('--show-toplevel')
-						) {
-							return { stdout: null as any, stderr: '', exitCode: 0 };
-						}
-						return {
-							stdout: args?.includes('--is-inside-work-tree')
-								? 'true'
-								: args?.includes('--show-toplevel')
-									? String(cwd)
-									: path.basename(String(cwd)),
-							stderr: '',
-							exitCode: 0,
-						};
-					});
-					await handlers.get('git:watchWorktreeDirectory')!(
-						{} as any,
-						`watch-failure-${failure}`,
-						parent
-					);
-					await onAddDir!(broken);
-					await onAddDir!(healthy);
+							},
+						});
+						vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
+							if (String(cwd) === broken && args?.includes(failure)) {
+								throw new Error('Candidate probe failed');
+							}
+							if (
+								String(cwd) === broken &&
+								failure === 'path-parse' &&
+								args?.includes('--show-toplevel')
+							) {
+								return { stdout: null as any, stderr: '', exitCode: 0 };
+							}
+							return buildRevParseOutput(args, String(cwd), {
+								toplevel: String(cwd),
+								branch: path.basename(String(cwd)),
+							});
+						});
+						await invoke('git:watchWorktreeDirectory', `watch-failure-${failure}`, parent);
+						await listeners.addDir!(broken);
+						await listeners.addDir!(healthy);
 
-					// Observe timer promises directly so the regression exposes the
-					// rejection without leaking an unhandled promise into Vitest.
-					const results = await Promise.allSettled(
-						validationTimers.map((callback) => Promise.resolve().then(callback))
-					);
+						const results = await Promise.allSettled(
+							validationTimers.map((callback) => Promise.resolve().then(callback))
+						);
 
-					expect(results.map((result) => result.status)).toEqual(['fulfilled', 'fulfilled']);
-					expect(emittedPaths).toEqual([healthy]);
-					const { logger } = await import('../../../../main/utils/logger');
-					if (failure === 'send') {
-						expect(logger.debug).toHaveBeenCalledWith(
-							'Failed to send IPC message to renderer: worktree:discovered',
-							'IPC',
-							{ error: expect.stringContaining('Window destroyed during send') }
-						);
-					} else {
-						expect(logger.warn).toHaveBeenCalledWith(
-							expect.stringContaining(`Failed to inspect discovered worktree ${broken}`)
-						);
+						expect(results.map((result) => result.status)).toEqual(['fulfilled', 'fulfilled']);
+						expect(emittedPaths).toEqual([healthy]);
+						if (failure === 'send') {
+							expect(logger.debug).toHaveBeenCalledWith(
+								'Failed to send IPC message to renderer: worktree:discovered',
+								'IPC',
+								{ error: expect.stringContaining('Window destroyed during send') }
+							);
+						} else {
+							expect(logger.warn).toHaveBeenCalledWith(
+								expect.stringContaining(`Failed to inspect discovered worktree ${broken}`)
+							);
+						}
+					} finally {
+						timerSpy.mockRestore();
 					}
-				} finally {
-					timerSpy.mockRestore();
-					vi.useRealTimers();
-				}
+				});
 			}
 		);
 
 		it('should start watching a valid directory and return success', async () => {
-			// Mock fs.access to succeed (directory exists)
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
+			const { watcher } = setupWatchMocks({ withWindow: false });
 
-			// Mock chokidar.watch
-			const mockWatcher = {
-				on: vi.fn().mockReturnThis(),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
+			const result = await invoke('git:watchWorktreeDirectory', 'session-123', '/parent/worktrees');
 
-			const handler = handlers.get('git:watchWorktreeDirectory');
-			const result = await handler!({} as any, 'session-123', '/parent/worktrees');
-
-			expect(mockFs.access).toHaveBeenCalledWith('/parent/worktrees');
-			expect(mockChokidar.watch).toHaveBeenCalledWith('/parent/worktrees', {
+			expect(fsPromises.access).toHaveBeenCalledWith('/parent/worktrees');
+			expect(chokidar.watch).toHaveBeenCalledWith('/parent/worktrees', {
 				ignored: [expect.any(Function), expect.any(RegExp)],
 				persistent: true,
 				ignoreInitial: true,
 				depth: 1,
+				useFsEvents: false,
+				usePolling: false,
 			});
-			expect(mockWatcher.on).toHaveBeenCalledWith('addDir', expect.any(Function));
-			expect(mockWatcher.on).toHaveBeenCalledWith('error', expect.any(Function));
+			expect(watcher.on).toHaveBeenCalledWith('addDir', expect.any(Function));
+			expect(watcher.on).toHaveBeenCalledWith('error', expect.any(Function));
 			expect(result).toEqual({ success: true });
 		});
 
 		it('should close existing watcher before starting new one for same session', async () => {
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
+			vi.mocked(fsPromises.access).mockResolvedValue(undefined);
+			const w1 = makeMockWatcher().watcher;
+			const w2 = makeMockWatcher().watcher;
+			vi.mocked(chokidar.watch)
+				.mockReturnValueOnce(w1 as any)
+				.mockReturnValueOnce(w2 as any);
 
-			const mockWatcher1 = {
-				on: vi.fn().mockReturnThis(),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			const mockWatcher2 = {
-				on: vi.fn().mockReturnThis(),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch)
-				.mockReturnValueOnce(mockWatcher1 as any)
-				.mockReturnValueOnce(mockWatcher2 as any);
+			await invoke('git:watchWorktreeDirectory', 'session-123', '/path/1');
+			expect(w1.close).not.toHaveBeenCalled();
 
-			const handler = handlers.get('git:watchWorktreeDirectory');
-
-			// First watch
-			await handler!({} as any, 'session-123', '/path/1');
-			expect(mockWatcher1.close).not.toHaveBeenCalled();
-
-			// Second watch for same session should close first watcher
-			await handler!({} as any, 'session-123', '/path/2');
-			expect(mockWatcher1.close).toHaveBeenCalled();
+			await invoke('git:watchWorktreeDirectory', 'session-123', '/path/2');
+			expect(w1.close).toHaveBeenCalled();
 		});
 
 		it('should return error when directory does not exist', async () => {
-			vi.mocked(mockFs.access).mockRejectedValue(new Error('ENOENT: no such file or directory'));
+			vi.mocked(fsPromises.access).mockRejectedValue(
+				new Error('ENOENT: no such file or directory')
+			);
 
-			const handler = handlers.get('git:watchWorktreeDirectory');
-			const result = await handler!({} as any, 'session-456', '/nonexistent/path');
-
-			// The handler catches errors and returns success: false with error message
-			// The handler's explicit return { success: false, error } overrides createIpcHandler's success: true
-			expect(result).toEqual({
+			expect(
+				await invoke('git:watchWorktreeDirectory', 'session-456', '/nonexistent/path')
+			).toEqual({
 				success: false,
 				error: 'Error: ENOENT: no such file or directory',
 			});
-			// Should not attempt to watch
-			expect(mockChokidar.watch).not.toHaveBeenCalled();
+			expect(chokidar.watch).not.toHaveBeenCalled();
 		});
 
 		it('should handle watcher setup errors', async () => {
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
-
-			// Mock chokidar.watch to throw an error
-			vi.mocked(mockChokidar.watch).mockImplementation(() => {
+			vi.mocked(fsPromises.access).mockResolvedValue(undefined);
+			vi.mocked(chokidar.watch).mockImplementation(() => {
 				throw new Error('Failed to initialize watcher');
 			});
 
-			const handler = handlers.get('git:watchWorktreeDirectory');
-			const result = await handler!({} as any, 'session-789', '/some/path');
-
-			// The handler's explicit return { success: false, error } overrides createIpcHandler's success: true
-			expect(result).toEqual({
+			expect(await invoke('git:watchWorktreeDirectory', 'session-789', '/some/path')).toEqual({
 				success: false,
 				error: 'Error: Failed to initialize watcher',
 			});
 		});
 
 		it('should set up addDir event handler that emits worktree:discovered', async () => {
-			vi.useFakeTimers();
-
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
-
-			let addDirCallback: Function | undefined;
-			const mockWatcher = {
-				on: vi.fn((event: string, cb: Function) => {
-					if (event === 'addDir') {
-						addDirCallback = cb;
-					}
-					return mockWatcher;
-				}),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
-
-			// Mock window for event emission
-			const mockWindow = {
-				isDestroyed: vi.fn().mockReturnValue(false),
-				webContents: {
-					send: vi.fn(),
-					isDestroyed: vi.fn().mockReturnValue(false),
-				},
-			};
-			currentMockWindow = mockWindow;
-
-			// Mock git commands for the discovered directory
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
-				if (args?.includes('--is-inside-work-tree')) {
-					return { stdout: 'true\n', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--show-toplevel')) {
-					return { stdout: '/parent/worktrees/new-worktree', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--abbrev-ref')) {
-					return { stdout: 'feature-branch\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
-
-			const handler = handlers.get('git:watchWorktreeDirectory');
-			await handler!({} as any, 'session-emit', '/parent/worktrees');
-
-			// Verify addDir handler was registered
-			expect(addDirCallback).toBeDefined();
-
-			// Simulate directory addition
-			await addDirCallback!('/parent/worktrees/new-worktree');
-
-			// Fast-forward past debounce
-			await vi.advanceTimersByTimeAsync(600);
-
-			// Should emit worktree:discovered event
-			expect(mockWindow.webContents.send).toHaveBeenCalledWith('worktree:discovered', {
-				sessionId: 'session-emit',
-				worktree: {
-					path: '/parent/worktrees/new-worktree',
-					name: 'new-worktree',
+			await withFakeTimers(async () => {
+				const { listeners, mockWindow } = setupWatchMocks();
+				mockWorktreeProbe({
+					toplevel: '/parent/worktrees/new-worktree',
 					branch: 'feature-branch',
-				},
-			});
+				});
 
-			vi.useRealTimers();
-		});
+				await invoke('git:watchWorktreeDirectory', 'session-emit', '/parent/worktrees');
+				expect(listeners.addDir).toBeDefined();
 
-		// Issue #1506: a worktree Maestro created itself must not be announced. The
-		// renderer that asked for it is already building the child agent, and the
-		// event reaches every OTHER renderer too - each Electron window and each
-		// connected web-desktop client - so letting it through has each of them mint
-		// a rival child at the same path under the same parent.
-		it('does not emit worktree:discovered for a worktree Maestro just created', async () => {
-			vi.useFakeTimers();
+				await listeners.addDir!('/parent/worktrees/new-worktree');
+				await vi.advanceTimersByTimeAsync(600);
 
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
-
-			let addDirCallback: Function | undefined;
-			const mockWatcher = {
-				on: vi.fn((event: string, cb: Function) => {
-					if (event === 'addDir') {
-						addDirCallback = cb;
-					}
-					return mockWatcher;
-				}),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
-
-			const mockWindow = {
-				isDestroyed: vi.fn().mockReturnValue(false),
-				webContents: {
-					send: vi.fn(),
-					isDestroyed: vi.fn().mockReturnValue(false),
-				},
-			};
-			currentMockWindow = mockWindow;
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (args?.includes('--is-inside-work-tree')) {
-					return { stdout: 'true\n', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--show-toplevel')) {
-					return { stdout: '/parent/worktrees/new-worktree', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--abbrev-ref')) {
-					return { stdout: 'feature-branch\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
-
-			markWorktreeCreatedByMaestro('/parent/worktrees/new-worktree');
-
-			const handler = handlers.get('git:watchWorktreeDirectory');
-			await handler!({} as any, 'session-marked', '/parent/worktrees');
-
-			await addDirCallback!('/parent/worktrees/new-worktree');
-			await vi.advanceTimersByTimeAsync(600);
-
-			expect(mockWindow.webContents.send).not.toHaveBeenCalledWith(
-				'worktree:discovered',
-				expect.anything()
-			);
-			expect(mockBroadcastBridgeEvent).not.toHaveBeenCalledWith(
-				'worktree:discovered',
-				expect.anything()
-			);
-
-			vi.useRealTimers();
-		});
-
-		it('suppresses a physical watcher path when setup used a symlinked base path', async () => {
-			vi.useFakeTimers();
-
-			const mainRepo = path.resolve('/main/repo');
-			const linkedBase = path.resolve('/linked/worktrees');
-			const physicalBase = path.resolve('/physical/worktrees');
-			const requestedPath = path.join(linkedBase, 'new-worktree');
-			const physicalPath = path.join(physicalBase, 'new-worktree');
-
-			vi.mocked(mockFs.access).mockRejectedValue(new Error('ENOENT'));
-			vi.mocked(mockFs.realpath).mockResolvedValueOnce(physicalBase);
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args) => {
-				if (args?.includes('--verify')) {
-					return { stdout: '', stderr: 'missing branch', exitCode: 128 };
-				}
-				if (args?.[0] === 'worktree' && args?.[1] === 'add') {
-					// The physical spelling must be claimed before Git creates the
-					// directory and gives chokidar a chance to report it.
-					expect(isWorktreeCreatedByMaestro(physicalPath)).toBe(true);
-					return { stdout: 'Preparing worktree', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
-
-			const setupHandler = handlers.get('git:worktreeSetup');
-			const setupResult = await setupHandler!({} as any, mainRepo, requestedPath, 'feature-branch');
-			expect(setupResult.success).toBe(true);
-			expect(isWorktreeCreatedByMaestro(physicalPath)).toBe(true);
-
-			let addDirCallback: Function | undefined;
-			const mockWatcher = {
-				on: vi.fn((event: string, cb: Function) => {
-					if (event === 'addDir') addDirCallback = cb;
-					return mockWatcher;
-				}),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
-			vi.mocked(execFile.execFileNoThrow).mockClear();
-
-			const mockWindow = {
-				isDestroyed: vi.fn().mockReturnValue(false),
-				webContents: {
-					send: vi.fn(),
-					isDestroyed: vi.fn().mockReturnValue(false),
-				},
-			};
-			currentMockWindow = mockWindow;
-
-			const watchHandler = handlers.get('git:watchWorktreeDirectory');
-			await watchHandler!({} as any, 'session-symlink', physicalBase);
-			await addDirCallback!(physicalPath);
-			await vi.advanceTimersByTimeAsync(600);
-
-			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
-			expect(mockWindow.webContents.send).not.toHaveBeenCalledWith(
-				'worktree:discovered',
-				expect.anything()
-			);
-			expect(mockBroadcastBridgeEvent).not.toHaveBeenCalledWith(
-				'worktree:discovered',
-				expect.anything()
-			);
-
-			vi.useRealTimers();
-		});
-
-		it('emits worktree:discovered again once the creation mark has expired', async () => {
-			vi.useFakeTimers();
-
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
-
-			let addDirCallback: Function | undefined;
-			const mockWatcher = {
-				on: vi.fn((event: string, cb: Function) => {
-					if (event === 'addDir') {
-						addDirCallback = cb;
-					}
-					return mockWatcher;
-				}),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
-
-			const mockWindow = {
-				isDestroyed: vi.fn().mockReturnValue(false),
-				webContents: {
-					send: vi.fn(),
-					isDestroyed: vi.fn().mockReturnValue(false),
-				},
-			};
-			currentMockWindow = mockWindow;
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (args?.includes('--is-inside-work-tree')) {
-					return { stdout: 'true\n', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--show-toplevel')) {
-					return { stdout: '/parent/worktrees/new-worktree', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--abbrev-ref')) {
-					return { stdout: 'feature-branch\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
-
-			markWorktreeCreatedByMaestro('/parent/worktrees/new-worktree', 100);
-
-			const handler = handlers.get('git:watchWorktreeDirectory');
-			await handler!({} as any, 'session-expired', '/parent/worktrees');
-
-			await vi.advanceTimersByTimeAsync(200);
-
-			await addDirCallback!('/parent/worktrees/new-worktree');
-			await vi.advanceTimersByTimeAsync(600);
-
-			expect(mockWindow.webContents.send).toHaveBeenCalledWith('worktree:discovered', {
-				sessionId: 'session-expired',
-				worktree: {
-					path: '/parent/worktrees/new-worktree',
-					name: 'new-worktree',
-					branch: 'feature-branch',
-				},
-			});
-
-			vi.useRealTimers();
-		});
-
-		it('fans worktree:discovered out to the web-desktop bridge even when no desktop window exists', async () => {
-			vi.useFakeTimers();
-
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
-
-			let addDirCallback: Function | undefined;
-			const mockWatcher = {
-				on: vi.fn((event: string, cb: Function) => {
-					if (event === 'addDir') {
-						addDirCallback = cb;
-					}
-					return mockWatcher;
-				}),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
-
-			// Desktop window is down; safeSend must still fan the event out to
-			// connected web-desktop bridge clients.
-			currentMockWindow = null;
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args) => {
-				if (args?.includes('--is-inside-work-tree')) {
-					return { stdout: 'true\n', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--show-toplevel')) {
-					return { stdout: '/parent/worktrees/new-worktree', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--abbrev-ref')) {
-					return { stdout: 'feature-branch\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
-			});
-
-			const handler = handlers.get('git:watchWorktreeDirectory');
-			await handler!({} as any, 'session-bridge', '/parent/worktrees');
-
-			await addDirCallback!('/parent/worktrees/new-worktree');
-			await vi.advanceTimersByTimeAsync(600);
-
-			expect(mockBroadcastBridgeEvent).toHaveBeenCalledWith('worktree:discovered', [
-				{
-					sessionId: 'session-bridge',
+				expect(mockWindow!.webContents.send).toHaveBeenCalledWith('worktree:discovered', {
+					sessionId: 'session-emit',
 					worktree: {
 						path: '/parent/worktrees/new-worktree',
 						name: 'new-worktree',
 						branch: 'feature-branch',
 					},
-				},
-			]);
-
-			vi.useRealTimers();
-		});
-
-		it('should skip emitting event when directory is the watched path itself', async () => {
-			vi.useFakeTimers();
-
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
-
-			let addDirCallback: Function | undefined;
-			const mockWatcher = {
-				on: vi.fn((event: string, cb: Function) => {
-					if (event === 'addDir') {
-						addDirCallback = cb;
-					}
-					return mockWatcher;
-				}),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
-
-			const mockWindow = {
-				isDestroyed: vi.fn().mockReturnValue(false),
-				webContents: {
-					send: vi.fn(),
-					isDestroyed: vi.fn().mockReturnValue(false),
-				},
-			};
-			currentMockWindow = mockWindow;
-
-			const handler = handlers.get('git:watchWorktreeDirectory');
-			await handler!({} as any, 'session-skip', '/parent/worktrees');
-
-			// Simulate root directory being reported (should be skipped)
-			await addDirCallback!('/parent/worktrees');
-
-			await vi.advanceTimersByTimeAsync(600);
-
-			// Should not emit any events
-			expect(mockWindow.webContents.send).not.toHaveBeenCalled();
-
-			vi.useRealTimers();
-		});
-
-		it('should skip emitting event for main/master/HEAD branches', async () => {
-			vi.useFakeTimers();
-
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
-
-			let addDirCallback: Function | undefined;
-			const mockWatcher = {
-				on: vi.fn((event: string, cb: Function) => {
-					if (event === 'addDir') {
-						addDirCallback = cb;
-					}
-					return mockWatcher;
-				}),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
-
-			const mockWindow = {
-				isDestroyed: vi.fn().mockReturnValue(false),
-				webContents: {
-					send: vi.fn(),
-					isDestroyed: vi.fn().mockReturnValue(false),
-				},
-			};
-			currentMockWindow = mockWindow;
-
-			// Mock git commands - return main branch
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
-				if (args?.includes('--is-inside-work-tree')) {
-					return { stdout: 'true\n', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--show-toplevel')) {
-					return { stdout: String(cwd), stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--abbrev-ref')) {
-					return { stdout: 'main\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
+				});
 			});
-
-			const handler = handlers.get('git:watchWorktreeDirectory');
-			await handler!({} as any, 'session-main', '/parent/worktrees');
-
-			// Simulate directory with main branch
-			await addDirCallback!('/parent/worktrees/main-clone');
-
-			await vi.advanceTimersByTimeAsync(600);
-
-			// Should not emit events for main/master branches
-			expect(mockWindow.webContents.send).not.toHaveBeenCalled();
-
-			vi.useRealTimers();
 		});
 
-		it('should skip non-git directories', async () => {
-			vi.useFakeTimers();
+		it('does not emit worktree:discovered for a worktree Maestro just created', async () => {
+			await withFakeTimers(async () => {
+				const { listeners, mockWindow } = setupWatchMocks();
+				mockWorktreeProbe({
+					toplevel: '/parent/worktrees/new-worktree',
+					branch: 'feature-branch',
+				});
+				markWorktreeCreatedByMaestro('/parent/worktrees/new-worktree');
 
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
+				await invoke('git:watchWorktreeDirectory', 'session-marked', '/parent/worktrees');
+				await listeners.addDir!('/parent/worktrees/new-worktree');
+				await vi.advanceTimersByTimeAsync(600);
 
-			let addDirCallback: Function | undefined;
-			const mockWatcher = {
-				on: vi.fn((event: string, cb: Function) => {
-					if (event === 'addDir') {
-						addDirCallback = cb;
-					}
-					return mockWatcher;
-				}),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
-
-			const mockWindow = {
-				isDestroyed: vi.fn().mockReturnValue(false),
-				webContents: {
-					send: vi.fn(),
-					isDestroyed: vi.fn().mockReturnValue(false),
-				},
-			};
-			currentMockWindow = mockWindow;
-
-			// Mock git commands - not a git repo
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args) => {
-				if (args?.includes('--is-inside-work-tree')) {
-					return { stdout: '', stderr: 'fatal: not a git repository', exitCode: 128 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
+				expect(mockWindow!.webContents.send).not.toHaveBeenCalledWith(
+					'worktree:discovered',
+					expect.anything()
+				);
+				expect(mockBroadcastBridgeEvent).not.toHaveBeenCalledWith(
+					'worktree:discovered',
+					expect.anything()
+				);
 			});
-
-			const handler = handlers.get('git:watchWorktreeDirectory');
-			await handler!({} as any, 'session-nongit', '/parent/worktrees');
-
-			// Simulate non-git directory
-			await addDirCallback!('/parent/worktrees/regular-folder');
-
-			await vi.advanceTimersByTimeAsync(600);
-
-			// Should not emit events for non-git directories
-			expect(mockWindow.webContents.send).not.toHaveBeenCalled();
-
-			vi.useRealTimers();
 		});
 
-		it('should use per-directory debounce so multiple worktrees are each detected', async () => {
-			vi.useFakeTimers();
+		it('suppresses a physical watcher path when setup used a symlinked base path', async () => {
+			await withFakeTimers(async () => {
+				const mainRepo = path.resolve('/main/repo');
+				const linkedBase = path.resolve('/linked/worktrees');
+				const physicalBase = path.resolve('/physical/worktrees');
+				const requestedPath = path.join(linkedBase, 'new-worktree');
+				const physicalPath = path.join(physicalBase, 'new-worktree');
 
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
-
-			let addDirCallback: Function | undefined;
-			const mockWatcher = {
-				on: vi.fn((event: string, cb: Function) => {
-					if (event === 'addDir') {
-						addDirCallback = cb;
+				vi.mocked(fsPromises.access).mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(fsPromises.realpath).mockResolvedValueOnce(physicalBase);
+				vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args) => {
+					if (args?.includes('--verify')) return fail('missing branch');
+					if (args?.[0] === 'worktree' && args?.[1] === 'add') {
+						expect(isWorktreeCreatedByMaestro(physicalPath)).toBe(true);
+						return ok('Preparing worktree');
 					}
-					return mockWatcher;
-				}),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
+					return ok();
+				});
 
-			const mockWindow = {
-				isDestroyed: vi.fn().mockReturnValue(false),
-				webContents: {
-					send: vi.fn(),
-					isDestroyed: vi.fn().mockReturnValue(false),
-				},
-			};
-			currentMockWindow = mockWindow;
+				const setupResult = (await invoke(
+					'git:worktreeSetup',
+					mainRepo,
+					requestedPath,
+					'feature-branch'
+				)) as any;
+				expect(setupResult.success).toBe(true);
+				expect(isWorktreeCreatedByMaestro(physicalPath)).toBe(true);
 
-			// Track which paths were checked
-			const checkedPaths: string[] = [];
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
-				if (args?.includes('--is-inside-work-tree')) {
-					checkedPaths.push(cwd as string);
-					return { stdout: 'true\n', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--show-toplevel')) {
-					return { stdout: String(cwd), stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--abbrev-ref')) {
-					return { stdout: 'feature\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
+				const { listeners, mockWindow } = setupWatchMocks();
+				vi.mocked(execFile.execFileNoThrow).mockClear();
+
+				await invoke('git:watchWorktreeDirectory', 'session-symlink', physicalBase);
+				await listeners.addDir!(physicalPath);
+				await vi.advanceTimersByTimeAsync(600);
+
+				expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
+				expect(mockWindow!.webContents.send).not.toHaveBeenCalledWith(
+					'worktree:discovered',
+					expect.anything()
+				);
+				expect(mockBroadcastBridgeEvent).not.toHaveBeenCalledWith(
+					'worktree:discovered',
+					expect.anything()
+				);
 			});
-
-			const handler = handlers.get('git:watchWorktreeDirectory');
-			await handler!({} as any, 'session-debounce', '/parent/worktrees');
-
-			// Simulate rapid directory additions for different paths
-			await addDirCallback!('/parent/worktrees/dir1');
-			await vi.advanceTimersByTimeAsync(100);
-			await addDirCallback!('/parent/worktrees/dir2');
-			await vi.advanceTimersByTimeAsync(100);
-			await addDirCallback!('/parent/worktrees/dir3');
-
-			// Fast-forward past debounce
-			await vi.advanceTimersByTimeAsync(600);
-
-			// All three directories should be processed (per-directory debounce)
-			expect(checkedPaths).toHaveLength(3);
-			expect(checkedPaths).toContain('/parent/worktrees/dir1');
-			expect(checkedPaths).toContain('/parent/worktrees/dir2');
-			expect(checkedPaths).toContain('/parent/worktrees/dir3');
-
-			vi.useRealTimers();
 		});
 
-		it('should debounce repeated addDir events for the same directory', async () => {
-			vi.useFakeTimers();
+		it('emits worktree:discovered again once the creation mark has expired', async () => {
+			await withFakeTimers(async () => {
+				const { listeners, mockWindow } = setupWatchMocks();
+				mockWorktreeProbe({
+					toplevel: '/parent/worktrees/new-worktree',
+					branch: 'feature-branch',
+				});
+				markWorktreeCreatedByMaestro('/parent/worktrees/new-worktree', 100);
 
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
+				await invoke('git:watchWorktreeDirectory', 'session-expired', '/parent/worktrees');
+				await vi.advanceTimersByTimeAsync(200);
+				await listeners.addDir!('/parent/worktrees/new-worktree');
+				await vi.advanceTimersByTimeAsync(600);
 
-			let addDirCallback: Function | undefined;
-			const mockWatcher = {
-				on: vi.fn((event: string, cb: Function) => {
-					if (event === 'addDir') {
-						addDirCallback = cb;
-					}
-					return mockWatcher;
-				}),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
-
-			const mockWindow = {
-				isDestroyed: vi.fn().mockReturnValue(false),
-				webContents: {
-					send: vi.fn(),
-					isDestroyed: vi.fn().mockReturnValue(false),
-				},
-			};
-			currentMockWindow = mockWindow;
-
-			const checkedPaths: string[] = [];
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
-				if (args?.includes('--is-inside-work-tree')) {
-					checkedPaths.push(cwd as string);
-					return { stdout: 'true\n', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--show-toplevel')) {
-					return { stdout: String(cwd), stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--abbrev-ref')) {
-					return { stdout: 'feature\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
+				expect(mockWindow!.webContents.send).toHaveBeenCalledWith('worktree:discovered', {
+					sessionId: 'session-expired',
+					worktree: {
+						path: '/parent/worktrees/new-worktree',
+						name: 'new-worktree',
+						branch: 'feature-branch',
+					},
+				});
 			});
+		});
 
-			const handler = handlers.get('git:watchWorktreeDirectory');
-			await handler!({} as any, 'session-debounce-same', '/parent/worktrees');
+		it('fans worktree:discovered out to the web-desktop bridge even when no desktop window exists', async () => {
+			await withFakeTimers(async () => {
+				const { listeners } = setupWatchMocks({ withWindow: false });
+				mockWorktreeProbe({
+					toplevel: '/parent/worktrees/new-worktree',
+					branch: 'feature-branch',
+				});
 
-			// Simulate repeated addDir for the SAME path (e.g., rapid filesystem events)
-			await addDirCallback!('/parent/worktrees/dir1');
-			await vi.advanceTimersByTimeAsync(100);
-			await addDirCallback!('/parent/worktrees/dir1');
-			await vi.advanceTimersByTimeAsync(100);
-			await addDirCallback!('/parent/worktrees/dir1');
+				await invoke('git:watchWorktreeDirectory', 'session-bridge', '/parent/worktrees');
+				await listeners.addDir!('/parent/worktrees/new-worktree');
+				await vi.advanceTimersByTimeAsync(600);
 
-			await vi.advanceTimersByTimeAsync(600);
+				expect(mockBroadcastBridgeEvent).toHaveBeenCalledWith('worktree:discovered', [
+					{
+						sessionId: 'session-bridge',
+						worktree: {
+							path: '/parent/worktrees/new-worktree',
+							name: 'new-worktree',
+							branch: 'feature-branch',
+						},
+					},
+				]);
+			});
+		});
 
-			// Should only process once despite three events for the same path
-			expect(checkedPaths).toEqual(['/parent/worktrees/dir1']);
+		it.each([
+			{
+				label: 'should skip emitting event when directory is the watched path itself',
+				sessionId: 'session-skip',
+				addedPath: '/parent/worktrees',
+				probe: undefined,
+			},
+			{
+				label: 'should skip emitting event for main/master/HEAD branches',
+				sessionId: 'session-main',
+				addedPath: '/parent/worktrees/main-clone',
+				probe: { branch: 'main' },
+			},
+			{
+				label: 'should skip non-git directories',
+				sessionId: 'session-nongit',
+				addedPath: '/parent/worktrees/regular-folder',
+				probe: { isInside: false },
+			},
+		])('$label', async ({ sessionId, addedPath, probe }) => {
+			await withFakeTimers(async () => {
+				const { listeners, mockWindow } = setupWatchMocks();
+				if (probe) mockWorktreeProbe(probe);
 
-			vi.useRealTimers();
+				await invoke('git:watchWorktreeDirectory', sessionId, '/parent/worktrees');
+				await listeners.addDir!(addedPath);
+				await vi.advanceTimersByTimeAsync(600);
+
+				expect(mockWindow!.webContents.send).not.toHaveBeenCalled();
+			});
+		});
+
+		it.each([
+			{
+				label: 'should use per-directory debounce so multiple worktrees are each detected',
+				sessionId: 'session-debounce',
+				dirs: ['/parent/worktrees/dir1', '/parent/worktrees/dir2', '/parent/worktrees/dir3'],
+				expected: ['/parent/worktrees/dir1', '/parent/worktrees/dir2', '/parent/worktrees/dir3'],
+			},
+			{
+				label: 'should debounce repeated addDir events for the same directory',
+				sessionId: 'session-debounce-same',
+				dirs: ['/parent/worktrees/dir1', '/parent/worktrees/dir1', '/parent/worktrees/dir1'],
+				expected: ['/parent/worktrees/dir1'],
+			},
+		])('$label', async ({ sessionId, dirs, expected }) => {
+			await withFakeTimers(async () => {
+				const { listeners } = setupWatchMocks();
+				const checkedPaths: string[] = [];
+				mockWorktreeProbe({ onCheck: (cwd) => checkedPaths.push(cwd) });
+
+				await invoke('git:watchWorktreeDirectory', sessionId, '/parent/worktrees');
+				for (let i = 0; i < dirs.length; i++) {
+					await listeners.addDir!(dirs[i]);
+					if (i < dirs.length - 1) await vi.advanceTimersByTimeAsync(100);
+				}
+				await vi.advanceTimersByTimeAsync(600);
+
+				expect(checkedPaths).toEqual(expected);
+			});
 		});
 	});
 
 	describe('git:unwatchWorktreeDirectory', () => {
-		let mockFs: typeof import('fs/promises').default;
-		let mockChokidar: typeof import('chokidar').default;
-
-		beforeEach(async () => {
-			mockFs = (await import('fs/promises')).default;
-			mockChokidar = (await import('chokidar')).default;
-		});
-
 		it('should close watcher and return success', async () => {
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
+			vi.mocked(fsPromises.access).mockResolvedValue(undefined);
+			const { watcher } = makeMockWatcher();
+			vi.mocked(chokidar.watch).mockReturnValue(watcher as any);
 
-			const mockWatcher = {
-				on: vi.fn().mockReturnThis(),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
+			await invoke('git:watchWorktreeDirectory', 'session-unwatch', '/some/path');
+			const result = await invoke('git:unwatchWorktreeDirectory', 'session-unwatch');
 
-			// First set up a watcher
-			const watchHandler = handlers.get('git:watchWorktreeDirectory');
-			await watchHandler!({} as any, 'session-unwatch', '/some/path');
-
-			// Now unwatch it
-			const unwatchHandler = handlers.get('git:unwatchWorktreeDirectory');
-			const result = await unwatchHandler!({} as any, 'session-unwatch');
-
-			expect(mockWatcher.close).toHaveBeenCalled();
+			expect(watcher.close).toHaveBeenCalled();
 			expect(result).toEqual({ success: true });
 		});
 
 		it('should return success even when no watcher exists for session', async () => {
-			const handler = handlers.get('git:unwatchWorktreeDirectory');
-			const result = await handler!({} as any, 'nonexistent-session');
-
-			expect(result).toEqual({ success: true });
+			expect(await invoke('git:unwatchWorktreeDirectory', 'nonexistent-session')).toEqual({
+				success: true,
+			});
 		});
 
 		it('should clear pending debounce timers', async () => {
-			vi.useFakeTimers();
+			await withFakeTimers(async () => {
+				vi.mocked(fsPromises.access).mockResolvedValue(undefined);
+				const { watcher, listeners } = makeMockWatcher();
+				vi.mocked(chokidar.watch).mockReturnValue(watcher as any);
+				const mockWindow = makeMockWindow();
+				currentMockWindow = mockWindow;
+				mockWorktreeProbe();
 
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
+				await invoke('git:watchWorktreeDirectory', 'session-timer', '/some/path');
+				await listeners.addDir!('/some/path/new-dir');
+				await vi.advanceTimersByTimeAsync(100);
+				await invoke('git:unwatchWorktreeDirectory', 'session-timer');
+				await vi.advanceTimersByTimeAsync(600);
 
-			let addDirCallback: Function | undefined;
-			const mockWatcher = {
-				on: vi.fn((event: string, cb: Function) => {
-					if (event === 'addDir') {
-						addDirCallback = cb;
-					}
-					return mockWatcher;
-				}),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch).mockReturnValue(mockWatcher as any);
-
-			const mockWindow = {
-				isDestroyed: vi.fn().mockReturnValue(false),
-				webContents: {
-					send: vi.fn(),
-					isDestroyed: vi.fn().mockReturnValue(false),
-				},
-			};
-			currentMockWindow = mockWindow;
-
-			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (cmd, args, cwd) => {
-				if (args?.includes('--is-inside-work-tree')) {
-					return { stdout: 'true\n', stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--show-toplevel')) {
-					return { stdout: String(cwd), stderr: '', exitCode: 0 };
-				}
-				if (args?.includes('--abbrev-ref')) {
-					return { stdout: 'feature\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 0 };
+				expect(mockWindow.webContents.send).not.toHaveBeenCalled();
 			});
-
-			const watchHandler = handlers.get('git:watchWorktreeDirectory');
-			await watchHandler!({} as any, 'session-timer', '/some/path');
-
-			// Trigger a directory add that starts the debounce timer
-			await addDirCallback!('/some/path/new-dir');
-			await vi.advanceTimersByTimeAsync(100); // Don't complete debounce
-
-			// Unwatch should clear the timer
-			const unwatchHandler = handlers.get('git:unwatchWorktreeDirectory');
-			await unwatchHandler!({} as any, 'session-timer');
-
-			// Advance past the original debounce timeout
-			await vi.advanceTimersByTimeAsync(600);
-
-			// No event should have been emitted because timer was cleared
-			expect(mockWindow.webContents.send).not.toHaveBeenCalled();
-
-			vi.useRealTimers();
 		});
 
 		it('should not kill a new watcher when unwatch races with watch (StrictMode)', async () => {
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
-
+			vi.mocked(fsPromises.access).mockResolvedValue(undefined);
 			let closeResolveA: (() => void) | undefined;
 			const mockWatcherA = {
 				on: vi.fn().mockReturnThis(),
@@ -6896,71 +5046,71 @@ branch refs/heads/bugfix-123
 						})
 				),
 			};
-			const mockWatcherB = {
-				on: vi.fn().mockReturnThis(),
-				close: vi.fn().mockResolvedValue(undefined),
-			};
-			vi.mocked(mockChokidar.watch)
+			const mockWatcherB = makeMockWatcher().watcher;
+			vi.mocked(chokidar.watch)
 				.mockReturnValueOnce(mockWatcherA as any)
 				.mockReturnValueOnce(mockWatcherB as any);
 
-			const watchHandler = handlers.get('git:watchWorktreeDirectory');
-			const unwatchHandler = handlers.get('git:unwatchWorktreeDirectory');
+			await invoke('git:watchWorktreeDirectory', 'race-session', '/some/path');
+			const unwatchPromise = invoke('git:unwatchWorktreeDirectory', 'race-session');
+			const watchPromise = invoke('git:watchWorktreeDirectory', 'race-session', '/some/path');
 
-			// Create initial watcher A
-			await watchHandler!({} as any, 'race-session', '/some/path');
-
-			// Simulate React StrictMode: unwatch and watch fire concurrently.
-			// Start unwatch (will await watcher.close() which we control)
-			const unwatchPromise = unwatchHandler!({} as any, 'race-session');
-
-			// Before unwatch resolves, start watch - this creates watcher B
-			const watchPromise = watchHandler!({} as any, 'race-session', '/some/path');
-
-			// Now let watcher A's close resolve (unwatch resumes)
 			closeResolveA!();
 			await unwatchPromise;
 			await watchPromise;
 
-			// Watcher B should still be functional - the late-resolving unwatch
-			// must NOT have removed it from the map
 			expect(mockWatcherB.close).not.toHaveBeenCalled();
-
-			// Verify watcher B is the active watcher by unwatching and confirming B is closed
-			await unwatchHandler!({} as any, 'race-session');
+			await invoke('git:unwatchWorktreeDirectory', 'race-session');
 			expect(mockWatcherB.close).toHaveBeenCalled();
 		});
 
 		it('should handle multiple watch/unwatch cycles for same session', async () => {
-			vi.mocked(mockFs.access).mockResolvedValue(undefined);
-
+			vi.mocked(fsPromises.access).mockResolvedValue(undefined);
 			const mockWatchers = [
-				{ on: vi.fn().mockReturnThis(), close: vi.fn().mockResolvedValue(undefined) },
-				{ on: vi.fn().mockReturnThis(), close: vi.fn().mockResolvedValue(undefined) },
-				{ on: vi.fn().mockReturnThis(), close: vi.fn().mockResolvedValue(undefined) },
+				makeMockWatcher().watcher,
+				makeMockWatcher().watcher,
+				makeMockWatcher().watcher,
 			];
-			vi.mocked(mockChokidar.watch)
-				.mockReturnValueOnce(mockWatchers[0] as any)
-				.mockReturnValueOnce(mockWatchers[1] as any)
-				.mockReturnValueOnce(mockWatchers[2] as any);
+			for (const w of mockWatchers) vi.mocked(chokidar.watch).mockReturnValueOnce(w as any);
 
-			const watchHandler = handlers.get('git:watchWorktreeDirectory');
-			const unwatchHandler = handlers.get('git:unwatchWorktreeDirectory');
+			for (let i = 0; i < mockWatchers.length; i++) {
+				await invoke('git:watchWorktreeDirectory', 'session-cycle', `/path/${i + 1}`);
+				await invoke('git:unwatchWorktreeDirectory', 'session-cycle');
+				expect(mockWatchers[i].close).toHaveBeenCalled();
+			}
+		});
+	});
 
-			// First cycle
-			await watchHandler!({} as any, 'session-cycle', '/path/1');
-			await unwatchHandler!({} as any, 'session-cycle');
-			expect(mockWatchers[0].close).toHaveBeenCalled();
+	describe('git:statusSummaryBatch', () => {
+		it('deduplicates targets and computes (branch, fileCount) in main without shipping statusStdout', async () => {
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
+				expect(args).toEqual(['status', '--porcelain=v1', '-b', '--no-ahead-behind']);
+				if (cwd === '/repo-a') {
+					return ok('## main...origin/main\n M a.ts\n?? b.ts\n');
+				}
+				if (cwd === '/repo-not-git') {
+					return fail('fatal: not a git repository (or any of the parent directories): .git');
+				}
+				return fail('ETIMEDOUT: process timed out after 20000ms', 'ETIMEDOUT');
+			});
 
-			// Second cycle
-			await watchHandler!({} as any, 'session-cycle', '/path/2');
-			await unwatchHandler!({} as any, 'session-cycle');
-			expect(mockWatchers[1].close).toHaveBeenCalled();
+			const results = (await invoke('git:statusSummaryBatch', [
+				{ cwd: '/repo-a' },
+				{ cwd: '/repo-a' },
+				{ cwd: '/repo-not-git' },
+				{ cwd: '/repo-slow' },
+			])) as Array<Record<string, unknown>>;
 
-			// Third cycle
-			await watchHandler!({} as any, 'session-cycle', '/path/3');
-			await unwatchHandler!({} as any, 'session-cycle');
-			expect(mockWatchers[2].close).toHaveBeenCalled();
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(3);
+			expect(results).toEqual([
+				{ branch: 'main', fileCount: 2 },
+				{ branch: 'main', fileCount: 2 },
+				{ fileCount: 0, notARepo: true },
+				{ fileCount: 0, timedOut: true },
+			]);
+			for (const item of results) {
+				expect(item).not.toHaveProperty('statusStdout');
+			}
 		});
 	});
 });

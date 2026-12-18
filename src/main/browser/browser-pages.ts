@@ -21,6 +21,7 @@ import type {
 import { isAllowedBrowserTabPartition } from '../../shared/browserTabPartition';
 import {
 	attachBrowserPageSecurity,
+	hardenBrowserTabSession,
 	isAllowedBrowserTabUrl,
 } from '../app-lifecycle/guest-webview-security';
 const browserPageWindows = new WeakSet<BrowserWindow>();
@@ -46,6 +47,8 @@ interface Page {
 	remoteRetained: boolean;
 	image: NativeImage | null;
 	encodedJPEG: string | null;
+	lastJpegBytes: Buffer | null;
+	frameRevision: number;
 	inputQueue: Promise<void>;
 	waiters: Set<{
 		resolve: (image: NativeImage) => void;
@@ -53,6 +56,11 @@ interface Page {
 		timer: ReturnType<typeof setTimeout>;
 	}>;
 }
+
+export type BrowserRelayVersionedFrame = BrowserRelayFrame & {
+	frameRevision: number;
+	unchanged?: boolean;
+};
 
 function key(target: BrowserRelayTarget): string {
 	if (
@@ -172,6 +180,8 @@ export class HostBrowserPages {
 		if (page.viewport.width === size.width && page.viewport.height === size.height) return;
 		page.viewport = { ...size };
 		page.image = null;
+		page.encodedJPEG = null;
+		page.lastJpegBytes = null;
 		page.window.setContentSize(size.width, size.height);
 		if (this.painting(page)) page.guest.invalidate();
 	}
@@ -240,6 +250,8 @@ export class HostBrowserPages {
 				remoteRetained: false,
 				image: null,
 				encodedJPEG: null,
+				lastJpegBytes: null,
+				frameRevision: 0,
 				inputQueue: Promise.resolve(),
 				waiters: new Set(),
 			};
@@ -247,16 +259,17 @@ export class HostBrowserPages {
 			this.pages.set(id, page);
 			if (window) {
 				guest.setFrameRate(8);
-				guest.session.setPermissionRequestHandler((_contents, _permission, callback) =>
-					callback(false)
-				);
-				guest.session.setPermissionCheckHandler(() => false);
+				// The tab's own session: the same installer as the webview attach gate, so
+				// neither replaces the other's handler. It denies this offscreen page every kind.
+				hardenBrowserTabSession(guest.session);
 				attachBrowserPageSecurity(guest, resolved.owner, () => page.owner);
 				guest.on('paint', (_event, _dirty, image) => {
 					// Offscreen startup can emit an empty image before the first usable frame.
 					if (image.isEmpty()) return;
 					page.image = image;
 					page.encodedJPEG = null;
+					page.lastJpegBytes = null;
+					page.frameRevision += 1;
 					for (const waiter of page.waiters) {
 						clearTimeout(waiter.timer);
 						waiter.resolve(image);
@@ -368,11 +381,28 @@ export class HostBrowserPages {
 		page.remoteActive = false;
 		this.updatePainting(page);
 	}
-	async frame(target: BrowserRelayTarget, size: BrowserRelayViewport): Promise<BrowserRelayFrame> {
+	async frame(
+		target: BrowserRelayTarget,
+		size: BrowserRelayViewport,
+		lastFrameRevision?: number
+	): Promise<BrowserRelayVersionedFrame> {
 		// A native guest follows the desktop keep-alive policy. If it was unmounted,
 		// an attached remote view can reopen this still-registered tab offscreen.
 		const page = await this.ensure(target, size);
 		if (!this.nativeActive(page)) this.resize(page, size);
+		if (
+			page.window &&
+			page.image &&
+			typeof lastFrameRevision === 'number' &&
+			lastFrameRevision === page.frameRevision
+		) {
+			return {
+				...this.state(page),
+				dataUrl: '',
+				frameRevision: page.frameRevision,
+				unchanged: true,
+			};
+		}
 		let image = await this.image(page);
 		if (!page.window) {
 			if (image.isEmpty()) throw new Error('Native browser did not paint a frame');
@@ -396,10 +426,36 @@ export class HostBrowserPages {
 					height: Math.max(1, Math.floor(physicalSize.height * scale)),
 				});
 			page.viewport = image.getSize();
-			page.encodedJPEG = null;
+			const jpeg = image.toJPEG(75);
+			const bytesUnchanged = page.lastJpegBytes !== null && page.lastJpegBytes.equals(jpeg);
+			if (!bytesUnchanged) {
+				page.lastJpegBytes = jpeg;
+				page.frameRevision += 1;
+				page.encodedJPEG = 'data:image/jpeg;base64,' + jpeg.toString('base64');
+			} else if (
+				typeof lastFrameRevision === 'number' &&
+				lastFrameRevision === page.frameRevision
+			) {
+				return {
+					...this.state(page),
+					dataUrl: '',
+					frameRevision: page.frameRevision,
+					unchanged: true,
+				};
+			}
+			page.encodedJPEG ??= 'data:image/jpeg;base64,' + jpeg.toString('base64');
+			return {
+				...this.state(page),
+				dataUrl: page.encodedJPEG,
+				frameRevision: page.frameRevision,
+			};
 		}
 		page.encodedJPEG ??= 'data:image/jpeg;base64,' + image.toJPEG(75).toString('base64');
-		return { ...this.state(page), dataUrl: page.encodedJPEG };
+		return {
+			...this.state(page),
+			dataUrl: page.encodedJPEG,
+			frameRevision: page.frameRevision,
+		};
 	}
 	async input(
 		target: BrowserRelayTarget,
@@ -546,14 +602,15 @@ export class HostBrowserPages {
 				event: IpcMainInvokeEvent,
 				target: BrowserRelayTarget,
 				viewId: string,
-				size: BrowserRelayViewport
+				size: BrowserRelayViewport,
+				lastFrameRevision?: number
 			) => {
 				const page = this.owned(event, target);
 				if (!page.nativeViews.has(viewId)) throw new Error('Native browser presentation closed');
 				page.nativeViews.set(viewId, true);
 				this.resize(page, size);
 				this.updatePainting(page);
-				return this.frame(target, page.viewport);
+				return this.frame(target, page.viewport, lastFrameRevision);
 			}
 		);
 		ipcMain.handle(
@@ -574,6 +631,12 @@ export class HostBrowserPages {
 			}
 		);
 		ipcMain.handle('browser:pageClose', (event: IpcMainInvokeEvent, target: BrowserRelayTarget) => {
+			// Closing is idempotent. The renderer asks for it after the tab has left
+			// the store, and by then the tab's webview guest has usually unmounted
+			// and taken the page entry with it. A page that is already gone is
+			// closed, not an error (MAESTRO-17P).
+			const current = this.pages.get(key(target));
+			if (!current || current.guest.isDestroyed()) return;
 			const page = this.owned(event, target);
 			page.window?.destroy();
 		});

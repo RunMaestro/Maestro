@@ -12,6 +12,7 @@ import {
 	settingSubTab,
 	ALL_SEARCHABLE_SETTINGS,
 	encoreTileForSetting,
+	MIN_SUBSTRING_QUERY_LENGTH,
 } from '../../../../renderer/components/Settings/searchableSettings';
 import {
 	modelsSettingsPlaceLabel,
@@ -55,14 +56,58 @@ describe('searchableSettings', () => {
 		expect(searchSettings(query).some((s) => s.id === 'notifications-center')).toBe(true);
 	});
 
+	it.each([
+		'autopilot',
+		'automatic repairs',
+		'supervision',
+		'merge approval',
+		'Allow automatic repairs',
+		'three repair attempts',
+		'existing access',
+	])('finds the separate Pianola repair permission for %s only while enabled', (query) => {
+		expect(
+			searchSettings(query, [], { pianola: true }).some((s) => s.id === 'encore-pianola-auto-fix')
+		).toBe(true);
+		expect(
+			searchSettings(query, [], { pianola: false }).some((s) => s.id === 'encore-pianola-auto-fix')
+		).toBe(false);
+		expect(encoreTileForSetting('encore-pianola-auto-fix')).toBe('pianola');
+	});
+
+	it.each(['Allow typing without confirmation', 'browser_type', 'signed-in pages'])(
+		'finds the typing permission for %s only while Coworking is enabled',
+		(query) => {
+			const id = 'coworking-browser-typing-without-confirmation';
+			expect(searchSettings(query, [], { coworking: true }).some((s) => s.id === id)).toBe(true);
+			expect(searchSettings(query, [], { coworking: false }).some((s) => s.id === id)).toBe(false);
+			expect(encoreTileForSetting(id)).toBe('coworking');
+		}
+	);
+
+	it.each(['Sanitized Share Mode', 'codename', 'redact'])(
+		'finds Crew Sanitized Share Mode for %s only while Crew is enabled',
+		(query) => {
+			const id = 'encore-crew-sanitized-share';
+			expect(searchSettings(query, [], { crew: true }).some((s) => s.id === id)).toBe(true);
+			expect(searchSettings(query, [], { crew: false }).some((s) => s.id === id)).toBe(false);
+			expect(encoreTileForSetting(id)).toBe('crew');
+		}
+	);
+
 	describe('ALL_SEARCHABLE_SETTINGS', () => {
 		it.each([
 			['hold while busy', 'encore-a-cappella-hud'],
 			['default voice mode', 'encore-a-cappella-hud'],
 			['listening mode', 'encore-a-cappella-hud'],
+			['captions', 'encore-a-cappella-captions'],
+			['caption opacity', 'encore-a-cappella-captions'],
 			['hey jarvis', 'encore-a-cappella-wake-word'],
 			['detection light', 'encore-a-cappella-wake-word'],
 			['manage voice models', 'encore-a-cappella-models'],
+			['on this mac', 'encore-a-cappella-pipeline'],
+			['voice setup preset', 'encore-a-cappella-pipeline'],
+			['custom', 'encore-a-cappella-voice-providers'],
+			['voicestudio', 'encore-a-cappella-voice-providers'],
 		])('finds voice controls for %s', (query, id) => {
 			expect(searchSettings(query).some((setting) => setting.id === id)).toBe(true);
 		});
@@ -94,10 +139,50 @@ describe('searchableSettings', () => {
 		});
 	});
 
+	it.each(['drafts', 'unread', 'starred', 'provider context'])(
+		'finds Relay archive for visible %s only while plugins is enabled',
+		(query) => {
+			expect(
+				searchSettings(query, [], { plugins: true }).some(
+					(entry) => entry.id === 'general-relay-archive'
+				)
+			).toBe(true);
+			expect(
+				searchSettings(query, [], { plugins: false }).some(
+					(entry) => entry.id === 'general-relay-archive'
+				)
+			).toBe(false);
+		}
+	);
 	describe('searchSettings', () => {
 		it('should return empty array for empty query', () => {
 			expect(searchSettings('')).toEqual([]);
 			expect(searchSettings('   ')).toEqual([]);
+		});
+
+		describe('queries under MIN_SUBSTRING_QUERY_LENGTH', () => {
+			it('does not match a fragment of a word', () => {
+				expect(MIN_SUBSTRING_QUERY_LENGTH).toBe(3);
+				expect(searchSettings('qu')).toEqual([]);
+				// Not 'a' ("A Cappella") or 'q' ("cmd q"): each is a whole word in a
+				// label or keyword, so it matches by design.
+				expect(searchSettings('j')).toEqual([]);
+			});
+
+			it('matches a whole word in a label or keyword', () => {
+				expect(searchSettings('gh').some((s) => s.id === 'general-gh-path')).toBe(true);
+			});
+
+			it('ignores descriptions, where short words are everywhere', () => {
+				const named = (s: (typeof ALL_SEARCHABLE_SETTINGS)[number]) =>
+					/\bto\b/i.test([s.label, s.tabLabel, ...(s.keywords ?? [])].join(' '));
+				expect(ALL_SEARCHABLE_SETTINGS.some((s) => / to /.test(s.description ?? ''))).toBe(true);
+				expect(searchSettings('to').every(named)).toBe(true);
+			});
+
+			it('switches to substring matching at three characters', () => {
+				expect(searchSettings('qui').some((s) => s.id === 'encore-quick-chat')).toBe(true);
+			});
 		});
 
 		it('should match by label', () => {
@@ -124,13 +209,20 @@ describe('searchableSettings', () => {
 			'Available models',
 			'Check status',
 		])('finds host media settings for %s', (query) => {
-			expect(searchSettings(query).some((s) => s.id === 'environment-host-media')).toBe(true);
+			expect(searchSettings(query).some((s) => s.id === 'local-models-host-media')).toBe(true);
 		});
 
 		it.each(['short label', 'pill label', 'abbreviation', 'badge'])(
 			'finds the Left Side Panel group label settings for %s',
 			(query) => {
 				expect(searchSettings(query).some((s) => s.id === 'display-left-side-panel')).toBe(true);
+			}
+		);
+
+		it.each(['Primary Agent', 'right hand', 'default agent', 'None'])(
+			'finds the Primary Agent setting for %s',
+			(query) => {
+				expect(searchSettings(query).some((s) => s.id === 'general-primary-agent')).toBe(true);
 			}
 		);
 
@@ -159,12 +251,18 @@ describe('searchableSettings', () => {
 		it('hides the sub-settings of an Encore Feature that is off, but keeps its tile', () => {
 			const off = searchSettings('cue', [], { maestroCue: false }).map((s) => s.id);
 			expect(off).toContain('encore-cue');
+			expect(off).not.toContain('encore-cue-safety');
 			expect(off).not.toContain('cue-history-retention');
 			expect(off).not.toContain('general-group-cue-entries');
 
 			const on = searchSettings('cue', [], { maestroCue: true }).map((s) => s.id);
 			expect(on).toEqual(
-				expect.arrayContaining(['encore-cue', 'cue-history-retention', 'general-group-cue-entries'])
+				expect.arrayContaining([
+					'encore-cue',
+					'encore-cue-safety',
+					'cue-history-retention',
+					'general-group-cue-entries',
+				])
 			);
 		});
 
@@ -246,6 +344,8 @@ describe('searchableSettings', () => {
 				'encore-throughput-gauge',
 				'encore-dataview',
 				'encore-sketch-book',
+				'encore-federation',
+				'encore-studio',
 				'encore-plugins',
 			]);
 			for (const entry of tiles) expect(tileIds.has(entry.id), entry.id).toBe(false);
@@ -304,12 +404,29 @@ describe('searchableSettings', () => {
 		// they remain findable - keyword drift from UI text is silent otherwise.
 		it.each([
 			// General tab
+			['Discovery', 'general-did-you-know'],
+			["Show 'Did You Know?' on launch", 'general-did-you-know'],
+			['command palette', 'general-did-you-know'],
+			['startup tips', 'general-did-you-know'],
+			['onboarding', 'general-did-you-know'],
+			['feature tour', 'general-did-you-know'],
+			['Show all tips again', 'general-did-you-know-reset'],
+			['reset tips', 'general-did-you-know-reset'],
+			['seen tips', 'general-did-you-know-reset'],
+			['did you know', 'general-did-you-know-reset'],
+			['clear tips', 'general-did-you-know-reset'],
+			['rotation starts over', 'general-did-you-know-reset'],
 			['Auto Run Inactivity Timeout', 'general-autorun-inactivity-timeout'],
 			['refactor', 'general-autorun-inactivity-timeout'],
 			['resume paused', 'general-auto-resume'],
 			['rate limit', 'general-auto-resume'],
 			['quota', 'general-auto-resume'],
 			['give up', 'general-auto-resume-interval'],
+			['Claude dialog fixes', 'general-harness-rule-updates'],
+			['harness rules', 'general-harness-rule-updates'],
+			['startup dialogs', 'general-harness-rule-updates'],
+			['built-in rules', 'general-harness-rule-updates'],
+			['runmaestro.ai', 'general-harness-rule-updates'],
 			['forced parallel execution', 'general-input-behavior'],
 			['shift+enter', 'general-input-behavior'],
 			['prompt composer', 'general-input-behavior'],
@@ -333,13 +450,25 @@ describe('searchableSettings', () => {
 			['cue pipeline', 'general-power'],
 			['ctrl+click', 'general-browser'],
 			['context menu', 'general-browser'],
+			['design mode', 'general-design-mode-collapse-panels'],
+			['collapse side bars', 'general-design-mode-collapse-panels'],
+			['left bar', 'general-design-mode-collapse-panels'],
+			['mobile breakpoint', 'general-design-mode-collapse-panels'],
 			['icloud drive', 'general-storage'],
 			['environment variables', 'general-storage'],
 			['migrate', 'general-storage'],
 			['final response', 'general-thinking-mode'],
 			['spell check', 'general-spell-check'],
 			['spelling', 'general-spell-check'],
+			['quit confirmation', 'general-confirm-quit-while-busy'],
 			['typo', 'general-spell-check'],
+			['applause', 'general-applause'],
+			['standing ovation', 'general-applause'],
+			['user journey', 'general-user-journey'],
+			['record the files', 'general-user-journey'],
+			// Theme tab
+			['follow system', 'theme-follow-system'],
+			['prefers-color-scheme', 'theme-follow-system'],
 			['group cue', 'general-group-cue-entries'],
 			['collapse cue runs', 'general-group-cue-entries'],
 			['repeated', 'general-group-cue-entries'],
@@ -370,6 +499,10 @@ describe('searchableSettings', () => {
 			['file editor font', 'display-fonts'],
 			['terminal font', 'display-fonts'],
 			['custom font', 'display-fonts'],
+			// Per-level heading styles (H1-H6) are their own card.
+			['heading font', 'display-heading-typography'],
+			['h2', 'display-heading-typography'],
+			['restore default headings', 'display-heading-typography'],
 			['ai response', 'display-message-alignment'],
 			['file indexing', 'display-file-indexing'],
 			['file panel', 'display-file-indexing'],
@@ -385,6 +518,8 @@ describe('searchableSettings', () => {
 			['speed reading', 'display-bionify-reading-mode'],
 			['alt menu bar', 'display-window-chrome'],
 			['custom title bar', 'display-window-chrome'],
+			['curtain up at launch', 'display-curtains'],
+			['intermission', 'display-curtains'],
 			['compaction', 'display-context-warnings'],
 			['mindmap', 'display-document-graph'],
 			['backlinks', 'display-document-graph'],
@@ -410,6 +545,9 @@ describe('searchableSettings', () => {
 			['github pr', 'encore-cue'],
 			['cron', 'encore-cue'],
 			['global cue settings', 'encore-cue'],
+			['boundary preset', 'encore-cue-safety'],
+			['susfactor', 'encore-cue-safety'],
+			['spend cap', 'encore-cue-safety'],
 			['playbook registry', 'encore-symphony'],
 			['synopsis provider', 'encore-director-notes'],
 			['computer history', 'encore-computer-history'],
@@ -447,6 +585,8 @@ describe('searchableSettings', () => {
 
 			// Local Models tab
 			['local models', 'local-models-models'],
+			['future agents', 'local-models-gateway'],
+			['default proxy', 'local-models-gateway'],
 			['models overview', 'local-models-overview'],
 			['active tasks', 'local-models-overview'],
 			['download model', 'local-models-models'],
@@ -470,12 +610,22 @@ describe('searchableSettings', () => {
 			['voicestudio', 'local-models-voice-studio'],
 			['sampling seed', 'local-models-voice-studio'],
 			['system one', 'local-models-system-one'],
+			['transcription language', 'local-models-system-one'],
+			['never translation', 'local-models-system-one'],
+			['Deutsch', 'local-models-system-one'],
+			['German', 'local-models-system-one'],
+			['English', 'local-models-system-one'],
 			['cue gate', 'local-models-system-one'],
 			['system two', 'local-models-system-two'],
 			['tab naming', 'local-models-system-two'],
-			['utility agent', 'local-models-utility-agent'],
-			['utility source', 'local-models-utility-agent'],
-			['context grooming', 'local-models-utility-agent'],
+			['model map', 'local-models-model-map'],
+			['housekeeping model', 'local-models-model-map'],
+			['refusal model', 'local-models-model-map'],
+			['side-step refusals', 'local-models-refusal-side-step'],
+			['safeguards', 'local-models-refusal-side-step'],
+			['utility agent', 'local-models-model-map'],
+			['utility source', 'local-models-model-map'],
+			['context grooming', 'local-models-model-map'],
 			['semantic index', 'local-models-semantic-index'],
 			['explore index', 'local-models-semantic-index'],
 			['clear semantic index', 'local-models-semantic-index'],
@@ -529,6 +679,7 @@ describe('searchableSettings', () => {
 				'local-models-model-server': 'sources',
 				'local-models-endpoints': 'sources',
 				'local-models-voice-studio': 'sources',
+				'local-models-host-media': 'sources',
 				'local-models-system-one-engine': 'system-one',
 				'local-models-system-one-fail-policy': 'system-one',
 				'local-models-system-one-agents': 'system-one',
@@ -536,14 +687,15 @@ describe('searchableSettings', () => {
 				'local-models-system-one': 'system-one',
 				'local-models-semantic-index': 'system-one',
 				'local-models-system-two': 'system-two',
-				'local-models-utility-agent': 'system-two',
+				'local-models-refusal-side-step': 'system-two',
+				'local-models-model-map': 'system-two',
 				'models-tier-defaults': 'system-two',
 				'local-models-gateway': 'gateway',
 			});
 		});
 
 		it('reads an inner tab back by setting id, and none for a plain tab', () => {
-			expect(settingSubTab('local-models-utility-agent')).toBe('system-two');
+			expect(settingSubTab('local-models-model-map')).toBe('system-two');
 			expect(settingSubTab('local-models-download-source')).toBeUndefined();
 			expect(settingSubTab('general-tab-behavior')).toBeUndefined();
 			expect(settingSubTab('no-such-setting')).toBeUndefined();

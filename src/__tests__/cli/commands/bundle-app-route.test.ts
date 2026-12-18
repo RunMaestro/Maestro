@@ -2,11 +2,12 @@
  * @file bundle-app-route.test.ts
  * @description With the desktop app running and no --data-dir,
  * `maestro-cli bundle export|import` go through the app (the same service as
- * the Cue modal's Bundles tab) instead of the disk. The bridge is mocked; the
+ * the Export Agent and Import Agent modals) instead of the disk. The bridge is mocked; the
  * service itself is covered in cue-bundle-service.test.ts.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -30,12 +31,9 @@ const AGENT_ID = 'a3f1c2d4-5b6e-4f70-8a91-b2c3d4e5f607';
 
 let tmp: string;
 let savedUserData: string | undefined;
-let logSpy: MockInstance;
-let errorSpy: MockInstance;
-let exitSpy: MockInstance;
 
-const stdout = () => logSpy.mock.calls.map((c) => String(c[0])).join('\n');
-const stderr = () => errorSpy.mock.calls.map((c) => String(c[0])).join('\n');
+const stdout = () => spies.consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
+const stderr = () => spies.consoleErrorSpy.mock.calls.map((c) => String(c[0])).join('\n');
 
 function plan(overrides: Record<string, unknown> = {}) {
 	return {
@@ -64,7 +62,7 @@ function plan(overrides: Record<string, unknown> = {}) {
 	};
 }
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	appRunning = true;
 	sendCommand.mockReset();
 	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-bundle-app-')));
@@ -76,11 +74,6 @@ beforeEach(() => {
 			sessions: [{ id: AGENT_ID, name: 'Reviewer', toolType: 'claude-code', cwd: tmp }],
 		})
 	);
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 });
 
 afterEach(() => {
@@ -162,7 +155,7 @@ describe('bundle export through the running app', () => {
 		await expect(bundleExport('0.18.6', { pipeline: 'Nope', json: true })).rejects.toThrow(
 			'__exit__'
 		);
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		// The first line is what a script reads; the real process exits there.
 		expect(JSON.parse(stdout().split('\n')[0])).toMatchObject({
 			success: false,
@@ -197,8 +190,12 @@ describe('bundle import through the running app', () => {
 					bundlePath: bundlePath(),
 					workspaces: { web: path.resolve('./web') },
 					force: undefined,
-					refuseShellCommands: undefined,
-					useLocal: true,
+					refuseShellCommands: true,
+					allowShellCommands: false,
+					allowMcpCommands: false,
+					allowExecutables: false,
+					startPaused: true,
+					useLocal: false,
 					dryRun: undefined,
 				},
 			},
@@ -220,7 +217,7 @@ describe('bundle import through the running app', () => {
 			};
 		});
 
-		await bundleImport('0.18.6', bundlePath(), { workspace: ['web=/w'] });
+		await bundleImport('0.18.6', bundlePath(), { workspace: ['web=/w'], allowShell: true });
 
 		expect(sendCommand.mock.calls.map((c) => c[0].request.dryRun)).toEqual([true, undefined]);
 		expect(printedBeforeWrite).toHaveLength(1);
@@ -232,7 +229,7 @@ describe('bundle import through the running app', () => {
 		expect(stdout()).not.toContain('The bundle changed after the preview');
 	});
 
-	it('passes --no-local through, so an exact copy imports like a portable bundle', async () => {
+	it('defaults useLocal to false and passes --use-local through when opted in', async () => {
 		sendCommand.mockResolvedValue({
 			type: 'cue_bundle_import_result',
 			outcome: { ok: true, applied: false, plan: plan() },
@@ -240,10 +237,18 @@ describe('bundle import through the running app', () => {
 		await bundleImport('0.18.6', bundlePath(), {
 			workspace: ['web=/w'],
 			dryRun: true,
-			local: false,
 			json: true,
 		});
 		expect(sendCommand.mock.calls[0][0].request).toMatchObject({ useLocal: false });
+
+		sendCommand.mockClear();
+		await bundleImport('0.18.6', bundlePath(), {
+			workspace: ['web=/w'],
+			dryRun: true,
+			useLocal: true,
+			json: true,
+		});
+		expect(sendCommand.mock.calls[0][0].request).toMatchObject({ useLocal: true });
 	});
 
 	it('marks JSON output as going through the app', async () => {
@@ -273,7 +278,7 @@ describe('bundle import through the running app', () => {
 		await expect(bundleImport('0.18.6', bundlePath(), { workspace: ['web=/w'] })).rejects.toThrow(
 			'__exit__'
 		);
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		expect(stderr()).toContain('[agent] Agent exists');
 		expect(stderr()).toContain('--force');
 	});
@@ -286,7 +291,7 @@ describe('bundle import through the running app', () => {
 				json: true,
 			})
 		).rejects.toThrow('__exit__');
-		expect(exitSpy).toHaveBeenCalledWith(2);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(2);
 		expect(sendCommand).not.toHaveBeenCalled();
 		expect(JSON.parse(stdout())).toMatchObject({ code: 'INVALID_OPTIONS' });
 	});

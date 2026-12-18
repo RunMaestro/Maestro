@@ -30,8 +30,10 @@ Maestro maintains detailed system logs that help diagnose issues. Access them vi
 
 The **System Log Viewer** shows:
 
-- Timestamped log entries with severity levels (debug, info, warn, error, toast, autorun)
-- Filterable by log level via clickable level pills and searchable text (`Cmd+F` / `Ctrl+F`)
+- One **source** pill per log: **Maestro** (the app's own log) and **Model server** (the output of the Maestro model server, read from `model-server.log`; hover the pill for the path). Every source is on when the viewer opens, and their entries are interleaved newest first in one list. Click a pill to turn its source off or back on; at least one stays on. `maestro-cli open logs --tab model-server` turns a given source on.
+- Timestamped log entries with severity levels (debug, info, warn, error, toast, autorun). A model server line shows `model-server` as its context and keeps the level the server gave it; a line without one is read by what it says (an error or a warning).
+- Filterable by log level via clickable level pills and searchable text (`Cmd+F` / `Ctrl+F`), across every shown source.
+- From a terminal, `maestro-cli logs` prints the same entries (`--source`, `--level`, `--context`, `--since`, `--search` and `--limit` filter them), `maestro-cli logs --output <file>` writes what **Export** writes, and `maestro-cli logs clear` does what **Clear** does.
 - Real-time updates as new logs are generated
 - Detail view with full message content and source module
 
@@ -80,22 +82,27 @@ This is useful when an agent becomes unresponsive or you need to diagnose proces
 
 Two of the errors below rarely reach you at all. **Rate Limit Exceeded** and a spent plan quota are handled by [Agent Resilience](/agent-resilience), which resends your prompt on its own and shows a live countdown card in the transcript instead of a modal. The table applies when resilience is turned off for that agent, or when the failure is one it deliberately does not retry. **Context Limit Reached** is rare on Claude Code for the same reason: Maestro [compacts the conversation and sends your message again](/context-management#automatic-compaction), and you see the error only if that compaction fails.
 
+A **Connection Error** that says _The connection to the provider was lost while the computer slept_ is Maestro ending a turn that stayed silent for 3 minutes after the computer woke up. With Agent Resilience on, Maestro sends the turn again and tells the agent to continue. You see this error only when resilience is off for that agent. See [After the computer sleeps](/agent-resilience#after-the-computer-sleeps).
+
 When an AI agent encounters an error, Maestro displays a modal with clear recovery options. Common error types include:
 
-| Error Type                  | Description                        | Recovery Options                               |
-| --------------------------- | ---------------------------------- | ---------------------------------------------- |
-| **Authentication Required** | API key expired or invalid         | Re-authenticate, check API key settings        |
-| **Context Limit Reached**   | Conversation exceeded token limit  | Start new session, compact context             |
-| **Rate Limit Exceeded**     | Too many API requests              | Wait and retry, reduce request frequency       |
-| **Connection Error**        | Network connectivity issue         | Check internet, retry connection               |
-| **Agent Error**             | Agent process crashed unexpectedly | Restart agent, start new session               |
-| **Permission Denied**       | File or operation access denied    | Check permissions, run with appropriate access |
+| Error Type                     | Description                             | Recovery Options                               |
+| ------------------------------ | --------------------------------------- | ---------------------------------------------- |
+| **Authentication Required**    | API key expired or invalid              | Re-authenticate, check API key settings        |
+| **Context Limit Reached**      | Conversation exceeded token limit       | Start new session, compact context             |
+| **Rate Limit Exceeded**        | Too many API requests                   | Wait and retry, reduce request frequency       |
+| **Connection Error**           | Network connectivity issue              | Check internet, retry connection               |
+| **Agent Error**                | Agent process crashed unexpectedly      | Restart agent, start new session               |
+| **Provider CLI Not Installed** | The provider's CLI could not be started | Install it from the dialog, then retry         |
+| **Permission Denied**          | File or operation access denied         | Check permissions, run with appropriate access |
 
 Each error modal shows:
 
 - Error type and description
-- Agent and session context
+- Agent and session context, with **Jump to failing tab** to open the tab where the error occurred
 - Timestamp of when the error occurred
+- A copy button beside the message. It copies the full error report: title, agent and tab, time, message, error classification, the complete JSON details and the raw process output. Paste it into a bug report or a support request.
+- **Last screen**, when Maestro captured the provider's terminal screen at the failure
 - Collapsible JSON details for debugging
 - Recovery action buttons specific to the error type
 
@@ -107,7 +114,19 @@ Two details worth knowing:
 
 - **Agents on an SSH remote log in on that remote.** The embedded terminal is spawned exactly like a terminal tab, so the login runs on the host the agent actually runs on. Codex switches to `codex login --device-auth` there: its default browser login waits for a callback on the remote's localhost, which your browser cannot reach.
 - **Cue pipelines raise the same dialog.** Cue spawns its agents outside the normal streaming path, so a pipeline that fails on expired credentials used to fail silently in the background. Maestro now classifies the failed run and prompts once per provider. It stays quiet after that until a run for that provider succeeds again, so a busy board cannot bury you in dialogs.
-- **You can sign in before anything breaks.** Command K -> **Re-authenticate Provider** opens the same dialog for the current agent's provider, with nothing failed. Useful when you are switching accounts, or when you know a token is about to lapse and would rather not have it expire mid-run.
+- **You can sign in before anything breaks.** Command K -> **Re-authenticate Agent Default:** followed by the provider name (for example **Re-authenticate Agent Default: Claude Code**) opens the same dialog for the current agent's default provider, with nothing failed. Useful when you are switching accounts, or when you know a token is about to lapse and would rather not have it expire mid-run. The entry is hidden for an agent with no login of its own, such as the Terminal agent. There is no `maestro-cli` verb: the login is interactive, so from a shell run the provider's own login command (for example `claude` then `/login`, or `codex login`).
+
+### Provider CLI Not Installed
+
+For an agent running on this machine, if its provider CLI is missing from your `PATH` (never installed, uninstalled, or installed under a Node.js version that is not active), every message to that agent fails before the provider sees it. Maestro reports this as **Provider CLI Not Installed** instead of a bare "exited with code N", and the error dialog offers **Install <provider>**. That opens a terminal inside Maestro running the install command for your platform (for example `npm install -g @openai/codex` for Codex). Once it exits with code 0, click **Retry** to refresh detection and resend the message that failed.
+
+The same command is available to scripts and agents: `maestro-cli install-command codex` prints it for the current platform (`--platform win32` for another one, `--json` for the docs link too).
+
+Agents running on an SSH remote are excluded from this classification. The binary lives on the remote host, the SSH error bank reports that case, and Maestro does not print a local install command for it.
+
+Providers with no verified one-line install (for example Antigravity or Grok CLI) still report the missing CLI; their message points at the provider's install guide instead of inventing a command.
+
+If the message says the runtime (Node.js) is missing, the CLI is on disk but the Node.js version it was installed under is not on your `PATH`. Restore Node.js to your `PATH` first (for example with `nvm use`), then send the message again. Reinstall the CLI under that Node.js only if it still does not start.
 
 ## Debug Package
 
@@ -164,7 +183,7 @@ Support packages usually end up attached to a public GitHub issue, so the debug 
 - **Agent, session, and group names** - Not included
 - **SSH remote identities** - Hosts and usernames replaced with `[REDACTED]`
 - **URLs** - Reduced to scheme and domain, so tunnel URLs cannot be reused
-- **Environment variables** - Only counts shown, not values (may contain secrets)
+- **Environment variables** - Names are kept so support can see what is set, but every value is replaced with `[redacted, N chars]`, whatever the name
 - **Custom agent arguments** - Only `[SET]` or `[NOT SET]` shown, not actual values
 
 **Example path redaction:**

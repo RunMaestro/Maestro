@@ -10,10 +10,18 @@
 // dialog's own rules live (`services/groupSeededCreate.ts`).
 
 import * as path from 'path';
-import { withMaestroClient } from '../services/maestro-client';
 import { formatError, formatSuccess } from '../output/formatter';
+import { ExitCode, exitWith } from '../exit-codes';
 import { AGENT_IDS } from '../../shared/agentIds';
-import { parseCliBool } from '../utils/parse';
+import { AGENT_CREATION_CLI_TIMEOUT_MS } from '../../shared/agentConstants';
+import {
+	CODEX_TRANSPORTS,
+	isCodexTransport,
+	type CodexTransport,
+} from '../../shared/codexTransport';
+import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg } from '../utils/parse';
+import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
+import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { parseGatewayUrlEdit } from '../../shared/local-models/gateway';
 import {
@@ -21,14 +29,15 @@ import {
 	runOnGatewayEditProblem,
 	type RunOnSourceTarget,
 } from '../../shared/local-models/run-on';
-import { readRunOnFlags } from '../services/run-on';
+import { readRunOnFlags, reportedRunOnFlagContext } from '../services/run-on';
 import {
 	hasPeerFlags,
 	readPeerFlags,
 	type PeerFlagOptions,
 	type PeerFlagPatch,
 } from '../services/peer-flags';
-import { readGroups, readHarnessTierDefaults, resolveGroupId } from '../services/storage';
+import { readGroups, resolveGroupId } from '../services/storage';
+import { readHarnessTierDefaults } from '../services/local-model-settings';
 import { AUTO_MODEL, isAutoModel } from '../../shared/autoModel';
 import { autoModelProblem } from '../../shared/autoTurn';
 import {
@@ -38,11 +47,32 @@ import {
 	type ToolType,
 } from '../../shared/types';
 import type { GroupSeededCreateReport } from '../../shared/groupAgentDefaults';
-import { ExitCode, exitWith } from '../exit-codes';
-import { failCommand, failFromError } from '../services/session-command';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import {
+	diskFallbackPeer,
+	exitIfMaestroNotRunning,
+	failCommand,
+	failFromError,
+	sendSimpleCommand,
+} from '../services/session-command';
+import {
+	FEDERATION_COMMAND,
+	FEDERATION_COMMAND_RESULT,
+	type FederationCommandResult,
+} from '../../shared/federationCommands';
+import type { AgentCreateInput } from '../../shared/maestro-lib/client/types';
+import { resolveSshRemoteId } from '../services/storage';
+import { errorText } from '../../shared/serializeError';
+import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 
-const VALID_TYPES: Set<string> = new Set(AGENT_IDS.filter((id) => id !== 'terminal'));
+/**
+ * Every provider ID `create-agent --type` accepts, in registry order. The
+ * `--type` help text in `src/cli/index.ts` is built from this same list, so a
+ * provider added to AGENT_IDS (e.g. `grok`) is both accepted and advertised;
+ * a hand-written help list once omitted providers the validator accepted.
+ */
+export const CREATE_AGENT_TYPES: readonly string[] = AGENT_IDS.filter((id) => id !== 'terminal');
+
+const VALID_TYPES: Set<string> = new Set(CREATE_AGENT_TYPES);
 
 interface CreateAgentOptions {
 	/** Optional only when `--group` names a group whose defaults hold a working directory. */
@@ -53,6 +83,7 @@ interface CreateAgentOptions {
 	 * stand in for it. Absent means the type was typed.
 	 */
 	typeExplicit?: boolean;
+	kind?: string;
 	group?: string;
 	/** `--no-group-defaults` sets this to `false`. */
 	groupDefaults?: boolean;
@@ -63,19 +94,26 @@ interface CreateAgentOptions {
 	env?: string[];
 	model?: string;
 	effort?: string;
+	cyberAccessProgram?: string;
 	contextWindow?: string;
 	providerPath?: string;
+	codexTransport?: string;
+	controlMode?: string;
 	sshRemote?: string;
 	sshCwd?: string;
+	station?: string;
 	syncHistoryToRemote?: string;
 	autoRunFolder?: string;
 	gatewayUrl?: string;
-	runOn?: string;
-	runOnContext?: string;
+	modelSource?: string;
+	modelSourceContext?: string;
 	background?: boolean;
 	focus?: boolean;
 	json?: boolean;
 }
+
+const STATION_HEADLESS_MESSAGE =
+	'The Federation peer mirror lives in the desktop app; the headless host (`maestro-cli host`) mirrors no peers. Run this while the desktop app is open.';
 
 /**
  * Send a `create_session` message and wait for its reply. The one create path
@@ -86,16 +124,14 @@ export async function sendCreateSession(
 ): Promise<
 	{ success: boolean; sessionId?: string; error?: string } & Partial<GroupSeededCreateReport>
 > {
-	return withMaestroClient((client) =>
-		client.sendCommand<
-			{
-				type: string;
-				success: boolean;
-				sessionId?: string;
-				error?: string;
-			} & Partial<GroupSeededCreateReport>
-		>({ ...payload, type: 'create_session' }, 'create_session_result')
-	);
+	return sendSimpleCommand<
+		{
+			type: string;
+			success: boolean;
+			sessionId?: string;
+			error?: string;
+		} & Partial<GroupSeededCreateReport>
+	>({ ...payload, type: 'create_session' }, 'create_session_result', AGENT_CREATION_CLI_TIMEOUT_MS);
 }
 
 /** The peer flags join the create options: the New Agent dialog has a Peers tab. */
@@ -112,7 +148,8 @@ function resolveCreateGroup(options: CreateAgentOptions): {
 	group?: Group;
 	defaults?: GroupAgentDefaults;
 } {
-	if (!options.group) return {};
+	// On a station, `--group` names a group of the host: it is sent as typed, and nothing here seeds.
+	if (!options.group || options.station !== undefined) return {};
 	let groupId: string;
 	let group: Group | undefined;
 	try {
@@ -148,14 +185,32 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		return;
 	}
 
-	// `--cwd` is required unless the group names a working directory. A remote
-	// directory (the group runs on an SSH remote) means nothing on this machine,
-	// so it is passed as stored and never made absolute.
+	let sessionKind: 'agent' | 'conversation' | undefined;
+	if (options.kind !== undefined) {
+		const normalizedKind = options.kind.trim().toLowerCase();
+		if (normalizedKind !== 'agent' && normalizedKind !== 'conversation') {
+			return failCommand(
+				`Invalid --kind "${options.kind}". Must be one of: agent, conversation`,
+				options.json
+			);
+		}
+		sessionKind = normalizedKind;
+	}
+
+	// `--cwd` is required unless `--ssh-cwd` (over SSH) or the group names a
+	// working directory. Over SSH the working directory is a path on the REMOTE,
+	// and the New Agent dialog stores it as both the agent's cwd and its
+	// workingDirOverride: AI turns spawn in cwd, terminals and git read the
+	// override. A remote directory is passed as stored and never made absolute.
 	const seededRemote =
 		!options.sshRemote && groupDefaults?.sessionSshRemoteConfig?.enabled === true;
+	const remoteCwd =
+		options.sshRemote || seededRemote ? options.sshCwd?.trim() || undefined : undefined;
 	let cwd: string;
-	if (options.cwd !== undefined) {
-		cwd = path.resolve(options.cwd);
+	if (remoteCwd) {
+		cwd = remoteCwd;
+	} else if (options.cwd !== undefined) {
+		cwd = resolveAgentCwdArg(options.cwd);
 	} else if (groupDefaults?.projectRoot) {
 		cwd = seededRemote ? groupDefaults.projectRoot : path.resolve(groupDefaults.projectRoot);
 	} else {
@@ -171,20 +226,26 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	// Parse --env KEY=VALUE pairs into a Record
 	let customEnvVars: Record<string, string> | undefined;
 	if (options.env && options.env.length > 0) {
-		customEnvVars = {};
-		for (const entry of options.env) {
-			const eqIndex = entry.indexOf('=');
-			if (eqIndex === -1) {
-				const msg = `Invalid --env format "${entry}". Expected KEY=VALUE`;
-				if (options.json) {
-					console.log(JSON.stringify({ success: false, error: msg }));
-				} else {
-					console.error(formatError(msg));
-				}
-				exitWith(ExitCode.GeneralError);
-			}
-			customEnvVars[entry.slice(0, eqIndex)] = entry.slice(eqIndex + 1);
+		try {
+			customEnvVars = parseCliEnvVars(options.env);
+		} catch (error) {
+			return failCommand(errorText(error), options.json);
 		}
+	}
+
+	// Parse --cyber-access-program (Codex Daybreak). Unset (follow config.toml)
+	// is the default, so it only reaches the payload when a program was named.
+	let cyberAccessProgram: string | undefined;
+	if (options.cyberAccessProgram !== undefined) {
+		const parsed = parseCodexCyberAccessInput(options.cyberAccessProgram);
+		const msg =
+			parsed === undefined
+				? `--cyber-access-program expects default, standard, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`
+				: parsed !== null && options.type !== 'codex'
+					? '--cyber-access-program only applies to Codex agents (--type codex)'
+					: null;
+		if (msg) return failCommand(msg, options.json);
+		cyberAccessProgram = parsed ?? undefined;
 	}
 
 	// Parse context window
@@ -192,14 +253,42 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	if (options.contextWindow !== undefined) {
 		customContextWindow = parseInt(options.contextWindow, 10);
 		if (isNaN(customContextWindow) || customContextWindow < 1) {
-			const msg = '--context-window must be a positive integer';
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			exitWith(ExitCode.GeneralError);
+			return failCommand('--context-window must be a positive integer', options.json);
 		}
+	}
+
+	// Validate --codex-transport (Codex only; normalized to 'app-server' | 'exec')
+	let codexTransport: CodexTransport | undefined;
+	if (options.codexTransport !== undefined) {
+		if (options.type !== 'codex') {
+			return failCommand(
+				`--codex-transport only applies to Codex agents; "${name}" is a ${options.type} agent.`,
+				options.json
+			);
+		}
+		const normalized = options.codexTransport.trim().toLowerCase();
+		if (!isCodexTransport(normalized)) {
+			return failCommand(
+				`--codex-transport expects ${CODEX_TRANSPORTS.join(' or ')}, got "${options.codexTransport}"`,
+				options.json
+			);
+		}
+		codexTransport = normalized;
+	}
+
+	// Validate --control-mode (the New Agent dialog's Control Mode; only for a
+	// provider with native control). `current` is the default and is not sent.
+	let controlMode: HarnessControlMode | undefined;
+	if (options.controlMode !== undefined) {
+		let msg = controlModeRefusal(options.type, `"${name}"`);
+		if (!msg) {
+			try {
+				controlMode = parseControlMode(options.controlMode);
+			} catch (error) {
+				msg = error instanceof Error ? error.message : String(error);
+			}
+		}
+		if (msg) return failCommand(msg, options.json);
 	}
 
 	// Parse --sync-history-to-remote (maps to sessionSshRemoteConfig.syncHistory,
@@ -209,14 +298,128 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		try {
 			syncHistory = parseCliBool(options.syncHistoryToRemote, '--sync-history-to-remote');
 		} catch (error) {
-			const msg = error instanceof Error ? error.message : String(error);
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			exitWith(ExitCode.GeneralError);
+			return failCommand(errorText(error), options.json);
 		}
+	}
+
+	// Federated station creation: routes through the desktop PeerMirrorService
+	// (`federation_command` `create-agent`), never creating a local SSH agent.
+	if (options.station !== undefined) {
+		const station = options.station.trim();
+		if (!station) {
+			return failCommand('--station requires a peer or station ID', options.json);
+		}
+		if (options.sshRemote || options.sshCwd || syncHistory !== undefined) {
+			return failCommand(
+				'--station cannot be combined with --ssh-remote, --ssh-cwd, or --sync-history-to-remote',
+				options.json
+			);
+		}
+		if (options.cyberAccessProgram || options.codexTransport || options.providerPath) {
+			return failCommand(
+				'--station does not support --cyber-access-program, --codex-transport, or --provider-path',
+				options.json
+			);
+		}
+		if (options.focus) {
+			return failCommand(
+				'--station does not support --focus (station agents are created in the background)',
+				options.json
+			);
+		}
+		if (
+			options.gatewayUrl !== undefined ||
+			options.modelSource !== undefined ||
+			options.modelSourceContext !== undefined ||
+			hasPeerFlags(options)
+		) {
+			return failCommand(
+				'--station does not support --gateway-url, --model-source, --model-source-context, or the peer flags',
+				options.json
+			);
+		}
+		const stationCwd = (options.cwd ?? '').trim();
+		if (!stationCwd) {
+			return failCommand('--cwd is required', options.json);
+		}
+		const isStationAbsolutePath =
+			path.posix.isAbsolute(stationCwd) ||
+			path.win32.isAbsolute(stationCwd) ||
+			stationCwd === '~' ||
+			stationCwd.startsWith('~/') ||
+			stationCwd.startsWith('~\\');
+		if (!isStationAbsolutePath) {
+			return failCommand(
+				'--cwd must be an absolute path on the station (for example /path/to/repo or ~/repo)',
+				options.json
+			);
+		}
+		const createInput: AgentCreateInput = {
+			name,
+			provider: options.type,
+			cwd: stationCwd,
+			...(options.group ? { groupId: options.group } : {}),
+			...(options.model ? { model: options.model } : {}),
+			...(options.effort ? { effort: options.effort } : {}),
+			...(customContextWindow !== undefined ? { contextWindow: customContextWindow } : {}),
+			...(options.customPath ? { customPath: options.customPath } : {}),
+			...(options.customArgs ? { customArgs: options.customArgs } : {}),
+			...(customEnvVars ? { env: customEnvVars } : {}),
+			...(options.autoRunFolder ? { autoRunFolderPath: options.autoRunFolder.trim() } : {}),
+			...(options.nudge ? { nudgeMessage: options.nudge } : {}),
+			...(options.newSessionMessage ? { newSessionMessage: options.newSessionMessage } : {}),
+			...(sessionKind ? { sessionKind } : {}),
+			...(controlMode === 'native' ? { harnessControlMode: controlMode } : {}),
+		};
+		let result: FederationCommandResult & { type: string };
+		try {
+			result = await sendSimpleCommand<FederationCommandResult & { type: string }>(
+				{
+					type: FEDERATION_COMMAND,
+					action: 'create-agent',
+					peer: station,
+					createInput,
+				},
+				FEDERATION_COMMAND_RESULT,
+				// Cover up to 10s station readiness wait + 60s remote create + 2.5s roster hydration.
+				AGENT_CREATION_CLI_TIMEOUT_MS + 15_000
+			);
+		} catch (error) {
+			exitIfMaestroNotRunning(error, { json: options.json });
+			if (diskFallbackPeer(error) === 'headless-host') {
+				return failCommand(STATION_HEADLESS_MESSAGE, options.json);
+			}
+			return failCommand(errorText(error), options.json);
+		}
+		if (result.success && result.createdAgent) {
+			const agent = result.createdAgent;
+			if (options.json) {
+				console.log(
+					JSON.stringify({
+						success: true,
+						station,
+						agentId: agent.id,
+						name: agent.name,
+						type: agent.toolType,
+						cwd: agent.cwd,
+						...(sessionKind ? { sessionKind } : {}),
+						agent,
+					})
+				);
+			} else {
+				console.log(
+					formatSuccess(`Created agent "${agent.name}" (${agent.toolType}) on station "${station}"`)
+				);
+				console.log(`  ID: ${agent.id}`);
+				console.log(`  Station: ${station}`);
+				console.log(`  CWD: ${agent.cwd}`);
+			}
+			return;
+		}
+		return failCommand(
+			result.error || `Failed to create agent on station "${station}"`,
+			options.json
+		);
 	}
 
 	// Build SSH config if provided. `--sync-history-to-remote` only takes effect
@@ -225,10 +428,19 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	let sessionSshRemoteConfig: GroupAgentDefaults['sessionSshRemoteConfig'] | undefined;
 	const groupSsh = groupDefaults?.sessionSshRemoteConfig;
 	if (options.sshRemote) {
+		// Resolve a name or an ID prefix to the remote's real ID. Storing the raw
+		// argument made `--ssh-remote <name>` an agent whose every spawn was
+		// refused ("SSH remote could not be resolved"), with no word at create.
+		let remoteId: string;
+		try {
+			remoteId = resolveSshRemoteId(options.sshRemote);
+		} catch (error) {
+			return failCommand(errorText(error), options.json);
+		}
 		sessionSshRemoteConfig = {
 			enabled: true,
-			remoteId: options.sshRemote,
-			workingDirOverride: options.sshCwd,
+			remoteId,
+			workingDirOverride: cwd,
 			syncHistory,
 		};
 	} else if (groupSsh?.enabled && (options.sshCwd !== undefined || syncHistory !== undefined)) {
@@ -241,12 +453,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		};
 	} else if (syncHistory !== undefined) {
 		const msg = '--sync-history-to-remote requires --ssh-remote';
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: msg }));
-		} else {
-			console.error(formatError(msg));
-		}
-		exitWith(ExitCode.GeneralError);
+		failCommand(msg, options.json);
 	}
 
 	// `--gateway-url <url|none>`: the New Agent Models tab's gateway. Checked
@@ -257,29 +464,23 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		const edit = parseGatewayUrlEdit(type, options.gatewayUrl);
 		if (!edit.ok) {
 			const msg = `--gateway-url: ${edit.error}`;
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			exitWith(ExitCode.GeneralError);
+			failCommand(msg, options.json);
 		}
 		gatewayUrl = edit.gatewayUrl ?? undefined;
 	}
 
-	// `--run-on provider|<source id>:<model>` and `--run-on-context <n>`: the New
-	// Agent Models tab's Run on picker. Read into the target the picker would
+	// `--model-source provider|<source id>:<model>` and `--model-source-context <n>`: the New
+	// Agent Models tab's model source picker. Read into the target the picker would
 	// store, and checked against the provider and the saved sources, so a create
 	// never stores a target the agent's first launch would refuse.
 	let runOn: RunOnSourceTarget | undefined;
-	const runOnEdit = readRunOnFlags(options, { toolType: type });
+	const runOnEdit = readRunOnFlags(
+		options,
+		{ toolType: type },
+		await reportedRunOnFlagContext(options)
+	);
 	if (runOnEdit.kind === 'refused') {
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: runOnEdit.error }));
-		} else {
-			console.error(formatError(runOnEdit.error));
-		}
-		exitWith(ExitCode.GeneralError);
+		failCommand(runOnEdit.error, options.json);
 	}
 	if (runOnEdit.kind === 'set') runOn = runOnEdit.target;
 
@@ -288,12 +489,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	const gatewayProblem = runOnGatewayEditProblem(runOn, { gatewayUrl });
 	if (gatewayProblem) {
 		const msg = `--gateway-url: ${gatewayProblem}`;
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: msg }));
-		} else {
-			console.error(formatError(msg));
-		}
-		exitWith(ExitCode.GeneralError);
+		failCommand(msg, options.json);
 	}
 
 	// `--model auto`: the Auto choice of the New Agent model picker, stored as
@@ -307,12 +503,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		);
 		if (problem) {
 			const msg = `--model auto: ${problem}`;
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			exitWith(ExitCode.GeneralError);
+			failCommand(msg, options.json);
 		}
 		customModel = AUTO_MODEL;
 	}
@@ -353,6 +544,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	if (customEnvVars) payload.customEnvVars = customEnvVars;
 	if (customModel) payload.customModel = customModel;
 	if (options.effort) payload.customEffort = options.effort;
+	if (cyberAccessProgram) payload.cyberAccessProgram = cyberAccessProgram;
 	if (customContextWindow !== undefined) {
 		payload.customContextWindow = customContextWindow;
 		// Typing `--context-window` is unambiguously a deliberate choice, exactly as
@@ -363,10 +555,18 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		payload.contextWindowSource = 'user-edited';
 	}
 	if (options.providerPath) payload.customProviderPath = options.providerPath;
+	if (codexTransport) payload.codexTransport = codexTransport;
+	if (sessionKind) payload.sessionKind = sessionKind;
+	if (controlMode === 'native') payload.harnessControlMode = controlMode;
 	if (sessionSshRemoteConfig) payload.sessionSshRemoteConfig = sessionSshRemoteConfig;
 	if (options.autoRunFolder) payload.autoRunFolderPath = path.resolve(options.autoRunFolder);
 	if (gatewayUrl) payload.gatewayUrl = gatewayUrl;
 	if (runOn) payload.runOn = runOn;
+
+	// Native control over SSH is created, as the New Agent dialog creates it, and
+	// said: every turn over SSH would be refused at spawn.
+	const notices =
+		controlMode === 'native' && sessionSshRemoteConfig ? [NATIVE_OVER_SSH_NOTICE] : [];
 
 	try {
 		const result = await sendCreateSession(payload);
@@ -376,15 +576,13 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		let peerError: string | undefined;
 		if (result.success && result.sessionId && peerPatch) {
 			try {
-				const peers = await withMaestroClient((client) =>
-					client.sendCommand<{ success: boolean; error?: string }>(
-						{ type: 'update_session_config', sessionId: result.sessionId, configPatch: peerPatch },
-						'update_session_config_result'
-					)
+				const peers = await sendSimpleCommand<{ success: boolean; error?: string }>(
+					{ type: 'update_session_config', sessionId: result.sessionId, configPatch: peerPatch },
+					'update_session_config_result'
 				);
 				if (!peers.success) peerError = peers.error || 'The peers could not be saved';
 			} catch (error) {
-				peerError = error instanceof Error ? error.message : String(error);
+				peerError = errorText(error);
 			}
 			if (peerError) {
 				const msg = `Created agent "${name}" (${result.sessionId}), but its peers were not saved: ${peerError}. Set them with update-agent --peer.`;
@@ -408,11 +606,14 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 						agentId: result.sessionId,
 						name,
 						type,
+						...(sessionKind ? { sessionKind } : {}),
 						background,
 						seededFromGroup: result.seededFromGroup ?? null,
 						...(result.skipped?.length ? { seedSkipped: result.skipped } : {}),
 						...(runOn ? { runOn } : {}),
 						...(peerPatch ? { peers: peerPatch } : {}),
+						...(controlMode !== undefined ? { controlMode } : {}),
+						...(notices.length > 0 ? { notices } : {}),
 					})
 				);
 			} else {
@@ -431,28 +632,18 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 				}
 				if (runOn) {
 					console.log(
-						`  Run on: ${formatRunOnSpec(runOn)} (context ${runOn.contextTokens} tokens)`
+						`  Model source: ${formatRunOnSpec(runOn)} (context ${runOn.contextTokens} tokens)`
 					);
 				}
 				if (peerPatch) console.log('  Peers: saved (read them with show agent)');
+				if (controlMode !== undefined) console.log(`  Control mode: ${controlMode}`);
+				for (const notice of notices) console.log(`  ${notice}`);
 			}
 		} else {
-			const msg = result.error || 'Failed to create agent';
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			exitWith(ExitCode.GeneralError);
+			return failCommand(result.error || 'Failed to create agent', options.json);
 		}
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });
-		const msg = error instanceof Error ? error.message : String(error);
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: msg }));
-		} else {
-			console.error(formatError(msg));
-		}
-		exitWith(ExitCode.GeneralError);
+		return failCommand(errorText(error), options.json);
 	}
 }

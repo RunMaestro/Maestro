@@ -20,6 +20,7 @@ import {
 	type FinalSummaryTotals,
 } from '../../autoRunHistoryReconciliation';
 import { findActiveModelHint, countTasksUnderActiveHint } from '../../autorunModelHints';
+import { resolveAutoRunPromptTemplate } from '../../autorunPromptTemplate';
 import { describeStall, evaluateStall, MAX_CONSECUTIVE_NO_CHANGES } from '../../autorunStall';
 import { isAutoModel } from '../../autoModel';
 import { resolveAutoTurn } from '../../autoTurn';
@@ -28,13 +29,18 @@ import {
 	describeTurnSettings,
 	turnRunOnTarget,
 } from '../../autorunTurnSettings';
-import { autoRunRoutingPrompt, countMarkdownTasks } from '../../markdownTaskScan';
+import {
+	autoRunRoutingPrompt,
+	countMarkdownTasks,
+	restoreTasksCheckedByFailedTurn,
+} from '../../markdownTaskScan';
 import { cheapResumeTurnSettings } from '../../modelTiers';
 import { prependNewSessionMessage } from '../../newSessionMessage';
 import { PROMPT_IDS } from '../../promptDefinitions';
 import { isFailedSynopsisResponse, parseSynopsis } from '../../synopsis';
 import { substituteTemplateVariables, type TemplateContext } from '../../templateVariables';
 import type { Playbook, SessionInfo, UsageStats } from '../../types';
+import type { RunOnTarget } from '../../local-models/run-on';
 import type { AutoRunDeps, AutoRunEvent } from './engine-types';
 import {
 	buildAutoRunSummaryEntry,
@@ -62,6 +68,11 @@ export interface RunPlaybookOptions {
 	model?: string;
 	/** Run-scoped reasoning effort override (same contract as `model`). */
 	effort?: string;
+	/**
+	 * Run-scoped model source, in place of the agent's own for every task (a
+	 * document's tier hint still decides its own tasks). Same contract as `model`.
+	 */
+	runOn?: RunOnTarget;
 	/**
 	 * Skip the documents' MAESTRO:MODEL markers, so every task runs at the run
 	 * override, then the agent's settings. Same run-scoped contract.
@@ -96,9 +107,13 @@ export async function* runPlaybook(
 		skipSynopsis = false,
 		model: runModel,
 		effort: runEffort,
+		runOn: runRunOn,
 		ignoreModelHints = false,
 		signal,
 	} = options;
+	// The run's target stands in for the agent's own everywhere this run reads
+	// it (tier routing, each task's launch, the synopsis), as `model` does.
+	if (runRunOn) session = { ...session, runOn: runRunOn };
 	const { clock, log, controller } = deps;
 	const policy = deps.policy ?? CLI_AUTORUN_POLICY;
 	// Pausing needs somebody to answer. Without a controller a gate is reported and skipped, and a
@@ -643,8 +658,10 @@ export async function* runPlaybook(
 					// Same content and baseline the model hint is resolved from below, so
 					// the boundary the prompt names and the settings the run uses cannot
 					// disagree.
-					const tierRouting = deps.tierRouting?.() ?? {
-						tierTargets: session.tierTargets,
+					// The adapter's routing reads the agent as stored, so the run's own
+					// target is laid over it here.
+					const tierRouting = {
+						...(deps.tierRouting?.() ?? { tierTargets: session.tierTargets }),
 						runOn: session.runOn,
 					};
 					const hintSegment = ignoreModelHints
@@ -660,8 +677,16 @@ export async function* runPlaybook(
 						playbook.taskSelectionMode,
 						hintSegment
 					);
+					// A playbook prompt that never names the document still gets the
+					// default's selection and document blocks, unless the policy pastes
+					// the document in below (resolveAutoRunPromptTemplate).
 					const basePrompt = substituteTemplateVariables(
-						rawBasePrompt.replace(/\{\{TASK_SELECTION_BLOCK\}\}/gi, selectionBlock),
+						resolveAutoRunPromptTemplate(rawBasePrompt, {
+							selectionBlock,
+							documentBlock: policy.inlineDocument
+								? null
+								: await deps.prompts.get(PROMPT_IDS.AUTORUN_DOCUMENT),
+						}),
 						templateContext
 					);
 
@@ -758,20 +783,50 @@ export async function* runPlaybook(
 					const elapsedMs = clock.now() - taskStartTime;
 
 					// Re-read document to get new task count and check for halt marker
+					let afterRead = await deps.documents.read(folderPath, docEntry.filename);
+
+					// A failed or interrupted Grok turn finished nothing, whatever it ticked
+					// on its way to the failure. Put those boxes back so the next pass runs
+					// the task again, the same rule as the desktop engine
+					// (useDocumentProcessor); the rest of the document stays as the turn
+					// left it, and the stall rule, history and stats read the restored state.
+					const isFailedGrokTurn = session.toolType === 'grok' && !result.success;
+					if (isFailedGrokTurn && afterRead.content) {
+						const restore = restoreTasksCheckedByFailedTurn(
+							expandedDocContent || docContent,
+							afterRead.content
+						);
+						if (restore.restored > 0) {
+							await deps.documents.write(folderPath, `${docEntry.filename}.md`, restore.content);
+							afterRead = await deps.documents.read(folderPath, docEntry.filename);
+						}
+						if (debug && (restore.restored > 0 || restore.unmatched > 0)) {
+							yield {
+								type: 'debug',
+								timestamp: clock.now(),
+								category: 'stall',
+								message: `${docEntry.filename}: failed Grok turn, restored ${restore.restored} task checkbox(es), ${restore.unmatched} could not be matched to a task at dispatch`,
+							};
+						}
+					}
+
 					const {
 						unchecked: newRemainingTasks,
 						checked: checkedAfter,
 						content: postContent,
-					} = await deps.documents.read(folderPath, docEntry.filename);
+					} = afterRead;
 					currentContent = postContent;
 					// Checked boxes gained, which survives an agent that adds tasks as it works. A port that
 					// does not count them falls back to the drop in unchecked tasks. Never negative (C2).
-					const tasksCompletedThisRun = Math.max(
-						0,
-						checkedBefore !== undefined && checkedAfter !== undefined
-							? checkedAfter - checkedBefore
-							: remainingTasks - newRemainingTasks
-					);
+					// A failed Grok turn completes nothing, even a tick that could not be undone.
+					const tasksCompletedThisRun = isFailedGrokTurn
+						? 0
+						: Math.max(
+								0,
+								checkedBefore !== undefined && checkedAfter !== undefined
+									? checkedAfter - checkedBefore
+									: remainingTasks - newRemainingTasks
+							);
 					const haltMarker = detectHaltMarker(postContent);
 
 					// Did anything actually move? Compared by CHECKBOX, never by document

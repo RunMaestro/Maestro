@@ -1,10 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
 import remarkMath from 'remark-math';
 import remarkFrontmatter from 'remark-frontmatter';
-import rehypeRaw from 'rehype-raw';
-import rehypeSanitize from 'rehype-sanitize';
 import rehypeKatex from 'rehype-katex';
 import { remarkFrontmatterTable } from '../../../../renderer/utils/remarkFrontmatterTable';
 import { remarkFileLinks } from '../../../../renderer/utils/remarkFileLinks';
@@ -12,7 +10,13 @@ import { remarkMentionChips } from '../../../../renderer/utils/remarkMentionChip
 import { remarkPromoteDisplayMath } from '../../../../shared/remarkPromoteDisplayMath';
 import { remarkMaestroMarkers } from '../../../../renderer/components/Markdown/remarkMaestroMarkers';
 import { remarkStripHtmlComments } from '../../../../shared/remarkStripHtmlComments';
-import { buildMarkdownPlugins } from '../../../../renderer/components/Markdown/plugins';
+import {
+	buildMarkdownPlugins,
+	rehypeRawAndSanitizeIfNeeded,
+	loadRehypeKatex,
+	getLoadedRehypeKatex,
+	__resetRehypeKatexCacheForTests,
+} from '../../../../renderer/components/Markdown/plugins';
 
 // Helper: a tuple plugin is [plugin, options]; a bare plugin is the function.
 function pluginFn(entry: unknown): unknown {
@@ -24,6 +28,10 @@ function pluginFns(list: unknown[] | undefined): unknown[] {
 }
 
 describe('buildMarkdownPlugins', () => {
+	beforeEach(() => {
+		__resetRehypeKatexCacheForTests();
+	});
+
 	it('includes GFM + frontmatter + frontmatter-table by default', () => {
 		const { remarkPlugins, rehypePlugins } = buildMarkdownPlugins();
 		const fns = pluginFns(remarkPlugins as unknown[]);
@@ -76,9 +84,11 @@ describe('buildMarkdownPlugins', () => {
 		expect(fns.indexOf(remarkMaestroMarkers)).toBeLessThan(fns.indexOf(remarkBreaks));
 	});
 
-	it('adds remark-math (single-dollar disabled) + promote + rehype-katex for chatMath', () => {
-		const { remarkPlugins, rehypePlugins } = buildMarkdownPlugins({ chatMath: true });
-		const remark = remarkPlugins as unknown[];
+	it('adds remark-math (single-dollar disabled) + promote + lazy rehype-katex for chatMath', async () => {
+		// Before dynamic load, rehype-katex is not loaded yet
+		expect(getLoadedRehypeKatex()).toBeNull();
+		const beforeLoad = buildMarkdownPlugins({ chatMath: true });
+		const remark = beforeLoad.remarkPlugins as unknown[];
 		const fns = pluginFns(remark);
 		expect(fns).toContain(remarkMath);
 		expect(fns).toContain(remarkPromoteDisplayMath);
@@ -89,16 +99,63 @@ describe('buildMarkdownPlugins', () => {
 		expect(mathEntry?.[1]).toEqual({ singleDollarTextMath: false });
 		// promote runs AFTER remark-math (order matters)
 		expect(fns.indexOf(remarkPromoteDisplayMath)).toBeGreaterThan(fns.indexOf(remarkMath));
-		expect(pluginFns(rehypePlugins as unknown[])).toContain(rehypeKatex);
+		expect(beforeLoad.rehypePlugins).toBeUndefined();
+
+		// Dynamically load rehype-katex -> cached synchronously for subsequent calls
+		const loaded = await loadRehypeKatex();
+		expect(loaded).toBe(rehypeKatex);
+		expect(getLoadedRehypeKatex()).toBe(rehypeKatex);
+
+		const afterLoad = buildMarkdownPlugins({ chatMath: true });
+		expect(pluginFns(afterLoad.rehypePlugins as unknown[])).toContain(rehypeKatex);
 	});
 
-	it('adds rehype-raw + rehype-sanitize (in that order) only when allowRawHtml is set', () => {
-		const fns = pluginFns(buildMarkdownPlugins({ allowRawHtml: true }).rehypePlugins as unknown[]);
-		expect(fns).toContain(rehypeRaw);
-		expect(fns).toContain(rehypeSanitize);
-		// sanitize must run AFTER raw so it inspects parsed elements, not raw strings
-		expect(fns.indexOf(rehypeSanitize)).toBeGreaterThan(fns.indexOf(rehypeRaw));
+	it('adds conditional rehypeRawAndSanitizeIfNeeded only when allowRawHtml is set and preserves referential stability', () => {
+		const first = buildMarkdownPlugins({ allowRawHtml: true });
+		const second = buildMarkdownPlugins({ allowRawHtml: true, mentionChips: true });
+		const fns = pluginFns(first.rehypePlugins as unknown[]);
+		expect(fns).toEqual([rehypeRawAndSanitizeIfNeeded]);
+		// Referential stability across streaming chunks
+		expect(first.rehypePlugins).toBe(second.rehypePlugins);
 		expect(buildMarkdownPlugins({ allowRawHtml: false }).rehypePlugins).toBeUndefined();
+	});
+
+	it('rehypeRawAndSanitizeIfNeeded returns the original HAST tree untouched when no raw nodes exist', () => {
+		const transform = rehypeRawAndSanitizeIfNeeded();
+		const tree = {
+			type: 'root',
+			children: [
+				{
+					type: 'element',
+					tagName: 'pre',
+					properties: {},
+					children: [
+						{
+							type: 'element',
+							tagName: 'code',
+							properties: { className: ['language-tsx'] },
+							children: [{ type: 'text', value: 'const x: Array<Map<string, number>> = <Foo />;' }],
+						},
+					],
+				},
+			],
+		} as any;
+		const result = transform(tree, {} as any);
+		expect(result).toBe(tree);
+	});
+
+	it('rehypeRawAndSanitizeIfNeeded parses and sanitizes raw HTML nodes when present', () => {
+		const transform = rehypeRawAndSanitizeIfNeeded();
+		const tree = {
+			type: 'root',
+			children: [{ type: 'raw', value: '<strong>safe</strong><script>alert(1)</script>' }],
+		} as any;
+		const result = transform(tree, {} as any) as any;
+		expect(result).not.toBe(tree);
+		const serialized = JSON.stringify(result);
+		expect(serialized).toContain('"tagName":"strong"');
+		expect(serialized).not.toContain('script');
+		expect(serialized).not.toContain('alert');
 	});
 
 	it('strips HTML comments exactly when raw HTML is off', () => {

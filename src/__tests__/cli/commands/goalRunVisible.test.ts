@@ -14,6 +14,21 @@ import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest'
 
 vi.mock('../../../cli/services/storage', () => ({
 	getSessionById: vi.fn(),
+	// The saved sources `--model-source` is checked against.
+	readSessions: vi.fn(() => []),
+	readSettingValue: vi.fn(),
+	readSshRemotes: vi.fn(() => []),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readLocalModelEndpoints: vi.fn(() => [
+		{
+			id: 'ep-ollama',
+			name: 'Ollama',
+			kind: 'ollama',
+			baseUrl: 'http://127.0.0.1:11434',
+			enabled: true,
+		},
+	]),
 }));
 
 vi.mock('../../../cli/services/agent-busy', () => ({
@@ -82,11 +97,11 @@ function mockDesktopFailure(error: Error) {
 	vi.mocked(withMaestroClient).mockRejectedValue(error);
 }
 
-/** Parse the JSONL lines written to stdout. */
+/** Parse the physical JSONL lines written to stdout. */
 function jsonLines(spy: MockInstance): Array<Record<string, unknown>> {
 	return spy.mock.calls
-		.map((call) => String(call[0]))
-		.filter((line) => line.trim().startsWith('{'))
+		.flatMap((call) => String(call[0]).split('\n'))
+		.filter((line) => line.trim().length > 0)
 		.map((line) => JSON.parse(line));
 }
 
@@ -137,6 +152,45 @@ describe('goal-run --visible', () => {
 		);
 		expect(runGoal).not.toHaveBeenCalled();
 		expect(processExitSpy).not.toHaveBeenCalled();
+	});
+
+	it("sends the run's model source from --model-source", async () => {
+		const sendCommand = mockDesktop({ success: true, tabId: 'tab-9' });
+
+		await goalRun('agent-123', 'ship it', {
+			visible: true,
+			modelSource: 'ep-ollama:qwen3:latest',
+			modelSourceContext: '131072',
+		});
+
+		expect(sendCommand).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: 'launch_goal_run',
+				runOn: {
+					type: 'source',
+					endpointId: 'ep-ollama',
+					model: 'qwen3:latest',
+					contextTokens: 131072,
+				},
+			}),
+			'launch_goal_run_result',
+			expect.any(Number)
+		);
+	});
+
+	it('refuses a --model-source source that is not configured before contacting the desktop', async () => {
+		const sendCommand = mockDesktop({ success: true, tabId: 'tab-9' });
+
+		await expectExit(
+			goalRun('agent-123', 'ship it', { visible: true, modelSource: 'ep-gone:qwen3:latest' })
+		);
+
+		expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('--model-source'));
+		expect(sendCommand).not.toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'launch_goal_run' }),
+			expect.anything(),
+			expect.anything()
+		);
 	});
 
 	it('omits max-iterations as null so the desktop runs indefinitely', async () => {
@@ -308,5 +362,38 @@ describe('goal-run --visible', () => {
 		await goalRun('agent-123', 'ship it', { json: true }).catch(() => {});
 
 		expect(sendCommand).not.toHaveBeenCalled();
+	});
+
+	it('reports CALLER_RUN_UNAVAILABLE with stderr hint on --visible --json when caller proof is gone', async () => {
+		const { CALLER_RUN_UNAVAILABLE_CODE, CALLER_RUN_UNAVAILABLE_HINT, CallerRunUnavailableError } =
+			await import('../../../cli/services/caller-run-unavailable');
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.mocked(withMaestroClient).mockRejectedValue(new CallerRunUnavailableError());
+
+		await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: true }));
+
+		const errorEvent = jsonLines(consoleSpy).find((e) => e.code === CALLER_RUN_UNAVAILABLE_CODE);
+		expect(errorEvent).toEqual({
+			type: 'error',
+			timestamp: expect.any(Number),
+			code: CALLER_RUN_UNAVAILABLE_CODE,
+			message: 'CallerRunUnavailable',
+		});
+		expect(errorSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
+	});
+
+	it('prints the error line before the stderr hint in --visible text mode when caller proof is gone', async () => {
+		const { CALLER_RUN_UNAVAILABLE_HINT, CallerRunUnavailableError } =
+			await import('../../../cli/services/caller-run-unavailable');
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.mocked(withMaestroClient).mockRejectedValue(new CallerRunUnavailableError());
+
+		await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: false }));
+
+		const lines = errorSpy.mock.calls.map((call) => String(call[0]));
+		const errorIdx = lines.findIndex((line) => line.includes('CallerRunUnavailable'));
+		const hintIdx = lines.indexOf(CALLER_RUN_UNAVAILABLE_HINT);
+		expect(errorIdx).toBeGreaterThanOrEqual(0);
+		expect(hintIdx).toBe(errorIdx + 1);
 	});
 });

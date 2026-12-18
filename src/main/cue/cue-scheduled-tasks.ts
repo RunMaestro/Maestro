@@ -34,9 +34,14 @@ import { parseCueAutoRunWorktree } from '../../shared/cue/autorun-worktree';
 import { readCueGateSetting, writeCueGateFields, type CueGateSetting } from '../../shared/cue/gate';
 import type { CueAction, CueSubscription } from '../../shared/cue/contracts';
 import { applyCueTurnSettingsPatch, cueTurnSettingsOf } from '../../shared/cue/turn-settings';
+import { withCueYamlLock } from './config/cue-yaml-lock';
 import { patchSubscriptionInYaml } from './cue-subscription-edit';
 import { loadCueConfigDetailed } from './cue-yaml-loader';
-import { extractLeadingCommentBlock, writeCueYamlAtomicSync } from './cue-yaml-write';
+import {
+	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
+	writeCueYamlAtomicSync,
+} from './cue-yaml-write';
 import { removeSubscriptionFromYaml } from './cue-self-destruct';
 import { calculateNextScheduledTime } from './triggers/cue-schedule-utils';
 
@@ -219,10 +224,8 @@ export function appendSubscriptionsToYaml(
 	const canonicalPath = path.join(projectRoot, CUE_CONFIG_PATH);
 	const existing = existingCueConfigPath(projectRoot);
 
-	const merge = mergeSubscriptionsIntoCueYaml(
-		existing ? fs.readFileSync(existing, 'utf-8') : null,
-		newSubs
-	);
+	const raw = existing ? fs.readFileSync(existing, 'utf-8') : null;
+	const merge = mergeSubscriptionsIntoCueYaml(raw, newSubs);
 	if (merge.conflicts.length > 0) {
 		throw new Error(`subscription "${merge.conflicts[0]}" already exists in ${canonicalPath}`);
 	}
@@ -232,7 +235,9 @@ export function appendSubscriptionsToYaml(
 	if (!fs.existsSync(maestroDir)) {
 		fs.mkdirSync(maestroDir, { recursive: true });
 	}
-	writeCueYamlAtomicSync(canonicalPath, output);
+	// Refuse rather than drop a change another writer (or maestro-cli) landed
+	// between the read above and this write.
+	guardedCueYamlWriteSync(projectRoot, raw, () => writeCueYamlAtomicSync(canonicalPath, output));
 
 	// Migrate off the legacy path on the same write so two competing config
 	// files can't linger. The canonical file already wins on read, so a failed
@@ -265,11 +270,26 @@ function projectNextFire(sub: CueSubscription): number | null {
 	return null;
 }
 
+/**
+ * The tab-delivery half of a task scheduled into an existing tab: an
+ * `action: command` cli dispatch that names a `tab`. Such a task keeps its
+ * prompt in `command.cli.message` (one copy, so an edit cannot leave two
+ * disagreeing), which is why readers and the updater go through this.
+ */
+function tabDispatchOf(
+	sub: Pick<CueSubscription, 'action' | 'command'>
+): { tab: string; message: string } | null {
+	if (sub.action !== 'command' || sub.command?.mode !== 'cli') return null;
+	const { tab, message } = sub.command.cli;
+	return tab ? { tab, message: message ?? '' } : null;
+}
+
 /** Convert one validated subscription into a `ScheduledTask` row. */
 function toScheduledTask(sub: CueSubscription, agent: ScheduledTaskAgent): ScheduledTask {
 	const event = sub.event as ScheduledTask['event'];
 	const action: CueAction = sub.action ?? 'prompt';
 	const gate = readCueGateSetting(sub);
+	const tabDispatch = tabDispatchOf(sub);
 	return {
 		name: sub.name,
 		kind: kindForEvent(event),
@@ -280,7 +300,10 @@ function toScheduledTask(sub: CueSubscription, agent: ScheduledTaskAgent): Sched
 		projectRoot: agent.projectRoot,
 		action,
 		label: sub.label ?? '',
-		prompt: sub.prompt ?? '',
+		// A command sub's `prompt` is a normalizer sentinel (the cli target), not
+		// what the task says; the dispatched message is.
+		prompt: tabDispatch ? tabDispatch.message : (sub.prompt ?? ''),
+		...(tabDispatch ? { tabId: tabDispatch.tab } : {}),
 		pipelineName: sub.pipeline_name ?? DEFAULT_SCHEDULED_TASK_PIPELINE,
 		fireAt: sub.fire_at,
 		scheduleTimes: sub.schedule_times,
@@ -373,6 +396,15 @@ export function buildScheduledTaskSubscriptions(
 	if (turnSettings && !hasPrompt) {
 		throw new Error('a model tier, model, or effort needs a prompt to run');
 	}
+	const tabId = input.tabId?.trim() || undefined;
+	if (tabId && !hasPrompt) {
+		throw new Error('a target tab needs a prompt to deliver');
+	}
+	if (tabId && turnSettings) {
+		throw new Error(
+			"a prompt delivered into an existing tab runs on that tab's model; drop the tier, model, or effort"
+		);
+	}
 
 	const timing: Record<string, unknown> = {};
 	let baseName: string;
@@ -421,7 +453,24 @@ export function buildScheduledTaskSubscriptions(
 	const dual = hasPrompt && hasNotify;
 	const subs: Record<string, unknown>[] = [];
 
-	if (hasPrompt) {
+	if (hasPrompt && tabId) {
+		// Into an existing conversation: the same `dispatch --tab --queue` an agent
+		// would run by hand, done by Cue itself so no agent turn is spent as a relay.
+		subs.push({
+			name: dual ? `${baseName}-prompt` : baseName,
+			event,
+			enabled: true,
+			action: 'command',
+			command: {
+				mode: 'cli',
+				cli: { command: 'send', target: agent.id, tab: tabId, message: promptText },
+			},
+			...timing,
+			agent_id: agent.id,
+			pipeline_name: pipelineName,
+			label,
+		});
+	} else if (hasPrompt) {
 		subs.push({
 			name: dual ? `${baseName}-prompt` : baseName,
 			event,
@@ -461,6 +510,7 @@ export function buildScheduledTaskSubscriptions(
 		if (input.autoRun!.max_loops !== undefined) autoRunConfig.max_loops = input.autoRun!.max_loops;
 		if (input.autoRun!.model) autoRunConfig.model = input.autoRun!.model;
 		if (input.autoRun!.effort) autoRunConfig.effort = input.autoRun!.effort;
+		if (input.autoRun!.run_on) autoRunConfig.run_on = input.autoRun!.run_on;
 		// `task` is what an absent field means, so only the non-default is written.
 		if (input.autoRun!.task_selection_mode === 'document') {
 			autoRunConfig.task_selection_mode = 'document';
@@ -506,12 +556,14 @@ export function buildScheduledTaskSubscriptions(
 }
 
 /** Create a task on `agent`. Returns the subscription names that were written. */
-export function createScheduledTask(
+export async function createScheduledTask(
 	agent: ScheduledTaskAgent,
 	input: ScheduledTaskCreateInput
-): { names: string[]; filePath: string } {
+): Promise<{ names: string[]; filePath: string }> {
 	const subs = buildScheduledTaskSubscriptions(agent, input);
-	const { filePath } = appendSubscriptionsToYaml(agent.projectRoot, subs);
+	const { filePath } = await withCueYamlLock(agent.projectRoot, () =>
+		appendSubscriptionsToYaml(agent.projectRoot, subs)
+	);
 	return { names: subs.map((sub) => sub.name as string), filePath };
 }
 
@@ -573,7 +625,15 @@ export async function updateScheduledTask(
 			}
 			target.interval_minutes = patch.intervalMinutes;
 		}
-		if (patch.prompt !== undefined) target.prompt = patch.prompt;
+		if (patch.prompt !== undefined) {
+			const tabDispatch = tabDispatchOf(target as Pick<CueSubscription, 'action' | 'command'>);
+			if (tabDispatch) {
+				// The raw YAML object: `tabDispatchOf` just proved this shape.
+				(target.command as { cli: { message?: string } }).cli.message = patch.prompt;
+			} else {
+				target.prompt = patch.prompt;
+			}
+		}
 		if (patch.label !== undefined) target.label = truncateTaskLabel(patch.label);
 		if (patch.enabled !== undefined) target.enabled = patch.enabled;
 		if (patch.notify !== undefined) {

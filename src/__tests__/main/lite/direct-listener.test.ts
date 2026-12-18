@@ -3,7 +3,9 @@ import { EventEmitter } from 'node:events';
 import type { FastifyInstance } from 'fastify';
 const fixture = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('node:http', () => ({ createServer: fixture.create }));
-vi.mock('node:os', () => ({
+// Partial mock: the logger the listener imports reads os.homedir() at load.
+vi.mock('node:os', async (importOriginal) => ({
+	...(await importOriginal<typeof import('node:os')>()),
 	networkInterfaces: () => ({
 		Ethernet: [
 			{ address: '192.168.20.10', netmask: '255.255.255.0', family: 'IPv4', internal: false },

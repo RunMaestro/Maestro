@@ -26,17 +26,11 @@ import * as path from 'path';
 
 import type { GroupChatMessage } from '../../group-chat-types';
 import { planGroupChatStart, withParticipantMentions } from '../../groupChatRemote';
+import { errorText } from '../../serializeError';
 import type { AgentRepository } from '../agents/repository';
 import { listAutoRunDocuments, resolveAutoRunFolder } from '../autorun/documents';
 import type { EventBus } from '../client/event-bus';
-import type {
-	AutoRunApi,
-	ClientError,
-	ClientErrorCode,
-	ClientMethod,
-	ClientResult,
-	GroupChatsApi,
-} from '../client/types';
+import type { AutoRunApi, ClientMethod, ClientResult, GroupChatsApi } from '../client/types';
 import {
 	mergeGroupChatLines,
 	parseGroupChatLine,
@@ -47,8 +41,15 @@ import {
 	type GroupChatTurnState,
 } from '../groupchat/chat';
 import { createGroupChatOperations } from '../groupchat/chat-ops';
+import { runGroupChatWorkflowAction } from '../groupchat/workflow/actions';
 import { groupChatAutoRunSummary } from '../groupchat/autorun-summary';
-import { readLog } from '../groupchat/log';
+import { fail, ok } from './result';
+import { appendToLog, readLog } from '../groupchat/log';
+import {
+	GROUP_CHAT_STEER_BLOCKED_DETAILS,
+	HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL,
+	groupChatSteerBlockedReason,
+} from '../../groupChatSteering';
 import { createGroupChatEngine, findSessionForParticipantName } from '../groupchat/router';
 import { toGroupChatSessionInfo, type MentionableSession } from '../groupchat/session-info';
 import { filterLiveAgents } from '../../agentVisibility';
@@ -100,25 +101,11 @@ export interface RuntimeGroupChats {
 	roundsInFlight(): number;
 	/** Stop every round and every Auto Run a chat started. For shutdown, and for a lost data directory. */
 	stopAll(): Promise<void>;
-	/** Wait for the store's queued writes. Call before the lock is released. */
+	/** Wait for queued usage updates and store writes. Call before the lock is released. */
 	drain(): Promise<void>;
 	/** The chat store, for the consult path's and a test's reads. */
 	readonly store: GroupChatStore;
 }
-
-const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
-
-function fail<T = never>(
-	method: ClientMethod,
-	code: ClientErrorCode,
-	message: string
-): ClientResult<T> {
-	const error: ClientError = { code, message, method };
-	return { ok: false, error };
-}
-
-const errorText = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 /** The text a store throws for a chat that is gone. */
 const isMissingChat = (error: unknown): boolean => /Group chat not found/i.test(errorText(error));
@@ -295,15 +282,74 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 	const chatIdOf = (processId: string): string | undefined =>
 		parseModeratorSessionId(processId) ?? parseParticipantSessionId(processId)?.groupChatId;
 
+	/**
+	 * The provider each running participant turn was spawned as, so its end reads the turn's tails
+	 * with that provider's own error patterns (A11-F07). The moderator keeps the shared default.
+	 */
+	const participantProviders = new Map<string, string>();
+	const runner = background.groupChatRunner({
+		chatIdOf,
+		onActivity: (processId) => engine.noteActivity(processId),
+		onOutput: (processId, chunk) => engine.liveOutput(processId, chunk),
+		onSessionId: (processId, sessionId) => engine.sessionAnnounced(processId, sessionId),
+		onUsage: (processId, usage) => engine.usageReported(processId, usage),
+		// A steer the turn never took is gone: this host has no queue to put it back in, so the
+		// room says so and the user sends it again.
+		onSteeringVerdict: (processId, verdict) => {
+			const returned = engine.steeringVerdict(processId, verdict);
+			if (returned) {
+				void postSystemLine(
+					returned.groupChatId,
+					`↩️ The turn ended before it took your steered message, so it never reached the room. Send it again: ${returned.text}`
+				);
+			}
+		},
+		onEnd: async (processId, completed) => {
+			// Nobody knows whether these were seen, so they are not sent again for the user.
+			for (const steer of engine.unsettledSteersOnExit(processId)) {
+				await postSystemLine(
+					steer.groupChatId,
+					`⚠️ A turn ended without saying whether it took your steered message. Check the room before sending it again: ${steer.text}`
+				);
+			}
+			const providerId = participantProviders.get(processId);
+			participantProviders.delete(processId);
+			return engine.turnEnded(turnEndOf(processId, completed, providerId), launcher);
+		},
+	});
+
+	/** A system line in a room's log, told to clients as any line is. Never rejects. */
+	async function postSystemLine(chatId: string, content: string): Promise<void> {
+		try {
+			const chat = await store.loadGroupChat(chatId);
+			if (!chat) return;
+			await appendToLog(chat.logPath, 'system', content);
+			sink.message(chatId, { timestamp: new Date(now()).toISOString(), from: 'system', content });
+		} catch (error) {
+			logger.warn(`Posting a steer notice to ${chatId} failed: ${errorText(error)}`, LOG_CONTEXT);
+		}
+	}
+
+	/** Chats a steer is being handed to right now: one at a time, as the desktop's send latch. */
+	const steering = new Set<string>();
 	const launcher: GroupChatLauncher = {
-		runner: background.groupChatRunner({
-			chatIdOf,
-			onActivity: (processId) => engine.noteActivity(processId),
-			onOutput: (processId, chunk) => engine.liveOutput(processId, chunk),
-			onSessionId: (processId, sessionId) => engine.sessionAnnounced(processId, sessionId),
-			onUsage: (processId, usage) => engine.usageReported(processId, usage),
-			onEnd: (processId, completed) => engine.turnEnded(turnEndOf(processId, completed), launcher),
-		}),
+		runner: {
+			start: async (spawn) => {
+				if (parseParticipantSessionId(spawn.processId) !== null) {
+					participantProviders.set(spawn.processId, spawn.providerId);
+				}
+				try {
+					const started = await runner.start(spawn);
+					// A refusal reports no end, so nothing else would clear the entry.
+					if (!started.success) participantProviders.delete(spawn.processId);
+					return started;
+				} catch (err) {
+					participantProviders.delete(spawn.processId);
+					throw err;
+				}
+			},
+			stop: (processId) => runner.stop(processId),
+		},
 		resolveAgent: (providerId) => background.resolveAgent(providerId),
 	};
 
@@ -555,6 +601,51 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 			}
 		},
 
+		steer: async (chatId, request) => {
+			const method: ClientMethod = 'groupChats.steer';
+			const hasItem = typeof request.itemId === 'string' && request.itemId.length > 0;
+			const text = request.message?.trim() ?? '';
+			if (hasItem === text.length > 0) {
+				return fail(method, 'invalid', 'Pass a queued item id or a message, not both.');
+			}
+			if (!(await store.loadGroupChat(chatId).catch(() => null))) {
+				return fail(method, 'not-found', `No group chat ${chatId}.`);
+			}
+			// A send is refused while a round runs here (B22), so nothing ever waits in a queue.
+			if (hasItem)
+				return ok({ outcome: 'unavailable', detail: HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL });
+			const blocked = groupChatSteerBlockedReason({ busy: stateOf(chatId) !== 'idle', text });
+			if (blocked) {
+				return ok({
+					outcome: 'not-steerable',
+					blockedReason: blocked,
+					detail: GROUP_CHAT_STEER_BLOCKED_DETAILS[blocked],
+				});
+			}
+			if (steering.has(chatId)) {
+				return ok({
+					outcome: 'not-steerable',
+					blockedReason: 'steer-in-flight',
+					detail: GROUP_CHAT_STEER_BLOCKED_DETAILS['steer-in-flight'],
+				});
+			}
+			steering.add(chatId);
+			try {
+				// The shared engine picks the turn, types it, and records it in the room.
+				return ok(
+					await engine.steerRunningRound(
+						chatId,
+						{ text, readOnly: request.readOnly === true },
+						(processId, typed) => background.steer(processId, typed)
+					)
+				);
+			} catch (error) {
+				return fail(method, isMissingChat(error) ? 'not-found' : 'failed', errorText(error));
+			} finally {
+				steering.delete(chatId);
+			}
+		},
+
 		stop: async (chatId) => {
 			const method: ClientMethod = 'groupChats.stop';
 			if (!(await store.loadGroupChat(chatId).catch(() => null))) {
@@ -563,6 +654,32 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 			try {
 				await stopChat(chatId);
 				return ok(undefined);
+			} catch (error) {
+				return fail(method, 'failed', errorText(error));
+			}
+		},
+
+		workflow: async (chatId, action) => {
+			const method: ClientMethod = 'groupChats.workflow';
+			if (!(await store.loadGroupChat(chatId).catch(() => null))) {
+				return fail(method, 'not-found', `No group chat ${chatId}.`);
+			}
+			try {
+				const result = await runGroupChatWorkflowAction(
+					{
+						getRun: (id) => engine.getWorkflowRun(id),
+						cancel: (id) => engine.cancelWorkflow(id),
+						dismiss: (id) => engine.dismissWorkflow(id),
+						// The approval is a message like any other: refused while the chat works.
+						sendApproval: async (id, message) => {
+							const sent = await api.send(id, message);
+							if (!sent.ok) throw new Error(sent.error.message);
+						},
+					},
+					chatId,
+					action
+				);
+				return result.ok ? ok(result.run) : fail(method, 'rejected', result.error);
 			} catch (error) {
 				return fail(method, 'failed', errorText(error));
 			}
@@ -630,7 +747,11 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 				});
 			}
 		},
-		drain: () => store.drain(),
+		drain: async () => {
+			// Pending provider lookups can enqueue participant writes, so settle them first.
+			await engine.drainUsageUpdates();
+			await store.drain();
+		},
 		store,
 	};
 }

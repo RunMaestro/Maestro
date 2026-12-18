@@ -37,7 +37,7 @@ export interface AgentTaskList {
 }
 
 /** Keys whose array value may hold a checklist, in priority order. */
-const TASK_ARRAY_KEYS = ['todos', 'plan', 'tasks'] as const;
+const TASK_ARRAY_KEYS = ['todos', 'plan', 'tasks', 'items'] as const;
 
 /** Keys that may hold an individual task's label, in priority order. */
 const CONTENT_KEYS = ['content', 'step', 'title', 'task', 'description', 'text'] as const;
@@ -107,7 +107,53 @@ export function extractAgentTaskList(input: unknown): AgentTaskList | null {
 		const list = normalizeTaskArray(record[key]);
 		if (list) return list;
 	}
+	// OMP `todo_write` / `todo` phase-grouped shape: `{ phases: [{ name, tasks: [...] }] }`
+	if (Array.isArray(record.phases)) {
+		const flattened: unknown[] = [];
+		for (const phase of record.phases) {
+			if (
+				phase &&
+				typeof phase === 'object' &&
+				Array.isArray((phase as { tasks?: unknown }).tasks)
+			) {
+				flattened.push(...(phase as { tasks: unknown[] }).tasks);
+			}
+		}
+		const list = normalizeTaskArray(flattened);
+		if (list) return list;
+	}
 	return null;
+}
+
+/**
+ * Parse markdown checklist lines emitted by OMP `todo_write` / `eval` output
+ * (e.g. `- [x] Done`, `- [-] Working`, `- [ ] Pending`).
+ */
+export function extractAgentTaskListFromText(output: unknown): AgentTaskList | null {
+	const text =
+		typeof output === 'string'
+			? output
+			: output &&
+				  typeof output === 'object' &&
+				  typeof (output as { text?: unknown }).text === 'string'
+				? (output as { text: string }).text
+				: '';
+	if (!text) return null;
+	const tasks: AgentTask[] = [];
+	for (const line of text.split(/\r?\n/)) {
+		const match = /^\s*[-*]\s+\[([ xX\-~])\]\s+(.+?)\s*$/.exec(line);
+		if (!match) continue;
+		const mark = match[1].toLowerCase();
+		const status: AgentTaskStatus =
+			mark === 'x' ? 'completed' : mark === '-' || mark === '~' ? 'in_progress' : 'pending';
+		tasks.push({ content: match[2].trim(), status });
+	}
+	if (tasks.length === 0) return null;
+	return {
+		tasks,
+		completed: tasks.filter((t) => t.status === 'completed').length,
+		inProgress: tasks.find((t) => t.status === 'in_progress') ?? null,
+	};
 }
 
 /**
@@ -122,6 +168,28 @@ export function summarizeAgentTaskList(list: AgentTaskList): string {
 	return `${label} (${completed}/${tasks.length})`;
 }
 
+/**
+ * Whether a tool state is a provider plan SNAPSHOT that reports no items. Snapshot
+ * reporting (`planUpdate.reporting`, set by the Grok ACP event mapper) means each
+ * update is the complete list, so an empty one clears the plan; a payload without
+ * that marker says nothing about the list and is skipped as before. Items the
+ * provider marks cancelled or unsupported stay pending (normalizeStatus), never
+ * completed work.
+ */
+function isEmptyPlanSnapshot(toolState: unknown): boolean {
+	if (!toolState || typeof toolState !== 'object') return false;
+	const { input, planUpdate } = toolState as { input?: unknown; planUpdate?: unknown };
+	return (
+		!!planUpdate &&
+		typeof planUpdate === 'object' &&
+		(planUpdate as { reporting?: unknown }).reporting === 'snapshot' &&
+		!!input &&
+		typeof input === 'object' &&
+		Array.isArray((input as { plan?: unknown }).plan) &&
+		(input as { plan: unknown[] }).plan.length === 0
+	);
+}
+
 /** A checklist plus the log entry it came from. */
 export interface LatestAgentTaskList {
 	/**
@@ -132,6 +200,20 @@ export interface LatestAgentTaskList {
 	entryId: string;
 	list: AgentTaskList;
 }
+
+/**
+ * Per-array memoization cache for `findLatestAgentTaskList`.
+ *
+ * Zustand store updates replace `tab.logs` immutably when new entries land,
+ * while unrelated store writes (tokens, other sessions, UI fields) leave the
+ * array reference untouched. Keying on `logs` via a WeakMap makes unchanged
+ * reads O(1) without strongly retaining closed tabs, while checking length and
+ * tail entry identity defends against any in-place array mutation.
+ */
+const latestTaskListCache = new WeakMap<
+	readonly LogEntry[],
+	{ length: number; lastEntry: LogEntry | undefined; result: LatestAgentTaskList | null }
+>();
 
 /**
  * Newest checklist in a tab's conversation, or null when the agent has not
@@ -147,14 +229,37 @@ export interface LatestAgentTaskList {
 export function findLatestAgentTaskList(
 	logs: readonly LogEntry[] | undefined
 ): LatestAgentTaskList | null {
-	if (!logs) return null;
+	if (!logs || logs.length === 0) return null;
+	const lastEntry = logs[logs.length - 1];
+	const cached = latestTaskListCache.get(logs);
+	if (cached && cached.length === logs.length && cached.lastEntry === lastEntry) {
+		return cached.result;
+	}
+
+	let result: LatestAgentTaskList | null = null;
 	for (let i = logs.length - 1; i >= 0; i--) {
 		const entry = logs[i];
 		if (entry.metadata?.parentToolUseId) continue;
 		const toolState = entry.metadata?.toolState;
-		if (!toolState || toolState.input === undefined) continue;
-		const list = extractAgentTaskList(toolState.input);
-		if (list) return { entryId: entry.id, list };
+		if (!toolState) continue;
+		const toolLabel = (entry.metadata?.hiddenProgress?.toolName ?? entry.text ?? '').toLowerCase();
+		const list =
+			(toolState.input !== undefined ? extractAgentTaskList(toolState.input) : null) ??
+			(toolLabel === 'todo' || toolLabel === 'todo_write' || toolLabel === 'eval'
+				? extractAgentTaskListFromText(toolState.output)
+				: null);
+		if (list) {
+			result = { entryId: entry.id, list };
+			break;
+		}
+		// A snapshot plan (Grok ACP) replaces the whole list, and an empty snapshot is the
+		// agent clearing it: an older checklist further back is not the current plan.
+		if (isEmptyPlanSnapshot(toolState)) {
+			result = null;
+			break;
+		}
 	}
-	return null;
+
+	latestTaskListCache.set(logs, { length: logs.length, lastEntry, result });
+	return result;
 }

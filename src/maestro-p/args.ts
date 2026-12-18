@@ -50,6 +50,7 @@
 // the inline form (`--prompt=--foo`).
 
 import fs from 'fs';
+import { sleepSync } from '../shared/crossProcessLock';
 
 export interface ParsedArgs {
 	prompt: string | null;
@@ -156,7 +157,7 @@ const VARIADIC_CLAUDE_LONG_FLAGS = new Set([
  * the options), as does any `--name` / `--name=value` token. A value that only
  * starts with dashes (`--- frontmatter`, `-1`) does not.
  */
-function isFlagToken(token: string): boolean {
+export function isFlagToken(token: string): boolean {
 	return token === '--' || /^--[A-Za-z][A-Za-z0-9-]*(=|$)/.test(token);
 }
 
@@ -171,11 +172,6 @@ const KNOWN_CLAUDE_BOOLEAN_LONG_FLAGS = new Set([
 	'--strict-mcp-config',
 	'--dangerously-skip-permissions',
 ]);
-
-/** Blocking sleep with no event loop, used to back off on EAGAIN. */
-function sleepSync(ms: number): void {
-	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
 
 function defaultReadStdin(): string {
 	// `fs.readFileSync(0)` throws EAGAIN when stdin is a NON-BLOCKING pipe that

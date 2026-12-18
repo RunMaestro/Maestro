@@ -15,19 +15,30 @@
  * State lives in operationStore (Zustand); this hook owns orchestration only.
  */
 
-import { projectTabProvider, resolveTabNativeProvider } from '../../utils/providerTabSessions';
+import {
+	codifyTurnSettings,
+	projectTabProvider,
+	resolveTabNativeProvider,
+	resolveTabProvider,
+} from '../../utils/providerTabSessions';
 import { useRef, useCallback } from 'react';
-import type { Session, LogEntry } from '../../types';
+import type { Session, LogEntry, AITab, ToolType } from '../../types';
 import type { SummarizeProgress, SummarizeResult } from '../../types/contextMerge';
 import { contextSummarizationService } from '../../services/contextSummarizer';
 import { createTabAtPosition } from '../../utils/tabHelpers';
+import { formatLogsForContextInjection } from '../../utils/contextExtractor';
 import { useOperationStore, selectIsAnySummarizing } from '../../stores/operationStore';
 import { useSessionStore, selectActiveSession, selectSessionById } from '../../stores/sessionStore';
 import { notifyToast } from '../../stores/notificationStore';
 import type { SummarizeState, TabSummarizeState } from '../../stores/operationStore';
 import { logger } from '../../utils/logger';
 import { getClaudeTokenSourceFields } from '../../../shared/claudeTokenMode';
+import { continuityWire } from '../../../shared/continuityPreview';
+import { describeContinuationRouting } from '../../../shared/continuationRouting';
+import { readTabContextUsage } from '../../utils/contextUsage';
+import { useSettingsStore } from '../../stores/settingsStore';
 import type { TabContextOpResult } from '../../../shared/tabContextOps';
+import { hostedTargetOf, startHostedConversation } from '../../services/hostedTurns';
 
 // Re-export types from the canonical store location
 export type { SummarizeState, TabSummarizeState } from '../../stores/operationStore';
@@ -52,11 +63,12 @@ export interface UseSummarizeAndContinueResult {
 	isAnySummarizing: boolean;
 	/**
 	 * Start the summarization process for a specific tab of `sessionId`
-	 * (default: the active agent).
+	 * (default: the active agent). `background` opens the compacted tab without showing it.
 	 */
 	startSummarize: (
 		sourceTabId: string,
-		sessionId?: string
+		sessionId?: string,
+		options?: { background?: boolean }
 	) => Promise<{
 		newTabId: string;
 		updatedSession: Session;
@@ -85,6 +97,15 @@ export interface UseSummarizeAndContinueResult {
 		tabId: string,
 		options?: { background?: boolean }
 	) => Promise<TabContextOpResult>;
+	/**
+	 * Context: Preview Continuity - the read-only evidence digest of one tab
+	 * (what a continuation must keep, with its sources and its unknowns), also
+	 * run by `maestro-cli tab continuity`. Reads the tab and the agent's History;
+	 * starts no turn, compacts nothing, writes no log entry and sends nothing, so
+	 * it is safe to call at any time. Resolves with `continuity` set, or with the
+	 * reason it was refused. Never throws for a refused request.
+	 */
+	previewContinuity: (sessionId: string, tabId: string) => Promise<TabContextOpResult>;
 }
 
 /**
@@ -180,14 +201,14 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 	const startSummarize = useCallback(
 		async (
 			sourceTabId: string,
-			sessionId?: string
+			sessionId?: string,
+			options: { background?: boolean } = {}
 		): Promise<{ newTabId: string; updatedSession: Session; systemLogEntry: LogEntry } | null> => {
 			const state = useSessionStore.getState();
 			const session = sessionId ? selectSessionById(sessionId)(state) : selectActiveSession(state);
 			if (!session) {
 				return null;
 			}
-
 			const sourceTab = session.aiTabs.find((t) => t.id === sourceTabId);
 			if (!sourceTab) {
 				return null;
@@ -236,6 +257,8 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 						customPath: launchSession.customPath,
 						customArgs: launchSession.customArgs,
 						customEnvVars: launchSession.customEnvVars,
+						// The model this tab's chat turns run on, for a provider with no cheap model.
+						customModel: codifyTurnSettings(sourceTab, session).turnModel,
 						claudeTokenSource: getClaudeTokenSourceFields(launchSession),
 					},
 					sourceTab.logs,
@@ -256,24 +279,62 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 
 				// Create the new compacted tab
 				const compactedTabName = contextSummarizationService.formatCompactedTabName(sourceTab.name);
+				// The compacted tab starts a new provider session, so the summary has to reach the
+				// provider as context on its first turn, the way merge and recovery hand theirs over
+				// (`pendingMergedContext`). A local send prepends it; a hosted send hands it to the host.
+				const summaryText = formatLogsForContextInjection(summarizeResult.summarizedLogs).text;
+				const pendingMergedContext = summaryText
+					? `Summary of the earlier conversation this tab continues:\n\n${summaryText}`
+					: undefined;
 
-				const tabResult = createTabAtPosition(session, {
-					afterTabId: sourceTabId,
-					name: compactedTabName,
-					logs: summarizeResult.summarizedLogs,
-					saveToHistory: sourceTab.saveToHistory,
-				});
+				// A hosted agent's tab lives on its host: the host opens it right after the source and
+				// takes its name, and the summary draws here as the tab's transcript, as it does in a
+				// local tab (`startHostedConversation()`). A refusal (host down) toasts; nothing opens.
+				let newTabId: string;
+				let updatedSession: Session;
+				if (hostedTargetOf(session)) {
+					const hostTabId = await startHostedConversation(session, {
+						afterTabId: sourceTabId,
+						name: compactedTabName,
+						fields: {
+							logs: summarizeResult.summarizedLogs,
+							saveToHistory: sourceTab.saveToHistory,
+							...(pendingMergedContext ? { pendingMergedContext } : {}),
+						},
+						...(options.background ? { background: true } : {}),
+					});
+					if (!hostTabId) {
+						throw new Error(`The host did not open the compacted tab for ${session.name}.`);
+					}
+					newTabId = hostTabId;
+					updatedSession = selectSessionById(session.id)(useSessionStore.getState()) ?? session;
+				} else {
+					const tabResult = createTabAtPosition(session, {
+						afterTabId: sourceTabId,
+						name: compactedTabName,
+						logs: summarizeResult.summarizedLogs,
+						saveToHistory: sourceTab.saveToHistory,
+					});
 
-				if (!tabResult) {
-					throw new Error('Failed to create compacted tab');
+					if (!tabResult) {
+						throw new Error('Failed to create compacted tab');
+					}
+					tabResult.tab.tabProvider = launchSession.toolType;
+					newTabId = tabResult.tab.id;
+					updatedSession = pendingMergedContext
+						? {
+								...tabResult.session,
+								aiTabs: tabResult.session.aiTabs.map((tab) =>
+									tab.id === newTabId ? { ...tab, pendingMergedContext } : tab
+								),
+							}
+						: tabResult.session;
 				}
-
-				tabResult.tab.tabProvider = launchSession.toolType;
 
 				// Calculate final result
 				const finalResult: SummarizeResult = {
 					success: true,
-					newTabId: tabResult.tab.id,
+					newTabId,
 					originalTokens: summarizeResult.originalTokens,
 					compactedTokens: summarizeResult.compactedTokens,
 					reductionPercent: Math.round(
@@ -301,10 +362,10 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 				);
 
 				return {
-					newTabId: tabResult.tab.id,
+					newTabId,
 					updatedSession: {
-						...tabResult.session,
-						activeTabId: tabResult.tab.id, // Switch to the new tab
+						...updatedSession,
+						activeTabId: newTabId, // Switch to the new tab
 					},
 					systemLogEntry,
 				};
@@ -385,7 +446,6 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 			if (!session) return { success: false, error: `Agent not found: ${sessionId}` };
 			const targetTab = session.aiTabs.find((t) => t.id === targetTabId);
 			const subject = { sessionId, tabId: targetTabId };
-
 			if (!targetTab || !canSummarize(session.contextUsage, targetTab.logs)) {
 				const message = `Context too small. Need at least ${contextSummarizationService.getMinContextUsagePercent()}% usage, ~2k tokens, or 8+ messages to compact.`;
 				notifyToast({
@@ -407,7 +467,7 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 			const { setSessions } = useSessionStore.getState();
 
 			try {
-				const result = await startSummarize(targetTabId, sessionId);
+				const result = await startSummarize(targetTabId, sessionId, options);
 				if (!result) {
 					// startSummarize returned null after setting an error state in
 					// operationStore. Pull the actual error so the toast can
@@ -494,6 +554,70 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 	);
 
 	/**
+	 * Preview what a continuation of one tab must keep. The only way the evidence
+	 * digest is reached: it is never part of summarizing, merging or sending, so
+	 * it cannot enter a prompt or a transcript unasked.
+	 */
+	const previewContinuity = useCallback(
+		async (sessionId: string, tabId: string): Promise<TabContextOpResult> => {
+			const subject = { sessionId, tabId };
+			const resolve = (): { session: Session; tab: AITab } | { error: string } => {
+				const session = selectSessionById(sessionId)(useSessionStore.getState());
+				if (!session) return { error: `Agent not found: ${sessionId}` };
+				const tab = session.aiTabs.find((t) => t.id === tabId);
+				if (!tab) return { error: `Tab ${tabId} is not an AI tab of agent ${sessionId}` };
+				return { session, tab };
+			};
+
+			const before = resolve();
+			if ('error' in before) return { success: false, error: before.error, ...subject };
+			const history = await contextSummarizationService.readContinuityHistory(before.session);
+
+			// Read the transcript again now: it is at least as new as the History just read,
+			// and the tab may have been closed while History was read.
+			const current = resolve();
+			if ('error' in current) return { success: false, error: current.error, ...subject };
+			const { session, tab } = current;
+			const provider = resolveTabProvider(tab, session);
+			const settings = useSettingsStore.getState();
+			const planned = contextSummarizationService.previewContinuity({
+				target: { agentId: sessionId, tabId },
+				agentId: session.id,
+				tab: {
+					id: tab.id,
+					agentSessionId: tab.agentSessionId,
+					nativeSessionBinding: tab.nativeSessionBinding,
+					provider,
+					state: tab.state,
+					consultOrigin: tab.consultOrigin,
+					documentOrigin: tab.documentOrigin,
+					entries: tab.logs,
+				},
+				history: history?.records ?? null,
+				historyTruncated: history?.truncated,
+				facts: {
+					context: readTabContextUsage(tab.usageStats, provider),
+					routing: describeContinuationRouting({
+						toolType: provider as ToolType,
+						tabModel: tab.customModel,
+						agentModel: session.customModel,
+						tabEffort: tab.customEffort,
+						agentEffort: session.customEffort,
+						runOn: session.runOn,
+						tierTargets: session.tierTargets,
+						backgroundRequests: session.backgroundRequests,
+						harnessTierDefaults: settings.harnessTierDefaults,
+						endpoints: settings.localModelEndpoints,
+					}),
+				},
+			});
+			if (!planned.ok) return { success: false, error: planned.error, ...subject };
+			return { success: true, ...subject, continuity: continuityWire(planned.preview) };
+		},
+		[]
+	);
+
+	/**
 	 * High-level handler: compacts a tab of the active agent (default: its
 	 * active tab). Extracted from App.tsx wrapper (Tier 3E).
 	 */
@@ -525,6 +649,7 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 		minContextUsagePercent: contextSummarizationService.getMinContextUsagePercent(),
 		handleSummarizeAndContinue,
 		summarizeTab,
+		previewContinuity,
 	};
 }
 

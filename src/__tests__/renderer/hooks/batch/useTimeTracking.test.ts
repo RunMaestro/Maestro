@@ -51,6 +51,18 @@ describe('useTimeTracking', () => {
 		expect(result.current.getElapsedTime('s1')).toBe(90_000);
 	});
 
+	it('continues from the time a resumed run already spent', () => {
+		const { result } = renderTracker();
+		act(() => {
+			result.current.startTracking('s1', 3_600_000);
+		});
+
+		vi.advanceTimersByTime(60_000);
+
+		expect(result.current.getElapsedTime('s1')).toBe(3_660_000);
+		expect(result.current.stopTracking('s1')).toBe(3_660_000);
+	});
+
 	it('excludes machine sleep from a running session', () => {
 		const { result } = renderTracker();
 		act(() => {

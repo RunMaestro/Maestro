@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useTemplateAutocomplete } from '../../../renderer/hooks';
+import { useTemplateAutocomplete } from '../../../renderer/hooks/input/useTemplateAutocomplete';
+import { beginImeComposition } from '../../helpers/ime';
 import { TEMPLATE_VARIABLES, availableTemplateVariables } from '../../../shared/templateVariables';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 
@@ -740,6 +741,37 @@ describe('useTemplateAutocomplete', () => {
 				expect(handled).toBe(true);
 				// Should close after selection
 				expect(result.current.autocompleteState.isOpen).toBe(false);
+			});
+
+			it('leaves Enter to the input method during an IME composition', () => {
+				const { result } = renderHook(() =>
+					useTemplateAutocomplete({
+						textareaRef,
+						value: '',
+						onChange: onChangeMock,
+					})
+				);
+
+				openAutocomplete(result);
+				onChangeMock.mockClear();
+
+				beginImeComposition();
+				for (const ime of [{ nativeEvent: { isComposing: true } }, { keyCode: 229 }]) {
+					const preventDefault = vi.fn();
+					let handled = true;
+					act(() => {
+						handled = result.current.handleKeyDown({
+							key: 'Enter',
+							preventDefault,
+							...ime,
+						} as unknown as React.KeyboardEvent<HTMLTextAreaElement>);
+					});
+					expect(handled).toBe(false);
+					expect(preventDefault).not.toHaveBeenCalled();
+				}
+
+				expect(result.current.autocompleteState.isOpen).toBe(true);
+				expect(onChangeMock).not.toHaveBeenCalled();
 			});
 
 			it('should insert selected variable into value', () => {

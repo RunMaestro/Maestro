@@ -10,12 +10,13 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { installCliProcessSpies, type CliProcessSpies } from '../helpers/cliCommandHarness';
 import type { Group } from '../../../shared/types';
 
 // Mock the storage service
-vi.mock('../../../cli/services/storage', () => ({
-	readGroups: vi.fn(),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
 
 // Mock the formatter
 vi.mock('../../../cli/output/formatter', () => ({
@@ -32,25 +33,19 @@ import { readGroups } from '../../../cli/services/storage';
 import { formatGroups, formatError } from '../../../cli/output/formatter';
 
 describe('list-groups command', () => {
-	let consoleSpy: ReturnType<typeof vi.spyOn>;
-	let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
-	let processExitSpy: ReturnType<typeof vi.spyOn>;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let consoleErrorSpy: CliProcessSpies['consoleErrorSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi
-			.spyOn(process, 'exit')
-			.mockImplementation((code?: string | number | null | undefined) => {
-				throw new Error(`process.exit(${code})`);
-			});
+		spies = installCliProcessSpies();
+		({ consoleSpy, consoleErrorSpy, processExitSpy: processExitSpy } = spies);
 	});
 
 	afterEach(() => {
-		consoleSpy.mockRestore();
-		consoleErrorSpy.mockRestore();
-		processExitSpy.mockRestore();
+		spies.restore();
 	});
 
 	describe('human-readable output', () => {
@@ -123,8 +118,7 @@ describe('list-groups command', () => {
 			expect(formatGroups).not.toHaveBeenCalled();
 			expect(consoleSpy).toHaveBeenCalledTimes(1);
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed).toEqual([
 				{ id: 'group-1', name: 'Test Group', emoji: '🔧', collapsed: false, hidden: false },
@@ -141,7 +135,7 @@ describe('list-groups command', () => {
 
 			listGroups({ json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.map((g: { hidden: boolean }) => g.hidden)).toEqual([false, true]);
 		});
 
@@ -186,8 +180,7 @@ describe('list-groups command', () => {
 
 			listGroups({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed).toEqual([]);
 		});
@@ -202,8 +195,7 @@ describe('list-groups command', () => {
 
 			listGroups({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed).toHaveLength(3);
 			expect(parsed[0].id).toBe('g1');
@@ -231,8 +223,7 @@ describe('list-groups command', () => {
 
 			listGroups({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed[0]).toHaveProperty('id', 'full-group');
 			expect(parsed[0]).toHaveProperty('name', 'Full Group');
@@ -312,8 +303,7 @@ describe('list-groups command', () => {
 
 			listGroups({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed[0].emoji).toBe('');
 		});
@@ -326,8 +316,7 @@ describe('list-groups command', () => {
 
 			listGroups({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed[0].name).toBe('Group "with" <special> & chars');
 		});
@@ -340,8 +329,7 @@ describe('list-groups command', () => {
 
 			listGroups({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed[0].name).toBe('日本語グループ');
 		});
@@ -374,8 +362,7 @@ describe('list-groups command', () => {
 
 			listGroups({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed[0].id).toBe('z-last');
 			expect(parsed[1].id).toBe('a-first');

@@ -1,11 +1,28 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { importInputFromMessage } from '../../runtime/server-requests';
 import { createWsMaestroClient } from '../ws-client';
-import type { MaestroClient, MaestroEvent, TurnEvent } from '../types';
+import { TRANSCRIPT_CHANGED_CHANNEL } from '../bridge-frames';
+import { normalizeOriginHost } from '../types';
+import type {
+	MaestroClient,
+	MaestroEvent,
+	TurnEvent,
+	WsMaestroClientTransportOptions,
+} from '../types';
 import { CLI_SECRET, FakeBridge, TOKEN, agentRecord, tabProcessId, type Frame } from './fakeBridge';
 
 const A1 = 'a1';
 const A1_TAB = 'a1-t1';
 const PID = tabProcessId(A1, A1_TAB);
+const reopenBinding = {
+	version: 1,
+	state: 'bound',
+	provider: 'grok',
+	nativeSessionId: 'native',
+	accountRef: 'account-a',
+	host: { kind: 'local', identity: 'test-host' },
+	cwd: '/host/work',
+} as const;
 
 /** Message types that would move the desktop's view (CO-4) or narrow the client's stream. */
 const NEVER_SENT = [
@@ -38,8 +55,13 @@ describe('createWsMaestroClient', () => {
 	const turnEvents = (): TurnEvent[] =>
 		events.flatMap((event) => (event.type === 'turn' ? [event.event] : []));
 	const turnKinds = () => turnEvents().map((event) => event.kind);
+	const setReply = (reqType: string, fields: Frame = {}, resType = `${reqType}_result`) =>
+		bridge.typed.set(reqType, reply(resType, fields));
+	const setFail = (reqType: string, fields: Frame = {}, resType = `${reqType}_result`) =>
+		bridge.typed.set(reqType, () => ({ type: resType, success: false, ...fields }));
 
-	function makeClient(options: Partial<Parameters<typeof createWsMaestroClient>[0]> = {}) {
+	// The explicit-endpoint path is covered in src/__tests__/shared/maestro-lib/client/ws-client-endpoint.test.ts.
+	function makeClient(options: WsMaestroClientTransportOptions = {}) {
 		const created = createWsMaestroClient({
 			userDataDir: bridge.dataDir,
 			requestTimeoutMs: 1000,
@@ -75,6 +97,62 @@ describe('createWsMaestroClient', () => {
 	});
 
 	// -----------------------------------------------------------------------
+
+	describe('scoped tab reopen', () => {
+		it.each([
+			{ capabilities: undefined },
+			{ capabilities: ['turn-agent-text'] },
+			{ capabilities: 'malformed' },
+		])(
+			'never dispatches scoped reopen on an unproven host (%j) and keeps legacy reopen',
+			async ({ capabilities }) => {
+				if (capabilities !== undefined) setReply('host_capabilities', { capabilities });
+				setReply('closed_tab_command', { tabId: 'old', tabType: 'ai' });
+				await connect();
+				expect(await client.tabs.reopen?.(A1, { tabId: 'old' })).toMatchObject({ ok: true });
+				expect(bridge.sent('host_capabilities')).toHaveLength(0);
+				bridge.clearReceived();
+				expect(
+					await client.tabs.reopen?.(A1, {
+						tabId: 'old',
+						expectedNativeSessionBinding: reopenBinding,
+					})
+				).toMatchObject({ ok: false, error: { code: 'unsupported', method: 'tabs.reopen' } });
+				expect(bridge.sent('closed_tab_command')).toHaveLength(0);
+			}
+		);
+
+		it('sends an exact retained tab ID with the binding and preserves a host refusal', async () => {
+			setReply('host_capabilities', { capabilities: ['scoped-tab-reopen'] });
+			bridge.typed.set('closed_tab_command', (request) =>
+				request.tabId === 'evicted'
+					? {
+							type: 'closed_tab_command_result',
+							success: false,
+							error: 'No closed tab with id evicted',
+						}
+					: { type: 'closed_tab_command_result', success: true, tabId: 'old', tabType: 'ai' }
+			);
+			await connect();
+			const target = { expectedNativeSessionBinding: reopenBinding };
+			expect(await client.tabs.reopen?.(A1, { ...target, tabId: 'old' })).toMatchObject({
+				ok: true,
+			});
+			expect(await client.tabs.reopen?.(A1, { ...target, tabId: 'evicted' })).toMatchObject({
+				ok: false,
+				error: { message: 'No closed tab with id evicted' },
+			});
+			expect(bridge.sent('host_capabilities')).toHaveLength(1);
+			expect(bridge.sent('closed_tab_command')).toEqual(
+				['old', 'evicted'].map((tabId) =>
+					expect.objectContaining({ tabId, ...target, background: true })
+				)
+			);
+			for (const request of bridge.sent('closed_tab_command')) {
+				expect(request).not.toHaveProperty('index');
+			}
+		});
+	});
 
 	describe('connection', () => {
 		it('discovers a live host without opening a socket', async () => {
@@ -116,8 +194,9 @@ describe('createWsMaestroClient', () => {
 			const result = await client.connection.connect();
 			expect(result).toMatchObject({ ok: true, value: { label: `desktop pid ${process.pid}` } });
 			expect(bridge.connections[0].headers['x-maestro-cli-secret']).toBe(CLI_SECRET);
-			// No sessionId: a subscription would narrow session_output and user_input.
-			expect(bridge.connections[0].url).toBe(`/${TOKEN}/ws`);
+			// No sessionId: a subscription would narrow session_output and user_input. It says it reads
+			// a desktop host's queue changes (M28).
+			expect(bridge.connections[0].url).toBe(`/${TOKEN}/ws?queueChanges=1`);
 			expect(client.connection.state()).toBe('connected');
 			expect(client.connection.host()?.label).toBe(`desktop pid ${process.pid}`);
 		});
@@ -146,25 +225,36 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.connections).toHaveLength(1);
 		});
 
-		it('refuses a host that predates bridge.invoke (version floor)', async () => {
-			bridge.supportsInvoke = false;
+		it.each([
+			[
+				'refuses a host that predates bridge.invoke (version floor)',
+				() => {
+					bridge.supportsInvoke = false;
+				},
+				'unsupported',
+				/too old/,
+			],
+			[
+				'refuses a host without the snapshot channels (version floor)',
+				() => {
+					bridge.invokes.delete('sessions:getBootstrap');
+				},
+				'unsupported',
+				null,
+			],
+			[
+				'reports unauthorized when the host closes with the Web Login code',
+				() => {
+					bridge.closeWith = 4401;
+				},
+				'unauthorized',
+				null,
+			],
+		] as const)('%s', async (_label, configure, code, messageRe) => {
+			configure();
 			const result = await client.connection.connect();
-			expect(result).toMatchObject({ ok: false, error: { code: 'unsupported' } });
-			expect(!result.ok && result.error.message).toMatch(/too old/);
-			expect(client.connection.state()).toBe('idle');
-		});
-
-		it('refuses a host without the snapshot channels (version floor)', async () => {
-			bridge.invokes.delete('sessions:getBootstrap');
-			const result = await client.connection.connect();
-			expect(result).toMatchObject({ ok: false, error: { code: 'unsupported' } });
-			expect(client.connection.state()).toBe('idle');
-		});
-
-		it('reports unauthorized when the host closes with the Web Login code', async () => {
-			bridge.closeWith = 4401;
-			const result = await client.connection.connect();
-			expect(result).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
+			expect(result).toMatchObject({ ok: false, error: { code } });
+			if (messageRe) expect(!result.ok && result.error.message).toMatch(messageRe);
 			expect(client.connection.state()).toBe('idle');
 		});
 
@@ -249,6 +339,17 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
+		it('sends the Control Mode the caller chose', async () => {
+			bridge.typed.set('create_session', reply('create_session_result', { sessionId: 'n' }));
+			await client.agents.create({
+				name: 'A',
+				provider: 'hermes',
+				cwd: '/x',
+				harnessControlMode: 'native',
+			});
+			expect(bridge.sent('create_session')[0]).toMatchObject({ harnessControlMode: 'native' });
+		});
+
 		it('omits provenance and empty env when there is nothing to describe', async () => {
 			bridge.typed.set('create_session', reply('create_session_result', { sessionId: 'n' }));
 			await client.agents.create({ name: 'A', provider: 'claude-code', cwd: '/x', env: { B: '' } });
@@ -275,6 +376,117 @@ describe('createWsMaestroClient', () => {
 			);
 		});
 
+		describe('import', () => {
+			const logs = [{ id: 'l1', timestamp: 1, source: 'user', text: 'hi' }];
+			const input = {
+				agent: { name: ' Lifted ', provider: 'claude-code', cwd: '/srv/app', model: 'opus' },
+				tabs: [
+					{ id: 't1', name: 'Main', agentSessionId: 'sess-1', logs, model: 'sonnet' },
+					{ id: 't2', logs: [] },
+				],
+				activeTabId: 't2',
+				queue: [{ tabId: 't1', text: 'next' }],
+			};
+
+			it('sends the agent in create spelling, the tabs in record spelling, and the queue', async () => {
+				bridge.typed.set(
+					'import_agent',
+					reply('import_agent_result', { sessionId: 'host-agent', queued: 1 })
+				);
+				expect(await client.agents.import(input)).toEqual({
+					ok: true,
+					value: { agentId: 'host-agent', queued: 1 },
+				});
+				expect(bridge.sent('import_agent')[0]).toMatchObject({
+					agent: { name: 'Lifted', toolType: 'claude-code', cwd: '/srv/app', customModel: 'opus' },
+					tabs: [
+						{ id: 't1', name: 'Main', agentSessionId: 'sess-1', logs, customModel: 'sonnet' },
+						{ id: 't2', logs: [] },
+					],
+					activeTabId: 't2',
+					queue: [{ tabId: 't1', text: 'next' }],
+				});
+			});
+
+			it('names the copy the import replaces, and reads it back on the host (T5)', async () => {
+				bridge.typed.set(
+					'import_agent',
+					reply('import_agent_result', { sessionId: 'host-agent', queued: 0 })
+				);
+				await client.agents.import({ ...input, replacesAgentId: 'stale-1' });
+				const sent = bridge.sent('import_agent')[0];
+				expect(sent).toMatchObject({ replacesAgentId: 'stale-1' });
+				const read = importInputFromMessage(sent as never);
+				expect(read.ok && read.input.replacesAgentId).toBe('stale-1');
+				// An absent or blank id replaces nothing.
+				const plain = importInputFromMessage({ ...sent, replacesAgentId: '' } as never);
+				expect(plain.ok).toBe(true);
+				if (plain.ok) expect(plain.input).not.toHaveProperty('replacesAgentId');
+			});
+
+			// Parity R50: a held queued message stays held across the wire, to both host kinds.
+			it('carries a held queued message held to the host (R50)', async () => {
+				bridge.typed.set(
+					'import_agent',
+					reply('import_agent_result', { sessionId: 'h', queued: 2 })
+				);
+				await client.agents.import({
+					...input,
+					queue: [
+						{ tabId: input.tabs[0].id, text: 'ready' },
+						{ tabId: input.tabs[0].id, text: 'held', held: true },
+					],
+				});
+				const read = importInputFromMessage(bridge.sent('import_agent')[0] as never);
+				expect(read.ok && read.input.queue).toEqual([
+					{ tabId: input.tabs[0].id, text: 'ready' },
+					{ tabId: input.tabs[0].id, text: 'held', held: true },
+				]);
+			});
+
+			it('passes on the notices for queued messages the host did not accept', async () => {
+				bridge.typed.set(
+					'import_agent',
+					reply('import_agent_result', { sessionId: 'h', queued: 0, notices: ['not queued'] })
+				);
+				expect(await client.agents.import(input)).toEqual({
+					ok: true,
+					value: { agentId: 'h', queued: 0, notices: ['not queued'] },
+				});
+			});
+
+			it.each([
+				['no tabs', { ...input, tabs: [] }],
+				['two tabs with one id', { ...input, tabs: [input.tabs[0], input.tabs[0]] }],
+				[
+					'a queued message for a tab it does not bring',
+					{ ...input, queue: [{ tabId: 'tX', text: 'x' }] },
+				],
+				[
+					'an SSH remote',
+					{ ...input, agent: { ...input.agent, ssh: { enabled: true, remoteId: 'r' } } },
+				],
+			])('refuses %s without sending anything', async (_label, bad) => {
+				expect(await client.agents.import(bad as never)).toMatchObject({
+					ok: false,
+					error: { code: 'invalid', method: 'agents.import' },
+				});
+				expect(bridge.sent('import_agent')).toHaveLength(0);
+			});
+
+			it('reports a host refusal with its reason', async () => {
+				bridge.typed.set('import_agent', () => ({
+					type: 'import_agent_result',
+					success: false,
+					error: 'Working directory does not exist: /srv/app',
+				}));
+				expect(await client.agents.import(input)).toMatchObject({
+					ok: false,
+					error: { method: 'agents.import', message: 'Working directory does not exist: /srv/app' },
+				});
+			});
+		});
+
 		it('adds an agent the host announces through sessions:lifecycleSync, and removes one', async () => {
 			bridge.pushBridgeEvent('sessions:lifecycleSync', {
 				added: [agentRecord('a3')],
@@ -285,6 +497,21 @@ describe('createWsMaestroClient', () => {
 			expect(events).toContainEqual({ type: 'agent.removed', agentId: 'a2' });
 			const list = await client.agents.list();
 			expect(list.ok && list.value.map((a) => a.id)).toEqual([A1, 'a3']);
+		});
+
+		it('folds the agents a desktop host lists as updated, so a settings change made there arrives', async () => {
+			bridge.pushBridgeEvent('sessions:lifecycleSync', {
+				added: [],
+				removedIds: [],
+				updated: [agentRecord(A1, { customModel: 'opus', nudgeMessage: 'be brief' })],
+				baselines: [agentRecord(A1)],
+			});
+			await vi.waitFor(() => expect(types()).toContain('agent.updated'));
+			const read = await client.agents.list();
+			const updated = read.ok ? read.value.find((agent) => agent.id === A1) : undefined;
+			expect(updated).toMatchObject({ customModel: 'opus', nudgeMessage: 'be brief' });
+			// The baseline is the desktop windows' merge input, never a record to fold in.
+			expect(read.ok && read.value.map((a) => a.id)).toEqual([A1, 'a2']);
 		});
 
 		it('reads one agent fresh from the host and folds the read into the mirror', async () => {
@@ -321,6 +548,24 @@ describe('createWsMaestroClient', () => {
 					agent: expect.objectContaining({ name: 'New name' }),
 				})
 			);
+		});
+
+		it('reads an agent busy from the live get_sessions projection while its stored record reads idle (T8)', async () => {
+			agents = [
+				agentRecord(A1, { state: 'idle', aiTabs: [{ id: A1_TAB, state: 'idle' }] }),
+				agentRecord('a2'),
+			];
+			bridge.typed.set('get_sessions', () => ({
+				type: 'sessions_list',
+				sessions: [
+					{ id: A1, state: 'busy' },
+					{ id: 'a2', state: 'idle' },
+				],
+			}));
+			const result = await client.agents.get(A1);
+			expect(result.ok && result.value.state).toBe('busy');
+			const list = await client.agents.list();
+			expect(list.ok && list.value.map((a) => a.id)).toEqual([A1, 'a2']);
 		});
 
 		it('stops a busy tab process before deleting the agent (gap G6)', async () => {
@@ -469,11 +714,7 @@ describe('createWsMaestroClient', () => {
 			});
 
 			it('reports a refused swap with nothing applied', async () => {
-				bridge.typed.set('update_session_config', () => ({
-					type: 'update_session_config_result',
-					success: false,
-					error: "Unknown provider 'codex'",
-				}));
+				setFail('update_session_config', { error: "Unknown provider 'codex'" });
 				const result = await client.agents.update(A1, { provider: 'codex', name: 'X' });
 				expect(result).toMatchObject({ ok: false });
 				expect(!result.ok && result.error.appliedFields).toBeUndefined();
@@ -481,11 +722,7 @@ describe('createWsMaestroClient', () => {
 			});
 
 			it('stops at a cwd refusal as rejected, with nothing else applied', async () => {
-				bridge.typed.set('update_session_cwd', () => ({
-					type: 'update_session_cwd_result',
-					success: false,
-					error: 'The agent has a live process.',
-				}));
+				setFail('update_session_cwd', { error: 'The agent has a live process.' });
 				const result = await client.agents.update(A1, { cwd: '/new', name: 'X' });
 				expect(result).toMatchObject({
 					ok: false,
@@ -496,11 +733,7 @@ describe('createWsMaestroClient', () => {
 			});
 
 			it('reports the fields applied before a later failure', async () => {
-				bridge.typed.set('rename_session', () => ({
-					type: 'rename_session_result',
-					success: false,
-					error: 'boom',
-				}));
+				setFail('rename_session', { error: 'boom' });
 				const result = await client.agents.update(A1, { cwd: '/new', model: 'm', name: 'X' });
 				expect(result).toMatchObject({
 					ok: false,
@@ -687,6 +920,7 @@ describe('createWsMaestroClient', () => {
 				thinking: 'sticky',
 				model: null,
 				enterToSend: false,
+				agentSessionId: 'wizard-session',
 			});
 			expect(result).toEqual({ ok: true, value: undefined });
 			expect(bridge.sent('update_session_config')[0]).toMatchObject({
@@ -697,6 +931,7 @@ describe('createWsMaestroClient', () => {
 					showThinking: 'sticky',
 					customModel: null,
 					enterToSend: false,
+					agentSessionId: 'wizard-session',
 				},
 			});
 			expect(await client.tabs.update(A1, 'a1-t1', {})).toEqual({ ok: true, value: undefined });
@@ -750,10 +985,7 @@ describe('createWsMaestroClient', () => {
 		beforeEach(connect);
 
 		it('sends through enqueue_command, in the background, and reports started', async () => {
-			bridge.typed.set(
-				'enqueue_command',
-				reply('enqueue_command_result', { tabId: A1_TAB, queued: false })
-			);
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
 			const result = await client.turns.send(A1, A1_TAB, {
 				text: 'hello',
 				images: ['data:image/png;base64,AA=='],
@@ -770,16 +1002,205 @@ describe('createWsMaestroClient', () => {
 			expect(turnKinds()).toEqual(['started']);
 		});
 
-		it('reports a queued message with its place in line', async () => {
+		it.each([
+			[
+				'reports ran, and begins no turn, when the host ran one of its own commands',
+				{ ran: true },
+				{ text: '/history' },
+				'ran',
+				{ command: '/history' },
+			],
+			[
+				'reports answered, and begins no turn, when the host had already answered the message it names (R19)',
+				{ answered: true },
+				{ text: 'hello', entryId: 'u1' },
+				'answered',
+				{ entryId: 'u1' },
+			],
+			[
+				"reports retrying, and begins no turn, when the host's own retry holds the message it names (R41)",
+				{ answered: true, retrying: true },
+				{ text: 'hello', entryId: 'u1' },
+				'retrying',
+				{ entryId: 'u1' },
+			],
+		] as const)('%s', async (_label, replyFields, sendInput, status, expectedFrame) => {
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false, ...replyFields });
+			const result = await client.turns.send(A1, A1_TAB, sendInput);
+			expect(result).toEqual({ ok: true, value: { status } });
+			expect(bridge.sent('enqueue_command')[0]).toMatchObject(expectedFrame);
+			expect(turnKinds()).toEqual([]);
+		});
+
+		it('reads a transcript-changed frame for an idle tab as a gap, so the tab is read again (M13)', async () => {
+			bridge.pushBridgeEvent(TRANSCRIPT_CHANGED_CHANNEL, PID, A1, A1_TAB);
+			await vi.waitFor(() => expect(turnKinds()).toEqual(['gap']));
+			expect(turnEvents()[0]).toMatchObject({ kind: 'gap' });
+			expect(events.find((event) => event.type === 'turn')).toMatchObject({
+				agentId: A1,
+				tabId: A1_TAB,
+			});
+		});
+
+		it('leaves a running turn alone on a transcript-changed frame, and ignores a malformed one (M13)', async () => {
+			bridge.pushBridgeEvent('process:data', PID, 'partial');
+			await vi.waitFor(() => expect(turnKinds()).toContain('text'));
+			bridge.pushBridgeEvent(TRANSCRIPT_CHANGED_CHANNEL, PID);
+			bridge.pushBridgeEvent(TRANSCRIPT_CHANGED_CHANNEL, 42);
+			bridge.pushBridgeEvent(TRANSCRIPT_CHANGED_CHANNEL, 'not-a-tab-process');
+			bridge.pushBridgeEvent('process:data', PID, ' more');
+			await vi.waitFor(() => expect(turnKinds().filter((kind) => kind === 'text')).toHaveLength(2));
+			expect(turnKinds()).not.toContain('gap');
+		});
+
+		it('sends the origin host on enqueue_command, trimmed, and leaves out one that is not a hostname', async () => {
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
+			await client.turns.send(A1, A1_TAB, { text: 'one', originHost: '  laptop.local ' });
+			await client.turns.send(A1, A1_TAB, { text: 'two', originHost: 'bad\nhost' });
+			await client.turns.send(A1, A1_TAB, { text: 'three' });
+			const sent = bridge.sent('enqueue_command');
+			expect(sent[0]).toMatchObject({ command: 'one', originHost: 'laptop.local' });
+			expect(sent[1]).not.toHaveProperty('originHost');
+			expect(sent[2]).not.toHaveProperty('originHost');
+		});
+
+		it('marks every send as a hosted agent turn, so a desktop host stamps MAESTRO_HOSTED_TURN', async () => {
 			bridge.typed.set(
 				'enqueue_command',
-				reply('enqueue_command_result', {
-					queued: true,
-					itemId: 'q1',
-					queuePosition: 2,
-					queueLength: 3,
-				})
+				reply('enqueue_command_result', { tabId: A1_TAB, queued: false })
 			);
+			await client.turns.send(A1, A1_TAB, { text: 'one' });
+			expect(bridge.sent('enqueue_command')[0]).toMatchObject({ hostedTurn: true });
+		});
+
+		it('sends the entry a message already is (entryId), and leaves out an id the host cannot take (R13)', async () => {
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
+			await client.turns.send(A1, A1_TAB, { text: 'one', entryId: 'u1' });
+			await client.turns.send(A1, A1_TAB, { text: 'two', entryId: 'not an id' });
+			const sent = bridge.sent('enqueue_command');
+			expect(sent[0]).toMatchObject({ command: 'one', entryId: 'u1' });
+			expect(sent[1]).not.toHaveProperty('entryId');
+		});
+
+		it("sends the sender's own tab choices as turnOverrides, cleaned, and only when there are some", async () => {
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
+			await client.turns.send(A1, A1_TAB, {
+				text: 'one',
+				overrides: { model: ' opus ', effort: 'high', readOnly: true, saveToHistory: false },
+			});
+			await client.turns.send(A1, A1_TAB, { text: 'two', overrides: {} });
+			await client.turns.send(A1, A1_TAB, {
+				text: 'three',
+				overrides: { model: '  ', readOnly: 'yes' } as never,
+			});
+			await client.turns.send(A1, A1_TAB, { text: 'four' });
+			const sent = bridge.sent('enqueue_command');
+			expect(sent[0]).toMatchObject({
+				command: 'one',
+				turnOverrides: { model: 'opus', effort: 'high', readOnly: true, saveToHistory: false },
+			});
+			for (const message of sent.slice(1)) expect(message).not.toHaveProperty('turnOverrides');
+		});
+
+		it('gives a host that applies agent-only text the two fields, asking once per connection (M16)', async () => {
+			setReply('host_capabilities', { capabilities: ['turn-agent-text', 'later-thing'] });
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
+			await client.turns.send(A1, A1_TAB, { text: 'plain' });
+			expect(bridge.sent('host_capabilities')).toHaveLength(0);
+			await client.turns.send(A1, A1_TAB, {
+				text: 'Finish your answer.',
+				agentContext: 'Replies:\nBackend: fine.',
+			});
+			await client.turns.send(A1, A1_TAB, { text: 'look', agentNotes: 'Consulting Backend.' });
+			expect(bridge.sent('host_capabilities')).toHaveLength(1);
+			const sent = bridge.sent('enqueue_command');
+			expect(sent[1]).toMatchObject({
+				command: 'Finish your answer.',
+				agentContext: 'Replies:\nBackend: fine.',
+			});
+			expect(sent[2]).toMatchObject({ command: 'look', agentNotes: 'Consulting Backend.' });
+		});
+
+		// Parity R57: what the host does beyond the base protocol, for a lift to ask before it plans.
+		it('answers the host capabilities it knows, asking once per connection (R57)', async () => {
+			setReply('host_capabilities', { capabilities: ['import-held', 'later-thing'] });
+			expect(await client.connection.capabilities?.()).toEqual({
+				ok: true,
+				value: ['import-held'],
+			});
+			await client.connection.capabilities?.();
+			expect(bridge.sent('host_capabilities')).toHaveLength(1);
+		});
+
+		it('answers no capabilities for a host that echoes the ask (R57)', async () => {
+			expect(await client.connection.capabilities?.()).toEqual({ ok: true, value: [] });
+		});
+
+		it('gives a host too old to know the fields the text in the message, never a turn without it (M16)', async () => {
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
+			const result = await client.turns.send(A1, A1_TAB, {
+				text: 'Finish your answer.',
+				agentContext: 'Replies:\nBackend: fine.',
+				agentNotes: 'Your answer goes to Backend.',
+			});
+			expect(result).toEqual({ ok: true, value: { status: 'started' } });
+			const [message] = bridge.sent('enqueue_command');
+			expect(message.command).toBe(
+				'Replies:\nBackend: fine.\n\n---\n\nFinish your answer.\n\n---\n\nYour answer goes to Backend.'
+			);
+			expect(message).not.toHaveProperty('agentContext');
+			expect(message).not.toHaveProperty('agentNotes');
+		});
+
+		it('sends Queue Held as held: true, and leaves the field off a plain send', async () => {
+			setReply('enqueue_command', { tabId: A1_TAB, queued: true });
+			await client.turns.send(A1, A1_TAB, { text: 'later', held: true });
+			await client.turns.send(A1, A1_TAB, { text: 'now' });
+			const sent = bridge.sent('enqueue_command');
+			expect(sent[0]).toMatchObject({ command: 'later', held: true });
+			expect(sent[1]).not.toHaveProperty('held');
+		});
+
+		it('preserves managed unknown queue receipts and never emits a native start', async () => {
+			const dispatchId = '22222222-2222-4222-8222-222222222222';
+			const admission = { dispatchId, outcome: 'unknown' };
+			setFail('enqueue_command', { unknown: true, dispatchId, admission });
+			expect(await client.turns.send(A1, A1_TAB, { text: 'task', dispatchId })).toMatchObject({
+				ok: false,
+				error: { unknown: true, dispatchId, admission },
+			});
+			expect(bridge.sent('enqueue_command')).toHaveLength(1);
+			expect(bridge.sent('enqueue_command')[0]).toMatchObject({ dispatchId });
+			expect(turnKinds()).toEqual([]);
+		});
+
+		it('propagates a durable managed queue outcome without claiming a native start', async () => {
+			const dispatchId = '22222222-2222-4222-8222-222222222222';
+			const admission = { dispatchId, outcome: 'queued', supervision: 'unavailable' };
+			setReply('enqueue_command', {
+				queued: true,
+				queuedAccepted: true,
+				durable: true,
+				unknown: false,
+				itemId: dispatchId,
+				dispatchId,
+				admission,
+			});
+			expect(await client.turns.send(A1, A1_TAB, { text: 'task', dispatchId })).toMatchObject({
+				ok: true,
+				value: { status: 'queued', dispatchId, admission, durable: true, itemId: dispatchId },
+			});
+			expect(bridge.sent('enqueue_command')).toHaveLength(1);
+			expect(turnKinds()).toEqual([]);
+		});
+
+		it('reports a queued message with its place in line', async () => {
+			setReply('enqueue_command', {
+				queued: true,
+				itemId: 'q1',
+				queuePosition: 2,
+				queueLength: 3,
+			});
 			expect(await client.turns.send(A1, A1_TAB, { text: 'later' })).toEqual({
 				ok: true,
 				value: { status: 'queued', itemId: 'q1', position: 2, queueLength: 3 },
@@ -788,11 +1209,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('maps a missing agent or tab to not-found, and refuses an empty message', async () => {
-			bridge.typed.set('enqueue_command', () => ({
-				type: 'enqueue_command_result',
-				success: false,
-				error: 'Tab not found: zzz',
-			}));
+			setFail('enqueue_command', { error: 'Tab not found: zzz' });
 			expect(await client.turns.send(A1, 'zzz', { text: 'x' })).toMatchObject({
 				ok: false,
 				error: { code: 'not-found' },
@@ -827,6 +1244,70 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
+		it("stops a desktop host's tab through the host's own Stop, which names the queue item it ended (M27)", async () => {
+			bridge.typed.set(
+				'interrupt_turn',
+				reply('interrupt_turn_result', {
+					success: true,
+					stoppedTabIds: [A1_TAB],
+					// Only bounded strings are kept: anything else off the wire goes.
+					stoppedItemIds: ['q-9', 7, 'x'.repeat(201)],
+				})
+			);
+			expect(await client.turns.interrupt(A1, A1_TAB)).toEqual({
+				ok: true,
+				value: { stopped: true, stoppedItemIds: ['q-9'] },
+			});
+			expect(bridge.sent('interrupt_turn')).toMatchObject([{ sessionId: A1, tabId: A1_TAB }]);
+			expect(bridge.invoked('process:interrupt')).toEqual([]);
+		});
+
+		it('takes the process signal from a desktop host too old for its own Stop, and names nothing (M27)', async () => {
+			// No responder: the host echoes `interrupt_turn`, as a build without it does.
+			bridge.invokes.set('process:interrupt', (args) => args[0] === PID);
+			expect(await client.turns.interrupt(A1, A1_TAB)).toEqual({
+				ok: true,
+				value: { stopped: true },
+			});
+			expect(bridge.sent('interrupt_turn')).toHaveLength(1);
+			expect(bridge.invoked('process:interrupt').map((m) => m.args)).toEqual([[PID]]);
+		});
+
+		it("never signals the tab's process after a desktop host's own Stop failed once it may have signalled (CodeRabbit on #2160)", async () => {
+			bridge.invokes.set('process:interrupt', () => true);
+			bridge.typed.set(
+				'interrupt_turn',
+				reply('interrupt_turn_result', {
+					success: false,
+					code: 'RENDERER_TIMEOUT',
+					error: 'The Maestro window did not answer the interrupt in time',
+				})
+			);
+			expect(await client.turns.interrupt(A1, A1_TAB)).toMatchObject({
+				ok: false,
+				error: { message: 'The Maestro window did not answer the interrupt in time' },
+			});
+			bridge.typed.set(
+				'interrupt_turn',
+				reply('interrupt_turn_result', { success: false, code: 'TAB_NOT_FOUND' })
+			);
+			expect(await client.turns.interrupt(A1, A1_TAB)).toEqual({
+				ok: true,
+				value: { stopped: false },
+			});
+			expect(bridge.invoked('process:interrupt')).toEqual([]);
+			// No window owns the agent: nothing was signalled, so the process signal goes.
+			bridge.typed.set(
+				'interrupt_turn',
+				reply('interrupt_turn_result', { success: false, code: 'RENDERER_UNAVAILABLE' })
+			);
+			expect(await client.turns.interrupt(A1, A1_TAB)).toEqual({
+				ok: true,
+				value: { stopped: true },
+			});
+			expect(bridge.invoked('process:interrupt')).toHaveLength(1);
+		});
+
 		it('lists and removes queued items', async () => {
 			bridge.typed.set(
 				'list_queue',
@@ -838,6 +1319,16 @@ describe('createWsMaestroClient', () => {
 							state: 'busy',
 							items: [
 								{ id: 'q1', timestamp: 5, tabId: A1_TAB, type: 'message', text: 'hi' },
+								{
+									id: 'q3',
+									timestamp: 7,
+									tabId: A1_TAB,
+									type: 'message',
+									text: 'ro',
+									readOnly: true,
+									readOnlyChoice: 'sender',
+									saveToHistory: false,
+								},
 								{
 									id: 'q2',
 									timestamp: 6,
@@ -857,7 +1348,19 @@ describe('createWsMaestroClient', () => {
 			expect(await client.turns.queue.list(A1)).toEqual({
 				ok: true,
 				value: [
+					// No read-only field: an older host, so it stays unknown.
 					{ itemId: 'q1', tabId: A1_TAB, queuedAt: 5, kind: 'message', text: 'hi', paused: false },
+					{
+						itemId: 'q3',
+						tabId: A1_TAB,
+						queuedAt: 7,
+						kind: 'message',
+						text: 'ro',
+						paused: false,
+						readOnly: true,
+						readOnlyChoice: 'sender',
+						saveToHistory: false,
+					},
 					{
 						itemId: 'q2',
 						tabId: A1_TAB,
@@ -873,6 +1376,761 @@ describe('createWsMaestroClient', () => {
 				value: { removed: true },
 			});
 			expect(bridge.sent('remove_queue_item')[0]).toMatchObject({ sessionId: A1, itemId: 'q1' });
+		});
+
+		/** Reconnect as a headless host: only it serves `get_history` and its edits. */
+		async function reconnectHeadless(): Promise<void> {
+			await client.connection.close();
+			bridge.writeDiscovery({ hostKind: 'headless' });
+			client = makeClient();
+			await connect();
+		}
+
+		describe('history.list', () => {
+			const good = { id: 'h1', type: 'USER', timestamp: 5, summary: 's', projectPath: '/p' };
+
+			describe('on a desktop host', () => {
+				it("reads the host's own history:getAll for the agent and its project, never get_history", async () => {
+					bridge.invokes.set('history:getAll', () => [good, { id: 'h3', timestamp: 6 }, good]);
+					expect(await client.history.list(A1, { limit: 1 })).toEqual({
+						ok: true,
+						value: [good],
+					});
+					expect(bridge.invoked('history:getAll').map((m) => m.args)).toEqual([
+						[`/work/${A1}`, A1],
+					]);
+					expect(bridge.sent('get_history')).toEqual([]);
+				});
+
+				it('reports a refused read as a failure of history.list', async () => {
+					bridge.invokes.set('history:getAll', () => {
+						throw new Error('disk gone');
+					});
+					const result = await client.history.list(A1);
+					expect(result).toMatchObject({ ok: false, error: { method: 'history.list' } });
+				});
+
+				it('deletes and validates through history:delete and history:update, agent id last', async () => {
+					bridge.invokes.set('history:delete', () => true);
+					bridge.invokes.set('history:update', () => false);
+					expect(await client.history.remove(A1, 'h1')).toEqual({
+						ok: true,
+						value: { removed: true },
+					});
+					expect(await client.history.update(A1, 'h1', { validated: true })).toEqual({
+						ok: true,
+						value: { updated: false },
+					});
+					expect(bridge.invoked('history:delete').map((m) => m.args)).toEqual([['h1', A1]]);
+					expect(bridge.invoked('history:update').map((m) => m.args)).toEqual([
+						['h1', { validated: true }, A1],
+					]);
+					expect(bridge.sent('delete_history_entry')).toEqual([]);
+					expect(bridge.sent('update_history_entry')).toEqual([]);
+				});
+			});
+
+			describe('on a headless host', () => {
+				beforeEach(reconnectHeadless);
+
+				it('reads get_history, with the limit when given, and keeps only well-formed entries', async () => {
+					bridge.typed.set(
+						'get_history',
+						reply('get_history_result', {
+							entries: [
+								good,
+								'not an entry',
+								null,
+								{ ...good, id: 7 },
+								{ ...good, id: 'h2', timestamp: '5' },
+								{ id: 'h3', timestamp: 6 },
+								{ ...good, id: 'h4', hostname: 'laptop' },
+							],
+						})
+					);
+					expect(await client.history.list(A1, { limit: 10 })).toEqual({
+						ok: true,
+						value: [good, { ...good, id: 'h4', hostname: 'laptop' }],
+					});
+					await client.history.list(A1);
+					expect(bridge.sent('get_history')).toEqual([
+						expect.objectContaining({ type: 'get_history', sessionId: A1, limit: 10 }),
+						expect.not.objectContaining({ limit: expect.anything() }),
+					]);
+				});
+
+				it('answers an empty list for a reply with no entries array', async () => {
+					bridge.typed.set('get_history', reply('get_history_result', { entries: 'nope' }));
+					expect(await client.history.list(A1)).toEqual({ ok: true, value: [] });
+				});
+
+				it('reports a refused read as a failure', async () => {
+					bridge.typed.set('get_history', () => ({
+						type: 'get_history_result',
+						success: false,
+						error: 'No agent a1.',
+					}));
+					const result = await client.history.list(A1);
+					expect(result.ok).toBe(false);
+					expect(!result.ok && result.error.method).toBe('history.list');
+				});
+
+				it('answers unsupported from a host that does not know get_history', async () => {
+					const result = await client.history.list(A1);
+					expect(result).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+				});
+			});
+		});
+
+		describe('usage.projectTokens', () => {
+			const projects = [{ provider: 'claude-code', projectPath: '/srv/app' }];
+			const record = {
+				sessionId: 's1',
+				agentType: 'claude-code',
+				projectPath: '/srv/app',
+				accountKey: 'default',
+				timestampMs: 5,
+				byModel: [],
+				inputTokens: 3,
+				outputTokens: 4,
+				cacheReadTokens: 0,
+				cacheCreationTokens: 0,
+				costUsd: 0,
+				costEstimated: false,
+				coverage: 'full',
+			};
+
+			it('sends get_project_token_usage and keeps only records that hold together', async () => {
+				bridge.typed.set(
+					'get_project_token_usage',
+					reply('project_token_usage_result', {
+						projects: [
+							{
+								status: 'read',
+								breakdowns: [record, { ...record, sessionId: 's2', inputTokens: -1 }],
+							},
+						],
+					})
+				);
+				expect(await client.usage!.projectTokens(projects)).toEqual({
+					ok: true,
+					value: { projects: [{ status: 'read', breakdowns: [record], complete: false }] },
+				});
+				expect(bridge.sent('get_project_token_usage')[0]).toMatchObject({ projects });
+			});
+
+			it('answers unsupported from a host that does not know the message', async () => {
+				const result = await client.usage!.projectTokens(projects);
+				expect(result).toMatchObject({
+					ok: false,
+					error: { code: 'unsupported', method: 'usage.projectTokens' },
+				});
+			});
+		});
+
+		describe('history.remove and history.update on a headless host', () => {
+			beforeEach(reconnectHeadless);
+
+			it('deletes with delete_history_entry and reads back whether one was removed', async () => {
+				bridge.typed.set(
+					'delete_history_entry',
+					reply('delete_history_entry_result', { removed: true })
+				);
+				expect(await client.history.remove(A1, 'h1')).toEqual({
+					ok: true,
+					value: { removed: true },
+				});
+				expect(bridge.sent('delete_history_entry')[0]).toMatchObject({
+					sessionId: A1,
+					entryId: 'h1',
+				});
+			});
+
+			it('validates with update_history_entry, sending only validated', async () => {
+				bridge.typed.set(
+					'update_history_entry',
+					reply('update_history_entry_result', { updated: true })
+				);
+				expect(await client.history.update(A1, 'h1', { validated: false })).toEqual({
+					ok: true,
+					value: { updated: true },
+				});
+				expect(bridge.sent('update_history_entry')[0]).toEqual(
+					expect.objectContaining({ sessionId: A1, entryId: 'h1', validated: false })
+				);
+			});
+
+			it('reports a refused edit as a failure of its method', async () => {
+				bridge.typed.set('delete_history_entry', () => ({
+					type: 'delete_history_entry_result',
+					success: false,
+					error: 'No agent a1.',
+				}));
+				const result = await client.history.remove(A1, 'h1');
+				expect(!result.ok && result.error.method).toBe('history.remove');
+			});
+		});
+
+		it('holds and releases a queued item with set_queue_item_paused', async () => {
+			bridge.typed.set('set_queue_item_paused', (message) => ({
+				type: 'set_queue_item_paused_result',
+				success: true,
+				found: message.itemId === 'q1',
+				paused: message.paused,
+			}));
+
+			expect(await client.turns.queue.setPaused(A1, 'q1', true)).toEqual({
+				ok: true,
+				value: { found: true, paused: true },
+			});
+			expect(await client.turns.queue.setPaused(A1, 'gone', false)).toEqual({
+				ok: true,
+				value: { found: false, paused: false },
+			});
+			expect(bridge.sent('set_queue_item_paused')).toEqual([
+				expect.objectContaining({ sessionId: A1, itemId: 'q1', paused: true }),
+				expect.objectContaining({ sessionId: A1, itemId: 'gone', paused: false }),
+			]);
+		});
+
+		it.each([
+			[
+				'set_queue_item_paused',
+				'Missing sessionId, itemId, or paused',
+				() => client.turns.queue.setPaused(A1, 'q1', true),
+			],
+			[
+				'merge_queue_item',
+				'Merge queue item not configured',
+				() => client.turns.queue.merge(A1, 'q2'),
+			],
+		] as const)('reports a refused %s as a failure', async (reqType, error, invoke) => {
+			setFail(reqType, { error });
+			expect((await invoke()).ok).toBe(false);
+		});
+
+		it('merges a queued item into the one above it with merge_queue_item', async () => {
+			bridge.typed.set('merge_queue_item', (message) =>
+				message.itemId === 'q2'
+					? { type: 'merge_queue_item_result', success: true, merged: true, mergedIntoId: 'q1' }
+					: { type: 'merge_queue_item_result', success: true, merged: false }
+			);
+
+			expect(await client.turns.queue.merge(A1, 'q2')).toEqual({
+				ok: true,
+				value: { merged: true, mergedIntoId: 'q1' },
+			});
+			expect(await client.turns.queue.merge(A1, 'q1')).toEqual({
+				ok: true,
+				value: { merged: false },
+			});
+			expect(bridge.sent('merge_queue_item')).toEqual([
+				expect.objectContaining({ sessionId: A1, itemId: 'q2' }),
+				expect.objectContaining({ sessionId: A1, itemId: 'q1' }),
+			]);
+		});
+
+		it("steers a queued item with steer_queue_item and reads the host's outcome", async () => {
+			bridge.typed.set('steer_queue_item', (message) =>
+				message.itemId === 'q2'
+					? {
+							type: 'steer_queue_item_result',
+							success: true,
+							result: { outcome: 'delivered', verdict: 'delivered' },
+						}
+					: {
+							type: 'steer_queue_item_result',
+							success: true,
+							result: { outcome: 'not-steerable', blockedReason: 'paused' },
+						}
+			);
+
+			expect(await client.turns.queue.steer(A1, 'q2')).toEqual({
+				ok: true,
+				value: { outcome: 'delivered', verdict: 'delivered' },
+			});
+			expect(await client.turns.queue.steer(A1, 'q1')).toEqual({
+				ok: true,
+				value: { outcome: 'not-steerable', blockedReason: 'paused' },
+			});
+			expect(bridge.sent('steer_queue_item')).toEqual([
+				expect.objectContaining({ sessionId: A1, itemId: 'q2' }),
+				expect.objectContaining({ sessionId: A1, itemId: 'q1' }),
+			]);
+		});
+
+		it('fails a steer the host refused or answered with no outcome', async () => {
+			bridge.typed.set('steer_queue_item', (message) =>
+				message.itemId === 'q2'
+					? { type: 'steer_queue_item_result', success: false, error: 'Renderer did not respond' }
+					: { type: 'steer_queue_item_result', success: true }
+			);
+			expect((await client.turns.queue.steer(A1, 'q2')).ok).toBe(false);
+			expect((await client.turns.queue.steer(A1, 'q1')).ok).toBe(false);
+		});
+
+		it('edits a queued item with edit_queue_item, sending only what the edit names', async () => {
+			bridge.typed.set('edit_queue_item', (message) => ({
+				type: 'edit_queue_item_result',
+				success: true,
+				found: message.itemId === 'q1',
+			}));
+			expect(
+				await client.turns.queue.edit(A1, 'q1', { text: 'new', turnSettings: { model: 'm' } })
+			).toEqual({ ok: true, value: { found: true } });
+			expect(await client.turns.queue.edit(A1, 'q9', { text: 'new' })).toEqual({
+				ok: true,
+				value: { found: false },
+			});
+			const sent = bridge.sent('edit_queue_item');
+			expect(sent[0]).toMatchObject({
+				sessionId: A1,
+				itemId: 'q1',
+				text: 'new',
+				turnSettings: { model: 'm' },
+			});
+			expect(sent[1]).not.toHaveProperty('turnSettings');
+			expect(sent[1]).not.toHaveProperty('images');
+		});
+
+		it('moves a queued item with move_queue_item, naming the tab only when given', async () => {
+			bridge.typed.set('move_queue_item', (message) => ({
+				type: 'move_queue_item_result',
+				success: true,
+				moved: message.itemId === 'q1',
+			}));
+			expect(await client.turns.queue.move(A1, 'q1', 0, 't1')).toEqual({
+				ok: true,
+				value: { moved: true },
+			});
+			expect(await client.turns.queue.move(A1, 'q9', 2)).toEqual({
+				ok: true,
+				value: { moved: false },
+			});
+			const sent = bridge.sent('move_queue_item');
+			expect(sent[0]).toMatchObject({ sessionId: A1, itemId: 'q1', toIndex: 0, tabId: 't1' });
+			expect(sent[1]).not.toHaveProperty('tabId');
+		});
+
+		it('sends a queued item now with send_queue_item_now', async () => {
+			bridge.typed.set('send_queue_item_now', (message) => ({
+				type: 'send_queue_item_now_result',
+				success: true,
+				sent: message.itemId === 'q1',
+			}));
+			expect(await client.turns.queue.sendNow(A1, 'q1')).toEqual({
+				ok: true,
+				value: { sent: true },
+			});
+			expect(await client.turns.queue.sendNow(A1, 'q9')).toEqual({
+				ok: true,
+				value: { sent: false },
+			});
+			expect(bridge.sent('send_queue_item_now')[0]).toMatchObject({ sessionId: A1, itemId: 'q1' });
+		});
+
+		it("reads a queued item's turn settings off the queue listing", async () => {
+			bridge.typed.set('list_queue', () => ({
+				type: 'list_queue_result',
+				success: true,
+				queues: [
+					{
+						sessionId: A1,
+						items: [
+							{
+								id: 'q1',
+								tabId: 't',
+								timestamp: 1,
+								type: 'message',
+								text: 'a',
+								turnSettings: { model: 'm', effort: 5 },
+							},
+							{ id: 'q2', tabId: 't', timestamp: 2, type: 'message', text: 'b' },
+						],
+					},
+				],
+			}));
+			const listed = await client.turns.queue.list(A1);
+			expect(listed.ok && listed.value.map((item) => item.turnSettings)).toEqual([
+				{ model: 'm' },
+				undefined,
+			]);
+		});
+
+		it("asks for a queued item's images and keeps only the data URLs", async () => {
+			setReply('list_queue', {
+				queues: [
+					{
+						sessionId: A1,
+						items: [
+							{
+								id: 'q1',
+								tabId: 't',
+								timestamp: 1,
+								type: 'message',
+								text: 'a',
+								images: ['data:image/png;base64,AAAA', 'maestro-image://store/x.png', 7],
+							},
+							{ id: 'q2', tabId: 't', timestamp: 2, type: 'message', text: 'b', images: [] },
+						],
+					},
+				],
+			});
+			const listed = await client.turns.queue.list(A1);
+			expect(bridge.sent('list_queue')[0]).toMatchObject({ sessionId: A1, inlineImages: true });
+			expect(listed.ok && listed.value.map((item) => item.images)).toEqual([
+				['data:image/png;base64,AAAA'],
+				undefined,
+			]);
+		});
+
+		it("reads a headless host's queue_changed into queue.changed, and drops one it cannot read", async () => {
+			await connect();
+			bridge.push({
+				type: 'queue_changed',
+				sessionId: A1,
+				items: [
+					{ id: 'q1', timestamp: 5, tabId: A1_TAB, type: 'message', text: 'next', paused: true },
+				],
+			});
+			bridge.push({ type: 'queue_changed', items: [] });
+			bridge.push({ type: 'queue_changed', sessionId: A1, items: 'nope' });
+			bridge.push({ type: 'queue_changed', sessionId: A1, items: [] });
+			await vi.waitFor(() =>
+				expect(events.filter((event) => event.type === 'queue.changed')).toHaveLength(2)
+			);
+			expect(events.filter((event) => event.type === 'queue.changed')).toEqual([
+				{
+					type: 'queue.changed',
+					agentId: A1,
+					items: [
+						{
+							itemId: 'q1',
+							tabId: A1_TAB,
+							queuedAt: 5,
+							kind: 'message',
+							text: 'next',
+							paused: true,
+						},
+					],
+				},
+				{ type: 'queue.changed', agentId: A1, items: [] },
+			]);
+		});
+
+		it("reads a desktop host's imagesKept on an item with no images, and never beside images (M26)", async () => {
+			await connect();
+			const item = { id: 'q1', timestamp: 5, tabId: A1_TAB, type: 'message', text: 'next' };
+			bridge.push({
+				type: 'queue_changed',
+				sessionId: A1,
+				items: [
+					{ ...item, imagesKept: true },
+					{ ...item, id: 'q2', imagesKept: true, images: ['data:image/png;base64,AAAA'] },
+					{ ...item, id: 'q3', imagesKept: 'yes' },
+				],
+			});
+			await vi.waitFor(() =>
+				expect(events.filter((event) => event.type === 'queue.changed')).toHaveLength(1)
+			);
+			const read = { tabId: A1_TAB, queuedAt: 5, kind: 'message', text: 'next', paused: false };
+			expect(events.find((event) => event.type === 'queue.changed')).toEqual({
+				type: 'queue.changed',
+				agentId: A1,
+				items: [
+					{ itemId: 'q1', ...read, imagesKept: true },
+					{ itemId: 'q2', ...read, images: ['data:image/png;base64,AAAA'] },
+					{ itemId: 'q3', ...read },
+				],
+			});
+		});
+
+		describe("a desktop host's queue changes (M28)", () => {
+			const item = { id: 'q1', timestamp: 5, tabId: A1_TAB, type: 'message', text: 'next' };
+			const read = { tabId: A1_TAB, queuedAt: 5, kind: 'message', text: 'next', paused: false };
+			const image = 'data:image/png;base64,AAAA';
+			const queueEvents = () => events.filter((event) => event.type === 'queue.changed');
+			const listAt = (queueSeq: number, items: object[]) =>
+				reply('list_queue_result', { queues: [{ sessionId: A1, items, queueSeq }] });
+
+			it('applies a change over the queue it read, keeping the images it holds, and emits the whole list', async () => {
+				await connect();
+				bridge.typed.set('list_queue', listAt(3, [{ ...item, images: [image] }]));
+				await client.turns.queue.list(A1);
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					namesExits: true,
+					changes: { seq: 4, base: 3, order: ['q1', 'q2'], changed: [{ ...item, id: 'q2' }] },
+				});
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(1));
+				expect(queueEvents()[0]).toEqual({
+					type: 'queue.changed',
+					agentId: A1,
+					items: [
+						{ itemId: 'q1', ...read, images: [image] },
+						{ itemId: 'q2', ...read },
+					],
+					namesExits: true,
+				});
+				// The next change chains from it.
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					namesExits: true,
+					exit: { itemId: 'q1', exit: 'started' },
+					changes: { seq: 5, base: 4, order: ['q2'], changed: [] },
+				});
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(2));
+				expect(queueEvents()[1]).toMatchObject({
+					items: [{ itemId: 'q2' }],
+					exit: { itemId: 'q1', exit: 'started' },
+				});
+				expect(bridge.sent('list_queue')).toHaveLength(1);
+			});
+
+			it('reads the queue whole once for a change that does not fit what it holds, and emits that read as a whole read', async () => {
+				await connect();
+				bridge.typed.set('list_queue', listAt(8, [{ ...item, images: [image] }]));
+				// A change this client cannot apply (it never read the queue), then another before the read.
+				const change = (seq: number) => ({
+					type: 'queue_changed',
+					sessionId: A1,
+					namesExits: true,
+					changes: { seq, base: seq - 1, order: ['q1'], changed: [] },
+				});
+				bridge.push(change(7));
+				bridge.push(change(8));
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(1));
+				// A whole read: no namesExits, so the mirror counts the gap.
+				expect(queueEvents()[0]).toEqual({
+					type: 'queue.changed',
+					agentId: A1,
+					items: [{ itemId: 'q1', ...read, images: [image] }],
+				});
+				expect(bridge.sent('list_queue')).toHaveLength(1);
+				expect(bridge.sent('list_queue')[0]).toMatchObject({ inlineImages: true });
+				// The read answered seq 8: the next change chains from it.
+				bridge.push(change(9));
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(2));
+				expect(queueEvents()[1]).toMatchObject({ namesExits: true, items: [{ itemId: 'q1' }] });
+				expect(bridge.sent('list_queue')).toHaveLength(1);
+			});
+
+			it('applies the changes that came while its whole read was out over the answer, so the last list is at the newest change (CodeRabbit on #2162)', async () => {
+				await connect();
+				bridge.typed.set('list_queue', listAt(4, [item]));
+				// A change this client cannot apply, then one sent while its read is out.
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					changes: { seq: 4, base: 3, order: ['q1'], changed: [] },
+				});
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					namesExits: true,
+					changes: { seq: 5, base: 4, order: ['q1', 'q2'], changed: [{ ...item, id: 'q2' }] },
+				});
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(2));
+				expect(queueEvents()[0]).toMatchObject({ items: [{ itemId: 'q1' }] });
+				expect(queueEvents()[0]).not.toHaveProperty('namesExits');
+				expect(queueEvents()[1]).toMatchObject({
+					namesExits: true,
+					items: [{ itemId: 'q1' }, { itemId: 'q2' }],
+				});
+				expect(bridge.sent('list_queue')).toHaveLength(1);
+			});
+
+			it('reads the queue again when more changes came during its read than it keeps, so an edit past the bound is not lost (CodeRabbit on #2162)', async () => {
+				await connect();
+				let reads = 0;
+				bridge.typed.set('list_queue', () => {
+					reads += 1;
+					return reads === 1
+						? {
+								type: 'list_queue_result',
+								success: true,
+								queues: [{ sessionId: A1, items: [item], queueSeq: 4 }],
+							}
+						: {
+								type: 'list_queue_result',
+								success: true,
+								queues: [{ sessionId: A1, items: [{ ...item, text: 'edited' }], queueSeq: 105 }],
+							};
+				});
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					changes: { seq: 4, base: 3, order: ['q1'], changed: [] },
+				});
+				// 101 changes while the read is out; the last one edits the item, and nothing follows.
+				for (let seq = 5; seq <= 105; seq++) {
+					bridge.push({
+						type: 'queue_changed',
+						sessionId: A1,
+						changes: {
+							seq,
+							base: seq - 1,
+							order: ['q1'],
+							changed: seq === 105 ? [{ ...item, text: 'edited' }] : [],
+						},
+					});
+				}
+				await vi.waitFor(() =>
+					expect(queueEvents().at(-1)).toMatchObject({ items: [{ itemId: 'q1', text: 'edited' }] })
+				);
+				expect(bridge.sent('list_queue')).toHaveLength(2);
+			});
+
+			it('emits the newest list it holds when a queue read while its own was out answered newer (CodeRabbit on #2162)', async () => {
+				await connect();
+				let recovery: unknown;
+				bridge.typed.set('list_queue', (message) => {
+					// The recovery read is held; the caller's read answers with the newer list.
+					if (recovery === undefined) {
+						recovery = message.requestId;
+						return 'silent';
+					}
+					return {
+						type: 'list_queue_result',
+						success: true,
+						queues: [{ sessionId: A1, items: [{ ...item, text: 'newer' }], queueSeq: 6 }],
+					};
+				});
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					changes: { seq: 4, base: 3, order: ['q1'], changed: [] },
+				});
+				await vi.waitFor(() => expect(bridge.sent('list_queue')).toHaveLength(1));
+				await client.turns.queue.list(A1);
+				bridge.push({
+					type: 'list_queue_result',
+					success: true,
+					queues: [{ sessionId: A1, items: [item], queueSeq: 4 }],
+					requestId: recovery,
+				});
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(1));
+				expect(queueEvents()[0]).toMatchObject({ items: [{ itemId: 'q1', text: 'newer' }] });
+			});
+
+			it("drops the queue it held for an agent the host removed, so that agent's restarted changes read the queue whole (CodeRabbit on #2162)", async () => {
+				await connect();
+				bridge.typed.set('list_queue', listAt(3, [item]));
+				await client.turns.queue.list(A1);
+				bridge.push({ type: 'session_removed', sessionId: A1 });
+				// The agent comes back; its frames restart at seq 1.
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					changes: { seq: 1, base: 0, order: ['q1'], changed: [] },
+				});
+				await vi.waitFor(() => expect(bridge.sent('list_queue')).toHaveLength(2));
+			});
+
+			it('never lets a queue read answered after the agent was removed restore what it held (CodeRabbit on #2162)', async () => {
+				await connect();
+				let held: unknown;
+				bridge.typed.set('list_queue', (message) => {
+					if (held === undefined) {
+						held = message.requestId;
+						return 'silent';
+					}
+					return {
+						type: 'list_queue_result',
+						success: true,
+						queues: [{ sessionId: A1, items: [item], queueSeq: 1 }],
+					};
+				});
+				const pending = client.turns.queue.list(A1);
+				await vi.waitFor(() => expect(bridge.sent('list_queue')).toHaveLength(1));
+				bridge.push({ type: 'session_removed', sessionId: A1 });
+				// The old answer lands after the removal, at seq 9.
+				bridge.push({
+					type: 'list_queue_result',
+					success: true,
+					queues: [{ sessionId: A1, items: [item], queueSeq: 9 }],
+					requestId: held,
+				});
+				await pending;
+				// The agent comes back; its first change (seq 1) does not fit, so the queue is read whole.
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					changes: { seq: 1, base: 0, order: ['q1'], changed: [] },
+				});
+				await vi.waitFor(() => expect(bridge.sent('list_queue')).toHaveLength(2));
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(1));
+			});
+
+			it('never applies a change from a frame it cannot read, and keeps reading whole frames', async () => {
+				await connect();
+				bridge.push({
+					type: 'queue_changed',
+					sessionId: A1,
+					changes: { seq: 2, base: 2, order: ['q1'], changed: [] },
+				});
+				bridge.push({ type: 'queue_changed', sessionId: A1, items: [item] });
+				await vi.waitFor(() => expect(queueEvents()).toHaveLength(1));
+				expect(queueEvents()[0]).toMatchObject({ items: [{ itemId: 'q1' }] });
+				expect(bridge.sent('list_queue')).toHaveLength(0);
+			});
+		});
+
+		it('reads how an item left the queue, and that the host names every exit (M14)', async () => {
+			await connect();
+			bridge.push({
+				type: 'queue_changed',
+				sessionId: A1,
+				items: [],
+				namesExits: true,
+				exit: { itemId: 'q1', exit: 'started' },
+			});
+			bridge.push({
+				type: 'queue_changed',
+				sessionId: A1,
+				items: [],
+				namesExits: true,
+				exit: { itemId: 'q2', exit: 'removed' },
+			});
+			// A malformed exit is not passed on as one; an older host sends neither field.
+			bridge.push({ type: 'queue_changed', sessionId: A1, items: [], exit: { itemId: 42 } });
+			bridge.push({
+				type: 'queue_changed',
+				sessionId: A1,
+				items: [],
+				namesExits: 'yes',
+				exit: { itemId: 'x'.repeat(201), exit: 'started' },
+			});
+			bridge.push({
+				type: 'queue_changed',
+				sessionId: A1,
+				items: [],
+				exit: { itemId: 'q3', exit: 'paused' },
+			});
+			await vi.waitFor(() =>
+				expect(events.filter((event) => event.type === 'queue.changed')).toHaveLength(5)
+			);
+			expect(events.filter((event) => event.type === 'queue.changed')).toEqual([
+				{
+					type: 'queue.changed',
+					agentId: A1,
+					items: [],
+					namesExits: true,
+					exit: { itemId: 'q1', exit: 'started' },
+				},
+				{
+					type: 'queue.changed',
+					agentId: A1,
+					items: [],
+					namesExits: true,
+					exit: { itemId: 'q2', exit: 'removed' },
+				},
+				{ type: 'queue.changed', agentId: A1, items: [] },
+				{ type: 'queue.changed', agentId: A1, items: [] },
+				{ type: 'queue.changed', agentId: A1, items: [] },
+			]);
 		});
 
 		describe('event stream', () => {
@@ -917,6 +2175,102 @@ describe('createWsMaestroClient', () => {
 				await vi.waitFor(() => expect(turnKinds()).toContain('outcome'));
 				tabs = await client.tabs.list(A1);
 				expect(tabs.ok && tabs.value[0].state).toBe('idle');
+			});
+
+			// #2358: a desktop host stores every tab idle, and pushes those stored records mid-turn
+			// (a usage or name write). The turn still running here keeps its tab busy until it ends.
+			it('keeps a running turn busy through the stored records a desktop host pushes mid-turn', async () => {
+				bridge.pushBridgeEvent('process:data', PID, 'x');
+				await vi.waitFor(() => expect(types()).toContain('tab.updated'));
+
+				const stored = agentRecord(A1, { name: 'Renamed mid-turn' });
+				bridge.pushBridgeEvent('sessions:lifecycleSync', {
+					added: [],
+					updated: [stored],
+					removedIds: [],
+				});
+				await vi.waitFor(() =>
+					expect(events).toContainEqual(
+						expect.objectContaining({
+							type: 'agent.updated',
+							agent: expect.objectContaining({ name: 'Renamed mid-turn' }),
+						})
+					)
+				);
+				let tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('busy');
+
+				// A full read (here, for an agent the host just announced) folds the same stored records.
+				agents = [stored, agentRecord('a2'), agentRecord('a3')];
+				bridge.push({ type: 'session_added', session: { id: 'a3', name: 'Agent a3' } });
+				await vi.waitFor(() => expect(types()).toContain('agent.added'));
+				tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('busy');
+
+				// `agents.get()` (and the reconcile poll) folds a `get_sessions` projection whose tab
+				// states come from the same stored records, so it reads the running tab idle too.
+				bridge.typed.set('get_sessions', () => ({
+					type: 'sessions_list',
+					sessions: [
+						{ id: A1, state: 'busy', aiTabs: [{ id: A1_TAB, state: 'idle' }] },
+						{ id: 'a2', state: 'idle' },
+						{ id: 'a3', state: 'idle' },
+					],
+				}));
+				const got = await client.agents.get(A1);
+				expect(got.ok && got.value.aiTabs?.[0].state).toBe('busy');
+				tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('busy');
+
+				bridge.pushBridgeEvent('process:exit', PID, 0, null);
+				await vi.waitFor(() => expect(turnKinds()).toContain('outcome'));
+				tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('idle');
+			});
+
+			// CodeRabbit on #2359: a short turn can exit before its admission reply lands. The late
+			// reply must not start that turn again, or the tab stays busy with no exit to come.
+			it('leaves a tab idle when its turn exits before the admission reply lands', async () => {
+				let held: unknown;
+				bridge.typed.set('enqueue_command', (message) => {
+					held = message.requestId;
+					return 'silent';
+				});
+				const pending = client.turns.send(A1, A1_TAB, { text: 'quick' });
+				await vi.waitFor(() => expect(bridge.sent('enqueue_command')).toHaveLength(1));
+
+				bridge.pushBridgeEvent('process:data', PID, 'done');
+				bridge.pushBridgeEvent('process:exit', PID, 0, null);
+				await vi.waitFor(() => expect(turnKinds()).toContain('outcome'));
+
+				bridge.push({
+					type: 'enqueue_command_result',
+					success: true,
+					tabId: A1_TAB,
+					queued: false,
+					requestId: held,
+				});
+				expect(await pending).toEqual({ ok: true, value: { status: 'started' } });
+				let tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('idle');
+
+				// A stored record pushed afterwards keeps it idle: no running turn is left to re-mark it.
+				bridge.pushBridgeEvent('sessions:lifecycleSync', {
+					added: [],
+					updated: [agentRecord(A1, { name: 'After the quick turn' })],
+					removedIds: [],
+				});
+				await vi.waitFor(() =>
+					expect(events).toContainEqual(
+						expect.objectContaining({
+							type: 'agent.updated',
+							agent: expect.objectContaining({ name: 'After the quick turn' }),
+						})
+					)
+				);
+				tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('idle');
+				expect(turnKinds().filter((kind) => kind === 'started')).toHaveLength(1);
 			});
 
 			it('resolves the legacy process id to the agent active tab', async () => {
@@ -1149,6 +2503,21 @@ describe('createWsMaestroClient', () => {
 			// A subscriber to other keys hears only the 'unknown' ones.
 			expect(only).toEqual(['unknown', 'unknown']);
 		});
+
+		// L31: a desktop host says its History changed with the frames its own windows hear; a
+		// headless host sends the same `history:externalChange` (server-frames).
+		it('reports a History write a desktop host announces as history.changed for the agent', async () => {
+			bridge.pushBridgeEvent('history:entryAdded', { id: 'h1', type: 'USER', timestamp: 1 }, A1);
+			bridge.pushBridgeEvent('history:externalChange', A1);
+			// No agent named: nothing to say.
+			bridge.pushBridgeEvent('history:externalChange');
+			bridge.pushBridgeEvent('settings:externalChange', 'fontSize');
+			await vi.waitFor(() => expect(types()).toContain('settings.changed'));
+			expect(events.filter((event) => event.type === 'history.changed')).toEqual([
+				{ type: 'history.changed', agentId: A1 },
+				{ type: 'history.changed', agentId: A1 },
+			]);
+		});
 	});
 
 	// -----------------------------------------------------------------------
@@ -1191,6 +2560,82 @@ describe('createWsMaestroClient', () => {
 				expect(events).toContainEqual(expect.objectContaining({ type: 'agent.added' }))
 			);
 			expect(bridge.invoked('sessions:getBootstrap').length).toBeGreaterThanOrEqual(1);
+		});
+
+		it('sends ifNoneMatchVersion on reconcile get_sessions and handles unchanged replies', async () => {
+			client = makeClient({ reconcileIntervalMs: 20 });
+			const seenVersions: Array<unknown> = [];
+			bridge.typed.set('get_sessions', (msg) => {
+				seenVersions.push(msg.ifNoneMatchVersion);
+				if (msg.ifNoneMatchVersion === 'v1') {
+					return { type: 'sessions_list', unchanged: true, version: 'v1' };
+				}
+				return {
+					type: 'sessions_list',
+					version: 'v1',
+					sessions: [
+						{
+							id: A1,
+							name: 'Agent 1',
+							state: 'idle',
+							groupId: 'g1',
+							aiTabs: [{ id: A1_TAB, name: 'main' }],
+						},
+					],
+				};
+			});
+			await client.connection.connect();
+			await vi.waitFor(() => expect(seenVersions.length).toBeGreaterThanOrEqual(2));
+			expect(seenVersions[0]).toBeUndefined();
+			expect(seenVersions[1]).toBe('v1');
+		});
+
+		it('clears lastSessionsVersion when reconcile reports needsRead until a clean projection completes', async () => {
+			client = makeClient({ reconcileIntervalMs: 20 });
+			const seenVersions: Array<unknown> = [];
+			let bootstrapCount = 0;
+			const origBootstrap = bridge.invokes.get('sessions:getBootstrap')!;
+			bridge.invokes.set('sessions:getBootstrap', (args) => {
+				bootstrapCount += 1;
+				// Bootstrap #1 (connect) and #2 (first repair attempt) only have A1 + a2;
+				// bootstrap #3 adds a9 so the subsequent reconcile completes cleanly.
+				if (bootstrapCount >= 3) {
+					agents = [agentRecord(A1), agentRecord('a2'), agentRecord('a9')];
+				}
+				return origBootstrap(args);
+			});
+			bridge.typed.set('get_sessions', (msg) => {
+				seenVersions.push(msg.ifNoneMatchVersion);
+				if (msg.ifNoneMatchVersion === 'v-new') {
+					return { type: 'sessions_list', unchanged: true, version: 'v-new' };
+				}
+				return {
+					type: 'sessions_list',
+					version: 'v-new',
+					sessions: [
+						{
+							id: A1,
+							name: 'Agent 1',
+							state: 'idle',
+							groupId: 'g1',
+							aiTabs: [{ id: A1_TAB, name: 'main' }],
+						},
+						{ id: 'a2', name: 'Agent a2', state: 'idle' },
+						{ id: 'a9', name: 'Agent a9', state: 'idle' },
+					],
+				};
+			});
+			await client.connection.connect();
+			await vi.waitFor(() => expect(seenVersions.length).toBeGreaterThanOrEqual(4));
+			// Reconcile 0: unknown a9 -> needsRead=true -> lastSessionsVersion cleared (bootstrap #2 still misses a9).
+			expect(seenVersions[0]).toBeUndefined();
+			// Reconcile 1: must NOT send ifNoneMatchVersion because previous reconcile needed repair;
+			// bootstrap #3 now brings a9 in.
+			expect(seenVersions[1]).toBeUndefined();
+			// Reconcile 2: full projection reconciles cleanly with a9 already in mirror -> caches 'v-new'.
+			expect(seenVersions[2]).toBeUndefined();
+			// Reconcile 3: clean projection cached 'v-new', so now ifNoneMatchVersion is sent.
+			expect(seenVersions[3]).toBe('v-new');
 		});
 	});
 
@@ -1278,9 +2723,10 @@ describe('createWsMaestroClient', () => {
 			events.flatMap((event) => (event.type === 'autorun' ? [event.event] : []));
 		const batchId = `${A1}-batch-1712345678`;
 
+		beforeEach(connect);
+
 		it('launches a spec-driven run over absolute paths, in order, with the per-run overrides', async () => {
-			await connect();
-			bridge.typed.set('configure_auto_run', reply('configure_auto_run_result'));
+			setReply('configure_auto_run');
 			const result = await client.autoRun.launch(A1, {
 				documents: [
 					{ file: '/work/a1/.maestro/playbooks/sub/second.md', resetOnCompletion: true },
@@ -1308,22 +2754,42 @@ describe('createWsMaestroClient', () => {
 			]);
 		});
 
+		it('always launches, and never asks a host to save a playbook or run in a worktree (M8: the desktop does those itself)', async () => {
+			setReply('configure_auto_run');
+			await client.autoRun.launch(A1, {
+				documents: [{ file: '/work/a1/.maestro/playbooks/first.md' }],
+				saveAsPlaybook: 'Mine',
+				worktree: { branchName: 'feat/x' },
+			} as never);
+			const message = bridge.sent('configure_auto_run')[0];
+			expect(message).toMatchObject({ launch: true });
+			expect(message).not.toHaveProperty('saveAsPlaybook');
+			expect(message).not.toHaveProperty('worktree');
+			expect(message).not.toHaveProperty('worktreeTarget');
+		});
+
 		it('sends only what was chosen', async () => {
-			await connect();
-			bridge.typed.set('configure_auto_run', reply('configure_auto_run_result'));
+			setReply('configure_auto_run');
 			await client.autoRun.launch(A1, { documents: [{ file: '/p/a.md' }] });
 			const message = bridge.sent('configure_auto_run')[0];
-			expect(message).not.toHaveProperty('loopEnabled');
-			expect(message).not.toHaveProperty('maxLoops');
-			expect(message).not.toHaveProperty('model');
-			expect(message).not.toHaveProperty('effort');
-			expect(message).not.toHaveProperty('prompt');
-			expect(message).not.toHaveProperty('ignoreModelHints');
+			for (const field of [
+				'loopEnabled',
+				'maxLoops',
+				'model',
+				'effort',
+				'prompt',
+				'ignoreModelHints',
+				'taskSelectionMode',
+				'autoResumeOnError',
+				'autoResumeAfterMin',
+				'maxAutoResumes',
+			]) {
+				expect(message).not.toHaveProperty(field);
+			}
 		});
 
 		it("sends the run's own prompt and the skip-model-hints choice", async () => {
-			await connect();
-			bridge.typed.set('configure_auto_run', reply('configure_auto_run_result'));
+			setReply('configure_auto_run');
 			await client.autoRun.launch(A1, {
 				documents: [{ file: '/p/a.md' }],
 				prompt: 'Do one task.\n  Then stop.',
@@ -1331,15 +2797,32 @@ describe('createWsMaestroClient', () => {
 			});
 			expect(bridge.sent('configure_auto_run')).toEqual([
 				expect.objectContaining({
-					// As written: a prompt's line breaks and indentation are part of it.
 					prompt: 'Do one task.\n  Then stop.',
 					ignoreModelHints: true,
 				}),
 			]);
 		});
 
+		it('sends the task selection mode and auto-resume fields under the names both hosts read', async () => {
+			setReply('configure_auto_run');
+			await client.autoRun.launch(A1, {
+				documents: [{ file: '/p/a.md' }],
+				taskSelectionMode: 'document',
+				autoResumeOnError: false,
+				autoResumeAfterMin: 5,
+				maxAutoResumes: 2,
+			});
+			expect(bridge.sent('configure_auto_run')).toEqual([
+				expect.objectContaining({
+					taskSelectionMode: 'document',
+					autoResumeOnError: false,
+					autoResumeAfterMin: 5,
+					maxAutoResumes: 2,
+				}),
+			]);
+		});
+
 		it('refuses a bad launch before sending, and an unknown agent', async () => {
-			await connect();
 			expect(await client.autoRun.launch(A1, { documents: [] })).toMatchObject({
 				ok: false,
 				error: { code: 'invalid', method: 'autoRun.launch' },
@@ -1356,12 +2839,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('reports a refusal on state as rejected, with the desktop words', async () => {
-			await connect();
-			bridge.typed.set('configure_auto_run', () => ({
-				type: 'configure_auto_run_result',
-				success: false,
-				error: 'No Auto Run folder configured for this session',
-			}));
+			setFail('configure_auto_run', { error: 'No Auto Run folder configured for this session' });
 			expect(await client.autoRun.launch(A1, { documents: [{ file: '/p/a.md' }] })).toMatchObject({
 				ok: false,
 				error: { code: 'rejected', message: 'No Auto Run folder configured for this session' },
@@ -1369,12 +2847,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('launches a goal run, keeping a null iteration cap and returning the tab', async () => {
-			await connect();
-			bridge.typed.set('launch_goal_run', () => ({
-				type: 'launch_goal_run_result',
-				success: true,
-				tabId: A1_TAB,
-			}));
+			setReply('launch_goal_run', { tabId: A1_TAB });
 			const result = await client.autoRun.launchGoal(A1, {
 				goal: ' Make the build green ',
 				exitCriteria: 'CI passes',
@@ -1394,13 +2867,10 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('says a busy agent is rejected', async () => {
-			await connect();
-			bridge.typed.set('launch_goal_run', () => ({
-				type: 'launch_goal_run_result',
-				success: false,
+			setFail('launch_goal_run', {
 				code: 'AGENT_BUSY',
 				error: 'Agent "Alpha" already has an Auto Run in progress',
-			}));
+			});
 			expect(await client.autoRun.launchGoal(A1, { goal: 'g' })).toMatchObject({
 				ok: false,
 				error: { code: 'rejected', message: expect.stringContaining('already has an Auto Run') },
@@ -1413,20 +2883,38 @@ describe('createWsMaestroClient', () => {
 			['skip', 'skip_auto_run_document'],
 			['abort', 'abort_auto_run_error'],
 		] as const)('%s asks the desktop with %s and answers on delivery', async (verb, type) => {
-			await connect();
-			bridge.typed.set(type, reply(`${type}_result`));
+			setReply(type);
 			expect(await client.autoRun[verb](A1)).toEqual({ ok: true, value: undefined });
 			expect(bridge.sent(type)).toEqual([expect.objectContaining({ sessionId: A1 })]);
 
-			bridge.typed.set(type, () => ({ type: `${type}_result`, success: false }));
+			setFail(type);
 			expect(await client.autoRun[verb](A1)).toMatchObject({
 				ok: false,
 				error: { code: 'rejected', method: `autoRun.${verb}` },
 			});
 		});
 
+		it("steers the host's run with the desktop's own message, and reads a refusal as its answer", async () => {
+			const type = 'auto_run_steering_command';
+			setReply(type, { note: { id: 'n1', text: 'Prefer the fixtures', timestamp: 5 } });
+			expect(
+				await client.autoRun.steer(A1, { action: 'send', text: 'Prefer the fixtures' })
+			).toEqual({
+				ok: true,
+				value: { success: true, note: { id: 'n1', text: 'Prefer the fixtures', timestamp: 5 } },
+			});
+			expect(bridge.sent(type)).toEqual([
+				expect.objectContaining({ sessionId: A1, action: 'send', text: 'Prefer the fixtures' }),
+			]);
+
+			setFail(type, { error: 'No Auto Run is active on this agent' });
+			expect(await client.autoRun.steer(A1, { action: 'list' })).toEqual({
+				ok: true,
+				value: { success: false, error: 'No Auto Run is active on this agent' },
+			});
+		});
+
 		it('turns the host state frames into autorun events, with the null that clears them', async () => {
-			await connect();
 			bridge.push({
 				type: 'autorun_state',
 				sessionId: A1,
@@ -1436,6 +2924,8 @@ describe('createWsMaestroClient', () => {
 					completedTasks: 0,
 					currentTaskIndex: 0,
 					documents: ['one'],
+					lockedDocuments: ['one', 7],
+					initialCompletedTasks: 'x',
 				},
 				timestamp: 1,
 			});
@@ -1445,12 +2935,23 @@ describe('createWsMaestroClient', () => {
 				kind: 'state',
 				state: { isRunning: true, documents: ['one'], tasksTotal: 2 },
 			});
-			expect(autoRunEvents()[1]).toMatchObject({ kind: 'state', state: null });
+			// The frame itself, read field by field, for a client that draws the same card.
+			expect(autoRunEvents()[0]).toMatchObject({
+				frame: {
+					isRunning: true,
+					totalTasks: 2,
+					completedTasks: 0,
+					currentTaskIndex: 0,
+					documents: ['one'],
+					lockedDocuments: ['one'],
+				},
+			});
+			expect(autoRunEvents()[0]).not.toHaveProperty('frame.initialCompletedTasks');
+			expect(autoRunEvents()[1]).toMatchObject({ kind: 'state', state: null, frame: null });
 			expect(events.every((event) => event.type !== 'turn')).toBe(true);
 		});
 
 		it("reads a headless host's autorun_ended into how the run ended, and drops one it cannot read", async () => {
-			await connect();
 			bridge.push({
 				type: 'autorun_ended',
 				sessionId: A1,
@@ -1478,8 +2979,7 @@ describe('createWsMaestroClient', () => {
 			]);
 		});
 
-		it('turns the run process stream into output and usage, and none of it into a turn', async () => {
-			await connect();
+		it('turns the run process stream into output, tool calls, usage, and reasoning, and none of it into a turn', async () => {
 			bridge.pushBridgeEvent('process:data', batchId, '\u001b[1mTask one done\u001b[0m');
 			bridge.pushBridgeEvent('process:tool-execution', batchId, {
 				toolName: 'Read',
@@ -1498,12 +2998,18 @@ describe('createWsMaestroClient', () => {
 				contextWindow: 200000,
 			});
 			bridge.pushBridgeEvent('process:thinking-chunk', batchId, 'hmm');
-			await vi.waitFor(() => expect(autoRunEvents()).toHaveLength(3));
-			const [data, tool, used] = autoRunEvents();
+			await vi.waitFor(() => expect(autoRunEvents()).toHaveLength(5));
+			const [data, started, finished, used, thought] = autoRunEvents();
 			expect(data).toMatchObject({ kind: 'output', processId: batchId });
-			expect(tool).toMatchObject({ kind: 'output', processId: batchId });
-			expect(tool.kind === 'output' && tool.text).toMatch(/^Read .*index\.ts$/);
+			expect(started).toMatchObject({
+				kind: 'tool',
+				processId: batchId,
+				toolName: 'Read',
+				state: { status: 'running' },
+			});
+			expect(finished).toMatchObject({ kind: 'tool', state: { status: 'completed' } });
 			expect(used).toMatchObject({ kind: 'usage', processId: batchId });
+			expect(thought).toMatchObject({ kind: 'thinking', processId: batchId, text: 'hmm' });
 			expect(types()).not.toContain('turn');
 			// The batch process is not a tab's turn, so no tab was marked busy.
 			expect(events.filter((event) => event.type === 'tab.updated')).toEqual([]);
@@ -1512,7 +3018,6 @@ describe('createWsMaestroClient', () => {
 		it('filters autorun events by agent', async () => {
 			const forA2: MaestroEvent[] = [];
 			client.events.subscribe((event) => forA2.push(event), { types: ['autorun'], agentId: 'a2' });
-			await connect();
 			bridge.push({ type: 'autorun_state', sessionId: A1, state: null });
 			bridge.push({ type: 'autorun_state', sessionId: 'a2', state: null });
 			await vi.waitFor(() => expect(forA2).toHaveLength(1));
@@ -1797,11 +3302,7 @@ describe('createWsMaestroClient', () => {
 		it('creates a chat with the moderator agent read down to its provider', async () => {
 			agents = [agentRecord(A1), agentRecord('a2', { toolType: 'codex' })];
 			await connect();
-			bridge.typed.set('start_group_chat', () => ({
-				type: 'start_group_chat_result',
-				success: true,
-				chatId: CHAT,
-			}));
+			setReply('start_group_chat', { chatId: CHAT });
 			const result = await client.groupChats.create({
 				name: '  Release review  ',
 				moderatorAgentId: 'a2',
@@ -1821,48 +3322,32 @@ describe('createWsMaestroClient', () => {
 
 		it('sends only what was chosen, and refuses a bad create before sending', async () => {
 			await connect();
-			bridge.typed.set('start_group_chat', () => ({
-				type: 'start_group_chat_result',
-				success: true,
-				chatId: CHAT,
-			}));
+			setReply('start_group_chat', { chatId: CHAT });
 			await client.groupChats.create({ name: 'Plain', participantIds: [A1] });
 			const message = bridge.sent('start_group_chat')[0];
 			expect(message).not.toHaveProperty('moderatorAgentId');
 			expect(message).not.toHaveProperty('message');
 
 			bridge.clearReceived();
-			expect(await client.groupChats.create({ name: ' ', participantIds: [A1] })).toMatchObject({
-				ok: false,
-				error: { code: 'invalid', method: 'groupChats.create' },
-			});
-			expect(await client.groupChats.create({ name: 'x', participantIds: [] })).toMatchObject({
-				ok: false,
-				error: { code: 'invalid' },
-			});
-			expect(
-				await client.groupChats.create({ name: 'x', participantIds: ['nobody'] })
-			).toMatchObject({
-				ok: false,
-				error: { code: 'not-found' },
-			});
-			expect(
-				await client.groupChats.create({
-					name: 'x',
-					participantIds: [A1],
-					moderatorAgentId: 'nobody',
-				})
-			).toMatchObject({ ok: false, error: { code: 'not-found' } });
+			for (const [input, code] of [
+				[{ name: ' ', participantIds: [A1] }, 'invalid'],
+				[{ name: 'x', participantIds: [] }, 'invalid'],
+				[{ name: 'x', participantIds: ['nobody'] }, 'not-found'],
+				[{ name: 'x', participantIds: [A1], moderatorAgentId: 'nobody' }, 'not-found'],
+			] as const) {
+				expect(await client.groupChats.create(input as never)).toMatchObject({
+					ok: false,
+					error: { code },
+				});
+			}
 			expect(bridge.sent('start_group_chat')).toEqual([]);
 		});
 
 		it('reports the desktop words when it refuses a create', async () => {
 			await connect();
-			bridge.typed.set('start_group_chat', () => ({
-				type: 'start_group_chat_result',
-				success: false,
+			setFail('start_group_chat', {
 				error: '2 agents answer to @Alpha; rename one so the mention is unambiguous',
-			}));
+			});
 			expect(await client.groupChats.create({ name: 'x', participantIds: [A1] })).toMatchObject({
 				ok: false,
 				error: { message: expect.stringContaining('2 agents answer to @Alpha') },
@@ -1871,16 +3356,13 @@ describe('createWsMaestroClient', () => {
 
 		it('sends a message, and reads a bare false as the chat being busy or gone', async () => {
 			await connect();
-			bridge.typed.set('send_group_chat_message', reply('send_group_chat_message_result'));
+			setReply('send_group_chat_message');
 			expect(await client.groupChats.send(CHAT, 'hello')).toEqual({ ok: true, value: undefined });
 			expect(bridge.sent('send_group_chat_message')).toEqual([
 				expect.objectContaining({ chatId: CHAT, message: 'hello' }),
 			]);
 
-			bridge.typed.set('send_group_chat_message', () => ({
-				type: 'send_group_chat_message_result',
-				success: false,
-			}));
+			setFail('send_group_chat_message');
 			expect(await client.groupChats.send(CHAT, 'again')).toMatchObject({
 				ok: false,
 				error: { code: 'rejected', method: 'groupChats.send' },
@@ -1891,11 +3373,47 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
+		it('steers new text or a queued item, and reads a host refusal as rejected', async () => {
+			await connect();
+			const result = { outcome: 'delivered', verdict: 'delivered', targets: ['Moderator'] };
+			setReply('steer_group_chat', { result });
+			expect(await client.groupChats.steer(CHAT, { message: 'use tabs', readOnly: true })).toEqual({
+				ok: true,
+				value: result,
+			});
+			expect(await client.groupChats.steer(CHAT, { itemId: 'q-1' })).toMatchObject({ ok: true });
+			expect(bridge.sent('steer_group_chat')).toEqual([
+				expect.objectContaining({ chatId: CHAT, message: 'use tabs', readOnly: true }),
+				expect.objectContaining({ chatId: CHAT, itemId: 'q-1' }),
+			]);
+
+			setFail('steer_group_chat', { error: 'The chat is gone.' });
+			expect(await client.groupChats.steer(CHAT, { message: 'x' })).toMatchObject({
+				ok: false,
+				error: { code: 'rejected', method: 'groupChats.steer', message: 'The chat is gone.' },
+			});
+		});
+
 		it('stops a chat', async () => {
 			await connect();
-			bridge.typed.set('stop_group_chat', reply('stop_group_chat_result'));
+			setReply('stop_group_chat');
 			expect(await client.groupChats.stop(CHAT)).toEqual({ ok: true, value: undefined });
 			expect(bridge.sent('stop_group_chat')).toEqual([expect.objectContaining({ chatId: CHAT })]);
+		});
+
+		it('reads, approves, and cancels a workflow run, and answers a refusal as rejected', async () => {
+			await connect();
+			const run = { status: 'running' };
+			setReply('group_chat_workflow', { run });
+			expect(await client.groupChats.workflow(CHAT, 'approve')).toEqual({ ok: true, value: run });
+			expect(bridge.sent('group_chat_workflow')).toEqual([
+				expect.objectContaining({ chatId: CHAT, action: 'approve' }),
+			]);
+			setFail('group_chat_workflow', { error: 'Nothing to cancel.' });
+			expect(await client.groupChats.workflow(CHAT, 'cancel')).toMatchObject({
+				ok: false,
+				error: { code: 'rejected', message: 'Nothing to cancel.' },
+			});
 		});
 
 		it('renames and deletes through the desktop IPC handlers, since no message exists (gap G15)', async () => {
@@ -1968,12 +3486,10 @@ describe('createWsMaestroClient', () => {
 	// -----------------------------------------------------------------------
 
 	describe('consults (XM-1 to XM-3)', () => {
+		beforeEach(connect);
+
 		it('asks through cross_agent_ask, attributed to the asker, and returns the answer', async () => {
-			await connect();
-			bridge.typed.set(
-				'cross_agent_ask',
-				reply('cross_agent_ask_result', { answer: 'Use main.', targetAgentName: 'Beta' })
-			);
+			setReply('cross_agent_ask', { answer: 'Use main.', targetAgentName: 'Beta' });
 			expect(
 				await client.consults.ask({
 					targetAgentId: 'a2',
@@ -1996,16 +3512,29 @@ describe('createWsMaestroClient', () => {
 			]);
 		});
 
+		it("asks a /btw side question of the host's tab on the same message", async () => {
+			setReply('cross_agent_ask', { answer: 'teal' });
+			expect(
+				await client.consults.ask({
+					targetAgentId: 'a2',
+					question: 'colour?',
+					sideQuestion: true,
+					targetTabId: 't1',
+				})
+			).toEqual({ ok: true, value: { answer: 'teal' } });
+			expect(bridge.sent('cross_agent_ask')).toEqual([
+				expect.objectContaining({ sessionId: 'a2', sideQuestion: true, targetTabId: 't1' }),
+			]);
+		});
+
 		it('keeps the consult read-only and out of the desktop: no tab, no turn, no focus message', async () => {
-			await connect();
-			bridge.typed.set('cross_agent_ask', reply('cross_agent_ask_result', { answer: 'ok' }));
+			setReply('cross_agent_ask', { answer: 'ok' });
 			await client.consults.ask({ targetAgentId: 'a2', question: 'q' });
 			expect(bridge.received.map((frame) => frame.type)).toEqual(['cross_agent_ask']);
 		});
 
 		it('clamps the wait to the host bounds', async () => {
-			await connect();
-			bridge.typed.set('cross_agent_ask', reply('cross_agent_ask_result', { answer: 'late' }));
+			setReply('cross_agent_ask', { answer: 'late' });
 			await client.consults.ask({ targetAgentId: 'a2', question: 'q', timeoutMs: 1 });
 			await client.consults.ask({ targetAgentId: 'a2', question: 'q', timeoutMs: 9e9 });
 			expect(bridge.sent('cross_agent_ask').map((frame) => frame.timeoutMs)).toEqual([
@@ -2014,23 +3543,13 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('reports the host reason when the agent is gone, did not answer, or was stopped', async () => {
-			await connect();
-			bridge.typed.set('cross_agent_ask', () => ({
-				type: 'cross_agent_ask_result',
-				success: false,
-				error: 'Agent not found',
-			}));
+			setFail('cross_agent_ask', { error: 'Agent not found' });
 			expect(await client.consults.ask({ targetAgentId: 'zz', question: 'q' })).toMatchObject({
 				ok: false,
 				error: { code: 'not-found', method: 'consults.ask' },
 			});
 
-			bridge.typed.set('cross_agent_ask', () => ({
-				type: 'cross_agent_ask_result',
-				success: false,
-				canceled: true,
-				targetAgentName: 'Beta',
-			}));
+			setFail('cross_agent_ask', { canceled: true, targetAgentName: 'Beta' });
 			expect(await client.consults.ask({ targetAgentId: 'a2', question: 'q' })).toMatchObject({
 				ok: false,
 				error: { code: 'rejected', message: 'The consult with Beta was stopped.' },
@@ -2038,7 +3557,6 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('refuses an empty question and a self-consult without a call, and needs a host', async () => {
-			await connect();
 			expect(await client.consults.ask({ targetAgentId: 'a2', question: '  ' })).toMatchObject({
 				ok: false,
 				error: { code: 'invalid' },
@@ -2093,5 +3611,57 @@ describe('createWsMaestroClient', () => {
 			await client.connection.connect();
 			expect(seen).toEqual([]);
 		});
+
+		it('reads all agent queues in one RPC via turns.queue.listAll and seeds queueSeqs for empty agents', async () => {
+			await client.connection.connect();
+			bridge.typed.set('list_queue', () => ({
+				type: 'list_queue_result',
+				success: true,
+				queues: [
+					{
+						sessionId: A1,
+						queueSeq: 4,
+						items: [
+							{
+								id: 'q-batch-1',
+								type: 'message',
+								tabId: A1_TAB,
+								text: 'batched prompt',
+								timestamp: 1000,
+							},
+						],
+					},
+				],
+				queueSeqs: { [A1]: 4, a2: 7 },
+			}));
+			const res = await client.turns.queue.listAll!();
+			expect(res.ok).toBe(true);
+			if (res.ok) {
+				expect(res.value[A1]).toHaveLength(1);
+				expect(res.value[A1][0].text).toBe('batched prompt');
+			}
+			const sent = bridge.sent('list_queue').at(-1);
+			expect(sent).toMatchObject({ type: 'list_queue', inlineImages: true });
+			expect(sent?.sessionId).toBeUndefined();
+		});
+	});
+});
+
+describe('normalizeOriginHost', () => {
+	it('trims a hostname and keeps it', () => {
+		expect(normalizeOriginHost('laptop.local')).toBe('laptop.local');
+		expect(normalizeOriginHost('  box  ')).toBe('box');
+	});
+
+	it('drops anything that is not a printable string of at most 253 characters', () => {
+		expect(normalizeOriginHost(undefined)).toBeUndefined();
+		expect(normalizeOriginHost(42)).toBeUndefined();
+		expect(normalizeOriginHost('')).toBeUndefined();
+		expect(normalizeOriginHost('   ')).toBeUndefined();
+		expect(normalizeOriginHost('a\u0000b')).toBeUndefined();
+		expect(normalizeOriginHost('a\tb')).toBeUndefined();
+		expect(normalizeOriginHost('a\u007fb')).toBeUndefined();
+		expect(normalizeOriginHost('x'.repeat(254))).toBeUndefined();
+		expect(normalizeOriginHost('x'.repeat(253))).toBe('x'.repeat(253));
 	});
 });

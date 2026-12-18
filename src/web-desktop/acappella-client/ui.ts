@@ -226,6 +226,17 @@ export function createTranscript(container: HTMLElement): TranscriptHandle {
 					addRow('system', event.paused ? 'Microphone paused.' : 'Microphone open.');
 					return;
 
+				// Wake word mode: the microphone is open, and nothing said is taken down
+				// until the phrase. Said here so talking to the room is not a surprise.
+				case 'listen-mode':
+					if (event.mode === 'wake-word') {
+						addRow(
+							'system',
+							event.awake ? 'Awake. Go ahead.' : `Waiting for "${event.wakePhrase}".`
+						);
+					}
+					return;
+
 				case 'partial-transcript': {
 					const row = pendingRow('user') ?? addRow('user', '', true);
 					setText(row, event.text);

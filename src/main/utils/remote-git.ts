@@ -10,10 +10,13 @@
 
 import { SshRemoteConfig } from '../../shared/types';
 import { execFileNoThrow, ExecResult } from './execFile';
-import { buildSshCommand, RemoteCommandOptions } from './ssh-command-builder';
+import { buildSshCommand, execSshCommand, RemoteCommandOptions } from './ssh-command-builder';
 import { logger } from './logger';
 import { isWorktreeAlreadyUsedError, parseWorktreePathForBranch } from '../../shared/gitUtils';
-import { shellEscapeRemotePath } from './shell-escape';
+import { shellEscape, shellEscapeRemotePath } from './shell-escape';
+import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
+import { yieldToEventLoop } from './concurrency';
+import { withSshControlPool } from '../../shared/sshControlPool';
 
 const LOG_CONTEXT = '[RemoteGit]';
 
@@ -29,6 +32,12 @@ export interface RemoteGitOptions {
 	timeout?: number;
 	/** Extra environment for the remote git, merged over the remote's `remoteEnv` */
 	env?: Record<string, string>;
+	/**
+	 * Retry once if the OpenSSH ControlMaster socket is stale.
+	 * Defaults to `false` so arbitrary git mutations are never replayed.
+	 * Pass `true` only for idempotent read-only git queries.
+	 */
+	retryOnStale?: boolean;
 }
 
 /**
@@ -55,42 +64,48 @@ export async function execGitRemote(
 	args: string[],
 	options: RemoteGitOptions
 ): Promise<ExecResult> {
-	const { sshRemote, remoteCwd, timeout, env } = options;
+	const { sshRemote, remoteCwd, timeout, env, retryOnStale } = options;
 
 	if (!remoteCwd) {
 		logger.warn('No remote working directory specified for git command', LOG_CONTEXT);
 	}
 
-	// Build the remote command options
-	const remoteOptions: RemoteCommandOptions = {
-		command: 'git',
-		args,
-		cwd: remoteCwd,
-		// Pass any remote environment variables from the SSH config
-		env: env ? { ...(sshRemote.remoteEnv ?? {}), ...env } : sshRemote.remoteEnv,
-	};
+	return withSshControlPool(
+		sshRemote,
+		async (controlPath) => {
+			// Build the remote command options (skip nvm/fnm scan: git does not live in nvm)
+			const remoteOptions: RemoteCommandOptions = {
+				command: 'git',
+				args,
+				cwd: remoteCwd,
+				// Pass any remote environment variables from the SSH config
+				env: env ? { ...(sshRemote.remoteEnv ?? {}), ...env } : sshRemote.remoteEnv,
+				includeNodeVersionManagers: false,
+				...(controlPath ? { controlPath } : {}),
+			};
 
-	// Build the SSH command
-	const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
+			// Build the SSH command
+			const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
 
-	logger.debug(`Executing remote git command: ${args.join(' ')}`, LOG_CONTEXT, {
-		host: sshRemote.host,
-		cwd: remoteCwd,
-	});
+			logger.debug(`Executing remote git command: ${args.join(' ')}`, LOG_CONTEXT, {
+				host: sshRemote.host,
+				cwd: remoteCwd,
+			});
 
-	// Execute the SSH command
-	const result = timeout
-		? await execFileNoThrow(sshCommand.command, sshCommand.args, undefined, { timeout })
-		: await execFileNoThrow(sshCommand.command, sshCommand.args);
+			// Execute the SSH command
+			const result = await execSshCommand(sshRemote, sshCommand, timeout ? { timeout } : undefined);
 
-	if (result.exitCode !== 0) {
-		logger.debug(`Remote git command failed: ${result.stderr}`, LOG_CONTEXT, {
-			exitCode: result.exitCode,
-			args,
-		});
-	}
+			if (result.exitCode !== 0) {
+				logger.debug(`Remote git command failed: ${result.stderr}`, LOG_CONTEXT, {
+					exitCode: result.exitCode,
+					args,
+				});
+			}
 
-	return result;
+			return result;
+		},
+		{ retryOnStale: retryOnStale === true }
+	);
 }
 
 /**
@@ -104,29 +119,118 @@ export async function execGitRemote(
  * @param remoteCwd Remote working directory (required for remote execution)
  * @returns Execution result
  */
+/**
+ * Git repository-location environment variables exported to hooks and child
+ * processes that would override `cwd` repository discovery and redirect git
+ * commands to a different repository.
+ */
+const GIT_REPO_LOCATION_ENV_VARS = [
+	'GIT_DIR',
+	'GIT_WORK_TREE',
+	'GIT_COMMON_DIR',
+	'GIT_INDEX_FILE',
+	'GIT_OBJECT_DIRECTORY',
+	'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+	'GIT_IMPLICIT_WORK_TREE',
+	'GIT_GRAFT_FILE',
+	'GIT_SHALLOW_FILE',
+	'GIT_PREFIX',
+	'GIT_SUPER_PREFIX',
+	'GIT_NAMESPACE',
+	'GIT_QUARANTINE_PATH',
+] as const;
+
+const GIT_REPO_LOCATION_ENV_SET: ReadonlySet<string> = new Set(GIT_REPO_LOCATION_ENV_VARS);
+
+// Memoized clean env snapshots for hot-path local git spawns. Avoids cloning
+// `Object.entries(process.env)` on every background `execGitReadOnly` poll.
+// Invalidated whenever PATH changes, a TTL expires, or any GIT_* repo var is
+// present in `process.env` (e.g. git hook invocations or tests mutating env).
+const ENV_MEMO_TTL_MS = 10_000;
+let memoizedEnvAt = 0;
+let memoizedPathValue: string | undefined;
+let memoizedBaseScrubbedEnv: NodeJS.ProcessEnv | null = null;
+let memoizedBaseReadOnlyEnv: NodeJS.ProcessEnv | null = null;
+
+function hasInheritedGitRepoEnv(): boolean {
+	for (let i = 0; i < GIT_REPO_LOCATION_ENV_VARS.length; i++) {
+		if (process.env[GIT_REPO_LOCATION_ENV_VARS[i]] !== undefined) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function getMemoizedLocalGitEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+	const now = Date.now();
+	const currentPath = process.env.PATH;
+	if (
+		!memoizedBaseScrubbedEnv ||
+		!memoizedBaseReadOnlyEnv ||
+		currentPath !== memoizedPathValue ||
+		now - memoizedEnvAt >= ENV_MEMO_TTL_MS
+	) {
+		const scrubbed = scrubGitRepoEnv(process.env);
+		memoizedBaseScrubbedEnv = scrubbed;
+		memoizedBaseReadOnlyEnv = { ...scrubbed, ...NO_OPTIONAL_LOCKS_ENV };
+		memoizedPathValue = currentPath;
+		memoizedEnvAt = now;
+	}
+	if (extraEnv === NO_OPTIONAL_LOCKS_ENV) return memoizedBaseReadOnlyEnv;
+	if (!extraEnv) return memoizedBaseScrubbedEnv;
+	return { ...memoizedBaseScrubbedEnv, ...extraEnv };
+}
+
+/**
+ * Copy `baseEnv` with inherited Git repository-location variables removed so
+ * local `git` commands always discover the repository from their explicit `cwd`.
+ */
+export function scrubGitRepoEnv(
+	baseEnv: NodeJS.ProcessEnv = process.env,
+	extraEnv?: Record<string, string>
+): NodeJS.ProcessEnv {
+	const cleaned: NodeJS.ProcessEnv = {};
+	for (const [key, value] of Object.entries(baseEnv)) {
+		if (!GIT_REPO_LOCATION_ENV_SET.has(key.toUpperCase())) {
+			cleaned[key] = value;
+		}
+	}
+	if (extraEnv) {
+		Object.assign(cleaned, extraEnv);
+	}
+	return cleaned;
+}
+
 export async function execGit(
 	args: string[],
 	localCwd: string,
 	sshRemote?: SshRemoteConfig | null,
 	remoteCwd?: string,
-	options: { timeout?: number; env?: Record<string, string> } = {}
+	options: { timeout?: number; env?: Record<string, string>; retryOnStale?: boolean } = {}
 ): Promise<ExecResult> {
-	const { timeout, env } = options;
+	const { timeout, env, retryOnStale } = options;
 	if (sshRemote) {
 		return execGitRemote(args, {
 			sshRemote,
 			remoteCwd,
 			...(timeout ? { timeout } : {}),
 			...(env ? { env } : {}),
+			...(retryOnStale ? { retryOnStale } : {}),
 		});
 	}
 
-	// Local execution. `env` replaces the child's environment wholesale, so
-	// extra variables are layered over this process's own.
-	if (!timeout && !env) return execFileNoThrow('git', args, localCwd);
+	// Local execution. Strip inherited repository-location variables (such as
+	// GIT_DIR / GIT_WORK_TREE from a git hook) so git always resolves `localCwd`.
+	const hasInheritedRepoEnv = hasInheritedGitRepoEnv();
+	if (!timeout && !env && !hasInheritedRepoEnv) return execFileNoThrow('git', args, localCwd);
+	const resolvedEnv = hasInheritedRepoEnv
+		? scrubGitRepoEnv(process.env, env)
+		: env
+			? getMemoizedLocalGitEnv(env)
+			: undefined;
 	return execFileNoThrow('git', args, localCwd, {
 		...(timeout ? { timeout } : {}),
-		...(env ? { env: { ...process.env, ...env } } : {}),
+		...(resolvedEnv ? { env: resolvedEnv } : {}),
 	});
 }
 
@@ -154,6 +258,7 @@ export function isGitTimeout(result: ExecResult): boolean {
 // git process actually exits, not when a caller gives up on it, so a process
 // that ignores its kill signal still blocks new spawns for that folder.
 const readOnlyGitInFlight = new Map<string, Promise<ExecResult>>();
+const readOnlyGitStarts = createKeyedWriteQueue();
 
 /**
  * Disables git's optional locks (the index refresh `git status` writes back).
@@ -188,12 +293,25 @@ export async function execGitReadOnly(
 	const key = [sshRemote?.id ?? '', sshRemote ? (remoteCwd ?? '') : localCwd, ...args].join('\0');
 	let run = readOnlyGitInFlight.get(key);
 	if (!run) {
-		run = execGit(args, localCwd, sshRemote, remoteCwd, {
-			timeout: timeoutMs,
-			env: NO_OPTIONAL_LOCKS_ENV,
-		}).finally(() => {
-			readOnlyGitInFlight.delete(key);
-		});
+		const capturedArgs = [...args];
+		// Serialize only synchronous starts, yielding between them so a large
+		// poll fan-out cannot monopolize the main thread that serves tab actions.
+		// Wrapping the promise releases the queue before slow git/SSH I/O ends.
+		run = readOnlyGitStarts
+			.enqueue('start', async () => {
+				await yieldToEventLoop();
+				return {
+					pending: execGit(capturedArgs, localCwd, sshRemote, remoteCwd, {
+						timeout: timeoutMs,
+						env: NO_OPTIONAL_LOCKS_ENV,
+						retryOnStale: true,
+					}),
+				};
+			})
+			.then(({ pending }) => pending)
+			.finally(() => {
+				readOnlyGitInFlight.delete(key);
+			});
 		readOnlyGitInFlight.set(key, run);
 	}
 
@@ -218,6 +336,19 @@ export interface RemoteShellOptions {
 	env?: Record<string, string>;
 	/** Timeout in milliseconds for the whole SSH invocation */
 	timeoutMs?: number;
+	/**
+	 * Whether to run the dynamic Node version-manager PATH scan (`nvm`/`fnm`).
+	 * Defaults to `true` so user-authored scripts (such as worktree setup
+	 * scripts running `npm ci`) keep nvm/fnm on PATH. Pass `false` explicitly
+	 * at system-only probe callers.
+	 */
+	includeNodeVersionManagers?: boolean;
+	/**
+	 * Retry once if the OpenSSH ControlMaster socket is stale.
+	 * Defaults to `false` so arbitrary shell mutations are never replayed.
+	 * Pass `true` only for idempotent read-only shell probes.
+	 */
+	retryOnStale?: boolean;
 }
 
 /**
@@ -225,7 +356,7 @@ export interface RemoteShellOptions {
  *
  * @param shellCommand The shell command to execute on the remote
  * @param sshRemote SSH remote configuration
- * @param options Optional remote cwd, extra env, and timeout
+ * @param options Optional remote cwd, extra env, timeout, PATH scan, and stale-socket retry
  * @returns Execution result
  */
 export async function execShellRemote(
@@ -239,31 +370,269 @@ export async function execShellRemote(
 		? { ...(sshRemote.remoteEnv ?? {}), ...options.env }
 		: sshRemote.remoteEnv;
 
-	const remoteOptions: RemoteCommandOptions = {
-		command: 'sh',
-		args: ['-c', shellCommand],
-		cwd: options?.cwd,
-		env: mergedEnv,
-	};
+	return withSshControlPool(
+		sshRemote,
+		async (controlPath) => {
+			const remoteOptions: RemoteCommandOptions = {
+				command: 'sh',
+				args: ['-c', shellCommand],
+				cwd: options?.cwd,
+				env: mergedEnv,
+				includeNodeVersionManagers: options?.includeNodeVersionManagers ?? true,
+				...(controlPath ? { controlPath } : {}),
+			};
 
-	const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-	return execFileNoThrow(
-		sshCommand.command,
-		sshCommand.args,
-		undefined,
-		options?.timeoutMs ? { timeout: options.timeoutMs } : undefined
+			const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
+			return execSshCommand(
+				sshRemote,
+				sshCommand,
+				options?.timeoutMs ? { timeout: options.timeoutMs } : undefined
+			);
+		},
+		{ retryOnStale: options?.retryOnStale === true }
 	);
 }
 
 /**
- * Backwards-compatible wrapper for the many callers below that only need a
- * bare remote shell command with no cwd, env, or timeout.
+ * Internal wrapper for system-only remote shell probes in this module.
+ * Explicitly skips Node version-manager PATH scanning (`nvm`/`fnm`) and lets
+ * read-only callers opt in to `retryOnStale`.
  */
 async function execRemoteShellCommand(
 	shellCommand: string,
-	sshRemote: SshRemoteConfig
+	sshRemote: SshRemoteConfig,
+	options?: { retryOnStale?: boolean }
 ): Promise<ExecResult> {
-	return execShellRemote(shellCommand, sshRemote);
+	return execShellRemote(shellCommand, sshRemote, {
+		includeNodeVersionManagers: false,
+		retryOnStale: options?.retryOnStale === true,
+	});
+}
+
+/**
+ * Unambiguous section marker separating sub-command outputs in a single
+ * batched {@link pollGitStatusRemote} SSH invocation.
+ */
+export const REMOTE_GIT_POLL_MARKER = '__MAESTRO_GIT_POLL_7F3A9C__';
+
+/**
+ * Combined result of a single batched remote git poll (`status --porcelain=v1 -b`,
+ * `remote get-url origin`, and optionally `diff --numstat`).
+ */
+export interface RemoteGitPollResult {
+	statusStdout: string;
+	statusStderr: string;
+	statusExitCode: number;
+	remoteStdout: string;
+	remoteExitCode: number;
+	numstatStdout?: string;
+	numstatExitCode?: number;
+	timedOut?: boolean;
+}
+
+/**
+ * Parse the sentinel-delimited stdout produced by {@link pollGitStatusRemote}.
+ */
+export function parseRemoteGitPollOutput(
+	stdout: string,
+	includeNumstat: boolean
+): RemoteGitPollResult | null {
+	const normalized = stdout.replace(/\r\n/g, '\n');
+	const statusRcTag = `\n${REMOTE_GIT_POLL_MARKER}:STATUS_RC:`;
+	const remoteTag = `\n${REMOTE_GIT_POLL_MARKER}:REMOTE\n`;
+	const remoteRcTag = `\n${REMOTE_GIT_POLL_MARKER}:REMOTE_RC:`;
+
+	const statusRcIdx = normalized.indexOf(statusRcTag);
+	if (statusRcIdx < 0) return null;
+
+	const statusStdout = normalized.slice(0, statusRcIdx);
+	const statusRcEnd = normalized.indexOf('\n', statusRcIdx + statusRcTag.length);
+	if (statusRcEnd < 0) return null;
+	const statusExitCode = Number.parseInt(
+		normalized.slice(statusRcIdx + statusRcTag.length, statusRcEnd).trim(),
+		10
+	);
+
+	const remoteIdx = normalized.indexOf(remoteTag, statusRcEnd);
+	if (remoteIdx < 0) return null;
+	// Text between STATUS_RC line and REMOTE marker is captured status stderr (only populated when s_rc != 0).
+	const statusStderr = normalized.slice(statusRcEnd + 1, remoteIdx);
+
+	const remoteStart = remoteIdx + remoteTag.length;
+	const remoteRcIdx = normalized.indexOf(remoteRcTag, remoteStart);
+	if (remoteRcIdx < 0) return null;
+	const remoteStdout = normalized.slice(remoteStart, remoteRcIdx);
+	const remoteRcEnd = normalized.indexOf('\n', remoteRcIdx + remoteRcTag.length);
+	const remoteRcSlice =
+		remoteRcEnd >= 0
+			? normalized.slice(remoteRcIdx + remoteRcTag.length, remoteRcEnd)
+			: normalized.slice(remoteRcIdx + remoteRcTag.length);
+	const remoteExitCode = Number.parseInt(remoteRcSlice.trim(), 10);
+
+	const result: RemoteGitPollResult = {
+		statusStdout,
+		statusStderr,
+		statusExitCode: Number.isFinite(statusExitCode) ? statusExitCode : 1,
+		remoteStdout,
+		remoteExitCode: Number.isFinite(remoteExitCode) ? remoteExitCode : 1,
+	};
+
+	if (includeNumstat) {
+		const numstatTag = `\n${REMOTE_GIT_POLL_MARKER}:NUMSTAT\n`;
+		const numstatRcTag = `\n${REMOTE_GIT_POLL_MARKER}:NUMSTAT_RC:`;
+		const searchFrom = remoteRcEnd >= 0 ? remoteRcEnd : remoteRcIdx + remoteRcTag.length;
+		const numstatIdx = normalized.indexOf(numstatTag, searchFrom);
+		if (numstatIdx < 0) return null;
+		const numstatStart = numstatIdx + numstatTag.length;
+		const numstatRcIdx = normalized.indexOf(numstatRcTag, numstatStart);
+		if (numstatRcIdx < 0) return null;
+		const numstatStdout = normalized.slice(numstatStart, numstatRcIdx);
+		const numstatRcEnd = normalized.indexOf('\n', numstatRcIdx + numstatRcTag.length);
+		const numstatRcSlice =
+			numstatRcEnd >= 0
+				? normalized.slice(numstatRcIdx + numstatRcTag.length, numstatRcEnd)
+				: normalized.slice(numstatRcIdx + numstatRcTag.length);
+		const numstatExitCode = Number.parseInt(numstatRcSlice.trim(), 10);
+		result.numstatStdout = numstatStdout;
+		result.numstatExitCode = Number.isFinite(numstatExitCode) ? numstatExitCode : 1;
+	}
+
+	return result;
+}
+
+const readOnlyGitPollInFlight = new Map<string, Promise<RemoteGitPollResult>>();
+
+/**
+ * Build the POSIX `/bin/sh` script executed by {@link pollGitStatusRemote}.
+ *
+ * Runs `git status --porcelain=v1 -b`, `git remote get-url origin`, and
+ * optionally `git diff --numstat` concurrently inside background subshells,
+ * capturing stdout, stderr, and exit codes into a temporary directory cleaned
+ * up by `trap`, then emits the framed sentinel output after `wait`.
+ */
+export function buildRemoteGitPollScript(includeNumstat: boolean): string {
+	const parts = [
+		'__d=$(mktemp -d "${TMPDIR:-/tmp}/maestro-gp.XXXXXX" 2>/dev/null || mktemp -d) || exit 1',
+		'trap \'rm -rf "$__d"\' EXIT',
+		"trap 'exit 129' HUP",
+		"trap 'exit 130' INT",
+		"trap 'exit 143' TERM",
+		'( git status --porcelain=v1 -b >"$__d/s.out" 2>"$__d/s.err"; printf \'%d\' "$?" >"$__d/s.rc" ) &',
+		'( git remote get-url origin >"$__d/r.out" 2>/dev/null; printf \'%d\' "$?" >"$__d/r.rc" ) &',
+	];
+	if (includeNumstat) {
+		parts.push(
+			'( git diff --numstat >"$__d/n.out" 2>/dev/null; printf \'%d\' "$?" >"$__d/n.rc" ) &'
+		);
+	}
+	parts.push(
+		'wait',
+		'__s_rc=$(cat "$__d/s.rc" 2>/dev/null || printf 1)',
+		'__r_rc=$(cat "$__d/r.rc" 2>/dev/null || printf 1)',
+		'cat "$__d/s.out" 2>/dev/null',
+		`printf '\\n${REMOTE_GIT_POLL_MARKER}:STATUS_RC:%s\\n' "$__s_rc"`,
+		'if [ "$__s_rc" -ne 0 ]; then cat "$__d/s.err" 2>/dev/null; fi',
+		`printf '\\n${REMOTE_GIT_POLL_MARKER}:REMOTE\\n'`,
+		'cat "$__d/r.out" 2>/dev/null',
+		`printf '\\n${REMOTE_GIT_POLL_MARKER}:REMOTE_RC:%s\\n' "$__r_rc"`
+	);
+	if (includeNumstat) {
+		parts.push(
+			'__n_rc=$(cat "$__d/n.rc" 2>/dev/null || printf 1)',
+			`printf '\\n${REMOTE_GIT_POLL_MARKER}:NUMSTAT\\n'`,
+			'cat "$__d/n.out" 2>/dev/null',
+			`printf '\\n${REMOTE_GIT_POLL_MARKER}:NUMSTAT_RC:%s\\n' "$__n_rc"`
+		);
+	}
+	parts.push('exit 0');
+	return parts.join('\n');
+}
+
+/**
+ * Poll git status (`--porcelain=v1 -b`), `origin` remote URL, and optionally
+ * `diff --numstat` on a remote host in a **single** batched SSH invocation.
+ *
+ * Uses `GIT_OPTIONAL_LOCKS=0`, single-flight coalescing, stale ControlMaster
+ * replay, and the same timeout deadline as {@link execGitReadOnly}.
+ */
+export async function pollGitStatusRemote(
+	remoteCwd: string,
+	sshRemote: SshRemoteConfig,
+	options: { includeNumstat?: boolean; timeoutMs?: number } = {}
+): Promise<RemoteGitPollResult> {
+	const includeNumstat = options.includeNumstat === true;
+	const timeoutMs = options.timeoutMs ?? READ_ONLY_GIT_TIMEOUT_MS;
+	const key = [sshRemote.id, remoteCwd, includeNumstat ? '1' : '0'].join('\0');
+
+	let run = readOnlyGitPollInFlight.get(key);
+	if (!run) {
+		const pollScript = buildRemoteGitPollScript(includeNumstat);
+
+		run = readOnlyGitStarts
+			.enqueue('start', async () => {
+				await yieldToEventLoop();
+				return {
+					pending: execShellRemote(pollScript, sshRemote, {
+						cwd: remoteCwd,
+						env: NO_OPTIONAL_LOCKS_ENV,
+						timeoutMs,
+						includeNodeVersionManagers: false,
+						retryOnStale: true,
+					}).then((res): RemoteGitPollResult => {
+						if (isGitTimeout(res)) {
+							return {
+								statusStdout: '',
+								statusStderr: res.stderr,
+								statusExitCode: 1,
+								remoteStdout: '',
+								remoteExitCode: 1,
+								...(includeNumstat ? { numstatStdout: '', numstatExitCode: 1 } : {}),
+								timedOut: true,
+							};
+						}
+						if (res.exitCode === 0) {
+							const parsed = parseRemoteGitPollOutput(res.stdout, includeNumstat);
+							if (parsed) return parsed;
+						}
+						return {
+							statusStdout: '',
+							statusStderr: res.stderr || 'Failed to poll remote git status',
+							statusExitCode: typeof res.exitCode === 'number' ? res.exitCode : 1,
+							remoteStdout: '',
+							remoteExitCode: 1,
+							...(includeNumstat ? { numstatStdout: '', numstatExitCode: 1 } : {}),
+						};
+					}),
+				};
+			})
+			.then(({ pending }) => pending)
+			.finally(() => {
+				readOnlyGitPollInFlight.delete(key);
+			});
+		readOnlyGitPollInFlight.set(key, run);
+	}
+
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const deadline = new Promise<RemoteGitPollResult>((resolve) => {
+		timer = setTimeout(
+			() =>
+				resolve({
+					statusStdout: '',
+					statusStderr: `ETIMEDOUT: process timed out after ${timeoutMs}ms`,
+					statusExitCode: 1,
+					remoteStdout: '',
+					remoteExitCode: 1,
+					...(includeNumstat ? { numstatStdout: '', numstatExitCode: 1 } : {}),
+					timedOut: true,
+				}),
+			timeoutMs
+		);
+	});
+	try {
+		return await Promise.race([run, deadline]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /**
@@ -287,105 +656,73 @@ export async function worktreeInfoRemote(
 	worktreePath: string,
 	sshRemote: SshRemoteConfig
 ): Promise<RemoteGitResult<RemoteWorktreeInfo>> {
-	// Check if path exists
-	const existsResult = await execRemoteShellCommand(
-		`test -d '${worktreePath}' && echo "EXISTS" || echo "NOT_EXISTS"`,
-		sshRemote
-	);
+	// Single batched SSH probe replacing 6 sequential round trips (test -d,
+	// --is-inside-work-tree, --git-dir, --git-common-dir, --abbrev-ref HEAD,
+	// and repoRoot resolution).
+	const escapedPath = shellEscapeRemotePath(worktreePath);
+	const probeScript = [
+		`wt=${escapedPath}`,
+		'if [ ! -d "$wt" ]; then printf "NOT_EXISTS\\n"; exit 0; fi',
+		'cd "$wt" 2>/dev/null || { printf "NOT_EXISTS\\n"; exit 0; }',
+		'inside=$(git rev-parse --is-inside-work-tree 2>/dev/null) || { printf "NOT_GIT\\n"; exit 0; }',
+		'[ "$inside" = "true" ] || { printf "NOT_GIT\\n"; exit 0; }',
+		'gdir=$(git rev-parse --git-dir 2>/dev/null) || { printf "GIT_DIR_ERR\\n"; exit 0; }',
+		'gcommon=$(git rev-parse --git-common-dir 2>/dev/null) || gcommon="$gdir"',
+		'branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)',
+		'if [ "$gdir" != "$gcommon" ] && [ -n "$gcommon" ]; then',
+		'  root=$(dirname "$(cd "$gcommon" && pwd)" 2>/dev/null || true)',
+		'else',
+		'  root=$(git rev-parse --show-toplevel 2>/dev/null || true)',
+		'fi',
+		'printf "OK\\n%s\\n%s\\n%s\\n%s\\n" "$gdir" "$gcommon" "$branch" "$root"',
+	].join('\n');
 
-	if (existsResult.exitCode !== 0) {
+	const result = await execRemoteShellCommand(probeScript, sshRemote, { retryOnStale: true });
+
+	if (result.exitCode !== 0) {
 		return {
 			success: false,
-			error: existsResult.stderr || 'Failed to check path existence',
+			error: result.stderr || 'Failed to check path existence',
 		};
 	}
 
-	if (existsResult.stdout.trim() === 'NOT_EXISTS') {
+	const lines = result.stdout.replace(/\r/g, '').split('\n');
+	const status = lines[0]?.trim();
+
+	if (status === 'NOT_EXISTS') {
 		return {
 			success: true,
 			data: { exists: false, isWorktree: false },
 		};
 	}
 
-	// Check if it's a git directory
-	const isInsideWorkTree = await execGitRemote(['rev-parse', '--is-inside-work-tree'], {
-		sshRemote,
-		remoteCwd: worktreePath,
-	});
-
-	if (isInsideWorkTree.exitCode !== 0) {
+	if (status === 'NOT_GIT') {
 		return {
 			success: true,
 			data: { exists: true, isWorktree: false },
 		};
 	}
 
-	// Get git-dir and git-common-dir to determine if it's a worktree
-	const gitDirResult = await execGitRemote(['rev-parse', '--git-dir'], {
-		sshRemote,
-		remoteCwd: worktreePath,
-	});
-
-	if (gitDirResult.exitCode !== 0) {
+	if (status === 'GIT_DIR_ERR' || status !== 'OK') {
 		return {
 			success: false,
 			error: 'Failed to get git directory',
 		};
 	}
 
-	const gitDir = gitDirResult.stdout.trim();
-
-	const gitCommonDirResult = await execGitRemote(['rev-parse', '--git-common-dir'], {
-		sshRemote,
-		remoteCwd: worktreePath,
-	});
-
-	const gitCommonDir =
-		gitCommonDirResult.exitCode === 0 ? gitCommonDirResult.stdout.trim() : gitDir;
-
-	// If git-dir and git-common-dir are different, this is a worktree
+	const gitDir = lines[1]?.trim() ?? '';
+	const gitCommonDir = lines[2]?.trim() || gitDir;
+	const rawBranch = lines[3]?.trim();
+	const rawRepoRoot = lines[4]?.trim();
 	const isWorktree = gitDir !== gitCommonDir;
-
-	// Get current branch
-	const branchResult = await execGitRemote(['rev-parse', '--abbrev-ref', 'HEAD'], {
-		sshRemote,
-		remoteCwd: worktreePath,
-	});
-
-	const currentBranch = branchResult.exitCode === 0 ? branchResult.stdout.trim() : undefined;
-
-	// Get repository root
-	let repoRoot: string | undefined;
-
-	if (isWorktree && gitCommonDir) {
-		// For worktrees, find main repo root from common dir
-		// Use dirname on the remote to get parent of .git folder
-		const repoRootResult = await execRemoteShellCommand(
-			`cd '${worktreePath}' && dirname $(cd '${gitCommonDir}' && pwd)`,
-			sshRemote
-		);
-
-		if (repoRootResult.exitCode === 0) {
-			repoRoot = repoRootResult.stdout.trim();
-		}
-	} else {
-		const repoRootResult = await execGitRemote(['rev-parse', '--show-toplevel'], {
-			sshRemote,
-			remoteCwd: worktreePath,
-		});
-
-		if (repoRootResult.exitCode === 0) {
-			repoRoot = repoRootResult.stdout.trim();
-		}
-	}
 
 	return {
 		success: true,
 		data: {
 			exists: true,
 			isWorktree,
-			currentBranch,
-			repoRoot,
+			currentBranch: rawBranch || undefined,
+			repoRoot: rawRepoRoot || undefined,
 		},
 	};
 }
@@ -406,13 +743,97 @@ export interface RemoteWorktreeSetupResult extends Record<string, unknown> {
 	existingPath?: string;
 }
 
+/** Section markers for {@link worktreeSetupRemote} single-call pre-flight probe. */
+export const WORKTREE_SETUP_STATUS_MARKER = '__MAESTRO_WT_STATUS__';
+export const WORKTREE_SETUP_BRANCH_MARKER = '__MAESTRO_WT_BRANCH__';
+export const WORKTREE_SETUP_BRANCH_EXISTS_MARKER = '__MAESTRO_WT_BRANCH_EXISTS__';
+const WORKTREE_EXISTS_MARKER = '__MAESTRO_WT_EXISTS__';
+
+export type WorktreeSetupPreFlightProbe =
+	| { kind: 'nested' }
+	| { kind: 'different-repo' }
+	| { kind: 'non-empty-non-git' }
+	| { kind: 'existing-worktree'; currentBranch: string }
+	| { kind: 'empty-dir'; branchExists: boolean }
+	| { kind: 'create'; branchExists: boolean };
+
+/**
+ * Parse section-delimited output from the {@link worktreeSetupRemote} batched
+ * pre-flight probe script.
+ *
+ * Uses fixed-record positional parsing after each section marker so a branch
+ * literally named `__MAESTRO_WT_BRANCH__` (or any other marker string) is read
+ * verbatim as the branch record rather than mistaken for a section header.
+ */
+export function parseWorktreeSetupPreFlightOutput(
+	stdout: string
+): WorktreeSetupPreFlightProbe | null {
+	const lines = stdout.replace(/\r/g, '').split('\n');
+	const statusMarkerIdx = lines.indexOf(WORKTREE_SETUP_STATUS_MARKER);
+	if (statusMarkerIdx < 0 || statusMarkerIdx + 1 >= lines.length) {
+		return null;
+	}
+
+	const status = lines[statusMarkerIdx + 1].trim();
+	switch (status) {
+		case 'NESTED':
+			return { kind: 'nested' };
+		case 'DIFFERENT_REPO':
+			return { kind: 'different-repo' };
+		case 'NON_EMPTY_NON_GIT':
+			return { kind: 'non-empty-non-git' };
+		case 'EXISTING_WORKTREE': {
+			const branchMarkerIdx = lines.indexOf(WORKTREE_SETUP_BRANCH_MARKER, statusMarkerIdx + 2);
+			const currentBranch =
+				branchMarkerIdx >= 0 && branchMarkerIdx + 1 < lines.length
+					? lines[branchMarkerIdx + 1].trim()
+					: '';
+			return {
+				kind: 'existing-worktree',
+				currentBranch,
+			};
+		}
+		case 'EMPTY_DIR': {
+			const existsMarkerIdx = lines.indexOf(
+				WORKTREE_SETUP_BRANCH_EXISTS_MARKER,
+				statusMarkerIdx + 2
+			);
+			const rawExists =
+				existsMarkerIdx >= 0 && existsMarkerIdx + 1 < lines.length
+					? lines[existsMarkerIdx + 1].trim()
+					: '';
+			return {
+				kind: 'empty-dir',
+				branchExists: rawExists === '1',
+			};
+		}
+		case 'CREATE': {
+			const existsMarkerIdx = lines.indexOf(
+				WORKTREE_SETUP_BRANCH_EXISTS_MARKER,
+				statusMarkerIdx + 2
+			);
+			const rawExists =
+				existsMarkerIdx >= 0 && existsMarkerIdx + 1 < lines.length
+					? lines[existsMarkerIdx + 1].trim()
+					: '';
+			return {
+				kind: 'create',
+				branchExists: rawExists === '1',
+			};
+		}
+		default:
+			return null;
+	}
+}
+
 /**
  * Look up the worktree path currently checked out on the given branch by
- * running `git worktree list --porcelain` against the remote main repo.
+ * running `git worktree list --porcelain` and verifying directory existence
+ * in a single batched SSH shell invocation.
  *
  * Stale registrations (where the directory was removed manually without
- * `git worktree prune`) are filtered out by a `test -d` check on the remote
- * so callers never get a path that points at nothing.
+ * `git worktree prune`) are filtered out by the in-script `[ -d ]` check so
+ * callers never get a path that points at nothing.
  *
  * @returns Absolute worktree path on the remote, or null if not found / stale
  */
@@ -421,25 +842,57 @@ async function findRemoteWorktreeForBranch(
 	branchName: string,
 	sshRemote: SshRemoteConfig
 ): Promise<string | null> {
-	const result = await execGitRemote(['worktree', 'list', '--porcelain'], {
-		sshRemote,
-		remoteCwd: mainRepoCwd,
-	});
+	const escapedMain = shellEscapeRemotePath(mainRepoCwd);
+	const probeScript = [
+		`cd ${escapedMain} 2>/dev/null || exit 1`,
+		'porcelain=$(git worktree list --porcelain 2>/dev/null) || exit 1',
+		`printf '%s\\n${WORKTREE_EXISTS_MARKER}\\n' "$porcelain"`,
+		'printf "%s\\n" "$porcelain" | while IFS= read -r line; do',
+		'  case "$line" in',
+		'    "worktree "*)',
+		'      p=${line#worktree }',
+		'      if [ -d "$p" ]; then printf "1\\t%s\\n" "$p"; else printf "0\\t%s\\n" "$p"; fi',
+		'      ;;',
+		'  esac',
+		'done',
+	].join('\n');
+
+	const result = await execRemoteShellCommand(probeScript, sshRemote, { retryOnStale: true });
 	if (result.exitCode !== 0) return null;
-	const existingPath = parseWorktreePathForBranch(result.stdout, branchName);
+
+	const normalized = result.stdout.replace(/\r\n/g, '\n');
+	const markerTag = `\n${WORKTREE_EXISTS_MARKER}\n`;
+	const markerIdx = normalized.indexOf(markerTag);
+	const porcelain = markerIdx >= 0 ? normalized.slice(0, markerIdx) : normalized;
+
+	const existingPath = parseWorktreePathForBranch(porcelain, branchName, {
+		linkedOnly: true,
+	});
 	if (!existingPath) return null;
-	const existsResult = await execRemoteShellCommand(
-		`test -d '${existingPath}' && echo EXISTS || echo MISSING`,
-		sshRemote
-	);
-	if (existsResult.exitCode !== 0 || !existsResult.stdout.includes('EXISTS')) {
+
+	if (markerIdx >= 0) {
+		const existsSection = normalized.slice(markerIdx + markerTag.length);
+		for (const line of existsSection.split('\n')) {
+			if (line === `1\t${existingPath}`) {
+				return existingPath;
+			}
+			if (line === `0\t${existingPath}`) {
+				return null;
+			}
+		}
 		return null;
 	}
+
 	return existingPath;
 }
 
 /**
  * Create or reuse a worktree on a remote host.
+ *
+ * Collapses the pre-flight probes (nested check, target existence, git repo
+ * check, empty-dir check, repo common-dir match, current branch, and branch
+ * existence) into a single batched SSH shell invocation using unambiguous
+ * section markers, cutting setup from up to 7 sequential SSH calls to 1-2.
  *
  * @param mainRepoCwd Path to the main repository on the remote
  * @param worktreePath Path where the worktree should be created
@@ -457,134 +910,135 @@ export async function worktreeSetupRemote(
 	sshRemote: SshRemoteConfig,
 	baseBranch?: string
 ): Promise<RemoteGitResult<RemoteWorktreeSetupResult>> {
-	// Check if worktree path is inside the main repo (nested worktree)
-	const checkNestedResult = await execRemoteShellCommand(
-		`realpath '${mainRepoCwd}' && realpath --canonicalize-missing '${worktreePath}'`,
-		sshRemote
-	);
+	const escapedMain = shellEscapeRemotePath(mainRepoCwd);
+	const escapedWorktree = shellEscapeRemotePath(worktreePath);
+	const escapedBranch = shellEscape(branchName);
 
-	if (checkNestedResult.exitCode === 0) {
-		const lines = checkNestedResult.stdout.trim().split('\n');
-		if (lines.length >= 2) {
-			const resolvedMainRepo = lines[0];
-			const resolvedWorktree = lines[1];
-			if (resolvedWorktree.startsWith(resolvedMainRepo + '/')) {
-				return {
-					success: true,
-					data: {
-						success: false,
-						error:
-							'Worktree path cannot be inside the main repository. Please use a sibling directory.',
-					},
-				};
-			}
-		}
-	}
+	const preFlightScript = [
+		`main=${escapedMain}`,
+		`wt=${escapedWorktree}`,
+		`branch=${escapedBranch}`,
+		'rmain=$(realpath "$main" 2>/dev/null || true)',
+		'rwt=$(realpath --canonicalize-missing "$wt" 2>/dev/null || true)',
+		'if [ -n "$rmain" ] && [ -n "$rwt" ]; then',
+		'  case "$rwt" in',
+		'    "$rmain"/*)',
+		`      printf '${WORKTREE_SETUP_STATUS_MARKER}\\nNESTED\\n'`,
+		'      exit 0',
+		'      ;;',
+		'  esac',
+		'fi',
+		'check_branch() {',
+		'  case "$branch" in',
+		'    ""|-*) printf "0" ;;',
+		'    *)',
+		'      if (cd "$main" 2>/dev/null && git rev-parse --verify "$branch" >/dev/null 2>&1); then',
+		'        printf "1"',
+		'      else',
+		'        printf "0"',
+		'      fi',
+		'      ;;',
+		'  esac',
+		'}',
+		'if [ -d "$wt" ]; then',
+		'  if (cd "$wt" 2>/dev/null && git rev-parse --is-inside-work-tree >/dev/null 2>&1); then',
+		'    wt_common=$(cd "$wt" 2>/dev/null && git rev-parse --git-common-dir 2>/dev/null || true)',
+		'    main_gdir=$(cd "$main" 2>/dev/null && git rev-parse --git-dir 2>/dev/null || true)',
+		'    if [ -n "$wt_common" ] && [ -n "$main_gdir" ]; then',
+		'      wt_common_abs=$(cd "$wt" 2>/dev/null && cd "$wt_common" 2>/dev/null && pwd || true)',
+		'      main_gdir_abs=$(cd "$main" 2>/dev/null && cd "$main_gdir" 2>/dev/null && pwd || true)',
+		'      if [ -n "$wt_common_abs" ] && [ -n "$main_gdir_abs" ] && [ "$wt_common_abs" != "$main_gdir_abs" ]; then',
+		`        printf '${WORKTREE_SETUP_STATUS_MARKER}\\nDIFFERENT_REPO\\n'`,
+		'        exit 0',
+		'      fi',
+		'    fi',
+		'    cur_branch=$(cd "$wt" 2>/dev/null && git rev-parse --abbrev-ref HEAD 2>/dev/null || true)',
+		`    printf '${WORKTREE_SETUP_STATUS_MARKER}\\nEXISTING_WORKTREE\\n${WORKTREE_SETUP_BRANCH_MARKER}\\n%s\\n' "$cur_branch"`,
+		'    exit 0',
+		'  else',
+		'    first_entry=$(ls -A "$wt" 2>/dev/null | head -1)',
+		'    if [ -n "$first_entry" ]; then',
+		`      printf '${WORKTREE_SETUP_STATUS_MARKER}\\nNON_EMPTY_NON_GIT\\n'`,
+		'      exit 0',
+		'    fi',
+		'    b_exists=$(check_branch)',
+		`    printf '${WORKTREE_SETUP_STATUS_MARKER}\\nEMPTY_DIR\\n${WORKTREE_SETUP_BRANCH_EXISTS_MARKER}\\n%s\\n' "$b_exists"`,
+		'    exit 0',
+		'  fi',
+		'fi',
+		'b_exists=$(check_branch)',
+		`printf '${WORKTREE_SETUP_STATUS_MARKER}\\nCREATE\\n${WORKTREE_SETUP_BRANCH_EXISTS_MARKER}\\n%s\\n' "$b_exists"`,
+	].join('\n');
 
-	// Check if worktree path already exists
-	const existsResult = await execRemoteShellCommand(
-		`test -d '${worktreePath}' && echo "EXISTS" || echo "NOT_EXISTS"`,
-		sshRemote
-	);
+	const preFlightResult = await execRemoteShellCommand(preFlightScript, sshRemote, {
+		retryOnStale: true,
+	});
 
-	if (existsResult.exitCode !== 0) {
+	if (preFlightResult.exitCode !== 0) {
 		return {
 			success: false,
-			error: existsResult.stderr || 'Failed to check path existence',
+			error: preFlightResult.stderr || 'Failed to check path existence',
 		};
 	}
 
-	let pathExists = existsResult.stdout.trim() === 'EXISTS';
-
-	if (pathExists) {
-		// Check if it's already a worktree of this repo
-		const worktreeInfo = await execGitRemote(['rev-parse', '--is-inside-work-tree'], {
-			sshRemote,
-			remoteCwd: worktreePath,
-		});
-
-		if (worktreeInfo.exitCode !== 0) {
-			// Path exists but isn't a git repo - check if empty
-			const lsResult = await execRemoteShellCommand(
-				`ls -A '${worktreePath}' 2>/dev/null | head -1`,
-				sshRemote
-			);
-
-			if (lsResult.exitCode === 0 && lsResult.stdout.trim() === '') {
-				// Empty directory - remove it
-				await execRemoteShellCommand(`rmdir '${worktreePath}'`, sshRemote);
-				pathExists = false;
-			} else {
-				return {
-					success: true,
-					data: {
-						success: false,
-						error: 'Path exists but is not a git worktree or repository (and is not empty)',
-					},
-				};
-			}
-		}
+	const probe = parseWorktreeSetupPreFlightOutput(preFlightResult.stdout);
+	if (!probe) {
+		return {
+			success: false,
+			error: preFlightResult.stderr || 'Failed to check path existence',
+		};
 	}
 
-	if (pathExists) {
-		// Verify it belongs to the same repo
-		const gitCommonDirResult = await execGitRemote(['rev-parse', '--git-common-dir'], {
-			sshRemote,
-			remoteCwd: worktreePath,
-		});
+	if (probe.kind === 'nested') {
+		return {
+			success: true,
+			data: {
+				success: false,
+				error:
+					'Worktree path cannot be inside the main repository. Please use a sibling directory.',
+			},
+		};
+	}
 
-		const mainGitDirResult = await execGitRemote(['rev-parse', '--git-dir'], {
-			sshRemote,
-			remoteCwd: mainRepoCwd,
-		});
+	if (probe.kind === 'non-empty-non-git') {
+		return {
+			success: true,
+			data: {
+				success: false,
+				error: 'Path exists but is not a git worktree or repository (and is not empty)',
+			},
+		};
+	}
 
-		if (gitCommonDirResult.exitCode === 0 && mainGitDirResult.exitCode === 0) {
-			// Compare normalized paths on remote
-			const compareResult = await execRemoteShellCommand(
-				`test "$(cd '${worktreePath}' && cd '${gitCommonDirResult.stdout.trim()}' && pwd)" = "$(cd '${mainRepoCwd}' && cd '${mainGitDirResult.stdout.trim()}' && pwd)" && echo "SAME" || echo "DIFFERENT"`,
-				sshRemote
-			);
+	if (probe.kind === 'different-repo') {
+		return {
+			success: true,
+			data: {
+				success: false,
+				error: 'Worktree path belongs to a different repository',
+			},
+		};
+	}
 
-			if (compareResult.stdout.trim() === 'DIFFERENT') {
-				return {
-					success: true,
-					data: {
-						success: false,
-						error: 'Worktree path belongs to a different repository',
-					},
-				};
-			}
-		}
-
-		// Get current branch in existing worktree
-		const currentBranchResult = await execGitRemote(['rev-parse', '--abbrev-ref', 'HEAD'], {
-			sshRemote,
-			remoteCwd: worktreePath,
-		});
-
-		const currentBranch =
-			currentBranchResult.exitCode === 0 ? currentBranchResult.stdout.trim() : '';
-
+	if (probe.kind === 'existing-worktree') {
 		return {
 			success: true,
 			data: {
 				success: true,
 				created: false,
-				currentBranch,
+				currentBranch: probe.currentBranch,
 				requestedBranch: branchName,
-				branchMismatch: currentBranch !== branchName && branchName !== '',
+				branchMismatch: probe.currentBranch !== branchName && branchName !== '',
 			},
 		};
 	}
 
-	// Worktree doesn't exist, create it
-	// First check if branch exists
-	const branchExistsResult = await execGitRemote(['rev-parse', '--verify', branchName], {
-		sshRemote,
-		remoteCwd: mainRepoCwd,
-	});
+	if (probe.kind === 'empty-dir') {
+		// Remove empty directory before creating the worktree.
+		await execRemoteShellCommand(`rmdir ${escapedWorktree}`, sshRemote);
+	}
 
-	const branchExists = branchExistsResult.exitCode === 0;
+	const branchExists = probe.branchExists;
 
 	let createResult: ExecResult;
 	if (branchExists) {
@@ -679,13 +1133,45 @@ export async function worktreeCheckoutRemote(
 	createIfMissing: boolean,
 	sshRemote: SshRemoteConfig
 ): Promise<RemoteGitResult<RemoteWorktreeCheckoutResult>> {
-	// Check for uncommitted changes
-	const statusResult = await execGitRemote(['status', '--porcelain'], {
-		sshRemote,
-		remoteCwd: worktreePath,
-	});
+	// Single batched SSH shell invocation replacing 3 sequential round trips
+	// (`git status --porcelain`, `git rev-parse --verify`, `git checkout`).
+	const escapedPath = shellEscapeRemotePath(worktreePath);
+	const escapedBranch = shellEscape(branchName);
+	const createFlag = createIfMissing ? '1' : '0';
+	const CHECKOUT_MARKER = '__MAESTRO_WT_CHECKOUT__';
 
-	if (statusResult.exitCode !== 0) {
+	const script = [
+		`cd ${escapedPath} 2>/dev/null || { printf '${CHECKOUT_MARKER}\\nSTATUS_ERR\\n'; exit 0; }`,
+		"__status=$(git status --porcelain 2>/dev/null) || { printf '" +
+			CHECKOUT_MARKER +
+			"\\nSTATUS_ERR\\n'; exit 0; }",
+		'if [ -n "$__status" ]; then printf \'' + CHECKOUT_MARKER + "\\nDIRTY\\n'; exit 0; fi",
+		`__branch=${escapedBranch}`,
+		'__err=$(mktemp "${TMPDIR:-/tmp}/maestro-wtco.XXXXXX" 2>/dev/null || mktemp) || { printf \'' +
+			CHECKOUT_MARKER +
+			"\\nCHECKOUT_ERR\\nFailed to allocate temp file\\n'; exit 0; }",
+		'trap \'rm -f "$__err"\' EXIT',
+		'if git rev-parse --verify "$__branch" >/dev/null 2>&1; then',
+		'  if git checkout "$__branch" >/dev/null 2>"$__err"; then',
+		`    printf '${CHECKOUT_MARKER}\\nOK\\n'`,
+		'  else',
+		`    printf '${CHECKOUT_MARKER}\\nCHECKOUT_ERR\\n'`,
+		'    cat "$__err"',
+		'  fi',
+		`elif [ "${createFlag}" = "1" ]; then`,
+		'  if git checkout -b "$__branch" >/dev/null 2>"$__err"; then',
+		`    printf '${CHECKOUT_MARKER}\\nOK\\n'`,
+		'  else',
+		`    printf '${CHECKOUT_MARKER}\\nCHECKOUT_ERR\\n'`,
+		'    cat "$__err"',
+		'  fi',
+		'else',
+		`  printf '${CHECKOUT_MARKER}\\nNO_BRANCH\\n'`,
+		'fi',
+	].join('\n');
+
+	const result = await execRemoteShellCommand(script, sshRemote);
+	if (result.exitCode !== 0) {
 		return {
 			success: true,
 			data: {
@@ -696,7 +1182,34 @@ export async function worktreeCheckoutRemote(
 		};
 	}
 
-	if (statusResult.stdout.trim().length > 0) {
+	const normalized = result.stdout.replace(/\r\n/g, '\n');
+	const markerIdx = normalized.indexOf(`${CHECKOUT_MARKER}\n`);
+	if (markerIdx < 0) {
+		return {
+			success: true,
+			data: {
+				success: false,
+				hasUncommittedChanges: false,
+				error: 'Failed to check git status',
+			},
+		};
+	}
+
+	const payload = normalized.slice(markerIdx + CHECKOUT_MARKER.length + 1);
+	const firstNl = payload.indexOf('\n');
+	const status = (firstNl >= 0 ? payload.slice(0, firstNl) : payload).trim();
+	const detail = firstNl >= 0 ? payload.slice(firstNl + 1).trim() : '';
+
+	if (status === 'OK') {
+		return {
+			success: true,
+			data: {
+				success: true,
+				hasUncommittedChanges: false,
+			},
+		};
+	}
+	if (status === 'DIRTY') {
 		return {
 			success: true,
 			data: {
@@ -706,27 +1219,7 @@ export async function worktreeCheckoutRemote(
 			},
 		};
 	}
-
-	// Check if branch exists
-	const branchExistsResult = await execGitRemote(['rev-parse', '--verify', branchName], {
-		sshRemote,
-		remoteCwd: worktreePath,
-	});
-
-	const branchExists = branchExistsResult.exitCode === 0;
-
-	let checkoutResult: ExecResult;
-	if (branchExists) {
-		checkoutResult = await execGitRemote(['checkout', branchName], {
-			sshRemote,
-			remoteCwd: worktreePath,
-		});
-	} else if (createIfMissing) {
-		checkoutResult = await execGitRemote(['checkout', '-b', branchName], {
-			sshRemote,
-			remoteCwd: worktreePath,
-		});
-	} else {
+	if (status === 'NO_BRANCH') {
 		return {
 			success: true,
 			data: {
@@ -736,23 +1229,22 @@ export async function worktreeCheckoutRemote(
 			},
 		};
 	}
-
-	if (checkoutResult.exitCode !== 0) {
+	if (status === 'CHECKOUT_ERR') {
 		return {
 			success: true,
 			data: {
 				success: false,
 				hasUncommittedChanges: false,
-				error: checkoutResult.stderr || 'Checkout failed',
+				error: detail || 'Checkout failed',
 			},
 		};
 	}
-
 	return {
 		success: true,
 		data: {
-			success: true,
+			success: false,
 			hasUncommittedChanges: false,
+			error: 'Failed to check git status',
 		},
 	};
 }
@@ -796,7 +1288,8 @@ export async function resolveWorktreePathsRemote(
 	// pwd -P follows symlinks without depending on GNU realpath flags.
 	const result = await execShellRemote(
 		`(cd -P -- ${shellEscapeRemotePath(cwd)} && pwd -P) && (cd -P -- ${shellEscapeRemotePath(basePath)} && pwd -P)`,
-		sshRemote
+		sshRemote,
+		{ includeNodeVersionManagers: false, retryOnStale: true }
 	);
 	if (result.exitCode !== 0) {
 		return {
@@ -868,7 +1361,10 @@ else
 	fi
 fi
 done`;
-		const resolved = await execShellRemote(probe, sshRemote);
+		const resolved = await execShellRemote(probe, sshRemote, {
+			includeNodeVersionManagers: false,
+			retryOnStale: true,
+		});
 		const resolvedAliases = resolved.stdout.split('\0').slice(0, -1);
 		if (
 			resolved.exitCode !== 0 ||
@@ -905,35 +1401,9 @@ done`;
 	};
 }
 
-/**
- * List all worktrees for a git repository on a remote host.
- *
- * @param cwd Path to the repository on the remote
- * @param sshRemote SSH remote configuration
- * @returns Array of worktree entries
- */
-export async function listWorktreesRemote(
-	cwd: string,
-	sshRemote: SshRemoteConfig
-): Promise<RemoteGitResult<RemoteWorktreeEntry[]>> {
-	const result = await execGitRemote(['worktree', 'list', '--porcelain'], {
-		sshRemote,
-		remoteCwd: cwd,
-	});
-
-	if (result.exitCode !== 0) {
-		return {
-			success: false,
-			error: result.stderr?.trim() || `git worktree list failed: ${result.exitCode}`,
-		};
-	}
-	if (!result.stdout.trim()) {
-		return { success: false, error: 'git worktree list returned no worktrees' };
-	}
-
-	// Parse porcelain output
+function parseWorktreeListPorcelain(stdout: string): RemoteWorktreeEntry[] {
 	const worktrees: RemoteWorktreeEntry[] = [];
-	const lines = result.stdout.split('\n');
+	const lines = stdout.split('\n');
 	let current: {
 		path?: string;
 		head?: string;
@@ -978,6 +1448,37 @@ export async function listWorktreesRemote(
 			...(current.isPrunable ? { isPrunable: true } : {}),
 		});
 	}
+	return worktrees;
+}
+
+/**
+ * List all worktrees for a git repository on a remote host.
+ *
+ * @param cwd Path to the repository on the remote
+ * @param sshRemote SSH remote configuration
+ * @returns Array of worktree entries
+ */
+export async function listWorktreesRemote(
+	cwd: string,
+	sshRemote: SshRemoteConfig
+): Promise<RemoteGitResult<RemoteWorktreeEntry[]>> {
+	const result = await execGitRemote(['worktree', 'list', '--porcelain'], {
+		sshRemote,
+		remoteCwd: cwd,
+		retryOnStale: true,
+	});
+
+	if (result.exitCode !== 0) {
+		return {
+			success: false,
+			error: result.stderr?.trim() || `git worktree list failed: ${result.exitCode}`,
+		};
+	}
+	if (!result.stdout.trim()) {
+		return { success: false, error: 'git worktree list returned no worktrees' };
+	}
+
+	const worktrees = parseWorktreeListPorcelain(result.stdout);
 	if (worktrees.length === 0) {
 		return { success: false, error: 'git worktree list returned no valid worktrees' };
 	}
@@ -985,6 +1486,394 @@ export async function listWorktreesRemote(
 	return {
 		success: true,
 		data: worktrees,
+	};
+}
+
+/**
+ * Combined result of {@link listWorktreesWithPathsRemote}: resolves `cwd` and
+ * `basePath`, runs `git worktree list --porcelain`, and probes every session
+ * and registry path alias in a **single** batched SSH invocation (replacing 3
+ * sequential SSH calls).
+ */
+export interface RemoteWorktreesWithPathsResult extends Record<string, unknown> {
+	worktrees: Array<
+		RemoteWorktreeEntry & {
+			resolvedPath?: string;
+			pathMissing?: boolean;
+			pathUnresolved?: boolean;
+		}
+	>;
+	resolvedCwd: string;
+	resolvedBasePath: string;
+	resolvedSessionPaths?: Record<string, string>;
+	missingSessionPaths?: string[];
+	unresolvedSessionPaths?: string[];
+}
+
+export async function listWorktreesWithPathsRemote(
+	cwd: string,
+	basePath: string,
+	sessionPaths: string[],
+	sshRemote: SshRemoteConfig
+): Promise<RemoteGitResult<RemoteWorktreesWithPathsResult>> {
+	if (!cwd || !basePath) {
+		return { success: false, error: 'Missing remote worktree directory' };
+	}
+	if ([cwd, basePath].some((p) => /[\r\n\0]/.test(p))) {
+		return { success: false, error: 'Invalid remote worktree path characters' };
+	}
+
+	const uniqueSessionPaths = [...new Set(sessionPaths)];
+	const invalidSessionPaths = new Set(uniqueSessionPaths.filter((p) => !p || /[\r\n\0]/.test(p)));
+	const validSessionPaths = uniqueSessionPaths.filter((p) => !invalidSessionPaths.has(p));
+
+	const escapedSessionArgs = validSessionPaths.map(shellEscapeRemotePath).join(' ');
+	const script = [
+		'__err=$(mktemp "${TMPDIR:-/tmp}/maestro-wtlist.XXXXXX" 2>/dev/null || mktemp) || { printf "ERR_PATHS\\000Could not allocate temp file\\000"; exit 0; }',
+		'trap \'rm -f "$__err"\' EXIT',
+		`__rcwd=$(cd -P -- ${shellEscapeRemotePath(cwd)} 2>"$__err" && pwd -P) || { printf 'ERR_PATHS\\000%s\\000' "$(cat "$__err" 2>/dev/null)"; exit 0; }`,
+		`__rbase=$(cd -P -- ${shellEscapeRemotePath(basePath)} 2>"$__err" && pwd -P) || { printf 'ERR_PATHS\\000%s\\000' "$(cat "$__err" 2>/dev/null)"; exit 0; }`,
+		'__porcelain=$(git -C "$__rcwd" worktree list --porcelain 2>"$__err") || { printf \'ERR_LIST\\000%s\\000\' "$(cat "$__err" 2>/dev/null)"; exit 0; }',
+		'if [ -z "$__porcelain" ]; then printf "ERR_LIST\\000git worktree list returned no worktrees\\000"; exit 0; fi',
+		'printf "HEADER\\000%s\\000%s\\000%s\\000" "$__rcwd" "$__rbase" "$__porcelain"',
+		'probe_alias() {',
+		'  kind=$1',
+		'  key=$2',
+		'  p=$3',
+		'  if physical=$(cd -P -- "$p" >/dev/null 2>&1 && pwd -P && printf "."); then',
+		'    physical=${physical%.}; physical=${physical%?}',
+		'    printf "%s\\000%s\\000resolved\\000%s\\000" "$kind" "$key" "$physical"',
+		'  else',
+		'    trimmed=$p',
+		'    while [ "${trimmed%/}" != "$trimmed" ]; do trimmed=${trimmed%/}; done',
+		'    leaf=${trimmed##*/}',
+		'    case "$leaf" in ""|.|..) printf "%s\\000%s\\000unresolved\\000-\\000" "$kind" "$key"; return ;; esac',
+		'    parent=${trimmed%/*}',
+		'    if [ "$parent" = "$trimmed" ]; then parent=.; fi',
+		'    if [ -z "$parent" ]; then parent=/; fi',
+		'    if physical=$(cd -P -- "$parent" >/dev/null 2>&1 || exit 1',
+		'      if [ -e "./$leaf" ] || [ -L "./$leaf" ]; then exit 1; fi',
+		'      pwd -P && printf "."); then',
+		'      physical=${physical%.}; physical=${physical%?}',
+		'      printf "%s\\000%s\\000missing\\000%s/%s\\000" "$kind" "$key" "${physical%/}" "$leaf"',
+		'    else',
+		'      printf "%s\\000%s\\000unresolved\\000-\\000" "$kind" "$key"',
+		'    fi',
+		'  fi',
+		'}',
+		...(escapedSessionArgs
+			? [
+					'__si=0',
+					`for __sp in ${escapedSessionArgs}; do probe_alias SESSION "$__si" "$__sp"; __si=$((__si + 1)); done`,
+				]
+			: []),
+		'printf "%s\\n" "$__porcelain" | while IFS= read -r __line; do',
+		'  case "$__line" in',
+		'    "worktree "*) probe_alias ALIAS "${__line#worktree }" "${__line#worktree }" ;;',
+		'  esac',
+		'done',
+		'printf "END\\000"',
+	].join('\n');
+
+	const res = await execShellRemote(script, sshRemote, {
+		includeNodeVersionManagers: false,
+		retryOnStale: true,
+	});
+
+	if (res.exitCode !== 0 || !res.stdout.endsWith('\0')) {
+		return {
+			success: false,
+			error: res.stderr?.trim() || 'Could not resolve remote worktree paths',
+		};
+	}
+
+	const tokens = res.stdout.split('\0').slice(0, -1);
+	if (tokens.length === 0) {
+		return { success: false, error: 'Could not resolve remote worktree paths' };
+	}
+
+	if (tokens[0] === 'ERR_PATHS') {
+		return {
+			success: false,
+			error: tokens[1]?.trim() || 'Could not resolve remote worktree paths',
+		};
+	}
+	if (tokens[0] === 'ERR_LIST') {
+		return {
+			success: false,
+			error: tokens[1]?.trim() || 'Remote listWorktrees failed',
+		};
+	}
+	if (tokens[0] !== 'HEADER' || tokens.length < 5 || tokens[tokens.length - 1] !== 'END') {
+		return { success: false, error: 'Invalid resolved remote worktree paths' };
+	}
+
+	const resolvedCwd = tokens[1];
+	const resolvedBasePath = tokens[2];
+	const porcelain = tokens[3];
+	if (
+		!resolvedCwd.startsWith('/') ||
+		!resolvedBasePath.startsWith('/') ||
+		/[\r\n\0]/.test(resolvedCwd) ||
+		/[\r\n\0]/.test(resolvedBasePath)
+	) {
+		return { success: false, error: 'Invalid resolved remote worktree paths' };
+	}
+
+	const rawWorktrees = parseWorktreeListPorcelain(porcelain);
+	if (rawWorktrees.length === 0) {
+		return { success: false, error: 'git worktree list returned no valid worktrees' };
+	}
+
+	const resolvedSessionPaths: Record<string, string> = {};
+	const sessionMissing = new Set<string>();
+	const sessionUnresolved = new Set<string>(invalidSessionPaths);
+
+	const registryPhysicalPaths: Record<string, string> = {};
+	const registryMissingPaths = new Set<string>();
+	const registryUnresolvedPaths = new Set<string>();
+
+	let idx = 4;
+	while (idx < tokens.length - 1) {
+		const kind = tokens[idx];
+		if ((kind !== 'SESSION' && kind !== 'ALIAS') || idx + 3 >= tokens.length - 1) {
+			return { success: false, error: 'Could not resolve remote worktree aliases' };
+		}
+		const key = tokens[idx + 1];
+		const status = tokens[idx + 2];
+		const physical = tokens[idx + 3];
+		idx += 4;
+		if (kind === 'SESSION') {
+			const sessionIdx = /^\d+$/.test(key) ? Number(key) : -1;
+			if (sessionIdx < 0 || sessionIdx >= validSessionPaths.length) {
+				return { success: false, error: 'Could not resolve remote worktree aliases' };
+			}
+			const originalPath = validSessionPaths[sessionIdx];
+			if (!['resolved', 'missing'].includes(status) || !/^\/[^\r\n\0]*$/.test(physical)) {
+				sessionUnresolved.add(originalPath);
+				continue;
+			}
+			if (status === 'missing') sessionMissing.add(originalPath);
+			resolvedSessionPaths[originalPath] = physical;
+			continue;
+		}
+		if (!['resolved', 'missing'].includes(status) || !/^\/[^\r\n\0]*$/.test(physical)) {
+			registryUnresolvedPaths.add(key);
+			continue;
+		}
+		if (status === 'missing') registryMissingPaths.add(key);
+		registryPhysicalPaths[key] = physical;
+	}
+
+	const missingSessionPaths = [...sessionMissing];
+	const unresolvedSessionPaths = [...sessionUnresolved];
+
+	const worktrees = rawWorktrees.map((entry) => {
+		if (entry.isBare) return entry;
+		return {
+			...entry,
+			...(registryPhysicalPaths[entry.path]
+				? { resolvedPath: registryPhysicalPaths[entry.path] }
+				: {}),
+			...(registryMissingPaths.has(entry.path) ? { pathMissing: true } : {}),
+			...(registryUnresolvedPaths.has(entry.path) ? { pathUnresolved: true } : {}),
+		};
+	});
+
+	return {
+		success: true,
+		data: {
+			worktrees,
+			resolvedCwd,
+			resolvedBasePath,
+			...(Object.keys(resolvedSessionPaths).length > 0 ? { resolvedSessionPaths } : {}),
+			...(missingSessionPaths.length > 0 ? { missingSessionPaths } : {}),
+			...(unresolvedSessionPaths.length > 0 ? { unresolvedSessionPaths } : {}),
+		},
+	};
+}
+
+export interface RemoteScannedWorktreeEntry {
+	path: string;
+	name: string;
+	isWorktree: boolean;
+	branch: string | null;
+	repoRoot: string | null;
+}
+
+export interface RemoteWorktreeScanResult extends Record<string, unknown> {
+	gitSubdirs: RemoteScannedWorktreeEntry[];
+	unresolvedPaths?: string[];
+	scanFailed?: boolean;
+}
+
+/**
+ * Scan a remote parent directory (depth 0 + 1 level into non-git group folders)
+ * for git repositories and worktrees in a **single** batched POSIX shell SSH
+ * invocation with NUL framing, replacing 25-80+ sequential/parallel SSH calls.
+ */
+export async function scanWorktreeDirectoryRemote(
+	parentPath: string,
+	sshRemote: SshRemoteConfig
+): Promise<RemoteWorktreeScanResult> {
+	if (!parentPath || /[\r\n\0]/.test(parentPath)) {
+		return { gitSubdirs: [], scanFailed: true };
+	}
+
+	const escapedBase = shellEscapeRemotePath(parentPath);
+	const script = [
+		`__base=${escapedBase}`,
+		'__base=${__base%/}',
+		'[ -n "$__base" ] || __base=/',
+		'if [ ! -d "$__base" ] || [ ! -r "$__base" ] || [ ! -x "$__base" ]; then printf "ERR_ROOT\\000"; exit 0; fi',
+		'__tmp=$(mktemp -d "${TMPDIR:-/tmp}/maestro-wtscan.XXXXXX" 2>/dev/null || mktemp -d) || { printf "ERR_ROOT\\000"; exit 0; }',
+		'trap \'rm -rf "$__tmp"\' EXIT',
+		'scan_one() {',
+		'  __dir=$1',
+		'  __name=$2',
+		'  __depth=$3',
+		'  if [ -e "$__dir/.git" ]; then',
+		'    __out=$(git -C "$__dir" rev-parse --is-inside-work-tree --show-toplevel --git-dir --git-common-dir --abbrev-ref HEAD 2>"$__tmp/err")',
+		'    __rc=$?',
+		'    __err=$(cat "$__tmp/err" 2>/dev/null)',
+		'    __phys=$(cd -P -- "$__dir" 2>/dev/null && pwd -P || true)',
+		'    printf "PROBE\\000%s\\000%s\\000%s\\000%s\\000%s\\000%s\\000" "$__dir" "$__name" "$__rc" "$__out" "$__err" "$__phys"',
+		'    if [ "$__rc" -eq 0 ]; then return; fi',
+		'    case "$__err" in',
+		'      *"not a git repository"*) ;;',
+		'      *) return ;;',
+		'    esac',
+		'  fi',
+		'  if [ "$__depth" -gt 0 ]; then',
+		'    if [ ! -r "$__dir" ] || [ ! -x "$__dir" ]; then',
+		'      printf "UNRESOLVED\\000%s\\000" "$__dir"',
+		'      return',
+		'    fi',
+		'    for __sub in "$__dir"/*; do',
+		'      [ -d "$__sub" ] || continue',
+		'      __subname=${__sub##*/}',
+		'      case "$__subname" in .*|"") continue ;; esac',
+		'      scan_one "$__sub" "$__subname" $((__depth - 1))',
+		'    done',
+		'  fi',
+		'}',
+		'for __entry in "$__base"/*; do',
+		'  [ -d "$__entry" ] || continue',
+		'  __ename=${__entry##*/}',
+		'  case "$__ename" in .*|"") continue ;; esac',
+		'  scan_one "$__entry" "$__ename" 1',
+		'done',
+		'printf "DONE\\000"',
+	].join('\n');
+
+	const res = await execShellRemote(script, sshRemote, {
+		includeNodeVersionManagers: false,
+		retryOnStale: true,
+	});
+
+	if (res.exitCode !== 0 || !res.stdout.endsWith('\0')) {
+		return { gitSubdirs: [], scanFailed: true };
+	}
+
+	const tokens = res.stdout.split('\0').slice(0, -1);
+	if (tokens.length === 0 || tokens[0] === 'ERR_ROOT' || tokens[tokens.length - 1] !== 'DONE') {
+		return { gitSubdirs: [], scanFailed: true };
+	}
+
+	const gitSubdirs: RemoteScannedWorktreeEntry[] = [];
+	const unresolvedPaths = new Set<string>();
+	const notARepoPattern = /not a git repository/i;
+
+	let i = 0;
+	while (i < tokens.length - 1) {
+		const tag = tokens[i];
+		if (tag === 'UNRESOLVED') {
+			if (i + 1 >= tokens.length - 1) return { gitSubdirs: [], scanFailed: true };
+			unresolvedPaths.add(tokens[i + 1]);
+			i += 2;
+			continue;
+		}
+		if (tag === 'PROBE') {
+			if (i + 6 >= tokens.length - 1) return { gitSubdirs: [], scanFailed: true };
+			const subdirPath = tokens[i + 1];
+			const name = tokens[i + 2];
+			const exitCode = Number.parseInt(tokens[i + 3], 10);
+			const stdout = tokens[i + 4];
+			const stderr = tokens[i + 5];
+			const physicalDir = tokens[i + 6];
+			i += 7;
+
+			const rawLines = stdout
+				.replace(/\r/g, '')
+				.split('\n')
+				.map((l) => l.trim())
+				.filter((l) => l.length > 0);
+			const isUnbornHeadOnly =
+				exitCode !== 0 &&
+				rawLines.length >= 4 &&
+				rawLines[0] === 'true' &&
+				/ambiguous argument|unknown revision|HEAD/i.test(stderr);
+
+			if (exitCode !== 0 && !isUnbornHeadOnly) {
+				if (notARepoPattern.test(stderr)) continue;
+				unresolvedPaths.add(subdirPath);
+				continue;
+			}
+
+			const isInside = rawLines[0];
+			if (isInside === 'false') continue;
+			if (isInside !== 'true') {
+				unresolvedPaths.add(subdirPath);
+				continue;
+			}
+
+			const toplevel = rawLines[1];
+			if (!toplevel) {
+				unresolvedPaths.add(subdirPath);
+				continue;
+			}
+
+			const normalizedToplevel = toplevel.replace(/\/+$/, '') || '/';
+			const normalizedSubdir = subdirPath.replace(/\/+$/, '') || '/';
+			const normalizedPhys = physicalDir.replace(/\/+$/, '') || '/';
+			if (normalizedSubdir !== normalizedToplevel && normalizedPhys !== normalizedToplevel) {
+				continue; // Subdirectory inside a repo, not a repo/worktree root
+			}
+
+			const gitDir = rawLines[2];
+			const gitCommonDir = rawLines[3];
+			if (!gitDir || !gitCommonDir) {
+				unresolvedPaths.add(subdirPath);
+				continue;
+			}
+
+			const isWorktree = gitDir !== gitCommonDir;
+			const branch = !isUnbornHeadOnly && rawLines[4] ? rawLines[4] : null;
+			let repoRoot: string | null = null;
+			if (isWorktree && gitCommonDir) {
+				const commonDirAbs = gitCommonDir.startsWith('/')
+					? gitCommonDir
+					: `${subdirPath}/${gitCommonDir}`.replace(/\/+/g, '/');
+				repoRoot = commonDirAbs.split('/').slice(0, -1).join('/') || '/';
+			} else {
+				repoRoot = toplevel;
+			}
+
+			gitSubdirs.push({
+				path: subdirPath,
+				name,
+				isWorktree,
+				branch,
+				repoRoot,
+			});
+			continue;
+		}
+		return { gitSubdirs: [], scanFailed: true };
+	}
+
+	return {
+		gitSubdirs,
+		...(unresolvedPaths.size > 0 ? { unresolvedPaths: [...unresolvedPaths] } : {}),
 	};
 }
 
@@ -1002,6 +1891,7 @@ export async function getRepoRootRemote(
 	const result = await execGitRemote(['rev-parse', '--show-toplevel'], {
 		sshRemote,
 		remoteCwd: cwd,
+		retryOnStale: true,
 	});
 
 	if (result.exitCode !== 0) {

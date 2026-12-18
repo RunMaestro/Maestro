@@ -1,9 +1,21 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { withBridgeReadRecovery } from '../../../shared/bridgeError';
 import { Folder, FileText, Play, CheckSquare } from 'lucide-react';
 import type { Theme } from '../../types';
 import { Modal, ModalFooter, FormInput } from '../ui';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import {
+	fileOpRemoteId,
+	PairedStationRemoteError,
+	pickDirectory,
+	UnresolvedRemoteError,
+} from '../../services/pathPicker';
+import {
+	isPairedStationRemoteId,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../../shared/executionTarget';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
+import { isImeComposing } from '../../utils/ime';
 
 interface AutoRunSetupModalProps {
 	theme: Theme;
@@ -11,8 +23,13 @@ interface AutoRunSetupModalProps {
 	onFolderSelected: (folderPath: string) => void;
 	currentFolder?: string; // Current folder path (for changing existing folder)
 	sessionName?: string; // Name of the agent session
-	sshRemoteId?: string; // SSH remote ID if agent uses remote execution
-	sshRemoteHost?: string; // SSH remote host for tooltip display
+	/**
+	 * The agent's SSH remote (`pathPickerRemoteId()`), set for an SSH and a hosted agent alike.
+	 * It only decides where the folder is read and browsed; the modal looks the same in every mode.
+	 * `null` is an SSH agent whose remote is not resolved yet: Browse says so and the folder check
+	 * fails with that reason, so nothing reads this machine's disk for it.
+	 */
+	sshRemoteId?: string | null;
 }
 
 export function AutoRunSetupModal({
@@ -22,8 +39,8 @@ export function AutoRunSetupModal({
 	currentFolder,
 	sessionName,
 	sshRemoteId,
-	sshRemoteHost,
 }: AutoRunSetupModalProps) {
+	const isPairedStation = isPairedStationRemoteId(sshRemoteId);
 	const [selectedFolder, setSelectedFolder] = useState(currentFolder || '');
 	const [homeDir, setHomeDir] = useState<string>('');
 	const [folderValidation, setFolderValidation] = useState<{
@@ -34,10 +51,20 @@ export function AutoRunSetupModal({
 	}>({ checking: false, valid: false, docCount: 0 });
 	const continueButtonRef = useRef<HTMLButtonElement>(null);
 
-	// Fetch home directory on mount for tilde expansion
+	// Fetch home directory on mount for tilde expansion. A remote folder keeps its `~`: the
+	// remote's shell expands it (this machine's home is the wrong one there).
 	useEffect(() => {
-		window.maestro.fs.homeDir().then(setHomeDir);
-	}, []);
+		if (sshRemoteId !== undefined) return;
+		const controller = new AbortController();
+		void withBridgeReadRecovery(() => window.maestro.fs.homeDir(), { signal: controller.signal })
+			.then((dir) => {
+				if (!controller.signal.aborted) setHomeDir(dir);
+			})
+			.catch(() => {
+				// Best-effort tilde expansion; ignore if unavailable.
+			});
+		return () => controller.abort();
+	}, [sshRemoteId]);
 
 	// Expand tilde in path
 	const expandTilde = (path: string): string => {
@@ -49,13 +76,23 @@ export function AutoRunSetupModal({
 
 	// Validate folder and count markdown documents (debounced)
 	useEffect(() => {
+		if (isPairedStation) {
+			setFolderValidation({
+				checking: false,
+				valid: false,
+				docCount: 0,
+				error: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+			});
+			return;
+		}
+
 		if (!selectedFolder.trim()) {
 			setFolderValidation({ checking: false, valid: false, docCount: 0 });
 			return;
 		}
 
 		// If path starts with ~ but homeDir isn't loaded yet, wait
-		if (selectedFolder.startsWith('~') && !homeDir) {
+		if (selectedFolder.startsWith('~') && !homeDir && sshRemoteId === undefined) {
 			setFolderValidation({ checking: true, valid: false, docCount: 0 });
 			return;
 		}
@@ -75,7 +112,10 @@ export function AutoRunSetupModal({
 					}
 				}
 
-				const result = await window.maestro.autorun.listDocs(expandedPath, sshRemoteId);
+				const result = await window.maestro.autorun.listDocs(
+					expandedPath,
+					fileOpRemoteId(sshRemoteId)
+				);
 
 				if (result.success) {
 					setFolderValidation({
@@ -91,21 +131,29 @@ export function AutoRunSetupModal({
 						error: 'Folder not found or not accessible',
 					});
 				}
-			} catch {
+			} catch (err) {
 				setFolderValidation({
 					checking: false,
 					valid: false,
 					docCount: 0,
-					error: 'Failed to access folder',
+					error:
+						err instanceof UnresolvedRemoteError || err instanceof PairedStationRemoteError
+							? err.message
+							: 'Failed to access folder',
 				});
 			}
 		}, 300);
 
 		return () => clearTimeout(timeoutId);
-	}, [selectedFolder, homeDir, sshRemoteId]);
+	}, [selectedFolder, homeDir, sshRemoteId, isPairedStation]);
 
 	const handleSelectFolder = async () => {
-		const folder = await window.maestro.dialog.selectFolder();
+		if (isPairedStation) return;
+		const folder = await pickDirectory({
+			sshRemoteId,
+			title: 'Select Auto Run Folder',
+			startPath: selectedFolder.trim() || currentFolder,
+		});
 		if (folder) {
 			setSelectedFolder(folder);
 			// Focus continue button after folder picker selection (not on typing)
@@ -116,6 +164,9 @@ export function AutoRunSetupModal({
 	};
 
 	const handleContinue = () => {
+		// An agent whose SSH remote is not resolved or targets a paired Zero-SSH station has no
+		// local/SSH machine to read the folder from, so the folder is not committed.
+		if (sshRemoteId === null || isPairedStation) return;
 		if (selectedFolder) {
 			// Expand tilde before passing to callback
 			const expandedPath = expandTilde(selectedFolder.trim());
@@ -126,17 +177,19 @@ export function AutoRunSetupModal({
 
 	// Handle custom keyboard shortcuts
 	const handleKeyDown = (e: React.KeyboardEvent) => {
-		// Handle Cmd+O for folder picker (disabled when SSH remote is active)
+		// Handle Cmd+O for folder picker
 		if ((e.key === 'o' || e.key === 'O') && (e.metaKey || e.ctrlKey)) {
 			e.preventDefault();
 			e.stopPropagation();
-			if (!sshRemoteId) {
-				handleSelectFolder();
-			}
+			void handleSelectFolder();
 			return;
 		}
 		// Handle Enter for continue when folder is selected
 		if (e.key === 'Enter' && selectedFolder) {
+			if (isImeComposing(e)) {
+				e.stopPropagation();
+				return;
+			}
 			e.preventDefault();
 			e.stopPropagation();
 			handleContinue();
@@ -158,7 +211,7 @@ export function AutoRunSetupModal({
 						onCancel={onClose}
 						onConfirm={handleContinue}
 						confirmLabel="Continue"
-						confirmDisabled={!selectedFolder}
+						confirmDisabled={!selectedFolder || sshRemoteId === null || isPairedStation}
 						confirmButtonRef={continueButtonRef}
 					/>
 				}
@@ -231,33 +284,30 @@ export function AutoRunSetupModal({
 						value={selectedFolder}
 						onChange={setSelectedFolder}
 						placeholder={
-							sshRemoteId
-								? `Enter remote path${sshRemoteHost ? ` on ${sshRemoteHost}` : ''} (e.g., /home/user/docs)`
-								: sessionName
-									? `Select Auto Run folder for ${sessionName}`
-									: 'Select Auto Run folder'
+							sessionName ? `Select Auto Run folder for ${sessionName}` : 'Select Auto Run folder'
 						}
+						disabled={isPairedStation}
 						monospace
 						heightClass="p-2"
 						addon={
 							<button
-								onClick={sshRemoteId ? undefined : handleSelectFolder}
-								disabled={!!sshRemoteId}
-								className={`p-2 rounded border transition-colors ${sshRemoteId ? 'opacity-40 cursor-not-allowed' : 'hover:bg-white/5'}`}
+								onClick={handleSelectFolder}
+								disabled={isPairedStation}
+								className={`p-2 rounded border transition-colors ${isPairedStation ? 'opacity-50 cursor-not-allowed' : 'hover:bg-white/5'}`}
 								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-								title={
-									sshRemoteId
-										? `Folder picker unavailable for SSH remote${sshRemoteHost ? ` (${sshRemoteHost})` : ''}. Enter the remote path manually.`
-										: `Browse folders (${formatShortcutKeys(['Meta', 'o'])})`
-								}
+								title={`Browse folders (${formatShortcutKeys(['Meta', 'o'])})`}
 							>
 								<Folder className="w-5 h-5" />
 							</button>
 						}
 					/>
-					{selectedFolder && (
+					{(selectedFolder || isPairedStation) && (
 						<div className="mt-2 text-xs">
-							{folderValidation.checking ? (
+							{isPairedStation ? (
+								<span style={{ color: theme.colors.error }}>
+									{PAIRED_STATION_LOCAL_OP_UNAVAILABLE}
+								</span>
+							) : folderValidation.checking ? (
 								<span style={{ color: theme.colors.textDim }}>Checking folder...</span>
 							) : folderValidation.valid ? (
 								<span style={{ color: theme.colors.success }}>

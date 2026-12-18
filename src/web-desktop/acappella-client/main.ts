@@ -14,14 +14,13 @@
 import { DEFAULT_HOLD_THRESHOLD_MS } from '../../shared/acappella/voice-controls';
 import type { RosterAgent, VoiceScope } from '../../shared/acappella/protocol';
 import {
-	ACappellaReferenceClient,
-	type ClientState,
-	type PairingStore,
-	type PairingTarget,
-	type SignalingSocket,
-	type SignalingSocketHandlers,
-	type StoredPairing,
-} from './client';
+	VAD_RMS_THRESHOLD,
+	createLocalStoragePairingStore,
+	openBrowserMicrophone,
+	openBrowserSignalingSocket,
+	startLevelMeter,
+} from './browser-adapters';
+import { ACappellaReferenceClient, type ClientState, type PairingTarget } from './client';
 import { appendLog, createTranscript, renderStatus, renderWheel, type StatusElements } from './ui';
 
 /** What the app calls itself in the desktop's approval sheet and device list. */
@@ -30,15 +29,6 @@ const CLIENT_PLATFORM = 'browser';
 
 /** Where the pairing is kept. `localStorage` is this platform's Keychain. */
 const STORAGE_KEY = 'maestro.acappella.pairing';
-
-/**
- * How loud counts as speech, as a linear RMS.
- *
- * Crude on purpose. A real client runs a VAD; this one exists to prove the
- * ORDER of the barge-in path (duck locally, then send) rather than to be a good
- * speech detector.
- */
-const VAD_RMS_THRESHOLD = 0.06;
 
 // ---------------------------------------------------------------------------
 // Element lookup
@@ -87,102 +77,39 @@ const transcript = createTranscript(transcriptNode);
 // Seams, implemented for a browser
 // ---------------------------------------------------------------------------
 
-const store: PairingStore = {
-	read(): StoredPairing | null {
-		try {
-			const raw = localStorage.getItem(STORAGE_KEY);
-			return raw ? (JSON.parse(raw) as StoredPairing) : null;
-		} catch {
-			return null;
-		}
-	},
-	write(pairing: StoredPairing): void {
-		localStorage.setItem(STORAGE_KEY, JSON.stringify(pairing));
-	},
-	clear(): void {
-		localStorage.removeItem(STORAGE_KEY);
-	},
-};
-
-function openSocket(url: string, handlers: SignalingSocketHandlers): SignalingSocket {
-	const socket = new WebSocket(url);
-	socket.onopen = () => handlers.onOpen();
-	socket.onclose = () => handlers.onClose();
-	socket.onerror = () => appendLog(logNode, 'error', 'The WebSocket reported an error.');
-	socket.onmessage = (event) => {
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data));
-		} catch {
-			return;
-		}
-		// The app's ordinary envelope. Anything that is not an A Cappella frame on
-		// this socket belongs to some other feature and is not ours to read.
-		const frame = parsed as { type?: string; payload?: unknown };
-		if (frame.type !== 'acappella_signal' || !frame.payload) return;
-		handlers.onMessage(frame.payload as Parameters<SignalingSocketHandlers['onMessage']>[0]);
-	};
-	return {
-		send: (message) => socket.send(JSON.stringify({ type: 'acappella_signal', payload: message })),
-		close: () => socket.close(),
-	};
-}
-
 const client = new ACappellaReferenceClient({
 	identity: { name: CLIENT_NAME, platform: CLIENT_PLATFORM, appVersion: __APP_VERSION__ },
-	store,
-	openSocket,
+	store: createLocalStoragePairingStore(STORAGE_KEY),
+	openSocket: (url, handlers) =>
+		openBrowserSignalingSocket(url, handlers, () =>
+			appendLog(logNode, 'error', 'The WebSocket reported an error.')
+		),
 	createPeerConnection: (config) => new RTCPeerConnection(config),
-	openMicrophone: () =>
-		navigator.mediaDevices.getUserMedia({
-			audio: {
-				echoCancellation: true,
-				noiseSuppression: true,
-				autoGainControl: true,
-			},
-		}),
+	openMicrophone: openBrowserMicrophone,
 });
 
 // ---------------------------------------------------------------------------
 // Level meter and the local VAD
 // ---------------------------------------------------------------------------
 
-let audioContext: AudioContext | null = null;
-let analyser: AnalyserNode | null = null;
-let meterFrame = 0;
+let stopMeterLoop: (() => void) | null = null;
 let speaking = false;
 
 function startMeter(stream: MediaStream): void {
 	stopMeter();
-	audioContext = new AudioContext();
-	analyser = audioContext.createAnalyser();
-	analyser.fftSize = 512;
-	audioContext.createMediaStreamSource(stream).connect(analyser);
-	const buffer = new Float32Array(analyser.fftSize);
-
-	const tick = (): void => {
-		if (!analyser) return;
-		analyser.getFloatTimeDomainData(buffer);
-		let sum = 0;
-		for (const sample of buffer) sum += sample * sample;
-		const rms = Math.sqrt(sum / buffer.length);
+	stopMeterLoop = startLevelMeter(stream, (rms) => {
 		meter.style.width = `${Math.min(100, Math.round(rms * 400))}%`;
 		const isSpeech = rms > VAD_RMS_THRESHOLD;
 		client.reportAudioLevel(rms, isSpeech);
 		// Talking over the reply. The duck happens inside `requestBargeIn` before
 		// the frame goes out, which is the whole point of doing this locally.
 		if (isSpeech && speaking) client.requestBargeIn();
-		meterFrame = requestAnimationFrame(tick);
-	};
-	meterFrame = requestAnimationFrame(tick);
+	});
 }
 
 function stopMeter(): void {
-	if (meterFrame) cancelAnimationFrame(meterFrame);
-	meterFrame = 0;
-	analyser = null;
-	void audioContext?.close();
-	audioContext = null;
+	stopMeterLoop?.();
+	stopMeterLoop = null;
 	meter.style.width = '0%';
 }
 

@@ -8,6 +8,8 @@
  * - Deleting SSH remotes
  * - Setting the global default SSH remote
  * - Testing SSH connections
+ * - Stop Host / Remove Host: undo the Maestro host an earlier release set up on the remote
+ *   (the same `stopRemoteHost()` as `maestro-cli remote-host stop` / `uninstall`)
  *
  * Integrates with the useSshRemotes hook for state management and
  * the SshRemoteModal for add/edit operations.
@@ -18,7 +20,7 @@
  * ```
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
 	Server,
 	Plus,
@@ -29,19 +31,121 @@ import {
 	XCircle,
 	Wifi,
 	WifiOff,
+	PowerOff,
+	PackageX,
 } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
+import { HoverTooltip } from '../ui/HoverTooltip';
 import { FilterInput } from '../ui/FilterInput';
 import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
 import type { SshRemoteConfig } from '../../../shared/types';
 import type { SshRemoteRemediation } from '../../../shared/sshRemoteShell';
 import { formatSshTarget } from '../../../shared/formatters';
+import { federationFieldFor, isFederationRemote } from '../../../shared/federationRemote';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
-import { useSshRemotes } from '../../hooks';
+import { useSshRemotes } from '../../hooks/remote/useSshRemotes';
 import { SshRemoteModal } from './SshRemoteModal';
 import { SshRemediationNotice } from './SshRemediationNotice';
+import { ConfirmModal } from '../ConfirmModal';
+import { stopRemoteHostFromWindow } from '../../services/agentLift';
 import { logger } from '../../utils/logger';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { EmptyStateArt } from '../ui/EmptyStatePlaceholder';
+import { PATRON_ART } from '../../constants/patronArt';
+
+/** What each confirmation says, so a person knows what goes before anything does. */
+export function stopHostConfirmMessage(name: string): string {
+	return (
+		`Stop the Maestro host on ${name}? Maestro disables its boot service, so it does not come back ` +
+		"after a reboot, then stops the host once its work in flight finishes. Maestro's install and " +
+		"the host's data stay on the remote."
+	);
+}
+
+export function removeHostConfirmMessage(name: string): string {
+	// The paths `buildRemoteHostStopScript()` removes (REMOTE_SERVICE_UNIT, REMOTE_SERVICE_LABEL).
+	return (
+		`Remove the Maestro host from ${name}? Maestro stops the host, then removes its boot service ` +
+		'(the systemd user unit ~/.config/systemd/user/maestro-host.service and its ' +
+		'default.target.wants link, or the launchd agent ~/Library/LaunchAgents/sh.maestro.host.plist) ' +
+		'and its own install under ~/.maestro (cli, node, npm-cache, the maestro-cli launcher and the ' +
+		'maestro-host-service wrapper). It keeps ~/.maestro/host.env, any maestro-cli Maestro did not ' +
+		"install, and the host's data directory. If the host holds agents, Maestro names them and asks " +
+		'again: removing it anyway leaves those agents behind on the remote, with no host to run them.'
+	);
+}
+
+/** The second ask: what going ahead anyway does to the agents the host holds. */
+function forceConfirmMessage(message: string, action: HostAction, unknownHost: boolean): string {
+	const verb = action === 'remove' ? 'Remove' : 'Stop';
+	if (unknownHost) return `${message} ${verb} it anyway?`;
+	const left =
+		action === 'remove'
+			? 'Removing it anyway leaves those agents behind on the remote, with no host to run them.'
+			: 'Stopping it anyway leaves those agents behind on the remote until a host runs there again.';
+	return `${message} ${left} ${verb} it anyway?`;
+}
+
+type HostAction = 'stop' | 'remove';
+
+/** Tooltip copy for each row action, so every icon says what it does on hover. */
+const SSH_REMOTE_ACTION_LABELS = {
+	test: 'Test connection',
+	testDisabled: 'Test connection (enable this remote first)',
+	setDefault: 'Set as default remote',
+	unsetDefault: 'Default remote (click to unset)',
+	stopHost: 'Stop Host: stop the Maestro host on this remote and disable its boot service',
+	removeHost: 'Remove Host: stop the Maestro host and remove what Maestro installed on this remote',
+	hostDesktopOnly: 'Install or stop remote hosts from the Maestro desktop app',
+	edit: 'Edit remote',
+	delete: 'Delete remote',
+} as const;
+
+interface RemoteRowActionProps {
+	theme: Theme;
+	/** Tooltip text; also the button's accessible name. */
+	label: string;
+	onClick: () => void;
+	disabled?: boolean;
+	color: string;
+	pressed?: boolean;
+	children: React.ReactNode;
+}
+
+/** One icon action on a remote row: a ghost icon button with an instant hover tooltip. */
+function RemoteRowAction({
+	theme,
+	label,
+	onClick,
+	disabled,
+	color,
+	pressed,
+	children,
+}: RemoteRowActionProps) {
+	return (
+		<HoverTooltip theme={theme} label={label} maxWidth={280}>
+			<GhostIconButton
+				onClick={onClick}
+				disabled={disabled}
+				padding="p-1.5"
+				color={color}
+				ariaLabel={label}
+				pressed={pressed}
+			>
+				{children}
+			</GhostIconButton>
+		</HoverTooltip>
+	);
+}
+
+interface HostConfirm {
+	config: SshRemoteConfig;
+	action: HostAction;
+	/** The second ask, after the host named the agents it holds. */
+	force?: boolean;
+	message: string;
+}
 
 /** Name A-Z, with the connection target breaking ties between same-named remotes. */
 export function sortSshRemotes(configs: SshRemoteConfig[]): SshRemoteConfig[] {
@@ -79,6 +183,7 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 		setDefaultId,
 		testConnection,
 		testingConfigId,
+		refresh,
 	} = useSshRemotes();
 
 	// Local UI state
@@ -89,6 +194,17 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 		Record<string, { success: boolean; message: string; remediation?: SshRemoteRemediation }>
 	>({});
 	const [filter, setFilter] = useState('');
+	const [hostBusy, setHostBusy] = useState<Record<string, HostAction>>({});
+	const [hostResults, setHostResults] = useState<
+		Record<string, { success: boolean; message: string }>
+	>({});
+	const [hostConfirm, setHostConfirm] = useState<HostConfirm | null>(null);
+	// Remotes whose Federation switch a Stop Host or Remove Host turned off while the editor held
+	// the earlier value: a save that leaves the switch as it was opened keeps it off.
+	const federationOffSinceEdit = useRef(new Set<string>());
+	// Stop Host / Remove Host calls still running, by remote: a save waits for its remote's, so it
+	// cannot write the Federation switch back on under the stop's own write in main.
+	const hostActionsInFlight = useRef(new Map<string, Promise<unknown>>());
 
 	const sortedConfigs = useMemo(() => sortSshRemotes(configs), [configs]);
 	const visibleConfigs = useMemo(
@@ -96,6 +212,7 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 		[sortedConfigs, filter]
 	);
 	const isFiltering = filter.trim().length > 0;
+	const webDesktop = isWebDesktop();
 
 	// Handle add new remote
 	const handleAddNew = () => {
@@ -105,6 +222,9 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 
 	// Handle edit existing remote
 	const handleEdit = (config: SshRemoteConfig) => {
+		// A list not reloaded yet since a stop still shows the switch on: the note stays, so saving
+		// what the editor opened with keeps it off.
+		if (!isFederationRemote(config)) federationOffSinceEdit.current.delete(config.id);
 		setEditingConfig(config);
 		setShowModal(true);
 	};
@@ -146,10 +266,79 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 		}));
 	};
 
+	// Stop Host / Remove Host, after the confirmation. A host that holds agents asks once more,
+	// naming them, before it stops anyway.
+	const runHostAction = async (config: SshRemoteConfig, action: HostAction, force: boolean) => {
+		setHostBusy((prev) => ({ ...prev, [config.id]: action }));
+		// Main switched the remote's Federation off: noted before a waiting save reads it, so an
+		// editor opened before the stop cannot switch it back on with the value it was opened with.
+		const pending = stopRemoteHostFromWindow(config.id, {
+			uninstall: action === 'remove',
+			force,
+		}).then((answer) => {
+			if (answer.federationOff) federationOffSinceEdit.current.add(config.id);
+			return answer;
+		});
+		hostActionsInFlight.current.set(config.id, pending);
+		const answer = await pending.finally(() => {
+			if (hostActionsInFlight.current.get(config.id) === pending) {
+				hostActionsInFlight.current.delete(config.id);
+			}
+		});
+		setHostBusy((prev) => {
+			const { [config.id]: _, ...rest } = prev;
+			return rest;
+		});
+		if (
+			answer.ok &&
+			(answer.outcome === 'agents-held' || answer.outcome === 'host-unknown') &&
+			!force
+		) {
+			setHostConfirm({
+				config,
+				action,
+				force: true,
+				// Main's message names the agents and their count (`describeRemoteHostStop()`).
+				message: forceConfirmMessage(answer.message, action, answer.outcome === 'host-unknown'),
+			});
+			return;
+		}
+		// Main switched the remote's Federation off: reload the list.
+		if (answer.federationOff) await refresh();
+		const success = answer.ok && (answer.outcome === 'done' || answer.outcome === 'nothing');
+		setHostResults((prev) => ({
+			...prev,
+			[config.id]: { success, message: answer.ok ? answer.message : answer.error },
+		}));
+	};
+
+	const askHostAction = (config: SshRemoteConfig, action: HostAction) => {
+		if (webDesktop) return;
+		const name = config.name || config.host;
+		setHostConfirm({
+			config,
+			action,
+			message: action === 'remove' ? removeHostConfirmMessage(name) : stopHostConfirmMessage(name),
+		});
+	};
+
 	// Handle save from modal
 	const handleSave = async (config: Partial<SshRemoteConfig>) => {
-		const result = await saveConfig(config);
+		const opened = editingConfig;
+		// A stop of this remote still running decides first whether the switch must stay off.
+		const stopping = config.id ? hostActionsInFlight.current.get(config.id) : undefined;
+		if (stopping) await stopping;
+		const keepOff =
+			opened !== undefined &&
+			config.id === opened.id &&
+			federationOffSinceEdit.current.has(opened.id) &&
+			isFederationRemote(config) === isFederationRemote(opened);
+		const result = await saveConfig(
+			keepOff ? { ...config, federation: federationFieldFor(false) } : config
+		);
 		if (result.success) {
+			// Saved: the switch is now what this save wrote, so the note of the stop is spent.
+			if (config.id) federationOffSinceEdit.current.delete(config.id);
 			setShowModal(false);
 			setEditingConfig(undefined);
 		}
@@ -318,18 +507,41 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 														</span>
 													</div>
 												)}
+												{hostResults[config.id] && (
+													<div
+														data-testid="ssh-remote-host-result"
+														className="mt-2 text-xs flex items-start gap-1"
+														style={{
+															color: hostResults[config.id].success
+																? theme.colors.success
+																: theme.colors.error,
+														}}
+													>
+														{hostResults[config.id].success ? (
+															<CheckCircle className="w-3 h-3 flex-shrink-0 mt-0.5" />
+														) : (
+															<XCircle className="w-3 h-3 flex-shrink-0 mt-0.5" />
+														)}
+														<span className="whitespace-pre-wrap break-words min-w-0 select-text">
+															{hostResults[config.id].message}
+														</span>
+													</div>
+												)}
 											</div>
 
 											{/* Actions */}
 											<div className="flex items-center gap-1">
 												{/* Test Connection */}
-												<button
-													type="button"
+												<RemoteRowAction
+													theme={theme}
+													label={
+														config.enabled
+															? SSH_REMOTE_ACTION_LABELS.test
+															: SSH_REMOTE_ACTION_LABELS.testDisabled
+													}
 													onClick={() => handleTestFromList(config)}
 													disabled={isTesting || !config.enabled}
-													className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-50"
-													style={{ color: theme.colors.textDim }}
-													title="Test connection"
+													color={theme.colors.textDim}
 												>
 													{isTesting ? (
 														<Spinner size={16} />
@@ -338,45 +550,86 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 													) : (
 														<WifiOff className="w-4 h-4" />
 													)}
-												</button>
+												</RemoteRowAction>
 
 												{/* Set as Default */}
-												<button
-													type="button"
+												<RemoteRowAction
+													theme={theme}
+													label={
+														isDefault
+															? SSH_REMOTE_ACTION_LABELS.unsetDefault
+															: SSH_REMOTE_ACTION_LABELS.setDefault
+													}
 													onClick={() => handleSetDefault(config.id)}
 													disabled={!config.enabled}
-													className={`p-1.5 rounded transition-colors disabled:opacity-50 ${
-														isDefault ? '' : 'hover:bg-white/10'
-													}`}
-													style={{
-														color: isDefault ? theme.colors.accent : theme.colors.textDim,
-													}}
-													title={isDefault ? 'Remove as default' : 'Set as default'}
+													color={isDefault ? theme.colors.accent : theme.colors.textDim}
+													pressed={isDefault}
 												>
 													<Check className="w-4 h-4" />
-												</button>
+												</RemoteRowAction>
+
+												{/* Stop Host */}
+												<RemoteRowAction
+													theme={theme}
+													label={
+														webDesktop
+															? SSH_REMOTE_ACTION_LABELS.hostDesktopOnly
+															: SSH_REMOTE_ACTION_LABELS.stopHost
+													}
+													onClick={() => askHostAction(config, 'stop')}
+													disabled={
+														webDesktop || !config.enabled || hostBusy[config.id] !== undefined
+													}
+													color={theme.colors.textDim}
+												>
+													{hostBusy[config.id] === 'stop' ? (
+														<Spinner size={16} />
+													) : (
+														<PowerOff className="w-4 h-4" />
+													)}
+												</RemoteRowAction>
+
+												{/* Remove Host */}
+												<RemoteRowAction
+													theme={theme}
+													label={
+														webDesktop
+															? SSH_REMOTE_ACTION_LABELS.hostDesktopOnly
+															: SSH_REMOTE_ACTION_LABELS.removeHost
+													}
+													onClick={() => askHostAction(config, 'remove')}
+													disabled={
+														webDesktop || !config.enabled || hostBusy[config.id] !== undefined
+													}
+													color={theme.colors.textDim}
+												>
+													{hostBusy[config.id] === 'remove' ? (
+														<Spinner size={16} />
+													) : (
+														<PackageX className="w-4 h-4" />
+													)}
+												</RemoteRowAction>
 
 												{/* Edit */}
-												<GhostIconButton
+												<RemoteRowAction
+													theme={theme}
+													label={SSH_REMOTE_ACTION_LABELS.edit}
 													onClick={() => handleEdit(config)}
-													padding="p-1.5"
-													title="Edit"
 													color={theme.colors.textDim}
 												>
 													<Edit2 className="w-4 h-4" />
-												</GhostIconButton>
+												</RemoteRowAction>
 
 												{/* Delete */}
-												<button
-													type="button"
+												<RemoteRowAction
+													theme={theme}
+													label={SSH_REMOTE_ACTION_LABELS.delete}
 													onClick={() => handleDelete(config.id)}
 													disabled={isDeleting}
-													className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-50"
-													style={{ color: theme.colors.error }}
-													title="Delete"
+													color={theme.colors.error}
 												>
 													{isDeleting ? <Spinner size={16} /> : <Trash2 className="w-4 h-4" />}
-												</button>
+												</RemoteRowAction>
 											</div>
 										</div>
 									</div>
@@ -398,10 +651,7 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 							className="p-4 rounded border border-dashed text-center mb-3"
 							style={{ borderColor: theme.colors.border }}
 						>
-							<Server
-								className="w-8 h-8 mx-auto mb-2 opacity-30"
-								style={{ color: theme.colors.textDim }}
-							/>
+							<EmptyStateArt src={PATRON_ART.ssh} size="sm" className="mx-auto mb-2" />
 							<p className="text-sm" style={{ color: theme.colors.textDim }}>
 								No SSH remotes configured
 							</p>
@@ -439,6 +689,29 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 				onTestConnection={handleTestFromModal}
 				initialConfig={editingConfig}
 			/>
+
+			{hostConfirm && (
+				<ConfirmModal
+					theme={theme}
+					title={hostConfirm.action === 'remove' ? 'Remove Host' : 'Stop Host'}
+					message={hostConfirm.message}
+					confirmLabel={
+						hostConfirm.force
+							? hostConfirm.action === 'remove'
+								? 'Remove Anyway'
+								: 'Stop Anyway'
+							: hostConfirm.action === 'remove'
+								? 'Remove Host'
+								: 'Stop Host'
+					}
+					destructive={hostConfirm.action === 'remove' || hostConfirm.force === true}
+					onConfirm={() => {
+						const { config, action, force } = hostConfirm;
+						void runHostAction(config, action, force === true);
+					}}
+					onClose={() => setHostConfirm(null)}
+				/>
+			)}
 		</>
 	);
 }

@@ -18,6 +18,21 @@ import { declaredFlags, descendCommandTree, findSubcommand } from '../helpers/cl
 const prompt = readFileSync(path.join(__dirname, '../../prompts/_maestro-cli.md'), 'utf-8');
 const peerParagraph = prompt.split('\n').find((line) => line.startsWith('**Peer agents.**'));
 
+describe('timeline scope guidance', () => {
+	test('requires explicit global reads in every agent entry point', () => {
+		for (const file of [
+			'_maestro-cli.md',
+			'_interface-primitives.md',
+			'maestro-system-prompt.md',
+		]) {
+			const text = readFileSync(path.join(__dirname, '../../prompts', file), 'utf-8');
+			expect(text).toContain('--global');
+			expect(text).not.toMatch(/(?:drop|Drop) `--agent` (?:for|to see) every agent/);
+		}
+		expect(prompt).toContain('MAESTRO_CALLER_AGENT_ID');
+	});
+});
+
 describe('_maestro-cli.md peer agents', () => {
 	test('has a peer paragraph beside the ask / dispatch guidance', () => {
 		expect(peerParagraph).toBeDefined();
@@ -41,6 +56,14 @@ describe('_maestro-cli.md peer agents', () => {
 		expect(peerParagraph).toContain('never widen your own access merely to complete a task');
 		expect(peerParagraph).toContain('read back the live roster');
 		expect(peerParagraph).not.toContain('never widen your own access.');
+	});
+
+	test('names the live roster and keeps fleet discovery from reading as permission', () => {
+		expect(peerParagraph).toContain('`list agents --reachable -d`');
+		expect(peerParagraph).toContain('it is discovery, not permission');
+		expect(peerParagraph).toContain('suggest that grant to the user and let them decide');
+		expect(peerParagraph).toContain('do not contact that agent');
+		expect(peerParagraph).toContain('skip them unless the user names one');
 	});
 
 	test('teaches setup without existing peers and asks for missing access decisions', () => {
@@ -134,8 +157,13 @@ describe('_maestro-cli.md names the verbs of this branch', () => {
 	});
 
 	test('every verb path in a code span resolves to a registered subcommand', () => {
+		// The prompt also names the system `git` (a commit's `git show`, a bare
+		// `git worktree add`), which shares its first word with `maestro-cli git`.
+		// Those spans are shell commands, not verb paths.
+		const SHELL_GIT_SPANS = new Set(['git show <commit>', 'git worktree add']);
 		const unresolved: string[] = [];
 		for (const span of spans) {
+			if (SHELL_GIT_SPANS.has(span.trim())) continue;
 			const words = span.trim().split(/\s+/);
 			const { command, rest } = descendCommandTree(words);
 			if (command === program || command.commands.length === 0) continue;
@@ -151,8 +179,8 @@ describe('_maestro-cli.md names the verbs of this branch', () => {
 
 	test('every model and peer flag it names is declared where the map says', () => {
 		const both = [
-			'--run-on',
-			'--run-on-context',
+			'--model-source',
+			'--model-source-context',
 			'--gateway-url',
 			'--model',
 			'--peer',

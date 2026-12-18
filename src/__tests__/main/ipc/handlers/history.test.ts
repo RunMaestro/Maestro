@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerHistoryHandlers } from '../../../../main/ipc/handlers/history';
 import {
 	HistoryBucketCache,
@@ -26,15 +27,11 @@ import { noteTurnActor, resetTurnActors } from '../../../../main/web-server/auth
 
 // Mock electron's ipcMain. `app.getPath` is here for the activity-graph
 // bucket cache, which resolves its directory in the constructor.
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn(() => GRAPH_CACHE_DIR),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn(() => GRAPH_CACHE_DIR) },
+	})
+);
 
 // Mock the history-manager module
 vi.mock('../../../../main/history-manager', () => ({
@@ -49,18 +46,9 @@ vi.mock('../../../../main/shared-history-manager', () => ({
 	readRemoteEntriesLocal: vi.fn(() => []),
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 describe('history IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockHistoryManager: Partial<HistoryManager>;
 	let mockSafeSend: ReturnType<typeof vi.fn>;
 
@@ -122,11 +110,7 @@ describe('history IPC handlers', () => {
 			mockHistoryManager as unknown as HistoryManager
 		);
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers with mock safeSend
 		registerHistoryHandlers({ safeSend: mockSafeSend });
@@ -1387,7 +1371,7 @@ describe('history IPC handlers', () => {
 			);
 		});
 
-		it('should still mirror when SSH is also enabled (local mirror is independent of SSH push)', async () => {
+		it('never mirrors an SSH agent on this machine: its project folder is on the remote', async () => {
 			registerHistoryHandlers({
 				safeSend: mockSafeSend,
 				getSessionById: () => ({
@@ -1398,6 +1382,82 @@ describe('history IPC handlers', () => {
 						syncHistory: true,
 						shareHistoryToProjectDir: true,
 					},
+				}),
+			});
+			const addCalls = (ipcMain.handle as any).mock.calls.filter(
+				([ch]: [string, Function]) => ch === 'history:add'
+			);
+			const addHandler = addCalls[addCalls.length - 1][1];
+
+			const entry = createMockEntry({ sessionId: 'session-1', projectPath: '/test/project' });
+			await addHandler({} as any, entry);
+
+			expect(sharedHistoryModule.writeEntryLocal).not.toHaveBeenCalled();
+		});
+
+		it('decides the mirror before the entry is written, so a save meanwhile cannot move it', async () => {
+			// The agent ran over SSH when the turn ended; an Edit Agent save to local
+			// lands while the entry is being written.
+			let current: Record<string, unknown> = {
+				id: 'session-1',
+				sessionSshRemoteConfig: {
+					enabled: true,
+					remoteId: 'remote-1',
+					syncHistory: true,
+					shareHistoryToProjectDir: true,
+				},
+			};
+			vi.mocked(mockHistoryManager.addEntry!).mockImplementationOnce(async () => {
+				current = {
+					id: 'session-1',
+					sessionSshRemoteConfig: {
+						enabled: false,
+						remoteId: null,
+						shareHistoryToProjectDir: true,
+					},
+				};
+			});
+			registerHistoryHandlers({ safeSend: mockSafeSend, getSessionById: () => current });
+			const addCalls = (ipcMain.handle as any).mock.calls.filter(
+				([ch]: [string, Function]) => ch === 'history:add'
+			);
+			const addHandler = addCalls[addCalls.length - 1][1];
+
+			const entry = createMockEntry({ sessionId: 'session-1', projectPath: '/srv/project' });
+			await addHandler({} as any, entry);
+
+			expect(sharedHistoryModule.writeEntryLocal).not.toHaveBeenCalled();
+		});
+
+		it('never mirrors here when the caller pushes the entry to a remote', async () => {
+			registerHistoryHandlers({
+				safeSend: mockSafeSend,
+				getSessionById: () => ({
+					id: 'session-1',
+					sessionSshRemoteConfig: {
+						enabled: false,
+						remoteId: null,
+						shareHistoryToProjectDir: true,
+					},
+				}),
+			});
+			const addCalls = (ipcMain.handle as any).mock.calls.filter(
+				([ch]: [string, Function]) => ch === 'history:add'
+			);
+			const addHandler = addCalls[addCalls.length - 1][1];
+
+			const entry = createMockEntry({ sessionId: 'session-1', projectPath: '/srv/project' });
+			await addHandler({} as any, entry, { sshRemoteId: 'remote-1', remoteCwd: '/srv/project' });
+
+			expect(sharedHistoryModule.writeEntryLocal).not.toHaveBeenCalled();
+		});
+
+		it('mirrors a local agent whose sharing was stored in syncHistory (one setting, two fields)', async () => {
+			registerHistoryHandlers({
+				safeSend: mockSafeSend,
+				getSessionById: () => ({
+					id: 'session-1',
+					sessionSshRemoteConfig: { enabled: false, remoteId: null, syncHistory: true },
 				}),
 			});
 			const addCalls = (ipcMain.handle as any).mock.calls.filter(

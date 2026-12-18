@@ -8,8 +8,9 @@
  * over SSH.
  */
 
-import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import {
 	registerAiCommandHandlers,
 	type AiCommandSuggestRequest,
@@ -24,18 +25,9 @@ import { AI_COMMAND_LOCAL_HISTORY_LIMIT } from '../../../../shared/aiCommand';
 import type { ProcessManager } from '../../../../main/process-manager';
 import type { AgentDetector } from '../../../../main/agents';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
-vi.mock('electron', () => ({
-	ipcMain: { handle: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/prompt-manager', () => ({
 	getPrompt: vi.fn(
@@ -44,7 +36,7 @@ vi.mock('../../../../main/prompt-manager', () => ({
 	),
 }));
 
-// The Local Models router answers `use-utility-agent` (the default assignment)
+// The Local Models router answers `use-provider` (the default assignment)
 // unless a test says otherwise, so every agent-path test runs unchanged.
 vi.mock('../../../../main/local-models/task-router', () => ({
 	runLocalTask: vi.fn(),
@@ -68,17 +60,12 @@ const mockRunLocalTask = runLocalTask as unknown as Mock;
 const LOCAL_SOURCE = { type: 'local', modelId: QWEN3_1_7B_ID } as const;
 const ENDPOINT_SOURCE = { type: 'endpoint', endpointId: 'ep-1', model: 'qwen3:latest' } as const;
 
+const ipc = createIpcMainHarness(ipcMain);
+
 /** Invoke the registered `aiCommand:suggest` handler the way ipcMain would. */
 function invokeSuggest(config: Partial<AiCommandSuggestRequest>): Promise<AiCommandSuggestResult> {
-	const registered = (ipcMain.handle as Mock).mock.calls.find(
-		([channel]) => channel === 'aiCommand:suggest'
-	);
-	expect(registered).toBeDefined();
-	const handler = registered![1] as (
-		event: unknown,
-		config: AiCommandSuggestRequest
-	) => Promise<AiCommandSuggestResult>;
-	return handler({}, {
+	expect(ipc.has('aiCommand:suggest')).toBe(true);
+	return ipc.invoke<AiCommandSuggestResult>('aiCommand:suggest', {
 		request: 'find the biggest files here',
 		agentType: 'claude-code',
 		cwd: '/repo',
@@ -92,9 +79,10 @@ describe('aiCommand IPC handler', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		ipc.clear();
 		settingsValues = {};
 		mockGroomContext.mockResolvedValue({ response: 'du -sh *' });
-		mockRunLocalTask.mockResolvedValue({ status: 'use-utility-agent' });
+		mockRunLocalTask.mockResolvedValue({ status: 'use-provider' });
 		(getConfiguredLocalModelEndpoints as Mock).mockReturnValue([]);
 		getAgent = vi.fn().mockResolvedValue({ id: 'claude-code', available: true });
 
@@ -136,9 +124,37 @@ describe('aiCommand IPC handler', () => {
 		expect(options.projectRoot).toBe('/repo');
 	});
 
-	it('uses the configured utility provider without leaking the tab provider configuration', async () => {
+	it('reads the old Utility provider keys as the Housekeeping model AI command mode follows', async () => {
 		settingsValues.utilityAgentId = 'codex';
 		settingsValues.utilityModelId = 'gpt-model';
+		await invokeSuggest({});
+		expect(mockGroomContext).toHaveBeenCalledWith(
+			expect.objectContaining({ agentType: 'codex', sessionCustomModel: 'gpt-model' }),
+			expect.anything(),
+			expect.anything()
+		);
+	});
+
+	it('runs on the Agent model when AI command mode is mapped to it', async () => {
+		settingsValues.modelMap = {
+			agent: { type: 'provider', agentId: 'opencode', modelId: 'big-model' },
+			housekeeping: { type: 'provider', agentId: 'codex', modelId: 'gpt-model' },
+		};
+		settingsValues.localModelAssignments = { 'ai-command': { type: 'agent-model' } };
+		await invokeSuggest({});
+		expect(getAgent).toHaveBeenCalledWith('opencode');
+		expect(mockGroomContext).toHaveBeenCalledWith(
+			expect.objectContaining({ agentType: 'opencode', sessionCustomModel: 'big-model' }),
+			expect.anything(),
+			expect.anything()
+		);
+	});
+
+	it('uses the mapped provider without leaking the tab provider configuration', async () => {
+		settingsValues.modelMap = {
+			agent: { type: 'provider' },
+			housekeeping: { type: 'provider', agentId: 'codex', modelId: 'gpt-model' },
+		};
 		await invokeSuggest({
 			customPath: '/bin/claude',
 			customArgs: '--claude-flag',
@@ -157,7 +173,6 @@ describe('aiCommand IPC handler', () => {
 				sessionCustomArgs: undefined,
 				sessionCustomEnvVars: undefined,
 				sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
-				acceptWorkspaceTrust: true,
 			}),
 			expect.anything(),
 			expect.anything()
@@ -214,14 +229,6 @@ describe('aiCommand IPC handler', () => {
 		expect(options.sshStore.getSshRemotes()).toEqual([remote]);
 	});
 
-	// The suggestion runs in the agent's own directory, and can be the first TUI
-	// spawn there (#1872).
-	it("accepts claude's folder trust for the agent's own directory", async () => {
-		await invokeSuggest({});
-
-		expect(mockGroomContext.mock.calls[0][0].acceptWorkspaceTrust).toBe(true);
-	});
-
 	it('passes no remote list for a local agent', async () => {
 		await invokeSuggest();
 
@@ -273,7 +280,7 @@ describe('aiCommand IPC handler', () => {
 
 			expect(mockRunLocalTask).toHaveBeenCalledTimes(1);
 			expect(mockRunLocalTask.mock.calls[0][0]).toBe('ai-command');
-			// `use-utility-agent`: the tab's own provider answers, exactly as before.
+			// `use-provider`: the tab's own provider answers, exactly as before.
 			expect(mockGroomContext).toHaveBeenCalledTimes(1);
 			expect(mockGroomContext.mock.calls[0][0].prompt).toMatch(/^PROMPT /);
 			expect(result).toEqual({ success: true, command: 'du -sh *' });

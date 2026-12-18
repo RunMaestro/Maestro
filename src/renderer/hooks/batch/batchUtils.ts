@@ -5,6 +5,7 @@
 
 import { describeSegmentLimit } from '../../../shared/autorunModelHints';
 import type { TaskSelectionMode } from '../../types';
+import { resolveAutoRunPromptTemplate } from '../../../shared/autorunPromptTemplate';
 import {
 	CHECKED_TASK_REGEX,
 	UNCHECKED_TASK_REGEX,
@@ -21,39 +22,23 @@ export { countMarkdownTasks, type MarkdownTaskCounts } from '../../../shared/mar
 // markdown renderer can read gates the same way this engine does. Re-exported
 // here because the batch hooks import it from this module.
 export { findPendingHitlGate, type HitlGate } from '../../../shared/autorunMarkers';
+import { arePromptsLoaded, getPrompt, loadPromptIds } from '../../services/promptCache';
 
-let cachedAutorunDefaultPrompt: string = '';
-let cachedAutorunPerTaskBlock: string = '';
-let cachedAutorunPerDocumentBlock: string = '';
-let batchUtilsPromptsLoaded = false;
+const BATCH_UTILS_PROMPT_IDS = [
+	'autorun-default',
+	'autorun-per-task',
+	'autorun-per-document',
+	'autorun-document',
+] as const;
 
 export async function loadBatchUtilsPrompts(force = false): Promise<void> {
-	if (batchUtilsPromptsLoaded && !force) return;
-
-	const [defaultResult, perTaskResult, perDocResult] = await Promise.all([
-		window.maestro.prompts.get('autorun-default'),
-		window.maestro.prompts.get('autorun-per-task'),
-		window.maestro.prompts.get('autorun-per-document'),
-	]);
-	if (!defaultResult.success) {
-		throw new Error(`Failed to load autorun-default prompt: ${defaultResult.error}`);
-	}
-	if (!perTaskResult.success) {
-		throw new Error(`Failed to load autorun-per-task prompt: ${perTaskResult.error}`);
-	}
-	if (!perDocResult.success) {
-		throw new Error(`Failed to load autorun-per-document prompt: ${perDocResult.error}`);
-	}
-	cachedAutorunDefaultPrompt = defaultResult.content!;
-	cachedAutorunPerTaskBlock = perTaskResult.content!;
-	cachedAutorunPerDocumentBlock = perDocResult.content!;
-	batchUtilsPromptsLoaded = true;
+	await loadPromptIds(BATCH_UTILS_PROMPT_IDS, force);
 	// Update the exported binding so consumers see the loaded value
-	DEFAULT_BATCH_PROMPT = cachedAutorunDefaultPrompt;
+	DEFAULT_BATCH_PROMPT = getPrompt('autorun-default');
 }
 
 function getAutorunDefaultPrompt(): string {
-	return cachedAutorunDefaultPrompt;
+	return getPrompt('autorun-default');
 }
 
 /**
@@ -66,7 +51,8 @@ export function getTaskSelectionBlock(
 	mode: TaskSelectionMode | undefined,
 	segment?: { count: number; total: number }
 ): string {
-	const content = mode === 'document' ? cachedAutorunPerDocumentBlock : cachedAutorunPerTaskBlock;
+	const content =
+		mode === 'document' ? getPrompt('autorun-per-document') : getPrompt('autorun-per-task');
 	const block = content.replace(/\s+$/, '');
 
 	// Only document mode has a boundary to honour - per-task already stops after
@@ -77,6 +63,52 @@ export function getTaskSelectionBlock(
 	// once.
 	if (mode !== 'document') return block;
 	return `${block}${describeSegmentLimit(segment)}`;
+}
+
+/**
+ * The prompt a desktop Auto Run task starts from, before template variables: the selection block
+ * for `mode` spliced in, and, for a template that never names `{{DOCUMENT_PATH}}`, the selection
+ * and `autorun-document` blocks appended (`resolveAutoRunPromptTemplate`). The desktop never
+ * pastes the document into the prompt, so the document block is always offered.
+ *
+ * Synchronous, from the cached prompts, so the Auto Run modal can validate what will actually be
+ * sent. A task must go through {@link prepareDesktopAutoRunPrompt}, which refuses to build from
+ * prompts that never loaded.
+ */
+export function buildDesktopAutoRunPrompt(
+	template: string,
+	mode: TaskSelectionMode | undefined,
+	segment?: { count: number; total: number }
+): string {
+	return resolveAutoRunPromptTemplate(template, {
+		selectionBlock: getTaskSelectionBlock(mode, segment),
+		documentBlock: getPrompt('autorun-document'),
+	});
+}
+
+/**
+ * {@link buildDesktopAutoRunPrompt} for a task about to be dispatched. When the startup load of the
+ * Auto Run prompts failed or has not finished, the cache is empty, and a custom prompt would go out
+ * with no task document. So the prompts are loaded again first, and a second failure throws: the
+ * batch runner records the task as failed and no agent is spawned with a prompt that cannot work.
+ */
+export async function prepareDesktopAutoRunPrompt(
+	template: string,
+	mode: TaskSelectionMode | undefined,
+	segment?: { count: number; total: number }
+): Promise<string> {
+	if (!arePromptsLoaded(BATCH_UTILS_PROMPT_IDS)) {
+		try {
+			await loadBatchUtilsPrompts(true);
+		} catch (error) {
+			throw new Error(
+				`Auto Run could not load its task prompts, so the task was not sent: ${
+					error instanceof Error ? error.message : String(error)
+				}`
+			);
+		}
+	}
+	return buildDesktopAutoRunPrompt(template, mode, segment);
 }
 
 // Default batch processing prompt (exported for use by BatchRunnerModal and playbook management)

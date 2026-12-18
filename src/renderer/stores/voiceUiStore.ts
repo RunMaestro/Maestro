@@ -48,6 +48,8 @@ interface VoiceUiState extends VoiceUiPrefs {
 	 * something that is not running.
 	 */
 	minimized: boolean;
+	/** The dock panel is tucked into its footer icon. Never persisted. */
+	dockCollapsed: boolean;
 	/**
 	 * The user muted the assistant's voice from the HUD. Also session-scoped: a
 	 * mute that survived a restart is how someone ends up with a voice assistant
@@ -91,15 +93,18 @@ interface VoiceUiActions {
 	setHudPosition: (position: VoiceHudPosition | null) => Promise<void>;
 	setMinimizeBehavior: (behavior: VoiceHudMinimizeBehavior) => Promise<void>;
 	setMinimized: (minimized: boolean) => void;
+	setDockCollapsed: (collapsed: boolean) => void;
 	setMuted: (muted: boolean) => void;
 	/**
-	 * Remember hands-free or push-to-talk. Persists only: what the choice does to
-	 * a live microphone is `setVoiceListenMode` in `services/voiceListening.ts`,
-	 * which is what every surface should call.
+	 * Remember a listen mode without main. Only the fallback for when main cannot
+	 * be reached: every surface calls `setVoiceListenMode` in
+	 * `services/voiceListening.ts`, which has main store it and move the device.
 	 */
 	setListenMode: (mode: VoiceListenMode) => Promise<void>;
 	setHoldWhileBusy: (enabled: boolean) => Promise<void>;
 	setDefaultMode: (mode: VoiceUiPrefs['defaultMode']) => Promise<void>;
+	/** Change any of the live caption options, persisted together. */
+	setCaptionPrefs: (patch: Partial<VoiceCaptionPrefs>) => Promise<void>;
 	/** Re-read the send wait. The stored default can change in Settings at any time. */
 	refreshSendWait: () => Promise<void>;
 	/** Pick a wait for now, or null to return to the stored default. */
@@ -117,6 +122,17 @@ interface VoiceUiActions {
 }
 
 export type VoiceUiStore = VoiceUiState & VoiceUiActions;
+
+/** The caption options, as one patchable group. */
+export type VoiceCaptionPrefs = Pick<
+	VoiceUiPrefs,
+	| 'captionsEnabled'
+	| 'captionsShowYou'
+	| 'captionsPosition'
+	| 'captionsSize'
+	| 'captionsFont'
+	| 'captionsOpacity'
+>;
 
 function phrasesFromBlob(blob: VoiceSettingsBlob | undefined): Record<string, string> {
 	const raw = blob?.controls?.agentPhrases;
@@ -140,7 +156,11 @@ function persistUi(patch: Partial<VoiceUiPrefs>): Promise<void> {
 export const useVoiceUiStore = create<VoiceUiStore>()((set, get) => ({
 	...DEFAULT_VOICE_UI_PREFS,
 	loaded: false,
-	minimized: false,
+	// A session starts in the Left Bar dock, not as a floating panel: the
+	// Operator is meant to be talked to, not looked at. The dock's expand
+	// control (or a refusal that needs explaining) brings the full HUD up.
+	minimized: true,
+	dockCollapsed: false,
 	muted: false,
 	wakePhrases: {},
 	holdThresholdMs: DEFAULT_HOLD_THRESHOLD_MS,
@@ -187,7 +207,8 @@ export const useVoiceUiStore = create<VoiceUiStore>()((set, get) => ({
 		await persistUi({ minimizeBehavior });
 	},
 
-	setMinimized: (minimized) => set({ minimized }),
+	setMinimized: (minimized) => set({ minimized, dockCollapsed: false }),
+	setDockCollapsed: (dockCollapsed) => set({ dockCollapsed }),
 
 	setMuted: (muted) => set({ muted }),
 
@@ -204,6 +225,11 @@ export const useVoiceUiStore = create<VoiceUiStore>()((set, get) => ({
 	setDefaultMode: async (defaultMode) => {
 		set({ defaultMode });
 		await persistUi({ defaultMode });
+	},
+
+	setCaptionPrefs: async (patch) => {
+		set(patch);
+		await persistUi(patch);
 	},
 
 	refreshSendWait: async () => {

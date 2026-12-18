@@ -1,4 +1,4 @@
-import React, { memo, useRef, useCallback } from 'react';
+import React, { memo, useRef, useCallback, useLayoutEffect } from 'react';
 import { AlertTriangle, Trash2 } from 'lucide-react';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
@@ -25,8 +25,22 @@ interface ConfirmModalProps {
 	icon?: React.ReactNode;
 	destructive?: boolean;
 	confirmLabel?: string;
-	/** Detail drawn under the message: a list of what the confirmation covers. */
+	/** Cancel button label. Defaults to 'Cancel'. */
+	cancelLabel?: string;
+	/** The button that has focus when the dialog opens. Defaults to 'confirm'. */
+	initialFocus?: 'confirm' | 'cancel';
+	/**
+	 * Answer only a key press that began after the dialog mounted (see
+	 * `ModalFooter`'s `ignoreHeldKeys`), and take focus in the mount commit
+	 * rather than a frame later. When a queued dialog replaces the one just
+	 * answered, a held key then neither answers the new one nor lands, for that
+	 * frame, in the surface the closing dialog hands focus back to.
+	 * Defaults to false.
+	 */
+	ignoreHeldKeys?: boolean;
+	/** Detail drawn under the message across the full width: what the confirmation covers. */
 	children?: React.ReactNode;
+	/** Dialog width in pixels. Defaults to 450. */
 	width?: number;
 	/** Raise the dialog over a modal that sits above the default layer. */
 	zIndex?: number;
@@ -45,6 +59,9 @@ export const ConfirmModal = memo(function ConfirmModal({
 	icon,
 	destructive = true,
 	confirmLabel,
+	cancelLabel,
+	initialFocus = 'confirm',
+	ignoreHeldKeys = false,
 	children,
 	width = 450,
 	zIndex = 10000,
@@ -53,6 +70,20 @@ export const ConfirmModal = memo(function ConfirmModal({
 }: ConfirmModalProps) {
 	const confirmButtonRef = useRef<HTMLButtonElement>(null);
 	const alternativeButtonRef = useRef<HTMLButtonElement>(null);
+	const cancelButtonRef = useRef<HTMLButtonElement>(null);
+	// A third outcome is focused by default; otherwise the caller's choice.
+	const initialFocusRef = alternative
+		? alternativeButtonRef
+		: initialFocus === 'cancel'
+			? cancelButtonRef
+			: confirmButtonRef;
+
+	// Modal focuses `initialFocusRef` a frame after mount. Claiming the same
+	// button in the commit leaves no gap for the layer stack's deferred focus
+	// hand-back to put the caret behind the dialog.
+	useLayoutEffect(() => {
+		if (ignoreHeldKeys) initialFocusRef.current?.focus();
+	}, []);
 
 	const handleConfirm = useCallback(() => {
 		if (onConfirm) {
@@ -77,7 +108,7 @@ export const ConfirmModal = memo(function ConfirmModal({
 			headerIcon={headerIcon ?? <Trash2 className="w-4 h-4" style={{ color: iconColor }} />}
 			width={width}
 			zIndex={zIndex}
-			initialFocusRef={alternative ? alternativeButtonRef : confirmButtonRef}
+			initialFocusRef={initialFocusRef}
 			testId={testId}
 			footer={
 				<ModalFooter
@@ -86,6 +117,7 @@ export const ConfirmModal = memo(function ConfirmModal({
 					onConfirm={handleConfirm}
 					destructive={destructive}
 					confirmLabel={confirmLabel}
+					cancelLabel={cancelLabel}
 					confirmButtonRef={confirmButtonRef}
 					between={
 						alternative && (
@@ -105,6 +137,8 @@ export const ConfirmModal = memo(function ConfirmModal({
 							</button>
 						)
 					}
+					cancelButtonRef={cancelButtonRef}
+					ignoreHeldKeys={ignoreHeldKeys}
 				/>
 			}
 		>

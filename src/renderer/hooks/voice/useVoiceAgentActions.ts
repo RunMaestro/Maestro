@@ -114,14 +114,15 @@ export function useVoiceAgentActions(session: Session | undefined): VoiceAgentAc
 
 	const talkToAgent = useCallback(async () => {
 		if (!enabled || !agentSessionId) return;
+		// Starts in the Left Bar dock, like every session: the HUD is one click
+		// away there, and is not pushed over the work by default.
 		setDismissed(false);
-		setMinimized(false);
 		try {
 			await beginVoiceSession({ kind: 'agent', sessionId: agentSessionId });
 		} catch (error) {
 			notifyVoiceStartFailed(error);
 		}
-	}, [agentSessionId, enabled, setDismissed, setMinimized]);
+	}, [agentSessionId, enabled, setDismissed]);
 
 	const talkToDocument = useCallback(
 		async (path: string) => {
@@ -134,13 +135,12 @@ export function useVoiceAgentActions(session: Session | undefined): VoiceAgentAc
 	const talkToConductor = useCallback(async () => {
 		if (!enabled) return;
 		setDismissed(false);
-		setMinimized(false);
 		try {
 			await beginVoiceSession();
 		} catch (error) {
 			notifyVoiceStartFailed(error);
 		}
-	}, [enabled, setDismissed, setMinimized]);
+	}, [enabled, setDismissed]);
 
 	const endVoiceSession = useCallback(async () => {
 		await window.maestro.voice.stop().catch(() => undefined);
@@ -161,7 +161,7 @@ export function useVoiceAgentActions(session: Session | undefined): VoiceAgentAc
 		talkToConductor,
 		endVoiceSession,
 		showHud,
-		// Minimized only, matching `VoiceStatusIndicator`: `dismissed` is the close
+		// Minimized only, matching `VoiceDock`: `dismissed` is the close
 		// button, and it ends the session, so it is never a HUD worth restoring.
 		hudHidden: isVoiceSessionActive(state) && minimized,
 	};

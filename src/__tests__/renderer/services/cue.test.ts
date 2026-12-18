@@ -37,6 +37,7 @@ const mockCue = {
 	deleteYaml: vi.fn(),
 	savePipelineLayout: vi.fn(),
 	renamePipeline: vi.fn(),
+	setPipelinesEnabled: vi.fn(),
 	onActivityUpdate: vi.fn(),
 };
 
@@ -66,7 +67,8 @@ describe('cueService - read methods', () => {
 				'error',
 				'Cue getSettings error:',
 				undefined,
-				expect.any(Error)
+				// The renderer logger flattens an Error so it survives IPC and JSON.
+				expect.objectContaining({ name: 'Error', message: 'fail' })
 			);
 		});
 	});
@@ -166,7 +168,7 @@ describe('cueService - read methods', () => {
 		it('passes resolved value through', async () => {
 			mockCue.readYaml.mockResolvedValue('yaml content');
 			expect(await cueService.readYaml('/root')).toBe('yaml content');
-			expect(mockCue.readYaml).toHaveBeenCalledWith('/root');
+			expect(mockCue.readYaml).toHaveBeenCalledWith('/root', undefined);
 		});
 
 		it('passes through null when handler reports the file does not exist', async () => {
@@ -271,12 +273,26 @@ describe('cueService - write methods', () => {
 		mockCue.writeYaml.mockRejectedValue(new Error('IPC fail'));
 		const promptFiles = { 'p.md': 'content' };
 		await expect(cueService.writeYaml('/root', 'yaml', promptFiles)).rejects.toThrow('IPC fail');
-		expect(mockCue.writeYaml).toHaveBeenCalledWith('/root', 'yaml', promptFiles);
+		expect(mockCue.writeYaml).toHaveBeenCalledWith(
+			'/root',
+			'yaml',
+			promptFiles,
+			undefined,
+			undefined
+		);
 	});
 
-	it('deleteYaml - passes resolved boolean through', async () => {
-		mockCue.deleteYaml.mockResolvedValue(true);
-		expect(await cueService.deleteYaml('/root')).toBe(true);
+	it('writeYaml - forwards preserveForeign so the raw editor can opt out', async () => {
+		mockCue.writeYaml.mockResolvedValue({ changed: true, content: 'yaml' });
+		await cueService.writeYaml('/root', 'yaml', undefined, 'sess-1', { preserveForeign: false });
+		expect(mockCue.writeYaml).toHaveBeenCalledWith('/root', 'yaml', undefined, 'sess-1', {
+			preserveForeign: false,
+		});
+	});
+
+	it('deleteYaml - passes the resolved result through', async () => {
+		mockCue.deleteYaml.mockResolvedValue({ deleted: false, preservedForeign: 3 });
+		expect(await cueService.deleteYaml('/root')).toEqual({ deleted: false, preservedForeign: 3 });
 	});
 
 	it('deleteYaml - rethrows on error', async () => {
@@ -307,6 +323,18 @@ describe('cueService - write methods', () => {
 		// showing the old name with no indication the rename did not land.
 		mockCue.renamePipeline.mockRejectedValue(new Error('IPC fail'));
 		await expect(cueService.renamePipeline('Old', 'New')).rejects.toThrow('IPC fail');
+	});
+
+	it('setPipelinesEnabled - passes names and the switch, returns the result through', async () => {
+		const result = { subscriptionsUpdated: 2, rootsWritten: ['/p'], warnings: [] };
+		mockCue.setPipelinesEnabled.mockResolvedValue(result);
+		expect(await cueService.setPipelinesEnabled(['A', 'B'], false)).toEqual(result);
+		expect(mockCue.setPipelinesEnabled).toHaveBeenCalledWith(['A', 'B'], false);
+	});
+
+	it('setPipelinesEnabled - rethrows on error', async () => {
+		mockCue.setPipelinesEnabled.mockRejectedValue(new Error('IPC fail'));
+		await expect(cueService.setPipelinesEnabled(['A'], true)).rejects.toThrow('IPC fail');
 	});
 });
 

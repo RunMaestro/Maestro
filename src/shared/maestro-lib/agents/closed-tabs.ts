@@ -24,7 +24,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 
 import { MAX_CLOSED_TAB_HISTORY } from '../../closedTabHistory';
-import { MAX_PERSISTED_SESSION_LOGS } from '../../deferredSessionContent';
+import { trimPersistedLogs } from '../../deferredSessionContent';
 import { logger } from '../host';
 import { quarantineStoreFile, readStoreDocument, writeStoreDocument } from '../store/io';
 import type { ClosedTabRecord } from '../store/records';
@@ -57,8 +57,10 @@ export function closedTabsFile(syncDir: string, agentId: string): string {
 
 function capLogs(entry: ClosedTabRecord): ClosedTabRecord {
 	const logs = entry.tab.logs;
-	if (!Array.isArray(logs) || logs.length <= MAX_PERSISTED_SESSION_LOGS) return entry;
-	return { ...entry, tab: { ...entry.tab, logs: logs.slice(-MAX_PERSISTED_SESSION_LOGS) } };
+	if (!Array.isArray(logs)) return entry;
+	// Over the cap, tool and thinking rows go first (#2266).
+	const trimmed = trimPersistedLogs(logs as { source?: string }[]);
+	return trimmed === logs ? entry : { ...entry, tab: { ...entry.tab, logs: trimmed } };
 }
 
 /**
@@ -103,4 +105,30 @@ export async function archiveClosedTab(
 /** Delete an agent's archive with the agent. A missing file is fine. */
 export async function removeClosedTabArchive(syncDir: string, agentId: string): Promise<void> {
 	await fs.rm(closedTabsFile(syncDir, agentId), { force: true });
+}
+
+/**
+ * Take one entry off an agent's archive for a reopen: the entry the caller picks from the newest
+ * first list, and a function that writes the archive without it. Null when nothing matches.
+ */
+export async function takeClosedTab(
+	syncDir: string,
+	agentId: string,
+	pick: (archive: readonly ClosedTabRecord[]) => number
+): Promise<{ closed: ClosedTabRecord; commit: () => Promise<void> } | null> {
+	const file = closedTabsFile(syncDir, agentId);
+	const archive = await readClosedTabs(file);
+	const at = pick(archive);
+	if (at < 0 || at >= archive.length) return null;
+	const closed = archive[at];
+	return {
+		closed,
+		commit: async () => {
+			// Read again: another close may have landed while the reopen was planned.
+			const current = await readClosedTabs(file);
+			await writeStoreDocument(file, {
+				closedTabs: current.filter((entry) => entry.tab.id !== closed.tab.id),
+			});
+		},
+	};
 }

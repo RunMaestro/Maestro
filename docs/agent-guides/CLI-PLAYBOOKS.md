@@ -52,9 +52,10 @@ src/cli/
 │   ├── show-agent.ts
 │   ├── show-playbook.ts
 │   ├── status.ts
-│   ├── agent-test-run-on.ts   # Run on Test button (agent test-run-on)
+│   ├── agent-test-run-on.ts   # Model source Test button (agent test-run-on)
 │   ├── delegation-graph.ts    # Read the Delegation Graph (no app needed)
 │   ├── group-settings.ts      # Read a group's defaults; update-group-settings.ts writes them
+│   ├── run-group-lifecycle.ts # Run a group's Onboarding or Offboarding prompt now
 │   ├── models-*.ts            # manage, assign, run, status, index, proxy, server, tiers, config, runtimes, endpoints
 │   ├── search.ts              # Search past work: text, or --semantic
 │   ├── stats.ts               # stats, and stats models (the Models tab as data)
@@ -71,7 +72,7 @@ src/cli/
 │   ├── maestro-bridge-errors.ts # MaestroNotRunningError / UnsupportedCommandError / CommandTimeoutError (no imports)
 │   ├── session-command.ts   # Shared helpers for desktop-driving commands (see below)
 │   ├── agent-setting-flags.ts # The per-agent setting flags shared by create-agent, update-agent, update-group-settings
-│   ├── peer-flags.ts        # --peer / --peer-note / --remove-peer / --group-peers / --worktree-peers
+│   ├── peer-flags.ts        # --peer / --peer-note / --remove-peer / the grant flags (PEER_GRANT_FLAGS)
 │   ├── playbooks.ts         # Playbook file management
 │   └── storage.ts           # Electron Store file reader + SSH remote helpers
 ├── utils/                  # Argument parsing shared by commands
@@ -91,6 +92,7 @@ Note: `run-playbook.ts` is the file name, but the command is registered under th
 - `sendBridgeCommand<T>(payload, responseType, json, timeoutMs?)` - one round trip for a verb that needs the reply's fields. A transport failure exits with its own code (see Exit codes and failures below), and a reply the app marked `success: false` exits with its error, so the caller only ever reads a reply that succeeded. `s1`, `voice`, `models` and `group-settings` are built on it.
 - `failFromError(error, json)` - the one spelling of `catch (error) { ... }`: prints the error and exits with `exitCodeForError(error)`.
 - `resolveAgentOrFail(agentId, json)` - resolve-or-exit helper.
+- `resolveAgentOrActive(agentHint, whose)` - `--agent` when given, else the agent the desktop has selected (`readActiveAgentId()`), never the first stored agent; throws `No active agent recorded. Pass --agent <id> to say <whose>.` when neither names one. Use it for a verb that acts on what the user is looking at (a composer, the tab on screen): `browser-pick`, `browser-picks`, `browser-viewport`, and the `active` keyword of `resolveTabEntry`.
 - `resolveTabEntry(tabId, agentHint?)` - resolve one desktop tab via `list_desktop_sessions` and return its whole `DesktopTabEntry` (`src/shared/desktopTabs.ts`). Accepts an exact ID, a unique prefix, or the literal `active` - the tab that `agentHint`'s agent has selected, or the desktop's focused agent (`readActiveAgentId()`) when no hint is given. Use it rather than matching IDs yourself: a verb that has to read before it writes (`tab show`, `tab thinking cycle`) gets the current settings from the same call that resolved the tab, instead of a second round trip or a value the caller guessed.
 - `resolveTabOwner(tabId, agentHint?)` - thin wrapper over `resolveTabEntry` for the verbs that only need `{ agentId, tabId }`.
 
@@ -106,7 +108,7 @@ Do NOT re-implement the withMaestroClient + sendCommand + JSON/text + exit boile
 | `3`   | `NotRunning`   | The desktop app is not running or not reachable                                                         |
 | `4`   | `Unsupported`  | The running app is an older build without the command                                                   |
 | `5`   | `Timeout`      | The app was reachable and did not answer in time                                                        |
-| `6`   | `Refused`      | A switch or a budget declined the request (System One off, a task switched off). Do not retry           |
+| `8`   | `Refused`      | A switch or a budget declined the request (System One off, a task switched off). Do not retry           |
 | `7`   | `NoAnswer`     | It ran and has no answer (engine failed, a task unavailable, a long job incomplete)                     |
 | `130` | `Interrupted`  | The operator pressed Ctrl+C                                                                             |
 
@@ -233,7 +235,7 @@ maestro-cli show agent <id> [--show-secrets] [--json]
 
 - `effectiveEnv` is `resolveAgentEnvironment()` (`src/shared/agentEnvironment.ts`) over the global, agent (or tab session) and gateway layers: every variable the agent is spawned with, the layer that won (`source`), and the layers it overrode (`shadowedBy`). `parkedEnvVars` are the variables switched off with `update-agent --env-park`.
 - Values whose key `isSecretEnvKey()` flags (and the same keys in `customEnvVars`) are masked with `maskEnvValue()` unless `--show-secrets` is passed, as `settings list` does.
-- Reads the stored agent. It also prints the resolved peer roster (`peers`), the Run on target (`runOn`, `runOnSpec`) and each tier with where it came from.
+- Reads the stored agent. It also prints the resolved peer roster (`peers`), the model source (`runOn`, `runOnSpec`) and each tier with where it came from.
 
 ### `show playbook <id>`
 
@@ -357,15 +359,17 @@ Response format:
 Remove orphaned playbooks for deleted sessions.
 
 ```bash
-maestro-cli clean playbooks [--dry-run] [--json]
+maestro-cli clean playbooks [--dry-run] [--force] [--json]
 ```
+
+A playbook is an orphan when its agent is not in the list `readSessions()` returns, so the command refuses (exit 1, nothing removed, `--dry-run` included) when that list cannot be believed: no agents at all (`--force` overrides this one), or a custom Storage Location the bootstrap file names that `resolveSyncDir()` fell back from, which `getSyncDirFallbackReason()` in `src/cli/services/storage.ts` reports (`--force` does not override this one). A command that deletes on the agent list must make the same check.
 
 ### `create-agent <name>`
 
 Create a new agent in the running Maestro desktop app via WebSocket (`withMaestroClient`). Sends a `create_session` message with optional config fields that flow through the full IPC pipeline (messageHandlers → CallbackRegistry → web-server-factory → preload → useRemoteIntegration → useAppRemoteEventListeners).
 
 ```bash
-maestro-cli create-agent <name> -d <cwd> [-t <type>] [-g <group-id>] [--nudge <msg>] [--new-session-message <msg>] [--custom-path <path>] [--custom-args <args>] [--env KEY=VALUE]... [--model <model>] [--effort <level>] [--context-window <size>] [--provider-path <path>] [--ssh-remote <id>] [--ssh-cwd <path>] [--json]
+maestro-cli create-agent <name> -d <cwd> [-t <type>] [-g <group-id>] [--nudge <msg>] [--new-session-message <msg>] [--custom-path <path>] [--custom-args <args>] [--env KEY=VALUE]... [--model <model>] [--effort <level>] [--context-window <size>] [--provider-path <path>] [--ssh-remote <id-or-name>] [--ssh-cwd <path>] [--json]
 ```
 
 Options:
@@ -374,8 +378,8 @@ Options:
 - `--type <type>` - Agent type, validated against `AGENT_IDS` (default: `claude-code`)
 - `--env KEY=VALUE` - Repeatable environment variable; parsed into a `Record<string, string>`
 - `--context-window <size>` - Validated as positive integer
-- `--ssh-remote <id>` + `--ssh-cwd <path>` - Builds `sessionSshRemoteConfig` for remote execution
-- `--run-on`, `--run-on-context`, `--gateway-url` - Where the model runs and the gateway, checked like the `update-agent` flags
+- `--ssh-remote <id-or-name>` + `--ssh-cwd <path>` - Builds `sessionSshRemoteConfig` for remote execution; a name or an ID prefix resolves to the remote's ID, and an unknown remote is refused with exit 1
+- `--model-source`, `--model-source-context`, `--gateway-url` - Where the model runs and the gateway, checked like the `update-agent` flags
 - `--peer`, `--peer-note`, `--group-peers`, `--worktree-peers` - Peers, read by `readPeerFlags()` (`services/peer-flags.ts`) and written after the create by the same `update_session_config` message `update-agent --peer` sends, so one applier owns the rules. `create-agent` has no `--remove-peer` (a new agent has no row to remove), `--tier`, `--background-requests`, `--system-one` or `--proxy-mode`: set those with `update-agent` afterwards. `src/__tests__/prompts/maestroCliPrompt.test.ts` pins this, so adding one fails the test on purpose and the agent-facing map gets updated with it.
 - `--type` lists `PICKABLE_AGENT_IDS` in its help; `--model auto` is the model router.
 
@@ -411,9 +415,9 @@ maestro-cli update-agent <agent-id> [setting flags: --nudge --model --effort --e
 
 The setting flags are read by `buildConfigPatch()` (`services/agent-setting-flags.ts`), shared with `update-group-settings`, and ride one `update_session_config` message. The renderer applies the patch with the validators the Edit Agent dialog saves with, so a flag and a click cannot store different things:
 
-- `--proxy-mode <off|passthrough|compress|compress-early>`, `--gateway-url`, `--run-on`, `--run-on-context`, `--tier <tier=target>` (repeatable), `--background-requests <target|none>`, `--system-one <on|off>`, and `--model auto` are the Models tab.
+- `--proxy-mode <off|passthrough|compress|compress-early>`, `--gateway-url`, `--model-source`, `--model-source-context`, `--tier <tier=target>` (repeatable), `--background-requests <target|none>`, `--system-one <on|off>`, and `--model auto` are the Models tab.
 - `--retry-on-availability`, `--retry-on-token-exhaustion`, `--codex-auto-reset` (`true|false|default`), `--additional-dir <path[:rw]>`, `--clear-additional-dirs`, `--env-park KEY`, `--env-unpark KEY` and `--share-history-to-project-dir` are applied by `applyAgentConfigExtras()` in `src/shared/agentConfigExtras.ts`, over `setKeysParked()` (`src/shared/parkedRecords.ts`) and `normalizeAdditionalDirectories()`. `default` writes `null`, which the patch reads as "drop the choice" (the retries are on by default, which is why it is not `false`).
-- `--peer`, `--peer-note`, `--remove-peer`, `--group-peers`, `--worktree-peers` are the Peers tab (`peerAgentEdits` in the same patch). `--peer x:none` excludes a peer from a grant; `--remove-peer x` deletes the row.
+- `--peer`, `--peer-note`, `--remove-peer`, `--group-peers`, `--worktree-peers`, `--sub-lead-peers`, `--lead-peers`, `--all-peers` are the Peers tab (`peerAgentEdits` in the same patch). `--peer x:none` excludes a peer from a grant; `--remove-peer x` deletes the row.
 - `--json` reports the patch it sent, not the stored result. Read the result with `show agent <id> --json`.
 
 - `--group <id>` sends a `move_session_to_group` message (reuses the same write path as drag-and-drop in the Left Bar). Pass `none`, `null`, or `""` to ungroup. Supports partial group IDs via `resolveGroupId()`.
@@ -441,7 +445,7 @@ maestro-cli models verify <model-id> [--json]
 - All six run in the desktop over the WS bridge (`local_models_list`, `local_models_download`, `local_models_pause`, `local_models_cancel`, `local_models_remove`, `local_models_verify`, handlers in `src/main/web-server/handlers/messageHandlers/localModels.ts`) through the same `src/main/local-models/service.ts` functions as the `localModels:*` IPC channels the Settings -> Local Models rows call. A download started from the CLI is the same job the app shows progress for; a second `install` of a running download joins it.
 - `list` groups with `groupLocalModelsForLibrary()` (`src/shared/local-models/library.ts`), the same grouping the Library draws, and prints each model's `goodAt` line and role badges. `--fit` sends `fit: true`; the desktop adds its hardware profile (`resolveHardwareProfile()`) to the reply and the CLI runs the shared `modelFit()` on it, so a row and the CLI cannot disagree. The CLI hides nothing: the "too large" toggle is a view filter.
 - `add-hf` (`local_models_hf_add`) and `remove-hf` (`local_models_hf_remove`) call `addHuggingFaceModel()` / `removeUserLocalModel()` in `src/main/local-models/user-models.ts`, the functions behind the Library's Add from Hugging Face card and a row's Remove from Library. `add-hf` makes one request to Hugging Face's API and downloads nothing; `--dry-run` calls `previewHuggingFaceModel()` and saves nothing. A refusal (no such repo, a gated repo, a file with no reported SHA-256) comes back as `success: false` with its sentence. `remove-hf` applies the same in-use guard as `remove`.
-- The `models` group has a `preAction` hook, `loadUserLocalModels()` (`src/cli/services/storage.ts`), which reads `local-models-user.json` from the data folder into the CLI's catalog, so `install`, `remove`, `verify` and `assign` accept a user model's id.
+- The `models` group has a `preAction` hook, `loadUserLocalModels()` (`src/cli/services/local-model-settings.ts`), which reads `local-models-user.json` from the data folder into the CLI's catalog, so `install`, `remove`, `verify` and `assign` accept a user model's id.
 - Ids are checked against the shared catalog before the bridge opens. `install` refuses a `pending` model (one this build cannot run), matching the Settings row, which offers no Download button for it. It waits up to two hours for the job to settle; if the wait ends, the download keeps running in the app.
 - `pause` and `cancel` are the row's Pause and Cancel buttons (`pauseLocalModel()` / `cancelLocalModel()`). `pause` keeps the partial file; there is no `resume` verb because `install` is the same call the Resume button makes. `cancel` deletes everything the job wrote, the partial file of a paused download included, and leaves an installed model alone (that is `remove`). Both answer `paused: false` / `cancelled: false` with exit code 0 when nothing was downloading: that is an answer, not a failure.
 - `remove` refuses a model whose EFFECTIVE assignment (`tasksUsingLocalModel()`) is a task, naming the tasks, until `--force`; Settings shows the same warning inline. Voice usage is reported but does not block, as in Settings.
@@ -452,7 +456,8 @@ maestro-cli models verify <model-id> [--json]
 Which source each Local Models task runs on. Implemented in `src/cli/commands/models-assign.ts`.
 
 ```bash
-maestro-cli models assign <task-id> <off|utility-agent|local:<model-id>|endpoint:<endpoint>:<model>> [--json]
+maestro-cli models assign <task-id> <off|agent-model|housekeeping-model|system-one|local:<model-id>|endpoint:<endpoint>:<model>> [--json]
+maestro-cli models map [agent|housekeeping|refusal <provider[:<agent-id>[:<model>]]|local:<model-id>|endpoint:<endpoint>:<model>>] [--json]
 maestro-cli models tasks [--json]
 ```
 
@@ -463,7 +468,7 @@ maestro-cli models tasks [--json]
 
 Implemented in `src/cli/commands/models-proxy.ts`. Both are one WS round trip to the desktop and change nothing.
 
-- `status` (`local_models_proxy_status`) prints `getTokenProxyReport()`, the same report `localModels:proxy:report` returns and Settings -> Models -> Gateway draws: whether the proxy is listening and on which port, the agents on it with their mode, requests, tokens saved and average added latency for the last 30 days (in all and per agent), and the blocks it last shortened, each with the hash `block` takes. `--json` prints the whole report. Exit code is non-zero only when the proxy could not start (its port is held by another program); not set up and stopped are not failures.
+- `status` (`local_models_proxy_status`) prints `getTokenProxyReport()`, the same report `localModels:proxy:report` returns and Settings -> Models -> Gateway draws: whether the proxy is listening and on which port, the agents on it with their mode, requests, tokens saved and average added latency for the last 30 days (in all and per agent), the blocks it last shortened, each with the hash `block` takes, and `readOpportunities`: the re-reads and source outlines it observed and did not apply (potential only, process lifetime, redacted previews, never added to the totals above). `--json` prints the whole report. Exit code is non-zero only when the proxy could not start (its port is held by another program); not set up and stopped are not failures.
 - `block <hash>` (`local_models_proxy_block`) prints `readTokenProxyBlock(hash)`: a unified diff of what the agent sent against what was sent in its place, both read from the content-addressed cache under `userData/proxy-cache/`. `--original` and `--compressed` print one side alone, for piping. The app checks the hash with `isContentHash()` before it is used as a path. Exit code is non-zero for a hash the cache holds no compressed block for.
 - An agent's mode is not set here. `update-agent --proxy-mode <off|passthrough|compress|compress-early>` rides `update_session_config` as `tokenProxyMode`, and the renderer applies it with `setAgentTokenProxyMode()` (`src/renderer/services/agentGateway.ts`), the function the Gateway table's select calls: `passthrough` and `compress` point the agent's gateway at the proxy and store the mode, `off` clears that gateway. It cannot be combined with `--gateway-url`, because the mode chooses the URL. Read it back with `show agent <id> --json` (`tokenProxyMode`; `null` is the default, passthrough).
 
@@ -505,7 +510,7 @@ Runs a text task through its assignment, or the two file and repository forms be
 maestro-cli models run <task-id> --input <text> [--system <text>] [--max-tokens <n>] [--json]
 ```
 
-- Exit codes follow the split `s1 route` uses: `6` when the task is switched off or assigned to the Utility Agent (nothing local will answer; do not retry), `7` when the task ran and could not answer (unavailable, cancelled, no changes), `2` for a bad invocation, `3`/`4`/`5` for the app.
+- Exit codes follow the split `s1 route` uses: `6` when the task is switched off or follows a Model Map slot on a provider agent (nothing local will answer; do not retry), `7` when the task ran and could not answer (unavailable, cancelled, no changes), `2` for a bad invocation, `3`/`4`/`5` for the app.
 
 ### `models server status|start|stop|set|key`
 
@@ -515,11 +520,11 @@ The Maestro model server (`llama-server`), the card in Settings -> Models -> Sou
 maestro-cli models server status [--json]
 maestro-cli models server start [--json]
 maestro-cli models server stop [--json]
-maestro-cli models server set [--bind local|network] [--max-models <n>] [--rotate-key] [--build default|cpu|cuda|rocm] [--json]
+maestro-cli models server set [--bind local|network] [--max-models <n>] [--rotate-key] [--start-on-launch on|off] [--build default|cpu|cuda|rocm] [--json]
 maestro-cli models server key [--json]
 ```
 
-- `start` and `stop` wait until the server answers or exits. A running server restarts to apply any `set`. `--bind network` needs the key; `--rotate-key` invalidates whatever used the old one.
+- `start` and `stop` wait until the server answers or exits. A running server restarts to apply any `set`. `--bind network` needs the key; `--rotate-key` invalidates whatever used the old one. `start` turns start-on-launch on and `stop` turns it off, so a server left running starts again with Maestro; `--start-on-launch` changes only that and restarts nothing.
 - `status` exits non-zero only when the server is `failed` (could not start, or crashed repeatedly); a stopped server is not a failure. `key` prints the key a harness sends, made on first use.
 
 ### `models tiers list|options|suggest|set|reset`
@@ -534,7 +539,7 @@ maestro-cli models tiers set <harness> <low|medium|high> <default|provider|provi
 maestro-cli models tiers reset <harness> [--tier <tier>] [--json]
 ```
 
-- `list`, `set`, `reset` and `suggest --apply` read and write the `harnessTierDefaults` setting in the settings file, so they work with Maestro closed and the watcher reloads every window. `options` and `suggest` ask the desktop, which owns the agent detector and the Run on sources.
+- `list`, `set`, `reset` and `suggest --apply` read and write the `harnessTierDefaults` setting in the settings file, so they work with Maestro closed and the watcher reloads every window. `options` and `suggest` ask the desktop, which owns the agent detector and the model sources.
 - They check and store through the helpers the Tier defaults table uses (`parseTierTargetSpec()`, `parseTierTargetEdit()`, `withHarnessTierDefault()`, `suggestHarnessTierDefaults()` in `src/shared/modelTiers.ts`), so the CLI cannot save a target the table would refuse. `default` clears a tier. Each tier prints the layer it came from (Harness default or Built-in).
 
 ### `models config show|set`
@@ -550,7 +555,7 @@ Both read and write the settings file, so they work with Maestro closed. The val
 
 ### `agent test-run-on <agent-id>`
 
-The Run on picker's Test button. Implemented in `src/cli/commands/agent-test-run-on.ts`. One WS round trip to `testAgentRunOn()` (`src/main/local-models/run-on-test.ts`), which sends one short read-only turn through the agent's own harness on its STORED Run on target. Only the agent id is sent, so there is no way to test an unsaved draft from the CLI: write the target with `update-agent --run-on`, then test it. A Provider target has nothing to test and is refused. Its outer timeout is long enough for the model server to start and a cold model to load; the app applies its own budget to each step and answers with the reason when one runs out.
+The model source picker's Test button. Implemented in `src/cli/commands/agent-test-run-on.ts`. One WS round trip to `testAgentRunOn()` (`src/main/local-models/run-on-test.ts`), which sends one short read-only turn through the agent's own harness on its STORED model source. Only the agent id is sent, so there is no way to test an unsaved draft from the CLI: write the target with `update-agent --model-source`, then test it. A Provider target has nothing to test and is refused. Its outer timeout is long enough for the model server to start and a cold model to load; the app applies its own budget to each step and answers with the reason when one runs out.
 
 ### `s1` (System One)
 
@@ -562,7 +567,7 @@ maestro-cli s1 set engine off|jev-cloud|openjev|local-judge [--url <url>] [--mod
 maestro-cli s1 set timeout <ms> | fail-policy <task> open|closed|default | keep-inputs on|off | agents on|off | budget [<usd>] [--per-agent <usd|none>]
 pbpaste | maestro-cli s1 key set [--engine jev-cloud|openjev]
 maestro-cli s1 key clear [--engine jev-cloud|openjev]
-maestro-cli s1 ledger [--task <task>] [--outcome <outcome>] [--since <time>] [--limit <n>] [--json]
+maestro-cli s1 ledger [--task <task>] [--outcome <outcome>] [--text <text>] [--since <time>] [--limit <n>] [--json]
 maestro-cli s1 usage [--agent <id>] [--since <time>] [--json]
 maestro-cli s1 route "<prompt>" [--agent <id>] [--correct <low|medium|high>] [--json]
 maestro-cli s1 yes "<question>" -s <text> | pick "<question>" "a=desc,b=desc" | rate "<question>" "low,...,high" | ask | rank | batch
@@ -586,7 +591,7 @@ maestro-cli voice input list | set <device-id|default>
 maestro-cli voice providers list | set <stt|tts|brain|realtime> <provider-id> | set pipeline <cascade|realtime>
 maestro-cli voice voices list | set <voice-id> | preview [<voice-id>] [--text <text>]
 pbpaste | maestro-cli voice credentials set <openai|elevenlabs|anthropic>   # also: list, test, clear
-maestro-cli voice devices list|rename|revoke|forget|revoke-all|disconnect|discovery|test-connection
+maestro-cli voice devices list|rename|revoke|forget|revoke-all|disconnect|discovery|test-connection|turn-credential status|set|clear
 maestro-cli voice wake-phrase list | set <agent> <phrase> | clear <agent>
 maestro-cli voice wake record|stop|add|undo|clear-background|train|status|list|remove|test
 ```
@@ -601,7 +606,7 @@ maestro-cli voice wake record|stop|add|undo|clear-background|train|status|list|r
 
 ### `stats` and `stats models`
 
-Implemented in `src/cli/commands/stats.ts`. Both are one WS round trip to the desktop, which owns the open stats database. `stats [--range <r>]` is the aggregated dashboard; `stats models [--range <r>]` is the Models tab as data, from `readModelUsage()` (`src/main/local-models/model-usage.ts`) over `getModelUsage()`: what every model other than a provider's own did, by source and task, the Run on agents, System One, and what the token proxy saved. `--range` is `day|week|month|quarter|year|all` (default `week`). `stats-query "<sql>"` runs a read-only query; it is enforced read-only in the main process.
+Implemented in `src/cli/commands/stats.ts`. Both are one WS round trip to the desktop, which owns the open stats database. `stats [--range <r>]` is the aggregated dashboard; `stats models [--range <r>]` is the Models tab as data, from `readModelUsage()` (`src/main/local-models/model-usage.ts`) over `getModelUsage()`: what every model other than a provider's own did, by source and task, the agents on a model source, System One, and what the token proxy saved. `--range` is `day|week|month|quarter|year|all` (default `week`). `stats-query "<sql>"` runs a read-only query; it is enforced read-only in the main process.
 
 ### `delegation graph`
 
@@ -626,6 +631,8 @@ maestro-cli open group-settings --group <group-id>
 - The read needs no app. The write is one `update_group_settings` message: the renderer owns the group list and the validator the dialog saves with, so the flags are the `update-agent` ones (`buildConfigPatch()`, `readPeerFlags()`) and the app builds the profile. The CLI then reads the group back, because an older app would drop a field it does not know.
 - Profile only is the default. `--publish` also writes THIS call's diff into the group's existing agents by the dialog's "Update N agents" rules (`summarizeGroupDefaultsDiff()`), and has no undo on the CLI, so it asks on a terminal or needs `--yes`.
 - `create-agent --group` seeds a new agent from the profile (`seedRemoteCreate()`); `--no-group-defaults` skips it.
+- The `--onboarding*` and `--offboarding*` flags ride the same message as a `lifecyclePatch` (`readLifecycleFlags()`, checked by `groupLifecycleProblem()` in `src/shared/groupLifecycle.ts`). They are not defaults: never copied into an agent, never published, untouched by `--clear`. `group-settings --json` reads them back as `lifecycle`.
+- `run-group-lifecycle <group> <onboarding|offboarding> --agent <agent>` (`src/cli/commands/run-group-lifecycle.ts`) sends a `runLifecycle` request on the same message; it writes nothing, cannot ride with a write, and calls `runGroupLifecycleNow()`, the runner behind the dialog's "Run now". An Offboarding run removes nothing.
 - `open group-settings --group` has `groupRequired` on its `UI_SURFACES` entry and no hotkey: a global chord has no group to act on.
 - `open agent-settings --agent <id> [--tab <tab>]` opens Edit Agent the same way. Its entry has `agentClick`, which makes `--agent` valid and required, and its tabs come from `AGENT_SETTINGS_TAB_IDS` (`src/shared/agentSettingsTabs.ts`), the list the form's own strip is built from. The bridge handler refuses an agent that is gone (`getSessions`), because the renderer would open nothing and say nothing.
 
@@ -802,7 +809,6 @@ readGroups(): Group[]
 readSettings(): SettingsStore
 readAgentConfigs(): Record<string, Record<string, unknown>>
 readHistory(projectPath?, sessionId?): HistoryEntry[]
-readHistoryPaginated(options?): PaginatedResult<HistoryEntry>
 addHistoryEntry(entry: HistoryEntry): void
 
 resolveAgentId(partialId: string): string   // throws on ambiguous/not found
@@ -1130,3 +1136,14 @@ Machine-parseable output format. Each line is a complete JSON object. Used when 
 | Agent IDs           | `src/shared/agentIds.ts`                                                                                       |
 | CLI activity        | `src/shared/cli-activity.ts`                                                                                   |
 | Prompt templates    | `src/prompts/`                                                                                                 |
+
+## Commonly-reimplemented functions: CLI verbs
+
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Paths, files, and strings
+
+- **Reading standard input in a CLI verb:** `readStdinText()`, `readStdinIfReady(timeoutMs?)`, `isStdinTerminal()` in `src/cli/services/stdin.ts` (never a bare `fs.readFileSync(0)` for input nobody was told to pipe)
+- **The per-agent setting flags of a CLI verb (`--model`, `--env`, `--tier`, ...):** `buildConfigPatch()`, `buildSshPatch()`, `hasSshFlags()` in `src/cli/services/agent-setting-flags.ts`; peers in `peer-flags.ts`
+- **A yes/no question on the terminal in a CLI verb:** `confirmOnTerminal(question)`, `canPrompt()` in `src/cli/utils/confirm.ts` (asks only when both ends are a terminal; a script passes `--yes`)
+- **A bridge round trip in a CLI verb (send, read the reply, exit with the right code):** `sendBridgeCommand()`, `failCommand(message, json?, code?)` in `src/cli/services/session-command.ts` (never another private `fail()` / `send()`)

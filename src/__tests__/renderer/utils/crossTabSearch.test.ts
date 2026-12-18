@@ -44,6 +44,24 @@ describe('searchTabsMessages', () => {
 		expect(result.tabs[1].matches.map((m) => m.logId)).toEqual(['c']);
 	});
 
+	it('newestFirst scans a tab from its last message, so a cap keeps the newest', () => {
+		const tabs = [
+			createMockAITab({
+				id: 't1',
+				logs: [
+					log({ id: 'old', text: 'widget one' }),
+					log({ id: 'mid', text: 'widget two' }),
+					log({ id: 'new', text: 'widget three' }),
+				],
+			}),
+		];
+		const capped = searchTabsMessages(tabs, 'widget', { maxPerTab: 2, newestFirst: true });
+		expect(capped.tabs[0].matches.map((m) => m.logId)).toEqual(['new', 'mid']);
+		expect(capped.truncated).toBe(true);
+		const oldestFirst = searchTabsMessages(tabs, 'widget', { maxPerTab: 2 });
+		expect(oldestFirst.tabs[0].matches.map((m) => m.logId)).toEqual(['old', 'mid']);
+	});
+
 	it('omits tabs with no matches entirely', () => {
 		const tabs = [
 			createMockAITab({ id: 't1', logs: [log({ id: 'a', text: 'nothing here' })] }),

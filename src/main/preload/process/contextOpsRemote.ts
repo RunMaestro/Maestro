@@ -1,15 +1,8 @@
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from '../ipc-helpers';
 import type { TabContextOpRequest, TabContextOpResult } from '../../../shared/tabContextOps';
 
 type TabContextOpListener = (request: TabContextOpRequest, responseChannel: string) => void;
-
-/** Subscribe to one context-operation channel; returns the unsubscribe. */
-function subscribe(channel: string, callback: TabContextOpListener): () => void {
-	const handler = (_: unknown, request: TabContextOpRequest, responseChannel: string) =>
-		callback(request, responseChannel);
-	ipcRenderer.on(channel, handler);
-	return () => ipcRenderer.removeListener(channel, handler);
-}
 
 /**
  * The AI tab overlay menu's context items reached remotely (`maestro-cli tab
@@ -22,7 +15,7 @@ export function createContextOpsRemoteApi() {
 	return {
 		/** Context: Merge Into. */
 		onRemoteMergeContext: (callback: TabContextOpListener): (() => void) =>
-			subscribe('remote:mergeContext', callback),
+			subscribeIpc('remote:mergeContext', callback),
 
 		sendRemoteMergeContextResponse: (responseChannel: string, result: TabContextOpResult): void => {
 			ipcRenderer.send(responseChannel, result);
@@ -30,7 +23,7 @@ export function createContextOpsRemoteApi() {
 
 		/** Context: Send to Agent. */
 		onRemoteTransferContext: (callback: TabContextOpListener): (() => void) =>
-			subscribe('remote:transferContext', callback),
+			subscribeIpc('remote:transferContext', callback),
 
 		sendRemoteTransferContextResponse: (
 			responseChannel: string,
@@ -41,9 +34,20 @@ export function createContextOpsRemoteApi() {
 
 		/** Context: Compact. */
 		onRemoteSummarizeContext: (callback: TabContextOpListener): (() => void) =>
-			subscribe('remote:summarizeContext', callback),
+			subscribeIpc('remote:summarizeContext', callback),
 
 		sendRemoteSummarizeContextResponse: (
+			responseChannel: string,
+			result: TabContextOpResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/** The read-only continuity preview (`maestro-cli tab continuity`). */
+		onRemoteContinuityPreview: (callback: TabContextOpListener): (() => void) =>
+			subscribeIpc('remote:continuityPreview', callback),
+
+		sendRemoteContinuityPreviewResponse: (
 			responseChannel: string,
 			result: TabContextOpResult
 		): void => {

@@ -13,47 +13,29 @@ import type { ToolType, ProcessConfig } from '../types';
 import type { InlineWizardMessage } from '../hooks/batch/inlineWizard/types';
 import type { ExistingDocument as BaseExistingDocument } from '../utils/existingDocsDetector';
 import { logger } from '../utils/logger';
-import { extractGrokTextFromJsonl, GROK_WIZARD_DISCOVERY_ARGS } from '../utils/grokWizard';
+import { readGrokWizardOutput, GROK_WIZARD_DISCOVERY_ARGS } from '../utils/grokWizard';
 import {
 	parseStructuredOutput,
 	getConfidenceColor,
 } from '../components/Wizard/services/wizardPrompts';
 
-let cachedWizardInlineIteratePrompt: string | null = null;
-let cachedWizardInlineNewPrompt: string | null = null;
-let inlineWizardConversationPromptsLoaded = false;
+import { getPrompt, loadPromptIds } from './promptCache';
+
+const INLINE_WIZARD_CONVERSATION_PROMPT_IDS = [
+	'wizard-inline-iterate',
+	'wizard-inline-new',
+] as const;
 
 export async function loadInlineWizardConversationPrompts(force = false): Promise<void> {
-	if (inlineWizardConversationPromptsLoaded && !force) return;
-
-	const [iterateResult, newResult] = await Promise.all([
-		window.maestro.prompts.get('wizard-inline-iterate'),
-		window.maestro.prompts.get('wizard-inline-new'),
-	]);
-
-	if (!iterateResult.success) {
-		throw new Error(`Failed to load wizard-inline-iterate prompt: ${iterateResult.error}`);
-	}
-	if (!newResult.success) {
-		throw new Error(`Failed to load wizard-inline-new prompt: ${newResult.error}`);
-	}
-	cachedWizardInlineIteratePrompt = iterateResult.content!;
-	cachedWizardInlineNewPrompt = newResult.content!;
-	inlineWizardConversationPromptsLoaded = true;
+	await loadPromptIds(INLINE_WIZARD_CONVERSATION_PROMPT_IDS, force);
 }
 
 function getWizardInlineIteratePrompt(): string {
-	if (!inlineWizardConversationPromptsLoaded || cachedWizardInlineIteratePrompt === null) {
-		return '';
-	}
-	return cachedWizardInlineIteratePrompt;
+	return getPrompt('wizard-inline-iterate');
 }
 
 function getWizardInlineNewPrompt(): string {
-	if (!inlineWizardConversationPromptsLoaded || cachedWizardInlineNewPrompt === null) {
-		return '';
-	}
-	return cachedWizardInlineNewPrompt;
+	return getPrompt('wizard-inline-new');
 }
 
 /**
@@ -83,6 +65,7 @@ import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
 } from '../../shared/claudeTokenMode';
+import { buildCrewPlaybookDiscoveryAddendum } from '../../shared/crew/crewPlaybookPrompt';
 
 /**
  * Structured response format expected from the agent.
@@ -155,8 +138,11 @@ export interface InlineWizardConversationConfig {
 	sessionCustomEnvVars?: Record<string, string>;
 	/** Custom model ID (overrides agent-level) */
 	sessionCustomModel?: string;
+	sessionCustomEffort?: string;
 	/** The agent's Claude token source, so a TUI agent's wizard runs through maestro-p */
 	sessionClaudeTokenSource?: ClaudeTokenSourceFields;
+	/** Whether to tailor discovery for a Crew-compatible Auto Run Playbook */
+	crewCompatible?: boolean;
 }
 
 /**
@@ -173,6 +159,10 @@ export interface InlineWizardConversationSession {
 	projectName: string;
 	/** The generated system prompt */
 	systemPrompt: string;
+	/** Base system prompt without optional Crew discovery addendum */
+	baseSystemPrompt?: string;
+	/** Whether Crew-compatible Auto Run Playbook mode is active on this session */
+	crewCompatible?: boolean;
 	/** Whether the session is active */
 	isActive: boolean;
 	/** SSH remote configuration (for remote execution) */
@@ -189,6 +179,7 @@ export interface InlineWizardConversationSession {
 	sessionCustomEnvVars?: Record<string, string>;
 	/** Custom model ID */
 	sessionCustomModel?: string;
+	sessionCustomEffort?: string;
 	/** The agent's Claude token source, so a TUI agent's wizard runs through maestro-p */
 	sessionClaudeTokenSource?: ClaudeTokenSourceFields;
 }
@@ -226,9 +217,8 @@ export const READY_CONFIDENCE_THRESHOLD = 80;
 
 /**
  * Suffix appended to each user message to remind the agent about JSON format.
- * Keep discovery turns bounded: unbounded tool loops (especially agents that emit
- * no tool events on stdout, like Grok) leave the wizard UI stuck on the last
- * thought/text with isWaiting true until the process finally exits.
+ * Keep discovery turns bounded so tool loops cannot leave the wizard waiting
+ * indefinitely. The launch request also carries Grok's read-only intent.
  */
 const STRUCTURED_OUTPUT_SUFFIX = `
 
@@ -248,7 +238,7 @@ function generateWizardSessionId(): string {
  * @param config Configuration including mode, project info, and existing docs
  * @returns The complete system prompt for the agent
  */
-export function generateInlineWizardPrompt(config: InlineWizardConversationConfig): string {
+function generateBaseInlineWizardPrompt(config: InlineWizardConversationConfig): string {
 	const { mode, projectName, directoryPath, goal, existingDocs, autoRunFolderPath } = config;
 
 	// Select the base prompt based on mode
@@ -308,6 +298,30 @@ export function generateInlineWizardPrompt(config: InlineWizardConversationConfi
 	return prompt;
 }
 
+export function generateInlineWizardPrompt(config: InlineWizardConversationConfig): string {
+	const basePrompt = generateBaseInlineWizardPrompt(config);
+	if (config.crewCompatible) {
+		return `${basePrompt}\n\n${buildCrewPlaybookDiscoveryAddendum()}`;
+	}
+	return basePrompt;
+}
+
+/**
+ * Syncs an existing conversation session's system prompt when the user toggles
+ * Crew-compatible Auto Run Playbook mode mid-discovery.
+ */
+export function applyCrewCompatibleToSession(
+	session: InlineWizardConversationSession,
+	crewCompatible: boolean
+): void {
+	const base = session.baseSystemPrompt ?? session.systemPrompt;
+	session.baseSystemPrompt = base;
+	session.crewCompatible = crewCompatible;
+	session.systemPrompt = crewCompatible
+		? `${base}\n\n${buildCrewPlaybookDiscoveryAddendum()}`
+		: base;
+}
+
 /**
  * Start an inline wizard conversation session.
  *
@@ -322,7 +336,11 @@ export function startInlineWizardConversation(
 	config: InlineWizardConversationConfig
 ): InlineWizardConversationSession {
 	const sessionId = generateWizardSessionId();
-	const systemPrompt = generateInlineWizardPrompt(config);
+	const baseSystemPrompt = generateBaseInlineWizardPrompt(config);
+	const crewCompatible = Boolean(config.crewCompatible);
+	const systemPrompt = crewCompatible
+		? `${baseSystemPrompt}\n\n${buildCrewPlaybookDiscoveryAddendum()}`
+		: baseSystemPrompt;
 
 	logger.info(`Created wizard conversation session`, '[InlineWizardConversation]', {
 		sessionId,
@@ -338,6 +356,8 @@ export function startInlineWizardConversation(
 		directoryPath: config.directoryPath,
 		projectName: config.projectName,
 		systemPrompt,
+		baseSystemPrompt,
+		crewCompatible,
 		isActive: true,
 		// Only pass SSH config if it is explicitly enabled to prevent false positives in process manager
 		sessionSshRemoteConfig: config.sessionSshRemoteConfig?.enabled
@@ -347,6 +367,7 @@ export function startInlineWizardConversation(
 		sessionCustomArgs: config.sessionCustomArgs,
 		sessionCustomEnvVars: config.sessionCustomEnvVars,
 		sessionCustomModel: config.sessionCustomModel,
+		sessionCustomEffort: config.sessionCustomEffort,
 		sessionClaudeTokenSource: config.sessionClaudeTokenSource,
 	};
 }
@@ -394,8 +415,18 @@ function buildPromptWithContext(
  * @param response The raw response string from the agent
  * @returns Parsed WizardResponse or null if parsing failed
  */
-export function parseWizardResponse(response: string): WizardResponse | null {
+export function parseWizardResponse(
+	response: string,
+	requireStructured = false
+): WizardResponse | null {
 	const result = parseStructuredOutput(response);
+	if (
+		requireStructured &&
+		(!result.parseSuccess ||
+			!result.structured?.message.trim() ||
+			!Number.isFinite(result.structured.confidence))
+	)
+		return null;
 
 	if (result.parseSuccess && result.structured) {
 		// Apply our ready threshold check on top of the shared parsing
@@ -459,7 +490,7 @@ function extractResultFromStreamJson(output: string, agentType: ToolType): strin
 		const lines = output.split('\n');
 
 		// For OpenCode: concatenate all text parts
-		if (agentType === 'opencode') {
+		if (agentType === 'opencode' || agentType === 'kilo') {
 			const textParts: string[] = [];
 			for (const line of lines) {
 				if (!line.trim()) continue;
@@ -501,14 +532,6 @@ function extractResultFromStreamJson(output: string, agentType: ToolType): strin
 			if (textParts.length > 0) {
 				return textParts.join('');
 			}
-		}
-
-		// For Grok: concatenate text deltas only (skip thought/reasoning deltas).
-		// The `end` event has sessionId but no result body, so the full answer is
-		// only available by joining {"type":"text","data":"..."} lines.
-		if (agentType === 'grok') {
-			const grokText = extractGrokTextFromJsonl(lines);
-			if (grokText) return grokText;
 		}
 
 		// For Copilot: final answers arrive as assistant.message with phase=final_answer
@@ -580,7 +603,8 @@ function buildArgsForAgent(agent: any): string[] {
 			return [...(agent.args || [])];
 		}
 
-		case 'opencode': {
+		case 'opencode':
+		case 'kilo': {
 			// Return base args plus read-only restriction for wizard conversations.
 			// The IPC handler's buildAgentArgs() adds batchModePrefix, jsonOutputArgs,
 			// and workingDirArgs automatically when a prompt is present.
@@ -603,7 +627,7 @@ function buildArgsForAgent(agent: any): string[] {
 		}
 
 		case 'grok': {
-			// Shared discovery caps (always-approve, max-turns, no-subagents).
+			// Shared discovery caps; permission intent travels through process.spawn.
 			// Leave batch/json/cwd/prompt out - IPC buildAgentArgs adds those.
 			const args = [...(agent.args || [])];
 			args.push(...GROK_WIZARD_DISCOVERY_ARGS);
@@ -648,13 +672,22 @@ export async function sendWizardMessage(
 		const agent = await window.maestro.agents.get(session.agentType);
 		// For SSH remote sessions, skip local availability checks since agent may be remote
 		const isRemoteSession = session.sessionSshRemoteConfig?.enabled;
-		if (!agent && !isRemoteSession) {
+		if (
+			!agent &&
+			!isRemoteSession &&
+			!(session.agentType === 'grok' && session.sessionCustomPath)
+		) {
 			return {
 				success: false,
 				error: `Agent ${session.agentType} is not available`,
 			};
 		}
-		if (agent && !agent.available && !isRemoteSession) {
+		if (
+			agent &&
+			!agent.available &&
+			!isRemoteSession &&
+			!(session.agentType === 'grok' && session.sessionCustomPath)
+		) {
 			return {
 				success: false,
 				error: `Agent ${session.agentType} is not available`,
@@ -677,13 +710,20 @@ export async function sendWizardMessage(
 		const fullPrompt = buildPromptWithContext(session, userMessage, conversationHistory);
 
 		// Build args for the agent
-		const argsForSpawn = agent ? buildArgsForAgent(agent) : [];
+		const argsForSpawn = agent
+			? buildArgsForAgent(agent)
+			: session.agentType === 'grok'
+				? [...GROK_WIZARD_DISCOVERY_ARGS]
+				: [];
+		if (!session.isActive) return { success: false, error: 'Session is not active' };
 
 		// Spawn agent and collect output
 		const result = await new Promise<InlineWizardSendResult>((resolve) => {
 			let outputBuffer = '';
 			let dataListenerCleanup: (() => void) | undefined;
 			let exitListenerCleanup: (() => void) | undefined;
+			let errorListenerCleanup: (() => void) | undefined;
+			let providerError: string | undefined;
 
 			// Activity-based timeout: resets whenever the agent produces output.
 			// This prevents false timeouts on complex prompts where the agent is
@@ -730,6 +770,8 @@ export async function sendWizardMessage(
 			let toolExecutionListenerCleanup: (() => void) | undefined;
 
 			function cleanupListeners() {
+				errorListenerCleanup?.();
+				errorListenerCleanup = undefined;
 				if (dataListenerCleanup) {
 					dataListenerCleanup();
 					dataListenerCleanup = undefined;
@@ -746,6 +788,13 @@ export async function sendWizardMessage(
 					toolExecutionListenerCleanup();
 					toolExecutionListenerCleanup = undefined;
 				}
+			}
+
+			if (session.agentType === 'grok') {
+				errorListenerCleanup = window.maestro.process.onAgentError((id, error) => {
+					if (id === session.sessionId)
+						providerError ??= error.message || 'Grok wizard turn failed.';
+				});
 			}
 
 			// Set up data listener
@@ -806,19 +855,44 @@ export async function sendWizardMessage(
 
 			// Set up exit listener
 			exitListenerCleanup = window.maestro.process.onExit(
-				(receivedSessionId: string, code: number) => {
+				(receivedSessionId: string, code: number, signal?: number) => {
 					if (receivedSessionId === session.sessionId) {
 						clearTimeout(timeoutId);
 						cleanupListeners();
 
-						// Extract the Claude agent session ID from output (for resume capability)
-						const agentSessionId = extractAgentSessionIdFromOutput(outputBuffer);
+						// Grok continues through explicit history replay here. An ephemeral
+						// wizard ID has no bound owner, so never promote a bare native ID
+						// into a normal tab where it would imply verified native resume.
+						const isGrok = session.agentType === 'grok';
+						const agentSessionId = isGrok ? null : extractAgentSessionIdFromOutput(outputBuffer);
+						const grokOutput = isGrok ? readGrokWizardOutput(outputBuffer) : undefined;
+						if (
+							isGrok &&
+							(providerError ||
+								grokOutput?.error ||
+								code !== 0 ||
+								signal != null ||
+								!session.isActive)
+						) {
+							resolve({
+								success: false,
+								error:
+									providerError ||
+									grokOutput?.error ||
+									(signal != null || !session.isActive
+										? 'Grok wizard conversation was cancelled.'
+										: `Agent exited with code ${code}`),
+								rawOutput: outputBuffer,
+							});
+							return;
+						}
 
-						// Prefer a parseable structured reply even on non-zero exit
-						// (e.g. Grok `--max-turns` can exit 1 after useful text).
+						// Preserve reference-provider parsing; Grok requires validated structure.
 						const extractedResult = extractResultFromStreamJson(outputBuffer, session.agentType);
-						const textToParse = extractedResult || outputBuffer;
-						const parsedResponse = textToParse.trim() ? parseWizardResponse(textToParse) : null;
+						const textToParse = grokOutput ? grokOutput.text : extractedResult || outputBuffer;
+						const parsedResponse = textToParse.trim()
+							? parseWizardResponse(textToParse, isGrok)
+							: null;
 
 						if (parsedResponse) {
 							resolve({
@@ -872,6 +946,9 @@ export async function sendWizardMessage(
 					command: commandToUse,
 					args: argsForSpawn,
 					prompt: fullPrompt,
+					...(session.agentType === 'grok'
+						? { permissionMode: 'readonly', readOnlyMode: true }
+						: {}),
 					// Pass SSH config for remote execution
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 					// Pass session-level overrides
@@ -879,11 +956,18 @@ export async function sendWizardMessage(
 					sessionCustomArgs: session.sessionCustomArgs,
 					sessionCustomEnvVars: session.sessionCustomEnvVars,
 					sessionCustomModel: session.sessionCustomModel,
+					sessionCustomEffort: session.sessionCustomEffort,
 					// The wizard's process id carries no agent id, so the TUI setting
 					// travels inline.
 					...getClaudeTokenSourceFields(session.sessionClaudeTokenSource),
 				} as ProcessConfig)
-				.then(() => {
+				.then((spawnResult) => {
+					if (session.agentType === 'grok' && !spawnResult.success) {
+						cleanupListeners();
+						clearTimeout(timeoutId);
+						resolve({ success: false, error: providerError || 'Grok wizard launch was refused.' });
+						return;
+					}
 					callbacks?.onReceiving?.();
 				})
 				.catch((error: Error) => {

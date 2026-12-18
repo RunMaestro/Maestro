@@ -16,7 +16,8 @@
  * agents/<agentId>/playbooks.json          saved playbooks
  * workspaces/<key>/.maestro/cue.yaml       filtered subscriptions + settings
  * workspaces/<key>/<project-relative path> prompt files, Auto Run documents,
- *                                          Claude Code skills, .mcp.json, CLAUDE.md
+ *                                          Claude Code skills, .mcp.json, CLAUDE.md,
+ *                                          selected Grok skills and AGENTS.md
  * autorun/<agentId>/<filename>.md          Auto Run documents outside the workspace
  * claude-memory/<key>/<name>.md            Claude Code auto memory for a workspace
  * local.json                               machine data, exact copies only (see below)
@@ -33,6 +34,8 @@
  */
 
 import type { CodexTransport } from './codexTransport';
+import type { HarnessControlMode } from './maestro-lib/providers/native-control';
+import { foldPathSegment, hasGitMetadataSegment } from './pathContainment';
 import type { SessionInfo } from './types';
 
 /** Bump only on a breaking change to the archive layout or this manifest. */
@@ -76,7 +79,10 @@ export interface CueBundleFileEntry {
 	sha256: string;
 	/** Size of the stored bytes. */
 	size: number;
-	/** The source file was executable (a skill's script); import sets the bit again. */
+	/**
+	 * The source file was executable (a skill's script); import sets the bit again, on a file under a
+	 * skill folder only. The manifest is the bundle's own word, so the mark is ignored anywhere else.
+	 */
 	executable?: boolean;
 }
 
@@ -104,6 +110,97 @@ export interface CueBundleWorkspace {
 	source?: CueBundleWorkspaceSource;
 	/** Claude Code assets exported with this workspace, when a Claude agent works in it. */
 	claude?: CueBundleClaudeAssets;
+	/** Grok project resources selected for this workspace, when a Grok agent works in it. */
+	grok?: CueBundleGrokResources;
+}
+
+/** `format` of {@link CueBundleGrokResources}. Any other value is refused on import. */
+export const CUE_BUNDLE_GROK_RESOURCES_FORMAT = 'grok-native-resources';
+
+/**
+ * Version of {@link CueBundleGrokResources}. Bump on any change an older
+ * importer would misread; the validator refuses a version it does not know
+ * instead of guessing what the resources mean.
+ */
+export const CUE_BUNDLE_GROK_RESOURCES_VERSION = 1;
+
+/**
+ * Pinned Grok source the project roots below follow (compat.rs
+ * `skill_config_dirs`). Discovery by a real binary is not qualified yet, so an
+ * export states `verification: 'unverified'` and the validator says so.
+ */
+export const CUE_BUNDLE_GROK_SCHEMA_SOURCE =
+	'xai-org/grok-build@2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8';
+
+/**
+ * Project roots a carried Grok resource may come from, by kind. These are the
+ * resources the phase 06 translation collection carries (`collectTranslationResources`):
+ * project instructions and project skills. Rules, agents and subagents have no
+ * pinned loader and never travel as resources; they are listed in `unsupported`.
+ * Account-global Grok files (`auth.json`, `config.toml`, anything else under the
+ * Grok home) are never a resource.
+ */
+export const CUE_BUNDLE_GROK_RESOURCE_ROOTS = {
+	/** An instruction root IS the file. */
+	instruction: ['AGENTS.md', 'CLAUDE.md'],
+	/** A skill is one folder directly under one of these roots. */
+	skill: ['.grok/skills', '.agents/skills'],
+} as const;
+
+export type CueBundleGrokResourceKind = keyof typeof CUE_BUNDLE_GROK_RESOURCE_ROOTS;
+
+/** One Grok project resource the bundle carries. Its files are listed in `files` like any other. */
+export interface CueBundleGrokResource {
+	kind: CueBundleGrokResourceKind;
+	/** The selected root it came from, one of {@link CUE_BUNDLE_GROK_RESOURCE_ROOTS}. */
+	root: string;
+	/** Workspace-relative path: the instruction file, or the skill folder under `root`. */
+	path: string;
+	/**
+	 * What the exporting machine's trust settings said of it. A `disabled`
+	 * resource travels so a re-export keeps it, and is imported disabled.
+	 */
+	trust: 'enabled' | 'disabled';
+}
+
+/**
+ * One Grok MCP server the workspace's agents use. Grok keeps MCP servers in
+ * its account-global `config.toml`, which never travels: only the server's name,
+ * its enabled state and the NAMES of the secrets it reads. Nothing else is a
+ * valid field, so a value cannot ride along under another key.
+ */
+export interface CueBundleGrokMcpServer {
+	name: string;
+	enabled: boolean;
+	/** Secret names, each also in `requirements.secrets`. */
+	secrets: string[];
+}
+
+/** A Grok resource that was seen but not carried, and why. */
+export interface CueBundleGrokUnsupportedResource {
+	/** Workspace-relative path or root (`.grok/rules`). */
+	path: string;
+	/** Stable code, the translation limitation's when there is one (`grok-rules-unsupported`). */
+	code: string;
+	/** Shown to the user on import. */
+	reason: string;
+}
+
+/**
+ * Grok assets a workspace carries: selected project resources, MCP secret-name
+ * requirements and the resources left behind. Versioned on its own, so a newer
+ * description is refused rather than half-read by an older importer.
+ */
+export interface CueBundleGrokResources {
+	format: typeof CUE_BUNDLE_GROK_RESOURCES_FORMAT;
+	version: typeof CUE_BUNDLE_GROK_RESOURCES_VERSION;
+	/** Pinned source the roots follow ({@link CUE_BUNDLE_GROK_SCHEMA_SOURCE}). */
+	schemaSource: string;
+	/** Whether a real Grok binary was shown to discover these resources. */
+	verification: 'unverified' | 'verified';
+	resources: CueBundleGrokResource[];
+	mcpServers?: CueBundleGrokMcpServer[];
+	unsupported?: CueBundleGrokUnsupportedResource[];
 }
 
 /**
@@ -231,6 +328,7 @@ export interface CueBundleAgentSettings {
 	retryOnTokenExhaustion?: boolean;
 	codexAutoResetOnExhaustion?: boolean;
 	codexTransport?: CodexTransport;
+	harnessControlMode?: HarnessControlMode;
 	/** File tree auto-refresh interval in seconds (0 = off). */
 	fileTreeAutoRefreshInterval?: number;
 	/** Document Graph layout preference. */
@@ -307,6 +405,7 @@ export const CUE_BUNDLE_AGENT_FIELDS = [
 	'retryOnTokenExhaustion',
 	'codexAutoResetOnExhaustion',
 	'codexTransport',
+	'harnessControlMode',
 	'fileTreeAutoRefreshInterval',
 	'documentGraphLayout',
 	'customEnvVars',
@@ -323,4 +422,247 @@ export function bundleFileName(name: string): string {
 			.replace(/[^a-z0-9]+/g, '-')
 			.replace(/^-+|-+$/g, '') || 'bundle';
 	return `${slug}.maestro-bundle.zip`;
+}
+
+// ─── Bundle path security policy (Tier 0 hard floor) ────────────────────────
+
+/**
+ * Segment names forbidden anywhere in a Cue bundle (matched via `foldPathSegment`
+ * so case, trailing dots/spaces, NTFS streams, and HFS+ format chars cannot bypass).
+ */
+export const FORBIDDEN_BUNDLE_SEGMENTS: ReadonlySet<string> = new Set([
+	'.vscode',
+	'.husky',
+	'.githooks',
+	'.github',
+	'.ssh',
+	'.envrc',
+	'.npmrc',
+	'.gitconfig',
+	'.bashrc',
+	'.zshrc',
+	'.profile',
+	'.bash_profile',
+	'.zprofile',
+	'.yarnrc',
+	'.yarnrc.yml',
+	'.pypirc',
+]);
+
+const MAESTRO_FOLDED_NAMES: ReadonlySet<string> = new Set(['.maestro', 'maestr~1']);
+
+const CLAUDE_SETTINGS_FILE_RE = /^settings(?:\.[^/]+)?\.json$/;
+
+export interface ForbiddenBundleEntryMatch {
+	code: 'git-metadata-path' | 'forbidden-path';
+	reason: string;
+}
+
+/**
+ * Classify whether an archive entry path hits the Tier 0 forbidden list
+ * (`.git`, `.claude/settings*.json`, `.vscode`, `.husky`, `.envrc`, `.npmrc`,
+ * `.gitconfig`, `.ssh`, `.env*`, or arbitrary dotfiles). Returns null when clean.
+ */
+export function classifyForbiddenBundleEntry(
+	archivePath: string
+): ForbiddenBundleEntryMatch | null {
+	if (hasGitMetadataSegment(archivePath)) {
+		return {
+			code: 'git-metadata-path',
+			reason:
+				'A bundle cannot carry git metadata: a hook or config under .git runs the next time git runs in the project',
+		};
+	}
+
+	const segments = archivePath.split(/[/\\]/);
+	for (let i = 0; i < segments.length; i++) {
+		const segment = segments[i];
+		if (!segment) continue;
+		const folded = foldPathSegment(segment);
+		if (FORBIDDEN_BUNDLE_SEGMENTS.has(folded)) {
+			return {
+				code: 'forbidden-path',
+				reason: `A bundle cannot carry forbidden path segment "${segment}"`,
+			};
+		}
+		if (folded === '.env' || folded.startsWith('.env.')) {
+			return {
+				code: 'forbidden-path',
+				reason: `A bundle cannot carry environment file "${segment}"`,
+			};
+		}
+		if (folded === '.claude' && i + 1 < segments.length) {
+			const nextFolded = foldPathSegment(segments[i + 1]);
+			if (CLAUDE_SETTINGS_FILE_RE.test(nextFolded)) {
+				return {
+					code: 'forbidden-path',
+					reason: `A bundle cannot carry Claude settings file ".claude/${segments[i + 1]}"`,
+				};
+			}
+		}
+	}
+
+	if (segments[0] === 'workspaces' && segments.length >= 3) {
+		const wsSegments = segments.slice(2);
+		const top = wsSegments[0];
+		const topFolded = foldPathSegment(top);
+		if (topFolded.startsWith('.')) {
+			if (topFolded === '.maestro') {
+				// Owned subfolder checks handle `.maestro/*`.
+			} else if (topFolded === '.claude') {
+				const second = wsSegments[1];
+				const secondFolded = second ? foldPathSegment(second) : '';
+				const isSkills = second === 'skills' && wsSegments.length >= 3;
+				const isClaudeMd = second === 'CLAUDE.md' && wsSegments.length === 2;
+				if (!isSkills && !isClaudeMd) {
+					return {
+						code: 'forbidden-path',
+						reason: `Only .claude/skills/** and .claude/CLAUDE.md may travel under .claude/ (got "${wsSegments.join('/')}")`,
+					};
+				}
+				if (secondFolded !== 'skills' && secondFolded !== 'claude.md') {
+					return {
+						code: 'forbidden-path',
+						reason: `Only .claude/skills/** and .claude/CLAUDE.md may travel under .claude/ (got "${wsSegments.join('/')}")`,
+					};
+				}
+			} else if (topFolded === '.mcp.json') {
+				if (wsSegments.length !== 1 || top !== '.mcp.json') {
+					return {
+						code: 'forbidden-path',
+						reason: `Only workspace-root .mcp.json may travel (got "${wsSegments.join('/')}")`,
+					};
+				}
+			} else if (topFolded === '.grok') {
+				// Validator's `grok-account-file` check enforces `.grok/skills/**` only.
+			} else if (topFolded === '.agents') {
+				if (wsSegments[1] !== 'skills' || wsSegments.length < 3) {
+					return {
+						code: 'forbidden-path',
+						reason: `Only .agents/skills/** may travel under .agents/ (got "${wsSegments.join('/')}")`,
+					};
+				}
+			} else {
+				return {
+					code: 'forbidden-path',
+					reason: `A bundle cannot carry dotfile or hidden directory "${top}"`,
+				};
+			}
+		}
+
+		for (let i = 1; i < wsSegments.length; i++) {
+			const seg = wsSegments[i];
+			const folded = foldPathSegment(seg);
+			if (MAESTRO_FOLDED_NAMES.has(folded)) continue;
+			if (folded.startsWith('.')) {
+				return {
+					code: 'forbidden-path',
+					reason: `A bundle cannot carry nested dotfile or hidden directory "${seg}"`,
+				};
+			}
+		}
+	}
+
+	if (segments[0] === 'autorun' && segments.length >= 3) {
+		for (let i = 2; i < segments.length; i++) {
+			const seg = segments[i];
+			const folded = foldPathSegment(seg);
+			if (MAESTRO_FOLDED_NAMES.has(folded)) continue;
+			if (folded.startsWith('.')) {
+				return {
+					code: 'forbidden-path',
+					reason: `A bundle cannot carry dotfile or hidden directory "${seg}" in Auto Run documents`,
+				};
+			}
+		}
+	}
+
+	return null;
+}
+
+/** True when an archive entry path is forbidden by the Tier 0 bundle path floor. */
+export function isForbiddenBundleEntry(archivePath: string): boolean {
+	return classifyForbiddenBundleEntry(archivePath) !== null;
+}
+
+export interface WorkspaceWriteAllowlistContext {
+	/** True if this workspace declared `.maestro/cue.yaml` in `manifest.workspaces[].cueConfig`. */
+	declaredCueConfig?: boolean;
+	/** Root-relative POSIX prompt file paths declared in the workspace's `cue.yaml`. */
+	declaredPromptFiles?: ReadonlySet<string>;
+	/** Root-relative POSIX Auto Run folder paths declared by agents in this workspace. */
+	declaredAutoRunFolders?: readonly string[];
+}
+
+/**
+ * Strict workspace write allowlist (Tier 0 hard floor).
+ * Only explicitly permitted Maestro, Claude, Grok skill/instruction, and declared
+ * Markdown prompt / Auto Run document paths may be written into a workspace root.
+ */
+export function isAllowedWorkspaceWritePath(
+	relPosix: string,
+	context: WorkspaceWriteAllowlistContext = {}
+): boolean {
+	if (!relPosix || relPosix.includes('\0') || relPosix.includes('\\') || relPosix.startsWith('/')) {
+		return false;
+	}
+	const segments = relPosix.split('/');
+	if (segments.some((s) => s === '' || s === '.' || s === '..')) return false;
+	if (isForbiddenBundleEntry(`workspaces/_/${relPosix}`)) return false;
+
+	// Exact root files
+	if (
+		relPosix === 'CLAUDE.md' ||
+		relPosix === '.claude/CLAUDE.md' ||
+		relPosix === '.mcp.json' ||
+		relPosix === 'AGENTS.md'
+	) {
+		return true;
+	}
+
+	// Declared .maestro/cue.yaml
+	if (relPosix === '.maestro/cue.yaml') {
+		return context.declaredCueConfig === true;
+	}
+
+	// Owned .maestro subfolders (prompts/ and playbooks/), rejecting nested .maestro
+	if (
+		(relPosix.startsWith('.maestro/prompts/') && relPosix.length > '.maestro/prompts/'.length) ||
+		(relPosix.startsWith('.maestro/playbooks/') && relPosix.length > '.maestro/playbooks/'.length)
+	) {
+		return !segments.slice(2).some((s) => MAESTRO_FOLDED_NAMES.has(foldPathSegment(s)));
+	}
+
+	// Skill folders
+	if (
+		(relPosix.startsWith('.claude/skills/') && relPosix.length > '.claude/skills/'.length) ||
+		(relPosix.startsWith('.grok/skills/') && relPosix.length > '.grok/skills/'.length) ||
+		(relPosix.startsWith('.agents/skills/') && relPosix.length > '.agents/skills/'.length)
+	) {
+		return !segments.slice(2).some((s) => MAESTRO_FOLDED_NAMES.has(foldPathSegment(s)));
+	}
+
+	const hasDotSegment = segments.some((s) => foldPathSegment(s).startsWith('.'));
+	const hasMaestroSegment = segments.some((s) => MAESTRO_FOLDED_NAMES.has(foldPathSegment(s)));
+
+	// Declared prompt_file / output_prompt_file / fan_out_prompt_files (.md only, no dot-dirs)
+	if (
+		!hasDotSegment &&
+		!hasMaestroSegment &&
+		/\.md$/i.test(relPosix) &&
+		context.declaredPromptFiles?.has(relPosix)
+	) {
+		return true;
+	}
+
+	// Declared workspace-contained Auto Run documents (.md only, no dot-dirs)
+	if (!hasDotSegment && !hasMaestroSegment && /\.md$/i.test(relPosix)) {
+		for (const folder of context.declaredAutoRunFolders ?? []) {
+			if (folder === '' || relPosix.startsWith(`${folder}/`)) {
+				return true;
+			}
+		}
+	}
+
+	return false;
 }

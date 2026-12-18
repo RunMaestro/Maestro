@@ -14,35 +14,14 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
-import React from 'react';
+import type React from 'react';
+import {
+	createMockInputContext,
+	createMockKeyEvent,
+	resetMockInputContext,
+} from './helpers/inputHookTestHelpers';
 
-// Mock InputContext
-const mockInputContext = {
-	slashCommandOpen: false,
-	setSlashCommandOpen: vi.fn(),
-	selectedSlashCommandIndex: 0,
-	setSelectedSlashCommandIndex: vi.fn(),
-	tabCompletionOpen: false,
-	setTabCompletionOpen: vi.fn(),
-	selectedTabCompletionIndex: 0,
-	setSelectedTabCompletionIndex: vi.fn(),
-	tabCompletionFilter: 'all' as string,
-	setTabCompletionFilter: vi.fn(),
-	atMentionOpen: false,
-	setAtMentionOpen: vi.fn(),
-	atMentionFilter: '',
-	setAtMentionFilter: vi.fn(),
-	atMentionStartIndex: -1,
-	setAtMentionStartIndex: vi.fn(),
-	selectedAtMentionIndex: 0,
-	setSelectedAtMentionIndex: vi.fn(),
-	commandHistoryOpen: false,
-	setCommandHistoryOpen: vi.fn(),
-	commandHistoryFilter: '',
-	setCommandHistoryFilter: vi.fn(),
-	commandHistorySelectedIndex: 0,
-	setCommandHistorySelectedIndex: vi.fn(),
-};
+const mockInputContext = createMockInputContext();
 
 vi.mock('../../../renderer/contexts/InputContext', () => ({
 	useInputContext: () => mockInputContext,
@@ -52,6 +31,7 @@ import {
 	useInputKeyDown,
 	FORCED_PARALLEL_SEND_EVENT,
 	HOLD_SEND_EVENT,
+	requestHoldSend,
 } from '../../../renderer/hooks/input/useInputKeyDown';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
@@ -60,12 +40,15 @@ import { useVoiceUiStore } from '../../../renderer/stores/voiceUiStore';
 import type { InputKeyDownDeps } from '../../../renderer/hooks/input/useInputKeyDown';
 import { useAiCommandStore } from '../../../renderer/stores/aiCommandStore';
 import { acceptAiCommand, dismissAiCommand } from '../../../renderer/services/aiCommand';
+import { createMockAITab, createMockDesignPick } from '../../helpers/mockTab';
 
 import {
 	STEER_SEND_EVENT,
 	steerNewestQueuedMessage,
 } from '../../../renderer/services/chatSteering';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
+import { useCenterFlashStore } from '../../../renderer/stores/centerFlashStore';
+import { beginImeComposition } from '../../helpers/ime';
 
 // The empty-draft steer is a service; assert the routing, not the steer.
 vi.mock('../../../renderer/services/chatSteering', async (importOriginal) => ({
@@ -81,15 +64,53 @@ vi.mock('../../../renderer/services/aiCommand', () => ({
 }));
 
 // ============================================================================
-// Test Helpers
+// Test Helpers & Shared Fixtures
 // ============================================================================
+
+type MockDepsOverrides = Partial<InputKeyDownDeps> & { inputValue?: string };
+
+const TAB_SUGGESTIONS = [
+	{ value: 'src/', type: 'folder' as const, label: 'src/' },
+	{ value: 'package.json', type: 'file' as const, label: 'package.json' },
+	{ value: 'README.md', type: 'file' as const, label: 'README.md' },
+] as any;
+
+const AT_MENTIONS = [
+	{
+		kind: 'file' as const,
+		value: '@src/app.ts ',
+		displayText: 'app.ts',
+		fullPath: 'src/app.ts',
+		score: 1,
+	},
+	{
+		kind: 'file' as const,
+		value: '@src/index.ts ',
+		displayText: 'index.ts',
+		fullPath: 'src/index.ts',
+		score: 0.9,
+	},
+] as any;
+
+const SLASH_COMMANDS = [
+	{ command: '/help', description: 'Show help' },
+	{ command: '/clear', description: 'Clear output' },
+	{ command: '/run', description: 'Run command', aiOnly: true },
+];
+
+const STEER_CHORD = { metaKey: true, altKey: true, code: 'Enter' } as const;
+
+const EMPTY_MASTERY_STATS = {
+	usedShortcuts: [] as string[],
+	currentLevel: 0,
+	lastLevelUpTimestamp: 0,
+	lastAcknowledgedLevel: 0,
+};
 
 // `inputValue` is a test convenience: the hook reads the live value via
 // getInputValue() (the draft moved to useComposerInputStore for perf), so we
 // translate the override into a getter and keep call sites unchanged.
-function createMockDeps(
-	overrides: Partial<InputKeyDownDeps> & { inputValue?: string } = {}
-): InputKeyDownDeps {
+function createMockDeps(overrides: MockDepsOverrides = {}): InputKeyDownDeps {
 	const { inputValue = '', ...rest } = overrides;
 	return {
 		getInputValue: () => inputValue,
@@ -108,20 +129,18 @@ function createMockDeps(
 	};
 }
 
-function createKeyEvent(
+function pressKey(
 	key: string,
-	modifiers: Partial<React.KeyboardEvent> = {}
-): React.KeyboardEvent {
-	return {
-		key,
-		preventDefault: vi.fn(),
-		stopPropagation: vi.fn(),
-		shiftKey: false,
-		metaKey: false,
-		ctrlKey: false,
-		altKey: false,
-		...modifiers,
-	} as unknown as React.KeyboardEvent;
+	modifiers: Parameters<typeof createMockKeyEvent>[1] = {},
+	depOverrides: MockDepsOverrides = {}
+) {
+	const deps = createMockDeps(depOverrides);
+	const { result } = renderHook(() => useInputKeyDown(deps));
+	const e = createMockKeyEvent(key, modifiers);
+	act(() => {
+		result.current.handleInputKeyDown(e);
+	});
+	return { deps, e, result };
 }
 
 function setActiveSession(overrides: Record<string, unknown> = {}) {
@@ -139,26 +158,90 @@ function setActiveSession(overrides: Record<string, unknown> = {}) {
 	} as any);
 }
 
+function setShortcut(
+	id: string,
+	label: string,
+	keys: string[],
+	extraSettings: Record<string, unknown> = {}
+) {
+	useSettingsStore.setState({
+		shortcuts: {
+			...useSettingsStore.getState().shortcuts,
+			[id]: { id, label, keys },
+		},
+		...extraSettings,
+	} as any);
+}
+
+function setForcedParallelConfig(
+	enabled = true,
+	keys: string[] = ['Meta', 'Shift', 'Enter'],
+	extraSettings: Record<string, unknown> = {}
+) {
+	setShortcut('forcedParallelSend', 'Forced Parallel Send', keys, {
+		forcedParallelExecution: enabled,
+		...extraSettings,
+	});
+}
+
+function seedAiCommandCard(
+	outcome: { command?: string; error?: string; choice?: 'cancel' } = {},
+	sessionId = 'session-1',
+	tabId = 'tab-1'
+) {
+	useAiCommandStore.setState({ entries: {} });
+	const store = useAiCommandStore.getState();
+	store.beginAiCommand({
+		requestId: 'req-1',
+		sessionId,
+		tabId,
+		request: 'what is eating disk space',
+	});
+	if (outcome.command) store.resolveAiCommand('req-1', outcome.command);
+	if (outcome.error) store.failAiCommand('req-1', outcome.error);
+	if (outcome.choice) store.setAiCommandChoice(`${sessionId}:${tabId}`, outcome.choice);
+}
+
+function seedPeerAgents(
+	peers: Array<Record<string, unknown>>,
+	options: { active?: Record<string, unknown>; groups?: Array<Record<string, unknown>> } = {}
+) {
+	const active = {
+		id: 'active-sess',
+		name: 'Active Agent',
+		toolType: 'claude-code',
+		inputMode: 'ai',
+		...options.active,
+	};
+	useSessionStore.setState({
+		sessions: [
+			active as any,
+			...peers.map((peer) => ({ toolType: 'claude-code', inputMode: 'ai', ...peer }) as any),
+		],
+		...(options.groups ? { groups: options.groups as any } : {}),
+		activeSessionId: active.id,
+	} as any);
+}
+
+function withSyncRaf(fn: () => void) {
+	vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+		cb(0);
+		return 1;
+	});
+	try {
+		fn();
+	} finally {
+		vi.unstubAllGlobals();
+	}
+}
+
 // ============================================================================
 // Setup / Teardown
 // ============================================================================
 
 beforeEach(() => {
 	vi.clearAllMocks();
-
-	// Reset InputContext mock state
-	Object.assign(mockInputContext, {
-		slashCommandOpen: false,
-		selectedSlashCommandIndex: 0,
-		tabCompletionOpen: false,
-		selectedTabCompletionIndex: 0,
-		tabCompletionFilter: 'all',
-		atMentionOpen: false,
-		atMentionFilter: '',
-		atMentionStartIndex: -1,
-		selectedAtMentionIndex: 0,
-		commandHistoryOpen: false,
-	});
+	resetMockInputContext(mockInputContext);
 
 	useSessionStore.setState({
 		sessions: [{ id: 'sess-1', activeTabId: 'tab-1' }],
@@ -166,10 +249,7 @@ beforeEach(() => {
 	} as any);
 
 	useUIStore.setState({ outputSearchByKey: {} });
-
-	useSettingsStore.setState({
-		enterToSendAI: true,
-	} as any);
+	useSettingsStore.setState({ enterToSendAI: true } as any);
 });
 
 afterEach(() => {
@@ -181,27 +261,11 @@ afterEach(() => {
 // ============================================================================
 
 describe('Cmd+F output search', () => {
-	it('opens output search on Cmd+F', () => {
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('f', { metaKey: true });
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(e.preventDefault).toHaveBeenCalled();
-		expect(useUIStore.getState().outputSearchByKey['sess-1::tab-1']?.open).toBe(true);
-	});
-
-	it('opens output search on Ctrl+F', () => {
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('f', { ctrlKey: true });
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+	it.each([
+		['Cmd+F', { metaKey: true }],
+		['Ctrl+F', { ctrlKey: true }],
+	])('opens output search on %s', (_label, modifiers) => {
+		const { e } = pressKey('f', modifiers);
 
 		expect(e.preventDefault).toHaveBeenCalled();
 		expect(useUIStore.getState().outputSearchByKey['sess-1::tab-1']?.open).toBe(true);
@@ -215,15 +279,8 @@ describe('Cmd+F output search', () => {
 describe('Command history passthrough', () => {
 	it('returns early when commandHistoryOpen is true', () => {
 		mockInputContext.commandHistoryOpen = true;
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowDown');
+		const { deps, e } = pressKey('ArrowDown');
 
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		// Should not call any setters (early return)
 		expect(deps.setInputValue).not.toHaveBeenCalled();
 		expect(e.preventDefault).not.toHaveBeenCalled();
 	});
@@ -234,138 +291,60 @@ describe('Command history passthrough', () => {
 // ============================================================================
 
 describe('Tab completion navigation', () => {
-	const suggestions = [
-		{ value: 'src/', type: 'folder' as const, label: 'src/' },
-		{ value: 'package.json', type: 'file' as const, label: 'package.json' },
-		{ value: 'README.md', type: 'file' as const, label: 'README.md' },
-	] as any;
-
 	beforeEach(() => {
 		mockInputContext.tabCompletionOpen = true;
 		mockInputContext.selectedTabCompletionIndex = 0;
 		setActiveSession({ inputMode: 'terminal' });
 	});
 
-	it('navigates down with ArrowDown', () => {
-		const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowDown');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+	it.each([
+		['navigates down with ArrowDown', 'ArrowDown', 0, 1],
+		['navigates up with ArrowUp', 'ArrowUp', 2, 1],
+		['clamps at bottom', 'ArrowDown', 2, 2],
+		['clamps at top', 'ArrowUp', 0, 0],
+	])('%s', (_label, key, startIndex, expectedIndex) => {
+		mockInputContext.selectedTabCompletionIndex = startIndex;
+		const { deps, e } = pressKey(key, {}, { tabCompletionSuggestions: TAB_SUGGESTIONS });
 
 		expect(e.preventDefault).toHaveBeenCalled();
-		expect(mockInputContext.setSelectedTabCompletionIndex).toHaveBeenCalledWith(1);
-		expect(deps.syncFileTreeToTabCompletion).toHaveBeenCalledWith(suggestions[1]);
-	});
-
-	it('navigates up with ArrowUp', () => {
-		mockInputContext.selectedTabCompletionIndex = 2;
-		const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowUp');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(mockInputContext.setSelectedTabCompletionIndex).toHaveBeenCalledWith(1);
-	});
-
-	it('clamps at bottom', () => {
-		mockInputContext.selectedTabCompletionIndex = 2;
-		const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowDown');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(mockInputContext.setSelectedTabCompletionIndex).toHaveBeenCalledWith(2);
-	});
-
-	it('clamps at top', () => {
-		mockInputContext.selectedTabCompletionIndex = 0;
-		const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowUp');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(mockInputContext.setSelectedTabCompletionIndex).toHaveBeenCalledWith(0);
+		expect(mockInputContext.setSelectedTabCompletionIndex).toHaveBeenCalledWith(expectedIndex);
+		if (startIndex === 0 && key === 'ArrowDown') {
+			expect(deps.syncFileTreeToTabCompletion).toHaveBeenCalledWith(TAB_SUGGESTIONS[1]);
+		}
 	});
 
 	it('accepts selection on Enter', () => {
 		mockInputContext.selectedTabCompletionIndex = 1;
-		const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey('Enter', {}, { tabCompletionSuggestions: TAB_SUGGESTIONS });
 
 		expect(deps.setInputValue).toHaveBeenCalledWith('package.json');
-		expect(deps.syncFileTreeToTabCompletion).toHaveBeenCalledWith(suggestions[1]);
+		expect(deps.syncFileTreeToTabCompletion).toHaveBeenCalledWith(TAB_SUGGESTIONS[1]);
 		expect(mockInputContext.setTabCompletionOpen).toHaveBeenCalledWith(false);
 	});
 
 	it('closes on Escape and focuses input', () => {
-		const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Escape');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey('Escape', {}, { tabCompletionSuggestions: TAB_SUGGESTIONS });
 
 		expect(mockInputContext.setTabCompletionOpen).toHaveBeenCalledWith(false);
 		expect(deps.inputRef.current!.focus).toHaveBeenCalled();
 	});
 
-	it('cycles filter types with Tab in git repos', () => {
+	it.each([
+		['cycles filter types with Tab in git repos', 'all', false, 'history'],
+		['cycles filter types backwards with Shift+Tab in git repos', 'history', true, 'all'],
+	])('%s', (_label, initialFilter, shiftKey, expectedFilter) => {
 		setActiveSession({ inputMode: 'terminal', isGitRepo: true });
-		mockInputContext.tabCompletionFilter = 'all';
-		const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
+		mockInputContext.tabCompletionFilter = initialFilter;
+		pressKey('Tab', { shiftKey }, { tabCompletionSuggestions: TAB_SUGGESTIONS });
 
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(mockInputContext.setTabCompletionFilter).toHaveBeenCalledWith('history');
+		expect(mockInputContext.setTabCompletionFilter).toHaveBeenCalledWith(expectedFilter);
 		expect(mockInputContext.setSelectedTabCompletionIndex).toHaveBeenCalledWith(0);
-	});
-
-	it('cycles filter types backwards with Shift+Tab in git repos', () => {
-		setActiveSession({ inputMode: 'terminal', isGitRepo: true });
-		mockInputContext.tabCompletionFilter = 'history';
-		const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab', { shiftKey: true });
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(mockInputContext.setTabCompletionFilter).toHaveBeenCalledWith('all');
 	});
 
 	it('accepts selection on Tab in non-git repos', () => {
 		setActiveSession({ inputMode: 'terminal', isGitRepo: false });
 		mockInputContext.selectedTabCompletionIndex = 0;
-		const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey('Tab', {}, { tabCompletionSuggestions: TAB_SUGGESTIONS });
 
 		expect(deps.setInputValue).toHaveBeenCalledWith('src/');
 		expect(mockInputContext.setTabCompletionOpen).toHaveBeenCalledWith(false);
@@ -373,13 +352,7 @@ describe('Tab completion navigation', () => {
 
 	it('does not activate in AI mode', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowDown');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		pressKey('ArrowDown', {}, { tabCompletionSuggestions: TAB_SUGGESTIONS });
 
 		// Should not call tab completion setters - falls through
 		expect(mockInputContext.setSelectedTabCompletionIndex).not.toHaveBeenCalled();
@@ -391,23 +364,6 @@ describe('Tab completion navigation', () => {
 // ============================================================================
 
 describe('@ mention completion', () => {
-	const mentions = [
-		{
-			kind: 'file' as const,
-			value: '@src/app.ts ',
-			displayText: 'app.ts',
-			fullPath: 'src/app.ts',
-			score: 1,
-		},
-		{
-			kind: 'file' as const,
-			value: '@src/index.ts ',
-			displayText: 'index.ts',
-			fullPath: 'src/index.ts',
-			score: 0.9,
-		},
-	] as any;
-
 	beforeEach(() => {
 		mockInputContext.atMentionOpen = true;
 		mockInputContext.selectedAtMentionIndex = 0;
@@ -416,73 +372,42 @@ describe('@ mention completion', () => {
 		setActiveSession({ inputMode: 'ai' });
 	});
 
-	it('navigates down with ArrowDown', () => {
-		const deps = createMockDeps({ atMentionItems: mentions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowDown');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+	it.each([
+		['navigates down with ArrowDown', 'ArrowDown'],
+		['navigates up with ArrowUp', 'ArrowUp'],
+	])('%s', (_label, key) => {
+		const { e } = pressKey(key, {}, { atMentionItems: AT_MENTIONS });
 
 		expect(e.preventDefault).toHaveBeenCalled();
 		expect(mockInputContext.setSelectedAtMentionIndex).toHaveBeenCalled();
 	});
 
-	it('navigates up with ArrowUp', () => {
-		const deps = createMockDeps({ atMentionItems: mentions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowUp');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(mockInputContext.setSelectedAtMentionIndex).toHaveBeenCalled();
-	});
-
 	it('accepts selection on Enter and replaces @filter', () => {
-		const deps = createMockDeps({
-			inputValue: 'hello @app world',
-			atMentionItems: mentions,
-		});
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
+		const { deps } = pressKey(
+			'Enter',
+			{},
+			{ inputValue: 'hello @app world', atMentionItems: AT_MENTIONS }
+		);
 
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(deps.setInputValue).toHaveBeenCalledWith('hello @src/app.ts  world');
+		expect(deps.setInputValue).toHaveBeenCalledWith('hello @src/app.ts world');
 		expect(mockInputContext.setAtMentionOpen).toHaveBeenCalledWith(false);
 		expect(mockInputContext.setAtMentionFilter).toHaveBeenCalledWith('');
 		expect(mockInputContext.setAtMentionStartIndex).toHaveBeenCalledWith(-1);
 	});
 
 	it('accepts selection on Tab', () => {
-		const deps = createMockDeps({
-			inputValue: 'hello @app world',
-			atMentionItems: mentions,
-		});
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey(
+			'Tab',
+			{},
+			{ inputValue: 'hello @app world', atMentionItems: AT_MENTIONS }
+		);
 
 		expect(deps.setInputValue).toHaveBeenCalled();
 		expect(mockInputContext.setAtMentionOpen).toHaveBeenCalledWith(false);
 	});
 
 	it('closes on Escape and clears state', () => {
-		const deps = createMockDeps({ atMentionItems: mentions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Escape');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey('Escape', {}, { atMentionItems: AT_MENTIONS });
 
 		expect(mockInputContext.setAtMentionOpen).toHaveBeenCalledWith(false);
 		expect(mockInputContext.setAtMentionFilter).toHaveBeenCalledWith('');
@@ -492,13 +417,7 @@ describe('@ mention completion', () => {
 
 	it('does not activate in terminal mode', () => {
 		setActiveSession({ inputMode: 'terminal' });
-		const deps = createMockDeps({ atMentionItems: mentions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowDown');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		pressKey('ArrowDown', {}, { atMentionItems: AT_MENTIONS });
 
 		expect(mockInputContext.setSelectedAtMentionIndex).not.toHaveBeenCalled();
 	});
@@ -509,122 +428,52 @@ describe('@ mention completion', () => {
 // ============================================================================
 
 describe('Slash command autocomplete', () => {
-	const commands = [
-		{ command: '/help', description: 'Show help' },
-		{ command: '/clear', description: 'Clear output' },
-		{ command: '/run', description: 'Run command', aiOnly: true },
-	];
-
 	beforeEach(() => {
 		mockInputContext.slashCommandOpen = true;
 		mockInputContext.selectedSlashCommandIndex = 0;
 	});
 
-	it('navigates down with ArrowDown', () => {
-		const deps = createMockDeps({ inputValue: '/', allSlashCommands: commands });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowDown');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
+	it.each([
+		['navigates down with ArrowDown', 'ArrowDown'],
+		['navigates up with ArrowUp', 'ArrowUp'],
+	])('%s', (_label, key) => {
+		pressKey(key, {}, { inputValue: '/', allSlashCommands: SLASH_COMMANDS });
 		expect(mockInputContext.setSelectedSlashCommandIndex).toHaveBeenCalled();
 	});
 
-	it('navigates up with ArrowUp', () => {
-		const deps = createMockDeps({ inputValue: '/', allSlashCommands: commands });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowUp');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(mockInputContext.setSelectedSlashCommandIndex).toHaveBeenCalled();
-	});
-
-	it('fills command text with trailing space on Enter', () => {
+	it.each(['Enter', 'Tab'])('fills command text with trailing space on %s', (key) => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps({ inputValue: '/h', allSlashCommands: commands });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey(key, {}, { inputValue: '/h', allSlashCommands: SLASH_COMMANDS });
 
 		expect(deps.setInputValue).toHaveBeenCalledWith('/help ');
 		expect(mockInputContext.setSlashCommandOpen).toHaveBeenCalledWith(false);
-	});
-
-	it('fills command text with trailing space on Tab', () => {
-		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps({ inputValue: '/h', allSlashCommands: commands });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(deps.setInputValue).toHaveBeenCalledWith('/help ');
 		expect(deps.inputRef.current!.focus).toHaveBeenCalled();
 	});
 
 	it('closes on Escape', () => {
-		const deps = createMockDeps({ inputValue: '/', allSlashCommands: commands });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Escape');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
+		pressKey('Escape', {}, { inputValue: '/', allSlashCommands: SLASH_COMMANDS });
 		expect(mockInputContext.setSlashCommandOpen).toHaveBeenCalledWith(false);
 	});
 
-	it('filters out aiOnly commands in terminal mode', () => {
-		setActiveSession({ inputMode: 'terminal' });
-		// /run is aiOnly, so it should be filtered out in terminal mode
-		// Use '/run' which exactly matches only the aiOnly command
-		const deps = createMockDeps({ inputValue: '/run', allSlashCommands: commands });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		// No matching command after filtering, so setInputValue should not be called
-		expect(deps.setInputValue).not.toHaveBeenCalled();
-	});
-
-	it('filters out terminalOnly commands in AI mode', () => {
-		setActiveSession({ inputMode: 'ai' });
-		const terminalCommand = [{ command: '/shell', description: 'Shell', terminalOnly: true }];
-		const deps = createMockDeps({ inputValue: '/s', allSlashCommands: terminalCommand });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+	it.each([
+		['filters out aiOnly commands in terminal mode', 'terminal', '/run', SLASH_COMMANDS],
+		[
+			'filters out terminalOnly commands in AI mode',
+			'ai',
+			'/s',
+			[{ command: '/shell', description: 'Shell', terminalOnly: true }],
+		],
+	])('%s', (_label, inputMode, inputValue, allSlashCommands) => {
+		setActiveSession({ inputMode });
+		const { deps } = pressKey('Enter', {}, { inputValue, allSlashCommands });
 
 		expect(deps.setInputValue).not.toHaveBeenCalled();
 	});
 
 	it('returns early after slash command handling (no enter-to-send)', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps({ inputValue: '/xyz', allSlashCommands: commands });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('x'); // Regular key that doesn't match any handler
+		const { deps } = pressKey('x', {}, { inputValue: '/xyz', allSlashCommands: SLASH_COMMANDS });
 
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		// processInput should NOT be called (early return after slash command block)
 		expect(deps.processInput).not.toHaveBeenCalled();
 	});
 });
@@ -638,70 +487,22 @@ describe('Enter-to-send', () => {
 		setActiveSession({ inputMode: 'ai' });
 	});
 
-	it('sends on Enter when enterToSendAI is true (AI mode)', () => {
-		useSettingsStore.setState({ enterToSendAI: true } as any);
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
+	it.each([
+		['sends on Enter when enterToSendAI is true (AI mode)', true, {}, true],
+		['does not send on Enter+Shift when enterToSendAI is true', true, { shiftKey: true }, false],
+		['sends on Cmd+Enter when enterToSendAI is false', false, { metaKey: true }, true],
+		['sends on Ctrl+Enter when enterToSendAI is false', false, { ctrlKey: true }, true],
+		['does not send on plain Enter when enterToSendAI is false', false, {}, false],
+	])('%s', (_label, enterToSendAI, modifiers, shouldSend) => {
+		useSettingsStore.setState({ enterToSendAI } as any);
+		const { deps, e } = pressKey('Enter', modifiers);
 
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(e.preventDefault).toHaveBeenCalled();
-		expect(deps.processInput).toHaveBeenCalled();
-	});
-
-	it('does not send on Enter+Shift when enterToSendAI is true', () => {
-		useSettingsStore.setState({ enterToSendAI: true } as any);
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter', { shiftKey: true });
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(deps.processInput).not.toHaveBeenCalled();
-	});
-
-	it('sends on Cmd+Enter when enterToSendAI is false', () => {
-		useSettingsStore.setState({ enterToSendAI: false } as any);
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter', { metaKey: true });
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(deps.processInput).toHaveBeenCalled();
-	});
-
-	it('sends on Ctrl+Enter when enterToSendAI is false', () => {
-		useSettingsStore.setState({ enterToSendAI: false } as any);
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter', { ctrlKey: true });
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(deps.processInput).toHaveBeenCalled();
-	});
-
-	it('does not send on plain Enter when enterToSendAI is false', () => {
-		useSettingsStore.setState({ enterToSendAI: false } as any);
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(deps.processInput).not.toHaveBeenCalled();
+		if (shouldSend) {
+			expect(e.preventDefault).toHaveBeenCalled();
+			expect(deps.processInput).toHaveBeenCalled();
+		} else {
+			expect(deps.processInput).not.toHaveBeenCalled();
+		}
 	});
 
 	it('tab-level enterToSend=false overrides global enterToSendAI=true', () => {
@@ -713,18 +514,10 @@ describe('Enter-to-send', () => {
 		const deps = createMockDeps();
 		const { result } = renderHook(() => useInputKeyDown(deps));
 
-		// Plain Enter on a tab that overrides to Cmd+Enter mode - should NOT send
-		const plain = createKeyEvent('Enter');
-		act(() => {
-			result.current.handleInputKeyDown(plain);
-		});
+		act(() => result.current.handleInputKeyDown(createMockKeyEvent('Enter')));
 		expect(deps.processInput).not.toHaveBeenCalled();
 
-		// Cmd+Enter on the same tab - SHOULD send
-		const withMeta = createKeyEvent('Enter', { metaKey: true });
-		act(() => {
-			result.current.handleInputKeyDown(withMeta);
-		});
+		act(() => result.current.handleInputKeyDown(createMockKeyEvent('Enter', { metaKey: true })));
 		expect(deps.processInput).toHaveBeenCalled();
 	});
 
@@ -734,13 +527,7 @@ describe('Enter-to-send', () => {
 			activeTabId: 'tab-1',
 			aiTabs: [{ id: 'tab-1', enterToSend: true }],
 		});
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey('Enter');
 
 		expect(deps.processInput).toHaveBeenCalled();
 	});
@@ -753,13 +540,7 @@ describe('Enter-to-send', () => {
 describe('Escape key', () => {
 	it('blurs input and focuses terminal output', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Escape');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps, e } = pressKey('Escape');
 
 		expect(e.preventDefault).toHaveBeenCalled();
 		expect(deps.inputRef.current!.blur).toHaveBeenCalled();
@@ -774,13 +555,7 @@ describe('Escape key', () => {
 describe('Command history', () => {
 	it('opens command history on ArrowUp in terminal mode', () => {
 		setActiveSession({ inputMode: 'terminal' });
-		const deps = createMockDeps({ inputValue: 'git st' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowUp');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { e } = pressKey('ArrowUp', {}, { inputValue: 'git st' });
 
 		expect(e.preventDefault).toHaveBeenCalled();
 		expect(mockInputContext.setCommandHistoryOpen).toHaveBeenCalledWith(true);
@@ -790,13 +565,7 @@ describe('Command history', () => {
 
 	it('does not open command history on ArrowUp in AI mode', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowUp');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		pressKey('ArrowUp');
 
 		expect(mockInputContext.setCommandHistoryOpen).not.toHaveBeenCalled();
 	});
@@ -809,14 +578,7 @@ describe('Command history', () => {
 describe('Tab completion trigger', () => {
 	it('prevents default Tab in all modes', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
+		const { e } = pressKey('Tab');
 		expect(e.preventDefault).toHaveBeenCalled();
 	});
 
@@ -834,7 +596,7 @@ describe('Tab completion trigger', () => {
 			setActiveSession({ inputMode: 'ai' });
 			const deps = createMockDeps();
 			const { result } = renderHook(() => useInputKeyDown(deps));
-			const e = createKeyEvent('Tab');
+			const e = createMockKeyEvent('Tab');
 
 			act(() => {
 				result.current.handleInputKeyDown(e);
@@ -852,7 +614,7 @@ describe('Tab completion trigger', () => {
 				getTabCompletionSuggestions: vi.fn().mockReturnValue(suggestions),
 			});
 			const { result } = renderHook(() => useInputKeyDown(deps));
-			const e = createKeyEvent('Tab');
+			const e = createMockKeyEvent('Tab');
 
 			act(() => {
 				result.current.handleInputKeyDown(e);
@@ -866,16 +628,11 @@ describe('Tab completion trigger', () => {
 	it('auto-completes single suggestion in terminal mode', () => {
 		setActiveSession({ inputMode: 'terminal' });
 		const suggestions = [{ value: 'src/', type: 'folder' as const, label: 'src/' }] as any;
-		const deps = createMockDeps({
-			inputValue: 'sr',
-			getTabCompletionSuggestions: vi.fn().mockReturnValue(suggestions),
-		});
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey(
+			'Tab',
+			{},
+			{ inputValue: 'sr', getTabCompletionSuggestions: vi.fn().mockReturnValue(suggestions) }
+		);
 
 		// Terminal mode passes commandMode=false, so completion resolves against
 		// shellCwd and the shell history rather than the agent's cwd.
@@ -889,60 +646,34 @@ describe('Tab completion trigger', () => {
 			{ value: 'src/', type: 'folder', label: 'src/' },
 			{ value: 'scripts/', type: 'folder', label: 'scripts/' },
 		] as any;
-		const deps = createMockDeps({
-			inputValue: 's',
-			getTabCompletionSuggestions: vi.fn().mockReturnValue(suggestions),
-		});
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		pressKey(
+			'Tab',
+			{},
+			{ inputValue: 's', getTabCompletionSuggestions: vi.fn().mockReturnValue(suggestions) }
+		);
 
 		expect(mockInputContext.setSelectedTabCompletionIndex).toHaveBeenCalledWith(0);
 		expect(mockInputContext.setTabCompletionFilter).toHaveBeenCalledWith('all');
 		expect(mockInputContext.setTabCompletionOpen).toHaveBeenCalledWith(true);
 	});
 
-	it('does nothing for empty input', () => {
+	it.each([
+		['empty input', ''],
+		['whitespace-only input', '   '],
+	])('does nothing for %s', (_label, inputValue) => {
 		setActiveSession({ inputMode: 'terminal' });
-		const deps = createMockDeps({ inputValue: '' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(deps.getTabCompletionSuggestions).not.toHaveBeenCalled();
-	});
-
-	it('does nothing for whitespace-only input', () => {
-		setActiveSession({ inputMode: 'terminal' });
-		const deps = createMockDeps({ inputValue: '   ' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey('Tab', {}, { inputValue });
 
 		expect(deps.getTabCompletionSuggestions).not.toHaveBeenCalled();
 	});
 
 	it('does nothing when no suggestions', () => {
 		setActiveSession({ inputMode: 'terminal' });
-		const deps = createMockDeps({
-			inputValue: 'zzz',
-			getTabCompletionSuggestions: vi.fn().mockReturnValue([]),
-		});
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey(
+			'Tab',
+			{},
+			{ inputValue: 'zzz', getTabCompletionSuggestions: vi.fn().mockReturnValue([]) }
+		);
 
 		expect(deps.setInputValue).not.toHaveBeenCalled();
 		expect(mockInputContext.setTabCompletionOpen).not.toHaveBeenCalled();
@@ -950,16 +681,14 @@ describe('Tab completion trigger', () => {
 
 	it('does not trigger in AI mode', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps({
-			inputValue: 'src',
-			getTabCompletionSuggestions: vi.fn().mockReturnValue([{ value: 'src/' }]),
-		});
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey(
+			'Tab',
+			{},
+			{
+				inputValue: 'src',
+				getTabCompletionSuggestions: vi.fn().mockReturnValue([{ value: 'src/' }]),
+			}
+		);
 
 		expect(deps.getTabCompletionSuggestions).not.toHaveBeenCalled();
 	});
@@ -967,18 +696,15 @@ describe('Tab completion trigger', () => {
 	it('does not trigger when slash command open', () => {
 		setActiveSession({ inputMode: 'terminal' });
 		mockInputContext.slashCommandOpen = true;
-		const deps = createMockDeps({
-			inputValue: '/he',
-			allSlashCommands: [{ command: '/help', description: 'Help' }],
-		});
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
+		const { deps } = pressKey(
+			'Tab',
+			{},
+			{
+				inputValue: '/he',
+				allSlashCommands: [{ command: '/help', description: 'Help' }],
+			}
+		);
 
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		// Should handle as slash command Tab, not tab completion trigger
 		expect(deps.getTabCompletionSuggestions).not.toHaveBeenCalled();
 	});
 });
@@ -988,170 +714,71 @@ describe('Tab completion trigger', () => {
 // ============================================================================
 
 describe('Forced parallel send shortcut', () => {
-	it('Cmd+Shift+Enter calls processInput with forceParallel in AI mode', () => {
+	it.each([
+		['Cmd+Shift+Enter', { metaKey: true, shiftKey: true }],
+		['Ctrl+Shift+Enter', { ctrlKey: true, shiftKey: true }],
+	])('%s calls processInput with forceParallel in AI mode', (_label, modifiers) => {
 		setActiveSession({ inputMode: 'ai' });
-		useSettingsStore.setState({
-			forcedParallelExecution: true,
-			shortcuts: {
-				...useSettingsStore.getState().shortcuts,
-				forcedParallelSend: {
-					id: 'forcedParallelSend',
-					label: 'Forced Parallel Send',
-					keys: ['Meta', 'Shift', 'Enter'],
-				},
-			},
-		} as any);
+		setForcedParallelConfig(true);
 		// Non-empty input - empty input takes the `triggerForceSendQueued` event branch instead.
-		const deps = createMockDeps({ inputValue: 'hello' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter', { metaKey: true, shiftKey: true });
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps, e } = pressKey('Enter', modifiers, { inputValue: 'hello' });
 
 		expect(e.preventDefault).toHaveBeenCalled();
 		expect(deps.processInput).toHaveBeenCalledWith(undefined, { forceParallel: true });
 	});
 
-	it('records forcedParallelSend shortcut usage when the shortcut fires', () => {
+	it('leaves the chord to the IME mid-composition (Safari keyCode 229)', () => {
+		beginImeComposition();
 		setActiveSession({ inputMode: 'ai' });
-		useSettingsStore.setState({
-			forcedParallelExecution: true,
-			shortcuts: {
-				...useSettingsStore.getState().shortcuts,
-				forcedParallelSend: {
-					id: 'forcedParallelSend',
-					label: 'Forced Parallel Send',
-					keys: ['Meta', 'Shift', 'Enter'],
-				},
+		setForcedParallelConfig(true);
+		const { deps, e } = pressKey(
+			'Enter',
+			{
+				metaKey: true,
+				shiftKey: true,
+				keyCode: 229,
+				nativeEvent: { isComposing: false },
 			},
-			keyboardMasteryStats: {
-				usedShortcuts: [],
-				currentLevel: 0,
-				lastLevelUpTimestamp: 0,
-				lastAcknowledgedLevel: 0,
-			},
-		} as any);
-		const deps = createMockDeps({ inputValue: 'hello' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter', { metaKey: true, shiftKey: true });
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		const used = useSettingsStore.getState().keyboardMasteryStats.usedShortcuts;
-		expect(used).toContain('forcedParallelSend');
-		expect(vi.mocked(window.maestro.stats.recordShortcutUsage)).toHaveBeenCalledWith(
-			expect.any(Number)
+			{ inputValue: 'hello' }
 		);
+
+		expect(e.preventDefault).not.toHaveBeenCalled();
+		expect(deps.processInput).not.toHaveBeenCalled();
 	});
 
-	it('records forcedParallelSend usage on empty-input force-send-queued path', () => {
+	it.each([
+		['when the shortcut fires', 'hello', true],
+		['on empty-input force-send-queued path', '', false],
+	])('records forcedParallelSend shortcut usage %s', (_label, inputValue, checkStatsMock) => {
 		setActiveSession({ inputMode: 'ai' });
-		useSettingsStore.setState({
-			forcedParallelExecution: true,
-			shortcuts: {
-				...useSettingsStore.getState().shortcuts,
-				forcedParallelSend: {
-					id: 'forcedParallelSend',
-					label: 'Forced Parallel Send',
-					keys: ['Meta', 'Shift', 'Enter'],
-				},
-			},
-			keyboardMasteryStats: {
-				usedShortcuts: [],
-				currentLevel: 0,
-				lastLevelUpTimestamp: 0,
-				lastAcknowledgedLevel: 0,
-			},
-		} as any);
-		const deps = createMockDeps({ inputValue: '' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter', { metaKey: true, shiftKey: true });
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
+		setForcedParallelConfig(true, ['Meta', 'Shift', 'Enter'], {
+			keyboardMasteryStats: { ...EMPTY_MASTERY_STATS, usedShortcuts: [] },
 		});
+		pressKey('Enter', { metaKey: true, shiftKey: true }, { inputValue });
 
 		const used = useSettingsStore.getState().keyboardMasteryStats.usedShortcuts;
 		expect(used).toContain('forcedParallelSend');
-	});
-
-	it('Ctrl+Shift+Enter calls processInput with forceParallel in AI mode', () => {
-		setActiveSession({ inputMode: 'ai' });
-		useSettingsStore.setState({
-			forcedParallelExecution: true,
-			shortcuts: {
-				...useSettingsStore.getState().shortcuts,
-				forcedParallelSend: {
-					id: 'forcedParallelSend',
-					label: 'Forced Parallel Send',
-					keys: ['Meta', 'Shift', 'Enter'],
-				},
-			},
-		} as any);
-		// Non-empty input - empty input takes the `triggerForceSendQueued` event branch instead.
-		const deps = createMockDeps({ inputValue: 'hello' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter', { ctrlKey: true, shiftKey: true });
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(e.preventDefault).toHaveBeenCalled();
-		expect(deps.processInput).toHaveBeenCalledWith(undefined, { forceParallel: true });
+		if (checkStatsMock) {
+			expect(vi.mocked(window.maestro.stats.recordShortcutUsage)).toHaveBeenCalledWith(
+				expect.any(Number),
+				'forcedParallelSend'
+			);
+		}
 	});
 
 	it('does NOT trigger forced parallel in terminal mode', () => {
 		setActiveSession({ inputMode: 'terminal' });
-		useSettingsStore.setState({
-			forcedParallelExecution: true,
-			shortcuts: {
-				...useSettingsStore.getState().shortcuts,
-				forcedParallelSend: {
-					id: 'forcedParallelSend',
-					label: 'Forced Parallel Send',
-					keys: ['Meta', 'Shift', 'Enter'],
-				},
-			},
-		} as any);
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter', { metaKey: true, shiftKey: true });
+		setForcedParallelConfig(true);
+		const { deps } = pressKey('Enter', { metaKey: true, shiftKey: true });
 
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		// Should NOT call processInput at all in terminal mode
 		expect(deps.processInput).not.toHaveBeenCalled();
 	});
 
 	it('does NOT trigger forced parallel when feature is disabled', () => {
 		setActiveSession({ inputMode: 'ai' });
-		useSettingsStore.setState({
-			forcedParallelExecution: false,
-			shortcuts: {
-				...useSettingsStore.getState().shortcuts,
-				forcedParallelSend: {
-					id: 'forcedParallelSend',
-					label: 'Forced Parallel Send',
-					keys: ['Meta', 'Shift', 'Enter'],
-				},
-			},
-		} as any);
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter', { metaKey: true, shiftKey: true });
+		setForcedParallelConfig(false);
+		const { deps } = pressKey('Enter', { metaKey: true, shiftKey: true });
 
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		// Should NOT call processInput with forceParallel when feature is disabled
 		expect(deps.processInput).not.toHaveBeenCalledWith(undefined, { forceParallel: true });
 	});
 
@@ -1188,6 +815,32 @@ describe('Forced parallel send shortcut', () => {
 		expect(deps.processInput).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		['Design Mode chips', { stagedDesignPicks: [createMockDesignPick()] }],
+		['staged images', { stagedImages: ['data:image/png;base64,AAAA'] }],
+	])(
+		'sends a draft of only %s in parallel instead of force-sending the queue',
+		(_label, staged) => {
+			// No text, but the tab still holds a draft Enter would send, so the chord
+			// sends that draft rather than reaching past it into the queue.
+			const tab = createMockAITab({ id: 'tab-1', ...staged });
+			setActiveSession({ inputMode: 'ai', aiTabs: [tab], activeTabId: tab.id });
+			useSettingsStore.setState({ forcedParallelExecution: true } as any);
+			const deps = createMockDeps({ inputValue: '' });
+			renderHook(() => useInputKeyDown(deps));
+
+			const queued = vi.fn();
+			window.addEventListener('maestro:triggerForceSendQueued', queued);
+			act(() => {
+				window.dispatchEvent(new CustomEvent(FORCED_PARALLEL_SEND_EVENT));
+			});
+			window.removeEventListener('maestro:triggerForceSendQueued', queued);
+
+			expect(queued).not.toHaveBeenCalled();
+			expect(deps.processInput).toHaveBeenCalledWith(undefined, { forceParallel: true });
+		}
+	);
+
 	it('ignores the window event when the feature is disabled or not in AI mode', () => {
 		// Same gates as the keydown path - one runner, so they cannot drift.
 		setActiveSession({ inputMode: 'ai' });
@@ -1211,32 +864,21 @@ describe('Forced parallel send shortcut', () => {
 
 	it('respects custom shortcut configuration', () => {
 		setActiveSession({ inputMode: 'ai' });
-		useSettingsStore.setState({
-			forcedParallelExecution: true,
-			shortcuts: {
-				...useSettingsStore.getState().shortcuts,
-				forcedParallelSend: {
-					id: 'forcedParallelSend',
-					label: 'Forced Parallel Send',
-					keys: ['Alt', 'Enter'],
-				},
-			},
-		} as any);
-		// Non-empty input - empty input takes the `triggerForceSendQueued` event branch instead.
+		setForcedParallelConfig(true, ['Alt', 'Enter']);
 		const deps = createMockDeps({ inputValue: 'hello' });
 		const { result } = renderHook(() => useInputKeyDown(deps));
 
 		// Default shortcut (Meta+Shift+Enter) should NOT trigger
-		const e1 = createKeyEvent('Enter', { metaKey: true, shiftKey: true });
 		act(() => {
-			result.current.handleInputKeyDown(e1);
+			result.current.handleInputKeyDown(
+				createMockKeyEvent('Enter', { metaKey: true, shiftKey: true })
+			);
 		});
 		expect(deps.processInput).not.toHaveBeenCalledWith(undefined, { forceParallel: true });
 
 		// Custom shortcut (Alt+Enter) SHOULD trigger
-		const e2 = createKeyEvent('Enter', { altKey: true });
 		act(() => {
-			result.current.handleInputKeyDown(e2);
+			result.current.handleInputKeyDown(createMockKeyEvent('Enter', { altKey: true }));
 		});
 		expect(deps.processInput).toHaveBeenCalledWith(undefined, { forceParallel: true });
 	});
@@ -1253,13 +895,7 @@ describe('Steer Running Turn shortcut', () => {
 
 	it('Opt+Cmd+Enter sends the draft flagged to steer', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps({ inputValue: 'go left instead' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter', { metaKey: true, altKey: true, code: 'Enter' } as any);
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps, e } = pressKey('Enter', STEER_CHORD, { inputValue: 'go left instead' });
 
 		expect(e.preventDefault).toHaveBeenCalled();
 		// Exactly once: the Enter rules below the chord must not also send it plain.
@@ -1270,13 +906,7 @@ describe('Steer Running Turn shortcut', () => {
 
 	it('steers the newest queued message on the active tab when the draft is empty', () => {
 		setActiveSession({ inputMode: 'ai', activeTabId: 'tab-7' });
-		const deps = createMockDeps({ inputValue: '   ' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter', { metaKey: true, altKey: true, code: 'Enter' } as any);
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps, e } = pressKey('Enter', STEER_CHORD, { inputValue: '   ' });
 
 		expect(e.preventDefault).toHaveBeenCalled();
 		expect(steerNewestQueuedMessage).toHaveBeenCalledWith('session-1', 'tab-7');
@@ -1291,14 +921,7 @@ describe('Steer Running Turn shortcut', () => {
 			activeTabId: 'tab-7',
 			aiTabs: [{ id: 'tab-7', stagedImages: ['data:image/png;base64,AA'] }],
 		});
-		const deps = createMockDeps({ inputValue: '' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-
-		act(() => {
-			result.current.handleInputKeyDown(
-				createKeyEvent('Enter', { metaKey: true, altKey: true, code: 'Enter' } as any)
-			);
-		});
+		const { deps } = pressKey('Enter', STEER_CHORD, { inputValue: '' });
 
 		expect(deps.processInput).toHaveBeenCalledWith(undefined, { steer: true });
 		expect(steerNewestQueuedMessage).not.toHaveBeenCalled();
@@ -1323,19 +946,11 @@ describe('Steer Running Turn shortcut', () => {
 
 	it('ignores the chord while an IME is composing', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps({ inputValue: 'hello' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-
-		act(() => {
-			result.current.handleInputKeyDown(
-				createKeyEvent('Enter', {
-					metaKey: true,
-					altKey: true,
-					code: 'Enter',
-					nativeEvent: { isComposing: true },
-				} as any)
-			);
-		});
+		const { deps } = pressKey(
+			'Enter',
+			{ ...STEER_CHORD, nativeEvent: { isComposing: true } },
+			{ inputValue: 'hello' }
+		);
 
 		// Not steered, and not passed on to the Enter rules as a plain send either.
 		expect(deps.processInput).not.toHaveBeenCalled();
@@ -1344,14 +959,7 @@ describe('Steer Running Turn shortcut', () => {
 	it('needs no feature flag, unlike Forced Parallel Send', () => {
 		setActiveSession({ inputMode: 'ai' });
 		useSettingsStore.setState({ forcedParallelExecution: false } as any);
-		const deps = createMockDeps({ inputValue: 'hello' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-
-		act(() => {
-			result.current.handleInputKeyDown(
-				createKeyEvent('Enter', { metaKey: true, altKey: true, code: 'Enter' } as any)
-			);
-		});
+		const { deps } = pressKey('Enter', STEER_CHORD, { inputValue: 'hello' });
 
 		expect(deps.processInput).toHaveBeenCalledWith(undefined, { steer: true });
 	});
@@ -1359,35 +967,16 @@ describe('Steer Running Turn shortcut', () => {
 	it('records steerSend shortcut usage', () => {
 		setActiveSession({ inputMode: 'ai' });
 		useSettingsStore.setState({
-			keyboardMasteryStats: {
-				usedShortcuts: [],
-				currentLevel: 0,
-				lastLevelUpTimestamp: 0,
-				lastAcknowledgedLevel: 0,
-			},
+			keyboardMasteryStats: { ...EMPTY_MASTERY_STATS, usedShortcuts: [] },
 		} as any);
-		const deps = createMockDeps({ inputValue: 'hello' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-
-		act(() => {
-			result.current.handleInputKeyDown(
-				createKeyEvent('Enter', { metaKey: true, altKey: true, code: 'Enter' } as any)
-			);
-		});
+		pressKey('Enter', STEER_CHORD, { inputValue: 'hello' });
 
 		expect(useSettingsStore.getState().keyboardMasteryStats.usedShortcuts).toContain('steerSend');
 	});
 
 	it('does nothing in terminal mode', () => {
 		setActiveSession({ inputMode: 'terminal' });
-		const deps = createMockDeps({ inputValue: 'ls' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-
-		act(() => {
-			result.current.handleInputKeyDown(
-				createKeyEvent('Enter', { metaKey: true, altKey: true, code: 'Enter' } as any)
-			);
-		});
+		const { deps } = pressKey('Enter', STEER_CHORD, { inputValue: 'ls' });
 
 		expect(deps.processInput).not.toHaveBeenCalledWith(undefined, { steer: true });
 		expect(steerNewestQueuedMessage).not.toHaveBeenCalled();
@@ -1397,38 +986,16 @@ describe('Steer Running Turn shortcut', () => {
 		// "Optional": an empty binding turns the chord off, and the keystroke falls
 		// through to the ordinary Enter rules.
 		setActiveSession({ inputMode: 'ai' });
-		useSettingsStore.setState({
-			shortcuts: {
-				...useSettingsStore.getState().shortcuts,
-				steerSend: { id: 'steerSend', label: 'Steer Running Turn', keys: [] },
-			},
-		} as any);
-		const deps = createMockDeps({ inputValue: 'hello' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-
-		act(() => {
-			result.current.handleInputKeyDown(
-				createKeyEvent('Enter', { metaKey: true, altKey: true, code: 'Enter' } as any)
-			);
-		});
+		setShortcut('steerSend', 'Steer Running Turn', []);
+		const { deps } = pressKey('Enter', STEER_CHORD, { inputValue: 'hello' });
 
 		expect(deps.processInput).not.toHaveBeenCalledWith(undefined, { steer: true });
 	});
 
 	it('honors a rebind to a key that is not Enter', () => {
 		setActiveSession({ inputMode: 'ai' });
-		useSettingsStore.setState({
-			shortcuts: {
-				...useSettingsStore.getState().shortcuts,
-				steerSend: { id: 'steerSend', label: 'Steer Running Turn', keys: ['Meta', 'Shift', 'u'] },
-			},
-		} as any);
-		const deps = createMockDeps({ inputValue: 'hello' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-
-		act(() => {
-			result.current.handleInputKeyDown(createKeyEvent('u', { metaKey: true, shiftKey: true }));
-		});
+		setShortcut('steerSend', 'Steer Running Turn', ['Meta', 'Shift', 'u']);
+		const { deps } = pressKey('u', { metaKey: true, shiftKey: true }, { inputValue: 'hello' });
 
 		expect(deps.processInput).toHaveBeenCalledWith(undefined, { steer: true });
 	});
@@ -1464,14 +1031,16 @@ describe('Queue Held (window event)', () => {
 		expect(deps.processInput).toHaveBeenCalledWith(undefined, { hold: true });
 	});
 
-	it('does nothing with an empty draft', () => {
+	it('says there is nothing to hold with an empty draft', () => {
 		setActiveSession({ inputMode: 'ai', activeTabId: 'tab-7' });
+		useCenterFlashStore.getState().setActive(null);
 		const deps = createMockDeps({ inputValue: '   ' });
 		renderHook(() => useInputKeyDown(deps));
 		act(() => {
-			window.dispatchEvent(new CustomEvent(HOLD_SEND_EVENT));
+			requestHoldSend();
 		});
 		expect(deps.processInput).not.toHaveBeenCalled();
+		expect(useCenterFlashStore.getState().active?.message).toBe('Nothing to hold');
 	});
 });
 
@@ -1481,32 +1050,16 @@ describe('Queue Held (window event)', () => {
 
 describe('Edge cases', () => {
 	it('handles missing activeSession gracefully', () => {
-		// No sessions in store
 		useSessionStore.setState({ sessions: [], activeSessionId: '' } as any);
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
-
-		// Should not crash
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey('Enter');
 
 		// With no active session, enterToSendAI applies (undefined check)
-		// enterToSendAI = true, no modifiers → should send
 		expect(deps.processInput).toHaveBeenCalled();
 	});
 
 	it('handles null inputRef gracefully', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps({ inputRef: { current: null } as any });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Escape');
-
-		// Should not crash on null ref
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { e } = pressKey('Escape', {}, { inputRef: { current: null } as any });
 
 		expect(e.preventDefault).toHaveBeenCalled();
 	});
@@ -1517,12 +1070,6 @@ describe('Edge cases', () => {
 // ============================================================================
 
 describe('Tab completion navigation - additional', () => {
-	const suggestions = [
-		{ value: 'src/', type: 'folder' as const, label: 'src/' },
-		{ value: 'package.json', type: 'file' as const, label: 'package.json' },
-		{ value: 'README.md', type: 'file' as const, label: 'README.md' },
-	] as any;
-
 	beforeEach(() => {
 		mockInputContext.tabCompletionOpen = true;
 		mockInputContext.selectedTabCompletionIndex = 0;
@@ -1530,14 +1077,8 @@ describe('Tab completion navigation - additional', () => {
 	});
 
 	it('Enter with out-of-bounds index closes dropdown without setting input', () => {
-		mockInputContext.selectedTabCompletionIndex = 10; // out of bounds
-		const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		mockInputContext.selectedTabCompletionIndex = 10;
+		const { deps } = pressKey('Enter', {}, { tabCompletionSuggestions: TAB_SUGGESTIONS });
 
 		expect(deps.setInputValue).not.toHaveBeenCalled();
 		expect(mockInputContext.setTabCompletionOpen).toHaveBeenCalledWith(false);
@@ -1546,13 +1087,7 @@ describe('Tab completion navigation - additional', () => {
 	it('ArrowDown with single suggestion clamps to 0', () => {
 		const singleSuggestion = [{ value: 'only/', type: 'folder' as const, label: 'only/' }] as any;
 		mockInputContext.selectedTabCompletionIndex = 0;
-		const deps = createMockDeps({ tabCompletionSuggestions: singleSuggestion });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowDown');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		pressKey('ArrowDown', {}, { tabCompletionSuggestions: singleSuggestion });
 
 		expect(mockInputContext.setSelectedTabCompletionIndex).toHaveBeenCalledWith(0);
 	});
@@ -1560,13 +1095,7 @@ describe('Tab completion navigation - additional', () => {
 	it('Shift+Tab in git repo wraps backwards from all to file', () => {
 		setActiveSession({ inputMode: 'terminal', isGitRepo: true });
 		mockInputContext.tabCompletionFilter = 'all';
-		const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab', { shiftKey: true });
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		pressKey('Tab', { shiftKey: true }, { tabCompletionSuggestions: TAB_SUGGESTIONS });
 
 		expect(mockInputContext.setTabCompletionFilter).toHaveBeenCalledWith('file');
 		expect(mockInputContext.setSelectedTabCompletionIndex).toHaveBeenCalledWith(0);
@@ -1578,23 +1107,6 @@ describe('Tab completion navigation - additional', () => {
 // ============================================================================
 
 describe('@ mention completion - additional', () => {
-	const mentions = [
-		{
-			kind: 'file' as const,
-			value: '@src/app.ts ',
-			displayText: 'app.ts',
-			fullPath: 'src/app.ts',
-			score: 1,
-		},
-		{
-			kind: 'file' as const,
-			value: '@src/index.ts ',
-			displayText: 'index.ts',
-			fullPath: 'src/index.ts',
-			score: 0.9,
-		},
-	] as any;
-
 	beforeEach(() => {
 		mockInputContext.atMentionOpen = true;
 		mockInputContext.selectedAtMentionIndex = 0;
@@ -1602,53 +1114,44 @@ describe('@ mention completion - additional', () => {
 	});
 
 	it('Tab/Enter with out-of-bounds index still closes and clears state', () => {
-		mockInputContext.selectedAtMentionIndex = 10; // out of bounds
+		mockInputContext.selectedAtMentionIndex = 10;
 		mockInputContext.atMentionStartIndex = 5;
 		mockInputContext.atMentionFilter = 'xyz';
-		const deps = createMockDeps({ atMentionItems: mentions, inputValue: 'test @xyz' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
+		const { deps } = pressKey(
+			'Enter',
+			{},
+			{ atMentionItems: AT_MENTIONS, inputValue: 'test @xyz' }
+		);
 
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		// Should NOT call setInputValue since selected is undefined
 		expect(deps.setInputValue).not.toHaveBeenCalled();
-		// But should still close and clear state
 		expect(mockInputContext.setAtMentionOpen).toHaveBeenCalledWith(false);
 		expect(mockInputContext.setAtMentionFilter).toHaveBeenCalledWith('');
 		expect(mockInputContext.setAtMentionStartIndex).toHaveBeenCalledWith(-1);
 	});
 
-	it('accept with empty atMentionFilter (just "@" typed)', () => {
-		mockInputContext.atMentionFilter = '';
-		mockInputContext.atMentionStartIndex = 6;
-		const deps = createMockDeps({ atMentionItems: mentions, inputValue: 'hello @ world' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
+	it.each([
+		[
+			'accept with empty atMentionFilter (just "@" typed)',
+			'Enter',
+			'',
+			6,
+			'hello @ world',
+			'hello @src/app.ts world',
+		],
+		[
+			'accept when atMentionStartIndex is at start of input (0)',
+			'Tab',
+			'app',
+			0,
+			'@app rest',
+			'@src/app.ts rest',
+		],
+	])('%s', (_label, key, filter, startIndex, inputValue, expected) => {
+		mockInputContext.atMentionFilter = filter;
+		mockInputContext.atMentionStartIndex = startIndex;
+		const { deps } = pressKey(key, {}, { atMentionItems: AT_MENTIONS, inputValue });
 
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		// beforeAt = 'hello ', selected.value = 'src/app.ts', afterFilter = ' world'
-		expect(deps.setInputValue).toHaveBeenCalledWith('hello @src/app.ts  world');
-	});
-
-	it('accept when atMentionStartIndex is at start of input (0)', () => {
-		mockInputContext.atMentionFilter = 'app';
-		mockInputContext.atMentionStartIndex = 0;
-		const deps = createMockDeps({ atMentionItems: mentions, inputValue: '@app rest' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Tab');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		// beforeAt = '', afterFilter = ' rest'
-		expect(deps.setInputValue).toHaveBeenCalledWith('@src/app.ts  rest');
+		expect(deps.setInputValue).toHaveBeenCalledWith(expected);
 	});
 });
 
@@ -1657,41 +1160,18 @@ describe('@ mention completion - additional', () => {
 // ============================================================================
 
 describe('Slash command autocomplete - additional', () => {
-	const commands = [
-		{ command: '/help', description: 'Show help' },
-		{ command: '/clear', description: 'Clear output' },
-		{ command: '/run', description: 'Run command', aiOnly: true },
-	];
-
 	beforeEach(() => {
 		mockInputContext.slashCommandOpen = true;
 		mockInputContext.selectedSlashCommandIndex = 0;
 	});
 
-	it('ArrowDown clamps at bottom of filtered command list', () => {
+	it.each([
+		['ArrowDown clamps at bottom of filtered command list', 'ArrowDown', 2],
+		['ArrowUp clamps at top (0)', 'ArrowUp', 0],
+	])('%s', (_label, key, index) => {
 		setActiveSession({ inputMode: 'ai' });
-		mockInputContext.selectedSlashCommandIndex = 2; // last index for 3 commands
-		const deps = createMockDeps({ inputValue: '/', allSlashCommands: commands });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowDown');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		// Should call with a function that clamps: prev + 1 capped at length - 1
-		expect(mockInputContext.setSelectedSlashCommandIndex).toHaveBeenCalled();
-	});
-
-	it('ArrowUp clamps at top (0)', () => {
-		mockInputContext.selectedSlashCommandIndex = 0;
-		const deps = createMockDeps({ inputValue: '/', allSlashCommands: commands });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowUp');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		mockInputContext.selectedSlashCommandIndex = index;
+		pressKey(key, {}, { inputValue: '/', allSlashCommands: SLASH_COMMANDS });
 
 		expect(mockInputContext.setSelectedSlashCommandIndex).toHaveBeenCalled();
 	});
@@ -1699,42 +1179,30 @@ describe('Slash command autocomplete - additional', () => {
 	it('Enter with out-of-bounds selectedSlashCommandIndex does not set input', () => {
 		setActiveSession({ inputMode: 'ai' });
 		mockInputContext.selectedSlashCommandIndex = 99;
-		const deps = createMockDeps({ inputValue: '/xyz', allSlashCommands: commands });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey(
+			'Enter',
+			{},
+			{ inputValue: '/xyz', allSlashCommands: SLASH_COMMANDS }
+		);
 
 		expect(deps.setInputValue).not.toHaveBeenCalled();
 	});
 
 	it('filtering is case-insensitive', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps({ inputValue: '/HEL', allSlashCommands: commands });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter');
+		const { deps } = pressKey(
+			'Enter',
+			{},
+			{ inputValue: '/HEL', allSlashCommands: SLASH_COMMANDS }
+		);
 
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		// '/HEL'.toLowerCase() starts with '/hel' which matches '/help'
 		expect(deps.setInputValue).toHaveBeenCalledWith('/help ');
 	});
 
 	it('regular key during slashCommandOpen returns early without reaching enter-to-send', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps({ inputValue: '/he', allSlashCommands: commands });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('l'); // typing a letter
+		const { deps } = pressKey('l', {}, { inputValue: '/he', allSlashCommands: SLASH_COMMANDS });
 
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		// Should return early - no processInput, no setInputValue, no other handlers
 		expect(deps.processInput).not.toHaveBeenCalled();
 		expect(deps.setInputValue).not.toHaveBeenCalled();
 	});
@@ -1748,13 +1216,7 @@ describe('Enter-to-send - additional', () => {
 	it('Enter+Meta when enterToSendAI=true also sends', () => {
 		setActiveSession({ inputMode: 'ai' });
 		useSettingsStore.setState({ enterToSendAI: true } as any);
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Enter', { metaKey: true });
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps } = pressKey('Enter', { metaKey: true });
 
 		expect(deps.processInput).toHaveBeenCalled();
 	});
@@ -1765,18 +1227,10 @@ describe('Enter-to-send - additional', () => {
 		const deps = createMockDeps();
 		const { result } = renderHook(() => useInputKeyDown(deps));
 
-		// Plain Enter with enterToSendAI=false - does NOT send
-		const e1 = createKeyEvent('Enter');
-		act(() => {
-			result.current.handleInputKeyDown(e1);
-		});
+		act(() => result.current.handleInputKeyDown(createMockKeyEvent('Enter')));
 		expect(deps.processInput).not.toHaveBeenCalled();
 
-		// Cmd+Enter with enterToSendAI=false - SENDS
-		const e2 = createKeyEvent('Enter', { metaKey: true });
-		act(() => {
-			result.current.handleInputKeyDown(e2);
-		});
+		act(() => result.current.handleInputKeyDown(createMockKeyEvent('Enter', { metaKey: true })));
 		expect(deps.processInput).toHaveBeenCalled();
 	});
 });
@@ -1788,13 +1242,7 @@ describe('Enter-to-send - additional', () => {
 describe('Escape key - additional', () => {
 	it('does not crash when terminalOutputRef is null', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps({ terminalOutputRef: { current: null } as any });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Escape');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps, e } = pressKey('Escape', {}, { terminalOutputRef: { current: null } as any });
 
 		expect(e.preventDefault).toHaveBeenCalled();
 		expect(deps.inputRef.current!.blur).toHaveBeenCalled();
@@ -1802,16 +1250,11 @@ describe('Escape key - additional', () => {
 
 	it('does not crash when both inputRef and terminalOutputRef are null', () => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps({
-			inputRef: { current: null } as any,
-			terminalOutputRef: { current: null } as any,
-		});
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Escape');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { e } = pressKey(
+			'Escape',
+			{},
+			{ inputRef: { current: null } as any, terminalOutputRef: { current: null } as any }
+		);
 
 		expect(e.preventDefault).toHaveBeenCalled();
 	});
@@ -1824,13 +1267,7 @@ describe('Escape key - additional', () => {
 describe('Command history - additional', () => {
 	it('opens with empty filter when inputValue is empty in terminal mode', () => {
 		setActiveSession({ inputMode: 'terminal' });
-		const deps = createMockDeps({ inputValue: '' });
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowUp');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		pressKey('ArrowUp', {}, { inputValue: '' });
 
 		expect(mockInputContext.setCommandHistoryOpen).toHaveBeenCalledWith(true);
 		expect(mockInputContext.setCommandHistoryFilter).toHaveBeenCalledWith('');
@@ -1845,123 +1282,86 @@ describe('Command history - additional', () => {
 describe('General edge cases - additional', () => {
 	it('ArrowDown with no active session and no dropdowns open is a no-op', () => {
 		useSessionStore.setState({ sessions: [], activeSessionId: '' } as any);
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('ArrowDown');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps, e } = pressKey('ArrowDown');
 
 		expect(e.preventDefault).not.toHaveBeenCalled();
 		expect(deps.setInputValue).not.toHaveBeenCalled();
 		expect(deps.processInput).not.toHaveBeenCalled();
 	});
 
-	it('regular letter key press falls through all handlers without action', () => {
+	it.each([
+		['regular letter key press falls through all handlers without action', 'a'],
+		['Backspace key falls through without action', 'Backspace'],
+	])('%s', (_label, key) => {
 		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('a');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
+		const { deps, e } = pressKey(key);
 
 		expect(e.preventDefault).not.toHaveBeenCalled();
 		expect(deps.processInput).not.toHaveBeenCalled();
 		expect(deps.setInputValue).not.toHaveBeenCalled();
-	});
-
-	it('Backspace key falls through without action', () => {
-		setActiveSession({ inputMode: 'ai' });
-		const deps = createMockDeps();
-		const { result } = renderHook(() => useInputKeyDown(deps));
-		const e = createKeyEvent('Backspace');
-
-		act(() => {
-			result.current.handleInputKeyDown(e);
-		});
-
-		expect(e.preventDefault).not.toHaveBeenCalled();
-		expect(deps.processInput).not.toHaveBeenCalled();
 	});
 
 	describe('command mode exit', () => {
 		// The `!` gesture consumes the bang, so there is no character left to
 		// delete. Escape and Backspace on an empty command line are the way out.
-		function commandModeDeps(overrides: Parameters<typeof createMockDeps>[0] = {}) {
-			return createMockDeps({ getCommandMode: () => 'shell', ...overrides });
-		}
+		const commandModeOverrides = (overrides: MockDepsOverrides = {}): MockDepsOverrides => ({
+			getCommandMode: () => 'shell',
+			...overrides,
+		});
 
 		it.each(['Escape', 'Backspace'])('exits on %s when the line is empty', (key) => {
 			setActiveSession({ inputMode: 'ai' });
-			const deps = commandModeDeps({ inputValue: '' });
-			const { result } = renderHook(() => useInputKeyDown(deps));
-			const e = createKeyEvent(key);
-
-			act(() => {
-				result.current.handleInputKeyDown(e);
-			});
+			const { deps, e } = pressKey(key, {}, commandModeOverrides({ inputValue: '' }));
 
 			expect(deps.setCommandMode).toHaveBeenCalledWith('off');
 			expect(e.preventDefault).toHaveBeenCalled();
 		});
 
+		it.each(['Escape', 'Backspace'])(
+			'does NOT exit on composing %s when the line is empty',
+			(key) => {
+				beginImeComposition();
+				for (const ime of [
+					{ nativeEvent: { isComposing: true }, keyCode: 229 },
+					{ nativeEvent: { isComposing: false }, keyCode: 229 },
+				]) {
+					setActiveSession({ inputMode: 'ai' });
+					const { deps, e } = pressKey(key, ime, commandModeOverrides({ inputValue: '' }));
+
+					expect(deps.setCommandMode).not.toHaveBeenCalled();
+					expect(e.preventDefault).not.toHaveBeenCalled();
+				}
+			}
+		);
+
 		it.each(['Escape', 'Backspace'])('does NOT exit on %s with a half-typed command', (key) => {
 			setActiveSession({ inputMode: 'ai' });
-			const deps = commandModeDeps({ inputValue: 'git pu' });
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => {
-				result.current.handleInputKeyDown(createKeyEvent(key));
-			});
+			const { deps } = pressKey(key, {}, commandModeOverrides({ inputValue: 'git pu' }));
 
 			expect(deps.setCommandMode).not.toHaveBeenCalled();
 		});
 
 		it('leaves Escape alone outside command mode', () => {
 			setActiveSession({ inputMode: 'ai' });
-			const deps = createMockDeps({ inputValue: '' });
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => {
-				result.current.handleInputKeyDown(createKeyEvent('Escape'));
-			});
+			const { deps } = pressKey('Escape', {}, { inputValue: '' });
 
 			expect(deps.setCommandMode).not.toHaveBeenCalled();
-			// Falls through to the existing blur-the-composer behaviour.
 			expect(deps.inputRef.current!.blur).toHaveBeenCalled();
 		});
 
 		it('does not hijack Backspace in a terminal tab', () => {
 			setActiveSession({ inputMode: 'terminal' });
-			const deps = commandModeDeps({ inputValue: '' });
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => {
-				result.current.handleInputKeyDown(createKeyEvent('Backspace'));
-			});
+			const { deps } = pressKey('Backspace', {}, commandModeOverrides({ inputValue: '' }));
 
 			expect(deps.setCommandMode).not.toHaveBeenCalled();
 		});
 
 		it('stops the event so the window Escape handler cannot steal focus', () => {
-			// The real defect, and the reason the earlier `focus()` fix was not
-			// enough: `useKeyboardNavigation.handleEscapeInMain` is a WINDOW-level
-			// keydown listener that blurs the composer on any Escape pressed while
-			// it has focus. This handler runs first (it is on the element), so
-			// without stopping propagation that listener fires straight afterwards
-			// and undoes the focus. A mock inputRef cannot observe that - see
-			// useInputKeyDown.focus.test.tsx for the real-DOM proof.
+			// `useKeyboardNavigation.handleEscapeInMain` is a WINDOW-level keydown
+			// listener that blurs the composer on any Escape pressed while it has focus.
+			// Stopping propagation prevents that listener from undoing focus.
 			setActiveSession({ inputMode: 'ai' });
-			const deps = commandModeDeps({ inputValue: '' });
-			const { result } = renderHook(() => useInputKeyDown(deps));
-			const e = createKeyEvent('Escape');
-
-			act(() => {
-				result.current.handleInputKeyDown(e);
-			});
+			const { deps, e } = pressKey('Escape', {}, commandModeOverrides({ inputValue: '' }));
 
 			expect(deps.setCommandMode).toHaveBeenCalledWith('off');
 			expect(e.stopPropagation).toHaveBeenCalled();
@@ -1971,15 +1371,8 @@ describe('General edge cases - additional', () => {
 		});
 
 		it('exits on Escape when the line is only whitespace', () => {
-			// A line of spaces looks empty. Before this, Escape fell through to the
-			// generic branch and blurred the composer instead of exiting.
 			setActiveSession({ inputMode: 'ai' });
-			const deps = commandModeDeps({ inputValue: '   ' });
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => {
-				result.current.handleInputKeyDown(createKeyEvent('Escape'));
-			});
+			const { deps } = pressKey('Escape', {}, commandModeOverrides({ inputValue: '   ' }));
 
 			expect(deps.setCommandMode).toHaveBeenCalledWith('off');
 			expect(deps.inputRef.current!.focus).toHaveBeenCalled();
@@ -1987,31 +1380,19 @@ describe('General edge cases - additional', () => {
 		});
 
 		it('does NOT exit on Backspace over whitespace - that is an edit', () => {
-			// Backspace is an editing key: on "   " the user is deleting a space.
 			setActiveSession({ inputMode: 'ai' });
-			const deps = commandModeDeps({ inputValue: '   ' });
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => {
-				result.current.handleInputKeyDown(createKeyEvent('Backspace'));
-			});
+			const { deps } = pressKey('Backspace', {}, commandModeOverrides({ inputValue: '   ' }));
 
 			expect(deps.setCommandMode).not.toHaveBeenCalled();
 		});
 
 		it('opens completion on Tab for an EMPTY command line', () => {
-			// "what have I run before" - the terminal has no equivalent.
 			setActiveSession({ inputMode: 'ai' });
 			const getTabCompletionSuggestions = vi.fn().mockReturnValue([
 				{ value: 'git status', displayText: 'git status', type: 'history' },
 				{ value: 'npm test', displayText: 'npm test', type: 'history' },
 			]);
-			const deps = commandModeDeps({ inputValue: '', getTabCompletionSuggestions });
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => {
-				result.current.handleInputKeyDown(createKeyEvent('Tab'));
-			});
+			pressKey('Tab', {}, commandModeOverrides({ inputValue: '', getTabCompletionSuggestions }));
 
 			expect(getTabCompletionSuggestions).toHaveBeenCalledWith('', 'all', true);
 		});
@@ -2033,26 +1414,12 @@ describe('General edge cases - additional', () => {
 describe('useInputKeyDown - AI command mode', () => {
 	const SESSION_ID = 'session-1';
 	const TAB_ID = 'tab-1';
+	const ENTRY_KEY = `${SESSION_ID}:${TAB_ID}`;
 
-	function seedEntry(overrides: Record<string, unknown> = {}) {
-		useAiCommandStore.setState({ entries: {} });
-		useAiCommandStore.getState().beginAiCommand({
-			requestId: 'req-1',
-			sessionId: SESSION_ID,
-			tabId: TAB_ID,
-			request: 'what is eating disk space',
-		});
-		if (overrides.command) {
-			useAiCommandStore.getState().resolveAiCommand('req-1', overrides.command as string);
-		}
-		if (overrides.choice === 'cancel') {
-			useAiCommandStore.getState().setAiCommandChoice(`${SESSION_ID}:${TAB_ID}`, 'cancel');
-		}
-	}
-
-	function aiModeDeps(overrides: Parameters<typeof createMockDeps>[0] = {}) {
-		return createMockDeps({ getCommandMode: () => 'ai', ...overrides });
-	}
+	const aiModeOverrides = (overrides: MockDepsOverrides = {}): MockDepsOverrides => ({
+		getCommandMode: () => 'ai',
+		...overrides,
+	});
 
 	beforeEach(() => {
 		useAiCommandStore.setState({ entries: {} });
@@ -2061,13 +1428,7 @@ describe('useInputKeyDown - AI command mode', () => {
 
 	describe('the ladder', () => {
 		it('Escape on an empty AI command line steps back to command mode', () => {
-			// One rung down, not all the way out - the user asked for a shell, and
-			// the shell is still what they get.
-			const deps = aiModeDeps({ inputValue: '' });
-			const { result } = renderHook(() => useInputKeyDown(deps));
-			const e = createKeyEvent('Escape');
-
-			act(() => result.current.handleInputKeyDown(e));
+			const { deps, e } = pressKey('Escape', {}, aiModeOverrides({ inputValue: '' }));
 
 			expect(deps.setCommandMode).toHaveBeenCalledWith('shell');
 			expect(e.stopPropagation).toHaveBeenCalled();
@@ -2076,62 +1437,50 @@ describe('useInputKeyDown - AI command mode', () => {
 
 	describe('answering a proposal', () => {
 		it('arrow keys move between Run and Cancel', () => {
-			seedEntry({ command: 'du -sh *' });
-			const deps = aiModeDeps();
+			seedAiCommandCard({ command: 'du -sh *' });
+			const deps = createMockDeps(aiModeOverrides());
 			const { result } = renderHook(() => useInputKeyDown(deps));
 
-			act(() => result.current.handleInputKeyDown(createKeyEvent('ArrowRight')));
-			expect(useAiCommandStore.getState().entries[`${SESSION_ID}:${TAB_ID}`].choice).toBe('cancel');
+			act(() => result.current.handleInputKeyDown(createMockKeyEvent('ArrowRight')));
+			expect(useAiCommandStore.getState().entries[ENTRY_KEY].choice).toBe('cancel');
 
-			act(() => result.current.handleInputKeyDown(createKeyEvent('ArrowLeft')));
-			expect(useAiCommandStore.getState().entries[`${SESSION_ID}:${TAB_ID}`].choice).toBe('run');
+			act(() => result.current.handleInputKeyDown(createMockKeyEvent('ArrowLeft')));
+			expect(useAiCommandStore.getState().entries[ENTRY_KEY].choice).toBe('run');
 		});
 
 		it('defaults to Run, so Enter runs the proposed command', () => {
-			seedEntry({ command: 'du -sh *' });
-			const deps = aiModeDeps();
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => result.current.handleInputKeyDown(createKeyEvent('Enter')));
+			seedAiCommandCard({ command: 'du -sh *' });
+			pressKey('Enter', {}, aiModeOverrides());
 
 			expect(acceptAiCommand).toHaveBeenCalledTimes(1);
 			expect(vi.mocked(acceptAiCommand).mock.calls[0][1]).toMatchObject({ command: 'du -sh *' });
 		});
 
 		it('Enter on Cancel declines and hands the request back for editing', () => {
-			seedEntry({ command: 'du -sh *', choice: 'cancel' });
-			const deps = aiModeDeps();
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => result.current.handleInputKeyDown(createKeyEvent('Enter')));
+			seedAiCommandCard({ command: 'du -sh *', choice: 'cancel' });
+			const { deps } = pressKey('Enter', {}, aiModeOverrides());
 
 			expect(acceptAiCommand).not.toHaveBeenCalled();
 			expect(deps.setInputValue).toHaveBeenCalledWith('what is eating disk space');
 		});
 
 		it('y and n answer without touching the arrows', () => {
-			seedEntry({ command: 'du -sh *' });
-			const deps = aiModeDeps();
+			seedAiCommandCard({ command: 'du -sh *' });
+			const deps = createMockDeps(aiModeOverrides());
 			const { result } = renderHook(() => useInputKeyDown(deps));
 
-			act(() => result.current.handleInputKeyDown(createKeyEvent('n')));
+			act(() => result.current.handleInputKeyDown(createMockKeyEvent('n')));
 			expect(acceptAiCommand).not.toHaveBeenCalled();
 			expect(deps.setInputValue).toHaveBeenCalledWith('what is eating disk space');
 
-			seedEntry({ command: 'du -sh *' });
-			act(() => result.current.handleInputKeyDown(createKeyEvent('y')));
+			seedAiCommandCard({ command: 'du -sh *' });
+			act(() => result.current.handleInputKeyDown(createMockKeyEvent('y')));
 			expect(acceptAiCommand).toHaveBeenCalledTimes(1);
 		});
 
 		it('Escape declines rather than stepping down a rung', () => {
-			// The card owns the keyboard while it is up: Escape answers it, and the
-			// composer keeps its caret so the next Escape can walk the ladder.
-			seedEntry({ command: 'du -sh *' });
-			const deps = aiModeDeps();
-			const { result } = renderHook(() => useInputKeyDown(deps));
-			const e = createKeyEvent('Escape');
-
-			act(() => result.current.handleInputKeyDown(e));
+			seedAiCommandCard({ command: 'du -sh *' });
+			const { deps, e } = pressKey('Escape', {}, aiModeOverrides());
 
 			expect(deps.setCommandMode).not.toHaveBeenCalled();
 			expect(deps.setInputValue).toHaveBeenCalledWith('what is eating disk space');
@@ -2139,62 +1488,463 @@ describe('useInputKeyDown - AI command mode', () => {
 		});
 
 		it('Enter while still thinking runs nothing', () => {
-			seedEntry();
-			const deps = aiModeDeps();
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => result.current.handleInputKeyDown(createKeyEvent('Enter')));
+			seedAiCommandCard();
+			const { deps } = pressKey('Enter', {}, aiModeOverrides());
 
 			expect(acceptAiCommand).not.toHaveBeenCalled();
 			expect(deps.processInput).not.toHaveBeenCalled();
 		});
 
 		it('Escape while still thinking abandons the request', () => {
-			seedEntry();
-			const deps = aiModeDeps();
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => result.current.handleInputKeyDown(createKeyEvent('Escape')));
+			seedAiCommandCard();
+			const { deps } = pressKey('Escape', {}, aiModeOverrides());
 
 			expect(dismissAiCommand).toHaveBeenCalledTimes(1);
 			expect(deps.setCommandMode).not.toHaveBeenCalled();
 		});
 
 		it('Enter after a failure hands the request back so it can be retried', () => {
-			seedEntry();
-			useAiCommandStore.getState().failAiCommand('req-1', 'the model returned nothing');
-			const deps = aiModeDeps();
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => result.current.handleInputKeyDown(createKeyEvent('Enter')));
+			seedAiCommandCard({ error: 'the model returned nothing' });
+			const { deps } = pressKey('Enter', {}, aiModeOverrides());
 
 			expect(deps.setInputValue).toHaveBeenCalledWith('what is eating disk space');
 			expect(acceptAiCommand).not.toHaveBeenCalled();
 		});
 
 		it('Backspace cannot sneak past the card by stepping down a rung', () => {
-			// Otherwise the card would be parked on a tab that no longer renders it
-			// and would reappear the next time the user climbed back.
-			seedEntry({ command: 'du -sh *' });
-			const deps = aiModeDeps({ inputValue: '' });
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => result.current.handleInputKeyDown(createKeyEvent('Backspace')));
+			seedAiCommandCard({ command: 'du -sh *' });
+			const { deps } = pressKey('Backspace', {}, aiModeOverrides({ inputValue: '' }));
 
 			expect(deps.setCommandMode).not.toHaveBeenCalled();
 		});
 
 		it('leaves a proposal parked on another tab alone', () => {
-			// Entries are per tab; a card belonging to a tab the user is not looking
-			// at must not swallow this tab's keystrokes.
-			seedEntry({ command: 'du -sh *' });
+			seedAiCommandCard({ command: 'du -sh *' });
 			setActiveSession({ activeTabId: 'tab-2' });
-			const deps = aiModeDeps({ inputValue: '' });
-			const { result } = renderHook(() => useInputKeyDown(deps));
-
-			act(() => result.current.handleInputKeyDown(createKeyEvent('Escape')));
+			const { deps } = pressKey('Escape', {}, aiModeOverrides({ inputValue: '' }));
 
 			expect(deps.setCommandMode).toHaveBeenCalledWith('shell');
+		});
+	});
+});
+
+// ============================================================================
+// IME composition: the AI composer's own popovers and key branches
+// ============================================================================
+
+describe('IME composition leaves the AI composer branches alone', () => {
+	/** Chromium mid-composition, and Safari's confirming Enter after compositionend. */
+	const COMPOSING_SHAPES = [
+		['isComposing', { nativeEvent: { isComposing: true } }],
+		['keyCode 229', { keyCode: 229, nativeEvent: { isComposing: false } }],
+	] as const;
+
+	// keyCode 229 counts as IME only while a composition is tracked.
+	beforeEach(() => {
+		beginImeComposition();
+	});
+
+	describe('command proposal card', () => {
+		const ENTRY_KEY = 'session-1:tab-1';
+
+		function renderCardHook() {
+			const deps = createMockDeps({ getCommandMode: () => 'ai' });
+			const { result } = renderHook(() => useInputKeyDown(deps));
+			return { deps, press: (e: React.KeyboardEvent) => result.current.handleInputKeyDown(e) };
+		}
+
+		beforeEach(() => {
+			useAiCommandStore.setState({ entries: {} });
+			setActiveSession({ activeTabId: 'tab-1' });
+		});
+
+		it.each(COMPOSING_SHAPES)(
+			'a composing Enter (%s) does not run, then Enter runs',
+			(_, shape) => {
+				seedAiCommandCard({ command: 'du -sh *' });
+				const { deps, press } = renderCardHook();
+
+				const composing = createMockKeyEvent('Enter', shape);
+				act(() => press(composing));
+				expect(acceptAiCommand).not.toHaveBeenCalled();
+				expect(deps.setInputValue).not.toHaveBeenCalled();
+				expect(deps.processInput).not.toHaveBeenCalled();
+				expect(composing.preventDefault).not.toHaveBeenCalled();
+
+				const plain = createMockKeyEvent('Enter');
+				act(() => press(plain));
+				expect(acceptAiCommand).toHaveBeenCalledTimes(1);
+				expect(plain.preventDefault).toHaveBeenCalled();
+			}
+		);
+
+		it.each(COMPOSING_SHAPES)(
+			'a composing Enter (%s) on Cancel does not decline, then Enter declines',
+			(_, shape) => {
+				seedAiCommandCard({ command: 'du -sh *', choice: 'cancel' });
+				const { deps, press } = renderCardHook();
+
+				act(() => press(createMockKeyEvent('Enter', shape)));
+				expect(dismissAiCommand).not.toHaveBeenCalled();
+				expect(deps.setInputValue).not.toHaveBeenCalled();
+
+				act(() => press(createMockKeyEvent('Enter')));
+				expect(acceptAiCommand).not.toHaveBeenCalled();
+				expect(deps.setInputValue).toHaveBeenCalledWith('what is eating disk space');
+			}
+		);
+
+		it.each(COMPOSING_SHAPES)(
+			'a composing Enter (%s) on an error does not hand the request back, then Enter does',
+			(_, shape) => {
+				seedAiCommandCard({ error: 'model unavailable' });
+				const { deps, press } = renderCardHook();
+
+				act(() => press(createMockKeyEvent('Enter', shape)));
+				expect(dismissAiCommand).not.toHaveBeenCalled();
+
+				act(() => press(createMockKeyEvent('Enter')));
+				expect(deps.setInputValue).toHaveBeenCalledWith('what is eating disk space');
+			}
+		);
+
+		it('a composing arrow or Escape neither moves the choice nor declines', () => {
+			seedAiCommandCard({ command: 'du -sh *' });
+			const { deps, press } = renderCardHook();
+
+			act(() => press(createMockKeyEvent('ArrowRight', { nativeEvent: { isComposing: true } })));
+			expect(useAiCommandStore.getState().entries[ENTRY_KEY].choice).toBe('run');
+
+			const escape = createMockKeyEvent('Escape', { keyCode: 229 });
+			act(() => press(escape));
+			expect(dismissAiCommand).not.toHaveBeenCalled();
+			expect(deps.setInputValue).not.toHaveBeenCalled();
+			expect(escape.preventDefault).not.toHaveBeenCalled();
+			expect(escape.stopPropagation).toHaveBeenCalled();
+		});
+	});
+
+	describe('shell tab completion', () => {
+		const suggestions = TAB_SUGGESTIONS.slice(0, 2);
+
+		beforeEach(() => {
+			mockInputContext.tabCompletionOpen = true;
+			mockInputContext.selectedTabCompletionIndex = 0;
+			setActiveSession({ inputMode: 'terminal' });
+		});
+
+		it.each(COMPOSING_SHAPES)(
+			'a composing Enter (%s) does not accept, then Enter accepts',
+			(_, shape) => {
+				const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
+				const { result } = renderHook(() => useInputKeyDown(deps));
+
+				const composing = createMockKeyEvent('Enter', shape);
+				act(() => result.current.handleInputKeyDown(composing));
+				expect(deps.setInputValue).not.toHaveBeenCalled();
+				expect(mockInputContext.setTabCompletionOpen).not.toHaveBeenCalled();
+				expect(deps.processInput).not.toHaveBeenCalled();
+				expect(composing.preventDefault).not.toHaveBeenCalled();
+
+				act(() => result.current.handleInputKeyDown(createMockKeyEvent('Enter')));
+				expect(deps.setInputValue).toHaveBeenCalledWith('src/');
+				expect(mockInputContext.setTabCompletionOpen).toHaveBeenCalledWith(false);
+			}
+		);
+
+		it('composing arrows, Tab and Escape leave the dropdown as it is', () => {
+			const deps = createMockDeps({ tabCompletionSuggestions: suggestions });
+			const { result } = renderHook(() => useInputKeyDown(deps));
+
+			for (const key of ['ArrowDown', 'ArrowUp', 'Tab', 'Escape']) {
+				const e = createMockKeyEvent(key, { keyCode: 229 });
+				act(() => result.current.handleInputKeyDown(e));
+				expect(e.preventDefault).not.toHaveBeenCalled();
+			}
+			expect(mockInputContext.setSelectedTabCompletionIndex).not.toHaveBeenCalled();
+			expect(mockInputContext.setTabCompletionFilter).not.toHaveBeenCalled();
+			expect(mockInputContext.setTabCompletionOpen).not.toHaveBeenCalled();
+			expect(deps.setInputValue).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('slash command popover', () => {
+		const commands = SLASH_COMMANDS.slice(0, 2);
+
+		beforeEach(() => {
+			mockInputContext.slashCommandOpen = true;
+			mockInputContext.selectedSlashCommandIndex = 0;
+			setActiveSession({ inputMode: 'ai' });
+		});
+
+		it.each(COMPOSING_SHAPES)(
+			'a composing Enter (%s) does not accept, then Enter accepts',
+			(_, shape) => {
+				const deps = createMockDeps({ inputValue: '/h', allSlashCommands: commands });
+				const { result } = renderHook(() => useInputKeyDown(deps));
+
+				const composing = createMockKeyEvent('Enter', shape);
+				act(() => result.current.handleInputKeyDown(composing));
+				expect(deps.setInputValue).not.toHaveBeenCalled();
+				expect(mockInputContext.setSlashCommandOpen).not.toHaveBeenCalled();
+				expect(deps.processInput).not.toHaveBeenCalled();
+				expect(composing.preventDefault).not.toHaveBeenCalled();
+
+				act(() => result.current.handleInputKeyDown(createMockKeyEvent('Enter')));
+				expect(deps.setInputValue).toHaveBeenCalledWith('/help ');
+				expect(mockInputContext.setSlashCommandOpen).toHaveBeenCalledWith(false);
+			}
+		);
+
+		it('composing arrows, Tab and Escape leave the popover open and the selection put', () => {
+			const deps = createMockDeps({ inputValue: '/', allSlashCommands: commands });
+			const { result } = renderHook(() => useInputKeyDown(deps));
+
+			const escape = createMockKeyEvent('Escape', { nativeEvent: { isComposing: true } });
+			for (const e of [
+				createMockKeyEvent('ArrowDown', { keyCode: 229 }),
+				createMockKeyEvent('ArrowUp', { keyCode: 229 }),
+				createMockKeyEvent('Tab', { keyCode: 229 }),
+				escape,
+			]) {
+				act(() => result.current.handleInputKeyDown(e));
+				expect(e.preventDefault).not.toHaveBeenCalled();
+			}
+			expect(escape.stopPropagation).toHaveBeenCalled();
+			expect(mockInputContext.setSelectedSlashCommandIndex).not.toHaveBeenCalled();
+			expect(mockInputContext.setSlashCommandOpen).not.toHaveBeenCalled();
+			expect(deps.setInputValue).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('history recall and the Tab trigger', () => {
+		it.each(COMPOSING_SHAPES)(
+			'a composing ArrowUp (%s) in a terminal does not open history, then ArrowUp does',
+			(_, shape) => {
+				setActiveSession({ inputMode: 'terminal' });
+				const deps = createMockDeps({ inputValue: 'git' });
+				const { result } = renderHook(() => useInputKeyDown(deps));
+
+				act(() => result.current.handleInputKeyDown(createMockKeyEvent('ArrowUp', shape)));
+				expect(mockInputContext.setCommandHistoryOpen).not.toHaveBeenCalled();
+
+				act(() => result.current.handleInputKeyDown(createMockKeyEvent('ArrowUp')));
+				expect(mockInputContext.setCommandHistoryOpen).toHaveBeenCalledWith(true);
+			}
+		);
+
+		it.each(COMPOSING_SHAPES)(
+			'a composing Tab (%s) in AI chat reaches the IME, then Tab is prevented as before',
+			(_, shape) => {
+				setActiveSession({ inputMode: 'ai' });
+				const deps = createMockDeps({ inputValue: 'hello' });
+				const { result } = renderHook(() => useInputKeyDown(deps));
+
+				const composing = createMockKeyEvent('Tab', shape);
+				act(() => result.current.handleInputKeyDown(composing));
+				expect(composing.preventDefault).not.toHaveBeenCalled();
+
+				const plain = createMockKeyEvent('Tab');
+				act(() => result.current.handleInputKeyDown(plain));
+				expect(plain.preventDefault).toHaveBeenCalled();
+			}
+		);
+
+		it('a composing Tab in a terminal does not open completion, then Tab does', () => {
+			setActiveSession({ inputMode: 'terminal' });
+			const deps = createMockDeps({
+				inputValue: 'gi',
+				getTabCompletionSuggestions: vi.fn().mockReturnValue([
+					{ value: 'git', type: 'history', label: 'git' },
+					{ value: 'gist', type: 'history', label: 'gist' },
+				]),
+			});
+			const { result } = renderHook(() => useInputKeyDown(deps));
+
+			act(() => result.current.handleInputKeyDown(createMockKeyEvent('Tab', { keyCode: 229 })));
+			expect(deps.getTabCompletionSuggestions).not.toHaveBeenCalled();
+			expect(mockInputContext.setTabCompletionOpen).not.toHaveBeenCalled();
+
+			act(() => result.current.handleInputKeyDown(createMockKeyEvent('Tab')));
+			expect(mockInputContext.setTabCompletionOpen).toHaveBeenCalledWith(true);
+		});
+
+		it.each([
+			[
+				'completes a single matching agent when Tab is pressed on a partial @name',
+				[{ id: 'peer-sess', name: 'Codex', toolType: 'codex' }],
+				'ask @co',
+				undefined,
+				'ask @Codex ',
+			],
+			[
+				'completes quoted partial mention on single match with caret at end',
+				[{ id: 'peer-alice', name: 'Alice Bob' }],
+				'ask @"Alice B',
+				undefined,
+				'ask @Alice-Bob ',
+			],
+			[
+				'completes quoted partial mention on single match with caret mid-token',
+				[{ id: 'peer-alice', name: 'Alice Bob' }],
+				'ask @"Alice B" and more',
+				11,
+				'ask @Alice-Bob and more',
+			],
+			[
+				'completes a dotted agent name with the caret mid-token',
+				[{ id: 'peer-dot', name: 'RunMaestro.ai', toolType: 'codex' }],
+				'ask @RunMaestr.ai',
+				14,
+				'ask @RunMaestro.ai ',
+			],
+			[
+				'keeps the sentence full stop when completing a dotted name',
+				[{ id: 'peer-dot', name: 'RunMaestro.ai', toolType: 'codex' }],
+				'ask @RunMaestro.ai.',
+				undefined,
+				'ask @RunMaestro.ai .',
+			],
+		])('%s', (_label, peers, inputValue, caretPos, expected) => {
+			seedPeerAgents(peers);
+			const depOverrides: MockDepsOverrides = { inputValue };
+			if (caretPos !== undefined) {
+				const textarea = document.createElement('textarea');
+				textarea.value = inputValue;
+				textarea.selectionStart = textarea.selectionEnd = caretPos;
+				depOverrides.inputRef = { current: textarea };
+			}
+			const { deps, e } = pressKey('Tab', {}, depOverrides);
+
+			expect(e.preventDefault).toHaveBeenCalled();
+			expect(deps.setInputValue).toHaveBeenCalledWith(expected);
+		});
+
+		it.each([
+			[
+				'opens the picker filtered to the partial term when multiple agents match',
+				[
+					{ id: 'peer-1', name: 'Codex', toolType: 'codex' },
+					{ id: 'peer-2', name: 'Copilot', toolType: 'codex' },
+				],
+				'ask @co',
+				'co',
+			],
+			[
+				'opens picker with raw filter on multiple matches for quoted partial mention',
+				[
+					{ id: 'peer-alice1', name: 'Alice Bob' },
+					{ id: 'peer-alice2', name: 'Alice Brown' },
+				],
+				'ask @"Alice B',
+				'"Alice B',
+			],
+		])('%s', (_label, peers, inputValue, expectedFilter) => {
+			seedPeerAgents(peers);
+			const { deps, e } = pressKey('Tab', {}, { inputValue });
+
+			expect(e.preventDefault).toHaveBeenCalled();
+			expect(mockInputContext.setAtMentionOpen).toHaveBeenCalledWith(true);
+			expect(mockInputContext.setAtMentionFilter).toHaveBeenCalledWith(expectedFilter);
+			expect(mockInputContext.setAtMentionStartIndex).toHaveBeenCalledWith(4);
+			expect(mockInputContext.setSelectedAtMentionIndex).toHaveBeenCalledWith(0);
+			expect(mockInputContext.setAtMentionCategory).toHaveBeenCalledWith('agents');
+			expect(deps.setInputValue).not.toHaveBeenCalled();
+		});
+
+		it('does not complete or open picker for a group name target', () => {
+			seedPeerAgents([{ id: 'peer-1', name: 'Peer Agent', groupId: 'grp-core' }], {
+				groups: [{ id: 'grp-core', name: 'Core-Team' }],
+			});
+			const { deps, e } = pressKey('Tab', {}, { inputValue: 'ask @Core' });
+
+			expect(e.preventDefault).toHaveBeenCalled();
+			expect(deps.setInputValue).not.toHaveBeenCalled();
+			expect(mockInputContext.setAtMentionOpen).not.toHaveBeenCalled();
+		});
+
+		it('excludes the active agent itself from Tab completion matches', () => {
+			seedPeerAgents([], { active: { name: 'Codex', toolType: 'codex' } });
+			const { deps, e } = pressKey('Tab', {}, { inputValue: 'ask @co' });
+
+			expect(e.preventDefault).toHaveBeenCalled();
+			expect(deps.setInputValue).not.toHaveBeenCalled();
+			expect(mockInputContext.setAtMentionOpen).not.toHaveBeenCalled();
+		});
+
+		it('places the caret after the accepted token when the picker accepts mid-text', () => {
+			setActiveSession({ inputMode: 'ai' });
+			mockInputContext.atMentionOpen = true;
+			mockInputContext.selectedAtMentionIndex = 0;
+			mockInputContext.atMentionStartIndex = 6;
+			mockInputContext.atMentionFilter = 'app';
+
+			const textarea = document.createElement('textarea');
+			textarea.value = 'hello @app world';
+			const setInputValue = vi.fn((value: string) => {
+				textarea.value = value;
+			});
+
+			withSyncRaf(() => {
+				pressKey(
+					'Enter',
+					{},
+					{
+						inputValue: 'hello @app world',
+						atMentionItems: [AT_MENTIONS[0]],
+						inputRef: { current: textarea },
+						setInputValue,
+					}
+				);
+			});
+
+			expect(setInputValue).toHaveBeenCalledWith('hello @src/app.ts world');
+			expect(textarea.selectionStart).toBe('hello @src/app.ts '.length);
+			expect(textarea.selectionEnd).toBe(textarea.selectionStart);
+		});
+
+		it('places the caret after a Tab-completed agent with text after it', () => {
+			seedPeerAgents([{ id: 'peer-alice', name: 'Alice Bob' }]);
+
+			const textarea = document.createElement('textarea');
+			textarea.value = 'ask @"Alice B" and more';
+			textarea.selectionStart = textarea.selectionEnd = 11;
+			const setInputValue = vi.fn((value: string) => {
+				textarea.value = value;
+			});
+
+			withSyncRaf(() => {
+				pressKey(
+					'Tab',
+					{},
+					{
+						inputValue: 'ask @"Alice B" and more',
+						inputRef: { current: textarea },
+						setInputValue,
+					}
+				);
+			});
+
+			expect(setInputValue).toHaveBeenCalledWith('ask @Alice-Bob and more');
+			expect(textarea.selectionStart).toBe('ask @Alice-Bob '.length);
+		});
+
+		it('never completes or counts a dormant Pianola agent', () => {
+			useSettingsStore.setState({
+				encoreFeatures: {
+					...useSettingsStore.getState().encoreFeatures,
+					pianola: false,
+				},
+			} as any);
+			seedPeerAgents([
+				{ id: 'peer-live', name: 'Pia', toolType: 'codex' },
+				{ id: 'peer-dormant', name: 'Pianola', toolType: 'codex', isPianola: true },
+			]);
+			const { deps, e } = pressKey('Tab', {}, { inputValue: 'ask @pia' });
+
+			expect(e.preventDefault).toHaveBeenCalled();
+			expect(deps.setInputValue).toHaveBeenCalledWith('ask @Pia ');
+			expect(mockInputContext.setAtMentionOpen).not.toHaveBeenCalled();
 		});
 	});
 });

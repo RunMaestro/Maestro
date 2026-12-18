@@ -4,9 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { spawnPty } = vi.hoisted(() => ({ spawnPty: vi.fn() }));
 vi.mock('node-pty', () => ({ spawn: spawnPty }));
 vi.mock('../../../shared/platformDetection', () => ({ isWindows: () => true }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
 vi.mock('../../../main/coworking/coworking-socket-path', () => ({
 	getBridgeSocketPath: () => '/tmp/maestro-terminal-test.sock',
 }));
@@ -77,6 +74,13 @@ describe('canonical terminal creation attaches to the host registry', () => {
 		expect(pty.kill).not.toHaveBeenCalled();
 		expect(manager.write(id, 'Write-Output shared-terminal\r')).toBe(true);
 		expect(pty.write).toHaveBeenCalledWith('Write-Output shared-terminal\r');
+	});
+	it('announces every write to a terminal PTY, so a spoken "run it?" can hear Enter pressed by hand', () => {
+		const input = vi.fn();
+		manager.on('terminal-input', input);
+		manager.spawnTerminalTab(terminalConfig());
+		expect(manager.write(id, 'npm test\r')).toBe(true);
+		expect(input).toHaveBeenCalledWith(id, 'npm test\r');
 	});
 	it('reuses the same host-owned SSH terminal rather than restarting its interactive connection', () => {
 		const config = {

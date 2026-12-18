@@ -1,72 +1,107 @@
 import { safeStorage } from 'electron';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { assertSerializedJsonIsSafe, parseJsonWithBom } from '../../shared/jsonUtils';
 import { connectionOrigin } from './discovery/types';
 import { tailnetIPv4 } from './tailnet-origin';
 import { createKeyedWriteQueue } from '../utils/atomic-json-store';
+import { DEVICE_CREDENTIAL_RE, type PairedDevicePurpose } from './pairing/protocol';
+import {
+	createPrivateJsonStore,
+	createSafeStorageSeal,
+	type PrivateJsonStore,
+} from './private-json-store';
 
 interface SavedDevice {
 	instanceId: string;
 	origin: string;
 	credential: string;
 	peerId?: string;
+	purpose?: PairedDevicePurpose;
+}
+interface SavedDeviceRow {
+	instanceId: string;
+	origin: string;
+	encrypted: string;
+	purpose?: PairedDevicePurpose;
+}
+const seal = createSafeStorageSeal(safeStorage);
+function normalizePurpose(purpose?: PairedDevicePurpose): PairedDevicePurpose {
+	return purpose === 'federation' ? 'federation' : 'lite';
 }
 /** Main-process only. Never send credentials to the renderer, URLs, clipboard or logs. */
 export class DeviceCredentials {
-	private rows = new Map<string, { instanceId: string; origin: string; encrypted: string }>();
+	private rows = new Map<string, SavedDeviceRow>();
 	private writes = createKeyedWriteQueue();
 	private loaded?: Promise<void>;
-	private readonly file: string;
+	private readonly store: PrivateJsonStore;
 	constructor(directory: string) {
-		this.file = path.join(directory, 'lite-device-credentials.json');
+		this.store = createPrivateJsonStore(path.join(directory, 'lite-device-credentials.json'), {
+			maxLength: 1024 * 1024,
+			tooLargeMessage: 'Saved device credentials are invalid.',
+			bom: true,
+		});
 	}
 	assertAvailable(): void {
-		if (
-			!safeStorage.isEncryptionAvailable() ||
-			(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
-		)
-			throw new Error(
-				'Unlock the operating-system credential store before pairing. Unencrypted storage is not allowed.'
-			);
+		seal.assertAvailable();
 	}
-	private key(instanceId: string, origin: string): string {
+	private key(instanceId: string, origin: string, purpose: PairedDevicePurpose = 'lite'): string {
+		const normalizedPurpose = normalizePurpose(purpose);
 		return createHash('sha256')
-			.update(JSON.stringify([instanceId, origin]))
+			.update(
+				normalizedPurpose === 'lite'
+					? JSON.stringify([instanceId, origin])
+					: JSON.stringify([instanceId, origin, normalizedPurpose])
+			)
 			.digest('hex');
 	}
 	private load(): Promise<void> {
-		return (this.loaded ??= (async () => {
-			let text: string;
-			try {
-				text = await readFile(this.file, 'utf8');
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-				throw error;
-			}
-			if (text.length > 1024 * 1024) throw new Error('Saved device credentials are invalid.');
-			const rows = parseJsonWithBom<unknown>(text);
-			if (!Array.isArray(rows) || rows.length > 128)
-				throw new Error('Saved device credentials are invalid.');
-			for (const row of rows) {
-				if (
-					!row ||
-					typeof row.instanceId !== 'string' ||
-					!row.instanceId ||
-					typeof row.encrypted !== 'string' ||
-					!/^[A-Za-z0-9+/=]+$/.test(row.encrypted)
-				)
+		if (!this.loaded) {
+			const loading = (async () => {
+				const rows = await this.store.readJson();
+				if (rows === undefined) {
+					this.rows = new Map();
+					return;
+				}
+				if (!Array.isArray(rows) || rows.length > 128)
 					throw new Error('Saved device credentials are invalid.');
-				this.rows.set(this.key(row.instanceId, connectionOrigin(row.origin)), row);
-			}
-		})());
+				const loadedRows = new Map<string, SavedDeviceRow>();
+				for (const row of rows) {
+					if (
+						!row ||
+						typeof row.instanceId !== 'string' ||
+						!row.instanceId ||
+						typeof row.encrypted !== 'string' ||
+						!/^[A-Za-z0-9+/=]+$/.test(row.encrypted)
+					)
+						throw new Error('Saved device credentials are invalid.');
+					const purpose = normalizePurpose(row.purpose);
+					loadedRows.set(this.key(row.instanceId, connectionOrigin(row.origin), purpose), {
+						instanceId: row.instanceId,
+						origin: connectionOrigin(row.origin),
+						encrypted: row.encrypted,
+						...(purpose === 'federation' ? { purpose } : {}),
+					});
+				}
+				this.rows = loadedRows;
+			})().catch((error) => {
+				if (this.loaded === loading) this.loaded = undefined;
+				throw error;
+			});
+			this.loaded = loading;
+		}
+		return this.loaded;
 	}
-	/** Decrypt only an exact host/origin match; Tailscale also requires the currently verified node identity. */
-	async get(instanceId: string, origin: string, peerId?: string): Promise<string | undefined> {
+	/** Decrypt only an exact host/origin/purpose match; Tailscale also requires the currently verified node identity. */
+	async get(
+		instanceId: string,
+		origin: string,
+		peerId?: string,
+		purpose: PairedDevicePurpose = 'lite'
+	): Promise<string | undefined> {
 		await this.load();
 		this.assertAvailable();
 		origin = connectionOrigin(origin);
+		const expectedPurpose = normalizePurpose(purpose);
 		const tailnet = origin.startsWith('http:') && tailnetIPv4(new URL(origin).hostname);
 		if (tailnet && !peerId) throw new Error('A verified Tailscale node identity is required.');
 		if (
@@ -75,16 +110,15 @@ export class DeviceCredentials {
 			throw new Error(
 				'Paired host identity changed. Verify this host before explicitly forgetting its old pairing.'
 			);
-		const row = this.rows.get(this.key(instanceId, origin));
+		const row = this.rows.get(this.key(instanceId, origin, expectedPurpose));
 		if (!row) return;
-		const value = JSON.parse(
-			safeStorage.decryptString(Buffer.from(row.encrypted, 'base64'))
-		) as SavedDevice;
+		const value = seal.decryptJson<SavedDevice>(row.encrypted);
 		if (
 			value.instanceId !== instanceId ||
 			value.origin !== origin ||
+			normalizePurpose(value.purpose) !== expectedPurpose ||
 			(tailnet && value.peerId !== peerId) ||
-			!/^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/.test(value.credential)
+			!DEVICE_CREDENTIAL_RE.test(value.credential)
 		)
 			throw new Error('Saved device identity does not match.');
 		return value.credential;
@@ -94,26 +128,33 @@ export class DeviceCredentials {
 		instanceId: string,
 		origin: string,
 		credential: string,
-		peerId?: string
+		peerId?: string,
+		purpose: PairedDevicePurpose = 'lite'
 	): Promise<void> {
-		await this.writes.enqueue(this.file, async () => {
+		await this.writes.enqueue(this.store.file, async () => {
 			await this.load();
 			this.assertAvailable();
 			origin = connectionOrigin(origin);
+			const normalizedPurpose = normalizePurpose(purpose);
 			if (origin.startsWith('http:') && tailnetIPv4(new URL(origin).hostname) && !peerId)
 				throw new Error('A verified Tailscale node identity is required.');
-			if (!/^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/.test(credential) || !instanceId)
+			if (!DEVICE_CREDENTIAL_RE.test(credential) || !instanceId)
 				throw new Error('Invalid paired-device credential.');
-			const key = this.key(instanceId, origin);
+			const key = this.key(instanceId, origin, normalizedPurpose);
 			if (!this.rows.has(key) && this.rows.size >= 128)
 				throw new Error('Remove a saved pairing before adding another device.');
 			const previous = this.rows.get(key);
 			this.rows.set(key, {
 				instanceId,
 				origin,
-				encrypted: safeStorage
-					.encryptString(JSON.stringify({ instanceId, origin, credential, peerId }))
-					.toString('base64'),
+				encrypted: seal.encryptJson({
+					instanceId,
+					origin,
+					credential,
+					peerId,
+					...(normalizedPurpose === 'federation' ? { purpose: normalizedPurpose } : {}),
+				}),
+				...(normalizedPurpose === 'federation' ? { purpose: normalizedPurpose } : {}),
 			});
 			try {
 				await this.persist();
@@ -124,15 +165,39 @@ export class DeviceCredentials {
 			}
 		});
 	}
-	async forget(origin: string, expectedCredential?: string): Promise<void> {
-		await this.writes.enqueue(this.file, async () => {
+	/** Return public partition identifiers (instanceId + credentialId prefix, never secret) for an origin. */
+	async partitionKeysForOrigin(
+		origin: string
+	): Promise<Array<{ instanceId: string; credentialId: string }>> {
+		await this.load();
+		const normalized = connectionOrigin(origin);
+		const results: Array<{ instanceId: string; credentialId: string }> = [];
+		for (const row of this.rows.values()) {
+			if (row.origin !== normalized) continue;
+			try {
+				const value = seal.decryptJson<SavedDevice>(row.encrypted);
+				const credentialId = value.credential?.split('.')[0];
+				if (credentialId) results.push({ instanceId: row.instanceId, credentialId });
+			} catch {
+				/* Skip unreadable entries during cleanup. */
+			}
+		}
+		return results;
+	}
+	async forget(
+		origin: string,
+		expectedCredential?: string,
+		purpose?: PairedDevicePurpose
+	): Promise<void> {
+		await this.writes.enqueue(this.store.file, async () => {
 			await this.load();
+			const filterPurpose = normalizePurpose(purpose);
 			for (const [key, row] of this.rows) {
 				if (row.origin !== connectionOrigin(origin)) continue;
+				if (normalizePurpose(row.purpose) !== filterPurpose) continue;
 				if (
 					expectedCredential &&
-					JSON.parse(safeStorage.decryptString(Buffer.from(row.encrypted, 'base64'))).credential !==
-						expectedCredential
+					seal.decryptJson<SavedDevice>(row.encrypted).credential !== expectedCredential
 				)
 					continue;
 				this.rows.delete(key);
@@ -141,10 +206,6 @@ export class DeviceCredentials {
 		});
 	}
 	private async persist(): Promise<void> {
-		const text = JSON.stringify([...this.rows.values()]);
-		assertSerializedJsonIsSafe(text, this.file);
-		await mkdir(path.dirname(this.file), { recursive: true });
-		await writeFile(this.file + '.tmp', text, { mode: 0o600 });
-		await rename(this.file + '.tmp', this.file);
+		await this.store.writeJson([...this.rows.values()]);
 	}
 }

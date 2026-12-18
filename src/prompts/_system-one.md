@@ -211,7 +211,7 @@ INCOMPLETE s1 rank: 250/320 candidates judged; 1 request(s) failed (...) Unjudge
 | 1       | `yes`: no, or uncertain inside `--band`. `pick`, `rate`: under `--min-confidence`. Never a failure |
 | 2       | The command line or the request is wrong                                                           |
 | 3, 4, 5 | The Maestro desktop app is not running, is too old for the verb, or did not answer in time         |
-| 6       | Refused: System One is off, or the budget is spent. Go on without it                               |
+| 8       | Refused: System One is off, or the budget is spent. Go on without it                               |
 | 7       | No answer: the engine failed, or a `rank` or `batch` is INCOMPLETE                                 |
 
 A plain shell `if` sends 6 and 7 down the `else` branch as if they were a no. When the `else` branch does damage, read the code:
@@ -258,7 +258,7 @@ case $? in 0) echo yes ;; 1) echo no ;; *) echo "no answer: decide without Syste
 
 ## When System One is off
 
-A verb then refuses with a message that starts `System One is off` or names the spent budget, ends `Continue without System One.`, and exits 6. The causes: no engine is chosen, the engine is not set up or has not passed its Test, the user switched off agent use, the user switched it off for this agent, or the budget is spent.
+A verb then refuses with a message that starts `System One is off` or names the spent budget, ends `Continue without System One.`, and exits 8. The causes: no engine is chosen, the engine is not set up or has not passed its Test, the user switched off agent use, the user switched it off for this agent, or the budget is spent.
 
 None of these is yours to change. Do the work without System One. Do not retry, do not change a setting, and do not reach for another route to the same engine.
 

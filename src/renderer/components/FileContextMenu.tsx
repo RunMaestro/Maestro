@@ -6,15 +6,16 @@
  * by FileExplorerPanel in a future refactor.
  */
 
-import { useEffect, useRef, useCallback } from 'react';
-import { createPortal } from 'react-dom';
-import { FileText, Target, ExternalLink, FolderOpen, Copy } from 'lucide-react';
+import { useCallback } from 'react';
+import { File, FileText, Target, ExternalLink, FolderOpen, Copy } from 'lucide-react';
 import type { Theme } from '../types';
-import { useContextMenuPosition } from '../hooks/ui/useContextMenuPosition';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { getRevealLabel } from '../utils/platformUtils';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
-import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
+import { openFileInDefaultApp, revealInFileManager } from '../services/fileActions';
+import { ContextMenu, ContextMenuDivider, ContextMenuItem } from './ui/ContextMenu';
+import { ContextMenuHeader, contextMenuIconStyle } from './ui/ContextMenuHeader';
+import { hostShellAvailable, openFileForUserLabel } from '../services/hostShell';
 
 export interface FileContextMenuState {
 	x: number;
@@ -33,8 +34,11 @@ interface FileContextMenuProps {
 	onPreview?: (filePath: string) => void;
 	/** Project root absolute path - used to derive relative path for Document Graph */
 	projectRoot?: string;
-	/** Whether the session is SSH remote (disables local-only actions) */
-	sshRemote?: boolean;
+	/**
+	 * The SSH remote the file lives on, for an SSH or hosted agent. Changes only
+	 * the transport: the actions fetch the file to this machine first.
+	 */
+	sshRemoteId?: string;
 }
 
 function isMarkdownFile(name: string): boolean {
@@ -47,40 +51,14 @@ export function FileContextMenu({
 	onDismiss,
 	onPreview,
 	projectRoot,
-	sshRemote,
+	sshRemoteId,
 }: FileContextMenuProps) {
-	const menuRef = useRef<HTMLDivElement>(null);
-	const onDismissRef = useRef(onDismiss);
-	onDismissRef.current = onDismiss;
-
-	const { left, top, maxHeight, ready } = useContextMenuPosition(menuRef, menu.x, menu.y);
-
-	// Dismiss on click outside or Escape. The menu is portaled to document.body,
-	// so a click inside it doesn't reach this listener via the React tree - guard
-	// with an explicit contains() check instead of relying on stopPropagation.
-	useEffect(() => {
-		const handleMouseDown = (e: MouseEvent) => {
-			if (menuRef.current?.contains(e.target as Node)) return;
-			onDismissRef.current();
-		};
-		const handleKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') onDismissRef.current();
-		};
-		document.addEventListener('mousedown', handleMouseDown);
-		document.addEventListener('keydown', handleKey);
-		return () => {
-			document.removeEventListener('mousedown', handleMouseDown);
-			document.removeEventListener('keydown', handleKey);
-		};
-	}, []);
-
 	const handlePreview = useCallback(() => {
 		onPreview?.(menu.filePath);
 		onDismiss();
 	}, [menu.filePath, onPreview, onDismiss]);
 
 	const handleFocusInGraph = useCallback(() => {
-		// Derive relative path from absolute for the store action
 		const relativePath =
 			projectRoot && menu.filePath.startsWith(projectRoot)
 				? menu.filePath.slice(projectRoot.length + 1)
@@ -90,9 +68,9 @@ export function FileContextMenu({
 	}, [menu.filePath, projectRoot, onDismiss]);
 
 	const handleOpenInDefaultApp = useCallback(() => {
-		window.maestro?.shell?.openPath(menu.filePath);
+		void openFileInDefaultApp({ path: menu.filePath, sshRemoteId });
 		onDismiss();
-	}, [menu.filePath, onDismiss]);
+	}, [menu.filePath, sshRemoteId, onDismiss]);
 
 	const handleCopyPath = useCallback(() => {
 		safeClipboardWrite(menu.filePath);
@@ -105,105 +83,76 @@ export function FileContextMenu({
 	}, [menu.fileName, onDismiss]);
 
 	const handleRevealInFinder = useCallback(() => {
-		window.maestro?.shell?.showItemInFolder(menu.filePath);
+		void revealInFileManager({ path: menu.filePath, sshRemoteId });
 		onDismiss();
-	}, [menu.filePath, onDismiss]);
+	}, [menu.filePath, sshRemoteId, onDismiss]);
 
 	const showDocGraph = isMarkdownFile(menu.fileName);
+	// Row icons in the accent; destructive rows keep their error color.
+	const iconStyle = contextMenuIconStyle(theme);
 
-	return createPortal(
-		<div
-			ref={menuRef}
-			className="fixed z-[10000] rounded-lg overflow-hidden whitespace-nowrap"
-			style={{
-				left,
-				top,
-				// A menu taller than the viewport pins to the top edge and runs off
-				// the bottom; the container is overflow-hidden, so those items are
-				// simply unreachable. Scroll instead of clipping.
-				maxHeight,
-				overflowY: 'auto',
-				opacity: ready ? 1 : 0,
-				...elevatedSurfaceStyle(theme),
-				minWidth: '11.25rem',
-			}}
-			onMouseDown={(e) => e.stopPropagation()}
+	return (
+		<ContextMenu
+			x={menu.x}
+			y={menu.y}
+			theme={theme}
+			onDismiss={onDismiss}
+			minWidth="11.25rem"
+			className="rounded-lg overflow-hidden whitespace-nowrap"
 		>
-			<div className="p-1">
-				{/* Preview */}
+			<ContextMenuHeader theme={theme} label={menu.fileName} icon={File} title={menu.filePath} />
+			<div className="px-1 pb-1">
 				{onPreview && (
-					<button
+					<ContextMenuItem
+						theme={theme}
+						variant="padded"
+						icon={<FileText className="w-3.5 h-3.5" style={iconStyle} />}
+						label="Preview"
 						onClick={handlePreview}
-						className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-						style={{ color: theme.colors.textMain }}
-					>
-						<FileText className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
-						<span>Preview</span>
-					</button>
+					/>
 				)}
-
-				{/* Document Graph - markdown files only */}
 				{showDocGraph && (
-					<button
+					<ContextMenuItem
+						theme={theme}
+						variant="padded"
+						icon={<Target className="w-3.5 h-3.5" style={iconStyle} />}
+						label="Document Graph"
 						onClick={handleFocusInGraph}
-						className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-						style={{ color: theme.colors.textMain }}
-					>
-						<Target className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
-						<span>Document Graph</span>
-					</button>
+					/>
 				)}
-
-				{/* Open in Default App - not available over SSH */}
-				{!sshRemote && (
-					<button
-						onClick={handleOpenInDefaultApp}
-						className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-						style={{ color: theme.colors.textMain }}
-					>
-						<ExternalLink className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
-						<span>Open in Default App</span>
-					</button>
-				)}
-
-				{/* Divider */}
-				{(onPreview || showDocGraph || !sshRemote) && (
-					<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
-				)}
-
-				{/* Copy Path */}
-				<button
+				<ContextMenuItem
+					theme={theme}
+					variant="padded"
+					icon={<ExternalLink className="w-3.5 h-3.5" style={iconStyle} />}
+					label={openFileForUserLabel()}
+					onClick={handleOpenInDefaultApp}
+				/>
+				<ContextMenuDivider theme={theme} />
+				<ContextMenuItem
+					theme={theme}
+					variant="padded"
+					icon={<Copy className="w-3.5 h-3.5" style={iconStyle} />}
+					label="Copy Path"
 					onClick={handleCopyPath}
-					className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-					style={{ color: theme.colors.textMain }}
-				>
-					<Copy className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-					<span>Copy Path</span>
-				</button>
-
-				{/* Copy File Name */}
-				<button
+				/>
+				<ContextMenuItem
+					theme={theme}
+					variant="padded"
+					icon={<Copy className="w-3.5 h-3.5" style={iconStyle} />}
+					label="Copy File Name"
 					onClick={handleCopyFileName}
-					className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-					style={{ color: theme.colors.textMain }}
-				>
-					<Copy className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-					<span>Copy File Name</span>
-				</button>
-
-				{/* Reveal in Finder / Explorer */}
-				{!sshRemote && (
-					<button
+				/>
+				{/* The host's file manager, so desktop only */}
+				{hostShellAvailable() && (
+					<ContextMenuItem
+						theme={theme}
+						variant="padded"
+						icon={<FolderOpen className="w-3.5 h-3.5" style={iconStyle} />}
+						label={getRevealLabel(window.maestro?.platform ?? '')}
 						onClick={handleRevealInFinder}
-						className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-						style={{ color: theme.colors.textMain }}
-					>
-						<FolderOpen className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-						<span>{getRevealLabel(window.maestro?.platform ?? '')}</span>
-					</button>
+					/>
 				)}
 			</div>
-		</div>,
-		document.body
+		</ContextMenu>
 	);
 }

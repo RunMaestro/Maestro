@@ -1,5 +1,5 @@
 /**
- * useRunOnSources - every source an agent's Run on picker can offer, with the
+ * useRunOnSources - every source an agent's model source picker can offer, with the
  * models each one lists right now.
  *
  * The Maestro model server comes first, then each enabled saved source in the
@@ -19,7 +19,11 @@ import {
 	MODEL_SERVER_NAME,
 } from '../../../shared/local-models/model-server';
 import type { LocalModelEndpoint } from '../../../shared/local-models/endpoints';
-import type { RunOnPickerSource } from '../../../shared/local-models/run-on-picker';
+import {
+	toRunOnPickerSource,
+	type RunOnPickerSource,
+} from '../../../shared/local-models/run-on-picker';
+import { ipcErrorMessage } from '../../../shared/serializeError';
 import { useLocalModelEndpoints, type EndpointModelsState } from './useLocalModelEndpoints';
 
 export interface RunOnSourceProblem {
@@ -38,9 +42,9 @@ export interface RunOnSourcesState {
 	problems: RunOnSourceProblem[];
 }
 
-function listed(state: EndpointModelsState | undefined): string[] | null {
+function listed(state: EndpointModelsState | undefined) {
 	if (!state || !('ok' in state) || !state.ok) return null;
-	return state.models.map((model) => model.id);
+	return state.models;
 }
 
 function problemOf(state: EndpointModelsState | undefined): string | null {
@@ -64,7 +68,7 @@ export function useRunOnSources(): RunOnSourcesState {
 				if (!mounted.current) return;
 				setServer({
 					ok: false,
-					error: { kind: 'ipc', message: error instanceof Error ? error.message : String(error) },
+					error: { kind: 'ipc', message: ipcErrorMessage(error) },
 				});
 			});
 		return () => {
@@ -88,9 +92,9 @@ export function useRunOnSources(): RunOnSourcesState {
 		const problems: RunOnSourceProblem[] = [];
 		let loading = false;
 		for (const { endpointId, name, state } of all) {
-			const ids = listed(state);
-			if (ids) {
-				if (ids.length > 0) sources.push({ endpointId, name, models: ids });
+			const served = listed(state);
+			if (served) {
+				if (served.length > 0) sources.push(toRunOnPickerSource(endpointId, name, served));
 				continue;
 			}
 			const message = problemOf(state);

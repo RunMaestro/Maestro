@@ -223,3 +223,11 @@ describe('validateRouteDecision', () => {
 		expect(result.ok).toBe(true);
 	});
 });
+
+describe('Operator intent grammar', () => {
+	it('accepts interface actions under the same schema as agent routes', () => {
+		const route = decision({ target: 'conductor', intent: 'operate', prompt: 'next unread' });
+		expect(validateRouteDecision(route, ROSTER).ok).toBe(true);
+		expect(compileRouteDecisionGrammar(rosterScope(ROSTER)).validate(route).ok).toBe(true);
+	});
+});

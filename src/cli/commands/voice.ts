@@ -17,6 +17,8 @@ import {
 	formatSendWait,
 	MAX_SEND_WAIT_MS,
 	MIN_SEND_WAIT_MS,
+	VOICE_LISTEN_MODE_LABELS,
+	type VoiceListenMode,
 } from '../../shared/acappella/listen-mode';
 import { ACAPPELLA_SYSTEM_DEFAULT_INPUT } from '../../shared/acappella/audio-host';
 import type { VoiceScope } from '../../shared/acappella/protocol';
@@ -107,7 +109,8 @@ export function describeVoiceSession(session: VoiceSessionView | null): string {
 	if (!isLive(session)) return 'no session';
 	const microphone = session.listenPaused ? 'microphone shut' : 'microphone open';
 	const held = session.origin.kind === 'remote' ? `, held by ${session.origin.deviceName}` : '';
-	return `${session.state}, talking to ${describeVoiceScope(session.scope)}, ${microphone}${held}`;
+	const mode = describeListenMode(session);
+	return `${session.state}, talking to ${describeVoiceScope(session.scope)}, ${microphone}${mode ? `, ${mode}` : ''}${held}`;
 }
 
 /** `voice status` as lines a person reads. */
@@ -254,6 +257,55 @@ export async function voiceListen(
 				options.send
 					? 'The microphone is shut and what was said was sent.'
 					: 'The microphone is shut.'
+			)
+		);
+	}
+}
+
+/**
+ * The listen mode of a live session, and whether a Wake word one is waiting for
+ * its phrase. Null from an app older than listen modes, which does not say.
+ */
+function describeListenMode(session: VoiceSessionView): string | null {
+	const label = VOICE_LISTEN_MODE_LABELS[session.listenMode];
+	if (!label) return null;
+	if (session.listenMode !== 'wake-word') return label.toLowerCase();
+	return session.awake ? 'wake word (awake)' : `wake word (waiting for "${session.wakePhrase}")`;
+}
+
+/** What `voice listen-mode` accepts, in the words people use for each mode. */
+const LISTEN_MODE_WORDS: Record<string, VoiceListenMode> = {
+	open: 'hands-free',
+	'open-mic': 'hands-free',
+	'hands-free': 'hands-free',
+	wake: 'wake-word',
+	'wake-word': 'wake-word',
+	ptt: 'push-to-talk',
+	'push-to-talk': 'push-to-talk',
+};
+
+/**
+ * `voice listen-mode <open|wake-word|push-to-talk>` - the HUD's mode button.
+ * Stored for the next session too; applied to a live one.
+ */
+export async function voiceListenMode(mode: string, options: JsonOption): Promise<void> {
+	const chosen = LISTEN_MODE_WORDS[mode.trim().toLowerCase()];
+	if (!chosen) {
+		failCommand(
+			`listen-mode expects open, wake-word, or push-to-talk, got "${mode}"`,
+			options.json,
+			ExitCode.InvalidUsage
+		);
+	}
+	const result = await sendVoiceControl({ action: 'listen-mode', mode: chosen }, options.json);
+	if (options.json) printJson({ ...result });
+	else {
+		const label = VOICE_LISTEN_MODE_LABELS[result.mode];
+		console.log(
+			formatSuccess(
+				result.applied
+					? `Listen mode: ${label}.`
+					: `Listen mode: ${label}. No session is running; the next one opens in it.`
 			)
 		);
 	}

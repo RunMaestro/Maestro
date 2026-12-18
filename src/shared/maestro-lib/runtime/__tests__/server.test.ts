@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CLI_SECRET_HEADER } from '../../../webLogin';
 import { DEFAULT_TAB_DEFAULTS } from '../../agents/rules';
+import { BridgeConnection, UnsupportedCommandError } from '../../client/bridge-connection';
 import { writeCliServerInfoTo } from '../../client/discovery';
 import { requestHostStatus, requestHostStop } from '../../client/host-control';
 import type { ClientResult, MaestroClient, MaestroEvent } from '../../client/types';
@@ -50,6 +51,8 @@ describe('runtime server', () => {
 	let inFlight: { turns: number };
 	/** Cue runs the host process says are in flight; undefined for a host that reports none. */
 	let cueRuns: number | undefined;
+	/** What the host process answers beyond the runtime (Cue's messages, in `maestro-cli host`). */
+	let hostAnswer: (message: Record<string, unknown>) => Record<string, unknown> | undefined;
 
 	const watchDirectory: WatchDirectory = () => ({ close: () => undefined });
 
@@ -118,6 +121,7 @@ describe('runtime server', () => {
 		});
 		stopRequests = 0;
 		cueRuns = undefined;
+		hostAnswer = () => undefined;
 		server = await startRuntimeServer({
 			runtime,
 			token: TOKEN,
@@ -130,6 +134,7 @@ describe('runtime server', () => {
 				version: '9.9.9',
 				...(cueRuns !== undefined ? { cueRuns } : {}),
 			}),
+			answer: (message) => hostAnswer(message),
 		});
 		publish();
 		client = createWsMaestroClient({
@@ -155,6 +160,55 @@ describe('runtime server', () => {
 		expect(value(await client.tabs.transcript('a1', 't1')).map((entry) => entry.text)).toEqual([
 			'hello',
 		]);
+	});
+
+	it('returns unchanged: true with the exact matching version on get_sessions cache hit', async () => {
+		const ws = new WebSocket(`ws://127.0.0.1:${server.port}/${TOKEN}/ws`, {
+			headers: { [CLI_SECRET_HEADER]: SECRET },
+		});
+		const nextFrame = (requestId: string): Promise<Record<string, unknown>> =>
+			new Promise((resolve, reject) => {
+				const onMessage = (data: WebSocket.RawData) => {
+					const parsed = JSON.parse(data.toString()) as Record<string, unknown>;
+					if (parsed.requestId === requestId) {
+						ws.off('message', onMessage);
+						resolve(parsed);
+					}
+				};
+				ws.on('message', onMessage);
+				ws.once('error', reject);
+			});
+		try {
+			await new Promise<void>((resolve, reject) => {
+				ws.once('open', () => resolve());
+				ws.once('error', reject);
+			});
+			const firstPromise = nextFrame('req-1');
+			ws.send(JSON.stringify({ type: 'get_sessions', requestId: 'req-1' }));
+			const first = await firstPromise;
+			expect(first.type).toBe('sessions_list');
+			expect(Array.isArray(first.sessions)).toBe(true);
+			expect((first.sessions as unknown[]).length).toBe(1);
+			expect(typeof first.version).toBe('string');
+
+			const secondPromise = nextFrame('req-2');
+			ws.send(
+				JSON.stringify({
+					type: 'get_sessions',
+					requestId: 'req-2',
+					ifNoneMatchVersion: first.version,
+				})
+			);
+			const second = await secondPromise;
+			expect(second).toEqual({
+				type: 'sessions_list',
+				requestId: 'req-2',
+				unchanged: true,
+				version: first.version,
+			});
+		} finally {
+			ws.close();
+		}
 	});
 
 	it('creates, edits, and removes an agent through the runtime', async () => {
@@ -196,6 +250,26 @@ describe('runtime server', () => {
 		expect(value(await runtime.tabs.list('a1')).map((candidate) => candidate.id)).toEqual(['t1']);
 	});
 
+	it('creates a tab under the id the client asks for, and makes no second tab when that id is taken (R15, R25)', async () => {
+		value(await client.connection.connect());
+		const asked = value(await client.tabs.create('a1', { tabId: 'drawn-here-1' }));
+		expect(asked.tabId).toBe('drawn-here-1');
+		expect(value(await runtime.tabs.list('a1')).map((tab) => tab.id)).toContain('drawn-here-1');
+		const count = value(await runtime.tabs.list('a1')).length;
+		// The same request again (its answer was lost): the tab it made, never a second one.
+		const again = value(await client.tabs.create('a1', { tabId: 'drawn-here-1' }));
+		expect(again.tabId).toBe('drawn-here-1');
+		const taken = value(await client.tabs.create('a1', { tabId: 't1' }));
+		expect(taken.tabId).toBe('t1');
+		const listed = value(await runtime.tabs.list('a1'));
+		expect(listed).toHaveLength(count);
+		expect(listed.filter((tab) => tab.id === 't1')).toHaveLength(1);
+		expect(listed.filter((tab) => tab.id === 'drawn-here-1')).toHaveLength(1);
+		// Not an id: the host answers its own.
+		const bad = value(await client.tabs.create('a1', { tabId: 'no spaces/allowed' }));
+		expect(bad.tabId).not.toBe('no spaces/allowed');
+	});
+
 	it('answers settings and providers', async () => {
 		fs.writeFileSync(
 			path.join(dir, 'maestro-settings.json'),
@@ -224,6 +298,31 @@ describe('runtime server', () => {
 			() => seen.some((event) => event.type === 'agent.updated' && event.agent.name === 'Renamed'),
 			'the rename'
 		);
+	});
+
+	it('tells an attached client to read a tab again when /skills writes to it outside a turn (M13)', async () => {
+		value(await client.connection.connect());
+		const seen: MaestroEvent[] = [];
+		client.events.subscribe((event) => seen.push(event), { types: ['turn'] });
+
+		const receipt = value(await client.turns.send('a1', 't1', { text: '/skills' }));
+		expect(receipt).toEqual({ status: 'ran' });
+		// The idle tab's new rows arrive as a `gap` at once, not with the tab's next turn.
+		await waitFor(
+			() =>
+				seen.some(
+					(event) =>
+						event.type === 'turn' &&
+						event.agentId === 'a1' &&
+						event.tabId === 't1' &&
+						event.event.kind === 'gap'
+				),
+			'the gap for the /skills rows'
+		);
+		await waitFor(() => seen.filter((event) => event.type === 'turn').length >= 2, 'both rows');
+		const texts = value(await client.tabs.transcript('a1', 't1')).map((entry) => entry.text);
+		expect(texts[1]).toBe('/skills');
+		expect(texts[2]).toContain('Skills');
 	});
 
 	it('answers group chat and consult requests with a reason, not a crash', async () => {
@@ -284,6 +383,41 @@ describe('runtime server', () => {
 				});
 			});
 			expect(reply).toMatchObject({ originalType: 'no_such_message', originalRequestId: 'r1' });
+		});
+	});
+
+	describe("the host process's own answers", () => {
+		/** One request through the CLI's own connection, as `cue activity` sends it. */
+		async function ask(message: Record<string, unknown>, expected: string): Promise<unknown> {
+			const connection = new BridgeConnection({ userDataDir: dir });
+			await connection.connect();
+			try {
+				return await connection.sendCommand(message, expected);
+			} finally {
+				connection.disconnect();
+			}
+		}
+
+		it('answers a message the runtime declines, under its request id', async () => {
+			hostAnswer = (message) =>
+				message.type === 'get_cue_activity' ? { type: 'cue_activity', entries: [] } : undefined;
+			await expect(ask({ type: 'get_cue_activity', limit: 5 }, 'cue_activity')).resolves.toEqual(
+				expect.objectContaining({ type: 'cue_activity', entries: [] })
+			);
+		});
+
+		it('echoes what the host leaves unanswered, which the CLI reads as a headless host', async () => {
+			const failure = await ask({ type: 'get_cue_activity' }, 'cue_activity').catch(
+				(error: unknown) => error
+			);
+			expect(failure).toBeInstanceOf(UnsupportedCommandError);
+			expect(failure).toMatchObject({ commandType: 'get_cue_activity', hostKind: 'headless' });
+		});
+
+		it("never shadows the runtime's own answer", async () => {
+			hostAnswer = () => ({ type: 'shadowed' });
+			await expect(client.connection.connect()).resolves.toMatchObject({ ok: true });
+			expect(value(await client.agents.list()).map((agent) => agent.name)).toEqual(['Alpha']);
 		});
 	});
 

@@ -1,14 +1,28 @@
 import { parseCuePluginSource } from '../triggers/cue-plugin-trigger-source';
 import picomatch from 'picomatch';
 import {
+	CUE_CHAIN_DEPTH_BOUNDS,
+	CUE_CHAIN_RUNS_BOUNDS,
+	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS,
 	CUE_EVENT_TYPES,
 	CUE_GATE_MAX_CONDITION_LENGTH,
 	CUE_GATE_ON_UNAVAILABLE,
 	CUE_GITHUB_LABEL_TARGETS,
+	CUE_GLOBAL_CONCURRENCY_BOUNDS,
+	CUE_HEARTBEAT_INTERVAL_BOUNDS,
+	CUE_MAX_CONCURRENT_BOUNDS,
+	CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS,
+	CUE_POLL_INTERVAL_BOUNDS,
+	CUE_QUEUE_SIZE_BOUNDS,
+	CUE_TIMEOUT_MINUTES_BOUNDS,
 	CUE_GITHUB_STATES,
 	CUE_SCHEDULE_DAYS,
 	DEFAULT_CUE_INJECTION_THRESHOLD,
 	cueInjectionThresholdProblem,
+	CUE_SHELL_ARG_MODES,
+	CUE_SUSFACTOR_FAIL_MODES,
+	MAX_CUE_CONCURRENT_COMMANDS,
+	MAX_CUE_FAILURE_ALERT_THRESHOLD,
 	type CueGitHubLabelTarget,
 	type CueGitHubState,
 	type CueScheduleDay,
@@ -16,6 +30,30 @@ import {
 } from '../../../shared/cue';
 import { parseCueAutoRunWorktree } from '../../../shared/cue/autorun-worktree';
 import { TIER_LEVELS, asTierLevel } from '../../../shared/modelTiers';
+import { parseRunOnTarget } from '../../../shared/local-models/run-on';
+
+/**
+ * A numeric limit's bounds, from the policy registry. Every range this
+ * validator enforces for a policy-guarded knob comes from there, so cue.yaml
+ * validation and the policy rules agree on one set of numbers.
+ */
+interface NumericBounds {
+	readonly minAllowed: number;
+	readonly maxAllowed: number;
+}
+
+function isIntegerWithin(raw: unknown, bounds: NumericBounds): raw is number {
+	return (
+		typeof raw === 'number' &&
+		Number.isInteger(raw) &&
+		raw >= bounds.minAllowed &&
+		raw <= bounds.maxAllowed
+	);
+}
+
+function boundsRange(bounds: NumericBounds): string {
+	return `${bounds.minAllowed} and ${bounds.maxAllowed}`;
+}
 
 function validateGlobPattern(pattern: string, prefix: string, errors: string[]): void {
 	// Path-traversal guard: the watcher resolves `watchGlob` against `projectRoot`
@@ -58,7 +96,7 @@ function validateGlobPattern(pattern: string, prefix: string, errors: string[]):
 /**
  * Validate a `command` field, required when `action === 'command'`. Accepts:
  *   { mode: 'shell', shell: <non-empty string> }
- *   { mode: 'cli', cli: { command: 'send', target: <non-empty string>, message?: string, new_tab?: boolean } }
+ *   { mode: 'cli', cli: { command: 'send', target: <non-empty string>, message?: string, new_tab?: boolean, tab?: <non-empty string> } }
  */
 function validateCommandField(value: unknown, prefix: string, errors: string[]): void {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -71,6 +109,15 @@ function validateCommandField(value: unknown, prefix: string, errors: string[]):
 		if (typeof cmd.shell !== 'string' || cmd.shell.trim().length === 0) {
 			errors.push(
 				`${prefix}: "command.shell" is required and must be a non-empty string when command.mode is "shell"`
+			);
+		}
+		if (
+			cmd.shell_arg_mode !== undefined &&
+			(typeof cmd.shell_arg_mode !== 'string' ||
+				!(CUE_SHELL_ARG_MODES as readonly string[]).includes(cmd.shell_arg_mode))
+		) {
+			errors.push(
+				`${prefix}: "command.shell_arg_mode" must be one of: ${CUE_SHELL_ARG_MODES.join(', ')}`
 			);
 		}
 	} else if (mode === 'cli') {
@@ -95,6 +142,17 @@ function validateCommandField(value: unknown, prefix: string, errors: string[]):
 		}
 		if (cliRecord.new_tab !== undefined && typeof cliRecord.new_tab !== 'boolean') {
 			errors.push(`${prefix}: "command.cli.new_tab" must be a boolean when provided`);
+		}
+		if (
+			cliRecord.tab !== undefined &&
+			(typeof cliRecord.tab !== 'string' || cliRecord.tab.trim().length === 0)
+		) {
+			errors.push(`${prefix}: "command.cli.tab" must be a non-empty string when provided`);
+		}
+		if (cliRecord.tab !== undefined && cliRecord.new_tab === true) {
+			errors.push(
+				`${prefix}: "command.cli.tab" and "command.cli.new_tab" cannot both be set - pick an existing tab or a new one`
+			);
 		}
 	} else {
 		errors.push(`${prefix}: "command.mode" must be "shell" or "cli"`);
@@ -144,6 +202,13 @@ function validateAutoRunField(value: unknown, prefix: string, errors: string[]):
 		}
 	}
 
+	// Refused, not dropped: a run that silently lost its target would run on
+	// the agent's own model, which may be a paid provider the author avoided.
+	if (cfg.run_on !== undefined) {
+		const runOn = parseRunOnTarget(cfg.run_on);
+		if (!runOn.ok) errors.push(`${prefix}: "auto_run.run_on": ${runOn.error}`);
+	}
+
 	for (const key of ['loop_enabled', 'ignore_model_hints', 'auto_resume_on_error'] as const) {
 		if (cfg[key] !== undefined && typeof cfg[key] !== 'boolean') {
 			errors.push(`${prefix}: "auto_run.${key}" must be a boolean when provided`);
@@ -191,7 +256,21 @@ function validateAutoRunField(value: unknown, prefix: string, errors: string[]):
  *
  * Note: name-uniqueness is a cross-subscription concern and lives in the caller.
  */
-export function validateSubscription(sub: unknown, prefix: string): string[] {
+export const MAX_FAN_OUT_BREADTH = 25;
+export const SOFT_WARN_FAN_OUT_BREADTH = 5;
+export const SUB_NAME_FORBIDDEN_REGEX = /[:\r\n\u0000-\u001f\u007f]/;
+export const MAX_SUB_NAME_LENGTH = 128;
+
+export interface ValidateCueConfigOptions {
+	/** Explicit Tier 1 flex opt-in permitting sub-minute `interval_minutes` down to 0.25 (15s). */
+	allowSubMinuteHeartbeat?: boolean;
+}
+
+export function validateSubscription(
+	sub: unknown,
+	prefix: string,
+	options: ValidateCueConfigOptions = {}
+): string[] {
 	const errors: string[] = [];
 
 	if (!sub || typeof sub !== 'object') {
@@ -205,6 +284,12 @@ export function validateSubscription(sub: unknown, prefix: string): string[] {
 		subRecord.name && typeof subRecord.name === 'string' ? String(subRecord.name).trim() : '';
 	if (!normalized) {
 		errors.push(`${prefix}: "name" is required and must be a non-empty string`);
+	} else if (SUB_NAME_FORBIDDEN_REGEX.test(normalized)) {
+		errors.push(
+			`${prefix}: "name" must not contain ":" or control characters (cue.floor.sub-name-identity)`
+		);
+	} else if (normalized.length > MAX_SUB_NAME_LENGTH) {
+		errors.push(`${prefix}: "name" must be at most ${MAX_SUB_NAME_LENGTH} characters`);
 	}
 
 	if (!subRecord.event || typeof subRecord.event !== 'string') {
@@ -229,6 +314,14 @@ export function validateSubscription(sub: unknown, prefix: string): string[] {
 		errors.push(
 			`${prefix}: "action" must be "prompt", "command", "notify", or "autorun" when provided`
 		);
+	}
+
+	if (
+		subRecord.shell_arg_mode !== undefined &&
+		(typeof subRecord.shell_arg_mode !== 'string' ||
+			!(CUE_SHELL_ARG_MODES as readonly string[]).includes(subRecord.shell_arg_mode))
+	) {
+		errors.push(`${prefix}: "shell_arg_mode" must be one of: ${CUE_SHELL_ARG_MODES.join(', ')}`);
 	}
 
 	const isCommand = action === 'command';
@@ -352,22 +445,58 @@ export function validateSubscription(sub: unknown, prefix: string): string[] {
 		}
 	}
 
-	validateEventSpecificFields(subRecord, prefix, errors);
+	if (Array.isArray(subRecord.fan_out) && subRecord.fan_out.length > MAX_FAN_OUT_BREADTH) {
+		errors.push(
+			`${prefix}: "fan_out" breadth (${subRecord.fan_out.length}) exceeds maximum allowed (${MAX_FAN_OUT_BREADTH})`
+		);
+	}
+
+	const payloadLimitKeys = [
+		['max_output_chars', CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.source_output_max_chars],
+		['source_output_max_chars', CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.source_output_max_chars],
+		['webhook_body_max_chars', CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.webhook_body_max_chars],
+		['cli_send_timeout_ms', CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.cli_send_timeout_ms],
+		['debounce_ms', CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.file_debounce_ms],
+		['file_debounce_ms', CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.file_debounce_ms],
+	] as const;
+	for (const [key, bounds] of payloadLimitKeys) {
+		const raw = subRecord[key];
+		if (raw !== undefined && !isIntegerWithin(raw, bounds)) {
+			errors.push(`${prefix}: "${key}" must be an integer between ${boundsRange(bounds)}`);
+		}
+	}
+	if (subRecord.watch_ignore !== undefined) {
+		if (
+			!Array.isArray(subRecord.watch_ignore) ||
+			!subRecord.watch_ignore.every((v: unknown) => typeof v === 'string' && v.trim().length > 0)
+		) {
+			errors.push(`${prefix}: "watch_ignore" must be an array of non-empty strings when provided`);
+		}
+	}
+	if (
+		subRecord.allow_self_retrigger !== undefined &&
+		typeof subRecord.allow_self_retrigger !== 'boolean'
+	) {
+		errors.push(`${prefix}: "allow_self_retrigger" must be a boolean when provided`);
+	}
+	if (subRecord.max_runs_per_hour !== undefined) {
+		const raw = subRecord.max_runs_per_hour;
+		if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 10_000) {
+			errors.push(`${prefix}: "max_runs_per_hour" must be an integer between 1 and 10000`);
+		}
+	}
+
+	validateEventSpecificFields(subRecord, prefix, errors, options);
 	validateTurnSettings(subRecord, prefix, errors);
 
 	if (subRecord.fan_in_timeout_minutes !== undefined) {
-		// Same bounds as `settings.timeout_minutes`. A value of `0` makes
+		// The policy's `fan_in_timeout_minutes` bounds. A value of `0` makes
 		// `cue-fan-in-tracker` expire every fan-in immediately on arrival of
 		// the first source, so the pipeline appears to do nothing.
-		if (
-			typeof subRecord.fan_in_timeout_minutes !== 'number' ||
-			!Number.isFinite(subRecord.fan_in_timeout_minutes) ||
-			!Number.isInteger(subRecord.fan_in_timeout_minutes) ||
-			subRecord.fan_in_timeout_minutes < 1 ||
-			subRecord.fan_in_timeout_minutes > 1440
-		) {
+		const fanInBounds = CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.fan_in_timeout_minutes;
+		if (!isIntegerWithin(subRecord.fan_in_timeout_minutes, fanInBounds)) {
 			errors.push(
-				`${prefix}: "fan_in_timeout_minutes" must be a positive integer between 1 and 1440`
+				`${prefix}: "fan_in_timeout_minutes" must be a positive integer between ${boundsRange(fanInBounds)}`
 			);
 		}
 	}
@@ -473,7 +602,8 @@ function validateTurnSettings(
 function validateEventSpecificFields(
 	sub: Record<string, unknown>,
 	prefix: string,
-	errors: string[]
+	errors: string[],
+	options: ValidateCueConfigOptions = {}
 ): void {
 	const event = sub.event as string;
 	if (event === 'plugin.event') {
@@ -485,14 +615,22 @@ function validateEventSpecificFields(
 		if (Array.isArray(sub.fan_out) && sub.fan_out.length > 0)
 			errors.push(`${prefix}: "fan_out" is not supported for plugin.event subscriptions`);
 	} else if (event === 'time.heartbeat') {
-		if (
-			typeof sub.interval_minutes !== 'number' ||
-			!Number.isFinite(sub.interval_minutes) ||
-			sub.interval_minutes <= 0 ||
-			sub.interval_minutes > 10080
-		) {
+		const minInterval = options.allowSubMinuteHeartbeat
+			? CUE_HEARTBEAT_INTERVAL_BOUNDS.minAllowed
+			: 1;
+		const maxInterval = CUE_HEARTBEAT_INTERVAL_BOUNDS.maxAllowed;
+		const validNumber =
+			typeof sub.interval_minutes === 'number' &&
+			Number.isFinite(sub.interval_minutes) &&
+			sub.interval_minutes >= minInterval &&
+			sub.interval_minutes <= maxInterval;
+		const validGranularity =
+			options.allowSubMinuteHeartbeat || Number.isInteger(sub.interval_minutes);
+		if (!validNumber || !validGranularity) {
 			errors.push(
-				`${prefix}: "interval_minutes" is required and must be a positive number no greater than 10080 (7 days) for time.heartbeat events`
+				options.allowSubMinuteHeartbeat
+					? `${prefix}: "interval_minutes" must be a finite number between ${minInterval} and ${maxInterval} for time.heartbeat events`
+					: `${prefix}: "interval_minutes" is required and must be an integer between ${minInterval} and ${maxInterval} (7 days) for time.heartbeat events`
 			);
 		}
 	} else if (event === 'time.scheduled') {
@@ -702,9 +840,12 @@ function validateEventSpecificFields(
 			if (
 				typeof sub.poll_minutes !== 'number' ||
 				!Number.isFinite(sub.poll_minutes) ||
-				sub.poll_minutes < 1
+				sub.poll_minutes < CUE_POLL_INTERVAL_BOUNDS.minAllowed ||
+				sub.poll_minutes > CUE_POLL_INTERVAL_BOUNDS.maxAllowed
 			) {
-				errors.push(`${prefix}: "poll_minutes" must be a number >= 1 for ${event} events`);
+				errors.push(
+					`${prefix}: "poll_minutes" must be a number between ${boundsRange(CUE_POLL_INTERVAL_BOUNDS)} for ${event} events`
+				);
 			}
 		}
 		if (sub.gh_label_target !== undefined) {
@@ -750,6 +891,29 @@ function validateEventSpecificFields(
 				event
 			);
 		}
+	} else if (event === 'presence.return' || event === 'presence.leave') {
+		if (sub.away_minutes !== undefined) {
+			if (
+				typeof sub.away_minutes !== 'number' ||
+				!Number.isFinite(sub.away_minutes) ||
+				sub.away_minutes < 1
+			) {
+				errors.push(`${prefix}: "away_minutes" must be a number >= 1 for ${event} events`);
+			}
+		}
+		if (sub.settle_minutes !== undefined) {
+			if (event === 'presence.leave') {
+				errors.push(
+					`${prefix}: "settle_minutes" only applies to presence.return events (a leave already waits "away_minutes")`
+				);
+			} else if (
+				typeof sub.settle_minutes !== 'number' ||
+				!Number.isFinite(sub.settle_minutes) ||
+				sub.settle_minutes < 0
+			) {
+				errors.push(`${prefix}: "settle_minutes" must be a number >= 0 for presence.return events`);
+			}
+		}
 	} else if (event === 'github.pull_request' || event === 'github.issue') {
 		if (sub.repo !== undefined && typeof sub.repo !== 'string') {
 			errors.push(`${prefix}: "repo" must be a string (e.g., "owner/repo") for ${event} events`);
@@ -758,9 +922,12 @@ function validateEventSpecificFields(
 			if (
 				typeof sub.poll_minutes !== 'number' ||
 				!Number.isFinite(sub.poll_minutes) ||
-				sub.poll_minutes < 1
+				sub.poll_minutes < CUE_POLL_INTERVAL_BOUNDS.minAllowed ||
+				sub.poll_minutes > CUE_POLL_INTERVAL_BOUNDS.maxAllowed
 			) {
-				errors.push(`${prefix}: "poll_minutes" must be a number >= 1 for ${event} events`);
+				errors.push(
+					`${prefix}: "poll_minutes" must be a number between ${boundsRange(CUE_POLL_INTERVAL_BOUNDS)} for ${event} events`
+				);
 			}
 		}
 		if (sub.gh_state !== undefined) {
@@ -835,6 +1002,9 @@ function validateEventSpecificFields(
  * quietly start listening. `secret` and `secret_env` are mutually exclusive so
  * there is never ambiguity about which value is live.
  */
+/** Minimum length for inline `webhook.secret` values (Tier 0 secret floor). */
+export const MIN_WEBHOOK_SECRET_LENGTH = 16;
+
 function validateWebhookConfig(
 	rawWebhook: unknown,
 	subName: string,
@@ -869,6 +1039,10 @@ function validateWebhookConfig(
 		errors.push(
 			`${prefix}: "webhook.secret" and "webhook.secret_env" are mutually exclusive - keep the value out of cue.yaml and use "webhook.secret_env"`
 		);
+	} else if (hasSecret && (webhook.secret as string).trim().length < MIN_WEBHOOK_SECRET_LENGTH) {
+		errors.push(
+			`${prefix}: "webhook.secret" must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters`
+		);
 	}
 
 	// The path defaults to a slug of the subscription name, so a name made
@@ -881,9 +1055,24 @@ function validateWebhookConfig(
 	}
 }
 
+export interface ValidateSettingsOptions {
+	/**
+	 * When provided (loading an existing `cue.yaml` from disk), legacy
+	 * out-of-range or unrecognized values for `circuit_breaker_cooldown_minutes`,
+	 * `susfactor_fail_mode`, and `susfactor_max_chars` emit warnings here instead
+	 * of failing config-level validation and disarming valid subscriptions.
+	 * New edits omit this option so strict bounds stay enforced.
+	 */
+	legacyLoadWarnings?: string[];
+}
+
 /** Validates a settings block, including its shape and optional owner identifier. */
-export function validateSettings(rawSettings: unknown): string[] {
+export function validateSettings(
+	rawSettings: unknown,
+	options?: ValidateSettingsOptions
+): string[] {
 	const errors: string[] = [];
+	const legacyLoadWarnings = options?.legacyLoadWarnings;
 	if (rawSettings === undefined) return errors;
 	if (typeof rawSettings !== 'object' || rawSettings === null || Array.isArray(rawSettings)) {
 		errors.push('"settings" must be an object');
@@ -893,16 +1082,21 @@ export function validateSettings(rawSettings: unknown): string[] {
 	if (settings.timeout_minutes !== undefined) {
 		// `0`, negative, NaN, or Infinity all reach `cue-run-manager` as a ms
 		// timeout - `0` aborts every run on dispatch, `Infinity` hangs forever.
-		// 1440 (24 h) is a generous upper bound; anything higher is almost
-		// certainly a typo.
-		if (
-			typeof settings.timeout_minutes !== 'number' ||
-			!Number.isFinite(settings.timeout_minutes) ||
-			!Number.isInteger(settings.timeout_minutes) ||
-			settings.timeout_minutes < 1 ||
-			settings.timeout_minutes > 1440
-		) {
-			errors.push('"settings.timeout_minutes" must be a positive integer between 1 and 1440');
+		// The ceiling is the policy's (`cue.guard.timeout-minutes`). A file
+		// saved before the ceiling dropped loads with a warning and runs at the
+		// ceiling (the normalizer clamps) instead of losing every subscription.
+		const raw = settings.timeout_minutes;
+		const bounds = CUE_TIMEOUT_MINUTES_BOUNDS;
+		if (!isIntegerWithin(raw, bounds)) {
+			if (legacyLoadWarnings && typeof raw === 'number' && Number.isInteger(raw) && raw > 0) {
+				legacyLoadWarnings.push(
+					`"settings.timeout_minutes" (${raw}) exceeds the ${bounds.minAllowed}-${bounds.maxAllowed} range; clamping to ${bounds.maxAllowed} at runtime`
+				);
+			} else {
+				errors.push(
+					`"settings.timeout_minutes" must be a positive integer between ${boundsRange(bounds)}`
+				);
+			}
 		}
 	}
 	if (settings.timeout_on_fail !== undefined) {
@@ -911,23 +1105,130 @@ export function validateSettings(rawSettings: unknown): string[] {
 		}
 	}
 	if (settings.max_concurrent !== undefined) {
+		if (!isIntegerWithin(settings.max_concurrent, CUE_MAX_CONCURRENT_BOUNDS)) {
+			errors.push(
+				`"settings.max_concurrent" must be a positive integer between ${boundsRange(CUE_MAX_CONCURRENT_BOUNDS)}`
+			);
+		}
+	}
+	if (settings.max_global_concurrent !== undefined) {
+		if (!isIntegerWithin(settings.max_global_concurrent, CUE_GLOBAL_CONCURRENCY_BOUNDS)) {
+			errors.push(
+				`"settings.max_global_concurrent" must be a positive integer between ${boundsRange(CUE_GLOBAL_CONCURRENCY_BOUNDS)}`
+			);
+		}
+	}
+	if (settings.max_chain_depth !== undefined) {
+		if (!isIntegerWithin(settings.max_chain_depth, CUE_CHAIN_DEPTH_BOUNDS)) {
+			errors.push(
+				`"settings.max_chain_depth" must be a positive integer between ${boundsRange(CUE_CHAIN_DEPTH_BOUNDS)}`
+			);
+		} else if (settings.max_chain_depth > 10 && settings.max_chain_runs === undefined) {
+			errors.push(
+				'"settings.max_chain_runs" is required when "settings.max_chain_depth" exceeds 10'
+			);
+		}
+	}
+	if (settings.max_chain_runs !== undefined) {
+		if (!isIntegerWithin(settings.max_chain_runs, CUE_CHAIN_RUNS_BOUNDS)) {
+			errors.push(
+				`"settings.max_chain_runs" must be a positive integer between ${boundsRange(CUE_CHAIN_RUNS_BOUNDS)}`
+			);
+		}
+	}
+	if (settings.max_runs_per_hour !== undefined) {
 		if (
-			typeof settings.max_concurrent !== 'number' ||
-			!Number.isInteger(settings.max_concurrent) ||
-			settings.max_concurrent < 1 ||
-			settings.max_concurrent > 10
+			typeof settings.max_runs_per_hour !== 'number' ||
+			!Number.isInteger(settings.max_runs_per_hour) ||
+			settings.max_runs_per_hour < 1 ||
+			settings.max_runs_per_hour > 10_000
 		) {
-			errors.push('"settings.max_concurrent" must be a positive integer between 1 and 10');
+			errors.push('"settings.max_runs_per_hour" must be a positive integer between 1 and 10000');
+		}
+	}
+	if (settings.circuit_breaker_failures !== undefined) {
+		if (
+			typeof settings.circuit_breaker_failures !== 'number' ||
+			!Number.isInteger(settings.circuit_breaker_failures) ||
+			settings.circuit_breaker_failures < 1 ||
+			settings.circuit_breaker_failures > 100
+		) {
+			errors.push(
+				'"settings.circuit_breaker_failures" must be a positive integer between 1 and 100'
+			);
+		}
+	}
+	if (settings.circuit_breaker_cooldown_minutes !== undefined) {
+		const rawCooldown = settings.circuit_breaker_cooldown_minutes;
+		const cooldownBounds = CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS;
+		const isPositiveInt =
+			typeof rawCooldown === 'number' &&
+			Number.isFinite(rawCooldown) &&
+			Number.isInteger(rawCooldown) &&
+			rawCooldown >= cooldownBounds.minAllowed;
+		if (!isPositiveInt || rawCooldown > cooldownBounds.maxAllowed) {
+			if (legacyLoadWarnings) {
+				if (isPositiveInt && rawCooldown > cooldownBounds.maxAllowed) {
+					legacyLoadWarnings.push(
+						`"settings.circuit_breaker_cooldown_minutes" (${rawCooldown}) exceeds the ${cooldownBounds.minAllowed}-${cooldownBounds.maxAllowed} range; clamping to ${cooldownBounds.maxAllowed} at runtime`
+					);
+				} else {
+					legacyLoadWarnings.push(
+						`"settings.circuit_breaker_cooldown_minutes" (${JSON.stringify(rawCooldown)}) is invalid; ignoring and using the default cooldown`
+					);
+				}
+			} else {
+				errors.push(
+					`"settings.circuit_breaker_cooldown_minutes" must be a positive integer between ${boundsRange(cooldownBounds)}`
+				);
+			}
+		}
+	}
+	if (settings.max_cost_usd_per_day !== undefined) {
+		if (
+			typeof settings.max_cost_usd_per_day !== 'number' ||
+			!Number.isFinite(settings.max_cost_usd_per_day) ||
+			settings.max_cost_usd_per_day <= 0
+		) {
+			errors.push('"settings.max_cost_usd_per_day" must be a positive finite number');
+		}
+	}
+	if (settings.max_tokens_per_day !== undefined) {
+		if (
+			typeof settings.max_tokens_per_day !== 'number' ||
+			!Number.isInteger(settings.max_tokens_per_day) ||
+			settings.max_tokens_per_day < 1_000
+		) {
+			errors.push('"settings.max_tokens_per_day" must be an integer >= 1000');
+		}
+	}
+	if (settings.max_concurrent_commands !== undefined) {
+		if (
+			typeof settings.max_concurrent_commands !== 'number' ||
+			!Number.isInteger(settings.max_concurrent_commands) ||
+			settings.max_concurrent_commands < 0 ||
+			settings.max_concurrent_commands > MAX_CUE_CONCURRENT_COMMANDS
+		) {
+			errors.push(
+				`"settings.max_concurrent_commands" must be an integer between 0 and ${MAX_CUE_CONCURRENT_COMMANDS} (0 or unset shares the max_concurrent slots)`
+			);
 		}
 	}
 	if (settings.queue_size !== undefined) {
-		if (
-			typeof settings.queue_size !== 'number' ||
-			!Number.isInteger(settings.queue_size) ||
-			settings.queue_size < 0 ||
-			settings.queue_size > 10000
-		) {
-			errors.push('"settings.queue_size" must be a non-negative integer between 0 and 10000');
+		// The ceiling is the policy's (`cue.guard.queue-size`); an older file
+		// above it loads with a warning and the normalizer clamps it.
+		const raw = settings.queue_size;
+		const bounds = CUE_QUEUE_SIZE_BOUNDS;
+		if (!isIntegerWithin(raw, bounds)) {
+			if (legacyLoadWarnings && typeof raw === 'number' && Number.isInteger(raw) && raw > 0) {
+				legacyLoadWarnings.push(
+					`"settings.queue_size" (${raw}) exceeds the ${bounds.minAllowed}-${bounds.maxAllowed} range; clamping to ${bounds.maxAllowed} at runtime`
+				);
+			} else {
+				errors.push(
+					`"settings.queue_size" must be a non-negative integer between ${boundsRange(bounds)}`
+				);
+			}
 		}
 	}
 	if (settings.susfactor_enabled !== undefined) {
@@ -948,6 +1249,53 @@ export function validateSettings(rawSettings: unknown): string[] {
 			errors.push('"settings.susfactor_threshold" must be a number greater than 0 and at most 1');
 		}
 	}
+	if (settings.susfactor_fail_mode !== undefined) {
+		if (
+			typeof settings.susfactor_fail_mode !== 'string' ||
+			!(CUE_SUSFACTOR_FAIL_MODES as readonly string[]).includes(settings.susfactor_fail_mode)
+		) {
+			if (legacyLoadWarnings) {
+				legacyLoadWarnings.push(
+					`"settings.susfactor_fail_mode" (${JSON.stringify(settings.susfactor_fail_mode)}) is unrecognized; ignoring and retaining default screening behavior`
+				);
+			} else {
+				errors.push(
+					`"settings.susfactor_fail_mode" must be one of: ${CUE_SUSFACTOR_FAIL_MODES.join(', ')}`
+				);
+			}
+		}
+	}
+	if (settings.susfactor_max_chars !== undefined) {
+		// Accept any positive finite integer so existing cue.yaml files with
+		// values above MAX_CONFIGURABLE_SCORED_CHARS keep loading (runtime clamps
+		// them via resolveSusFactorMaxChars instead of disarming all subscriptions).
+		if (
+			typeof settings.susfactor_max_chars !== 'number' ||
+			!Number.isFinite(settings.susfactor_max_chars) ||
+			!Number.isInteger(settings.susfactor_max_chars) ||
+			settings.susfactor_max_chars < 1
+		) {
+			if (legacyLoadWarnings) {
+				legacyLoadWarnings.push(
+					`"settings.susfactor_max_chars" (${JSON.stringify(settings.susfactor_max_chars)}) is invalid; ignoring and retaining default screening behavior`
+				);
+			} else {
+				errors.push('"settings.susfactor_max_chars" must be a positive integer');
+			}
+		}
+	}
+	if (settings.failure_alert_threshold !== undefined) {
+		if (
+			typeof settings.failure_alert_threshold !== 'number' ||
+			!Number.isInteger(settings.failure_alert_threshold) ||
+			settings.failure_alert_threshold < 0 ||
+			settings.failure_alert_threshold > MAX_CUE_FAILURE_ALERT_THRESHOLD
+		) {
+			errors.push(
+				`"settings.failure_alert_threshold" must be an integer between 0 and ${MAX_CUE_FAILURE_ALERT_THRESHOLD} (0 turns the alert off)`
+			);
+		}
+	}
 	if (settings.owner_agent_id !== undefined) {
 		if (typeof settings.owner_agent_id !== 'string' || settings.owner_agent_id.trim() === '') {
 			errors.push('"settings.owner_agent_id" must be a non-empty string (agent id or name)');
@@ -956,8 +1304,111 @@ export function validateSettings(rawSettings: unknown): string[] {
 	return errors;
 }
 
-export function validateCueConfigDocument(config: unknown): { valid: boolean; errors: string[] } {
+/**
+ * Static DFS cycle detection over `agent.completed` subscription chains
+ * (`source_sub` and `source_session`/`fan_out` edges) (`F-05`).
+ *
+ * Returns human-readable cycle descriptions (empty array when acyclic).
+ */
+export function detectCueSubscriptionCycles(subscriptions: unknown[]): string[] {
+	const subs = subscriptions.filter(
+		(s): s is Record<string, unknown> => Boolean(s) && typeof s === 'object'
+	);
+
+	// 1. Direct subscription-name graph via `source_sub`.
+	const subEdges = new Map<string, Set<string>>();
+	for (const sub of subs) {
+		const name = typeof sub.name === 'string' ? sub.name.trim() : '';
+		if (!name || sub.event !== 'agent.completed') continue;
+		const sources = Array.isArray(sub.source_sub)
+			? sub.source_sub.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+			: typeof sub.source_sub === 'string' && sub.source_sub.trim().length > 0
+				? [sub.source_sub.trim()]
+				: [];
+		for (const upstream of sources) {
+			let targets = subEdges.get(upstream);
+			if (!targets) {
+				targets = new Set();
+				subEdges.set(upstream, targets);
+			}
+			targets.add(name);
+		}
+	}
+
+	// 2. Agent-level completion graph (`source_session` -> `agent_id` / `fan_out`).
+	const agentEdges = new Map<string, Set<string>>();
+	for (const sub of subs) {
+		if (sub.event !== 'agent.completed') continue;
+		// When `source_sub` narrows the edge, subscription-level cycle detection above is exact.
+		if (sub.source_sub !== undefined) continue;
+		const sources = Array.isArray(sub.source_session)
+			? sub.source_session.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+			: typeof sub.source_session === 'string' && sub.source_session.trim().length > 0
+				? [sub.source_session.trim()]
+				: [];
+		const targets: string[] = [];
+		if (Array.isArray(sub.fan_out) && sub.fan_out.length > 0) {
+			for (const t of sub.fan_out) {
+				if (typeof t === 'string' && t.trim().length > 0) targets.push(t.trim());
+			}
+		} else if (typeof sub.agent_id === 'string' && sub.agent_id.trim().length > 0) {
+			targets.push(sub.agent_id.trim());
+		}
+		for (const src of sources) {
+			for (const dst of targets) {
+				let set = agentEdges.get(src);
+				if (!set) {
+					set = new Set();
+					agentEdges.set(src, set);
+				}
+				set.add(dst);
+			}
+		}
+	}
+
+	const cycles: string[] = [];
+	const findCycles = (graph: Map<string, Set<string>>, label: string) => {
+		const state = new Map<string, 0 | 1 | 2>();
+		const stack: string[] = [];
+		const seenCycleKeys = new Set<string>();
+
+		const dfs = (node: string) => {
+			state.set(node, 1);
+			stack.push(node);
+			for (const next of graph.get(node) ?? []) {
+				const st = state.get(next) ?? 0;
+				if (st === 1) {
+					const idx = stack.indexOf(next);
+					const cyclePath = [...stack.slice(idx), next];
+					const key = `${label}:${cyclePath.join(' -> ')}`;
+					if (!seenCycleKeys.has(key)) {
+						seenCycleKeys.add(key);
+						cycles.push(`Cycle detected in ${label}: ${cyclePath.join(' -> ')}`);
+					}
+				} else if (st === 0) {
+					dfs(next);
+				}
+			}
+			stack.pop();
+			state.set(node, 2);
+		};
+
+		for (const node of graph.keys()) {
+			if ((state.get(node) ?? 0) === 0) dfs(node);
+		}
+	};
+
+	findCycles(subEdges, 'agent.completed source_sub chain');
+	findCycles(agentEdges, 'agent.completed session chain');
+	return cycles;
+}
+
+export function validateCueConfigDocument(
+	config: unknown,
+	options: ValidateCueConfigOptions = {}
+): { valid: boolean; errors: string[]; warnings?: string[] } {
 	const errors: string[] = [];
+	const warnings: string[] = [];
 
 	// null/undefined = comments-only or empty file → treat as valid empty config
 	if (config === null || config === undefined) {
@@ -977,10 +1428,11 @@ export function validateCueConfigDocument(config: unknown): { valid: boolean; er
 		for (let i = 0; i < cfg.subscriptions.length; i++) {
 			const sub = cfg.subscriptions[i];
 			const prefix = `subscriptions[${i}]`;
-			errors.push(...validateSubscription(sub, prefix));
+			errors.push(...validateSubscription(sub, prefix, options));
 
 			if (sub && typeof sub === 'object') {
-				const name = (sub as Record<string, unknown>).name;
+				const subRec = sub as Record<string, unknown>;
+				const name = subRec.name;
 				if (typeof name === 'string') {
 					const normalized = name.trim();
 					if (normalized) {
@@ -990,13 +1442,27 @@ export function validateCueConfigDocument(config: unknown): { valid: boolean; er
 						seenNames.add(normalized);
 					}
 				}
+				if (
+					Array.isArray(subRec.fan_out) &&
+					subRec.fan_out.length > SOFT_WARN_FAN_OUT_BREADTH &&
+					subRec.fan_out.length <= MAX_FAN_OUT_BREADTH
+				) {
+					warnings.push(
+						`${prefix}: "fan_out" targets ${subRec.fan_out.length} agents (recommended <= ${SOFT_WARN_FAN_OUT_BREADTH})`
+					);
+				}
 			}
 		}
+		warnings.push(...detectCueSubscriptionCycles(cfg.subscriptions));
 	}
 
 	errors.push(...validateSettings(cfg.settings));
 
-	return { valid: errors.length === 0, errors };
+	return {
+		valid: errors.length === 0,
+		errors,
+		...(warnings.length > 0 ? { warnings } : {}),
+	};
 }
 
 /**
@@ -1010,13 +1476,27 @@ export function validateCueConfigDocument(config: unknown): { valid: boolean; er
  */
 export interface PartitionedValidation {
 	configErrors: string[];
+	settingsWarnings: string[];
 	validIndices: number[];
 	subscriptionErrors: Array<{ index: number; errors: string[] }>;
 }
 
-export function partitionValidSubscriptions(config: unknown): PartitionedValidation {
+export interface PartitionValidationOptions {
+	/**
+	 * When true (loading an existing `cue.yaml`), warn and fall back for legacy
+	 * out-of-range cooldown or SusFactor values instead of invalidating the
+	 * whole config and disarming valid subscriptions.
+	 */
+	lenientLegacySettings?: boolean;
+}
+
+export function partitionValidSubscriptions(
+	config: unknown,
+	options?: PartitionValidationOptions
+): PartitionedValidation {
 	const result: PartitionedValidation = {
 		configErrors: [],
+		settingsWarnings: [],
 		validIndices: [],
 		subscriptionErrors: [],
 	};
@@ -1068,7 +1548,12 @@ export function partitionValidSubscriptions(config: unknown): PartitionedValidat
 		}
 	}
 
-	result.configErrors.push(...validateSettings(cfg.settings));
+	result.configErrors.push(
+		...validateSettings(
+			cfg.settings,
+			options?.lenientLegacySettings ? { legacyLoadWarnings: result.settingsWarnings } : undefined
+		)
+	);
 
 	return result;
 }

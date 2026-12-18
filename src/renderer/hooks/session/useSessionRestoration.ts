@@ -1,3 +1,7 @@
+import {
+	applyRelayConversationRuntime,
+	deriveRelayConversationRuntime,
+} from '../../services/relayConversations';
 /**
  * useSessionRestoration - extracted from App.tsx (Phase 2E)
  *
@@ -17,44 +21,89 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Session, SessionState, ToolType, LogEntry } from '../../types';
 import { isLimitError } from '../../../shared/types';
-import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
+import {
+	mapSessionTab,
+	updateSession,
+	updateSessionWith,
+	useSessionStore,
+} from '../../stores/sessionStore';
+import { useModalStore } from '../../stores/modalStore';
+import { useUIStore } from '../../stores/uiStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { loadAllSettings, useSettingsStore } from '../../stores/settingsStore';
 import { isAgentDormant } from '../../../shared/agentVisibility';
+import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
 import { gitService } from '../../services/git';
 import { generateId } from '../../utils/ids';
 import { isEphemeralBrowserTab, rehydrateBrowserTab } from '../../utils/browserTabPersistence';
 import { applyLiveAiTurns } from '../../utils/liveTurnReattach';
 import { fetchLiveAiTurns } from '../../services/process';
 import { useOwnedSessionGate } from '../agent/internal/useOwnedSessionGate';
-import { ensureAgentHasVisibleTab, getRepairedUnifiedTabOrder } from '../../utils/tabHelpers';
+import {
+	ensureAgentHasVisibleTab,
+	getRepairedUnifiedTabOrder,
+	getValidTabSelection,
+} from '../../utils/tabHelpers';
 import {
 	collectLeafTabRefs,
 	normalizeTabGroups,
 	resolveActiveTabRef,
 } from '../../utils/panelLayout';
 import { migrateLegacySnoozedTabs } from '../../utils/snoozeHelpers';
+import { unloadedFileTreeState } from '../../utils/fileExplorer';
+import { collectTerminalScrollbackKeys } from '../../utils/terminalTabHelpers';
 import { isMediaStreamUrl } from '../../../shared/mediaTypes';
+import { isImageFile } from '../../../shared/gitUtils';
 import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
 import { logger } from '../../utils/logger';
+import { captureException } from '../../utils/sentry';
 import {
 	readPersistedActiveSessionId,
 	restoreClientSessionView,
 } from '../../utils/activeSessionPersistence';
 import { useSessionLifecycleSync } from './useSessionLifecycleSync';
 import { applyRuntime } from './useSessionTranscriptSync';
+import type { SessionRuntimeSnapshot } from '../../../shared/sessionTranscript';
 import { useEventListener } from '../utils/useEventListener';
-import { SESSION_PERSISTENCE_BASELINE_EVENT } from '../utils/useDebouncedPersistence';
-import { WEB_BRIDGE_RECONCILE_EVENT } from '../../../shared/webClientConfig';
+import {
+	SESSION_PERSISTENCE_BASELINE_EVENT,
+	SESSION_PERSISTENCE_DEHYDRATE_EVENT,
+	SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
+	rebasePendingSessionChanges,
+	type SessionPersistenceBaseline,
+	type SessionPersistenceDehydrateDetail,
+	type SessionPersistenceBaselineSwapDetail,
+} from '../utils/useDebouncedPersistence';
+import {
+	WEB_BRIDGE_RECONCILE_EVENT,
+	type WebBridgeReconcileDetail,
+} from '../../../shared/webClientConfig';
+import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { releaseConnectionHeldQueueItems } from '../../utils/executionQueue';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { isPhoneLayout } from '../ui/useViewportBreakpoint';
+import { getSessionActivityTimestamp } from '../../utils/studioThreads';
+import {
+	PREFETCH_DEFERRED_SESSION_EVENT,
+	writeCachedTabTail,
+	type PrefetchDeferredSessionDetail,
+} from '../../services/webTranscriptCache';
+import {
+	BridgeTransportError,
+	isExpectedBridgeError,
+	isBridgeTransportReady,
+	WEB_BRIDGE_STATE_EVENT,
+} from '../../../shared/bridgeError';
 import { interruptConsultHolds } from '../../services/crossAgentConsultHold';
+import { applyAutoRunMirrorSnapshot } from '../batch/useAutoRunStateMirror';
 import { startReopenedTabContentLoader } from '../../services/reopenedTabContent';
 import { closedTabHistoryContext, projectClosedTabHistory } from '../../../shared/closedTabHistory';
 import {
 	MAX_PERSISTED_AI_COMMAND_HISTORY,
 	mergeDeferredItems,
+	mergeDeferredLogs,
 } from '../../../shared/deferredSessionContent';
 
 const CONNECTION_RECONCILE_RETRY_MS = 1000;
@@ -105,35 +154,6 @@ function withArrayTabCollections(session: Session): Session {
 		repaired = { ...(repaired ?? session), [field]: [] };
 	}
 	return repaired ?? session;
-}
-
-/** Ids of the terminal tabs that are tiled into one of the session's tab groups. */
-function collectGroupedTerminalIds(session: { tabGroups?: Session['tabGroups'] }): Set<string> {
-	const ids = new Set<string>();
-	for (const g of session.tabGroups ?? []) {
-		for (const ref of collectLeafTabRefs(g.layout)) {
-			if (ref.type === 'terminal') ids.add(ref.id);
-		}
-	}
-	return ids;
-}
-
-/**
- * Whether a persisted terminal tab is still there after a restart.
- *
- * Tabs carrying a startup command are durable - the command re-runs on relaunch,
- * which is the point of them. Group-tiled terminals are durable too: the tile is
- * part of a layout the user deliberately built, so it comes back with a fresh
- * shell rather than letting normalizeTabGroups prune the dangling leaf and
- * dissolve the group. Restoration and the zero-tab corruption check both go
- * through this so they cannot disagree about how many tabs an agent is about to
- * have.
- */
-function terminalTabSurvivesRestart(
-	tab: { id: string; startupCommand?: string },
-	groupedTerminalIds: Set<string>
-): boolean {
-	return (tab.startupCommand ?? '').trim() !== '' || groupedTerminalIds.has(tab.id);
 }
 
 // ============================================================================
@@ -202,14 +222,29 @@ export function useSessionRestoration(): SessionRestorationReturn {
 	// answers that (web-desktop's is a permit-all, which is what makes the
 	// reconcile work there at all).
 	const ownedGate = useOwnedSessionGate();
+	// Scrollback pruning deletes files on disk, so only the primary desktop window
+	// runs it: a secondary window or browser client reading a stale sessions file
+	// would delete a tab's snapshot the primary just created.
+	const isLifecycleOwner = useIsLifecycleOwner();
 	const reconcileRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const runtimeReconciliation = useRef<{
+		controller: AbortController;
+		requested: boolean;
+	} | null>(null);
 	const retrySessionLoad = useRef<() => void>(() => {});
-	const deferredLoadsInFlight = useRef(new Set<string>());
+	const deferredLoadsInFlight = useRef(new Map<string, Promise<boolean>>());
+	const deferredLoadGeneration = useRef(0);
+	const authoritativeRecoverySignal = useRef<AbortSignal | null>(null);
 	const deferredLoadsFailed = useRef(new Set<string>());
+	const deferredLoadRetries = useRef(new Map<string, number>());
+	const deferredRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(
 		() => () => {
 			if (reconcileRetryTimer.current) clearTimeout(reconcileRetryTimer.current);
+			if (deferredRetryTimer.current) clearTimeout(deferredRetryTimer.current);
+			runtimeReconciliation.current?.controller.abort();
+			runtimeReconciliation.current = null;
 		},
 		[]
 	);
@@ -224,19 +259,13 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				const agent = await window.maestro.agents.get(toolType, sshRemoteId);
 				if (!agent) {
 					logger.error(`[validateAgentInBackground] Agent not found for toolType: ${toolType}`);
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === sessionId
-								? {
-										...s,
-										aiPid: -1,
-										state: 'error' as SessionState,
-									}
-								: s
-						)
-					);
+					updateSession(sessionId, {
+						aiPid: -1,
+						state: 'error' as SessionState,
+					});
 				}
 			} catch (err) {
+				if (isExpectedBridgeError(err)) return;
 				// IPC failures are treated as transient (e.g. main process still
 				// starting). We don't mark the session as 'error' here because the
 				// agent may become available shortly after splash completes.
@@ -251,58 +280,153 @@ export function useSessionRestoration(): SessionRestorationReturn {
 	);
 
 	// --- reattachLiveAiTurns ---
-	// restoreSession resets every agent to idle because in the Electron app no
-	// spawned process survives a restart. The web-desktop bundle breaks that
-	// assumption: the page is a client of a main process that keeps running, so a
-	// browser reload (or a reconnect after the tab was suspended) drops the
-	// renderer's busy bookkeeping while the agent keeps working - the Left Bar
-	// draws the idle dot and the thinking pill never appears, even as the
-	// transcript fills in, because the output listeners route by process id and
-	// never needed that bookkeeping. Ask main what it is actually running and put
-	// the indicators back. On a cold Electron start the process table is empty, so
-	// this costs one round trip and changes nothing.
-	const reattachLiveAiTurns = useCallback(async () => {
-		const turns = await fetchLiveAiTurns();
-		// null means the probe failed, which is not the same answer as "nothing is
-		// running" - leave the restored state alone rather than guessing.
-		if (!turns) {
-			const hasConnectionHold = useSessionStore
-				.getState()
-				.sessions.some((session) =>
-					(session.executionQueue ?? []).some((item) => item.waitingForConnection)
-				);
-			if (hasConnectionHold && !reconcileRetryTimer.current) {
-				reconcileRetryTimer.current = setTimeout(() => {
-					reconcileRetryTimer.current = null;
-					requestWebBridgeReconcile();
-				}, CONNECTION_RECONCILE_RETRY_MS);
+	// restoreSession resets every agent to idle. The main process can outlive
+	// a desktop renderer crash or browser reload, so reconnect the restored tabs
+	// to its running turns and recover the busy indicators. On a cold Electron
+	// start the process table is empty.
+	const reattachLiveAiTurns = useCallback(
+		async (signal?: AbortSignal, requireHostReply = false) => {
+			const turns = await fetchLiveAiTurns();
+			signal?.throwIfAborted();
+			if (requireHostReply && !turns) throw new Error('Host running-turn recovery failed');
+			// null means the probe failed, which is not the same answer as "nothing is
+			// running" - leave the restored state alone rather than guessing.
+			if (!turns) {
+				const hasConnectionHold = useSessionStore
+					.getState()
+					.sessions.some((session) =>
+						(session.executionQueue ?? []).some((item) => item.waitingForConnection)
+					);
+				if (hasConnectionHold && !reconcileRetryTimer.current) {
+					reconcileRetryTimer.current = setTimeout(() => {
+						reconcileRetryTimer.current = null;
+						requestWebBridgeReconcile();
+					}, CONNECTION_RECONCILE_RETRY_MS);
+				}
+				return;
 			}
-			return;
-		}
-		if (reconcileRetryTimer.current) {
-			clearTimeout(reconcileRetryTimer.current);
-			reconcileRetryTimer.current = null;
-		}
-		const owned = turns.filter((turn) => ownedGate.current?.(`${turn.sessionId}-ai-${turn.tabId}`));
-		setSessions((prev) => {
-			let queueChanged = false;
-			const released = prev.map((session) => {
-				const executionQueue = releaseConnectionHeldQueueItems(session.executionQueue || []);
-				if (executionQueue === session.executionQueue) return session;
-				queueChanged = true;
-				return { ...session, executionQueue };
+			if (reconcileRetryTimer.current) {
+				clearTimeout(reconcileRetryTimer.current);
+				reconcileRetryTimer.current = null;
+			}
+			const owned = turns.filter((turn) =>
+				ownedGate.current?.(`${turn.sessionId}-ai-${turn.tabId}`)
+			);
+			setSessions((prev) => {
+				let queueChanged = false;
+				const released = prev.map((session) => {
+					const executionQueue = releaseConnectionHeldQueueItems(session.executionQueue || []);
+					if (executionQueue === session.executionQueue) return session;
+					queueChanged = true;
+					return { ...session, executionQueue };
+				});
+				if (!queueChanged && owned.length === 0) return prev;
+				return applyLiveAiTurns(released, owned);
 			});
-			if (!queueChanged && owned.length === 0) return prev;
-			return applyLiveAiTurns(released, owned);
-		});
-	}, [ownedGate]);
+		},
+		[ownedGate]
+	);
 
-	const loadActiveDeferredContent = useCallback(() => {
+	// Reconnect also has to refresh background agents: selected deferred content
+	// and process liveness cannot tell us whether the host still needs input.
+	// Use the same private, metadata-only snapshots and stale-turn guard as
+	// deferred runtime hydration; never load background transcripts here.
+	const refreshWebRuntime = useCallback(async (signal?: AbortSignal) => {
 		if (!isWebDesktop() || !useSessionStore.getState().sessionsReadOk) return;
+		const baselines = new Map(
+			useSessionStore.getState().sessions.map((session) => [session.id, session])
+		);
+		try {
+			const bootstrap = await window.maestro.sessions.getBootstrap();
+			signal?.throwIfAborted();
+			for (const session of bootstrap) {
+				const baseline = baselines.get(session.id);
+				if (!baseline) continue;
+				for (const snapshot of session.transcriptSnapshots ?? []) {
+					if (snapshot.sessionId !== session.id || snapshot.tabId) continue;
+					updateSessionWith(session.id, (current) => {
+						const hydrated = applyRuntime(current, snapshot, baseline);
+						return hydrated === current
+							? current
+							: {
+									...hydrated,
+									unifiedTabOrder: getRepairedUnifiedTabOrder(hydrated),
+								};
+					});
+				}
+			}
+		} catch (error) {
+			if (!signal?.aborted && !isExpectedBridgeError(error)) {
+				logger.warn('Failed to refresh owning host runtime after reconnect', 'Sessions', error);
+				captureException(error, { tags: { operation: 'refreshWebRuntime' } });
+			}
+		}
+	}, []);
+	const refreshGroupChats = useCallback(async (signal?: AbortSignal) => {
+		if (!isWebDesktop() || !isBridgeTransportReady()) return;
+		const generation = deferredLoadGeneration.current;
+		try {
+			const chats = await window.maestro.groupChat.list();
+			if (!signal?.aborted && generation === deferredLoadGeneration.current) setGroupChats(chats);
+		} catch (error) {
+			if (!signal?.aborted && !isExpectedBridgeError(error)) {
+				logger.warn('Failed to refresh group chats after reconnect', 'Sessions', error);
+				captureException(error, { tags: { operation: 'refreshGroupChats' } });
+			}
+		}
+	}, []);
+	const applyDeferredTranscriptSnapshots = (
+		current: Session,
+		updated: Session,
+		baselineSession: Session,
+		snapshots: Parameters<typeof applyRuntime>[1][] | undefined,
+		hydratedTabId: string | null,
+		hydratedCommands: boolean
+	): Session => {
+		let next = updated;
+		for (const patch of snapshots ?? []) {
+			if (patch.sessionId !== baselineSession.id) continue;
+			if (patch.tabId) {
+				const baseline = baselineSession.aiTabs.find((tab) => tab.id === patch.tabId);
+				if (!baseline) continue;
+				next = {
+					...next,
+					aiTabs: mapSessionTab(next.aiTabs, patch.tabId, (tab) =>
+						applyRuntime(tab, patch, baseline)
+					),
+				};
+			} else {
+				next = applyRuntime(next, patch, baselineSession);
+				next.unifiedTabOrder = getRepairedUnifiedTabOrder(next);
+			}
+		}
+		if (next !== current) {
+			window.dispatchEvent(
+				new CustomEvent<SessionPersistenceBaselineSwapDetail>(
+					SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
+					{
+						detail: {
+							mode: 'hydrate',
+							candidates: new Map([[current, next]]),
+							hydratedTabId,
+							hydratedCommands,
+						},
+					}
+				)
+			);
+		}
+		return next;
+	};
+
+	const loadActiveDeferredContent = useCallback(async (recovering = false): Promise<boolean> => {
+		if (!recovering && (authoritativeRecoverySignal.current || !isBridgeTransportReady()))
+			return false;
+		if (!isWebDesktop() || !useSessionStore.getState().sessionsReadOk) return true;
+		if (typeof window.maestro.sessions.getDeferredContent !== 'function') return true;
 		const { sessions, activeSessionId } = useSessionStore.getState();
 		const session = sessions.find((item) => item.id === activeSessionId);
 		const deferred = session?.deferredContent;
-		if (!session || !deferred) return;
+		if (!session || !deferred) return true;
 		const activeRef = resolveActiveTabRef(session);
 		const includeCommands = deferred.commands === true;
 		const group = session.tabGroups?.find((item) => item.id === session.activeGroupId);
@@ -320,31 +444,49 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					deferred.tabIds.includes(id) &&
 					!deferredLoadsFailed.current.has(`${session.id}:${id}:${includeCommands}`)
 			) ?? null;
-		if (!tabId && visibleAiTabIds.some((id) => deferred.tabIds.includes(id))) return;
-		if (!tabId && !includeCommands) return;
+		if (!tabId && visibleAiTabIds.some((id) => deferred.tabIds.includes(id))) return false;
+		if (!tabId && !includeCommands) return true;
 		const key = `${session.id}:${tabId ?? ''}:${includeCommands}`;
-		if (deferredLoadsFailed.current.has(key)) return;
-		if (deferredLoadsInFlight.current.has(key)) return;
-		deferredLoadsInFlight.current.add(key);
-		void window.maestro.sessions
+		if (deferredLoadsFailed.current.has(key)) return false;
+		const inFlight = deferredLoadsInFlight.current.get(key);
+		if (inFlight) return inFlight;
+		// If a speculative prefetch for this exact tab is already in flight, await
+		// it instead of firing a duplicate getDeferredContent RPC for the same logs.
+		if (tabId && includeCommands) {
+			const prefetchKey = `${session.id}:${tabId}:false`;
+			const inFlightPrefetch = deferredLoadsInFlight.current.get(prefetchKey);
+			if (inFlightPrefetch) {
+				return inFlightPrefetch.then(() => loadActiveDeferredContent(recovering));
+			}
+		}
+		const generation = deferredLoadGeneration.current;
+		const work: Promise<boolean> = window.maestro.sessions
 			.getDeferredContent(session.id, tabId, includeCommands)
 			.then((content) => {
+				if (generation !== deferredLoadGeneration.current) return false;
+				if (
+					!content ||
+					(tabId && !content.logs) ||
+					(includeCommands &&
+						(!content.shellLogs || !content.agentCommands || !content.aiCommandHistory))
+				)
+					throw new Error('Incomplete host conversation snapshot');
+				if (tabId && content.logs) {
+					writeCachedTabTail(session.id, tabId, content.logs);
+				}
 				updateSessionWith(session.id, (current) => {
 					const pending = current.deferredContent;
 					if (!pending) return current;
 					let tabIds = pending.tabIds;
 					let aiTabs = current.aiTabs;
 					if (tabId && pending.tabIds.includes(tabId) && content.logs) {
+						const logs = content.logs;
 						const tab = current.aiTabs.find((item) => item.id === tabId);
 						if (tab) {
-							aiTabs = current.aiTabs.map((item) =>
-								item.id === tabId
-									? {
-											...item,
-											logs: mergeDeferredItems(content.logs, item.logs, (log) => log.id),
-										}
-									: item
-							);
+							aiTabs = mapSessionTab(current.aiTabs, tabId, (item) => ({
+								...item,
+								logs: recovering ? logs : mergeDeferredLogs(logs, item.logs),
+							}));
 							tabIds = pending.tabIds.filter((id) => id !== tabId);
 						}
 					}
@@ -354,16 +496,14 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						content.shellLogs &&
 						content.agentCommands &&
 						content.aiCommandHistory;
-					let updated: Session = {
+					const updated: Session = {
 						...current,
 						aiTabs,
 						...(commandsLoaded
 							? {
-									shellLogs: mergeDeferredItems(
-										content.shellLogs,
-										current.shellLogs,
-										(log) => log.id
-									),
+									shellLogs: recovering
+										? content.shellLogs
+										: mergeDeferredItems(content.shellLogs, current.shellLogs, (log) => log.id),
 									agentCommands:
 										content.agentCommandsScope === current.agentCommandsScope
 											? mergeDeferredItems(
@@ -388,41 +528,305 @@ export function useSessionRestoration(): SessionRestorationReturn {
 									}
 								: undefined,
 					};
-					for (const patch of content.transcriptSnapshots ?? []) {
-						if (patch.sessionId !== session.id) continue;
-						if (patch.tabId) {
-							const baseline = session.aiTabs.find((tab) => tab.id === patch.tabId);
-							if (!baseline) continue;
-							updated = {
-								...updated,
-								aiTabs: updated.aiTabs.map((tab) =>
-									tab.id === patch.tabId ? applyRuntime(tab, patch, baseline) : tab
-								),
-							};
-						} else {
-							updated = applyRuntime(updated, patch, session);
-							updated.unifiedTabOrder = getRepairedUnifiedTabOrder(updated);
-						}
-					}
-					return updated;
+					return applyDeferredTranscriptSnapshots(
+						current,
+						updated,
+						session,
+						content.transcriptSnapshots,
+						tabId,
+						Boolean(commandsLoaded)
+					);
 				});
+				deferredLoadRetries.current.delete(key);
+				return true;
 			})
 			.catch((error) => {
+				if (generation !== deferredLoadGeneration.current) return false;
 				deferredLoadsFailed.current.add(key);
-				logger.warn(`Failed to load conversation for agent ${session.id}:`, undefined, error);
+				if (!isExpectedBridgeError(error))
+					logger.warn(`Failed to load conversation for agent ${session.id}:`, undefined, error);
+				// Transient bridge timeouts or mobile wakeups should self-heal instead of
+				// sticking permanently on "Loading conversation..." until manual Retry.
+				const attempts = deferredLoadRetries.current.get(key) ?? 0;
+				if (!recovering && attempts < 2) {
+					deferredLoadRetries.current.set(key, attempts + 1);
+					if (deferredRetryTimer.current) clearTimeout(deferredRetryTimer.current);
+					deferredRetryTimer.current = setTimeout(() => {
+						deferredRetryTimer.current = null;
+						if (generation !== deferredLoadGeneration.current) return;
+						deferredLoadsFailed.current.delete(key);
+						void loadActiveDeferredContent();
+					}, 1500);
+				}
+				return false;
 			})
-			.finally(() => {
-				deferredLoadsInFlight.current.delete(key);
-				if (deferredLoadsFailed.current.has(key)) loadActiveDeferredContent();
+			.then(async (loaded) => {
+				if (deferredLoadsInFlight.current.get(key) === work)
+					deferredLoadsInFlight.current.delete(key);
+				if (generation !== deferredLoadGeneration.current) return false;
+				const remainingLoaded = await loadActiveDeferredContent(recovering);
+				return loaded && remainingLoaded;
 			});
+		deferredLoadsInFlight.current.set(key, work);
+		return work;
 	}, []);
+
+	useEventListener(WEB_BRIDGE_STATE_EVENT, () => {
+		if (!isBridgeTransportReady()) return;
+		// Clear transient failure marks when the transport becomes ready again so
+		// tabs that failed during a brief mobile disconnect load immediately.
+		deferredLoadsFailed.current.clear();
+		deferredLoadRetries.current.clear();
+		// A selection made during the final recovery reads was fenced by the
+		// authoritative signal. Ref cleanup alone does not notify the store.
+		void loadActiveDeferredContent();
+		void refreshGroupChats();
+	});
+
+	const recentWebSessionIds = useRef<string[]>([]);
+	const dehydrateInactiveWebSessions = useCallback(() => {
+		if (!isWebDesktop()) return;
+		// Keep visited sessions intact in memory while the Recall search modal is open.
+		if (useModalStore.getState().modals.get('recall')?.open) return;
+		const { sessions, activeSessionId, sessionsReadOk } = useSessionStore.getState();
+		if (!sessionsReadOk || !activeSessionId) return;
+		const recent = recentWebSessionIds.current.filter((id) => id !== activeSessionId);
+		recent.unshift(activeSessionId);
+		const MAX_HYDRATED_WEB_SESSIONS = 4;
+		recentWebSessionIds.current = recent.slice(0, MAX_HYDRATED_WEB_SESSIONS);
+		const hotIds = new Set(recentWebSessionIds.current);
+		const candidates = new Map<Session, Session>();
+		for (const session of sessions) {
+			if (hotIds.has(session.id)) continue;
+			if (session.state !== 'idle' || session.aiTabs.some((tab) => tab.state !== 'idle')) continue;
+			if (
+				session.terminalDraftInput ||
+				(session.executionQueue?.length ?? 0) > 0 ||
+				session.deferredContent?.ownerUnavailable
+			) {
+				continue;
+			}
+			if (
+				session.aiTabs.some(
+					(tab) =>
+						!!tab.inputValue ||
+						(tab.stagedImages?.length ?? 0) > 0 ||
+						tab.logs.some((log) => !!log.shellCommand)
+				)
+			) {
+				continue;
+			}
+			const hasHydratedLogs =
+				session.aiTabs.some((tab) => tab.logs.length > 0) ||
+				(session.aiLogs?.length ?? 0) > 0 ||
+				(session.shellLogs?.length ?? 0) > 0;
+			const hasLoadedFileTree = (session.fileTree?.length ?? 0) > 0;
+			if (!hasHydratedLogs && !hasLoadedFileTree) continue;
+			const hasInFlightLoad = Array.from(deferredLoadsInFlight.current.keys()).some((key) =>
+				key.startsWith(`${session.id}:`)
+			);
+			if (hasInFlightLoad) continue;
+			const clearedTabIds = session.aiTabs
+				.filter((tab) => tab.logs.length > 0)
+				.map((tab) => tab.id);
+			const tabIds = [...new Set([...(session.deferredContent?.tabIds ?? []), ...clearedTabIds])];
+			const dehydrated: Session = {
+				...session,
+				...(hasLoadedFileTree ? unloadedFileTreeState() : {}),
+				aiTabs: session.aiTabs.map((tab) => (tab.logs.length > 0 ? { ...tab, logs: [] } : tab)),
+				aiLogs: [],
+				shellLogs: [],
+				agentCommands: undefined,
+				aiCommandHistory: undefined,
+				deferredContent: {
+					...session.deferredContent,
+					tabIds,
+					commands: true,
+				},
+			};
+			candidates.set(session, dehydrated);
+		}
+		if (candidates.size === 0) return;
+		const accepted = new Map<Session, Session>();
+		window.dispatchEvent(
+			new CustomEvent<SessionPersistenceDehydrateDetail>(SESSION_PERSISTENCE_DEHYDRATE_EVENT, {
+				detail: { candidates, accepted },
+			})
+		);
+		if (accepted.size === 0) return;
+		for (const original of accepted.keys()) {
+			for (const tab of original.aiTabs) {
+				if (tab.logs.length > 0) {
+					writeCachedTabTail(original.id, tab.id, tab.logs);
+				}
+			}
+		}
+		for (const dehydrated of accepted.values()) {
+			for (const key of deferredLoadsFailed.current) {
+				if (key.startsWith(`${dehydrated.id}:`)) deferredLoadsFailed.current.delete(key);
+			}
+		}
+		useSessionStore
+			.getState()
+			.setSessions((prev) => prev.map((session) => accepted.get(session) ?? session));
+	}, []);
+
+	const prefetchDeferredSession = useCallback(async (sessionId: string): Promise<void> => {
+		if (
+			!isWebDesktop() ||
+			authoritativeRecoverySignal.current ||
+			!isBridgeTransportReady() ||
+			!useSessionStore.getState().sessionsReadOk
+		) {
+			return;
+		}
+		if (typeof window.maestro.sessions.getDeferredContent !== 'function') return;
+		// Never compete with an active visible transcript load or another prefetch.
+		if (deferredLoadsInFlight.current.size > 0) return;
+		const { sessions, activeSessionId } = useSessionStore.getState();
+		if (sessionId === activeSessionId) return;
+		const session = sessions.find((item) => item.id === sessionId);
+		const deferred = session?.deferredContent;
+		if (!session || !deferred || deferred.tabIds.length === 0) return;
+		const activeRef = resolveActiveTabRef(session);
+		if (!activeRef || activeRef.type !== 'ai') return;
+		const tabId = activeRef.id;
+		if (!deferred.tabIds.includes(tabId)) return;
+		const key = `${session.id}:${tabId}:false`;
+		if (deferredLoadsInFlight.current.has(key) || deferredLoadsFailed.current.has(key)) return;
+		const generation = deferredLoadGeneration.current;
+		const work: Promise<boolean> = window.maestro.sessions
+			.getDeferredContent(session.id, tabId, false)
+			.then((content) => {
+				if (generation !== deferredLoadGeneration.current || !content?.logs) return false;
+				writeCachedTabTail(session.id, tabId, content.logs);
+				updateSessionWith(session.id, (current) => {
+					const pending = current.deferredContent;
+					if (!pending || !pending.tabIds.includes(tabId)) return current;
+					const tab = current.aiTabs.find((item) => item.id === tabId);
+					if (!tab) return current;
+					const aiTabs = mapSessionTab(current.aiTabs, tabId, (item) => ({
+						...item,
+						logs: mergeDeferredLogs(content.logs!, item.logs),
+					}));
+					const tabIds = pending.tabIds.filter((id) => id !== tabId);
+					const updated: Session = {
+						...current,
+						aiTabs,
+						deferredContent:
+							tabIds.length || pending.commands
+								? {
+										tabIds,
+										...(pending.commands ? { commands: true as const } : {}),
+									}
+								: undefined,
+					};
+					return applyDeferredTranscriptSnapshots(
+						current,
+						updated,
+						session,
+						content.transcriptSnapshots,
+						tabId,
+						false
+					);
+				});
+				// Keep the prefetched session in the hot LRU (up to MAX_HYDRATED_WEB_SESSIONS)
+				// and immediately dehydrate any overflow so repeated prefetches never grow RAM unbounded.
+				const hot = recentWebSessionIds.current.filter((id) => id !== session.id);
+				const activeId = useSessionStore.getState().activeSessionId;
+				const activeFirst = activeId ? [activeId, ...hot.filter((id) => id !== activeId)] : hot;
+				recentWebSessionIds.current = [...activeFirst.slice(0, 3), session.id].slice(0, 4);
+				dehydrateInactiveWebSessions();
+				return true;
+			})
+			.catch(() => false)
+			.finally(() => {
+				if (deferredLoadsInFlight.current.get(key) === work) {
+					deferredLoadsInFlight.current.delete(key);
+				}
+			});
+		deferredLoadsInFlight.current.set(key, work);
+		await work;
+	}, []);
+
+	useEventListener(PREFETCH_DEFERRED_SESSION_EVENT, (event: Event) => {
+		const sessionId = (event as CustomEvent<PrefetchDeferredSessionDetail>).detail?.sessionId;
+		if (sessionId) {
+			void prefetchDeferredSession(sessionId);
+		}
+	});
+
+	// On phone web, opening the thread drawer signals imminent thread switching.
+	// After the drawer slide animation settles, sequentially prefetch up to 2
+	// most recently active unhydrated threads with a cooldown so rapid drawer
+	// spamming cannot trigger an RPC storm or accumulate hydrated tabs in RAM.
+	useEffect(() => {
+		if (!isWebDesktop()) return;
+		let cancelled = false;
+		let drawerTimer: ReturnType<typeof setTimeout> | null = null;
+		let lastDrawerPrefetchAt = 0;
+		const DRAWER_PREFETCH_COOLDOWN_MS = 15_000;
+		const cancelPending = () => {
+			cancelled = true;
+			if (drawerTimer !== null) {
+				clearTimeout(drawerTimer);
+				drawerTimer = null;
+			}
+		};
+		const unsubscribe = useUIStore.subscribe((state, prevState) => {
+			if (!isPhoneLayout()) return;
+			if (state.leftSidebarOpen && !prevState.leftSidebarOpen) {
+				cancelPending();
+				if (Date.now() - lastDrawerPrefetchAt < DRAWER_PREFETCH_COOLDOWN_MS) return;
+				cancelled = false;
+				drawerTimer = setTimeout(() => {
+					drawerTimer = null;
+					if (cancelled || !useUIStore.getState().leftSidebarOpen) return;
+					const { sessions, activeSessionId } = useSessionStore.getState();
+					const candidates = sessions
+						.filter((s) => {
+							if (s.id === activeSessionId || s.archivedAt) return false;
+							if (!s.deferredContent?.tabIds.length) return false;
+							const activeRef = resolveActiveTabRef(s);
+							return activeRef?.type === 'ai' && s.deferredContent.tabIds.includes(activeRef.id);
+						})
+						.sort((a, b) => getSessionActivityTimestamp(b) - getSessionActivityTimestamp(a))
+						.slice(0, 2);
+					if (candidates.length === 0) return;
+					lastDrawerPrefetchAt = Date.now();
+					void (async () => {
+						for (const candidate of candidates) {
+							if (cancelled || !useUIStore.getState().leftSidebarOpen) return;
+							if (useSessionStore.getState().activeSessionId !== activeSessionId) return;
+							await prefetchDeferredSession(candidate.id);
+						}
+					})();
+				}, 280);
+			} else if (!state.leftSidebarOpen && prevState.leftSidebarOpen) {
+				cancelPending();
+			}
+		});
+		return () => {
+			cancelPending();
+			unsubscribe();
+		};
+	}, [prefetchDeferredSession]);
 
 	useEffect(() => {
 		if (!isWebDesktop()) return;
-		const unsubscribe = useSessionStore.subscribe(loadActiveDeferredContent);
+		const unsubscribe = useSessionStore.subscribe((state, prevState) => {
+			if (
+				state.activeSessionId !== prevState.activeSessionId ||
+				(state.sessionsReadOk && !prevState.sessionsReadOk)
+			) {
+				dehydrateInactiveWebSessions();
+			}
+			void loadActiveDeferredContent();
+		});
+		dehydrateInactiveWebSessions();
 		loadActiveDeferredContent();
 		return unsubscribe;
-	}, [loadActiveDeferredContent]);
+	}, [loadActiveDeferredContent, dehydrateInactiveWebSessions]);
 
 	// A closed tab restored from a stored entry comes back without its transcript
 	// or file content (the entry is a pointer); read it back once it is visible.
@@ -431,17 +835,39 @@ export function useSessionRestoration(): SessionRestorationReturn {
 		if (isWebDesktop()) return;
 		return startReopenedTabContentLoader();
 	}, []);
-
-	useEventListener(WEB_BRIDGE_RECONCILE_EVENT, () => {
-		deferredLoadsFailed.current.clear();
-		if (!useSessionStore.getState().sessionsReadOk) retrySessionLoad.current();
-		loadActiveDeferredContent();
-		void reattachLiveAiTurns();
-	});
-
 	// --- fetchGitInfoInBackground ---
+	const resolveSessionSshRemoteId = (s: Session): string | undefined =>
+		s.sshRemoteId ||
+		(s.sessionSshRemoteConfig?.enabled ? s.sessionSshRemoteConfig.remoteId : undefined) ||
+		undefined;
+
+	const matchesGitTarget = (
+		s: Session,
+		targetCwd: string,
+		targetSshRemoteId: string | undefined
+	): boolean => s.cwd === targetCwd && resolveSessionSshRemoteId(s) === targetSshRemoteId;
+
 	const fetchGitInfoInBackground = useCallback(
-		async (sessionId: string, cwd: string, sshRemoteId: string | undefined) => {
+		async (
+			sessionId: string,
+			cwd: string,
+			sshRemoteId: string | undefined,
+			requireExactTarget = false
+		) => {
+			// When invoked from startup restoration (`requireExactTarget`), require the
+			// session to still match the exact queried `(cwd, sshRemoteId)` even if it
+			// changed while waiting in the worker queue. For direct callers/tests, snapshot
+			// the session's current target before the read so in-flight changes are rejected.
+			if (isPairedStationRemoteId(sshRemoteId)) return;
+			const initialSession = requireExactTarget
+				? undefined
+				: useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+			if (initialSession && isPairedStationSession(initialSession)) return;
+			const expectedCwd = initialSession ? initialSession.cwd : cwd;
+			const expectedSshRemoteId = initialSession
+				? resolveSessionSshRemoteId(initialSession)
+				: sshRemoteId;
+
 			try {
 				const isGitRepo = await gitService.isRepo(cwd, sshRemoteId);
 
@@ -456,29 +882,32 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					gitRefsCacheTime = Date.now();
 				}
 
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === sessionId
-							? {
-									...s,
-									isGitRepo,
-									gitBranches,
-									gitTags,
-									gitRefsCacheTime,
-									sshConnectionFailed: false,
-								}
-							: s
-					)
+				updateSessionWith(sessionId, (s) =>
+					matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
+						? {
+								...s,
+								isGitRepo,
+								gitBranches,
+								gitTags,
+								gitRefsCacheTime,
+								...(sshRemoteId ? { sshConnectionFailed: false } : {}),
+							}
+						: s
 				);
 			} catch (error) {
+				if (isExpectedBridgeError(error)) return;
 				logger.warn(
 					`[fetchGitInfoInBackground] Failed to fetch git info for session ${sessionId}:`,
 					undefined,
 					error
 				);
-				setSessions((prev) =>
-					prev.map((s) => (s.id === sessionId ? { ...s, sshConnectionFailed: true } : s))
-				);
+				if (sshRemoteId) {
+					updateSessionWith(sessionId, (s) =>
+						matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
+							? { ...s, sshConnectionFailed: true }
+							: s
+					);
+				}
 			}
 		},
 		[]
@@ -496,6 +925,11 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// An untagged entry falls through every per-kind switch, and the wake
 			// path would clear the snooze without restoring the tab.
 			session = migrateLegacySnoozedTabs(session);
+
+			// No tree is restored, so no scan state may be either. Older builds
+			// persisted `fileTreeLoadedCap`, which made the auto-loader skip the
+			// empty tree and left the Files panel blank until a manual refresh.
+			session = { ...session, ...unloadedFileTreeState() };
 
 			// Migration: ensure projectRoot is set (for sessions created before this field was added)
 			if (!session.projectRoot) {
@@ -542,19 +976,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// is still open (the user closed the last chat but kept a terminal around).
 			// Only a session with no tabs whatsoever is treated as data corruption -
 			// recovering the zero-AI-tab case would wipe the tabs the user still has.
-			//
-			// Terminal tabs are counted through `terminalTabSurvivesRestart` because
-			// restoration below drops the ones that are neither startup-command tabs
-			// nor group-tiled. Counting the raw array would let an agent whose sole
-			// tab is a plain terminal skip recovery here and then lose that terminal,
-			// landing on zero tabs.
-			const survivingTerminalIds = collectGroupedTerminalIds(session);
 			const restoredTabCount =
 				(session.aiTabs?.length ?? 0) +
 				(session.filePreviewTabs?.length ?? 0) +
-				(session.terminalTabs ?? []).filter((tab) =>
-					terminalTabSurvivesRestart(tab, survivingTerminalIds)
-				).length +
+				(session.terminalTabs?.length ?? 0) +
 				(session.browserTabs?.length ?? 0);
 			if (restoredTabCount === 0) {
 				logger.error(
@@ -675,48 +1100,16 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				useSettingsStore.getState().encoreFeatures
 			);
 
-			// For local sessions, fetch git info with a timeout to prevent
-			// slow/unreachable filesystems from blocking the splash screen.
-			// For remote sessions, use persisted values and update in background.
-			let isGitRepo = correctedSession.isGitRepo ?? false;
-			let gitBranches = correctedSession.gitBranches;
-			let gitTags = correctedSession.gitTags;
-			let gitRefsCacheTime = correctedSession.gitRefsCacheTime;
-
-			if (!isRemoteSession && !isDormant) {
-				const GIT_TIMEOUT_MS = 5000;
-				// NOTE: On timeout, the inner git operations continue running in the
-				// background until the OS/filesystem eventually resolves/rejects them.
-				// This is a known trade-off of Promise.race - Promises are not cancellable.
-				try {
-					const gitResult = await Promise.race([
-						(async () => {
-							const repoCheck = await gitService.isRepo(correctedSession.cwd, undefined);
-							if (!repoCheck) return { isGitRepo: false } as const;
-							const [branches, tags] = await Promise.all([
-								gitService.getBranches(correctedSession.cwd, undefined),
-								gitService.getTags(correctedSession.cwd, undefined),
-							]);
-							return { isGitRepo: true, branches, tags } as const;
-						})(),
-						new Promise<null>((resolve) => setTimeout(() => resolve(null), GIT_TIMEOUT_MS)),
-					]);
-					if (gitResult) {
-						isGitRepo = gitResult.isGitRepo;
-						if (gitResult.isGitRepo) {
-							gitBranches = gitResult.branches;
-							gitTags = gitResult.tags;
-							gitRefsCacheTime = Date.now();
-						}
-					} else {
-						logger.warn(
-							`[restoreSession] Git info timed out after ${GIT_TIMEOUT_MS}ms for ${correctedSession.cwd}, using persisted values`
-						);
-					}
-				} catch (err) {
-					logger.warn('[restoreSession] Git info failed, using persisted values:', undefined, err);
-				}
-			}
+			// Trust persisted git metadata during startup so restoring N local agents
+			// never blocks the splash screen behind 3*N git subprocess spawns.
+			// Fresh git metadata is refreshed asynchronously in the background with
+			// deduplication by cwd and bounded concurrency.
+			const isGitRepo = correctedSession.isGitRepo ?? false;
+			const gitBranches = correctedSession.gitBranches;
+			const gitTags = correctedSession.gitTags;
+			const gitRefsCacheTime = correctedSession.gitRefsCacheTime;
+			void isRemoteSession;
+			void isDormant;
 
 			// Migration: ensure terminalTabs exists (may be empty - terminals are created on demand)
 			if (!correctedSession.terminalTabs) {
@@ -752,11 +1145,12 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				correctedSession = { ...correctedSession, activeBrowserTabId: null };
 			}
 
-			// Reset all tab states to idle - processes don't survive app restart
+			// Persisted native Relay status is unverified. Fresh live Host updates
+			// can reassert runtime; browser restoration attaches to the live Host.
+			const relayRuntimeSource = isWebDesktop() ? 'live' : 'persisted';
 			const resetAiTabs = correctedSession.aiTabs.map((tab) => ({
 				...tab,
-				state: 'idle' as const,
-				thinkingStartTime: undefined,
+				...deriveRelayConversationRuntime(tab.relayConversation, relayRuntimeSource),
 				// Clear any stranded naming-in-flight flag. The promise that would
 				// reset it lives in the renderer and cannot survive a reload/restart,
 				// so a tab whose generateTabName() call was interrupted would otherwise
@@ -765,25 +1159,20 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				isGeneratingName: false,
 			}));
 
-			// Terminal tabs don't persist across app restart UNLESS they either carry a
-			// startup command (intentionally durable so their command re-runs on relaunch)
-			// OR are tiled into a group. A grouped terminal is part of a layout the user
-			// deliberately built, so we honor that arrangement across restarts - the tile
-			// comes back with a fresh shell (scrollback isn't persisted). Keeping the tab
-			// also stops normalizeTabGroups from pruning its now-dangling leaf and
-			// dissolving the group. Collect the group-tiled terminal ids first.
-			const groupedTerminalIds = collectGroupedTerminalIds(correctedSession);
+			// Every terminal tab survives a restart: the shell is respawned fresh at
+			// its cwd (re-running any startup command), and XTerminal writes the
+			// saved scrollback back in above it. Only the PTY runtime state resets.
+			// A remote reload (web-desktop) is not a host restart: its terminals keep
+			// their live state.
 			const resetTerminalTabs = isWebDesktop()
 				? correctedSession.terminalTabs || []
-				: (correctedSession.terminalTabs || [])
-						.filter((tab) => terminalTabSurvivesRestart(tab, groupedTerminalIds))
-						.map((tab) => ({
-							...tab,
-							pid: 0,
-							ptyInitialized: false,
-							state: 'idle' as const,
-							exitCode: undefined,
-						}));
+				: (correctedSession.terminalTabs || []).map((tab) => ({
+						...tab,
+						pid: 0,
+						ptyInitialized: false,
+						state: 'idle' as const,
+						exitCode: undefined,
+					}));
 			// A remote reload is not a host restart: preserve its live partitions.
 			// Native restart still discards ephemeral partitions and rehydrates durable tabs.
 			const resetBrowserTabs = isWebDesktop()
@@ -791,74 +1180,101 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				: (correctedSession.browserTabs || [])
 						.filter((tab) => !isEphemeralBrowserTab(tab))
 						.map((tab) => rehydrateBrowserTab(tab, correctedSession.id));
-			const validAiTabIds = new Set(resetAiTabs.map((tab) => tab.id));
-			const validBrowserTabIds = new Set(resetBrowserTabs.map((tab) => tab.id));
-			const validTerminalTabIds = new Set(resetTerminalTabs.map((tab) => tab.id));
-
-			const restoredActiveTabId = validAiTabIds.has(correctedSession.activeTabId)
-				? correctedSession.activeTabId
-				: resetAiTabs[0]?.id || correctedSession.activeTabId;
 			// Media no longer gets a file preview tab - it opens in the floating
 			// player instead - so drop any left behind by an older build. Without
 			// this they come back as a permanent "Binary File" card the user has to
-			// close by hand. The stream URL's per-boot token is already stale, but
-			// the check is a prefix test, so they are still recognizable.
-			const restoredFilePreviewTabs = (correctedSession.filePreviewTabs || []).filter(
-				(tab) => !isMediaStreamUrl(tab.content)
-			);
-			const validFileTabIds = new Set(restoredFilePreviewTabs.map((tab) => tab.id));
-
-			let restoredActiveFileTabId =
-				correctedSession.activeFileTabId && validFileTabIds.has(correctedSession.activeFileTabId)
-					? correctedSession.activeFileTabId
-					: null;
-			let restoredActiveBrowserTabId =
-				correctedSession.activeBrowserTabId &&
-				validBrowserTabIds.has(correctedSession.activeBrowserTabId)
-					? correctedSession.activeBrowserTabId
-					: null;
-			const restoredActiveTerminalTabId =
-				correctedSession.activeTerminalTabId &&
-				validTerminalTabIds.has(correctedSession.activeTerminalTabId)
-					? correctedSession.activeTerminalTabId
-					: null;
-			let restoredInputMode = correctedSession.inputMode;
-
-			if (restoredInputMode === 'terminal') {
-				restoredActiveFileTabId = null;
-				restoredActiveBrowserTabId = null;
-				if (!restoredActiveTerminalTabId) {
-					restoredInputMode = 'ai';
+			// close by hand. Local raster image tabs also use per-boot
+			// `maestro-media://` URLs: keep them across restarts and refresh their
+			// stale token URL so reopening the tab loads cleanly.
+			const restorePersistedFileTab = async <
+				T extends NonNullable<Session['filePreviewTabs']>[number],
+			>(
+				tab: T
+			): Promise<T> => {
+				// Never resurrect transient loading or error state from an earlier
+				// session snapshot (e.g. quitting mid-reload), or evicted tabs stay
+				// stuck loading forever because reloaders skip `isLoading: true`.
+				const {
+					isLoading: _isLoading,
+					loadRequestId: _loadRequestId,
+					loadError: _loadError,
+					...cleanTab
+				} = tab;
+				const normalizedTab = (
+					tab.isLoading !== undefined ||
+					tab.loadRequestId !== undefined ||
+					tab.loadError !== undefined
+						? cleanTab
+						: tab
+				) as T;
+				if (isMediaStreamUrl(normalizedTab.content)) {
+					if (!normalizedTab.path) {
+						return { ...normalizedTab, content: '', lastModified: 0 };
+					}
+					try {
+						const refreshed = await window.maestro?.fs?.readFile?.(
+							normalizedTab.path,
+							normalizedTab.sshRemoteId
+						);
+						if (refreshed && (!isWebDesktop() || !isMediaStreamUrl(refreshed))) {
+							return {
+								...normalizedTab,
+								content: refreshed,
+								lastModified: normalizedTab.lastModified,
+							};
+						}
+						return { ...normalizedTab, content: '', lastModified: 0 };
+					} catch {
+						return { ...normalizedTab, content: '', lastModified: 0 };
+					}
 				}
-			} else if (restoredActiveFileTabId) {
-				restoredActiveBrowserTabId = null;
-			}
-			// A sketch tab only renders in AI mode below file and browser, and only
-			// while its tab still exists.
-			const restoredActiveSketchTabId =
-				restoredInputMode === 'ai' &&
-				!restoredActiveFileTabId &&
-				!restoredActiveBrowserTabId &&
-				correctedSession.activeSketchTabId &&
-				correctedSession.sketchTabs?.some((tab) => tab.id === correctedSession.activeSketchTabId)
-					? correctedSession.activeSketchTabId
-					: null;
-
+				return normalizedTab;
+			};
+			const restoredFilePreviewTabs = await Promise.all(
+				(correctedSession.filePreviewTabs || [])
+					.filter((tab) => {
+						if (!isMediaStreamUrl(tab.content)) return true;
+						const filename = tab.path || `${tab.name}${tab.extension}`;
+						return isImageFile(filename);
+					})
+					.map(restorePersistedFileTab)
+			);
+			// Refresh expired per-boot `maestro-media://` URLs and strip stale
+			// loading/error state inside snoozed file tabs and snoozed groups too,
+			// so waking a snoozed image after restart loads cleanly.
+			const restoredSnoozedTabs = correctedSession.snoozedTabs
+				? await Promise.all(
+						correctedSession.snoozedTabs.map(async (entry) => {
+							if (entry.type === 'file') {
+								const refreshedTab = await restorePersistedFileTab(entry.tab);
+								return refreshedTab === entry.tab ? entry : { ...entry, tab: refreshedTab };
+							}
+							if (entry.type === 'group') {
+								let changed = false;
+								const refreshedMembers = await Promise.all(
+									entry.members.map(async (member) => {
+										if (member.type !== 'file') return member;
+										const refreshedTab = await restorePersistedFileTab(member.tab);
+										if (refreshedTab === member.tab) return member;
+										changed = true;
+										return { ...member, tab: refreshedTab };
+									})
+								);
+								return changed ? { ...entry, members: refreshedMembers } : entry;
+							}
+							return entry;
+						})
+					)
+				: correctedSession.snoozedTabs;
 			const restoredSession = {
 				...correctedSession,
 				aiTabs: resetAiTabs,
-				activeTabId: restoredActiveTabId,
 				filePreviewTabs: restoredFilePreviewTabs,
-				activeFileTabId: restoredActiveFileTabId,
+				...(restoredSnoozedTabs !== undefined ? { snoozedTabs: restoredSnoozedTabs } : {}),
 				browserTabs: resetBrowserTabs,
-				activeBrowserTabId: restoredActiveBrowserTabId,
-				...(correctedSession.activeSketchTabId !== undefined
-					? { activeSketchTabId: restoredActiveSketchTabId }
-					: {}),
 				terminalTabs: resetTerminalTabs,
-				activeTerminalTabId: restoredActiveTerminalTabId,
-				inputMode: restoredInputMode,
 			};
+			Object.assign(restoredSession, getValidTabSelection(restoredSession));
 			const repairedUnifiedTabOrder = getRepairedUnifiedTabOrder(restoredSession);
 
 			// Auto-Resume On Limit: a limit pause is the one error state persistence
@@ -883,43 +1299,47 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// round-trips untouched. An agent saved with only hidden consult tabs (an
 			// older build let the last file/terminal/browser close strand it there)
 			// comes back with a blank AI chat instead of a chipless conversation.
-			return ensureAgentHasVisibleTab(
-				normalizeTabGroups({
-					...restoredSession,
-					aiPid: 0,
-					terminalPid: 0,
-					state: isLimitPause ? ('error' as SessionState) : ('idle' as SessionState),
-					busySource: undefined,
-					thinkingStartTime: undefined,
-					currentCycleTokens: undefined,
-					currentCycleBytes: undefined,
-					statusMessage: undefined,
-					isGitRepo,
-					gitBranches,
-					gitTags,
-					gitRefsCacheTime,
-					isLive: false,
-					liveUrl: undefined,
-					aiLogs: [],
-					aiTabs: resetAiTabs,
-					shellLogs: correctedSession.shellLogs,
-					// A cold desktop start kills every consult process, so a turn still
-					// waiting on one would hold its tab forever: release it with an
-					// "interrupted" reply. A web-desktop reload is different - main kept
-					// running and the consult with it, so the hold settles normally.
-					executionQueue: isWebDesktop()
-						? correctedSession.executionQueue || []
-						: interruptConsultHolds(correctedSession.executionQueue || []),
-					activeTimeMs: correctedSession.activeTimeMs || 0,
-					// Keep a limit pause live so auto-resume re-attaches; clear anything else.
-					// `agentErrorTabId` rides through the spread above (persistence only keeps
-					// it for limit pauses, so it's already undefined for everything else).
-					agentError: isLimitPause ? correctedSession.agentError : undefined,
-					agentErrorPaused: isLimitPause ? true : false,
-					closedTabHistory: [],
-					unifiedClosedTabHistory: restoreClosedTabHistory(correctedSession),
-					unifiedTabOrder: repairedUnifiedTabOrder,
-				})
+			return applyRelayConversationRuntime(
+				ensureAgentHasVisibleTab(
+					normalizeTabGroups({
+						...restoredSession,
+						aiPid: 0,
+						terminalPid: 0,
+						state: isLimitPause ? ('error' as SessionState) : ('idle' as SessionState),
+						busySource: undefined,
+						thinkingStartTime: undefined,
+						currentCycleTokens: undefined,
+						currentCycleBytes: undefined,
+						statusMessage: undefined,
+						isGitRepo,
+						gitBranches,
+						gitTags,
+						gitRefsCacheTime,
+						isLive: false,
+						liveUrl: undefined,
+						aiLogs: [],
+						aiTabs: resetAiTabs,
+						shellLogs: correctedSession.shellLogs,
+						// A cold desktop start kills every consult process, so a turn still
+						// waiting on one would hold its tab forever: release it with an
+						// "interrupted" reply. A web-desktop reload is different - main kept
+						// running and the consult with it, so the hold settles normally.
+						executionQueue: isWebDesktop()
+							? correctedSession.executionQueue || []
+							: interruptConsultHolds(correctedSession.executionQueue || []),
+						activeTimeMs: correctedSession.activeTimeMs || 0,
+						// Keep a limit pause live so auto-resume re-attaches; clear anything else.
+						// `agentErrorTabId` rides through the spread above (persistence only keeps
+						// it for limit pauses, so it's already undefined for everything else).
+						agentError: isLimitPause ? correctedSession.agentError : undefined,
+						agentErrorPaused: isLimitPause ? true : false,
+						closedTabHistory: [],
+						unifiedClosedTabHistory: restoreClosedTabHistory(correctedSession),
+						unifiedTabOrder: repairedUnifiedTabOrder,
+					})
+				),
+				undefined,
+				relayRuntimeSource
 			);
 		} catch (error) {
 			logger.error(`Error restoring session ${session.id}:`, undefined, error);
@@ -933,6 +1353,244 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			};
 		}
 	}, []);
+	useEventListener(WEB_BRIDGE_RECONCILE_EVENT, (event: Event) => {
+		const detail = (event as CustomEvent<WebBridgeReconcileDetail>).detail;
+		if (!detail?.authoritative) {
+			if (authoritativeRecoverySignal.current) return;
+			deferredLoadsFailed.current.clear();
+			if (!useSessionStore.getState().sessionsReadOk) retrySessionLoad.current();
+			if (!useSessionStore.getState().groupsLoaded) {
+				void window.maestro.groups
+					.getAll()
+					.then((savedGroups) => {
+						setGroups(savedGroups && savedGroups.length > 0 ? savedGroups : []);
+						useSessionStore.setState({ groupPersistenceBaseline: savedGroups || [] });
+						setGroupsLoaded(true);
+					})
+					.catch(() => {});
+			}
+			void loadActiveDeferredContent();
+			// Failed submit probes can request recovery repeatedly while the host
+			// is still answering the first read. Keep one pass in flight and retain
+			// one follow-up so the latest request still gets a fresh process table.
+			if (runtimeReconciliation.current) {
+				runtimeReconciliation.current.requested = true;
+				return;
+			}
+			const reconciliation = { controller: new AbortController(), requested: false };
+			runtimeReconciliation.current = reconciliation;
+			const { signal } = reconciliation.controller;
+			void (async () => {
+				try {
+					do {
+						reconciliation.requested = false;
+						await reattachLiveAiTurns(signal);
+						signal.throwIfAborted();
+						await refreshWebRuntime(signal);
+					} while (reconciliation.requested && !signal.aborted);
+				} finally {
+					// Release ownership in the same microtask as the loop decision.
+					// An event after this point must start a fresh pass, not set a
+					// follow-up flag on a loop that has already finished.
+					if (runtimeReconciliation.current === reconciliation)
+						runtimeReconciliation.current = null;
+				}
+			})().catch((error) => {
+				if (!signal.aborted && !isExpectedBridgeError(error)) {
+					logger.warn('Failed to reconcile host runtime', 'Sessions', error);
+					captureException(error, { tags: { operation: 'reconcileHostRuntime' } });
+				}
+			});
+			return;
+		}
+		// An older ordinary read must not overwrite the authoritative snapshot
+		// when it eventually answers, or survive this hook being unmounted.
+		runtimeReconciliation.current?.controller.abort();
+		runtimeReconciliation.current = null;
+		detail.waitUntil(
+			(async () => {
+				const { signal } = detail;
+				authoritativeRecoverySignal.current = signal;
+				const invalidateDeferredReads = () => {
+					if (authoritativeRecoverySignal.current !== signal) return;
+					deferredLoadGeneration.current++;
+					deferredLoadsInFlight.current.clear();
+					deferredLoadsFailed.current.clear();
+				};
+				invalidateDeferredReads();
+				signal.addEventListener('abort', invalidateDeferredReads, { once: true });
+				try {
+					signal.throwIfAborted();
+					useSessionStore.setState((state) => ({
+						sessionReconciliationGeneration: state.sessionReconciliationGeneration + 1,
+					}));
+					const [savedSessions, groups, autoRuns] = await Promise.all([
+						window.maestro.sessions.getBootstrap(),
+						window.maestro.groups.getAll(),
+						window.maestro.web.getAutoRunStates(),
+						loadAllSettings(),
+					]);
+					signal.throwIfAborted();
+					if (savedSessions.some((session) => session.deferredContent?.ownerUnavailable))
+						throw new BridgeTransportError(
+							'Host owner snapshot unavailable; current workflow retained',
+							'BRIDGE_RECOVERY_PENDING',
+							'read-only',
+							'sessions:getBootstrap'
+						);
+					let recoverySessions = rebasePendingSessionChanges(savedSessions);
+					const knownIds = new Set(
+						useSessionStore.getState().sessions.map((session) => session.id)
+					);
+					const additions = new Map(
+						(
+							await Promise.all(
+								recoverySessions.filter((session) => !knownIds.has(session.id)).map(restoreSession)
+							)
+						).map((session) => [session.id, session])
+					);
+					signal.throwIfAborted();
+					// Restoring new host agents yields; retain edits made during that wait.
+					recoverySessions = rebasePendingSessionChanges(savedSessions);
+					deferredLoadGeneration.current++;
+					deferredLoadsInFlight.current.clear();
+					deferredLoadsFailed.current.clear();
+					useSessionStore.setState((state) => {
+						const existing = new Map(state.sessions.map((session) => [session.id, session]));
+						const sessions = recoverySessions.flatMap((host: Session) => {
+							const current = existing.get(host.id) ?? additions.get(host.id);
+							if (!current) return [];
+							const merged = mergeSessionPersistenceChanges(host, current, current, true, false);
+							const tabs = new Map(current.aiTabs.map((tab) => [tab.id, tab]));
+							const hostTabs = new Map(host.aiTabs.map((tab) => [tab.id, tab]));
+							const recoveredTabs = [
+								...merged.aiTabs,
+								...current.aiTabs.filter(
+									(tab) => tab.wizardState?.isActive && !hostTabs.has(tab.id)
+								),
+							];
+							// The host owns the shared strip. Keep a local editor with unsaved work
+							// even when its tab was closed on the desktop during the disconnect.
+							const loaded = new Map(current.filePreviewTabs.map((tab) => [tab.id, tab]));
+							const editors = new Map(
+								current.filePreviewTabs
+									.filter((tab) => tab.editContent !== undefined)
+									.map((tab) => [tab.id, tab])
+							);
+							const filePreviewTabs = (merged.filePreviewTabs ?? []).map((tab) => {
+								const editor = editors.get(tab.id);
+								editors.delete(tab.id);
+								if (editor) return editor;
+								// A preview over the persistence limit is saved without its bytes, and
+								// nothing reloads it here until the file changes. Keep the bytes this
+								// client already loaded for the same file, with the modification time
+								// they were read at, so a newer file still reloads. Also never retain
+								// a desktop-only `maestro-media://` URL on web desktop.
+								const mine = loaded.get(tab.id);
+								const unusableStreamUrl = isWebDesktop() && isMediaStreamUrl(tab.content);
+								if (
+									mine &&
+									mine.path === tab.path &&
+									(tab.content === '' || unusableStreamUrl) &&
+									mine.content !== '' &&
+									(!isWebDesktop() || !isMediaStreamUrl(mine.content))
+								) {
+									return {
+										...tab,
+										content: mine.content,
+										lastModified: mine.lastModified,
+										...(tab.contentEvicted ? { contentEvicted: false } : {}),
+									};
+								}
+								return unusableStreamUrl
+									? {
+											...tab,
+											content: '',
+											lastModified: 0,
+											...(tab.path ? { contentEvicted: true } : {}),
+										}
+									: tab;
+							});
+							const updated = {
+								...merged,
+								// These are live client workflows, not persisted host metadata.
+								wizardState: current.wizardState,
+								filePreviewTabs: [...filePreviewTabs, ...editors.values()],
+								filePreviewHistory: current.filePreviewHistory,
+								filePreviewHistoryIndex: current.filePreviewHistoryIndex,
+								fileTree: current.fileTree,
+								fileExplorerExpanded: current.fileExplorerExpanded,
+								fileExplorerScrollPos: current.fileExplorerScrollPos,
+								unifiedClosedTabHistory: current.unifiedClosedTabHistory,
+								closedTabHistory: current.closedTabHistory,
+								autoRunSelectedFile: current.autoRunSelectedFile,
+								autoRunContent: current.autoRunContent,
+								autoRunContentVersion: current.autoRunContentVersion,
+								autoRunMode: current.autoRunMode,
+								autoRunEditScrollPos: current.autoRunEditScrollPos,
+								autoRunPreviewScrollPos: current.autoRunPreviewScrollPos,
+								autoRunCursorPosition: current.autoRunCursorPosition,
+								// The snapshot replaces old rows; the bridge queues newer host deltas.
+								shellLogs: host.deferredContent?.commands ? current.shellLogs : host.shellLogs,
+								agentCommands: host.agentCommands,
+								aiCommandHistory: host.aiCommandHistory,
+								aiTabs: recoveredTabs.map((tab) => {
+									const previous = tabs.get(tab.id);
+									return previous
+										? {
+												...tab,
+												logs: host.deferredContent?.tabIds.includes(tab.id)
+													? previous.logs
+													: (hostTabs.get(tab.id)?.logs ?? previous.logs),
+												wizardState: previous.wizardState,
+												scrollTop: previous.scrollTop,
+											}
+										: { ...tab, inputValue: '', stagedImages: [] };
+								}),
+								deferredContent: host.deferredContent,
+							};
+							Object.assign(updated, getValidTabSelection(updated));
+							updated.unifiedTabOrder = getRepairedUnifiedTabOrder(updated);
+							return [normalizeTabGroups(updated)];
+						});
+						return {
+							sessions,
+							groups,
+							groupPersistenceBaseline: groups,
+							groupsLoaded: true,
+							sessionsReadOk: true,
+							activeSessionId: sessions.some((session) => session.id === state.activeSessionId)
+								? state.activeSessionId
+								: (sessions[0]?.id ?? ''),
+						};
+					});
+					// Record applied host metadata before deferred reads can fail. Otherwise a
+					// retry mistakes it for an unsent local edit. Transport readiness still
+					// fences writes until conversations and runtime finish recovering.
+					window.dispatchEvent(
+						new CustomEvent<SessionPersistenceBaseline>(SESSION_PERSISTENCE_BASELINE_EVENT, {
+							detail: { sessions: savedSessions, recovered: true },
+						})
+					);
+					// Group-chat inventory is independent of session authority. In the
+					// browser it refreshes on connected, outside the recovery read budget.
+					void refreshGroupChats(signal);
+					applyAutoRunMirrorSnapshot(autoRuns);
+					if (!(await loadActiveDeferredContent(true)))
+						throw new Error('Visible host conversation recovery failed');
+					signal.throwIfAborted();
+					await reattachLiveAiTurns(signal, true);
+					await refreshWebRuntime(signal);
+					signal.throwIfAborted();
+					dehydrateInactiveWebSessions();
+				} finally {
+					signal.removeEventListener('abort', invalidateDeferredReads);
+					if (authoritativeRecoverySignal.current === signal)
+						authoritativeRecoverySignal.current = null;
+				}
+			})()
+		);
+	});
 
 	// --- Session & group loading effect ---
 	// Use a ref to prevent duplicate execution in React Strict Mode
@@ -947,26 +1605,72 @@ export function useSessionRestoration(): SessionRestorationReturn {
 		const loadSessionsAndGroups = async () => {
 			if (sessionLoadInFlight.current) return;
 			sessionLoadInFlight.current = true;
+			const generation = deferredLoadGeneration.current;
 			setSessionsLoaded(false);
 			try {
 				window.__updateSplash?.(50, 'Seating the musicians...');
-				const savedSessions = isWebDesktop()
-					? await window.maestro.sessions.getBootstrap()
-					: await window.maestro.sessions.getAll();
+				const runtimeSnapshots = new Map<string, SessionRuntimeSnapshot>();
+				// Fire independent boot reads in parallel (each isolated so a groups or
+				// groupChat read failure never discards loaded sessions).
+				const sessionsPromise = isWebDesktop()
+					? window.maestro.sessions.getBootstrap().then((rows) =>
+							rows.map(({ transcriptSnapshots, ...session }) => {
+								for (const snapshot of transcriptSnapshots ?? []) {
+									if (snapshot.sessionId === session.id && !snapshot.tabId)
+										runtimeSnapshots.set(session.id, snapshot);
+								}
+								return session;
+							})
+						)
+					: window.maestro.sessions.getAll();
+				const activeSessionIdPromise = readPersistedActiveSessionId().catch(() => '');
+				const groupsPromise = window.maestro.groups
+					.getAll()
+					.then((groups) => ({ ok: true as const, groups }))
+					.catch((error) => ({ ok: false as const, error }));
+				const groupChatsPromise = window.maestro.groupChat
+					.list()
+					.then((groupChats) => ({ ok: true as const, groupChats }))
+					.catch((error) => ({ ok: false as const, error }));
+
+				const [savedSessions, savedActiveSessionId, groupsResult, groupChatsResult] =
+					await Promise.all([
+						sessionsPromise,
+						activeSessionIdPromise,
+						groupsPromise,
+						groupChatsPromise,
+					]);
+				if (generation !== deferredLoadGeneration.current) return;
 
 				window.dispatchEvent(
-					new CustomEvent(SESSION_PERSISTENCE_BASELINE_EVENT, { detail: savedSessions ?? [] })
+					new CustomEvent<SessionPersistenceBaseline>(SESSION_PERSISTENCE_BASELINE_EVENT, {
+						detail: { sessions: savedSessions ?? [] },
+					})
 				);
 				// Handle sessions
 				if (savedSessions && savedSessions.length > 0) {
-					const restoredSessions = await Promise.all(savedSessions.map((s) => restoreSession(s)));
+					const restoredSessions = await Promise.all(
+						savedSessions.map(async (session) => {
+							const restored = await restoreSession(session);
+							const snapshot = runtimeSnapshots.get(session.id);
+							if (!snapshot) return restored;
+							const hydrated = applyRuntime(restored, snapshot);
+							return { ...hydrated, unifiedTabOrder: getRepairedUnifiedTabOrder(hydrated) };
+						})
+					);
+					if (generation !== deferredLoadGeneration.current) return;
 					setSessions(restoredSessions);
 
-					// Restore persisted active session ID, falling back to first session.
-					// Read through the helper: a web-desktop client remembers its OWN
-					// focused agent, so a browser refresh returns to what the user was
-					// working in rather than to whatever the desktop has focused.
-					const savedActiveSessionId = await readPersistedActiveSessionId().catch(() => '');
+					// Drop saved scrollback for terminals that no longer exist (closed
+					// tabs, deleted agents). Only after a successful load - pruning
+					// against an empty list would wipe every snapshot.
+					if (isLifecycleOwner) {
+						window.maestro.terminalScrollback
+							.prune(collectTerminalScrollbackKeys(restoredSessions))
+							.catch((err) => {
+								logger.warn('[Restore] Failed to prune terminal scrollback:', undefined, err);
+							});
+					}
 					if (savedActiveSessionId && restoredSessions.find((s) => s.id === savedActiveSessionId)) {
 						// Saved ID is valid - hydrate locally without writing back to disk
 						hydrateActiveSessionId(savedActiveSessionId);
@@ -980,31 +1684,175 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					setSessionsReadOk(true);
 
 					// Put back the busy indicators for agents main is still running.
-					// Deliberately not awaited: it must not hold the splash, and a page
-					// that paints an agent idle for one frame before correcting itself is
-					// far better than one that waits on an IPC round trip to paint at all.
 					void reattachLiveAiTurns();
 
-					// Background tasks: agent validation + SSH git info.
-					// These run after splash hides so they never block startup.
+					// Background tasks: deduplicated agent validation + bounded/deduplicated
+					// git metadata refresh. Runs after splash hides so startup stays instant.
 					const { encoreFeatures } = useSettingsStore.getState();
-					for (const session of restoredSessions) {
-						// A dormant Pianola (flag off) is neither validated nor polled.
-						if (isAgentDormant(session, encoreFeatures)) continue;
-						const sshRemoteId =
-							session.sshRemoteId ||
-							(session.sessionSshRemoteConfig?.enabled
-								? session.sessionSshRemoteConfig.remoteId
-								: undefined) ||
-							undefined;
+					const sessionsByAgentKey = new Map<
+						string,
+						{ toolType: string; sshRemoteId: string | undefined; sessionIds: string[] }
+					>();
+					const gitTargetsByKey = new Map<
+						string,
+						{ cwd: string; sshRemoteId: string | undefined; sessionIds: string[] }
+					>();
 
-						// Validate agent availability in background (SSH-aware)
-						validateAgentInBackground(session.id, session.toolType, sshRemoteId);
+					// On web-desktop / Maestro Lite, the desktop host already validated
+					// agent availability and SSH git repos; avoid firing 600ms+ SSH probes
+					// from the browser during cold boot.
+					if (!isWebDesktop()) {
+						for (const session of restoredSessions) {
+							if (isAgentDormant(session, encoreFeatures) || isPairedStationSession(session)) {
+								continue;
+							}
+							const sshRemoteId =
+								session.sshRemoteId ||
+								(session.sessionSshRemoteConfig?.enabled
+									? session.sessionSshRemoteConfig.remoteId
+									: undefined) ||
+								undefined;
 
-						// For remote sessions, also fetch git info in background
-						if (sshRemoteId) {
-							fetchGitInfoInBackground(session.id, session.cwd, sshRemoteId);
+							const agentKey = `${session.toolType}::${sshRemoteId ?? ''}`;
+							const existingAgent = sessionsByAgentKey.get(agentKey);
+							if (existingAgent) {
+								existingAgent.sessionIds.push(session.id);
+							} else {
+								sessionsByAgentKey.set(agentKey, {
+									toolType: session.toolType,
+									sshRemoteId,
+									sessionIds: [session.id],
+								});
+							}
+
+							const gitKey = `${sshRemoteId ?? 'local'}::${session.cwd}`;
+							const existingGit = gitTargetsByKey.get(gitKey);
+							if (existingGit) {
+								existingGit.sessionIds.push(session.id);
+							} else {
+								gitTargetsByKey.set(gitKey, {
+									cwd: session.cwd,
+									sshRemoteId,
+									sessionIds: [session.id],
+								});
+							}
 						}
+					}
+
+					// Validate each unique (toolType, sshRemoteId) ONCE and fan out to all matching sessions.
+					for (const { toolType, sshRemoteId, sessionIds } of sessionsByAgentKey.values()) {
+						if (sessionIds.length === 1) {
+							void validateAgentInBackground(sessionIds[0], toolType, sshRemoteId);
+						} else {
+							void window.maestro.agents
+								.get(toolType, sshRemoteId)
+								.then((agent) => {
+									if (generation !== deferredLoadGeneration.current) return;
+									if (!agent) {
+										logger.error(
+											`[validateAgentInBackground] Agent not found for toolType: ${toolType}`
+										);
+										const idSet = new Set(sessionIds);
+										setSessions((prev) =>
+											prev.map((s) =>
+												idSet.has(s.id) &&
+												s.toolType === toolType &&
+												resolveSessionSshRemoteId(s) === sshRemoteId
+													? { ...s, aiPid: -1, state: 'error' as SessionState }
+													: s
+											)
+										);
+									}
+								})
+								.catch((err) => {
+									if (isExpectedBridgeError(err)) return;
+									logger.warn(
+										`[validateAgentInBackground] Agent validation failed for ${toolType}:`,
+										undefined,
+										err
+									);
+								});
+						}
+					}
+
+					// Refresh git info for unique (sshRemoteId, cwd) targets with bounded concurrency (4)
+					// so dozens of local agents do not spawn 100+ git processes at once on Windows.
+					const gitTargets = [...gitTargetsByKey.values()];
+					if (gitTargets.length > 0) {
+						void (async () => {
+							const CONCURRENCY = 4;
+							let cursor = 0;
+							const runWorker = async () => {
+								while (cursor < gitTargets.length) {
+									if (generation !== deferredLoadGeneration.current) return;
+									const target = gitTargets[cursor++];
+									const idSet = new Set(target.sessionIds);
+									const stillRelevant = useSessionStore
+										.getState()
+										.sessions.some(
+											(s) => idSet.has(s.id) && matchesGitTarget(s, target.cwd, target.sshRemoteId)
+										);
+									if (!stillRelevant) continue;
+									if (target.sessionIds.length === 1 && target.sshRemoteId) {
+										await fetchGitInfoInBackground(
+											target.sessionIds[0],
+											target.cwd,
+											target.sshRemoteId,
+											true
+										);
+										continue;
+									}
+									try {
+										const isGitRepo = await gitService.isRepo(target.cwd, target.sshRemoteId);
+										let gitBranches: string[] | undefined;
+										let gitTags: string[] | undefined;
+										let gitRefsCacheTime: number | undefined;
+										if (isGitRepo) {
+											[gitBranches, gitTags] = await Promise.all([
+												gitService.getBranches(target.cwd, target.sshRemoteId),
+												gitService.getTags(target.cwd, target.sshRemoteId),
+											]);
+											gitRefsCacheTime = Date.now();
+										}
+										if (generation !== deferredLoadGeneration.current) return;
+										setSessions((prev) =>
+											prev.map((s) =>
+												idSet.has(s.id) && matchesGitTarget(s, target.cwd, target.sshRemoteId)
+													? {
+															...s,
+															isGitRepo,
+															gitBranches,
+															gitTags,
+															gitRefsCacheTime,
+															...(target.sshRemoteId ? { sshConnectionFailed: false } : {}),
+														}
+													: s
+											)
+										);
+									} catch (error) {
+										if (isExpectedBridgeError(error)) continue;
+										if (generation !== deferredLoadGeneration.current) return;
+										logger.warn(
+											`[fetchGitInfoInBackground] Failed to fetch git info for ${target.cwd}:`,
+											undefined,
+											error
+										);
+										if (target.sshRemoteId) {
+											setSessions((prev) =>
+												prev.map((s) =>
+													idSet.has(s.id) && matchesGitTarget(s, target.cwd, target.sshRemoteId)
+														? { ...s, sshConnectionFailed: true }
+														: s
+												)
+											);
+										}
+									}
+								}
+							};
+							await Promise.all(
+								Array.from({ length: Math.min(CONCURRENCY, gitTargets.length) }, () => runWorker())
+							);
+						})();
 					}
 				} else {
 					setSessions([]);
@@ -1013,48 +1861,23 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					useSessionStore.getState().setInitialFileTreeReady(true);
 				}
 
-				// Handle groups.
-				//
-				// Read in its OWN try/catch, and mark the registry loaded only when
-				// the read actually came back. Three things depend on that
-				// distinction, and getting it wrong is how a user loses every group
-				// they have:
-				//
-				//   1. An empty result is ambiguous. `groups:getAll` answers `[]`
-				//      both for a user who has no groups and for a groups file that
-				//      could not be read - and the store lives under the configurable
-				//      sync path, so a cloud folder that has not finished mounting at
-				//      launch produces exactly that, with no exception anywhere.
-				//   2. The persistence effect in `useSessionLifecycle` writes the
-				//      in-memory registry straight back to disk, so an unverified
-				//      empty read becomes the new truth and every later launch
-				//      rewrites it. There is no backup and no undo.
-				//   3. A groups failure must not cost the user their AGENTS. Sharing
-				//      one try with the session read meant a rejected `groups:getAll`
-				//      landed in the outer catch and zeroed `setSessions` too.
-				//
-				// So: never persist a registry we never successfully read.
-				try {
-					const savedGroups = await window.maestro.groups.getAll();
+				if (groupsResult.ok) {
+					const savedGroups = groupsResult.groups;
 					setGroups(savedGroups && savedGroups.length > 0 ? savedGroups : []);
+					useSessionStore.setState({ groupPersistenceBaseline: savedGroups || [] });
 					setGroupsLoaded(true);
-				} catch (groupsError) {
-					// Leave the in-memory registry alone and leave `groupsLoaded`
-					// false, which keeps group persistence switched off for this run.
-					// The groups on disk are untouched and come back on next launch.
+				} else {
 					logger.error(
 						'Failed to load groups - group saving disabled for this session:',
 						undefined,
-						groupsError
+						groupsResult.error
 					);
 				}
 
-				// Load group chats
-				try {
-					const savedGroupChats = await window.maestro.groupChat.list();
-					setGroupChats(savedGroupChats || []);
-				} catch (gcError) {
-					logger.error('Failed to load group chats:', undefined, gcError);
+				if (groupChatsResult.ok) {
+					setGroupChats(groupChatsResult.groupChats || []);
+				} else {
+					logger.error('Failed to load group chats:', undefined, groupChatsResult.error);
 					setGroupChats([]);
 				}
 			} catch (e) {

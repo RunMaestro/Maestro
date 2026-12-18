@@ -10,6 +10,8 @@ vi.mock('../../../main/plugins/plugin-scan', async () => await import('../../hel
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../helpers/mockElectron';
 import type { AggregatedContributions } from '../../../shared/plugins/contributions';
 import type { PluginRegistry } from '../../../shared/plugins/plugin-registry';
 import type { PluginManager } from '../../../main/plugins/plugin-manager';
@@ -27,13 +29,10 @@ import {
 } from '../../../shared/plugins/first-party';
 import { grantsFromRequests, type PermissionGrant } from '../../../shared/plugins/permissions';
 
-const handlers = new Map<string, (...args: unknown[]) => unknown>();
+vi.mock('electron', async () => (await import('../../helpers/mockElectron')).createMockElectron());
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: (channel: string, fn: (...args: unknown[]) => unknown) => handlers.set(channel, fn),
-	},
-}));
+const ipc = createIpcMainHarness(ipcMain);
+const handlers = ipc.handlers;
 
 vi.mock('../../../main/plugins/plugin-store-main', () => ({
 	readGrants: vi.fn(() => []),
@@ -46,6 +45,7 @@ import { registerPluginsHandlers } from '../../../main/ipc/handlers/plugins';
 const EMPTY: AggregatedContributions = {
 	themes: [],
 	iconPacks: [],
+	crewPersonaPacks: [],
 	prompts: [],
 	settings: [],
 	commandMacros: [],
@@ -64,6 +64,7 @@ function fakeManager() {
 		getRegistry: vi.fn(() => emptyRegistry),
 		getContributions: vi.fn(() => EMPTY),
 		getRequestedPermissions: vi.fn(() => []),
+		update: vi.fn(async () => emptyRegistry),
 		setEnabled: vi.fn(() => emptyRegistry),
 		stopAndDrain: vi.fn(async () => {}),
 		uninstall: vi.fn(async () => ({ success: true })),
@@ -93,8 +94,38 @@ function register(plugins: boolean, sandboxHost?: PluginsHandlerDependencies['sa
 const event = {} as unknown;
 
 beforeEach(() => {
-	handlers.clear();
 	vi.clearAllMocks();
+	ipc.clear();
+});
+
+describe('plugins:update source identity', () => {
+	it('forwards the archive and expected id to the authoritative update operation', async () => {
+		const manager = register(true);
+		await handlers.get('plugins:update')!(event, '/releases/relay.tgz', 'sh.maestro.relay');
+		expect(manager.update).toHaveBeenCalledExactlyOnceWith(
+			'/releases/relay.tgz',
+			'sh.maestro.relay'
+		);
+	});
+
+	it.each(['', '../relay', 42, null])(
+		'rejects invalid expected id %j before mutation',
+		async (id) => {
+			const manager = register(true);
+			await expect(
+				handlers.get('plugins:update')!(event, '/releases/relay.tgz', id)
+			).rejects.toThrow('InvalidPluginId');
+			expect(manager.update).not.toHaveBeenCalled();
+		}
+	);
+
+	it('keeps the feature gate in front of updates', async () => {
+		const manager = register(false);
+		await expect(
+			handlers.get('plugins:update')!(event, '/releases/relay.tgz', 'sh.maestro.relay')
+		).rejects.toThrow('PluginsDisabled');
+		expect(manager.update).not.toHaveBeenCalled();
+	});
 });
 
 describe('plugins IPC read channels are pure (no refresh -> no feedback loop)', () => {
@@ -372,6 +403,26 @@ describe('plugins:first-party-set-enabled routes the marketplace toggle through 
 		await expect(handler!(event, 'plugins', true)).rejects.toThrow('InvalidFirstPartyFlag');
 		await expect(handler!(event, '../evil', true)).rejects.toThrow('InvalidFirstPartyFlag');
 		await expect(handler!(event, 42, true)).rejects.toThrow('InvalidFirstPartyFlag');
+	});
+
+	// Switching Web Login is account administration; the desktop is the
+	// administrator, so a web client reaching this channel over the bridge is
+	// refused before the flag is ever looked up.
+	it('refuses webLogin from a web client but not from the desktop', async () => {
+		register(true);
+		bridgeSetup();
+		const handler = handlers.get('plugins:first-party-set-enabled');
+		const bridgeEvent = { type: 'bridge', senderFrame: null };
+
+		await expect(handler!(bridgeEvent, 'webLogin', false)).rejects.toThrow(
+			/only be changed from the Maestro desktop/
+		);
+		// The desktop reaches the normal validation (no bridge registered here).
+		await expect(handler!(event, 'webLogin', false)).rejects.toThrow('FirstPartyBridgeUnavailable');
+		// Other Encore features stay toggleable from the web.
+		await expect(handler!(bridgeEvent, 'pianola', true)).resolves.toMatchObject({
+			enabled: true,
+		});
 	});
 
 	it('rejects a non-boolean enabled value', async () => {

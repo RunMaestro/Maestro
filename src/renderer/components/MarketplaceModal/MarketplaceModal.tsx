@@ -5,12 +5,9 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import type { MarketplacePlaybook } from '../../../shared/marketplace-types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useMarketplace } from '../../hooks/batch/useMarketplace';
-import { useModalLayer } from '../../hooks/ui/useModalLayer';
-import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { MarketplaceBrowseTab, MarketplaceHeader, PlaybookDetailView } from './components';
 import { partitionPlaybooksByCompatibility } from './helpers';
 import {
@@ -20,7 +17,7 @@ import {
 	usePlaybookImportActions,
 } from './hooks';
 import type { MarketplaceModalProps } from './types';
-import { ResizeHandles } from '../ui/ResizeHandles';
+import { CatalogBrowserModal } from '../ui/CatalogBrowserModal';
 
 export function MarketplaceModal({
 	theme,
@@ -31,10 +28,6 @@ export function MarketplaceModal({
 	sshRemoteId,
 	onImportComplete,
 }: MarketplaceModalProps) {
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
-
-	const isRemoteSession = !!sshRemoteId;
 	const runningVersion = useMemo(
 		() => (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'unknown'),
 		[]
@@ -92,7 +85,6 @@ export function MarketplaceModal({
 		autoRunFolderPath,
 		sessionId,
 		sshRemoteId,
-		isRemoteSession,
 		importPlaybook,
 		onImportComplete,
 		onClose,
@@ -113,28 +105,6 @@ export function MarketplaceModal({
 			setSelectedTileIndex(0);
 		},
 		[setSearchQuery]
-	);
-
-	const showDetailViewRef = useRef(showDetailView);
-	showDetailViewRef.current = showDetailView;
-	const showHelpRef = useRef(showHelp);
-	showHelpRef.current = showHelp;
-	const handleBackToListRef = useRef(handleBackToList);
-	handleBackToListRef.current = handleBackToList;
-
-	useModalLayer(
-		MODAL_PRIORITIES.MARKETPLACE,
-		'Playbook Exchange',
-		() => {
-			if (showHelpRef.current) {
-				setShowHelp(false);
-			} else if (showDetailViewRef.current) {
-				handleBackToListRef.current();
-			} else {
-				onCloseRef.current();
-			}
-		},
-		{ enabled: isOpen }
 	);
 
 	useEffect(() => {
@@ -171,42 +141,22 @@ export function MarketplaceModal({
 		onCategoryChange: handleCategoryChange,
 		onSelectDocument: handleSelectDocument,
 	});
-	const resizableModal = useResizableModal({
-		resizeKey: 'marketplace',
-		defaultSize: { width: 1200, height: 760 },
-		minSize: { width: 760, height: 500 },
-		enabled: isOpen,
-	});
 
-	if (!isOpen) return null;
-
-	const modalContent = (
-		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center p-8 z-[9999] animate-in fade-in duration-100"
-			style={{ backgroundColor: 'rgba(0, 0, 0, 0.5)' }}
-		>
-			<div
-				ref={resizableModal.modalRef}
-				role="dialog"
-				aria-modal="true"
-				aria-labelledby="marketplace-title"
-				tabIndex={-1}
-				className="relative rounded-xl shadow-2xl border overflow-hidden flex flex-col outline-none select-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key="marketplace"
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
-				{showDetailView && selectedPlaybook ? (
+	return (
+		<CatalogBrowserModal
+			theme={theme}
+			isOpen={isOpen}
+			title="Playbook Exchange"
+			ariaLabelledBy="marketplace-title"
+			priority={MODAL_PRIORITIES.MARKETPLACE}
+			resizeKey="marketplace"
+			onClose={onClose}
+			showHelp={showHelp}
+			onCloseHelp={() => setShowHelp(false)}
+			showDetailView={showDetailView && !!selectedPlaybook}
+			onBackFromDetail={handleBackToList}
+			detailView={
+				selectedPlaybook ? (
 					<PlaybookDetailView
 						theme={theme}
 						playbook={selectedPlaybook}
@@ -216,7 +166,6 @@ export function MarketplaceModal({
 						isLoadingDocument={isLoadingDocument}
 						targetFolderName={targetFolderName}
 						isImporting={isImporting}
-						isRemoteSession={isRemoteSession}
 						runningVersion={runningVersion}
 						onBack={handleBackToList}
 						onSelectDocument={handleSelectDocument}
@@ -224,45 +173,43 @@ export function MarketplaceModal({
 						onBrowseFolder={handleBrowseFolder}
 						onImport={handleImport}
 					/>
-				) : (
-					<>
-						<MarketplaceHeader
-							ref={helpButtonRef}
-							theme={theme}
-							fromCache={fromCache}
-							cacheAge={cacheAge}
-							isRefreshing={isRefreshing}
-							showHelp={showHelp}
-							onToggleHelp={() => setShowHelp(!showHelp)}
-							onCloseHelp={() => setShowHelp(false)}
-							onRefresh={() => refresh()}
-							onClose={onClose}
-						/>
-						<MarketplaceBrowseTab
-							theme={theme}
-							manifest={manifest}
-							categories={categories}
-							selectedCategory={selectedCategory}
-							onCategoryChange={handleCategoryChange}
-							searchQuery={searchQuery}
-							onSearchChange={handleSearchChange}
-							filteredPlaybooks={filteredPlaybooks}
-							compatiblePlaybooks={compatiblePlaybooks}
-							incompatiblePlaybooks={incompatiblePlaybooks}
-							selectedTileIndex={selectedTileIndex}
-							isLoading={isLoading}
-							error={error}
-							runningVersion={runningVersion}
-							onRefresh={() => refresh()}
-							onSelectPlaybook={handleSelectPlaybookFromList}
-							searchInputRef={searchInputRef}
-							gridContainerRef={gridContainerRef}
-						/>
-					</>
-				)}
-			</div>
-		</div>
+				) : null
+			}
+			header={
+				<MarketplaceHeader
+					ref={helpButtonRef}
+					theme={theme}
+					fromCache={fromCache}
+					cacheAge={cacheAge}
+					isRefreshing={isRefreshing}
+					showHelp={showHelp}
+					onToggleHelp={() => setShowHelp(!showHelp)}
+					onCloseHelp={() => setShowHelp(false)}
+					onRefresh={() => refresh()}
+					onClose={onClose}
+				/>
+			}
+		>
+			<MarketplaceBrowseTab
+				theme={theme}
+				manifest={manifest}
+				categories={categories}
+				selectedCategory={selectedCategory}
+				onCategoryChange={handleCategoryChange}
+				searchQuery={searchQuery}
+				onSearchChange={handleSearchChange}
+				filteredPlaybooks={filteredPlaybooks}
+				compatiblePlaybooks={compatiblePlaybooks}
+				incompatiblePlaybooks={incompatiblePlaybooks}
+				selectedTileIndex={selectedTileIndex}
+				isLoading={isLoading}
+				error={error}
+				runningVersion={runningVersion}
+				onRefresh={() => refresh()}
+				onSelectPlaybook={handleSelectPlaybookFromList}
+				searchInputRef={searchInputRef}
+				gridContainerRef={gridContainerRef}
+			/>
+		</CatalogBrowserModal>
 	);
-
-	return createPortal(modalContent, document.body);
 }

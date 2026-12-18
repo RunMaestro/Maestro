@@ -17,6 +17,7 @@ export { MaestroNotRunningError } from './not-running';
  */
 export class UnsupportedCommandError extends Error {
 	readonly commandType: string;
+	readonly hostKind: CliServerInfo['hostKind'];
 	constructor(commandType: string, hostKind?: CliServerInfo['hostKind']) {
 		super(
 			hostKind === 'headless'
@@ -27,6 +28,7 @@ export class UnsupportedCommandError extends Error {
 		);
 		this.name = 'UnsupportedCommandError';
 		this.commandType = commandType;
+		this.hostKind = hostKind;
 	}
 }
 
@@ -64,5 +66,27 @@ export class ConnectionClosedError extends Error {
 		this.closedByCaller = options.closedByCaller;
 		this.code = options.code;
 		this.reason = options.reason;
+	}
+}
+
+/** Thrown when a paired host rejects or closes the connection because access was revoked. */
+export class PairingRevokedError extends Error {
+	readonly statusCode?: number;
+	readonly closeCode?: number;
+	constructor(message: string, options: { statusCode?: number; closeCode?: number } = {}) {
+		super(message);
+		this.name = 'PairingRevokedError';
+		this.statusCode = options.statusCode;
+		this.closeCode = options.closeCode;
+	}
+}
+
+/** Thrown when an HTTP upgrade fails with a transient status (such as 503 while refreshing). */
+export class TransientUpgradeError extends Error {
+	readonly statusCode?: number;
+	constructor(message: string, statusCode?: number) {
+		super(message);
+		this.name = 'TransientUpgradeError';
+		this.statusCode = statusCode;
 	}
 }

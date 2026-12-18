@@ -31,11 +31,21 @@ export {
 } from './audio/audio-bridge';
 export {
 	buildAgentRoster,
+	createDispatchTargetBusyProbe,
+	createAgentWorkingProbe,
 	createRendererVoiceBridge,
+	createVoiceNavigator,
 	createVoiceRouteExecutor,
 	executeRouteDecision,
 	readAgentRoster,
 } from './dispatch/route-executor';
+export {
+	createPaletteCommandReader,
+	createRendererOperatorBridge,
+	createVoiceOperatorExecutor,
+	type VoiceOperatorBridge,
+	type VoiceOperatorExecutorOptions,
+} from './dispatch/operator-executor';
 export type {
 	CommandReceipt,
 	DispatchReplayCache,
@@ -49,6 +59,7 @@ export * from './speech';
 export type {
 	VoiceDispatchResult,
 	VoiceEventListener,
+	VoiceOperatorExecutor,
 	VoiceRouteExecutor,
 	VoiceSessionServiceOptions,
 	VoiceSessionSnapshot,

@@ -13,6 +13,8 @@ import { ipcRenderer } from 'electron';
 export interface TabNamingConfig {
 	/** The user's first message to analyze */
 	userMessage: string;
+	/** The Maestro agent asking, for the hosted-launch check (`checkHostedAgentLaunch`). */
+	ownerAgentId?: string;
 	/** The agent type to use (e.g., 'claude-code') */
 	agentType: string;
 	/** Working directory for the session */
@@ -27,6 +29,12 @@ export interface TabNamingConfig {
 	};
 	/** Session-level custom env vars, forwarded so naming inherits the same provider auth as the chat. */
 	sessionCustomEnvVars?: Record<string, string>;
+	/** The agent's own binary (`Session.customPath`), so naming runs what the chat runs. */
+	sessionCustomPath?: string;
+	/** The model the chat turns run on, used when the provider has no cheap tier. */
+	sessionCustomModel?: string;
+	/** The agent's own custom arguments, which go with `sessionCustomModel`. */
+	sessionCustomArgs?: string;
 	/** Claude token-source selection, forwarded so tab naming honors TUI/Dynamic/API. */
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';

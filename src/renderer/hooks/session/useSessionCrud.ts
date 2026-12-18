@@ -16,27 +16,43 @@
 
 import { useCallback, useState } from 'react';
 import { projectTabProvider, resolveTabNativeProvider } from '../../utils/providerTabSessions';
-import type { AdditionalDirectory, ToolType, Session } from '../../types';
+import type { AdditionalDirectory, AITab, ToolType, Session } from '../../types';
 import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
+import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
 import { notifyToast } from '../../stores/notificationStore';
 import { generateId } from '../../utils/ids';
 import { validateNewSession } from '../../utils/sessionValidation';
 import { getTerminalSessionId } from '../../utils/terminalTabHelpers';
+import { startGroupOnboarding } from '../../services/groupLifecycle';
 import { gitService } from '../../services/git';
 import { applySeededTokenProxy } from '../../services/groupDefaultsPublish';
+import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
-import type { CodexTransport } from '../../../shared/codexTransport';
+import { isCodexTransport, type CodexTransport } from '../../../shared/codexTransport';
 import type { RunOnSourceTarget } from '../../../shared/local-models/run-on';
-import type { PeerGrants } from '../../../shared/peerAgents';
+import {
+	peerGrantAccessMap,
+	writtenPeerGrantFields,
+	type PeerGrants,
+} from '../../../shared/peerAgents';
 import type { GroupDefaultsCreateExtras } from '../../../shared/groupAgentDefaults';
+import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import { logger } from '../../utils/logger';
 import { killAgentAiProcesses } from '../../services/process';
 import { removeGroupAndPromoteChildren } from '../../../shared/groupHierarchy';
 import { withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
+import { getAgentDisplayName, getPermissionModeLabel } from '../../../shared/agentMetadata';
+import { permissionModeFields } from '../../utils/tabHelpers/focusFields';
+import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
+import { archiveConversation, deleteConversationRecord } from '../../services/studioProviderSwitch';
+import {
+	isCodexCyberAccessProgram,
+	type CodexCyberAccessProgram,
+} from '../../../shared/codexCyberAccess';
 
 // ============================================================================
 // Dependencies interface
@@ -94,12 +110,17 @@ export interface UseSessionCrudReturn {
 		codexTransport?: CodexTransport,
 		/** Local Models gateway URL, already validated; `undefined` sets none. */
 		gatewayUrl?: string,
-		/** Run on target, already validated; `undefined` means the provider's model. */
+		/** model source, already validated; `undefined` means the provider's model. */
 		runOn?: RunOnSourceTarget,
 		/** Peer Agents: the explicit rows and the two grants. An absent field means that source is off. */
 		peerGrants?: PeerGrants,
 		/** Group defaults the create form has no control for; stamped onto the new agent. */
-		seedExtras?: GroupDefaultsCreateExtras
+		seedExtras?: GroupDefaultsCreateExtras,
+		harnessControlMode?: HarnessControlMode,
+		/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
+		permissionMode?: AITab['permissionMode'],
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => Promise<void>;
 	/** Opens the delete agent confirmation modal */
 	deleteSession: (id: string) => void;
@@ -141,8 +162,8 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 	// --- Store actions (stable via getState) ---
 	const { setSessions, setActiveSessionId, setGroups } = useSessionStore.getState();
 	const { setEditingSessionId, setDraggingSessionId, setActiveFocus } = useUIStore.getState();
-	// PERF: Do not call getModalActions() at render time for deleteSession deps -
-	// it returns fresh wrapper functions every call and would bust SessionList memo.
+	// PERF: Read modal actions inside callbacks via useModalStore.getState()
+	// rather than subscribing at render time so SessionList memo stays intact.
 
 	// Multi-window: claim a newly-created agent for the window that created it so
 	// it never momentarily surfaces in the primary's catch-all (spawn flicker).
@@ -199,18 +220,34 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			codexTransport?: CodexTransport,
 			/** Local Models gateway URL, already validated; `undefined` sets none. */
 			gatewayUrl?: string,
-			/** Run on target, already validated; `undefined` means the provider's model. */
+			/** model source, already validated; `undefined` means the provider's model. */
 			runOn?: RunOnSourceTarget,
 			/** Peer Agents: the explicit rows and the two grants. An absent field means that source is off. */
 			peerGrants?: PeerGrants,
 			/** Group defaults the create form has no control for; stamped onto the new agent. */
-			seedExtras?: GroupDefaultsCreateExtras
+			seedExtras?: GroupDefaultsCreateExtras,
+			harnessControlMode?: HarnessControlMode,
+			permissionMode?: AITab['permissionMode'],
+			/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+			cyberAccessProgram?: CodexCyberAccessProgram
 		) => {
 			try {
 				// Get agent definition to get correct command
 				const agent = await (window as any).maestro.agents.get(agentId);
 				if (!agent) {
 					logger.error(`Agent not found: ${agentId}`);
+					return;
+				}
+				// Duplication must not turn an unsupported restricted mode into full access.
+				if (
+					(permissionMode === 'standard' && !agent.capabilities?.supportsStandardPermissionMode) ||
+					(permissionMode === 'readonly' && !agent.capabilities?.supportsReadOnlyMode)
+				) {
+					notifyToast({
+						type: 'error',
+						title: 'Agent Creation Failed',
+						message: `${getAgentDisplayName(agentId)} does not support ${getPermissionModeLabel(permissionMode, agentId)} permissions in Maestro. Choose a supported permission mode before creating this agent.`,
+					});
 					return;
 				}
 				const currentSessions = useSessionStore.getState().sessions;
@@ -295,8 +332,9 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					// value already means off and storing `false` on every non-Codex
 					// agent would be noise in every session record.
 					codexAutoResetOnExhaustion: codexAutoResetOnExhaustion === true ? true : undefined,
-					// Same rule: `exec` is the default, so only the opt-in is stored.
-					codexTransport: codexTransport === 'app-server' ? 'app-server' : undefined,
+					// An explicit choice is stored as given, exec included: an absent value now
+					// means the default (app-server), so `exec` must not be dropped here.
+					codexTransport: isCodexTransport(codexTransport) ? codexTransport : undefined,
 					// Set from the New Agent Models tab. The token proxy mode is not set
 					// here: absent reads as `passthrough` when this URL is the proxy's.
 					gatewayUrl: gatewayUrl || undefined,
@@ -306,8 +344,8 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					// Set from the New Agent Peers tab. Each source is stored only when
 					// it is on: an absent field is what the roster reads as off.
 					peerAgents: peerGrants?.peerAgents,
-					groupPeerAccess: peerGrants?.groupPeerAccess,
-					worktreePeerAccess: peerGrants?.worktreePeerAccess,
+					peerDescription: peerGrants?.peerDescription,
+					...writtenPeerGrantFields(peerGrantAccessMap(peerGrants)),
 					// Group defaults the New Agent form has no control for, copied from
 					// the group the agent was created in. The token proxy mode and its
 					// background requests target are not among them: they are applied
@@ -315,19 +353,34 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					customEnvVarsDisabled: seedExtras?.customEnvVarsDisabled,
 					tierTargets: seedExtras?.tierTargets,
 					systemOneOptOut: seedExtras?.systemOneOptOut,
+					harnessControlMode: harnessControlMode === 'native' ? 'native' : undefined,
+					// Codex only, and only a real program: anything else is Off.
+					cyberAccessProgram:
+						agentId === 'codex' && isCodexCyberAccessProgram(cyberAccessProgram)
+							? cyberAccessProgram
+							: undefined,
 					claudeInteractive: newAgentClaudeInteractive(agentId),
 				};
+				if (permissionMode !== undefined) {
+					newSession.aiTabs = newSession.aiTabs.map((tab) => ({
+						...tab,
+						...permissionModeFields(permissionMode),
+					}));
+				}
 
 				setSessions((prev) => [...prev, newSession]);
+				// Claim this window's agent before routing setup yields to IPC.
+				void registerNewSession?.(newId);
+				if (seedExtras?.tokenProxyMode) {
+					await applySeededTokenProxy(newId, seedExtras);
+				} else {
+					await applyDefaultAgentTokenProxy(newId);
+				}
 				setActiveSessionId(newId);
 				// The first spawn reads its routing (Codex transport, Claude token mode)
 				// from the persisted record, so do not leave the new agent sitting in a
 				// debounce that any streaming agent keeps re-arming.
 				setTimeout(() => flushSessionPersistence(), 0);
-				// Claim the agent for THIS window before any process spawns, so a
-				// secondary window surfaces it immediately and the primary's catch-all
-				// never flashes it. No-op in the primary window / outside a WindowProvider.
-				void registerNewSession?.(newId);
 				// Publish membership immediately: output from another agent can keep
 				// resetting the debounce, leaving this agent without a host owner.
 				flushSessionPersistence();
@@ -339,16 +392,12 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					isRemote: !!isRemoteSession,
 					isWorktree: false,
 				});
+				// The group's Onboarding prompt, when it has one. Queued after the
+				// routing above so the first turn launches on the agent's real settings.
+				startGroupOnboarding(newId);
 
 				setActiveFocus('main');
 				setTimeout(() => inputRef.current?.focus(), 50);
-
-				// The agent is in the store now, which is where the proxy writers
-				// look it up. Not awaited: the agent exists whatever they answer, and
-				// a refusal is reported by its own toast.
-				if (seedExtras?.tokenProxyMode) {
-					void applySeededTokenProxy(newId, seedExtras);
-				}
 			} catch (error) {
 				logger.error('Failed to create session:', undefined, error);
 			}
@@ -364,14 +413,34 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 	);
 
 	// ========================================================================
-	// deleteSession - opens the delete agent confirmation modal
+	// deleteSession - archives threads or opens the delete agent confirmation modal
 	// ========================================================================
-	const deleteSession = useCallback((id: string) => {
-		const session = selectSessionById(id)(useSessionStore.getState());
-		if (!session) return;
-		// Event-time modal open - stable callback identity for SessionList memo.
-		useModalStore.getState().openModal('deleteAgent', { session });
-	}, []);
+	const deleteSession = useCallback(
+		(id: string) => {
+			const session = selectSessionById(id)(useSessionStore.getState());
+			if (!session || refuseStationAgentRemoval(session)) return;
+			// Studio threads are lightweight conversations, not long-lasting agents
+			// whose working directories should ever be offered for deletion. Archive
+			// active threads in one click; only offer permanent thread-record removal
+			// once a thread is already archived.
+			if (isConversationSession(session)) {
+				if (!isArchivedConversation(session)) {
+					void archiveConversation(session.id);
+					return;
+				}
+				showConfirmation(
+					`Permanently delete archived thread "${session.name}"? Your project folder and files will not be touched. This action cannot be undone.`,
+					() => {
+						void deleteConversationRecord(session.id);
+					}
+				);
+				return;
+			}
+			// Event-time modal open - stable callback identity for SessionList memo.
+			useModalStore.getState().openModal('deleteAgent', { session });
+		},
+		[showConfirmation]
+	);
 
 	// ========================================================================
 	// deleteWorktreeGroup - removes group + all agents

@@ -1,24 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Session, AITab } from '../../types';
-import {
-	cycleShowThinkingFields,
-	moveActiveUnifiedTabToEdge,
-	toggleReadOnlyModeFields,
-} from '../../utils/tabHelpers';
+import { moveActiveUnifiedTabToEdge, toggleReadOnlyModeFields } from '../../utils/tabHelpers';
+import { cycleTabThinkingMode } from '../../services/tabThinkingMode';
 import {
 	resolveActiveTabRef,
 	resolveModelEffortTabId,
 	resolveTabRefRenameValue,
 } from '../../utils/panelLayout';
-import { DESTINATION_SHORTCUT_IDS, getModalActions, useModalStore } from '../../stores/modalStore';
+import { DESTINATION_SHORTCUT_IDS, useModalStore } from '../../stores/modalStore';
 import { toggleAllCadenzas } from '../../stores/cadenzaStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { createSketchInSession } from '../../services/sketchTabs';
+import { useCrewStore } from '../../stores/crewStore';
+import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { reopenDesktopTabIfNeeded } from '../../services/desktopTabClose';
+import { isPromptLinksEnabled, openPromptLinks } from '../../services/promptLinks';
 import { requestEditLastQueuedMessage } from '../../services/editQueuedMessage';
 import { requestOpenStagedImagesOrganizer } from '../../services/stagedImagesOrganizer';
+import { openRandomDidYouKnowTip } from '../../services/didYouKnow';
+import { openLastAutoRunProgramme } from '../../services/autoRunProgramme';
 import { toggleAllUnreadFilters } from '../../services/unreadFilters';
 import { toggleInAppToasts } from '../../services/inAppToasts';
+import { toggleCurtains } from '../../services/curtains';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { getGitShortcutActions } from '../../services/gitShortcutActions';
 import { useNotificationStore } from '../../stores/notificationStore';
@@ -26,7 +29,12 @@ import { useMediaPlaybackStore } from '../../stores/mediaPlaybackStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { stepMediaItem } from '../../utils/mediaItems';
 import { resolveSnoozeTarget } from '../../utils/snoozeHelpers';
-import { selectActiveSession, useSessionStore } from '../../stores/sessionStore';
+import {
+	mapSessionById,
+	mapSessionTab,
+	selectActiveSession,
+	useSessionStore,
+} from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { FONT_ZOOM_DEFAULT, FONT_ZOOM_STEP, clampFontZoom } from '../../../shared/typography';
 import { useUIStore } from '../../stores/uiStore';
@@ -37,6 +45,7 @@ import { tileNewTabInSession } from '../../services/tileNewTabAction';
 import { requestDictationShortcutPress } from '../../services/dictation';
 import type { TileableTabKind } from '../tabs/tileNewTab';
 import { isMacOSKeyboard } from '../../utils/platformUtils';
+import { isEditingTextTarget } from '../../utils/editableTarget';
 import { editClipboardImage } from '../../components/ImageAnnotator/editClipboardImage';
 import { FORCED_PARALLEL_SEND_EVENT } from '../input/useInputKeyDown';
 import { requestSteerSend } from '../../services/chatSteering';
@@ -45,6 +54,46 @@ import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability'
 import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { noteDesktopAiTabSelection } from '../../utils/desktopTabSelectionSync';
 import { forwardKeyToMainHandler } from '../../utils/keyForwarding';
+import { toggleChatRawTextMode } from '../../services/chatRawTextMode';
+import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
+
+type CrewShortcutActionId = 'openCrew' | 'openCrewDossiers' | 'toggleCrewFloating';
+
+function isDualCtrlMetaBinding(keys: readonly string[] | undefined): boolean {
+	if (!keys?.length) return false;
+	const lower = keys.map((k) => k.toLowerCase());
+	const hasCtrl = lower.includes('control') || lower.includes('ctrl');
+	const hasMeta = lower.includes('meta') || lower.includes('command');
+	return hasCtrl && hasMeta;
+}
+
+/**
+ * Match a Crew shortcut action while respecting the modifiers actually saved on that binding:
+ * - Dual-modifier Ctrl+Cmd bindings (such as the default `Ctrl+Cmd+C` for `openCrew`, or a
+ *   user-recorded `Ctrl+Cmd+...` chord for `openCrewDossiers`/`toggleCrewFloating`) require
+ *   BOTH physical Control and Meta keys so plain Cmd+C / Ctrl+C copy is never intercepted.
+ * - Single-modifier bindings (such as a user-rebound `Cmd+Shift+Y` for `openCrew`) match
+ *   through the normal single-modifier matcher (`ctx.isShortcut`).
+ */
+function matchesCrewShortcut(
+	e: KeyboardEvent,
+	ctx: KeyboardHandlerContext,
+	actionId: CrewShortcutActionId
+): boolean {
+	const savedKeys: string[] | undefined = (ctx.shortcuts ??
+		useSettingsStore.getState().shortcuts)?.[actionId]?.keys;
+	if (isDualCtrlMetaBinding(savedKeys)) {
+		const lower = savedKeys!.map((k) => k.toLowerCase());
+		if (lower.includes('alt')) {
+			return e.ctrlKey && e.metaKey && eventMatchesShortcutKeys(e, savedKeys);
+		}
+		return ctx.isPaneShortcut(e, actionId);
+	}
+	if (savedKeys !== undefined) {
+		return ctx.isShortcut(e, actionId);
+	}
+	return actionId === 'openCrew' ? ctx.isPaneShortcut(e, actionId) : ctx.isShortcut(e, actionId);
+}
 
 /**
  * Open the floating media player on whatever it should be showing.
@@ -153,10 +202,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				el instanceof Element &&
 				(el.classList.contains('xterm-helper-textarea') || !!el.closest('.xterm'));
 			const isXtermTarget = isXtermElement(target) || isXtermElement(activeElement);
-			const isEditableTarget =
-				target instanceof HTMLInputElement ||
-				target instanceof HTMLTextAreaElement ||
-				(target instanceof HTMLElement && target.isContentEditable);
+			const isEditableTarget = isEditingTextTarget(target);
 
 			// Block browser refresh (Cmd+R / Ctrl+R / Cmd+Shift+R / Ctrl+Shift+R) globally
 			// We override these shortcuts for other purposes, but even in views where that
@@ -178,6 +224,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 			// work in interactive TUIs like vi/vim/nano.
 			const isTerminalRecoveryContext =
 				activeSession?.inputMode === 'terminal' &&
+				ctx.activeFocus !== 'sidebar' &&
 				!ctx.activeGroupChatId &&
 				!ctx.hasOpenLayers() &&
 				!e.defaultPrevented &&
@@ -337,7 +384,13 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				// to spell.
 				let isDestinationSurfaceShortcut = false;
 				for (const id of DESTINATION_SHORTCUT_IDS) {
-					if (ctx.isShortcut(e, id)) {
+					const matched =
+						id === 'openCrew'
+							? matchesCrewShortcut(e, ctx, 'openCrew')
+							: id === 'computerHistory'
+								? ctx.isPaneShortcut(e, id)
+								: ctx.isShortcut(e, id);
+					if (matched) {
 						isDestinationSurfaceShortcut = true;
 						break;
 					}
@@ -412,6 +465,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				const isConcertoToggleShortcut =
 					(ctx.isShortcut(e, 'toggleConcerto') || ctx.isShortcut(e, 'toggleCadenzas')) &&
 					ctx.encoreFeatures?.concerto === true;
+				// Crew HQ defaults to Ctrl+Cmd+C (strict dual-modifier so plain Cmd+C / Ctrl+C
+				// copy is never intercepted) while honoring user-rebound single-modifier chords.
+				const isCrewToggleShortcut =
+					matchesCrewShortcut(e, ctx, 'openCrew') && ctx.encoreFeatures?.crew === true;
 				// Allow the zoom shortcuts (Cmd+=/+, Cmd+-, Cmd+Shift+0) even when
 				// modals/overlays are open. `=`/`-` take no Shift (matching the
 				// in/out handler below); `+` is included regardless of Shift because
@@ -441,6 +498,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				// traps the user: Cmd+O / Cmd+K go dead and there's no keyboard path
 				// back to the find input. Scoped to the find bar via uiStore so other
 				// overlays (file preview, log viewer) keep their stricter behavior.
+				// The Curtains hotkey closes the curtains over whatever is open: a
+				// modal or an overlay must not eat it. Raising them is the curtains'
+				// own key guard (services/curtains.ts), which runs before this handler.
+				const isCurtainsShortcut = ctx.isShortcut(e, 'curtains');
 				const isOutputSearchOpen = isActiveOutputSearchOpen();
 				const isOutputSearchGlobalShortcut =
 					isOutputSearchOpen &&
@@ -449,7 +510,9 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						ctx.isShortcut(e, 'fuzzyFileSearch') ||
 						// "Not in this tab - search them all" is the natural escalation
 						// from an open Find bar, so it must not be eaten by the guard.
-						ctx.isShortcut(e, 'searchAllTabs'));
+						ctx.isShortcut(e, 'searchAllTabs') ||
+						// ...and "not in this agent - search every agent" is the next step.
+						(ctx.isShortcut(e, 'recall') && ctx.encoreFeatures?.recall === true));
 				const isOutputSearchRefocusShortcut =
 					isOutputSearchOpen &&
 					(e.metaKey || e.ctrlKey) &&
@@ -478,8 +541,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						!isMarkdownToggleShortcut &&
 						!isFontSizeShortcut &&
 						!isConcertoToggleShortcut &&
+						!isCrewToggleShortcut &&
 						!isPromptComposerCycleShortcut &&
-						!isDictateShortcut
+						!isDictateShortcut &&
+						!isCurtainsShortcut
 					) {
 						return;
 					}
@@ -512,8 +577,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						!isOutputSearchGlobalShortcut &&
 						!isOutputSearchRefocusShortcut &&
 						!isConcertoToggleShortcut &&
+						!isCrewToggleShortcut &&
 						!isFontSizeShortcut &&
-						!isDictateShortcut
+						!isDictateShortcut &&
+						!isCurtainsShortcut
 					) {
 						return;
 					}
@@ -559,7 +626,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				}
 				// Fire-and-forget. A failed IPC must never block a shortcut from
 				// taking effect; the daily counter is best-effort telemetry.
-				void window.maestro?.stats?.recordShortcutUsage?.(Date.now());
+				void window.maestro?.stats?.recordShortcutUsage?.(Date.now(), shortcutId);
 			};
 
 			// Cmd+F while the output find bar is already open: bring focus back to its
@@ -742,11 +809,18 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				}
 			} else if (ctx.isShortcut(e, 'quickAction')) {
 				e.preventDefault();
-				if (useSessionStore.getState().sessions.length > 0) {
+				if (
+					useSessionStore.getState().sessions.length > 0 ||
+					useSettingsStore.getState().federationHostedAgents
+				) {
 					ctx.setQuickActionOpen(true, 'main');
 					trackShortcut('quickAction');
 				}
-			} else if (ctx.isShortcut(e, 'clearTerminal') && activeSession?.inputMode === 'terminal') {
+			} else if (
+				ctx.isShortcut(e, 'clearTerminal') &&
+				activeSession?.inputMode === 'terminal' &&
+				!ctx.activeGroupChatId
+			) {
 				// Clears the active xterm buffer in terminal mode
 				e.preventDefault();
 				ctx.mainPanelRef?.current?.clearActiveTerminal();
@@ -778,6 +852,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('delegationGraph');
 				trackShortcut('openDelegationGraph');
+			} else if (ctx.isShortcut(e, 'sendAllDrafts')) {
+				e.preventDefault();
+				useModalStore.getState().openModal('draftMessages');
+				trackShortcut('sendAllDrafts');
 			} else if (ctx.isShortcut(e, 'openLeaderboard')) {
 				e.preventDefault();
 				useModalStore.getState().openModal('leaderboard');
@@ -793,6 +871,25 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				toggleInAppToasts();
 				trackShortcut('toggleInAppToasts');
+			} else if (ctx.isShortcut(e, 'curtains')) {
+				e.preventDefault();
+				void toggleCurtains();
+				trackShortcut('curtains');
+			} else if (ctx.isShortcut(e, 'didYouKnow')) {
+				e.preventDefault();
+				openRandomDidYouKnowTip();
+				trackShortcut('didYouKnow');
+			} else if (ctx.isShortcut(e, 'autoRunProgramme')) {
+				e.preventDefault();
+				void openLastAutoRunProgramme();
+				trackShortcut('autoRunProgramme');
+			} else if (
+				ctx.isShortcut(e, 'linkFederationStation') &&
+				useSettingsStore.getState().federationHostedAgents
+			) {
+				e.preventDefault();
+				useModalStore.getState().openModal('linkStation');
+				trackShortcut('linkFederationStation');
 			} else if (ctx.isShortcut(e, 'clearAllNotifications')) {
 				e.preventDefault();
 				useNotificationStore.getState().clearToasts();
@@ -906,10 +1003,22 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				void editClipboardImage();
 				trackShortcut('editClipboardImage');
-			} else if (ctx.isShortcut(e, 'toggleTabStar')) {
+			} else if (ctx.isShortcut(e, 'toggleTabStar') && !ctx.activeGroupChatId) {
 				e.preventDefault();
 				ctx.toggleTabStar();
 				trackShortcut('toggleTabStar');
+			} else if (ctx.isShortcut(e, 'toggleMessagePins')) {
+				e.preventDefault();
+				// Only a visible AI transcript draws the pin panel, and only once the
+				// tab has a pin; otherwise the key is a clean no-op.
+				const ref =
+					activeSession && !ctx.activeGroupChatId ? resolveActiveTabRef(activeSession) : null;
+				const tab =
+					ref?.type === 'ai' ? activeSession?.aiTabs.find((t) => t.id === ref.id) : undefined;
+				if (tab?.pinnedMessages?.length) {
+					useUIStore.getState().toggleMessagePins(tab.id);
+					trackShortcut('toggleMessagePins');
+				}
 			} else if (ctx.isShortcut(e, 'openPromptComposer')) {
 				e.preventDefault();
 				// Only act in AI mode - the composer is AI-only. While it's already
@@ -1076,6 +1185,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				ctx.setLogViewerOpen(true);
 				trackShortcut('systemLogs');
+			} else if (ctx.isShortcut(e, 'switchAccount')) {
+				e.preventDefault();
+				useModalStore.getState().openModal('accountSwitcher');
+				trackShortcut('switchAccount');
 			} else if (ctx.isShortcut(e, 'processMonitor')) {
 				e.preventDefault();
 				ctx.setProcessMonitorOpen(true);
@@ -1109,7 +1222,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				canOpenComputerHistory(ctx.encoreFeatures)
 			) {
 				e.preventDefault();
-				getModalActions().setComputerHistoryOpen(true);
+				useModalStore.getState().openModal('computerHistory');
 				trackShortcut('computerHistory');
 			} else if (ctx.isShortcut(e, 'openCue') && ctx.encoreFeatures?.maestroCue) {
 				e.preventDefault();
@@ -1119,12 +1232,29 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				// Toggle, not open: the stage is a window the user parks and brings
 				// back, and its panels keep running either way.
 				e.preventDefault();
-				getModalActions().toggleConcertoStage();
+				useModalStore.getState().toggleModal('concertoStage');
 				trackShortcut('toggleConcerto');
 			} else if (ctx.isShortcut(e, 'toggleCadenzas') && ctx.encoreFeatures?.concerto) {
 				e.preventDefault();
 				toggleAllCadenzas();
 				trackShortcut('toggleCadenzas');
+			} else if (matchesCrewShortcut(e, ctx, 'openCrew') && ctx.encoreFeatures?.crew) {
+				// Default Ctrl+Cmd+C requires both physical modifiers; user-rebound single-modifier
+				// bindings match via isShortcut.
+				e.preventDefault();
+				useModalStore.getState().toggleModal('crewHq');
+				trackShortcut('openCrew');
+			} else if (matchesCrewShortcut(e, ctx, 'openCrewDossiers') && ctx.encoreFeatures?.crew) {
+				e.preventDefault();
+				useCrewStore.getState().setActiveTab('roster');
+				useModalStore.getState().openModal('crewHq');
+				trackShortcut('openCrewDossiers');
+			} else if (matchesCrewShortcut(e, ctx, 'toggleCrewFloating') && ctx.encoreFeatures?.crew) {
+				e.preventDefault();
+				const crewState = useCrewStore.getState();
+				crewState.setFloating(!crewState.floating);
+				useModalStore.getState().openModal('crewHq');
+				trackShortcut('toggleCrewFloating');
 			} else if (
 				ctx.isShortcut(e, 'toggleThroughputGauge') &&
 				ctx.encoreFeatures?.throughputGauge
@@ -1147,6 +1277,34 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('sketchBooks');
 				trackShortcut('showSketchBooks');
+			} else if (ctx.isShortcut(e, 'recall') && ctx.encoreFeatures?.recall) {
+				e.preventDefault();
+				useModalStore.getState().openModal('recall');
+				trackShortcut('recall');
+			} else if (ctx.isShortcut(e, 'ompBackgroundJobs') && ctx.encoreFeatures?.ompWorkbench) {
+				e.preventDefault();
+				const store = useOmpWorkbenchStore.getState();
+				store.setBgJobsOpen(!store.bgJobsOpen);
+				trackShortcut('ompBackgroundJobs');
+			} else if (ctx.isShortcut(e, 'ompStackSwitcher') && ctx.encoreFeatures?.ompWorkbench) {
+				e.preventDefault();
+				const store = useOmpWorkbenchStore.getState();
+				store.setStackPopoverOpen(!store.stackPopoverOpen);
+				trackShortcut('ompStackSwitcher');
+			} else if (ctx.isShortcut(e, 'ompSessionTree') && ctx.encoreFeatures?.ompWorkbench) {
+				e.preventDefault();
+				const store = useOmpWorkbenchStore.getState();
+				store.setTreeModalOpen(!store.treeModalOpen);
+				trackShortcut('ompSessionTree');
+			} else if (ctx.isShortcut(e, 'newScratchpadThread') && ctx.encoreFeatures?.ompWorkbench) {
+				e.preventDefault();
+				const store = useOmpWorkbenchStore.getState();
+				store.setScratchpadLauncherOpen(!store.scratchpadLauncherOpen);
+				trackShortcut('newScratchpadThread');
+			} else if (ctx.isShortcut(e, 'openPromptLinks') && isPromptLinksEnabled()) {
+				e.preventDefault();
+				openPromptLinks();
+				trackShortcut('openPromptLinks');
 			} else if (ctx.isShortcut(e, 'nextUnreadTab')) {
 				e.preventDefault();
 				ctx.goToNextUnreadTab();
@@ -1189,9 +1347,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				// Same split as forcedParallelSend above: the composer answers the chord
 				// itself while the caret is in it, and everywhere else the chord still
 				// has to work, because the queued message it steers is drawn in the
-				// transcript. A group chat has no running turn of this agent on screen.
+				// transcript. In a group chat the room composer answers it (its own
+				// chord stops at the composer, and the event reaches it from here).
 				const cameFromComposer = !!ctx.inputRef?.current && e.target === ctx.inputRef.current;
-				if (!cameFromComposer && !ctx.activeGroupChatId) {
+				if (!cameFromComposer) {
 					e.preventDefault();
 					requestSteerSend();
 				}
@@ -1205,39 +1364,34 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					scrollContainer.scrollTo({ top: scrollContainer.scrollHeight, behavior: 'instant' });
 				}
 				trackShortcut('jumpToBottom');
-			} else if (ctx.isShortcut(e, 'toggleMarkdownMode')) {
-				// Toggle markdown raw mode for AI message history
-				// Skip when in AutoRun panel (it has its own Cmd+E handler for edit/preview toggle)
-				// Skip when Auto Run is running (editing is locked)
-				// Note: FilePreview handles its own Cmd+E with stopPropagation when focused,
-				// so if the event reaches here, the user isn't interacting with a file tab.
-				// Check both state-based detection AND DOM-based detection for robustness
-				// Who actually holds focus decides this, not the panel-selection state.
+			} else if (ctx.isShortcut(e, 'toggleChatRawText')) {
+				// Toggle markdown raw mode for AI message history. Ships unbound
+				// (see DEFAULT_SHORTCUTS); the guards below matter when a user binds
+				// it back onto Cmd+E, the chord toggleMarkdownMode still owns.
 				//
-				// Two defects lived in these three lines. `?.closest(...) !== null`
-				// evaluated to `undefined !== null`, i.e. TRUE, whenever nothing was
-				// focused - so a moment with no `document.activeElement` silently
-				// claimed the caret was in Auto Run and swallowed the toggle. And
-				// `activeFocus`/`activeRightTab` are a proxy: they describe which
-				// panel was last selected, not where the caret is, so they can still
-				// read 'right'/'autorun' while the user is reading the chat.
+				// The Auto Run panel and FilePreview answer Cmd+E themselves and stop
+				// it while focus is inside them, so an event that gets here belongs to
+				// the chat. The one check left is DOM containment, as a guard for an
+				// Auto Run surface that does not stop the event: only the element
+				// that holds focus can say the user is in Auto Run.
 				//
-				// DOM containment answers the real question, so it wins whenever
-				// there is a genuine focus target. The state pair is consulted only
-				// when nothing meaningful is focused and it is the sole signal left.
+				// Two guards used to sit here and both killed the chord in plain chat:
+				// - A running Auto Run (no worktree) skipped the toggle. That lock is
+				//   for the Auto Run DOCUMENT editor; the chat transcript has nothing
+				//   to do with it, so Cmd+E went dead for the length of every run.
+				// - With nothing focused, `activeFocus`/`activeRightTab` stood in for
+				//   focus and read 'right'/'autorun' from a selection the user had
+				//   long left. The Auto Run panel's own handler needs focus inside the
+				//   panel, so in that state nobody answered the key at all.
 				const activeElement = document.activeElement;
-				const hasRealFocus = activeElement instanceof Element && activeElement !== document.body;
-				const isInAutoRunPanel = hasRealFocus
-					? activeElement.closest('[data-tour="autorun-panel"]') !== null
-					: ctx.activeFocus === 'right' && ctx.activeRightTab === 'autorun';
-				// Check if Auto Run is running and editing is locked (running without worktree)
-				const isAutoRunLocked =
-					ctx.activeBatchRunState?.isRunning && !ctx.activeBatchRunState?.worktreeActive;
-				if (!isInAutoRunPanel && !isAutoRunLocked) {
+				const isInAutoRunPanel =
+					activeElement instanceof Element &&
+					activeElement.closest('[data-tour="autorun-panel"]') !== null;
+				if (!isInAutoRunPanel) {
 					e.preventDefault();
 					// Toggle chat raw text mode (not file preview edit mode)
-					ctx.setChatRawTextMode(!ctx.chatRawTextMode);
-					trackShortcut('toggleMarkdownMode');
+					toggleChatRawTextMode();
+					trackShortcut('toggleChatRawText');
 				}
 			} else if (ctx.isShortcut(e, 'openBatchRunner')) {
 				// Open the Auto Run run modal (BatchRunnerModal) - works from anywhere
@@ -1255,9 +1409,9 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				ctx.rightPanelRef?.current?.toggleAutoRunExpanded();
 				trackShortcut('toggleAutoRunExpanded');
 			} else if (ctx.isShortcut(e, 'editLastQueuedMessage')) {
-				// Open the edit modal on the newest queued message. The picking rules
-				// and the "nothing to edit" reporting live in the service so this and
-				// the palette's "Edit Last Queued Message" entry cannot disagree.
+				// Open the edit modal on the newest queued message, the room's in a
+				// group chat. The picking rules and the "nothing to edit" reporting live
+				// in the service so this and the palette entry cannot disagree.
 				e.preventDefault();
 				if (requestEditLastQueuedMessage()) trackShortcut('editLastQueuedMessage');
 			} else if (ctx.isShortcut(e, 'jumpToTerminal')) {
@@ -1266,7 +1420,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					const result = ctx.navigateToClosestTerminalTab(activeSession);
 					if (result) {
 						ctx.setSessions((prev: Session[]) =>
-							prev.map((s: Session) => (s.id === activeSession!.id ? result.session : s))
+							mapSessionById(prev, activeSession!.id, () => result.session)
 						);
 						// Focus the terminal after switching
 						setTimeout(() => ctx.mainPanelRef?.current?.focusActiveTerminal(), 100);
@@ -1383,6 +1537,14 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					trackShortcut('toggleReadOnlyMode');
 					return;
 				}
+				// The room is the "tab" here, so Toggle Tab Unread flips the room's
+				// Left Bar dot. Marking it stays put until the room is opened again.
+				if (ctx.isTabShortcut(e, 'toggleTabUnread')) {
+					e.preventDefault();
+					useGroupChatStore.getState().toggleGroupChatUnread(ctx.activeGroupChatId);
+					trackShortcut('toggleTabUnread');
+					return;
+				}
 			}
 
 			// Unified tab shortcuts - works across ALL tab types (AI, file preview, terminal).
@@ -1425,6 +1587,16 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					e.preventDefault();
 					ctx.mainPanelRef?.current?.focusBrowserAddressBar();
 					trackShortcut('focusBrowserAddress');
+				}
+				// Cmd+Shift+C: Design Mode in the active browser tab (Chrome's inspect chord)
+				if (
+					ctx.isTabShortcut(e, 'toggleBrowserDesignMode') &&
+					activeSession?.activeBrowserTabId &&
+					activeSession.inputMode === 'ai'
+				) {
+					e.preventDefault();
+					ctx.mainPanelRef?.current?.toggleBrowserDesignMode();
+					trackShortcut('toggleBrowserDesignMode');
 				}
 				// Cmd+Left / Cmd+Right: Browser history back/forward when a browser
 				// tab is active. We deliberately skip when focus is inside an
@@ -1556,7 +1728,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						const result = ctx.reopenUnifiedClosedTab(activeSession);
 						if (result) {
 							ctx.setSessions((prev: Session[]) =>
-								prev.map((s: Session) => (s.id === activeSession!.id ? result.session : s))
+								mapSessionById(prev, activeSession!.id, () => result.session)
 							);
 							trackShortcut('reopenClosedTab');
 						}
@@ -1590,12 +1762,32 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						trackShortcut('renameTabGroup');
 					}
 				}
+				const updateActiveSessionAiTab = (updater: (tab: AITab) => AITab) => {
+					ctx.setSessions((prev: Session[]) =>
+						mapSessionById(prev, activeSession!.id, (s) => ({
+							...s,
+							aiTabs: mapSessionTab(s.aiTabs, s.activeTabId, updater),
+						}))
+					);
+				};
+				const applyUnifiedTabNavigation = (
+					navigate: (
+						current: Session
+					) => { session: Session; type?: string; id?: string } | null | undefined
+				) => {
+					ctx.setSessions((prev: Session[]) =>
+						mapSessionById(prev, activeSession.id, (current) => {
+							const result = navigate(current);
+							if (!result) return current;
+							if (result.type === 'ai' && result.id && !isWebDesktop()) {
+								noteDesktopAiTabSelection(current.id, result.id);
+							}
+							return result.session;
+						})
+					);
+				};
 				// AI-tab-specific metadata toggles (read-only, save-to-history,
-				// show-thinking). These only make sense when an AI chat tab is the
-				// active tab. inputMode alone is insufficient: file, browser and sketch
-				// tabs keep inputMode 'ai' (only terminal flips it), so without also
-				// excluding them these shortcuts would silently mutate the last-visited
-				// AI tab while the user is looking at a file.
+				// show-thinking). Only apply when an AI chat tab is active.
 				const isAiChatTabActive =
 					activeSession.inputMode === 'ai' &&
 					!activeSession.activeFileTabId &&
@@ -1604,60 +1796,38 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				if (isAiChatTabActive) {
 					if (ctx.isTabShortcut(e, 'toggleReadOnlyMode')) {
 						e.preventDefault();
-						ctx.setSessions((prev: Session[]) =>
-							prev.map((s: Session) => {
-								if (s.id !== activeSession!.id) return s;
-								return {
-									...s,
-									aiTabs: s.aiTabs.map((tab: AITab) =>
-										tab.id === s.activeTabId ? { ...tab, ...toggleReadOnlyModeFields(tab) } : tab
-									),
-								};
-							})
-						);
+						updateActiveSessionAiTab((tab) => ({ ...tab, ...toggleReadOnlyModeFields(tab) }));
 						trackShortcut('toggleReadOnlyMode');
 					}
 					if (ctx.isTabShortcut(e, 'toggleSaveToHistory')) {
 						e.preventDefault();
-						ctx.setSessions((prev: Session[]) =>
-							prev.map((s: Session) => {
-								if (s.id !== activeSession!.id) return s;
-								return {
-									...s,
-									aiTabs: s.aiTabs.map((tab: AITab) =>
-										tab.id === s.activeTabId ? { ...tab, saveToHistory: !tab.saveToHistory } : tab
-									),
-								};
-							})
-						);
+						updateActiveSessionAiTab((tab) => ({ ...tab, saveToHistory: !tab.saveToHistory }));
 						trackShortcut('toggleSaveToHistory');
 					}
 					if (ctx.isTabShortcut(e, 'toggleShowThinking')) {
 						e.preventDefault();
-						ctx.setSessions((prev: Session[]) =>
-							prev.map((s: Session) => {
-								if (s.id !== activeSession!.id) return s;
-								return {
-									...s,
-									aiTabs: s.aiTabs.map((tab: AITab) => {
-										if (tab.id !== s.activeTabId) return tab;
-										if (tab.wizardState?.isActive) {
-											return {
-												...tab,
-												wizardState: {
-													...tab.wizardState,
-													showWizardThinking: !tab.wizardState.showWizardThinking,
-													thinkingContent: !tab.wizardState.showWizardThinking
-														? ''
-														: tab.wizardState.thinkingContent,
-												},
-											};
-										}
-										return { ...tab, ...cycleShowThinkingFields(tab) };
-									}),
-								};
-							})
+						const thinkingTab = activeSession!.aiTabs.find(
+							(tab: AITab) => tab.id === activeSession!.activeTabId
 						);
+						if (thinkingTab?.wizardState?.isActive) {
+							updateActiveSessionAiTab((tab) =>
+								tab.wizardState
+									? {
+											...tab,
+											wizardState: {
+												...tab.wizardState,
+												showWizardThinking: !tab.wizardState.showWizardThinking,
+												thinkingContent: !tab.wizardState.showWizardThinking
+													? ''
+													: tab.wizardState.thinkingContent,
+											},
+										}
+									: tab
+							);
+						} else if (thinkingTab) {
+							// The same write the Thinking pill makes, so a hosted tab's host gets it too.
+							cycleTabThinkingMode(activeSession!.id, thinkingTab.id);
+						}
 						trackShortcut('toggleShowThinking');
 					}
 				}
@@ -1673,80 +1843,48 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					trackShortcut('toggleTabUnread');
 				}
 				// Cmd+Shift+] / Cmd+Shift+[ - Navigate tabs in unified order
-				// Cycles through ALL tab types (AI, file, terminal) via unifiedTabOrder
 				if (ctx.isTabShortcut(e, 'nextTab')) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const result = ctx.navigateToNextUnifiedTab(current, ctx.showUnreadOnly);
-						if (!result) return prev;
-						if (result.type === 'ai' && !isWebDesktop()) {
-							noteDesktopAiTabSelection(current.id, result.id);
-						}
-						return prev.map((s: Session) => (s.id === current.id ? result.session : s));
-					});
+					applyUnifiedTabNavigation((current) =>
+						ctx.navigateToNextUnifiedTab(current, ctx.showUnreadOnly)
+					);
 					trackShortcut('nextTab');
 				}
 				if (ctx.isTabShortcut(e, 'prevTab')) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const result = ctx.navigateToPrevUnifiedTab(current, ctx.showUnreadOnly);
-						if (!result) return prev;
-						if (result.type === 'ai' && !isWebDesktop()) {
-							noteDesktopAiTabSelection(current.id, result.id);
-						}
-						return prev.map((s: Session) => (s.id === current.id ? result.session : s));
-					});
+					applyUnifiedTabNavigation((current) =>
+						ctx.navigateToPrevUnifiedTab(current, ctx.showUnreadOnly)
+					);
 					trackShortcut('prevTab');
 				}
-				// Cmd+Shift+Left / Cmd+Shift+Right - Move the active tab to the first /
-				// last position. Works for ALL tab kinds (AI, file, browser, terminal)
-				// since it reorders unifiedTabOrder directly.
+				// Cmd+Shift+Left / Cmd+Shift+Right - Move active tab to start / end
 				if (ctx.isTabShortcut(e, 'moveTabToStart')) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const updated = moveActiveUnifiedTabToEdge(current, 'start');
-						if (updated === current) return prev;
-						return prev.map((s: Session) => (s.id === current.id ? updated : s));
-					});
+					ctx.setSessions((prev: Session[]) =>
+						mapSessionById(prev, activeSession.id, (current) =>
+							moveActiveUnifiedTabToEdge(current, 'start')
+						)
+					);
 					trackShortcut('moveTabToStart');
 				}
 				if (ctx.isTabShortcut(e, 'moveTabToEnd')) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const updated = moveActiveUnifiedTabToEdge(current, 'end');
-						if (updated === current) return prev;
-						return prev.map((s: Session) => (s.id === current.id ? updated : s));
-					});
+					ctx.setSessions((prev: Session[]) =>
+						mapSessionById(prev, activeSession.id, (current) =>
+							moveActiveUnifiedTabToEdge(current, 'end')
+						)
+					);
 					trackShortcut('moveTabToEnd');
 				}
 				// Cmd+1-9, Cmd+0 - Jump to tab by index in unified order.
-				// In unread-only mode, index into the filtered/visible tabs so Cmd+N matches
-				// the Nth tab currently shown in the tab bar (not the Nth tab overall).
-				// When useCmd0AsLastTab is off, fall back to browser-style mapping:
-				// Cmd+1-8 jump to tabs 1-8, Cmd+9 jumps to the last tab, Cmd+0 is unused.
 				const useCmd0AsLastTab = useSettingsStore.getState().useCmd0AsLastTab;
 				const maxNumberedTab = useCmd0AsLastTab ? 9 : 8;
 				for (let i = 1; i <= maxNumberedTab; i++) {
 					if (ctx.isTabShortcut(e, `goToTab${i}`)) {
 						e.preventDefault();
-						ctx.setSessions((prev: Session[]) => {
-							const current = prev.find((s: Session) => s.id === activeSession.id);
-							if (!current) return prev;
-							const result = ctx.navigateToUnifiedTabByIndex(current, i - 1, ctx.showUnreadOnly);
-							if (!result) return prev;
-							if (result.type === 'ai' && !isWebDesktop()) {
-								noteDesktopAiTabSelection(current.id, result.id);
-							}
-							return prev.map((s: Session) => (s.id === current.id ? result.session : s));
-						});
+						applyUnifiedTabNavigation((current) =>
+							ctx.navigateToUnifiedTabByIndex(current, i - 1, ctx.showUnreadOnly)
+						);
 						trackShortcut(`goToTab${i}`);
 						break;
 					}
@@ -1754,16 +1892,9 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				const lastTabActionId = useCmd0AsLastTab ? 'goToLastTab' : 'goToTab9';
 				if (ctx.isTabShortcut(e, lastTabActionId)) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const result = ctx.navigateToLastUnifiedTab(current, ctx.showUnreadOnly);
-						if (!result) return prev;
-						if (result.type === 'ai' && !isWebDesktop()) {
-							noteDesktopAiTabSelection(current.id, result.id);
-						}
-						return prev.map((s: Session) => (s.id === current.id ? result.session : s));
-					});
+					applyUnifiedTabNavigation((current) =>
+						ctx.navigateToLastUnifiedTab(current, ctx.showUnreadOnly)
+					);
 					trackShortcut('goToLastTab');
 				}
 			}
@@ -1862,6 +1993,17 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				});
 				if (ctx?.isTabShortcut(probe, 'focusBrowserAddress')) {
 					ctx.mainPanelRef?.current?.focusBrowserAddressBar();
+					return;
+				}
+				// Design Mode toggled while the page has focus. Routed directly, like
+				// Cmd+L, so the overlay guard and the re-dispatch never see it.
+				if (ctx?.isTabShortcut(probe, 'toggleBrowserDesignMode')) {
+					ctx.mainPanelRef?.current?.toggleBrowserDesignMode();
+					// Count it for keyboard mastery, as the window path does.
+					const mastery = ctx.recordShortcutUsage?.('toggleBrowserDesignMode');
+					if (mastery && mastery.newLevel !== null) {
+						ctx.onKeyboardMasteryLevelUp?.(mastery.newLevel);
+					}
 					return;
 				}
 				// Cmd+F arrives here when forwarded from the webview guest. Open the

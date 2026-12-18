@@ -273,6 +273,22 @@ describe('the run tracker', () => {
 		expect(many.tail[0]).toBe('line 30');
 		expect(many.tail.at(-1)).toBe(`line ${AUTO_RUN_TAIL_LINES + 29}`);
 	});
+
+	it('adds one tail line per tool call that starts, and none for its finish or for reasoning', () => {
+		const run = replay([
+			{
+				kind: 'tool',
+				at: 1,
+				processId: 'p',
+				toolName: 'Read',
+				state: { status: 'running', input: { file_path: '/w/src/a.ts' } },
+			},
+			{ kind: 'tool', at: 2, processId: 'p', toolName: 'Read', state: { status: 'completed' } },
+			{ kind: 'thinking', at: 3, processId: 'p', text: 'Now the tests' },
+		]);
+		expect(run.tail).toHaveLength(1);
+		expect(run.tail[0]).toMatch(/^Read .*a\.ts$/);
+	});
 });
 
 describe('validateAutoRunLaunch', () => {
@@ -330,6 +346,46 @@ describe('validateAutoRunLaunch', () => {
 		expect(
 			validateAutoRunLaunch({ documents: [{ file: '/p/a.md' }], loop: true, maxLoops: 1.5 })
 		).toMatchObject({ ok: false });
+	});
+
+	it('keeps a per-document mode and set auto-resume fields, and drops the defaults', () => {
+		const documents = [{ file: '/p/a.md' }];
+		expect(
+			validateAutoRunLaunch({
+				documents,
+				taskSelectionMode: 'document',
+				autoResumeOnError: false,
+				autoResumeAfterMin: 5,
+				maxAutoResumes: 2,
+			})
+		).toEqual({
+			ok: true,
+			value: {
+				documents,
+				taskSelectionMode: 'document',
+				autoResumeOnError: false,
+				autoResumeAfterMin: 5,
+				maxAutoResumes: 2,
+			},
+		});
+		expect(
+			validateAutoRunLaunch({ documents, taskSelectionMode: 'task', autoResumeOnError: true })
+		).toEqual({ ok: true, value: { documents } });
+	});
+
+	it('refuses an unknown task selection mode and a bad auto-resume count', () => {
+		const documents = [{ file: '/p/a.md' }];
+		expect(
+			validateAutoRunLaunch({ documents, taskSelectionMode: 'chapter' as never })
+		).toMatchObject({ ok: false, reason: 'Task selection must be "task" or "document".' });
+		expect(validateAutoRunLaunch({ documents, autoResumeAfterMin: 0 })).toMatchObject({
+			ok: false,
+			reason: 'Minutes before auto-resume must be a whole number of 1 or more.',
+		});
+		expect(validateAutoRunLaunch({ documents, maxAutoResumes: 2.5 })).toMatchObject({
+			ok: false,
+			reason: 'Max auto-resumes must be a whole number of 1 or more.',
+		});
 	});
 });
 

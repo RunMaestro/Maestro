@@ -1,15 +1,24 @@
 import { Terminal } from 'lucide-react';
-import type { Theme } from '../../../../../types';
-import type { MaestroCliState } from '../types';
+import { isWebDesktop } from '../../../../../utils/runtimeContext';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useMaestroCliState } from '../hooks';
 
-interface MaestroCliSectionProps {
-	theme: Theme;
-	appVersion: string;
-	maestroCli: MaestroCliState;
-}
+export function MaestroCliSection({ theme, isOpen }: SettingsSectionProps) {
+	// A browser client reaches the host's install over the bridge; installing
+	// the CLI or moving storage is the host desktop's business.
+	const remote = isWebDesktop();
+	const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'unknown';
+	const maestroCli = useMaestroCliState({ isOpen: isOpen && !remote });
 
-export function MaestroCliSection({ theme, appVersion, maestroCli }: MaestroCliSectionProps) {
+	if (remote) {
+		return (
+			<p className="text-xs" style={{ color: theme.colors.textDim }}>
+				CLI installation and storage location are managed on the host desktop.
+			</p>
+		);
+	}
+
 	const {
 		status,
 		statusError,

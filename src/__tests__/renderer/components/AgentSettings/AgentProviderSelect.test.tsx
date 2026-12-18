@@ -16,7 +16,7 @@ describe('AgentProviderSelect', () => {
 	it('lists every provider a user can pick, by display name', () => {
 		render(<AgentProviderSelect theme={theme} value="claude-code" onChange={vi.fn()} />);
 
-		const select = screen.getByRole('combobox', { name: 'Agent Provider' });
+		const select = screen.getByRole('combobox', { name: 'Agent Harness' });
 		expect(select).toHaveValue('claude-code');
 		expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(
 			SUPPORTED_AGENTS.map((agentId) => getAgentDisplayName(agentId))
@@ -73,7 +73,7 @@ describe('AgentProviderSelect', () => {
 				optionLabel={(id) => `${getAgentDisplayName(id)} - carry preview`}
 			/>
 		);
-		expect(screen.getByRole('combobox', { name: 'Agent Provider' })).toBeDisabled();
+		expect(screen.getByRole('combobox', { name: 'Agent Harness' })).toBeDisabled();
 		expect(screen.getByRole('option', { name: 'Codex - carry preview' })).toHaveValue('codex');
 	});
 });

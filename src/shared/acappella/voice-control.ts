@@ -18,7 +18,7 @@
  */
 
 import type { AudioDeviceInfo } from './audio-host';
-import type { VoiceSendWait } from './listen-mode';
+import { VOICE_LISTEN_MODES, type VoiceListenMode, type VoiceSendWait } from './listen-mode';
 import type { VoiceOrigin, VoiceScope } from './protocol';
 import { QUICK_CHAT_VOICE_SCOPE } from './quick-chat-scope';
 import { VOICE_CREDENTIAL_SERVICES, type VoiceCredentialService } from './provider-catalog';
@@ -45,6 +45,7 @@ export type VoiceControlRequest =
 	| { action: 'start'; scope: VoiceScope; paused?: boolean }
 	| { action: 'stop' }
 	| { action: 'listen'; listening: boolean; send?: boolean }
+	| { action: 'listen-mode'; mode: VoiceListenMode }
 	| { action: 'send' }
 	| { action: 'stop-reply' }
 	| { action: 'scope'; scope: VoiceScope }
@@ -67,6 +68,9 @@ export type VoiceControlRequest =
 	| { action: 'disconnect-devices' }
 	| { action: 'discovery'; enabled: boolean }
 	| { action: 'test-connection' }
+	| { action: 'turn-credential-status' }
+	| { action: 'set-turn-credential'; credential: string }
+	| { action: 'clear-turn-credential' }
 	| { action: 'latency' }
 	| { action: 'self-test' }
 	| { action: 'wake-test'; phrase?: string; sensitivity?: number; seconds: number };
@@ -81,6 +85,12 @@ export interface VoiceSessionView {
 	origin: VoiceOrigin;
 	windowId: string | null;
 	listenPaused: boolean;
+	/** Open mic (`hands-free`), Wake word, or Push-to-talk. */
+	listenMode: VoiceListenMode;
+	/** Wake word mode: whether the next request needs no phrase. True in the other modes. */
+	awake: boolean;
+	/** The phrase that wakes the session in Wake word mode. */
+	wakePhrase: string;
 	startedAt: number | null;
 	providerIds: { stt: string; tts: string; brain: string };
 }
@@ -150,6 +160,8 @@ export interface VoiceControlResults {
 	stop: { session: VoiceSessionView | null };
 	/** `applied` is false when there is no live session to gate. */
 	listen: { applied: boolean; listening: boolean };
+	/** `applied` is false when no session was live; the mode is stored either way. */
+	'listen-mode': { applied: boolean; mode: VoiceListenMode };
 	send: { session: VoiceSessionView | null };
 	/** `interrupted` is false when nothing was being spoken. */
 	'stop-reply': { interrupted: boolean };
@@ -176,6 +188,13 @@ export interface VoiceControlResults {
 	'disconnect-devices': Record<string, never>;
 	discovery: { discovery: VoiceDiscoveryView | null };
 	'test-connection': VoiceConnectionTestView;
+	'turn-credential-status': {
+		configured: boolean;
+		keyringAvailable: boolean;
+		legacyPlaintextFallback: boolean;
+	};
+	'set-turn-credential': { configured: boolean };
+	'clear-turn-credential': { configured: boolean };
 	/** `turn` is null when no turn has finished since the app launched. `text` is the breakdown as lines. */
 	latency: { turn: Record<string, unknown> | null; text: string | null };
 	/** `text` is the report as lines, the form a bug report pastes. */
@@ -212,6 +231,9 @@ export function voiceControlActionNeedsVoice(action: VoiceControlAction): boolea
 		case 'revoke-all-devices':
 		case 'disconnect-devices':
 		case 'discovery':
+		case 'turn-credential-status':
+		case 'set-turn-credential':
+		case 'clear-turn-credential':
 		case 'self-test':
 			return false;
 		default:
@@ -286,6 +308,8 @@ export function parseVoiceControlRequest(raw: unknown): VoiceControlRequest | nu
 		case 'revoke-all-devices':
 		case 'disconnect-devices':
 		case 'test-connection':
+		case 'turn-credential-status':
+		case 'clear-turn-credential':
 		case 'latency':
 		case 'self-test':
 			return { action: raw.action };
@@ -300,6 +324,11 @@ export function parseVoiceControlRequest(raw: unknown): VoiceControlRequest | nu
 		case 'listen':
 			return typeof raw.listening === 'boolean'
 				? { action: 'listen', listening: raw.listening, send: raw.send === true }
+				: null;
+		case 'listen-mode':
+			return typeof raw.mode === 'string' &&
+				(VOICE_LISTEN_MODES as readonly string[]).includes(raw.mode)
+				? { action: 'listen-mode', mode: raw.mode as VoiceListenMode }
 				: null;
 		case 'wait':
 			if (raw.waitMs === null) return { action: 'wait', waitMs: null };
@@ -351,6 +380,10 @@ export function parseVoiceControlRequest(raw: unknown): VoiceControlRequest | nu
 			return typeof raw.enabled === 'boolean'
 				? { action: 'discovery', enabled: raw.enabled }
 				: null;
+		case 'set-turn-credential': {
+			const credential = nonEmptyString(raw.credential);
+			return credential ? { action: 'set-turn-credential', credential } : null;
+		}
 		case 'wake-test': {
 			const seconds =
 				typeof raw.seconds === 'number' && Number.isFinite(raw.seconds)

@@ -11,18 +11,19 @@
  * `TOKEN_SPEED_PEAK_MIN_BUCKET_MS` of call time; see `shared/tokenSpeed.ts` for why.
  */
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
 import { format } from 'date-fns';
 import type { Theme } from '../../types';
 import {
 	TOKEN_SPEED_PEAK_MIN_BUCKET_MS,
+	tokenSliceEnd,
 	type TokenSpeedGranularity,
 	type TokenSpeedGroup,
 	type TokenSpeedPoint,
 	type TokenSpeedStats as SpeedStats,
 	type TokenSpeedSummary,
 } from '../../../shared/tokenSpeed';
-import { formatNumber, formatTokensPerSecond } from '../../../shared/formatters';
+import { formatHourOfDay, formatNumber, formatTokensPerSecond } from '../../../shared/formatters';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { MultiLineChart, type LineSeries } from '../widgets';
 import { SegmentedControl } from '../ui/SegmentedControl';
@@ -30,9 +31,9 @@ import { SortableTh } from '../ui/SortableTh';
 import { useTableSort } from '../../hooks/ui/useTableSort';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
 import { ChartErrorBoundary } from './ChartErrorBoundary';
-import { ChartTooltip } from './ChartTooltip';
 import { TokenSpeedCards } from './TokenSpeedCards';
 import { getSeriesColor } from './chartUtils';
+import { VerticalBarChart, type VerticalBarItem } from './primitives';
 
 type SpeedMetric = 'output' | 'input' | 'total';
 
@@ -64,23 +65,31 @@ function rateOrGap(value: number, calls: number): number | null {
 	return calls > 0 && value > 0 ? value : null;
 }
 
-function sliceLabel(startMs: number, granularity: TokenSpeedGranularity): string {
+/**
+ * Label for one timeline slice. A day, hour or month names itself; a week names
+ * its span ("Nov 10-16", "Oct 27 - Nov 2"), so a weekly bar is never read as a
+ * single day. `span` also spells out a day's weekday for tooltips.
+ */
+export function formatTokenSlice(
+	startMs: number,
+	granularity: TokenSpeedGranularity,
+	{ span = false }: { span?: boolean } = {}
+): string {
 	switch (granularity) {
 		case 'hour':
 			return format(startMs, 'EEE h a');
 		case 'day':
-			return format(startMs, 'MMM d');
-		case 'week':
-			return `Wk ${format(startMs, 'MMM d')}`;
+			return format(startMs, span ? 'EEE, MMM d' : 'MMM d');
+		case 'week': {
+			// Last day of the week: the next slice's start, minus one millisecond.
+			const lastDay = tokenSliceEnd(startMs, 'week') - 1;
+			return format(startMs, 'MMM') === format(lastDay, 'MMM')
+				? `${format(startMs, 'MMM d')}-${format(lastDay, 'd')}`
+				: `${format(startMs, 'MMM d')} - ${format(lastDay, 'MMM d')}`;
+		}
 		case 'month':
 			return format(startMs, 'MMM yyyy');
 	}
-}
-
-function hourLabel(hour: number): string {
-	if (hour === 0) return '12a';
-	if (hour === 12) return '12p';
-	return hour < 12 ? `${hour}a` : `${hour - 12}p`;
 }
 
 /** Index a set of points by slice start, for aligning series to one x axis. */
@@ -131,7 +140,7 @@ export const TokenSpeedStats = memo(function TokenSpeedStats({
 
 	const starts = useMemo(() => speed.timeline.map((p) => p.startMs), [speed.timeline]);
 	const xLabels = useMemo(
-		() => starts.map((ms) => sliceLabel(ms, speed.granularity)),
+		() => starts.map((ms) => formatTokenSlice(ms, speed.granularity)),
 		[starts, speed.granularity]
 	);
 	const fmt = formatTokensPerSecond;
@@ -196,9 +205,9 @@ export const TokenSpeedStats = memo(function TokenSpeedStats({
 						Token Speed
 					</h3>
 					<p className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-						Tokens per second of API call time, from request sent to response finished. A peak is
-						the fastest single model-hour with {TOKEN_SPEED_PEAK_MIN_BUCKET_MS / 60_000}+ minutes of
-						calls.
+						Tokens per second of API call time, from request sent to response finished, per{' '}
+						{speed.granularity}. A peak is the fastest single model-hour (one model&apos;s calls in
+						one clock hour) with {TOKEN_SPEED_PEAK_MIN_BUCKET_MS / 60_000}+ minutes of calls.
 					</p>
 				</div>
 				<SegmentedControl
@@ -294,6 +303,8 @@ interface HourOfDayBarsProps {
 	color: string;
 }
 
+const HOUR_AXIS_TICKS = [0, 6, 12, 18, 23].map((h) => ({ label: formatHourOfDay(h) }));
+
 /** Average speed per local clock hour; empty hours keep their slot so 24 bars always line up. */
 const HourOfDayBars = memo(function HourOfDayBars({
 	hours,
@@ -302,12 +313,18 @@ const HourOfDayBars = memo(function HourOfDayBars({
 	theme,
 	color,
 }: HourOfDayBarsProps) {
-	const [hovered, setHovered] = useState<{ hour: number; x: number; y: number } | null>(null);
-	const values = hours.map((h) => avgOf(h, metric));
-	const max = Math.max(...values, 0);
+	const values = useMemo(() => hours.map((h) => avgOf(h, metric)), [hours, metric]);
 	const measured = values.filter((v) => v > 0);
 	const fastest = measured.length ? values.indexOf(Math.max(...measured)) : -1;
 	const slowest = measured.length ? values.indexOf(Math.min(...measured)) : -1;
+	const items = useMemo<VerticalBarItem[]>(
+		() =>
+			values.map((v, hour) => ({
+				key: String(hour),
+				segments: [{ value: v, color }],
+			})),
+		[values, color]
+	);
 
 	return (
 		<div data-testid="token-speed-by-hour">
@@ -317,49 +334,32 @@ const HourOfDayBars = memo(function HourOfDayBars({
 				</h4>
 				{fastest >= 0 && (
 					<span className="text-xs" style={{ color: theme.colors.textDim }}>
-						Fastest {hourLabel(fastest)} ({formatTokensPerSecond(values[fastest])}), slowest{' '}
-						{hourLabel(slowest)} ({formatTokensPerSecond(values[slowest])})
+						Fastest {formatHourOfDay(fastest)} ({formatTokensPerSecond(values[fastest])}), slowest{' '}
+						{formatHourOfDay(slowest)} ({formatTokensPerSecond(values[slowest])})
 					</span>
 				)}
 			</div>
-			<div className="flex items-end gap-0.5 h-28">
-				{values.map((v, hour) => (
-					<div
-						key={hour}
-						className="flex-1 h-full flex flex-col justify-end min-w-0"
-						onMouseEnter={(e) => setHovered({ hour, x: e.clientX, y: e.clientY })}
-						onMouseMove={(e) => setHovered({ hour, x: e.clientX, y: e.clientY })}
-						onMouseLeave={() => setHovered(null)}
-					>
-						<div
-							className="w-full rounded-t-sm transition-opacity"
-							style={{
-								height: `${max > 0 ? (v / max) * 100 : 0}%`,
-								minHeight: v > 0 ? 2 : 0,
-								backgroundColor: color,
-								opacity: hovered && hovered.hour !== hour ? 0.5 : 1,
-							}}
-						/>
-					</div>
-				))}
-			</div>
-			<div className="flex justify-between mt-1 text-2xs" style={{ color: theme.colors.textDim }}>
-				{[0, 6, 12, 18, 23].map((h) => (
-					<span key={h}>{hourLabel(h)}</span>
-				))}
-			</div>
-			{hovered && (
-				<ChartTooltip anchor={{ x: hovered.x, y: hovered.y }} theme={theme}>
-					<div className="font-semibold mb-1">
-						{hourLabel(hovered.hour)} - {hourLabel((hovered.hour + 1) % 24)}
-					</div>
-					<div>Average: {formatTokensPerSecond(avgOf(hours[hovered.hour], metric))} tok/s</div>
-					<div>
-						Peak model-hour: {formatTokensPerSecond(peakOf(hours[hovered.hour], metric))} tok/s
-					</div>
-					<div>Calls: {formatNumber(hours[hovered.hour].calls)}</div>
-				</ChartTooltip>
-			)}
+			<VerticalBarChart
+				items={items}
+				theme={theme}
+				ariaLabel={`${metricLabel} speed by hour of day`}
+				height={112}
+				minBarPx={2}
+				inactiveOpacity={1}
+				dimOthersOpacity={0.5}
+				barRoundedClassName="rounded-t-sm"
+				axisTicks={HOUR_AXIS_TICKS}
+				renderTooltip={(hour) => (
+					<>
+						<div className="font-semibold mb-1">
+							{formatHourOfDay(hour)} - {formatHourOfDay((hour + 1) % 24)}
+						</div>
+						<div>Average: {formatTokensPerSecond(avgOf(hours[hour], metric))} tok/s</div>
+						<div>Peak model-hour: {formatTokensPerSecond(peakOf(hours[hour], metric))} tok/s</div>
+						<div>Calls: {formatNumber(hours[hour].calls)}</div>
+					</>
+				)}
+			/>
 		</div>
 	);
 });
@@ -384,9 +384,21 @@ const SPEED_COLUMNS: ReadonlyArray<{ key: SpeedColumn; label: string; title: str
 	{ key: 'avgInputTps', label: 'Avg In', title: 'Average input tokens per second' },
 	{ key: 'avgOutputTps', label: 'Avg Out', title: 'Average output tokens per second' },
 	{ key: 'avgTotalTps', label: 'Avg Total', title: 'Average input + output tokens per second' },
-	{ key: 'peakInputTps', label: 'Peak In', title: 'Fastest call, input tokens per second' },
-	{ key: 'peakOutputTps', label: 'Peak Out', title: 'Fastest call, output tokens per second' },
-	{ key: 'peakTotalTps', label: 'Peak Total', title: 'Fastest call, total tokens per second' },
+	{
+		key: 'peakInputTps',
+		label: 'Peak In',
+		title: 'Fastest model-hour, input tokens per second',
+	},
+	{
+		key: 'peakOutputTps',
+		label: 'Peak Out',
+		title: 'Fastest model-hour, output tokens per second',
+	},
+	{
+		key: 'peakTotalTps',
+		label: 'Peak Total',
+		title: 'Fastest model-hour, input + output tokens per second',
+	},
 ];
 
 const defaultDirectionFor = (key: SpeedColumn) => (key === 'label' ? 'asc' : 'desc');

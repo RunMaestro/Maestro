@@ -155,6 +155,18 @@ async function resolveDownloadedEntry(id: NativeRuntimeId): Promise<string | nul
 	}
 }
 
+/**
+ * What to hand {@link importNativeRuntimeEntry} for a runtime in another process:
+ * the downloaded entry when there is one, else the package name. The same
+ * choice the loader makes for this process, so a host process imports the
+ * bytes the loader validated here.
+ */
+export async function nativeRuntimeImportSpecifier(id: NativeRuntimeId): Promise<string> {
+	const descriptor = getNativeRuntime(id);
+	if (!descriptor) throw new Error(`Unknown native runtime: ${id}`);
+	return (await resolveDownloadedEntry(id)) ?? descriptor.moduleId;
+}
+
 /** In-flight and settled loads, so a second caller does not dlopen twice. */
 const loaded = new Map<NativeRuntimeId, Promise<unknown>>();
 

@@ -12,8 +12,9 @@ import {
 	Pencil,
 	ImageIcon,
 	Merge,
+	Languages,
 } from 'lucide-react';
-import type { Theme, QueuedItem, QueuedItemEditPatch } from '../types';
+import type { Theme, QueuedItem, ModalSaveOutcome, QueuedItemEditPatch } from '../types';
 import type {
 	BusyTabSummary,
 	ForceSendEligibility,
@@ -27,6 +28,7 @@ import {
 	getSteerTitle,
 } from '../utils/executionQueue';
 import { safeClipboardWrite } from '../utils/clipboard';
+import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { displayImageSrc } from '../utils/sessionImageSrc';
 import { formatNumber } from '../../shared/formatters';
 import { Modal, ModalFooter } from './ui/Modal';
@@ -36,12 +38,17 @@ import { QueuedItemEditModal } from './QueuedItemEditModal';
 import { QueuedMergeConfirmModal } from './QueuedMergeConfirmModal';
 import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
+import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
 import { queuedTurnPills } from '../utils/providerTabSessions';
 import { MiniBadge } from './ui/MiniBadge';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
+import { DispatchCallbackCard } from './DispatchCallbackCard';
+import { parseDispatchCallbackPrompt } from '../../shared/dispatchCallbackCard';
 import { useIsHeldRetryItem } from '../stores/retryStore';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useEventListener } from '../hooks/utils/useEventListener';
+import { useOptionalContentFits } from '../hooks/ui/useOptionalLabelFits';
 import { useUIStore } from '../stores/uiStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import {
@@ -85,7 +92,11 @@ interface QueuedItemsListProps {
 	onTogglePauseQueuedItem?: (itemId: string) => void;
 	// Edit a queued message's prompt text and attached images. Only wired for
 	// message items (commands have no image attachments).
-	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => void;
+	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
+	// What the edit modal offers beyond the text: the message's model/effort, and
+	// adding images. Both default on; a group chat turns the first off.
+	editTurnSettings?: boolean;
+	editImages?: boolean;
 	// Fold a queued message into the message drawn directly above it.
 	onMergeQueuedItem?: (itemId: string) => void;
 	onReorderItems?: (fromIndex: number, toIndex: number) => void;
@@ -113,6 +124,14 @@ interface QueuedItemsListProps {
 	// Reuses the same lightbox as history/staged images; pass 'history' source so
 	// the images are read-only (navigable, no delete).
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
+	// Why every item waits, shown under the separator (an agent still moved onto a host).
+	waitingNote?: React.ReactNode;
+	// Open the context translation review a held item waits on (`QueuedItem.translationHold`).
+	// The card's button is the toast-free way to it.
+	onReviewTranslation?: (item: QueuedItem) => void;
+	// True only where Studio renders a replacement queue surface (ExecutionQueueIndicator).
+	// Surfaces without a replacement (e.g. Group Chat) keep this false so queued cards stay visible.
+	hideInStudio?: boolean;
 }
 
 /**
@@ -132,6 +151,8 @@ export const QueuedItemsList = memo(
 		onRemoveQueuedItem,
 		onTogglePauseQueuedItem,
 		onEditQueuedItem,
+		editTurnSettings,
+		editImages,
 		onMergeQueuedItem,
 		onReorderItems,
 		activeTabId,
@@ -142,6 +163,9 @@ export const QueuedItemsList = memo(
 		getForceSendContext,
 		shortcutEnabled = true,
 		onOpenLightbox,
+		waitingNote,
+		onReviewTranslation,
+		hideInStudio = false,
 	}: QueuedItemsListProps) => {
 		// Filter to only show items for the active tab if activeTabId is provided
 		const filteredQueue = activeTabId
@@ -184,15 +208,27 @@ export const QueuedItemsList = memo(
 		const removeConfirmButtonRef = useRef<HTMLButtonElement>(null);
 		const forceSendConfirmButtonRef = useRef<HTMLButtonElement>(null);
 
-		// A queued item can be dispatched or removed while its edit modal is open
-		// (or while this list is unmounted). Drop the id once the item leaves the
-		// queue so the modal closes instead of lingering as dead state.
+		// The item the open edit modal edits, captured when it opened (as the Execution
+		// Queue browser does). A queued item can be dispatched or removed while its
+		// modal is open, even while a save waits on a host: the modal stays open with
+		// what the person typed, and its Save says the message left the queue.
+		const liveEditItem = editItemId
+			? filteredQueue.find((item) => item.id === editItemId)
+			: undefined;
+		const [editTarget, setEditTarget] = useState<QueuedItem | null>(null);
+		if (liveEditItem && editTarget !== liveEditItem) setEditTarget(liveEditItem);
+		else if (!editItemId && editTarget) setEditTarget(null);
+		const editItem = liveEditItem ?? (editTarget?.id === editItemId ? editTarget : undefined);
+
+		// An id whose item left the queue (or while this list is unmounted) before
+		// its modal opened is dead state: drop it.
 		//
 		// This checks the WHOLE queue, not this tab's slice: "Edit Last Queued
 		// Message" can target a message on another tab and switch to it, and
 		// clearing on the filtered list would race that switch and cancel the open.
 		// Not being on this tab means "not visible yet", not "gone".
-		const editItemMissing = !!editItemId && !executionQueue.some((item) => item.id === editItemId);
+		const editItemMissing =
+			!!editItemId && !editItem && !executionQueue.some((item) => item.id === editItemId);
 		useEffect(() => {
 			if (editItemMissing) setEditItemId(null);
 		}, [editItemMissing, setEditItemId]);
@@ -270,7 +306,6 @@ export const QueuedItemsList = memo(
 			}
 			for (let i = filteredQueue.length - 1; i >= 0; i--) {
 				const item = filteredQueue[i];
-				if (item.forceParallel) continue;
 				// Ask the shared helper, not the busy-tab shape of it. The old test
 				// skipped any item with an idle target and nothing else running -
 				// exactly the case where force send is ALWAYS allowed - so the
@@ -310,7 +345,12 @@ export const QueuedItemsList = memo(
 		return (
 			<>
 				{/* QUEUED separator */}
-				<div className="mx-6 my-3 flex items-center gap-3">
+				{/* `data-queued-list="studio-replaced"` is set only when the host
+				    surface provides Studio's replacement queue strip above the composer. */}
+				<div
+					className="mx-6 my-3 flex items-center gap-3"
+					data-queued-list={hideInStudio ? 'studio-replaced' : ''}
+				>
 					<div className="flex-1 h-px" style={{ backgroundColor: theme.colors.border }} />
 					<span
 						className="text-xs font-bold tracking-wider"
@@ -320,21 +360,34 @@ export const QueuedItemsList = memo(
 					</span>
 					<div className="flex-1 h-px" style={{ backgroundColor: theme.colors.border }} />
 				</div>
+				{waitingNote && (
+					<div
+						className="mx-6 mb-2 text-xs select-text"
+						style={{ color: theme.colors.textDim }}
+						data-testid="queued-waiting-note"
+					>
+						{waitingNote}
+					</div>
+				)}
 
 				{/* Queued items (wrapped so drop-indicator lines align to the cards) */}
-				<div className={`mx-6 ${QUEUE_PROSE_SCOPE}`}>
+				<div
+					className={`mx-6 ${QUEUE_PROSE_SCOPE}`}
+					data-queued-list={hideInStudio ? 'studio-replaced' : ''}
+				>
 					<style>{proseStyles}</style>
 					{filteredQueue.map((item, index) => {
-						// Ask for eligibility whenever a handler is wired and the item is
-						// not already flagged to run in parallel. `forcedParallelEnabled` is
-						// deliberately NOT a gate here: it is one of the inputs the shared
+						// Ask for eligibility whenever a handler is wired. `forcedParallelEnabled`
+						// is deliberately NOT a gate here: it is one of the inputs the shared
 						// helper weighs, and gating on it up front hid the button in every
 						// case where force send is allowed without it - jumping the queue
-						// order, or releasing a held item on an otherwise idle agent.
+						// order, or releasing a held item on an otherwise idle agent. Nor is
+						// `forceParallel`: that stamp says how the item runs once it is sent,
+						// not that it was sent. A forced message still waiting in the queue
+						// is exactly the one the user wants out, and the Execution Queue
+						// modal already offers it.
 						const forceSendContext =
-							onForceSendQueuedItem && getForceSendContext && !item.forceParallel
-								? getForceSendContext(item)
-								: null;
+							onForceSendQueuedItem && getForceSendContext ? getForceSendContext(item) : null;
 						// Same rule as the Execution Queue modal, deliberately - see
 						// shouldOfferForceSend for why a busy target tab hides the button
 						// rather than dimming it.
@@ -413,6 +466,11 @@ export const QueuedItemsList = memo(
 									}
 									onMergeUp={canMergeUp ? () => setMergeConfirmId(item.id) : undefined}
 									onRequestRemove={() => setQueueRemoveConfirmId(item.id)}
+									onReviewTranslation={
+										onReviewTranslation && item.translationHold
+											? () => onReviewTranslation(item)
+											: undefined
+									}
 								/>
 							</React.Fragment>
 						);
@@ -445,6 +503,7 @@ export const QueuedItemsList = memo(
 						theme={theme}
 						title="Remove Queued Message?"
 						priority={MODAL_PRIORITIES.CONFIRM}
+						portal
 						onClose={() => setQueueRemoveConfirmId(null)}
 						width={448}
 						initialFocusRef={removeConfirmButtonRef}
@@ -472,6 +531,9 @@ export const QueuedItemsList = memo(
 						title="Force Send Message?"
 						headerIcon={<Hammer className="w-5 h-5" style={{ color: theme.colors.warning }} />}
 						priority={MODAL_PRIORITIES.CONFIRM}
+						// The queue renders inside the Main Panel. In place, a phone drew
+						// this card under the composer with its buttons hidden behind it.
+						portal
 						onClose={() => setForceSendConfirmId(null)}
 						width={448}
 						initialFocusRef={forceSendConfirmButtonRef}
@@ -525,20 +587,16 @@ export const QueuedItemsList = memo(
 				)}
 
 				{/* Edit queued message modal */}
-				{editItemId &&
-					onEditQueuedItem &&
-					(() => {
-						const editItem = filteredQueue.find((item) => item.id === editItemId);
-						if (!editItem) return null;
-						return (
-							<QueuedItemEditModal
-								item={editItem}
-								theme={theme}
-								onClose={() => setEditItemId(null)}
-								onSave={(patch) => onEditQueuedItem(editItem.id, patch)}
-							/>
-						);
-					})()}
+				{editItem && onEditQueuedItem && (
+					<QueuedItemEditModal
+						item={editItem}
+						theme={theme}
+						onClose={() => setEditItemId(null)}
+						onSave={(patch) => onEditQueuedItem(editItem.id, patch)}
+						showTurnSettings={editTurnSettings}
+						allowImages={editImages}
+					/>
+				)}
 			</>
 		);
 	}
@@ -590,6 +648,8 @@ interface QueuedItemRowProps {
 	onMergeUp?: () => void;
 	onRequestRemove: () => void;
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
+	/** Open the translation review this item is held on. Absent when it is not held on one. */
+	onReviewTranslation?: () => void;
 }
 
 function QueuedItemRow({
@@ -621,6 +681,7 @@ function QueuedItemRow({
 	onMergeUp,
 	onRequestRemove,
 	onOpenLightbox,
+	onReviewTranslation,
 }: QueuedItemRowProps) {
 	// Whether the inline thumbnail strip for attached images is expanded. Queued
 	// cards are compact, so images stay collapsed behind a click-to-expand toggle.
@@ -642,12 +703,21 @@ function QueuedItemRow({
 	const isWaitingForConnection = !!item.waitingForConnection;
 	const isAwaitingConsult = !!item.awaitingConsult;
 	const isHeldForRetry = useIsHeldRetryItem(item.id);
+	const translationHold = item.translationHold;
 	const displayText = isCommand ? (item.command ?? '') : (item.text ?? '');
+	// A dispatch callback that reached a busy tab waits here like any message, but
+	// it is the same `[Maestro dispatch callback]` text the transcript draws as a
+	// compact result card. Draw it the same way, so the result looks the same
+	// whether the tab was idle or mid-turn when it came back.
+	const dispatchCallback = useMemo(
+		() => (isCommand ? null : parseDispatchCallbackPrompt(item.text ?? '')),
+		[isCommand, item.text]
+	);
 	const hiddenChars = Math.max(0, displayText.length - QUEUE_PREVIEW_CHARS);
 	// Only collapse when collapsing actually buys back screen: a message that is a
 	// line or two over the preview costs more in toggle chrome than it saves, so it
-	// renders in full with no toggle at all.
-	const isLongMessage = hiddenChars >= QUEUE_COLLAPSE_MIN_HIDDEN_CHARS;
+	// renders in full with no toggle at all. The callback card has its own expand.
+	const isLongMessage = !dispatchCallback && hiddenChars >= QUEUE_COLLAPSE_MIN_HIDDEN_CHARS;
 	const visibleText =
 		isLongMessage && !isExpanded
 			? displayText.substring(0, QUEUE_PREVIEW_CHARS) + '...'
@@ -656,6 +726,78 @@ function QueuedItemRow({
 	// markdown stack.
 	const showMarkdown = !isCommand && renderMarkdown;
 	const accent = isCommand ? theme.colors.success : theme.colors.accent;
+
+	// Review Translation, Force Send and Steer: the footer's left group, or a row
+	// of their own when they do not fit beside the icon cluster (see the footer).
+	const leadingControls = (
+		<>
+			{onReviewTranslation && (
+				<button
+					onClick={onReviewTranslation}
+					className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
+					style={{
+						backgroundColor: theme.colors.warning + '33',
+						color: theme.colors.warning,
+					}}
+					title={`${translationHold?.reason ?? ''} Opens the review; accepting it sends this message.`.trim()}
+					data-testid="queued-review-translation"
+				>
+					<Languages className="w-3.5 h-3.5" />
+					Review Translation
+				</button>
+			)}
+			{showForceSendButton && (
+				<button
+					onClick={onForceSend}
+					aria-disabled={!canForceSend}
+					className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
+					style={{
+						backgroundColor: theme.colors.warning + (canForceSend ? '33' : '15'),
+						color: theme.colors.warning,
+						opacity: canForceSend ? 1 : 0.5,
+					}}
+					title={forceSendTitle}
+				>
+					<Hammer className="w-3.5 h-3.5" />
+					Force Send
+				</button>
+			)}
+			{showSteerButton && (
+				// A styled tooltip, not `title=`: a dimmed Steer button reads as broken
+				// unless its reason shows as soon as the pointer lands on it, and the
+				// native tooltip waits about a second and often never appears.
+				<HoverTooltip theme={theme} label={steerTitle} maxWidth={320}>
+					<button
+						onClick={canSteer ? onSteer : undefined}
+						aria-disabled={!canSteer}
+						aria-label={canSteer || !steerTitle ? 'Steer' : `Steer: ${steerTitle}`}
+						className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
+						style={{
+							backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
+							color: theme.colors.accent,
+							opacity: canSteer ? 1 : 0.5,
+						}}
+					>
+						<Navigation className="w-3.5 h-3.5" />
+						Steer
+					</button>
+				</HoverTooltip>
+			)}
+		</>
+	);
+	const footerRef = useRef<HTMLDivElement>(null);
+	const controlsFitOneRow = useOptionalContentFits(footerRef, {
+		contentKey: [
+			onReviewTranslation,
+			showForceSendButton,
+			showSteerButton,
+			onMergeUp,
+			onEdit,
+			onTogglePause,
+		]
+			.map((shown) => (shown ? 1 : 0))
+			.join(''),
+	});
 
 	return (
 		<div
@@ -686,10 +828,22 @@ function QueuedItemRow({
 				{/* Drag handle - only show when draggable */}
 				{canDrag && <QueueDragHandle theme={theme} visible={showDragReady || showGrabbed} />}
 
-				{(isPaused || isWaitingForConnection || isAwaitingConsult || isHeldForRetry) && (
+				{(isPaused ||
+					isWaitingForConnection ||
+					isAwaitingConsult ||
+					isHeldForRetry ||
+					translationHold) && (
 					<div className={`flex items-center gap-1.5 ${canDrag ? 'pl-4 mb-1.5' : 'mb-1.5'}`}>
 						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
 						{isPaused && <MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />}
+						{translationHold && (
+							<MiniBadge
+								label="NEEDS TRANSLATION REVIEW"
+								theme={theme}
+								color={theme.colors.warning}
+								title={translationHold.reason}
+							/>
+						)}
 						{isWaitingForConnection && (
 							<MiniBadge
 								label="WAITING FOR CONNECTION"
@@ -708,10 +862,20 @@ function QueuedItemRow({
 						)}
 					</div>
 				)}
+				{/* Why it is held, in words: with toasts off, this card is the only place it shows. */}
+				{translationHold && (
+					<div
+						className={`text-xs mb-1.5 select-text ${canDrag ? 'pl-4' : ''}`}
+						style={{ color: theme.colors.textDim }}
+						data-testid="queued-translation-hold-reason"
+					>
+						{translationHold.reason}
+					</div>
+				)}
 
 				{/* Item content */}
 				<div
-					className={`text-sm break-words ${showMarkdown ? '' : 'whitespace-pre-wrap'} ${canDrag ? 'pl-4' : ''}`}
+					className={`text-sm break-words ${showMarkdown || dispatchCallback ? '' : 'whitespace-pre-wrap'} ${canDrag ? 'pl-4' : ''}`}
 					style={{ color: theme.colors.textMain }}
 				>
 					{isCommand && (
@@ -729,12 +893,14 @@ function QueuedItemRow({
 							</span>
 						</span>
 					)}
+					{dispatchCallback && <DispatchCallbackCard parsed={dispatchCallback} theme={theme} />}
 					{!isCommand &&
+						!dispatchCallback &&
 						(showMarkdown ? (
 							<MarkdownRenderer
 								content={visibleText}
 								theme={theme}
-								onCopy={(text) => void safeClipboardWrite(text)}
+								onCopy={copyTextWithFlash}
 								chatLineBreaks
 								chatMath
 							/>
@@ -825,60 +991,42 @@ function QueuedItemRow({
 					</div>
 				)}
 
-				{/* Bottom footer: Force Send anchored bottom-left, control
-				    buttons anchored bottom-right (always visible), model/effort
-				    pills centered between them. mt-auto pushes the row to the
-				    bottom of the flex column. The three-column grid is what puts
-				    the pills on the card's true center line the way the finished
-				    turn's pills sit on the message's: the outer columns are equal
-				    1fr tracks, so the middle one stays centered no matter how wide
-				    the Force Send button or the control cluster gets, and nothing
-				    overlaps the way an absolutely-positioned center would. */}
+				{/* Bottom footer: the leading controls (Review Translation, Force Send,
+				    Steer) on the left, the icon cluster on the right, the turn's pills
+				    centered between them. mt-auto pushes the row to the bottom of the
+				    flex column. The three-column grid is what puts the pills on the
+				    card's true center line the way the finished turn's pills sit on
+				    the message's. When the card is too narrow for all three groups,
+				    the controls keep their width and the pills give way: off center
+				    first, then dropped (FittingPillRow).
+
+				    When even the controls do not fit one row (Review Translation
+				    beside Force Send or Steer on a narrow card), the leading controls
+				    move to a wrapping row of their own above the footer, so the icon
+				    cluster never leaves the card. Measured, not a breakpoint: which
+				    controls show varies per card and the font size is a setting. */}
+				{!controlsFitOneRow && (
+					<div
+						className={`mt-auto pt-2 flex flex-wrap items-center gap-2 ${canDrag ? 'pl-4' : ''}`}
+					>
+						{leadingControls}
+					</div>
+				)}
 				<div
-					className={`mt-auto pt-2 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 ${canDrag ? 'pl-4' : ''}`}
+					ref={footerRef}
+					className={`${controlsFitOneRow ? 'mt-auto pt-2' : 'pt-1.5'} gap-2 ${FITTING_PILL_GRID} ${canDrag ? 'pl-4' : ''}`}
 				>
 					<div className="flex items-center gap-2 min-w-0">
-						{showForceSendButton && (
-							<button
-								onClick={onForceSend}
-								aria-disabled={!canForceSend}
-								className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
-								style={{
-									backgroundColor: theme.colors.warning + (canForceSend ? '33' : '15'),
-									color: theme.colors.warning,
-									opacity: canForceSend ? 1 : 0.5,
-								}}
-								title={forceSendTitle}
-							>
-								<Hammer className="w-3.5 h-3.5" />
-								Force Send
-							</button>
-						)}
-						{showSteerButton && (
-							<button
-								onClick={canSteer ? onSteer : undefined}
-								aria-disabled={!canSteer}
-								className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
-								style={{
-									backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
-									color: theme.colors.accent,
-									opacity: canSteer ? 1 : 0.5,
-								}}
-								title={steerTitle}
-							>
-								<Navigation className="w-3.5 h-3.5" />
-								Steer
-							</button>
-						)}
+						{controlsFitOneRow && leadingControls}
 					</div>
 
 					{/* What this item will actually run under. The queue can sit through
 					    any number of model/effort changes, so naming the frozen values
 					    here is the only way the user can tell which pending message is
 					    on the big model. Same pills the finished turn gets. */}
-					<div className="flex items-center justify-center gap-1 min-w-0">
-						<TurnSettingPills theme={theme} {...queuedTurnPills(item.turnSettings)} />
-					</div>
+					<FittingPillRow>
+						<TurnSettingPills theme={theme} providerLast {...queuedTurnPills(item.turnSettings)} />
+					</FittingPillRow>
 
 					<div className="flex items-center justify-end gap-1">
 						{/* Merge into the message above */}

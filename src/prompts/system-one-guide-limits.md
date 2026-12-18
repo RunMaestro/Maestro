@@ -75,7 +75,7 @@ INCOMPLETE s1 rank: 250/320 candidates judged; 1 request(s) failed (...) Unjudge
 | 1       | `yes`: no, or uncertain inside `--band`. `pick`, `rate`: under `--min-confidence`. Never a failure. |
 | 2       | The command line or the request is wrong.                                                           |
 | 3, 4, 5 | The Maestro desktop app is not running, is too old for the verb, or did not answer in time.         |
-| 6       | Refused: System One is off, or the budget is spent. Go on without it.                               |
+| 8       | Refused: System One is off, or the budget is spent. Go on without it.                               |
 | 7       | No answer: the engine failed, or a `rank` or `batch` is INCOMPLETE.                                 |
 
 ## Where the output goes
@@ -90,4 +90,4 @@ The answer goes to standard output. The engine line goes to standard error. So `
 
 ## When System One is off
 
-A verb then refuses with a message that starts `System One is off`, names the switch, and exits 6: no engine is chosen, the engine has not passed its Test, the user switched off agent use, or switched it off for this agent. None of these is yours to change. Do the work without System One.
+A verb then refuses with a message that starts `System One is off`, names the switch, and exits 8: no engine is chosen, the engine has not passed its Test, the user switched off agent use, or switched it off for this agent. None of these is yours to change. Do the work without System One.

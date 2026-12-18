@@ -29,6 +29,7 @@ vi.mock('../../../../main/stores/getters', () => ({
 	getSettingsStore: () => ({
 		get: (key: string) => (key === 'statsCollectionEnabled' ? state.statsEnabled : undefined),
 	}),
+	getLiveSessions: () => [{ id: 'agent-1', name: 'Archer' }],
 }));
 vi.mock('../../../../main/stats/singleton', async () => {
 	const decisions = await import('../../../../main/stats/s1-decisions');
@@ -407,6 +408,34 @@ describe.skipIf(!canLoadNodeSqlite())('the System One decision ledger', () => {
 			expect(page.entries).toHaveLength(SYSTEM_ONE_LEDGER_DEFAULT_LIMIT);
 			expect(page.total).toBe(SYSTEM_ONE_LEDGER_DEFAULT_LIMIT + 5);
 			expect(readSystemOneLedger({ limit: 3 }).entries).toHaveLength(3);
+		});
+
+		it('narrows by text over every record in the window, not only the first page', () => {
+			const now = Date.now();
+			recordSystemOneDecision(
+				decision({
+					taskId: 'agent:ask',
+					agentId: 'agent-1',
+					startedAt: now - 2 * DAY_MS,
+					input: JSON.stringify({
+						state: 'secret body',
+						questions: { ask: noul('Is this email urgent?') },
+					}),
+				})
+			);
+			for (let i = 0; i < 5; i++) recordSystemOneDecision(decision({ startedAt: now - i }));
+
+			const byQuestion = readSystemOneLedger({ text: 'EMAIL', limit: 2 });
+			expect(byQuestion.total).toBe(1);
+			expect(byQuestion.entries.map((entry) => entry.taskId)).toEqual(['agent:ask']);
+			// The agent's name comes from the live agents, not the record.
+			expect(readSystemOneLedger({ text: 'archer' }).total).toBe(1);
+			// The saved state is never searched.
+			expect(readSystemOneLedger({ text: 'secret body' }).total).toBe(0);
+			// A text match past the limit still counts toward the total.
+			const gates = readSystemOneLedger({ text: 'cue gate', limit: 2 });
+			expect(gates.entries).toHaveLength(2);
+			expect(gates.total).toBe(5);
 		});
 
 		it('rejects a query it cannot read, with the reason', () => {

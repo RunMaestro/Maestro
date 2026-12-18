@@ -7,11 +7,17 @@ import type { ProcessManager } from '../process-manager';
 import type { ProcessListenerDependencies, ToolExecution } from './types';
 import type { CallUsage } from '../../shared/types';
 import type { SteeringResultFrame } from '../../shared/chatSteering';
+import type { CodexTransport } from '../../shared/codexTransport';
+import type { ModelRefusal } from '../../shared/modelRefusal';
 
 /** Coalesce thinking chunks for this long before flushing to the renderer. */
 const THINKING_CHUNK_FLUSH_INTERVAL_MS = 50;
 /** Hard cap on buffered thinking chunk size - flush early if exceeded. */
 const THINKING_CHUNK_FLUSH_SIZE = 8 * 1024;
+/** Coalesce process:stderr chunks for one frame before flushing to the renderer. */
+const STDERR_FLUSH_INTERVAL_MS = 16;
+/** Hard cap on buffered process:stderr size - flush early if exceeded. */
+const STDERR_FLUSH_SIZE = 64 * 1024;
 
 /**
  * Best-effort lifecycle string for a tool execution (running / completed /
@@ -46,13 +52,30 @@ export function setupForwardingListeners(
 		safeSend('process:slash-commands', sessionId, slashCommands);
 	});
 
+	// The model the provider reported the turn runs on
+	processManager.on('served-model', (sessionId: string, model: string) => {
+		safeSend('process:served-model', sessionId, model);
+	});
+
+	// The turn ended with the model refusing it
+	processManager.on('model-refusal', (sessionId: string, refusal: ModelRefusal) => {
+		safeSend('process:model-refusal', sessionId, refusal);
+	});
+
 	// Per-session thinking-chunk buffers. Streaming reasoning can arrive at
 	// per-character granularity; coalescing them into ~50ms windows cuts IPC
 	// volume dramatically without changing observable behavior - the renderer
 	// already appends each chunk to a running buffer.
+	// Answer text, reasoning and retry notices are buffered apart: a chunk of another kind flushes
+	// the buffer first, so the flags sent with each batch are true for all of it (R58).
 	const thinkingBuffers = new Map<
 		string,
-		{ content: string; timer: ReturnType<typeof setTimeout> | null }
+		{
+			content: string;
+			answer: boolean;
+			retryNotice: boolean;
+			timer: ReturnType<typeof setTimeout> | null;
+		}
 	>();
 
 	const flushThinking = (sessionId: string) => {
@@ -65,39 +88,58 @@ export function setupForwardingListeners(
 		const content = entry.content;
 		thinkingBuffers.delete(sessionId);
 		if (content) {
-			safeSend('process:thinking-chunk', sessionId, content);
+			if (entry.retryNotice) safeSend('process:thinking-chunk', sessionId, content, false, true);
+			else if (entry.answer) safeSend('process:thinking-chunk', sessionId, content, true);
+			else safeSend('process:thinking-chunk', sessionId, content);
 		}
 	};
 
 	// Handle thinking/streaming content chunks from AI agents
 	// Emitted when agents produce partial text events (isPartial: true)
 	// Renderer decides whether to display based on tab's showThinking setting
-	processManager.on('thinking-chunk', (sessionId: string, content: string) => {
-		if (!content) return;
-		let entry = thinkingBuffers.get(sessionId);
-		if (!entry) {
-			entry = { content: '', timer: null };
-			thinkingBuffers.set(sessionId, entry);
-		}
-		entry.content += content;
+	processManager.on(
+		'thinking-chunk',
+		(sessionId: string, content: string, answer?: boolean, retryNotice?: boolean) => {
+			if (!content) return;
+			const isAnswer = answer === true;
+			const isRetryNotice = retryNotice === true;
+			let entry = thinkingBuffers.get(sessionId);
+			if (entry && (entry.answer !== isAnswer || entry.retryNotice !== isRetryNotice)) {
+				flushThinking(sessionId);
+				entry = undefined;
+			}
+			if (!entry) {
+				entry = { content: '', answer: isAnswer, retryNotice: isRetryNotice, timer: null };
+				thinkingBuffers.set(sessionId, entry);
+			}
+			entry.content += content;
 
-		if (entry.content.length >= THINKING_CHUNK_FLUSH_SIZE) {
-			flushThinking(sessionId);
-			return;
-		}
+			if (entry.content.length >= THINKING_CHUNK_FLUSH_SIZE) {
+				flushThinking(sessionId);
+				return;
+			}
 
-		if (!entry.timer) {
-			entry.timer = setTimeout(() => flushThinking(sessionId), THINKING_CHUNK_FLUSH_INTERVAL_MS);
+			if (!entry.timer) {
+				entry.timer = setTimeout(() => flushThinking(sessionId), THINKING_CHUNK_FLUSH_INTERVAL_MS);
+			}
 		}
-	});
+	);
 
 	// Flush pending thinking content the moment the agent finishes a turn so
 	// the final tail isn't held back by the 50ms timer.
 	processManager.on('query-complete', (sessionId: string) => {
 		flushThinking(sessionId);
+		flushStderr(sessionId);
 	});
 	processManager.on('exit', (sessionId: string) => {
 		flushThinking(sessionId);
+		flushStderr(sessionId);
+	});
+	processManager.on('command-exit', (sessionId: string) => {
+		flushStderr(sessionId);
+	});
+	processManager.on('agent-error', (sessionId: string) => {
+		flushStderr(sessionId);
 	});
 
 	// Per-call usage feeds only the Throughput Gauge's live reading. Sent at once,
@@ -129,9 +171,16 @@ export function setupForwardingListeners(
 			});
 		}
 
-		// Broadcast to web clients for UX parity with desktop thinking stream
+		// Broadcast to legacy non-bridge web clients for UX parity with desktop thinking stream
 		const webServer = getWebServer();
-		if (webServer) {
+		if (
+			webServer &&
+			(typeof webServer.hasNonBridgeClients === 'function'
+				? webServer.hasNonBridgeClients()
+				: typeof webServer.getWebClientCount === 'function'
+					? webServer.getWebClientCount() > 0
+					: true)
+		) {
 			const baseSessionId = sessionId.replace(REGEX_AI_SUFFIX, '');
 			const tabIdMatch = sessionId.match(REGEX_AI_TAB_ID);
 			const tabId = tabIdMatch ? tabIdMatch[1] : '';
@@ -160,10 +209,61 @@ export function setupForwardingListeners(
 	processManager.on('steering-verdict', (sessionId: string, verdict: SteeringResultFrame) => {
 		safeSend('process:steering-verdict', sessionId, verdict);
 	});
+	processManager.on('codex-transport', (sessionId: string, transport: CodexTransport) => {
+		safeSend('process:codex-transport', sessionId, transport);
+	});
+
+	// Per-session stderr leading + trailing coalescing buffers (16ms / 64 KB).
+	// The first chunk when no burst timer is active ships immediately (0ms latency),
+	// while follow-up chunks within the 16ms window coalesce into a single trailing
+	// send and flush early before `command-exit`, `exit`, `query-complete`, and
+	// `agent-error` (this module registers ahead of data/error/exit listeners).
+	const stderrBuffers = new Map<
+		string,
+		{ content: string; timer: ReturnType<typeof setTimeout> | null }
+	>();
+
+	const flushStderr = (sessionId: string) => {
+		const entry = stderrBuffers.get(sessionId);
+		if (!entry) return;
+		if (entry.timer) {
+			clearTimeout(entry.timer);
+			entry.timer = null;
+		}
+		const content = entry.content;
+		stderrBuffers.delete(sessionId);
+		if (content) {
+			safeSend('process:stderr', sessionId, content);
+		}
+	};
 
 	// Handle stderr separately from runCommand (for clean command execution)
 	processManager.on('stderr', (sessionId: string, data: string) => {
-		safeSend('process:stderr', sessionId, data);
+		if (!data) return;
+		const entry = stderrBuffers.get(sessionId);
+		if (!entry) {
+			// Leading edge: deliver the first stderr chunk immediately, then open a
+			// 16ms trailing coalescing window so stderr storms collapse into one IPC.
+			safeSend('process:stderr', sessionId, data);
+			const nextEntry: { content: string; timer: ReturnType<typeof setTimeout> | null } = {
+				content: '',
+				timer: null,
+			};
+			nextEntry.timer = setTimeout(() => {
+				nextEntry.timer = null;
+				const trailing = nextEntry.content;
+				stderrBuffers.delete(sessionId);
+				if (trailing) {
+					safeSend('process:stderr', sessionId, trailing);
+				}
+			}, STDERR_FLUSH_INTERVAL_MS);
+			stderrBuffers.set(sessionId, nextEntry);
+			return;
+		}
+		entry.content += data;
+		if (entry.content.length >= STDERR_FLUSH_SIZE) {
+			flushStderr(sessionId);
+		}
 	});
 
 	// NOTE: `command-exit` is deliberately NOT forwarded here. It has to be sent

@@ -10,9 +10,9 @@ import {
 } from '../../../hooks/input/useMentionPicker';
 import { getAgentIcon } from '../../../constants/agentIcons';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
-import { useSshRemoteNames } from '../../../hooks/remote/useSshRemoteNames';
-import { SshRemotePill } from '../../ui/SshRemotePill';
-import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
+import { AgentModePill } from '../../SessionList/AgentModePill';
+import { selectSessionById, useSessionStore } from '../../../stores/sessionStore';
+import { ComposerPopoverFrame, ComposerPopoverRow } from './ComposerPopoverFrame';
 
 interface AtMentionPopoverProps {
 	isOpen: boolean;
@@ -68,6 +68,21 @@ const EMPTY_LABELS: Record<MentionCategory, string> = {
 const NO_OTHER_AGENTS_LABEL =
 	'No other agents available - open another agent in the Left Bar to consult it.';
 
+/**
+ * An agent row's mode: the target agent's own `LOCAL` / `REMOTE` / `HOSTED` pill, the one the Left
+ * Bar and header draw for it, so the picker shows mode exactly as they do.
+ */
+const MentionAgentModePill = memo(function MentionAgentModePill({
+	theme,
+	sessionId,
+}: {
+	theme: Theme;
+	sessionId: string;
+}) {
+	const session = useSessionStore(selectSessionById(sessionId));
+	return session ? <AgentModePill theme={theme} session={session} /> : null;
+});
+
 const ZERO_COUNTS: Record<MentionCategory, number> = {
 	all: 0,
 	files: 0,
@@ -96,10 +111,6 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 	inputRef,
 	showCategoryBar = true,
 }: AtMentionPopoverProps) {
-	// Resolved before the early return (hooks can't sit behind a conditional).
-	// One shared, cached lookup labels every SSH row in the list.
-	const sshRemoteNames = useSshRemoteNames();
-
 	// The picker stays mounted while open (even with zero rows) so the category
 	// bar and empty-state row remain visible - it never silently collapses.
 	if (!isOpen || isTerminalMode) {
@@ -143,175 +154,161 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 		category === 'agents' && !filter ? NO_OTHER_AGENTS_LABEL : EMPTY_LABELS[category];
 
 	return (
-		<div
-			className="absolute bottom-full left-4 right-4 mb-1 rounded-lg overflow-hidden z-50 select-none"
-			style={elevatedSurfaceStyle(theme)}
-		>
-			{/* Category bar: Left/Right cycle these; each shows its live count. */}
-			{showCategoryBar && (
-				<div
-					className="flex items-stretch border-b text-xs"
-					style={{ borderColor: theme.colors.border }}
-				>
-					{MENTION_CATEGORY_CYCLE.map((cat) => {
-						const isActive = cat === category;
-						return (
-							<button
-								type="button"
-								key={cat}
-								onClick={() => selectCategory(cat)}
-								className="flex-1 px-2 py-1.5 flex items-center justify-center gap-1 transition-colors"
-								style={{
-									backgroundColor: isActive ? theme.colors.bgActivity : 'transparent',
-									color: isActive ? theme.colors.textMain : theme.colors.textDim,
-									fontWeight: isActive ? 600 : 400,
-									borderBottom: isActive
-										? `2px solid ${theme.colors.accent}`
-										: '2px solid transparent',
-								}}
-							>
-								<span>{CATEGORY_LABELS[cat]}</span>
-								<span
-									className="text-2xs px-1 rounded"
+		<ComposerPopoverFrame
+			theme={theme}
+			className="left-4 right-4 mb-1 z-50 select-none"
+			listClassName="overflow-y-auto max-h-[max(84px,min(14rem,calc(var(--maestro-viewport-height,100dvh)-var(--maestro-top-inset,0px)-265px)))] sm:max-h-56 scrollbar-thin"
+			header={
+				showCategoryBar && (
+					<div
+						className="flex items-stretch border-b text-xs"
+						style={{ borderColor: theme.colors.border }}
+					>
+						{MENTION_CATEGORY_CYCLE.map((cat) => {
+							const isActive = cat === category;
+							return (
+								<button
+									type="button"
+									key={cat}
+									onClick={() => selectCategory(cat)}
+									className="flex-1 px-2 min-h-[40px] sm:min-h-0 py-1.5 flex items-center justify-center gap-1 transition-colors"
 									style={{
-										backgroundColor: isActive ? `${theme.colors.accent}30` : 'transparent',
-										color: isActive ? theme.colors.accent : theme.colors.textDim,
-										opacity: safeCounts[cat] === 0 ? 0.4 : 1,
+										backgroundColor: isActive ? theme.colors.bgActivity : 'transparent',
+										color: isActive ? theme.colors.textMain : theme.colors.textDim,
+										fontWeight: isActive ? 600 : 400,
+										borderBottom: isActive
+											? `2px solid ${theme.colors.accent}`
+											: '2px solid transparent',
 									}}
 								>
-									{safeCounts[cat]}
-								</span>
-							</button>
-						);
-					})}
-				</div>
-			)}
-
-			<div className="overflow-y-auto max-h-56 scrollbar-thin">
-				{items.length === 0 ? (
-					<div
-						className="px-3 py-3 text-sm italic text-center"
-						style={{ color: theme.colors.textDim }}
-					>
-						{emptyLabel}
-						{filter && <span className="opacity-70"> matching &quot;{filter}&quot;</span>}
-					</div>
-				) : (
-					items.map((item, idx) => {
-						const isSelected = idx === selectedIndex;
-						const rowStyle = {
-							backgroundColor: isSelected ? theme.colors.bgActivity : 'transparent',
-							'--tw-ring-color': theme.colors.accent,
-							color: theme.colors.textMain,
-						} as React.CSSProperties;
-
-						// Agent or group row (positive discriminant narrows to the
-						// agent-suggestion shape, exposing toolType/displayText).
-						if (item.kind === 'agent' || item.kind === 'group') {
-							const isGroup = item.kind === 'group';
-							return (
-								<button
-									type="button"
-									key={`${item.kind}-${item.value}-${idx}`}
-									ref={(el) => (itemRefs.current[idx] = el)}
-									className={`w-full px-3 py-2 text-left text-sm flex items-center gap-2 ${isSelected ? 'ring-1 ring-inset' : ''}`}
-									style={rowStyle}
-									onClick={() => acceptItem(item)}
-									onMouseEnter={() => setSelectedIndex?.(idx)}
-								>
-									{isGroup ? (
-										<Users
-											className="w-3.5 h-3.5 flex-shrink-0"
-											style={{ color: theme.colors.accent }}
-										/>
-									) : (
-										<span className="w-4 flex-shrink-0 text-center leading-none">
-											{getAgentIcon(item.toolType ?? '')}
-										</span>
-									)}
-									<span className="flex-1 truncate font-medium">{item.displayText}</span>
-									{/* Where the message will actually run. No pill means local -
-									    the same convention the Left Bar and header use. */}
-									{!isGroup && item.isSshRemote && (
-										<SshRemotePill
-											remoteName={
-												item.sshRemoteId ? sshRemoteNames.get(item.sshRemoteId) : undefined
-											}
-											className="max-w-[140px]"
-										/>
-									)}
-									{!isGroup && item.toolType && (
-										<span className="text-2xs opacity-50 flex-shrink-0">
-											{getAgentDisplayName(item.toolType)}
-										</span>
-									)}
-									{/* Groups expand into their members on accept, so say how many
-									    agents the row is about to insert. */}
-									{isGroup && (
-										<span className="text-2xs opacity-50 flex-shrink-0">
-											{item.memberSessionIds?.length ?? 0}{' '}
-											{item.memberSessionIds?.length === 1 ? 'agent' : 'agents'}
-										</span>
-									)}
+									<span>{CATEGORY_LABELS[cat]}</span>
 									<span
-										className="text-3xs px-1 py-0.5 rounded flex-shrink-0 uppercase tracking-wide"
+										className="text-2xs px-1 rounded"
 										style={{
-											backgroundColor: isGroup
-												? `${theme.colors.accent}30`
-												: `${theme.colors.textDim}25`,
-											color: isGroup ? theme.colors.accent : theme.colors.textDim,
+											backgroundColor: isActive ? `${theme.colors.accent}30` : 'transparent',
+											color: isActive ? theme.colors.accent : theme.colors.textDim,
+											opacity: safeCounts[cat] === 0 ? 0.4 : 1,
 										}}
 									>
-										{isGroup ? 'group' : 'agent'}
+										{safeCounts[cat]}
 									</span>
 								</button>
 							);
-						}
+						})}
+					</div>
+				)
+			}
+		>
+			{items.length === 0 ? (
+				<div
+					className="px-3 py-3 text-sm italic text-center"
+					style={{ color: theme.colors.textDim }}
+				>
+					{emptyLabel}
+					{filter && <span className="opacity-70"> matching &quot;{filter}&quot;</span>}
+				</div>
+			) : (
+				items.map((item, idx) => {
+					const isSelected = idx === selectedIndex;
 
-						// File or directory row (positive discriminant narrows to the
-						// file-suggestion shape, exposing fullPath/source).
-						if (item.kind === 'file' || item.kind === 'directory') {
-							const IconComponent = item.kind === 'directory' ? Folder : File;
-							return (
-								<button
-									type="button"
-									key={`${item.kind}-${item.value}-${idx}`}
-									ref={(el) => (itemRefs.current[idx] = el)}
-									className={`w-full px-3 py-2 text-left text-sm font-mono flex items-center gap-2 ${isSelected ? 'ring-1 ring-inset' : ''}`}
-									style={rowStyle}
-									onClick={() => acceptItem(item)}
-									onMouseEnter={() => setSelectedIndex?.(idx)}
-								>
-									<IconComponent
+					// Agent or group row (positive discriminant narrows to the
+					// agent-suggestion shape, exposing toolType/displayText).
+					if (item.kind === 'agent' || item.kind === 'group') {
+						const isGroup = item.kind === 'group';
+						return (
+							<ComposerPopoverRow
+								key={`${item.kind}-${item.value}-${idx}`}
+								buttonRef={(el) => (itemRefs.current[idx] = el)}
+								theme={theme}
+								isSelected={isSelected}
+								className="px-3 min-h-[44px] sm:min-h-0 py-2 text-sm flex items-center gap-2"
+								onClick={() => acceptItem(item)}
+								onMouseEnter={() => setSelectedIndex?.(idx)}
+							>
+								{isGroup ? (
+									<Users
 										className="w-3.5 h-3.5 flex-shrink-0"
-										style={{
-											color:
-												item.kind === 'directory' ? theme.colors.warning : theme.colors.textDim,
-										}}
+										style={{ color: theme.colors.accent }}
 									/>
-									<span className="flex-1 truncate">{item.fullPath}</span>
-									{item.source === 'autorun' && (
-										<span
-											className="text-3xs px-1 py-0.5 rounded flex-shrink-0"
-											style={{
-												backgroundColor: `${theme.colors.accent}30`,
-												color: theme.colors.accent,
-											}}
-										>
-											Auto Run
-										</span>
-									)}
-									<span className="text-2xs opacity-40 flex-shrink-0">
-										{item.kind === 'directory' ? 'folder' : 'file'}
+								) : (
+									<span className="w-4 flex-shrink-0 text-center leading-none">
+										{getAgentIcon(item.toolType ?? '')}
 									</span>
-								</button>
-							);
-						}
+								)}
+								<span className="flex-1 truncate font-medium">{item.displayText}</span>
+								{!isGroup && item.targetSessionId && (
+									<MentionAgentModePill theme={theme} sessionId={item.targetSessionId} />
+								)}
+								{!isGroup && item.toolType && (
+									<span className="text-2xs opacity-50 flex-shrink-0">
+										{getAgentDisplayName(item.toolType)}
+									</span>
+								)}
+								{/* Groups expand into their members on accept, so say how many
+								    agents the row is about to insert. */}
+								{isGroup && (
+									<span className="text-2xs opacity-50 flex-shrink-0">
+										{item.memberSessionIds?.length ?? 0}{' '}
+										{item.memberSessionIds?.length === 1 ? 'agent' : 'agents'}
+									</span>
+								)}
+								<span
+									className="text-3xs px-1 py-0.5 rounded flex-shrink-0 uppercase tracking-wide"
+									style={{
+										backgroundColor: isGroup
+											? `${theme.colors.accent}30`
+											: `${theme.colors.textDim}25`,
+										color: isGroup ? theme.colors.accent : theme.colors.textDim,
+									}}
+								>
+									{isGroup ? 'group' : 'agent'}
+								</span>
+							</ComposerPopoverRow>
+						);
+					}
 
-						return null;
-					})
-				)}
-			</div>
-		</div>
+					// File or directory row (positive discriminant narrows to the
+					// file-suggestion shape, exposing fullPath/source).
+					if (item.kind === 'file' || item.kind === 'directory') {
+						const IconComponent = item.kind === 'directory' ? Folder : File;
+						return (
+							<ComposerPopoverRow
+								key={`${item.kind}-${item.value}-${idx}`}
+								buttonRef={(el) => (itemRefs.current[idx] = el)}
+								theme={theme}
+								isSelected={isSelected}
+								className="px-3 min-h-[44px] sm:min-h-0 py-2 text-sm font-mono flex items-center gap-2"
+								onClick={() => acceptItem(item)}
+								onMouseEnter={() => setSelectedIndex?.(idx)}
+							>
+								<IconComponent
+									className="w-3.5 h-3.5 flex-shrink-0"
+									style={{
+										color: item.kind === 'directory' ? theme.colors.warning : theme.colors.textDim,
+									}}
+								/>
+								<span className="flex-1 truncate">{item.fullPath}</span>
+								{item.source === 'autorun' && (
+									<span
+										className="text-3xs px-1 py-0.5 rounded flex-shrink-0"
+										style={{
+											backgroundColor: `${theme.colors.accent}30`,
+											color: theme.colors.accent,
+										}}
+									>
+										Auto Run
+									</span>
+								)}
+								<span className="text-2xs opacity-40 flex-shrink-0">
+									{item.kind === 'directory' ? 'folder' : 'file'}
+								</span>
+							</ComposerPopoverRow>
+						);
+					}
+
+					return null;
+				})
+			)}
+		</ComposerPopoverFrame>
 	);
 });

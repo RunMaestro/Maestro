@@ -22,6 +22,12 @@ export interface ProjectedTab {
 	name?: string | null;
 	starred?: boolean;
 	state?: 'idle' | 'busy';
+	/** A headless host's live turn start (`withLiveTabState`). */
+	thinkingStartTime?: number;
+	/** A desktop host's own retry holds the tab's failed turn (`AITabRecord.retryPending`). */
+	retryPending?: boolean;
+	/** Entry ids a delete removed from the tab (`AITabRecord.deletedEntryIds`). */
+	deletedEntryIds?: string[];
 	hasUnread?: boolean;
 	usageStats?: unknown;
 	createdAt?: number;
@@ -73,6 +79,9 @@ const TAB_FIELDS: ReadonlyArray<keyof ProjectedTab> = [
 	'name',
 	'starred',
 	'state',
+	'thinkingStartTime',
+	'retryPending',
+	'deletedEntryIds',
 	'hasUnread',
 	'usageStats',
 	'createdAt',

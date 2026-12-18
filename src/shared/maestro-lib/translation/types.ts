@@ -164,6 +164,11 @@ export interface TranslationVersionSupport {
 	minVersion: string;
 	/** Schema versions exercised by synthetic cases, not native resume certification. */
 	testedVersions: readonly string[];
+	/**
+	 * Only the tested versions have a schema mapping: any other version blocks instead of
+	 * warning as untested. For a provider whose native schema is pinned, not versioned.
+	 */
+	exactVersionsOnly?: boolean;
 }
 
 export interface TranslationDirection {
@@ -312,6 +317,11 @@ export interface TranslationStageContext {
 	/** Must journal ownership BEFORE any provider mutation. */
 	recordIntent(mapping: TranslationTabMapping): Promise<void>;
 	codex?: TranslationRpc;
+	/**
+	 * The destination agent's selected model. A Grok `summary.json` requires
+	 * `current_model_id`; the source model is never copied and none is invented.
+	 */
+	destinationModel?: string;
 }
 
 export interface TranslationRpc {

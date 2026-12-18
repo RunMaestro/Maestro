@@ -1,5 +1,6 @@
 import { Check, FileText } from 'lucide-react';
 import type { Theme } from '../../../../../types';
+import { getStatusForeground } from '../../../../../../shared/colorContrast';
 
 interface DirectoryStatusPanelProps {
 	theme: Theme;
@@ -61,7 +62,10 @@ export function DirectoryStatusPanel({
 							className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0"
 							style={{ backgroundColor: theme.colors.success }}
 						>
-							<Check className="w-5 h-5" style={{ color: 'white' }} />
+							<Check
+								className="w-5 h-5"
+								style={{ color: getStatusForeground(theme.colors, 'success') }}
+							/>
 						</div>
 						<div>
 							<p className="font-medium" style={{ color: theme.colors.textMain }}>

@@ -86,6 +86,11 @@ export interface AudioPipelineSession {
 	getState(): VoiceSessionState;
 	/** Barge-in: cancels the speech run and keeps the floor. False when nothing was speaking. */
 	interrupt(source?: InterruptSource): boolean;
+	/**
+	 * Whether speech may cut a reply off. False while a Wake word session is
+	 * waiting for its phrase: the room is not talking to it. Absent means yes.
+	 */
+	acceptsVoiceBargeIn?(): boolean;
 }
 
 export interface AudioPipelineOptions {
@@ -393,6 +398,12 @@ export class AudioPipeline {
 	 * cancelled.
 	 */
 	private handleDuplex(result: VadFrameResult): void {
+		// Asleep in Wake word mode: not even a duck. The phrase, once the recogniser
+		// has it, is what interrupts (the session does that itself).
+		if (this.options.session.acceptsVoiceBargeIn?.() === false) {
+			if (this.ducked) this.setDuck(false);
+			return;
+		}
 		// The session accepts this only when Force Send is on and delivery was
 		// acknowledged. The same pre-roll replay preserves the first word.
 		if (this.lastState === 'dispatching' && result.event?.type === 'speech-start') {

@@ -10,7 +10,7 @@ The gauge is an [Encore Feature](/encore-features), off by default. It ships as 
 
 ## Where it floats
 
-In the desktop app, the gauge is its own desktop-level window. It floats over every app, on every Space (full-screen apps included), and across monitors, so it stays in view when Maestro is minimized or behind another window. It appears without taking focus, so whatever you are typing keeps the keyboard. Drag it anywhere and resize it from its edges; it remembers where you leave it and comes back there, moved onto a connected display if that monitor is gone.
+In the desktop app, the gauge is its own desktop-level window. It floats over every app, on every desktop and across monitors, so it stays in view when Maestro is minimized or behind another window. It appears over a full-screen app only when it is shown while that app is in front, and leaves full-screen spaces again once you switch to another space. It appears without taking focus, so whatever you are typing keeps the keyboard. Drag it anywhere and resize it from its edges; it remembers where you leave it and comes back there, moved onto a connected display if that monitor is gone.
 
 In a browser attached through [Remote Control](/remote-control), the gauge is a card that floats inside the Maestro page instead.
 

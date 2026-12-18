@@ -3,10 +3,16 @@ import type { ActiveTabInfo, QuickAction } from '../types';
 import { editClipboardImage } from '../../ImageAnnotator/editClipboardImage';
 import { requestEditLastQueuedMessage } from '../../../services/editQueuedMessage';
 import { requestSteerSend } from '../../../services/chatSteering';
+import { requestHoldSend } from '../../../hooks/input/useInputKeyDown';
 import { useGroupChatStore } from '../../../stores/groupChatStore';
+import { openConfirmModal, useModalStore } from '../../../stores/modalStore';
+import { notifyToast } from '../../../stores/notificationStore';
+import { isWebDesktop } from '../../../utils/runtimeContext';
+import { getProviderProfileConfig } from '../../../../shared/providerProfiles';
 
 interface BuildFeatureCommandsArgs {
 	activeSession: Session | undefined;
+	activeGroupChatId?: string | null;
 	/** Resolved active tab type; AI-context commands only apply when this is 'ai'. */
 	activeTabType?: ActiveTabInfo['activeTabType'];
 	canSummarizeActiveTab?: boolean;
@@ -58,7 +64,9 @@ interface BuildFeatureCommandsArgs {
 		usageDashboard?: QuickAction['shortcut'];
 		agentSessions?: QuickAction['shortcut'];
 		openMemoryViewer?: QuickAction['shortcut'];
+		switchAccount?: QuickAction['shortcut'];
 		executionQueue?: QuickAction['shortcut'];
+		sendAllDrafts?: QuickAction['shortcut'];
 		editLastQueuedMessage?: QuickAction['shortcut'];
 		steerSend?: QuickAction['shortcut'];
 		openSymphony?: QuickAction['shortcut'];
@@ -80,6 +88,7 @@ function flash(
 
 export function buildFeatureCommands({
 	activeSession,
+	activeGroupChatId,
 	activeTabType,
 	canSummarizeActiveTab,
 	markdownEditMode,
@@ -203,7 +212,51 @@ export function buildFeatureCommands({
 		});
 	}
 
-	if (activeSession) {
+	// Listed even with no drafts, for the reason the queue editor below gives: a
+	// command hunted for by name has to be findable. The review says when it is empty.
+	commands.push({
+		id: 'sendAllDrafts',
+		label: 'Send All Draft Messages',
+		shortcut: shortcuts.sendAllDrafts,
+		subtext: 'Review, edit, send or delete unsent drafts across agents',
+		action: () => {
+			setQuickActionOpen(false);
+			useModalStore.getState().openModal('draftMessages');
+		},
+	});
+
+	if (activeGroupChatId) {
+		// The room's own queue, drawn above its composer. Same two entries and the same
+		// services as a tab's: each routes to the room while one is on screen.
+		const roomQueue = useGroupChatStore.getState().groupChatQueues[activeGroupChatId]?.items ?? [];
+		commands.push(
+			{
+				id: 'editLastQueuedMessage',
+				label: 'Edit Last Queued Message',
+				subtext:
+					roomQueue.length > 0
+						? `Edit the newest of ${roomQueue.length} queued message${
+								roomQueue.length === 1 ? '' : 's'
+							} in this room`
+						: 'Nothing is queued in this room',
+				shortcut: shortcuts.editLastQueuedMessage,
+				action: () => {
+					setQuickActionOpen(false);
+					requestEditLastQueuedMessage();
+				},
+			},
+			{
+				id: 'steerSend',
+				label: 'Steer Running Turn',
+				subtext: 'Send the draft, or the newest queued message, into the round in progress',
+				shortcut: shortcuts.steerSend,
+				action: () => {
+					setQuickActionOpen(false);
+					requestSteerSend();
+				},
+			}
+		);
+	} else if (activeSession) {
 		// Listed even with an empty queue, and deliberately not hidden: a command a
 		// user goes hunting for by name has to be findable, and the service says
 		// which empty it hit ("Nothing queued to edit" vs "Only commands are
@@ -229,8 +282,7 @@ export function buildFeatureCommands({
 		// Listed for every AI-mode agent rather than only a steerable one, for the
 		// same reason as the entry above: the service says why a steer cannot run
 		// (wrong transport, nothing queued), which a hidden entry never could.
-		// Not offered over a group chat, which covers the agent this would act on.
-		if (activeSession.inputMode === 'ai' && !useGroupChatStore.getState().activeGroupChatId) {
+		if (activeSession.inputMode === 'ai') {
 			commands.push({
 				id: 'steerSend',
 				label: 'Steer Running Turn',
@@ -239,6 +291,17 @@ export function buildFeatureCommands({
 				action: () => {
 					setQuickActionOpen(false);
 					requestSteerSend();
+				},
+			});
+			// The Send menu's fourth row. No chord of its own, so the palette is
+			// its only keyboard path.
+			commands.push({
+				id: 'holdSend',
+				label: 'Queue Held',
+				subtext: 'Queue the draft paused; it waits on its card until you resume it',
+				action: () => {
+					setQuickActionOpen(false);
+					requestHoldSend();
 				},
 			});
 		}
@@ -285,6 +348,19 @@ export function buildFeatureCommands({
 		});
 	}
 
+	if (activeSession && getProviderProfileConfig(activeSession.toolType)) {
+		commands.push({
+			id: 'switchAccount',
+			label: 'Switch Provider Account',
+			subtext: `Move ${activeSession.name} onto another signed-in account`,
+			shortcut: shortcuts.switchAccount,
+			action: () => {
+				setQuickActionOpen(false);
+				useModalStore.getState().openModal('accountSwitcher', { sessionId: activeSession.id });
+			},
+		});
+	}
+
 	if (activeTabType === 'ai' && canSummarizeActiveTab && onSummarizeAndContinue) {
 		commands.push({
 			id: 'summarizeAndContinue',
@@ -293,6 +369,29 @@ export function buildFeatureCommands({
 			action: () => {
 				onSummarizeAndContinue();
 				setQuickActionOpen(false);
+			},
+		});
+	}
+
+	// Context: Preview Continuity. Read only, so it is offered for any AI tab that
+	// has an entry to read, with no capability gate: it asks no provider anything.
+	// Opened straight on the modal store (the tab menu does the same), carrying the
+	// tab it was opened for. The palette closes first so it does not take the new
+	// modal's layer down with it.
+	const activeAiTab =
+		activeTabType === 'ai'
+			? activeSession?.aiTabs.find((t) => t.id === activeSession.activeTabId)
+			: undefined;
+	if (activeSession && activeAiTab && (activeAiTab.logs?.length ?? 0) >= 1) {
+		commands.push({
+			id: 'continuityPreview',
+			label: 'Context: Preview Continuity',
+			subtext: 'Read what a continuation of this tab would have to keep (read only)',
+			action: () => {
+				setQuickActionOpen(false);
+				useModalStore
+					.getState()
+					.openModal('continuityPreview', { sessionId: activeSession.id, tabId: activeAiTab.id });
 			},
 		});
 	}
@@ -380,6 +479,49 @@ export function buildFeatureCommands({
 				setQuickActionOpen(false);
 			},
 		});
+		commands.push({
+			id: 'maestro-cue-safety',
+			label: 'Maestro Cue: Safety & Active Overrides',
+			subtext: 'Inspect boundary presets, active overrides, and pending escalations',
+			action: () => {
+				useModalStore.getState().openModal('cueModal', { initialTab: 'safety' });
+				setQuickActionOpen(false);
+			},
+		});
+		if (!isWebDesktop()) {
+			commands.push({
+				id: 'maestro-cue-revert-overrides',
+				label: 'Maestro Cue: Revert All Safety Overrides',
+				subtext: 'Revoke all active policy waivers and return Cue to safe defaults',
+				action: () => {
+					setQuickActionOpen(false);
+					openConfirmModal(
+						'Revoke all active Maestro Cue policy waivers and revert to safe defaults?',
+						async () => {
+							try {
+								const revoked = await window.maestro.cuePolicy.revokeAllWaivers({
+									reason: 'Reverted all overrides from command palette',
+								});
+								notifyToast({
+									color: 'green',
+									title: 'Cue safety overrides reverted',
+									message:
+										revoked.length > 0
+											? `Revoked ${revoked.length} active ${revoked.length === 1 ? 'waiver' : 'waivers'}.`
+											: 'No active waivers to revoke.',
+								});
+							} catch (err) {
+								notifyToast({
+									color: 'red',
+									title: 'Failed to revert Cue overrides',
+									message: err instanceof Error ? err.message : 'Could not revoke waivers.',
+								});
+							}
+						}
+					);
+				},
+			});
+		}
 	}
 
 	if (setAgentRunDashboardOpen) {

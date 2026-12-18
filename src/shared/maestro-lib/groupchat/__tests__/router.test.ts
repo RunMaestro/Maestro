@@ -14,12 +14,15 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { createGroupChatEngine } from '../router';
+import { getAgentDefinition } from '../../providers/definitions';
 import { createGroupChatStore, type GroupChatStore } from '../storage';
 import { createGroupChatTurnMetrics } from '../turn-metrics';
 import { readLog } from '../log';
+import { setMaestroLibLogger } from '../../host';
 import { createSleepTracker } from '../../../sleepTracking';
 import type { SteeringResultFrame } from '../../../chatSteering';
 import type {
+	GroupChatAgentDirectory,
 	GroupChatEventSink,
 	GroupChatLauncher,
 	GroupChatSessionInfo,
@@ -51,7 +54,8 @@ interface Harness {
 
 function createHarness(
 	dir: string,
-	systemPrompts?: Parameters<typeof createGroupChatEngine>[0]['systemPrompts']
+	systemPrompts?: Parameters<typeof createGroupChatEngine>[0]['systemPrompts'],
+	agentOverrides?: Partial<GroupChatAgentDirectory>
 ): Harness {
 	const store = createGroupChatStore({ groupChatsDir: () => dir });
 	const messages: Harness['messages'] = [];
@@ -94,6 +98,7 @@ function createHarness(
 			providerEnvVars: () => undefined,
 			conductorProfile: () => 'a conductor',
 			sshStore: () => null,
+			...agentOverrides,
 		},
 		prompts: {
 			get: (id) =>
@@ -219,6 +224,250 @@ describe('group chat engine', () => {
 			expect(synthesis).toHaveLength(1);
 			expect(synthesis[0].appendSystemPrompt).toBe('MODERATOR SECTIONS');
 			expect(forModerator).toHaveBeenCalledWith({ isSsh: false });
+		});
+	});
+
+	// Every round turn asks for a transport Steer can reach; the spawn plan decides whether the
+	// provider and host have one. The moderator and synthesis are read-only, a participant is not.
+	describe('the steerable transport a round turn asks for', () => {
+		it('asks for one on the moderator, each participant, the synthesis and a recovery', async () => {
+			const chat = await chatWith('Alice');
+			await h.engine.routeUserMessage(chat.id, 'Review the plan', h.launcher);
+			expect(moderatorSpawns().at(-1)?.nativeTurn).toEqual({ permissionMode: 'readonly' });
+
+			const [alice] = await delegateTo(chat.id, 'Alice');
+			const participant = h.spawns.find((s) => s.processId === alice);
+			expect(participant?.nativeTurn).toEqual({ permissionMode: 'full' });
+
+			h.spawns.length = 0;
+			await h.engine.turnEnded(
+				{
+					processId: alice,
+					rawOutput: 'Error: No conversation found with session ID: 1234',
+					text: '',
+				},
+				h.launcher
+			);
+			const recovery = h.spawns.at(-1)!;
+			expect(recovery.processId).toMatch(/-recovery-/);
+			expect(recovery.nativeTurn).toEqual({ permissionMode: 'full' });
+
+			h.spawns.length = 0;
+			await h.engine.turnEnded(
+				{ processId: recovery.processId, text: 'Done.', exitCode: 0 },
+				h.launcher
+			);
+			const synthesis = moderatorSpawns();
+			expect(synthesis).toHaveLength(1);
+			expect(synthesis[0].nativeTurn).toEqual({ permissionMode: 'readonly' });
+		});
+
+		it('carries the model the CLI args resolved', async () => {
+			// The real definition: its model option is what turns `customModel` into a model id.
+			h.launcher.resolveAgent = async (providerId) =>
+				({
+					...getAgentDefinition(providerId)!,
+					available: true,
+					path: '/usr/local/bin/claude',
+					capabilities: {},
+				}) as never;
+			h.sessions.push({
+				id: 'agent-alice',
+				name: 'Alice',
+				toolType: 'claude-code',
+				cwd: dir,
+				customModel: 'claude-opus-4-1',
+			});
+			const chat = await chatWith('Alice');
+
+			const [alice] = await delegateTo(chat.id, 'Alice');
+
+			expect(h.spawns.find((s) => s.processId === alice)?.nativeTurn).toMatchObject({
+				permissionMode: 'full',
+				modelId: 'claude-opus-4-1',
+			});
+		});
+	});
+
+	// The host forwards this line to the System Log Viewer, and to disk with file logging on, so it
+	// may say WHICH env vars a participant runs with and never their values (RC-F07).
+	describe('the participant spawn debug log', () => {
+		const noop = () => {};
+		const debugLines: string[] = [];
+
+		beforeEach(() => {
+			debugLines.length = 0;
+			setMaestroLibLogger({
+				debug: (message) => void debugLines.push(message),
+				info: noop,
+				warn: noop,
+				error: noop,
+			});
+		});
+
+		afterEach(() => {
+			setMaestroLibLogger({ debug: noop, info: noop, warn: noop, error: noop });
+		});
+
+		it('names the custom env vars of a participant and shows none of their values', async () => {
+			const customEnvVars = {
+				NPM_TOKEN: 'npm_synthetic0123456789abcdefghijklmnopqrst',
+				MY_API: 'https://internal.synthetic.invalid/v2?key=synthetic-query-secret',
+				EDITOR: 'vim',
+			};
+			h.sessions.push({
+				id: 'agent-alice',
+				name: 'Alice',
+				toolType: 'claude-code',
+				cwd: dir,
+				customEnvVars,
+			});
+			const chat = await chatWith('Alice');
+
+			const [alice] = await delegateTo(chat.id, 'Alice');
+
+			expect(
+				debugLines.filter((line) => line.startsWith('[GroupChat:Debug] CustomEnvVars:'))
+			).toEqual([
+				`[GroupChat:Debug] CustomEnvVars: ${JSON.stringify({
+					NPM_TOKEN: `[redacted, ${customEnvVars.NPM_TOKEN.length} chars]`,
+					MY_API: `[redacted, ${customEnvVars.MY_API.length} chars]`,
+					EDITOR: '[redacted, 3 chars]',
+				})}`,
+			]);
+			const logged = debugLines.join('\n');
+			for (const value of Object.values(customEnvVars)) expect(logged).not.toContain(value);
+			// Only the log is masked: the process still starts with the real values.
+			expect(h.spawns.find((spawn) => spawn.processId === alice)?.customEnvVars).toEqual(
+				customEnvVars
+			);
+		});
+
+		it('logs an empty record for a participant with no env vars', async () => {
+			const chat = await chatWith('Alice');
+
+			await delegateTo(chat.id, 'Alice');
+
+			expect(debugLines).toContain('[GroupChat:Debug] CustomEnvVars: {}');
+		});
+	});
+
+	describe.each([
+		{ providerId: 'grok', rootKey: 'GROK_HOME' },
+		{ providerId: 'claude-code', rootKey: 'CLAUDE_CONFIG_DIR' },
+	])('$providerId environment selection across a round', ({ providerId, rootKey }) => {
+		const fallbackEnv = { [rootKey]: '/synthetic/fallback-account', FALLBACK_ONLY: 'fallback' };
+		const configuredEnv = { [rootKey]: '/synthetic/config-account', CONFIG_ONLY: 'config' };
+		const selectedEnv = { [rootKey]: '/synthetic/selected-account' };
+		const blankEnv = { [rootKey]: ' \t ', EMPTY_OVERRIDE: '' };
+
+		it.each([
+			{
+				name: 'absent environments inherit the directory fallback',
+				config: undefined,
+				selected: undefined,
+				expected: fallbackEnv,
+				fallback: true,
+			},
+			{
+				name: 'provider config wins over a different directory fallback',
+				config: configuredEnv,
+				selected: undefined,
+				expected: configuredEnv,
+				fallback: false,
+			},
+			{
+				name: 'session environment replaces both provider sources',
+				config: configuredEnv,
+				selected: selectedEnv,
+				expected: selectedEnv,
+				fallback: false,
+			},
+			{
+				name: 'empty session environment removes the configured account',
+				config: configuredEnv,
+				selected: {},
+				expected: {},
+				fallback: false,
+			},
+			{
+				name: 'blank session values remain explicit unsets',
+				config: configuredEnv,
+				selected: blankEnv,
+				expected: blankEnv,
+				fallback: false,
+			},
+			{
+				name: 'empty provider config removes the fallback account',
+				config: {},
+				selected: undefined,
+				expected: {},
+				fallback: false,
+			},
+			{
+				name: 'blank provider values remain explicit unsets',
+				config: blankEnv,
+				selected: undefined,
+				expected: blankEnv,
+				fallback: false,
+			},
+		])('$name', async ({ config, selected, expected, fallback }) => {
+			const providerConfig = vi.fn(() => (config === undefined ? {} : { customEnvVars: config }));
+			const providerEnvVars = vi.fn(() => fallbackEnv);
+			h = createHarness(dir, undefined, { providerConfig, providerEnvVars });
+			h.sessions.push({
+				id: 'agent-alice',
+				name: 'Alice',
+				toolType: providerId,
+				cwd: dir,
+				...(selected === undefined ? {} : { customEnvVars: selected }),
+			});
+			// Seed a synthetic stored identity: Grok moderation admission is still
+			// withheld. This checks router payloads, not native moderation support.
+			const created = await h.store.createGroupChat('Environment room', 'claude-code');
+			const chat = await h.store.updateGroupChat(created.id, {
+				moderatorAgentId: providerId,
+				moderatorConfig: selected === undefined ? {} : { customEnvVars: selected },
+			});
+			await h.engine.spawnModerator(chat);
+			await h.engine.addParticipant(chat.id, 'Alice', providerId);
+
+			await h.engine.routeUserMessage(chat.id, 'Review the plan', h.launcher);
+			expect(h.spawns).toHaveLength(1);
+			await h.engine.turnEnded(
+				{ processId: h.spawns[0].processId, text: '@Alice: please review the plan' },
+				h.launcher
+			);
+			expect(h.spawns).toHaveLength(2);
+			await h.engine.turnEnded(
+				{ processId: h.spawns[1].processId, rawOutput: 'Error: session not found', text: '' },
+				h.launcher
+			);
+			expect(h.spawns).toHaveLength(3);
+			expect(h.spawns[2].processId).toMatch(/-participant-Alice-recovery-\d+$/);
+			await h.engine.turnEnded(
+				{ processId: h.spawns[2].processId, text: 'Review complete' },
+				h.launcher
+			);
+			expect(h.spawns.map((spawn) => spawn.debugLabel)).toEqual([
+				'moderator',
+				'participant: Alice',
+				'recovery of Alice',
+				'synthesis moderator',
+			]);
+			for (const spawn of h.spawns) {
+				expect(spawn.providerId).toBe(providerId);
+				expect(spawn.customEnvVars).toEqual(expected);
+			}
+			expect(providerConfig).toHaveBeenCalledTimes(4);
+			expect(providerConfig).toHaveBeenCalledWith(providerId);
+			expect(providerEnvVars).toHaveBeenCalledTimes(fallback ? 4 : 0);
+			if (fallback) expect(providerEnvVars).toHaveBeenCalledWith(providerId);
+			await h.engine.turnEnded(
+				{ processId: h.spawns[3].processId, text: 'Final review' },
+				h.launcher
+			);
+			expect(lastState(chat.id)).toBe('idle');
 		});
 	});
 
@@ -1158,6 +1407,22 @@ describe('group chat engine', () => {
 				expect(h.engine.steeringVerdict(moderator, frame('steer-1', 'delivered'))).toBeNull();
 				expect(h.engine.steeringVerdict(moderator, frame('other', 'dropped'))).toBeNull();
 				expect(h.engine.unsettledSteersOnExit(moderator)).toHaveLength(1);
+			});
+
+			it('settles a native adapter steer at once: recorded, nothing left to return on exit', async () => {
+				// A native adapter (Claude SDK, Hermes, Copilot, Pi) answers with its final verdict.
+				const chat = await chatWith('Alice');
+				const moderator = await startModeratorTurn(chat.id);
+
+				const result = await h.engine.steerRunningRound(
+					chat.id,
+					{ text: 'use tabs' },
+					steerAnswering('queued')
+				);
+
+				expect(result).toMatchObject({ outcome: 'settled', verdict: 'queued' });
+				expect((await userLines(chat.logPath)).at(-1)?.content).toBe('use tabs');
+				expect(h.engine.unsettledSteersOnExit(moderator)).toEqual([]);
 			});
 
 			it("returns a turn's unsettled steers when it exits, once", async () => {

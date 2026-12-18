@@ -37,6 +37,9 @@ import type { DeviceCandidateType } from '../../../shared/acappella/device-proto
 import { atomicWriteJson, createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { logger } from '../../utils/logger';
 
+/** Matches SignalingService.AUTH_ATTEMPT_LIMIT: invalidate an offer after 5 wrong guesses. */
+export const CLAIM_ATTEMPT_LIMIT = 5;
+
 const LOG_CONTEXT = 'ACappella';
 
 /**
@@ -58,6 +61,9 @@ const CODE_ALPHABET = '23456789BCDFGHJKMNPQRSTVWXYZ';
 
 /** Length of a pairing code. Six is what fits on a phone keypad without hating it. */
 const CODE_LENGTH = 6;
+
+/** A device's name and platform arrive from the device. Long enough for any real label. */
+const MAX_DEVICE_NAME_LENGTH = 80;
 
 // ---------------------------------------------------------------------------
 // Shapes
@@ -142,14 +148,14 @@ export class PairingService {
 	private readonly writes = createKeyedWriteQueue();
 
 	private devices = new Map<string, PairedDeviceRecord>();
-	private loaded = false;
+	private loadPromise: Promise<void> | null = null;
 	/** The most recently queued write, for {@link whenPersisted}. */
 	private lastWrite: Promise<void> = Promise.resolve();
 	/** Set by {@link close}; a persist after this point is dropped. */
 	private closed = false;
 
 	/** The one open pairing window. A second `startPairing` replaces it. */
-	private offer: (PairingOffer & { claimed: boolean }) | null = null;
+	private offer: (PairingOffer & { claimed: boolean; failedAttempts: number }) | null = null;
 
 	/** Claims waiting for, or just given, a decision. */
 	private requests = new Map<
@@ -216,6 +222,7 @@ export class PairingService {
 			expiresAt: now + this.options.pairingTtlMs,
 			fingerprint: this.fingerprint(),
 			claimed: false,
+			failedAttempts: 0,
 		};
 		this.clearPendingRequest();
 		return this.currentOffer() as PairingOffer;
@@ -253,11 +260,15 @@ export class PairingService {
 		remoteAddress?: string;
 	}): PairingClaimResult {
 		const offer = this.currentOffer();
-		if (!offer) return { status: 'rejected', reason: 'expired' };
+		if (!offer || !this.offer) return { status: 'rejected', reason: 'expired' };
+		if (this.offer.claimed) return { status: 'rejected', reason: 'already-used' };
 		if (!constantTimeEquals(input.code.trim().toUpperCase(), offer.code)) {
+			this.offer.failedAttempts += 1;
+			if (this.offer.failedAttempts >= CLAIM_ATTEMPT_LIMIT) {
+				this.cancelPairing();
+			}
 			return { status: 'rejected', reason: 'unknown-code' };
 		}
-		if (this.offer?.claimed) return { status: 'rejected', reason: 'already-used' };
 		if (this.pendingRequest()) return { status: 'rejected', reason: 'busy' };
 
 		// One-time use: the code is spent the moment it is presented, whether or
@@ -301,26 +312,15 @@ export class PairingService {
 		if (entry.request.expiresAt <= this.options.now()) return null;
 
 		await this.load();
-		const now = this.options.now();
-		const token = randomBytes(32).toString('base64url');
-		const tokenSalt = randomBytes(16).toString('hex');
-		const record: PairedDeviceRecord = {
-			id: randomBytes(12).toString('hex'),
-			name: (nameOverride ?? entry.request.name).trim() || 'Unnamed device',
+		const { record, token } = this.mintDevice({
+			name: nameOverride ?? entry.request.name,
 			platform: entry.request.platform,
 			appVersion: entry.request.appVersion,
-			createdAt: now,
-			lastConnectedAt: null,
-			lastCandidateType: 'unknown',
-			revokedAt: null,
-			tokenHash: hashToken(token, tokenSalt),
-			tokenSalt,
-		};
-		this.devices.set(record.id, record);
+		});
 		entry.decision = 'approved';
 		entry.token = token;
 		entry.deviceId = record.id;
-		entry.request.expiresAt = now + this.options.approvalTtlMs;
+		entry.request.expiresAt = this.options.now() + this.options.approvalTtlMs;
 
 		// The window closes with the approval: it has done its job, and a code
 		// that outlived the pairing it authorised would pair a second device.
@@ -329,6 +329,28 @@ export class PairingService {
 		await this.persist();
 		logger.info(`Paired device '${record.name}' (${record.platform})`, LOG_CONTEXT);
 		return toView(record);
+	}
+
+	/**
+	 * Register the web interface as a device, with no code and no approval sheet.
+	 *
+	 * Only the signaling service calls this, and only for a socket the web server
+	 * admitted as an owner. The ceremony above has a person NAME a phone before it
+	 * talks; a page that can already invoke every bridge channel holds strictly
+	 * more than a device ever will, so asking it to approve itself would be
+	 * theatre. The device still gets a real record: it shows in the list, and
+	 * Revoke and Forget work (the page registers again on its next press).
+	 */
+	async registerOwnerDevice(identity: {
+		name: string;
+		platform: string;
+		appVersion?: string;
+	}): Promise<{ device: PairedDeviceView; token: string }> {
+		await this.load();
+		const { record, token } = this.mintDevice(identity);
+		await this.persist();
+		logger.info(`Registered web interface device '${record.name}'`, LOG_CONTEXT);
+		return { device: toView(record), token };
 	}
 
 	/** The other affirmative action. The code is already spent either way. */
@@ -378,6 +400,12 @@ export class PairingService {
 		if (!record || record.revokedAt !== null) return null;
 		if (!constantTimeEquals(hashToken(token, record.tokenSalt), record.tokenHash)) return null;
 		return toView(record);
+	}
+
+	/** Synchronous active-device check for callers resuming after an async boundary. */
+	isDeviceActive(deviceId: string): boolean {
+		const record = this.devices.get(deviceId);
+		return Boolean(record && record.revokedAt === null);
 	}
 
 	// -- Device list ---------------------------------------------------------
@@ -457,9 +485,11 @@ export class PairingService {
 	// -- Storage -------------------------------------------------------------
 
 	/** Read `devices.json` once. A missing or corrupt file is an empty list. */
-	async load(): Promise<void> {
-		if (this.loaded) return;
-		this.loaded = true;
+	load(): Promise<void> {
+		return (this.loadPromise ??= this.readFromDisk());
+	}
+
+	private async readFromDisk(): Promise<void> {
 		try {
 			const raw = await fs.readFile(this.options.filePath, 'utf-8');
 			const parsed = JSON.parse(raw) as { devices?: PairedDeviceRecord[] };
@@ -528,6 +558,35 @@ export class PairingService {
 	}
 
 	// -- Internals -----------------------------------------------------------
+
+	/**
+	 * Mint a device record and its token, and add it to the in-memory list.
+	 *
+	 * The one place a credential is created, for both routes in: the approval
+	 * sheet and the web interface. The caller persists. The plain token is
+	 * returned to the caller and never stored; only its salted hash is.
+	 */
+	private mintDevice(identity: { name: string; platform: string; appVersion?: string }): {
+		record: PairedDeviceRecord;
+		token: string;
+	} {
+		const token = randomBytes(32).toString('base64url');
+		const tokenSalt = randomBytes(16).toString('hex');
+		const record: PairedDeviceRecord = {
+			id: randomBytes(12).toString('hex'),
+			name: identity.name.trim().slice(0, MAX_DEVICE_NAME_LENGTH) || 'Unnamed device',
+			platform: identity.platform.trim().slice(0, MAX_DEVICE_NAME_LENGTH) || 'unknown',
+			appVersion: identity.appVersion,
+			createdAt: this.options.now(),
+			lastConnectedAt: null,
+			lastCandidateType: 'unknown',
+			revokedAt: null,
+			tokenHash: hashToken(token, tokenSalt),
+			tokenSalt,
+		};
+		this.devices.set(record.id, record);
+		return { record, token };
+	}
 
 	/**
 	 * The short digest a user compares between the two screens.

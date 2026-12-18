@@ -3,7 +3,7 @@ import type { CueQueueDropReason } from '../../shared/cue-log-types';
 import type { SessionInfo } from '../../shared/types';
 import type { QueuedEvent } from './cue-run-manager';
 import { loadCueConfigDetailed, watchCueYaml } from './cue-yaml-loader';
-import type { readCueConfigFile } from './config/cue-config-repository';
+import { resolveCueConfigPath, type readCueConfigFile } from './config/cue-config-repository';
 import {
 	createCueEvent,
 	DEFAULT_CUE_SETTINGS,
@@ -21,7 +21,6 @@ import {
 import type { CueSessionRegistry } from './cue-session-registry';
 import { createTriggerSource } from './triggers/cue-trigger-source-registry';
 import { passesFilter } from './triggers/cue-trigger-filter';
-import { isDurableCueEvent } from './triggers/cue-plugin-trigger-source';
 import type { CueScheduleCarry, CueTriggerSource } from './triggers/cue-trigger-source';
 import { triggerGroupKey } from '../../shared/cue/trigger-group-key';
 import { removeSubscriptionFromYaml, type SelfDestructResult } from './cue-self-destruct';
@@ -119,6 +118,12 @@ export interface CueSessionRuntimeServiceDeps {
 	) => number;
 	clearFanInState: (sessionId: string) => void;
 	/**
+	 * A session's config was just registered and none of its trigger sources
+	 * has started yet. State granted against the previous config (a waiver-backed
+	 * guard lift) must go here, not after the load: a source can fire on start.
+	 */
+	onSessionConfigRegistered?: (sessionId: string) => void;
+	/**
 	 * Remove a subscription from cue.yaml on behalf of a trigger source's
 	 * `requestSelfDestruct` (missed-grace / filtered `time.once`). The engine
 	 * injects a version serialised against its per-root YAML write chain so the
@@ -126,6 +131,11 @@ export interface CueSessionRuntimeServiceDeps {
 	 * When omitted (standalone use / tests), the service writes directly.
 	 */
 	selfDestruct?: (projectRoot: string, subscriptionName: string) => Promise<SelfDestructResult>;
+	/**
+	 * Optional self-edit loop guard (`F-05`): returns true while a Cue run is
+	 * active in `projectRoot` or within its post-run cooldown window.
+	 */
+	isSelfEditSuppressed?: (projectRoot: string, cooldownMs?: number) => boolean;
 }
 
 /**
@@ -144,17 +154,17 @@ export type InitSessionOutcome =
 	| { kind: 'invalid' };
 
 export interface CueSessionRuntimeService {
-	initSession(session: SessionInfo, opts: InitSessionOptions): InitSessionOutcome;
+	initSession(session: SessionInfo, opts: InitSessionOptions): Promise<InitSessionOutcome>;
 	refreshSession(
 		sessionId: string,
 		projectRoot: string,
 		reason?: SessionInitReason
-	): {
+	): Promise<{
 		reloaded: boolean;
 		configRemoved: boolean;
 		sessionName?: string;
 		activeCount?: number;
-	};
+	}>;
 	removeSession(sessionId: string): void;
 	teardownSession(sessionId: string): void;
 	clearAll(): void;
@@ -177,15 +187,35 @@ export interface CueSessionRuntimeService {
 }
 
 /**
+ * Re-check a config path that just read as missing. Network roots (UNC, 9P) can
+ * drop a stat under load; a couple of short retries separate that from a delete.
+ */
+async function configReappeared(projectRoot: string): Promise<boolean> {
+	for (let attempt = 0; attempt < 3; attempt++) {
+		await new Promise<void>((resolve) => setTimeout(resolve, 150));
+		if (resolveCueConfigPath(projectRoot)) return true;
+	}
+	return false;
+}
+
+interface SharedRootWatcher {
+	projectRoot: string;
+	/** Attached session IDs watching this exact configured projectRoot string. */
+	sessions: Set<string>;
+	cleanup: () => void;
+}
+
+/**
  * Creates the per-session lifecycle service for Cue YAML and trigger sources.
- * Preserves config watchers across refreshes and releases session resources on
- * removal or shutdown.
+ * Preserves config watchers across refreshes, ref-counts watchers by exact
+ * configured projectRoot string, and releases session resources on removal or shutdown.
  */
 export function createCueSessionRuntimeService(
 	deps: CueSessionRuntimeServiceDeps
 ): CueSessionRuntimeService {
 	const { registry } = deps;
-	const yamlWatchers = new Map<string, { projectRoot: string; cleanup: () => void }>();
+	const rootWatchers = new Map<string, SharedRootWatcher>();
+	const sessionRoots = new Map<string, string>();
 	const loadedYamlFiles = new Map<string, ReturnType<typeof readCueConfigFile>>();
 	// Keep ownership through malformed saves, independently of registry teardown.
 	const lastConfigSettings = new Map<string, CueConfig['settings']>();
@@ -203,8 +233,81 @@ export function createCueSessionRuntimeService(
 
 	/** Drops remembered ownership once no session watches this root anymore. */
 	function forgetUnusedRoot(projectRoot: string): void {
-		if (![...yamlWatchers.values()].some((watcher) => watcher.projectRoot === projectRoot)) {
+		if (!rootWatchers.has(projectRoot)) {
 			lastConfigSettings.delete(projectRoot);
+		}
+	}
+
+	/** Attach a session to the ref-counted YAML watcher for its exact configured projectRoot. */
+	function attachYamlWatcher(sessionId: string, projectRoot: string): void {
+		const prevRoot = sessionRoots.get(sessionId);
+		if (prevRoot !== undefined && prevRoot !== projectRoot) {
+			detachYamlWatcher(sessionId);
+			loadedYamlFiles.delete(sessionId);
+		}
+
+		let shared = rootWatchers.get(projectRoot);
+		if (!shared) {
+			const sessions = new Set<string>([sessionId]);
+			const entry: SharedRootWatcher = {
+				projectRoot,
+				sessions,
+				cleanup: () => {},
+			};
+			entry.cleanup = watchCueYaml(
+				projectRoot,
+				() => {
+					for (const sid of [...entry.sessions]) {
+						deps.onRefreshRequested(sid, projectRoot);
+					}
+				},
+				{
+					getLoadedConfigFile: () => {
+						let baseline: ReturnType<typeof readCueConfigFile> | undefined;
+						let hasAny = false;
+						for (const sid of entry.sessions) {
+							const loaded = loadedYamlFiles.get(sid);
+							if (loaded === undefined) return undefined;
+							if (!hasAny) {
+								baseline = loaded;
+								hasAny = true;
+							} else if (loaded?.filePath !== baseline?.filePath || loaded?.raw !== baseline?.raw) {
+								return undefined;
+							}
+						}
+						return hasAny ? baseline : undefined;
+					},
+					onWarning: (message) => {
+						for (const sid of [...entry.sessions]) {
+							deps.onLog('warn', message, {
+								type: 'triggerHealthWarning',
+								sessionId: sid,
+								message,
+							});
+						}
+					},
+				}
+			);
+			rootWatchers.set(projectRoot, entry);
+			shared = entry;
+		} else {
+			shared.sessions.add(sessionId);
+		}
+		sessionRoots.set(sessionId, projectRoot);
+	}
+
+	/** Detach a session from its root watcher, closing the watcher when ref-count hits 0. */
+	function detachYamlWatcher(sessionId: string): void {
+		const projectRoot = sessionRoots.get(sessionId);
+		if (projectRoot === undefined) return;
+		sessionRoots.delete(sessionId);
+		const shared = rootWatchers.get(projectRoot);
+		if (!shared) return;
+		shared.sessions.delete(sessionId);
+		if (shared.sessions.size === 0) {
+			rootWatchers.delete(projectRoot);
+			shared.cleanup();
+			forgetUnusedRoot(projectRoot);
 		}
 	}
 
@@ -229,57 +332,38 @@ export function createCueSessionRuntimeService(
 	 * Registers trigger sources according to enablement, ownership and agent targets;
 	 * startup events also honor the supplied initialization reason.
 	 */
-	function initSession(session: SessionInfo, opts: InitSessionOptions): InitSessionOutcome {
+	async function initSession(
+		session: SessionInfo,
+		opts: InitSessionOptions
+	): Promise<InitSessionOutcome> {
 		if (!deps.enabled()) return { kind: 'disabled' };
 
-		// Idempotency guard: tear down any pre-existing registration to prevent
-		// duplicate trigger sources if initSession is called twice for the same
-		// session (race between auto-discovery and manual refresh).
-		if (registry.has(session.id)) {
-			deps.onLog(
-				'warn',
-				`[CUE] initSession called for already-initialized session "${session.name}" - tearing down first`
-			);
-			teardownSession(session.id, true);
-			registry.unregister(session.id);
-		}
-
-		// Per-agent-cwd model: each session reads ONLY its own
-		// `<cwd>/.maestro/cue.yaml`. There is no ancestor walk and no
-		// cross-cwd merge - every subscription that targets this agent
-		// lives in this agent's own yaml file (writer enforces this via
-		// `pipelinesToYamlByOwnerCwd`). Worktrees, sub-agents, and any
-		// other shared-parent topology each get their own cue.yaml; they
-		// do not inherit from a parent dir.
-		// Observe before reading: another process can atomically replace YAML
-		// between the engine's read and chokidar's initial scan. Keep this same
-		// watcher for both pending and loaded configs, so ready reconciliation
-		// covers that entire window.
-		const existingWatcher = yamlWatchers.get(session.id);
-		if (existingWatcher && existingWatcher.projectRoot !== session.projectRoot) {
-			existingWatcher.cleanup();
-			yamlWatchers.delete(session.id);
-			loadedYamlFiles.delete(session.id);
-			forgetUnusedRoot(existingWatcher.projectRoot);
-		}
-		if (!yamlWatchers.has(session.id)) {
-			const cleanup = watchCueYaml(
-				session.projectRoot,
-				() => deps.onRefreshRequested(session.id, session.projectRoot),
-				{
-					getLoadedConfigFile: () => loadedYamlFiles.get(session.id),
-					onWarning: (message) =>
-						deps.onLog('warn', message, {
-							type: 'triggerHealthWarning',
-							sessionId: session.id,
-							message,
-						}),
+		// Confirm a missing read while the previous triggers and subscriptions remain live.
+		// Observe before reading, retaining the ref-counted watcher across YAML replacement and refresh.
+		attachYamlWatcher(session.id, session.projectRoot);
+		const previousState = registry.get(session.id);
+		let loadResult: ReturnType<typeof loadCueConfigDetailed>;
+		try {
+			loadResult = loadCueConfigDetailed(session.projectRoot);
+			if (!loadResult.ok && loadResult.reason === 'missing' && previousState) {
+				const reappeared = await configReappeared(session.projectRoot);
+				if (!deps.enabled()) return { kind: 'disabled' };
+				if (!getSession(session.id)) {
+					removeSessionInternal(session.id);
+					return { kind: 'disabled' };
 				}
-			);
-			yamlWatchers.set(session.id, { projectRoot: session.projectRoot, cleanup });
+				// A stop, removal, or newer refresh may have settled this session during the wait.
+				if (registry.get(session.id) !== previousState) {
+					return { kind: registry.has(session.id) ? 'loaded' : 'disabled' };
+				}
+				// Reappearance confirms existence, not unchanged content; reload the recovered file.
+				if (reappeared) loadResult = loadCueConfigDetailed(session.projectRoot);
+			}
+		} catch (error) {
+			// Retain the live runtime, but make the watcher retry even unchanged YAML.
+			loadedYamlFiles.delete(session.id);
+			throw error;
 		}
-		const loadResult = loadCueConfigDetailed(session.projectRoot);
-		if (loadResult.file !== undefined) loadedYamlFiles.set(session.id, loadResult.file);
 		const settings = loadResult.ok ? loadResult.config.settings : loadResult.settings;
 		if (settings) lastConfigSettings.set(session.projectRoot, settings);
 		if (!loadResult.ok && loadResult.reason === 'missing') {
@@ -318,6 +402,26 @@ export function createCueSessionRuntimeService(
 					})
 			) ?? sameRoot[0];
 
+		// Idempotency guard: tear down any pre-existing registration to prevent
+		// duplicate trigger sources if initSession is called twice for the same
+		// session (race between auto-discovery and manual refresh).
+		if (registry.has(session.id)) {
+			deps.onLog(
+				'warn',
+				`[CUE] initSession called for already-initialized session "${session.name}" - tearing down first`
+			);
+			teardownSession(session.id, true, opts.carry !== undefined);
+			registry.unregister(session.id);
+		}
+
+		// Per-agent-cwd model: each session reads ONLY its own
+		// `<cwd>/.maestro/cue.yaml`. There is no ancestor walk and no
+		// cross-cwd merge - every subscription that targets this agent
+		// lives in this agent's own yaml file (writer enforces this via
+		// `pipelinesToYamlByOwnerCwd`). Worktrees, sub-agents, and any
+		// other shared-parent topology each get their own cue.yaml; they
+		// do not inherit from a parent dir.
+		if (loadResult.file !== undefined) loadedYamlFiles.set(session.id, loadResult.file);
 		if (!loadResult.ok) {
 			// Distinguish missing (silent) from parse / validation failures (loud).
 			if (loadResult.reason === 'parse-error') {
@@ -411,6 +515,7 @@ export function createCueSessionRuntimeService(
 		// app.startup so that other components (e.g. CueRunManager via registry.get)
 		// see a fully-initialised session from the moment execution begins.
 		registry.register(session.id, state);
+		deps.onSessionConfigRegistered?.(session.id);
 
 		// The subscriptions this session will run, and which of them a reload
 		// carries over with their schedule.
@@ -452,6 +557,7 @@ export function createCueSessionRuntimeService(
 					state.lastTriggered = event.timestamp;
 					return deps.dispatchSubscription(session.id, sub, event, session.name);
 				},
+				isSelfEditSuppressed: deps.isSelfEditSuppressed,
 				// The trigger source asks for the sub to be consumed (missed-grace,
 				// or - in theory - any other reason it decides not to fire). The
 				// runtime is the sole writer of cue.yaml on this path; the engine's
@@ -549,16 +655,9 @@ export function createCueSessionRuntimeService(
 	 * Can retain the YAML watcher for refresh, and hold the queue for a reload to
 	 * settle (`holdQueue`); startup dedup keys remain intact.
 	 */
-	function teardownSession(
-		sessionId: string,
-		preserveYamlWatcher = false,
-		holdQueue = false
-	): void {
-		if (!preserveYamlWatcher) {
-			const projectRoot = yamlWatchers.get(sessionId)?.projectRoot;
-			yamlWatchers.get(sessionId)?.cleanup();
-			yamlWatchers.delete(sessionId);
-			if (projectRoot) forgetUnusedRoot(projectRoot);
+	function teardownSession(sessionId: string, preserveRuntime = false, holdQueue = false): void {
+		if (!preserveRuntime) {
+			detachYamlWatcher(sessionId);
 		}
 		// Stopped triggers no longer represent a loaded runtime, even if bytes are unchanged.
 		loadedYamlFiles.delete(sessionId);
@@ -579,10 +678,9 @@ export function createCueSessionRuntimeService(
 		// (initSession / refreshSession).
 		if (!holdQueue) deps.clearQueue(sessionId, true);
 
-		// Drop time.scheduled dedup keys for this session - they only matter while
-		// the session is initialized. Startup keys are NOT cleared here so that a
-		// refresh inside the same process lifecycle does not re-fire app.startup.
-		registry.clearScheduledForSession(sessionId);
+		// A refresh in the same minute must not re-fire a scheduled trigger.
+		// Only a full teardown drops its keys; startup keys likewise survive refresh.
+		if (!preserveRuntime) registry.clearScheduledForSession(sessionId);
 	}
 
 	/**
@@ -608,12 +706,26 @@ export function createCueSessionRuntimeService(
 	 * Replaces a session's runtime from YAML while retaining its config watcher.
 	 * Distinguishes removal from invalid saves and clears seen IDs only for removed work.
 	 */
-	function refreshSession(
+	async function refreshSession(
 		sessionId: string,
 		projectRoot: string,
 		reason: SessionInitReason = 'refresh'
-	): { reloaded: boolean; configRemoved: boolean; sessionName?: string; activeCount?: number } {
+	): Promise<{
+		reloaded: boolean;
+		configRemoved: boolean;
+		sessionName?: string;
+		activeCount?: number;
+	}> {
 		const hadSession = registry.has(sessionId);
+		const session = getSession(sessionId);
+		if (!session) {
+			if (hadSession) {
+				deps.retainQueue(sessionId, (entry) =>
+					entry.event.type === 'time.heartbeat' ? 'session-missing' : null
+				);
+			}
+			return { reloaded: false, configRemoved: false };
+		}
 		// Snapshot GitHub-seen IDs BEFORE teardown so we can diff against the
 		// post-reload set and clear seen rows for removed GitHub subscriptions.
 		const oldGitHubIds = collectGitHubSubIds(sessionId);
@@ -630,27 +742,12 @@ export function createCueSessionRuntimeService(
 		// leaves the queue alone: what waits there was restored at start and
 		// checked then.
 		const holdQueue = hadSession || heldQueues.delete(sessionId);
-		teardownSession(sessionId, true, holdQueue);
-		registry.unregister(sessionId);
 
-		const session = getSession(sessionId);
-		if (!session) {
-			teardownSession(sessionId);
-			if (holdQueue) {
-				heldQueues.add(sessionId);
-				deps.retainQueue(sessionId, (entry) =>
-					entry.event.type === 'app.startup' || isDurableCueEvent(entry.event)
-						? null
-						: 'session-missing'
-				);
-			}
-			return { reloaded: false, configRemoved: false };
-		}
-
-		const outcome = initSession(
+		const outcome = await initSession(
 			{ ...session, projectRoot },
 			holdQueue ? { reason, carry } : { reason }
 		);
+		if (outcome.kind === 'disabled') return { reloaded: false, configRemoved: false };
 		// The config did not load. A parse or validation error is usually a
 		// save in the middle of an edit, so the queue stays held for the next
 		// good load to settle rather than losing accepted work to a typo. A
@@ -696,6 +793,9 @@ export function createCueSessionRuntimeService(
 		// usually mean "user is mid-edit and will fix shortly" - keeping seen
 		// rows lets the GitHub poller skip already-seen items once the config
 		// comes back, instead of re-spamming the user on reload.
+		// A network-mounted root (a WSL distro via \\wsl.localhost, an SMB share) can answer
+		// "not there" for an instant while the file is fine; confirm before tearing a
+		// previously-good config down. A real deletion is still seen on the re-check.
 		const configTrulyMissing = outcome.kind === 'missing';
 		if (configTrulyMissing) {
 			for (const id of oldGitHubIds) {
@@ -761,8 +861,9 @@ export function createCueSessionRuntimeService(
 			carryableSources.clear();
 			heldQueues.clear();
 
-			for (const { cleanup } of yamlWatchers.values()) cleanup();
-			yamlWatchers.clear();
+			for (const { cleanup } of rootWatchers.values()) cleanup();
+			rootWatchers.clear();
+			sessionRoots.clear();
 			loadedYamlFiles.clear();
 			lastConfigSettings.clear();
 		},
@@ -781,8 +882,9 @@ export function createCueSessionRuntimeService(
 			carryableSources.clear();
 			// Every cue.yaml watcher, loaded or pending, lives in one map; a
 			// drained engine reloads nothing, and its baselines go with it.
-			for (const { cleanup } of yamlWatchers.values()) cleanup();
-			yamlWatchers.clear();
+			for (const { cleanup } of rootWatchers.values()) cleanup();
+			rootWatchers.clear();
+			sessionRoots.clear();
 			loadedYamlFiles.clear();
 			return stopped;
 		},

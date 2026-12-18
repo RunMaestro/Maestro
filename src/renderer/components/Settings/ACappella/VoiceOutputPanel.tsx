@@ -18,19 +18,31 @@
 
 import { ToggleSettingRow } from '../tabs/DisplayTab/components/ToggleSettingRow';
 import { setVoiceListenMode } from '../../../services/voiceListening';
-import type { VoiceListenMode } from '../../../../shared/acappella/listen-mode';
+import {
+	VOICE_LISTEN_MODE_LABELS,
+	VOICE_LISTEN_MODES,
+	type VoiceListenMode,
+} from '../../../../shared/acappella/listen-mode';
 import type { TtsVoice } from '../../../../shared/acappella/providers';
 import type { SwitchableVoiceMode } from '../../../../shared/acappella/voice-mode';
 import { useCallback, useEffect, useState } from 'react';
-import { Play, RefreshCw, RotateCcw, Sliders } from 'lucide-react';
+import { Play, RefreshCw, RotateCcw, Sliders, Subtitles } from 'lucide-react';
 
 import {
 	summariseVoiceEgress,
+	OPENAI_REALTIME_PROVIDER_ID,
 	VOICE_STUDIO_TTS_PROVIDER_ID,
 } from '../../../../shared/acappella/provider-catalog';
 import type { BackgroundAnnouncementSetting } from '../../../../shared/acappella/announcements';
 import { VOICE_PREVIEW_LINE } from '../../../../shared/acappella/voice-control';
-import type { VoiceHudMinimizeBehavior } from '../../../../shared/acappella/ui-prefs';
+import {
+	MAX_CAPTION_OPACITY,
+	MIN_CAPTION_OPACITY,
+	type VoiceCaptionFont,
+	type VoiceCaptionPosition,
+	type VoiceCaptionSize,
+	type VoiceHudMinimizeBehavior,
+} from '../../../../shared/acappella/ui-prefs';
 import {
 	MAX_IDLE_TIMEOUT_MS,
 	MAX_TTS_RATE,
@@ -56,6 +68,7 @@ export interface VoiceOutputPanelProps {
 	theme: Theme;
 	/** Mirror of the A Cappella Encore flag. */
 	enabled: boolean;
+	selectionVersion?: number;
 }
 
 // The line a Preview speaks lives in shared, because `maestro-cli voice
@@ -73,6 +86,25 @@ const MINIMIZE_OPTIONS: Array<{ value: VoiceHudMinimizeBehavior; label: string }
 	{ value: 'auto-idle', label: 'When the turn ends' },
 ];
 
+const CAPTION_POSITION_OPTIONS: Array<{ value: VoiceCaptionPosition; label: string }> = [
+	{ value: 'top', label: 'Top' },
+	{ value: 'center', label: 'Center' },
+	{ value: 'bottom', label: 'Bottom' },
+];
+
+const CAPTION_SIZE_OPTIONS: Array<{ value: VoiceCaptionSize; label: string }> = [
+	{ value: 'small', label: 'Small' },
+	{ value: 'medium', label: 'Medium' },
+	{ value: 'large', label: 'Large' },
+	{ value: 'huge', label: 'Huge' },
+];
+
+const CAPTION_FONT_OPTIONS: Array<{ value: VoiceCaptionFont; label: string }> = [
+	{ value: 'interface', label: 'Interface' },
+	{ value: 'serif', label: 'Serif' },
+	{ value: 'mono', label: 'Mono' },
+];
+
 const LANGUAGE_NAMES = new Intl.DisplayNames(['en'], { type: 'language' });
 const REGION_NAMES = new Intl.DisplayNames(['en'], { type: 'region' });
 const GENDER_LABELS: Record<string, string> = {
@@ -82,8 +114,8 @@ const GENDER_LABELS: Record<string, string> = {
 	unknown: 'Unknown',
 };
 
-export function VoiceOutputPanel({ theme, enabled }: VoiceOutputPanelProps) {
-	const selection = useVoiceProviderSelection(enabled);
+export function VoiceOutputPanel({ theme, enabled, selectionVersion }: VoiceOutputPanelProps) {
+	const selection = useVoiceProviderSelection(enabled, selectionVersion);
 	const controls = useVoiceControls(enabled);
 	const ui = useVoiceUiStore();
 
@@ -94,7 +126,8 @@ export function VoiceOutputPanel({ theme, enabled }: VoiceOutputPanelProps) {
 	const [voicesLoading, setVoicesLoading] = useState(false);
 	const [voiceListError, setVoiceListError] = useState<string | null>(null);
 
-	const ttsProviderId = selection.providerIds.tts;
+	const ttsProviderId =
+		selection.pipeline === 'realtime' ? OPENAI_REALTIME_PROVIDER_ID : selection.providerIds.tts;
 
 	useEffect(() => {
 		setFilters({ gender: 'all', language: 'all', region: 'all' });
@@ -144,7 +177,7 @@ export function VoiceOutputPanel({ theme, enabled }: VoiceOutputPanelProps) {
 		setPreviewNote(spoke ? null : 'That voice could not be previewed.');
 	}, []);
 
-	const egress = summariseVoiceEgress([selection.providerIds.tts]);
+	const egress = summariseVoiceEgress([ttsProviderId]);
 	const voiceOptions = voices.map((voice) => {
 		let language = 'unknown';
 		let region = 'unknown';
@@ -459,8 +492,10 @@ export function VoiceOutputPanel({ theme, enabled }: VoiceOutputPanelProps) {
 					<div>
 						<div className="font-medium mb-1">Default voice mode</div>
 						<p className="text-xs opacity-70 mb-2">
-							Choose who an agent composer microphone talks to. Group Chat always talks to its
-							moderator.
+							Who a composer microphone talks to. Conductor is the Operator: it drives Maestro (go
+							to an agent or tab, next unread, open a panel) and routes work to the right agent. Tab
+							and Agent pin the session to one conversation. The Left Bar voice button always starts
+							the Operator. Group Chat always talks to its moderator.
 						</p>
 						<ToggleButtonGroup
 							theme={theme}
@@ -477,16 +512,18 @@ export function VoiceOutputPanel({ theme, enabled }: VoiceOutputPanelProps) {
 					<div>
 						<div className="font-medium mb-1">Listening mode</div>
 						<p className="text-xs opacity-70 mb-2">
-							Hands-free keeps the microphone open. Push-to-talk opens it only while you hold the
-							talk button.
+							Open mic keeps the microphone open and takes everything said. Wake word keeps it open
+							too, but only takes speech that starts with the wake phrase, one request at a time.
+							Push-to-talk opens it only while you hold the talk button. Say "wake word mode" or
+							"open mic" to switch mid-session.
 						</p>
 						<ToggleButtonGroup
 							theme={theme}
 							value={ui.listenMode}
-							options={[
-								{ value: 'hands-free', label: 'Hands-free' },
-								{ value: 'push-to-talk', label: 'Push-to-talk' },
-							]}
+							options={VOICE_LISTEN_MODES.map((mode) => ({
+								value: mode,
+								label: VOICE_LISTEN_MODE_LABELS[mode],
+							}))}
 							disabled={!enabled}
 							onChange={(value) => void setVoiceListenMode(value as VoiceListenMode)}
 						/>
@@ -520,8 +557,8 @@ export function VoiceOutputPanel({ theme, enabled }: VoiceOutputPanelProps) {
 							onChange={(value) => void ui.setMinimizeBehavior(value as VoiceHudMinimizeBehavior)}
 						/>
 						<p className="text-xs opacity-70 mt-1">
-							Minimizing collapses the HUD to a small indicator and leaves the session running.
-							Closing it ends the session.
+							Minimizing docks the HUD into the voice button at the foot of the Left Bar and leaves
+							the session running. Sessions start docked. Closing the HUD ends the session.
 						</p>
 					</div>
 
@@ -542,6 +579,94 @@ export function VoiceOutputPanel({ theme, enabled }: VoiceOutputPanelProps) {
 								: 'Currently at the default, bottom right.'}
 						</span>
 					</div>
+				</SectionCard>
+			</div>
+
+			{/* -- Captions ----------------------------------------------------- */}
+			<div data-setting-id="encore-a-cappella-captions">
+				<SettingsSectionHeading icon={Subtitles}>Captions</SettingsSectionHeading>
+				<SectionCard theme={theme}>
+					<ToggleSettingRow
+						theme={theme}
+						title="Live captions"
+						ariaLabel="Live captions"
+						disabled={!enabled}
+						description="Float what A Cappella says back over the app in large type. Clicks pass straight through them."
+						checked={ui.captionsEnabled}
+						onChange={(value) => void ui.setCaptionPrefs({ captionsEnabled: value })}
+						clickableRow
+					/>
+					<ToggleSettingRow
+						theme={theme}
+						title="Show what I say"
+						ariaLabel="Show what I say"
+						disabled={!enabled || !ui.captionsEnabled}
+						description="Caption your own words as they are heard, too. Off: the moving ring around the microphone is the only sign you are being heard."
+						checked={ui.captionsShowYou}
+						onChange={(value) => void ui.setCaptionPrefs({ captionsShowYou: value })}
+						clickableRow
+					/>
+					<div>
+						<div className="text-xs opacity-70 mb-1">Position</div>
+						<ToggleButtonGroup
+							theme={theme}
+							value={ui.captionsPosition}
+							options={CAPTION_POSITION_OPTIONS}
+							disabled={!enabled || !ui.captionsEnabled}
+							onChange={(value) =>
+								void ui.setCaptionPrefs({ captionsPosition: value as VoiceCaptionPosition })
+							}
+						/>
+					</div>
+					<div>
+						<div className="text-xs opacity-70 mb-1">Size</div>
+						<ToggleButtonGroup
+							theme={theme}
+							value={ui.captionsSize}
+							options={CAPTION_SIZE_OPTIONS}
+							disabled={!enabled || !ui.captionsEnabled}
+							onChange={(value) =>
+								void ui.setCaptionPrefs({ captionsSize: value as VoiceCaptionSize })
+							}
+						/>
+					</div>
+					<div>
+						<div className="text-xs opacity-70 mb-1">Font</div>
+						<ToggleButtonGroup
+							theme={theme}
+							value={ui.captionsFont}
+							options={CAPTION_FONT_OPTIONS}
+							disabled={!enabled || !ui.captionsEnabled}
+							onChange={(value) =>
+								void ui.setCaptionPrefs({ captionsFont: value as VoiceCaptionFont })
+							}
+						/>
+					</div>
+					<div className="flex items-center gap-3">
+						<label className="text-xs opacity-70 w-16" htmlFor="acappella-caption-opacity">
+							Backdrop
+						</label>
+						<input
+							id="acappella-caption-opacity"
+							type="range"
+							min={MIN_CAPTION_OPACITY}
+							max={MAX_CAPTION_OPACITY}
+							step={0.05}
+							disabled={!enabled || !ui.captionsEnabled}
+							value={ui.captionsOpacity}
+							onChange={(event) =>
+								void ui.setCaptionPrefs({ captionsOpacity: Number(event.target.value) })
+							}
+							className="flex-1"
+						/>
+						<span className="text-xs tabular-nums opacity-70 w-12 text-right">
+							{Math.round(ui.captionsOpacity * 100)}%
+						</span>
+					</div>
+					<p className="text-xs opacity-70">
+						At 0% the words float on their own with a soft shadow; at 100% they sit on a solid
+						panel.
+					</p>
 				</SectionCard>
 			</div>
 

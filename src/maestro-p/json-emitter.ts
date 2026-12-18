@@ -44,6 +44,12 @@ export interface EmitResultOptions {
 	usage?: unknown;
 	modelUsage?: unknown;
 	totalCostUsd?: number;
+	/**
+	 * What the TUI last showed, on a failure the screen explains (claude quit, a
+	 * startup dialog, a timeout). Ships as `last_screen`, a maestro-p extension
+	 * to the result envelope; `claude -p` never sends it.
+	 */
+	lastScreen?: string;
 }
 
 // The /usage parser produces this shape and emitStatus() ships it to stdout
@@ -76,11 +82,15 @@ export interface EmitResultOptions {
 // `week_sonnet_only.unread` marks a placeholder: the panel never painted that
 // section readably, so its `percent: 0` is not a measurement. Consumers should
 // prefer an earlier real reading from the same weekly window.
+//
+// `session` (the 5-hour window) is OPTIONAL: claude 2.1.317 stopped painting a
+// "Current session" block on /usage for every account, leaving only the two
+// weekly bars. Absent means "the panel showed no session window", never 0%.
 export interface StatusSnapshot {
 	type: 'status';
 	auth_state?: 'authenticated' | 'unauthenticated';
 	config_dir: string;
-	session: { percent: number; resets_at?: string };
+	session?: { percent: number; resets_at?: string };
 	week_all_models: { percent: number; resets_at?: string };
 	week_sonnet_only: { percent: number; resets_at?: string; label?: string; unread?: true };
 }
@@ -89,6 +99,35 @@ export class JsonEmitter {
 	private initEmitted = false;
 	private finalEmitted = false;
 	private sessionId = '';
+	/** See setHarnessRulesSerial(). Undefined leaves the field off the envelope. */
+	private harnessRulesSerial: number | null | undefined = undefined;
+
+	/**
+	 * Which harness rules pack this run answered dialogs with (its serial, or
+	 * null for the built-ins alone). Ships on the result envelope as
+	 * `harness_rules_serial`, a maestro-p extension: the desktop retries a failed
+	 * turn once when a newer pack has landed since (see
+	 * src/shared/harness-rules/), and the TUI canary records it.
+	 */
+	setHarnessRulesSerial(serial: number | null): void {
+		this.harnessRulesSerial = serial;
+	}
+
+	/** See setCopiedFromSessionId(). */
+	private copiedFromSessionId: string | null = null;
+
+	/**
+	 * The resumed session this run's session is a COPY of: claude carried the
+	 * conversation to the signed-in account under a new id (see
+	 * findForkedSession). Ships on init and result as `copied_from_session_id`, a
+	 * maestro-p extension that tells the desktop to adopt the new `session_id`
+	 * for the tab. Without it the desktop keeps the resumed id (a `claude -p`
+	 * fork id has no transcript), and every later turn would meet the
+	 * account-switch dialog again and lose the turns made in the copies.
+	 */
+	setCopiedFromSessionId(sessionId: string): void {
+		this.copiedFromSessionId = sessionId;
+	}
 
 	emitInit(options: EmitInitOptions): void {
 		if (this.finalEmitted) {
@@ -108,6 +147,7 @@ export class JsonEmitter {
 			session_id: options.sessionId,
 			model: options.model,
 			cwd: options.cwd,
+			...(this.copiedFromSessionId ? { copied_from_session_id: this.copiedFromSessionId } : {}),
 		});
 	}
 
@@ -170,6 +210,10 @@ export class JsonEmitter {
 		if (options.usage !== undefined) envelope.usage = options.usage;
 		if (options.modelUsage !== undefined) envelope.modelUsage = options.modelUsage;
 		if (options.totalCostUsd !== undefined) envelope.total_cost_usd = options.totalCostUsd;
+		if (options.lastScreen) envelope.last_screen = options.lastScreen;
+		if (this.harnessRulesSerial !== undefined)
+			envelope.harness_rules_serial = this.harnessRulesSerial;
+		if (this.copiedFromSessionId) envelope.copied_from_session_id = this.copiedFromSessionId;
 		this.writeLine(envelope);
 	}
 

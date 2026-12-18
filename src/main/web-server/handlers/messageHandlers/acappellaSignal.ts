@@ -56,6 +56,12 @@ export function handleACappellaSignal(
 		clientId: client.id,
 		send: (payload: SignalingServerMessage) =>
 			ctx.send(client, { type: ACAPPELLA_SIGNAL_MESSAGE, payload }),
+		remoteAddress: client.remoteAddress,
+		// Every socket here already cleared the server token and, when it is on,
+		// Web Login, and can invoke the owner's bridge, so it may register itself as
+		// a voice device. `maestro-cli` is the exception: it has no microphone, and
+		// "pairing needs a person at the desktop" stays true for the command line.
+		owner: client.cli !== true,
 	});
 	void transport.handleSignalMessage(client.id, (message as { payload?: unknown }).payload);
 }

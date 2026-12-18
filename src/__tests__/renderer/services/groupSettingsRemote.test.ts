@@ -6,7 +6,13 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('../../../renderer/services/groupLifecycle', () => ({
+	runGroupLifecycleNow: vi.fn(),
+}));
+
 import { applyRemoteGroupSettings } from '../../../renderer/services/groupSettingsRemote';
+import { runGroupLifecycleNow } from '../../../renderer/services/groupLifecycle';
 import { __resetGroupDefaultsPublishForTests } from '../../../renderer/services/groupDefaultsPublish';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
@@ -25,7 +31,12 @@ function member(id: string, overrides: Partial<Session> = {}): Session {
 }
 
 function seed(groups: Group[], sessions: Session[] = []): void {
-	useSessionStore.setState({ groups, sessions });
+	useSessionStore.setState({
+		groups,
+		sessions,
+		groupsLoaded: true,
+		groupPersistenceBaseline: groups,
+	});
 }
 
 function storedGroup(): Group {
@@ -67,6 +78,21 @@ describe('applyRemoteGroupSettings', () => {
 		expect(storedGroup().defaults).toEqual({ nudgeMessage: 'Be brief.' });
 		const flushed = vi.mocked(window.maestro.groups.setAll).mock.calls[0][0] as Group[];
 		expect(flushed.find((g) => g.id === GROUP_ID)?.defaults).toEqual({ nudgeMessage: 'Be brief.' });
+	});
+
+	it('reports a failed flush without publishing the changed defaults', async () => {
+		const original = [group()];
+		seed(original, [member('worker')]);
+		vi.mocked(window.maestro.groups.setAll).mockResolvedValueOnce(false as never);
+
+		const result = await applyRemoteGroupSettings(GROUP_ID, {
+			configPatch: { nudgeMessage: 'Pending persistence.' },
+			publish: true,
+		});
+
+		expect(result).toEqual({ success: false, error: 'Failed to persist group defaults' });
+		expect(useSessionStore.getState().groupPersistenceBaseline).toBe(original);
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
 	});
 
 	it('writes nothing when a value is refused', async () => {
@@ -115,6 +141,41 @@ describe('applyRemoteGroupSettings', () => {
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('12');
 			expect(storedGroup().shortLabel).toBeUndefined();
+		});
+	});
+
+	describe('Group Lead', () => {
+		it('sets a member as lead, reports it, and clears it with null', async () => {
+			seed([group({ defaults: { nudgeMessage: 'N' } })], [member('bea'), member('bob')]);
+
+			const set = await applyRemoteGroupSettings(GROUP_ID, { leadAgentId: 'bea' });
+			expect(set).toMatchObject({ success: true, leadAgentId: 'bea', changed: ['Group Lead'] });
+			expect(storedGroup()).toMatchObject({ leadAgentId: 'bea', defaults: { nudgeMessage: 'N' } });
+
+			const cleared = await applyRemoteGroupSettings(GROUP_ID, { leadAgentId: null });
+			expect(cleared).toMatchObject({ success: true, leadAgentId: null });
+			expect('leadAgentId' in storedGroup()).toBe(false);
+		});
+
+		it('refuses an agent that is not a member, and writes nothing', async () => {
+			seed([group()], [member('bea'), member('fay', { groupId: 'other' })]);
+
+			const result = await applyRemoteGroupSettings(GROUP_ID, { leadAgentId: 'fay' });
+			expect(result.success).toBe(false);
+			expect(result.error).toBe(
+				"fay is not in BACKEND. A group's lead must be one of its members."
+			);
+			expect(storedGroup().leadAgentId).toBeUndefined();
+		});
+
+		it('keeps the lead through a defaults-only write', async () => {
+			seed([group({ leadAgentId: 'bea' })], [member('bea')]);
+
+			const result = await applyRemoteGroupSettings(GROUP_ID, {
+				configPatch: { nudgeMessage: 'Be brief.' },
+			});
+			expect(result).toMatchObject({ success: true, leadAgentId: 'bea' });
+			expect(storedGroup().leadAgentId).toBe('bea');
 		});
 	});
 
@@ -212,6 +273,82 @@ describe('applyRemoteGroupSettings', () => {
 			// The provider itself is never published.
 			expect(storedAgent('codex').toolType).toBe('codex');
 			expect(result.publish?.unpublished).toContain('Provider');
+		});
+	});
+	describe('lifecycle prompts', () => {
+		it('writes a lifecycle patch beside the profile and names the stage it changed', async () => {
+			seed([group()], [member('worker')]);
+
+			const result = await applyRemoteGroupSettings(GROUP_ID, {
+				lifecyclePatch: { onboarding: { enabled: true, prompt: 'Set up {{AGENT_NAME}}' } },
+			});
+
+			expect(result).toMatchObject({
+				success: true,
+				changed: ['Onboarding'],
+				lifecycle: {
+					onboarding: {
+						enabled: true,
+						prompt: 'Set up {{AGENT_NAME}}',
+						triggers: ['agent', 'worktree'],
+					},
+				},
+			});
+			expect(storedGroup().lifecycle?.onboarding?.prompt).toBe('Set up {{AGENT_NAME}}');
+		});
+
+		it('refuses a steward that does not exist, and writes nothing', async () => {
+			seed([group()], [member('worker')]);
+
+			const result = await applyRemoteGroupSettings(GROUP_ID, {
+				lifecyclePatch: { offboarding: { enabled: true, prompt: 'Bye', runsInAgentId: 'ghost' } },
+			});
+
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('no longer exists');
+			expect(storedGroup().lifecycle).toBeUndefined();
+			expect(window.maestro.groups.setAll).not.toHaveBeenCalled();
+		});
+
+		it('runs a stage through the shared runner and writes nothing', async () => {
+			seed(
+				[
+					group({
+						lifecycle: { onboarding: { enabled: true, prompt: 'Hi', triggers: ['agent'] } },
+					}),
+				],
+				[member('worker')]
+			);
+			const report = {
+				stage: 'onboarding' as const,
+				subjectAgentId: 'worker',
+				runAgentId: 'worker',
+				tabId: 't1',
+				tabName: 'Onboarding',
+			};
+			vi.mocked(runGroupLifecycleNow).mockResolvedValueOnce({ ok: true, itemId: 'i1', report });
+
+			const result = await applyRemoteGroupSettings(GROUP_ID, {
+				runLifecycle: { stage: 'onboarding', agentId: 'worker' },
+			});
+
+			expect(runGroupLifecycleNow).toHaveBeenCalledWith(GROUP_ID, 'onboarding', 'worker');
+			expect(result).toMatchObject({ success: true, lifecycleRun: report, changed: [] });
+			expect(window.maestro.groups.setAll).not.toHaveBeenCalled();
+		});
+
+		it("reports the runner's refusal", async () => {
+			seed([group()], [member('worker')]);
+			vi.mocked(runGroupLifecycleNow).mockResolvedValueOnce({
+				ok: false,
+				error: '"BACKEND" has no Offboarding prompt.',
+			});
+
+			const result = await applyRemoteGroupSettings(GROUP_ID, {
+				runLifecycle: { stage: 'offboarding', agentId: 'worker' },
+			});
+
+			expect(result).toEqual({ success: false, error: '"BACKEND" has no Offboarding prompt.' });
 		});
 	});
 });

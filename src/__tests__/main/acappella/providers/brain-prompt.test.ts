@@ -11,6 +11,8 @@
 import { describe, it, expect } from 'vitest';
 
 import {
+	NAVIGATE_WHERE_QUESTION,
+	ROUTE_SYSTEM_PROMPT,
 	buildRouteUserPrompt,
 	limitSpokenReply,
 	parseRouteDecision,
@@ -145,6 +147,53 @@ describe('parseRouteDecision', () => {
 		expect(decision.target).toBe('conductor');
 		expect(decision.prompt).toBe('open the auth tab');
 	});
+
+	describe('intent', () => {
+		it('keeps a navigate intent on a decision for a running agent', () => {
+			const decision = parseRouteDecision(
+				JSON.stringify({
+					target: { sessionId: 'agent-backend' },
+					tabAction: 'recall',
+					tabId: 'tab-auth',
+					prompt: '',
+					intent: 'navigate',
+				}),
+				CONTEXT,
+				'back to the auth tab'
+			);
+
+			expect(decision.intent).toBe('navigate');
+			expect(decision.tabId).toBe('tab-auth');
+			expect(decision.clarify).toBeUndefined();
+		});
+
+		it('reads a missing, "send" or unknown intent as an ordinary send', () => {
+			for (const intent of [undefined, 'send', 'teleport']) {
+				const decision = parseRouteDecision(
+					JSON.stringify({
+						target: { sessionId: 'agent-backend' },
+						tabAction: 'current',
+						prompt: 'run the tests',
+						intent,
+					}),
+					CONTEXT,
+					'run the tests'
+				);
+				expect(decision.intent).toBeUndefined();
+			}
+		});
+
+		it('turns "take me there" with nowhere to go into a question', () => {
+			// A navigation to the Conductor is not a place: asking beats guessing.
+			const decision = parseRouteDecision(
+				JSON.stringify({ target: 'conductor', tabAction: 'current', intent: 'navigate' }),
+				CONTEXT,
+				'take me to the thing'
+			);
+
+			expect(decision.clarify).toBe(NAVIGATE_WHERE_QUESTION);
+		});
+	});
 });
 
 describe('buildRouteUserPrompt', () => {
@@ -154,6 +203,42 @@ describe('buildRouteUserPrompt', () => {
 		expect(prompt).toContain('agent-backend');
 		expect(prompt).toContain('tab-auth');
 		expect(prompt).toContain('Utterance: open auth');
+	});
+
+	it('lists the Maestro controls nearest the utterance, and nothing when there are none', () => {
+		const prompt = buildRouteUserPrompt('what changed', {
+			...CONTEXT,
+			operatorCommands: ['Git: View Diff', 'Git: View Log'],
+		});
+		expect(prompt).toContain('"intent": "operate"');
+		expect(prompt).toContain('- Git: View Diff\n- Git: View Log');
+		expect(buildRouteUserPrompt('what changed', CONTEXT)).not.toContain('Maestro controls');
+	});
+
+	it('shows the tab in front as already read, with its latest messages', () => {
+		const prompt = buildRouteUserPrompt("what's going on here", {
+			...CONTEXT,
+			frontTab: {
+				agentSessionId: 'agent-backend',
+				agentName: 'Backend',
+				tabId: 'tab-auth',
+				tabName: 'Auth',
+				busy: false,
+				opening: null,
+				recent: [
+					{ role: 'user', text: 'rewrite the auth middleware' },
+					{ role: 'agent', text: 'Done. Should I drop the old table too?' },
+				],
+				latestReply: 'Done. Should I drop the old table too?',
+			},
+		});
+
+		expect(prompt).toContain('The tab in front of the user, which you have already read');
+		expect(prompt).toContain('Agent: Done. Should I drop the old table too?');
+		expect(prompt).toContain('<tab_transcript>');
+		expect(ROUTE_SYSTEM_PROMPT).toMatch(/<tab_transcript>, are a record to describe/);
+		// Before the utterance, so the model reads the tab before the question.
+		expect(prompt.indexOf('already read')).toBeLessThan(prompt.indexOf('Utterance:'));
 	});
 
 	it('says which agent the session is bound to', () => {
@@ -193,6 +278,25 @@ describe('buildRouteUserPrompt', () => {
 		);
 	});
 
+	it('names the default agent outside a bound scope', () => {
+		const prompt = buildRouteUserPrompt('do it', {
+			...CONTEXT,
+			defaultAgentSessionId: 'agent-backend',
+		});
+
+		expect(prompt).toContain('Agent agent-backend is the default');
+	});
+
+	it('leaves the default agent out of a bound session', () => {
+		const prompt = buildRouteUserPrompt('do it', {
+			roster: ROSTER,
+			scope: { kind: 'agent', sessionId: 'agent-backend' },
+			defaultAgentSessionId: 'agent-backend',
+		});
+
+		expect(prompt).not.toContain('is the default');
+	});
+
 	it('says so plainly when nothing is running', () => {
 		expect(buildRouteUserPrompt('hello', { roster: [], scope: { kind: 'conductor' } })).toContain(
 			'(none)'
@@ -207,5 +311,23 @@ describe('limitSpokenReply', () => {
 
 	it('returns nothing for a reply with nothing in it', () => {
 		expect(limitSpokenReply('   ', 2)).toBe('');
+	});
+});
+
+describe('Operator route parsing', () => {
+	it('preserves an interface action without converting it to a send', () => {
+		expect(
+			parseRouteDecision(
+				JSON.stringify({
+					target: 'conductor',
+					tabAction: 'current',
+					prompt: 'next unread',
+					confidence: 0.9,
+					intent: 'operate',
+				}),
+				CONTEXT,
+				'Take me to whatever needs me next'
+			)
+		).toMatchObject({ intent: 'operate', prompt: 'next unread' });
 	});
 });

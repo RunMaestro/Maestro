@@ -21,13 +21,18 @@ export function extractInlineCodeText(children: React.ReactNode): string {
 	return '';
 }
 
-/** Copy text and surface the standard center flash. No-op on empty text. */
-export async function copyTextWithFlash(text: string): Promise<void> {
-	if (!text) return;
+/**
+ * Copy text and surface the standard center flash. No-op on empty text.
+ * Resolves to whether the copy landed, so a copy button can skip its
+ * checkmark on failure.
+ */
+export async function copyTextWithFlash(text: string): Promise<boolean> {
+	if (!text) return false;
 	const ok = await safeClipboardWrite(text);
 	if (ok) {
 		flashCopiedToClipboard(text);
 	}
+	return ok;
 }
 
 /** Copy inline code text and surface the standard center flash. */

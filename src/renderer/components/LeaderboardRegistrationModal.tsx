@@ -8,7 +8,6 @@
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
-	X,
 	Trophy,
 	Mail,
 	User,
@@ -22,17 +21,19 @@ import {
 	DownloadCloud,
 	UploadCloud,
 } from 'lucide-react';
-import { GhostIconButton } from './ui/GhostIconButton';
+import { TheatreModal } from './ui/TheatreModal';
+import { THEATRE_COLORS } from '../utils/theatrePalette';
 import { Spinner } from './ui/Spinner';
+import { getStatusForeground } from '../../shared/colorContrast';
 import type { Theme, AutoRunStats, LeaderboardRegistration, KeyboardMasteryStats } from '../types';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
-import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { getBadgeForTime } from '../constants/conductorBadges';
 import {
 	flushLeaderboardOutbox,
 	submitLeaderboardTimeDelta,
 	LEADERBOARD_DRIFT_TOLERANCE_MS,
+	authStatusMatchesEmail,
+	normalizeLeaderboardEmail,
 } from '../services/leaderboard';
 import { formatDurationCompact } from '../../shared/duration';
 import {
@@ -47,7 +48,8 @@ import { generateId } from '../utils/ids';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { openUrl } from '../utils/openUrl';
 import { logger } from '../utils/logger';
-import { ResizeHandles } from './ui/ResizeHandles';
+import { isImeComposing } from '../utils/ime';
+import { DiscordIcon } from './ui/MaestroLinks';
 
 // Social media icons as SVG components
 const GithubIcon = ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
@@ -80,12 +82,6 @@ const LinkedInIcon = ({
 	</svg>
 );
 
-const DiscordIcon = ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
-	<svg className={className} style={style} viewBox="0 0 24 24" fill="currentColor">
-		<path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" />
-	</svg>
-);
-
 const BlueskySkyIcon = ({
 	className,
 	style,
@@ -97,6 +93,27 @@ const BlueskySkyIcon = ({
 		<path d="M12 10.8c-1.087-2.114-4.046-6.053-6.798-7.995C2.566.944 1.561 1.266.902 1.565.139 1.908 0 3.08 0 3.768c0 .69.378 5.65.624 6.479.815 2.736 3.713 3.66 6.383 3.364.136-.02.275-.039.415-.056-.138.022-.276.04-.415.056-3.912.58-7.387 2.005-2.83 7.078 5.013 5.19 6.87-1.113 7.823-4.308.953 3.195 2.05 9.271 7.733 4.308 4.267-4.308 1.172-6.498-2.74-7.078a8.741 8.741 0 0 1-.415-.056c.14.017.279.036.415.056 2.67.297 5.568-.628 6.383-3.364.246-.828.624-5.79.624-6.478 0-.69-.139-1.861-.902-2.206-.659-.298-1.664-.62-4.3 1.24C16.046 4.748 13.087 8.687 12 10.8Z" />
 	</svg>
 );
+
+type SocialFieldKey =
+	| 'githubUsername'
+	| 'twitterHandle'
+	| 'linkedinHandle'
+	| 'discordUsername'
+	| 'blueskyHandle';
+
+interface SocialFieldConfig {
+	key: SocialFieldKey;
+	icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
+	placeholder: string;
+}
+
+const SOCIAL_FIELDS: readonly SocialFieldConfig[] = [
+	{ key: 'githubUsername', icon: GithubIcon, placeholder: 'username' },
+	{ key: 'twitterHandle', icon: XTwitterIcon, placeholder: 'handle' },
+	{ key: 'linkedinHandle', icon: LinkedInIcon, placeholder: 'username' },
+	{ key: 'discordUsername', icon: DiscordIcon, placeholder: 'username#1234 or username' },
+	{ key: 'blueskyHandle', icon: BlueskySkyIcon, placeholder: 'username.bsky.social' },
+];
 
 interface LeaderboardRegistrationModalProps {
 	theme: Theme;
@@ -133,6 +150,10 @@ function generateClientToken(): string {
 const AUTH_TOKEN_LOST_MESSAGE =
 	'Your email is confirmed but we seem to have lost your auth token. Click "Resend Confirmation" below to receive a new confirmation email with your auth token.';
 
+// Error message when this install's token was rejected or belongs to another email
+const AUTH_TOKEN_REJECTED_MESSAGE =
+	'The leaderboard did not accept this install\'s auth token for this email. Click "Resend Confirmation" below to link this install to this email again.';
+
 export function LeaderboardRegistrationModal({
 	theme,
 	autoRunStats,
@@ -143,13 +164,6 @@ export function LeaderboardRegistrationModal({
 	onOptOut,
 	onSyncStats,
 }: LeaderboardRegistrationModalProps) {
-	useModalLayer(MODAL_PRIORITIES.LEADERBOARD_REGISTRATION, 'Register for Leaderboard', () =>
-		onCloseRef.current()
-	);
-	const containerRef = useRef<HTMLDivElement>(null);
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
-
 	// Form state
 	const [displayName, setDisplayName] = useState(existingRegistration?.displayName || '');
 	const [email, setEmail] = useState(existingRegistration?.email || '');
@@ -168,7 +182,9 @@ export function LeaderboardRegistrationModal({
 	const [showOptOutConfirm, setShowOptOutConfirm] = useState(false);
 
 	// Polling state - generate clientToken once if not already persisted
-	const [clientToken] = useState(() => existingRegistration?.clientToken || generateClientToken());
+	const [clientToken, setClientToken] = useState(
+		() => existingRegistration?.clientToken || generateClientToken()
+	);
 	const [_isPolling, setIsPolling] = useState(false);
 	const pollingIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -247,6 +263,33 @@ export function LeaderboardRegistrationModal({
 		setIsPolling(false);
 	}, []);
 
+	/**
+	 * Give this install a fresh clientToken and drop its dead auth token.
+	 *
+	 * Called when the server rejected the stored token for this email, or when
+	 * `auth-status` answered with another email's token. Either way nothing the
+	 * current clientToken can fetch will work: the server resolves it to the
+	 * wrong subscriber row. A fresh clientToken sits on no row yet, so the next
+	 * Resend Confirmation binds it to this email alone (issue #2011). Reads the
+	 * stored registration rather than the prop so a save made earlier in the
+	 * same flow is not overwritten with stale fields.
+	 */
+	const rebindInstall = useCallback(() => {
+		const fresh = generateClientToken();
+		setClientToken(fresh);
+		const stored = useSettingsStore.getState().leaderboardRegistration;
+		if (stored) {
+			onSave({ ...stored, clientToken: fresh, authToken: undefined });
+		}
+		// Dropping the token would otherwise trip the on-mount recovery poll,
+		// which cannot find the fresh clientToken and replaces this message.
+		setRecoveryAttempted(true);
+		setSubmitState('error');
+		setResendSuccess(false);
+		setShowManualTokenEntry(true);
+		setErrorMessage(AUTH_TOKEN_REJECTED_MESSAGE);
+	}, [onSave]);
+
 	// Poll for auth token
 	const pollForAuthToken = useCallback(
 		async (token: string) => {
@@ -255,6 +298,12 @@ export function LeaderboardRegistrationModal({
 
 				if (result.status === 'confirmed' && result.authToken) {
 					stopPolling();
+					if (!authStatusMatchesEmail(result.email, email)) {
+						// The token belongs to another email this install confirmed.
+						// Saving it would 401 every later submit and Pull Down.
+						rebindInstall();
+						return;
+					}
 					// Save the auth token
 					const registration: LeaderboardRegistration = {
 						email: email.trim(),
@@ -300,6 +349,7 @@ export function LeaderboardRegistrationModal({
 			existingRegistration,
 			onSave,
 			stopPolling,
+			rebindInstall,
 		]
 	);
 
@@ -324,6 +374,17 @@ export function LeaderboardRegistrationModal({
 
 		setSubmitState('submitting');
 		setErrorMessage('');
+
+		// A clientToken stays on every subscriber row it ever confirmed, and the
+		// server's auth-status answers with the oldest one. So a new email must
+		// not reuse the old clientToken or send the old email's auth token: start
+		// it on a fresh clientToken instead (issue #2011).
+		const emailChanged =
+			!!existingRegistration &&
+			normalizeLeaderboardEmail(existingRegistration.email) !== normalizeLeaderboardEmail(email);
+		const submitClientToken = emailChanged ? generateClientToken() : clientToken;
+		const submitAuthToken = emailChanged ? undefined : existingRegistration?.authToken;
+		if (emailChanged) setClientToken(submitClientToken);
 
 		try {
 			// Format longest run date if available
@@ -360,8 +421,8 @@ export function LeaderboardRegistrationModal({
 				longestRunMs: autoRunStats.longestRunMs || undefined,
 				longestRunDate,
 				theme: theme.id,
-				clientToken,
-				authToken: existingRegistration?.authToken,
+				clientToken: submitClientToken,
+				authToken: submitAuthToken,
 				// Keyboard mastery data (aligned with RunMaestro.ai server schema)
 				keyboardMasteryLevel,
 				keyboardMasteryTitle,
@@ -385,8 +446,8 @@ export function LeaderboardRegistrationModal({
 					registeredAt: existingRegistration?.registeredAt || Date.now(),
 					emailConfirmed: !result.pendingEmailConfirmation,
 					lastSubmissionAt: Date.now(),
-					clientToken,
-					authToken: existingRegistration?.authToken,
+					clientToken: submitClientToken,
+					authToken: submitAuthToken,
 				};
 				onSave(registration);
 
@@ -394,7 +455,7 @@ export function LeaderboardRegistrationModal({
 					setSubmitState('awaiting_confirmation');
 					setSuccessMessage('Please check your email to confirm your registration.');
 					// Start polling for confirmation
-					startPolling(clientToken);
+					startPolling(submitClientToken);
 				} else {
 					setSubmitState('success');
 					// Profile submitted - stats sync via delta mode from Auto Runs or Pull Down
@@ -405,11 +466,21 @@ export function LeaderboardRegistrationModal({
 			} else if (result.authTokenRequired) {
 				// Email is confirmed but auth token is missing/invalid - try to recover it automatically
 				let recovered = false;
-				if (clientToken) {
+				if (submitClientToken) {
 					setSubmitState('submitting');
 					setErrorMessage('');
 					try {
-						const pollResult = await window.maestro.leaderboard.pollAuthStatus(clientToken);
+						const pollResult = await window.maestro.leaderboard.pollAuthStatus(submitClientToken);
+						if (
+							pollResult.status === 'confirmed' &&
+							pollResult.authToken &&
+							!authStatusMatchesEmail(pollResult.email, email)
+						) {
+							// This clientToken resolves to another email's row, so the token
+							// it returns would be rejected again. Rebind instead (#2011).
+							rebindInstall();
+							return;
+						}
 						if (pollResult.status === 'confirmed' && pollResult.authToken) {
 							// Token recovered! Save it and retry submission
 							const registration: LeaderboardRegistration = {
@@ -423,7 +494,7 @@ export function LeaderboardRegistrationModal({
 								registeredAt: existingRegistration?.registeredAt || Date.now(),
 								emailConfirmed: true,
 								lastSubmissionAt: Date.now(),
-								clientToken,
+								clientToken: submitClientToken,
 								authToken: pollResult.authToken,
 							};
 							onSave(registration);
@@ -453,7 +524,7 @@ export function LeaderboardRegistrationModal({
 								longestRunMs: autoRunStats.longestRunMs || undefined,
 								longestRunDate,
 								theme: theme.id,
-								clientToken,
+								clientToken: submitClientToken,
 								authToken: pollResult.authToken,
 								// Keyboard mastery data (aligned with RunMaestro.ai server schema)
 								keyboardMasteryLevel,
@@ -508,6 +579,7 @@ export function LeaderboardRegistrationModal({
 		theme.id,
 		clientToken,
 		startPolling,
+		rebindInstall,
 		keyboardMasteryLevel,
 		keyboardMasteryTitle,
 		keyboardCoveragePercent,
@@ -657,6 +729,9 @@ export function LeaderboardRegistrationModal({
 		setSyncMessage('');
 		setErrorMessage('');
 		setDriftMs(0);
+		// A banner left from an earlier step ("Email confirmed!") hides the error
+		// box, which would make a failed Pull Down look like a no-op (#2011).
+		setSubmitState((state) => (state === 'success' ? 'idle' : state));
 
 		try {
 			// Drain anything still owed first, so a queue that simply had not been
@@ -720,7 +795,10 @@ export function LeaderboardRegistrationModal({
 						'Email not yet confirmed. Please check your inbox for the confirmation email.'
 					);
 				} else if (result.errorCode === 'INVALID_TOKEN') {
-					setErrorMessage('Invalid auth token. Please re-register to get a new token.');
+					// The server holds a different token for this email, so this one is
+					// dead for good. Re-registering would resend it and fail again;
+					// rebind and offer Resend Confirmation instead.
+					rebindInstall();
 				} else {
 					setErrorMessage(result.error || 'Failed to sync from server');
 				}
@@ -730,7 +808,13 @@ export function LeaderboardRegistrationModal({
 		} finally {
 			setIsSyncing(false);
 		}
-	}, [existingRegistration?.authToken, email, autoRunStats.cumulativeTimeMs, onSyncStats]);
+	}, [
+		existingRegistration?.authToken,
+		email,
+		autoRunStats.cumulativeTimeMs,
+		onSyncStats,
+		rebindInstall,
+	]);
 
 	/**
 	 * Ship the measured gap to the server as one explicit delta. User-initiated
@@ -795,7 +879,14 @@ export function LeaderboardRegistrationModal({
 				.pollAuthStatus(existingRegistration.clientToken)
 				.then((result) => {
 					setIsRecovering(false);
-					if (result.status === 'confirmed' && result.authToken) {
+					if (
+						result.status === 'confirmed' &&
+						result.authToken &&
+						!authStatusMatchesEmail(result.email, existingRegistration.email)
+					) {
+						// Another email's token: storing it would 401 everything (#2011).
+						rebindInstall();
+					} else if (result.status === 'confirmed' && result.authToken) {
 						// Token recovered! Save it
 						const registration: LeaderboardRegistration = {
 							...existingRegistration,
@@ -818,7 +909,7 @@ export function LeaderboardRegistrationModal({
 					setErrorMessage(AUTH_TOKEN_LOST_MESSAGE);
 				});
 		}
-	}, [needsAuthTokenRecovery, existingRegistration, onSave, recoveryAttempted]);
+	}, [needsAuthTokenRecovery, existingRegistration, onSave, recoveryAttempted, rebindInstall]);
 
 	// Handle opt-out (clears local registration)
 	const handleOptOut = useCallback(() => {
@@ -827,556 +918,53 @@ export function LeaderboardRegistrationModal({
 		setSuccessMessage('You have opted out of the leaderboard. Your local stats are preserved.');
 	}, [onOptOut]);
 
-	// Focus container on mount
-	useEffect(() => {
-		containerRef.current?.focus();
-	}, []);
-
 	// Handle Enter key for form submission
 	const handleKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
-			if (e.key === 'Enter' && !e.shiftKey && isFormValid && submitState === 'idle') {
+			if (
+				e.key === 'Enter' &&
+				!e.shiftKey &&
+				!isImeComposing(e) &&
+				isFormValid &&
+				submitState === 'idle'
+			) {
 				e.preventDefault();
 				handleSubmit();
 			}
 		},
 		[isFormValid, submitState, handleSubmit]
 	);
-	const resizableModal = useResizableModal({
-		resizeKey: 'leaderboard-registration',
-		defaultSize: { width: 480, height: 680 },
-		minSize: { width: 360, height: 360 },
-	});
+
+	const socialValues: Record<SocialFieldKey, { value: string; set: (v: string) => void }> = {
+		githubUsername: { value: githubUsername, set: setGithubUsername },
+		twitterHandle: { value: twitterHandle, set: setTwitterHandle },
+		linkedinHandle: { value: linkedinHandle, set: setLinkedinHandle },
+		discordUsername: { value: discordUsername, set: setDiscordUsername },
+		blueskyHandle: { value: blueskyHandle, set: setBlueskyHandle },
+	};
 
 	return (
-		<div
-			ref={containerRef}
-			className="fixed inset-0 modal-overlay flex items-center justify-center z-[9999] animate-in fade-in duration-200"
-			role="dialog"
-			aria-modal="true"
-			aria-label="Register for Leaderboard"
-			tabIndex={-1}
-			onKeyDown={handleKeyDown}
-		>
-			<div
-				ref={resizableModal.modalRef}
-				className="relative border rounded-lg shadow-2xl overflow-hidden flex flex-col select-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key="leaderboard-registration"
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
+		// Hung in the same gilt frame and velvet bar as About, which opens it.
+		<TheatreModal
+			theme={theme}
+			title={existingRegistration ? 'Update Leaderboard Registration' : 'Register for Leaderboard'}
+			barLeading={
+				<Trophy
+					className="w-4 h-4 ml-1"
+					style={{ color: THEATRE_COLORS.goldBright }}
+					aria-hidden="true"
 				/>
-
-				{/* Header */}
-				<div
-					className="p-4 border-b flex items-center justify-between"
-					style={{ borderColor: theme.colors.border }}
-				>
-					<div className="flex items-center gap-2">
-						<Trophy className="w-5 h-5" style={{ color: '#FFD700' }} />
-						<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
-							{existingRegistration
-								? 'Update Leaderboard Registration'
-								: 'Register for Leaderboard'}
-						</h2>
-					</div>
-					<GhostIconButton onClick={onClose} color={theme.colors.textDim} ariaLabel="Close">
-						<X className="w-4 h-4" />
-					</GhostIconButton>
-				</div>
-
-				{/* Content */}
-				<div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0 select-text">
-					{/* Info text */}
-					<p className="text-sm" style={{ color: theme.colors.textDim }}>
-						Join the global Maestro leaderboard at{' '}
-						<button
-							onClick={() => openUrl(buildMaestroUrl('https://runmaestro.ai'))}
-							className="inline-flex items-center gap-1 hover:underline"
-							style={{ color: theme.colors.accent }}
-						>
-							runmaestro.ai
-							<ExternalLink className="w-3 h-3" />
-						</button>
-						. Your cumulative AutoRun time and achievements will be displayed.
-					</p>
-
-					{/* Current stats preview */}
-					<div
-						className="p-3 rounded-lg"
-						style={{
-							backgroundColor: theme.colors.bgActivity,
-							border: `1px solid ${theme.colors.border}`,
-						}}
-					>
-						<div className="flex items-center gap-2 mb-2">
-							<Trophy className="w-4 h-4" style={{ color: '#FFD700' }} />
-							<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-								Your Current Stats
-							</span>
-						</div>
-						<div className="flex gap-2 text-xs">
-							<div className="flex-[3]">
-								<span style={{ color: theme.colors.textDim }}>Badge: </span>
-								<span className="font-medium" style={{ color: theme.colors.accent }}>
-									{badgeName}
-								</span>
-							</div>
-							<div className="flex-[2]">
-								<span style={{ color: theme.colors.textDim }}>Total Runs: </span>
-								<span className="font-medium" style={{ color: theme.colors.textMain }}>
-									{autoRunStats.totalRuns}
-								</span>
-							</div>
-						</div>
-					</div>
-
-					{/* Form fields */}
-					<div className="space-y-3">
-						{/* Display Name - Required */}
-						<div>
-							<label
-								className="flex items-center gap-2 text-xs font-medium mb-1.5"
-								style={{ color: theme.colors.textMain }}
-							>
-								<User className="w-3.5 h-3.5" />
-								Display Name <span style={{ color: theme.colors.error }}>*</span>
-							</label>
-							<input
-								type="text"
-								value={displayName}
-								onChange={(e) => setDisplayName(e.target.value)}
-								placeholder="ConductorPedram"
-								className="w-full px-3 py-2 text-sm rounded border outline-none focus:ring-1"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-								disabled={submitState === 'submitting'}
-							/>
-						</div>
-
-						{/* Email - Required */}
-						<div>
-							<label
-								className="flex items-center gap-2 text-xs font-medium mb-1.5"
-								style={{ color: theme.colors.textMain }}
-							>
-								<Mail className="w-3.5 h-3.5" />
-								Email Address <span style={{ color: theme.colors.error }}>*</span>
-							</label>
-							<input
-								type="email"
-								value={email}
-								onChange={(e) => setEmail(e.target.value)}
-								placeholder="conductor@maestro.ai"
-								className="w-full px-3 py-2 text-sm rounded border outline-none focus:ring-1"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									borderColor:
-										email && !isValidEmail(email) ? theme.colors.error : theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-								disabled={submitState === 'submitting'}
-							/>
-							{email && !isValidEmail(email) && (
-								<p className="text-xs mt-1" style={{ color: theme.colors.error }}>
-									Please enter a valid email address
-								</p>
-							)}
-							<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
-								Your email is kept private and will not be displayed on the leaderboard
-							</p>
-						</div>
-
-						{/* Social handles - Optional */}
-						<div className="pt-2 border-t" style={{ borderColor: theme.colors.border }}>
-							<p className="text-xs font-medium mb-3" style={{ color: theme.colors.textDim }}>
-								Optional: Link your social profiles, your leaderboard avatar is sourced from GitHub
-							</p>
-
-							<div className="space-y-3">
-								{/* GitHub */}
-								<div className="flex items-center gap-2">
-									<GithubIcon
-										className="w-4 h-4 flex-shrink-0"
-										style={{ color: theme.colors.textDim }}
-									/>
-									<input
-										type="text"
-										value={githubUsername}
-										onChange={(e) => setGithubUsername(e.target.value.replace(/^@/, ''))}
-										placeholder="username"
-										className="flex-1 px-3 py-1.5 text-sm rounded border outline-none focus:ring-1"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-										}}
-										disabled={submitState === 'submitting'}
-									/>
-								</div>
-
-								{/* X/Twitter */}
-								<div className="flex items-center gap-2">
-									<XTwitterIcon
-										className="w-4 h-4 flex-shrink-0"
-										style={{ color: theme.colors.textDim }}
-									/>
-									<input
-										type="text"
-										value={twitterHandle}
-										onChange={(e) => setTwitterHandle(e.target.value.replace(/^@/, ''))}
-										placeholder="handle"
-										className="flex-1 px-3 py-1.5 text-sm rounded border outline-none focus:ring-1"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-										}}
-										disabled={submitState === 'submitting'}
-									/>
-								</div>
-
-								{/* LinkedIn */}
-								<div className="flex items-center gap-2">
-									<LinkedInIcon
-										className="w-4 h-4 flex-shrink-0"
-										style={{ color: theme.colors.textDim }}
-									/>
-									<input
-										type="text"
-										value={linkedinHandle}
-										onChange={(e) => setLinkedinHandle(e.target.value.replace(/^@/, ''))}
-										placeholder="username"
-										className="flex-1 px-3 py-1.5 text-sm rounded border outline-none focus:ring-1"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-										}}
-										disabled={submitState === 'submitting'}
-									/>
-								</div>
-
-								{/* Discord */}
-								<div className="flex items-center gap-2">
-									<DiscordIcon
-										className="w-4 h-4 flex-shrink-0"
-										style={{ color: theme.colors.textDim }}
-									/>
-									<input
-										type="text"
-										value={discordUsername}
-										onChange={(e) => setDiscordUsername(e.target.value.replace(/^@/, ''))}
-										placeholder="username#1234 or username"
-										className="flex-1 px-3 py-1.5 text-sm rounded border outline-none focus:ring-1"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-										}}
-										disabled={submitState === 'submitting'}
-									/>
-								</div>
-
-								{/* Bluesky */}
-								<div className="flex items-center gap-2">
-									<BlueskySkyIcon
-										className="w-4 h-4 flex-shrink-0"
-										style={{ color: theme.colors.textDim }}
-									/>
-									<input
-										type="text"
-										value={blueskyHandle}
-										onChange={(e) => setBlueskyHandle(e.target.value.replace(/^@/, ''))}
-										placeholder="username.bsky.social"
-										className="flex-1 px-3 py-1.5 text-sm rounded border outline-none focus:ring-1"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-										}}
-										disabled={submitState === 'submitting'}
-									/>
-								</div>
-							</div>
-						</div>
-					</div>
-
-					{/* Status messages - show errors from submit or sync operations */}
-					{errorMessage &&
-						!showManualTokenEntry &&
-						(submitState === 'error' || submitState === 'idle') && (
-							<div
-								className="flex items-start gap-2 p-3 rounded-lg"
-								style={{
-									backgroundColor: `${theme.colors.error}15`,
-									border: `1px solid ${theme.colors.error}30`,
-								}}
-							>
-								<AlertCircle
-									className="w-4 h-4 flex-shrink-0 mt-0.5"
-									style={{ color: theme.colors.error }}
-								/>
-								<p className="text-xs" style={{ color: theme.colors.error }}>
-									{errorMessage}
-								</p>
-							</div>
-						)}
-
-					{/* Recovering auth token status */}
-					{isRecovering && (
-						<div
-							className="flex items-start gap-2 p-3 rounded-lg"
-							style={{
-								backgroundColor: `${theme.colors.accent}15`,
-								border: `1px solid ${theme.colors.accent}30`,
-							}}
-						>
-							<RefreshCw
-								className="w-4 h-4 flex-shrink-0 mt-0.5 animate-spin"
-								style={{ color: theme.colors.accent }}
-							/>
-							<p className="text-xs" style={{ color: theme.colors.textMain }}>
-								Checking for your auth token...
-							</p>
-						</div>
-					)}
-
-					{/* Polling status */}
-					{(submitState === 'awaiting_confirmation' || submitState === 'polling') && (
-						<div
-							className="flex items-start gap-2 p-3 rounded-lg"
-							style={{
-								backgroundColor: `${theme.colors.accent}15`,
-								border: `1px solid ${theme.colors.accent}30`,
-							}}
-						>
-							<RefreshCw
-								className="w-4 h-4 flex-shrink-0 mt-0.5 animate-spin"
-								style={{ color: theme.colors.accent }}
-							/>
-							<div className="flex-1">
-								<p className="text-xs" style={{ color: theme.colors.textMain }}>
-									{successMessage || 'Waiting for email confirmation...'}
-								</p>
-								<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
-									Click the link in your email to complete registration. This will update
-									automatically.
-								</p>
-							</div>
-						</div>
-					)}
-
-					{/* Manual token entry / Resend confirmation */}
-					{showManualTokenEntry && !resendSuccess && (
-						<>
-							{/* Error/info message above token entry */}
-							{errorMessage && (
-								<div
-									className="flex items-start gap-2 p-3 rounded-lg"
-									style={{
-										backgroundColor: `${theme.colors.error}15`,
-										border: `1px solid ${theme.colors.error}30`,
-									}}
-								>
-									<AlertCircle
-										className="w-4 h-4 flex-shrink-0 mt-0.5"
-										style={{ color: theme.colors.error }}
-									/>
-									<p className="text-xs" style={{ color: theme.colors.error }}>
-										{errorMessage}
-									</p>
-								</div>
-							)}
-
-							{/* Resend confirmation button - primary action */}
-							<div
-								className="p-3 rounded-lg space-y-3"
-								style={{
-									backgroundColor: `${theme.colors.accent}10`,
-									border: `1px solid ${theme.colors.accent}30`,
-								}}
-							>
-								<div className="flex items-start gap-2">
-									<Send
-										className="w-4 h-4 flex-shrink-0 mt-0.5"
-										style={{ color: theme.colors.accent }}
-									/>
-									<div className="flex-1">
-										<p className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-											Resend Confirmation Email
-										</p>
-										<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
-											We'll send a new confirmation email to{' '}
-											<span className="font-medium">{email}</span>. Click the link to get your auth
-											token.
-										</p>
-									</div>
-								</div>
-								<button
-									onClick={handleResendConfirmation}
-									disabled={isResending || !email.trim()}
-									className="w-full px-3 py-2 text-xs font-medium rounded transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
-									style={{
-										backgroundColor: theme.colors.accent,
-										color: '#fff',
-									}}
-								>
-									{isResending ? (
-										<>
-											<Spinner size={14} />
-											Sending...
-										</>
-									) : (
-										<>
-											<Mail className="w-3.5 h-3.5" />
-											Resend Confirmation Email
-										</>
-									)}
-								</button>
-							</div>
-
-							{/* Manual token entry - secondary/fallback option */}
-							<div
-								className="p-3 rounded-lg space-y-3"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									border: `1px solid ${theme.colors.border}`,
-								}}
-							>
-								<div className="flex items-start gap-2">
-									<Key
-										className="w-4 h-4 flex-shrink-0 mt-0.5"
-										style={{ color: theme.colors.textDim }}
-									/>
-									<div>
-										<p className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-											Enter Auth Token
-										</p>
-										<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
-											Copy the token from your confirmation email or the confirmation page.
-										</p>
-									</div>
-								</div>
-								<div className="flex gap-2">
-									<input
-										type="text"
-										value={manualToken}
-										onChange={(e) => setManualToken(e.target.value)}
-										placeholder="Paste your 64-character auth token"
-										className="flex-1 px-3 py-2 text-xs rounded border outline-none focus:ring-1 font-mono"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-										}}
-									/>
-									<button
-										onClick={handleManualTokenSubmit}
-										disabled={!manualToken.trim()}
-										className="px-3 py-2 text-xs font-medium rounded transition-colors disabled:opacity-50"
-										style={{
-											backgroundColor: theme.colors.accent,
-											color: '#fff',
-										}}
-									>
-										Submit
-									</button>
-								</div>
-							</div>
-						</>
-					)}
-
-					{(submitState === 'success' || submitState === 'opted_out') && (
-						<div
-							className="flex items-start gap-2 p-3 rounded-lg"
-							style={{
-								backgroundColor: `${theme.colors.success}15`,
-								border: `1px solid ${theme.colors.success}30`,
-							}}
-						>
-							<Check
-								className="w-4 h-4 flex-shrink-0 mt-0.5"
-								style={{ color: theme.colors.success }}
-							/>
-							<p className="text-xs" style={{ color: theme.colors.success }}>
-								{successMessage}
-							</p>
-						</div>
-					)}
-
-					{/* Opt-out confirmation */}
-					{showOptOutConfirm && submitState === 'idle' && (
-						<div
-							className="p-3 rounded-lg"
-							style={{
-								backgroundColor: `${theme.colors.error}10`,
-								border: `1px solid ${theme.colors.error}30`,
-							}}
-						>
-							<p className="text-xs mb-3" style={{ color: theme.colors.textMain }}>
-								Are you sure you want to remove yourself from the leaderboard? This will request
-								removal of your entry from runmaestro.ai.
-							</p>
-							<div className="flex gap-2 justify-end">
-								<button
-									onClick={() => setShowOptOutConfirm(false)}
-									className="px-3 py-1.5 text-xs rounded hover:bg-white/10 transition-colors"
-									style={{ color: theme.colors.textDim }}
-								>
-									Keep Registration
-								</button>
-								<button
-									onClick={handleOptOut}
-									className="px-3 py-1.5 text-xs rounded transition-colors flex items-center gap-1.5"
-									style={{
-										backgroundColor: theme.colors.error,
-										color: '#fff',
-									}}
-								>
-									<UserX className="w-3.5 h-3.5" />
-									Yes, Remove Me
-								</button>
-							</div>
-						</div>
-					)}
-
-					{/* Sync status message */}
-					{syncMessage && (
-						<div
-							className="flex items-start gap-2 p-3 rounded-lg"
-							style={{
-								backgroundColor: `${theme.colors.success}15`,
-								border: `1px solid ${theme.colors.success}30`,
-							}}
-						>
-							<DownloadCloud
-								className="w-4 h-4 flex-shrink-0 mt-0.5"
-								style={{ color: theme.colors.success }}
-							/>
-							<p className="text-xs" style={{ color: theme.colors.success }}>
-								{syncMessage}
-							</p>
-						</div>
-					)}
-				</div>
-
-				{/* Footer */}
-				<div
-					className="p-4 border-t flex justify-center gap-3"
-					style={{ borderColor: theme.colors.border }}
-				>
+			}
+			priority={MODAL_PRIORITIES.LEADERBOARD_REGISTRATION}
+			onClose={onClose}
+			resizeKey="leaderboard-registration"
+			width={480}
+			minSize={{ width: 360, height: 360 }}
+			cardClassName="select-none"
+			contentClassName="p-5 space-y-4 overflow-y-auto flex-1 min-h-0 select-text"
+			onKeyDown={handleKeyDown}
+			footer={
+				<div className="w-full flex justify-center gap-3">
 					{/* Push Up - Submit stats to leaderboard */}
 					{submitState !== 'awaiting_confirmation' &&
 						submitState !== 'polling' &&
@@ -1480,8 +1068,396 @@ export function LeaderboardRegistrationModal({
 							</button>
 						)}
 				</div>
+			}
+		>
+			{/* Info text */}
+			<p className="text-sm" style={{ color: theme.colors.textDim }}>
+				Join the global Maestro leaderboard at{' '}
+				<button
+					onClick={() => openUrl(buildMaestroUrl('https://runmaestro.ai'))}
+					className="inline-flex items-center gap-1 hover:underline"
+					style={{ color: theme.colors.accent }}
+				>
+					runmaestro.ai
+					<ExternalLink className="w-3 h-3" />
+				</button>
+				. Your cumulative AutoRun time and achievements will be displayed.
+			</p>
+
+			{/* Current stats preview */}
+			<div
+				className="p-3 rounded-lg"
+				style={{
+					backgroundColor: theme.colors.bgActivity,
+					border: `1px solid ${theme.colors.border}`,
+				}}
+			>
+				<div className="flex items-center gap-2 mb-2">
+					<Trophy className="w-4 h-4" style={{ color: '#FFD700' }} />
+					<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+						Your Current Stats
+					</span>
+				</div>
+				<div className="flex gap-2 text-xs">
+					<div className="flex-[3]">
+						<span style={{ color: theme.colors.textDim }}>Badge: </span>
+						<span className="font-medium" style={{ color: theme.colors.accent }}>
+							{badgeName}
+						</span>
+					</div>
+					<div className="flex-[2]">
+						<span style={{ color: theme.colors.textDim }}>Total Runs: </span>
+						<span className="font-medium" style={{ color: theme.colors.textMain }}>
+							{autoRunStats.totalRuns}
+						</span>
+					</div>
+				</div>
 			</div>
-		</div>
+
+			{/* Form fields */}
+			<div className="space-y-3">
+				{/* Display Name - Required */}
+				<div>
+					<label
+						className="flex items-center gap-2 text-xs font-medium mb-1.5"
+						style={{ color: theme.colors.textMain }}
+					>
+						<User className="w-3.5 h-3.5" />
+						Display Name <span style={{ color: theme.colors.error }}>*</span>
+					</label>
+					<input
+						type="text"
+						value={displayName}
+						onChange={(e) => setDisplayName(e.target.value)}
+						placeholder="ConductorPedram"
+						className="w-full px-3 py-2 text-sm rounded border outline-none focus:ring-1"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							borderColor: theme.colors.border,
+							color: theme.colors.textMain,
+						}}
+						disabled={submitState === 'submitting'}
+					/>
+				</div>
+
+				{/* Email - Required */}
+				<div>
+					<label
+						className="flex items-center gap-2 text-xs font-medium mb-1.5"
+						style={{ color: theme.colors.textMain }}
+					>
+						<Mail className="w-3.5 h-3.5" />
+						Email Address <span style={{ color: theme.colors.error }}>*</span>
+					</label>
+					<input
+						type="email"
+						value={email}
+						onChange={(e) => setEmail(e.target.value)}
+						placeholder="conductor@maestro.ai"
+						className="w-full px-3 py-2 text-sm rounded border outline-none focus:ring-1"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							borderColor: email && !isValidEmail(email) ? theme.colors.error : theme.colors.border,
+							color: theme.colors.textMain,
+						}}
+						disabled={submitState === 'submitting'}
+					/>
+					{email && !isValidEmail(email) && (
+						<p className="text-xs mt-1" style={{ color: theme.colors.error }}>
+							Please enter a valid email address
+						</p>
+					)}
+					<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
+						Your email is kept private and will not be displayed on the leaderboard
+					</p>
+				</div>
+
+				{/* Social handles - Optional */}
+				<div className="pt-2 border-t" style={{ borderColor: theme.colors.border }}>
+					<p className="text-xs font-medium mb-3" style={{ color: theme.colors.textDim }}>
+						Optional: Link your social profiles, your leaderboard avatar is sourced from GitHub
+					</p>
+
+					<div className="space-y-3">
+						{SOCIAL_FIELDS.map(({ key, icon: Icon, placeholder }) => {
+							const field = socialValues[key];
+							return (
+								<div key={key} className="flex items-center gap-2">
+									<Icon className="w-4 h-4 flex-shrink-0" style={{ color: theme.colors.textDim }} />
+									<input
+										type="text"
+										value={field.value}
+										onChange={(e) => field.set(e.target.value.replace(/^@/, ''))}
+										placeholder={placeholder}
+										className="flex-1 px-3 py-1.5 text-sm rounded border outline-none focus:ring-1"
+										style={{
+											backgroundColor: theme.colors.bgActivity,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+										disabled={submitState === 'submitting'}
+									/>
+								</div>
+							);
+						})}
+					</div>
+				</div>
+			</div>
+
+			{/* Status messages - show errors from submit or sync operations */}
+			{errorMessage &&
+				!showManualTokenEntry &&
+				(submitState === 'error' || submitState === 'idle') && (
+					<div
+						className="flex items-start gap-2 p-3 rounded-lg"
+						style={{
+							backgroundColor: `${theme.colors.error}15`,
+							border: `1px solid ${theme.colors.error}30`,
+						}}
+					>
+						<AlertCircle
+							className="w-4 h-4 flex-shrink-0 mt-0.5"
+							style={{ color: theme.colors.error }}
+						/>
+						<p className="text-xs" style={{ color: theme.colors.error }}>
+							{errorMessage}
+						</p>
+					</div>
+				)}
+
+			{/* Recovering auth token status */}
+			{isRecovering && (
+				<div
+					className="flex items-start gap-2 p-3 rounded-lg"
+					style={{
+						backgroundColor: `${theme.colors.accent}15`,
+						border: `1px solid ${theme.colors.accent}30`,
+					}}
+				>
+					<RefreshCw
+						className="w-4 h-4 flex-shrink-0 mt-0.5 animate-spin"
+						style={{ color: theme.colors.accent }}
+					/>
+					<p className="text-xs" style={{ color: theme.colors.textMain }}>
+						Checking for your auth token...
+					</p>
+				</div>
+			)}
+
+			{/* Polling status */}
+			{(submitState === 'awaiting_confirmation' || submitState === 'polling') && (
+				<div
+					className="flex items-start gap-2 p-3 rounded-lg"
+					style={{
+						backgroundColor: `${theme.colors.accent}15`,
+						border: `1px solid ${theme.colors.accent}30`,
+					}}
+				>
+					<RefreshCw
+						className="w-4 h-4 flex-shrink-0 mt-0.5 animate-spin"
+						style={{ color: theme.colors.accent }}
+					/>
+					<div className="flex-1">
+						<p className="text-xs" style={{ color: theme.colors.textMain }}>
+							{successMessage || 'Waiting for email confirmation...'}
+						</p>
+						<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
+							Click the link in your email to complete registration. This will update automatically.
+						</p>
+					</div>
+				</div>
+			)}
+
+			{/* Manual token entry / Resend confirmation */}
+			{showManualTokenEntry && !resendSuccess && (
+				<>
+					{/* Error/info message above token entry */}
+					{errorMessage && (
+						<div
+							className="flex items-start gap-2 p-3 rounded-lg"
+							style={{
+								backgroundColor: `${theme.colors.error}15`,
+								border: `1px solid ${theme.colors.error}30`,
+							}}
+						>
+							<AlertCircle
+								className="w-4 h-4 flex-shrink-0 mt-0.5"
+								style={{ color: theme.colors.error }}
+							/>
+							<p className="text-xs" style={{ color: theme.colors.error }}>
+								{errorMessage}
+							</p>
+						</div>
+					)}
+
+					{/* Resend confirmation button - primary action */}
+					<div
+						className="p-3 rounded-lg space-y-3"
+						style={{
+							backgroundColor: `${theme.colors.accent}10`,
+							border: `1px solid ${theme.colors.accent}30`,
+						}}
+					>
+						<div className="flex items-start gap-2">
+							<Send
+								className="w-4 h-4 flex-shrink-0 mt-0.5"
+								style={{ color: theme.colors.accent }}
+							/>
+							<div className="flex-1">
+								<p className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+									Resend Confirmation Email
+								</p>
+								<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
+									We'll send a new confirmation email to{' '}
+									<span className="font-medium">{email}</span>. Click the link to get your auth
+									token.
+								</p>
+							</div>
+						</div>
+						<button
+							onClick={handleResendConfirmation}
+							disabled={isResending || !email.trim()}
+							className="w-full px-3 py-2 text-xs font-medium rounded transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+							style={{
+								backgroundColor: theme.colors.accent,
+								color: theme.colors.accentForeground,
+							}}
+						>
+							{isResending ? (
+								<>
+									<Spinner size={14} />
+									Sending...
+								</>
+							) : (
+								<>
+									<Mail className="w-3.5 h-3.5" />
+									Resend Confirmation Email
+								</>
+							)}
+						</button>
+					</div>
+
+					{/* Manual token entry - secondary/fallback option */}
+					<div
+						className="p-3 rounded-lg space-y-3"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							border: `1px solid ${theme.colors.border}`,
+						}}
+					>
+						<div className="flex items-start gap-2">
+							<Key
+								className="w-4 h-4 flex-shrink-0 mt-0.5"
+								style={{ color: theme.colors.textDim }}
+							/>
+							<div>
+								<p className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+									Enter Auth Token
+								</p>
+								<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
+									Copy the token from your confirmation email or the confirmation page.
+								</p>
+							</div>
+						</div>
+						<div className="flex gap-2">
+							<input
+								type="text"
+								value={manualToken}
+								onChange={(e) => setManualToken(e.target.value)}
+								placeholder="Paste your 64-character auth token"
+								className="flex-1 px-3 py-2 text-xs rounded border outline-none focus:ring-1 font-mono"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+							/>
+							<button
+								onClick={handleManualTokenSubmit}
+								disabled={!manualToken.trim()}
+								className="px-3 py-2 text-xs font-medium rounded transition-colors disabled:opacity-50"
+								style={{
+									backgroundColor: theme.colors.accent,
+									color: theme.colors.accentForeground,
+								}}
+							>
+								Submit
+							</button>
+						</div>
+					</div>
+				</>
+			)}
+
+			{(submitState === 'success' || submitState === 'opted_out') && (
+				<div
+					className="flex items-start gap-2 p-3 rounded-lg"
+					style={{
+						backgroundColor: `${theme.colors.success}15`,
+						border: `1px solid ${theme.colors.success}30`,
+					}}
+				>
+					<Check className="w-4 h-4 flex-shrink-0 mt-0.5" style={{ color: theme.colors.success }} />
+					<p className="text-xs" style={{ color: theme.colors.success }}>
+						{successMessage}
+					</p>
+				</div>
+			)}
+
+			{/* Opt-out confirmation */}
+			{showOptOutConfirm && submitState === 'idle' && (
+				<div
+					className="p-3 rounded-lg"
+					style={{
+						backgroundColor: `${theme.colors.error}10`,
+						border: `1px solid ${theme.colors.error}30`,
+					}}
+				>
+					<p className="text-xs mb-3" style={{ color: theme.colors.textMain }}>
+						Are you sure you want to remove yourself from the leaderboard? This will request removal
+						of your entry from runmaestro.ai.
+					</p>
+					<div className="flex gap-2 justify-end">
+						<button
+							onClick={() => setShowOptOutConfirm(false)}
+							className="px-3 py-1.5 text-xs rounded hover:bg-white/10 transition-colors"
+							style={{ color: theme.colors.textDim }}
+						>
+							Keep Registration
+						</button>
+						<button
+							onClick={handleOptOut}
+							className="px-3 py-1.5 text-xs rounded transition-colors flex items-center gap-1.5"
+							style={{
+								backgroundColor: theme.colors.error,
+								color: getStatusForeground(theme.colors, 'error'),
+							}}
+						>
+							<UserX className="w-3.5 h-3.5" />
+							Yes, Remove Me
+						</button>
+					</div>
+				</div>
+			)}
+
+			{/* Sync status message */}
+			{syncMessage && (
+				<div
+					className="flex items-start gap-2 p-3 rounded-lg"
+					style={{
+						backgroundColor: `${theme.colors.success}15`,
+						border: `1px solid ${theme.colors.success}30`,
+					}}
+				>
+					<DownloadCloud
+						className="w-4 h-4 flex-shrink-0 mt-0.5"
+						style={{ color: theme.colors.success }}
+					/>
+					<p className="text-xs" style={{ color: theme.colors.success }}>
+						{syncMessage}
+					</p>
+				</div>
+			)}
+		</TheatreModal>
 	);
 }
 

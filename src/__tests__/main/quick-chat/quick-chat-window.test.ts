@@ -13,6 +13,11 @@
  * composer. Position persists only once the user drags the window, and a saved
  * spot that no longer lands on a display falls back on screen.
  *
+ * Spaces: the window follows the user across ordinary desktops and enters a
+ * full-screen app's space only when summoned there: full-screen visibility is
+ * on for the show alone, so a window left open never follows the user into a
+ * full-screen app they enter later.
+ *
  * The window lives in module state, so each test imports a fresh module.
  */
 
@@ -25,70 +30,18 @@ const { created, WORK_AREA } = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', async () => {
-	// vi.mock is hoisted above the file's imports, so the factory imports its own.
-	const { EventEmitter } = await import('events');
-	class MockBrowserWindow extends EventEmitter {
-		visible = false;
-		destroyed = false;
-		bounds: { x: number; y: number; width: number; height: number };
-		minimumSize = [0, 0];
-		maximumSize = [0, 0];
-		webContents = Object.assign(new EventEmitter(), {
-			send: vi.fn(),
-			setWindowOpenHandler: vi.fn(),
-		});
-		show = vi.fn(() => {
-			this.visible = true;
-		});
-		hide = vi.fn(() => {
-			this.visible = false;
-			this.emit('hide');
-		});
-		focus = vi.fn();
-		loadURL = vi.fn();
-		setAlwaysOnTop = vi.fn();
-		setVisibleOnAllWorkspaces = vi.fn();
-		setMinimumSize = vi.fn((w: number, h: number) => {
-			this.minimumSize = [w, h];
-		});
-		setMaximumSize = vi.fn((w: number, h: number) => {
-			this.maximumSize = [w, h];
-		});
-		// Like Electron, a programmatic setBounds fires move and resize (never will-move).
-		setBounds = vi.fn((b) => {
-			this.bounds = { ...b };
-			this.emit('move');
-			this.emit('resize');
-		});
-		getBounds = () => ({ ...this.bounds });
-		isVisible = () => this.visible;
-		isFocused = () => this.visible;
-		isDestroyed = () => this.destroyed;
-		close = () => {
-			this.emit('close');
-			this.destroyed = true;
-			this.emit('closed');
-		};
-		constructor(opts: { x: number; y: number; width: number; height: number }) {
-			super();
-			this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
-			created.push(this);
-		}
-	}
-	return {
-		BrowserWindow: MockBrowserWindow,
+	const { createMockElectron, createEventBrowserWindowClass } =
+		await import('../../helpers/mockElectron');
+	return createMockElectron({
+		BrowserWindow: createEventBrowserWindowClass(created),
 		screen: {
 			getCursorScreenPoint: () => ({ x: 0, y: 0 }),
 			getDisplayNearestPoint: () => ({ workArea: WORK_AREA }),
 			getDisplayMatching: () => ({ workArea: WORK_AREA }),
 			getPrimaryDisplay: () => ({ workArea: WORK_AREA }),
 		},
-	};
+	});
 });
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 
 vi.mock('../../../shared/platformDetection', () => ({
 	isMacOS: () => true,
@@ -101,7 +54,11 @@ type Bounds = { x: number; y: number; width: number; height: number };
 type MockWindow = EventEmitter & {
 	show: ReturnType<typeof vi.fn>;
 	setAlwaysOnTop: ReturnType<typeof vi.fn>;
-	webContents: EventEmitter & { send: ReturnType<typeof vi.fn> };
+	setVisibleOnAllWorkspaces: ReturnType<typeof vi.fn>;
+	webContents: EventEmitter & {
+		send: ReturnType<typeof vi.fn>;
+		getZoomFactor: ReturnType<typeof vi.fn>;
+	};
 	setBounds: (b: Bounds) => void;
 	getBounds: () => Bounds;
 	isVisible: () => boolean;
@@ -215,6 +172,65 @@ describe('Quick Chat window reveal', () => {
 	});
 });
 
+describe('Quick Chat window spaces', () => {
+	beforeEach(() => {
+		created.length = 0;
+		vi.useFakeTimers();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	/** Every space change of the window, oldest first, with its full-screen flag. */
+	function spaceChanges(win: MockWindow): { order: number; fullScreen: boolean }[] {
+		const { calls, invocationCallOrder } = win.setVisibleOnAllWorkspaces.mock;
+		return calls.map(([visible, opts], i) => {
+			expect(visible).toBe(true);
+			// Never transform the process type: that hides the Dock and the main window.
+			expect(opts.skipTransformProcessType).toBe(true);
+			return { order: invocationCallOrder[i], fullScreen: opts.visibleOnFullScreen };
+		});
+	}
+
+	/** Whether full-screen visibility was on when the window's nth show ran. */
+	function fullScreenAtShow(win: MockWindow, nth: number): boolean {
+		const showOrder = win.show.mock.invocationCallOrder[nth];
+		const before = spaceChanges(win).filter((c) => c.order < showOrder);
+		return before[before.length - 1].fullScreen;
+	}
+
+	function fullScreenNow(win: MockWindow): boolean {
+		const changes = spaceChanges(win);
+		return changes[changes.length - 1].fullScreen;
+	}
+
+	it('starts on ordinary desktops only', async () => {
+		const mod = await freshModule();
+		mod.showQuickChatWindow(deps);
+		const win = lastWindow();
+		expect(spaceChanges(win)).toHaveLength(1);
+		expect(fullScreenNow(win)).toBe(false);
+	});
+
+	it('joins full-screen spaces for the show alone, then leaves them', async () => {
+		const mod = await freshModule();
+		mod.showQuickChatWindow(deps);
+		const win = lastWindow();
+		win.emit('ready-to-show');
+
+		// Shown over a full-screen app, it lands in that app's space...
+		expect(fullScreenAtShow(win, 0)).toBe(true);
+		// ...and is out of full-screen spaces before the user can enter another one.
+		expect(fullScreenNow(win)).toBe(false);
+
+		mod.hideQuickChatWindow();
+		mod.showQuickChatWindow(deps);
+		expect(fullScreenAtShow(win, 1)).toBe(true);
+		expect(fullScreenNow(win)).toBe(false);
+	});
+});
+
 describe('Quick Chat window bounds', () => {
 	beforeEach(() => {
 		created.length = 0;
@@ -313,6 +329,32 @@ describe('Quick Chat window bounds', () => {
 		vi.advanceTimersByTime(1000);
 		// A draft's height is never the conversation's.
 		expect(store.value?.expandedHeight).toBe(520);
+	});
+
+	it('sizes the composer-only shape in window pixels under a page zoom', async () => {
+		const { deps: d, store } = makeDeps({ x: 100, y: 120, width: 600 });
+		const mod = await freshModule();
+		mod.showQuickChatWindow(d);
+		const win = lastWindow();
+		// Chromium zooms per origin: a zoom left on the main window lands here.
+		win.webContents.getZoomFactor.mockReturnValue(1.1);
+
+		// The first report is the default height, which still needs a taller window.
+		mod.setQuickChatCompactHeight(148);
+		expect(win.getBounds().height).toBe(163);
+		expect(win.maximumSize[1]).toBe(163);
+
+		mod.setQuickChatCompactHeight(300);
+		expect(win.getBounds().height).toBe(330);
+
+		// Zoomed out, the window goes below COMPACT_HEIGHT and its spot still saves.
+		win.webContents.getZoomFactor.mockReturnValue(0.9);
+		mod.setQuickChatCompactHeight(148);
+		expect(win.getBounds().height).toBe(133);
+		win.emit('will-move');
+		win.setBounds({ ...win.getBounds(), x: 40, y: 60 });
+		vi.advanceTimersByTime(1000);
+		expect(store.value).toMatchObject({ x: 40, y: 60, width: 600 });
 	});
 
 	it('stops a growing draft at the bottom of the display', async () => {

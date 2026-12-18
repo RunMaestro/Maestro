@@ -17,6 +17,7 @@ import {
 	TRANSLATION_KNOWLEDGE_ENV_VAR,
 } from '../../../shared/maestro-lib/translation/knowledge-binding';
 import { buildAgentLaunchPlan } from '../../../shared/maestro-lib/launch/launch-plan';
+import { translationKnowledgePrompt } from '../../../shared/maestro-lib/translation/resources';
 
 describe('native project discovery and shared launch binding', () => {
 	it('reports native resources without staging them by default, even when a native file conflicts', async () => {
@@ -65,6 +66,59 @@ describe('native project discovery and shared launch binding', () => {
 			expect(await fs.readFile(path.join(root, 'AGENTS.md'), 'utf8')).toBe(
 				'User-owned instructions'
 			);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('retains contradictory bodies as separate files and discloses the semantic limit', async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-distinct-instructions-'));
+		try {
+			const resources = [
+				translationArtifact(
+					'instruction',
+					'/source/CLAUDE.md',
+					'CLAUDE.md',
+					Buffer.from('Always run tests.')
+				),
+				translationArtifact(
+					'instruction',
+					'/source/AGENTS.md',
+					'AGENTS.md',
+					Buffer.from('Never run tests.')
+				),
+			];
+			const destination = {
+				provider: 'codex' as const,
+				version: '0.163.0',
+				accountRoot: root,
+				projectRoot: root,
+			};
+			// Installing into the project is opt-in on this branch; the routing is what is under test.
+			const planned = await planResourceProjections(resources, destination, undefined, true);
+			expect(planned.projections.map((p) => path.basename(p.path))).toEqual([
+				'CLAUDE.md',
+				'AGENTS.md',
+			]);
+			expect(planned.projections.map((p) => p.bytesBase64)).toEqual(
+				resources.map((a) => a.bytesBase64)
+			);
+			expect(planned.projections.every((p) => !p.symlinkTarget)).toBe(true);
+			expect(planned.limitations).toContainEqual(
+				expect.objectContaining({
+					code: 'instruction-semantics-unverified',
+					severity: 'warning',
+					message: expect.stringContaining('resolve contradictory instructions'),
+				})
+			);
+			// A later authored change at the same path still blocks.
+			// The warning cannot authorize overwrite.
+			await fs.writeFile(path.join(root, 'AGENTS.md'), 'Later authored rules.');
+			const conflict = await planResourceProjections(resources, destination, undefined, true);
+			expect(conflict.limitations).toContainEqual(
+				expect.objectContaining({ code: 'instruction-conflict', severity: 'block' })
+			);
+			expect(conflict.projections.some((p) => p.path === path.join(root, 'AGENTS.md'))).toBe(false);
+			expect(await fs.readFile(path.join(root, 'AGENTS.md'), 'utf8')).toBe('Later authored rules.');
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
 		}
@@ -189,7 +243,7 @@ describe('native project discovery and shared launch binding', () => {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
-	it('rejects a native directory symlink that escapes the project', async () => {
+	it('skips a native resource inside a folder linked in from outside the project', async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-symlink-'));
 		try {
 			const project = path.join(root, 'project');
@@ -203,18 +257,137 @@ describe('native project discovery and shared launch binding', () => {
 				'.claude/skills/test/SKILL.md',
 				Buffer.from('---\nname: test\n---\nBody.')
 			);
+			const plan = await planResourceProjections(
+				[resource],
+				{
+					provider: 'codex',
+					version: '0.162.1',
+					accountRoot: '/isolated/codex',
+					projectRoot: project,
+				},
+				undefined,
+				true
+			);
+			expect(plan.projections).toEqual([]);
+			expect(plan.limitations).toEqual([
+				expect.objectContaining({
+					code: 'resource-in-linked-folder',
+					severity: 'info',
+					artifactId: resource.id,
+				}),
+			]);
+			// The check that refuses a write through the link is not weakened.
+			await expect(
+				assertTranslationTarget(path.join(project, '.agents/skills/test/SKILL.md'), project)
+			).rejects.toThrow('symlink');
+			expect(await fs.readdir(external)).toEqual([]);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('leaves a skill a package linked into .claude/skills, and still plans the migration', async () => {
+		// The reported case: `.claude/skills/jevgrep` links to a skill a package manager installed.
+		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'translation-skill-')));
+		try {
+			const project = path.join(root, 'project');
+			const installed = path.join(root, 'node_modules/jevgrep/skills/jevgrep');
+			const native = '---\nname: jevgrep\ndescription: search\n---\nInstalled body.';
+			await fs.mkdir(path.join(project, '.claude/skills'), { recursive: true });
+			await fs.mkdir(installed, { recursive: true });
+			await fs.writeFile(path.join(installed, 'SKILL.md'), native);
+			await fs.symlink(installed, path.join(project, '.claude/skills/jevgrep'), 'dir');
+			const linked = translationArtifact(
+				'skill',
+				path.join(project, '.claude/skills/jevgrep/SKILL.md'),
+				'.claude/skills/jevgrep/SKILL.md',
+				Buffer.from('---\nname: jevgrep\ndescription: changed\n---\nOther body.')
+			);
+			const plain = translationArtifact(
+				'skill',
+				'/source/SKILL.md',
+				'.agents/skills/plain/SKILL.md',
+				Buffer.from('---\nname: plain\n---\nPlain body.')
+			);
+			const plan = await planResourceProjections(
+				[linked, plain],
+				{
+					provider: 'claude-code',
+					version: '2.1.296',
+					accountRoot: '/isolated/claude',
+					projectRoot: project,
+				},
+				undefined,
+				true
+			);
+			expect(plan.projections.map((p) => p.path)).toEqual([
+				path.join(project, '.claude/skills/plain/SKILL.md'),
+			]);
+			expect(plan.limitations).toEqual([
+				expect.objectContaining({
+					code: 'resource-in-linked-folder',
+					severity: 'info',
+					artifactId: linked.id,
+					message: expect.stringContaining('.claude/skills/jevgrep'),
+				}),
+			]);
+			expect(await fs.readFile(path.join(installed, 'SKILL.md'), 'utf8')).toBe(native);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('still refuses a native resource that is itself a link out of the project', async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-symlink-file-'));
+		try {
+			const project = path.join(root, 'project');
+			const external = path.join(root, 'external.md');
+			await fs.mkdir(path.join(project, '.claude/skills/test'), { recursive: true });
+			await fs.writeFile(external, 'outside');
+			await fs.symlink(external, path.join(project, '.claude/skills/test/SKILL.md'));
 			await expect(
 				planResourceProjections(
-					[resource],
+					[
+						translationArtifact(
+							'skill',
+							'/source/SKILL.md',
+							'.agents/skills/test/SKILL.md',
+							Buffer.from('---\nname: test\n---\nBody.')
+						),
+					],
 					{
-						provider: 'codex',
-						version: '0.162.1',
-						accountRoot: '/isolated/codex',
+						provider: 'claude-code',
+						version: '2.1.296',
+						accountRoot: '/isolated/claude',
 						projectRoot: project,
 					},
 					undefined,
 					true
 				)
+			).rejects.toThrow('symlink');
+			expect(await fs.readFile(external, 'utf8')).toBe('outside');
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('accepts a target under a root not created yet, even beneath a linked parent', async () => {
+		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'translation-root-')));
+		try {
+			// macOS `/tmp` -> `/private/tmp` is this shape: the root's parent is a link.
+			await fs.mkdir(path.join(root, 'real'));
+			await fs.symlink(path.join(root, 'real'), path.join(root, 'alias'), 'dir');
+			const missing = path.join(root, 'alias/not/created');
+			await expect(
+				assertTranslationTarget(path.join(missing, 'file.json'), missing)
+			).resolves.toBeUndefined();
+			const plain = path.join(root, 'real/also/not/created');
+			await expect(
+				assertTranslationTarget(path.join(plain, 'deeper/file.json'), plain)
+			).resolves.toBeUndefined();
+			// Once the root exists, a link inside it that leaves it is refused as before.
+			await fs.mkdir(plain, { recursive: true });
+			await fs.mkdir(path.join(root, 'outside'));
+			await fs.symlink(path.join(root, 'outside'), path.join(plain, 'deeper'), 'dir');
+			await expect(
+				assertTranslationTarget(path.join(plain, 'deeper/file.json'), plain)
 			).rejects.toThrow('symlink');
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
@@ -235,7 +408,30 @@ describe('native project discovery and shared launch binding', () => {
 				await fs.mkdir(directory, { recursive: true });
 				await fs.writeFile(
 					path.join(directory, 'knowledge-index.md'),
-					'Read memory/MEMORY.md and its linked topics.'
+					translationKnowledgePrompt(
+						directory,
+						[
+							translationArtifact(
+								'instruction',
+								path.join(root, 'CLAUDE.md'),
+								'CLAUDE.md',
+								Buffer.from('Claude rules.')
+							),
+							translationArtifact(
+								'instruction',
+								path.join(root, 'AGENTS.md'),
+								'AGENTS.md',
+								Buffer.from('Codex rules.')
+							),
+							translationArtifact(
+								'memory',
+								'/source/MEMORY.md',
+								'memory/MEMORY.md',
+								Buffer.from('Fact.')
+							),
+						],
+						root
+					)
 				);
 				const result = buildAgentLaunchPlan({
 					surface: 'cli',
@@ -261,7 +457,13 @@ describe('native project discovery and shared launch binding', () => {
 					);
 				} else expect(result.plan.args).not.toContain('--add-dir');
 				expect(result.plan.args.join(' ')).toContain('# User Request');
-				expect(result.plan.args.join(' ')).toContain('Read memory/MEMORY.md');
+				expect(result.plan.args.join(' ')).toContain(path.join(directory, 'memory/MEMORY.md'));
+				expect(result.plan.args.join(' ')).toContain(
+					`instruction: ${path.join(root, 'AGENTS.md')}`
+				);
+				expect(result.plan.args.join(' ')).toContain(
+					`instruction: ${path.join(root, 'CLAUDE.md')}`
+				);
 				expect(() =>
 					bindTranslationKnowledge('prompt', '/unmanaged', path.join(root, 'provider-knowledge'))
 				).toThrow('Unsafe');

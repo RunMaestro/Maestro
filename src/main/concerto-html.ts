@@ -36,47 +36,104 @@ export const CONCERTO_HTML_CSP = [
 ].join('; ');
 
 /**
- * CDN origins a Codex `visualize` fragment may load scripts, styles, fonts and
- * images from. Mirrors the allowlist in the visualize skill's own `render.py`
- * (`_RESOURCE_SOURCES`): the skill tells the model these are the only hosts it
- * may use, so a narrower list breaks real charts and a wider one grants more
- * than Codex itself does.
+ * The origins a Codex `visualize` fragment may load from, as the installed
+ * skill's own `render.py` declares them: `resources` is its
+ * `_RESOURCE_SOURCES` (CDNs for scripts, styles, fonts, images) and
+ * `component` its `_COMPONENT_SOURCE` (the skill's chart engine and widgets).
+ * The skill tells the model these are the only hosts it may use, so a narrower
+ * list breaks real charts and a wider one grants more than Codex itself does.
+ * `readVisualizeFrameSources()` reads them from the user's install, so the
+ * policy moves with the plugin version the model was prompted against.
  */
-const CODEX_VISUALIZATION_RESOURCE_SOURCES = [
-	'blob:',
-	'data:',
-	'https://cdnjs.cloudflare.com',
-	'https://cdn.jsdelivr.net',
-	'https://esm.sh',
-	'https://fonts.bunny.net',
-	'https://fonts.googleapis.com',
-	'https://fonts.gstatic.com',
-	'https://unpkg.com',
-].join(' ');
+export interface CodexVisualizationSources {
+	resources: readonly string[];
+	/** An https URL ending in `/`; its `charts/` subtree is also allowed for styles. */
+	component: string;
+}
 
 /**
- * The `visualization` surface's policy: Codex's frame CSP, plus the two lines
- * every Concerto document carries (`webrtc 'block'`, `sandbox allow-scripts`).
- * `connect-src` stays closed to the network, so a fragment can pull a charting
- * library but cannot send anything anywhere.
+ * `render.py` as of visualize 1.0.97: the fallback when the installed copy
+ * cannot be read or parsed. Without `component`, every `mountChart` import
+ * fails, the fragment's module script never runs, and its controls stay
+ * disabled over an empty chart.
  */
-export const CODEX_VISUALIZATION_CSP = [
-	"default-src 'none'",
-	`script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' ${CODEX_VISUALIZATION_RESOURCE_SOURCES}`,
-	`style-src 'unsafe-inline' ${CODEX_VISUALIZATION_RESOURCE_SOURCES}`,
-	`img-src ${CODEX_VISUALIZATION_RESOURCE_SOURCES}`,
-	`font-src ${CODEX_VISUALIZATION_RESOURCE_SOURCES}`,
-	`media-src ${CODEX_VISUALIZATION_RESOURCE_SOURCES}`,
-	'worker-src blob:',
-	'connect-src blob: data:',
-	"webrtc 'block'",
-	"object-src 'none'",
-	"frame-src 'none'",
-	"child-src 'none'",
-	"form-action 'none'",
-	"base-uri 'none'",
-	'sandbox allow-scripts',
-].join('; ');
+export const DEFAULT_CODEX_VISUALIZATION_SOURCES: CodexVisualizationSources = {
+	resources: [
+		'blob:',
+		'data:',
+		'https://cdnjs.cloudflare.com',
+		'https://cdn.jsdelivr.net',
+		'https://esm.sh',
+		'https://fonts.bunny.net',
+		'https://fonts.googleapis.com',
+		'https://fonts.gstatic.com',
+		'https://unpkg.com',
+	],
+	component: 'https://persistent.oaistatic.com/plugins/visualize/',
+};
+
+/**
+ * `render.py`'s `_FRAME_CSP` for `sources`. `frameSrc` is the only directive
+ * its frame and shell policies differ on. `connect-src` stays closed to the
+ * network, so a fragment can pull a charting library but cannot send anything
+ * anywhere.
+ */
+function codexVisualizationDirectives(
+	sources: CodexVisualizationSources,
+	frameSrc: string
+): string[] {
+	const resources = sources.resources.join(' ');
+	return [
+		"default-src 'none'",
+		`script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' ${resources} ${sources.component}`,
+		`style-src 'unsafe-inline' ${resources} ${sources.component}charts/`,
+		`img-src ${resources}`,
+		`font-src ${resources}`,
+		`media-src ${resources}`,
+		'worker-src blob:',
+		'connect-src blob: data:',
+		`frame-src ${frameSrc}`,
+		"object-src 'none'",
+		"base-uri 'none'",
+		"form-action 'none'",
+	];
+}
+
+/**
+ * The `visualization` surface's response policy: Codex's frame CSP plus the
+ * lines every served Concerto document carries (`webrtc 'block'`,
+ * `child-src 'none'`, `sandbox allow-scripts`).
+ */
+export function buildCodexVisualizationCsp(
+	sources: CodexVisualizationSources = DEFAULT_CODEX_VISUALIZATION_SOURCES
+): string {
+	return [
+		...codexVisualizationDirectives(sources, "'none'"),
+		"webrtc 'block'",
+		"child-src 'none'",
+		'sandbox allow-scripts',
+	].join('; ');
+}
+
+/**
+ * The pair of `<meta>` policies `render.py` writes into a standalone page: one
+ * for the inner frame document and one for the shell around it. A srcdoc
+ * frame inherits the shell's policy, so the shell must allow what the frame
+ * loads, plus the frame itself. A `<meta>` policy cannot carry `sandbox`; the
+ * frame's `sandbox` attribute does that job there.
+ */
+export function buildCodexVisualizationStandaloneCsp(sources: CodexVisualizationSources): {
+	frame: string;
+	shell: string;
+} {
+	return {
+		frame: codexVisualizationDirectives(sources, "'none'").join('; '),
+		shell: codexVisualizationDirectives(sources, "'self'").join('; '),
+	};
+}
+
+/** The policy for a visualization registered without its own (the built-in sources). */
+export const CODEX_VISUALIZATION_CSP = buildCodexVisualizationCsp();
 
 /**
  * Visualizations are registered as transcripts render, not opened and closed
@@ -89,6 +146,8 @@ export const MAX_CODEX_VISUALIZATION_DOCUMENTS = 24;
 interface ConcertoHtmlDocument {
 	html: string;
 	revision: number;
+	/** Overrides the surface's policy; set only for visualizations. */
+	csp?: string;
 }
 
 const documents = new Map<string, ConcertoHtmlDocument>();
@@ -233,7 +292,7 @@ function documentKey(surface: ConcertoHtmlSurface, id: string): string {
 	return `${surface}\0${id}`;
 }
 
-function setDocument(surface: ConcertoHtmlSurface, id: string, html: string): number {
+function setDocument(surface: ConcertoHtmlSurface, id: string, html: string, csp?: string): number {
 	const bytes = Buffer.byteLength(html, 'utf8');
 	if (bytes > MAX_CONCERTO_HTML_BYTES) {
 		throw new Error(`Concerto HTML exceeds the ${MAX_CONCERTO_HTML_BYTES}-byte size limit`);
@@ -245,22 +304,28 @@ function setDocument(surface: ConcertoHtmlSurface, id: string, html: string): nu
 		);
 	}
 	const revision = nextDocumentRevision++;
-	documents.set(key, { html, revision });
+	documents.set(key, csp === undefined ? { html, revision } : { html, revision, csp });
 	return revision;
 }
 
 /**
- * Register a Codex visualization document and return its revision.
+ * Register a Codex visualization document, served under `csp`, and return its
+ * revision.
  *
- * Re-registering identical HTML keeps the existing revision, so a transcript
- * re-rendering (streaming, scrolling, a tab switch) hands the frame the same
- * URL and it does not reload. Changed HTML (the agent rewrote the file) gets
- * a new revision, which is what makes the frame pick it up.
+ * Re-registering identical HTML under the same policy keeps the existing
+ * revision, so a transcript re-rendering (streaming, scrolling, a tab switch)
+ * hands the frame the same URL and it does not reload. Changed HTML (the agent
+ * rewrote the file) or a changed policy (the plugin updated) gets a new
+ * revision, which is what makes the frame pick it up.
  */
-export function registerCodexVisualizationDocument(id: string, html: string): number {
+export function registerCodexVisualizationDocument(
+	id: string,
+	html: string,
+	csp: string = CODEX_VISUALIZATION_CSP
+): number {
 	const key = documentKey('visualization', id);
 	const existing = documents.get(key);
-	if (existing && existing.html === html) return existing.revision;
+	if (existing && existing.html === html && existing.csp === csp) return existing.revision;
 	if (!existing) {
 		const held = [...documents.keys()].filter((k) => k.startsWith('visualization\0'));
 		const excess = Math.max(0, held.length + 1 - MAX_CODEX_VISUALIZATION_DOCUMENTS);
@@ -268,7 +333,7 @@ export function registerCodexVisualizationDocument(id: string, html: string): nu
 			documents.delete(stale);
 		}
 	}
-	return setDocument('visualization', id, html);
+	return setDocument('visualization', id, html, csp);
 }
 
 function deleteDocument(surface: ConcertoHtmlSurface, id: string): void {
@@ -363,10 +428,20 @@ export const CONCERTO_HTML_RESPONSE_HEADERS: Readonly<Record<string, string>> = 
 	'x-content-type-options': 'nosniff',
 };
 
-/** The response headers for one surface. Only the CSP differs between surfaces. */
-export function concertoHtmlResponseHeaders(surface: ConcertoHtmlSurface): Record<string, string> {
+/**
+ * The response headers for one document. Only the CSP differs: a visualization
+ * carries the policy built from its own plugin's sources, falling back to the
+ * built-in one.
+ */
+export function concertoHtmlResponseHeaders(
+	surface: ConcertoHtmlSurface,
+	id?: string
+): Record<string, string> {
 	if (surface !== 'visualization') return { ...CONCERTO_HTML_RESPONSE_HEADERS };
-	return { ...CONCERTO_HTML_RESPONSE_HEADERS, 'content-security-policy': CODEX_VISUALIZATION_CSP };
+	const csp =
+		(id === undefined ? undefined : documents.get(documentKey(surface, id))?.csp) ??
+		CODEX_VISUALIZATION_CSP;
+	return { ...CONCERTO_HTML_RESPONSE_HEADERS, 'content-security-policy': csp };
 }
 
 /**
@@ -390,7 +465,7 @@ export function createConcertoHtmlResponse(requestUrl: string): Response {
 	if (body === null) return new Response('not found', { status: 404 });
 	return new Response(body, {
 		status: 200,
-		headers: concertoHtmlResponseHeaders(target.surface),
+		headers: concertoHtmlResponseHeaders(target.surface, target.id),
 	});
 }
 

@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import { openUiSurface } from '../../../renderer/utils/openUiSurface';
 import {
 	selectModalData,
@@ -18,6 +19,7 @@ import { createMockSession } from '../../helpers/mockSession';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useThroughputGaugeStore } from '../../../renderer/stores/throughputGaugeStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { useCrewStore } from '../../../renderer/stores/crewStore';
 
 describe('openUiSurface - feedback', () => {
 	beforeEach(() => {
@@ -133,6 +135,31 @@ describe('openUiSurface - delegation graph', () => {
 	});
 });
 
+describe('openUiSurface - logs', () => {
+	beforeEach(() => {
+		useModalStore.getState().closeModal('logViewer');
+	});
+
+	it("opens the System Log Viewer on Maestro's log with no tab", () => {
+		expect(openUiSurface({ surface: 'logs' })).toEqual({ ok: true });
+		expect(selectModalOpen('logViewer')(useModalStore.getState())).toBe(true);
+		expect(selectModalData('logViewer')(useModalStore.getState())?.source).toBeUndefined();
+	});
+
+	it('opens on one source (`open logs --tab model-server`)', () => {
+		expect(openUiSurface({ surface: 'logs', tab: 'model-server' })).toEqual({ ok: true });
+		expect(selectModalData('logViewer')(useModalStore.getState())).toEqual({
+			source: 'model-server',
+		});
+	});
+
+	it('refuses a source that does not exist', () => {
+		const result = openUiSurface({ surface: 'logs', tab: 'nope' });
+		expect(result.ok).toBe(false);
+		expect(selectModalOpen('logViewer')(useModalStore.getState())).toBe(false);
+	});
+});
+
 describe('openUiSurface - group settings', () => {
 	beforeEach(() => {
 		useModalStore.getState().closeModal('groupSettings');
@@ -146,11 +173,36 @@ describe('openUiSurface - group settings', () => {
 		});
 	});
 
+	it('opens Group Settings on the tab asked for (`open group-settings --tab lifecycle`)', () => {
+		expect(
+			openUiSurface({ surface: 'group-settings', group: 'group-1', tab: 'lifecycle' })
+		).toEqual({ ok: true });
+		expect(selectModalData('groupSettings')(useModalStore.getState())).toEqual({
+			groupId: 'group-1',
+			tab: 'lifecycle',
+		});
+	});
+
 	it('is refused without a group, and opens nothing', () => {
 		const result = openUiSurface({ surface: 'group-settings' });
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain('pass --group');
 		expect(selectModalOpen('groupSettings')(useModalStore.getState())).toBe(false);
+	});
+});
+
+describe('openUiSurface - add hosted agent', () => {
+	beforeEach(() => {
+		useModalStore.getState().closeModal('newInstance');
+	});
+
+	it('opens New Agent on the host source (`open add-hosted-agent`)', () => {
+		expect(openUiSurface({ surface: 'add-hosted-agent' })).toEqual({ ok: true });
+		expect(selectModalOpen('newInstance')(useModalStore.getState())).toBe(true);
+		expect(selectModalData('newInstance')(useModalStore.getState())).toEqual({
+			duplicatingSessionId: null,
+			presetSource: 'host',
+		});
 	});
 });
 
@@ -259,5 +311,101 @@ describe('openUiSurface - Encore-gated tabs', () => {
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain('Cue');
 		expect(selectModalOpen('usageDashboard')(useModalStore.getState())).toBe(false);
+	});
+});
+
+describe('openUiSurface - updates', () => {
+	beforeEach(() => {
+		useModalStore.getState().closeModal('updateCheck');
+	});
+
+	it.each(['updates', 'rollback'])('opens Check for Updates or Rollback as %s', (name) => {
+		expect(openUiSurface({ surface: name })).toEqual({ ok: true });
+		expect(selectModalOpen('updateCheck')(useModalStore.getState())).toBe(true);
+	});
+});
+
+describe('openUiSurface - discovery', () => {
+	it.each(['did-you-know', 'discovery'])(
+		'opens a random unseen tip through %s even with launch tips disabled',
+		(surface) => {
+			const previous = useSettingsStore.getState();
+			useSettingsStore.setState({
+				didYouKnowEnabled: false,
+				didYouKnowSeenTipIds: ['maestro-cue'],
+			});
+			try {
+				expect(openUiSurface({ surface })).toEqual({ ok: true });
+				expect(selectModalOpen('didYouKnow')(useModalStore.getState())).toBe(true);
+				const data = useModalStore.getState().getData('didYouKnow') as { startTipId: string };
+				expect(data.startTipId).toBeTruthy();
+				expect(data.startTipId).not.toBe('maestro-cue');
+			} finally {
+				useModalStore.getState().closeModal('didYouKnow');
+				useSettingsStore.setState(previous);
+			}
+		}
+	);
+});
+
+describe('openUiSurface - crew dossier deep links', () => {
+	const initialEncore = useSettingsStore.getState().encoreFeatures;
+
+	beforeEach(() => {
+		useSettingsStore.setState({ encoreFeatures: { ...initialEncore, crew: true } });
+		useModalStore.getState().closeModal('crewHq');
+		resetStore(useCrewStore);
+	});
+
+	afterEach(() => {
+		resetStore(useCrewStore);
+		vi.restoreAllMocks();
+		useSettingsStore.setState({ encoreFeatures: initialEncore });
+		useModalStore.getState().closeModal('crewHq');
+	});
+
+	it('clears a previously open floating dossier before selecting a new roster persona', () => {
+		useCrewStore.setState({ dossierModalPersonaId: 'alice', selectedPersonaId: 'alice' });
+
+		expect(openUiSurface({ surface: 'crew', params: { persona: 'bob' } })).toEqual({ ok: true });
+		expect(useCrewStore.getState().activeTab).toBe('roster');
+		expect(useCrewStore.getState().selectedPersonaId).toBe('bob');
+		expect(useCrewStore.getState().dossierModalPersonaId).toBeNull();
+		expect(selectModalOpen('crewHq')(useModalStore.getState())).toBe(true);
+	});
+
+	it('I34: opens the floating dossier over a non-roster tab with a single loadDossier fetch', () => {
+		const loadDossierSpy = vi.fn().mockResolvedValue(undefined);
+		useCrewStore.setState({ loadDossier: loadDossierSpy });
+
+		expect(
+			openUiSurface({ surface: 'crew', tab: 'stage', params: { persona: 'rainmaker' } })
+		).toEqual({ ok: true });
+		expect(useCrewStore.getState().activeTab).toBe('stage');
+		expect(useCrewStore.getState().selectedPersonaId).toBe('rainmaker');
+		expect(useCrewStore.getState().dossierModalPersonaId).toBe('rainmaker');
+		expect(selectModalOpen('crewHq')(useModalStore.getState())).toBe(true);
+		expect(loadDossierSpy).toHaveBeenCalledTimes(1);
+		expect(loadDossierSpy).toHaveBeenCalledWith('rainmaker');
+	});
+
+	it('I33: clears hosted-peer mode when explicit persona is passed, and preserves it otherwise', () => {
+		useCrewStore.setState({ selectedPeerId: 'peer-studio' });
+
+		// Without persona: preserves hosted-peer selection and supports the 'models' tab
+		expect(openUiSurface({ surface: 'crew', tab: 'models' })).toEqual({ ok: true });
+		expect(useCrewStore.getState().activeTab).toBe('models');
+		expect(useCrewStore.getState().selectedPeerId).toBe('peer-studio');
+
+		// With explicit persona: clears hosted-peer mode before loading local persona dossier
+		const loadDossierSpy = vi.fn().mockResolvedValue(undefined);
+		useCrewStore.setState({ loadDossier: loadDossierSpy });
+		expect(
+			openUiSurface({ surface: 'crew', tab: 'roster', params: { persona: 'hipster' } })
+		).toEqual({ ok: true });
+		expect(useCrewStore.getState().selectedPeerId).toBeNull();
+		expect(useCrewStore.getState().selectedPersonaId).toBe('hipster');
+		expect(loadDossierSpy).toHaveBeenCalledTimes(1);
+		expect(loadDossierSpy).toHaveBeenCalledWith('hipster');
 	});
 });

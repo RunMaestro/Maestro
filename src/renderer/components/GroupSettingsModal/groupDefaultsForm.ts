@@ -37,7 +37,11 @@ import {
 } from '../../../shared/local-models/run-on';
 import type { TokenProxyMode } from '../../../shared/local-models/token-proxy';
 import { parseTierTargetsEdit, type TierTargets } from '../../../shared/modelTiers';
-import { normalizePeerAgents } from '../../../shared/peerAgents';
+import {
+	normalizePeerAgents,
+	peerGrantAccessMap,
+	writtenPeerGrantFields,
+} from '../../../shared/peerAgents';
 import { tokenProxyModeBlocker } from '../shared/TokenProxyModeField';
 
 /** Every value the Group Settings form holds, in the shape its controls edit. */
@@ -91,6 +95,9 @@ export interface GroupDefaultsForm {
 	peerAgents: PeerAgent[];
 	groupPeerAccess: PeerAccess | undefined;
 	worktreePeerAccess: PeerAccess | undefined;
+	subLeadPeerAccess: PeerAccess | undefined;
+	leadPeerAccess: PeerAccess | undefined;
+	allPeerAccess: PeerAccess | undefined;
 
 	// SSH
 	sshRemoteConfig: AgentSshRemoteConfig | undefined;
@@ -125,7 +132,7 @@ export function sshRemoteConfigToForm(
  * Form values for a group's stored defaults. Arrays and records are cloned, so
  * editing a row never mutates the group in the store before Save.
  *
- * A stored Run on or Background requests value that cannot be read is shown as
+ * A stored model source or Background requests value that cannot be read is shown as
  * its default. Saving then drops it, which is the only thing a form can do with
  * a value it cannot draw.
  */
@@ -164,8 +171,7 @@ export function groupDefaultsToForm(defaults: GroupAgentDefaults | undefined): G
 		customEnvVarsDisabled: { ...stored.customEnvVarsDisabled },
 
 		peerAgents: (stored.peerAgents ?? []).map((peer) => ({ ...peer })),
-		groupPeerAccess: stored.groupPeerAccess && { ...stored.groupPeerAccess },
-		worktreePeerAccess: stored.worktreePeerAccess && { ...stored.worktreePeerAccess },
+		...writtenPeerGrantFields(peerGrantAccessMap(stored)),
 
 		sshRemoteConfig: sshRemoteConfigToForm(stored.sessionSshRemoteConfig),
 	};
@@ -179,7 +185,7 @@ export function groupDefaultsToForm(defaults: GroupAgentDefaults | undefined): G
  * and resets them itself.
  *
  * Not reset: env vars (they are not tied to a provider, which is what lets a
- * group pin `CLAUDE_CONFIG_DIR` and nothing else), the Run on target (it names
+ * group pin `CLAUDE_CONFIG_DIR` and nothing else), the model source (it names
  * a source and a model; the modal drops it only for a provider whose harness
  * cannot use one), resilience, peers, SSH, and everything on General.
  */
@@ -373,8 +379,7 @@ export function buildGroupDefaults(
 	// A row with neither square lit is kept: it is an exclusion.
 	const peerAgents = normalizePeerAgents(form.peerAgents);
 	if (peerAgents) defaults.peerAgents = peerAgents;
-	if (form.groupPeerAccess) defaults.groupPeerAccess = { ...form.groupPeerAccess };
-	if (form.worktreePeerAccess) defaults.worktreePeerAccess = { ...form.worktreePeerAccess };
+	Object.assign(defaults, peerGrantAccessMap(form));
 
 	// --- SSH ---
 	const ssh = form.sshRemoteConfig;

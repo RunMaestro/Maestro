@@ -125,6 +125,30 @@ describe('cue-scheduled-tasks', () => {
 			});
 		});
 
+		it('writes the run_on target the Auto Run window picked', () => {
+			const subs = buildScheduledTaskSubscriptions(agent, {
+				agentId: agent.id,
+				kind: 'once',
+				fireAt: '2030-01-01T10:00:00.000Z',
+				autoRun: {
+					documents: ['/proj/a.md'],
+					run_on: {
+						type: 'source',
+						endpointId: 'ep-ollama',
+						model: 'qwen3:latest',
+						contextTokens: 131072,
+					},
+				},
+			});
+
+			expect(subs[0].auto_run?.run_on).toEqual({
+				type: 'source',
+				endpointId: 'ep-ollama',
+				model: 'qwen3:latest',
+				contextTokens: 131072,
+			});
+		});
+
 		it('writes the auto-resume settings and the worktree the run fires in', () => {
 			const subs = buildScheduledTaskSubscriptions(agent, {
 				agentId: agent.id,
@@ -196,8 +220,8 @@ describe('cue-scheduled-tasks', () => {
 			).toThrow(/cannot also carry a prompt or a notification/);
 		});
 
-		it('round-trips an autorun task through cue.yaml', () => {
-			createScheduledTask(agent, {
+		it('round-trips an autorun task through cue.yaml', async () => {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'once',
 				fireAt: '2030-06-01T09:30:00.000Z',
@@ -314,8 +338,8 @@ describe('cue-scheduled-tasks', () => {
 			).toThrow(/needs a prompt/);
 		});
 
-		it('round-trips the model choice through cue.yaml into the task list', () => {
-			createScheduledTask(agent, {
+		it('round-trips the model choice through cue.yaml into the task list', async () => {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'interval',
 				intervalMinutes: 30,
@@ -355,22 +379,22 @@ describe('cue-scheduled-tasks', () => {
 	});
 
 	describe('collectScheduledTasks', () => {
-		it('lists all three clock events, sorted by next fire, ignoring other events', () => {
-			createScheduledTask(agent, {
+		it('lists all three clock events, sorted by next fire, ignoring other events', async () => {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'once',
 				fireAt: '2030-01-01T10:00:00.000Z',
 				prompt: 'later',
 				name: 'later',
 			});
-			createScheduledTask(agent, {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'once',
 				fireAt: '2029-01-01T10:00:00.000Z',
 				prompt: 'sooner',
 				name: 'sooner',
 			});
-			createScheduledTask(agent, {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'interval',
 				intervalMinutes: 30,
@@ -388,8 +412,8 @@ describe('cue-scheduled-tasks', () => {
 			expect(tasks[0].agentName).toBe('Alpha');
 		});
 
-		it('reads a gate back, so one written by either surface can be checked', () => {
-			createScheduledTask(agent, {
+		it('reads a gate back, so one written by either surface can be checked', async () => {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'interval',
 				intervalMinutes: 30,
@@ -398,7 +422,7 @@ describe('cue-scheduled-tasks', () => {
 				gate: 'the build is red',
 				gateOnUnavailable: 'skip',
 			});
-			createScheduledTask(agent, {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'interval',
 				intervalMinutes: 45,
@@ -432,8 +456,8 @@ describe('cue-scheduled-tasks', () => {
 	});
 
 	describe('updateScheduledTask', () => {
-		beforeEach(() => {
-			createScheduledTask(agent, {
+		beforeEach(async () => {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'daily',
 				scheduleTimes: ['09:00'],
@@ -548,7 +572,7 @@ describe('cue-scheduled-tasks', () => {
 		});
 
 		it('refuses a model choice on a notify task and applies none of the patch', async () => {
-			createScheduledTask(agent, {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'interval',
 				intervalMinutes: 30,
@@ -580,7 +604,7 @@ describe('cue-scheduled-tasks', () => {
 	});
 
 	describe('createScheduledTask / cancelScheduledTask', () => {
-		it('rejects a duplicate subscription name rather than writing two', () => {
+		it('rejects a duplicate subscription name rather than writing two', async () => {
 			const input = {
 				agentId: agent.id,
 				kind: 'once' as const,
@@ -588,13 +612,13 @@ describe('cue-scheduled-tasks', () => {
 				prompt: 'x',
 				name: 'dupe',
 			};
-			createScheduledTask(agent, input);
-			expect(() => createScheduledTask(agent, input)).toThrow(/already exists/);
+			await createScheduledTask(agent, input);
+			await expect(createScheduledTask(agent, input)).rejects.toThrow(/already exists/);
 			expect(readSubs(projectRoot)).toHaveLength(1);
 		});
 
 		it('removes a task by name and reports a miss without throwing', async () => {
-			createScheduledTask(agent, {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'once',
 				fireAt: '2030-01-01T10:00:00.000Z',
@@ -605,6 +629,85 @@ describe('cue-scheduled-tasks', () => {
 			expect(await cancelScheduledTask(projectRoot, 'doomed')).toMatchObject({ removed: true });
 			expect(readSubs(projectRoot)).toHaveLength(0);
 			expect(await cancelScheduledTask(projectRoot, 'ghost')).toMatchObject({ removed: false });
+		});
+	});
+
+	describe('tasks delivered into an existing tab (tabId)', () => {
+		const tabInput = {
+			agentId: 'agent-alpha',
+			kind: 'once' as const,
+			fireAt: '2030-01-01T15:00:00.000Z',
+			prompt: 'find more candidates',
+			name: 'follow-up',
+			tabId: 'tab-123',
+		};
+
+		it('writes one cli dispatch into the tab, holding the prompt once', async () => {
+			await createScheduledTask(agent, tabInput);
+
+			const [sub] = readSubs(projectRoot);
+			expect(sub).toMatchObject({
+				name: 'follow-up',
+				event: 'time.once',
+				action: 'command',
+				command: {
+					mode: 'cli',
+					cli: {
+						command: 'send',
+						target: 'agent-alpha',
+						tab: 'tab-123',
+						message: 'find more candidates',
+					},
+				},
+			});
+			expect(sub.prompt).toBeUndefined();
+		});
+
+		it('lists the task with its tab and the dispatched message as the prompt', async () => {
+			await createScheduledTask(agent, tabInput);
+
+			const { tasks, warnings } = collectScheduledTasks([agent]);
+			expect(warnings).toEqual([]);
+			expect(tasks[0]).toMatchObject({
+				action: 'command',
+				tabId: 'tab-123',
+				prompt: 'find more candidates',
+			});
+		});
+
+		it('edits the dispatched message, not a second prompt copy', async () => {
+			await createScheduledTask(agent, tabInput);
+
+			const result = await updateScheduledTask(projectRoot, 'follow-up', { prompt: 'try again' });
+
+			expect(result.updated).toBe(true);
+			const [sub] = readSubs(projectRoot);
+			expect((sub.command as { cli: { message: string } }).cli.message).toBe('try again');
+			expect(sub.prompt).toBeUndefined();
+		});
+
+		it('keeps the notify half a plain notify when both are asked for', () => {
+			const subs = buildScheduledTaskSubscriptions(agent, {
+				...tabInput,
+				notify: { message: 'fired' },
+			});
+			expect(subs.map((sub) => sub.action)).toEqual(['command', 'notify']);
+		});
+
+		it('refuses a model choice, since the tab runs on its own model', () => {
+			expect(() => buildScheduledTaskSubscriptions(agent, { ...tabInput, tier: 'low' })).toThrow(
+				/tab's model/
+			);
+		});
+
+		it('refuses a tab with nothing to deliver', () => {
+			expect(() =>
+				buildScheduledTaskSubscriptions(agent, {
+					...tabInput,
+					prompt: undefined,
+					notify: { message: 'ping' },
+				})
+			).toThrow(/needs a prompt to deliver/);
 		});
 	});
 });

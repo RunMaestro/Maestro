@@ -1,3 +1,11 @@
+import { nodeSqliteBetterSqlite3Mock } from '../../helpers/nodeSqlite';
+vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
+import { fakeAnchor } from '../../helpers/mockAnchor';
+import {
+	RelayConversations,
+	cancelRelayConversationTurn,
+} from '../../../main/plugins/relay-conversations';
+import { createMockSession } from '../../helpers/mockSession';
 /**
  * @file plugin-host-handlers.test.ts
  * @description Host handlers for the new verbs: settings.set namespace + secret
@@ -10,12 +18,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 import {
 	buildHostCallHandlers,
 	purgePluginData,
 	type HostHandlerDeps,
 	type PluginSessionMetadata,
 } from '../../../main/plugins/plugin-host-handlers';
+import { PluginMediaTools } from '../../../main/plugins/plugin-media-tools';
 import { ActionGuard } from '../../../main/plugins/action-guard';
 import { PluginKvStore } from '../../../main/plugins/plugin-kv-store';
 import { PluginAgentSessionBindings } from '../../../main/plugins/plugin-agent-session-bindings';
@@ -84,12 +94,20 @@ function makeDeps(over: Partial<HostHandlerDeps> = {}): HostHandlerDeps {
 	return { ...base, ...over };
 }
 
+function makeHandlers(over: Partial<HostHandlerDeps> = {}) {
+	return buildHostCallHandlers(makeDeps(over));
+}
+
 function brokerFor(getGrants: () => PermissionGrant[]): PermissionBroker {
 	return new PermissionBroker({ getGrants });
 }
 
 function grant(capability: PermissionGrant['capability']): PermissionGrant {
 	return { capability, grantedAt: 1 };
+}
+
+function scopedGrant(capability: PermissionGrant['capability'], scope: string): PermissionGrant {
+	return { capability, scope, grantedAt: 1 };
 }
 
 describe('media authorization backstop', () => {
@@ -338,78 +356,65 @@ describe('ui.runCommand', () => {
 describe('ui.hostViewUpdate / ui.hostViewRemove', () => {
 	const blocks = [{ kind: 'text', text: 'Rendered by the host' }];
 
-	it('fails cleanly without buffering when either Encore feature gate is off', async () => {
+	it.each([
+		[
+			'fails cleanly without buffering when either Encore feature gate is off',
+			{ isHostViewsEnabled: () => false },
+			[{ id: 'status', blocks }],
+			/host views are disabled/,
+		],
+		[
+			'denies an update when ui:hostView is not granted',
+			{ broker: brokerFor(() => []) },
+			[{ id: 'status', blocks }],
+			/permission denied/,
+		],
+		[
+			'rejects an undeclared view id and caller-supplied surface override',
+			{},
+			[
+				{ id: 'other', blocks },
+				{ id: 'status', blocks, surface: 'cadenza' },
+			],
+			[/not declared/, /closed schema/],
+		],
+		[
+			'rejects decision cadenza payloads without opening a reply channel',
+			{},
+			[
+				{
+					id: 'status',
+					blocks: {
+						viewType: 'decision',
+						blocks: [],
+						options: [{ label: 'Approve', value: 'yes' }],
+					},
+				},
+			],
+			/decision cadenza payloads are not supported/,
+		],
+		[
+			'rejects an oversized BlockView payload before forwarding',
+			{},
+			[{ id: 'status', blocks: [{ kind: 'text', text: 'x'.repeat(1_000_000) }] }],
+			/size limit/,
+		],
+	])('%s', async (_label, over, payloads, expectedErr) => {
 		const forwardHostView = vi.fn(() => true);
-		const h = buildHostCallHandlers(makeDeps({ isHostViewsEnabled: () => false, forwardHostView }));
-
-		await expect(h['ui.hostViewUpdate']!('p', { id: 'status', blocks })).rejects.toThrow(
-			/host views are disabled/
-		);
-		expect(forwardHostView).not.toHaveBeenCalled();
-	});
-
-	it('denies an update when ui:hostView is not granted', async () => {
-		const forwardHostView = vi.fn(() => true);
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => []),
-				forwardHostView,
-			})
-		);
-
-		await expect(h['ui.hostViewUpdate']!('p', { id: 'status', blocks })).rejects.toThrow(
-			/permission denied/
-		);
-		expect(forwardHostView).not.toHaveBeenCalled();
-	});
-
-	it('rejects an undeclared view id and caller-supplied surface override', async () => {
-		const forwardHostView = vi.fn(() => true);
-		const h = buildHostCallHandlers(makeDeps({ forwardHostView }));
-
-		await expect(h['ui.hostViewUpdate']!('p', { id: 'other', blocks })).rejects.toThrow(
-			/not declared/
-		);
-		await expect(
-			h['ui.hostViewUpdate']!('p', { id: 'status', blocks, surface: 'cadenza' })
-		).rejects.toThrow(/closed schema/);
-		expect(forwardHostView).not.toHaveBeenCalled();
-	});
-
-	it('rejects decision cadenza payloads without opening a reply channel', async () => {
-		const forwardHostView = vi.fn(() => true);
-		const h = buildHostCallHandlers(makeDeps({ forwardHostView }));
-
-		await expect(
-			h['ui.hostViewUpdate']!('p', {
-				id: 'status',
-				blocks: { viewType: 'decision', blocks: [], options: [{ label: 'Approve', value: 'yes' }] },
-			})
-		).rejects.toThrow(/decision cadenza payloads are not supported/);
-		expect(forwardHostView).not.toHaveBeenCalled();
-	});
-
-	it('rejects an oversized BlockView payload before forwarding', async () => {
-		const forwardHostView = vi.fn(() => true);
-		const h = buildHostCallHandlers(makeDeps({ forwardHostView }));
-
-		await expect(
-			h['ui.hostViewUpdate']!('p', {
-				id: 'status',
-				blocks: [{ kind: 'text', text: 'x'.repeat(1_000_000) }],
-			})
-		).rejects.toThrow(/size limit/);
+		const h = makeHandlers({ ...over, forwardHostView });
+		for (const [i, payload] of payloads.entries()) {
+			const matcher = Array.isArray(expectedErr) ? expectedErr[i]! : expectedErr;
+			await expect(h['ui.hostViewUpdate']!('p', payload)).rejects.toThrow(matcher);
+		}
 		expect(forwardHostView).not.toHaveBeenCalled();
 	});
 
 	it('forwards a granted update and remove only for the caller-owned declared id', async () => {
 		const forwardHostView = vi.fn(() => true);
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [grant('ui:hostView')]),
-				forwardHostView,
-			})
-		);
+		const h = makeHandlers({
+			broker: brokerFor(() => [grant('ui:hostView')]),
+			forwardHostView,
+		});
 
 		await expect(h['ui.hostViewUpdate']!('p', { id: 'status', blocks })).resolves.toEqual({
 			ok: true,
@@ -421,7 +426,6 @@ describe('ui.hostViewUpdate / ui.hostViewRemove', () => {
 });
 
 describe('ui.panelPost', () => {
-	// The plugin 'p' declares one panel with local id 'flow'.
 	const getPanel = (pluginId: string, localId: string) =>
 		pluginId === 'p' && localId === 'flow'
 			? {
@@ -433,145 +437,116 @@ describe('ui.panelPost', () => {
 					placement: 'modal' as const,
 				}
 			: null;
+	const panelHandlers = (panelPost: ReturnType<typeof vi.fn>, grants = [grant('ui:panel')]) =>
+		makeHandlers({ panelPost, getPanel, broker: brokerFor(() => grants) });
 
 	it('is not registered at all when the sink dependency is absent (fail closed)', () => {
-		// makeDeps() supplies no panelPost, mirroring how agents.dispatch is
-		// unregistered without deps.dispatch.
-		const h = buildHostCallHandlers(makeDeps());
-		expect(h['ui.panelPost']).toBeUndefined();
-	});
-
-	it('denies when ui:panel is not granted', async () => {
-		const panelPost = vi.fn();
-		const h = buildHostCallHandlers(makeDeps({ panelPost, getPanel, broker: brokerFor(() => []) }));
-		await expect(h['ui.panelPost']!('p', { panelId: 'flow', data: { n: 1 } })).rejects.toThrow(
-			/permission denied/
-		);
-		expect(panelPost).not.toHaveBeenCalled();
+		expect(makeHandlers()['ui.panelPost']).toBeUndefined();
 	});
 
 	it('posts to an own declared panel and forwards the namespaced id', async () => {
 		const panelPost = vi.fn();
-		const h = buildHostCallHandlers(
-			makeDeps({ panelPost, getPanel, broker: brokerFor(() => [grant('ui:panel')]) })
-		);
+		const h = panelHandlers(panelPost);
 		await expect(h['ui.panelPost']!('p', { panelId: 'flow', data: { n: 1 } })).resolves.toEqual({
 			ok: true,
 		});
 		expect(panelPost).toHaveBeenCalledWith('p', 'p/flow', { n: 1 });
 	});
 
-	it("denies posting to an undeclared or another plugin's panel id", async () => {
+	it.each([
+		[
+			'denies when ui:panel is not granted',
+			[],
+			() => [{ panelId: 'flow', data: { n: 1 } }],
+			/permission denied/,
+		],
+		[
+			"denies posting to an undeclared or another plugin's panel id",
+			[grant('ui:panel')],
+			() => [
+				{ panelId: 'nope', data: {} },
+				{ panelId: 'other/flow', data: {} },
+			],
+			/not declared/,
+		],
+		[
+			'denies non-JSON-serializable data',
+			[grant('ui:panel')],
+			() => {
+				const circular: Record<string, unknown> = {};
+				circular.self = circular;
+				return [{ panelId: 'flow', data: circular }];
+			},
+			/JSON-serializable/,
+		],
+		[
+			'denies data over MAX_PANEL_POST_BYTES',
+			[grant('ui:panel')],
+			() => [{ panelId: 'flow', data: 'x'.repeat(64 * 1024 + 1) }],
+			/size limit/,
+		],
+		[
+			'rejects a caller-supplied extra field (closed schema)',
+			[grant('ui:panel')],
+			() => [{ panelId: 'flow', data: {}, extra: 1 }],
+			/closed schema/,
+		],
+	])('%s', async (_label, grants, makePayloads, expectedErr) => {
 		const panelPost = vi.fn();
-		const h = buildHostCallHandlers(
-			makeDeps({ panelPost, getPanel, broker: brokerFor(() => [grant('ui:panel')]) })
-		);
-		// Undeclared local id.
-		await expect(h['ui.panelPost']!('p', { panelId: 'nope', data: {} })).rejects.toThrow(
-			/not declared/
-		);
-		// An already-namespaced or foreign id is treated as a local id and never
-		// resolves against this plugin's declarations.
-		await expect(h['ui.panelPost']!('p', { panelId: 'other/flow', data: {} })).rejects.toThrow(
-			/not declared/
-		);
-		expect(panelPost).not.toHaveBeenCalled();
-	});
-
-	it('denies non-JSON-serializable data', async () => {
-		const panelPost = vi.fn();
-		const h = buildHostCallHandlers(
-			makeDeps({ panelPost, getPanel, broker: brokerFor(() => [grant('ui:panel')]) })
-		);
-		const circular: Record<string, unknown> = {};
-		circular.self = circular;
-		await expect(h['ui.panelPost']!('p', { panelId: 'flow', data: circular })).rejects.toThrow(
-			/JSON-serializable/
-		);
-		expect(panelPost).not.toHaveBeenCalled();
-	});
-
-	it('denies data over MAX_PANEL_POST_BYTES', async () => {
-		const panelPost = vi.fn();
-		const h = buildHostCallHandlers(
-			makeDeps({ panelPost, getPanel, broker: brokerFor(() => [grant('ui:panel')]) })
-		);
-		await expect(
-			h['ui.panelPost']!('p', { panelId: 'flow', data: 'x'.repeat(64 * 1024 + 1) })
-		).rejects.toThrow(/size limit/);
-		expect(panelPost).not.toHaveBeenCalled();
-	});
-
-	it('rejects a caller-supplied extra field (closed schema)', async () => {
-		const panelPost = vi.fn();
-		const h = buildHostCallHandlers(
-			makeDeps({ panelPost, getPanel, broker: brokerFor(() => [grant('ui:panel')]) })
-		);
-		await expect(h['ui.panelPost']!('p', { panelId: 'flow', data: {}, extra: 1 })).rejects.toThrow(
-			/closed schema/
-		);
+		const h = panelHandlers(panelPost, grants);
+		for (const payload of makePayloads()) {
+			await expect(h['ui.panelPost']!('p', payload)).rejects.toThrow(expectedErr);
+		}
 		expect(panelPost).not.toHaveBeenCalled();
 	});
 });
 
 describe('ui.openPanel / ui.closePanel / ui.togglePanel', () => {
-	// The plugin 'p' declares a modal panel 'flow' (summonable) and a docked
-	// panel 'side' (always mounted, so not summonable).
-	const getPanel = (pluginId: string, localId: string) => {
-		if (pluginId !== 'p') return null;
-		if (localId === 'flow') {
-			return {
-				id: 'p/flow',
-				localId: 'flow',
-				pluginId: 'p',
-				title: 'Example Panel',
-				entry: 'panel.html',
-				placement: 'modal' as const,
-				size: 'full' as const,
-			};
-		}
-		if (localId === 'config')
-			return {
-				id: 'p/config',
-				localId,
-				pluginId,
-				title: 'Config',
-				entry: 'panel.html',
-				placement: 'settings' as const,
-				size: 'default' as const,
-			};
-		if (localId === 'side') {
-			return {
-				id: 'p/side',
-				localId: 'side',
-				pluginId: 'p',
-				title: 'Side',
-				entry: 'side.html',
-				placement: 'right' as const,
-				size: 'default' as const,
-			};
-		}
-		return null;
+	const panels = {
+		flow: {
+			id: 'p/flow',
+			localId: 'flow',
+			pluginId: 'p',
+			title: 'Example Panel',
+			entry: 'panel.html',
+			placement: 'modal' as const,
+			size: 'full' as const,
+		},
+		config: {
+			id: 'p/config',
+			localId: 'config',
+			pluginId: 'p',
+			title: 'Config',
+			entry: 'panel.html',
+			placement: 'settings' as const,
+			size: 'default' as const,
+		},
+		side: {
+			id: 'p/side',
+			localId: 'side',
+			pluginId: 'p',
+			title: 'Side',
+			entry: 'side.html',
+			placement: 'right' as const,
+			size: 'default' as const,
+		},
 	};
+	const getPanel = (pluginId: string, localId: string) =>
+		pluginId === 'p' ? (panels[localId as keyof typeof panels] ?? null) : null;
+	const granted = (panelVisibility: ReturnType<typeof vi.fn>, grants = [grant('ui:panel')]) =>
+		makeHandlers({ panelVisibility, getPanel, broker: brokerFor(() => grants) });
 
 	it('opens own settings destinations but never closes/toggles host settings', async () => {
 		const sink = vi.fn();
-		const h = buildHostCallHandlers(
-			makeDeps({ panelVisibility: sink, getPanel, broker: brokerFor(() => [grant('ui:panel')]) })
-		);
+		const h = granted(sink);
 		await h['ui.openPanel']!('p', { panelId: 'config' });
 		expect(sink).toHaveBeenCalledWith('p', 'p/config', 'open');
 		await expect(h['ui.closePanel']!('p', { panelId: 'config' })).rejects.toThrow();
 		await expect(h['ui.togglePanel']!('p', { panelId: 'config' })).rejects.toThrow();
 	});
 
-	const granted = (panelVisibility: ReturnType<typeof vi.fn>) =>
-		buildHostCallHandlers(
-			makeDeps({ panelVisibility, getPanel, broker: brokerFor(() => [grant('ui:panel')]) })
-		);
-
 	it('is not registered at all when the sink dependency is absent (fail closed)', () => {
-		const h = buildHostCallHandlers(makeDeps());
+		const h = makeHandlers();
 		expect(h['ui.openPanel']).toBeUndefined();
 		expect(h['ui.closePanel']).toBeUndefined();
 		expect(h['ui.togglePanel']).toBeUndefined();
@@ -579,9 +554,7 @@ describe('ui.openPanel / ui.closePanel / ui.togglePanel', () => {
 
 	it('denies when ui:panel is not granted', async () => {
 		const panelVisibility = vi.fn();
-		const h = buildHostCallHandlers(
-			makeDeps({ panelVisibility, getPanel, broker: brokerFor(() => []) })
-		);
+		const h = granted(panelVisibility, []);
 		await expect(h['ui.togglePanel']!('p', { panelId: 'flow' })).rejects.toThrow(
 			/permission denied/
 		);
@@ -884,10 +857,6 @@ describe('transcripts.read', () => {
 });
 
 describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
-	const scopedGrant = (
-		capability: PermissionGrant['capability'],
-		scope: string
-	): PermissionGrant => ({ capability, scope, grantedAt: 1 });
 	const echoEntry = {
 		name: 'echo-tool',
 		binaryPath: path.join(os.tmpdir(), 'echo-tool.exe'),
@@ -895,9 +864,21 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 		env: { SAFE_FLAG: '1' },
 	};
 	const resolveSpawnBinary = (name: string) => (name === 'echo-tool' ? echoEntry : null);
+	const makeDispatchHandlers = (over: Partial<HostHandlerDeps> = {}) =>
+		makeHandlers({
+			broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
+			dispatchUnattendedAllowed: () => true,
+			...over,
+		});
+	const makeSpawnHandlers = (over: Partial<HostHandlerDeps> = {}) =>
+		makeHandlers({
+			broker: brokerFor(() => [scopedGrant('process:spawn', 'echo-tool')]),
+			resolveSpawnBinary,
+			...over,
+		});
 
 	it('does NOT register agents.dispatch or process.spawn with default deps', () => {
-		const h = buildHostCallHandlers(makeDeps());
+		const h = makeHandlers();
 		expect(h['agents.dispatch']).toBeUndefined();
 		expect(h['agents.send']).toBeUndefined();
 		expect(h['agents.generateTitle']).toBeUndefined();
@@ -908,13 +889,7 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 		const generateTitle = vi.fn(async (_agentId: string, message: string) =>
 			message === 'fail' ? null : 'Login Form Implementation'
 		);
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-				dispatchUnattendedAllowed: () => true,
-				generateTitle,
-			})
-		);
+		const h = makeDispatchHandlers({ generateTitle });
 		await expect(
 			h['agents.generateTitle']!('p', { agentId: 'a', firstMessage: 'Build a login form' })
 		).resolves.toBe('Login Form Implementation');
@@ -933,28 +908,18 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 
 	it('denies titles without allowlist, unattended consent, trust, or acceptable risk', async () => {
 		const generateTitle = vi.fn(async () => 'Should Not Run');
-		const allowed = () => [scopedGrant('agents:dispatch', 'a')];
 		const cases: Array<Partial<HostHandlerDeps>> = [
-			{
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'b')]),
-				dispatchUnattendedAllowed: () => true,
-			},
-			{ broker: brokerFor(allowed), dispatchUnattendedAllowed: () => false },
-			{
-				broker: brokerFor(allowed),
-				dispatchUnattendedAllowed: () => true,
-				isPluginTrusted: () => false,
-			},
+			{ broker: brokerFor(() => [scopedGrant('agents:dispatch', 'b')]) },
+			{ dispatchUnattendedAllowed: () => false },
+			{ isPluginTrusted: () => false },
 		];
 		for (const overrides of cases) {
-			const h = buildHostCallHandlers(makeDeps({ ...overrides, generateTitle }));
+			const h = makeDispatchHandlers({ ...overrides, generateTitle });
 			await expect(
 				h['agents.generateTitle']!('p', { agentId: 'a', firstMessage: 'Build a login form' })
 			).rejects.toThrow();
 		}
-		const h = buildHostCallHandlers(
-			makeDeps({ broker: brokerFor(allowed), dispatchUnattendedAllowed: () => true, generateTitle })
-		);
+		const h = makeDispatchHandlers({ generateTitle });
 		await expect(
 			h['agents.generateTitle']!('p', {
 				agentId: 'a',
@@ -972,16 +937,12 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 					signal.addEventListener('abort', () => resolve('Late Title'), { once: true })
 				)
 		);
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-				dispatchUnattendedAllowed: () => true,
-				generateTitle,
-				registerResourceCleanup: (fn) => {
-					cleanup = fn;
-				},
-			})
-		);
+		const h = makeDispatchHandlers({
+			generateTitle,
+			registerResourceCleanup: (fn) => {
+				cleanup = fn;
+			},
+		});
 		const pending = h['agents.generateTitle']!('p', {
 			agentId: 'a',
 			firstMessage: 'Build a login form',
@@ -1010,16 +971,12 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 		const audit = vi.fn();
 		const providerSessions = new PluginAgentSessionBindings(path.join(kvBase, 'blocked-sessions'));
 		const remember = vi.spyOn(providerSessions, 'remember');
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-				dispatchUnattendedAllowed: () => true,
-				sendAgent,
-				recordRelayTurn,
-				providerSessions,
-				actionGuard: new ActionGuard({ audit }),
-			})
-		);
+		const h = makeDispatchHandlers({
+			sendAgent,
+			recordRelayTurn,
+			providerSessions,
+			actionGuard: new ActionGuard({ audit }),
+		});
 		await expect(
 			h['agents.send']!('other.plugin', { agentId: 'a', prompt }, { onProgress })
 		).rejects.toThrow('high-risk prompt: auto-dispatch blocked, surfaced for review');
@@ -1093,13 +1050,7 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 		'rejects plugin-supplied %s on Relay and other plugin sends',
 		async (key) => {
 			const sendAgent = vi.fn();
-			const h = buildHostCallHandlers(
-				makeDeps({
-					broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-					dispatchUnattendedAllowed: () => true,
-					sendAgent,
-				})
-			);
+			const h = makeDispatchHandlers({ sendAgent });
 			for (const pluginId of ['sh.maestro.relay', 'other.plugin']) {
 				for (const params of [
 					{ agentId: 'a', prompt: relayRelease.fullPrompt, [key]: true },
@@ -1116,13 +1067,7 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 		'does not accept a Relay-like caller identity: %s',
 		async (pluginId) => {
 			const sendAgent = vi.fn();
-			const h = buildHostCallHandlers(
-				makeDeps({
-					broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-					dispatchUnattendedAllowed: () => true,
-					sendAgent,
-				})
-			);
+			const h = makeDispatchHandlers({ sendAgent });
 			await expect(
 				h['agents.send']!(pluginId, { agentId: 'a', prompt: relayRelease.fullPrompt })
 			).rejects.toThrow('high-risk prompt: auto-dispatch blocked, surfaced for review');
@@ -1134,15 +1079,10 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 		'keeps an exact Relay ID risk-gated without its pinned publisher: %s',
 		async (signerKey) => {
 			const sendAgent = vi.fn();
-			const h = buildHostCallHandlers(
-				makeDeps({
-					broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-					dispatchUnattendedAllowed: () => true,
-					isPluginTrusted: () => true,
-					getPluginSignature: () => ({ status: 'trusted', signerKey }),
-					sendAgent,
-				})
-			);
+			const h = makeDispatchHandlers({
+				getPluginSignature: () => ({ status: 'trusted', signerKey }),
+				sendAgent,
+			});
 			await expect(
 				h['agents.send']!('sh.maestro.relay', {
 					agentId: 'a',
@@ -1198,14 +1138,7 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 			{ getPluginSignature: undefined },
 			{ dispatchUnattendedAllowed: undefined },
 		]) {
-			const h = buildHostCallHandlers(
-				makeDeps({
-					broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-					dispatchUnattendedAllowed: () => true,
-					sendAgent,
-					...missing,
-				})
-			);
+			const h = makeDispatchHandlers({ sendAgent, ...missing });
 			await expect(
 				h['agents.send']!('sh.maestro.relay', { agentId: 'a', prompt: relayRelease.fullPrompt })
 			).rejects.toThrow();
@@ -1215,13 +1148,7 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 
 	it('still gates agents.dispatch from the trusted Relay', async () => {
 		const dispatch = vi.fn();
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-				dispatchUnattendedAllowed: () => true,
-				dispatch,
-			})
-		);
+		const h = makeDispatchHandlers({ dispatch });
 		await expect(
 			h['agents.dispatch']!('sh.maestro.relay', { agentId: 'a', prompt: relayRelease.fullPrompt })
 		).rejects.toThrow('high-risk prompt: auto-dispatch blocked, surfaced for review');
@@ -1236,13 +1163,7 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 				response: 'answer',
 				sessionId: 'provider-a',
 			}));
-			const h = buildHostCallHandlers(
-				makeDeps({
-					broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-					dispatchUnattendedAllowed: () => true,
-					sendAgent,
-				})
-			);
+			const h = makeDispatchHandlers({ sendAgent });
 			await expect(
 				h['agents.send']!('sh.maestro.relay', { agentId: 'a', prompt })
 			).resolves.toMatchObject({ success: true });
@@ -1482,6 +1403,9 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 			success: true,
 			response: `answer:${prompt}`,
 			sessionId: sessionId ?? 'provider-relay',
+			executionStarted: false,
+			usageStats: { internal: true },
+			toolReceipts: [{ internal: 'receipt' }],
 		}));
 		const h = buildHostCallHandlers(
 			makeDeps({
@@ -1514,7 +1438,9 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 			sessionId: 'provider-relay',
 			error: undefined,
 		});
-		await h['agents.send']!('other.plugin', { agentId: 'a', prompt: 'ordinary plugin' });
+		expect(
+			await h['agents.send']!('other.plugin', { agentId: 'a', prompt: 'ordinary plugin' })
+		).toEqual({ success: true, response: 'answer:ordinary plugin', sessionId: 'provider-relay' });
 		expect(sendAgent).toHaveBeenLastCalledWith(
 			'a',
 			'ordinary plugin',
@@ -1672,77 +1598,55 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 
 	it('denies send without allowlist, unattended consent or a safe closed schema', async () => {
 		const sendAgent = vi.fn(async () => ({ success: true, response: 'x', sessionId: 's' }));
-		const denied = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'other')]),
-				dispatchUnattendedAllowed: () => true,
-				sendAgent,
-			})
-		);
-		await expect(
-			denied['agents.send']!('sh.maestro.relay', { agentId: 'a', prompt: relayRelease.fullPrompt })
-		).rejects.toThrow();
-		const noConsent = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-				dispatchUnattendedAllowed: () => false,
-				sendAgent,
-			})
-		);
-		await expect(
-			noConsent['agents.send']!('sh.maestro.relay', {
-				agentId: 'a',
-				prompt: relayRelease.fullPrompt,
-			})
-		).rejects.toThrow(/unattended/);
-		const untrusted = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-				dispatchUnattendedAllowed: () => true,
-				isPluginTrusted: () => false,
-				sendAgent,
-			})
-		);
-		await expect(
-			untrusted['agents.send']!('sh.maestro.relay', {
-				agentId: 'a',
-				prompt: relayRelease.fullPrompt,
-			})
-		).rejects.toThrow(/trust|sign/i);
-		const allowed = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-				dispatchUnattendedAllowed: () => true,
-				sendAgent,
-			})
-		);
-		await expect(
-			allowed['agents.send']!('sh.maestro.relay', {
-				agentId: 'a',
-				prompt: relayRelease.fullPrompt,
-				opts: { sessionId: 'bad\nvalue' },
-			})
-		).rejects.toThrow(/sessionId/);
-		await expect(
-			allowed['agents.send']!('sh.maestro.relay', {
-				agentId: 'a',
-				prompt: relayRelease.fullPrompt,
-				opts: { model: 'unsafe' },
-			})
-		).rejects.toThrow();
-		await expect(
-			allowed['agents.send']!('sh.maestro.relay', {
-				agentId: 'a',
-				prompt: relayRelease.fullPrompt,
-				opts: 'invalid',
-			})
-		).rejects.toThrow(/opts must be an object/);
-		await expect(
-			allowed['agents.send']!('other.plugin', {
-				agentId: 'a',
-				prompt: 'delete the production database',
-			})
-		).rejects.toThrow();
+		const deniedCases: Array<[Partial<HostHandlerDeps>, string, Record<string, unknown>, RegExp]> =
+			[
+				[
+					{ broker: brokerFor(() => [scopedGrant('agents:dispatch', 'other')]) },
+					'sh.maestro.relay',
+					{ agentId: 'a', prompt: relayRelease.fullPrompt },
+					/permission denied/i,
+				],
+				[
+					{ dispatchUnattendedAllowed: () => false },
+					'sh.maestro.relay',
+					{ agentId: 'a', prompt: relayRelease.fullPrompt },
+					/unattended/,
+				],
+				[
+					{ isPluginTrusted: () => false },
+					'sh.maestro.relay',
+					{ agentId: 'a', prompt: relayRelease.fullPrompt },
+					/trust|sign/i,
+				],
+				[
+					{},
+					'sh.maestro.relay',
+					{ agentId: 'a', prompt: relayRelease.fullPrompt, opts: { sessionId: 'bad\nvalue' } },
+					/sessionId/,
+				],
+				[
+					{},
+					'sh.maestro.relay',
+					{ agentId: 'a', prompt: relayRelease.fullPrompt, opts: { model: 'unsafe' } },
+					/closed schema/,
+				],
+				[
+					{},
+					'sh.maestro.relay',
+					{ agentId: 'a', prompt: relayRelease.fullPrompt, opts: 'invalid' },
+					/opts must be an object/,
+				],
+				[
+					{},
+					'other.plugin',
+					{ agentId: 'a', prompt: 'delete the production database' },
+					/high-risk prompt/,
+				],
+			];
+		for (const [over, pluginId, params, err] of deniedCases) {
+			const h = makeDispatchHandlers({ sendAgent, ...over });
+			await expect(h['agents.send']!(pluginId, params)).rejects.toThrow(err);
+		}
 		expect(sendAgent).not.toHaveBeenCalled();
 	});
 
@@ -1879,19 +1783,10 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 			events.push('sink');
 			return 'dispatched';
 		});
-		const actionGuard = new ActionGuard({
-			now: () => 5,
-			audit: () => events.push('audit'),
+		const h = makeDispatchHandlers({
+			actionGuard: new ActionGuard({ now: () => 5, audit: () => events.push('audit') }),
+			dispatch,
 		});
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-				actionGuard,
-				isPluginTrusted: () => true,
-				dispatch,
-				dispatchUnattendedAllowed: () => true,
-			})
-		);
 		await expect(
 			h['agents.dispatch']!('p', { agentId: 'a', prompt: 'write a friendly summary' })
 		).resolves.toBe('dispatched');
@@ -1899,68 +1794,50 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 		expect(dispatch).toHaveBeenCalledWith('a', 'write a friendly summary');
 	});
 
-	it('denies dispatch without the separate unattended consent even when grant + trust + low risk all pass', async () => {
+	it.each([
+		[
+			'denies dispatch without the separate unattended consent even when grant + trust + low risk all pass',
+			{ dispatchUnattendedAllowed: () => false },
+			/unattended consent/,
+		],
+		[
+			'fails CLOSED: denies dispatch when dispatchUnattendedAllowed is not wired at all',
+			{ dispatchUnattendedAllowed: undefined },
+			/unattended consent/,
+		],
+		[
+			'denies untrusted plugins before dispatch side effects',
+			{ isPluginTrusted: () => false },
+			/trusted signed plugin/,
+		],
+	])('%s', async (_label, over, expectedErr) => {
 		const events: string[] = [];
 		const dispatch = vi.fn(async () => 'dispatched');
-		const actionGuard = new ActionGuard({
-			now: () => 5,
-			audit: () => events.push('audit'),
+		const h = makeDispatchHandlers({
+			actionGuard: new ActionGuard({ now: () => 5, audit: () => events.push('audit') }),
+			dispatch,
+			...over,
 		});
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-				actionGuard,
-				isPluginTrusted: () => true,
-				dispatch,
-				// Interactive grant present, but the unattended consent is withheld.
-				dispatchUnattendedAllowed: () => false,
-			})
-		);
 		await expect(
 			h['agents.dispatch']!('p', { agentId: 'a', prompt: 'write a friendly summary' })
-		).rejects.toThrow(/unattended consent/);
-		// Denied before the sink and before the ActionGuard audit fires.
+		).rejects.toThrow(expectedErr);
 		expect(dispatch).not.toHaveBeenCalled();
 		expect(events).toEqual([]);
 	});
 
-	it('fails CLOSED: denies dispatch when dispatchUnattendedAllowed is not wired at all', async () => {
-		const dispatch = vi.fn(async () => 'dispatched');
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-				isPluginTrusted: () => true,
-				dispatch,
-				// dispatchUnattendedAllowed intentionally omitted: the gate must deny,
-				// never silently revert to pre-gate (no-unattended-check) behavior.
-			})
-		);
-		await expect(
-			h['agents.dispatch']!('p', { agentId: 'a', prompt: 'write a friendly summary' })
-		).rejects.toThrow(/unattended consent/);
-		expect(dispatch).not.toHaveBeenCalled();
-	});
-
 	it('denies dispatch to an agent the allowlist grant does not name (exact membership, no wildcard)', async () => {
 		const dispatch = vi.fn(async () => 'dispatched');
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a,b')]),
-				isPluginTrusted: () => true,
-				dispatch,
-			})
-		);
+		const h = makeDispatchHandlers({
+			broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a,b')]),
+			dispatch,
+		});
 		await expect(
 			h['agents.dispatch']!('p', { agentId: 'c', prompt: 'write a friendly summary' })
 		).rejects.toThrow(/permission denied/);
-		// An UNSCOPED act-verb grant is a wildcard and must also deny.
-		const h2 = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [grant('agents:dispatch')]),
-				isPluginTrusted: () => true,
-				dispatch,
-			})
-		);
+		const h2 = makeDispatchHandlers({
+			broker: brokerFor(() => [grant('agents:dispatch')]),
+			dispatch,
+		});
 		await expect(
 			h2['agents.dispatch']!('p', { agentId: 'a', prompt: 'write a friendly summary' })
 		).rejects.toThrow(/permission denied/);
@@ -1969,13 +1846,7 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 
 	it('rejects every out-of-schema dispatch field before any side effect (closed schema)', async () => {
 		const dispatch = vi.fn(async () => 'dispatched');
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-				isPluginTrusted: () => true,
-				dispatch,
-			})
-		);
+		const h = makeDispatchHandlers({ dispatch });
 		for (const extra of [
 			{ opts: { model: 'gpt' } },
 			{ skipPermissions: true },
@@ -1993,37 +1864,12 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 		expect(dispatch).not.toHaveBeenCalled();
 	});
 
-	it('denies untrusted plugins before dispatch side effects', async () => {
-		const dispatch = vi.fn(async () => 'dispatched');
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('agents:dispatch', 'a')]),
-				isPluginTrusted: () => false,
-				dispatch,
-				// Past the unattended gate so this test exercises the TRUST gate.
-				dispatchUnattendedAllowed: () => true,
-			})
-		);
-		await expect(
-			h['agents.dispatch']!('p', { agentId: 'a', prompt: 'write a friendly summary' })
-		).rejects.toThrow(/trusted signed plugin/);
-		expect(dispatch).not.toHaveBeenCalled();
-	});
-
 	it('spawns only a host-blessed binary name, handing the sink a host-owned spec', async () => {
 		const spawn = vi.fn(async () => 'spawned');
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('process:spawn', 'echo-tool')]),
-				isPluginTrusted: () => true,
-				spawn,
-				resolveSpawnBinary,
-			})
-		);
+		const h = makeSpawnHandlers({ spawn });
 		await expect(
 			h['process.spawn']!('p', { command: 'echo-tool', opts: { args: ['hello'] } })
 		).resolves.toBe('spawned');
-		// Everything except args is host-owned; plugin args come AFTER baseArgs.
 		expect(spawn).toHaveBeenCalledWith('p', {
 			name: 'echo-tool',
 			binaryPath: echoEntry.binaryPath,
@@ -2035,14 +1881,7 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 	it('denies spawn without a grant naming the binary, and stale grants take effect immediately', async () => {
 		let grants: PermissionGrant[] = [];
 		const spawn = vi.fn(async () => 'spawned');
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => grants),
-				isPluginTrusted: () => true,
-				spawn,
-				resolveSpawnBinary,
-			})
-		);
+		const h = makeSpawnHandlers({ broker: brokerFor(() => grants), spawn });
 		await expect(h['process.spawn']!('p', { command: 'echo-tool' })).rejects.toThrow(
 			/permission denied/
 		);
@@ -2057,14 +1896,10 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 
 	it('denies a granted-but-unregistered binary name (empty host registry = deny)', async () => {
 		const spawn = vi.fn(async () => 'spawned');
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('process:spawn', 'ghost-tool')]),
-				isPluginTrusted: () => true,
-				spawn,
-				// No resolveSpawnBinary at all: the default is DENY.
-			})
-		);
+		const h = makeHandlers({
+			broker: brokerFor(() => [scopedGrant('process:spawn', 'ghost-tool')]),
+			spawn,
+		});
 		await expect(h['process.spawn']!('p', { command: 'ghost-tool' })).rejects.toThrow(
 			/not a host-approved binary/
 		);
@@ -2073,14 +1908,7 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 
 	it('rejects plugin-supplied env/cwd/shell/detached on spawn (closed schema)', async () => {
 		const spawn = vi.fn(async () => 'spawned');
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('process:spawn', 'echo-tool')]),
-				isPluginTrusted: () => true,
-				spawn,
-				resolveSpawnBinary,
-			})
-		);
+		const h = makeSpawnHandlers({ spawn });
 		for (const opts of [
 			{ env: { API_TOKEN: 'secret' } },
 			{ cwd: '/tmp' },
@@ -2101,20 +1929,15 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 	it('denies high-risk dispatch/spawn text before side effects (risk tripwire)', async () => {
 		const dispatch = vi.fn(async () => 'dispatched');
 		const spawn = vi.fn(async () => 'spawned');
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [
-					scopedGrant('agents:dispatch', 'a'),
-					scopedGrant('process:spawn', 'echo-tool'),
-				]),
-				isPluginTrusted: () => true,
-				dispatch,
-				spawn,
-				resolveSpawnBinary,
-				// Past the unattended gate so this test exercises the RISK tripwire.
-				dispatchUnattendedAllowed: () => true,
-			})
-		);
+		const h = makeDispatchHandlers({
+			broker: brokerFor(() => [
+				scopedGrant('agents:dispatch', 'a'),
+				scopedGrant('process:spawn', 'echo-tool'),
+			]),
+			dispatch,
+			spawn,
+			resolveSpawnBinary,
+		});
 		await expect(
 			h['agents.dispatch']!('p', { agentId: 'a', prompt: 'delete the production database' })
 		).rejects.toThrow(/high-risk prompt/);
@@ -2130,18 +1953,12 @@ describe('high-power act verbs (agents.dispatch / process.spawn)', () => {
 
 	it('denies when the ActionGuard refuses before act-verb side effects', async () => {
 		const spawn = vi.fn(async () => 'spawned');
-		const actionGuard = new ActionGuard({
-			limits: { high: { windowMs: 1000, maxPerWindow: 0, maxConcurrent: 1 } },
+		const h = makeSpawnHandlers({
+			actionGuard: new ActionGuard({
+				limits: { high: { windowMs: 1000, maxPerWindow: 0, maxConcurrent: 1 } },
+			}),
+			spawn,
 		});
-		const h = buildHostCallHandlers(
-			makeDeps({
-				broker: brokerFor(() => [scopedGrant('process:spawn', 'echo-tool')]),
-				actionGuard,
-				isPluginTrusted: () => true,
-				spawn,
-				resolveSpawnBinary,
-			})
-		);
 		await expect(h['process.spawn']!('p', { command: 'echo-tool' })).rejects.toThrow(/limit/);
 		expect(spawn).not.toHaveBeenCalled();
 	});
@@ -2782,12 +2599,14 @@ describe('net:connect (persistent socket) handlers', () => {
 		);
 	});
 
+	const openSocket = async (h: ReturnType<typeof buildHostCallHandlers>, pluginId = 'p') =>
+		((await h['net.connect']!(pluginId, { url: 'wss://gateway.example' })) as { socketId: string })
+			.socketId;
+
 	it('net.send rejects an over-cap frame before delivery', async () => {
 		const { deps, netSend } = makeNetDeps();
 		const h = buildHostCallHandlers(deps);
-		const { socketId } = (await h['net.connect']!('p', {
-			url: 'wss://gateway.example',
-		})) as { socketId: string };
+		const socketId = await openSocket(h);
 		await expect(
 			h['net.send']!('p', { socketId, data: 'x'.repeat(64 * 1024 + 1) })
 		).rejects.toThrow(/frame exceeds/);
@@ -2797,13 +2616,10 @@ describe('net:connect (persistent socket) handlers', () => {
 	it('net.send rejects an unknown or foreign socketId', async () => {
 		const { deps, netSend } = makeNetDeps();
 		const h = buildHostCallHandlers(deps);
-		const { socketId } = (await h['net.connect']!('p', {
-			url: 'wss://gateway.example',
-		})) as { socketId: string };
+		const socketId = await openSocket(h);
 		await expect(h['net.send']!('p', { socketId: 'nope', data: 'hi' })).rejects.toThrow(
 			/unknown socketId/
 		);
-		// Another plugin cannot send on p's socket.
 		await expect(h['net.send']!('other', { socketId, data: 'hi' })).rejects.toThrow(
 			/unknown socketId/
 		);
@@ -2813,9 +2629,7 @@ describe('net:connect (persistent socket) handlers', () => {
 	it('delivers a valid frame on the plugin OWN open socket', async () => {
 		const { deps, netSend } = makeNetDeps();
 		const h = buildHostCallHandlers(deps);
-		const { socketId } = (await h['net.connect']!('p', {
-			url: 'wss://gateway.example',
-		})) as { socketId: string };
+		const socketId = await openSocket(h);
 		await expect(h['net.send']!('p', { socketId, data: 'hello' })).resolves.toEqual({
 			ok: true,
 		});
@@ -2826,24 +2640,19 @@ describe('net:connect (persistent socket) handlers', () => {
 		let grants: PermissionGrant[] = [grant('net:connect')];
 		const { deps, netSend } = makeNetDeps({ broker: brokerFor(() => grants) });
 		const h = buildHostCallHandlers(deps);
-		const { socketId } = (await h['net.connect']!('p', {
-			url: 'wss://gateway.example',
-		})) as { socketId: string };
+		const socketId = await openSocket(h);
 		await expect(h['net.send']!('p', { socketId, data: 'hi' })).resolves.toEqual({ ok: true });
 		grants = [];
 		await expect(h['net.send']!('p', { socketId, data: 'hi' })).rejects.toThrow(
 			/permission denied/
 		);
-		// Only the first (pre-revoke) send reached the sink.
 		expect(netSend).toHaveBeenCalledTimes(1);
 	});
 
 	it('net.close tears the socket down and forgets it (subsequent ops fail)', async () => {
 		const { deps, netClose, netSend } = makeNetDeps();
 		const h = buildHostCallHandlers(deps);
-		const { socketId } = (await h['net.connect']!('p', {
-			url: 'wss://gateway.example',
-		})) as { socketId: string };
+		const socketId = await openSocket(h);
 		await expect(h['net.close']!('p', { socketId, code: 1000, reason: 'bye' })).resolves.toEqual({
 			ok: true,
 		});
@@ -2859,26 +2668,18 @@ describe('net:connect (persistent socket) handlers', () => {
 		});
 		const { deps, netClose } = makeNetDeps({ registerResourceCleanup });
 		const h = buildHostCallHandlers(deps);
-		const a1 = (await h['net.connect']!('a', { url: 'wss://gateway.example' })) as {
-			socketId: string;
-		};
-		const a2 = (await h['net.connect']!('a', { url: 'wss://gateway.example' })) as {
-			socketId: string;
-		};
-		const b1 = (await h['net.connect']!('b', { url: 'wss://gateway.example' })) as {
-			socketId: string;
-		};
+		const a1 = await openSocket(h, 'a');
+		const a2 = await openSocket(h, 'a');
+		const b1 = await openSocket(h, 'b');
 		expect(cleanup).toBeDefined();
 		cleanup!('a');
-		// Both of a's sockets closed; b's untouched.
-		expect(netClose).toHaveBeenCalledWith('a', a1.socketId);
-		expect(netClose).toHaveBeenCalledWith('a', a2.socketId);
-		expect(netClose).not.toHaveBeenCalledWith('b', b1.socketId);
-		// a's sockets are now forgotten (send fails); b can still send.
-		await expect(h['net.send']!('a', { socketId: a1.socketId, data: 'hi' })).rejects.toThrow(
+		expect(netClose).toHaveBeenCalledWith('a', a1);
+		expect(netClose).toHaveBeenCalledWith('a', a2);
+		expect(netClose).not.toHaveBeenCalledWith('b', b1);
+		await expect(h['net.send']!('a', { socketId: a1, data: 'hi' })).rejects.toThrow(
 			/unknown socketId/
 		);
-		await expect(h['net.send']!('b', { socketId: b1.socketId, data: 'hi' })).resolves.toEqual({
+		await expect(h['net.send']!('b', { socketId: b1, data: 'hi' })).resolves.toEqual({
 			ok: true,
 		});
 	});
@@ -2987,4 +2788,460 @@ describe('host media configuration', () => {
 			discovery.mockRestore();
 		}
 	});
+});
+
+describe('Relay desktop transport authorization', () => {
+	it('keeps exact-agent ownership and identity gates on restore, send, replay and completion', async () => {
+		let agent: any = createMockSession({ id: 'a', aiTabs: [], unifiedTabOrder: [] });
+		let consent = true;
+		let signer = RELAY_PUBLISHER_KEY;
+		const providerSessions = new PluginAgentSessionBindings(path.join(kvBase, 'owned'));
+		const sendAgent = vi.fn(async () => ({
+			success: true,
+			response: 'answer',
+			sessionId: 'provider',
+		}));
+		const recordRelayTurn = vi.fn(async () => {});
+		const relayConversations = new RelayConversations({
+			baseDir: path.join(kvBase, 'conversations'),
+			receiptAnchor: fakeAnchor({ value: null }),
+			getAgent: () => agent,
+			updateAgent: (_id, update) => {
+				agent = update(agent);
+			},
+			run: sendAgent,
+			loadTranscript: async () => [
+				{ id: 'past', timestamp: 1, source: 'user', text: 'past prompt' },
+			],
+		});
+		const handlers = buildHostCallHandlers(
+			makeDeps({
+				broker: brokerFor(() => [{ capability: 'agents:dispatch', scope: 'a', grantedAt: 1 }]),
+				providerSessions,
+				sendAgent,
+				relayConversations,
+				recordRelayTurn,
+				dispatchUnattendedAllowed: () => consent,
+				getPluginSignature: () => ({ status: 'trusted', signerKey: signer }),
+			})
+		);
+		const restore = () =>
+			handlers['agents.restoreConversation']!('sh.maestro.relay', {
+				agentId: 'a',
+				conversationId: 'thread',
+				sessionId: 'provider',
+			});
+		await expect(restore()).rejects.toThrow(/not owned/);
+		providerSessions.remember('sh.maestro.relay', 'a', 'provider');
+		await expect(restore()).resolves.toMatchObject({ success: true, conversationId: 'thread' });
+		expect(sendAgent).not.toHaveBeenCalled();
+		expect(agent.aiTabs[0].logs[0].text).toBe('past prompt');
+		const params = {
+			agentId: 'a',
+			prompt: 'hello',
+			opts: { conversationId: 'thread', messageId: 'message', sessionId: 'provider' },
+		};
+		expect(await handlers['agents.send']!('sh.maestro.relay', params)).toMatchObject({
+			success: true,
+			conversationId: 'thread',
+			tabId: agent.aiTabs[0].id,
+		});
+		await expect(handlers['agents.send']!('sh.maestro.relay', params)).resolves.toMatchObject({
+			replayed: true,
+		});
+		expect(sendAgent).toHaveBeenCalledTimes(1);
+		expect(recordRelayTurn).not.toHaveBeenCalled();
+		expect(agent.aiTabs[0].logs.filter((log: any) => log.source === 'stdout')).toHaveLength(1);
+		await expect(handlers['agents.send']!('other.plugin', params)).rejects.toThrow(/unavailable/);
+		await expect(
+			handlers['agents.send']!('sh.maestro.relay', {
+				...params,
+				opts: { conversationId: 'thread' },
+			})
+		).rejects.toThrow(/together/);
+		const complete = () =>
+			handlers['agents.completeConversation']!('sh.maestro.relay', {
+				agentId: 'a',
+				conversationId: 'thread',
+				messageId: 'message',
+			});
+		consent = false;
+		await expect(restore()).rejects.toThrow(/authorization/);
+		await expect(complete()).rejects.toThrow(/authorization/);
+		await expect(handlers['agents.send']!('sh.maestro.relay', params)).rejects.toThrow(
+			/unattended/
+		);
+		consent = true;
+		signer = 'different-publisher';
+		await expect(restore()).rejects.toThrow(/authorization/);
+		await expect(complete()).rejects.toThrow(/authorization/);
+		signer = RELAY_PUBLISHER_KEY;
+		await expect(complete()).resolves.toEqual({ success: true });
+		await expect(
+			handlers['agents.restoreConversation']!('sh.maestro.relay', {
+				agentId: 'other',
+				conversationId: 'thread',
+				sessionId: 'provider',
+			})
+		).rejects.toThrow();
+	});
+});
+const AUDIO_REF = {
+	jobId: '00000000-0000-0000-0000-000000000001',
+	audioId: '00000000-0000-0000-0000-000000000002',
+};
+
+function stubForwardOriginal(afterRun?: (authorize: () => void) => void) {
+	return vi
+		.spyOn(PluginMediaTools.prototype, 'forwardOriginal')
+		.mockImplementation(async (_id, _ref, authorize, run) => {
+			const value = await run({
+				signal: new AbortController().signal,
+				check: authorize,
+				waitFor: async (v) => v,
+				prepare: vi.fn(),
+				handoff: vi.fn(),
+			});
+			afterRun?.(authorize);
+			return value;
+		});
+}
+
+describe('agents.send original audio gate', () => {
+	it.each([
+		{ originalAttachments: [] },
+		{ originalAttachments: [AUDIO_REF, AUDIO_REF] },
+		{ originalAttachments: [{ ...AUDIO_REF, filename: '../../injection.ogg' }] },
+		{ originalAttachments: [{ jobId: AUDIO_REF.jobId, audioId: 'service-alias' }] },
+	])(
+		'rejects malformed or more than one original before any runner',
+		async ({ originalAttachments }) => {
+			const sendAgent = vi.fn();
+			const handlers = makeHandlers({ sendAgent, dispatchUnattendedAllowed: () => true });
+			await expect(
+				handlers['agents.send']!('p', {
+					agentId: 'a',
+					prompt: 'hello',
+					opts: { originalAttachments },
+				})
+			).rejects.toMatchObject({ code: 'MediaInvalid' });
+			expect(sendAgent).not.toHaveBeenCalled();
+		}
+	);
+	it.each(['discord-voice', 'discord-voice,discord-original-audio'])(
+		'rejects an unmarked legacy grant %s before consuming the handle',
+		async (scope) => {
+			const forward = vi.spyOn(PluginMediaTools.prototype, 'forwardOriginal');
+			try {
+				const grants: PermissionGrant[] = [
+					scopedGrant('agents:dispatch', 'a'),
+					scopedGrant('media:tools', scope),
+				];
+				const sendAgent = vi.fn();
+				const handlers = makeHandlers({
+					broker: brokerFor(() => grants),
+					sendAgent,
+					dispatchUnattendedAllowed: () => true,
+					serviceAllowed: (_id, capability, target) => isPermitted(grants, capability, target),
+				});
+				await expect(
+					handlers['agents.send']!('p', {
+						agentId: 'a',
+						prompt: 'hello',
+						opts: { originalAttachments: [AUDIO_REF] },
+					})
+				).rejects.toMatchObject({ code: 'MediaDenied' });
+				expect(forward).not.toHaveBeenCalled();
+				expect(sendAgent).not.toHaveBeenCalled();
+			} finally {
+				forward.mockRestore();
+			}
+		}
+	);
+});
+
+it.each(['recording', 'cleanup'])(
+	'does not mint original-send ownership when export is revoked during asynchronous %s',
+	async (phase) => {
+		let exportAllowed = true;
+		const forward = stubForwardOriginal((authorize) => {
+			authorize();
+			if (phase === 'cleanup') exportAllowed = false;
+		});
+		try {
+			const deps = makeDeps({
+				serviceAllowed: () => exportAllowed,
+				dispatchUnattendedAllowed: () => true,
+				sendAgent: async () => ({
+					success: true,
+					response: 'must be withheld',
+					sessionId: 'late-original-owner',
+				}),
+				recordRelayTurn: async () => {
+					await Promise.resolve();
+					if (phase === 'recording') exportAllowed = false;
+				},
+			});
+			const handlers = buildHostCallHandlers(deps);
+			await expect(
+				handlers['agents.send']!('sh.maestro.relay', {
+					agentId: 'a',
+					prompt: 'hello',
+					opts: { originalAttachments: [AUDIO_REF] },
+				})
+			).rejects.toMatchObject({ code: 'MediaDenied' });
+			expect(deps.providerSessions!.isOwned('sh.maestro.relay', 'a', 'late-original-owner')).toBe(
+				false
+			);
+		} finally {
+			forward.mockRestore();
+		}
+	}
+);
+
+it.each([true, false])(
+	'publishes original ownership with the final response guard only (authorized: %s)',
+	async (authorized) => {
+		let allowed = true;
+		let publish!: () => void;
+		const forward = stubForwardOriginal();
+		try {
+			const deps = makeDeps({
+				serviceAllowed: () => allowed,
+				dispatchUnattendedAllowed: () => true,
+				sendAgent: async () => ({
+					success: true,
+					response: 'fixture',
+					sessionId: 'publication-session',
+				}),
+			});
+			const handlers = buildHostCallHandlers(deps);
+			await handlers['agents.send']!(
+				'sh.maestro.relay',
+				{ agentId: 'a', prompt: 'hello', opts: { originalAttachments: [AUDIO_REF] } },
+				{
+					onProgress: () => {},
+					setResponseGuard: (guard) => {
+						publish = guard;
+					},
+				}
+			);
+			expect(deps.providerSessions!.isOwned('sh.maestro.relay', 'a', 'publication-session')).toBe(
+				false
+			);
+			allowed = authorized;
+			if (authorized) {
+				publish();
+				expect(deps.providerSessions!.isOwned('sh.maestro.relay', 'a', 'publication-session')).toBe(
+					true
+				);
+			} else {
+				expect(publish).toThrow('MediaDenied');
+				expect(deps.providerSessions!.isOwned('sh.maestro.relay', 'a', 'publication-session')).toBe(
+					false
+				);
+			}
+		} finally {
+			forward.mockRestore();
+		}
+	}
+);
+
+describe('original audio in durable Relay conversations', () => {
+	it.each(['replay', 'stop', 'revocation'])(
+		'preserves bounded execution and publication across %s',
+		async (phase) => {
+			let agent: any = createMockSession({ id: 'a', aiTabs: [], unifiedTabOrder: [] });
+			let allowed = true;
+			let publish: (() => void) | undefined;
+			const sendAgent = vi.fn<NonNullable<HostHandlerDeps['sendAgent']>>(async (...args) => {
+				expect(args[8]).toBe(true);
+				expect(args[9]?.originalAttachment).toBeDefined();
+				if (phase === 'stop') {
+					expect(cancelRelayConversationTurn(`a-ai-${agent.aiTabs[0].id}`)).toBe(true);
+					expect(args[3]?.aborted).toBe(true);
+					return { success: false, response: null, sessionId: null };
+				}
+				return {
+					success: true,
+					response: 'answer',
+					sessionId: 'provider',
+					originalAttachments: [{ bytes: 7, filename: 'original.ogg', sha256: 'a'.repeat(64) }],
+				};
+			});
+			const relayConversations = new RelayConversations({
+				baseDir: path.join(kvBase, 'conversation-audio'),
+				receiptAnchor: fakeAnchor({ value: null }),
+				getAgent: () => agent,
+				updateAgent: (_id, update) => {
+					agent = update(agent);
+				},
+				run: sendAgent,
+			});
+			const deps = makeDeps({
+				sendAgent,
+				relayConversations,
+				dispatchUnattendedAllowed: () => true,
+				serviceAllowed: () => allowed,
+			});
+			const handlers = buildHostCallHandlers(deps);
+			const forward = stubForwardOriginal(() => {
+				if (phase === 'revocation') allowed = false;
+			});
+			try {
+				const params = {
+					agentId: 'a',
+					prompt: 'hello',
+					opts: {
+						conversationId: 'thread',
+						messageId: 'message',
+						originalAttachments: [AUDIO_REF],
+					},
+				};
+				const request = () =>
+					handlers['agents.send']!('sh.maestro.relay', params, {
+						onProgress: () => {},
+						setResponseGuard: (guard) => {
+							publish = guard;
+						},
+					});
+				if (phase === 'stop' || phase === 'revocation') {
+					await expect(request()).rejects.toThrow(/Media/);
+					expect(deps.providerSessions!.isOwned('sh.maestro.relay', 'a', 'provider')).toBe(false);
+					expect(agent.aiTabs[0].logs.some((log: any) => log.text === 'answer')).toBe(false);
+					return;
+				}
+				const result = await request();
+				expect(result).toMatchObject({
+					success: true,
+					conversationId: 'thread',
+					tabId: agent.aiTabs[0].id,
+					originalAttachments: [{ bytes: 7 }],
+				});
+				expect(deps.providerSessions!.isOwned('sh.maestro.relay', 'a', 'provider')).toBe(false);
+				publish!();
+				expect(deps.providerSessions!.isOwned('sh.maestro.relay', 'a', 'provider')).toBe(true);
+				await expect(request()).resolves.toMatchObject({ ...result, replayed: true });
+				expect(sendAgent).toHaveBeenCalledTimes(1);
+				expect(forward).toHaveBeenCalledTimes(1);
+				params.opts.originalAttachments = [
+					{ ...AUDIO_REF, audioId: '00000000-0000-0000-0000-000000000003' },
+				];
+				await expect(request()).rejects.toThrow(/different content/);
+				expect(forward).toHaveBeenCalledTimes(1);
+				allowed = false;
+				expect(publish).toThrow(/MediaDenied/);
+				await expect(request()).rejects.toThrow(/MediaDenied/);
+			} finally {
+				forward.mockRestore();
+			}
+		}
+	);
+});
+
+// RC-F05: a plugin's shell.openExternal used to open any `file:` URL under the
+// broad grant, which launches apps, scripts and installers. Now a `file:` URL
+// passes the broker only under a grant that names a `file:` scope containing it.
+describe('shell.openExternal on a local file', () => {
+	function handlersFor(scope?: string) {
+		const openExternal = vi.fn(async () => {});
+		const grants: PermissionGrant[] = [
+			{ capability: 'shell:openExternal', ...(scope ? { scope } : {}), grantedAt: 1 },
+		];
+		const handlers = makeHandlers({ broker: brokerFor(() => grants), openExternal });
+		const open = (url: string) => handlers['shell.openExternal']!('p', { url });
+		return { open, openExternal };
+	}
+
+	async function withOpenExternalFixture(
+		prefix: string,
+		innerName: string,
+		fn: (ctx: { reportsDir: string; innerFile: string; outsideFile: string }) => Promise<void>
+	) {
+		const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+		try {
+			const reportsDir = path.join(base, 'Reports');
+			const outsideDir = path.join(base, 'Outside');
+			fs.mkdirSync(reportsDir, { recursive: true });
+			fs.mkdirSync(outsideDir, { recursive: true });
+			const innerFile = path.join(reportsDir, innerName);
+			const outsideFile = path.join(outsideDir, 'secret.pdf');
+			fs.writeFileSync(innerFile, 'ok');
+			fs.writeFileSync(outsideFile, 'secret');
+			await fn({ reportsDir, innerFile, outsideFile });
+		} finally {
+			fs.rmSync(base, { recursive: true, force: true });
+		}
+	}
+
+	it('refuses a file: URL under the unscoped grant and opens nothing', async () => {
+		const { open, openExternal } = handlersFor();
+		await expect(open('file:///Applications/Calculator.app')).rejects.toThrow(
+			'permission denied: shell:openExternal (file:///Applications/Calculator.app)'
+		);
+		await expect(open('FILE://localhost/Users/me/Downloads/Setup.pkg')).rejects.toThrow(
+			'permission denied: shell:openExternal'
+		);
+		expect(openExternal).not.toHaveBeenCalled();
+	});
+
+	it('still opens a web URL under the unscoped grant', async () => {
+		const { open, openExternal } = handlersFor();
+		await expect(open('https://github.com/acme/app/pull/1')).resolves.toEqual({ ok: true });
+		expect(openExternal).toHaveBeenCalledWith('https://github.com/acme/app/pull/1', undefined);
+	});
+
+	it('refuses a file: URL on a host that a host scope names', async () => {
+		const { open, openExternal } = handlersFor('fileserver');
+		await expect(open('file://fileserver/share/setup.exe')).rejects.toThrow(
+			'permission denied: shell:openExternal'
+		);
+		expect(openExternal).not.toHaveBeenCalled();
+	});
+
+	it('opens a file: URL inside a file: scope, and refuses one outside it', async () => {
+		await withOpenExternalFixture(
+			'maestro-openext-',
+			'q3.pdf',
+			async ({ reportsDir, innerFile, outsideFile }) => {
+				const { open, openExternal } = handlersFor(pathToFileURL(reportsDir).href);
+				await expect(open(pathToFileURL(innerFile).href)).resolves.toEqual({ ok: true });
+				expect(openExternal).toHaveBeenCalledWith(pathToFileURL(innerFile).href, undefined);
+
+				for (const blocked of [
+					pathToFileURL(outsideFile).href,
+					`${pathToFileURL(reportsDir).href}/../Outside/secret.pdf`,
+					'https://github.com/acme/app/pull/1',
+				]) {
+					await expect(open(blocked)).rejects.toThrow('permission denied: shell:openExternal');
+				}
+				expect(openExternal).toHaveBeenCalledTimes(1);
+			}
+		);
+	});
+
+	it.skipIf(process.platform === 'win32')(
+		're-authorizes symlink targets and refuses a symlink inside a file: scope pointing outside',
+		async () => {
+			await withOpenExternalFixture(
+				'maestro-openext-link-',
+				'real.pdf',
+				async ({ reportsDir, innerFile, outsideFile }) => {
+					const insideLink = path.join(reportsDir, 'alias.pdf');
+					const escapeLink = path.join(reportsDir, 'escape.pdf');
+					fs.symlinkSync(innerFile, insideLink);
+					fs.symlinkSync(outsideFile, escapeLink);
+
+					const { open, openExternal } = handlersFor(pathToFileURL(reportsDir).href);
+					await expect(open(pathToFileURL(escapeLink).href)).rejects.toThrow(
+						'permission denied: shell:openExternal'
+					);
+					expect(openExternal).not.toHaveBeenCalled();
+
+					await expect(open(pathToFileURL(insideLink).href)).resolves.toEqual({ ok: true });
+					expect(openExternal).toHaveBeenCalledWith(pathToFileURL(innerFile).href, undefined);
+				}
+			);
+		}
+	);
 });

@@ -16,13 +16,14 @@
  * closes through the layer stack.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Maximize, ZoomIn, ZoomOut } from 'lucide-react';
 import type { Theme } from '../../types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { usePanZoom } from '../../hooks/ui/usePanZoom';
 import { useScaleShortcuts } from '../../hooks/ui/useScaleShortcuts';
 import type { UseScalePreferenceReturn } from '../../hooks/ui/useScalePreference';
@@ -103,9 +104,10 @@ export function ZoomViewerOverlay({ request, theme, onClose }: ZoomViewerOverlay
 
 	// Arrow keys pan. The content moves opposite to the key, like scrolling.
 	const panBy = panZoom.panBy;
-	useEffect(() => {
-		if (!isTop) return;
-		const handler = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			if (e.metaKey || e.ctrlKey || e.altKey) return;
 			if (isTextInputTarget(e.target)) return;
 			const step = e.shiftKey ? PAN_STEP * 4 : PAN_STEP;
@@ -120,10 +122,9 @@ export function ZoomViewerOverlay({ request, theme, onClose }: ZoomViewerOverlay
 			e.preventDefault();
 			e.stopPropagation();
 			panBy(d[0], d[1]);
-		};
-		window.addEventListener('keydown', handler, { capture: true });
-		return () => window.removeEventListener('keydown', handler, { capture: true });
-	}, [isTop, panBy]);
+		},
+		{ enabled: isTop, capture: true }
+	);
 
 	useLayoutEffect(() => {
 		const host = svgHostRef.current;

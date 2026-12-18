@@ -14,7 +14,13 @@
  * time. Adding a modal means adding one entry here, not touching four files.
  */
 
-import { AGENT_SETTINGS_TAB_IDS, AGENT_SETTINGS_TAB_LABELS } from './agentSettingsTabs';
+import { LOG_SOURCES } from './logSources';
+import {
+	AGENT_SETTINGS_TAB_IDS,
+	AGENT_SETTINGS_TAB_LABELS,
+	GROUP_SETTINGS_TAB_IDS,
+	GROUP_SETTINGS_TAB_LABELS,
+} from './agentSettingsTabs';
 import { resolveEncoreFeatures } from './encoreFeatureDefaults';
 import {
 	MODELS_SETTINGS_SUB_TAB_PATHS,
@@ -45,6 +51,8 @@ export interface OpenUiSurfaceRequest {
 	group?: string;
 	/** The agent whose surface this is. Only a surface with `agentClick` takes one. */
 	agent?: string;
+	/** Extra surface-specific values (the Crew persona, for one). */
+	params?: Record<string, string>;
 }
 
 /** Where inside a surface an open request lands, once validated. */
@@ -68,6 +76,10 @@ export type UiSurfaceEncoreFlag =
 	| 'computerHistory'
 	| 'quickChat'
 	| 'throughputGauge'
+	| 'promptLinks'
+	| 'crew'
+	| 'recall'
+	| 'ompWorkbench'
 	| 'sketchBook';
 
 export interface UiSurface {
@@ -130,6 +142,12 @@ export const AGENT_SETTINGS_SURFACE_TABS: UiSurfaceTab[] = AGENT_SETTINGS_TAB_ID
 	label: AGENT_SETTINGS_TAB_LABELS[id],
 }));
 
+/** The tabs of Group Settings: the agent form's, plus Lifecycle. */
+export const GROUP_SETTINGS_SURFACE_TABS: UiSurfaceTab[] = GROUP_SETTINGS_TAB_IDS.map((id) => ({
+	id,
+	label: GROUP_SETTINGS_TAB_LABELS[id],
+}));
+
 export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 	{ id: 'dashboard', label: 'Dashboard' },
 	{ id: 'scheduled', label: 'Scheduled Tasks' },
@@ -137,9 +155,17 @@ export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 	{ id: 'pipeline-list', label: 'Pipeline List' },
 	{ id: 'activity', label: 'Activity Log' },
 	{ id: 'backup', label: 'Backup' },
-	{ id: 'bundles', label: 'Bundles' },
-	{ id: 'readiness', label: 'Readiness' },
+	{ id: 'safety', label: 'Safety' },
 ];
+
+export type CueSurfaceTabId =
+	| 'dashboard'
+	| 'scheduled'
+	| 'pipeline'
+	| 'pipeline-list'
+	| 'activity'
+	| 'backup'
+	| 'safety';
 
 export const UI_SURFACES: UiSurface[] = [
 	{
@@ -151,6 +177,35 @@ export const UI_SURFACES: UiSurface[] = [
 		description: 'Persistent notification history and unread entries.',
 		commandPalette: 'Open Notification Center',
 		click: 'the bell in the Left Bar header (Settings → Notifications → Notification center)',
+	},
+	{
+		id: 'prompt-links',
+		label: 'Prompt Links',
+		aliases: ['prompt-link', 'run-links'],
+		modal: 'promptLinks',
+		description: 'Create, copy, and revoke maestro://run links that send a prompt to an agent.',
+		shortcutId: 'openPromptLinks',
+		commandPalette: 'Prompt Links',
+		click: 'Prompt Links in the Left Bar hamburger menu, or Create Prompt Link in an AI tab menu',
+		encore: 'promptLinks',
+	},
+	{
+		id: 'crew',
+		label: 'Crew HQ',
+		aliases: ['crew-hq', 'flashmob', 'dossier', 'roster', 'crew-stage'],
+		modal: 'crewHq',
+		description:
+			'Live Crew FlashMob stage, UML handoff diagrams, audited agent dossiers, and team controls.',
+		tabs: [
+			{ id: 'stage', label: 'Live Stage' },
+			{ id: 'roster', label: 'Team & Dossiers' },
+			{ id: 'models', label: 'Model Efficacy' },
+			{ id: 'watercooler', label: 'Management & Watercooler' },
+		],
+		shortcutId: 'openCrew',
+		commandPalette: 'Crew: Open Crew HQ',
+		click: 'Crew HQ in the Left Bar hamburger menu or Left Bar footer',
+		encore: 'crew',
 	},
 	{
 		id: 'concerto',
@@ -220,11 +275,15 @@ export const UI_SURFACES: UiSurface[] = [
 			{ id: 'overview', label: 'Overview' },
 			{ id: 'agent-overview', label: 'Agent Overview' },
 			{ id: 'agents', label: 'Agents' },
+			{ id: 'groups', label: 'Groups' },
+			{ id: 'tokens', label: 'Tokens' },
 			{ id: 'models', label: 'Models' },
 			{ id: 'activity', label: 'Activity' },
 			{ id: 'autorun', label: 'Auto Run' },
 			{ id: 'cue', label: 'Cue', encore: 'maestroCue' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
+			{ id: 'anthropic-usage', label: 'Anthropic Usage' },
+			{ id: 'codex-usage', label: 'OpenAI Usage' },
 		],
 		shortcutId: 'usageDashboard',
 		commandPalette: 'Usage Dashboard',
@@ -271,7 +330,8 @@ export const UI_SURFACES: UiSurface[] = [
 		aliases: ['group-defaults'],
 		modal: 'groupSettings',
 		description:
-			"One group's defaults for new agents, its pill label, and Publish to existing agents. Needs --group. Read and write the same settings with group-settings and update-group-settings.",
+			"One group's defaults for new agents, its pill label, Publish to existing agents, and its Lifecycle prompts (Onboarding and Offboarding). Needs --group. Read and write the same settings with group-settings and update-group-settings; run a Lifecycle prompt with run-group-lifecycle.",
+		tabs: GROUP_SETTINGS_SURFACE_TABS,
 		commandPalette: 'Group Settings',
 		groupClick: 'right-click the group in the Left Bar > Group Settings',
 		groupRequired: true,
@@ -282,17 +342,79 @@ export const UI_SURFACES: UiSurface[] = [
 		aliases: ['edit-agent'],
 		modal: 'editAgent',
 		description:
-			"One agent's settings form: General, Provider, Models, Environment, Peers and SSH. Needs --agent. Read and write the same fields with show agent and update-agent.",
+			"One agent's settings form: General, Harness, Models, Environment, Peers and SSH. Needs --agent. Read and write the same fields with show agent and update-agent.",
 		tabs: AGENT_SETTINGS_SURFACE_TABS,
 		shortcutId: 'agentSettings',
 		commandPalette: 'Edit Agent',
 		agentClick: 'right-click the agent in the Left Bar > Edit Agent',
 	},
 	{
+		id: 'recall',
+		label: 'Recall',
+		aliases: ['search-all', 'global-search'],
+		modal: 'recall',
+		description:
+			'Search the conversations of every agent at once, filter by group, agent, provider, host, speaker and date, and jump to a message.',
+		shortcutId: 'recall',
+		commandPalette: 'Recall: Search All Agents',
+		click:
+			'the hamburger menu > Recall, or Search Messages (all agents) in the tab bar search menu',
+		encore: 'recall',
+	},
+	{
+		id: 'omp-background-jobs',
+		label: 'Background Jobs & Workers',
+		aliases: ['bgjobs', 'jobs', 'workers'],
+		modal: 'ompBackgroundJobs',
+		description:
+			'Browse running and recent background jobs and delegated subagents across warm sessions, inspect live output tails, and cancel jobs or stop active turns.',
+		shortcutId: 'ompBackgroundJobs',
+		commandPalette: 'Background Jobs & Workers',
+		click:
+			'the hamburger menu > Background Jobs & Workers, or the jobs counter in the Native Workbench status bar',
+		encore: 'ompWorkbench',
+	},
+	{
+		id: 'omp-stack-switcher',
+		label: 'Roles, Modes & Agents',
+		aliases: ['omp-stack', 'omp-roles', 'omp-agents', 'stack'],
+		modal: 'ompStackSwitcher',
+		description:
+			'Switch warm sessions across configured model roles, modes, effort/thinking levels, and custom specialist agents.',
+		shortcutId: 'ompStackSwitcher',
+		commandPalette: 'Roles, Modes & Agents',
+		click: 'the model pill in the Native Workbench status bar, or /stack in a supported tab',
+		encore: 'ompWorkbench',
+	},
+	{
+		id: 'omp-session-tree',
+		label: 'Session Tree',
+		aliases: ['omp-tree', 'tree', 'branches'],
+		modal: 'ompSessionTree',
+		description:
+			'Inspect the live session branch tree, navigate to earlier nodes, or fork a branch in place.',
+		shortcutId: 'ompSessionTree',
+		commandPalette: 'Session Tree',
+		click: 'the tree button in the Native Workbench status bar, or /tree in a supported tab',
+		encore: 'ompWorkbench',
+	},
+	{
+		id: 'omp-scratchpad-launcher',
+		label: 'New Scratchpad Thread',
+		aliases: ['scratchpad', 'scratchpad-launcher'],
+		modal: 'ompScratchpadLauncher',
+		description:
+			'Pick a folder with zero typing (current folder, ~/Software repos, recent folders, ~, or /tmp) to open an isolated scratchpad thread.',
+		shortcutId: 'newScratchpadThread',
+		commandPalette: 'New Scratchpad Thread',
+		click: 'the hamburger menu > New Scratchpad Thread',
+		encore: 'ompWorkbench',
+	},
+	{
 		id: 'symphony',
 		label: 'Maestro Symphony',
 		modal: 'symphony',
-		description: 'Group chat across multiple agents with a moderator.',
+		description: 'Contribute to open-source projects by donating AI tokens.',
 		shortcutId: 'openSymphony',
 		commandPalette: 'Symphony',
 		encore: 'symphony',
@@ -334,6 +456,16 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Execution Queue',
 	},
 	{
+		id: 'draft-messages',
+		label: 'Draft Messages',
+		aliases: ['drafts', 'send-all-drafts'],
+		modal: 'draftMessages',
+		description: 'Review, edit, send or delete the unsent drafts across every agent.',
+		shortcutId: 'sendAllDrafts',
+		commandPalette: 'Send All Draft Messages',
+		click: 'Main menu > Draft Messages',
+	},
+	{
 		id: 'prompt-composer',
 		label: 'Prompt Composer',
 		aliases: ['composer'],
@@ -354,7 +486,7 @@ export const UI_SURFACES: UiSurface[] = [
 	},
 	{
 		id: 'marketplace',
-		label: 'Playbook Marketplace',
+		label: 'Playbook Exchange',
 		aliases: ['playbooks'],
 		modal: 'marketplace',
 		description: 'Browse and import Auto Run playbooks from GitHub.',
@@ -371,11 +503,25 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Process Monitor',
 	},
 	{
+		id: 'switch-account',
+		label: 'Switch Account',
+		aliases: ['account-switcher', 'accounts'],
+		modal: 'accountSwitcher',
+		description:
+			'Move the active agent onto another signed-in provider account, with live quota per account.',
+		shortcutId: 'switchAccount',
+		commandPalette: 'Switch Provider Account',
+		// No hamburger menu entry on purpose: a per-agent convenience lives on
+		// Command K and the outage card, not in the menu of places to go.
+		click: '"Switch account" on a quota outage card',
+	},
+	{
 		id: 'logs',
 		label: 'System Log Viewer',
 		aliases: ['log-viewer', 'system-logs'],
 		modal: 'logViewer',
-		description: "Maestro's own application logs.",
+		description: "Maestro's own application log, and the logs of the processes it supervises.",
+		tabs: LOG_SOURCES.map(({ id, label }) => ({ id, label })),
 		shortcutId: 'systemLogs',
 		commandPalette: 'System Logs',
 	},
@@ -421,6 +567,16 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'quickAction',
 	},
 	{
+		// The same modal in its agents mode: every agent, with the ones at work
+		// listed first. "Show running agents" by voice lands here.
+		id: 'agent-switcher',
+		label: 'Agent Switcher',
+		aliases: ['switch-agent', 'agents'],
+		modal: 'quickAction',
+		description: 'Jump to any agent, with the agents at work listed first.',
+		shortcutId: 'agentSwitcher',
+	},
+	{
 		// Not a modal: Quick Chat is its own floating window, opened through the
 		// main process (see openUiSurface). Its hotkey is system-wide and lives in
 		// the Quick Chat settings rather than DEFAULT_SHORTCUTS, so no shortcutId.
@@ -457,12 +613,74 @@ export const UI_SURFACES: UiSurface[] = [
 		click: 'the Feedback button at the bottom of the Left Bar',
 	},
 	{
+		id: 'updates',
+		label: 'Check for Updates or Rollback',
+		aliases: ['update', 'update-check', 'rollback'],
+		modal: 'updateCheck',
+		description: 'Install a newer release, or roll back to an earlier one.',
+		commandPalette: 'Check for Updates or Rollback',
+		click: 'the Maestro menu → Check for Updates or Rollback',
+	},
+	{
+		id: 'did-you-know',
+		label: 'Did You Know?',
+		aliases: ['discovery'],
+		modal: 'didYouKnow',
+		description: 'Discover a Maestro feature with a random tip.',
+		shortcutId: 'didYouKnow',
+		commandPalette: 'Did You Know?',
+		click: 'Did You Know? in the Left Bar hamburger menu',
+	},
+	{
+		id: 'auto-run-programme',
+		label: 'Auto Run Programme',
+		aliases: ['programme', 'program', 'autorun-programme'],
+		modal: 'autoRunProgramme',
+		description: 'The newest finished Auto Run, printed as a theatre programme.',
+		shortcutId: 'autoRunProgramme',
+		commandPalette: 'Show last Auto Run programme',
+		// No hamburger menu entry on purpose (the maintainer's call): the
+		// programme is reached from the run it prints, not from the places menu.
+		click: "View programme on the finished notice or on the run's History entry",
+	},
+	{
 		id: 'about',
 		label: 'About Maestro',
 		modal: 'about',
 		description: 'Version, build info, and lifetime stats.',
 		commandPalette: 'About',
 		click: 'the Maestro menu → About Maestro',
+	},
+	{
+		id: 'federation-conflicts',
+		label: 'Federation Settings Conflicts',
+		aliases: ['settings-conflicts', 'hosted-settings-conflicts'],
+		modal: 'federationSettingsConflicts',
+		description:
+			"Settings a hosted agent's host and this machine both changed: take the host, keep yours, or merge.",
+		commandPalette: 'Review Federation Settings Conflicts',
+		click: 'the conflict toast, or Federation Settings Conflicts in the Left Bar hamburger menu',
+	},
+	{
+		id: 'add-hosted-agent',
+		label: 'Add Hosted Agent',
+		aliases: ['hosted-agents'],
+		// New Agent, opened on the first host with agents to add and its list.
+		modal: 'newInstance',
+		description:
+			'Show an agent a Federation host runs in your Left Bar: New Agent, with "Runs on" set to the host. A host agent stays out of the Left Bar until you add it.',
+		commandPalette: 'Add Hosted Agent...',
+		click:
+			'Add Hosted Agent in the Left Bar hamburger menu, or a host in the "Runs on" menu of New Agent',
+	},
+	{
+		id: 'link-station',
+		label: 'Link Station',
+		modal: 'linkStation',
+		description: "Show a reachable Federation host's agents together in the Left Bar.",
+		shortcutId: 'linkFederationStation',
+		commandPalette: 'Link Station...',
+		click: 'Link Station in the Left Bar hamburger menu',
 	},
 ];
 

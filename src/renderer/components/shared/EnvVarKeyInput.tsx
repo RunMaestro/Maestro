@@ -20,6 +20,8 @@ import {
 } from '../../../shared/envVarCatalog';
 import type { Theme } from '../../types';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { isImeComposing } from '../../utils/ime';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 
 export interface EnvVarKeyInputProps {
 	theme: Theme;
@@ -102,14 +104,13 @@ export function EnvVarKeyInput({
 
 	// A click elsewhere in the modal closes the list without waiting for blur,
 	// which never fires when the click lands on a non-focusable surface.
-	useEffect(() => {
-		if (!open) return;
-		const handlePointerDown = (event: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(event) => {
 			if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
-		};
-		document.addEventListener('mousedown', handlePointerDown);
-		return () => document.removeEventListener('mousedown', handlePointerDown);
-	}, [open]);
+		},
+		{ target: document, enabled: open }
+	);
 
 	const commitSuggestion = (key: string) => {
 		onChange(key);
@@ -117,7 +118,7 @@ export function EnvVarKeyInput({
 	};
 
 	const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-		if (event.key === 'Escape' && open) {
+		if (event.key === 'Escape' && open && !isImeComposing(event)) {
 			// Swallowed on purpose: closing the list must not also close the modal
 			// the row lives in.
 			event.preventDefault();
@@ -135,7 +136,7 @@ export function EnvVarKeyInput({
 		} else if (event.key === 'ArrowUp') {
 			event.preventDefault();
 			setActiveIndex((index) => (index - 1 + suggestions.length) % suggestions.length);
-		} else if (event.key === 'Enter') {
+		} else if (event.key === 'Enter' && !isImeComposing(event)) {
 			event.preventDefault();
 			commitSuggestion(suggestions[activeIndex].key);
 		} else if (event.key === 'Tab') {

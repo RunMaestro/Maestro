@@ -18,6 +18,8 @@ The multi-provider refactoring has established the pluggable architecture for su
 | IPC API             | ✅ Complete | `window.maestro.agentSessions.*` replaces `claude.*`               |
 | UI Capability Gates | ✅ Complete | Features hidden/shown based on agent capabilities                  |
 
+For native steering, approval propagation, and interaction ownership, see [Native Harness Control](docs/agent-guides/NATIVE-HARNESS-CONTROL.md). ACP catalog membership alone is not a support or steering claim.
+
 ### Adding a New Agent
 
 To add support for a new agent, follow this checklist. The agent completeness test (`agent-completeness.test.ts`) will fail CI if any required step is missed.
@@ -42,6 +44,7 @@ To add support for a new agent, follow this checklist. The agent completeness te
 13. **If `supportsAdditionalDirectories: true`**: Add `additionalDirArgs` to the agent's definition in `src/main/agents/definitions.ts` - see [Step 3.5](#step-35-additional-directories)
 14. **If the agent needs binary probing beyond `$PATH`**: Add install locations to `src/main/agents/path-prober.ts` (both the Windows and the POSIX tables)
 15. **Declare translation support or explicit limitations**: follow the [Provider Translation Contract](#provider-translation-contract). Native History browsing, native resume, and cross-provider context translation are separate capabilities; do not infer one from another. This contract is an onboarding requirement, not an additional completeness-test check today.
+16. **If adding native protocol control**: register the provider in `src/shared/maestro-lib/providers/native-control.ts`, implement the adapter behind `HarnessControlHandle`, route interactions through `InteractionBroker`, and add protocol conformance plus owner/lifecycle coverage. Keep the current transport available per agent until live qualification passes.
 
 #### CI Enforcement
 
@@ -53,9 +56,49 @@ The `agent-completeness.test.ts` test validates:
 - Every agent with `supportsSessionStorage` has a registered session storage
 - Every agent with an output parser has error patterns registered
 - Every agent declares `additionalDirArgs` **iff** `supportsAdditionalDirectories` is true
+- Every agent declares `tokenSpeedMeasurement`; `'stream'` requires a parser with `extractCallTiming`, `'transcript'` requires a session storage
 - Every ID in `AGENT_IDS` has a picker decision in `AGENT_PICKER_META` (compile-time: the record is keyed by `AgentId`)
 - Every pickable agent has a real, non-hidden definition and a usable re-auth command
 - Every pickable agent draws a real logo rather than the blank fallback ring (`AgentSelectionScreen/components.test.tsx`)
+
+#### Feature Coverage Audit (what CI does not check)
+
+Passing the completeness test means the agent launches. It does not mean the agent takes part in every feature. Many features keep their own per-provider table, switch, or allowlist, and a provider missing from one is silently skipped: no error, just a feature that never fires for it. The 2026-11 Antigravity audit found eleven of these on an integration that passed CI.
+
+Make a decision at every row below: add an entry, gate it on a capability, or write down why the provider is absent on purpose (in the code comment next to the table, the way `PROVIDER_PROFILE_CONFIGS` does). "Not checked" is not one of the options.
+
+| Area                    | Where                                                                                                                                               | What to decide                                                                                                                                                       |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Models and effort       | `discoverModels` / `runConfigOptionDiscovery` in `src/main/agents/detector.ts`; `dynamic: true` config options in the definition                    | Does the CLI list its models and efforts? Read them instead of hard-coding, and keep a static fallback for a signed-out CLI                                          |
+| Auto Run tiers          | `TIER_MODELS`, `EFFORT_LADDERS`, `RESUME_SHARES_THREAD` in `src/shared/modelTiers.ts`                                                               | Tier models and effort ladder, and whether a resumed synopsis writes into the tab's own thread (then it must keep the session's model)                               |
+| Tier models vs. account | `CATALOG_CHECKED_TIER_PROVIDERS` / `unofferedTierModel` in `src/shared/modelTiers.ts`                                                               | If discovery lists exactly what the account offers, check tier models against it so an unoffered model warns and inherits instead of failing the task                |
+| Effort refusals         | `parseEffortRejection` in `src/shared/effortRejection.ts`                                                                                           | The CLI's exact refusal text, and whether refusals are per model                                                                                                     |
+| Credentials             | `classifyCredentialKind` in `src/shared/providerAuthIdentity.ts`; `getKnownAuthDirs` in `src/main/ipc/handlers/agents.ts`                           | Every non-login credential (API key, gateway URL, cloud ADC). Unclassified ones default to `oauth`, and Maestro then offers a login that cannot fix them             |
+| Accounts                | `PROVIDER_PROFILE_CONFIGS` in `src/shared/providerProfiles.ts`                                                                                      | The env var that relocates the account home, or a dated "absent on purpose" note                                                                                     |
+| Env var suggestions     | `PROVIDER_ENV_VAR_SUGGESTIONS` in `src/shared/envVarCatalog.ts`                                                                                     | The vars users reach for: credentials, gateway, account dir, and any var Maestro itself reads for the provider                                                       |
+| Install and PATH        | `path-prober.ts` (both tables); the Windows extra-PATH list in `src/shared/pathUtils.ts`; `TOOL_TYPE_ALIASES` in `src/shared/agent-run/provider.ts` | Installer locations on every OS, and the binary name as an alias when it differs from the agent id                                                                   |
+| MCP                     | `MCP_CONFIG_BY_AGENT` in `src/shared/plugins/mcp-agent-config.ts`; coworking installers                                                             | The config file shape and whether a flag or env var can overlay it. Ship `verified: false` until a live run proves injection                                         |
+| Lifetime stats          | `getGlobalStats` in `src/main/ipc/handlers/agentSessions.ts`                                                                                        | With `supportsUsageStats` and session storage, the provider belongs in the About and Usage Dashboard totals                                                          |
+| Pianola memory          | `HISTORY_PROVIDERS` in `src/main/storage/historical-inventory.ts` and `PianolaModal/MemorySetup.tsx`; `memory-providers.ts`                         | If it can run memory extraction, its own history should be a source too                                                                                              |
+| Answer assembly         | `streamsTokenDeltaText` in `src/shared/agentConstants.ts`; usage modes in `cue-process-lifecycle.ts` and `turn-capture.ts`                          | Are partial `text` events token deltas (join with nothing) or whole messages (join with `\n`)? Is usage per step, cumulative, or terminal?                           |
+| Prompt delivery         | `stdinPromptArgs`, `stdinPromptEncoder`, `supportsPromptViaStdin`; `encodeStdinPrompt` in `src/shared/maestro-lib/launch/prompt-delivery.ts`        | Windows caps the command line near 32K and providers without `--append-system-prompt` embed the system prompt. Find the CLI's stdin route, raw or a message envelope |
+| Read-only features      | `SYNOPSIS_PROVIDER_PREFERENCE` (`directorNotesProvider.ts`), `FEEDBACK_PROVIDERS` (`feedbackAccounts.ts`), wizard discovery                         | These need a CLI-enforced read-only turn. Re-check `supportsReadOnlyMode` against the CLI's plan or approval modes, not just `--sandbox`                             |
+| Wizards                 | `supportsWizard`; `src/renderer/utils/grokWizard.ts` as the pattern for a provider-specific wizard helper                                           | A live discovery turn that returns the structured reply; desktop `onData` already carries answer text                                                                |
+| Context transfer        | `AGENT_ARTIFACTS`, `AGENT_TARGET_NOTES` in `src/renderer/services/contextGroomer.ts`                                                                | Brand, model, path and flag terms to scrub, and what the target cannot do                                                                                            |
+| Provider translation    | `src/shared/maestro-lib/translation/support.ts` and the [Provider Translation Contract](#provider-translation-contract)                             | Declared directions, or explicit limitations per resource class                                                                                                      |
+| Plugin attachments      | `ORIGINAL_ATTACHMENT_PROVIDERS` in `src/main/plugins/plugin-headless-agent-runner.ts`                                                               | Whether a local turn reads a staged file named by path in the prompt                                                                                                 |
+| Steering and control    | `SDK_PROVIDERS`, `NATIVE_STEERING_PROVIDERS` in `src/shared/maestro-lib/providers/native-control.ts`; `sendMenu.ts`, `executionQueue.ts`            | Does the CLI steer a running turn (ACP, app server, SDK)? See [Native Harness Control](docs/agent-guides/NATIVE-HARNESS-CONTROL.md)                                  |
+| Slash commands          | Discovery chains in `src/main/ipc/handlers/agents.ts` and `useWizardHandlers.ts`                                                                    | Only when `supportsSlashCommands` is true in the mode Maestro runs                                                                                                   |
+
+**Find the tables you missed.** List every source file that names three or more other provider ids but never yours, then read each one:
+
+```bash
+P=antigravity  # your agent id
+grep -rlE "['\"](claude-code|codex|opencode|grok|copilot-cli|factory-droid|qwen3-coder)['\"]" src \
+  --include='*.ts' --include='*.tsx' | grep -v __tests__ | xargs grep -L "$P"
+```
+
+**Re-audit `false` against upstream, live.** A capability set to `false` because something was "not documented" goes stale when the CLI ships it. On every CLI version bump, check each `false` flag against the vendor's current docs, changelog and `--help`, then confirm with a real run before flipping it, and record the version you checked in the flag's comment (`// agy 1.5.16: ...`). The Antigravity audit found `supportsReadOnlyMode`, `supportsPromptViaStdin` and `supportsAdditionalDirectories` all `false` with "undocumented" comments after agy had shipped `--settings` deny rules, `--input-format stream-json` and `--add-dir`. It also found a parser trusting `result.usage` as the turn total, which only holds on a conversation's first turn. Read every usage field on a resumed turn, not just a fresh one.
 
 See detailed instructions below.
 
@@ -177,14 +220,17 @@ interface AgentCapabilities {
 	// Filesystem scope
 	supportsAdditionalDirectories: boolean; // CLI can grant dirs outside the cwd (e.g. --add-dir)
 
+	// Token speed (required, non-boolean)
+	tokenSpeedMeasurement: 'transcript' | 'stream' | 'none'; // Where per-call tokens/sec comes from
+
 	// Optional non-boolean
 	imageResumeMode?: 'prompt-embed'; // How to handle images on resume when -i unavailable
 }
 ```
 
-> **Note:** This interface is duplicated in 4 places that must stay in sync:
-> `src/main/agents/capabilities.ts`, `src/renderer/hooks/agent/useAgentCapabilities.ts`,
-> `src/renderer/types/index.ts`, `src/renderer/global.d.ts`
+> **Note:** The interface and `DEFAULT_CAPABILITIES` are defined once, in
+> `src/shared/types.ts`; `src/shared/maestro-lib/providers/capabilities.ts`
+> holds the per-agent values, and `src/main/agents/capabilities.ts` re-exports it.
 
 ### Capability-to-UI Feature Mapping
 
@@ -215,6 +261,7 @@ interface AgentCapabilities {
 | `supportsGroupChatModeration`   | Moderator dropdown                                | Agent excluded                                                             |
 | `usesJsonLineOutput`            | CLI batch parsing strategy                        | Uses JSON fallback                                                         |
 | `usesCombinedContextWindow`     | Context bar display                               | Separate bars                                                              |
+| `tokenSpeedMeasurement`         | Tokens tab: Token Speed (and Overview speed row)  | `'none'`: the provider is absent from speed charts                         |
 
 On Windows, OMP uses its provider-defined `promptFileArgs` to receive the complete
 effective UTF-8 prompt as an `@file` attachment instead of exceeding command-line
@@ -453,7 +500,7 @@ const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		supportsImageInputOnResume: false, // true if images work on resume
 		supportsSlashCommands: false,
 		supportsStreamJsonInput: false, // true if --input-format stream-json
-		supportsPromptViaStdin: false, // true ONLY if the CLI reads the prompt from stdin - verify it
+		supportsPromptViaStdin: false, // true ONLY if the CLI reads the prompt from stdin - verify it; a CLI that needs a flag or a line format there declares stdinPromptArgs / stdinPromptMessage
 		supportsSessionStorage: false, // Enable if you implement storage
 		supportsCostTracking: false, // Enable if API-based with costs
 		supportsUsageStats: true, // If token counts in output
@@ -470,6 +517,7 @@ const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		usesJsonLineOutput: false, // true if batch output is JSONL (not JSON)
 		usesCombinedContextWindow: false, // true if context = input + output combined
 		supportsAdditionalDirectories: false, // true if the CLI can grant dirs outside the cwd
+		tokenSpeedMeasurement: 'none', // 'stream' once the parser implements extractCallTiming
 	},
 };
 ```
@@ -519,12 +567,68 @@ Current support:
 | `codex`         | `--add-dir <dir>` (repeatable)    | Writable sandbox root     |
 | `copilot-cli`   | `--add-dir <dir>` (repeatable)    | Allowed list (read+write) |
 | `opencode`      | none (`--dir` only moves the cwd) | Prompt-only               |
+| `kilo`          | none (`--dir` only moves the cwd) | Prompt-only               |
 | `factory-droid` | unverified                        | Prompt-only               |
 | `gemini-cli`    | unverified                        | Prompt-only               |
 
 Emit the flag **once per directory** (`repeatDirFlag`) rather than as a single
 variadic list. A variadic option swallows the positional that follows it, and the
 prompt is passed positionally on several spawn paths.
+
+### Step 3.6: Token Speed
+
+The Usage Dashboard shows input and output tokens per second **per model API
+call**. Every agent declares where that comes from in `tokenSpeedMeasurement`;
+the type makes the field required, so a new harness cannot skip the decision.
+
+| Value          | Meaning                                                                                                                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `'transcript'` | The on-disk transcript times each call (session storage puts hourly buckets on `AgentSessionInfo.speed`). On an SSH host, where the transcript is out of reach, the live stream is used instead. |
+| `'stream'`     | The live JSON stream marks each call. The parser implements `extractCallTiming(raw)`; the main process times calls as events arrive and stores them in `token_speed_hourly` (stats v16).         |
+| `'none'`       | The provider reports no per-call usage. Say why in the comment next to the value.                                                                                                                |
+
+**Implementing `extractCallTiming`.** Return one `CallTimingSignal` per raw
+event that marks a call boundary, and `null` for every other event:
+
+- `{ kind: 'start' }` when a request goes out: a turn starts, a tool result is
+  handed back, the session initializes. The call is timed from the LATEST start,
+  so the window includes the wait for the first token (the same rule the
+  transcript path uses).
+- `{ kind: 'end', inputTokens, outputTokens, model?, key? }` when a call
+  finishes, with THAT call's usage - never a running session total. Input counts
+  every prompt token the call processed (fresh, cache writes, cache reads);
+  output includes reasoning. Pass a `key` (the message id) when the provider
+  repeats one call's message, so the repeats fold into one call.
+- `{ kind: 'discard' }` when the call in flight cannot be timed honestly, for
+  example a step that ran a tool before reporting its tokens. Reporting it would
+  put tool time into the model's speed.
+
+Skip subagent events: their calls run alongside the parent's and would
+interleave the clock. Never measure a turn as one call: a turn includes tool
+runs, so its rate measures how busy the agent was, not how fast the model was.
+
+`StreamCallTimer` (`src/shared/tokenSpeed.ts`) turns the signals into timed
+calls and drops calls shorter than 1 second or longer than 15 minutes.
+`call-timing.test.ts` shows the expected marks for every provider that has them.
+
+Current support:
+
+| Agent           | Measurement  | Source                                                                                 |
+| --------------- | ------------ | -------------------------------------------------------------------------------------- |
+| `claude-code`   | `transcript` | Transcript lines; stream (`assistant` `message.usage`) when on an SSH host             |
+| `codex`         | `transcript` | Rollout `token_count`; the stream reports it only after tools run, so no stream timing |
+| `opencode`      | `stream`     | `step_start` to `step_finish` tokens; steps that ran a tool are discarded              |
+| `pi`, `omp`     | `stream`     | `turn_start` / `tool_execution_end` to the assistant `message_end` usage               |
+| `qwen3-coder`   | `stream`     | Claude-format stream-json (`assistant` `message.usage`)                                |
+| `copilot-cli`   | `stream`     | `assistant.turn_start` to `assistant.message` `outputTokens`. Output speed only        |
+| `antigravity`   | `none`       | `step_update` usage not yet verified as per-step against a live run                    |
+| `factory-droid` | `none`       | Usage only once per turn, and the turn includes tool time                              |
+| `grok`          | `none`       | No usage in the stream                                                                 |
+| `hermes`        | `none`       | Plain-text output, no usage                                                            |
+
+Stream timing starts the day a provider gains it and covers runs that go through
+the desktop app's process manager (interactive turns, Auto Run, Cue, group chat).
+Agents that `maestro-cli` spawns in its own process are not timed from the stream.
 
 ### Step 4: Create Output Parser
 
@@ -691,8 +795,8 @@ Status (2026-10-17): the registered directions **Claude Code 2.1.296 -> Codex 0.
 
 | Provider    | Minimum version (`minVersion`) | Tested versions (`testedVersions`) |
 | ----------- | ------------------------------ | ---------------------------------- |
-| Claude Code | `2.1.296`                      | `2.1.296`, `2.1.302`               |
-| Codex       | `0.162.1`                      | `0.162.1`, `0.163.0`               |
+| Claude Code | `2.1.296`                      | `2.1.296`, `2.1.302`, `2.1.351`    |
+| Codex       | `0.162.1`                      | `0.162.1`, `0.163.0`, `0.178.0`    |
 
 Unparseable versions and versions below the minimum block with `unknown-version`; providers without an adapter also block. Valid semver versions at or above the minimum are eligible for preflight. Any version absent from `testedVersions` adds an `untested-version` warning naming the installed and tested versions, and keeps the plan unverified even if the direction is certified for its tested versions. Native record/schema checks still block malformed or unsupported content.
 
@@ -795,7 +899,7 @@ Imported knowledge lives outside the project under `<userData>/provider-knowledg
 
 Native project resource installation is opt-in for each switch: `TranslationScope.projectResourcesIntoRepo` defaults to false. Edit Agent exposes the unchecked "Also install skills and subagents into the project (git-excluded)" checkbox; CLI uses `update-agent <id> --provider <type> --project-resources` through the same service. With installation off, one `resource-not-projected` info note lists omitted native paths; original bytes remain in managed knowledge, which does not provide native skill/subagent execution.
 
-When opted in, compatible project instructions share an existing body through a relative `AGENTS.md` or `CLAUDE.md` alias when safe; distinct instruction files block. Portable skills use `.agents/skills` for Codex or `.claude/skills` for Claude. Supported subagents become `.codex/agents/*.toml` or `.claude/agents/*.md`; YAML/TOML are parsed, not split with regex. Preserve original metadata and bytes; unsupported execution/model/tool/memory/hook settings prevent native installation of that definition and its skill assets. Owner execute bits are retained for scripts. Symlink directory contents require explicit selection, and target escapes/conflicts block.
+When opted in, single project instructions share an existing body through a relative `AGENTS.md` or `CLAUDE.md` alias when safe. When both project entry points exist, each retains its authored filename and the launch binding names both project paths, preserving relative references and asking the provider not to reload instructions already discovered. Distinct bodies carry an `instruction-semantics-unverified` warning through the existing limitation review gate: byte reconciliation cannot prove that natural-language rules agree or assign precedence. A different body at the same destination path still blocks without overwriting it. Portable skills use `.agents/skills` for Codex or `.claude/skills` for Claude. Supported subagents become `.codex/agents/*.toml` or `.claude/agents/*.md`; YAML/TOML are parsed, not split with regex. Preserve original metadata and bytes; unsupported execution/model/tool/memory/hook settings prevent native installation of that definition and its skill assets. Owner execute bits are retained for scripts. Symlink directory contents require explicit selection, and target escapes/conflicts block.
 
 Each installed path gets an anchored entry relative to the repository top in a Maestro-marked block in `<git common dir>/info/exclude`. This is a repository-local ignore rule on the provider host, not a committed `.gitignore` change, and does not untrack files already in Git. The exclude edit is journaled; rollback removes its own entries while preserving later user entries and refuses changed ownership or markers. Outside Git, installation still proceeds with a `resource-git-exclude-unavailable` info note and no exclude edit.
 
@@ -1004,7 +1108,7 @@ describe('YourAgentOutputParser', () => {
 
 **Implementation Status:**
 
-- ✅ Output Parser: `src/main/parsers/claude-output-parser.ts`
+- ✅ Output Parser: `src/shared/maestro-lib/parsers/claude-output-parser.ts`
 - ✅ Session Storage: `src/main/storage/claude-session-storage.ts`
 - ✅ Error Patterns: `src/main/parsers/error-patterns.ts`
 - ✅ All capabilities enabled
@@ -1017,7 +1121,7 @@ describe('YourAgentOutputParser', () => {
 
 ---
 
-### OpenCode 🔄 Stub Ready
+### OpenCode ✅ Implemented
 
 | Aspect           | Value                                                         |
 | ---------------- | ------------------------------------------------------------- |
@@ -1079,10 +1183,11 @@ OpenCode stores session data in `~/.local/share/opencode/storage/` with the foll
 
 **Implementation Status:**
 
-- ✅ Output Parser: `src/main/parsers/opencode-output-parser.ts` (based on expected format)
-- ⏳ Session Storage: `src/main/storage/opencode-session-storage.ts` (stub, needs implementation using storage paths above)
-- ⏳ Error Patterns: Placeholder, needs real-world testing
-- ⏳ Capabilities: Set to minimal defaults; `supportsSessionStorage` can be enabled once storage is implemented
+- ✅ Output Parser: `src/shared/maestro-lib/parsers/opencode-output-parser.ts`
+- ✅ Session Storage: `src/main/storage/opencode-session-storage.ts` (SQLite `opencode.db`, with the JSON layout above as a fallback)
+- ✅ Error Patterns: `OPENCODE_ERROR_PATTERNS` in `src/shared/agentErrorPatterns.ts`
+- ✅ Capabilities: resume, session storage, read-only, images, and model selection enabled in `src/shared/maestro-lib/providers/capabilities.ts`
+- ⚠️ SSH remote history reads only the JSON layout. A remote install that keeps its sessions only in `opencode.db` lists no sessions.
 
 **JSON Event Types:**
 
@@ -1188,6 +1293,82 @@ Since OpenCode supports multiple providers/models, Maestro should consider:
 
 ---
 
+### Kilo (KiloCode) 🔄 Fork of OpenCode
+
+| Aspect           | Value                                                 |
+| ---------------- | ----------------------------------------------------- |
+| Binary           | `kilo`                                                |
+| npm package      | `@kilocode/cli`                                       |
+| JSON Output      | `--format json`                                       |
+| Resume           | `--session <session-id>`                              |
+| Read-only        | `--agent plan`                                        |
+| Session ID Field | `sessionID` (camelCase)                               |
+| Session Storage  | ✅ `~/.local/share/kilo/kilo.db` or `storage/`        |
+| YOLO Mode        | ✅ Auto-enabled in batch mode (`KILO_CONFIG_CONTENT`) |
+| Model Selection  | `--model provider/model`                              |
+| Config File      | `~/.config/kilo/kilo.json` or project `kilo.json`     |
+
+[Kilo](https://github.com/Kilo-Org/kilocode) is a fork of OpenCode. The `run`
+subcommand, the CLI flags, the JSONL event stream, and the on-disk session
+layout are all identical - only the binary name, the data directory, the
+database filename, and the config environment variable are rebranded. Maestro
+therefore implements Kilo as a thin layer over the OpenCode integration rather
+than as a parallel copy:
+
+- **Parser:** `KiloOutputParser` (`src/shared/maestro-lib/parsers/kilo-output-parser.ts`)
+  subclasses `OpenCodeOutputParser` and overrides only `agentId`.
+- **Session storage:** `KiloSessionStorage`
+  (`src/main/storage/kilo-session-storage.ts`) subclasses
+  `OpenCodeSessionStorage` and supplies an `OpenCodeStorageBrand` of
+  `{ dirName: 'kilo', dbFileName: 'kilo.db' }`. Every local, remote, and SQLite
+  path is derived from that one value.
+- **Error patterns:** Kilo reuses `OPENCODE_ERROR_PATTERNS` verbatim - the
+  messages are brand-neutral, so sharing the set is what stops the two from
+  drifting apart.
+- **Capabilities:** mirror OpenCode's entry exactly.
+
+**Read the OpenCode section above** for the JSON event types, the storage
+layout, the YOLO mode details, and the provider and model configuration. Those
+subsections apply to Kilo with `opencode` swapped for `kilo`. The OpenCode
+SSH history limit applies too.
+
+**Known gaps** (OpenCode-only for now, tracked as follow-ups):
+
+- Model discovery reads `kilo models` but does not additionally parse
+  `kilo.json`, so a provider defined purely in config must be typed into the
+  Model field by hand.
+- No custom slash-command discovery from `.kilo/commands/` (the built-in
+  command set is wired up).
+- No Coworking MCP installer and no `MCP_CONFIG_BY_AGENT` entry.
+- History honors `KILO_DB` only when Maestro's own process inherits it. A
+  `KILO_DB` set in the agent's custom env vars, and the per-channel
+  `kilo-<channel>.db` files, are not seen: Maestro then reads the default
+  `~/.local/share/kilo/kilo.db` (or the `XDG_DATA_HOME` equivalent).
+- SSH remote history reads only the JSON layout, as for OpenCode. A remote
+  install that keeps its sessions only in `kilo.db` lists no sessions.
+- A read-only turn replaces `KILO_CONFIG_CONTENT` with the permission-only
+  payload, as OpenCode does with `OPENCODE_CONFIG_CONTENT`. Keep provider
+  credentials in `kilo.json` or the stored provider login, not only in that
+  variable.
+
+**Provider switching:** Kilo has no translation adapter and no entry in
+`src/shared/maestro-lib/translation/support.ts`. Switching an agent to or from
+Kilo carries no sessions, memories, instructions, skills, or custom subagents
+in either direction. The switch starts a fresh provider session, and the
+switching warning stays in place.
+
+**Verification status:** the `KILO_CONFIG_CONTENT` variable
+([flag.ts](https://github.com/Kilo-Org/kilocode/blob/main/packages/core/src/flag/flag.ts))
+and the `kilo.db` filename
+([db.ts](https://github.com/Kilo-Org/kilocode/blob/main/packages/opencode/src/storage/db.ts))
+are confirmed in the KiloCode source.
+Maestro has not yet run a shipping Kilo binary. The OpenCode parity above is
+proven by tests over the shared code paths and OpenCode-format fixtures, not
+by a recorded Kilo session, so treat it as unverified for any specific Kilo
+version.
+
+---
+
 ### Gemini CLI 📋 Superseded
 
 **Status:** Not shipping. Hidden from the UI, kept only for type/back-compat.
@@ -1264,7 +1445,7 @@ codex exec --json resume <thread_id> "continue"
 - **Agent ID:** `copilot-cli`
 - **Binary:** `copilot`
 - **CLI Flags:** `-p/--prompt`, `--output-format json`, `--continue`, `--resume[=session-id]`, `--allow-tool`, `--deny-tool`, `--no-ask-user`, `--model`
-- **Output Parser:** `src/main/parsers/copilot-output-parser.ts` - handles concatenated JSONL (no newline separators), `assistant.message_delta` / `assistant.message` / `assistant.reasoning*` / `tool.execution_start|complete` / `session.shutdown` / `result` events, and per-process tool-name tracking.
+- **Output Parser:** `src/shared/maestro-lib/parsers/copilot-output-parser.ts` - handles concatenated JSONL (no newline separators), `assistant.message_delta` / `assistant.message` / `assistant.reasoning*` / `tool.execution_start|complete` / `session.shutdown` / `result` events, and per-process tool-name tracking.
 - **Session Storage:** `src/main/storage/copilot-session-storage.ts` - reads `~/.copilot/session-state/<session-id>/workspace.yaml` + `events.jsonl`, supports local and SSH-remote.
 - **Error Patterns:** auth failures, rate limiting, token exhaustion (7 variants), network errors, model-availability errors, session-not-found.
 - **Model Discovery:** Fetches the `github-copilot` model list from [models.dev](https://models.dev) (3s timeout) and merges it with the user's configured model from `~/.copilot/config.json`. See `readCopilotConfiguredModel` / `fetchCopilotModelsFromApi` in `src/main/agents/detector.ts`.
@@ -1272,67 +1453,79 @@ codex exec --json resume <thread_id> "continue"
 
 ---
 
-### Grok CLI ✅ Fully Implemented
+### Grok CLI (Beta, tier-1 qualification pending)
 
-**Status:** Beta (marked via `BETA_AGENTS` in `src/shared/agentMetadata.ts`). All facts below verified against grok v0.2.93.
+**Status:** Beta (`BETA_AGENTS` in `src/shared/agentMetadata.ts`). The integration is implemented and covered by deterministic suites, but no Grok binary is qualified: `GROK_CAPABILITY_EVIDENCE.qualifiedVersions` in `src/shared/maestro-lib/providers/capabilities.ts` is empty, and every live qualification case is `not-run`; promotion out of Beta waits on a qualification run of `scripts/grok-qualification/harness.ts` against a pinned Grok binary. Nothing below means every Grok flag or feature is enabled, and no route is a certified security boundary.
 
-| Aspect           | Value                                                                                                                         |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Binary           | `grok`                                                                                                                        |
-| JSON Output      | `--output-format streaming-json` (JSONL, one event per line)                                                                  |
-| Batch Mode       | `-p/--single <prompt>` headless mode (no subcommand prefix)                                                                   |
-| Resume           | `--resume <session-id>`                                                                                                       |
-| Read-only        | `--permission-mode plan` (CLI-enforced; blocks writes headlessly without hanging)                                             |
-| YOLO Mode        | `--always-approve` (also the batch-mode arg; boolean flag so arg dedup stays clean)                                           |
-| Session ID Field | `sessionId` (camelCase, UUIDv7) on the final `end` event only; no init event exists                                           |
-| Session Storage  | `$GROK_HOME/sessions/<percent-encoded-cwd>/<session-uuid>/` (default `GROK_HOME=~/.grok`)                                     |
-| Context Window   | 500K tokens (grok-4.5 default); 200K for grok-composer-2.5-fast                                                               |
-| Model Selection  | `-m <model>`; dynamic discovery from `$GROK_HOME/models_cache.json` (or `grok models`)                                        |
-| Reasoning Effort | `--reasoning-effort` accepts none, minimal, low, medium, high, xhigh, max (default high; grok-4.5 rejects `none` server-side) |
+| Aspect            | Value                                                                                                                                                                        |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Package / binary  | Official `@xai-official/grok` (repository `xai-org/grok-build`), executable `grok`. Not a community `grok-cli` package; there is no separate `grok-cli` provider ID          |
+| Candidate version | 1.0.70 (pinned candidate, not qualified). Older facts below were observed on 0.2.93, 1.0.5 and 1.0.41 and are labeled as such                                                |
+| Platforms         | Advertised candidates darwin-arm64, darwin-x64, linux-arm64, linux-x64, win32-x64, win32-arm64. All six are `not-run`; none is a supported-platform claim                    |
+| Headless route    | `grok --cwd <dir> --output-format streaming-json --prompt-file <owned .json> [--resume <id>] [-m <model>] [--reasoning-effort <level>]`, full-access or read-only turns only |
+| ACP route         | `grok agent stdio`, JSON-RPC over stdio (`src/shared/maestro-lib/grok/`), standard-permission turns, local target only                                                       |
+| Prompt delivery   | Owned ACP-JSON prompt file (`promptFile.format: 'acp-json'`); `-p`, `--single`, `--prompt-json` are exclusive with it. No stdin prompt (`supportsPromptViaStdin: false`)     |
+| Full access       | `--always-approve` (`batchModeArgs === yoloModeArgs`)                                                                                                                        |
+| Read-only         | `--permission-mode plan --deny Bash(*)` (observed on 1.0.5; containment unqualified, finding A11-F05)                                                                        |
+| Session ID        | `sessionId` (UUIDv7) on the final `end` event of the headless stream; ACP announces it at session allocation                                                                 |
+| Session storage   | `$GROK_HOME/sessions/<percent-encoded-cwd>/<session-uuid>/` (`summary.json`, `chat_history.jsonl`, `usage.json`), local and SSH-remote                                       |
+| Context window    | `0` (unknown) in `DEFAULT_CONTEXT_WINDOWS` until the selected model and account report a qualified window; the per-agent setting overrides it                                |
+| Models / effort   | `-m <model>`, `--reasoning-effort <level>`. Both default to empty (inherit the CLI default). Options come from an owned ACP observation, otherwise the configured value only |
 
-**Implementation Status:**
+**Where the implementation lives (canonical shared library first):**
 
-- ✅ Output Parser: `src/main/parsers/grok-output-parser.ts`
-- ✅ Session Storage: `src/main/storage/grok-session-storage.ts` (Copilot-style directory-per-session layout; parses `summary.json` + `chat_history.jsonl`, local and SSH-remote)
-- ✅ Error Patterns: `src/main/parsers/error-patterns.ts` (auth, rate limit, context exhaustion, network, invalid model)
-- ✅ Capabilities: resume, read-only, session storage, streaming, thinking display, result messages, model selection, batch mode, inline wizard (`supportsWizard`), usage stats and cost tracking (grok 1.x reports both; 0.x reported neither)
+- Definition and capabilities: `src/shared/maestro-lib/providers/definitions.ts`, `src/shared/maestro-lib/providers/capabilities.ts` (`AGENT_CAPABILITIES.grok`, `GROK_CAPABILITY_EVIDENCE`, `GROK_DIRECTORY_GRANT_SUPPORT`). `src/main/agents/definitions.ts` and `capabilities.ts` are re-exports.
+- Headless output parser: `src/shared/maestro-lib/parsers/grok-output-parser.ts`; error patterns in `src/shared/maestro-lib/parsers/error-patterns.ts`.
+- Route selector: `src/shared/maestro-lib/grok/route.ts` (`selectGrokRoute`, `beginGrokAcpNegotiation`, `completeGrokAcpNegotiation`, contract `grok-route-contract/v1`).
+- ACP transport: `src/shared/maestro-lib/grok/acp-protocol.ts`, `acp-client.ts`, `acp-session.ts`, `acp-requests.ts`, `acp-events.ts`, `acp-turn.ts` (`startGrokAcpTurn`).
+- Consumers: desktop `src/main/process-manager/spawners/GrokAcpSpawner.ts` (routed by `ProcessManager`), headless runtime/CLI/Cue through `src/shared/maestro-lib/turns/run-agent-turn.ts`. Spawn-selection staleness: `src/shared/grokSpawnSelection.ts`.
+- Native history: `src/main/storage/grok-session-storage.ts`. Model/effort discovery: `AgentDetector.discoverGrokOptions()` in `src/main/agents/detector.ts`. Account roots: `src/shared/providerProfiles.ts`, `src/shared/agentAccountDir.ts`.
+- Qualification harness (no live run without authorization): `scripts/grok-qualification.mjs`, `scripts/grok-qualification/harness.ts`.
 
-**JSON Event Types:**
+**Routes and what each refuses.** Every standard-permission turn and every native slash command asks the one selector (`selectGrokRoute()` through `beginGrokAcpNegotiation()`); there is no fallback in either direction. Other full-access and read-only turns launch the native headless CLI directly and never reach the selector.
 
-These event types appear on stdout with `--output-format streaming-json`:
+- **Native headless** runs full-access and read-only turns. It answers native permission prompts by itself and has no reply channel, so it never carries a standard-permission turn, an ask-back question or a native slash command. It has no version gate: Maestro does not probe the binary version for this route, so any installed Grok is attempted and a broken build fails at run time with the CLI's own error. Only ACP binds a version, the one its `initialize` reports (`acp-version-unbound`).
+- **ACP (`grok agent stdio`)** carries standard-permission turns. The process negotiates `initialize`, and the driver re-runs the selector over the negotiated protocol version, agent version, `loadSession`, image and command advertisement before any prompt is sent. On the desktop a standalone turn's permission requests reach the person through the permission relay prompt for that tab (only an explicit Allow answers `allow_once`; deny, timeout, Stop, exit and connection loss all deny). A headless runtime turn (CLI, Cue or Auto Run outside the desktop) has no consent port and is refused (`consent-port`).
+- **Structured refusals** (`GrokRouteGap`): `consent-port`, `question-port`, `permission-round-trip`, `ask-back`, `native-command`, `acp-unadvertised`, `acp-protocol-version`, `acp-version-unbound`, `acp-remote-route` (no SSH owner for ACP yet), `acp-images` (the ACP port takes no attachments), `acp-load-session`, `acp-custom-args`. Each names its parity rows.
 
-- `thought` → reasoning delta (routed to the thinking panel via `isReasoning: true`)
-- `text` → assistant text delta (partial; deltas concatenate directly)
-- `tool_call` / `tool_call_update` (grok 1.x) → tool badge, correlated by `toolCallId`. The readable result is in the ACP `content` blocks (text, or a `diff` for edits); `rawOutput` is a per-tool object whose shell `output` is a byte array, so the parser never hands it to the badge as-is. A shell command that exits non-zero still settles `completed`; `rawOutput.exit_code` is the failure signal (verified on 1.0.41)
-- `end` → final result (`stopReason`, `sessionId`, `requestId`); the only place the session ID appears
-- `error` → failure (`message`); duplicated on stderr as `Error: <message>`, process exits 1
+**Account semantics.** `GROK_HOME` (default `~/.grok`) is the state and transcript root and the profile key Maestro groups by. `GROK_AUTH_PATH` and inline `GROK_AUTH` select credentials independently of that root, so a `GROK_HOME` is not a billing identity: billing-credential resolution returns null for Grok, and profiles whose credential comes from `GROK_AUTH_PATH` or a non-OAuth source are withheld rather than merged. Launches scope `GROK_HOME` through the agent environment. Grok splits its endpoint across three base-URL variables (`GROK_MODELS_BASE_URL`, `GROK_CLI_CHAT_PROXY_BASE_URL`, `GROK_XAI_API_BASE_URL`); auth identity reads them as gateway hints (`src/shared/providerAuthIdentity.ts`), and the env editor masks them and inline `GROK_AUTH` wholly (`isSecretEnvKey()` in `src/shared/agentEnvironment.ts`). A session is bound to `(grok, account ref, host, cwd, native id)`; the desktop ACP route refuses a turn whose account or host ownership is unknown.
 
-**Known Limitations:**
+**Native history.** `GrokSessionStorage` lists and reads sessions from the selected agent's `GROK_HOME`, filtering projects by the percent-encoded cwd folder before opening files, locally and over SSH. Transcripts carry no per-message timestamps. Token and cost totals come from `usage.json`, whose `inputTokens` includes cached reads (the stream's excludes them), so storage subtracts them. Transcripts are plain JSONL and are not redacted (same OS-user confidentiality model as Claude and Codex).
 
-- **Usage and cost (grok 1.x):** a `usage` line arrives per model call and `end` carries the turn's totals plus `total_cost_usd` (verified on 1.0.41; a resumed turn reports only itself). Every usage event Maestro sees is ADDED to the session totals, so only `end` reports usage, with the last call attached as `absoluteUsage` for the context gauge. Session History reads the same totals from the session's `usage.json`, whose `inputTokens` INCLUDES cached reads (the stream's excludes them), so storage subtracts them
-- **Interactive PTY mode is not wired:** Maestro drives Grok in batch mode only, like Codex
-- **Images ride in the prompt, not a flag:** there is no attachment flag, and `--prompt-json` takes base64 image blocks only as one argv string (a screenshot overruns ARG_MAX) and cannot be combined with `-p`. `imagePromptBuilder` names each temp image path in the prompt and grok opens it with `read_file` (verified on 1.0.41, fresh and resumed). Each image costs one tool call
-- **No `noToolsArgs` / all-tools-off flag:** verified on v0.2.93 - `--tools ""` is treated as unset, and a hard-coded `--disallowed-tools` list would rot. Tab naming uses plan mode (`readOnlyArgs`) only. Do not add `noToolsArgs` until Grok ships a verified all-off flag.
-- **Wizard discovery is always-approve (not plan):** discovery needs read/fetch (package.json, GitHub). Spawns use `--always-approve --max-turns 8 --no-subagents` via `GROK_WIZARD_DISCOVERY_ARGS` in `src/renderer/utils/grokWizard.ts`. Residual: the model can still write under cwd within the turn budget (no Claude-style tool allowlist on Grok CLI yet). Prefer a tool allowlist if/when the CLI supports one.
-- **History is not a scrubbed vault:** transcripts under `$GROK_HOME/sessions/` (default `~/.grok/sessions/`) are plain JSONL. Maestro reads them for History without redacting user-pasted secrets - same OS-user confidentiality model as Claude/Codex.
-- **Auth/rate error patterns are multi-token only:** bare `401`/`429` are intentionally not matched (false positives on recovery UX). Tighten further when live unauthenticated/rate-limit CLI strings are captured.
+**Capabilities (true means a builder and consumers exist and the behavior was observed on an older binary or pinned by deterministic suites, never certified):** resume, read-only (see A11-F05), JSON output, session ID, session storage, cost tracking and usage stats (observed on 1.0.41; unknown cost stays unknown, never zero), batch mode, streaming, result messages, model selection, thinking display, context export, inline wizard.
 
-**Command Line Pattern:**
+**Withheld or false:** image input on fresh and resumed turns (no host image-bounds producer, so the prompt-file plan refuses image turns rather than falling back to tool reads), context merge (deterministic only), slash commands and group chat moderation, append system prompt, project memory, additional directories (`--cwd` selects one workspace; explicit grants are refused), stream-JSON input, prompt via stdin, combined context window, steering (no in-progress input operation pinned), interactive PTY mode (Maestro drives Grok per turn only).
+
+**Headless stream events** (`--output-format streaming-json`): `thought` (reasoning delta), `text` (answer delta), `tool_call` / `tool_call_update` keyed by `toolCallId` (grok 1.x; readable output comes from the ACP `content` blocks, and a non-zero `rawOutput.exit_code` marks a `completed` shell call failed, observed on 1.0.41), `usage` per model call, `end` (`stopReason`, `sessionId`, `requestId`, turn totals and `total_cost_usd`), `error`. Only `end` reports usage to the session totals; records after a successful terminal are ignored.
+
+**Other known limitations:**
+
+- **No all-tools-off flag:** `--tools ""` is treated as unset and `--disallowed-tools` silently accepts unknown names (observed on 0.2.93), so there is no `noToolsArgs`; tab naming uses read-only args.
+- **Wizard discovery is full-access:** `GROK_WIZARD_DISCOVERY_ARGS` in `src/renderer/utils/grokWizard.ts` (`--always-approve --max-turns 8 --no-subagents`); the model can still write under cwd within that budget.
+- **Model/effort discovery is local only:** SSH remote contexts return the configured value (`remote-unqualified`). `none` effort needs verified support for the selected model.
+- **Auth and rate-limit error patterns are multi-token only:** bare `401` / `429` are not matched. On ACP, JSON-RPC `-32000` reads as `auth_expired`.
+
+**Test evidence.** Deterministic suites cover the parser, session storage, route selector, ACP client/session/turn, desktop spawner, runtime turns, Auto Run, Cue, group chat, capabilities and completeness, plus a Grok-seeded Playwright case (`e2e/grok-agent.spec.ts`). The qualification harness (`scripts/grok-qualification/harness.ts`, case families in `scripts/grok-qualification/case-families.json`) writes one receipt per run. Every native and live case is `not-run`: no disposable account, budget, endpoint authorization or selected binary hash was supplied, so fixtures prove Maestro's adapter behavior, not real provider compliance.
+
+**Command line patterns (as Maestro composes them; unqualified on 1.0.70):**
 
 ```bash
-# Basic batch execution (Maestro's default composition)
-grok --cwd /path/to/project --always-approve --output-format streaming-json -p "prompt"
+# Full-access headless turn
+grok --cwd /path/to/project --always-approve --output-format streaming-json --prompt-file /owned/prompt.json
 
-# Resume a session
-grok --cwd /path/to/project --always-approve --output-format streaming-json --resume <session-id> -p "continue"
+# Resume a session headlessly
+grok --cwd /path/to/project --always-approve --output-format streaming-json --resume <session-id> --prompt-file /owned/prompt.json
 
-# Read-only plan mode
-grok --cwd /path/to/project --output-format streaming-json --permission-mode plan -p "prompt"
+# Read-only headless turn
+grok --cwd /path/to/project --output-format streaming-json --permission-mode plan --deny 'Bash(*)' --prompt-file /owned/prompt.json
+
+# Standard-permission turn (ACP; the driver speaks JSON-RPC on stdio)
+grok agent stdio
 ```
 
 ---
 
-### Antigravity CLI ✅ Implemented (unverified against a live binary)
+### Antigravity CLI ✅ Implemented (verified against agy 1.5.16)
 
 **Status:** Beta (marked beta via `BETA_AGENTS` in `src/shared/agentMetadata.ts`)
 
@@ -1342,26 +1535,32 @@ Google's terminal coding agent, and the successor to the Gemini CLI effort above
 - **Binary:** `agy` (installs to `~/.local/bin/agy` on macOS/Linux, `%LOCALAPPDATA%\agy\bin` on Windows)
 - **Auth:** Google account. Headless runs reuse cached credentials, so the user must sign in once from an interactive `agy` session on that machine first.
 
-| Aspect             | Value                                                        |
-| ------------------ | ------------------------------------------------------------ |
-| Batch/headless     | `-p` (aliases `--print`, `--prompt`)                         |
-| JSON Output        | `--output-format stream-json` (also supports `json`, `text`) |
-| Resume             | `--conversation <id>` (`--continue` resumes the most recent) |
-| Session ID Field   | `conversation_id`                                            |
-| Model Selection    | `--model <slug>`                                             |
-| Reasoning Effort   | `--effort low\|medium\|high`                                 |
-| Auto-approve tools | `--dangerously-skip-permissions`                             |
-| Terminal sandbox   | `--sandbox`                                                  |
-| Headless timeout   | `--print-timeout` (CLI default 5m; Maestro defaults to 30m)  |
-| Session Storage    | ✅ `conversation_summaries.db` + `conversations/<id>.db`     |
+| Aspect             | Value                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------- |
+| Batch/headless     | `-p` (aliases `--print`, `--prompt`)                                                  |
+| JSON Output        | `--output-format stream-json` (also supports `json`, `text`)                          |
+| Resume             | `--conversation <id>` (`--continue` resumes the most recent)                          |
+| Session ID Field   | `conversation_id`                                                                     |
+| Model Selection    | `--model <slug>`                                                                      |
+| Reasoning Effort   | `--effort low\|medium\|high\|xhigh\|max` (per model; read from `agy models` suffixes) |
+| Auto-approve tools | `--dangerously-skip-permissions`                                                      |
+| Read-only          | `--settings` deny list: `command`, `write_file`, `execute_url`, `mcp` (CLI-enforced)  |
+| No tools           | `--settings` deny list that also denies `read_file`, `read_url` (tab naming)          |
+| Extra directories  | `--add-dir <path>` (repeatable)                                                       |
+| Stdin prompt       | `--input-format stream-json` + one `{"event":"user","message":{"content":...}}` line  |
+| Structured output  | `--json-schema <schema>` (`result.structured_output`)                                 |
+| Terminal sandbox   | `--sandbox` (terminal commands only; not a write fence)                               |
+| Headless timeout   | `--print-timeout` (CLI default none; Maestro defaults to 30m)                         |
+| Slash commands     | Skills only: `-p /skills --output-format json` lists them (`command.data.skills`)     |
+| Session Storage    | ✅ `conversation_summaries.db` + `conversations/<id>.db`                              |
 
 **Implementation Status:**
 
-- ✅ Output Parser: `src/main/parsers/antigravity-output-parser.ts`
+- ✅ Output Parser: `src/shared/maestro-lib/parsers/antigravity-output-parser.ts`
 - ✅ Step store reader: `src/main/parsers/antigravity-step-store.ts` (thinking and tool results, see below)
 - ✅ Error Patterns: `src/main/parsers/error-patterns.ts` (`ANTIGRAVITY_ERROR_PATTERNS`)
 - ✅ Session Storage: `src/main/storage/antigravity-session-storage.ts` (local only; SSH remotes show no history)
-- ⏳ Capabilities: mostly from the published headless contract; tool events, thinking, and images were checked against live agy 1.2.16 runs
+- ✅ Capabilities: tool events, thinking and images checked on agy 1.2.16; read-only, no-tools, `--add-dir`, stdin input, `--json-schema`, the wizard discovery reply and per-turn usage checked on agy 1.5.16 (2026-11-24); skill discovery and expansion checked on agy 1.5.24 (2026-12-04)
 
 **Stream-JSON Event Types:**
 
@@ -1394,9 +1593,45 @@ things the stream leaves out are read from agy's own conversation store,
 The store is optional: an SSH-remote agy keeps it on the remote host, and a missing or
 unreadable store just means no thinking text and no exit codes.
 
-**Usage:** agy reports usage per model step AND as the turn total on `result` (the sum of the
-steps). Maestro adds every usage event to the session totals, so only the result reports
-usage, with the last model step attached as `absoluteUsage` (the context gauge's occupancy).
+**Usage:** each model step reports its own usage once, on `DONE`. `result.usage` equals their
+sum only on a conversation's first turn: once a turn is resumed (`--conversation`, argv or
+stdin), it is the whole conversation's running total (agy 1.5.16: turn 3 reported 18586 =
+14058 + 2276 + 2252 input tokens, `num_turns: 3`). Maestro adds every usage event to the
+session totals, so the parser reports usage once, on the result, as the SUM OF THIS TURN'S
+STEPS, with the last model step attached as `absoluteUsage` (the context gauge's occupancy).
+A resumed turn whose steps reported nothing reports no usage rather than re-counting.
+
+**Read-only and no-tools turns** use a session-only permission deny list (`--settings
+'{"permissions":{"deny":[...]}}'`, never saved). agy applies deny rules in every permission
+mode, including the `--dangerously-skip-permissions` batch runs use, so the fence is
+CLI-enforced: reads answer, while shell commands, file writes inside and outside the
+workspace and MCP calls are refused ("Matches user-configured deny rule"). The no-tools list
+also denies `read_file` and `read_url`, which gives tab naming a pure text reply. agy reads
+the last `--settings` it is given. Neither `--sandbox` (terminal commands only; a file-tool
+write outside the workspace went through) nor `--mode plan` (it still ran shell commands
+under skip-permissions) is a fence on its own. Rule grammar: `action(target)` from
+[the settings schema](https://antigravity.google/schemas/v1/settings.json).
+
+**Prompts over stdin:** there is no raw-stdin prompt (`-p -` sends a literal `-`). With
+`--input-format stream-json --output-format stream-json` and no `-p`, agy reads one
+`{"event":"user","message":{"content":"..."}}` line per turn; resume, permissions and model
+selection behave as with `-p`. The definition declares it as `stdinPromptArgs` plus
+`stdinPromptEncoder`, so Windows hosts (and over-long prompts anywhere) keep the embedded
+Maestro system prompt off the command line. Only text blocks are accepted, which is why
+`supportsStreamJsonInput` stays false and images stay paths in the prompt.
+
+**Models and Auto Run tiers:** `agy models` lists only what the signed-in plan offers, each
+model once per effort (`gemini-4-hydrogen-high`). An account without Neon or Carbon refuses
+both by name ("not recognized as a known model"), so a `tier="medium"` or `tier="high"` task
+would fail there. The desktop Auto Run and Cue check a tier model against the discovered
+catalogue first (`unofferedTierModel` in `src/shared/modelTiers.ts`) and, when it is not
+offered, keep the agent's model with a warning naming it. The CLI playbook runner has no
+catalogue and keeps the mapping.
+
+**Provider translation:** none in either direction. Extraction would be feasible from
+`AntigravitySessionStorage`, but agy has no import, and writing its protobuf stores is not
+safe, so no destination exists. Project rules (`AGENTS.md`, `GEMINI.md`, `.agents/rules`) are
+read by agy natively; it keeps no learned-memory store, so `supportsProjectMemory` is false.
 
 **History** (`AntigravitySessionStorage`) lists from `conversation_summaries.db`, agy's
 own index, which also covers headless runs. Many rows carry no `workspace_uris` (519 of 650
@@ -1412,23 +1647,40 @@ mirror: the mirror copies one file, and a WAL store's newest steps can still sit
 
 **Known Limitations:**
 
-- **No true read-only mode.** Headless mode auto-allows reading _and writing_ files inside the
-  active workspace; `--sandbox` only restricts terminal commands. `supportsReadOnlyMode` is
-  therefore false and `readOnlyCliEnforced` is false. Knock-on effect: tab naming spawns
-  read-only and leans on `noToolsArgs` to stop a task-like first message from becoming a real
-  agentic run, but the CLI has no tool-disabling flag to put there, so a naming run can still
-  touch workspace files. (`noToolsArgs` is Claude-only today, so this is shared with every
-  other non-Claude agent - Antigravity is just the one that also lacks CLI read-only.)
+- **One account per machine.** State lives in a fixed `~/.gemini/antigravity-cli` and
+  credentials in the OS keyring; no documented variable relocates either.
+- **No MCP injection.** agy reads `~/.gemini/config/mcp_config.json` and
+  `<workspace>/.agents/mcp_config.json`, with no flag or variable for an overlay file, so the
+  `MCP_CONFIG_BY_AGENT` entry stays `verified: false`.
+- **No mid-turn steering on the CLI route.** `agy acp` (an ACP server) supports steering since
+  1.5.0, but Maestro does not drive that route yet.
 - **Images ride in the prompt.** There is no attachment flag, and `--input-format stream-json`
   rejects any block that is not text. `imagePromptBuilder` names each temp image path in the
   prompt and agy opens it with `view_file` (verified on 1.2.16, fresh and with
   `--conversation`). Each image costs one tool call.
-- **No slash commands in headless mode.** They are a TUI-only affordance.
+- **Slash commands are skills only.** `agy -p /skills --output-format json` is answered by
+  the CLI itself (no model turn, no conversation left behind) and lists every skill agy would
+  load in the folder: built-in, `~/.gemini/config/skills`, plugins and `.agents/skills`
+  (`disable-slash-command` skills are already left out). It runs only on agy 1.1.11 or newer
+  (read from `agy --version`): an older agy sends `/skills` to the model as a prompt. `src/main/agents/antigravity-skills.ts`
+  runs it, locally or over SSH, cached per folder for 5 minutes; the list is asked for
+  again (and replaced whole) whenever the agent is selected, so an added skill shows up. agy expands `/<skill> args` itself only when
+  the message starts with it, and a tab's first turn starts with Maestro's embedded system
+  prompt, so each skill expands to its slash text plus `Use the skill at "<SKILL.md path>".`
+  (the Codex shape): resumed turns keep native loading, and a first turn still names the file
+  (a `disable-model-invocation` skill came back empty once without it, never with it). A
+  skill whose path contains `$ARGUMENTS` expands to the slash text alone, since argument
+  expansion would rewrite the path; it loads natively on resumed turns only. The
+  TUI's own commands are not offered: print mode refuses `/clear` and `/skills` over
+  `--input-format stream-json`, and sends `/compact` to the model as text.
 - **Batch runs pass `--dangerously-skip-permissions`.** Without it, headless mode soft-denies
-  shell commands and a run stalls on its first terminal tool call.
+  shell commands and file edits (reported as `denied_actions`), and the turn ends without the
+  work. Read-only spawns drop it and rely on the deny list instead.
 
 **Documentation Sources:**
 
 - [Antigravity CLI overview](https://antigravity.google/docs/cli/overview)
 - [Headless mode](https://antigravity.google/docs/cli/headless)
 - [Installation & auth](https://antigravity.google/docs/cli/install)
+- [Settings schema](https://antigravity.google/schemas/v1/settings.json) (`permissions`, `toolPermission`, `agentMode`)
+- [MCP](https://antigravity.google/docs/mcp)

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef } from 'react';
 import { Wordmark } from './ui/Wordmark';
 import {
 	Wand2,
@@ -16,7 +16,8 @@ import {
 import { GhostIconButton } from './ui/GhostIconButton';
 import { ShortcutHint } from './ui/ShortcutHint';
 import type { Theme, Shortcut } from '../types';
-import { useClickOutside } from '../hooks';
+import { useClickOutside } from '../hooks/ui/useClickOutside';
+import { useEventListener } from '../hooks/utils/useEventListener';
 import { WelcomeContent } from './WelcomeContent';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { openUrl } from '../utils/openUrl';
@@ -53,19 +54,18 @@ export function EmptyStateView({
 	useClickOutside(menuRef, () => setMenuOpen(false), menuOpen);
 
 	// Close menu on Escape
-	useEffect(() => {
-		const handleEscKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape' && menuOpen) {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
+			if (e.key === 'Escape') {
 				setMenuOpen(false);
 				e.preventDefault();
 				e.stopPropagation();
 			}
-		};
-		if (menuOpen) {
-			document.addEventListener('keydown', handleEscKey);
-			return () => document.removeEventListener('keydown', handleEscKey);
-		}
-	}, [menuOpen]);
+		},
+		{ target: document, enabled: menuOpen }
+	);
 
 	return (
 		<div className="flex-1 flex flex-col" style={{ backgroundColor: theme.colors.bgMain }}>

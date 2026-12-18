@@ -373,6 +373,7 @@ describe('applyClaudeSpawnDecision (batch surfaces)', () => {
 			FOO: 'bar',
 			MAESTRO_CLAUDE_BIN: '/bin/claude',
 			ELECTRON_RUN_AS_NODE: '1',
+			MAESTRO_P_ACCEPT_WORKSPACE_TRUST: '1',
 		});
 	});
 
@@ -565,8 +566,9 @@ describe('buildRemoteInteractiveSpawn (SSH remote surfaces)', () => {
 		expect(result!.command).toBe(REMOTE_MAESTRO_P_COMMAND);
 		expect(result!.prependArgs).toEqual(['--dangerously-skip-permissions']);
 		// No MAESTRO_CLAUDE_BIN when no custom remote claude path: maestro-p
-		// defaults to `claude` on the remote PATH.
-		expect(result!.env).toEqual({});
+		// defaults to `claude` on the remote PATH. The trust env is always set,
+		// for a remote maestro-p old enough to read it.
+		expect(result!.env).toEqual({ MAESTRO_P_ACCEPT_WORKSPACE_TRUST: '1' });
 	});
 
 	it('points MAESTRO_CLAUDE_BIN at a custom remote claude path when provided', () => {
@@ -581,7 +583,10 @@ describe('buildRemoteInteractiveSpawn (SSH remote surfaces)', () => {
 			interactiveModeArgs: ['--dangerously-skip-permissions'],
 			remoteClaudeBin: '/remote/bin/claude',
 		});
-		expect(result!.env).toEqual({ MAESTRO_CLAUDE_BIN: '/remote/bin/claude' });
+		expect(result!.env).toEqual({
+			MAESTRO_CLAUDE_BIN: '/remote/bin/claude',
+			MAESTRO_P_ACCEPT_WORKSPACE_TRUST: '1',
+		});
 	});
 
 	it('injects --max-wait ahead of the interactive flags for background surfaces', () => {

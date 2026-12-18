@@ -5,6 +5,7 @@
  * Functions:
  * - formatSize: File sizes (B, KB, MB, GB, TB)
  * - formatNumber: Large numbers with k/M/B suffixes
+ * - formatCountNoun: An exact count with its noun ("1 request", "1,204 requests")
  * - formatTokens: Token counts with K/M/B suffixes (~prefix)
  * - formatTokensCompact: Token counts without ~prefix
  * - formatTokensPerSecond: Token throughput rates (dash when unmeasured)
@@ -125,6 +126,7 @@ function isSameLocalDay(a: Date, b: Date): boolean {
  * @returns Formatted string (e.g., "1.5 MB", "256 KB")
  */
 export function formatSize(bytes: number): string {
+	if (bytes <= 0) return '0 B';
 	if (bytes < 1024) return `${bytes} B`;
 	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
 	if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -162,6 +164,15 @@ export function formatCount(count: number): string {
 }
 
 /**
+ * A count with its noun, the noun agreeing with the count: `1 request`,
+ * `1,204 requests`. The count is grouped like {@link formatCount}. Pass `many`
+ * for a noun that does not take a plain `s` (`entry`, `entries`).
+ */
+export function formatCountNoun(count: number, one: string, many = `${one}s`): string {
+	return `${formatCount(count)} ${count === 1 ? one : many}`;
+}
+
+/**
  * Format a token count with K/M/B suffix for compact display.
  * Uses approximate (~) prefix for larger numbers.
  *
@@ -183,10 +194,26 @@ export function formatTokens(tokens: number): string {
  * @returns Formatted string (e.g., "500", "1.5K", "2.3M", "5.8B")
  */
 export function formatTokensCompact(tokens: number): string {
+	if (tokens >= 1_000_000_000_000) return `${(tokens / 1_000_000_000_000).toFixed(1)}T`;
 	if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(1)}B`;
 	if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
 	if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`;
 	return tokens.toString();
+}
+
+/**
+ * A model's context window the way a model card states it: `128K` for 131,072,
+ * `1M` for 1,048,576, `200K` for 200,000, and the exact count for anything
+ * else. Binary sizes are named in binary units, so it is not
+ * {@link formatTokensCompact}, which would print 131,072 as `131.1K`.
+ */
+export function formatContextWindow(tokens: number): string {
+	const mebi = 1024 * 1024;
+	if (tokens % mebi === 0) return `${tokens / mebi}M`;
+	if (tokens % 1024 === 0) return `${tokens / 1024}K`;
+	if (tokens % 1_000_000 === 0) return `${tokens / 1_000_000}M`;
+	if (tokens % 1000 === 0) return `${tokens / 1000}K`;
+	return formatCount(tokens);
 }
 
 /**
@@ -313,9 +340,7 @@ export function formatAgeShort(dateOrTimestamp: Date | number | string): string 
 
 /**
  * Format an hour of day (0-23) as a clock label: 0 -> "12 AM", 13 -> "1 PM".
- * The Usage Dashboard's peak-hour cards and `maestro-cli stats` both print it.
- * (`PeakHoursChart` keeps its own lowercase "8pm" variant for axis labels - a
- * different style, not a duplicate of this one.)
+ * Every Usage Dashboard hour label and `maestro-cli stats` print it.
  */
 export function formatHourOfDay(hour: number): string {
 	const suffix = hour >= 12 ? 'PM' : 'AM';
@@ -411,6 +436,40 @@ export function formatCost(cost: number): string {
 	return '$' + nfUsdAmount().format(cost);
 }
 
+/** Where {@link formatCostCompact} stops printing dollars and cents. */
+export const COMPACT_COST_THRESHOLD_USD = 100_000;
+
+const COMPACT_COST_UNITS: ReadonlyArray<readonly [number, string]> = [
+	[1_000_000_000, 'B'],
+	[1_000_000, 'M'],
+	[1_000, 'K'],
+];
+
+/**
+ * Format a large cost compactly with one decimal (`$335.6K`, `$1.2M`), and a
+ * cost below {@link COMPACT_COST_THRESHOLD_USD} exactly as {@link formatCost}
+ * does. For a headline total where the cents are noise; keep the full
+ * {@link formatCost} figure in a tooltip or a script's output.
+ *
+ * A value that rounds up to the next unit takes that unit: 999,960 is
+ * `$1.0M`, never `$1000.0K`.
+ */
+export function formatCostCompact(cost: number): string {
+	if (!(cost >= COMPACT_COST_THRESHOLD_USD)) return formatCost(cost);
+	for (let i = 0; i < COMPACT_COST_UNITS.length; i++) {
+		const [size, suffix] = COMPACT_COST_UNITS[i];
+		if (cost < size) continue;
+		const scaled = (cost / size).toFixed(1);
+		// Rounding carried into the next unit up (999.96K -> 1000.0K).
+		if (i > 0 && Number(scaled) >= 1000) {
+			const [upSize, upSuffix] = COMPACT_COST_UNITS[i - 1];
+			return `$${(cost / upSize).toFixed(1)}${upSuffix}`;
+		}
+		return `$${scaled}${suffix}`;
+	}
+	return formatCost(cost);
+}
+
 /**
  * Estimate token count from text using rough approximation.
  * Uses ~4 characters per token for English text, which is a common heuristic.
@@ -421,6 +480,16 @@ export function formatCost(cost: number): string {
 export function estimateTokenCount(text: string): number {
 	if (!text) return 0;
 	return Math.ceil(text.length / 4);
+}
+
+/**
+ * The same ~4 per token rule as {@link estimateTokenCount}, for a size in bytes
+ * (a file nobody has read). UTF-8 text with non-ASCII characters has more bytes
+ * than characters, so this leans high for it: an estimate from file size, never
+ * a measure of what a provider loaded.
+ */
+export function estimateTokensFromBytes(bytes: number): number {
+	return bytes > 0 ? Math.ceil(bytes / 4) : 0;
 }
 
 /**

@@ -13,6 +13,13 @@ import type {
 	CuePipelineSessionInfo as SessionInfo,
 } from '../../../../shared/cue-pipeline-types';
 import { DEFAULT_CUE_SETTINGS } from '../../../../shared/cue';
+import {
+	createCuePipeline,
+	createPipelineAgentNode,
+	createPipelineCommandNode,
+	createPipelineEdge,
+	createPipelineTriggerNode,
+} from '../../../helpers/cuePipelineFixtures';
 
 // ─── Mocks ───────────────────────────────────────────────────────────────────
 
@@ -25,44 +32,18 @@ vi.mock('../../../../renderer/stores/notificationStore', () => ({
 	notifyToast: (...args: unknown[]) => mockNotifyToast(...args),
 }));
 
-vi.mock('../../../../renderer/components/CuePipelineEditor/utils/pipelineToYaml', () => ({
-	pipelinesToYaml: vi.fn((pipelines: unknown[]) => ({
-		yaml: (pipelines as unknown[]).length === 0 ? '' : 'yaml-content',
-		promptFiles: new Map(),
-	})),
-	// Per-agent-cwd emitter - the mock walks each pipeline's agent /
-	// command nodes, looks up the owner's projectRoot via the sessionsById
-	// map, and emits one byCwd entry per distinct projectRoot. Mirrors what
-	// the real implementation does for these simple test pipelines without
-	// pulling in the full pipelinesToSubscriptionRecords pipeline.
-	pipelinesToYamlByOwnerCwd: vi.fn(
-		(
-			pipelines: Array<{ nodes: Array<{ type: string; data: Record<string, unknown> }> }>,
-			_settings: unknown,
-			sessionsById: ReadonlyMap<string, { projectRoot?: string }>
-		) => {
-			const byCwd = new Map<string, { yaml: string; promptFiles: Map<string, string> }>();
-			for (const p of pipelines) {
-				for (const n of p.nodes) {
-					let sessionId: string | undefined;
-					if (n.type === 'agent') sessionId = n.data.sessionId as string | undefined;
-					else if (n.type === 'command') sessionId = n.data.owningSessionId as string | undefined;
-					if (!sessionId) continue;
-					const cwd = sessionsById.get(sessionId)?.projectRoot;
-					if (!cwd) continue;
-					if (!byCwd.has(cwd)) {
-						byCwd.set(cwd, { yaml: 'yaml-content', promptFiles: new Map() });
-					}
-				}
-			}
-			return { byCwd, unresolved: [] as Array<{ subName: string; agentId: string }> };
-		}
-	),
-	// Owner preservation reads each target root's existing cue.yaml before the
-	// overwrite. Default to "no owner present" so these tests, which don't
-	// exercise shared-root ownership, behave as before.
-	readOwnerAgentIdFromYaml: vi.fn(() => undefined),
-}));
+vi.mock('../../../../renderer/components/CuePipelineEditor/utils/pipelineToYaml', async () => {
+	const { createPipelinesToYamlByOwnerCwdMock } =
+		await import('../../../helpers/cuePipelineFixtures');
+	return {
+		pipelinesToYaml: vi.fn((pipelines: unknown[]) => ({
+			yaml: (pipelines as unknown[]).length === 0 ? '' : 'yaml-content',
+			promptFiles: new Map(),
+		})),
+		pipelinesToYamlByOwnerCwd: createPipelinesToYamlByOwnerCwdMock('yaml-content'),
+		readOwnerAgentIdFromYaml: vi.fn(() => undefined),
+	};
+});
 
 vi.mock('../../../../renderer/components/CuePipelineEditor/utils/yamlToPipeline', () => ({
 	graphSessionsToPipelines: vi.fn(() => []),
@@ -86,58 +67,23 @@ vi.mock('../../../../renderer/services/cue', () => ({
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function triggerNode(id: string): PipelineNode {
-	return {
-		id,
-		type: 'trigger',
-		position: { x: 0, y: 0 },
-		data: { eventType: 'app.startup', label: 'T', config: {} },
-	};
-}
-
-function agentNode(id: string, sessionName: string): PipelineNode {
-	return {
-		id,
-		type: 'agent',
-		position: { x: 0, y: 0 },
-		data: {
-			sessionId: `session-${sessionName}`,
-			sessionName,
-			toolType: 'claude-code',
-			inputPrompt: 'Do it',
-		},
-	};
-}
-
-function commandNode(id: string, owningSessionName: string, shell = 'echo hi'): PipelineNode {
-	return {
-		id,
-		type: 'command',
-		position: { x: 0, y: 0 },
-		data: {
-			name: id,
-			mode: 'shell',
-			shell,
-			owningSessionId: `session-${owningSessionName}`,
-			owningSessionName,
-		},
-	};
-}
-
-function pipeline(
+const triggerNode = (id: string): PipelineNode => createPipelineTriggerNode(id, { label: 'T' });
+const agentNode = (id: string, sessionName: string): PipelineNode =>
+	createPipelineAgentNode(id, sessionName);
+const commandNode = (id: string, owningSessionName: string, shell = 'echo hi'): PipelineNode =>
+	createPipelineCommandNode(id, owningSessionName, shell);
+const pipeline = (
 	id: string,
 	name: string,
 	nodes: PipelineNode[],
 	edges: { id: string; source: string; target: string }[] = []
-): CuePipeline {
-	return {
+): CuePipeline =>
+	createCuePipeline({
 		id,
 		name,
-		color: '#06b6d4',
 		nodes,
-		edges: edges.map((e) => ({ ...e, mode: 'pass' as const })),
-	};
-}
+		edges: edges.map((e) => createPipelineEdge(e.id, e.source, e.target)),
+	});
 
 interface SetupOpts {
 	pipelines?: CuePipeline[];
@@ -220,7 +166,7 @@ describe('usePipelinePersistence', () => {
 		vi.clearAllMocks();
 		mockWriteYaml.mockResolvedValue(undefined);
 		mockReadYaml.mockResolvedValue('yaml-content');
-		mockDeleteYaml.mockResolvedValue(true);
+		mockDeleteYaml.mockResolvedValue({ deleted: true, preservedForeign: 0 });
 		mockRefreshSession.mockResolvedValue(undefined);
 		mockGetGraphData.mockResolvedValue([]);
 		__resetPendingEditsRegistryForTests();
@@ -229,6 +175,37 @@ describe('usePipelinePersistence', () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		__resetPendingEditsRegistryForTests();
+	});
+	it('partitions saves by verified mount roots even when remote project paths are identical', async () => {
+		const roots = ['/mnt/one/home/dev/app', '/mnt/two/home/dev/app'];
+		const h = setup({
+			pipelines: ['Alpha', 'Beta'].map((name, i) =>
+				pipeline(
+					'p-' + i,
+					name,
+					[triggerNode('t' + i), agentNode('a' + i, name)],
+					[{ id: 'e' + i, source: 't' + i, target: 'a' + i }]
+				)
+			),
+			sessions: ['Alpha', 'Beta'].map((name, i) => ({
+				id: 'session-' + name,
+				name,
+				toolType: 'claude-code',
+				projectRoot: roots[i],
+			})),
+		});
+		await act(async () => {
+			await h.result.current.handleSave();
+		});
+		expect(mockWriteYaml).toHaveBeenCalledTimes(2);
+		for (const root of roots) {
+			expect(mockWriteYaml).toHaveBeenCalledWith(root, expect.any(String), expect.any(Object));
+		}
+		expect(mockWriteYaml).not.toHaveBeenCalledWith(
+			'/home/dev/app',
+			expect.anything(),
+			expect.anything()
+		);
 	});
 
 	describe('handleSave - Fix #1 settings-loaded gate', () => {

@@ -49,7 +49,7 @@ export interface ResolvedTurnSettings {
 	/**
 	 * Where the turn launches, when the tier's target decides it: the provider,
 	 * or a source (then `model` is the source's model). `undefined` means the
-	 * agent's own Run on target stands.
+	 * agent's own model source stands.
 	 */
 	runOn?: RunOnTarget;
 	/** The layer the tier's target came from. Absent when no tier was applied. */
@@ -76,14 +76,19 @@ export interface ResolvedTurnSettings {
  *
  * `agentModel` / `agentEffort` are the agent's own configured values, used
  * whenever the document is silent or the provider cannot act on the hint.
- * `routing` carries the agent's tier targets and the harness defaults.
+ * `routing` carries the agent's tier targets, the harness defaults, and the
+ * account's discovered models when a provider's catalogue is checked.
+ * `supportedEfforts` carries advertised wire values for the selected Grok
+ * model/account/host/version, as required by resolveEffortLevel. Omit it when
+ * that evidence is unavailable; configured fallbacks and menu IDs are not proof.
  */
 export function resolveTurnSettings(
 	toolType: ToolType,
 	hint: ModelHint | null,
 	agentModel?: string,
 	agentEffort?: string,
-	routing?: TierRouting
+	routing?: TierRouting,
+	supportedEfforts?: readonly string[]
 ): ResolvedTurnSettings {
 	const notes: string[] = [];
 	const warnings: string[] = [];
@@ -104,7 +109,13 @@ export function resolveTurnSettings(
 	// The two only differ when scopes merge, upstream of this.
 	if (hint?.tier && hint.tier !== 'default') {
 		const resolved = resolveTierTarget(
-			{ toolType, tierTargets: routing?.tierTargets, runOn: routing?.runOn },
+			{
+				toolType,
+				tierTargets: routing?.tierTargets,
+				runOn: routing?.runOn,
+				offeredModels: routing?.offeredModels,
+				customModel: agentModel,
+			},
 			hint.tier,
 			routing?.harnessDefaults
 		);
@@ -125,7 +136,7 @@ export function resolveTurnSettings(
 	}
 
 	if (hint?.effort && hint.effort !== 'default') {
-		const effortValue = resolveEffortLevel(toolType, hint.effort);
+		const effortValue = resolveEffortLevel(toolType, hint.effort, supportedEfforts, model);
 		if (effortValue) {
 			effort = effortValue;
 			notes.push(
@@ -135,14 +146,24 @@ export function resolveTurnSettings(
 			// A level the provider refused earlier in this process is a different
 			// story from one Maestro never mapped: say which, so the author knows
 			// the document is fine and the provider's catalogue moved.
-			const rejection = rejectedEffortForLevel(toolType, hint.effort);
-			warnings.push(
-				rejection
-					? `${describeEffortRejection(toolType, rejection)} effort="${hint.effort}" was ignored; using the agent's configured effort.`
-					: supportsEffortSelection(toolType)
+			const rejection = rejectedEffortForLevel(toolType, hint.effort, model);
+			if (rejection) {
+				warnings.push(
+					`${describeEffortRejection(toolType, rejection)} effort="${hint.effort}" was ignored; using the agent's configured effort.`
+				);
+			} else if (toolType === 'grok') {
+				warnings.push(
+					supportedEfforts === undefined
+						? `No advertised effort menu is available for the selected Grok model, so effort="${hint.effort}" was ignored; using the agent's configured effort.`
+						: `The selected Grok model's advertised effort menu does not include the rung for effort="${hint.effort}"; using the agent's configured effort.`
+				);
+			} else {
+				warnings.push(
+					supportsEffortSelection(toolType)
 						? `No "${hint.effort}" effort level is mapped for ${toolType}; using the agent's configured effort.`
 						: `${toolType} has no effort setting, so effort="${hint.effort}" was ignored.`
-			);
+				);
+			}
 		}
 	}
 
@@ -158,7 +179,7 @@ export function resolveTurnSettings(
 }
 
 /**
- * The Run on target a resolved turn launches on, as data for the Run on path
+ * The model source a resolved turn launches on, as data for the model source path
  * (`prepareLaunchRunOn`, which validates it): the tier's target when a layer
  * the user wrote decided the place, else the agent's own stored one. Every
  * surface that launches a resolved turn passes this, never the agent's `runOn`

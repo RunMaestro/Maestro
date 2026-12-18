@@ -1,11 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import * as fs from 'fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'fs';
+import fsp from 'node:fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 import {
 	bridgeGuardViolation,
+	bridgeGuardViolationAsync,
 	findProtectedPathArg,
+	findProtectedPathArgAsync,
 	setBridgeGuardContextProvider,
 	settingsWriteChangesComputerHistory,
 	type BridgeGuardContext,
@@ -57,7 +60,7 @@ describe('findProtectedPathArg', () => {
 		).not.toBeNull();
 		expect(findProtectedPathArg('fs:readFile', [pathToFileURL(inside).href], ctx)).not.toBeNull();
 		const link = path.join(userData, 'innocent-link');
-		fs.symlinkSync(store(), link);
+		fs.symlinkSync(store(), link, process.platform === 'win32' ? 'junction' : 'dir');
 		expect(
 			findProtectedPathArg('fs:writeFile', [path.join(link, 'not-yet.jsonl')], ctx)
 		).not.toBeNull();
@@ -118,6 +121,72 @@ describe('findProtectedPathArg', () => {
 			findProtectedPathArg('fs:readFile', [path.join(userData, 'computer-history-old', 'x')], ctx)
 		).toBeNull();
 	});
+
+	it('skips non-path prose/UUIDs on non-fs channels while still catching protected paths and symlinks', () => {
+		const link = path.join(userData, 'alias-link');
+		fs.symlinkSync(store(), link, process.platform === 'win32' ? 'junction' : 'dir');
+		expect(
+			findProtectedPathArg(
+				'sessions:setMany',
+				[
+					{
+						id: '550e8400-e29b-41d4-a716-446655440000',
+						name: 'Just a regular chat title without path separators',
+						status: 'idle',
+					},
+				],
+				ctx
+			)
+		).toBeNull();
+		expect(
+			findProtectedPathArg('sessions:setMany', [{ cwd: path.join(link, 'index.jsonl') }], ctx)
+		).not.toBeNull();
+		expect(
+			findProtectedPathArg(
+				'sessions:setMany',
+				[{ cwd: path.join(userData, 'cli-server.json') }],
+				ctx
+			)
+		).not.toBeNull();
+	});
+
+	it('keeps realpath syscalls bounded per invocation and sees symlink swaps immediately with zero cross-call cache', () => {
+		const sessionsPayload = Array.from({ length: 100 }, (_, i) => ({
+			id: `550e8400-e29b-41d4-a716-44665544${String(i).padStart(4, '0')}`,
+			name: `Agent session ${i}`,
+			state: 'idle',
+			inputMode: 'ai',
+			timestamp: '2026-12-13T18:16:01.000Z',
+		}));
+
+		const realpathSpy = vi.spyOn(fs.realpathSync, 'native');
+		try {
+			expect(findProtectedPathArg('sessions:setMany', [sessionsPayload], ctx)).toBeNull();
+			// Only the live per-call protected roots/files + cwd are resolved (~6-8 syscalls),
+			// NOT O(strings) syscalls across the 100-session payload.
+			expect(realpathSpy.mock.calls.length).toBeGreaterThan(0);
+			expect(realpathSpy.mock.calls.length).toBeLessThanOrEqual(12);
+		} finally {
+			realpathSpy.mockRestore();
+		}
+
+		// Retargeting a symlink from a safe dir to the protected store must be caught immediately
+		// on the very next call (zero cross-call stale-cache window).
+		const safeDir = path.join(userData, 'safe-dir');
+		fs.mkdirSync(safeDir);
+		const swapLink = path.join(userData, 'swap-link');
+		const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+		fs.symlinkSync(safeDir, swapLink, linkType);
+		expect(
+			findProtectedPathArg('fs:readFile', [path.join(swapLink, 'index.jsonl')], ctx)
+		).toBeNull();
+
+		fs.rmSync(swapLink, { recursive: true, force: true });
+		fs.symlinkSync(store(), swapLink, linkType);
+		expect(
+			findProtectedPathArg('fs:readFile', [path.join(swapLink, 'index.jsonl')], ctx)
+		).not.toBeNull();
+	});
 });
 
 describe('Computer History flag writes', () => {
@@ -158,5 +227,149 @@ describe('Computer History flag writes', () => {
 		expect(
 			bridgeGuardViolation('fs:readFile', [path.join(userData, 'computer-history', 'index.jsonl')])
 		).toMatch(/may not touch computer-history/);
+	});
+});
+
+describe('findProtectedPathArgAsync & bridgeGuardViolationAsync', () => {
+	const store = () => path.join(userData, 'computer-history');
+
+	it('refuses protected roots, files, .tmp files, and symlinked directories asynchronously', async () => {
+		expect(await findProtectedPathArgAsync('fs:readDir', [store()], ctx)).not.toBeNull();
+		expect(
+			await findProtectedPathArgAsync('fs:readFile', [path.join(store(), 'index.jsonl')], ctx)
+		).not.toBeNull();
+		expect(
+			await findProtectedPathArgAsync('fs:readFile', [path.join(userData, 'cli-server.json')], ctx)
+		).not.toBeNull();
+		expect(
+			await findProtectedPathArgAsync(
+				'fs:readFile',
+				[path.join(userData, 'cli-server.json.tmp')],
+				ctx
+			)
+		).not.toBeNull();
+
+		const link = path.join(userData, 'async-symlink-dir');
+		fs.symlinkSync(store(), link, process.platform === 'win32' ? 'junction' : 'dir');
+		expect(
+			await findProtectedPathArgAsync('fs:readFile', [path.join(link, 'segments', 'a.jsonl')], ctx)
+		).not.toBeNull();
+	});
+
+	it('catches a single-segment symlink in cwd via targeted lstat without calling readdirSync', async () => {
+		const origCwd = process.cwd();
+		const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-guard-cwd-')));
+		const linkName = 'innocent-cwd-link';
+		fs.symlinkSync(
+			store(),
+			path.join(workDir, linkName),
+			process.platform === 'win32' ? 'junction' : 'dir'
+		);
+
+		const readdirSyncSpy = vi.spyOn(fs, 'readdirSync');
+		const realpathSyncSpy = vi.spyOn(fs.realpathSync, 'native');
+		try {
+			process.chdir(workDir);
+			// Single-segment symlink in cwd pointing to computer-history MUST be caught.
+			expect(await findProtectedPathArgAsync('fs:readDir', [linkName], ctx)).not.toBeNull();
+			// Unrelated single-segment names are allowed without scanning cwd.
+			expect(await findProtectedPathArgAsync('fs:readFile', ['unrelated-name'], ctx)).toBeNull();
+			expect(readdirSyncSpy).not.toHaveBeenCalled();
+			expect(realpathSyncSpy).not.toHaveBeenCalled();
+		} finally {
+			process.chdir(origCwd);
+			readdirSyncSpy.mockRestore();
+			realpathSyncSpy.mockRestore();
+			fs.rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
+	it('enforces ancestor refusal on destructive channels, strict fs:* size bounds, and allows normal files', async () => {
+		expect(await findProtectedPathArgAsync('fs:delete', [userData], ctx)).not.toBeNull();
+		expect(
+			await findProtectedPathArgAsync('fs:copyPath', [userData, '/tmp/dest'], ctx)
+		).not.toBeNull();
+		expect(await findProtectedPathArgAsync('fs:compressFolder', [userData], ctx)).not.toBeNull();
+		expect(await findProtectedPathArgAsync('fs:readDir', [userData], ctx)).toBeNull();
+
+		const padding = Array.from({ length: 2500 }, (_, i) => `item-${i}`);
+		expect(
+			await findProtectedPathArgAsync(
+				'fs:readFile',
+				[{ padding, path: path.join(store(), 'index.jsonl') }],
+				ctx
+			)
+		).not.toBeNull();
+		expect(await findProtectedPathArgAsync('sessions:setMany', [padding], ctx)).toBeNull();
+
+		expect(
+			await findProtectedPathArgAsync(
+				'fs:readFile',
+				[path.join(userData, 'normal-settings.json')],
+				ctx
+			)
+		).toBeNull();
+	});
+
+	it('catches symlink swaps immediately across async calls (zero cross-call cache) and bounds realpath calls', async () => {
+		const sessionsPayload = Array.from({ length: 100 }, (_, i) => ({
+			id: `550e8400-e29b-41d4-a716-44665544${String(i).padStart(4, '0')}`,
+			name: `Agent session ${i}`,
+			state: 'idle',
+			inputMode: 'ai',
+			timestamp: '2026-12-13T18:16:01.000Z',
+		}));
+
+		const realpathAsyncSpy = vi.spyOn(fsp, 'realpath');
+		const readdirSyncSpy = vi.spyOn(fs, 'readdirSync');
+		try {
+			expect(
+				await findProtectedPathArgAsync('sessions:setMany', [sessionsPayload], ctx)
+			).toBeNull();
+			expect(realpathAsyncSpy.mock.calls.length).toBeGreaterThan(0);
+			expect(realpathAsyncSpy.mock.calls.length).toBeLessThanOrEqual(12);
+			expect(readdirSyncSpy).not.toHaveBeenCalled();
+		} finally {
+			realpathAsyncSpy.mockRestore();
+			readdirSyncSpy.mockRestore();
+		}
+
+		// Retargeting a symlink from a safe dir to the protected store must be caught on the next call.
+		const safeDir = path.join(userData, 'async-safe-dir');
+		fs.mkdirSync(safeDir);
+		const swapLink = path.join(userData, 'async-swap-link');
+		const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+		fs.symlinkSync(safeDir, swapLink, linkType);
+
+		expect(
+			await findProtectedPathArgAsync('fs:readFile', [path.join(swapLink, 'index.jsonl')], ctx)
+		).toBeNull();
+
+		fs.rmSync(swapLink, { recursive: true, force: true });
+		fs.symlinkSync(store(), swapLink, linkType);
+		expect(
+			await findProtectedPathArgAsync('fs:readFile', [path.join(swapLink, 'index.jsonl')], ctx)
+		).not.toBeNull();
+	});
+
+	it('bridgeGuardViolationAsync matches sync policy for flags and protected paths', async () => {
+		expect(
+			await bridgeGuardViolationAsync('settings:set', [
+				'encoreFeatures',
+				{ computerHistory: false },
+			])
+		).toMatch(/desktop app/);
+		expect(
+			await bridgeGuardViolationAsync('plugins:first-party-set-enabled', ['computerHistory', true])
+		).toMatch(/desktop app/);
+		expect(
+			await bridgeGuardViolationAsync('plugins:first-party-set-enabled', ['maestroCue', true])
+		).toBeNull();
+		expect(
+			await bridgeGuardViolationAsync('fs:readFile', [path.join(store(), 'index.jsonl')])
+		).toMatch(/may not touch computer-history/);
+		expect(
+			await bridgeGuardViolationAsync('fs:readFile', [path.join(userData, 'maestro-settings.json')])
+		).toBeNull();
 	});
 });

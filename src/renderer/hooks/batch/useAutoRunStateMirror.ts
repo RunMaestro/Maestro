@@ -16,6 +16,10 @@ import type { BatchRunState } from '../../types';
 import { useBatchStore } from '../../stores/batchStore';
 import { DEFAULT_BATCH_STATE } from './batchReducer';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
+import { hostedTargetOf } from '../../services/hostedTurns';
+import { onSystemSleep, sleepAwareElapsedSince } from '../../services/systemSleep';
+import { autoRunActiveElapsedMs } from './useTimeTracking';
 
 /**
  * Tooltip for an Auto Run control disabled because the run belongs to another
@@ -27,17 +31,79 @@ export const MIRRORED_RUN_CONTROL_TITLE =
 	'This Auto Run is being driven by another Maestro window. Control it from the window that started it.';
 
 /**
+ * The mirror's own active-time clock, in the tracker's fields (`autoRunActiveElapsedMs()` reads
+ * them). The owner's tracker (`useTimeTracking`) runs where the run runs and a frame does not
+ * carry it, so the mirror keeps one from the frames: it counts from `startTime` (machine sleep
+ * excluded) until the owner pauses the run (`errorPaused`, an agent error or a gate), holds still
+ * while it is paused, and counts on from the resume. Neither field set means "never paused".
+ *
+ * `hostClock`: the run is on a Federation host, another machine, which runs on while this one
+ * sleeps. Its clock is wall clock from `startTime`, so this machine's sleep is never taken out:
+ * a run that went on for an hour with the lid closed reads an hour more when the lid opens.
+ */
+function mirroredClock(
+	incoming: AutoRunBroadcastState,
+	previous: BatchRunState | undefined,
+	now: number,
+	hostClock = false
+): Pick<BatchRunState, 'accumulatedElapsedMs' | 'lastActiveTimestamp'> {
+	const paused = incoming.errorPaused === true;
+	const startTime = incoming.startTime ?? previous?.startTime;
+	const neverPaused =
+		previous?.accumulatedElapsedMs === undefined && previous?.lastActiveTimestamp === undefined;
+	if (neverPaused && hostClock) {
+		// One live span from the start, read as plain wall clock (`autoRunActiveElapsedMs()`).
+		const elapsedMs = startTime ? Math.max(0, now - startTime) : 0;
+		return paused
+			? { accumulatedElapsedMs: elapsedMs, lastActiveTimestamp: undefined }
+			: { accumulatedElapsedMs: 0, lastActiveTimestamp: startTime ?? now };
+	}
+	if (neverPaused) {
+		if (!paused) return { accumulatedElapsedMs: undefined, lastActiveTimestamp: undefined };
+		return {
+			accumulatedElapsedMs: startTime ? sleepAwareElapsedSince(startTime) : 0,
+			lastActiveTimestamp: undefined,
+		};
+	}
+	const accumulatedElapsedMs = autoRunActiveElapsedMs(previous, now);
+	if (paused) return { accumulatedElapsedMs, lastActiveTimestamp: undefined };
+	// Running: a resume starts a new span; a span already running keeps its start.
+	return previous.lastActiveTimestamp === undefined
+		? { accumulatedElapsedMs: previous.accumulatedElapsedMs, lastActiveTimestamp: now }
+		: {
+				accumulatedElapsedMs: previous.accumulatedElapsedMs,
+				lastActiveTimestamp: previous.lastActiveTimestamp,
+			};
+}
+
+/** Whether the agent's run is on its Federation host, which runs on while this machine sleeps. */
+function isHostedRun(sessionId: string): boolean {
+	return hostedTargetOf(selectSessionById(sessionId)(useSessionStore.getState())) !== undefined;
+}
+
+/**
  * Build the mirrored `BatchRunState` for one broadcast frame.
  *
- * `previous` is the entry already on screen (also a mirror) so fields that only
- * ride along on some frames - and the local elapsed-time accumulation
- * `useTimeTracking` writes - survive a frame that omits them. Exported for
- * tests.
+ * `shown` is the entry already on screen (also a mirror) so fields that only
+ * ride along on some frames - and the mirror's own active-time clock
+ * (`mirroredClock()`) - survive a frame of the same run that omits them.
+ * `hostClock`: the run is on a Federation host (see `mirroredClock()`). Exported for tests.
  */
 export function buildMirroredBatchState(
 	incoming: AutoRunBroadcastState,
-	previous?: BatchRunState
+	shown?: BatchRunState,
+	now: number = Date.now(),
+	hostClock = false
 ): BatchRunState {
+	// A frame with another start time is another run: nothing of the one on screen carries over,
+	// its clock least of all.
+	const previous =
+		shown &&
+		(incoming.startTime === undefined ||
+			shown.startTime === undefined ||
+			incoming.startTime === shown.startTime)
+			? shown
+			: undefined;
 	const base = previous ?? DEFAULT_BATCH_STATE;
 	const documents = incoming.documents ?? base.documents ?? [];
 
@@ -70,6 +136,8 @@ export function buildMirroredBatchState(
 		// connected must not read as having started when the tab opened, so fall
 		// back to the previous mirror's value rather than to `Date.now()`.
 		startTime: incoming.startTime ?? base.startTime,
+		// Never the default's `accumulatedElapsedMs: 0`, which froze the ELAPSED readout at 0s.
+		...mirroredClock(incoming, previous, now, hostClock),
 
 		errorPaused: incoming.errorPaused ?? false,
 		errorDocumentIndex: incoming.errorDocumentIndex,
@@ -92,6 +160,8 @@ export function buildMirroredBatchState(
 		goalProgress: incoming.goalProgress,
 		goalRationale: incoming.goalRationale,
 		goalIteration: incoming.goalIteration,
+		pendingDelegations: incoming.pendingDelegations,
+		goalLoops: incoming.goalLoops,
 	};
 }
 
@@ -126,6 +196,7 @@ export function applyAutoRunMirrorFrame(
 	// reset entry belongs to the reducer.
 	if (!incoming || !incoming.isRunning) {
 		if (!isMirror) return;
+		lastFrameAt.delete(sessionId);
 		setBatchRunStates((prev) => {
 			const next = { ...prev };
 			delete next[sessionId];
@@ -136,9 +207,26 @@ export function applyAutoRunMirrorFrame(
 
 	// Carry forward only a previous MIRROR. A finished local run's reset entry
 	// is not this run's history and must not seed it.
-	const mirrored = buildMirroredBatchState(incoming, isMirror ? existing : undefined);
+	const mirrored = buildMirroredBatchState(
+		incoming,
+		isMirror ? existing : undefined,
+		Date.now(),
+		isHostedRun(sessionId)
+	);
 	setBatchRunStates((prev) => ({ ...prev, [sessionId]: mirrored }));
 	noteMirrorFrame(sessionId);
+}
+
+/** Replace mirror inventory after a replay gap without taking local ownership. */
+export function applyAutoRunMirrorSnapshot(incoming: Record<string, AutoRunBroadcastState>): void {
+	for (const [sessionId, state] of Object.entries(useBatchStore.getState().batchRunStates)) {
+		if (state.mirrored && !Object.prototype.hasOwnProperty.call(incoming, sessionId)) {
+			applyAutoRunMirrorFrame(sessionId, null);
+		}
+	}
+	for (const [sessionId, state] of Object.entries(incoming)) {
+		applyAutoRunMirrorFrame(sessionId, state);
+	}
 }
 
 // ============================================================================
@@ -194,11 +282,16 @@ function noteMirrorFrame(sessionId: string): void {
  */
 export async function reapStaleMirrors(now: number = Date.now()): Promise<void> {
 	const { batchRunStates } = useBatchStore.getState();
+	const sessionState = useSessionStore.getState();
 	const quiet = Object.entries(batchRunStates)
 		.filter(
 			([sessionId, state]) =>
 				state.mirrored === true &&
 				state.errorPaused !== true &&
+				// A hosted agent's run is on its Federation host: no `-batch-` process exists here to
+				// probe, and the host sends a frame only when the run moves, so a long task reads quiet.
+				// The host link owns that mirror (`syncHostedAutoRun()` clears it), never this reaper.
+				hostedTargetOf(selectSessionById(sessionId)(sessionState)) === undefined &&
 				now - (lastFrameAt.get(sessionId) ?? 0) >= MIRROR_STALE_AFTER_MS
 		)
 		.map(([sessionId]) => ({ sessionId, lastSeen: lastFrameAt.get(sessionId) ?? 0 }));
@@ -265,14 +358,46 @@ export function useAutoRunStateMirror(): void {
 		}, MIRROR_REAP_INTERVAL_MS);
 		return () => clearInterval(timer);
 	}, []);
+
+	// Machine sleep is not active time, as the owner's tracker counts it.
+	useEffect(() => onSystemSleep(skipSleepInMirroredClocks), []);
 }
 
-/** Native mirrors stay read-only; web/Lite controls are dispatched to the owner. */
+/**
+ * Walk the live span of every running mirror past a machine sleep, as `useTimeTracking` does for a
+ * run this window owns. A mirror that never paused counts from `startTime` with sleep already taken
+ * out (`sleepAwareElapsedSince()`), so only a span started by a resume needs it. Exported for tests.
+ */
+export function skipSleepInMirroredClocks(sleptMs: number, now: number = Date.now()): void {
+	const { batchRunStates, setBatchRunStates } = useBatchStore.getState();
+	const shifted: Record<string, BatchRunState> = {};
+	for (const [sessionId, state] of Object.entries(batchRunStates)) {
+		const since = state.lastActiveTimestamp;
+		if (state.mirrored !== true || !state.isRunning || since === undefined) continue;
+		// A Federation host ran on while this machine slept: its run keeps that time.
+		if (isHostedRun(sessionId)) continue;
+		const skipMs = Math.min(sleptMs, Math.max(0, now - since));
+		if (skipMs > 0) shifted[sessionId] = { ...state, lastActiveTimestamp: since + skipMs };
+	}
+	if (Object.keys(shifted).length > 0) setBatchRunStates((prev) => ({ ...prev, ...shifted }));
+}
+
+/**
+ * Native mirrors stay read-only; web/Lite controls are dispatched to the owner, and a hosted
+ * agent's controls to its Federation host (`controlHostedAutoRun()`), so neither is read-only.
+ */
 export function useIsMirroredBatchRun(sessionId: string | undefined): boolean {
-	return useBatchStore(
+	const mirrored = useBatchStore(
 		useCallback(
 			(s) => !isWebDesktop() && s.batchRunStates[sessionId ?? '']?.mirrored === true,
 			[sessionId]
 		)
 	);
+	const hosted = useSessionStore(
+		useCallback(
+			(s) => mirrored && hostedTargetOf(selectSessionById(sessionId ?? '')(s)) !== undefined,
+			[mirrored, sessionId]
+		)
+	);
+	return mirrored && !hosted;
 }

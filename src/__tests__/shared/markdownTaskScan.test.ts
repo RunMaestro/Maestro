@@ -1,11 +1,19 @@
 /**
- * Tests for the part of shared/markdownTaskScan that model routing reads: the
- * text of the tasks an Auto Run dispatch will work.
+ * Tests for shared/markdownTaskScan: the text of the tasks an Auto Run dispatch
+ * will work (what model routing reads), and `listUncheckedTaskTexts()` and
+ * `firstMarkdownHeading()`: the names the Auto Run programme prints for tasks a
+ * run left undone, and for the documents it worked.
  */
 
 import { describe, it, expect } from 'vitest';
 
-import { autoRunRoutingPrompt, nextUncheckedTaskTexts } from '../../shared/markdownTaskScan';
+import {
+	autoRunRoutingPrompt,
+	countMarkdownTasks,
+	firstMarkdownHeading,
+	listUncheckedTaskTexts,
+	nextUncheckedTaskTexts,
+} from '../../shared/markdownTaskScan';
 
 const DOCUMENT = [
 	'# Phase 2',
@@ -89,5 +97,54 @@ describe('autoRunRoutingPrompt', () => {
 
 	it('is empty for a document with nothing left to do', () => {
 		expect(autoRunRoutingPrompt('- [x] done')).toBe('');
+	});
+});
+
+describe('listUncheckedTaskTexts', () => {
+	it('lists each unchecked task text, in document order, without the box', () => {
+		const doc = [
+			'# Release',
+			'- [x] Tag the build',
+			'- [ ] Publish the changelog',
+			'* [ ]   Tell support  ',
+			'+ [ ] Close the milestone',
+		].join('\n');
+		expect(listUncheckedTaskTexts(doc)).toEqual([
+			'Publish the changelog',
+			'Tell support',
+			'Close the milestone',
+		]);
+	});
+
+	it('ignores tasks inside a code fence, matching the task counter', () => {
+		const doc = ['- [ ] Real task', '```md', '- [ ] Example in a fence', '```'].join('\n');
+		expect(listUncheckedTaskTexts(doc)).toEqual(['Real task']);
+		expect(countMarkdownTasks(doc).unchecked).toBe(1);
+	});
+
+	it('lists nothing for a finished document', () => {
+		expect(listUncheckedTaskTexts('- [x] done\n- [X] also done')).toEqual([]);
+	});
+});
+
+describe('firstMarkdownHeading', () => {
+	it('prefers the first top-level heading, past front matter and a fence', () => {
+		const doc = [
+			'---',
+			'title: ignored',
+			'---',
+			'## Overview',
+			'```md',
+			'# Not this one',
+			'```',
+			'# Harness Deep Dives ##',
+			'# Later',
+		].join('\n');
+		expect(firstMarkdownHeading(doc)).toBe('Harness Deep Dives');
+	});
+
+	it('falls back to the first heading of any level, and to nothing', () => {
+		expect(firstMarkdownHeading('intro\n### Tasks\n## More')).toBe('Tasks');
+		expect(firstMarkdownHeading('- [ ] just a task\n#hashtag')).toBeUndefined();
 	});
 });

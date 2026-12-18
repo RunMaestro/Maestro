@@ -10,6 +10,7 @@ import {
 	subscriptionsToPipelines,
 	graphSessionsToPipelines,
 } from '../../../../../renderer/components/CuePipelineEditor/utils/yamlToPipeline';
+import { pipelineToYamlSubscriptions } from '../../../../../renderer/components/CuePipelineEditor/utils/pipelineToYaml';
 import type { CueSubscription, CueGraphSession } from '../../../../../main/cue/cue-types';
 import type { SessionInfo } from '../../../../../shared/types';
 import type {
@@ -27,6 +28,12 @@ const makeSessions = (...names: string[]): SessionInfo[] =>
 		projectRoot: '/tmp',
 	}));
 
+const makeSub = (
+	name: string,
+	event: CueSubscription['event'],
+	extra: Partial<CueSubscription> = {}
+): CueSubscription => ({ name, event, enabled: true, ...extra }) as CueSubscription;
+
 describe('subscriptionsToPipelines', () => {
 	it('returns empty array for no subscriptions', () => {
 		const result = subscriptionsToPipelines([], []);
@@ -35,13 +42,7 @@ describe('subscriptionsToPipelines', () => {
 
 	it('converts a simple trigger -> agent subscription', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'my-pipeline',
-				event: 'time.heartbeat',
-				enabled: true,
-				prompt: 'Do the work',
-				interval_minutes: 10,
-			},
+			makeSub('my-pipeline', 'time.heartbeat', { prompt: 'Do the work', interval_minutes: 10 }),
 		];
 		const sessions = makeSessions('worker');
 
@@ -84,13 +85,10 @@ describe('subscriptionsToPipelines', () => {
 				prompt: 'Build it',
 				watch: 'src/**/*.ts',
 			},
-			{
-				name: 'chain-test-chain-1',
-				event: 'agent.completed',
-				enabled: true,
+			makeSub('chain-test-chain-1', 'agent.completed', {
 				prompt: 'Test it',
 				source_session: 'builder',
-			},
+			}),
 		];
 		const sessions = makeSessions('builder', 'tester');
 
@@ -114,14 +112,11 @@ describe('subscriptionsToPipelines', () => {
 
 	it('handles fan-out (trigger -> [agent1, agent2])', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'fanout-test',
-				event: 'time.heartbeat',
-				enabled: true,
+			makeSub('fanout-test', 'time.heartbeat', {
 				prompt: 'Task A',
 				interval_minutes: 30,
 				fan_out: ['worker-a', 'worker-b'],
-			},
+			}),
 		];
 		const sessions = makeSessions('worker-a', 'worker-b');
 
@@ -146,21 +141,15 @@ describe('subscriptionsToPipelines', () => {
 
 	it('handles fan-in ([agent1, agent2] -> agent3)', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'fanin-test',
-				event: 'time.heartbeat',
-				enabled: true,
+			makeSub('fanin-test', 'time.heartbeat', {
 				prompt: 'Start',
 				interval_minutes: 5,
 				fan_out: ['worker-a', 'worker-b'],
-			},
-			{
-				name: 'fanin-test-chain-1',
-				event: 'agent.completed',
-				enabled: true,
+			}),
+			makeSub('fanin-test-chain-1', 'agent.completed', {
 				prompt: 'Combine results',
 				source_session: ['worker-a', 'worker-b'],
-			},
+			}),
 		];
 		const sessions = makeSessions('worker-a', 'worker-b', 'aggregator');
 
@@ -183,14 +172,11 @@ describe('subscriptionsToPipelines', () => {
 
 	it('maps github.pull_request trigger config', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'pr-review',
-				event: 'github.pull_request',
-				enabled: true,
+			makeSub('pr-review', 'github.pull_request', {
 				prompt: 'Review this PR',
 				repo: 'owner/repo',
 				poll_minutes: 5,
-			},
+			}),
 		];
 		const sessions = makeSessions('reviewer');
 
@@ -225,13 +211,7 @@ describe('subscriptionsToPipelines', () => {
 
 	it('groups subscriptions into separate pipelines by name prefix', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'pipeline-a',
-				event: 'time.heartbeat',
-				enabled: true,
-				prompt: 'Task A',
-				interval_minutes: 5,
-			},
+			makeSub('pipeline-a', 'time.heartbeat', { prompt: 'Task A', interval_minutes: 5 }),
 			{
 				name: 'pipeline-b',
 				event: 'file.changed',
@@ -250,20 +230,8 @@ describe('subscriptionsToPipelines', () => {
 
 	it('assigns unique colors to each pipeline', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'p1',
-				event: 'time.heartbeat',
-				enabled: true,
-				prompt: 'A',
-				interval_minutes: 5,
-			},
-			{
-				name: 'p2',
-				event: 'time.heartbeat',
-				enabled: true,
-				prompt: 'B',
-				interval_minutes: 10,
-			},
+			makeSub('p1', 'time.heartbeat', { prompt: 'A', interval_minutes: 5 }),
+			makeSub('p2', 'time.heartbeat', { prompt: 'B', interval_minutes: 10 }),
 		];
 		const sessions = makeSessions('worker');
 
@@ -273,20 +241,11 @@ describe('subscriptionsToPipelines', () => {
 
 	it('auto-layouts nodes left-to-right', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'layout-test',
-				event: 'time.heartbeat',
-				enabled: true,
-				prompt: 'Build',
-				interval_minutes: 5,
-			},
-			{
-				name: 'layout-test-chain-1',
-				event: 'agent.completed',
-				enabled: true,
+			makeSub('layout-test', 'time.heartbeat', { prompt: 'Build', interval_minutes: 5 }),
+			makeSub('layout-test-chain-1', 'agent.completed', {
 				prompt: 'Test',
 				source_session: 'builder',
-			},
+			}),
 		];
 		const sessions = makeSessions('builder', 'tester');
 
@@ -306,21 +265,15 @@ describe('subscriptionsToPipelines', () => {
 
 	it('deduplicates agent nodes by session name', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'dedup-test',
-				event: 'time.heartbeat',
-				enabled: true,
+			makeSub('dedup-test', 'time.heartbeat', {
 				prompt: 'Start',
 				interval_minutes: 5,
 				fan_out: ['worker-a', 'worker-b'],
-			},
-			{
-				name: 'dedup-test-chain-1',
-				event: 'agent.completed',
-				enabled: true,
+			}),
+			makeSub('dedup-test-chain-1', 'agent.completed', {
 				prompt: 'Combine',
 				source_session: ['worker-a', 'worker-b'],
-			},
+			}),
 		];
 		const sessions = makeSessions('worker-a', 'worker-b', 'combiner');
 
@@ -337,14 +290,11 @@ describe('subscriptionsToPipelines', () => {
 
 	it('resolves target session from agent_id', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'agent-id-test',
-				event: 'time.heartbeat',
-				enabled: true,
+			makeSub('agent-id-test', 'time.heartbeat', {
 				prompt: 'Do work',
 				interval_minutes: 10,
 				agent_id: 'session-1',
-			},
+			}),
 		];
 		// session-1 maps to 'specific-worker', session-0 maps to 'other-agent'
 		const sessions = makeSessions('other-agent', 'specific-worker');
@@ -368,14 +318,11 @@ describe('subscriptionsToPipelines', () => {
 				watch: 'src/**/*',
 				agent_id: 'session-0',
 			},
-			{
-				name: 'chain-id-chain-1',
-				event: 'agent.completed',
-				enabled: true,
+			makeSub('chain-id-chain-1', 'agent.completed', {
 				prompt: 'Test',
 				source_session: 'builder',
 				agent_id: 'session-1',
-			},
+			}),
 		];
 		const sessions = makeSessions('builder', 'tester');
 
@@ -434,13 +381,10 @@ describe('subscriptionsToPipelines', () => {
 	it('uses subscription name to find target when agent_id is absent', () => {
 		// Pre-agent_id YAML: subscription named after the target session
 		const subs: CueSubscription[] = [
-			{
-				name: 'Pedsidian',
-				event: 'time.scheduled',
-				enabled: true,
+			makeSub('Pedsidian', 'time.scheduled', {
 				prompt: 'Morning briefing',
 				schedule_times: ['08:30'],
-			},
+			}),
 		];
 		const sessions = [
 			{
@@ -468,30 +412,21 @@ describe('subscriptionsToPipelines', () => {
 
 	it('creates separate nodes when the same agent appears twice in a chain (A → B → A)', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'loop-test',
-				event: 'time.heartbeat',
-				enabled: true,
+			makeSub('loop-test', 'time.heartbeat', {
 				prompt: 'Start',
 				interval_minutes: 10,
 				agent_id: 'session-0',
-			},
-			{
-				name: 'loop-test-chain-1',
-				event: 'agent.completed',
-				enabled: true,
+			}),
+			makeSub('loop-test-chain-1', 'agent.completed', {
 				prompt: 'Middle step',
 				source_session: 'alpha',
 				agent_id: 'session-1',
-			},
-			{
-				name: 'loop-test-chain-2',
-				event: 'agent.completed',
-				enabled: true,
+			}),
+			makeSub('loop-test-chain-2', 'agent.completed', {
 				prompt: 'Final step',
 				source_session: 'beta',
 				agent_id: 'session-0',
-			},
+			}),
 		];
 		const sessions = makeSessions('alpha', 'beta');
 
@@ -522,14 +457,11 @@ describe('subscriptionsToPipelines', () => {
 
 	it('connects edges correctly when same agent is consecutive (A → B → B)', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'consec-test',
-				event: 'time.heartbeat',
-				enabled: true,
+			makeSub('consec-test', 'time.heartbeat', {
 				prompt: 'Start',
 				interval_minutes: 10,
 				agent_id: 'session-0',
-			},
+			}),
 			{
 				name: 'consec-test-chain-1',
 				event: 'agent.completed',
@@ -538,14 +470,11 @@ describe('subscriptionsToPipelines', () => {
 				source_session: 'opencode',
 				agent_id: 'session-1',
 			},
-			{
-				name: 'consec-test-chain-2',
-				event: 'agent.completed',
-				enabled: true,
+			makeSub('consec-test-chain-2', 'agent.completed', {
 				prompt: 'Second pass',
 				source_session: 'claude',
 				agent_id: 'session-1',
-			},
+			}),
 		];
 		const sessions = makeSessions('opencode', 'claude');
 
@@ -572,13 +501,7 @@ describe('subscriptionsToPipelines', () => {
 
 	it('sets default edge mode to pass', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'mode-test',
-				event: 'time.heartbeat',
-				enabled: true,
-				prompt: 'Go',
-				interval_minutes: 5,
-			},
+			makeSub('mode-test', 'time.heartbeat', { prompt: 'Go', interval_minutes: 5 }),
 		];
 		const sessions = makeSessions('worker');
 
@@ -1032,13 +955,7 @@ describe('graphSessionsToPipelines', () => {
 				sessionName: 'worker',
 				toolType: 'claude-code',
 				subscriptions: [
-					{
-						name: 'graph-test',
-						event: 'time.heartbeat',
-						enabled: true,
-						prompt: 'Do work',
-						interval_minutes: 15,
-					},
+					makeSub('graph-test', 'time.heartbeat', { prompt: 'Do work', interval_minutes: 15 }),
 				],
 			},
 		];
@@ -1077,13 +994,10 @@ describe('graphSessionsToPipelines', () => {
 				sessionName: 'tester',
 				toolType: 'claude-code',
 				subscriptions: [
-					{
-						name: 'multi-test-chain-1',
-						event: 'agent.completed',
-						enabled: true,
+					makeSub('multi-test-chain-1', 'agent.completed', {
 						prompt: 'Test',
 						source_session: 'builder',
-					},
+					}),
 				],
 			},
 		];
@@ -1105,13 +1019,10 @@ describe('graphSessionsToPipelines', () => {
 				sessionName: 'worker',
 				toolType: 'claude-code',
 				subscriptions: [
-					{
-						name: 'hooks',
-						event: 'webhook.received',
-						enabled: true,
+					makeSub('hooks', 'webhook.received', {
 						prompt: 'Handle',
 						webhook: { path: 'from-github', secret_env: 'GH_SECRET' },
-					},
+					}),
 					{
 						name: 'hooks-chain-2',
 						event: 'webhook.received',
@@ -1148,13 +1059,10 @@ describe('graphSessionsToPipelines', () => {
 				sessionName: 'PedTome RSSidian',
 				toolType: 'claude-code',
 				subscriptions: [
-					{
-						name: 'issue-triage',
-						event: 'github.issue',
-						enabled: true,
+					makeSub('issue-triage', 'github.issue', {
 						prompt: 'Triage this issue',
 						repo: 'RunMaestro/Maestro',
-					},
+					}),
 				],
 			},
 		];
@@ -1245,13 +1153,10 @@ describe('graphSessionsToPipelines', () => {
 				prompt: 'Build',
 				watch: 'src/**/*',
 			},
-			{
-				name: 'shared-pipeline-chain-1',
-				event: 'agent.completed' as const,
-				enabled: true,
+			makeSub('shared-pipeline-chain-1', 'agent.completed' as const, {
 				prompt: 'Test',
 				source_session: 'builder',
-			},
+			}),
 		];
 		const graphSessions: CueGraphSession[] = [
 			{
@@ -1386,14 +1291,11 @@ describe('auto-injected source output prefix stripping', () => {
 				prompt: 'Build',
 				agent_id: 's1',
 			},
-			{
-				name: 'pipe-chain-1',
-				event: 'agent.completed',
-				enabled: true,
+			makeSub('pipe-chain-1', 'agent.completed', {
 				source_session: 'builder',
 				prompt: '{{CUE_SOURCE_OUTPUT}}',
 				agent_id: 's2',
-			},
+			}),
 		];
 		const sessions: SessionInfo[] = [
 			{ id: 's1', name: 'builder', toolType: 'claude-code', workingDirectory: '' },
@@ -1455,14 +1357,11 @@ describe('auto-injected source output prefix stripping', () => {
 
 		it('reconstructs agent -> command(cli) chain', () => {
 			const subs: CueSubscription[] = [
-				{
-					name: 'pipe',
-					event: 'time.heartbeat',
-					enabled: true,
+				makeSub('pipe', 'time.heartbeat', {
 					prompt: 'do work',
 					interval_minutes: 5,
 					agent_id: 'session-0',
-				},
+				}),
 				{
 					// Auto-named command follows `<pipeline>-cmd-<base36>` so the
 					// deserializer's base-name strip groups it with the parent pipeline.
@@ -1563,14 +1462,11 @@ describe('trigger node subscriptionName population', () => {
 	// PR/Issue polls, scheduled, etc.) unreachable from the editor.
 	it('stamps each trigger node with its owning subscription name', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'Pipeline 1',
-				event: 'app.startup',
-				enabled: true,
+			makeSub('Pipeline 1', 'app.startup', {
 				prompt: 'startup',
 				agent_id: 's1',
 				pipeline_name: 'Pipeline 1',
-			},
+			}),
 			{
 				name: 'Pipeline 1-chain-1',
 				event: 'time.scheduled',
@@ -1615,14 +1511,7 @@ describe('trigger node subscriptionName population', () => {
 
 	it('single-trigger pipelines also stamp the subscription name on the trigger node', () => {
 		const subs: CueSubscription[] = [
-			{
-				name: 'solo',
-				event: 'app.startup',
-				enabled: true,
-				prompt: 'x',
-				agent_id: 's1',
-				pipeline_name: 'solo',
-			},
+			makeSub('solo', 'app.startup', { prompt: 'x', agent_id: 's1', pipeline_name: 'solo' }),
 		];
 		const sessions = [
 			{
@@ -1959,5 +1848,46 @@ describe('subscriptionsToPipelines - chain subs resolve upstream via source_sub'
 		expect(edgeExists(cmdB, a2)).toBe(true);
 		expect(edgeExists(a1, main)).toBe(true);
 		expect(edgeExists(a2, main)).toBe(true);
+	});
+
+	it('keeps separate agent nodes for legacy subscriptions targeting the same session with different permission modes', () => {
+		const subs: CueSubscription[] = [
+			{
+				name: 'mixed-perms-readonly',
+				event: 'github.issue',
+				enabled: true,
+				prompt: 'Triage issue read-only',
+				repo: 'acme/app',
+				agent_id: 'session-0',
+				pipeline_name: 'mixed-perms',
+				permission_mode: 'readonly',
+			},
+			{
+				name: 'mixed-perms-full',
+				event: 'time.heartbeat',
+				enabled: true,
+				prompt: 'Run trusted maintenance',
+				interval_minutes: 60,
+				agent_id: 'session-0',
+				pipeline_name: 'mixed-perms',
+				permission_mode: 'full',
+			},
+		];
+		const sessions = makeSessions('Worker');
+
+		const pipelines = subscriptionsToPipelines(subs, sessions);
+		expect(pipelines).toHaveLength(1);
+
+		const agents = pipelines[0].nodes.filter((n) => n.type === 'agent');
+		expect(agents).toHaveLength(2);
+		const modes = agents.map((a) => (a.data as AgentNodeData).permissionMode).sort();
+		expect(modes).toEqual(['full', 'readonly']);
+
+		// Round-tripping back to YAML must NOT elevate the readonly subscription to full
+		const roundTripped = pipelineToYamlSubscriptions(pipelines[0]);
+		const issueSub = roundTripped.find((s) => s.event === 'github.issue');
+		const heartbeatSub = roundTripped.find((s) => s.event === 'time.heartbeat');
+		expect(issueSub?.permission_mode).toBe('readonly');
+		expect(heartbeatSub?.permission_mode).toBe('full');
 	});
 });

@@ -34,22 +34,10 @@
 // to seed its input, and the renderer cannot import from the main process.
 export { DEFAULT_SEND_PHRASES } from '../../../shared/acappella/voice-controls';
 import { DEFAULT_SEND_PHRASES } from '../../../shared/acappella/voice-controls';
+import { normalizeSpokenPhrase } from '../../../shared/acappella/speech-text';
 
-/**
- * Casing, punctuation and spacing removed.
- *
- * Recognisers differ on all three - "That's it." and "thats it" are the same
- * intent - and the apostrophe is the one that matters most, because whether a
- * transcript contains one is a property of the engine rather than of the
- * speaker.
- */
-export function normalisePhrase(text: string): string {
-	return text
-		.toLowerCase()
-		.replace(/[‘’']/g, '')
-		.replace(/[^a-z0-9]+/g, ' ')
-		.trim();
-}
+/** Casing, punctuation and spacing removed. One normalizer for every spoken phrase. */
+export const normalisePhrase = normalizeSpokenPhrase;
 
 export interface SendPhraseMatch {
 	/** What is left of the utterance once the send phrase is removed. */

@@ -8,7 +8,7 @@
  * local_models_endpoint_test, local_models_run_task, local_models_task_readiness, local_models_git_draft,
  * local_models_semantic_index_status, local_models_search,
  * local_models_tab_cleanup, local_models_transcribe, local_models_proxy_status,
- * local_models_proxy_block, local_models_runtimes_list,
+ * local_models_proxy_block, local_models_proxy_cache, local_models_runtimes_list,
  * local_models_runtime_install, local_models_server_status,
  * local_models_server_start, local_models_server_stop, local_models_server_set,
  * local_models_server_key, local_models_server_ensure,
@@ -62,7 +62,13 @@ import { resolveTaskReadinessRequest } from '../../../local-models/task-readines
 import { semanticIndexProgress } from '../../../local-models/semantic-indexer';
 import { searchPastWorkRequest } from '../../../local-models/work-search';
 import { suggestTabCleanup } from '../../../local-models/tab-cleanup';
-import { getTokenProxyReport, readTokenProxyBlock } from '../../../local-models/proxy/service';
+import {
+	getTokenProxyCacheUsage,
+	getTokenProxyReport,
+	pruneTokenProxyCache,
+	readTokenProxyBlock,
+} from '../../../local-models/proxy/service';
+import { validateTokenProxyOriginalLineRange } from '../../../../shared/local-models/token-proxy';
 import {
 	getModelServerKey,
 	startModelServer,
@@ -328,7 +334,7 @@ export function handleLocalModelsEndpointTest(
 
 /**
  * Handle local_models_run_task - one text-generation task through the task
- * router. Every router verdict (`off`, `use-utility-agent`, `unavailable`, ...)
+ * router. Every router verdict (`off`, `use-provider`, `unavailable`, ...)
  * is a successful round trip and rides in `result`; only a bad request (an
  * unknown task, a non-text task, a malformed input) comes back as an error.
  */
@@ -412,7 +418,8 @@ export function handleLocalModelsProxyStatus(
  * Handle local_models_proxy_block - both sides of one compressed block from the
  * content-addressed cache (`maestro-cli models proxy block <hash>`). A hash the
  * cache has no compressed verdict for answers `block: null`; a value that is
- * not a hash is an error.
+ * not a hash is an error. An optional `range` selects original lines only;
+ * replacement text and token totals continue to describe the full block.
  */
 export function handleLocalModelsProxyBlock(
 	ctx: MessageHandlerContext,
@@ -420,8 +427,32 @@ export function handleLocalModelsProxyBlock(
 	message: WebClientMessage
 ): Promise<void> {
 	return respond(ctx, client, message, 'local_models_proxy_block_result', async () => ({
-		block: await readTokenProxyBlock(message.hash),
+		block: await readTokenProxyBlock(
+			message.hash,
+			message.range === undefined ? undefined : validateTokenProxyOriginalLineRange(message.range)
+		),
 	}));
+}
+
+/**
+ * Handle local_models_proxy_cache - what the token proxy's compression cache
+ * holds, and with `prune` set, prune it first (`maestro-cli models proxy cache`
+ * and `models proxy cache prune`). The prune is the one the proxy runs daily
+ * while it listens; `olderThanMs` lowers its idle limit, never below the floor
+ * that protects a live conversation's entries.
+ */
+export function handleLocalModelsProxyCache(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	return respond(ctx, client, message, 'local_models_proxy_cache_result', async () => {
+		if (message.prune === true) {
+			const pruned = await pruneTokenProxyCache({ olderThanMs: message.olderThanMs });
+			return { usage: pruned.usage, pruned };
+		}
+		return { usage: await getTokenProxyCacheUsage() };
+	});
 }
 
 /**
@@ -470,7 +501,7 @@ export function handleLocalModelsServerStop(
 
 /**
  * Handle local_models_server_set - change the bind mode or model count, rotate
- * the key, and/or install a build of the engine (`maestro-cli models server
+ * the key, turn start-on-launch on or off, and/or install a build of the engine (`maestro-cli models server
  * set`). The settings apply first, then the build, each through the function
  * the card's controls call. A running server restarts to apply either.
  */
@@ -484,6 +515,7 @@ export function handleLocalModelsServerSet(
 		if (message.bind !== undefined) patch.bind = message.bind;
 		if (message.maxModels !== undefined) patch.maxModels = message.maxModels;
 		if (message.rotateKey === true) patch.rotateKey = true;
+		if (message.startOnLaunch !== undefined) patch.startOnLaunch = message.startOnLaunch;
 		if (Object.keys(patch).length > 0) await updateModelServerConfigRequest(patch);
 		if (message.build !== undefined) await installModelServerEngine(message.build);
 		return { report: await getModelServerReport() };

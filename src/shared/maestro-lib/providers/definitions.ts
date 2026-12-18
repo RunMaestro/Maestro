@@ -11,8 +11,41 @@ import type {
 	AgentConfig as BaseAgentConfig,
 } from '../../types';
 import { isWindows } from '../../platformDetection';
+import { codexCyberAccessArgs } from '../../codexCyberAccess';
+import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../opencodePermissions';
 import { dirsWithAnyAccess, dirsWithWriteAccess, repeatDirFlag } from '../../additionalDirectories';
 export type { AgentCapabilities } from '../../types';
+
+/**
+ * Grok's vendor-compatibility cells, all switched off for a Maestro-owned
+ * launch. Out of the box grok 1.0.70 scans Claude's and Cursor's
+ * skills, rules, named instruction files (CLAUDE.md), MCP servers and hooks
+ * even under an isolated GROK_HOME, because those live in ~/.claude and
+ * ~/.cursor, not in the grok home. The names are grok's own documented
+ * overrides (docs/user-guide/26-config-reference.md, `compat.<vendor>.<surface>`,
+ * env > config.toml > default), verified offline: with them `grok inspect
+ * --json` reports every cell `enabled: false, source: "env"` and lists the
+ * Claude skills and hooks as `compatibilityStatus: "disabled"`. The
+ * `sessions` cells stay on: grok documents them as staged and inert.
+ *
+ * What these do NOT reach: Claude's permission files
+ * (~/.claude/settings.json and settings.local.json, plus the project's).
+ * 1.0.70 has no compat cell, environment variable or config key for them;
+ * `grok inspect --json` still lists them under `permissions.sources` with
+ * every cell off. src/main/agents/grok-inspect-probe.ts names that blocker.
+ */
+export const GROK_COMPAT_ISOLATION_ENV_VARS: Readonly<Record<string, string>> = Object.freeze({
+	GROK_CLAUDE_AGENTS_ENABLED: 'false',
+	GROK_CLAUDE_HOOKS_ENABLED: 'false',
+	GROK_CLAUDE_MCPS_ENABLED: 'false',
+	GROK_CLAUDE_RULES_ENABLED: 'false',
+	GROK_CLAUDE_SKILLS_ENABLED: 'false',
+	GROK_CURSOR_AGENTS_ENABLED: 'false',
+	GROK_CURSOR_HOOKS_ENABLED: 'false',
+	GROK_CURSOR_MCPS_ENABLED: 'false',
+	GROK_CURSOR_RULES_ENABLED: 'false',
+	GROK_CURSOR_SKILLS_ENABLED: 'false',
+});
 
 // ============ Configuration Types ============
 
@@ -65,6 +98,8 @@ interface SelectConfigOption extends BaseConfigOption {
 	default: string;
 	options?: string[]; // Static options (or fallback for dynamic). Optional when dynamic is true.
 	dynamic?: boolean; // If true, options are fetched at runtime via discoverConfigOptions()
+	/** Display text per option value; a value without an entry shows as itself. */
+	optionLabels?: Record<string, string>;
 	argBuilder?: (value: string) => string[];
 }
 
@@ -96,11 +131,35 @@ export interface AgentConfig extends BaseAgentConfig {
 	// These are optional - agents that don't have them use hardcoded behavior
 	batchModePrefix?: string[]; // Args added before base args for batch mode (e.g., ['run'] for OpenCode)
 	batchModeArgs?: string[]; // Args only applied in batch mode (e.g., ['--skip-git-repo-check'] for Codex exec)
+	/** Batch args that would bypass native approval prompts are omitted in Standard mode. */
+	skipBatchModeArgsInStandardMode?: boolean;
 	jsonOutputArgs?: string[]; // Args for JSON output format (e.g., ['--format', 'json'])
 	resumeArgs?: (sessionId: string) => string[]; // Function to build resume args
+	/**
+	 * Args that turn a resumed turn into a throwaway branch of the session: the
+	 * turn reads the whole conversation but writes nothing back to it and leaves
+	 * no new transcript on disk. Only applied together with `resumeArgs`. Used by
+	 * side questions (`/btw`), which must never land in the tab's own history.
+	 * Agents without it cannot answer a side question with context.
+	 */
+	ephemeralForkArgs?: string[];
+	/**
+	 * Args that stop a fresh (non-resumed) turn from saving a session at all.
+	 * The no-session counterpart of `ephemeralForkArgs`: a side question on a tab
+	 * that has not had a turn yet must not leave a transcript behind either.
+	 */
+	noPersistenceArgs?: string[];
 	readOnlyArgs?: string[]; // Args for read-only/plan mode (e.g., ['--agent', 'plan'])
 	noToolsArgs?: string[]; // Args that disable ALL tool use, forcing a pure text response (e.g., ['--tools', ''] for Claude). Used by tab naming so a task-like first message produces a name instead of triggering a real agentic investigation.
 	modelArgs?: (modelId: string) => string[]; // Function to build model selection args (e.g., ['--model', modelId])
+	/**
+	 * Build the args that request a Cyber access program (Codex Daybreak) for a
+	 * turn. Set only on providers whose CLI takes one; the session's typed
+	 * `cyberAccessProgram` field is applied through it by
+	 * `applyAgentConfigOverrides()`, so every spawn path (desktop, CLI, Cue,
+	 * group chat, consults) emits the same flag.
+	 */
+	cyberAccessProgramArgs?: (program: string) => string[];
 	workingDirArgs?: (dir: string) => string[]; // Function to build working directory args (e.g., ['-C', dir])
 	/**
 	 * Build the CLI args that grant the agent access to directories outside its
@@ -122,8 +181,29 @@ export interface AgentConfig extends BaseAgentConfig {
 	imageArgs?: (imagePath: string) => string[]; // Function to build image attachment args (e.g., ['-i', imagePath] for Codex)
 	imagePromptBuilder?: (imagePaths: string[]) => string; // Function to embed image references into the prompt (e.g., Copilot @mentions)
 	promptArgs?: (prompt: string) => string[]; // Function to build prompt args (e.g., ['-p', prompt] for OpenCode)
-	promptFileArgs?: (filePath: string) => string[]; // Replaces the final prompt and its separator with a Windows file attachment
+	// Args that deliver a prompt stored in a file (for example, omp's @path message).
+	// Replaces the final prompt and its separator where required, keeping embedded
+	// system prompts below Windows command-line limits.
+	promptFileArgs?: (promptFilePath: string) => string[];
+	/**
+	 * Opt into an owned prompt file on every host/surface, ahead of stdin or
+	 * SSH script delivery. Requires promptFileArgs and a host-owned destination.
+	 * This describes native input, not a public capability or materialization.
+	 */
+	promptFile?: {
+		/** ACP JSON preserves text verbatim and can carry admitted embedded images. */
+		format: 'text' | 'acp-json';
+		/** All native prompt-source aliases, which must be absent from base args. */
+		exclusivePromptFlags: readonly string[];
+	};
 	stdinPromptArgs?: string[]; // Args required to read a raw query from stdin instead of argv
+	/**
+	 * Wraps a stdin-delivered prompt in the envelope the CLI reads (for example,
+	 * one NDJSON message line). Absent: the prompt is written as raw text. Applied
+	 * by `encodeStdinPrompt()` at every raw-stdin write, so a CLI whose only stdin
+	 * input is a message format can still take long prompts off the command line.
+	 */
+	stdinPromptEncoder?: (prompt: string) => string;
 	noPromptSeparator?: boolean; // If true, don't add '--' before the prompt in batch mode (OpenCode doesn't support it)
 	defaultEnvVars?: Record<string, string>; // Default environment variables for this agent (merged with user customEnvVars)
 	readOnlyEnvOverrides?: Record<string, string>; // Env var overrides applied in read-only mode (replaces keys from defaultEnvVars)
@@ -178,10 +258,123 @@ function plainPathImagePrompt(imagePaths: string[]): string {
 		: '';
 }
 
+/** Build a CLI flag pair `[flag, trimmed]` when a config option value is non-blank. */
+function trimmedFlagArgBuilder(flag: string): (value: string) => string[] {
+	return (value: string) => {
+		const trimmed = value?.trim();
+		return trimmed ? [flag, trimmed] : [];
+	};
+}
+
+/** Standard text Model override config option backed by a CLI flag. */
+function textModelOption(flag: string, description: string): TextConfigOption {
+	return {
+		key: 'model',
+		type: 'text',
+		label: 'Model',
+		description,
+		default: '',
+		argBuilder: trimmedFlagArgBuilder(flag),
+	};
+}
+
+/** Standard Context Window Size number config option. */
+function contextWindowOption(defaultSize: number, description: string): NumberConfigOption {
+	return {
+		key: 'contextWindow',
+		type: 'number',
+		label: 'Context Window Size',
+		description,
+		default: defaultSize,
+	};
+}
+
 /** Values Codex accepts for `model_reasoning_summary`. */
 const CODEX_REASONING_SUMMARIES = ['auto', 'concise', 'detailed', 'none'];
 
+/**
+ * Reasoning Summary choice that sends no flag. Exec turns then use Codex's own
+ * config; app-server turns still request auto (the turn/start fallback).
+ */
+const CODEX_REASONING_SUMMARY_INHERIT = 'inherit';
+
+/**
+ * Session-only agy settings (`--settings`) that deny every mutating action:
+ * shell commands, file writes, URL execution and MCP tools. Rule grammar is
+ * `action(target)` from agy's settings schema; deny beats ask and allow in
+ * every permission mode.
+ */
+export const ANTIGRAVITY_READ_ONLY_SETTINGS = JSON.stringify({
+	permissions: { deny: ['command(*)', 'write_file(*)', 'execute_url(*)', 'mcp(*)'] },
+});
+
+/** {@link ANTIGRAVITY_READ_ONLY_SETTINGS} plus file and URL reads: no tool can run. */
+export const ANTIGRAVITY_NO_TOOLS_SETTINGS = JSON.stringify({
+	permissions: {
+		deny: [
+			'command(*)',
+			'read_file(*)',
+			'write_file(*)',
+			'read_url(*)',
+			'execute_url(*)',
+			'mcp(*)',
+		],
+	},
+});
+
 // ============ Agent Definitions ============
+
+const OPENCODE_DEFINITION: AgentDefinition = {
+	id: 'opencode',
+	name: 'OpenCode',
+	binaryName: 'opencode',
+	command: 'opencode',
+	args: [], // Base args (none for OpenCode - batch mode uses 'run' subcommand)
+	// OpenCode CLI argument builders
+	// Batch mode: opencode run --format json --thinking [--model provider/model] [--session <id>] [--agent plan] "prompt"
+	// YOLO mode (auto-approve all permissions) is enabled via OPENCODE_CONFIG_CONTENT env var.
+	// This prevents OpenCode from prompting for permission on external_directory access, which would hang in batch mode.
+	batchModePrefix: ['run'], // OpenCode uses 'run' subcommand for batch mode
+	// JSON output format. `--thinking` makes `run` emit `reasoning` events; without
+	// it OpenCode drops reasoning parts and the Thinking toggle has nothing to show.
+	// It rides here rather than batchModeArgs so read-only (plan) runs keep it too.
+	jsonOutputArgs: ['--format', 'json', '--thinking'],
+	resumeArgs: (sessionId: string) => ['--session', sessionId], // Resume with session ID
+	readOnlyArgs: ['--agent', 'plan'], // Read-only/plan mode
+	readOnlyCliEnforced: true, // CLI enforces read-only via --agent plan
+	modelArgs: (modelId: string) => ['--model', modelId], // Model selection (e.g., 'ollama/qwen3:8b')
+	imageArgs: (imagePath: string) => ['-f', imagePath], // Image/file attachment: opencode run -f /path/to/image.png -- "prompt"
+	// Use '--' separator before prompt to prevent yargs from misinterpreting
+	// leading '---' (YAML frontmatter in slash command prompts) as flags (#527)
+	// Default env vars: enable YOLO mode (allow all permissions including external_directory)
+	// Disable the question tool via both methods:
+	// - "question": "deny" in permission block (per OpenCode GitHub issue workaround)
+	// - "question": false in tools block (original approach)
+	// The question tool waits for stdin input which hangs batch mode
+	// Users can override by setting customEnvVars in agent config
+	// The user's own deny rules from opencode.json are re-appended at local spawn
+	// time by withOpenCodeUserDenyRules(), so this blanket allow cannot override them (#2265).
+	defaultEnvVars: {
+		OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+	},
+	// In read-only mode, keep blanket permission grants to prevent stdin prompts that hang batch mode.
+	// Read-only enforcement comes from --agent plan (readOnlyArgs), not env config.
+	// Keep question tool disabled to prevent stdin hangs in batch mode.
+	readOnlyEnvOverrides: {
+		OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+	},
+	// Agent-specific configuration options shown in UI
+	configOptions: [
+		textModelOption(
+			'--model',
+			'Model to use (e.g., "ollama/qwen3:8b", "anthropic/claude-sonnet-4-20250514"). Leave empty for default.'
+		),
+		contextWindowOption(
+			128000,
+			'Maximum context window size in tokens. Required for context usage display. Varies by model (e.g., 400000 for Claude/GPT-5.2, 128000 for GPT-4o).'
+		),
+	],
+};
 
 /**
  * Static definitions for all supported agents.
@@ -217,6 +410,13 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// mode the permission relay mediates each tool call instead.
 		fullAccessArgs: ['--dangerously-skip-permissions'],
 		resumeArgs: (sessionId: string) => ['--resume', sessionId], // Resume with session ID; works for both api and interactive (forwarded by maestro-p)
+		// `--fork-session` gives the resumed turn a new session id, so the original
+		// transcript is never appended to; `--no-session-persistence` stops the fork
+		// itself from being written, so nothing shows up in the session browser.
+		// Print mode only: maestro-p tails the transcript it resumed, which a fork
+		// never writes, so side questions always run `claude --print`.
+		ephemeralForkArgs: ['--fork-session', '--no-session-persistence'],
+		noPersistenceArgs: ['--no-session-persistence'],
 		readOnlyArgs: ['--permission-mode', 'plan'], // Read-only/plan mode
 		readOnlyCliEnforced: true, // CLI enforces read-only via --permission-mode plan
 		// `--add-dir` allows tool access to a dir (read AND write), so it maps to
@@ -235,20 +435,10 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 			CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
 		},
 		configOptions: [
-			{
-				key: 'model',
-				type: 'text',
-				label: 'Model',
-				description:
-					'Model override (e.g., "sonnet", "opus", "haiku", or full name like "claude-sonnet-4-6"). Leave empty to use the default.',
-				default: '',
-				argBuilder: (value: string) => {
-					if (value && value.trim()) {
-						return ['--model', value.trim()];
-					}
-					return [];
-				},
-			},
+			textModelOption(
+				'--model',
+				'Model override (e.g., "sonnet", "opus", "haiku", or full name like "claude-sonnet-4-6"). Leave empty to use the default.'
+			),
 			{
 				key: 'effort',
 				type: 'select',
@@ -261,7 +451,7 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 				// wins when it succeeds, so newly-added levels surface automatically.
 				options: ['', 'low', 'medium', 'high', 'xhigh', 'max'],
 				default: '',
-				argBuilder: (value: string) => (value && value.trim() ? ['--effort', value.trim()] : []),
+				argBuilder: trimmedFlagArgBuilder('--effort'),
 			},
 		],
 	},
@@ -282,6 +472,7 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		//   - Read-only: --sandbox read-only (can only read files)
 		batchModePrefix: ['exec'], // Codex uses 'exec' subcommand for batch mode
 		batchModeArgs: ['--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check'], // Args only valid on 'exec' subcommand
+		skipBatchModeArgsInStandardMode: true,
 		jsonOutputArgs: ['--json'], // JSON output format (must come before resume subcommand)
 		resumeArgs: (sessionId: string) => ['resume', sessionId], // Resume with session/thread ID
 		// Read-only/plan mode. Do NOT add --dangerously-bypass-approvals-and-sandbox
@@ -301,22 +492,17 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		workingDirArgs: (dir: string) => ['-C', dir], // Set working directory
 		imageArgs: (imagePath: string) => ['-i', imagePath], // Image attachment: codex exec -i /path/to/image.png
 		modelArgs: (modelId: string) => ['-m', modelId], // Model selection: codex exec -m gpt-5.3-codex
+		// Daybreak: `--cyber-access-program <program>` is accepted by `codex`,
+		// `codex exec` and `codex exec resume`, so it is safe after the resume
+		// selector where config options land. Off (unset) emits nothing. On the
+		// app-server transport, the invocation parser carries it onto turn/start.
+		cyberAccessProgramArgs: (program: string) => codexCyberAccessArgs(program),
 		// Agent-specific configuration options shown in UI
 		configOptions: [
-			{
-				key: 'model',
-				type: 'text',
-				label: 'Model',
-				description:
-					'Model override (e.g., gpt-5.3-codex, o3). Leave empty to use the default from ~/.codex/config.toml.',
-				default: '', // Empty = use Codex's default model from config.toml
-				argBuilder: (value: string) => {
-					if (value && value.trim()) {
-						return ['-m', value.trim()];
-					}
-					return [];
-				},
-			},
+			textModelOption(
+				'-m',
+				'Model override (e.g., gpt-5.3-codex, o3). Leave empty to use the default from ~/.codex/config.toml.'
+			),
 			{
 				key: 'reasoningEffort',
 				type: 'select',
@@ -340,17 +526,29 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 				type: 'select',
 				label: 'Reasoning Summary',
 				description:
-					'Request readable Codex reasoning summaries for the Thinking display. Default follows the Codex CLI and model; some providers do not support summaries.',
-				options: ['', ...CODEX_REASONING_SUMMARIES],
-				// Empty inherits Codex's config instead of forcing summaries on providers
-				// that may not support them. Choose auto to request Thinking content.
-				default: '',
+					'Readable reasoning summaries for the Thinking display. Auto requests them. If your provider rejects summaries (some custom or non-OpenAI providers do), choose None.',
+				options: [...CODEX_REASONING_SUMMARIES, CODEX_REASONING_SUMMARY_INHERIT],
+				optionLabels: {
+					auto: 'Auto (recommended)',
+					concise: 'Concise',
+					detailed: 'Detailed',
+					none: 'None',
+					[CODEX_REASONING_SUMMARY_INHERIT]: 'Codex config (exec turns only)',
+				},
+				// Codex's own model default is "none", which leaves Thinking at one line.
+				default: 'auto',
 				// Stored values reach here unvalidated (CLI `settings agent set`, hand
-				// edits), and anything outside the enum makes Codex refuse the config.
-				argBuilder: (value: string) =>
-					CODEX_REASONING_SUMMARIES.includes(value)
-						? ['-c', `model_reasoning_summary="${value}"`]
-						: [],
+				// edits), and anything outside the enum makes Codex refuse the config,
+				// so only allowlisted values are ever interpolated. A stored '' is the
+				// old default (the config save writes the whole merged object, so it is
+				// on disk widely) and means auto; 'inherit' and anything unknown send
+				// nothing.
+				argBuilder: (value: string | undefined) => {
+					const summary = value === '' || value === undefined ? 'auto' : value;
+					return CODEX_REASONING_SUMMARIES.includes(summary)
+						? ['-c', `model_reasoning_summary="${summary}"`]
+						: [];
+				},
 			},
 		],
 	},
@@ -395,16 +593,12 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 					'gemini-3-flash-preview',
 				],
 				default: '',
-				argBuilder: (value: string) => (value && value.trim() ? ['-m', value.trim()] : []),
+				argBuilder: trimmedFlagArgBuilder('-m'),
 			},
-			{
-				key: 'contextWindow',
-				type: 'number' as const,
-				label: 'Context Window Size',
-				description:
-					'Maximum context window size in tokens. Common values: 1048576 (Gemini 2.5 Pro), 32767 (Gemini 2.5 Flash).',
-				default: 1048576,
-			},
+			contextWindowOption(
+				1048576,
+				'Maximum context window size in tokens. Common values: 1048576 (Gemini 2.5 Pro), 32767 (Gemini 2.5 Flash).'
+			),
 		],
 	},
 	{
@@ -423,19 +617,34 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// `agy -p "..." --conversation <id>` resumes a specific conversation. The id
 		// comes back as `conversation_id` on every stream-json event.
 		resumeArgs: (sessionId: string) => ['--conversation', sessionId],
-		// Best-effort only: `--sandbox` restricts terminal commands, but reading AND
-		// writing files inside the active workspace stays auto-allowed in headless
-		// mode. There is no CLI flag that makes the agent truly read-only, hence
-		// readOnlyCliEnforced: false and supportsReadOnlyMode: false.
-		//
-		// Consequence worth knowing: tab naming spawns with readOnlyMode: true and
-		// relies on `noToolsArgs` to keep a task-like first message from turning into
-		// a real agentic run. The CLI exposes no tool-disabling flag, so there is
-		// nothing to put in `noToolsArgs` and a naming run can still touch workspace
-		// files. Wire `noToolsArgs` here the moment such a flag ships.
-		readOnlyArgs: ['--sandbox'],
-		readOnlyCliEnforced: false,
+		// Read-only is a session-only permission deny list (`--settings`, never
+		// saved). agy applies deny rules in every mode, including the
+		// `--dangerously-skip-permissions` batch runs use, so this is CLI-enforced.
+		// Verified on agy 1.5.16: reads still answer, while shell commands, file
+		// writes inside and outside the workspace, and MCP calls are refused
+		// ("Matches user-configured deny rule"). `--sandbox` is NOT a write fence (a
+		// file-tool write outside the workspace went through), and `--mode plan`
+		// still ran shell commands under skip-permissions.
+		// https://antigravity.google/schemas/v1/settings.json (`permissions`)
+		readOnlyArgs: ['--settings', ANTIGRAVITY_READ_ONLY_SETTINGS],
+		readOnlyCliEnforced: true,
+		// The same deny list with reads denied too: tab naming gets a pure text reply
+		// instead of an agentic run. Appended after any read-only `--settings`, and
+		// agy reads the last one (verified), so this wins where both apply.
+		noToolsArgs: ['--settings', ANTIGRAVITY_NO_TOOLS_SETTINGS],
 		yoloModeArgs: ['--dangerously-skip-permissions'],
+		// `--add-dir` adds a folder to the workspace (repeatable), the root set the
+		// terminal sandbox and workspace rules use. Reads outside the workspace
+		// were already allowed, so it maps to every grant.
+		additionalDirArgs: (dirs) => repeatDirFlag('--add-dir', dirsWithAnyAccess(dirs)),
+		// agy has no raw-stdin prompt (`-p -` sends the literal "-"). Its stdin
+		// input is one NDJSON message per turn, `--input-format stream-json`, which
+		// keeps resume, permissions and models the same as `-p` (verified 1.5.16).
+		// Windows hosts take every prompt this way, so the embedded Maestro system
+		// prompt stays off the 32K command line.
+		stdinPromptArgs: ['--input-format', 'stream-json'],
+		stdinPromptEncoder: (prompt: string) =>
+			`${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`,
 		// No working-directory flag; the CLI takes its workspace from the spawn cwd
 		// (echoed back as `init.cwd`).
 		workingDirArgs: undefined,
@@ -446,23 +655,21 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		modelArgs: (modelId: string) => ['--model', modelId],
 		promptArgs: (prompt: string) => ['-p', prompt],
 		configOptions: [
-			{
-				key: 'model',
-				type: 'text',
-				label: 'Model',
-				description:
-					'Model slug override (e.g., gemini-3.6-flash-high). Leave empty to use the CLI default. Run `agy --help` for the slugs your account can reach.',
-				default: '',
-				argBuilder: (value: string) => (value && value.trim() ? ['--model', value.trim()] : []),
-			},
+			textModelOption(
+				'--model',
+				'Model override (e.g., gemini-4-neon). The picker lists what `agy models` offers your account. An id with an effort suffix (gemini-4-neon-high) still works; a Reasoning Effort set below replaces its suffix. Leave empty to use the CLI default.'
+			),
 			{
 				key: 'effort',
 				type: 'select',
 				label: 'Reasoning Effort',
-				description: 'How much the model should reason before responding.',
-				options: ['', 'low', 'medium', 'high'],
+				description:
+					'How much the model should reason before responding. Each model accepts its own subset (gemini-4-neon and gemini-4-hydrogen go to xhigh; most stop at high); the orchestrators take none.',
+				dynamic: true, // Read from the `agy models` effort suffixes at runtime
+				// Static fallback when discovery has nothing (CLI missing or signed out).
+				options: ['', 'low', 'medium', 'high', 'xhigh'],
 				default: '',
-				argBuilder: (value: string) => (value && value.trim() ? ['--effort', value.trim()] : []),
+				argBuilder: trimmedFlagArgBuilder('--effort'),
 			},
 			{
 				key: 'printTimeout',
@@ -471,16 +678,12 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 				description:
 					'Maximum time a single headless run may take (Go duration, e.g. 30m, 2h). The CLI default of 5m cuts off longer agent runs.',
 				default: '30m',
-				argBuilder: (value: string) =>
-					value && value.trim() ? ['--print-timeout', value.trim()] : [],
+				argBuilder: trimmedFlagArgBuilder('--print-timeout'),
 			},
-			{
-				key: 'contextWindow',
-				type: 'number',
-				label: 'Context Window Size',
-				description: 'Maximum context window size in tokens. Gemini 3.x models expose a 1M window.',
-				default: 1048576,
-			},
+			contextWindowOption(
+				1048576,
+				'Maximum context window size in tokens. Gemini 3.x models expose a 1M window.'
+			),
 		],
 	},
 	{
@@ -491,6 +694,7 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		args: [],
 		batchModePrefix: [],
 		batchModeArgs: ['-y'],
+		skipBatchModeArgsInStandardMode: true,
 		jsonOutputArgs: ['--output-format', 'stream-json'],
 		resumeArgs: (sessionId: string) => ['--resume', sessionId],
 		// Qwen Code (qwen-code v0.19.x) ships a first-class `--approval-mode plan` that denies
@@ -505,23 +709,14 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		modelArgs: (modelId: string) => ['-m', modelId],
 		promptArgs: (prompt: string) => ['-p', prompt],
 		configOptions: [
-			{
-				key: 'model',
-				type: 'text',
-				label: 'Model',
-				description:
-					'Model passed to -m. Qwen Code is multi-provider, so any model id works (e.g. coder-model, qwen3-coder-plus, qwen3.5-plus, or an OpenAI-compatible id like openai/gpt-4o). Leave blank for the account/plan default.',
-				default: '',
-				argBuilder: (value: string) => (value && value.trim() ? ['-m', value.trim()] : []),
-			},
-			{
-				key: 'contextWindow',
-				type: 'number' as const,
-				label: 'Context Window Size',
-				description:
-					'Maximum context window size in tokens. Qwen3-Coder supports a native 256K (262144) context window.',
-				default: 262144,
-			},
+			textModelOption(
+				'-m',
+				'Model passed to -m. Qwen Code is multi-provider, so any model id works (e.g. coder-model, qwen3-coder-plus, qwen3.5-plus, or an OpenAI-compatible id like openai/gpt-4o). Leave blank for the account/plan default.'
+			),
+			contextWindowOption(
+				262144,
+				'Maximum context window size in tokens. Qwen3-Coder supports a native 256K (262144) context window.'
+			),
 		],
 	},
 	{
@@ -532,29 +727,21 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		args: [],
 		batchModePrefix: ['chat'],
 		batchModeArgs: ['-Q', '--yolo'],
+		skipBatchModeArgsInStandardMode: true,
 		yoloModeArgs: ['--yolo'],
 		promptArgs: (prompt: string) => ['-q', prompt],
 		stdinPromptArgs: ['--query-file', '-'],
 		modelArgs: (modelId: string) => ['-m', modelId],
 		imageArgs: (imagePath: string) => ['--image', imagePath],
 		configOptions: [
-			{
-				key: 'model',
-				type: 'text',
-				label: 'Model',
-				description:
-					'Documented Hermes model override (for example, anthropic/claude-sonnet-4-20250514). Leave empty for the CLI default.',
-				default: '',
-				argBuilder: (value: string) => (value.trim() ? ['-m', value.trim()] : []),
-			},
-			{
-				key: 'contextWindow',
-				type: 'number',
-				label: 'Context Window Size',
-				description:
-					'Fallback context window size in tokens until Hermes reports a runtime-specific value.',
-				default: 200000,
-			},
+			textModelOption(
+				'-m',
+				'Documented Hermes model override (for example, anthropic/claude-sonnet-4-20250514). Leave empty for the CLI default.'
+			),
+			contextWindowOption(
+				200000,
+				'Fallback context window size in tokens until Hermes reports a runtime-specific value.'
+			),
 		],
 	},
 	{
@@ -573,23 +760,14 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		modelArgs: (modelId: string) => ['--model', modelId],
 		imageArgs: (imagePath: string) => [`@${imagePath}`],
 		configOptions: [
-			{
-				key: 'model',
-				type: 'text',
-				label: 'Model',
-				description:
-					'Documented Pi model override (for example, claude-sonnet-4.5). Leave empty for the CLI default.',
-				default: '',
-				argBuilder: (value: string) => (value.trim() ? ['--model', value.trim()] : []),
-			},
-			{
-				key: 'contextWindow',
-				type: 'number',
-				label: 'Context Window Size',
-				description:
-					'Fallback context window size in tokens until Pi reports a runtime-specific value.',
-				default: 200000,
-			},
+			textModelOption(
+				'--model',
+				'Documented Pi model override (for example, claude-sonnet-4.5). Leave empty for the CLI default.'
+			),
+			contextWindowOption(
+				200000,
+				'Fallback context window size in tokens until Pi reports a runtime-specific value.'
+			),
 		],
 	},
 	{
@@ -610,89 +788,43 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		modelArgs: (modelId: string) => ['--model', modelId],
 		workingDirArgs: (dir: string) => ['--cwd', dir],
 		imageArgs: (imagePath: string) => [`@${imagePath}`],
-		promptFileArgs: (filePath: string) => [`@${filePath}`],
+		promptFileArgs: (promptFilePath: string) => [`@${promptFilePath}`],
 		configOptions: [
+			textModelOption(
+				'--model',
+				'Fuzzy model override passed to --model (for example, opus, gpt-5.2, or openai/gpt-5.2). Multi-provider; leave empty for the CLI default.'
+			),
 			{
-				key: 'model',
-				type: 'text',
-				label: 'Model',
+				key: 'effort',
+				type: 'select',
+				label: 'Thinking Level',
 				description:
-					'Fuzzy model override passed to --model (for example, opus, gpt-5.2, or openai/gpt-5.2). Multi-provider; leave empty for the CLI default.',
+					'Reasoning level passed to --thinking (off, minimal, low, medium, high, xhigh, max, auto). Leave empty for the CLI default.',
+				options: ['', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto'],
 				default: '',
-				argBuilder: (value: string) => (value && value.trim() ? ['--model', value.trim()] : []),
+				argBuilder: trimmedFlagArgBuilder('--thinking'),
 			},
-			{
-				key: 'contextWindow',
-				type: 'number',
-				label: 'Context Window Size',
-				description:
-					'Fallback context window size in tokens until Oh My Pi reports a runtime-specific value.',
-				default: 200000,
-			},
+			contextWindowOption(
+				200000,
+				'Fallback context window size in tokens until Oh My Pi reports a runtime-specific value.'
+			),
 		],
 	},
+	OPENCODE_DEFINITION,
+	// Kilo (KiloCode) is a fork of OpenCode and shares its whole CLI surface.
 	{
-		id: 'opencode',
-		name: 'OpenCode',
-		binaryName: 'opencode',
-		command: 'opencode',
-		args: [], // Base args (none for OpenCode - batch mode uses 'run' subcommand)
-		// OpenCode CLI argument builders
-		// Batch mode: opencode run --format json [--model provider/model] [--session <id>] [--agent plan] "prompt"
-		// YOLO mode (auto-approve all permissions) is enabled via OPENCODE_CONFIG_CONTENT env var.
-		// This prevents OpenCode from prompting for permission on external_directory access, which would hang in batch mode.
-		batchModePrefix: ['run'], // OpenCode uses 'run' subcommand for batch mode
-		jsonOutputArgs: ['--format', 'json'], // JSON output format
-		resumeArgs: (sessionId: string) => ['--session', sessionId], // Resume with session ID
-		readOnlyArgs: ['--agent', 'plan'], // Read-only/plan mode
-		readOnlyCliEnforced: true, // CLI enforces read-only via --agent plan
-		modelArgs: (modelId: string) => ['--model', modelId], // Model selection (e.g., 'ollama/qwen3:8b')
-		imageArgs: (imagePath: string) => ['-f', imagePath], // Image/file attachment: opencode run -f /path/to/image.png -- "prompt"
-		// Use '--' separator before prompt to prevent yargs from misinterpreting
-		// leading '---' (YAML frontmatter in slash command prompts) as flags (#527)
-		// Default env vars: enable YOLO mode (allow all permissions including external_directory)
-		// Disable the question tool via both methods:
-		// - "question": "deny" in permission block (per OpenCode GitHub issue workaround)
-		// - "question": false in tools block (original approach)
-		// The question tool waits for stdin input which hangs batch mode
-		// Users can override by setting customEnvVars in agent config
+		...OPENCODE_DEFINITION,
+		id: 'kilo',
+		name: 'Kilo',
+		binaryName: 'kilo',
+		command: 'kilo',
 		defaultEnvVars: {
-			OPENCODE_CONFIG_CONTENT:
-				'{"permission":{"*":"allow","external_directory":"allow","question":"deny"},"tools":{"question":false}}',
+			KILO_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
 		},
-		// In read-only mode, keep blanket permission grants to prevent stdin prompts that hang batch mode.
-		// Read-only enforcement comes from --agent plan (readOnlyArgs), not env config.
-		// Keep question tool disabled to prevent stdin hangs in batch mode.
 		readOnlyEnvOverrides: {
-			OPENCODE_CONFIG_CONTENT:
-				'{"permission":{"*":"allow","external_directory":"allow","question":"deny"},"tools":{"question":false}}',
+			KILO_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
 		},
-		// Agent-specific configuration options shown in UI
-		configOptions: [
-			{
-				key: 'model',
-				type: 'text',
-				label: 'Model',
-				description:
-					'Model to use (e.g., "ollama/qwen3:8b", "anthropic/claude-sonnet-4-20250514"). Leave empty for default.',
-				default: '', // Empty string means use OpenCode's default model
-				argBuilder: (value: string) => {
-					// Only add --model arg if a model is specified
-					if (value && value.trim()) {
-						return ['--model', value.trim()];
-					}
-					return [];
-				},
-			},
-			{
-				key: 'contextWindow',
-				type: 'number',
-				label: 'Context Window Size',
-				description:
-					'Maximum context window size in tokens. Required for context usage display. Varies by model (e.g., 400000 for Claude/GPT-5.2, 128000 for GPT-4o).',
-				default: 128000, // Default for common models (GPT-4, etc.)
-			},
-		],
+		configOptions: OPENCODE_DEFINITION.configOptions?.map((opt) => ({ ...opt })),
 	},
 	{
 		id: 'factory-droid',
@@ -707,6 +839,7 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// Always skip permissions in batch mode (like Claude Code's --dangerously-skip-permissions)
 		// Maestro requires full access to work properly
 		batchModeArgs: ['--skip-permissions-unsafe'],
+		skipBatchModeArgsInStandardMode: true,
 
 		// JSON output for parsing
 		jsonOutputArgs: ['-o', 'stream-json'],
@@ -759,7 +892,7 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 					'gemini-3-pro-preview',
 				],
 				default: '', // Empty = use droid's default
-				argBuilder: (value: string) => (value && value.trim() ? ['-m', value.trim()] : []),
+				argBuilder: trimmedFlagArgBuilder('-m'),
 			},
 			{
 				key: 'reasoningEffort',
@@ -768,15 +901,9 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 				description: 'How much the model should reason before responding',
 				options: ['', 'low', 'medium', 'high'],
 				default: '', // Empty = use droid's default reasoning
-				argBuilder: (value: string) => (value && value.trim() ? ['-r', value.trim()] : []),
+				argBuilder: trimmedFlagArgBuilder('-r'),
 			},
-			{
-				key: 'contextWindow',
-				type: 'number',
-				label: 'Context Window Size',
-				description: 'Maximum context window in tokens (for UI display)',
-				default: 200000,
-			},
+			contextWindowOption(200000, 'Maximum context window in tokens (for UI display)'),
 		],
 	},
 	{
@@ -821,28 +948,14 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// Experimental/screen-reader are user preferences rather than agent
 		// config and can be set via Custom CLI Args if needed.
 		configOptions: [
-			{
-				key: 'model',
-				type: 'text',
-				label: 'Model',
-				description:
-					'Model to use. Pickable from models.dev catalog or type a custom model name. Leave empty for default.',
-				default: '', // Empty = use Copilot's default model
-				argBuilder: (value: string) => {
-					if (value && value.trim()) {
-						return ['--model', value.trim()];
-					}
-					return [];
-				},
-			},
-			{
-				key: 'contextWindow',
-				type: 'number',
-				label: 'Context Window Size',
-				description:
-					'Maximum context window size in tokens. Required for context usage display. Varies by model.',
-				default: 200000, // Default for Claude/GPT-5 models
-			},
+			textModelOption(
+				'--model',
+				'Model to use. Pickable from models.dev catalog or type a custom model name. Leave empty for default.'
+			),
+			contextWindowOption(
+				200000,
+				'Maximum context window size in tokens. Required for context usage display. Varies by model.'
+			),
 			{
 				key: 'reasoningEffort',
 				type: 'select',
@@ -852,8 +965,7 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 					'Leave empty to use the model default. Non-reasoning models ignore this flag.',
 				options: ['', 'low', 'medium', 'high', 'xhigh'],
 				default: '',
-				argBuilder: (value: string) =>
-					value && value.trim() ? ['--reasoning-effort', value.trim()] : [],
+				argBuilder: trimmedFlagArgBuilder('--reasoning-effort'),
 			},
 		],
 	},
@@ -863,15 +975,15 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		binaryName: 'grok',
 		command: 'grok',
 		args: [], // Base args for interactive mode (default grok TUI)
-		requiresPty: false, // Batch mode (-p/--single) works over plain pipes
+		requiresPty: false, // Headless prompt-file turns work over plain pipes
 		// Known limitation: like Codex, Maestro drives grok in batch mode only
-		// (-p/--single per turn, --resume to chain turns). There is no interactive
+		// (--prompt-file per turn, --resume to chain turns). There is no interactive
 		// PTY integration - the grok TUI is not wired into Maestro's terminal
 		// (capabilities: requiresPromptToStart: true).
 		//
-		// Grok CLI argument builders (verified against `grok --help` v0.2.93)
-		// Batch mode: grok --cwd <dir> -p "prompt" --output-format streaming-json --always-approve
-		batchModePrefix: [], // No subcommand needed; -p/--single triggers headless mode
+		// Legacy flags were checked against v0.2.93; prompt-file syntax follows the
+		// pinned grok source (`--prompt-file <path>` per turn), pending binary qualification.
+		batchModePrefix: [], // No subcommand needed; --prompt-file selects headless input
 		// YOLO required by Maestro, mirroring Claude Code's --dangerously-skip-permissions.
 		// --always-approve (boolean auto-approve), NOT ['--permission-mode',
 		// 'bypassPermissions'], for two reasons (same pattern as Copilot's --allow-all):
@@ -885,8 +997,19 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		//    boolean flag dedups cleanly.
 		// Keep batchModeArgs === yoloModeArgs so the CLI read-only filter strips it.
 		batchModeArgs: ['--always-approve'],
+		skipBatchModeArgsInStandardMode: true,
 		jsonOutputArgs: ['--output-format', 'streaming-json'], // JSONL event stream on stdout
+		// --json-schema implies --output-format json, so it is a utility-turn
+		// candidate only; --rules and --system-prompt-override are not emitted
+		// either (GROK_CAPABILITY_EVIDENCE.flagDecisions).
 		promptArgs: (prompt: string) => ['-p', prompt], // Single-turn headless prompt
+		// The shared planner selects this ahead of argv/stdin on every host.
+		// Lowercase .json ACP text blocks preserve whitespace; plain files trim it.
+		promptFile: {
+			format: 'acp-json',
+			exclusivePromptFlags: ['-p', '--single', '--prompt-json', '--prompt-file'],
+		},
+		promptFileArgs: (filePath: string) => ['--prompt-file', filePath],
 		resumeArgs: (sessionId: string) => ['--resume', sessionId], // Resume by session UUID
 		// Plan mode alone is not enough for non-interactive read-only runs:
 		// headless grok answers every permission prompt with "cancelled" (there
@@ -898,7 +1021,18 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// grep/list_dir. Deny rules take precedence over plan mode's read-only
 		// auto-allow, so read-only shell commands are lost too - the cost of a
 		// turn that always survives (verified live on grok 1.0.5).
+		// None of this is a filesystem sandbox. 1.0.70's built-in `--sandbox
+		// read-only` is one, but is deliberately absent: a session keeps the
+		// profile it started with and grok refuses a resume that names another,
+		// so it would break switching a tab between read-only and the other
+		// modes (GROK_CAPABILITY_EVIDENCE.flagDecisions).
 		readOnlyArgs: ['--permission-mode', 'plan', '--deny', 'Bash(*)'],
+		// Inherited vendor configuration off: a default, so a user's
+		// own per-agent var can opt a cell back in, and a read-only override, so
+		// a read-only turn never runs with Claude's or Cursor's hooks, MCP
+		// servers or skills whatever the user set.
+		defaultEnvVars: { ...GROK_COMPAT_ISOLATION_ENV_VARS },
+		readOnlyEnvOverrides: { ...GROK_COMPAT_ISOLATION_ENV_VARS },
 		readOnlyCliEnforced: true, // CLI enforces read-only via --permission-mode plan + --deny
 		// No noToolsArgs (tab naming falls back to the same graceful path as
 		// Codex/Copilot: batch mode + readOnlyArgs). Verified live on v0.2.93:
@@ -910,61 +1044,39 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// Do not add noToolsArgs unless grok ships a verified all-off flag.
 		yoloModeArgs: ['--always-approve'],
 		workingDirArgs: (dir: string) => ['--cwd', dir], // Set working directory
-		// No attachment flag. `--prompt-json` takes inline base64 image blocks but
-		// only as one argv string (a screenshot overruns ARG_MAX) and conflicts
-		// with -p, so the image path rides in the prompt and `read_file` opens it.
+		// Intentionally no additionalDirArgs: --cwd selects the workspace and
+		// --allow/--deny control tool approval, neither grants additional roots.
+		// GROK_DIRECTORY_GRANT_SUPPORT records the unqualified CLI mechanism and
+		// unsupported ACP resume roots separately from the false public capability.
+		// The launch planner refuses explicit grants; never substitute prompt paths.
+		// Legacy path-mention builder. Explicit file plans require admitted ACP
+		// image blocks and refuse without them; they never fall back to tool reads.
 		imagePromptBuilder: plainPathImagePrompt,
 		// modelArgs and configOptions.model.argBuilder both emit -m; trim both
 		// so desktop spawn and settings UI stay aligned.
-		modelArgs: (modelId: string) => {
-			const trimmed = modelId.trim();
-			return trimmed ? ['-m', trimmed] : [];
-		},
+		modelArgs: trimmedFlagArgBuilder('-m'),
 		// Agent-specific configuration options shown in UI
 		configOptions: [
-			{
-				key: 'model',
-				type: 'select',
-				label: 'Model',
-				description:
-					'Model to use (see `grok models`). Leave empty for the default model (grok-4.5).',
-				dynamic: true, // Discovered from ~/.grok/models_cache.json (or `grok models`) at runtime
-				// Static fallback used when ~/.grok/models_cache.json hasn't been
-				// written yet and the CLI is unreachable, so the dropdown still renders.
-				options: ['', 'grok-4.5', 'grok-composer-2.5-fast'],
-				default: '', // Empty = use grok's default model (grok-4.5)
-				argBuilder: (value: string) => {
-					if (value && value.trim()) {
-						return ['-m', value.trim()];
-					}
-					return [];
-				},
-			},
+			textModelOption(
+				'-m',
+				'Model from the selected account catalog. Leave empty to inherit the CLI default; unavailable discovery keeps an explicit selection.'
+			),
 			{
 				key: 'reasoningEffort',
-				type: 'select',
+				type: 'text',
 				label: 'Reasoning Effort',
 				description:
-					"How much the model should reason before responding. Leave empty for the model default (high). Note: 'none' is model-dependent - the default model (grok-4.5) rejects it; grok-composer-2.5-fast accepts it.",
-				// Accepted values discovered empirically from grok v0.2.93: a bogus value
-				// errors with "Use none, minimal, low, medium, high, xhigh, max, or a
-				// model menu option id". Live runs confirmed all seven work on
-				// grok-composer-2.5-fast; grok-4.5 rejects 'none' server-side
-				// (HTTP 400 "This model does not support reasoning_effort value none")
-				// but accepts the other six.
-				options: ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+					'Leave empty to inherit the selected model default. Effort levels depend on its advertised menu; none requires verified support for the selected model.',
+				// Final composition validates model and effort together, after custom
+				// arguments are joined. A scalar builder cannot authorize none or
+				// detect a conflicting native alias on its own.
 				default: '',
-				argBuilder: (value: string) =>
-					value && value.trim() ? ['--reasoning-effort', value.trim()] : [],
+				argBuilder: trimmedFlagArgBuilder('--reasoning-effort'),
 			},
-			{
-				key: 'contextWindow',
-				type: 'number',
-				label: 'Context Window Size',
-				description:
-					'Maximum context window size in tokens. 500000 for grok-4.5, 200000 for grok-composer-2.5-fast.',
-				default: 500000, // Matches DEFAULT_CONTEXT_WINDOWS grok entry (grok-4.5)
-			},
+			contextWindowOption(
+				0,
+				'Context window override for the selected model. Leave at 0 when unknown.'
+			),
 		],
 	},
 ];

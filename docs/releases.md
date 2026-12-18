@@ -14,31 +14,59 @@ Maestro can update itself automatically! This feature was introduced in **v0.8.7
 
 ---
 
-## v1.0.x - Press Run
+## v1.0.x - Security Release
 
-**Latest: v1.0.2** | Released October 21, 2026
+**Latest: v1.0.6** | Released December 17, 2026
 
-# 1.0.2 Highlights
+# 1.0.6 Highlights
 
-▶️ **Shell blocks in an agent's reply have a Run button.** When an agent answers with a `bash`, `sh`, `zsh`, or `console` block, click Run beside the copy button and the command runs exactly as if you had typed it after `!`, with the same card, working directory, and recall history. Alt-click drops it into the composer in command mode so you can edit it first, and hovering the button shows the full command line. A block written as a terminal session runs only its `$` lines, so sample output is never executed.
+🔒 **Web Login now answers only to your desktop, and updates come only from Maestro's own releases.** If you share Maestro over Web Login, a signed-in browser could switch the sign-in off for everyone after it, and the updater would follow a crafted release name to files outside Maestro's repository. Both are closed: only the desktop app and `maestro-cli` can turn Web Login on or off, and the updater accepts nothing but a real Maestro release. Every path needed a browser that had already signed in, so update at your convenience. Thanks to [Qedix by Qohere](https://qedix.qohere.ai) ([@qedix](https://github.com/qedix)) for the private report; details are in [GHSA-q974-v6m6-26gp](https://github.com/RunMaestro/Maestro/security/advisories/GHSA-q974-v6m6-26gp).
 
-📊 **Re-reading your usage history no longer freezes the app.** When an update changes how tokens or cost are counted, Maestro reads your session history again once, and that work now happens off the window's thread. A progress window shows transcripts done, data left, and time remaining. Continue in background shrinks it to a corner card, progress is saved as it goes so a quit picks up where it stopped, Show Usage Data Scan Progress in the command palette brings it back, and `maestro-cli stats-indexing --wait` follows it from a terminal.
+📡 **Remote Control keeps one address, even across restarts.** Turn on **Stable Link** in the LIVE panel and you get one free link through runmaestro.ai that follows your tunnel to its new address every time, with no Cloudflare account or domain. Save it to the Home Screen on an iPad or iPhone once and it keeps working. Prefer your own hostname? Point Remote Control at your own Cloudflare tunnel under **Use your own domain**. And if Remote Control was on when you quit or updated, it now comes back with Live mode instead of showing as off.
 
-🗺️ **The Cue Pipeline Graph groups pipelines by agent.** All Pipelines files each pipeline under the agent that owns it and draws a labeled box around each agent's cards, and Arrange packs every agent's cards into one tidy cluster. The pipeline picker is one filterable list with Pipelines and Agents sections: pick an agent to see only the pipelines it belongs to, with a back crumb when you open one of them. Escape in the picker clears the filter first instead of closing the whole Cue window.
+✂️ **Cmd+D edits every match at once, in every text field** (Ctrl+D on Windows and Linux). Press it to select the word under the cursor, again to add the next match, then type to change them all together; Cmd+Shift+D adds the previous match. It works in the message box, Group Chat, the Prompt Composer, Auto Run and Memory documents, the file editor, and every field in Settings, Cue, and the wizards. Without a selection, Cmd+Shift+D still opens the Git diff.
 
-🧙 **Both wizards draw everything the chat draws.** Mermaid diagrams, SVG, images, and math in a wizard reply render the same way they do in an agent's tab, so asking the wizard for a mockup or a flow diagram gets you a picture instead of raw source.
+✏️ **Every unsent draft, across every agent, in one place.** **Draft Messages** (main menu or the command palette) lists the text you left typed in any tab. Edit a draft inline, pick several, and send or delete them together after one confirmation. Bind it a shortcut in Settings > Shortcuts, or drive it with `maestro-cli drafts list | edit | send | delete`.
 
-## Also in 1.0.2
+📱 **Maestro on a tablet feels like an app.** Swipe in from a screen edge to open the Left Bar or Right Bar at any width, and swipe an open panel back to close it. Swipe left and right to page image lightboxes, History details, table rows, calendar months, tour steps, and the media queue. Panel widths and modal sizes you set in a browser now stay with that device instead of fighting the desktop's, the Right Bar grip works on an iPad, and an upright iPad opens one side panel at a time.
 
-- 🧊 **An Auto Run folder that holds a project checkout no longer stalls Maestro.** On Windows the window could go Not Responding for minutes while it watched every file in `node_modules`, and READMEs from dependency folders no longer show up as playbooks.
-- 🗑️ **Close a whole tab group** from its chip menu or with Close Tab Group in the command palette. It asks first, and closed AI tabs can be reopened like any other.
-- ✏️ **Rename Tab Group** is now the label on the group chip menu, matching the command palette, and it has its own bindable shortcut that renames the active group directly.
-- 🚪 **Closing an agent's last file, browser, or terminal tab lands you on a fresh chat**, instead of an empty tab strip or a conversation you never opened.
-- 🖥️ **Resumed Claude conversations in TUI mode keep your prompt intact.** A prompt could sit unsent in Claude's editor and later go out with `/quit` glued to its end, which then failed the next turn.
-- 🗄️ **`maestro-cli group-chat archive`** archives a group chat (or restores it with `--restore`), the same as the Archive action in the Left Bar.
+## Also in 1.0.6
+
+- 🔑 **Signing in to Codex again no longer signs you out.** When a Codex run failed on sign-in (for example a Cue run that started while you were signed out), the re-auth dialog started a new login at once, and that login deleted the sign-in you had just made. Maestro now checks first: if your Codex account is already signed in, no login starts and **Resume** re-runs what failed.
+- 📏 **The tab bar shows where you are when tabs overflow.** A thin accent line along the bottom of the tab strip spans the visible part and sits where the view sits, so a gap at either end tells you tabs are hidden on that side. Before, tabs just slid out of sight under the search and + buttons with no sign they were there.
+- 🚪 **Closing the main window asks first while agents are working.** Closing it stops every running agent (on macOS too, even though the app stays in the dock), so it now shows the same busy-agent confirmation as quitting. A new switch, Settings > General > **Quit Confirmation**, turns the dialog off if you would rather quit at once.
+- 🪟 **Modals keep the size you gave them.** Shrinking the Maestro window used to save the squeezed size of any open resizable modal, so it stayed small after the window grew back. Now only dragging a modal's edge saves its size.
+- 🛡️ **Claude's cyber-safeguard refusals are no longer silent.** When Claude refuses a request on cyber-safety grounds, the turn now shows a notice that says so, with your account's Cyber Verification Program status as Claude reported it and the link to apply. Before, the turn just stopped with no reply.
+- 🟤 **Maesbro, a new dark theme.** Warm espresso browns with a copper accent, plus a matching Maesbro font preset (Avenir Next, Charter, SF Mono) in Settings > Display.
+- ⏸️ **Suspend and resume whole Cue pipelines.** The Pipeline List has a Suspend / Resume button on each row, can group pipelines by owning agent or Left Bar group, and each group has Suspend all / Resume all. A suspended pipeline keeps its settings and shows as Suspended. `maestro-cli cue suspend` and `cue resume` take pipeline names, `--agent`, or `--group`, and work with the app closed.
+- 🧠 **Maestro no longer runs out of memory at launch or on send in a big repo.** Each agent run recorded every changed file and the full prompt, so a few runs over a large or generated tree could grow the run history to hundreds of MB and crash Maestro on startup or when you sent a message. Entries are now capped, oversized history is shrunk once at launch, and prompts sent from `maestro-cli` have secrets redacted like the desktop's.
+- ⌨️ **Cmd+Shift+[ and ] switch tabs in every tabbed window, on every platform.** On Windows and Linux, Ctrl+Shift+[ / ] did nothing in Settings, Cue, Symphony, the Marketplace, the Usage Dashboard, Auto Run, and the wizard, and the Execution Queue's Current Agent / All Agents toggle had stopped responding. They all work now, the Agent Run Dashboard, Pianola, Merge Session, and File Search gained the shortcut, and a window opened on top takes the keys until it closes.
+- 👕 **Maestro's links in one row, plus the swag shop.** Settings > About now has pills for the website, Discord, docs, privacy policy, and the new swag shop, matching the About modal icons. Each link shows what it opens on hover, the swag shop has its own command palette entry, and the Standing Ovation modal has a swag button beside Share and Leaderboard.
+- 💲 **Cost totals are corrected.** Codex counted reasoning tokens twice, overstating output tokens and cost, and counted some usage updates twice. Claude session costs cached under the old one-hour cache-write pricing are recalculated too.
+- ⚡ **No more stalls after a crash.** Relaunching right after a crash used to freeze Maestro for several seconds at startup, and again on the next agent start, while it waited out a stale lock. It now sees the old process is gone and carries on.
+- 📝 **Maestro keeps a log file on macOS and Linux too.** It used to be on only on Windows, so a crash elsewhere left nothing to diagnose after relaunch. Logs are kept for 7 days.
+- ⭐ **Starred Sessions stay in the Left Bar under the unread filter** when **Show starred tabs when filtering by unread** is on. Before, that setting only kept starred tabs in the tab strip and the whole section vanished; arrow keys and agent cycling now follow it too.
+- 🧭 **The keyboard now goes where the unread filter shows.** Arrow keys no longer land on hidden agents or bookmarks and no longer skip visible group chats, snoozing or closing a tab never lands you on a hidden one, Opt+Cmd+number slots no longer count a hidden Bookmarks section, and the collapsed Left Bar keeps a folded parent visible when its worktree is the active agent.
+- 🧩 **Cue says why it is off.** If a Release Candidate upgraded Cue's database and you went back to stable, Cue used to look on with nothing running. The Cue dashboard and `maestro-cli cue status` now explain why and what to do, and your newer data is left alone. `maestro-cli cue list` also no longer stalls the app on a large Cue history.
+- 🔐 **Codex agents get a Cyber Access setting.** New Agent and Edit Agent offer Codex default, Standard, Daybreak Blue, and Daybreak Red (also `--cyber-access-program` on `maestro-cli create-agent` and `update-agent`). Model pickers hide models that cannot run with your choice, warnings name the cause and the fix, and access refusals no longer tell you to sign in again.
+- ℹ️ **About Maestro in the macOS app menu opens Maestro's own About window** instead of the generic Electron panel.
+- 🔙 **Back and forward in a file preview render markdown again.** Going back to a markdown file from a linked text file showed it as plain text; it now renders as markdown.
+- 💊 **Queued message cards stay readable when narrow.** The model and effort pills now step aside, then drop one at a time, instead of the Force Send button and icons painting over them, in the chat's queue and in the Execution Queue.
+- 📂 **Huge Auto Run folders stay responsive.** A folder with more than 1,000 documents lists the first 1,000 and shows a warning explaining why the rest are missing, instead of reading every file back on each refresh.
+- 🔌 **A failed SSH check no longer marks a provider as not installed.** When the remote check itself fails (a host key problem, a missing shell), Maestro reports that error instead of claiming the CLI is missing, and refresh diagnostics show the PATH and lookup that detection really used.
+- 🐧 **Linux package updates explain themselves when they cannot get root.** Instead of "Command sudo exited with code 1", Maestro says why, where the downloaded package is, and the command to install it by hand.
+- 🐚 **Agents can run a shell command in your chat from `maestro-cli`.** `dispatch --shell` runs it in an AI tab as the same command card you get from `!` mode, `shell read` returns the output and exit code (`--wait` blocks until it ends), and `shell stop` is the card's Stop button. A background run does not move your view or scroll position.
+- 🧹 **OpenCode agents share one background server.** Each OpenCode tab used to start its own server and keep it running until you quit; tabs with the same configuration now share one.
+- ⏳ **Quit when idle can leave Auto Runs to resume.** With **Resume Auto Runs** checked, Quit when idle now waits only for agent replies, terminal tasks, Cue runs, and group chats, then saves your Auto Runs and quits; they pick up where they left off on the next launch. Unchecked, it still waits for every Auto Run to finish. The dialog explains each choice and the status pill says which wait is armed.
+- 💬 **The message box toolbar wraps instead of overlapping.** In a narrow main panel, the model and effort pills no longer paint under the History and Full Access toggles; the toggles move to a second line.
+- 🔎 **The Plugins filter shows only categories with something in them**, and each pill shows how many extensions it holds under your current search.
 
 ### Previous Releases in this Series
 
+- **v1.0.5** (December 12, 2026) - Margin Notes
+- **v1.0.4** (November 21, 2026) - Red Pen
+- **v1.0.3** (November 12, 2026) - Right on Cue
+- **v1.0.2** (October 21, 2026) - Press Run
 - **v1.0.1** (October 20, 2026) - Full Orchestra
 - **v1.0.0** (October 9, 2026) - Full Orchestra
 
@@ -473,55 +501,6 @@ Plus the pre-release ALPHA...
 - Added expand/collapse all buttons to process tree header 🌳
 - Support synopsis process type in process tree parsing 🔍
 - Renamed "No Group" to "UNGROUPED" for better clarity ✨
-
-### Previous Releases in this Series
-
-- **v0.3.0** (November 30, 2025) - Tab Support Release
-
----
-
-## v0.2.x
-
-**Latest: v0.2.3** | Released November 29, 2025
-
-• Enhanced mobile web interface with session sync and history panel 📱
-• Added ThinkingStatusPill showing real-time token counts and elapsed time ⏱️
-• Implemented task count badges and session deduplication for batch runner 📊
-• Added TTS stop control and improved voice synthesis compatibility 🔊
-• Created image lightbox with navigation, clipboard, and delete features 🖼️
-• Fixed UI bugs in search, auto-scroll, and sidebar interactions 🐛
-• Added global Claude stats with streaming updates across projects 📈
-• Improved markdown checkbox styling and collapsed palette hover UX ✨
-• Enhanced scratchpad with search, image paste, and attachment support 🔍
-• Added splash screen with logo and progress bar during startup 🎨
-
-### Previous Releases in this Series
-
-- **v0.2.2** (November 29, 2025)
-- **v0.2.1** (November 28, 2025)
-- **v0.2.0** (November 28, 2025) - Web Remote Release
-
----
-
-## v0.1.x
-
-**Latest: v0.1.6** | Released November 27, 2025
-
-• Added template variables for dynamic AI command customization 🎯
-• Implemented session bookmarking with star icons and dedicated section ⭐
-• Enhanced Git Log Viewer with smarter date formatting 📅
-• Improved GitHub release workflow to handle partial failures gracefully 🔧
-• Added collapsible template documentation in AI Commands panel 📚
-• Updated default commit command with session ID traceability 🔍
-• Added tag indicators for custom-named sessions visually 🏷️
-• Improved Git Log search UX with better focus handling 🎨
-• Fixed input placeholder spacing for better readability 📝
-• Updated documentation with new features and template references 📖
-
-### Previous Releases in this Series
-
-- **v0.1.5** (November 27, 2025)
-- **v0.1.4** (November 27, 2025)
 
 ---
 

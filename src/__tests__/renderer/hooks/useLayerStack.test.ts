@@ -8,7 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
 import { renderHook, act } from '@testing-library/react';
-import { useLayerStack } from '../../../renderer/hooks';
+import { useLayerStack } from '../../../renderer/hooks/ui/useLayerStack';
 import { ModalLayer, OverlayLayer } from '../../../renderer/types/layer';
 
 describe('useLayerStack', () => {
@@ -728,6 +728,47 @@ describe('useLayerStack', () => {
 			expect(closed!).toBe(false);
 		});
 
+		it('skips a passive layer when asked, so a floating HUD is never what closes', async () => {
+			const { result } = renderHook(() => useLayerStack());
+			const modal = vi.fn();
+			const hud = vi.fn();
+
+			act(() => {
+				result.current.registerLayer(createModalLayer({ priority: 100, onEscape: modal }));
+				result.current.registerLayer(
+					createOverlayLayer({ priority: 900, blocksAppShortcuts: false, onEscape: hud })
+				);
+			});
+
+			let closed: boolean;
+			await act(async () => {
+				closed = await result.current.closeTopLayer({ skipPassive: true });
+			});
+
+			expect(closed!).toBe(true);
+			expect(modal).toHaveBeenCalledTimes(1);
+			expect(hud).not.toHaveBeenCalled();
+		});
+
+		it('reports nothing closed when only passive layers are open', async () => {
+			const { result } = renderHook(() => useLayerStack());
+			const hud = vi.fn();
+
+			act(() => {
+				result.current.registerLayer(
+					createOverlayLayer({ blocksAppShortcuts: false, onEscape: hud })
+				);
+			});
+
+			let closed: boolean;
+			await act(async () => {
+				closed = await result.current.closeTopLayer({ skipPassive: true });
+			});
+
+			expect(closed!).toBe(false);
+			expect(hud).not.toHaveBeenCalled();
+		});
+
 		it('should call the escape handler of the top layer', async () => {
 			const { result } = renderHook(() => useLayerStack());
 			const handler = vi.fn();
@@ -1421,6 +1462,52 @@ describe('useLayerStack', () => {
 
 			expect(result1.current.layerCount).toBe(1);
 			expect(result2.current.layerCount).toBe(2);
+		});
+	});
+
+	describe('callback identity stability', () => {
+		it('keeps all method identities stable across registerLayer and unregisterLayer', () => {
+			const { result } = renderHook(() => useLayerStack());
+			const initial = {
+				registerLayer: result.current.registerLayer,
+				unregisterLayer: result.current.unregisterLayer,
+				updateLayerHandler: result.current.updateLayerHandler,
+				getTopLayer: result.current.getTopLayer,
+				closeTopLayer: result.current.closeTopLayer,
+				getLayers: result.current.getLayers,
+				hasOpenLayers: result.current.hasOpenLayers,
+				hasOpenModal: result.current.hasOpenModal,
+			};
+
+			let id = '';
+			act(() => {
+				id = result.current.registerLayer(createModalLayer({ ariaLabel: 'Stable' }));
+			});
+
+			expect(result.current.layerCount).toBe(1);
+			expect(result.current.registerLayer).toBe(initial.registerLayer);
+			expect(result.current.unregisterLayer).toBe(initial.unregisterLayer);
+			expect(result.current.updateLayerHandler).toBe(initial.updateLayerHandler);
+			expect(result.current.getTopLayer).toBe(initial.getTopLayer);
+			expect(result.current.closeTopLayer).toBe(initial.closeTopLayer);
+			expect(result.current.getLayers).toBe(initial.getLayers);
+			expect(result.current.hasOpenLayers).toBe(initial.hasOpenLayers);
+			expect(result.current.hasOpenModal).toBe(initial.hasOpenModal);
+			expect(initial.getTopLayer()?.id).toBe(id);
+			expect(initial.hasOpenModal()).toBe(true);
+
+			act(() => {
+				result.current.unregisterLayer(id);
+			});
+
+			expect(result.current.layerCount).toBe(0);
+			expect(result.current.getTopLayer).toBe(initial.getTopLayer);
+			expect(result.current.closeTopLayer).toBe(initial.closeTopLayer);
+			expect(result.current.getLayers).toBe(initial.getLayers);
+			expect(result.current.hasOpenLayers).toBe(initial.hasOpenLayers);
+			expect(result.current.hasOpenModal).toBe(initial.hasOpenModal);
+			expect(initial.getTopLayer()).toBeUndefined();
+			expect(initial.hasOpenModal()).toBe(false);
 		});
 	});
 });

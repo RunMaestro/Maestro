@@ -36,66 +36,19 @@
  * feed displays.
  */
 
-import { useEffect } from 'react';
-import { useThoughtStreamStore } from '../../../stores/thoughtStreamStore';
+import { captureToolActivity } from '../../../stores/thoughtStreamStore';
 import { parseSessionId } from '../../../utils/sessionIdParser';
-import { describeToolActivity, describeToolActivityStatus } from '../../../utils/toolActivityLabel';
 import { AUTO_RUN_SESSION_TYPES } from './useThoughtStreamCaptureListener';
-import { useOwnedSessionGate } from './useOwnedSessionGate';
-
-/** The tool lifecycle payload, as providers deliver it over IPC. */
-interface ToolEventState {
-	input?: unknown;
-}
+import { useOwnedProcessEvent } from './useOwnedSessionGate';
 
 export function useThoughtStreamToolListener(): void {
-	const ownedGate = useOwnedSessionGate();
+	useOwnedProcessEvent('onToolExecution', (sessionId: string, toolEvent) => {
+		const parsed = parseSessionId(sessionId);
+		// Auto Run only - see AUTO_RUN_SESSION_TYPES. Adding a new Auto Run
+		// spawn shape means adding its type there, once, for both listeners.
+		if (!AUTO_RUN_SESSION_TYPES.has(parsed.type)) return;
 
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onToolExecution?.(
-			(
-				sessionId: string,
-				toolEvent: {
-					toolName: string;
-					state?: unknown;
-					timestamp: number;
-					toolCallId?: string;
-				}
-			) => {
-				// Window scoping: ignore agents this window doesn't own (broadcast events).
-				if (!ownedGate.current?.(sessionId)) return;
-
-				const parsed = parseSessionId(sessionId);
-				// Auto Run only - see AUTO_RUN_SESSION_TYPES. Adding a new Auto Run
-				// spawn shape means adding its type there, once, for both listeners.
-				if (!AUTO_RUN_SESSION_TYPES.has(parsed.type)) return;
-
-				// Interactive tabs carry a real tabId; batch/synopsis spawns don't, so
-				// fall back to the full streaming id to keep parallel spawns distinct.
-				// This mirrors the thinking listener exactly, so a tool call and the
-				// reasoning around it land on the SAME timeline under the same tab key
-				// - which is what lets the feed interleave them.
-				const tabId = parsed.tabId ?? parsed.actualSessionId;
-
-				const state = (toolEvent.state ?? undefined) as ToolEventState | undefined;
-				useThoughtStreamStore.getState().appendToolActivity(parsed.baseSessionId, tabId, {
-					toolName: toolEvent.toolName,
-					label: describeToolActivity(toolEvent.toolName, state?.input),
-					// The whole payload, not just its `status` word: Codex reports a
-					// failed shell command as `completed` and hides the failure in
-					// `exit_code`, and a check mark beside a broken build is the one
-					// thing this feed exists to not do.
-					status: describeToolActivityStatus(state),
-					toolCallId: toolEvent.toolCallId,
-					// Use the provider's own timestamp so a call's position on the
-					// timeline reflects when it happened, not when we processed it.
-					timestamp: toolEvent.timestamp,
-				});
-			}
-		);
-
-		return () => {
-			unsubscribe?.();
-		};
-	}, [ownedGate]);
+		const tabId = parsed.tabId ?? parsed.actualSessionId;
+		captureToolActivity(parsed.baseSessionId, tabId, toolEvent);
+	});
 }

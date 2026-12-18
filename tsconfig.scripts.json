@@ -21,5 +21,9 @@
 	// The ambient module declarations ride along: a script that reaches a
 	// main-process module which imports an untyped package needs them too.
 	"include": ["scripts/**/*.ts", "src/types/**/*.d.ts"],
-	"exclude": ["node_modules", "dist", "release"]
+	// The Grok qualification harness came from rc, which never type-checked it.
+	// It imports renderer modules (contextExtractor reaches the renderer stores,
+	// WizardContext.tsx, tokenCounter's import.meta), which this Node config
+	// cannot check without DOM, JSX and ESM settings. With those it is clean.
+	"exclude": ["node_modules", "dist", "release", "scripts/grok-qualification/**"]
 }

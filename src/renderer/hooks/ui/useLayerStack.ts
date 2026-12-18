@@ -8,8 +8,9 @@
  * - Update handlers without re-registration (performance optimization)
  */
 
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { Layer, LayerInput } from '../../types/layer';
+import { generateId } from '../../utils/ids';
 import { logger } from '../../utils/logger';
 
 /**
@@ -28,13 +29,6 @@ declare global {
 			};
 		};
 	}
-}
-
-/**
- * Generate a simple unique ID
- */
-function generateId(): string {
-	return `layer-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 }
 
 /**
@@ -71,9 +65,13 @@ export interface LayerStackAPI {
 	/**
 	 * Close the topmost layer by calling its Escape handler
 	 * Respects onBeforeClose for modals
+	 *
+	 * `skipPassive` closes the topmost layer that owns the keyboard instead,
+	 * passing over panels that declared `blocksAppShortcuts: false` (the Voice
+	 * HUD): a spoken "close that" means the modal, never the surface listening.
 	 * @returns true if layer was closed, false if close was prevented
 	 */
-	closeTopLayer: () => Promise<boolean>;
+	closeTopLayer: (options?: { skipPassive?: boolean }) => Promise<boolean>;
 
 	/**
 	 * Get all layers in priority order (highest priority last)
@@ -111,6 +109,11 @@ export interface LayerStackAPI {
 	 * @returns Number of registered layers
 	 */
 	layerCount: number;
+
+	/**
+	 * Current ordered layer snapshot (reactive state for provider).
+	 */
+	layers: readonly Layer[];
 }
 
 /**
@@ -131,6 +134,11 @@ function blocksAppShortcuts(layer: Layer): boolean {
 export function useLayerStack(): LayerStackAPI {
 	// State for all registered layers, sorted by priority
 	const [layers, setLayers] = useState<Layer[]>([]);
+
+	// Mirror layers in a ref so read/close callbacks keep stable identities
+	// across modal open/close transitions and never invalidate LayerStackContext.
+	const layersRef = useRef<Layer[]>(layers);
+	layersRef.current = layers;
 
 	// Ref map to store handler functions without triggering re-renders
 	// Key: layer id, Value: current Escape handler
@@ -153,7 +161,7 @@ export function useLayerStack(): LayerStackAPI {
 	 * Register a new layer in the stack
 	 */
 	const registerLayer = useCallback((layer: LayerInput): string => {
-		const id = generateId();
+		const id = `layer-${Date.now()}-${generateId().replace(/-/g, '')}`;
 		const newLayer: Layer = { ...layer, id } as Layer;
 
 		// Store the initial handler in the ref map
@@ -179,11 +187,10 @@ export function useLayerStack(): LayerStackAPI {
 		}
 
 		// Add layer and sort by priority (ascending order - lowest priority first)
-		setLayers((prev: Layer[]) => {
-			const updated = [...prev, newLayer];
-			updated.sort((a, b) => a.priority - b.priority);
-			return updated;
-		});
+		const next = [...layersRef.current, newLayer];
+		next.sort((a, b) => a.priority - b.priority);
+		layersRef.current = next;
+		setLayers(next);
 
 		return id;
 	}, []);
@@ -198,8 +205,12 @@ export function useLayerStack(): LayerStackAPI {
 		const focusOrigin = focusOriginRefs.current.get(id);
 		focusOriginRefs.current.delete(id);
 
-		// Remove from layers state
-		setLayers((prev: Layer[]) => prev.filter((layer: Layer) => layer.id !== id));
+		// Remove from layers state (only schedule a state update if present)
+		const next = layersRef.current.filter((layer: Layer) => layer.id !== id);
+		if (next.length !== layersRef.current.length) {
+			layersRef.current = next;
+			setLayers(next);
+		}
 
 		// Hand the caret back to whatever had it before this layer opened. Nothing
 		// used to do this, so dismissing a modal left focus on `document.body`:
@@ -241,57 +252,64 @@ export function useLayerStack(): LayerStackAPI {
 	 * Get the topmost layer (highest priority)
 	 */
 	const getTopLayer = useCallback((): Layer | undefined => {
-		return layers[layers.length - 1];
-	}, [layers]);
+		const current = layersRef.current;
+		return current[current.length - 1];
+	}, []);
 
 	/**
 	 * Get all layers in priority order
 	 */
 	const getLayers = useCallback((): Layer[] => {
-		return [...layers];
-	}, [layers]);
+		return [...layersRef.current];
+	}, []);
 
 	/**
 	 * Check if any shortcut-blocking layer is open
 	 */
 	const hasOpenLayers = useCallback((): boolean => {
-		return layers.some(blocksAppShortcuts);
-	}, [layers]);
+		return layersRef.current.some(blocksAppShortcuts);
+	}, []);
 
 	/**
 	 * Check if any true modal (not overlay) is open
 	 */
 	const hasOpenModal = useCallback((): boolean => {
-		return layers.some(
+		return layersRef.current.some(
 			(layer: Layer) =>
 				layer.type === 'modal' && layer.blocksLowerLayers && blocksAppShortcuts(layer)
 		);
-	}, [layers]);
+	}, []);
 
 	/**
 	 * Close the topmost layer
 	 * Handles onBeforeClose for modals
 	 */
-	const closeTopLayer = useCallback(async (): Promise<boolean> => {
-		const topLayer = layers[layers.length - 1];
-		if (!topLayer) return false;
+	const closeTopLayer = useCallback(
+		async (options?: { skipPassive?: boolean }): Promise<boolean> => {
+			const current = layersRef.current;
+			const topLayer = options?.skipPassive
+				? [...current].reverse().find(blocksAppShortcuts)
+				: current[current.length - 1];
+			if (!topLayer) return false;
 
-		// Check if it's a modal with onBeforeClose callback
-		if (topLayer.type === 'modal' && topLayer.onBeforeClose) {
-			const canClose = await topLayer.onBeforeClose();
-			if (!canClose) {
-				return false; // Close was prevented
+			// Check if it's a modal with onBeforeClose callback
+			if (topLayer.type === 'modal' && topLayer.onBeforeClose) {
+				const canClose = await topLayer.onBeforeClose();
+				if (!canClose) {
+					return false; // Close was prevented
+				}
 			}
-		}
 
-		// Get the handler from refs (most up-to-date version)
-		const handler = handlerRefs.current.get(topLayer.id);
-		if (handler) {
-			handler();
-		}
+			// Get the handler from refs (most up-to-date version)
+			const handler = handlerRefs.current.get(topLayer.id);
+			if (handler) {
+				handler();
+			}
 
-		return true;
-	}, [layers]);
+			return true;
+		},
+		[]
+	);
 
 	/**
 	 * Debug API - only available in development mode
@@ -304,14 +322,14 @@ export function useLayerStack(): LayerStackAPI {
 				window.__MAESTRO_DEBUG__ = {};
 			}
 
-			// Set up the layers debug API
+			// Set up the layers debug API (reads layersRef so it never needs teardown on modal open/close)
 			window.__MAESTRO_DEBUG__.layers = {
 				/**
 				 * List all layers in a formatted table
 				 */
 				list: () => {
 					console.table(
-						layers.map((layer: Layer) => ({
+						layersRef.current.map((layer: Layer) => ({
 							id: layer.id,
 							type: layer.type,
 							priority: layer.priority,
@@ -327,7 +345,8 @@ export function useLayerStack(): LayerStackAPI {
 				 * Log the topmost layer
 				 */
 				top: () => {
-					const topLayer = layers[layers.length - 1];
+					const current = layersRef.current;
+					const topLayer = current[current.length - 1];
 					if (topLayer) {
 						logger.info('Top Layer:', undefined, topLayer);
 					} else {
@@ -358,7 +377,8 @@ export function useLayerStack(): LayerStackAPI {
 					 * Close all layers immediately
 					 */
 					closeAll: () => {
-						const count = layers.length;
+						const count = layersRef.current.length;
+						layersRef.current = [];
 						setLayers([]);
 						handlerRefs.current.clear();
 						logger.info(`Cleared ${count} layers from stack`);
@@ -373,17 +393,34 @@ export function useLayerStack(): LayerStackAPI {
 				}
 			};
 		}
-	}, [layers]);
+	}, []);
 
-	return {
-		registerLayer,
-		unregisterLayer,
-		updateLayerHandler,
-		getTopLayer,
-		closeTopLayer,
-		getLayers,
-		hasOpenLayers,
-		hasOpenModal,
-		layerCount: layers.length,
-	};
+	const layerCount = layers.length;
+
+	return useMemo(
+		() => ({
+			registerLayer,
+			unregisterLayer,
+			updateLayerHandler,
+			getTopLayer,
+			closeTopLayer,
+			getLayers,
+			hasOpenLayers,
+			hasOpenModal,
+			layerCount,
+			layers,
+		}),
+		[
+			registerLayer,
+			unregisterLayer,
+			updateLayerHandler,
+			getTopLayer,
+			closeTopLayer,
+			getLayers,
+			hasOpenLayers,
+			hasOpenModal,
+			layerCount,
+			layers,
+		]
+	);
 }

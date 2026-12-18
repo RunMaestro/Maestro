@@ -12,85 +12,15 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
-import * as os from 'os';
+import { createStatsDbMocks, resetStatsDbMocks } from './statsTestHarness';
 
-// Track Database constructor calls to verify file path
-let lastDbPath: string | null = null;
+const mocks = createStatsDbMocks({ healthyIntegrityCheck: true });
+const { mockDb, mockStatement } = mocks;
 
-// Store mock references so they can be accessed in tests
-const mockStatement = {
-	run: vi.fn(() => ({ changes: 1 })),
-	get: vi.fn(() => ({ count: 0, total_duration: 0 })),
-	all: vi.fn(() => []),
-};
-
-const mockDb = {
-	pragma: vi.fn(() => [{ user_version: 0 }]),
-	prepare: vi.fn(() => mockStatement),
-	close: vi.fn(),
-	// Transaction mock that immediately executes the function
-	transaction: vi.fn((fn: () => void) => {
-		return () => fn();
-	}),
-};
-
-// Mock better-sqlite3 as a class
-vi.mock('better-sqlite3', () => {
-	return {
-		default: class MockDatabase {
-			constructor(dbPath: string) {
-				lastDbPath = dbPath;
-			}
-			pragma = mockDb.pragma;
-			prepare = mockDb.prepare;
-			close = mockDb.close;
-			transaction = mockDb.transaction;
-		},
-	};
-});
-
-// Mock electron's app module with trackable userData path
-const mockUserDataPath = path.join(os.tmpdir(), 'maestro-test-stats-db');
-vi.mock('electron', () => ({
-	app: {
-		getPath: vi.fn((name: string) => {
-			if (name === 'userData') return mockUserDataPath;
-			return os.tmpdir();
-		}),
-	},
-}));
-
-// Track fs calls
-const mockFsExistsSync = vi.fn(() => true);
-const mockFsMkdirSync = vi.fn();
-const mockFsCopyFileSync = vi.fn();
-const mockFsUnlinkSync = vi.fn();
-const mockFsRenameSync = vi.fn();
-const mockFsStatSync = vi.fn(() => ({ size: 1024 }));
-const mockFsReadFileSync = vi.fn(() => '0'); // Default: old timestamp (triggers vacuum check)
-const mockFsWriteFileSync = vi.fn();
-
-// Mock fs
-vi.mock('fs', () => ({
-	existsSync: (...args: unknown[]) => mockFsExistsSync(...args),
-	mkdirSync: (...args: unknown[]) => mockFsMkdirSync(...args),
-	copyFileSync: (...args: unknown[]) => mockFsCopyFileSync(...args),
-	unlinkSync: (...args: unknown[]) => mockFsUnlinkSync(...args),
-	renameSync: (...args: unknown[]) => mockFsRenameSync(...args),
-	statSync: (...args: unknown[]) => mockFsStatSync(...args),
-	readFileSync: (...args: unknown[]) => mockFsReadFileSync(...args),
-	writeFileSync: (...args: unknown[]) => mockFsWriteFileSync(...args),
-}));
-
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('better-sqlite3', () => mocks.betterSqlite3Module());
+vi.mock('electron', () => mocks.electronModule());
+vi.mock('fs', () => mocks.fsModule());
+vi.mock('../../../main/utils/logger', () => mocks.loggerModule());
 
 // Import types only - we'll test the type definitions
 import type {
@@ -108,8 +38,7 @@ describe('Concurrent writes and database locking', () => {
 	let insertedIds: string[];
 
 	beforeEach(() => {
-		vi.clearAllMocks();
-		lastDbPath = null;
+		resetStatsDbMocks(mocks);
 		writeCount = 0;
 		insertedIds = [];
 
@@ -126,10 +55,6 @@ describe('Concurrent writes and database locking', () => {
 			writeCount++;
 			return { changes: 1 };
 		});
-
-		mockStatement.get.mockReturnValue({ count: 0, total_duration: 0 });
-		mockStatement.all.mockReturnValue([]);
-		mockFsExistsSync.mockReturnValue(true);
 	});
 
 	afterEach(() => {
@@ -738,6 +663,31 @@ describe('electron-rebuild verification for better-sqlite3', () => {
 			expect(packageJson.scripts.postinstall).toBeDefined();
 			expect(await effectivePostinstall(packageJson)).toContain('electron-rebuild');
 			expect(await effectivePostinstall(packageJson)).toContain('better-sqlite3');
+		});
+
+		it('rebuilds native modules for Electron before every local package script runs electron-builder', async () => {
+			// electron-builder runs with npmRebuild: false, so it ships node_modules as
+			// it finds them. A checkout last rebuilt for plain Node (rebuild:node-native)
+			// would otherwise ship an addon the app refuses to load.
+			const fs = await import('node:fs');
+			const path = await import('node:path');
+			const packageJson = JSON.parse(
+				fs.readFileSync(path.join(__dirname, '..', '..', '..', '..', 'package.json'), 'utf8')
+			);
+
+			expect(packageJson.build.npmRebuild).toBe(false);
+			expect(packageJson.scripts['rebuild:electron-native']).toContain('electron-rebuild');
+			expect(packageJson.scripts['rebuild:electron-native']).toContain('better-sqlite3');
+
+			const packageScripts = Object.entries(packageJson.scripts as Record<string, string>).filter(
+				([, command]) => command.includes('electron-builder')
+			);
+			expect(packageScripts.length).toBeGreaterThan(0);
+			for (const [name, command] of packageScripts) {
+				const rebuildAt = command.indexOf('npm run rebuild:electron-native');
+				expect(rebuildAt, name).toBeGreaterThanOrEqual(0);
+				expect(rebuildAt, name).toBeLessThan(command.indexOf('electron-builder'));
+			}
 		});
 
 		it('should have better-sqlite3 in dependencies', async () => {

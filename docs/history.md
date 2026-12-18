@@ -80,9 +80,11 @@ Press `Cmd+F` / `Ctrl+F` to open the search box, or click in the filter area to 
 
 ### By Meaning
 
-When [Semantic search](./local-models) is assigned a source and ready, a sparkle button appears beside the search box. Turn it on and describe what you are looking for: "the time the upload retry was fixed" finds the entry even if it never used those words. Results are this agent's entries ranked by how close they are, each with a percentage and the passage that matched. Press `Enter` in the box to open the best match, or arrow down into the list. The type filters still apply.
+When [Semantic search](./local-models#semantic-search) is assigned a source and ready, a sparkle button appears beside the search box. Turn it on and describe what you are looking for: "the time the upload retry was fixed" finds the entry even if it never used those words. Results are this agent's entries ranked by how close they are, at most 30, each with a percentage and the passage that matched. Press `Enter` in the box to open the best match, or arrow down into the list. The type filters still apply.
 
-The button is not shown while Semantic search is off or its model is not ready. While the index is still building, the result count says how far along it is.
+The button is not shown while Semantic search is off or its model is not ready. While the index is still building, the result count says how far along it is. When the search cannot run, the list shows the reason; it never falls back to matching text.
+
+From the command line, `maestro-cli search "<query>" --semantic --source history --agent <id>` runs the same search. Drop `--semantic` to match the exact text.
 
 ### By Time Range
 
@@ -195,7 +197,7 @@ This enables:
 - **Same user, multiple machines** - see your work from any machine you use
 - **Team collaboration** - see what teammates have done on a shared project
 
-Enable this per-session via the **Sync history to remote** toggle in the SSH Remote Execution dropdown. See [Collaborating over SSH](/ssh-remote-execution#collaborating-over-ssh) for full details.
+Enable this per agent with the **Share history in the project folder** toggle under SSH Remote Execution in Edit Agent. The toggle reads the same for a local, a remote, and a hosted agent. See [Collaborating over SSH](/ssh-remote-execution#collaborating-over-ssh) for full details.
 
 ## Storage
 
@@ -206,6 +208,23 @@ History is stored per-session in JSON files within the `history/` subdirectory o
 - **Linux**: `~/.config/maestro/history/<sessionId>.json`
 
 The maximum number of entries per session is controlled by the **Maximum Log Buffer** setting in Settings → Display (default: 10,000). History files can be passed to AI agents as context for understanding past work patterns.
+
+## User Journey
+
+History records what agents did. The **User Journey** records what you did inside Maestro, per agent, so an agent can follow a reference such as "the file I just saved" or "the page I had open":
+
+- Files you open, close, save, create, rename, or delete in File Preview and the Files panel.
+- Pages you open, navigate to, or close in a browser tab.
+
+Only names, paths, page titles, and page addresses are kept. File contents and diffs are never recorded. Query strings, fragments, and credentials are removed from page addresses before they are stored, because they often carry tokens. Edits made in other editors, or by agents, are not part of the journey.
+
+The journey stays on this computer, in `journey/<agentId>.jsonl` in the Maestro data folder. Entries older than 90 days are removed, and each agent keeps at most 25,000 entries.
+
+To stop recording, turn off **Settings → General → Privacy → Record the files and pages you open in Maestro**. Turning it off does not delete the entries already recorded.
+
+## Timeline
+
+`maestro-cli timeline` merges an agent's History, its User Journey, and the git commits in its working directory into one list, oldest first. When [Computer History](./computer-history) is on, it can include that too. Agents use it to answer "where were we" without asking you. See [Timeline and User Journey](./cli#timeline-and-user-journey) in the CLI docs.
 
 ## Help Panel
 

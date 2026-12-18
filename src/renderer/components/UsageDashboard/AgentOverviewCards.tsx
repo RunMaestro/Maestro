@@ -1,9 +1,10 @@
 /**
  * AgentOverviewCards
  *
- * Top-of-dashboard grid showing one compact card per active agent
- * (excluding internal terminal sessions). Each card surfaces the agent
- * name, live status dot, query count, and a 7-day activity sparkline.
+ * The Agents tab's grid: one compact card per agent (excluding internal
+ * terminal sessions). Each card surfaces the agent name, live status dot, its
+ * query count in the selected range, and a sparkline of its last 7 calendar
+ * days.
  *
  * Worktree children render with a dashed accent border, a "WT" badge,
  * and their checked-out branch - so a parent and its worktrees are
@@ -20,12 +21,12 @@
  * matching on the agent name (with or without its leading emoji) and on a
  * worktree's branch name. An "Active only" toggle beside it drops every agent
  * that recorded no work inside the dashboard's selected time range, so a
- * hundred-agent install can be cut down to what was actually used this month
- * (or this year, following the range picker).
+ * hundred-agent install can be cut down to what was actually used in the last
+ * 30 days (or the last 365, following the range picker).
  */
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Minus, Plus, Search } from 'lucide-react';
+import { Activity } from 'lucide-react';
 import type { Session, Theme } from '../../types';
 import type { StatsAggregation } from '../../hooks/stats/useStats';
 import { stripLeadingEmojis } from '../../../shared/emojiUtils';
@@ -34,8 +35,6 @@ import { fuzzyMatchWithScore } from '../../utils/search';
 import { visibleAiTabs } from '../../utils/tabHelpers';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import { EscCloseButton } from '../ui/EscCloseButton';
-import { SegmentedControl } from '../ui/SegmentedControl';
 import { ThemedSelect, type ThemedSelectOption } from '../shared/ThemedSelect';
 import { UNGROUPED_ID, UNGROUPED_NAME, type GroupLike } from '../../../shared/statsGroupRollup';
 import { isAgentActiveInRange } from '../../../shared/statsActiveAgents';
@@ -49,12 +48,13 @@ import { usePublishFooterSummary } from './useFooterSummary';
 import { EntityTile, type EntityTileBadge } from './EntityTile';
 import {
 	AGENT_OVERVIEW_SORT_OPTIONS,
-	buildSessionSparkline,
+	AGENT_SPARKLINE_DAYS,
+	DEFAULT_AGENT_SORT,
+	buildCalendarSparkline,
 	getSessionAutoPercent,
 	getSessionLastQueryAt,
 	getSessionQueryCount,
 	getStatusColor,
-	isSessionHighlighted,
 	sortAgentOverviewSessions,
 	type SortMode,
 } from './agentOverviewUtils';
@@ -62,7 +62,7 @@ import { useScalePreference } from '../../hooks/ui/useScalePreference';
 import { useScaleShortcuts } from '../../hooks/ui/useScaleShortcuts';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
-import { ScaleControl } from '../ui/ScaleControl';
+import { EntityOverviewToolbar } from './EntityOverviewToolbar';
 import {
 	AGENT_TILE_MIN_WIDTH,
 	AGENT_TILE_SCALE_KEY,
@@ -85,10 +85,6 @@ interface AgentCardProps {
 	theme: Theme;
 	/** 0-based index for the staggered card-enter animation */
 	animationIndex: number;
-	/** When true, render the card with a thicker accent border to flag the active filter */
-	isSelected: boolean;
-	/** All visible sessions; needed to disambiguate the provider-fallback count */
-	visibleSessions: Session[];
 	/** Which stat to color-emphasize so it's obvious what the cards are sorted by.
 	 *  `null` (Name sort, the default) leaves all stats in their neutral color. */
 	highlightedStat: HighlightedStat;
@@ -106,8 +102,6 @@ const AgentCard = memo(function AgentCard({
 	data,
 	theme,
 	animationIndex,
-	isSelected,
-	visibleSessions,
 	highlightedStat,
 	profileLabel,
 	onShowDetails,
@@ -117,14 +111,13 @@ const AgentCard = memo(function AgentCard({
 
 	const { queryCount, sparklineData, autoPercent, lastQueryAt } = useMemo(() => {
 		const sessionByDay = data.bySessionByDay?.[session.id];
-		const sparkline = buildSessionSparkline(sessionByDay);
 		return {
-			queryCount: getSessionQueryCount(session, data, visibleSessions),
-			sparklineData: sparkline,
+			queryCount: getSessionQueryCount(session, data),
+			sparklineData: buildCalendarSparkline(sessionByDay, data.window, AGENT_SPARKLINE_DAYS),
 			autoPercent: getSessionAutoPercent(session, data),
 			lastQueryAt: getSessionLastQueryAt(session, data),
 		};
-	}, [data, session, visibleSessions]);
+	}, [data, session]);
 
 	// Hidden consult tabs have no chip, so counting them would show a tab total the
 	// agent's own strip contradicts.
@@ -196,20 +189,19 @@ const AgentCard = memo(function AgentCard({
 				},
 				{
 					label: 'Auto %',
-					value: autoPercent === null ? '\u2014' : `${autoPercent}%`,
+					value: autoPercent === null ? '-' : `${autoPercent}%`,
 					highlighted: highlightedStat === 'auto',
 					muted: autoPercent === null,
 					testId: 'agent-card-auto-pct',
 					title:
 						autoPercent === null
 							? 'No recorded queries'
-							: `${autoPercent}% of queries from Auto Run / Cue`,
+							: `${autoPercent}% of queries from Auto Run`,
 				},
 			]}
 			sparkline={sparklineData}
 			sparklineColor={isWorktree ? theme.colors.accent : statusColor}
 			animationIndex={animationIndex}
-			isSelected={isSelected}
 			isDashed={isWorktree}
 			onClick={onShowDetails ? () => onShowDetails(session) : undefined}
 			ariaLabel={isClickable ? `${baseAriaLabel}. View detailed stats.` : baseAriaLabel}
@@ -224,14 +216,8 @@ interface AgentOverviewCardsProps {
 	data: StatsAggregation;
 	/** Current theme for color-aware styling */
 	theme: Theme;
-	/**
-	 * Active dashboard drill-down filter key. When set, the matching session
-	 * card(s) render with a 2px accent border so the selection is visible at
-	 * the top of the dashboard. `null` means no filter is active.
-	 */
-	activeFilterKey?: string | null;
-	/** Click handler for the per-card "view stats" icon - opens the per-agent
-	 *  stats sub-modal. When omitted, the icon is not rendered. */
+	/** Click handler for a card - opens the per-agent stats sub-modal. When
+	 *  omitted, the cards are not clickable. */
 	onShowAgentDetails?: (session: Session) => void;
 	/**
 	 * Left Bar groups, used to populate the group filter dropdown. Omit (or pass
@@ -281,13 +267,12 @@ export const AgentOverviewCards = memo(function AgentOverviewCards({
 	sessions,
 	data,
 	theme,
-	activeFilterKey = null,
 	onShowAgentDetails,
 	groups = EMPTY_GROUPS,
 	profileFilter: profileFilterProp,
 	onProfileFilterChange,
 }: AgentOverviewCardsProps) {
-	const [sortMode, setSortMode] = useState<SortMode>('name');
+	const [sortMode, setSortMode] = useState<SortMode>(DEFAULT_AGENT_SORT);
 	const [filterQuery, setFilterQuery] = useState('');
 	// How wide a tile is, remembered across restarts. `+` / `-` / `0` drive it
 	// from the keyboard; the control beside the sort pills is the same state.
@@ -487,77 +472,51 @@ export const AgentOverviewCards = memo(function AgentOverviewCards({
 
 	return (
 		<div className="flex flex-col gap-3">
-			<div className="flex items-center justify-between gap-3 flex-wrap">
-				{/* On a phone the four controls pack and wrap: at their desktop
-				    widths they add up to ~780px, so they used to run off the right
-				    edge of a 390px screen and take the whole tab into a horizontal
-				    scroll. Desktop keeps the fixed widths and the single row - a
-				    shrinkable basis there rearranges a toolbar that already fit. */}
-				<div className={`flex items-center gap-2 min-w-0 ${phone ? 'flex-wrap' : ''}`}>
-					{hasGroupChoice && (
-						<ThemedSelect
-							value={groupFilter}
-							options={groupOptions}
-							onChange={setGroupFilter}
-							theme={theme}
-							style={phone ? { flex: '1 1 160px', minWidth: 0, maxWidth: 200 } : { width: 200 }}
-							aria-label="Filter agents by group"
-							// Long group lists are the normal case for anyone using
-							// groups per client, so the menu carries its own search.
-							filterable={groupOptions.length > 8}
-							filterPlaceholder="Filter groups…"
-						/>
-					)}
-					{hasProfileChoice && (
-						<ThemedSelect
-							value={profileFilter}
-							options={profileOptions}
-							onChange={setProfileFilter}
-							theme={theme}
-							style={phone ? { flex: '1 1 160px', minWidth: 0, maxWidth: 210 } : { width: 210 }}
-							aria-label="Filter agents by provider account"
-							filterable={profileOptions.length > 8}
-							filterPlaceholder="Filter providers…"
-						/>
-					)}
-					<div
-						className="relative flex items-center"
-						style={
-							phone
-								? { flex: '1 1 180px', minWidth: 0, maxWidth: 260 }
-								: { width: 260, maxWidth: '100%' }
-						}
-					>
-						<Search
-							className="absolute left-2 w-3.5 h-3.5 pointer-events-none"
-							style={{ color: filterQuery ? theme.colors.accent : theme.colors.textDim }}
-							aria-hidden="true"
-						/>
-						<input
-							ref={filterInputRef}
-							type="text"
-							value={filterQuery}
-							onChange={(e) => setFilterQuery(e.target.value)}
-							placeholder="Filter agents..."
-							className="w-full rounded border bg-transparent outline-none text-xs py-1 pl-7"
-							style={{
-								borderColor: filterQuery ? theme.colors.accent : theme.colors.border,
-								color: theme.colors.textMain,
-								paddingRight: filterQuery ? 52 : 8,
-							}}
-							aria-label="Filter agents"
-							data-testid="agent-overview-filter-input"
-						/>
-						{filterQuery && (
-							<EscCloseButton
+			<EntityOverviewToolbar
+				theme={theme}
+				filterValue={filterQuery}
+				onFilterChange={setFilterQuery}
+				onFilterClear={clearFilter}
+				filterPlaceholder="Filter agents..."
+				filterAriaLabel="Filter agents"
+				filterResultLabel={
+					filterQuery ? `${filteredSessions.length} of ${activeSessions.length}` : undefined
+				}
+				filterWidth={phone ? undefined : 260}
+				filterClassName={phone ? 'flex-1 min-w-[180px] max-w-[260px]' : undefined}
+				filterInputRef={filterInputRef}
+				wrapLeftControls={phone}
+				leadingControls={
+					<>
+						{hasGroupChoice && (
+							<ThemedSelect
+								value={groupFilter}
+								options={groupOptions}
+								onChange={setGroupFilter}
 								theme={theme}
-								variant="adornment"
-								label="Clear filter (Esc)"
-								onClose={clearFilter}
-								testId="agent-overview-filter-clear"
+								style={phone ? { flex: '1 1 160px', minWidth: 0, maxWidth: 200 } : { width: 200 }}
+								aria-label="Filter agents by group"
+								// Long group lists are the normal case for anyone using
+								// groups per client, so the menu carries its own search.
+								filterable={groupOptions.length > 8}
+								filterPlaceholder="Filter groups..."
 							/>
 						)}
-					</div>
+						{hasProfileChoice && (
+							<ThemedSelect
+								value={profileFilter}
+								options={profileOptions}
+								onChange={setProfileFilter}
+								theme={theme}
+								style={phone ? { flex: '1 1 160px', minWidth: 0, maxWidth: 210 } : { width: 210 }}
+								aria-label="Filter agents by provider account"
+								filterable={profileOptions.length > 8}
+								filterPlaceholder="Filter providers..."
+							/>
+						)}
+					</>
+				}
+				trailingControls={
 					<button
 						type="button"
 						role="switch"
@@ -575,46 +534,15 @@ export const AgentOverviewCards = memo(function AgentOverviewCards({
 						<Activity className="w-3 h-3" aria-hidden="true" />
 						Active only
 					</button>
-					{filterQuery && (
-						<span
-							className="text-xs tabular-nums whitespace-nowrap"
-							style={{ color: theme.colors.textDim }}
-							data-testid="agent-overview-filter-count"
-						>
-							{filteredSessions.length} of {activeSessions.length}
-						</span>
-					)}
-				</div>
-				{/* Centered in the free space between the filters and the sort pills
-				    rather than crowding either: the control belongs to the grid, not
-				    to the filtering or the ordering. */}
-				<div className="flex-1 flex justify-center">
-					<ScaleControl
-						theme={theme}
-						control={tileScale}
-						decreaseIcon={Minus}
-						increaseIcon={Plus}
-						subject="tile size"
-						shortcutHint={{ decrease: '-', increase: '+', reset: '0' }}
-						size="sm"
-						showReset={false}
-						testId="agent-overview-tile-zoom"
-					/>
-				</div>
-				<div className="flex items-center gap-2 min-w-0">
-					<span className="text-xs shrink-0" style={{ color: theme.colors.textDim }}>
-						Sort by:
-					</span>
-					<SegmentedControl
-						value={sortMode}
-						onChange={setSortMode}
-						options={AGENT_OVERVIEW_SORT_OPTIONS}
-						theme={theme}
-						ariaLabel="Sort agents"
-						testId="agent-overview-sort"
-					/>
-				</div>
-			</div>
+				}
+				tileScale={tileScale}
+				scaleTestId="agent-overview-tile-zoom"
+				sortMode={sortMode}
+				onSortChange={setSortMode}
+				sortOptions={AGENT_OVERVIEW_SORT_OPTIONS}
+				sortAriaLabel="Sort agents"
+				sortTestId="agent-overview-sort"
+			/>
 			{activeSessions.length === 0 ? (
 				<div
 					className="py-8 text-center text-sm"
@@ -649,7 +577,7 @@ export const AgentOverviewCards = memo(function AgentOverviewCards({
 					}}
 					data-testid="agent-overview-cards"
 					role="region"
-					aria-label="Active agents overview"
+					aria-label="Agent cards"
 				>
 					{filteredSessions.map((session, index) => (
 						<AgentCard
@@ -658,8 +586,6 @@ export const AgentOverviewCards = memo(function AgentOverviewCards({
 							data={data}
 							theme={theme}
 							animationIndex={index}
-							isSelected={isSessionHighlighted(session, activeFilterKey)}
-							visibleSessions={activeSessions}
 							highlightedStat={sortMode === 'name' || sortMode === 'provider' ? null : sortMode}
 							profileLabel={profileBadgeBySessionId[session.id]}
 							onShowDetails={onShowAgentDetails}

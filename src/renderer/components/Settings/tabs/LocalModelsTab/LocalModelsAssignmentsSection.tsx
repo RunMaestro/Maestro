@@ -5,8 +5,8 @@
  *
  * The semantic index card sits below the System One rows because it is what
  * one of them (Semantic search) builds once it is assigned a source. The
- * Utility Agent controls, which define the picker's "Utility Agent" choice,
- * belong to System Two and are mounted by the tab, not here.
+ * Model Map card, which defines the picker's Agent model and Housekeeping
+ * model choices, belongs to System Two and is mounted by the tab, not here.
  *
  * Nothing about readiness is decided here. Every verdict comes from the main
  * process (`resolveTaskReadiness`, through `useLocalModelTaskReadiness`), the
@@ -30,6 +30,8 @@
  */
 
 import { useCallback, useMemo, useState } from 'react';
+import { getLocalModel } from '../../../../../shared/local-models/model-catalog';
+import { ToggleButtonGroup } from '../../../ToggleButtonGroup';
 import { AlertTriangle, Download, Loader2, Power, RefreshCw } from 'lucide-react';
 
 import {
@@ -54,6 +56,7 @@ import {
 	type SystemOneEngineChoice,
 	type SystemOneFailPolicyRow,
 } from '../../../../../shared/local-models/system-one-settings';
+import type { ModelMap } from '../../../../../shared/local-models/model-map';
 import type { LocalModelTaskReadiness } from '../../../../../shared/local-models/task-readiness';
 import {
 	useLocalModelTaskReadiness,
@@ -62,6 +65,7 @@ import {
 } from '../../../../hooks/localModels';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
+import { widestLabelWidth } from '../../../../utils/labelWidth';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
 import { AssignmentOptionElements } from './AssignmentOptionElements';
 import { buildAssignmentOptionGroups } from './assignmentOptions';
@@ -100,7 +104,23 @@ export interface FailPolicyColumn {
 	onChange: (taskId: LocalModelTaskId, policy: SystemOneFailPolicy) => void;
 }
 
-const FAIL_POLICY_COLUMN_CLASS = 'w-32 flex-shrink-0';
+/** What a fail policy option says, with the task's default marked. */
+function failPolicyLabel(policy: SystemOneFailPolicy, defaultPolicy: SystemOneFailPolicy): string {
+	return `Fail ${policy}${policy === defaultPolicy ? ' (default)' : ''}`;
+}
+
+/**
+ * The fail policy column fits its longest option, the default mark included,
+ * plus the select's padding, border and arrow. Sized from the labels, not a
+ * fixed class, so a longer label can never run under the arrow.
+ */
+const FAIL_POLICY_COLUMN_STYLE = {
+	width: widestLabelWidth(
+		SYSTEM_ONE_FAIL_POLICIES.map((policy) => failPolicyLabel(policy, policy)),
+		{ fontSizePx: 12, chromePx: 40 }
+	),
+};
+const FAIL_POLICY_COLUMN_CLASS = 'flex-shrink-0';
 const SOURCE_COLUMN_CLASS = 'w-56 flex-shrink-0';
 
 export function LocalModelsAssignmentsSection({
@@ -113,7 +133,7 @@ export function LocalModelsAssignmentsSection({
 }: LocalModelsAssignmentsSectionProps) {
 	const tasks = useMemo(() => tasksForSystem(system), [system]);
 	const assignments = useSettingsStore((s) => s.localModelAssignments);
-	const utilitySource = useSettingsStore((s) => s.utilitySource);
+	const modelMap = useSettingsStore((s) => s.modelMap);
 	const setLocalModelAssignments = useSettingsStore((s) => s.setLocalModelAssignments);
 	// The last refused pick per task, shown under its row until the next pick.
 	const [problems, setProblems] = useState<Partial<Record<LocalModelTaskId, string>>>({});
@@ -125,7 +145,7 @@ export function LocalModelsAssignmentsSection({
 		() =>
 			JSON.stringify([
 				assignments,
-				utilitySource,
+				modelMap,
 				endpoints.endpoints,
 				models.listings.map((listing) => [listing.entry.id, listing.status.status]),
 				systemOneEngine?.engine ?? null,
@@ -133,7 +153,7 @@ export function LocalModelsAssignmentsSection({
 			]),
 		[
 			assignments,
-			utilitySource,
+			modelMap,
 			endpoints.endpoints,
 			models.listings,
 			systemOneEngine?.engine,
@@ -183,6 +203,7 @@ export function LocalModelsAssignmentsSection({
 					>
 						<span
 							className={FAIL_POLICY_COLUMN_CLASS}
+							style={FAIL_POLICY_COLUMN_STYLE}
 							title="What the task does when its System One engine gives no answer."
 						>
 							If no answer
@@ -201,12 +222,13 @@ export function LocalModelsAssignmentsSection({
 						models={models}
 						endpoints={endpoints}
 						systemOneEngine={systemOneEngine?.engine}
+						modelMap={modelMap}
 						readiness={readiness.readiness[task.id]}
 						checking={readiness.loading}
 						problem={problems[task.id]}
 						caution={localModelAssignmentCaution(
 							task.id,
-							resolveLocalModelAssignment(assignments, task.id, utilitySource)
+							resolveLocalModelAssignment(assignments, task.id, modelMap)
 						)}
 						onChoose={(spec) => choose(task.id, spec)}
 						onRecheck={readiness.refresh}
@@ -228,6 +250,8 @@ interface TaskAssignmentRowProps {
 	endpoints: LocalModelEndpointsState;
 	/** The System One engine in force, for the label of its source option. */
 	systemOneEngine: SystemOneEngineChoice | undefined;
+	/** The Model Map in force, so the slot options name what they run on. */
+	modelMap: ModelMap;
 	readiness: LocalModelTaskReadiness | undefined;
 	checking: boolean;
 	problem: string | undefined;
@@ -249,6 +273,7 @@ function TaskAssignmentRow({
 	models,
 	endpoints,
 	systemOneEngine,
+	modelMap,
 	readiness,
 	checking,
 	problem,
@@ -263,8 +288,17 @@ function TaskAssignmentRow({
 				endpoints: endpoints.endpoints,
 				endpointModels: endpoints.models,
 				...(systemOneEngine ? { systemOneEngine } : {}),
+				modelMap,
 			}),
-		[task, assignment, models.listings, endpoints.endpoints, endpoints.models, systemOneEngine]
+		[
+			task,
+			assignment,
+			models.listings,
+			endpoints.endpoints,
+			endpoints.models,
+			systemOneEngine,
+			modelMap,
+		]
 	);
 	const selectId = `local-models-task-source-${task.id}`;
 
@@ -298,17 +332,25 @@ function TaskAssignmentRow({
 								}
 								disabled={failPolicyColumn.disabled}
 								className={`${FAIL_POLICY_COLUMN_CLASS} p-1.5 rounded border bg-transparent outline-none text-xs`}
-								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+								style={{
+									...FAIL_POLICY_COLUMN_STYLE,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
 								data-testid={`local-models-task-fail-policy-${task.id}`}
 							>
 								{SYSTEM_ONE_FAIL_POLICIES.map((policy) => (
 									<option key={policy} value={policy}>
-										{`Fail ${policy}${policy === failPolicy.defaultPolicy ? ' (default)' : ''}`}
+										{failPolicyLabel(policy, failPolicy.defaultPolicy)}
 									</option>
 								))}
 							</select>
 						) : (
-							<span className={FAIL_POLICY_COLUMN_CLASS} aria-hidden />
+							<span
+								className={FAIL_POLICY_COLUMN_CLASS}
+								style={FAIL_POLICY_COLUMN_STYLE}
+								aria-hidden
+							/>
 						))}
 					<select
 						id={selectId}
@@ -321,6 +363,20 @@ function TaskAssignmentRow({
 					</select>
 				</div>
 			</div>
+			{task.needs === 'stt' && assignment.type === 'local' && (
+				<div className="space-y-1">
+					<div className="text-xs opacity-70">Transcription language (never translation)</div>
+					<ToggleButtonGroup
+						theme={theme}
+						options={[...(getLocalModel(assignment.modelId)?.speechToText?.languages ?? [])]}
+						labels={{ de: 'Deutsch', en: 'English' }}
+						value={assignment.language ?? 'en'}
+						onChange={(language) =>
+							onChoose(formatLocalModelAssignmentSpec({ ...assignment, language }))
+						}
+					/>
+				</div>
+			)}
 			{problem && (
 				<p className="text-xs select-text" style={{ color: theme.colors.error }}>
 					{problem}
@@ -371,7 +427,7 @@ export function TaskReadinessLine({
 	const dotColor =
 		readiness.state === 'ready'
 			? theme.colors.success
-			: readiness.state === 'utility-agent'
+			: readiness.state === 'provider'
 				? theme.colors.accent
 				: readiness.state === 'unavailable'
 					? theme.colors.warning
@@ -379,8 +435,8 @@ export function TaskReadinessLine({
 	const headline =
 		readiness.state === 'ready'
 			? 'Ready'
-			: readiness.state === 'utility-agent'
-				? 'Utility source'
+			: readiness.state === 'provider'
+				? 'Provider agent'
 				: readiness.state === 'off'
 					? 'Off'
 					: 'Unavailable';

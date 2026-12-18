@@ -12,6 +12,12 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+	installCliProcessSpies,
+	type CliProcessSpies,
+	createMockCliSession,
+	createMockPlaybook,
+} from '../helpers/cliCommandHarness';
 import type { Playbook, SessionInfo } from '../../../shared/types';
 
 // Mock the playbooks service
@@ -21,11 +27,9 @@ vi.mock('../../../cli/services/playbooks', () => ({
 }));
 
 // Mock the storage service
-vi.mock('../../../cli/services/storage', () => ({
-	getSessionById: vi.fn(),
-	resolveAgentId: vi.fn((id: string) => id),
-	readSessions: vi.fn(),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
 
 // Mock the formatter
 vi.mock('../../../cli/output/formatter', () => ({
@@ -58,43 +62,24 @@ import {
 } from '../../../cli/output/formatter';
 
 describe('list-playbooks command', () => {
-	let consoleSpy: ReturnType<typeof vi.spyOn>;
-	let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
-	let processExitSpy: ReturnType<typeof vi.spyOn>;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let consoleErrorSpy: CliProcessSpies['consoleErrorSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
-	const mockPlaybook = (overrides: Partial<Playbook> = {}): Playbook => ({
-		id: 'pb-123',
-		name: 'Test Playbook',
-		documents: [{ filename: 'doc1.md', resetOnCompletion: false }],
-		loopEnabled: false,
-		maxLoops: null,
-		...overrides,
-	});
+	const mockPlaybook = createMockPlaybook;
 
-	const mockSession = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
-		id: 'agent-1',
-		name: 'Test Agent',
-		toolType: 'claude-code',
-		cwd: '/path/to/project',
-		autoRunFolderPath: '/path/to/playbooks',
-		...overrides,
-	});
+	const mockSession = (o: Partial<SessionInfo> = {}) =>
+		createMockCliSession({ id: 'agent-1', autoRunFolderPath: '/path/to/playbooks', ...o });
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi
-			.spyOn(process, 'exit')
-			.mockImplementation((code?: string | number | null | undefined) => {
-				throw new Error(`process.exit(${code})`);
-			});
+		spies = installCliProcessSpies();
+		({ consoleSpy, consoleErrorSpy, processExitSpy: processExitSpy } = spies);
 	});
 
 	afterEach(() => {
-		consoleSpy.mockRestore();
-		consoleErrorSpy.mockRestore();
-		processExitSpy.mockRestore();
+		spies.restore();
 	});
 
 	describe('listing playbooks for a specific agent', () => {
@@ -232,7 +217,7 @@ describe('list-playbooks command', () => {
 
 			listPlaybooks({ agent: 'agent-1', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed[0].documents[0].filename).toBe('no-extension.md');
 			expect(parsed[0].documents[1].filename).toBe('already.md');
 		});
@@ -240,9 +225,7 @@ describe('list-playbooks command', () => {
 		it('should normalize filenames without .md extension in human-readable output', () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-1');
 			vi.mocked(readPlaybooks).mockReturnValue([
-				mockPlaybook({
-					documents: [{ filename: 'no-extension', resetOnCompletion: false }],
-				}),
+				mockPlaybook({ documents: [{ filename: 'no-extension', resetOnCompletion: false }] }),
 			]);
 			vi.mocked(getSessionById).mockReturnValue(mockSession());
 
@@ -350,7 +333,7 @@ describe('list-playbooks command', () => {
 			listPlaybooks({ json: true });
 
 			expect(consoleSpy).toHaveBeenCalledTimes(1);
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed).toHaveLength(2);
 			expect(parsed[0]).toEqual({
@@ -384,7 +367,7 @@ describe('list-playbooks command', () => {
 
 			listPlaybooks({ json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed[0].agentName).toBeUndefined();
 			expect(parsed[0].folderPath).toBeUndefined();
 		});
@@ -392,9 +375,7 @@ describe('list-playbooks command', () => {
 		it('should normalize filenames in grouped output', () => {
 			const mockPbs = [
 				{
-					...mockPlaybook({
-						documents: [{ filename: 'no-ext', resetOnCompletion: false }],
-					}),
+					...mockPlaybook({ documents: [{ filename: 'no-ext', resetOnCompletion: false }] }),
 					sessionId: 'agent-1',
 				},
 			];
@@ -539,7 +520,7 @@ describe('list-playbooks command', () => {
 
 			listPlaybooks({ agent: 'agent-1', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed[0].loopEnabled).toBe(true);
 			expect(parsed[0].maxLoops).toBe(null);
 		});
@@ -551,7 +532,7 @@ describe('list-playbooks command', () => {
 
 			listPlaybooks({ agent: 'agent-1', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed[0].loopEnabled).toBe(true);
 			expect(parsed[0].maxLoops).toBe(10);
 		});
@@ -565,7 +546,7 @@ describe('list-playbooks command', () => {
 
 			listPlaybooks({ agent: 'agent-1', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed[0].name).toBe('Playbook with "quotes" and <brackets>');
 		});
 
@@ -576,7 +557,7 @@ describe('list-playbooks command', () => {
 
 			listPlaybooks({ agent: 'agent-1', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed[0].name).toBe('日本語プレイブック 🎭');
 		});
 
@@ -590,7 +571,7 @@ describe('list-playbooks command', () => {
 
 			listPlaybooks({ agent: 'agent-1', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed[0].documents[0].filename).toBe(longFilename + '.md');
 		});
 

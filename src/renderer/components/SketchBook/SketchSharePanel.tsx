@@ -199,7 +199,7 @@ export function SketchSharePanel({
 	});
 	// The drag starts from the width on screen, which a narrow window clamps.
 	const width = Math.min(storedWidth, maxWidth);
-	const { panelRef, onResizeStart } = useResizablePanel({
+	const { panelRef, isResizing, onResizeStart } = useResizablePanel({
 		width,
 		minWidth: COLLABORATE_MIN_WIDTH,
 		maxWidth,
@@ -443,6 +443,9 @@ export function SketchSharePanel({
 			}}
 		>
 			<PanelResizeHandle
+				theme={theme}
+				edge="left"
+				isResizing={isResizing}
 				onResizeStart={onResizeStart}
 				onReset={resetWidth}
 				label="Resize the Collaborate panel"

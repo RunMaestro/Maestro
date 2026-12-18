@@ -8,7 +8,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { PassThrough } from 'stream';
 
-import { isStdinTerminal, readStdinIfReady } from '../../../cli/services/stdin';
+import {
+	formatStdinPipeExamples,
+	formatStdinPipeHint,
+	isStdinTerminal,
+	readStdinIfReady,
+	stdinSecretHint,
+} from '../../../cli/services/stdin';
 
 const original = Object.getOwnPropertyDescriptor(process, 'stdin');
 
@@ -73,5 +79,23 @@ describe('readStdinIfReady', () => {
 		const read = readStdinIfReady(1_000);
 		stream.end();
 		expect(await read).toBe('');
+	});
+});
+
+describe('stdin pipe hints', () => {
+	it('includes macOS, Windows PowerShell, and Linux examples', () => {
+		expect(formatStdinPipeExamples('s1 key set')).toEqual([
+			'pbpaste | maestro-cli s1 key set',
+			'Get-Clipboard | maestro-cli s1 key set',
+			'wl-paste | maestro-cli s1 key set',
+		]);
+		const hint = formatStdinPipeHint('s1 key set');
+		expect(hint).toContain('pbpaste | maestro-cli s1 key set');
+		expect(hint).toContain('Get-Clipboard | maestro-cli s1 key set');
+		expect(hint).toContain('wl-paste | maestro-cli s1 key set');
+		expect(hint).toContain('xclip -selection clipboard -o');
+		expect(stdinSecretHint('key', 's1 key set')).toBe(
+			`Pipe the key on standard input, for example: ${hint}`
+		);
 	});
 });

@@ -498,17 +498,6 @@ textarea::placeholder {
 	}
 }
 
-@keyframes dashboard-content-exit {
-	0% {
-		opacity: 1;
-		transform: translateY(0);
-	}
-	100% {
-		opacity: 0;
-		transform: translateY(-8px);
-	}
-}
-
 /* Usage Dashboard - Staggered card entrance animation.
    Final keyframe must use `transform: none` (not translateY(0) scale(1)) so
    the resting state doesn't leave a non-none transform behind - that would
@@ -573,34 +562,6 @@ textarea::placeholder {
 .card-enter {
 	animation: card-enter 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards;
 	opacity: 0;
-}
-
-/* Bouncing dots - three dots that bounce in sequence for loading / thinking */
-.bounce-dots {
-	display: inline-flex;
-	align-items: center;
-}
-
-.bounce-dots span {
-	display: inline-block;
-	width: 6px;
-	height: 6px;
-	border-radius: 9999px;
-	margin: 0 2px;
-	background-color: currentcolor;
-	animation: bounce-dot 1.4s ease-in-out infinite;
-}
-
-.bounce-dots span:nth-child(1) {
-	animation-delay: 0ms;
-}
-
-.bounce-dots span:nth-child(2) {
-	animation-delay: 160ms;
-}
-
-.bounce-dots span:nth-child(3) {
-	animation-delay: 320ms;
 }
 
 .dashboard-section-enter {
@@ -1249,13 +1210,20 @@ svg.wand-profiling-active {
 }
 
 /* Default: all elements visible */
-.header-session-name,
 .header-cost-widget,
 .header-uuid-pill,
 .header-context-widget,
-.header-git-branch-text,
 .header-git-status-full {
 	display: flex;
+}
+
+/* The two text labels that `truncate` must stay BLOCK, never flex.
+   `text-overflow: ellipsis` only applies to a block container's own inline
+   content; on a flex container the text becomes an anonymous flex item and
+   is clipped mid-glyph with no ellipsis ("burn/2026-10-15-ske'"). */
+.header-session-name,
+.header-git-branch-text {
+	display: block;
 }
 
 /* Git status compact mode hidden by default (shown at narrow widths) */
@@ -1649,6 +1617,38 @@ svg.wand-profiling-active {
    End Sidebar Parent-Child Tree Connectors
    ========================================== */
 
+/* Looping decorative motion stops while the window is unfocused or hidden.
+   `html.motion-paused` is kept current by installMotionPause()
+   (src/renderer/utils/motionPause.ts). A running animation makes Chromium draw
+   every vsync, and a visible-but-unfocused window is where Maestro sits while
+   agents work. Only infinite animations are listed: pausing an entrance
+   animation would freeze a toast or modal at its first keyframe. A new
+   `infinite` animation class belongs in this list too. */
+html.motion-paused
+	:is(
+		.animate-ping,
+		.animate-pulse,
+		.animate-spin,
+		.animate-bounce,
+		.animate-status-pulse,
+		.claude-plan-refresh-sweep,
+		.codex-plan-refresh-sweep,
+		svg.wand-sparkle-active,
+		svg.wand-profiling-active,
+		.wand-glint,
+		.profiling-progress-indeterminate,
+		.marquee-sign,
+		.marquee-sign-title,
+		.marquee-bulbs--a,
+		.marquee-bulbs--b,
+		.ovation-crowd
+	),
+html.motion-paused .animate-status-glow::after,
+html.motion-paused .search-highlight::after,
+html.motion-paused .progress-bar-animated::after {
+	animation-play-state: paused !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	.animate-pulse,
 	.animate-spin,
@@ -1692,11 +1692,6 @@ svg.wand-profiling-active {
 	/* Disable chart-clickable hover transition for reduced motion */
 	.chart-clickable {
 		transition: none !important;
-	}
-
-	/* Disable bouncing dots animation for reduced motion users */
-	.bounce-dots span {
-		animation: none !important;
 	}
 
 	/* Disable Document Graph search highlight animations. The ring now lives on
@@ -1805,12 +1800,47 @@ svg.wand-profiling-active {
 }
 
 /*
+ * Settings search: a matched section shows only its matched controls.
+ * `applySettingFilter()` in settingsSearchView.ts marks the rest.
+ */
+[data-search-hidden] {
+	display: none !important;
+}
+
+/*
+ * Settings search card body (SettingsSearch.tsx): its pt-3 is the one gap
+ * between the card header and a section's first visible row. A section brings
+ * top spacing meant for its home tab (pt-4 under a feature tile's sub-tab
+ * strip, a border-t divider, a space-y margin above the first control the
+ * filter left visible; Tailwind 3 space-y skips only [hidden], not
+ * [data-search-hidden]). Drop it here so no card shows a doubled gap. The
+ * padding reset skips a bordered root, whose padding is its own inset.
+ */
+[data-settings-search-section] > :not([data-search-hidden]):not(:not([data-search-hidden]) ~ *),
+[data-settings-search-section]
+	> *
+	> :not([data-search-hidden]):not(:not([data-search-hidden]) ~ *) {
+	margin-top: 0;
+}
+[data-settings-search-section]
+	> :not([data-search-hidden]):not(:not([data-search-hidden]) ~ *):not([class*='border']) {
+	padding-top: 0;
+}
+[data-settings-search-section]
+	> *
+	> [class~='border-t']:not([data-search-hidden]):not(:not([data-search-hidden]) ~ *) {
+	border-top-width: 0;
+	padding-top: 0;
+}
+
+/*
  * Left sidebar on narrow viewports: only the OPEN state floats as a drawer.
  * Closed state stays inline at its natural 64px width so the collapsed-mode
  * status-dot strip is always visible.
  */
 :root[data-bp='xs'] [data-panel='left'][data-collapsed='false'][data-hidden='false'],
-:root[data-bp='sm'] [data-panel='left'][data-collapsed='false'][data-hidden='false'] {
+:root[data-bp='sm'] [data-panel='left'][data-collapsed='false'][data-hidden='false'],
+html[data-phone='true'] [data-panel='left'][data-collapsed='false'][data-hidden='false'] {
 	position: fixed !important;
 	top: 0;
 	bottom: 0;
@@ -1824,25 +1854,25 @@ svg.wand-profiling-active {
 }
 
 /*
- * Left sidebar collapsed strip on phones (web-desktop only): the 64px
- * status-dot strip would permanently eat a sixth of a 390px viewport, so hide
- * it entirely at xs. The hamburger in MainPanelHeader still reopens the sidebar
- * (it flips data-collapsed to 'false', which floats the drawer via the rule
- * above). Scoped to web-desktop so a narrow Electron desktop window keeps its
- * strip; scoped to xs so the sm breakpoint keeps the inline strip too.
+ * Left sidebar collapsed strip on phones (web-desktop only, portrait + landscape):
+ * hide the 64px status-dot strip so the transcript gets the full screen width.
  */
-html[data-runtime='web-desktop'][data-bp='xs']
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	[data-panel='left'][data-collapsed='true'][data-hidden='false'] {
 	display: none !important;
 }
 
+/* Right panel floats as an overlay drawer below 1200px (xs, sm, md, compact lg)
+   so phones, tablets, and 1024px windows keep a spacious center reading/writing pane. */
 :root[data-bp='xs'] [data-panel='right'],
-:root[data-bp='sm'] [data-panel='right'] {
+:root[data-bp='sm'] [data-panel='right'],
+:root[data-bp='md'] [data-panel='right'],
+:root[data-right-drawer='true'] [data-panel='right'] {
 	position: fixed !important;
 	top: 0;
 	bottom: 0;
 	right: 0;
-	width: min(85vw, 320px) !important;
+	width: min(85vw, 340px) !important;
 	max-width: 85vw;
 	z-index: 50;
 	transform: translateX(0);
@@ -1852,7 +1882,9 @@ html[data-runtime='web-desktop'][data-bp='xs']
 }
 
 :root[data-bp='xs'] [data-panel='right'][data-open='false'],
-:root[data-bp='sm'] [data-panel='right'][data-open='false'] {
+:root[data-bp='sm'] [data-panel='right'][data-open='false'],
+:root[data-bp='md'] [data-panel='right'][data-open='false'],
+:root[data-right-drawer='true'] [data-panel='right'][data-open='false'] {
 	transform: translateX(100%);
 	box-shadow: none;
 	pointer-events: none;
@@ -1937,7 +1969,15 @@ html[data-runtime='web-desktop'] body {
  * safe-area padding.
  */
 html[data-runtime='web-desktop'] .maestro-app-shell {
-	padding-bottom: calc(env(safe-area-inset-bottom) + var(--keyboard-offset, 0px));
+	padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* When the virtual keyboard is open, `--keyboard-offset` already measures from
+   the physical bottom of the screen (covering the home-indicator safe area).
+   Adding `env(safe-area-inset-bottom)` on top would create a 34px dead gap
+   between the composer and the keyboard. */
+html[data-runtime='web-desktop'] .maestro-app-shell[data-keyboard-open='true'] {
+	padding-bottom: var(--keyboard-offset, 0px);
 }
 
 /*
@@ -1971,18 +2011,51 @@ html[data-runtime='web-desktop'] #root {
 	height: 100vh;
 	height: 100dvh;
 }
+html[data-theme-mode='light'] input::placeholder,
+html[data-theme-mode='light'] textarea::placeholder {
+	opacity: 0.72;
+	color: var(--text-dim);
+	font-style: normal;
+}
+html[data-theme-mode='light'] .modal-overlay {
+	background-color: rgba(15, 23, 42, 0.35);
+}
 html[data-runtime='web-desktop'] .maestro-app-shell {
 	padding-top: var(--maestro-top-inset, 0px);
 }
 /* The floating drawers are position: fixed at top: 0, outside the shell's padding. */
-html[data-runtime='web-desktop'][data-bp='xs']
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-bp='sm'], [data-phone='true'])
 	[data-panel='left'][data-collapsed='false'][data-hidden='false'],
-html[data-runtime='web-desktop'][data-bp='sm']
-	[data-panel='left'][data-collapsed='false'][data-hidden='false'],
-html[data-runtime='web-desktop'][data-bp='xs'] [data-panel='right'],
-html[data-runtime='web-desktop'][data-bp='sm'] [data-panel='right'] {
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-bp='sm'], [data-phone='true'])
+	[data-panel='right'] {
 	padding-top: var(--maestro-top-inset, 0px);
 	padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Shrink open mobile drawers to the visible viewport while the soft keyboard is up
+   so Find/Search results and footers stay visible above the keys. */
+html[data-runtime='web-desktop'][data-keyboard-open='true']:is(
+		[data-bp='xs'],
+		[data-bp='sm'],
+		[data-phone='true']
+	)
+	[data-panel='left'][data-collapsed='false'][data-hidden='false'],
+html[data-runtime='web-desktop'][data-keyboard-open='true']:is(
+		[data-bp='xs'],
+		[data-bp='sm'],
+		[data-phone='true']
+	)
+	[data-panel='right'][data-open='true'] {
+	bottom: auto !important;
+	height: var(--maestro-viewport-height, 100dvh) !important;
+	padding-bottom: 0 !important;
+}
+
+/* Drop redundant home-indicator safe-area padding inside bottom sheets and TabSwitcher
+   while the on-screen keyboard covers the home bar. */
+html[data-runtime='web-desktop'][data-keyboard-open='true'] [data-phone-sheet-body],
+html[data-runtime='web-desktop'][data-keyboard-open='true'] [data-testid='tab-switcher-phone'] {
+	padding-bottom: 0.5rem !important;
 }
 
 /*
@@ -1999,52 +2072,41 @@ html[data-runtime='web-desktop'] .overflow-y-scroll {
 
 /*
  * iOS rubber-band fix. `@supports (-webkit-touch-callout: none)` matches iOS
- * Safari only (desktop Safari and other browsers do not support the property),
- * so this never fires on a laptop web-desktop client. Pin the body so the page
- * itself cannot rubber-band, and hand scrolling to the app shell as the scroll
- * container. Mirrors src/web/index.css ~lines 194-208.
+ * Safari only. Keep `height: 100dvh` (matching the standalone PWA fix above so
+ * iOS never clips to `100svh`) and keep the outer shell `overflow: hidden` so
+ * inner scroll panes own scrolling without shifting the shell on input focus.
  */
 @supports (-webkit-touch-callout: none) {
 	html[data-runtime='web-desktop'] body {
 		position: fixed;
 		width: 100%;
-		height: 100%;
+		height: 100dvh;
 		overflow: hidden;
 	}
 
 	html[data-runtime='web-desktop'] .maestro-app-shell {
-		overflow: auto;
-		-webkit-overflow-scrolling: touch;
+		overflow: hidden;
 	}
 }
 
 /*
- * Prevent iOS Safari auto-zoom on input focus at phone breakpoints. iOS zooms
- * the page whenever a focused form control has font-size < 16px; the renderer's
- * inputs are text-sm (14px). Force 16px only at xs/sm inside web-desktop so the
- * zoom never triggers, without touching the components' Tailwind classes or the
- * native desktop app. `!important` guarantees the 16px floor regardless of
- * utility-class specificity; line-height keeps the taller text readable. The
- * AI composer has a decorative mention overlay beneath its transparent textarea,
- * so that overlay receives the same font size or its visible glyphs drift from
- * the native caret on iOS.
+ * Prevent iOS Safari auto-zoom on input focus at phone breakpoints across ALL
+ * text/numeric inputs (both Studio and Classic modes).
  */
-html[data-runtime='web-desktop'][data-bp='xs'] textarea,
-html[data-runtime='web-desktop'][data-bp='xs'] input[type='text'],
-html[data-runtime='web-desktop'][data-bp='xs'] input[type='search'],
-html[data-runtime='web-desktop'][data-bp='xs'] input:not([type]),
-html[data-runtime='web-desktop'][data-bp='xs'] select,
-html[data-runtime='web-desktop'][data-bp='sm'] textarea,
-html[data-runtime='web-desktop'][data-bp='sm'] input[type='text'],
-html[data-runtime='web-desktop'][data-bp='sm'] input[type='search'],
-html[data-runtime='web-desktop'][data-bp='sm'] input:not([type]),
-html[data-runtime='web-desktop'][data-bp='sm'] select {
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	:is(
+		input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not(
+				[type='color']
+			):not([type='button']):not([type='submit']),
+		textarea,
+		select
+	) {
 	font-size: 16px !important;
 	line-height: 1.4;
 }
 
-html[data-runtime='web-desktop'][data-bp='xs'] .maestro-input-text-overlay,
-html[data-runtime='web-desktop'][data-bp='sm'] .maestro-input-text-overlay {
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.maestro-input-text-overlay {
 	font-size: 16px !important;
 }
 
@@ -2064,9 +2126,17 @@ html[data-runtime='web-desktop'][data-bp='sm'] .maestro-input-text-overlay {
  * `!important` guarantees the reveal regardless of utility-class source order.
  * A component that later wants a bespoke touch affordance can override this
  * with a more specific rule.
+ *
+ * A hover TOOLTIP uses the same two classes and is not a control. It always
+ * carries `pointer-events-none` (it would steal its own hover otherwise), and
+ * something a finger cannot press has nothing to reveal, so the rule skips it.
+ * Without the exclusion every tooltip was pinned open at once: on a tablet
+ * with the Left Bar folded to its strip, the hover card of EVERY agent painted
+ * in one stack over the main panel, and the Auto Run buttons wore their
+ * tooltips permanently. A phone hides the strip, which is how this survived.
  */
 @media (pointer: coarse) {
-	[class*='group-hover:opacity-100'] {
+	[class*='group-hover:opacity-100']:not([class*='pointer-events-none']) {
 		opacity: 1 !important;
 	}
 }
@@ -2098,9 +2168,33 @@ html[data-runtime='web-desktop'][data-bp='xs'] [data-panel='right'] {
 	box-shadow: none;
 }
 
-/* A full-width drawer has no edge to drag; the resize grip would only steal taps. */
-html[data-runtime='web-desktop'][data-bp='xs'] [data-panel='left'] .resize-handle,
-html[data-runtime='web-desktop'][data-bp='xs'] [data-panel='right'] .resize-handle {
+/*
+ * Tablet-width drawers (sm) take the width the user dragged them to. The base
+ * drawer rule pins every drawer at `min(85vw, 320px) !important`, which beats
+ * the inline width the resize drag writes: on an upright iPad mini the grip was
+ * there, the drag was accepted and saved, and the drawer never moved. Each side
+ * panel publishes its width as --maestro-side-panel-width (SIDE_PANEL_WIDTH_CSS_VAR
+ * in utils/sidePanelWidth.ts) and useResizablePanel keeps it live during the
+ * drag. Still capped at 85vw so a strip of the main panel stays to tap out on.
+ * Web-desktop only: a narrow Electron window keeps its fixed drawer.
+ */
+html[data-runtime='web-desktop'][data-bp='sm']
+	[data-panel='left'][data-collapsed='false'][data-hidden='false'],
+html[data-runtime='web-desktop'][data-bp='sm'] [data-panel='right'] {
+	width: min(85vw, var(--maestro-side-panel-width, 320px)) !important;
+}
+
+/*
+ * A drawer whose width the stylesheet pins has no grip. That is every phone
+ * drawer (full-width on web-desktop, 320px in a narrow Electron window) and the
+ * sm drawer outside web-desktop. The grip there moved nothing and still
+ * committed a width: it only stole taps and rewrote a number the user could not
+ * see. The one drawer that does resize, web-desktop at sm, keeps its grip.
+ */
+:root[data-bp='xs'] [data-panel='left'] .resize-handle,
+:root[data-bp='xs'] [data-panel='right'] .resize-handle,
+:root[data-bp='sm']:not([data-runtime='web-desktop']) [data-panel='left'] .resize-handle,
+:root[data-bp='sm']:not([data-runtime='web-desktop']) [data-panel='right'] .resize-handle {
 	display: none;
 }
 
@@ -2215,22 +2309,44 @@ html[data-runtime='web-desktop'][data-bp='xs'] [data-shortcut-hint] {
 }
 
 /*
- * Readouts leave the main panel header on a phone: the session cost pill, the
- * context-remaining percentage, and the inert LOCAL badge. The container-query
+ * Empty-state paintings (EmptyStateArt) are decoration. Each is capped at its
+ * size or 28% of the window, whichever is less, and dropped outright when the
+ * window is short, so the button under it stays in view. On a phone the room
+ * runs out sooner, so the painting goes earlier there.
+ */
+.empty-state-art {
+	display: block;
+	width: auto;
+	max-width: 100%;
+	height: min(var(--empty-state-art-height, 200px), 28vh);
+	object-fit: contain;
+}
+@media (max-height: 560px) {
+	.empty-state-art {
+		display: none;
+	}
+}
+@media (max-height: 760px) {
+	html[data-runtime='web-desktop'][data-bp='xs'] .empty-state-art {
+		display: none;
+	}
+}
+
+/*
+ * Readouts leave the main panel header on a phone: the session cost pill and the
+ * context-remaining percentage. The container-query
  * rungs above drop these too, but only below 350px / 400px, and a phone header
  * is the full ~390px viewport - so every rung stayed unfired while the row was
  * already crowded enough to clip the agent name and overlap the badges.
  *
- * All three are readouts, not controls, which is what makes them the ones to
- * drop: cost and context are still on the Usage Dashboard and the context
- * timeline panel, and the LOCAL badge has no behavior at all (see the pill's
- * hover handlers in MainPanelHeader). What stays is everything that DOES
- * something - the sidebar toggle, the git pill's icon and its menu, the tab
- * strip, and the panel buttons.
+ * Both are readouts, not controls, which is what makes them the ones to drop:
+ * cost and context are still on the Usage Dashboard and the context timeline
+ * panel. What stays is everything that DOES something - the sidebar toggle, the
+ * git pill's icon and its menu, the tab strip, and the panel buttons - and the
+ * LOCAL / REMOTE / HOSTED mode pill, the one mark of where the agent runs.
  */
 html[data-runtime='web-desktop'][data-bp='xs'] .header-cost-widget,
-html[data-runtime='web-desktop'][data-bp='xs'] .header-context-widget,
-html[data-runtime='web-desktop'][data-bp='xs'] .header-local-badge {
+html[data-runtime='web-desktop'][data-bp='xs'] .header-context-widget {
 	display: none;
 }
 
@@ -2247,11 +2363,8 @@ html[data-runtime='web-desktop'][data-bp='xs'] .header-git-pill:empty {
 /*
  * The model and effort pills leave every card on a phone. They are readouts of
  * what a turn ran under (or what a queued message will run under), and on a
- * 390px screen they share a footer row with controls that cannot yield: the
- * queued card's footer is a three-column grid whose outer tracks hold a
- * `whitespace-nowrap` Force Send button and a cluster of four icon buttons, so
- * once the row runs out of width the tracks overflow into the centered pills
- * and the three groups paint on top of each other.
+ * 390px screen they share a footer row with controls that cannot yield (Force
+ * Send and a cluster of icon buttons), so there is little or no room for them.
  *
  * Dropping the readout is what the other crowded phone rows do (the header's
  * cost, context and LOCAL badges above). Nothing is lost that the phone can
@@ -2272,37 +2385,24 @@ html[data-runtime='web-desktop'][data-bp='xs'] [data-turn-setting-pill] {
  * resize grips are hidden too: there is no edge to drag. Small dialogs (confirm,
  * rename) pass no resize key and keep their natural size.
  */
-html[data-runtime='web-desktop'][data-bp='xs'] .modal-overlay,
-html[data-runtime='web-desktop'][data-bp='xs'] :has(> [data-modal-resize-key]) {
-	/*
-	 * The status bar band and the home indicator stay outside the modal.
-	 *
-	 * The second selector is what makes this hold for a modal that draws its
-	 * own overlay instead of going through `<Modal>`: nine of them did, and none
-	 * carried `.modal-overlay`, so the modal below was sized to the visible
-	 * viewport but centred in the layout viewport - a dead band above and below
-	 * it, and its top edge under the iOS status-bar layer, which swallows taps.
-	 * Keying on the resizable modal's PARENT catches every one of them without
-	 * each file having to know the class exists. Direct child only: a
-	 * descendant `:has()` would also pad `#root` and every wrapper up the tree.
-	 */
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) .modal-overlay,
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	:has(> [data-modal-resize-key]) {
+	/* Top-align full-screen mobile modals so shrinking height to visualViewport when
+	   the soft keyboard opens keeps the modal pinned to the top instead of vertically
+	   centered 150px down behind the keyboard. */
+	align-items: flex-start !important;
 	padding: var(--maestro-top-inset, 0px) 0 env(safe-area-inset-bottom, 0px) 0 !important;
 }
-html[data-runtime='web-desktop'][data-bp='xs'] [data-modal-resize-key] {
+html[data-runtime='web-desktop'][data-keyboard-open='true']:is([data-bp='xs'], [data-phone='true'])
+	.modal-overlay,
+html[data-runtime='web-desktop'][data-keyboard-open='true']:is([data-bp='xs'], [data-phone='true'])
+	:has(> [data-modal-resize-key]) {
+	padding-bottom: 0 !important;
+}
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) [data-modal-resize-key] {
 	width: 100vw !important;
 	width: 100dvw !important;
-	/*
-	 * Sized to what the user can SEE, not to the layout viewport. On iOS the
-	 * on-screen keyboard slides over the page instead of shrinking it, so
-	 * `100dvh` keeps a full-screen modal at full height with its bottom ~45%
-	 * behind the keys. Both search surfaces autofocus their input, so the
-	 * keyboard is up from the first frame and the results list is born buried:
-	 * typing filters, but the rows the user is trying to scroll through are
-	 * under the keyboard. `--maestro-viewport-height` is `visualViewport.height`,
-	 * republished on every keyboard open and close (standaloneStatusBar.ts);
-	 * `100dvh` is the fallback for a browser with no visualViewport, where the
-	 * two are the same number anyway.
-	 */
 	height: calc(
 		var(--maestro-viewport-height, 100dvh) - var(--maestro-top-inset, 0px) -
 			env(safe-area-inset-bottom, 0px)
@@ -2311,7 +2411,16 @@ html[data-runtime='web-desktop'][data-bp='xs'] [data-modal-resize-key] {
 	max-height: none !important;
 	border-radius: 0 !important;
 }
-html[data-runtime='web-desktop'][data-bp='xs'] [data-resize-handle] {
+html[data-runtime='web-desktop'][data-keyboard-open='true']:is([data-bp='xs'], [data-phone='true'])
+	[data-modal-resize-key] {
+	height: calc(var(--maestro-viewport-height, 100dvh) - var(--maestro-top-inset, 0px)) !important;
+}
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) [data-resize-handle] {
+	display: none !important;
+}
+/* A frame hung around a modal card (Modal's `frame`) would sit off screen
+   around a card that fills it. */
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) [data-modal-frame] {
 	display: none !important;
 }
 
@@ -2427,8 +2536,8 @@ html[data-gloss='max'] .chrome-raised-active {
 /* ============================================================================
    VIBE MODE
 
-   The four vibe themes (Pedurple, Dre Synth, Winamp, Maestro's
-   Choice) declare `mode: 'vibe'` in `src/shared/themes.ts`, which
+   The five vibe themes (Pedurple, Dre Synth, Winamp, Maestro's
+   Choice, Maestro Hall) declare `mode: 'vibe'` in `src/shared/themes.ts`, which
    `useThemeStyles` publishes as `<html data-theme-mode='vibe'>`. Until now the
    only mode-keyed CSS was the light-theme opt-out below, so a vibe theme
    rendered exactly like a plain dark one and the mode was a label with no
@@ -2667,44 +2776,4 @@ html[data-theme-mode='light'] .row-hover {
 
 .row-hover:hover {
 	background-image: linear-gradient(var(--row-hover-wash), var(--row-hover-wash));
-}
-
-/* ============================================================================
-   FILES TOOLBAR HIERARCHY (dormant; no UI and nothing seeds this attribute)
-
-   The same defect the Left Bar had, in another panel: Find, Open, .files and
-   Refresh are rendered from an identical class string, so four buttons plus two
-   icon controls all carry the accent colour, the accent border and the accent
-   fill at equal weight. Six controls shout in unison and the eye has nowhere to
-   land. Find is the one with a keyboard shortcut and the one used constantly,
-   so it becomes the primary and the rest drop to the panel's own text colour.
-
-   NOT SHIPPED, and deliberately behind its own attribute rather than the gloss
-   setting, because it is a different decision. Flip it live to review:
-
-       document.documentElement.dataset.fxToolbar = 'on'
-
-   Two things must change before this can ship: the `!important` below exists
-   only because `FileExplorerPanel` sets these colours inline, so the inline
-   styles need to become a real variant prop; and the hover rules hard-code
-   white alphas, which are wrong on a light theme.
-   ============================================================================ */
-
-html[data-fx-toolbar='on'] .fx-btn:not(.fx-primary) {
-	color: var(--fx-quiet, #98a0bd) !important;
-	border-color: rgba(255, 255, 255, 0.09) !important;
-	background-color: transparent !important;
-	font-weight: 400 !important;
-}
-
-html[data-fx-toolbar='on'] .fx-btn:not(.fx-primary):hover {
-	border-color: rgba(255, 255, 255, 0.18) !important;
-	background-color: rgba(255, 255, 255, 0.05) !important;
-}
-
-html[data-fx-toolbar='on'] .fx-btn.fx-primary {
-	background-color: var(--accent-color) !important;
-	border-color: var(--accent-color) !important;
-	color: #16171f !important;
-	font-weight: 600 !important;
 }

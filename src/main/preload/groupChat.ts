@@ -8,22 +8,18 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
+import type {
+	GroupChatWorkflowAction,
+	GroupChatWorkflowActionResult,
+	GroupChatWorkflowRun,
+} from '../../shared/group-chat-workflow-types';
+import type { GroupChat, ModeratorConfig } from '../../shared/group-chat-types';
 
-/**
- * Moderator configuration
- */
-export interface ModeratorConfig {
-	customPath?: string;
-	customArgs?: string;
-	customEnvVars?: Record<string, string>;
-	/** Claude token-source opt-in (Claude Code moderator only). */
-	enableMaestroP?: boolean;
-	/** Refines enableMaestroP: 'interactive' (always TUI) vs 'dynamic' (auto-switch). */
-	maestroPMode?: 'interactive' | 'dynamic';
-	/** Optional maestro-p script override. */
-	maestroPPath?: string;
-}
+// One definition for the moderator config, shared with the main process and
+// the renderer; a local copy here drifted and dropped sshRemoteConfig (#1895).
+export type { ModeratorConfig };
 
 /**
  * Participant definition
@@ -80,7 +76,7 @@ export function createGroupChatApi() {
 			moderatorAgentId: string,
 			moderatorConfig?: ModeratorConfig,
 			requireIdleParticipants?: boolean
-		) =>
+		): Promise<GroupChat> =>
 			ipcRenderer.invoke(
 				'groupChat:create',
 				name,
@@ -89,13 +85,14 @@ export function createGroupChatApi() {
 				requireIdleParticipants
 			),
 
-		list: () => ipcRenderer.invoke('groupChat:list'),
+		list: (): Promise<GroupChat[]> => ipcRenderer.invoke('groupChat:list'),
 
-		load: (id: string) => ipcRenderer.invoke('groupChat:load', id),
+		load: (id: string): Promise<GroupChat | null> => ipcRenderer.invoke('groupChat:load', id),
 
-		delete: (id: string) => ipcRenderer.invoke('groupChat:delete', id),
+		delete: (id: string): Promise<boolean> => ipcRenderer.invoke('groupChat:delete', id),
 
-		rename: (id: string, name: string) => ipcRenderer.invoke('groupChat:rename', id, name),
+		rename: (id: string, name: string): Promise<GroupChat> =>
+			ipcRenderer.invoke('groupChat:rename', id, name),
 
 		update: (
 			id: string,
@@ -105,9 +102,9 @@ export function createGroupChatApi() {
 				moderatorConfig?: ModeratorConfig;
 				requireIdleParticipants?: boolean;
 			}
-		) => ipcRenderer.invoke('groupChat:update', id, updates),
+		): Promise<GroupChat> => ipcRenderer.invoke('groupChat:update', id, updates),
 
-		archive: (id: string, archived: boolean) =>
+		archive: (id: string, archived: boolean): Promise<GroupChat> =>
 			ipcRenderer.invoke('groupChat:archive', id, archived),
 
 		// Chat log
@@ -141,12 +138,14 @@ export function createGroupChatApi() {
 		/** Steer a queued message into the running round. Resolves a GroupChatSteerResult. */
 		queueSteer: (id: string, itemId: string): Promise<GroupChatSteerResult> =>
 			ipcRenderer.invoke('groupChat:queueSteer', id, itemId),
-		onQueueState: (callback: (groupChatId: string, state: unknown) => void) => {
-			const handler = (_e: unknown, groupChatId: string, state: unknown) =>
-				callback(groupChatId, state);
-			ipcRenderer.on('groupChat:queueState', handler);
-			return () => ipcRenderer.removeListener('groupChat:queueState', handler);
-		},
+		/** Steer new text into the running round. Queues nothing; resolves a GroupChatSteerResult. */
+		steerNew: (id: string, text: string, readOnly?: boolean): Promise<GroupChatSteerResult> =>
+			ipcRenderer.invoke('groupChat:steerNew', id, text, readOnly),
+		/** Edit one queued message. Resolves `{ state, outcome }`. */
+		queueEdit: (id: string, itemId: string, patch: { text: string; images?: string[] }) =>
+			ipcRenderer.invoke('groupChat:queueEdit', id, itemId, patch),
+		onQueueState: (callback: (groupChatId: string, state: unknown) => void) =>
+			subscribeIpc('groupChat:queueState', callback),
 		stopModerator: (id: string) => ipcRenderer.invoke('groupChat:stopModerator', id),
 
 		stopAll: (id: string) => ipcRenderer.invoke('groupChat:stopAll', id),
@@ -157,6 +156,13 @@ export function createGroupChatApi() {
 		getModeratorSessionId: (id: string) =>
 			ipcRenderer.invoke('groupChat:getModeratorSessionId', id),
 
+		// Staged workflow runs: read the run, approve its plan, cancel it, or dismiss a finished one
+		workflowAction: (
+			id: string,
+			action: GroupChatWorkflowAction
+		): Promise<GroupChatWorkflowActionResult> =>
+			ipcRenderer.invoke('groupChat:workflowAction', id, action),
+
 		// Participants
 		addParticipant: (id: string, name: string, agentId: string, cwd?: string) =>
 			ipcRenderer.invoke('groupChat:addParticipant', id, name, agentId, cwd),
@@ -164,7 +170,7 @@ export function createGroupChatApi() {
 		sendToParticipant: (id: string, name: string, message: string, images?: string[]) =>
 			ipcRenderer.invoke('groupChat:sendToParticipant', id, name, message, images),
 
-		removeParticipant: (id: string, name: string) =>
+		removeParticipant: (id: string, name: string): Promise<GroupChat | null> =>
 			ipcRenderer.invoke('groupChat:removeParticipant', id, name),
 
 		resetParticipantContext: (
@@ -192,95 +198,51 @@ export function createGroupChatApi() {
 			ipcRenderer.invoke('groupChat:getImages', id),
 
 		// Events
-		onMessage: (callback: (groupChatId: string, message: ChatMessage) => void) => {
-			const handler = (_: any, groupChatId: string, message: ChatMessage) =>
-				callback(groupChatId, message);
-			ipcRenderer.on('groupChat:message', handler);
-			return () => ipcRenderer.removeListener('groupChat:message', handler);
-		},
+		onMessage: (callback: (groupChatId: string, message: ChatMessage) => void) =>
+			subscribeIpc('groupChat:message', callback),
 
 		onStateChange: (
 			callback: (
 				groupChatId: string,
 				state: 'idle' | 'moderator-thinking' | 'agent-working'
 			) => void
-		) => {
-			const handler = (
-				_: any,
-				groupChatId: string,
-				state: 'idle' | 'moderator-thinking' | 'agent-working'
-			) => callback(groupChatId, state);
-			ipcRenderer.on('groupChat:stateChange', handler);
-			return () => ipcRenderer.removeListener('groupChat:stateChange', handler);
-		},
+		) => subscribeIpc('groupChat:stateChange', callback),
 
-		onParticipantsChanged: (
-			callback: (groupChatId: string, participants: Participant[]) => void
-		) => {
-			const handler = (_: any, groupChatId: string, participants: Participant[]) =>
-				callback(groupChatId, participants);
-			ipcRenderer.on('groupChat:participantsChanged', handler);
-			return () => ipcRenderer.removeListener('groupChat:participantsChanged', handler);
-		},
+		onParticipantsChanged: (callback: (groupChatId: string, participants: Participant[]) => void) =>
+			subscribeIpc('groupChat:participantsChanged', callback),
 
-		onModeratorUsage: (callback: (groupChatId: string, usage: ModeratorUsage) => void) => {
-			const handler = (_: any, groupChatId: string, usage: ModeratorUsage) =>
-				callback(groupChatId, usage);
-			ipcRenderer.on('groupChat:moderatorUsage', handler);
-			return () => ipcRenderer.removeListener('groupChat:moderatorUsage', handler);
-		},
+		onModeratorUsage: (callback: (groupChatId: string, usage: ModeratorUsage) => void) =>
+			subscribeIpc('groupChat:moderatorUsage', callback),
 
-		onHistoryEntry: (callback: (groupChatId: string, entry: GroupChatHistoryEntry) => void) => {
-			const handler = (_: any, groupChatId: string, entry: GroupChatHistoryEntry) =>
-				callback(groupChatId, entry);
-			ipcRenderer.on('groupChat:historyEntry', handler);
-			return () => ipcRenderer.removeListener('groupChat:historyEntry', handler);
-		},
+		onHistoryEntry: (callback: (groupChatId: string, entry: GroupChatHistoryEntry) => void) =>
+			subscribeIpc('groupChat:historyEntry', callback),
 
 		onParticipantState: (
 			callback: (groupChatId: string, participantName: string, state: 'idle' | 'working') => void
-		) => {
-			const handler = (
-				_: any,
-				groupChatId: string,
-				participantName: string,
-				state: 'idle' | 'working'
-			) => callback(groupChatId, participantName, state);
-			ipcRenderer.on('groupChat:participantState', handler);
-			return () => ipcRenderer.removeListener('groupChat:participantState', handler);
-		},
+		) => subscribeIpc('groupChat:participantState', callback),
 
 		onParticipantLiveOutput: (
 			callback: (groupChatId: string, participantName: string, chunk: string) => void
-		) => {
-			const handler = (_: any, groupChatId: string, participantName: string, chunk: string) =>
-				callback(groupChatId, participantName, chunk);
-			ipcRenderer.on('groupChat:participantLiveOutput', handler);
-			return () => ipcRenderer.removeListener('groupChat:participantLiveOutput', handler);
-		},
+		) => subscribeIpc('groupChat:participantLiveOutput', callback),
 
 		onAutoRunTriggered: (
-			callback: (groupChatId: string, participantName: string, filename?: string) => void
-		) => {
-			const handler = (_: any, groupChatId: string, participantName: string, filename?: string) =>
-				callback(groupChatId, participantName, filename);
-			ipcRenderer.on('groupChat:autoRunTriggered', handler);
-			return () => ipcRenderer.removeListener('groupChat:autoRunTriggered', handler);
-		},
+			callback: (
+				groupChatId: string,
+				participantName: string,
+				filename?: string,
+				agentId?: string
+			) => void
+		) => subscribeIpc('groupChat:autoRunTriggered', callback),
 
-		onAutoRunBatchComplete: (callback: (groupChatId: string, participantName: string) => void) => {
-			const handler = (_: any, groupChatId: string, participantName: string) =>
-				callback(groupChatId, participantName);
-			ipcRenderer.on('groupChat:autoRunBatchComplete', handler);
-			return () => ipcRenderer.removeListener('groupChat:autoRunBatchComplete', handler);
-		},
+		onAutoRunBatchComplete: (callback: (groupChatId: string, participantName: string) => void) =>
+			subscribeIpc('groupChat:autoRunBatchComplete', callback),
 
-		onModeratorSessionIdChanged: (callback: (groupChatId: string, sessionId: string) => void) => {
-			const handler = (_: any, groupChatId: string, sessionId: string) =>
-				callback(groupChatId, sessionId);
-			ipcRenderer.on('groupChat:moderatorSessionIdChanged', handler);
-			return () => ipcRenderer.removeListener('groupChat:moderatorSessionIdChanged', handler);
-		},
+		onModeratorSessionIdChanged: (callback: (groupChatId: string, sessionId: string) => void) =>
+			subscribeIpc('groupChat:moderatorSessionIdChanged', callback),
+
+		onWorkflowRunChanged: (
+			callback: (groupChatId: string, run: GroupChatWorkflowRun | null) => void
+		) => subscribeIpc('groupChat:workflowRunChanged', callback),
 	};
 }
 

@@ -490,10 +490,20 @@ export interface ConformanceWorld {
 	/** Streams the desktop routed into the capture pipeline, and when. */
 	readonly captured: Array<{ deviceId: string }>;
 	readonly detached: string[];
-	/** Pair, authenticate, and connect one reference client. */
-	connectClient(options?: { name?: string; platform?: string }): Promise<ConformanceClient>;
-	/** A socket that speaks signaling by hand, with no client behind it. */
-	openRawDevice(): RawDevice;
+	/**
+	 * Pair, authenticate, and connect one reference client. `ownerPair` registers
+	 * it the way the web interface does, with no code and no approval.
+	 */
+	connectClient(options?: {
+		name?: string;
+		platform?: string;
+		ownerPair?: boolean;
+	}): Promise<ConformanceClient>;
+	/**
+	 * A socket that speaks signaling by hand, with no client behind it. `owner:
+	 * false` is a socket the server did not admit as an owner (`maestro-cli`).
+	 */
+	openRawDevice(options?: { owner?: boolean }): RawDevice;
 	/**
 	 * Flip the Encore Feature. Off is a state a CONNECTED phone can be put into by
 	 * somebody at the keyboard, so it is a wire behaviour and not just a settings
@@ -613,8 +623,17 @@ export async function createConformanceWorld(): Promise<ConformanceWorld> {
 		getMachineName: () => 'Conformance Desktop',
 	});
 
+	// Wait for the constructor's devices.json read to settle before tests send
+	// messages under fake timers (where only microtasks are flushed).
+	await transport.pairing.load();
+
 	let socketSeq = 0;
-	function openSocket(url: string, handlers: SignalingSocketHandlers): LoopbackSocket {
+	function openSocket(
+		url: string,
+		handlers: SignalingSocketHandlers,
+		// Every browser socket the web server admits is an owner; only the CLI is not.
+		owner = true
+	): LoopbackSocket {
 		socketSeq += 1;
 		const clientId = `socket-${socketSeq}`;
 		const socket: LoopbackSocket = new LoopbackSocket(
@@ -639,6 +658,7 @@ export async function createConformanceWorld(): Promise<ConformanceWorld> {
 					clientId,
 					send: (message: SignalingServerMessage) => socket.receive(message),
 					remoteAddress: '192.168.1.44',
+					owner,
 				});
 				void transport.handleSignalMessage(clientId, payload);
 			},
@@ -650,20 +670,31 @@ export async function createConformanceWorld(): Promise<ConformanceWorld> {
 		return socket;
 	}
 
-	async function advance(ms = 0): Promise<void> {
-		await vi.advanceTimersByTimeAsync(ms);
+	async function flushTurns(): Promise<void> {
 		// A couple of extra turns for the promise chains the client runs between
 		// `authenticated` and its first offer.
 		for (let i = 0; i < 8; i += 1) await Promise.resolve();
 	}
 
+	async function advance(ms = 0): Promise<void> {
+		await vi.advanceTimersByTimeAsync(ms);
+		await flushTurns();
+		// The device file is real disk I/O, which no fake clock or microtask turn
+		// reaches. `owner-pair` answers only once its new device is on disk, so a
+		// pump that skipped the write left the web interface registering forever.
+		await transport.pairing.whenPersisted();
+		await flushTurns();
+	}
+
 	async function connectClient(
-		options: { name?: string; platform?: string } = {}
+		options: { name?: string; platform?: string; ownerPair?: boolean } = {}
 	): Promise<ConformanceClient> {
 		const name = options.name ?? `Reference ${clientsByDevice.size + 1}`;
 		const platform = options.platform ?? 'ios';
-		const offer = transport.startPairing();
-		if (!offer) throw new Error('The desktop refused to open a pairing window');
+		const offer = options.ownerPair ? null : transport.startPairing();
+		if (!options.ownerPair && !offer) {
+			throw new Error('The desktop refused to open a pairing window');
+		}
 
 		const sockets: LoopbackSocket[] = [];
 		const clientPeers: LoopbackPeer[] = [];
@@ -739,18 +770,34 @@ export async function createConformanceWorld(): Promise<ConformanceWorld> {
 		};
 		client.subscribe((event) => events.push(event));
 
-		client.connect({ host: SERVER_HOST, port: SERVER_PORT, token: SERVER_TOKEN, code: offer.code });
-		await advance();
+		if (offer) {
+			client.connect({
+				host: SERVER_HOST,
+				port: SERVER_PORT,
+				token: SERVER_TOKEN,
+				code: offer.code,
+			});
+			await advance();
 
-		// A human approves, which is the only thing a pairing code ever buys.
-		const request = transport.pairing.pendingRequest();
-		if (!request) throw new Error('The desktop never saw the pairing claim');
-		const device = await transport.pairing.approve(request.requestId);
-		if (!device) throw new Error('The desktop refused to approve the pairing request');
+			// A human approves, which is the only thing a pairing code ever buys.
+			const request = transport.pairing.pendingRequest();
+			if (!request) throw new Error('The desktop never saw the pairing claim');
+			const device = await transport.pairing.approve(request.requestId);
+			if (!device) throw new Error('The desktop refused to approve the pairing request');
 
-		// The client collects the token on its next poll, authenticates, offers,
-		// and the peers link.
-		await advance(PAIR_POLL_INTERVAL_MS + 50);
+			// The client collects the token on its next poll, authenticates, offers,
+			// and the peers link.
+			await advance(PAIR_POLL_INTERVAL_MS + 50);
+		} else {
+			// The web interface: it registers itself and authenticates on one socket.
+			client.connect({
+				host: SERVER_HOST,
+				port: SERVER_PORT,
+				token: SERVER_TOKEN,
+				ownerPair: true,
+			});
+			await advance();
+		}
 		await advance(50);
 
 		const deviceId = client.snapshot().deviceId;
@@ -769,13 +816,17 @@ export async function createConformanceWorld(): Promise<ConformanceWorld> {
 		return entry;
 	}
 
-	function openRawDevice(): RawDevice {
+	function openRawDevice(options: { owner?: boolean } = {}): RawDevice {
 		const received: SignalingServerMessage[] = [];
-		const socket = openSocket(`ws://${SERVER_HOST}:${SERVER_PORT}/${SERVER_TOKEN}/ws`, {
-			onOpen: () => {},
-			onMessage: (message) => received.push(message),
-			onClose: () => {},
-		});
+		const socket = openSocket(
+			`ws://${SERVER_HOST}:${SERVER_PORT}/${SERVER_TOKEN}/ws`,
+			{
+				onOpen: () => {},
+				onMessage: (message) => received.push(message),
+				onClose: () => {},
+			},
+			options.owner ?? true
+		);
 		return {
 			socket,
 			received,

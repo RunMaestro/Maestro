@@ -19,7 +19,7 @@ import {
 	saveColorPreferences,
 	type ParticipantColorInfo,
 } from '../utils/participantColors';
-import { useResizablePanel } from '../hooks';
+import { useResizablePanel } from '../hooks/ui/useResizablePanel';
 import { useGroupChatStore } from '../stores/groupChatStore';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { logger } from '../utils/logger';
@@ -95,11 +95,10 @@ export function GroupChatRightPanel({
 
 	// Color preferences state
 	const [colorPreferences, setColorPreferences] = useState<Record<string, number>>({});
-	const { panelRef, onResizeStart, transitionClass } = useResizablePanel({
+	const { panelRef, isResizing, onResizeStart, transitionClass } = useResizablePanel({
 		width,
 		minWidth: 200,
 		maxWidth: 600,
-		settingsKey: 'rightPanelWidth',
 		setWidth: setWidthState,
 		side: 'right',
 	});
@@ -349,7 +348,15 @@ export function GroupChatRightPanel({
 		>
 			{/* Resize Handle. Pointless on a phone, where the panel is full-screen,
 			    and it would sit under the user's thumb on the chat's left edge. */}
-			{!isPhone && <PanelResizeHandle onResizeStart={onResizeStart} />}
+			{!isPhone && (
+				<PanelResizeHandle
+					theme={theme}
+					edge="left"
+					isResizing={isResizing}
+					onResizeStart={onResizeStart}
+					label="Resize the Group Chat panel"
+				/>
+			)}
 
 			{/* Tab Header - matches RightPanel styling */}
 			<div className="flex border-b h-16 shrink-0" style={{ borderColor: theme.colors.border }}>

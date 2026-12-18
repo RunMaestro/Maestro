@@ -4,10 +4,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Mocks (must be declared before imports)
 // ============================================================================
 
-vi.mock('../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../main/constants', () => ({
 	CLAUDE_SESSION_PARSE_LIMITS: {
 		FIRST_MESSAGE_SCAN_LINES: 50,
@@ -57,12 +53,15 @@ vi.mock('../../shared/claudeSessionUsage', async () => {
 	return {
 		readClaudeSubagentTranscripts: vi.fn(async () => []),
 		readClaudeSubagentTranscriptsSync: vi.fn(() => []),
+		listClaudeSubagentTranscriptPaths: vi.fn(async () => []),
+		isAbsentTranscriptError: vi.fn(() => false),
 		computeClaudeUsageWithSubagents: vi.fn(price),
 		computeClaudeSessionUsage: vi.fn(async (_filePath: string, content: string) => price(content)),
 	};
 });
 
-vi.mock('../../main/utils/statsCache', () => ({
+vi.mock('../../shared/pathUtils', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../shared/pathUtils')>()),
 	encodeClaudeProjectPath: vi.fn((p: string) => p.replace(/[^a-zA-Z0-9]/g, '-')),
 }));
 
@@ -83,20 +82,17 @@ vi.mock('electron-store', () => {
 	return { default: MockStore };
 });
 
-vi.mock('fs/promises', () => ({
-	default: {
-		readFile: vi.fn(),
-		readdir: vi.fn(),
-		stat: vi.fn(),
-		access: vi.fn(),
-		writeFile: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () => (await import('../helpers/mockFs')).createMockFsPromises());
+
+// Transcript reads stream; feed them from the readFile stub above.
+vi.mock('../../main/utils/jsonl-stream', async () =>
+	(await import('../helpers/mockJsonlStream')).jsonlStreamFromReadFileMock()
+);
 
 // listSessions now serves unchanged transcripts from the on-disk parse cache,
-// which resolves its location through electron's userData path.
-vi.mock('electron', () => ({
-	app: { getPath: vi.fn().mockReturnValue('/mock/userData') },
+// which resolves its location through the app's userData directory.
+vi.mock('../../main/utils/app-user-data', () => ({
+	getAppUserDataDir: vi.fn().mockReturnValue('/mock/userData'),
 }));
 
 // ============================================================================
@@ -104,7 +100,6 @@ vi.mock('electron', () => ({
 // ============================================================================
 
 import { ClaudeSessionStorage } from '../../main/storage/claude-session-storage';
-import { computeClaudeUsageCost } from '../../main/utils/pricing';
 import {
 	SessionInfoCache,
 	setSessionInfoCacheForTest,
@@ -158,6 +153,14 @@ const DEFAULT_STATS = { size: 1024, mtimeMs: new Date('2025-06-01T12:00:00Z').ge
 // Tests
 // ============================================================================
 
+/** The origins store main builds and hands in (`initializeSessionStorages`). */
+function newOriginsStore() {
+	return new Store({
+		name: 'claude-session-origins',
+		defaults: { origins: {} },
+	}) as unknown as ConstructorParameters<typeof ClaudeSessionStorage>[0];
+}
+
 describe('ClaudeSessionStorage', () => {
 	let storage: ClaudeSessionStorage;
 
@@ -167,7 +170,7 @@ describe('ClaudeSessionStorage', () => {
 		// set of file stats while varying the transcript CONTENT, which the real
 		// (mtime + size) fingerprint is entitled to treat as unchanged.
 		setSessionInfoCacheForTest('claude-code', new SessionInfoCache('claude-code', '/mock/cache'));
-		storage = new ClaudeSessionStorage();
+		storage = new ClaudeSessionStorage(newOriginsStore());
 	});
 
 	// ==========================================================================
@@ -386,7 +389,7 @@ describe('ClaudeSessionStorage', () => {
 			expect(sessions[0].cacheCreationTokens).toBe(25); // 10 + 15
 		});
 
-		it('should calculate cost via computeClaudeUsageCost', async () => {
+		it('should price the usage lines into the session cost', async () => {
 			const content = jsonl(
 				userMsg('Hello'),
 				assistantMsg('World'),
@@ -405,9 +408,10 @@ describe('ClaudeSessionStorage', () => {
 			vi.mocked(fs.readFile).mockResolvedValue(content);
 
 			const sessions = await storage.listSessions('/test/project');
-			expect(computeClaudeUsageCost).toHaveBeenCalledWith(content);
 			expect(sessions[0].costUsd).toBeDefined();
-			// Using mock formula: (1000*3 + 500*15 + 200*0.3 + 100*3.75) / 1000000
+			// The transcript is streamed and priced line by line by the shared
+			// accumulator; a model-less line is priced at the default (Sonnet) rates:
+			// (1000*3 + 500*15 + 200*0.3 + 100*3.75) / 1000000
 			const expectedCost = (1000 * 3 + 500 * 15 + 200 * 0.3 + 100 * 3.75) / 1_000_000;
 			expect(sessions[0].costUsd).toBeCloseTo(expectedCost, 10);
 		});
@@ -935,7 +939,7 @@ describe('ClaudeSessionStorage', () => {
 		});
 
 		it('should use encodeClaudeProjectPath for the directory', async () => {
-			const { encodeClaudeProjectPath } = await import('../../main/utils/statsCache');
+			const { encodeClaudeProjectPath } = await import('../../shared/pathUtils');
 			storage.getSessionPath('/my/project', 'sess-1');
 			expect(encodeClaudeProjectPath).toHaveBeenCalledWith('/my/project');
 		});
@@ -950,11 +954,6 @@ describe('ClaudeSessionStorage', () => {
 			const customStore = new Store({ name: 'custom', defaults: { origins: {} } });
 			const customStorage = new ClaudeSessionStorage(customStore as any);
 			expect(customStorage).toBeDefined();
-		});
-
-		it('should create a default store when none is provided', () => {
-			const defaultStorage = new ClaudeSessionStorage();
-			expect(defaultStorage).toBeDefined();
 		});
 
 		it('should have agentId set to claude-code', () => {
@@ -1240,7 +1239,7 @@ describe('ClaudeSessionStorage', () => {
 
 		beforeEach(() => {
 			vi.clearAllMocks();
-			storage = new ClaudeSessionStorage();
+			storage = new ClaudeSessionStorage(newOriginsStore());
 		});
 
 		it('should include messages with only tool_use blocks and no text content', async () => {
@@ -1296,6 +1295,49 @@ describe('ClaudeSessionStorage', () => {
 			expect(result.messages).toHaveLength(1);
 			expect(result.messages[0].type).toBe('user');
 		});
+
+		// Valid JSON whose shape breaks the conversion: the content filter reads
+		// `b.type` off a null block. One such record must be skipped, not fail the
+		// read and lock the user out of the rest of the conversation.
+		const withDamagedRecord = () =>
+			[
+				JSON.stringify(userMsg('before')),
+				JSON.stringify({ type: 'user', message: { role: 'user', content: [null] } }),
+				JSON.stringify(assistantMsg('after')),
+			].join('\n');
+
+		it('skips a damaged record and keeps the rest of a local transcript', async () => {
+			vi.mocked(fs.readFile).mockResolvedValue(withDamagedRecord());
+
+			const result = await storage.readSessionMessages('/test/project', 'sess-1');
+			expect(result.messages.map((m) => m.content)).toEqual(['before', 'after']);
+			expect(result.total).toBe(2);
+		});
+
+		it('skips a damaged record and keeps the rest of a remote transcript', async () => {
+			const remoteFs = await import('../../main/utils/remote-fs');
+			vi.mocked(remoteFs.readFileRemote).mockResolvedValue({
+				success: true,
+				data: withDamagedRecord(),
+			});
+			const sshConfig = {
+				id: 'r1',
+				name: 'r1',
+				host: 'h',
+				port: 22,
+				username: 'u',
+				privateKeyPath: '~/.ssh/id_ed25519',
+				enabled: true,
+			} as const;
+
+			const result = await storage.readSessionMessages(
+				'/remote/project',
+				'sess-1',
+				undefined,
+				sshConfig
+			);
+			expect(result.messages.map((m) => m.content)).toEqual(['before', 'after']);
+		});
 	});
 
 	// ==========================================================================
@@ -1339,7 +1381,7 @@ describe('ClaudeSessionStorage', () => {
 				enabled: true,
 			} as const;
 
-			const storageForRemote = new ClaudeSessionStorage();
+			const storageForRemote = new ClaudeSessionStorage(newOriginsStore());
 			const sessions = await storageForRemote.listSessions('/remote/project', sshConfig);
 
 			expect(sessions).toHaveLength(239);
@@ -1374,7 +1416,7 @@ describe('ClaudeSessionStorage', () => {
 				enabled: true,
 			} as const;
 
-			const storageForRemote = new ClaudeSessionStorage();
+			const storageForRemote = new ClaudeSessionStorage(newOriginsStore());
 			const result = await storageForRemote.listSessionsPaginated(
 				'/remote/project',
 				{ limit: 100 },
@@ -1423,7 +1465,7 @@ describe('ClaudeSessionStorage', () => {
 				enabled: true,
 			} as const;
 
-			const storageForRemote = new ClaudeSessionStorage();
+			const storageForRemote = new ClaudeSessionStorage(newOriginsStore());
 			await storageForRemote.listSessions('/remote/project', sshConfig);
 
 			expect(peakInFlight).toBeLessThanOrEqual(6);

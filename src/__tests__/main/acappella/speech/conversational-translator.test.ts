@@ -150,6 +150,19 @@ describe('ConversationalTranslator', () => {
 		expect(brain.converse).toHaveBeenCalledOnce();
 	});
 
+	it('makes no offer of detail when the caller has nothing to answer it with', async () => {
+		const brain = fakeBrain({
+			reply: '**Done.** I refactored the `auth` middleware, it was a stale token check.',
+		});
+		const translator = new ConversationalTranslator({ brain });
+
+		const spoken = await collect(
+			translator.translate({ ...request(LONG_SUMMARY), offerDetail: false })
+		);
+
+		expect(spoken.join(' ')).not.toMatch(/details\?/i);
+	});
+
 	it('never yields more sentences than the budget, whatever the model returns', async () => {
 		const brain = fakeBrain({ reply: 'One. Two. Three. Four. Five.' });
 		const translator = new ConversationalTranslator({ brain, maxSentences: 2 });

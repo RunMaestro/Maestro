@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from '../ipc-helpers';
 import type { GroupAppearance, GroupUpdateRequest } from '../../../shared/groupAppearance';
 import type {
 	GroupSettingsUpdateRequest,
@@ -7,10 +8,7 @@ import type {
 
 export function createGroupCrudRemoteApi() {
 	return {
-		/**
-		 * Subscribe to remote create group from web interface
-		 * Uses request-response pattern with a unique responseChannel
-		 */
+		/** Subscribe to remote create group from web interface */
 		onRemoteCreateGroup: (
 			callback: (
 				name: string,
@@ -19,24 +17,15 @@ export function createGroupCrudRemoteApi() {
 				appearance: GroupAppearance,
 				responseChannel: string
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				name: string,
-				emoji: string | undefined,
-				parentGroupId: string | undefined,
-				appearance: GroupAppearance,
-				responseChannel: string
-			) => {
-				callback(name, emoji, parentGroupId, appearance ?? {}, responseChannel);
-			};
-			ipcRenderer.on('remote:createGroup', handler);
-			return () => ipcRenderer.removeListener('remote:createGroup', handler);
-		},
+		): (() => void) =>
+			subscribeIpc<Parameters<typeof callback>>(
+				'remote:createGroup',
+				(name, emoji, parentGroupId, appearance, responseChannel) => {
+					callback(name, emoji, parentGroupId, appearance ?? {}, responseChannel);
+				}
+			),
 
-		/**
-		 * Send response for remote create group
-		 */
+		/** Send response for remote create group */
 		sendRemoteCreateGroupResponse: (
 			responseChannel: string,
 			result: { id: string } | null
@@ -44,46 +33,22 @@ export function createGroupCrudRemoteApi() {
 			ipcRenderer.send(responseChannel, result);
 		},
 
-		/**
-		 * Subscribe to remote rename group from web interface
-		 * Uses request-response pattern with a unique responseChannel
-		 */
+		/** Subscribe to remote rename group from web interface */
 		onRemoteRenameGroup: (
 			callback: (groupId: string, name: string, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, groupId: string, name: string, responseChannel: string) =>
-				callback(groupId, name, responseChannel);
-			ipcRenderer.on('remote:renameGroup', handler);
-			return () => ipcRenderer.removeListener('remote:renameGroup', handler);
-		},
+		): (() => void) => subscribeIpc('remote:renameGroup', callback),
 
-		/**
-		 * Send response for remote rename group
-		 */
+		/** Send response for remote rename group */
 		sendRemoteRenameGroupResponse: (responseChannel: string, success: boolean): void => {
 			ipcRenderer.send(responseChannel, success);
 		},
 
-		/**
-		 * Subscribe to remote group updates (name / appearance / parent).
-		 * Uses request-response pattern with a unique responseChannel.
-		 */
+		/** Subscribe to remote group updates (name / appearance / parent). */
 		onRemoteUpdateGroup: (
 			callback: (groupId: string, update: GroupUpdateRequest, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				groupId: string,
-				update: GroupUpdateRequest,
-				responseChannel: string
-			) => callback(groupId, update, responseChannel);
-			ipcRenderer.on('remote:updateGroup', handler);
-			return () => ipcRenderer.removeListener('remote:updateGroup', handler);
-		},
+		): (() => void) => subscribeIpc('remote:updateGroup', callback),
 
-		/**
-		 * Send response for remote update group
-		 */
+		/** Send response for remote update group */
 		sendRemoteUpdateGroupResponse: (responseChannel: string, success: boolean): void => {
 			ipcRenderer.send(responseChannel, success);
 		},
@@ -99,16 +64,7 @@ export function createGroupCrudRemoteApi() {
 				request: GroupSettingsUpdateRequest,
 				responseChannel: string
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				groupId: string,
-				request: GroupSettingsUpdateRequest,
-				responseChannel: string
-			) => callback(groupId, request, responseChannel);
-			ipcRenderer.on('remote:updateGroupSettings', handler);
-			return () => ipcRenderer.removeListener('remote:updateGroupSettings', handler);
-		},
+		): (() => void) => subscribeIpc('remote:updateGroupSettings', callback),
 
 		/**
 		 * Send response for remote update group settings
@@ -120,35 +76,16 @@ export function createGroupCrudRemoteApi() {
 			ipcRenderer.send(responseChannel, result);
 		},
 
-		/**
-		 * Subscribe to remote delete group from web interface (fire-and-forget)
-		 */
-		onRemoteDeleteGroup: (callback: (groupId: string) => void): (() => void) => {
-			const handler = (_: unknown, groupId: string) => callback(groupId);
-			ipcRenderer.on('remote:deleteGroup', handler);
-			return () => ipcRenderer.removeListener('remote:deleteGroup', handler);
-		},
+		/** Subscribe to remote delete group from web interface (fire-and-forget) */
+		onRemoteDeleteGroup: (callback: (groupId: string) => void): (() => void) =>
+			subscribeIpc('remote:deleteGroup', callback),
 
-		/**
-		 * Subscribe to remote move session to group from web interface
-		 * Uses request-response pattern with a unique responseChannel
-		 */
+		/** Subscribe to remote move session to group from web interface */
 		onRemoteMoveSessionToGroup: (
 			callback: (sessionId: string, groupId: string | null, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				groupId: string | null,
-				responseChannel: string
-			) => callback(sessionId, groupId, responseChannel);
-			ipcRenderer.on('remote:moveSessionToGroup', handler);
-			return () => ipcRenderer.removeListener('remote:moveSessionToGroup', handler);
-		},
+		): (() => void) => subscribeIpc('remote:moveSessionToGroup', callback),
 
-		/**
-		 * Send response for remote move session to group
-		 */
+		/** Send response for remote move session to group */
 		sendRemoteMoveSessionToGroupResponse: (responseChannel: string, success: boolean): void => {
 			ipcRenderer.send(responseChannel, success);
 		},

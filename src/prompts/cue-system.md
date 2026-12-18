@@ -8,6 +8,7 @@ The user turned on Maestro Cue: event-driven automation that sends a prompt to a
 | "trigger the X subscription now", "fire off the morning brief"                                                                   | `{{MAESTRO_CLI_PATH}} cue trigger <name> --source-agent-id {{AGENT_ID}}`, so pipelines with `cli_output` route their results back to you.                                                                   |
 | "in 20 minutes...", "at 4pm...", "remind me to...", "every weekday at 9am...", "every 30 minutes..."                             | `cue schedule`, below.                                                                                                                                                                                      |
 | "turn that subscription off", "what ran overnight?"                                                                              | `cue disable <name>` / `cue enable <name>` (keeps it in the YAML), and `cue activity -n 20` for recent runs.                                                                                                |
+| "pause the X pipelines", "stop everything in the SANS group"                                                                     | `cue suspend <pipeline...>` or `--agent` / `--group`; `cue resume` undoes it; `cue pipelines` reads the state.                                                                                              |
 
 **Scheduling anything time-driven goes through `cue schedule`.** "In 20 minutes...", "at 4pm...", "every weekday at 9am...", "every 30 minutes..." are all one command; never hand-author a `time.*` subscription in YAML, and never build your own timer (a `while`/`sleep` loop, a cron or launchd job).
 
@@ -15,6 +16,7 @@ The user turned on Maestro Cue: event-driven automation that sends a prompt to a
 - Repeating on a clock: `cue schedule --daily-at 09:00,17:30 [--days mon,tue,wed,thu,fri]`.
 - Repeating on an interval: `cue schedule --every 30m`.
 - Always pass `--agent <id-or-name>` (the agent that will run it) and `--prompt`, `--notify`, or both.
+- Follow-up that belongs in a conversation you are in: add `--here` (or `--tab <tab-id>` for another tab of `--agent`). The prompt is delivered into that tab when it fires - it waits behind a busy turn, marks the tab unread, and never moves the user's view; a tab closed by then gets a new tab and a toast. Without it, the prompt runs as a detached Cue turn whose output lands in History, not in any tab. `--tier` / `--model` / `--effort` do not apply: the tab keeps its own model.
 - Inspect and edit: `--list [--kind once|daily|interval]`, `--reschedule <name>` plus the timing flag matching that task's kind, `--pause` / `--resume` (keeps the task, stops it firing), `--cancel <name>` (deletes it).
 
 The user sees and edits the same tasks in the app under **Maestro Cue > Scheduled Tasks** - offer `{{MAESTRO_CLI_PATH}} open cue --tab scheduled` after scheduling something so they know where it lives. A `--pause` is almost always the right answer to "stop doing that for now"; reach for `--cancel` only when they want it gone.

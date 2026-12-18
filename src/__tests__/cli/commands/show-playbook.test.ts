@@ -9,7 +9,12 @@
  * - Error handling
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import {
+	useCliProcessSpies,
+	createMockCliSession,
+	createMockPlaybook,
+} from '../helpers/cliCommandHarness';
 import type { SessionInfo, Playbook } from '../../../shared/types';
 
 // Mock the services
@@ -17,19 +22,20 @@ vi.mock('../../../cli/services/playbooks', () => ({
 	findPlaybookById: vi.fn(),
 }));
 
-vi.mock('../../../cli/services/storage', () => ({
-	getSessionById: vi.fn(),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
 
 vi.mock('../../../cli/services/agent-spawner', () => ({
 	readDocAndGetTasks: vi.fn(),
 }));
 
 // Mock the formatter
-vi.mock('../../../cli/output/formatter', () => ({
-	formatPlaybookDetail: vi.fn((detail) => `Playbook: ${detail.name}\nAgent: ${detail.agentName}`),
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter({
+		formatPlaybookDetail: vi.fn((detail) => `Playbook: ${detail.name}\nAgent: ${detail.agentName}`),
+	})
+);
 
 import { showPlaybook } from '../../../cli/commands/show-playbook';
 import { findPlaybookById } from '../../../cli/services/playbooks';
@@ -38,50 +44,26 @@ import { readDocAndGetTasks } from '../../../cli/services/agent-spawner';
 import { formatPlaybookDetail, formatError } from '../../../cli/output/formatter';
 
 describe('show-playbook command', () => {
-	let consoleSpy: ReturnType<typeof vi.spyOn>;
-	let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
-	let processExitSpy: ReturnType<typeof vi.spyOn>;
+	const spies = useCliProcessSpies();
 
-	const mockSession = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
-		id: 'agent-123',
-		name: 'Test Agent',
-		toolType: 'claude-code',
-		cwd: '/path/to/project',
-		projectRoot: '/path/to/project',
-		groupId: undefined,
-		autoRunFolderPath: '/path/to/playbooks',
-		...overrides,
-	});
+	const mockSession = (overrides: Partial<SessionInfo> = {}): SessionInfo =>
+		createMockCliSession({
+			id: 'agent-123',
+			projectRoot: '/path/to/project',
+			autoRunFolderPath: '/path/to/playbooks',
+			...overrides,
+		});
 
-	const mockPlaybook = (overrides: Partial<Playbook> = {}): Playbook => ({
-		id: 'playbook-123',
-		name: 'Test Playbook',
-		documents: [
-			{ filename: 'doc1.md', resetOnCompletion: false },
-			{ filename: 'doc2.md', resetOnCompletion: true },
-		],
-		loopEnabled: false,
-		maxLoops: null,
-		prompt: null,
-		...overrides,
-	});
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi
-			.spyOn(process, 'exit')
-			.mockImplementation((code?: string | number | null | undefined) => {
-				throw new Error(`process.exit(${code})`);
-			});
-	});
-
-	afterEach(() => {
-		consoleSpy.mockRestore();
-		consoleErrorSpy.mockRestore();
-		processExitSpy.mockRestore();
-	});
+	const mockPlaybook = (overrides: Partial<Playbook> = {}): Playbook =>
+		createMockPlaybook({
+			id: 'playbook-123',
+			documents: [
+				{ filename: 'doc1.md', resetOnCompletion: false },
+				{ filename: 'doc2.md', resetOnCompletion: true },
+			],
+			prompt: null,
+			...overrides,
+		});
 
 	describe('basic display', () => {
 		it('should display playbook details in human-readable format', () => {
@@ -96,7 +78,7 @@ describe('show-playbook command', () => {
 
 			expect(findPlaybookById).toHaveBeenCalledWith('playbook-123');
 			expect(formatPlaybookDetail).toHaveBeenCalled();
-			expect(consoleSpy).toHaveBeenCalled();
+			expect(spies.consoleSpy).toHaveBeenCalled();
 		});
 
 		it('should include document details with task counts', () => {
@@ -111,7 +93,7 @@ describe('show-playbook command', () => {
 
 			showPlaybook('playbook-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(output);
 
 			expect(parsed.documents).toHaveLength(2);
@@ -133,7 +115,7 @@ describe('show-playbook command', () => {
 
 			showPlaybook('playbook-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(output);
 
 			expect(parsed.documents[0].filename).toBe('doc-without-extension.md');
@@ -152,7 +134,7 @@ describe('show-playbook command', () => {
 
 			showPlaybook('playbook-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(output);
 
 			expect(parsed.documents[0].filename).toBe('doc.md');
@@ -170,7 +152,7 @@ describe('show-playbook command', () => {
 
 			showPlaybook('playbook-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(output);
 
 			expect(parsed.loopEnabled).toBe(true);
@@ -187,7 +169,7 @@ describe('show-playbook command', () => {
 
 			showPlaybook('playbook-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(output);
 
 			expect(parsed.loopEnabled).toBe(true);
@@ -206,7 +188,7 @@ describe('show-playbook command', () => {
 
 			showPlaybook('playbook-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(output);
 
 			expect(parsed.prompt).toBe('Custom instructions for the agent');
@@ -222,7 +204,7 @@ describe('show-playbook command', () => {
 
 			showPlaybook('playbook-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(output);
 
 			expect(parsed.prompt).toBe(null);
@@ -241,7 +223,7 @@ describe('show-playbook command', () => {
 
 			expect(readDocAndGetTasks).not.toHaveBeenCalled();
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(output);
 
 			expect(parsed.documents[0].taskCount).toBe(0);
@@ -261,9 +243,9 @@ describe('show-playbook command', () => {
 			showPlaybook('playbook-123', { json: true });
 
 			expect(formatPlaybookDetail).not.toHaveBeenCalled();
-			expect(consoleSpy).toHaveBeenCalledTimes(1);
+			expect(spies.consoleSpy).toHaveBeenCalledTimes(1);
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			expect(() => JSON.parse(output)).not.toThrow();
 		});
 
@@ -290,7 +272,7 @@ describe('show-playbook command', () => {
 
 			showPlaybook('pb-full', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(output);
 
 			expect(parsed.id).toBe('pb-full');
@@ -338,7 +320,7 @@ describe('show-playbook command', () => {
 
 			expect(() => showPlaybook('amb', { json: true })).toThrow('process.exit(1)');
 
-			const errorOutput = consoleSpy.mock.calls[0][0];
+			const errorOutput = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(errorOutput);
 			expect(parsed).toEqual({ success: false, error: 'Ambiguous playbook ID' });
 		});
@@ -359,7 +341,7 @@ describe('show-playbook command', () => {
 			});
 
 			expect(() => showPlaybook('playbook-123', {})).toThrow('process.exit(1)');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -373,7 +355,7 @@ describe('show-playbook command', () => {
 
 			showPlaybook('playbook-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(output);
 
 			expect(parsed.documents).toEqual([]);
@@ -408,7 +390,7 @@ describe('show-playbook command', () => {
 
 			showPlaybook('playbook-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
+			const output = spies.consoleSpy.mock.calls[0][0];
 			const parsed = JSON.parse(output);
 
 			expect(parsed.documents[0].resetOnCompletion).toBe(true);

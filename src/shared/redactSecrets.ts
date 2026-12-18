@@ -11,7 +11,7 @@
  * Output shape: each match becomes a typed placeholder so a reader can tell
  * WHAT was removed without seeing it:
  *
- * - `[REDACTED_API_KEY]`        provider keys and tokens (sk-, ghp_, github_pat_, xox*-;
+ * - `[REDACTED_API_KEY]`        provider keys and tokens (sk-, xai-, ghp_, github_pat_, xox*-;
  *                               GitHub tokens are their own kind so a caller can relabel them)
  * - `[REDACTED_AWS_ACCESS_KEY]` AWS access key ids (AKIA..., ASIA...)
  * - `[REDACTED_BEARER_TOKEN]`   the token after `Bearer `
@@ -68,6 +68,14 @@ export interface RedactSecretsOptions {
 	 * because a screen full of SMS and email is exactly where they appear.
 	 */
 	oneTimeCodes?: boolean;
+	/**
+	 * Also redact passwords given in prose ("The password for the files is:
+	 * juniper-meadow-59", "my passphrase was 'x'"). The key=value rule only sees
+	 * `password: X`. Off by default for the same reason as `oneTimeCodes`;
+	 * Computer History opts in, because chat and email are where people hand
+	 * each other passwords.
+	 */
+	prosePasswords?: boolean;
 }
 
 export interface RedactSecretsResult {
@@ -84,8 +92,11 @@ interface Rule {
 	 * `Bearer `). Absent = the whole match is the secret.
 	 */
 	keepGroup?: number;
-	/** Extra check on the matched secret; false = leave the match alone. */
-	accept?: (match: string) => boolean;
+	/**
+	 * Extra check on the match; false = leave it alone. `groups` are the
+	 * rule's capture groups, so a rule can judge the value apart from its key.
+	 */
+	accept?: (match: string, groups: readonly unknown[]) => boolean;
 }
 
 /** Luhn checksum over a digit string. */
@@ -156,6 +167,10 @@ const RULES: readonly Rule[] = [
 	},
 	// Provider key prefixes.
 	{ kind: 'api_key', pattern: /\b(?:sk|rk)-[A-Za-z0-9][A-Za-z0-9_-]{15,}/g },
+	// xAI (Grok) keys: `xai-` and an alphanumeric run of 20 or more.
+	// Alphanumeric only, so a kebab word such as `xai-sdk` or `xai-grok-cli`
+	// stays readable.
+	{ kind: 'api_key', pattern: /\bxai-[A-Za-z0-9]{20,}\b/g },
 	{ kind: 'github_token', pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b/g },
 	{ kind: 'github_token', pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g },
 	{ kind: 'api_key', pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
@@ -174,7 +189,12 @@ const HEX_BLOB_RULE: Rule = { kind: 'secret', pattern: /\b[A-Fa-f0-9]{40,}\b/g }
 /** "your status code", "your zip code": codes that are data, not credentials. */
 const NOT_AUTH_CODE_WORD =
 	'(?!(?:status|exit|error|zip|postal|area|country|promo|coupon|discount|source|response|return|tracking|reference|qr|bar)\\b)';
-const CODE_FILLER = `(?:\\s{1,3}${NOT_AUTH_CODE_WORD}[A-Za-z]{1,20}){0,2}`;
+/**
+ * Up to two words between "your" and "code": "your Uber code", "your one-time
+ * code", "your Luma sign-in code". A word may carry one hyphen, each part
+ * bounded, so the rule stays linear.
+ */
+const CODE_FILLER = `(?:\\s{1,3}${NOT_AUTH_CODE_WORD}[A-Za-z]{1,20}(?:-[A-Za-z]{1,20})?){0,2}`;
 const CODE_KEYWORD = `(?:(?:verification|security|login|sign[- ]?in|confirmation|access|auth(?:entication)?|one[- ]time|2fa|mfa|device|user|activation|pairing|your${CODE_FILLER})\\s{1,3}code|(?:one[- ]time|temporary|verification|security|login)\\s{1,3}(?:password|pin)|passcode|otp)`;
 
 /** A device-login code ("WDJB-MJHT"): upper case, checked case-sensitively. */
@@ -215,10 +235,49 @@ const ONE_TIME_CODE_RULES: readonly Rule[] = [
 	{ kind: 'one_time_code', pattern: /\bG-\d{6}\b/g },
 ];
 
+const PLACEHOLDER_PREFIX = '[REDACTED_';
+
+/**
+ * Whether the word after "password ... is" is a password rather than prose
+ * ("your password is incorrect", "is case-sensitive"). A quoted value always
+ * counts; a bare one needs a digit or a symbol other than a hyphen, so plain
+ * words and hyphenated words stay readable. A link is never the password.
+ */
+function looksLikePasswordValue(raw: string): boolean {
+	if (raw.startsWith(PLACEHOLDER_PREFIX)) return false;
+	if (/^["'].*["']$/.test(raw)) return raw.length > 2;
+	if (raw.length < 6 || /^https?:/i.test(raw)) return false;
+	return /\d/.test(raw) || /[^A-Za-z0-9-]/.test(raw);
+}
+
+/**
+ * "The password for all three files is: X", "passphrase was 'x'", "PW = x".
+ * The gap between the keyword and "is" stays inside one clause (no newline,
+ * sentence end, `:` or `=`) and is bounded, so the rule is linear.
+ */
+const PROSE_PASSWORD_RULE: Rule = {
+	kind: 'secret',
+	pattern:
+		/\b((?:pass(?:word|phrase)|passwd|pw)\b[^\n.!?:=]{0,40}?(?:\s(?:is|was)\b\s{0,3}:?|[:=])\s{0,3})("[^"\r\n]{1,128}"|'[^'\r\n]{1,128}'|[^\s"',;]{0,127}[^\s"',;.!?)\]])/gi,
+	keepGroup: 1,
+	accept: (_match, groups) => typeof groups[1] === 'string' && looksLikePasswordValue(groups[1]),
+};
+
+/**
+ * The options a screen recorder uses: everything on by default, plus the
+ * prose rules that are too eager for prompts and logs but right for SMS,
+ * chat, and email. Computer History redacts captured text and its digests
+ * with this.
+ */
+export const SCREEN_REDACTION_OPTIONS: Readonly<RedactSecretsOptions> = {
+	oneTimeCodes: true,
+	prosePasswords: true,
+};
+
 // ReDoS audit (every rule is exercised on 64 KB adversarial inputs in
 // redactSecrets.test.ts): the remaining unbounded quantifiers either start at
-// a fixed literal and succeed by consuming their run (`sk-`, `ghp_`, `xox*-`,
-// `Bearer`, hex), or are bounded (`{12,18}` card digits, PEM name parts).
+// a fixed literal and succeed by consuming their run (`sk-`, `xai-`, `ghp_`,
+// `xox*-`, `Bearer`, hex), or are bounded (`{12,18}` card digits, PEM name parts).
 
 /**
  * Replace secret-shaped spans in `text`. Pure; never throws on any string.
@@ -232,13 +291,14 @@ export function redactSecrets(
 	const rules = [
 		...RULES,
 		...(options.hexBlobs ? [HEX_BLOB_RULE] : []),
+		...(options.prosePasswords ? [PROSE_PASSWORD_RULE] : []),
 		...(options.oneTimeCodes ? ONE_TIME_CODE_RULES : []),
 	];
 	let out = text;
 	let redacted = false;
 	for (const rule of rules) {
 		out = out.replace(rule.pattern, (match: string, ...groups: unknown[]) => {
-			if (rule.accept && !rule.accept(match)) return match;
+			if (rule.accept && !rule.accept(match, groups)) return match;
 			redacted = true;
 			if (options.placeholder !== undefined) return options.placeholder;
 			const label = options.labels?.[rule.kind] ?? SECRET_PLACEHOLDERS[rule.kind];

@@ -3,7 +3,8 @@
  * transcript. When an agent turn fails with a recoverable upstream error and
  * resilience auto-retries, ALL of the repeated attempts collapse into this one
  * live card instead of spraying a wall of error bubbles. It shows, at a glance:
- *   - which failure mode (service overloaded vs plan quota exhausted),
+ *   - which failure mode (service overloaded, plan quota exhausted, or the
+ *     agent's link down: ssh or the hosted agent's Maestro host),
  *   - how many times we've retried,
  *   - how long the outage has lasted (since the first failure),
  *   - when the next attempt fires (live countdown), and
@@ -16,12 +17,23 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Check, RefreshCw, X, Zap } from 'lucide-react';
+import { AlertTriangle, Check, RefreshCw, UserRoundCog, X, Zap } from 'lucide-react';
 
-import { useRetryStore, useRetryStatus, retryNow, cancelRetry } from '../stores/retryStore';
+import {
+	useRetryStore,
+	useRetryStatus,
+	retryNow,
+	cancelRetry,
+	hostSettledText,
+	CUT_REPLY_TEXT,
+	CUT_REPLY_STOPPED_TEXT,
+} from '../stores/retryStore';
+import { useModalStore } from '../stores/modalStore';
+import { useSessionStore } from '../stores/sessionStore';
+import { getProviderProfileConfig } from '../../shared/providerProfiles';
 import { formatDurationHuman } from '../../shared/formatters';
 import { describeQuotaWindow } from '../../shared/quotaLimitDetail';
-import { getConnectingColor } from '../utils/theme';
+import { activeStatusHalo, getConnectingColor } from '../utils/theme';
 import { QuotaLimitEvidence } from './ui/QuotaLimitEvidence';
 import type { Theme } from '../types';
 
@@ -70,6 +82,14 @@ export function RetryStatusCard({
 	// arithmetic below keeps counting down over a resend that is already running.
 	const retryStatus = useRetryStatus(outage?.sessionId ?? '', outage?.tabId ?? '');
 
+	// A spent quota is the moment another account is worth reaching for, so the
+	// card offers the switcher for providers that have accounts at all. Whether
+	// THIS agent can switch (an API key cannot) is the modal's call - it says why.
+	const offersAccountSwitch = useSessionStore((s) => {
+		const toolType = s.sessions.find((session) => session.id === outage?.sessionId)?.toolType;
+		return !!toolType && !!getProviderProfileConfig(toolType);
+	});
+
 	// Constitutional "stuck / backing off" hue - pulsing orange, distinct from
 	// thinking-yellow. Theme-derived so it tracks the palette (see getConnectingColor).
 	const outageColor = getConnectingColor(theme);
@@ -108,12 +128,25 @@ export function RetryStatusCard({
 	// hours vs days of waiting, and the generic label cannot tell them apart.
 	// `describeQuotaWindow(undefined)` is the safe generic, so a payload without
 	// a window still reads sensibly.
-	const strategyLabel =
-		outage.strategy === 'availability'
-			? 'Service overloaded'
-			: outage.quota
-				? `${describeQuotaWindow(outage.quota)} reached`
-				: 'Plan quota exhausted';
+	// A link that was down is not a provider outage: name the connection, never
+	// "Service overloaded", for an SSH and a hosted agent alike.
+	const connectionLost = outage.cause === 'connection';
+	// The link cut a reply mid-stream and the message runs again (F-H6-3): the text above the card
+	// is the cut run, never the start of the reply below it. A kept message its host already had
+	// is not run again, so it says nothing of the kind.
+	const cutReplyNote =
+		connectionLost && outage.cutReply && !outage.settledByHost ? ` ${CUT_REPLY_TEXT}` : '';
+	// Claude Code never started the turn on the machine that ran it (a busy host, or a startup
+	// prompt it could not get past): nothing reached the provider, so never "Service overloaded".
+	const strategyLabel = connectionLost
+		? 'Connection lost'
+		: outage.cause === 'startup'
+			? 'Claude Code did not start'
+			: outage.strategy === 'availability'
+				? 'Service overloaded'
+				: outage.quota
+					? `${describeQuotaWindow(outage.quota)} reached`
+					: 'Plan quota exhausted';
 	// `attempts` is the 0-indexed count of the next resend, so it doubles as the
 	// number of retries already dispatched. Guard the plural.
 	const retryCount = outage.attempts;
@@ -124,8 +157,15 @@ export function RetryStatusCard({
 		// `attempts` counts reschedules, so the resend that got through is not in
 		// it (the same correction `resolveOutage` makes for the Usage Dashboard).
 		const sentCount = retryCount + 1;
-		const headline =
-			outage.strategy === 'availability' ? 'Connection recovered.' : 'Quota restored.';
+		const headline = connectionLost
+			? 'Connection restored.'
+			: outage.cause === 'startup'
+				? 'Claude Code started.'
+				: outage.strategy === 'availability'
+					? 'Connection recovered.'
+					: 'Quota restored.';
+		const retries = `${sentCount} ${sentCount === 1 ? 'retry' : 'retries'}`;
+		const over = totalMs > 0 ? ` over ${formatDurationHuman(totalMs)}` : '';
 		return (
 			<div
 				className="flex items-center gap-2 px-3 py-2 rounded-lg border text-sm select-none"
@@ -140,8 +180,11 @@ export function RetryStatusCard({
 				<span>
 					<span className="font-medium">{headline}</span>{' '}
 					<span style={{ color: theme.colors.textDim }}>
-						{strategyLabel} cleared after {sentCount} {sentCount === 1 ? 'retry' : 'retries'}
-						{totalMs > 0 ? ` over ${formatDurationHuman(totalMs)}` : ''}.
+						{connectionLost && outage.settledByHost
+							? hostSettledText(outage)
+							: connectionLost
+								? `Sent after ${retries}${over}, once the link was back.${cutReplyNote}`
+								: `${strategyLabel} cleared after ${retries}${over}.`}
 					</span>
 				</span>
 			</div>
@@ -186,8 +229,9 @@ export function RetryStatusCard({
 					<span className="font-medium" style={{ color: theme.colors.textMain }}>
 						Auto-retry stopped.
 					</span>{' '}
-					{strategyLabel} was not resolved after {retryCount}{' '}
-					{retryCount === 1 ? 'retry' : 'retries'}.
+					{connectionLost ? 'The link was still down' : `${strategyLabel} was not resolved`} after{' '}
+					{retryCount} {retryCount === 1 ? 'retry' : 'retries'}.
+					{cutReplyNote && ` ${CUT_REPLY_STOPPED_TEXT}`}
 				</span>
 			</div>
 		);
@@ -212,16 +256,11 @@ export function RetryStatusCard({
 			aria-live="polite"
 		>
 			<div className="flex items-center gap-2">
-				<span className="relative flex h-2.5 w-2.5 flex-shrink-0">
-					<span
-						className="absolute inline-flex h-full w-full rounded-full opacity-60 animate-ping"
-						style={{ backgroundColor: outageColor }}
-					/>
-					<span
-						className="relative inline-flex h-2.5 w-2.5 rounded-full"
-						style={{ backgroundColor: outageColor }}
-					/>
-				</span>
+				{/* Static live dot, not an `animate-ping` ring (see activeStatusHalo). */}
+				<span
+					className="inline-flex h-2.5 w-2.5 flex-shrink-0 rounded-full"
+					style={{ backgroundColor: outageColor, boxShadow: activeStatusHalo(outageColor) }}
+				/>
 				<AlertTriangle className="w-4 h-4 flex-shrink-0" style={{ color: outageColor }} />
 				<span className="font-medium" style={{ color: outageColor }}>
 					{strategyLabel}
@@ -235,6 +274,12 @@ export function RetryStatusCard({
 			    whether anything can be done. The heading above already names the
 			    window, so the block only adds the rest. */}
 			<QuotaLimitEvidence detail={outage.quota} theme={theme} hideWindowName />
+
+			{cutReplyNote && (
+				<div className="text-xs" style={{ color: theme.colors.textDim }}>
+					{CUT_REPLY_TEXT}
+				</div>
+			)}
 
 			<div className="flex items-center gap-6 flex-wrap">
 				<StatBlock label="Retries" value={String(retryCount)} color={theme.colors.textMain} />
@@ -276,6 +321,20 @@ export function RetryStatusCard({
 					<X className="w-3.5 h-3.5" />
 					Stop
 				</button>
+				{outage.strategy !== 'availability' && offersAccountSwitch && (
+					<button
+						type="button"
+						onClick={() =>
+							useModalStore.getState().openModal('accountSwitcher', { sessionId: outage.sessionId })
+						}
+						className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs transition-colors hover:bg-white/10"
+						style={{ color: theme.colors.textDim }}
+						title="Keep working on another signed-in account instead of waiting"
+					>
+						<UserRoundCog className="w-3.5 h-3.5" />
+						Switch account
+					</button>
+				)}
 			</div>
 		</div>
 	);

@@ -2,33 +2,17 @@
  * Maestro plugin authoring CLI commands.
  *
  * `maestro plugin` lets a plugin author scaffold, validate, sign, and package a
- * plugin without the desktop app. The manifest/signature contracts are the pure
- * shared modules under src/shared/plugins (the same ones the host loads against),
- * so a plugin that validates and signs here is byte-identical to what the main
- * process verifies at install time.
- *
- * The hashing/payload/verification logic mirrors
- * src/main/plugins/plugin-signature.ts EXACTLY (SHA-256 of every file except
- * signature.json, the canonical buildSigningPayload, ed25519 over those bytes,
- * an exact file-set match) so a CLI-produced signature.json verifies in the host
- * and a host-rejected plugin is rejected here too. Re-implemented (not imported)
- * because the CLI bundle deliberately does not depend on src/main; the shared
- * primitives keep both sides in lockstep.
+ * plugin without the desktop app. The manifest/signature contracts and Node
+ * verifier live in src/shared/plugins so a plugin validated and signed here
+ * uses the exact same hashing and ed25519 verification as the main process.
  */
 
 import * as fs from 'fs';
 import { withMaestroClient } from '../services/maestro-client';
-import { failFromError } from '../services/session-command';
+import { failCommand, failFromError } from '../services/session-command';
 import { resolveCliPath } from '../utils/parse';
 import * as path from 'path';
-import {
-	createHash,
-	createPublicKey,
-	createPrivateKey,
-	generateKeyPairSync,
-	sign as cryptoSign,
-	verify as cryptoVerify,
-} from 'crypto';
+import { createPublicKey, createPrivateKey, generateKeyPairSync, sign as cryptoSign } from 'crypto';
 import type { KeyObject } from 'crypto';
 import { HOST_API_VERSION } from '../../shared/plugins/host-api';
 import { PLUGIN_ID_PATTERN, validatePluginManifest } from '../../shared/plugins/plugin-manifest';
@@ -36,14 +20,11 @@ import type { PluginTier } from '../../shared/plugins/plugin-manifest';
 import {
 	SIGNATURE_FILENAME,
 	SIGNATURE_ALGORITHM,
-	SIGNATURE_EXCLUDED_DIRS,
-	isExcludedSignaturePath,
 	buildSigningPayload,
-	validateSignatureManifest,
-	isTrustedKey,
 	normalizeRelPath,
 } from '../../shared/plugins/signing';
-import type { SignatureManifest, SignatureStatus } from '../../shared/plugins/signing';
+import type { SignatureManifest } from '../../shared/plugins/signing';
+import { hashPluginTree, verifyPluginSignature } from '../../shared/plugins/signature-verify';
 import { collectPluginArchiveFiles, packPluginArchive } from '../../shared/plugins/plugin-archive';
 import { ExitCode, exitWith } from '../exit-codes';
 
@@ -82,11 +63,7 @@ export interface PluginPackOptions {
 
 /** A json-aware failure reporter mirroring the other CLI commands. */
 function makeFail(json?: boolean): (message: string) => never {
-	return (message: string): never => {
-		if (json) console.log(JSON.stringify({ success: false, error: message }));
-		else console.error(message);
-		exitWith(ExitCode.GeneralError);
-	};
+	return (message: string): never => failCommand(message, json);
 }
 
 /** Derive a PLUGIN_ID_PATTERN-safe id from arbitrary text (e.g. a folder name). */
@@ -111,132 +88,6 @@ function parseTrustedKeys(value: string | undefined): string[] {
 		.split(',')
 		.map((k) => k.trim())
 		.filter(Boolean);
-}
-
-/** SHA-256 (lowercase hex) of a file's bytes. */
-function hashFile(absPath: string): string {
-	return createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
-}
-
-/**
- * Map every file under `dir` to its plugin-relative POSIX path and SHA-256,
- * excluding signature.json and the shared exclusion set (node_modules/, .git/,
- * *.pem, *.key). Mirrors the host verifier: the same shared policy and an
- * identical symlink rule (a symlink is never legitimate signed content, so
- * encountering one throws and the caller maps that to an invalid signature).
- */
-function hashTree(dir: string): Record<string, string> {
-	const out: Record<string, string> = {};
-	const walk = (current: string): void => {
-		for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-			const abs = path.join(current, entry.name);
-			if (entry.isSymbolicLink()) {
-				throw new Error(`plugin contains a symlink: ${normalizeRelPath(path.relative(dir, abs))}`);
-			}
-			if (entry.isDirectory()) {
-				if (SIGNATURE_EXCLUDED_DIRS.has(entry.name)) continue;
-				walk(abs);
-				continue;
-			}
-			if (!entry.isFile()) continue;
-			const rel = normalizeRelPath(path.relative(dir, abs));
-			if (rel === SIGNATURE_FILENAME) continue;
-			if (isExcludedSignaturePath(rel)) continue;
-			out[rel] = hashFile(abs);
-		}
-	};
-	walk(dir);
-	return out;
-}
-
-/** Do two file-hash maps describe exactly the same files with the same hashes? */
-function fileSetsMatch(a: Record<string, string>, b: Record<string, string>): boolean {
-	const aKeys = Object.keys(a).sort();
-	const bKeys = Object.keys(b).sort();
-	if (aKeys.length !== bKeys.length) return false;
-	for (let i = 0; i < aKeys.length; i++) {
-		if (aKeys[i] !== bKeys[i]) return false;
-		if (a[aKeys[i]].toLowerCase() !== b[bKeys[i]].toLowerCase()) return false;
-	}
-	return true;
-}
-
-/** Verify an ed25519 signature (base64) over `payload` with a base64 SPKI key. */
-function verifyEd25519(payload: string, publicKeyB64: string, signatureB64: string): boolean {
-	try {
-		const keyObject = createPublicKey({
-			key: Buffer.from(publicKeyB64, 'base64'),
-			format: 'der',
-			type: 'spki',
-		});
-		return cryptoVerify(
-			null,
-			Buffer.from(payload, 'utf-8'),
-			keyObject,
-			Buffer.from(signatureB64, 'base64')
-		);
-	} catch {
-		return false;
-	}
-}
-
-interface SignatureResolution {
-	status: SignatureStatus;
-	signerKey?: string;
-	detail?: string;
-}
-
-/**
- * Resolve <dir>/signature.json status against the trusted key set. Mirrors
- * verifyPluginSignature in the main process step for step.
- */
-function resolveSignature(dir: string, trustedKeys: readonly string[]): SignatureResolution {
-	const sigPath = path.join(dir, SIGNATURE_FILENAME);
-	let raw: string;
-	try {
-		raw = fs.readFileSync(sigPath, 'utf-8');
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { status: 'unsigned' };
-		throw error;
-	}
-
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch {
-		return { status: 'invalid', detail: 'signature.json is not valid JSON' };
-	}
-
-	const { manifest, errors } = validateSignatureManifest(parsed);
-	if (!manifest) return { status: 'invalid', detail: errors.join('; ') };
-
-	let actual: Record<string, string>;
-	try {
-		actual = hashTree(dir);
-	} catch (err) {
-		return {
-			status: 'invalid',
-			signerKey: manifest.publicKey,
-			detail: err instanceof Error ? err.message : 'could not hash plugin files',
-		};
-	}
-	if (!fileSetsMatch(actual, manifest.files)) {
-		return {
-			status: 'invalid',
-			signerKey: manifest.publicKey,
-			detail: 'plugin files do not match the signed file set',
-		};
-	}
-
-	const payload = buildSigningPayload(manifest.files);
-	if (!verifyEd25519(payload, manifest.publicKey, manifest.signature)) {
-		return { status: 'invalid', signerKey: manifest.publicKey, detail: 'signature did not verify' };
-	}
-
-	return {
-		status: isTrustedKey(manifest.publicKey, trustedKeys) ? 'trusted' : 'untrusted',
-		signerKey: manifest.publicKey,
-	};
 }
 
 /** Load an ed25519 private key from a PEM or base64 (PKCS8 DER) file. */
@@ -492,7 +343,11 @@ export function pluginValidate(dir: string | undefined, options: PluginValidateO
 		return;
 	}
 
-	const signature = resolveSignature(targetDir, parseTrustedKeys(options.trustedKey));
+	const { contentHash: _contentHash, ...signature } = verifyPluginSignature(
+		targetDir,
+		parseTrustedKeys(options.trustedKey)
+	);
+	void _contentHash;
 
 	if (options.json) {
 		console.log(
@@ -572,7 +427,7 @@ export function pluginSign(dir: string, options: PluginSignOptions): void {
 
 	let files: Record<string, string>;
 	try {
-		files = hashTree(targetDir);
+		files = hashPluginTree(targetDir);
 	} catch (error) {
 		return fail(
 			`could not hash plugin files: ${error instanceof Error ? error.message : String(error)}`

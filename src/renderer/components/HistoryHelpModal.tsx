@@ -18,7 +18,7 @@ import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
 import { useSettingsStore } from '../stores/settingsStore';
-import { getModalActions } from '../stores/modalStore';
+import { useModalStore } from '../stores/modalStore';
 import { formatCount } from '../../shared/formatters';
 import { openUrl } from '../utils/openUrl';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
@@ -43,7 +43,9 @@ export const HistoryHelpModal = memo(function HistoryHelpModal({
 	// hidden behind it. Close first, then deep-link to the exact control.
 	const openLimitSetting = useCallback(() => {
 		onClose();
-		getModalActions().openSettings('display', MAX_LOG_BUFFER_SETTING_ID);
+		useModalStore
+			.getState()
+			.openModal('settings', { tab: 'display', settingId: MAX_LOG_BUFFER_SETTING_ID });
 	}, [onClose]);
 
 	return (
@@ -63,7 +65,7 @@ export const HistoryHelpModal = memo(function HistoryHelpModal({
 					className="px-4 py-2 rounded text-sm font-medium transition-colors hover:opacity-90"
 					style={{
 						backgroundColor: theme.colors.accent,
-						color: 'white',
+						color: theme.colors.accentForeground,
 					}}
 				>
 					Got it

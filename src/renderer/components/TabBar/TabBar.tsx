@@ -1,16 +1,34 @@
-import React, { useState, useRef, useCallback, useEffect, memo, useMemo } from 'react';
-import { Bell } from 'lucide-react';
-import type { AITab, UnifiedTabRef } from '../../types';
-import { hasDraft, hasUnreadVisibleTab, visibleAiTabs } from '../../utils/tabHelpers';
+import React, {
+	useState,
+	useRef,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	memo,
+	useMemo,
+} from 'react';
+import { Bell, Check, ChevronDown, Plus, Search, X } from 'lucide-react';
+import type { AITab, UnifiedTab, UnifiedTabRef } from '../../types';
+import {
+	aiTabPassesUnreadFilter,
+	getSketchTabLabel,
+	getTabDisplayName,
+	hasDraft,
+	hasUnreadVisibleTab,
+	nonAiTabPassesUnreadFilter,
+	visibleAiTabs,
+} from '../../utils/tabHelpers';
+import { getBrowserTabLabel } from '../../utils/browserTabPersistence';
+import { getTerminalTabDisplayName } from '../../utils/terminalTabHelpers';
 import { updateSessionWith } from '../../stores/sessionStore';
-import { promotePaneToStandalone } from '../../utils/panelLayout';
+import { collectLeafTabRefs, promotePaneToStandalone } from '../../utils/panelLayout';
 import {
 	writeTabTilePayload,
 	readTabTilePayload,
 	dragHasTabTilePayload,
 } from '../../utils/tabDragPayload';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { useStuckTabSignature } from '../../stores/retryStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useModalStore } from '../../stores/modalStore';
@@ -28,13 +46,17 @@ import { TerminalTabItem } from './TerminalTabItem';
 import { GroupTabChip } from './GroupTabChip';
 import { NewTabPopover } from './NewTabPopover';
 import { SearchPopover } from './SearchPopover';
+import { StudioTabOverflowMenu, type StudioTabOverflowItem } from './StudioTabOverflowMenu';
 import { isUnifiedTabActive, getShortcutHint } from './tabBarUtils';
 import { buildFileTabDisplayNames } from '../../hooks/tabs/internal/filePreviewTabHelpers';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { useWindowOwnsSession } from '../../contexts/WindowContext';
 import { useDragAutoScroll } from '../../hooks/ui/useDragAutoScroll';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
 import type { TabBarProps } from './types';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
+import { ScrollPositionRail } from '../ui/ScrollPositionRail';
 import { logger } from '../../utils/logger';
 import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 
@@ -61,6 +83,7 @@ function TabBarInner({
 	onTabReorder,
 	onTabStar,
 	onTabMarkUnread,
+	onPreviewContinuity,
 	onMergeWith,
 	onSendToAgent,
 	onSummarizeAndContinue,
@@ -111,7 +134,7 @@ function TabBarInner({
 	onGroupBreakApart,
 	onGroupClose,
 	colorBlindMode,
-	sshRemote,
+	sshRemoteId,
 	leadingSlot,
 }: TabBarProps) {
 	// Dev-time warnings for missing handlers when unified tabs are provided
@@ -146,6 +169,7 @@ function TabBarInner({
 	const handleNewSketchBook = useCallback(() => {
 		if (sessionId) void createSketchInSession(sessionId);
 	}, [sessionId]);
+	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
 
 	// Snoozed tabs are a cross-agent concept, so the count and the list opener
 	// come straight from the stores rather than through TabBar's prop surface.
@@ -160,6 +184,9 @@ function TabBarInner({
 	const openSketchBooks = useCallback(() => {
 		useModalStore.getState().openModal('sketchBooks');
 	}, []);
+	const openRecall = useCallback(() => {
+		useModalStore.getState().openModal('recall');
+	}, []);
 	const showStarredInUnreadFilter = useSettingsStore((s) => s.showStarredInUnreadFilter);
 	const showFilePreviewsInUnreadFilter = useSettingsStore((s) => s.showFilePreviewsInUnreadFilter);
 	const showTerminalTabsInUnreadFilter = useSettingsStore((s) => s.showTerminalTabsInUnreadFilter);
@@ -169,8 +196,18 @@ function TabBarInner({
 
 	const tabBarRef = useRef<HTMLDivElement>(null);
 	const stickyLeftRef = useRef<HTMLDivElement>(null);
+	const stickyRightRef = useRef<HTMLDivElement>(null);
 	const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 	const [isOverflowing, setIsOverflowing] = useState(false);
+	// Studio: the chips not fully inside the visible span, in strip order, for
+	// the "+N" overflow menu; and the width of the sticky "+" group, which the
+	// overflow button pins itself beside.
+	const studio = useSettingsStore(selectStudioEnabled);
+	const isPhone = usePhoneLayout();
+	const [mobileTabSheetOpen, setMobileTabSheetOpen] = useState(false);
+	const [mobileTabFilter, setMobileTabFilter] = useState('');
+	const [hiddenTabIds, setHiddenTabIds] = useState<string[]>([]);
+	const [newTabGroupWidth, setNewTabGroupWidth] = useState(0);
 
 	const activeTab = tabs.find((t) => t.id === activeTabId);
 	const activeTabName = activeTab?.name ?? null;
@@ -182,42 +219,69 @@ function TabBarInner({
 	// sessionId, this resolves to true - single-window behaviour is unchanged.
 	const ownsActiveAgent = useWindowOwnsSession(sessionId);
 
+	// A tiled group takes over the panel and IS the current tab, so it must win
+	// here too - its chip carries data-tab-id={group.id}, while the standalone
+	// active ids are cleared (and activeTabId is synced to a leaf pane that has
+	// no standalone chip). Without this, jumping to a group (e.g. Cmd+0 to a
+	// rightmost group) never scrolls the group chip into view.
+	const activeChipId = activeGroupId
+		? activeGroupId
+		: inputMode === 'terminal'
+			? activeTerminalTabId || activeTabId
+			: activeFileTabId || activeBrowserTabId || activeSketchTabId || activeTabId;
+
+	// The span of the strip the sticky groups leave uncovered. Studio measures
+	// the groups actually painted over the right end (the "+N" overflow button
+	// widens it beyond the "+"); Classic keeps its fixed estimate of the "+".
+	const getVisibleSpan = useCallback(
+		(container: HTMLElement) => {
+			const containerRect = container.getBoundingClientRect();
+			let left = containerRect.left + (stickyLeftRef.current?.offsetWidth ?? 0);
+			if (!studio) return { left, right: containerRect.right - STICKY_RIGHT_WIDTH };
+			let right = containerRect.right;
+			const overflowGroup = container.querySelector(':scope > [data-studio-tab-overflow]');
+			for (const group of [overflowGroup, container.lastElementChild]) {
+				if (group && group !== stickyLeftRef.current) {
+					const bounds = group.getBoundingClientRect();
+					if (group === overflowGroup && container.hasAttribute('data-tabs-at-end')) {
+						left = bounds.right;
+					} else {
+						right = Math.min(right, bounds.left);
+					}
+				}
+			}
+			return { left, right };
+		},
+		[studio]
+	);
+
+	// Scroll a chip clear of the sticky groups at either end of the strip.
+	const revealTab = useCallback(
+		(tabId: string | null | undefined) => {
+			const container = tabBarRef.current;
+			if (!container || !tabId) return;
+			const tabElement = container.querySelector(`[data-tab-id="${tabId}"]`) as HTMLElement | null;
+			if (!tabElement) return;
+			const { left, right } = getVisibleSpan(container);
+			const tabRect = tabElement.getBoundingClientRect();
+
+			const rightOverflow = tabRect.right - right;
+			if (rightOverflow > 0) {
+				container.scrollLeft += rightOverflow + 8;
+			}
+
+			const leftOverflow = left - tabRect.left;
+			if (leftOverflow > 0) {
+				container.scrollLeft -= leftOverflow + 8;
+			}
+		},
+		[getVisibleSpan]
+	);
+
 	// Scroll active tab into view
 	useEffect(() => {
 		requestAnimationFrame(() => {
-			requestAnimationFrame(() => {
-				const container = tabBarRef.current;
-				// A tiled group takes over the panel and IS the current tab, so it must
-				// win here too - its chip carries data-tab-id={group.id}, while the
-				// standalone active ids are cleared (and activeTabId is synced to a leaf
-				// pane that has no standalone chip). Without this, jumping to a group
-				// (e.g. Cmd+0 to a rightmost group) never scrolls the group chip into view.
-				const targetTabId = activeGroupId
-					? activeGroupId
-					: inputMode === 'terminal'
-						? activeTerminalTabId || activeTabId
-						: activeFileTabId || activeBrowserTabId || activeSketchTabId || activeTabId;
-				const tabElement = container?.querySelector(
-					`[data-tab-id="${targetTabId}"]`
-				) as HTMLElement | null;
-				if (container && tabElement) {
-					const containerRect = container.getBoundingClientRect();
-					const tabRect = tabElement.getBoundingClientRect();
-					const stickyLeftWidth = stickyLeftRef.current?.offsetWidth ?? 0;
-
-					const visibleRight = containerRect.right - STICKY_RIGHT_WIDTH;
-					const rightOverflow = tabRect.right - visibleRight;
-					if (rightOverflow > 0) {
-						container.scrollLeft += rightOverflow + 8;
-					}
-
-					const visibleLeft = containerRect.left + stickyLeftWidth;
-					const leftOverflow = visibleLeft - tabRect.left;
-					if (leftOverflow > 0) {
-						container.scrollLeft -= leftOverflow + 8;
-					}
-				}
-			});
+			requestAnimationFrame(() => revealTab(activeChipId));
 		});
 	}, [
 		activeTabId,
@@ -229,6 +293,8 @@ function TabBarInner({
 		inputMode,
 		activeTabName,
 		showUnreadOnly,
+		activeChipId,
+		revealTab,
 	]);
 
 	// Pan the horizontally-overflowing tab strip with the mouse wheel. A plain
@@ -269,15 +335,15 @@ function TabBarInner({
 		// path drops them in buildUnifiedTabs; this legacy path has to drop them itself.
 		const visible = visibleAiTabs(tabs);
 		return showUnreadOnly
-			? visible.filter(
-					(t) =>
-						t.hasUnread ||
-						t.state === 'busy' ||
-						stuckTabIds.has(t.id) ||
-						(inputMode === 'ai' && t.id === activeTabId) ||
-						hasDraft(t) ||
-						(showStarredInUnreadFilter && t.starred) ||
-						(queuedTabIds?.has(t.id) ?? false)
+			? visible.filter((t) =>
+					aiTabPassesUnreadFilter(
+						t,
+						inputMode,
+						activeTabId,
+						showStarredInUnreadFilter,
+						queuedTabIds,
+						stuckTabIds
+					)
 				)
 			: visible;
 	}, [
@@ -296,27 +362,16 @@ function TabBarInner({
 		// Window doesn't own this agent: render an empty tab strip (scoped window).
 		if (!ownsActiveAgent) return [];
 		if (!showUnreadOnly) return unifiedTabs;
-		// In filter mode: AI tabs filtered by unread/busy/active/draft. File,
-		// terminal and browser tabs have no unread state, so each kind is hidden
-		// unless its opt-in setting is on - the currently active tab of that kind
-		// always stays visible so the user never loses sight of what's on screen.
 		return unifiedTabs.filter((ut) => {
 			if (ut.type === 'ai') {
-				return (
-					ut.data.hasUnread ||
-					ut.data.state === 'busy' ||
-					stuckTabIds.has(ut.id) ||
-					(inputMode === 'ai' && ut.id === activeTabId) ||
-					hasDraft(ut.data) ||
-					(showStarredInUnreadFilter && ut.data.starred) ||
-					(queuedTabIds?.has(ut.id) ?? false)
+				return aiTabPassesUnreadFilter(
+					ut.data,
+					inputMode,
+					activeTabId,
+					showStarredInUnreadFilter,
+					queuedTabIds,
+					stuckTabIds
 				);
-			}
-			// File preview tabs: hidden by default in unread filter, shown if setting
-			// enabled - but the currently active file tab is always visible so the user
-			// never loses sight of what they're looking at.
-			if (ut.type === 'file') {
-				return showFilePreviewsInUnreadFilter || ut.id === activeFileTabId;
 			}
 			// A tiled group is shown iff any of its collapsed members is unread. The set
 			// is precomputed from the full session (see computeUnreadGroupIds). When it's
@@ -324,13 +379,16 @@ function TabBarInner({
 			if (ut.type === 'group') {
 				return unreadGroupIds ? unreadGroupIds.has(ut.id) : true;
 			}
-			if (ut.type === 'browser') {
-				return showBrowserTabsInUnreadFilter || ut.id === activeBrowserTabId;
-			}
-			// A sketch has no unread state; only the active one stays visible.
-			if (ut.type === 'sketch') return ut.id === activeSketchTabId;
-			// Terminal tabs
-			return showTerminalTabsInUnreadFilter || ut.id === activeTerminalTabId;
+			return nonAiTabPassesUnreadFilter(
+				ut.type,
+				ut.id,
+				{ activeFileTabId, activeBrowserTabId, activeSketchTabId, activeTerminalTabId },
+				{
+					showFilePreviewsInUnreadFilter,
+					showBrowserTabsInUnreadFilter,
+					showTerminalTabsInUnreadFilter,
+				}
+			);
 		});
 	}, [
 		unifiedTabs,
@@ -355,8 +413,14 @@ function TabBarInner({
 	// a reorder can reach tabs that are off screen instead of stopping at the
 	// last visible one. The bands start where the scrolling tabs actually are:
 	// the sticky search/filter cluster and the sticky "+" are painted over them.
-	const dragScrollStartInset = useCallback(() => stickyLeftRef.current?.offsetWidth ?? 0, []);
-	const dragScrollEndInset = useCallback(() => STICKY_RIGHT_WIDTH, []);
+	const dragScrollStartInset = useCallback(() => {
+		const bar = tabBarRef.current;
+		return bar ? getVisibleSpan(bar).left - bar.getBoundingClientRect().left : 0;
+	}, [getVisibleSpan]);
+	const dragScrollEndInset = useCallback(() => {
+		const bar = tabBarRef.current;
+		return bar ? bar.getBoundingClientRect().right - getVisibleSpan(bar).right : STICKY_RIGHT_WIDTH;
+	}, [getVisibleSpan]);
 	useDragAutoScroll(tabBarRef, {
 		active: draggingTabId !== null,
 		startInset: dragScrollStartInset,
@@ -629,10 +693,249 @@ function TabBarInner({
 		[allTabs]
 	);
 
+	// Studio overflow menu: which chips the strip cannot fully show. A chip
+	// counts as hidden when any part of it is outside the span the sticky groups
+	// leave uncovered, so a half-clipped tab is listed too.
+	const measureHiddenTabs = useCallback(() => {
+		const container = tabBarRef.current;
+		if (!container) return;
+		const { left, right } = getVisibleSpan(container);
+		const menu = container.querySelector<HTMLElement>(':scope > [data-studio-tab-overflow]');
+		const gap = parseFloat(getComputedStyle(container).columnGap);
+		// The counter takes space itself. Drop it once the strip would fit without it.
+		const fits = menu && container.scrollWidth - menu.offsetWidth - gap <= container.clientWidth;
+		const atEnd =
+			!fits &&
+			container.scrollLeft > 0 &&
+			container.scrollLeft + container.clientWidth >= container.scrollWidth - gap;
+		const hidden: string[] = [];
+		const changed: HTMLElement[] = [];
+		container.querySelectorAll<HTMLElement>('[data-tab-id]').forEach((chip) => {
+			const rect = chip.getBoundingClientRect();
+			// The 1px slack absorbs fractional layout positions.
+			const clipped = !fits && rect.width > 0 && (rect.left < left - 1 || rect.right > right + 1);
+			// Keep the measured space for scrolling and reveal, but don't paint a
+			// label fragment, unread dot or shortcut under the sticky controls.
+			if (chip.hasAttribute('data-studio-clipped') !== (clipped && rect.width <= right - left)) {
+				changed.push(chip);
+			}
+			if (clipped && chip.dataset.tabId) hidden.push(chip.dataset.tabId);
+		});
+		setHiddenTabIds((prev) =>
+			prev.length === hidden.length && prev.every((id, i) => id === hidden[i]) ? prev : hidden
+		);
+		// The "+" group is the strip's last child (its popover portals out).
+		const newTabGroup = container.lastElementChild;
+		if (newTabGroup instanceof HTMLElement) setNewTabGroupWidth(newTabGroup.offsetWidth);
+		// Finish all geometry reads before changing any chip's visibility.
+		container.toggleAttribute('data-tabs-at-end', atEnd);
+		for (const chip of changed) chip.toggleAttribute('data-studio-clipped');
+	}, [getVisibleSpan]);
+
+	// Changes only when the chips themselves come or go, not on every update to
+	// a tab's data, so the observer below is not rebuilt while an agent streams.
+	const chipIdsKey = useMemo(
+		() => (displayedUnifiedTabs ?? displayedTabs).map((t) => t.id).join('\n'),
+		[displayedUnifiedTabs, displayedTabs]
+	);
+
+	// Resizing the strip always reveals the selection. A chip resize should only
+	// restore a previously visible selection, not undo a deliberate scroll.
+	const stripWidthRef = useRef<number | null>(null);
+	const measureFrameRef = useRef(0);
+	const scheduleMeasure = useCallback(() => {
+		cancelAnimationFrame(measureFrameRef.current);
+		measureFrameRef.current = requestAnimationFrame(measureHiddenTabs);
+	}, [measureHiddenTabs]);
+	useEventListener('scroll', scheduleMeasure, {
+		target: tabBarRef.current,
+		enabled: studio,
+		passive: true,
+	});
+	const showOverflowMenu = studio && hiddenTabIds.length > 0;
+	useLayoutEffect(() => {
+		if (!studio || isPhone) return;
+		const container = tabBarRef.current;
+		if (!container) return;
+		const chips = container.querySelectorAll<HTMLElement>(':scope > [data-tab-id]');
+		const search = stickyLeftRef.current;
+		const add = container.lastElementChild;
+		const overflow = container.querySelector<HTMLElement>(':scope > [data-studio-tab-overflow]');
+		const selected = container.querySelector<HTMLElement>(
+			':scope > [data-tab-id][aria-selected="true"]'
+		);
+		const label = selected?.querySelector<HTMLElement>('[data-tab-label]');
+		const layout = () => {
+			const width = container.clientWidth;
+			if (search) container.style.setProperty('--studio-search-width', `${search.offsetWidth}px`);
+			// Fit a whole number of readable chips between the sticky groups.
+			// First check whether we can drop the hidden-count control entirely.
+			if (chips.length > 3 && search && add instanceof HTMLElement) {
+				const gap = parseFloat(getComputedStyle(container).columnGap);
+				const room = width - search.offsetWidth - add.offsetWidth - gap;
+				// Keep the slot count independent of the title. Spend the extra
+				// allowance only on text that needs it, not a short selected tab.
+				const allowance = activeChipId ? 52 : 0;
+				const minSlot = 112 + gap;
+				const needsMenu = chips.length * minSlot + allowance > room;
+				const span = needsMenu && overflow ? room - overflow.offsetWidth - gap : room;
+				const slots = Math.max(1, Math.min(chips.length, Math.floor((span - allowance) / minSlot)));
+				const share = span / slots - gap;
+				// Measure the label, not its flexible trailing space. Otherwise
+				// every resize feeds the last allocation back into the next one.
+				// Include the close control, gap and border. DOM text widths
+				// are integer pixels, but a fractional overflow still ellipsizes.
+				const natural = label ? label.offsetLeft + label.scrollWidth + 25 : share;
+				const extra =
+					slots > 1
+						? Math.min(allowance, Math.max(0, ((natural - share) * slots) / (slots - 1)))
+						: 0;
+				const chipWidth = Math.max(0, (span - extra) / slots - gap);
+				container.style.setProperty('--studio-active-width', `${chipWidth + extra}px`);
+				container.style.setProperty('--studio-packed-width', `${chipWidth}px`);
+			}
+			setIsOverflowing(container.scrollWidth > width);
+			if (
+				stripWidthRef.current !== width ||
+				(selected && !selected.hasAttribute('data-studio-clipped'))
+			) {
+				stripWidthRef.current = width;
+				revealTab(activeChipId);
+			}
+			scheduleMeasure();
+		};
+		// When the count appears or disappears, repack before reveal measures
+		// the new strip. Waiting for ResizeObserver lets the natural-width
+		// chips briefly put the count back, oscillating at the fit threshold.
+		layout();
+		let observer: ResizeObserver | undefined;
+		if (typeof ResizeObserver !== 'undefined') {
+			const resizeObserver = new ResizeObserver(layout);
+			resizeObserver.observe(container);
+			chips.forEach((chip) => resizeObserver.observe(chip));
+			if (search) resizeObserver.observe(search);
+			if (add) resizeObserver.observe(add);
+			if (overflow) resizeObserver.observe(overflow);
+			observer = resizeObserver;
+		}
+		return () => {
+			cancelAnimationFrame(measureFrameRef.current);
+			observer?.disconnect();
+			container.style.removeProperty('--studio-packed-width');
+			container.style.removeProperty('--studio-active-width');
+			container.style.removeProperty('--studio-search-width');
+			container.removeAttribute('data-tabs-at-end');
+		};
+	}, [studio, isPhone, chipIdsKey, activeChipId, showOverflowMenu, scheduleMeasure, revealTab]);
+
+	// The overflow button narrows the visible span when it appears: measure
+	// again against it, and keep the active tab clear of it.
+	useLayoutEffect(() => {
+		if (!showOverflowMenu) return;
+		revealTab(activeChipId);
+		measureHiddenTabs();
+	}, [showOverflowMenu, activeChipId, revealTab, measureHiddenTabs]);
+
+	// The hidden tabs, named exactly as their chips name them.
+	const overflowItems = useMemo<StudioTabOverflowItem[]>(() => {
+		if (!showOverflowMenu) return [];
+		const labelOf = (ut: UnifiedTab): string => {
+			switch (ut.type) {
+				case 'ai':
+					return getTabDisplayName(ut.data, sessionAgentSessionId);
+				case 'file':
+					return ut.data.customName || fileTabDisplayNames.get(ut.id) || ut.data.name;
+				case 'terminal':
+					return getTerminalTabDisplayName(ut.data, terminalIndexById.get(ut.id) ?? 0);
+				case 'browser':
+					return getBrowserTabLabel(ut.data);
+				case 'sketch':
+					return getSketchTabLabel(ut.data);
+				case 'group':
+					return ut.data.name;
+			}
+		};
+		return hiddenTabIds.flatMap((id) => {
+			if (displayedUnifiedTabs) {
+				const unifiedTab = displayedUnifiedTabs.find((ut) => ut.id === id);
+				return unifiedTab
+					? [
+							{
+								id,
+								label: labelOf(unifiedTab),
+								unread:
+									unifiedTab.type === 'group'
+										? collectLeafTabRefs(unifiedTab.data.layout).some(
+												(ref) =>
+													ref.type === 'ai' &&
+													tabs.some((tab) => tab.id === ref.id && tab.hasUnread)
+											)
+										: unifiedTab.type === 'ai' && !!unifiedTab.data.hasUnread,
+							},
+						]
+					: [];
+			}
+			const tab = displayedTabs.find((t) => t.id === id);
+			return tab
+				? [{ id, label: getTabDisplayName(tab, sessionAgentSessionId), unread: !!tab.hasUnread }]
+				: [];
+		});
+	}, [
+		showOverflowMenu,
+		hiddenTabIds,
+		displayedUnifiedTabs,
+		displayedTabs,
+		tabs,
+		sessionAgentSessionId,
+		fileTabDisplayNames,
+		terminalIndexById,
+	]);
+
+	// Picking a hidden tab does what clicking its chip does, then brings the
+	// chip into view (clear of the sticky groups, which scrollIntoView ignores).
+	const handleOverflowSelect = useCallback(
+		(tabId: string) => {
+			if (!displayedUnifiedTabs) {
+				onTabSelect(tabId);
+			} else {
+				const unifiedTab = displayedUnifiedTabs.find((ut) => ut.id === tabId);
+				if (!unifiedTab) return;
+				switch (unifiedTab.type) {
+					case 'ai':
+						onTabSelect(tabId);
+						break;
+					case 'file':
+						onFileTabSelect?.(tabId);
+						break;
+					case 'terminal':
+						onTerminalTabSelect?.(tabId);
+						break;
+					case 'browser':
+						onBrowserTabSelect?.(tabId);
+						break;
+					case 'group':
+						onGroupSelect?.(tabId);
+						break;
+				}
+			}
+			requestAnimationFrame(() => revealTab(tabId));
+		},
+		[
+			displayedUnifiedTabs,
+			onTabSelect,
+			onFileTabSelect,
+			onTerminalTabSelect,
+			onBrowserTabSelect,
+			onGroupSelect,
+			revealTab,
+		]
+	);
+
 	/** Render a separator bar between inactive tabs */
 	const separator = (
 		<div
 			className="w-px h-4 self-center shrink-0"
+			data-tab-separator
 			style={{ backgroundColor: theme.colors.border }}
 		/>
 	);
@@ -666,15 +969,14 @@ function TabBarInner({
 		onRename: handleRenameRequest,
 		onStar: onTabStar && tab.agentSessionId ? onTabStar : undefined,
 		onMarkUnread: onTabMarkUnread || undefined,
+		onPreviewContinuity: onPreviewContinuity || undefined,
 		onMergeWith: onMergeWith || undefined,
 		onSendToAgent: onSendToAgent || undefined,
-		onSummarizeAndContinue:
-			onSummarizeAndContinue && (tab.logs?.length ?? 0) >= 5 ? onSummarizeAndContinue : undefined,
-		onCopyContext: onCopyContext && (tab.logs?.length ?? 0) >= 1 ? onCopyContext : undefined,
+		onSummarizeAndContinue: onSummarizeAndContinue || undefined,
+		onCopyContext: onCopyContext || undefined,
 		onExportHtml: onExportHtml || undefined,
 		onSnooze: onSnooze || undefined,
-		onPublishGist:
-			onPublishGist && ghCliAvailable && (tab.logs?.length ?? 0) >= 1 ? onPublishGist : undefined,
+		onPublishGist: onPublishGist && ghCliAvailable ? onPublishGist : undefined,
 		onMoveToFirst:
 			!isFirstTab && (useUnifiedReorder ? onUnifiedTabReorder : onTabReorder)
 				? handleMoveToFirst
@@ -695,6 +997,271 @@ function TabBarInner({
 		totalTabs,
 		tabIndex: originalIndex,
 	});
+
+	if (studio && isPhone) {
+		const allMobileItems: Array<{
+			id: string;
+			kind: 'ai' | 'file' | 'browser' | 'terminal';
+			label: string;
+			isActive: boolean;
+			isBusy?: boolean;
+			hasUnread?: boolean;
+			canClose: boolean;
+			onSelect: () => void;
+			onClose?: () => void;
+		}> = [];
+
+		if (unifiedTabs && unifiedTabs.length > 0) {
+			for (const ut of unifiedTabs) {
+				if (ut.type === 'ai') {
+					allMobileItems.push({
+						id: ut.id,
+						kind: 'ai',
+						label: getTabDisplayName(ut.data),
+						isActive: isUnifiedTabActive(
+							ut,
+							activeTabId,
+							activeFileTabId,
+							activeBrowserTabId,
+							activeTerminalTabId,
+							inputMode,
+							activeGroupId
+						),
+						isBusy: ut.data.state === 'busy',
+						hasUnread: ut.data.hasUnread,
+						canClose: tabs.length > 1,
+						onSelect: () => onTabSelect(ut.id),
+						onClose: () => onTabClose(ut.id),
+					});
+				} else if (ut.type === 'file') {
+					allMobileItems.push({
+						id: ut.id,
+						kind: 'file',
+						label: fileTabDisplayNames.get(ut.id) ?? ut.data.name,
+						isActive: ut.id === activeFileTabId,
+						canClose: Boolean(onFileTabClose),
+						onSelect: () => onFileTabSelect?.(ut.id),
+						onClose: onFileTabClose ? () => onFileTabClose(ut.id) : undefined,
+					});
+				} else if (ut.type === 'browser') {
+					allMobileItems.push({
+						id: ut.id,
+						kind: 'browser',
+						label: getBrowserTabLabel(ut.data),
+						isActive: ut.id === activeBrowserTabId,
+						canClose: Boolean(onBrowserTabClose),
+						onSelect: () => onBrowserTabSelect?.(ut.id),
+						onClose: onBrowserTabClose ? () => onBrowserTabClose(ut.id) : undefined,
+					});
+				} else if (ut.type === 'terminal') {
+					allMobileItems.push({
+						id: ut.id,
+						kind: 'terminal',
+						label: getTerminalTabDisplayName(ut.data, terminalIndexById.get(ut.id) ?? 0),
+						isActive: ut.id === activeTerminalTabId && inputMode === 'terminal',
+						canClose: Boolean(onTerminalTabClose),
+						onSelect: () => onTerminalTabSelect?.(ut.id),
+						onClose: onTerminalTabClose ? () => onTerminalTabClose(ut.id) : undefined,
+					});
+				}
+			}
+		} else {
+			for (const tab of tabs) {
+				allMobileItems.push({
+					id: tab.id,
+					kind: 'ai',
+					label: getTabDisplayName(tab),
+					isActive: tab.id === activeTabId && !activeFileTabId,
+					isBusy: tab.state === 'busy',
+					hasUnread: tab.hasUnread,
+					canClose: tabs.length > 1,
+					onSelect: () => onTabSelect(tab.id),
+					onClose: () => onTabClose(tab.id),
+				});
+			}
+		}
+
+		const activeMobileItem = allMobileItems.find((item) => item.isActive) ?? allMobileItems[0];
+		const filteredMobileItems = mobileTabFilter.trim()
+			? allMobileItems.filter((item) =>
+					item.label.toLowerCase().includes(mobileTabFilter.trim().toLowerCase())
+				)
+			: allMobileItems;
+		const unreadCount = allMobileItems.filter((item) => item.hasUnread && !item.isActive).length;
+
+		return (
+			<>
+				<div
+					ref={tabBarRef}
+					data-tour="tab-bar"
+					data-studio-mobile-tab-switcher
+					className="flex items-center justify-between gap-2 px-3 py-1.5 border-b shrink-0"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						borderColor: theme.colors.border,
+					}}
+				>
+					{leadingSlot && <div className="shrink-0 flex items-center">{leadingSlot}</div>}
+					<button
+						type="button"
+						onClick={() => {
+							setMobileTabFilter('');
+							setMobileTabSheetOpen(true);
+						}}
+						data-testid="studio-mobile-tab-trigger"
+						className="flex-1 min-w-0 min-h-[36px] px-2.5 py-1 rounded-lg flex items-center gap-2 text-left transition-colors active:bg-white/10"
+						style={{
+							backgroundColor: `${theme.colors.textMain}08`,
+							color: theme.colors.textMain,
+						}}
+						aria-label={`Switch tab: ${activeMobileItem?.label ?? 'New Session'}`}
+						aria-haspopup="dialog"
+						aria-expanded={mobileTabSheetOpen}
+					>
+						<span className="flex-1 text-xs-plus font-medium truncate">
+							{activeMobileItem?.label ?? 'New Session'}
+						</span>
+						{allMobileItems.length > 1 && (
+							<span
+								className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-2xs font-medium tabular-nums shrink-0"
+								style={{
+									backgroundColor:
+										unreadCount > 0 ? `${theme.colors.accent}22` : `${theme.colors.textMain}0E`,
+									color: unreadCount > 0 ? theme.colors.accent : theme.colors.textDim,
+								}}
+							>
+								{allMobileItems.length}
+							</span>
+						)}
+						<ChevronDown
+							className="w-3.5 h-3.5 shrink-0 opacity-65"
+							style={{ color: theme.colors.textDim }}
+						/>
+					</button>
+
+					<button
+						type="button"
+						onClick={onNewTab}
+						aria-label="New tab"
+						title="New tab"
+						className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-white/10"
+						style={{ color: theme.colors.textDim }}
+					>
+						<Plus className="w-4 h-4" />
+					</button>
+				</div>
+
+				<PhoneBottomSheet
+					open={mobileTabSheetOpen}
+					onClose={() => setMobileTabSheetOpen(false)}
+					theme={theme}
+					ariaLabel="Open tabs"
+					title="Open Tabs"
+					subtitle={`${allMobileItems.length} tab${allMobileItems.length === 1 ? '' : 's'}`}
+					scrimArmMs={0}
+					maxHeight="76dvh"
+					testId="studio-mobile-tab-sheet"
+				>
+					<div className="px-3 py-2.5 flex flex-col gap-2">
+						{allMobileItems.length > 3 && (
+							<div
+								className="flex items-center gap-2 px-3 py-2 rounded-xl border"
+								style={{
+									borderColor: theme.colors.border,
+									backgroundColor: theme.colors.bgMain,
+								}}
+							>
+								<Search className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
+								<input
+									type="text"
+									value={mobileTabFilter}
+									onChange={(e) => setMobileTabFilter(e.target.value)}
+									placeholder="Filter tabs..."
+									className="flex-1 bg-transparent outline-none text-sm"
+									style={{ color: theme.colors.textMain }}
+								/>
+							</div>
+						)}
+
+						<button
+							type="button"
+							onClick={() => {
+								setMobileTabSheetOpen(false);
+								onNewTab();
+							}}
+							className="w-full min-h-[44px] px-3 py-2 rounded-xl border flex items-center gap-2.5 text-sm font-medium transition-colors active:bg-white/10"
+							style={{
+								borderColor: theme.colors.border,
+								color: theme.colors.accent,
+								backgroundColor: `${theme.colors.accent}0E`,
+							}}
+						>
+							<Plus className="w-4 h-4 shrink-0" />
+							<span>New tab</span>
+						</button>
+
+						<div className="flex flex-col gap-0.5">
+							{filteredMobileItems.map((item) => (
+								<div
+									key={item.id}
+									className="flex items-center gap-1 rounded-xl transition-colors"
+									style={{
+										backgroundColor: item.isActive ? `${theme.colors.textMain}0E` : 'transparent',
+									}}
+								>
+									<button
+										type="button"
+										onClick={() => {
+											setMobileTabSheetOpen(false);
+											item.onSelect();
+										}}
+										className="flex-1 min-w-0 min-h-[48px] px-3 py-2 flex items-center gap-2.5 text-left outline-none active:bg-white/10 rounded-xl"
+										style={{ color: theme.colors.textMain }}
+									>
+										{item.isBusy ? (
+											<span
+												className="w-2 h-2 rounded-full animate-pulse shrink-0"
+												style={{ backgroundColor: theme.colors.warning }}
+											/>
+										) : item.hasUnread ? (
+											<span
+												className="w-2 h-2 rounded-full shrink-0"
+												style={{ backgroundColor: theme.colors.accent }}
+											/>
+										) : item.isActive ? (
+											<Check
+												className="w-3.5 h-3.5 shrink-0"
+												style={{ color: theme.colors.accent }}
+											/>
+										) : (
+											<span className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+										)}
+										<span
+											className={`flex-1 text-sm truncate ${item.isActive ? 'font-semibold' : 'font-normal'}`}
+										>
+											{item.label}
+										</span>
+									</button>
+									{item.canClose && item.onClose && (
+										<button
+											type="button"
+											onClick={() => item.onClose?.()}
+											aria-label={`Close ${item.label}`}
+											title={`Close ${item.label}`}
+											className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors active:bg-white/10"
+											style={{ color: theme.colors.textDim }}
+										>
+											<X className="w-4 h-4" />
+										</button>
+									)}
+								</div>
+							))}
+						</div>
+					</div>
+				</PhoneBottomSheet>
+			</>
+		);
+	}
 
 	return (
 		<div
@@ -730,6 +1297,8 @@ function TabBarInner({
 						tabSwitcherKeys={tabShortcuts.tabSwitcher?.keys ?? ['Alt', 'Meta', 't']}
 						searchOutputKeys={shortcuts.searchOutput?.keys ?? ['Meta', 'f']}
 						searchAllTabsKeys={shortcuts.searchAllTabs?.keys ?? ['Alt', 'Meta', 'f']}
+						onSearchAllAgents={recallEnabled ? openRecall : undefined}
+						searchAllAgentsKeys={shortcuts.recall?.keys}
 						openTabCount={unifiedTabs?.length ?? tabs.length}
 						onShowSnoozedTabs={openSnoozedTabs}
 						snoozedTabCount={snoozedTabCount}
@@ -739,6 +1308,8 @@ function TabBarInner({
 				<button
 					onClick={toggleUnreadFilter}
 					className="relative flex items-center justify-center w-6 h-6 rounded transition-colors"
+					// Styling hook only (studio.css): Studio hides the filter until it is on.
+					data-tab-unread-filter={showUnreadOnly ? 'on' : 'off'}
 					style={{
 						color: showUnreadOnly ? theme.colors.accentForeground : theme.colors.textDim,
 						backgroundColor: showUnreadOnly ? theme.colors.accent : undefined,
@@ -871,7 +1442,7 @@ function TabBarInner({
 										tabIndex={originalIndex}
 										colorBlindMode={colorBlindMode}
 										shortcutHint={shortcutHint}
-										sshRemote={sshRemote}
+										sshRemoteId={sshRemoteId}
 										displayName={fileTabDisplayNames.get(fileTab.id)}
 									/>
 								</React.Fragment>
@@ -1070,6 +1641,18 @@ function TabBarInner({
 			{/* Trailing plugin actions are host-rendered controls, never tab chips. */}
 			<PluginUiItemsSlot surface="tabBar" className="shrink-0 self-center mb-1" />
 
+			{/* Studio: "+N" opens a menu of the tabs the strip cannot show. It sits
+			    directly before the "+" group (the strip's last child) and pins
+			    itself to that group's left edge. */}
+			{showOverflowMenu && overflowItems.length > 0 && (
+				<StudioTabOverflowMenu
+					theme={theme}
+					items={overflowItems}
+					stickyRight={newTabGroupWidth}
+					onSelect={handleOverflowSelect}
+				/>
+			)}
+
 			{/* New tab button + popover */}
 			<NewTabPopover
 				theme={theme}
@@ -1084,6 +1667,18 @@ function TabBarInner({
 				onNewSketchBook={sketchBookAvailable && sessionId ? handleNewSketchBook : undefined}
 				sketchBookKeys={shortcuts.newSketchBook?.keys}
 				isOverflowing={isOverflowing}
+				stickyRef={stickyRightRef}
+			/>
+
+			{/* Shows where the view sits in an overflowing strip, so tabs hidden past
+			    either edge are not a secret. -ml-0.5 cancels the bar's gap-0.5, which
+			    would otherwise hand the rail's zero-width anchor a gap of its own. */}
+			<ScrollPositionRail
+				scrollRef={tabBarRef}
+				insetStartRef={stickyLeftRef}
+				insetEndRef={stickyRightRef}
+				color={theme.colors.accent}
+				className="-ml-0.5"
 			/>
 		</div>
 	);

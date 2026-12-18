@@ -11,6 +11,7 @@
  *   - **Refusals for a model of the wrong kind** come from the catalog lookup.
  */
 
+import * as path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
 const hardware = vi.hoisted(() => ({ parallelism: 16 }));
@@ -34,6 +35,7 @@ import {
 	type InstalledEncoder,
 } from '../../../main/local-models/onnx-encoder';
 import { LocalModelError } from '../../../main/local-models/errors';
+import { ONNX_SESSION_OPTIONS } from '../../../main/local-models/runtime/onnx-types';
 import type { LocalTokenizer } from '../../../main/local-models/tokenizer';
 import {
 	BGE_SMALL_EN_ID,
@@ -70,6 +72,7 @@ describe('OnnxEncoderPool', () => {
 		await pool.run('m', 'embedding', 'test', async (encoder) => seen.push(encoder.session));
 		expect(create).toHaveBeenCalledTimes(1);
 		expect(create).toHaveBeenCalledWith(installed.modelPath, {
+			...ONNX_SESSION_OPTIONS,
 			intraOpNumThreads: 2,
 			interOpNumThreads: 1,
 			executionMode: 'sequential',
@@ -156,7 +159,8 @@ describe('OnnxEncoderPool', () => {
 describe('resolveInstalledEncoder', () => {
 	it('locates an installed embedding model from its run spec', async () => {
 		const resolved = await resolveInstalledEncoder(BGE_SMALL_EN_ID, 'embedding', 'test');
-		expect(resolved.modelPath.endsWith('onnx/model_quantized.onnx')).toBe(true);
+		// A native path: `\\` separators on Windows.
+		expect(resolved.modelPath.endsWith(path.join('onnx', 'model_quantized.onnx'))).toBe(true);
 		expect(resolved.spec.outputName).toBe('last_hidden_state');
 	});
 

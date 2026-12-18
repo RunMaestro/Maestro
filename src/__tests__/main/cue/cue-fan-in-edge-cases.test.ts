@@ -19,7 +19,7 @@ import type {
 	CueSettings,
 	CueSubscription,
 } from '../../../main/cue/cue-types';
-import { createCueFanInTracker } from '../../../main/cue/cue-fan-in-tracker';
+import { createCueFanInTracker, makeFanInKey } from '../../../main/cue/cue-fan-in-tracker';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -108,7 +108,7 @@ describe('CueFanInTracker - edge cases', () => {
 				makeCompletion({ sessionName: 'Agent A', stdout: 'A-OUTPUT' })
 			);
 			expect(dispatch).not.toHaveBeenCalled();
-			expect(tracker.getActiveTrackerKeys()).toEqual([`${OWNER}:${sub.name}`]);
+			expect(tracker.getActiveTrackerKeys()).toEqual([makeFanInKey(OWNER, sub.name)]);
 
 			// Advance just past the 2-minute timeout.
 			vi.advanceTimersByTime(2 * 60 * 1000 + 1);
@@ -127,7 +127,7 @@ describe('CueFanInTracker - edge cases', () => {
 
 			// Tracker state is cleaned up - timeout consumed the entry.
 			expect(tracker.getActiveTrackerKeys()).toEqual([]);
-			expect(tracker.getTrackerCreatedAt(`${OWNER}:${sub.name}`)).toBeUndefined();
+			expect(tracker.getTrackerCreatedAt(makeFanInKey(OWNER, sub.name))).toBeUndefined();
 		});
 
 		it('logs but does not dispatch in "break" mode', () => {
@@ -227,7 +227,7 @@ describe('CueFanInTracker - edge cases', () => {
 
 			expect(dispatch).not.toHaveBeenCalled();
 			expect(tracker.getActiveTrackerKeys()).toEqual([]);
-			expect(tracker.getTrackerCreatedAt(`${OWNER}:${sub.name}`)).toBeUndefined();
+			expect(tracker.getTrackerCreatedAt(makeFanInKey(OWNER, sub.name))).toBeUndefined();
 		});
 
 		it('clearForSession only clears entries owned by the given session', () => {
@@ -255,13 +255,13 @@ describe('CueFanInTracker - edge cases', () => {
 			);
 
 			expect(tracker.getActiveTrackerKeys().sort()).toEqual(
-				[`owner-1:${sub.name}`, `owner-2:${sub.name}`].sort()
+				[makeFanInKey('owner-1', sub.name), makeFanInKey('owner-2', sub.name)].sort()
 			);
 
 			tracker.clearForSession('owner-1');
 
 			// owner-2 is still tracked and will time out normally.
-			expect(tracker.getActiveTrackerKeys()).toEqual([`owner-2:${sub.name}`]);
+			expect(tracker.getActiveTrackerKeys()).toEqual([makeFanInKey('owner-2', sub.name)]);
 		});
 	});
 
@@ -296,7 +296,7 @@ describe('CueFanInTracker - edge cases', () => {
 			);
 
 			expect(dispatch).not.toHaveBeenCalled();
-			expect(tracker.getActiveTrackerKeys()).toEqual([`${OWNER}:${sub.name}`]);
+			expect(tracker.getActiveTrackerKeys()).toEqual([makeFanInKey(OWNER, sub.name)]);
 		});
 
 		it('second completion does not extend the timeout window', () => {
@@ -370,7 +370,7 @@ describe('CueFanInTracker - edge cases', () => {
 			);
 			// A new timer is ticking; we have NOT re-dispatched yet.
 			expect(dispatch).toHaveBeenCalledTimes(1);
-			expect(tracker.getActiveTrackerKeys()).toEqual([`${OWNER}:${sub.name}`]);
+			expect(tracker.getActiveTrackerKeys()).toEqual([makeFanInKey(OWNER, sub.name)]);
 		});
 
 		it('expireTracker prevents further completions from that tracker dispatching', () => {
@@ -391,7 +391,7 @@ describe('CueFanInTracker - edge cases', () => {
 				makeCompletion()
 			);
 
-			tracker.expireTracker(`${OWNER}:${sub.name}`);
+			tracker.expireTracker(makeFanInKey(OWNER, sub.name));
 
 			// Advance past the original timeout - expireTracker should have
 			// cleared the timer; no dispatch must occur.

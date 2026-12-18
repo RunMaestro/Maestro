@@ -9,6 +9,7 @@
  * waiting on our PID) isn't orphaned by `before-quit` preventDefault.
  */
 
+import path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Capture IPC handler registrations so we can invoke them from tests.
@@ -17,29 +18,56 @@ const mockHandle = vi.fn((channel: string, fn: (...args: unknown[]) => unknown) 
 	ipcHandlers.set(channel, fn);
 });
 
+const mockReleaseSingleInstanceLock = vi.fn();
+const mockRequestSingleInstanceLock = vi.fn(() => true);
 vi.mock('electron', () => ({
+	app: {
+		getVersion: () => '1.0.4',
+		releaseSingleInstanceLock: () => mockReleaseSingleInstanceLock(),
+		requestSingleInstanceLock: () => mockRequestSingleInstanceLock(),
+	},
 	BrowserWindow: class {},
 	ipcMain: {
 		handle: (channel: string, fn: (...args: unknown[]) => unknown) => mockHandle(channel, fn),
 	},
 }));
 
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
+let mockIsLinux = false;
+vi.mock('../../shared/platformDetection', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../shared/platformDetection')>()),
+	isLinux: () => mockIsLinux,
 }));
 
 vi.mock('../../main/utils/safe-send', () => ({
 	isWebContentsAvailable: vi.fn(() => false),
 }));
 
+// `/proc/self/status` and `resources/package-type` are Linux-only files; tests
+// hand them in by path and every other read goes to the real file system.
+const fakeFiles = new Map<string, string>();
+vi.mock('fs', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('fs')>();
+	const readFileSync = ((file: unknown, ...rest: unknown[]) => {
+		const fake = typeof file === 'string' ? fakeFiles.get(file) : undefined;
+		if (fake !== undefined) return fake;
+		return (actual.readFileSync as (...args: unknown[]) => unknown)(file, ...rest);
+	}) as typeof actual.readFileSync;
+	return { ...actual, default: { ...actual, readFileSync }, readFileSync };
+});
+
 const mockCaptureException = vi.fn().mockResolvedValue(undefined);
 vi.mock('../../main/utils/sentry', () => ({
 	captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
+
+// The rollback guard looks the target release up on GitHub; tests decide the
+// verdict instead of hitting the network.
+const mockRollbackTargetRefusal =
+	vi.fn<(tag: string, currentVersion: string) => Promise<string | null>>();
+vi.mock('../../main/update-checker', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../main/update-checker')>()),
+	rollbackTargetRefusal: (tag: string, currentVersion: string) =>
+		mockRollbackTargetRefusal(tag, currentVersion),
 }));
 
 // electron-updater is loaded via dynamic `require` inside auto-updater.ts to
@@ -49,7 +77,10 @@ const mockAutoUpdater = {
 	autoDownload: false,
 	autoInstallOnAppQuit: false,
 	allowPrerelease: false,
+	allowDowngrade: false,
 	on: vi.fn(),
+	once: vi.fn(),
+	removeListener: vi.fn(),
 	checkForUpdates: vi.fn(),
 	downloadUpdate: vi.fn(),
 	quitAndInstall: vi.fn(),
@@ -61,11 +92,14 @@ describe('main/auto-updater', () => {
 		vi.clearAllMocks();
 		vi.resetModules();
 		ipcHandlers.clear();
+		fakeFiles.clear();
 		mockAutoUpdater.quitAndInstall.mockReset();
+		mockIsLinux = false;
 	});
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
 	});
 
 	describe('updates:install handler', () => {
@@ -95,6 +129,25 @@ describe('main/auto-updater', () => {
 			expect(onBeforeQuitAndInstall).toHaveBeenCalledTimes(1);
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
 			expect(callOrder).toEqual(['onBeforeQuitAndInstall', 'quitAndInstall']);
+		});
+
+		it('puts the platform in the log message, not the data argument the debug package drops', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const { logger } = await import('../../main/utils/logger');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			await ipcHandlers.get('updates:install')!();
+
+			const installCall = vi
+				.mocked(logger.info)
+				.mock.calls.find(([message]) => String(message).startsWith('Installing update'));
+			expect(installCall).toBeTruthy();
+			expect(installCall![0]).toContain(process.platform);
+			expect(installCall).toHaveLength(2);
 		});
 
 		it('still calls quitAndInstall when no onBeforeQuitAndInstall is provided', async () => {
@@ -172,6 +225,225 @@ describe('main/auto-updater', () => {
 		});
 	});
 
+	describe('updates:install on a Linux AppImage (#2223)', () => {
+		/** Wire the mock's once/removeListener to a real 'error' listener slot. */
+		function trackErrorListener() {
+			let errorListener: (() => void) | null = null;
+			mockAutoUpdater.once.mockImplementation((event: string, fn: () => void) => {
+				if (event === 'error') errorListener = fn;
+			});
+			mockAutoUpdater.removeListener.mockImplementation((event: string, fn: () => void) => {
+				if (event === 'error' && errorListener === fn) errorListener = null;
+			});
+			return () => errorListener?.();
+		}
+
+		async function installHandlerFor() {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+			return ipcHandlers.get('updates:install')!;
+		}
+
+		it('releases the single-instance lock before quitAndInstall spawns the new AppImage', async () => {
+			mockIsLinux = true;
+			vi.stubEnv('APPIMAGE', '/home/user/Maestro-1.1.2.AppImage');
+			trackErrorListener();
+			const callOrder: string[] = [];
+			mockReleaseSingleInstanceLock.mockImplementation(() => callOrder.push('release'));
+			mockAutoUpdater.quitAndInstall.mockImplementation(() => callOrder.push('quitAndInstall'));
+
+			await (
+				await installHandlerFor()
+			)();
+
+			expect(callOrder).toEqual(['release', 'quitAndInstall']);
+			expect(mockRequestSingleInstanceLock).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.removeListener).toHaveBeenCalledWith('error', expect.any(Function));
+		});
+
+		it('takes the lock back when the AppImage install fails and Maestro keeps running', async () => {
+			mockIsLinux = true;
+			vi.stubEnv('APPIMAGE', '/home/user/Maestro-1.1.2.AppImage');
+			const emitError = trackErrorListener();
+			// electron-updater reports an install failure by emitting 'error'
+			// synchronously inside quitAndInstall, and then does not quit.
+			mockAutoUpdater.quitAndInstall.mockImplementation(() => emitError());
+
+			await (
+				await installHandlerFor()
+			)();
+
+			expect(mockReleaseSingleInstanceLock).toHaveBeenCalledTimes(1);
+			expect(mockRequestSingleInstanceLock).toHaveBeenCalledTimes(1);
+		});
+
+		it('keeps the lock for a Linux package install, which relaunches after this process exits', async () => {
+			mockIsLinux = true;
+			vi.stubEnv('APPIMAGE', '');
+
+			await (
+				await installHandlerFor()
+			)();
+
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+			expect(mockReleaseSingleInstanceLock).not.toHaveBeenCalled();
+			expect(mockRequestSingleInstanceLock).not.toHaveBeenCalled();
+		});
+
+		it('keeps the lock off Linux even when APPIMAGE is set', async () => {
+			mockIsLinux = false;
+			vi.stubEnv('APPIMAGE', '/home/user/Maestro-1.1.2.AppImage');
+
+			await (
+				await installHandlerFor()
+			)();
+
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+			expect(mockReleaseSingleInstanceLock).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('updates:install for a Linux system package (#2349)', () => {
+		const DEB = '/home/user/.cache/maestro-updater/pending/maestro_1.1.4-RC_amd64.deb';
+		const RESOURCES = '/opt/Maestro/resources';
+		const originalResourcesPath = process.resourcesPath;
+		const originalGetuid = Object.getOwnPropertyDescriptor(process, 'getuid');
+
+		beforeEach(() => {
+			mockIsLinux = true;
+			vi.stubEnv('APPIMAGE', '');
+			Object.defineProperty(process, 'resourcesPath', { value: RESOURCES, configurable: true });
+			fakeFiles.set(path.join(RESOURCES, 'package-type'), 'deb\n');
+			// Default to a runner that allows elevation, so these tests do not depend on the
+			// real sandbox. The no_new_privs refusal test overrides it.
+			fakeFiles.set('/proc/self/status', 'NoNewPrivs:\t0\n');
+			// process.getuid is undefined on Windows, so define it even when absent.
+			Object.defineProperty(process, 'getuid', {
+				value: vi.fn(() => 1000),
+				configurable: true,
+				writable: true,
+			});
+		});
+
+		afterEach(() => {
+			Object.defineProperty(process, 'resourcesPath', {
+				value: originalResourcesPath,
+				configurable: true,
+			});
+			if (originalGetuid) {
+				Object.defineProperty(process, 'getuid', originalGetuid);
+			} else {
+				Reflect.deleteProperty(process, 'getuid');
+			}
+		});
+
+		/** Init the updater, report a downloaded .deb, and return the IPC handlers. */
+		async function setup(onBeforeQuitAndInstall = vi.fn()) {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onBeforeQuitAndInstall });
+			const downloaded = mockAutoUpdater.on.mock.calls.find(
+				([event]) => event === 'update-downloaded'
+			)?.[1] as (info: unknown) => void;
+			downloaded({ version: '1.1.4-RC', downloadedFile: DEB });
+			return {
+				install: ipcHandlers.get('updates:install')!,
+				getStatus: ipcHandlers.get('updates:getStatus')! as () => {
+					status: string;
+					error?: string;
+				},
+			};
+		}
+
+		it('refuses to quit under no_new_privs and says how to install the kept package', async () => {
+			fakeFiles.set('/proc/self/status', 'Name:\tmaestro\nNoNewPrivs:\t1\nSeccomp:\t0\n');
+			const onBeforeQuitAndInstall = vi.fn();
+			const { install, getStatus } = await setup(onBeforeQuitAndInstall);
+
+			await install();
+
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+			expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();
+			const status = getStatus();
+			expect(status.status).toBe('error');
+			expect(status.error).toContain('no_new_privs');
+			expect(status.error).toContain(`kept at ${DEB}`);
+			expect(status.error).toContain(`sudo apt install '${DEB}'`);
+		});
+
+		it('installs as usual when no_new_privs is off', async () => {
+			fakeFiles.set('/proc/self/status', 'Name:\tmaestro\nNoNewPrivs:\t0\n');
+			const { install } = await setup();
+
+			await install();
+
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+		});
+
+		it('installs as usual when Maestro already runs as root', async () => {
+			fakeFiles.set('/proc/self/status', 'NoNewPrivs:\t1\n');
+			vi.mocked(process.getuid!).mockReturnValue(0);
+			const { install } = await setup();
+
+			await install();
+
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+		});
+
+		it('replaces the bare package-manager error with the manual install steps', async () => {
+			fakeFiles.set('/proc/self/status', 'NoNewPrivs:\t0\n');
+			const errorListeners: Array<(err: Error) => void> = [];
+			mockAutoUpdater.once.mockImplementation((event: string, fn: (err: Error) => void) => {
+				if (event === 'error') errorListeners.push(fn);
+			});
+			const { install, getStatus } = await setup();
+			const onError = mockAutoUpdater.on.mock.calls.find(([event]) => event === 'error')?.[1] as (
+				err: Error
+			) => void;
+			// electron-updater emits 'error' synchronously inside quitAndInstall and does not quit.
+			mockAutoUpdater.quitAndInstall.mockImplementation(() => {
+				const err = new Error('Command sudo exited with code 1');
+				onError(err);
+				errorListeners.forEach((fn) => fn(err));
+			});
+
+			await install();
+
+			const status = getStatus();
+			expect(status.status).toBe('error');
+			expect(status.error).toContain('Command sudo exited with code 1');
+			expect(status.error).toContain(`sudo apt install '${DEB}'`);
+		});
+	});
+
+	describe('Linux install helpers', () => {
+		it('reads the no_new_privs flag from /proc status text', async () => {
+			const { statusHasNoNewPrivs } = await import('../../main/auto-updater');
+			expect(statusHasNoNewPrivs('Name:\tx\nNoNewPrivs:\t1\n')).toBe(true);
+			expect(statusHasNoNewPrivs('Name:\tx\nNoNewPrivs:\t0\n')).toBe(false);
+			expect(statusHasNoNewPrivs('Name:\tx\n')).toBe(false);
+		});
+
+		it('names the manual install command per package type, shell-quoted', async () => {
+			const { manualLinuxInstallCommand } = await import('../../main/auto-updater');
+			expect(manualLinuxInstallCommand('deb', "/tmp/it's.deb")).toBe(
+				"sudo apt install '/tmp/it'\\''s.deb'"
+			);
+			expect(manualLinuxInstallCommand('rpm', '/tmp/m.rpm')).toBe("sudo rpm -U '/tmp/m.rpm'");
+			expect(manualLinuxInstallCommand('pacman', '/tmp/m.pacman')).toBe(
+				"sudo pacman -U '/tmp/m.pacman'"
+			);
+			expect(manualLinuxInstallCommand('unknown', '/tmp/m')).toBeNull();
+		});
+	});
+
 	describe('updates:download handler - transient retry + error sanitization', () => {
 		// The raw blob electron-updater throws on a GitHub 504: an HTTP status,
 		// an HTML error page, and a dump of response headers + cookies.
@@ -214,7 +486,7 @@ describe('main/auto-updater', () => {
 			await vi.runAllTimersAsync();
 			const result = await resultPromise;
 
-			expect(result).toEqual({ success: true });
+			expect(result).toEqual({ success: true, version: '1.2.3' });
 			expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(2);
 			expect(mockAutoUpdater.downloadUpdate).toHaveBeenCalledTimes(1);
 		});
@@ -247,7 +519,7 @@ describe('main/auto-updater', () => {
 			await vi.runAllTimersAsync();
 			const result = await resultPromise;
 
-			expect(result).toEqual({ success: true });
+			expect(result).toEqual({ success: true, version: '1.2.3' });
 			// Generic provider pointed at the release's CDN-served asset directory,
 			// bypassing releases.atom entirely.
 			expect(mockAutoUpdater.setFeedURL).toHaveBeenCalledWith({
@@ -281,6 +553,121 @@ describe('main/auto-updater', () => {
 			expect(result.success).toBe(false);
 			expect(mockAutoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
 			expect(result.error).toContain('ENOSPC');
+		});
+
+		it('does not download when the check reports no update', async () => {
+			mockAutoUpdater.checkForUpdates.mockResolvedValue({
+				isUpdateAvailable: false,
+				updateInfo: { version: '1.0.4' },
+			});
+
+			const handler = await getDownloadHandler();
+			const resultPromise = handler({}, 'v1.0.4');
+			await vi.runAllTimersAsync();
+			const result = (await resultPromise) as { success: boolean; error: string };
+
+			expect(result).toEqual({ success: false, error: 'No update available to download' });
+			expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('updates:rollback handler', () => {
+		beforeEach(() => {
+			vi.useFakeTimers();
+			mockAutoUpdater.checkForUpdates.mockReset();
+			mockAutoUpdater.downloadUpdate.mockReset();
+			mockAutoUpdater.setFeedURL.mockReset();
+			mockAutoUpdater.allowDowngrade = false;
+			mockRollbackTargetRefusal.mockReset();
+			mockRollbackTargetRefusal.mockResolvedValue(null);
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		async function getRollbackHandler() {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+			const handler = ipcHandlers.get('updates:rollback');
+			expect(handler).toBeTruthy();
+			return handler!;
+		}
+
+		it('downloads an older release with allowDowngrade on, then switches it back off', async () => {
+			let downgradeDuringCheck: boolean | undefined;
+			mockAutoUpdater.checkForUpdates.mockImplementation(async () => {
+				downgradeDuringCheck = mockAutoUpdater.allowDowngrade;
+				return { isUpdateAvailable: true, updateInfo: { version: '1.0.3' } };
+			});
+			mockAutoUpdater.downloadUpdate.mockResolvedValue(undefined);
+
+			const handler = await getRollbackHandler();
+			const resultPromise = handler({}, '1.0.3');
+			await vi.runAllTimersAsync();
+			const result = await resultPromise;
+
+			expect(result).toEqual({ success: true, version: '1.0.3' });
+			expect(mockAutoUpdater.setFeedURL).toHaveBeenCalledWith({
+				provider: 'generic',
+				url: 'https://github.com/RunMaestro/Maestro/releases/download/v1.0.3/',
+			});
+			expect(downgradeDuringCheck).toBe(true);
+			expect(mockAutoUpdater.allowDowngrade).toBe(false);
+		});
+
+		it('switches allowDowngrade back off when the download fails', async () => {
+			mockAutoUpdater.checkForUpdates.mockResolvedValue({
+				isUpdateAvailable: true,
+				updateInfo: { version: '1.0.3' },
+			});
+			mockAutoUpdater.downloadUpdate.mockRejectedValue(new Error('ENOSPC: disk full'));
+
+			const handler = await getRollbackHandler();
+			const resultPromise = handler({}, 'v1.0.3');
+			await vi.runAllTimersAsync();
+			const result = (await resultPromise) as { success: boolean; error: string };
+
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('ENOSPC');
+			expect(mockAutoUpdater.allowDowngrade).toBe(false);
+		});
+
+		it.each([
+			['the running version', 'v1.0.4'],
+			['a newer version', 'v1.1.0'],
+			['a malformed tag', '../../evil'],
+		])('refuses %s without touching the updater', async (_label, tag) => {
+			const handler = await getRollbackHandler();
+			const result = (await handler({}, tag)) as { success: boolean; error: string };
+
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('is not an earlier release');
+			expect(mockAutoUpdater.setFeedURL).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+			expect(mockRollbackTargetRefusal).not.toHaveBeenCalled();
+		});
+
+		it('refuses a release the rollback rules reject, before anything downloads', async () => {
+			mockRollbackTargetRefusal.mockResolvedValue(
+				'v1.0.3 predates Windows code signing, and the installed Maestro only installs signed builds'
+			);
+
+			const handler = await getRollbackHandler();
+			const result = (await handler({}, '1.0.3')) as { success: boolean; error: string };
+
+			expect(mockRollbackTargetRefusal).toHaveBeenCalledWith('v1.0.3', '1.0.4');
+			expect(result).toEqual({
+				success: false,
+				error:
+					'v1.0.3 predates Windows code signing, and the installed Maestro only installs signed builds',
+			});
+			expect(mockAutoUpdater.setFeedURL).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
 		});
 	});
 });

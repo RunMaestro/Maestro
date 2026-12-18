@@ -1,17 +1,27 @@
-import { pluginJson } from '../../../../../shared/plugins/plugin-json';
 /**
  * TriggerConfig - Event-type-specific configuration fields for trigger nodes.
  *
- * Renders form fields based on the trigger's event type (heartbeat, scheduled,
- * file change, agent completed, GitHub PR/issue/label, task pending, webhook), followed by
- * the Gate, which applies to every event type that can fire by itself, and
- * the prompt-injection screen, on the event types that carry untrusted text.
+ * Declarative `TriggerFieldSchema[]` handles standard text/number/select/note
+ * fields across event types; specialized widgets handle schedules, GitHub
+ * triggers, plugins, and webhooks. The Gate follows on every event type that
+ * can fire by itself, and the prompt-injection screen on the event types that
+ * carry untrusted text.
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import {
+	useState,
+	useEffect,
+	useCallback,
+	useRef,
+	type CSSProperties,
+	type ReactNode,
+} from 'react';
+import { ShieldAlert, SlidersHorizontal } from 'lucide-react';
+import { pluginJson } from '../../../../../shared/plugins/plugin-json';
 import type { Theme } from '../../../../types';
 import type { PipelineNode, TriggerNodeData } from '../../../../../shared/cue-pipeline-types';
 import { CUE_COLOR } from '../../../../../shared/cue-pipeline-types';
+import { DEFAULT_PRESENCE_AWAY_MINUTES } from '../../../../../shared/cue/contracts';
 import { normalizeWebhookPath } from '../../../../../shared/cue';
 import { DEFAULT_CUE_GATE_ON_UNAVAILABLE } from '../../../../../shared/cue/gate';
 import {
@@ -20,25 +30,54 @@ import {
 	type CueInjectionScreenSetting,
 } from '../../../../../shared/cue/injection-screen';
 import { cueEventCarriesUntrustedText } from '../../../../../shared/templateVariables';
-import { useDebouncedCallback } from '../../../../hooks/utils';
-import { registerPendingEdit } from '../../../../hooks/cue/pendingEditsRegistry';
+import { CueStatusBanner, WeekdayPicker } from '../../../CueModal/shared';
 import { getInputStyle, getLabelStyle } from './triggerConfigStyles';
 import { CueSelect } from '../CueSelect';
 import { CueGateField, type CueGateFieldValue } from '../CueGateField';
 import { CueInjectionScreenField } from '../CueInjectionScreenField';
 import { hasWebhookTriggerConfig } from '../../utils/webhookTriggerConfig';
+import { useDebouncedNodeField } from '../useDebouncedNodeField';
 
 /** Sentinel value matching `cue-github-poller.UNLIMITED_NOTIFICATIONS`. */
 const UNLIMITED_NOTIFICATIONS = 0;
 const DEFAULT_MAX_NOTIFICATIONS = 10;
-/** Inclusive bounds for the per-item cap slider. Values outside this range
- *  remain valid in YAML - the slider just clamps for visual display. */
 const MAX_NOTIFICATIONS_SLIDER_MIN = 1;
 const MAX_NOTIFICATIONS_SLIDER_MAX = 25;
-/** Poll interval placeholders: the plain default, and the slower reconcile
- *  default once GitHub webhooks deliver changes (see the trigger source). */
 const GITHUB_POLL_PLACEHOLDER = '5';
 const GITHUB_RECONCILE_POLL_PLACEHOLDER = '30';
+
+const BROAD_WATCH_GLOBS = new Set(['*', '**', '**/*', './*', './**', './**/*']);
+
+type TriggerConfigMap = TriggerNodeData['config'];
+
+type TriggerFieldSchema =
+	| {
+			kind: 'text';
+			key: keyof TriggerConfigMap;
+			label: string;
+			placeholder?: string;
+	  }
+	| {
+			kind: 'number';
+			key: keyof TriggerConfigMap;
+			label: string;
+			placeholder?: string;
+			min?: number;
+			fractional?: boolean;
+	  }
+	| {
+			kind: 'filterSelect';
+			filterKey: string;
+			id: string;
+			label: string;
+			defaultValue: string;
+			options: Array<{ value: string; label: string }>;
+	  }
+	| {
+			kind: 'note';
+			text: ReactNode;
+			italic?: boolean;
+	  };
 
 interface TriggerConfigProps {
 	node: PipelineNode;
@@ -48,94 +87,44 @@ interface TriggerConfigProps {
 
 export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps) {
 	const data = node.data as TriggerNodeData;
-	const [localConfig, setLocalConfig] = useState(data.config);
 	const [pluginConfigError, setPluginConfigError] = useState('');
 	const pluginDraftValid = useRef(true);
 	useEffect(() => {
 		pluginDraftValid.current = true;
 		setPluginConfigError('');
 	}, [node.id, data.eventType]);
-	const [localCustomLabel, setLocalCustomLabel] = useState(data.customLabel ?? '');
+
+	const configField = useDebouncedNodeField(
+		data.config,
+		(config) => onUpdateNode(node.id, { config } as Partial<TriggerNodeData>),
+		{ isValid: () => pluginDraftValid.current }
+	);
+	const labelField = useDebouncedNodeField(data.customLabel ?? '', (raw) =>
+		onUpdateNode(node.id, { customLabel: raw || undefined } as Partial<TriggerNodeData>)
+	);
+
+	const localConfig = configField.value;
+	const commitConfig = configField.setValue;
+
 	// Whether the GitHub trigger's webhook section is shown. Open whenever the
 	// trigger already carries webhook settings; the checkbox opens it for a new one.
 	const [githubWebhookOpen, setGithubWebhookOpen] = useState(() =>
 		hasWebhookTriggerConfig(data.config)
 	);
+	useEffect(() => {
+		setGithubWebhookOpen(hasWebhookTriggerConfig(data.config));
+	}, [node.id]);
 
 	const themedInputStyle = getInputStyle(theme);
 	const themedLabelStyle = getLabelStyle(theme);
 
-	useEffect(() => {
-		setLocalConfig(data.config);
-	}, [data.config]);
-
-	useEffect(() => {
-		setLocalCustomLabel(data.customLabel ?? '');
-	}, [data.customLabel]);
-
-	useEffect(() => {
-		setGithubWebhookOpen(hasWebhookTriggerConfig(data.config));
-		// Re-read only when a different trigger is selected: while editing, the
-		// checkbox owns this, so clearing a field does not collapse the section.
-	}, [node.id]);
-
-	const { debouncedCallback: debouncedUpdate, flush: flushConfig } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			const config = args[0] as TriggerNodeData['config'];
-			onUpdateNode(node.id, { config } as Partial<TriggerNodeData>);
-		},
-		300
-	);
-
-	const { debouncedCallback: debouncedUpdateLabel, flush: flushLabel } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			const customLabel = (args[0] as string) || undefined;
-			onUpdateNode(node.id, { customLabel } as Partial<TriggerNodeData>);
-		},
-		300
-	);
-
-	// Flush pending debounced edits on unmount AND register with the
-	// pending-edits registry so `handleSave` can flush before reading
-	// pipelineState. Without this, toggling a checkbox (or editing the
-	// custom label) and immediately closing the panel or saving inside
-	// the 300ms window silently drops the edit - the user-visible
-	// "re-trigger toggle won't stick across restarts" symptom.
-	useEffect(() => {
-		const unregister = registerPendingEdit(() => {
-			flushConfig();
-			flushLabel();
-			return pluginDraftValid.current;
-		});
-		return () => {
-			flushConfig();
-			flushLabel();
-			unregister();
-		};
-	}, [flushConfig, flushLabel]);
-
-	const handleCustomLabelChange = useCallback(
-		(e: React.ChangeEvent<HTMLInputElement>) => {
-			setLocalCustomLabel(e.target.value);
-			debouncedUpdateLabel(e.target.value);
-		},
-		[debouncedUpdateLabel]
-	);
-
 	const updateConfig = useCallback(
-		(key: string, value: string | number | NonNullable<TriggerNodeData['config']['plugin']>) => {
-			const updated = { ...localConfig, [key]: value };
-			setLocalConfig(updated);
-			debouncedUpdate(updated);
+		(key: string, value: string | number | NonNullable<TriggerConfigMap['plugin']>) => {
+			commitConfig({ ...localConfig, [key]: value });
 		},
-		[localConfig, debouncedUpdate]
+		[localConfig, commitConfig]
 	);
 
-	/**
-	 * Parse the comma-separated `gh_labels` text box into the string array the
-	 * schema stores. Blank input drops the key entirely so the runtime reads it
-	 * as "fire on any label" rather than "fire on the empty label".
-	 */
 	const updateLabelList = useCallback(
 		(raw: string) => {
 			const labels = Array.from(
@@ -147,53 +136,46 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 				)
 			);
 			const next = { ...localConfig };
-			if (labels.length === 0) {
-				delete next.gh_labels;
-			} else {
-				next.gh_labels = labels;
-			}
-			setLocalConfig(next);
-			debouncedUpdate(next);
+			if (labels.length === 0) delete next.gh_labels;
+			else next.gh_labels = labels;
+			commitConfig(next);
 		},
-		[localConfig, debouncedUpdate]
+		[localConfig, commitConfig]
 	);
 
-	/**
-	 * Handle numeric input changes that need to support a blank state. Empty
-	 * input drops the key from config (so the runtime falls back to its
-	 * default), otherwise stores the parsed integer. Non-numeric junk is
-	 * ignored entirely so transient typing states don't clobber the value.
-	 * The keys here match TriggerNodeData['config'] entries; the cast keeps
-	 * the index signature happy without enumerating each one.
-	 */
 	const updateNumericConfig = useCallback(
-		(key: keyof TriggerNodeData['config'], raw: string) => {
+		(key: keyof TriggerConfigMap, raw: string, fractional = false) => {
 			const next = { ...localConfig } as Record<string, unknown>;
 			if (raw === '') {
 				delete next[key as string];
 			} else {
-				const parsed = parseInt(raw, 10);
+				const parsed = fractional ? Number.parseFloat(raw) : parseInt(raw, 10);
 				if (!Number.isFinite(parsed)) return;
 				next[key as string] = parsed;
 			}
-			const updated = next as TriggerNodeData['config'];
-			setLocalConfig(updated);
-			debouncedUpdate(updated);
+			commitConfig(next as TriggerConfigMap);
 		},
-		[localConfig, debouncedUpdate]
+		[localConfig, commitConfig]
 	);
 
 	const updateFilter = useCallback(
 		(key: string, value: string) => {
-			const updated = {
+			commitConfig({
 				...localConfig,
 				filter: { ...(localConfig.filter ?? {}), [key]: value },
-			};
-			setLocalConfig(updated);
-			debouncedUpdate(updated);
+			});
 		},
-		[localConfig, debouncedUpdate]
+		[localConfig, commitConfig]
 	);
+
+	const clearWebhookConfig = useCallback(() => {
+		const next = { ...localConfig };
+		delete next.webhook_path;
+		delete next.webhook_secret_env;
+		delete next.webhook_secret;
+		delete next.webhook_signature_header;
+		commitConfig(next);
+	}, [localConfig, commitConfig]);
 
 	/**
 	 * Store the gate on the trigger config. A blank condition is no gate, so
@@ -216,10 +198,9 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 					updated.gate_on_unavailable = next.onUnavailable;
 				}
 			}
-			setLocalConfig(updated);
-			debouncedUpdate(updated);
+			commitConfig(updated);
 		},
-		[localConfig, debouncedUpdate]
+		[localConfig, commitConfig]
 	);
 
 	/**
@@ -231,17 +212,17 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 		(next: CueInjectionScreenSetting) => {
 			const updated = { ...localConfig };
 			writeCueInjectionScreenFields(updated as Record<string, unknown>, next);
-			setLocalConfig(updated);
-			debouncedUpdate(updated);
+			commitConfig(updated);
 		},
-		[localConfig, debouncedUpdate]
+		[localConfig, commitConfig]
 	);
 
 	// Rendered under the event-specific fields of every trigger that can fire
-	// by itself. `cli.trigger` is left out: it only ever fires from a manual
-	// run, and a manual run is never gated, so a gate there could not apply.
-	// The injection screen joins it only where the event carries text someone
-	// else wrote; elsewhere there is nothing for it to score.
+	// by itself (`wrapGated`, and the GitHub triggers' common fields).
+	// `cli.trigger` is left out: it only ever fires from a manual run, and a
+	// manual run is never gated, so a gate there could not apply. The
+	// injection screen joins it only where the event carries text someone else
+	// wrote; elsewhere there is nothing for it to score.
 	const gateField = (
 		<div
 			style={{
@@ -271,27 +252,102 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 		</div>
 	);
 
-	/** Turn a GitHub trigger's webhook section off, dropping its settings. */
-	const clearWebhookConfig = useCallback(() => {
-		const next = { ...localConfig };
-		delete next.webhook_path;
-		delete next.webhook_secret_env;
-		delete next.webhook_secret;
-		delete next.webhook_signature_header;
-		setLocalConfig(next);
-		debouncedUpdate(next);
-	}, [localConfig, debouncedUpdate]);
+	const renderSchemaFields = (fields: TriggerFieldSchema[]) =>
+		fields.map((field, idx) => {
+			if (field.kind === 'text') {
+				return (
+					<label key={String(field.key)} style={themedLabelStyle}>
+						{field.label}
+						<input
+							type="text"
+							value={(localConfig[field.key] as string | undefined) ?? ''}
+							onChange={(e) => updateConfig(String(field.key), e.target.value)}
+							placeholder={field.placeholder}
+							style={themedInputStyle}
+						/>
+					</label>
+				);
+			}
+			if (field.kind === 'number') {
+				return (
+					<label key={String(field.key)} style={themedLabelStyle}>
+						{field.label}
+						<input
+							type="number"
+							min={field.min}
+							value={(localConfig[field.key] as number | undefined) ?? ''}
+							onChange={(e) => updateNumericConfig(field.key, e.target.value, field.fractional)}
+							placeholder={field.placeholder}
+							style={themedInputStyle}
+						/>
+					</label>
+				);
+			}
+			if (field.kind === 'filterSelect') {
+				return (
+					<label key={field.id} htmlFor={field.id} style={themedLabelStyle}>
+						{field.label}
+						<CueSelect
+							id={field.id}
+							value={(localConfig.filter?.[field.filterKey] as string) ?? field.defaultValue}
+							options={field.options}
+							onChange={(v) => updateFilter(field.filterKey, v)}
+							theme={theme}
+						/>
+					</label>
+				);
+			}
+			return (
+				<div
+					key={`note-${idx}`}
+					style={{
+						color: theme.colors.textDim,
+						fontSize: 12,
+						fontStyle: field.italic ? 'italic' : undefined,
+					}}
+				>
+					{field.text}
+				</div>
+			);
+		});
 
-	// With no path set, the listener uses the subscription's name. A saved
-	// trigger knows it; a new one gets its path written when webhooks are
-	// switched on, so what this panel shows is what the listener serves.
+	const literalSecretAdvisory = localConfig.webhook_secret && !localConfig.webhook_secret_env && (
+		<CueStatusBanner
+			theme={theme}
+			tone="warning"
+			role="status"
+			density="compact"
+			icon={<ShieldAlert size={13} />}
+			testId="webhook-literal-secret-advisory"
+		>
+			Literal secret stored in cue.yaml. Move it to an environment variable above so the secret is
+			never committed to git.
+		</CueStatusBanner>
+	);
+
 	const githubWebhookPath = normalizeWebhookPath(
 		localConfig.webhook_path || data.subscriptionName || data.customLabel || data.label || ''
 	);
 
-	/** Optional webhook settings shared by the GitHub PR, issue and label triggers. */
-	const githubWebhookFields = (
+	const renderGithubCommonFields = (extraBeforePoll?: ReactNode, extraAfterPoll?: ReactNode) => (
 		<>
+			{renderSchemaFields([
+				{ kind: 'text', key: 'repo', label: 'Repository', placeholder: 'owner/repo' },
+			])}
+			{extraBeforePoll}
+			{renderSchemaFields([
+				{
+					kind: 'number',
+					key: 'poll_minutes',
+					label: 'Poll every N minutes',
+					min: 1,
+					placeholder: githubWebhookOpen
+						? GITHUB_RECONCILE_POLL_PLACEHOLDER
+						: GITHUB_POLL_PLACEHOLDER,
+				},
+			])}
+			{extraAfterPoll}
+			{gateField}
 			<label
 				style={{
 					...themedLabelStyle,
@@ -308,8 +364,6 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 					onChange={(e) => {
 						setGithubWebhookOpen(e.target.checked);
 						if (!e.target.checked) clearWebhookConfig();
-						// Saving the path keeps the choice through a save and reload, and
-						// brings in the missing-secret check until one is set.
 						else if (!localConfig.webhook_path) {
 							updateConfig('webhook_path', githubWebhookPath || 'github');
 						}
@@ -320,80 +374,112 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 			</label>
 			{githubWebhookOpen && (
 				<>
-					<label style={themedLabelStyle}>
-						URL path
-						<input
-							type="text"
-							value={localConfig.webhook_path ?? ''}
-							onChange={(e) => updateConfig('webhook_path', e.target.value)}
-							placeholder={githubWebhookPath || 'github'}
-							style={themedInputStyle}
-						/>
-					</label>
-					<label style={themedLabelStyle}>
-						Secret environment variable
-						<input
-							type="text"
-							value={localConfig.webhook_secret_env ?? ''}
-							onChange={(e) => updateConfig('webhook_secret_env', e.target.value)}
-							placeholder="GITHUB_WEBHOOK_SECRET"
-							style={themedInputStyle}
-						/>
-					</label>
-					{localConfig.webhook_secret && !localConfig.webhook_secret_env && (
-						<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
-							This trigger uses a literal secret written directly in cue.yaml. Set an environment
-							variable above to move it out of the committed file.
-						</div>
-					)}
+					{renderSchemaFields([
+						{
+							kind: 'text',
+							key: 'webhook_path',
+							label: 'URL path',
+							placeholder: githubWebhookPath || 'github',
+						},
+						{
+							kind: 'text',
+							key: 'webhook_secret_env',
+							label: 'Secret environment variable',
+							placeholder: 'GITHUB_WEBHOOK_SECRET',
+						},
+					])}
+					{literalSecretAdvisory}
 					<div style={{ color: theme.colors.textDim, fontSize: 12 }}>
-						In the repository's webhook settings, point the payload URL at{' '}
-						<code>/cue/{githubWebhookPath || 'github'}</code> on Maestro's webhook port (through a
-						tunnel or reverse proxy), use <code>application/json</code>, and set the secret to this
-						variable's value. Polling keeps running, every {GITHUB_RECONCILE_POLL_PLACEHOLDER}{' '}
-						minutes unless set, to catch anything a delivery missed.
+						In the repository&apos;s webhook settings, point the payload URL at{' '}
+						<code>/cue/{githubWebhookPath || 'github'}</code> on Maestro&apos;s webhook port
+						(through a tunnel or reverse proxy), use <code>application/json</code>, and set the
+						secret to this variable&apos;s value. Polling keeps running, every{' '}
+						{GITHUB_RECONCILE_POLL_PLACEHOLDER} minutes unless set, to catch anything a delivery
+						missed.
 					</div>
 				</>
 			)}
 		</>
 	);
 
-	const nameField = (
-		<label style={themedLabelStyle}>
-			Name
-			<input
-				type="text"
-				value={localCustomLabel}
-				onChange={handleCustomLabelChange}
-				placeholder={data.label}
-				style={themedInputStyle}
-			/>
-		</label>
+	const wrap = (body: ReactNode) => (
+		<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+			<label style={themedLabelStyle}>
+				Name
+				<input
+					type="text"
+					value={labelField.value}
+					onChange={(e) => labelField.setValue(e.target.value)}
+					placeholder={data.label}
+					style={themedInputStyle}
+				/>
+			</label>
+			{body}
+		</div>
 	);
 
+	/** `wrap` for an event type that can fire by itself: the Gate follows its fields. */
+	const wrapGated = (body: ReactNode) =>
+		wrap(
+			<>
+				{body}
+				{gateField}
+			</>
+		);
+
 	switch (data.eventType) {
-		case 'time.heartbeat':
-			return (
-				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-					{nameField}
-					<label style={themedLabelStyle}>
-						Run every N minutes
-						<input
-							type="number"
-							min={1}
-							value={localConfig.interval_minutes ?? ''}
-							onChange={(e) => updateNumericConfig('interval_minutes', e.target.value)}
-							placeholder="30"
-							style={themedInputStyle}
-						/>
-					</label>
-					{gateField}
-				</div>
+		case 'time.heartbeat': {
+			const intervalVal = localConfig.interval_minutes;
+			const isFastHeartbeat = typeof intervalVal === 'number' && intervalVal > 0 && intervalVal < 5;
+			const runsPerDay = isFastHeartbeat ? Math.round(1440 / intervalVal) : 0;
+			return wrapGated(
+				<>
+					{renderSchemaFields([
+						{
+							kind: 'number',
+							key: 'interval_minutes',
+							label: 'Run every N minutes',
+							min: 1,
+							placeholder: '30',
+						},
+					])}
+					{isFastHeartbeat && (
+						<CueStatusBanner
+							theme={theme}
+							tone="warning"
+							dashed
+							role="status"
+							density="compact"
+							icon={<SlidersHorizontal size={12} />}
+							testId="heartbeat-guardrail-advisory"
+							action={
+								<button
+									type="button"
+									onClick={() => updateNumericConfig('interval_minutes', '5')}
+									style={{
+										padding: '2px 8px',
+										borderRadius: 4,
+										fontSize: 10,
+										fontWeight: 600,
+										backgroundColor: theme.colors.bgMain,
+										border: `1px solid ${theme.colors.warning}60`,
+										color: theme.colors.warning,
+										cursor: 'pointer',
+									}}
+								>
+									Keep 5m
+								</button>
+							}
+						>
+							Heartbeat of {intervalVal}m runs ~{runsPerDay} times/day (Tier 1 guardrail).
+						</CueStatusBanner>
+					)}
+				</>
 			);
+		}
 		case 'time.scheduled':
-			return (
-				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-					{nameField}
+			return wrapGated(
+				<>
 					<label style={themedLabelStyle}>
 						Times (HH:MM, comma-separated)
 						<input
@@ -404,271 +490,231 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 									.split(',')
 									.map((t) => t.trim())
 									.filter(Boolean);
-								const updated = { ...localConfig, schedule_times: times };
-								setLocalConfig(updated);
-								debouncedUpdate(updated);
+								commitConfig({ ...localConfig, schedule_times: times });
 							}}
 							placeholder="09:00, 17:00"
 							style={themedInputStyle}
 						/>
 					</label>
-					<label style={themedLabelStyle}>
-						Days (leave empty for every day)
-						<div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
-							{['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((day) => {
-								const days = localConfig.schedule_days ?? [];
-								const isActive = days.includes(day);
-								return (
-									<button
-										key={day}
-										type="button"
-										onClick={() => {
-											const newDays = isActive
-												? days.filter((d: string) => d !== day)
-												: [...days, day];
-											const updated = { ...localConfig, schedule_days: newDays };
-											setLocalConfig(updated);
-											debouncedUpdate(updated);
-										}}
-										style={{
-											...themedInputStyle,
-											width: 'auto',
-											padding: '2px 8px',
-											cursor: 'pointer',
-											fontSize: 11,
-											textTransform: 'capitalize',
-											backgroundColor: isActive ? theme.colors.accent : theme.colors.bgActivity,
-											color: isActive ? theme.colors.accentForeground : theme.colors.textDim,
-											border: `1px solid ${isActive ? theme.colors.accent : theme.colors.border}`,
-										}}
-									>
-										{day}
-									</button>
-								);
-							})}
+					<div style={themedLabelStyle}>
+						<span>Days (leave empty for every day)</span>
+						<div style={{ marginTop: 4 }}>
+							<WeekdayPicker
+								value={localConfig.schedule_days ?? []}
+								onChange={(schedule_days) => commitConfig({ ...localConfig, schedule_days })}
+								theme={theme}
+								variant="solid"
+							/>
 						</div>
-					</label>
-					{gateField}
-				</div>
+					</div>
+				</>
 			);
-		case 'file.changed':
-			return (
-				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-					{nameField}
-					<label style={themedLabelStyle}>
-						Watch pattern
-						<input
-							type="text"
-							value={localConfig.watch ?? ''}
-							onChange={(e) => updateConfig('watch', e.target.value)}
-							placeholder="**/*.ts"
-							style={themedInputStyle}
-						/>
-					</label>
-					<label htmlFor="cue-change-type-select" style={themedLabelStyle}>
-						Change type
-						<CueSelect
-							id="cue-change-type-select"
-							value={(localConfig.filter?.changeType as string) ?? 'any'}
-							options={[
+		case 'file.changed': {
+			const trimmedWatch = (localConfig.watch ?? '').trim();
+			const isBroadGlob = BROAD_WATCH_GLOBS.has(trimmedWatch);
+			return wrapGated(
+				<>
+					{renderSchemaFields([
+						{ kind: 'text', key: 'watch', label: 'Watch pattern', placeholder: '**/*.ts' },
+					])}
+					{isBroadGlob && (
+						<CueStatusBanner
+							theme={theme}
+							tone="warning"
+							role="status"
+							density="compact"
+							icon={<ShieldAlert size={13} />}
+							testId="file-watcher-broad-glob-advisory"
+						>
+							Broad glob &ldquo;{trimmedWatch}&rdquo; can trigger event storms or self-edit feedback
+							loops (Tier 2). Narrow to a specific folder or extension such as{' '}
+							<code>src/**/*.ts</code>.
+						</CueStatusBanner>
+					)}
+					{renderSchemaFields([
+						{
+							kind: 'filterSelect',
+							filterKey: 'changeType',
+							id: 'cue-change-type-select',
+							label: 'Change type',
+							defaultValue: 'any',
+							options: [
 								{ value: 'any', label: 'Any' },
 								{ value: 'created', label: 'Created' },
 								{ value: 'modified', label: 'Modified' },
 								{ value: 'deleted', label: 'Deleted' },
-							]}
-							onChange={(v) => updateFilter('changeType', v)}
-							theme={theme}
-						/>
-					</label>
-					{gateField}
-				</div>
+							],
+						},
+					])}
+				</>
 			);
+		}
 		case 'agent.completed':
-			return (
-				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-					{nameField}
-					<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
-						Source agent is determined by incoming edges. Connect a trigger or agent node to
-						configure the source.
-					</div>
-					{gateField}
-				</div>
+			return wrapGated(
+				renderSchemaFields([
+					{
+						kind: 'note',
+						italic: true,
+						text: 'Source agent is determined by incoming edges. Connect a trigger or agent node to configure the source.',
+					},
+				])
 			);
 		case 'github.pull_request':
 		case 'github.issue': {
 			const retriggerEnabled = localConfig.retrigger_on_comments === true;
-			return (
-				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-					{nameField}
-					<label style={themedLabelStyle}>
-						Repository
-						<input
-							type="text"
-							value={localConfig.repo ?? ''}
-							onChange={(e) => updateConfig('repo', e.target.value)}
-							placeholder="owner/repo"
-							style={themedInputStyle}
-						/>
-					</label>
-					<label style={themedLabelStyle}>
-						Poll every N minutes
-						<input
-							type="number"
-							min={1}
-							value={localConfig.poll_minutes ?? ''}
-							onChange={(e) => updateNumericConfig('poll_minutes', e.target.value)}
-							placeholder={
-								githubWebhookOpen ? GITHUB_RECONCILE_POLL_PLACEHOLDER : GITHUB_POLL_PLACEHOLDER
-							}
-							style={themedInputStyle}
-						/>
-					</label>
-					<label
-						style={{
-							...themedLabelStyle,
-							display: 'flex',
-							flexDirection: 'row',
-							alignItems: 'center',
-							gap: 6,
-							cursor: 'pointer',
-						}}
-					>
-						<input
-							type="checkbox"
-							checked={retriggerEnabled}
-							onChange={(e) => {
-								const next = {
-									...localConfig,
-									retrigger_on_comments: e.target.checked,
-								};
-								// Drop max_notifications when the toggle goes off so the
-								// YAML stays clean - the cap is meaningless without it.
-								if (!e.target.checked) delete next.max_notifications;
-								setLocalConfig(next);
-								debouncedUpdate(next);
+			return wrap(
+				renderGithubCommonFields(
+					undefined,
+					<>
+						<label
+							style={{
+								...themedLabelStyle,
+								display: 'flex',
+								flexDirection: 'row',
+								alignItems: 'center',
+								gap: 6,
+								cursor: 'pointer',
 							}}
-							style={{ accentColor: CUE_COLOR }}
-						/>
-						<span>Re-trigger on new activity (comments, edits, reviews)</span>
-					</label>
-					{retriggerEnabled && (
-						<MaxNotificationsControl
-							key={node.id}
-							entityLabel={data.eventType === 'github.pull_request' ? 'PR' : 'issue'}
-							stored={localConfig.max_notifications}
-							theme={theme}
-							onChange={(value) => updateConfig('max_notifications', value)}
-							labelStyle={themedLabelStyle}
-						/>
-					)}
-					{gateField}
-					{githubWebhookFields}
-				</div>
+						>
+							<input
+								type="checkbox"
+								checked={retriggerEnabled}
+								onChange={(e) => {
+									const next = {
+										...localConfig,
+										retrigger_on_comments: e.target.checked,
+									};
+									// Drop max_notifications when the toggle goes off so the
+									// YAML stays clean - the cap is meaningless without it.
+									if (!e.target.checked) delete next.max_notifications;
+									commitConfig(next);
+								}}
+								style={{ accentColor: CUE_COLOR }}
+							/>
+							<span>Re-trigger on new activity (comments, edits, reviews)</span>
+						</label>
+						{retriggerEnabled && (
+							<MaxNotificationsControl
+								key={node.id}
+								entityLabel={data.eventType === 'github.pull_request' ? 'PR' : 'issue'}
+								stored={localConfig.max_notifications}
+								theme={theme}
+								onChange={(value) => updateConfig('max_notifications', value)}
+								labelStyle={themedLabelStyle}
+							/>
+						)}
+					</>
+				)
 			);
 		}
 		case 'github.label': {
 			const labelTarget = localConfig.gh_label_target ?? 'both';
-			return (
-				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-					{nameField}
-					<label style={themedLabelStyle}>
-						Repository
-						<input
-							type="text"
-							value={localConfig.repo ?? ''}
-							onChange={(e) => updateConfig('repo', e.target.value)}
-							placeholder="owner/repo"
-							style={themedInputStyle}
+			return wrap(
+				renderGithubCommonFields(
+					<>
+						<label style={themedLabelStyle} htmlFor="cue-label-target-select">
+							Watch
+						</label>
+						<CueSelect
+							id="cue-label-target-select"
+							value={labelTarget}
+							options={[
+								{ value: 'both', label: 'Pull requests and issues' },
+								{ value: 'pr', label: 'Pull requests only' },
+								{ value: 'issue', label: 'Issues only' },
+							]}
+							onChange={(v) => updateConfig('gh_label_target', v)}
+							theme={theme}
 						/>
-					</label>
-					<label style={themedLabelStyle} htmlFor="cue-label-target-select">
-						Watch
-					</label>
-					<CueSelect
-						id="cue-label-target-select"
-						value={labelTarget}
-						options={[
-							{ value: 'both', label: 'Pull requests and issues' },
-							{ value: 'pr', label: 'Pull requests only' },
-							{ value: 'issue', label: 'Issues only' },
-						]}
-						onChange={(v) => updateConfig('gh_label_target', v)}
-						theme={theme}
-					/>
-					<label style={themedLabelStyle}>
-						Labels (comma-separated, blank = any label)
-						<input
-							type="text"
-							value={(localConfig.gh_labels ?? []).join(', ')}
-							onChange={(e) => updateLabelList(e.target.value)}
-							placeholder="needs-review, bug"
-							style={themedInputStyle}
-						/>
-					</label>
-					<label style={themedLabelStyle}>
-						Poll every N minutes
-						<input
-							type="number"
-							min={1}
-							value={localConfig.poll_minutes ?? ''}
-							onChange={(e) => updateNumericConfig('poll_minutes', e.target.value)}
-							placeholder={
-								githubWebhookOpen ? GITHUB_RECONCILE_POLL_PLACEHOLDER : GITHUB_POLL_PLACEHOLDER
-							}
-							style={themedInputStyle}
-						/>
-					</label>
+						<label style={themedLabelStyle}>
+							Labels (comma-separated, blank = any label)
+							<input
+								type="text"
+								value={(localConfig.gh_labels ?? []).join(', ')}
+								onChange={(e) => updateLabelList(e.target.value)}
+								placeholder="needs-review, bug"
+								style={themedInputStyle}
+							/>
+						</label>
+					</>,
 					<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
 						Fires once per label that lands on a PR or issue, within one poll interval. Labels
 						already present when the trigger is first saved do not fire.
 					</div>
-					{gateField}
-					{githubWebhookFields}
-				</div>
+				)
 			);
 		}
 		case 'task.pending':
-			return (
-				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-					{nameField}
-					<label style={themedLabelStyle}>
-						Scan pattern
-						<input
-							type="text"
-							value={localConfig.watch ?? ''}
-							onChange={(e) => updateConfig('watch', e.target.value)}
-							placeholder="**/*.md"
-							style={themedInputStyle}
-						/>
-					</label>
-					{gateField}
-				</div>
+			return wrapGated(
+				renderSchemaFields([
+					{ kind: 'text', key: 'watch', label: 'Scan pattern', placeholder: '**/*.md' },
+				])
 			);
+		case 'presence.return':
+		case 'presence.leave': {
+			const isReturn = data.eventType === 'presence.return';
+			return wrap(
+				renderSchemaFields([
+					{
+						kind: 'number',
+						key: 'away_minutes',
+						label: isReturn ? 'Away at least N minutes' : 'Fire after N minutes away',
+						min: 1,
+						placeholder: String(DEFAULT_PRESENCE_AWAY_MINUTES),
+					},
+					...(isReturn
+						? [
+								{
+									kind: 'number' as const,
+									key: 'settle_minutes' as const,
+									label: 'Settle for N minutes (blank or 0 = fire immediately)',
+									min: 0,
+									placeholder: '0',
+									fractional: true,
+								},
+							]
+						: []),
+					{
+						kind: 'note',
+						italic: true,
+						text: isReturn
+							? 'Fires when you come back to this machine (unlock, or the first keystroke after going idle) from an absence at least this long. A settle window waits that long after you return and drops the event if you lock or leave again first.'
+							: 'Fires once you have been away from this machine this long, counted from your last keystroke or mouse move. A sleep that covers that mark cancels the leave; a short sleep before it does not.',
+					},
+				])
+			);
+		}
 		case 'app.startup':
-			return (
-				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-					{nameField}
-					<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
-						Fires once when the Maestro application starts. No additional configuration needed.
-					</div>
-					{gateField}
-				</div>
+			return wrapGated(
+				renderSchemaFields([
+					{
+						kind: 'note',
+						italic: true,
+						text: 'Fires once when the Maestro application starts. No additional configuration needed.',
+					},
+				])
 			);
 		case 'cli.trigger':
-			return (
-				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-					{nameField}
-					<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
-						Triggered manually via{' '}
-						<code>maestro-cli cue trigger "{data.customLabel || data.label || 'name'}"</code>.
-						Supports an optional <code>--prompt</code> override.
-					</div>
-				</div>
+			return wrap(
+				renderSchemaFields([
+					{
+						kind: 'note',
+						italic: true,
+						text: (
+							<>
+								Triggered manually via{' '}
+								<code>
+									maestro-cli cue trigger &quot;{data.customLabel || data.label || 'name'}&quot;
+								</code>
+								. Supports an optional <code>--prompt</code> override.
+							</>
+						),
+					},
+				])
 			);
 		case 'plugin.event':
-			return (
-				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-					{nameField}
+			return wrap(
+				<>
 					{(
 						[
 							['pluginId', 'Plugin ID'],
@@ -726,66 +772,58 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 						This agent owns the consumer. The selected plugin interprets source configuration and
 						supplies event metadata.
 					</p>
-				</div>
+				</>
 			);
 		case 'webhook.received': {
-			// The path defaults to a slug of the subscription name, so show the
-			// resolved URL rather than an empty placeholder - otherwise the user
-			// has no way to know where to point the sending service.
 			const resolvedPath = normalizeWebhookPath(
 				localConfig.webhook_path || data.customLabel || data.label || ''
 			);
-			return (
-				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-					{nameField}
-					<label style={themedLabelStyle}>
-						URL path
-						<input
-							type="text"
-							value={localConfig.webhook_path ?? ''}
-							onChange={(e) => updateConfig('webhook_path', e.target.value)}
-							placeholder={resolvedPath || 'my-webhook'}
-							style={themedInputStyle}
-						/>
-					</label>
-					<div style={{ color: theme.colors.textDim, fontSize: 12 }}>
-						POST to <code>/cue/{resolvedPath || 'my-webhook'}</code> on Maestro's local webhook port
-						(default 17997, loopback only). Expose it to an external service with a tunnel or
-						reverse proxy.
-					</div>
-					<label style={themedLabelStyle}>
-						Secret environment variable
-						<input
-							type="text"
-							value={localConfig.webhook_secret_env ?? ''}
-							onChange={(e) => updateConfig('webhook_secret_env', e.target.value)}
-							placeholder="MY_WEBHOOK_SECRET"
-							style={themedInputStyle}
-						/>
-					</label>
-					{localConfig.webhook_secret && !localConfig.webhook_secret_env && (
-						<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
-							This trigger uses a literal secret written directly in cue.yaml. Set an environment
-							variable above to move it out of the committed file.
-						</div>
-					)}
-					<label style={themedLabelStyle}>
-						Signature header (optional)
-						<input
-							type="text"
-							value={localConfig.webhook_signature_header ?? ''}
-							onChange={(e) => updateConfig('webhook_signature_header', e.target.value)}
-							placeholder="X-Hub-Signature-256"
-							style={themedInputStyle}
-						/>
-					</label>
-					<div style={{ color: theme.colors.textDim, fontSize: 12 }}>
-						Set this for senders that sign the body (GitHub, GitLab). Leave blank and the sender
-						must present the secret via <code>X-Maestro-Cue-Secret</code> or{' '}
-						<code>Authorization: Bearer</code>.
-					</div>
-					{gateField}
-				</div>
+			return wrapGated(
+				<>
+					{renderSchemaFields([
+						{
+							kind: 'text',
+							key: 'webhook_path',
+							label: 'URL path',
+							placeholder: resolvedPath || 'my-webhook',
+						},
+						{
+							kind: 'note',
+							text: (
+								<>
+									POST to <code>/cue/{resolvedPath || 'my-webhook'}</code> on Maestro&apos;s local
+									webhook port (default 17997, loopback only). Expose it to an external service with
+									a tunnel or reverse proxy.
+								</>
+							),
+						},
+						{
+							kind: 'text',
+							key: 'webhook_secret_env',
+							label: 'Secret environment variable',
+							placeholder: 'MY_WEBHOOK_SECRET',
+						},
+					])}
+					{literalSecretAdvisory}
+					{renderSchemaFields([
+						{
+							kind: 'text',
+							key: 'webhook_signature_header',
+							label: 'Signature header (optional)',
+							placeholder: 'X-Hub-Signature-256',
+						},
+						{
+							kind: 'note',
+							text: (
+								<>
+									Set this for senders that sign the body (GitHub, GitLab). Leave blank and the
+									sender must present the secret via <code>X-Maestro-Cue-Secret</code> or{' '}
+									<code>Authorization: Bearer</code>.
+								</>
+							),
+						},
+					])}
+				</>
 			);
 		}
 		default:
@@ -795,27 +833,12 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 
 interface MaxNotificationsControlProps {
 	entityLabel: 'PR' | 'issue';
-	/** Current `max_notifications` value from the trigger config.
-	 *  - `undefined` → user hasn't set a value; default of 10 applies at runtime.
-	 *  - `0`         → infinite sentinel.
-	 *  - positive    → explicit cap. */
 	stored: number | undefined;
 	theme: Theme;
 	onChange: (value: number) => void;
-	labelStyle: React.CSSProperties;
+	labelStyle: CSSProperties;
 }
 
-/**
- * Slider + "Infinite" checkbox for the per-item re-trigger cap.
- *
- * Mounted with `key={node.id}` so the local `lastFinite` memory resets when
- * the user switches to a different trigger node, preventing one trigger's
- * prior slider position from leaking into another.
- *
- * Values from YAML that fall outside [1, 25] (e.g. hand-edited `100`) display
- * clamped on the slider track but are preserved in the count label until the
- * user drags - at which point the slider value wins.
- */
 function MaxNotificationsControl({
 	entityLabel,
 	stored,
@@ -828,14 +851,10 @@ function MaxNotificationsControl({
 		stored === undefined || stored === UNLIMITED_NOTIFICATIONS
 			? DEFAULT_MAX_NOTIFICATIONS
 			: clampSliderValue(stored);
-	// `lastFinite` remembers the slider position so unchecking Infinite
-	// restores it instead of always snapping back to the default.
 	const [lastFinite, setLastFinite] = useState(initialFinite);
 	const sliderValue = isInfinite
 		? lastFinite
 		: clampSliderValue(stored ?? DEFAULT_MAX_NOTIFICATIONS);
-	// Display the raw stored value when it sits outside the slider's range so
-	// legacy hand-edited YAML doesn't appear to silently truncate.
 	const displayValue =
 		!isInfinite && stored !== undefined && stored > MAX_NOTIFICATIONS_SLIDER_MAX
 			? stored
@@ -859,7 +878,7 @@ function MaxNotificationsControl({
 				<span
 					style={{
 						fontVariantNumeric: 'tabular-nums',
-						color: isInfinite ? theme.colors.accent : theme.colors.textMain,
+						color: isInfinite ? theme.colors.warning : theme.colors.textMain,
 						fontSize: 14,
 					}}
 				>
@@ -908,6 +927,39 @@ function MaxNotificationsControl({
 				/>
 				<span>Infinite</span>
 			</label>
+			{isInfinite && (
+				<CueStatusBanner
+					theme={theme}
+					tone="warning"
+					role="alert"
+					density="compact"
+					icon={<ShieldAlert size={13} />}
+					style={{ marginTop: 6 }}
+					testId="infinite-retrigger-warning"
+					action={
+						<button
+							type="button"
+							onClick={() => onChange(DEFAULT_MAX_NOTIFICATIONS)}
+							style={{
+								padding: '2px 8px',
+								borderRadius: 4,
+								fontSize: 10,
+								fontWeight: 600,
+								backgroundColor: theme.colors.bgMain,
+								border: `1px solid ${theme.colors.warning}60`,
+								color: theme.colors.warning,
+								cursor: 'pointer',
+							}}
+							data-testid="infinite-retrigger-safe-cap-btn"
+						>
+							Set Safe Cap ({DEFAULT_MAX_NOTIFICATIONS})
+						</button>
+					}
+				>
+					<strong>HIGH RISK:</strong> Infinite re-triggers per {entityLabel} can cause runaway loops
+					and unbounded token spend (requires Tier 2 consent).
+				</CueStatusBanner>
+			)}
 		</div>
 	);
 }

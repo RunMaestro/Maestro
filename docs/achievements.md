@@ -32,6 +32,34 @@ But let's be real - getting to Level 11 is going to take some serious hacking. Y
 
 The achievement panel shows your current rank, progress to the next level, and total accumulated time. Each rank includes flavor text and information about a legendary conductor who exemplifies that level of mastery.
 
+## About Maestro
+
+Your achievements are in the **About Maestro** window. To open it, choose **About Maestro** in the Left Bar hamburger menu, run **About Maestro** from Quick Actions (`Cmd+K` / `Ctrl+K`), or run `maestro-cli open about`.
+
+The window is a small theatre in a gold frame:
+
+- The marquee at the top shows the version and the build commit. Click them to copy the version, commit, operating system and architecture for a bug report. `maestro-cli version` prints the same.
+- The achievement card shows the conductor portrait for your current level, your progress to the next level, and your Auto Run totals. Each of the 11 levels has its own portrait. Hover over a level on the progress bar, or click it, to read about that rank. **Path to the Podium: Timeline** shows when you reached each level. Click its heading to show or hide it.
+- **Global Statistics** is printed as a theatre ticket. It shows your lifetime totals across all agents (sessions, messages, tokens, hands-on time, and cost when it is known) and the date you started to use Maestro. Claude Code deletes old transcripts, so for a period with no transcripts left, Maestro estimates Claude usage from Claude Code's own usage counters (`stats-cache.json` in each Claude config folder). The estimate never counts a conversation twice, and its cost uses today's prices.
+- After you register on the [Leaderboard](#leaderboard), a strip under your Auto Run totals shows your rank, the conductor directly ahead of you, the conductor directly behind you, and the time between you. A mark beside your rank (for example `▲3`) shows how many places you moved since your last visit, and the **Longest Run** tile shows your rank on that leaderboard. `maestro-cli leaderboard-standing` prints the same. If you are not registered, the strip is not shown and Maestro does not contact the leaderboard.
+- The icons in the header open the Maestro website, Discord, the docs, the swag shop, and the privacy policy. Hover over an icon to see what it opens.
+- **GitHub** opens the Maestro repository. **Join Leaderboard** (**Leaderboard** after you register) opens the [Leaderboard](#leaderboard) registration.
+
+**Settings** -> **About** shows the version and the same five links as pills. The swag shop is also in Quick Actions as **Swag Shop**.
+
+## Standing Ovation
+
+When you reach a new rank, the Standing Ovation takes the stage: the new level's conductor portrait in a gold ring, in front of a house on its feet, with roses thrown onto the stage and a burst of confetti. The card shows the rank, its flavor text, its example conductor, your Auto Run totals, and the next rank to chase. **Take a Bow** closes it; **Share Achievement** copies or saves the share image. **Join Global Leaderboard** shows until you register for the [Leaderboard](#leaderboard). The shirt icon opens the Maestro swag shop.
+
+| Setting                                                                  | Default | What it does                                                          |
+| ------------------------------------------------------------------------ | ------- | --------------------------------------------------------------------- |
+| **Settings > General > Rendering Options > Disable confetti animations** | Off     | Skips the confetti.                                                   |
+| **Settings > General > Applause > Applause on level-up**                 | Off     | Plays a short recording of real applause, once, as the ovation opens. |
+
+With **Reduce motion** turned on in your operating system, the roses are not thrown and the house stands still.
+
+The applause is a real curtain call: "2023-06-03 Ronacher Wien Schlussaplaus Publikum-Musical" by DrTrumpet, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:2023-06-03_Ronacher_Wien_Schlussaplaus_Publikum-Musical.ogg), licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0). Maestro plays its first 13 seconds, in mono, with a fade in and out.
+
 ## Sharing Your Achievements
 
 Generate a shareable image of your achievements to celebrate milestones or compare progress with other Maestro users. The share image captures **unique statistics not tracked anywhere else** in the app.
@@ -40,8 +68,8 @@ Generate a shareable image of your achievements to celebrate milestones or compa
 
 **To generate a share image:**
 
-1. Open the Achievements panel
-2. Click **Share** in the header
+1. Open [About Maestro](#about-maestro)
+2. Click the share icon in the top-right corner of the achievement card
 3. Choose **Copy to Clipboard** or **Save as Image**
 
 ### Stats Captured in Share Images
@@ -102,7 +130,10 @@ Your leaderboard avatar is sourced from GitHub. Link your GitHub profile in the 
 Auto Run time is credited on your machine first and sent to the leaderboard as
 it is earned. When a submission cannot go through (you are offline, the server
 is unreachable, or you quit mid-run before the time was sent), Maestro keeps the
-unsent time in a queue and ships it on the next launch instead of dropping it.
+unsent time in a queue and ships it as soon as a later submission goes through,
+or on the next launch, instead of dropping it. Each piece of time keeps the same
+id every time it is sent, so the leaderboard counts it once even when the server
+took it before it reported a failure.
 
 Occasionally time still goes missing - usually from a crash or a machine that
 was offline for a long stretch. The leaderboard adds up the time it receives, so

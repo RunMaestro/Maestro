@@ -1,13 +1,9 @@
 // Covers the live_command WebSocket message that backs `maestro-cli live
-// status|on|off` and `maestro-cli live tunnel on|off`. The handler routes to the same LiveModeController the LIVE
+// status|on|off`, `maestro-cli live tunnel on|off`, and `maestro-cli live tunnel-config`. The handler routes to the same LiveModeController the LIVE
 // pill's `live:set` calls, answers CLI clients only, and replies BEFORE it
 // switches, because the switch replaces the server the CLI socket is on.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getPluginManager: () => null,
@@ -20,6 +16,10 @@ const controller = {
 	set: vi.fn(),
 	startRemoteControl: vi.fn(),
 	stopRemoteControl: vi.fn(),
+	getNamedTunnel: vi.fn(),
+	setNamedTunnel: vi.fn(),
+	getStableLink: vi.fn(),
+	setStableLink: vi.fn(),
 };
 let activeController: typeof controller | null = controller;
 
@@ -28,8 +28,9 @@ vi.mock('../../../../main/web-server/live-mode', () => ({
 }));
 
 import { WebSocketMessageHandler } from '../../../../main/web-server/handlers/messageHandlers';
-import type { WebClient } from '../../../../main/web-server/handlers/messageHandlers';
 import { logger } from '../../../../main/utils/logger';
+import type { WebClient } from '../../../../main/web-server/handlers/messageHandlers';
+import WebSocket from 'ws';
 import type { LiveModeStatus } from '../../../../shared/liveMode';
 
 const OFF: LiveModeStatus = {
@@ -60,7 +61,7 @@ function createMockClient(cli = true) {
 		if (cb) pending.push(cb);
 	});
 	const client = {
-		socket: { send } as unknown as WebClient['socket'],
+		socket: { readyState: WebSocket.OPEN, send } as unknown as WebClient['socket'],
 		id: 'client-1',
 		connectedAt: 0,
 		cli,
@@ -260,6 +261,187 @@ describe('live_command handler', () => {
 
 			expect(reply(send)).toMatchObject({ success: false });
 			expect(controller.startRemoteControl).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('stable link', () => {
+		const SUMMARY = {
+			url: 'https://runmaestro.ai/r/slug#tok',
+			slug: 'slug',
+			blocker: null,
+			lastPublish: null,
+			addressPending: false,
+		};
+
+		it('stable-link-get answers with the link and the status', () => {
+			controller.getStableLink.mockReturnValue(SUMMARY);
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'stable-link-get',
+				requestId: 'r1',
+			});
+
+			expect(reply(send)).toMatchObject({
+				type: 'live_command_result',
+				success: true,
+				stableLink: SUMMARY,
+				status: OFF,
+				requestId: 'r1',
+			});
+		});
+
+		it('stable-link-set passes the action through and relays a refusal', async () => {
+			controller.setStableLink.mockResolvedValue({
+				success: false,
+				error: 'Could not reach runmaestro.ai',
+				stableLink: SUMMARY,
+			});
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'stable-link-set',
+				stableLinkAction: 'rotate',
+				requestId: 'r1',
+			});
+			await flush();
+
+			expect(controller.setStableLink).toHaveBeenCalledWith('rotate');
+			expect(reply(send)).toMatchObject({
+				success: false,
+				error: 'Could not reach runmaestro.ai',
+				stableLink: SUMMARY,
+			});
+		});
+
+		it('stable-link-set answers a thrown error instead of dropping the request', async () => {
+			controller.setStableLink.mockRejectedValue(new Error('boom'));
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'stable-link-set',
+				stableLinkAction: 'on',
+				requestId: 'r1',
+			});
+			await flush();
+
+			expect(reply(send)).toMatchObject({ success: false, error: 'boom' });
+		});
+
+		it('refuses the stable link from a client that is not the CLI', () => {
+			const { client, send } = createMockClient(false);
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'stable-link-set',
+				stableLinkAction: 'on',
+				requestId: 'r1',
+			});
+
+			expect(reply(send)).toMatchObject({ success: false });
+			expect(controller.setStableLink).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('named tunnel', () => {
+		const SUMMARY = {
+			hostname: 'maestro.example.com',
+			kind: 'name' as const,
+			name: 'maestro',
+			service: 'http://127.0.0.1:9000',
+		};
+
+		it('tunnel-config-get answers with the saved tunnel and the status', () => {
+			controller.getNamedTunnel.mockReturnValue(SUMMARY);
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'tunnel-config-get',
+				requestId: 'r1',
+			});
+
+			expect(reply(send)).toMatchObject({
+				type: 'live_command_result',
+				success: true,
+				namedTunnel: SUMMARY,
+				status: OFF,
+				requestId: 'r1',
+			});
+		});
+
+		it('tunnel-config-set saves through the controller and relays the restarted tunnel', async () => {
+			controller.setNamedTunnel.mockResolvedValue({
+				success: true,
+				namedTunnel: SUMMARY,
+				tunnel: { success: true, url: 'https://maestro.example.com/token' },
+				status: REMOTE,
+			});
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'tunnel-config-set',
+				namedTunnelConfig: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+				requestId: 'r1',
+			});
+			await flush();
+
+			expect(controller.setNamedTunnel).toHaveBeenCalledWith({
+				hostname: 'maestro.example.com',
+				tunnel: 'maestro',
+			});
+			expect(reply(send)).toMatchObject({
+				success: true,
+				namedTunnel: SUMMARY,
+				tunnel: { success: true, url: 'https://maestro.example.com/token' },
+				status: REMOTE,
+				requestId: 'r1',
+			});
+		});
+
+		it('tunnel-config-set with no config clears the tunnel', async () => {
+			controller.setNamedTunnel.mockResolvedValue({ success: true, namedTunnel: null, status: ON });
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'tunnel-config-set',
+				namedTunnelConfig: null,
+				requestId: 'r1',
+			});
+			await flush();
+
+			expect(controller.setNamedTunnel).toHaveBeenCalledWith(null);
+			expect(reply(send)).toMatchObject({ success: true, namedTunnel: null });
+		});
+
+		it('tunnel-config-set relays a refusal', async () => {
+			controller.setNamedTunnel.mockResolvedValue({
+				success: false,
+				error: 'Enter the public hostname',
+				namedTunnel: null,
+				status: ON,
+			});
+			const { client, send } = createMockClient();
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'tunnel-config-set',
+				namedTunnelConfig: { hostname: 'nope', tunnel: 'maestro' },
+				requestId: 'r1',
+			});
+			await flush();
+
+			expect(reply(send)).toMatchObject({ success: false, error: 'Enter the public hostname' });
+		});
+
+		it('refuses the tunnel setting from a client that is not the CLI', () => {
+			const { client, send } = createMockClient(false);
+			handler.handleMessage(client, {
+				type: 'live_command',
+				action: 'tunnel-config-set',
+				namedTunnelConfig: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+				requestId: 'r1',
+			});
+
+			expect(reply(send)).toMatchObject({ success: false });
+			expect(controller.setNamedTunnel).not.toHaveBeenCalled();
 		});
 	});
 });

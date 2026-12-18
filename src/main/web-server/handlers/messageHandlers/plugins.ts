@@ -18,24 +18,48 @@ import {
 	isRelayConversationIdentity,
 } from '../../../../shared/plugins/relay-identity';
 import { evaluatePluginDispatch } from '../../../../shared/plugins/plugin-dispatch-gate';
+import { relayMailReadOperation } from '../../../plugins/relay-mail/contract';
 import { pluginToolRunIdentity } from '../../../plugins/plugin-tool-run-identity';
 import { isTurnModelName } from '../../../../shared/autoModel';
+import {
+	callTokenProxyRetrieveTool,
+	coreBridgeToolsFor,
+	isCoreBridgeToolId,
+	type CoreBridgeOffer,
+} from '../../../local-models/proxy/retrieve-tool';
+import { captureException } from '../../../utils/sentry';
 import { parseConsultChain } from '../../../../shared/consultBudget';
-import { LOG_CONTEXT } from './shared';
+import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /**
  * Handle plugins_list_tools - project the registered plugin `tools`
  * contributions into MCP tool defs for the `maestro-cli mcp serve` bridge.
  * Returns an MCP-safe `name` (namespaced id, `/`->`__`) plus the real
- * `toolId` so the bridge can reverse-map on call. Empty when the plugins flag
- * is off or no manager is wired.
+ * `toolId` so the bridge can reverse-map on call. Plugin tools are empty when
+ * the plugins flag is off or no manager is wired.
+ *
+ * Core tools come first, and only for the agent the bridge's run proof names
+ * (today the token proxy's retrieve tool, for an agent with retrieval in
+ * effect). They do not depend on the plugins flag. When one is offered the
+ * reply also carries the MCP server's `instructions`.
  */
-export function handlePluginsListTools(
+export async function handlePluginsListTools(
 	ctx: MessageHandlerContext,
 	client: WebClient,
 	message: WebClientMessage
-): void {
+): Promise<void> {
+	const callerAgentId = Object.prototype.hasOwnProperty.call(message, 'runToken')
+		? pluginToolRunIdentity.resolve(message.runToken).callerAgentId
+		: null;
+	let core: CoreBridgeOffer = { tools: [] };
+	try {
+		core = await coreBridgeToolsFor(callerAgentId);
+	} catch (error) {
+		// Plugin tools still list; the failure reaches Sentry, not the model.
+		logger.warn('[Web] plugins_list_tools could not resolve core tools', LOG_CONTEXT);
+		void captureException(error, { context: 'plugins_list_tools core tools' });
+	}
 	const manager = getActivePluginManager();
 	let tools: Array<{
 		name: string;
@@ -59,10 +83,20 @@ export function handlePluginsListTools(
 			logger.warn(`[Web] plugins_list_tools failed: ${reason}`, LOG_CONTEXT);
 		}
 	}
+	// A bridge holding a run proof gets this listing recorded against its run
+	// as the host's own projection, so a provider cannot claim tools
+	// it was never shown. A bad or expired proof records nothing.
+	if (message.runToken !== undefined) {
+		pluginToolRunIdentity.recordAdvertisement(
+			message.runToken,
+			tools.map((tool) => tool.toolId)
+		);
+	}
 	ctx.send(client, {
 		type: 'plugins_list_tools_result',
 		success: true,
-		tools,
+		tools: [...core.tools, ...tools],
+		...(core.instructions ? { instructions: core.instructions } : {}),
 		requestId: message.requestId,
 	});
 }
@@ -158,15 +192,15 @@ export async function handlePluginsSendAgent(
 				prompt,
 				sessionId as string | undefined,
 				controller.signal,
-				'user',
+				// The CLI boot secret authenticates the caller, not a human turn.
+				'auto',
 				undefined,
 				requiredToolId as string | undefined,
 			] as const;
-			// `turn` sits after `requirePluginTools` in the runner's signature, so
-			// it carries the flag with it. With no turn settings the call keeps the
-			// arity it had.
+			// CLI sends acquire their own writer lease. Turn settings follow that
+			// host-only flag, so a model override must not bypass writer ownership.
 			const reply = turn
-				? await run(...args, requirePluginTools === true, turn)
+				? await run(...args, requirePluginTools === true, undefined, turn)
 				: requirePluginTools === true
 					? await run(...args, true)
 					: await run(...args);
@@ -222,9 +256,11 @@ export async function handlePluginsSendAgent(
 /**
  * Handle plugins_call_tool - risk-gate a model-initiated plugin tool call,
  * then invoke it via the broker. The toolId MUST be a declared `tools`
- * contribution (never an arbitrary command handler), and risk is rated on the
- * model's ARGUMENTS via the shared Pianola gate. Only the trusted, authenticated
- * Relay reply transport is exempt from the topic ceiling. Tool failures: `{ ok:false, error }`; blocks: `{ blocked:true }`.
+ * contribution (never an arbitrary command handler). Ordinary calls use the
+ * shared Pianola gate; only the authenticated pinned Relay reply transport has
+ * the conversational topic exception. Known Relay reads instead execute fixed
+ * Host code under native identity and domain permissions. Tool failures return
+ * `{ ok:false, error }`; topic blocks return `{ blocked:true }`.
  */
 export async function handlePluginsCallTool(
 	ctx: MessageHandlerContext,
@@ -249,6 +285,22 @@ export async function handlePluginsCallTool(
 			respond({ ok: false, error: verified ? 'PLUGIN_INVALID' : 'Missing toolId' });
 			return;
 		}
+		if (isCoreBridgeToolId(toolId)) {
+			// A core tool runs fixed host code and needs no plugin. It answers only
+			// the agent the run proof names, and only while that agent is offered it.
+			const callerAgentId = verified ? pluginToolRunIdentity.resolve(runProof).callerAgentId : null;
+			const offer = await coreBridgeToolsFor(callerAgentId);
+			if (!offer.tools.some((tool) => tool.toolId === toolId)) {
+				respond({ ok: false, error: verified ? 'PLUGIN_DENIED' : `Unknown tool: ${toolId}` });
+				return;
+			}
+			const result = await callTokenProxyRetrieveTool('args' in message ? message.args : undefined);
+			// `toolError` is a message the model may read, even on a verified call.
+			respond(
+				result.ok ? { ok: true, result: result.text } : { ok: false, toolError: result.error }
+			);
+			return;
+		}
 		const manager = getActivePluginManager();
 		if (!manager || !isPluginsFeatureEnabled()) {
 			respond({ ok: false, error: verified ? 'PLUGIN_DENIED' : 'PluginsDisabled' });
@@ -262,9 +314,14 @@ export async function handlePluginsCallTool(
 			return;
 		}
 		const args = 'args' in message ? message.args : undefined;
+		const hostMailRead = relayMailReadOperation(declaredTool) !== undefined;
+		if (hostMailRead && !verified) {
+			respond({ ok: false, error: 'PLUGIN_DENIED' });
+			return;
+		}
 		let argText = '';
 		try {
-			argText = JSON.stringify(args ?? {});
+			if (!hostMailRead) argText = JSON.stringify(args ?? {});
 		} catch {
 			argText = '';
 		}
@@ -296,7 +353,9 @@ export async function handlePluginsCallTool(
 			}
 		}
 		const verdict = evaluatePluginDispatch(riskText);
-		if (!relayReply && !verdict.eligible) {
+		// Known reads execute fixed Host code with live native/domain authority.
+		// Their prose/search strings are data, not authority or effect declarations.
+		if (!relayReply && !hostMailRead && !verdict.eligible) {
 			respond({ ok: false, blocked: true, risk: verdict.risk, reason: verdict.reason });
 			return;
 		}
@@ -341,3 +400,9 @@ export async function handlePluginsCallTool(
 		});
 	}
 }
+
+export const PLUGINS_HANDLERS: Record<string, MessageHandlerFn> = {
+	plugins_list_tools: handlePluginsListTools,
+	plugins_send_agent: handlePluginsSendAgent,
+	plugins_call_tool: handlePluginsCallTool,
+};

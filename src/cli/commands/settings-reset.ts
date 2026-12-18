@@ -9,6 +9,7 @@ import {
 	getSettingDefault,
 	getSettingDefaultAtPath,
 	nestedSettingPathProblem,
+	redactNestedSettingSecrets,
 } from '../../shared/settingsMetadata';
 import { failCommand } from '../services/session-command';
 
@@ -43,7 +44,7 @@ export function settingsReset(key: string, options: SettingsResetOptions): void 
 			emitJsonl({
 				type: 'setting_reset',
 				key,
-				oldValue,
+				oldValue: redactNestedSettingSecrets(key, oldValue),
 				defaultValue,
 			});
 		} else {

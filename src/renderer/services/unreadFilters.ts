@@ -16,6 +16,11 @@
 import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
 import { useUIStore } from '../stores/uiStore';
 import { aiTabFocusFields } from '../utils/tabHelpers';
+import type {
+	UnreadFilterMode,
+	UnreadFilterScope,
+	UnreadFilterState,
+} from '../../shared/interfaceNavigation';
 
 /**
  * Toggle the tab-level unread filter, remembering the tab the user was on so
@@ -74,4 +79,33 @@ export function toggleAllUnreadFilters(): void {
 	// Routed through the toggle rather than setShowUnreadOnly so the tab filter
 	// keeps its pre-filter tab save/restore.
 	if (showUnreadOnly !== next) toggleTabUnreadFilter();
+}
+
+/**
+ * Drive one filter, or both, to a state: `maestro-cli nav unread-filter` and the
+ * voice Operator ("show unread only", "show everything"). `toggle` on both is
+ * the combined toggle above, so a half-filtered view completes rather than
+ * clears; the tab filter always goes through its toggle so its pre-filter tab
+ * save/restore runs.
+ */
+export function setUnreadFilter(scope: UnreadFilterScope, mode: UnreadFilterMode): void {
+	if (scope === 'both' && mode === 'toggle') {
+		toggleAllUnreadFilters();
+		return;
+	}
+	const { showUnreadOnly, showUnreadAgentsOnly, setShowUnreadAgentsOnly } = useUIStore.getState();
+	if (scope !== 'tabs') {
+		const next = mode === 'toggle' ? !showUnreadAgentsOnly : mode === 'on';
+		if (next !== showUnreadAgentsOnly) setShowUnreadAgentsOnly(next);
+	}
+	if (scope !== 'agents') {
+		const next = mode === 'toggle' ? !showUnreadOnly : mode === 'on';
+		if (next !== showUnreadOnly) toggleTabUnreadFilter();
+	}
+}
+
+/** Both filters, as `maestro-cli nav where` reports them. */
+export function readUnreadFilters(): UnreadFilterState {
+	const { showUnreadOnly, showUnreadAgentsOnly } = useUIStore.getState();
+	return { agents: showUnreadAgentsOnly, tabs: showUnreadOnly };
 }

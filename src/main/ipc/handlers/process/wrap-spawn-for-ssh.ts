@@ -20,6 +20,12 @@ import {
 import { MaestroSettings } from '../persistence';
 import type { ClaudeSpawnContext } from './resolve-claude-spawn-context';
 import type { SpawnProcessConfig } from './spawn-types';
+import type { ProcessConfig } from '../../../process-manager/types';
+import {
+	remoteSteeringSocketFor,
+	type RemoteSteeringChannel,
+} from '../../../process-manager/steering-client';
+import { STEERING_SOCKET_ENV_VAR } from '../../../../shared/chatSteering';
 
 const LOG_CONTEXT = '[ProcessManager]';
 
@@ -34,6 +40,10 @@ export interface SshSpawnWrapInput {
 	customEnvVarsToPass: Record<string, string> | undefined;
 	effectiveCustomEnvVars: Record<string, string> | undefined;
 	effectivePrompt: string | undefined;
+	/** Private host-planned artifact; the remote script is its only materializer. */
+	promptArtifact?: ProcessConfig['promptArtifact'];
+	/** Snapshot selected by the file plan, so async preparation cannot change hosts. */
+	resolvedRemote?: SshRemoteConfig;
 	globalShellEnvVars: Record<string, string>;
 	useShell: boolean;
 	shellToUse: string | undefined;
@@ -53,6 +63,11 @@ export interface SshSpawnWrapResult {
 	shellToUse: string | undefined;
 	/** The app-server launch for a Codex turn that wants it, beside the exec wrapper. */
 	codexAppServerSsh: CodexAppServerSshLaunch | undefined;
+	/**
+	 * The steering channel of a Claude TUI turn whose remote maestro-p serves the
+	 * steering relay; `undefined` for every other turn.
+	 */
+	remoteSteering: RemoteSteeringChannel | undefined;
 }
 
 /**
@@ -65,7 +80,7 @@ export async function wrapSpawnForSsh(input: SshSpawnWrapInput): Promise<SshSpaw
 		claudeContext,
 		commandToSpawn: initialCommand,
 		argsToSpawn: initialArgs,
-		headlessArgs,
+		headlessArgs: inputHeadlessArgs,
 		customEnvVarsToPass: initialCustomEnvVars,
 		effectiveCustomEnvVars,
 		effectivePrompt,
@@ -76,6 +91,8 @@ export async function wrapSpawnForSsh(input: SshSpawnWrapInput): Promise<SshSpaw
 		codexTransport,
 	} = input;
 
+	const promptArtifact = input.promptArtifact ? { ...input.promptArtifact } : undefined;
+	const headlessArgs = [...inputHeadlessArgs];
 	let commandToSpawn = initialCommand;
 	let argsToSpawn = initialArgs;
 	let useShell = initialUseShell;
@@ -85,6 +102,7 @@ export async function wrapSpawnForSsh(input: SshSpawnWrapInput): Promise<SshSpaw
 	let sshStdinScript: string | undefined;
 	let sshRemoteCommand: string | undefined;
 	let codexAppServerSsh: CodexAppServerSshLaunch | undefined;
+	let remoteSteering: RemoteSteeringChannel | undefined;
 
 	const {
 		isClaudeCode,
@@ -92,7 +110,7 @@ export async function wrapSpawnForSsh(input: SshSpawnWrapInput): Promise<SshSpaw
 		claudeResolvedReason,
 		claudeDecisionRealBinPath,
 		claudeResolvedRemote,
-		acceptWorkspaceTrust,
+		remoteMaestroPCanSteer,
 	} = claudeContext;
 
 	// ========================================================================
@@ -121,9 +139,11 @@ export async function wrapSpawnForSsh(input: SshSpawnWrapInput): Promise<SshSpaw
 
 		// Resolve effective SSH remote configuration
 		const sshStoreAdapter = createSshRemoteStoreAdapter(settingsStore);
-		const sshResult = getSshRemoteConfig(sshStoreAdapter, {
-			sessionSshConfig: config.sessionSshRemoteConfig,
-		});
+		const sshResult = input.resolvedRemote
+			? { config: input.resolvedRemote }
+			: getSshRemoteConfig(sshStoreAdapter, {
+					sessionSshConfig: config.sessionSshRemoteConfig,
+				});
 
 		if (sshResult.config) {
 			// SSH remote is configured - use stdin-based execution
@@ -149,9 +169,22 @@ export async function wrapSpawnForSsh(input: SshSpawnWrapInput): Promise<SshSpaw
 							interactiveModeArgs: agent?.interactiveModeArgs,
 							remoteClaudeBin: claudeDecisionRealBinPath,
 							maxWaitSeconds: config.maestroPMaxWaitSeconds,
-							acceptWorkspaceTrust,
 						})
 					: null;
+
+			// Chat steering over SSH: the same decision the local interactive spawn
+			// makes (a TUI turn gets a channel), with the socket on the REMOTE, where
+			// maestro-p binds it. Only for a maestro-p that serves the steering relay;
+			// an older one gets no channel, and the spawn context's write-back tells
+			// the Steer controls why. Derived from the process key, as locally, so the
+			// steer finds it without being handed it.
+			if (remoteInteractive && remoteMaestroPCanSteer === true) {
+				remoteSteering = {
+					remote: sshResult.config,
+					command: remoteInteractive.command,
+					socket: remoteSteeringSocketFor(config.sessionId),
+				};
+			}
 
 			// Determine the command to run on the remote host
 			const remoteCommand =
@@ -181,14 +214,14 @@ export async function wrapSpawnForSsh(input: SshSpawnWrapInput): Promise<SshSpaw
 			// - File-based agents (Codex, OpenCode): Images are decoded from base64 into
 			//   temp files on the remote host via the SSH script, then passed as CLI args
 			//   (e.g., -i /tmp/image.png for Codex, -f /tmp/image.png for OpenCode).
-			const hasImages = config.images && config.images.length > 0;
+			const hasImages = !promptArtifact && config.images && config.images.length > 0;
 			// Prepend the interactive flags ahead of the headless arg list when
 			// running maestro-p on the remote (it forwards the interactive flags
 			// to the TUI and strips the headless ones). No-op for the API path.
 			let sshArgs = remoteInteractive
 				? [...remoteInteractive.prependArgs, ...headlessArgs]
 				: headlessArgs;
-			let stdinInput: string | undefined = effectivePrompt;
+			let stdinInput: string | undefined = promptArtifact ? undefined : effectivePrompt;
 
 			if (hasImages && effectivePrompt && agent?.capabilities?.supportsStreamJsonInput) {
 				// Stream-json agent (Claude Code): embed images in the stdin message
@@ -217,12 +250,32 @@ export async function wrapSpawnForSsh(input: SshSpawnWrapInput): Promise<SshSpaw
 				...globalShellEnvVars,
 				...(effectiveCustomEnvVars || {}),
 				...(remoteInteractive?.env || {}),
+				...(remoteSteering ? { [STEERING_SOCKET_ENV_VAR]: remoteSteering.socket } : {}),
 				// Only this map crosses to the remote host, so the turn-origin
 				// marker that buildChildProcessEnv() stamps locally has to be
 				// re-stated here or every SSH turn looks hand-typed.
 				[QUERY_SOURCE_ENV_VAR]: config.querySource ?? DEFAULT_QUERY_SOURCE,
 			};
 
+			// The turn expands its socket's `~/` with the HOME it runs under; a relay
+			// that ran under another would look in a different folder.
+			const turnHome = (mergedSshEnvVars as Record<string, string | undefined>).HOME;
+			if (remoteSteering && turnHome) {
+				remoteSteering.env = { HOME: turnHome };
+			}
+
+			if (
+				promptArtifact &&
+				wantsCodexAppServer({
+					toolType: config.toolType,
+					codexTransport,
+					querySource: config.querySource,
+				})
+			) {
+				throw new Error(
+					'Prompt-file delivery is unavailable on this transport. Nothing was started.'
+				);
+			}
 			const sshCommand = await buildSshCommandWithStdin(sshResult.config, {
 				command: remoteCommand,
 				args: sshArgs,
@@ -230,6 +283,7 @@ export async function wrapSpawnForSsh(input: SshSpawnWrapInput): Promise<SshSpaw
 				env: mergedSshEnvVars,
 				// prompt is not passed as CLI arg - it goes via stdinInput
 				stdinInput,
+				promptArtifact,
 				// File-based image agents (Codex, OpenCode): pass images for remote temp file creation
 				// Also needed for resume-with-prompt-embed (still creates temp files, just no -i args)
 				images:
@@ -248,6 +302,10 @@ export async function wrapSpawnForSsh(input: SshSpawnWrapInput): Promise<SshSpaw
 						: undefined,
 				// Signal resume mode for prompt embedding instead of -i CLI args
 				imageResumeMode: isResumeWithImages ? 'prompt-embed' : undefined,
+			}).catch((error: unknown) => {
+				if (promptArtifact)
+					throw new Error('Could not prepare private prompt-file delivery. Nothing was started.');
+				throw error;
 			});
 
 			commandToSpawn = sshCommand.command;
@@ -310,5 +368,6 @@ export async function wrapSpawnForSsh(input: SshSpawnWrapInput): Promise<SshSpaw
 		useShell,
 		shellToUse,
 		codexAppServerSsh,
+		remoteSteering,
 	};
 }

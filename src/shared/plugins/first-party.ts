@@ -47,6 +47,11 @@ export type FirstPartyEncoreFlag =
 	| 'maestroRun'
 	| 'throughputGauge'
 	| 'dataview'
+	| 'promptLinks'
+	| 'crew'
+	| 'recall'
+	| 'studio'
+	| 'ompWorkbench'
 	| 'sketchBook';
 
 /** A supervised background service a first-party plugin runs. */
@@ -1484,8 +1489,8 @@ export const THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 };
 
 /**
- * Dataview renders Obsidian Dataview queries in File Preview and the Auto Run
- * preview. The index of each vault root lives in the main process
+ * Dataview renders Obsidian Dataview queries wherever Maestro shows an agent's
+ * notes or messages. The index of each vault root lives in the main process
  * (`src/main/dataview/`), next to the query engine, and exists only while the
  * flag is on: turning it off disposes every index, watcher, and poller.
  */
@@ -1495,7 +1500,7 @@ export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	id: DATAVIEW_FIRST_PARTY_PLUGIN_ID,
 	name: 'Dataview',
 	description:
-		'Render Obsidian Dataview queries as live tables, lists, and task lists in File Preview and Auto Run.',
+		'Render Obsidian Dataview queries as live tables, lists, and task lists in notes, the Document Graph, and chat.',
 	firstParty: true,
 	category: 'data',
 	permissions: [
@@ -1549,6 +1554,463 @@ export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 			'Turning this off stops every index and watcher. Dataview blocks render as plain code again.',
 		],
 		docsSlug: 'dataview',
+	},
+};
+
+/** Prompt Links is host-owned like Web Login: the token store, the
+ * `maestro://run` handler and the `promptLinks:*` channels (refused over the
+ * bridge) all live in the main process, and the only thing the tile does is
+ * manage links. Disabling it stops every link from firing at once; the links
+ * themselves are kept so re-enabling restores them, and they can still be
+ * revoked while the feature is off. */
+export const PROMPT_LINKS_FIRST_PARTY_PLUGIN_ID = 'com.maestro.prompt-links';
+
+export const PROMPT_LINKS_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: PROMPT_LINKS_FIRST_PARTY_PLUGIN_ID,
+	name: 'Prompt Links',
+	description:
+		'Make maestro://run links that open a new tab in an agent and send a prompt you wrote. Paste one into a calendar event, a note, or a script. One-shot by default.',
+	firstParty: true,
+	category: 'automation',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason: 'Re-read the Prompt Links Encore flag before a link may run.',
+		},
+	],
+	settingsNamespace: 'promptLinks',
+	encoreFlag: 'promptLinks',
+	releaseDate: '2026-11-17',
+	// No service: a link is checked and spent when its URL arrives. Disable =
+	// flag off, and the next click is refused with a toast.
+	backgroundServices: [],
+	usage: {
+		overview: [
+			'A prompt link is a maestro://run URL. Clicking it, from a calendar event, a browser, a note, or `open` in a script, opens a new tab in the agent you chose and sends the prompt you wrote.',
+			'The URL carries only a random token. The agent and the prompt stay in Maestro, so a forged link does nothing and a leaked link can only run the prompt you wrote. Maestro stores a hash of the token, which is why the URL is shown once, when you create it.',
+			'Links are one-shot by default: after one run they stop working. Raise the use count, or choose unlimited, for a link you mean to reuse, such as a recurring calendar event. Any link can expire on a date and can be revoked on its own.',
+			'Each link opens its tab in the background (your view stays put and a toast reports the run) or in the foreground (Maestro comes forward on the new tab).',
+			'Links run only on this computer, and only when Prompt Links is on. A browser on the web interface cannot create, list, or revoke them.',
+		],
+		access: [
+			{
+				label: 'Open Prompt Links (create, copy, revoke)',
+				shortcutId: 'openPromptLinks',
+				commandPalette: 'Prompt Links',
+				menu: 'Prompt Links in the Left Bar hamburger menu',
+			},
+			{
+				label: 'Create a link for the agent you are in',
+				commandPalette: 'Create Prompt Link',
+				menu: 'Create Prompt Link in any AI tab menu',
+			},
+		],
+		agentCommands: [
+			{
+				label: 'Create a one-shot link and print its URL',
+				command: 'maestro-cli prompt-link create <agent> "<prompt>"',
+			},
+			{
+				label: 'A reusable link that expires',
+				command: 'maestro-cli prompt-link create <agent> "<prompt>" --uses unlimited --expires 30d',
+			},
+			{ label: 'List and revoke', command: 'maestro-cli prompt-link list / revoke <id>' },
+		],
+		notes: [
+			'Turning Prompt Links off stops every link at once. The links are kept, and can still be revoked.',
+			'A link clicked inside Maestro does nothing: links run from outside the app, so a link in an agent reply cannot run by accident.',
+		],
+		docsSlug: 'deep-links',
+	},
+};
+
+/** Studio restyles host-owned renderer surfaces and nothing else: it re-reads its
+ * own flag and touches no agent, file, process, or network surface. */
+export const STUDIO_FIRST_PARTY_PLUGIN_ID = 'com.maestro.studio';
+
+export const STUDIO_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: STUDIO_FIRST_PARTY_PLUGIN_ID,
+	name: 'Studio',
+	description:
+		'A calmer, conversation-first main window: a quiet Left Bar, a centered transcript, and a floating composer.',
+	firstParty: true,
+	category: 'ui',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason: 'Re-read the Studio Encore flag before restyling the main window.',
+		},
+	],
+	settingsNamespace: 'studio',
+	encoreFlag: 'studio',
+	releaseDate: '2026-11-07',
+	usage: {
+		overview: [
+			'Studio puts the conversation first. The transcript and the composer sit in one centered reading column, assistant replies read as plain text instead of cards, and your own messages sit in quiet bubbles on the right.',
+			'The chrome around it steps back: Left Bar rows are one calm line with their badges and actions shown on hover, the header and tab strip lose their colored pills, and the accent color is kept for the things you act on.',
+		],
+		access: [
+			{
+				label: 'Turn it on or off',
+				menu: 'the Studio tile in Settings > Plugins',
+			},
+		],
+		agentCommands: [
+			{ label: 'Turn Studio on', command: 'maestro-cli encore enable studio' },
+			{ label: 'Turn Studio off', command: 'maestro-cli encore disable studio' },
+		],
+		notes: [
+			'Studio changes how the main window looks, never what it does: every panel, shortcut, and setting works the same, and your theme still supplies every color.',
+			'Turning it off restores the classic look at once. Nothing is stored that needs cleaning up.',
+		],
+		docsSlug: 'studio',
+	},
+	// Presentation only: no service, no broker entry point, nothing to stop on disable.
+	backgroundServices: [],
+};
+
+/**
+ * Maestro Crew first-party Encore plugin definition (`com.maestro.crew`).
+ *
+ * Host-owned observer and One-Click Setup service:
+ * - External Crew SQLite stores (`$CREW_CONFIG_DIR/ledger.db` and workspace
+ *   `.local/wave-telemetry.sqlite`) are opened strictly read-only
+ *   (`{ readonly: true, fileMustExist: true, timeout: 1500 }`, `PRAGMA query_only = ON`,
+ *   `PRAGMA temp_store = MEMORY`, zero checkpoints/VACUUM/sidecar unlinks).
+ * - Maestro-owned Crew cache state lives under `<userData>/crew-cache.sqlite`.
+ * - Flipping `encoreFeatures.crew` ON never downloads or mutates harness configs
+ *   silently; `net:fetch` and targeted `fs:write` scopes below are used ONLY on
+ *   explicit user-initiated One-Click Setup or Update via host-owned `execFile`
+ *   (`shell: false`, fixed argv, zero `curl|sh`).
+ */
+export const CREW_FIRST_PARTY_PLUGIN_ID = 'com.maestro.crew';
+
+export const CREW_FIRST_PARTY_PLUGIN_PERMISSIONS: readonly PermissionRequest[] = [
+	{
+		capability: 'settings:read',
+		reason:
+			'Re-read the Maestro Crew Encore flag, banter posture, workspace scope, and spotlight provider settings before every action.',
+	},
+	{
+		capability: 'sessions:read',
+		reason:
+			'Map active Maestro agent workspaces and live sessions to Crew efforts, FlashMob boards, and persona turns.',
+	},
+	{
+		capability: 'history:read',
+		reason:
+			'Inspect Maestro session history metadata for Crew invocations, wire envelopes, and Crew git trailers.',
+	},
+	{
+		capability: 'fs:read',
+		scope: '~/.config/crew',
+		reason:
+			'Read-only inspection of Crew registry metadata, persona descriptors, artwork, and ledger.db snapshots.',
+	},
+	{
+		// Unscoped by necessity: watched project roots are the user's own active local
+		// agent workspaces (capped at 4 workspaces, targeted .crew/flashmob and sidecar paths).
+		capability: 'fs:watch',
+		reason:
+			'Watch active local agent workspaces for .crew/flashmob boards, plan.json, wave-telemetry.sqlite, and persona sidecars.',
+	},
+	{
+		capability: 'storage:read',
+		reason:
+			'Read Maestro Crew local cache state (roster preferences, commendations, banter history, and cached spotlights).',
+	},
+	{
+		capability: 'storage:write',
+		reason:
+			'Persist Maestro Crew local cache state inside Maestro userData (never writes to external Crew ledger.db or workspace sidecars).',
+	},
+	{
+		capability: 'background:service',
+		reason:
+			'Run the supervised crew.observer workspace and registry watcher with immediate teardown when disabled or revoked.',
+	},
+	{
+		capability: 'notifications:toast',
+		reason:
+			'Surface optional Crew milestone completions, gate rejections, setup validation receipts, and opt-in watercooler notices.',
+	},
+	{
+		capability: 'net:fetch',
+		scope: 'github.com',
+		reason:
+			'Clone or fast-forward update CrewFlashMob from GitHub strictly during explicit user-initiated One-Click Setup or Update.',
+	},
+	{
+		capability: 'fs:write',
+		scope: '~/.local/share/crew-flashmob/repos',
+		reason:
+			'Clone or update the CrewFlashMob repository during explicit user-initiated One-Click Setup.',
+	},
+	{
+		capability: 'fs:write',
+		scope: '~/.local/bin',
+		reason:
+			'Install or update the crew-flashmob CLI shim during explicit user-initiated One-Click Setup.',
+	},
+	{
+		capability: 'fs:write',
+		scope: '~/.claude',
+		reason:
+			'Sync installed Crew persona skills into the Claude Code harness config during explicit user-initiated One-Click Setup.',
+	},
+	{
+		capability: 'fs:write',
+		scope: '~/.codex',
+		reason:
+			'Sync installed Crew persona skills into the Codex harness config during explicit user-initiated One-Click Setup.',
+	},
+	{
+		capability: 'fs:write',
+		scope: '~/.gemini',
+		reason:
+			'Sync installed Crew persona skills (1x skills mode default) into the Antigravity and Gemini harness config during explicit user-initiated One-Click Setup.',
+	},
+	// NOTE: `process:spawn` and `agents:dispatch` are deliberately ABSENT (matching
+	// COWORKING_FIRST_PARTY_PLUGIN and USAGE_STATS_FIRST_PARTY_PLUGIN):
+	// - One-Click Setup runs host-owned `execFile` with `shell: false`, fixed argv, and
+	//   scrubbed env (never `curl|sh` or shell interpolation).
+	// - User-initiated `[CREW-PUSHBACK]` resolution dispatches host-owned `execFile`
+	//   (`shell: false`, non-symlink binary, fixed `crew --json mission resolve` argv,
+	//   scrubbed `PATH`/`HOME`/`CREW_CONFIG_DIR` env, 15s timeout, serialized per config
+	//   dir, SafeGate hard-block overrides rejected), falling back to Maestro's local
+	//   append-only `crew_decision_journal` when the `crew` CLI is absent. Agent-spawned
+	//   CLI callers are blocked from pushback and posture mutations (POLICY_DENIED).
+	// - Optional Stage 2 AI spotlight narrative polish and AI-spiced banter run via
+	//   host-owned zero-tool `groomContext` in an isolated `os.tmpdir()` directory,
+	//   failing closed to $0 deterministic copy unless `agent.noToolsArgs` is defined.
+	// - External Crew `ledger.db` and `.local/wave-telemetry.sqlite` are opened strictly
+	//   read-only with `timeout: 1500`, `PRAGMA query_only = ON`, and `PRAGMA temp_store = MEMORY`.
+] as const;
+
+export const CREW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: CREW_FIRST_PARTY_PLUGIN_ID,
+	name: 'Maestro Crew',
+	description:
+		'Live Crew FlashMob stage, UML handoff diagrams, audited Verified Value dossiers, 5-horizon contribution spotlights, and One-Click Crew setup.',
+	firstParty: true,
+	category: 'agents',
+	permissions: CREW_FIRST_PARTY_PLUGIN_PERMISSIONS,
+	settingsNamespace: 'crew',
+	encoreFlag: 'crew',
+	releaseDate: '2026-12-07',
+	backgroundServices: [
+		{
+			id: 'crew.observer',
+			kind: 'supervised',
+			description:
+				'Watches active local agent workspaces (.crew/flashmob, wave-telemetry.sqlite, persona sidecars) and Crew registry snapshots; stops immediately when disabled.',
+		},
+	],
+	usage: {
+		overview: [
+			'Maestro Crew turns your Crew personas and FlashMob runs into a native operational stage inside Maestro. Watch hired and engaged personas in real time, track segmented task progress beside a live UML sequence or activity diagram, and inspect every handoff and verifier gate.',
+			'Every persona gets an audited Agent Dossier combining Verified Value (VV), first-pass gate rate with 95% Wilson confidence intervals, VV per dollar, token burn, and a deterministic Most Important Contribution spotlight across Day, Week, Month, Quarter, and Year.',
+			'Enabling Maestro Crew runs a fast, read-only readiness probe without touching your disk or network. If CrewFlashMob, personas, or harness syncs are missing, One-Click Setup shows every missing component, previews the exact plan, installs safely, and runs end-to-end validation.',
+		],
+		access: [
+			{
+				label: 'Open Crew HQ (Live Stage)',
+				commandPalette: 'Crew: Open Live Stage',
+				menu: 'Crew HQ in the Left Bar hamburger menu',
+			},
+			{
+				label: 'Browse Team Roster and Agent Dossiers',
+				commandPalette: 'Crew: Open Team Dossiers',
+				menu: 'Team & Dossiers tab inside Crew HQ',
+			},
+			{
+				label: 'Manage roster and opt-in Watercooler controls',
+				commandPalette: 'Crew: Open Watercooler & Team Controls',
+				menu: 'Management & Watercooler tab inside Crew HQ',
+			},
+		],
+		steps: [
+			{
+				title: 'Run the readiness check and One-Click Setup',
+				body: 'Turning Maestro Crew on runs a read-only readiness check. If CrewFlashMob, personas, or local harness skill syncs are missing, expand Preview Plan (--dry-run) if desired and click One-Click Install to download, sync personas, and run end-to-end validation.',
+			},
+			{
+				title: 'Verify the green Verified Ready receipt',
+				body: 'One-Click Setup finishes by running crew-flashmob doctor, status, a deterministic plan smoke test, and Maestro chaos-drill. Once every check passes, the setup banner collapses cleanly.',
+			},
+			{
+				title: 'Track live work on the Stage',
+				body: 'Open Crew HQ to see engaged personas, the segmented progress bar, 3-gate audit health pills, and the switchable Sequence and Activity UML diagram. Click any node or edge to inspect owned paths and jump to its Maestro tab.',
+			},
+			{
+				title: 'Review audited Dossiers and 5-horizon spotlights',
+				body: 'Open Team & Dossiers to compare Audited VV, first-pass gate rates, VV/$, and each persona\u2019s verified Most Important Contribution across 1D, 1W, 1M, 1Q, and 1Y with clickable receipts.',
+			},
+		],
+		agentCommands: [
+			{
+				label: 'Check Crew readiness and missing components',
+				command: 'maestro-cli crew setup status --json',
+			},
+			{
+				label: 'Preview or run One-Click Setup',
+				command: 'maestro-cli crew setup install --preset all --dry-run --json',
+			},
+			{
+				label: 'Run end-to-end setup validation',
+				command: 'maestro-cli crew setup validate --json',
+			},
+			{
+				label: 'Inspect live Crew status and active tasks',
+				command: 'maestro-cli crew status --json',
+			},
+			{ label: 'Open Crew HQ directly on a tab', command: 'maestro-cli open crew --tab stage' },
+			{
+				label: 'Read a persona dossier and 1-week highlight',
+				command: 'maestro-cli crew dossier edgelord --horizon 1w --json',
+			},
+		],
+		notes: [
+			'Enabling Maestro Crew never downloads repositories or modifies ~/.claude, ~/.codex, or ~/.gemini silently. One-Click Setup runs only when you explicitly start it.',
+			'External Crew ledger.db and wave-telemetry.sqlite databases are opened strictly read-only with short snapshots so Crew Desktop WAL checkpoints are never blocked.',
+			'User-initiated pushback decisions execute strictly via host-owned execFile (shell: false) dispatch to the local crew CLI with a scrubbed environment, falling back to Maestro\u2019s local append-only decision journal when the CLI is absent. SafeGate hard-block cards cannot be overridden, and agent-spawned callers cannot self-approve pushbacks or mutate rigor/autonomy posture.',
+			'Contribution spotlights and playful Watercooler banter run locally at $0 token cost by default. Manager Kudos and banter are strictly firewalled from Audited VV and rankings.',
+			'Turning Maestro Crew off stops crew.observer watchers and releases every file handle immediately while preserving your local cache and Crew install.',
+		],
+		docsSlug: 'crew',
+	},
+};
+
+/**
+ * Recall searches the conversations of every agent at once. Phase 1 scans what
+ * the renderer already holds (open tabs and closed tabs that kept their
+ * messages), so there is no index, no worker and no background service: the
+ * modal is the whole feature, and turning it off removes every way in.
+ * Design record: docs/recall-spec.md.
+ */
+export const RECALL_FIRST_PARTY_PLUGIN_ID = 'com.maestro.recall';
+
+export const RECALL_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: RECALL_FIRST_PARTY_PLUGIN_ID,
+	name: 'Recall',
+	description:
+		'One search over every conversation of every agent, with filters for group, agent, provider, host, speaker and date.',
+	firstParty: true,
+	category: 'data',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason: 'Re-read the Recall Encore flag.',
+		},
+		{
+			capability: 'agents:read',
+			reason: 'List every agent, its group, provider and host for the filter rail.',
+		},
+		{
+			capability: 'transcripts:read',
+			reason:
+				'Search the messages of open tabs and of closed tabs that kept them. Nothing is copied, indexed or stored.',
+		},
+	],
+	settingsNamespace: 'recall',
+	encoreFlag: 'recall',
+	releaseDate: '2026-12-07',
+	backgroundServices: [],
+	usage: {
+		overview: [
+			'Recall is one search box over every conversation of every agent. Type a word or a regular expression and the matches from all agents show up newest first, with a preview of the message on the right.',
+			'The rail on the left narrows the results by group, agent, provider, host (Local, an SSH remote or a Federation host), who said it, and when. Click a row once to include it, again to exclude it, and a third time to clear it. Each row shows how many matches it would leave.',
+			'Enter takes you to the exact message: Recall switches agent and tab (reopening a closed tab first), scrolls to the message and opens the Find bar on your query.',
+		],
+		access: [
+			{
+				label: 'Open Recall',
+				shortcutId: 'recall',
+				commandPalette: 'Recall: Search All Agents',
+				menu: 'Recall in the Left Bar hamburger menu, or Search Messages (all agents) in the tab bar search menu',
+			},
+			{
+				label: 'Copy a message, its session ID or a deep link',
+				menu: 'Cmd+Enter or right-click on a result',
+			},
+		],
+		agentCommands: [
+			{
+				label: 'Search every agent',
+				command: 'maestro-cli recall search "<text>" --json',
+			},
+			{
+				label: 'Jump to a result',
+				command: 'maestro-cli recall open <agentId> <tabId> <messageId>',
+			},
+		],
+		notes: [
+			'Recall searches what Maestro holds in memory: every open tab, and closed tabs that kept their messages. After a restart each tab keeps its newest 100 messages.',
+			'Hidden consult tabs, switched-off agents and Cue runs are not searched.',
+			'Nothing is indexed or stored, and nothing runs in the background. Turning Recall off removes every way in.',
+		],
+		docsSlug: 'recall',
+	},
+};
+
+export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN_ID = 'com.maestro.omp-workbench';
+
+export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: OMP_WORKBENCH_FIRST_PARTY_PLUGIN_ID,
+	name: 'Native Workbench',
+	description:
+		'Experimental multi-harness power-user workbench: persistent warm RPC/ACP sessions (OMP, Pi, Antigravity, Grok, Qwen, Factory Droid), non-destructive Stop, live jobs drawer, recent session import & live sync, editable todos, scratchpads, delete safety, and >100 MB transcript streaming.',
+	firstParty: true,
+	category: 'agents',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason: 'Read Native Workbench feature toggles and per-capability preferences.',
+		},
+		{
+			capability: 'sessions:read',
+			reason: 'Inspect active tabs, live todos, and shared working directories for delete safety.',
+		},
+		{
+			capability: 'transcripts:read',
+			reason:
+				'Stream and tail-index large (>100 MB) local transcripts and sync external CLI sessions.',
+		},
+	],
+	settingsNamespace: 'ompWorkbench',
+	encoreFlag: 'ompWorkbench',
+	releaseDate: '2026-12-08',
+	backgroundServices: [],
+	usage: {
+		overview: [
+			'Native Workbench upgrades multi-harness native RPC/ACP workflows inside Maestro (OMP, Pi, Antigravity, Grok, Qwen, Factory Droid; Claude Code remains on stock CLI/PTY) without adding a bolted-on overlay window. Each capability can be toggled individually in this tile Settings tab so you can test what works best before shipping it permanently.',
+			'When enabled, supported local tabs keep a warm persistent RPC/ACP process alive across turns (preserving runtime state, background jobs, and live slash commands), Stop sends a non-destructive abort/cancel, external CLI sessions can be imported and synced live from disk, the interactive wrapper skips bulky context/synopsis/tab-namer overhead, live todos become directly editable, working-directory deletion enforces strict host path safety, and transcripts over 100 MB stream instead of being skipped.',
+		],
+		access: [
+			{
+				label: 'Turn Native Workbench on or off',
+				menu: 'the Native Workbench tile in Settings > Plugins',
+			},
+			{
+				label: 'Open Background Jobs drawer',
+				shortcutId: 'ompBackgroundJobs',
+				commandPalette: 'Background Jobs & Workers',
+				menu: 'Main menu -> Background Jobs & Workers',
+			},
+			{
+				label: 'New Scratchpad Thread',
+				shortcutId: 'newScratchpadThread',
+				commandPalette: 'New Scratchpad Thread',
+			},
+		],
+		agentCommands: [
+			{ label: 'Turn Native Workbench on', command: 'maestro-cli encore enable omp-workbench' },
+			{ label: 'Turn Native Workbench off', command: 'maestro-cli encore disable omp-workbench' },
+		],
+		notes: [
+			'Off by default. Turning Native Workbench off immediately restores stock Maestro behavior and closes warm idle RPC/ACP children.',
+			'Pairs best with Studio enabled so scratchpad threads, archive-not-delete, mobile Studio controls, and inline CLI switching work together.',
+		],
 	},
 };
 
@@ -1631,6 +2093,11 @@ export const FIRST_PARTY_PLUGIN_DEFINITIONS: readonly FirstPartyPluginDefinition
 	THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN,
 	DATAVIEW_FIRST_PARTY_PLUGIN,
 	SKETCH_BOOK_FIRST_PARTY_PLUGIN,
+	PROMPT_LINKS_FIRST_PARTY_PLUGIN,
+	CREW_FIRST_PARTY_PLUGIN,
+	RECALL_FIRST_PARTY_PLUGIN,
+	STUDIO_FIRST_PARTY_PLUGIN,
+	OMP_WORKBENCH_FIRST_PARTY_PLUGIN,
 ];
 
 /**
@@ -1659,4 +2126,9 @@ export const FIRST_PARTY_PLUGINS: Readonly<
 	throughputGauge: THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN,
 	dataview: DATAVIEW_FIRST_PARTY_PLUGIN,
 	sketchBook: SKETCH_BOOK_FIRST_PARTY_PLUGIN,
+	promptLinks: PROMPT_LINKS_FIRST_PARTY_PLUGIN,
+	crew: CREW_FIRST_PARTY_PLUGIN,
+	recall: RECALL_FIRST_PARTY_PLUGIN,
+	studio: STUDIO_FIRST_PARTY_PLUGIN,
+	ompWorkbench: OMP_WORKBENCH_FIRST_PARTY_PLUGIN,
 };

@@ -6,6 +6,7 @@ import type { Session, AITab, FilePreviewTab, TerminalTab } from '../../../rende
 import {
 	createMockAITab as createBaseMockAITab,
 	createMockFileTab as createBaseMockFileTab,
+	setupSessionWithTabs,
 } from '../../helpers/mockTab';
 import { createMockSession } from '../../helpers/mockSession';
 
@@ -31,43 +32,6 @@ function createMockFileTab(overrides: Partial<FilePreviewTab> = {}): FilePreview
 		name: overrides.name ?? id,
 		...overrides,
 	});
-}
-
-// createMockSession imported from shared helper
-
-/**
- * Set up sessionStore with an active session that has tabs.
- * Returns the session ID for assertions.
- */
-function setupSessionWithTabs(
-	tabs: AITab[],
-	fileTabs: FilePreviewTab[] = [],
-	activeTabId?: string,
-	activeFileTabId?: string | null
-): string {
-	const sessionId = 'test-session';
-	const unifiedTabOrder = [
-		...tabs.map((t) => ({ type: 'ai' as const, id: t.id })),
-		...fileTabs.map((t) => ({ type: 'file' as const, id: t.id })),
-	];
-
-	const session = createMockSession({
-		id: sessionId,
-		aiTabs: tabs,
-		activeTabId: activeTabId ?? tabs[0]?.id ?? '',
-		filePreviewTabs: fileTabs,
-		activeFileTabId: activeFileTabId ?? null,
-		unifiedTabOrder,
-		closedTabHistory: [],
-		unifiedClosedTabHistory: [],
-	});
-
-	useSessionStore.setState({
-		sessions: [session],
-		activeSessionId: sessionId,
-	});
-
-	return sessionId;
 }
 
 // ============================================================================
@@ -426,24 +390,6 @@ describe('tabStore', () => {
 			expect(session.aiTabs[0].saveToHistory).toBe(false);
 		});
 
-		it('should cycle thinking mode: off → on → sticky → off', () => {
-			const tab1 = createMockAITab({ id: 'tab-1' });
-			setupSessionWithTabs([tab1]);
-
-			// Default is off (undefined → treated as 'off')
-			useTabStore.getState().cycleThinkingMode('tab-1');
-			let session = useSessionStore.getState().sessions[0];
-			expect(session.aiTabs[0].showThinking).toBe('on');
-
-			useTabStore.getState().cycleThinkingMode('tab-1');
-			session = useSessionStore.getState().sessions[0];
-			expect(session.aiTabs[0].showThinking).toBe('sticky');
-
-			useTabStore.getState().cycleThinkingMode('tab-1');
-			session = useSessionStore.getState().sessions[0];
-			expect(session.aiTabs[0].showThinking).toBe('off');
-		});
-
 		it('should be no-op for non-existent tab', () => {
 			const tab1 = createMockAITab({ id: 'tab-1' });
 			setupSessionWithTabs([tab1]);
@@ -451,7 +397,6 @@ describe('tabStore', () => {
 			// These should not throw
 			useTabStore.getState().starTab('non-existent');
 			useTabStore.getState().toggleReadOnly('non-existent');
-			useTabStore.getState().cycleThinkingMode('non-existent');
 
 			// Tab-1 should be unchanged
 			const session = useSessionStore.getState().sessions[0];

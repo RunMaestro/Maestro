@@ -6,7 +6,11 @@
  * stay in App.tsx and are passed in as slots.
  */
 
-import React, { useEffect, type ComponentProps, type ReactNode } from 'react';
+import React, { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
+import { WifiOff, RefreshCw } from 'lucide-react';
+import { createRetryableLazy, LazyBoundary } from './LazyBoundary';
+import { isWebDesktop } from '../utils/runtimeContext';
+import { WEB_BRIDGE_STATE_EVENT } from '../../shared/bridgeError';
 import { shouldShowAppTitleStrip } from '../utils/appTitleStrip';
 import { SessionList } from './SessionList';
 import { RightPanel, type RightPanelHandle } from './RightPanel';
@@ -14,6 +18,7 @@ import { MainPanel, type MainPanelHandle } from './MainPanel';
 import { EmptyStateView } from './EmptyStateView';
 import { AgentsLoadingView } from './AgentsLoadingView';
 import { ErrorBoundary } from './ErrorBoundary';
+import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { PluginPanelSlot } from './plugins/PluginPanelSlot';
 import { ToastContainer } from './Toast';
 import { CenterFlash } from './CenterFlash';
@@ -21,20 +26,104 @@ import { ImageContextMenuHost } from './ImageContextMenuHost';
 import { SecretScreenConfirmHost } from './SecretScreenConfirmHost';
 import { CloudScreeningConsentHost } from './SketchBook/CloudScreeningConsentHost';
 import { DictationHost } from './DictationHost';
-import { ZoomViewerHost } from './ZoomViewer';
 import { MediaPlaybackHost } from './MediaPlayback';
 import { ThroughputGaugeHost } from './ThroughputGauge';
-import { ThoughtStreamPanel } from './ThoughtStreamPanel';
-import { ContextTimelinePanel } from './ContextTimelinePanel';
 import { PermissionPrompt } from './PermissionPrompt';
+import { HarnessInteractionPrompt } from './HarnessInteractionPrompt';
 import { StatsIndexingHost } from './StatsIndexing/StatsIndexingHost';
-import { CadenzaLayer } from './Cadenza';
-import { ConcertoStageModal } from './Concerto/ConcertoStageModal';
-import { VoiceHud } from './ACappella';
+import { CurtainsHost } from './Curtains/CurtainsHost';
+import { useHostedAgentSettingsStore } from '../stores/hostedAgentSettingsStore';
+import { useZoomViewerStore } from './ZoomViewer/zoomViewerStore';
+import { usePathPickerStore } from '../services/pathPicker';
+import { useThoughtStreamStore } from '../stores/thoughtStreamStore';
+import { useContextTimelineStore } from '../stores/contextTimelineStore';
+const FederationSettingsConflictsModal = createRetryableLazy(async () => ({
+	default: (await import('./HostedAgentSettings')).FederationSettingsConflictsModal,
+}));
+const ZoomViewerHost = createRetryableLazy(async () => ({
+	default: (await import('./ZoomViewer/ZoomViewerOverlay')).ZoomViewerHost,
+}));
+const PathPickerHost = createRetryableLazy(async () => ({
+	default: (await import('./PathPicker/PathPickerModal')).PathPickerHost,
+}));
+const ThoughtStreamPanel = createRetryableLazy(async () => ({
+	default: (await import('./ThoughtStreamPanel')).ThoughtStreamPanel,
+}));
+const ContextTimelinePanel = createRetryableLazy(async () => ({
+	default: (await import('./ContextTimelinePanel')).ContextTimelinePanel,
+}));
+const CadenzaLayer = createRetryableLazy(async () => ({
+	default: (await import('./Cadenza')).CadenzaLayer,
+}));
+const ConcertoStageModal = createRetryableLazy(async () => ({
+	default: (await import('./Concerto/ConcertoStageModal')).ConcertoStageModal,
+}));
+import { VoiceCaptions, VoiceHud } from './ACappella';
 import { useCadenzaStore } from '../stores/cadenzaStore';
 import { useMovementStore } from '../stores/movementStore';
+import { selectModalOpen, useModalStore } from '../stores/modalStore';
 import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
 import type { Group, GroupChat, Theme } from '../types';
+import type { DrawerSwipeHandlers } from '../hooks/ui/useDrawerSwipes';
+
+function renderLazyOverlayErrorFallback(theme: Theme, label: string, onDismiss?: () => void) {
+	return (retry: () => void) => (
+		<div
+			role="dialog"
+			aria-label={`Failed to load ${label}`}
+			className="fixed inset-0 z-[150] flex items-center justify-center bg-black/50 p-4"
+			onClick={
+				onDismiss
+					? () => {
+							retry();
+							onDismiss();
+						}
+					: undefined
+			}
+		>
+			<div
+				className="flex flex-col items-center gap-3 rounded-lg border px-5 py-4 text-center text-xs shadow-lg max-w-xs"
+				style={{
+					backgroundColor: theme.colors.bgSidebar,
+					borderColor: theme.colors.border,
+					color: theme.colors.textMain,
+				}}
+				onClick={(e) => e.stopPropagation()}
+			>
+				<span>Could not load {label}.</span>
+				<div className="flex items-center gap-2">
+					<button
+						type="button"
+						onClick={retry}
+						className="px-2.5 py-1 rounded border text-xs font-medium hover:opacity-80 transition-opacity"
+						style={{
+							borderColor: theme.colors.border,
+							color: theme.colors.textMain,
+						}}
+					>
+						Retry
+					</button>
+					{onDismiss && (
+						<button
+							type="button"
+							onClick={() => {
+								retry();
+								onDismiss();
+							}}
+							className="px-2.5 py-1 rounded text-xs font-medium hover:opacity-80 transition-opacity"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								color: theme.colors.textDim,
+							}}
+						>
+							Dismiss
+						</button>
+					)}
+				</div>
+			</div>
+		</div>
+	);
+}
 
 type SessionListProps = ComponentProps<typeof SessionList>;
 type MainPanelProps = ComponentProps<typeof MainPanel>;
@@ -74,13 +163,12 @@ export interface AppShellProps {
 	leftSidebarOpen: boolean;
 	rightPanelOpen: boolean;
 	onCloseDrawers: () => void;
-	drawerCloseSwipeHandlers: React.HTMLAttributes<HTMLDivElement>;
 	/**
-	 * Drawer-OPENING swipes, spread on the shell root. Already gated on where a
-	 * touch starts (useEdgeSwipeHandlers) and empty when disabled, so the shell
-	 * never has to know about edges.
+	 * Touch handlers that open and close the side panels (useDrawerSwipes). Each
+	 * set is already gated and empty when its gesture is off, so the shell only
+	 * spreads them: `edge` on the root, one on each panel, one on the backdrop.
 	 */
-	edgeSwipeHandlers: React.HTMLAttributes<HTMLDivElement>;
+	drawerSwipes: DrawerSwipeHandlers;
 
 	onToastSessionClick: (sessionId: string, tabId?: string) => void;
 }
@@ -113,8 +201,7 @@ export function AppShell({
 	leftSidebarOpen,
 	rightPanelOpen,
 	onCloseDrawers,
-	drawerCloseSwipeHandlers,
-	edgeSwipeHandlers,
+	drawerSwipes,
 	onToastSessionClick,
 }: AppShellProps) {
 	// PERF: Title chrome self-sources a narrow slice so App does not pass
@@ -134,6 +221,22 @@ export function AppShell({
 		);
 	});
 	const hasTitleSession = useSessionStore((s) => !!selectActiveSession(s));
+	const federationConflictsOpen = useHostedAgentSettingsStore((s) => s.conflictsOpen);
+	const zoomViewerOpen = useZoomViewerStore((s) => s.request !== null);
+	const pathPickerOpen = usePathPickerStore((s) => s.request !== null);
+	const thoughtStreamOpen = useThoughtStreamStore((s) => s.panelSessionId !== null);
+	// Latch true on first open so ThoughtStreamPanel stays mounted across close
+	// transitions and its close/draft-parking effect still runs.
+	const [hasOpenedThoughtStream, setHasOpenedThoughtStream] = useState(thoughtStreamOpen);
+	useEffect(() => {
+		if (thoughtStreamOpen) {
+			setHasOpenedThoughtStream(true);
+		}
+	}, [thoughtStreamOpen]);
+	const shouldMountThoughtStream = hasOpenedThoughtStream || thoughtStreamOpen;
+	const contextTimelineOpen = useContextTimelineStore((s) => s.panelSessionId !== null);
+	const hasActiveCadenzas = useCadenzaStore((s) => s.cadenzas.length > 0 && !s.hidden);
+	const concertoStageOpen = useModalStore(selectModalOpen('concertoStage'));
 	// Unmounting the Concerto surfaces only hides them; their Zustand stores live
 	// outside React. Clear both stores when the feature is disabled so stale views
 	// do not return if the user enables it again later.
@@ -143,6 +246,48 @@ export function AppShell({
 		useMovementStore.getState().clearItems();
 	}, [concertoEnabled]);
 
+	const isPhone = usePhoneLayout();
+	const [bridgeState, setBridgeState] = useState<string>(() =>
+		isWebDesktop()
+			? ((window as unknown as { __MAESTRO_BRIDGE_STATE__?: string }).__MAESTRO_BRIDGE_STATE__ ??
+				'connected')
+			: 'connected'
+	);
+
+	// Publish virtual keyboard state onto <html> so portaled modals, bottom sheets,
+	// and fixed mobile drawers drop bottom safe-area insets and clamp to visual viewport.
+	useEffect(() => {
+		const root = document.documentElement;
+		root.style.setProperty('--keyboard-offset', `${keyboardShellOffset}px`);
+		if (keyboardShellOffset > 0) {
+			root.setAttribute('data-keyboard-open', 'true');
+		} else {
+			root.removeAttribute('data-keyboard-open');
+		}
+		return () => {
+			root.removeAttribute('data-keyboard-open');
+			root.style.removeProperty('--keyboard-offset');
+		};
+	}, [keyboardShellOffset]);
+
+	// Surface visible connection status banner on web-desktop whenever offline/reconnecting.
+	useEffect(() => {
+		if (!isWebDesktop()) return;
+		const syncCurrentState = () => {
+			const current = (window as unknown as { __MAESTRO_BRIDGE_STATE__?: string })
+				.__MAESTRO_BRIDGE_STATE__;
+			if (typeof current === 'string') setBridgeState(current);
+		};
+		const onState = (e: Event) => {
+			const detail = (e as CustomEvent<string | { state?: string }>).detail;
+			const next = typeof detail === 'string' ? detail : detail?.state;
+			if (typeof next === 'string') setBridgeState(next);
+			else syncCurrentState();
+		};
+		syncCurrentState();
+		window.addEventListener(WEB_BRIDGE_STATE_EVENT, onState);
+		return () => window.removeEventListener(WEB_BRIDGE_STATE_EVENT, onState);
+	}, []);
 	const showTitleBar = shouldShowAppTitleStrip({
 		isMobileLandscape,
 		useNativeTitleBar,
@@ -157,6 +302,7 @@ export function AppShell({
 			className={`flex maestro-app-shell w-full overflow-hidden transition-colors duration-300 ${
 				showTitleBar ? 'pt-10' : 'pt-0'
 			}`}
+			data-keyboard-open={keyboardShellOffset > 0 ? 'true' : undefined}
 			style={
 				{
 					backgroundColor: theme.colors.bgMain,
@@ -169,9 +315,48 @@ export function AppShell({
 					'--keyboard-offset': `${keyboardShellOffset}px`,
 				} as React.CSSProperties
 			}
-			// Drawer-opening edge swipes (phones). Empty unless a drawer may open.
-			{...edgeSwipeHandlers}
+			// Panel-opening edge swipes. Empty unless a panel may open.
+			{...drawerSwipes.edge}
 		>
+			{isWebDesktop() && (bridgeState === 'reconnecting' || bridgeState === 'disconnected') && (
+				<div
+					role="status"
+					aria-live="polite"
+					data-testid="web-bridge-connection-banner"
+					className="fixed left-1/2 -translate-x-1/2 z-[180] flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium shadow-lg border"
+					style={{
+						top: 'calc(var(--maestro-top-inset, 0px) + 8px)',
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: bridgeState === 'disconnected' ? theme.colors.error : theme.colors.warning,
+						color: bridgeState === 'disconnected' ? theme.colors.error : theme.colors.warning,
+					}}
+				>
+					{bridgeState === 'reconnecting' ? (
+						<RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+					) : (
+						<WifiOff className="w-3.5 h-3.5 shrink-0" />
+					)}
+					<span className="whitespace-nowrap">
+						{bridgeState === 'reconnecting'
+							? 'Reconnecting to Maestro host...'
+							: 'Disconnected from host'}
+					</span>
+					{bridgeState === 'disconnected' && (
+						<button
+							type="button"
+							onClick={() => window.location.reload()}
+							className="ml-1 px-2 py-0.5 rounded text-2xs font-semibold border"
+							style={{
+								borderColor: theme.colors.error,
+								color: theme.colors.error,
+							}}
+						>
+							Retry
+						</button>
+					)}
+				</div>
+			)}
+
 			{showTitleBar && (
 				<div
 					className="chrome-sheen fixed top-0 left-0 right-0 h-10 flex items-center justify-center"
@@ -226,19 +411,19 @@ export function AppShell({
 				<EmptyStateView theme={theme} {...emptyStateProps} />
 			) : null}
 
-			{/* On a narrow viewport the panels are drawers, and on a phone they cover
-			    the whole screen - including the backdrop that carries the close-swipe
-			    handlers below. So the drawers carry them too: a `display: contents`
-			    wrapper adds no box, but React events from inside the panel still
-			    bubble through it. useSwipeGestures only preventDefaults once a
-			    gesture locks HORIZONTAL, so vertical scrolling inside the drawer is
-			    untouched, and neither drawer scrolls sideways. */}
+			{/* Each panel carries its own close swipe, at every width. On a phone the
+			    drawers cover the whole screen, backdrop included, so the backdrop
+			    alone could not close them; as columns on a tablet there is no
+			    backdrop at all. A `display: contents` wrapper adds no box, but React
+			    events from inside the panel still bubble through it. The gesture
+			    only acts on a HORIZONTAL swipe that nothing under the finger would
+			    scroll, so vertical scrolling inside a panel is untouched. */}
 			{!isMobileLandscape && hasSessions && (
 				<ErrorBoundary>
 					<div
 						className="contents"
 						data-testid="left-drawer-swipe-host"
-						{...(isNarrowViewport ? drawerCloseSwipeHandlers : {})}
+						{...drawerSwipes.leftPanel}
 					>
 						<SessionList {...sessionListProps} />
 					</div>
@@ -260,13 +445,13 @@ export function AppShell({
 			  made the tabs unswitchable. The left sidebar is still a genuine
 			  drawer in a group chat, so opening THAT still earns a backdrop.
 			*/}
-			{isNarrowViewport &&
-				hasSessions &&
-				(leftSidebarOpen || (rightPanelOpen && !activeGroupChatId)) && (
+			{hasSessions &&
+				(((isNarrowViewport || isPhone) && leftSidebarOpen) ||
+					(isMdDownViewport && rightPanelOpen && !activeGroupChatId)) && (
 					<div
 						className="maestro-mobile-backdrop"
 						onClick={onCloseDrawers}
-						{...drawerCloseSwipeHandlers}
+						{...drawerSwipes.backdrop}
 						aria-hidden
 					/>
 				)}
@@ -279,6 +464,19 @@ export function AppShell({
 				<MainPanel ref={mainPanelRef} {...mainPanelProps} />
 			)}
 
+			{/* Federation: settings of hosted agents. */}
+			<LazyBoundary
+				errorFallback={
+					federationConflictsOpen
+						? renderLazyOverlayErrorFallback(theme, 'Federation Settings Conflicts', () =>
+								useHostedAgentSettingsStore.getState().setConflictsOpen(false)
+							)
+						: null
+				}
+			>
+				{federationConflictsOpen && <FederationSettingsConflictsModal theme={theme} />}
+			</LazyBoundary>
+
 			<PluginPanelSlot
 				theme={theme}
 				placement="main"
@@ -290,7 +488,7 @@ export function AppShell({
 					<div
 						className="contents"
 						data-testid="right-drawer-swipe-host"
-						{...(isNarrowViewport ? drawerCloseSwipeHandlers : {})}
+						{...drawerSwipes.rightPanel}
 					>
 						<RightPanel ref={rightPanelRef} {...rightPanelProps} />
 					</div>
@@ -324,7 +522,31 @@ export function AppShell({
 			{/* --- ZOOM VIEWER (single, app-wide) ---
 			    Full-screen pan/zoom for any diagram or image. Opened by expand
 			    buttons and the image right-click menu via openZoomViewer(). */}
-			<ZoomViewerHost theme={theme} />
+			<LazyBoundary
+				errorFallback={
+					zoomViewerOpen
+						? renderLazyOverlayErrorFallback(theme, 'Zoom Viewer', () =>
+								useZoomViewerStore.getState().close()
+							)
+						: null
+				}
+			>
+				{zoomViewerOpen && <ZoomViewerHost theme={theme} />}
+			</LazyBoundary>
+			{/* --- PATH PICKER (single, app-wide) ---
+			    Browse for a folder or file on an agent's remote. Opened by
+			    pickDirectory() / pickFile() in services/pathPicker.ts. */}
+			<LazyBoundary
+				errorFallback={
+					pathPickerOpen
+						? renderLazyOverlayErrorFallback(theme, 'Path Picker', () =>
+								usePathPickerStore.getState().settle(null)
+							)
+						: null
+				}
+			>
+				{pathPickerOpen && <PathPickerHost theme={theme} />}
+			</LazyBoundary>
 			{/* --- MEDIA PLAYBACK (single, app-wide, never unmounted) ---
 			    Owns the one <audio>/<video> element so playback survives switching
 			    tabs and agents. Media never gets a tab: it renders only as the
@@ -335,9 +557,30 @@ export function AppShell({
 			    Floating tokens/sec dial. Renders nothing and listens to nothing
 			    while the throughputGauge flag is off. See ThroughputGaugeHost. */}
 			<ThroughputGaugeHost theme={theme} />
-			<ThoughtStreamPanel theme={theme} />
+			<LazyBoundary
+				errorFallback={
+					thoughtStreamOpen
+						? renderLazyOverlayErrorFallback(theme, 'Thought Stream', () => {
+								useThoughtStreamStore.getState().closePanel();
+								setHasOpenedThoughtStream(false);
+							})
+						: null
+				}
+			>
+				{shouldMountThoughtStream && <ThoughtStreamPanel theme={theme} />}
+			</LazyBoundary>
 			{/* --- CONTEXT TIMELINE (single, app-wide; opened from the header gauge) --- */}
-			<ContextTimelinePanel theme={theme} />
+			<LazyBoundary
+				errorFallback={
+					contextTimelineOpen
+						? renderLazyOverlayErrorFallback(theme, 'Context Timeline', () =>
+								useContextTimelineStore.getState().closePanel()
+							)
+						: null
+				}
+			>
+				{contextTimelineOpen && <ContextTimelinePanel theme={theme} />}
+			</LazyBoundary>
 			{/* --- PERMISSION PROMPT (Claude Code standard mode; portal) --- */}
 			<PermissionPrompt theme={theme} />
 			{/* --- A CAPPELLA VOICE HUD (single, app-wide; Encore-gated) ---
@@ -346,20 +589,44 @@ export function AppShell({
 			    protocol event twice. Renders nothing, and subscribes to nothing,
 			    while the Encore Feature is off. */}
 			<VoiceHud theme={theme} enabled={aCappellaEnabled} />
+			{/* Live voice captions over the workspace; gated on the same flag. */}
+			<VoiceCaptions theme={theme} />
+			{/* Native protocol interactions are opt-in and independent of the current relay. */}
+			<HarnessInteractionPrompt theme={theme} />
 			{/* --- USAGE DATA SCAN PROGRESS (single, app-wide) ---
 			    A version upgrade re-reads all session history once; this shows it
 			    as a modal, then a corner card, instead of a silent stall. */}
 			<StatsIndexingHost theme={theme} />
+			{/* --- CURTAINS ---
+			    The theatre curtain over the whole window (Cmd+K "Curtains", its
+			    hotkey, or maestro-cli curtains). Renders nothing while open. */}
+			<CurtainsHost theme={theme} />
 			{/* --- CONCERTO ---
 			    Cadenzas float over the app; the movement stage lives in its own
 			    resizable window (Alt+C / command palette / hamburger menu). Both stay
 			    MOUNTED while hidden so an interactive panel keeps its state. */}
-			{concertoEnabled && (
-				<>
-					<CadenzaLayer theme={theme} />
-					<ConcertoStageModal theme={theme} />
-				</>
-			)}
+			<LazyBoundary
+				errorFallback={
+					concertoEnabled && hasActiveCadenzas
+						? renderLazyOverlayErrorFallback(theme, 'Cadenza overlay', () =>
+								useCadenzaStore.getState().clearCadenzas()
+							)
+						: null
+				}
+			>
+				{concertoEnabled && <CadenzaLayer theme={theme} />}
+			</LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					concertoEnabled && concertoStageOpen
+						? renderLazyOverlayErrorFallback(theme, 'Concerto Stage', () =>
+								useModalStore.getState().closeModal('concertoStage')
+							)
+						: null
+				}
+			>
+				{concertoEnabled && <ConcertoStageModal theme={theme} />}
+			</LazyBoundary>
 		</div>
 	);
 }

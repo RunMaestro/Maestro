@@ -1,13 +1,14 @@
 /**
  * useInterruptHandler - extracted from App.tsx
  *
- * The desktop Stop: stops every turn the active agent has running, through
+ * The agent-wide Stop: stops every turn the active agent has running, through
  * `interruptTurn()` in `services/turnInterrupt.ts`, the same function the REST
  * route and `maestro-cli interrupt` run. When the signal fails, the user is
  * asked before the turn is force-killed.
  *
- * Also registers the two deps only App owns (synopsis cancel and the gated
- * queue dispatch) with that service, so a remote stop gets them too.
+ * Also registers the deps only App owns (synopsis cancel, the queue dispatch,
+ * and whether this client drains the queue) with that service, so a remote
+ * stop gets them too.
  *
  * PERF: Reads activeSession via getState() at interrupt time so App does not
  * re-render when the active session / session list changes. Non-store deps are
@@ -17,11 +18,8 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { QueuedItem } from '../../types';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
-import {
-	FORCE_KILL_PROMPT,
-	interruptTurn,
-	registerTurnInterruptDeps,
-} from '../../services/turnInterrupt';
+import { interruptTurnFromUI, registerTurnInterruptDeps } from '../../services/turnInterrupt';
+import { useOwnedSideEffectGate } from './internal/useOwnedSessionGate';
 
 // ============================================================================
 // Dependencies interface
@@ -50,11 +48,13 @@ export interface UseInterruptHandlerReturn {
 export function useInterruptHandler(deps: UseInterruptHandlerDeps): UseInterruptHandlerReturn {
 	const depsRef = useRef(deps);
 	depsRef.current = deps;
+	const sideEffectGate = useOwnedSideEffectGate();
 
 	useEffect(() => {
 		registerTurnInterruptDeps({
 			cancelPendingSynopsis: (sessionId) => depsRef.current.cancelPendingSynopsis(sessionId),
 			processQueuedItem: (sessionId, item) => depsRef.current.processQueuedItem(sessionId, item),
+			ownsQueue: (sessionId) => sideEffectGate.current?.(sessionId) ?? true,
 		});
 		return () => registerTurnInterruptDeps(null);
 	}, []);
@@ -62,9 +62,7 @@ export function useInterruptHandler(deps: UseInterruptHandlerDeps): UseInterrupt
 	const handleInterrupt = useCallback(async () => {
 		const activeSession = selectActiveSession(useSessionStore.getState());
 		if (!activeSession) return;
-		await interruptTurn(activeSession.id, {
-			confirmForceKill: () => confirm(FORCE_KILL_PROMPT),
-		});
+		await interruptTurnFromUI(activeSession.id);
 	}, []);
 
 	return { handleInterrupt };

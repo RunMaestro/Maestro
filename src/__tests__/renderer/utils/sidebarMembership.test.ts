@@ -3,8 +3,10 @@ import {
 	sessionMatchesFilter,
 	passesUnreadFilter,
 	collectHiddenGroupIds,
+	countHiddenGroups,
 	resolveHiddenGroupIds,
 	passesHiddenGroupFilter,
+	starredSectionPassesUnreadFilter,
 } from '../../../renderer/utils/sidebarMembership';
 import { createMockSession } from '../../helpers/mockSession';
 import type { Group, Session } from '../../../renderer/types';
@@ -129,6 +131,23 @@ const group = (id: string, overrides: Partial<Group> = {}): Group => ({
 	...overrides,
 });
 
+describe('countHiddenGroups', () => {
+	it('counts only groups that carry their own hidden flag', () => {
+		expect(
+			countHiddenGroups([
+				group('parent', { hidden: true }),
+				group('child', { parentGroupId: 'parent' }),
+				group('other', { hidden: true }),
+				group('shown'),
+			])
+		).toBe(2);
+	});
+
+	it('is zero when nothing is hidden', () => {
+		expect(countHiddenGroups([group('a'), group('b')])).toBe(0);
+	});
+});
+
 describe('collectHiddenGroupIds', () => {
 	it('is empty when nothing is hidden', () => {
 		expect(collectHiddenGroupIds([group('a'), group('b')]).size).toBe(0);
@@ -210,4 +229,20 @@ describe('passesHiddenGroupFilter', () => {
 		expect(passesHiddenGroupFilter(agent({ groupId: 'a' }), new Set(['a']))).toBe(false);
 		expect(passesHiddenGroupFilter(agent({ groupId: 'b' }), new Set(['a']))).toBe(true);
 	});
+});
+
+describe('starredSectionPassesUnreadFilter', () => {
+	it.each([
+		[false, false, true],
+		[false, true, true],
+		[true, false, false],
+		[true, true, true],
+	])(
+		'filter on: %s, keep starred: %s -> drawn: %s',
+		(showUnreadAgentsOnly, showStarredInUnreadFilter, drawn) => {
+			expect(
+				starredSectionPassesUnreadFilter({ showUnreadAgentsOnly, showStarredInUnreadFilter })
+			).toBe(drawn);
+		}
+	);
 });

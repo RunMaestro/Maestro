@@ -1,46 +1,46 @@
+import type { PendingPermissionSnapshot } from '../../../shared/pendingPermissions';
 import type { HeadlessAgentActivity } from '../../../shared/headlessAgentActivity';
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from '../ipc-helpers';
 import type { CallUsage, UsageStats } from '../../../shared/types';
 import type { ParsedQuestion } from '../../permission-relay/types';
-import type { SteeringResultFrame } from '../../../shared/chatSteering';
-import type { ConsultChain } from '../../../shared/consultBudget';
+import type { SteeringResultFrame, SteeringUnavailableReason } from '../../../shared/chatSteering';
+import type { CodexTransport } from '../../../shared/codexTransport';
+import type { ModelRefusal } from '../../../shared/modelRefusal';
+import type {
+	HarnessInteractionRequest,
+	HarnessInteractionResolveResult,
+	HarnessInteractionResponse,
+	HarnessInteractionSettledEvent,
+} from '../../../shared/harness-control/types';
+import type { NativeSessionLaunch } from '../../process-manager/types';
+import type {
+	IpcProcessConfig as ProcessConfig,
+	SessionSshRemoteConfig,
+} from '../../../shared/processConfigTypes';
+import { generateUUID } from '../../../shared/uuid';
 
-/**
- * Configuration for spawning a process
- */
-export interface ProcessConfig {
+export type { ProcessConfig };
+
+/** Local correlation only; ownership still comes from the host's launch receipt. */
+export type ProcessSpawnAttempt = Readonly<{
 	sessionId: string;
+	tabId?: string;
 	toolType: string;
-	cwd: string;
-	command: string;
-	args: string[];
-	prompt?: string;
-	shell?: string;
-	images?: string[]; // Base64 data URLs for images
-	// Agent-specific spawn options (used to build args via agent config)
-	agentSessionId?: string; // For session resume (uses agent's resumeArgs builder)
-	readOnlyMode?: boolean; // For read-only/plan mode (uses agent's readOnlyArgs)
-	sketchRestricted?: boolean; // A Sketch Book restricted turn: read-only with the provider's sketch recipe (restricted-posture.ts)
-	modelId?: string; // For model selection (uses agent's modelArgs builder)
-	yoloMode?: boolean; // For YOLO/full-access mode (uses agent's yoloModeArgs)
-	permissionMode?: 'full' | 'standard' | 'readonly'; // 3-way permission mode (overrides readOnlyMode/yoloMode)
-	// System prompt delivery (separate from user message for token efficiency)
-	appendSystemPrompt?: string; // System prompt to pass via --append-system-prompt or embed in prompt
-	// Stdin-based prompt delivery (Windows workaround for CLI length limits)
-	sendPromptViaStdin?: boolean; // If true, send prompt via stdin as JSON (for stream-json compatible agents)
-	sendPromptViaStdinRaw?: boolean; // If true, send prompt via stdin as raw text (for agents without stream-json)
-	// Stats tracking options
-	querySource?: 'user' | 'auto'; // Whether this query is user-initiated or from Auto Run
-	tabId?: string; // Tab ID for multi-tab tracking
-	// The consult chain this turn runs IN, when another agent's delegation
-	// started it (`maestro-cli dispatch`). See shared/consultBudget.ts.
-	consultChain?: ConsultChain;
-}
+	requestedNativeSessionId?: string;
+	nativeSessionRequestId: string;
+}>;
+
+// Shared by API instances in this preload lifetime, including colliding UUIDs.
+let nativeSessionRequestSequence = 0;
 
 /**
  * Response from spawning a process
  */
 export interface ProcessSpawnResponse {
+	error?: string;
+	pianolaRunId?: string;
+	pianolaQueueReconciled?: boolean;
 	pid: number;
 	success: boolean;
 	sshRemote?: { id: string; name: string; host: string };
@@ -54,11 +54,7 @@ export interface RunCommandConfig {
 	command: string;
 	cwd: string;
 	shell?: string;
-	sessionSshRemoteConfig?: {
-		enabled: boolean;
-		remoteId: string | null;
-		workingDirOverride?: string;
-	};
+	sessionSshRemoteConfig?: SessionSshRemoteConfig;
 }
 
 /**
@@ -67,10 +63,13 @@ export interface RunCommandConfig {
 export interface ActiveProcess {
 	sessionId: string;
 	toolType: string;
+	/** OS PID, or 0 for a Host-owned Relay turn cancelled by session ID. */
 	pid: number;
 	cwd: string;
 	isTerminal: boolean;
 	isBatchMode: boolean;
+	/** Actual transport of this running Codex turn, including exec fallbacks. */
+	codexTransport?: CodexTransport;
 	startTime: number;
 	command?: string;
 	args?: string[];
@@ -86,6 +85,10 @@ export interface ActiveProcess {
 	cueEventType?: string;
 	/** Child processes running inside this process (e.g., commands in a terminal shell) */
 	childProcesses?: Array<{ pid: number; command: string }>;
+	/** With `includeUnsentAnswer`: the answer text main holds until the turn ends. */
+	unsentAnswer?: string;
+	/** With `includeUnsentAnswer`: a durable SSH turn a quit leaves running on its remote. */
+	outlivesQuit?: boolean;
 }
 
 /**
@@ -104,6 +107,13 @@ export interface AgentError {
 		stdout?: string;
 		errorLine?: string;
 	};
+	parsedJson?: unknown;
+	/** The agent's last terminal screen, for the error modal only. */
+	failureScreen?: string;
+	/** Set when the failing process ran over SSH. */
+	sshRemoteId?: string;
+	/** Set when machine sleep cut the turn off (see AgentError.interruption). */
+	interruption?: 'system-sleep';
 }
 
 /**
@@ -151,12 +161,93 @@ export interface SshRemoteInfo {
  * client bridge.
  */
 export function createProcessCoreApi() {
+	const spawnAttemptListeners = new Set<(attempt: ProcessSpawnAttempt) => void>();
+	const pendingSpawns: Array<() => void> = [];
+	let deliveringSpawns = false;
 	return {
 		/**
 		 * Spawn a new process (agent or terminal)
 		 */
-		spawn: (config: ProcessConfig): Promise<ProcessSpawnResponse> =>
-			ipcRenderer.invoke('process:spawn', config),
+		spawn: async (config: ProcessConfig): Promise<ProcessSpawnResponse> => {
+			if (config.toolType === 'terminal') return ipcRenderer.invoke('process:spawn', config);
+			if (!Number.isSafeInteger(++nativeSessionRequestSequence)) {
+				throw new Error('Process spawn request sequence exhausted');
+			}
+			const nativeSessionRequestId = `${generateUUID()}-${nativeSessionRequestSequence}`;
+			// Fast path: when no spawn-attempt listeners are mounted and no queued
+			// delivery is active, skip deep structuredClone(config) since Electron's
+			// ipcRenderer.invoke clones the payload synchronously on entry anyway.
+			if (spawnAttemptListeners.size === 0 && !deliveringSpawns) {
+				return ipcRenderer.invoke('process:spawn', { ...config, nativeSessionRequestId });
+			}
+			// Capture before notifying renderer callbacks, which can change their own
+			// settings or request object. No caller-supplied correlation token survives.
+			let captured: ProcessConfig | undefined;
+			let captureError: unknown;
+			try {
+				captured = structuredClone(config);
+			} catch (error) {
+				captureError = error;
+			}
+			// Even a request with uncloneable payload must fence its predecessor.
+			// The primitive notification can be delivered, but that request never invokes IPC.
+			const source = captured ?? config;
+			const attempt: ProcessSpawnAttempt = Object.freeze({
+				sessionId: source.sessionId,
+				toolType: source.toolType,
+				...(source.tabId === undefined ? {} : { tabId: source.tabId }),
+				...(source.agentSessionId === undefined
+					? {}
+					: { requestedNativeSessionId: source.agentSessionId }),
+				nativeSessionRequestId,
+			});
+			return new Promise<ProcessSpawnResponse>((resolve, reject) => {
+				pendingSpawns.push(() => {
+					try {
+						// Synchronous, before IPC: even a non-Grok successor fences queued IDs.
+						// Unsubscribing during another callback takes effect immediately.
+						let callbackFailure: { error: unknown } | undefined;
+						for (const callback of [...spawnAttemptListeners]) {
+							if (!spawnAttemptListeners.has(callback)) continue;
+							try {
+								callback(attempt);
+							} catch (error) {
+								// Every subscriber must fence even a failed attempt.
+								callbackFailure ??= { error };
+							}
+						}
+						if (callbackFailure) throw callbackFailure.error;
+						if (!captured) throw captureError;
+						// Do not restore a predecessor on rejection/false, or clear on kill/exit.
+						// Only a matching host receipt can establish native ownership, including
+						// a confirmed allocation that drains after cancellation.
+						Promise.resolve(
+							ipcRenderer.invoke('process:spawn', { ...captured, nativeSessionRequestId })
+						).then(resolve, reject);
+					} catch (error) {
+						// A callback or invoke failure rejects only this job, not queued successors.
+						reject(error);
+					}
+				});
+				if (deliveringSpawns) return;
+				deliveringSpawns = true;
+				try {
+					// A reentrant spawn waits only for this synchronous delivery, never for
+					// IPC completion. All listeners see A then B, and IPC uses the same order.
+					while (pendingSpawns.length > 0) pendingSpawns.shift()!();
+				} finally {
+					deliveringSpawns = false;
+				}
+			});
+		},
+
+		/** Local subscription, without replay across renderer reloads or cleanup. */
+		onSpawnAttempt: (callback: (attempt: ProcessSpawnAttempt) => void): (() => void) => {
+			spawnAttemptListeners.add(callback);
+			return () => {
+				spawnAttemptListeners.delete(callback);
+			};
+		},
 
 		/**
 		 * Spawn a terminal tab PTY (convenience wrapper for xterm.js terminal tabs)
@@ -164,6 +255,8 @@ export function createProcessCoreApi() {
 		spawnTerminalTab: (config: {
 			sessionId: string;
 			cwd: string;
+			oneShotCommand?: string;
+			oneShotSshBinding?: string;
 			shell?: string;
 			shellArgs?: string;
 			shellEnvVars?: Record<string, string>;
@@ -176,7 +269,7 @@ export function createProcessCoreApi() {
 				remoteId: string | null;
 				workingDirOverride?: string;
 			};
-		}): Promise<{ pid: number; success: boolean; attached?: boolean }> =>
+		}): Promise<{ pid: number; success: boolean; attached?: boolean; error?: string }> =>
 			ipcRenderer.invoke('process:spawnTerminalTab', config),
 
 		/**
@@ -201,6 +294,13 @@ export function createProcessCoreApi() {
 			ipcRenderer.invoke('process:broadcast-user-input', payload),
 
 		/**
+		 * Tell this Maestro's Federation clients that a tab's transcript grew outside a turn, so they
+		 * read it again (a `/skills` or `/history` run for one of them).
+		 */
+		broadcastTranscriptChanged: (sessionId: string, tabId: string): Promise<void> =>
+			ipcRenderer.invoke('process:broadcast-transcript-changed', sessionId, tabId),
+
+		/**
 		 * Send interrupt signal (Ctrl+C) to a process
 		 */
 		interrupt: (sessionId: string): Promise<boolean> =>
@@ -210,6 +310,9 @@ export function createProcessCoreApi() {
 		 * Kill a process
 		 */
 		kill: (sessionId: string): Promise<boolean> => ipcRenderer.invoke('process:kill', sessionId),
+
+		closeAgent: (agentId: string): Promise<boolean> =>
+			ipcRenderer.invoke('process:closeAgent', agentId),
 
 		/**
 		 * Resize process terminal
@@ -236,16 +339,12 @@ export function createProcessCoreApi() {
 		 */
 		getHeadlessActivity: (): Promise<HeadlessAgentActivity> =>
 			ipcRenderer.invoke('process:getHeadlessActivity'),
-		onHeadlessActivity: (handler: (activity: HeadlessAgentActivity) => void): (() => void) => {
-			const listener = (_event: Electron.IpcRendererEvent, activity: HeadlessAgentActivity) =>
-				handler(activity);
-			ipcRenderer.on('process:headlessActivity', listener);
-			return () => {
-				ipcRenderer.removeListener('process:headlessActivity', listener);
-			};
-		},
+		onHeadlessActivity: (handler: (activity: HeadlessAgentActivity) => void): (() => void) =>
+			subscribeIpc('process:headlessActivity', handler),
 		getActiveProcesses: (options?: {
 			includeChildProcesses?: boolean;
+			includeUnsentAnswer?: boolean;
+			bypassCache?: boolean;
 		}): Promise<ActiveProcess[]> =>
 			options === undefined
 				? ipcRenderer.invoke('process:getActiveProcesses')
@@ -263,35 +362,27 @@ export function createProcessCoreApi() {
 		/**
 		 * Subscribe to process data output
 		 */
-		onData: (callback: (sessionId: string, data: string) => void): (() => void) => {
-			const handler = (_: unknown, sessionId: string, data: string) => callback(sessionId, data);
-			ipcRenderer.on('process:data', handler);
-			return () => ipcRenderer.removeListener('process:data', handler);
-		},
+		onData: (callback: (sessionId: string, data: string) => void): (() => void) =>
+			subscribeIpc('process:data', callback),
 
-		onUserInput: (callback: (payload: ProcessUserInputBroadcast) => void): (() => void) => {
-			const handler = (_: unknown, payload: ProcessUserInputBroadcast) => callback(payload);
-			ipcRenderer.on('process:user-input', handler);
-			return () => ipcRenderer.removeListener('process:user-input', handler);
-		},
+		onUserInput: (callback: (payload: ProcessUserInputBroadcast) => void): (() => void) =>
+			subscribeIpc('process:user-input', callback),
 
 		/**
 		 * Subscribe to process exit events.
 		 * `signal` is present only when the process was killed by a signal.
 		 */
-		onExit: (
-			callback: (sessionId: string, code: number, signal?: number) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, code: number, signal?: number) =>
-				callback(sessionId, code, signal);
-			ipcRenderer.on('process:exit', handler);
-			return () => ipcRenderer.removeListener('process:exit', handler);
-		},
+		onExit: (callback: (sessionId: string, code: number, signal?: number) => void): (() => void) =>
+			subscribeIpc('process:exit', callback),
 
 		/**
 		 * Subscribe to Claude Code permission-relay requests (standard mode).
 		 * The renderer shows a prompt and replies via respondPermission().
 		 */
+		getPendingPermissions: (): Promise<PendingPermissionSnapshot> =>
+			ipcRenderer.invoke('process:getPendingPermissions'),
+		onPendingPermissionsChanged: (callback: (snapshot: PendingPermissionSnapshot) => void) =>
+			subscribeIpc('process:pending-permissions', callback),
 		onPermissionRequest: (
 			callback: (request: {
 				requestId: string;
@@ -305,11 +396,7 @@ export function createProcessCoreApi() {
 				kind?: 'question';
 				questions?: ParsedQuestion[];
 			}) => void
-		): (() => void) => {
-			const handler = (_: unknown, request: Parameters<typeof callback>[0]) => callback(request);
-			ipcRenderer.on('process:permission-request', handler);
-			return () => ipcRenderer.removeListener('process:permission-request', handler);
-		},
+		): (() => void) => subscribeIpc('process:permission-request', callback),
 
 		/**
 		 * Send the user's allow/deny decision for a relayed permission request.
@@ -321,27 +408,71 @@ export function createProcessCoreApi() {
 				| { behavior: 'deny'; message: string }
 		): Promise<boolean> => ipcRenderer.invoke('permission:respond', requestId, decision),
 
+		onHarnessInteractionRequest: (
+			callback: (request: HarnessInteractionRequest) => void
+		): (() => void) => subscribeIpc('process:harness-interaction-request', callback),
+
+		onHarnessInteractionSettled: (
+			callback: (event: HarnessInteractionSettledEvent) => void
+		): (() => void) => subscribeIpc('process:harness-interaction-settled', callback),
+
+		listHarnessInteractions: (): Promise<HarnessInteractionRequest[]> =>
+			ipcRenderer.invoke('harnessControl:listPending'),
+
+		respondHarnessInteraction: (
+			response: HarnessInteractionResponse
+		): Promise<HarnessInteractionResolveResult> =>
+			ipcRenderer.invoke('harnessControl:respond', response),
+
 		/**
-		 * Subscribe to agent session ID events
+		 * Subscribe to agent session ID events. Observed native launch ownership is
+		 * optional; its absence cannot be filled from the current agent settings.
 		 */
-		onSessionId: (callback: (sessionId: string, agentSessionId: string) => void): (() => void) => {
-			const handler = (_: unknown, sessionId: string, agentSessionId: string) =>
-				callback(sessionId, agentSessionId);
-			ipcRenderer.on('process:session-id', handler);
-			return () => ipcRenderer.removeListener('process:session-id', handler);
-		},
+		onSessionId: (
+			callback: (
+				sessionId: string,
+				agentSessionId: string,
+				nativeSessionLaunch?: NativeSessionLaunch,
+				copiedFromSessionId?: string
+			) => void
+		): (() => void) =>
+			subscribeIpc(
+				'process:session-id',
+				(
+					sessionId: string,
+					agentSessionId: string,
+					nativeSessionLaunch?: NativeSessionLaunch,
+					copiedFromSessionId?: string
+				) => {
+					if (nativeSessionLaunch) callback(sessionId, agentSessionId, nativeSessionLaunch);
+					else if (typeof copiedFromSessionId === 'string' && copiedFromSessionId)
+						callback(sessionId, agentSessionId, undefined, copiedFromSessionId);
+					else callback(sessionId, agentSessionId);
+				}
+			),
 
 		/**
 		 * Subscribe to slash commands discovered from agent
 		 */
 		onSlashCommands: (
 			callback: (sessionId: string, slashCommands: string[]) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, slashCommands: string[]) =>
-				callback(sessionId, slashCommands);
-			ipcRenderer.on('process:slash-commands', handler);
-			return () => ipcRenderer.removeListener('process:slash-commands', handler);
+		): (() => void) => subscribeIpc('process:slash-commands', callback),
+
+		/**
+		 * Subscribe to the model the provider reported a turn runs on
+		 */
+		onServedModel: (callback: (sessionId: string, model: string) => void): (() => void) => {
+			const handler = (_: unknown, sessionId: string, model: string) => callback(sessionId, model);
+			ipcRenderer.on('process:served-model', handler);
+			return () => ipcRenderer.removeListener('process:served-model', handler);
 		},
+
+		/**
+		 * Subscribe to turns that ended with the model refusing them. Arrives before
+		 * the turn's agent error (when it has one) and its exit.
+		 */
+		onModelRefusal: (callback: (sessionId: string, refusal: ModelRefusal) => void): (() => void) =>
+			subscribeIpc('process:model-refusal', callback),
 
 		/**
 		 * Subscribe to the transcript-observed outcome of a steer (absorbed, queued,
@@ -349,36 +480,34 @@ export function createProcessCoreApi() {
 		 */
 		onSteeringVerdict: (
 			callback: (sessionId: string, verdict: SteeringResultFrame) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, verdict: SteeringResultFrame) =>
-				callback(sessionId, verdict);
-			ipcRenderer.on('process:steering-verdict', handler);
-			return () => ipcRenderer.removeListener('process:steering-verdict', handler);
-		},
+		): (() => void) => subscribeIpc('process:steering-verdict', callback),
+		/** Actual Codex transport, reported at spawn and after an exec fallback. */
+		onCodexTransport: (
+			callback: (sessionId: string, transport: CodexTransport) => void
+		): (() => void) => subscribeIpc('process:codex-transport', callback),
 
 		/**
 		 * Subscribe to thinking/streaming content chunks from AI agents
 		 * Emitted when agents produce partial text events (isPartial: true)
 		 * Renderer decides whether to display based on tab's showThinking setting
+		 * `answer`: the chunk is also answer text. `retryNotice`: the provider CLI
+		 * says it is reconnecting, which is not model output.
 		 */
-		onThinkingChunk: (callback: (sessionId: string, content: string) => void): (() => void) => {
-			const handler = (_: unknown, sessionId: string, content: string) =>
-				callback(sessionId, content);
-			ipcRenderer.on('process:thinking-chunk', handler);
-			return () => ipcRenderer.removeListener('process:thinking-chunk', handler);
-		},
+		onThinkingChunk: (
+			callback: (
+				sessionId: string,
+				content: string,
+				answer?: boolean,
+				retryNotice?: boolean
+			) => void
+		): (() => void) => subscribeIpc('process:thinking-chunk', callback),
 
 		/**
 		 * Subscribe to tool execution events
 		 */
 		onToolExecution: (
 			callback: (sessionId: string, toolEvent: ToolExecutionEvent) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, toolEvent: ToolExecutionEvent) =>
-				callback(sessionId, toolEvent);
-			ipcRenderer.on('process:tool-execution', handler);
-			return () => ipcRenderer.removeListener('process:tool-execution', handler);
-		},
+		): (() => void) => subscribeIpc('process:tool-execution', callback),
 
 		/**
 		 * Subscribe to SSH remote execution status
@@ -386,12 +515,7 @@ export function createProcessCoreApi() {
 		 */
 		onSshRemote: (
 			callback: (sessionId: string, sshRemote: SshRemoteInfo | null) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, sshRemote: SshRemoteInfo | null) =>
-				callback(sessionId, sshRemote);
-			ipcRenderer.on('process:ssh-remote', handler);
-			return () => ipcRenderer.removeListener('process:ssh-remote', handler);
-		},
+		): (() => void) => subscribeIpc('process:ssh-remote', callback),
 
 		/**
 		 * Subscribe to Claude headless-mode resolution.
@@ -407,70 +531,44 @@ export function createProcessCoreApi() {
 					mode: 'interactive' | 'api';
 					reason: 'auto' | 'limit';
 					configDirKey: string;
+					steeringUnavailable?: SteeringUnavailableReason;
 				}
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				resolution: {
-					mode: 'interactive' | 'api';
-					reason: 'auto' | 'limit';
-					configDirKey: string;
-				}
-			) => callback(sessionId, resolution);
-			ipcRenderer.on('process:claude-mode-resolved', handler);
-			return () => ipcRenderer.removeListener('process:claude-mode-resolved', handler);
-		},
+		): (() => void) => subscribeIpc('process:claude-mode-resolved', callback),
 
 		/**
 		 * Subscribe to stderr from runCommand (separate stream)
 		 */
-		onStderr: (callback: (sessionId: string, data: string) => void): (() => void) => {
-			const handler = (_: unknown, sessionId: string, data: string) => callback(sessionId, data);
-			ipcRenderer.on('process:stderr', handler);
-			return () => ipcRenderer.removeListener('process:stderr', handler);
-		},
+		onStderr: (callback: (sessionId: string, data: string) => void): (() => void) =>
+			subscribeIpc('process:stderr', callback),
 
 		/**
 		 * Subscribe to command exit from runCommand (separate from PTY exit)
 		 */
-		onCommandExit: (callback: (sessionId: string, code: number) => void): (() => void) => {
-			const handler = (_: unknown, sessionId: string, code: number) => callback(sessionId, code);
-			ipcRenderer.on('process:command-exit', handler);
-			return () => ipcRenderer.removeListener('process:command-exit', handler);
-		},
+		onCommandExit: (callback: (sessionId: string, code: number) => void): (() => void) =>
+			subscribeIpc('process:command-exit', callback),
 
 		/**
 		 * Subscribe to usage statistics from AI responses
 		 */
-		onUsage: (callback: (sessionId: string, usageStats: UsageStats) => void): (() => void) => {
-			const handler = (_: unknown, sessionId: string, usageStats: UsageStats) =>
-				callback(sessionId, usageStats);
-			ipcRenderer.on('process:usage', handler);
-			return () => ipcRenderer.removeListener('process:usage', handler);
-		},
+		onUsage: (callback: (sessionId: string, usageStats: UsageStats) => void): (() => void) =>
+			subscribeIpc('process:usage', callback),
+
+		onModelReported: (callback: (sessionId: string, model: string) => void): (() => void) =>
+			subscribeIpc('process:model-reported', callback),
 
 		/**
 		 * Subscribe to one API call's new spend, sent mid-turn (claude-code only).
 		 * A live progress signal; the turn's `onUsage` still reports the whole turn.
 		 */
-		onCallUsage: (callback: (sessionId: string, usage: CallUsage) => void): (() => void) => {
-			const handler = (_: unknown, sessionId: string, usage: CallUsage) =>
-				callback(sessionId, usage);
-			ipcRenderer.on('process:call-usage', handler);
-			return () => ipcRenderer.removeListener('process:call-usage', handler);
-		},
+		onCallUsage: (callback: (sessionId: string, usage: CallUsage) => void): (() => void) =>
+			subscribeIpc('process:call-usage', callback),
 
 		/**
 		 * Subscribe to agent error events (auth expired, token exhaustion, rate limits, etc.)
 		 */
-		onAgentError: (callback: (sessionId: string, error: AgentError) => void): (() => void) => {
-			const handler = (_: unknown, sessionId: string, error: AgentError) =>
-				callback(sessionId, error);
-			ipcRenderer.on('agent:error', handler);
-			return () => ipcRenderer.removeListener('agent:error', handler);
-		},
+		onAgentError: (callback: (sessionId: string, error: AgentError) => void): (() => void) =>
+			subscribeIpc('agent:error', callback),
 
 		/**
 		 * Subscribe to expired-credentials notices raised outside the agent
@@ -484,18 +582,6 @@ export function createProcessCoreApi() {
 				message: string;
 				fromPipeline?: boolean;
 			}) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				payload: {
-					sessionId: string;
-					agentId: string;
-					message: string;
-					fromPipeline?: boolean;
-				}
-			) => callback(payload);
-			ipcRenderer.on('agent:authExpired', handler);
-			return () => ipcRenderer.removeListener('agent:authExpired', handler);
-		},
+		): (() => void) => subscribeIpc('agent:authExpired', callback),
 	};
 }

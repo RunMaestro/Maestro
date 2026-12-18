@@ -24,6 +24,8 @@ import {
 	ScanEye,
 	KeyRound,
 	Gauge,
+	PanelsTopLeft,
+	Cpu,
 	ShieldCheck,
 	ShieldAlert,
 	ShieldX,
@@ -69,6 +71,8 @@ const BUILTIN_ICONS: Record<string, LucideIcon> = {
 	computerHistory: ScanEye,
 	maestroRun: KeyRound,
 	throughputGauge: Gauge,
+	studio: PanelsTopLeft,
+	ompWorkbench: Cpu,
 };
 
 const TRUST_META: Record<

@@ -1,10 +1,11 @@
 import type { MainLogLevel } from '../../shared/logger-types';
+import type { CueBoundaryPresetConfig } from '../../shared/cue/policy-contracts';
 import { describeFilter, matchesFilter } from './cue-filter';
 import { type CueFanInTracker } from './cue-fan-in-tracker';
 import {
 	buildFilteredOutputs,
 	mergeUpstreamForwarded,
-	SOURCE_OUTPUT_MAX_CHARS,
+	resolveSourceOutputMaxChars,
 	type FanInSourceCompletion,
 } from './cue-output-filter';
 import { sliceTailByChars } from './cue-text-utils';
@@ -44,6 +45,7 @@ export interface CueCompletionServiceDeps {
 	) => void;
 	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
 	maxChainDepth: number;
+	getBoundaryPresetConfig?: () => CueBoundaryPresetConfig;
 }
 
 export interface CueCompletionService {
@@ -126,13 +128,6 @@ export function createCueCompletionService(deps: CueCompletionServiceDeps): CueC
 			if (!deps.enabled()) return;
 
 			const chainDepth = completionData?.chainDepth ?? 0;
-			if (chainDepth >= deps.maxChainDepth) {
-				deps.onLog(
-					'error',
-					`[CUE] Max chain depth (${deps.maxChainDepth}) exceeded - aborting to prevent infinite loop`
-				);
-				return;
-			}
 
 			const allSessions = deps.getSessions();
 			const completingSession = allSessions.find((session) => session.id === sessionId);
@@ -140,6 +135,26 @@ export function createCueCompletionService(deps: CueCompletionServiceDeps): CueC
 
 			for (const [ownerSessionId, view] of deps.getSessionConfigs()) {
 				const config = view.config;
+				const presetMaxChainDepth = deps.getBoundaryPresetConfig?.().max_chain_depth;
+				const fallbackMaxChainDepth =
+					typeof presetMaxChainDepth === 'number' &&
+					Number.isFinite(presetMaxChainDepth) &&
+					presetMaxChainDepth >= 1
+						? Math.floor(presetMaxChainDepth)
+						: deps.maxChainDepth;
+				const effectiveMaxChainDepth =
+					typeof config.settings?.max_chain_depth === 'number' &&
+					Number.isFinite(config.settings.max_chain_depth) &&
+					config.settings.max_chain_depth >= 1
+						? Math.floor(config.settings.max_chain_depth)
+						: fallbackMaxChainDepth;
+				if (chainDepth >= effectiveMaxChainDepth) {
+					deps.onLog(
+						'error',
+						`[CUE] Max chain depth (${effectiveMaxChainDepth}) exceeded - aborting to prevent infinite loop`
+					);
+					continue;
+				}
 				for (const sub of config.subscriptions) {
 					if (sub.event !== 'agent.completed' || sub.enabled === false) continue;
 					if (sub.agent_id && sub.agent_id !== ownerSessionId) continue;
@@ -165,12 +180,13 @@ export function createCueCompletionService(deps: CueCompletionServiceDeps): CueC
 
 					if (sources.length === 1) {
 						const rawStdout = completionData?.stdout ?? '';
-						const slicedOutput = sliceTailByChars(rawStdout, SOURCE_OUTPUT_MAX_CHARS);
+						const outputLimit = resolveSourceOutputMaxChars(sub);
+						const slicedOutput = sliceTailByChars(rawStdout, outputLimit);
 						const completion: FanInSourceCompletion = {
 							sessionId,
 							sessionName: completingName,
 							output: slicedOutput,
-							truncated: rawStdout.length > SOURCE_OUTPUT_MAX_CHARS,
+							truncated: rawStdout.length > outputLimit,
 							chainDepth: completionData?.chainDepth ?? 0,
 						};
 						// Honor include_output_from / forward_output_from on single-
@@ -192,6 +208,10 @@ export function createCueCompletionService(deps: CueCompletionServiceDeps): CueC
 						const event = createCueEvent('agent.completed', sub.name, {
 							sourceSession: completingName,
 							sourceSessionId: sessionId,
+							...(completionData?.sourceProcessId
+								? { sourceProcessId: completionData.sourceProcessId }
+								: {}),
+							...(completionData?.sourceTabId ? { sourceTabId: completionData.sourceTabId } : {}),
 							status: completionData?.status ?? 'completed',
 							exitCode: completionData?.exitCode ?? null,
 							durationMs: completionData?.durationMs ?? 0,

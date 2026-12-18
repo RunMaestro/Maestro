@@ -12,6 +12,13 @@ describe('parseWindowCommandRequest', () => {
 		});
 	});
 
+	it('accepts the agent roster with nothing else', () => {
+		expect(parseWindowCommandRequest({ action: 'agent-roster', targetId: 'ignored' })).toEqual({
+			ok: true,
+			request: { action: 'agent-roster' },
+		});
+	});
+
 	it('requires a target and a destination for moves', () => {
 		expect(parseWindowCommandRequest({ action: 'move-group', to: 'new' })).toEqual({
 			ok: false,
@@ -39,6 +46,15 @@ describe('normalizeWindowCommandResult', () => {
 			success: false,
 			error: 'Window command failed',
 		});
+	});
+
+	it('keeps the roster rows it can resolve an agent by, and only their id and name', () => {
+		expect(
+			normalizeWindowCommandResult({
+				success: true,
+				agents: [{ id: 'a', name: 'Lead', cwd: '/private' }, { id: 'b' }, null, 'c', { name: 'x' }],
+			})
+		).toEqual({ success: true, agents: [{ id: 'a', name: 'Lead' }] });
 	});
 
 	it('keeps the known fields of a success', () => {

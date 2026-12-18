@@ -2334,4 +2334,88 @@ describe('cue-github-poller', () => {
 			expect(JSON.stringify(calls)).not.toContain('stale-env-token');
 		});
 	});
+
+	describe('PR #2252 SusFactor comment batch cursor regression', () => {
+		it('does not advance retrigger cursor past comments omitted by SusFactor character budget', async () => {
+			const rows = new Map<string, { lastRevision: string | null; fireCount: number }>();
+			const rowKey = (subId: string, key: string) => `${subId}\u0000${key}`;
+			rows.set(rowKey('session-1:test-sub', 'pr:owner/repo:1'), {
+				lastRevision: '2026-03-01T00:00:00Z',
+				fireCount: 1,
+			});
+
+			mockHasAnyGitHubSeen.mockReturnValue(true);
+			mockIsGitHubItemSeen.mockImplementation((s, k) => rows.has(rowKey(s, k)));
+			mockGetGitHubItemState.mockImplementation((s, k) => rows.get(rowKey(s, k)) ?? null);
+			mockRecordGitHubRetrigger.mockImplementation((s, k, rev) => {
+				const prev = rows.get(rowKey(s, k));
+				rows.set(rowKey(s, k), { lastRevision: rev, fireCount: (prev?.fireCount ?? 0) + 1 });
+			});
+
+			const prSnapshot = {
+				...samplePRs[0],
+				updatedAt: '2026-03-01T00:05:00Z',
+			};
+			// 5 comments of 5,000 chars each = 25,000 chars (> default 20,000 SusFactor budget)
+			const fiveComments = [1, 2, 3, 4, 5].map((n) => ({
+				author: { login: `user${n}` },
+				body: `C${n}-` + 'x'.repeat(4997),
+				createdAt: `2026-03-01T00:0${n}:00Z`,
+				url: `https://github.com/owner/repo/pull/1#issuecomment-${n}`,
+			}));
+
+			mockExecFile.mockImplementation(
+				(
+					cmd: string,
+					args: string[],
+					_opts: unknown,
+					cb: (err: Error | null, stdout: string, stderr: string) => void
+				) => {
+					const key = `${cmd} ${args.join(' ')}`;
+					if (key.includes('--version')) return cb(null, '2.0.0', '');
+					if (key.includes('pr list')) return cb(null, JSON.stringify([prSnapshot]), '');
+					if (key.includes('pr view'))
+						return cb(null, JSON.stringify({ comments: fiveComments }), '');
+					return cb(new Error(`Unexpected command: ${key}`), '', '');
+				}
+			);
+
+			const received: CueEvent[] = [];
+			const config = makeConfig({
+				subscriptionId: 'session-1:test-sub',
+				pollMinutes: 1,
+				retriggerOnComments: true,
+				susfactorEnabled: true,
+				susfactorMaxChars: 20_000,
+				onEvent: (event, onOutcome) => {
+					received.push(event);
+					onOutcome?.('emitted');
+				},
+			});
+
+			const cleanup = createCueGitHubPoller(config);
+			try {
+				// Poll 1: delivers comments 1..4 (20,000 chars) and advances cursor ONLY to comment 4 (00:04), NOT updatedAt (00:05)
+				await vi.advanceTimersByTimeAsync(2100);
+				expect(received).toHaveLength(1);
+				const firstComments = received[0].payload.new_comments as Array<{ body: string }>;
+				expect(firstComments).toHaveLength(4);
+				expect(rows.get(rowKey('session-1:test-sub', 'pr:owner/repo:1'))?.lastRevision).toBe(
+					'2026-03-01T00:04:00Z'
+				);
+
+				// Poll 2: updatedAt (00:05) > lastRevision (00:04) -> delivers omitted comment 5 and advances cursor to 00:05!
+				await vi.advanceTimersByTimeAsync(60_000);
+				expect(received).toHaveLength(2);
+				const secondComments = received[1].payload.new_comments as Array<{ body: string }>;
+				expect(secondComments).toHaveLength(1);
+				expect(secondComments[0].body.startsWith('C5-')).toBe(true);
+				expect(rows.get(rowKey('session-1:test-sub', 'pr:owner/repo:1'))?.lastRevision).toBe(
+					'2026-03-01T00:05:00Z'
+				);
+			} finally {
+				cleanup();
+			}
+		});
+	});
 });

@@ -33,8 +33,6 @@ import {
 	useContext,
 	useEffect,
 	useMemo,
-	useRef,
-	useState,
 	useSyncExternalStore,
 } from 'react';
 import {
@@ -42,32 +40,23 @@ import {
 	DATAVIEW_JS_INDEX_TIMEOUT_MS,
 	DATAVIEW_JS_RUN_TIMEOUT_MS,
 	SANDBOX_TO_GUEST_CHANNEL,
-	SANDBOX_TO_HOST_CHANNEL,
 	dataviewGuestPartition,
 	fromWireValue,
-	parseSandboxMessage,
 	type Literal,
 	type SandboxEvalOutcome,
 	type SandboxGuestMessage,
 } from '../../../../shared/dataview';
-import {
-	createIdleWatchdog,
-	type IdleWatchdog,
-} from '../../../../shared/maestro-lib/control/idle-watchdog';
+import { createIdleWatchdog } from '../../../../shared/maestro-lib/control/idle-watchdog';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
-import { claimDataviewJsGuestSlot } from '../../../services/dataviewJsGuestSlots';
 import { logger } from '../../../utils/logger';
 import type { DataviewDocumentScope } from './DataviewDocumentContext';
 import {
-	ERR_ABORTED,
-	answerGuestRequest,
-	createGuestRequestQueue,
 	dataviewJsGuestFailureText,
 	pushToGuest,
-	useDataviewJsSnapshot,
+	useDataviewJsGuestEvents,
+	useDataviewJsGuestLifecycle,
 	type DataviewJsGuestFailure,
-	type GuestIpcMessageEvent,
-	type GuestLoadFailEvent,
+	type GuestRunBase,
 	type GuestWebviewElement,
 } from './dataviewJsGuestBridge';
 
@@ -143,6 +132,12 @@ export class DataviewJsInlineStore {
 	/** What `expression` shows now: null before its first answer. Stable until it changes. */
 	outcome(expression: string): DataviewJsInlineOutcome | null {
 		return this.entries.get(expression)?.outcome ?? null;
+	}
+
+	/** Whether `expression` shows an answer while a newer evaluation of it is still owed (an index change). */
+	isRefreshing(expression: string): boolean {
+		const entry = this.entries.get(expression);
+		return !!entry && entry.outcome !== null && !entry.halted && entry.wanted > entry.done;
 	}
 
 	get size(): number {
@@ -254,20 +249,12 @@ export function DataviewJsInlineHost({
 	);
 }
 
-interface InlineRun {
-	runId: string;
-	/** The guest the run was sent to. Only it may answer for the run. */
-	guest: GuestWebviewElement;
+interface InlineRun extends GuestRunBase {
 	/** The run's expressions by id, in the order the guest answers them. */
 	order: string[];
 	expressions: Map<string, PendingInlineExpression>;
 	/** Index into `order` of the first expression without an answer. */
 	next: number;
-	/** Answered, failed, timed out, or replaced. Requests are refused after. */
-	settled: boolean;
-	/** The index phase is over (`index.ready` or a first answer): only answers re-arm the watchdog now. */
-	indexed: boolean;
-	watchdog: IdleWatchdog | null;
 }
 
 let runCount = 0;
@@ -292,52 +279,21 @@ function DataviewJsInlineGuest({
 	store: DataviewJsInlineStore;
 }) {
 	const version = useSyncExternalStore(store.subscribe, store.getVersion);
-	const active = store.size > 0;
-	const [hasSlot, setHasSlot] = useState(false);
-	const { snapshot, error: snapshotError, snapshotRef } = useDataviewJsSnapshot(doc, hasSlot);
-	const [guestKey, setGuestKey] = useState(0);
-	const [webview, setWebview] = useState<GuestWebviewElement | null>(null);
-	const [readyGuest, setReadyGuest] = useState<GuestWebviewElement | null>(null);
-	const runRef = useRef<InlineRun | null>(null);
-	const [requests] = useState(createGuestRequestQueue);
-
-	const attachWebview = useCallback((element: HTMLElement | null) => {
-		setWebview(element as GuestWebviewElement | null);
-	}, []);
-
-	// --- A guest slot while any span is registered. The host is never "far": its spans are on screen. ---
-	useEffect(() => {
-		if (!active) return;
-		const claim = claimDataviewJsGuestSlot({
-			onGrant: () => setHasSlot(true),
-			onEvict: () => setHasSlot(false),
-		});
-		claim.setNear(true);
-		return () => {
-			claim.release();
-			setHasSlot(false);
-		};
-	}, [active]);
-
-	/** End a run: stop its watchdog and refuse what it still has waiting in line. Safe to call twice. */
-	const settleRun = useCallback(
-		(run: InlineRun) => {
-			if (run.settled) return;
-			run.settled = true;
-			run.watchdog?.disarm();
-			requests.dropRun(run.runId);
-		},
-		[requests]
-	);
-
-	// No snapshot means no guest (evicted, refused): end the run it was on, so its watchdog cannot blame an
-	// expression for a guest that is gone. Its unanswered expressions stay pending for the next guest.
-	useEffect(() => {
-		if (snapshot) return;
-		const run = runRef.current;
-		if (run) settleRun(run);
-		runRef.current = null;
-	}, [snapshot, settleRun]);
+	const lifecycle = useDataviewJsGuestLifecycle<InlineRun>({ doc, active: store.size > 0 });
+	const {
+		hasSlot,
+		snapshot,
+		snapshotError,
+		snapshotRef,
+		guestKey,
+		setGuestKey,
+		webview,
+		attachWebview,
+		setReadyGuest,
+		ready,
+		runRef,
+		settleRun,
+	} = lifecycle;
 
 	// --- Snapshots: a new one evaluates every span again; a refusal answers every pending span with it. ---
 	useEffect(() => {
@@ -373,7 +329,7 @@ function DataviewJsInlineGuest({
 				store.failPending(problem, true);
 			}
 		},
-		[settleRun, store]
+		[runRef, setGuestKey, setReadyGuest, settleRun, store]
 	);
 
 	/** A fresh wall-clock budget for the expression the run is on, or for the index build before the first. */
@@ -389,40 +345,12 @@ function DataviewJsInlineGuest({
 				},
 			});
 		},
-		[doc.filePath, stopGuest]
-	);
-
-	// --- Guest lifecycle: ready, crash, failed load. ---
-	const ready = webview !== null && readyGuest === webview;
-
-	useEventListener(
-		'dom-ready',
-		() => {
-			if (webview) setReadyGuest(webview);
-		},
-		{ target: webview }
+		[doc.filePath, runRef, stopGuest]
 	);
 
 	useEventListener('render-process-gone', () => stopGuest({ kind: 'crashed' }), {
 		target: webview,
 	});
-
-	useEventListener(
-		'did-fail-load',
-		(event) => {
-			const { errorCode, isMainFrame } = event as GuestLoadFailEvent;
-			if (isMainFrame === false || errorCode === ERR_ABORTED) return;
-			const run = runRef.current;
-			if (run) settleRun(run);
-			runRef.current = null;
-			// The guest stays: a remount here would fail the same way, over and over.
-			store.failPending(
-				{ kind: 'problem', message: dataviewJsGuestFailureText('loadFailed') },
-				true
-			);
-		},
-		{ target: webview }
-	);
 
 	// --- Runs: one at a time, over whatever is pending once the guest and a snapshot are in. ---
 	useEffect(() => {
@@ -455,76 +383,47 @@ function DataviewJsInlineGuest({
 			settleRun(run);
 			runRef.current = null;
 		}
-	}, [ready, webview, snapshot, version, store, armWatchdog, settleRun]);
+	}, [ready, webview, snapshot, version, store, armWatchdog, runRef, settleRun]);
 
-	// The watchdog's timer must not outlive the host.
-	useEffect(
-		() => () => {
-			const run = runRef.current;
-			if (run) settleRun(run);
+	useDataviewJsGuestEvents(lifecycle, {
+		doc,
+		logContext: LOG_CONTEXT,
+		onLoadFailed: () => {
+			// The guest stays: a remount here would fail the same way, over and over.
+			store.failPending(
+				{ kind: 'problem', message: dataviewJsGuestFailureText('loadFailed') },
+				true
+			);
 		},
-		[settleRun]
-	);
-
-	const handleGuestMessage = (guest: GuestWebviewElement, message: SandboxGuestMessage) => {
-		const run = runRef.current;
-		switch (message.type) {
-			case 'eval.result': {
-				if (!run || run.settled || run.guest !== guest || message.runId !== run.runId) return;
-				// The guest answers in order; anything else is not the answer the run waits for.
-				if (message.id !== run.order[run.next]) return;
-				const answered = run.expressions.get(message.id)!;
-				run.indexed = true;
-				run.next += 1;
-				if (run.next >= run.order.length) {
-					settleRun(run);
-					runRef.current = null;
-				} else {
-					armWatchdog(run);
-				}
-				const root = snapshotRef.current?.root ?? '';
-				store.resolve(
-					answered.expression,
-					inlineOutcomeFromGuest(message.outcome, root),
-					answered.ticket
-				);
-				return;
-			}
-			case 'index.ready':
-				if (!run || run.settled || run.indexed || run.guest !== guest) return;
-				if (message.runId !== run.runId) return;
-				run.indexed = true;
+		onIndexReady: (run) => {
+			armWatchdog(run);
+		},
+		onMessage: (
+			guest: GuestWebviewElement,
+			message: SandboxGuestMessage,
+			run: InlineRun | null
+		) => {
+			if (message.type !== 'eval.result') return;
+			if (!run || run.settled || run.guest !== guest || message.runId !== run.runId) return;
+			// The guest answers in order; anything else is not the answer the run waits for.
+			if (message.id !== run.order[run.next]) return;
+			const answered = run.expressions.get(message.id)!;
+			run.indexed = true;
+			run.next += 1;
+			if (run.next >= run.order.length) {
+				settleRun(run);
+				runRef.current = null;
+			} else {
 				armWatchdog(run);
-				return;
-			case 'query.dql':
-			case 'io.load':
-				requests.enqueue(run && !run.settled ? run.runId : null, guest, message.requestId, () =>
-					answerGuestRequest(doc, snapshotRef.current, message)
-				);
-				return;
-			case 'open.link':
-			case 'toggle.task':
-			case 'render.done':
-			case 'render.error':
-				// Inline spans draw nothing in the guest, so nothing there can be clicked or rendered.
-				return;
-		}
-	};
-
-	useEventListener(
-		'ipc-message',
-		(event) => {
-			const { channel, args } = event as GuestIpcMessageEvent;
-			if (channel !== SANDBOX_TO_HOST_CHANNEL || !webview) return;
-			const parsed = parseSandboxMessage(args?.[0], 'guest');
-			if (!parsed.ok) {
-				logger.warn(`Dropped a DataviewJS guest message: ${parsed.reason}`, LOG_CONTEXT);
-				return;
 			}
-			handleGuestMessage(webview, parsed.message);
+			const root = snapshotRef.current?.root ?? '';
+			store.resolve(
+				answered.expression,
+				inlineOutcomeFromGuest(message.outcome, root),
+				answered.ticket
+			);
 		},
-		{ target: webview }
-	);
+	});
 
 	const partition = snapshot ? dataviewGuestPartition(snapshot.root, snapshot.sshRemoteId) : null;
 	const mountGuest = hasSlot && partition !== null;

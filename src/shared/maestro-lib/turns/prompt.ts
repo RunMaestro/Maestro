@@ -12,6 +12,7 @@
 import { assembleMaestroSystemPrompt } from '../../maestroSystemPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../newSessionMessage';
 import type { TemplateSessionInfo } from '../../templateVariables';
+import type { CommandLevels } from '../../customCommandLevels';
 
 /** The rule between two layers of a prompt. */
 export const PROMPT_LAYER_SEPARATOR = '\n\n---\n\n';
@@ -32,6 +33,15 @@ export function appendNudgeMessage(text: string, nudgeMessage?: string): string 
 	return nudgeMessage ? `${text}${PROMPT_LAYER_SEPARATOR}${nudgeMessage}` : text;
 }
 
+/** Resolve the visible message text before adding any agent-only context. */
+export function resolveImageOnlyPrompt<T>(
+	text: string,
+	hasImages: boolean,
+	getDefault: () => T
+): string | T {
+	return hasImages && !text.trim() ? getDefault() : text;
+}
+
 export interface MessagePromptInput {
 	/** The typed text, with the nudge already appended (`appendNudgeMessage`). */
 	text: string;
@@ -42,18 +52,25 @@ export interface MessagePromptInput {
 	agentSessionId?: string | null;
 	newSessionMessage?: string;
 	readOnly: boolean;
+	/**
+	 * Agent-only context ahead of the message (`TurnInput.agentContext`: a released consult's
+	 * replies), as the queue drain puts a queued item's `agentContext` ahead of its text.
+	 */
+	agentContext?: string;
 }
 
 /**
  * The composer's layering of one message:
  *
  * 1. An image-only message becomes the default prompt. The test sees the text AFTER the
- *    nudge, so with a nudge set an image-only message is just the nudge (F5).
+ *    nudge, so with a nudge set an image-only message is just the nudge (F5). Agent-only
+ *    context, when the message carries some, goes in front of that.
  * 2. The first turn of a provider session gets the new-session message in front.
  * 3. A read-only turn gets the plan instruction behind.
  */
 export function buildMessagePrompt(input: MessagePromptInput): string {
-	let prompt = input.hasImages && !input.text.trim() ? input.imageOnlyDefault : input.text;
+	let prompt = resolveImageOnlyPrompt(input.text, input.hasImages, () => input.imageOnlyDefault);
+	if (input.agentContext) prompt = `${input.agentContext}${PROMPT_LAYER_SEPARATOR}${prompt}`;
 	prompt = prependNewSessionMessageOnFirstTurn(
 		prompt,
 		input.newSessionMessage,
@@ -66,11 +83,51 @@ export function buildMessagePrompt(input: MessagePromptInput): string {
 }
 
 /**
+ * Put a turn's agent-only notes behind the prompt (`TurnInput.agentNotes`: a consult is running,
+ * the answer is handed off), as `withMentionTurnNotes()` puts them behind a local turn's prompt,
+ * after its merged context.
+ */
+export function appendAgentNotes(prompt: string, notes?: string): string {
+	return notes ? `${prompt}${PROMPT_LAYER_SEPARATOR}${notes}` : prompt;
+}
+
+/**
+ * A message with its agent-only text laid around it as one prompt: `agentContext` ahead (a released
+ * consult's replies), `agentNotes` behind (the `@mention` notes). What the queue drain and a host
+ * build from a turn's two fields, and what a host too old to take the fields is sent as its text.
+ */
+export function withTurnAgentText(
+	text: string,
+	agentText: { agentContext?: string; agentNotes?: string }
+): string {
+	const ahead = agentText.agentContext
+		? `${agentText.agentContext}${PROMPT_LAYER_SEPARATOR}${text}`
+		: text;
+	return appendAgentNotes(ahead, agentText.agentNotes);
+}
+
+/**
  * Put a tab's pending merged context (merge, Send to Agent, session recovery) in front
  * of the prompt. The caller clears the field: this only builds the text.
  */
 export function prependMergedContext(prompt: string, context?: string): string {
 	return context ? `${context}${PROMPT_LAYER_SEPARATOR}${prompt}` : prompt;
+}
+
+/**
+ * Put a tab's destination-bound `pendingProviderHandoff` context in front of the
+ * prompt when the handoff targets `toolType`. Shared by renderer and main-process
+ * managed-queue verification so both derive the exact same prompt.
+ */
+export function prependProviderHandoff(
+	prompt: string,
+	handoff: { toProvider?: string; context?: string } | null | undefined,
+	toolType: string
+): string {
+	if (!handoff || handoff.toProvider !== toolType || !handoff.context?.trim()) {
+		return prompt;
+	}
+	return prependMergedContext(prompt, handoff.context);
 }
 
 /**
@@ -81,15 +138,19 @@ export function prependMergedContext(prompt: string, context?: string): string {
 export function expandCommandArguments(prompt: string, args?: string): string {
 	if (args) {
 		if (/\$ARGUMENTS/.test(prompt)) {
-			return prompt.replace(/\$ARGUMENTS/g, args);
+			// A callback inserts literal text, including JavaScript replacement tokens such as $&.
+			return prompt.replace(/\$ARGUMENTS/g, () => args);
 		}
 		return `${prompt}\n\n${args}`;
 	}
 	return prompt.replace(/\$ARGUMENTS/g, '');
 }
 
-/** A Maestro command: a name and the prompt it expands to. */
-export interface TurnCommand {
+/**
+ * A Maestro command: a name, the prompt it expands to, and the tier and effort
+ * it runs at (`shared/customCommandLevels.ts`).
+ */
+export interface TurnCommand extends CommandLevels {
 	command: string;
 	description?: string;
 	prompt: string;
@@ -124,6 +185,8 @@ export function resolveSlashCommand(
 			command: custom.command,
 			description: custom.description,
 			prompt: custom.prompt,
+			...(custom.tier ? { tier: custom.tier } : {}),
+			...(custom.effort ? { effort: custom.effort } : {}),
 			args,
 		};
 	}
@@ -166,6 +229,8 @@ export interface SystemPromptContext {
 	gitBranch?: string;
 	/** The agent's history file, when it exists and the agent runs on this machine. */
 	historyFilePath?: string;
+	/** The agent's User Journey file, for `{{AGENT_JOURNEY_PATH}}`. Ignored for SSH. */
+	journeyFilePath?: string;
 	conductorProfile?: string;
 	/** The `maestro-cli.js` script `{{MAESTRO_CLI_PATH}}` names. Absent: the host's default. */
 	maestroCliPath?: string;
@@ -183,8 +248,8 @@ export interface SystemPromptContext {
  * order and the separator, so this cannot drift from the desktop's three builders. Undefined
  * when the template did not load: the turn goes without a system prompt, as on the desktop.
  *
- * Everything read from this machine (branch, history file, Computer History store, MaestroRun
- * launcher) is left out for an SSH agent, whose shell cannot reach it.
+ * Everything read from this machine (branch, history and journey files, Computer History store,
+ * MaestroRun launcher) is left out for an SSH agent, whose shell cannot reach it.
  */
 export function buildAgentSystemPrompt(
 	agent: SystemPromptAgent,
@@ -202,6 +267,7 @@ export function buildAgentSystemPrompt(
 			groupId: agent.groupId,
 			activeTabId,
 			historyFilePath: isSsh ? undefined : context.historyFilePath,
+			journeyFilePath: isSsh ? undefined : context.journeyFilePath,
 			conductorProfile: context.conductorProfile,
 			computerHistoryDir: isSsh ? undefined : context.computerHistoryDir,
 			maestroRunPath: isSsh ? undefined : context.maestroRunPath,
@@ -220,7 +286,7 @@ export function buildAgentSystemPrompt(
  * nothing at all.
  */
 export function buildPluginSectionsSystemPrompt(
-	context: Omit<SystemPromptContext, 'gitBranch' | 'historyFilePath'>
+	context: Omit<SystemPromptContext, 'gitBranch' | 'historyFilePath' | 'journeyFilePath'>
 ): string | undefined {
 	const sections = (context.prompts.pluginSections ?? []).filter((text) => !!text.trim());
 	if (sections.length === 0) return undefined;

@@ -30,22 +30,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import type Database from 'better-sqlite3';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 import { runMigrations, getCurrentVersion } from '../../../main/stats/migrations';
 import { ADD_QUERY_EVENT_TOKEN_COLUMNS } from '../../../main/stats/schema';
 import { INSERT_QUERY_EVENT_SQL } from '../../../main/stats/query-event-insert';
 import { logger } from '../../../main/utils/logger';
 
 /** rc's highest stats migration. Bump alongside a new entry in getMigrations(). */
-const RC_TARGET_VERSION = 20;
+const RC_TARGET_VERSION = 24;
 
 function openDb(): Database.Database {
 	const raw = new DatabaseSync(':memory:');
@@ -201,9 +192,83 @@ describe('runMigrations repairs schema skipped by a cross-branch user_version', 
 		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
 	});
 
-	it('creates local_model_runs for a database stamped v15 without it', () => {
-		// v15 declares isApplied, so if rc ships a different v15 first, an install
-		// stamped 15 by that build still gets this table.
+	it('v14 creates shortcut_usage_by_id and the (start_time, session_id) query index', () => {
+		const db = openDb();
+		runMigrations(db);
+
+		expect(hasTable(db, 'shortcut_usage_by_id')).toBe(true);
+		expect(columnNames(db, 'shortcut_usage_by_id')).toEqual(['date', 'shortcut_id', 'count']);
+		const index = db
+			.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name = ?")
+			.get('idx_query_start_session');
+		expect(index).toBeTruthy();
+	});
+
+	it('recreates shortcut_usage_by_id for a database stamped v14 without it', () => {
+		const db = openDb();
+		runMigrations(db);
+		db.exec('DROP TABLE shortcut_usage_by_id');
+
+		runMigrations(db);
+
+		expect(hasTable(db, 'shortcut_usage_by_id')).toBe(true);
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v14');
+	});
+
+	it("gives an rc database stamped v14 (kind column, no shortcut_usage_by_id) main's v14", () => {
+		// rc first shipped auto_run_sessions.kind as v14, the number main gave
+		// shortcut_usage_by_id. Such a database must get the table by repair, and
+		// v15 must not try to add kind a second time.
+		const db = openDb();
+		runMigrations(db);
+		db.exec('DROP TABLE shortcut_usage_by_id');
+		db.pragma('user_version = 14');
+
+		runMigrations(db);
+
+		expect(hasTable(db, 'shortcut_usage_by_id')).toBe(true);
+		expect(columnNames(db, 'auto_run_sessions')).toContain('kind');
+		expect(logger.warn).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v14');
+		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
+	});
+
+	it('adds auto_run_sessions.kind to a main database at v14', () => {
+		const db = openDb();
+		runMigrations(db);
+		db.exec('ALTER TABLE auto_run_sessions DROP COLUMN kind');
+		db.pragma('user_version = 14');
+
+		runMigrations(db);
+
+		expect(columnNames(db, 'auto_run_sessions')).toContain('kind');
+		expect(logger.warn).not.toHaveBeenCalled();
+		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
+	});
+
+	it("gives an acappella database stamped v22 (kind column, no shortcut_usage_by_id) main's v14", () => {
+		// acappella numbered its Local Models migrations 15-22 on top of kind at
+		// v14, before rc moved kind to v15; they are 17-24 now. Such a database
+		// has every table but shortcut_usage_by_id, which v14 repairs, and the
+		// rest upgrades as usual.
+		const db = openDb();
+		runMigrations(db);
+		db.exec('DROP TABLE shortcut_usage_by_id');
+		db.pragma('user_version = 22');
+
+		runMigrations(db);
+
+		expect(hasTable(db, 'shortcut_usage_by_id')).toBe(true);
+		expect(columnNames(db, 'auto_run_sessions')).toContain('kind');
+		expect(hasTable(db, 'local_model_runs')).toBe(true);
+		expect(logger.warn).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v14');
+		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
+	});
+
+	it('creates local_model_runs for a database stamped v17 without it', () => {
+		// v17 declares isApplied, so if rc ships a different v17 first, an install
+		// stamped 17 by that build still gets this table.
 		const db = crossBranchDb(RC_TARGET_VERSION, { localModelRuns: true });
 		expect(hasTable(db, 'local_model_runs')).toBe(false);
 
@@ -211,22 +276,22 @@ describe('runMigrations repairs schema skipped by a cross-branch user_version', 
 
 		expect(hasTable(db, 'local_model_runs')).toBe(true);
 		expect(logger.warn).toHaveBeenCalledTimes(1);
-		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v15');
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v17');
 	});
 
-	it('creates proxy_requests for a database stamped v16 without it', () => {
-		// v16 declares isApplied for the same reason v15 does.
+	it('creates proxy_requests for a database stamped v18 without it', () => {
+		// v18 declares isApplied for the same reason v17 does.
 		const db = crossBranchDb(RC_TARGET_VERSION, { proxyRequests: true });
 		expect(hasTable(db, 'proxy_requests')).toBe(false);
 
 		runMigrations(db);
 
 		expect(hasTable(db, 'proxy_requests')).toBe(true);
-		// The table is created with every column it has today, so v17 has
+		// The table is created with every column it has today, so v19 has
 		// nothing left to repair.
 		expect(columnNames(db, 'proxy_requests')).toContain('routed_to');
 		expect(logger.warn).toHaveBeenCalledTimes(1);
-		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v16');
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v18');
 	});
 
 	it('gives a fresh proxy_requests table the routed_to column', () => {
@@ -237,8 +302,8 @@ describe('runMigrations repairs schema skipped by a cross-branch user_version', 
 	});
 
 	it('adds routed_to to a proxy_requests table created before the column existed', () => {
-		// A v16 install: the table exists, without the column v17 adds.
-		const db = crossBranchDb(16, { proxyRoutedTo: true });
+		// A v18 install: the table exists, without the column v19 adds.
+		const db = crossBranchDb(18, { proxyRoutedTo: true });
 		expect(columnNames(db, 'proxy_requests')).not.toContain('routed_to');
 
 		runMigrations(db);
@@ -249,8 +314,8 @@ describe('runMigrations repairs schema skipped by a cross-branch user_version', 
 		expect(logger.warn).not.toHaveBeenCalled();
 	});
 
-	it('adds routed_to back to a database stamped v17 without it', () => {
-		// v17 declares isApplied, so a database another branch stamped 17 for a
+	it('adds routed_to back to a database stamped v19 without it', () => {
+		// v19 declares isApplied, so a database another branch stamped 19 for a
 		// different migration still gets the column the insert names.
 		const db = crossBranchDb(RC_TARGET_VERSION, { proxyRoutedTo: true });
 
@@ -258,26 +323,26 @@ describe('runMigrations repairs schema skipped by a cross-branch user_version', 
 
 		expect(columnNames(db, 'proxy_requests')).toContain('routed_to');
 		expect(logger.warn).toHaveBeenCalledTimes(1);
-		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v17');
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v19');
 	});
 
-	it('creates s1_decisions for a database stamped v18 without it', () => {
-		// v18 declares isApplied, so if rc ships a different v18 first, an install
-		// stamped 18 by that build still gets the System One ledger's table.
+	it('creates s1_decisions for a database stamped v20 without it', () => {
+		// v20 declares isApplied, so if rc ships a different v20 first, an install
+		// stamped 20 by that build still gets the System One ledger's table.
 		const db = crossBranchDb(RC_TARGET_VERSION, { s1Decisions: true });
 		expect(hasTable(db, 's1_decisions')).toBe(false);
 
 		runMigrations(db);
 
 		expect(hasTable(db, 's1_decisions')).toBe(true);
-		// The table v18 creates already has v19's columns, so v19 has nothing to repair.
+		// The table v20 creates already has v21's columns, so v21 has nothing to repair.
 		expect(columnNames(db, 's1_decisions')).toEqual(expect.arrayContaining(['tab_id', 'cached']));
 		expect(logger.warn).toHaveBeenCalledTimes(1);
-		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v18');
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v20');
 	});
 
 	it('adds tab_id and cached to an s1_decisions table created before the columns existed', () => {
-		const db = crossBranchDb(18, { s1AgentColumns: true });
+		const db = crossBranchDb(20, { s1AgentColumns: true });
 		expect(columnNames(db, 's1_decisions')).not.toContain('tab_id');
 		db.exec(
 			`INSERT INTO s1_decisions (id, started_at, task_id, engine, question_ids, outcome, latency_ms)
@@ -297,13 +362,54 @@ describe('runMigrations repairs schema skipped by a cross-branch user_version', 
 		expect(logger.warn).not.toHaveBeenCalled();
 	});
 
-	it('adds the s1_decisions agent columns back to a database stamped v19 without them', () => {
+	it('adds the s1_decisions agent columns back to a database stamped v21 without them', () => {
 		const db = crossBranchDb(RC_TARGET_VERSION, { s1AgentColumns: true });
 
 		runMigrations(db);
 
 		expect(columnNames(db, 's1_decisions')).toEqual(expect.arrayContaining(['tab_id', 'cached']));
 		expect(logger.warn).toHaveBeenCalledTimes(1);
-		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v19');
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v21');
+	});
+
+	it("gives a main database stamped v15 (token_speed_hourly, no kind column) rc's v15", () => {
+		// main ships token_speed_hourly as v15, the number rc gave the `kind`
+		// column. Such a database must get `kind` by repair, and v16 must leave the
+		// existing token_speed_hourly table in place.
+		const db = openDb();
+		runMigrations(db);
+		db.exec('ALTER TABLE auto_run_sessions DROP COLUMN kind');
+		db.exec(
+			"INSERT INTO token_speed_hourly (hour_start, agent_type, model, calls, input_tokens, output_tokens, duration_ms) VALUES (0, 'opencode', 'm', 1, 10, 20, 1000)"
+		);
+		db.pragma('user_version = 15');
+
+		runMigrations(db);
+
+		expect(columnNames(db, 'auto_run_sessions')).toContain('kind');
+		expect(logger.warn).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v15');
+		expect(
+			(db.prepare('SELECT COUNT(*) AS n FROM token_speed_hourly').get() as { n: number }).n
+		).toBe(1);
+		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
+	});
+
+	it('gives an acappella database stamped v23 before rc took v16 its token_speed_hourly', () => {
+		// acappella shipped its Local Models migrations as v16-v23 before rc took
+		// v16 for token_speed_hourly; they are v17-v24 now. A database such a build
+		// stamped 23 has every acappella table but not token_speed_hourly, which
+		// the repair pass gives it, and v24 then upgrades as usual.
+		const db = openDb();
+		runMigrations(db);
+		db.exec('DROP TABLE token_speed_hourly');
+		db.pragma('user_version = 23');
+
+		runMigrations(db);
+
+		expect(hasTable(db, 'token_speed_hourly')).toBe(true);
+		expect(logger.warn).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v16');
+		expect(getCurrentVersion(db)).toBe(RC_TARGET_VERSION);
 	});
 });

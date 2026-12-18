@@ -15,9 +15,10 @@
  * {@link loginPtySessionId}.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Copy } from 'lucide-react';
-import { XTerminal, type XTerminalHandle } from './XTerminal';
+import type { XTerminalHandle } from './XTerminal';
+const XTerminal = lazy(() => import('./XTerminal').then((m) => ({ default: m.XTerminal })));
 import { useSettingsStore } from '../stores/settingsStore';
 import { notifyToast } from '../stores/notificationStore';
 import { generateId } from '../utils/ids';
@@ -27,7 +28,7 @@ import { safeClipboardWrite } from '../utils/clipboard';
 import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { logger } from '../utils/logger';
-import type { Theme } from '../types';
+import type { Session, Theme } from '../types';
 
 export type LoginTerminalStatus = 'starting' | 'running' | 'failed' | 'exited';
 
@@ -35,6 +36,36 @@ export interface LoginTerminalSshConfig {
 	enabled: boolean;
 	remoteId: string | null;
 	workingDirOverride?: string;
+}
+
+/**
+ * The SSH target a login or install shell for `session` starts on: the agent's
+ * remote (a hosted agent's host is that remote too), or undefined for a local
+ * agent. Same SSH resolution as a terminal tab, but only paths that are
+ * definitely REMOTE are used: a terminal tab falls back to `session.cwd`, but
+ * this shell exists solely to run one command, it gains nothing from the project
+ * directory, and main turns the override into a `cd` that the remote shell runs
+ * first, so a stale or local-looking path would kill the session before the
+ * command starts. Landing in the remote home directory is always safe.
+ */
+export function loginTerminalSshConfig(
+	session: Pick<Session, 'sessionSshRemoteConfig' | 'sshRemoteId' | 'remoteCwd'>
+): LoginTerminalSshConfig | undefined {
+	if (session.sessionSshRemoteConfig?.enabled) {
+		return {
+			...session.sessionSshRemoteConfig,
+			workingDirOverride:
+				session.sessionSshRemoteConfig.workingDirOverride || session.remoteCwd || undefined,
+		};
+	}
+	if (session.sshRemoteId) {
+		return {
+			enabled: true,
+			remoteId: session.sshRemoteId,
+			workingDirOverride: session.remoteCwd || undefined,
+		};
+	}
+	return undefined;
 }
 
 /** Where and how the login shell is started. Read once, when the shell spawns. */
@@ -121,6 +152,16 @@ export function LoginTerminal({
 	const fontSize = useSettingsStore((s) => s.fontSize);
 
 	const terminalRef = useRef<XTerminalHandle | null>(null);
+	// Track which ptySessionId's lazy XTerminal has mounted and attached its
+	// `process:data` listener before spawning the PTY, so early shell prompt
+	// and login output bytes are never dropped.
+	const [readyPtySessionId, setReadyPtySessionId] = useState<string | null>(null);
+	const readyPtySessionIdRef = useRef<string | null>(null);
+	const handleTerminalReady = useCallback((readyId: string) => {
+		if (readyPtySessionIdRef.current === readyId) return;
+		readyPtySessionIdRef.current = readyId;
+		setReadyPtySessionId(readyId);
+	}, []);
 	// Bumped per spawn so a superseded attempt (StrictMode remount, a new key)
 	// cannot type its login command into a shell that is being replaced.
 	const spawnGenerationRef = useRef(0);
@@ -211,6 +252,10 @@ export function LoginTerminal({
 	const spawnInputsRef = useRef({ commandLine, spawn });
 	spawnInputsRef.current = { commandLine, spawn };
 
+	useEffect(() => {
+		report('starting');
+	}, [ptySessionId, report]);
+
 	// Spawn the login shell, and tear it down when it is replaced or unmounted.
 	//
 	// Spawn and kill live in ONE effect on purpose. Split across two, React's
@@ -220,6 +265,7 @@ export function LoginTerminal({
 	// typed into. The guard is therefore a generation counter that the cleanup
 	// resets, so a remount always ends up with exactly one live shell.
 	useEffect(() => {
+		if (readyPtySessionId !== ptySessionId) return;
 		const { commandLine: command, spawn: inputs } = spawnInputsRef.current;
 		const generation = ++spawnGenerationRef.current;
 		let disposed = false;
@@ -278,7 +324,7 @@ export function LoginTerminal({
 				// Already gone - that is the desired end state either way.
 			});
 		};
-	}, [ptySessionId, flushPendingCommand, report]);
+	}, [ptySessionId, readyPtySessionId, flushPendingCommand, report]);
 
 	// The login shell exiting means the flow is over, one way or the other. A
 	// shell that dies without printing anything (a dropped SSH transport, a
@@ -345,18 +391,24 @@ export function LoginTerminal({
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
 				onClick={handleFocusTerminal}
 			>
-				<XTerminal
-					ref={(handle) => {
-						terminalRef.current = handle;
-					}}
-					sessionId={ptySessionId}
-					theme={theme}
-					fontFamily={fontFamily}
-					fontSize={Math.round(fontSize * 0.85)}
-					// Without a copy handler the terminal's right-click menu never opens,
-					// which left a login screen with no pointer route to its own text.
-					onCopySelection={copyTextWithFlash}
-				/>
+				<Suspense fallback={null}>
+					<XTerminal
+						ref={(handle) => {
+							terminalRef.current = handle;
+							if (handle) {
+								queueMicrotask(() => handleTerminalReady(ptySessionId));
+							}
+						}}
+						onReady={handleTerminalReady}
+						sessionId={ptySessionId}
+						theme={theme}
+						fontFamily={fontFamily}
+						fontSize={Math.round(fontSize * 0.85)}
+						// Without a copy handler the terminal's right-click menu never opens,
+						// which left a login screen with no pointer route to its own text.
+						onCopySelection={copyTextWithFlash}
+					/>
+				</Suspense>
 			</div>
 		</>
 	);

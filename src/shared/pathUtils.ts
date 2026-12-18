@@ -79,6 +79,69 @@ function stripTrailingSeparators(filePath: string): string {
 	return trimmed;
 }
 
+const MISSING_PATH_COMPONENT_CODES = new Set(['ENOENT', 'ENOTDIR']);
+
+function walkRealpathThroughAncestor(startPath: string, strictMissingOnly: boolean): string | null {
+	let current = startPath;
+	const rest: string[] = [];
+	const maxSteps = strictMissingOnly ? 64 : Number.POSITIVE_INFINITY;
+	for (let i = 0; i < maxSteps; i++) {
+		try {
+			const real = fs.realpathSync.native(current);
+			return rest.length > 0 ? path.join(real, ...rest.reverse()) : real;
+		} catch (err) {
+			if (strictMissingOnly) {
+				const code = (err as { code?: unknown } | null)?.code;
+				if (typeof code !== 'string' || !MISSING_PATH_COMPONENT_CODES.has(code)) {
+					return null;
+				}
+				try {
+					fs.lstatSync(current);
+					// An entry exists at `current` (e.g., a dangling symlink or a symlink
+					// whose target traverses a non-directory) yet realpath could not resolve
+					// it. Fail closed instead of climbing past the unresolved entry.
+					return null;
+				} catch (lstatErr) {
+					const lstatCode = (lstatErr as { code?: unknown } | null)?.code;
+					if (typeof lstatCode !== 'string' || !MISSING_PATH_COMPONENT_CODES.has(lstatCode)) {
+						return null;
+					}
+				}
+			}
+			const parent = path.dirname(current);
+			if (parent === current) return null;
+			rest.push(path.basename(current));
+			current = parent;
+		}
+	}
+	return null;
+}
+
+/**
+ * Resolve symlinks through the nearest existing ancestor (sync), so a path that is not created yet resolves
+ * to where it would land. `p` unchanged when nothing on it resolves.
+ *
+ * It calls `fs.realpathSync.native`, never the JS `fs.realpathSync`: only the native one returns the on-disk
+ * case on macOS, where the file system is case-insensitive. The main process's real-path containment
+ * helpers (`src/main/utils/real-path-containment.ts`) and the memory-folder check in
+ * `src/shared/maestro-lib/translation/memory.ts` both judge a path through it.
+ */
+export function realpathThroughAncestor(p: string): string {
+	return walkRealpathThroughAncestor(p, false) ?? p;
+}
+
+/**
+ * Strict variant of {@link realpathThroughAncestor} that normalizes via `path.resolve(p)`
+ * and walks upward ONLY when each unresolved component is confirmed absent (`ENOENT` or
+ * `ENOTDIR` from both `fs.realpathSync.native` and `fs.lstatSync`). Existing entries that
+ * cannot be resolved (such as dangling symlinks or symlinks traversing a non-directory),
+ * inconclusive filesystem errors (`EACCES`, `ELOOP`, `EIO`, etc.), reaching the filesystem
+ * root without resolving, or exceeding the traversal cap fail closed by returning `null`.
+ */
+export function realpathThroughAncestorStrict(p: string): string | null {
+	return walkRealpathThroughAncestor(path.resolve(p), true);
+}
+
 /**
  * Split a version string into its numeric part and optional pre-release suffix.
  *
@@ -332,6 +395,8 @@ export function buildExpandedPath(customPaths?: string[]): string {
 			path.join(appData, 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'cli'),
 			// Codex CLI install location (npm global)
 			path.join(appData, 'npm', 'node_modules', '@openai', 'codex', 'bin'),
+			// Antigravity CLI (agy) install.ps1 / install.cmd location
+			path.join(localAppData, 'agy', 'bin'),
 			// User local programs
 			path.join(localAppData, 'Programs'),
 			path.join(localAppData, 'Microsoft', 'WindowsApps'),
@@ -354,6 +419,7 @@ export function buildExpandedPath(customPaths?: string[]): string {
 			// Scoop package manager
 			path.join(home, 'scoop', 'shims'),
 			path.join(home, 'scoop', 'apps', 'opencode', 'current'),
+			path.join(home, 'scoop', 'apps', 'kilo', 'current'),
 			// Chocolatey
 			path.join(process.env.ChocolateyInstall || 'C:\\ProgramData\\chocolatey', 'bin'),
 			// Go binaries
@@ -380,6 +446,7 @@ export function buildExpandedPath(customPaths?: string[]): string {
 			`${home}/bin`, // User bin directory
 			`${home}/.claude/local`, // Claude local install location
 			`${home}/.opencode/bin`, // OpenCode installer default location
+			`${home}/.kilo/bin`, // Kilo installer default location
 			'/home/linuxbrew/.linuxbrew/bin', // Linuxbrew
 			'/usr/bin',
 			'/bin',

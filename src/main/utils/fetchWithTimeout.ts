@@ -23,6 +23,50 @@
  */
 export const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 
+/** Compose a timeout AbortController with an optional caller signal. */
+function createFetchDeadline(
+	url: string,
+	callerSignal: AbortSignal | null | undefined,
+	timeoutMs: number
+): { signal: AbortSignal; cleanup: () => void } {
+	const controller = new AbortController();
+	const timeoutId = setTimeout(() => {
+		controller.abort(
+			new DOMException(`Request to ${url} timed out after ${timeoutMs}ms`, 'TimeoutError')
+		);
+	}, timeoutMs);
+
+	// AbortSignal.any settles on whichever fires first and forwards its reason,
+	// so a caller cancel stays an AbortError and a timeout stays a TimeoutError.
+	const signal = callerSignal
+		? AbortSignal.any([callerSignal, controller.signal])
+		: controller.signal;
+	return {
+		signal,
+		cleanup: () => clearTimeout(timeoutId),
+	};
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+	if (signal.aborted) {
+		return Promise.reject(signal.reason);
+	}
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = () => reject(signal.reason);
+		signal.addEventListener('abort', onAbort, { once: true });
+		promise.then(
+			(value) => {
+				signal.removeEventListener('abort', onAbort);
+				resolve(value);
+			},
+			(error) => {
+				signal.removeEventListener('abort', onAbort);
+				reject(error);
+			}
+		);
+	});
+}
+
 /**
  * `fetch()` with a request budget.
  *
@@ -38,7 +82,8 @@ export const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
  *
  * The timeout covers the response headers, not the body. A caller that reads
  * a large body with `.json()` or `.text()` can still block after this
- * resolves.
+ * resolves. Use `fetchWithBodyTimeout` when the body read must share the
+ * deadline.
  *
  * @param url - The URL to request
  * @param options - Standard `RequestInit`. Any `signal` here is composed with
@@ -52,25 +97,44 @@ export async function fetchWithTimeout(
 	options: RequestInit = {},
 	timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS
 ): Promise<Response> {
-	const controller = new AbortController();
-	const timeoutId = setTimeout(() => {
-		controller.abort(
-			new DOMException(`Request to ${url} timed out after ${timeoutMs}ms`, 'TimeoutError')
-		);
-	}, timeoutMs);
-
-	// AbortSignal.any settles on whichever fires first and forwards its reason,
-	// so a caller cancel stays an AbortError and a timeout stays a TimeoutError.
-	const signal = options.signal
-		? AbortSignal.any([options.signal, controller.signal])
-		: controller.signal;
-
+	const { signal, cleanup } = createFetchDeadline(url, options.signal, timeoutMs);
 	try {
 		return await fetch(url, { ...options, signal });
 	} finally {
 		// Release the timer as soon as the response lands. Letting it run to
 		// completion would pin the closure for the full budget on every call.
-		clearTimeout(timeoutId);
+		cleanup();
+	}
+}
+
+/**
+ * `fetch()` with a single deadline covering both the response headers and the
+ * body consumption inside `consume(response)`.
+ *
+ * `consume(response)` is raced against the composed abort signal, so a stalled
+ * or streaming body rejects with `TimeoutError` (or the caller's `AbortError`)
+ * at `timeoutMs` even if the underlying `Response` implementation ignores the
+ * signal. The timer and abort listener are released on every settlement path.
+ *
+ * @param url - The URL to request
+ * @param consume - Reads and parses the `Response` within the shared budget
+ * @param options - Standard `RequestInit`. Any `signal` here is composed with
+ *   the timeout rather than replaced.
+ * @param timeoutMs - Total budget in milliseconds for headers plus body
+ * @returns Whatever `consume(response)` resolves to
+ */
+export async function fetchWithBodyTimeout<T>(
+	url: string,
+	consume: (response: Response) => Promise<T>,
+	options: RequestInit = {},
+	timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS
+): Promise<T> {
+	const { signal, cleanup } = createFetchDeadline(url, options.signal, timeoutMs);
+	try {
+		const response = await fetch(url, { ...options, signal });
+		return await raceWithSignal(consume(response), signal);
+	} finally {
+		cleanup();
 	}
 }
 

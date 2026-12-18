@@ -39,7 +39,7 @@ import {
 	type ProviderSwitchTab,
 } from '../../shared/maestro-lib/agents/providerSwap';
 import { MaestroClient, withMaestroClient } from './maestro-client';
-import { readHarnessTierDefaults } from './storage';
+import { readHarnessTierDefaults } from './local-model-settings';
 
 /** Past the router's own timeout, how long the bridge to it may take. */
 export const CLI_ROUTE_BRIDGE_GRACE_MS = 1_000;

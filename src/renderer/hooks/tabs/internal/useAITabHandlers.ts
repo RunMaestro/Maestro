@@ -3,24 +3,25 @@ import { useInlineWizardContext } from '../../../contexts/InlineWizardContext';
 import { useModalStore } from '../../../stores/modalStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import {
-	selectActiveSession,
+	getActiveSession,
+	getSessionById,
+	updateActiveAiTab,
 	updateAiTab,
 	updateSessionWith,
 	useSessionStore,
 } from '../../../stores/sessionStore';
 import { clearLiveDraft } from '../../../utils/liveDraftStore';
 import { logger } from '../../../utils/logger';
-import { persistTabStarred } from '../../../utils/starredSessions';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { closeAiTabInSession } from '../../../services/aiTabClose';
 import { requestDesktopTabCloses } from '../../../services/desktopTabClose';
+import { cycleTabThinkingMode } from '../../../services/tabThinkingMode';
 import { noteDesktopAiTabSelection } from '../../../utils/desktopTabSelectionSync';
 import {
 	aiTabFocusFields,
 	closeTab,
 	addAiTabToUnifiedHistory,
 	createTab,
-	cycleShowThinkingFields,
 	getActiveTab,
 	getInitialRenameValue,
 	getRepairedUnifiedTabOrder,
@@ -35,6 +36,8 @@ import {
 import type { AITabHandlersReturn } from './types';
 import type { ToolType } from '../../../types';
 import { projectTabProvider, resolveTabNativeProvider } from '../../../utils/providerTabSessions';
+import { hostedTargetOf, openHostedTabOrHere } from '../../../services/hostedTurns';
+import { setTabStarred } from '../../../services/tabStar';
 
 /** Manage AI tabs, delegating browser inventory changes to the owning desktop. */
 export function useAITabHandlers(
@@ -46,6 +49,20 @@ export function useAITabHandlers(
 		const { activeSessionId } = useSessionStore.getState();
 		const { defaultSaveToHistory, defaultShowThinking } = useSettingsStore.getState();
 		if (!activeSessionId) return;
+
+		// A hosted agent's AI tabs live on its host: the host makes the tab, and it shows here
+		// at once (`openHostedTabOrHere()`) with the same defaults a local new tab starts with; the
+		// host sync fills it in. With the host down it opens here and is made there later (R15).
+		const activeSession = getActiveSession();
+		if (!isWebDesktop() && hostedTargetOf(activeSession)) {
+			inputRef?.current?.focus();
+			if (activeSession) {
+				void openHostedTabOrHere(activeSession, {
+					fields: { saveToHistory: defaultSaveToHistory, showThinking: defaultShowThinking },
+				});
+			}
+			return;
+		}
 
 		if (isWebDesktop()) {
 			// Focus the composer SYNCHRONOUSLY, inside the tap that asked for the
@@ -132,6 +149,7 @@ export function useAITabHandlers(
 	const performTabClose = useCallback(
 		(tabId: string) => {
 			const { activeSessionId } = useSessionStore.getState();
+			// Closes the tab on a hosted agent's host too (`closeHostedTab()`).
 			closeAiTabInSession(activeSessionId, tabId, endInlineWizard);
 		},
 		[endInlineWizard]
@@ -139,7 +157,7 @@ export function useAITabHandlers(
 
 	const handleTabClose = useCallback(
 		(tabId: string) => {
-			const session = selectActiveSession(useSessionStore.getState());
+			const session = getActiveSession();
 			const tab = session?.aiTabs.find((t) => t.id === tabId);
 
 			if (tab && hasWizardInteraction(tab)) {
@@ -167,8 +185,8 @@ export function useAITabHandlers(
 	// cross-agent @mentions) have no chip, so closing one here would silently
 	// destroy a transcript and its resume id the user was never shown.
 	const performCloseAllTabs = useCallback(() => {
-		const { activeSessionId, sessions } = useSessionStore.getState();
-		const activeSession = sessions.find((s) => s.id === activeSessionId);
+		const { activeSessionId } = useSessionStore.getState();
+		const activeSession = getSessionById(activeSessionId);
 		if (isWebDesktop()) {
 			void requestDesktopTabCloses(
 				activeSessionId,
@@ -224,7 +242,7 @@ export function useAITabHandlers(
 	}, [endInlineWizard]);
 
 	const handleCloseAllTabs = useCallback(() => {
-		const session = selectActiveSession(useSessionStore.getState());
+		const session = getActiveSession();
 		if (!session) return;
 
 		const hasAnyDraft = visibleAiTabs(session.aiTabs).some((tab) => hasDraft(tab));
@@ -239,7 +257,7 @@ export function useAITabHandlers(
 	}, [performCloseAllTabs]);
 
 	const handleRequestTabRename = useCallback((tabId: string) => {
-		const session = selectActiveSession(useSessionStore.getState());
+		const session = getActiveSession();
 		if (!session) return;
 		const tab = session.aiTabs?.find((t) => t.id === tabId);
 		if (tab) {
@@ -292,13 +310,12 @@ export function useAITabHandlers(
 	);
 
 	const handleTabStar = useCallback((tabId: string, starred: boolean) => {
-		const session = selectActiveSession(useSessionStore.getState());
+		const session = getActiveSession();
 		if (!session) return;
 		const tabToStar = session.aiTabs.find((t) => t.id === tabId);
 		if (!tabToStar?.agentSessionId) return;
 
-		persistTabStarred(session, tabToStar, starred);
-		updateAiTab(session.id, tabId, (t) => ({ ...t, starred }));
+		setTabStarred(session.id, tabId, starred);
 	}, []);
 
 	const handleTabMarkUnread = useCallback((tabId: string) => {
@@ -307,45 +324,24 @@ export function useAITabHandlers(
 	}, []);
 
 	const handleToggleTabReadOnlyMode = useCallback(() => {
-		const session = selectActiveSession(useSessionStore.getState());
-		if (!session) return;
-		const currentActiveTab = getActiveTab(session);
-		if (!currentActiveTab) return;
-		updateAiTab(session.id, currentActiveTab.id, (tab) => ({
-			...tab,
-			...toggleReadOnlyModeFields(tab),
-		}));
+		updateActiveAiTab((tab) => ({ ...tab, ...toggleReadOnlyModeFields(tab) }));
 	}, []);
 
 	const handleToggleTabSaveToHistory = useCallback(() => {
-		const session = selectActiveSession(useSessionStore.getState());
-		if (!session) return;
-		const currentActiveTab = getActiveTab(session);
-		if (!currentActiveTab) return;
-		updateAiTab(session.id, currentActiveTab.id, (tab) => ({
-			...tab,
-			saveToHistory: !tab.saveToHistory,
-		}));
+		updateActiveAiTab((tab) => ({ ...tab, saveToHistory: !tab.saveToHistory }));
 	}, []);
 
 	const handleToggleTabShowThinking = useCallback(() => {
-		const session = selectActiveSession(useSessionStore.getState());
+		const session = getActiveSession();
 		if (!session) return;
 		const currentActiveTab = getActiveTab(session);
 		if (!currentActiveTab) return;
-		updateAiTab(session.id, currentActiveTab.id, (tab) => ({
-			...tab,
-			...cycleShowThinkingFields(tab),
-		}));
+		cycleTabThinkingMode(session.id, currentActiveTab.id);
 	}, []);
 
 	const handleToggleTabEnterToSend = useCallback(() => {
-		const session = selectActiveSession(useSessionStore.getState());
-		if (!session) return;
-		const currentActiveTab = getActiveTab(session);
-		if (!currentActiveTab) return;
 		const globalDefault = useSettingsStore.getState().enterToSendAI;
-		updateAiTab(session.id, currentActiveTab.id, (tab) => ({
+		updateActiveAiTab((tab) => ({
 			...tab,
 			enterToSend: !(tab.enterToSend ?? globalDefault),
 		}));

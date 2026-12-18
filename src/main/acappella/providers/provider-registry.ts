@@ -44,6 +44,7 @@ import type { BackgroundAnnouncementSetting } from '../../../shared/acappella/an
 import type { ProviderSlotState } from '../../../shared/acappella/protocol';
 import { normalizeSpeechVocabulary } from '../../../shared/acappella/speech-vocabulary';
 import { normalizeWakePhrase } from '../../../shared/acappella/voice-models';
+import { readDefaultVoiceAgentId } from '../../../shared/acappella/voice-settings-schema';
 import {
 	VOICE_ROUTING_TASK_ID,
 	effectiveBrainProviderId,
@@ -73,6 +74,7 @@ import {
 	SYSTEM_TTS_PROVIDER_ID,
 	VOICE_STUDIO_TTS_PROVIDER_ID,
 	WHISPER_STT_PROVIDER_ID,
+	DICTATION_STT_PROVIDER_ID,
 } from '../../../shared/acappella/provider-catalog';
 import type {
 	BrainProvider,
@@ -111,6 +113,7 @@ import {
 } from '../../../shared/acappella/voice-studio';
 import { ParakeetSttProvider } from './local/parakeet-stt';
 import { WhisperSttProvider } from './local/whisper-stt';
+import { DictationSttProvider } from './local/dictation-stt';
 import { MockBrainProvider, MockSttProvider, MockTtsProvider } from './mock';
 import type { MockProviderOptions } from './mock';
 import { createRealtimePipeline } from './realtime/realtime-session';
@@ -193,6 +196,14 @@ export interface VoiceProviderSettings {
 	sendHoldMs?: number;
 	/** Phrases that mean "send it". Undefined takes the built-in set. */
 	sendPhrases?: string[];
+	/**
+	 * The agent a Conductor request lands on when no agent is clearly meant.
+	 *
+	 * Ahead of the agent on screen: what the user happens to be looking at is a
+	 * weaker signal than an agent they named for exactly this. Undefined keeps the
+	 * on-screen fallback.
+	 */
+	defaultAgentSessionId?: string;
 	/**
 	 * Which microphone to open. Undefined follows the system default.
 	 *
@@ -375,6 +386,14 @@ registerVoiceProvider({
 	label: 'Parakeet (local)',
 	tier: 'local',
 	create: () => new ParakeetSttProvider(),
+});
+
+registerVoiceProvider({
+	role: 'stt',
+	id: DICTATION_STT_PROVIDER_ID,
+	label: 'Local Models Dictation',
+	tier: 'local',
+	create: () => new DictationSttProvider(),
 });
 
 registerVoiceProvider({
@@ -753,7 +772,7 @@ export function migrateLegacyVoiceProviders(store: {
 }): boolean {
 	if (!store.set) return false;
 	const stored = store.get(ACAPPELLA_SETTINGS_KEY, {}) as Record<string, unknown> | undefined;
-	if (!stored || typeof stored !== 'object') return false;
+	if (!stored || typeof stored !== 'object' || Object.keys(stored).length === 0) return false;
 	const version = typeof stored.providersVersion === 'number' ? stored.providersVersion : 0;
 	if (version >= VOICE_PROVIDERS_SETTINGS_VERSION) return false;
 
@@ -877,6 +896,7 @@ export function readVoiceProviderSettings(store: {
 		holdUntilSend: controls.holdUntilSend === true,
 		sendHoldMs: clampSendHoldMs(controls.sendHoldMs),
 		sendPhrases: parseSendPhrases(controls.sendPhrases),
+		defaultAgentSessionId: readDefaultVoiceAgentId(controls.defaultAgentSessionId) ?? undefined,
 		inputDeviceId: asProviderId(audio.inputDeviceId),
 		wakePhrase: asProviderId(controls.wakePhrase),
 		// Always-on listening is consent, so only a literal `true` turns it on.

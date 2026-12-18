@@ -19,6 +19,7 @@ import {
 	SELF_PEER_ERROR,
 	parsePeerAccessWord,
 	parsePeerAgentEdits,
+	parsePeerAgentRows,
 	parsePeerGrantValue,
 	parsePeerGrantWord,
 	peerAccessLabel,
@@ -32,6 +33,7 @@ import {
 	formatPeerAgentsForPrompt,
 } from '../../shared/peerAgents';
 import type { PeerRosterInput, ResolvedPeer } from '../../shared/peerAgents';
+import { DISPATCH_CALLBACK_TURN_RULE } from '../../shared/agentDelegation';
 import type { PeerAccess, PeerAgent } from '../../shared/types';
 
 const R: PeerAccess = { read: true, write: false };
@@ -153,6 +155,38 @@ describe('normalizePeerAgents', () => {
 	});
 });
 
+describe('parsePeerAgentRows', () => {
+	it('reads a whole list the way a form save writes it', () => {
+		expect(
+			parsePeerAgentRows([
+				{ sessionId: ' a ', read: true, write: false, description: ' api ' },
+				{ sessionId: 'b', read: false, write: false },
+			])
+		).toEqual({
+			ok: true,
+			peerAgents: [
+				{ sessionId: 'a', read: true, write: false, description: 'api' },
+				// An exclusion row is kept.
+				{ sessionId: 'b', read: false, write: false },
+			],
+		});
+	});
+
+	it('reads null and an empty list as no rows', () => {
+		expect(parsePeerAgentRows(null)).toEqual({ ok: true, peerAgents: null });
+		expect(parsePeerAgentRows([])).toEqual({ ok: true, peerAgents: null });
+	});
+
+	it('refuses anything else', () => {
+		expect(parsePeerAgentRows({}).ok).toBe(false);
+		expect(parsePeerAgentRows([{ sessionId: 'a', read: 'yes', write: false }]).ok).toBe(false);
+		expect(parsePeerAgentRows([{ sessionId: '', read: true, write: false }]).ok).toBe(false);
+		expect(
+			parsePeerAgentRows([{ sessionId: 'a', read: true, write: false, description: 3 }]).ok
+		).toBe(false);
+	});
+});
+
 describe('peerAccessLabel', () => {
 	it('names each of the four access pairs', () => {
 		expect(peerAccessLabel(RW)).toBe('Consult + Delegate');
@@ -182,9 +216,10 @@ describe('hasPeerGrant', () => {
 		expect(hasPeerGrant({ id: 'me', peerAgents: [{ sessionId: 'a', ...W }] })).toBe(true);
 	});
 
-	it('is true for a group grant or a worktree grant that grants access', () => {
+	it('is true for a group, worktree or all-agents grant that grants access', () => {
 		expect(hasPeerGrant({ id: 'me', groupPeerAccess: R })).toBe(true);
 		expect(hasPeerGrant({ id: 'me', worktreePeerAccess: W })).toBe(true);
+		expect(hasPeerGrant({ id: 'me', allPeerAccess: RW })).toBe(true);
 	});
 
 	it('is false when every source grants nothing', () => {
@@ -194,6 +229,7 @@ describe('hasPeerGrant', () => {
 				peerAgents: [{ sessionId: 'a', ...NONE }],
 				groupPeerAccess: NONE,
 				worktreePeerAccess: NONE,
+				allPeerAccess: NONE,
 			})
 		).toBe(false);
 	});
@@ -220,12 +256,15 @@ describe('resolvePeerRosterForPrompt', () => {
 
 	it('returns undefined, and never reads the agent list, for an agent with no grant', () => {
 		const readAgents = vi.fn(() => fleet);
-		expect(resolvePeerRosterForPrompt({ id: 'me', groupId: 'g1' }, readAgents)).toBeUndefined();
+		expect(
+			resolvePeerRosterForPrompt({ id: 'me', groupId: 'g1' }, readAgents, () => [])
+		).toBeUndefined();
 		// An exclusion with no grant to exclude from is no grant either.
 		expect(
 			resolvePeerRosterForPrompt(
 				{ id: 'me', peerAgents: [{ sessionId: 'a', ...NONE }] },
-				readAgents
+				readAgents,
+				() => []
 			)
 		).toBeUndefined();
 		expect(readAgents).not.toHaveBeenCalled();
@@ -234,13 +273,21 @@ describe('resolvePeerRosterForPrompt', () => {
 	it('reads the agent list once and resolves the roster against it', () => {
 		const me = { id: 'me', groupId: 'g1', groupPeerAccess: RW };
 		const readAgents = vi.fn(() => fleet);
-		expect(resolvePeerRosterForPrompt(me, readAgents)).toEqual(resolvePeerRoster(me, fleet));
+		expect(resolvePeerRosterForPrompt(me, readAgents, () => [])).toEqual(
+			resolvePeerRoster(me, fleet)
+		);
 		expect(readAgents).toHaveBeenCalledTimes(1);
 	});
 
 	it('returns an empty roster, not undefined, when a grant reaches nobody', () => {
 		const me = { id: 'me', peerAgents: [{ sessionId: 'gone', ...R }] };
-		expect(resolvePeerRosterForPrompt(me, () => fleet)).toEqual([]);
+		expect(
+			resolvePeerRosterForPrompt(
+				me,
+				() => fleet,
+				() => []
+			)
+		).toEqual([]);
 	});
 });
 
@@ -328,6 +375,203 @@ describe('resolvePeerRoster', () => {
 			const me = agent('me', 'Me', { worktreePeerAccess: RW });
 			const all = [me, agent('a', 'Alpha'), agent('b', 'Bravo')];
 			expect(resolvePeerRoster(me, all)).toEqual([]);
+		});
+	});
+
+	describe('group lead grants', () => {
+		// Backend (lead Bea) holds two nested groups: API (lead Abe) and DB (no
+		// lead). Frontend (lead Fay) sits beside Backend. Ghost is named lead of
+		// Ops but is not in it, so Ops has no lead.
+		const GROUPS = [
+			{ id: 'backend', name: 'Backend', leadAgentId: 'bea' },
+			{ id: 'api', name: 'API', parentGroupId: 'backend', leadAgentId: 'abe' },
+			{ id: 'db', name: 'DB', parentGroupId: 'backend' },
+			{ id: 'frontend', name: 'Frontend', leadAgentId: 'fay' },
+			{ id: 'ops', name: 'Ops', leadAgentId: 'ghost' },
+		];
+		const fleet = (me: PeerRosterInput) => [
+			me,
+			agent('bea', 'Bea', { groupId: 'backend' }),
+			agent('bob', 'Bob', { groupId: 'backend' }),
+			agent('abe', 'Abe', { groupId: 'api' }),
+			agent('dee', 'Dee', { groupId: 'db' }),
+			agent('fay', 'Fay', { groupId: 'frontend' }),
+			agent('ghost', 'Ghost', { groupId: 'frontend' }),
+		];
+
+		it('reaches the live lead of every group, and no member that is not a lead', () => {
+			const me = agent('me', 'Me', { leadPeerAccess: R });
+			expect(resolvePeerRoster(me, fleet(me), GROUPS)).toEqual([
+				{ sessionId: 'abe', name: 'Abe', read: true, write: false, source: 'lead', leadOf: 'API' },
+				{
+					sessionId: 'bea',
+					name: 'Bea',
+					read: true,
+					write: false,
+					source: 'lead',
+					leadOf: 'Backend',
+				},
+				{
+					sessionId: 'fay',
+					name: 'Fay',
+					read: true,
+					write: false,
+					source: 'lead',
+					leadOf: 'Frontend',
+				},
+			]);
+		});
+
+		it('reaches nobody without the group list', () => {
+			const me = agent('me', 'Me', { leadPeerAccess: R });
+			expect(resolvePeerRoster(me, fleet(me))).toEqual([]);
+		});
+
+		it('reaches the leads of the groups nested directly in its own group', () => {
+			const me = agent('me', 'Me', { groupId: 'backend', subLeadPeerAccess: W });
+			expect(resolvePeerRoster(me, fleet(me), GROUPS)).toEqual([
+				{
+					sessionId: 'abe',
+					name: 'Abe',
+					read: false,
+					write: true,
+					source: 'subLead',
+					leadOf: 'API',
+				},
+			]);
+		});
+
+		it('grants no sub-group leads to an agent in no group', () => {
+			const me = agent('me', 'Me', { subLeadPeerAccess: RW });
+			expect(resolvePeerRoster(me, fleet(me), GROUPS)).toEqual([]);
+		});
+
+		it('keeps the narrower source and unions access where grants overlap', () => {
+			const me = agent('me', 'Me', {
+				groupId: 'backend',
+				groupPeerAccess: R,
+				subLeadPeerAccess: R,
+				leadPeerAccess: W,
+			});
+			expect(resolvePeerRoster(me, fleet(me), GROUPS)).toEqual([
+				{
+					sessionId: 'abe',
+					name: 'Abe',
+					read: true,
+					write: true,
+					source: 'subLead',
+					leadOf: 'API',
+				},
+				{
+					sessionId: 'bea',
+					name: 'Bea',
+					read: true,
+					write: true,
+					source: 'group',
+					leadOf: 'Backend',
+				},
+				{ sessionId: 'bob', name: 'Bob', read: true, write: false, source: 'group' },
+				{
+					sessionId: 'fay',
+					name: 'Fay',
+					read: false,
+					write: true,
+					source: 'lead',
+					leadOf: 'Frontend',
+				},
+			]);
+		});
+
+		it('labels a lead reached through any grant, explicit rows included', () => {
+			const me = agent('me', 'Me', { peerAgents: [{ sessionId: 'fay', ...R }] });
+			expect(resolvePeerRoster(me, fleet(me), GROUPS)).toEqual([
+				{
+					sessionId: 'fay',
+					name: 'Fay',
+					read: true,
+					write: false,
+					source: 'explicit',
+					leadOf: 'Frontend',
+				},
+			]);
+		});
+
+		it('lets an explicit row exclude a lead', () => {
+			const me = agent('me', 'Me', {
+				leadPeerAccess: R,
+				peerAgents: [{ sessionId: 'bea', ...NONE }],
+			});
+			expect(resolvePeerRoster(me, fleet(me), GROUPS).map((p) => p.sessionId)).toEqual([
+				'abe',
+				'fay',
+			]);
+			expect(resolveGrantedPeer(me, fleet(me), 'bea', GROUPS)?.source).toBe('lead');
+		});
+
+		it('counts the lead grants in hasPeerGrant', () => {
+			expect(hasPeerGrant({ id: 'me', leadPeerAccess: R })).toBe(true);
+			expect(hasPeerGrant({ id: 'me', subLeadPeerAccess: W })).toBe(true);
+			expect(hasPeerGrant({ id: 'me', leadPeerAccess: NONE, subLeadPeerAccess: NONE })).toBe(false);
+		});
+	});
+
+	describe('all-agents grant', () => {
+		it('picks up every other agent, in any group or none, and excludes the agent itself', () => {
+			const me = agent('me', 'Me', { groupId: 'g1', allPeerAccess: R });
+			const all = [
+				me,
+				agent('a', 'Alpha', { groupId: 'g1' }),
+				agent('b', 'Bravo', { groupId: 'g2' }),
+				agent('c', 'Charlie'),
+				agent('kid', 'Kid', { parentSessionId: 'someone' }),
+			];
+			expect(resolvePeerRoster(me, all)).toEqual([
+				{ sessionId: 'a', name: 'Alpha', read: true, write: false, source: 'all' },
+				{ sessionId: 'b', name: 'Bravo', read: true, write: false, source: 'all' },
+				{ sessionId: 'c', name: 'Charlie', read: true, write: false, source: 'all' },
+				{ sessionId: 'kid', name: 'Kid', read: true, write: false, source: 'all' },
+			]);
+		});
+
+		it('adds no peer when the grant is present with neither bit set', () => {
+			const me = agent('me', 'Me', { allPeerAccess: NONE });
+			expect(resolvePeerRoster(me, [me, agent('a', 'Alpha')])).toEqual([]);
+		});
+
+		it('unions with a narrower grant and keeps the narrower source', () => {
+			const me = agent('me', 'Me', {
+				groupId: 'g1',
+				parentSessionId: 'parent',
+				groupPeerAccess: R,
+				worktreePeerAccess: R,
+				allPeerAccess: W,
+			});
+			const all = [
+				me,
+				agent('parent', 'Parent'),
+				agent('mate', 'Mate', { groupId: 'g1' }),
+				agent('far', 'Far', { groupId: 'g9' }),
+			];
+			expect(resolvePeerRoster(me, all)).toEqual([
+				{ sessionId: 'far', name: 'Far', read: false, write: true, source: 'all' },
+				{ sessionId: 'mate', name: 'Mate', read: true, write: true, source: 'group' },
+				{ sessionId: 'parent', name: 'Parent', read: true, write: true, source: 'worktree' },
+			]);
+		});
+
+		it('lets an explicit row lower or exclude a peer it covers', () => {
+			const me = agent('me', 'Me', {
+				allPeerAccess: RW,
+				peerAgents: [
+					{ sessionId: 'a', ...R },
+					{ sessionId: 'b', ...NONE },
+				],
+			});
+			const all = [me, agent('a', 'Alpha'), agent('b', 'Bravo'), agent('c', 'Charlie')];
+			expect(resolvePeerRoster(me, all)).toEqual([
+				{ sessionId: 'a', name: 'Alpha', read: true, write: false, source: 'explicit' },
+				{ sessionId: 'c', name: 'Charlie', read: true, write: true, source: 'all' },
+			]);
 		});
 	});
 
@@ -571,6 +815,17 @@ describe('resolveGrantedPeer', () => {
 		expect(resolveGrantedPeer(me, all, 'a')).toMatchObject({ ...RW, source: 'group' });
 	});
 
+	it('names the all-agents grant under an exclusion row for a peer only it reaches', () => {
+		const me = agent('me', 'Me', { allPeerAccess: R, peerAgents: [{ sessionId: 'a', ...NONE }] });
+		expect(resolveGrantedPeer(me, [me, agent('a', 'Alpha')], 'a')).toEqual({
+			sessionId: 'a',
+			name: 'Alpha',
+			read: true,
+			write: false,
+			source: 'all',
+		});
+	});
+
 	it('names the worktree grant for a peer only that grant reaches', () => {
 		const me = agent('me', 'Me', { parentSessionId: 'parent', worktreePeerAccess: W });
 		const all = [me, agent('parent', 'Parent')];
@@ -609,6 +864,9 @@ describe('describePeerConfiguration', () => {
 			rows: [],
 			groupGrant: { on: false, read: false, write: false, access: 'Off' },
 			worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
+			subLeadGrant: { on: false, read: false, write: false, access: 'Off' },
+			leadGrant: { on: false, read: false, write: false, access: 'Off' },
+			allGrant: { on: false, read: false, write: false, access: 'Off' },
 			roster: [],
 		});
 	});
@@ -697,6 +955,16 @@ describe('formatPeerAgentsForPrompt', () => {
 	});
 
 	describe('the table', () => {
+		it('sanitizes advertised specialties and keeps empty cells aligned with caller notes', () => {
+			const block = formatPeerAgentsForPrompt([
+				{ ...peer('a', 'Alpha', R, 'Ask first'), peerDescription: 'Lab | design\nValidation' },
+				peer('b', 'Bravo', RW),
+			]);
+			expect(tableLines(block)[0]).toBe('| Agent | Agent ID | Access | Specialty | Notes |');
+			expect(peerRows(block)[0]).toContain('Lab \\| design Validation | Ask first |');
+			expect(cellsOf(peerRows(block)[1])).toEqual(['Bravo', '`b`', 'Consult + Delegate', '', '']);
+		});
+
 		it('renders three columns when no peer has a description', () => {
 			const block = formatPeerAgentsForPrompt([peer('a', 'Alpha', R), peer('b', 'Bravo', RW)]);
 			const lines = tableLines(block);
@@ -824,6 +1092,23 @@ describe('formatPeerAgentsForPrompt', () => {
 		});
 	});
 
+	describe('Group Leads', () => {
+		it('marks a peer that leads a group in its name cell', () => {
+			const block = formatPeerAgentsForPrompt([{ ...peer('fay', 'Fay', R), leadOf: 'Frontend' }]);
+			expect(block).toContain('Fay (lead of Frontend)');
+			expect(block).toContain("is that group's gateway");
+		});
+
+		it('tells a lead that it leads, and says nothing of leads to anyone else', () => {
+			const lead = formatPeerAgentsForPrompt([peer('bob', 'Bob', RW)], { leadsGroup: 'Backend' });
+			expect(lead).toContain('**You lead Backend.**');
+
+			const member = formatPeerAgentsForPrompt([peer('bob', 'Bob', RW)]);
+			expect(member).not.toContain('You lead');
+			expect(member).not.toContain('lead of');
+		});
+	});
+
 	describe('the how-to', () => {
 		it('teaches only the consult command when every peer is consult-only', () => {
 			const block = formatPeerAgentsForPrompt([peer('a', 'Alpha', R), peer('b', 'Bravo', R)]);
@@ -838,6 +1123,21 @@ describe('formatPeerAgentsForPrompt', () => {
 				'`maestro-cli dispatch <agent-id> "<task>" --new-tab --notify-on-complete <your-agent-id>`'
 			);
 			expect(block).not.toContain('ask <agent-id>');
+		});
+
+		// Regression: a turn that dispatched and then polled for the result waited
+		// on its own callback, which queues behind that very turn.
+		it('tells a delegating agent to end its turn instead of waiting for the callback', () => {
+			const delegateLine = (block: string) =>
+				block.split('\n').find((line) => line.startsWith('- **Delegate**')) ?? '';
+			const line = delegateLine(formatPeerAgentsForPrompt([peer('a', 'Alpha', W)]));
+			expect(line).toContain(DISPATCH_CALLBACK_TURN_RULE);
+			expect(line).toMatch(/new turn, queued until your current turn ends/);
+			expect(line).toMatch(/do not wait, sleep, or poll/);
+			expect(line).not.toMatch(/[\u2013\u2014]/);
+			expect(formatPeerAgentsForPrompt([peer('a', 'Alpha', R)])).not.toContain(
+				DISPATCH_CALLBACK_TURN_RULE
+			);
 		});
 
 		it('teaches both commands when the roster holds both kinds of access', () => {
@@ -1224,5 +1524,112 @@ describe('parsePeerGrantValue', () => {
 		['undefined', undefined],
 	])('refuses %s', (_label, raw) => {
 		expect(parsePeerGrantValue(raw).ok).toBe(false);
+	});
+});
+
+import { prepareQueueRouting, assertQueueRouting } from '../../main/pianola/pianola-queue-routing';
+import type { AgentRecord } from '../../shared/maestro-lib/store/records';
+import type { PianolaQueueItem } from '../../shared/pianola/pianola-dispatch';
+
+const agents: AgentRecord[] = [
+	{
+		id: 'source',
+		name: 'Source',
+		createdAt: 1,
+		toolType: 'codex',
+		groupId: 'team',
+		groupPeerAccess: { read: true, write: false },
+		parentSessionId: 'parent',
+		worktreePeerAccess: { read: false, write: true },
+	},
+	{
+		id: 'a',
+		name: 'PeerA',
+		createdAt: 1,
+		toolType: 'codex',
+		groupId: 'team',
+		parentSessionId: 'parent',
+	},
+	{ id: 'b', name: 'PeerB', createdAt: 1, toolType: 'codex', groupId: 'nested-team' },
+];
+const item: PianolaQueueItem = {
+	id: 'item',
+	timestamp: 1,
+	type: 'message',
+	text: 'Check @PeerA',
+	tabId: 'tab',
+	pendingAdmissionId: 'dispatch',
+	crossAgentMention: true,
+};
+
+describe('ported native peer roster and managed routing', () => {
+	it('unions group and worktree access, with explicit rows replacing both bits', () => {
+		expect(resolvePeerRoster(agents[0], agents)).toMatchObject([
+			{ sessionId: 'a', read: true, write: true, source: 'group' },
+		]);
+		expect(
+			resolvePeerRoster(
+				{ ...agents[0], peerAgents: [{ sessionId: 'a', read: false, write: false }] },
+				agents
+			)
+		).toEqual([]);
+		expect(
+			resolvePeerRoster(
+				{ ...agents[0], peerAgents: [{ sessionId: 'a', read: true, write: false }] },
+				agents
+			)
+		).toMatchObject([{ sessionId: 'a', read: true, write: false, source: 'explicit' }]);
+	});
+
+	it('does not infer grants from same names, nested groups, missing agents or self rows', () => {
+		expect(
+			resolvePeerRoster(
+				{
+					id: 'source',
+					peerAgents: [
+						{ sessionId: 'source', read: true, write: true },
+						{ sessionId: 'missing', read: true, write: true },
+					],
+				},
+				agents
+			)
+		).toEqual([]);
+		expect(resolvePeerRoster(agents[0], agents).some((p) => p.sessionId === 'b')).toBe(false);
+	});
+
+	it('pins consult and handoff to separate read/write rights and stable step IDs', () => {
+		const native = { agents, groups: [] };
+		const consult = prepareQueueRouting(item, 'source', native)!;
+		expect(consult.steps.map((s) => s.kind)).toEqual(['consult', 'local']);
+		expect(() => assertQueueRouting(consult, item, 'source', native)).not.toThrow();
+		const readOnly = {
+			agents: [{ ...agents[0], worktreePeerAccess: undefined }, ...agents.slice(1)],
+			groups: [],
+		};
+		expect(() =>
+			prepareQueueRouting({ ...item, mentionRouting: 'handoff' }, 'source', readOnly)
+		).toThrow('PeerDenied');
+		const handoff = prepareQueueRouting({ ...item, mentionRouting: 'handoff' }, 'source', native)!;
+		expect(handoff.steps.map((s) => s.kind)).toEqual(['handoff', 'local']);
+	});
+
+	it('blocks renamed, deleted, replaced, ambiguously named and newly retargeted recipients', () => {
+		const pinned = prepareQueueRouting(item, 'source', { agents, groups: [] })!;
+		for (const roster of [
+			agents.filter((a) => a.id !== 'a'),
+			[agents[0], { ...agents[1], name: 'Renamed' }],
+			[agents[0], { ...agents[1], createdAt: 2 }],
+			[agents[0], { ...agents[1], id: 'replacement' }],
+		]) {
+			expect(() =>
+				assertQueueRouting(pinned, item, 'source', { agents: roster, groups: [] })
+			).toThrow();
+		}
+		expect(() =>
+			prepareQueueRouting(item, 'source', {
+				agents: [...agents, { ...agents[1], id: 'duplicate' }],
+				groups: [],
+			})
+		).toThrow('Ambiguous');
 	});
 });

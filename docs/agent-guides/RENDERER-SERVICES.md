@@ -33,6 +33,18 @@ React Components
 
 ## Service Files
 
+### browserTabs.ts
+
+`openBrowserTabAt(url, { title }?)` opens and activates a new browser tab in the
+current session without requesting DOM focus. It leaves any active tiled group
+and inserts the tab after the active tab in the unified order. Empty URLs and
+missing active sessions are no-ops. Call it directly from modals or other services;
+`useBrowserTabHandlers` delegates to the same implementation. The native path
+returns the created tab synchronously; web desktop returns a promise for the
+host-created tab (or `undefined` on failure). Consumers that reuse the opened
+tab must handle both paths. `openBrowserTab` also accepts creation options and
+an address-focus flag for the new-tab action.
+
 ### ipcWrapper.ts (~180 lines)
 
 Central utility for wrapping IPC calls with standardized error handling.
@@ -62,7 +74,7 @@ Two overloaded option interfaces enforce mutual exclusivity:
 
 Git operations service. Every method takes an optional `sshRemoteId` parameter for remote execution.
 
-All methods use `createIpcMethod` with `defaultValue` (swallow mode):
+Read methods generally use `createIpcMethod` with `defaultValue` (swallow mode):
 
 - `isRepo(cwd, sshRemoteId?)` - Returns `false` on error
 - `getStatus(cwd, sshRemoteId?)` - Parallel fetches status + branch, parses porcelain format via `parseGitStatusPorcelain` from shared utils
@@ -71,6 +83,11 @@ All methods use `createIpcMethod` with `defaultValue` (swallow mode):
 - `getRemoteBrowserUrl(cwd, sshRemoteId?)` - Converts remote URL to browser-friendly URL
 - `getBranches(cwd, sshRemoteId?)` - Deduplicated local + remote branches
 - `getTags(cwd, sshRemoteId?)` - All tags
+- `getReviewDiff(cwd, sshRemoteId?)` - Studio's combined staged, unstaged, and untracked diff; throws on read failure rather than displaying a false clean tree
+- `stage(cwd, paths, sshRemoteId?)`, `unstage(...)`, `revert(...)` - Repository-relative path mutations; IPC failures throw, Git failures return `{ success: false, error }`
+- `commitAll(cwd, message, sshRemoteId?)` - Stages and commits every pending change; a clean tree returns `committed: false`
+
+Path mutations and commits share `src/main/services/gitActions.ts` with `maestro-cli git`. Revert restores HEAD-tracked files, removes selected new index entries, and cleans only selected untracked files. Callers must explicitly confirm that staged and working changes are discarded and new files deleted.
 
 Exported as `gitService` object (not a class).
 
@@ -280,12 +297,12 @@ The wire path is `cross_agent_ask` (WS) -> `handleCrossAgentAsk` -> the `consult
 
 Everything that asks an agent a question without a user typing it - the CLI's `dispatch --queue`, a snooze's wake prompt - builds its queue item here.
 
-- `buildQueuedMessageItem({ session, tab, text, images? })` - the `QueuedItem` a message becomes, exactly as the composer builds it.
-- `enqueuePromptForTab({ sessionId, tabId, text, images? })` - resolve both from the store and append to the tail of `session.executionQueue`. Returns the item, or `null` when the agent is gone or has no AI tab.
+- `buildQueuedMessageItem({ session, tab, text, images?, planMentions?, designPickPageText? })` - the `QueuedItem` a message becomes, exactly as the composer builds it. Pass `designPickPageText` (from `expandDesignPicks().pageText`) when `text` has Design Mode chips expanded into it: it is stamped on the item and kept out of `@mention` planning.
+- `enqueuePromptForTab({ sessionId, tabId, text, images?, planMentions? })` - resolve both from the store and append to the tail of `session.executionQueue`. Returns the item, or `null` when the agent is gone or has no AI tab.
 
 **Queue it, do not spawn it.** The queue solves the timing problem for free: `useQueueProcessing` drains an idle agent on its next render and a busy one when its turn finishes, so no caller re-implements "is the agent free?", and nothing has to reach for the spawn config. It also re-resolves the target at DRAIN time through `resolveQueuedItemTarget`, which is what makes this safe to call in the same tick as the store write that created the tab. The alternative - dispatching the `maestro:remoteCommand` event - reads a render-time `sessionsRef`, so a prompt fired before React re-rendered finds a stale session and is dropped.
 
-Three fields are easy to omit and each has a visible cost. `tabName` is the label a queued item falls back to once its tab is closed. `readOnlyMode` is what lets the item bypass the parallel-execution guard. `turnSettings` (from `captureQueuedTurnSettings`) freezes the model and effort at queue time, so a queue that drains after the user switches models still runs - and is labeled - with what was selected when it was queued. The `@mention` flags are STAMPED here and fired by `agentStore.processQueuedItem` at drain time, per the contract above; this module plans, it never consults.
+Three fields are easy to omit and each has a visible cost. `tabName` is the label a queued item falls back to once its tab is closed. `readOnlyMode` is what lets the item bypass the parallel-execution guard. `turnSettings` (from `captureQueuedTurnSettings`) freezes the model and effort at queue time, so a queue that drains after the user switches models still runs - and is labeled - with what was selected when it was queued. The `@mention` flags are STAMPED here and fired by `agentStore.processQueuedItem` at drain time, per the contract above; this module plans, it never consults. `planMentions: false` skips the planning for text that is not the user's own words (a Design Mode pick carries the page's text and HTML): the drain fires only an item that carries the flag, so such an item can never consult another agent.
 
 Module-level functions, not a hook: the callers are a 15s sweep timer and an IPC listener, both outside React. `useRemoteIntegration`'s `dispatch --queue` path hand-rolled this item and had already drifted - a `agentSessionId.split('-')[0]` tab label instead of `getTabDisplayName`, and no `turnSettings` capture at all.
 
@@ -299,6 +316,17 @@ The one Stop. The desktop Stop pill (`useInterruptHandler`), the REST route `POS
 - A failed signal on the primary target: `confirmForceKill` (desktop only) escalates to a kill; without it the result is `SIGNAL_FAILED` and the store is not touched.
 
 `cancelPendingSynopsis` and the side-effect-gated `processQueuedItem` live in hooks, so `useInterruptHandler` registers them with `registerTurnInterruptDeps()`. Unregistered (tests, first render), a stop skips the synopsis cancel and leaves the queue alone; the exit listener drains it.
+
+### draftMessages.ts - the unsent drafts across agents
+
+The Draft Messages review (Cmd+K -> "Send All Draft Messages") and `maestro-cli drafts` both call this module.
+
+- `collectDraftMessages(sessions, sessionId?)` - every sendable draft, agent order then tab order, as `DraftMessageSummary` (`src/shared/draftCommands.ts`).
+- `sendDraftMessages(tabIds, sessionId?)` / `deleteDraftMessages(tabIds, sessionId?)` - act on the named tabs, read from the live store at call time; tabs with no sendable draft come back in `missing`.
+- `editDraftMessage(tabId, text, sessionId?)` - replace the text, keep the images and chips.
+- `runRemoteDraftCommand(request)` - the CLI's far end, through the same four.
+
+A draft is `hasDraft()` minus shell and AI-command drafts, wizard tabs, hidden tabs, and Maestro's own commands (`parseMaestroBuiltinCommand()`). Sending builds the item the composer would (`buildQueuedMessageItem()`: chips expanded, a slash command queued as that command) and appends it to the agent's queue, handing it to the host when the agent is hosted (`handQueuedItemToHost()`), per `queuedPrompt.ts` above: queue it, do not spawn it. The tab the composer drafts for is read and written through `composerInputStore`, or the textarea would show (and later flush back) the old text.
 
 ### snoozeWakePrompt.ts - run a snooze's prompt when its tab returns
 
@@ -476,6 +504,9 @@ Manages compacting a single conversation context to reduce context window usage.
 - `canSummarize(contextUsage, logs?)` - Triple-fallback eligibility check (context %, token estimate, log count)
 - `cancelSummarization()` - Calls `window.maestro.context.cancelGrooming()`
 - `formatCompactedTabName(originalName)` - Generates "Name Compacted YYYY-MM-DD"
+- `buildContinuityDigest(logs, options?)` - Evidence digest of a tab's logs (objective, the user's constraints, pending work, verified results, unresolved failures, unknowns, source references), built without a model by `buildContextDigest()` in `src/shared/contextDigest.ts`. Pure: starts no turn and is sent nowhere by this method
+- `previewContinuity(input)` - The continuity preview of ONE tab: its digest behind the gates that decide what may enter it (the tab asked about, a conversation of this agent, a History synopsis that provably belongs to it). Pure like `buildContinuityDigest`; reached only through `useSummarizeAndContinue().previewContinuity()`, never by summarizing, merging or sending. See the canonical entry in `CANONICAL-UTILITIES.md`
+- `readContinuityHistory(session)` - The agent's newest 300 interactive History entries, through the read the History panel uses. Resolves `null` (and logs a warning) when the read fails; the preview then says History was not read
 
 **Chunked summarization:**
 Large contexts (>50k tokens) are split into chunks, each summarized separately, then combined. If the combined result exceeds `TARGET_COMPACTED_TOKENS`, up to 3 consolidation passes aggressively reduce it.
@@ -742,9 +773,6 @@ Comprehensive accessibility color system based on Wong's palette (Nature Methods
 
 **Helper functions:**
 
-- `getColorBlindAgentColor(index)` - Wrapping index lookup
-- `getColorBlindHeatmapColor(intensity)` - Clamped 0-4 lookup
-- `getColorBlindPattern(index)` - Wrapping pattern lookup
 - `getColorBlindExtensionColor(extension, isLightTheme)` - Maps file extensions to category colors (TS/JS, markdown, config, CSS, HTML, Python, Rust, Go, shell, images, Java, C/C++, Ruby, SQL, PDF)
 
 Used extensively by UsageDashboard charts and SymphonyModal.

@@ -1,4 +1,5 @@
-import { lazy, Suspense, memo, useCallback, useMemo } from 'react';
+import { lazy, memo, useCallback, useMemo } from 'react';
+import { LazyBoundary } from '../LazyBoundary';
 import type {
 	Theme,
 	Session,
@@ -11,17 +12,18 @@ import type {
 	LeaderboardRegistration,
 } from '../../types';
 
-// Info/Display Modal Components
-import { AboutModal } from '../AboutModal';
-import { FeedbackModal } from '../FeedbackModal';
-import { ShortcutsHelpModal } from '../ShortcutsHelpModal';
-import { UpdateCheckModal } from '../UpdateCheckModal';
-import {
-	getModalActions,
-	selectModalData,
-	selectModalOpen,
-	useModalStore,
-} from '../../stores/modalStore';
+// Info/Display Modal Components (lazy-loaded on demand)
+const AboutModal = lazy(() => import('../AboutModal').then((m) => ({ default: m.AboutModal })));
+const FeedbackModal = lazy(() =>
+	import('../FeedbackModal').then((m) => ({ default: m.FeedbackModal }))
+);
+const ShortcutsHelpModal = lazy(() =>
+	import('../ShortcutsHelpModal').then((m) => ({ default: m.ShortcutsHelpModal }))
+);
+const UpdateCheckModal = lazy(() =>
+	import('../UpdateCheckModal').then((m) => ({ default: m.UpdateCheckModal }))
+);
+import { selectModalData, selectModalOpen, useModalStore } from '../../stores/modalStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
 
@@ -171,52 +173,62 @@ export const AppInfoModals = memo(function AppInfoModals({
 		<>
 			{/* --- SHORTCUTS HELP MODAL --- */}
 			{shortcutsHelpOpen && (
-				<ShortcutsHelpModal
-					theme={theme}
-					shortcuts={shortcuts}
-					tabShortcuts={tabShortcuts}
-					onClose={onCloseShortcutsHelp}
-					hasNoAgents={hasNoAgents}
-					keyboardMasteryStats={keyboardMasteryStats}
-					onOpenShortcutSettings={() => {
-						// Close the overlay first: Settings opens on top of it otherwise,
-						// leaving the user to dismiss two surfaces to get back to work.
-						onCloseShortcutsHelp();
-						getModalActions().openSettings('shortcuts');
-					}}
-				/>
+				<LazyBoundary>
+					<ShortcutsHelpModal
+						theme={theme}
+						shortcuts={shortcuts}
+						tabShortcuts={tabShortcuts}
+						onClose={onCloseShortcutsHelp}
+						hasNoAgents={hasNoAgents}
+						keyboardMasteryStats={keyboardMasteryStats}
+						onOpenShortcutSettings={() => {
+							// Close the overlay first: Settings opens on top of it otherwise,
+							// leaving the user to dismiss two surfaces to get back to work.
+							onCloseShortcutsHelp();
+							useModalStore.getState().openModal('settings', { tab: 'shortcuts' });
+						}}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- ABOUT MODAL --- */}
 			{aboutModalOpen && (
-				<AboutModal
-					theme={theme}
-					autoRunStats={autoRunStats}
-					usageStats={usageStats}
-					handsOnTimeMs={handsOnTimeMs}
-					onClose={onCloseAboutModal}
-					onOpenLeaderboardRegistration={onOpenLeaderboardRegistration}
-					isLeaderboardRegistered={isLeaderboardRegistered}
-					leaderboardRegistration={leaderboardRegistration}
-				/>
+				<LazyBoundary>
+					<AboutModal
+						theme={theme}
+						autoRunStats={autoRunStats}
+						usageStats={usageStats}
+						handsOnTimeMs={handsOnTimeMs}
+						onClose={onCloseAboutModal}
+						onOpenLeaderboardRegistration={onOpenLeaderboardRegistration}
+						isLeaderboardRegistered={isLeaderboardRegistered}
+						leaderboardRegistration={leaderboardRegistration}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- FEEDBACK MODAL --- */}
 			{feedbackModalOpen && (
-				<FeedbackModal
-					theme={theme}
-					sessions={liveSessions}
-					onClose={onCloseFeedbackModal}
-					onSwitchToSession={onSwitchToSession}
-				/>
+				<LazyBoundary>
+					<FeedbackModal
+						theme={theme}
+						sessions={liveSessions}
+						onClose={onCloseFeedbackModal}
+						onSwitchToSession={onSwitchToSession}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- UPDATE CHECK MODAL --- */}
-			{updateCheckModalOpen && <UpdateCheckModal theme={theme} onClose={onCloseUpdateCheckModal} />}
+			{updateCheckModalOpen && (
+				<LazyBoundary>
+					<UpdateCheckModal theme={theme} onClose={onCloseUpdateCheckModal} />
+				</LazyBoundary>
+			)}
 
 			{/* --- PROCESS MONITOR (lazy-loaded) --- */}
 			{processMonitorOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<ProcessMonitor
 						theme={theme}
 						sessions={liveSessions}
@@ -226,12 +238,12 @@ export const AppInfoModals = memo(function AppInfoModals({
 						onNavigateToSession={onNavigateToSession}
 						onNavigateToGroupChat={onNavigateToGroupChat}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- USAGE DASHBOARD MODAL (lazy-loaded) --- */}
 			{usageDashboardOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<UsageDashboardModal
 						isOpen={usageDashboardOpen}
 						onClose={onCloseUsageDashboard}
@@ -244,30 +256,30 @@ export const AppInfoModals = memo(function AppInfoModals({
 						handsOnTimeMs={handsOnTimeMs}
 						leaderboardRegistration={leaderboardRegistration}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- DELEGATION GRAPH MODAL (lazy-loaded) --- */}
 			{delegationGraphOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<DelegationGraphModal
 						theme={theme}
 						onClose={closeDelegationGraph}
 						scope={delegationGraphData?.scope}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- AGENTRUN DASHBOARD MODAL (lazy-loaded) --- */}
 			{agentRunDashboardOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<AgentRunDashboardModal
 						isOpen={agentRunDashboardOpen}
 						onClose={onCloseAgentRunDashboard}
 						theme={theme}
 						onNavigateToSession={onNavigateToSession}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 		</>
 	);

@@ -1,5 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ipcRenderer } from 'electron';
+import { createWebApi } from '../../../main/preload/web';
+import { handleBridgeInvoke } from '../../../main/web-server/handlers/bridgeHandlers';
+import { BridgeTransportError, WEB_BRIDGE_STATE_EVENT } from '../../../shared/bridgeError';
 import {
+	CLOSE_NOT_SENT_MESSAGE,
+	CLOSE_RECONNECT_WAIT_MS,
 	requestDesktopTabClose,
 	requestDesktopTabCloses,
 	reopenDesktopTabIfNeeded,
@@ -28,12 +34,23 @@ import {
 import { closeBrowserTab, closeFileTab } from '../../../renderer/utils/tabHelpers';
 import { closeTerminalTab } from '../../../renderer/utils/terminalTabHelpers';
 
+const { invokeHandlers } = vi.hoisted(() => ({
+	invokeHandlers: new Map<string, (...args: unknown[]) => unknown>(),
+}));
+
+vi.mock('electron', () => ({
+	ipcMain: { _invokeHandlers: invokeHandlers },
+	ipcRenderer: { invoke: vi.fn() },
+}));
 vi.mock('../../../renderer/utils/runtimeContext', () => ({ isWebDesktop: () => true }));
 vi.mock('../../../renderer/stores/notificationStore', () => ({ notifyToast: vi.fn() }));
+
+const waitFor = <T>(cb: () => T) => vi.waitFor(cb, { interval: 5 });
 
 describe('desktop conversation lifecycle', () => {
 	beforeEach(() => {
 		resetTabHandlerStores();
+		invokeHandlers.clear();
 		clearLiveDraft('restored');
 		useComposerInputStore.setState(useComposerInputStore.getInitialState(), true);
 		vi.mocked(notifyToast).mockClear();
@@ -47,6 +64,45 @@ describe('desktop conversation lifecycle', () => {
 				createMockAITab({ id: 'other' }),
 			],
 		});
+	});
+
+	it('closes an idle inactive browser conversation through the real preload and bridge without a failure toast', async () => {
+		setupSession({
+			id: 'session-1',
+			aiTabs: [
+				createMockAITab({ id: 'original', state: 'idle' }),
+				createMockAITab({ id: 'other' }),
+			],
+			activeTabId: 'other',
+		});
+		setLiveDraft('original', 'preserve until the desktop confirms');
+		const ownerClose = vi.fn().mockResolvedValue(true);
+		invokeHandlers.set('web:requestCloseTab', ownerClose);
+		vi.mocked(ipcRenderer.invoke).mockImplementation(async (channel, ...args) => {
+			const send = vi.fn();
+			await handleBridgeInvoke(
+				{ id: 'browser', socket: {} as WebSocket, connectedAt: Date.now() },
+				{ type: 'bridge.invoke', requestId: 1, channel, args },
+				send
+			);
+			const response = send.mock.calls[0][1] as {
+				ok: boolean;
+				result?: unknown;
+				error?: string;
+			};
+			if (!response.ok) throw new Error(response.error);
+			return response.result;
+		});
+		window.maestro.web.requestCloseTab = createWebApi().requestCloseTab;
+
+		const closed = await requestDesktopTabClose('session-1', 'original');
+
+		expect(notifyToast).not.toHaveBeenCalled();
+		expect(closed).toBe(true);
+		expect(ownerClose).toHaveBeenCalledWith(expect.anything(), 'session-1', 'original');
+		expect(getLiveDraft('original')).toBeUndefined();
+		expect(getSession().activeTabId).toBe('other');
+		expect(getSession().unifiedClosedTabHistory[0].tab.id).toBe('original');
 	});
 
 	it.each([
@@ -110,7 +166,7 @@ describe('desktop conversation lifecycle', () => {
 			useSessionStore.setState({ sessions: [healed] });
 
 			useTabStore.getState().reopenClosedTab();
-			await vi.waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
+			await waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
 			const reopened = getSession();
 			// Reopen mints a fresh local ID; focus and layout must use that ID.
 			const tabId =
@@ -155,7 +211,7 @@ describe('desktop conversation lifecycle', () => {
 				})
 		);
 		const pending = requestDesktopTabClose('session-1', tab.id, endWizard);
-		await vi.waitFor(() => expect(window.maestro.web.requestCloseTab).toHaveBeenCalled());
+		await waitFor(() => expect(window.maestro.web.requestCloseTab).toHaveBeenCalled());
 		expect(getLiveDraft(tab.id)).toBe('unsent');
 		expect(endWizard).not.toHaveBeenCalled();
 		expect(window.maestro.agentSessions.snapshotStarredTranscript).not.toHaveBeenCalled();
@@ -171,6 +227,38 @@ describe('desktop conversation lifecycle', () => {
 		expect(endWizard).toHaveBeenCalledWith(tab.id);
 		expect(window.maestro.agentSessions.snapshotStarredTranscript).toHaveBeenCalledOnce();
 		expect(getSession().unifiedClosedTabHistory).toEqual([]);
+	});
+
+	it("mirrors a closed tab's pins onto its origin record, and skips a tab with none", async () => {
+		const pin = {
+			id: 'pin-1',
+			logId: 'log-1',
+			source: 'stdout' as const,
+			timestamp: 1,
+			title: 'Key decision',
+			excerpt: 'Key decision',
+			pinnedAt: 2,
+		};
+		setupSession({
+			id: 'session-1',
+			aiTabs: [
+				createMockAITab({ id: 'pinned', agentSessionId: 'provider-1', pinnedMessages: [pin] }),
+				createMockAITab({ id: 'plain', agentSessionId: 'provider-2' }),
+				createMockAITab({ id: 'other' }),
+			],
+		});
+		window.maestro.agentSessions.setSessionPins = vi.fn().mockResolvedValue(undefined);
+
+		await requestDesktopTabClose('session-1', 'plain');
+		expect(window.maestro.agentSessions.setSessionPins).not.toHaveBeenCalled();
+
+		await requestDesktopTabClose('session-1', 'pinned');
+		expect(window.maestro.agentSessions.setSessionPins).toHaveBeenCalledWith(
+			'claude-code',
+			expect.any(String),
+			'provider-1',
+			[pin]
+		);
 	});
 
 	it('records local history even if inventory removes the tab before the acknowledgement', async () => {
@@ -233,7 +321,7 @@ describe('desktop conversation lifecycle', () => {
 			});
 			// The same service is used by the keyboard handler and the store action.
 			useTabStore.getState().reopenClosedTab();
-			await vi.waitFor(() => expect(getSession().activeTabId).toBe('restored'));
+			await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 			expect(window.maestro.web.requestReopenTab).toHaveBeenCalledWith('session-1', 'original');
 			expect(getSession().aiTabs.map((tab) => tab.id)).toEqual(['restored']);
 			expect(getSession().aiTabs[0].logs).toEqual([log]);
@@ -279,7 +367,7 @@ describe('desktop conversation lifecycle', () => {
 			return { tabId: 'restored' };
 		});
 		reopenDesktopTabIfNeeded(getSession());
-		await vi.waitFor(() => expect(getSession().activeTabId).toBe('restored'));
+		await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 		expect(getSession().aiTabs[0]).toMatchObject({
 			logs: [cached, live],
 			saveToHistory: false,
@@ -320,13 +408,13 @@ describe('desktop conversation lifecycle', () => {
 					})
 			);
 			const closing = requestDesktopTabClose('session-1', 'original');
-			await vi.waitFor(() => expect(window.maestro.web.requestCloseTab).toHaveBeenCalledOnce());
+			await waitFor(() => expect(window.maestro.web.requestCloseTab).toHaveBeenCalledOnce());
 			// Both the store and keyboard path must enqueue behind the unconfirmed close.
 			useTabStore.getState().reopenClosedTab();
 			expect(window.maestro.web.requestReopenTab).not.toHaveBeenCalled();
 			confirm(true);
 			await closing;
-			await vi.waitFor(() => expect(getSession().activeTabId).toBe('restored'));
+			await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 			expect(window.maestro.web.requestReopenTab).toHaveBeenCalledWith('session-1', 'original');
 			expect(getSession().unifiedClosedTabHistory).toEqual(olderHistory);
 			expect(getSession().filePreviewTabs).toEqual([]);
@@ -358,7 +446,7 @@ describe('desktop conversation lifecycle', () => {
 					})
 			);
 			reopenDesktopTabIfNeeded(getSession());
-			await vi.waitFor(() => expect(window.maestro.web.requestReopenTab).toHaveBeenCalledOnce());
+			await waitFor(() => expect(window.maestro.web.requestReopenTab).toHaveBeenCalledOnce());
 			// Desktop inventory exposes the canonical tab before the RPC response.
 			useSessionStore.setState({
 				sessions: [
@@ -376,7 +464,7 @@ describe('desktop conversation lifecycle', () => {
 			const images = edit === 'cleared' ? [] : ['new-image'];
 			updateAiTab('session-1', 'restored', (tab) => ({ ...tab, stagedImages: images }));
 			confirm({ tabId: 'restored' });
-			await vi.waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
+			await waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
 			expect(getSession().aiTabs[0]).toMatchObject({
 				inputValue: text,
 				stagedImages: images,
@@ -411,7 +499,7 @@ describe('desktop conversation lifecycle', () => {
 				return { tabId: 'restored' };
 			});
 			reopenDesktopTabIfNeeded(getSession());
-			await vi.waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
+			await waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
 			expect(getSession().aiTabs[0]).toMatchObject({
 				inputValue: field === 'text' ? 'new text' : 'saved draft',
 				stagedImages: field === 'images' ? ['new-image'] : ['saved-image'],
@@ -438,7 +526,7 @@ describe('desktop conversation lifecycle', () => {
 			return { tabId: 'restored' };
 		});
 		reopenDesktopTabIfNeeded(getSession());
-		await vi.waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
+		await waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
 		expect(getSession().aiTabs[0].inputValue).toBe('');
 	});
 
@@ -450,7 +538,7 @@ describe('desktop conversation lifecycle', () => {
 		});
 		await requestDesktopTabClose('session-1', 'original');
 		expect(reopenDesktopTabIfNeeded(getSession())).toBe(true);
-		await vi.waitFor(() => expect(getSession().activeTabId).toBe('restored'));
+		await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 		expect(getSession().deferredContent?.tabIds).toContain('restored');
 	});
 
@@ -458,11 +546,11 @@ describe('desktop conversation lifecycle', () => {
 		await requestDesktopTabClose('session-1', 'original');
 		window.maestro.web.requestReopenTab = vi.fn().mockResolvedValue(null);
 		reopenDesktopTabIfNeeded(getSession());
-		await vi.waitFor(() => expect(notifyToast).toHaveBeenCalled());
+		await waitFor(() => expect(notifyToast).toHaveBeenCalled());
 		expect(getSession().unifiedClosedTabHistory[0].tab.id).toBe('original');
 		window.maestro.web.requestReopenTab = vi.fn().mockResolvedValue({ tabId: 'restored' });
 		reopenDesktopTabIfNeeded(getSession());
-		await vi.waitFor(() => expect(getSession().activeTabId).toBe('restored'));
+		await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 	});
 
 	it('does not reopen the same entry twice when the shortcut is repeated before its reply', async () => {
@@ -470,8 +558,70 @@ describe('desktop conversation lifecycle', () => {
 		await requestDesktopTabClose('session-1', 'original');
 		reopenDesktopTabIfNeeded(getSession());
 		reopenDesktopTabIfNeeded(getSession());
-		await vi.waitFor(() => expect(getSession().activeTabId).toBe('restored'));
+		await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 		expect(window.maestro.web.requestReopenTab).toHaveBeenCalledOnce();
 		expect(getSession().unifiedClosedTabHistory.map((entry) => entry.tab.id)).toEqual(['other']);
+	});
+});
+
+describe('a close issued while the web bridge reconnects (#2306)', () => {
+	const bridgeWindow = window as unknown as Record<string, unknown>;
+	const setBridgeState = (state: string) => {
+		bridgeWindow.__MAESTRO_BRIDGE_STATE__ = state;
+		window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT, { detail: { state } }));
+	};
+	const notSent = () =>
+		new BridgeTransportError(
+			'Not submitted: reconnecting to the host. Your current work is retained.',
+			'BRIDGE_RECONNECTING',
+			'not-sent',
+			'web:requestCloseTab'
+		);
+
+	beforeEach(() => {
+		resetTabHandlerStores();
+		vi.mocked(notifyToast).mockClear();
+		window.maestro.agentSessions.snapshotStarredTranscript = vi.fn().mockResolvedValue(undefined);
+		setupSession({
+			id: 'session-1',
+			aiTabs: [createMockAITab({ id: 'original' }), createMockAITab({ id: 'other' })],
+		});
+		bridgeWindow.__MAESTRO_BRIDGE_STATE__ = 'reconnecting';
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		delete bridgeWindow.__MAESTRO_BRIDGE_STATE__;
+	});
+
+	it('waits for the reconnect and sends the close once more', async () => {
+		window.maestro.web.requestCloseTab = vi
+			.fn()
+			.mockRejectedValueOnce(notSent())
+			.mockResolvedValueOnce(true);
+
+		const closing = requestDesktopTabClose('session-1', 'original');
+		await waitFor(() => expect(window.maestro.web.requestCloseTab).toHaveBeenCalledTimes(1));
+		setBridgeState('connected');
+
+		expect(await closing).toBe(true);
+		expect(window.maestro.web.requestCloseTab).toHaveBeenCalledTimes(2);
+		expect(notifyToast).not.toHaveBeenCalled();
+		expect(getSession().unifiedClosedTabHistory[0].tab.id).toBe('original');
+	});
+
+	it('says once that the close was not sent when the bridge stays down', async () => {
+		vi.useFakeTimers();
+		window.maestro.web.requestCloseTab = vi.fn().mockRejectedValue(notSent());
+
+		const closing = requestDesktopTabClose('session-1', 'original');
+		await vi.advanceTimersByTimeAsync(CLOSE_RECONNECT_WAIT_MS);
+
+		expect(await closing).toBe(false);
+		expect(window.maestro.web.requestCloseTab).toHaveBeenCalledTimes(1);
+		expect(notifyToast).toHaveBeenCalledOnce();
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({ color: 'yellow', message: CLOSE_NOT_SENT_MESSAGE })
+		);
 	});
 });

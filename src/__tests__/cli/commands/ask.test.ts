@@ -8,7 +8,10 @@
  * instead of back to the agent that asked.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import * as os from 'os';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
+import { buildRemoteAskerKey, CROSS_AGENT_ASK_TAB_ID } from '../../../shared/crossAgentTypes';
 import type * as MaestroClientModule from '../../../cli/services/maestro-client';
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => {
@@ -21,6 +24,8 @@ vi.mock('../../../cli/services/maestro-client', async (importOriginal) => {
 
 vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn(),
+	getSessionById: vi.fn(() => undefined),
+	readSettings: vi.fn(() => ({})),
 }));
 
 // The consult budget is a file under the Maestro data directory. The real rule
@@ -29,14 +34,41 @@ vi.mock('../../../cli/services/storage', () => ({
 vi.mock('../../../cli/services/consult-budget-guard', () => ({
 	admitCliConsult: vi.fn(),
 }));
+// Routes one test's target to a peer without dialing anything; null leaves routing alone.
+const peerRoute = vi.hoisted(() => ({ value: null as { peer: string; agent: string } | null }));
+// The peer host's bridge for one test: `withPeerAgent` hands its body this `sendCommand`.
+const peerBridge = vi.hoisted(() => ({
+	sendCommand: null as null | ((...args: unknown[]) => Promise<unknown>),
+}));
+vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../cli/services/peer-resolver')>();
+	return {
+		...actual,
+		routeAgentTarget: (...args: Parameters<typeof actual.routeAgentTarget>) =>
+			peerRoute.value
+				? { kind: 'peer' as const, target: peerRoute.value }
+				: actual.routeAgentTarget(...args),
+		withPeerAgent: (...args: Parameters<typeof actual.withPeerAgent>) => {
+			const sendCommand = peerBridge.sendCommand;
+			if (!sendCommand) return actual.withPeerAgent(...args);
+			const [target, body] = args;
+			return body({
+				agent: { id: 'host-agent-1' },
+				peer: target.peer,
+				withBridge: (action: (client: unknown) => Promise<unknown>) => action({ sendCommand }),
+			} as never);
+		},
+	};
+});
 
 import { ask } from '../../../cli/commands/ask';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
-import { resolveAgentId } from '../../../cli/services/storage';
+import { getSessionById, readSettings, resolveAgentId } from '../../../cli/services/storage';
 import { admitCliConsult } from '../../../cli/services/consult-budget-guard';
 import { CONSULT_BUDGET_EXHAUSTED_CODE } from '../../../shared/consultBudget';
 import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
 import { CALLER_AGENT_ID_ENV_VAR, CALLER_TAB_ID_ENV_VAR } from '../../../shared/agentDelegation';
+import { HOSTED_TURN_ENV_VAR } from '../../../shared/maestro-lib/agents/lift-pointer';
 
 /** Wire `withMaestroClient` to a stub client and hand back its sendCommand spy. */
 function mockClient(response: Record<string, unknown>) {
@@ -53,17 +85,9 @@ const TARGET_CHAIN = { chainId: 'chain-under-test', depth: 1 };
 describe('ask command', () => {
 	// `--from` defaults to the caller identity in the environment, and the suite
 	// runs in whatever shell launched it - inside a Maestro agent that is a real id.
-	isolateAgentEnv([CALLER_AGENT_ID_ENV_VAR, CALLER_TAB_ID_ENV_VAR]);
+	isolateAgentEnv([CALLER_AGENT_ID_ENV_VAR, CALLER_TAB_ID_ENV_VAR, HOSTED_TURN_ENV_VAR]);
 
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-	let exitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 		vi.mocked(resolveAgentId).mockImplementation((id: string) => `resolved-${id}`);
 		vi.mocked(admitCliConsult).mockReturnValue({ allowed: true, chain: TARGET_CHAIN });
 	});
@@ -86,8 +110,8 @@ describe('ask command', () => {
 			fromSessionId: 'resolved-kensho',
 			withContext: false,
 		});
-		expect(logSpy).toHaveBeenCalledWith('HMAC-signed cookie, no session table.');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.consoleSpy).toHaveBeenCalledWith('HMAC-signed cookie, no session table.');
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('sends a fresh context by default and forwards the transcript only with --with-context', async () => {
@@ -100,15 +124,158 @@ describe('ask command', () => {
 		const sendCommand = mockClient({ success: true, answer: 'ok' });
 		await ask('kensho', 'q', { from: 'kensho' });
 		expect(sendCommand).not.toHaveBeenCalled();
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('cannot consult itself'));
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('cannot consult itself')
+		);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+	});
+
+	// Addressed by its local id, a hosted agent answers where it runs: the question goes to its
+	// host over the `peer:agent` route, never refused and never asked of the local copy.
+	it('asks a hosted agent on its host by the local id', async () => {
+		vi.mocked(readSettings).mockReturnValueOnce({ federationHostedAgents: true });
+		const localSend = mockClient({ type: 'cross_agent_ask_result', success: true });
+		const peerSend = vi.fn().mockResolvedValue({
+			type: 'cross_agent_ask_result',
+			success: true,
+			answer: 'in main',
+		});
+		vi.mocked(getSessionById).mockReturnValueOnce({
+			id: 'resolved-builder',
+			name: 'Builder',
+			toolType: 'claude-code',
+			cwd: '/p',
+			projectRoot: '/p',
+			liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+		});
+		peerBridge.sendCommand = peerSend;
+		try {
+			await ask('builder', 'Where is the gate?', { json: true });
+		} finally {
+			peerBridge.sendCommand = null;
+		}
+
+		expect(localSend).not.toHaveBeenCalled();
+		expect(peerSend.mock.calls[0][0]).toMatchObject({
+			type: 'cross_agent_ask',
+			sessionId: 'host-agent-1',
+			question: 'Where is the gate?',
+		});
+		expect(spies.getJsonOutput()).toMatchObject({
+			success: true,
+			answer: 'in main',
+			peer: 'build-box',
+		});
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
+	});
+
+	// G2: from an agent's own shell, a hosted ask names its asker as a local ask does, so the host
+	// keeps one consult tab per asking (machine, agent), named after it.
+	it('names the calling agent to the host of a hosted agent, for its own consult tab', async () => {
+		process.env[CALLER_AGENT_ID_ENV_VAR] = 'caller-agent';
+		vi.mocked(readSettings).mockReturnValueOnce({ federationHostedAgents: true });
+		const peerSend = vi.fn().mockResolvedValue({ type: 'cross_agent_ask_result', success: true });
+		vi.mocked(getSessionById).mockImplementation(((id: string) =>
+			id === 'caller-agent'
+				? { id, name: 'Kensho', toolType: 'claude-code', cwd: '/k', projectRoot: '/k' }
+				: {
+						id: 'resolved-builder',
+						name: 'Builder',
+						toolType: 'claude-code',
+						cwd: '/p',
+						projectRoot: '/p',
+						liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+					}) as never);
+		peerBridge.sendCommand = peerSend;
+		try {
+			await ask('builder', 'Where is the gate?', {});
+		} finally {
+			peerBridge.sendCommand = null;
+			vi.mocked(getSessionById).mockImplementation(() => undefined);
+		}
+		expect(peerSend.mock.calls[0][0]).toMatchObject({
+			type: 'cross_agent_ask',
+			askerKey: buildRemoteAskerKey({
+				machine: os.hostname(),
+				agentId: 'caller-agent',
+				tabId: CROSS_AGENT_ASK_TAB_ID,
+			}),
+			fromAgentName: 'Kensho',
+		});
+		expect(peerSend.mock.calls[0][0]).not.toHaveProperty('fromSessionId');
+	});
+
+	it("refuses a target off the host from a hosted agent's turn, by name", async () => {
+		const sendCommand = mockClient({ success: true, answer: 'ok' });
+		process.env[HOSTED_TURN_ENV_VAR] = '1';
+		vi.mocked(resolveAgentId).mockImplementationOnce(() => {
+			throw new Error('Agent not found: laptop');
+		});
+
+		await ask('laptop', 'q', { json: true });
+
+		const output = JSON.parse(spies.consoleSpy.mock.calls[0][0]);
+		expect(output).toMatchObject({ success: false, code: 'TARGET_OFF_HOST' });
+		expect(output.error).toContain('"laptop" is not an agent on this host');
+		expect(sendCommand).not.toHaveBeenCalled();
+	});
+
+	it("refuses a peer:agent route from a hosted agent's turn before dialing anything", async () => {
+		process.env[HOSTED_TURN_ENV_VAR] = '1';
+		// No local agent by that name, so the target routes to a peer.
+		vi.mocked(resolveAgentId).mockImplementation(() => {
+			throw new Error('Agent not found');
+		});
+		await ask('laptop-box:agent-1', 'q', { json: true });
+		const output = JSON.parse(spies.consoleSpy.mock.calls[0][0]);
+		expect(output.code).toBe('TARGET_OFF_HOST');
+	});
+
+	// The Maestro system prompt tells every agent to pass `--from`: it names the asker on the host
+	// as the caller's own identity does, instead of refusing the consult.
+	it('names the --from agent to the host of a hosted agent', async () => {
+		process.env[CALLER_AGENT_ID_ENV_VAR] = 'someone-else';
+		vi.mocked(readSettings).mockReturnValueOnce({ federationHostedAgents: true });
+		const peerSend = vi.fn().mockResolvedValue({
+			type: 'cross_agent_ask_result',
+			success: true,
+			answer: 'ok',
+		});
+		vi.mocked(getSessionById).mockImplementation(((id: string) =>
+			id === 'resolved-kensho'
+				? { id, name: 'Kensho', toolType: 'claude-code', cwd: '/k', projectRoot: '/k' }
+				: {
+						id: 'resolved-builder',
+						name: 'Builder',
+						toolType: 'claude-code',
+						cwd: '/p',
+						projectRoot: '/p',
+						liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+					}) as never);
+		peerBridge.sendCommand = peerSend;
+		try {
+			await ask('builder', 'Where is the gate?', { from: 'kensho' });
+		} finally {
+			peerBridge.sendCommand = null;
+			vi.mocked(getSessionById).mockImplementation(() => undefined);
+		}
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
+		expect(peerSend.mock.calls[0][0]).toMatchObject({
+			type: 'cross_agent_ask',
+			askerKey: buildRemoteAskerKey({
+				machine: os.hostname(),
+				agentId: 'resolved-kensho',
+				tabId: CROSS_AGENT_ASK_TAB_ID,
+			}),
+			fromAgentName: 'Kensho',
+		});
 	});
 
 	it('rejects an empty question', async () => {
 		const sendCommand = mockClient({ success: true });
 		await ask('pedtome', '   ', {});
 		expect(sendCommand).not.toHaveBeenCalled();
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('waits longer than the desktop does so the desktop timeout is the one reported', async () => {
@@ -126,7 +293,7 @@ describe('ask command', () => {
 		const sendCommand = mockClient({ success: true });
 		await ask('pedtome', 'q', { timeout: '99999' });
 		expect(sendCommand).not.toHaveBeenCalled();
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('keeps a partial answer on stdout while reporting the failure on stderr', async () => {
@@ -139,15 +306,17 @@ describe('ask command', () => {
 
 		await ask('pedtome', 'q', {});
 
-		expect(logSpy).toHaveBeenCalledWith('Half an answer');
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('the agent timed out'));
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.consoleSpy).toHaveBeenCalledWith('Half an answer');
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('the agent timed out')
+		);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('names a stopped consult as stopped, not as a failure of the target', async () => {
 		mockClient({ success: false, canceled: true, targetAgentName: 'PedTome' });
 		await ask('pedtome', 'q', {});
-		expect(errorSpy).toHaveBeenCalledWith('Consult with PedTome was stopped');
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Consult with PedTome was stopped');
 	});
 
 	it('emits a single JSON object with --json', async () => {
@@ -160,7 +329,7 @@ describe('ask command', () => {
 
 		await ask('pedtome', 'q', { json: true });
 
-		expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toEqual({
+		expect(spies.getJsonOutput()).toEqual({
 			success: true,
 			answer: 'Signed cookie.',
 			error: undefined,
@@ -168,6 +337,94 @@ describe('ask command', () => {
 			agentId: 'resolved-pedtome',
 			agentName: 'PedTome',
 			tabId: 'consult-1',
+		});
+	});
+
+	describe('--btw side questions', () => {
+		it('asks a side question of the named tab instead of consulting', async () => {
+			const sendCommand = mockClient({
+				type: 'cross_agent_ask_result',
+				success: true,
+				answer: 'teal',
+			});
+
+			await ask('pedtome', 'favourite colour?', { btw: true, tab: 'tab-7' });
+
+			const [message] = sendCommand.mock.calls[0];
+			expect(message).toMatchObject({
+				type: 'cross_agent_ask',
+				sessionId: 'resolved-pedtome',
+				sideQuestion: true,
+				targetTabId: 'tab-7',
+			});
+			expect(spies.consoleSpy).toHaveBeenCalledWith('teal');
+		});
+
+		it('lets an agent ask a side question about its own conversation', async () => {
+			const sendCommand = mockClient({
+				type: 'cross_agent_ask_result',
+				success: true,
+				answer: 'x',
+			});
+
+			await ask('kensho', 'what did I just do?', { btw: true, from: 'kensho' });
+
+			expect(sendCommand).toHaveBeenCalledTimes(1);
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
+		});
+
+		it('refuses --tab without --btw and --with-context with it', async () => {
+			const sendCommand = mockClient({});
+
+			await ask('pedtome', 'q', { tab: 'tab-7' });
+			await ask('pedtome', 'q', { btw: true, withContext: true });
+
+			expect(sendCommand).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).toHaveBeenCalledTimes(2);
+		});
+
+		it('asks a peer agent the same side question, which its host forks its own tab for', async () => {
+			const localSend = mockClient({});
+			const peerSend = vi.fn().mockResolvedValue({
+				type: 'cross_agent_ask_result',
+				success: true,
+				answer: 'teal',
+			});
+			peerRoute.value = { peer: 'build-box', agent: 'pedtome' };
+			peerBridge.sendCommand = peerSend;
+			try {
+				await ask('build-box:pedtome', 'favourite colour?', { btw: true, tab: 'tab-7' });
+			} finally {
+				peerRoute.value = null;
+				peerBridge.sendCommand = null;
+			}
+
+			expect(localSend).not.toHaveBeenCalled();
+			expect(peerSend.mock.calls[0][0]).toMatchObject({
+				type: 'cross_agent_ask',
+				sessionId: 'host-agent-1',
+				question: 'favourite colour?',
+				sideQuestion: true,
+				targetTabId: 'tab-7',
+			});
+			expect(spies.consoleSpy).toHaveBeenCalledWith('teal');
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
+		});
+
+		it('refuses --tab without --btw for a peer agent too', async () => {
+			const peerSend = vi.fn();
+			peerRoute.value = { peer: 'build-box', agent: 'pedtome' };
+			peerBridge.sendCommand = peerSend;
+			try {
+				await ask('build-box:pedtome', 'q', { tab: 'tab-7' });
+			} finally {
+				peerRoute.value = null;
+				peerBridge.sendCommand = null;
+			}
+
+			expect(peerSend).not.toHaveBeenCalled();
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: --tab only applies to --btw');
+			expect(spies.processExitSpy).toHaveBeenCalledTimes(1);
 		});
 	});
 
@@ -203,7 +460,7 @@ describe('ask command', () => {
 			await ask('pedtome', 'q', {});
 
 			expect(sendCommand).not.toHaveBeenCalled();
-			expect(errorSpy).toHaveBeenCalledWith('Error: an agent cannot consult itself');
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: an agent cannot consult itself');
 		});
 	});
 
@@ -221,10 +478,10 @@ describe('ask command', () => {
 
 			await ask('pedtome', 'q', {});
 
-			expect(errorSpy).toHaveBeenCalledWith(`Error: ${refusal.message}`);
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(`Error: ${refusal.message}`);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			// An empty answer would read as a peer with nothing to say.
-			expect(logSpy).not.toHaveBeenCalled();
+			expect(spies.consoleSpy).not.toHaveBeenCalled();
 			expect(withMaestroClient).not.toHaveBeenCalled();
 			expect(sendCommand).not.toHaveBeenCalled();
 		});
@@ -235,12 +492,12 @@ describe('ask command', () => {
 
 			await ask('pedtome', 'q', { json: true });
 
-			expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toEqual({
+			expect(JSON.parse(spies.consoleSpy.mock.calls[0][0] as string)).toEqual({
 				success: false,
 				error: refusal.message,
 				code: CONSULT_BUDGET_EXHAUSTED_CODE,
 			});
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('spends once per ask, from the environment the command runs in', async () => {
@@ -279,7 +536,7 @@ describe('ask command', () => {
 
 			await ask('pedtome', '   ', { json: true });
 
-			expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toEqual({
+			expect(JSON.parse(spies.consoleSpy.mock.calls[0][0] as string)).toEqual({
 				success: false,
 				error: 'question cannot be empty',
 			});

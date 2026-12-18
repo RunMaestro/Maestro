@@ -12,18 +12,18 @@ import type { WindowState } from '../stores/types';
 import type { WindowRegistry } from '../window-registry';
 import { saveAllWindowStates } from '../window-state-persistence';
 import { tunnelManager as tunnelManagerInstance } from '../tunnel-manager';
+import { getLiveModeController } from '../web-server/live-mode';
 import type { HistoryManager } from '../history-manager';
 import { isWebContentsAvailable } from '../utils/safe-send';
 import { deleteCliServerInfo } from '../../shared/cli-server-discovery';
 import { stopAllCueRuns } from '../cue/cue-executor';
-import { flushTelemetry } from '../cue/cue-telemetry';
-import { captureException } from '../utils/sentry';
+import { captureException, captureMessage, flushSentry } from '../utils/sentry';
 import { powerManager as powerManagerInstance } from '../power-manager';
-import { isMacOS } from '../../shared/platformDetection';
+import { isLinux, isMacOS } from '../../shared/platformDetection';
 import { flushTranscriptMirrorsSync } from '../storage/starred-transcript-mirror';
 import { flushPendingSessionWritesSync } from '../stores';
 import { flushCotConfigStoreSync } from '../cot-export/config-store';
-import { shutdownDataviewService } from '../dataview/dataview-service';
+import { shutdownCrewIfLoaded } from '../crew/lifecycle';
 
 /**
  * Safety timeout for quit confirmation from the renderer.
@@ -31,6 +31,16 @@ import { shutdownDataviewService } from '../dataview/dataview-service';
  * renderer crashed), force-quit to prevent the app from lingering in the background.
  */
 const QUIT_CONFIRMATION_TIMEOUT_MS = 5000;
+
+/**
+ * Deadline for a renderer that is saving sessions before confirming a quit.
+ * Intentionally 5 s longer than the renderer's `QUIT_SAVE_MAX_MS` (30 s) in
+ * `src/renderer/services/confirmQuit.ts` because `app:quitSavePending` arms this
+ * timer before the renderer starts its own cap: the renderer must expire first
+ * so it can report a stuck save, while a crashed or frozen renderer still lets
+ * main complete the quit.
+ */
+export const QUIT_SAVE_TIMEOUT_MS = 35_000;
 
 /**
  * Grace window between running cleanup and hard-exiting on a normal user quit.
@@ -44,17 +54,33 @@ const QUIT_CONFIRMATION_TIMEOUT_MS = 5000;
 const FORCE_EXIT_GRACE_MS = 750;
 
 /**
- * Grace window for the macOS update-install path before hard-exiting.
+ * Grace window for the macOS and Linux update-install paths before hard-exiting.
  *
  * By the time before-quit fires, `autoUpdater.quitAndInstall()` has already
- * spawned Squirrel.Mac's ShipIt helper, which only waits for our PID to die
- * before swapping the .app bundle and relaunching - it needs nothing from our
- * in-process teardown. We give the spawned helper a slightly longer settle
- * window than a normal quit (the cost of a failed update is high), then
- * hardExit() to dodge the native-addon finalizer deadlock that the *graceful*
- * teardown hits (see hardExit() and the before-quit handler).
+ * done its part: on macOS it spawned Squirrel.Mac's ShipIt helper, which only
+ * waits for our PID to die before swapping the .app bundle and relaunching. On
+ * Linux the .deb/.rpm/pacman updaters ran the package manager synchronously and
+ * armed `app.relaunch()` (a helper that waits for our PID), and the AppImage
+ * updater moved the new file into place and spawned it. None of them needs our
+ * in-process teardown. We give them a slightly longer settle window than a
+ * normal quit (the cost of a failed update is high), then hardExit() to dodge
+ * the native-addon finalizer deadlock that the *graceful* teardown hits (see
+ * hardExit() and the before-quit handler).
  */
 const UPDATE_EXIT_GRACE_MS = 2000;
+
+/**
+ * The longest a quit waits for {@link QuitHandlerDependencies.flushPendingRemoteWrites}
+ * before the hard exit. Those writes go over SSH, so they cannot be landed
+ * synchronously like the stores; a dead connection must not hold the quit.
+ */
+export const REMOTE_WRITE_FLUSH_MAX_MS = 5000;
+
+/**
+ * After {@link REMOTE_WRITE_FLUSH_MAX_MS} runs out, the longest the quit waits
+ * for its report of the unsent copies to reach Sentry before the hard exit.
+ */
+export const REMOTE_WRITE_REPORT_MAX_MS = 1000;
 
 /**
  * Terminates the process immediately, bypassing Electron's Node-environment
@@ -137,6 +163,17 @@ export interface QuitHandlerDependencies {
 	windowStateStore?: Store<WindowState>;
 	/** Registry of every open window, the source of truth for the saved layout. */
 	getWindowRegistry?: () => WindowRegistry | null;
+	/**
+	 * Send the changes the user saved in opened remote copies that have not
+	 * reached the remote yet. The hard exit waits for it, at most
+	 * {@link REMOTE_WRITE_FLUSH_MAX_MS}.
+	 */
+	flushPendingRemoteWrites?: () => Promise<unknown>;
+	/**
+	 * The remote copies whose change is still not sent, named when the quit stops
+	 * waiting: those changes stay only in the copies on this machine.
+	 */
+	listPendingRemoteWrites?: () => string[];
 }
 
 /** Quit handler state */
@@ -145,17 +182,53 @@ interface QuitHandlerState {
 	quitConfirmed: boolean;
 	/** Whether we're currently waiting for quit confirmation from renderer */
 	isRequestingConfirmation: boolean;
+	/** Whether the renderer has entered the pre-quit save phase (prevents duplicate deadline resets) */
+	isSavingForQuit: boolean;
 	/** Safety timeout for quit confirmation - forces quit if renderer never responds */
 	confirmationTimeout: ReturnType<typeof setTimeout> | null;
 	/**
-	 * Whether this quit is the auto-updater installing an update. On that path we
-	 * must let Electron's graceful will-quit/quit teardown run so electron-updater
-	 * can apply the update (Squirrel.Mac install-on-quit, the Windows NSIS handoff).
-	 * The force-exit fallback is skipped when this is set.
+	 * Whether this quit is the auto-updater installing an update. On macOS and
+	 * Linux it hard-exits after {@link UPDATE_EXIT_GRACE_MS}; on Windows the
+	 * graceful will-quit/quit teardown runs for the NSIS handoff.
 	 */
 	installingUpdate: boolean;
 	/** Guards against re-entrant before-quit running cleanup / arming the timer twice. */
 	cleanupStarted: boolean;
+	/**
+	 * This process ends by its own hard exit (the loop is held open for it). A
+	 * re-entrant before-quit must hold it open too, or it ends the process
+	 * before the remote-copy writes the exit waits for.
+	 */
+	controlledExit: boolean;
+	/**
+	 * A Windows/Linux update install is held until the remote-copy writes land;
+	 * a re-entrant before-quit is held too, then the quit goes on.
+	 */
+	awaitingRemoteWrites: boolean;
+	/**
+	 * What the pending confirmation will do once the renderer answers: quit the
+	 * app, or only close the main window (the red X / Alt+F4). Closing the main
+	 * window kills every agent process too (macOS `window-all-closed`, and the
+	 * quit that follows on Windows/Linux), so it needs the same confirmation.
+	 */
+	pendingIntent: ConfirmationIntent;
+	/** One-shot pass for the main window's next 'close', set once that close is confirmed. */
+	windowCloseConfirmed: boolean;
+	/**
+	 * Detaches the listeners that end a pending confirmation when the renderer
+	 * asked reloads or crashes. Without them, a modal lost that way leaves
+	 * `isRequestingConfirmation` set after `app:quitConfirmationPending` disarmed
+	 * the timeout, and every later quit or close is ignored.
+	 */
+	detachRendererWatch: (() => void) | null;
+}
+
+/** What a confirmed request does. */
+type ConfirmationIntent = 'quit' | 'close-window';
+
+/** The part of Electron's 'close' event the main-window guard uses. */
+interface PreventableEvent {
+	preventDefault: () => void;
 }
 
 /** Quit handler instance */
@@ -166,6 +239,12 @@ export interface QuitHandler {
 	isQuitConfirmed: () => boolean;
 	/** Mark quit as confirmed (for programmatic quit) */
 	confirmQuit: () => void;
+	/**
+	 * Guard for the main window's 'close' event. Closing the main window ends
+	 * every running agent, so unless a quit or this close is already confirmed it
+	 * cancels the close and asks the renderer, exactly like a quit.
+	 */
+	handleMainWindowClose: (event: PreventableEvent) => void;
 }
 
 /**
@@ -201,14 +280,86 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		getPersistedSessions,
 		windowStateStore,
 		getWindowRegistry,
+		flushPendingRemoteWrites,
+		listPendingRemoteWrites,
 	} = deps;
+
+	/**
+	 * Start the remote-copy writes, bounded: `done` resolves when they settle or
+	 * the bound runs out, and `settled` says which has happened by now. Null when
+	 * there is nothing to flush.
+	 */
+	function startRemoteWriteFlush(): { settled: boolean; done: Promise<void> } | null {
+		if (!flushPendingRemoteWrites) return null;
+		const flush = { settled: false, done: Promise.resolve() };
+		flush.done = new Promise<void>((resolve) => {
+			const finish = () => {
+				clearTimeout(bound);
+				flush.settled = true;
+				resolve();
+			};
+			/** The bound ran out and the report is going: only it ends the wait now. */
+			let reporting = false;
+			const bound = setTimeout(() => {
+				reporting = true;
+				void reportUnsentRemoteWrites().finally(finish);
+			}, REMOTE_WRITE_FLUSH_MAX_MS);
+			void Promise.resolve()
+				.then(flushPendingRemoteWrites)
+				.catch((err) =>
+					logger.error(`Error flushing remote copy writes on quit: ${err}`, 'Shutdown')
+				)
+				.finally(() => {
+					if (!reporting) finish();
+				});
+		});
+		return flush;
+	}
+
+	/**
+	 * The bound ran out: name the copies whose change did not reach the remote
+	 * (it stays in the copy, and the next Open keeps it beside the fetched file).
+	 * Sentry hears the count only, never the user's paths. Resolves once the
+	 * report was sent, or after {@link REMOTE_WRITE_REPORT_MAX_MS}: the hard exit
+	 * that follows would drop it from Sentry's queue.
+	 */
+	async function reportUnsentRemoteWrites(): Promise<void> {
+		let unsent: string[] = [];
+		try {
+			unsent = listPendingRemoteWrites?.() ?? [];
+		} catch (err) {
+			logger.warn(`Could not list unsent remote copy writes: ${err}`, 'Shutdown');
+		}
+		logger.warn('Quit stopped waiting for remote copy writes', 'Shutdown', {
+			waitedMs: REMOTE_WRITE_FLUSH_MAX_MS,
+			unsent,
+		});
+		let giveUp: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([
+			(async () => {
+				await captureMessage('Quit stopped waiting for remote copy writes', 'warning', {
+					waitedMs: REMOTE_WRITE_FLUSH_MAX_MS,
+					unsentCount: unsent.length,
+				});
+				await flushSentry(REMOTE_WRITE_REPORT_MAX_MS);
+			})(),
+			new Promise<void>((resolve) => (giveUp = setTimeout(resolve, REMOTE_WRITE_REPORT_MAX_MS))),
+		]);
+		clearTimeout(giveUp);
+	}
 
 	const state: QuitHandlerState = {
 		quitConfirmed: false,
 		isRequestingConfirmation: false,
+		isSavingForQuit: false,
 		confirmationTimeout: null,
 		installingUpdate: false,
 		cleanupStarted: false,
+		controlledExit: false,
+		awaitingRemoteWrites: false,
+		pendingIntent: 'quit',
+		windowCloseConfirmed: false,
+		detachRendererWatch: null,
 	};
 
 	return {
@@ -216,17 +367,19 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// Handle quit confirmation from renderer
 			ipcMain.on('app:quitConfirmed', () => {
 				logger.info('Quit confirmed by renderer', 'Window');
-				clearConfirmationTimeout();
-				state.isRequestingConfirmation = false;
-				state.quitConfirmed = true;
-				app.quit();
+				endPendingConfirmation();
+				proceed(state.pendingIntent);
 			});
 
 			// Handle quit cancellation (user declined)
 			ipcMain.on('app:quitCancelled', () => {
+				if (state.isSavingForQuit) {
+					logger.info('Ignoring quit cancellation during active save phase', 'Window');
+					return;
+				}
 				logger.info('Quit cancelled by renderer', 'Window');
-				clearConfirmationTimeout();
-				state.isRequestingConfirmation = false;
+				endPendingConfirmation();
+				state.pendingIntent = 'quit';
 				// Nothing to do - app stays running
 			});
 
@@ -236,55 +389,38 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// repeat quit attempts stay suppressed; the eventual confirm/cancel from
 			// the modal clears it.
 			ipcMain.on('app:quitConfirmationPending', () => {
+				if (state.isSavingForQuit) return;
 				logger.info('Quit confirmation pending - user deciding, disarming timeout', 'Window');
 				clearConfirmationTimeout();
+			});
+
+			// Renderer is flushing session state before sending app:quitConfirmed.
+			// Re-arm (or start, for Quit when idle after cancelQuit()) the safety timeout
+			// to the longer save deadline instead of disarming it so a renderer crash or
+			// freeze during the save still lets the app quit.
+			ipcMain.on('app:quitSavePending', () => {
+				if (state.quitConfirmed || state.cleanupStarted || state.isSavingForQuit) return;
+				logger.info(
+					state.isRequestingConfirmation
+						? 'Quit save pending - extending confirmation timeout'
+						: 'Quit save pending - starting save deadline timeout',
+					'Window'
+				);
+				state.isRequestingConfirmation = true;
+				state.isSavingForQuit = true;
+				armConfirmationTimeout(
+					QUIT_SAVE_TIMEOUT_MS,
+					'Quit save timed out - renderer did not confirm, forcing quit'
+				);
 			});
 
 			// IMPORTANT: This handler must be synchronous for event.preventDefault() to work!
 			// Async handlers return a Promise immediately, which breaks preventDefault in Electron.
 			app.on('before-quit', (event) => {
-				const mainWindow = getMainWindow();
-
 				// If quit not yet confirmed, intercept and ask renderer
 				if (!state.quitConfirmed) {
 					event.preventDefault();
-
-					// Prevent multiple confirmation requests (race condition protection)
-					if (state.isRequestingConfirmation) {
-						logger.debug(
-							'Quit confirmation already in progress, ignoring duplicate request',
-							'Window'
-						);
-						return;
-					}
-
-					// Ask renderer to check for busy agents
-					if (isWebContentsAvailable(mainWindow)) {
-						state.isRequestingConfirmation = true;
-
-						// Arm safety timeout BEFORE send() so it's always active even if
-						// send() throws (e.g., renderer disposed between the availability
-						// check and the actual IPC call). Prevents the app from lingering
-						// in the background with no window (issue #623).
-						state.confirmationTimeout = setTimeout(() => {
-							if (state.isRequestingConfirmation) {
-								logger.warn(
-									'Quit confirmation timed out - renderer did not respond, forcing quit',
-									'Window'
-								);
-								state.isRequestingConfirmation = false;
-								state.quitConfirmed = true;
-								app.quit();
-							}
-						}, QUIT_CONFIRMATION_TIMEOUT_MS);
-
-						logger.info('Requesting quit confirmation from renderer', 'Window');
-						mainWindow.webContents.send('app:requestQuitConfirmation');
-					} else {
-						// No window, just quit
-						state.quitConfirmed = true;
-						app.quit();
-					}
+					requestConfirmation('quit');
 					return;
 				}
 
@@ -292,9 +428,14 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				// path calling app.quit() during the grace window) running cleanup or
 				// arming the timer twice.
 				if (state.cleanupStarted) {
+					if (state.controlledExit || state.awaitingRemoteWrites) event.preventDefault();
 					return;
 				}
 				state.cleanupStarted = true;
+
+				// Start the remote-copy writes first: they run over SSH while cleanup
+				// runs, and the hard exit below waits for them (bounded).
+				const remoteWrites = startRemoteWriteFlush();
 
 				// Proceed with cleanup (async operations are fire-and-forget).
 				performCleanup();
@@ -313,22 +454,50 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				// through the graceful path instead reintroduced the very deadlock the
 				// hardExit() change was made to avoid, leaving "Maestro (not responding)"
 				// after "Restart to Update" until the user force-quit. So on macOS we
-				// hard-exit here too (after a longer settle window). Windows/Linux keep
-				// the graceful teardown their updater handoffs are written against.
-				const forceExitOnInstall = state.installingUpdate && isMacOS();
-				if (!state.installingUpdate || forceExitOnInstall) {
-					event.preventDefault();
-					const graceMs = state.installingUpdate ? UPDATE_EXIT_GRACE_MS : FORCE_EXIT_GRACE_MS;
-					setTimeout(() => {
-						logger.info(
-							forceExitOnInstall
-								? 'Hard-exiting after update-install grace window (ShipIt armed; dodging teardown deadlock)'
-								: 'Hard-exiting after cleanup grace window',
-							'Shutdown'
-						);
-						hardExit();
-					}, graceMs);
+				// hard-exit here too (after a longer settle window).
+				//
+				// Linux is the same: its updaters finish their work inside
+				// quitAndInstall (package manager run + app.relaunch() armed, or the
+				// new AppImage spawned). The graceful path only added ways to fail:
+				// Electron cancels the quit when any window's close is refused (a
+				// page's beforeunload), leaving the update modal open and Maestro
+				// running (#2223), and the teardown can hit the same deadlock.
+				// Windows keeps the graceful teardown its NSIS handoff is written against.
+				const forceExitOnInstall = state.installingUpdate && (isMacOS() || isLinux());
+				if (state.installingUpdate && !forceExitOnInstall) {
+					// The Windows updater already spawned its installer, which
+					// waits for this process to exit. Its graceful teardown still runs,
+					// but only once the remote-copy writes land (or their bound runs
+					// out): a save in its debounce or mid-SSH would be lost otherwise.
+					// Then app.quit() again: the cleanupStarted guard lets it through.
+					if (remoteWrites && !remoteWrites.settled) {
+						state.awaitingRemoteWrites = true;
+						event.preventDefault();
+						void remoteWrites.done.then(() => {
+							state.awaitingRemoteWrites = false;
+							app.quit();
+						});
+					}
+					return;
 				}
+				state.controlledExit = true;
+				event.preventDefault();
+				const graceMs = state.installingUpdate ? UPDATE_EXIT_GRACE_MS : FORCE_EXIT_GRACE_MS;
+				const exit = () => {
+					logger.info(
+						forceExitOnInstall
+							? 'Hard-exiting after update-install grace window (installer handoff armed; dodging teardown deadlock)'
+							: 'Hard-exiting after cleanup grace window',
+						'Shutdown'
+					);
+					hardExit();
+				};
+				setTimeout(() => {
+					// A remote-copy write still going holds the exit until it lands
+					// (or its bound runs out); otherwise exit now.
+					if (!remoteWrites || remoteWrites.settled) exit();
+					else void remoteWrites.done.then(exit);
+				}, graceMs);
 			});
 		},
 
@@ -340,11 +509,104 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// confirmQuit() is only invoked from the auto-updater's
 			// onBeforeQuitAndInstall hook (the renderer's user-quit path goes through
 			// the 'app:quitConfirmed' IPC handler instead). Mark this so the
-			// before-quit handler skips the force-exit and lets the updater apply the
-			// update via the graceful will-quit/quit teardown.
+			// before-quit handler uses the update grace window (macOS, Linux) or the
+			// graceful will-quit/quit teardown (Windows).
 			state.installingUpdate = true;
 		},
+
+		handleMainWindowClose: (event) => {
+			// A confirmed quit closes every window; let those closes through.
+			if (state.quitConfirmed) return;
+			// This close was already confirmed (or needed no confirmation).
+			if (state.windowCloseConfirmed) {
+				state.windowCloseConfirmed = false;
+				return;
+			}
+			event.preventDefault();
+			requestConfirmation('close-window');
+		},
 	};
+
+	/**
+	 * Asks the renderer whether anything is running, so it can confirm or show
+	 * the quit-confirmation modal. `intent` is what happens once it confirms.
+	 */
+	function requestConfirmation(intent: ConfirmationIntent): void {
+		const mainWindow = getMainWindow();
+
+		// Prevent multiple confirmation requests (race condition protection). A
+		// quit that arrives while a window close is pending upgrades it, so the
+		// user's later "Quit Anyway" really quits.
+		if (state.isRequestingConfirmation) {
+			if (intent === 'quit') state.pendingIntent = 'quit';
+			logger.debug('Quit confirmation already in progress, ignoring duplicate request', 'Window');
+			return;
+		}
+
+		if (!isWebContentsAvailable(mainWindow)) {
+			// No renderer to ask: proceed
+			proceed(intent);
+			return;
+		}
+
+		state.isRequestingConfirmation = true;
+		state.pendingIntent = intent;
+
+		// Arm safety timeout BEFORE send() so it's always active even if
+		// send() throws (e.g., renderer disposed between the availability
+		// check and the actual IPC call). Prevents the app from lingering
+		// in the background with no window (issue #623).
+		armConfirmationTimeout(
+			QUIT_CONFIRMATION_TIMEOUT_MS,
+			'Quit confirmation timed out - renderer did not respond, proceeding'
+		);
+
+		// A renderer that reloads or crashes takes its modal with it, and never
+		// answers. Treat that as a cancel so the next quit or close asks again.
+		const contents = mainWindow.webContents;
+		const abandon = (reason: string) => () => {
+			if (!state.isRequestingConfirmation) return;
+			logger.warn(`Quit confirmation abandoned: renderer ${reason}`, 'Window');
+			endPendingConfirmation();
+			state.pendingIntent = 'quit';
+		};
+		const onGone = abandon('process gone');
+		const onReload = abandon('reloaded');
+		contents.once('render-process-gone', onGone);
+		contents.once('did-start-loading', onReload);
+		state.detachRendererWatch = () => {
+			if (contents.isDestroyed()) return;
+			contents.removeListener('render-process-gone', onGone);
+			contents.removeListener('did-start-loading', onReload);
+		};
+
+		logger.info(`Requesting ${intent} confirmation from renderer`, 'Window');
+		mainWindow.webContents.send('app:requestQuitConfirmation');
+	}
+
+	/** Carries out a confirmed request: quit the app or close the main window. */
+	function proceed(intent: ConfirmationIntent): void {
+		state.pendingIntent = 'quit';
+		if (intent === 'close-window') {
+			const mainWindow = getMainWindow();
+			if (mainWindow && !mainWindow.isDestroyed()) {
+				state.windowCloseConfirmed = true;
+				mainWindow.close();
+			}
+			return;
+		}
+		state.quitConfirmed = true;
+		app.quit();
+	}
+
+	/** Ends the pending confirmation: no timeout, no renderer watch, not requesting or saving. */
+	function endPendingConfirmation(): void {
+		clearConfirmationTimeout();
+		state.detachRendererWatch?.();
+		state.detachRendererWatch = null;
+		state.isRequestingConfirmation = false;
+		state.isSavingForQuit = false;
+	}
 
 	/** Clears the quit confirmation safety timeout if active. */
 	function clearConfirmationTimeout(): void {
@@ -352,6 +614,21 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			clearTimeout(state.confirmationTimeout);
 			state.confirmationTimeout = null;
 		}
+	}
+
+	/**
+	 * Replaces the quit confirmation safety timeout with a new deadline. When it
+	 * fires, the pending request goes ahead: a quit quits, a window close closes.
+	 */
+	function armConfirmationTimeout(timeoutMs: number, message: string): void {
+		clearConfirmationTimeout();
+		state.confirmationTimeout = setTimeout(() => {
+			if (state.isRequestingConfirmation) {
+				logger.warn(message, 'Window');
+				endPendingConfirmation();
+				proceed(state.pendingIntent);
+			}
+		}, timeoutMs);
 	}
 
 	/**
@@ -410,9 +687,48 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		// Stop history manager watcher
 		getHistoryManager().stopWatching();
 
-		// Stop every Dataview watcher, poller, and idle timer. Fire-and-forget: a cache write cut off by
-		// the force-exit is safe to lose, since the next open reconciles the vault against the disk.
-		void shutdownDataviewService();
+		// Helper to access an optional lazy module synchronously ONLY if it was
+		// already loaded during this session (avoids loading unused heavy modules
+		// during shutdown and ensures active handles close synchronously).
+		const getLoadedModule = <T>(modulePath: string): T | null => {
+			if (typeof require === 'undefined' || !require.cache) return null;
+			try {
+				const resolved = require.resolve(modulePath);
+				const cached = require.cache[resolved];
+				return cached ? (cached.exports as T) : null;
+			} catch {
+				return null;
+			}
+		};
+
+		// Stop every Dataview watcher, poller, and idle timer. Only run if Dataview
+		// was actually loaded in this session.
+		const dataviewMod = getLoadedModule<typeof import('../dataview/dataview-service')>(
+			'../dataview/dataview-service'
+		);
+		if (dataviewMod) {
+			void dataviewMod.shutdownDataviewService();
+		} else if (process.env.VITEST) {
+			void import('../dataview/dataview-service')
+				.then((m) => m.shutdownDataviewService())
+				.catch(() => {});
+		}
+
+		// Synchronously tear down Crew watchers, timers, SQLite read handles, live taps,
+		// active setup installs, and cache DB ONLY if Crew was actually loaded in this session.
+		shutdownCrewIfLoaded();
+
+		// Close any pooled POSIX OpenSSH ControlMaster sockets if the pool was loaded.
+		const sshPoolMod = getLoadedModule<typeof import('../../shared/sshControlPool')>(
+			'../../shared/sshControlPool'
+		);
+		if (sshPoolMod) {
+			try {
+				sshPoolMod.closeAllSshControlMasters();
+			} catch {
+				// Best-effort cleanup during shutdown.
+			}
+		}
 
 		// Flush every open starred tab's transcript to Maestro's own mirror. Done
 		// synchronously (not fire-and-forget) because the process is SIGKILLed
@@ -445,19 +761,25 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		logger.info('Killing active Cue processes', 'Shutdown');
 		stopAllCueRuns();
 
-		// Flush Cue telemetry outbox before quit so events captured between the
-		// last autorun and shutdown aren't deferred to the next launch (or lost
-		// if the user uninstalls). Fire-and-forget - performCleanup is sync and
-		// the network call may not finish before quit, but unflushed rows
-		// survive in SQLite for the next session.
-		flushTelemetry({ reason: 'app-quit' }).catch((error) => {
-			// Errors already logged inside flushTelemetry; report unexpected
-			// failures to Sentry so we can spot regressions, but don't rethrow
-			// - a network failure during shutdown shouldn't crash cleanup.
-			captureException(error, {
-				context: 'quit-handler.performCleanup.flushTelemetry',
+		// Flush Cue telemetry outbox before quit only when Cue telemetry was loaded
+		// in this session (unflushed rows survive in SQLite for the next session).
+		const cueTelemetryMod =
+			getLoadedModule<typeof import('../cue/cue-telemetry')>('../cue/cue-telemetry');
+		if (cueTelemetryMod) {
+			void cueTelemetryMod.flushTelemetry({ reason: 'app-quit' }).catch((error) => {
+				captureException(error, {
+					context: 'quit-handler.performCleanup.flushTelemetry',
+				});
 			});
-		});
+		} else if (process.env.VITEST) {
+			void import('../cue/cue-telemetry')
+				.then((m) => m.flushTelemetry({ reason: 'app-quit' }))
+				.catch((error) => {
+					captureException(error, {
+						context: 'quit-handler.performCleanup.flushTelemetry',
+					});
+				});
+		}
 
 		// Clean up all running processes. shutdown:true makes PTYs SIGKILL
 		// immediately (no SIGTERM grace, no escalation timer, no onExit
@@ -491,7 +813,9 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		// from re-arming the blocker via addBlockReason()
 		powerManager.clearAllReasons();
 
-		// Stop tunnel and web server (fire and forget)
+		// Stop tunnel and web server (fire and forget). The stable link relay is
+		// told first, so its page says offline rather than forwarding to a dead tunnel.
+		getLiveModeController()?.markStableLinkOffline();
 		logger.info('Stopping tunnel', 'Shutdown');
 		tunnelManager.stop().catch((err: unknown) => {
 			logger.error(`Error stopping tunnel: ${err}`, 'Shutdown');

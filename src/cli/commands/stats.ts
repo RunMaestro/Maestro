@@ -1,21 +1,33 @@
-// Stats commands - introspect the Usage Dashboard's SQLite store.
+// Stats commands - introspect the Usage Dashboard.
 //
-//   maestro-cli stats [--range <r>] [--json]          -> aggregated dashboard metrics
-//   maestro-cli stats models [--range <r>] [--json]   -> the dashboard's Models tab
-//   maestro-cli stats-query "<sql>" [--json]           -> arbitrary read-only SQL
-//   maestro-cli stats-tokens [--range <r>] [--json] -> Tokens tab: totals + speed
-//   maestro-cli stats-indexing [--wait] [--json] -> progress of a usage-data scan
+//   maestro-cli stats [--range <r>] [--json]            -> aggregated dashboard metrics
+//   maestro-cli stats models [--range <r>] [--json]     -> the dashboard's Models tab
+//   maestro-cli stats-query "<sql>" [--json]             -> arbitrary read-only SQL
+//   maestro-cli stats-tokens [--range <r>] [--json]      -> Tokens tab: totals + speed
+//   maestro-cli stats-lifetime [--json]                  -> About's Global Statistics
+//   maestro-cli stats-indexing [--wait] [--json]         -> progress of a usage-data scan
+//   maestro-cli stats-delegation [--range <r>] [--json]  -> interactive vs Auto Run vs Cue
+//   maestro-cli stats-cue [--range <r>] [--json]         -> Cue tab statistics
+//   maestro-cli stats-plan-usage [--json]                -> Anthropic / OpenAI plan usage
+//   maestro-cli stats-agents [--range <r>] [--json]      -> Agents Over Time
+//   maestro-cli stats-activity [--range <r>] [--json]    -> Auto Run, wizard, resilience, shortcuts
+//   maestro-cli stats-export --format <f> --output <p>   -> the dashboard's Export button
 //
-// All route through the running desktop app over the existing WebSocket
-// bridge; the app owns the open stats database and runs the query/aggregation
-// against it. The SQL path is read-only enforced in the main process.
+// All route through the running desktop app over the WebSocket bridge, which
+// calls the same main-process function the dashboard panel does. The SQL path is
+// read-only enforced in the main process.
 
 import { withMaestroClient } from '../services/maestro-client';
 import { ExitCode, exitCodeForError } from '../exit-codes';
 import { formatModelUsage } from '../output/formatter';
 import type { ModelUsage } from '../../shared/local-models/model-usage';
-import { isStatsTimeRange, STATS_TIME_RANGES } from '../../shared/stats-types';
-import { failCommand } from '../services/session-command';
+import { isStatsTimeRange, STATS_TIME_RANGES, type StatsTimeRange } from '../../shared/stats-types';
+import {
+	errorFrameMessage,
+	exitIfMaestroNotRunning,
+	failCommand,
+} from '../services/session-command';
+import { resolveCliPath } from '../utils/parse';
 import {
 	formatCalendarDay,
 	formatCost,
@@ -34,8 +46,29 @@ import {
 } from '../../shared/statsIndexing';
 import type { PromptCadence } from '../../shared/promptCadence';
 import type { TokenUsageAggregate } from '../../shared/tokenUsage';
+import type { GlobalAgentStats, LifetimeUsageSource } from '../../shared/types';
+import { toLocalYmd } from '../../shared/localDay';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
+import {
+	PROJECT_TOKEN_USAGE_REPLY,
+	REMOTE_TOKEN_USAGE_TIMEOUT_MS,
+	chunkProjects,
+	parseProjectTokenUsageReply,
+	projectTokenUsageRequest,
+	type ProjectTokenUsageProject,
+	type ProjectTokenUsageResult,
+} from '../../shared/projectTokenUsage';
+import { usageCostUsd } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { TokenSpeedStats } from '../../shared/tokenSpeed';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import type { StatsAggregation, UsageExportResult } from '../../shared/stats-types';
+import type { CueStatsAggregation, CueStatsByGroup } from '../../shared/cue-stats-types';
+import type {
+	AgentCountStats,
+	DelegationStats,
+	PlanUsageAccount,
+	PlanUsageReport,
+	UsageActivityStats,
+} from '../../shared/usageDashboardReads';
 
 interface StatsOptions {
 	range?: string;
@@ -47,20 +80,20 @@ interface StatsQueryOptions {
 	param?: string[];
 }
 
-interface AggregationResponse {
-	type: string;
-	data: Record<string, unknown>;
-	error?: string;
-}
-
-interface TokenUsageResponse {
-	type: string;
-	data: TokenUsageAggregate;
-	error?: string;
-}
-
 interface StatsTokensOptions extends StatsOptions {
 	refresh?: boolean;
+}
+
+/**
+ * How long `stats-tokens` waits: the desktop's longest wait on a remote's host, plus the time a
+ * read of this machine's own transcripts takes.
+ */
+const TOKEN_USAGE_TIMEOUT_MS = REMOTE_TOKEN_USAGE_TIMEOUT_MS + 30_000;
+
+interface StatsProjectTokensOptions {
+	provider: string;
+	project: string[];
+	json?: boolean;
 }
 
 interface StatsQueryResponse {
@@ -76,31 +109,15 @@ interface StatsQueryResponse {
  * `maestro-cli stats` - aggregated Usage Dashboard metrics for a time range.
  */
 export async function stats(options: StatsOptions): Promise<void> {
-	const range = options.range || 'week';
-
-	if (!isStatsTimeRange(range)) {
-		const message = `Invalid range "${options.range}". Must be one of: ${STATS_TIME_RANGES.join(', ')}`;
-		failCommand(message, options.json);
-	}
-
-	try {
-		const result = await withMaestroClient(async (client) => {
-			return client.sendCommand<AggregationResponse>(
-				{ type: 'get_stats_aggregation', range },
-				'stats_aggregation'
-			);
-		});
-
-		if (options.json) {
-			console.log(JSON.stringify({ range, ...result.data }, null, 2));
-			return;
-		}
-
-		printAggregationSummary(range, result.data);
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json, stderrJson: true });
-		handleCommandError(error, options.json);
-	}
+	return runStatsRangeCommand<StatsAggregation>({
+		options,
+		buildPayload: (range) => ({ type: 'get_stats_aggregation', range }),
+		responseType: 'stats_aggregation',
+		includeRangeInJson: true,
+		checkNotRunning: true,
+		checkErrorFrame: false,
+		render: printAggregationSummary,
+	});
 }
 
 interface ModelUsageResponse {
@@ -112,7 +129,7 @@ interface ModelUsageResponse {
 
 /**
  * `maestro-cli stats models` - what every model other than a provider's own
- * did in a time range: the sources, the tasks, the agents on a Run on source,
+ * did in a time range: the sources, the tasks, the agents on a model source,
  * System One's decisions and the token proxy. The record the Usage Dashboard's
  * Models tab draws, from the same main-process read.
  *
@@ -153,37 +170,254 @@ export async function statsModels(options: StatsOptions): Promise<void> {
  * of serving the app's short-lived in-memory result.
  */
 export async function statsTokens(options: StatsTokensOptions): Promise<void> {
-	const range = options.range || 'week';
+	return runStatsRangeCommand<TokenUsageAggregate>({
+		options,
+		buildPayload: (range) => ({
+			type: 'get_token_usage',
+			range,
+			force: options.refresh === true,
+		}),
+		responseType: 'token_usage',
+		timeoutMs: TOKEN_USAGE_TIMEOUT_MS,
+		includeRangeInJson: true,
+		checkErrorFrame: false,
+		render: printTokenUsageSummary,
+	});
+}
 
-	if (!isStatsTimeRange(range)) {
+interface LifetimeUsageResponse {
+	type: string;
+	data: GlobalAgentStats;
+	error?: string;
+}
+
+/**
+ * A lifetime read may run a scan of every transcript on this computer first (the
+ * first one after an upgrade re-reads them all), then waits on the hosts of SSH
+ * and hosted agents.
+ */
+const LIFETIME_USAGE_TIMEOUT_MS = 30 * 60_000;
+
+/**
+ * `maestro-cli stats-lifetime` - the lifetime totals About Maestro's Global
+ * Statistics shows: every conversation on this computer and on the computers of
+ * its SSH and hosted agents, per provider and per source, the date Maestro was
+ * first used here, and the agents the totals leave out.
+ */
+export async function statsLifetime(options: { json?: boolean }): Promise<void> {
+	try {
+		const result = await withMaestroClient((client) =>
+			client.sendCommand<LifetimeUsageResponse>(
+				{ type: 'get_lifetime_usage' },
+				'lifetime_usage',
+				LIFETIME_USAGE_TIMEOUT_MS
+			)
+		);
+		if (options.json) {
+			console.log(JSON.stringify(lifetimeUsageJson(result.data), null, 2));
+			return;
+		}
+		console.log(formatLifetimeUsage(result.data));
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json, stderrJson: true });
+		handleCommandError(error, options.json);
+	}
+}
+
+/** The JSON shape: the payload, with the first-use date also as a local calendar day. */
+export function lifetimeUsageJson(data: GlobalAgentStats): Record<string, unknown> {
+	return {
+		...data,
+		...(data.firstUsedMs !== undefined ? { firstUsed: toLocalYmd(data.firstUsedMs) } : {}),
+	};
+}
+
+const LIFETIME_SOURCE_LABELS: Record<LifetimeUsageSource, string> = {
+	local: 'This computer',
+	recovered: 'Recovered history',
+	remote: 'Other computers',
+	estimated: "Estimated from Claude Code's counters",
+};
+
+/** The human summary of a lifetime read. */
+export function formatLifetimeUsage(data: GlobalAgentStats): string {
+	const lines: string[] = ['Lifetime Usage'];
+	if (data.firstUsedMs !== undefined) {
+		lines.push(`  Using Maestro since ${toLocalYmd(data.firstUsedMs)}`);
+	}
+	const coverage =
+		data.costCoverage === 'partial' ? ' (partial)' : data.hasCostData ? '' : ' (unknown)';
+	lines.push(`  API-equivalent cost: ${formatCost(data.totalCostUsd)}${coverage}`);
+	lines.push(
+		`  Tokens:          ${formatTokensCompact(data.totalInputTokens)} in / ${formatTokensCompact(data.totalOutputTokens)} out / ` +
+			`${formatTokensCompact(data.totalCacheReadTokens)} cache read / ${formatTokensCompact(data.totalCacheCreationTokens)} cache creation`
+	);
+	lines.push(`  Sessions:        ${formatCount(data.totalSessions)}`);
+	lines.push(`  Messages:        ${formatCount(data.totalMessages)}`);
+
+	const providers = Object.entries(data.byProvider);
+	if (providers.length > 0) {
+		lines.push('', 'By provider:');
+		for (const [provider, stats] of providers) {
+			const cost = stats.hasCostData
+				? `${formatCost(stats.costUsd)}${stats.costCoverage === 'partial' ? ' (partial)' : ''}`
+				: 'Unknown';
+			lines.push(
+				`  ${getAgentDisplayName(provider)}: ${cost}; ${formatCount(stats.sessions)} sessions, ` +
+					`${formatTokensCompact(stats.inputTokens)} in / ${formatTokensCompact(stats.outputTokens)} out`
+			);
+		}
+	}
+
+	const sources = Object.entries(data.bySource ?? {}) as Array<
+		[LifetimeUsageSource, { sessions: number; costUsd: number }]
+	>;
+	if (sources.length > 0) {
+		lines.push('', 'By source:');
+		for (const [source, stats] of sources) {
+			lines.push(
+				`  ${LIFETIME_SOURCE_LABELS[source]}: ${formatCost(stats.costUsd)}; ${formatCount(stats.sessions)} sessions`
+			);
+		}
+	}
+
+	const uncounted = data.uncounted;
+	if (uncounted) {
+		const notes: Array<[string, string[]]> = [
+			['Not counted (their computer did not answer)', uncounted.notCounted],
+			['Last known numbers (their computer did not answer)', uncounted.lastKnown],
+			['Not asked yet', uncounted.pending],
+		];
+		for (const [label, names] of notes) {
+			if (names.length > 0) lines.push('', `${label}: ${names.join(', ')}`);
+		}
+	}
+	if (!data.isComplete) lines.push('', 'Still scanning: these totals are a floor.');
+	return lines.join('\n');
+}
+
+/**
+ * `maestro-cli stats-project-tokens` - what this machine's host (the desktop or a headless
+ * `maestro-cli host`) answers a Federation peer that asks for the token usage of projects whose
+ * conversations are kept here (`get_project_token_usage`). The same numbers a peer's Usage
+ * Dashboard merges in for an SSH or hosted agent on this machine.
+ */
+export async function statsProjectTokens(options: StatsProjectTokensOptions): Promise<void> {
+	// The paths are on this machine, where the host reads them, so a relative one is from here.
+	const projects = (options.project ?? []).map((projectPath) => ({
+		provider: options.provider,
+		projectPath: resolveCliPath(projectPath),
+	}));
+	if (!options.provider || projects.length === 0) {
 		handleCommandError(
-			new Error(
-				`Invalid range "${options.range}". Must be one of: ${STATS_TIME_RANGES.join(', ')}`
-			),
+			new Error('Name a provider (--provider) and at least one project path (--project).'),
 			options.json
 		);
 	}
-
 	try {
-		const result = await withMaestroClient(async (client) => {
-			return client.sendCommand<TokenUsageResponse>(
-				{ type: 'get_token_usage', range, force: options.refresh === true },
-				'token_usage'
-			);
+		// A host reads a bounded number of projects per request: ask in chunks and merge.
+		const answers: Array<{ project: ProjectTokenUsageProject; result: ProjectTokenUsageResult }> =
+			[];
+		await withMaestroClient(async (client) => {
+			for (const chunk of chunkProjects(projects)) {
+				const request = projectTokenUsageRequest(chunk);
+				const reply = await client.sendCommand<Record<string, unknown>>(
+					{ ...request },
+					PROJECT_TOKEN_USAGE_REPLY,
+					REMOTE_TOKEN_USAGE_TIMEOUT_MS
+				);
+				if (reply.success !== true) {
+					throw new Error(
+						typeof reply.error === 'string' ? reply.error : 'The host did not answer token usage.'
+					);
+				}
+				const usage = parseProjectTokenUsageReply(reply, request.projects);
+				if (!usage) throw new Error('The host did not answer token usage.');
+				request.projects.forEach((project, index) =>
+					answers.push({ project, result: usage.projects[index] })
+				);
+			}
 		});
-
 		if (options.json) {
-			console.log(JSON.stringify({ range, ...result.data }, null, 2));
+			console.log(
+				JSON.stringify(
+					{
+						projects: answers.map(({ project, result }) => ({
+							...project,
+							status: result.status,
+							complete: result.complete,
+							// How many conversations the host left out of a read project (0 when none).
+							skippedFiles: result.skippedFiles ?? 0,
+							breakdowns: result.breakdowns,
+						})),
+					},
+					null,
+					2
+				)
+			);
 			return;
 		}
-
-		printTokenUsageSummary(range, result.data);
+		const breakdowns = answers.flatMap(({ result }) => result.breakdowns);
+		const costUnknown = breakdowns.some((b) =>
+			b.accounting
+				? b.accounting.cost.status === 'unknown'
+				: b.byModel.some((m) => m.accounting?.cost.status === 'unknown')
+		);
+		const totals = breakdowns.reduce(
+			(sum, b) => ({
+				inputTokens: sum.inputTokens + b.inputTokens,
+				outputTokens: sum.outputTokens + b.outputTokens,
+				cacheReadTokens: sum.cacheReadTokens + b.cacheReadTokens,
+				cacheCreationTokens: sum.cacheCreationTokens + b.cacheCreationTokens,
+				costUsd: sum.costUsd + b.costUsd,
+				costEstimated: sum.costEstimated || b.costEstimated,
+			}),
+			{
+				inputTokens: 0,
+				outputTokens: 0,
+				cacheReadTokens: 0,
+				cacheCreationTokens: 0,
+				costUsd: 0,
+				costEstimated: false,
+			}
+		);
+		const subject =
+			answers.length === 1 ? answers[0].project.projectPath : `${answers.length} projects`;
+		const lines = [
+			`Token usage of ${subject} (${options.provider})`,
+			`  Conversations:   ${breakdowns.length}`,
+			`  Tokens:          ${formatTokensCompact(totals.inputTokens)} in / ${formatTokensCompact(totals.outputTokens)} out / ` +
+				`${formatTokensCompact(totals.cacheReadTokens)} cache read / ${formatTokensCompact(totals.cacheCreationTokens)} cache creation`,
+			// A conversation whose cost is unknown contributes 0 to the sum: the sum is then not the cost.
+			`  API-equivalent cost: ${
+				costUnknown ? 'Unknown' : `${totals.costEstimated ? '~' : ''}${formatCost(totals.costUsd)}`
+			}`,
+		];
+		for (const { project, result } of answers) {
+			if (result.complete && result.skippedFiles) {
+				const n = result.skippedFiles;
+				lines.push(
+					`  Not counted in full: ${project.projectPath} (${n === 1 ? '1 conversation' : `${n} conversations`} too large or unreadable)`
+				);
+			}
+			if (result.complete) continue;
+			const why =
+				result.status === 'unsupported'
+					? 'this host has no reader for the provider'
+					: result.status === 'failed'
+						? 'this host could not read it'
+						: 'only part of it was read';
+			lines.push(`  Not counted in full: ${project.projectPath} (${why})`);
+		}
+		console.log(lines.join('\n'));
 	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json, stderrJson: true });
 		handleCommandError(error, options.json);
 	}
 }
 
 function speedLine(stats: TokenSpeedStats): string {
+	if (stats.calls === 0) return 'Unknown (no timed calls)';
 	return (
 		`avg ${formatTokensPerSecond(stats.avgInputTps)} in / ${formatTokensPerSecond(stats.avgOutputTps)} out / ${formatTokensPerSecond(stats.avgTotalTps)} total` +
 		`, peak ${formatTokensPerSecond(stats.peakInputTps)} / ${formatTokensPerSecond(stats.peakOutputTps)} / ${formatTokensPerSecond(stats.peakTotalTps)}` +
@@ -195,11 +429,42 @@ function printTokenUsageSummary(range: string, data: TokenUsageAggregate): void 
 	const { totals, speed } = data;
 	const lines: string[] = [];
 	lines.push(`Token Usage (${range})`);
-	lines.push(`  Cost:            ${totals.costEstimated ? '~' : ''}${formatCost(totals.costUsd)}`);
-	lines.push(
-		`  Tokens:          ${formatTokensCompact(totals.inputTokens)} in / ${formatTokensCompact(totals.outputTokens)} out / ${formatTokensCompact(totals.cacheReadTokens)} cache read`
-	);
-	lines.push(`  Sessions:        ${totals.sessionCount}`);
+	// Render the accessor's totals and groups directly: model detail can be partial
+	// and must never be summed again to reconstruct a native lifetime total.
+	for (const { title, groups } of [
+		{ title: undefined, groups: [{ ...totals, key: '', label: '' }] },
+		{ title: 'By provider', groups: data.byAgent },
+		{ title: 'By model', groups: data.byModel },
+		{ title: 'By account', groups: data.byAccount },
+	]) {
+		if (groups.length === 0) continue;
+		if (title) lines.push('', `${title}:`);
+		for (const group of groups) {
+			const cost = group.accounting?.cost;
+			const amount = cost ? usageCostUsd(cost) : group.costUsd;
+			const partial =
+				cost?.status === 'partial' ||
+				(cost?.status === 'estimated' && cost.completeness !== 'complete');
+			const estimated = cost ? cost.status === 'estimated' : group.costEstimated;
+			const costLabel =
+				(amount === undefined ? 'Unknown' : `${estimated ? '~' : ''}${formatCost(amount)}`) +
+				(partial ? ' (partial)' : '');
+			const tokenLabel =
+				`${formatTokensCompact(group.inputTokens)} in / ${formatTokensCompact(group.outputTokens)} out / ` +
+				`${formatTokensCompact(group.cacheReadTokens)} cache read / ${formatTokensCompact(group.cacheCreationTokens)} cache creation`;
+			if (title) {
+				// Account labels can share a basename; model keys include their provider.
+				// Keep both the readable label and opaque identity supplied by the accessor.
+				const identity = group.key === group.label ? group.label : `${group.label} [${group.key}]`;
+				lines.push(`  ${identity}: ${costLabel}`);
+				lines.push(`    ${tokenLabel}; ${group.sessionCount} sessions`);
+			} else {
+				lines.push(`  API-equivalent cost: ${costLabel}`);
+				lines.push(`  Tokens:          ${tokenLabel}`);
+				lines.push(`  Sessions:        ${group.sessionCount}`);
+			}
+		}
+	}
 	lines.push('');
 	lines.push('Tokens per second (per API call)');
 	lines.push(`  Overall:         ${speedLine(speed.overall)}`);
@@ -336,22 +601,32 @@ export async function statsQuery(sql: string, options: StatsQueryOptions): Promi
 	}
 }
 
-function printAggregationSummary(range: string, data: Record<string, unknown>): void {
-	const byAgent = (data.byAgent as Record<string, { count: number }>) || {};
-	const bySource = (data.bySource as { user?: number; auto?: number }) || {};
+function printAggregationSummary(range: string, data: StatsAggregation): void {
+	const byAgent = data.byAgent ?? {};
+	const bySource = data.bySource ?? { user: 0, auto: 0 };
 
 	const lines: string[] = [];
 	lines.push(`Usage Stats (${range})`);
-	lines.push(`  Total queries:   ${data.totalQueries ?? 0}`);
-	lines.push(`  Total sessions:  ${data.totalSessions ?? 0}`);
-	lines.push(`  Avg duration:    ${formatMs(Number(data.avgDuration ?? 0))}`);
+	if (data.window) {
+		lines.push(
+			`  Range:           ${formatCalendarDay(data.window.startYmd)} - ${formatCalendarDay(data.window.endYmd)}`
+		);
+	}
+	lines.push(`  Total queries:   ${formatCount(data.totalQueries ?? 0)}`);
+	lines.push(`  Active agents:   ${formatCount(data.totalSessions ?? 0)}`);
+	lines.push(`  Avg duration:    ${formatDurationHuman(Number(data.avgDuration ?? 0))}`);
 	lines.push(`  Source:          ${bySource.user ?? 0} user / ${bySource.auto ?? 0} auto`);
+	if (data.streak) {
+		lines.push(
+			`  Streak:          ${data.streak.current} days current, ${data.streak.longest} longest`
+		);
+	}
 
 	const agentEntries = Object.entries(byAgent);
 	if (agentEntries.length > 0) {
-		lines.push('  By agent:');
+		lines.push('  By provider:');
 		for (const [agent, stat] of agentEntries) {
-			lines.push(`    ${agent}: ${stat.count}`);
+			lines.push(`    ${agent}: ${formatCount(stat.count)}`);
 		}
 	}
 
@@ -422,13 +697,378 @@ function formatCell(value: unknown): string {
 	return String(value);
 }
 
-function formatMs(ms: number): string {
-	if (ms < 1000) return `${ms}ms`;
-	if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-	return `${(ms / 60_000).toFixed(1)}m`;
-}
-
 function handleCommandError(error: unknown, json?: boolean): never {
 	const message = error instanceof Error ? error.message : String(error);
 	failCommand(message, json);
+}
+
+// ============================================================================
+// Usage Dashboard reads (each verb calls the function its panel calls)
+// ============================================================================
+
+interface RangeOptions {
+	range?: string;
+	json?: boolean;
+}
+
+interface DataResponse<T> {
+	type: string;
+	data: T;
+}
+
+/** A Cue aggregate or a token scan can take a while on a large history. */
+const SLOW_READ_TIMEOUT_MS = 120_000;
+/** The export runs the token scan and writes every table. */
+const EXPORT_TIMEOUT_MS = 600_000;
+
+/** The validated `--range` (default week). Exits on an invalid one. */
+function readRange(options: RangeOptions): StatsTimeRange {
+	const range = options.range || 'week';
+	if (!isStatsTimeRange(range)) {
+		handleCommandError(
+			new Error(
+				`Invalid range "${options.range}". Must be one of: ${STATS_TIME_RANGES.join(', ')}`
+			),
+			options.json
+		);
+	}
+	return range as StatsTimeRange;
+}
+
+/** Send one bridge read and unwrap `data`, failing on an error frame. */
+async function readFromApp<T>(
+	payload: Record<string, unknown>,
+	responseType: string,
+	timeoutMs?: number,
+	checkErrorFrame = true
+): Promise<T> {
+	const reply = await withMaestroClient((client) =>
+		client.sendCommand<DataResponse<T>>(payload, responseType, timeoutMs)
+	);
+	if (checkErrorFrame) {
+		const failure = errorFrameMessage(reply);
+		if (failure) throw new Error(failure);
+	}
+	return reply.data;
+}
+
+/**
+ * Shared lifecycle for range-scoped Usage Dashboard read verbs: validate `--range`,
+ * fetch `data` from the desktop app, emit JSON or invoke `render`, and map errors.
+ */
+async function runStatsRangeCommand<T extends object>(spec: {
+	options: RangeOptions;
+	buildPayload: (range: StatsTimeRange) => Record<string, unknown>;
+	responseType: string;
+	timeoutMs?: number;
+	includeRangeInJson?: boolean;
+	checkNotRunning?: boolean;
+	checkErrorFrame?: boolean;
+	render: (range: StatsTimeRange, data: T) => void;
+}): Promise<void> {
+	const range = readRange(spec.options);
+	try {
+		const data = await readFromApp<T>(
+			spec.buildPayload(range),
+			spec.responseType,
+			spec.timeoutMs,
+			spec.checkErrorFrame
+		);
+		if (spec.options.json) {
+			console.log(JSON.stringify(spec.includeRangeInJson ? { range, ...data } : data, null, 2));
+			return;
+		}
+		spec.render(range, data);
+	} catch (error) {
+		if (spec.checkNotRunning) {
+			exitIfMaestroNotRunning(error, { json: spec.options.json, stderrJson: true });
+		}
+		handleCommandError(error, spec.options.json);
+	}
+}
+
+function windowLine(window: { startYmd: string; endYmd: string }): string {
+	return `${formatCalendarDay(window.startYmd)} - ${formatCalendarDay(window.endYmd)}`;
+}
+
+/**
+ * `maestro-cli stats-delegation` - the Overview delegation score and the
+ * Activity tab's delegation trend: interactive turns vs Auto Run tasks vs Cue
+ * runs, for the range and per day.
+ */
+export async function statsDelegation(options: RangeOptions): Promise<void> {
+	return runStatsRangeCommand<DelegationStats>({
+		options,
+		buildPayload: (range) => ({ type: 'get_delegation_stats', range }),
+		responseType: 'delegation_stats',
+		render: (range, data) => {
+			const { totals } = data;
+			const lines = [
+				`Delegation (${range}, ${windowLine(data.window)})`,
+				`  Delegated:       ${Math.round(data.percent)}% of tracked time`,
+				`  Interactive:     ${formatCount(totals.interactive.count)} turns, ${formatDurationHuman(totals.interactive.durationMs)}`,
+				`  Auto Run:        ${formatCount(totals.autoRun.count)} tasks, ${formatDurationHuman(totals.autoRun.durationMs)}`,
+				`  Cue:             ${formatCount(totals.cue.count)} runs, ${formatDurationHuman(totals.cue.durationMs)}`,
+			];
+			const active = data.byDay.filter(
+				(day) => day.interactive.count + day.autoRun.count + day.cue.count > 0
+			);
+			if (active.length > 0) {
+				lines.push('  By day (days with activity):');
+				for (const day of active) {
+					lines.push(
+						`    ${formatCalendarDay(day.date)}: ${day.interactive.count} interactive / ${day.autoRun.count} Auto Run / ${day.cue.count} Cue`
+					);
+				}
+			}
+			console.log(lines.join('\n'));
+		},
+	});
+}
+
+interface StatsCueOptions extends RangeOptions {
+	excludeTrigger?: string[];
+}
+
+function cueGroupLines(title: string, groups: CueStatsByGroup[]): string[] {
+	if (groups.length === 0) return [];
+	const lines = [`  ${title}:`];
+	for (const group of groups.slice(0, 10)) {
+		const t = group.totals;
+		lines.push(
+			`    ${group.label}: ${formatCount(t.occurrences)} runs (${t.successCount} ok / ${t.failureCount} failed), ${formatDurationHuman(t.totalDurationMs)}`
+		);
+	}
+	if (groups.length > 10) lines.push(`    ... ${groups.length - 10} more (see --json)`);
+	return lines;
+}
+
+/**
+ * `maestro-cli stats-cue` - the Cue tab: run totals, duration percentiles, and
+ * the per-pipeline / per-agent / per-trigger breakdowns. `--exclude-trigger`
+ * hides a trigger type the way the tab's filter chips do.
+ */
+export async function statsCue(options: StatsCueOptions): Promise<void> {
+	return runStatsRangeCommand<CueStatsAggregation>({
+		options,
+		buildPayload: (range) => ({
+			type: 'get_cue_stats',
+			range,
+			excludeTriggerTypes: options.excludeTrigger ?? [],
+		}),
+		responseType: 'cue_stats',
+		timeoutMs: SLOW_READ_TIMEOUT_MS,
+		includeRangeInJson: true,
+		render: (range, data) => {
+			const t = data.totals;
+			const p = data.durationPercentiles;
+			const lines = [
+				`Cue (${range})`,
+				`  Runs:            ${formatCount(t.occurrences)} (${t.successCount} ok / ${t.failureCount} failed)`,
+				`  Time:            ${formatDurationHuman(t.totalDurationMs)}`,
+				`  Tokens:          ${formatTokensCompact(t.totalInputTokens)} in / ${formatTokensCompact(t.totalOutputTokens)} out`,
+			];
+			if (t.totalCostUsd !== null) lines.push(`  Cost:            ${formatCost(t.totalCostUsd)}`);
+			if (p.count > 0) {
+				lines.push(
+					`  Run duration:    median ${formatDurationHuman(p.p50)}, p90 ${formatDurationHuman(p.p90)}, max ${formatDurationHuman(p.max)}`
+				);
+			}
+			if (data.excludedTriggerTypes.length > 0) {
+				lines.push(`  Excluded:        ${data.excludedTriggerTypes.join(', ')}`);
+			}
+			lines.push(...cueGroupLines('By pipeline', data.byPipeline));
+			lines.push(...cueGroupLines('By provider', data.byAgent));
+			lines.push(...cueGroupLines('By trigger', data.byTriggerType));
+			for (const warning of data.coverageWarnings) lines.push(`  Note: ${warning}`);
+			console.log(lines.join('\n'));
+		},
+	});
+}
+
+interface StatsPlanUsageOptions {
+	provider?: string;
+	json?: boolean;
+}
+
+const PLAN_PROVIDERS = ['claude', 'codex'] as const;
+
+function planAccountLines(account: PlanUsageAccount): string[] {
+	const who = [account.email, account.organization, account.plan].filter(Boolean).join(', ');
+	const lines = [
+		`  ${account.accountKey}${who ? ` (${who})` : ''}${account.stale ? ' [stale]' : ''}`,
+		`    Sampled:       ${new Date(account.sampledAt).toLocaleString()}${account.authState && account.authState !== 'authenticated' ? `, ${account.authState}` : ''}`,
+	];
+	for (const window of account.windows) {
+		const reset = window.resetsAt ? `, resets ${window.resetsAt}` : '';
+		lines.push(`    ${window.name}: ${window.percent}% used${reset}`);
+	}
+	if (account.resetCreditsAvailable !== undefined) {
+		lines.push(`    Reset credits: ${account.resetCreditsAvailable} available`);
+	}
+	if (account.error) lines.push(`    Error: ${account.error}`);
+	return lines;
+}
+
+/**
+ * `maestro-cli stats-plan-usage` - the Anthropic Usage and OpenAI Usage tabs:
+ * the last sampled plan quota per account. Reads the cached snapshots; it does
+ * not re-sample.
+ */
+export async function statsPlanUsage(options: StatsPlanUsageOptions): Promise<void> {
+	const provider = options.provider;
+	if (provider !== undefined && !(PLAN_PROVIDERS as readonly string[]).includes(provider)) {
+		handleCommandError(
+			new Error(`Invalid provider "${provider}". Must be one of: ${PLAN_PROVIDERS.join(', ')}`),
+			options.json
+		);
+	}
+	try {
+		const data = await readFromApp<PlanUsageReport>({ type: 'get_plan_usage' }, 'plan_usage');
+		const report: Partial<PlanUsageReport> =
+			provider === 'claude'
+				? { claude: data.claude }
+				: provider === 'codex'
+					? { codex: data.codex }
+					: data;
+		if (options.json) {
+			console.log(JSON.stringify(report, null, 2));
+			return;
+		}
+		const lines: string[] = [];
+		const section = (title: string, accounts: PlanUsageAccount[] | undefined) => {
+			if (!accounts) return;
+			if (lines.length > 0) lines.push('');
+			lines.push(title);
+			if (accounts.length === 0) lines.push('  No sampled accounts.');
+			for (const account of accounts) lines.push(...planAccountLines(account));
+		};
+		section('Anthropic Usage (Claude)', report.claude);
+		section('OpenAI Usage (Codex)', report.codex);
+		console.log(lines.join('\n'));
+	} catch (error) {
+		handleCommandError(error, options.json);
+	}
+}
+
+/**
+ * `maestro-cli stats-agents` - Agent Overview's Agents Over Time: how many
+ * agents existed at the end of each day, plus how many were created and
+ * deleted in the range.
+ */
+export async function statsAgents(options: RangeOptions): Promise<void> {
+	return runStatsRangeCommand<AgentCountStats>({
+		options,
+		buildPayload: (range) => ({ type: 'get_agent_count_stats', range }),
+		responseType: 'agent_count_stats',
+		render: (range, data) => {
+			const first = data.points[0];
+			const last = data.points.at(-1);
+			const lines = [`Agents Over Time (${range})`, `  Agents now:      ${data.liveAgents}`];
+			if (first && last) {
+				lines.push(
+					`  Range:           ${formatCalendarDay(first.date)} - ${formatCalendarDay(last.date)}, ${first.count} -> ${last.count} agents`
+				);
+			}
+			lines.push(`  Created:         ${data.created}`, `  Deleted:         ${data.removed}`);
+			if (data.points.length > 1 && data.points.length <= 31) {
+				lines.push('  By day:');
+				for (const point of data.points) {
+					lines.push(`    ${formatCalendarDay(point.date)}: ${point.count}`);
+				}
+			}
+			console.log(lines.join('\n'));
+		},
+	});
+}
+
+/**
+ * `maestro-cli stats-activity` - the Auto Run tab (runs, wizard runs), Agent
+ * Resilience, and the Shortcuts tab's press counts, as range totals and daily
+ * counts.
+ */
+export async function statsActivity(options: RangeOptions): Promise<void> {
+	return runStatsRangeCommand<UsageActivityStats>({
+		options,
+		buildPayload: (range) => ({ type: 'get_activity_stats', range }),
+		responseType: 'activity_stats',
+		render: (range, data) => {
+			const t = data.totals;
+			const lines = [
+				`Activity (${range}, ${windowLine(data.window)})`,
+				`  Auto Runs:       ${formatCount(t.autoRuns)} (${t.autoRunGoalRuns} goal, ${t.autoRunUnfinished} unfinished), ${formatDurationHuman(t.autoRunDurationMs)}, ${formatCount(t.autoRunTasksCompleted)} of ${formatCount(t.autoRunTasksTotal)} tasks done (${t.autoRunSuccessRate}%)`,
+				`  Wizard runs:     ${formatCount(t.wizardRuns)} (${t.wizardRunsGenerated} wrote documents: ${t.wizardDocuments} docs, ${t.wizardTasks} tasks), ${formatDurationHuman(t.wizardActiveMs)} active`,
+				`  Resilience:      ${formatCount(t.resilienceEvents)} outages (${t.resilienceRecovered} recovered), ${formatCount(t.resilienceRetries)} retries`,
+				`  Shortcuts:       ${formatCount(t.shortcutPresses)} presses`,
+			];
+			const active = data.byDay.filter(
+				(day) => day.autoRuns + day.wizardRuns + day.resilienceEvents + day.shortcutPresses > 0
+			);
+			const turns = data.autoRunTurnsByHour.filter((h) => h.count > 0);
+			if (turns.length > 0) {
+				lines.push(
+					`  Agent turns by hour: ${turns.map((h) => `${formatHourOfDay(h.hour)} ${h.count}`).join(', ')}`
+				);
+			}
+			if (data.byShortcut.length > 0) {
+				lines.push(
+					`  Most used shortcuts: ${data.byShortcut
+						.slice(0, 10)
+						.map((s) => `${s.shortcutId} ${formatCount(s.count)}`)
+						.join(', ')}`
+				);
+			}
+			if (active.length > 0) {
+				lines.push('  By day (days with activity):');
+				for (const day of active) {
+					lines.push(
+						`    ${formatCalendarDay(day.date)}: ${day.autoRuns} Auto Runs, ${day.wizardRuns} wizard, ${day.resilienceEvents} outages, ${day.shortcutPresses} shortcuts`
+					);
+				}
+			}
+			console.log(lines.join('\n'));
+		},
+	});
+}
+
+interface StatsExportOptions extends RangeOptions {
+	format?: string;
+	output?: string;
+}
+
+const EXPORT_FORMATS = ['csv', 'json'] as const;
+
+/**
+ * `maestro-cli stats-export` - the Usage Dashboard's Export button. Main writes
+ * the file (JSON, or a zip of CSVs) to `--output`, resolved against the
+ * current directory; no save dialog.
+ */
+export async function statsExport(options: StatsExportOptions): Promise<void> {
+	const format = options.format ?? 'csv';
+	if (!(EXPORT_FORMATS as readonly string[]).includes(format)) {
+		handleCommandError(
+			new Error(`Invalid format "${format}". Must be one of: ${EXPORT_FORMATS.join(', ')}`),
+			options.json
+		);
+	}
+	const output = options.output?.trim();
+	if (!output) {
+		handleCommandError(new Error('Missing --output <path>'), options.json);
+	}
+	const filePath = resolveCliPath(output);
+
+	return runStatsRangeCommand<UsageExportResult>({
+		options,
+		buildPayload: (range) => ({ type: 'stats_export', range, format, path: filePath }),
+		responseType: 'stats_export_result',
+		timeoutMs: EXPORT_TIMEOUT_MS,
+		render: (range, result) => {
+			const lines = [`Exported usage data (${result.format}, ${range}) to ${result.path}`];
+			for (const [table, rows] of Object.entries(result.rowCounts)) {
+				lines.push(`  ${table}: ${formatCount(rows)} rows`);
+			}
+			for (const note of result.notes) lines.push(`  Note: ${note}`);
+			console.log(lines.join('\n'));
+		},
+	});
 }

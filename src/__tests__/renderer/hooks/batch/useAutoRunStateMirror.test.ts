@@ -1,14 +1,23 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
 	applyAutoRunMirrorFrame,
 	buildMirroredBatchState,
 	reapStaleMirrors,
 	resetMirrorFrameClock,
+	skipSleepInMirroredClocks,
 } from '../../../../renderer/hooks/batch/useAutoRunStateMirror';
 import { useBatchStore } from '../../../../renderer/stores/batchStore';
 import { DEFAULT_BATCH_STATE } from '../../../../renderer/hooks/batch/batchReducer';
 import type { AutoRunBroadcastState } from '../../../../shared/autoRunBroadcast';
 import type { BatchRunState } from '../../../../renderer/types';
+import { autoRunActiveElapsedMs } from '../../../../renderer/hooks/batch/useTimeTracking';
+import {
+	recordSystemSleep,
+	resetSystemSleepTracking,
+} from '../../../../renderer/services/systemSleep';
+import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { createModeSession } from '../../../helpers';
 
 const mkFrame = (over: Partial<AutoRunBroadcastState> = {}): AutoRunBroadcastState => ({
 	isRunning: true,
@@ -97,6 +106,143 @@ describe('buildMirroredBatchState', () => {
 
 	it('leaves error undefined when the frame carries no error', () => {
 		expect(buildMirroredBatchState(mkFrame()).error).toBeUndefined();
+	});
+
+	describe('the ELAPSED clock', () => {
+		const start = Date.UTC(2026, 10, 26, 12, 0, 0);
+		const min = 60_000;
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it('counts from the run start, never from the default of 0', () => {
+			vi.setSystemTime(start + 3 * min);
+			const state = buildMirroredBatchState(mkFrame({ startTime: start }));
+			expect(autoRunActiveElapsedMs(state, start + 3 * min)).toBe(3 * min);
+		});
+
+		it('holds still while the owner has the run paused, and counts on after the resume', () => {
+			vi.setSystemTime(start + 1 * min);
+			let state = buildMirroredBatchState(mkFrame({ startTime: start }));
+			// Paused at 12:01 for an agent error.
+			state = buildMirroredBatchState(
+				mkFrame({ startTime: start, errorPaused: true }),
+				state,
+				start + 1 * min
+			);
+			expect(autoRunActiveElapsedMs(state, start + 11 * min)).toBe(1 * min);
+			// A frame while still paused keeps the clock where it stopped.
+			state = buildMirroredBatchState(
+				mkFrame({ startTime: start, errorPaused: true }),
+				state,
+				start + 6 * min
+			);
+			expect(autoRunActiveElapsedMs(state, start + 11 * min)).toBe(1 * min);
+			// Resumed at 12:11: at 12:12 the run has been active for two minutes.
+			state = buildMirroredBatchState(mkFrame({ startTime: start }), state, start + 11 * min);
+			expect(autoRunActiveElapsedMs(state, start + 12 * min)).toBe(2 * min);
+			state = buildMirroredBatchState(mkFrame({ startTime: start }), state, start + 12 * min);
+			expect(autoRunActiveElapsedMs(state, start + 13 * min)).toBe(3 * min);
+		});
+
+		it('starts a new run with a fresh clock', () => {
+			vi.setSystemTime(start + 20 * min);
+			let state = buildMirroredBatchState(mkFrame({ startTime: start }));
+			state = buildMirroredBatchState(
+				mkFrame({ startTime: start, errorPaused: true }),
+				state,
+				start + 5 * min
+			);
+			const next = start + 20 * min;
+			const fresh = buildMirroredBatchState(mkFrame({ startTime: next }), state, next);
+			expect(fresh.accumulatedElapsedMs).toBeUndefined();
+			expect(fresh.lastActiveTimestamp).toBeUndefined();
+			expect(autoRunActiveElapsedMs(fresh, next)).toBe(0);
+		});
+
+		it('leaves a machine sleep out of the span a resume started', () => {
+			vi.setSystemTime(start + 1 * min);
+			let state = buildMirroredBatchState(mkFrame({ startTime: start }));
+			state = buildMirroredBatchState(
+				mkFrame({ startTime: start, errorPaused: true }),
+				state,
+				start + 1 * min
+			);
+			state = buildMirroredBatchState(mkFrame({ startTime: start }), state, start + 2 * min);
+			useBatchStore.setState({ batchRunStates: { row: state } });
+			// The viewer slept from 12:03 to 12:13; at 12:14 the run has been active for 3 minutes.
+			skipSleepInMirroredClocks(10 * min, start + 13 * min);
+			const after = useBatchStore.getState().batchRunStates.row!;
+			expect(autoRunActiveElapsedMs(after, start + 14 * min)).toBe(3 * min);
+		});
+
+		// A hosted agent's run is on another machine, which ran on while this one slept: the lid
+		// closed for an hour reads an hour more of the run when it opens.
+		describe('a run on a Federation host', () => {
+			afterEach(() => {
+				resetSystemSleepTracking();
+				useSettingsStore.setState({ federationHostedAgents: false });
+				useSessionStore.setState({ sessions: [] });
+			});
+
+			it('keeps the time this machine slept in the clock', () => {
+				vi.setSystemTime(start + 10 * min);
+				const state = buildMirroredBatchState(
+					mkFrame({ startTime: start }),
+					undefined,
+					start + 10 * min,
+					true
+				);
+				recordSystemSleep(60 * min);
+				vi.setSystemTime(start + 70 * min);
+				expect(autoRunActiveElapsedMs(state, start + 70 * min)).toBe(70 * min);
+			});
+
+			it('still holds still while the host has the run paused', () => {
+				vi.setSystemTime(start + 5 * min);
+				const paused = buildMirroredBatchState(
+					mkFrame({ startTime: start, errorPaused: true }),
+					undefined,
+					start + 5 * min,
+					true
+				);
+				expect(autoRunActiveElapsedMs(paused, start + 30 * min)).toBe(5 * min);
+				const resumed = buildMirroredBatchState(
+					mkFrame({ startTime: start }),
+					paused,
+					start + 30 * min,
+					true
+				);
+				expect(autoRunActiveElapsedMs(resumed, start + 32 * min)).toBe(7 * min);
+			});
+
+			it('a sleep of this machine leaves a hosted run alone, and still shifts a local mirror', () => {
+				useSettingsStore.setState({ federationHostedAgents: true });
+				useSessionStore.setState({
+					sessions: [
+						createModeSession('hosted', { id: 'hosted' }),
+						createModeSession('local', { id: 'local' }),
+					],
+				});
+				const running = buildMirroredBatchState(
+					mkFrame({ startTime: start }),
+					undefined,
+					start,
+					true
+				);
+				const mirror = { ...running, lastActiveTimestamp: start };
+				useBatchStore.setState({ batchRunStates: { hosted: running, local: mirror } });
+
+				skipSleepInMirroredClocks(10 * min, start + 13 * min);
+
+				const states = useBatchStore.getState().batchRunStates;
+				expect(autoRunActiveElapsedMs(states.hosted!, start + 14 * min)).toBe(14 * min);
+				expect(autoRunActiveElapsedMs(states.local!, start + 14 * min)).toBe(4 * min);
+			});
+		});
 	});
 });
 
@@ -342,6 +488,38 @@ describe('reapStaleMirrors', () => {
 
 		expect(useBatchStore.getState().batchRunStates['agent-1']?.mirrored).toBe(true);
 		expect(window.maestro.process.getActiveProcesses).not.toHaveBeenCalled();
+	});
+
+	it('keeps a hosted run quiet through a long task: its process is on the host, not here (#2290)', async () => {
+		// A Federation host sends a frame only when the run moves, and its `-batch-` process runs
+		// on the host, so this machine's probe never sees it. Reaping it turned the dot green.
+		const { useSessionStore } = await import('../../../../renderer/stores/sessionStore');
+		const { useSettingsStore } = await import('../../../../renderer/stores/settingsStore');
+		const sessions = useSessionStore.getState().sessions;
+		const hostedOn = useSettingsStore.getState().federationHostedAgents;
+		useSessionStore.setState({
+			sessions: [
+				{
+					id: 'hosted-1',
+					liftedTo: { peer: 'johnny5', agentId: 'h1', at: 1 },
+				} as unknown as (typeof sessions)[number],
+			],
+		});
+		useSettingsStore.setState({ federationHostedAgents: true });
+		try {
+			setActiveProcesses([]);
+			applyAutoRunMirrorFrame('hosted-1', mkFrame());
+			applyAutoRunMirrorFrame('agent-1', mkFrame());
+
+			await reapStaleMirrors(Date.now() + STALE);
+
+			expect(useBatchStore.getState().batchRunStates['hosted-1']?.mirrored).toBe(true);
+			// A local mirror with no process anywhere is still reaped.
+			expect(useBatchStore.getState().batchRunStates['agent-1']).toBeUndefined();
+		} finally {
+			useSessionStore.setState({ sessions });
+			useSettingsStore.setState({ federationHostedAgents: hostedOn });
+		}
 	});
 
 	it('keeps a mirror that is still receiving frames', async () => {

@@ -46,8 +46,14 @@ import {
 	type AgentReplyStream,
 	type VoiceDispatchResult,
 	type VoiceFocusTarget,
+	type VoiceOperatorExecutor,
 	type VoiceRouteExecutor,
+	OPERATOR_MODEL_MULTI_REFUSAL,
+	OPERATOR_QUESTION_DROPPED,
+	OPERATOR_REMOTE_REFUSAL,
 } from '../../../main/acappella/voice-session-service';
+import { OPERATOR_NO_CONTROL } from '../../../shared/acappella/operator-intent';
+import type { PaletteCommandInfo } from '../../../shared/interfaceNavigation';
 import type { AgentOutputChunk } from '../../../main/acappella/speech';
 import type { BackgroundAnnouncementSetting } from '../../../shared/acappella/announcements';
 import type { RosterAgent, VoiceEvent, VoiceEventType } from '../../../shared/acappella/protocol';
@@ -63,7 +69,9 @@ import type {
 } from '../../../shared/acappella/providers';
 import type { VoiceReadiness, VoiceSlotReadiness } from '../../../shared/acappella/readiness';
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
+import type { TabBriefing } from '../../../shared/acappella/tab-briefing';
 import { splitIntoSpokenSentences } from '../../../shared/acappella/sentences';
+import { WAKE_LISTEN_WINDOW_MS, type VoiceListenMode } from '../../../shared/acappella/listen-mode';
 import {
 	InvalidVoiceStateTransitionError,
 	VOICE_STATE_TRANSITIONS,
@@ -212,8 +220,14 @@ interface Harness {
 function makeHarness(
 	overrides: {
 		executeRoute?: VoiceRouteExecutor;
+		/** The Operator's executor; absent means a session wired without one. */
+		operate?: VoiceOperatorExecutor;
+		/** The command palette's rows, as `maestro-cli nav commands` answers them. */
+		getPaletteCommands?: () => Promise<PaletteCommandInfo[] | null>;
+		watchTerminalInput?: (listener: (processId: string, data: string) => void) => () => void;
 		getForceSendAllowed?: () => boolean;
 		onSpeechChunk?: (chunk: TtsChunk) => void;
+		flushPlayback?: () => void;
 		checkReadiness?: () => VoiceReadiness | Promise<VoiceReadiness>;
 		agentReplyStream?: AgentReplyStream;
 		focusTarget?: VoiceFocusTarget;
@@ -223,14 +237,19 @@ function makeHarness(
 		getConversationalMode?: () => boolean;
 		getHoldWhileBusy?: () => boolean;
 		isScopeBusy?: () => boolean;
+		isDispatchTargetBusy?: (target: { agentSessionId: string; tabId: string }) => boolean;
 		/** Roster override, for the tests that need more than one agent running. */
 		getRoster?: () => RosterAgent[];
+		getListenMode?: () => VoiceListenMode;
+		persistListenMode?: (mode: VoiceListenMode) => void;
+		getWakePhrase?: () => string;
 		getVocabulary?: () => readonly string[];
 		refineTranscript?: (
 			text: string,
 			terms: readonly string[],
 			signal: AbortSignal
 		) => Promise<string>;
+		readTabBriefing?: (ref: { agentSessionId: string; tabId?: string }) => TabBriefing | null;
 	} = {}
 ): Harness {
 	const stt = new FakeStt();
@@ -254,7 +273,11 @@ function makeHarness(
 		getVocabulary: overrides.getVocabulary,
 		refineTranscript: overrides.refineTranscript,
 		executeRoute: overrides.executeRoute ?? (executor as unknown as VoiceRouteExecutor),
+		operate: overrides.operate,
+		getPaletteCommands: overrides.getPaletteCommands,
+		watchTerminalInput: overrides.watchTerminalInput,
 		onSpeechChunk: overrides.onSpeechChunk,
+		flushPlayback: overrides.flushPlayback,
 		checkReadiness: overrides.checkReadiness,
 		agentReplyStream: overrides.agentReplyStream,
 		focusTarget: overrides.focusTarget,
@@ -271,6 +294,11 @@ function makeHarness(
 		getConversationalMode: overrides.getConversationalMode,
 		getHoldWhileBusy: overrides.getHoldWhileBusy,
 		isScopeBusy: overrides.isScopeBusy,
+		isDispatchTargetBusy: overrides.isDispatchTargetBusy,
+		getListenMode: overrides.getListenMode,
+		persistListenMode: overrides.persistListenMode,
+		getWakePhrase: overrides.getWakePhrase,
+		readTabBriefing: overrides.readTabBriefing,
 	});
 
 	const events: VoiceEvent[] = [];
@@ -636,6 +664,741 @@ describe('VoiceSessionService modes (Tab, Agent, Conductor)', () => {
 	});
 });
 
+describe('VoiceSessionService spoken terminal runs', () => {
+	const TYPED = { agentSessionId: 'agent-backend', tabId: 'term-1', tabName: 'Terminal 1' };
+
+	function runHarness(mode: VoiceListenMode) {
+		const operate = vi.fn<VoiceOperatorExecutor>(async (action) => ({
+			ok: true,
+			spoken:
+				action.kind === 'terminal-input' && action.submit ? 'Running in Terminal 1.' : 'Typed.',
+			terminal: TYPED,
+		}));
+		let terminalListener: ((processId: string, data: string) => void) | null = null;
+		const stopWatching = vi.fn(() => {
+			terminalListener = null;
+		});
+		const h = makeHarness({
+			operate,
+			getListenMode: () => mode,
+			watchTerminalInput: (listener) => {
+				terminalListener = listener;
+				return stopWatching;
+			},
+		});
+		const typeInTerminal = (processId: string, data: string) => terminalListener?.(processId, data);
+		const spoken = () =>
+			h.events
+				.filter(
+					(e): e is Extract<VoiceEvent, { type: 'speak-sentence' }> => e.type === 'speak-sentence'
+				)
+				.map((e) => e.text)
+				.join(' ');
+		return { h, operate, stopWatching, typeInTerminal, spoken };
+	}
+
+	it('runs a command said on push-to-talk straight away', async () => {
+		const { h, operate } = runHarness('push-to-talk');
+		await start(h);
+
+		h.service.submitUtterance('run npm test in the terminal');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+
+		expect(operate.mock.calls[0][0]).toEqual({
+			kind: 'terminal-input',
+			text: 'npm test',
+			submit: true,
+		});
+	});
+
+	it('types a command heard on an open microphone and runs it on "yes"', async () => {
+		const { h, operate, spoken, stopWatching } = runHarness('hands-free');
+		await start(h);
+
+		h.service.submitUtterance('run npm test in the terminal');
+		await vi.waitFor(() => expect(spoken()).toContain('Say yes to run it, or press Enter.'));
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+		expect(operate.mock.calls[0][0]).toEqual({
+			kind: 'terminal-input',
+			text: 'npm test',
+			submit: false,
+		});
+
+		h.service.submitUtterance('Yes.');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(2));
+		// Enter only, into the terminal it was typed in, wherever the user is now.
+		expect(operate.mock.calls[1][0]).toEqual({
+			kind: 'terminal-input',
+			text: '',
+			submit: true,
+			target: TYPED,
+		});
+		expect(stopWatching).toHaveBeenCalled();
+		expect(h.brain.contexts).toHaveLength(0);
+	});
+
+	it('drops the question when Enter is pressed in that terminal', async () => {
+		const { h, operate, spoken, stopWatching, typeInTerminal } = runHarness('wake-word');
+		await start(h);
+
+		h.service.submitUtterance('run npm test in the terminal');
+		await vi.waitFor(() => expect(spoken()).toContain('Say yes to run it'));
+
+		// The typed text itself, and another terminal, are not an answer.
+		typeInTerminal('agent-backend-terminal-term-1', 'x');
+		typeInTerminal('agent-backend-terminal-term-2', '\r');
+		expect(stopWatching).not.toHaveBeenCalled();
+
+		typeInTerminal('agent-backend-terminal-term-1', '\r');
+		expect(stopWatching).toHaveBeenCalledTimes(1);
+
+		// A later "yes" is just words now: no second run.
+		h.service.submitUtterance('hey jarvis yes');
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(operate).toHaveBeenCalledTimes(1);
+	});
+
+	it('leaves the command typed on "no"', async () => {
+		const { h, operate, spoken } = runHarness('hands-free');
+		await start(h);
+
+		h.service.submitUtterance('run npm test in the terminal');
+		await vi.waitFor(() => expect(spoken()).toContain('Say yes to run it'));
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+		h.service.submitUtterance('never mind');
+		await vi.waitFor(() => expect(spoken()).toContain('Left it typed.'));
+		expect(operate).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('VoiceSessionService Operator', () => {
+	function operatorHarness(result?: Awaited<ReturnType<VoiceOperatorExecutor>>) {
+		const operate = vi.fn<VoiceOperatorExecutor>(
+			async () =>
+				result ?? {
+					ok: true,
+					spoken: 'Backend, Auth.',
+					landing: {
+						agentSessionId: 'agent-backend',
+						agentName: 'Backend',
+						tabId: 'tab-1',
+						tabName: 'Auth',
+						action: 'focused',
+					},
+				}
+		);
+		return { h: makeHarness({ operate }), operate };
+	}
+
+	it('performs a spoken command in Conductor mode without waiting on the Brain', async () => {
+		const { h, operate } = operatorHarness();
+		await start(h);
+
+		h.service.submitUtterance('go to the backend agent');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
+
+		expect(operate).toHaveBeenCalledWith(
+			{ kind: 'go-to', sessionId: 'agent-backend' },
+			{ roster: makeRoster() }
+		);
+		expect(h.brain.contexts).toHaveLength(0);
+		expect(h.executor).not.toHaveBeenCalled();
+	});
+
+	it('reports the landing as a dispatch that sent nothing', async () => {
+		const { h } = operatorHarness();
+		await start(h);
+
+		h.service.submitUtterance('next unread');
+		await vi.waitFor(() => expect(h.types()).toContain('dispatch'));
+
+		expect(h.events.find((e) => e.type === 'dispatch')).toMatchObject({
+			agentSessionId: 'agent-backend',
+			tabId: 'tab-1',
+			tabName: 'Auth',
+			action: 'focused',
+			promptSent: false,
+		});
+	});
+
+	describe('reading the tab it lands on', () => {
+		const briefing: TabBriefing = {
+			agentSessionId: 'agent-backend',
+			agentName: 'Backend',
+			tabId: 'tab-1',
+			tabName: 'Auth',
+			busy: false,
+			opening: null,
+			recent: [
+				{ role: 'user', text: 'Fix the stale token check' },
+				{ role: 'agent', text: AGENT_REPLY },
+			],
+			latestReply: AGENT_REPLY,
+		};
+		function spokenText(h: Harness): string {
+			return h.events
+				.filter(
+					(e): e is Extract<VoiceEvent, { type: 'speak-sentence' }> => e.type === 'speak-sentence'
+				)
+				.map((e) => e.text)
+				.join(' ');
+		}
+
+		it('says what the tab says after where it landed', async () => {
+			const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+				ok: true,
+				spoken: 'Backend, Auth.',
+				landing: {
+					agentSessionId: 'agent-backend',
+					agentName: 'Backend',
+					tabId: 'tab-1',
+					tabName: 'Auth',
+					action: 'focused',
+				},
+			}));
+			const readTabBriefing = vi.fn(() => briefing);
+			const h = makeHarness({ operate, readTabBriefing });
+			await start(h);
+
+			h.service.submitUtterance('next unread');
+			await vi.waitFor(() => expect(h.types()).toContain('speak-end'));
+
+			expect(readTabBriefing).toHaveBeenCalledWith({
+				agentSessionId: 'agent-backend',
+				tabId: 'tab-1',
+			});
+			// The landing line, then the reply rewritten for the ear, and no offer of
+			// detail nothing could answer.
+			expect(spokenText(h)).toBe(`Backend, Auth. ${h.brain.spoken}`);
+		});
+
+		it('reads nothing for a tab it just created', async () => {
+			const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+				ok: true,
+				spoken: 'New tab on Backend.',
+				landing: {
+					agentSessionId: 'agent-backend',
+					agentName: 'Backend',
+					tabId: 'tab-9',
+					action: 'created',
+				},
+			}));
+			const readTabBriefing = vi.fn(() => briefing);
+			const h = makeHarness({ operate, readTabBriefing });
+			await start(h);
+
+			h.service.submitUtterance('new tab');
+			await vi.waitFor(() => expect(h.types()).toContain('speak-end'));
+			expect(spokenText(h)).toBe('New tab on Backend.');
+		});
+
+		it('hands the tab it landed on to the next routing turn, read fresh', async () => {
+			const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+				ok: true,
+				spoken: 'Backend, Auth.',
+				landing: {
+					agentSessionId: 'agent-backend',
+					agentName: 'Backend',
+					tabId: 'tab-1',
+					tabName: 'Auth',
+					action: 'recalled',
+				},
+			}));
+			const readTabBriefing = vi.fn(() => briefing);
+			const h = makeHarness({ operate, readTabBriefing });
+			await start(h);
+
+			h.service.submitUtterance('next unread');
+			await vi.waitFor(() => expect(h.types()).toContain('speak-end'));
+			const readsAtLanding = readTabBriefing.mock.calls.length;
+
+			h.service.submitUtterance('what is going on with the token check here');
+			await vi.waitFor(() => expect(h.brain.contexts).toHaveLength(1));
+			expect(h.brain.contexts[0].frontTab).toEqual(briefing);
+			expect(readTabBriefing.mock.calls.length).toBeGreaterThan(readsAtLanding);
+		});
+	});
+
+	it('says so when there is nowhere to go, and emits no landing', async () => {
+		const { h } = operatorHarness({ ok: false, spoken: 'Nothing unread.' });
+		await start(h);
+
+		h.service.submitUtterance('next unread');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
+
+		expect(h.types()).not.toContain('dispatch');
+	});
+
+	it('sends the words on in an agent session, where they are a message', async () => {
+		const { h, operate } = operatorHarness();
+		await h.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-backend' },
+			source: 'hotkey',
+		});
+
+		h.service.submitUtterance('go to the backend agent');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+		expect(operate).not.toHaveBeenCalled();
+	});
+
+	it('leaves a compound request to the Brain', async () => {
+		const { h, operate } = operatorHarness();
+		await start(h);
+
+		h.service.submitUtterance('go to backend and tell it to run the tests');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+		expect(operate).not.toHaveBeenCalled();
+		expect(h.brain.contexts).toHaveLength(1);
+	});
+
+	it('executes a paraphrased interface request instead of sending chat', async () => {
+		const { h, operate } = operatorHarness();
+		h.brain.decision = {
+			target: 'conductor',
+			tabAction: 'current',
+			prompt: 'next unread',
+			confidence: 0.9,
+			intent: 'operate',
+			reply: 'I can help with that.',
+		};
+		await start(h);
+		h.service.submitUtterance('Take me to whatever needs me next');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+		expect(operate).toHaveBeenCalledWith(
+			{ kind: 'navigate', request: { action: 'unread', direction: 'next' } },
+			{ roster: makeRoster() }
+		);
+		expect(h.executor).not.toHaveBeenCalled();
+	});
+
+	it('asks about an unsupported interface action and never forwards it as chat', async () => {
+		const { h, operate } = operatorHarness();
+		h.brain.decision = {
+			target: 'conductor',
+			tabAction: 'current',
+			prompt: 'rearrange every window',
+			confidence: 0.9,
+			intent: 'operate',
+		};
+		await start(h);
+		h.service.submitUtterance('Rearrange my workspace');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
+		expect(operate).not.toHaveBeenCalled();
+		expect(h.executor).not.toHaveBeenCalled();
+	});
+
+	it('lands on what a navigate decision names, and sends nothing to it', async () => {
+		const { h, operate } = operatorHarness();
+		h.brain.decision = {
+			target: { sessionId: 'agent-backend' },
+			tabAction: 'recall',
+			tabId: 'tab-1',
+			prompt: 'back to the conversation about auth',
+			confidence: 0.9,
+			intent: 'navigate',
+		};
+		await start(h);
+
+		h.service.submitUtterance('back to the conversation about auth');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+
+		expect(operate).toHaveBeenCalledWith(
+			{ kind: 'go-to', sessionId: 'agent-backend', tabId: 'tab-1' },
+			{ roster: makeRoster() }
+		);
+		expect(h.executor).not.toHaveBeenCalled();
+	});
+
+	it('fails the turn by name when the move cannot be made', async () => {
+		const { h, operate } = operatorHarness();
+		operate.mockRejectedValueOnce(new VoiceDispatchError('The tab is gone'));
+		await start(h);
+
+		h.service.submitUtterance('go to backend');
+		await vi.waitFor(() => expect(h.types()).toContain('session-error'));
+
+		expect(h.events.find((e) => e.type === 'session-error')).toMatchObject({
+			code: 'dispatch-failed',
+			message: 'The tab is gone',
+		});
+	});
+
+	describe('everything the interface can do, said loosely', () => {
+		const PALETTE: PaletteCommandInfo[] = [
+			{ id: 'gitDiff', label: 'Git: View Diff' },
+			{ id: 'closeAllTabs', label: 'Close All Tabs' },
+		];
+		/** An executor whose result is on screen: flashed, never spoken. */
+		function quietHarness() {
+			const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+				ok: true,
+				spoken: 'Done',
+				quiet: true,
+			}));
+			const h = makeHarness({ operate, getPaletteCommands: async () => PALETTE });
+			return { h, operate };
+		}
+		function spoken(h: Harness): string {
+			return h.events
+				.filter(
+					(e): e is Extract<VoiceEvent, { type: 'speak-sentence' }> => e.type === 'speak-sentence'
+				)
+				.map((e) => e.text)
+				.join(' ');
+		}
+
+		it('runs a loosely worded command with no Brain, and gives the floor back without speaking', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('Collapse the left panel.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			expect(operate.mock.calls[0][0]).toEqual({ kind: 'panel', side: 'left', mode: 'close' });
+			expect(h.brain.contexts).toHaveLength(0);
+			expect(h.executor).not.toHaveBeenCalled();
+			// The screen showed it. Saying it too would hold the next command off.
+			expect(h.types()).not.toContain('speak-start');
+		});
+
+		it('runs a command palette row by the name a person calls it', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('show me the git diff');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+
+			expect(operate.mock.calls[0][0]).toEqual({
+				kind: 'run-command',
+				id: 'gitDiff',
+				label: 'Git: View Diff',
+			});
+			expect(h.brain.contexts).toHaveLength(0);
+		});
+
+		it('runs several commands said in one breath, in order', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('collapse the left panel and then open the right panel');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(2));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			expect(operate.mock.calls.map(([action]) => action)).toEqual([
+				{ kind: 'panel', side: 'left', mode: 'close' },
+				{ kind: 'panel', side: 'right', mode: 'open' },
+			]);
+		});
+
+		it('ends a sequence at the first step that fails', async () => {
+			const { h, operate } = quietHarness();
+			operate.mockResolvedValueOnce({ ok: false, spoken: 'Nothing is open to close.' });
+			await start(h);
+
+			h.service.submitUtterance('close that and open the right panel');
+			await vi.waitFor(() => expect(spoken(h)).toContain('Nothing is open to close.'));
+
+			expect(operate).toHaveBeenCalledTimes(1);
+		});
+
+		it('asks before a command that removes something, and runs it only on "yes"', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('close all tabs');
+			await vi.waitFor(() => expect(spoken(h)).toContain('Close All Tabs. Say yes to confirm.'));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+			expect(operate).not.toHaveBeenCalled();
+
+			h.service.submitUtterance('Yes.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+			expect(operate.mock.calls[0][0]).toMatchObject({ kind: 'run-command', id: 'closeAllTabs' });
+		});
+
+		it('does not take the command said again as the confirmation', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('close all tabs');
+			await vi.waitFor(() => expect(spoken(h)).toContain('Say yes to confirm.'));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			// A recogniser that misheard once can mishear twice: only "yes" confirms.
+			h.service.submitUtterance('close all tabs');
+			await vi.waitFor(() => expect(h.types().filter((t) => t === 'speak-end')).toHaveLength(2));
+			expect(operate).not.toHaveBeenCalled();
+		});
+
+		it('drops the command on "no"', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('close all tabs');
+			await vi.waitFor(() => expect(spoken(h)).toContain('Say yes to confirm.'));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			h.service.submitUtterance('no');
+			await vi.waitFor(() => expect(spoken(h)).toContain(OPERATOR_QUESTION_DROPPED));
+			expect(operate).not.toHaveBeenCalled();
+			expect(h.executor).not.toHaveBeenCalled();
+		});
+
+		it('says there is no such control instead of sending an interface order to an agent', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('collapse the foo panel');
+			await vi.waitFor(() => expect(spoken(h)).toContain(OPERATOR_NO_CONTROL));
+
+			expect(operate).not.toHaveBeenCalled();
+			expect(h.executor).not.toHaveBeenCalled();
+		});
+
+		it('resolves the control a Brain names against the palette', async () => {
+			const { h, operate } = quietHarness();
+			h.brain.decision = {
+				target: 'conductor',
+				tabAction: 'current',
+				prompt: 'Git: View Diff',
+				confidence: 0.9,
+				intent: 'operate',
+			};
+			await start(h);
+
+			h.service.submitUtterance('what did I touch since this morning');
+			await vi.waitFor(() => expect(spoken(h)).toContain('Say yes to confirm.'));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+			// A model's guess at a palette row runs only after the user says yes.
+			expect(operate).not.toHaveBeenCalled();
+
+			h.service.submitUtterance('Yes.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+
+			expect(operate.mock.calls[0][0]).toMatchObject({ kind: 'run-command', id: 'gitDiff' });
+			expect(h.executor).not.toHaveBeenCalled();
+		});
+
+		it('refuses a model guess that names several palette steps at once', async () => {
+			const { h, operate } = quietHarness();
+			h.brain.decision = {
+				target: 'conductor',
+				tabAction: 'current',
+				prompt: 'collapse the left panel and then Git: View Diff',
+				confidence: 0.9,
+				intent: 'operate',
+			};
+			await start(h);
+
+			h.service.submitUtterance('sort out my screen');
+			await vi.waitFor(() => expect(spoken(h)).toContain(OPERATOR_MODEL_MULTI_REFUSAL));
+			expect(operate).not.toHaveBeenCalled();
+		});
+
+		it('refuses a paired device the palette, browse and file actions the microphone may take', async () => {
+			const { h, operate } = quietHarness();
+			await h.service.startSession({
+				scope: { kind: 'conductor' },
+				source: 'hotkey',
+				origin: { kind: 'remote', deviceId: 'phone-1', deviceName: 'Phone' },
+			});
+			h.events.length = 0;
+			takeEdges();
+
+			h.service.submitUtterance('Git: View Diff');
+			await vi.waitFor(() => expect(spoken(h)).toContain(OPERATOR_REMOTE_REFUSAL));
+			expect(operate).not.toHaveBeenCalled();
+		});
+
+		it('still drives agents, tabs and panels when the window never answers with its palette', async () => {
+			const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+				ok: true,
+				spoken: 'Done',
+				quiet: true,
+			}));
+			const h = makeHarness({ operate, getPaletteCommands: async () => null });
+			await start(h);
+
+			h.service.submitUtterance('open the right panel');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+			expect(operate.mock.calls[0][0]).toEqual({ kind: 'panel', side: 'right', mode: 'open' });
+		});
+	});
+
+	it('routes a command through the Brain when the session has no Operator', async () => {
+		const h = makeHarness();
+		await start(h);
+
+		h.service.submitUtterance('go to backend');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+		expect(h.brain.contexts).toHaveLength(1);
+	});
+});
+
+describe('VoiceSessionService listen modes', () => {
+	/**
+	 * A session that hears a room (so the gate applies), with an Operator so a
+	 * request ends quickly and the floor comes back, and a listen mode stored
+	 * where `setListenMode` writes it, as Settings does in the app.
+	 */
+	function modeHarness(initial: VoiceListenMode = 'hands-free') {
+		let mode = initial;
+		const persistListenMode = vi.fn((next: VoiceListenMode) => {
+			mode = next;
+		});
+		const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+			ok: false,
+			spoken: 'Nothing unread.',
+		}));
+		const h = makeHarness({
+			operate,
+			getUtteranceComposerConfig: () => ({ settleMs: 0 }),
+			getListenMode: () => mode,
+			persistListenMode,
+			getWakePhrase: () => 'Hey Jarvis',
+		});
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+		const final = (text: string) => h.stt.callbacks?.onFinal(text, 0.9);
+		const lastListenMode = () => {
+			const event = [...h.events].reverse().find((e) => e.type === 'listen-mode');
+			return event?.type === 'listen-mode' ? event : null;
+		};
+		return { h, operate, persistListenMode, final, lastListenMode };
+	}
+
+	it('announces the mode and the phrase when the session opens', async () => {
+		const { h } = modeHarness('wake-word');
+		await h.service.startSession({ scope: { kind: 'conductor' }, source: 'hotkey' });
+
+		// The first request of a session needs no phrase: starting it was the ask.
+		expect(h.events.find((e) => e.type === 'listen-mode')).toMatchObject({
+			mode: 'wake-word',
+			awake: true,
+			wakePhrase: 'Hey Jarvis',
+		});
+		expect(h.service.getSnapshot()).toMatchObject({ listenMode: 'wake-word', awake: true });
+	});
+
+	it('takes one request, then ignores speech until the phrase', async () => {
+		const { h, operate, final, lastListenMode } = modeHarness('wake-word');
+		await start(h);
+
+		final('next unread');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+		expect(lastListenMode()).toMatchObject({ mode: 'wake-word', awake: false });
+
+		// A conversation in the room: heard, not taken down. Only what this
+		// sentence emits counts; the first request's own transcript is history.
+		h.events.length = 0;
+		final('next unread');
+		expect(h.types()).not.toContain('final-transcript');
+		await Promise.resolve();
+		expect(operate).toHaveBeenCalledTimes(1);
+
+		final('Hey Jarvis, next unread');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(2));
+		expect(operate.mock.calls[1][0]).toEqual({
+			kind: 'navigate',
+			request: { action: 'unread', direction: 'next' },
+		});
+	});
+
+	it('wakes on the phrase alone and takes the next thing said', async () => {
+		const { h, operate, final, lastListenMode } = modeHarness('hands-free');
+		await start(h);
+		h.service.setListenMode('wake-word');
+		expect(h.service.getSnapshot().awake).toBe(false);
+
+		final('hey jarvis');
+		expect(lastListenMode()).toMatchObject({ awake: true });
+		expect(operate).not.toHaveBeenCalled();
+
+		final('next unread');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+	});
+
+	it('goes back to sleep when nothing follows the phrase', async () => {
+		vi.useFakeTimers();
+		try {
+			const { h, final, lastListenMode } = modeHarness('hands-free');
+			await start(h);
+			h.service.setListenMode('wake-word');
+			final('hey jarvis');
+			expect(h.service.getSnapshot().awake).toBe(true);
+
+			vi.advanceTimersByTime(WAKE_LISTEN_WINDOW_MS);
+
+			expect(h.service.getSnapshot().awake).toBe(false);
+			expect(lastListenMode()).toMatchObject({ awake: false });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('never lets the room cut a reply off while asleep, and a press still wakes it', async () => {
+		const { h } = modeHarness('hands-free');
+		await start(h);
+		h.service.setListenMode('wake-word');
+
+		expect(h.service.acceptsVoiceBargeIn()).toBe(false);
+
+		h.service.setListening(true);
+		expect(h.service.acceptsVoiceBargeIn()).toBe(true);
+		expect(h.service.getSnapshot().awake).toBe(true);
+	});
+
+	it('takes the phrase off the front in open mic too', async () => {
+		const { h, operate, final } = modeHarness('hands-free');
+		await start(h);
+
+		final('Hey Jarvis, next unread');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+		expect(operate.mock.calls[0][0]).toEqual({
+			kind: 'navigate',
+			request: { action: 'unread', direction: 'next' },
+		});
+	});
+
+	it('switches by voice in any scope, stores it, and says so', async () => {
+		const { h, persistListenMode, final } = modeHarness('hands-free');
+		await h.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-backend' },
+			source: 'hotkey',
+		});
+
+		final('switch to wake word mode');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
+
+		expect(persistListenMode).toHaveBeenCalledWith('wake-word');
+		// Not a prompt for the agent the session is bound to.
+		expect(h.executor).not.toHaveBeenCalled();
+		expect(h.service.getSnapshot()).toMatchObject({ listenMode: 'wake-word', awake: false });
+	});
+
+	it('shuts the microphone for push-to-talk and opens it again on the way out', async () => {
+		const { h } = modeHarness('hands-free');
+		await start(h);
+
+		h.service.setListenMode('push-to-talk');
+		expect(h.service.isListenPaused()).toBe(true);
+
+		h.service.setListenMode('hands-free');
+		expect(h.service.isListenPaused()).toBe(false);
+	});
+
+	it('stores a mode picked with no session, and reports it was not applied', () => {
+		const { h, persistListenMode } = modeHarness('hands-free');
+
+		expect(h.service.setListenMode('wake-word')).toBe(false);
+		expect(persistListenMode).toHaveBeenCalledWith('wake-word');
+		expect(h.types()).not.toContain('listen-mode');
+	});
+});
+
 describe('VoiceSessionService bound to Quick Chat', () => {
 	async function startQuickChat(h: Harness): Promise<void> {
 		await h.service.startSession({ scope: { kind: 'quick-chat' }, source: 'client-button' });
@@ -726,7 +1489,7 @@ describe('VoiceSessionService lifecycle', () => {
 		expect(snapshot.state).toBe('listening');
 		expect(snapshot.sessionId).toBeTruthy();
 		expect(h.stt.started).toBe(true);
-		expect(h.types()).toEqual(['wake', 'listen-start', 'agent-roster']);
+		expect(h.types()).toEqual(['wake', 'listen-start', 'listen-mode', 'agent-roster']);
 
 		const listenStart = h.events[1];
 		expect(listenStart.type === 'listen-start' && listenStart.sttProviderId).toBe('fake-stt');
@@ -2781,5 +3544,579 @@ describe('VoiceSessionService busy hold', () => {
 			)
 		).toBe(true);
 		await h.service.stopSession();
+	});
+});
+
+describe('VoiceSessionService error cleanup and stop/start lifecycle races', () => {
+	afterEach(() => vi.useRealTimers());
+
+	it('cancels composer and pending sends on error without closing the microphone', async () => {
+		vi.useFakeTimers();
+		let calls = 0;
+		const execute = vi.fn<VoiceRouteExecutor>(async () => {
+			calls += 1;
+			if (calls === 1) throw new VoiceDispatchBusyError('agent busy');
+			return { accepted: true, message: 'ok', agentSessionId: 'agent-backend' };
+		});
+		const h = makeHarness({
+			executeRoute: execute,
+			getForceSendAllowed: () => true,
+			getUtteranceComposerConfig: () => ({ settleMs: 1200 }),
+		});
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+		await start(h);
+
+		// Enqueue a pending send with its retry timer.
+		h.service.submitUtterance('first request');
+		await vi.advanceTimersByTimeAsync(1200);
+		expect(h.service.getSendState().pending).toHaveLength(1);
+
+		// Leave a partial utterance in the composer (acceptsAudio: true routes through composer).
+		h.stt.callbacks?.onFinal('half finished thought', 0.9);
+		expect(h.events.some((e) => e.type === 'partial-transcript' && Boolean(e.held))).toBe(true);
+
+		// Trigger a recoverable provider error.
+		h.stt.callbacks?.onError(new Error('temporary glitch'));
+
+		expect(h.service.getState()).toBe('error');
+		expect(h.service.getSendState().pending).toEqual([]);
+		expect(h.service.getSendState().forceSend).toBe(false);
+		expect(h.stt.stopped).toBe(false);
+		expect(vi.getTimerCount()).toBe(0);
+
+		// Advancing timers must not flush the composer fragment or retry the cleared send.
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(execute).toHaveBeenCalledTimes(1);
+
+		// A recoverable error can still be restarted cleanly.
+		await h.service.startSession({ scope: { kind: 'conductor' } });
+		expect(h.service.getState()).toBe('listening');
+		await h.service.stopSession('user');
+	});
+
+	it('cancels active speech playback and flushes the device when a session moves to error', async () => {
+		const flushPlayback = vi.fn();
+		const h = makeHarness({ flushPlayback });
+		await start(h);
+
+		h.stt.injectUtterance('tell me what happened.');
+		await vi.waitFor(() => expect(h.types()).toContain('dispatch'));
+
+		h.tts.onChunk = () => {
+			h.stt.callbacks?.onError(new Error('tts interrupted by stt error'));
+		};
+		await h.service.submitAgentReply({
+			agentSessionId: 'agent-backend',
+			tabId: 'tab-1',
+			text: AGENT_REPLY,
+		});
+
+		expect(h.service.getState()).toBe('error');
+		expect(h.types()).toContain('speak-start');
+		expect(h.tts.cancelled).toBe(true);
+		expect(flushPlayback).toHaveBeenCalledTimes(1);
+		expect(h.events.filter((event) => event.type === 'speak-sentence').length).toBeLessThan(2);
+		await h.service.stopSession('user');
+	});
+
+	it('flushes playback once on stop even when paused or using a text-only recognizer', async () => {
+		const textOnlyFlush = vi.fn();
+		const textOnly = makeHarness({ flushPlayback: textOnlyFlush });
+		await start(textOnly);
+		await textOnly.service.stopSession('user');
+		expect(textOnlyFlush).toHaveBeenCalledTimes(1);
+
+		const pausedFlush = vi.fn();
+		const paused = makeHarness({ flushPlayback: pausedFlush });
+		(paused.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+		await paused.service.startSession({ scope: { kind: 'conductor' }, paused: true });
+		await paused.service.stopSession('user');
+		expect(pausedFlush).toHaveBeenCalledTimes(1);
+	});
+
+	it('ignores late provider callbacks from a failed turn after error', async () => {
+		const routeGate = deferred();
+		const h = makeHarness();
+		h.brain.routeGate = routeGate.promise;
+		await start(h);
+
+		h.stt.injectUtterance('open the logs.');
+		await vi.waitFor(() => expect(h.brain.contexts).toHaveLength(1));
+
+		h.stt.callbacks?.onError(new Error('connection lost'));
+		expect(h.service.getState()).toBe('error');
+
+		routeGate.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(h.executor).not.toHaveBeenCalled();
+		expect(h.service.getState()).toBe('error');
+		await h.service.stopSession('user');
+	});
+
+	it('waits for an in-flight stopSession before starting a new session', async () => {
+		const h = makeHarness();
+		const order: string[] = [];
+		const stopGate = deferred();
+		const origStart = h.stt.start.bind(h.stt);
+		const origStop = h.stt.stop.bind(h.stt);
+		h.stt.start = vi.fn(async (cb) => {
+			order.push('stt.start');
+			return origStart(cb);
+		});
+		h.stt.stop = vi.fn(async () => {
+			order.push('stt.stop:begin');
+			await stopGate.promise;
+			order.push('stt.stop:end');
+			return origStop();
+		});
+
+		await start(h);
+		const stopping = h.service.stopSession('user');
+		const restarting = h.service.startSession({ scope: { kind: 'conductor' } });
+
+		await vi.waitFor(() => expect(h.stt.stop).toHaveBeenCalledTimes(1));
+		expect(h.stt.start).toHaveBeenCalledTimes(1);
+
+		stopGate.resolve();
+		await Promise.all([stopping, restarting]);
+
+		expect(h.stt.start).toHaveBeenCalledTimes(2);
+		expect(order).toEqual(['stt.start', 'stt.stop:begin', 'stt.stop:end', 'stt.start']);
+		expect(h.service.getState()).toBe('listening');
+		stopGate.resolve();
+	});
+
+	it('deduplicates concurrent stopSession calls and awaits the same teardown', async () => {
+		const h = makeHarness();
+		const stopGate = deferred();
+		let stopFinished = false;
+		const origStop = h.stt.stop.bind(h.stt);
+		h.stt.stop = vi.fn(async () => {
+			await stopGate.promise;
+			stopFinished = true;
+			return origStop();
+		});
+
+		await start(h);
+		const firstStop = h.service.stopSession('user');
+		const secondStop = h.service.stopSession('stop-word');
+
+		await vi.waitFor(() => expect(h.stt.stop).toHaveBeenCalledTimes(1));
+		let secondResolved = false;
+		void secondStop.then(() => {
+			secondResolved = true;
+		});
+		await Promise.resolve();
+		expect(secondResolved).toBe(false);
+
+		stopGate.resolve();
+		await Promise.all([firstStop, secondStop]);
+
+		expect(stopFinished).toBe(true);
+		expect(h.stt.stop).toHaveBeenCalledTimes(1);
+		expect(h.service.getState()).toBe('idle');
+	});
+
+	it('leaves no live recognizer or timers when dispose runs during an in-flight startSession', async () => {
+		vi.useFakeTimers();
+		const h = makeHarness();
+		const startGate = deferred();
+		const origStart = h.stt.start.bind(h.stt);
+		const origStop = h.stt.stop.bind(h.stt);
+		h.stt.start = vi.fn(async (cb) => {
+			await startGate.promise;
+			return origStart(cb);
+		});
+		h.stt.stop = vi.fn(async () => origStop());
+
+		const starting = h.service.startSession({ scope: { kind: 'conductor' } });
+		await vi.waitFor(() => expect(h.stt.start).toHaveBeenCalledTimes(1));
+
+		const disposing = h.service.dispose();
+		startGate.resolve();
+		await Promise.all([starting, disposing]);
+
+		expect(h.service.getState()).toBe('idle');
+		expect(h.stt.stopped).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('reports stt.stop() failure on an aborted start without rejecting startSession', async () => {
+		const h = makeHarness();
+		const startGate = deferred();
+		const origStart = h.stt.start.bind(h.stt);
+		const stopError = new Error('device busy on abort');
+		h.stt.start = vi.fn(async (cb) => {
+			await startGate.promise;
+			return origStart(cb);
+		});
+		h.stt.stop = vi.fn(async () => {
+			throw stopError;
+		});
+
+		const starting = h.service.startSession({ scope: { kind: 'conductor' } });
+		await vi.waitFor(() => expect(h.stt.start).toHaveBeenCalledTimes(1));
+
+		const disposing = h.service.dispose();
+		startGate.resolve();
+		const snapshot = await starting;
+		await disposing;
+
+		expect(snapshot.state).toBe('idle');
+		expect(captureException).toHaveBeenCalledWith(stopError, {
+			context: 'acappella.abortedStart',
+			providerId: 'fake-stt',
+		});
+	});
+
+	it('does not let an overtaken start stop the newer session recognizer', async () => {
+		const h = makeHarness();
+		const start1Gate = deferred();
+		const start2Gate = deferred();
+		let startCall = 0;
+		let recognizerActive = false;
+		const origStart = h.stt.start.bind(h.stt);
+		const origStop = h.stt.stop.bind(h.stt);
+		h.stt.start = vi.fn(async (cb) => {
+			startCall += 1;
+			if (startCall === 1) {
+				await start1Gate.promise;
+			} else {
+				await start2Gate.promise;
+			}
+			recognizerActive = true;
+			return origStart(cb);
+		});
+		h.stt.stop = vi.fn(async () => {
+			recognizerActive = false;
+			return origStop();
+		});
+
+		const first = h.service.startSession({ scope: { kind: 'conductor' } });
+		await vi.waitFor(() => expect(h.stt.start).toHaveBeenCalledTimes(1));
+
+		const second = h.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-2' },
+		});
+		await vi.waitFor(() => expect(h.stt.start).toHaveBeenCalledTimes(2));
+		expect(h.stt.stop).toHaveBeenCalledTimes(1);
+
+		start2Gate.resolve();
+		const secondSnapshot = await second;
+		expect(secondSnapshot.state).toBe('listening');
+		expect(recognizerActive).toBe(true);
+
+		start1Gate.resolve();
+		await first;
+
+		expect(h.stt.stop).toHaveBeenCalledTimes(1);
+		expect(recognizerActive).toBe(true);
+		expect(h.service.getState()).toBe('listening');
+		expect(h.service.getSnapshot().scope).toEqual({ kind: 'agent', sessionId: 'agent-2' });
+
+		h.stt.injectUtterance('run tests');
+		await vi.waitFor(() =>
+			expect(h.events.some((e) => e.type === 'final-transcript' && e.text === 'run tests')).toBe(
+				true
+			)
+		);
+		await h.service.stopSession('user');
+	});
+
+	it('waits for every in-flight start in dispose even when a newer start finishes first', async () => {
+		vi.useFakeTimers();
+		const h = makeHarness();
+		const start1Gate = deferred();
+		const start2Gate = deferred();
+		let startCall = 0;
+		const origStart = h.stt.start.bind(h.stt);
+		const origStop = h.stt.stop.bind(h.stt);
+		h.stt.start = vi.fn(async (cb) => {
+			startCall += 1;
+			if (startCall === 1) {
+				await start1Gate.promise;
+			} else {
+				await start2Gate.promise;
+			}
+			return origStart(cb);
+		});
+		h.stt.stop = vi.fn(async () => origStop());
+
+		const first = h.service.startSession({ scope: { kind: 'conductor' } });
+		await vi.waitFor(() => expect(h.stt.start).toHaveBeenCalledTimes(1));
+
+		const second = h.service.startSession({ scope: { kind: 'conductor' } });
+		await vi.waitFor(() => expect(h.stt.start).toHaveBeenCalledTimes(2));
+
+		let disposed = false;
+		const disposing = h.service.dispose().then(() => {
+			disposed = true;
+		});
+
+		start2Gate.resolve();
+		await second;
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(disposed).toBe(false);
+
+		start1Gate.resolve();
+		await Promise.all([first, disposing]);
+
+		expect(disposed).toBe(true);
+		expect(h.service.getState()).toBe('idle');
+		expect(h.stt.stopped).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('stops the recognizer if an overtaken start finishes after the newer start failed', async () => {
+		const h = makeHarness();
+		const start1Gate = deferred();
+		let startCall = 0;
+		let recognizerActive = false;
+		const origStart = h.stt.start.bind(h.stt);
+		const origStop = h.stt.stop.bind(h.stt);
+		h.stt.start = vi.fn(async (cb) => {
+			startCall += 1;
+			if (startCall === 1) {
+				await start1Gate.promise;
+				recognizerActive = true;
+				return origStart(cb);
+			}
+			throw new Error('mic busy');
+		});
+		h.stt.stop = vi.fn(async () => {
+			recognizerActive = false;
+			return origStop();
+		});
+
+		const first = h.service.startSession({ scope: { kind: 'conductor' } });
+		await vi.waitFor(() => expect(h.stt.start).toHaveBeenCalledTimes(1));
+
+		const secondSnapshot = await h.service.startSession({ scope: { kind: 'conductor' } });
+		expect(secondSnapshot.state).toBe('error');
+		expect(h.stt.stop).toHaveBeenCalledTimes(1);
+
+		start1Gate.resolve();
+		await first;
+
+		expect(h.service.getState()).toBe('error');
+		expect(h.stt.stop).toHaveBeenCalledTimes(2);
+		expect(recognizerActive).toBe(false);
+	});
+
+	it('reports cancellation to the wake microphone handoff after teardown finishes', async () => {
+		const startup = deferred();
+		const stopping = deferred();
+		const h = makeHarness();
+		const startStt = vi.spyOn(h.stt, 'start').mockReturnValue(startup.promise);
+		const stopStt = vi.spyOn(h.stt, 'stop').mockReturnValue(stopping.promise);
+		const completed = vi.fn();
+		const pending = h.service.startSession({ scope: { kind: 'conductor' }, source: 'wake-word' });
+		void pending.then(completed);
+		await vi.waitFor(() => expect(startStt).toHaveBeenCalledOnce());
+
+		const stop = h.service.stopSession('shutdown');
+		expect(stopStt).toHaveBeenCalledOnce();
+		startup.resolve();
+		await startup.promise;
+		await Promise.resolve();
+		expect(completed).not.toHaveBeenCalled();
+
+		stopping.resolve();
+		await stop;
+		await expect(pending).resolves.toMatchObject({ state: 'idle' });
+		expect(h.types()).not.toContain('listen-start');
+	});
+
+	it('aborts startSession without emitting wake when stillRequested becomes false during teardown', async () => {
+		const h = makeHarness();
+		await h.service.startSession({ scope: { kind: 'conductor' } });
+		h.events.length = 0;
+
+		const stopping = deferred();
+		vi.spyOn(h.stt, 'stop').mockReturnValueOnce(stopping.promise);
+		const startStt = vi.spyOn(h.stt, 'start');
+
+		let requested = true;
+		const pending = h.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-2' },
+			stillRequested: () => requested,
+		});
+		requested = false;
+		stopping.resolve();
+
+		await expect(pending).resolves.toMatchObject({ state: 'idle' });
+		expect(startStt).not.toHaveBeenCalled();
+		expect(h.types()).not.toContain('wake');
+		expect(h.types()).not.toContain('listen-start');
+	});
+});
+
+describe('VoiceSessionService rapid commands', () => {
+	afterEach(() => vi.useRealTimers());
+
+	function landing(): Awaited<ReturnType<VoiceOperatorExecutor>> {
+		return {
+			ok: true,
+			spoken: 'Backend, Auth.',
+			landing: {
+				agentSessionId: 'agent-backend',
+				agentName: 'Backend',
+				tabId: 'tab-1',
+				tabName: 'Auth',
+				action: 'focused',
+			},
+		};
+	}
+
+	/** A recogniser that hears a room, so finals go through the 900 ms composer. */
+	function roomHarness(overrides: Parameters<typeof makeHarness>[0] = {}) {
+		const operate = vi.fn<VoiceOperatorExecutor>(async () => landing());
+		const refineTranscript = vi.fn(async (text: string) => text);
+		const h = makeHarness({
+			operate,
+			refineTranscript,
+			getUtteranceComposerConfig: () => ({ settleMs: 900 }),
+			getHoldWhileBusy: () => true,
+			...overrides,
+		});
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+		return { h, operate, refineTranscript };
+	}
+
+	it('runs an Operator command the moment it is heard, not after the settle window', async () => {
+		vi.useFakeTimers();
+		const { h, operate, refineTranscript } = roomHarness();
+		await start(h);
+
+		h.stt.callbacks?.onFinal('next unread', 0.9);
+		// A fraction of the 900 ms window: the command must not be waiting on it.
+		for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(10);
+
+		expect(operate).toHaveBeenCalledWith(
+			{ kind: 'navigate', request: { action: 'unread', direction: 'next' } },
+			expect.anything()
+		);
+		// Matched exactly, so the vocabulary model is not asked to fix it.
+		expect(refineTranscript).not.toHaveBeenCalled();
+		await h.service.stopSession('user');
+	});
+
+	it('still waits out the window for an ordinary request', async () => {
+		vi.useFakeTimers();
+		const { h, refineTranscript } = roomHarness();
+		await start(h);
+
+		h.stt.callbacks?.onFinal('look at the auth module', 0.9);
+		for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(10);
+		expect(h.executor).not.toHaveBeenCalled();
+
+		await vi.advanceTimersByTimeAsync(900);
+		for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(10);
+		expect(refineTranscript).toHaveBeenCalledTimes(1);
+		expect(h.executor).toHaveBeenCalledTimes(1);
+		await h.service.stopSession('user');
+	});
+
+	it('keeps the microphone open through an Operator command with the busy hold on', async () => {
+		// Closing it for the turn and reopening it after cost the first ~120 ms of
+		// the next command, which is exactly where rapid speech starts.
+		const { h, operate } = roomHarness();
+		await start(h);
+
+		h.service.submitUtterance('next unread');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+		expect(h.types()).not.toContain('listen-gate');
+		expect(h.service.isListenPaused()).toBe(false);
+		await h.service.stopSession('user');
+	});
+
+	it('still holds the microphone shut while a dispatched agent works', async () => {
+		const { h } = roomHarness();
+		// Text in, so the request goes without waiting out the composer.
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = false;
+		await start(h);
+
+		h.service.submitUtterance('what changed in the auth module');
+		await vi.waitFor(() => expect(h.types()).toContain('dispatch'));
+
+		expect(h.service.getState()).toBe('dispatching');
+		expect(h.service.isListenPaused()).toBe(true);
+		await h.service.stopSession('user');
+	});
+
+	it('runs an Operator command instead of folding it into a pending send', async () => {
+		// The live bug: the first request went pending on a busy agent, and every
+		// command said afterwards silently joined that prompt.
+		vi.useFakeTimers();
+		const execute = vi
+			.fn<VoiceRouteExecutor>()
+			.mockRejectedValue(new VoiceDispatchBusyError('agent-backend', 'tab-1'));
+		const { h, operate } = roomHarness({
+			executeRoute: execute,
+			isDispatchTargetBusy: () => true,
+		});
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = false;
+		h.brain.decision.prompt = 'first request';
+		await start(h);
+
+		h.service.submitUtterance('first request');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(h.service.getSendState().pending).toHaveLength(1);
+
+		h.service.submitUtterance('next unread');
+		await vi.advanceTimersByTimeAsync(0);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(operate).toHaveBeenCalledWith(
+			{ kind: 'navigate', request: { action: 'unread', direction: 'next' } },
+			expect.anything()
+		);
+		expect(h.service.getSendState().pending[0].text).toBe('first request');
+		await h.service.stopSession('user');
+	});
+
+	it('retries a pending send without moving the session or the microphone while the agent is busy', async () => {
+		vi.useFakeTimers();
+		let busy = true;
+		const execute = vi.fn<VoiceRouteExecutor>(async () => {
+			if (busy) throw new VoiceDispatchBusyError('agent-backend', 'tab-1');
+			return {
+				agentSessionId: 'agent-backend',
+				agentName: 'Backend',
+				tabId: 'tab-1',
+				action: 'focused',
+				promptSent: true,
+			};
+		});
+		const h = makeHarness({
+			executeRoute: execute,
+			getHoldWhileBusy: () => true,
+			isDispatchTargetBusy: () => busy,
+		});
+		await start(h);
+		h.service.submitUtterance('request');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(h.service.getSendState().pending).toHaveLength(1);
+		h.events.length = 0;
+		takeEdges();
+
+		// Several retry periods: no turn walked, no gate, no reopened floor.
+		await vi.advanceTimersByTimeAsync(750 * 4);
+		expect(execute).toHaveBeenCalledTimes(1);
+		expect(takeEdges()).toEqual([]);
+		expect(h.types()).not.toContain('listen-gate');
+		expect(h.types()).not.toContain('listen-start');
+
+		busy = false;
+		await vi.advanceTimersByTimeAsync(750);
+		expect(execute).toHaveBeenCalledTimes(2);
+		expect(h.service.getSendState().pending).toEqual([]);
+		expect(h.types()).toContain('dispatch');
+		await h.service.stopSession('user');
 	});
 });

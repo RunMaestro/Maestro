@@ -13,6 +13,11 @@ vi.mock('../../../renderer/utils/runtimeContext', () => ({
 	isWebDesktop: () => runtime.web,
 	isElectronDesktop: () => !runtime.web,
 }));
+const mockLoadAllSettings = vi.hoisted(() => vi.fn());
+vi.mock('../../../renderer/stores/settingsStore', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/stores/settingsStore')>()),
+	loadAllSettings: mockLoadAllSettings,
+}));
 
 // Mock gitService before any imports that use it
 vi.mock('../../../renderer/services/git', () => ({
@@ -29,10 +34,19 @@ vi.mock('../../../renderer/utils/ids', () => ({
 	generateId: vi.fn(() => `mock-id-${++idCounter}`),
 }));
 
-import { prepareSessionForPersistence } from '../../../renderer/hooks/utils/useDebouncedPersistence';
+import {
+	prepareSessionForPersistence,
+	useDebouncedPersistence,
+} from '../../../renderer/hooks/utils/useDebouncedPersistence';
+import { BridgeTransportError, WEB_BRIDGE_STATE_EVENT } from '../../../shared/bridgeError';
+import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { findDocumentChatTab, readDocumentChatView } from '../../../renderer/services/documentChat';
 import { useSessionRestoration } from '../../../renderer/hooks/session/useSessionRestoration';
-import { buildUnifiedTabs } from '../../../renderer/utils/tabHelpers';
+import {
+	buildUnifiedTabs,
+	addAiTabToUnifiedHistory,
+	closeTab,
+} from '../../../renderer/utils/tabHelpers';
 import {
 	updateAiTab,
 	updateSessionWith,
@@ -40,16 +54,23 @@ import {
 } from '../../../renderer/stores/sessionStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { gitService } from '../../../renderer/services/git';
-import type { Session } from '../../../renderer/types';
-import { createMockAITab } from '../../helpers/mockTab';
+import * as processService from '../../../renderer/services/process';
+import { captureException } from '../../../renderer/utils/sentry';
+import type { Session, TerminalTab } from '../../../renderer/types';
 import type { BrowserTab } from '../../../shared/browserPage';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
+import {
+	createMockAITab,
+	createMockBrowserTab,
+	createMockFileTab,
+	createMockTerminalTab,
+} from '../../helpers/mockTab';
 import { WEB_BRIDGE_RECONCILE_EVENT } from '../../../shared/webClientConfig';
+import { useBatchStore } from '../../../renderer/stores/batchStore';
+import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import { MAX_CLOSED_TAB_HISTORY } from '../../../shared/closedTabHistory';
-import { addAiTabToUnifiedHistory, closeTab } from '../../../renderer/utils/tabHelpers';
 import { reopenClosedTabWithTiling } from '../../../renderer/utils/panelLayout';
 
-// Cast to access mock methods
 const mockGitService = gitService as {
 	isRepo: ReturnType<typeof vi.fn>;
 	getBranches: ReturnType<typeof vi.fn>;
@@ -62,61 +83,136 @@ const mockGitService = gitService as {
 
 // Thin wrapper: restoration tests need a heavily pre-populated session
 // (tab, shellLogs, live URL, auto run folder, agent error state, etc.) so
-// migration logic has something to migrate. Delegates to the shared factory
-// for baseline required fields.
+// migration logic has something to migrate.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		id: 'session-1',
-		name: 'Test Agent',
-		cwd: '/projects/myapp',
-		fullPath: '/projects/myapp',
-		projectRoot: '/projects/myapp',
-		groupId: 'group-1',
-		aiTabs: [
-			{
-				id: 'tab-1',
-				agentSessionId: null,
-				name: null,
-				state: 'busy',
-				logs: [],
-				starred: false,
-				inputValue: '',
-				stagedImages: [],
-				createdAt: Date.now(),
-			},
-		] as any,
-		activeTabId: 'tab-1',
-		shellLogs: [
-			{ id: 'log-1', timestamp: Date.now(), source: 'system' as const, text: 'hello' },
-		] as any,
-		aiPid: 123,
-		terminalPid: 456,
-		port: 3000,
-		isLive: true,
-		liveUrl: 'http://localhost:3000',
-		isGitRepo: true,
-		autoRunFolderPath: '/projects/myapp/.maestro-autorun',
-		fileTreeAutoRefreshInterval: 180,
-		activeTimeMs: 5000,
-		unifiedTabOrder: [{ type: 'ai' as const, id: 'tab-1' }],
-		busySource: 'user' as any,
-		thinkingStartTime: Date.now(),
-		currentCycleTokens: 100,
-		currentCycleBytes: 2000,
-		statusMessage: 'Thinking...',
-		agentError: { message: 'stale error' } as any,
-		agentErrorPaused: true,
-		...overrides,
-	});
+	return createMockSessionWithTab(
+		{
+			id: 'session-1',
+			name: 'Test Agent',
+			cwd: '/projects/myapp',
+			fullPath: '/projects/myapp',
+			projectRoot: '/projects/myapp',
+			groupId: 'group-1',
+			shellLogs: [
+				{ id: 'log-1', timestamp: Date.now(), source: 'system' as const, text: 'hello' },
+			] as any,
+			aiPid: 123,
+			terminalPid: 456,
+			port: 3000,
+			isLive: true,
+			liveUrl: 'http://localhost:3000',
+			isGitRepo: true,
+			autoRunFolderPath: '/projects/myapp/.maestro-autorun',
+			fileTreeAutoRefreshInterval: 180,
+			activeTimeMs: 5000,
+			busySource: 'user' as any,
+			thinkingStartTime: Date.now(),
+			currentCycleTokens: 100,
+			currentCycleBytes: 2000,
+			statusMessage: 'Thinking...',
+			agentError: { message: 'stale error' } as any,
+			agentErrorPaused: true,
+			...overrides,
+		},
+		{ state: 'busy', createdAt: Date.now() }
+	);
 }
 
-// Mock IPC
-const mockGetAll = vi.fn();
-const mockGetBootstrap = vi.fn();
-const mockGetDeferredContent = vi.fn();
-const mockGroupsGetAll = vi.fn();
-const mockGroupChatList = vi.fn();
-const mockAgentsGet = vi.fn();
+const makeBrowser = (overrides: Partial<BrowserTab> = {}): BrowserTab =>
+	createMockBrowserTab({ id: 'browser-1', createdAt: 1, ...overrides });
+
+const makeTerminal = (overrides: Partial<TerminalTab> = {}): TerminalTab =>
+	createMockTerminalTab({ id: 'tt-1', cwd: '/home/user', ...overrides });
+
+const makeFile = (overrides: Record<string, unknown> = {}) =>
+	createMockFileTab({
+		id: 'file-1',
+		path: '/projects/myapp/README.md',
+		name: 'README.md',
+		content: '# docs',
+		createdAt: 1,
+		lastModified: 1,
+		isLoading: false,
+		...overrides,
+	} as any);
+
+async function runRestore(sessionOrOverrides: Session | Partial<Session> = {}): Promise<Session> {
+	const session =
+		'aiTabs' in sessionOrOverrides && 'id' in sessionOrOverrides && 'cwd' in sessionOrOverrides
+			? (sessionOrOverrides as Session)
+			: createMockSession(sessionOrOverrides);
+	const { result } = renderHook(() => useSessionRestoration());
+	let restored!: Session;
+	await act(async () => {
+		restored = await result.current.restoreSession(session);
+	});
+	return restored;
+}
+
+async function mountAndWait(ms = 50) {
+	const hook = renderHook(() => useSessionRestoration());
+	await act(async () => {
+		await new Promise((r) => setTimeout(r, ms));
+	});
+	return hook;
+}
+
+async function bootWebClient(
+	sessions: Session[],
+	options: { mockProcess?: boolean; persistBootstrap?: boolean } = {}
+) {
+	runtime.web = true;
+	if (options.persistBootstrap) {
+		mockGetBootstrap.mockResolvedValue(sessions);
+	} else {
+		mockGetBootstrap.mockResolvedValueOnce(sessions);
+	}
+	const getActiveProcesses = vi.fn().mockResolvedValue([]);
+	if (options.mockProcess !== false) {
+		(window.maestro as any).process = { getActiveProcesses };
+	}
+	const hook = renderHook(() => useSessionRestoration());
+	await vi.waitFor(() => expect(useSessionStore.getState().sessionsLoaded).toBe(true));
+	return { hook, getActiveProcesses };
+}
+
+function dispatchAuthoritativeReconcile(signal = new AbortController().signal): Promise<void>[] {
+	const work: Promise<void>[] = [];
+	window.dispatchEvent(
+		new CustomEvent(WEB_BRIDGE_RECONCILE_EVENT, {
+			detail: {
+				authoritative: true,
+				signal,
+				waitUntil: (promise: Promise<void>) => work.push(promise),
+			},
+		})
+	);
+	return work;
+}
+
+async function runAuthoritativeReconcile() {
+	let work: Promise<void>[] = [];
+	await act(async () => {
+		work = dispatchAuthoritativeReconcile();
+		await Promise.all(work);
+	});
+	return work;
+}
+
+function setBridgeState(state: string, emitEvent = false) {
+	(window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__ = state;
+	if (emitEvent) {
+		window.dispatchEvent(new CustomEvent('maestro:bridge-state', { detail: { state } }));
+	}
+}
+
+// Targeted mocks on global window.maestro
+const mockGetAll = vi.mocked(window.maestro.sessions.getAll);
+const mockGetBootstrap = vi.mocked(window.maestro.sessions.getBootstrap);
+const mockGetDeferredContent = vi.mocked(window.maestro.sessions.getDeferredContent);
+const mockGroupsGetAll = vi.mocked(window.maestro.groups.getAll);
+const mockGroupChatList = vi.mocked(window.maestro.groupChat.list);
+const mockAgentsGet = vi.mocked(window.maestro.agents.get);
 
 // ============================================================================
 // Setup / Teardown
@@ -124,6 +220,7 @@ const mockAgentsGet = vi.fn();
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	mockLoadAllSettings.mockResolvedValue(undefined);
 	idCounter = 0;
 	runtime.web = false;
 
@@ -137,31 +234,22 @@ beforeEach(() => {
 		sessionsReadOk: false,
 	} as any);
 
-	useGroupChatStore.setState({
-		groupChats: [],
-	} as any);
+	useGroupChatStore.setState({ groupChats: [] } as any);
+	useBatchStore.setState({ batchRunStates: {} });
 
-	// Setup IPC mocks
-	if (!(window as any).maestro) {
-		(window as any).maestro = {};
-	}
-	(window as any).maestro.sessions = {
-		getAll: mockGetAll,
-		getBootstrap: mockGetBootstrap,
-		getDeferredContent: mockGetDeferredContent,
-		getActiveSessionId: vi.fn().mockResolvedValue(''),
-		setActiveSessionId: vi.fn(),
-	};
-	(window as any).maestro.groups = { getAll: mockGroupsGetAll };
-	(window as any).maestro.groupChat = { list: mockGroupChatList };
-	(window as any).maestro.agents = {
-		get: mockAgentsGet.mockResolvedValue({ id: 'claude-code', name: 'Claude Code' }),
-	};
-
-	mockGetAll.mockResolvedValue([]);
-	mockGetBootstrap.mockResolvedValue([]);
-	mockGroupsGetAll.mockResolvedValue([]);
-	mockGroupChatList.mockResolvedValue([]);
+	mockGetAll.mockReset().mockResolvedValue([] as never);
+	mockGetBootstrap.mockReset().mockResolvedValue([] as never);
+	mockGetDeferredContent.mockReset().mockResolvedValue(null as never);
+	vi.mocked(window.maestro.sessions.getActiveSessionId)
+		.mockReset()
+		.mockResolvedValue('' as never);
+	vi.mocked(window.maestro.sessions.setActiveSessionId).mockReset();
+	mockGroupsGetAll.mockReset().mockResolvedValue([] as never);
+	mockGroupChatList.mockReset().mockResolvedValue([] as never);
+	vi.mocked(window.maestro.web.getAutoRunStates)
+		.mockReset()
+		.mockResolvedValue({} as never);
+	mockAgentsGet.mockReset().mockResolvedValue({ id: 'claude-code', name: 'Claude Code' } as never);
 });
 
 afterEach(() => {
@@ -204,215 +292,184 @@ describe('restoreSession - Migration logic', () => {
 		expect(restored.aiTabs[0]).toMatchObject({ ...tab, state: 'idle', isGeneratingName: false });
 		expect(restored.toolType).toBe(session.toolType);
 	});
-	it('sets projectRoot to cwd when missing', async () => {
-		const session = createMockSession({ projectRoot: undefined, cwd: '/my/path' });
-		const { result } = renderHook(() => useSessionRestoration());
+	it.each([
+		[false, 'running'],
+		[false, 'queued'],
+		[true, 'running'],
+		[true, 'queued'],
+	] as const)(
+		'restores Relay runtime for web=%s and persisted %s without inventing native liveness',
+		async (web, status) => {
+			runtime.web = web;
+			const session = createMockSession();
+			const relay = {
+				conversationId: 'thread',
+				messageId: 'message',
+				status,
+				lastActivityAt: 1000,
+			};
+			session.aiTabs[0].relayConversation = relay;
+			session.aiTabs[0].thinkingStartTime = 999;
+			const restored = await runRestore(session);
+			expect(restored.aiTabs[0].state).toBe(web ? 'busy' : 'idle');
+			expect(restored.aiTabs[0].thinkingStartTime).toBe(
+				web && status === 'running' ? 1000 : undefined
+			);
+			expect(restored.aiTabs[0].relayConversation).toEqual(relay);
+		}
+	);
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.projectRoot).toBe('/my/path');
+	it.each<[string, Partial<Session>, keyof Session, unknown]>([
+		[
+			'sets projectRoot to cwd when missing',
+			{ projectRoot: undefined, cwd: '/my/path' },
+			'projectRoot',
+			'/my/path',
+		],
+		[
+			'sets autoRunFolderPath when missing',
+			{ autoRunFolderPath: undefined, projectRoot: '/projects/myapp' },
+			'autoRunFolderPath',
+			'/projects/myapp/.maestro/playbooks',
+		],
+		[
+			'sets fileTreeAutoRefreshInterval to 180 when missing',
+			{ fileTreeAutoRefreshInterval: undefined as any },
+			'fileTreeAutoRefreshInterval',
+			180,
+		],
+		[
+			'leaves an existing createdAt untouched',
+			{ createdAt: 1_650_000_000_000 },
+			'createdAt',
+			1_650_000_000_000,
+		],
+		[
+			'migrates toolType terminal to claude-code',
+			{ toolType: 'terminal' as any },
+			'toolType',
+			'claude-code',
+		],
+	])('%s', async (_label, overrides, field, expected) => {
+		const restored = await runRestore(overrides);
+		expect(restored[field]).toBe(expected);
 	});
 
-	it('sets autoRunFolderPath when missing', async () => {
-		const session = createMockSession({
-			autoRunFolderPath: undefined,
-			projectRoot: '/projects/myapp',
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.autoRunFolderPath).toBe('/projects/myapp/.maestro/playbooks');
-	});
-
-	it('sets fileTreeAutoRefreshInterval to 180 when missing', async () => {
-		const session = createMockSession({ fileTreeAutoRefreshInterval: undefined as any });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
+	it('drops persisted file-tree scan state so the Files panel reloads', async () => {
+		const restored = await runRestore({
+			fileTree: [],
+			fileTreeLoadedCap: 250_000,
+			fileTreeTruncated: true,
+			fileTreeStats: { fileCount: 10, folderCount: 2, totalSize: 100 },
+			fileTreeLoading: true,
+			fileTreeError: 'stale',
+			fileTreeRetryAt: Date.now() + 20_000,
 		});
 
-		expect(restored!.fileTreeAutoRefreshInterval).toBe(180);
+		expect(restored.fileTree).toEqual([]);
+		expect(restored.fileTreeLoadedCap).toBeUndefined();
+		expect(restored.fileTreeTruncated).toBeUndefined();
+		expect(restored.fileTreeStats).toBeUndefined();
+		expect(restored.fileTreeLoading).toBe(false);
+		expect(restored.fileTreeError).toBeUndefined();
+		expect(restored.fileTreeRetryAt).toBeUndefined();
 	});
 
 	it('backfills createdAt from the earliest tab/log/workLog timestamp when missing', async () => {
 		const oldestTab = 1_700_000_000_000;
-		const oldestLog = 1_690_000_000_000; // older than the tab
-		const session = createMockSession({
+		const oldestLog = 1_690_000_000_000;
+		const restored = await runRestore({
 			createdAt: undefined as any,
 			aiTabs: [
-				{
-					id: 'tab-1',
-					agentSessionId: null,
-					name: null,
-					state: 'idle',
+				createMockAITab({
+					createdAt: oldestTab,
 					logs: [
 						{ id: 'l1', timestamp: oldestLog, source: 'system' as const, text: 'first' },
 						{ id: 'l2', timestamp: oldestLog + 1000, source: 'system' as const, text: 'later' },
 					],
-					starred: false,
-					inputValue: '',
-					stagedImages: [],
-					createdAt: oldestTab,
-				},
-			] as any,
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
+				}),
+			],
 		});
 
-		expect(restored!.createdAt).toBe(oldestLog);
+		expect(restored.createdAt).toBe(oldestLog);
 	});
 
 	it('backfills createdAt to Date.now() when no historical timestamps exist', async () => {
 		const before = Date.now();
-		const session = createMockSession({
+		const restored = await runRestore({
 			createdAt: undefined as any,
-			aiTabs: [
-				{
-					id: 'tab-1',
-					agentSessionId: null,
-					name: null,
-					state: 'idle',
-					logs: [],
-					starred: false,
-					inputValue: '',
-					stagedImages: [],
-					createdAt: 0,
-				},
-			] as any,
+			aiTabs: [createMockAITab({ createdAt: 0 })],
 			workLog: [],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.createdAt).toBeGreaterThanOrEqual(before);
-		expect(restored!.createdAt).toBeLessThanOrEqual(Date.now());
-	});
-
-	it('leaves an existing createdAt untouched', async () => {
-		const original = 1_650_000_000_000;
-		const session = createMockSession({ createdAt: original });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.createdAt).toBe(original);
+		expect(restored.createdAt).toBeGreaterThanOrEqual(before);
+		expect(restored.createdAt).toBeLessThanOrEqual(Date.now());
 	});
 
 	it('rehydrates browser tabs with a safe URL, title, and partition', async () => {
-		const session = createMockSession({
+		const restored = await runRestore({
 			browserTabs: [
-				{
-					id: 'browser-1',
-					url: '',
-					title: '',
-					createdAt: 1,
-					canGoBack: true,
-					canGoForward: true,
-					isLoading: true,
-				},
-			] as any,
+				makeBrowser({ url: '', title: '', canGoBack: true, canGoForward: true, isLoading: true }),
+			],
 			activeBrowserTabId: 'browser-1',
 			unifiedTabOrder: [
-				{ type: 'ai' as const, id: 'tab-1' },
-				{ type: 'browser' as const, id: 'browser-1' },
+				{ type: 'ai', id: 'tab-1' },
+				{ type: 'browser', id: 'browser-1' },
 			],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.browserTabs[0].url).toBe('about:blank');
-		expect(restored!.browserTabs[0].title).toBe('New Tab');
-		expect(restored!.browserTabs[0].partition).toContain('persist:maestro-browser-session-');
-		expect(restored!.browserTabs[0].isLoading).toBe(false);
+		expect(restored.browserTabs[0].url).toBe('about:blank');
+		expect(restored.browserTabs[0].title).toBe('New Tab');
+		expect(restored.browserTabs[0].partition).toContain('persist:maestro-browser-session-');
+		expect(restored.browserTabs[0].isLoading).toBe(false);
 	});
 
 	it('preserves a safe persisted browser partition and active browser selection', async () => {
-		const session = createMockSession({
+		const restored = await runRestore({
 			browserTabs: [
-				{
-					id: 'browser-1',
+				makeBrowser({
 					url: 'https://example.com/docs',
 					title: 'Example Docs',
-					createdAt: 1,
 					partition: 'persist:maestro-browser-session-session-1',
 					canGoBack: true,
 					canGoForward: true,
 					isLoading: true,
 					webContentsId: 101,
-				},
-			] as any,
+				}),
+			],
 			activeBrowserTabId: 'browser-1',
 			unifiedTabOrder: [
-				{ type: 'ai' as const, id: 'tab-1' },
-				{ type: 'browser' as const, id: 'browser-1' },
+				{ type: 'ai', id: 'tab-1' },
+				{ type: 'browser', id: 'browser-1' },
 			],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.browserTabs[0].partition).toBe('persist:maestro-browser-session-session-1');
-		expect(restored!.browserTabs[0].webContentsId).toBeUndefined();
-		expect(restored!.activeBrowserTabId).toBe('browser-1');
-		expect(restored!.unifiedTabOrder).toEqual([
+		expect(restored.browserTabs[0].partition).toBe('persist:maestro-browser-session-session-1');
+		expect(restored.browserTabs[0].webContentsId).toBeUndefined();
+		expect(restored.activeBrowserTabId).toBe('browser-1');
+		expect(restored.unifiedTabOrder).toEqual([
 			{ type: 'ai', id: 'tab-1' },
 			{ type: 'browser', id: 'browser-1' },
 		]);
 	});
 
 	it('restores active browser selection for legacy sessions with no unified tab order', async () => {
-		const session = createMockSession({
+		const restored = await runRestore({
 			browserTabs: [
-				{
-					id: 'browser-1',
+				makeBrowser({
 					url: 'localhost:5173',
 					title: '',
-					createdAt: 1,
 					canGoBack: true,
-					canGoForward: false,
 					isLoading: true,
 					partition: undefined,
-				},
-			] as any,
+				}),
+			],
 			activeBrowserTabId: 'browser-1',
 			unifiedTabOrder: undefined as any,
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.activeBrowserTabId).toBe('browser-1');
-		expect(restored!.browserTabs[0]).toMatchObject({
+		expect(restored.activeBrowserTabId).toBe('browser-1');
+		expect(restored.browserTabs[0]).toMatchObject({
 			url: 'http://localhost:5173/',
 			title: 'localhost:5173',
 			partition: 'persist:maestro-browser-session-session-1',
@@ -420,121 +477,76 @@ describe('restoreSession - Migration logic', () => {
 			canGoForward: false,
 			isLoading: false,
 		});
-		expect(restored!.unifiedTabOrder).toEqual([
+		expect(restored.unifiedTabOrder).toEqual([
 			{ type: 'ai', id: 'tab-1' },
 			{ type: 'browser', id: 'browser-1' },
 		]);
 	});
 
 	it('clears stale active browser references when the restored browser tab is missing', async () => {
-		const session = createMockSession({
+		const restored = await runRestore({
 			activeBrowserTabId: 'browser-missing',
 			unifiedTabOrder: [
-				{ type: 'ai' as const, id: 'tab-1' },
-				{ type: 'browser' as const, id: 'browser-missing' },
+				{ type: 'ai', id: 'tab-1' },
+				{ type: 'browser', id: 'browser-missing' },
 			],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.activeBrowserTabId).toBeNull();
-		expect(restored!.unifiedTabOrder).toEqual([{ type: 'ai', id: 'tab-1' }]);
+		expect(restored.activeBrowserTabId).toBeNull();
+		expect(restored.unifiedTabOrder).toEqual([{ type: 'ai', id: 'tab-1' }]);
 	});
 
 	it('drops ephemeral (incognito) tabs during restoration and cleans their refs', async () => {
-		// An ephemeral tab should never reach disk, but a crash mid-write (or a
-		// hand-edited payload) can leave one behind. Restoration must drop it:
-		// its in-memory partition is gone, so reviving it yields a dead tab.
-		const keeper: BrowserTab = {
+		const keeper = makeBrowser({
 			id: 'browser-keep',
 			url: 'https://example.com/docs',
 			title: 'Example Docs',
-			createdAt: 1,
 			partition: 'persist:maestro-browser-session-session-1',
-			canGoBack: false,
-			canGoForward: false,
-			isLoading: false,
-		};
+		});
 		const flagged: BrowserTab = { ...keeper, id: 'browser-flagged', ephemeral: true };
 		const prefixOnly: BrowserTab = {
 			...keeper,
 			id: 'browser-prefix',
 			partition: 'maestro-ephemeral-session-1-a1b2c3d4',
 		};
-		const session = createMockSession({
+		const restored = await runRestore({
 			browserTabs: [keeper, flagged, prefixOnly],
 			activeBrowserTabId: 'browser-flagged',
 			unifiedTabOrder: [
-				{ type: 'ai' as const, id: 'tab-1' },
-				{ type: 'browser' as const, id: 'browser-keep' },
-				{ type: 'browser' as const, id: 'browser-flagged' },
-				{ type: 'browser' as const, id: 'browser-prefix' },
+				{ type: 'ai', id: 'tab-1' },
+				{ type: 'browser', id: 'browser-keep' },
+				{ type: 'browser', id: 'browser-flagged' },
+				{ type: 'browser', id: 'browser-prefix' },
 			],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.browserTabs.map((tab) => tab.id)).toEqual(['browser-keep']);
-		expect(restored!.activeBrowserTabId).toBeNull();
-		expect(restored!.unifiedTabOrder).toEqual([
+		expect(restored.browserTabs.map((tab) => tab.id)).toEqual(['browser-keep']);
+		expect(restored.activeBrowserTabId).toBeNull();
+		expect(restored.unifiedTabOrder).toEqual([
 			{ type: 'ai', id: 'tab-1' },
 			{ type: 'browser', id: 'browser-keep' },
 		]);
 	});
 
 	it('repairs unified tab order for restored browser tabs without changing active AI focus', async () => {
-		const session = createMockSession({
-			browserTabs: [
-				{
-					id: 'browser-1',
-					url: 'https://example.com',
-					title: 'Example',
-					createdAt: 1,
-					canGoBack: false,
-					canGoForward: false,
-					isLoading: false,
-				},
-			] as any,
-			unifiedTabOrder: [{ type: 'ai' as const, id: 'tab-1' }],
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
+		const restored = await runRestore({
+			browserTabs: [makeBrowser({ url: 'https://example.com', title: 'Example' })],
+			unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
 		});
 
-		expect(restored!.activeTabId).toBe('tab-1');
-		expect(restored!.activeBrowserTabId).toBeNull();
-		expect(restored!.unifiedTabOrder).toEqual([
+		expect(restored.activeTabId).toBe('tab-1');
+		expect(restored.activeBrowserTabId).toBeNull();
+		expect(restored.unifiedTabOrder).toEqual([
 			{ type: 'ai', id: 'tab-1' },
 			{ type: 'browser', id: 'browser-1' },
 		]);
 	});
 
 	it('keeps a terminal tab tiled into a group across restart (no startup command)', async () => {
-		// A grouped terminal is part of a layout the user built, so it must survive a
-		// restart even without a startup command; the group then stays intact.
-		const session = createMockSession({
+		const restored = await runRestore({
 			terminalTabs: [
-				{
-					id: 'term-1',
-					name: null,
-					shellType: 'zsh',
-					pid: 999,
-					cwd: '/x',
-					createdAt: 1,
-					state: 'running',
-				},
-			] as any,
+				makeTerminal({ id: 'term-1', pid: 999, cwd: '/x', createdAt: 1, state: 'running' as any }),
+			],
 			tabGroups: [
 				{
 					id: 'g1',
@@ -559,35 +571,18 @@ describe('restoreSession - Migration logic', () => {
 				{ type: 'terminal', id: 'term-1' },
 			],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		// Terminal tab retained (and PTY runtime reset), so the group survives with it.
-		const kept = restored!.terminalTabs.find((t) => t.id === 'term-1');
+		const kept = restored.terminalTabs.find((t) => t.id === 'term-1');
 		expect(kept).toBeDefined();
 		expect(kept!.pid).toBe(0);
-		expect(restored!.tabGroups).toHaveLength(1);
+		expect(restored.tabGroups).toHaveLength(1);
 	});
 
-	it('drops an ungrouped terminal tab that has no startup command', async () => {
-		// Regression: the normal (non-tiled) behavior is unchanged - a plain terminal
-		// with no startup command still does not persist across restart.
-		const session = createMockSession({
+	it('keeps an ungrouped terminal tab that has no startup command', async () => {
+		const restored = await runRestore({
 			terminalTabs: [
-				{
-					id: 'term-x',
-					name: null,
-					shellType: 'zsh',
-					pid: 1,
-					cwd: '/x',
-					createdAt: 1,
-					state: 'running',
-				},
-			] as any,
+				makeTerminal({ id: 'term-x', pid: 1, cwd: '/x', createdAt: 1, state: 'running' as any }),
+			],
 			tabGroups: [],
 			activeGroupId: null,
 			unifiedTabOrder: [
@@ -595,38 +590,16 @@ describe('restoreSession - Migration logic', () => {
 				{ type: 'terminal', id: 'term-x' },
 			],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.terminalTabs.some((t) => t.id === 'term-x')).toBe(false);
-	});
-
-	it('migrates toolType terminal to claude-code', async () => {
-		const session = createMockSession({ toolType: 'terminal' as any });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.toolType).toBe('claude-code');
+		const term = restored.terminalTabs.find((t) => t.id === 'term-x');
+		expect(term).toBeDefined();
+		expect(term!.pid).toBe(0);
+		expect(term!.state).toBe('idle');
 	});
 
 	it('adds warning log when migrating from terminal toolType', async () => {
-		const session = createMockSession({ toolType: 'terminal' as any });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		const activeTab = restored!.aiTabs.find((t) => t.id === restored!.activeTabId);
+		const restored = await runRestore({ toolType: 'terminal' as any });
+		const activeTab = restored.aiTabs.find((t) => t.id === restored.activeTabId);
 		const warningLog = activeTab?.logs.find((l) =>
 			l.text.includes('Session migrated to use Claude Code agent')
 		);
@@ -641,316 +614,223 @@ describe('restoreSession - Migration logic', () => {
 
 describe('restoreSession - Corruption recovery', () => {
 	it('creates default tab when aiTabs is empty', async () => {
-		const session = createMockSession({ aiTabs: [], activeTabId: null });
-		const { result } = renderHook(() => useSessionRestoration());
+		const restored = await runRestore({ aiTabs: [], activeTabId: null as any });
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.aiTabs).toHaveLength(1);
-		expect(restored!.aiTabs[0].id).toBe('mock-id-1');
-		expect(restored!.activeTabId).toBe('mock-id-1');
-		expect(restored!.state).toBe('error');
+		expect(restored.aiTabs).toHaveLength(1);
+		expect(restored.aiTabs[0].id).toBe('mock-id-1');
+		expect(restored.activeTabId).toBe('mock-id-1');
+		expect(restored.state).toBe('error');
 	});
 
 	it('includes corruption warning log in recovered tab', async () => {
-		const session = createMockSession({ aiTabs: [], activeTabId: null });
-		const { result } = renderHook(() => useSessionRestoration());
+		const restored = await runRestore({ aiTabs: [], activeTabId: null as any });
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		const log = restored!.aiTabs[0].logs[0];
+		const log = restored.aiTabs[0].logs[0];
 		expect(log.text).toContain('corrupted');
 		expect(log.source).toBe('system');
 	});
 
-	// MAESTRO-16B: a tabGroups persisted as an object (not an array) slipped past
-	// every `?? []` / `|| []` default, threw inside restoreSession, and the error
-	// fallback put the raw session in the store, where the tab strip's
-	// `(session.tabGroups || []).map` threw on every render.
 	it('coerces a non-array tabGroups to an empty array instead of failing the restore', async () => {
-		const session = createMockSession({ tabGroups: { 0: 'not-a-group' } as any });
-		const { result } = renderHook(() => useSessionRestoration());
+		const restored = await runRestore({ tabGroups: { 0: 'not-a-group' } as any });
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.tabGroups).toEqual([]);
-		expect(restored!.state).not.toBe('error');
-		expect(restored!.aiTabs.map((t) => t.id)).toEqual(['tab-1']);
-		expect(() => buildUnifiedTabs(restored!)).not.toThrow();
-		expect(buildUnifiedTabs(restored!).map((t) => t.id)).toEqual(['tab-1']);
+		expect(restored.tabGroups).toEqual([]);
+		expect(restored.state).not.toBe('error');
+		expect(restored.aiTabs.map((t) => t.id)).toEqual(['tab-1']);
+		expect(() => buildUnifiedTabs(restored)).not.toThrow();
+		expect(buildUnifiedTabs(restored).map((t) => t.id)).toEqual(['tab-1']);
 	});
 
 	it('coerces non-array tab collections on the error fallback too', async () => {
-		const session = createMockSession({
+		const restored = await runRestore({
 			tabGroups: {} as any,
 			unifiedTabOrder: { ai: 'tab-1' } as any,
-			// A null tab with no createdAt makes the createdAt backfill throw, which
-			// sends restoreSession down its error fallback.
-			createdAt: undefined,
+			createdAt: undefined as any,
 			aiTabs: [null] as any,
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.state).toBe('error');
-		expect(restored!.tabGroups).toEqual([]);
-		expect(restored!.unifiedTabOrder).toEqual([]);
+		expect(restored.state).toBe('error');
+		expect(restored.tabGroups).toEqual([]);
+		expect(restored.unifiedTabOrder).toEqual([]);
 	});
 
 	it('creates default tab when aiTabs is undefined', async () => {
-		const session = createMockSession({ aiTabs: undefined as any, activeTabId: null });
-		const { result } = renderHook(() => useSessionRestoration());
+		const restored = await runRestore({ aiTabs: undefined as any, activeTabId: null as any });
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.aiTabs).toHaveLength(1);
-		expect(restored!.state).toBe('error');
+		expect(restored.aiTabs).toHaveLength(1);
+		expect(restored.state).toBe('error');
 	});
 
-	// Zero AI tabs is only survivable if some other tab actually comes back.
-	// A terminal with no startup command is dropped during restoration, so
-	// counting the raw array here would skip recovery and leave no tabs at all.
-	it('recovers when the only remaining tab is a non-persistent terminal', async () => {
-		const session = createMockSession({
+	it.each([
+		['a plain terminal persists', { id: 'term-1', name: 'Terminal', pid: 0, state: 'idle' }],
+		[
+			'a terminal with a startup command persists',
+			{ id: 'term-1', name: 'Terminal', pid: 0, state: 'idle', startupCommand: 'npm run dev' },
+		],
+	])('leaves zero AI tabs alone when %s', async (_label, termTab) => {
+		const restored = await runRestore({
 			aiTabs: [],
-			activeTabId: null,
-			terminalTabs: [{ id: 'term-1', name: 'Terminal', pid: 0, state: 'idle' }] as any,
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
+			activeTabId: null as any,
+			terminalTabs: [termTab] as any,
 		});
 
-		expect(restored!.aiTabs).toHaveLength(1);
-		expect(restored!.state).toBe('error');
+		expect(restored.aiTabs).toHaveLength(0);
+		expect(restored.terminalTabs).toHaveLength(1);
+		expect(restored.state).not.toBe('error');
 	});
 
-	it('leaves zero AI tabs alone when a terminal with a startup command persists', async () => {
-		const session = createMockSession({
-			aiTabs: [],
-			activeTabId: null,
-			terminalTabs: [
-				{ id: 'term-1', name: 'Terminal', pid: 0, state: 'idle', startupCommand: 'npm run dev' },
-			] as any,
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.aiTabs).toHaveLength(0);
-		expect(restored!.terminalTabs).toHaveLength(1);
-		expect(restored!.state).not.toBe('error');
-	});
-
-	// An older build let closing the last file/terminal/browser tab strand an
-	// agent holding only a hidden consult tab: no chip, and the consult rendered.
 	it('heals an agent left with only a hidden consult tab', async () => {
-		const session = createMockSession({
-			aiTabs: [
-				{
-					id: 'consult-1',
-					agentSessionId: null,
-					name: null,
-					starred: false,
-					logs: [],
-					inputValue: '',
-					stagedImages: [],
-					createdAt: 0,
-					state: 'idle',
-					hidden: true,
-				},
-			],
+		const restored = await runRestore({
+			aiTabs: [createMockAITab({ id: 'consult-1', createdAt: 0, hidden: true })],
 			activeTabId: '',
 			unifiedTabOrder: [{ type: 'ai', id: 'consult-1' }],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.aiTabs).toHaveLength(2);
-		const fresh = restored!.aiTabs.find((t) => t.id !== 'consult-1')!;
+		expect(restored.aiTabs).toHaveLength(2);
+		const fresh = restored.aiTabs.find((t) => t.id !== 'consult-1')!;
 		expect(fresh.hidden).toBeFalsy();
-		expect(restored!.activeTabId).toBe(fresh.id);
-		expect(restored!.state).not.toBe('error');
+		expect(restored.activeTabId).toBe(fresh.id);
+		expect(restored.state).not.toBe('error');
 	});
 
 	it('sets up unifiedTabOrder for recovered session', async () => {
-		const session = createMockSession({ aiTabs: [], activeTabId: null });
-		const { result } = renderHook(() => useSessionRestoration());
+		const restored = await runRestore({ aiTabs: [], activeTabId: null as any });
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.unifiedTabOrder).toEqual([{ type: 'ai', id: 'mock-id-1' }]);
-		expect(restored!.filePreviewTabs).toEqual([]);
-		expect(restored!.activeFileTabId).toBeNull();
+		expect(restored.unifiedTabOrder).toEqual([{ type: 'ai', id: 'mock-id-1' }]);
+		expect(restored.filePreviewTabs).toEqual([]);
+		expect(restored.activeFileTabId).toBeNull();
 	});
 
-	it('clears orphaned activeFileTabId when inputMode is terminal', async () => {
-		const session = createMockSession({
-			inputMode: 'terminal',
-			activeFileTabId: 'orphaned-file-tab',
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.activeFileTabId).toBeNull();
-	});
-
-	it('preserves activeFileTabId when inputMode is ai', async () => {
-		const session = createMockSession({
-			inputMode: 'ai',
-			// The tab has to actually exist: restoration validates the active ID
-			// against the surviving tabs, so an orphan is cleared like any other.
-			filePreviewTabs: [
-				{
-					id: 'valid-file-tab',
-					path: '/projects/myapp/README.md',
-					name: 'README.md',
-					content: '# docs',
-					scrollTop: 0,
-					searchQuery: '',
-					editMode: false,
-					createdAt: 1,
-					lastModified: 1,
-					isLoading: false,
-				},
-			] as any,
-			activeFileTabId: 'valid-file-tab',
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.activeFileTabId).toBe('valid-file-tab');
-	});
-
-	it('clears an activeFileTabId whose tab no longer exists', async () => {
-		const session = createMockSession({
-			inputMode: 'ai',
-			filePreviewTabs: [],
-			activeFileTabId: 'gone',
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.activeFileTabId).toBeNull();
+	it.each<[string, Partial<Session>, string | null]>([
+		[
+			'clears orphaned activeFileTabId when inputMode is terminal',
+			{ inputMode: 'terminal', activeFileTabId: 'orphaned-file-tab' },
+			null,
+		],
+		[
+			'preserves activeFileTabId when inputMode is ai',
+			{
+				inputMode: 'ai',
+				filePreviewTabs: [makeFile({ id: 'valid-file-tab' })],
+				activeFileTabId: 'valid-file-tab',
+			},
+			'valid-file-tab',
+		],
+		[
+			'clears an activeFileTabId whose tab no longer exists',
+			{ inputMode: 'ai', filePreviewTabs: [], activeFileTabId: 'gone' },
+			null,
+		],
+	])('%s', async (_label, overrides, expectedActiveFileTabId) => {
+		const restored = await runRestore(overrides);
+		expect(restored.activeFileTabId).toBe(expectedActiveFileTabId);
 	});
 
 	it('drops media tabs left behind by an older build', async () => {
-		// Media now opens in the floating player, never a tab. A stale one would
-		// come back as a permanent "Binary File" card the user has to close.
-		const session = createMockSession({
+		const restored = await runRestore({
 			inputMode: 'ai',
 			filePreviewTabs: [
-				{
+				makeFile({
 					id: 'media-tab',
 					path: '/files/podcast.mp3',
 					name: 'podcast.mp3',
 					content: 'maestro-media://stream/tok3n/2f66696c65732f612e6d7033',
-					scrollTop: 0,
-					searchQuery: '',
-					editMode: false,
-					createdAt: 1,
-					lastModified: 1,
-					isLoading: false,
-				},
-			] as any,
+				}),
+			],
 			activeFileTabId: 'media-tab',
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
+		expect(restored.filePreviewTabs).toEqual([]);
+		expect(restored.activeFileTabId).toBeNull();
+	});
+
+	it('keeps local raster image tabs with stale maestro-media:// URLs and refreshes them', async () => {
+		const readFileMock = vi
+			.fn()
+			.mockResolvedValueOnce('maestro-media://stream/newtok/2f66696c65732f73686f742e706e67');
+		(window as any).maestro = {
+			...(window as any).maestro,
+			fs: { ...((window as any).maestro?.fs ?? {}), readFile: readFileMock },
+		};
+
+		const restored = await runRestore({
+			inputMode: 'ai',
+			filePreviewTabs: [
+				makeFile({
+					id: 'img-tab',
+					path: '/files/shot.png',
+					name: 'shot',
+					extension: '.png',
+					content: 'maestro-media://stream/oldtok/2f66696c65732f73686f742e706e67',
+				}),
+			],
+			activeFileTabId: 'img-tab',
 		});
 
-		expect(restored!.filePreviewTabs).toEqual([]);
-		expect(restored!.activeFileTabId).toBeNull();
+		expect(restored.filePreviewTabs).toHaveLength(1);
+		expect(restored.filePreviewTabs[0].content).toBe(
+			'maestro-media://stream/newtok/2f66696c65732f73686f742e706e67'
+		);
+		expect(restored.activeFileTabId).toBe('img-tab');
+		expect(readFileMock).toHaveBeenCalledWith('/files/shot.png', undefined);
+	});
+
+	it('rehydrates desktop maestro-media:// image tabs (including .avif) on Web Desktop via fs.readFile and clears unusable URLs on failure', async () => {
+		runtime.web = true;
+		const readFileMock = vi
+			.fn()
+			.mockResolvedValueOnce('data:image/avif;base64,AAAA')
+			.mockRejectedValueOnce(new Error('bridge read failed'));
+		(window as any).maestro = {
+			...(window as any).maestro,
+			fs: { ...((window as any).maestro?.fs ?? {}), readFile: readFileMock },
+		};
+		try {
+			const restored = await runRestore({
+				inputMode: 'ai',
+				filePreviewTabs: [
+					makeFile({
+						id: 'avif-tab',
+						path: '/files/shot.avif',
+						name: 'shot',
+						extension: '.avif',
+						content: 'maestro-media://stream/desktok/2f66696c65732f73686f742e61766966?v=1-10',
+					}),
+					makeFile({
+						id: 'fail-tab',
+						path: '/files/missing.png',
+						name: 'missing',
+						extension: '.png',
+						content: 'maestro-media://stream/desktok/2f66696c65732f6d697373696e672e706e67',
+					}),
+				],
+				activeFileTabId: 'avif-tab',
+			});
+
+			expect(restored.filePreviewTabs).toHaveLength(2);
+			expect(restored.filePreviewTabs[0].content).toBe('data:image/avif;base64,AAAA');
+			expect(restored.filePreviewTabs[1].content).toBe('');
+			expect(restored.filePreviewTabs[1].lastModified).toBe(0);
+		} finally {
+			runtime.web = false;
+		}
 	});
 
 	it('gives active file selection precedence over stale browser selection in ai mode', async () => {
-		const session = createMockSession({
+		const restored = await runRestore({
 			inputMode: 'ai',
-			filePreviewTabs: [
-				{
-					id: 'file-1',
-					path: '/projects/myapp/README.md',
-					name: 'README.md',
-					content: '# docs',
-					scrollTop: 0,
-					searchQuery: '',
-					editMode: false,
-					createdAt: 1,
-					lastModified: 1,
-					isLoading: false,
-				},
-			] as any,
+			filePreviewTabs: [makeFile({ id: 'file-1' })],
 			activeFileTabId: 'file-1',
-			browserTabs: [
-				{
-					id: 'browser-1',
-					url: 'https://example.com',
-					title: 'Example',
-					createdAt: 1,
-					canGoBack: false,
-					canGoForward: false,
-					isLoading: false,
-				},
-			] as any,
+			browserTabs: [makeBrowser({ url: 'https://example.com', title: 'Example' })],
 			activeBrowserTabId: 'browser-1',
 			unifiedTabOrder: [
-				{ type: 'ai' as const, id: 'tab-1' },
-				{ type: 'file' as const, id: 'file-1' },
-				{ type: 'browser' as const, id: 'browser-1' },
+				{ type: 'ai', id: 'tab-1' },
+				{ type: 'file', id: 'file-1' },
+				{ type: 'browser', id: 'browser-1' },
 			],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.activeFileTabId).toBe('file-1');
-		expect(restored!.activeBrowserTabId).toBeNull();
+		expect(restored.activeFileTabId).toBe('file-1');
+		expect(restored.activeBrowserTabId).toBeNull();
 	});
 });
 
@@ -994,85 +874,76 @@ describe('restoreSession - Runtime state reset', () => {
 		expect(view.messages[199].text).toBe('Message 199');
 	});
 
-	it('resets aiPid to 0 (lazy spawn)', async () => {
-		const session = createMockSession({ aiPid: 999 });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.aiPid).toBe(0);
-	});
-
-	it('resets terminalPid to 0', async () => {
-		const session = createMockSession({ terminalPid: 456 });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.terminalPid).toBe(0);
-	});
-
-	it('sets state to idle', async () => {
-		const session = createMockSession({ state: 'busy' as any });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.state).toBe('idle');
-	});
-
-	it('clears runtime-only busy state fields', async () => {
-		const session = createMockSession({
-			busySource: 'user',
-			thinkingStartTime: 12345,
-			currentCycleTokens: 100,
-			currentCycleBytes: 2000,
-			statusMessage: 'Working...',
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.busySource).toBeUndefined();
-		expect(restored!.thinkingStartTime).toBeUndefined();
-		expect(restored!.currentCycleTokens).toBeUndefined();
-		expect(restored!.currentCycleBytes).toBeUndefined();
-		expect(restored!.statusMessage).toBeUndefined();
-	});
-
-	it('clears agent error state', async () => {
-		const session = createMockSession({
-			agentError: { message: 'old error' } as any,
-			agentErrorPaused: true,
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.agentError).toBeUndefined();
-		expect(restored!.agentErrorPaused).toBe(false);
+	it.each<[string, Partial<Session>, Array<[keyof Session, unknown]>]>([
+		['resets aiPid to 0 (lazy spawn)', { aiPid: 999 }, [['aiPid', 0]]],
+		['resets terminalPid to 0', { terminalPid: 456 }, [['terminalPid', 0]]],
+		['sets state to idle', { state: 'busy' as any }, [['state', 'idle']]],
+		[
+			'clears runtime-only busy state fields',
+			{
+				busySource: 'user',
+				thinkingStartTime: 12345,
+				currentCycleTokens: 100,
+				currentCycleBytes: 2000,
+				statusMessage: 'Working...',
+			},
+			[
+				['busySource', undefined],
+				['thinkingStartTime', undefined],
+				['currentCycleTokens', undefined],
+				['currentCycleBytes', undefined],
+				['statusMessage', undefined],
+			],
+		],
+		[
+			'clears agent error state',
+			{ agentError: { message: 'old error' } as any, agentErrorPaused: true },
+			[
+				['agentError', undefined],
+				['agentErrorPaused', false],
+			],
+		],
+		[
+			'resets isLive and liveUrl',
+			{ isLive: true, liveUrl: 'http://localhost:3000' },
+			[
+				['isLive', false],
+				['liveUrl', undefined],
+			],
+		],
+		[
+			'clears deprecated aiLogs',
+			{ aiLogs: [{ id: 'x', timestamp: 1, source: 'system' as const, text: 'old' }] as any },
+			[['aiLogs', []]],
+		],
+		[
+			'preserves activeTimeMs with fallback to 0',
+			{ activeTimeMs: undefined as any },
+			[['activeTimeMs', 0]],
+		],
+		[
+			'preserves executionQueue with fallback to []',
+			{ executionQueue: undefined as any },
+			[['executionQueue', []]],
+		],
+		[
+			'preserves filePreviewTabs with fallback to []',
+			{ filePreviewTabs: undefined as any },
+			[['filePreviewTabs', []]],
+		],
+		[
+			'resets closedTabHistory to empty',
+			{ closedTabHistory: [{ type: 'ai', id: 'old' }] as any },
+			[['closedTabHistory', []]],
+		],
+	])('%s', async (_label, overrides, assertions) => {
+		const restored = await runRestore(overrides);
+		for (const [field, expected] of assertions) {
+			expect(restored[field]).toEqual(expected);
+		}
 	});
 
 	it('preserves a limit pause so auto-resume re-attaches after restart', async () => {
-		// Auto-Resume On Limit: a persisted limit pause must come back live (state
-		// 'error', paused, error intact) so the Phase 3 coordinator's startup tick
-		// re-finds it. The give-up/backoff fields (limitPausedAt, resumeAttemptCount,
-		// limitResetAt) must survive the round-trip too.
 		const limitError = {
 			type: 'rate_limited',
 			message: 'Rate limited',
@@ -1083,180 +954,60 @@ describe('restoreSession - Runtime state reset', () => {
 			limitResetAt: 5000,
 			limitPausedAt: 1000,
 		};
-		const session = createMockSession({
+		const restored = await runRestore({
 			state: 'error' as any,
 			agentError: limitError as any,
 			agentErrorPaused: true,
 			agentErrorTabId: 'tab-1',
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.state).toBe('error');
-		expect(restored!.agentErrorPaused).toBe(true);
-		expect(restored!.agentError).toEqual(limitError);
-		expect(restored!.agentErrorTabId).toBe('tab-1');
-	});
-
-	it('resets isLive and liveUrl', async () => {
-		const session = createMockSession({ isLive: true, liveUrl: 'http://localhost:3000' });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.isLive).toBe(false);
-		expect(restored!.liveUrl).toBeUndefined();
+		expect(restored.state).toBe('error');
+		expect(restored.agentErrorPaused).toBe(true);
+		expect(restored.agentError).toEqual(limitError);
+		expect(restored.agentErrorTabId).toBe('tab-1');
 	});
 
 	it('resets all tab states to idle', async () => {
-		const session = createMockSession({
+		const restored = await runRestore({
 			aiTabs: [
-				{
+				createMockAITab({
 					id: 'tab-1',
-					agentSessionId: null,
-					name: null,
-					state: 'busy' as const,
+					state: 'busy',
 					thinkingStartTime: 999,
 					isGeneratingName: true,
-					logs: [],
-					starred: false,
-					inputValue: '',
-					stagedImages: [],
-					createdAt: Date.now(),
-				},
-				{
+				}),
+				createMockAITab({
 					id: 'tab-2',
-					agentSessionId: null,
-					name: null,
-					state: 'error' as const,
+					state: 'error',
 					thinkingStartTime: 888,
 					isGeneratingName: true,
-					logs: [],
-					starred: false,
-					inputValue: '',
-					stagedImages: [],
-					createdAt: Date.now(),
-				},
+				}),
 			],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.aiTabs[0].state).toBe('idle');
-		expect(restored!.aiTabs[0].thinkingStartTime).toBeUndefined();
-		expect(restored!.aiTabs[1].state).toBe('idle');
-		expect(restored!.aiTabs[1].thinkingStartTime).toBeUndefined();
-		// A naming call interrupted by reload must not leave the flag stranded -
-		// otherwise the namingNotInFlight guard blocks auto-naming retries forever.
-		expect(restored!.aiTabs[0].isGeneratingName).toBe(false);
-		expect(restored!.aiTabs[1].isGeneratingName).toBe(false);
+		for (const tab of restored.aiTabs) {
+			expect(tab.state).toBe('idle');
+			expect(tab.thinkingStartTime).toBeUndefined();
+			expect(tab.isGeneratingName).toBe(false);
+		}
 	});
 
 	it('preserves shellLogs', async () => {
 		const shellLogs = [
 			{ id: 'log-1', timestamp: Date.now(), source: 'system' as const, text: 'cmd output' },
 		];
-		const session = createMockSession({ shellLogs });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.shellLogs).toEqual(shellLogs);
-	});
-
-	it('clears deprecated aiLogs', async () => {
-		const session = createMockSession({
-			aiLogs: [{ id: 'x', timestamp: 1, source: 'system' as const, text: 'old' }] as any,
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.aiLogs).toEqual([]);
-	});
-
-	it('preserves activeTimeMs with fallback to 0', async () => {
-		const session = createMockSession({ activeTimeMs: undefined as any });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.activeTimeMs).toBe(0);
-	});
-
-	it('preserves executionQueue with fallback to []', async () => {
-		const session = createMockSession({ executionQueue: undefined as any });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.executionQueue).toEqual([]);
-	});
-
-	it('preserves filePreviewTabs with fallback to []', async () => {
-		const session = createMockSession({ filePreviewTabs: undefined as any });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.filePreviewTabs).toEqual([]);
+		const restored = await runRestore({ shellLogs });
+		expect(restored.shellLogs).toEqual(shellLogs);
 	});
 
 	it('builds unifiedTabOrder from aiTabs only when terminalTabs is missing', async () => {
-		const session = createMockSession({ unifiedTabOrder: undefined as any });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		// When unifiedTabOrder is undefined and terminalTabs is missing,
-		// restoration builds order from AI tabs only - no default terminal tab is created.
-		expect(restored!.unifiedTabOrder).toEqual([{ type: 'ai', id: 'tab-1' }]);
-		expect(restored!.terminalTabs).toHaveLength(0);
-	});
-
-	it('resets closedTabHistory to empty', async () => {
-		const session = createMockSession({ closedTabHistory: [{ type: 'ai', id: 'old' }] as any });
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.closedTabHistory).toEqual([]);
+		const restored = await runRestore({ unifiedTabOrder: undefined as any });
+		expect(restored.unifiedTabOrder).toEqual([{ type: 'ai', id: 'tab-1' }]);
+		expect(restored.terminalTabs).toHaveLength(0);
 	});
 
 	it('restores the stored closed-tab stack in stored form, dropping malformed entries', async () => {
-		const session = createMockSession({
+		const restored = await runRestore({
 			unifiedClosedTabHistory: [
 				{
 					type: 'ai',
@@ -1268,17 +1019,10 @@ describe('restoreSession - Runtime state reset', () => {
 				null,
 			] as any,
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.unifiedClosedTabHistory).toHaveLength(1);
-		const [entry] = restored!.unifiedClosedTabHistory;
+		expect(restored.unifiedClosedTabHistory).toHaveLength(1);
+		const [entry] = restored.unifiedClosedTabHistory;
 		expect(entry.tab.id).toBe('closed-1');
-		// A Claude tab with a provider session id is stored without its logs.
 		expect((entry.tab as { logs: unknown[] }).logs).toEqual([]);
 		expect(entry.unifiedIndex).toBe(Number.MAX_SAFE_INTEGER);
 	});
@@ -1286,30 +1030,21 @@ describe('restoreSession - Runtime state reset', () => {
 	it('starts with an empty closed-tab stack for a store written before it persisted', async () => {
 		const session = createMockSession();
 		delete (session as Partial<Session>).unifiedClosedTabHistory;
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.unifiedClosedTabHistory).toEqual([]);
+		const restored = await runRestore(session);
+		expect(restored.unifiedClosedTabHistory).toEqual([]);
 	});
 
 	it('round-trips closed tabs through the store: capped, stripped, and reopenable', async () => {
-		const closing = Array.from({ length: MAX_CLOSED_TAB_HISTORY + 3 }, (_, i) => ({
-			id: `closed-${i}`,
-			agentSessionId: `provider-${i}`,
-			name: null,
-			state: 'idle',
-			logs: [{ id: `log-${i}`, text: `turn ${i}`, source: 'user', timestamp: i }],
-			starred: false,
-			inputValue: '',
-			stagedImages: [],
-			createdAt: i,
-		}));
+		const closing = Array.from({ length: MAX_CLOSED_TAB_HISTORY + 3 }, (_, i) =>
+			createMockAITab({
+				id: `closed-${i}`,
+				agentSessionId: `provider-${i}`,
+				logs: [{ id: `log-${i}`, text: `turn ${i}`, source: 'user', timestamp: i }],
+				createdAt: i,
+			})
+		);
 		let session = createMockSession({
-			aiTabs: [{ ...closing[0], id: 'keep', agentSessionId: 'provider-keep' }, ...closing] as any,
+			aiTabs: [{ ...closing[0], id: 'keep', agentSessionId: 'provider-keep' }, ...closing],
 			unifiedTabOrder: [
 				{ type: 'ai', id: 'keep' },
 				...closing.map((t) => ({ type: 'ai' as const, id: t.id })),
@@ -1317,13 +1052,11 @@ describe('restoreSession - Runtime state reset', () => {
 			activeTabId: 'keep',
 			unifiedClosedTabHistory: [],
 		});
-		// The close path the tab handlers take: closeTab, then the unified stack.
 		for (const tab of closing) {
 			const unifiedIndex = session.unifiedTabOrder.findIndex((ref) => ref.id === tab.id);
 			const closed = closeTab(session, tab.id, false)!;
 			session = addAiTabToUnifiedHistory(closed.session, closed.closedTab.tab, unifiedIndex);
 		}
-		// In memory the stack holds whole tabs, transcripts included.
 		expect(session.unifiedClosedTabHistory[0].tab.id).toBe(`closed-${closing.length - 1}`);
 		expect((session.unifiedClosedTabHistory[0].tab as { logs: unknown[] }).logs).toHaveLength(1);
 
@@ -1334,17 +1067,12 @@ describe('restoreSession - Runtime state reset', () => {
 		).toBe(true);
 		expect(onDisk).not.toHaveProperty('closedTabHistory');
 
-		const { result } = renderHook(() => useSessionRestoration());
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(onDisk);
-		});
-		expect(restored!.unifiedClosedTabHistory).toEqual(onDisk.unifiedClosedTabHistory);
+		const restored = await runRestore(onDisk);
+		expect(restored.unifiedClosedTabHistory).toEqual(onDisk.unifiedClosedTabHistory);
 
-		const reopened = reopenClosedTabWithTiling(restored!)!;
+		const reopened = reopenClosedTabWithTiling(restored)!;
 		expect(reopened.tabType).toBe('ai');
 		const tab = reopened.session.aiTabs.find((t) => t.id === reopened.tabId)!;
-		// The pointer survives; the transcript comes back through loadResumableSession().
 		expect(tab.agentSessionId).toBe(`provider-${closing.length - 1}`);
 		expect(reopened.session.unifiedClosedTabHistory).toHaveLength(MAX_CLOSED_TAB_HISTORY - 1);
 	});
@@ -1355,82 +1083,112 @@ describe('restoreSession - Runtime state reset', () => {
 // ============================================================================
 
 describe('restoreSession - Git info (local sessions)', () => {
-	it('fetches git info synchronously for local sessions', async () => {
+	it('uses host git metadata in the web client without starting a git scan per agent', async () => {
+		runtime.web = true;
+		const restored = await runRestore({
+			isGitRepo: true,
+			gitBranches: ['main', 'host-branch'],
+			gitTags: ['v1.0'],
+			gitRefsCacheTime: 1234,
+		});
+		expect(mockGitService.isRepo).not.toHaveBeenCalled();
+		expect(mockGitService.getBranches).not.toHaveBeenCalled();
+		expect(mockGitService.getTags).not.toHaveBeenCalled();
+		expect(restored.isGitRepo).toBe(true);
+		expect(restored.gitBranches).toEqual(['main', 'host-branch']);
+		expect(restored.gitTags).toEqual(['v1.0']);
+		expect(restored.gitRefsCacheTime).toBe(1234);
+	});
+
+	it('defers git info fetch to background for local sessions instead of blocking restore', async () => {
 		const session = createMockSession({
 			sshRemoteId: undefined,
 			sessionSshRemoteConfig: undefined,
+			isGitRepo: true,
+			gitBranches: ['persisted-main'],
+			gitTags: ['v0.1'],
+			gitRefsCacheTime: 1000,
 		});
 		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
+		let restored!: Session;
 		await act(async () => {
 			restored = await result.current.restoreSession(session);
 		});
 
+		expect(mockGitService.isRepo).not.toHaveBeenCalled();
+		expect(mockGitService.getBranches).not.toHaveBeenCalled();
+		expect(mockGitService.getTags).not.toHaveBeenCalled();
+		expect(restored.isGitRepo).toBe(true);
+		expect(restored.gitBranches).toEqual(['persisted-main']);
+		expect(restored.gitTags).toEqual(['v0.1']);
+
+		useSessionStore.setState({ sessions: [restored] });
+		await act(async () => {
+			await result.current.fetchGitInfoInBackground(session.id, '/projects/myapp', undefined);
+		});
 		expect(mockGitService.isRepo).toHaveBeenCalledWith('/projects/myapp', undefined);
 		expect(mockGitService.getBranches).toHaveBeenCalledWith('/projects/myapp', undefined);
 		expect(mockGitService.getTags).toHaveBeenCalledWith('/projects/myapp', undefined);
-		expect(restored!.isGitRepo).toBe(true);
-		expect(restored!.gitBranches).toEqual(['main', 'feature-1']);
-		expect(restored!.gitTags).toEqual(['v1.0', 'v2.0']);
-		expect(restored!.gitRefsCacheTime).toBeGreaterThan(0);
+		const updated = useSessionStore.getState().sessions.find((s) => s.id === session.id)!;
+		expect(updated.isGitRepo).toBe(true);
+		expect(updated.gitBranches).toEqual(['main', 'feature-1']);
+		expect(updated.gitTags).toEqual(['v1.0', 'v2.0']);
+		expect(updated.gitRefsCacheTime).toBeGreaterThan(1000);
 	});
 
-	it('does not fetch branches/tags when not a git repo', async () => {
+	it('does not fetch branches/tags in background when not a git repo', async () => {
 		mockGitService.isRepo.mockResolvedValueOnce(false);
 		const session = createMockSession({
 			sshRemoteId: undefined,
 			sessionSshRemoteConfig: undefined,
+			isGitRepo: true,
 		});
 		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
+		let restored!: Session;
 		await act(async () => {
 			restored = await result.current.restoreSession(session);
+		});
+		useSessionStore.setState({ sessions: [restored] });
+
+		await act(async () => {
+			await result.current.fetchGitInfoInBackground(session.id, '/projects/myapp', undefined);
 		});
 
 		expect(mockGitService.getBranches).not.toHaveBeenCalled();
 		expect(mockGitService.getTags).not.toHaveBeenCalled();
-		expect(restored!.isGitRepo).toBe(false);
+		expect(useSessionStore.getState().sessions.find((s) => s.id === session.id)!.isGitRepo).toBe(
+			false
+		);
 	});
 
-	it('uses persisted git info for remote SSH sessions (no sync fetch)', async () => {
-		const session = createMockSession({
-			sshRemoteId: 'remote-1',
-			isGitRepo: true,
-			gitBranches: ['main'],
-			gitTags: ['v1.0'],
-			gitRefsCacheTime: 12345,
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		// Should NOT call gitService for remote sessions during restore
+	it.each<[string, Partial<Session>, boolean, string[] | undefined]>([
+		[
+			'uses persisted git info for remote SSH sessions (no sync fetch)',
+			{
+				sshRemoteId: 'remote-1',
+				isGitRepo: true,
+				gitBranches: ['main'],
+				gitTags: ['v1.0'],
+				gitRefsCacheTime: 12345,
+			},
+			true,
+			['main'],
+		],
+		[
+			'uses sessionSshRemoteConfig.remoteId as fallback SSH ID',
+			{
+				sshRemoteId: undefined,
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-2' } as any,
+				isGitRepo: false,
+			},
+			false,
+			undefined,
+		],
+	])('%s', async (_label, overrides, expectedIsGitRepo, expectedBranches) => {
+		const restored = await runRestore(overrides);
 		expect(mockGitService.isRepo).not.toHaveBeenCalled();
-		expect(restored!.isGitRepo).toBe(true);
-		expect(restored!.gitBranches).toEqual(['main']);
-	});
-
-	it('uses sessionSshRemoteConfig.remoteId as fallback SSH ID', async () => {
-		const session = createMockSession({
-			sshRemoteId: undefined,
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-2' } as any,
-			isGitRepo: false,
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		// Remote session - should NOT call gitService sync
-		expect(mockGitService.isRepo).not.toHaveBeenCalled();
-		expect(restored!.isGitRepo).toBe(false);
+		expect(restored.isGitRepo).toBe(expectedIsGitRepo);
+		if (expectedBranches) expect(restored.gitBranches).toEqual(expectedBranches);
 	});
 });
 
@@ -1440,27 +1198,15 @@ describe('restoreSession - Git info (local sessions)', () => {
 
 describe('restoreSession - Error handling', () => {
 	it('returns idle session even when agent is unavailable (validated in background)', async () => {
-		const session = createMockSession();
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		// Agent validation is deferred to background - restoreSession always
-		// returns idle so it never blocks the splash screen.
-		expect(restored!.state).toBe('idle');
-		expect(restored!.aiPid).toBe(0);
-		expect(restored!.isLive).toBe(false);
+		const restored = await runRestore();
+		expect(restored.state).toBe('idle');
+		expect(restored.aiPid).toBe(0);
+		expect(restored.isLive).toBe(false);
 	});
 
 	it('falls back to persisted git info when git operations time out', async () => {
 		vi.useFakeTimers();
-		// Make git operations hang for this call only (never resolve within timeout)
-		mockGitService.isRepo.mockImplementationOnce(
-			() => new Promise(() => {}) // never resolves
-		);
+		mockGitService.isRepo.mockImplementationOnce(() => new Promise(() => {}));
 		const session = createMockSession({
 			isGitRepo: true,
 			gitBranches: ['persisted-branch'],
@@ -1468,39 +1214,28 @@ describe('restoreSession - Error handling', () => {
 		});
 		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
+		let restored!: Session;
 		const restorePromise = act(async () => {
 			restored = await result.current.restoreSession(session);
 		});
 
-		// Advance past the 5s git timeout
 		await vi.advanceTimersByTimeAsync(6000);
 		await restorePromise;
 
-		// Should use persisted values since git timed out
-		expect(restored!.isGitRepo).toBe(true);
-		expect(restored!.gitBranches).toEqual(['persisted-branch']);
-		expect(restored!.gitTags).toEqual(['v-persisted']);
-		expect(restored!.state).toBe('idle');
+		expect(restored.isGitRepo).toBe(true);
+		expect(restored.gitBranches).toEqual(['persisted-branch']);
+		expect(restored.gitTags).toEqual(['v-persisted']);
+		expect(restored.state).toBe('idle');
 		vi.useRealTimers();
 	});
 
 	it('falls back to persisted git info when git operations throw', async () => {
 		mockGitService.isRepo.mockRejectedValueOnce(new Error('ENOENT'));
-		const session = createMockSession({
-			isGitRepo: true,
-			gitBranches: ['saved-branch'],
-		});
-		const { result } = renderHook(() => useSessionRestoration());
+		const restored = await runRestore({ isGitRepo: true, gitBranches: ['saved-branch'] });
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.isGitRepo).toBe(true);
-		expect(restored!.gitBranches).toEqual(['saved-branch']);
-		expect(restored!.state).toBe('idle');
+		expect(restored.isGitRepo).toBe(true);
+		expect(restored.gitBranches).toEqual(['saved-branch']);
+		expect(restored.state).toBe('idle');
 	});
 });
 
@@ -1511,79 +1246,44 @@ describe('restoreSession - Error handling', () => {
 describe('validateAgentInBackground', () => {
 	it('marks session as error when agent is not found', async () => {
 		mockAgentsGet.mockResolvedValueOnce(null);
-		const session = createMockSession({ id: 'validate-1' });
-		mockGetAll.mockResolvedValueOnce([session]);
-
-		renderHook(() => useSessionRestoration());
-
-		// Wait for mount effect + background validation
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 100));
-		});
+		mockGetAll.mockResolvedValueOnce([createMockSession({ id: 'validate-1' })]);
+		await mountAndWait(100);
 
 		const updated = useSessionStore.getState().sessions.find((s) => s.id === 'validate-1');
 		expect(updated?.state).toBe('error');
 		expect(updated?.aiPid).toBe(-1);
 	});
 
-	it('passes sshRemoteId to agents.get for SSH sessions', async () => {
-		const session = createMockSession({
-			id: 'ssh-validate-1',
-			sshRemoteId: 'my-remote',
-		});
-		mockGetAll.mockResolvedValueOnce([session]);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 100));
-		});
-
-		expect(mockAgentsGet).toHaveBeenCalledWith('claude-code', 'my-remote');
+	it.each([
+		[
+			'passes sshRemoteId to agents.get for SSH sessions',
+			{ id: 'ssh-validate-1', sshRemoteId: 'my-remote' },
+			'my-remote',
+		],
+		['passes undefined sshRemoteId for local sessions', { id: 'local-validate-1' }, undefined],
+	])('%s', async (_label, overrides, expectedRemote) => {
+		mockGetAll.mockResolvedValueOnce([createMockSession(overrides)]);
+		await mountAndWait(100);
+		expect(mockAgentsGet).toHaveBeenCalledWith('claude-code', expectedRemote);
 	});
 
-	it('passes undefined sshRemoteId for local sessions', async () => {
-		const session = createMockSession({ id: 'local-validate-1' });
-		mockGetAll.mockResolvedValueOnce([session]);
+	it.each([
+		[
+			'does not mark session as error when agent is found',
+			'valid-agent-1',
+			() => mockAgentsGet.mockResolvedValue({ id: 'claude-code', name: 'Claude Code' } as never),
+		],
+		[
+			'handles agents.get rejection gracefully',
+			'ipc-fail-1',
+			() => mockAgentsGet.mockRejectedValueOnce(new Error('IPC failure')),
+		],
+	])('%s', async (_label, id, setupMock) => {
+		setupMock();
+		mockGetAll.mockResolvedValueOnce([createMockSession({ id })]);
+		await mountAndWait(100);
 
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 100));
-		});
-
-		expect(mockAgentsGet).toHaveBeenCalledWith('claude-code', undefined);
-	});
-
-	it('does not mark session as error when agent is found', async () => {
-		mockAgentsGet.mockResolvedValue({ id: 'claude-code', name: 'Claude Code' });
-		const session = createMockSession({ id: 'valid-agent-1' });
-		mockGetAll.mockResolvedValueOnce([session]);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 100));
-		});
-
-		const updated = useSessionStore.getState().sessions.find((s) => s.id === 'valid-agent-1');
-		expect(updated?.state).toBe('idle');
-	});
-
-	it('handles agents.get rejection gracefully', async () => {
-		mockAgentsGet.mockRejectedValueOnce(new Error('IPC failure'));
-		const session = createMockSession({ id: 'ipc-fail-1' });
-		mockGetAll.mockResolvedValueOnce([session]);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 100));
-		});
-
-		// Should not crash - session stays idle (validation failure is logged, not fatal)
-		const updated = useSessionStore.getState().sessions.find((s) => s.id === 'ipc-fail-1');
-		expect(updated?.state).toBe('idle');
+		expect(useSessionStore.getState().sessions.find((s) => s.id === id)?.state).toBe('idle');
 	});
 });
 
@@ -1592,20 +1292,17 @@ describe('validateAgentInBackground', () => {
 // ============================================================================
 
 describe('fetchGitInfoInBackground', () => {
-	it('fetches git info and updates session in store', async () => {
-		const { result } = renderHook(() => useSessionRestoration());
-
-		// Wait for mount effect to finish, then set up sessions
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
-		useSessionStore.setState({
-			sessions: [createMockSession({ id: 's1', isGitRepo: false })],
-		} as any);
+	async function mountWithSession(overrides: Partial<Session> = {}) {
+		const { result } = await mountAndWait(50);
+		useSessionStore.setState({ sessions: [createMockSession({ id: 's1', ...overrides })] } as any);
 		mockGitService.isRepo.mockClear();
 		mockGitService.getBranches.mockClear();
 		mockGitService.getTags.mockClear();
+		return result;
+	}
 
+	it('fetches git info and updates session in store', async () => {
+		const result = await mountWithSession({ isGitRepo: false });
 		await act(async () => {
 			await result.current.fetchGitInfoInBackground('s1', '/remote/path', 'ssh-1');
 		});
@@ -1622,46 +1319,27 @@ describe('fetchGitInfoInBackground', () => {
 	});
 
 	it('marks sshConnectionFailed on error', async () => {
-		const { result } = renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
-		useSessionStore.setState({
-			sessions: [createMockSession({ id: 's1' })],
-		} as any);
+		const result = await mountWithSession();
 		mockGitService.isRepo.mockRejectedValueOnce(new Error('SSH timeout'));
-
 		await act(async () => {
 			await result.current.fetchGitInfoInBackground('s1', '/remote/path', 'ssh-1');
 		});
 
-		const updated = useSessionStore.getState().sessions.find((s) => s.id === 's1');
-		expect(updated?.sshConnectionFailed).toBe(true);
+		expect(
+			useSessionStore.getState().sessions.find((s) => s.id === 's1')?.sshConnectionFailed
+		).toBe(true);
 	});
 
 	it('skips branches/tags when not a git repo', async () => {
-		const { result } = renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
-		useSessionStore.setState({
-			sessions: [createMockSession({ id: 's1' })],
-		} as any);
+		const result = await mountWithSession();
 		mockGitService.isRepo.mockResolvedValueOnce(false);
-		mockGitService.getBranches.mockClear();
-		mockGitService.getTags.mockClear();
-
 		await act(async () => {
 			await result.current.fetchGitInfoInBackground('s1', '/remote/path', 'ssh-1');
 		});
 
 		expect(mockGitService.getBranches).not.toHaveBeenCalled();
 		expect(mockGitService.getTags).not.toHaveBeenCalled();
-
-		const updated = useSessionStore.getState().sessions.find((s) => s.id === 's1');
-		expect(updated?.isGitRepo).toBe(false);
+		expect(useSessionStore.getState().sessions.find((s) => s.id === 's1')?.isGitRepo).toBe(false);
 	});
 });
 
@@ -1678,20 +1356,15 @@ describe('initialLoadComplete proxy', () => {
 
 	it('syncs .current setter to store', () => {
 		const { result } = renderHook(() => useSessionRestoration());
-
 		act(() => {
 			result.current.initialLoadComplete.current = true;
 		});
-
 		expect(useSessionStore.getState().initialLoadComplete).toBe(true);
 	});
 
 	it('reads from store on .current getter', () => {
 		const { result } = renderHook(() => useSessionRestoration());
-
-		// Set via store directly
 		useSessionStore.setState({ initialLoadComplete: true } as any);
-
 		expect(result.current.initialLoadComplete.current).toBe(true);
 	});
 });
@@ -1822,33 +1495,22 @@ describe('Session & Group loading effect', () => {
 			}
 		}
 	);
+
 	it.each(['browserTabs', 'terminalTabs'] as const)(
 		'preserves newer %s inventory when a private session snapshot arrives',
 		async (field) => {
 			runtime.web = true;
 			const oldRows =
 				field === 'browserTabs'
-					? [
-							{
-								id: 'closed-tab',
-								url: 'https://example.invalid',
-								title: 'Old page',
-								createdAt: 1,
-								canGoBack: false,
-								canGoForward: false,
-								isLoading: false,
-							},
-						]
+					? [makeBrowser({ id: 'closed-tab', url: 'https://example.invalid', title: 'Old page' })]
 					: [
-							{
+							makeTerminal({
 								id: 'closed-tab',
 								name: 'Old terminal',
 								shellType: 'bash',
-								pid: 0,
 								cwd: '/project',
 								createdAt: 1,
-								state: 'idle' as const,
-							},
+							}),
 						];
 			const localRows = oldRows.map((tab) => ({ ...tab, id: 'new-local-tab' }));
 			mockGetBootstrap.mockResolvedValueOnce([
@@ -1965,16 +1627,638 @@ describe('Session & Group loading effect', () => {
 		}
 	);
 
-	it('loads sessions from IPC on mount', async () => {
-		const session = createMockSession({ id: 'loaded-1' });
-		mockGetAll.mockResolvedValueOnce([session]);
-
-		renderHook(() => useSessionRestoration());
-
-		// Wait for async effect
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
+	it('replaces stale and host-removed AI and shell rows during authoritative recovery', async () => {
+		const original = createMockSession({ id: 'agent' });
+		await bootWebClient([original]);
+		const partial = { id: 'answer', timestamp: 1, source: 'stdout' as const, text: 'partial' };
+		const removed = { ...partial, id: 'removed', text: 'cleared on host' };
+		act(() =>
+			updateSessionWith('agent', (session) => ({
+				...session,
+				shellLogs: [partial, removed],
+				aiTabs: session.aiTabs.map((tab) => ({ ...tab, logs: [partial, removed] })),
+			}))
+		);
+		const canonical = [{ ...partial, text: 'completed host answer' }];
+		mockGetBootstrap.mockResolvedValueOnce([
+			{
+				...original,
+				shellLogs: [],
+				aiTabs: original.aiTabs.map((tab) => ({ ...tab, logs: [] })),
+				deferredContent: { tabIds: ['tab-1'], commands: true },
+			},
+		]);
+		mockGetDeferredContent.mockResolvedValue({
+			logs: canonical,
+			shellLogs: canonical,
+			agentCommands: [],
+			aiCommandHistory: [],
 		});
+		await runAuthoritativeReconcile();
+		const current = useSessionStore.getState().sessions[0];
+		expect(current.aiTabs[0].logs).toEqual(canonical);
+		expect(current.shellLogs).toEqual(canonical);
+	});
+
+	it('coalesces repeated process-probe recovery requests while the host read is stalled', async () => {
+		const original = createMockSession({ id: 'stalled-host-agent' });
+		const { getActiveProcesses } = await bootWebClient([original], { persistBootstrap: true });
+		expect(getActiveProcesses).toHaveBeenCalledTimes(1);
+		getActiveProcesses.mockClear();
+		mockGetBootstrap.mockClear();
+		let resolveProcesses!: (processes: []) => void;
+		const stalled = new Promise<[]>((resolve) => {
+			resolveProcesses = resolve;
+		});
+		getActiveProcesses
+			.mockReturnValueOnce(stalled)
+			.mockResolvedValueOnce([
+				{ sessionId: 'stalled-host-agent-ai-tab-1', pid: 456, isTerminal: false, startTime: 20 },
+			]);
+		try {
+			await act(async () => {
+				for (let request = 0; request < 12; request++)
+					window.dispatchEvent(new Event(WEB_BRIDGE_RECONCILE_EVENT));
+			});
+			expect(getActiveProcesses).toHaveBeenCalledTimes(1);
+			expect(mockGetBootstrap).not.toHaveBeenCalled();
+		} finally {
+			await act(async () => resolveProcesses([]));
+		}
+		expect(getActiveProcesses).toHaveBeenCalledTimes(2);
+		expect(mockGetBootstrap).toHaveBeenCalledTimes(2);
+		expect(useSessionStore.getState().sessions[0]).toMatchObject({ state: 'busy', aiPid: 456 });
+	});
+
+	it('recovers a request arriving between loop completion and promise cleanup', async () => {
+		const original = createMockSession({ id: 'microtask-agent' });
+		const { getActiveProcesses } = await bootWebClient([original], { persistBootstrap: true });
+		getActiveProcesses.mockClear();
+		mockGetBootstrap.mockClear();
+		let resolveRuntime!: (sessions: Session[]) => void;
+		mockGetBootstrap.mockReturnValueOnce(
+			new Promise<Session[]>((resolve) => {
+				resolveRuntime = resolve;
+			})
+		);
+		getActiveProcesses
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce([
+				{ sessionId: 'microtask-agent-ai-tab-1', pid: 789, isTerminal: false, startTime: 30 },
+			]);
+		await act(async () => window.dispatchEvent(new Event(WEB_BRIDGE_RECONCILE_EVENT)));
+		expect(mockGetBootstrap).toHaveBeenCalledTimes(1);
+		await act(async () => {
+			resolveRuntime([original]);
+			await Promise.resolve();
+			await Promise.resolve();
+			window.dispatchEvent(new Event(WEB_BRIDGE_RECONCILE_EVENT));
+		});
+		expect(getActiveProcesses).toHaveBeenCalledTimes(2);
+		expect(useSessionStore.getState().sessions[0]).toMatchObject({ state: 'busy', aiPid: 789 });
+	});
+
+	it('does not apply a stalled process reconciliation after the hook unmounts', async () => {
+		const original = createMockSession({ id: 'unmounted-agent' });
+		const { hook, getActiveProcesses } = await bootWebClient([original], {
+			persistBootstrap: true,
+		});
+		let resolveProcesses!: (processes: unknown[]) => void;
+		getActiveProcesses.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveProcesses = resolve;
+				})
+		);
+		mockGetBootstrap.mockClear();
+		await act(async () => window.dispatchEvent(new Event(WEB_BRIDGE_RECONCILE_EVENT)));
+		hook.unmount();
+		await act(async () =>
+			resolveProcesses([
+				{ sessionId: 'unmounted-agent-ai-tab-1', pid: 123, isTerminal: false, startTime: 10 },
+			])
+		);
+		expect(useSessionStore.getState().sessions[0].state).toBe('idle');
+		expect(mockGetBootstrap).not.toHaveBeenCalled();
+	});
+
+	it('does not overwrite authoritative recovery with an older stalled process reconciliation', async () => {
+		const original = createMockSession({ id: 'recovered-agent' });
+		const { getActiveProcesses } = await bootWebClient([original], { persistBootstrap: true });
+		let resolveProcesses!: (processes: unknown[]) => void;
+		getActiveProcesses.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveProcesses = resolve;
+				})
+		);
+		await act(async () => window.dispatchEvent(new Event(WEB_BRIDGE_RECONCILE_EVENT)));
+		const host = { ...original, name: 'New host state', state: 'idle' as const };
+		mockGetBootstrap.mockResolvedValue([host]);
+		try {
+			await runAuthoritativeReconcile();
+			expect(useSessionStore.getState().sessions[0].name).toBe('New host state');
+			mockGetBootstrap.mockClear();
+			await act(async () =>
+				resolveProcesses([
+					{ sessionId: 'recovered-agent-ai-tab-1', pid: 123, isTerminal: false, startTime: 10 },
+				])
+			);
+			expect(useSessionStore.getState().sessions[0].state).toBe('idle');
+			expect(mockGetBootstrap).not.toHaveBeenCalled();
+		} finally {
+			resolveProcesses([]);
+		}
+	});
+
+	it('reconciles completed background conversations and agents without visiting them', async () => {
+		const idle = { state: 'idle' as const, busySource: undefined, thinkingStartTime: undefined };
+		const selected = createMockSession({ id: 'selected', ...idle });
+		selected.aiTabs = [
+			{ ...selected.aiTabs[0], id: 'visible', ...idle },
+			{ ...selected.aiTabs[0], id: 'inactive', ...idle },
+		];
+		selected.activeTabId = 'visible';
+		const other = createMockSession({ id: 'other', ...idle });
+		other.aiTabs = other.aiTabs.map((tab) => ({ ...tab, ...idle }));
+		await bootWebClient([selected, other]);
+		act(() =>
+			useSessionStore.setState((state) => ({
+				activeSessionId: 'selected',
+				sessions: state.sessions.map((session) => ({
+					...session,
+					...(session.id === 'other' && {
+						state: 'busy' as const,
+						busySource: 'ai' as const,
+						thinkingStartTime: 1,
+					}),
+					aiTabs: session.aiTabs.map((tab) =>
+						tab.id === 'visible'
+							? tab
+							: {
+									...tab,
+									state: 'busy' as const,
+									thinkingStartTime: 1,
+									inputValue: 'unsent background draft',
+								}
+					),
+				})),
+			}))
+		);
+		mockGetBootstrap.mockResolvedValueOnce([selected, other]);
+		await runAuthoritativeReconcile();
+		const state = useSessionStore.getState();
+		expect(state.activeSessionId).toBe('selected');
+		expect(state.sessions[0].activeTabId).toBe('visible');
+		for (const session of state.sessions) {
+			expect(session.state).toBe('idle');
+			expect(session.busySource).toBeUndefined();
+			expect(session.thinkingStartTime).toBeUndefined();
+			for (const tab of session.aiTabs.filter((tab) => tab.id !== 'visible')) {
+				expect(tab.state).toBe('idle');
+				expect(tab.thinkingStartTime).toBeUndefined();
+				expect(tab.inputValue).toBe('unsent background draft');
+			}
+		}
+	});
+
+	it.each(['live turns', 'runtime'] as const)(
+		'loads a conversation selected during the final %s recovery read when connected',
+		async (pausedRead) => {
+			const original = createMockSession({ id: 'selected-during-recovery' });
+			original.aiTabs = [original.aiTabs[0], { ...original.aiTabs[0], id: 'tab-2' }];
+			original.unifiedTabOrder = original.aiTabs.map(({ id }) => ({ type: 'ai' as const, id }));
+			const { getActiveProcesses } = await bootWebClient([original], { persistBootstrap: true });
+			expect(getActiveProcesses).toHaveBeenCalledTimes(1);
+			const host = { ...original, deferredContent: { tabIds: ['tab-2'] } };
+			let finishRead!: () => void;
+			let readStarted = false;
+			const paused = new Promise<void>((resolve) => {
+				finishRead = resolve;
+			});
+			mockGetBootstrap.mockResolvedValue([host]);
+			if (pausedRead === 'live turns') {
+				getActiveProcesses.mockImplementationOnce(async () => {
+					readStarted = true;
+					await paused;
+					return [];
+				});
+			} else {
+				mockGetBootstrap.mockResolvedValueOnce([host]).mockImplementationOnce(async () => {
+					readStarted = true;
+					await paused;
+					return [host];
+				});
+			}
+			const logs = [{ id: 'host-answer', timestamp: 1, source: 'stdout', text: 'fresh answer' }];
+			mockGetDeferredContent.mockResolvedValue({ logs });
+			let work: Promise<void>[] = [];
+			setBridgeState('restoring');
+			try {
+				act(() => {
+					work = dispatchAuthoritativeReconcile();
+				});
+				await vi.waitFor(() => expect(readStarted).toBe(true));
+				act(() =>
+					updateSessionWith(original.id, (session) => ({ ...session, activeTabId: 'tab-2' }))
+				);
+				expect(mockGetDeferredContent).not.toHaveBeenCalled();
+				await act(async () => {
+					finishRead();
+					await Promise.all(work);
+				});
+				expect(mockGetDeferredContent).not.toHaveBeenCalled();
+				await act(async () => {
+					setBridgeState('connected');
+					window.dispatchEvent(new Event(WEB_BRIDGE_STATE_EVENT));
+				});
+				expect(mockGetDeferredContent).toHaveBeenCalledWith(original.id, 'tab-2', false);
+				const selected = useSessionStore.getState().sessions[0];
+				expect(selected.activeTabId).toBe('tab-2');
+				expect(selected.aiTabs[1].logs).toEqual(logs);
+				expect(selected.deferredContent).toBeUndefined();
+			} finally {
+				finishRead();
+				delete (window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__;
+			}
+		}
+	);
+
+	it('recovers sessions while group-chat inventory is unavailable and retains its current list', async () => {
+		const original = createMockSession({ id: 'agent', name: 'Before reconnect' });
+		await bootWebClient([original], { persistBootstrap: true });
+		const chats = [{ id: 'retained-chat', name: 'Existing discussion' }] as any;
+		useGroupChatStore.setState({ groupChats: chats });
+		mockGetBootstrap.mockResolvedValue([{ ...original, name: 'Recovered host' }]);
+		let rejectChat!: (error: Error) => void;
+		mockGroupChatList.mockImplementationOnce(
+			() =>
+				new Promise((_resolve, reject) => {
+					rejectChat = reject;
+				})
+		);
+		await act(async () => {
+			const work = dispatchAuthoritativeReconcile();
+			const outcome = await Promise.race([
+				Promise.all(work).then(() => 'recovered'),
+				new Promise<string>((resolve) =>
+					setTimeout(() => resolve('blocked by groupChat:list'), 50)
+				),
+			]);
+			rejectChat(new Error('Bridge request timed out: groupChat:list'));
+			await Promise.allSettled(work);
+			expect(outcome).toBe('recovered');
+		});
+		expect(useSessionStore.getState().sessions[0].name).toBe('Recovered host');
+		expect(useGroupChatStore.getState().groupChats).toBe(chats);
+	});
+
+	it.each([
+		['refreshGroupChats', false],
+		['refreshGroupChats', true],
+		['refreshWebRuntime', false],
+		['refreshWebRuntime', true],
+		['reconcileHostRuntime', false],
+		['reconcileHostRuntime', true],
+	] as const)(
+		'reports unexpected %s failures while keeping transport errors quiet (%s)',
+		async (operation, expected) => {
+			await bootWebClient([createMockSession({ id: 'reporting-agent' })], {
+				persistBootstrap: true,
+			});
+			vi.mocked(captureException).mockClear();
+			const error = expected
+				? new BridgeTransportError('Read timed out', 'BRIDGE_TIMEOUT', 'read-only')
+				: new Error('Unexpected host response');
+			const liveTurnSpy =
+				operation === 'reconcileHostRuntime'
+					? vi.spyOn(processService, 'fetchLiveAiTurns').mockRejectedValueOnce(error)
+					: undefined;
+			try {
+				await act(async () => {
+					if (operation === 'refreshGroupChats') {
+						mockGroupChatList.mockRejectedValueOnce(error);
+						window.dispatchEvent(new Event(WEB_BRIDGE_STATE_EVENT));
+					} else {
+						if (operation === 'refreshWebRuntime') mockGetBootstrap.mockRejectedValueOnce(error);
+						window.dispatchEvent(new Event(WEB_BRIDGE_RECONCILE_EVENT));
+					}
+				});
+			} finally {
+				liveTurnSpy?.mockRestore();
+			}
+			if (expected) expect(captureException).not.toHaveBeenCalled();
+			else expect(captureException).toHaveBeenCalledExactlyOnceWith(error, { tags: { operation } });
+		}
+	);
+
+	it('refreshes host settings before authoritative recovery completes', async () => {
+		await bootWebClient([createMockSession({ id: 'settings-agent' })], { persistBootstrap: true });
+		mockLoadAllSettings.mockClear();
+		await runAuthoritativeReconcile();
+		expect(mockLoadAllSettings).toHaveBeenCalledTimes(1);
+	});
+
+	it('reconciles stopped and paused Auto Run mirrors without claiming local runs', async () => {
+		await bootWebClient([createMockSession({ state: 'idle' })], { persistBootstrap: true });
+		const local = { ...DEFAULT_BATCH_STATE, isRunning: true, completedTasks: 9 };
+		useBatchStore.setState({
+			batchRunStates: {
+				stopped: { ...DEFAULT_BATCH_STATE, isRunning: true, mirrored: true },
+				paused: { ...DEFAULT_BATCH_STATE, isRunning: true, mirrored: true, errorPaused: true },
+				active: { ...DEFAULT_BATCH_STATE, isRunning: true, mirrored: true, completedTasks: 1 },
+				local,
+			},
+		});
+		(window.maestro.web.getAutoRunStates as ReturnType<typeof vi.fn>).mockResolvedValue({
+			active: {
+				isRunning: true,
+				totalTasks: 4,
+				completedTasks: 3,
+				currentTaskIndex: 3,
+				errorPaused: true,
+			},
+			local: { isRunning: true, totalTasks: 4, completedTasks: 1, currentTaskIndex: 1 },
+		});
+		await runAuthoritativeReconcile();
+		const runs = useBatchStore.getState().batchRunStates;
+		expect(runs.stopped).toBeUndefined();
+		expect(runs.paused).toBeUndefined();
+		expect(runs.active).toMatchObject({ mirrored: true, completedTasks: 3, errorPaused: true });
+		expect(runs.local).toEqual(local);
+	});
+
+	it('reconciles host changes without discarding mounted client workflow state', async () => {
+		const original = createMockSession({ id: 'kept' });
+		await bootWebClient([original, createMockSession({ id: 'removed' })]);
+		const wizard = {
+			isActive: true,
+			mode: 'new',
+			conversationHistory: [{ id: 'draft', text: 'unfinished plan' }],
+		} as any;
+		const editor = {
+			id: 'edit',
+			path: '/draft.md',
+			name: 'draft.md',
+			editMode: true,
+			editContent: 'unsaved edits',
+		} as any;
+		act(() =>
+			updateSessionWith('kept', (session) => ({
+				...session,
+				wizardState: wizard,
+				aiTabs: [
+					...session.aiTabs.map((tab) => ({ ...tab, inputValue: 'unsent question' })),
+					{
+						...session.aiTabs[0],
+						id: 'local-wizard',
+						inputValue: 'wizard draft',
+						wizardState: wizard,
+					},
+				],
+				activeTabId: 'local-wizard',
+				filePreviewTabs: [editor],
+				activeFileTabId: 'edit',
+				autoRunContent: 'unfinished document',
+			}))
+		);
+		for (let cycle = 1; cycle <= 2; cycle++) {
+			const openedOnDesktop = {
+				...editor,
+				id: 'host-file',
+				editMode: false,
+				editContent: undefined,
+			};
+			mockGetBootstrap.mockResolvedValueOnce([
+				{
+					...original,
+					name: 'Host revision ' + cycle,
+					filePreviewTabs: [openedOnDesktop],
+					unifiedTabOrder: [{ type: 'file', id: 'host-file' }, ...original.unifiedTabOrder],
+				},
+				createMockSession({ id: 'added' }),
+			]);
+			mockGroupsGetAll.mockResolvedValueOnce([
+				{ id: 'host-group', name: 'Recovered', emoji: '', collapsed: false },
+			]);
+			await runAuthoritativeReconcile();
+			const state = useSessionStore.getState();
+			expect(state.sessions.map((session) => session.id)).toEqual(['kept', 'added']);
+			expect(state.activeSessionId).toBe('kept');
+			const current = state.sessions[0];
+			expect(current.name).toBe('Host revision ' + cycle);
+			expect(current.wizardState).toBe(wizard);
+			expect(current.aiTabs.find((tab) => tab.id === 'local-wizard')).toMatchObject({
+				wizardState: wizard,
+				inputValue: 'wizard draft',
+			});
+			expect(current.activeTabId).toBe('local-wizard');
+			expect(current.aiTabs[0].inputValue).toBe('unsent question');
+			expect(current.filePreviewTabs.find((tab) => tab.id === 'edit')).toBe(editor);
+			expect(current.filePreviewTabs.map((tab) => tab.id)).toContain('host-file');
+			expect(current.unifiedTabOrder[0]).toEqual({ type: 'file', id: 'host-file' });
+			expect(current.activeFileTabId).toBe('edit');
+			expect(current.autoRunContent).toBe('unfinished document');
+			expect(state.sessionsLoaded).toBe(true);
+			expect(state.groups.map((group) => group.id)).toEqual(['host-group']);
+		}
+	});
+
+	it('keeps the bytes of a preview this client had loaded when the host copy has none', async () => {
+		const original = createMockSession({ id: 'kept' });
+		await bootWebClient([original]);
+		const big = {
+			id: 'big',
+			path: '/big.log',
+			name: 'big',
+			content: 'loaded bytes',
+			lastModified: 5,
+		};
+		const moved = {
+			id: 'moved',
+			path: '/old.md',
+			name: 'old',
+			content: 'old file',
+			lastModified: 5,
+		};
+		const small = { id: 'small', path: '/a.md', name: 'a', content: 'stale', lastModified: 5 };
+		act(() =>
+			updateSessionWith('kept', (session) => ({
+				...session,
+				filePreviewTabs: [big, moved, small] as any,
+				activeFileTabId: 'big',
+			}))
+		);
+		mockGetBootstrap.mockResolvedValueOnce([
+			{
+				...original,
+				filePreviewTabs: [
+					{ ...big, content: '', lastModified: 9 },
+					{ ...moved, path: '/new.md', content: '', lastModified: 9 },
+					{ ...small, content: 'fresh', lastModified: 9 },
+				],
+			},
+		]);
+		mockGroupsGetAll.mockResolvedValueOnce([]);
+		await runAuthoritativeReconcile();
+
+		const tabs = new Map(
+			useSessionStore.getState().sessions[0].filePreviewTabs.map((tab) => [tab.id, tab])
+		);
+		expect(tabs.get('big')).toMatchObject({ content: 'loaded bytes', lastModified: 5 });
+		expect(tabs.get('moved')).toMatchObject({ path: '/new.md', content: '', lastModified: 9 });
+		expect(tabs.get('small')).toMatchObject({ content: 'fresh', lastModified: 9 });
+	});
+
+	it('skips a host session removed locally while recovered additions restore', async () => {
+		const kept = createMockSession({ id: 'kept' });
+		await bootWebClient([kept]);
+		const added = createMockSession({ id: 'added' });
+		mockGetBootstrap.mockResolvedValueOnce([kept, added]);
+		let work: Promise<void>[] = [];
+		act(() => {
+			work = dispatchAuthoritativeReconcile();
+		});
+		await act(async () => {
+			queueMicrotask(() => queueMicrotask(() => useSessionStore.getState().setSessions([])));
+			await Promise.all(work);
+		});
+		expect(useSessionStore.getState().sessions.map((session) => session.id)).toEqual(['added']);
+	});
+
+	it.each([false, true])(
+		'keeps the current workflow on unavailable recovery: owner offline %s',
+		async (ownerOffline) => {
+			await bootWebClient([createMockSession({ id: 'current' })], { mockProcess: false });
+			const before = useSessionStore.getState().sessions;
+			if (ownerOffline)
+				mockGetBootstrap.mockResolvedValueOnce([
+					{ ...before[0], deferredContent: { tabIds: [], ownerUnavailable: true } },
+				]);
+			else mockGetBootstrap.mockRejectedValueOnce(new Error('snapshot unavailable'));
+			await act(async () => {
+				const work = dispatchAuthoritativeReconcile();
+				await expect(Promise.all(work)).rejects.toThrow(/snapshot unavailable/);
+			});
+			expect(useSessionStore.getState().sessions).toBe(before);
+			expect(useSessionStore.getState().sessionsLoaded).toBe(true);
+		}
+	);
+
+	it('retains visible conversation rows when recovery content fails, and recovers on the next attempt', async () => {
+		const row = {
+			id: 'retained-row',
+			timestamp: 1,
+			source: 'stdout' as const,
+			text: 'current work',
+		};
+		const original = createMockSession({ id: 'agent' });
+		original.aiTabs[0].logs = [row];
+		await bootWebClient([original]);
+		const fresh = {
+			...original,
+			aiTabs: original.aiTabs.map((tab) => ({ ...tab, logs: [] })),
+			deferredContent: { tabIds: ['tab-1'] },
+		};
+		mockGetBootstrap.mockResolvedValue([fresh]);
+		mockGetDeferredContent.mockRejectedValueOnce(
+			new Error('Owning host renderer did not provide the current transcript')
+		);
+		await act(async () => {
+			const work = dispatchAuthoritativeReconcile();
+			await expect(Promise.all(work)).rejects.toThrow('Visible host conversation recovery failed');
+		});
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toEqual([row]);
+		const canonical = [{ ...row, text: 'fresh host answer' }];
+		mockGetDeferredContent.mockResolvedValueOnce({ logs: canonical });
+		await runAuthoritativeReconcile();
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toEqual(canonical);
+	});
+
+	it('ignores a conversation reply after the recovery attempt has been aborted', async () => {
+		const row = {
+			id: 'visible',
+			timestamp: 1,
+			source: 'stdout' as const,
+			text: 'retained conversation',
+		};
+		const original = createMockSession({ id: 'agent' });
+		original.aiTabs[0].logs = [row];
+		await bootWebClient([original]);
+		mockGetBootstrap.mockResolvedValueOnce([
+			{
+				...original,
+				aiTabs: original.aiTabs.map((tab) => ({ ...tab, logs: [] })),
+				deferredContent: { tabIds: ['tab-1'] },
+			},
+		]);
+		let completeRead!: (value: unknown) => void;
+		mockGetDeferredContent.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					completeRead = resolve;
+				})
+		);
+		const controller = new AbortController();
+		let work: Promise<void>[] = [];
+		act(() => {
+			work = dispatchAuthoritativeReconcile(controller.signal);
+		});
+		await vi.waitFor(() => expect(completeRead).toBeTypeOf('function'));
+		await act(async () => {
+			controller.abort();
+			updateAiTab('agent', 'tab-1', (tab) => ({ ...tab, inputValue: 'new local draft' }));
+			completeRead({ logs: [{ ...row, text: 'obsolete late response' }] });
+			await expect(Promise.all(work)).rejects.toThrow();
+		});
+		const tab = useSessionStore.getState().sessions[0].aiTabs[0];
+		expect(tab.logs).toEqual([row]);
+		expect(tab.inputValue).toBe('new local draft');
+	});
+
+	it('ignores a pre-recovery conversation read that arrives after the fresh snapshot', async () => {
+		runtime.web = true;
+		const host = createMockSession({
+			id: 'agent',
+			deferredContent: { tabIds: ['tab-1'], commands: true },
+		});
+		mockGetBootstrap.mockResolvedValueOnce([host]);
+		let resolveOld!: (content: unknown) => void;
+		mockGetDeferredContent
+			.mockReset()
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveOld = resolve;
+					})
+			)
+			.mockResolvedValue({
+				logs: [{ id: 'fresh', timestamp: 2, source: 'stdout', text: 'fresh host output' }],
+				shellLogs: [],
+				agentCommands: [],
+				aiCommandHistory: [],
+			});
+		(window.maestro as any).process = { getActiveProcesses: vi.fn().mockResolvedValue([]) };
+		renderHook(() => useSessionRestoration());
+		await vi.waitFor(() => expect(mockGetDeferredContent).toHaveBeenCalledTimes(1));
+		mockGetBootstrap.mockResolvedValueOnce([host]);
+		await runAuthoritativeReconcile();
+		await act(async () => {
+			resolveOld({
+				logs: [{ id: 'stale', timestamp: 1, source: 'stdout', text: 'obsolete response' }],
+				shellLogs: [],
+				agentCommands: [],
+				aiCommandHistory: [],
+			});
+		});
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs.map((log) => log.id)).toEqual([
+			'fresh',
+		]);
+	});
+
+	it('loads sessions from IPC on mount', async () => {
+		mockGetAll.mockResolvedValueOnce([createMockSession({ id: 'loaded-1' })]);
+		await mountAndWait();
 
 		expect(mockGetAll).toHaveBeenCalled();
 		const sessions = useSessionStore.getState().sessions;
@@ -1985,36 +2269,18 @@ describe('Session & Group loading effect', () => {
 	it('loads groups from IPC on mount', async () => {
 		mockGetAll.mockResolvedValueOnce([]);
 		mockGroupsGetAll.mockResolvedValueOnce([{ id: 'g1', name: 'Group 1' }]);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
+		await mountAndWait();
 
 		expect(mockGroupsGetAll).toHaveBeenCalled();
-		const groups = useSessionStore.getState().groups;
-		expect(groups).toHaveLength(1);
+		expect(useSessionStore.getState().groups).toHaveLength(1);
 	});
 
 	it('repairs invalid persisted group parent relationships on load', async () => {
 		mockGetAll.mockResolvedValueOnce([]);
 		mockGroupsGetAll.mockResolvedValueOnce([
 			{ id: 'company', name: 'Company', emoji: '📁', collapsed: false },
-			{
-				id: 'project',
-				name: 'Project',
-				emoji: '📁',
-				collapsed: false,
-				parentGroupId: 'company',
-			},
-			{
-				id: 'orphan',
-				name: 'Orphan',
-				emoji: '📁',
-				collapsed: false,
-				parentGroupId: 'missing',
-			},
+			{ id: 'project', name: 'Project', emoji: '📁', collapsed: false, parentGroupId: 'company' },
+			{ id: 'orphan', name: 'Orphan', emoji: '📁', collapsed: false, parentGroupId: 'missing' },
 			{
 				id: 'grandchild',
 				name: 'Grandchild',
@@ -2025,7 +2291,6 @@ describe('Session & Group loading effect', () => {
 		]);
 
 		renderHook(() => useSessionRestoration());
-
 		await vi.waitFor(() => {
 			const groups = useSessionStore.getState().groups;
 			expect(groups.find((group) => group.id === 'project')?.parentGroupId).toBe('company');
@@ -2038,145 +2303,84 @@ describe('Session & Group loading effect', () => {
 		mockGetAll.mockResolvedValueOnce([]);
 		mockGroupsGetAll.mockResolvedValueOnce([]);
 		mockGroupChatList.mockResolvedValueOnce([{ id: 'gc1', name: 'Chat 1' }]);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
+		await mountAndWait();
 
 		expect(mockGroupChatList).toHaveBeenCalled();
-		const groupChats = useGroupChatStore.getState().groupChats;
-		expect(groupChats).toHaveLength(1);
+		expect(useGroupChatStore.getState().groupChats).toHaveLength(1);
 	});
 
-	it('sets sessionsLoaded to true after loading', async () => {
+	it.each([
+		['sets sessionsLoaded to true after loading', 'sessionsLoaded'],
+		['sets initialLoadComplete to true after loading', 'initialLoadComplete'],
+	] as const)('%s', async (_label, flag) => {
 		mockGetAll.mockResolvedValueOnce([]);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
-
-		expect(useSessionStore.getState().sessionsLoaded).toBe(true);
+		await mountAndWait();
+		expect(useSessionStore.getState()[flag]).toBe(true);
 	});
 
-	it('sets initialLoadComplete to true after loading', async () => {
-		mockGetAll.mockResolvedValueOnce([]);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
-
-		expect(useSessionStore.getState().initialLoadComplete).toBe(true);
-	});
-
-	it('sets activeSessionId to first session when current is invalid', async () => {
-		useSessionStore.setState({ activeSessionId: 'nonexistent' } as any);
-		const session = createMockSession({ id: 'real-1' });
-		mockGetAll.mockResolvedValueOnce([session]);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
-
-		expect(useSessionStore.getState().activeSessionId).toBe('real-1');
-	});
-
-	it('restores persisted activeSessionId from disk', async () => {
-		useSessionStore.setState({ activeSessionId: '' } as any);
-		const session1 = createMockSession({ id: 'sess-1' });
-		const session2 = createMockSession({ id: 'sess-2' });
-		mockGetAll.mockResolvedValueOnce([session1, session2]);
-		// Mock the persisted active session ID to be the second session
-		(window as any).maestro.sessions.getActiveSessionId = vi.fn().mockResolvedValue('sess-2');
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
-
-		expect(useSessionStore.getState().activeSessionId).toBe('sess-2');
-		// Reset mock
-		(window as any).maestro.sessions.getActiveSessionId = vi.fn().mockResolvedValue('');
-	});
-
-	it('keeps activeSessionId when it matches a loaded session', async () => {
-		useSessionStore.setState({ activeSessionId: 'loaded-1' } as any);
-		const session = createMockSession({ id: 'loaded-1' });
-		mockGetAll.mockResolvedValueOnce([session]);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
-
-		expect(useSessionStore.getState().activeSessionId).toBe('loaded-1');
+	it.each([
+		[
+			'sets activeSessionId to first session when current is invalid',
+			'nonexistent',
+			['real-1'],
+			'',
+			'real-1',
+		],
+		['restores persisted activeSessionId from disk', '', ['sess-1', 'sess-2'], 'sess-2', 'sess-2'],
+		[
+			'keeps activeSessionId when it matches a loaded session',
+			'loaded-1',
+			['loaded-1'],
+			'',
+			'loaded-1',
+		],
+	])('%s', async (_label, initialActiveId, sessionIds, persistedActiveId, expectedActiveId) => {
+		useSessionStore.setState({ activeSessionId: initialActiveId } as any);
+		mockGetAll.mockResolvedValueOnce(sessionIds.map((id) => createMockSession({ id })));
+		if (persistedActiveId) {
+			vi.mocked(window.maestro.sessions.getActiveSessionId).mockResolvedValueOnce(
+				persistedActiveId as never
+			);
+		}
+		await mountAndWait();
+		expect(useSessionStore.getState().activeSessionId).toBe(expectedActiveId);
 	});
 
 	it('handles IPC failure gracefully (sets empty arrays)', async () => {
 		mockGetAll.mockRejectedValueOnce(new Error('IPC dead'));
+		await mountAndWait();
 
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
-
-		expect(useSessionStore.getState().sessions).toEqual([]);
-		expect(useSessionStore.getState().groups).toEqual([]);
-		expect(useSessionStore.getState().sessionsLoaded).toBe(true);
-		expect(useSessionStore.getState().initialLoadComplete).toBe(true);
-		// The groups read never ran, so the registry is NOT considered loaded and
-		// group persistence stays switched off. Without this, the empty registry
-		// above is written straight back to disk.
-		expect(useSessionStore.getState().groupsLoaded).toBe(false);
-		// Same for sessions: the flush must not write the [] above over the file.
-		expect(useSessionStore.getState().sessionsReadOk).toBe(false);
+		const state = useSessionStore.getState();
+		expect(state.sessions).toEqual([]);
+		expect(state.groups).toEqual([]);
+		expect(state.sessionsLoaded).toBe(true);
+		expect(state.initialLoadComplete).toBe(true);
+		expect(state.groupsLoaded).toBe(false);
+		expect(state.sessionsReadOk).toBe(false);
 	});
 
 	describe('session registry load guard', () => {
-		it('marks the registry read when sessions come back', async () => {
-			mockGetAll.mockResolvedValueOnce([createMockSession({ id: 'loaded-1' })]);
-
-			renderHook(() => useSessionRestoration());
-			await act(async () => {
-				await new Promise((r) => setTimeout(r, 50));
-			});
-
-			expect(useSessionStore.getState().sessionsReadOk).toBe(true);
-		});
-
-		it('marks the registry read when the user has no agents yet', async () => {
-			mockGetAll.mockResolvedValueOnce([]);
-
-			renderHook(() => useSessionRestoration());
-			await act(async () => {
-				await new Promise((r) => setTimeout(r, 50));
-			});
-
-			// An empty list that was actually READ is a real answer, so a brand
-			// new install can still save its first agent.
-			expect(useSessionStore.getState().sessionsReadOk).toBe(true);
-		});
-
-		it('leaves the registry unread when the sessions read fails', async () => {
-			mockGetAll.mockRejectedValueOnce(new Error('sessions store unreadable'));
-
-			renderHook(() => useSessionRestoration());
-			await act(async () => {
-				await new Promise((r) => setTimeout(r, 50));
-			});
-
-			expect(useSessionStore.getState().sessionsReadOk).toBe(false);
-			expect(useSessionStore.getState().initialLoadComplete).toBe(true);
+		it.each([
+			[
+				'marks the registry read when sessions come back',
+				() => mockGetAll.mockResolvedValueOnce([createMockSession({ id: 'loaded-1' })]),
+				true,
+			],
+			[
+				'marks the registry read when the user has no agents yet',
+				() => mockGetAll.mockResolvedValueOnce([]),
+				true,
+			],
+			[
+				'leaves the registry unread when the sessions read fails',
+				() => mockGetAll.mockRejectedValueOnce(new Error('sessions store unreadable')),
+				false,
+			],
+		])('%s', async (_label, setupMock, expectedReadOk) => {
+			setupMock();
+			await mountAndWait();
+			expect(useSessionStore.getState().sessionsReadOk).toBe(expectedReadOk);
+			if (!expectedReadOk) expect(useSessionStore.getState().initialLoadComplete).toBe(true);
 		});
 
 		it('retries a failed read after the bridge reconnects', async () => {
@@ -2199,217 +2403,179 @@ describe('Session & Group loading effect', () => {
 		});
 	});
 
-	// ======================================================================
-	// Regression: the group registry wipe
-	// ======================================================================
-	//
-	// `groups:getAll` answers `[]` both for "this user has no groups" and for a
-	// registry that could not be read, and the store lives under the
-	// configurable sync path, so a cloud folder that has not mounted yet
-	// produces the second with no exception at all. The persistence effect then
-	// wrote that empty registry back as the new truth. `groupsLoaded` is what
-	// tells those two apart.
-
 	describe('group registry load guard', () => {
-		it('marks the registry loaded when groups come back', async () => {
-			mockGetAll.mockResolvedValueOnce([]);
-			mockGroupsGetAll.mockResolvedValueOnce([
-				{ id: 'g1', name: 'Group 1', emoji: '', collapsed: false },
-			]);
+		it.each([
+			[
+				'marks the registry loaded when groups come back',
+				[],
+				() =>
+					mockGroupsGetAll.mockResolvedValueOnce([
+						{ id: 'g1', name: 'Group 1', emoji: '', collapsed: false },
+					]),
+				true,
+				1,
+				0,
+			],
+			[
+				'marks the registry loaded when the user genuinely has no groups',
+				[],
+				() => mockGroupsGetAll.mockResolvedValueOnce([]),
+				true,
+				0,
+				0,
+			],
+			[
+				'leaves the registry unloaded when the groups read fails',
+				[],
+				() => mockGroupsGetAll.mockRejectedValueOnce(new Error('groups store unreadable')),
+				false,
+				0,
+				0,
+			],
+			[
+				'keeps the agent list when the groups read fails',
+				[createMockSession({ id: 'loaded-1' })],
+				() => mockGroupsGetAll.mockRejectedValueOnce(new Error('groups store unreadable')),
+				false,
+				0,
+				1,
+			],
+		])(
+			'%s',
+			async (
+				_label,
+				sessions,
+				setupGroupsMock,
+				expectedLoaded,
+				expectedGroupsLen,
+				expectedSessionsLen
+			) => {
+				mockGetAll.mockResolvedValueOnce(sessions);
+				setupGroupsMock();
+				await mountAndWait();
 
-			renderHook(() => useSessionRestoration());
-
-			await act(async () => {
-				await new Promise((r) => setTimeout(r, 50));
-			});
-
-			expect(useSessionStore.getState().groups).toHaveLength(1);
-			expect(useSessionStore.getState().groupsLoaded).toBe(true);
-		});
-
-		it('marks the registry loaded when the user genuinely has no groups', async () => {
-			mockGetAll.mockResolvedValueOnce([]);
-			mockGroupsGetAll.mockResolvedValueOnce([]);
-
-			renderHook(() => useSessionRestoration());
-
-			await act(async () => {
-				await new Promise((r) => setTimeout(r, 50));
-			});
-
-			// An empty result that we actually READ is a real answer, so
-			// persistence must stay enabled - otherwise a brand new user could
-			// never save their first group.
-			expect(useSessionStore.getState().groupsLoaded).toBe(true);
-		});
-
-		it('leaves the registry unloaded when the groups read fails', async () => {
-			mockGetAll.mockResolvedValueOnce([]);
-			mockGroupsGetAll.mockRejectedValueOnce(new Error('groups store unreadable'));
-
-			renderHook(() => useSessionRestoration());
-
-			await act(async () => {
-				await new Promise((r) => setTimeout(r, 50));
-			});
-
-			expect(useSessionStore.getState().groupsLoaded).toBe(false);
-		});
-
-		it('keeps the agent list when the groups read fails', async () => {
-			mockGetAll.mockResolvedValueOnce([createMockSession({ id: 'loaded-1' })]);
-			mockGroupsGetAll.mockRejectedValueOnce(new Error('groups store unreadable'));
-
-			renderHook(() => useSessionRestoration());
-
-			await act(async () => {
-				await new Promise((r) => setTimeout(r, 50));
-			});
-
-			// A groups failure used to share a try with the session read, so it
-			// landed in the outer catch and zeroed the agents too.
-			expect(useSessionStore.getState().sessions).toHaveLength(1);
-			expect(useSessionStore.getState().sessionsLoaded).toBe(true);
-		});
+				const state = useSessionStore.getState();
+				expect(state.groupsLoaded).toBe(expectedLoaded);
+				expect(state.groups).toHaveLength(expectedGroupsLen);
+				expect(state.sessions).toHaveLength(expectedSessionsLen);
+				if (expectedSessionsLen > 0) expect(state.sessionsLoaded).toBe(true);
+			}
+		);
 	});
 
 	it('handles group chat load failure gracefully', async () => {
 		mockGetAll.mockResolvedValueOnce([]);
 		mockGroupsGetAll.mockResolvedValueOnce([]);
 		mockGroupChatList.mockRejectedValueOnce(new Error('GC fail'));
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
+		await mountAndWait();
 
 		expect(useGroupChatStore.getState().groupChats).toEqual([]);
 		expect(useSessionStore.getState().sessionsLoaded).toBe(true);
 	});
 
 	it('restores session with terminal tabs correctly', async () => {
-		const session = createMockSession({
-			terminalTabs: [
-				{
-					id: 'tt-1',
-					name: 'Dev Server',
-					shellType: 'zsh',
-					pid: 0,
-					cwd: '/projects/app',
-					createdAt: Date.now(),
-					state: 'idle' as const,
-					startupCommand: 'npm run dev',
-				},
-			],
-			activeTerminalTabId: 'tt-1',
-			unifiedTabOrder: [
-				{ type: 'ai' as const, id: 'tab-1' },
-				{ type: 'terminal' as const, id: 'tt-1' },
-			],
-		});
-		mockGetAll.mockResolvedValueOnce([session]);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
+		mockGetAll.mockResolvedValueOnce([
+			createMockSession({
+				terminalTabs: [
+					makeTerminal({
+						id: 'tt-1',
+						name: 'Dev Server',
+						cwd: '/projects/app',
+						startupCommand: 'npm run dev',
+					}),
+				],
+				activeTerminalTabId: 'tt-1',
+				unifiedTabOrder: [
+					{ type: 'ai', id: 'tab-1' },
+					{ type: 'terminal', id: 'tt-1' },
+				],
+			}),
+		]);
+		await mountAndWait();
 
 		const sessions = useSessionStore.getState().sessions;
 		expect(sessions).toHaveLength(1);
 		expect(sessions[0].terminalTabs).toHaveLength(1);
-		expect(sessions[0].terminalTabs[0].id).toBe('tt-1');
-		expect(sessions[0].terminalTabs[0].name).toBe('Dev Server');
+		expect(sessions[0].terminalTabs[0]).toMatchObject({ id: 'tt-1', name: 'Dev Server' });
 		expect(sessions[0].activeTerminalTabId).toBe('tt-1');
 	});
 
 	it('fires fetchGitInfoInBackground for SSH sessions after load', async () => {
-		const sshSession = createMockSession({
-			id: 'ssh-1',
-			sshRemoteId: 'remote-1',
-			cwd: '/remote/dir',
-		});
-		mockGetAll.mockResolvedValueOnce([sshSession]);
-
-		// Reset so we can verify the background call
+		mockGetAll.mockResolvedValueOnce([
+			createMockSession({ id: 'ssh-1', sshRemoteId: 'remote-1', cwd: '/remote/dir' }),
+		]);
 		mockGitService.isRepo.mockResolvedValue(true);
+		await mountAndWait(100);
 
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 100));
-		});
-
-		// gitService.isRepo called once for background fetch (not during sync restore for remote)
-		// The first call is the background fetch
-		const isRepoCalls = mockGitService.isRepo.mock.calls;
-		const backgroundCall = isRepoCalls.find((c: any[]) => c[1] === 'remote-1');
+		const backgroundCall = mockGitService.isRepo.mock.calls.find((c: any[]) => c[1] === 'remote-1');
 		expect(backgroundCall).toBeDefined();
 	});
 
 	it('runs loading effect only once per hook instance (ref guard)', async () => {
 		mockGetAll.mockResolvedValue([]);
-
-		const { rerender } = renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
-
-		// Re-render (not unmount+remount) should not re-run the loading effect
+		const { rerender } = await mountAndWait();
 		rerender();
-
 		await act(async () => {
 			await new Promise((r) => setTimeout(r, 50));
 		});
-
-		// getAll should only have been called once
 		expect(mockGetAll).toHaveBeenCalledTimes(1);
 	});
 
-	it('sets empty sessions array when no saved sessions exist', async () => {
-		mockGetAll.mockResolvedValueOnce([]);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
-
-		expect(useSessionStore.getState().sessions).toEqual([]);
-	});
-
-	it('sets empty sessions array when getAll returns null', async () => {
-		mockGetAll.mockResolvedValueOnce(null);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
-
+	it.each([
+		['no saved sessions exist', []],
+		['getAll returns null', null],
+	])('sets empty sessions array when %s', async (_label, payload) => {
+		mockGetAll.mockResolvedValueOnce(payload as never);
+		await mountAndWait();
 		expect(useSessionStore.getState().sessions).toEqual([]);
 	});
 
 	it('restores multiple sessions via Promise.all', async () => {
-		const s1 = createMockSession({ id: 's1', cwd: '/a' });
-		const s2 = createMockSession({ id: 's2', cwd: '/b' });
-		mockGetAll.mockResolvedValueOnce([s1, s2]);
-
-		renderHook(() => useSessionRestoration());
-
-		await act(async () => {
-			await new Promise((r) => setTimeout(r, 50));
-		});
+		mockGetAll.mockResolvedValueOnce([
+			createMockSession({ id: 's1', cwd: '/a' }),
+			createMockSession({ id: 's2', cwd: '/b' }),
+		]);
+		await mountAndWait();
 
 		const sessions = useSessionStore.getState().sessions;
-		expect(sessions).toHaveLength(2);
-		expect(sessions[0].id).toBe('s1');
-		expect(sessions[1].id).toBe('s2');
-		// Both should have state reset
-		expect(sessions[0].state).toBe('idle');
-		expect(sessions[1].state).toBe('idle');
+		expect(sessions.map((s) => s.id)).toEqual(['s1', 's2']);
+		expect(sessions.every((s) => s.state === 'idle')).toBe(true);
+	});
+
+	it('prunes saved terminal scrollback down to open and snoozed terminal tabs', async () => {
+		mockGetAll.mockResolvedValueOnce([
+			createMockSession({
+				id: 'agent-1',
+				terminalTabs: [makeTerminal({ id: 'tt-open', cwd: '/a', createdAt: 1 })],
+				snoozedTabs: [
+					{
+						type: 'terminal',
+						tab: makeTerminal({ id: 'tt-snoozed', cwd: '/a', createdAt: 2 }),
+						unifiedIndex: 1,
+						snoozedAt: 3,
+						wakeAt: 4,
+					},
+				] as any,
+			}),
+		]);
+		await mountAndWait();
+
+		expect(window.maestro.terminalScrollback.prune).toHaveBeenCalledWith([
+			'agent-1-terminal-tt-open',
+			'agent-1-terminal-tt-snoozed',
+		]);
+	});
+
+	it('does not prune terminal scrollback from a web-desktop client (not the lifecycle owner)', async () => {
+		await bootWebClient([createMockSession({ id: 'agent-1' })], { mockProcess: false });
+		expect(mockGetBootstrap).toHaveBeenCalled();
+		expect(window.maestro.terminalScrollback.prune).not.toHaveBeenCalled();
+	});
+
+	it('does not prune terminal scrollback when no sessions loaded', async () => {
+		mockGetAll.mockResolvedValueOnce([]);
+		await mountAndWait();
+		expect(window.maestro.terminalScrollback.prune).not.toHaveBeenCalled();
 	});
 });
 
@@ -2420,391 +2586,509 @@ describe('Session & Group loading effect', () => {
 describe('restoreSession - Terminal tab persistence', () => {
 	it('preserves terminal tab metadata (name, shellType, cwd, createdAt) across restart', async () => {
 		const createdAt = 1700000000000;
-		const session = createMockSession({
+		const restored = await runRestore({
 			terminalTabs: [
-				{
+				makeTerminal({
 					id: 'tt-1',
 					name: 'My Dev Server',
-					shellType: 'zsh',
 					pid: 12345,
 					cwd: '/projects/myapp',
 					createdAt,
-					state: 'idle' as const,
 					startupCommand: 'npm run dev',
-				},
+				}),
 			],
 			activeTerminalTabId: 'tt-1',
 			unifiedTabOrder: [
-				{ type: 'ai' as const, id: 'tab-1' },
-				{ type: 'terminal' as const, id: 'tt-1' },
+				{ type: 'ai', id: 'tab-1' },
+				{ type: 'terminal', id: 'tt-1' },
 			],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
+		const termTab = restored.terminalTabs.find((t) => t.id === 'tt-1');
+		expect(termTab).toMatchObject({
+			name: 'My Dev Server',
+			shellType: 'zsh',
+			cwd: '/projects/myapp',
+			createdAt,
 		});
-
-		const termTab = restored!.terminalTabs.find((t) => t.id === 'tt-1');
-		expect(termTab).toBeDefined();
-		expect(termTab!.name).toBe('My Dev Server');
-		expect(termTab!.shellType).toBe('zsh');
-		expect(termTab!.cwd).toBe('/projects/myapp');
-		expect(termTab!.createdAt).toBe(createdAt);
 	});
 
-	it('resets terminal tab runtime state (pid, state, exitCode) on restore', async () => {
-		const session = createMockSession({
-			terminalTabs: [
-				{
-					id: 'tt-1',
-					name: null,
-					shellType: 'bash',
-					pid: 9999,
-					cwd: '/home/user',
-					createdAt: Date.now(),
-					state: 'busy' as const,
-					exitCode: 1,
-					startupCommand: 'npm run dev',
-				},
-			],
-			activeTerminalTabId: 'tt-1',
-		});
-		const { result } = renderHook(() => useSessionRestoration());
+	it.each([
+		[
+			'busy',
+			{
+				shellType: 'bash',
+				pid: 9999,
+				state: 'busy' as const,
+				exitCode: 1,
+				startupCommand: 'npm run dev',
+			},
+		],
+		['exited', { pid: 200, state: 'exited' as const, exitCode: 1, startupCommand: 'npm run dev' }],
+	])(
+		'resets %s terminal tab runtime state (pid, state, exitCode) on restore',
+		async (_label, tabOverrides) => {
+			const restored = await runRestore({
+				terminalTabs: [makeTerminal(tabOverrides)],
+				activeTerminalTabId: 'tt-1',
+			});
+			const termTab = restored.terminalTabs[0];
+			expect(termTab.pid).toBe(0);
+			expect(termTab.state).toBe('idle');
+			expect(termTab.exitCode).toBeUndefined();
+		}
+	);
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
+	it.each([
+		['preserves activeTerminalTabId across restart', 'tt-active', 'tt-active', 'tt-active'],
+		['sets activeTerminalTabId to null when undefined', 'tt-1', undefined, null],
+	])('%s', async (_label, tabId, activeTerminalTabId, expectedActive) => {
+		const restored = await runRestore({
+			terminalTabs: [makeTerminal({ id: tabId, startupCommand: 'npm run dev' })],
+			activeTerminalTabId: activeTerminalTabId as any,
 		});
-
-		const termTab = restored!.terminalTabs[0];
-		expect(termTab.pid).toBe(0);
-		expect(termTab.state).toBe('idle');
-		expect(termTab.exitCode).toBeUndefined();
+		expect(restored.activeTerminalTabId).toBe(expectedActive);
 	});
 
-	it('preserves activeTerminalTabId across restart', async () => {
-		const session = createMockSession({
-			terminalTabs: [
-				{
-					id: 'tt-active',
-					name: 'Active Tab',
-					shellType: 'zsh',
-					pid: 100,
-					cwd: '/home/user',
-					createdAt: Date.now(),
-					state: 'idle' as const,
-					startupCommand: 'npm run dev',
-				},
-			],
-			activeTerminalTabId: 'tt-active',
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.activeTerminalTabId).toBe('tt-active');
-	});
-
-	it('sets activeTerminalTabId to null when undefined', async () => {
-		const session = createMockSession({
-			terminalTabs: [
-				{
-					id: 'tt-1',
-					name: null,
-					shellType: 'zsh',
-					pid: 0,
-					cwd: '/home/user',
-					createdAt: Date.now(),
-					state: 'idle' as const,
-					startupCommand: 'npm run dev',
-				},
-			],
-			activeTerminalTabId: undefined,
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		expect(restored!.activeTerminalTabId).toBeNull();
-	});
-
-	it('does NOT create a default terminal tab when terminalTabs is empty', async () => {
-		const session = createMockSession({
-			terminalTabs: [],
-			activeTerminalTabId: null,
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		// Terminal tabs are created on demand, not by restoration
-		expect(restored!.terminalTabs).toHaveLength(0);
-		expect(restored!.activeTerminalTabId).toBeNull();
-	});
-
-	it('does NOT create a default terminal tab when terminalTabs is missing (migration)', async () => {
-		const session = createMockSession({
-			terminalTabs: undefined as any,
-			activeTerminalTabId: null,
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		// Migration only ensures the array exists - it does not add a default tab
-		expect(restored!.terminalTabs).toHaveLength(0);
-		expect(restored!.activeTerminalTabId).toBeNull();
-	});
+	it.each([
+		['empty', []],
+		['missing (migration)', undefined as any],
+	])(
+		'does NOT create a default terminal tab when terminalTabs is %s',
+		async (_label, terminalTabs) => {
+			const restored = await runRestore({ terminalTabs, activeTerminalTabId: null });
+			expect(restored.terminalTabs).toHaveLength(0);
+			expect(restored.activeTerminalTabId).toBeNull();
+		}
+	);
 
 	it('preserves existing unifiedTabOrder without adding a terminal ref when migrating empty terminalTabs', async () => {
-		const session = createMockSession({
+		const restored = await runRestore({
 			terminalTabs: [],
 			activeTerminalTabId: null,
-			unifiedTabOrder: [{ type: 'ai' as const, id: 'tab-1' }],
+			unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		// No terminal ref should be added since no terminal tab was created
-		const termRef = restored!.unifiedTabOrder.find((r) => r.type === 'terminal');
-		expect(termRef).toBeUndefined();
-		// AI tab should still be present
-		const aiRef = restored!.unifiedTabOrder.find((r) => r.type === 'ai');
-		expect(aiRef).toBeDefined();
-	});
-
-	it('resets exited terminal tab state on restore', async () => {
-		const session = createMockSession({
-			terminalTabs: [
-				{
-					id: 'tt-1',
-					name: null,
-					shellType: 'zsh',
-					pid: 200,
-					cwd: '/home/user',
-					createdAt: Date.now(),
-					state: 'exited' as const,
-					exitCode: 1,
-					startupCommand: 'npm run dev',
-				},
-			],
-			activeTerminalTabId: null,
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		const termTab = restored!.terminalTabs[0];
-		expect(termTab.state).toBe('idle');
-		expect(termTab.exitCode).toBeUndefined();
-		expect(termTab.pid).toBe(0);
+		expect(restored.unifiedTabOrder.find((r) => r.type === 'terminal')).toBeUndefined();
+		expect(restored.unifiedTabOrder.find((r) => r.type === 'ai')).toBeDefined();
 	});
 
 	it('preserves multiple terminal tabs with all metadata intact', async () => {
-		const session = createMockSession({
+		const restored = await runRestore({
 			terminalTabs: [
-				{
+				makeTerminal({
 					id: 'tt-1',
 					name: 'Backend',
-					shellType: 'zsh',
 					pid: 100,
 					cwd: '/projects/backend',
 					createdAt: 1000000,
-					state: 'idle' as const,
 					startupCommand: 'npm run backend',
-				},
-				{
+				}),
+				makeTerminal({
 					id: 'tt-2',
 					name: 'Frontend',
 					shellType: 'bash',
 					pid: 200,
 					cwd: '/projects/frontend',
 					createdAt: 2000000,
-					state: 'exited' as const,
+					state: 'exited',
 					exitCode: 1,
 					startupCommand: 'npm run frontend',
-				},
+				}),
 			],
 			activeTerminalTabId: 'tt-1',
 			unifiedTabOrder: [
-				{ type: 'ai' as const, id: 'tab-1' },
-				{ type: 'terminal' as const, id: 'tt-1' },
-				{ type: 'terminal' as const, id: 'tt-2' },
+				{ type: 'ai', id: 'tab-1' },
+				{ type: 'terminal', id: 'tt-1' },
+				{ type: 'terminal', id: 'tt-2' },
 			],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
+		expect(restored.terminalTabs).toHaveLength(2);
+		expect(restored.terminalTabs.find((t) => t.id === 'tt-1')).toMatchObject({
+			name: 'Backend',
+			cwd: '/projects/backend',
+			pid: 0,
 		});
-
-		expect(restored!.terminalTabs).toHaveLength(2);
-
-		const tab1 = restored!.terminalTabs.find((t) => t.id === 'tt-1');
-		expect(tab1!.name).toBe('Backend');
-		expect(tab1!.cwd).toBe('/projects/backend');
-		expect(tab1!.pid).toBe(0); // Runtime state reset
-
-		const tab2 = restored!.terminalTabs.find((t) => t.id === 'tt-2');
-		expect(tab2!.name).toBe('Frontend');
-		expect(tab2!.state).toBe('idle'); // Runtime state reset
-		expect(tab2!.exitCode).toBeUndefined(); // Runtime state reset
+		const tab2 = restored.terminalTabs.find((t) => t.id === 'tt-2')!;
+		expect(tab2).toMatchObject({ name: 'Frontend', state: 'idle' });
+		expect(tab2.exitCode).toBeUndefined();
 	});
 
 	it('preserves scrollTop and searchQuery on terminal tabs', async () => {
-		const session = createMockSession({
+		const restored = await runRestore({
 			terminalTabs: [
-				{
-					id: 'tt-1',
-					name: null,
-					shellType: 'zsh',
-					pid: 0,
-					cwd: '/home/user',
-					createdAt: Date.now(),
-					state: 'idle' as const,
-					scrollTop: 2000,
-					searchQuery: 'webpack',
-					startupCommand: 'npm run dev',
-				},
+				makeTerminal({ scrollTop: 2000, searchQuery: 'webpack', startupCommand: 'npm run dev' }),
 			],
 			activeTerminalTabId: null,
 		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let restored: Session;
-		await act(async () => {
-			restored = await result.current.restoreSession(session);
-		});
-
-		const termTab = restored!.terminalTabs[0];
-		expect(termTab.scrollTop).toBe(2000);
-		expect(termTab.searchQuery).toBe('webpack');
+		expect(restored.terminalTabs[0]).toMatchObject({ scrollTop: 2000, searchQuery: 'webpack' });
 	});
 
-	it('drops terminal tabs without a startup command on restart', async () => {
-		const session = createMockSession({
+	it('keeps terminal tabs without a startup command on restart', async () => {
+		const restored = await runRestore({
 			terminalTabs: [
-				{
-					id: 'tt-plain',
-					name: 'Scratch',
-					shellType: 'zsh',
-					pid: 0,
-					cwd: '/home/user',
-					createdAt: Date.now(),
-					state: 'idle' as const,
-				},
+				makeTerminal({ id: 'tt-plain', name: 'Scratch', pid: 4242, state: 'exited', exitCode: 1 }),
 			],
 			activeTerminalTabId: 'tt-plain',
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let dropRestored: Session;
-		await act(async () => {
-			dropRestored = await result.current.restoreSession(session);
+		expect(restored.terminalTabs).toHaveLength(1);
+		expect(restored.terminalTabs[0]).toMatchObject({
+			id: 'tt-plain',
+			pid: 0,
+			state: 'idle',
+			exitCode: undefined,
 		});
-
-		// No startup command => the terminal does not survive an app restart.
-		expect(dropRestored!.terminalTabs).toHaveLength(0);
-		expect(dropRestored!.activeTerminalTabId).toBeNull();
+		expect(restored.activeTerminalTabId).toBe('tt-plain');
 	});
 
-	it('treats a whitespace-only startup command as no command and drops the tab', async () => {
-		const session = createMockSession({
+	it('keeps both startup-command and plain terminals in the unified order', async () => {
+		const restored = await runRestore({
 			terminalTabs: [
-				{
-					id: 'tt-blank',
-					name: 'Scratch',
-					shellType: 'zsh',
-					pid: 0,
-					cwd: '/home/user',
-					createdAt: Date.now(),
-					state: 'idle' as const,
-					startupCommand: '   ',
-				},
-			],
-			activeTerminalTabId: 'tt-blank',
-		});
-		const { result } = renderHook(() => useSessionRestoration());
-
-		let blankRestored: Session;
-		await act(async () => {
-			blankRestored = await result.current.restoreSession(session);
-		});
-
-		expect(blankRestored!.terminalTabs).toHaveLength(0);
-		expect(blankRestored!.activeTerminalTabId).toBeNull();
-	});
-
-	it('keeps startup-command terminals, drops plain ones, and prunes the unified order', async () => {
-		const session = createMockSession({
-			terminalTabs: [
-				{
+				makeTerminal({
 					id: 'tt-keep',
 					name: 'Dev Server',
-					shellType: 'zsh',
-					pid: 0,
 					cwd: '/projects/app',
 					createdAt: 1000,
-					state: 'idle' as const,
 					startupCommand: 'npm run dev',
-				},
-				{
-					id: 'tt-drop',
-					name: 'Scratch',
-					shellType: 'zsh',
-					pid: 0,
-					cwd: '/projects/app',
-					createdAt: 2000,
-					state: 'idle' as const,
-				},
+				}),
+				makeTerminal({ id: 'tt-plain', name: 'Scratch', cwd: '/projects/app', createdAt: 2000 }),
 			],
-			activeTerminalTabId: 'tt-drop',
+			activeTerminalTabId: 'tt-plain',
 			inputMode: 'terminal',
 			unifiedTabOrder: [
-				{ type: 'ai' as const, id: 'tab-1' },
-				{ type: 'terminal' as const, id: 'tt-keep' },
-				{ type: 'terminal' as const, id: 'tt-drop' },
+				{ type: 'ai', id: 'tab-1' },
+				{ type: 'terminal', id: 'tt-keep' },
+				{ type: 'terminal', id: 'tt-plain' },
 			],
 		});
-		const { result } = renderHook(() => useSessionRestoration());
 
-		let mixedRestored: Session;
-		await act(async () => {
-			mixedRestored = await result.current.restoreSession(session);
+		expect(restored.terminalTabs.map((t) => t.id)).toEqual(['tt-keep', 'tt-plain']);
+		expect(restored.unifiedTabOrder.filter((r) => r.type === 'terminal')).toEqual([
+			{ type: 'terminal', id: 'tt-keep' },
+			{ type: 'terminal', id: 'tt-plain' },
+		]);
+		expect(restored.activeTerminalTabId).toBe('tt-plain');
+		expect(restored.inputMode).toBe('terminal');
+	});
+});
+
+describe('session recovery and persistence together', () => {
+	afterEach(() => {
+		delete (window as unknown as Record<string, unknown>).__MAESTRO_BRIDGE_STATE__;
+	});
+
+	it.each(['not-sent', 'unknown'] as const)(
+		'rebases %s saves, keeps drafts, and automatically persists remaining edits after reconnect',
+		async (submission) => {
+			runtime.web = true;
+			let host = createMockSession({
+				id: 'integrated-reconnect',
+				name: 'Original',
+				cwd: '/original',
+			});
+			mockGetBootstrap.mockImplementation(async () => [structuredClone(host)]);
+			(window.maestro as any).process = { getActiveProcesses: vi.fn().mockResolvedValue([]) };
+			const save = vi.fn(async (updates: Session[], _removed?: string[], baselines?: Session[]) => {
+				const change = updates.find((row) => row.id === host.id);
+				if (change)
+					host = mergeSessionPersistenceChanges(
+						change,
+						host,
+						baselines?.find((row) => row.id === host.id),
+						true
+					);
+				return true;
+			});
+			(window.maestro.sessions as any).setMany = save;
+			(window.maestro.sessions as any).setAll = vi.fn((updates, baselines) =>
+				save(updates, [], baselines)
+			);
+			const view = renderHook(() => {
+				const restoration = useSessionRestoration();
+				const persistence = useDebouncedPersistence(restoration.initialLoadComplete);
+				return { restoration, persistence };
+			});
+			try {
+				await vi.waitFor(() => expect(useSessionStore.getState().initialLoadComplete).toBe(true));
+				await act(async () => {
+					await view.result.current.persistence.flushNow(useSessionStore.getState().sessions);
+				});
+				save.mockClear();
+				if (submission === 'unknown') {
+					save.mockRejectedValueOnce(
+						new BridgeTransportError(
+							'Submission uncertainty: response lost',
+							'BRIDGE_SUBMISSION_UNCERTAIN',
+							'unknown',
+							'sessions:setMany'
+						)
+					);
+					await act(async () => {
+						updateSessionWith(host.id, (session) => ({
+							...session,
+							name: 'Uncertain attempted rename',
+						}));
+						await view.result.current.persistence.flushNow();
+					});
+				}
+				setBridgeState('reconnecting');
+				await act(async () => {
+					updateSessionWith(host.id, (session) => ({
+						...session,
+						name: submission === 'not-sent' ? 'Unsent local rename' : session.name,
+						bookmarked: true,
+						aiTabs: session.aiTabs.map((tab) => ({
+							...tab,
+							inputValue: 'unsent draft',
+							stagedImages: ['draft-image'],
+						})),
+					}));
+					await view.result.current.persistence.flushNow();
+				});
+				const writesBeforeReconnect = save.mock.calls.length;
+				host = {
+					...host,
+					name: submission === 'unknown' ? 'Authoritative host rename' : host.name,
+					cwd: '/host-progressed',
+				};
+				const recovery = await runAuthoritativeReconcile();
+				expect(recovery).toHaveLength(1);
+				const expectedName =
+					submission === 'not-sent' ? 'Unsent local rename' : 'Authoritative host rename';
+				expect(useSessionStore.getState().sessions[0]).toMatchObject({
+					name: expectedName,
+					cwd: '/host-progressed',
+					bookmarked: true,
+				});
+				expect(useSessionStore.getState().sessions[0].aiTabs[0]).toMatchObject({
+					inputValue: 'unsent draft',
+					stagedImages: ['draft-image'],
+				});
+				expect(save).toHaveBeenCalledTimes(writesBeforeReconnect);
+				expect(view.result.current.persistence.isPending).toBe(true);
+				await act(async () => setBridgeState('connected', true));
+				expect(save).toHaveBeenCalledTimes(writesBeforeReconnect + 1);
+				expect(host).toMatchObject({
+					name: expectedName,
+					cwd: '/host-progressed',
+					bookmarked: true,
+				});
+				expect(view.result.current.persistence.isPending).toBe(false);
+				await act(async () => setBridgeState('connected', true));
+				expect(save).toHaveBeenCalledTimes(writesBeforeReconnect + 1);
+			} finally {
+				view.unmount();
+			}
+		}
+	);
+
+	it('retains edits, additions and deletions made while recovered additions are restoring', async () => {
+		runtime.web = true;
+		const kept = createMockSession({ id: 'late-keep', name: 'Before' });
+		const removed = createMockSession({ id: 'late-remove' });
+		mockGetBootstrap.mockResolvedValue([kept, removed]);
+		(window.maestro as any).process = { getActiveProcesses: vi.fn().mockResolvedValue([]) };
+		const save = vi.fn().mockResolvedValue(true);
+		(window.maestro.sessions as any).setMany = save;
+		(window.maestro.sessions as any).setAll = save;
+		const view = renderHook(() => {
+			const restoration = useSessionRestoration();
+			return useDebouncedPersistence(restoration.initialLoadComplete);
+		});
+		try {
+			await vi.waitFor(() => expect(useSessionStore.getState().initialLoadComplete).toBe(true));
+			await act(async () => view.result.current.flushNow(useSessionStore.getState().sessions));
+			save.mockClear();
+			setBridgeState('reconnecting');
+			mockGetBootstrap.mockResolvedValue([
+				kept,
+				removed,
+				createMockSession({ id: 'late-host-addition' }),
+			]);
+			await act(async () => {
+				const work = dispatchAuthoritativeReconcile();
+				queueMicrotask(() =>
+					queueMicrotask(() => {
+						useSessionStore
+							.getState()
+							.setSessions((sessions) => [
+								...sessions
+									.filter((session) => session.id !== removed.id)
+									.map((session) =>
+										session.id === kept.id ? { ...session, name: 'Late local rename' } : session
+									),
+								createMockSession({ id: 'late-client-addition' }),
+							]);
+					})
+				);
+				await Promise.all(work);
+			});
+			const sessions = useSessionStore.getState().sessions;
+			expect(sessions.map((session) => session.id)).toEqual([
+				'late-keep',
+				'late-host-addition',
+				'late-client-addition',
+			]);
+			expect(sessions[0].name).toBe('Late local rename');
+			expect(view.result.current.isPending).toBe(true);
+			await act(async () => setBridgeState('connected', true));
+			expect(save).toHaveBeenCalledTimes(1);
+			expect(save.mock.calls[0][1]).toEqual(['late-remove']);
+			expect(save.mock.calls[0][0].find((session: Session) => session.id === kept.id).name).toBe(
+				'Late local rename'
+			);
+		} finally {
+			view.unmount();
+		}
+	});
+
+	it('recognizes partially recovered metadata as host state when the next snapshot reverts it', async () => {
+		runtime.web = true;
+		const original = createMockSession({ id: 'partial-recovery', name: 'A' });
+		mockGetBootstrap.mockResolvedValue([original]);
+		(window.maestro as any).process = { getActiveProcesses: vi.fn().mockResolvedValue([]) };
+		const save = vi.fn().mockResolvedValue(true);
+		(window.maestro.sessions as any).setMany = save;
+		(window.maestro.sessions as any).setAll = save;
+		const view = renderHook(() => {
+			const restoration = useSessionRestoration();
+			return useDebouncedPersistence(restoration.initialLoadComplete);
+		});
+		try {
+			await vi.waitFor(() => expect(useSessionStore.getState().initialLoadComplete).toBe(true));
+			await act(async () => view.result.current.flushNow(useSessionStore.getState().sessions));
+			save.mockClear();
+			setBridgeState('reconnecting');
+			mockGetBootstrap.mockResolvedValue([
+				{ ...original, name: 'B', deferredContent: { tabIds: ['tab-1'] } },
+			]);
+			mockGetDeferredContent.mockRejectedValueOnce(new Error('Temporary conversation failure'));
+			await act(async () => {
+				const work = dispatchAuthoritativeReconcile();
+				await expect(Promise.all(work)).rejects.toThrow(
+					'Visible host conversation recovery failed'
+				);
+			});
+			expect(useSessionStore.getState().sessions[0].name).toBe('B');
+			expect(save).not.toHaveBeenCalled();
+			mockGetBootstrap.mockResolvedValue([
+				{ ...original, name: 'A', cwd: '/host-progressed', deferredContent: { tabIds: ['tab-1'] } },
+			]);
+			mockGetDeferredContent.mockResolvedValueOnce({ logs: [] });
+			await runAuthoritativeReconcile();
+			expect(useSessionStore.getState().sessions[0]).toMatchObject({
+				name: 'A',
+				cwd: '/host-progressed',
+			});
+			expect(save).not.toHaveBeenCalled();
+		} finally {
+			view.unmount();
+		}
+	});
+
+	it('clears persisted filePreviewTab isLoading, loadRequestId, and loadError on restore so evicted tabs can reload', async () => {
+		const stuckEvictedTab = {
+			id: 'file-stuck',
+			path: '/repo/doc.md',
+			name: 'doc',
+			extension: '.md',
+			content: '',
+			contentEvicted: true,
+			isLoading: true,
+			loadRequestId: 'req-stale',
+			loadError: 'Previous crash error',
+			scrollTop: 0,
+			searchQuery: '',
+			editMode: false,
+			lastModified: 0,
+			createdAt: 1,
+		};
+		const restored = await runRestore({
+			id: 'restore-evicted-file',
+			filePreviewTabs: [stuckEvictedTab],
+			activeFileTabId: 'file-stuck',
+		});
+		const restoredTab = restored.filePreviewTabs.find((t) => t.id === 'file-stuck');
+		expect(restoredTab).toBeDefined();
+		expect(restoredTab?.contentEvicted).toBe(true);
+		expect(restoredTab?.isLoading).toBeUndefined();
+		expect(restoredTab?.loadRequestId).toBeUndefined();
+		expect(restoredTab?.loadError).toBeUndefined();
+	});
+
+	it('refreshes expired maestro-media:// image URLs inside snoozed file tabs and snoozed groups on restore', async () => {
+		const readFileMock = vi
+			.fn()
+			.mockResolvedValueOnce('maestro-media://stream/fresh1/2f66696c65732f612e706e67')
+			.mockResolvedValueOnce('maestro-media://stream/fresh2/2f66696c65732f622e706e67');
+		(window as any).maestro = {
+			...(window as any).maestro,
+			fs: { ...((window as any).maestro?.fs ?? {}), readFile: readFileMock },
+		};
+
+		const snoozedStandaloneImage = makeFile({
+			id: 'snoozed-img-1',
+			path: '/files/a.png',
+			name: 'a',
+			extension: '.png',
+			content: 'maestro-media://stream/stale1/2f66696c65732f612e706e67',
+		});
+		const snoozedGroupImage = makeFile({
+			id: 'snoozed-img-2',
+			path: '/files/b.png',
+			name: 'b',
+			extension: '.png',
+			content: 'maestro-media://stream/stale2/2f66696c65732f622e706e67',
 		});
 
-		expect(mixedRestored!.terminalTabs).toHaveLength(1);
-		expect(mixedRestored!.terminalTabs[0].id).toBe('tt-keep');
+		const restored = await runRestore({
+			id: 'restore-snoozed-images',
+			snoozedTabs: [
+				{
+					type: 'file',
+					id: 'snz-1',
+					tab: snoozedStandaloneImage,
+					unifiedIndex: 0,
+					snoozedAt: 10,
+					wakeAt: 20,
+				},
+				{
+					type: 'group',
+					id: 'snz-grp-1',
+					group: {
+						id: 'grp-1',
+						name: 'Images',
+						layout: {
+							kind: 'leaf',
+							id: 'leaf-1',
+							tab: { type: 'file', id: 'snoozed-img-2' },
+						},
+						focusedPaneId: 'leaf-1',
+						createdAt: 1,
+					},
+					members: [{ type: 'file', tab: snoozedGroupImage }],
+					unifiedIndex: 1,
+					snoozedAt: 10,
+					wakeAt: 20,
+				},
+			],
+		});
 
-		// The dropped tab's ref is pruned from the unified order; the kept one remains.
-		const termRefs = mixedRestored!.unifiedTabOrder.filter((r) => r.type === 'terminal');
-		expect(termRefs).toEqual([{ type: 'terminal', id: 'tt-keep' }]);
-
-		// Active terminal pointed at the dropped tab, so it clears and the input
-		// mode falls back to AI rather than stranding the user in terminal mode.
-		expect(mixedRestored!.activeTerminalTabId).toBeNull();
-		expect(mixedRestored!.inputMode).toBe('ai');
+		const first = restored.snoozedTabs?.[0];
+		expect(first?.type).toBe('file');
+		if (first?.type === 'file') {
+			expect(first.tab.content).toBe('maestro-media://stream/fresh1/2f66696c65732f612e706e67');
+		}
+		const second = restored.snoozedTabs?.[1];
+		expect(second?.type).toBe('group');
+		if (second?.type === 'group') {
+			expect(second.members[0].type).toBe('file');
+			if (second.members[0].type === 'file') {
+				expect(second.members[0].tab.content).toBe(
+					'maestro-media://stream/fresh2/2f66696c65732f622e706e67'
+				);
+			}
+		}
 	});
 });

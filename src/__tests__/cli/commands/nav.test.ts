@@ -1,0 +1,199 @@
+/**
+ * Tests for the `maestro-cli nav` verbs: a bad argument fails before the
+ * desktop is dialled, each verb sends one validated `navigate_command`, the
+ * answer is printed as where the window landed, and a refusal exits non-zero
+ * with the desktop's own text.
+ */
+
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
+
+vi.mock('../../../cli/services/maestro-client', () => ({
+	withMaestroClient: vi.fn(),
+}));
+
+import {
+	navAgent,
+	navBrowse,
+	navCommands,
+	navDismiss,
+	navFile,
+	navPanel,
+	navRun,
+	navTab,
+	navUnread,
+	navUnreadFilter,
+	navWhere,
+} from '../../../cli/commands/nav';
+import { withMaestroClient } from '../../../cli/services/maestro-client';
+
+const LANDED = {
+	success: true,
+	moved: true,
+	location: {
+		agentId: 'a-backend',
+		agentName: 'Backend',
+		tabId: 't-auth',
+		tabName: 'Auth bug',
+		tabKind: 'ai',
+	},
+	filters: { agents: true, tabs: false },
+};
+
+/** Every message the command sent, in order. */
+let sent: Array<Record<string, unknown>>;
+
+function stubDesktop(reply: Record<string, unknown> = LANDED): void {
+	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+		action({
+			sendCommand: vi.fn().mockImplementation((msg: Record<string, unknown>, type: string) => {
+				sent.push({ ...msg, responseType: type });
+				return reply;
+			}),
+		} as never)
+	);
+}
+
+describe('maestro-cli nav', () => {
+	const spies = useCliProcessSpies({ exitBehavior: 'process.exit' }, () => {
+		sent = [];
+		stubDesktop();
+	});
+
+	it('sends each walk with its direction, defaulting to next', async () => {
+		await navUnread(undefined, {});
+		await navAgent('previous', {});
+		await navTab('next', {});
+		expect(sent).toEqual([
+			{
+				type: 'navigate_command',
+				action: 'unread',
+				direction: 'next',
+				responseType: 'navigate_command_result',
+			},
+			{
+				type: 'navigate_command',
+				action: 'agent',
+				direction: 'previous',
+				responseType: 'navigate_command_result',
+			},
+			{
+				type: 'navigate_command',
+				action: 'tab',
+				direction: 'next',
+				responseType: 'navigate_command_result',
+			},
+		]);
+	});
+
+	it('refuses a bad direction or filter argument without dialling the desktop', async () => {
+		await expect(navAgent('sideways', {})).rejects.toThrow('process.exit');
+		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain('Direction must be next or previous');
+		await expect(navUnreadFilter('everything', 'on', {})).rejects.toThrow('process.exit');
+		expect(spies.consoleErrorSpy.mock.calls[1][0]).toContain('agents, tabs, both');
+		expect(sent).toEqual([]);
+		expect(withMaestroClient).not.toHaveBeenCalled();
+	});
+
+	it('prints where a walk landed, or that nothing moved', async () => {
+		await navAgent('next', {});
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Backend, Auth bug');
+		stubDesktop({ ...LANDED, moved: false });
+		await navUnread('next', {});
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith(
+			'Nothing to move to. Still on Backend, Auth bug'
+		);
+	});
+
+	it('where prints the location and the filters together', async () => {
+		await navWhere({});
+		expect(sent[0]).toMatchObject({ action: 'where' });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Backend, Auth bug. Unread only: agents.');
+	});
+
+	it('where adds the panels when the desktop reports them', async () => {
+		stubDesktop({ ...LANDED, panels: { left: true, right: false, rightTab: 'files' } });
+		await navWhere({});
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith(
+			'Backend, Auth bug. Unread only: agents. Left Bar open, Right Bar closed.'
+		);
+	});
+
+	it('panel sends side, mode and tab, and prints what it left on screen', async () => {
+		stubDesktop({ ...LANDED, panels: { left: true, right: true, rightTab: 'history' } });
+		await navPanel('right', undefined, { tab: 'history' });
+		expect(sent[0]).toMatchObject({ action: 'panel', side: 'right', mode: 'open', tab: 'history' });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Right Bar: History');
+
+		await expect(navPanel('left', 'open', { tab: 'files' })).rejects.toThrow('process.exit');
+		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain('Only the right panel has tabs');
+		expect(sent).toHaveLength(1);
+	});
+
+	it('commands lists id, label and shortcut, narrowed by --search', async () => {
+		stubDesktop({
+			...LANDED,
+			commands: [
+				{ id: 'gitDiff', label: 'Git: View Diff', shortcut: 'Cmd+Shift+D' },
+				{ id: 'theme', label: 'Change Theme', keywords: ['dark mode'] },
+			],
+		});
+		await navCommands({});
+		expect(spies.consoleSpy.mock.calls.map(([line]) => line)).toEqual([
+			'gitDiff\tGit: View Diff\tCmd+Shift+D',
+			'theme\tChange Theme',
+		]);
+
+		await navCommands({ search: 'dark', json: true });
+		expect(spies.getJsonOutput(2)).toEqual({
+			commands: [{ id: 'theme', label: 'Change Theme', keywords: ['dark mode'] }],
+		});
+	});
+
+	it('run, file, browse and dismiss each send one request and print what happened', async () => {
+		stubDesktop({ ...LANDED, ran: { id: 'gitDiff', label: 'Git: View Diff' } });
+		await navRun('gitDiff', {});
+		expect(sent[0]).toMatchObject({ action: 'command', id: 'gitDiff' });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Ran Git: View Diff');
+
+		stubDesktop({ ...LANDED, file: { path: 'docs/README.md', name: 'README.md' } });
+		await navFile(['read', 'me'], {});
+		expect(sent[1]).toMatchObject({ action: 'file', query: 'read me' });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Opened docs/README.md');
+
+		stubDesktop({ ...LANDED, url: 'https://github.com/' });
+		await navBrowse(['github.com'], {});
+		expect(sent[2]).toMatchObject({ action: 'browse', address: 'github.com' });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Browsing https://github.com/');
+
+		stubDesktop({ ...LANDED, moved: false });
+		await navDismiss({});
+		expect(sent[3]).toMatchObject({ action: 'dismiss' });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Nothing was open to close');
+	});
+
+	it('unread-filter sends scope and mode and prints the resulting filters', async () => {
+		stubDesktop({ ...LANDED, moved: false, filters: { agents: true, tabs: true } });
+		await navUnreadFilter('both', 'on', {});
+		expect(sent[0]).toMatchObject({ action: 'unread-filter', scope: 'both', mode: 'on' });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Unread only: agents and tabs');
+	});
+
+	it('--json prints moved, location, and filters', async () => {
+		await navTab('next', { json: true });
+		expect(spies.getJsonOutput()).toEqual({
+			moved: true,
+			location: LANDED.location,
+			filters: LANDED.filters,
+		});
+	});
+
+	it('exits non-zero with the desktop error text', async () => {
+		stubDesktop({ success: false, error: 'Agent navigation is not available in this window' });
+		await expect(navAgent('next', {})).rejects.toThrow('process.exit');
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain(
+			'Agent navigation is not available in this window'
+		);
+	});
+});

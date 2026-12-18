@@ -25,7 +25,7 @@ The point of a Group Chat is that you are **delegating the moderating**. In an o
 ## How It Works
 
 1. **Create a Group Chat** - Use keyboard shortcut `Opt+Cmd+G` / `Alt+Ctrl+G`, click "+ New Chat" in the Group Chats section of the sidebar, or use Quick Actions (`Cmd+K` / `Ctrl+K`)
-2. **Select a moderator** - Choose which AI agent (Claude Code, OpenCode, or Codex) will coordinate the conversation. Click **Customize** to open **General**, **Provider**, and **SSH** for the moderator. Environment variables live under **Provider**; Cancel discards changes in Customize (`Cmd+Shift+[` / `]` steps through the tabs)
+2. **Select a moderator** - Choose which AI agent (Claude Code, OpenCode, or Codex) will coordinate the conversation. Click **Customize** to open **General**, **Harness**, **Models**, and **SSH** for the moderator. Environment variables live under **Harness**; Cancel discards changes in Customize (`Cmd+Shift+[` / `]` steps through the tabs)
 3. **@mention agents** - In your message, @mention any Maestro session (e.g., `@Frontend`, `@Backend`). Agents are automatically added as participants when mentioned.
 4. **Send your question** - The moderator receives it first and decides how to proceed
 5. **Moderator coordinates** - Routes to relevant agents via @mentions, can make multiple rounds
@@ -125,26 +125,32 @@ agent is still busy after 15 minutes, the chat says so and the turn moves on wit
 - **Let the moderator work** - It may take multiple rounds for complex questions
 - **Mix local and remote** - Combine agents across machines for maximum coverage
 - **Hyphenated names for spaces** - If your session name has spaces, use hyphens in @mentions (e.g., `@My-Project` for "My Project")
+- **Renaming is safe** - A participant stays linked to its agent by ID, so renaming the agent does not break the chat. Mention it by its old or new name, or by its full agent ID (`@8dac9050-cc32-4bfa-a0e3-33bd62d8a503`)
+- **Add without a mention** - `maestro-cli group-chat add <chat> <agent>` adds an agent by ID, ID prefix, or name
 
 ## Managing Group Chats
 
 Right-click on a group chat in the sidebar to access the context menu:
 
-| Action     | Description                                                                                    |
-| ---------- | ---------------------------------------------------------------------------------------------- |
-| **Edit**   | Change the moderator agent or its settings (CLI args, path, environment variables, SSH remote) |
-| **Rename** | Change the group chat name                                                                     |
-| **Delete** | Remove the group chat and its conversation history                                             |
+| Action             | Description                                                                                    |
+| ------------------ | ---------------------------------------------------------------------------------------------- |
+| **Edit**           | Change the moderator agent or its settings (CLI args, path, environment variables, SSH remote) |
+| **Rename**         | Change the group chat name                                                                     |
+| **Mark as Unread** | Put the red unread dot on the chat until you open it again (**Mark as Read** clears it)        |
+| **Delete**         | Remove the group chat and its conversation history                                             |
 
 ## Input Features
 
 The Group Chat input supports the same features as direct agent conversations:
 
 - **Read-only mode** - Toggle to prevent agents from modifying files (participants receive the mode flag)
-- **Image attachments** - Attach images to include in your message
+- **Image attachments** - Attach images to include in your message. Only when the moderator's provider can read images: otherwise the Attach Image button is hidden, a pasted or dropped image is refused with a warning, and a message with staged images is not sent until you remove them or switch to a moderator that can read them
+- **@mention pills** - An `@mention` of an agent becomes a pill as you type, the same as in an agent's composer
 - **Prompt Composer** - Open the full prompt composer with `Cmd+Shift+P` / `Ctrl+Shift+P`
 - **Enter/Cmd+Enter toggle** - Switch between send behaviors
 - **Message queuing** - Messages are queued if the moderator or agents are busy
+- **Quit when idle** - When you choose **Quit when idle** in the quit confirmation, the room composer shows the same waiting pill as an agent's composer, and a busy room counts as work still running
+- **Phone layout** - On a phone the room composer starts folded behind a handle. The handle shows a pulsing dot while the room is busy and a pencil when you have unsent text or images. Tap or swipe up to open it, tap or swipe down to fold it
 
 ### The message queue
 
@@ -183,13 +189,70 @@ without waiting for the round to end. A steer goes to exactly one turn:
 A steered message is recorded in the chat as yours, headed **Steered to** with
 the turn that took it, so the moderator's summary and every later turn see it.
 If the turn ends before it takes the message, the message goes back to the
-front of the queue. Steering needs the same thing it needs in a direct chat: a
-turn on the Claude Code TUI token source or the Codex app-server transport, on
-the local machine. A message with images, or one that starts with `/` or `!`
+front of the queue. Every round turn runs on a transport that takes a steer when
+its provider has one, without changing the token source: a Claude Code turn on
+the API token source runs on the Claude Agent SDK, one on the TUI token source
+runs on maestro-p (locally, or on an SSH remote whose maestro-p is current), a
+Codex turn runs on `codex app-server` (locally or over SSH), and Copilot-CLI,
+Hermes, Pi, and Oh My Pi run on their native adapters. The native adapters run on
+this computer only, so those providers are not steerable on an SSH remote. A
+message with images, or one that starts with `/` or `!`
 (including `!autorun` and `!commit`), is not steerable, and a read-only message
 steers only into a read-only round. A message held after a send that may not
 have arrived stays held until you press **Resume**. When a steer is refused, the
 message stays queued and a notice says why.
 
+**Steer Running Turn** (`Opt+Cmd+Enter`, or Quick Actions) steers the draft in
+the room composer, or the newest queued message when the draft is empty. A draft
+the round cannot take is queued instead. **Edit Last Queued Message**
+(`Cmd+Shift+E`) opens the newest queued message for editing, as the pencil on its
+card does.
+
 From the CLI, `maestro-cli group-chat steer <chat> "<message>"` steers new text,
 and `--item <id>` steers a queued message (the ids are in `group-chat status`).
+`maestro-cli group-chat edit <chat> --item <id> "<text>"` replaces a queued
+message's text.
+
+A group chat on a headless host (`maestro-cli host`, with no desktop app) can be
+steered too, with `maestro-cli group-chat steer <chat> "<message>"`. The same
+rules apply, with these differences:
+
+- Only new text can be steered. A headless room has no queue (a send is refused
+  while a round runs), so `--item` and `group-chat edit` are refused with that
+  reason.
+- A Claude Code turn that runs through maestro-p on the host takes a steer. The
+  host refuses any other turn and the CLI prints its reason.
+- When no turn takes the steer, the room says so, and the message is not
+  queued.
+
+## Staged Workflows
+
+Some requests are a sequence: first review, then fix, then publish. Describe the
+order ("have Alice and Bob review, then Carol merges") and the moderator proposes
+a **plan** instead of starting work: a walkthrough, a diagram, and a numbered
+list of stages, each with its agents. Nothing runs until you approve it.
+
+- **Start** the plan with the **Start** button on the strip above the composer,
+  or type `go`.
+- **Change** it by telling the moderator what to change. It answers with a
+  revised plan, which again waits for you.
+- **Drop** it with **Discard**, or type `cancel`.
+
+Once started, the stages run one at a time. The moderator engages only the
+current stage's agents, and the strip shows which stage is running. When a
+stage's agents finish, the moderator hands their results to the next stage. A
+long result is saved to a file in the chat's folder, and the next stage is given
+its path. A stage can also run an agent's Auto Run document. The workflow ends
+when the last stage completes, when a stage fails, or when you press **Cancel**.
+The strip then shows the result until your next message. Press its **X** to
+dismiss it sooner; a dismissed result stays hidden after a restart, and the next
+plan shows its own strip.
+
+A plan made in read-only mode runs read-only. The plan is saved with the chat, so
+quitting Maestro does not lose it: send another message to continue the stage.
+Stopping the room stops the agents but keeps the plan, so you can continue or
+cancel it.
+
+From the CLI, `maestro-cli group-chat workflow <chat>` shows the plan and its
+stages, `--approve` starts it, `--cancel` ends it, and `--dismiss` hides a
+finished run's strip.

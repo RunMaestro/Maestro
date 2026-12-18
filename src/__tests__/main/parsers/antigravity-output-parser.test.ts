@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { AntigravityOutputParser } from '../../../main/parsers/antigravity-output-parser';
+import { AntigravityOutputParser } from '../../../shared/maestro-lib/parsers/antigravity-output-parser';
 import { MAX_PERSISTED_TOOL_OUTPUT_CHARS } from '../../../shared/toolOutput';
 import { initializeOutputParsers } from '../../../main/parsers';
 import { classifyRetryableError } from '../../../shared/retryClassification';
@@ -221,6 +221,73 @@ describe('AntigravityOutputParser', () => {
 		});
 	});
 
+	it('counts a turn once: the steps sum to the result, and only the result reports it', () => {
+		const parser = new AntigravityOutputParser();
+		// Captured from a live `agy` 1.5.20 run (gemini-4-hydrogen-low): two
+		// agent_response steps, then a result whose usage is their exact sum.
+		const lines = [
+			{
+				event: 'step_update',
+				step_update: {
+					conversation_id: 'c',
+					step_index: 1,
+					state: 'DONE',
+					step_type: 'agent_response',
+					usage: {
+						input_tokens: 15017,
+						output_tokens: 121,
+						thinking_tokens: 69,
+						cache_read_tokens: 0,
+						total_tokens: 15138,
+					},
+				},
+			},
+			{
+				event: 'step_update',
+				step_update: {
+					conversation_id: 'c',
+					step_index: 3,
+					state: 'DONE',
+					step_type: 'agent_response',
+					usage: {
+						input_tokens: 2209,
+						output_tokens: 39,
+						thinking_tokens: 37,
+						cache_read_tokens: 12968,
+						total_tokens: 2248,
+					},
+				},
+			},
+			{
+				event: 'result',
+				result: {
+					conversation_id: 'c',
+					status: 'SUCCESS',
+					response: 'Two',
+					usage: {
+						input_tokens: 17226,
+						output_tokens: 160,
+						thinking_tokens: 106,
+						cache_read_tokens: 12968,
+						total_tokens: 17386,
+					},
+				},
+			},
+		];
+
+		const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+		for (const line of lines) {
+			const event = parser.parseJsonObject(line);
+			const usage = event ? parser.extractUsage(event) : null;
+			if (!usage) continue;
+			totals.inputTokens += usage.inputTokens;
+			totals.outputTokens += usage.outputTokens;
+			totals.cacheReadTokens += usage.cacheReadTokens ?? 0;
+		}
+
+		expect(totals).toEqual({ inputTokens: 17226, outputTokens: 160, cacheReadTokens: 12968 });
+	});
+
 	it('leaves contextWindow unset so the configured window drives the meter', () => {
 		const parser = new AntigravityOutputParser();
 
@@ -269,6 +336,110 @@ describe('AntigravityOutputParser', () => {
 		expect(error).toEqual(
 			expect.objectContaining({ type: 'rate_limited', agentId: 'antigravity', recoverable: true })
 		);
+	});
+
+	// The lines of a stopped agy 1.5.25 turn: run_command streams ACTIVE and never
+	// settles, then the interrupted result ends the run.
+	const runningCommand = (conversationId: string, stepIndex: number) => ({
+		event: 'step_update',
+		step_update: {
+			conversation_id: conversationId,
+			step_index: stepIndex,
+			state: 'ACTIVE',
+			step_type: 'tool',
+			tool_name: 'run_command',
+			tool_info: { name: 'run_command', parameters: { CommandLine: 'sleep 41' } },
+		},
+	});
+	const interruptedResult = (conversationId: string) => ({
+		event: 'result',
+		result: {
+			conversation_id: conversationId,
+			status: 'ERROR',
+			response: '',
+			error: 'interrupted',
+			num_turns: 1,
+			finished_reason: 'interrupted',
+		},
+	});
+
+	it('settles a tool step a failed result left running as failed, with the error', () => {
+		const parser = new AntigravityOutputParser();
+		parser.parseJsonObject(runningCommand('conv-stop', 2));
+
+		const event = parser.parseJsonObject(interruptedResult('conv-stop'));
+
+		expect(event?.type).toBe('error');
+		expect(event?.toolResultBlocks).toEqual([
+			{
+				toolName: 'run_command',
+				toolCallId: 'conv-stop:2',
+				toolState: { status: 'failed', input: { CommandLine: 'sleep 41' }, output: 'interrupted' },
+			},
+		]);
+		// StdoutHandler can parse the same result line twice; both parses settle it.
+		expect(parser.parseJsonObject(interruptedResult('conv-stop'))?.toolResultBlocks).toHaveLength(
+			1
+		);
+	});
+
+	it('settles nothing for a tool step that settled itself, a successful result, or an earlier turn', () => {
+		const parser = new AntigravityOutputParser();
+		parser.parseJsonObject(runningCommand('conv-a', 2));
+		parser.parseJsonObject({
+			event: 'step_update',
+			step_update: {
+				conversation_id: 'conv-a',
+				step_index: 2,
+				state: 'DONE',
+				step_type: 'tool',
+				tool_info: { name: 'run_command', output: 'ok' },
+			},
+		});
+		expect(parser.parseJsonObject(interruptedResult('conv-a'))?.toolResultBlocks).toBeUndefined();
+
+		parser.parseJsonObject(runningCommand('conv-b', 2));
+		const success = parser.parseJsonObject({
+			event: 'result',
+			result: { conversation_id: 'conv-b', status: 'SUCCESS', response: 'done' },
+		});
+		expect(success?.toolResultBlocks).toBeUndefined();
+
+		// The next turn in conv-b starts fresh: the step left over from the last turn
+		// is not settled by this turn's failure.
+		parser.parseJsonObject({
+			event: 'step_update',
+			step_update: {
+				conversation_id: 'conv-b',
+				step_index: 3,
+				state: 'DONE',
+				step_type: 'user_input',
+			},
+		});
+		expect(parser.parseJsonObject(interruptedResult('conv-b'))?.toolResultBlocks).toBeUndefined();
+	});
+
+	it("names agy's interrupted result and stderr line as an interrupted run", () => {
+		const parser = new AntigravityOutputParser();
+		const expected = {
+			type: 'agent_crashed',
+			message: 'Antigravity was interrupted before it finished. Please send your message again.',
+			recoverable: true,
+		};
+
+		expect(parser.detectErrorFromParsed(interruptedResult('conv-kill'))).toEqual(
+			expect.objectContaining(expected)
+		);
+		expect(parser.detectErrorFromExit(1, 'error: interrupted\n', '')).toEqual(
+			expect.objectContaining(expected)
+		);
+		// Prose that mentions an interruption is not agy's own interrupted line.
+		expect(
+			parser.detectErrorFromParsed({
+				event: 'result',
+				result: { status: 'ERROR', error: 'the request was interrupted by the server' },
+			})
+		).toEqual(expect.objectContaining({ type: 'unknown' }));
 	});
 
 	it('does not report an error for a successful result', () => {
@@ -522,7 +693,7 @@ describe('AntigravityOutputParser with the conversation store', () => {
 		expect(parser.parseJsonObject(result)?.usage).toEqual(expected);
 	});
 
-	it('falls back to the last model call when the result carries no usage', () => {
+	it('reports the turn usage from the steps when the result carries none', () => {
 		const { parser } = parserWith({});
 		parser.parseJsonObject(
 			step({
@@ -546,10 +717,87 @@ describe('AntigravityOutputParser with the conversation store', () => {
 			outputTokens: 40,
 			cacheReadTokens: 300,
 			reasoningTokens: 12,
+			absoluteUsage: {
+				inputTokens: 900,
+				outputTokens: 40,
+				cacheReadInputTokens: 300,
+				cacheCreationInputTokens: 0,
+				reasoningTokens: 12,
+			},
 		};
 		expect(parser.parseJsonObject(result)?.usage).toEqual(expected);
 		// Read, never consumed: a second parse of the same line agrees.
 		expect(parser.parseJsonObject(result)?.usage).toEqual(expected);
+	});
+
+	// Captured agy 1.5.16 numbers. On a resumed turn (`--conversation`) the
+	// result reports the whole conversation's running total (`num_turns: 3`,
+	// 18586 = 14058 + 2276 + 2252), while the step reports this turn alone.
+	// Counting the result re-added every earlier turn to the session totals.
+	it('counts only the resumed turn, not the cumulative result total', () => {
+		const { parser } = parserWith({});
+		parser.parseJsonObject(
+			step({
+				step_index: 7,
+				state: 'DONE',
+				step_type: 'agent_response',
+				usage: { input_tokens: 2252, output_tokens: 1, cache_read_tokens: 12242 },
+			})
+		);
+		const usage = parser.parseJsonObject({
+			event: 'result',
+			result: {
+				conversation_id: CONV,
+				status: 'SUCCESS',
+				response: 'again',
+				num_turns: 3,
+				usage: { input_tokens: 18586, output_tokens: 7, cache_read_tokens: 24251 },
+			},
+		})?.usage;
+		expect(usage).toMatchObject({ inputTokens: 2252, outputTokens: 1, cacheReadTokens: 12242 });
+	});
+
+	it('reports no usage for a resumed turn whose steps reported none', () => {
+		const { parser } = parserWith({});
+		const usage = parser.parseJsonObject({
+			event: 'result',
+			result: {
+				conversation_id: CONV,
+				status: 'ERROR',
+				error: 'quota exhausted',
+				num_turns: 4,
+				usage: { input_tokens: 18586, output_tokens: 7 },
+			},
+		})?.usage;
+		// The cumulative total is not this turn's usage; nothing is better than a re-count.
+		expect(usage).toBeUndefined();
+	});
+
+	it('starts a fresh tally for the next turn in the same conversation', () => {
+		const { parser } = parserWith({});
+		const turn = (index: number, input: number, numTurns: number) => {
+			parser.parseJsonObject(
+				step({
+					step_index: index,
+					state: 'DONE',
+					step_type: 'agent_response',
+					usage: { input_tokens: input, output_tokens: 1 },
+				})
+			);
+			return parser.parseJsonObject({
+				event: 'result',
+				result: {
+					conversation_id: CONV,
+					status: 'SUCCESS',
+					response: 'ok',
+					num_turns: numTurns,
+					usage: { input_tokens: 999999, output_tokens: 9 },
+				},
+			})?.usage;
+		};
+		expect(turn(1, 14058, 2)?.inputTokens).toBe(14058);
+		// The first turn's step must not be summed into the second.
+		expect(turn(4, 2276, 3)?.inputTokens).toBe(2276);
 	});
 
 	it('reads an answer step once, on its first delta, so thinking precedes the text', () => {

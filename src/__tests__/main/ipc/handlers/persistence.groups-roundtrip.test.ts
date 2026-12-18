@@ -62,6 +62,7 @@ vi.mock('../../../../main/utils/sentry', () => ({
 
 vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 	broadcastBridgeEvent: vi.fn(),
+	onBridgeConnectedClientsChanged: vi.fn(() => () => {}),
 }));
 
 import {
@@ -126,6 +127,9 @@ const EVERY_DEFAULT: Required<GroupAgentDefaults> = {
 	peerAgents: [{ sessionId: 'agent-docs', read: true, write: false, description: 'Docs owner' }],
 	groupPeerAccess: { read: true, write: false },
 	worktreePeerAccess: { read: false, write: false },
+	allPeerAccess: { read: true, write: true },
+	leadPeerAccess: { read: true, write: false },
+	subLeadPeerAccess: { read: false, write: true },
 	// SSH
 	sessionSshRemoteConfig: {
 		enabled: true,
@@ -173,15 +177,21 @@ describe('groups persistence round trip (Group Settings)', () => {
 		// The settings and sessions handlers are registered and never called here.
 		const settingsStore = { get: vi.fn(), set: vi.fn(), store: {} };
 		const sessionsStore = { get: vi.fn().mockReturnValue([]), set: vi.fn(), path: '' };
+		const groupsStore = openGroupsStore();
 		registerPersistenceHandlers({
 			settingsStore: settingsStore as unknown as Store<MaestroSettings>,
 			sessionsStore: sessionsStore as unknown as Store<SessionsData>,
-			groupsStore: openGroupsStore(),
+			groupsStore,
 			getWebServer: () => null,
 			flushSessionWrites: vi.fn().mockResolvedValue(undefined),
 		});
 		return {
-			setAll: (groups) => handlers.get('groups:setAll')!({}, groups) as Promise<boolean>,
+			setAll: (groups) =>
+				handlers.get('groups:setAll')!(
+					{},
+					groups,
+					groupsStore.get('groups', [])
+				) as Promise<boolean>,
 			getAll: () => handlers.get('groups:getAll')!({}) as Promise<Group[]>,
 		};
 	}

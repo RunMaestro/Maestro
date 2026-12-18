@@ -13,15 +13,19 @@ import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-
 import { isCueRunSkipped, type CueRunResult } from '../../../shared/cue/contracts';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
+import { isCueStartFailureReason, isUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
 import { SessionsTable } from './SessionsTable';
 import { ActiveRunsList } from './ActiveRunsList';
 import { CueDashboardStats } from './CueDashboardStats';
+import { CueStatusBanner } from './shared';
 
 export interface CueDashboardProps {
 	theme: Theme;
 	loading: boolean;
 	error: string | null;
 	graphError: string | null;
+	/** Set while another Maestro process holds the engine lease. */
+	leaseBlockedReason: string | null;
 	onRetry: () => void;
 	sessions: CueSessionStatus[];
 	activeRuns: CueRunResult[];
@@ -55,6 +59,7 @@ export function CueDashboard({
 	loading,
 	error,
 	graphError,
+	leaseBlockedReason,
 	onRetry,
 	sessions,
 	activeRuns,
@@ -137,6 +142,8 @@ export function CueDashboard({
 		return ids.size;
 	}, [dashboardPipelines]);
 
+	const isStartFailure = Boolean(leaseBlockedReason && isCueStartFailureReason(leaseBlockedReason));
+
 	if (loading) {
 		return (
 			<div className="text-center py-12 text-sm" style={{ color: theme.colors.textDim }}>
@@ -148,24 +155,44 @@ export function CueDashboard({
 	return (
 		<>
 			{(error || graphError) && (
-				<div
-					className="flex items-center gap-2 px-3 py-2 rounded-md text-xs"
-					style={{
-						backgroundColor: `${theme.colors.error}15`,
-						border: `1px solid ${theme.colors.error}40`,
-						color: theme.colors.error,
-					}}
+				<CueStatusBanner
+					theme={theme}
+					tone="error"
+					icon={<AlertTriangle className="w-3.5 h-3.5" />}
+					action={
+						<button
+							onClick={onRetry}
+							className="px-2 py-0.5 rounded text-xs hover:opacity-80"
+							style={{ color: theme.colors.textMain }}
+						>
+							Retry
+						</button>
+					}
 				>
-					<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-					<span className="flex-1">{error || graphError}</span>
-					<button
-						onClick={onRetry}
-						className="px-2 py-0.5 rounded text-xs hover:opacity-80"
-						style={{ color: theme.colors.textMain }}
-					>
-						Retry
-					</button>
-				</div>
+					{error || graphError}
+				</CueStatusBanner>
+			)}
+
+			{/* Cue is on, but the engine is idle. Without this the dashboard looks
+			    identical to a healthy idle one: nothing running, no reason given.
+			    Another process owning the engine is not an error - this app takes
+			    over on its own once the other one quits - so it reads as a warning.
+			    A database that would not open never clears by itself, so it reads
+			    as an error and promises nothing. */}
+			{leaseBlockedReason && (
+				<CueStatusBanner
+					theme={theme}
+					tone={isStartFailure ? 'error' : 'warning'}
+					icon={<AlertTriangle className="w-3.5 h-3.5" />}
+					className="select-text"
+					testId="cue-lease-blocked-notice"
+				>
+					{isStartFailure
+						? `${leaseBlockedReason}.`
+						: isUnreadableLeaseReason(leaseBlockedReason)
+							? leaseBlockedReason
+							: `${leaseBlockedReason}. This window will take over automatically when that process stops.`}
+				</CueStatusBanner>
 			)}
 
 			{/* Top-row stats */}
@@ -231,7 +258,7 @@ export function CueDashboard({
 					{activeRuns.length > 0 && (
 						<span
 							className="px-1.5 py-0.5 rounded-full text-2xs font-bold"
-							style={{ backgroundColor: CUE_COLOR, color: '#fff' }}
+							style={{ backgroundColor: CUE_COLOR, color: theme.colors.accentForeground }}
 						>
 							{activeRuns.length}
 						</span>

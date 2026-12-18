@@ -3,19 +3,24 @@
  * `shared/uiSurfaces.ts`). This is the renderer end of `maestro-cli open`,
  * and the single place that knows how a surface id becomes a modal-store call.
  *
- * Everything routes through `getModalActions()`, so a surface opened from the
+ * Everything routes through `useModalStore`, so a surface opened from the
  * CLI lands in exactly the state a hotkey or command-palette entry would
  * produce - including the modal layer stack and Escape handling.
  */
 
+import { useHostedAgentSettingsStore } from '../stores/hostedAgentSettingsStore';
+import { openRandomDidYouKnowTip } from '../services/didYouKnow';
+import { openLastAutoRunProgramme } from '../services/autoRunProgramme';
 import type { CueModalData, ModalId } from '../stores/modalStore';
-import { getModalActions, useModalStore } from '../stores/modalStore';
+import { useModalStore } from '../stores/modalStore';
 import { canUseSketchBook } from './sketchBookAvailability';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
 import { useThroughputGaugeStore } from '../stores/throughputGaugeStore';
+import { useCrewStore, type CrewModalTab } from '../stores/crewStore';
+import { useOmpWorkbenchStore } from '../stores/ompWorkbenchStore';
 import { notifyToast, useNotificationStore } from '../stores/notificationStore';
 import { openAgentSettings } from '../services/agentNavigation';
 import {
@@ -24,8 +29,10 @@ import {
 	uiSurfaceRefusal,
 	type OpenUiSurfaceRequest,
 } from '../../shared/uiSurfaces';
-import type { AgentSettingsTabId } from '../../shared/agentSettingsTabs';
+import type { AgentSettingsTabId, GroupSettingsTabId } from '../../shared/agentSettingsTabs';
+import { isLogSourceId } from '../../shared/logSources';
 import { isWebDesktop } from './runtimeContext';
+import { isPromptLinksEnabled, openPromptLinks } from '../services/promptLinks';
 import type { SettingsTab, UsageDashboardViewMode } from '../types';
 
 export interface OpenUiSurfaceResult {
@@ -61,9 +68,17 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 	);
 	if (refusal) return { ok: false, error: refusal };
 
-	const actions = getModalActions();
+	const { openModal } = useModalStore.getState();
 
 	switch (surface.id) {
+		case 'did-you-know':
+			openRandomDidYouKnowTip();
+			return { ok: true };
+		case 'auto-run-programme':
+			// The modal needs a run; the service finds the newest one, or says
+			// there is none.
+			void openLastAutoRunProgramme();
+			return { ok: true };
 		case 'notification-center': {
 			// Switched off, there is no inbox to open. Say so rather than opening
 			// nothing, and never flip the setting on the user's behalf.
@@ -77,11 +92,49 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 			return { ok: true };
 		}
 		case 'settings':
-			actions.openSettings(tab ? (tab.id as SettingsTab) : undefined, undefined, subTab?.id);
+			openModal('settings', {
+				tab: tab ? (tab.id as SettingsTab) : undefined,
+				subTab: subTab?.id,
+			});
 			return { ok: true };
+		case 'crew': {
+			const crewStore = useCrewStore.getState();
+			const rawPersona = request.params?.persona;
+			const persona =
+				typeof rawPersona === 'string' && rawPersona.trim().length > 0
+					? rawPersona.trim().toLowerCase()
+					: undefined;
+			const targetTab: CrewModalTab | null = tab
+				? (tab.id as CrewModalTab)
+				: persona
+					? 'roster'
+					: null;
+			if (targetTab) {
+				crewStore.setActiveTab(targetTab);
+			}
+			if (persona) {
+				// CodeRabbit I33: explicit local persona deep-link clears hosted-peer mode
+				// before loading the local dossier (preserve peer selection when no persona is given).
+				if (crewStore.selectedPeerId !== null) {
+					void crewStore.selectFederationPeer(null);
+				}
+				// CodeRabbit I34: update selectedPersonaId and dossierModalPersonaId atomically
+				// and trigger a single loadDossier() fetch so opening over a non-roster tab
+				// (e.g. `--tab stage --persona rainmaker`) never launches two competing fetches.
+				const openFloatingDossier = Boolean(targetTab && targetTab !== 'roster');
+				useCrewStore.setState({
+					selectedPersonaId: persona,
+					dossierModalPersonaId: openFloatingDossier ? persona : null,
+				});
+				void useCrewStore.getState().loadDossier(persona);
+			}
+			openModal('crewHq');
+			return { ok: true };
+		}
 		case 'cue':
-			if (tab) actions.openCueModalWithTab(tab.id as NonNullable<CueModalData['initialTab']>);
-			else actions.setCueModalOpen(true);
+			if (tab)
+				openModal('cueModal', { initialTab: tab.id as NonNullable<CueModalData['initialTab']> });
+			else openModal('cueModal');
 			return { ok: true };
 		case 'usage-dashboard':
 			// The dashboard reads its initial tab from the UI store on mount, so
@@ -89,7 +142,7 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 			if (tab) {
 				useUIStore.getState().setUsageDashboardViewMode(tab.id as UsageDashboardViewMode);
 			}
-			actions.setUsageDashboardOpen(true);
+			openModal('usageDashboard');
 			return { ok: true };
 		case 'quick-chat': {
 			// A separate window owned by the main process, and only the Electron
@@ -105,8 +158,41 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 			// never moves focus, so the user keeps typing where they were.
 			useThroughputGaugeStore.getState().show();
 			return { ok: true };
+		case 'add-hosted-agent':
+			useModalStore
+				.getState()
+				.openModal('newInstance', { duplicatingSessionId: null, presetSource: 'host' });
+			return { ok: true };
+		case 'omp-background-jobs':
+			useOmpWorkbenchStore.getState().setBgJobsOpen(true);
+			return { ok: true };
+		case 'omp-stack-switcher':
+			useOmpWorkbenchStore.getState().setStackPopoverOpen(true);
+			return { ok: true };
+		case 'omp-session-tree':
+			useOmpWorkbenchStore.getState().setTreeModalOpen(true);
+			return { ok: true };
+		case 'omp-scratchpad-launcher':
+			useOmpWorkbenchStore.getState().setScratchpadLauncherOpen(true);
+			return { ok: true };
+		case 'federation-conflicts':
+			// Not a modalStore modal: the conflicts live with the settings sync's own store.
+			useHostedAgentSettingsStore.getState().setConflictsOpen(true);
+			return { ok: true };
+		case 'prompt-links':
+			// Desktop only: the bridge refuses every promptLinks:* channel.
+			if (!isPromptLinksEnabled()) {
+				return { ok: false, error: 'Prompt Links is available only in the desktop app' };
+			}
+			// Same entry point as the hotkey: the create form starts on the active agent.
+			openPromptLinks();
+			return { ok: true };
 		case 'quick-actions':
-			actions.setQuickActionOpen(true, 'main');
+			openModal('quickAction', { initialMode: 'main' });
+			return { ok: true };
+		case 'agent-switcher':
+			// Cmd+O: the palette's modal, opened on its agent list.
+			openModal('quickAction', { initialMode: 'agents' });
 			return { ok: true };
 		case 'feedback': {
 			// Same as the Feedback button: a parked draft is restored, not replaced
@@ -119,7 +205,10 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 		case 'group-settings':
 			// The registry refuses this surface without a group, so one is here.
 			if (!target.group) return { ok: false, error: `${surface.label} opens on one group.` };
-			actions.openGroupSettings(target.group);
+			openModal('groupSettings', {
+				groupId: target.group,
+				...(tab ? { tab: tab.id as GroupSettingsTabId } : {}),
+			});
 			return { ok: true };
 		case 'agent-settings': {
 			// The registry refuses this surface without an agent, so one is here.
@@ -131,11 +220,17 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 			openAgentSettings(session, tab ? { tab: tab.id as AgentSettingsTabId } : {});
 			return { ok: true };
 		}
+		case 'logs':
+			openModal('logViewer', tab && isLogSourceId(tab.id) ? { source: tab.id } : {});
+			return { ok: true };
 		case 'delegation-graph':
 			// A group that is gone by now is not refused here: the graph falls
 			// back to every agent, the same as a scope whose group is deleted
 			// while it is open.
-			actions.openDelegationGraph(target.group);
+			openModal(
+				'delegationGraph',
+				target.group ? { scope: { kind: 'group', groupId: target.group } } : undefined
+			);
 			return { ok: true };
 		case 'sketch-books':
 			// The Encore check above passes in the browser build too, but the

@@ -23,7 +23,7 @@ import {
 	type LocalModelEndpoint,
 } from '../../../../../shared/local-models/endpoints';
 import { tasksUsingEndpoint } from '../../../../../shared/local-models/tasks';
-import { formatSize } from '../../../../../shared/formatters';
+import { formatContextWindow, formatCount, formatSize } from '../../../../../shared/formatters';
 import type { EndpointModelsState, LocalModelEndpointsState } from '../../../../hooks/localModels';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
@@ -47,7 +47,7 @@ type OpenForm = { mode: 'add' } | { mode: 'edit'; id: string } | null;
 
 export function LocalModelsEndpointsSection({ theme, state }: LocalModelsEndpointsSectionProps) {
 	const assignments = useSettingsStore((s) => s.localModelAssignments);
-	const utilitySource = useSettingsStore((s) => s.utilitySource);
+	const modelMap = useSettingsStore((s) => s.modelMap);
 	const [form, setForm] = useState<OpenForm>(null);
 	const [confirmingRemove, setConfirmingRemove] = useState<string | null>(null);
 	const [offerError, setOfferError] = useState<string | null>(null);
@@ -63,13 +63,13 @@ export function LocalModelsEndpointsSection({ theme, state }: LocalModelsEndpoin
 
 	const handleRemove = useCallback(
 		(id: string) => {
-			if (tasksUsingEndpoint(assignments, id, utilitySource).length > 0) {
+			if (tasksUsingEndpoint(assignments, id, modelMap).length > 0) {
 				setConfirmingRemove(id);
 				return;
 			}
 			remove(id);
 		},
-		[assignments, remove, utilitySource]
+		[assignments, remove, modelMap]
 	);
 
 	const addOffer = useCallback(
@@ -182,7 +182,7 @@ export function LocalModelsEndpointsSection({ theme, state }: LocalModelsEndpoin
 						<RemoveInUseWarning
 							theme={theme}
 							subjectName={endpoint.name}
-							taskLabels={tasksUsingEndpoint(assignments, endpoint.id, utilitySource).map(
+							taskLabels={tasksUsingEndpoint(assignments, endpoint.id, modelMap).map(
 								(task) => task.label
 							)}
 							recovery="add it again"
@@ -377,6 +377,15 @@ function EndpointModelList({
 					{model.id}
 					{model.sizeBytes !== undefined && (
 						<span className="opacity-70"> {formatSize(model.sizeBytes)}</span>
+					)}
+					{model.contextTokens !== undefined && (
+						<span
+							className="opacity-70"
+							title={`Holds up to ${formatCount(model.contextTokens)} tokens of context`}
+						>
+							{' '}
+							{formatContextWindow(model.contextTokens)} context
+						</span>
 					)}
 				</span>
 			))}

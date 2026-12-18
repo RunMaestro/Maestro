@@ -1,11 +1,21 @@
 import type React from 'react';
-import type { AdditionalDirectory, AgentConfig, Session, ToolType, Theme } from '../../types';
+import type {
+	AdditionalDirectory,
+	AgentConfig,
+	AITab,
+	Session,
+	ToolType,
+	Theme,
+} from '../../types';
+import type { CodexAccountAccess, CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
 import type { CodexTransport } from '../../../shared/codexTransport';
 import type { RunOnSourceTarget } from '../../../shared/local-models/run-on';
 import type { TierTargetAgent, TierTargets } from '../../../shared/modelTiers';
 import type { PeerGrants } from '../../../shared/peerAgents';
 import type { GroupDefaultsCreateExtras } from '../../../shared/groupAgentDefaults';
+import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import type { ProviderRefreshDebugInfo } from '../../../shared/detectedProviders';
 
 // Maximum character length for nudge message and new session message
 export const NUDGE_MESSAGE_MAX_LENGTH = 1000;
@@ -20,17 +30,8 @@ export const NEW_SESSION_MESSAGE_MAX_LENGTH = 5000;
  */
 export const SUPPORTED_AGENTS: readonly string[] = PICKABLE_AGENT_IDS;
 
-export interface AgentDebugInfo {
-	agentId: string;
-	available: boolean;
-	path: string | null;
-	binaryName: string;
-	envPath: string;
-	homeDir: string;
-	platform: string;
-	whichCommand: string;
-	error: string | null;
-}
+/** Why a refreshed provider is still missing (`agents:refresh`); one shape with `maestro-cli list providers`. */
+export type AgentDebugInfo = ProviderRefreshDebugInfo;
 
 export interface SessionSshRemoteConfig {
 	enabled: boolean;
@@ -62,8 +63,12 @@ export type AgentSeed = Partial<
 		| 'projectRoot'
 		| 'additionalDirectories'
 		| 'peerAgents'
+		| 'peerDescription'
 		| 'groupPeerAccess'
 		| 'worktreePeerAccess'
+		| 'subLeadPeerAccess'
+		| 'leadPeerAccess'
+		| 'allPeerAccess'
 		| 'nudgeMessage'
 		| 'newSessionMessage'
 		| 'customPath'
@@ -79,6 +84,8 @@ export type AgentSeed = Partial<
 		| 'retryOnAvailabilityErrors'
 		| 'retryOnTokenExhaustion'
 		| 'codexAutoResetOnExhaustion'
+		| 'cyberAccessProgram'
+		| 'harnessControlMode'
 		| 'codexTransport'
 		| 'gatewayUrl'
 		| 'runOn'
@@ -116,18 +123,25 @@ export interface NewInstanceModalProps {
 		codexTransport?: CodexTransport,
 		/** Local Models gateway URL, already validated; `undefined` sets none. */
 		gatewayUrl?: string,
-		/** Run on target, already validated; `undefined` means the provider's model. */
+		/** Model source, already validated; `undefined` means the provider's model. */
 		runOn?: RunOnSourceTarget,
 		/** Peer Agents: the explicit rows and the two grants. An absent field means that source is off. */
 		peerGrants?: PeerGrants,
 		/** Group defaults the create form has no control for; stamped onto the new agent. */
-		seedExtras?: GroupDefaultsCreateExtras
+		seedExtras?: GroupDefaultsCreateExtras,
+		harnessControlMode?: HarnessControlMode,
+		/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
+		permissionMode?: AITab['permissionMode'],
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => void;
 	theme: Theme;
 	existingSessions: Session[];
 	sourceSession?: Session; // Optional session to duplicate from
 	presetGroupId?: string | null; // Group to place the new agent in (ignored when duplicating - duplicate inherits source's group)
 	presetWorkingDir?: string | null; // Working directory to seed, plus a default name from its basename (ignored when duplicating - duplicate inherits source's cwd)
+	presetSshRemoteId?: string | null; // SSH remote presetWorkingDir is on (ignored when duplicating)
+	targetStationRemoteId?: string | null; // Connected Federation Station to create the new agent on (ignored when duplicating)
 }
 
 export interface EditAgentModalProps {
@@ -164,7 +178,7 @@ export interface EditAgentModalProps {
 		codexTransport?: CodexTransport,
 		/** Local Models gateway URL, already validated; `undefined` clears it. */
 		gatewayUrl?: string,
-		/** Run on target, already validated; `undefined` means the provider's model. */
+		/** Model source, already validated; `undefined` means the provider's model. */
 		runOn?: RunOnSourceTarget,
 		/** Tier targets, already validated; `undefined` means no tier is set on the agent. */
 		tierTargets?: TierTargets,
@@ -175,11 +189,80 @@ export interface EditAgentModalProps {
 		migrationPlanId?: string,
 		projectResourcesIntoRepo?: boolean,
 		/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
-		convertProviderHistory?: boolean
+		convertProviderHistory?: boolean,
+		harnessControlMode?: HarnessControlMode,
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => void | Promise<void>;
 	theme: Theme;
 	session: Session | null;
 	existingSessions: Session[];
+}
+
+/** The arguments `EditAgentModalProps.onSave` is called with, in order. */
+export type EditAgentSaveArgs = Parameters<EditAgentModalProps['onSave']>;
+
+/**
+ * The name of every `onSave` argument, in its position. Its length must equal the signature's, so
+ * a new argument does not compile until it is named here, and every reader of the arguments by
+ * name (`readEditAgentSaveArgs()`) sees it.
+ */
+export const EDIT_AGENT_SAVE_ARG_NAMES = [
+	'sessionId',
+	'name',
+	'toolType',
+	'nudgeMessage',
+	'newSessionMessage',
+	'customPath',
+	'customArgs',
+	'customEnvVars',
+	'customModel',
+	'customEffort',
+	'customContextWindow',
+	'sessionSshRemoteConfig',
+	'enableMaestroP',
+	'maestroPPath',
+	'maestroPMode',
+	'retryOnAvailabilityErrors',
+	'retryOnTokenExhaustion',
+	'additionalDirectories',
+	'contextWindowSource',
+	'customEnvVarsDisabled',
+	'workingDirectory',
+	'codexAutoResetOnExhaustion',
+	'codexTransport',
+	'gatewayUrl',
+	'runOn',
+	'tierTargets',
+	'peerGrants',
+	'acceptTranslationLimitations',
+	'selectedUserResources',
+	'migrationPlanId',
+	'projectResourcesIntoRepo',
+	'convertProviderHistory',
+	'harnessControlMode',
+	'cyberAccessProgram',
+] as const satisfies { readonly length: Required<EditAgentSaveArgs>['length'] };
+
+type SaveArgNames = typeof EDIT_AGENT_SAVE_ARG_NAMES;
+
+/** One `onSave` argument's name. */
+export type EditAgentSaveArgName = SaveArgNames[number];
+
+/** The `onSave` arguments by name, each with the type of its position. */
+export type EditAgentSaveFields = {
+	[Index in keyof SaveArgNames & `${number}` as SaveArgNames[Index]]:
+		| Required<EditAgentSaveArgs>[Index & keyof Required<EditAgentSaveArgs>]
+		| undefined;
+};
+
+/** The `onSave` arguments by name, so a reader never counts positions. */
+export function readEditAgentSaveArgs(args: EditAgentSaveArgs): EditAgentSaveFields {
+	const fields: Record<string, unknown> = {};
+	EDIT_AGENT_SAVE_ARG_NAMES.forEach((name, index) => {
+		fields[name] = args[index];
+	});
+	return fields as EditAgentSaveFields;
 }
 
 export interface RemotePathValidationState {
@@ -205,7 +288,6 @@ export interface NudgeMessageFieldProps {
 export interface RemotePathStatusProps {
 	theme: Theme;
 	validation: RemotePathValidationState;
-	remoteHost?: string;
 }
 
 export interface AgentPickerGridProps {
@@ -249,6 +331,8 @@ export interface AgentPickerGridProps {
 	onEnvVarValueChange: (agentId: string, key: string, value: string) => void;
 	onEnvVarRemove: (agentId: string, key: string) => void;
 	onEnvVarAdd: (agentId: string) => void;
+	/** Replace an agent's variables whole (Advanced `.env` mode). */
+	onEnvVarsReplace: (agentId: string, vars: Record<string, string>) => void;
 	onConfigChange: (agentId: string, key: string, value: any) => void;
 	onConfigBlur: (agentId: string, key: string, value: any) => void;
 	onRefreshModels: (agentId: string) => void;
@@ -260,14 +344,28 @@ export interface AgentPickerGridProps {
 	/** Codex automatic usage resets, per agent id. Defaults off when absent. */
 	codexAutoResetByAgent?: Record<string, boolean>;
 	onCodexAutoResetChange?: (agentId: string, value: boolean) => void;
-	/** Codex transport, per agent id. Defaults to `exec` when absent. */
-	codexTransportByAgent?: Record<string, CodexTransport>;
+	/** Codex transport, per agent id. Absent means the default (app-server). */
+	codexTransportByAgent?: Partial<Record<string, CodexTransport>>;
 	onCodexTransportChange?: (agentId: string, value: CodexTransport) => void;
 	/**
 	 * Leave env vars out of each provider's settings panel. The tabbed New Agent
 	 * form edits them in its Provider panel instead.
 	 */
 	hideEnvVars?: boolean;
+	/**
+	 * Leave the model options (model, effort, context window) out of each
+	 * provider's settings panel. The tabbed New Agent form draws the selected
+	 * provider's on its Models tab instead.
+	 */
+	hideModelOptions?: boolean;
 	/** Offer Auto in each provider's model field (`AgentConfigPanelProps.autoModelFor`). */
 	autoModelFor?: Pick<TierTargetAgent, 'tierTargets' | 'runOn'>;
+	/** Native protocol mode, per agent id. Defaults to current. */
+	harnessControlModeByAgent?: Record<string, HarnessControlMode>;
+	onHarnessControlModeChange?: (agentId: string, value: HarnessControlMode) => void;
+	/** Codex Daybreak program, per agent id. `''` / absent is Off. */
+	cyberAccessProgramByAgent?: Record<string, CodexCyberAccessProgram | ''>;
+	onCyberAccessProgramChange?: (agentId: string, value: CodexCyberAccessProgram | '') => void;
+	/** The Codex account's model access list (Daybreak compatibility), for the codex row. */
+	codexModelAccess?: CodexAccountAccess | null;
 }

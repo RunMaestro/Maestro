@@ -19,9 +19,10 @@ import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { useActiveSession } from '../../../hooks/session/useActiveSession';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { useComposerInputStore, selectAiComposerValue } from '../../../stores/composerInputStore';
-import { getModalActions } from '../../../stores/modalStore';
-import { FORCED_PARALLEL_SEND_EVENT, HOLD_SEND_EVENT } from '../../../hooks/input/useInputKeyDown';
+import { useModalStore } from '../../../stores/modalStore';
+import { FORCED_PARALLEL_SEND_EVENT, requestHoldSend } from '../../../hooks/input/useInputKeyDown';
 import { requestSteerSend } from '../../../services/chatSteering';
+import { hostedTargetOf } from '../../../services/hostedTurns';
 import { openAgentSettings } from '../../../services/agentNavigation';
 import { openUrl } from '../../../utils/openUrl';
 import {
@@ -72,6 +73,7 @@ export const SendMenuPopover = memo(function SendMenuPopover({
 	const session = useActiveSession();
 	const draftText = useComposerInputStore(selectAiComposerValue);
 	const forcedParallelEnabled = useSettingsStore((s) => s.forcedParallelExecution);
+	const hostingOn = useSettingsStore((s) => s.federationHostedAgents);
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const enterToSendAI = useSettingsStore((s) => s.enterToSendAI);
 	const sendButtonMenu = useSettingsStore((s) => s.sendButtonMenu);
@@ -82,9 +84,16 @@ export const SendMenuPopover = memo(function SendMenuPopover({
 	const model = useMemo(
 		() =>
 			session
-				? buildSendMenuModel(session, { text: draftText, imageCount }, { forcedParallelEnabled })
+				? buildSendMenuModel(
+						session,
+						{ text: draftText, imageCount },
+						{
+							forcedParallelEnabled,
+							hosted: hostingOn === true && hostedTargetOf(session) !== undefined,
+						}
+					)
 				: null,
-		[session, draftText, imageCount, forcedParallelEnabled]
+		[session, draftText, imageCount, forcedParallelEnabled, hostingOn]
 	);
 
 	useClickOutside([popoverRef, anchorRef] as React.RefObject<HTMLElement | null>[], onClose, true, {
@@ -130,7 +139,9 @@ export const SendMenuPopover = memo(function SendMenuPopover({
 		if (!row.enabled) {
 			if (row.opensSetting) {
 				onClose();
-				getModalActions().openSettings('general', FORCED_PARALLEL_SETTING_ID);
+				useModalStore
+					.getState()
+					.openModal('settings', { tab: 'general', settingId: FORCED_PARALLEL_SETTING_ID });
 			}
 			return;
 		}
@@ -143,7 +154,7 @@ export const SendMenuPopover = memo(function SendMenuPopover({
 				window.dispatchEvent(new CustomEvent(FORCED_PARALLEL_SEND_EVENT));
 				return;
 			case 'hold':
-				window.dispatchEvent(new CustomEvent(HOLD_SEND_EVENT));
+				requestHoldSend();
 				return;
 			case 'steer':
 				requestSteerSend();
@@ -188,12 +199,20 @@ export const SendMenuPopover = memo(function SendMenuPopover({
 			>
 				<span
 					className="inline-block w-1.5 h-1.5 rounded-full"
-					style={{ backgroundColor: theme.colors.warning }}
+					style={{
+						backgroundColor: model.agentWorking ? theme.colors.warning : theme.colors.success,
+					}}
 				/>
-				{model.activeTabWorking ? 'This tab is working' : 'Another tab is working'}
+				{model.activeTabWorking
+					? 'This tab is working'
+					: model.agentWorking
+						? 'Another tab is working'
+						: 'Agent is idle'}
 			</div>
 			{model.rows.map((row, index) => {
-				const { label, icon: Icon } = ROW_META[row.action];
+				const { label: rowLabel, icon: Icon } = ROW_META[row.action];
+				// With nothing running, the plain send starts at once: it is a Send, not a Queue.
+				const label = row.action === 'queue' && !model.agentWorking ? 'Send' : rowLabel;
 				const keys = shortcutFor[row.action];
 				const isDefault = row.action === 'queue';
 				const live = row.enabled || row.opensSetting;
@@ -340,9 +359,8 @@ export const SendMenuPopover = memo(function SendMenuPopover({
 					/>
 				</div>
 				<p className="text-xs-plus leading-snug mt-1.5" style={{ color: theme.colors.textDim }}>
-					{sendButtonMenu
-						? 'Off: a click sends at once. Turn it back on in Settings > General, or ask your agent.'
-						: 'A click now sends at once. Turn this back on in Settings > General, or ask your agent.'}
+					Right-click, or a long-press on a touch screen, always shows this menu. A tap always
+					sends.
 				</p>
 			</div>
 		</div>,

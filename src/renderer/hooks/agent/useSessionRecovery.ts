@@ -25,7 +25,8 @@ import {
 import type { ProcessInputOptions } from '../input/useInputProcessing';
 import { useCallback, useState } from 'react';
 import type { LogEntry } from '../../types';
-import { useSessionStore, updateSessionWith } from '../../stores/sessionStore';
+import { getSessionById, updateAiTab } from '../../stores/sessionStore';
+import { getSessionDisplayName } from '../../utils/sessionHelpers';
 import { contextGroomingService, buildContextTransferPrompt } from '../../services/contextGroomer';
 import { extractTabContext } from '../../utils/contextExtractor';
 import { logger } from '../../utils/logger';
@@ -47,10 +48,6 @@ export interface UseSessionRecoveryResult {
 	startRecovery: (opts: StartRecoveryOptions) => Promise<void>;
 	isRecovering: boolean;
 	recoveryError: string | null;
-}
-
-function getSessionDisplayName(name?: string, projectRoot?: string): string {
-	return name || projectRoot?.split('/').pop() || 'Unnamed Session';
 }
 
 function formatLogsAsConversation(logs: LogEntry[]): string {
@@ -79,7 +76,7 @@ export function useSessionRecovery(deps: UseSessionRecoveryDeps): UseSessionReco
 			setRecoveryError(null);
 
 			try {
-				const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+				const session = getSessionById(sessionId);
 				if (!session) throw new Error('Session not found in store');
 				const tab = session.aiTabs.find((t) => t.id === tabId);
 				if (!tab) throw new Error('Tab not found in session');
@@ -92,7 +89,7 @@ export function useSessionRecovery(deps: UseSessionRecoveryDeps): UseSessionReco
 
 				const sourceContext = extractTabContext(
 					recoveryTab!,
-					getSessionDisplayName(session.name, session.projectRoot),
+					getSessionDisplayName(session),
 					recoverySession
 				);
 
@@ -138,19 +135,11 @@ ${conversationText}
 ---`
 					: undefined;
 
-				if (
-					!useSessionStore
-						.getState()
-						.sessions.find((s) => s.id === sessionId)
-						?.aiTabs.some((t) => t.id === tabId)
-				)
+				if (!getSessionById(sessionId)?.aiTabs.some((t) => t.id === tabId))
 					throw new Error('Recovery tab was closed');
 
 				if (pendingMergedContext) {
-					updateSessionWith(sessionId, (s) => ({
-						...s,
-						aiTabs: s.aiTabs.map((t) => (t.id === tabId ? { ...t, pendingMergedContext } : t)),
-					}));
+					updateAiTab(sessionId, tabId, (t) => ({ ...t, pendingMergedContext }));
 				}
 
 				// Defer one tick so the store update flushes before processInput reads it.
@@ -158,12 +147,7 @@ ${conversationText}
 
 				// Pin session/tab from recovery start - the user may have switched focus
 				// during grooming.
-				if (
-					!useSessionStore
-						.getState()
-						.sessions.find((s) => s.id === sessionId)
-						?.aiTabs.some((t) => t.id === tabId)
-				)
+				if (!getSessionById(sessionId)?.aiTabs.some((t) => t.id === tabId))
 					throw new Error('Recovery tab was closed');
 				deps.processInputRef.current(lastUserPrompt, { sessionId, tabId, turnSettings });
 			} catch (err) {

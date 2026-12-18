@@ -34,6 +34,7 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 	}),
 }));
 vi.mock('../../../cli/services/storage', () => storage);
+vi.mock('../../../cli/services/local-model-settings', () => storage);
 
 import {
 	CLI_ROUTE_BRIDGE_GRACE_MS,
@@ -134,7 +135,7 @@ describe('resolveCliAutoTurn', () => {
 				prompt: 'p',
 				route,
 			})
-		).rejects.toThrow('Run on target');
+		).rejects.toThrow('model source');
 		expect(route).not.toHaveBeenCalled();
 	});
 

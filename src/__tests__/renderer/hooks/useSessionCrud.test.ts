@@ -16,10 +16,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import { useDebouncedPersistence } from '../../../renderer/hooks/utils/useDebouncedPersistence';
-vi.mock('../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
+import {
+	archiveConversation,
+	deleteConversationRecord,
+	unarchiveConversation,
+} from '../../../renderer/services/studioProviderSwitch';
 
 // ============================================================================
 // Mocks
@@ -54,106 +56,60 @@ vi.mock('../../../renderer/services/groupDefaultsPublish', () => ({
 	applySeededTokenProxy: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock('../../../renderer/services/agentGateway', () => ({
+	applyDefaultAgentTokenProxy: vi.fn().mockResolvedValue(undefined),
+}));
+
 // ============================================================================
 // Imports (after mocks)
 // ============================================================================
 
 import { useSessionCrud } from '../../../renderer/hooks/session/useSessionCrud';
 import { applySeededTokenProxy } from '../../../renderer/services/groupDefaultsPublish';
+import { applyDefaultAgentTokenProxy } from '../../../renderer/services/agentGateway';
 import type { UseSessionCrudDeps } from '../../../renderer/hooks/session/useSessionCrud';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
-import { useModalStore, getModalActions } from '../../../renderer/stores/modalStore';
+import { useModalStore } from '../../../renderer/stores/modalStore';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 import { gitService } from '../../../renderer/services/git';
 import { validateNewSession } from '../../../renderer/utils/sessionValidation';
-import type { Session } from '../../../renderer/types';
-
-// ============================================================================
-// Window mock
-// ============================================================================
-
-const mockMaestro = {
-	agents: {
-		get: vi.fn().mockResolvedValue({ id: 'claude-code', name: 'Claude Code', command: 'claude' }),
-	},
-	stats: {
-		recordSessionCreated: vi.fn(),
-	},
-	process: {
-		kill: vi.fn().mockResolvedValue(undefined),
-	},
-	playbooks: {
-		deleteAll: vi.fn().mockResolvedValue(undefined),
-	},
-	claude: {
-		updateSessionName: vi.fn().mockResolvedValue(undefined),
-	},
-	agentSessions: {
-		setSessionName: vi.fn().mockResolvedValue(undefined),
-	},
-};
-
-(window as any).maestro = mockMaestro;
+import type { AITab, Session } from '../../../renderer/types';
+import { getAgentDefinition } from '../../../shared/maestro-lib/providers/definitions';
+import { getAgentCapabilities } from '../../../shared/maestro-lib/providers/capabilities';
+import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
+import { resetStores } from '../../helpers/resetStores';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 
 // ============================================================================
 // Helpers
 // ============================================================================
 
+const mockMaestro = {
+	agents: { get: vi.mocked(window.maestro.agents.get) },
+	stats: { recordSessionCreated: vi.mocked(window.maestro.stats.recordSessionCreated) },
+	process: { kill: vi.mocked(window.maestro.process.kill) },
+	playbooks: { deleteAll: vi.mocked(window.maestro.playbooks.deleteAll) },
+	claude: { updateSessionName: vi.mocked(window.maestro.claude.updateSessionName) },
+	agentSessions: { setSessionName: vi.mocked(window.maestro.agentSessions.setSessionName) },
+};
+
 function createSession(overrides: Partial<Session> = {}): Session {
-	return {
+	return createMockSession({
 		id: 'sess-1',
-		name: 'Test Session',
-		toolType: 'claude-code' as any,
-		state: 'idle',
-		cwd: '/test/project',
-		fullPath: '/test/project',
-		projectRoot: '/test/project',
-		isGitRepo: false,
-		aiLogs: [],
-		shellLogs: [],
-		workLog: [],
-		contextUsage: 0,
-		inputMode: 'ai',
-		aiPid: 0,
-		terminalPid: 0,
 		port: 3001,
-		isLive: false,
-		changedFiles: [],
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
 		fileTreeAutoRefreshInterval: 180,
 		shellCwd: '/test/project',
 		aiCommandHistory: [],
 		shellCommandHistory: [],
-		executionQueue: [],
-		activeTimeMs: 0,
-		aiTabs: [
-			{
-				id: 'tab-1',
-				agentSessionId: null,
-				name: null,
-				starred: false,
-				logs: [],
-				inputValue: '',
-				stagedImages: [],
-				createdAt: Date.now(),
-				state: 'idle',
-				saveToHistory: false,
-				showThinking: false,
-			},
-		],
+		aiTabs: [createMockAITab({ saveToHistory: false, showThinking: false })],
 		activeTabId: 'tab-1',
-		closedTabHistory: [],
-		filePreviewTabs: [],
-		activeFileTabId: null,
 		unifiedTabOrder: [{ type: 'ai' as const, id: 'tab-1' }],
-		unifiedClosedTabHistory: [],
 		autoRunFolderPath: '/test/project/.maestro/playbooks',
 		...overrides,
-	} as Session;
+	});
 }
 
 function createDeps(overrides: Partial<UseSessionCrudDeps> = {}): UseSessionCrudDeps {
@@ -174,6 +130,11 @@ function createDeps(overrides: Partial<UseSessionCrudDeps> = {}): UseSessionCrud
 beforeEach(() => {
 	idCounter = 0;
 	vi.clearAllMocks();
+	mockMaestro.agents.get.mockResolvedValue({
+		id: 'claude-code',
+		name: 'Claude Code',
+		command: 'claude',
+	} as never);
 
 	// Reset stores
 	useSessionStore.setState({
@@ -226,6 +187,20 @@ describe('useSessionCrud', () => {
 	// createNewSession
 	// ========================================================================
 	describe('createNewSession', () => {
+		it('finishes applying the saved proxy default before activating the new agent', async () => {
+			const deps = createDeps();
+			const { result } = renderHook(() => useSessionCrud(deps));
+			vi.mocked(applyDefaultAgentTokenProxy).mockImplementationOnce(async (id) => {
+				expect(useSessionStore.getState().sessions.some((s) => s.id === id)).toBe(true);
+				expect(useSessionStore.getState().activeSessionId).not.toBe(id);
+			});
+			await act(async () => {
+				await result.current.createNewSession('claude-code', '/test/project', 'Proxy default');
+			});
+			const id = useSessionStore.getState().sessions[0].id;
+			expect(applyDefaultAgentTokenProxy).toHaveBeenCalledWith(id);
+			expect(useSessionStore.getState().activeSessionId).toBe(id);
+		});
 		it('publishes a newly created agent behind an in-flight save while another agent keeps streaming', async () => {
 			vi.useFakeTimers();
 			web = true;
@@ -625,11 +600,10 @@ describe('useSessionCrud', () => {
 			expect(session.terminalTabs).toHaveLength(0);
 		});
 
-		// `exec` is the default, so only the app-server opt-in is stored. Writing
-		// `exec` onto every new agent would be noise in every session record.
+		// An explicit choice is stored as given. An unset choice stays unset (= the default).
 		it.each([
 			['app-server', 'app-server'],
-			['exec', undefined],
+			['exec', 'exec'],
 			[undefined, undefined],
 		] as const)('stores codexTransport %s as %s', async (chosen, stored) => {
 			mockMaestro.agents.get.mockResolvedValueOnce({
@@ -648,8 +622,428 @@ describe('useSessionCrud', () => {
 			await act(async () => {
 				await create(...args);
 			});
+			const sessions = useSessionStore.getState().sessions;
+			expect(sessions).toHaveLength(1);
+			expect(sessions[0].codexTransport).toBe(stored);
+		});
+		describe('Grok creation consumer', () => {
+			// permissionMode is the last (28th) positional argument, after the
+			// gateway, Run on, peer grants, group seed and harness control mode.
+			const PERMISSION_MODE_ARG = 27;
+			beforeEach(() => {
+				resetStores(useSessionStore, useSettingsStore, useUIStore);
+				vi.useFakeTimers();
+			});
 
-			expect(useSessionStore.getState().sessions[0].codexTransport).toBe(stored);
+			afterEach(() => {
+				vi.clearAllTimers();
+				vi.useRealTimers();
+				resetStores(useSessionStore, useSettingsStore, useUIStore);
+			});
+
+			it.each<{
+				account: string;
+				env: Session['customEnvVars'];
+				model: string | undefined;
+				effort: string | undefined;
+				storedEffort: string | undefined;
+				remote: boolean;
+			}>([
+				{
+					account: 'a',
+					env: { GROK_HOME: '/synthetic/account-a', GROK_AUTH_PATH: '' },
+					model: 'grok-4.5',
+					effort: 'high',
+					storedEffort: 'high',
+					remote: false,
+				},
+				{
+					account: 'b',
+					env: { GROK_HOME: '/synthetic/account-b', GROK_AUTH_PATH: '' },
+					model: 'grok-composer-2.5-fast',
+					effort: ' low ',
+					storedEffort: 'low',
+					remote: true,
+				},
+				{
+					account: 'inherited',
+					env: undefined,
+					model: undefined,
+					effort: undefined,
+					storedEffort: undefined,
+					remote: false,
+				},
+				{
+					account: 'empty',
+					env: {},
+					model: undefined,
+					effort: '   ',
+					storedEffort: undefined,
+					remote: true,
+				},
+			])(
+				'creates account $account with the selected configuration and ordinary tab defaults',
+				async ({ account, env, model, effort, storedEffort, remote }) => {
+					mockMaestro.agents.get.mockResolvedValueOnce({
+						...getAgentDefinition('grok'),
+						capabilities: getAgentCapabilities('grok'),
+					});
+					useSettingsStore.setState({ defaultSaveToHistory: true, defaultShowThinking: 'on' });
+					const cwd = remote ? '/remote/project' : '/test/project';
+					const ssh = remote
+						? { enabled: true, remoteId: 'remote-1', workingDirOverride: '/remote/selected' }
+						: undefined;
+					const before = structuredClone({ env, ssh });
+					const deps = createDeps();
+					const { result } = renderHook(() => useSessionCrud(deps));
+					await act(async () => {
+						await result.current.createNewSession(
+							'grok',
+							cwd,
+							`Grok ${account}`,
+							'Project guidance',
+							'Start here',
+							'/synthetic/Grok CLI/grok',
+							'--max-turns 2',
+							env,
+							model,
+							undefined,
+							undefined,
+							ssh,
+							effort
+						);
+						vi.runAllTimers();
+					});
+
+					const { sessions, activeSessionId } = useSessionStore.getState();
+					expect(sessions).toHaveLength(1);
+					const created = sessions[0];
+					expect(mockMaestro.agents.get).toHaveBeenCalledExactlyOnceWith('grok');
+					expect(created).toMatchObject({
+						toolType: 'grok',
+						cwd,
+						fullPath: cwd,
+						projectRoot: cwd,
+						shellCwd: cwd,
+						customPath: '/synthetic/Grok CLI/grok',
+						customArgs: '--max-turns 2',
+						nudgeMessage: 'Project guidance',
+						newSessionMessage: 'Start here',
+						state: 'idle',
+						aiPid: 0,
+						aiLogs: [],
+						executionQueue: [],
+					});
+					expect(created.customEnvVars).toEqual(env);
+					expect(created.customModel).toBe(model);
+					expect(created.customEffort).toBe(storedEffort);
+					expect(created.sessionSshRemoteConfig).toEqual(ssh);
+					expect(created.sshRemoteId).toBeUndefined();
+					expect(created.agentSessionId).toBeUndefined();
+					expect(created.aiTabs).toHaveLength(1);
+					const tab = created.aiTabs[0];
+					expect(tab).toMatchObject({
+						agentSessionId: null,
+						state: 'idle',
+						logs: [],
+						inputValue: '',
+						stagedImages: [],
+						saveToHistory: true,
+						showThinking: 'on',
+					});
+					expect(tab.nativeSessionBinding).toBeUndefined();
+					expect(tab.providerSessions).toBeUndefined();
+					expect(tab.permissionMode).toBeUndefined();
+					expect(tab.readOnlyMode).toBeUndefined();
+					expect(resolveTabPermissionMode(tab)).toBe('full');
+					expect(tab.id).not.toBe(created.id);
+					expect(activeSessionId).toBe(created.id);
+					expect(created.activeTabId).toBe(tab.id);
+					expect(created.unifiedTabOrder).toEqual([{ type: 'ai', id: tab.id }]);
+					expect(validateNewSession).toHaveBeenCalledExactlyOnceWith(
+						`Grok ${account}`,
+						cwd,
+						'grok',
+						[],
+						remote ? 'remote-1' : null
+					);
+					if (remote) expect(gitService.isRepo).not.toHaveBeenCalled();
+					else expect(gitService.isRepo).toHaveBeenCalledExactlyOnceWith(cwd);
+					expect(mockMaestro.stats.recordSessionCreated).toHaveBeenCalledExactlyOnceWith(
+						expect.objectContaining({
+							sessionId: created.id,
+							agentType: 'grok',
+							projectPath: cwd,
+							isRemote: remote,
+						})
+					);
+					expect(deps.flushSessionPersistence).toHaveBeenCalled();
+					expect(notifyToast).not.toHaveBeenCalled();
+					expect({ env, ssh }).toEqual(before);
+				}
+			);
+
+			it.each<{
+				account: string;
+				env: Session['customEnvVars'];
+				explicit: boolean;
+				selection: Partial<AITab>;
+				permission: 'full' | 'readonly';
+				remote: boolean;
+			}>([
+				{
+					account: 'a',
+					env: { GROK_HOME: '/synthetic/account-a' },
+					explicit: false,
+					selection: { readOnlyMode: true },
+					permission: 'readonly',
+					remote: false,
+				},
+				{
+					account: 'b',
+					env: { GROK_HOME: '/synthetic/account-b' },
+					explicit: true,
+					selection: { permissionMode: 'full', readOnlyMode: true },
+					permission: 'full',
+					remote: true,
+				},
+				{
+					account: 'empty',
+					env: {},
+					explicit: false,
+					selection: { permissionMode: 'readonly', readOnlyMode: false },
+					permission: 'readonly',
+					remote: true,
+				},
+				{
+					account: 'inherited',
+					env: undefined,
+					explicit: true,
+					selection: { readOnlyMode: false },
+					permission: 'full',
+					remote: false,
+				},
+			])(
+				'duplicates account $account with $permission permissions and fresh conversation identity',
+				async ({ account, env, explicit, selection, permission, remote }) => {
+					mockMaestro.agents.get.mockResolvedValueOnce({
+						...getAgentDefinition('grok'),
+						capabilities: getAgentCapabilities('grok'),
+					});
+					const source = createSession({
+						id: `source-${account}`,
+						toolType: 'grok',
+						agentSessionId: 'same-native-id',
+						customPath: '/synthetic/Grok CLI/grok',
+						customArgs: '--max-turns 2',
+						customEnvVars: env,
+						customModel: explicit ? 'grok-4.5' : undefined,
+						customEffort: explicit ? 'high' : undefined,
+						cwd: remote ? '/remote/project' : '/test/project',
+						sessionSshRemoteConfig: remote
+							? { enabled: true, remoteId: 'remote-1', workingDirOverride: '/remote/selected' }
+							: undefined,
+					});
+					source.aiTabs[0] = {
+						...source.aiTabs[0],
+						...selection,
+						agentSessionId: 'same-native-id',
+						nativeSessionBinding: { version: 1, state: 'unknown', reason: 'legacy' },
+						providerSessions: { codex: { agentSessionId: 'parked-native' } },
+						logs: [{ id: 'source-log', timestamp: 1, source: 'user', text: 'Source only' }],
+						inputValue: 'Unsent source draft',
+						stagedImages: ['source-image'],
+					};
+					const other = createSession({
+						id: 'other-account',
+						toolType: 'grok',
+						agentSessionId: 'same-native-id',
+						customEnvVars: {
+							GROK_HOME: account === 'a' ? '/synthetic/account-b' : '/synthetic/account-a',
+						},
+					});
+					const before = structuredClone([source, other]);
+					useSessionStore.setState({ sessions: [source, other], activeSessionId: source.id });
+					const deps = createDeps();
+					const { result } = renderHook(() => useSessionCrud(deps));
+					// The dialog suite proves the handoff; exercise its actual consumer here.
+					const args: Parameters<typeof result.current.createNewSession> = [
+						'grok',
+						source.cwd,
+						'Grok copy',
+						undefined,
+						undefined,
+						source.customPath,
+						source.customArgs,
+						source.customEnvVars,
+						source.customModel,
+						undefined,
+						undefined,
+						source.sessionSshRemoteConfig,
+						source.customEffort,
+					];
+					args[PERMISSION_MODE_ARG] = resolveTabPermissionMode(source.aiTabs[0]);
+					await act(async () => {
+						await result.current.createNewSession(...args);
+						vi.runAllTimers();
+					});
+
+					const { sessions, activeSessionId } = useSessionStore.getState();
+					expect(sessions).toHaveLength(3);
+					expect(sessions.slice(0, 2)).toEqual(before);
+					expect([source, other]).toEqual(before);
+					const child = sessions[2];
+					expect(child).toMatchObject({
+						toolType: 'grok',
+						cwd: source.cwd,
+						state: 'idle',
+						aiPid: 0,
+						aiLogs: [],
+						executionQueue: [],
+					});
+					expect(child.customPath).toBe(source.customPath);
+					expect(child.customArgs).toBe(source.customArgs);
+					expect(child.customEnvVars).toEqual(env);
+					expect(child.customModel).toBe(source.customModel);
+					expect(child.customEffort).toBe(source.customEffort);
+					expect(child.sessionSshRemoteConfig).toEqual(source.sessionSshRemoteConfig);
+					expect(child.agentSessionId).toBeUndefined();
+					expect([source.id, other.id]).not.toContain(child.id);
+					expect(child.aiTabs).toHaveLength(1);
+					const tab = child.aiTabs[0];
+					expect(tab).toMatchObject({
+						permissionMode: permission,
+						readOnlyMode: permission === 'readonly',
+						agentSessionId: null,
+						state: 'idle',
+						logs: [],
+						inputValue: '',
+						stagedImages: [],
+					});
+					expect(tab.nativeSessionBinding).toBeUndefined();
+					expect(tab.providerSessions).toBeUndefined();
+					expect(tab.usageStats).toBeUndefined();
+					expect([source.activeTabId, other.activeTabId, child.id]).not.toContain(tab.id);
+					expect(child.activeTabId).toBe(tab.id);
+					expect(child.unifiedTabOrder).toEqual([{ type: 'ai', id: tab.id }]);
+					expect(activeSessionId).toBe(child.id);
+					expect(deps.flushSessionPersistence).toHaveBeenCalled();
+					expect(notifyToast).not.toHaveBeenCalled();
+				}
+			);
+
+			it.each([
+				{
+					mode: 'standard' as const,
+					readOnly: true,
+					capabilities: {
+						...getAgentCapabilities('grok'),
+						supportsStandardPermissionMode: false,
+					},
+					label: 'Standard',
+				},
+				{
+					mode: 'readonly' as const,
+					readOnly: false,
+					capabilities: { ...getAgentCapabilities('grok'), supportsReadOnlyMode: false },
+					label: 'Read-Only',
+				},
+				{ mode: undefined, readOnly: true, capabilities: undefined, label: 'Read-Only' },
+			])(
+				'refuses unsupported $mode / legacy read-only $readOnly without creating a full-access agent',
+				async ({ mode, readOnly, capabilities, label }) => {
+					mockMaestro.agents.get.mockResolvedValueOnce({
+						...getAgentDefinition('grok'),
+						capabilities,
+					});
+					const source = createSession({ toolType: 'grok', agentSessionId: 'original-native' });
+					source.aiTabs[0] = { ...source.aiTabs[0], permissionMode: mode, readOnlyMode: readOnly };
+					const before = structuredClone(source);
+					useSessionStore.setState({ sessions: [source], activeSessionId: source.id });
+					useUIStore.setState({ activeFocus: 'sidebar' });
+					const deps = createDeps();
+					const { result } = renderHook(() => useSessionCrud(deps));
+					const args: Parameters<typeof result.current.createNewSession> = [
+						'grok',
+						source.cwd,
+						'Refused copy',
+					];
+					args[PERMISSION_MODE_ARG] = resolveTabPermissionMode(source.aiTabs[0]);
+					await act(async () => {
+						await result.current.createNewSession(...args);
+						vi.runAllTimers();
+					});
+
+					expect(useSessionStore.getState().sessions).toEqual([before]);
+					expect(source).toEqual(before);
+					expect(useSessionStore.getState().activeSessionId).toBe(source.id);
+					expect(useUIStore.getState().activeFocus).toBe('sidebar');
+					expect(mockMaestro.agents.get).toHaveBeenCalledExactlyOnceWith('grok');
+					expect(notifyToast).toHaveBeenCalledExactlyOnceWith({
+						type: 'error',
+						title: 'Agent Creation Failed',
+						message: `Grok CLI does not support ${label} permissions in Maestro. Choose a supported permission mode before creating this agent.`,
+					});
+					expect(validateNewSession).not.toHaveBeenCalled();
+					expect(gitService.isRepo).not.toHaveBeenCalled();
+					expect(gitService.getBranches).not.toHaveBeenCalled();
+					expect(gitService.getTags).not.toHaveBeenCalled();
+					expect(mockMaestro.stats.recordSessionCreated).not.toHaveBeenCalled();
+					expect(deps.flushSessionPersistence).not.toHaveBeenCalled();
+					expect(deps.inputRef.current?.focus).not.toHaveBeenCalled();
+					expect(idCounter).toBe(0);
+				}
+			);
+
+			it('accepts a Standard Grok agent now that the ACP route is declared', async () => {
+				mockMaestro.agents.get.mockResolvedValueOnce({
+					...getAgentDefinition('grok'),
+					capabilities: getAgentCapabilities('grok'),
+				});
+				const { result } = renderHook(() => useSessionCrud(createDeps()));
+				const args: Parameters<typeof result.current.createNewSession> = [
+					'grok',
+					'/test/project',
+					'Standard Grok',
+				];
+				args[PERMISSION_MODE_ARG] = 'standard';
+				await act(async () => {
+					await result.current.createNewSession(...args);
+					vi.runAllTimers();
+				});
+				expect(notifyToast).not.toHaveBeenCalled();
+				expect(useSessionStore.getState().sessions).toHaveLength(1);
+				expect(useSessionStore.getState().sessions[0].toolType).toBe('grok');
+				expect(useSessionStore.getState().sessions[0].aiTabs[0]).toMatchObject({
+					permissionMode: 'standard',
+					readOnlyMode: false,
+				});
+			});
+
+			it('retains Standard permissions for a capable comparator', async () => {
+				mockMaestro.agents.get.mockResolvedValueOnce({
+					...getAgentDefinition('claude-code'),
+					capabilities: getAgentCapabilities('claude-code'),
+				});
+				const { result } = renderHook(() => useSessionCrud(createDeps()));
+				const args: Parameters<typeof result.current.createNewSession> = [
+					'claude-code',
+					'/test/project',
+					'Standard Claude',
+				];
+				args[PERMISSION_MODE_ARG] = 'standard';
+				await act(async () => {
+					await result.current.createNewSession(...args);
+					vi.runAllTimers();
+				});
+				expect(useSessionStore.getState().sessions).toHaveLength(1);
+				expect(useSessionStore.getState().sessions[0].aiTabs[0]).toMatchObject({
+					permissionMode: 'standard',
+					readOnlyMode: false,
+					agentSessionId: null,
+				});
+				expect(notifyToast).not.toHaveBeenCalled();
+			});
 		});
 
 		// The New Agent Models tab's gateway. The token proxy mode is not set at
@@ -675,7 +1069,7 @@ describe('useSessionCrud', () => {
 			expect(session.tokenProxyMode).toBeUndefined();
 		});
 
-		// The New Agent Models tab's Run on target. Absent means the provider's
+		// The New Agent Models tab's model source. Absent means the provider's
 		// own model, which is how every agent created before it reads.
 		it.each([
 			[{ type: 'source', endpointId: 'ep-ollama', model: 'qwen3:latest', contextTokens: 40960 }],
@@ -720,11 +1114,13 @@ describe('useSessionCrud', () => {
 				];
 				const session = await createWith({
 					peerAgents,
+					peerDescription: 'Builds labs',
 					groupPeerAccess: { read: true, write: false },
 					worktreePeerAccess: { read: true, write: true },
 				});
 
 				expect(session.peerAgents).toEqual(peerAgents);
+				expect(session.peerDescription).toBe('Builds labs');
 				expect(session.groupPeerAccess).toEqual({ read: true, write: false });
 				expect(session.worktreePeerAccess).toEqual({ read: true, write: true });
 			});
@@ -799,6 +1195,7 @@ describe('useSessionCrud', () => {
 			expect(session.tokenProxyMode).toBeUndefined();
 			expect(session.backgroundRequests).toBeUndefined();
 			expect(applySeededTokenProxy).toHaveBeenCalledWith(session.id, seedExtras);
+			expect(applyDefaultAgentTokenProxy).not.toHaveBeenCalled();
 		});
 
 		// Every caller but a group-seeded form passes 25 arguments.
@@ -832,6 +1229,22 @@ describe('useSessionCrud', () => {
 			expect(data?.session?.id).toBe('sess-del');
 		});
 
+		it('explains how to remove a station instead of opening the agent removal dialog', () => {
+			const session = createSession({
+				id: 'station-row',
+				liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'remote-1' },
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const { result } = renderHook(() => useSessionCrud(createDeps()));
+
+			act(() => result.current.deleteSession(session.id));
+
+			expect(useModalStore.getState().isOpen('deleteAgent')).toBe(false);
+			expect(notifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({ message: expect.stringContaining('Unlink Station') })
+			);
+		});
+
 		it('does nothing when session not found', () => {
 			useSessionStore.setState({ sessions: [] });
 
@@ -843,6 +1256,184 @@ describe('useSessionCrud', () => {
 			});
 
 			expect(useModalStore.getState().isOpen('deleteAgent')).toBe(false);
+		});
+
+		it('archives an active Studio thread instead of opening the delete agent modal', async () => {
+			const thread = createSession({
+				id: 'thread-1',
+				name: 'Software Folder Sizes 2',
+				sessionKind: 'conversation',
+			});
+			const agent = createSession({ id: 'agent-1', name: 'Main Agent' });
+			useSessionStore.setState({ sessions: [thread, agent], activeSessionId: 'thread-1' });
+
+			const deps = createDeps();
+			const { result } = renderHook(() => useSessionCrud(deps));
+
+			await act(async () => {
+				result.current.deleteSession('thread-1');
+				await Promise.resolve();
+			});
+
+			expect(useModalStore.getState().isOpen('deleteAgent')).toBe(false);
+			expect(deps.showConfirmation).not.toHaveBeenCalled();
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'thread-1');
+			expect(typeof updated?.archivedAt).toBe('number');
+			expect(useSessionStore.getState().activeSessionId).toBe('agent-1');
+		});
+
+		it('uses thread-only confirmation (never deleteAgent modal) when deleting an archived thread', async () => {
+			const archived = createSession({
+				id: 'thread-arch',
+				name: 'Old Thread',
+				sessionKind: 'conversation',
+				archivedAt: 1000,
+			});
+			useSessionStore.setState({ sessions: [archived], activeSessionId: 'thread-arch' });
+
+			const deps = createDeps();
+			const { result } = renderHook(() => useSessionCrud(deps));
+
+			act(() => {
+				result.current.deleteSession('thread-arch');
+			});
+
+			expect(useModalStore.getState().isOpen('deleteAgent')).toBe(false);
+			expect(deps.showConfirmation).toHaveBeenCalledTimes(1);
+			const [message, onConfirm] = (deps.showConfirmation as ReturnType<typeof vi.fn>).mock
+				.calls[0];
+			expect(message).toContain('Permanently delete archived thread "Old Thread"');
+			expect(message).toContain('will not be touched');
+
+			await act(async () => {
+				onConfirm();
+				await Promise.resolve();
+			});
+			expect(useSessionStore.getState().sessions).toHaveLength(0);
+		});
+
+		it('blocks archiving a Studio thread that has worktree children and pauses queued work on archive', async () => {
+			const parentThread = createSession({
+				id: 'thread-parent',
+				name: 'Parent Thread',
+				sessionKind: 'conversation',
+			});
+			const childWorktree = createSession({
+				id: 'wt-child',
+				name: 'Child Worktree',
+				parentSessionId: 'thread-parent',
+			});
+			const queuedThread = createSession({
+				id: 'thread-queued',
+				name: 'Queued Thread',
+				sessionKind: 'conversation',
+				executionQueue: [
+					{
+						id: 'q1',
+						type: 'message',
+						text: 'pending',
+						timestamp: 1,
+						tabId: 'tab-1',
+					} as any,
+				],
+			});
+			useSessionStore.setState({
+				sessions: [parentThread, childWorktree, queuedThread],
+				activeSessionId: 'thread-queued',
+			});
+
+			const deps = createDeps();
+			const { result } = renderHook(() => useSessionCrud(deps));
+
+			await act(async () => {
+				result.current.deleteSession('thread-parent');
+				await Promise.resolve();
+			});
+			expect(
+				useSessionStore.getState().sessions.find((s) => s.id === 'thread-parent')?.archivedAt
+			).toBeUndefined();
+
+			await act(async () => {
+				result.current.deleteSession('thread-queued');
+				await Promise.resolve();
+			});
+			const archivedQueued = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'thread-queued');
+			expect(typeof archivedQueued?.archivedAt).toBe('number');
+			expect(archivedQueued?.executionQueue[0]?.paused).toBe(true);
+		});
+
+		it('rolls back and reports failure when archive, restore, or permanent delete cannot persist to disk', async () => {
+			registerSessionPersistenceFlush(async () => false);
+			try {
+				const active = createSession({
+					id: 'thread-fail-save',
+					name: 'Unsaved Thread',
+					sessionKind: 'conversation',
+					bookmarked: true,
+				});
+				const agent = createSession({ id: 'agent-stay', name: 'Stay Agent' });
+				useSessionStore.setState({
+					sessions: [active, agent],
+					activeSessionId: 'thread-fail-save',
+				});
+
+				const archiveResult = await archiveConversation('thread-fail-save', { silent: true });
+				expect(archiveResult.archived).toBe(false);
+				expect(
+					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-save')?.archivedAt
+				).toBeUndefined();
+				expect(
+					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-save')?.bookmarked
+				).toBe(true);
+				expect(useSessionStore.getState().activeSessionId).toBe('thread-fail-save');
+
+				const archived = createSession({
+					id: 'thread-fail-restore',
+					name: 'Archived Thread',
+					sessionKind: 'conversation',
+					archivedAt: 12345,
+				});
+				useSessionStore.setState({
+					sessions: [archived, agent],
+					activeSessionId: 'agent-stay',
+				});
+
+				expect(await unarchiveConversation('thread-fail-restore', { silent: true })).toBe(false);
+				expect(
+					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-restore')
+						?.archivedAt
+				).toBe(12345);
+				expect(useSessionStore.getState().activeSessionId).toBe('agent-stay');
+
+				expect(await deleteConversationRecord('thread-fail-restore')).toBe(false);
+				expect(
+					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-restore')
+				).toBeDefined();
+
+				// If new work starts while restore is awaiting a failing save, the failed
+				// rollback must NOT re-archive the running thread.
+				let releaseFlush!: (ok: boolean) => void;
+				registerSessionPersistenceFlush(
+					() => new Promise<boolean>((resolve) => (releaseFlush = resolve))
+				);
+				const pendingRestore = unarchiveConversation('thread-fail-restore', { silent: true });
+				useSessionStore
+					.getState()
+					.setSessions((prev) =>
+						prev.map((s) => (s.id === 'thread-fail-restore' ? { ...s, state: 'busy' } : s))
+					);
+				releaseFlush(false);
+				expect(await pendingRestore).toBe(false);
+				const afterRace = useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === 'thread-fail-restore');
+				expect(afterRace?.state).toBe('busy');
+				expect(afterRace?.archivedAt).toBeUndefined();
+			} finally {
+				registerSessionPersistenceFlush(null);
+			}
 		});
 	});
 

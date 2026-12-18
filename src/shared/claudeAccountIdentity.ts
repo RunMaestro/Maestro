@@ -37,6 +37,8 @@ export interface ClaudeAccountIdentity {
 	accountUuid?: string;
 	/** Org display name, e.g. `pedram@smashlabs.com's Organization`. */
 	organizationName?: string;
+	/** Org id, the path segment the reset-grant claim is addressed to. */
+	organizationUuid?: string;
 }
 
 /**
@@ -65,6 +67,9 @@ export function parseClaudeAccountIdentity(raw: unknown): ClaudeAccountIdentity 
 	}
 	if (typeof account.organizationName === 'string' && account.organizationName.length > 0) {
 		identity.organizationName = account.organizationName;
+	}
+	if (typeof account.organizationUuid === 'string' && account.organizationUuid.length > 0) {
+		identity.organizationUuid = account.organizationUuid;
 	}
 
 	return Object.keys(identity).length > 0 ? identity : null;

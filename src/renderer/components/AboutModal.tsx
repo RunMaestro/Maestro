@@ -1,28 +1,29 @@
-import { useRef, useCallback } from 'react';
-import { Wordmark } from './ui/Wordmark';
-import {
-	X,
-	Wand2,
-	ExternalLink,
-	FileCode,
-	BarChart3,
-	Trophy,
-	Globe,
-	Check,
-	BookOpen,
-} from 'lucide-react';
-import { Spinner } from './ui/Spinner';
+import { useRef, useCallback, useMemo, useState } from 'react';
+import { ExternalLink, Github, Trophy, Check, Share2 } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
 import type { Theme, AutoRunStats, MaestroUsageStats, LeaderboardRegistration } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { AchievementCard } from './AchievementCard';
-import { formatTokensCompact } from '../utils/formatters';
-import { formatDurationHuman } from '../../shared/formatters';
-import { Modal } from './ui/Modal';
+import { theatreTimelineHeight } from './AchievementCard/utils/badgeHistory';
+import { TheatreModal } from './ui/TheatreModal';
+import { TheatreButton } from './ui/TheatreButton';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
+import { MAESTRO_LINKS } from './ui/MaestroLinks';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { openUrl } from '../utils/openUrl';
 import { useGlobalAgentStats } from '../hooks/stats/useGlobalAgentStats';
 import { MaestroFlags } from './ui/MaestroFlags';
+import { THEATRE_COLORS } from '../utils/theatrePalette';
+import { AboutHero } from './About/AboutHero';
+import { AboutStatsTicket } from './About/AboutStatsTicket';
+import { ABOUT_WIDTH } from './About/aboutSize';
+import { ABOUT_STACK_PADDING } from './About/aboutLayout';
+import { useAboutLayout } from './About/useAboutLayout';
+import { LeaderboardStandingStrip } from './About/LeaderboardStandingStrip';
+import { longestRunRankLabel } from './About/leaderboardStandingCells';
+import { useLeaderboardStanding } from './About/useLeaderboardStanding';
+import { AchievementSharePreviewModal } from './About/AchievementSharePreviewModal';
+import './About/AboutTheatre.css';
 
 interface AboutModalProps {
 	theme: Theme;
@@ -48,14 +49,11 @@ export function AboutModal({
 }: AboutModalProps) {
 	const { globalStats, loading, isComplete: isStatsComplete } = useGlobalAgentStats();
 	const badgeEscapeHandlerRef = useRef<(() => boolean) | null>(null);
+	const [sharePreviewOpen, setSharePreviewOpen] = useState(false);
 
 	// Use ref to avoid re-registering layer when onClose changes
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
-
-	// formatTokensCompact and formatSize imported from ../utils/formatters
-
-	const formatDuration = formatDurationHuman;
 
 	// Custom escape handler that checks for badge overlay first
 	// Uses refs to avoid dependency changes that would cause infinite loops
@@ -69,268 +67,155 @@ export function AboutModal({
 		onCloseRef.current();
 	}, []);
 
-	// Custom header with Globe and Discord buttons (includes close button)
-	const customHeader = (
-		<div
-			className="p-4 border-b flex items-center justify-between shrink-0"
-			style={{ borderColor: theme.colors.border }}
-		>
-			<div className="flex items-center gap-2">
-				<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
-					About Maestro
-				</h2>
-				<GhostIconButton
-					onClick={() => openUrl(buildMaestroUrl('https://runmaestro.ai'))}
-					title="Visit runmaestro.ai"
-					ariaLabel="Visit runmaestro.ai"
-					color={theme.colors.accent}
-				>
-					<Globe className="w-4 h-4" />
-				</GhostIconButton>
-				<GhostIconButton
-					onClick={() => openUrl(buildMaestroUrl('https://runmaestro.ai/discord'))}
-					title="Join our Discord"
-					ariaLabel="Join our Discord"
-					color={theme.colors.accent}
-				>
-					<svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
-						<path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" />
-					</svg>
-				</GhostIconButton>
-				<GhostIconButton
-					onClick={() => openUrl(buildMaestroUrl('https://docs.runmaestro.ai/'))}
-					title="Documentation"
-					ariaLabel="Documentation"
-					color={theme.colors.accent}
-				>
-					<BookOpen className="w-4 h-4" />
-				</GhostIconButton>
-			</div>
-			<GhostIconButton onClick={onClose} color={theme.colors.textDim} ariaLabel="Close modal">
-				<X className="w-4 h-4" />
-			</GhostIconButton>
-		</div>
+	// The room under the cap goes to the medallion, then to the timeline.
+	const bodyRef = useRef<HTMLDivElement>(null);
+	const stackRef = useRef<HTMLDivElement>(null);
+	const cardRef = useRef<HTMLDivElement>(null);
+	const timelineHeight = useMemo(
+		() => theatreTimelineHeight(autoRunStats.badgeHistory),
+		[autoRunStats.badgeHistory]
 	);
+	const { layout, toggleTimeline } = useAboutLayout(bodyRef, stackRef, cardRef, timelineHeight);
+	const { standing, loading: standingLoading } = useLeaderboardStanding(leaderboardRegistration);
+
+	// The velvet bar leads with the Maestro house links, in gilt.
+	const houseLinks = MAESTRO_LINKS.map(({ id, title, description, url, Icon }) => (
+		<HoverTooltip key={id} label={description} theme={theme}>
+			<GhostIconButton
+				onClick={() => openUrl(buildMaestroUrl(url))}
+				ariaLabel={title}
+				color={THEATRE_COLORS.goldBright}
+			>
+				<Icon className="w-4 h-4" />
+			</GhostIconButton>
+		</HoverTooltip>
+	));
 
 	return (
-		<Modal
-			theme={theme}
-			title="About Maestro"
-			priority={MODAL_PRIORITIES.ABOUT}
-			onClose={handleEscape}
-			// Sized to fit the whole card without scrolling at the default font
-			// scale: 640px keeps the four stat tiles and the two-column statistics
-			// grid on one line each, and 95vh gives the content every pixel the
-			// viewport allows before the scrollbar has to appear.
-			width={640}
-			maxHeight="95vh"
-			customHeader={customHeader}
-			showHeader={true}
-			resizeKey="about"
-			// Below these the achievement tiles and the two-column stats grid start
-			// wrapping into an unreadable mess, so they are the floor.
-			minSize={{ width: 460, height: 420 }}
-		>
-			<div className="space-y-4">
-				{/* Logo and Title */}
-				<div className="flex items-center gap-4">
-					<Wand2 className="w-12 h-12" style={{ color: theme.colors.accent }} />
-					<div>
-						<div className="flex items-baseline gap-2">
-							<Wordmark as="h1" className="text-2xl" style={{ color: theme.colors.textMain }} />
-							<span className="text-xs font-mono" style={{ color: theme.colors.textDim }}>
-								v{__APP_VERSION__}
-								{__COMMIT_HASH__ && ` (${__COMMIT_HASH__})`}
-							</span>
+		<>
+			<TheatreModal
+				theme={theme}
+				title="About Maestro"
+				priority={MODAL_PRIORITIES.ABOUT}
+				onClose={handleEscape}
+				onCloseButton={onClose}
+				width={ABOUT_WIDTH}
+				barLeading={houseLinks}
+				cardRef={cardRef}
+				// A new key for the theatre layout: a size saved for the earlier,
+				// shorter cards would cut the ticket off behind a scrollbar.
+				resizeKey="about-theatre"
+				// The scrolling happens in `.about-body`, which the layout measures.
+				contentClassName="flex flex-col flex-1 min-h-0"
+				// Below these the achievement tiles and the two-column ticket start
+				// wrapping into an unreadable mess, so they are the floor.
+				minSize={{ width: 480, height: 440 }}
+			>
+				<div ref={bodyRef} className="about-body">
+					<AboutHero medallion={layout.medallion} />
+
+					<div
+						ref={stackRef}
+						className="about-stack space-y-3"
+						style={{ padding: ABOUT_STACK_PADDING }}
+					>
+						<AchievementCard
+							variant="theatre"
+							portraitSize={layout.medallion}
+							timelineOpen={layout.timelineOpen}
+							onToggleTimeline={toggleTimeline}
+							theme={theme}
+							autoRunStats={autoRunStats}
+							globalStats={globalStats}
+							usageStats={usageStats}
+							handsOnTimeMs={handsOnTimeMs}
+							leaderboardRegistration={leaderboardRegistration}
+							longestRunNote={longestRunRankLabel(standing?.longestRun)}
+							afterStats={
+								<LeaderboardStandingStrip
+									theme={theme}
+									standing={standing}
+									loading={standingLoading}
+								/>
+							}
+							onEscapeWithBadgeOpen={(handler) => {
+								badgeEscapeHandlerRef.current = handler;
+							}}
+						/>
+
+						<AboutStatsTicket
+							globalStats={globalStats}
+							loading={loading}
+							isComplete={isStatsComplete}
+							handsOnTimeMs={handsOnTimeMs}
+						/>
+
+						{/* The house actions. Three abreast at the default width; they wrap
+						    rather than squeeze their labels when the card is dragged narrow. */}
+						<div
+							className="grid gap-2.5"
+							style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))' }}
+						>
+							<TheatreButton
+								tone="velvet"
+								onClick={() => openUrl('https://github.com/RunMaestro/Maestro')}
+								data-testid="about-github"
+							>
+								<Github className="w-4 h-4" />
+								GitHub
+								<ExternalLink className="w-3.5 h-3.5 opacity-70" />
+							</TheatreButton>
+
+							<TheatreButton
+								tone="velvet"
+								onClick={() => setSharePreviewOpen(true)}
+								data-testid="about-share-card"
+							>
+								<Share2 className="w-4 h-4" />
+								Share Your Card
+							</TheatreButton>
+
+							{onOpenLeaderboardRegistration && (
+								<TheatreButton
+									tone="gold"
+									onClick={onOpenLeaderboardRegistration}
+									data-testid="about-leaderboard"
+									data-registered={isLeaderboardRegistered ? 'true' : undefined}
+								>
+									<Trophy className="w-4 h-4" />
+									{isLeaderboardRegistered ? 'Leaderboard' : 'Join Leaderboard'}
+									{isLeaderboardRegistered ? (
+										<Check className="w-4 h-4" aria-label="Registered" />
+									) : (
+										<ExternalLink className="w-3.5 h-3.5 opacity-70" />
+									)}
+								</TheatreButton>
+							)}
 						</div>
-						<p className="text-xs opacity-70" style={{ color: theme.colors.textDim }}>
-							Agent Orchestration Command Center
-						</p>
+
+						{/* Origin: the line and the flags share one row */}
+						<div className="flex items-center justify-center gap-3 pb-0.5">
+							<span className="theatre-mono about-footer" style={{ color: theme.colors.textDim }}>
+								Born in Austin, TX
+							</span>
+							<MaestroFlags width={34} />
+						</div>
 					</div>
 				</div>
+			</TheatreModal>
 
-				{/* Achievements Section */}
-				<AchievementCard
+			{/* Hung over About as its own framed surface; Escape and the X come back here. */}
+			{sharePreviewOpen && (
+				<AchievementSharePreviewModal
 					theme={theme}
+					onClose={() => setSharePreviewOpen(false)}
 					autoRunStats={autoRunStats}
 					globalStats={globalStats}
 					usageStats={usageStats}
 					handsOnTimeMs={handsOnTimeMs}
 					leaderboardRegistration={leaderboardRegistration}
-					onEscapeWithBadgeOpen={(handler) => {
-						badgeEscapeHandlerRef.current = handler;
-					}}
 				/>
-
-				{/* Global Usage Stats - show loading or stats from all Claude projects */}
-				<div
-					className="p-4 rounded border"
-					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgActivity }}
-				>
-					<div className="flex items-center gap-2 mb-3">
-						<BarChart3 className="w-4 h-4" style={{ color: theme.colors.accent }} />
-						<span className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
-							Global Statistics
-						</span>
-						{!isStatsComplete && <Spinner size={12} color={theme.colors.textDim} />}
-					</div>
-					{loading ? (
-						<div className="flex items-center justify-center py-4 gap-2">
-							<Spinner size={16} color={theme.colors.textDim} />
-							<span className="text-xs" style={{ color: theme.colors.textDim }}>
-								Loading stats...
-							</span>
-						</div>
-					) : globalStats ? (
-						<div className="space-y-3 text-xs">
-							{/* Totals Grid */}
-							<div className="grid grid-cols-2 gap-3">
-								{/* Sessions & Messages */}
-								<div className="flex justify-between">
-									<span style={{ color: theme.colors.textDim }}>Sessions</span>
-									<span className="font-mono font-bold" style={{ color: theme.colors.textMain }}>
-										{formatTokensCompact(globalStats.totalSessions)}
-									</span>
-								</div>
-								<div className="flex justify-between">
-									<span style={{ color: theme.colors.textDim }}>Messages</span>
-									<span className="font-mono font-bold" style={{ color: theme.colors.textMain }}>
-										{formatTokensCompact(globalStats.totalMessages)}
-									</span>
-								</div>
-
-								{/* Tokens */}
-								<div className="flex justify-between">
-									<span style={{ color: theme.colors.textDim }}>Input Tokens</span>
-									<span className="font-mono font-bold" style={{ color: theme.colors.textMain }}>
-										{formatTokensCompact(globalStats.totalInputTokens)}
-									</span>
-								</div>
-								<div className="flex justify-between">
-									<span style={{ color: theme.colors.textDim }}>Output Tokens</span>
-									<span className="font-mono font-bold" style={{ color: theme.colors.textMain }}>
-										{formatTokensCompact(globalStats.totalOutputTokens)}
-									</span>
-								</div>
-
-								{/* Cache Tokens (if any) */}
-								{(globalStats.totalCacheReadTokens > 0 ||
-									globalStats.totalCacheCreationTokens > 0) && (
-									<>
-										<div className="flex justify-between">
-											<span style={{ color: theme.colors.textDim }}>Cache Read</span>
-											<span
-												className="font-mono font-bold"
-												style={{ color: theme.colors.textMain }}
-											>
-												{formatTokensCompact(globalStats.totalCacheReadTokens)}
-											</span>
-										</div>
-										<div className="flex justify-between">
-											<span style={{ color: theme.colors.textDim }}>Cache Creation</span>
-											<span
-												className="font-mono font-bold"
-												style={{ color: theme.colors.textMain }}
-											>
-												{formatTokensCompact(globalStats.totalCacheCreationTokens)}
-											</span>
-										</div>
-									</>
-								)}
-
-								{/* Active Time & Total Cost - show cost only if we have cost data */}
-								{(handsOnTimeMs > 0 || globalStats.hasCostData) && (
-									<div
-										className="flex justify-between col-span-2 pt-2 border-t"
-										style={{ borderColor: theme.colors.border }}
-									>
-										{handsOnTimeMs > 0 && (
-											<span style={{ color: theme.colors.textDim }}>
-												Hands-on Time: {formatDuration(handsOnTimeMs)}
-											</span>
-										)}
-										{!handsOnTimeMs && globalStats.hasCostData && (
-											<span style={{ color: theme.colors.textDim }}>Total Cost</span>
-										)}
-										{globalStats.hasCostData && (
-											<span
-												className={`font-mono font-bold ${!isStatsComplete ? 'animate-pulse' : ''}`}
-												style={{ color: theme.colors.success }}
-											>
-												$
-												{(globalStats.totalCostUsd ?? 0).toLocaleString('en-US', {
-													minimumFractionDigits: 2,
-													maximumFractionDigits: 2,
-												})}
-											</span>
-										)}
-									</div>
-								)}
-							</div>
-						</div>
-					) : (
-						<div className="text-xs text-center py-2" style={{ color: theme.colors.textDim }}>
-							No sessions found
-						</div>
-					)}
-				</div>
-
-				{/* Action Links */}
-				<div className="flex gap-2">
-					{/* Project Link */}
-					<button
-						onClick={() => openUrl('https://github.com/RunMaestro/Maestro')}
-						className="flex-1 flex items-center justify-between p-3 rounded border hover:bg-white/5 transition-colors"
-						style={{ borderColor: theme.colors.border }}
-					>
-						<div className="flex items-center gap-2">
-							<FileCode className="w-4 h-4" style={{ color: theme.colors.accent }} />
-							<span className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								GitHub
-							</span>
-						</div>
-						<ExternalLink className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-					</button>
-
-					{/* Leaderboard Registration */}
-					{onOpenLeaderboardRegistration && (
-						<button
-							onClick={onOpenLeaderboardRegistration}
-							className="flex-1 flex items-center justify-between p-3 rounded border hover:bg-white/5 transition-colors"
-							style={{
-								borderColor: isLeaderboardRegistered ? theme.colors.success : theme.colors.accent,
-								backgroundColor: isLeaderboardRegistered ? `${theme.colors.success}10` : undefined,
-							}}
-						>
-							<div className="flex items-center gap-2">
-								<Trophy
-									className="w-4 h-4"
-									style={{ color: isLeaderboardRegistered ? theme.colors.success : '#FFD700' }}
-								/>
-								<span className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-									{isLeaderboardRegistered ? 'Leaderboard' : 'Join Leaderboard'}
-								</span>
-							</div>
-							{isLeaderboardRegistered ? (
-								<Check className="w-4 h-4" style={{ color: theme.colors.success }} />
-							) : (
-								<ExternalLink className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-							)}
-						</button>
-					)}
-				</div>
-
-				{/* Divider */}
-				<div className="border-t" style={{ borderColor: theme.colors.border }} />
-
-				{/* Origin Section - centered */}
-				<div className="flex flex-col items-center gap-2 py-1">
-					<span className="text-xs" style={{ color: theme.colors.textMain }}>
-						Born in Austin, TX
-					</span>
-					<MaestroFlags width={40} />
-				</div>
-			</div>
-		</Modal>
+			)}
+		</>
 	);
 }

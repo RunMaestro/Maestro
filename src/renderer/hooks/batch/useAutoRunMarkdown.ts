@@ -29,18 +29,31 @@ import { openUrl } from '../../utils/openUrl';
 import { countMarkdownTasks } from './batchUtils';
 import { logger } from '../../utils/logger';
 import { useStableCallback } from '../utils/useStableCallback';
-import {
-	dataviewInlineCodeRenderer,
-	useDataviewEnabled,
-	withDataviewLanguageRenderers,
-	type LanguageRenderers,
-} from '../../components/Markdown/components/dataviewSurface';
+import { useDataviewEnabled } from '../../components/Markdown/components/DataviewDocumentContext';
+import type { LanguageRenderers } from '../../components/Markdown/components/dataviewSurface';
 
-// Module-level so both component maps share one identity per Dataview state.
+type DataviewSurfaceModule = typeof import('../../components/Markdown/components/dataviewSurface');
+let cachedDataviewSurface: DataviewSurfaceModule | null = null;
+let dataviewSurfacePromise: Promise<DataviewSurfaceModule> | null = null;
+
+function loadDataviewSurface(): Promise<DataviewSurfaceModule> {
+	dataviewSurfacePromise ??= import('../../components/Markdown/components/dataviewSurface').then(
+		(mod) => {
+			cachedDataviewSurface = mod;
+			return mod;
+		},
+		(err) => {
+			dataviewSurfacePromise = null;
+			throw err;
+		}
+	);
+	return dataviewSurfacePromise;
+}
+
+// Module-level so both component maps share one identity when Dataview is off.
 const MERMAID_RENDERERS: LanguageRenderers = {
 	mermaid: ({ code, theme: t }) => React.createElement(MermaidRenderer, { chart: code, theme: t }),
 };
-const MERMAID_AND_DATAVIEW_RENDERERS = withDataviewLanguageRenderers(MERMAID_RENDERERS, true);
 
 export interface UseAutoRunMarkdownParams {
 	theme: Theme;
@@ -272,8 +285,33 @@ export function useAutoRunMarkdown({
 
 	// Dataview (D7): `dataview` fences and `= expr` spans render only while the
 	// Encore Feature is on; AutoRun supplies the document scope through context.
+	// Load dataviewSurface on demand (matching FilePreview and useMarkdownDataview)
+	// so Dataview + Luxon stay cleanly code-split out of the main bundle.
 	const dataviewEnabled = useDataviewEnabled();
-	const languageRenderers = dataviewEnabled ? MERMAID_AND_DATAVIEW_RENDERERS : MERMAID_RENDERERS;
+	const [dataviewSurface, setDataviewSurface] = useState<DataviewSurfaceModule | null>(
+		cachedDataviewSurface
+	);
+	useEffect(() => {
+		if (!dataviewEnabled || dataviewSurface) return;
+		let live = true;
+		loadDataviewSurface().then(
+			(mod) => {
+				if (live) setDataviewSurface(mod);
+			},
+			(err) => logger.warn('Dataview surface failed to load for AutoRun', 'Dataview', err)
+		);
+		return () => {
+			live = false;
+		};
+	}, [dataviewEnabled, dataviewSurface]);
+
+	const languageRenderers = useMemo(
+		() =>
+			dataviewEnabled && dataviewSurface
+				? dataviewSurface.withDataviewLanguageRenderers(MERMAID_RENDERERS, true)
+				: MERMAID_RENDERERS,
+		[dataviewEnabled, dataviewSurface]
+	);
 
 	// 9. Base markdown components - stable unless theme, folderPath, or callbacks change
 	// Separated from search highlighting to prevent rebuilds on every search state change
@@ -281,7 +319,10 @@ export function useAutoRunMarkdown({
 		const components = createMarkdownComponents({
 			theme,
 			customLanguageRenderers: languageRenderers,
-			renderInlineCode: dataviewInlineCodeRenderer(theme, dataviewEnabled),
+			renderInlineCode:
+				dataviewEnabled && dataviewSurface
+					? dataviewSurface.dataviewInlineCodeRenderer(theme, true)
+					: undefined,
 			// Handle internal file links (wiki-style [[links]])
 			onFileClick: handleFileClick,
 			// Open external links in system browser
@@ -321,6 +362,7 @@ export function useAutoRunMarkdown({
 		taskToggle,
 		languageRenderers,
 		dataviewEnabled,
+		dataviewSurface,
 	]);
 
 	// 10. Search-highlighted components - only used in preview mode with active search
@@ -334,7 +376,10 @@ export function useAutoRunMarkdown({
 		const components = createMarkdownComponents({
 			theme,
 			customLanguageRenderers: languageRenderers,
-			renderInlineCode: dataviewInlineCodeRenderer(theme, dataviewEnabled),
+			renderInlineCode:
+				dataviewEnabled && dataviewSurface
+					? dataviewSurface.dataviewInlineCodeRenderer(theme, true)
+					: undefined,
 			onFileClick: handleFileClick,
 			onExternalLinkClick: (href, opts) => openUrl(href, opts),
 			containerRef: previewRef,
@@ -375,6 +420,7 @@ export function useAutoRunMarkdown({
 		taskToggle,
 		languageRenderers,
 		dataviewEnabled,
+		dataviewSurface,
 	]);
 
 	// 11. Use search-highlighted components when available, otherwise use base components

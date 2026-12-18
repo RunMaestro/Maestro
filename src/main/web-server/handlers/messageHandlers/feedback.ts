@@ -24,6 +24,7 @@ import {
 	type FeedbackConversationSubmitPayload,
 } from '../../../../shared/feedback';
 import type { DebugPackageOptions } from '../../../../shared/debugPackage';
+import type { MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /**
@@ -251,3 +252,14 @@ export function handleFeedbackDiagnose(
 		diagnosis: await captureFeedbackLiveDiagnosis(),
 	}));
 }
+
+export const FEEDBACK_HANDLERS: Record<string, MessageHandlerFn> = {
+	support_package_create: handleSupportPackageCreate,
+	feedback_check_auth: handleFeedbackCheckAuth,
+	feedback_search: handleFeedbackSearch,
+	feedback_gh_login_command: handleFeedbackGhLoginCommand,
+	feedback_submit: handleFeedbackSubmit,
+	feedback_subscribe: handleFeedbackSubscribe,
+	feedback_accounts: handleFeedbackAccounts,
+	feedback_diagnose: handleFeedbackDiagnose,
+};

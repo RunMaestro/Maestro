@@ -5,7 +5,7 @@
  * nav that says which is open.
  *
  * Verifies each panel's sections, that each system panel lists exactly its own
- * tasks, that the Utility Agent sits under System Two, that Sources contains the
+ * tasks, that the Model Map sits under System Two, that Sources contains the
  * model server without cloud-only or download mirror sections, that the last
  * panel and Library section are remembered and a sub-tab path moves them, and
  * that opening the tab only reads what is on disk (nothing downloads or probes
@@ -38,6 +38,8 @@ import {
 	MODELS_SETTINGS_PANELS,
 	MODELS_SETTINGS_PANEL_LABELS,
 } from '../../../../../shared/local-models/settings-location';
+import { DEFAULT_MODEL_MAP } from '../../../../../shared/local-models/model-map';
+import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import { tasksForSystem } from '../../../../../shared/local-models/tasks';
 import {
 	PARAKEET_TDT_V2_ID,
@@ -238,6 +240,7 @@ describe('ModelsSettingsTab', () => {
 		openPanel('Sources');
 		expect(present('local-models-endpoints')).toBe(true);
 		expect(present('local-models-voice-studio')).toBe(true);
+		expect(present('local-models-host-media')).toBe(true);
 		expect(window.maestro.voice.voiceStudioStatus).not.toHaveBeenCalled();
 		expect(present('local-models-model-server')).toBe(true);
 		expect(present('local-models-download-source')).toBe(false);
@@ -277,7 +280,7 @@ describe('ModelsSettingsTab', () => {
 			expect(screen.queryByTestId(`local-models-task-${task.id}`)).toBeNull();
 		}
 		expect(screen.getByTestId('semantic-index-settings')).toBeInTheDocument();
-		expect(document.querySelector('[data-setting-id="local-models-utility-agent"]')).toBeNull();
+		expect(document.querySelector('[data-setting-id="local-models-model-map"]')).toBeNull();
 	});
 
 	it('puts the decision ledger under the System One tasks, and on no other inner tab', async () => {
@@ -357,7 +360,7 @@ describe('ModelsSettingsTab', () => {
 		expect(screen.queryByTestId('local-models-assignments-columns')).toBeNull();
 	});
 
-	it('lists only System Two tasks on System Two, with the Utility Agent above them', () => {
+	it('lists only System Two tasks on System Two, with the Model Map above them', () => {
 		render(<Harness />);
 		openPanel('System Two');
 
@@ -370,13 +373,38 @@ describe('ModelsSettingsTab', () => {
 		expect(screen.queryByTestId('semantic-index-settings')).toBeNull();
 
 		const assignments = screen.getByTestId('local-models-assignments-section-two');
-		const utility = document.querySelector('[data-setting-id="local-models-utility-agent"]');
-		expect(utility).not.toBeNull();
-		// Configure the shared agent before choosing which tasks use it.
+		const modelMap = document.querySelector('[data-setting-id="local-models-model-map"]');
+		expect(modelMap).not.toBeNull();
+		// Map the two models before choosing which tasks use them.
 		expect(
-			utility!.compareDocumentPosition(assignments) & Node.DOCUMENT_POSITION_FOLLOWING
+			modelMap!.compareDocumentPosition(assignments) & Node.DOCUMENT_POSITION_FOLLOWING
 		).toBeTruthy();
-		expect(utility).toHaveTextContent('Choose the default for tasks set to Utility source below.');
+		expect(modelMap).toHaveTextContent('Model Map');
+		expect(screen.getByTestId('model-map-agent')).toBeInTheDocument();
+		expect(screen.getByTestId('model-map-housekeeping')).toBeInTheDocument();
+		expect(screen.getByTestId('model-map-refusal')).toBeInTheDocument();
+	});
+
+	it('puts the refusal switch between the Model Map and the tasks, and warns while no model is set', () => {
+		useSettingsStore.setState({ refusalSideStepEnabled: false, modelMap: DEFAULT_MODEL_MAP });
+		render(<Harness />);
+		openPanel('System Two');
+
+		const setting = document.querySelector('[data-setting-id="local-models-refusal-side-step"]')!;
+		const modelMap = document.querySelector('[data-setting-id="local-models-model-map"]')!;
+		const firstTask = screen.getByTestId(`local-models-task-${tasksForSystem('two')[0].id}`);
+		expect(
+			modelMap.compareDocumentPosition(setting) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+		expect(
+			setting.compareDocumentPosition(firstTask) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+		expect(setting).not.toHaveTextContent(/Nothing happens until/);
+
+		fireEvent.click(screen.getByRole('switch', { name: 'Side-step refusals automatically' }));
+
+		expect(useSettingsStore.getState().refusalSideStepEnabled).toBe(true);
+		expect(setting).toHaveTextContent(/Nothing happens until you pick a Refusal model/);
 	});
 
 	it('shows the tier defaults table on System Two, and on no other inner tab', () => {
@@ -391,10 +419,10 @@ describe('ModelsSettingsTab', () => {
 		const tiers = document.querySelector('[data-setting-id="models-tier-defaults"]');
 		expect(tiers).not.toBeNull();
 		expect(screen.getByTestId('tier-defaults-section')).toBeInTheDocument();
-		// Tier defaults follow both the Utility Agent and the task assignments.
-		const utility = document.querySelector('[data-setting-id="local-models-utility-agent"]');
+		// Tier defaults follow both the Model Map and the task assignments.
+		const modelMap = document.querySelector('[data-setting-id="local-models-model-map"]');
 		expect(
-			utility!.compareDocumentPosition(tiers!) & Node.DOCUMENT_POSITION_FOLLOWING
+			modelMap!.compareDocumentPosition(tiers!) & Node.DOCUMENT_POSITION_FOLLOWING
 		).toBeTruthy();
 	});
 

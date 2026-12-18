@@ -60,7 +60,7 @@ isBetaAgent(agentId): boolean                      // Check beta status
 getAgentPickerMeta(agentId): Meta | null           // Description + brand color, or null
 getAgentLoginCommand(agentId, customPath?)         // Re-auth command, or null
 formatAgentLoginCommand(login, syntax?)            // Render it as a shell line
-loginShellSyntaxFor(shellId, isWindows)            // 'posix' | 'powershell' | 'cmd'
+loginShellSyntaxFor(shellId, isWindows)            // 'posix' | 'fish' | 'powershell' | 'cmd'
 ```
 
 **Provider pickers** all read `AGENT_PICKER_META`. The New Agent modal's
@@ -393,7 +393,7 @@ interface AgentOutputParser {
 
 ```typescript
 interface ParsedEvent {
-	type: 'init' | 'text' | 'tool_use' | 'result' | 'error' | 'usage' | 'system';
+	type: 'init' | 'text' | 'tool_use' | 'result' | 'error' | 'warning' | 'usage' | 'system';
 	sessionId?: string;
 	text?: string;
 	toolName?: string;
@@ -419,6 +419,13 @@ interface ParsedEvent {
 
 ### Thinking / Tool Log Contract (REQUIRED for new parsers)
 
+Nonfatal provider diagnostics use `type: 'warning'` with `text`, not reasoning
+or errors. `StdoutHandler` forwards them through the existing `stderr` channel,
+so they remain visible with Thinking off and do not enter the final-answer
+buffer or trigger error recovery. The CLI prints them to stderr without failing
+the run. Codex `item.completed` items whose nested type is `error` use this path;
+top-level errors and `turn.failed` remain failures.
+
 Maestro renders reasoning and tool-execution activity as ephemeral cells whose
 lifecycle is governed by the tab's `ThinkingMode` (`'off' | 'on' | 'sticky'`,
 defined in `src/shared/types.ts`). **Every parser that surfaces reasoning or
@@ -434,17 +441,18 @@ Concretely:
 2. **Tool execution**: Emit tool-use events normally. The renderer appends
    them as `LogEntry { source: 'tool' }`.
 3. **Final answer text**: Emit non-reasoning text events. The renderer
-   appends them as `LogEntry { source: 'stdout' | 'stderr' }`.
+   appends them as `LogEntry { source: 'stdout' }`. Nonfatal diagnostics
+   use `source: 'stderr'` and remain separate from the answer.
 
 The renderer enforces the lifecycle in three coordinated places - parser
 authors do **not** need to implement clearing logic, only the correct
 `source` tagging:
 
-| Clear point | Where                                               | Trigger                             | Effect (when `showThinking !== 'sticky'`) |
-| ----------- | --------------------------------------------------- | ----------------------------------- | ----------------------------------------- |
-| Inline      | `useBatchedSessionUpdates.ts`                       | New `stdout`/`stderr` chunk arrives | Drops prior `thinking`/`tool` entries     |
-| On exit     | `useAgentListeners.ts` → `cleanupExitedTabLogs`     | Process `exit` event                | Drops remaining `thinking`/`tool` entries |
-| Manual      | `useTabHandlers.ts` → `handleToggleTabShowThinking` | User cycles mode to `'off'`         | Wipes `thinking`/`tool` entries           |
+| Clear point | Where                                               | Trigger                     | Effect (when `showThinking !== 'sticky'`) |
+| ----------- | --------------------------------------------------- | --------------------------- | ----------------------------------------- |
+| Inline      | `useBatchedSessionUpdates.ts`                       | New `stdout` chunk arrives  | Drops prior `thinking`/`tool` entries     |
+| On exit     | `useAgentListeners.ts` → `cleanupExitedTabLogs`     | Process `exit` event        | Drops remaining `thinking`/`tool` entries |
+| Manual      | `useTabHandlers.ts` → `handleToggleTabShowThinking` | User cycles mode to `'off'` | Wipes `thinking`/`tool` entries           |
 
 Sticky mode (`'sticky'`) opts out of all three clear points. Off mode
 suppresses appending in the first place at the renderer's `onThinkingChunk`
@@ -552,7 +560,7 @@ stream?):
 | `pi`            | Yes              | Emits `tool_use`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `omp`           | Yes              | Emits `tool_use`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `antigravity`   | Yes              | `step_update` steps of type `tool`, keyed by `step_index`; lifecycle word (`ACTIVE`/`DONE`) is mapped onto the `{status,input,output}` badge shape                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `grok`          | Yes (1.x)        | grok 1.x emits `tool_call` / `tool_call_update` keyed by `toolCallId`; 0.2.93 emitted none, and those turns still render as thinking + text only                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `grok`          | Yes (1.x)        | Headless `streaming-json`: grok 1.x emits `tool_call` / `tool_call_update` keyed by `toolCallId` (0.2.93 emitted none). The ACP route (`src/shared/maestro-lib/grok/acp-events.ts`) feeds the same badges through `StdoutHandler.handleNormalizedEvent`. No Grok version is qualified                                                                                                                                                                                                                                                                                                              |
 | `factory-droid` | No               | The `-o stream-json` stream Maestro consumes carries only `system`/`message`/`completion`/`error` objects; tool activity is folded into the assistant `message.text` rather than emitted as distinct events. Structured tool events exist only in droid's separate `debug` (SSE) and `jsonrpc` formats, which are a different transport than the JSONL parser reads. To wire this up: capture real `-o stream-json` lines from a `droid` build that forces a tool call and, if a `tool_call`/`tool_result` object appears, extend `factory-droid-output-parser.ts` to emit `tool_use` ParsedEvents |
 
 **AskUserQuestion (Phase 3).** claude-code's `AskUserQuestion` tool is not
@@ -988,3 +996,59 @@ interface ProcessConfig {
 	rows?: number;
 }
 ```
+
+## Commonly-reimplemented functions: providers, translation, and continuity
+
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Paths, files, and strings
+
+- **Encoding answers to provider questions:** `encodeQuestionAnswer()`, `hasAnswer()`, `QuestionForAnswer`, `QuestionSelection` in `src/shared/questionAnswer.ts`
+
+#### Composer, queue, and transcript
+
+- **A message the model refused (detect it, ask another model):** `createClaudeRefusalTracker()` in `src/shared/modelRefusal.ts`; `planRefusalSideStep()`, `wouldSideStepRefusal()` in `src/shared/refusalSideStep.ts`; driven by `scheduleRefusalSideStep()` in `src/renderer/stores/retryStore.ts`
+
+#### Providers, accounts, and auth
+
+- **Provider translation filesystems:** `TranslationFs` in `src/shared/maestro-lib/translation/fs-port.ts`; `localTranslationFs`, `localTranslationFsSync` in `translation/local-fs.ts`; `setMaestroLibSshTranslationFs()`, `resolveSshTranslationFs()` in `src/shared/maestro-lib/host.ts`
+- **SSH provider translation:** `createSshTranslationFs()` in `src/main/provider-translation-fs.ts`; `resolveSshTranslationHost()` in `src/main/provider-translation-ssh.ts`
+- **Codex translation import connection:** `openCodexTranslationConnection()` in `src/shared/maestro-lib/codex/connection.ts`
+- **Single-tab provider translation:** `planTabTranslation()` in `src/shared/maestro-lib/translation/registry.ts`, `applyTabTranslation()` in `src/shared/maestro-lib/translation/transaction.ts`, `commitTranslationSession()` and `translationSessionTabs()` in `src/shared/maestro-lib/translation/session.ts`
+- **Showing a committed provider translation:** `ContextTranslationRecord` in `src/shared/maestro-lib/translation/types.ts`; `<ContextTranslationCard>` in `src/renderer/components/ContextTranslationCard.tsx`
+- **Translating context before a send:** `prepareTabForSend()`, `pendingTranslationSource()`, `TranslationSendHeldError` in `src/shared/maestro-lib/translation/send.ts`; `NativeTranslationService` in `translation/service.ts`; `prepareProviderTranslationForSend()` in `src/renderer/services/providerTranslation.ts`
+- **Finding a Codex native transcript:** `findCodexSessionFile()`, `listCodexSessionFiles()`, `extractSessionIdFromFilename()` in `src/shared/maestro-lib/codex/session-files.ts`
+- **Where an agent's memory store is, without the desktop's stores:** `resolveProviderMemoryLayout()` in `src/main/memory-manager.ts` (worktrees keyed by the main checkout; the Memory Viewer and `maestro-cli agent footprint` both call it)
+- **Project instruction file names and skill roots:** `INSTRUCTION_FILE_NAMES`, `PROJECT_SKILL_ROOTS` in `src/shared/maestro-lib/translation/resources.ts`
+- **What could be adding to an agent's prompt (context footprint audit):** `auditContextFootprint()`, `formatContextFootprint()` in `src/shared/contextFootprint.ts`; `collectContextFootprint()` in `src/main/context-footprint.ts`; `auditStoredAgentContextFootprint()` in `src/main/context-footprint-service.ts`
+- **Provider translation version compatibility:** `translationVersionLimitation()` in `src/shared/maestro-lib/translation/support.ts`
+- **Provider translation acceptance:** `limitationsNeedingAcceptance()`, `translationWarningsAccepted()` in `src/shared/maestro-lib/translation/limitations.ts`
+- **Provider translation knowledge scope:** `translationKnowledgeRoot()`, `resolveTranslationKnowledgeBinding()`, `assertTranslationKnowledgeDirectory()`, `bindTranslationKnowledge()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`; `translationWriteRoot()` in the sibling `transaction.ts`
+- **Provider translation context window:** `activeContextRecords()`, `formatTranslationRecordCounts()` in `src/shared/maestro-lib/translation/context-window.ts`
+- **Recognizing a tool across providers by its name:** `normalizeToolName()`, `describeToolCommand()`, `describeToolTaskList()`, `describesFileEdit()`, `describeToolKind()` in `src/shared/toolActivityLabel.ts` (`read_file`, `readFile` and `ReadFile` collapse to one key)
+- **Claude Code's model list on any host:** `CLAUDE_MODEL_ALIASES`, `claudeCatalogModelIds()`, `isClaudeCatalogFileName()` in `src/main/agents/claude-model-catalog.ts`
+- **Selecting one tab's provider:** `resolveTabProvider()`, `resolveTabNativeProvider()`, `switchTabProviderFor()` in `src/shared/maestro-lib/agents/providerSwap.ts`; `useTabStore.setTabSettings()` in `src/renderer/stores/tabStore.ts`
+- **Inspecting tab providers:** `inspectTabProvider()`, `TabProviderInspection`, `TabConfigResult` in `src/shared/desktopTabs.ts`
+- **Projecting one tab for launch:** `projectTabProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`
+- **Antigravity models and per-model efforts:** `parseAntigravityModelList()`, `resolveAntigravitySelection()`, `resolveAntigravityModelEffortArgs()`, `readAntigravityModelEffortArgs()`, `antigravitySdkSelection()` in `src/shared/antigravityModels.ts`
+- **Keeping a user's OpenCode deny rules over Maestro's auto-approve:** `withOpenCodeUserDenyRules()` in `src/main/agents/opencode-config.ts`; `composeOpencodeAutoApproveConfig()`, `collectOpencodeDenyRules()`, `OPENCODE_AUTO_APPROVE_CONFIG_CONTENT` in `src/shared/opencodePermissions.ts`
+- **OpenCode config paths and JSONC (`opencode.json` / `opencode.jsonc`):** `withOpenCodeJsoncVariants()`, `stripJsonc()` in `src/main/agents/opencode-config.ts`
+- **Reading a Codex account's credentials off disk:** `readCodexAuth()`, `codexAuthHeaders()`, `extractEmailFromJwt()` in `src/main/agents/codex-auth.ts`
+- **Parsing a Codex assistant directive:** `parseCodexDirective()`, `findCodexDirectives()`, `KNOWN_CODEX_DIRECTIVES` in `src/shared/codexDirectives.ts`; U+E200 content references via `findCodexContentReferences()`, `KNOWN_CODEX_CONTENT_REFERENCES`
+- **Rendering a Codex `visualize` reference inline:** `loadCodexVisualization()`, `parseRenderPySources()`, `exportCodexVisualization()` in `src/main/codex-visualization.ts`, drawn by `CodexVisualizationFrame` in `src/renderer/components/Markdown/components/CodexVisualizationFrame.tsx`
+- **Acting on a clicked Codex followup chip:** `requestCodexFollowup()`, `resolveCodexFollowup()`, `codexDirectivesLiveForSource()` in `src/renderer/services/codexFollowup.ts`, drawn by `FollowupChip`
+- **Codex Cyber Access Program (Daybreak) and model compatibility:** `codexModelStatus()`, `filterModelsForCyberProgram()`, `describeCodexModelIssue()`, `codexCyberAccessArgs()`, `describeCodexModelReroute()` in `src/shared/codexCyberAccess.ts`, `readCodexAccountAccess()` in `src/main/agents/codex-model-access.ts`.
+- **A Claude cyber-safeguard refusal and the account's Cyber Verification Program (CVP) status:** `parseClaudeCyberRefusal()`, `describeClaudeCyberRefusal()` in `src/shared/claudeCyberRefusal.ts`, shown through the optional `AgentOutputParser.extractNotice()` hook.
+- **Changing an agent's provider:** `switchAgentProvider()`, `switchTabProvider()`, `resolveTurnProvider()`, `resolveErrorProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`; `swapProviderOverrides()` in `src/shared/maestro-lib/agents/providerOverrides.ts`
+
+#### Tabs
+
+- **Resolving a History conversation's provider:** `resolveHistorySession()` in `src/shared/maestro-lib/translation/session.ts`
+- **A tab's context fill from its stored usage:** `readTabContextUsage(usageStats, agentId)` in `src/renderer/utils/contextUsage.ts` (the Tab Switcher gauge and the continuity preview; null is no reading, never 0%)
+
+#### Composer, queue, and transcript
+
+- **Evidence digest of a conversation, for a continuation:** `buildContextDigest()`, `DEFAULT_DIGEST_CHARS` in `src/shared/contextDigest.ts`; `buildContinuityDigest()` on `contextSummarizationService` in `src/renderer/services/contextSummarizer.ts`
+- **The explicit continuity preview of ONE tab (gates, wire form, who may call it):** `planContinuityPreview()`, `continuityWire()` in `src/shared/continuityPreview.ts`, reached by `useSummarizeAndContinue().previewContinuity()`, `maestro-cli tab continuity` and `<ContinuityPreviewModal>`
+- **What a transcript shows about repetition and readiness (the context signals):** `buildContextSignals()`, `formatContextSignals()`, `signalsToWire()`, `SIGNAL_LIMITS` in `src/shared/contextSignals.ts`; shown only by the continuity preview
+- **The routing a tab's next turn is configured with:** `describeContinuationRouting()`, `describeRoutingLines()` in `src/shared/continuationRouting.ts` (settings, not a launch; owner gates first)

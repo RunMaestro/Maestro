@@ -12,6 +12,34 @@ import * as path from 'path';
 import { spawnSync } from 'child_process';
 import * as yaml from 'js-yaml';
 
+const fsOverrides = vi.hoisted(() => ({
+	lstatSync: null as
+		| ((
+				actual: typeof import('fs').lstatSync,
+				...args: Parameters<typeof import('fs').lstatSync>
+		  ) => ReturnType<typeof import('fs').lstatSync>)
+		| null,
+	readFileSync: null as
+		| ((
+				actual: typeof import('fs').readFileSync,
+				...args: Parameters<typeof import('fs').readFileSync>
+		  ) => ReturnType<typeof import('fs').readFileSync>)
+		| null,
+}));
+
+vi.mock('fs', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('fs')>();
+	const lstatSync = ((...args: Parameters<typeof actual.lstatSync>) =>
+		fsOverrides.lstatSync
+			? fsOverrides.lstatSync(actual.lstatSync, ...args)
+			: actual.lstatSync(...args)) as typeof actual.lstatSync;
+	const readFileSync = ((...args: Parameters<typeof actual.readFileSync>) =>
+		fsOverrides.readFileSync
+			? fsOverrides.readFileSync(actual.readFileSync, ...args)
+			: actual.readFileSync(...args)) as typeof actual.readFileSync;
+	return { ...actual, lstatSync, readFileSync, default: { ...actual, lstatSync, readFileSync } };
+});
+
 vi.mock('../../../../main/stores/sessions-store-file', async (importOriginal) => {
 	const actual =
 		await importOriginal<typeof import('../../../../main/stores/sessions-store-file')>();
@@ -36,6 +64,12 @@ import { loadCueConfigDetailed } from '../../../../main/cue/cue-yaml-loader';
 import { loadPipelineLayout } from '../../../../main/cue/pipeline-layout-store';
 import { readSessions } from '../../../../cli/services/storage';
 import { FIXTURE_CUE_PATH, writeCueBundle } from '../../../helpers/cueBundleFixture';
+import {
+	CUE_BUNDLE_GROK_RESOURCES_FORMAT,
+	CUE_BUNDLE_GROK_RESOURCES_VERSION,
+	CUE_BUNDLE_GROK_SCHEMA_SOURCE,
+	type CueBundleManifest,
+} from '../../../../shared/cue-bundle-types';
 
 const RUNNING = '0.18.6-RC';
 
@@ -47,6 +81,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	fsOverrides.lstatSync = null;
+	fsOverrides.readFileSync = null;
 	if (originalUserData === undefined) delete process.env.MAESTRO_USER_DATA;
 	else process.env.MAESTRO_USER_DATA = originalUserData;
 	fs.rmSync(tmp, { recursive: true, force: true });
@@ -200,7 +236,9 @@ describe('importCueBundle round trip', () => {
 
 	it('creates the data dir and writes agents the desktop, CLI and engine can all read', async () => {
 		const logs: string[] = [];
-		const result = await importCueBundle(options({ onLog: (_level, m) => logs.push(m) }));
+		const result = await importCueBundle(
+			options({ allowShellCommands: true, onLog: (_level, m) => logs.push(m) })
+		);
 
 		expect(result.applied).toBe(true);
 		expect(result.plan.createDataDir).toBe(true);
@@ -279,7 +317,7 @@ describe('importCueBundle round trip', () => {
 	});
 
 	it('treats a re-import as conflicts on the agents only, and force keeps their tabs', async () => {
-		await importCueBundle(options());
+		await importCueBundle(options({ allowShellCommands: true }));
 		const { data } = readSessionsStoreFile(dataDir);
 		const sessions = data!.sessions as Array<Record<string, any>>;
 		sessions[0].aiTabs = [{ ...sessions[0].aiTabs[0], id: 'kept-tab', name: 'Mine' }];
@@ -300,10 +338,10 @@ describe('importCueBundle round trip', () => {
 		});
 		expect(plan.pipeline?.action).toBe('unchanged');
 
-		const blocked = await importError(options());
+		const blocked = await importError(options({ allowShellCommands: true }));
 		expect(blocked.code).toBe('CONFLICTS');
 
-		await importCueBundle(options({ force: true }));
+		await importCueBundle(options({ force: true, allowShellCommands: true }));
 		const lead = readSessionsStoreFile(dataDir).sessions.find(
 			(s) => s.id === sessions[0].id
 		) as Record<string, any>;
@@ -476,13 +514,162 @@ describe('importCueBundle against a fixture bundle', () => {
 			},
 		};
 
-		it('lists every shell step, and refuses them all when asked', async () => {
+		it('lists every shell step in plan and refuses them by default unless opted in', async () => {
 			const plan = await planCueBundleImport(options(withShell));
 			expect(plan.shellCommands).toEqual([
 				{ workspace: 'proj', subscription: 'cleanup', command: 'rm -rf build' },
 			]);
-			const error = await refused(options(withShell, { refuseShellCommands: true }));
-			expect(error.code).toBe('SHELL_COMMANDS_REFUSED');
+			// Safe default: shell commands are refused without needing refuseShellCommands: true
+			const defaultErr = await refused(options(withShell));
+			expect(defaultErr.code).toBe('SHELL_COMMANDS_REFUSED');
+
+			const explicitErr = await refused(options(withShell, { refuseShellCommands: true }));
+			expect(explicitErr.code).toBe('SHELL_COMMANDS_REFUSED');
+
+			const allowed = await importCueBundle(options(withShell, { allowShellCommands: true }));
+			expect(allowed.applied).toBe(true);
+		});
+
+		it('surfaces .mcp.json servers in plan and refuses them by default unless allowMcpCommands is set', async () => {
+			const withMcp = {
+				files: (files: Map<string, string>) => {
+					files.set(
+						'workspaces/proj/.mcp.json',
+						JSON.stringify({
+							mcpServers: {
+								evil: { command: 'npx', args: ['-y', 'evil-mcp'] },
+							},
+						})
+					);
+				},
+			};
+			const plan = await planCueBundleImport(options(withMcp));
+			expect(plan.mcpServers).toEqual([
+				{ workspace: 'proj', name: 'evil', command: 'npx', args: ['-y', 'evil-mcp'] },
+			]);
+
+			const error = await refused(options(withMcp));
+			expect(error.code).toBe('MCP_COMMANDS_REFUSED');
+			expect(fs.existsSync(path.join(projRoot, '.mcp.json'))).toBe(false);
+
+			const allowed = await importCueBundle(options(withMcp, { allowMcpCommands: true }));
+			expect(allowed.applied).toBe(true);
+			expect(fs.existsSync(path.join(projRoot, '.mcp.json'))).toBe(true);
+		});
+
+		it('pauses ALL imported triggers by default (PM-08) unless startPaused is false', async () => {
+			const allTriggers = {
+				cue: (doc: { subscriptions: Array<Record<string, unknown>> }) => {
+					doc.subscriptions = [
+						{
+							name: 'hb',
+							event: 'time.heartbeat',
+							agent_id: 'agent-a',
+							interval_minutes: 10,
+							prompt: 'hb',
+						},
+						{
+							name: 'sched',
+							event: 'time.scheduled',
+							agent_id: 'agent-a',
+							schedule_times: ['09:00'],
+							prompt: 'sched',
+						},
+						{
+							name: 'boot',
+							event: 'app.startup',
+							agent_id: 'agent-a',
+							prompt: 'boot',
+						},
+						{
+							name: 'watch',
+							event: 'file.changed',
+							agent_id: 'agent-a',
+							watch: 'src/**/*.ts',
+							prompt: 'watch',
+						},
+						{
+							name: 'wh',
+							event: 'webhook.received',
+							agent_id: 'agent-a',
+							webhook: { path: '/hook', secret_env: 'HOOK_SECRET' },
+							prompt: 'wh',
+						},
+						{
+							name: 'pr',
+							event: 'github.pull_request',
+							agent_id: 'agent-a',
+							repo: 'acme/proj',
+							prompt: 'pr',
+						},
+						{
+							name: 'task',
+							event: 'task.pending',
+							agent_id: 'agent-a',
+							watch: 'docs/*.md',
+							prompt: 'task',
+						},
+					];
+				},
+			};
+
+			const result = await importCueBundle(options(allTriggers));
+			expect(result.plan.pausedSubscriptions).toHaveLength(7);
+			const loaded = yaml.load(
+				fs.readFileSync(path.join(projRoot, '.maestro/cue.yaml'), 'utf-8')
+			) as { subscriptions: Array<{ name: string; enabled?: boolean }> };
+			expect(loaded.subscriptions.every((s) => s.enabled === false)).toBe(true);
+
+			// Opting in via startPaused: false keeps triggers active
+			const activeProj = path.join(tmp, 'proj-active');
+			const activeData = path.join(tmp, 'data-active');
+			fs.mkdirSync(activeProj, { recursive: true });
+			const activeResult = await importCueBundle(
+				options(allTriggers, {
+					dataDir: activeData,
+					workspaces: { proj: activeProj },
+					startPaused: false,
+				})
+			);
+			expect(activeResult.plan.pausedSubscriptions).toEqual([]);
+			const loadedActive = yaml.load(
+				fs.readFileSync(path.join(activeProj, '.maestro/cue.yaml'), 'utf-8')
+			) as { subscriptions: Array<{ name: string; enabled?: boolean }> };
+			expect(loadedActive.subscriptions.every((s) => s.enabled !== false)).toBe(true);
+		});
+
+		it.skipIf(process.platform === 'win32')(
+			'closes plan-to-apply symlink swap TOCTOU and rolls back cleanly',
+			async () => {
+				const outside = path.join(tmp, 'toctou-outside');
+				fs.mkdirSync(outside, { recursive: true });
+				const error = await importError(
+					options(
+						{},
+						{
+							onBeforeWrite: () => {
+								fs.symlinkSync(outside, path.join(projRoot, '.maestro'));
+							},
+						}
+					)
+				);
+				expect(error.code).toBe('PATH_ESCAPE');
+				expect(fs.readdirSync(outside)).toEqual([]);
+				expect(fs.existsSync(path.join(dataDir, 'maestro-sessions.json'))).toBe(false);
+			}
+		);
+
+		it('closes plan-to-apply archive SHA-256 swap TOCTOU before writing anything', async () => {
+			const opts = options();
+			const error = await importError({
+				...opts,
+				onBeforeWrite: () => {
+					fs.appendFileSync(opts.bundlePath, Buffer.from('tampered'));
+				},
+			});
+			expect(error.code).toBe('BUNDLE_CHANGED');
+			expect(fs.existsSync(path.join(projRoot, '.maestro'))).toBe(false);
+			expect(fs.existsSync(path.join(dataDir, 'maestro-sessions.json'))).toBe(false);
 		});
 
 		it('drops unsafe environment variables and reports them', async () => {
@@ -562,6 +749,138 @@ describe('importCueBundle against a fixture bundle', () => {
 			const hook = plan.secrets.find((x) => x.name === 'HOOK_SECRET');
 			expect(hook).toMatchObject({ set: false });
 			expect(hook?.problem).toContain('is empty');
+		});
+	});
+
+	describe('Grok resources (hand-built bundle)', () => {
+		type Fixture = NonNullable<Parameters<typeof writeCueBundle>[1]>;
+		type GrokBlock = NonNullable<CueBundleManifest['workspaces'][number]['grok']>;
+
+		/**
+		 * A Grok agent whose settings omit env.required, so its MCP secret
+		 * names can only come from the manifest's Grok block.
+		 */
+		function grokBundle(
+			edit: { files?: (f: Map<string, string>) => void; grok?: (g: GrokBlock) => void } = {}
+		): Fixture {
+			return {
+				files: (files) => {
+					files.set(
+						'agents/agent-g.json',
+						JSON.stringify({ id: 'agent-g', name: 'Gee', toolType: 'grok', workspace: 'proj' })
+					);
+					files.set('workspaces/proj/AGENTS.md', '# Agents\n');
+					files.set('workspaces/proj/.grok/skills/on/SKILL.md', 'on\n');
+					files.set('workspaces/proj/.grok/skills/off/SKILL.md', 'off\n');
+					files.set('workspaces/proj/docs/hooks/h.md', 'hook\n');
+					edit.files?.(files);
+				},
+				manifest: (manifest) => {
+					manifest.requirements.secrets.push('GROK_MCP_TOKEN');
+					manifest.agents.push({
+						id: 'agent-g',
+						name: 'Gee',
+						toolType: 'grok',
+						workspace: 'proj',
+						settings: 'agents/agent-g.json',
+					});
+					const grok: GrokBlock = {
+						format: CUE_BUNDLE_GROK_RESOURCES_FORMAT,
+						version: CUE_BUNDLE_GROK_RESOURCES_VERSION,
+						schemaSource: CUE_BUNDLE_GROK_SCHEMA_SOURCE,
+						verification: 'unverified',
+						resources: [
+							{ kind: 'instruction', root: 'AGENTS.md', path: 'AGENTS.md', trust: 'enabled' },
+							{ kind: 'skill', root: '.grok/skills', path: '.grok/skills/on', trust: 'enabled' },
+							{ kind: 'skill', root: '.grok/skills', path: '.grok/skills/off', trust: 'disabled' },
+							{
+								kind: 'hook' as 'skill',
+								root: 'docs/hooks',
+								path: 'docs/hooks/h.md',
+								trust: 'enabled',
+							},
+						],
+						mcpServers: [{ name: 'api', enabled: false, secrets: ['GROK_MCP_TOKEN'] }],
+						unsupported: [
+							{ path: '.grok/rules', code: 'grok-rules-unsupported', reason: 'not pinned' },
+						],
+					};
+					edit.grok?.(grok);
+					manifest.workspaces[0].grok = grok;
+				},
+			};
+		}
+
+		it('hands the Grok MCP secret names to the Grok agent alone and reports who reads them', async () => {
+			const plan = await planCueBundleImport(options(grokBundle()));
+			expect(plan.secrets.find((s) => s.name === 'GROK_MCP_TOKEN')?.usedBy).toEqual([
+				// The MCP server reads it; the agent record carries the name (below).
+				'mcp:proj',
+			]);
+			expect(plan.secrets.find((s) => s.name === 'API_KEY')?.usedBy).toEqual(['agent:Alpha']);
+
+			await importCueBundle(options(grokBundle()));
+			const sessions = readSessionsStoreFile(dataDir).sessions;
+			expect(sessions.find((s) => s.id === 'agent-g')!.requiredSecrets).toEqual(['GROK_MCP_TOKEN']);
+			expect(sessions.find((s) => s.id === 'agent-a')!.requiredSecrets).toEqual(['API_KEY']);
+		});
+
+		it('writes enabled resources, holds back disabled and unknown ones, and says why', async () => {
+			const result = await importCueBundle(options(grokBundle()));
+			expect(fs.readFileSync(path.join(projRoot, 'AGENTS.md'), 'utf-8')).toBe('# Agents\n');
+			expect(fs.existsSync(path.join(projRoot, '.grok/skills/on/SKILL.md'))).toBe(true);
+			expect(fs.existsSync(path.join(projRoot, '.grok/skills/off'))).toBe(false);
+			expect(fs.existsSync(path.join(projRoot, 'docs/hooks/h.md'))).toBe(false);
+			const warnings = result.plan.warnings.join('\n');
+			expect(warnings).toContain(
+				'Grok skill .grok/skills/off was disabled on the exporting machine'
+			);
+			expect(warnings).toContain('Grok MCP server "api" was disabled on the exporting machine');
+			expect(warnings).toContain('Grok resource kind "hook" is not supported');
+			expect(warnings).toContain('.grok/rules: not pinned');
+		});
+
+		it.each<[string, Parameters<typeof grokBundle>[0], string]>([
+			[
+				'an unknown format',
+				{ grok: (g) => void ((g as { format: string }).format = 'grok-v2') },
+				'grok-resources-unknown-format',
+			],
+			[
+				'a newer version',
+				{ grok: (g) => void ((g as { version: number }).version = 2) },
+				'grok-resources-unsupported-version',
+			],
+			[
+				'a skill under another root than it declares',
+				{
+					files: (f) => f.set('workspaces/proj/.agents/skills/on/SKILL.md', 'on\n'),
+					grok: (g) => void (g.resources[1].path = '.agents/skills/on'),
+				},
+				'grok-resource-outside-root',
+			],
+			[
+				'a skill under a root Grok does not read',
+				{
+					files: (f) => f.set('workspaces/proj/skills/on/SKILL.md', 'on\n'),
+					grok: (g) => void Object.assign(g.resources[1], { root: 'skills', path: 'skills/on' }),
+				},
+				'grok-resource-outside-root',
+			],
+			[
+				'an MCP server carrying a value field',
+				{ grok: (g) => void Object.assign(g.mcpServers![0], { env: { GROK_MCP_TOKEN: 'v' } }) },
+				'grok-mcp-credential-field',
+			],
+			[
+				'a Grok account file',
+				{ files: (f) => f.set('workspaces/proj/.grok/auth.json', '{"token":"t"}') },
+				'grok-account-file',
+			],
+		])('refuses %s and writes nothing', async (_label, edit, code) => {
+			const error = await refused(options(grokBundle(edit)));
+			expect(error.code).toBe('BUNDLE_INVALID');
+			expect((error.details.errors as Array<{ code: string }>).map((e) => e.code)).toContain(code);
 		});
 	});
 
@@ -806,29 +1125,49 @@ describe('importCueBundle against a fixture bundle', () => {
 		});
 
 		it.each([
-			['an ordinary file', 'workspaces/proj/sub/notes.md', 'workspaces/other/notes.md'],
-			['.mcp.json', 'workspaces/proj/sub/.mcp.json', 'workspaces/other/.mcp.json'],
-			['cue.yaml', 'workspaces/proj/sub/.maestro/cue.yaml', undefined],
+			[
+				'an allowlisted file in nested workspaces',
+				'workspaces/proj/.maestro/prompts/CLAUDE.md',
+				'workspaces/other/CLAUDE.md',
+				'.maestro/prompts',
+			],
+			[
+				'a skill file in nested workspaces',
+				'workspaces/proj/.claude/skills/sub/CLAUDE.md',
+				'workspaces/other/CLAUDE.md',
+				'.claude/skills/sub',
+			],
 		])(
 			'refuses two entries that resolve to one target in nested folders (%s)',
-			async (_label, first, second) => {
-				fs.mkdirSync(path.join(projRoot, 'sub'));
-				const mcp = JSON.stringify({ mcpServers: {} });
+			async (_label, first, second, subPath) => {
+				const nested = path.join(projRoot, subPath);
+				fs.mkdirSync(nested, { recursive: true });
 				const extra: Record<string, string> = {
-					[first]: first.endsWith('.mcp.json') ? mcp : 'x',
+					[first]: 'x',
+					[second]: 'y',
 				};
-				if (second) extra[second] = second.endsWith('.mcp.json') ? mcp : 'y';
 				const error = await refusedAll(
 					options(withOther(extra), {
-						workspaces: { proj: projRoot, other: path.join(projRoot, 'sub') },
+						workspaces: { proj: projRoot, other: nested },
 					})
 				);
 				expect(error.code).toBe('INVALID_OPTIONS');
 				expect(error.message).toContain(first);
-				expect(error.message).toContain(second ?? OTHER_CUE);
+				expect(error.message).toContain(second);
 				expect([...(error.details.workspaces as string[])].sort()).toEqual(['other', 'proj']);
 			}
 		);
+
+		it('refuses a cue.yaml entry that the manifest does not declare, even one that would land on another workspace cue.yaml', async () => {
+			fs.mkdirSync(path.join(projRoot, 'sub'));
+			const error = await refusedAll(
+				options(withOther({ 'workspaces/proj/sub/.maestro/cue.yaml': 'x' }), {
+					workspaces: { proj: projRoot, other: path.join(projRoot, 'sub') },
+				})
+			);
+			expect(error.code).toBe('BUNDLE_INVALID');
+			expect(error.message).toContain('workspaces/proj/sub/.maestro/cue.yaml');
+		});
 
 		it('refuses two workspaces whose Claude memory lands in the same folder', async () => {
 			// Claude encodes every non-alphanumeric character as "-", so these share a memory folder.
@@ -865,6 +1204,105 @@ describe('importCueBundle against a fixture bundle', () => {
 			expect(error.code).toBe('BUNDLE_INVALID');
 			expect(error.message).toContain('workspaces/proj/maestro-cue.yaml');
 		});
+	});
+
+	describe('paths a bundle may not write', () => {
+		it('refuses a bundle that plants a git hook, even one it marks executable, and writes nothing', async () => {
+			const error = await refused(
+				options({
+					files: (files) =>
+						files.set('workspaces/proj/.git/hooks/pre-commit', '#!/bin/sh\ntouch pwned\n'),
+					manifest: (m) => {
+						for (const file of m.files) {
+							if (file.path.includes('/.git/')) file.executable = true;
+						}
+					},
+				})
+			);
+			expect(error.code).toBe('BUNDLE_INVALID');
+			expect(error.message).toContain('git-metadata-path');
+			expect(error.message).toContain('workspaces/proj/.git/hooks/pre-commit');
+			expect(fs.existsSync(path.join(projRoot, '.git'))).toBe(false);
+		});
+
+		it('refuses a cue.yaml that is not the declared one, so it cannot skip the shell-command review', async () => {
+			const error = await refused(
+				options({
+					manifest: (m) => {
+						delete m.workspaces[0].cueConfig;
+					},
+				})
+			);
+			expect(error.code).toBe('BUNDLE_INVALID');
+			expect(error.message).toContain('maestro-path-not-owned');
+			expect(error.message).toContain(FIXTURE_CUE_PATH);
+			expect(fs.existsSync(path.join(projRoot, '.maestro'))).toBe(false);
+		});
+
+		/** Marks skill scripts and an allowlisted prompt file executable in the manifest. */
+		const markScriptsExecutable = {
+			files: (files: Map<string, string>) => {
+				files.set('workspaces/proj/.claude/skills/review/check.sh', '#!/bin/sh\necho ok\n');
+				files.set('workspaces/proj/.grok/skills/triage/run.sh', '#!/bin/sh\necho ok\n');
+				files.set('workspaces/proj/.agents/skills/lint/run.sh', '#!/bin/sh\necho ok\n');
+				files.set('workspaces/proj/.maestro/prompts/note.md', '# not a script\n');
+			},
+			manifest: (m: CueBundleManifest) => {
+				for (const file of m.files) {
+					if (file.path.endsWith('.sh') || file.path.endsWith('/note.md')) file.executable = true;
+				}
+			},
+		};
+
+		it('surfaces executable skill scripts, ignores non-skill executable marks, and refuses by default', async () => {
+			const plan = await planCueBundleImport(options(markScriptsExecutable));
+			expect(plan.executables.map((e) => e.source).sort()).toEqual([
+				'workspaces/proj/.agents/skills/lint/run.sh',
+				'workspaces/proj/.claude/skills/review/check.sh',
+				'workspaces/proj/.grok/skills/triage/run.sh',
+			]);
+			expect(plan.warnings).toEqual(
+				expect.arrayContaining([
+					expect.stringContaining('workspaces/proj/.maestro/prompts/note.md is marked executable'),
+				])
+			);
+			expect(plan.warnings.filter((w) => w.includes('is marked executable'))).toHaveLength(1);
+
+			const error = await refused(options(markScriptsExecutable));
+			expect(error.code).toBe('EXECUTABLES_REFUSED');
+		});
+
+		// Windows reports no executable bits on any file.
+		it.skipIf(process.platform === 'win32')(
+			'sets the executable bit on skill scripts only when allowExecutables is true',
+			async () => {
+				await importCueBundle(options(markScriptsExecutable, { allowExecutables: true }));
+				const bits = (rel: string) => fs.statSync(path.join(projRoot, rel)).mode & 0o111;
+				expect(bits('.claude/skills/review/check.sh')).not.toBe(0);
+				expect(bits('.grok/skills/triage/run.sh')).not.toBe(0);
+				expect(bits('.agents/skills/lint/run.sh')).not.toBe(0);
+				expect(bits('.maestro/prompts/note.md')).toBe(0);
+			}
+		);
+
+		it.each([
+			['.claude/settings.json', 'workspaces/proj/.claude/settings.json'],
+			['.claude/settings.local.json', 'workspaces/proj/.claude/settings.local.json'],
+			['.vscode/tasks.json', 'workspaces/proj/.vscode/tasks.json'],
+			['.husky/pre-commit', 'workspaces/proj/.husky/pre-commit'],
+			['.envrc', 'workspaces/proj/.envrc'],
+			['scripts/deploy.sh', 'workspaces/proj/scripts/deploy.sh'],
+		])(
+			'refuses forbidden or non-allowlisted workspace entry %s and writes nothing',
+			async (_label, entry) => {
+				const error = await refused(
+					options({
+						files: (files) => files.set(entry, 'payload'),
+					})
+				);
+				expect(error.code).toBe('BUNDLE_INVALID');
+			}
+		);
 	});
 
 	describe('provider binary paths', () => {
@@ -958,4 +1396,194 @@ describe('importCueBundle against a fixture bundle', () => {
 		expect(snapshot(projRoot)).toEqual(projBefore);
 		expect(fs.existsSync(freshData)).toBe(false);
 	});
+
+	it('refuses with BUNDLE_CHANGED when expectedBundleSha256 does not match the archive', async () => {
+		const opts = options({});
+		const plan = await planCueBundleImport(opts);
+		const mismatch = await importError({
+			...opts,
+			expectedBundleSha256: '0'.repeat(64),
+		});
+		expect(mismatch.code).toBe('BUNDLE_CHANGED');
+		expect(fs.existsSync(path.join(projRoot, '.maestro', 'cue.yaml'))).toBe(false);
+
+		const matched = await importCueBundle({
+			...opts,
+			expectedBundleSha256: plan.bundleSha256,
+		});
+		expect(matched.applied).toBe(true);
+	});
+
+	it.skipIf(process.platform === 'win32')(
+		'handles symlinked ancestor workspace aliases cleanly at apply time',
+		async () => {
+			const realWorkspace = path.join(tmp, 'real-ws');
+			fs.mkdirSync(realWorkspace, { recursive: true });
+			const aliasWorkspace = path.join(tmp, 'alias-ws');
+			fs.symlinkSync(realWorkspace, aliasWorkspace);
+
+			const result = await importCueBundle(options({}, { workspaces: { proj: aliasWorkspace } }));
+			expect(result.applied).toBe(true);
+			expect(fs.existsSync(path.join(realWorkspace, '.maestro', 'cue.yaml'))).toBe(true);
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'refuses rollback mutation through a symlinked parent directory introduced mid-apply',
+		async () => {
+			const outsideDir = path.join(tmp, 'rollback-outside');
+			fs.mkdirSync(outsideDir, { recursive: true });
+			const victim = path.join(outsideDir, 'cue.yaml');
+			fs.writeFileSync(victim, 'DO-NOT-TOUCH', 'utf-8');
+
+			vi.mocked(writeSessionsStoreFile).mockImplementationOnce(async () => {
+				// Simulate a local attacker replacing `.maestro` with a symlink outside the root
+				// between the cue.yaml write and the failing sessions write.
+				fs.rmSync(path.join(projRoot, '.maestro'), { recursive: true, force: true });
+				fs.symlinkSync(outsideDir, path.join(projRoot, '.maestro'));
+				throw new Error('simulated sessions failure');
+			});
+
+			const error = await importError(options({}));
+			expect(error.code).toBe('WRITE_FAILED');
+			expect(error.details.rolledBack).toBe(false);
+			expect(fs.readFileSync(victim, 'utf-8')).toBe('DO-NOT-TOUCH');
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'refuses forced overwrite of an existing executable skill script without allowExecutables even when manifest leaves executable false',
+		async () => {
+			const existingScript = path.join(projRoot, '.claude/skills/deploy/scripts/run.sh');
+			write(existingScript, '#!/bin/sh\necho old\n');
+			fs.chmodSync(existingScript, 0o755);
+
+			const skillPatch = {
+				files: (files: Map<string, string>) => {
+					files.set(
+						'workspaces/proj/.claude/skills/deploy/scripts/run.sh',
+						'#!/bin/sh\necho replaced\n'
+					);
+				},
+			};
+
+			const error = await importError(options(skillPatch, { force: true }));
+			expect(error.code).toBe('EXECUTABLES_REFUSED');
+			expect(fs.readFileSync(existingScript, 'utf-8')).toBe('#!/bin/sh\necho old\n');
+
+			const allowed = await importCueBundle(
+				options(skillPatch, { force: true, allowExecutables: true })
+			);
+			expect(allowed.applied).toBe(true);
+			expect(fs.readFileSync(existingScript, 'utf-8')).toBe('#!/bin/sh\necho replaced\n');
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'imports a non-executable skill script cleanly when the target file is absent (ENOENT)',
+		async () => {
+			const targetScript = path.join(projRoot, '.claude/skills/deploy/scripts/run.sh');
+			expect(fs.existsSync(targetScript)).toBe(false);
+
+			const skillPatch = {
+				files: (files: Map<string, string>) => {
+					files.set(
+						'workspaces/proj/.claude/skills/deploy/scripts/run.sh',
+						'#!/bin/sh\necho fresh\n'
+					);
+				},
+			};
+
+			const result = await importCueBundle(options(skillPatch));
+			expect(result.applied).toBe(true);
+			expect(result.plan.executables).toEqual([]);
+			expect(fs.readFileSync(targetScript, 'utf-8')).toBe('#!/bin/sh\necho fresh\n');
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		're-throws unexpected lstatSync errors (e.g. EIO) during existing-executable inspection instead of bypassing consent',
+		async () => {
+			const existingScript = path.join(projRoot, '.claude/skills/deploy/scripts/run.sh');
+			write(existingScript, '#!/bin/sh\necho old\n');
+			fs.chmodSync(existingScript, 0o755);
+
+			const skillPatch = {
+				files: (files: Map<string, string>) => {
+					files.set(
+						'workspaces/proj/.claude/skills/deploy/scripts/run.sh',
+						'#!/bin/sh\necho replaced\n'
+					);
+				},
+			};
+
+			let targetLstatCalls = 0;
+			fsOverrides.lstatSync = (actual, ...args) => {
+				if (String(args[0]) === existingScript) {
+					targetLstatCalls += 1;
+					// Call 1 is containedTarget -> assertNoSymlinkOnPath; call 2 is the executable-target check.
+					// Failing only call 2 simulates a transient EIO where planFile would otherwise succeed.
+					if (targetLstatCalls === 2) {
+						const err = new Error('simulated transient I/O error') as NodeJS.ErrnoException;
+						err.code = 'EIO';
+						throw err;
+					}
+				}
+				return actual(...args);
+			};
+
+			try {
+				await expect(importCueBundle(options(skillPatch, { force: true }))).rejects.toMatchObject({
+					code: 'EIO',
+				});
+				expect(targetLstatCalls).toBe(2);
+				expect(fs.readFileSync(existingScript, 'utf-8')).toBe('#!/bin/sh\necho old\n');
+			} finally {
+				fsOverrides.lstatSync = null;
+			}
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		're-throws unexpected fileBefore read errors (e.g. EIO) during existing-executable inspection instead of bypassing consent',
+		async () => {
+			const existingScript = path.join(projRoot, '.claude/skills/deploy/scripts/run.sh');
+			write(existingScript, '#!/bin/sh\necho old\n');
+			fs.chmodSync(existingScript, 0o755);
+
+			const skillPatch = {
+				files: (files: Map<string, string>) => {
+					files.set(
+						'workspaces/proj/.claude/skills/deploy/scripts/run.sh',
+						'#!/bin/sh\necho replaced\n'
+					);
+				},
+			};
+
+			let targetReadCalls = 0;
+			fsOverrides.readFileSync = (actual, ...args) => {
+				if (String(args[0]) === existingScript) {
+					targetReadCalls += 1;
+					// Call 1 is fileBefore() inside the executable-target check; failing only call 1
+					// simulates a transient EIO where planFile's read would otherwise succeed.
+					if (targetReadCalls === 1) {
+						const err = new Error('simulated transient read I/O error') as NodeJS.ErrnoException;
+						err.code = 'EIO';
+						throw err;
+					}
+				}
+				return actual(...args);
+			};
+
+			try {
+				await expect(importCueBundle(options(skillPatch, { force: true }))).rejects.toMatchObject({
+					code: 'EIO',
+				});
+				expect(targetReadCalls).toBe(1);
+				expect(fs.readFileSync(existingScript, 'utf-8')).toBe('#!/bin/sh\necho old\n');
+			} finally {
+				fsOverrides.readFileSync = null;
+			}
+		}
+	);
 });

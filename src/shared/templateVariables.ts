@@ -21,9 +21,10 @@ import type { SystemOnePromptVariables } from './local-models/system-one-prompt'
  *   {{AGENT_GROUP}}       - Agent's group name (if grouped)
  *   {{AGENT_SESSION_ID}}  - Agent session ID (for conversation continuity)
  *   {{AGENT_HISTORY_PATH}} - Path to agent's history JSON file (for task recall)
+ *   {{AGENT_JOURNEY_PATH}} - Path to agent's User Journey JSONL file (what the user did in Maestro)
  *   {{TAB_ID}}            - This conversation's AI tab ID (for CLI targeting; empty on headless spawns)
  *   {{TAB_NAME}}          - Custom tab name (alias: SESSION_NAME)
- *   {{TOOL_TYPE}}         - Agent type (claude-code, codex, opencode, factory-droid)
+ *   {{TOOL_TYPE}}         - Agent type (claude-code, codex, opencode, kilo, factory-droid)
  *
  * Path Variables:
  *   {{CWD}}               - Current working directory
@@ -75,7 +76,7 @@ import type { SystemOnePromptVariables } from './local-models/system-one-prompt'
  *   {{SYSTEM_ONE_BUDGET}}     - The daily budget and roughly how much of it is left
  *
  * Cue Variables (Cue automation only):
- *   {{CUE_EVENT_TYPE}}      - Cue event type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed, github.*, task.pending, cli.trigger, webhook.received)
+ *   {{CUE_EVENT_TYPE}}      - Cue event type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed, github.*, task.pending, cli.trigger, presence.*, webhook.received)
  *   {{CUE_EVENT_TIMESTAMP}} - Cue event timestamp
  *   {{CUE_TRIGGER_NAME}}   - Cue trigger/subscription name
  *   {{CUE_RUN_ID}}         - Cue run UUID
@@ -117,6 +118,10 @@ import type { SystemOnePromptVariables } from './local-models/system-one-prompt'
  *
  *   {{CUE_FIRE_AT}}         - Originally-scheduled fire timestamp (ISO-8601 with timezone) for time.once events
  *
+ *   {{CUE_PRESENCE_REASON}} - What marked the transition: unlock, input, session-active (return) or lock, idle, suspend, session-inactive (leave) - presence.* events
+ *   {{CUE_AWAY_SINCE}}      - ISO timestamp of the user's last input before the absence (presence.* events)
+ *   {{CUE_AWAY_MINUTES}}    - How long the user was away, in whole minutes (presence.* events)
+
  *   {{CUE_WEBHOOK_BODY}}        - Webhook payload, pretty-printed JSON (webhook.received events)
  *   {{CUE_WEBHOOK_EVENT}}       - Vendor event name, e.g. "pull_request" (webhook.received events)
  *   {{CUE_WEBHOOK_PATH}}        - Path segment the delivery arrived on (webhook.received events)
@@ -227,6 +232,11 @@ export interface TemplateContext {
 	// History file path for task recall
 	historyFilePath?: string;
 	/**
+	 * The agent's User Journey file, for {{AGENT_JOURNEY_PATH}}. Builders leave
+	 * it unset for SSH-remote agents, whose shell cannot reach that path.
+	 */
+	journeyFilePath?: string;
+	/**
 	 * `<userData>/computer-history` on the Maestro machine, for the Computer
 	 * History system-prompt section. Builders leave it unset for SSH-remote
 	 * agents, whose shell cannot reach that path.
@@ -260,6 +270,12 @@ export interface TemplateContext {
 	 * chain the turn is in; unset leaves the sentence out.
 	 */
 	consultBudget?: ConsultBudgetStatus;
+	/**
+	 * The name of the group the agent being spawned leads (`groupLedBy()` in
+	 * `src/shared/groupLead.ts`), said in {{PEER_AGENTS}}. Unset for every agent
+	 * that is not a Group Lead.
+	 */
+	peerLeadsGroup?: string;
 	/**
 	 * What the System One system-prompt section says about the engine and the
 	 * budget (`systemOnePromptVariables`). A builder sets it only while a System
@@ -330,6 +346,10 @@ export interface TemplateContext {
 		ghIsRetrigger?: string;
 		/** Re-trigger fire count for this PR/issue (1-based; 0 on initial). */
 		ghRetriggerCount?: string;
+		// Presence fields (presence.return, presence.leave)
+		presenceReason?: string;
+		awaySince?: string;
+		awayMinutes?: string;
 		// CLI trigger fields (cli.trigger)
 		cliPrompt?: string;
 		sourceAgentId?: string;
@@ -378,6 +398,7 @@ export const TEMPLATE_VARIABLES = [
 		encoreFlag: 'maestroRun',
 	},
 	{ variable: '{{AGENT_HISTORY_PATH}}', description: 'History file path (task recall)' },
+	{ variable: '{{AGENT_JOURNEY_PATH}}', description: 'User Journey file path (user actions)' },
 	{ variable: '{{AGENT_NAME}}', description: 'Agent name' },
 	{ variable: '{{AGENT_PATH}}', description: 'Agent home directory path' },
 	{ variable: '{{AGENT_SESSION_ID}}', description: 'Agent session ID' },
@@ -489,6 +510,21 @@ export const TEMPLATE_VARIABLES = [
 	{
 		variable: '{{CUE_FIRE_AT}}',
 		description: 'Originally-scheduled fire timestamp (time.once events)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_PRESENCE_REASON}}',
+		description: 'What marked the return or leave: unlock, input, lock, idle, suspend (presence.*)',
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_AWAY_SINCE}}',
+		description: "When the user's absence began (presence.*)",
+		cueOnly: true,
+	},
+	{
+		variable: '{{CUE_AWAY_MINUTES}}',
+		description: 'How long the user was away, in minutes (presence.*)',
 		cueOnly: true,
 	},
 	{ variable: '{{CUE_RUN_ID}}', description: 'Cue run UUID', cueOnly: true },
@@ -745,10 +781,26 @@ export function availableTemplateVariables<T extends { encoreFlag?: string; cueO
 	});
 }
 
+/** How {@link substituteTemplateVariables} writes each value into the template. */
+export interface TemplateSubstitutionOptions {
+	/**
+	 * Returns the text that replaces one placeholder. Called once per
+	 * placeholder that resolves, left to right, with the value, the upper-case
+	 * variable name, and where the placeholder sits in the template (`end` is
+	 * exclusive). Absent: the value itself. Unknown placeholders never reach
+	 * it; they stay literal.
+	 */
+	renderValue?: (value: string, name: string, span: { start: number; end: number }) => string;
+}
+
 /**
  * Substitute template variables in a string with actual values
  */
-export function substituteTemplateVariables(template: string, context: TemplateContext): string {
+export function substituteTemplateVariables(
+	template: string,
+	context: TemplateContext,
+	options: TemplateSubstitutionOptions = {}
+): string {
 	const {
 		session,
 		gitBranch,
@@ -763,6 +815,7 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 		goalExitCriteria,
 		predecessorHandoff,
 		historyFilePath,
+		journeyFilePath,
 		computerHistoryDir,
 		maestroRunPath,
 		conductorProfile,
@@ -786,6 +839,7 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 		AGENT_GROUP: groupName || '',
 		AGENT_SESSION_ID: session.agentSessionId || '',
 		AGENT_HISTORY_PATH: historyFilePath || '',
+		AGENT_JOURNEY_PATH: journeyFilePath || '',
 		COMPUTER_HISTORY_DIR: computerHistoryDir || '',
 		MAESTRO_RUN_PATH: maestroRunPath || '',
 		// The AI tab this spawn belongs to. Empty for headless spawns (CLI send,
@@ -807,6 +861,7 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 			agentId: session.id,
 			cliCommand: maestroCliCommand,
 			budget: context.consultBudget,
+			leadsGroup: context.peerLeadsGroup,
 		}),
 		AUTORUN_FOLDER:
 			autoRunFolder ||
@@ -932,6 +987,10 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 		// Cue time.once variables
 		CUE_FIRE_AT: context.cue?.fireAt || '',
 
+		// Cue presence variables
+		CUE_PRESENCE_REASON: context.cue?.presenceReason || '',
+		CUE_AWAY_SINCE: context.cue?.awaySince || '',
+		CUE_AWAY_MINUTES: context.cue?.awayMinutes || '',
 		// Cue webhook.received variables
 		CUE_WEBHOOK_PATH: context.cue?.webhookPath || '',
 		CUE_WEBHOOK_EVENT: context.cue?.webhookEvent || '',
@@ -954,16 +1013,17 @@ export function substituteTemplateVariables(template: string, context: TemplateC
 		}
 	}
 
-	// Perform case-insensitive replacement
-	let result = template;
-	for (const [key, value] of Object.entries(replacements)) {
-		// Match {{KEY}} with case insensitivity. The replacement goes through a
-		// function so `$&`/`$1` sequences inside a value (a directory path, a
-		// Cue output blob) are inserted literally instead of being read as
-		// replacement patterns.
-		const regex = new RegExp(`\\{\\{${key}\\}\\}`, 'gi');
-		result = result.replace(regex, () => value);
-	}
-
-	return result;
+	// Match the original template once: inserted context is literal data, even
+	// when it contains another placeholder or a replacement pattern like `$&`.
+	// Looking up the whole name also keeps dynamic Cue names literal instead
+	// of interpreting punctuation in those names as regular expressions.
+	const { renderValue } = options;
+	return template.replace(/\{\{([^{}]+)\}\}/g, (match, name: string, offset: number) => {
+		const key = name.toUpperCase();
+		if (!Object.prototype.hasOwnProperty.call(replacements, key)) return match;
+		const value = replacements[key];
+		return renderValue
+			? renderValue(value, key, { start: offset, end: offset + match.length })
+			: value;
+	});
 }

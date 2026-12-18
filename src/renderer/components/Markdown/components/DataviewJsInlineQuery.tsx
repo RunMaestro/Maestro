@@ -15,14 +15,14 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Theme } from '../../../types';
 import { DataviewSettings } from '../../../../shared/dataview';
-import { useSettingsStore } from '../../../stores/settingsStore';
 import { useDataviewJsRunPolicy } from '../../../hooks/file/useDataviewJsRunPolicy';
 import { ipcErrorMessage } from '../../../utils/ipcErrorMessage';
-import { useDataviewDocument, type DataviewDocumentScope } from './DataviewDocumentContext';
+import { useActiveDataviewDocument, type DataviewDocumentScope } from './DataviewDocumentContext';
 import { DataviewInlineError } from './DataviewInlineQuery';
 import { useDataviewJsInlineStore, type DataviewJsInlineStore } from './DataviewJsInlineHost';
 import { DataviewJsDesktopOnlyPill } from './DataviewJsBlock';
 import { DataviewValue, DataviewValueProvider } from './DataviewValue';
+import { DataviewInlineRefreshing } from './DataviewLoading';
 
 /**
  * The expression of an inline DataviewJS span (`$= dv.pages().length` gives `dv.pages().length`), or null when
@@ -56,9 +56,8 @@ export interface DataviewJsInlineQueryProps {
 }
 
 export function DataviewJsInlineQuery(props: DataviewJsInlineQueryProps) {
-	const doc = useDataviewDocument();
-	const enabled = useSettingsStore((s) => s.encoreFeatures?.dataview === true);
-	if (!doc || !enabled || !doc.filePath) return props.fallback;
+	const doc = useActiveDataviewDocument();
+	if (!doc) return props.fallback;
 	// A new note is a new span: a Run in one note never evaluates a span of another.
 	return <PolicySpan key={`${doc.agentId}\0${doc.filePath}`} {...props} doc={doc} />;
 }
@@ -141,7 +140,11 @@ function RunPrompt({
 				type="button"
 				onClick={runOnce}
 				disabled={busy}
-				title="This inline DataviewJS query would read your vault when it runs, in an isolated sandbox. Run it this once, or trust the vault from a dataviewjs block or Settings."
+				title={`This inline DataviewJS query would read your vault when it runs, in an isolated sandbox. ${
+					doc.filePath === null
+						? 'It is in a message, not in a note you trust, so Maestro asks each time.'
+						: 'Run it this once, or trust the vault from a dataviewjs block or Settings.'
+				}`}
 				className="px-1 rounded disabled:opacity-50"
 				style={{
 					border: `1px solid ${theme.colors.border}`,
@@ -176,6 +179,7 @@ function InlineValue({
 }) {
 	useEffect(() => store.register(expression), [store, expression]);
 	const outcome = useSyncExternalStore(store.subscribe, () => store.outcome(expression));
+	const refreshing = useSyncExternalStore(store.subscribe, () => store.isRefreshing(expression));
 
 	if (outcome === null) return <Placeholder fallback={fallback} />;
 	switch (outcome.kind) {
@@ -184,9 +188,11 @@ function InlineValue({
 		case 'value':
 			return (
 				<span className="dataview dataview-inline-query" data-dataview-js-inline="">
-					<DataviewValueProvider root={outcome.root} theme={theme}>
-						<DataviewValue value={outcome.value} />
-					</DataviewValueProvider>
+					<DataviewInlineRefreshing refreshing={refreshing}>
+						<DataviewValueProvider root={outcome.root} theme={theme}>
+							<DataviewValue value={outcome.value} />
+						</DataviewValueProvider>
+					</DataviewInlineRefreshing>
 				</span>
 			);
 		case 'error': {

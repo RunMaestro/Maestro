@@ -334,6 +334,8 @@ const BOOTSTRAP_SOURCE = String.raw`(function bootstrap(bridge) {
    }),
 			media: Object.freeze({
 				status: function () { return hostCall('media.status', {}); },
+				transcriptionStatus: function () { return hostCall('media.transcriptionStatus', {}); },
+				transcribe: function (jobId, audioId, options) { return hostCall('media.transcribe', { jobId: jobId, audioId: audioId, options: options }); },
 				open: function () { return hostCall('media.open', {}); },
 				download: function (jobId, url) { return hostCall('media.download', { jobId: jobId, url: url }); },
 				probe: function (jobId, audioId) { return hostCall('media.probe', { jobId: jobId, audioId: audioId }); },
@@ -367,6 +369,8 @@ const BOOTSTRAP_SOURCE = String.raw`(function bootstrap(bridge) {
 					}
 					return hostCall('agents.send', { agentId: agentId, prompt: prompt, opts: wireOpts }, opts && opts.onProgress);
 				},
+				restoreConversation: function (agentId, opts) { return hostCall('agents.restoreConversation', { agentId: agentId, conversationId: opts && opts.conversationId, sessionId: opts && opts.sessionId }); },
+				completeConversation: function (agentId, opts) { return hostCall('agents.completeConversation', { agentId: agentId, conversationId: opts && opts.conversationId, messageId: opts && opts.messageId }); },
 				generateTitle: function (agentId, firstMessage) { return hostCall('agents.generateTitle', { agentId: agentId, firstMessage: firstMessage }); }
 			}),
 			history: Object.freeze({

@@ -7,7 +7,9 @@ import {
 	formatSize,
 	formatTokensPerSecond,
 	formatNumber,
+	formatContextWindow,
 	formatCount,
+	formatCountNoun,
 	formatTokens,
 	formatTokensCompact,
 	formatRelativeTime,
@@ -18,7 +20,9 @@ import {
 	formatElapsedTime,
 	formatElapsedTimeColon,
 	formatCost,
+	formatCostCompact,
 	estimateTokenCount,
+	estimateTokensFromBytes,
 	truncatePath,
 	truncateCommand,
 	truncateAtWordBoundary,
@@ -37,6 +41,13 @@ describe('shared/formatters', () => {
 	// formatSize tests
 	// ==========================================================================
 	describe('formatSize', () => {
+		it('should return 0 B for zero and negative sizes', () => {
+			expect(formatSize(0)).toBe('0 B');
+			expect(formatSize(-1)).toBe('0 B');
+			expect(formatSize(-100)).toBe('0 B');
+			expect(formatSize(-1024 * 1024)).toBe('0 B');
+		});
+
 		it('should format bytes', () => {
 			expect(formatSize(0)).toBe('0 B');
 			expect(formatSize(1)).toBe('1 B');
@@ -64,6 +75,7 @@ describe('shared/formatters', () => {
 		it('should format terabytes', () => {
 			expect(formatSize(1024 * 1024 * 1024 * 1024)).toBe('1.0 TB');
 			expect(formatSize(1024 * 1024 * 1024 * 1024 * 5)).toBe('5.0 TB');
+			expect(formatSize(1024 ** 6)).toBe('1048576.0 TB');
 		});
 	});
 
@@ -119,6 +131,32 @@ describe('shared/formatters', () => {
 	});
 
 	// ==========================================================================
+	// formatCountNoun tests (a count with its noun)
+	// ==========================================================================
+	describe('formatCountNoun', () => {
+		it('makes the noun agree with the count', () => {
+			expect(formatCountNoun(1, 'request')).toBe('1 request');
+			expect(formatCountNoun(0, 'request')).toBe('0 requests');
+			expect(formatCountNoun(2, 'request')).toBe('2 requests');
+		});
+
+		it('groups the digits of the count like formatCount', () => {
+			expect(formatCountNoun(1204, 'request')).toBe('1,204 requests');
+			expect(formatCountNoun(1204993, 'block')).toBe('1,204,993 blocks');
+		});
+
+		it('takes the plural for a noun that does not add an s', () => {
+			expect(formatCountNoun(1, 'entry', 'entries')).toBe('1 entry');
+			expect(formatCountNoun(3, 'entry', 'entries')).toBe('3 entries');
+		});
+
+		it('keeps a phrase as the noun', () => {
+			expect(formatCountNoun(1, 'read request')).toBe('1 read request');
+			expect(formatCountNoun(5, 'read request')).toBe('5 read requests');
+		});
+	});
+
+	// ==========================================================================
 	// formatTokens tests (with ~ prefix)
 	// ==========================================================================
 	describe('formatTokens', () => {
@@ -162,6 +200,23 @@ describe('shared/formatters', () => {
 		});
 	});
 
+	describe('formatContextWindow', () => {
+		it('names binary windows in binary units, as model cards do', () => {
+			expect(formatContextWindow(131_072)).toBe('128K');
+			expect(formatContextWindow(1_048_576)).toBe('1M');
+			expect(formatContextWindow(40_960)).toBe('40K');
+		});
+
+		it('names decimal windows in decimal units', () => {
+			expect(formatContextWindow(200_000)).toBe('200K');
+			expect(formatContextWindow(2_000_000)).toBe('2M');
+		});
+
+		it('gives the exact count for any other size', () => {
+			expect(formatContextWindow(100_001)).toBe('100,001');
+		});
+	});
+
 	describe('formatTokensCompact', () => {
 		it('should format small token counts', () => {
 			expect(formatTokensCompact(0)).toBe('0');
@@ -178,6 +233,12 @@ describe('shared/formatters', () => {
 		it('should format millions with M suffix and decimal', () => {
 			expect(formatTokensCompact(1000000)).toBe('1.0M');
 			expect(formatTokensCompact(2500000)).toBe('2.5M');
+		});
+
+		it('formats trillion token counts with a T suffix', () => {
+			expect(formatTokensCompact(999_000_000_000)).toBe('999.0B');
+			expect(formatTokensCompact(1_000_000_000_000)).toBe('1.0T');
+			expect(formatTokensCompact(2_162_500_000_000)).toBe('2.2T');
 		});
 	});
 
@@ -455,6 +516,26 @@ describe('shared/formatters', () => {
 		});
 	});
 
+	describe('formatCostCompact', () => {
+		it('formats a cost below $100,000 exactly as formatCost does', () => {
+			for (const cost of [0, 0.004, 12.5, 40950.6, 99_999.99]) {
+				expect(formatCostCompact(cost)).toBe(formatCost(cost));
+			}
+		});
+
+		it('shortens a cost of $100,000 or more to one decimal', () => {
+			expect(formatCostCompact(100_000)).toBe('$100.0K');
+			expect(formatCostCompact(335_612)).toBe('$335.6K');
+			expect(formatCostCompact(1_234_567)).toBe('$1.2M');
+			expect(formatCostCompact(2_500_000_000)).toBe('$2.5B');
+		});
+
+		it('carries a value that rounds up into the next unit', () => {
+			expect(formatCostCompact(999_960)).toBe('$1.0M');
+			expect(formatCostCompact(999_960_000)).toBe('$1.0B');
+		});
+	});
+
 	// ==========================================================================
 	// formatTimestamp tests
 	// ==========================================================================
@@ -540,6 +621,27 @@ describe('shared/formatters', () => {
 		it('should handle longer text', () => {
 			const text = 'Hello, this is a sample text for token estimation.';
 			expect(estimateTokenCount(text)).toBe(Math.ceil(text.length / 4));
+		});
+	});
+
+	describe('estimateTokensFromBytes', () => {
+		it('follows the same rule as estimateTokenCount, for a size', () => {
+			for (const text of ['', 'a', 'abcd', 'abcde', 'x'.repeat(401)]) {
+				expect(estimateTokensFromBytes(Buffer.byteLength(text))).toBe(estimateTokenCount(text));
+			}
+		});
+
+		it('is zero for no bytes and for a size that cannot be real', () => {
+			expect(estimateTokensFromBytes(0)).toBe(0);
+			expect(estimateTokensFromBytes(-5)).toBe(0);
+			expect(estimateTokensFromBytes(Number.NaN)).toBe(0);
+		});
+
+		it('leans high for non-ASCII text, where bytes outnumber characters', () => {
+			const text = 'é'.repeat(8);
+			expect(estimateTokensFromBytes(Buffer.byteLength(text))).toBeGreaterThan(
+				estimateTokenCount(text)
+			);
 		});
 	});
 

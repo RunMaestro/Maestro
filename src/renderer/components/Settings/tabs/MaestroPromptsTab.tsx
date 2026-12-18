@@ -46,6 +46,8 @@ import { SYSTEM_ONE_GUIDE_PROMPT_CATEGORY } from '../../../../shared/local-model
 import { useActiveSession } from '../../../hooks/session/useActiveSession';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { gitService } from '../../../services/git';
+import { loadJourneyFilePath } from '../../../utils/spawnHelpers';
+import { isSessionRemote } from '../../../utils/sessionHelpers';
 import { DualPaneFileEditor, type DualPaneFileEditorItem } from '../../shared/DualPaneFileEditor';
 import { FilterInput } from '../../ui/FilterInput';
 import { SegmentedControl } from '../../ui/SegmentedControl';
@@ -635,6 +637,10 @@ export function MaestroPromptsTab({
 				} catch {
 					// ignore
 				}
+				const journeyFilePath = await loadJourneyFilePath(
+					activeSession.id,
+					isSessionRemote(activeSession)
+				);
 				if (cancelled) return;
 				setPreviewContent(
 					substituteTemplateVariables(content, {
@@ -642,6 +648,7 @@ export function MaestroPromptsTab({
 						gitBranch,
 						groupId: (activeSession as any).groupId,
 						historyFilePath,
+						journeyFilePath,
 						conductorProfile,
 					})
 				);
@@ -1150,15 +1157,24 @@ export function MaestroPromptsTab({
 					}}
 					data-testid="prompt-preview"
 				>
-					<Markdown
-						preset="document"
-						content={isBuildingPreview && !previewContent ? 'Building preview...' : previewContent}
-						theme={theme}
-						containerRef={previewScrollRef}
-						searchHighlight={
-							filterQueryTrimmed ? { query: filterQueryTrimmed, currentMatchIndex: -1 } : undefined
-						}
-					/>
+					{/* The document preset renders bare, and the scoped prose styles
+					    match `.prompt-preview .prose`: without this wrapper headings,
+					    lists, and paragraph spacing fall back to Tailwind's reset. */}
+					<div className="prose max-w-none">
+						<Markdown
+							preset="document"
+							content={
+								isBuildingPreview && !previewContent ? 'Building preview...' : previewContent
+							}
+							theme={theme}
+							containerRef={previewScrollRef}
+							searchHighlight={
+								filterQueryTrimmed
+									? { query: filterQueryTrimmed, currentMatchIndex: -1 }
+									: undefined
+							}
+						/>
+					</div>
 				</div>
 			);
 		}

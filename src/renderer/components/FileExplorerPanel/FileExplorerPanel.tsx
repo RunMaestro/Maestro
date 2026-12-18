@@ -9,7 +9,6 @@ import {
 	EyeOff,
 	Search,
 	FolderOpen,
-	Server,
 	Copy,
 	FolderInput,
 	FolderUp,
@@ -18,18 +17,31 @@ import {
 	AlertTriangle,
 	ExternalLink,
 } from 'lucide-react';
-import { getBasename } from '../../../shared/formatters';
-import { selectACappellaEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { formatCount, formatNumber, formatSize, getBasename } from '../../../shared/formatters';
+import {
+	selectACappellaEnabled,
+	selectStudioEnabled,
+	useSettingsStore,
+} from '../../stores/settingsStore';
 import { useGitDetail } from '../../contexts/GitStatusContext';
 import { buildChangedAncestors, buildFileChangeMap } from '../../utils/gitChangeMap';
 import { RIGHT_PANEL_COMPACT_THRESHOLD } from '../../constants/rightPanel';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { getOpenInLabel, fileManagerName } from '../../utils/platformUtils';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { formatShortcutKeys, formatKey, formatAltKeyName } from '../../utils/shortcutFormatter';
 import { dragHasOsFiles } from '../../utils/osFileDrop';
+import { withFileTreeRoot } from '../../utils/fileTreeRoot';
+import { isBrowsingAdditionalDirectory, resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
+import {
+	getSessionSshRemoteId,
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../utils/sessionHelpers';
 
+import type { Session } from '../../types';
 import type { FileExplorerPanelProps } from './types';
 import { isMediaFile } from '../../../shared/mediaTypes';
 import { FILE_TREE_SINGLE_MIME, FILE_TREE_MULTI_MIME } from './types';
@@ -37,7 +49,10 @@ import { FILE_TREE_SINGLE_MIME, FILE_TREE_MULTI_MIME } from './types';
 // Sub-components
 import { RetryCountdown } from './components/RetryCountdown';
 import { FileTreeLoadingProgress } from './components/FileTreeLoadingProgress';
-import { FileTreeTruncatedBanner } from './components/FileTreeTruncatedBanner';
+import {
+	FileTreeTruncatedBanner,
+	resolveNextTruncationCap,
+} from './components/FileTreeTruncatedBanner';
 import { AutoRefreshOverlay } from './components/AutoRefreshOverlay';
 import { NewFileModal } from './components/NewFileModal';
 import { RenameFileModal } from './components/RenameFileModal';
@@ -47,19 +62,23 @@ import { MoveConflictModal } from './components/MoveConflictModal';
 import { FileTreeRow } from './components/FileTreeRow';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { FileTreeContextMenu } from './components/FileTreeContextMenu';
+import { FileTreeRootBanner, FileTreeRootSwitcher } from './components/FileTreeRootSwitcher';
 
 // Hooks
 import { useFileTreeFlatten } from './hooks/useFileTreeFlatten';
 import { useFileTreeSelection } from './hooks/useFileTreeSelection';
 import { useFileTreeFilter } from './hooks/useFileTreeFilter';
-import { useAutoRefresh } from './hooks/useAutoRefresh';
+import { fileTreeAutoRefreshSeconds, useAutoRefresh } from './hooks/useAutoRefresh';
 import { useFileOperations } from './hooks/useFileOperations';
 import { useDragToMove } from './hooks/useDragToMove';
 import { useOsFileDragOut } from './hooks/useOsFileDragOut';
 import { useFileContextMenu } from './hooks/useFileContextMenu';
+import { openFolderInFileManager } from '../../services/fileActions';
 
 // Utils
-import { formatBytes } from './utils/pathHelpers';
+import { hostShellAvailable } from '../../services/hostShell';
+/** localStorage key remembering that the user dismissed the "not all files loaded" banner. */
+export const TRUNCATION_BANNER_DISMISSED_KEY = 'fileExplorer.truncationBanner.dismissed';
 
 function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	const {
@@ -89,7 +108,6 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 		onShowFlash,
 		showHiddenFiles,
 		fileExplorerIconTheme,
-		fileTreeBranchConnectors,
 		setShowHiddenFiles,
 		onFocusFileInGraph,
 		onOpenBrowserTabAt,
@@ -107,7 +125,8 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	// user; a PHONE (`iconOnly`) drops the words and keeps the icons, with the
 	// label living on in each button's title.
 	const phone = usePhoneLayout();
-	const iconOnly = phone;
+	const studio = useSettingsStore(selectStudioEnabled);
+	const iconOnly = phone && !studio;
 	const compact = !phone && rightPanelWidth < RIGHT_PANEL_COMPACT_THRESHOLD;
 
 	const [isTouchPointer, setIsTouchPointer] = useState<boolean>(() =>
@@ -134,25 +153,42 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 		};
 	}, []);
 
+	const isPairedStation = isPairedStationSession(session);
 	// Live git status comes from GitStatusProvider, which polls per session via
 	// useGitStatusPolling. The legacy session.changedFiles field is never
 	// populated, so consume the context directly here (#611).
 	const { getFileDetails } = useGitDetail();
-	const fileChanges = getFileDetails(session.id)?.fileChanges;
+	// The directory the panel lists: the working directory, or an additional
+	// directory picked from the switcher beside the path.
+	const treeRoot = resolveFileTreeRoot(session);
+	// Git status describes the working directory's repo. Its paths would mark
+	// the wrong files in an additional directory, so none are shown there.
+	const browsingAdditional = isBrowsingAdditionalDirectory(session);
+	const fileChanges =
+		isPairedStation || browsingAdditional ? undefined : getFileDetails(session.id)?.fileChanges;
+	const handleSelectRoot = useCallback(
+		(root: string | null) => {
+			setSessions((prev) => prev.map((s) => (s.id === session.id ? withFileTreeRoot(s, root) : s)));
+		},
+		[session.id, setSessions]
+	);
 	const changeMap = useMemo(() => buildFileChangeMap(fileChanges), [fileChanges]);
 	const changedAncestors = useMemo(() => buildChangedAncestors(changeMap.keys()), [changeMap]);
 
 	// Coordinator refs with ≥3 cross-hook readers
 	// The truncation warning is tall enough to swallow the top of the tree, so
-	// it can be collapsed down to the hazard icon beside the path. Keyed by
-	// session id rather than a bare boolean: collapsing it for one agent must
-	// not hide a fresh warning when the panel re-renders for another.
-	const [truncationCollapsedFor, setTruncationCollapsedFor] = useState<string | null>(null);
-	const truncationCollapsed = truncationCollapsedFor === session.id;
+	// it collapses down to the hazard icon beside the path. Dismissing it once
+	// is final: the choice is remembered across agents, remounts, and restarts,
+	// and the icon alone signals the truncation from then on. Clicking the icon
+	// reopens the banner (and un-remembers the dismissal) on purpose.
+	const { value: truncationCollapsed, setValue: setTruncationCollapsed } = usePersistedToggle(
+		TRUNCATION_BANNER_DISMISSED_KEY
+	);
 	const showTruncationWarning = !session.fileTreeLoading && !!session.fileTreeTruncated;
 	// "Load more" / "Load all" call refreshFileTree directly, which never sets
 	// fileTreeLoading or isRefreshing, so the banner tracks its own scan. Keyed
-	// by session id for the same reason as the collapse state above.
+	// by session id so a scan running for one agent does not show as running for
+	// another when the panel re-renders.
 	const [pendingTreeLoad, setPendingTreeLoad] = useState<{
 		sessionId: string;
 		kind: 'more' | 'all';
@@ -180,13 +216,45 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 		sessionIdRef.current = session.id;
 	}, [session.id]);
 
-	// SSH remote ID - use sshRemoteId (set after AI spawns) or fall back to
-	// sessionSshRemoteConfig (set before spawn). Ensures file ops work for both
-	// AI and terminal-only SSH sessions.
-	const sshRemoteId = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	// SSH remote ID - use getSessionSshRemoteId so paired Zero-SSH stations
+	// and disabled SSH configs never fall back to stale or invalid remote IDs.
+	const sshRemoteId = getSessionSshRemoteId(session);
 
-	// Get current auto-refresh interval (180s default for unmigrated sessions)
-	const autoRefreshInterval = session.fileTreeAutoRefreshInterval ?? 180;
+	// Narrow memoized session slice for FileTreeRow so unrelated session updates
+	// (state, autoRun, changedFiles, stats, other tabs) keep the same reference
+	// and preserve FileTreeRow's React.memo.
+	const activeFileTabPath = session.activeFileTabId
+		? session.filePreviewTabs?.find((t) => t.id === session.activeFileTabId)?.path
+		: undefined;
+	const fileTreeRowSession = useMemo(
+		() =>
+			({
+				id: session.id,
+				cwd: session.cwd,
+				projectRoot: session.projectRoot,
+				fileTreeRoot: session.fileTreeRoot,
+				additionalDirectories: session.additionalDirectories,
+				fileExplorerExpanded: session.fileExplorerExpanded,
+				activeFileTabId: session.activeFileTabId,
+				filePreviewTabs:
+					session.activeFileTabId && activeFileTabPath !== undefined
+						? [{ id: session.activeFileTabId, path: activeFileTabPath }]
+						: undefined,
+			}) as Session,
+		[
+			session.id,
+			session.cwd,
+			session.projectRoot,
+			session.fileTreeRoot,
+			session.additionalDirectories,
+			session.fileExplorerExpanded,
+			session.activeFileTabId,
+			activeFileTabPath,
+		]
+	);
+
+	// Current auto-refresh interval (180s default for unmigrated sessions), disabled for paired Zero-SSH stations
+	const autoRefreshInterval = isPairedStation ? 0 : fileTreeAutoRefreshSeconds(session);
 
 	// ── Flatten + Selection ────────────────────────────────────────────────────
 
@@ -234,7 +302,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	// ── Virtualizer ───────────────────────────────────────────────────────────
 
 	const parentRef = useRef<HTMLDivElement>(null);
-	const ROW_HEIGHT = 28;
+	const ROW_HEIGHT = phone && studio ? 42 : 28;
 
 	const virtualizer = useVirtualizer({
 		count: flattenedTree.length,
@@ -487,6 +555,23 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 
 	// ── Render ────────────────────────────────────────────────────────────────
 
+	if (isPairedStation) {
+		return (
+			<div
+				className="flex flex-col h-full relative"
+				data-file-explorer
+				data-paired-station-unavailable="true"
+			>
+				<div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center">
+					<Folder className="w-8 h-8 opacity-30" style={{ color: theme.colors.textDim }} />
+					<div className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
+						{PAIRED_STATION_LOCAL_OP_UNAVAILABLE}
+					</div>
+				</div>
+			</div>
+		);
+	}
+
 	// Panel-root drop zone: OS files dropped on empty space or a file row (i.e.
 	// not on a folder row, which stops propagation) import into the tree root.
 	// Internal tree drags fall through to the existing bubble-suppression so we
@@ -526,6 +611,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	return (
 		<div
 			className="flex flex-col h-full relative"
+			data-file-explorer
 			onDragEnter={handleRootDragEnter}
 			onDragOver={handleRootDragOver}
 			onDragOverCapture={handleDragOverCapture}
@@ -600,11 +686,15 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						{!compact && <Search className="w-3 h-3" />}
 						{!iconOnly && 'Find'}
 					</button>
-					{/* Open in file manager - local sessions only */}
-					{!sshRemoteId && (
+					{/* Open in file manager. Hidden on phone Studio (no desktop file manager)
+					    and where no host shell can open it. */}
+					{!(phone && studio) && hostShellAvailable() && (
 						<button
 							onClick={() =>
-								window.maestro?.shell?.openPath(session.fullPath || session.projectRoot)
+								void openFolderInFileManager(
+									{ path: treeRoot, sshRemoteId },
+									{ sessionId: session.id }
+								)
 							}
 							className="fx-btn flex-1 flex items-center justify-center gap-1 py-0.5 px-2 rounded text-xs font-medium transition-colors hover:bg-white/10"
 							style={{
@@ -622,6 +712,8 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					{!dotfilesToggleHidden && (
 						<button
 							onClick={() => setShowHiddenFiles(!showHiddenFiles)}
+							aria-pressed={showHiddenFiles}
+							data-fx-active={showHiddenFiles ? 'true' : undefined}
 							className="fx-btn flex-1 flex items-center justify-center gap-1 py-0.5 px-2 rounded text-xs font-medium transition-colors hover:bg-white/10"
 							style={{
 								color: theme.colors.accent,
@@ -634,7 +726,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						>
 							{!compact &&
 								(showHiddenFiles ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />)}
-							{!iconOnly && '.files'}
+							{!iconOnly && (studio ? 'Dotfiles' : '.files')}
 						</button>
 					)}
 					{/* Refresh */}
@@ -659,45 +751,49 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						{!compact && <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />}
 						{!iconOnly && 'Refresh'}
 					</button>
-					{/* Expand all */}
-					<button
-						onClick={() => expandAllFolders(session.id, session, setSessions)}
-						className="flex items-center justify-center py-0.5 px-0.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
-						style={{
-							color: theme.colors.accent,
-							border: `1px solid ${theme.colors.accent}40`,
-							backgroundColor: `${theme.colors.accent}15`,
-						}}
-						title="Expand all folders"
-					>
-						<div className="flex flex-col items-center -space-y-1.5">
-							<ChevronUp className="w-3 h-3" />
-							<ChevronDown className="w-3 h-3" />
-						</div>
-					</button>
-					{/* Collapse all */}
-					<button
-						onClick={() => collapseAllFolders(session.id, setSessions)}
-						className="flex items-center justify-center py-0.5 px-0.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
-						style={{
-							color: theme.colors.accent,
-							border: `1px solid ${theme.colors.accent}40`,
-							backgroundColor: `${theme.colors.accent}15`,
-						}}
-						title="Collapse all folders"
-					>
-						<div className="flex flex-col items-center -space-y-1.5">
-							<ChevronDown className="w-3 h-3" />
-							<ChevronUp className="w-3 h-3" />
-						</div>
-					</button>
+					{/* Expand / Collapse all - hidden on phone Studio to keep 44px labeled buttons clean. */}
+					{!(phone && studio) && (
+						<>
+							<button
+								onClick={() => expandAllFolders(session.id, session, setSessions)}
+								className="flex items-center justify-center py-0.5 px-0.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
+								style={{
+									color: theme.colors.accent,
+									border: `1px solid ${theme.colors.accent}40`,
+									backgroundColor: `${theme.colors.accent}15`,
+								}}
+								title="Expand all folders"
+							>
+								<div className="flex flex-col items-center -space-y-1.5">
+									<ChevronUp className="w-3 h-3" />
+									<ChevronDown className="w-3 h-3" />
+								</div>
+							</button>
+							<button
+								onClick={() => collapseAllFolders(session.id, setSessions)}
+								className="flex items-center justify-center py-0.5 px-0.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
+								style={{
+									color: theme.colors.accent,
+									border: `1px solid ${theme.colors.accent}40`,
+									backgroundColor: `${theme.colors.accent}15`,
+								}}
+								title="Collapse all folders"
+							>
+								<div className="flex flex-col items-center -space-y-1.5">
+									<ChevronDown className="w-3 h-3" />
+									<ChevronUp className="w-3 h-3" />
+								</div>
+							</button>
+						</>
+					)}
 				</div>
 				{/* Path row - doubles as a drop target for the workspace root. The path
 				    points at the root working directory, so dropping a tree item (or an
 				    OS file) here moves/imports it to the root, same as the bottom
 				    receptacle. Uses '' as the destination, mirroring handleFolderDrop. */}
 				<div
-					className="flex items-center gap-1.5 min-w-0 overflow-hidden justify-center rounded transition-colors"
+					data-file-tree-path-row
+					className={`flex items-center gap-1.5 min-w-0 overflow-hidden rounded transition-colors ${phone && studio ? 'justify-start px-0.5' : 'justify-center'}`}
 					onDragEnter={(e) => handleFolderDragEnter(e, '')}
 					onDragOver={(e) => handleFolderDragOver(e, '')}
 					onDragLeave={handleFolderDragLeave}
@@ -712,21 +808,12 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 							: undefined
 					}
 				>
-					{session.sshRemote && (
-						<span
-							className="flex-shrink-0"
-							title={`SSH: ${session.sshRemote.name} (${session.sshRemote.host})`}
-							style={{ color: theme.colors.accent }}
-						>
-							<Server className="w-3.5 h-3.5" />
-						</span>
-					)}
 					{showTruncationWarning && truncationCollapsed && (
 						<button
 							type="button"
 							className="flex-shrink-0 opacity-70 hover:opacity-100 transition-opacity"
 							style={{ color: theme.colors.warning }}
-							onClick={() => setTruncationCollapsedFor(null)}
+							onClick={() => setTruncationCollapsed(false)}
 							aria-label="Show file scan warning"
 							title="Not all files were loaded into the file panel. Click for options."
 						>
@@ -737,35 +824,33 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						className="flex-shrink-0 cursor-pointer opacity-30 hover:opacity-70 transition-opacity"
 						style={{ color: theme.colors.accent }}
 						onClick={async () => {
-							if (await safeClipboardWrite(session.projectRoot)) {
-								flashCopiedToClipboard(session.projectRoot, 'Path Copied');
+							if (await safeClipboardWrite(treeRoot)) {
+								flashCopiedToClipboard(treeRoot, 'Path Copied');
 							}
 						}}
 						title="Copy path to clipboard"
 					>
 						<Copy className="w-3 h-3" />
 					</span>
+					<FileTreeRootSwitcher session={session} theme={theme} onSelectRoot={handleSelectRoot} />
 					<span
-						className="opacity-50 min-w-0 overflow-hidden whitespace-nowrap cursor-pointer"
+						className={`${phone && studio ? 'font-mono font-normal opacity-75' : 'opacity-50'} min-w-0 overflow-hidden whitespace-nowrap cursor-pointer`}
 						style={{
 							direction: 'rtl',
 							textOverflow: 'ellipsis',
-							textAlign: 'center',
+							textAlign: phone && studio ? 'left' : 'center',
 						}}
-						title={
-							session.sshRemote
-								? `${session.sshRemote.host}:${session.projectRoot}`
-								: session.projectRoot
-						}
+						title={treeRoot}
 						onDoubleClick={async () => {
-							if (await safeClipboardWrite(session.projectRoot)) {
-								flashCopiedToClipboard(session.projectRoot, 'Path Copied');
+							if (await safeClipboardWrite(treeRoot)) {
+								flashCopiedToClipboard(treeRoot, 'Path Copied');
 							}
 						}}
 					>
-						<bdi>{session.projectRoot}</bdi>
+						<bdi>{treeRoot}</bdi>
 					</span>
 				</div>
+				<FileTreeRootBanner session={session} theme={theme} onSelectRoot={handleSelectRoot} />
 			</div>
 
 			{/* File tree content */}
@@ -812,36 +897,48 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 				</div>
 			) : (
 				<>
-					{session.fileTreeLoading &&
-						(() => {
-							const isRemote = !!sshRemoteId;
-							return (
-								<FileTreeLoadingProgress
-									theme={theme}
-									progress={session.fileTreeLoadingProgress}
-									isRemote={isRemote}
-									onCancel={
-										isRemote && cancelFileTreeLoad
-											? () => cancelFileTreeLoad(session.id)
-											: undefined
-									}
-								/>
-							);
-						})()}
+					{session.fileTreeLoading && (
+						<FileTreeLoadingProgress
+							theme={theme}
+							progress={session.fileTreeLoadingProgress}
+							onCancel={cancelFileTreeLoad ? () => cancelFileTreeLoad(session.id) : undefined}
+						/>
+					)}
 					{showTruncationWarning && !truncationCollapsed && (
 						<FileTreeTruncatedBanner
 							theme={theme}
 							previousCap={session.fileTreeLoadedCap}
+							maestroTruncatedCap={session.fileTreeMaestroTruncatedCap}
 							isRefreshing={isRefreshing}
 							pendingLoad={pendingLoad}
 							onLoadMore={() =>
-								startTruncatedTreeLoad('more', (session.fileTreeLoadedCap ?? 100_000) * 2)
+								startTruncatedTreeLoad(
+									'more',
+									resolveNextTruncationCap(
+										session.fileTreeLoadedCap,
+										session.fileTreeMaestroTruncatedCap
+									) ?? 200_000
+								)
 							}
 							onLoadAll={() => startTruncatedTreeLoad('all', Number.POSITIVE_INFINITY)}
-							onCollapse={() => setTruncationCollapsedFor(session.id)}
+							onCollapse={() => setTruncationCollapsed(true)}
 						/>
 					)}
+					{session.fileTreeLoadStopped && !session.fileTreeLoading && (
+						<div role="status" className="flex items-center justify-center gap-2 py-3 text-sm">
+							File scan stopped
+							<button
+								type="button"
+								onClick={handleRefresh}
+								disabled={isRefreshing}
+								style={{ color: theme.colors.accent }}
+							>
+								Refresh
+							</button>
+						</div>
+					)}
 					{!session.fileTreeLoading &&
+						!session.fileTreeLoadStopped &&
 						(!session.fileTree || session.fileTree.length === 0) &&
 						!fileTreeFilter && (
 							<div
@@ -881,7 +978,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 											key={item.path}
 											item={item}
 											virtualRow={virtualRow}
-											session={session}
+											session={fileTreeRowSession}
 											theme={theme}
 											activeFocus={activeFocus}
 											activeRightTab={activeRightTab}
@@ -894,7 +991,6 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 											selectedPathsRef={selectedPathsRef}
 											setSelectedPaths={setSelectedPaths}
 											fileExplorerIconTheme={fileExplorerIconTheme}
-											fileTreeBranchConnectors={fileTreeBranchConnectors}
 											fileTreeFilter={fileTreeFilter}
 											htmlDoubleClickOpensInBrowser={htmlDoubleClickOpensInBrowser}
 											sshRemoteId={sshRemoteId}
@@ -1031,9 +1127,13 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 			)}
 
 			{/* Status bar. `file-stats-container` enables the container query in index.css
-			    that swaps the label words for icons on narrow widths so the bar never wraps. */}
-			{session.fileTreeStats && (
+			    that swaps the label words for icons on narrow widths so the bar never wraps.
+			    Counts show in short form (222.4K); each tooltip carries the exact number. */}
+			{/* Totals arrive independently of the tree. Keep the row in the
+			    desktop layout even when the first count is still in flight. */}
+			{(session.fileTreeStats || (studio && !phone)) && (
 				<div
+					aria-hidden={!session.fileTreeStats || undefined}
 					className="file-stats-container flex-shrink-0 flex items-center justify-center gap-3 px-3 py-1.5 text-xs rounded mt-3 mb-[7px] whitespace-nowrap"
 					style={{
 						backgroundColor: theme.colors.bgActivity,
@@ -1041,40 +1141,44 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						color: theme.colors.textDim,
 					}}
 				>
-					<span
-						className="flex items-center gap-1"
-						title={`${session.fileTreeStats.fileCount.toLocaleString()} file${session.fileTreeStats.fileCount !== 1 ? 's' : ''}`}
-					>
-						<FileText className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
-						<span style={{ color: theme.colors.accent }}>
-							{session.fileTreeStats.fileCount.toLocaleString()}
-						</span>
-						<span className="file-stats-label opacity-60">
-							file{session.fileTreeStats.fileCount !== 1 ? 's' : ''},
-						</span>
-					</span>
-					<span
-						className="flex items-center gap-1"
-						title={`${session.fileTreeStats.folderCount.toLocaleString()} folder${session.fileTreeStats.folderCount !== 1 ? 's' : ''}`}
-					>
-						<Folder className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
-						<span style={{ color: theme.colors.accent }}>
-							{session.fileTreeStats.folderCount.toLocaleString()}
-						</span>
-						<span className="file-stats-label opacity-60">
-							folder{session.fileTreeStats.folderCount !== 1 ? 's' : ''}
-						</span>
-					</span>
-					<span
-						className="flex items-center gap-1"
-						title={`Total size: ${formatBytes(session.fileTreeStats.totalSize)}`}
-					>
-						<HardDrive className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
-						<span className="file-stats-label opacity-60">Size:</span>
-						<span style={{ color: theme.colors.accent }}>
-							{formatBytes(session.fileTreeStats.totalSize)}
-						</span>
-					</span>
+					{session.fileTreeStats && (
+						<>
+							<span
+								className="flex items-center gap-1"
+								title={`${formatCount(session.fileTreeStats.fileCount)} file${session.fileTreeStats.fileCount !== 1 ? 's' : ''}`}
+							>
+								<FileText className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
+								<span style={{ color: theme.colors.accent }}>
+									{formatNumber(session.fileTreeStats.fileCount)}
+								</span>
+								<span className="file-stats-label opacity-60">
+									file{session.fileTreeStats.fileCount !== 1 ? 's' : ''},
+								</span>
+							</span>
+							<span
+								className="flex items-center gap-1"
+								title={`${formatCount(session.fileTreeStats.folderCount)} folder${session.fileTreeStats.folderCount !== 1 ? 's' : ''}`}
+							>
+								<Folder className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
+								<span style={{ color: theme.colors.accent }}>
+									{formatNumber(session.fileTreeStats.folderCount)}
+								</span>
+								<span className="file-stats-label opacity-60">
+									folder{session.fileTreeStats.folderCount !== 1 ? 's' : ''}
+								</span>
+							</span>
+							<span
+								className="flex items-center gap-1"
+								title={`Total size: ${formatSize(session.fileTreeStats.totalSize)}`}
+							>
+								<HardDrive className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
+								<span className="file-stats-label opacity-60">Size:</span>
+								<span style={{ color: theme.colors.accent }}>
+									{formatSize(session.fileTreeStats.totalSize)}
+								</span>
+							</span>
+						</>
+					)}
 				</div>
 			)}
 
@@ -1085,7 +1189,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					contextMenu={contextMenu}
 					contextMenuRef={contextMenuRef}
 					contextMenuPos={contextMenuPos}
-					sshRemoteId={sshRemoteId}
+					rootPath={session.projectRoot}
 					onFocusFileInGraph={onFocusFileInGraph}
 					onGraphFolder={handleGraphFolder}
 					onGraphSelection={handleGraphSelection}

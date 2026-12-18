@@ -4,14 +4,6 @@ import { useDragToMove } from '../../../../../renderer/components/FileExplorerPa
 import type { FileNode } from '../../../../../renderer/types/fileTree';
 import { captureException } from '../../../../../renderer/utils/sentry';
 
-vi.mock('../../../../../renderer/utils/logger', () => ({
-	logger: { warn: vi.fn() },
-}));
-
-vi.mock('../../../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 const destFolder: FileNode = {
 	name: 'dest',
 	type: 'folder',
@@ -21,6 +13,8 @@ const destFolder: FileNode = {
 const session = {
 	id: 'sess-1',
 	fullPath: '/project',
+	cwd: '/project',
+	projectRoot: '/project',
 	fileTree: [
 		{ name: 'src', type: 'folder', children: [{ name: 'a.ts', type: 'file' }] },
 		destFolder,
@@ -29,14 +23,12 @@ const session = {
 
 const mockMaestro = {
 	fs: {
-		rename: vi.fn().mockResolvedValue(undefined),
-		delete: vi.fn().mockResolvedValue(undefined),
-		copyPath: vi.fn().mockResolvedValue(undefined),
-		// Mirrors the preload bridge: resolve a dropped File's absolute path.
-		getPathForFile: vi.fn((file: { path?: string }) => file.path ?? ''),
+		rename: vi.mocked(window.maestro.fs.rename),
+		delete: vi.mocked(window.maestro.fs.delete),
+		copyPath: vi.mocked(window.maestro.fs.copyPath),
+		getPathForFile: vi.mocked(window.maestro.fs.getPathForFile),
 	},
 };
-(window as any).maestro = mockMaestro;
 
 const defaultArgs = {
 	session,

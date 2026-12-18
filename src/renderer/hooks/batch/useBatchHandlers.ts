@@ -24,44 +24,42 @@ import type {
 	QueuedItem,
 	AgentError,
 } from '../../types';
-import { useSessionStore, selectActiveSession, updateSessionWith } from '../../stores/sessionStore';
+import {
+	mapSessionTab,
+	useSessionStore,
+	selectActiveSession,
+	updateSession,
+	updateSessionWith,
+} from '../../stores/sessionStore';
 import { useSettingsStore, selectIsLeaderboardRegistered } from '../../stores/settingsStore';
-import { useModalStore, getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { collectActiveOperations } from '../../utils/collectActiveOperations';
 import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { CONDUCTOR_BADGES, getBadgeForTime } from '../../constants/conductorBadges';
-import { resolveQueuedItemTarget } from '../../utils/tabHelpers';
+import { isQueuedItemTargetBusy, resolveQueuedItemTarget } from '../../utils/tabHelpers';
 import { generateId } from '../../utils/ids';
 import { takeNextRunnableQueueItem } from '../../utils/executionQueue';
 import { useBatchProcessor, type UseBatchProcessorProps } from './useBatchProcessor';
 import { useBatchStore } from '../../stores/batchStore';
 import { consumeGroupChatAutoRun } from '../../utils/groupChatAutoRunRegistry';
+import { quitApp } from '../../services/appQuit';
 import type { RightPanelHandle } from '../../components/RightPanel';
 import type { AgentSpawnResult, SpawnAgentOptions } from '../agent/useAgentExecution';
-import * as Sentry from '@sentry/electron/renderer';
-import { queueLeaderboardDelta, noteAutoRunCreditSettled } from '../../services/leaderboard';
+import { captureException } from '../../utils/sentry';
+import {
+	queueLeaderboardDelta,
+	flushLeaderboardOutbox,
+	noteAutoRunCreditSettled,
+	leaderboardProfileFields,
+} from '../../services/leaderboard';
+import { saveSessionsAndConfirmQuit } from '../../services/confirmQuit';
 import { logger } from '../../utils/logger';
 import { groupChatAutoRunSummary } from '../../../shared/maestro-lib/groupchat/autorun-summary';
-
-/**
- * Resolve the effective group name for a session, falling back to the parent's group
- * for worktree children whose groupId may not be in sync.
- */
-function resolveGroupName(
-	sessionId: string,
-	sessions: { id: string; groupId?: string; parentSessionId?: string }[],
-	groups: { id: string; name: string }[]
-): string {
-	const session = sessions.find((s) => s.id === sessionId);
-	const effectiveGroupId =
-		session?.groupId ||
-		(session?.parentSessionId
-			? sessions.find((s) => s.id === session.parentSessionId)?.groupId
-			: undefined);
-	const group = effectiveGroupId ? groups.find((g) => g.id === effectiveGroupId) : null;
-	return group?.name || 'Ungrouped';
-}
+import {
+	notifyAutoRunComplete,
+	resolveAutoRunGroupName as resolveGroupName,
+} from '../../services/autoRunCompletion';
 
 /**
  * Find the session that is actually paused on error.
@@ -171,7 +169,6 @@ const selectAudioFeedbackEnabled = (s: ReturnType<typeof useSettingsStore.getSta
 	s.audioFeedbackEnabled;
 const selectAudioFeedbackCommand = (s: ReturnType<typeof useSettingsStore.getState>) =>
 	s.audioFeedbackCommand;
-const selectAutoRunStats = (s: ReturnType<typeof useSettingsStore.getState>) => s.autoRunStats;
 
 // ============================================================================
 // Hook
@@ -193,7 +190,6 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 	const activeSessionId = useSessionStore((s) => s.activeSessionId);
 	const audioFeedbackEnabled = useSettingsStore(selectAudioFeedbackEnabled);
 	const audioFeedbackCommand = useSettingsStore(selectAudioFeedbackCommand);
-	const autoRunStats = useSettingsStore(selectAutoRunStats);
 
 	// --- Refs for async access ---
 	const pauseBatchOnErrorRef = useRef<
@@ -226,9 +222,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 	} = useBatchProcessor({
 		groups,
 		onUpdateSession: (sessionId, updates) => {
-			useSessionStore
-				.getState()
-				.setSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, ...updates } : s)));
+			updateSession(sessionId, updates);
 		},
 		onSpawnAgent: (sessionId, prompt, cwdOverride, turnSettings) =>
 			spawnAgentForSession(sessionId, prompt, cwdOverride, {
@@ -243,7 +237,8 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 		onAddHistoryEntry: async (entry) => {
 			await window.maestro.history.add({
 				...entry,
-				id: generateId(),
+				// The final summary arrives with its own id (the programme opens by it).
+				id: entry.id ?? generateId(),
 			});
 			// Refresh history panel to show the new entry
 			rightPanelRef.current?.refreshHistoryPanel();
@@ -251,13 +246,10 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 		// TTS settings for speaking synopsis after each auto-run task
 		audioFeedbackEnabled,
 		audioFeedbackCommand,
-		// Pass autoRunStats for achievement progress in final summary
-		autoRunStats,
 		onComplete: (info) => {
 			// Read all needed values from stores at call time to avoid stale closures
 			const settingsState = useSettingsStore.getState();
 			const currentSessions = useSessionStore.getState().sessions;
-			const currentGroups = useSessionStore.getState().groups;
 			const {
 				firstAutoRunCompleted,
 				setFirstAutoRunCompleted,
@@ -270,41 +262,12 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			const isLbRegistered = selectIsLeaderboardRegistered(settingsState);
 
 			const session = currentSessions.find((s) => s.id === info.sessionId);
-			const groupName = resolveGroupName(info.sessionId, currentSessions, currentGroups);
 
-			// Determine toast type and message based on completion status
-			const toastType = info.wasStopped
-				? 'warning'
-				: info.completedTasks === info.totalTasks
-					? 'success'
-					: 'info';
-
-			// Build message
-			let message: string;
-			if (info.wasStopped) {
-				message = `Stopped after completing ${info.completedTasks} of ${info.totalTasks} tasks`;
-			} else if (info.completedTasks === info.totalTasks) {
-				message = `All ${info.totalTasks} ${
-					info.totalTasks === 1 ? 'task' : 'tasks'
-				} completed successfully`;
-			} else {
-				message = `Completed ${info.completedTasks} of ${info.totalTasks} tasks`;
-			}
-
-			notifyToast({
-				type: toastType,
-				title: 'Auto-Run Complete',
-				message,
-				group: groupName,
-				project: info.sessionName,
-				taskDuration: info.elapsedTimeMs,
-				sessionId: info.sessionId,
-			});
+			notifyAutoRunComplete(info);
 
 			// Record achievement and check for badge unlocks
 			if (info.elapsedTimeMs > 0) {
 				const { newBadgeLevel, isNewRecord } = doRecordAutoRunComplete(info.elapsedTimeMs);
-				const { setFirstRunCelebrationData, setStandingOvationData } = getModalActions();
 
 				// Check for first Auto Run celebration (takes priority over standing ovation)
 				if (!firstAutoRunCompleted) {
@@ -312,7 +275,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 					setFirstAutoRunCompleted(true);
 					// Small delay to let the toast appear first
 					setTimeout(() => {
-						setFirstRunCelebrationData({
+						useModalStore.getState().openModal('firstRunCelebration', {
 							elapsedTimeMs: info.elapsedTimeMs,
 							completedTasks: info.completedTasks,
 							totalTasks: info.totalTasks,
@@ -329,7 +292,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 					if (badge) {
 						// Small delay to let the toast appear first
 						setTimeout(() => {
-							setStandingOvationData({
+							useModalStore.getState().openModal('standingOvation', {
 								badge,
 								isNewRecord,
 								recordTimeMs: isNewRecord ? info.elapsedTimeMs : currentAutoRunStats.longestRunMs,
@@ -361,11 +324,25 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 							.split('T')[0];
 					}
 
+					// The server accumulates deltas, so the delta is only the time
+					// this launch added. A run resumed after a quit carries its
+					// pre-quit time in elapsedTimeMs (one continuous run for the
+					// longest-run record), but the 60s timer accrued that time to the
+					// uncommitted counter before the quit, and this launch's
+					// recoverUncommittedAutoRunCredit already shipped it. Shipping it
+					// again here counted a resumed 10h run twice.
+					//
+					// Edge, decided: a user who registers after the quit accrued no
+					// counter for the pre-quit time, so leaving it out under-reports
+					// that run by its carried time. That matches the ledger's rule
+					// (noteAutoRunCreditSettled): it may under-report, never invent.
+					const leaderboardDeltaMs = Math.max(0, info.elapsedTimeMs - (info.carriedElapsedMs ?? 0));
+
 					// This run's time is already on the local badge (credited by the
 					// 60s timer), so every branch below must either ship the delta or
 					// queue it. Retire the uncommitted counter first: the delta is now
 					// this code's responsibility, not the crash-recovery counter's.
-					void noteAutoRunCreditSettled(info.elapsedTimeMs);
+					void noteAutoRunCreditSettled(leaderboardDeltaMs);
 
 					// Submit to leaderboard in background (only if we have an auth token)
 					if (!lbReg.authToken) {
@@ -374,18 +351,17 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 						// so time that never ships a delta is lost for good.
 						logger.warn('Leaderboard submission queued: no auth token');
 						void queueLeaderboardDelta({
-							deltaMs: info.elapsedTimeMs,
+							deltaMs: leaderboardDeltaMs,
 							deltaRuns: 1,
 							source: 'auto-run',
+							posted: false,
 						});
 					} else {
+						// One id for this delta across every resend: the server counts it once.
+						const deltaId = generateId();
 						window.maestro.leaderboard
 							.submit({
-								email: lbReg.email,
-								displayName: lbReg.displayName,
-								githubUsername: lbReg.githubUsername,
-								twitterHandle: lbReg.twitterHandle,
-								linkedinHandle: lbReg.linkedinHandle,
+								...leaderboardProfileFields(lbReg),
 								badgeLevel: updatedBadgeLevel,
 								badgeName: updatedBadgeName,
 								cumulativeTimeMs: updatedCumulativeTimeMs,
@@ -396,8 +372,9 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 								currentRunKind: info.kind ?? 'spec-driven',
 								theme: activeThemeId,
 								authToken: lbReg.authToken,
-								deltaMs: info.elapsedTimeMs,
+								deltaMs: leaderboardDeltaMs,
 								deltaRuns: 1,
+								deltaId,
 								clientTotalTimeMs: updatedCumulativeTimeMs,
 								source: 'auto-run',
 							})
@@ -412,12 +389,16 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 										}`
 									);
 									void queueLeaderboardDelta({
-										deltaMs: info.elapsedTimeMs,
+										deltaMs: leaderboardDeltaMs,
 										deltaRuns: 1,
 										source: 'auto-run',
+										deltaId,
+										posted: true,
 									});
 								}
 								if (result.success) {
+									// The server is answering again: send what an earlier failure left behind.
+									void flushLeaderboardOutbox();
 									// Update last submission timestamp
 									setLbReg({
 										...lbReg,
@@ -475,11 +456,13 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 								// Network blip. Queue so the next launch ships it - a
 								// dropped delta can never be reconstructed from the client.
 								void queueLeaderboardDelta({
-									deltaMs: info.elapsedTimeMs,
+									deltaMs: leaderboardDeltaMs,
 									deltaRuns: 1,
 									source: 'auto-run',
+									deltaId,
+									posted: true,
 								});
-								Sentry.captureException(error, {
+								captureException(error, {
 									extra: { operation: 'leaderboard-submit', badgeLevel: updatedBadgeLevel },
 								});
 							});
@@ -566,7 +549,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 						} catch {
 							// Best-effort status update
 						}
-						Sentry.captureException(err, {
+						captureException(err, {
 							extra: { operation: 'symphony-auto-finalize', contributionId },
 						});
 						notifyToast({
@@ -585,7 +568,11 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			if (gcAutoRun) {
 				const summary = groupChatAutoRunSummary(info);
 				window.maestro.groupChat
-					.reportAutoRunComplete(gcAutoRun.groupChatId, gcAutoRun.participantName, summary)
+					.reportAutoRunComplete(
+						gcAutoRun.groupChatId,
+						gcAutoRun.participantName,
+						info.result || summary
+					)
 					.catch((err) => {
 						logger.error('[GroupChat] Failed to report auto run complete:', undefined, err);
 						// Surface the failure so the user knows synthesis will not trigger automatically.
@@ -631,74 +618,69 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			const { item: nextItem, remaining: remainingQueue } = session
 				? takeNextRunnableQueueItem(session.executionQueue)
 				: { item: null, remaining: [] };
+			// The run's own `-batch-` process just exited, but the item's target tab
+			// can still be running a turn the user started in parallel. Dispatching
+			// onto it collides with that live process (MAESTRO-ZS), so leave the item
+			// queued: that tab's own exit drains it.
+			if (session && nextItem && isQueuedItemTargetBusy(session, nextItem)) return;
 			if (session && nextItem && processQueuedItemRef.current) {
-				useSessionStore.getState().setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== sessionId) return s;
-
-						const target = resolveQueuedItemTarget(s, nextItem);
-						if (!target) {
-							return {
-								...s,
-								state: 'busy' as SessionState,
-								busySource: 'ai',
-								executionQueue: remainingQueue,
-								thinkingStartTime: Date.now(),
-							};
-						}
-
-						const logEntry: LogEntry | null =
-							nextItem.type === 'message' && nextItem.text
-								? {
-										id: generateId(),
-										timestamp: Date.now(),
-										source: 'user',
-										text: nextItem.text,
-										images: nextItem.images,
-									}
-								: null;
-
-						// Orphan target: the user closed this tab while the message was still
-						// queued. Route busy-state + the user log to orphanedThinkingTabs and
-						// leave the active tab untouched - the send is fire-and-forget.
-						if (target.location === 'orphan') {
-							return {
-								...s,
-								state: 'busy' as SessionState,
-								busySource: 'ai',
-								...(logEntry &&
-									s.orphanedThinkingTabs && {
-										orphanedThinkingTabs: s.orphanedThinkingTabs.map((tab) =>
-											tab.id === target.tabId
-												? { ...tab, logs: [...tab.logs, logEntry], state: 'busy' as const }
-												: tab
-										),
-									}),
-								executionQueue: remainingQueue,
-								thinkingStartTime: Date.now(),
-							};
-						}
-
-						// Foreground target: mark it busy, append the user log, bring into view.
-						const updatedAiTabs = logEntry
-							? s.aiTabs.map((tab) =>
-									tab.id === target.tabId
-										? { ...tab, logs: [...tab.logs, logEntry], state: 'busy' as const }
-										: tab
-								)
-							: s.aiTabs;
-
+				updateSessionWith(sessionId, (s) => {
+					const target = resolveQueuedItemTarget(s, nextItem);
+					if (!target) {
 						return {
 							...s,
 							state: 'busy' as SessionState,
 							busySource: 'ai',
-							aiTabs: updatedAiTabs,
-							activeTabId: target.tabId,
 							executionQueue: remainingQueue,
 							thinkingStartTime: Date.now(),
 						};
-					})
-				);
+					}
+
+					const logEntry: LogEntry | null =
+						nextItem.type === 'message' && nextItem.text
+							? {
+									id: generateId(),
+									timestamp: Date.now(),
+									source: 'user',
+									text: nextItem.text,
+									images: nextItem.images,
+								}
+							: null;
+
+					const appendBusyLog = (tab: (typeof s.aiTabs)[number]) => ({
+						...tab,
+						logs: [...tab.logs, logEntry!],
+						state: 'busy' as const,
+					});
+
+					if (target.location === 'orphan') {
+						return {
+							...s,
+							state: 'busy' as SessionState,
+							busySource: 'ai',
+							...(logEntry &&
+								s.orphanedThinkingTabs && {
+									orphanedThinkingTabs: mapSessionTab(
+										s.orphanedThinkingTabs,
+										target.tabId,
+										appendBusyLog
+									),
+								}),
+							executionQueue: remainingQueue,
+							thinkingStartTime: Date.now(),
+						};
+					}
+
+					return {
+						...s,
+						state: 'busy' as SessionState,
+						busySource: 'ai',
+						aiTabs: logEntry ? mapSessionTab(s.aiTabs, target.tabId, appendBusyLog) : s.aiTabs,
+						activeTabId: target.tabId,
+						executionQueue: remainingQueue,
+						thinkingStartTime: Date.now(),
+					};
+				});
 
 				// Process the item after state update. `processQueuedItem` rejects on a
 				// dispatch failure (agentStore puts the prompt back), so the rejection
@@ -891,18 +873,26 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			// the user has to act on.
 			await useFeedbackDraftStore.getState().saveActiveDraft();
 
+			// The user turned the warning off: quit (or close the window) at once.
+			// Same resume save as the modal's confirm path, so a running Auto Run
+			// still continues on the next launch.
+			if (!useSettingsStore.getState().confirmQuitWhileBusy) {
+				await quitApp();
+				return;
+			}
+
 			// Snapshot every active-operation source (busy agents, Auto Run, terminal
 			// tasks, Maestro Cue runs, group chats).
 			const ops = await collectActiveOperations();
 
 			if (!ops.hasActiveOperations) {
-				window.maestro.app.confirmQuit();
+				await saveSessionsAndConfirmQuit();
 			} else {
 				// Tell main the modal is up so it disarms the dead-renderer safety
 				// timeout - otherwise the app force-quits after a few seconds while
 				// the user is still deciding.
 				window.maestro.app.quitConfirmationPending?.();
-				getModalActions().setQuitConfirmModalOpen(true, {
+				useModalStore.getState().openModal('quitConfirm', {
 					activeTerminalTasks: ops.activeTerminalTasks,
 					activeCueRunCount: ops.activeCueRunCount,
 					activeGroupChatCount: ops.activeGroupChatCount,

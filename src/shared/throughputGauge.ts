@@ -10,6 +10,7 @@
  */
 
 import { formatNumber } from './formatters';
+import { asRecord, isRecord } from './typeGuards';
 import {
 	DEFAULT_THROUGHPUT_WINDOW_MS,
 	THROUGHPUT_WINDOWS_MS,
@@ -132,19 +133,13 @@ function isAllowed<K extends keyof ThroughputGaugeSettings>(
 	return FIELD_VALUES[field].includes(value);
 }
 
-function asRecord(raw: unknown): Record<string, unknown> {
-	return raw && typeof raw === 'object' && !Array.isArray(raw)
-		? (raw as Record<string, unknown>)
-		: {};
-}
-
 /**
  * Merge a persisted settings object onto the defaults. Each field keeps its
  * stored value only when that value is allowed, so garbage in one field never
  * resets another.
  */
 export function resolveThroughputGaugeSettings(raw: unknown): ThroughputGaugeSettings {
-	const stored = asRecord(raw);
+	const stored = asRecord(raw) ?? {};
 	const pick = <K extends keyof ThroughputGaugeSettings>(field: K): ThroughputGaugeSettings[K] =>
 		isAllowed(field, stored[field]) ? stored[field] : DEFAULT_THROUGHPUT_GAUGE_SETTINGS[field];
 	return {
@@ -170,7 +165,7 @@ export function applyThroughputGaugeSettingsPatch(
 	current: ThroughputGaugeSettings,
 	patch: unknown
 ): ThroughputGaugeSettingsPatchResult {
-	if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+	if (!isRecord(patch)) {
 		return { ok: false, error: 'Throughput Gauge settings patch must be an object.' };
 	}
 	const merged: ThroughputGaugeSettings = { ...current };

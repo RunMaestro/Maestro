@@ -9,6 +9,7 @@
  */
 
 import type { AutoRunBroadcastState } from '../../autoRunBroadcast';
+import { isRecord as isObject } from '../../typeGuards';
 
 /** The error type the engine raises when a task waits on a person (a HITL gate). */
 export const HITL_GATE_ERROR_TYPE = 'hitl_gate';
@@ -49,15 +50,16 @@ export interface AutoRunProgress {
 	loopIteration: number;
 	/** Epoch ms the owning window started the run, when it says. */
 	startTime?: number;
+	/**
+	 * Checked tasks the documents held when the run started, when it says: the baseline the
+	 * REMAINING estimate measures the run's pace from (`estimateAutoRunEta()`).
+	 */
+	initialTasksDone?: number;
 	worktreeBranch?: string;
 	/** Set while the run waits on an error or a gate. */
 	pause?: AutoRunPause;
 	/** Present for a goal-driven run. */
 	goal?: AutoRunGoalProgress;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 const asNumber = (value: unknown): number | undefined =>
@@ -99,6 +101,9 @@ export function parseAutoRunProgress(raw: unknown): AutoRunProgress | null {
 		loopEnabled: wire.loopEnabled === true,
 		loopIteration: asNumber(wire.loopIteration) ?? 0,
 		...(asNumber(wire.startTime) !== undefined ? { startTime: asNumber(wire.startTime) } : {}),
+		...(asNumber(wire.initialCompletedTasks) !== undefined
+			? { initialTasksDone: asNumber(wire.initialCompletedTasks) }
+			: {}),
 		...(asString(wire.worktreeBranch) ? { worktreeBranch: asString(wire.worktreeBranch) } : {}),
 		// A paused run with no message still needs the controls, so the flag alone builds a pause.
 		...(wire.errorPaused === true || pauseMessage

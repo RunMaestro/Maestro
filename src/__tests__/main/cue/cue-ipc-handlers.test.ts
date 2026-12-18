@@ -15,6 +15,16 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+const hostState = vi.hoisted(() => ({
+	sessions: [] as Array<Record<string, any>>,
+	remotes: [] as Array<{ id: string; hostMountRoot?: string }>,
+}));
+vi.mock('../../../main/cue/cue-scheduled-tasks', () => ({
+	collectScheduledTasks: vi.fn(() => ({ tasks: [], warnings: [] })),
+	createScheduledTask: vi.fn(() => ({ names: ['scheduled'] })),
+	updateScheduledTask: vi.fn(() => ({ updated: true })),
+	cancelScheduledTask: vi.fn(() => ({ removed: true })),
+}));
 
 // Track registered IPC handlers
 const registeredHandlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -32,6 +42,9 @@ vi.mock('js-yaml', () => ({
 }));
 
 vi.mock('../../../main/utils/ipcHandler', () => ({
+	createHandlerOpts:
+		(context: string, defaultLogSuccess = true) =>
+		(operation: string, logSuccess = defaultLogSuccess) => ({ context, operation, logSuccess }),
 	withIpcErrorLogging: vi.fn(
 		(
 			_opts: unknown,
@@ -40,6 +53,18 @@ vi.mock('../../../main/utils/ipcHandler', () => ({
 			return (_event: unknown, ...args: unknown[]) => handler(...args);
 		}
 	),
+}));
+
+// Fake project roots: the cross-process cue.yaml lock under `<root>/.maestro/`
+// cannot be created, so run the guarded section without it. The lock is
+// covered on a real filesystem in cue-yaml-coordination.test.ts.
+// A spy, so a test can see which lock a write took or make it time out.
+const { withFileLockSyncSpy } = vi.hoisted(() => ({
+	withFileLockSyncSpy: vi.fn(<T>(_lockPath: string, fn: () => T): T => fn()),
+}));
+vi.mock('../../../shared/crossProcessLock', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../shared/crossProcessLock')>()),
+	withFileLockSync: withFileLockSyncSpy,
 }));
 
 vi.mock('../../../main/cue/cue-yaml-loader', () => ({
@@ -58,12 +83,18 @@ const storedReadiness = vi.hoisted(() => ({
 	sessions: [] as unknown[],
 	configs: {} as Record<string, unknown>,
 }));
+// writeYaml / deleteYaml also read the local agent ids here to recognise
+// subscriptions owned by another install; these suites keep none on disk.
 vi.mock('../../../main/stores', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../main/stores')>()),
-	getSessionsStore: () => ({ get: () => storedReadiness.sessions }),
+	getSessionsStore: () => ({
+		get: () =>
+			storedReadiness.sessions.length > 0 ? storedReadiness.sessions : hostState.sessions,
+	}),
+	getLiveSessions: () => hostState.sessions,
+	getSettingsStore: () => ({ get: () => hostState.remotes }),
 	getAgentConfigsStore: () => ({ get: () => storedReadiness.configs }),
 }));
-
 vi.mock('../../../main/cue/config/cue-config-repository', () => ({
 	readCueConfigFile: vi.fn(),
 	readCuePromptFile: vi.fn(),
@@ -84,6 +115,10 @@ vi.mock('../../../main/cue/cue-pipeline-rename', () => ({
 	renamePipelineOnDisk: vi.fn(),
 }));
 
+vi.mock('../../../main/cue/cue-pipeline-suspend', () => ({
+	setCuePipelinesEnabled: vi.fn(),
+}));
+
 vi.mock('../../../main/cue/cue-types', () => ({
 	CUE_YAML_FILENAME: 'maestro-cue.yaml', // legacy name kept in cue-types for compat
 }));
@@ -102,8 +137,16 @@ import {
 } from '../../../main/cue/config/cue-config-repository';
 import { savePipelineLayout, loadPipelineLayout } from '../../../main/cue/pipeline-layout-store';
 import { renamePipelineOnDisk } from '../../../main/cue/cue-pipeline-rename';
-import { checkCueReadiness } from '../../../main/cue/cue-readiness';
+import { setCuePipelinesEnabled } from '../../../main/cue/cue-pipeline-suspend';
 import * as yaml from 'js-yaml';
+import {
+	collectScheduledTasks,
+	createScheduledTask,
+	updateScheduledTask,
+	cancelScheduledTask,
+} from '../../../main/cue/cue-scheduled-tasks';
+import { FileLockTimeoutError } from '../../../shared/crossProcessLock';
+import { CueYamlLockBusyError, cueYamlLockPath } from '../../../main/cue/cue-yaml-write';
 
 // Create a mock CueEngine
 function createMockEngine() {
@@ -114,6 +157,8 @@ function createMockEngine() {
 			max_concurrent: 1,
 			queue_size: 10,
 		}),
+		saveSettings: vi.fn().mockResolvedValue({ writtenRoots: ['/projects/test'] }),
+		getRunLiveOutput: vi.fn().mockReturnValue(null),
 		getStatus: vi.fn().mockReturnValue([]),
 		getActiveRuns: vi.fn().mockReturnValue([]),
 		getActivityLog: vi.fn().mockReturnValue([]),
@@ -135,14 +180,14 @@ describe('Cue IPC Handlers', () => {
 	let mockEngine: ReturnType<typeof createMockEngine>;
 	// The stored Encore flags; unset resolves to the defaults (Cue on).
 	let encoreFeatures: Record<string, boolean> | undefined;
-	let sshRemotes: unknown;
 	const settingsStore = {
-		get: (key: string) =>
-			key === 'encoreFeatures' ? encoreFeatures : key === 'sshRemotes' ? sshRemotes : undefined,
+		get: (key: string) => (key === 'encoreFeatures' ? encoreFeatures : undefined),
 	};
 
 	beforeEach(() => {
 		registeredHandlers.clear();
+		hostState.sessions = [{ id: 's1', projectRoot: '/projects/test' }];
+		hostState.remotes = [];
 		vi.clearAllMocks();
 		// clearAllMocks wipes call history but NOT return values, so the
 		// change-detection reads in cue:writeYaml could otherwise inherit a
@@ -150,11 +195,9 @@ describe('Cue IPC Handlers', () => {
 		// read mocks to their "nothing on disk" default each test.
 		vi.mocked(readCueConfigFile).mockReturnValue(null);
 		vi.mocked(readCuePromptFile).mockReturnValue(null);
+		vi.mocked(validateCueConfig).mockReturnValue({ valid: true, errors: [] });
 		mockEngine = createMockEngine();
 		encoreFeatures = undefined;
-		sshRemotes = undefined;
-		storedReadiness.sessions = [];
-		storedReadiness.configs = {};
 	});
 
 	afterEach(() => {
@@ -199,9 +242,9 @@ describe('Cue IPC Handlers', () => {
 				'cue:deleteYaml',
 				'cue:validateYaml',
 				'cue:renamePipeline',
+				'cue:setPipelinesEnabled',
 				'cue:savePipelineLayout',
 				'cue:loadPipelineLayout',
-				'cue:checkReadiness',
 			];
 
 			for (const channel of expectedChannels) {
@@ -279,6 +322,30 @@ describe('Cue IPC Handlers', () => {
 			await handler(null);
 			expect(mockEngine.start).toHaveBeenCalledWith('system-boot');
 		});
+		it('does not acknowledge enable before async start settles and propagates its rejection', async () => {
+			let rejectStart!: (error: Error) => void;
+			mockEngine.start.mockReturnValueOnce(
+				new Promise<void>((_resolve, reject) => {
+					rejectStart = reject;
+				}) as any
+			);
+			const handler = registerAndGetHandler('cue:enable');
+			let settled = false;
+			const result = handler(null) as Promise<void>;
+			void result.then(
+				() => {
+					settled = true;
+				},
+				() => {
+					settled = true;
+				}
+			);
+			await Promise.resolve();
+			expect(settled).toBe(false);
+			const assertion = expect(result).rejects.toThrow('startup failed');
+			rejectStart(new Error('startup failed'));
+			await assertion;
+		});
 	});
 
 	describe('with Maestro Cue switched off', () => {
@@ -288,6 +355,7 @@ describe('Cue IPC Handlers', () => {
 
 		it.each([
 			['cue:enable', []],
+			['cue:saveSettings', [{ settings: {} }]],
 			['cue:triggerSubscription', [{ subscriptionName: 'my-sub' }]],
 			['cue:refreshSession', [{ sessionId: 's1', projectRoot: '/p' }]],
 			['cue:writeYaml', [{ projectRoot: '/p', content: 'subscriptions: []' }]],
@@ -296,7 +364,6 @@ describe('Cue IPC Handlers', () => {
 			['cue:renamePipeline', [{ oldName: 'Old', newName: 'New' }]],
 			['cue:updateScheduledTask', [{ projectRoot: '/p', name: 'n', patch: {} }]],
 			['cue:cancelScheduledTask', [{ projectRoot: '/p', name: 'n' }]],
-			['cue:checkReadiness', []],
 		])('%s refuses with CueDisabled and touches nothing', async (channel, args) => {
 			const handler = registerAndGetHandler(channel);
 			await expect(handler(null, ...args)).rejects.toThrow('CueDisabled');
@@ -304,43 +371,12 @@ describe('Cue IPC Handlers', () => {
 			expect(mockEngine.triggerSubscription).not.toHaveBeenCalled();
 			expect(mockEngine.refreshSession).not.toHaveBeenCalled();
 			expect(writeCueConfigFile).not.toHaveBeenCalled();
-			expect(checkCueReadiness).not.toHaveBeenCalled();
 		});
 
 		it('still lets the engine be stopped', async () => {
 			const handler = registerAndGetHandler('cue:disable');
 			await handler(null);
 			expect(mockEngine.stop).toHaveBeenCalledOnce();
-		});
-	});
-
-	describe('cue:checkReadiness', () => {
-		const report = {
-			ready: false,
-			checkedAt: '2026-10-20T12:00:00.000Z',
-			agents: 1,
-			workspaces: 1,
-			subscriptions: 1,
-			gaps: [{ kind: 'binary-missing', agentId: 'a1', message: 'Agent "Coder": not found.' }],
-		};
-
-		it('returns the report built from the live stores, without needing the engine', async () => {
-			vi.mocked(checkCueReadiness).mockResolvedValue(report as never);
-			storedReadiness.sessions = [
-				{ id: 'a1', name: 'Coder', toolType: 'codex', projectRoot: '/p' },
-				{ id: 'pi', name: 'Pianola', toolType: 'claude-code', projectRoot: '/p', isPianola: true },
-			];
-			storedReadiness.configs = { codex: { customPath: '/opt/codex' } };
-			sshRemotes = [{ id: 'r1', name: 'Box' }, null];
-			registerCueHandlers({ getCueEngine: () => null, settingsStore });
-
-			await expect(registeredHandlers.get('cue:checkReadiness')!(null)).resolves.toEqual(report);
-			// Same assembly as `cue engine check`: dormant Pianola dropped, junk remotes skipped.
-			expect(checkCueReadiness).toHaveBeenCalledWith({
-				sessions: [{ id: 'a1', name: 'Coder', toolType: 'codex', projectRoot: '/p' }],
-				agentConfigs: { codex: { customPath: '/opt/codex' } },
-				sshRemotes: [{ id: 'r1', name: 'Box' }],
-			});
 		});
 	});
 
@@ -392,7 +428,96 @@ describe('Cue IPC Handlers', () => {
 			expect(mockEngine.refreshSession).toHaveBeenCalledWith('s1', '/projects/test');
 		});
 	});
-
+	describe('host-mounted remote files', () => {
+		const remoteRoot = '/home/dev/app';
+		const mountedRoot = '/mnt/box/home/dev/app';
+		beforeEach(() => {
+			hostState.sessions = [
+				{
+					id: 'remote',
+					name: 'Remote',
+					toolType: 'claude-code',
+					projectRoot: remoteRoot,
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'box' },
+				},
+			];
+			hostState.remotes = [{ id: 'box', hostMountRoot: '/mnt/box' }];
+		});
+		it('reads by identity and refreshes using the host mount', async () => {
+			await registerAndGetHandler('cue:readYaml')(null, {
+				projectRoot: remoteRoot,
+				sessionId: 'remote',
+			});
+			expect(readCueConfigFile).toHaveBeenCalledWith(mountedRoot);
+			await registerAndGetHandler('cue:refreshSession')(null, {
+				projectRoot: remoteRoot,
+				sessionId: 'remote',
+			});
+			expect(mockEngine.refreshSession).toHaveBeenCalledWith('remote', mountedRoot);
+		});
+		it('writes YAML, prompt files and pruning only through the mount', async () => {
+			vi.mocked(yaml.load).mockReturnValue({ subscriptions: [] });
+			await registerAndGetHandler('cue:writeYaml')(null, {
+				projectRoot: remoteRoot,
+				sessionId: 'remote',
+				content: 'subscriptions: []',
+				promptFiles: { '.maestro/prompts/work.md': 'work' },
+			});
+			expect(writeCueConfigFile).toHaveBeenCalledWith(mountedRoot, 'subscriptions: []');
+			expect(writeCuePromptFile).toHaveBeenCalledWith(
+				mountedRoot,
+				'.maestro/prompts/work.md',
+				'work'
+			);
+			expect(pruneOrphanedPromptFiles).toHaveBeenCalledWith(mountedRoot, expect.any(Set));
+		});
+		it('deletes only the mounted project configuration', async () => {
+			await registerAndGetHandler('cue:deleteYaml')(null, {
+				projectRoot: remoteRoot,
+				sessionId: 'remote',
+			});
+			expect(deleteCueConfigFile).toHaveBeenCalledWith(mountedRoot);
+			expect(removeEmptyMaestroDir).toHaveBeenCalledWith(mountedRoot);
+		});
+		it('projects scheduled-task list/create/update/cancel boundaries', async () => {
+			await registerAndGetHandler('cue:listScheduledTasks')(null);
+			expect(collectScheduledTasks).toHaveBeenCalledWith([
+				{ id: 'remote', name: 'Remote', projectRoot: mountedRoot },
+			]);
+			await registerAndGetHandler('cue:createScheduledTask')(null, {
+				input: { agentId: 'remote' },
+			});
+			expect(createScheduledTask).toHaveBeenCalledWith(
+				expect.objectContaining({ projectRoot: mountedRoot }),
+				{ agentId: 'remote' }
+			);
+			await registerAndGetHandler('cue:updateScheduledTask')(null, {
+				projectRoot: mountedRoot,
+				name: 'task',
+				patch: {},
+			});
+			expect(updateScheduledTask).toHaveBeenCalledWith(mountedRoot, 'task', {});
+			await registerAndGetHandler('cue:cancelScheduledTask')(null, {
+				projectRoot: mountedRoot,
+				name: 'task',
+			});
+			expect(cancelScheduledTask).toHaveBeenCalledWith(mountedRoot, 'task');
+		});
+		it('rejects ambiguous raw roots but accepts identity or a projected mount', async () => {
+			hostState.sessions.push({
+				...hostState.sessions[0],
+				id: 'second',
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'other' },
+			});
+			hostState.remotes.push({ id: 'other', hostMountRoot: '/mnt/other' });
+			const read = registerAndGetHandler('cue:readYaml');
+			await expect(read(null, { projectRoot: remoteRoot })).rejects.toThrow('Ambiguous');
+			await read(null, { projectRoot: remoteRoot, sessionId: 'second' });
+			expect(readCueConfigFile).toHaveBeenLastCalledWith('/mnt/other/home/dev/app');
+			await read(null, { projectRoot: mountedRoot });
+			expect(readCueConfigFile).toHaveBeenLastCalledWith(mountedRoot);
+		});
+	});
 	describe('cue:readYaml', () => {
 		it('should return file content when file exists', async () => {
 			vi.mocked(readCueConfigFile).mockReturnValue({
@@ -435,7 +560,136 @@ describe('Cue IPC Handlers', () => {
 			const result = await handler(null, { projectRoot: '/projects/test', content });
 
 			expect(writeCueConfigFile).toHaveBeenCalledWith('/projects/test', content);
-			expect(result).toEqual({ changed: true });
+			expect(result).toEqual(expect.objectContaining({ changed: true }));
+		});
+
+		it('writes an unchecked save (no baseContent) under the cross-process lock', async () => {
+			const content = 'subscriptions:\n  - name: new';
+			// Record whether the YAML write ran while the lock was held.
+			let lockHeld = false;
+			let wroteUnderLock = false;
+			withFileLockSyncSpy.mockImplementationOnce(<T>(_lockPath: string, fn: () => T): T => {
+				lockHeld = true;
+				try {
+					return fn();
+				} finally {
+					lockHeld = false;
+				}
+			});
+			vi.mocked(writeCueConfigFile).mockImplementationOnce((_root, _content) => {
+				wroteUnderLock = lockHeld;
+				return '/projects/test/.maestro/cue.yaml';
+			});
+
+			const handler = registerAndGetHandler('cue:writeYaml');
+			const result = await handler(null, { projectRoot: '/projects/test', content });
+
+			expect(withFileLockSyncSpy).toHaveBeenCalledTimes(1);
+			expect(withFileLockSyncSpy.mock.calls[0][0]).toBe(cueYamlLockPath('/projects/test'));
+			expect(wroteUnderLock).toBe(true);
+			expect(result).toEqual(expect.objectContaining({ changed: true }));
+		});
+
+		it('rejects an unchecked save with CueYamlLockBusyError when the lock stays busy', async () => {
+			const lockPath = cueYamlLockPath('/projects/test');
+			withFileLockSyncSpy.mockImplementationOnce(() => {
+				throw new FileLockTimeoutError(lockPath, null);
+			});
+
+			const handler = registerAndGetHandler('cue:writeYaml');
+			await expect(
+				handler(null, {
+					projectRoot: '/projects/test',
+					content: 'subscriptions:\n  - name: new',
+					promptFiles: { '.maestro/prompts/new.md': 'body' },
+				})
+			).rejects.toBeInstanceOf(CueYamlLockBusyError);
+			expect(writeCueConfigFile).not.toHaveBeenCalled();
+			expect(writeCuePromptFile).not.toHaveBeenCalled();
+			expect(pruneOrphanedPromptFiles).not.toHaveBeenCalled();
+		});
+
+		it('refuses a save built from a stale base and writes nothing (conflict)', async () => {
+			// The editor loaded 'subscriptions: []'; a Scheduled Tasks edit or a
+			// Memory Agent setup has since added a subscription on disk.
+			const newer = 'subscriptions:\n  - name: heartbeat';
+			vi.mocked(readCueConfigFile).mockReturnValue({
+				filePath: '/projects/test/.maestro/cue.yaml',
+				raw: newer,
+			});
+
+			const handler = registerAndGetHandler('cue:writeYaml');
+			const result = await handler(null, {
+				projectRoot: '/projects/test',
+				content: 'subscriptions:\n  - name: mine',
+				promptFiles: { '.maestro/prompts/mine.md': 'body' },
+				baseContent: 'subscriptions: []',
+			});
+
+			expect(result).toEqual({ changed: false, content: newer, conflict: true });
+			expect(writeCueConfigFile).not.toHaveBeenCalled();
+			expect(writeCuePromptFile).not.toHaveBeenCalled();
+			expect(pruneOrphanedPromptFiles).not.toHaveBeenCalled();
+		});
+
+		it('leaves prompt files unwritten when the base changes between check and write', async () => {
+			// The first read (the early check) still matches the base; every later read
+			// is the other writer's newer text, seen by the guard under the lock.
+			const base = 'subscriptions: []';
+			const newer = 'subscriptions:\n  - name: heartbeat';
+			vi.mocked(readCueConfigFile)
+				.mockReturnValueOnce({ filePath: '/projects/test/.maestro/cue.yaml', raw: base })
+				.mockReturnValue({ filePath: '/projects/test/.maestro/cue.yaml', raw: newer });
+
+			const handler = registerAndGetHandler('cue:writeYaml');
+			const result = await handler(null, {
+				projectRoot: '/projects/test',
+				content: 'subscriptions:\n  - name: mine',
+				promptFiles: { '.maestro/prompts/mine.md': 'body' },
+				baseContent: base,
+			});
+
+			expect(result).toEqual(expect.objectContaining({ changed: false, conflict: true }));
+			expect(writeCuePromptFile).not.toHaveBeenCalled();
+			expect(writeCueConfigFile).not.toHaveBeenCalled();
+			expect(pruneOrphanedPromptFiles).not.toHaveBeenCalled();
+		});
+
+		it('refuses a save whose base said "no file" once a file exists', async () => {
+			vi.mocked(readCueConfigFile).mockReturnValue({
+				filePath: '/projects/test/maestro-cue.yaml',
+				raw: 'subscriptions:\n  - name: legacy',
+			});
+
+			const handler = registerAndGetHandler('cue:writeYaml');
+			const result = await handler(null, {
+				projectRoot: '/projects/test',
+				content: 'subscriptions:\n  - name: mine',
+				baseContent: null,
+			});
+
+			expect(result).toEqual(expect.objectContaining({ changed: false, conflict: true }));
+			expect(writeCueConfigFile).not.toHaveBeenCalled();
+		});
+
+		it('writes when the base still matches the file on disk', async () => {
+			const base = 'subscriptions: []';
+			vi.mocked(readCueConfigFile).mockReturnValue({
+				filePath: '/projects/test/.maestro/cue.yaml',
+				raw: base,
+			});
+			const content = 'subscriptions:\n  - name: mine';
+
+			const handler = registerAndGetHandler('cue:writeYaml');
+			const result = await handler(null, {
+				projectRoot: '/projects/test',
+				content,
+				baseContent: base,
+				preserveForeign: false,
+			});
+
+			expect(writeCueConfigFile).toHaveBeenCalledWith('/projects/test', content);
+			expect(result).toEqual({ changed: true, content });
 		});
 
 		it('skips the write and returns changed=false when YAML is byte-identical (layout-only save)', async () => {
@@ -451,7 +705,7 @@ describe('Cue IPC Handlers', () => {
 			// Identical content must NOT touch cue.yaml: no mtime bump → the config
 			// watcher stays quiet → the session never re-arms → no re-execution.
 			expect(writeCueConfigFile).not.toHaveBeenCalled();
-			expect(result).toEqual({ changed: false });
+			expect(result).toEqual(expect.objectContaining({ changed: false }));
 		});
 
 		it('skips an identical prompt file but still reports changed when YAML differs', async () => {
@@ -469,7 +723,7 @@ describe('Cue IPC Handlers', () => {
 			});
 
 			expect(writeCuePromptFile).not.toHaveBeenCalled();
-			expect(result).toEqual({ changed: true });
+			expect(result).toEqual(expect.objectContaining({ changed: true }));
 		});
 
 		it('returns changed=true when only a prompt file changed (YAML identical)', async () => {
@@ -493,7 +747,7 @@ describe('Cue IPC Handlers', () => {
 				'.maestro/prompts/sub-1.md',
 				'new body'
 			);
-			expect(result).toEqual({ changed: true });
+			expect(result).toEqual(expect.objectContaining({ changed: true }));
 		});
 
 		it('adds fan_out_prompt_files entries to the prune keep-set', async () => {
@@ -674,6 +928,89 @@ describe('Cue IPC Handlers', () => {
 				);
 			});
 		});
+
+		it('rejects malformed YAML before writing cue.yaml or prompt files', async () => {
+			vi.mocked(yaml.load).mockImplementationOnce(() => {
+				throw new Error('bad indentation');
+			});
+			const handler = registerAndGetHandler('cue:writeYaml');
+			await expect(
+				handler(null, {
+					projectRoot: '/projects/test',
+					content: '{{bad',
+					promptFiles: { '.maestro/prompts/sub.md': 'body' },
+				})
+			).rejects.toThrow(/invalid YAML: bad indentation/);
+			expect(writeCueConfigFile).not.toHaveBeenCalled();
+			expect(writeCuePromptFile).not.toHaveBeenCalled();
+		});
+
+		it('rejects schema-invalid config before writing cue.yaml or prompt files', async () => {
+			vi.mocked(yaml.load).mockReturnValueOnce({ subscriptions: 'not-an-array' });
+			vi.mocked(validateCueConfig).mockReturnValueOnce({
+				valid: false,
+				errors: ['Config must have a "subscriptions" array'],
+			});
+			const handler = registerAndGetHandler('cue:writeYaml');
+			await expect(
+				handler(null, {
+					projectRoot: '/projects/test',
+					content: 'subscriptions: not-an-array',
+					promptFiles: { '.maestro/prompts/sub.md': 'body' },
+				})
+			).rejects.toThrow(/invalid Cue configuration/);
+			expect(writeCueConfigFile).not.toHaveBeenCalled();
+			expect(writeCuePromptFile).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('cue:saveSettings hardening (F-13)', () => {
+		it('validates settings before calling engine.saveSettings()', async () => {
+			const handler = registerAndGetHandler('cue:saveSettings');
+			await expect(
+				handler(null, {
+					settings: { timeout_minutes: 0 },
+				})
+			).rejects.toThrow(/Invalid Cue settings/);
+			expect(mockEngine.saveSettings).not.toHaveBeenCalled();
+		});
+
+		it('delegates valid settings to engine.saveSettings()', async () => {
+			const handler = registerAndGetHandler('cue:saveSettings');
+			const result = await handler(null, {
+				settings: {
+					timeout_minutes: 30,
+					timeout_on_fail: 'break',
+					max_concurrent: 2,
+					queue_size: 10,
+				},
+			});
+			expect(result).toEqual({ writtenRoots: ['/projects/test'] });
+			expect(mockEngine.saveSettings).toHaveBeenCalledOnce();
+		});
+	});
+
+	describe('cue:getRunLiveOutput tail cap (F-07)', () => {
+		it('caps oversized stdout/stderr payloads to 64 KB with truncation marker', async () => {
+			mockEngine.getRunLiveOutput.mockReturnValue({
+				stdout: 'A'.repeat(200 * 1024) + 'STDOUT_END',
+				stderr: 'B'.repeat(200 * 1024) + 'STDERR_END',
+			});
+
+			const handler = registerAndGetHandler('cue:getRunLiveOutput');
+			const result = (await handler(null, { runId: 'run-1' })) as {
+				stdout: string;
+				stderr: string;
+			};
+
+			expect(result.stdout.startsWith('[truncated ')).toBe(true);
+			expect(result.stdout.endsWith('STDOUT_END')).toBe(true);
+			expect(Buffer.byteLength(result.stdout, 'utf8')).toBeLessThan(65 * 1024);
+
+			expect(result.stderr.startsWith('[truncated ')).toBe(true);
+			expect(result.stderr.endsWith('STDERR_END')).toBe(true);
+			expect(Buffer.byteLength(result.stderr, 'utf8')).toBeLessThan(65 * 1024);
+		});
 	});
 
 	describe('cue:deleteYaml', () => {
@@ -682,7 +1019,7 @@ describe('Cue IPC Handlers', () => {
 
 			const handler = registerAndGetHandler('cue:deleteYaml');
 			const result = await handler(null, { projectRoot: '/projects/test' });
-			expect(result).toBe(true);
+			expect(result).toEqual({ deleted: true, preservedForeign: 0 });
 			expect(deleteCueConfigFile).toHaveBeenCalledWith('/projects/test');
 		});
 
@@ -691,7 +1028,7 @@ describe('Cue IPC Handlers', () => {
 
 			const handler = registerAndGetHandler('cue:deleteYaml');
 			const result = await handler(null, { projectRoot: '/projects/test' });
-			expect(result).toBe(false);
+			expect(result).toEqual({ deleted: false, preservedForeign: 0 });
 		});
 
 		it('prunes all .md prompt files and removes the empty prompts dir', async () => {
@@ -907,6 +1244,63 @@ describe('Cue IPC Handlers', () => {
 			const handler = registeredHandlers.get('cue:renamePipeline')!;
 			await expect(handler(null, { oldName: 'Old', newName: 'New' })).rejects.toThrow();
 			expect(renamePipelineOnDisk).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('cue:setPipelinesEnabled', () => {
+		it('writes across every agent root on this install and refreshes the touched agents', async () => {
+			hostState.sessions = [
+				{ id: 'a1', name: 'A', toolType: 'claude-code', projectRoot: '/a', cwd: '/a' },
+				{ id: 'b1', name: 'B', toolType: 'codex', projectRoot: '', cwd: '/b' },
+				{ id: 't1', name: 'T', toolType: 'terminal', projectRoot: '/t', cwd: '/t' },
+			];
+			const result = { subscriptionsUpdated: 3, rootsWritten: ['/a'], warnings: [] };
+			vi.mocked(setCuePipelinesEnabled).mockResolvedValue(result);
+			mockEngine.refreshSession.mockResolvedValue(undefined);
+
+			const handler = registerAndGetHandler('cue:setPipelinesEnabled');
+			await expect(
+				handler(null, { pipelineNames: ['Bench Lab'], enabled: false })
+			).resolves.toEqual(result);
+
+			expect(setCuePipelinesEnabled).toHaveBeenCalledWith({
+				projectRoots: ['/a', '/b'],
+				pipelineNames: ['Bench Lab'],
+				enabled: false,
+				knownAgentIds: new Set(['a1', 'b1', 't1']),
+			});
+			expect(mockEngine.refreshSession).toHaveBeenCalledTimes(1);
+			expect(mockEngine.refreshSession).toHaveBeenCalledWith('a1', '/a');
+		});
+
+		it('still writes when the engine is not running', async () => {
+			// The YAML is the source of truth; the watcher catches up when Cue starts.
+			vi.mocked(setCuePipelinesEnabled).mockResolvedValue({
+				subscriptionsUpdated: 1,
+				rootsWritten: ['/a'],
+				warnings: [],
+			});
+			registerCueHandlers({ getCueEngine: () => null, settingsStore });
+			const handler = registeredHandlers.get('cue:setPipelinesEnabled')!;
+			await handler(null, { pipelineNames: ['X'], enabled: true });
+			expect(setCuePipelinesEnabled).toHaveBeenCalledOnce();
+		});
+
+		it('suspends while Cue is off but refuses to resume', async () => {
+			// Suspend only stops triggers, so it stays open like stop and disable.
+			encoreFeatures = { maestroCue: false };
+			vi.mocked(setCuePipelinesEnabled).mockResolvedValue({
+				subscriptionsUpdated: 1,
+				rootsWritten: [],
+				warnings: [],
+			});
+			const handler = registerAndGetHandler('cue:setPipelinesEnabled');
+			await handler(null, { pipelineNames: ['X'], enabled: false });
+			expect(setCuePipelinesEnabled).toHaveBeenCalledOnce();
+			await expect(handler(null, { pipelineNames: ['X'], enabled: true })).rejects.toThrow(
+				'CueDisabled'
+			);
+			expect(setCuePipelinesEnabled).toHaveBeenCalledOnce();
 		});
 	});
 

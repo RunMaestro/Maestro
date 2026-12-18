@@ -1,7 +1,23 @@
 // Human-readable output formatter for CLI
 // Provides beautiful, colored terminal output
 
-import { formatDurationDecimal, formatRelativeTime, formatSize } from '../../shared/formatters';
+import {
+	formatCountNoun,
+	formatDurationDecimal,
+	formatRelativeTime,
+	formatSize,
+	truncateAtWordBoundary,
+} from '../../shared/formatters';
+import { stripControlCharacters } from '../../shared/stringUtils';
+import type { DetectedProviderRow, ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
+import { agentInstallPlatform } from '../../shared/agentInstall';
+import {
+	formatCpuPercent,
+	inProcessModels,
+	memoryShareOfSystem,
+	type AppStatsSnapshot,
+	type ProcessTreeUsage,
+} from '../../shared/appStats';
 import {
 	MODEL_SERVER_NAME,
 	modelServerBindLabel,
@@ -48,13 +64,36 @@ import {
 	type WorkSearchResult,
 } from '../../shared/local-models/work-search';
 import {
+	describeAddedLatency,
+	describeTokensSaved,
 	TOKEN_PROXY_ESTIMATE_NOTE,
+	TOKEN_PROXY_EVIDENCE_SEPARATION_NOTE,
 	TOKEN_PROXY_HOST,
+	TOKEN_PROXY_OPPORTUNITY_KIND_LABELS,
+	TOKEN_PROXY_OPPORTUNITY_NOTE,
 	type TokenProxyBlockDetail,
+	type TokenProxyReadOpportunities,
+	type TokenProxyRecoveryObservations,
 	type TokenProxyReport,
 } from '../../shared/local-models/token-proxy';
+import {
+	describeOpportunityIdentity,
+	describeProviderUsage,
+	describeProviderUsageNote,
+	describeProxyEffectiveness,
+	describeProxyMode,
+	describeProxyOpportunities,
+	describeProxyRecovery,
+	describeProxyRoute,
+	describeProxyTrend,
+	TOKEN_PROXY_RECOVERY_HEADING,
+	TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE,
+	TOKEN_PROXY_TREND_NOTE,
+	type ProxyReportLine,
+} from '../../shared/local-models/token-proxy-report';
 import type { DurationPercentiles } from '../../shared/percentiles';
 import { peerAccessLabel, type PeerConfigurationReport } from '../../shared/peerAgents';
+import type { AgentFederationReport } from '../services/federation-fields';
 import {
 	describeDelegationGraphStats,
 	type DelegationAdjacencyEntry,
@@ -66,10 +105,23 @@ import {
 	type GroupDefaultsFieldChange,
 } from '../../shared/groupAgentDefaults';
 import type { GroupSettingsPublishReport } from '../../shared/groupSettingsUpdate';
+import {
+	GROUP_LIFECYCLE_STAGE_LABELS,
+	GROUP_LIFECYCLE_STAGES,
+	GROUP_LIFECYCLE_TRIGGER_LABELS,
+	lifecycleTabName,
+	offboardingTimeoutMs,
+	type GroupLifecycle,
+	type GroupLifecycleRunReport,
+} from '../../shared/groupLifecycle';
 import type { GroupAgentDefaults } from '../../shared/types';
 import { formatBackgroundRequestsSpec } from '../../shared/local-models/background-requests';
 import { formatRunOnSpec } from '../../shared/local-models/run-on';
-import type { ProxyRequestTotals } from '../../shared/stats-types';
+import type {
+	ProxyAgentTotals,
+	ProxyRequestTotals,
+	ProxyRequestUsage,
+} from '../../shared/stats-types';
 import {
 	TIER_LEVELS,
 	TIER_NOT_MAPPED_LABEL,
@@ -85,6 +137,7 @@ import {
 	tabCleanupApplyCommand,
 	type TabCleanupResult,
 } from '../../shared/tabCleanup';
+import { codexCyberAccessLabel } from '../../shared/codexCyberAccess';
 
 // ANSI color codes
 const colors = {
@@ -181,19 +234,55 @@ export interface AgentDisplay {
 	toolType: string;
 	cwd: string;
 	groupId?: string;
+	/** The agent's group name; printed on the row unless the whole list is one group. */
+	groupName?: string;
+	/** The agent's group (or its parent) is hidden from the Left Bar. */
+	groupHidden?: boolean;
 	autoRunFolderPath?: string;
 	bookmarked?: boolean;
+	/** The Primary Agent (Settings > General > Primary Agent). */
+	primary?: boolean;
+	/** Set on an agent a Federation peer's host owns: the peer it lives on. */
+	peer?: string;
+	/** Set on a local agent that was lifted onto its host: `peer:agentId`, where it runs now. */
+	liftedTo?: string;
+	/** The agent's own advertised specialty (Edit Agent > Peers > "How peers see this agent"). */
+	peerDescription?: string;
+	/** Set by `--reachable`: what the caller may do with this agent (`peerAccessLabel`). */
+	access?: string;
 }
 
-export function formatAgents(agents: AgentDisplay[], groupName?: string): string {
+/** Options for {@link formatAgents}. */
+export interface FormatAgentsScope {
+	/** Titles a list read from one Federation peer. */
+	peer?: string;
+	/** Print each agent's `peerDescription` under it (`--descriptions`). */
+	descriptions?: boolean;
+	/** Titles a list filtered to the agents the caller may reach (`--reachable`). */
+	reachableFrom?: string;
+}
+
+/**
+ * The agent list. `scope.peer` titles a list read from one Federation peer. A row with `peer`
+ * set is tagged with it, and its id line reads `peer:id`, the target the other verbs take. A
+ * lifted local agent gets one more line naming the `peer:agentId` it was moved to. A row names its
+ * group (unless `groupName` titles the whole list) and is tagged `[hidden group]` when that group
+ * is hidden from the Left Bar.
+ */
+export function formatAgents(
+	agents: AgentDisplay[],
+	groupName?: string,
+	scope: FormatAgentsScope = {}
+): string {
 	if (agents.length === 0) {
-		return dim('No agents found.');
+		if (scope.reachableFrom) return dim(`No agents reachable from ${scope.reachableFrom}.`);
+		return dim(scope.peer ? `No agents found on peer ${scope.peer}.` : 'No agents found.');
 	}
 
 	const lines: string[] = [];
-	const title = groupName
-		? bold(c('cyan', 'AGENTS')) + dim(` in ${groupName} (${agents.length})`)
-		: bold(c('cyan', 'AGENTS')) + dim(` (${agents.length})`);
+	const where = groupName ? ` in ${groupName}` : scope.peer ? ` on peer ${scope.peer}` : '';
+	const reach = scope.reachableFrom ? ` reachable from ${scope.reachableFrom}` : '';
+	const title = bold(c('cyan', 'AGENTS')) + dim(`${reach}${where} (${agents.length})`);
 	lines.push(title);
 	lines.push('');
 
@@ -201,13 +290,25 @@ export function formatAgents(agents: AgentDisplay[], groupName?: string): string
 		const name = c('white', agent.name);
 		const toolType = c('green', agent.toolType);
 		const cwd = dim(truncate(agent.cwd, 60));
-		const id = dim(agent.id);
+		const id = dim(agent.peer ? `${agent.peer}:${agent.id}` : agent.id);
 		const autoRun = agent.autoRunFolderPath ? c('yellow', ' [Auto Run]') : '';
 		const bookmark = agent.bookmarked ? c('yellow', ' \u2605') : '';
+		const primary = agent.primary ? c('cyan', ' [Primary]') : '';
+		const peer = agent.peer ? c('magenta', ` @${agent.peer}`) : '';
+		// The group is named on every row, unless the whole list is one group's.
+		const group = agent.groupName && !groupName ? dim(` [${agent.groupName}]`) : '';
+		const hidden = agent.groupHidden ? c('yellow', ' [hidden group]') : '';
+		const access = agent.access ? c('cyan', ` (${agent.access})`) : '';
 
-		lines.push(`  ${name}${bookmark} ${toolType}${autoRun}`);
+		lines.push(`  ${name}${bookmark} ${toolType}${primary}${autoRun}${peer}${group}${hidden}${access}`);
 		lines.push(`      ${cwd}`);
 		lines.push(`      ${id}`);
+		if (agent.liftedTo) lines.push(`      ${c('magenta', `moved to ${agent.liftedTo}`)}`);
+		if (scope.descriptions && agent.peerDescription) {
+			// One line, with nothing in it that could drive the terminal.
+			const description = stripControlCharacters(agent.peerDescription).replace(/\s+/g, ' ');
+			lines.push(`      ${dim(description.trim())}`);
+		}
 	}
 
 	return lines.join('\n');
@@ -591,11 +692,16 @@ export interface AgentDetailDisplay {
 	cwd: string;
 	projectRoot: string;
 	groupId?: string;
-	groupName?: string;
+	/** Null when a peer could not list its groups; omitted for an ungrouped agent. */
+	groupName?: string | null;
+	/** The group (or its parent) is hidden from the Left Bar; null when a peer could not say. */
+	groupHidden?: boolean | null;
 	autoRunFolderPath?: string;
 	bookmarked?: boolean;
+	primary?: boolean;
 	// Editable per-agent settings (the Edit Agent modal fields). `null` = unset.
 	nudgeMessage?: string | null;
+	peerDescription?: string | null;
 	newSessionMessage?: string | null;
 	customPath?: string | null;
 	customArgs?: string | null;
@@ -606,7 +712,9 @@ export interface AgentDetailDisplay {
 	effectiveEnv?: Array<{ key: string; value: string; source: string; shadowedBy: string[] }>;
 	gatewayUrl?: string | null;
 	tokenProxyMode?: string | null;
-	/** The Run on target; a source target carries its context size. */
+	/** Whether the model may ask the token proxy for a compressed result's original. */
+	tokenProxyRetrieval?: boolean;
+	/** The model source; a source target carries its context size. */
 	runOn?: unknown;
 	runOnLabel?: string | null;
 	runOnProblem?: string | null;
@@ -625,9 +733,20 @@ export interface AgentDetailDisplay {
 	peers?: PeerConfigurationReport;
 	customModel?: string | null;
 	customEffort?: string | null;
+	cyberAccessProgram?: string | null;
+	codexModelWarning?: string | null;
 	customContextWindow?: number | null;
 	tokenSource?: string | null;
 	codexTransport?: string | null;
+	/** Control Mode (current | native); null for a provider without native control. */
+	harnessControlMode?: string | null;
+	/** Federation: the peer whose host owns the agent. Absent for a local agent. */
+	peer?: string;
+	/** Federation: the host's tabs, so a turn started from here can be found again. */
+	tabs?: { id: string; name: string | null; state: 'idle' | 'busy' }[];
+	/** Federation: where each setting of a hosted agent lives, and what waits on it. */
+	federation?: AgentFederationReport;
+	/** Null for a peer's agent: its History lives on the host, and the bridge does not carry it. */
 	stats: {
 		historyEntries: number;
 		successCount: number;
@@ -638,7 +757,7 @@ export interface AgentDetailDisplay {
 		totalCacheCreationTokens: number;
 		totalCost: number;
 		totalElapsedMs: number;
-	};
+	} | null;
 	recentHistory: {
 		id: string;
 		type: string;
@@ -678,9 +797,13 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	lines.push(`  ${c('white', 'ID:')}         ${agent.id}`);
 	lines.push(`  ${c('white', 'Type:')}       ${c('green', agent.toolType)}`);
 	lines.push(`  ${c('white', 'Directory:')}  ${dim(agent.cwd)}`);
+	if (agent.peer) {
+		lines.push(`  ${c('white', 'Peer:')}       ${c('magenta', agent.peer)}`);
+	}
 
 	if (agent.groupName) {
-		lines.push(`  ${c('white', 'Group:')}      ${agent.groupName}`);
+		const hiddenGroup = agent.groupHidden ? c('yellow', ' [hidden group]') : '';
+		lines.push(`  ${c('white', 'Group:')}      ${agent.groupName}${hiddenGroup}`);
 	}
 
 	if (agent.autoRunFolderPath) {
@@ -689,6 +812,10 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 
 	if (agent.bookmarked) {
 		lines.push(`  ${c('white', 'Bookmarked:')} ${c('yellow', '\u2605 yes')}`);
+	}
+
+	if (agent.primary) {
+		lines.push(`  ${c('white', 'Primary:')}    ${c('cyan', 'yes')}`);
 	}
 
 	// Configuration (the Edit Agent modal settings). Only render the rows that
@@ -701,12 +828,20 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 		);
 	};
 	addConfig('Nudge', agent.nudgeMessage ? truncate(agent.nudgeMessage, 60) : undefined);
+	addConfig('Peer description', agent.peerDescription);
 	addConfig(
 		'New session msg',
 		agent.newSessionMessage ? truncate(agent.newSessionMessage, 60) : undefined
 	);
 	addConfig('Model', agent.customModel);
 	addConfig('Effort', agent.customEffort);
+	if (agent.toolType === 'codex') {
+		addConfig('Cyber access', codexCyberAccessLabel(agent.cyberAccessProgram));
+	}
+	addConfig(
+		'Model warning',
+		agent.codexModelWarning ? c('yellow', agent.codexModelWarning) : undefined
+	);
 	addConfig(
 		'Context window',
 		typeof agent.customContextWindow === 'number' ? String(agent.customContextWindow) : undefined
@@ -718,14 +853,16 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	}
 	addConfig('Gateway URL', agent.gatewayUrl ? dim(agent.gatewayUrl) : undefined);
 	addConfig('Token proxy mode', agent.tokenProxyMode ?? undefined);
+	// Shown only when on: off is the default.
+	if (agent.tokenProxyRetrieval) addConfig('Retrieval', 'on');
 	// Shown only for an agent on a source: the provider's own model is the default.
 	if (agent.runOnProblem) {
-		addConfig('Run on', c('red', `unusable target: ${agent.runOnProblem}`));
+		addConfig('Model source', c('red', `unusable: ${agent.runOnProblem}`));
 	} else if (agent.runOnLabel) {
 		const contextTokens = (agent.runOn as { contextTokens?: unknown } | null | undefined)
 			?.contextTokens;
 		addConfig(
-			'Run on',
+			'Model source',
 			typeof contextTokens === 'number'
 				? `${agent.runOnLabel} ${dim(`(context ${contextTokens} tokens)`)}`
 				: agent.runOnLabel
@@ -758,6 +895,10 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	}
 	if (agent.toolType === 'codex' && agent.codexTransport) {
 		addConfig('Codex transport', agent.codexTransport);
+	}
+	// Only the opt-in is shown, like the other settings: current is the default.
+	if (agent.harnessControlMode === 'native') {
+		addConfig('Control mode', 'native');
 	}
 	if (configRows.length > 0) {
 		lines.push('');
@@ -793,18 +934,26 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	// different lists (a grant adds no row, an exclusion row removes a peer), so
 	// both are printed. Skipped for an agent with no peer configuration at all.
 	if (agent.peers) {
-		const { rows, groupGrant, worktreeGrant, roster } = agent.peers;
-		if (rows.length > 0 || groupGrant.on || worktreeGrant.on) {
+		const { rows, roster } = agent.peers;
+		// Every derived grant, in the Peers tab's words. A grant that needs a
+		// group says so when the agent is in none.
+		const grants = [
+			{ label: 'Group peers:', report: agent.peers.groupGrant, needsGroup: true },
+			{ label: 'Worktree peers:', report: agent.peers.worktreeGrant, needsGroup: false },
+			{ label: 'Sub-group leads:', report: agent.peers.subLeadGrant, needsGroup: true },
+			{ label: 'Group leads:', report: agent.peers.leadGrant, needsGroup: false },
+			{ label: 'All agents:', report: agent.peers.allGrant, needsGroup: false },
+		];
+		if (rows.length > 0 || grants.some(({ report }) => report?.on)) {
 			lines.push('');
 			lines.push(bold(c('cyan', 'PEERS')));
 			lines.push('');
-			lines.push(
-				`  ${c('white', 'Group peers:')}     ${groupGrant.on ? groupGrant.access : dim('off')}` +
-					(groupGrant.on && !agent.groupId ? dim(' (agent is in no group)') : '')
-			);
-			lines.push(
-				`  ${c('white', 'Worktree peers:')}  ${worktreeGrant.on ? worktreeGrant.access : dim('off')}`
-			);
+			for (const { label, report, needsGroup } of grants) {
+				lines.push(
+					`  ${c('white', label.padEnd(16))} ${report?.on ? report.access : dim('off')}` +
+						(report?.on && needsGroup && !agent.groupId ? dim(' (agent is in no group)') : '')
+				);
+			}
 			if (rows.length > 0) {
 				lines.push('');
 				lines.push(`  ${c('white', 'Explicit rows:')}`);
@@ -820,11 +969,51 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 			} else {
 				lines.push(`  ${c('white', 'Can reach:')}`);
 				for (const peer of roster) {
+					const lead = peer.leadOf ? ` ${c('yellow', `lead of ${peer.leadOf}`)}` : '';
 					lines.push(
-						`    ${peer.name} ${dim(`(${peer.sessionId})`)}  ${peer.access} ${dim(`[${peer.source}]`)}`
+						`    ${peer.name} ${dim(`(${peer.sessionId})`)}${lead}  ${peer.access} ${dim(`[${peer.source}]`)}`
 					);
 				}
 			}
+		}
+	}
+
+	// Federation: the settings live on the host. List only what waits; every scope is in --json.
+	if (agent.federation) {
+		const { host, stateKnown, stateError, fields } = agent.federation;
+		const entries = Object.entries(fields);
+		const waiting = entries.filter(([, field]) => field?.pending || field?.conflict);
+		lines.push('');
+		lines.push(bold(c('cyan', 'FEDERATION')));
+		lines.push('');
+		lines.push(`  ${c('white', 'Settings on:')}  ${c('magenta', host)}`);
+		if (!stateKnown) {
+			lines.push(
+				`  ${c('white', 'Waiting:')}      ${dim(`unknown${stateError ? ` (${stateError})` : ''}`)}`
+			);
+		} else if (waiting.length === 0) {
+			lines.push(`  ${c('white', 'Waiting:')}      ${dim('nothing; this machine matches the host')}`);
+		} else {
+			for (const [id, field] of waiting) {
+				const state = field?.conflict ? c('red', 'Conflict') : c('yellow', 'Pending');
+				lines.push(`    ${state}  ${id}`);
+			}
+		}
+		const notSynced = entries.filter(([, field]) => field?.scope === 'not-synced');
+		if (notSynced.length > 0) {
+			lines.push(
+				`  ${c('white', 'Not synced:')}   ${dim(notSynced.map(([id]) => id).join(', '))}`
+			);
+		}
+	}
+
+	if (agent.tabs && agent.tabs.length > 0) {
+		lines.push('');
+		lines.push(bold(c('cyan', 'TABS')));
+		lines.push('');
+		for (const tab of agent.tabs) {
+			const state = tab.state === 'busy' ? c('yellow', 'busy') : c('green', 'idle');
+			lines.push(`  ${state}  ${tab.id}${tab.name ? `  ${tab.name}` : ''}`);
 		}
 	}
 
@@ -835,6 +1024,12 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	lines.push('');
 
 	const { stats } = agent;
+	if (!stats) {
+		lines.push(
+			`  ${dim(`Kept on peer ${agent.peer ?? 'host'}: its History is not read from here.`)}`
+		);
+		return lines.join('\n');
+	}
 	const successRate =
 		stats.historyEntries > 0 ? ((stats.successCount / stats.historyEntries) * 100).toFixed(0) : '0';
 
@@ -1125,7 +1320,7 @@ const TASK_READINESS_STATE: Record<
 	{ label: string; color: keyof typeof colors }
 > = {
 	ready: { label: 'ready', color: 'green' },
-	'utility-agent': { label: 'utility agent', color: 'blue' },
+	provider: { label: 'provider agent', color: 'blue' },
 	off: { label: 'off', color: 'gray' },
 	unavailable: { label: 'unavailable', color: 'red' },
 };
@@ -1217,24 +1412,121 @@ export function formatSemanticIndexProgress(progress: SemanticIndexProgress): st
 	return lines.join('\n');
 }
 
-/** Tokens saved with the share of what arrived, or a dash when nothing was read. */
-function proxyTokensSaved(totals: ProxyRequestTotals): string {
-	if (totals.compressRequests === 0) return '-';
-	const share =
-		totals.originalTokens > 0 ? Math.round((totals.tokensSaved / totals.originalTokens) * 100) : 0;
-	return `${totals.tokensSaved} tokens saved (${share}%)`;
+/** `Label  text` rows from the shared report lines, the labels padded to one column. */
+function proxyReportRows(lines: ProxyReportLine[], indent = '  '): string[] {
+	const width = Math.max(...lines.map((line) => line.label.length));
+	return lines.map((line) => `${indent}${c('white', line.label.padEnd(width))}  ${line.text}`);
 }
 
-function proxyUsageLine(label: string, totals: ProxyRequestTotals): string {
-	const latency =
-		totals.compressRequests === 0 ? '' : `, ${totals.avgAddedLatencyMs} ms average added latency`;
-	return `  ${c('white', label)}  ${totals.requests} ${totals.requests === 1 ? 'request' : 'requests'}, ${proxyTokensSaved(totals)}${latency}`;
+/**
+ * One group of requests: how many, the tokens the proxy estimates it saved and
+ * the mean time it held them. Both figures are said by the shared descriptions
+ * (the ones Settings and the dashboard use), so a group with no timed request
+ * reads unknown where it would otherwise read as 0 ms. A dash is a group whose
+ * bodies the proxy did not read.
+ */
+function proxyUsageLine(label: string, totals: ProxyRequestTotals, indent = '  '): string {
+	const read =
+		totals.compressRequests === 0
+			? '-'
+			: `est. tokens saved ${describeTokensSaved(totals)}, average added latency ${describeAddedLatency(totals)}`;
+	return `${indent}${c('white', label)}  ${formatCountNoun(totals.requests, 'request')}, ${read}`;
+}
+
+/**
+ * The totals of a range, then each agent, each mode and each provider route.
+ * `models proxy status` and `stats models` print these lines from the same
+ * record, so they cannot disagree. The modes are what each request was carried
+ * as: a request whose row does not say stays unknown, and is never filed under an
+ * agent's setting today. A route this build does not know keeps its stored name.
+ * Every cut partitions the same requests, so no cut is added to another.
+ */
+function proxyRangeLines<A extends ProxyAgentTotals>(
+	usage: Pick<ProxyRequestUsage, 'totals' | 'byMode' | 'byRoute'> & { byAgent: A[] },
+	agentLabel: (row: A) => string
+): string[] {
+	const lines = [proxyUsageLine('All agents', usage.totals)];
+	for (const row of usage.byAgent) lines.push(proxyUsageLine(agentLabel(row), row));
+	if (usage.byMode && usage.byMode.length > 0) {
+		lines.push(dim('  By mode (what each request was carried as):'));
+		for (const row of usage.byMode) {
+			lines.push(proxyUsageLine(describeProxyMode(row.effectiveMode), row, '    '));
+		}
+	}
+	if (usage.byRoute && usage.byRoute.length > 0) {
+		lines.push(dim('  By provider route:'));
+		for (const row of usage.byRoute) {
+			lines.push(proxyUsageLine(describeProxyRoute(row.route), row, '    '));
+		}
+	}
+	return lines;
+}
+
+/**
+ * What stands under the totals of a range: the estimate note, what the proxy did
+ * with the requests (counts and their coverage), the provider's own counts, and
+ * what is not evaluated. Each kind of figure is printed apart and none is added
+ * to another. An older desktop answers without the effectiveness: its totals
+ * print as before, with the same note that no money or quality result exists.
+ */
+function proxyEffectivenessLines(
+	usage: Pick<ProxyRequestUsage, 'totals' | 'effectiveness'>
+): string[] {
+	const lines: string[] = [];
+	if (usage.totals.compressRequests > 0) lines.push(dim(`  ${TOKEN_PROXY_ESTIMATE_NOTE}`));
+	if (usage.effectiveness) {
+		lines.push(
+			dim(`  ${TOKEN_PROXY_EVIDENCE_SEPARATION_NOTE}`),
+			'',
+			...proxyReportRows(describeProxyEffectiveness(usage.effectiveness))
+		);
+		const days = describeProxyTrend(usage.effectiveness.trend);
+		if (days.length > 0) {
+			const earlier = usage.effectiveness.trend.length - days.length;
+			lines.push(
+				'',
+				`  ${bold('Recent days')}  ${dim(TOKEN_PROXY_TREND_NOTE)}`,
+				...proxyReportRows(days, '    ')
+			);
+			if (earlier > 0) {
+				lines.push(dim(`    ${plural(earlier, 'earlier day')} in the JSON record (--json)`));
+			}
+		}
+	}
+	const provider = describeProviderUsage(usage);
+	if (provider.length > 0) {
+		lines.push(
+			'',
+			`  ${bold('Provider usage')}  ${dim(describeProviderUsageNote(usage))}`,
+			...proxyReportRows(provider, '    ')
+		);
+	}
+	lines.push('', dim(`  ${TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE}`));
+	return lines;
+}
+
+/**
+ * The originals read back since the app started (`models proxy status`): the
+ * retrieve tool's calls apart from every other read, and what is not known. It
+ * is a count of the app's life, so it is printed apart from the range and is
+ * never subtracted from a saving.
+ */
+export function formatTokenProxyRecovery(recovery: TokenProxyRecoveryObservations): string[] {
+	if (recovery.invocations === 0) {
+		return [
+			'',
+			`${bold('Original recovery')}  ${dim('none read back since the app started; reads outside this app are not counted')}`,
+		];
+	}
+	return ['', bold(TOKEN_PROXY_RECOVERY_HEADING), ...proxyReportRows(describeProxyRecovery(recovery))];
 }
 
 /**
  * `maestro-cli models proxy status`: the listener, the agents on it with their
- * mode, what it carried in the last 30 days, and the blocks it last shortened
- * (each with the hash `models proxy block` takes).
+ * mode, what it carried in the last 30 days (by agent, mode and provider route,
+ * what it did with the requests, and the provider's counts by class), the blocks
+ * it last shortened (each with the hash `models proxy block` takes), and the
+ * originals read back since the app started, which belong to no range.
  */
 export function formatTokenProxyReport(report: TokenProxyReport): string {
 	const { status } = report;
@@ -1269,15 +1561,12 @@ export function formatTokenProxyReport(report: TokenProxyReport): string {
 	} else if (report.usage.totals.requests === 0) {
 		lines.push(dim('  No requests.'));
 	} else {
-		lines.push(proxyUsageLine('All agents', report.usage.totals));
-		for (const row of report.usage.byAgent) {
-			const label =
-				row.agentId === null ? 'No agent' : (names.get(row.agentId) ?? row.agentId.slice(0, 8));
-			lines.push(proxyUsageLine(label, row));
-		}
-		if (report.usage.totals.compressRequests > 0) {
-			lines.push(dim(`  ${TOKEN_PROXY_ESTIMATE_NOTE}`));
-		}
+		lines.push(
+			...proxyRangeLines(report.usage, (row) =>
+				row.agentId === null ? 'No agent' : (names.get(row.agentId) ?? row.agentId.slice(0, 8))
+			),
+			...proxyEffectivenessLines(report.usage)
+		);
 	}
 
 	if (report.recentCompressions.length > 0) {
@@ -1288,7 +1577,35 @@ export function formatTokenProxyReport(report: TokenProxyReport): string {
 			);
 		}
 	}
+	// An older desktop answers without the recovery counts and the observations.
+	if (report.recovery) lines.push(...formatTokenProxyRecovery(report.recovery));
+	if (report.readOpportunities) lines.push(...formatTokenProxyOpportunities(report.readOpportunities));
 	return lines.join('\n');
+}
+
+/**
+ * The read opportunities of `models proxy status`: what the proxy could have
+ * shortened and did not. Potential only, so it is printed apart from the
+ * realized totals above and never adds to them. The counts are worded by
+ * `describeProxyOpportunities()`, the sentences Settings shows.
+ */
+export function formatTokenProxyOpportunities(opportunities: TokenProxyReadOpportunities): string[] {
+	const lines = [
+		'',
+		`${bold('Read opportunities')}  ${dim('observation only: none of this was applied')}`,
+		...describeProxyOpportunities(opportunities).map((line) => `  ${line.label}: ${line.text}`),
+		dim(`  ${TOKEN_PROXY_OPPORTUNITY_NOTE}`),
+		dim(`  Not available: ${describeOpportunityIdentity(opportunities.identity)}`),
+	];
+	if (opportunities.recent.length > 0) {
+		lines.push('', bold('Recent previews'));
+		for (const entry of opportunities.recent) {
+			lines.push(
+				`  ${c('white', TOKEN_PROXY_OPPORTUNITY_KIND_LABELS[entry.kind])}  ${entry.path}  ${dim(`sha ${entry.sourceHash}`)}  ${entry.potential.fullTokens} -> ${entry.potential.previewTokens} tokens (potential)  ${dim(`${entry.delivery}, ${formatRelativeTime(entry.observedAt)}`)}`
+			);
+		}
+	}
+	return lines;
 }
 
 /** The lines above a `models proxy block` diff: what the block is and what it cost. */
@@ -1329,7 +1646,7 @@ function decisionOutcomeLine(counts: ModelUsageDecisionCounts): string {
  * `maestro-cli stats models`: what every model other than a provider's own did
  * in the range, the way the Usage Dashboard's Models tab draws it: the sources
  * (with the providers' own cloud for comparison), the tasks, the agents that
- * ran turns on a Run on source, System One's decisions and the token proxy.
+ * ran turns on a model source, System One's decisions and the token proxy.
  */
 export function formatModelUsage(usage: ModelUsage): string {
 	const { totals } = usage;
@@ -1395,7 +1712,7 @@ export function formatModelUsage(usage: ModelUsage): string {
 
 	const runOnAgents = usage.byAgent.filter((agent) => agent.turns > 0);
 	if (runOnAgents.length > 0) {
-		lines.push('', bold('Agents (Run on turns)'));
+		lines.push('', bold('Agents (model source turns)'));
 		for (const agent of runOnAgents) {
 			const targets = agent.targets
 				.map((target) => `${target.model} on ${target.sourceLabel} ${target.turns}`)
@@ -1439,17 +1756,17 @@ export function formatModelUsage(usage: ModelUsage): string {
 	const { proxy } = usage;
 	if (proxy.totals.requests > 0) {
 		lines.push('', bold('Token proxy'));
-		lines.push(proxyUsageLine('All agents', proxy.totals));
-		for (const row of proxy.byAgent) {
-			const label = row.agentId === null ? 'No agent' : (row.name ?? row.agentId.slice(0, 8));
-			lines.push(proxyUsageLine(label, row));
-		}
+		lines.push(
+			...proxyRangeLines(proxy, (row) =>
+				row.agentId === null ? 'No agent' : (row.name ?? row.agentId.slice(0, 8))
+			)
+		);
 		if (proxy.routedRequests > 0) {
 			lines.push(
 				`  ${plural(proxy.routedRequests, 'background request')} sent to a Local Models target`
 			);
 		}
-		if (proxy.totals.compressRequests > 0) lines.push(dim(`  ${TOKEN_PROXY_ESTIMATE_NOTE}`));
+		lines.push(...proxyEffectivenessLines(proxy));
 	}
 	return lines.join('\n');
 }
@@ -1486,6 +1803,12 @@ export function formatModelServerReport(report: ModelServerReport): string {
 	);
 	if (status.pid !== null) lines.push(row('Process', `pid ${status.pid}`));
 	if (status.startedAt !== null) lines.push(row('Up since', formatRelativeTime(status.startedAt)));
+	lines.push(
+		row(
+			'At launch',
+			status.startOnLaunch ? 'starts with Maestro' : dim('stays stopped when Maestro starts')
+		)
+	);
 
 	if (report.installing) {
 		const { phase, bytes, totalBytes, choice } = report.installing;
@@ -1756,6 +2079,38 @@ export function formatLocalModelTasks(
 	return lines.join('\n');
 }
 
+/** One slot of the Model Map, as `models map` prints it. */
+export interface ModelMapSlotDisplay {
+	role: string;
+	label: string;
+	/** The slot in its `models map` spelling. */
+	spec: string;
+	/** What a person calls the slot's choice. */
+	source: string;
+	/** Labels of the tasks that inherit the slot. */
+	tasks: string[];
+	/** What uses a slot no task can inherit (the Refusal model). Replaces the task line. */
+	usedFor?: string;
+}
+
+/** `maestro-cli models map`: each slot, what it runs on, and the tasks that inherit it. */
+export function formatModelMap(rows: ModelMapSlotDisplay[]): string {
+	const lines: string[] = [bold(c('cyan', 'MODEL MAP')), ''];
+	const roleWidth = Math.max(...rows.map((row) => row.role.length));
+	for (const row of rows) {
+		lines.push(
+			`  ${c('white', row.role.padEnd(roleWidth))}  ${c('blue', row.spec)}  ${dim(row.source)}`
+		);
+		const indent = ' '.repeat(roleWidth + 4);
+		lines.push(`${indent}${dim(row.label)}`);
+		const usage = row.usedFor
+			? `used for: ${row.usedFor}`
+			: `used by: ${row.tasks.length > 0 ? row.tasks.join(', ') : 'no task'}`;
+		lines.push(`${indent}${dim(usage)}`);
+	}
+	return lines.join('\n');
+}
+
 // Harness tier defaults formatting
 
 /** One tier of one harness, as `models tiers list` and `suggest` print it. */
@@ -1840,6 +2195,59 @@ export function formatHarnessTierOptions(options: HarnessTierOptionsDisplay): st
 		lines.push('');
 		lines.push(c('yellow', `  ${problem.name}: ${problem.message}`));
 	}
+	return lines.join('\n');
+}
+
+// Detected provider CLIs (`list providers`)
+export function formatDetectedProviders(
+	providers: DetectedProviderRow[],
+	debugInfo?: ProviderRefreshDebugInfo | null,
+	options: { onSshRemote?: boolean } = {}
+): string {
+	if (providers.length === 0) {
+		return dim('No providers.');
+	}
+
+	const found = providers.filter((provider) => provider.available).length;
+	const lines: string[] = [];
+	lines.push(bold(c('cyan', 'PROVIDERS')) + dim(` (${found} of ${providers.length} found)`));
+	lines.push('');
+
+	for (const provider of providers) {
+		const state = provider.available ? c('green', 'found') : c('red', 'not found');
+		const version = provider.version ? dim(` ${provider.version}`) : '';
+		// `ok` and `not_installed` repeat what found / not found already say.
+		const status =
+			provider.status && provider.status !== 'ok' && provider.status !== 'not_installed'
+				? c('yellow', ` [${provider.status.replace(/_/g, ' ')}]`)
+				: '';
+		lines.push(
+			`  ${c('white', provider.name)} ${dim(`(${provider.id})`)} ${state}${version}${status}`
+		);
+		const where = provider.available
+			? (provider.path ?? '')
+			: `looks for ${provider.binaryName ?? provider.id}`;
+		if (where) lines.push(`      ${dim(where)}`);
+		if (provider.error) lines.push(`      ${c('red', provider.error)}`);
+	}
+
+	if (debugInfo && !debugInfo.available) {
+		lines.push('');
+		lines.push(bold(`Why ${debugInfo.agentId} was not found`));
+		lines.push(
+			`  ${dim('Looked for:')} ${debugInfo.binaryName} with ${debugInfo.whichCommand} (${debugInfo.platform})`
+		);
+		// The lookup's own error text ends in a newline; drop it so no blank line follows.
+		const result = debugInfo.error?.trim();
+		if (result) lines.push(`  ${dim('Result:')} ${result}`);
+		if (debugInfo.envPath) lines.push(`  ${dim('PATH:')} ${debugInfo.envPath}`);
+		// On an SSH remote the install runs in the remote's shell, not for this machine.
+		const platform = options.onSshRemote ? agentInstallPlatform(true, process.platform) : null;
+		lines.push(
+			`  ${dim('Install command:')} maestro-cli install-command ${debugInfo.agentId}${platform ? ` --platform ${platform}` : ''}`
+		);
+	}
+
 	return lines.join('\n');
 }
 
@@ -2260,6 +2668,9 @@ export function describeGroupDefaultValue(
 		}
 		case 'groupPeerAccess':
 		case 'worktreePeerAccess':
+		case 'subLeadPeerAccess':
+		case 'leadPeerAccess':
+		case 'allPeerAccess':
 			return value ? peerAccessLabel(value as { read: boolean; write: boolean }) : 'off';
 		case 'additionalDirectories': {
 			const dirs = (value ?? []) as NonNullable<GroupAgentDefaults['additionalDirectories']>;
@@ -2288,7 +2699,37 @@ export interface GroupSettingsView {
 	shortLabel: string | null;
 	badgeLabel: string;
 	badgeLabelSource: 'custom' | 'automatic';
+	/** The Group Lead's agent id. Absent on a view built before Group Leads existed. */
+	leadAgentId?: string | null;
 	defaults: GroupAgentDefaults | null;
+	/** Absent on a view built before lifecycle prompts existed. */
+	lifecycle?: GroupLifecycle | null;
+}
+
+/** The Onboarding and Offboarding lines of `group-settings`. */
+function formatGroupLifecycleLines(lifecycle: GroupLifecycle | null | undefined): string[] {
+	const lines = ['', `  ${bold(c('white', 'Lifecycle prompts'))}`];
+	for (const stage of GROUP_LIFECYCLE_STAGES) {
+		const label = GROUP_LIFECYCLE_STAGE_LABELS[stage];
+		const hook = lifecycle?.[stage];
+		if (!hook) {
+			lines.push(`    ${`${label}:`.padEnd(13)} ${dim('none')}`);
+			continue;
+		}
+		const events = hook.triggers.map((trigger) => GROUP_LIFECYCLE_TRIGGER_LABELS[stage][trigger]);
+		const details = [
+			hook.enabled ? c('green', 'on') : dim('off'),
+			events.length > 0 ? events.join(', ') : 'no events',
+			hook.runsInAgentId ? `runs in ${hook.runsInAgentId}` : 'runs in the agent itself',
+			`tab "${lifecycleTabName(hook, stage)}"`,
+			`tier ${hook.tier ?? 'default'}`,
+			...(stage === 'offboarding' ? [`waits up to ${offboardingTimeoutMs(hook) / 60_000} min`] : []),
+		];
+		lines.push(`    ${`${label}:`.padEnd(13)} ${details.join(' · ')}`);
+		const firstLine = hook.prompt.trim().split(/\r?\n/)[0] ?? '';
+		lines.push(`    ${''.padEnd(13)} ${dim(truncateAtWordBoundary(firstLine, 80) || '(no prompt)')}`);
+	}
+	return lines;
 }
 
 /**
@@ -2302,10 +2743,12 @@ export function formatGroupSettings(group: GroupSettingsView): string {
 		`  ${c('white', 'Pill label:')}  ${group.badgeLabel} ${dim(
 			group.badgeLabelSource === 'custom' ? '(custom)' : '(automatic, abbreviated from the name)'
 		)}`,
+		`  ${c('white', 'Group Lead:')}  ${group.leadAgentId ?? dim('none')}`,
 		'',
 	];
 	if (!group.defaults) {
 		lines.push(`  ${c('white', 'Defaults:')}    ${dim('no defaults')}`);
+		lines.push(...formatGroupLifecycleLines(group.lifecycle));
 		return lines.join('\n');
 	}
 	lines.push(`  ${bold(c('white', 'Defaults for a new agent in this group'))}`);
@@ -2316,6 +2759,7 @@ export function formatGroupSettings(group: GroupSettingsView): string {
 			`    ${`${groupDefaultLabel(key)}:`.padEnd(width + 1)} ${describeGroupDefaultValue(key, group.defaults[key])}`
 		);
 	}
+	lines.push(...formatGroupLifecycleLines(group.lifecycle));
 	return lines.join('\n');
 }
 
@@ -2329,6 +2773,7 @@ export function formatGroupSettingsUpdate(
 	if (changed.length > 0) lines.push(`  Changed: ${changed.join(', ')}`);
 	else lines.push(dim('  The profile already held these values.'));
 	lines.push(`  Pill label: ${group.badgeLabel} ${dim(`(${group.badgeLabelSource})`)}`);
+	lines.push(`  Group Lead: ${group.leadAgentId ?? dim('none')}`);
 	if (publish) {
 		const count = publish.agents.length;
 		lines.push(
@@ -2351,6 +2796,23 @@ export function formatGroupSettingsUpdate(
 			lines.push(`  Skipped on ${skip.agentName}: ${skip.label}. ${skip.reason}`);
 		}
 	}
+	return lines.join('\n');
+}
+
+/** What `run-group-lifecycle` did, for a person. */
+export function formatGroupLifecycleRun(
+	groupName: string,
+	run: GroupLifecycleRunReport,
+	names: { subject: string; runAgent: string }
+): string {
+	const label = GROUP_LIFECYCLE_STAGE_LABELS[run.stage];
+	const where =
+		run.runAgentId === run.subjectAgentId
+			? `${names.subject}, tab "${run.tabName}"`
+			: `${names.runAgent}, tab "${run.tabName}" (about ${names.subject})`;
+	const lines = [formatSuccess(`Queued ${groupName}'s ${label} prompt in ${where}`)];
+	if (run.stage === 'offboarding') lines.push(dim('  Nothing was removed: this only runs the prompt.'));
+	lines.push(dim(`  Tab id: ${run.tabId}`));
 	return lines.join('\n');
 }
 
@@ -2407,5 +2869,116 @@ export function formatDelegationGraph(view: DelegationGraphView): string {
 				: `    ${dim('reached by:')} ${reachedBy.map((link) => link.peer.name).join(', ')}`
 		);
 	}
+	return lines.join('\n');
+}
+
+/** One process tree in a line: `6.1 GB · 3 processes · 0.4% CPU`. */
+function describeTreeUsage(usage: ProcessTreeUsage): string {
+	return `${formatSize(usage.rssBytes)} · ${formatCountNoun(usage.processCount, 'process', 'processes')} · ${formatCpuPercent(usage.cpuPercent)} CPU`;
+}
+
+/**
+ * `maestro-cli app-stats`: what Maestro costs this computer. The same snapshot
+ * the Debug: View Application Stats modal draws, minus the per-agent data
+ * footprint, which only the renderer holds.
+ */
+export function formatAppStats(snapshot: AppStatsSnapshot): string {
+	const { system, totals, localModels } = snapshot;
+	const row = (label: string, value: string) => `  ${c('white', label.padEnd(14))}  ${value}`;
+	const lines: string[] = [];
+
+	const load = system.loadAverage
+		? `, load ${system.loadAverage.map((n) => n.toFixed(2)).join(' ')}`
+		: '';
+	lines.push(bold(c('cyan', 'APPLICATION STATS')));
+	lines.push(
+		dim(
+			`${snapshot.platform}, ${formatCountNoun(system.cpuCount, 'core')}, ${formatSize(system.totalMemoryBytes)} memory (${formatSize(system.freeMemoryBytes)} free)${load}`
+		)
+	);
+	lines.push('');
+
+	lines.push(
+		row(
+			'Maestro',
+			`${formatSize(totals.memoryBytes)} (${memoryShareOfSystem(snapshot).toFixed(1)}% of memory) · ${formatCountNoun(totals.processCount, 'process', 'processes')} · ${formatCpuPercent(totals.cpuPercent)} CPU`
+		)
+	);
+	if (!totals.processTreesMeasured) {
+		lines.push(`  ${c('yellow', 'Agent and model server trees could not be measured here.')}`);
+	}
+
+	const electronMemory = snapshot.electronProcesses.reduce(
+		(sum, p) => sum + (p.workingSetBytes ?? 0),
+		0
+	);
+	const electronCpu = snapshot.electronProcesses.reduce((sum, p) => sum + (p.cpuPercent ?? 0), 0);
+	lines.push(
+		row(
+			'Electron',
+			`${formatSize(electronMemory)} · ${formatCountNoun(snapshot.electronProcesses.length, 'process', 'processes')} · ${formatCpuPercent(electronCpu)} CPU  ${dim(`main heap ${formatSize(snapshot.main.heapUsed)} / ${formatSize(snapshot.main.heapTotal)}`)}`
+		)
+	);
+
+	const agents = snapshot.managedProcesses.filter((p) => p.processCount !== undefined);
+	const agentUsage = agents.reduce(
+		(sum, p) => ({
+			processCount: sum.processCount + (p.processCount ?? 0),
+			rssBytes: sum.rssBytes + (p.rssBytes ?? 0),
+			cpuPercent: sum.cpuPercent + (p.cpuPercent ?? 0),
+		}),
+		{ processCount: 0, rssBytes: 0, cpuPercent: 0 }
+	);
+	lines.push(
+		row(
+			'Agents',
+			`${describeTreeUsage(agentUsage)}  ${dim(`${formatCountNoun(snapshot.managedProcesses.length, 'spawned process', 'spawned processes')}`)}`
+		)
+	);
+
+	const server = localModels.modelServer;
+	lines.push(
+		row(
+			'Model server',
+			server.usage
+				? `${describeTreeUsage(server.usage)}  ${dim(`pid ${server.pid}, ${server.loadedModels.length} of ${server.models.length} loaded`)}`
+				: dim(server.state)
+		)
+	);
+
+	const nameOf = (id: string) => localModels.disk.models.find((m) => m.id === id)?.name ?? id;
+	const resident = inProcessModels(localModels);
+	lines.push(
+		row(
+			'In-process',
+			resident.length > 0
+				? `${resident.map((m) => `${nameOf(m.id)} ${dim(`(${m.role})`)}`).join(', ')}  ${dim('counted in the main process')}`
+				: dim('no models loaded')
+		)
+	);
+
+	const { disk } = localModels;
+	lines.push('');
+	lines.push(`  ${bold('LOCAL MODELS DISK')}  ${formatSize(disk.totalBytes)}`);
+	lines.push(row('Models', `${formatSize(disk.modelsBytes)}  ${dim(`(${disk.models.length})`)}`));
+	lines.push(
+		row(
+			'Runtimes',
+			`${formatSize(disk.runtimesBytes)}  ${dim(`model server engine ${formatSize(disk.serverEngineBytes)}`)}`
+		)
+	);
+	lines.push(row('Server data', formatSize(disk.serverDataBytes)));
+	lines.push(row('Search index', formatSize(disk.semanticIndexBytes)));
+	if (disk.models.length > 0) {
+		lines.push('');
+		const nameWidth = Math.max(...disk.models.map((m) => m.name.length));
+		for (const model of disk.models) {
+			const kind = model.kind ?? 'unknown';
+			lines.push(
+				`    ${model.name.padEnd(nameWidth)}  ${dim(kind.padEnd(10))}  ${formatSize(model.bytes).padStart(9)}`
+			);
+		}
+	}
+
 	return lines.join('\n');
 }

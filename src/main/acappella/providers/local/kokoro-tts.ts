@@ -47,6 +47,7 @@ import type {
 } from '../../../../shared/acappella/providers';
 import { splitIntoSpokenSentences } from '../../../../shared/acappella/sentences';
 import { modelFilePath } from '../../../local-models/model-store';
+import { ONNX_SESSION_OPTIONS } from '../../../local-models/runtime/onnx-types';
 import { float32ToInt16 } from '../pcm';
 import { createKokoroFrontEnd } from './kokoro/front-end';
 import { splitTokenRuns, type KokoroVocab } from './kokoro/tokens';
@@ -251,7 +252,7 @@ export class KokoroTtsProvider implements TtsProvider {
 			this.voicePackPathOverride ?? modelFilePath(KOKORO_82M_ID, BUNDLED_VOICE.file);
 
 		try {
-			this.session = await module.InferenceSession.create(modelPath);
+			this.session = await module.InferenceSession.create(modelPath, ONNX_SESSION_OPTIONS);
 			this.tensorFactory = module.Tensor;
 			this.voicePack = await this.readVoicePack(voicePath);
 		} catch (error) {

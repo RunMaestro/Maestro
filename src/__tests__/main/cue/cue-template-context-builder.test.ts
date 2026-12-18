@@ -6,7 +6,11 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { buildCueTemplateContext } from '../../../main/cue/cue-template-context-builder';
+import {
+	buildCueTemplateContext,
+	projectCueEventPaths,
+} from '../../../main/cue/cue-template-context-builder';
+import { substituteTemplateVariables } from '../../../shared/templateVariables';
 import type { CueEvent, CueSubscription } from '../../../main/cue/cue-types';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -33,6 +37,41 @@ function createSubscription(overrides: Partial<CueSubscription> = {}): CueSubscr
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
+describe('host-mounted file and task execution templates', () => {
+	it.each(['file.changed', 'task.pending'] as const)('projects all path fields for %s', (type) => {
+		const event = createEvent({
+			type,
+			payload: {
+				path: '/mnt/box/home/dev/app/tasks.md',
+				directory: '/mnt/box/home/dev/app',
+				filename: 'tasks.md',
+				taskList: 'L1: work',
+				taskCount: 1,
+			},
+		});
+		const projected = projectCueEventPaths(event, { id: 'box', hostMountRoot: '/mnt/box' });
+		const cue = buildCueTemplateContext(projected, createSubscription({ event: type }), 'run');
+		const template =
+			'{{CUE_FILE_PATH}} {{CUE_FILE_DIR}}' +
+			(type === 'task.pending' ? ' {{CUE_TASK_FILE}} {{CUE_TASK_FILE_DIR}}' : '');
+		expect(
+			substituteTemplateVariables(template, {
+				session: { id: 'remote', name: 'Remote', toolType: 'claude-code', cwd: '/home/dev/app' },
+				cue,
+			})
+		).toBe(
+			'/home/dev/app/tasks.md /home/dev/app' +
+				(type === 'task.pending' ? ' /home/dev/app/tasks.md /home/dev/app' : '')
+		);
+		expect(event.payload.path).toBe('/mnt/box/home/dev/app/tasks.md');
+		expect(projected.payload.taskList).toBe('L1: work');
+	});
+	it('leaves non-file events and unmounted sessions unchanged', () => {
+		const event = createEvent({ type: 'agent.completed', payload: { path: '/mnt/box/report' } });
+		expect(projectCueEventPaths(event, { id: 'box', hostMountRoot: '/mnt/box' })).toBe(event);
+		expect(projectCueEventPaths(createEvent(), { id: 'box' }).payload).toEqual({});
+	});
+});
 
 describe('cue-template-context-builder', () => {
 	describe('base enricher (all event types)', () => {
@@ -308,6 +347,20 @@ describe('cue-template-context-builder', () => {
 			const ctx = buildCueTemplateContext(event, createSubscription(), 'run-1');
 
 			expect(ctx.sourceStatus).toBe('false');
+		});
+	});
+	describe('presence enricher', () => {
+		it('surfaces the reason and the absence for presence.return and presence.leave', () => {
+			for (const type of ['presence.return', 'presence.leave'] as const) {
+				const event = createEvent({
+					type,
+					payload: { reason: 'unlock', away_since: '2026-10-07T09:00:00.000Z', away_minutes: 45 },
+				});
+				const ctx = buildCueTemplateContext(event, createSubscription({ event: type }), 'run-1');
+				expect(ctx.presenceReason).toBe('unlock');
+				expect(ctx.awaySince).toBe('2026-10-07T09:00:00.000Z');
+				expect(ctx.awayMinutes).toBe('45');
+			}
 		});
 	});
 });

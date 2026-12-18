@@ -27,31 +27,32 @@ It is not:
 
 `planSessionTurn` checks every request before anything starts, and refuses what could not run correctly:
 
-| Reason          | When                                                                                                                                                                                                                                                                  |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `unknown-agent` | The agent id is not one Maestro knows.                                                                                                                                                                                                                                |
-| `no-batch-mode` | The provider cannot run a single turn without a terminal.                                                                                                                                                                                                             |
-| `no-parser`     | Maestro has no parser for the provider's output, so the answer could not be read. The turn is refused rather than run blind.                                                                                                                                          |
-| `no-resume`     | You asked to resume, and the provider cannot resume a session.                                                                                                                                                                                                        |
-| `no-read-only`  | You asked for a read-only turn, and the provider's command line cannot enforce one. A program with nobody watching gets read-only or a refusal, never a turn that only looks read-only.                                                                               |
-| `not-installed` | The provider's binary was not found on `PATH`, in its known install locations, or at the `command` you gave.                                                                                                                                                          |
-| `windows-shell` | On Windows, the provider is installed as a `.cmd` shim that only starts through cmd.exe, and an argument cannot pass through cmd.exe intact (a prompt with a line break, `%` or `^`, for a provider that cannot read its prompt from stdin). See [Windows](#windows). |
-| `launch`        | The launch could not be planned. The message says why.                                                                                                                                                                                                                |
+| Reason          | When                                                                                                                                                                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `unknown-agent` | The agent id is not one Maestro knows.                                                                                                                                                                                                                                         |
+| `no-batch-mode` | The provider cannot run a single turn without a terminal.                                                                                                                                                                                                                      |
+| `no-parser`     | Maestro has no parser for the provider's output, so the answer could not be read. The turn is refused rather than run blind.                                                                                                                                                   |
+| `no-resume`     | You asked to resume, and the provider cannot resume a session.                                                                                                                                                                                                                 |
+| `no-read-only`  | You asked for a read-only turn, and the provider's command line cannot enforce one. A program with nobody watching gets read-only or a refusal, never a turn that only looks read-only.                                                                                        |
+| `not-installed` | The provider's binary was not found on `PATH`, in its known install locations, or at the `command` you gave.                                                                                                                                                                   |
+| `windows-shell` | On Windows, the provider is installed as a `.cmd` shim that only starts through cmd.exe, and an argument cannot pass through cmd.exe intact (a line break, a `%NAME%` pair or `^`; for the prompt, only when the provider cannot read it from stdin). See [Windows](#windows). |
+| `launch`        | The launch could not be planned. The message says why.                                                                                                                                                                                                                         |
 
-What each provider supports in maestro-lib `0.3.0`:
+What each provider supports in maestro-lib `0.8.0`:
 
 | Agent id        | Name            | Runs a turn | Resume | Read-only |
 | --------------- | --------------- | ----------- | ------ | --------- |
 | `claude-code`   | Claude Code     | yes         | yes    | yes       |
 | `codex`         | Codex           | yes         | yes    | yes       |
 | `opencode`      | OpenCode        | yes         | yes    | yes       |
+| `kilo`          | Kilo            | yes         | yes    | yes       |
 | `factory-droid` | Factory Droid   | yes         | yes    | yes       |
 | `copilot-cli`   | Copilot-CLI     | yes         | yes    | yes       |
 | `qwen3-coder`   | Qwen3 Coder     | yes         | yes    | yes       |
 | `pi`            | Pi              | yes         | yes    | yes       |
 | `omp`           | Oh My Pi        | yes         | yes    | yes       |
 | `grok`          | Grok CLI        | yes         | yes    | yes       |
-| `antigravity`   | Antigravity CLI | yes         | yes    | no        |
+| `antigravity`   | Antigravity CLI | yes         | yes    | yes       |
 | `hermes`        | Hermes          | no          | no     | no        |
 
 Hermes is refused with `no-parser`. To list providers at run time, use `getVisibleAgentDefinitions()` and `getAgentCapabilities(id)`.
@@ -375,11 +376,11 @@ npm installs most agent CLIs on Windows as `.cmd` shims (`claude.cmd`, `codex.cm
 
 - If the binary is a `.cmd` or `.bat` shim, a bare `.exe` name, or a shebang script, the spec has `shell: true`. Every argument is escaped for cmd.exe, and a command path with spaces is quoted. A plain `.exe` with a path starts directly, with no shell.
 - The prompt goes over stdin for every provider that can read it there, so quotes, `%`, `&`, `|`, `^` and line breaks reach the agent as typed. This also avoids cmd.exe's limit of about 8 KB per command line.
-- A provider that only takes its prompt on the command line keeps it there. If an argument contains a line break, `%` or `^`, cmd.exe cannot pass it intact, so the turn is refused with `windows-shell` instead of running with a changed prompt.
+- A provider that only takes its prompt on the command line keeps it there. Every argument on a cmd.exe command line is checked, the provider's own flags and values as well as such a prompt. If one contains a line break, a `%NAME%` pair or `^`, cmd.exe cannot pass it intact, so the turn is refused with `windows-shell` instead of running with a changed argument. A lone `%` (`100%`, `%20`) passes. The refusal names the argument (the prompt, a flag's value, or its position) and never quotes its value.
 
 On other hosts the spec is unchanged.
 
-If you build a spec yourself, pass it through `applyWindowsShellRules(spec)` to apply the same rules. It returns the spec unchanged on other hosts, for a command that can start directly, and for a spec that already sets `shell`, so applying it twice is safe. `turnProcessSpecFromPlan` already applies it. Put the prompt in `spec.stdin` when the provider reads its prompt from stdin, and check other arguments with `cmdShellArgProblem(arg)`, which returns the reason cmd.exe cannot carry an argument, or `null` if it can.
+If you build a spec yourself, pass it through `applyWindowsShellRules(spec)` to apply the same rules. It returns the spec unchanged on other hosts, for a command that can start directly, and for a spec that already sets `shell`, so applying it twice is safe. `turnProcessSpecFromPlan` already applies it. Put the prompt in `spec.stdin` when the provider reads its prompt from stdin, and check other arguments with `cmdShellArgProblem(arg)`, which returns the reason cmd.exe cannot carry an argument, or `null` if it can. `cmdShellArgsRefusal(args, promptArgs)` checks a whole argument list and returns a refusal that names the first bad argument by its flag or position without quoting its value.
 
 ## Lower-level pieces
 
@@ -444,9 +445,53 @@ Since `0.3.0` the entry also exports what lets Maestro run with no desktop. This
 - **Group chat and consults:** the group chat engine, its storage, and the cross-agent consult service.
 - **Client and discovery:** the `MaestroClient` interface with its WebSocket implementation, and the discovery file (`cli-server.json`) a client finds a running host by. See `Plans/maestro-tui-client-api.md`.
 
+Since `0.7.0`, `client.tabs.closed(agentId)` includes the observed native-session
+binding for retained AI tabs when available. `client.tabs.reopen(agentId, target)`
+accepts `{ tabId, expectedNativeSessionBinding }` for a scoped reopen. Supply the
+exact retained tab ID and its bound native-session binding. The host checks both
+against its retained stack before reopening.
+
+WebSocket clients require the host to advertise `scoped-tab-reopen` before sending
+a reopen with an expected binding. An older host returns `unsupported` from the client
+for a scoped request. Unscoped reopen by tab ID or archive index still works.
+
+`client.tabs.deleteMessage(agentId, tabId, messageId)` deletes a message the person
+sent, with the reply after it, from the tab and from the agent's provider session.
+The host writes the removed IDs on the tab record (`deletedEntryIds`), so every
+client drops them. A headless host edits Claude Code sessions only; for any other
+provider it refuses and leaves the message in place. A host that has no delete
+answers `unsupported`.
+
+`client.groupChats.steer(chatId, { message })` types new text into the round that
+runs now. `{ itemId }` steers a message already in the chat's queue instead. Every
+refusal is an outcome in the result, not an error. A headless host has no room
+queue, so it answers an `itemId` with `unavailable`.
+
 ## See also
 
 - [Maestro CLI](./cli) for running agents and playbooks from a shell.
 - [Running Cue on a Server](./maestro-cue-server) for unattended pipelines.
 - [`examples/maestro-lib-tui`](https://github.com/RunMaestro/Maestro/tree/main/examples/maestro-lib-tui), an interactive terminal chat built on the built entry alone: provider choice, streaming, resume, Ctrl+C to stop. Its README says how to run it.
 - `maestro-lib-run`, a small program in the Maestro build that runs one turn with these same calls and prints JSON lines. Its source, `src/shared/maestro-lib/bin/run-turn.ts`, is a complete example.
+
+### Desktop current-turn observations
+
+The exported `CurrentTurnRead` type describes the additive desktop observation
+wire protocol (version 1). The scope worker requests `get_session_history` with
+`currentTurn: true` and the census's exact `expectedCursor`. The response is a
+complete native current turn, independent of the persisted history window.
+
+When Pianola is off, an explicit current-turn history request starts bounded
+observation for that tab. The first response may be unavailable: no disk history
+or pre-enable boundary is reconstructed. A fresh native submitted user boundary
+and captured spawn are required before a complete response. Feature transitions
+discard retained continuity; ordinary census reads do not opt tabs into observation.
+Ordinary history requests retain their existing behavior.
+
+A worker with a complete base can supply `deltaBase`. A `mode: 'delta'` response
+contains changed rows, the exact base cursor, and the complete ordered ID list;
+the worker reconstructs the entire turn before classification. A different run,
+host generation, or lost base requires a full refresh. Incomplete, gap, reset,
+and unknown observations never authorize an answer. Observation revisions are
+separate from scope ownership, enrollment epochs, and answer rules. The final
+native spawn fence rechecks those guards after asynchronous preparation.

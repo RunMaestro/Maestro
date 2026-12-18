@@ -6,16 +6,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { BrowserWindow, WebContents } from 'electron';
 
-// Mock the logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Mock the web-desktop bridge. The fan-out is the web/mobile feed's lifeline, so
 // the mock is a spy we assert on (not just a no-op silencer): the "web feed stays
 // unified" cases below verify safeSend always fires it exactly once per push,
@@ -28,6 +18,7 @@ import {
 	createSafeSend,
 	isWebContentsAvailable,
 	sendToInvoker,
+	setSafeSendRecipientFilter,
 	type GetBroadcastWindows,
 	type SafeSendFn,
 } from '../../../main/utils/safe-send';
@@ -39,6 +30,7 @@ function makeMockWindow(): { window: BrowserWindow; webContents: Partial<WebCont
 	const webContents: Partial<WebContents> = {
 		send: vi.fn(),
 		isDestroyed: vi.fn().mockReturnValue(false),
+		isCrashed: vi.fn().mockReturnValue(false),
 	};
 	const window = {
 		isDestroyed: vi.fn().mockReturnValue(false),
@@ -55,11 +47,13 @@ describe('utils/safe-send', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		setSafeSendRecipientFilter(null);
 
 		// Create mock WebContents
 		mockWebContents = {
 			send: vi.fn(),
 			isDestroyed: vi.fn().mockReturnValue(false),
+			isCrashed: vi.fn().mockReturnValue(false),
 		};
 
 		// Create mock BrowserWindow
@@ -178,6 +172,41 @@ describe('utils/safe-send', () => {
 					expect.objectContaining({ error: expect.any(String) })
 				);
 			});
+
+			it('respects setSafeSendRecipientFilter per window and channel while still fanning out to the bridge', () => {
+				const appWin = makeMockWindow();
+				const featureWin = makeMockWindow();
+				const hostBrowserWin = makeMockWindow();
+
+				setSafeSendRecipientFilter((win, channel) => {
+					if (win === hostBrowserWin.window) return false;
+					if (win === featureWin.window) {
+						return channel === 'settings:externalChange' || channel.startsWith('theme:');
+					}
+					return true;
+				});
+
+				const broadcast = createSafeSend(() => [
+					appWin.window,
+					featureWin.window,
+					hostBrowserWin.window,
+				]);
+
+				// App-only high-volume channel skips feature + host browser windows.
+				broadcast('process:data', 's1', 'chunk');
+				expect(appWin.webContents.send).toHaveBeenCalledWith('process:data', 's1', 'chunk');
+				expect(featureWin.webContents.send).not.toHaveBeenCalled();
+				expect(hostBrowserWin.webContents.send).not.toHaveBeenCalled();
+				expect(broadcastBridgeEvent).toHaveBeenCalledWith('process:data', ['s1', 'chunk']);
+
+				// Allowed settings/theme channels still reach UI feature windows (never host browser).
+				broadcast('settings:externalChange');
+				expect(appWin.webContents.send).toHaveBeenCalledWith('settings:externalChange');
+				expect(featureWin.webContents.send).toHaveBeenCalledWith('settings:externalChange');
+				expect(hostBrowserWin.webContents.send).not.toHaveBeenCalled();
+
+				setSafeSendRecipientFilter(null);
+			});
 		});
 
 		describe('web-desktop bridge fan-out (web feed stays unified)', () => {
@@ -287,6 +316,31 @@ describe('utils/safe-send', () => {
 				vi.mocked(mockWebContents.isDestroyed!).mockReturnValue(true);
 
 				expect(() => safeSend('test-channel', 'data')).not.toThrow();
+			});
+		});
+
+		// A crashed renderer's WebContents is not destroyed, so a send "succeeds"
+		// and the message is lost.
+		describe('crashed renderer handling', () => {
+			it('should not send when the renderer has crashed', () => {
+				vi.mocked(mockWebContents.isCrashed!).mockReturnValue(true);
+
+				safeSend('test-channel', 'data');
+
+				expect(mockWebContents.send).not.toHaveBeenCalled();
+			});
+
+			it('still reaches the web feed and live windows when one renderer has crashed', () => {
+				const crashed = makeMockWindow();
+				const live = makeMockWindow();
+				vi.mocked(crashed.webContents.isCrashed!).mockReturnValue(true);
+				const send = createSafeSend(() => [crashed.window, live.window]);
+
+				send('test-channel', 'data');
+
+				expect(crashed.webContents.send).not.toHaveBeenCalled();
+				expect(live.webContents.send).toHaveBeenCalledWith('test-channel', 'data');
+				expect(broadcastBridgeEvent).toHaveBeenCalledWith('test-channel', ['data']);
 			});
 		});
 
@@ -414,6 +468,20 @@ describe('utils/safe-send', () => {
 		it('should return false when webContents is destroyed', () => {
 			vi.mocked(mockWebContents.isDestroyed!).mockReturnValue(true);
 			expect(isWebContentsAvailable(mockWindow as BrowserWindow)).toBe(false);
+		});
+
+		// The renderer died but its WebContents lives on: a request sent to it
+		// would wait out its whole timeout, so report it unavailable up front.
+		it('should return false when the renderer has crashed', () => {
+			vi.mocked(mockWebContents.isCrashed!).mockReturnValue(true);
+			expect(isWebContentsAvailable(mockWindow as BrowserWindow)).toBe(false);
+		});
+
+		it('should return true again once the crashed renderer is reloaded', () => {
+			vi.mocked(mockWebContents.isCrashed!).mockReturnValue(true);
+			expect(isWebContentsAvailable(mockWindow as BrowserWindow)).toBe(false);
+			vi.mocked(mockWebContents.isCrashed!).mockReturnValue(false);
+			expect(isWebContentsAvailable(mockWindow as BrowserWindow)).toBe(true);
 		});
 
 		it('should return false when webContents is null', () => {

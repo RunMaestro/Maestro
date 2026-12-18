@@ -6,7 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { QueuedItem, Session } from '../../../renderer/types';
-import { createMockSession } from '../../helpers/mockSession';
+import { AGENT_MODES, agentModeFields, createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
 
 vi.mock('../../../renderer/stores/notificationStore', () => ({
@@ -17,6 +17,7 @@ vi.mock('../../../renderer/stores/centerFlashStore', () => ({
 }));
 
 import {
+	applyCodexTransport,
 	applySteeringVerdict,
 	pendingSteerCount,
 	reconcilePendingSteers,
@@ -25,10 +26,23 @@ import {
 	requestSteerSend,
 	settlePendingSteersOnExit,
 	STEER_SEND_EVENT,
+	steerHostedSentMessage,
 	steerNewestQueuedMessage,
 	steerQueuedItem,
 	steerQueuedItemOrExplain,
 } from '../../../renderer/services/chatSteering';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import {
+	createMirroredPeer,
+	replacePeerAgents,
+} from '../../../shared/maestro-lib/client/peer-mirror';
+import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import {
+	createRuntimeSteering,
+	type SteerableItem,
+} from '../../../shared/maestro-lib/runtime/steering';
+import { createExecutionQueue } from '../../../shared/maestro-lib/turns/queue';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 import { notifyCenterFlash } from '../../../renderer/stores/centerFlashStore';
@@ -88,6 +102,31 @@ afterEach(() => {
 	delete maestroProcess.getActiveProcesses;
 });
 
+describe('applyCodexTransport', () => {
+	it('updates the target tab and an orphan without changing another tab', () => {
+		const session = steerableSession([]);
+		session.aiTabs.push(createMockAITab({ id: 'other-tab', turnCodexTransport: 'app-server' }));
+		session.orphanedThinkingTabs = [createMockAITab({ id: 'tab-1' })];
+		useSessionStore.setState({ sessions: [session] });
+
+		applyCodexTransport(PROCESS_KEY, 'exec');
+		const updated = useSessionStore.getState().sessions[0];
+		expect(updated.aiTabs[0].turnCodexTransport).toBe('exec');
+		expect(updated.orphanedThinkingTabs![0].turnCodexTransport).toBe('exec');
+		expect(updated.aiTabs[1].turnCodexTransport).toBe('app-server');
+
+		applyCodexTransport(PROCESS_KEY, undefined);
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].turnCodexTransport).toBeUndefined();
+	});
+
+	it('does not overwrite the steering target with a forced parallel process', () => {
+		useSessionStore.setState({ sessions: [steerableSession([])] });
+		applyCodexTransport(PROCESS_KEY, 'app-server');
+		applyCodexTransport(`${PROCESS_KEY}-fp-123`, 'exec');
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].turnCodexTransport).toBe('app-server');
+	});
+});
+
 describe('steerQueuedItem', () => {
 	it('takes the item out of the queue and holds it until the transcript answers', async () => {
 		await deliver();
@@ -104,14 +143,48 @@ describe('steerQueuedItem', () => {
 			id: 'steer-1',
 			verdict: 'refused',
 			refusal: 'blocking-dialog',
+			detail: 'a permission prompt',
 		});
 
 		const result = await steerQueuedItem('sess-1', 'item-a');
 
 		expect(result).toMatchObject({ outcome: 'refused', refusal: 'blocking-dialog' });
-		expect(queue()).toEqual([item()]);
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({
+				flashWhenToastsOff: true,
+				title: 'Could not steer this turn',
+				message:
+					'A permission prompt is waiting for an answer, so the message was not typed. It stays queued.',
+			})
+		);
+		expect(queue()).toEqual([{ ...item(), paused: undefined, dispatchRecoveryGeneration: 1 }]);
 		expect(pendingSteerCount()).toBe(0);
 		expect(tabLogs()).toEqual([]);
+	});
+
+	it('retains repeated refused-steer recoveries against older dequeue writes', async () => {
+		const baseline = steerableSession([item()]);
+		useSessionStore.setState({ sessions: [baseline] });
+		steer.mockResolvedValue({
+			type: 'steering',
+			id: 'steer-1',
+			verdict: 'refused',
+			refusal: 'blocking-dialog',
+		});
+		for (let generation = 1; generation <= 2; generation++) {
+			await steerQueuedItem('sess-1', 'item-a');
+			expect(queue()[0].dispatchRecoveryGeneration).toBe(generation);
+			const current = useSessionStore.getState().sessions[0];
+			expect(
+				mergeSessionPersistenceChanges(
+					{ ...baseline, executionQueue: [] },
+					current,
+					baseline,
+					true,
+					true
+				).executionQueue
+			).toEqual(queue());
+		}
 	});
 
 	it('reports an unknown item as not-found without steering', async () => {
@@ -125,9 +198,11 @@ describe('steerQueuedItem', () => {
 
 	it('reports why an item is not steerable instead of steering it', async () => {
 		// The CLI surfaces this reason; the button never renders for it. A Codex agent
-		// on the default exec transport has no steering channel.
+		// on the exec transport has no steering channel.
 		useSessionStore.setState({
-			sessions: [{ ...steerableSession([item()]), toolType: 'codex' } as Session],
+			sessions: [
+				{ ...steerableSession([item()]), toolType: 'codex', codexTransport: 'exec' } as Session,
+			],
 		});
 
 		const result = await steerQueuedItem('sess-1', 'item-a');
@@ -144,7 +219,7 @@ describe('steerQueuedItem', () => {
 		const result = await steerQueuedItem('sess-1', 'item-a');
 
 		expect(result.outcome).toBe('unconfirmed');
-		expect(queue()).toEqual([{ ...item(), paused: true }]);
+		expect(queue()).toEqual([{ ...item(), paused: true, dispatchRecoveryGeneration: 1 }]);
 	});
 
 	it('puts the steered message in the transcript and parks it on the agent', async () => {
@@ -213,7 +288,7 @@ describe('steerQueuedItem', () => {
 
 		await steerQueuedItem('sess-1', 'item-a');
 
-		expect(queue()).toEqual([{ ...item(), paused: true }]);
+		expect(queue()).toEqual([{ ...item(), paused: true, dispatchRecoveryGeneration: 1 }]);
 		expect(pendingSteerCount()).toBe(0);
 	});
 
@@ -256,7 +331,7 @@ describe('steerQueuedItem', () => {
 		const result = await steerQueuedItem('sess-1', 'item-a');
 
 		expect(result).toMatchObject({ outcome: 'unconfirmed', detail: 'ipc closed' });
-		expect(queue()).toEqual([{ ...item(), paused: true }]);
+		expect(queue()).toEqual([{ ...item(), paused: true, dispatchRecoveryGeneration: 1 }]);
 	});
 
 	it('names the provider that took the message, not always Claude', async () => {
@@ -266,16 +341,58 @@ describe('steerQueuedItem', () => {
 					...steerableSession([item()]),
 					toolType: 'codex',
 					codexTransport: 'app-server',
+					aiTabs: [
+						createMockAITab({ id: 'tab-1', state: 'busy', turnCodexTransport: 'app-server' }),
+					],
 				} as Session,
 			],
 		});
-		steer.mockResolvedValue({ type: 'steering', id: 'steer-1', verdict: 'delivered' });
+		steer.mockResolvedValue({ type: 'steering', id: 'steer-1', verdict: 'refused' });
 
 		await steerQueuedItem('sess-1', 'item-a');
 
 		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({ message: expect.stringMatching(/^Codex has your message/) })
+			expect.objectContaining({
+				flashWhenToastsOff: true,
+				message: expect.stringMatching(/^Codex could not take the message/),
+			})
 		);
+	});
+});
+
+describe('a failed steer on an SSH turn (parity F1)', () => {
+	// The SSH relay answers with the same verdict shapes as the local socket, so the
+	// queue, the toast and the flash must come out identical. A hosted item steers
+	// through its host instead (steerHostedSentMessage), covered on its own.
+	async function outcomeFor(mode: 'local' | 'ssh', verdict: Record<string, unknown>) {
+		vi.clearAllMocks();
+		resetPendingSteersForTests();
+		useSessionStore.setState({
+			sessions: [{ ...steerableSession([item()]), ...agentModeFields(mode) } as Session],
+		});
+		steer.mockResolvedValue({ type: 'steering', id: 'steer-1', ...verdict });
+		const result = await steerQueuedItem('sess-1', 'item-a');
+		return {
+			result,
+			queue: queue(),
+			logs: tabLogs(),
+			toasts: vi.mocked(notifyToast).mock.calls,
+			flashes: vi.mocked(notifyCenterFlash).mock.calls,
+			steerKey: steer.mock.calls[0]?.[0],
+		};
+	}
+
+	it.each([
+		['refused: ssh never reached the host', { verdict: 'refused', refusal: 'not-running' }],
+		['refused: a dialog owns the keyboard', { verdict: 'refused', refusal: 'blocking-dialog' }],
+		['unknown: the relay started and went quiet', { verdict: 'unknown' }],
+	])('%s leaves the message where a local one leaves it', async (_label, verdict) => {
+		const local = await outcomeFor('local', verdict);
+		const ssh = await outcomeFor('ssh', verdict);
+		expect(ssh).toEqual(local);
+		// Never lost: the item is back in the queue (paused when it may have been typed).
+		expect(ssh.queue).toHaveLength(1);
+		expect(ssh.queue[0].id).toBe('item-a');
 	});
 });
 
@@ -283,7 +400,9 @@ describe('steerQueuedItemOrExplain', () => {
 	it('says why a message cannot be steered, and leaves it queued', async () => {
 		// The Steer button is hidden for this; a chord has nothing to hide.
 		useSessionStore.setState({
-			sessions: [{ ...steerableSession([item()]), toolType: 'codex' } as Session],
+			sessions: [
+				{ ...steerableSession([item()]), toolType: 'codex', codexTransport: 'exec' } as Session,
+			],
 		});
 
 		const result = await steerQueuedItemOrExplain('sess-1', 'item-a');
@@ -293,8 +412,11 @@ describe('steerQueuedItemOrExplain', () => {
 		expect(queue()).toEqual([item()]);
 		expect(notifyToast).toHaveBeenCalledWith(
 			expect.objectContaining({
+				flashWhenToastsOff: true,
 				title: 'Could not steer this turn',
-				message: expect.stringMatching(/app server.*The message stays queued\.$/),
+				message: expect.stringMatching(
+					/no confirmed app-server transport.*The message stays queued\.$/
+				),
 				sessionId: 'sess-1',
 				tabId: 'tab-1',
 			})
@@ -308,10 +430,9 @@ describe('steerQueuedItemOrExplain', () => {
 		const result = await steerQueuedItemOrExplain('sess-1', 'item-a');
 
 		expect(result).toEqual({ outcome: 'delivered', verdict: 'delivered' });
-		expect(notifyToast).toHaveBeenCalledTimes(1);
-		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({ title: 'Sent to the running turn' })
-		);
+		// The steer bubble in the transcript is the confirmation: no toast, no flash.
+		expect(notifyToast).not.toHaveBeenCalled();
+		expect(notifyCenterFlash).not.toHaveBeenCalled();
 	});
 });
 
@@ -390,6 +511,7 @@ describe('steerNewestQueuedMessage', () => {
 		expect(queue()).toHaveLength(2);
 		expect(notifyToast).toHaveBeenCalledWith(
 			expect.objectContaining({
+				flashWhenToastsOff: true,
 				title: 'Could not steer this turn',
 				message: expect.stringContaining('Images cannot be attached'),
 			})
@@ -406,6 +528,121 @@ describe('steerNewestQueuedMessage', () => {
 
 		expect(result).toMatchObject({ outcome: 'not-steerable', blockedReason: 'tab-not-working' });
 		expect(queue()).toEqual([item()]);
+	});
+});
+
+describe('Grok steering', () => {
+	// Two Grok turns in flight, one queued message on each tab. Main refuses every Grok
+	// steer (no in-progress input operation on either route), so the renderer never asks.
+	const itemB = item({ id: 'item-b', tabId: 'tab-2', text: 'and the other tab' });
+	function grokSession(overrides: Partial<Session> = {}): Session {
+		return createMockSession({
+			id: 'sess-1',
+			toolType: 'grok',
+			aiTabs: [
+				createMockAITab({ id: 'tab-1', state: 'busy' }),
+				createMockAITab({ id: 'tab-2', state: 'busy' }),
+			],
+			activeTabId: 'tab-1',
+			executionQueue: [item(), itemB],
+			...overrides,
+		} as Partial<Session>);
+	}
+	function expectUntouched(): void {
+		expect(steer).not.toHaveBeenCalled();
+		expect(queue()).toEqual([item(), itemB]);
+		expect(pendingSteerCount()).toBe(0);
+		expect(useSessionStore.getState().sessions[0].pendingSteers ?? []).toEqual([]);
+		expect(useSessionStore.getState().sessions[0].aiTabs.every((t) => t.logs.length === 0)).toBe(
+			true
+		);
+	}
+
+	it.each([
+		['local', {}],
+		['SSH', { sshRemoteId: 'remote-1' }],
+	] as const)(
+		'refuses a %s Grok item without dialing main, parking or pausing it',
+		async (_label, overrides) => {
+			useSessionStore.setState({ sessions: [grokSession(overrides)] });
+
+			for (const id of ['item-a', 'item-b']) {
+				const result = await steerQueuedItem('sess-1', id);
+				expect(result).toMatchObject({
+					outcome: 'not-steerable',
+					blockedReason: 'grok-no-input-op',
+				});
+			}
+			expectUntouched();
+		}
+	);
+
+	it('answers each of two active turns by its own tab, and a repeat the same way', async () => {
+		useSessionStore.setState({ sessions: [grokSession()] });
+
+		for (const tabId of ['tab-1', 'tab-2', 'tab-1']) {
+			const result = await steerNewestQueuedMessage('sess-1', tabId);
+			expect(result).toMatchObject({ outcome: 'not-steerable', blockedReason: 'grok-no-input-op' });
+		}
+		expect(notifyCenterFlash).not.toHaveBeenCalled();
+		expect(notifyToast).toHaveBeenCalledTimes(3);
+		expect(vi.mocked(notifyToast).mock.calls.map(([toast]) => toast.tabId)).toEqual([
+			'tab-1',
+			'tab-2',
+			'tab-1',
+		]);
+		expectUntouched();
+	});
+
+	it('explains the gap on the chord path and leaves the message queued', async () => {
+		useSessionStore.setState({ sessions: [grokSession()] });
+
+		const result = await steerQueuedItemOrExplain('sess-1', 'item-b');
+
+		expect(result).toMatchObject({ outcome: 'not-steerable', blockedReason: 'grok-no-input-op' });
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({
+				flashWhenToastsOff: true,
+				title: 'Could not steer this turn',
+				message: expect.stringMatching(/Grok.*The message stays queued\.$/),
+				sessionId: 'sess-1',
+				tabId: 'tab-2',
+			})
+		);
+		expectUntouched();
+	});
+
+	it('ignores stale, duplicate or wrong-process verdicts on a Grok key', () => {
+		useSessionStore.setState({ sessions: [grokSession()] });
+
+		for (const verdict of ['absorbed', 'dropped', 'dropped', 'queued'] as const) {
+			applySteeringVerdict(PROCESS_KEY, { type: 'steering', id: 'never-sent', verdict });
+			applySteeringVerdict('sess-1-ai-tab-2', { type: 'steering', id: 'steer-1', verdict });
+		}
+		expectUntouched();
+	});
+
+	it('restores nothing and restarts nothing when a Grok turn is cancelled or exits', async () => {
+		useSessionStore.setState({ sessions: [grokSession()] });
+		await steerQueuedItem('sess-1', 'item-a');
+
+		settlePendingSteersOnExit(PROCESS_KEY);
+		settlePendingSteersOnExit('sess-1-ai-tab-2');
+		// The tab goes idle after a Stop: the reason becomes the tab, never a steer.
+		useSessionStore.setState({
+			sessions: [
+				grokSession({
+					aiTabs: [
+						createMockAITab({ id: 'tab-1', state: 'idle' }),
+						createMockAITab({ id: 'tab-2', state: 'busy' }),
+					],
+				}),
+			],
+		});
+		const after = await steerQueuedItem('sess-1', 'item-a');
+
+		expect(after).toMatchObject({ outcome: 'not-steerable', blockedReason: 'tab-not-working' });
+		expectUntouched();
 	});
 });
 
@@ -442,7 +679,7 @@ describe('applySteeringVerdict', () => {
 		expect(queue()).toEqual([]);
 		expect(pendingSteerCount()).toBe(0);
 		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({ title: 'Steer runs after this turn' })
+			expect.objectContaining({ flashWhenToastsOff: true, title: 'Steer runs after this turn' })
 		);
 		expect(tabLogs()[0]).toMatchObject({ steered: true, steerState: 'queued' });
 	});
@@ -481,6 +718,10 @@ describe('applySteeringVerdict', () => {
 		expect(queue().map((i) => i.id)).toEqual(['item-a', 'item-b']);
 		expect(queue()[0].paused).toBeUndefined();
 		expect(pendingSteerCount()).toBe(0);
+		// With in-app toasts off, the only word that the steer came back is the flash.
+		expect(notifyToast).toHaveBeenLastCalledWith(
+			expect.objectContaining({ flashWhenToastsOff: true, title: 'Steer returned to the queue' })
+		);
 	});
 
 	it('takes the steered bubble back out when the item returns to the queue', async () => {
@@ -527,7 +768,7 @@ describe('settlePendingSteersOnExit', () => {
 
 		settlePendingSteersOnExit(PROCESS_KEY);
 
-		expect(queue()).toEqual([{ ...item(), paused: true }]);
+		expect(queue()).toEqual([{ ...item(), paused: true, dispatchRecoveryGeneration: 1 }]);
 		expect(pendingSteerCount()).toBe(0);
 	});
 
@@ -557,7 +798,7 @@ describe('reconcilePendingSteers', () => {
 
 		await reconcilePendingSteers();
 
-		expect(queue()).toEqual([{ ...item(), paused: true }]);
+		expect(queue()).toEqual([{ ...item(), paused: true, dispatchRecoveryGeneration: 1 }]);
 		expect(pendingSteerCount()).toBe(0);
 	});
 
@@ -598,7 +839,7 @@ describe('returnPendingSteersToQueue', () => {
 });
 
 describe('Ensemble steering attribution', () => {
-	it('names the captured running provider in delivery and late verdict messages for a closed tab', async () => {
+	it('stays quiet on delivery and names the captured running provider in late verdict messages for a closed tab', async () => {
 		const session = steerableSession([item()]);
 		session.toolType = 'opencode';
 		session.providerOverrides = {
@@ -611,9 +852,7 @@ describe('Ensemble steering attribution', () => {
 			outcome: 'delivered',
 			verdict: 'delivered',
 		});
-		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({ message: expect.stringContaining('Claude Code has your message') })
-		);
+		expect(notifyToast).not.toHaveBeenCalled();
 		useSessionStore.setState((state) => ({
 			sessions: state.sessions.map((s) => ({
 				...s,
@@ -629,5 +868,208 @@ describe('Ensemble steering attribution', () => {
 		expect(notifyToast).toHaveBeenLastCalledWith(
 			expect.objectContaining({ message: expect.stringContaining('Claude Code could not fold') })
 		);
+	});
+});
+
+// A hosted agent's queued message waits on its host. The host runs this same steer on its own
+// queue; this side checks the same eligibility, sends `steer-queued`, and shows the same toasts.
+describe('steering a hosted agent', () => {
+	const maestro = window.maestro as unknown as Record<string, unknown>;
+	const act$ = vi.fn();
+
+	function hostedSession(queued: QueuedItem[]): Session {
+		return {
+			...steerableSession(queued),
+			// The record keeps its SSH remote; the host runs the turn on its own machine.
+			sshRemoteId: 'remote-1',
+			liftedTo: { peer: 'box', agentId: 'h1', at: 1 },
+		} as Session;
+	}
+
+	beforeEach(() => {
+		const { peer } = replacePeerAgents(
+			createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+			[{ id: 'h1', name: 'Docs', toolType: 'claude-code', aiTabs: [{ id: 'tab-1' }] }],
+			[],
+			1
+		);
+		usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+		useSettingsStore.setState({ federationHostedAgents: true });
+		maestro.federation = { act: act$ };
+		act$.mockReset();
+	});
+	afterEach(() => {
+		delete maestro.federation;
+		useSettingsStore.setState({ federationHostedAgents: false });
+	});
+
+	it('steers a host queue card on the host and stays quiet as a local steer does', async () => {
+		useSessionStore.setState({ sessions: [hostedSession([item({ hostQueued: true })])] });
+		act$.mockResolvedValue({
+			ok: true,
+			result: {
+				kind: 'steer-queued',
+				itemId: 'item-a',
+				result: { outcome: 'delivered', verdict: 'delivered' },
+			},
+		});
+
+		const result = await steerQueuedItem('sess-1', 'item-a');
+
+		expect(result).toEqual({ outcome: 'delivered', verdict: 'delivered' });
+		expect(act$).toHaveBeenCalledWith('box', 'h1', { kind: 'steer-queued', itemId: 'item-a' });
+		// Nothing types here, and nothing is parked here: the host owns the queue.
+		expect(steer).not.toHaveBeenCalled();
+		expect(pendingSteerCount()).toBe(0);
+		expect(notifyToast).not.toHaveBeenCalled();
+	});
+
+	it("reports the host's refusal with the local refusal toast", async () => {
+		useSessionStore.setState({ sessions: [hostedSession([item({ hostQueued: true })])] });
+		act$.mockResolvedValue({
+			ok: true,
+			result: {
+				kind: 'steer-queued',
+				itemId: 'item-a',
+				result: { outcome: 'refused', verdict: 'refused', detail: 'The turn just ended.' },
+			},
+		});
+
+		const result = await steerQueuedItem('sess-1', 'item-a');
+
+		expect(result.outcome).toBe('refused');
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({
+				flashWhenToastsOff: true,
+				title: 'Could not steer this turn',
+				message: 'The turn just ended. It stays queued.',
+			})
+		);
+	});
+
+	it('says why when the host declines a steer this side offered (M4)', async () => {
+		useSessionStore.setState({ sessions: [hostedSession([item({ hostQueued: true })])] });
+		act$.mockResolvedValue({
+			ok: true,
+			result: {
+				kind: 'steer-queued',
+				itemId: 'item-a',
+				result: { outcome: 'not-steerable', blockedReason: 'api-token-source' },
+			},
+		});
+
+		// The Steer button's path (useQueueHandlers).
+		const result = await steerQueuedItemOrExplain('sess-1', 'item-a');
+
+		expect(result).toMatchObject({ outcome: 'not-steerable', blockedReason: 'api-token-source' });
+		expect(notifyToast).toHaveBeenCalledTimes(1);
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({
+				flashWhenToastsOff: true,
+				title: 'Could not steer this turn',
+				message: expect.stringMatching(/The message stays queued\.$/),
+			})
+		);
+	});
+
+	it('asks nothing of the host for a message that cannot be steered', async () => {
+		useSessionStore.setState({
+			sessions: [hostedSession([item({ hostQueued: true, paused: true })])],
+		});
+
+		const result = await steerQueuedItem('sess-1', 'item-a');
+
+		expect(result).toMatchObject({ outcome: 'not-steerable', blockedReason: 'paused' });
+		expect(act$).not.toHaveBeenCalled();
+	});
+
+	it('steers the draft the host just queued, by its host item id', async () => {
+		const session = hostedSession([]);
+		useSessionStore.setState({ sessions: [session] });
+		act$.mockResolvedValue({
+			ok: true,
+			result: {
+				kind: 'steer-queued',
+				itemId: 'host-q1',
+				result: { outcome: 'not-steerable', blockedReason: 'tui-command-prefix' },
+			},
+		});
+
+		const result = await steerHostedSentMessage(session, 'tab-1', 'host-q1');
+
+		expect(act$).toHaveBeenCalledWith('box', 'h1', { kind: 'steer-queued', itemId: 'host-q1' });
+		expect(result.outcome).toBe('not-steerable');
+		// Explained, as steerQueuedItemOrExplain explains a local one.
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({ flashWhenToastsOff: true, title: 'Could not steer this turn' })
+		);
+	});
+
+	// M4: a headless host runs the steer itself (runtime/steering.ts), over the socket of the TUI
+	// turn it spawned. The same socket answer gives the same result and the same toasts in every mode.
+	// A delivered steer raises none: the steer bubble in the transcript is the confirmation.
+	describe.each([
+		['delivered', { verdict: 'delivered' }, 0],
+		['refused: a dialog owns the keyboard', { verdict: 'refused', refusal: 'blocking-dialog' }, 1],
+		['unknown: the socket went quiet', { verdict: 'unknown' }, 1],
+	] as const)('a socket that answers %s', (_label, verdict, toastCount) => {
+		async function desktopSteer(mode: 'local' | 'ssh') {
+			vi.clearAllMocks();
+			resetPendingSteersForTests();
+			useSessionStore.setState({
+				sessions: [{ ...steerableSession([item()]), ...agentModeFields(mode) } as Session],
+			});
+			steer.mockResolvedValue({ type: 'steering', id: 'steer-1', ...verdict });
+			const result = await steerQueuedItem('sess-1', 'item-a');
+			return { result, toasts: vi.mocked(notifyToast).mock.calls };
+		}
+
+		async function hostedSteer() {
+			vi.clearAllMocks();
+			resetPendingSteersForTests();
+			// The host's own queue: a turn running on tab-1, and the message waiting behind it.
+			const hostQueue = createExecutionQueue<SteerableItem>({
+				start: async () => ({
+					done: new Promise<void>(() => undefined),
+					interrupt: () => undefined,
+				}),
+				onEvent: () => undefined,
+			});
+			hostQueue.submit({ id: 'run', tabId: 'tab-1', text: 'first' });
+			hostQueue.submit({ id: 'item-a', tabId: 'tab-1', text: 'go left instead' });
+			const host = createRuntimeSteering<SteerableItem>({
+				queueOf: () => hostQueue,
+				toolTypeOf: () => 'claude-code',
+				appendEntry: async () => undefined,
+				newId: () => 'steer-1',
+				now: () => 0,
+				send: async (_socket, _text, id) => ({ type: 'steering', id, ...verdict }),
+			});
+			host.turnStarted('h1', 'tab-1', {
+				provider: 'claude-code',
+				readOnly: false,
+				socketPath: '/tmp/steer.sock',
+			});
+			act$.mockImplementation(
+				async (_peer: string, agentId: string, action: { itemId: string }) => ({
+					ok: true,
+					result: {
+						kind: 'steer-queued',
+						itemId: action.itemId,
+						result: await host.steer(agentId, action.itemId),
+					},
+				})
+			);
+			useSessionStore.setState({ sessions: [hostedSession([item({ hostQueued: true })])] });
+			const result = await steerQueuedItem('sess-1', 'item-a');
+			return { result, toasts: vi.mocked(notifyToast).mock.calls };
+		}
+
+		it.each(AGENT_MODES)('a %s agent gets the same result and toasts', async (mode) => {
+			const local = await desktopSteer('local');
+			const outcome = mode === 'hosted' ? await hostedSteer() : await desktopSteer(mode);
+			expect(outcome).toEqual(local);
+			expect(outcome.toasts).toHaveLength(toastCount);
+		});
 	});
 });

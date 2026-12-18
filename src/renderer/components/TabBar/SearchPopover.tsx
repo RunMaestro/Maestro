@@ -1,10 +1,11 @@
-import { useState, useRef, useCallback, useEffect, memo } from 'react';
+import { useState, useRef, useCallback, useLayoutEffect, memo } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, Clock, Layers, BookOpen } from 'lucide-react';
+import { Search, Clock, Layers, ScanSearch, BookOpen } from 'lucide-react';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import type { Theme } from '../../types';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { useHoverPopover } from '../../hooks/ui/useHoverPopover';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 
 interface SearchPopoverProps {
@@ -19,6 +20,10 @@ interface SearchPopoverProps {
 	searchOutputKeys: string[];
 	/** Shortcut keys for cross-tab message search (Opt+Cmd+F) */
 	searchAllTabsKeys?: string[];
+	/** Open Recall, the search across every agent. Omitted while Recall is off. */
+	onSearchAllAgents?: () => void;
+	/** Shortcut keys for Recall (Opt+Cmd+Shift+A) */
+	searchAllAgentsKeys?: string[];
 	/** Number of open tabs in the current session, shown as a pill next to "Search Tabs" */
 	openTabCount?: number;
 	/** Open the snoozed tabs list */
@@ -65,7 +70,8 @@ function CountPill({
 
 /**
  * The search button and its popover menu.
- * Shows options for searching tabs or searching message history.
+ * Shows options for searching tabs or searching message history. On desktop
+ * the menu peeks open on mouse hover and pins on click (`useHoverPopover`).
  */
 export const SearchPopover = memo(function SearchPopover({
 	theme,
@@ -75,6 +81,8 @@ export const SearchPopover = memo(function SearchPopover({
 	tabSwitcherKeys,
 	searchOutputKeys,
 	searchAllTabsKeys,
+	onSearchAllAgents,
+	searchAllAgentsKeys,
 	openTabCount,
 	onShowSnoozedTabs,
 	snoozedTabCount,
@@ -96,45 +104,27 @@ export const SearchPopover = memo(function SearchPopover({
 	// thing a handheld user wants from this button is to switch tabs.
 	const phone = usePhoneLayout();
 
-	const [popoverOpen, setPopoverOpen] = useState(false);
 	const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
 	const btnRef = useRef<HTMLButtonElement>(null);
 	const popoverRef = useRef<HTMLDivElement>(null);
 
-	// Close popover on outside click
-	useEffect(() => {
-		if (!popoverOpen) return;
-		const handler = (e: MouseEvent) => {
-			if (btnRef.current && btnRef.current.contains(e.target as Node)) return;
-			if (popoverRef.current && popoverRef.current.contains(e.target as Node)) return;
-			setPopoverOpen(false);
-		};
-		document.addEventListener('mousedown', handler);
-		return () => document.removeEventListener('mousedown', handler);
-	}, [popoverOpen]);
+	// Desktop peeks the menu on hover and pins it on click; a phone has no menu.
+	const popover = useHoverPopover({
+		triggerRef: btnRef,
+		contentRef: popoverRef,
+		hoverEnabled: !phone,
+	});
+	const { isOpen: popoverOpen, toggle, close, closeForAction } = popover;
 
-	// Tracks whether the popover has ever been open, so the close branch below
-	// can't fire on mount and yank focus out of whatever the user was typing in.
-	const wasOpenRef = useRef(false);
-	// Set when a menu item is chosen: the item opens a modal that owns focus, so
-	// handing focus back to the trigger would leave the user typing nowhere.
-	const actionTakenRef = useRef(false);
-
-	// Auto-focus popover when opened, restore focus to the button when the user
-	// dismisses it (Escape / outside click) without picking anything.
-	useEffect(() => {
-		if (popoverOpen) {
-			wasOpenRef.current = true;
-			requestAnimationFrame(() => popoverRef.current?.focus());
+	// Anchor under the magnifier each time it opens, by hover or by click. The
+	// position is dropped on close so a reopen never paints at a stale spot.
+	useLayoutEffect(() => {
+		if (!popoverOpen) {
+			setPopoverPos(null);
 			return;
 		}
-		if (!wasOpenRef.current) return;
-		wasOpenRef.current = false;
-		if (actionTakenRef.current) {
-			actionTakenRef.current = false;
-			return;
-		}
-		btnRef.current?.focus();
+		const rect = btnRef.current?.getBoundingClientRect();
+		if (rect) setPopoverPos({ top: rect.bottom + 4, left: rect.left });
 	}, [popoverOpen]);
 
 	const handleClick = useCallback(() => {
@@ -142,24 +132,23 @@ export const SearchPopover = memo(function SearchPopover({
 			onSearchTabs();
 			return;
 		}
-		const btn = btnRef.current;
-		if (!btn) return;
-		const rect = btn.getBoundingClientRect();
-		setPopoverPos({ top: rect.bottom + 4, left: rect.left });
-		setPopoverOpen((open) => !open);
-	}, [phone, onSearchTabs]);
+		toggle();
+	}, [phone, onSearchTabs, toggle]);
 
-	const closeAndDo = useCallback((action: () => void) => {
-		actionTakenRef.current = true;
-		setPopoverOpen(false);
-		action();
-	}, []);
+	const closeAndDo = useCallback(
+		(action: () => void) => {
+			closeForAction();
+			action();
+		},
+		[closeForAction]
+	);
 
 	return (
 		<>
 			<button
 				ref={btnRef}
 				onClick={handleClick}
+				{...popover.triggerHandlers}
 				className="relative flex items-center justify-center w-6 h-6 rounded hover:bg-white/10 transition-colors"
 				style={{ color: theme.colors.textDim }}
 				title={
@@ -201,10 +190,11 @@ export const SearchPopover = memo(function SearchPopover({
 							...elevatedSurfaceStyle(theme),
 							minWidth: 220,
 						}}
+						{...popover.contentHandlers}
 						onKeyDown={(e) => {
 							if (e.key === 'Escape') {
 								e.stopPropagation();
-								setPopoverOpen(false);
+								close();
 							}
 						}}
 					>
@@ -240,8 +230,19 @@ export const SearchPopover = memo(function SearchPopover({
 								onClick={() => closeAndDo(onSearchAllTabs)}
 							>
 								<Layers className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								Search Messages (all agent tabs)
+								Search Messages (this agent's tabs)
 								{searchAllTabsKeys && <ShortcutHint theme={theme} keys={searchAllTabsKeys} />}
+							</button>
+						)}
+						{onSearchAllAgents && (
+							<button
+								className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
+								style={{ color: theme.colors.textMain }}
+								onClick={() => closeAndDo(onSearchAllAgents)}
+							>
+								<ScanSearch className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+								Search Messages (all agents)
+								{searchAllAgentsKeys && <ShortcutHint theme={theme} keys={searchAllAgentsKeys} />}
 							</button>
 						)}
 

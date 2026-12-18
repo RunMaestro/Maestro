@@ -120,6 +120,11 @@ describe('resolveUiSurface', () => {
 		).toEqual(['delegation-graph', 'group-settings']);
 	});
 
+	it('resolves Add Hosted Agent to New Agent, which lists a host agents to add', () => {
+		expect(resolveUiSurface('add-hosted-agent')?.modal).toBe('newInstance');
+		expect(resolveUiSurface('hosted-agents')?.id).toBe('add-hosted-agent');
+	});
+
 	it('resolves Group Settings so `open group-settings --group` works', () => {
 		const surface = resolveUiSurface('group-settings');
 		expect(surface?.modal).toBe('groupSettings');
@@ -180,15 +185,22 @@ describe('resolveUiSurfaceTab', () => {
 		expect(surfaceTabIds(settings)).not.toContain('local-models');
 	});
 
-	it('reaches the Cue Readiness tab (`maestro-cli open cue --tab readiness`)', () => {
-		expect(resolveUiSurfaceTab(cue, 'readiness')?.id).toBe('readiness');
-		expect(resolveUiSurfaceTab(cue, 'Readiness')?.label).toBe('Readiness');
+	it('no longer has the Bundles or Readiness tabs', () => {
+		expect(resolveUiSurfaceTab(cue, 'bundles')).toBeNull();
+		expect(resolveUiSurfaceTab(cue, 'readiness')).toBeNull();
 	});
 
 	it('returns null for a tab the surface does not have', () => {
 		expect(resolveUiSurfaceTab(cue, 'nope')).toBeNull();
 		const about = resolveUiSurface('about')!;
 		expect(resolveUiSurfaceTab(about, 'anything')).toBeNull();
+	});
+
+	it('includes the models tab on the crew surface for `maestro-cli open crew --tab models`', () => {
+		const crew = resolveUiSurface('crew')!;
+		expect(surfaceTabIds(crew)).toContain('models');
+		expect(resolveUiSurfaceTab(crew, 'models')?.id).toBe('models');
+		expect(resolveUiSurfaceTab(crew, 'Model Efficacy')?.id).toBe('models');
 	});
 });
 
@@ -290,6 +302,14 @@ describe('resolveUiSurfaceTarget', () => {
 	it('names the valid tabs when the tab is unknown', () => {
 		expect(resolveUiSurfaceTarget(settings, { tab: 'nope' })).toEqual({
 			error: expect.stringContaining('Valid tabs: general'),
+		});
+	});
+
+	it('gives the System Log Viewer one tab per log source', () => {
+		const logs = resolveUiSurface('logs')!;
+		expect(logs.tabs?.map((tab) => tab.id)).toEqual(['maestro', 'model-server']);
+		expect(resolveUiSurfaceTarget(logs, { tab: 'model-server' })).toMatchObject({
+			tab: { id: 'model-server', label: 'Model server' },
 		});
 	});
 
@@ -401,6 +421,22 @@ describe('a surface that exists only for one group', () => {
 		expect(resolveUiSurfaceTarget(groupSettings, { group: 'group-1' })).toEqual({
 			group: 'group-1',
 		});
+	});
+
+	it('offers the agent form tabs plus Lifecycle, so `--tab lifecycle` deep-links', () => {
+		expect(surfaceTabIds(groupSettings)).toEqual([...AGENT_SETTINGS_TAB_IDS, 'lifecycle']);
+		const target = resolveUiSurfaceTarget(groupSettings, { group: 'group-1', tab: 'Lifecycle' });
+		expect('error' in target).toBe(false);
+		if (!('error' in target)) expect(target.tab?.id).toBe('lifecycle');
+	});
+});
+
+describe('the agent switcher', () => {
+	it('is its own surface, so Cmd+O is reachable by name and not only by key', () => {
+		const switcher = resolveUiSurface('agent-switcher')!;
+		expect(switcher.modal).toBe('quickAction');
+		expect(resolveUiSurface('switch-agent')?.id).toBe('agent-switcher');
+		expect(DEFAULT_SHORTCUTS[switcher.shortcutId!].keys.length).toBeGreaterThan(0);
 	});
 });
 

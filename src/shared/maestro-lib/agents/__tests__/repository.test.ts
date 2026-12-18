@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { createEventBus } from '../../client/event-bus';
 import type { ClientResult, MaestroEvent } from '../../client/types';
@@ -85,7 +84,9 @@ describe('agent repository', () => {
 	};
 
 	beforeEach(() => {
-		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-repository-test-'));
+		const root = path.join(process.cwd(), 'tmp');
+		fs.mkdirSync(root, { recursive: true });
+		dir = fs.mkdtempSync(path.join(root, 'agent-repository-test-'));
 		paths = makePaths(dir);
 		events = [];
 		stopped = [];
@@ -702,6 +703,33 @@ describe('agent repository', () => {
 			expect(repo.listTabs('nope')).toBeUndefined();
 		});
 
+		it('deletes transcript entries and names them on the tab, so a client that drew them drops them', async () => {
+			const logs = [
+				{ id: 'u1', timestamp: 1, source: 'user', text: 'delete me' },
+				{ id: 'r1', timestamp: 2, source: 'stdout', text: 'and my reply' },
+				{ id: 'u2', timestamp: 3, source: 'user', text: 'keep me' },
+			];
+			const repo = await setup({
+				sessions: {
+					sessions: [
+						seedAgent('a1', 'Alpha', {
+							aiTabs: [tab('t1', { logs, deletedEntryIds: ['old'] })],
+							activeTabId: 't1',
+							unifiedTabOrder: [{ type: 'ai', id: 't1' }],
+						}),
+					],
+				},
+			});
+			value(await repo.deleteTranscriptEntries('a1', 't1', ['u1', 'r1']));
+			const stored = readSessions().sessions[0].aiTabs[0];
+			expect(stored.logs.map((entry: { id: string }) => entry.id)).toEqual(['u2']);
+			expect(stored.deletedEntryIds).toEqual(['old', 'u1', 'r1']);
+			expect(events.map((event) => event.type)).toContain('tab.updated');
+			expect(errorOf(await repo.deleteTranscriptEntries('a1', 'nope', ['u2'])).code).toBe(
+				'not-found'
+			);
+		});
+
 		it('renames a tab, and an empty name clears it', async () => {
 			const repo = await setup({ sessions: twoAgents() });
 			value(await repo.renameTab('a1', 'a1-t1', ' Plan '));
@@ -869,6 +897,161 @@ describe('agent repository', () => {
 				expect(stored.providerSessions.codex.agentSessionId).toBe('C1');
 			});
 
+			it.each([false, true])(
+				'persists scoped identity and usage atomically across parking=%s and reload',
+				async (parked) => {
+					const binding = {
+						version: 1,
+						state: 'bound',
+						provider: 'grok',
+						nativeSessionId: 'collision',
+						accountRef: 'account-a',
+						host: { kind: 'local', identity: 'fixture-host' },
+						cwd: dir,
+					} as const;
+					const otherBinding = { ...binding, accountRef: 'account-b' };
+					const repo = await setup({
+						sessions: {
+							sessions: [binding, otherBinding].map((scope, index) =>
+								seedAgent(`a${index + 1}`, `Agent ${index}`, {
+									toolType: 'grok',
+									aiTabs: [
+										tab(
+											't1',
+											index
+												? { agentSessionId: 'collision', nativeSessionBinding: scope }
+												: { runtimeTurnId: 'turn-a' }
+										),
+									],
+								})
+							),
+						},
+					});
+					const guard = repo.captureTabIncarnation('a1', 't1');
+					value(await repo.updateAgent('a1', { env: { GROK_HOME: path.join(dir, 'changed') } }));
+					if (parked) value(await repo.updateAgent('a1', { provider: 'codex' }));
+					value(
+						await repo.recordTabSession(
+							'a1',
+							't1',
+							'grok',
+							{
+								agentSessionId: 'collision',
+								nativeSessionBinding: binding,
+								expected: { turnId: 'turn-a', agentSessionId: null },
+								addUsage: {
+									inputTokens: 7,
+									outputTokens: 3,
+									cacheReadInputTokens: 0,
+									cacheCreationInputTokens: 0,
+									totalCostUsd: 0.02,
+									contextWindow: 100,
+								},
+							},
+							guard
+						)
+					);
+					const stored = readSessions().sessions[0].aiTabs[0];
+					const slot = parked ? stored.providerSessions.grok : stored;
+					expect(slot).toMatchObject({
+						agentSessionId: 'collision',
+						nativeSessionBinding: binding,
+						usageStats: { inputTokens: 7, outputTokens: 3, totalCostUsd: 0.02 },
+					});
+					if (parked) expect(stored.agentSessionId).toBeNull();
+					expect(readSessions().sessions[1].aiTabs[0]).toEqual(
+						tab('t1', {
+							agentSessionId: 'collision',
+							nativeSessionBinding: otherBinding,
+						})
+					);
+					expect((await repo.load()).ok).toBe(true);
+					expect(guard()).toBe(false);
+					if (parked) value(await repo.updateAgent('a1', { provider: 'grok' }));
+					expect(repo.getTab('a1', 't1')).toMatchObject({
+						agentSessionId: 'collision',
+						nativeSessionBinding: binding,
+						usageStats: slot.usageStats,
+						logs: tab('t1').logs,
+					});
+				}
+			);
+
+			it.each(['tab', 'agent'] as const)(
+				'refuses beginTurn after same-ID %s recreation',
+				async (kind) => {
+					const ids = kind === 'tab' ? ['a1-t1'] : ['a1-t1', 'a1', 'shell-log'];
+					const repo = await setup(
+						{ sessions: twoAgents() },
+						{
+							context: { ...makeContext(), newId: () => ids.shift()! },
+						}
+					);
+					const guard = repo.captureTabIncarnation('a1', 'a1-t1');
+					if (kind === 'tab') {
+						value(await repo.closeTab('a1', 'a1-t1'));
+						expect(value(await repo.createTab('a1')).tabId).toBe('a1-t1');
+					} else {
+						value(await repo.removeAgent('a1'));
+						expect(
+							value(await repo.createAgent({ name: 'Alpha', provider: 'grok', cwd: dir })).agentId
+						).toBe('a1');
+					}
+					expect(repo.getTab('a1', 'a1-t1')).toBeDefined();
+					const before = fs.readFileSync(paths.sessionsFile, 'utf-8');
+					events.length = 0;
+					const stale = await repo.beginTurn(
+						'a1',
+						'a1-t1',
+						{
+							userEntry,
+							provider: 'grok',
+							turnId: 'stale',
+							consumedMergedContext: false,
+						},
+						guard
+					);
+					expect(errorOf(stale).code).toBe('rejected');
+					expect(fs.readFileSync(paths.sessionsFile, 'utf-8')).toBe(before);
+					expect(events).toEqual([]);
+				}
+			);
+
+			it('holds external writes across awaits, then rejects a queued append after removal', async () => {
+				const repo = await setup({ sessions: twoAgents() });
+				const guard = repo.captureTabIncarnation('a1', 'a1-t1');
+				const entered = Promise.withResolvers<void>();
+				const release = Promise.withResolvers<void>();
+				const externalFile = path.join(dir, 'external-record.json');
+				const reserved = repo.withTabWriteGuard(guard, async () => {
+					entered.resolve();
+					await release.promise;
+					await fs.promises.writeFile(externalFile, confText(repo.getTab('a1', 'a1-t1')));
+				});
+				await entered.promise;
+				const removal = repo.closeTab('a1', 'a1-t1');
+				const append = repo.appendTranscript('a1', 'a1-t1', [userEntry], guard);
+				const reload = repo.load();
+				try {
+					expect(repo.getTab('a1', 'a1-t1')).toBeDefined();
+					expect(fs.existsSync(externalFile)).toBe(false);
+				} finally {
+					release.resolve();
+				}
+				value(await reserved);
+				value(await removal);
+				expect(errorOf(await append).code).toBe('rejected');
+				expect((await reload).ok).toBe(true);
+				expect(JSON.parse(fs.readFileSync(externalFile, 'utf-8')).logs).toEqual(tab('a1-t1').logs);
+				expect((await readClosedTabs(closedTabsFile(dir, 'a1')))[0].tab.logs).toEqual(
+					tab('a1-t1').logs
+				);
+				expect(repo.getTab('a1', 'a1-t1')).toBeUndefined();
+				expect(readSessions().sessions[0].aiTabs.map((entry: { id: string }) => entry.id)).toEqual([
+					'a1-t2',
+				]);
+			});
+
 			it('answers not-found and writes nothing for an agent or tab that is gone', async () => {
 				const repo = await setup({ sessions: twoAgents() });
 				expect(
@@ -1004,6 +1187,43 @@ describe('agent repository', () => {
 
 	// -----------------------------------------------------------------------
 
+	it('checks the current native binding before taking a scoped closed tab on the headless host', async () => {
+		const binding = {
+			version: 1,
+			state: 'bound',
+			provider: 'claude-code',
+			nativeSessionId: 'native',
+			accountRef: 'account',
+			host: { kind: 'local', identity: 'fixture-host' },
+			cwd: '/host/work',
+		} as const;
+		const repo = await setup({ sessions: { sessions: [seedAgent('a1', 'A')] } });
+		await archiveClosedTab(paths.syncDir, 'a1', {
+			tab: { id: 'closed', agentSessionId: 'native', nativeSessionBinding: binding },
+			index: 1,
+			closedAt: 1,
+		});
+		expect(value(await repo.listClosedTabs('a1'))[0].nativeSessionBinding).toEqual(binding);
+		expect(
+			errorOf(
+				await repo.reopenClosedTab('a1', {
+					tabId: 'closed',
+					expectedNativeSessionBinding: { ...binding, accountRef: 'other' },
+				})
+			).code
+		).toBe('rejected');
+		expect(value(await repo.listClosedTabs('a1'))).toHaveLength(1);
+		expect(
+			value(
+				await repo.reopenClosedTab('a1', {
+					tabId: 'closed',
+					expectedNativeSessionBinding: binding,
+				})
+			)
+		).toMatchObject({ tabId: 'closed' });
+		expect(value(await repo.listClosedTabs('a1'))).toEqual([]);
+	});
+
 	describe('the fence (RT11)', () => {
 		it('answers host-lost and writes nothing when the fence says another process took over', async () => {
 			const repo = await setup(
@@ -1014,6 +1234,69 @@ describe('agent repository', () => {
 			expect(error).toMatchObject({ code: 'host-lost', message: 'Another Maestro took over.' });
 			expect(fs.existsSync(paths.groupsFile)).toBe(false);
 			expect(events).toEqual([]);
+		});
+
+		it('keeps the closed-tab archive when a fenced reopen finds the conversation already open', async () => {
+			let allowed = true;
+			const repo = await setup(
+				{
+					sessions: {
+						sessions: [
+							{
+								id: 'a1',
+								name: 'A',
+								toolType: 'claude-code',
+								cwd: '/p',
+								projectRoot: '/p',
+								aiTabs: [{ id: 't1', agentSessionId: 's1', logs: [] }],
+								activeTabId: 't1',
+								unifiedTabOrder: [{ type: 'ai', id: 't1' }],
+							},
+						],
+					},
+				},
+				{ fence: () => (allowed ? { ok: true } : { ok: false, reason: 'lost' }) }
+			);
+			await archiveClosedTab(paths.syncDir, 'a1', {
+				tab: { id: 't2', agentSessionId: 's1', logs: [] },
+				index: 1,
+				closedAt: 1,
+			} as never);
+			allowed = false;
+			expect(errorOf(await repo.reopenClosedTab('a1', { tabId: 't2' })).code).toBe('host-lost');
+			expect(await readClosedTabs(closedTabsFile(paths.syncDir, 'a1'))).toHaveLength(1);
+		});
+
+		it('keeps the archive entry when the directory is lost between the reopen and its cleanup', async () => {
+			let calls = 0;
+			const repo = await setup(
+				{
+					sessions: {
+						sessions: [
+							{
+								id: 'a1',
+								name: 'A',
+								toolType: 'claude-code',
+								cwd: '/p',
+								projectRoot: '/p',
+								aiTabs: [{ id: 't1', logs: [] }],
+								activeTabId: 't1',
+								unifiedTabOrder: [{ type: 'ai', id: 't1' }],
+							},
+						],
+					},
+				},
+				// The reopen's own checks pass; the one before its archive cleanup does not.
+				{ fence: () => (++calls <= 2 ? { ok: true } : { ok: false, reason: 'lost' }) }
+			);
+			await archiveClosedTab(paths.syncDir, 'a1', {
+				tab: { id: 't2', agentSessionId: 's2', logs: [] },
+				index: 1,
+				closedAt: 1,
+			} as never);
+			calls = 0;
+			expect(value(await repo.reopenClosedTab('a1', { tabId: 't2' }))).toEqual({ tabId: 't2' });
+			expect(await readClosedTabs(closedTabsFile(paths.syncDir, 'a1'))).toHaveLength(1);
 		});
 
 		it('is checked before every write, not only at the start', async () => {

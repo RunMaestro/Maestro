@@ -18,7 +18,7 @@
 
 import type { Theme } from '../../../constants/themes';
 import { captureException } from '../../../utils/sentry';
-import { normalizeMermaidSource } from '../../../../shared/mermaidSource';
+import { prepareMermaidSource } from '../../../../shared/mermaidSource';
 import { repairDiagramLabelContrast } from '../../../utils/diagramLabelContrast';
 
 type MermaidModule = typeof import('mermaid');
@@ -86,8 +86,9 @@ export function createMermaidRenderer(options: MermaidRendererOptions): MermaidR
 			// Mermaid runs with securityLevel: 'strict' (see ensureMermaid below)
 			// so its own output is sanitized. Injection of the returned SVG via
 			// innerHTML is the documented integration path.
-			// Repairs the `@`-in-a-label case mermaid's edge-id lexer rejects.
-			const { svg } = await mermaid.render(id, normalizeMermaidSource(source));
+			// Repairs the grammar traps agents fall into (see mermaidSource).
+			const prepared = await prepareMermaidSource(source, (text) => mermaid.parse(text));
+			const { svg } = await mermaid.render(id, prepared);
 			const container = document.createElement('div');
 			container.className = 'markdown-fast-mermaid';
 			container.innerHTML = svg;

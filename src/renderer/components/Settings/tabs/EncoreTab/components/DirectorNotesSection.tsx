@@ -1,27 +1,23 @@
 import { Check, ChevronDown, Settings } from 'lucide-react';
 import { getAgentDisplayName, isBetaAgent } from '../../../../../../shared/agentMetadata';
-import type { DirectorNotesSettings, Theme, ToolType } from '../../../../../types';
+import type { AgentConfig, ToolType } from '../../../../../types';
 import { IDEAL_END_STATE_MAX_LENGTH } from '../../../../../../shared/directorNotesEndState';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { useResizableTextarea } from '../../../../../hooks/ui/useResizableTextarea';
 import { AgentConfigPanel } from '../../../../shared/AgentConfigPanel';
 import { ToggleSwitchTrack } from '../../../../ui/ToggleSwitch';
 import { pickFirstAvailableProvider } from '../../../../../../shared/directorNotesProvider';
-import type { AgentConfig } from '../../../../../types';
-import type { DirectorNotesAgentState } from '../types';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useDirectorNotesAgentState } from '../hooks';
 
-interface DirectorNotesSectionProps {
-	theme: Theme;
-	directorNotesSettings: DirectorNotesSettings;
-	setDirectorNotesSettings: (settings: DirectorNotesSettings) => void;
-	directorNotesAgentState: DirectorNotesAgentState;
-}
-
-export function DirectorNotesSection({
-	theme,
-	directorNotesSettings,
-	setDirectorNotesSettings,
-	directorNotesAgentState,
-}: DirectorNotesSectionProps) {
+export function DirectorNotesSection({ theme, isOpen }: SettingsSectionProps) {
+	const { encoreFeatures, directorNotesSettings, setDirectorNotesSettings } = useSettingsValues();
+	const directorNotesAgentState = useDirectorNotesAgentState({
+		isOpen,
+		directorNotesEnabled: encoreFeatures.directorNotes,
+		directorNotesSettings,
+		setDirectorNotesSettings,
+	});
 	const ac = directorNotesAgentState.agentConfiguration;
 
 	// Default ON: an install that has never touched this setting should get the
@@ -180,6 +176,18 @@ export function DirectorNotesSection({
 									</div>
 								)}
 							</div>
+							{directorNotesSettings.provider === 'grok' && (
+								<p className="text-xs opacity-70 mb-3" role="status">
+									{ac.modelDiscoveryStatus === 'configured-fallback'
+										? 'The configured model is retained, but its availability is unverified.'
+										: ac.modelDiscoveryStatus !== 'discovered'
+											? 'Model discovery is unavailable until the synopsis workspace is known.'
+											: 'Models discovered for the selected configuration.'}{' '}
+									{ac.dynamicOptionStatuses.reasoningEffort !== 'discovered' &&
+										'Effort discovery is unavailable. '}
+									You can keep or enter model and effort values below.
+								</p>
+							)}
 							<AgentConfigPanel
 								theme={theme}
 								agent={directorNotesAgentState.selectedAgentConfig}
@@ -194,6 +202,7 @@ export function DirectorNotesSection({
 								onEnvVarValueChange={directorNotesAgentState.handleEnvVarValueChange}
 								onEnvVarRemove={directorNotesAgentState.handleEnvVarRemove}
 								onEnvVarAdd={directorNotesAgentState.handleEnvVarAdd}
+								onEnvVarsReplace={(vars) => ac.setCustomEnvVars(vars)}
 								onEnvVarsBlur={directorNotesAgentState.persistCustomConfig}
 								agentConfig={ac.agentConfig}
 								onConfigChange={directorNotesAgentState.handleConfigChange}

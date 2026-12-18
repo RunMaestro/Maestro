@@ -8,10 +8,6 @@
  * - web:takeOrphanedAutoRuns / web:abandonAutoRunReclaim: Hand a reloaded client back its runs
  * - web:broadcastTabsChange: Broadcast tab changes to web clients
  * - web:broadcastSessionState: Broadcast session state changes to web clients
- * - live:toggle: Toggle live mode for a session
- * - live:getStatus: Get live status for a session
- * - live:getDashboardUrl: Get the dashboard URL
- * - live:getLiveSessions: Get all live sessions
  * - live:broadcastActiveSession: Broadcast active session change
  * - live:getState: Read Live mode (on/off, URL, tunnel)
  * - live:set: Turn Live mode on or off (the LIVE pill; idempotent)
@@ -19,13 +15,13 @@
  * - live:stopServer: Stop the web server
  * - live:persistCurrentToken: Persist the running server's token and enable persistent web link
  * - live:clearPersistentToken: Clear the persisted token and disable persistent web link
- * - live:disableAll: Disable all live sessions and stop server
  * - webserver:getUrl: Get the web server URL
  * - webserver:getConnectedClients: Get connected client count
  *
  * Extracted from main/index.ts to improve code organization.
  */
-import { ipcMain, app, BrowserWindow } from 'electron';
+import { ipcMain, app, BrowserWindow, powerMonitor } from 'electron';
+import * as fs from 'fs/promises';
 import { logger } from '../../utils/logger';
 import { WebServer } from '../../web-server';
 import type { WebServerOptions } from '../../web-server/WebServer';
@@ -35,21 +31,20 @@ import type { AutoRunBroadcastState } from '../../../shared/autoRunBroadcast';
 import type { BatchRunConfig } from '../../../shared/types';
 import type { AutoRunRemoteControl } from '../../../shared/autoRunRemote';
 import type { SettingsStoreInterface } from '../../stores/types';
-import { writeCliServerInfo, readCliServerInfo } from '../../../shared/cli-server-discovery';
+import {
+	writeCliServerInfo,
+	readCliServerInfo,
+	cliServerInfoPath,
+	parseCliServerInfo,
+} from '../../../shared/cli-server-discovery';
 import { getCliSecret } from '../../web-server/auth/cli-secret';
-import { createLiveModeController, setLiveModeController } from '../../web-server/live-mode';
+import {
+	createLiveModeController,
+	setLiveModeController,
+	type MachineLocalStore,
+} from '../../web-server/live-mode';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import type { tunnelManager } from '../../tunnel-manager';
-
-/**
- * Timeout for waiting for web server to become active (ms)
- */
-const SERVER_STARTUP_TIMEOUT_MS = 5000;
-
-/**
- * Polling interval when waiting for server startup (ms)
- */
-const SERVER_STARTUP_POLL_INTERVAL_MS = 100;
 
 /**
  * Dependencies required for web handlers
@@ -60,7 +55,14 @@ export interface WebHandlerDependencies {
 	createWebServer: (options?: WebServerOptions) => WebServer;
 	settingsStore: SettingsStoreInterface;
 	/** Remote Control (the tunnel). Live off stops it first, as the pill always did. */
-	tunnelManager?: Pick<typeof tunnelManager, 'start' | 'stop' | 'getStatus'>;
+	tunnelManager?: Pick<typeof tunnelManager, 'start' | 'stop' | 'getStatus' | 'onEstablished'>;
+	/** Machine-local store (`maestro-bootstrap`) holding Remote Control's restart memory. */
+	machineLocalStore?: MachineLocalStore;
+}
+
+export interface EnsureCliServerDependencies extends WebHandlerDependencies {
+	/** Optional shutdown predicate so fast-quit aborts in-flight CLI server boot. */
+	isShuttingDown?: () => boolean;
 }
 
 /**
@@ -111,10 +113,11 @@ const ENSURE_CLI_MAX_ATTEMPTS = 3;
  * before we got here, leaving the CLI unable to connect until the user
  * manually toggled Live Mode.
  */
-export async function ensureCliServer(deps: WebHandlerDependencies): Promise<boolean> {
+export async function ensureCliServer(deps: EnsureCliServerDependencies): Promise<boolean> {
 	const { getWebServer, setWebServer, createWebServer } = deps;
 
 	for (let attempt = 1; attempt <= ENSURE_CLI_MAX_ATTEMPTS; attempt++) {
+		if (deps.isShuttingDown?.()) return false;
 		try {
 			let webServer = getWebServer();
 
@@ -127,12 +130,19 @@ export async function ensureCliServer(deps: WebHandlerDependencies): Promise<boo
 			if (!webServer.isActive()) {
 				logger.info(`Starting CLI server (attempt ${attempt})`, 'CliServer');
 				const { port, token } = await webServer.start();
+				if (deps.isShuttingDown?.()) {
+					await webServer.stop().catch(() => {});
+					setWebServer(null);
+					return false;
+				}
 				logger.info(`CLI server running on port ${port}`, 'CliServer');
 				refreshCliDiscoveryFile(port, token);
 			} else {
+				if (deps.isShuttingDown?.()) return false;
 				refreshCliDiscoveryFile(webServer.getPort(), webServer.getSecurityToken());
 			}
 
+			if (deps.isShuttingDown?.()) return false;
 			if (discoveryFileMatches(webServer.getPort(), webServer.getSecurityToken())) {
 				if (attempt > 1) {
 					logger.info(`CLI discovery file confirmed after ${attempt} attempt(s)`, 'CliServer');
@@ -145,6 +155,7 @@ export async function ensureCliServer(deps: WebHandlerDependencies): Promise<boo
 				'CliServer'
 			);
 		} catch (error: any) {
+			if (deps.isShuttingDown?.()) return false;
 			logger.error(
 				`Failed to start CLI server (attempt ${attempt}): ${error?.message ?? error}`,
 				'CliServer'
@@ -163,6 +174,7 @@ export async function ensureCliServer(deps: WebHandlerDependencies): Promise<boo
 		}
 
 		if (attempt < ENSURE_CLI_MAX_ATTEMPTS) {
+			if (deps.isShuttingDown?.()) return false;
 			await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
 		}
 	}
@@ -174,18 +186,33 @@ export async function ensureCliServer(deps: WebHandlerDependencies): Promise<boo
 	return false;
 }
 
+/**
+ * Async version of {@link discoveryFileMatches} used by the periodic watchdog
+ * so polling never blocks the main thread with `fs.readFileSync`.
+ */
+async function discoveryFileMatchesAsync(port: number, token: string): Promise<boolean> {
+	try {
+		const raw = await fs.readFile(cliServerInfoPath(), 'utf-8');
+		const info = parseCliServerInfo(raw);
+		return info !== null && info.port === port && info.token === token && info.pid === process.pid;
+	} catch {
+		return false;
+	}
+}
+
 /** Active watchdog timer, if any. */
 let cliDiscoveryWatchdog: ReturnType<typeof setInterval> | null = null;
+/** Active resume/focus listener cleanup for the watchdog, if any. */
+let cliDiscoveryWatchdogCleanup: (() => void) | null = null;
 
 /**
- * Default interval between watchdog checks.
+ * Default interval between periodic watchdog checks.
  *
- * Short on purpose: maestro-cli is the user's hands-off entry point and a 30s
- * window of "command says app isn't running" is enough to retrain muscle
- * memory toward toggling Live Mode. 5s self-heals well before the user gives
- * up and reaches for the UI.
+ * Uses async `fs.promises.readFile` at 30s intervals alongside immediate
+ * re-checks on system resume and window focus so we avoid periodic main-thread
+ * sync I/O while still self-healing promptly when the user returns to the app.
  */
-const CLI_WATCHDOG_INTERVAL_MS = 5_000;
+const CLI_WATCHDOG_INTERVAL_MS = 30_000;
 
 /**
  * Start a periodic watchdog that re-publishes the CLI discovery file whenever
@@ -195,48 +222,80 @@ const CLI_WATCHDOG_INTERVAL_MS = 5_000;
  * Mode toggle, etc.). Also self-heals if the initial ensureCliServer attempt
  * gave up - the next time the server is reachable, the watchdog republishes.
  *
- * Safe to call multiple times - the previous timer is cleared first. Pass
- * `intervalMs` only for tests; production uses the default 5s interval.
+ * Safe to call multiple times - the previous timer and event listeners are
+ * cleared first. Pass `intervalMs` only for tests; production uses the default
+ * 30s interval plus immediate re-checks on resume and focus.
  */
 export function startCliDiscoveryWatchdog(
 	deps: WebHandlerDependencies,
 	intervalMs: number = CLI_WATCHDOG_INTERVAL_MS
 ): void {
 	stopCliDiscoveryWatchdog();
-	cliDiscoveryWatchdog = setInterval(() => {
-		const webServer = deps.getWebServer();
-		if (!webServer) {
-			// No server yet (initial ensureCliServer never succeeded) - try to
-			// bring one up so maestro-cli works without forcing a Live Mode toggle.
-			void ensureCliServer(deps).catch((err: unknown) => {
+	let stopped = false;
+	let checkInFlight = false;
+
+	const runCheck = async (): Promise<void> => {
+		if (stopped || checkInFlight) return;
+		checkInFlight = true;
+		try {
+			const webServer = deps.getWebServer();
+			if (!webServer) {
+				// No server yet (initial ensureCliServer never succeeded) - try to
+				// bring one up so maestro-cli works without forcing a Live Mode toggle.
+				await ensureCliServer(deps).catch((err: unknown) => {
+					logger.error(
+						`Watchdog ensureCliServer failed: ${err instanceof Error ? err.message : String(err)}`,
+						'CliServer'
+					);
+				});
+				return;
+			}
+			if (!webServer.isActive()) {
+				return;
+			}
+			const port = webServer.getPort();
+			const token = webServer.getSecurityToken();
+			if (await discoveryFileMatchesAsync(port, token)) {
+				return;
+			}
+			if (stopped) return;
+			// Re-check live server state after the async read in case the server stopped or restarted.
+			const currentServer = deps.getWebServer();
+			if (!currentServer || !currentServer.isActive()) {
+				return;
+			}
+			const currentPort = currentServer.getPort();
+			const currentToken = currentServer.getSecurityToken();
+			logger.warn('CLI discovery file is missing or stale - watchdog republishing', 'CliServer');
+			try {
+				refreshCliDiscoveryFile(currentPort, currentToken);
+			} catch (err: any) {
 				logger.error(
-					`Watchdog ensureCliServer failed: ${err instanceof Error ? err.message : String(err)}`,
+					`Watchdog failed to refresh CLI discovery file: ${err?.message ?? err}`,
 					'CliServer'
 				);
-			});
-			return;
+			}
+		} finally {
+			checkInFlight = false;
 		}
-		if (!webServer.isActive()) {
-			return;
-		}
-		const port = webServer.getPort();
-		const token = webServer.getSecurityToken();
-		if (discoveryFileMatches(port, token)) {
-			return;
-		}
-		logger.warn('CLI discovery file is missing or stale - watchdog republishing', 'CliServer');
-		try {
-			refreshCliDiscoveryFile(port, token);
-		} catch (err: any) {
-			logger.error(
-				`Watchdog failed to refresh CLI discovery file: ${err?.message ?? err}`,
-				'CliServer'
-			);
-		}
-	}, intervalMs);
+	};
+
+	const triggerCheck = () => {
+		void runCheck();
+	};
+
+	cliDiscoveryWatchdog = setInterval(triggerCheck, intervalMs);
 	// Don't keep the event loop alive just for the watchdog - Electron's
 	// lifecycle owns process exit and we don't want this timer to delay quit.
 	cliDiscoveryWatchdog.unref?.();
+
+	powerMonitor?.on?.('resume', triggerCheck);
+	app?.on?.('browser-window-focus', triggerCheck);
+	cliDiscoveryWatchdogCleanup = () => {
+		stopped = true;
+		powerMonitor?.removeListener?.('resume', triggerCheck);
+		app?.removeListener?.('browser-window-focus', triggerCheck);
+	};
 }
 
 /** Stop the discovery-file watchdog (called on app quit). */
@@ -244,6 +303,10 @@ export function stopCliDiscoveryWatchdog(): void {
 	if (cliDiscoveryWatchdog) {
 		clearInterval(cliDiscoveryWatchdog);
 		cliDiscoveryWatchdog = null;
+	}
+	if (cliDiscoveryWatchdogCleanup) {
+		cliDiscoveryWatchdogCleanup();
+		cliDiscoveryWatchdogCleanup = null;
 	}
 }
 
@@ -265,6 +328,11 @@ function asAutoRunOwner(owner: unknown): AutoRunOwner | undefined {
  */
 export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	const { getWebServer, setWebServer, createWebServer, settingsStore } = deps;
+	ipcMain.handle('web:getAutoRunStates', () => {
+		const server = getWebServer();
+		if (!server) throw new Error('Host Auto Run inventory is unavailable');
+		return server.getAutoRunStates();
+	});
 	ipcMain.handle(
 		'web:startAutoRun',
 		async (_, sessionId: string, config: BatchRunConfig, folderPath: string) => {
@@ -282,17 +350,25 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 		}
 	);
 
-	// Broadcast user input to web clients (called when desktop sends a message)
+	const hasNonBridgeWebClients = (webServer: WebServer | null): boolean =>
+		Boolean(
+			webServer &&
+			(typeof webServer.hasNonBridgeClients === 'function'
+				? webServer.hasNonBridgeClients()
+				: webServer.getWebClientCount() > 0)
+		);
+
+	// Broadcast user input to non-bridge web clients (called when desktop sends a message)
 	ipcMain.handle(
 		'web:broadcastUserInput',
 		async (_, sessionId: string, command: string, inputMode: 'ai' | 'terminal') => {
 			const webServer = getWebServer();
-			const clientCount = webServer?.getWebClientCount() ?? 0;
+			const nonBridge = hasNonBridgeWebClients(webServer);
 			logger.debug(
-				`web:broadcastUserInput called - webServer: ${webServer ? 'exists' : 'null'}, clientCount: ${clientCount}`,
+				`web:broadcastUserInput called - webServer: ${webServer ? 'exists' : 'null'}, hasNonBridgeClients: ${nonBridge}`,
 				'WebBroadcast'
 			);
-			if (webServer && clientCount > 0) {
+			if (webServer && nonBridge) {
 				webServer.broadcastUserInput(sessionId, command, inputMode);
 				return true;
 			}
@@ -392,84 +468,13 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			}
 		) => {
 			const webServer = getWebServer();
-			if (webServer && webServer.getWebClientCount() > 0) {
+			if (webServer && hasNonBridgeWebClients(webServer)) {
 				webServer.broadcastSessionStateChange(sessionId, state, additionalData);
 				return true;
 			}
 			return false;
 		}
 	);
-
-	// Live session management - toggle sessions as live/offline in web interface
-	ipcMain.handle('live:toggle', async (_, sessionId: string, agentSessionId?: string) => {
-		const webServer = getWebServer();
-		if (!webServer) {
-			throw new Error('Web server not initialized');
-		}
-
-		// Ensure web server is running before allowing live toggle
-		if (!webServer.isActive()) {
-			logger.warn('Web server not yet started, waiting...', 'Live');
-			// Wait for server to start (with timeout)
-			const startTime = Date.now();
-			while (!webServer.isActive() && Date.now() - startTime < SERVER_STARTUP_TIMEOUT_MS) {
-				await new Promise((resolve) => setTimeout(resolve, SERVER_STARTUP_POLL_INTERVAL_MS));
-			}
-			if (!webServer.isActive()) {
-				throw new Error('Web server failed to start');
-			}
-		}
-
-		const isLive = webServer.isSessionLive(sessionId);
-
-		if (isLive) {
-			// Turn off live mode
-			webServer.setSessionOffline(sessionId);
-			logger.info(`Session ${sessionId} is now offline`, 'Live');
-			return { live: false, url: null };
-		} else {
-			// Turn on live mode
-			logger.info(
-				`Enabling live mode for session ${sessionId} (claude: ${agentSessionId || 'none'})`,
-				'Live'
-			);
-			webServer.setSessionLive(sessionId, agentSessionId);
-			const url = webServer.getSessionUrl(sessionId);
-			logger.info(`Session ${sessionId} is now live at ${url}`, 'Live');
-			return { live: true, url };
-		}
-	});
-
-	ipcMain.handle('live:getStatus', async (_, sessionId: string) => {
-		const webServer = getWebServer();
-		if (!webServer) {
-			return { live: false, url: null };
-		}
-		const isLive = webServer.isSessionLive(sessionId);
-		return {
-			live: isLive,
-			url: isLive ? webServer.getSessionUrl(sessionId) : null,
-		};
-	});
-
-	// Only a Live Mode (LAN) server has a dashboard. The loopback CLI server's
-	// URL is not one: auto-start reads a non-null answer as "Live is already
-	// on" and would never open the server to the LAN.
-	ipcMain.handle('live:getDashboardUrl', async () => {
-		const webServer = getWebServer();
-		if (!webServer || !webServer.isActive() || !webServer.isLanAccessible()) {
-			return null;
-		}
-		return webServer.getSecureUrl();
-	});
-
-	ipcMain.handle('live:getLiveSessions', async () => {
-		const webServer = getWebServer();
-		if (!webServer) {
-			return [];
-		}
-		return webServer.getLiveSessions();
-	});
 
 	ipcMain.handle('live:broadcastActiveSession', async (_, sessionId: string) => {
 		const webServer = getWebServer();
@@ -490,13 +495,17 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 		ensureCliServer: () => ensureCliServer(deps),
 		publishCliDiscovery: refreshCliDiscoveryFile,
 		tunnel: {
-			start: (port) =>
-				deps.tunnelManager?.start(port) ??
+			start: (port, named) =>
+				deps.tunnelManager?.start(port, named ?? null) ??
 				Promise.resolve({ success: false, error: 'Remote Control is not available' }),
 			stop: () => deps.tunnelManager?.stop() ?? Promise.resolve(),
 			getStatus: () =>
 				deps.tunnelManager?.getStatus() ?? { isRunning: false, url: null, error: null },
+			onEstablished: (listener) => deps.tunnelManager?.onEstablished(listener) ?? (() => {}),
 		},
+		// userData, never the synced Storage Location: Remote Control's restart
+		// memory must stay on the machine that turned it on.
+		machineLocalStore: deps.machineLocalStore,
 		onStateChanged: (state) => {
 			// Each window draws its own Left Bar with its own LIVE pill.
 			for (const win of BrowserWindow.getAllWindows()) {
@@ -511,7 +520,17 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	ipcMain.handle('live:getState', async () => liveMode.getStatus());
 
 	// The LIVE pill and auto-start. Idempotent: `on` while on keeps the token.
-	ipcMain.handle('live:set', async (_, live: unknown) => liveMode.set(live === true));
+	// Only the renderer's start-at-launch passes `restoreRemoteControl`; the
+	// pill does not. The controller honors it only when auto-start was on when
+	// this process began.
+	ipcMain.handle(
+		'live:set',
+		async (_, live: unknown, options?: { restoreRemoteControl?: boolean }) =>
+			liveMode.set(
+				live === true,
+				options?.restoreRemoteControl === true ? { restoreRemoteControl: 'auto-start' } : undefined
+			)
+	);
 
 	// Start web server (creates if needed, starts if not running). Used by the
 	// port-change restart, which wants a fresh server even while Live is on.
@@ -573,9 +592,6 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 		}
 	});
 
-	// Disable all live sessions and stop the server
-	ipcMain.handle('live:disableAll', async () => liveMode.disableAll());
-
 	// Web server management
 	ipcMain.handle('webserver:openLitePairing', async (event) => {
 		const parent = BrowserWindow.fromWebContents(event.sender);
@@ -591,5 +607,9 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 
 	ipcMain.handle('webserver:getConnectedClients', async () => {
 		return getWebServer()?.getWebClientCount() || 0;
+	});
+
+	ipcMain.handle('webserver:hasNonBridgeClients', async () => {
+		return hasNonBridgeWebClients(getWebServer());
 	});
 }

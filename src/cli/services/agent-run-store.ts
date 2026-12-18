@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
+	boundAgentRunEntry,
 	PIANOLA_PLANS_FILE,
 	pianolaPlansToCampaigns,
 	validateAgentRun,
@@ -22,6 +23,7 @@ import {
 import { TERMINAL_AGENT_RUN_STATUSES } from '../../shared/agent-run/lifecycle';
 import { atomicWriteJsonSync } from '../../shared/atomicJsonSync';
 import { serializeWithMemoizedArray } from '../../shared/memoizedJsonSerialize';
+import { isRecord } from '../../shared/typeGuards';
 import { getConfigDirectory } from './storage';
 import { withStoreLock } from './agent-run-lock';
 
@@ -304,10 +306,6 @@ function readSnapshot<T>(
 	return readWrapped(parsed);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function assertAgentRun(run: AgentRun): AgentRun {
 	const validated = validateAgentRunStrict(run);
 	if (!validated) {
@@ -434,7 +432,12 @@ function partitionRunsForRetention(entries: unknown[]): { kept: unknown[]; archi
 
 /** Raw entries currently in the runs archive, or [] when there is no archive. */
 function readRunsArchiveEntries(): unknown[] {
-	const parsed = readJsonValue(AGENT_RUNS_ARCHIVE_FILE);
+	return readRawRunsEntries(AGENT_RUNS_ARCHIVE_FILE);
+}
+
+/** Raw entries of a runs file, or [] when it is absent or not JSON. */
+function readRawRunsEntries(filename: string): unknown[] {
+	const parsed = readJsonValue(filename);
 	if (parsed === undefined) return [];
 	if (Array.isArray(parsed)) return parsed;
 	return isRecord(parsed) && Array.isArray(parsed.runs) ? parsed.runs : [];
@@ -473,7 +476,7 @@ function archiveEvictedRuns(evicted: unknown[]): void {
 	const merged = [...newestById.values(), ...unidentified]
 		.sort((left, right) => rawRunUpdatedAt(right) - rawRunUpdatedAt(left))
 		.slice(0, AGENT_RUNS_ARCHIVE_MAX);
-	atomicWriteJson(AGENT_RUNS_ARCHIVE_FILE, { runs: merged });
+	atomicWriteJson(AGENT_RUNS_ARCHIVE_FILE, { runs: merged.map(boundAgentRunEntry) });
 }
 
 /**
@@ -482,11 +485,73 @@ function archiveEvictedRuns(evicted: unknown[]): void {
  * bypassed by a new call site. Callers MUST hold the store lock.
  */
 function writeRunsSnapshot(entries: unknown[]): void {
-	const { kept, archived } = partitionRunsForRetention(normalizeRunEntries(entries));
+	const { kept, archived } = partitionRunsForRetention(
+		normalizeRunEntries(entries.map(boundAgentRunEntry))
+	);
 	if (archived.length > 0) {
 		archiveEvictedRuns(archived);
 	}
 	atomicWriteJson(AGENT_RUNS_FILE, { runs: kept });
+}
+
+/** What {@link compactAgentRunLedger} found and did. */
+export interface AgentRunLedgerCompaction {
+	/** Entries rewritten within the bounds, across both files. */
+	compacted: number;
+	/** File sizes in bytes before and after (0 when a file is absent). */
+	bytesBefore: { live: number; archive: number };
+	bytesAfter: { live: number; archive: number };
+}
+
+/** Bound the live file's entries; returns how many were rewritten. */
+function compactLiveRuns(): number {
+	const live = readRawRunsEntries(AGENT_RUNS_FILE);
+	const oversized = live.filter((entry) => boundAgentRunEntry(entry) !== entry).length;
+	if (oversized > 0) writeRunsSnapshot(live);
+	return oversized;
+}
+
+/** Bound the archive's entries; returns how many were rewritten. */
+function compactArchivedRuns(): number {
+	const archive = readRunsArchiveEntries();
+	const bounded = archive.map(boundAgentRunEntry);
+	const oversized = bounded.filter((entry, index) => entry !== archive[index]).length;
+	if (oversized > 0) atomicWriteJson(AGENT_RUNS_ARCHIVE_FILE, { runs: bounded });
+	return oversized;
+}
+
+function storeFileSize(filename: string): number {
+	try {
+		return fs.statSync(getStorePath(filename)).size;
+	} catch {
+		return 0;
+	}
+}
+
+/**
+ * Rewrite any ledger entry that is past the per-entry bounds (see
+ * shared/agent-run/bounds.ts). Writes heal the live file on their own, but the
+ * archive is rewritten only when a run is evicted, and both files are read
+ * whole at every launch; this heals both at once. A ledger already within the
+ * bounds is read and not written.
+ */
+export function compactAgentRunLedger(): AgentRunLedgerCompaction {
+	const bytesBefore = {
+		live: storeFileSize(AGENT_RUNS_FILE),
+		archive: storeFileSize(AGENT_RUNS_ARCHIVE_FILE),
+	};
+	// One file per call: the live file's parsed runs must be unreachable before
+	// the archive is read, or a ledger of two near-limit files holds both heaps
+	// at once and the compaction meant to prevent the OOM causes it.
+	const compacted = withStoreLock(() => compactLiveRuns() + compactArchivedRuns());
+	return {
+		compacted,
+		bytesBefore,
+		bytesAfter: {
+			live: storeFileSize(AGENT_RUNS_FILE),
+			archive: storeFileSize(AGENT_RUNS_ARCHIVE_FILE),
+		},
+	};
 }
 
 /**
@@ -514,11 +579,6 @@ export function readAgentRuns(): AgentRun[] {
 	// reopened (failed -> running) has a fresher copy in the live file.
 	const seen = new Set(live.map((run) => run.id));
 	return [...live, ...archived.filter((run) => !seen.has(run.id))];
-}
-
-export function writeAgentRuns(runs: AgentRun[]): void {
-	const validated = runs.map(assertAgentRun);
-	withStoreLock(() => writeRunsSnapshot(validated));
 }
 
 export function upsertAgentRun(run: AgentRun): AgentRun {
@@ -749,7 +809,7 @@ export function readAgentRunEvents(runId?: string): AgentRunEvent[] {
  * Returns true when a rotation happened. Only the most recent archive is kept;
  * an older archive is overwritten.
  */
-export function rotateEventLogIfNeeded(): boolean {
+function rotateEventLogIfNeeded(): boolean {
 	const log = readEventLog();
 	if (!log) {
 		return false;
@@ -782,11 +842,6 @@ export function readCampaigns(): Campaign[] {
 	const nativeIds = new Set(nativeCampaigns.map((campaign) => campaign.id));
 	const pianolaCampaigns = readPianolaCampaigns().filter((campaign) => !nativeIds.has(campaign.id));
 	return [...nativeCampaigns, ...pianolaCampaigns];
-}
-
-export function writeCampaigns(campaigns: Campaign[]): void {
-	const validated = campaigns.map(assertCampaign);
-	withStoreLock(() => atomicWriteJson(CAMPAIGNS_FILE, { campaigns: validated }));
 }
 
 export function upsertCampaign(campaign: Campaign): Campaign {

@@ -11,54 +11,34 @@
 
 import { agentCommandScope } from '../../../utils/agentCommands';
 import { projectTabProvider, resolveTurnProvider } from '../../../utils/providerTabSessions';
-import { useEffect } from 'react';
-import { useSessionStore } from '../../../stores/sessionStore';
+import { getSessionById, updateSessionWith } from '../../../stores/sessionStore';
 import { parseSessionId } from '../../../utils/sessionIdParser';
 import { getSlashCommandDescription } from '../../../constants/app';
-import { useOwnedSessionGate } from './useOwnedSessionGate';
+import { useOwnedProcessEvent } from './useOwnedSessionGate';
 
 export function useAgentSlashCommandsListener(): void {
-	const ownedGate = useOwnedSessionGate();
-	useEffect(() => {
-		const setSessions = useSessionStore.getState().setSessions;
-		const getSessions = () => useSessionStore.getState().sessions;
+	useOwnedProcessEvent('onSlashCommands', (sessionId: string, slashCommands: string[]) => {
+		const actualSessionId = parseSessionId(sessionId).baseSessionId;
+		// Perf: orphan event - skip the no-op map.
+		if (!getSessionById(actualSessionId)) return;
 
-		const unsubscribe = window.maestro.process.onSlashCommands(
-			(sessionId: string, slashCommands: string[]) => {
-				// Window scoping: ignore agents this window doesn't own (broadcast events).
-				if (!ownedGate.current?.(sessionId)) return;
-				const { baseSessionId: actualSessionId, tabId } = parseSessionId(sessionId);
-
-				// Perf: orphan event - skip the no-op map.
-				if (!getSessions().some((s) => s.id === actualSessionId)) return;
-
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== actualSessionId) return s;
-						const tab = s.aiTabs.find((candidate) => candidate.id === (tabId ?? s.activeTabId));
-						if (tabId && !tab) return s;
-						const projected = projectTabProvider(s, tab, resolveTurnProvider(tab, s));
-						const selected = s.aiTabs.find((candidate) => candidate.id === s.activeTabId);
-						if (
-							agentCommandScope(projected.agent, projected.tab) !== agentCommandScope(s, selected)
-						)
-							return s;
-						const commands = slashCommands.map((cmd) => ({
-							command: cmd.startsWith('/') ? cmd : `/${cmd}`,
-							description: getSlashCommandDescription(cmd, projected.agent.toolType),
-						}));
-						return {
-							...s,
-							agentCommands: commands,
-							agentCommandsScope: agentCommandScope(projected.agent, projected.tab),
-						};
-					})
-				);
-			}
-		);
-
-		return () => {
-			unsubscribe();
-		};
-	}, [ownedGate]);
+		const { tabId } = parseSessionId(sessionId);
+		updateSessionWith(actualSessionId, (s) => {
+			const tab = s.aiTabs.find((candidate) => candidate.id === (tabId ?? s.activeTabId));
+			if (tabId && !tab) return s;
+			const projected = projectTabProvider(s, tab, resolveTurnProvider(tab, s));
+			const selected = s.aiTabs.find((candidate) => candidate.id === s.activeTabId);
+			const scope = agentCommandScope(projected.agent, projected.tab);
+			// A background scope never overwrites the selected scope's commands.
+			if (scope !== agentCommandScope(s, selected)) return s;
+			return {
+				...s,
+				agentCommands: slashCommands.map((cmd) => ({
+					command: cmd.startsWith('/') ? cmd : `/${cmd}`,
+					description: getSlashCommandDescription(cmd, projected.agent.toolType),
+				})),
+				agentCommandsScope: scope,
+			};
+		});
+	});
 }

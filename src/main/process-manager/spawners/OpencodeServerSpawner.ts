@@ -20,15 +20,28 @@
 
 import { EventEmitter } from 'events';
 import { logger } from '../../utils/logger';
-import { createOutputParser } from '../../parsers';
 import { captureException } from '../../utils/sentry';
+import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
 import type { ProcessConfig, ManagedProcess, SpawnResult } from '../types';
 import type { DataBufferManager } from '../handlers/DataBufferManager';
-import { StdoutHandler } from '../handlers/StdoutHandler';
-import { ExitHandler } from '../handlers/ExitHandler';
 import { opencodeServerManager } from '../../opencode-server/OpencodeServerManager';
 import { OpencodeEventTranslator } from '../../opencode-server/event-translator';
+import { harnessInteractionBroker } from '../../harness-control/integration';
+import {
+	opencodePermissionOpenRequest,
+	opencodePermissionResponse,
+} from '../../opencode-server/permission-requests';
+import type { OpencodePermissionRequest } from '../../opencode-server/permission-requests';
 import type { Event, OpencodeClient } from '@opencode-ai/sdk';
+import {
+	createManagedStreamProcess,
+	createNativeTurnContext,
+	NativeTurnBase,
+	type NativeTurnContext,
+} from './NativeTurnBase';
+
+const LOG_CONTEXT = 'OpencodeServer';
+const ERROR_PREFIX = 'OpenCode server error';
 
 /** Parsed agent invocation bits we need from the CLI-style args. */
 interface OpencodeInvocation {
@@ -40,10 +53,8 @@ interface OpencodeInvocation {
 	agent?: string;
 }
 
-/** Per-spawn termination guard: emits exit exactly once via ExitHandler. */
-interface Lifecycle {
-	finish: (code: number) => void;
-	isFinished: () => boolean;
+interface OpencodeTurnContext extends NativeTurnContext {
+	pendingPermissions: Map<string, string>;
 }
 
 /**
@@ -79,28 +90,21 @@ function parseInvocation(config: ProcessConfig): OpencodeInvocation {
 }
 
 export class OpencodeServerSpawner {
-	private stdoutHandler: StdoutHandler;
-	private exitHandler: ExitHandler;
+	private readonly context: OpencodeTurnContext;
 
 	constructor(
-		private processes: Map<string, ManagedProcess>,
-		private emitter: EventEmitter,
+		processes: Map<string, ManagedProcess>,
+		emitter: EventEmitter,
 		bufferManager: DataBufferManager,
 		/** Fallback used when the server can't start / session can't be created,
 		 *  so local OpenCode never regresses to "broken". Provided by ProcessManager
 		 *  (its ChildProcessSpawner.spawn). */
-		private fallbackToCli: (config: ProcessConfig) => SpawnResult
+		fallbackToCli: (config: ProcessConfig) => SpawnResult
 	) {
-		this.stdoutHandler = new StdoutHandler({
-			processes: this.processes,
-			emitter: this.emitter,
-			bufferManager,
-		});
-		this.exitHandler = new ExitHandler({
-			processes: this.processes,
-			emitter: this.emitter,
-			bufferManager,
-		});
+		this.context = {
+			...createNativeTurnContext(processes, emitter, bufferManager, fallbackToCli),
+			pendingPermissions: new Map<string, string>(),
+		};
 	}
 
 	/**
@@ -108,115 +112,161 @@ export class OpencodeServerSpawner {
 	 * Mirrors ChildProcessSpawner: returns immediately; events flow later.
 	 */
 	spawn(config: ProcessConfig): SpawnResult {
-		const { sessionId, toolType, cwd, command, args, prompt } = config;
+		return new OpencodeTurn(this.context, config).start();
+	}
+}
 
-		const outputParser = createOutputParser(toolType) || undefined;
+class OpencodeTurn extends NativeTurnBase<OpencodeTurnContext> {
+	protected readonly logContext = LOG_CONTEXT;
+	protected readonly logTag = '[OpencodeServerSpawner]';
+	private readonly streamAbort = new AbortController();
 
-		// SSE aborter for the kill path, plus a one-shot exit guard.
-		const streamAbort = new AbortController();
-		let finished = false;
-		const managedProcess: ManagedProcess = {
-			sessionId,
-			toolType,
-			cwd,
-			pid: -1,
-			isTerminal: false,
-			isBatchMode: true,
-			isStreamJsonMode: true,
-			jsonBuffer: '',
-			startTime: Date.now(),
-			outputParser,
-			stderrBuffer: '',
-			stdoutBuffer: '',
-			contextWindow: config.contextWindow,
-			command,
-			args,
-			querySource: config.querySource,
-			tabId: config.tabId,
-			projectPath: config.projectPath,
-			agentSessionId: config.agentSessionId,
+	constructor(ctx: OpencodeTurnContext, config: ProcessConfig) {
+		super(ctx, config);
+		this.managedProcess = createManagedStreamProcess(config, {
 			// Wire kill/interrupt into the SDK session + SSE stream.
 			sdkController: {
 				interrupt: () => {
 					// Abort the in-flight turn but keep the session/stream alive; the
 					// resulting session.idle drives the normal exit path.
-					this.abortActiveSession(managedProcess);
+					this.abortActiveSession();
 				},
 				kill: () => {
 					// Hard stop: abort the turn and tear down the SSE subscription. The
 					// stream ending triggers finish() -> exit, matching child-process
 					// kill timing (ProcessManager deletes the map entry right after).
-					this.abortActiveSession(managedProcess);
-					streamAbort.abort();
+					this.abortActiveSession();
+					this.streamAbort.abort();
 				},
 			},
-		};
-		const lifecycle: Lifecycle = {
-			isFinished: () => finished,
-			finish: (code: number) => {
-				if (finished) return;
-				finished = true;
-				void this.exitHandler.handleExit(sessionId, code, managedProcess).catch((err) => {
-					logger.error('[OpencodeServerSpawner] handleExit threw', 'OpencodeServer', {
-						sessionId,
-						error: String(err),
-					});
-				});
+			harnessControl: {
+				getCapabilities: () => ({
+					protocol: 'opencode-http',
+					protocolVersion: '1',
+					steering: 'none',
+					permissionRequests: true,
+					questions: false,
+					elicitations: false,
+					modelSwitch: false,
+					modeSwitch: false,
+					imagePrompts: false,
+					resume: true,
+				}),
+				steer: async ({ id }) => ({
+					type: 'steering',
+					id,
+					verdict: 'refused',
+					refusal: 'editor-unavailable',
+					detail: 'OpenCode native control does not support mid-turn steering.',
+				}),
+				interrupt: async () => this.abortActiveSession(),
+				close: async () => {
+					this.abortActiveSession();
+					this.streamAbort.abort();
+				},
 			},
-		};
+		});
+	}
 
-		this.processes.set(sessionId, managedProcess);
+	start(): SpawnResult {
+		this.registerProcess();
 
-		if (!prompt) {
-			logger.warn(
-				'[OpencodeServerSpawner] Spawn with no prompt; nothing to run',
-				'OpencodeServer',
-				{
-					sessionId,
-				}
-			);
-			lifecycle.finish(0);
+		if (!this.config.prompt) {
+			logger.warn('[OpencodeServerSpawner] Spawn with no prompt; nothing to run', LOG_CONTEXT, {
+				sessionId: this.config.sessionId,
+			});
+			this.finish(0);
 			return { pid: -1, success: true };
 		}
 
 		// run() owns its own error handling (CLI fallback for setup failures,
 		// agent-error for streaming failures). This catch is a last-resort net.
-		void this.run(config, managedProcess, streamAbort, lifecycle).catch((err) => {
+		void this.run().catch((err) => {
 			void captureException(err);
-			if (!lifecycle.isFinished()) {
-				this.emitAgentError(managedProcess, err);
-				lifecycle.finish(1);
+			if (!this.finished) {
+				this.emitAgentError(err, ERROR_PREFIX);
+				this.finish(1);
 			}
 		});
 
 		return { pid: -1, success: true };
 	}
 
-	/**
-	 * Emit an agent-error for this process, at most once. Sets `errorEmitted` so
-	 * ExitHandler's exit-based error detection doesn't then emit a duplicate
-	 * generic "exited with code 1" error on the finish(1) path.
-	 */
-	private emitAgentError(managedProcess: ManagedProcess, err: unknown): void {
-		if (managedProcess.errorEmitted) return;
-		managedProcess.errorEmitted = true;
-		this.emitter.emit('agent-error', managedProcess.sessionId, {
-			type: 'agent_crashed',
-			message: `OpenCode server error: ${err instanceof Error ? err.message : String(err)}`,
-			recoverable: true,
-			agentId: managedProcess.toolType,
-			sessionId: managedProcess.sessionId,
-			timestamp: Date.now(),
-		});
+	private handlePermissionUpdated(
+		permission: OpencodePermissionRequest,
+		serverUrl: string,
+		currentProtocol: boolean
+	): void {
+		const { pendingPermissions } = this.ctx;
+		if (pendingPermissions.has(permission.id)) return;
+		try {
+			const opened = harnessInteractionBroker.open(
+				opencodePermissionOpenRequest(permission, {
+					sessionId: this.managedProcess.sessionId,
+					tabId: this.managedProcess.tabId,
+					spawnGeneration: this.managedProcess.spawnGeneration ?? 1,
+				})
+			);
+			pendingPermissions.set(permission.id, opened.request.requestId);
+			void opened.completion
+				.then(async (resolution) => {
+					if (pendingPermissions.get(permission.id) !== opened.request.requestId) return;
+					pendingPermissions.delete(permission.id);
+					const response = opencodePermissionResponse(resolution);
+					if (currentProtocol) {
+						const query = new URLSearchParams({ directory: this.managedProcess.cwd });
+						const result = await fetchWithTimeout(
+							`${serverUrl}/permission/${encodeURIComponent(permission.id)}/reply?${query}`,
+							{
+								method: 'POST',
+								headers: { 'content-type': 'application/json' },
+								body: JSON.stringify({ reply: response }),
+							}
+						);
+						if (!result.ok)
+							throw new Error(`OpenCode rejected permission response for ${permission.id}`);
+						return;
+					}
+					const client = this.managedProcess.opencodeClient;
+					const ocSessionId = this.managedProcess.opencodeSessionId;
+					if (!client || !ocSessionId) return;
+					const result = await client.postSessionIdPermissionsPermissionId({
+						path: { id: ocSessionId, permissionID: permission.id },
+						query: { directory: this.managedProcess.cwd },
+						body: { response },
+					});
+					if (result.error || result.data === false) {
+						throw new Error(`OpenCode rejected permission response for ${permission.id}`);
+					}
+				})
+				.catch((error) => {
+					this.emitAgentError(error, ERROR_PREFIX);
+					this.abortActiveSession();
+				});
+		} catch (error) {
+			this.emitAgentError(error, ERROR_PREFIX);
+			this.abortActiveSession();
+		}
 	}
 
-	private abortActiveSession(managedProcess: ManagedProcess): void {
-		const client = managedProcess.opencodeClient;
-		const ocSessionId = managedProcess.opencodeSessionId;
+	private handlePermissionReplied(event: {
+		properties: { sessionID: string; permissionID?: string; requestID?: string };
+	}): void {
+		const permissionId = event.properties.permissionID ?? event.properties.requestID;
+		if (!permissionId) return;
+		const brokerId = this.ctx.pendingPermissions.get(permissionId);
+		if (!brokerId) return;
+		this.ctx.pendingPermissions.delete(permissionId);
+		harnessInteractionBroker.withdraw(brokerId);
+	}
+
+	private abortActiveSession(): void {
+		const client = this.managedProcess.opencodeClient;
+		const ocSessionId = this.managedProcess.opencodeSessionId;
 		if (!client || !ocSessionId) return;
 		try {
 			void client.session
-				.abort({ path: { id: ocSessionId }, query: { directory: managedProcess.cwd } })
+				.abort({ path: { id: ocSessionId }, query: { directory: this.managedProcess.cwd } })
 				.catch(() => {
 					/* best effort */
 				});
@@ -225,16 +275,12 @@ export class OpencodeServerSpawner {
 		}
 	}
 
-	private async run(
-		config: ProcessConfig,
-		managedProcess: ManagedProcess,
-		streamAbort: AbortController,
-		lifecycle: Lifecycle
-	): Promise<void> {
+	private async run(): Promise<void> {
+		const { config, managedProcess, streamAbort } = this;
 		const { sessionId, cwd, command, prompt } = config;
 		const invocation = parseInvocation(config);
 
-		// ── Setup phase ──────────────────────────────────────────────────────
+		// -- Setup phase --
 		// Failures here (server won't start, session can't be created, can't
 		// subscribe) happen before any output has streamed, so we can safely
 		// degrade to the CLI path and OpenCode still works. No pump exists yet,
@@ -242,23 +288,25 @@ export class OpencodeServerSpawner {
 		let client: OpencodeClient;
 		let ocSessionId: string;
 		let subscription: { stream: unknown };
+		let serverUrl = '';
 
 		// Bail if the spawn was interrupted/killed during an await below. Without
 		// this, stale setup work could fire a prompt on an abandoned session or
 		// delete a map slot that a respawn now owns. Emit exit so the renderer
 		// doesn't hang (the map entry may already be gone via ProcessManager.kill).
-		const cancelled = (): boolean => streamAbort.signal.aborted || lifecycle.isFinished();
+		const isCancelled = (): boolean => streamAbort.signal.aborted || this.finished;
 
 		try {
-			({ client } = await opencodeServerManager.ensureServer({
+			({ client, url: serverUrl } = await opencodeServerManager.ensureServer({
 				binaryPath: command,
 				customEnvVars: config.customEnvVars,
 				shellEnvVars: config.shellEnvVars,
 				extraPathDirs: config.extraPathDirs,
 				cwd,
+				permissionMode: config.permissionMode,
 			}));
-			if (cancelled()) {
-				lifecycle.finish(0);
+			if (isCancelled()) {
+				this.finish(0);
 				return;
 			}
 			managedProcess.opencodeClient = client;
@@ -272,8 +320,8 @@ export class OpencodeServerSpawner {
 					throw new Error('OpenCode session.create returned no session id');
 				}
 			}
-			if (cancelled()) {
-				lifecycle.finish(0);
+			if (isCancelled()) {
+				this.finish(0);
 				return;
 			}
 			ocSessionId = resolvedId;
@@ -282,40 +330,52 @@ export class OpencodeServerSpawner {
 			// Subscribe to the shared server's event stream BEFORE firing the prompt
 			// so no early part events are missed. The stream is multiplexed across
 			// all sessions; the translator filters down to ours.
-			subscription = await client.event.subscribe({ signal: streamAbort.signal });
-			if (cancelled()) {
-				lifecycle.finish(0);
+			subscription = await client.event.subscribe({
+				signal: streamAbort.signal,
+				query: { directory: cwd },
+			});
+			if (isCancelled()) {
+				this.finish(0);
 				return;
 			}
 		} catch (setupErr) {
 			// A kill mid-setup surfaces as an aborted subscribe/create rejection -
 			// that's a clean stop, not a transport failure, so don't fall back to CLI.
-			if (cancelled()) {
-				lifecycle.finish(0);
+			if (isCancelled()) {
+				this.finish(0);
 				return;
 			}
-			logger.warn(
-				'[OpencodeServerSpawner] SDK setup failed; falling back to CLI',
-				'OpencodeServer',
-				{ sessionId, error: String(setupErr) }
-			);
+			if (config.permissionMode === 'standard') {
+				this.emitAgentError(
+					new Error(
+						`OpenCode Standard requires the native approval channel; SDK setup failed: ${String(setupErr)}`
+					),
+					ERROR_PREFIX
+				);
+				this.finish(1);
+				return;
+			}
+			logger.warn('[OpencodeServerSpawner] SDK setup failed; falling back to CLI', LOG_CONTEXT, {
+				sessionId,
+				error: String(setupErr),
+			});
 			// Only reclaim the slot if it's still ours - a concurrent respawn for the
 			// same sessionId must not be clobbered by our fallback.
-			if (this.processes.get(sessionId) === managedProcess) {
-				this.processes.delete(sessionId);
+			if (this.ctx.processes.get(sessionId) === managedProcess) {
+				this.ctx.processes.delete(sessionId);
 				try {
-					this.fallbackToCli(config);
+					this.ctx.fallbackToCli(config);
 					return;
 				} catch (fallbackErr) {
 					void captureException(fallbackErr);
 				}
 			}
-			this.emitAgentError(managedProcess, setupErr);
-			lifecycle.finish(1);
+			this.emitAgentError(setupErr, ERROR_PREFIX);
+			this.finish(1);
 			return;
 		}
 
-		// ── Streaming phase ──────────────────────────────────────────────────
+		// -- Streaming phase --
 		// From here the process is committed to the SDK path (no CLI fallback):
 		// falling back now would double-drive the session.
 		const translator = new OpencodeEventTranslator(ocSessionId);
@@ -323,37 +383,56 @@ export class OpencodeServerSpawner {
 		const pump = (async () => {
 			try {
 				for await (const event of subscription.stream as AsyncIterable<Event>) {
-					if (lifecycle.isFinished()) break;
+					if (this.finished) break;
+					if (event.type === 'permission.updated') {
+						if (event.properties.sessionID === ocSessionId) {
+							this.handlePermissionUpdated(event.properties, serverUrl, false);
+						}
+						continue;
+					}
+					if ((event.type as string) === 'permission.asked') {
+						const permission = event.properties as OpencodePermissionRequest;
+						if (permission.sessionID === ocSessionId) {
+							this.handlePermissionUpdated(permission, serverUrl, true);
+						}
+						continue;
+					}
+					if (event.type === 'permission.replied') {
+						if (event.properties.sessionID === ocSessionId) {
+							this.handlePermissionReplied(event);
+						}
+						continue;
+					}
 					const { lines, idle, errored } = translator.handle(event);
 					for (const line of lines) {
-						this.stdoutHandler.handleData(sessionId, line + '\n');
+						this.forwardLine(line);
 					}
 					if (idle || errored) {
 						// A session error ends the turn with a non-zero code so exit-based
 						// consumers (stats/query-complete) see the failure; the error text
 						// itself was already surfaced via the emitted error line.
-						lifecycle.finish(errored ? 1 : 0);
+						this.finish(errored ? 1 : 0);
 						break;
 					}
 				}
 				// Stream ended (server closed or aborted) without an explicit idle.
-				lifecycle.finish(0);
+				this.finish(0);
 			} catch (err) {
 				// Aborted subscriptions surface as errors; treat abort as a clean stop.
 				const aborted = streamAbort.signal.aborted;
 				if (!aborted) {
-					logger.warn('[OpencodeServerSpawner] Event stream error', 'OpencodeServer', {
+					logger.warn('[OpencodeServerSpawner] Event stream error', LOG_CONTEXT, {
 						sessionId,
 						error: String(err),
 					});
 				}
-				lifecycle.finish(aborted ? 0 : 1);
+				this.finish(aborted ? 0 : 1);
 			}
 		})();
 
 		// Fire the prompt (async: events stream live via the subscription above).
 		try {
-			await client.session.promptAsync({
+			const promptResult = await client.session.promptAsync({
 				path: { id: ocSessionId },
 				query: { directory: cwd },
 				body: {
@@ -362,17 +441,18 @@ export class OpencodeServerSpawner {
 					...(invocation.agent ? { agent: invocation.agent } : {}),
 				},
 			});
+			if (promptResult.error) throw promptResult.error;
 		} catch (promptErr) {
 			// Surface the failure and stop the pump; the session errored, not the
 			// whole transport, so no CLI fallback (that would re-run the prompt).
-			logger.warn('[OpencodeServerSpawner] promptAsync failed', 'OpencodeServer', {
+			logger.warn('[OpencodeServerSpawner] promptAsync failed', LOG_CONTEXT, {
 				sessionId,
 				error: String(promptErr),
 			});
-			this.emitAgentError(managedProcess, promptErr);
+			this.emitAgentError(promptErr, ERROR_PREFIX);
 			// Finish non-zero before aborting so the failure exit code wins over the
 			// pump's abort-driven finish(0) (finish is idempotent, first call sticks).
-			lifecycle.finish(1);
+			this.finish(1);
 			streamAbort.abort();
 		}
 

@@ -6,7 +6,8 @@
  * and when an agent's gateway URL means "the Maestro proxy". Also the two
  * things a launch and a mode switch decide: the base URL that carries an
  * agent's id, and an agent's mode (off, passthrough, compress) with the route
- * its provider and credential take.
+ * its provider and credential take. And the retrieval switch: what a write
+ * accepts, and that it leaves with the proxy like the mode does.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -15,14 +16,24 @@ import {
 	asTokenProxyMode,
 	classifyTokenProxyPath,
 	defaultTokenProxyUpstreams,
+	describeOpportunityReasons,
 	gatewayPointsAtTokenProxy,
+	holdsTokenProxyFields,
 	isCompressingTokenProxyMode,
+	isTokenProxyLaunchBinding,
+	OFF_TOKEN_PROXY_FIELDS,
+	parseTokenProxyRetrievalEdit,
 	resolveTokenProxyMode,
 	resolveTokenProxyTarget,
 	TOKEN_PROXY_MODE_DESCRIPTIONS,
+	TOKEN_PROXY_ESTIMATE_NOTE,
 	TOKEN_PROXY_MODE_LABELS,
 	TOKEN_PROXY_MODES,
+	TOKEN_PROXY_OBSERVATION_SKIP_LABELS,
+	TOKEN_PROXY_OPPORTUNITY_KIND_LABELS,
+	TOKEN_PROXY_OPPORTUNITY_NOTE,
 	TOKEN_PROXY_ROUTES,
+	TOKEN_PROXY_UNAVAILABLE_IDENTITY,
 	tokenProxyAgentGatewayUrl,
 	tokenProxyErrorBody,
 	tokenProxyGatewayUrl,
@@ -31,6 +42,21 @@ import {
 import { parseGatewayUrl } from '../../shared/local-models/gateway';
 
 describe('resolveTokenProxyTarget', () => {
+	it('requires an exact literal launch token, including rejecting trailing line terminators', () => {
+		const binding = 'a'.repeat(64);
+		expect(isTokenProxyLaunchBinding(binding)).toBe(true);
+		for (const value of [
+			undefined,
+			null,
+			123,
+			binding + '\n',
+			binding + '\r',
+			binding + '\u2028',
+			binding.toUpperCase(),
+		]) {
+			expect(isTokenProxyLaunchBinding(value)).toBe(false);
+		}
+	});
 	it('routes by the first path segment to the real providers', () => {
 		expect(resolveTokenProxyTarget('POST', '/anthropic/v1/messages')).toEqual({
 			ok: true,
@@ -127,6 +153,57 @@ describe('resolveTokenProxyTarget', () => {
 		expect(resolveTokenProxyTarget('GET', '/__proto__/x').ok).toBe(false);
 	});
 
+	it('strips a launch token without normalizing upstream path or query bytes', () => {
+		const binding = 'a'.repeat(64);
+		for (const route of ['anthropic', 'openai', 'chatgpt']) {
+			expect(
+				resolveTokenProxyTarget(
+					'POST',
+					`/agent/a%20b/launch/${binding}/${route}/v1/files/a%2fb//x?x=a%20b&x=%2f&empty=`
+				)
+			).toMatchObject({
+				ok: true,
+				agentId: 'a b',
+				launchBinding: binding,
+				route,
+				path: '/v1/files/a%2fb//x',
+				query: '?x=a%20b&x=%2f&empty=',
+			});
+		}
+		// Tokens are just selectors; no capability fields are decoded from them.
+		expect(
+			resolveTokenProxyTarget('POST', `/agent/a/launch/${binding}/openai/v1/responses`)
+		).toMatchObject({ kind: 'openai-responses' });
+		expect(resolveTokenProxyTarget('POST', '/agent/a/anthropic/v1/messages')).not.toHaveProperty(
+			'launchBinding'
+		);
+		expect(
+			resolveTokenProxyTarget('POST', '/anthropic/v1/messages?launchBinding=' + binding)
+		).not.toHaveProperty('launchBinding');
+	});
+
+	it('rejects malformed or unscoped launch tokens instead of treating them as routes', () => {
+		for (const token of [
+			'',
+			'a'.repeat(63),
+			'a'.repeat(65),
+			'A'.repeat(64),
+			'%61'.repeat(64),
+			'not-issued',
+		]) {
+			expect(
+				resolveTokenProxyTarget('POST', `/agent/a/launch/${token}/anthropic/v1/messages`).ok
+			).toBe(false);
+		}
+		for (const url of [
+			'/agent/a/launch',
+			`/agent/a/launch/${'a'.repeat(64)}`,
+			`/launch/${'a'.repeat(64)}/anthropic`,
+		]) {
+			expect(resolveTokenProxyTarget('POST', url).ok).toBe(false);
+		}
+	});
+
 	it('routes with the table it is given', () => {
 		expect(
 			resolveTokenProxyTarget('POST', '/fake/v1/messages', { fake: 'http://127.0.0.1:9' })
@@ -172,6 +249,31 @@ describe('tokenProxyGatewayUrl', () => {
 		});
 	});
 
+	it("gives OpenCode the route's /v1, because its SDK base URL carries the version", () => {
+		expect(tokenProxyGatewayUrl(41234, 'anthropic', 'opencode')).toBe(
+			'http://127.0.0.1:41234/anthropic/v1'
+		);
+		expect(tokenProxyGatewayUrl(41234, 'openai', 'opencode')).toBe(
+			'http://127.0.0.1:41234/openai/v1'
+		);
+		expect(tokenProxyGatewayUrl(41234, 'anthropic', 'claude-code')).toBe(
+			'http://127.0.0.1:41234/anthropic'
+		);
+		// What OpenCode 2.2.7 sends: `<baseURL>/messages`, `<baseURL>/responses`.
+		for (const [route, suffix] of [
+			['anthropic', '/messages'],
+			['openai', '/responses'],
+		] as const) {
+			const requestPath = new URL(tokenProxyGatewayUrl(41234, route, 'opencode') + suffix).pathname;
+			expect(resolveTokenProxyTarget('POST', requestPath)).toMatchObject({
+				ok: true,
+				route,
+				path: `/v1${suffix}`,
+				kind: route === 'anthropic' ? 'anthropic-messages' : 'openai-responses',
+			});
+		}
+	});
+
 	it('has an upstream for every route', () => {
 		expect(Object.keys(defaultTokenProxyUpstreams()).sort()).toEqual(
 			Object.keys(TOKEN_PROXY_ROUTES).sort()
@@ -213,6 +315,25 @@ describe('tokenProxyErrorBody', () => {
 });
 
 describe('tokenProxyAgentGatewayUrl', () => {
+	it('adds an explicit binding once, and only for the same agent on this proxy', () => {
+		const binding = 'b'.repeat(64);
+		for (const route of Object.keys(TOKEN_PROXY_ROUTES) as Array<keyof typeof TOKEN_PROXY_ROUTES>) {
+			const plain = tokenProxyGatewayUrl(41234, route);
+			const scoped = tokenProxyAgentGatewayUrl(plain, 41234, 'a b');
+			const bound = tokenProxyAgentGatewayUrl(scoped, 41234, 'a b', binding);
+			expect(bound).toBe(tokenProxyAgentGatewayUrl(plain, 41234, 'a b', binding));
+			expect(resolveTokenProxyTarget('POST', new URL(bound).pathname)).toMatchObject({
+				ok: true,
+				route,
+				agentId: 'a b',
+				launchBinding: binding,
+			});
+			expect(tokenProxyAgentGatewayUrl(bound, 41234, 'a b', 'c'.repeat(64))).toBe(bound);
+			expect(tokenProxyAgentGatewayUrl(scoped, 41234, 'other', binding)).toBe(scoped);
+			expect(tokenProxyAgentGatewayUrl(plain, 41234, 'a b', 'invalid')).toBe(plain);
+			expect(tokenProxyAgentGatewayUrl(plain, 41235, 'a b', binding)).toBe(plain);
+		}
+	});
 	it('puts the agent in front of the route of a gateway that is the proxy', () => {
 		expect(tokenProxyAgentGatewayUrl('http://127.0.0.1:41234/anthropic', 41234, 'agent-1')).toBe(
 			'http://127.0.0.1:41234/agent/agent-1/anthropic'
@@ -307,9 +428,22 @@ describe('resolveTokenProxyMode', () => {
 			expect(TOKEN_PROXY_MODE_LABELS[mode].length).toBeGreaterThan(0);
 			expect(TOKEN_PROXY_MODE_DESCRIPTIONS[mode].length).toBeGreaterThan(0);
 		}
-		// The two compress modes differ in what the MODEL sees; the words say so.
-		expect(TOKEN_PROXY_MODE_DESCRIPTIONS['compress-early']).toMatch(/before the model first reads/);
-		expect(TOKEN_PROXY_MODE_DESCRIPTIONS.compress).toMatch(/after the model has read/);
+		// The policy differs for recent results; it does not prove prior exposure.
+		expect(TOKEN_PROXY_MODE_DESCRIPTIONS['compress-early']).toMatch(
+			/recent tool-result text eligible/
+		);
+		expect(TOKEN_PROXY_MODE_DESCRIPTIONS.compress).toMatch(/protected recent part/);
+	});
+
+	it('does not turn payload estimates or eligibility policy into exposure or cost guarantees', () => {
+		expect(TOKEN_PROXY_ESTIMATE_NOTE).toContain('does not establish billed token or cost savings');
+		for (const mode of ['compress', 'compress-early'] as const) {
+			expect(TOKEN_PROXY_MODE_DESCRIPTIONS[mode]).not.toMatch(
+				/cheapest|costs more|costs less|the model sees everything|after the model has read/i
+			);
+		}
+		expect(TOKEN_PROXY_MODE_DESCRIPTIONS['compress-early']).toContain('not guaranteed');
+		expect(TOKEN_PROXY_MODE_DESCRIPTIONS.compress).toContain('depend on provider caching');
 	});
 });
 
@@ -348,10 +482,116 @@ describe('tokenProxyRouteForAgent', () => {
 		});
 	});
 
+	it('sends OpenCode by the provider its model names, and refuses any other', () => {
+		expect(tokenProxyRouteForAgent('opencode', {}, 'anthropic/claude-opus-4-5')).toEqual({
+			ok: true,
+			route: 'anthropic',
+		});
+		expect(tokenProxyRouteForAgent('opencode', {}, ' openai/gpt-5 ')).toEqual({
+			ok: true,
+			route: 'openai',
+		});
+		const ollama = tokenProxyRouteForAgent('opencode', {}, 'ollama/gpt-oss:latest');
+		expect(ollama.ok).toBe(false);
+		if (!ollama.ok) expect(ollama.error).toContain('"ollama/gpt-oss:latest"');
+		const none = tokenProxyRouteForAgent('opencode', {});
+		expect(none.ok).toBe(false);
+		if (!none.ok) expect(none.error).toContain('Set its model first');
+	});
+
 	it('refuses a provider that cannot use a gateway, with its reason', () => {
 		const copilot = tokenProxyRouteForAgent('copilot-cli', {});
 		expect(copilot.ok).toBe(false);
-		if (!copilot.ok) expect(copilot.error).toContain('Copilot CLI ignores base-URL variables');
+		if (!copilot.ok)
+			expect(copilot.error).toContain('Copilot CLI reads a base URL only for a BYOK provider');
 		expect(tokenProxyRouteForAgent('terminal', {}).ok).toBe(false);
+	});
+});
+
+describe('parseTokenProxyRetrievalEdit', () => {
+	it('stores true for on, and removes the field for off', () => {
+		expect(parseTokenProxyRetrievalEdit(true)).toEqual({ ok: true, retrieval: true });
+		for (const off of [false, null, undefined]) {
+			expect(parseTokenProxyRetrievalEdit(off)).toEqual({ ok: true, retrieval: undefined });
+		}
+	});
+
+	it('refuses anything but a boolean or null, by name', () => {
+		for (const value of ['on', 'true', 1, {}]) {
+			const edit = parseTokenProxyRetrievalEdit(value);
+			expect(edit.ok).toBe(false);
+			if (!edit.ok) expect(edit.error).toContain('tokenProxyRetrieval');
+		}
+	});
+});
+
+describe('OFF_TOKEN_PROXY_FIELDS', () => {
+	it('clears the mode, the background requests target and retrieval together', () => {
+		expect(OFF_TOKEN_PROXY_FIELDS).toEqual({
+			tokenProxyMode: undefined,
+			backgroundRequests: undefined,
+			tokenProxyRetrieval: undefined,
+		});
+		expect(Object.keys(OFF_TOKEN_PROXY_FIELDS)).toContain('tokenProxyRetrieval');
+	});
+
+	it('is what holdsTokenProxyFields looks for', () => {
+		expect(holdsTokenProxyFields({})).toBe(false);
+		expect(holdsTokenProxyFields({ ...OFF_TOKEN_PROXY_FIELDS })).toBe(false);
+		expect(holdsTokenProxyFields({ tokenProxyRetrieval: true })).toBe(true);
+		expect(holdsTokenProxyFields({ tokenProxyMode: 'compress' })).toBe(true);
+	});
+});
+
+describe('read opportunities', () => {
+	it('names every kind of preview and every reason a request is not examined', () => {
+		expect(Object.keys(TOKEN_PROXY_OPPORTUNITY_KIND_LABELS).sort()).toEqual([
+			'code-outline',
+			'read-delta',
+			'unchanged-read',
+		]);
+		expect(Object.keys(TOKEN_PROXY_OBSERVATION_SKIP_LABELS).sort()).toEqual([
+			'busy',
+			'failed',
+			'no-workspace',
+			'too-large',
+			'unreadable',
+		]);
+		for (const label of [
+			...Object.values(TOKEN_PROXY_OPPORTUNITY_KIND_LABELS),
+			...Object.values(TOKEN_PROXY_OBSERVATION_SKIP_LABELS),
+		]) {
+			expect(label.length).toBeGreaterThan(0);
+		}
+	});
+
+	it('lists the identity the proxy cannot see, and says the figures are not savings', () => {
+		expect([...TOKEN_PROXY_UNAVAILABLE_IDENTITY]).toEqual([
+			'tab',
+			'native-session',
+			'subagent',
+			'window',
+		]);
+		expect(TOKEN_PROXY_OPPORTUNITY_NOTE).toMatch(/^Observation only\./);
+		expect(TOKEN_PROXY_OPPORTUNITY_NOTE).toContain('nothing was saved by them');
+		expect(TOKEN_PROXY_OPPORTUNITY_NOTE).toContain(
+			'Actual proxy compression is measured separately'
+		);
+		expect(TOKEN_PROXY_OPPORTUNITY_NOTE).not.toContain('The model saw exactly what the agent sent');
+		expect(TOKEN_PROXY_OPPORTUNITY_NOTE).toContain('alternatives, not a sum');
+	});
+
+	describe('describeOpportunityReasons', () => {
+		it('lists reasons most frequent first, ties by name, with grouped counts', () => {
+			expect(
+				describeOpportunityReasons({ 'partial-range': 3, 'outside-workspace': 1200, 'a-reason': 3 })
+			).toBe('outside-workspace 1,200, a-reason 3, partial-range 3');
+		});
+
+		it('leaves out a reason that was never counted, and is empty for none', () => {
+			expect(describeOpportunityReasons({ 'parse-error': 0, 'too-large': 2 })).toBe('too-large 2');
+			expect(describeOpportunityReasons({})).toBe('');
+			expect(describeOpportunityReasons({ x: 0 })).toBe('');
+		});
 	});
 });

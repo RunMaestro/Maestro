@@ -30,6 +30,7 @@ import { useCallback, useEffect, useState, type ComponentType, type KeyboardEven
 import type { Theme } from '../../types';
 import { CountBadge } from './CountBadge';
 import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
+import { useBracketCycle } from '../../hooks/utils/useBracketTabCycle';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 
@@ -245,7 +246,7 @@ export interface UseModalTabCyclingOptions<Id extends string> {
 /**
  * Cmd/Ctrl+Shift+[ and ] step to the previous / next tab, wrapping at the ends.
  * Pass `shift: false` for Cmd/Ctrl+[ and ] on a nested tab strip.
- * The one implementation of that shortcut for modals: `useModalTabs` calls it,
+ * The shifted chord is claimed through `useBracketCycle()`. `useModalTabs` calls this hook,
  * and so does `SettingsModal`, whose tab state is too entangled with deep links
  * and search to hand to `useModalTabs` itself.
  */
@@ -256,32 +257,38 @@ export function useModalTabCycling<Id extends string>({
 	enabled,
 	shift = true,
 }: UseModalTabCyclingOptions<Id>): void {
+	const step = (direction: -1 | 1) => {
+		const current = tabs.indexOf(activeTab);
+		const next =
+			current === -1
+				? direction === 1
+					? 0
+					: tabs.length - 1
+				: (current + direction + tabs.length) % tabs.length;
+		onSelect(tabs[next]);
+	};
+	const live = enabled && tabs.length > 0;
+	// The app-wide claim: the surface opened last takes the chord, and a shortcut being recorded
+	// is recorded, not a tab switch.
+	useBracketCycle(step, live && shift);
 	useEventListener(
 		'keydown',
 		(event) => {
 			const e = event as globalThis.KeyboardEvent;
-			if (tabs.length === 0 || e.defaultPrevented) return;
-			const modifiers = shift ? ['Meta', 'Shift'] : ['Meta'];
-			const step = eventMatchesShortcutKeys(e, [...modifiers, '['])
+			if (e.defaultPrevented) return;
+			const direction = eventMatchesShortcutKeys(e, ['Meta', '['])
 				? -1
-				: eventMatchesShortcutKeys(e, [...modifiers, ']'])
+				: eventMatchesShortcutKeys(e, ['Meta', ']'])
 					? 1
 					: 0;
-			if (step === 0) return;
+			if (direction === 0) return;
 			e.preventDefault();
 			e.stopPropagation();
-			const current = tabs.indexOf(activeTab);
-			const next =
-				current === -1
-					? step === 1
-						? 0
-						: tabs.length - 1
-					: (current + step + tabs.length) % tabs.length;
-			onSelect(tabs[next]);
+			step(direction);
 		},
 		// Modal stops bubbling keydowns at its backdrop, including those from
 		// focused form controls. Capture the chord before it reaches that boundary.
-		{ enabled, capture: true }
+		{ enabled: live && !shift, capture: true }
 	);
 }
 

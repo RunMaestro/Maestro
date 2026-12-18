@@ -20,9 +20,14 @@ import { createContextApi } from './context';
 import { createWebApi, createWebserverApi, createLiveApi } from './web';
 import { createWebLoginApi } from './webLogin';
 import { createComputerHistoryApi } from './computerHistory';
+import { createFederationApi } from './federation';
 import { createMaestroRunApi } from './maestroRun';
+import { createHarnessRulesApi } from './harnessRules';
 import { createDataviewApi } from './dataview';
 import { createSketchApi } from './sketch';
+import { createCrewApi } from './crew';
+import { createPromptLinksApi } from './promptLinks';
+import { createCurtainsApi } from './curtains';
 import {
 	createDialogApi,
 	createFontsApi,
@@ -54,13 +59,17 @@ import { createGitApi } from './git';
 import { createFeedbackApi } from './feedback';
 import { createFsApi } from './fs';
 import { createParquetApi } from './parquet';
+import { createSqliteApi } from './sqlite';
 import { createAgentsApi } from './agents';
 import { createSymphonyApi } from './symphony';
 import { createTabNamingApi } from './tabNaming';
 import { createTabsApi } from './tabs';
+import { createJourneyApi } from './journey';
 import { createAiCommandApi } from './aiCommand';
+import { createSideQuestionApi } from './sideQuestion';
 import { createDirectorNotesApi } from './directorNotes';
 import { createCueApi } from './cue';
+import { createCuePolicyApi, createCueSusFactorApi } from './cuePolicy';
 import { createCueBackupApi } from './cueBackup';
 import { createCueBundleApi } from './cueBundle';
 import { createPianolaApi } from './pianola';
@@ -81,7 +90,9 @@ import { createLocalModelsApi } from './localModels';
 import { createCotExportApi } from './cotExport';
 import { createQuickChatApi } from './quickChat';
 import { createFloatingWidgetsApi } from './floatingWidgets';
+import { createTerminalScrollbackApi } from './terminalScrollback';
 import { createCodexVisualizationApi } from './codexVisualization';
+import { createOmpWorkbenchApi } from './ompWorkbench';
 import { MAESTRO_CLI_PATH_ARG_PREFIX } from '../../shared/maestro-cli';
 
 /**
@@ -98,234 +109,267 @@ const resolvedMaestroCliPath: string | null =
 
 // Expose protected methods that allow the renderer process to use
 // the ipcRenderer without exposing the entire object
-contextBridge.exposeInMainWorld('maestro', {
-	// Settings API
-	settings: createSettingsApi(),
+export function createMaestroApi() {
+	return {
+		// Settings API
+		settings: createSettingsApi(),
 
-	// Sessions persistence API
-	sessions: createSessionsApi(),
+		// Sessions persistence API
+		sessions: createSessionsApi(),
 
-	// Groups persistence API
-	groups: createGroupsApi(),
+		// Groups persistence API
+		groups: createGroupsApi(),
 
-	// Process/Session API
-	process: createProcessApi(),
-	feedback: createFeedbackApi(),
+		// Process/Session API
+		process: createProcessApi(),
+		feedback: createFeedbackApi(),
 
-	// Agent Error Handling API
-	agentError: createAgentErrorApi(),
+		// Agent Error Handling API
+		agentError: createAgentErrorApi(),
 
-	// Context Merge API
-	context: createContextApi(),
+		// Context Merge API
+		context: createContextApi(),
 
-	// Web interface API
-	web: createWebApi(),
+		// Web interface API
+		web: createWebApi(),
 
-	// Git API
-	git: createGitApi(),
+		// Git API
+		git: createGitApi(),
 
-	// File System API
-	fs: createFsApi(),
-	parquet: createParquetApi(),
+		// File System API
+		fs: createFsApi(),
+		parquet: createParquetApi(),
+		sqlite: createSqliteApi(),
 
-	// Web Server API
-	webserver: createWebserverApi(),
+		// Web Server API
+		webserver: createWebserverApi(),
 
-	// Live Session API
-	live: createLiveApi(),
+		// Live Session API
+		live: createLiveApi(),
 
-	// Web Login API (accounts for the web interface - desktop-only)
-	webLogin: createWebLoginApi(),
+		// Web Login API (accounts for the web interface - desktop-only)
+		webLogin: createWebLoginApi(),
 
-	// Computer History API (desktop-only; the web bridge refuses these channels)
-	computerHistory: createComputerHistoryApi(),
+		// Computer History API (desktop-only; the web bridge refuses these channels)
+		computerHistory: createComputerHistoryApi(),
 
-	// MaestroRun API (macOS launcher install + Full Disk Access walkthrough)
-	maestroRun: createMaestroRunApi(),
+		// Federation peer mirror API (desktop-only; read-only mirror of Federation peers)
+		federation: createFederationApi(),
 
-	// Dataview API (DQL queries, index status and rebuild, change push)
-	dataview: createDataviewApi(),
+		// MaestroRun API (macOS launcher install + Full Disk Access walkthrough)
+		maestroRun: createMaestroRunApi(),
+		// Harness rules (signed Claude TUI dialog fixes from runmaestro.ai)
+		harnessRules: createHarnessRulesApi(),
 
-	// Sketch Book API (sketch store; desktop-only, gated on the sketchBook Encore Feature)
-	sketch: createSketchApi(),
+		// Dataview API (DQL queries, index status and rebuild, change push)
+		dataview: createDataviewApi(),
 
-	// Agent API
-	agents: createAgentsApi(),
+		// Sketch Book API (sketch store; desktop-only, gated on the sketchBook Encore Feature)
+		sketch: createSketchApi(),
 
-	// Dialog API
-	dialog: createDialogApi(),
+		// Maestro Crew API (first-party Encore plugin: live UML, dossiers, highlights, banter, setup)
+		crew: createCrewApi(),
 
-	// Font API
-	fonts: createFontsApi(),
+		// Prompt Links API (maestro://run/<token> - desktop-only)
+		promptLinks: createPromptLinksApi(),
 
-	// Shells API (terminal shells)
-	shells: createShellsApi(),
+		// Curtains (one closed/open flag shared by every window and the CLI)
+		curtains: createCurtainsApi(),
 
-	// Shell API
-	shell: createShellApi(),
+		// Agent API
+		agents: createAgentsApi(),
 
-	// Tunnel API (Cloudflare)
-	tunnel: createTunnelApi(),
+		// Dialog API
+		dialog: createDialogApi(),
 
-	// SSH Remote API
-	sshRemote: createSshRemoteApi(),
+		// Font API
+		fonts: createFontsApi(),
 
-	// Sync API
-	sync: createSyncApi(),
+		// Shells API (terminal shells)
+		shells: createShellsApi(),
 
-	// DevTools API
-	devtools: createDevtoolsApi(),
+		// Shell API
+		shell: createShellApi(),
 
-	// Power Management API
-	power: createPowerApi(),
+		// Tunnel API (Cloudflare)
+		tunnel: createTunnelApi(),
 
-	// Updates API
-	updates: createUpdatesApi(),
+		// SSH Remote API
+		sshRemote: createSshRemoteApi(),
 
-	// Logger API
-	logger: createLoggerApi(),
+		// Sync API
+		sync: createSyncApi(),
 
-	// Claude Code sessions API (DEPRECATED)
-	claude: createClaudeApi(),
+		// DevTools API
+		devtools: createDevtoolsApi(),
 
-	// Agent Sessions API (preferred)
-	agentSessions: createAgentSessionsApi(),
+		// Power Management API
+		power: createPowerApi(),
 
-	// Temp file API
-	tempfile: createTempfileApi(),
+		// Updates API
+		updates: createUpdatesApi(),
 
-	// History API
-	history: createHistoryApi(),
+		// Logger API
+		logger: createLoggerApi(),
 
-	// CLI activity API
-	cli: createCliApi(),
+		// Claude Code sessions API (DEPRECATED)
+		claude: createClaudeApi(),
 
-	// Spec Kit API
-	speckit: createSpeckitApi(),
+		// Agent Sessions API (preferred)
+		agentSessions: createAgentSessionsApi(),
 
-	// OpenSpec API
-	openspec: createOpenspecApi(),
+		// Temp file API
+		tempfile: createTempfileApi(),
 
-	// BMAD API
-	bmad: createBmadApi(),
+		// History API
+		history: createHistoryApi(),
 
-	// Notification API
-	notification: createNotificationApi(),
+		// CLI activity API
+		cli: createCliApi(),
 
-	// Attachments API
-	attachments: createAttachmentsApi(),
+		// Spec Kit API
+		speckit: createSpeckitApi(),
 
-	// Auto Run API
-	autorun: createAutorunApi(),
+		// OpenSpec API
+		openspec: createOpenspecApi(),
 
-	// Playbooks API
-	playbooks: createPlaybooksApi(),
+		// BMAD API
+		bmad: createBmadApi(),
 
-	// Marketplace API
-	marketplace: createMarketplaceApi(),
+		// Notification API
+		notification: createNotificationApi(),
 
-	// Debug Package API
-	debug: createDebugApi(),
+		// Attachments API
+		attachments: createAttachmentsApi(),
 
-	// Document Graph API
-	documentGraph: createDocumentGraphApi(),
+		// Auto Run API
+		autorun: createAutorunApi(),
 
-	// Group Chat API
-	groupChat: createGroupChatApi(),
+		// Playbooks API
+		playbooks: createPlaybooksApi(),
 
-	// Cross-Agent Dispatch API (@mentions)
-	crossAgent: createCrossAgentApi(),
+		// Marketplace API
+		marketplace: createMarketplaceApi(),
 
-	// App lifecycle API
-	app: createAppApi(),
+		// Debug Package API
+		debug: createDebugApi(),
 
-	// Synchronous platform string - process.platform never changes at runtime
-	platform: process.platform,
+		// Document Graph API
+		documentGraph: createDocumentGraphApi(),
 
-	// Resolved on-disk maestro-cli.js path (dev vs packaged), or null. Used by
-	// the shared template resolver for `{{MAESTRO_CLI_PATH}}`.
-	maestroCliPath: resolvedMaestroCliPath,
+		// Group Chat API
+		groupChat: createGroupChatApi(),
 
-	// Stats API
-	stats: createStatsApi(),
+		// Cross-Agent Dispatch API (@mentions)
+		crossAgent: createCrossAgentApi(),
 
-	// Cue Stats API (Cue Dashboard aggregation query)
-	cueStats: createCueStatsApi(),
+		// App lifecycle API
+		app: createAppApi(),
 
-	// Leaderboard API
-	leaderboard: createLeaderboardApi(),
+		// Synchronous platform string - process.platform never changes at runtime
+		platform: process.platform,
 
-	// Symphony API (token donations / open source contributions)
-	symphony: createSymphonyApi(),
+		// Resolved on-disk maestro-cli.js path (dev vs packaged), or null. Used by
+		// the shared template resolver for `{{MAESTRO_CLI_PATH}}`.
+		maestroCliPath: resolvedMaestroCliPath,
 
-	// Tab Naming API (automatic tab name generation)
-	tabNaming: createTabNamingApi(),
+		// Stats API
+		stats: createStatsApi(),
 
-	// Tab lifecycle API (renderer -> main tab-close notification)
-	tabs: createTabsApi(),
-	// AI Command API (plain-English request -> one shell command line)
-	aiCommand: createAiCommandApi(),
+		// Cue Stats API (Cue Dashboard aggregation query)
+		cueStats: createCueStatsApi(),
 
-	// Director's Notes API (unified history + synopsis)
-	directorNotes: createDirectorNotesApi(),
+		// Leaderboard API
+		leaderboard: createLeaderboardApi(),
 
-	// Cue API (event-driven automation)
-	cue: createCueApi(),
+		// Symphony API (token donations / open source contributions)
+		symphony: createSymphonyApi(),
 
-	// Cue Backup API (Cue modal Backup tab - snapshot/restore cue.yaml + prompts)
-	cueBackup: createCueBackupApi(),
+		// Tab Naming API (automatic tab name generation)
+		tabNaming: createTabNamingApi(),
 
-	// Cue Bundle API (Cue modal Bundles tab - export / import pipelines and agents)
-	cueBundle: createCueBundleApi(),
+		// Tab lifecycle API (renderer -> main tab-close notification)
+		tabs: createTabsApi(),
+		// User Journey API (per-agent log of user actions inside Maestro)
+		journey: createJourneyApi(),
+		// AI Command API (plain-English request -> one shell command line)
+		aiCommand: createAiCommandApi(),
+		// Side question API (`/btw`: ask about a tab without writing to it)
+		sideQuestion: createSideQuestionApi(),
 
-	// Pianola API (autonomous manager: rules + decision log)
-	pianola: createPianolaApi(),
+		// Director's Notes API (unified history + synopsis)
+		directorNotes: createDirectorNotesApi(),
 
-	// Plugins API (community plugin subsystem: list/toggle/install/uninstall)
-	plugins: createPluginsApi(),
+		// Cue API (event-driven automation)
+		cue: createCueApi(),
 
-	// WakaTime API (CLI check, API key validation)
-	wakatime: createWakatimeApi(),
+		// Cue Policy & SusFactor quarantine APIs
+		cuePolicy: createCuePolicyApi(),
+		cueSusFactor: createCueSusFactorApi(),
 
-	// Maestro CLI API (status + install/update)
-	maestroCli: createMaestroCliApi(),
-	// Core Prompts API (view, edit, reset system prompts)
-	prompts: createPromptsApi(),
-	// Agent memory API (Memory Viewer: Claude Code per project, Codex per account)
-	memory: createMemoryApi(),
-	// Context Timeline capture log (backfills the per-agent turn history)
-	contextTimeline: createContextTimelineApi(),
-	// AgentRun control-plane API (neutral run/campaign ledger)
-	agentRun: createAgentRunApi(),
-	// Coworking API (per-agent MCP installer + terminal registry sync)
-	coworking: createCoworkingApi(),
-	// Browser Session API (clear per-partition browsing data)
-	browserSession: createBrowserSessionApi(),
+		// Cue Backup API (Cue modal Backup tab - snapshot/restore cue.yaml + prompts)
+		cueBackup: createCueBackupApi(),
 
-	// Multi-window API (window.maestro.windows.* - enumerate/create/move windows)
-	windows: createWindowsApi(),
+		// Cue Bundle API (Export Agent and Import Agent modals - export / import pipelines and agents)
+		cueBundle: createCueBundleApi(),
 
-	// Session Images API (resolve maestro-image:// refs back to data URLs)
-	images: createImagesApi(),
+		// Pianola API (autonomous manager: rules + decision log)
+		pianola: createPianolaApi(),
 
-	// A Cappella Voice API (headless voice session in main; this is one client)
-	voice: createVoiceApi(),
+		// Plugins API (community plugin subsystem: list/toggle/install/uninstall)
+		plugins: createPluginsApi(),
 
-	// A Cappella audio host control link (only the hidden audio window uses it)
-	voiceAudioHost: createVoiceAudioHostApi(),
+		// WakaTime API (CLI check, API key validation)
+		wakatime: createWakatimeApi(),
 
-	// Local Models API (core model + native runtime manager; ungated, voice is one consumer)
-	localModels: createLocalModelsApi(),
+		// Maestro CLI API (status + install/update)
+		maestroCli: createMaestroCliApi(),
+		// Core Prompts API (view, edit, reset system prompts)
+		prompts: createPromptsApi(),
+		// Agent memory API (Memory Viewer: Claude Code per project, Codex per account)
+		memory: createMemoryApi(),
+		// Context Timeline capture log (backfills the per-agent turn history)
+		contextTimeline: createContextTimelineApi(),
+		// AgentRun control-plane API (neutral run/campaign ledger)
+		agentRun: createAgentRunApi(),
+		// Coworking API (per-agent MCP installer + terminal registry sync)
+		coworking: createCoworkingApi(),
+		// Browser Session API (clear per-partition browsing data)
+		browserSession: createBrowserSessionApi(),
 
-	// Chain of thought export (desktop-only; the handlers refuse every other sender)
-	cotExport: createCotExportApi(),
-	// Quick Chat API (hotkey-summoned floating chat window + its engine)
-	quickChat: createQuickChatApi(),
-	// Floating widgets (desktop-level widget windows + their state relay)
-	floatingWidgets: createFloatingWidgetsApi(),
-	// Codex `visualize` content references rendered inline
-	codexVisualization: createCodexVisualizationApi(),
-});
+		// Multi-window API (window.maestro.windows.* - enumerate/create/move windows)
+		windows: createWindowsApi(),
+
+		// Session Images API (resolve maestro-image:// refs back to data URLs)
+		images: createImagesApi(),
+
+		// A Cappella Voice API (headless voice session in main; this is one client)
+		voice: createVoiceApi(),
+
+		// A Cappella audio host control link (only the hidden audio window uses it)
+		voiceAudioHost: createVoiceAudioHostApi(),
+
+		// Local Models API (core model + native runtime manager; ungated, voice is one consumer)
+		localModels: createLocalModelsApi(),
+
+		// Chain of thought export (desktop-only; the handlers refuse every other sender)
+		cotExport: createCotExportApi(),
+		// Quick Chat API (hotkey-summoned floating chat window + its engine)
+		quickChat: createQuickChatApi(),
+		// Floating widgets (desktop-level widget windows + their state relay)
+		floatingWidgets: createFloatingWidgetsApi(),
+		// Codex `visualize` content references rendered inline
+		codexVisualization: createCodexVisualizationApi(),
+		// Terminal scrollback persistence (restored on app restart)
+		terminalScrollback: createTerminalScrollbackApi(),
+		// OMP Workbench (first-party experimental Encore plugin)
+		ompWorkbench: createOmpWorkbenchApi(),
+	};
+}
+
+export type PreloadMaestroApi = ReturnType<typeof createMaestroApi>;
+
+contextBridge.exposeInMainWorld('maestro', createMaestroApi());
 
 // Re-export factory functions for external consumers (e.g., tests)
 export {
@@ -344,11 +388,20 @@ export {
 	createWebLoginApi,
 	// Computer History
 	createComputerHistoryApi,
+	// Federation peer mirror
+	createFederationApi,
 	createMaestroRunApi,
+	createHarnessRulesApi,
 	// Dataview
 	createDataviewApi,
 	// Sketch Book
 	createSketchApi,
+	// Maestro Crew
+	createCrewApi,
+	// Prompt Links
+	createPromptLinksApi,
+	// Curtains
+	createCurtainsApi,
 	// System utilities
 	createDialogApi,
 	createFontsApi,
@@ -405,6 +458,7 @@ export {
 	// Filesystem
 	createFsApi,
 	createParquetApi,
+	createSqliteApi,
 	// Agents
 	createAgentsApi,
 	// Symphony
@@ -415,6 +469,8 @@ export {
 	createDirectorNotesApi,
 	// Cue
 	createCueApi,
+	createCuePolicyApi,
+	createCueSusFactorApi,
 	// Cue Backup
 	createCueBackupApi,
 	// Cue Bundles
@@ -431,6 +487,8 @@ export {
 	createPromptsApi,
 	// Memory Viewer
 	createMemoryApi,
+	// User Journey
+	createJourneyApi,
 	// AgentRun
 	createAgentRunApi,
 	// Coworking
@@ -667,11 +725,22 @@ export type {
 	TabsApi,
 } from './tabs';
 export type {
+	// From journey
+	JourneyApi,
+	JourneyReadOptions,
+} from './journey';
+export type {
 	// From aiCommand
 	AiCommandApi,
 	AiCommandSuggestRequest,
 	AiCommandSuggestResult,
 } from './aiCommand';
+export type {
+	// From sideQuestion
+	SideQuestionApi,
+	SideQuestionRequest,
+	SideQuestionResult,
+} from './sideQuestion';
 export type {
 	// From directorNotes
 	DirectorNotesApi,
@@ -690,6 +759,17 @@ export type {
 	CueEventType,
 	CueRunStatus,
 } from './cue';
+export type {
+	// From cuePolicy
+	CuePolicyApi,
+	CueSusFactorApi,
+	CuePolicyGrantRequest,
+	CuePolicyApproveEscalationInput,
+	CuePolicyAbortEscalationInput,
+	CueSusFactorAllowRequest,
+	CueSusFactorDismissRequest,
+	CueEscalationResolvedEvent,
+} from './cuePolicy';
 export type {
 	// From pianola
 	PianolaApi,
@@ -762,3 +842,15 @@ export type {
 	// From codexVisualization
 	CodexVisualizationApi,
 } from './codexVisualization';
+export type {
+	// From crew
+	CrewApi,
+} from './crew';
+export type {
+	// From terminalScrollback
+	TerminalScrollbackApi,
+} from './terminalScrollback';
+export type {
+	// From ompWorkbench
+	OmpWorkbenchApi,
+} from './ompWorkbench';

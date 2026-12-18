@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { OmpOutputParser } from '../../../main/parsers/omp-output-parser';
+import { OmpOutputParser } from '../../../shared/maestro-lib/parsers/omp-output-parser';
 import type { ParsedEvent } from '../../../main/parsers/agent-output-parser';
 
 /**
@@ -54,6 +54,7 @@ describe('OmpOutputParser', () => {
 		const usageEvent = events.find((event) => event.type === 'usage');
 
 		expect(usageEvent).toBeDefined();
+		expect(usageEvent!.usageEventId).toBe('msg_01CoMSHtJYk8HJTJPP1KC9Ua');
 		const usage = parser.extractUsage(usageEvent!);
 		expect(usage).not.toBeNull();
 		expect(usage!.inputTokens).toBe(2);
@@ -230,5 +231,89 @@ describe('OmpOutputParser', () => {
 		const detected = parser.detectErrorFromParsed(genuine);
 		expect(detected).not.toBeNull();
 		expect(detected!.type).toBe('auth_expired');
+	});
+
+	it('separates consecutive thinking blocks with a paragraph break', () => {
+		const fresh = new OmpOutputParser();
+		const chunks: string[] = [];
+		const events = [
+			{ type: 'message_start', message: { role: 'assistant', content: [] } },
+			{
+				type: 'message_update',
+				assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 },
+			},
+			{
+				type: 'message_update',
+				assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: '**Step 1**' },
+			},
+			{
+				type: 'message_update',
+				assistantMessageEvent: { type: 'thinking_end', contentIndex: 0, content: '**Step 1**' },
+			},
+			{
+				type: 'message_update',
+				assistantMessageEvent: { type: 'thinking_start', contentIndex: 1 },
+			},
+			{
+				type: 'message_update',
+				assistantMessageEvent: { type: 'thinking_delta', contentIndex: 1, delta: '**Step 2**' },
+			},
+			{
+				type: 'message_update',
+				assistantMessageEvent: { type: 'thinking_end', contentIndex: 1, content: '**Step 2**' },
+			},
+		];
+		for (const raw of events) {
+			const parsed = fresh.parseJsonObject(raw);
+			if (parsed?.type === 'text' && parsed.isReasoning && parsed.text) {
+				chunks.push(parsed.text);
+			}
+		}
+		expect(chunks.join('')).toBe('**Step 1**\n\n**Step 2**');
+	});
+
+	it('falls back to thinking_end.content when a reasoning block emits no deltas', () => {
+		const fresh = new OmpOutputParser();
+		fresh.parseJsonObject({
+			type: 'message_update',
+			assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 },
+		});
+		const ended = fresh.parseJsonObject({
+			type: 'message_update',
+			assistantMessageEvent: {
+				type: 'thinking_end',
+				contentIndex: 0,
+				content: 'Summary-only reasoning',
+			},
+		});
+		expect(ended).toMatchObject({
+			type: 'text',
+			text: 'Summary-only reasoning',
+			isPartial: true,
+			isReasoning: true,
+		});
+	});
+
+	it('unwraps structured OMP tool results to clean text', () => {
+		const fresh = new OmpOutputParser();
+		const ended = fresh.parseJsonObject({
+			type: 'tool_execution_end',
+			toolCallId: 'call-1',
+			toolName: 'read',
+			isError: false,
+			result: {
+				content: [{ type: 'text', text: '[package.json]\n1:{\n2:  "name": "maestro"\n}' }],
+				details: { totalLines: 10 },
+			},
+		});
+		expect(ended).toMatchObject({
+			type: 'tool_use',
+			toolCallId: 'call-1',
+			toolName: 'read',
+			toolState: {
+				status: 'completed',
+				output: '[package.json]\n1:{\n2:  "name": "maestro"\n}',
+			},
+		});
 	});
 });

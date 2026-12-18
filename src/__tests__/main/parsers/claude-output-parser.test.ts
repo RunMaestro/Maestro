@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ClaudeOutputParser } from '../../../main/parsers/claude-output-parser';
+import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
 import { clearRememberedClaudeSessionCosts } from '../../../shared/claudeCostTracker';
+import { classifyRetryableError } from '../../../shared/retryClassification';
 
 describe('ClaudeOutputParser', () => {
 	const parser = new ClaudeOutputParser();
@@ -31,6 +32,19 @@ describe('ClaudeOutputParser', () => {
 			expect(event?.type).toBe('init');
 			expect(event?.sessionId).toBe('sess-abc123');
 			expect(event?.slashCommands).toEqual(['/help', '/compact', '/clear']);
+			expect(event?.servedModel).toBeUndefined();
+		});
+
+		it('reports the model a system init names as the served model', () => {
+			const event = parser.parseJsonLine(
+				JSON.stringify({
+					type: 'system',
+					subtype: 'init',
+					session_id: 'sess-abc123',
+					model: 'claude-opus-4-5-20251101',
+				})
+			);
+			expect(event?.servedModel).toBe('claude-opus-4-5-20251101');
 		});
 
 		it('should parse result messages', () => {
@@ -148,6 +162,38 @@ describe('ClaudeOutputParser', () => {
 
 			const event = parser.parseJsonLine(line);
 			expect(event?.raw).toEqual(original);
+		});
+	});
+
+	describe('extractNotice (cyber refusals)', () => {
+		const refusal = (id: string) => ({
+			type: 'assistant',
+			message: {
+				id,
+				model: 'claude-opus-5-5',
+				content: [{ type: 'thinking', thinking: '' }],
+				stop_reason: 'refusal',
+				stop_details: {
+					type: 'refusal',
+					category: 'cyber',
+					explanation: 'Cyber safeguards flagged this message.',
+					cyber_verification: { type: 'inactive' },
+				},
+			},
+		});
+
+		it('words a cyber refusal once per API message', () => {
+			const p = new ClaudeOutputParser();
+			expect(p.extractNotice(refusal('msg_a'))).toMatch(/cyber safeguards refused the request/);
+			expect(p.extractNotice(refusal('msg_a'))).toBeNull();
+			expect(p.extractNotice(refusal('msg_b'))).not.toBeNull();
+		});
+
+		it('has no notice for an ordinary assistant message', () => {
+			const p = new ClaudeOutputParser();
+			expect(
+				p.extractNotice({ type: 'assistant', message: { id: 'm', stop_reason: 'end_turn' } })
+			).toBeNull();
 		});
 	});
 
@@ -1750,6 +1796,120 @@ describe('ClaudeOutputParser failed results (is_error: true)', () => {
 			message: 'Claude Code stopped after reaching its maximum number of turns.',
 			recoverable: true,
 		});
+	});
+
+	it.each([
+		['tui_exited', /quit before the turn finished/, 'unknown'],
+		['timeout', /stopped producing output for too long/, 'network_error'],
+		['ready_timeout', /did not finish starting up in time/, 'network_error'],
+		['first_byte_timeout', /never began the turn/, 'network_error'],
+		['prompt_truncated', /dropped part of the prompt/, 'unknown'],
+		['workspace_untrusted', /not been trusted to work in this folder/, 'unknown'],
+		['add_dir_untrusted', /asked to add a directory and stopped/, 'unknown'],
+		['startup_dialog_blocked', /startup prompt Maestro does not know how to answer/, 'unknown'],
+	])(
+		'names the maestro-p failure %s instead of the generic subtype text (#1860)',
+		(code, text, type) => {
+			const error = parser.detectErrorFromParsed({
+				type: 'result',
+				subtype: 'error_during_execution',
+				session_id: 'sess-1',
+				duration_ms: 40_000,
+				is_error: true,
+				error: code,
+			});
+
+			expect(error).toMatchObject({ type, recoverable: true });
+			expect(error?.message).toMatch(text);
+		}
+	);
+
+	it.each([
+		['timeout', 'availability'],
+		['ready_timeout', 'availability'],
+		['first_byte_timeout', 'availability'],
+		['prompt_truncated', null],
+		['tui_exited', null],
+	])('hands maestro-p failure %s to Agent Resilience as %s', (code, strategy) => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			session_id: 'sess-1',
+			is_error: true,
+			error: code,
+		});
+
+		expect(error).not.toBeNull();
+		expect(classifyRetryableError(error!)).toBe(strategy);
+	});
+
+	it('carries the screen maestro-p attached on its own field, not in the message', () => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			session_id: 'sess-1',
+			is_error: true,
+			error: 'tui_exited',
+			last_screen:
+				'Adding a new directory:\n\n/work/shared\n\n❯ No, exit\n  Yes, add it\n\\033[1;30m$\\033[0m',
+		});
+
+		expect(error?.message).toMatch(/^Claude Code quit before the turn finished\./);
+		expect(error?.message).not.toContain('❯ No, exit');
+		expect(error?.failureScreen).toContain('❯ No, exit');
+		expect(error?.failureScreen).not.toContain('\\033');
+	});
+
+	it('leaves failureScreen off when maestro-p attached no screen', () => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			session_id: 'sess-1',
+			is_error: true,
+			error: 'timeout',
+		});
+
+		expect(error).not.toHaveProperty('failureScreen');
+	});
+
+	it('never lets the attached screen pick the error type or a retry', () => {
+		// A screen can show any text an agent printed, including retry words.
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			session_id: 'sess-1',
+			is_error: true,
+			error: 'tui_exited',
+			last_screen: 'API Error: 529 Overloaded. Rate limit reached, try again later.',
+		});
+
+		expect(error?.type).toBe('unknown');
+		expect(classifyRetryableError(error!)).toBeNull();
+	});
+
+	it("classifies maestro-p's missing-transcript failure as session_not_found", () => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			session_id: 'sess-1',
+			is_error: true,
+			error: 'No conversation found with session ID: sess-1',
+		});
+
+		expect(error?.type).toBe('session_not_found');
+	});
+
+	it('shows an unlisted error code beside the subtype text', () => {
+		const error = parser.detectErrorFromParsed({
+			type: 'result',
+			subtype: 'error_during_execution',
+			is_error: true,
+			error: 'interrupted',
+		});
+
+		expect(error?.message).toBe(
+			'Claude Code stopped with an error before finishing the turn. (interrupted)'
+		);
 	});
 
 	it('does not show the internal diagnostics array as the message', () => {

@@ -26,32 +26,39 @@ function getDefaultShell(): string {
 }
 
 export const CORE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
-	// --- Utility Agent ---
-	// Auxiliary work (tab naming, context grooming) does not need the session's
-	// own agent. Both null keeps the previous behavior exactly.
-	utilitySource: {
+	// --- Refusal side-step ---
+	// See src/shared/refusalSideStep.ts.
+	refusalSideStepEnabled: {
 		description:
-			"Shared source for tasks assigned to Utility source. Use { type: 'utility-agent' } for the provider selected by utilityAgentId / utilityModelId, { type: 'local', modelId }, or { type: 'endpoint', endpointId, model }. Explicit task assignments take priority.",
-		type: 'object',
-		default: { type: 'utility-agent' },
+			"When a model refuses a chat message, delete the message and the refusal from the conversation, ask the Model Map's Refusal model the same thing, and continue on the tab's own model. Works with Claude Code agents. Does nothing until a Refusal model is set with `maestro-cli models map refusal <model>`.",
+		type: 'boolean',
+		default: false,
 		category: 'advanced',
 	},
-	utilityAgentId: {
+	// --- Model Map ---
+	// The Agent and Housekeeping models System Two tasks point at. Null reads
+	// the old utilitySource / utilityAgentId / utilityModelId into the
+	// Housekeeping slot, so an existing setup keeps working unchanged.
+	modelMap: {
 		description:
-			'Agent to use for auxiliary tasks (tab naming, context grooming). When null, uses the session agent.',
-		type: 'string',
+			"The Model Map: { agent, housekeeping, refusal }. System Two tasks inherit the first two through the agent-model and housekeeping-model assignments; the third answers a chat message the model refused, when refusalSideStepEnabled is on. Each slot is { type: 'provider', agentId?, modelId? } (no agentId follows the session's provider, or leaves refusal unset; modelId overrides that agent's model), { type: 'local', modelId }, or { type: 'endpoint', endpointId, model }. Housekeeping also runs context grooming when it is a provider. Set one slot with `maestro-cli models map`.",
+		type: 'object',
 		default: null,
 		category: 'advanced',
 	},
-	utilityModelId: {
-		description: 'Model override for the utility agent. When null, uses the agent default model.',
+	// --- Primary Agent (#2050) ---
+	// The default receiver of the user's input. Grants nothing: peer access to
+	// the primary agent stays explicit. See src/shared/primaryAgent.ts.
+	primaryAgentId: {
+		description:
+			'Id of the Primary Agent: the agent that features such as Quick Chat use when you name no agent. Each feature can still override it. It grants no peer access. When null, no Primary Agent is set. `settings set primaryAgentId` also accepts an agent name or a partial id.',
 		type: 'string',
 		default: null,
 		category: 'advanced',
 	},
 	allowConcurrentSend: {
 		description:
-			'Allow `maestro-cli send --live --force` to dispatch prompts to an agent whose active tab is already busy. Enables concurrent writes to a single agent; off by default because it can interleave responses.',
+			'Allow `maestro-cli dispatch --force` to write into a tab that is itself mid-turn. Off by default because two answers interleave in one conversation. An idle tab of a busy agent needs no setting: it runs its own turn in parallel.',
 		type: 'boolean',
 		default: false,
 		category: 'advanced',

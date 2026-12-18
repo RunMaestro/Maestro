@@ -76,11 +76,13 @@ export const CROSS_AGENT_MAX_DURATION_MS = 30 * 60 * 1000;
 /**
  * The error a failed consult reports. maestro-p's exit 7 gets its own message:
  * it names the folder claude has not trusted and how to fix it, where the
- * generic "no visible output" left the caller guessing (#1872).
+ * generic "no visible output" left the caller guessing (#1872). Current
+ * maestro-p always answers the trust prompt "Yes", so only an older one
+ * (typically on an SSH remote) still exits 7.
  */
 function consultExitError(target: CrossAgentTargetSession, code: number, text: string): string {
 	if (target.toolType === 'claude-code' && code === MAESTRO_P_WORKSPACE_UNTRUSTED_EXIT_CODE) {
-		return `${target.name} could not start: Claude Code has not trusted the folder ${target.cwd} (exit code ${code}). Open claude in that folder once and choose "Yes, I trust this folder".`;
+		return `${target.name} could not start: Claude Code has not trusted the folder ${target.cwd}, and the maestro-p that ran it is too old to answer that prompt (exit code ${code}). Update maestro-p on that machine, or open claude in that folder once and choose "Yes, I trust this folder".`;
 	}
 	return text
 		? `${target.name} exited with code ${code}.`
@@ -110,6 +112,8 @@ export interface CrossAgentTargetSession extends ProviderAgentOverrides {
 	customModel?: string;
 	/** Per-session reasoning/effort override (threaded through like model/args). */
 	customEffort?: string;
+	/** Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** Per-session context-window override (folded into agentConfigValues.contextWindow). */
 	customContextWindow?: number;
 	/** Claude token-source opt-in (Claude Code targets only). */
@@ -119,7 +123,8 @@ export interface CrossAgentTargetSession extends ProviderAgentOverrides {
 	sshRemoteConfig?: AgentSshRemoteConfig | null;
 }
 
-/** How a runner reports a running consult. Nothing is reported after `stop`. */
+/** How a runner reports a running consult. Hosts may retain native exit observation after
+ * `stop`; the service ignores a later `onEnd` once its display chunk has settled. */
 export interface ConsultObserver {
 	/** Proof of life: output, thinking, a tool call, a usage report. Restarts the silence budget. */
 	onActivity(): void;
@@ -132,22 +137,25 @@ export interface ConsultObserver {
 /** A finished process. The text is read lazily so a parser that throws lands in the service's handling. */
 export interface ConsultEnd {
 	exitCode: number | null;
+	/** A host-supervised failure, even if a signalled launcher reports code zero. */
+	error?: string;
 	readText(): string;
 }
 
 /**
  * Starts and stops the one process a consult is made of. The runner attaches its listeners
- * BEFORE it spawns (no event is missed) and owns their release: a start that fails or throws
- * detaches by itself, so the service never has to guess what a failed start left behind.
+ * BEFORE it spawns (no event is missed) and owns their release. Definite nonstart detaches;
+ * an uncertain acknowledgement retains observation and Stop ownership. Managed hosts may
+ * retain observation after Stop until authentic native exit.
  */
 export interface ConsultRunner {
-	/** Start the process. `success: false` is a refusal: nothing runs and no end will be reported. */
+	/** `unknown` retains supervision of a possible child; ordinary false proves nonstart. */
 	start(
 		spawn: GroupChatSpawn,
 		observer: ConsultObserver
-	): Promise<{ success: boolean; pid?: number; error?: string }>;
+	): Promise<{ success: boolean; unknown?: boolean; pid?: number; error?: string }>;
 	/**
-	 * Kill the process, detach, and answer whatever it had said so far (best effort, `''` when
+	 * Request a kill and answer whatever it had said so far (best effort, `''` when
 	 * unreadable). Idempotent, and safe for an id whose process does not exist yet.
 	 */
 	stop(processId: string): string;
@@ -156,6 +164,8 @@ export interface ConsultRunner {
 export interface ConsultStartOptions {
 	maxConsultationsPerTurn?: number;
 	consultBudgetStore?: ConsultBudgetStoreOptions;
+	/** Host-only proof: preparation failed or was canceled before invoking the runner. */
+	onNotStarted?: () => void;
 	runner: ConsultRunner;
 	/** Resolves a provider to the agent definition a spawn needs, or null when it is not installed. */
 	resolveAgent(providerId: string): Promise<AgentConfig | null>;
@@ -271,6 +281,54 @@ export function createConsultService() {
 	 * an error chunk instead of silently running locally.
 	 */
 	async function start(request: CrossAgentRequest, opts: ConsultStartOptions): Promise<void> {
+		let runnerEntered = false;
+		let terminalDelivered = false;
+		// Resolve caller ownership outside provider preparation error handling.
+		const target = opts.getTargetSession(request.targetSessionId);
+		const onChunk = (chunk: CrossAgentResponseChunk) => {
+			if (!runnerEntered && chunk.done && (chunk.error || chunk.canceled)) opts.onNotStarted?.();
+			if (chunk.done) terminalDelivered = true;
+			opts.onChunk(chunk);
+		};
+		try {
+			await startPrepared(request, {
+				...opts,
+				onChunk,
+				getTargetSession: () => target,
+				runner: {
+					start: (spawn, observer) => {
+						runnerEntered = true;
+						return opts.runner.start(spawn, observer);
+					},
+					stop: (id) => opts.runner.stop(id),
+				},
+			});
+		} catch (error) {
+			if (runnerEntered || terminalDelivered) throw error;
+			// Provider/config preparation also precedes the service's supervised spawn block.
+			// No runner invocation means there cannot be a native child to wait for.
+			activeConsults.delete(request.requestId);
+			captureException(error, { operation: 'crossAgent:prepare', requestId: request.requestId });
+			if (!runnerEntered) opts.onNotStarted?.();
+			opts.onChunk({
+				requestId: request.requestId,
+				sourceSessionId: request.sourceSessionId,
+				sourceTabId: request.sourceTabId,
+				targetSessionId: request.targetSessionId,
+				targetTabId: request.targetTabId,
+				targetAgentName: target?.name ?? request.targetSessionId,
+				targetToolType: target?.toolType ?? 'claude-code',
+				chunk: '',
+				done: true,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+
+	async function startPrepared(
+		request: CrossAgentRequest,
+		opts: ConsultStartOptions
+	): Promise<void> {
 		const { runner, sshStore, getTargetSession, onChunk } = opts;
 		const writable = opts.writable ?? false;
 
@@ -403,6 +461,7 @@ export function createConsultService() {
 			sessionCustomEffort: target.customEffort,
 			sessionCustomArgs: target.customArgs,
 			sessionCustomEnvVars: target.customEnvVars,
+			sessionCyberAccessProgram: target.cyberAccessProgram,
 		});
 
 		const sessionId = `${CROSS_AGENT_SESSION_PREFIX}${request.requestId}`;
@@ -428,11 +487,11 @@ export function createConsultService() {
 			onSessionId: (agentSessionId) => {
 				if (agentSessionId) capturedAgentSessionId = agentSessionId;
 			},
-			onEnd: ({ exitCode, readText }) => {
+			onEnd: ({ exitCode, readText, error }) => {
 				if (settled) return;
 				settled = true;
 				release();
-				const code = exitCode ?? -1;
+				const code = (error && exitCode === 0 ? 1 : exitCode) ?? -1;
 				try {
 					const text = readText().trim();
 					// Only forward a captured provider session id on a SUCCESSFUL consult, so the
@@ -452,7 +511,7 @@ export function createConsultService() {
 							baseChunk({
 								chunk: text,
 								done: true,
-								error: consultExitError(target, code, text),
+								error: error || consultExitError(target, code, text),
 							})
 						);
 					} else if (text) {
@@ -566,6 +625,8 @@ export function createConsultService() {
 			...buildConsultChainEnv(targetChain),
 		};
 		try {
+			const appendSystemPrompt = await opts.getSystemPrompt?.(target, targetChain);
+			if (settled) return;
 			const spawnResult = await runner.start(
 				{
 					processId: sessionId,
@@ -587,23 +648,21 @@ export function createConsultService() {
 					// Background/orchestrated caller: maestro-p otherwise applies its own 300s idle
 					// default and kills a still-working consult long before our budget.
 					maxWaitSeconds: Math.ceil(CROSS_AGENT_IDLE_TIMEOUT_MS / 1000),
-					// The consult runs in the target agent's own cwd, so a TUI target may
-					// accept claude's folder-trust prompt there (#1872).
-					acceptWorkspaceTrust: true,
 					debugLabel: `cross-agent:${target.name}`,
 					// The consulted agent is a real Maestro agent: it answers with the same
 					// system prompt its own tabs carry. A resumed consult skips re-embedding
 					// for agents without the native flag (already in that transcript).
-					appendSystemPrompt: await opts.getSystemPrompt?.(target, targetChain),
+					appendSystemPrompt,
 					isResume: !!resumeAgentSessionId && !!agent.resumeArgs,
+					ownerAgentId: request.targetSessionId,
+					launchFeature: 'consult',
 				},
 				observer
 			);
-			// The spawners CATCH their own failures and return `{ pid: -1, success: false }` rather
-			// than throwing. Such a process emits no end, so without this check the only thing that
-			// ever fires is the timeout - the user waits the full budget for a process that never
-			// existed.
-			if (!spawnResult.success) {
+			// Only a definite nonstart releases ownership here. A lost acknowledgement after the
+			// native boundary may have left a live child: keep Stop, silence/hard budgets and the
+			// observer until authentic terminal evidence arrives. Never infer success or resend.
+			if (!spawnResult.success && !spawnResult.unknown) {
 				if (!settled) {
 					settled = true;
 					release();
@@ -622,11 +681,15 @@ export function createConsultService() {
 				}
 				return;
 			}
-			logger.info(`${LOG_CONTEXT} Dispatched to ${target.name}`, LOG_CONTEXT, {
-				requestId: request.requestId,
-				targetToolType: target.toolType,
-				transcriptEntries: request.transcript.length,
-			});
+			logger.info(
+				`${LOG_CONTEXT} ${spawnResult.unknown ? 'Supervising uncertain start of' : 'Dispatched to'} ${target.name}`,
+				LOG_CONTEXT,
+				{
+					requestId: request.requestId,
+					targetToolType: target.toolType,
+					transcriptEntries: request.transcript.length,
+				}
+			);
 		} catch (err) {
 			// Spawn failed - tear down the supervision and surface a single error chunk.
 			if (!settled) {

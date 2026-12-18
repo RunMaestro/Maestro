@@ -40,6 +40,7 @@ export { AgentDetector } from './detector';
 // ============ Path Prober ============
 export {
 	type BinaryDetectionResult,
+	type BinaryLookupAttempt,
 	getExpandedEnv,
 	checkCustomPath,
 	probeWindowsPaths,
@@ -58,6 +59,8 @@ export {
 	getOpenCodeConfigPaths,
 	getOpenCodeCommandDirs,
 	parseOpenCodeConfig,
+	stripJsonc,
+	withOpenCodeJsoncVariants,
 	extractModelsFromConfig,
 	discoverModelsFromLocalConfigs,
 } from './opencode-config';
@@ -84,6 +87,9 @@ export {
 	type SessionReadOptions,
 	type SessionOriginInfo,
 	type AgentSessionStorage,
+	type DeleteMessagePairOptions,
+	type DeleteMessagePairResult,
+	MESSAGE_NOT_IN_TRANSCRIPT,
 	registerSessionStorage,
 	getSessionStorage,
 	hasSessionStorage,

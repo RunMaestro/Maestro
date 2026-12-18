@@ -1,0 +1,84 @@
+/**
+ * useCuePolicyNotifications - Non-intrusive toast/Notification Center alerts
+ * when Cue hits a runtime policy boundary while CueModal is closed.
+ *
+ * Mounts once in App.tsx (alongside `useCueBundleAgentSync`):
+ * - Never steals focus or opens a modal over the user's active terminal/chat.
+ * - Coalesces duplicate alerts per `(policyId, subscriptionName)` within 60s.
+ * - Emits a durable `ToastClickAction` (`open-surface` -> `cue` -> `safety` +
+ *   `escalationId`) that persists in Notification Center and survives reloads.
+ */
+
+import { useEffect, useRef } from 'react';
+import type { CuePendingEscalationSummary } from '../../../shared/cue/policy-contracts';
+import { useModalStore } from '../../stores/modalStore';
+import { notifyToast } from '../../stores/notificationStore';
+import { useSettingsStore } from '../../stores/settingsStore';
+
+const COALESCE_WINDOW_MS = 60_000;
+
+function isCueModalOpen(): boolean {
+	return useModalStore.getState().modals.get('cueModal')?.open === true;
+}
+
+export function useCuePolicyNotifications(): void {
+	const cueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
+	const recentAlertsRef = useRef<Map<string, number>>(new Map());
+
+	useEffect(() => {
+		if (!cueEnabled) return;
+		const policyApi = typeof window !== 'undefined' ? window.maestro?.cuePolicy : undefined;
+		const cueApi = typeof window !== 'undefined' ? window.maestro?.cue : undefined;
+		if (!policyApi?.onEscalationOpened && !cueApi?.onActivityUpdate) return;
+
+		const emitEscalationToast = (escalation: CuePendingEscalationSummary) => {
+			if (escalation.status !== 'pending') return;
+			// When CueModal is open, the sticky CueRuntimeAlertBanner handles it in-place.
+			if (isCueModalOpen()) return;
+
+			const dedupeKey = `${escalation.policyId}::${escalation.subscriptionName}`;
+			const now = Date.now();
+			const last = recentAlertsRef.current.get(dedupeKey);
+			if (last !== undefined && now - last < COALESCE_WINDOW_MS) {
+				return;
+			}
+			recentAlertsRef.current.set(dedupeKey, now);
+
+			// Prune stale coalesce keys to keep memory bounded
+			if (recentAlertsRef.current.size > 64) {
+				for (const [k, ts] of recentAlertsRef.current) {
+					if (now - ts >= COALESCE_WINDOW_MS) {
+						recentAlertsRef.current.delete(k);
+					}
+				}
+			}
+
+			const isElevated = escalation.tier >= 2;
+			notifyToast({
+				color: isElevated ? 'red' : 'yellow',
+				title: isElevated
+					? 'Cue blocked a high-risk trigger'
+					: `Cue guardrail paused "${escalation.subscriptionName}"`,
+				message: escalation.violation.message,
+				clickAction: {
+					kind: 'open-surface',
+					surface: 'cue',
+					tab: 'safety',
+					escalationId: escalation.escalationId,
+				},
+			});
+		};
+
+		const unsubOpened = policyApi?.onEscalationOpened?.(emitEscalationToast);
+		const unsubActivity = cueApi?.onActivityUpdate?.((payload) => {
+			if (payload?.type === 'policyEscalation') {
+				emitEscalationToast(payload.escalation);
+			}
+		});
+
+		return () => {
+			unsubOpened?.();
+			unsubActivity?.();
+		};
+	}, [cueEnabled]);
+}

@@ -27,7 +27,12 @@ import { readFilePreviewContent } from '../hooks/tabs/internal/filePreviewTabHel
 import { collectLeafTabRefs, resolveActiveTabRef } from '../utils/panelLayout';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
-import { loadResumableSession } from './resumableSession';
+import { hostedTargetOf } from './hostedTurns';
+import {
+	loadResumableSession,
+	matchesNativeSessionBinding,
+	resumeSelectionKey,
+} from './resumableSession';
 
 export type ReopenedTabContentResult = 'loaded' | 'skipped' | 'unavailable' | 'failed';
 
@@ -45,13 +50,24 @@ const keyOf = (sessionId: string, ref: UnifiedTabRef): string =>
 /** True when this tab is a reopened pointer still waiting for its content. */
 export function needsReopenedTabContent(session: Session, ref: UnifiedTabRef): boolean {
 	if (ref.type === 'ai') {
+		// A hosted agent's conversations live on its host, and the host's transcript fills its tabs
+		// (`hostedAgentSync`). An empty tab there is a host read not done yet (or failed), never a
+		// reopened pointer: a local resume finds nothing and would write a false "no longer has this
+		// conversation" note into the tab.
+		if (hostedTargetOf(session)) return false;
 		const tab = session.aiTabs?.find((item) => item.id === ref.id);
 		return !!tab && (tab.logs?.length ?? 0) === 0 && !!tab.agentSessionId;
 	}
 	if (ref.type === 'file') {
 		const tab = session.filePreviewTabs?.find((item) => item.id === ref.id);
 		return (
-			!!tab && tab.content === '' && tab.editContent === undefined && !tab.isLoading && !!tab.path
+			!!tab &&
+			tab.content === '' &&
+			tab.editContent === undefined &&
+			!tab.contentEvicted &&
+			!tab.isLoading &&
+			!tab.loadError &&
+			!!tab.path
 		);
 	}
 	return false;
@@ -71,7 +87,10 @@ async function loadAiTranscript(
 	const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(session);
 	if (!projectPathForSessions) return 'skipped';
 
+	const binding = tab.nativeSessionBinding;
+	const selectionKey = binding === undefined ? undefined : resumeSelectionKey(session);
 	const resumable = await loadResumableSession({
+		...(binding !== undefined ? { ownerAgentId: sessionId, nativeSessionBinding: binding } : {}),
 		toolType: tab.turnProvider ?? session.toolType,
 		projectRoot: projectPathForSessions,
 		sshRemoteId,
@@ -79,6 +98,17 @@ async function loadAiTranscript(
 		starred: tab.starred,
 		usageStats: tab.usageStats,
 	});
+	const current = findSession(sessionId);
+	if (
+		selectionKey !== undefined &&
+		(!current ||
+			resumeSelectionKey(current) !== selectionKey ||
+			!matchesNativeSessionBinding(
+				current.aiTabs.find((item) => item.id === tabId)?.nativeSessionBinding,
+				binding
+			))
+	)
+		return 'skipped';
 	const messages: LogEntry[] = resumable
 		? resumable.messages
 		: [
@@ -90,9 +120,14 @@ async function loadAiTranscript(
 				},
 			];
 	// The handleResumeSession guard: a tab that gained logs meanwhile keeps them.
-	updateAiTab(sessionId, tabId, (current) =>
-		current.logs.length > 0 ? current : { ...current, logs: messages }
-	);
+	// The closed-tab entry normally carries its own pins; the origin record's
+	// copy only fills in when it does not (an entry stored before pins existed).
+	const storedPins = resumable?.pinnedMessages ?? [];
+	updateAiTab(sessionId, tabId, (current) => {
+		if (current.logs.length > 0) return current;
+		const adoptPins = !current.pinnedMessages?.length && storedPins.length > 0;
+		return { ...current, logs: messages, ...(adoptPins ? { pinnedMessages: storedPins } : {}) };
+	});
 	return resumable ? 'loaded' : 'unavailable';
 }
 
@@ -107,7 +142,14 @@ async function loadFileContent(
 	updateFileTab(sessionId, tabId, (current) =>
 		current.content !== '' || current.editContent !== undefined
 			? current
-			: { ...current, content: disk.content, lastModified: disk.lastModified }
+			: {
+					...current,
+					content: disk.content,
+					lastModified: disk.lastModified,
+					contentEvicted: false,
+					isLoading: false,
+					loadError: undefined,
+				}
 	);
 	return 'loaded';
 }

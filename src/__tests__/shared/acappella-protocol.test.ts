@@ -59,6 +59,7 @@ const ALL_EVENT_TYPES: VoiceEventType[] = [
 	'tab-state',
 	'scope-change',
 	'listen-gate',
+	'listen-mode',
 	'agent-roster',
 	'send-state',
 ];

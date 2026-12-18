@@ -20,7 +20,8 @@ import {
 } from './maestro-lib/agents/providerSwap';
 import type { TranslationReport } from './maestro-lib/translation/types';
 import { isValidAgentId } from './agentIds';
-import type { RunOnTarget } from './local-models/run-on';
+import { formatRunOnSpec, parseRunOnTarget, type RunOnTarget } from './local-models/run-on';
+import type { StripTabType, TabStripVisibility } from './tabStripMembership';
 
 /** Safe inspection fields. Never expose environment values or parked native slots. */
 export interface TabProviderInspection {
@@ -53,6 +54,17 @@ export function inspectTabProvider(
 	};
 }
 
+/**
+ * A tab's OWN model source as one word (`provider` or `<source id>:<model>`),
+ * or null when it has none and follows its agent's. A stored value that cannot
+ * be read is reported as null too: the launch refuses it, so nothing runs on it.
+ */
+export function tabModelSourceSpec(runOn: unknown): string | null {
+	if (runOn === undefined || runOn === null) return null;
+	const parsed = parseRunOnTarget(runOn);
+	return parsed.ok ? formatRunOnSpec(parsed.target) : null;
+}
+
 export type TabConfigResult = TranslationReport & { tab?: TabProviderInspection };
 
 export interface DesktopTabEntry extends TabProviderInspection {
@@ -74,6 +86,25 @@ export interface DesktopTabEntry extends TabProviderInspection {
 	active: boolean;
 	/** Unread marker in the tab bar. */
 	hasUnread: boolean;
+	/**
+	 * True when the tab bar draws no chip for this tab (`isAiTabHidden`): a
+	 * consult tab, or any tab marked hidden. `session list` drops these unless
+	 * `--include-hidden` is passed; tab verbs still resolve them by ID.
+	 */
+	hidden: boolean;
+	/**
+	 * True when the agent's `unifiedTabOrder` holds an `ai` ref for this tab.
+	 * Raw data, not a visibility verdict: a tab tiled into a group has no ref of
+	 * its own but is still on screen inside the group chip.
+	 */
+	inTabOrder: boolean;
+	/**
+	 * Where the tab stands relative to the strip (`tabStripVisibility`):
+	 * `visible` draws a chip (standalone or inside a tiled group), `hidden` is
+	 * held out on purpose, `orphaned` has no slot at all (a close that did not
+	 * apply, #2008). Optional: absent means an older desktop.
+	 */
+	visibility?: TabStripVisibility;
 	/** Synopsize this tab's completions into History after each completion. */
 	saveToHistory: boolean;
 	/** Read-only / plan mode: the agent may not modify files. */
@@ -84,6 +115,84 @@ export interface DesktopTabEntry extends TabProviderInspection {
 	model: string | null;
 	/** Per-tab effort/reasoning override, or null to inherit the agent's effort. */
 	effort: string | null;
+	/**
+	 * The tab's own model source (`tabModelSourceSpec`): `provider`, `<source id>:<model>`,
+	 * or null to follow the agent's. Optional: absent means an older desktop.
+	 */
+	modelSource?: string | null;
 	/** Per-tab send-key override, or null to inherit the `enterToSendAI` setting. */
 	enterToSend: boolean | null;
+	/** Metadata for consumers that need to resolve project ownership and a baseline.
+	 * Optional so clients can detect an older desktop and fail closed. */
+	supervision?: {
+		cwd: string;
+		parentSessionId: string | null;
+		groupId?: string | null;
+		/** Parent chain from the same snapshot, including parents without open tabs. */
+		ancestors: Array<{
+			id: string;
+			cwd: string;
+			parentSessionId: string | null;
+			groupId?: string | null;
+			isPianola: boolean;
+			remote: boolean;
+		}>;
+		/** False for a missing, cyclic, or excessively deep parent chain. */
+		lineageComplete: boolean;
+		isPianola: boolean;
+		remote: boolean;
+		/** One pause signal only; other forms of parked work need separate checks. */
+		errorPaused: boolean;
+		/** Scope-only safety state. Absent on desktops predating scoped watches. */
+		paused?: boolean;
+		/** Live process/CLI evidence, independent of the persisted display state. */
+		busy?: boolean;
+		nativeQuestion?: import('./currentTurn').NativeQuestionRequest;
+		consult: boolean;
+		ephemeral: boolean;
+		/** False when the persisted tab has no available transcript snapshot. */
+		currentTurn?: Omit<import('./currentTurn').CurrentTurnRead, 'messages'>;
+		cursorAvailable: boolean;
+		cursor: { id: string; count: number; textLength: number } | null;
+	};
+}
+
+/** Complete local owner census, including owners with no open AI tabs. */
+export interface DesktopAgentEntry {
+	id: string;
+	cwd: string;
+	parentSessionId: string | null;
+	groupId?: string | null;
+	isPianola: boolean;
+	remote: boolean;
+}
+
+/** Versioned supervision contract; legacy tab-list callers still consume sessions. */
+export interface DesktopSessionsSnapshot {
+	supervisionVersion: 1;
+	complete: boolean;
+	capturedAt: number;
+	owners: DesktopAgentEntry[];
+	sessions: DesktopTabEntry[];
+	/** File, browser, and terminal tabs (`session list --type`). Absent from a desktop that predates it. */
+	tabs?: DesktopStripTabEntry[];
+}
+
+/**
+ * One open file, browser, or terminal tab, for `session list --type`. Kept apart
+ * from `DesktopTabEntry` (which `sessions` carries): those entries are AI
+ * conversations, and pollers that read `sessions` must never meet a terminal.
+ */
+export interface DesktopStripTabEntry {
+	tabId: string;
+	tabType: Exclude<StripTabType, 'ai'>;
+	agentId: string;
+	agentName: string;
+	/** Display name: the file name, the page title, or the terminal's name. */
+	name: string | null;
+	/** What the tab shows: the file path, the page URL, or the shell's directory. */
+	target: string | null;
+	/** True for the tab its agent has selected in that kind. */
+	active: boolean;
+	visibility: TabStripVisibility;
 }

@@ -2,11 +2,17 @@
  * useThinkingItems - narrow store subscription for the ThinkingStatusPill.
  *
  * PERF: Does not subscribe to the full `sessions` array reference. Uses
- * `useStoreWithEqualityFn` so MaestroConsoleInner / MainPanel are not
- * re-rendered on log streaming; only the leaf that paints the pill updates
- * when busy/orphan/token fields that the pill displays actually change.
+ * `useStoreWithEqualityFn` so MaestroConsoleInner / MainPanel / InputArea are not
+ * re-rendered on log streaming or token ticks; only the leaf that paints the pill
+ * updates when busy/orphan fields change, while `currentCycleTokens` is subscribed
+ * narrowly inside the rendered token readout / dropdown row.
+ *
+ * A hosted agent is its own Left Bar record, kept in step with its host
+ * (`startHostedAgentSync()`), so its busy tabs are listed here like any agent's,
+ * and Stop reaches the host through `interruptTurn()`.
  */
 
+import { useMemo } from 'react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import type { Session, ThinkingItem } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -21,8 +27,7 @@ function thinkingSessionEqual(a: Session, b: Session): boolean {
 		a.agentSessionId !== b.agentSessionId ||
 		a.state !== b.state ||
 		a.busySource !== b.busySource ||
-		a.thinkingStartTime !== b.thinkingStartTime ||
-		a.currentCycleTokens !== b.currentCycleTokens
+		a.thinkingStartTime !== b.thinkingStartTime
 	) {
 		return false;
 	}
@@ -96,5 +101,5 @@ export function useThinkingItems(ownsSession?: (sessionId: string) => boolean): 
 		(s) => s.sessions,
 		thinkingSessionsEquality
 	);
-	return buildThinkingItems(sessions, ownsSession);
+	return useMemo(() => buildThinkingItems(sessions, ownsSession), [sessions, ownsSession]);
 }

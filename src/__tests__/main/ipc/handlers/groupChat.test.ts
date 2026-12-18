@@ -5,8 +5,12 @@
  * moderator management, and participant management.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import { ipcMain, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { rm } from 'fs/promises';
 import {
 	registerGroupChatHandlers,
@@ -14,7 +18,6 @@ import {
 	groupChatEmitters,
 	isExpectedGroomingFailure,
 	resolveParticipantSshRemoteConfig,
-	resolveParticipantWorkspaceTrust,
 } from '../../../../main/ipc/handlers/groupChat';
 import {
 	resetGroupChatQueueForTests,
@@ -29,15 +32,18 @@ import type {
 import { GroomingAgentError } from '../../../../main/utils/context-groomer';
 import type { GroupChatMessage } from '../../../../main/group-chat/group-chat-log';
 import type { GroupChatHistoryEntry } from '../../../../shared/group-chat-types';
+import { MODERATOR_CANNOT_READ_IMAGES_REASON } from '../../../../shared/maestro-lib/groupchat/image-gate';
+
+// The queue writes a real `queue.json`. One fixed path let two checkouts running
+// the suite at once read each other's queue, and a failed run left its items
+// behind for the next one.
+const groupChatsDir = join(tmpdir(), `maestro-test-group-chats-${process.pid}`);
+afterAll(() => rmSync(groupChatsDir, { recursive: true, force: true }));
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock group-chat-storage
 vi.mock('../../../../main/group-chat/group-chat-storage', () => ({
@@ -52,7 +58,7 @@ vi.mock('../../../../main/group-chat/group-chat-storage', () => ({
 	clearGroupChatHistory: vi.fn(),
 	// Added when the execution queue moved into main: the queue resolves
 	// `queue.json` through this, and `stopAll` now pauses the queue.
-	getGroupChatDir: vi.fn((id: string) => `/tmp/maestro-test-group-chats/${id}`),
+	getGroupChatDir: vi.fn((id: string) => join(groupChatsDir, id)),
 	getGroupChatHistoryFilePath: vi.fn(),
 	updateParticipant: vi.fn(),
 }));
@@ -63,7 +69,7 @@ vi.mock('../../../../main/utils/context-groomer', async (importOriginal) => ({
 	groomContext: vi.fn(),
 }));
 
-// The Local Models router answers `use-utility-agent` (the default assignment)
+// The Local Models router answers `use-provider` (the default assignment)
 // unless a test says otherwise.
 vi.mock('../../../../main/local-models/task-router', () => ({
 	runLocalTask: vi.fn(),
@@ -71,6 +77,7 @@ vi.mock('../../../../main/local-models/task-router', () => ({
 
 vi.mock('../../../../main/prompt-manager', () => ({
 	getPrompt: vi.fn((id: string) => `mock prompt for ${id}`),
+	waitForPromptsReady: vi.fn(async () => {}),
 }));
 
 // Mock group-chat-log
@@ -107,21 +114,17 @@ vi.mock('../../../../main/group-chat/group-chat-router', () => ({
 	markParticipantResponded: vi.fn(),
 	spawnModeratorSynthesis: vi.fn(),
 	steerRunningRound: vi.fn(),
+	forgetWorkflow: vi.fn().mockResolvedValue(undefined),
+	noteWorkflowParticipantRemoved: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock('../../../../main/group-chat/group-chat-workflow', () => ({
+	runDesktopGroupChatWorkflowAction: vi.fn().mockResolvedValue({ ok: true, run: null }),
 }));
 
 // Mock agent-detector
 vi.mock('../../../../main/agent-detector', () => ({
 	AgentDetector: vi.fn(),
-}));
-
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
 }));
 
 // Mock the web-desktop bridge fan-out so we can assert push events reach web
@@ -133,13 +136,13 @@ vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 // Mock the main-process stores. Only the sessions store matters here: it is what
 // resolveParticipantSshRemoteConfig reads to recover a participant's SSH config.
 const mockStoredSessions: Record<string, unknown>[] = [];
-const mockUtilitySettings = new Map<string, unknown>();
+const mockSettingsValues = new Map<string, unknown>();
 vi.mock('../../../../main/stores', () => ({
 	getSessionsStore: () => ({
 		get: () => mockStoredSessions,
 	}),
 	getSettingsStore: () => ({
-		get: (key: string) => mockUtilitySettings.get(key),
+		get: (key: string) => mockSettingsValues.get(key),
 	}),
 	getAgentConfigsStore: () => ({
 		get: () => ({ codex: { customEnvVars: { CODEX_CONFIG: 'utility' } } }),
@@ -152,13 +155,15 @@ import * as groupChatLog from '../../../../main/group-chat/group-chat-log';
 import * as groupChatModerator from '../../../../main/group-chat/group-chat-moderator';
 import * as groupChatAgent from '../../../../main/group-chat/group-chat-agent';
 import * as groupChatRouter from '../../../../main/group-chat/group-chat-router';
+import { runDesktopGroupChatWorkflowAction } from '../../../../main/group-chat/group-chat-workflow';
 import { broadcastBridgeEvent } from '../../../../main/web-server/handlers/bridgeHandlers';
 import { groomContext } from '../../../../main/utils/context-groomer';
 import { runLocalTask } from '../../../../main/local-models/task-router';
 import { resetLocalTaskNotices } from '../../../../main/local-models/task-notices';
 
 describe('groupChat IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: BrowserWindow;
 	let mockProcessManager: {
 		spawn: ReturnType<typeof vi.fn>;
@@ -170,13 +175,8 @@ describe('groupChat IPC handlers', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		mockUtilitySettings.clear();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		mockSettingsValues.clear();
+		ipc.clear();
 
 		// Setup mock main window
 		mockMainWindow = {
@@ -210,7 +210,7 @@ describe('groupChat IPC handlers', () => {
 		// or one test's items and armed drains leak into the next.
 		resetGroupChatQueueForTests();
 
-		vi.mocked(runLocalTask).mockResolvedValue({ status: 'use-utility-agent' });
+		vi.mocked(runLocalTask).mockResolvedValue({ status: 'use-provider' });
 		resetLocalTaskNotices();
 
 		// Register handlers
@@ -247,6 +247,9 @@ describe('groupChat IPC handlers', () => {
 				'groupChat:queueReorder',
 				'groupChat:queueResume',
 				'groupChat:queueSteer',
+				'groupChat:steerNew',
+				'groupChat:queueEdit',
+				'groupChat:workflowAction',
 				'groupChat:stopModerator',
 				'groupChat:stopAll',
 				'groupChat:reportAutoRunComplete',
@@ -498,6 +501,7 @@ describe('groupChat IPC handlers', () => {
 				mockProcessManager
 			);
 			expect(groupChatRouter.clearPendingParticipants).toHaveBeenCalledWith('gc-delete');
+			expect(groupChatRouter.forgetWorkflow).toHaveBeenCalledWith('gc-delete');
 			expect(groupChatStorage.deleteGroupChat).toHaveBeenCalledWith('gc-delete');
 			expect(result).toBe(true);
 		});
@@ -524,6 +528,21 @@ describe('groupChat IPC handlers', () => {
 				undefined
 			);
 			expect(result).toBe(true);
+		});
+	});
+
+	describe('groupChat:workflowAction', () => {
+		it('runs a known action through the shared desktop workflow function', async () => {
+			const result = await handlers.get('groupChat:workflowAction')!({} as any, 'gc-1', 'approve');
+			expect(runDesktopGroupChatWorkflowAction).toHaveBeenCalledWith('gc-1', 'approve');
+			expect(result).toEqual({ ok: true, run: null });
+		});
+
+		it('refuses an unknown action', async () => {
+			await expect(
+				handlers.get('groupChat:workflowAction')!({} as any, 'gc-1', 'delete')
+			).rejects.toThrow('Unknown workflow action');
+			expect(runDesktopGroupChatWorkflowAction).not.toHaveBeenCalled();
 		});
 	});
 
@@ -818,6 +837,125 @@ describe('groupChat IPC handlers', () => {
 				mockAgentDetector,
 				true,
 				undefined
+			);
+		});
+
+		const chatWithModerator = (id: string, moderatorAgentId: string): GroupChat => ({
+			id,
+			name: 'Image gate chat',
+			createdAt: Date.now(),
+			updatedAt: Date.now(),
+			moderatorAgentId,
+			moderatorSessionId: '',
+			participants: [],
+			logPath: `/tmp/${id}.log`,
+			imagesDir: `/tmp/${id}-images`,
+		});
+
+		it('routes images when the moderator can read them', async () => {
+			vi.mocked(groupChatStorage.loadGroupChat).mockResolvedValue(
+				chatWithModerator('gc-img-ok', 'claude-code')
+			);
+			vi.mocked(groupChatRouter.routeUserMessage).mockResolvedValue(undefined);
+
+			await handlers.get('groupChat:sendToModerator')!(
+				{} as any,
+				'gc-img-ok',
+				'look at this',
+				['/images/a.png'],
+				false
+			);
+
+			expect(groupChatRouter.routeUserMessage).toHaveBeenCalledWith(
+				'gc-img-ok',
+				'look at this',
+				mockProcessManager,
+				mockAgentDetector,
+				false,
+				['/images/a.png']
+			);
+		});
+
+		it('refuses images from a known text-only moderator before routing them', async () => {
+			vi.mocked(groupChatStorage.loadGroupChat).mockResolvedValue(
+				chatWithModerator('gc-img-no', 'terminal')
+			);
+
+			await expect(
+				handlers.get('groupChat:sendToModerator')!(
+					{} as any,
+					'gc-img-no',
+					'look',
+					['/images/a.png'],
+					false
+				)
+			).rejects.toThrow(MODERATOR_CANNOT_READ_IMAGES_REASON);
+			expect(groupChatRouter.routeUserMessage).not.toHaveBeenCalled();
+		});
+
+		it('ignores a custom binary when reading the provider capability', async () => {
+			vi.mocked(groupChatStorage.loadGroupChat).mockResolvedValue({
+				...chatWithModerator('gc-img-custom', 'terminal'),
+				moderatorConfig: { customPath: '/custom/claude' },
+			});
+
+			await expect(
+				handlers.get('groupChat:sendToModerator')!(
+					{} as any,
+					'gc-img-custom',
+					'look',
+					['/images/a.png'],
+					false
+				)
+			).rejects.toThrow(MODERATOR_CANNOT_READ_IMAGES_REASON);
+			expect(groupChatRouter.routeUserMessage).not.toHaveBeenCalled();
+		});
+
+		it('never gates a text-only message, even from a text-only moderator', async () => {
+			vi.mocked(groupChatStorage.loadGroupChat).mockResolvedValue(
+				chatWithModerator('gc-text-only', 'terminal')
+			);
+			vi.mocked(groupChatRouter.routeUserMessage).mockResolvedValue(undefined);
+
+			await handlers.get('groupChat:sendToModerator')!(
+				{} as any,
+				'gc-text-only',
+				'just text',
+				undefined,
+				false
+			);
+
+			expect(groupChatRouter.routeUserMessage).toHaveBeenCalledWith(
+				'gc-text-only',
+				'just text',
+				mockProcessManager,
+				mockAgentDetector,
+				false,
+				undefined
+			);
+		});
+
+		it('allows images when the moderator provider is unknown', async () => {
+			vi.mocked(groupChatStorage.loadGroupChat).mockResolvedValue(
+				chatWithModerator('gc-img-unknown', 'not-a-provider')
+			);
+			vi.mocked(groupChatRouter.routeUserMessage).mockResolvedValue(undefined);
+
+			await handlers.get('groupChat:sendToModerator')!(
+				{} as any,
+				'gc-img-unknown',
+				'look',
+				['/images/a.png'],
+				false
+			);
+
+			expect(groupChatRouter.routeUserMessage).toHaveBeenCalledWith(
+				'gc-img-unknown',
+				'look',
+				mockProcessManager,
+				mockAgentDetector,
+				false,
+				['/images/a.png']
 			);
 		});
 
@@ -1490,7 +1628,7 @@ describe('groupChat IPC handlers', () => {
 			} as never);
 		});
 
-		it('keeps the agent turn for use-utility-agent, resuming the provider session', async () => {
+		it('keeps the agent turn for use-provider, resuming the provider session', async () => {
 			await reset();
 
 			expect(groomContext).toHaveBeenCalledWith(
@@ -1505,29 +1643,83 @@ describe('groupChat IPC handlers', () => {
 		});
 
 		it.each([
-			{ utilityAgentId: null, cwd: '/proj', agentType: 'claude-code', trusted: true },
-			{ utilityAgentId: null, cwd: '/elsewhere', agentType: 'claude-code', trusted: false },
-			{ utilityAgentId: 'codex', cwd: '/proj', agentType: 'codex', trusted: true },
-			{ utilityAgentId: 'codex', cwd: '/elsewhere', agentType: 'codex', trusted: false },
+			{ mappedAgentId: undefined, agentType: 'claude-code' },
+			{ mappedAgentId: 'codex', agentType: 'codex' },
 		])(
-			'bounds folder trust to the participant directory with $utilityAgentId at $cwd',
-			async ({ utilityAgentId, cwd, agentType, trusted }) => {
+			'runs the summary on the Agent model provider with $mappedAgentId',
+			async ({ mappedAgentId, agentType }) => {
 				mockStoredSessions.push({ id: 'backend', name: 'Backend', cwd: '/proj' });
-				mockUtilitySettings.set('utilityAgentId', utilityAgentId);
+				// Summaries follow the Agent model by default.
+				mockSettingsValues.set('modelMap', {
+					agent: { type: 'provider', agentId: mappedAgentId },
+					housekeeping: { type: 'provider' },
+				});
 
-				await handlers.get('groupChat:resetParticipantContext')!({} as any, 'gc-1', 'Backend', cwd);
+				await handlers.get('groupChat:resetParticipantContext')!(
+					{} as any,
+					'gc-1',
+					'Backend',
+					'/proj'
+				);
 
 				expect(groomContext).toHaveBeenCalledWith(
-					expect.objectContaining({ agentType, acceptWorkspaceTrust: trusted }),
+					expect.objectContaining({ agentType }),
 					mockProcessManager,
 					mockAgentDetector
 				);
 			}
 		);
 
-		it('summarizes on the utility provider with chat history and no participant native session', async () => {
-			mockUtilitySettings.set('utilityAgentId', 'codex');
-			mockUtilitySettings.set('utilityModelId', 'gpt-model');
+		it('reads the old Utility provider keys as the Housekeeping model, which a summary follows only when pointed at it', async () => {
+			mockSettingsValues.set('utilityAgentId', 'codex');
+			mockSettingsValues.set('utilityModelId', 'gpt-model');
+			mockSettingsValues.set('localModelAssignments', {
+				'tab-summary': { type: 'housekeeping-model' },
+			});
+			await reset();
+			expect(groomContext).toHaveBeenCalledWith(
+				expect.objectContaining({ agentType: 'codex', sessionCustomModel: 'gpt-model' }),
+				mockProcessManager,
+				mockAgentDetector
+			);
+		});
+
+		it('keeps the participant provider for a summary on its default Agent model when only the old keys exist', async () => {
+			mockSettingsValues.set('utilityAgentId', 'codex');
+			mockSettingsValues.set('utilityModelId', 'gpt-model');
+			await reset();
+			expect(groomContext).toHaveBeenCalledWith(
+				expect.objectContaining({
+					agentType: 'claude-code',
+					agentSessionId: 'provider-session-1',
+				}),
+				mockProcessManager,
+				mockAgentDetector
+			);
+		});
+
+		it('summarizes on the Agent model by default', async () => {
+			mockSettingsValues.set('modelMap', {
+				agent: { type: 'provider', agentId: 'codex', modelId: 'big-model' },
+				housekeeping: { type: 'provider', agentId: 'opencode' },
+			});
+			await reset();
+			expect(groomContext).toHaveBeenCalledWith(
+				expect.objectContaining({
+					agentType: 'codex',
+					agentSessionId: undefined,
+					sessionCustomModel: 'big-model',
+				}),
+				mockProcessManager,
+				mockAgentDetector
+			);
+		});
+
+		it('summarizes on the mapped provider with chat history and no participant native session', async () => {
+			mockSettingsValues.set('modelMap', {
+				agent: { type: 'provider', agentId: 'codex', modelId: 'gpt-model' },
+				housekeeping: { type: 'provider' },
+			});
 			await reset();
 			expect(groomContext).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -1676,6 +1868,42 @@ describe('groupChat IPC handlers', () => {
 			expect(queue.items).toHaveLength(0);
 		});
 
+		it('edits a queued item through groupChat:queueEdit', async () => {
+			const chatId = freshChatId('edit');
+			await queueWhileBusy(chatId, 'edit-item', 'first draft');
+
+			const result = (await handlers.get('groupChat:queueEdit')!({} as never, chatId, 'edit-item', {
+				text: 'second draft',
+			})) as { outcome: string; state: { items: Array<{ text: string }> } };
+
+			expect(result.outcome).toBe('saved');
+			expect(result.state.items[0].text).toBe('second draft');
+		});
+
+		it('steers new text through groupChat:steerNew without queueing it', async () => {
+			const chatId = freshChatId('new');
+			(mockProcessManager as Record<string, unknown>).steer = vi.fn();
+			vi.mocked(groupChatRouter.steerRunningRound).mockResolvedValue({
+				outcome: 'delivered',
+				verdict: 'delivered',
+				targets: ['Moderator'],
+			});
+			groupChatEmitters.emitStateChange?.(chatId, 'moderator-thinking');
+
+			const result = await handlers.get('groupChat:steerNew')!({} as never, chatId, 'typed', true);
+
+			expect(result).toMatchObject({ outcome: 'delivered' });
+			expect(groupChatRouter.steerRunningRound).toHaveBeenCalledWith(
+				chatId,
+				{ text: 'typed', readOnly: true },
+				expect.objectContaining({ steer: expect.any(Function) })
+			);
+			const queue = (await handlers.get('groupChat:getQueue')!({} as never, chatId)) as {
+				items: unknown[];
+			};
+			expect(queue.items).toHaveLength(0);
+		});
+
 		it('answers unavailable, and keeps the item, when the process manager cannot steer', async () => {
 			const chatId = freshChatId('unavailable');
 			await queueWhileBusy(chatId, 'kept-item', 'stay queued');
@@ -1689,6 +1917,97 @@ describe('groupChat IPC handlers', () => {
 			};
 			expect(queue.items).toEqual([expect.objectContaining({ id: 'kept-item' })]);
 			expect(queue.items[0].sending).toBeUndefined();
+		});
+	});
+
+	describe('P10: the image gate runs when a queued message is actually sent', () => {
+		const chatIds: string[] = [];
+		const freshChatId = (label: string) => {
+			const id = `gc-p10-${label}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+			chatIds.push(id);
+			return id;
+		};
+
+		const chatWithModerator = (id: string, moderatorAgentId: string): GroupChat => ({
+			id,
+			name: 'P10 chat',
+			createdAt: Date.now(),
+			updatedAt: Date.now(),
+			moderatorAgentId,
+			moderatorSessionId: '',
+			participants: [],
+			logPath: `/tmp/${id}.log`,
+			imagesDir: `/tmp/${id}-images`,
+		});
+
+		afterEach(async () => {
+			await waitForQueueSettledForTests();
+			for (const id of chatIds.splice(0)) {
+				await rm(groupChatStorage.getGroupChatDir(id), { recursive: true, force: true });
+			}
+		});
+
+		it('pauses a queued image message after a moderator switch and delivers the same images when the room can read them again', async () => {
+			const chatId = freshChatId('switch');
+			vi.mocked(groupChatStorage.loadGroupChat).mockResolvedValue(
+				chatWithModerator(chatId, 'claude-code')
+			);
+			vi.mocked(groupChatRouter.routeUserMessage).mockResolvedValue(undefined);
+
+			groupChatEmitters.emitStateChange?.(chatId, 'moderator-thinking');
+			await handlers.get('groupChat:submitMessage')!({} as never, chatId, {
+				id: 'p10-img',
+				timestamp: Date.now(),
+				text: 'look at this',
+				images: ['/images/a.png'],
+			});
+			expect(groupChatRouter.routeUserMessage).not.toHaveBeenCalled();
+
+			// The moderator changes while the item waits. The drain must ask the room
+			// it is about to hand the images to, not the room the item was queued under.
+			vi.mocked(groupChatStorage.loadGroupChat).mockResolvedValue(
+				chatWithModerator(chatId, 'terminal')
+			);
+			groupChatEmitters.emitStateChange?.(chatId, 'idle');
+			await waitForQueueSettledForTests();
+
+			const failed = (await handlers.get('groupChat:getQueue')!({} as never, chatId)) as {
+				items: Array<{ failed?: boolean; failureReason?: string }>;
+				paused: boolean;
+			};
+			expect(failed.paused).toBe(true);
+			expect(failed.items).toEqual([
+				expect.objectContaining({
+					failed: true,
+					failureReason: MODERATOR_CANNOT_READ_IMAGES_REASON,
+				}),
+			]);
+			expect(groupChatRouter.routeUserMessage).not.toHaveBeenCalled();
+
+			// A refusal is final for this attempt: idling again must not spin.
+			groupChatEmitters.emitStateChange?.(chatId, 'idle');
+			await waitForQueueSettledForTests();
+			expect(groupChatRouter.routeUserMessage).not.toHaveBeenCalled();
+
+			// Switching back makes the failed item deliverable again, images included.
+			vi.mocked(groupChatStorage.loadGroupChat).mockResolvedValue(
+				chatWithModerator(chatId, 'claude-code')
+			);
+			await handlers.get('groupChat:queueResume')!({} as never, chatId);
+			await waitForQueueSettledForTests();
+
+			expect(groupChatRouter.routeUserMessage).toHaveBeenCalledWith(
+				chatId,
+				'look at this',
+				mockProcessManager,
+				mockAgentDetector,
+				undefined,
+				['/images/a.png']
+			);
+			const after = (await handlers.get('groupChat:getQueue')!({} as never, chatId)) as {
+				items: unknown[];
+			};
+			expect(after.items).toHaveLength(0);
 		});
 	});
 });
@@ -1833,28 +2152,19 @@ describe('resolveParticipantSshRemoteConfig', () => {
 
 		expect(resolveParticipantSshRemoteConfig('Backend')).toBeUndefined();
 	});
-});
+	it('resolves a linked participant by GUID after its agent is renamed', () => {
+		mockStoredSessions.push(
+			{ id: 'other', name: 'Backend' },
+			{
+				id: 's1',
+				name: 'Backend (renamed)',
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+			}
+		);
 
-describe('resolveParticipantWorkspaceTrust', () => {
-	// The reset summary can be the first TUI spawn in the participant's folder,
-	// where claude's trust prompt defaults to "No, exit" (#1872).
-	beforeEach(() => {
-		mockStoredSessions.length = 0;
-	});
-
-	it("accepts trust in the source agent's own directory", () => {
-		mockStoredSessions.push({ id: 's1', name: 'Backend', cwd: '/projects/api' });
-
-		expect(resolveParticipantWorkspaceTrust('Backend', '/projects/api')).toBe(true);
-	});
-
-	it('refuses trust in any other directory', () => {
-		mockStoredSessions.push({ id: 's1', name: 'Backend', cwd: '/projects/api' });
-
-		expect(resolveParticipantWorkspaceTrust('Backend', '/Users/me')).toBe(false);
-	});
-
-	it('refuses trust when the source agent is gone', () => {
-		expect(resolveParticipantWorkspaceTrust('Backend', '/projects/api')).toBe(false);
+		expect(resolveParticipantSshRemoteConfig({ name: 'Backend', sourceSessionId: 's1' })).toEqual({
+			enabled: true,
+			remoteId: 'remote-1',
+		});
 	});
 });

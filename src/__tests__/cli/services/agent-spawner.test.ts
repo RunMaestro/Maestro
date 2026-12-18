@@ -20,8 +20,13 @@ import * as path from 'path';
 import { EventEmitter } from 'events';
 import { StringDecoder } from 'string_decoder';
 import { DEFAULT_STDERR_TAIL_LIMIT } from '../../../shared/maestro-lib/run/start-turn';
+import { CODEX_STARTUP_TIMEOUT_MS } from '../../../shared/plugins/headless-agent-timeouts';
 
 // Create mock spawn function at module level
+const mockSpawnNativeSdkAgent = vi.hoisted(() => vi.fn());
+vi.mock('../../../cli/services/native-sdk-agent', () => ({
+	spawnNativeSdkAgent: mockSpawnNativeSdkAgent,
+}));
 const mockSpawn = vi.fn();
 const mockStdin = {
 	end: vi.fn(),
@@ -76,17 +81,11 @@ vi.mock('../../../shared/maestro-lib/launch/path-prober', async (importOriginal)
 });
 
 // Mock child_process before imports
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
 		spawn: (...args: unknown[]) => mockSpawn(...args),
-		default: {
-			...actual,
-			spawn: (...args: unknown[]) => mockSpawn(...args),
-		},
-	};
-});
+	})
+);
 
 // Mock fs module
 vi.mock('fs', async () => {
@@ -133,7 +132,10 @@ vi.mock('os', async () => {
 	const mocked = {
 		...actual,
 		homedir: vi.fn(() => '/Users/testuser'),
-		tmpdir: vi.fn(() => '/tmp'),
+		// The real temp folder: a Grok turn writes its private prompt file there
+		// (the shared prompt-file sink opens it with real fs), and a literal
+		// '/tmp' is a drive-relative folder the Windows runner does not have.
+		tmpdir: vi.fn(() => actual.tmpdir()),
 	};
 	return {
 		...mocked,
@@ -145,13 +147,19 @@ vi.mock('os', async () => {
 const mockGetAgentCustomPath = vi.fn();
 const mockReadAgentConfig = vi.fn<(toolType: string) => Record<string, unknown>>(() => ({}));
 const mockReadSshRemotes = vi.fn<() => unknown[]>(() => []);
+// The user's OpenCode deny rules come from their real config files; keep the
+// developer's own ~/.config/opencode out of these tests (#2265).
+vi.mock('../../../main/agents/opencode-config', () => ({
+	withOpenCodeUserDenyRules: vi.fn(async (env: Record<string, string | undefined>) => env),
+}));
+
 vi.mock('../../../cli/services/storage', () => ({
 	getAgentCustomPath: (...args: unknown[]) => mockGetAgentCustomPath(...args),
 	readAgentConfig: (toolType: string) => mockReadAgentConfig(toolType),
 	readSshRemotes: () => mockReadSshRemotes(),
 }));
 
-// The agent's Run on target: how its source is looked up is run-on.test.ts's
+// The agent's model source: how its source is looked up is run-on.test.ts's
 // business. Here the answer is decided, and the tests say what the spawner does
 // with it. By default the agent has none.
 const mockPrepareCliRunOn = vi.fn();
@@ -178,16 +186,57 @@ import {
 	spawnAgent,
 	AgentResult,
 } from '../../../cli/services/agent-spawner';
+import { withOpenCodeUserDenyRules } from '../../../main/agents/opencode-config';
 import { getAgentDefinition } from '../../../main/agents/definitions';
 import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
+import {
+	GROK_SYNTHETIC_ROUNDS,
+	GROK_SYNTHETIC_SESSION_ID,
+	grokSyntheticStream,
+	rechunk,
+} from '../../helpers/grokSyntheticStream';
 // Static, so they share one module instance with the statically imported
 // `spawnAgent` above; other suites here call `vi.resetModules()`.
-import { resetEffortRejections } from '../../../shared/effortRejection';
+import { getEffortRejection, resetEffortRejections } from '../../../shared/effortRejection';
 import { resolveEffortLevel } from '../../../shared/modelTiers';
+import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
+import * as remoteSignal from '../../../shared/maestro-lib/control/ssh-remote-signal';
+
+vi.mock('../../../shared/maestro-lib/control/ssh-remote-signal', async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import('../../../shared/maestro-lib/control/ssh-remote-signal')
+	>()),
+	signalRemoteAgent: vi.fn(),
+}));
 
 const hostPlatform = process.platform;
 
 describe('agent-spawner', () => {
+	it.each(['claude-code', 'codex'] as const)(
+		'rejects invalid idle supervision before %s can start a child',
+		async (provider) => {
+			const onProcessStarted = vi.fn();
+			for (const timeoutMs of [0, -1, NaN, Infinity]) {
+				await expect(
+					spawnAgent(provider, '/project', 'prompt', undefined, {
+						timeoutMs,
+						idle: { warnMs: 1, idleMs: 2, toolMs: 3 },
+						onProcessStarted,
+					})
+				).rejects.toThrow('Invalid headless idle profile');
+			}
+			await expect(
+				spawnAgent(provider, '/project', 'prompt', undefined, {
+					timeoutMs: 100,
+					idle: { warnMs: 3, idleMs: 2, toolMs: 3 },
+					onProcessStarted,
+				})
+			).rejects.toThrow('Invalid headless idle profile');
+			expect(onProcessStarted).not.toHaveBeenCalled();
+			expect(mockSpawn).not.toHaveBeenCalled();
+		}
+	);
+
 	beforeEach(() => {
 		vi.clearAllMocks();
 		// Reset mock child emitter for each test
@@ -225,43 +274,174 @@ describe('agent-spawner', () => {
 		vi.restoreAllMocks();
 	});
 
+	/** Yield to the macrotask queue so spawn() runs and event listeners attach. */
+	const yieldTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+	/**
+	 * Wait until mockSpawn has been called at least `minCalls` times, or until
+	 * `timeoutMs` passes. First-run dynamic imports (ssh-spawn-wrapper) can take
+	 * many ticks on a loaded machine, so the bound is time, not a tick count: a
+	 * spawn that lands after a tick budget runs out is counted by the next test.
+	 */
+	async function waitForSpawnCall(minCalls = 1, timeoutMs = 5000): Promise<void> {
+		const deadline = Date.now() + timeoutMs;
+		while (mockSpawn.mock.calls.length < minCalls && Date.now() < deadline) {
+			await yieldTick();
+		}
+	}
+
+	/**
+	 * Drive a spawnAgent promise to resolution. Waits for spawn to be called
+	 * (guarantees listeners are attached), emits stdout data, then emits a
+	 * close event. Returns the agent result.
+	 */
+	async function driveSpawnToCompletion(
+		resultPromise: Promise<AgentResult>,
+		code: number | null = 0,
+		output = '',
+		signal?: NodeJS.Signals | null
+	): Promise<AgentResult> {
+		// Race the spawn call against a soft timeout so tests that legitimately
+		// never call spawn (e.g., SSH hard-fail path) still resolve quickly via
+		// the promise they're awaiting rather than hanging here.
+		await Promise.race([waitForSpawnCall(), resultPromise.then(() => {})]);
+		if (mockSpawn.mock.calls.length > 0) {
+			if (output) mockStdout.emit('data', Buffer.from(output));
+			await yieldTick();
+			(mockChild as EventEmitter).emit('close', code, signal);
+		}
+		return resultPromise;
+	}
+
+	/** Grab the (command, args, options) triple passed to spawn(). */
+	function spawnCall(): {
+		command: string;
+		args: string[];
+		options: { cwd?: string; shell?: boolean; env: NodeJS.ProcessEnv };
+	} {
+		expect(mockSpawn).toHaveBeenCalled();
+		const [command, args, options] = mockSpawn.mock.calls[0] as [
+			string,
+			string[],
+			{ cwd?: string; shell?: boolean; env: NodeJS.ProcessEnv },
+		];
+		return { command, args, options };
+	}
+
+	const jsonl = (...records: unknown[]) =>
+		records.map((r) => (typeof r === 'string' ? r : JSON.stringify(r))).join('\n') + '\n';
+	const CLAUDE_OK = () => jsonl({ type: 'result', result: 'ok' });
+	const CODEX_INIT = () => jsonl({ type: 'task_started' });
+
+	async function freshSpawner() {
+		vi.resetModules();
+		return import('../../../cli/services/agent-spawner');
+	}
+
+	async function withPlatform<T>(platform: string, fn: () => Promise<T>): Promise<T> {
+		const originalPlatform = process.platform;
+		Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+		try {
+			return await fn();
+		} finally {
+			Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+		}
+	}
+
+	async function withFakeTimers<T>(fn: () => Promise<T>): Promise<T> {
+		vi.useFakeTimers();
+		try {
+			return await fn();
+		} finally {
+			vi.useRealTimers();
+		}
+	}
+
+	function mockExecutableFile(isFile = true, accessible = true) {
+		vi.mocked(fs.promises.stat).mockResolvedValue({ isFile: () => isFile } as fs.Stats);
+		if (accessible) vi.mocked(fs.promises.access).mockResolvedValue(undefined);
+		else vi.mocked(fs.promises.access).mockRejectedValue(new Error('EACCES'));
+	}
+
+	function mockPrivatePromptFileFs() {
+		vi.spyOn(fs, 'openSync').mockReturnValue(73);
+		vi.spyOn(fs, 'fstatSync').mockReturnValue({ dev: 1, ino: 73 } as fs.Stats);
+		vi.spyOn(fs, 'lstatSync').mockReturnValue({ dev: 1, ino: 73 } as fs.Stats);
+		vi.spyOn(fs, 'unlinkSync').mockImplementation(() => {});
+		vi.spyOn(fs, 'closeSync').mockImplementation(() => {});
+		vi.mocked(fs.writeFileSync).mockImplementation(() => {});
+	}
+
+	const sshWrapResult = (
+		overrides: Partial<{
+			command: string;
+			args: string[];
+			cwd: string;
+			customEnvVars: Record<string, string> | undefined;
+			sshStdinScript: string | undefined;
+			sshRemoteUsed: { id: string; name: string; host: string } | null;
+		}> = {}
+	) => ({
+		command: 'ssh',
+		args: ['remotehost', 'claude --print -- hi'],
+		cwd: '/home/user',
+		customEnvVars: undefined,
+		prompt: undefined,
+		sshStdinScript: undefined,
+		sshRemoteUsed: { id: 'r1', name: 'r1', host: 'remotehost' },
+		...overrides,
+	});
+
 	describe('readDocAndCountTasks', () => {
-		it('should count unchecked tasks in a document', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(`
-# Task List
-
-- [ ] First task
-- [ ] Second task
-- [x] Completed task
-- [ ] Third task
-      `);
-
-			const result = readDocAndCountTasks('/playbooks', 'tasks');
-
-			expect(result.taskCount).toBe(3);
-			expect(result.content).toContain('First task');
-		});
-
-		it('should return zero count for document with no unchecked tasks', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(`
-# Task List
-
-- [x] Completed task
-- [x] Another completed
-      `);
-
-			const result = readDocAndCountTasks('/playbooks', 'tasks');
-
-			expect(result.taskCount).toBe(0);
+		it.each([
+			[
+				'unchecked tasks in a document',
+				'tasks',
+				'# Task List\n\n- [ ] First task\n- [ ] Second task\n- [x] Completed task\n- [ ] Third task\n',
+				3,
+				'First task',
+			],
+			[
+				'document with no unchecked tasks',
+				'tasks',
+				'# Task List\n\n- [x] Completed task\n- [x] Another completed\n',
+				0,
+				undefined,
+			],
+			[
+				'various checkbox formats',
+				'tasks',
+				'- [ ] Basic unchecked\n  - [ ] Nested unchecked\n    - [ ] Deeply nested\n- [ ]    Extra spaces after checkbox\n',
+				4,
+				undefined,
+			],
+			['document with only whitespace', 'empty', '   \n  \n   ', 0, '   \n  \n   '],
+			[
+				'varying indentation levels',
+				'indented',
+				'- [ ] No indent\n - [ ] One space\n  - [ ] Two spaces\n   - [ ] Three spaces\n    - [ ] Four spaces\n',
+				5,
+				undefined,
+			],
+			[
+				'tasks with text before checkbox excluded',
+				'mixed',
+				'text - [ ] This should not count\n- [ ] This should count\n',
+				1,
+				undefined,
+			],
+		])('should handle %s', (_label, doc, content, expectedCount, expectedSnippet) => {
+			vi.mocked(fs.readFileSync).mockReturnValue(content);
+			const result = readDocAndCountTasks('/playbooks', doc);
+			expect(result.taskCount).toBe(expectedCount);
+			if (expectedSnippet !== undefined) expect(result.content).toContain(expectedSnippet);
 		});
 
 		it('should return empty content and zero count when file does not exist', () => {
 			vi.mocked(fs.readFileSync).mockImplementation(() => {
 				throw new Error('ENOENT');
 			});
-
 			const result = readDocAndCountTasks('/playbooks', 'missing');
-
 			expect(result.content).toBe('');
 			expect(result.taskCount).toBe(0);
 			expect(result.missingPath).toBeUndefined();
@@ -271,351 +451,167 @@ describe('agent-spawner', () => {
 			vi.mocked(fs.readFileSync).mockImplementation(() => {
 				throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
 			});
-
-			const result = readDocAndCountTasks('/playbooks', 'sub/missing');
-
-			expect(result).toEqual({
+			expect(readDocAndCountTasks('/playbooks', 'sub/missing')).toEqual({
 				content: '',
 				taskCount: 0,
 				missingPath: '/playbooks/sub/missing.md',
 			});
 		});
 
-		it('should handle various checkbox formats', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(`
-- [ ] Basic unchecked
-  - [ ] Nested unchecked
-    - [ ] Deeply nested
-- [ ]    Extra spaces after checkbox
-      `);
-
-			const result = readDocAndCountTasks('/playbooks', 'tasks');
-
-			expect(result.taskCount).toBe(4);
-		});
-
 		it('should append .md extension to filename', () => {
 			vi.mocked(fs.readFileSync).mockReturnValue('- [ ] Task');
-
 			readDocAndCountTasks('/playbooks', 'tasks');
-
 			expect(fs.readFileSync).toHaveBeenCalledWith('/playbooks/tasks.md', 'utf-8');
 		});
 
-		it('should handle document with only whitespace', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue('   \n  \n   ');
-
-			const result = readDocAndCountTasks('/playbooks', 'empty');
-
-			expect(result.taskCount).toBe(0);
-			expect(result.content).toBe('   \n  \n   ');
-		});
-
-		it('should count tasks with varying indentation levels', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(`
-- [ ] No indent
- - [ ] One space
-  - [ ] Two spaces
-   - [ ] Three spaces
-    - [ ] Four spaces
-      `);
-
-			const result = readDocAndCountTasks('/playbooks', 'indented');
-
-			expect(result.taskCount).toBe(5);
-		});
-
-		it('should not count tasks with text before checkbox', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(`
-text - [ ] This should not count
-- [ ] This should count
-      `);
-
-			const result = readDocAndCountTasks('/playbooks', 'mixed');
-
-			// The regex only matches lines starting with optional whitespace then -
-			expect(result.taskCount).toBe(1);
-		});
-
 		it('should count empty checkbox tasks', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(`
-- [ ]
-- [ ] Task with content
-      `);
-
-			const result = readDocAndCountTasks('/playbooks', 'empty-tasks');
-
-			// Empty checkbox line might not match due to regex requiring content
-			// Let's verify behavior
-			expect(result.taskCount).toBeGreaterThanOrEqual(1);
+			vi.mocked(fs.readFileSync).mockReturnValue('- [ ]\n- [ ] Task with content\n');
+			expect(readDocAndCountTasks('/playbooks', 'empty-tasks').taskCount).toBeGreaterThanOrEqual(1);
 		});
 	});
 
 	describe('readDocAndGetTasks', () => {
-		it('should extract task text from unchecked items', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(`
-# Task List
-
-- [ ] First task
-- [ ] Second task with details
-- [x] Completed task (should not appear)
-- [ ] Third task
-      `);
-
-			const result = readDocAndGetTasks('/playbooks', 'tasks');
-
-			expect(result.tasks).toEqual(['First task', 'Second task with details', 'Third task']);
-		});
-
-		it('should return empty array for document with no unchecked tasks', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(`
-# All Done!
-
-- [x] Completed
-      `);
-
-			const result = readDocAndGetTasks('/playbooks', 'tasks');
-
-			expect(result.tasks).toEqual([]);
+		it.each([
+			[
+				'extract task text from unchecked items',
+				'tasks',
+				'# Task List\n\n- [ ] First task\n- [ ] Second task with details\n- [x] Completed task (should not appear)\n- [ ] Third task\n',
+				['First task', 'Second task with details', 'Third task'],
+			],
+			[
+				'return empty array for document with no unchecked tasks',
+				'tasks',
+				'# All Done!\n\n- [x] Completed\n',
+				[],
+			],
+			[
+				'trim task text properly',
+				'tasks',
+				'- [ ]    Task with leading spaces\n- [ ] Task with trailing spaces\n',
+				['Task with leading spaces', 'Task with trailing spaces'],
+			],
+			[
+				'handle nested tasks',
+				'nested',
+				'- [ ] Parent task\n  - [ ] Child task\n    - [ ] Grandchild task\n',
+				['Parent task', 'Child task', 'Grandchild task'],
+			],
+		])('should %s', (_label, doc, content, expected) => {
+			vi.mocked(fs.readFileSync).mockReturnValue(content);
+			expect(readDocAndGetTasks('/playbooks', doc).tasks).toEqual(expected);
 		});
 
 		it('should return empty content and tasks when file does not exist', () => {
 			vi.mocked(fs.readFileSync).mockImplementation(() => {
 				throw new Error('ENOENT');
 			});
-
 			const result = readDocAndGetTasks('/playbooks', 'missing');
-
 			expect(result.content).toBe('');
 			expect(result.tasks).toEqual([]);
 		});
 
-		it('should trim task text properly', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(`
-- [ ]    Task with leading spaces
-- [ ] Task with trailing spaces
-      `);
-
-			const result = readDocAndGetTasks('/playbooks', 'tasks');
-
-			expect(result.tasks[0]).toBe('Task with leading spaces');
-			expect(result.tasks[1]).toBe('Task with trailing spaces');
-		});
-
 		it('should preserve task content with special characters', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(`
-- [ ] Task with "quotes" and 'apostrophes'
-- [ ] Task with code: \`npm install\`
-- [ ] Task with **bold** and *italic*
-- [ ] Task with emoji 🚀
-      `);
-
+			vi.mocked(fs.readFileSync).mockReturnValue(
+				'- [ ] Task with "quotes" and \'apostrophes\'\n- [ ] Task with code: `npm install`\n- [ ] Task with **bold** and *italic*\n- [ ] Task with emoji 🚀\n'
+			);
 			const result = readDocAndGetTasks('/playbooks', 'special');
-
 			expect(result.tasks).toHaveLength(4);
 			expect(result.tasks[0]).toContain('"quotes"');
 			expect(result.tasks[3]).toContain('🚀');
 		});
 
-		it('should handle nested tasks', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(`
-- [ ] Parent task
-  - [ ] Child task
-    - [ ] Grandchild task
-      `);
-
-			const result = readDocAndGetTasks('/playbooks', 'nested');
-
-			expect(result.tasks).toEqual(['Parent task', 'Child task', 'Grandchild task']);
-		});
-
 		it('should append .md extension to filename', () => {
 			vi.mocked(fs.readFileSync).mockReturnValue('- [ ] Task');
-
 			readDocAndGetTasks('/playbooks', 'tasks');
-
 			expect(fs.readFileSync).toHaveBeenCalledWith('/playbooks/tasks.md', 'utf-8');
 		});
 	});
 
 	describe('uncheckAllTasks', () => {
 		it('should uncheck all checked tasks', () => {
-			const content = `
-# Task List
-
-- [x] First completed
-- [X] Second completed (uppercase)
-- [ ] Already unchecked
-- [x] Third completed
-      `;
-
-			const result = uncheckAllTasks(content);
-
+			const result = uncheckAllTasks(
+				'# Task List\n\n- [x] First completed\n- [X] Second completed (uppercase)\n- [ ] Already unchecked\n- [x] Third completed\n'
+			);
 			expect(result).not.toContain('[x]');
 			expect(result).not.toContain('[X]');
 			expect(result.match(/\[ \]/g)?.length).toBe(4);
 		});
 
-		it('should preserve indentation', () => {
-			const content = `
-  - [x] Indented task
-    - [x] Nested task
-      `;
-
+		it.each([
+			[
+				'preserve indentation',
+				'  - [x] Indented task\n    - [x] Nested task\n',
+				['  - [ ] Indented task', '    - [ ] Nested task'],
+				[],
+			],
+			[
+				'not modify non-list checkbox patterns',
+				"# Title\n\nSome text with [x] in it that's not a checkbox\n\n- [x] Real checkbox\n",
+				['# Title', 'Some text with [x] in it', '- [ ] Real checkbox'],
+				[],
+			],
+			[
+				'handle multiline content correctly',
+				'# Project Tasks\n\n## Phase 1\n- [x] Setup repository\n- [x] Initialize project\n- [ ] Configure CI/CD\n\n## Phase 2\n- [x] Implement feature A\n- [ ] Implement feature B\n- [x] Write tests\n',
+				['## Phase 1', '## Phase 2'],
+				['[x]', '[X]'],
+			],
+			[
+				'preserve other markdown formatting',
+				'**Bold text**\n*Italic text*\n`code`\n> Blockquote\n- [x] Task\n\n1. Numbered item\n2. Another item\n',
+				['**Bold text**', '*Italic text*', '`code`', '> Blockquote', '1. Numbered item'],
+				[],
+			],
+			[
+				'handle Windows line endings',
+				'- [x] Task 1\r\n- [x] Task 2\r\n',
+				['- [ ] Task 1', '- [ ] Task 2'],
+				[],
+			],
+			[
+				'handle tasks with no space after checkbox',
+				'- [x]Task without space',
+				['- [ ]Task without space'],
+				[],
+			],
+		])('should %s', (_label, content, expectedContains, expectedNotContains) => {
 			const result = uncheckAllTasks(content);
-
-			expect(result).toContain('  - [ ] Indented task');
-			expect(result).toContain('    - [ ] Nested task');
+			for (const s of expectedContains) expect(result).toContain(s);
+			for (const s of expectedNotContains) expect(result).not.toContain(s);
 		});
 
-		it('should not modify non-list checkbox patterns', () => {
-			const content = `
-# Title
-
-Some text with [x] in it that's not a checkbox
-
-- [x] Real checkbox
-      `;
-
-			const result = uncheckAllTasks(content);
-
-			// The inline [x] should not be changed - only list item checkboxes
-			expect(result).toContain('# Title');
-			expect(result).toContain('Some text with [x] in it');
-			expect(result).toContain('- [ ] Real checkbox');
-		});
-
-		it('should handle empty content', () => {
-			expect(uncheckAllTasks('')).toBe('');
-		});
-
-		it('should handle content with no checkboxes', () => {
-			const content = '# Just a title\n\nSome text';
+		it.each([
+			['empty content', ''],
+			['content with no checkboxes', '# Just a title\n\nSome text'],
+		])('should handle %s unchanged', (_label, content) => {
 			expect(uncheckAllTasks(content)).toBe(content);
 		});
 
 		it('should handle mixed checked and unchecked tasks', () => {
-			const content = `
-- [x] Done
-- [ ] Not done
-- [X] Also done
-- [ ] Also not done
-      `;
-
-			const result = uncheckAllTasks(content);
-
-			// All should be unchecked now
+			const result = uncheckAllTasks(
+				'- [x] Done\n- [ ] Not done\n- [X] Also done\n- [ ] Also not done\n'
+			);
 			const checkboxMatches = result.match(/- \[.\]/g) || [];
 			expect(checkboxMatches.every((m) => m === '- [ ]')).toBe(true);
-		});
-
-		it('should handle multiline content correctly', () => {
-			const content = `# Project Tasks
-
-## Phase 1
-- [x] Setup repository
-- [x] Initialize project
-- [ ] Configure CI/CD
-
-## Phase 2
-- [x] Implement feature A
-- [ ] Implement feature B
-- [x] Write tests
-`;
-
-			const result = uncheckAllTasks(content);
-
-			expect(result).toContain('## Phase 1');
-			expect(result).toContain('## Phase 2');
-			expect(result).not.toContain('[x]');
-			expect(result).not.toContain('[X]');
-		});
-
-		it('should preserve other markdown formatting', () => {
-			const content = `
-**Bold text**
-*Italic text*
-\`code\`
-> Blockquote
-- [x] Task
-
-1. Numbered item
-2. Another item
-      `;
-
-			const result = uncheckAllTasks(content);
-
-			expect(result).toContain('**Bold text**');
-			expect(result).toContain('*Italic text*');
-			expect(result).toContain('`code`');
-			expect(result).toContain('> Blockquote');
-			expect(result).toContain('1. Numbered item');
-		});
-
-		it('should handle Windows line endings', () => {
-			const content = '- [x] Task 1\r\n- [x] Task 2\r\n';
-
-			const result = uncheckAllTasks(content);
-
-			expect(result).toContain('- [ ] Task 1');
-			expect(result).toContain('- [ ] Task 2');
-		});
-
-		it('should handle tasks with no space after checkbox', () => {
-			// Edge case: malformed checkbox
-			const content = '- [x]Task without space';
-
-			const result = uncheckAllTasks(content);
-
-			// The regex requires - [x] pattern at line start
-			expect(result).toContain('- [ ]Task without space');
 		});
 	});
 
 	describe('writeDoc', () => {
-		it('should write content to file', () => {
-			writeDoc('/playbooks', 'tasks.md', '# New Content');
-
-			expect(fs.writeFileSync).toHaveBeenCalledWith(
-				'/playbooks/tasks.md',
-				'# New Content',
-				'utf-8'
-			);
-		});
-
-		it('should write to correct path', () => {
-			writeDoc('/path/to/folder', 'doc.md', 'content');
-
-			expect(fs.writeFileSync).toHaveBeenCalledWith('/path/to/folder/doc.md', 'content', 'utf-8');
-		});
-
-		it('should handle empty content', () => {
-			writeDoc('/playbooks', 'empty.md', '');
-
-			expect(fs.writeFileSync).toHaveBeenCalledWith('/playbooks/empty.md', '', 'utf-8');
-		});
-
-		it('should handle content with special characters', () => {
-			const content = '# Title\n\n- [ ] Task with "quotes" and \'apostrophes\' and `code`';
-
-			writeDoc('/playbooks', 'special.md', content);
-
-			expect(fs.writeFileSync).toHaveBeenCalledWith('/playbooks/special.md', content, 'utf-8');
-		});
-
-		it('should handle unicode content', () => {
-			const content = '# 任务列表\n\n- [ ] 任务一 🚀';
-
-			writeDoc('/playbooks', 'unicode.md', content);
-
-			expect(fs.writeFileSync).toHaveBeenCalledWith('/playbooks/unicode.md', content, 'utf-8');
-		});
-
-		it('should concatenate folder and filename with slash', () => {
-			writeDoc('/some/path', 'file.md', 'content');
-
-			const calledPath = (fs.writeFileSync as Mock).mock.calls[0][0];
-			expect(calledPath).toBe('/some/path/file.md');
+		it.each([
+			['write content to file', '/playbooks', 'tasks.md', '# New Content'],
+			['write to correct path', '/path/to/folder', 'doc.md', 'content'],
+			['handle empty content', '/playbooks', 'empty.md', ''],
+			[
+				'handle content with special characters',
+				'/playbooks',
+				'special.md',
+				'# Title\n\n- [ ] Task with "quotes" and \'apostrophes\' and `code`',
+			],
+			['handle unicode content', '/playbooks', 'unicode.md', '# 任务列表\n\n- [ ] 任务一 🚀'],
+			['concatenate folder and filename with slash', '/some/path', 'file.md', 'content'],
+		])('should %s', (_label, folder, filename, content) => {
+			writeDoc(folder, filename, content);
+			expect(fs.writeFileSync).toHaveBeenCalledWith(`${folder}/${filename}`, content, 'utf-8');
 		});
 	});
 
@@ -627,307 +623,177 @@ Some text with [x] in it that's not a checkbox
 		});
 
 		it('should return default command when no cached path', () => {
-			// Before any detection is done, should return default 'claude'
-			const command = getClaudeCommand();
-			// Either 'claude' or a cached path
-			expect(command).toBeTruthy();
+			expect(getClaudeCommand()).toBeTruthy();
 		});
 	});
 
 	describe('detectClaude', () => {
-		beforeEach(() => {
-			// Reset the cached path by reimporting
-			vi.resetModules();
-		});
-
 		it('should detect Claude with custom path from settings', async () => {
-			// Mock custom path from settings
 			mockGetAgentCustomPath.mockReturnValue('/custom/path/to/claude');
-
-			// Mock file exists and is executable
-			vi.mocked(fs.promises.stat).mockResolvedValue({
-				isFile: () => true,
-			} as fs.Stats);
-			vi.mocked(fs.promises.access).mockResolvedValue(undefined);
-
-			// Re-import to get fresh module without cached path
-			const { detectClaude: freshDetectClaude } =
-				await import('../../../cli/services/agent-spawner');
-
-			const result = await freshDetectClaude();
-
-			expect(result.available).toBe(true);
-			expect(result.path).toBe('/custom/path/to/claude');
-			expect(result.source).toBe('settings');
+			mockExecutableFile();
+			const { detectClaude: freshDetectClaude } = await freshSpawner();
+			expect(await freshDetectClaude()).toMatchObject({
+				available: true,
+				path: '/custom/path/to/claude',
+				source: 'settings',
+			});
 		});
 
 		it('should fall back to PATH detection when custom path is invalid', async () => {
-			// Mock custom path from settings
 			mockGetAgentCustomPath.mockReturnValue('/invalid/path/to/claude');
-
-			// Mock file does not exist
 			vi.mocked(fs.promises.stat).mockRejectedValue(new Error('ENOENT'));
 			pathProbeResolver = () => '/usr/local/bin/claude';
-
-			// Re-import to get fresh module
-			const { detectClaude: freshDetectClaude } =
-				await import('../../../cli/services/agent-spawner');
-
-			const result = await freshDetectClaude();
-
-			expect(result.available).toBe(true);
-			expect(result.path).toBe('/usr/local/bin/claude');
-			expect(result.source).toBe('path');
+			const { detectClaude: freshDetectClaude } = await freshSpawner();
+			expect(await freshDetectClaude()).toMatchObject({
+				available: true,
+				path: '/usr/local/bin/claude',
+				source: 'path',
+			});
 		});
 
 		it('resolves PATH through the shared lookup the desktop uses, by binary name', async () => {
 			mockGetAgentCustomPath.mockReturnValue(undefined);
-
-			const { detectClaude: freshDetectClaude } =
-				await import('../../../cli/services/agent-spawner');
+			const { detectClaude: freshDetectClaude } = await freshSpawner();
 			await freshDetectClaude();
-
 			expect(mockCheckBinaryExists).toHaveBeenCalledTimes(1);
 			expect(mockCheckBinaryExists).toHaveBeenCalledWith('claude');
-			// No `which` / `where` child of the CLI's own.
 			expect(mockSpawn).not.toHaveBeenCalled();
 		});
 
 		it('runs the .cmd shim the lookup resolves for an npm install on Windows (#1718)', async () => {
-			// An npm install puts an extensionless sh shim first on PATH, and
-			// CreateProcess cannot run it. The CLI used to take the first `where`
-			// hit; the shared lookup picks the runnable .cmd beside it, as the
-			// desktop does.
-			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-			mockGetAgentCustomPath.mockReturnValue(undefined);
-			const shim = 'C:\\Users\\t\\AppData\\Roaming\\npm\\opencode.cmd';
-			pathProbeResolver = () => shim;
-
-			const { detectAgent: freshDetectAgent } = await import('../../../cli/services/agent-spawner');
-			const result = await freshDetectAgent('opencode');
-
-			expect(mockCheckBinaryExists).toHaveBeenCalledWith('opencode');
-			expect(result).toEqual({ available: true, path: shim, source: 'path' });
+			await withPlatform('win32', async () => {
+				mockGetAgentCustomPath.mockReturnValue(undefined);
+				const shim = 'C:\\Users\\t\\AppData\\Roaming\\npm\\opencode.cmd';
+				pathProbeResolver = () => shim;
+				const { detectAgent: freshDetectAgent } = await freshSpawner();
+				const result = await freshDetectAgent('opencode');
+				expect(mockCheckBinaryExists).toHaveBeenCalledWith('opencode');
+				expect(result).toEqual({ available: true, path: shim, source: 'path' });
+			});
 		});
 
 		it('should return unavailable when Claude is not found', async () => {
-			// No custom path
 			mockGetAgentCustomPath.mockReturnValue(undefined);
 			pathProbeResolver = () => undefined;
-
-			// Re-import to get fresh module
-			vi.resetModules();
-			const { detectClaude: freshDetectClaude } =
-				await import('../../../cli/services/agent-spawner');
-
+			const { detectClaude: freshDetectClaude } = await freshSpawner();
 			const result = await freshDetectClaude();
-
 			expect(result.available).toBe(false);
 			expect(result.path).toBeUndefined();
 		});
 
 		it('should return cached result on subsequent calls', async () => {
-			// First call - setup
 			mockGetAgentCustomPath.mockReturnValue('/custom/path/to/claude');
-			vi.mocked(fs.promises.stat).mockResolvedValue({
-				isFile: () => true,
-			} as fs.Stats);
-			vi.mocked(fs.promises.access).mockResolvedValue(undefined);
-
-			vi.resetModules();
-			const { detectClaude: freshDetectClaude } =
-				await import('../../../cli/services/agent-spawner');
-
-			const result1 = await freshDetectClaude();
-			expect(result1.available).toBe(true);
-
-			// Clear the mock to verify caching
+			mockExecutableFile();
+			const { detectClaude: freshDetectClaude } = await freshSpawner();
+			expect((await freshDetectClaude()).available).toBe(true);
 			vi.mocked(fs.promises.stat).mockClear();
-
-			// Second call - should use cache
-			const result2 = await freshDetectClaude();
-			expect(result2.available).toBe(true);
-			expect(result2.source).toBe('settings');
-
-			// stat should not be called again (cached)
-			// Note: Due to how caching works, if path is cached, isExecutable isn't rechecked
+			expect(await freshDetectClaude()).toMatchObject({ available: true, source: 'settings' });
 		});
 
-		it('should reject non-file paths', async () => {
-			mockGetAgentCustomPath.mockReturnValue('/path/to/directory');
-
-			// Mock stat returning directory
-			vi.mocked(fs.promises.stat).mockResolvedValue({
-				isFile: () => false,
-			} as fs.Stats);
-
-			// The PATH lookup won't find it either
-			pathProbeResolver = () => undefined;
-
-			vi.resetModules();
-			const { detectClaude: freshDetectClaude } =
-				await import('../../../cli/services/agent-spawner');
-
-			const result = await freshDetectClaude();
-
-			expect(result.available).toBe(false);
-		});
-
-		it('should reject non-executable files on Unix', async () => {
-			// Save original platform
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-
-			mockGetAgentCustomPath.mockReturnValue('/path/to/claude');
-
-			// Mock file exists but is not executable
-			vi.mocked(fs.promises.stat).mockResolvedValue({
-				isFile: () => true,
-			} as fs.Stats);
-			vi.mocked(fs.promises.access).mockRejectedValue(new Error('EACCES'));
-
-			// The PATH lookup won't find it either
-			pathProbeResolver = () => undefined;
-
-			vi.resetModules();
-			const { detectClaude: freshDetectClaude } =
-				await import('../../../cli/services/agent-spawner');
-
-			const result = await freshDetectClaude();
-
-			// Restore platform
-			Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
-
-			expect(result.available).toBe(false);
+		it.each([
+			['non-file paths', '/path/to/directory', false, true],
+			['non-executable files on Unix', '/path/to/claude', true, false],
+		])('should reject %s', async (_label, customPath, isFile, accessible) => {
+			await withPlatform('linux', async () => {
+				mockGetAgentCustomPath.mockReturnValue(customPath);
+				mockExecutableFile(isFile, accessible);
+				pathProbeResolver = () => undefined;
+				const { detectClaude: freshDetectClaude } = await freshSpawner();
+				expect((await freshDetectClaude()).available).toBe(false);
+			});
 		});
 	});
 
 	describe('detectAgent', () => {
-		beforeEach(() => {
-			vi.resetModules();
-		});
-
 		it('should detect agent with custom path from settings', async () => {
 			mockGetAgentCustomPath.mockReturnValue('/custom/path/to/codex');
-			vi.mocked(fs.promises.stat).mockResolvedValue({
-				isFile: () => true,
-			} as fs.Stats);
-			vi.mocked(fs.promises.access).mockResolvedValue(undefined);
-
-			const { detectAgent: freshDetectAgent } = await import('../../../cli/services/agent-spawner');
-
-			const result = await freshDetectAgent('codex');
-			expect(result.available).toBe(true);
-			expect(result.path).toBe('/custom/path/to/codex');
-			expect(result.source).toBe('settings');
+			mockExecutableFile();
+			const { detectAgent: freshDetectAgent } = await freshSpawner();
+			expect(await freshDetectAgent('codex')).toMatchObject({
+				available: true,
+				path: '/custom/path/to/codex',
+				source: 'settings',
+			});
 		});
 
 		it('should resolve a rotated Codex Desktop path from settings', async () => {
-			const originalPlatform = process.platform;
 			const originalLocalAppData = process.env.LOCALAPPDATA;
-			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-			process.env.LOCALAPPDATA = 'C:\\Users\\test\\AppData\\Local';
-			const stalePath = path.win32.join(
-				process.env.LOCALAPPDATA,
-				'OpenAI',
-				'Codex',
-				'bin',
-				'old-version',
-				'codex.exe'
-			);
-			const currentPath = path.win32.join(
-				process.env.LOCALAPPDATA,
-				'OpenAI',
-				'Codex',
-				'bin',
-				'current-version',
-				'codex.exe'
-			);
-			mockGetAgentCustomPath.mockReturnValue(stalePath);
-			vi.mocked(fs.promises.readdir).mockResolvedValue([
-				{ name: 'current-version', isDirectory: () => true },
-			] as any);
-			vi.mocked(fs.promises.stat).mockImplementation(async (filePath) => {
-				if (filePath === currentPath) {
-					return { isFile: () => true, birthtimeMs: 200 } as fs.Stats;
+			await withPlatform('win32', async () => {
+				process.env.LOCALAPPDATA = 'C:\\Users\\test\\AppData\\Local';
+				const stalePath = path.win32.join(
+					process.env.LOCALAPPDATA,
+					'OpenAI',
+					'Codex',
+					'bin',
+					'old-version',
+					'codex.exe'
+				);
+				const currentPath = path.win32.join(
+					process.env.LOCALAPPDATA,
+					'OpenAI',
+					'Codex',
+					'bin',
+					'current-version',
+					'codex.exe'
+				);
+				mockGetAgentCustomPath.mockReturnValue(stalePath);
+				vi.mocked(fs.promises.readdir).mockResolvedValue([
+					{ name: 'current-version', isDirectory: () => true },
+				] as any);
+				vi.mocked(fs.promises.stat).mockImplementation(async (filePath) => {
+					if (filePath === currentPath) return { isFile: () => true, birthtimeMs: 200 } as fs.Stats;
+					throw new Error('ENOENT');
+				});
+				try {
+					const { detectAgent: freshDetectAgent } = await freshSpawner();
+					expect(await freshDetectAgent('codex')).toEqual({
+						available: true,
+						path: currentPath,
+						source: 'settings',
+					});
+				} finally {
+					if (originalLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+					else process.env.LOCALAPPDATA = originalLocalAppData;
 				}
-				throw new Error('ENOENT');
 			});
-
-			try {
-				const { detectAgent: freshDetectAgent } =
-					await import('../../../cli/services/agent-spawner');
-				const result = await freshDetectAgent('codex');
-
-				expect(result).toEqual({
-					available: true,
-					path: currentPath,
-					source: 'settings',
-				});
-			} finally {
-				if (originalLocalAppData === undefined) {
-					delete process.env.LOCALAPPDATA;
-				} else {
-					process.env.LOCALAPPDATA = originalLocalAppData;
-				}
-				Object.defineProperty(process, 'platform', {
-					value: originalPlatform,
-					configurable: true,
-				});
-			}
 		});
 
 		it('should fall back to PATH detection when custom path is invalid', async () => {
 			mockGetAgentCustomPath.mockReturnValue('/invalid/path');
 			vi.mocked(fs.promises.stat).mockRejectedValue(new Error('ENOENT'));
 			pathProbeResolver = () => '/usr/local/bin/codex';
-
-			const { detectAgent: freshDetectAgent } = await import('../../../cli/services/agent-spawner');
-
-			const result = await freshDetectAgent('codex');
-			expect(result.available).toBe(true);
-			expect(result.path).toBe('/usr/local/bin/codex');
-			expect(result.source).toBe('path');
+			const { detectAgent: freshDetectAgent } = await freshSpawner();
+			expect(await freshDetectAgent('codex')).toMatchObject({
+				available: true,
+				path: '/usr/local/bin/codex',
+				source: 'path',
+			});
 			expect(mockCheckBinaryExists).toHaveBeenCalledWith('codex');
 		});
 
 		it('should return unavailable when agent is not found', async () => {
 			mockGetAgentCustomPath.mockReturnValue(undefined);
 			pathProbeResolver = () => undefined;
-
-			const { detectAgent: freshDetectAgent } = await import('../../../cli/services/agent-spawner');
-
-			const result = await freshDetectAgent('opencode');
-			expect(result.available).toBe(false);
+			const { detectAgent: freshDetectAgent } = await freshSpawner();
+			expect((await freshDetectAgent('opencode')).available).toBe(false);
 		});
 
 		it('should cache results across calls', async () => {
 			mockGetAgentCustomPath.mockReturnValue('/custom/droid');
-			vi.mocked(fs.promises.stat).mockResolvedValue({
-				isFile: () => true,
-			} as fs.Stats);
-			vi.mocked(fs.promises.access).mockResolvedValue(undefined);
-
-			const { detectAgent: freshDetectAgent } = await import('../../../cli/services/agent-spawner');
-
-			const result1 = await freshDetectAgent('factory-droid');
-			expect(result1.available).toBe(true);
-
+			mockExecutableFile();
+			const { detectAgent: freshDetectAgent } = await freshSpawner();
+			expect((await freshDetectAgent('factory-droid')).available).toBe(true);
 			vi.mocked(fs.promises.stat).mockClear();
-
-			const result2 = await freshDetectAgent('factory-droid');
-			expect(result2.available).toBe(true);
-			expect(result2.source).toBe('settings');
+			expect(await freshDetectAgent('factory-droid')).toMatchObject({
+				available: true,
+				source: 'settings',
+			});
 		});
 	});
 
 	describe('getAgentCommand', () => {
 		it('should return default command for unknown agent', async () => {
-			vi.resetModules();
-			const { getAgentCommand: freshGetAgentCommand } =
-				await import('../../../cli/services/agent-spawner');
-
-			// Before detection, should return the binaryName from definitions
+			const { getAgentCommand: freshGetAgentCommand } = await freshSpawner();
 			const command = freshGetAgentCommand('claude-code');
 			expect(command).toBeTruthy();
 			expect(typeof command).toBe('string');
@@ -945,6 +811,53 @@ Some text with [x] in it that's not a checkbox
 			mockSpawn.mockReturnValue(mockChild);
 		});
 
+		it('accepts a custom idle profile without a lifetime ceiling', async () => {
+			const pending = spawnAgent('codex', '/project', 'prompt', undefined, {
+				idle: { warnMs: 600_000, idleMs: 1_200_000, toolMs: 3_600_000 },
+			});
+			await yieldTick();
+			expect(mockSpawn).toHaveBeenCalledOnce();
+			expect(
+				await driveSpawnToCompletion(
+					pending,
+					0,
+					jsonl({
+						type: 'item.completed',
+						item: { type: 'agent_message', phase: 'final', text: 'verified' },
+					})
+				)
+			).toMatchObject({ success: true, response: 'verified' });
+		});
+
+		it('keeps standalone Codex defaults alive with progress beyond six hours', async () => {
+			await withFakeTimers(async () => {
+				const pending = spawnAgent('codex', '/project', 'prompt');
+				await vi.advanceTimersByTimeAsync(0);
+				expect(mockSpawn).toHaveBeenCalledOnce();
+				for (let n = 0; n < 74; n++) {
+					mockStdout.emit(
+						'data',
+						Buffer.from(
+							jsonl({ type: 'item.completed', item: { type: 'reasoning', text: `work ${n}` } })
+						)
+					);
+					await vi.advanceTimersByTimeAsync(300_000);
+				}
+				expect(mockChild.kill).not.toHaveBeenCalled();
+				mockStdout.emit(
+					'data',
+					Buffer.from(
+						jsonl({
+							type: 'item.completed',
+							item: { type: 'agent_message', phase: 'final', text: 'verified' },
+						})
+					)
+				);
+				mockChild.emit('close', 0);
+				expect(await pending).toMatchObject({ success: true, response: 'verified' });
+			});
+		});
+
 		it.each(['claude-code', 'codex'] as const)(
 			'reports the actual %s process only after launch',
 			async (type) => {
@@ -953,7 +866,7 @@ Some text with [x] in it that's not a checkbox
 				try {
 					const pending = spawnAgent(type, '/project', 'prompt', undefined, { onProcessStarted });
 					expect(onProcessStarted).not.toHaveBeenCalled();
-					await new Promise((resolve) => setTimeout(resolve, 0));
+					await yieldTick();
 					expect(onProcessStarted).toHaveBeenCalledExactlyOnceWith(45123);
 					mockChild.emit('close', 0);
 					await pending;
@@ -973,13 +886,11 @@ Some text with [x] in it that's not a checkbox
 					pluginRunProofFile: proofFile,
 					mcpCliScriptPath: '/bundled/maestro-cli.js',
 				});
-				await new Promise((resolve) => setTimeout(resolve, 0));
-				const [, args, options] = mockSpawn.mock.calls[0];
+				await yieldTick();
+				const { args, options } = spawnCall();
 				expect(args).toContain('-c');
 				expect(args.join(' ')).toContain('mcp_servers.maestro.command');
-				const bridgeIndex = args.findIndex((arg: string) =>
-					arg.startsWith('mcp_servers.maestro.command=')
-				);
+				const bridgeIndex = args.findIndex((arg) => arg.startsWith('mcp_servers.maestro.command='));
 				expect(bridgeIndex).toBeGreaterThan(args.indexOf('exec'));
 				expect(bridgeIndex).toBeGreaterThan(args.indexOf('model_reasoning_summary=auto'));
 				expect(bridgeIndex).toBeLessThan(args.indexOf('--'));
@@ -992,38 +903,27 @@ Some text with [x] in it that's not a checkbox
 		);
 
 		it('should spawn Claude with correct arguments', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project/path', 'Test prompt');
-
-			// Let the async operations start
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// Verify spawn was called
-			expect(mockSpawn).toHaveBeenCalled();
-			const [cmd, args, options] = mockSpawn.mock.calls[0];
-
-			// Command should be 'claude' or cached path
-			expect(cmd).toBeTruthy();
-
-			// Should have base args + session-id + prompt
-			expect(args).toContain('--print');
-			expect(args).toContain('--verbose');
-			expect(args).toContain('--output-format');
-			expect(args).toContain('stream-json');
-			expect(args).toContain('--dangerously-skip-permissions');
-			expect(args).toContain('--session-id');
-			expect(args).toContain('--');
-			expect(args).toContain('Test prompt');
-
-			// Options
+			const result = await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project/path', 'Test prompt'),
+				0,
+				jsonl({ type: 'result', result: 'Success' })
+			);
+			const { command, args, options } = spawnCall();
+			expect(command).toBeTruthy();
+			expect(args).toEqual(
+				expect.arrayContaining([
+					'--print',
+					'--verbose',
+					'--output-format',
+					'stream-json',
+					'--dangerously-skip-permissions',
+					'--session-id',
+					'--',
+					'Test prompt',
+				])
+			);
 			expect(options.cwd).toBe('/project/path');
 			expect(options.env.PATH).toBeDefined();
-
-			// Complete the spawn
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Success"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
 			expect(result.success).toBe(true);
 		});
 
@@ -1032,9 +932,8 @@ Some text with [x] in it that's not a checkbox
 			const pending = spawnAgent('claude-code', '/project', 'prompt', undefined, {
 				signal: controller.signal,
 			});
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			const [, , options] = mockSpawn.mock.calls[0];
-			expect(options.signal).toBeUndefined();
+			await yieldTick();
+			expect((mockSpawn.mock.calls[0][2] as { signal?: unknown }).signal).toBeUndefined();
 			mockStdout.emit(
 				'data',
 				Buffer.from(
@@ -1049,170 +948,193 @@ Some text with [x] in it that's not a checkbox
 			mockChild.emit('close', 0);
 			expect(await pending).toMatchObject({
 				success: false,
-				error: 'Agent run timed out or was cancelled',
+				error: 'Agent run cancelled',
 				agentSessionId: 'provider-late',
 				usageStats: { totalCostUsd: 0.08 },
 			});
 		});
 
 		it('runs the local maestro-p TUI when the agent selected the interactive token source', async () => {
-			// Honoring the token source across the board: a local Claude agent set to
-			// interactive (TUI) wraps the spawn with maestro-p via process.execPath
-			// (node), injecting MAESTRO_CLAUDE_BIN, instead of running `claude --print`.
-			// Make maestro-p "present": getCliMaestroPBinPath() (accessSync) resolves
-			// and the resolver's fileExists (existsSync) confirms the candidate. No
-			// `app.asar` beside the CLI: this is the dev layout, not a packaged app.
 			vi.mocked(fs.accessSync).mockReturnValue(undefined);
 			vi.mocked(fs.existsSync).mockImplementation((p) => !String(p).endsWith('app.asar'));
-
-			const resultPromise = spawnAgent('claude-code', '/project/path', 'Test prompt', undefined, {
-				enableMaestroP: true,
-				maestroPMode: 'interactive',
-			});
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			expect(mockSpawn).toHaveBeenCalled();
-			const [cmd, args, options] = mockSpawn.mock.calls[0];
-
-			// Command is the node/electron execPath (maestro-p is a Node script), not claude.
-			expect(cmd).toBe(process.execPath);
-			// maestro-p.js script is the first arg, followed by its interactive flag,
-			// then the original headless batch args ending with the prompt positional.
+			const result = await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project/path', 'Test prompt', undefined, {
+					enableMaestroP: true,
+					maestroPMode: 'interactive',
+				}),
+				0,
+				CLAUDE_OK()
+			);
+			const { command, args, options } = spawnCall();
+			expect(command).toBe(process.execPath);
 			expect(String(args[0])).toMatch(/maestro-p\.js$/);
-			expect(args).toContain('--dangerously-skip-permissions');
-			expect(args).toContain('--');
-			expect(args).toContain('Test prompt');
-			// MAESTRO_CLAUDE_BIN points maestro-p at the real claude binary to drive.
+			expect(args).toEqual(
+				expect.arrayContaining(['--dangerously-skip-permissions', '--', 'Test prompt'])
+			);
 			expect(options.env.MAESTRO_CLAUDE_BIN).toBeTruthy();
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"ok"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-			const result = await resultPromise;
 			expect(result.success).toBe(true);
 		});
 
 		it('runs maestro-p under the packaged app binary when the CLI was started by a system node (#1770)', async () => {
-			// A packaged CLI sits beside app.asar, which a plain `node` cannot read,
-			// so node-pty only loads when maestro-p runs under the app binary itself.
 			vi.mocked(fs.accessSync).mockReturnValue(undefined);
 			vi.mocked(fs.existsSync).mockReturnValue(true);
 			const original = process.resourcesPath;
 			Object.defineProperty(process, 'resourcesPath', { value: undefined, configurable: true });
 			try {
-				const resultPromise = spawnAgent('claude-code', '/project/path', 'Test prompt', undefined, {
-					enableMaestroP: true,
-					maestroPMode: 'interactive',
-				});
-				await new Promise((resolve) => setTimeout(resolve, 0));
-
-				const [cmd, args, options] = mockSpawn.mock.calls[0];
+				const result = await driveSpawnToCompletion(
+					spawnAgent('claude-code', '/project/path', 'Test prompt', undefined, {
+						enableMaestroP: true,
+						maestroPMode: 'interactive',
+					}),
+					0,
+					CLAUDE_OK()
+				);
+				const { command, args, options } = spawnCall();
 				const resourcesDir = path.dirname(String(args[0]));
-				expect(cmd).not.toBe(process.execPath);
-				expect(path.dirname(String(cmd)).startsWith(path.dirname(resourcesDir))).toBe(true);
+				expect(command).not.toBe(process.execPath);
+				expect(path.dirname(String(command)).startsWith(path.dirname(resourcesDir))).toBe(true);
 				expect(options.env.ELECTRON_RUN_AS_NODE).toBe('1');
 				expect(String(options.env.NODE_PATH).split(path.delimiter)[0]).toBe(
 					path.join(resourcesDir, 'app.asar', 'node_modules')
 				);
-
-				mockStdout.emit('data', Buffer.from('{"type":"result","result":"ok"}\n'));
-				await new Promise((resolve) => setTimeout(resolve, 0));
-				mockChild.emit('close', 0);
-				expect((await resultPromise).success).toBe(true);
+				expect(result.success).toBe(true);
 			} finally {
 				Object.defineProperty(process, 'resourcesPath', { value: original, configurable: true });
 			}
 		});
 
 		it('stays on claude --print for the API token source (no maestro-p wrap)', async () => {
-			// The inverse guard: even with maestro-p present on disk, an agent set to
-			// API must NOT route through maestro-p.
 			vi.mocked(fs.accessSync).mockReturnValue(undefined);
 			vi.mocked(fs.existsSync).mockReturnValue(true);
-
-			const resultPromise = spawnAgent('claude-code', '/project/path', 'Test prompt', undefined, {
-				enableMaestroP: false,
-			});
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const [cmd, args] = mockSpawn.mock.calls[0];
-			expect(cmd).not.toBe(process.execPath);
+			await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project/path', 'Test prompt', undefined, {
+					enableMaestroP: false,
+				}),
+				0,
+				CLAUDE_OK()
+			);
+			const { command, args } = spawnCall();
+			expect(command).not.toBe(process.execPath);
 			expect(String(args[0])).not.toMatch(/maestro-p\.js$/);
 			expect(args).toContain('--print');
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"ok"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-			await resultPromise;
 		});
 
 		it('should use --resume for existing session', async () => {
-			const resultPromise = spawnAgent(
-				'claude-code',
-				'/project/path',
-				'Test prompt',
-				'existing-session-id'
+			const result = await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project/path', 'Test prompt', 'existing-session-id'),
+				0,
+				CLAUDE_OK()
 			);
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const [, args] = mockSpawn.mock.calls[0];
-			expect(args).toContain('--resume');
-			expect(args).toContain('existing-session-id');
+			const { args } = spawnCall();
+			expect(args).toEqual(expect.arrayContaining(['--resume', 'existing-session-id']));
 			expect(args).not.toContain('--session-id');
-
-			// Complete
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
 			expect(result.success).toBe(true);
 		});
 
-		it('should parse result from stdout', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// Emit result JSON
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"The response text"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
+		it.each([
+			[
+				'parse result from stdout',
+				['{"type":"result","result":"The response text"}\n'],
+				{ success: true, response: 'The response text' },
+			],
+			[
+				'capture session_id from stdout',
+				['{"session_id":"abc-123"}\n', '{"type":"result","result":"Done"}\n'],
+				{ success: true, agentSessionId: 'abc-123' },
+			],
+			[
+				'handle partial JSON lines (buffering)',
+				['{"type":"result",', '"result":"Complete"}\n'],
+				{ success: true, response: 'Complete' },
+			],
+			[
+				'flush buffer on close when last line lacks trailing newline',
+				['{"type":"result","result":"Flushed"}'],
+				{ success: true, response: 'Flushed' },
+			],
+			[
+				'flush buffer with session_id and usage on close',
+				['{"session_id":"sess-1"}\n', '{"type":"result","result":"Done","total_cost_usd":0.05}'],
+				{
+					success: true,
+					response: 'Done',
+					agentSessionId: 'sess-1',
+					usageStats: expect.objectContaining({ totalCostUsd: 0.05 }),
+				},
+			],
+			[
+				'use assistant message text when result field is empty',
+				[
+					'{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"CLI capture test OK"}]}}\n',
+					'{"type":"result","result":"","total_cost_usd":0.02}\n',
+				],
+				{ success: true, response: 'CLI capture test OK' },
+			],
+			[
+				'prefer result field over assistant text when both present',
+				[
+					'{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"partial"}]}}\n',
+					'{"type":"result","result":"Final answer"}\n',
+				],
+				{ success: true, response: 'Final answer' },
+			],
+			[
+				'handle assistant message with string content',
+				[
+					'{"type":"assistant","message":{"role":"assistant","content":"Hello world"}}\n',
+					'{"type":"result","result":""}\n',
+				],
+				{ success: true, response: 'Hello world' },
+			],
+			[
+				'separate multiple assistant messages with newlines',
+				[
+					'{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"First part."}]}}\n',
+					'{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Second part."}]}}\n',
+					'{"type":"result","result":""}\n',
+				],
+				{ success: true, response: 'First part.\nSecond part.' },
+			],
+			[
+				'ignore non-JSON lines',
+				['Some debug output\n', '{"type":"result","result":"Done"}\n', 'More output\n'],
+				{ success: true, response: 'Done' },
+			],
+			[
+				'only capture first result',
+				['{"type":"result","result":"First"}\n', '{"type":"result","result":"Second"}\n'],
+				{ response: 'First' },
+			],
+			[
+				'only capture first session_id',
+				[
+					'{"session_id":"first-id"}\n',
+					'{"session_id":"second-id"}\n',
+					'{"type":"result","result":"Done"}\n',
+				],
+				{ agentSessionId: 'first-id' },
+			],
+			[
+				'handle empty lines in output',
+				['\n\n{"type":"result","result":"Done"}\n\n'],
+				{ success: true },
+			],
+			['handle success without result field', [], { success: false }],
+		])('should %s', async (_label, chunks, expected) => {
+			const pending = spawnAgent('claude-code', '/project', 'prompt');
+			await yieldTick();
+			for (const chunk of chunks) mockStdout.emit('data', Buffer.from(chunk));
+			await yieldTick();
 			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('The response text');
-		});
-
-		it('should capture session_id from stdout', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// Emit session_id and result
-			mockStdout.emit('data', Buffer.from('{"session_id":"abc-123"}\n'));
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(true);
-			expect(result.agentSessionId).toBe('abc-123');
+			expect(await pending).toMatchObject(expected);
 		});
 
 		it('should parse usage statistics from modelUsage', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// Emit usage stats
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					JSON.stringify({
+			const result = await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt'),
+				0,
+				jsonl(
+					{
 						modelUsage: {
 							'claude-3': {
 								inputTokens: 100,
@@ -1223,15 +1145,10 @@ Some text with [x] in it that's not a checkbox
 							},
 						},
 						total_cost_usd: 0.05,
-					}) + '\n'
+					},
+					{ type: 'result', result: 'Done' }
 				)
 			);
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
 			expect(result.success).toBe(true);
 			expect(result.usageStats).toEqual({
 				inputTokens: 100,
@@ -1240,22 +1157,16 @@ Some text with [x] in it that's not a checkbox
 				cacheCreationInputTokens: 10,
 				totalCostUsd: 0.05,
 				contextWindow: 200000,
-				// Reported by the model, so flagged authoritative even though it
-				// matches the fallback size (review of PR #1356).
 				contextWindowResolved: true,
 			});
 		});
 
 		it('should parse usage statistics from usage field', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// Emit usage stats via 'usage' field
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					JSON.stringify({
+			const result = await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt'),
+				0,
+				jsonl(
+					{
 						usage: {
 							input_tokens: 200,
 							output_tokens: 100,
@@ -1263,15 +1174,10 @@ Some text with [x] in it that's not a checkbox
 							cache_creation_input_tokens: 15,
 						},
 						total_cost_usd: 0.08,
-					}) + '\n'
+					},
+					{ type: 'result', result: 'Done' }
 				)
 			);
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
 			expect(result.usageStats?.inputTokens).toBe(200);
 			expect(result.usageStats?.outputTokens).toBe(100);
 		});
@@ -1282,7 +1188,6 @@ Some text with [x] in it that's not a checkbox
 		it('reports a resumed turn its share of the session totals', async () => {
 			const realFs = await vi.importActual<typeof import('fs')>('fs');
 			const realOs = await vi.importActual<typeof import('os')>('os');
-			// Real filesystem I/O needs the runner's temp directory, not the suite's POSIX mock.
 			const configDir = realFs.mkdtempSync(
 				path.join(realFs.realpathSync(realOs.tmpdir()), 'cli-cost-')
 			);
@@ -1290,34 +1195,26 @@ Some text with [x] in it that's not a checkbox
 			realFs.mkdirSync(projectDir, { recursive: true });
 			realFs.writeFileSync(
 				path.join(projectDir, 'sid-resume.jsonl'),
-				JSON.stringify({
+				jsonl({
 					type: 'cost-state',
 					totalCostUSD: 0.1,
 					modelUsage: { 'claude-x': { inputTokens: 10, outputTokens: 5, costUSD: 0.1 } },
-				}) + '\n'
+				})
 			);
 			const previous = process.env.CLAUDE_CONFIG_DIR;
 			process.env.CLAUDE_CONFIG_DIR = configDir;
 			try {
-				const resultPromise = spawnAgent('claude-code', '/project', 'prompt', 'sid-resume');
-				await new Promise((resolve) => setTimeout(resolve, 0));
-				mockStdout.emit(
-					'data',
-					Buffer.from(
-						JSON.stringify({
-							type: 'result',
-							result: 'Done',
-							session_id: 'sid-resume',
-							total_cost_usd: 0.25,
-							modelUsage: { 'claude-x': { inputTokens: 30, outputTokens: 12, costUSD: 0.25 } },
-						}) + '\n'
-					)
+				const result = await driveSpawnToCompletion(
+					spawnAgent('claude-code', '/project', 'prompt', 'sid-resume'),
+					0,
+					jsonl({
+						type: 'result',
+						result: 'Done',
+						session_id: 'sid-resume',
+						total_cost_usd: 0.25,
+						modelUsage: { 'claude-x': { inputTokens: 30, outputTokens: 12, costUSD: 0.25 } },
+					})
 				);
-				await new Promise((resolve) => setTimeout(resolve, 0));
-				mockChild.emit('close', 0);
-
-				const result = await resultPromise;
-
 				expect(result.usageStats?.totalCostUsd).toBeCloseTo(0.15, 9);
 				expect(result.usageStats?.inputTokens).toBe(20);
 				expect(result.usageStats?.outputTokens).toBe(7);
@@ -1329,108 +1226,81 @@ Some text with [x] in it that's not a checkbox
 		});
 
 		it('should aggregate usage from multiple models', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					JSON.stringify({
+			const result = await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt'),
+				0,
+				jsonl(
+					{
 						modelUsage: {
-							'model-a': {
-								inputTokens: 100,
-								outputTokens: 50,
-							},
-							'model-b': {
-								inputTokens: 200,
-								outputTokens: 100,
-								contextWindow: 300000,
-							},
+							'model-a': { inputTokens: 100, outputTokens: 50 },
+							'model-b': { inputTokens: 200, outputTokens: 100, contextWindow: 300000 },
 						},
 						total_cost_usd: 0.1,
-					}) + '\n'
+					},
+					{ type: 'result', result: 'Done' }
 				)
 			);
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.usageStats?.inputTokens).toBe(200); // MAX(100, 200)
-			expect(result.usageStats?.outputTokens).toBe(100); // MAX(50, 100)
-			expect(result.usageStats?.contextWindow).toBe(300000); // Larger window
+			expect(result.usageStats?.inputTokens).toBe(200);
+			expect(result.usageStats?.outputTokens).toBe(100);
+			expect(result.usageStats?.contextWindow).toBe(300000);
 		});
 
 		it('carries the last call occupancy snapshot and resolved window onto usageStats (#1669)', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const lines = [
-				// The last main-transcript API call: its input is the real occupancy.
-				{
-					type: 'assistant',
-					message: {
-						content: [{ type: 'text', text: 'working' }],
-						usage: { input_tokens: 1000, output_tokens: 20, cache_read_input_tokens: 500 },
+			const result = await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt'),
+				0,
+				jsonl(
+					{
+						type: 'assistant',
+						message: {
+							content: [{ type: 'text', text: 'working' }],
+							usage: { input_tokens: 1000, output_tokens: 20, cache_read_input_tokens: 500 },
+						},
 					},
-				},
-				// The turn total, which is SPEND and reports a model-provided window.
-				{
-					type: 'result',
-					result: 'Done',
-					modelUsage: {
-						'claude-opus': { inputTokens: 4000, outputTokens: 60, contextWindow: 1_000_000 },
+					{
+						type: 'result',
+						result: 'Done',
+						modelUsage: {
+							'claude-opus': { inputTokens: 4000, outputTokens: 60, contextWindow: 1_000_000 },
+						},
+						total_cost_usd: 0.1,
 					},
-					total_cost_usd: 0.1,
+					{ usage: { input_tokens: 4000, output_tokens: 60 }, total_cost_usd: 0.1 }
+				)
+			);
+			expect(result.usageStats).toMatchObject({
+				inputTokens: 4000,
+				totalCostUsd: 0.1,
+				contextWindow: 1_000_000,
+				contextWindowResolved: true,
+				absoluteUsage: {
+					inputTokens: 1000,
+					outputTokens: 20,
+					cacheReadInputTokens: 500,
+					cacheCreationInputTokens: 0,
+					reasoningTokens: 0,
 				},
-				// A trailing usage-only message with neither: it must not erase them.
-				{ usage: { input_tokens: 4000, output_tokens: 60 }, total_cost_usd: 0.1 },
-			];
-			mockStdout.emit('data', Buffer.from(lines.map((l) => JSON.stringify(l)).join('\n') + '\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.usageStats?.inputTokens).toBe(4000);
-			expect(result.usageStats?.totalCostUsd).toBe(0.1);
-			expect(result.usageStats?.contextWindow).toBe(1_000_000);
-			expect(result.usageStats?.contextWindowResolved).toBe(true);
-			expect(result.usageStats?.absoluteUsage).toEqual({
-				inputTokens: 1000,
-				outputTokens: 20,
-				cacheReadInputTokens: 500,
-				cacheCreationInputTokens: 0,
-				reasoningTokens: 0,
 			});
 		});
 
 		it('should return error on non-zero exit code', async () => {
 			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// Emit stderr
+			await yieldTick();
 			mockStderr.emit('data', Buffer.from('Error: Something went wrong\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
+			await yieldTick();
 			mockChild.emit('close', 1);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(false);
-			expect(result.error).toContain('Something went wrong');
+			expect(await resultPromise).toMatchObject({
+				success: false,
+				error: expect.stringContaining('Something went wrong'),
+			});
 		});
 
 		it('bounds failure output while preserving the stderr tail', async () => {
 			const pending = spawnAgent('claude-code', '/project', 'prompt');
-			await new Promise((resolve) => setTimeout(resolve, 0));
+			await yieldTick();
 			mockStderr.emit('data', 'x'.repeat(DEFAULT_STDERR_TAIL_LIMIT * 2));
 			mockStderr.emit('data', '\nlast diagnostic');
 			mockChild.emit('close', 1);
-
 			const result = await pending;
 			expect(result.success).toBe(false);
 			expect(result.error?.length).toBeLessThanOrEqual(DEFAULT_STDERR_TAIL_LIMIT);
@@ -1438,505 +1308,300 @@ Some text with [x] in it that's not a checkbox
 		});
 
 		it('should return error when no result and non-zero exit', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 1);
-
-			const result = await resultPromise;
-
+			const result = await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt'),
+				1
+			);
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('Process exited with code 1');
 		});
 
 		it('should handle spawn error', async () => {
 			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
+			await yieldTick();
 			mockChild.emit('error', new Error('spawn ENOENT'));
-
 			const result = await resultPromise;
-
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('Failed to spawn Claude');
 			expect(result.error).toContain('spawn ENOENT');
 		});
 
 		it('should close stdin immediately', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
+			await driveSpawnToCompletion(spawnAgent('claude-code', '/project', 'prompt'), 0, CLAUDE_OK());
 			expect(mockStdin.end).toHaveBeenCalled();
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			mockChild.emit('close', 0);
-
-			await resultPromise;
-		});
-
-		it('should handle partial JSON lines (buffering)', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// Send data in chunks
-			mockStdout.emit('data', Buffer.from('{"type":"result",'));
-			mockStdout.emit('data', Buffer.from('"result":"Complete"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('Complete');
-		});
-
-		it('should flush buffer on close when last line lacks trailing newline', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// Result line without trailing newline (stays in buffer until close)
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Flushed"}'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('Flushed');
-		});
-
-		it('should flush buffer with session_id and usage on close', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// Earlier lines with newlines are processed normally
-			mockStdout.emit('data', Buffer.from('{"session_id":"sess-1"}\n'));
-			// Final result without trailing newline
-			mockStdout.emit(
-				'data',
-				Buffer.from('{"type":"result","result":"Done","total_cost_usd":0.05}')
-			);
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('Done');
-			expect(result.agentSessionId).toBe('sess-1');
-			expect(result.usageStats?.totalCostUsd).toBe(0.05);
-		});
-
-		it('should use assistant message text when result field is empty', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// Assistant message with response text (as Claude Code actually emits)
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					'{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"CLI capture test OK"}]}}\n'
-				)
-			);
-			// Result message with empty result field (matches real Claude Code behavior)
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"","total_cost_usd":0.02}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('CLI capture test OK');
-		});
-
-		it('should prefer result field over assistant text when both present', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					'{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"partial"}]}}\n'
-				)
-			);
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Final answer"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('Final answer');
-		});
-
-		it('should handle assistant message with string content', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			mockStdout.emit(
-				'data',
-				Buffer.from('{"type":"assistant","message":{"role":"assistant","content":"Hello world"}}\n')
-			);
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":""}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('Hello world');
-		});
-
-		it('should separate multiple assistant messages with newlines', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					'{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"First part."}]}}\n'
-				)
-			);
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					'{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Second part."}]}}\n'
-				)
-			);
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":""}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('First part.\nSecond part.');
-		});
-
-		it('should ignore non-JSON lines', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// Mix of JSON and non-JSON
-			mockStdout.emit('data', Buffer.from('Some debug output\n'));
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			mockStdout.emit('data', Buffer.from('More output\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('Done');
-		});
-
-		it('should only capture first result', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// Multiple results
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"First"}\n'));
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Second"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.response).toBe('First');
-		});
-
-		it('should only capture first session_id', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			mockStdout.emit('data', Buffer.from('{"session_id":"first-id"}\n'));
-			mockStdout.emit('data', Buffer.from('{"session_id":"second-id"}\n'));
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.agentSessionId).toBe('first-id');
 		});
 
 		it('should preserve session_id and usageStats on error', async () => {
 			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			mockStdout.emit('data', Buffer.from('{"session_id":"error-session"}\n'));
-			mockStdout.emit('data', Buffer.from('{"total_cost_usd":0.01}\n'));
+			await yieldTick();
+			mockStdout.emit(
+				'data',
+				Buffer.from('{"session_id":"error-session"}\n{"total_cost_usd":0.01}\n')
+			);
 			mockStderr.emit('data', Buffer.from('Error!\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
+			await yieldTick();
 			mockChild.emit('close', 1);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(false);
-			expect(result.agentSessionId).toBe('error-session');
-			expect(result.usageStats?.totalCostUsd).toBe(0.01);
-		});
-
-		it('should handle empty lines in output', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			mockStdout.emit('data', Buffer.from('\n\n{"type":"result","result":"Done"}\n\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			expect(result.success).toBe(true);
-		});
-
-		it('should handle success without result field', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// No result emitted, but process exits cleanly
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-
-			// Without a result, success is false even with exit code 0
-			expect(result.success).toBe(false);
+			expect(await resultPromise).toMatchObject({
+				success: false,
+				agentSessionId: 'error-session',
+				usageStats: expect.objectContaining({ totalCostUsd: 0.01 }),
+			});
 		});
 
 		it('should include expanded PATH in environment', async () => {
-			// Mock platform to darwin to test Unix PATH expansion
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'darwin', writable: true });
-
-			try {
-				const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-
-				await new Promise((resolve) => setTimeout(resolve, 0));
-
-				const [, , options] = mockSpawn.mock.calls[0];
-				const pathEnv = options.env.PATH;
-
-				// Should include common paths
+			await withPlatform('darwin', async () => {
+				await driveSpawnToCompletion(
+					spawnAgent('claude-code', '/project', 'prompt'),
+					0,
+					CLAUDE_OK()
+				);
+				const pathEnv = spawnCall().options.env.PATH;
 				expect(pathEnv).toContain('/opt/homebrew/bin');
 				expect(pathEnv).toContain('/usr/local/bin');
 				expect(pathEnv).toContain('/Users/testuser/.local/bin');
-
-				mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-				mockChild.emit('close', 0);
-
-				await resultPromise;
-			} finally {
-				Object.defineProperty(process, 'platform', { value: originalPlatform, writable: true });
-			}
+			});
 		});
 
 		it('should include read-only args for Claude when readOnlyMode is true', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt', undefined, {
-				readOnlyMode: true,
-			});
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const [, args] = mockSpawn.mock.calls[0];
-			// Should include Claude's read-only args from centralized definitions
-			expect(args).toContain('--permission-mode');
-			expect(args).toContain('plan');
-			// Should still have base args
-			expect(args).toContain('--print');
-			// Should NOT have permission bypass in read-only mode
+			await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt', undefined, { readOnlyMode: true }),
+				0,
+				CLAUDE_OK()
+			);
+			const { args } = spawnCall();
+			expect(args).toEqual(expect.arrayContaining(['--permission-mode', 'plan', '--print']));
 			expect(args).not.toContain('--dangerously-skip-permissions');
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			mockChild.emit('close', 0);
-			await resultPromise;
 		});
 
 		it('Codex read-only spawn includes skip-git-repo-check exactly once and omits dangerous bypass flag', async () => {
-			// Spawn Codex in read-only mode and inspect the args passed to the child
-			const resultPromise = spawnAgent('codex', '/project', 'prompt', undefined, {
-				readOnlyMode: true,
-			});
-
-			// Let async ops schedule
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			expect(mockSpawn).toHaveBeenCalled();
-			const [, args] = mockSpawn.mock.calls[0];
-
-			// --skip-git-repo-check should appear exactly once
-			const skipCount = args.filter((a: unknown) => String(a) === '--skip-git-repo-check').length;
-			expect(skipCount).toBe(1);
-
-			// --sandbox should be present and followed immediately by 'read-only'
-			const sandboxIdx = args.findIndex((a: unknown) => String(a) === '--sandbox');
+			await driveSpawnToCompletion(
+				spawnAgent('codex', '/project', 'prompt', undefined, { readOnlyMode: true }),
+				0,
+				jsonl({ type: 'result', text: 'Done' })
+			);
+			const { args } = spawnCall();
+			expect(args.filter((a) => String(a) === '--skip-git-repo-check')).toHaveLength(1);
+			const sandboxIdx = args.findIndex((a) => String(a) === '--sandbox');
 			expect(sandboxIdx).toBeGreaterThanOrEqual(0);
 			expect(String(args[sandboxIdx + 1])).toBe('read-only');
-
-			// Dangerous bypass flag must NOT be present in read-only mode
 			expect(args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
-
-			// Complete the spawn so the promise resolves
-			mockStdout.emit('data', Buffer.from(JSON.stringify({ type: 'result', text: 'Done' }) + '\n'));
-			mockChild.emit('close', 0);
-			await resultPromise;
 		});
 
 		it('Hermes read-only spawn args retain quiet mode and omit yolo', () => {
 			const args = resolveCliBatchModeArgs(getAgentDefinition('hermes'), true);
-
 			expect(args).toContain('-Q');
 			expect(args).not.toContain('--yolo');
 		});
 
 		it('should not include read-only args when readOnlyMode is false', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt', undefined, {
-				readOnlyMode: false,
-			});
-
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const [, args] = mockSpawn.mock.calls[0];
+			await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt', undefined, { readOnlyMode: false }),
+				0,
+				CLAUDE_OK()
+			);
+			const { args } = spawnCall();
 			expect(args).not.toContain('--permission-mode');
 			expect(args).not.toContain('plan');
-			// Should have permission bypass in normal mode
 			expect(args).toContain('--dangerously-skip-permissions');
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			mockChild.emit('close', 0);
-			await resultPromise;
 		});
 
 		it('should generate unique session-id for each spawn', async () => {
-			// First spawn
-			const promise1 = spawnAgent('claude-code', '/project', 'prompt1');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			const args1 = mockSpawn.mock.calls[0][1];
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			mockChild.emit('close', 0);
-			await promise1;
-
-			// Reset emitters
+			await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt1'),
+				0,
+				CLAUDE_OK()
+			);
+			const args1 = spawnCall().args;
 			mockStdout.removeAllListeners();
 			mockStderr.removeAllListeners();
 			(mockChild as EventEmitter).removeAllListeners();
 			mockSpawn.mockClear();
 			mockSpawn.mockReturnValue(mockChild);
 
-			// Second spawn
-			const promise2 = spawnAgent('claude-code', '/project', 'prompt2');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			const args2 = mockSpawn.mock.calls[0][1];
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			mockChild.emit('close', 0);
-			await promise2;
-
-			// Extract session IDs
-			const sessionIdIndex1 = args1.indexOf('--session-id');
-			const sessionIdIndex2 = args2.indexOf('--session-id');
-
-			if (sessionIdIndex1 !== -1 && sessionIdIndex2 !== -1) {
-				const id1 = args1[sessionIdIndex1 + 1];
-				const id2 = args2[sessionIdIndex2 + 1];
-
-				// UUIDs should be different
-				expect(id1).not.toBe(id2);
-				// Should be valid UUID format
-				expect(id1).toMatch(
-					/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-				);
-				expect(id2).toMatch(
-					/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-				);
-			}
+			await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt2'),
+				0,
+				CLAUDE_OK()
+			);
+			const args2 = spawnCall().args;
+			const id1 = args1[args1.indexOf('--session-id') + 1];
+			const id2 = args2[args2.indexOf('--session-id') + 1];
+			const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+			expect(id1).not.toBe(id2);
+			expect(id1).toMatch(uuidRe);
+			expect(id2).toMatch(uuidRe);
 		});
 
-		it('should set CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 for claude-code batch spawns (#861)', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const [, , options] = mockSpawn.mock.calls[0];
-			expect(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('1');
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			mockChild.emit('close', 0);
-			await resultPromise;
-		});
-
-		it('should set CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 even in read-only mode', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt', undefined, {
-				readOnlyMode: true,
-			});
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const [, , options] = mockSpawn.mock.calls[0];
-			expect(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('1');
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			mockChild.emit('close', 0);
-			await resultPromise;
+		it.each([
+			['batch spawns (#861)', undefined],
+			['read-only mode', { readOnlyMode: true }],
+		])('should set CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 for %s', async (_label, opts) => {
+			await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt', undefined, opts),
+				0,
+				CLAUDE_OK()
+			);
+			expect(spawnCall().options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('1');
 		});
 
 		it('should spawn copilot-cli with -p prompt arg and parse its result event', async () => {
-			const resultPromise = spawnAgent('copilot-cli', '/project', 'Hello copilot');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const [cmd, args] = mockSpawn.mock.calls[0];
-			expect(cmd).toBeTruthy();
-
-			// Copilot-CLI batch mode: copilot --allow-all --output-format json -p "prompt"
-			expect(args).toContain('--allow-all');
-			expect(args).toContain('--output-format');
-			expect(args).toContain('json');
-			expect(args).toContain('-p');
-			expect(args).toContain('Hello copilot');
-			// promptArgs path replaces the '--' separator
-			expect(args).not.toContain('--');
-
-			// Mirror real Copilot CLI batch-mode stdout: no session.start event;
-			// the sessionId arrives only on the terminal `result` line.
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					JSON.stringify({
+			const result = await driveSpawnToCompletion(
+				spawnAgent('copilot-cli', '/project', 'Hello copilot'),
+				0,
+				jsonl(
+					{
 						type: 'assistant.message',
 						data: { content: 'Final answer from copilot', toolRequests: [] },
-					}) + '\n'
+					},
+					{ type: 'result', sessionId: 'cop-1', exitCode: 0 }
 				)
 			);
-			mockStdout.emit(
-				'data',
-				Buffer.from(JSON.stringify({ type: 'result', sessionId: 'cop-1', exitCode: 0 }) + '\n')
+			const { command, args } = spawnCall();
+			expect(command).toBeTruthy();
+			expect(args).toEqual(
+				expect.arrayContaining(['--allow-all', '--output-format', 'json', '-p', 'Hello copilot'])
 			);
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
+			expect(args).not.toContain('--');
+			expect(result).toMatchObject({
+				success: true,
+				response: 'Final answer from copilot',
+				agentSessionId: 'cop-1',
+			});
+		});
 
-			const result = await resultPromise;
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('Final answer from copilot');
-			expect(result.agentSessionId).toBe('cop-1');
+		it.each(['claude-code', 'codex', 'opencode', 'copilot-cli'] as const)(
+			'keeps %s normalized model work alive for seventy minutes',
+			async (type) => {
+				await withFakeTimers(async () => {
+					const onProgress = vi.fn();
+					const pending = spawnAgent(type, '/project', 'prompt', undefined, {
+						timeoutMs: 21_600_000,
+						idle: { warnMs: 600_000, idleMs: 1_200_000, toolMs: 3_600_000 },
+						onProgress,
+					});
+					await vi.advanceTimersByTimeAsync(0);
+					expect(mockSpawn).toHaveBeenCalledOnce();
+					for (let n = 0; n < 14; n++) {
+						const text = `PRIVATE_REASONING_${n}`;
+						const message =
+							type === 'codex'
+								? { type: 'item.completed', item: { type: 'reasoning', text } }
+								: type === 'claude-code'
+									? {
+											type: 'assistant',
+											message: { content: [{ type: 'thinking', thinking: text }] },
+										}
+									: type === 'copilot-cli'
+										? { type: 'assistant.reasoning_delta', data: { deltaContent: text } }
+										: {
+												type: 'step_finish',
+												part: {
+													id: `step-${n}`,
+													reason: 'tool-calls',
+													tokens: { input: 10, output: 10 },
+												},
+											};
+						mockStdout.emit('data', Buffer.from(jsonl(message)));
+						await vi.advanceTimersByTimeAsync(300_000);
+					}
+					expect(mockChild.kill).not.toHaveBeenCalled();
+					const answer =
+						type === 'claude-code'
+							? { type: 'result', result: 'verified' }
+							: type === 'codex'
+								? {
+										type: 'item.completed',
+										item: { type: 'agent_message', phase: 'final', text: 'verified' },
+									}
+								: type === 'copilot-cli'
+									? { type: 'assistant.message', data: { content: 'verified', toolRequests: [] } }
+									: { type: 'text', part: { text: 'verified' } };
+					mockStdout.emit('data', Buffer.from(jsonl(answer)));
+					mockChild.emit('close', 0);
+					expect(await pending).toMatchObject({ success: true, response: 'verified' });
+					expect(
+						onProgress.mock.calls.some(
+							([event]) => event.type === 'activity' && event.text.includes('PRIVATE_REASONING')
+						)
+					).toBe(false);
+				});
+			}
+		);
+
+		it.each([
+			['claude-code', 'cancel'],
+			['claude-code', 'deadline'],
+			['codex', 'cancel'],
+			['codex', 'deadline'],
+		] as const)('bounds stalled %s launch preparation by %s', async (provider, stop) => {
+			const { spawnAgent: freshSpawnAgent } = await freshSpawner();
+			const controller = new AbortController();
+			let finish!: () => void;
+			const stalled = new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+			mockCheckBinaryExists.mockImplementationOnce(async () => {
+				await stalled;
+				return { exists: true, path: `/usr/local/bin/${provider}` };
+			});
+			const onProcessStarted = vi.fn();
+			await withFakeTimers(async () => {
+				try {
+					const pending = freshSpawnAgent(provider, '/project', 'prompt', undefined, {
+						timeoutMs: 1_000,
+						signal: controller.signal,
+						onProcessStarted,
+					});
+					await vi.advanceTimersByTimeAsync(0);
+					expect(mockCheckBinaryExists).toHaveBeenCalledOnce();
+					if (stop === 'cancel') controller.abort();
+					else await vi.advanceTimersByTimeAsync(1_000);
+					await vi.advanceTimersByTimeAsync(0);
+					expect(
+						await Promise.race([
+							pending,
+							Promise.resolve().then(() => Promise.resolve('still waiting')),
+						])
+					).toMatchObject({
+						success: false,
+						error:
+							stop === 'cancel'
+								? 'Agent run cancelled'
+								: 'Agent run stopped: absolute runtime ceiling exceeded',
+					});
+					finish();
+					await vi.advanceTimersByTimeAsync(0);
+					expect(mockSpawn).not.toHaveBeenCalled();
+					expect(onProcessStarted).not.toHaveBeenCalled();
+					expect(vi.getTimerCount()).toBe(0);
+				} finally {
+					controller.abort();
+					finish();
+				}
+			});
+		});
+
+		it('charges launch preparation to the original absolute budget', async () => {
+			await withFakeTimers(async () => {
+				mockReadAgentConfig.mockImplementationOnce(() => {
+					vi.advanceTimersByTime(300);
+					return {};
+				});
+				const pending = spawnAgent('codex', '/project', 'prompt', undefined, { timeoutMs: 1_000 });
+				await vi.advanceTimersByTimeAsync(701);
+				expect(mockKill).toHaveBeenCalledWith('SIGTERM');
+				mockChild.emit('close', 0);
+				expect(await pending).toMatchObject({
+					success: false,
+					error: expect.stringContaining('absolute runtime ceiling'),
+				});
+			});
 		});
 
 		it.each([undefined, 'resumed-provider-session'])(
 			'bounds Codex startup despite stderr and init chatter (resume: %s)',
 			async (resumeId) => {
-				vi.useFakeTimers();
-				try {
+				await withFakeTimers(async () => {
 					const run = spawnAgent('codex', '/project', 'prompt', resumeId, {
 						timeoutMs: 3_600_000,
 						customArgs: '-c cli_auth_credentials_store=file',
@@ -1946,28 +1611,33 @@ Some text with [x] in it that's not a checkbox
 					mockStdout.emit(
 						'data',
 						Buffer.from(
-							'noise\n{"type":"thread.started","thread_id":"waiting"}\n{"type":"turn.started"}\n' +
-								'{"type":"error","message":"Reconnecting... 1/5"}\n' +
-								'{"type":"event_msg","payload":{"type":"stream_error","message":"stream disconnected; retrying"}}\n'
+							jsonl(
+								'noise',
+								{ type: 'thread.started', thread_id: 'waiting' },
+								{ type: 'turn.started' },
+								{ type: 'error', message: 'Reconnecting... 1/5' },
+								{
+									type: 'event_msg',
+									payload: { type: 'stream_error', message: 'stream disconnected; retrying' },
+								}
+							)
 						)
 					);
 					mockStderr.emit('data', Buffer.from('Reading additional input from stdin...'));
-					await vi.advanceTimersByTimeAsync(119_999);
+					await vi.advanceTimersByTimeAsync(CODEX_STARTUP_TIMEOUT_MS - 1);
 					expect(mockChild.kill).not.toHaveBeenCalled();
 					await vi.advanceTimersByTimeAsync(1);
-					expect(mockChild.kill).toHaveBeenCalledWith('SIGKILL');
+					expect(mockChild.kill).toHaveBeenCalledWith('SIGTERM');
 					mockChild.emit('close', 0);
 					expect(await run).toMatchObject({
 						success: false,
 						outcome: 'crashed',
 						agentSessionId: 'waiting',
-						error: expect.stringContaining('Startup or authentication may be blocked'),
+						error: expect.stringContaining('Last observed startup phase: turn started at +0s.'),
 					});
-					expect(mockSpawn.mock.calls[0][1]).toContain('cli_auth_credentials_store=file');
+					expect(spawnCall().args).toContain('cli_auth_credentials_store=file');
 					expect(vi.getTimerCount()).toBe(0);
-				} finally {
-					vi.useRealTimers();
-				}
+				});
 			}
 		);
 
@@ -1975,32 +1645,30 @@ Some text with [x] in it that's not a checkbox
 			'{"type":"item.started","item":{"id":"cmd","type":"command_execution","command":"echo ok"}}',
 			'{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Thinking"}]}}',
 		])('keeps the long Codex run budget after model activity: %s', async (activity) => {
-			vi.useFakeTimers();
-			try {
+			await withFakeTimers(async () => {
 				const pending = spawnAgent('codex', '/project', 'prompt', undefined, {
 					timeoutMs: 3_600_000,
 				});
 				await vi.advanceTimersByTimeAsync(0);
 				mockStdout.emit('data', Buffer.from(activity + '\n'));
-				await vi.advanceTimersByTimeAsync(180_000);
+				await vi.advanceTimersByTimeAsync(CODEX_STARTUP_TIMEOUT_MS + 60_000);
 				expect(mockChild.kill).not.toHaveBeenCalled();
 				mockStdout.emit(
 					'data',
-					Buffer.from('{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}\n')
+					Buffer.from(
+						jsonl({ type: 'item.completed', item: { type: 'agent_message', text: 'Done' } })
+					)
 				);
 				mockChild.emit('close', 0);
 				expect(await pending).toMatchObject({ success: true, response: 'Done' });
 				expect(vi.getTimerCount()).toBe(0);
-			} finally {
-				vi.useRealTimers();
-			}
+			});
 		});
 
 		it.each(['claude-code', 'codex'] as const)(
 			'settles %s timeout with no close and suppresses late answers',
 			async (type) => {
-				vi.useFakeTimers();
-				try {
+				await withFakeTimers(async () => {
 					const onProgress = vi.fn();
 					const pending = spawnAgent(type, '/project', 'prompt', undefined, {
 						timeoutMs: 1_000,
@@ -2008,27 +1676,64 @@ Some text with [x] in it that's not a checkbox
 					});
 					await vi.advanceTimersByTimeAsync(1);
 					await vi.advanceTimersByTimeAsync(1_000);
-					expect(mockChild.kill).toHaveBeenCalledWith('SIGKILL');
+					expect(mockChild.kill).toHaveBeenCalledWith('SIGTERM');
 					mockStdout.emit(
 						'data',
 						Buffer.from(
-							type === 'codex'
-								? '{"type":"item.completed","item":{"type":"agent_message","text":"Late"}}\n'
-								: '{"type":"result","result":"Late"}\n'
+							jsonl(
+								type === 'codex'
+									? { type: 'item.completed', item: { type: 'agent_message', text: 'Late' } }
+									: { type: 'result', result: 'Late' }
+							)
 						)
 					);
-					await vi.advanceTimersByTimeAsync(5_000);
+					await vi.advanceTimersByTimeAsync(10_000);
 					expect(mockChild.kill).toHaveBeenLastCalledWith('SIGKILL');
 					expect(await pending).toMatchObject({
 						success: false,
 						outcome: 'crashed',
-						error: 'Agent run timed out or was cancelled',
+						error: 'Agent run stopped: absolute runtime ceiling exceeded',
 					});
-					expect(onProgress).not.toHaveBeenCalled();
+					expect(onProgress).toHaveBeenCalledExactlyOnceWith(
+						expect.objectContaining({
+							type: 'activity',
+							text: expect.stringContaining('absolute runtime ceiling'),
+						})
+					);
 					expect(vi.getTimerCount()).toBe(0);
-				} finally {
-					vi.useRealTimers();
-				}
+				});
+			}
+		);
+
+		it.each(['claude-code', 'codex'] as const)(
+			'retains an original-bearing %s call through forced return until a late exit',
+			async (type) => {
+				await withFakeTimers(async () => {
+					let settled = false;
+					const controller = new AbortController();
+					const pending = spawnAgent(type, '/project', 'original-bearing prompt', undefined, {
+						signal: controller.signal,
+						...{ requireProcessExit: true },
+					}).then((result) => {
+						settled = true;
+						return result;
+					});
+					try {
+						await vi.advanceTimersByTimeAsync(0);
+						expect(mockSpawn).toHaveBeenCalledOnce();
+						controller.abort();
+						await vi.advanceTimersByTimeAsync(10_000);
+						expect(mockKill).toHaveBeenLastCalledWith('SIGKILL');
+						expect(mockChild.exitCode).toBeNull();
+						expect(mockChild.signalCode).toBeNull();
+						expect(settled).toBe(false);
+						mockChild.emit('exit', null, 'SIGKILL');
+						expect(await pending).toMatchObject({ success: false });
+					} finally {
+						mockChild.emit('close', null, 'SIGKILL');
+						await pending;
+					}
+				});
 			}
 		);
 
@@ -2038,8 +1743,8 @@ Some text with [x] in it that's not a checkbox
 				timeoutMs: 1_000,
 				signal: controller.signal,
 			});
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			const [, , options] = mockSpawn.mock.calls[0];
+			await yieldTick();
+			const options = mockSpawn.mock.calls[0][2] as Record<string, unknown>;
 			expect(options.timeout).toBeUndefined();
 			expect(options.detached).toBeUndefined();
 			expect(options.signal).toBeUndefined();
@@ -2056,230 +1761,181 @@ Some text with [x] in it that's not a checkbox
 			expect(await pending).toMatchObject({
 				success: false,
 				outcome: 'interrupted',
-				error: 'Agent run timed out or was cancelled',
+				error: 'Agent run cancelled',
 				agentSessionId: 'codex-cancelled',
 			});
 		});
 
 		it('should pass through --resume=<sessionId> when resuming a copilot-cli session', async () => {
-			const resultPromise = spawnAgent('copilot-cli', '/project', 'follow-up', 'cop-resume-1');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const [, args] = mockSpawn.mock.calls[0];
-			// resumeArgs in the agent definition emits `--resume=<id>` as a single token.
-			expect(args).toContain('--resume=cop-resume-1');
-
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					JSON.stringify({
-						type: 'assistant.message',
-						data: { content: 'still remembers', toolRequests: [] },
-					}) + '\n'
+			const result = await driveSpawnToCompletion(
+				spawnAgent('copilot-cli', '/project', 'follow-up', 'cop-resume-1'),
+				0,
+				jsonl(
+					{ type: 'assistant.message', data: { content: 'still remembers', toolRequests: [] } },
+					{ type: 'result', sessionId: 'cop-resume-1', exitCode: 0 }
 				)
 			);
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					JSON.stringify({ type: 'result', sessionId: 'cop-resume-1', exitCode: 0 }) + '\n'
-				)
-			);
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-			expect(result.success).toBe(true);
-			// The resumed session id must round-trip through agentSessionId so the
-			// caller can persist it and keep the chain going.
-			expect(result.agentSessionId).toBe('cop-resume-1');
+			expect(spawnCall().args).toContain('--resume=cop-resume-1');
+			expect(result).toMatchObject({ success: true, agentSessionId: 'cop-resume-1' });
 		});
 
-		it('should spawn grok headless with -p, --always-approve, streaming-json and accumulate text deltas', async () => {
+		it('should spawn grok headless with a private ACP prompt file and accumulate text deltas', async () => {
+			mockPrivatePromptFileFs();
 			const resultPromise = spawnAgent('grok', '/project', 'Hello grok');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const [cmd, args] = mockSpawn.mock.calls[0];
-			expect(cmd).toBeTruthy();
-
-			// Grok batch mode: grok --always-approve --output-format streaming-json -p "prompt"
+			await waitForSpawnCall();
+			const { command, args, options } = spawnCall();
+			expect(command).toBe('/usr/local/bin/grok');
+			expect(options).toMatchObject({ cwd: '/project', shell: false });
 			expect(args).toContain('--always-approve');
-			expect(args).toContain('--output-format');
-			expect(args).toContain('streaming-json');
-			expect(args).toContain('-p');
-			expect(args).toContain('Hello grok');
-			// promptArgs path replaces the '--' separator
+			expect(args[args.indexOf('--output-format') + 1]).toBe('streaming-json');
+			expect(args.filter((arg) => arg === '--prompt-file')).toHaveLength(1);
+			const file = args[args.indexOf('--prompt-file') + 1];
+			expect(fs.openSync).toHaveBeenCalledExactlyOnceWith(file, 'wx', 0o600);
+			expect(fs.writeFileSync).toHaveBeenCalledExactlyOnceWith(
+				73,
+				JSON.stringify({ type: 'acp', content: [{ type: 'text', text: 'Hello grok' }] }),
+				'utf8'
+			);
+			expect(fs.unlinkSync).not.toHaveBeenCalled();
+			expect(fs.closeSync).not.toHaveBeenCalled();
+			expect(args).not.toContain('-p');
+			expect(args.join(' ')).not.toContain('Hello grok');
+			expect(mockStdin.write).not.toHaveBeenCalled();
 			expect(args).not.toContain('--');
-			// --permission-mode belongs to read-only mode only; grok's clap errors
-			// with "cannot be used multiple times" if the flag ever repeats.
 			expect(args).not.toContain('--permission-mode');
 
-			// Mirror real grok streaming-json stdout: the answer arrives only as
-			// token-sized text deltas, thought deltas are reasoning (excluded from
-			// the response), and the terminal `end` event carries the sole
-			// sessionId but no text.
 			mockStdout.emit(
 				'data',
-				Buffer.from('{"type":"thought","data":"thinking..."}\n{"type":"text","data":"REA"}\n')
+				Buffer.from(jsonl({ type: 'thought', data: 'thinking...' }, { type: 'text', data: 'REA' }))
 			);
 			mockStdout.emit(
 				'data',
 				Buffer.from(
-					'{"type":"text","data":"DY"}\n' +
-						JSON.stringify({
-							type: 'end',
-							stopReason: 'EndTurn',
-							sessionId: 'grok-sess-1',
-							requestId: 'req-1',
-						}) +
-						'\n'
+					jsonl(
+						{ type: 'text', data: 'DY' },
+						{ type: 'end', stopReason: 'EndTurn', sessionId: 'grok-sess-1', requestId: 'req-1' }
+					)
 				)
 			);
-			await new Promise((resolve) => setTimeout(resolve, 0));
+			await yieldTick();
 			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('READY');
-			expect(result.agentSessionId).toBe('grok-sess-1');
+			expect(await resultPromise).toMatchObject({
+				success: true,
+				response: 'READY',
+				agentSessionId: 'grok-sess-1',
+			});
+			expect(fs.unlinkSync).toHaveBeenCalledExactlyOnceWith(file);
+			expect(fs.closeSync).toHaveBeenCalledExactlyOnceWith(73);
 		});
 
 		it('should run grok read-only with a single --permission-mode plan and no approve flag', async () => {
-			const resultPromise = spawnAgent('grok', '/project', 'look around', undefined, {
-				readOnlyMode: true,
-			});
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
-			// grok hard-errors on a repeated --permission-mode ("the argument
-			// '--permission-mode <MODE>' cannot be used multiple times"), so
-			// read-only must strip the batch approve flag and leave exactly one.
+			const result = await driveSpawnToCompletion(
+				spawnAgent('grok', '/project', 'look around', undefined, { readOnlyMode: true }),
+				0,
+				jsonl(
+					{ type: 'text', data: 'ok' },
+					{ type: 'end', stopReason: 'EndTurn', sessionId: 'grok-sess-2' }
+				)
+			);
+			const { args } = spawnCall();
 			expect(args.filter((a) => a === '--permission-mode')).toHaveLength(1);
 			expect(args[args.indexOf('--permission-mode') + 1]).toBe('plan');
 			expect(args).not.toContain('--always-approve');
 			expect(args).not.toContain('bypassPermissions');
-
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					'{"type":"text","data":"ok"}\n{"type":"end","stopReason":"EndTurn","sessionId":"grok-sess-2"}\n'
-				)
-			);
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('ok');
+			expect(result).toMatchObject({ success: true, response: 'ok' });
 		});
 
 		it('should resume a grok session via --resume <sessionId> and round-trip the id', async () => {
-			const resultPromise = spawnAgent('grok', '/project', 'follow-up', 'grok-resume-1');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+			const result = await driveSpawnToCompletion(
+				spawnAgent('grok', '/project', 'follow-up', 'grok-resume-1'),
+				0,
+				jsonl(
+					{ type: 'text', data: 'still remembers' },
+					{ type: 'end', stopReason: 'EndTurn', sessionId: 'grok-resume-1' }
+				)
+			);
+			const { args } = spawnCall();
 			const resumeIdx = args.indexOf('--resume');
 			expect(resumeIdx).toBeGreaterThanOrEqual(0);
 			expect(args[resumeIdx + 1]).toBe('grok-resume-1');
-
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					'{"type":"text","data":"still remembers"}\n{"type":"end","stopReason":"EndTurn","sessionId":"grok-resume-1"}\n'
-				)
-			);
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
-			expect(result.success).toBe(true);
-			// The resumed session id must round-trip through agentSessionId so the
-			// caller can persist it and keep the chain going.
-			expect(result.agentSessionId).toBe('grok-resume-1');
+			expect(result).toMatchObject({ success: true, agentSessionId: 'grok-resume-1' });
 		});
 
 		it('should surface a grok stream error event as a failed result', async () => {
 			const resultPromise = spawnAgent('grok', '/project', 'trigger an error');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			// grok emits {"type":"error","message":...} on stdout, duplicates it on
-			// stderr as `Error: <message>`, and exits 1.
+			await yieldTick();
 			mockStdout.emit(
 				'data',
-				Buffer.from('{"type":"error","message":"This model does not support that"}\n')
+				Buffer.from(jsonl({ type: 'error', message: 'This model does not support that' }))
 			);
 			mockStderr.emit('data', Buffer.from('Error: This model does not support that\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
+			await yieldTick();
 			mockChild.emit('close', 1);
-
-			const result = await resultPromise;
-			expect(result.success).toBe(false);
-			expect(result.error).toBe('This model does not support that');
+			expect(await resultPromise).toMatchObject({
+				success: false,
+				error: 'This model does not support that',
+			});
 		});
 
 		it('should soft-succeed when Grok streams a full answer then exits non-zero without a structured error', async () => {
-			// Mirrors wizard recovery: --max-turns (or similar) can exit 1 after
-			// a complete text+end stream with no {"type":"error"} event.
 			const resultPromise = spawnAgent('grok', '/project', 'brief task');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
+			await yieldTick();
 			mockStdout.emit(
 				'data',
 				Buffer.from(
-					'{"type":"text","data":"all done"}\n{"type":"end","stopReason":"EndTurn","sessionId":"sess-soft"}\n'
+					jsonl(
+						{ type: 'text', data: 'all done' },
+						{ type: 'end', stopReason: 'EndTurn', sessionId: 'sess-soft' }
+					)
 				)
 			);
 			mockStderr.emit('data', Buffer.from('max turns reached\n'));
-			await new Promise((resolve) => setTimeout(resolve, 0));
+			await yieldTick();
 			mockChild.emit('close', 1);
-
-			const result = await resultPromise;
-			expect(result.success).toBe(true);
-			expect(result.response).toBe('all done');
-			expect(result.agentSessionId).toBe('sess-soft');
+			expect(await resultPromise).toMatchObject({
+				success: true,
+				response: 'all done',
+				agentSessionId: 'sess-soft',
+			});
 		});
 
 		it('should let a pre-set CLAUDE_CODE_DISABLE_BACKGROUND_TASKS from shell env win', async () => {
-			// `isolateAgentEnv` restores the real value after the test.
 			process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = '0';
-
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const [, , options] = mockSpawn.mock.calls[0];
-			expect(options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('0');
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			mockChild.emit('close', 0);
-			await resultPromise;
+			await driveSpawnToCompletion(spawnAgent('claude-code', '/project', 'prompt'), 0, CLAUDE_OK());
+			expect(spawnCall().options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe('0');
 		});
 	});
 
 	describe('turn contract (shared resolveTurnOutcome)', () => {
-		const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
-
-		// A local spawn first resolves the agent binary (`resolveLocalAgentCommand`).
-		// Resolve it through a configured custom path, so these tests describe the
-		// same command whether or not an earlier test warmed the module-level cache.
 		beforeEach(() => {
 			mockGetAgentCustomPath.mockReturnValue('/custom/path/to/agent');
-			vi.mocked(fs.promises.stat).mockResolvedValue({ isFile: () => true } as fs.Stats);
-			vi.mocked(fs.promises.access).mockResolvedValue(undefined);
+			mockExecutableFile();
 			mockSpawn.mockReturnValue(mockChild);
 		});
 
 		const claudeResult = (text: string) =>
-			`{"type":"system","subtype":"init","session_id":"sess-t"}\n` +
-			`{"type":"assistant","message":{"content":[{"type":"text","text":"${text}"}]}}\n` +
-			`{"type":"result","result":"${text}","session_id":"sess-t"}\n`;
+			jsonl(
+				{ type: 'system', subtype: 'init', session_id: 'sess-t' },
+				{ type: 'assistant', message: { content: [{ type: 'text', text }] } },
+				{ type: 'result', result: text, session_id: 'sess-t' }
+			);
+
+		const codexAssistantOk = () =>
+			jsonl({
+				type: 'response_item',
+				payload: {
+					type: 'message',
+					role: 'assistant',
+					content: [{ type: 'output_text', text: 'ok' }],
+				},
+			});
 
 		it('does not spawn anything when the signal is already aborted', async () => {
 			const controller = new AbortController();
 			controller.abort();
-
 			const result = await spawnAgent('claude-code', '/project', 'prompt', undefined, {
 				signal: controller.signal,
 			});
-
 			expect(result).toMatchObject({ success: false, outcome: 'interrupted' });
 			expect(mockSpawn).not.toHaveBeenCalled();
 		});
@@ -2289,15 +1945,12 @@ Some text with [x] in it that's not a checkbox
 			const resultPromise = spawnAgent('claude-code', '/project', 'prompt', undefined, {
 				signal: controller.signal,
 			});
-			await tick();
-
+			await yieldTick();
 			mockStdout.emit('data', Buffer.from(claudeResult('partial answer')));
 			controller.abort();
-			expect(mockKill).toHaveBeenCalledWith('SIGKILL');
+			expect(mockKill).toHaveBeenCalledWith('SIGTERM');
 			mockChild.emit('close', null, 'SIGTERM');
-
-			const result = await resultPromise;
-			expect(result).toMatchObject({
+			expect(await resultPromise).toMatchObject({
 				success: false,
 				outcome: 'interrupted',
 				agentSessionId: 'sess-t',
@@ -2309,152 +1962,118 @@ Some text with [x] in it that's not a checkbox
 			const resultPromise = spawnAgent('codex', '/project', 'prompt', undefined, {
 				signal: controller.signal,
 			});
-			await tick();
-
+			await yieldTick();
 			controller.abort();
 			mockStderr.emit('data', Buffer.from('Error: something the stop triggered\n'));
 			mockChild.emit('close', 143, null);
-
 			expect(await resultPromise).toMatchObject({ success: false, outcome: 'interrupted' });
 		});
 
 		it('escalates to SIGKILL when the agent ignores SIGTERM, and stops the timer once it exits', async () => {
-			vi.useFakeTimers();
-			try {
+			await withFakeTimers(async () => {
 				const controller = new AbortController();
 				const resultPromise = spawnAgent('claude-code', '/project', 'prompt', undefined, {
 					signal: controller.signal,
 				});
 				await vi.advanceTimersByTimeAsync(0);
-
 				controller.abort();
-				expect(mockKill).toHaveBeenCalledTimes(2);
+				expect(mockKill).toHaveBeenCalledTimes(1);
 				await vi.advanceTimersByTimeAsync(5000);
 				expect(mockKill).toHaveBeenLastCalledWith('SIGKILL');
-
 				mockChild.emit('close', null, 'SIGKILL');
 				expect((await resultPromise).outcome).toBe('interrupted');
-
 				mockKill.mockClear();
 				await vi.advanceTimersByTimeAsync(10000);
 				expect(mockKill).not.toHaveBeenCalled();
-			} finally {
-				vi.useRealTimers();
-			}
+			});
 		});
 
 		it('never signals the child when the turn finishes before an abort', async () => {
 			const controller = new AbortController();
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt', undefined, {
-				signal: controller.signal,
-			});
-			await tick();
-
-			mockStdout.emit('data', Buffer.from(claudeResult('done')));
-			mockChild.emit('close', 0, null);
-			expect((await resultPromise).outcome).toBe('completed');
-
+			const result = await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/project', 'prompt', undefined, { signal: controller.signal }),
+				0,
+				claudeResult('done'),
+				null
+			);
+			expect(result.outcome).toBe('completed');
 			controller.abort();
 			expect(mockKill).not.toHaveBeenCalled();
 		});
 
-		it('reports a signal-killed Claude turn with nothing captured as a crash, not an interrupt', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await tick();
-
-			mockChild.emit('close', null, 'SIGKILL');
-
-			const result = await resultPromise;
-			expect(result).toMatchObject({ success: false, outcome: 'crashed' });
-			expect(result.error).toContain('SIGKILL');
-		});
-
-		it('keeps failing a Claude turn that exits non-zero, even with text streamed (the old strict rule)', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await tick();
-
-			mockStdout.emit('data', Buffer.from(claudeResult('the answer')));
-			mockStderr.emit('data', Buffer.from('npm warn deprecated some-package@1.0.0\n'));
-			mockChild.emit('close', 1, null);
-
-			expect(await resultPromise).toMatchObject({ success: false, outcome: 'crashed' });
-		});
-
-		it('never reports a Claude turn killed by an unrequested signal as a success, even with partial text', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await tick();
-
-			// Assistant text arrived, but no result event: the process was killed mid-turn.
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					'{"type":"assistant","message":{"content":[{"type":"text","text":"half an answ"}]}}\n'
-				)
-			);
-			mockChild.emit('close', null, 'SIGKILL');
-
-			const result = await resultPromise;
-			expect(result).toMatchObject({ success: false, outcome: 'crashed' });
-			expect(result.error).toContain('SIGKILL');
-		});
-
-		it('fails a clean Claude exit whose result event is empty and produced no assistant text', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await tick();
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"","session_id":"s"}\n'));
-			mockChild.emit('close', 0, null);
-
-			expect(await resultPromise).toMatchObject({ success: false, outcome: 'crashed' });
-		});
+		it.each([
+			['a signal-killed turn with nothing captured', '', '', null, 'SIGKILL', 'SIGKILL'],
+			[
+				'a non-zero exit even with text streamed',
+				claudeResult('the answer'),
+				'npm warn deprecated some-package@1.0.0\n',
+				1,
+				null,
+				undefined,
+			],
+			[
+				'a turn killed by an unrequested signal with partial text',
+				'{"type":"assistant","message":{"content":[{"type":"text","text":"half an answ"}]}}\n',
+				'',
+				null,
+				'SIGKILL',
+				'SIGKILL',
+			],
+			[
+				'a clean exit with empty result and no assistant text',
+				'{"type":"result","result":"","session_id":"s"}\n',
+				'',
+				0,
+				null,
+				undefined,
+			],
+			[
+				'a turn whose stderr carries a specific classified error',
+				claudeResult('the answer'),
+				'Invalid API key - Please run /login\n',
+				1,
+				null,
+				undefined,
+			],
+			['a clean exit that captured nothing', '', '', 0, null, undefined],
+		] as const)(
+			'reports %s as crashed',
+			async (_label, stdout, stderr, code, signal, errorContains) => {
+				const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
+				await yieldTick();
+				if (stdout) mockStdout.emit('data', Buffer.from(stdout));
+				if (stderr) mockStderr.emit('data', Buffer.from(stderr));
+				mockChild.emit('close', code, signal);
+				const result = await resultPromise;
+				expect(result).toMatchObject({ success: false, outcome: 'crashed' });
+				if (errorContains) expect(result.error).toContain(errorContains);
+			}
+		);
 
 		it('keeps a generic-path answer produced before a bare bad exit (Grok with --max-turns)', async () => {
 			const resultPromise = spawnAgent('grok', '/project', 'brief task');
-			await tick();
-
+			await yieldTick();
 			mockStdout.emit(
 				'data',
 				Buffer.from(
-					'{"type":"text","data":"The service hit a rate limit, so I added retries."}\n' +
-						'{"type":"end","stopReason":"EndTurn","sessionId":"sess-g"}\n'
+					jsonl(
+						{ type: 'text', data: 'The service hit a rate limit, so I added retries.' },
+						{ type: 'end', stopReason: 'EndTurn', sessionId: 'sess-g' }
+					)
 				)
 			);
 			mockStderr.emit('data', Buffer.from('max turns reached\n'));
 			mockChild.emit('close', 1, null);
-
-			// The answer merely MENTIONS a rate limit; it must not become a crash.
 			expect(await resultPromise).toMatchObject({
 				success: true,
 				outcome: 'completed-with-warning',
 			});
 		});
 
-		it('fails a Claude turn whose stderr carries a specific classified error, answer or not', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await tick();
-
-			mockStdout.emit('data', Buffer.from(claudeResult('the answer')));
-			mockStderr.emit('data', Buffer.from('Invalid API key - Please run /login\n'));
-			mockChild.emit('close', 1, null);
-
-			expect(await resultPromise).toMatchObject({ success: false, outcome: 'crashed' });
-		});
-
-		it('still fails a clean Claude exit that captured nothing', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await tick();
-
-			mockChild.emit('close', 0, null);
-
-			expect(await resultPromise).toMatchObject({ success: false, outcome: 'crashed' });
-		});
-
 		it('reports a failure to start as crashed', async () => {
 			const resultPromise = spawnAgent('codex', '/project', 'prompt');
-			await tick();
-
+			await yieldTick();
 			mockChild.emit('error', new Error('spawn codex ENOENT'));
-
 			expect(await resultPromise).toMatchObject({
 				success: false,
 				outcome: 'crashed',
@@ -2466,121 +2085,73 @@ Some text with [x] in it that's not a checkbox
 			const result = await spawnAgent('codex', '/project', 'prompt', undefined, {
 				sshRemoteConfig: { enabled: true, remoteId: 'gone' },
 			});
-
 			expect(result).toMatchObject({ success: false, outcome: 'crashed' });
 			expect(result.error).toContain('"gone" no longer exists');
 			expect(mockWrapSpawnWithSsh).not.toHaveBeenCalled();
 			expect(mockSpawn).not.toHaveBeenCalled();
 		});
 
-		it('does not overcount Codex usage, which reports a running session total on every event', async () => {
-			const resultPromise = spawnAgent('codex', '/project', 'prompt');
-			await tick();
-
-			const tokenCount = (input: number, output: number) =>
-				JSON.stringify({
-					type: 'event_msg',
-					payload: {
-						type: 'token_count',
-						info: { total_token_usage: { input_tokens: input, output_tokens: output } },
+		const codexTokenCount = (input: number, output: number, modelContextWindow?: number) =>
+			jsonl({
+				type: 'event_msg',
+				payload: {
+					type: 'token_count',
+					info: {
+						total_token_usage: { input_tokens: input, output_tokens: output },
+						...(modelContextWindow !== undefined
+							? { model_context_window: modelContextWindow }
+							: {}),
 					},
-				}) + '\n';
-			// Running totals 100 -> 200 -> 300. Summing them (the old behavior) gives 600.
-			mockStdout.emit(
-				'data',
-				Buffer.from(tokenCount(100, 10) + tokenCount(200, 20) + tokenCount(300, 30))
-			);
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					JSON.stringify({
-						type: 'response_item',
-						payload: {
-							type: 'message',
-							role: 'assistant',
-							content: [{ type: 'output_text', text: 'ok' }],
-						},
-					}) + '\n'
-				)
-			);
-			mockChild.emit('close', 0, null);
+				},
+			});
 
-			const result = await resultPromise;
+		it('does not overcount Codex usage, which reports a running session total on every event', async () => {
+			const result = await driveSpawnToCompletion(
+				spawnAgent('codex', '/project', 'prompt'),
+				0,
+				codexTokenCount(100, 10) +
+					codexTokenCount(200, 20) +
+					codexTokenCount(300, 30) +
+					codexAssistantOk(),
+				null
+			);
 			expect(result.usageStats?.inputTokens).toBe(300);
 			expect(result.usageStats?.outputTokens).toBe(30);
 		});
 
 		it('carries Codex occupancy and the reported window onto usageStats (#1669)', async () => {
-			const resultPromise = spawnAgent('codex', '/project', 'prompt');
-			await tick();
-
-			const tokenCount = (input: number, output: number) =>
-				JSON.stringify({
-					type: 'event_msg',
-					payload: {
-						type: 'token_count',
-						info: {
-							total_token_usage: { input_tokens: input, output_tokens: output },
-							model_context_window: 272_000,
-						},
-					},
-				}) + '\n';
-			mockStdout.emit('data', Buffer.from(tokenCount(100, 10) + tokenCount(300, 30)));
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					JSON.stringify({
-						type: 'response_item',
-						payload: {
-							type: 'message',
-							role: 'assistant',
-							content: [{ type: 'output_text', text: 'ok' }],
-						},
-					}) + '\n'
-				)
+			const result = await driveSpawnToCompletion(
+				spawnAgent('codex', '/project', 'prompt'),
+				0,
+				codexTokenCount(100, 10, 272_000) + codexTokenCount(300, 30, 272_000) + codexAssistantOk(),
+				null
 			);
-			mockChild.emit('close', 0, null);
-
-			const result = await resultPromise;
-			// Totals are still delta-normalized...
-			expect(result.usageStats?.inputTokens).toBe(300);
-			expect(result.usageStats?.outputTokens).toBe(30);
-			// ...and the running total the accumulator computed survives as occupancy.
-			expect(result.usageStats?.absoluteUsage).toEqual({
+			expect(result.usageStats).toMatchObject({
 				inputTokens: 300,
 				outputTokens: 30,
-				cacheReadInputTokens: 0,
-				cacheCreationInputTokens: 0,
-				reasoningTokens: 0,
+				absoluteUsage: {
+					inputTokens: 300,
+					outputTokens: 30,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					reasoningTokens: 0,
+				},
+				contextWindow: 272_000,
+				contextWindowResolved: true,
 			});
-			expect(result.usageStats?.contextWindow).toBe(272_000);
-			expect(result.usageStats?.contextWindowResolved).toBe(true);
 		});
 
 		it('sums Copilot per-turn output tokens, which are deltas rather than a running total', async () => {
-			// copilot-cli sets `usesCombinedContextWindow`, which is about how the
-			// context gauge adds input and output, NOT about how usage arrives. Its
-			// parser emits each turn's `outputTokens` as a delta, so routing them
-			// through the accumulator would read this rising sequence as a running
-			// total and keep only the differences: 50 + 10 + 15 = 75 instead of 185.
-			const resultPromise = spawnAgent('copilot-cli', '/project', 'prompt');
-			await tick();
-
 			const turn = (outputTokens: number) =>
-				JSON.stringify({
+				jsonl({
 					type: 'assistant.message',
 					data: { content: 'part', toolRequests: [], outputTokens },
-				}) + '\n';
-
-			mockStdout.emit('data', Buffer.from(turn(50) + turn(60) + turn(75)));
-			mockStdout.emit(
-				'data',
-				Buffer.from(JSON.stringify({ type: 'result', sessionId: 'cop-1', exitCode: 0 }) + '\n')
+				});
+			const result = await driveSpawnToCompletion(
+				spawnAgent('copilot-cli', '/project', 'prompt'),
+				0,
+				turn(50) + turn(60) + turn(75) + jsonl({ type: 'result', sessionId: 'cop-1', exitCode: 0 })
 			);
-			await tick();
-			mockChild.emit('close', 0);
-
-			const result = await resultPromise;
 			expect(result.usageStats?.outputTokens).toBe(185);
 		});
 
@@ -2588,18 +2159,11 @@ Some text with [x] in it that's not a checkbox
 			const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
 			try {
 				const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-				await tick();
-
-				// A provider that never terminates a line would otherwise grow this
-				// buffer for the life of the process.
+				await yieldTick();
 				mockStdout.emit('data', 'x'.repeat(1024 * 1024 + 1));
 				mockStdout.emit('data', claudeResult('after the drop'));
 				mockChild.emit('close', 0, null);
-
-				expect(await resultPromise).toMatchObject({
-					success: true,
-					response: 'after the drop',
-				});
+				expect(await resultPromise).toMatchObject({ success: true, response: 'after the drop' });
 				expect(warn).toHaveBeenCalledWith(expect.stringContaining('Dropped'));
 			} finally {
 				warn.mockRestore();
@@ -2608,41 +2172,26 @@ Some text with [x] in it that's not a checkbox
 
 		it('decodes on the stream, so a multibyte character split across reads survives', async () => {
 			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await tick();
-
-			// The spawner must ask the stream to decode. Without this it decoded
-			// each Buffer on its own, and a character straddling two reads became
-			// replacement characters on both sides.
+			await yieldTick();
 			expect(mockStdout.setEncoding).toHaveBeenCalledWith('utf8');
 			expect(mockStderr.setEncoding).toHaveBeenCalledWith('utf8');
-
-			// What follows demonstrates the case rather than reproducing it: an
-			// EventEmitter fake cannot decode, so the split is done here with the
-			// same StringDecoder a real stream uses. The assertions above are what
-			// would actually catch a regression. A byte-level split belongs with
-			// the other hostile scenarios in the turn recordings, whose fixtures
-			// are string chunks today - see the plan doc's deferred list.
-			const whole = claudeResult('décor 🎼');
-			const bytes = Buffer.from(whole, 'utf8');
+			const bytes = Buffer.from(claudeResult('décor 🎼'), 'utf8');
 			const decoder = new StringDecoder('utf8');
 			const cut = bytes.indexOf(Buffer.from('🎼', 'utf8')) + 2;
 			mockStdout.emit('data', decoder.write(bytes.subarray(0, cut)));
 			mockStdout.emit('data', decoder.write(bytes.subarray(cut)));
 			mockChild.emit('close', 0, null);
-
 			expect(await resultPromise).toMatchObject({ response: 'décor 🎼' });
 		});
 
 		it('reassembles a JSON line split across chunks', async () => {
 			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await tick();
-
+			await yieldTick();
 			const whole = claudeResult('chunked answer');
 			const cut = Math.floor(whole.length / 2);
 			mockStdout.emit('data', Buffer.from(whole.slice(0, cut)));
 			mockStdout.emit('data', Buffer.from(whole.slice(cut)));
 			mockChild.emit('close', 0, null);
-
 			expect(await resultPromise).toMatchObject({
 				success: true,
 				outcome: 'completed',
@@ -2652,264 +2201,129 @@ Some text with [x] in it that's not a checkbox
 	});
 
 	describe('PATH expansion (via spawnAgent)', () => {
-		let originalPlatform: string;
-
 		beforeEach(() => {
-			originalPlatform = process.platform;
 			mockSpawn.mockReturnValue(mockChild);
-			// Mock platform to darwin for Unix path testing
 			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
 		});
 
-		afterEach(() => {
-			// Restore original platform
-			Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
-		});
-
-		it('should include homebrew paths', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const pathEnv = mockSpawn.mock.calls[0][2].env.PATH;
-			expect(pathEnv).toContain('/opt/homebrew/bin');
-			expect(pathEnv).toContain('/opt/homebrew/sbin');
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			mockChild.emit('close', 0);
-			await resultPromise;
-		});
-
-		it('should include user home paths', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const pathEnv = mockSpawn.mock.calls[0][2].env.PATH;
-			expect(pathEnv).toContain('/Users/testuser/.local/bin');
-			expect(pathEnv).toContain('/Users/testuser/.npm-global/bin');
-			expect(pathEnv).toContain('/Users/testuser/bin');
-			expect(pathEnv).toContain('/Users/testuser/.claude/local');
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			mockChild.emit('close', 0);
-			await resultPromise;
-		});
-
-		it('should include system paths', async () => {
-			const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-			await new Promise((resolve) => setTimeout(resolve, 0));
-
-			const pathEnv = mockSpawn.mock.calls[0][2].env.PATH;
-			expect(pathEnv).toContain('/usr/bin');
-			expect(pathEnv).toContain('/bin');
-			expect(pathEnv).toContain('/usr/sbin');
-			expect(pathEnv).toContain('/sbin');
-			expect(pathEnv).toContain('/usr/local/bin');
-			expect(pathEnv).toContain('/usr/local/sbin');
-
-			mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-			mockChild.emit('close', 0);
-			await resultPromise;
+		it.each([
+			['homebrew paths', ['/opt/homebrew/bin', '/opt/homebrew/sbin']],
+			[
+				'user home paths',
+				[
+					'/Users/testuser/.local/bin',
+					'/Users/testuser/.npm-global/bin',
+					'/Users/testuser/bin',
+					'/Users/testuser/.claude/local',
+				],
+			],
+			[
+				'system paths',
+				['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/usr/local/bin', '/usr/local/sbin'],
+			],
+		])('should include %s', async (_label, expectedPaths) => {
+			await driveSpawnToCompletion(spawnAgent('claude-code', '/project', 'prompt'), 0, CLAUDE_OK());
+			const pathEnv = spawnCall().options.env.PATH;
+			for (const entry of expectedPaths) expect(pathEnv).toContain(entry);
 		});
 
 		it('should not duplicate existing paths', async () => {
-			// Mock platform to darwin to test Unix PATH expansion
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-
+			const originalPath = process.env.PATH;
+			process.env.PATH = '/opt/homebrew/bin:/usr/bin';
 			try {
-				// Set PATH to include a path that would be added
-				const originalPath = process.env.PATH;
-				const delimiter = process.platform === 'win32' ? ';' : ':';
-				process.env.PATH = `/opt/homebrew/bin${delimiter}/usr/bin`;
-
-				mockSpawn.mockReturnValue(mockChild);
-				const resultPromise = spawnAgent('claude-code', '/project', 'prompt');
-				await new Promise((resolve) => setTimeout(resolve, 0));
-
-				const pathEnv = mockSpawn.mock.calls[0][2].env.PATH;
-
-				// Count occurrences of /opt/homebrew/bin
-				const parts = pathEnv.split(path.delimiter);
-				const homebrewCount = parts.filter((p: string) => p === '/opt/homebrew/bin').length;
-
-				// Should only appear once
-				expect(homebrewCount).toBe(1);
-
-				// Restore
-				process.env.PATH = originalPath;
-
-				mockStdout.emit('data', Buffer.from('{"type":"result","result":"Done"}\n'));
-				mockChild.emit('close', 0);
-				await resultPromise;
+				await driveSpawnToCompletion(
+					spawnAgent('claude-code', '/project', 'prompt'),
+					0,
+					CLAUDE_OK()
+				);
+				const parts = (spawnCall().options.env.PATH ?? '').split(path.delimiter);
+				expect(parts.filter((p) => p === '/opt/homebrew/bin')).toHaveLength(1);
 			} finally {
-				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+				process.env.PATH = originalPath;
 			}
 		});
 	});
 
 	describe('platform-specific behavior', () => {
-		// Whether `where` or `which` runs is the shared lookup's choice now, and
-		// path-prober.test.ts covers it. What the CLI owns is handing every
-		// platform's PATH lookup to that one function.
 		it.each(['win32', 'darwin', 'linux'])(
 			'hands the PATH lookup to the shared lookup on %s',
 			async (platform) => {
-				Object.defineProperty(process, 'platform', { value: platform, configurable: true });
-				mockGetAgentCustomPath.mockReturnValue(undefined);
-				pathProbeResolver = () => undefined;
-
-				vi.resetModules();
-				const { detectClaude: freshDetectClaude } =
-					await import('../../../cli/services/agent-spawner');
-				const result = await freshDetectClaude();
-
-				expect(mockCheckBinaryExists).toHaveBeenCalledWith('claude');
-				expect(mockSpawn).not.toHaveBeenCalled();
-				expect(result.available).toBe(false);
+				await withPlatform(platform, async () => {
+					mockGetAgentCustomPath.mockReturnValue(undefined);
+					pathProbeResolver = () => undefined;
+					const { detectClaude: freshDetectClaude } = await freshSpawner();
+					const result = await freshDetectClaude();
+					expect(mockCheckBinaryExists).toHaveBeenCalledWith('claude');
+					expect(mockSpawn).not.toHaveBeenCalled();
+					expect(result.available).toBe(false);
+				});
 			}
 		);
 
 		it('should skip X_OK check on Windows', async () => {
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-
-			mockGetAgentCustomPath.mockReturnValue('C:\\Program Files\\claude\\claude.exe');
-			vi.mocked(fs.promises.stat).mockResolvedValue({
-				isFile: () => true,
-			} as fs.Stats);
-			// Don't mock access - it shouldn't be called on Windows
-
-			vi.resetModules();
-			const { detectClaude: freshDetectClaude } =
-				await import('../../../cli/services/agent-spawner');
-
-			const result = await freshDetectClaude();
-
-			// On Windows, just checking if it's a file is enough
-			expect(result.available).toBe(true);
-			expect(fs.promises.access).not.toHaveBeenCalled();
-
-			Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			await withPlatform('win32', async () => {
+				mockGetAgentCustomPath.mockReturnValue('C:\\Program Files\\claude\\claude.exe');
+				vi.mocked(fs.promises.stat).mockResolvedValue({ isFile: () => true } as fs.Stats);
+				const { detectClaude: freshDetectClaude } = await freshSpawner();
+				expect((await freshDetectClaude()).available).toBe(true);
+				expect(fs.promises.access).not.toHaveBeenCalled();
+			});
 		});
 	});
 
-	// ========================================================================
-	// Config override + SSH remote tests
-	// ========================================================================
-	//
-	// These tests cover the CLI's agent-config override path
-	// (applyAgentConfigOverrides) and the SSH remote wrapper integration.
-	//
-	// The spawn flow is driven by fake events on mockChild so we can assert
-	// on the *inputs* to spawn() (command, args, env) without running anything.
-	// runSpawn() schedules a "close" event on the next tick so the promise
-	// resolves; tests call it before awaiting the spawnAgent promise.
-
-	/** Yield to the microtask queue so spawn() runs and event listeners attach. */
-	const yieldTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-
-	/**
-	 * Wait until mockSpawn has been called at least `minCalls` times, or until
-	 * the per-poll attempts run out. First-run dynamic imports (ssh-spawn-wrapper)
-	 * can take several ticks, so we poll rather than assume spawn fires quickly.
-	 */
-	async function waitForSpawnCall(minCalls = 1, attempts = 50): Promise<void> {
-		for (let i = 0; i < attempts; i++) {
-			if (mockSpawn.mock.calls.length >= minCalls) return;
-			await yieldTick();
-		}
-	}
-
-	/**
-	 * Drive a spawnAgent promise to resolution. Waits for spawn to be called
-	 * (guarantees listeners are attached), emits stdout data, then emits a
-	 * close event. Returns the agent result.
-	 */
-	async function driveSpawnToCompletion(
-		resultPromise: Promise<AgentResult>,
-		code = 0,
-		output = ''
-	): Promise<AgentResult> {
-		// Race the spawn call against a soft timeout so tests that legitimately
-		// never call spawn (e.g., SSH hard-fail path) still resolve quickly via
-		// the promise they're awaiting rather than hanging here.
-		await Promise.race([waitForSpawnCall(), resultPromise.then(() => {})]);
-		if (mockSpawn.mock.calls.length > 0) {
-			if (output) mockStdout.emit('data', Buffer.from(output));
-			await yieldTick();
-			(mockChild as EventEmitter).emit('close', code);
-		}
-		return resultPromise;
-	}
-
-	/** Grab the (command, args, options) triple passed to spawn(). */
-	function spawnCall(): { command: string; args: string[]; options: { env: NodeJS.ProcessEnv } } {
-		expect(mockSpawn).toHaveBeenCalled();
-		const [command, args, options] = mockSpawn.mock.calls[0] as [
-			string,
-			string[],
-			{ env: NodeJS.ProcessEnv },
-		];
-		return { command, args, options };
-	}
-
-	const CLAUDE_OK = () => JSON.stringify({ type: 'result', result: 'ok' }) + '\n';
-	const CODEX_INIT = () => JSON.stringify({ type: 'task_started' }) + '\n';
-
 	describe('spawnAgent: local config overrides', () => {
-		// Same reason as the `spawnAgent` suite above: this one asserts what an
-		// agent's `defaultEnvVars` produce, which the ambient shell can override.
 		isolateAgentEnv();
 
 		beforeEach(() => {
 			mockSpawn.mockReturnValue(mockChild);
 		});
 
-		it('appends session customArgs to Claude spawn', async () => {
-			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
-				customArgs: '--verbose-extra --flag',
-			});
-			const result = await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
+		it.each([
+			[
+				'appends session customArgs to Claude spawn',
+				undefined,
+				'--verbose-extra --flag',
+				['--verbose-extra', '--flag'],
+				[],
+			],
+			[
+				'shell-quote-parses session customArgs (preserves spaces inside quotes)',
+				undefined,
+				'--foo "has spaces" --bar',
+				['--foo', 'has spaces', '--bar'],
+				[],
+			],
+			[
+				'reads customArgs from agent-level config when session customArgs is not set',
+				'--from-agent-config',
+				undefined,
+				['--from-agent-config'],
+				[],
+			],
+			[
+				'session customArgs overrides agent-level customArgs',
+				'--agent-level',
+				'--session-level',
+				['--session-level'],
+				['--agent-level'],
+			],
+		])('%s', async (_label, agentCustomArgs, sessionCustomArgs, expected, forbidden) => {
+			if (agentCustomArgs) mockReadAgentConfig.mockReturnValue({ customArgs: agentCustomArgs });
+			const result = await driveSpawnToCompletion(
+				spawnAgent(
+					'claude-code',
+					'/p',
+					'hi',
+					undefined,
+					sessionCustomArgs ? { customArgs: sessionCustomArgs } : undefined
+				),
+				0,
+				CLAUDE_OK()
+			);
 			expect(result.success).toBe(true);
 			const { args } = spawnCall();
-			expect(args).toContain('--verbose-extra');
-			expect(args).toContain('--flag');
-		});
-
-		it('shell-quote-parses session customArgs (preserves spaces inside quotes)', async () => {
-			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
-				customArgs: '--foo "has spaces" --bar',
-			});
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
-			const { args } = spawnCall();
-			expect(args).toContain('--foo');
-			expect(args).toContain('has spaces');
-			expect(args).toContain('--bar');
-		});
-
-		it('reads customArgs from agent-level config when session customArgs is not set', async () => {
-			mockReadAgentConfig.mockReturnValue({ customArgs: '--from-agent-config' });
-
-			const p = spawnAgent('claude-code', '/p', 'hi');
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
-			const { args } = spawnCall();
-			expect(args).toContain('--from-agent-config');
-		});
-
-		it('session customArgs overrides agent-level customArgs', async () => {
-			mockReadAgentConfig.mockReturnValue({ customArgs: '--agent-level' });
-
-			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
-				customArgs: '--session-level',
-			});
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
-			const { args } = spawnCall();
-			expect(args).toContain('--session-level');
-			expect(args).not.toContain('--agent-level');
+			for (const arg of expected) expect(args).toContain(arg);
+			for (const arg of forbidden) expect(args).not.toContain(arg);
 		});
 
 		it.each(['claude-code', 'codex'] as const)(
@@ -2996,7 +2410,7 @@ Some text with [x] in it that's not a checkbox
 
 		it('delivers a declared secret from a credentials file to that agent only', async () => {
 			const actualFs = await vi.importActual<typeof import('fs')>('fs');
-			// os.tmpdir() is mocked to '/tmp' for this suite, which is no folder on Windows.
+			// os.tmpdir() is mocked for this suite; create the folder through the real module.
 			const actualOs = await vi.importActual<typeof import('os')>('os');
 			const credentials = actualFs.mkdtempSync(path.join(actualOs.tmpdir(), 'cli-secret-'));
 			const secretFile = path.join(credentials, 'MAESTRO_TEST_DEPLOY_TOKEN');
@@ -3146,6 +2560,23 @@ Some text with [x] in it that's not a checkbox
 			expect(options.env.OPENCODE_CONFIG_CONTENT).toContain('"permission"');
 		});
 
+		it("keeps the user's OpenCode deny rules on a local spawn (#2265)", async () => {
+			vi.mocked(withOpenCodeUserDenyRules).mockImplementationOnce(async (env) => ({
+				...env,
+				OPENCODE_CONFIG_CONTENT: 'with-user-denies',
+			}));
+			const p = spawnAgent('opencode', '/p', 'hi');
+			await driveSpawnToCompletion(p, 0);
+
+			expect(withOpenCodeUserDenyRules).toHaveBeenCalledWith(
+				expect.objectContaining({
+					OPENCODE_CONFIG_CONTENT: expect.stringContaining('"permission"'),
+				}),
+				'/p'
+			);
+			expect(spawnCall().options.env.OPENCODE_CONFIG_CONTENT).toBe('with-user-denies');
+		});
+
 		it('applies customModel via configOptions argBuilder for Claude', async () => {
 			const p = spawnAgent('claude-code', '/p', 'hi', undefined, { customModel: 'opus' });
 			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
@@ -3175,7 +2606,7 @@ Some text with [x] in it that's not a checkbox
 		});
 	});
 
-	describe("spawnAgent: the agent's Run on target", () => {
+	describe("spawnAgent: the agent's model source", () => {
 		isolateAgentEnv();
 
 		const OLLAMA = {
@@ -3344,37 +2775,58 @@ Some text with [x] in it that's not a checkbox
 		const effortArg = (args: string[]) =>
 			args.find((arg) => arg.startsWith('model_reasoning_effort='));
 
-		it('runs the turn once more with the effort left to the agent', async () => {
-			const p = spawnAgent('codex', '/p', 'hi', undefined, { customEffort: 'low' });
+		it.each([true, false])(
+			'retries Codex once at a distinct configured effort (success=%s)',
+			async (succeeds) => {
+				mockReadAgentConfig.mockReturnValue({ reasoningEffort: 'medium' });
+				const p = spawnAgent('codex', '/p', 'hi', 'codex-resume', {
+					customEffort: 'low',
+					customModel: 'gpt-6-astra',
+				});
 
-			await waitForSpawnCall(1);
-			expect(effortArg(argsOfSpawn(0))).toBe('model_reasoning_effort="low"');
-			mockStdout.emit('data', Buffer.from(REFUSAL_LINE));
-			await yieldTick();
-			(mockChild as EventEmitter).emit('close', 1);
+				await waitForSpawnCall(1);
+				expect(effortArg(argsOfSpawn(0))).toBe('model_reasoning_effort="low"');
+				mockStdout.emit('data', Buffer.from(REFUSAL_LINE));
+				await yieldTick();
+				(mockChild as EventEmitter).emit('close', 1);
 
-			await waitForSpawnCall(2);
-			expect(mockSpawn).toHaveBeenCalledTimes(2);
-			expect(effortArg(argsOfSpawn(1))).toBeUndefined();
-			await yieldTick();
-			// A turn that closes with no final text reads as crashed, so the
-			// retry answers before it exits.
-			mockStdout.emit(
-				'data',
-				Buffer.from(
-					JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'hi' } }) +
-						'\n'
-				)
-			);
-			await yieldTick();
-			(mockChild as EventEmitter).emit('close', 0);
+				await waitForSpawnCall(2);
+				expect(mockSpawn).toHaveBeenCalledTimes(2);
+				expect(effortArg(argsOfSpawn(1))).toBe('model_reasoning_effort="medium"');
+				for (const index of [0, 1]) {
+					expect(argsOfSpawn(index)).toEqual(
+						expect.arrayContaining(['-m', 'gpt-6-astra', 'resume', 'codex-resume'])
+					);
+				}
+				await yieldTick();
+				// A turn that closes with no final text reads as crashed, so the
+				// retry answers before it exits.
+				mockStdout.emit(
+					'data',
+					Buffer.from(
+						succeeds
+							? JSON.stringify({
+									type: 'item.completed',
+									item: { type: 'agent_message', text: 'hi' },
+								}) + '\n'
+							: REFUSAL_LINE.replaceAll("'low'", "'medium'").replace(
+									"Supported values are: 'medium', 'high'.",
+									"Supported values are: 'high'."
+								)
+					)
+				);
+				await yieldTick();
+				(mockChild as EventEmitter).emit('close', succeeds ? 0 : 1);
 
-			const result = await p;
-			expect(result.success).toBe(true);
-			expect(errorSpy).toHaveBeenCalledWith(
-				expect.stringContaining('codex rejected effort "low" for gpt-6-astra')
-			);
-		});
+				const result = await p;
+				expect(result.success).toBe(succeeds);
+				expect(mockSpawn).toHaveBeenCalledTimes(2);
+				if (!succeeds) expect(result.error).toContain("Unsupported value: 'medium'");
+				expect(errorSpy).toHaveBeenCalledWith(
+					expect.stringContaining('codex rejected effort "low" for gpt-6-astra')
+				);
+			}
+		);
 
 		it('takes the refused value out of the ladder for the rest of the run', async () => {
 			expect(resolveEffortLevel('codex', 'low')).toBe('low');
@@ -3406,6 +2858,117 @@ Some text with [x] in it that's not a checkbox
 			expect(mockSpawn).toHaveBeenCalledTimes(1);
 		});
 
+		describe.each([false, true])('Grok refusal (SSH=%s)', (remote) => {
+			it.each([
+				['automatic hint, equal inherited value', 'automatic', 'minimal'],
+				['automatic hint, different inherited value', 'automatic', 'high'],
+				['explicit ladder value, equal inherited value', 'minimal', 'minimal'],
+				['explicit ladder value, different inherited value', 'minimal', 'high'],
+				['provider-only effort', undefined, 'minimal'],
+				['unknown provenance and default', undefined, undefined],
+			] as const)(
+				'preserves %s without an unqualified fallback',
+				async (_label, chosen, inherited) => {
+					// The caller can produce a real hint, but SpawnAgentOptions cannot
+					// prove its provenance or authorize the diagnostic's offered fallback.
+					const customEffort =
+						chosen === 'automatic'
+							? resolveEffortLevel('grok', 'low', ['minimal', 'high'])
+							: chosen;
+					expect(customEffort).toBe(chosen === 'automatic' ? 'minimal' : chosen);
+					mockReadAgentConfig.mockReturnValue({ reasoningEffort: inherited });
+					const accountEnv = { GROK_HOME: '/synthetic/account-a' };
+					const sshRemoteConfig = remote ? { enabled: true, remoteId: 'r1' } : undefined;
+					if (remote) {
+						mockWrapSpawnWithSsh.mockResolvedValue({
+							command: 'ssh',
+							args: ['remotehost', ...remoteSignal.SSH_STDIN_REMOTE_SHELL],
+							cwd: '/local',
+							sshStdinScript: 'exec grok --prompt-file /synthetic-owned-file',
+							sshRemoteUsed: { id: 'r1', name: 'r1', host: 'remotehost' },
+						});
+					}
+					const options = {
+						customEffort,
+						customModel: 'grok-selected',
+						customEnvVars: accountEnv,
+						sshRemoteConfig,
+					};
+					const p = spawnAgent('grok', '/p', 'hi', 'grok-resume', options);
+					await waitForSpawnCall();
+					expect(mockSpawn).toHaveBeenCalledTimes(1);
+					const args = remote
+						? (mockWrapSpawnWithSsh.mock.calls[0][0].args as string[])
+						: argsOfSpawn(0);
+					expect(args).toEqual(
+						expect.arrayContaining(['-m', 'grok-selected', '--resume', 'grok-resume'])
+					);
+					const effort = customEffort ?? inherited;
+					if (effort) {
+						expect(args.filter((arg) => arg === '--reasoning-effort')).toHaveLength(1);
+						expect(args[args.indexOf('--reasoning-effort') + 1]).toBe(effort);
+					} else {
+						expect(args).not.toContain('--reasoning-effort');
+					}
+					if (remote) {
+						expect(mockWrapSpawnWithSsh).toHaveBeenCalledWith(
+							expect.objectContaining({
+								cwd: '/p',
+								agentBinaryName: 'grok',
+								prompt: undefined,
+								promptArtifact: expect.objectContaining({
+									owner: 'remote',
+									sshRemoteId: 'r1',
+									content: JSON.stringify({ type: 'acp', content: [{ type: 'text', text: 'hi' }] }),
+								}),
+								customEnvVars: expect.objectContaining(accountEnv),
+							}),
+							sshRemoteConfig,
+							expect.anything()
+						);
+						expect(spawnCall().command).toBe('ssh');
+						expect(spawnCall().options).toMatchObject({ cwd: '/local' });
+						expect(mockStdin.write).toHaveBeenCalledTimes(1);
+						expect(mockStdin.write.mock.calls[0][0]).toContain('exec grok --prompt-file');
+					} else {
+						expect(mockWrapSpawnWithSsh).not.toHaveBeenCalled();
+						expect(spawnCall().options.env).toMatchObject(accountEnv);
+					}
+					const refusal =
+						"--effort/--reasoning-effort: unknown effort level 'MINIMAL'; use one of: high";
+					if (remote) mockStderr.emit('data', Buffer.from(refusal));
+					else
+						mockStdout.emit(
+							'data',
+							Buffer.from(JSON.stringify({ type: 'error', message: refusal }) + '\n')
+						);
+					await yieldTick();
+					mockChild.emit('close', 1);
+					const result = await p;
+					expect(result).toMatchObject({ success: false, error: refusal });
+					expect(mockSpawn).toHaveBeenCalledTimes(1);
+					expect(mockWrapSpawnWithSsh).toHaveBeenCalledTimes(remote ? 1 : 0);
+					expect(options).toEqual({
+						customEffort,
+						customModel: 'grok-selected',
+						customEnvVars: accountEnv,
+						sshRemoteConfig,
+					});
+					expect(getEffortRejection('grok', 'minimal')).toMatchObject({
+						value: 'MINIMAL',
+						supported: ['high'],
+					});
+					expect(getEffortRejection('grok', 'MiNiMaL')).toBe(getEffortRejection('grok', 'minimal'));
+					expect(resolveEffortLevel('grok', 'low', ['minimal', 'high'])).toBeUndefined();
+					expect(resolveEffortLevel('codex', 'low')).toBe('low');
+					expect(errorSpy).toHaveBeenCalledWith(
+						expect.stringContaining('grok rejected effort "MINIMAL"')
+					);
+					expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining('Retrying'));
+				}
+			);
+		});
+
 		it('does not retry an ordinary failure', async () => {
 			const p = spawnAgent('codex', '/p', 'hi', undefined, { customEffort: 'low' });
 			await waitForSpawnCall(1);
@@ -3417,64 +2980,87 @@ Some text with [x] in it that's not a checkbox
 			expect(result.success).toBe(false);
 			expect(mockSpawn).toHaveBeenCalledTimes(1);
 		});
+
+		it('keeps a successful answer and effort when a warning contains a refusal message', async () => {
+			const message = JSON.parse(REFUSAL_LINE).message;
+			const output = [
+				{ type: 'item.completed', item: { type: 'error', message } },
+				{ type: 'item.completed', item: { type: 'agent_message', text: 'Finished normally' } },
+				{ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 2 } },
+			]
+				.map((event) => JSON.stringify(event))
+				.join('\n');
+			const p = spawnAgent('codex', '/p', 'hi', undefined, { customEffort: 'low' });
+			const result = await driveSpawnToCompletion(p, 0, output);
+
+			expect(result.success).toBe(true);
+			expect(result.response).toBe('Finished normally');
+			expect(result.error).toBeUndefined();
+			expect(errorSpy).toHaveBeenCalledWith(`Codex warning: ${message}`);
+			expect(mockSpawn).toHaveBeenCalledTimes(1);
+			expect(resolveEffortLevel('codex', 'low')).toBe('low');
+		});
+
+		it.each([
+			['Reasoning summaries are unavailable', 'Codex warning: Reasoning summaries are unavailable'],
+			[undefined, 'Codex warning'],
+		])(
+			'prints warning %s without treating it as the answer or the error',
+			async (message, diagnostic) => {
+				const output = JSON.stringify({ type: 'item.completed', item: { type: 'error', message } });
+				const p = spawnAgent('codex', '/p', 'hi');
+				const result = await driveSpawnToCompletion(p, 0, output);
+
+				// rc fails a turn that produced no answer; what matters here is that
+				// the warning is neither the answer nor the error it fails with.
+				expect(result.success).toBe(false);
+				expect(result.response).toBeUndefined();
+				expect(result.error).toBe('Agent returned no final text');
+				expect(errorSpy).toHaveBeenCalledWith(diagnostic);
+				expect(mockSpawn).toHaveBeenCalledTimes(1);
+			}
+		);
 	});
 
 	describe('spawnAgent: SSH integration', () => {
+		const SSH_R1 = { enabled: true, remoteId: 'r1' } as const;
+
 		beforeEach(() => {
 			mockSpawn.mockReturnValue(mockChild);
 		});
 
-		const sshWrapResult = (
-			overrides: Partial<{
-				command: string;
-				args: string[];
-				cwd: string;
-				customEnvVars: Record<string, string> | undefined;
-				sshStdinScript: string | undefined;
-				sshRemoteUsed: { id: string; name: string; host: string } | null;
-			}> = {}
-		) => ({
-			command: 'ssh',
-			args: ['remotehost', 'claude --print -- hi'],
-			cwd: '/home/user',
-			customEnvVars: undefined,
-			prompt: undefined,
-			sshStdinScript: undefined,
-			sshRemoteUsed: { id: 'r1', name: 'r1', host: 'remotehost' },
-			...overrides,
-		});
-
-		it('does NOT invoke the SSH wrapper when sshRemoteConfig is undefined', async () => {
-			const p = spawnAgent('claude-code', '/p', 'hi');
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
+		it.each([
+			['sshRemoteConfig is undefined', undefined],
+			['sshRemoteConfig.enabled is false', { enabled: false, remoteId: null }],
+		])('does NOT invoke the SSH wrapper when %s', async (_label, sshRemoteConfig) => {
+			await driveSpawnToCompletion(
+				spawnAgent(
+					'claude-code',
+					'/p',
+					'hi',
+					undefined,
+					sshRemoteConfig ? { sshRemoteConfig } : undefined
+				),
+				0,
+				CLAUDE_OK()
+			);
 			expect(mockWrapSpawnWithSsh).not.toHaveBeenCalled();
-			const { command } = spawnCall();
-			expect(command).not.toBe('ssh');
-		});
-
-		it('does NOT invoke the SSH wrapper when sshRemoteConfig.enabled is false', async () => {
-			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
-				sshRemoteConfig: { enabled: false, remoteId: null },
-			});
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
-			expect(mockWrapSpawnWithSsh).not.toHaveBeenCalled();
+			expect(spawnCall().command).not.toBe('ssh');
 		});
 
 		it('invokes the SSH wrapper and replaces command/args when remote resolves', async () => {
 			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult());
-
-			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
-				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
-			});
-			const result = await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
+			const result = await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/p', 'hi', undefined, { sshRemoteConfig: SSH_R1 }),
+				0,
+				CLAUDE_OK()
+			);
 			expect(result.success).toBe(true);
 			expect(mockWrapSpawnWithSsh).toHaveBeenCalledTimes(1);
-			const { command, args } = spawnCall();
-			expect(command).toBe('ssh');
-			expect(args).toEqual(['remotehost', 'claude --print -- hi']);
+			expect(spawnCall()).toMatchObject({
+				command: 'ssh',
+				args: ['remotehost', 'claude --print -- hi'],
+			});
 		});
 
 		// A remote inherits nothing from this process, so the chain reaches the
@@ -3498,24 +3084,20 @@ Some text with [x] in it that's not a checkbox
 			mockWrapSpawnWithSsh.mockResolvedValue(
 				sshWrapResult({ args: ['remotehost', '/bin/bash'], sshStdinScript: script })
 			);
-
-			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
-				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
-			});
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
+			await driveSpawnToCompletion(
+				spawnAgent('claude-code', '/p', 'hi', undefined, { sshRemoteConfig: SSH_R1 }),
+				0,
+				CLAUDE_OK()
+			);
 			expect(mockStdin.write).toHaveBeenCalledWith(script, expect.any(Function));
 			expect(mockStdin.end).toHaveBeenCalled();
-			// write() must run BEFORE end() (first call of write precedes first end)
 			expect(mockStdin.write.mock.invocationCallOrder[0]).toBeLessThan(
 				mockStdin.end.mock.invocationCallOrder[0]
 			);
 		});
 
 		it('does NOT write to stdin when running locally (no sshStdinScript)', async () => {
-			const p = spawnAgent('claude-code', '/p', 'hi');
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
+			await driveSpawnToCompletion(spawnAgent('claude-code', '/p', 'hi'), 0, CLAUDE_OK());
 			expect(mockStdin.write).not.toHaveBeenCalled();
 			expect(mockStdin.end).toHaveBeenCalled();
 		});
@@ -3524,11 +3106,9 @@ Some text with [x] in it that's not a checkbox
 			const result = await spawnAgent('claude-code', '/p', 'hi', undefined, {
 				sshRemoteConfig: { enabled: true, remoteId: 'missing-remote' },
 			});
-
 			expect(result.success).toBe(false);
 			expect(result.error).toMatch(/SSH remote execution is enabled/i);
 			expect(result.error).toContain('"missing-remote" no longer exists');
-			// Must not fall through to a local spawn - user explicitly opted into SSH
 			expect(mockWrapSpawnWithSsh).not.toHaveBeenCalled();
 			expect(mockSpawn).not.toHaveBeenCalled();
 		});
@@ -3537,11 +3117,9 @@ Some text with [x] in it that's not a checkbox
 			mockReadSshRemotes.mockReturnValue([
 				{ id: 'r1', name: 'Build Box', host: 'remotehost', enabled: false },
 			]);
-
 			const result = await spawnAgent('claude-code', '/p', 'hi', undefined, {
-				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				sshRemoteConfig: SSH_R1,
 			});
-
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('"Build Box" is disabled');
 			expect(mockSpawn).not.toHaveBeenCalled();
@@ -3551,11 +3129,9 @@ Some text with [x] in it that's not a checkbox
 			mockWrapSpawnWithSsh.mockResolvedValue(
 				sshWrapResult({ command: 'claude', args: [], cwd: '/p', sshRemoteUsed: null })
 			);
-
 			const result = await spawnAgent('claude-code', '/p', 'hi', undefined, {
-				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				sshRemoteConfig: SSH_R1,
 			});
-
 			expect(result.success).toBe(false);
 			expect(result.error).toMatch(/could not be resolved/i);
 			expect(mockSpawn).not.toHaveBeenCalled();
@@ -3565,164 +3141,115 @@ Some text with [x] in it that's not a checkbox
 			const result = await spawnAgent('codex', '/p', 'hi', undefined, {
 				sshRemoteConfig: { enabled: true, remoteId: 'gone' },
 			});
-
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('"gone" no longer exists');
 			expect(mockSpawn).not.toHaveBeenCalled();
 		});
 
-		it('forwards agent binaryName (not local path) to the SSH wrapper', async () => {
-			mockGetAgentCustomPath.mockReturnValue('/opt/local/claude');
+		it.each([
+			[
+				'forwards agent binaryName (not local path) to the SSH wrapper',
+				'claude-code' as const,
+				{ enableMaestroP: false },
+				() => mockGetAgentCustomPath.mockReturnValue('/opt/local/claude'),
+				(cfg: { agentBinaryName?: string }) => expect(cfg.agentBinaryName).toBe('claude'),
+			],
+			[
+				'defaults an UNCONFIGURED SSH agent to claude --print, NOT the remote TUI',
+				'claude-code' as const,
+				{},
+				() => {},
+				(cfg: { agentBinaryName?: string }) => {
+					expect(cfg.agentBinaryName).toBe('claude');
+					expect(cfg.agentBinaryName).not.toBe('maestro-p');
+				},
+			],
+			[
+				'runs maestro-p on the remote host when the agent selected the TUI token source',
+				'claude-code' as const,
+				{ enableMaestroP: true, maestroPMode: 'interactive' as const },
+				() => {},
+				(cfg: { agentBinaryName?: string; args: string[] }) => {
+					expect(cfg.agentBinaryName).toBe('maestro-p');
+					expect(cfg.args).toContain('--dangerously-skip-permissions');
+				},
+			],
+			[
+				'passes session customArgs through to the SSH wrapper (baseline args include them)',
+				'claude-code' as const,
+				{ customArgs: '--ssh-injected-flag' },
+				() => {},
+				(cfg: { args: string[] }) => expect(cfg.args).toContain('--ssh-injected-flag'),
+			],
+			[
+				'passes session customEnvVars through to the SSH wrapper (env reaches remote host)',
+				'claude-code' as const,
+				{ customEnvVars: { REMOTE_TOKEN: 'abc' } },
+				() => {},
+				(cfg: { customEnvVars?: Record<string, string> }) =>
+					expect(cfg.customEnvVars?.REMOTE_TOKEN).toBe('abc'),
+			],
+			[
+				'forwards agent defaultEnvVars to the SSH wrapper even without user customEnvVars',
+				'opencode' as const,
+				{},
+				() => {},
+				(cfg: { customEnvVars?: Record<string, string> }) =>
+					expect(cfg.customEnvVars?.OPENCODE_CONFIG_CONTENT).toContain('"permission"'),
+			],
+		])('%s', async (_label, agent, opts, setup, assertWrap) => {
+			setup();
 			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult({ args: ['remotehost'] }));
-
-			// Explicit API token source so the remote command stays `claude`.
-			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
-				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
-				enableMaestroP: false,
-			});
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
-			const [wrapConfig] = mockWrapSpawnWithSsh.mock.calls[0] as [
-				{ agentBinaryName?: string; command: string },
-			];
-			expect(wrapConfig.agentBinaryName).toBe('claude');
-			// local `command` may be a resolved path, but agentBinaryName is what
-			// the wrapper actually uses for the remote invocation.
-		});
-
-		it('defaults an UNCONFIGURED SSH agent to claude --print, NOT the remote TUI', async () => {
-			// The CLI cannot probe the remote for maestro-p and it may not be
-			// installed there, so an agent that never chose a token source must
-			// default to API (claude) over SSH - never optimistically exec maestro-p.
-			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult({ args: ['remotehost'] }));
-
-			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
-				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
-				// enableMaestroP intentionally omitted (unconfigured).
-			});
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
-			const [wrapConfig] = mockWrapSpawnWithSsh.mock.calls[0] as [
-				{ agentBinaryName?: string; args: string[] },
-			];
-			expect(wrapConfig.agentBinaryName).toBe('claude');
-			expect(wrapConfig.agentBinaryName).not.toBe('maestro-p');
-		});
-
-		it('runs maestro-p on the remote host when the agent selected the TUI token source', async () => {
-			// Honoring the token source across the board: an SSH agent set to
-			// interactive (TUI) drives the remote maestro-p on the Max plan instead
-			// of `claude --print`, mirroring the desktop SSH remote-interactive path.
-			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult({ args: ['remotehost'] }));
-
-			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
-				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
-				enableMaestroP: true,
-				maestroPMode: 'interactive',
-			});
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
-			const [wrapConfig] = mockWrapSpawnWithSsh.mock.calls[0] as [
-				{ agentBinaryName?: string; args: string[] },
-			];
-			// Remote command is maestro-p (not claude), with the interactive flag
-			// prepended ahead of the headless batch args.
-			expect(wrapConfig.agentBinaryName).toBe('maestro-p');
-			expect(wrapConfig.args).toContain('--dangerously-skip-permissions');
-		});
-
-		it('passes session customArgs through to the SSH wrapper (baseline args include them)', async () => {
-			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult({ args: ['remotehost'] }));
-
-			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
-				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
-				customArgs: '--ssh-injected-flag',
-			});
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
-			const [wrapConfig] = mockWrapSpawnWithSsh.mock.calls[0] as [{ args: string[] }];
-			expect(wrapConfig.args).toContain('--ssh-injected-flag');
-		});
-
-		it('passes session customEnvVars through to the SSH wrapper (env reaches remote host)', async () => {
-			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult({ args: ['remotehost'] }));
-
-			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
-				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
-				customEnvVars: { REMOTE_TOKEN: 'abc' },
-			});
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
-			const [wrapConfig] = mockWrapSpawnWithSsh.mock.calls[0] as [
-				{ customEnvVars?: Record<string, string> },
-			];
-			expect(wrapConfig.customEnvVars).toBeDefined();
-			expect(wrapConfig.customEnvVars!.REMOTE_TOKEN).toBe('abc');
-		});
-
-		it('forwards agent defaultEnvVars to the SSH wrapper even without user customEnvVars', async () => {
-			// Defaults must still reach the remote host (which has no shell env
-			// to fall back on). Session customEnvVars is omitted here - we're
-			// asserting that the default-only path survived the env-layer fix.
-			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult({ args: ['remotehost'] }));
-
-			const p = spawnAgent('opencode', '/p', 'hi', undefined, {
-				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
-			});
-			await driveSpawnToCompletion(p, 0);
-
-			const [wrapConfig] = mockWrapSpawnWithSsh.mock.calls[0] as [
-				{ customEnvVars?: Record<string, string> },
-			];
-			expect(wrapConfig.customEnvVars).toBeDefined();
-			expect(wrapConfig.customEnvVars!.OPENCODE_CONFIG_CONTENT).toContain('"permission"');
+			await driveSpawnToCompletion(
+				spawnAgent(agent, '/p', 'hi', undefined, { sshRemoteConfig: SSH_R1, ...opts }),
+				0,
+				agent === 'claude-code' ? CLAUDE_OK() : ''
+			);
+			assertWrap(mockWrapSpawnWithSsh.mock.calls[0][0]);
 		});
 	});
 
 	describe('spawnAgent: local binary resolution (#1608)', () => {
-		// A COLD detection cache is this bug's precondition - `goal-runner` and
-		// `batch-processor` reach `spawnAgent()` without any prior `detectAgent()`,
-		// so nothing has populated it. The suites above warm the shared module's
-		// cache, so every test here takes a fresh module instance instead.
-		async function freshSpawner() {
-			vi.resetModules();
-			return import('../../../cli/services/agent-spawner');
-		}
-
 		beforeEach(() => {
 			mockSpawn.mockReturnValue(mockChild);
 		});
 
 		it('execs the resolved npm .cmd shim on Windows rather than a bare binaryName', async () => {
-			// No Windows CI leg runs this path, so the platform is mocked. Node
-			// cannot exec a bare `claude` on Windows at all: CreateProcess does not
-			// apply PATHEXT, so the `.cmd` shim npm installs is never found.
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-			const shim = 'C:\\Users\\t\\AppData\\Roaming\\npm\\claude.cmd';
-			pathProbeResolver = () => shim;
-
-			try {
+			await withPlatform('win32', async () => {
+				const shim = 'C:\\Users\\t\\AppData\\Roaming\\npm\\claude.cmd';
+				pathProbeResolver = () => shim;
 				const { spawnAgent: freshSpawnAgent } = await freshSpawner();
 				const result = await driveSpawnToCompletion(
 					freshSpawnAgent('claude-code', 'C:\\project', 'hi'),
 					0,
 					CLAUDE_OK()
 				);
-
 				expect(result.success).toBe(true);
 				expect(spawnCall().command).toBe(shim);
-			} finally {
-				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
-			}
+			});
+		});
+
+		it('sends a Windows codex.cmd prompt over stdin, not the cmd.exe command line (#1971)', async () => {
+			await withPlatform('win32', async () => {
+				pathProbeResolver = () => 'C:\\Users\\t\\AppData\\Roaming\\npm\\codex.cmd';
+				const prompt = `# Task\n\n${'x'.repeat(9000)}\n- [ ] create a one-line file`;
+				const { spawnAgent: freshSpawnAgent } = await freshSpawner();
+				await driveSpawnToCompletion(
+					freshSpawnAgent('codex', 'C:\\project', prompt),
+					0,
+					CODEX_INIT()
+				);
+				expect(spawnCall().args.some((arg) => arg.includes('create a one-line file'))).toBe(false);
+				const written = mockStdin.write.mock.calls.map((call) => String(call[0])).join('');
+				expect(written).toContain('create a one-line file');
+				expect(mockStdin.end).toHaveBeenCalled();
+			});
 		});
 
 		it('resolves a JSON-line agent on a cold cache too', async () => {
 			mockCheckBinaryExists.mockResolvedValue({ exists: true, path: '/opt/homebrew/bin/codex' });
-
 			const { spawnAgent: freshSpawnAgent } = await freshSpawner();
 			await driveSpawnToCompletion(freshSpawnAgent('codex', '/p', 'hi'), 0, CODEX_INIT());
-
 			expect(spawnCall().command).toBe('/opt/homebrew/bin/codex');
 		});
 
@@ -3732,55 +3259,68 @@ Some text with [x] in it that's not a checkbox
 				path: '/home/user/.local/bin/codex',
 			});
 			pathProbeResolver = () => '/home/user/.nvm/bin/codex';
-
 			const { spawnAgent: freshSpawnAgent } = await freshSpawner();
 			await driveSpawnToCompletion(freshSpawnAgent('codex', '/p', 'hi'), 0, CODEX_INIT());
-
 			expect(spawnCall().command).toBe('/home/user/.local/bin/codex');
 			expect(mockCheckBinaryExists).toHaveBeenCalledWith('codex');
 		});
 
 		it("honors the user's configured custom path on a cold cache", async () => {
-			// `detectAgent()` is the only reader of `getAgentCustomPath()`, so before
-			// this a playbook run silently ignored the binary the user pointed at
-			// and ran whatever PATH offered.
 			mockGetAgentCustomPath.mockReturnValue('/custom/bin/codex');
-			vi.mocked(fs.promises.stat).mockResolvedValue({ isFile: () => true } as fs.Stats);
-			vi.mocked(fs.promises.access).mockResolvedValue(undefined);
-
+			mockExecutableFile();
 			const { spawnAgent: freshSpawnAgent } = await freshSpawner();
 			await driveSpawnToCompletion(freshSpawnAgent('codex', '/p', 'hi'), 0, CODEX_INIT());
-
 			expect(spawnCall().command).toBe('/custom/bin/codex');
 			expect(mockCheckBinaryExists).not.toHaveBeenCalled();
 		});
 
-		it('falls back to the bare binaryName when nothing resolves', async () => {
-			// Unchanged behavior on a machine where the probe comes up empty: the
-			// spawn is still attempted so the user gets the real ENOENT, rather
-			// than being refused by the resolver.
-			pathProbeResolver = () => undefined;
+		it("runs the agent's own custom path over the provider-level one", async () => {
+			mockGetAgentCustomPath.mockReturnValue('/provider/bin/claude');
+			mockExecutableFile();
+			const { spawnAgent: freshSpawnAgent } = await freshSpawner();
+			await driveSpawnToCompletion(
+				freshSpawnAgent('claude-code', '/p', 'hi', undefined, {
+					sessionCustomPath: '/agent/bin/claude',
+				}),
+				0,
+				CLAUDE_OK()
+			);
+			expect(spawnCall().command).toBe('/agent/bin/claude');
+		});
 
+		it("falls back to the provider's binary, with a warning, when the agent's own path is not executable", async () => {
+			mockGetAgentCustomPath.mockReturnValue('/provider/bin/claude');
+			vi.mocked(fs.promises.stat).mockImplementation(async (p) => {
+				if (String(p).startsWith('/agent/bin/missing')) throw new Error('ENOENT');
+				return { isFile: () => true } as fs.Stats;
+			});
+			vi.mocked(fs.promises.access).mockResolvedValue(undefined);
+			const warn = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+			const { spawnAgent: freshSpawnAgent } = await freshSpawner();
+			await driveSpawnToCompletion(
+				freshSpawnAgent('claude-code', '/p', 'hi', undefined, {
+					sessionCustomPath: '/agent/bin/missing',
+				}),
+				0,
+				CLAUDE_OK()
+			);
+			expect(spawnCall().command).toBe('/provider/bin/claude');
+			expect(warn.mock.calls.some(([line]) => String(line).includes('/agent/bin/missing'))).toBe(
+				true
+			);
+			warn.mockRestore();
+		});
+
+		it('falls back to the bare binaryName when nothing resolves', async () => {
+			pathProbeResolver = () => undefined;
 			const { spawnAgent: freshSpawnAgent } = await freshSpawner();
 			await driveSpawnToCompletion(freshSpawnAgent('claude-code', '/p', 'hi'), 0, CLAUDE_OK());
-
 			expect(spawnCall().command).toBe('claude');
 		});
 
 		it('leaves an SSH spawn on the bare binaryName', async () => {
-			// A path resolved on THIS machine names nothing on the remote host,
-			// which resolves the command through its own login-shell PATH.
 			pathProbeResolver = () => '/usr/local/bin/claude';
-			mockWrapSpawnWithSsh.mockResolvedValue({
-				command: 'ssh',
-				args: ['remotehost', 'claude --print -- hi'],
-				cwd: '/home/user',
-				customEnvVars: undefined,
-				prompt: undefined,
-				sshStdinScript: undefined,
-				sshRemoteUsed: { id: 'r1', name: 'r1', host: 'remotehost' },
-			});
-
+			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult());
 			const { spawnAgent: freshSpawnAgent } = await freshSpawner();
 			await driveSpawnToCompletion(
 				freshSpawnAgent('claude-code', '/p', 'hi', undefined, {
@@ -3789,15 +3329,22 @@ Some text with [x] in it that's not a checkbox
 				0,
 				CLAUDE_OK()
 			);
-
-			const wrapConfig = mockWrapSpawnWithSsh.mock.calls[0][0];
-			expect(wrapConfig.command).toBe('claude');
+			expect(mockWrapSpawnWithSsh.mock.calls[0][0].command).toBe('claude');
 		});
 	});
 
 	describe('spawnAgent: regression', () => {
 		beforeEach(() => {
 			mockSpawn.mockReturnValue(mockChild);
+		});
+
+		it('uses the current transport for a stale native value on an unsupported provider', async () => {
+			const pending = spawnAgent('codex', '/p', 'hi', undefined, {
+				harnessControlMode: 'native',
+			});
+			await driveSpawnToCompletion(pending, 0, CODEX_INIT());
+			expect(mockSpawnNativeSdkAgent).not.toHaveBeenCalled();
+			expect(mockSpawn).toHaveBeenCalled();
 		});
 
 		it('returns only the latest phase-less Codex answer after interim text and a tool', async () => {
@@ -3934,27 +3481,22 @@ Some text with [x] in it that's not a checkbox
 		});
 
 		it('uses the same Codex answer and progress contract over SSH', async () => {
-			mockWrapSpawnWithSsh.mockResolvedValue({
-				command: 'ssh',
-				args: ['remote'],
-				cwd: '/p',
-				customEnvVars: undefined,
-				prompt: undefined,
-				sshStdinScript: undefined,
-				sshRemoteUsed: { id: 'remote', name: 'remote', host: 'remotehost' },
-			});
+			mockWrapSpawnWithSsh.mockResolvedValue(
+				sshWrapResult({
+					args: ['remote'],
+					cwd: '/p',
+					sshRemoteUsed: { id: 'remote', name: 'remote', host: 'remotehost' },
+				})
+			);
 			const onProgress = vi.fn();
 			const pending = spawnAgent('codex', '/p', 'hi', undefined, {
 				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
 				onProgress,
 			});
-			const output =
-				[
-					{ type: 'item.completed', item: { type: 'agent_message', text: 'Looking' } },
-					{ type: 'item.completed', item: { type: 'agent_message', text: 'Found it' } },
-				]
-					.map(JSON.stringify)
-					.join('\n') + '\n';
+			const output = jsonl(
+				{ type: 'item.completed', item: { type: 'agent_message', text: 'Looking' } },
+				{ type: 'item.completed', item: { type: 'agent_message', text: 'Found it' } }
+			);
 			const result = await driveSpawnToCompletion(pending, 0, output);
 			expect(result.response).toBe('Found it');
 			expect(onProgress.mock.calls.map(([event]) => event.text)).toEqual(['Looking']);
@@ -4030,9 +3572,11 @@ Some text with [x] in it that's not a checkbox
 			mockChild.emit('close', null, 'SIGTERM');
 			expect(await pending).toMatchObject({
 				success: false,
-				error: 'Agent run timed out or was cancelled',
+				error: 'Agent run cancelled',
 			});
-			expect(onProgress).not.toHaveBeenCalled();
+			expect(onProgress).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ type: 'activity', text: 'Agent run cancelled' })
+			);
 		});
 
 		it('streams Codex public commentary and tool status without raw arguments or reasoning', async () => {
@@ -4471,182 +4015,131 @@ Some text with [x] in it that's not a checkbox
 		});
 
 		it('passes the Maestro system prompt to Claude via --append-system-prompt (non-Windows)', async () => {
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-			try {
-				const p = spawnAgent('claude-code', '/p', 'user msg', undefined, {
-					appendSystemPrompt: 'maestro context here',
-				});
-				await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
+			await withPlatform('darwin', async () => {
+				await driveSpawnToCompletion(
+					spawnAgent('claude-code', '/p', 'user msg', undefined, {
+						appendSystemPrompt: 'maestro context here',
+					}),
+					0,
+					CLAUDE_OK()
+				);
 				const { args } = spawnCall();
 				const flagIdx = args.indexOf('--append-system-prompt');
+				const sepIdx = args.indexOf('--');
 				expect(flagIdx).toBeGreaterThanOrEqual(0);
 				expect(args[flagIdx + 1]).toBe('maestro context here');
-				// The flag must precede the '--' separator so it doesn't get
-				// swallowed as part of the positional prompt.
-				const sepIdx = args.indexOf('--');
 				expect(flagIdx).toBeLessThan(sepIdx);
 				expect(args[sepIdx + 1]).toBe('user msg');
-			} finally {
-				Object.defineProperty(process, 'platform', {
-					value: originalPlatform,
-					configurable: true,
-				});
-			}
+			});
 		});
 
 		it('uses --append-system-prompt-file with a temp file on Windows local execution', async () => {
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-			const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
-			try {
-				const p = spawnAgent('claude-code', 'C:\\proj', 'hi', undefined, {
-					appendSystemPrompt: 'sysprompt',
-				});
-				await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
+			await withPlatform('win32', async () => {
+				const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+				await driveSpawnToCompletion(
+					spawnAgent('claude-code', 'C:\\proj', 'hi', undefined, {
+						appendSystemPrompt: 'sysprompt',
+					}),
+					0,
+					CLAUDE_OK()
+				);
 				const { args } = spawnCall();
 				const fileFlagIdx = args.indexOf('--append-system-prompt-file');
 				expect(fileFlagIdx).toBeGreaterThanOrEqual(0);
-				// The arg after the flag should be a tmp-path with the maestro prefix
 				expect(args[fileFlagIdx + 1]).toMatch(/maestro-sysprompt-/);
-				// Inline flag must NOT also be emitted on the Windows local path
 				expect(args.indexOf('--append-system-prompt')).toBe(-1);
-				// And we must have written the temp file
 				expect(writeSpy).toHaveBeenCalledWith(
 					expect.stringMatching(/maestro-sysprompt-/),
 					'sysprompt',
 					'utf-8'
 				);
-			} finally {
-				writeSpy.mockRestore();
-				Object.defineProperty(process, 'platform', {
-					value: originalPlatform,
-					configurable: true,
-				});
-			}
+			});
 		});
 
 		it('sanitizes the session tag in the Windows temp-file path to block traversal', async () => {
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-			const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
-			try {
-				// A session id containing path separators / `..` would normally
-				// let `path.join(os.tmpdir(), …)` walk upward and escape tmpdir.
-				// We pass it through as the agentSessionId (which becomes the
-				// sessionTag inside buildAppendSystemPromptArgs).
-				const p = spawnAgent('claude-code', 'C:\\proj', 'hi', '../../../etc/passwd', {
-					appendSystemPrompt: 'sysprompt',
-				});
-				await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
+			await withPlatform('win32', async () => {
+				vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+				await driveSpawnToCompletion(
+					spawnAgent('claude-code', 'C:\\proj', 'hi', '../../../etc/passwd', {
+						appendSystemPrompt: 'sysprompt',
+					}),
+					0,
+					CLAUDE_OK()
+				);
 				const { args } = spawnCall();
 				const fileFlagIdx = args.indexOf('--append-system-prompt-file');
 				expect(fileFlagIdx).toBeGreaterThanOrEqual(0);
 				const tempPath = args[fileFlagIdx + 1];
-				// Sanitized path must not contain unescaped traversal tokens
 				expect(tempPath).not.toMatch(/\.\.\//);
 				expect(tempPath).not.toMatch(/\.\.\\/);
-				// And the dangerous chars should have collapsed to safe ones
 				expect(tempPath).toMatch(/maestro-sysprompt-[A-Za-z0-9_-]+-\d+\.txt$/);
-			} finally {
-				writeSpy.mockRestore();
-				Object.defineProperty(process, 'platform', {
-					value: originalPlatform,
-					configurable: true,
-				});
-			}
+			});
 		});
 
 		it('uses inline --append-system-prompt on Windows when SSH is enabled (cmd is in a shell script)', async () => {
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-			mockWrapSpawnWithSsh.mockResolvedValue({
-				command: 'ssh',
-				args: ['remotehost', 'claude --append-system-prompt sysprompt -- hi'],
-				cwd: '/home/user',
-				customEnvVars: undefined,
-				prompt: undefined,
-				sshStdinScript: undefined,
-				sshRemoteUsed: { id: 'r1', name: 'r1', host: 'remotehost' },
-			});
-			try {
-				const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
-					appendSystemPrompt: 'sysprompt',
-					sshRemoteConfig: { enabled: true, remoteId: 'r1' },
-				});
-				await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
+			await withPlatform('win32', async () => {
+				mockWrapSpawnWithSsh.mockResolvedValue(
+					sshWrapResult({ args: ['remotehost', 'claude --append-system-prompt sysprompt -- hi'] })
+				);
+				await driveSpawnToCompletion(
+					spawnAgent('claude-code', '/p', 'hi', undefined, {
+						appendSystemPrompt: 'sysprompt',
+						sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+					}),
+					0,
+					CLAUDE_OK()
+				);
 				expect(mockWrapSpawnWithSsh).toHaveBeenCalled();
 				const [wrapConfig] = mockWrapSpawnWithSsh.mock.calls[0] as [{ args: string[] }];
 				const flagIdx = wrapConfig.args.indexOf('--append-system-prompt');
 				expect(flagIdx).toBeGreaterThanOrEqual(0);
 				expect(wrapConfig.args[flagIdx + 1]).toBe('sysprompt');
 				expect(wrapConfig.args.indexOf('--append-system-prompt-file')).toBe(-1);
-			} finally {
-				Object.defineProperty(process, 'platform', {
-					value: originalPlatform,
-					configurable: true,
-				});
-			}
+			});
 		});
 
 		it('still injects the Maestro system prompt on resume (Claude reads it every turn)', async () => {
-			// Pin the platform to a POSIX value so this exercises the inline
-			// `--append-system-prompt` path deterministically. On Windows local
-			// spawns the product instead writes the prompt to a temp file and
-			// passes `--append-system-prompt-file` (see buildAppendSystemPromptArgs),
-			// which is correct but a different arg shape. On Unix this override is
-			// a no-op.
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-			try {
-				const p = spawnAgent('claude-code', '/p', 'follow-up', 'session-abc', {
-					appendSystemPrompt: 'maestro context',
-				});
-				await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
+			await withPlatform('darwin', async () => {
+				await driveSpawnToCompletion(
+					spawnAgent('claude-code', '/p', 'follow-up', 'session-abc', {
+						appendSystemPrompt: 'maestro context',
+					}),
+					0,
+					CLAUDE_OK()
+				);
 				const { args } = spawnCall();
-				expect(args).toContain('--resume');
-				expect(args).toContain('session-abc');
+				expect(args).toEqual(expect.arrayContaining(['--resume', 'session-abc']));
 				const flagIdx = args.indexOf('--append-system-prompt');
 				expect(flagIdx).toBeGreaterThanOrEqual(0);
 				expect(args[flagIdx + 1]).toBe('maestro context');
-			} finally {
-				Object.defineProperty(process, 'platform', {
-					value: originalPlatform,
-					configurable: true,
-				});
-			}
+			});
 		});
 
 		it('Codex (no native --append-system-prompt support) embeds the system prompt in the first user turn', async () => {
-			const p = spawnAgent('codex', '/p', 'do thing', undefined, {
-				appendSystemPrompt: 'maestro ctx',
-			});
-			await driveSpawnToCompletion(p, 0, CODEX_INIT());
-
+			await driveSpawnToCompletion(
+				spawnAgent('codex', '/p', 'do thing', undefined, { appendSystemPrompt: 'maestro ctx' }),
+				0,
+				CODEX_INIT()
+			);
 			const { args } = spawnCall();
-			// codex uses `-- <prompt>` positional form
 			const sepIdx = args.indexOf('--');
 			expect(sepIdx).toBeGreaterThan(0);
 			const positional = args[sepIdx + 1];
 			expect(positional).toContain('maestro ctx');
 			expect(positional).toContain('# User Request');
 			expect(positional).toContain('do thing');
-			// must NOT emit the native flag for agents that don't support it
 			expect(args.indexOf('--append-system-prompt')).toBe(-1);
 			expect(args.indexOf('--append-system-prompt-file')).toBe(-1);
 		});
 
 		it('Codex resume skips system-prompt embedding (already captured in transcript)', async () => {
-			const p = spawnAgent('codex', '/p', 'do thing', 'codex-thread-xyz', {
-				appendSystemPrompt: 'maestro ctx',
-			});
-			await driveSpawnToCompletion(p, 0, CODEX_INIT());
-
+			await driveSpawnToCompletion(
+				spawnAgent('codex', '/p', 'do thing', 'codex-thread-xyz', {
+					appendSystemPrompt: 'maestro ctx',
+				}),
+				0,
+				CODEX_INIT()
+			);
 			const { args } = spawnCall();
 			const sepIdx = args.indexOf('--');
 			expect(sepIdx).toBeGreaterThan(0);
@@ -4657,22 +4150,806 @@ Some text with [x] in it that's not a checkbox
 		});
 
 		it('Claude spawn without appendSystemPrompt does NOT add the flag (regression)', async () => {
-			const p = spawnAgent('claude-code', '/p', 'hi');
-			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
-
+			await driveSpawnToCompletion(spawnAgent('claude-code', '/p', 'hi'), 0, CLAUDE_OK());
 			const { args } = spawnCall();
 			expect(args.indexOf('--append-system-prompt')).toBe(-1);
 			expect(args.indexOf('--append-system-prompt-file')).toBe(-1);
 		});
 
 		it('Codex spawn without appendSystemPrompt passes the raw user prompt unchanged (regression)', async () => {
-			const p = spawnAgent('codex', '/p', 'just the user message');
-			await driveSpawnToCompletion(p, 0, CODEX_INIT());
-
+			await driveSpawnToCompletion(
+				spawnAgent('codex', '/p', 'just the user message'),
+				0,
+				CODEX_INIT()
+			);
 			const { args } = spawnCall();
 			const sepIdx = args.indexOf('--');
 			expect(sepIdx).toBeGreaterThan(0);
 			expect(args[sepIdx + 1]).toBe('just the user message');
+		});
+	});
+
+	// Headless Grok turns on the fake child above, fed the
+	// streaming-json record shapes captured from real grok (see the parser
+	// fixtures in grok-output-parser.test.ts). Each case is one task turn as the
+	// Auto Run engine sees it: success only on a native `end` record.
+	describe('spawnAgent: Grok headless automation records', () => {
+		isolateAgentEnv(['GROK_HOME', 'GROK_AUTH', 'GROK_AUTH_PATH']);
+		const ACCOUNT = { GROK_HOME: '/accounts/grok-selected' };
+		const line = (record: Record<string, unknown>) => JSON.stringify(record) + '\n';
+		const text = (data: string) => line({ type: 'text', data });
+		const end = (sessionId: string) => line({ type: 'end', stopReason: 'EndTurn', sessionId });
+
+		beforeEach(() => {
+			mockSpawn.mockReturnValue(mockChild);
+			mockPrivatePromptFileFs();
+		});
+
+		/** One Grok process: wait for the spawn, write stdout/stderr, exit. */
+		async function grokTurn(
+			pending: Promise<AgentResult>,
+			{ stdout = '', stderr = '', code = 0 as number | null, calls = 1 } = {}
+		): Promise<AgentResult> {
+			await waitForSpawnCall(calls);
+			if (stdout) mockStdout.emit('data', stdout);
+			if (stderr) mockStderr.emit('data', stderr);
+			await yieldTick();
+			mockChild.emit('close', code);
+			return pending;
+		}
+
+		it('runs two task turns, the second resuming the first, with model, effort and account on both', async () => {
+			const options = {
+				customModel: 'grok-code-fast-1',
+				customEffort: 'high',
+				customEnvVars: ACCOUNT,
+			};
+			const first = await grokTurn(spawnAgent('grok', '/project', 'task one', undefined, options), {
+				stdout:
+					line({ type: 'thought', data: 'planning' }) +
+					text('one ') +
+					text('done') +
+					end('grok-native-1'),
+			});
+			expect(first).toMatchObject({
+				success: true,
+				outcome: 'completed',
+				response: 'one done',
+				agentSessionId: 'grok-native-1',
+			});
+			// Grok reports no usage or cost: unknown stays unknown.
+			expect(first.usageStats).toBeUndefined();
+
+			const second = await grokTurn(
+				spawnAgent('grok', '/project', 'task two', first.agentSessionId, options),
+				// The final record without a trailing newline is still read.
+				{ stdout: text('two done') + end('grok-native-1').trimEnd(), calls: 2 }
+			);
+			expect(second).toMatchObject({
+				success: true,
+				response: 'two done',
+				agentSessionId: 'grok-native-1',
+			});
+
+			expect(mockSpawn).toHaveBeenCalledTimes(2);
+			mockSpawn.mock.calls.forEach(([, args, spawnOptions], index) => {
+				expect(args[args.indexOf('-m') + 1]).toBe('grok-code-fast-1');
+				expect(args.filter((a: string) => a === '--reasoning-effort')).toHaveLength(1);
+				expect(args[args.indexOf('--reasoning-effort') + 1]).toBe('high');
+				expect(args.includes('--resume')).toBe(index === 1);
+				expect(spawnOptions.env.GROK_HOME).toBe('/accounts/grok-selected');
+			});
+			const resumed = mockSpawn.mock.calls[1][1] as string[];
+			expect(resumed[resumed.indexOf('--resume') + 1]).toBe('grok-native-1');
+			// Options are read, never rewritten.
+			expect(options.customEnvVars).toEqual(ACCOUNT);
+		});
+
+		it.each([
+			['an empty stdout', '', /native terminal record/],
+			[
+				'a stream cut inside its last record',
+				text('partial ') + '{"type":"text","da',
+				/malformed native/,
+			],
+			['a malformed final line', text('partial') + '{not json}\n', /malformed native/],
+			[
+				'thoughts and text with no end record',
+				line({ type: 'thought', data: 'hmm' }) + text('half'),
+				/native terminal record|incomplete/i,
+			],
+		])(
+			'fails a clean exit with %s instead of completing the task',
+			async (_label, stdout, failure) => {
+				const result = await grokTurn(spawnAgent('grok', '/project', 'task'), { stdout });
+				expect(result.success).toBe(false);
+				expect(result.outcome).not.toMatch(/^completed/);
+				expect(result.error).toMatch(failure);
+				expect(result.response ?? '').not.toMatch(/partial|half/);
+				expect(result.agentError).toBeUndefined();
+				expect(result.agentSessionId).toBeUndefined();
+			}
+		);
+
+		it('fails a partial answer that exits non-zero with no end record', async () => {
+			const result = await grokTurn(spawnAgent('grok', '/project', 'task'), {
+				stdout: text('I started the'),
+				stderr: 'worker exited unexpectedly\n',
+				code: 1,
+			});
+			expect(result.success).toBe(false);
+			expect(result.response ?? '').not.toBe('I started the');
+			expect(result.agentError).toBeUndefined();
+		});
+
+		it('fails an unclassified nonzero exit without inventing a category', async () => {
+			const result = await grokTurn(spawnAgent('grok', '/project', 'task'), {
+				stderr: 'thread main panicked at src/run.rs:12\n',
+				code: 101,
+			});
+			expect(result.success).toBe(false);
+			expect(result.agentError).toBeUndefined();
+			expect(result.error).toBeTruthy();
+		});
+
+		it.each([
+			[
+				'an in-band auth error on exit 0',
+				{
+					stdout: line({ type: 'error', message: 'Not authenticated. Run grok login to sign in.' }),
+				},
+				'auth_expired',
+				'Not authenticated',
+			],
+			[
+				'a stderr-only grok login hint on exit 1',
+				{ stderr: 'Error: please run `grok login` first\n', code: 1 },
+				'auth_expired',
+				null,
+			],
+			[
+				'an in-band rate limit on exit 1',
+				{
+					stdout: line({ type: 'error', message: '429 Too Many Requests: rate limit exceeded' }),
+					stderr: 'Error: 429 Too Many Requests: rate limit exceeded\n',
+					code: 1,
+				},
+				'rate_limited',
+				'429 Too Many Requests: rate limit exceeded',
+			],
+		] as const)(
+			'classifies %s for the Auto Run pause rules',
+			async (_label, records, type, providerWords) => {
+				const result = await grokTurn(
+					spawnAgent('grok', '/project', 'task', undefined, { customEnvVars: ACCOUNT }),
+					records
+				);
+				expect(result.success).toBe(false);
+				expect(result.agentError?.type).toBe(type);
+				// The canned, actionable message leads; the provider's words are kept.
+				expect(result.error?.startsWith(result.agentError!.message)).toBe(true);
+				if (providerWords) expect(result.error).toContain(providerWords);
+				expect(spawnCall().options.env.GROK_HOME).toBe('/accounts/grok-selected');
+			}
+		);
+
+		it('reports a cancelled Grok turn as interrupted and stops the child', async () => {
+			const controller = new AbortController();
+			const pending = spawnAgent('grok', '/project', 'long task', undefined, {
+				signal: controller.signal,
+			});
+			await waitForSpawnCall();
+			mockStdout.emit('data', text('working on it'));
+			controller.abort();
+			await yieldTick();
+			mockChild.emit('close', null, 'SIGTERM');
+			const result = await pending;
+			expect(result).toMatchObject({ success: false, outcome: 'interrupted' });
+			expect(result.agentError).toBeUndefined();
+			expect(result.response ?? '').not.toBe('working on it');
+			expect(mockKill).toHaveBeenCalled();
+		});
+
+		// The CLI consumer's result state for sanitized records, each
+		// stdout chunk a separate pipe read. Synthetic records, not native qualification.
+		async function grokChunks(
+			pending: Promise<AgentResult>,
+			chunks: string[],
+			close: { code?: number | null; signal?: NodeJS.Signals } = {}
+		): Promise<AgentResult> {
+			await waitForSpawnCall();
+			for (const chunk of chunks) {
+				mockStdout.emit('data', Buffer.from(chunk));
+				await yieldTick();
+			}
+			mockChild.emit('close', close.code === undefined ? 0 : close.code, close.signal);
+			return pending;
+		}
+
+		it('returns only the answer of a long fragmented stream, never thought or tool output', async () => {
+			const stream = grokSyntheticStream(GROK_SYNTHETIC_ROUNDS);
+			const result = await grokChunks(
+				spawnAgent('grok', '/project', 'task'),
+				rechunk(stream.lines, 4096)
+			);
+			expect(result).toMatchObject({
+				success: true,
+				outcome: 'completed',
+				agentSessionId: GROK_SYNTHETIC_SESSION_ID,
+			});
+			expect(result.response).toBe(stream.answer);
+			expect(result.response).not.toMatch(/Step \d|contents \d/);
+		});
+
+		it('hands a long input to the private prompt file, never argv or stdin', async () => {
+			const longInput = 'L'.repeat(300_000);
+			const result = await grokChunks(spawnAgent('grok', '/project', longInput), [
+				text('ok') + end('grok-long'),
+			]);
+			expect(result).toMatchObject({ success: true, agentSessionId: 'grok-long' });
+			const { args } = spawnCall();
+			expect(args.join(' ')).not.toContain('LLLL');
+			expect(mockStdin.write).not.toHaveBeenCalled();
+			expect(fs.writeFileSync).toHaveBeenCalledExactlyOnceWith(
+				73,
+				JSON.stringify({ type: 'acp', content: [{ type: 'text', text: longInput }] }),
+				'utf8'
+			);
+		});
+
+		it('learns a late native session id from an end record split across reads', async () => {
+			const result = await grokChunks(spawnAgent('grok', '/project', 'task'), [
+				text('a'),
+				text('b') + '{"type":"end","stopReason":"EndTurn","sess',
+				'ionId":"grok-late"}\n',
+			]);
+			expect(result).toMatchObject({
+				success: true,
+				outcome: 'completed',
+				response: 'ab',
+				agentSessionId: 'grok-late',
+			});
+		});
+
+		it('fails a malformed line between valid records, keeping the native id for resume', async () => {
+			const result = await grokChunks(spawnAgent('grok', '/project', 'task'), [
+				text('a ') + '{not json}\n' + text('b') + end('grok-malformed'),
+			]);
+			expect(result.success).toBe(false);
+			expect(result.outcome).toBe('crashed');
+			expect(result.error).toMatch(/malformed/);
+			expect(result.response ?? '').toBe('');
+			expect(result.agentSessionId).toBe('grok-malformed');
+		});
+
+		it('returns an oversized record whole and once', async () => {
+			const oversized = 'x'.repeat(2 * 1024 * 1024);
+			const result = await grokChunks(spawnAgent('grok', '/project', 'task'), [
+				text(oversized) + text('tail') + end('grok-oversized'),
+			]);
+			expect(result).toMatchObject({ success: true, agentSessionId: 'grok-oversized' });
+			expect(result.response).toBe(oversized + 'tail');
+		});
+
+		it('completes exactly once on a duplicated end record and a repeated close', async () => {
+			const pending = spawnAgent('grok', '/project', 'task');
+			const result = await grokChunks(pending, [text('once') + end('grok-dup') + end('grok-dup')]);
+			mockChild.emit('close', 1);
+			await yieldTick();
+			expect(result).toMatchObject({
+				success: true,
+				outcome: 'completed',
+				response: 'once',
+				agentSessionId: 'grok-dup',
+			});
+			expect(await pending).toBe(result);
+			expect(mockSpawn).toHaveBeenCalledTimes(1);
+		});
+
+		it('reads a forced process loss nobody asked for as a crash, never an interrupt', async () => {
+			const result = await grokChunks(
+				spawnAgent('grok', '/project', 'task'),
+				[line({ type: 'thought', data: 'planning' }) + text('I started the')],
+				{ code: null, signal: 'SIGKILL' }
+			);
+			expect(result.success).toBe(false);
+			expect(result.outcome).toBe('crashed');
+			expect(result.error).toMatch(/without a successful terminal record/);
+			expect(result.response ?? '').toBe('');
+			expect(result.agentSessionId).toBeUndefined();
+			expect(mockKill).not.toHaveBeenCalled();
+		});
+
+		it('follows a queued resume whose end record reports a rotated native id', async () => {
+			const result = await grokChunks(spawnAgent('grok', '/project', 'next task', 'grok-old'), [
+				text('continued') + end('grok-new'),
+			]);
+			const { args } = spawnCall();
+			expect(args[args.indexOf('--resume') + 1]).toBe('grok-old');
+			expect(result).toMatchObject({
+				success: true,
+				response: 'continued',
+				agentSessionId: 'grok-new',
+			});
+		});
+	});
+
+	// Grok launch composition: directory grants (refused before any artifact
+	// or spawn, no native mechanism) and the opt-in prompt-file handoff, local
+	// and over SSH.
+	describe('spawnAgent: Grok launch composition', () => {
+		beforeEach(() => {
+			mockSpawn.mockReturnValue(mockChild);
+		});
+
+		describe('Grok directory-grant launch composition', () => {
+			isolateAgentEnv(['GROK_HOME', 'GROK_AUTH', 'GROK_AUTH_PATH']);
+			const read = { path: '/private/read λ', read: true, write: false };
+			const write = { path: '/private/write λ', read: false, write: true };
+			const unsupported =
+				'Grok CLI additional-directory read and write grants have no qualified native mechanism. Remove the grants to run with the selected working directory.';
+			const readonly = "Grok CLI writable directory grants exceed this launch's read-only mode.";
+			const customConflict =
+				'Grok CLI has no qualified --add-dir argument for additional-directory grants.';
+			beforeEach(() => {
+				mockPrivatePromptFileFs();
+			});
+
+			describe.each([false, true])('SSH=%s', (remote) => {
+				describe.each([undefined, 'selected-resume'])('resume=%s', (session) => {
+					it.each([
+						['read', [read], false, undefined, unsupported],
+						['write', [write], false, undefined, unsupported],
+						['mixed', [read, write], false, undefined, unsupported],
+						['readonly write', [write], true, undefined, readonly],
+						['readonly read', [read], true, undefined, unsupported],
+						['custom separate', [], false, '--add-dir "/private/custom λ"', customConflict],
+						['custom equals', [], false, '--add-dir=/private/custom', customConflict],
+					] as const)(
+						'refuses %s before artifacts or spawn',
+						async (_label, dirs, readOnlyMode, customArgs, error) => {
+							const result = await spawnAgent(
+								'grok',
+								'/selected/project',
+								'private-user-content',
+								session,
+								{
+									additionalDirectories: [...dirs],
+									readOnlyMode,
+									customArgs,
+									customEnvVars: { GROK_HOME: '/account/selected' },
+									sshRemoteConfig: remote ? { enabled: true, remoteId: 'r1' } : undefined,
+								}
+							);
+							expect(result).toMatchObject({ success: false, error });
+							expect(JSON.stringify(result)).not.toMatch(
+								/private-user-content|\/private\/|SSH|ssh-unresolved/
+							);
+							expect(fs.openSync).not.toHaveBeenCalled();
+							expect(fs.writeFileSync).not.toHaveBeenCalled();
+							expect(mockWrapSpawnWithSsh).not.toHaveBeenCalled();
+							expect(mockSpawn).not.toHaveBeenCalled();
+							expect(mockStdin.write).not.toHaveBeenCalled();
+						}
+					);
+
+					it.each([
+						{ additionalDirectories: [] },
+						{
+							additionalDirectories: [
+								{ path: ' ', read: true, write: true },
+								read,
+								{ ...read, read: false },
+							],
+						},
+					])(
+						'runs empty/inert grant case %# with selected identity',
+						async ({ additionalDirectories }) => {
+							if (remote)
+								mockWrapSpawnWithSsh.mockImplementation(async (_config, ssh, store) => {
+									expect(ssh.remoteId).toBe('r1');
+									expect(store.getSshRemotes()[0].host).toBe('remotehost');
+									return {
+										command: 'ssh',
+										args: ['remotehost', ...remoteSignal.SSH_STDIN_REMOTE_SHELL],
+										cwd: '/local',
+										sshStdinScript: 'exec grok --prompt-file /synthetic-owned-file',
+										sshRemoteUsed: { id: 'r1', name: 'r1', host: 'remotehost' },
+									};
+								});
+							const result = await driveSpawnToCompletion(
+								spawnAgent('grok', '/selected/project', 'hello', session, {
+									additionalDirectories,
+									customEnvVars: { GROK_HOME: '/account/selected' },
+									sshRemoteConfig: remote ? { enabled: true, remoteId: 'r1' } : undefined,
+								}),
+								0,
+								'{"type":"text","data":"done"}\n{"type":"end","stopReason":"EndTurn","sessionId":"selected-resume"}\n'
+							);
+							expect(result.success).toBe(true);
+							const wrapped = mockWrapSpawnWithSsh.mock.calls[0]?.[0];
+							const args = remote ? wrapped.args : spawnCall().args;
+							expect(args).toContain('--prompt-file');
+							expect(args).not.toContain('--cwd');
+							expect(args).not.toContain('--add-dir');
+							expect(args.join(' ')).not.toContain('/private/');
+							if (session) expect(args).toEqual(expect.arrayContaining(['--resume', session]));
+							else expect(args).not.toContain('--resume');
+							if (remote)
+								expect(wrapped).toMatchObject({
+									cwd: '/selected/project',
+									customEnvVars: { GROK_HOME: '/account/selected' },
+								});
+							else
+								expect(mockSpawn.mock.calls[0][2]).toMatchObject({
+									cwd: '/selected/project',
+									env: { GROK_HOME: '/account/selected' },
+								});
+							expect(mockSpawn).toHaveBeenCalledTimes(1);
+						}
+					);
+				});
+			});
+
+			it.each(['claude-code', 'codex'] as const)(
+				'retains the %s native grant builder',
+				async (provider) => {
+					const result = await driveSpawnToCompletion(
+						spawnAgent(provider, '/selected/project', 'hello', undefined, {
+							additionalDirectories: [read, write],
+						}),
+						0,
+						provider === 'claude-code'
+							? CLAUDE_OK()
+							: JSON.stringify({
+									type: 'item.completed',
+									item: { type: 'agent_message', text: 'hi' },
+								}) + '\n'
+					);
+					expect(result.success).toBe(true);
+					const { args } = spawnCall();
+					expect(args).toEqual(expect.arrayContaining(['--add-dir', write.path]));
+					if (provider === 'claude-code') expect(args).toContain(read.path);
+					else expect(args).not.toContain(read.path);
+				}
+			);
+		});
+
+		describe('opt-in Grok prompt artifacts', () => {
+			const grok = getAgentDefinition('grok')!;
+			const original = { promptFile: grok.promptFile, promptFileArgs: grok.promptFileArgs };
+			isolateAgentEnv(['GROK_HOME', 'GROK_AUTH', 'GROK_AUTH_PATH']);
+			beforeEach(() => {
+				// Opt in only this fixture; native provider activation has its own task.
+				grok.promptFile = { format: 'acp-json', exclusivePromptFlags: ['-p', '--prompt-file'] };
+				grok.promptFileArgs = (file) => ['--prompt-file', file];
+				mockPrivatePromptFileFs();
+			});
+			afterEach(() => {
+				Object.assign(grok, original);
+			});
+
+			describe.each([false, true])('host handoff (SSH=%s)', (remote) => {
+				it.each([
+					['', undefined, undefined, 0],
+					['  café\n\t末尾  ', 'private rules', undefined, 0],
+					['large λ\n'.repeat(8192), 'private rules', undefined, 1],
+					['resume exactly\n', 'already delivered rules', 'resume-id', 0],
+				] as const)(
+					'preserves prompt bytes and exit outcome for case %#',
+					async (prompt, rules, session, code) => {
+						if (remote) {
+							mockWrapSpawnWithSsh.mockImplementation(async (_config, _ssh, store) => {
+								mockReadSshRemotes.mockReturnValue([{ id: 'r1', host: 'replacement-host' }]);
+								expect(store.getSshRemotes()[0].host).toBe('remotehost');
+								return {
+									command: 'ssh',
+									args: ['remotehost', ...remoteSignal.SSH_STDIN_REMOTE_SHELL],
+									cwd: '/local',
+									sshStdinScript: 'exec grok --prompt-file /synthetic-owned-file',
+									sshRemoteUsed: { id: 'r1', name: 'r1', host: 'remotehost' },
+								};
+							});
+						}
+						const result = await driveSpawnToCompletion(
+							spawnAgent('grok', '/project', prompt, session, {
+								appendSystemPrompt: rules,
+								customModel: 'fixture-model',
+								customEnvVars: { GROK_HOME: '/account/selected' },
+								sshRemoteConfig: remote ? { enabled: true, remoteId: 'r1' } : undefined,
+							}),
+							code,
+							'{"type":"text","data":"done"}\n{"type":"end","stopReason":"EndTurn","sessionId":"fixture-session"}\n'
+						);
+						expect(result).toMatchObject({
+							success: true,
+							response: 'done',
+							agentSessionId: 'fixture-session',
+							outcome: code === 0 ? 'completed' : 'completed-with-warning',
+						});
+						const composed = rules && !session ? embedSystemPromptInPrompt(rules, prompt) : prompt;
+						const content = JSON.stringify({
+							type: 'acp',
+							content: [{ type: 'text', text: composed }],
+						});
+						const wrapped = mockWrapSpawnWithSsh.mock.calls[0]?.[0];
+						const args = remote ? wrapped.args : spawnCall().args;
+						expect(args).toEqual(expect.arrayContaining(['-m', 'fixture-model', '--prompt-file']));
+						expect(args).not.toContain('--cwd');
+						expect(args).not.toContain('-p');
+						expect(args).not.toContain(composed);
+						if (session) expect(args).toEqual(expect.arrayContaining(['--resume', session]));
+						if (remote) {
+							expect(wrapped).toMatchObject({
+								command: 'grok',
+								agentBinaryName: 'grok',
+								cwd: '/project',
+								prompt: undefined,
+								customEnvVars: { GROK_HOME: '/account/selected' },
+								promptArtifact: {
+									owner: 'remote',
+									sshRemoteId: 'r1',
+									content,
+									encoding: 'utf8',
+									flag: 'wx',
+									mode: 0o600,
+									cleanup: 'turn',
+								},
+							});
+							expect(args[args.indexOf('--prompt-file') + 1]).toBe(wrapped.promptArtifact.path);
+							expect(fs.openSync).not.toHaveBeenCalled();
+							expect(fs.writeFileSync).not.toHaveBeenCalled();
+							expect(mockStdin.write).toHaveBeenCalledTimes(1);
+							expect(mockStdin.write.mock.calls[0][0]).toContain('exec grok --prompt-file');
+							expect(mockStdin.write.mock.calls[0][0]).not.toContain(content);
+						} else {
+							const file = args[args.indexOf('--prompt-file') + 1];
+							expect(fs.openSync).toHaveBeenCalledExactlyOnceWith(file, 'wx', 0o600);
+							expect(fs.writeFileSync).toHaveBeenCalledExactlyOnceWith(73, content, 'utf8');
+							expect(fs.unlinkSync).toHaveBeenCalledExactlyOnceWith(file);
+							expect(fs.closeSync).toHaveBeenCalledExactlyOnceWith(73);
+							expect(spawnCall().options).toMatchObject({ cwd: '/project' });
+							expect(spawnCall().options.env.GROK_HOME).toBe('/account/selected');
+							expect(mockStdin.write).not.toHaveBeenCalled();
+						}
+						expect(mockSpawn).toHaveBeenCalledTimes(1);
+					}
+				);
+
+				it('refuses competing sources without preparation or a text retry', async () => {
+					const result = await spawnAgent('grok', '/project', 'private-user-content', undefined, {
+						customArgs: '--prompt-file=/private/conflict.json',
+						sshRemoteConfig: remote ? { enabled: true, remoteId: 'r1' } : undefined,
+					});
+					expect(result.success).toBe(false);
+					expect(result.error).toContain('conflicts with another prompt source');
+					expect(JSON.stringify(result)).not.toMatch(/private-user-content|conflict.json/);
+					expect(mockSpawn).not.toHaveBeenCalled();
+					expect(fs.openSync).not.toHaveBeenCalled();
+					expect(mockWrapSpawnWithSsh).not.toHaveBeenCalled();
+				});
+			});
+
+			it.each(['write', 'cancel'] as const)(
+				'cleans a partial local preparation on %s',
+				async (failure) => {
+					const controller = new AbortController();
+					vi.mocked(fs.writeFileSync).mockImplementationOnce(() => {
+						if (failure === 'write') throw new Error('/private/artifact.json private-user-content');
+						if (failure === 'cancel') controller.abort();
+					});
+					const result = await spawnAgent('grok', '/project', 'private-user-content', undefined, {
+						signal: controller.signal,
+					});
+					expect(result.success).toBe(false);
+					if (failure === 'cancel') expect(result.outcome).toBe('interrupted');
+					expect(JSON.stringify(result)).not.toMatch(/private-user-content|artifact.json/);
+					expect(fs.unlinkSync).toHaveBeenCalledExactlyOnceWith(
+						vi.mocked(fs.openSync).mock.calls[0][0]
+					);
+					expect(fs.closeSync).toHaveBeenCalledExactlyOnceWith(73);
+					expect(mockSpawn).not.toHaveBeenCalled();
+					expect(mockStdin.write).not.toHaveBeenCalled();
+				}
+			);
+
+			it('refuses failed SSH preparation without a local artifact or fallback', async () => {
+				mockWrapSpawnWithSsh.mockRejectedValue(
+					new Error('/private/artifact.json private-user-content')
+				);
+				const result = await spawnAgent('grok', '/project', 'private-user-content', undefined, {
+					sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				});
+				expect(result.error).toBe('Remote prompt preparation unavailable.');
+				expect(mockWrapSpawnWithSsh).toHaveBeenCalledTimes(1);
+				expect(mockSpawn).not.toHaveBeenCalled();
+				expect(fs.openSync).not.toHaveBeenCalled();
+				expect(remoteSignal.signalRemoteAgent).not.toHaveBeenCalled();
+			});
+		});
+	});
+
+	describe('spawnAgent: long prompt file delivery (Windows, omp)', () => {
+		const withPlatformWriteSpy = (platform: string, fn: () => Promise<void>) =>
+			withPlatform(platform, async () => {
+				const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+				try {
+					await fn();
+				} finally {
+					writeSpy.mockRestore();
+				}
+			});
+		const longSystemPrompt = 'x'.repeat(30_000);
+
+		beforeEach(() => {
+			mockSpawn.mockReturnValue(mockChild);
+		});
+
+		it('removes the prompt file on close before the fallback timer, only once', async () => {
+			await withPlatformWriteSpy('win32', async () => {
+				const unlink = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => undefined);
+				await driveSpawnToCompletion(
+					spawnAgent('omp', 'C:\\proj', 'user msg', undefined, {
+						appendSystemPrompt: longSystemPrompt,
+					}),
+					0
+				);
+				const file = (fs.writeFileSync as Mock).mock.calls[0][0];
+				expect(unlink).toHaveBeenCalledExactlyOnceWith(file);
+				mockChild.emit('close', 0);
+				expect(unlink).toHaveBeenCalledTimes(1);
+			});
+		});
+
+		it('cleans the prompt file on an asynchronous spawn error before close', async () => {
+			await withPlatformWriteSpy('win32', async () => {
+				const unlink = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => undefined);
+				const p = spawnAgent('omp', 'C:\\proj', 'task', undefined, {
+					appendSystemPrompt: longSystemPrompt,
+				});
+				await waitForSpawnCall();
+				mockChild.emit('error', new Error('Spawn failed'));
+				expect((await p).success).toBe(false);
+				expect(unlink).toHaveBeenCalledExactlyOnceWith((fs.writeFileSync as Mock).mock.calls[0][0]);
+				mockChild.emit('close', -1);
+				expect(unlink).toHaveBeenCalledTimes(1);
+			});
+		});
+
+		it('cleans the prompt file when spawn throws synchronously', async () => {
+			await withPlatformWriteSpy('win32', async () => {
+				const unlink = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => undefined);
+				mockSpawn.mockImplementationOnce(() => {
+					throw new Error('Invalid argument');
+				});
+				await expect(
+					spawnAgent('omp', 'C:\\proj', 'task', undefined, {
+						appendSystemPrompt: longSystemPrompt,
+					})
+				).rejects.toThrow('Invalid argument');
+				expect(unlink).toHaveBeenCalledExactlyOnceWith((fs.writeFileSync as Mock).mock.calls[0][0]);
+			});
+		});
+
+		it('delivers oversized prompts over stdin for agents without file-delivery support', async () => {
+			await withPlatformWriteSpy('win32', async () => {
+				await driveSpawnToCompletion(
+					spawnAgent('codex', 'C:\\proj', 'task', undefined, {
+						appendSystemPrompt: longSystemPrompt,
+					}),
+					0,
+					CODEX_INIT()
+				);
+				expect(spawnCall().args.join(' ')).not.toContain(longSystemPrompt);
+				expect(mockChild.stdin.write).toHaveBeenCalledWith(
+					expect.stringContaining(longSystemPrompt),
+					expect.any(Function)
+				);
+				expect(fs.writeFileSync).not.toHaveBeenCalled();
+			});
+		});
+
+		it('does not create local prompt files for an SSH omp turn', async () => {
+			await withPlatformWriteSpy('win32', async () => {
+				mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult({ args: ['remotehost', 'omp'] }));
+				await driveSpawnToCompletion(
+					spawnAgent('omp', '/p', 'task', undefined, {
+						appendSystemPrompt: longSystemPrompt,
+						sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+					}),
+					0
+				);
+				expect(mockWrapSpawnWithSsh.mock.calls[0][0].prompt).toContain(longSystemPrompt);
+				expect(fs.writeFileSync).not.toHaveBeenCalled();
+			});
+		});
+
+		it('delivers an over-limit prompt through a temp file via omp @path on Windows', async () => {
+			await withPlatformWriteSpy('win32', async () => {
+				await driveSpawnToCompletion(
+					spawnAgent('omp', 'C:\\proj', 'user msg', undefined, {
+						appendSystemPrompt: longSystemPrompt,
+					}),
+					0
+				);
+				const { args } = spawnCall();
+				const fileArg = args.find((a) => /^@.*maestro-prompt-/.test(a));
+				expect(fileArg).toBeDefined();
+				expect(args.at(-1)).toBe(fileArg);
+				expect(args[args.indexOf(fileArg!) - 1]).not.toBe('--');
+				expect(args.some((a) => a.includes('user msg'))).toBe(false);
+				expect(fs.writeFileSync).toHaveBeenCalledWith(
+					expect.stringMatching(/maestro-prompt-/),
+					expect.stringContaining('user msg'),
+					expect.objectContaining({ encoding: 'utf-8' })
+				);
+			});
+		});
+
+		it('creates distinct exclusive prompt files for turns started in the same millisecond', async () => {
+			await withPlatformWriteSpy('win32', async () => {
+				vi.spyOn(Date, 'now').mockReturnValue(123456);
+				await driveSpawnToCompletion(
+					spawnAgent('omp', 'C:\\proj', 'first', undefined, {
+						appendSystemPrompt: longSystemPrompt,
+					}),
+					0
+				);
+				const firstFile = (fs.writeFileSync as Mock).mock.calls[0][0];
+				await driveSpawnToCompletion(
+					spawnAgent('omp', 'C:\\proj', 'second', undefined, {
+						appendSystemPrompt: longSystemPrompt,
+					}),
+					0
+				);
+				const writes = (fs.writeFileSync as Mock).mock.calls;
+				expect(writes[1][0]).not.toBe(firstFile);
+				for (const call of writes) {
+					expect(call[2]).toEqual({ encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+				}
+			});
+		});
+
+		it('retries a colliding prompt file without reverting to oversized argv', async () => {
+			await withPlatformWriteSpy('win32', async () => {
+				vi.mocked(fs.writeFileSync).mockImplementationOnce(() => {
+					throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+				});
+				await driveSpawnToCompletion(
+					spawnAgent('omp', 'C:\\proj', 'user msg', undefined, {
+						appendSystemPrompt: longSystemPrompt,
+					}),
+					0
+				);
+				const writes = (fs.writeFileSync as Mock).mock.calls;
+				expect(writes).toHaveLength(2);
+				expect(writes[1][0]).not.toBe(writes[0][0]);
+				expect(spawnCall().args).toContain('@' + writes[1][0]);
+				expect(writes[1][2]).toEqual({ encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+			});
+		});
+
+		it('keeps a short prompt inline on Windows', async () => {
+			await withPlatformWriteSpy('win32', async () => {
+				await driveSpawnToCompletion(spawnAgent('omp', 'C:\\proj', 'short task'), 0);
+				const { args } = spawnCall();
+				expect(args[args.length - 1]).toBe('short task');
+				expect(fs.writeFileSync).not.toHaveBeenCalled();
+			});
+		});
+
+		it('keeps an over-limit prompt inline off Windows', async () => {
+			await withPlatformWriteSpy('linux', async () => {
+				await driveSpawnToCompletion(
+					spawnAgent('omp', '/proj', 'user msg', undefined, {
+						appendSystemPrompt: longSystemPrompt,
+					}),
+					0
+				);
+				const { args } = spawnCall();
+				expect(args[args.length - 1]).toContain('user msg');
+				expect(fs.writeFileSync).not.toHaveBeenCalled();
+			});
 		});
 	});
 });

@@ -14,6 +14,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as localModelCatalog from '../../../shared/local-models/model-catalog';
 
 const settings = vi.hoisted(() => new Map<string, unknown>());
 
@@ -123,8 +124,11 @@ beforeEach(() => {
 });
 
 describe('resolveTaskReadiness', () => {
-	it('checks the shared local model for inherited tasks and honors explicit overrides', async () => {
-		settings.set('utilitySource', local(QWEN3_1_7B_ID));
+	it('checks the mapped local model for inherited tasks and honors explicit overrides', async () => {
+		settings.set('modelMap', {
+			agent: { type: 'provider' },
+			housekeeping: local(QWEN3_1_7B_ID),
+		});
 		const options = healthy();
 		const verdict = await resolveTaskReadiness('tab-naming', options);
 		expect(verdict).toMatchObject({ state: 'ready', assignment: local(QWEN3_1_7B_ID) });
@@ -134,16 +138,31 @@ describe('resolveTaskReadiness', () => {
 	});
 
 	it('reports an inherited missing model as unavailable rather than as a provider', async () => {
+		// An install from before the Model Map: the old local Utility source is
+		// read as the Housekeeping slot.
 		settings.set('utilitySource', local(QWEN3_1_7B_ID));
 		expect(
 			await resolveTaskReadiness(
-				'tab-summary',
+				'tab-naming',
 				healthy({
 					readModelStatus: async () => status('not-installed'),
 				})
 			)
 		).toMatchObject({ state: 'unavailable', reason: 'model-not-installed' });
 	});
+	it.each(['de', 'en'])(
+		'accepts an installed qualified Base with explicit %s',
+		async (language) => {
+			const verdict = await resolveTaskReadiness(
+				'dictation',
+				healthy({
+					assignments: { dictation: { type: 'local', modelId: 'whisper-base', language } },
+				})
+			);
+			expect(verdict.state).toBe('ready');
+			expect(isTaskRunnable(verdict)).toBe(true);
+		}
+	);
 
 	it('reports the default assignment when nothing is stored', async () => {
 		const tabNaming = await resolveTaskReadiness('tab-naming', healthy());
@@ -151,15 +170,70 @@ describe('resolveTaskReadiness', () => {
 			taskId: 'tab-naming',
 			label: 'Tab naming',
 			needs: 'text-gen',
-			assignment: { type: 'utility-agent' },
-			state: 'utility-agent',
+			assignment: { type: 'housekeeping-model' },
+			state: 'provider',
+			detail: 'Tab naming runs on the Housekeeping model, a provider agent.',
 		});
 		expect(isTaskRunnable(tabNaming)).toBe(true);
+
+		const summaries = await resolveTaskReadiness('tab-summary', healthy());
+		expect(summaries).toMatchObject({
+			assignment: { type: 'agent-model' },
+			state: 'provider',
+			detail: 'Summaries runs on the Agent model, a provider agent.',
+		});
 
 		const search = await resolveTaskReadiness('semantic-search', healthy());
 		expect(search.state).toBe('off');
 		expect(search.suggestedAction).toMatch(/a local model or an endpoint/);
 		expect(isTaskRunnable(search)).toBe(false);
+	});
+
+	it('runs a model-only task on an inherited local Housekeeping model', async () => {
+		settings.set('modelMap', {
+			agent: { type: 'provider' },
+			housekeeping: local(QWEN3_1_7B_ID),
+		});
+		const verdict = await resolveTaskReadiness('token-proxy', healthy());
+		expect(verdict).toMatchObject({ state: 'ready', assignment: local(QWEN3_1_7B_ID) });
+	});
+
+	it('runs Git drafts on its default Agent model, not the Housekeeping model', async () => {
+		settings.set('modelMap', {
+			agent: local(QWEN3_1_7B_ID),
+			housekeeping: { type: 'provider' },
+		});
+		const options = healthy();
+		const verdict = await resolveTaskReadiness('git-drafts', options);
+		expect(verdict).toMatchObject({ state: 'ready', assignment: local(QWEN3_1_7B_ID) });
+		expect(options.readModelStatus).toHaveBeenCalledWith(QWEN3_1_7B_ID);
+	});
+
+	it('names a provider Housekeeping model as the reason a model-only task is off', async () => {
+		const verdict = await resolveTaskReadiness('spoken-notices', healthy());
+		expect(verdict).toMatchObject({ state: 'off', assignment: { type: 'off' } });
+		expect(verdict.detail).toMatch(/uses the Housekeeping model, which is a provider agent/);
+		expect(verdict.suggestedAction).toMatch(
+			/Set the Housekeeping model to a local model or an endpoint/
+		);
+		expect(isTaskRunnable(verdict)).toBe(false);
+
+		const all = await resolveAllTaskReadiness(healthy());
+		expect(all.find((entry) => entry.taskId === 'token-proxy')?.detail).toMatch(
+			/uses the Housekeeping model/
+		);
+	});
+
+	it('names the Agent model when a model-only task follows it while it is a provider', async () => {
+		settings.set('modelMap', {
+			agent: { type: 'provider', agentId: 'codex' },
+			housekeeping: local(QWEN3_1_7B_ID),
+		});
+		// Git drafts follows the Agent model by default.
+		const verdict = await resolveTaskReadiness('git-drafts', healthy());
+		expect(verdict).toMatchObject({ state: 'off', assignment: { type: 'off' } });
+		expect(verdict.detail).toMatch(/uses the Agent model, which is a provider agent/);
+		expect(verdict.suggestedAction).toMatch(/Set the Agent model to a local model or an endpoint/);
 	});
 
 	it('offers only a local model for an off task an endpoint cannot serve', async () => {
@@ -305,11 +379,29 @@ describe('resolveTaskReadiness', () => {
 
 	const cases: Array<{
 		reason: LocalModelTaskUnreadyReason;
-		taskId: 'semantic-search' | 'injection-screen' | 'cue-gate';
+		taskId: 'semantic-search' | 'injection-screen' | 'cue-gate' | 'dictation';
 		options: ResolveTaskReadinessOptions;
 		detail: RegExp;
 		action: RegExp;
 	}> = [
+		{
+			reason: 'model-language-unsupported',
+			taskId: 'dictation',
+			options: healthy({
+				assignments: { dictation: { type: 'local', modelId: 'whisper-base-en', language: 'de' } },
+			}),
+			detail: /does not support.*language/,
+			action: /^Choose a compatible language/,
+		},
+		{
+			reason: 'model-pending',
+			taskId: 'dictation',
+			options: healthy({
+				assignments: { dictation: { type: 'local', modelId: 'whisper-base', language: 'de' } },
+			}),
+			detail: /real-runtime acceptance/,
+			action: /^Choose a qualified model/,
+		},
 		{
 			reason: 'model-unknown',
 			taskId: 'semantic-search',
@@ -462,12 +554,29 @@ describe('resolveTaskReadiness', () => {
 	it.each(cases)(
 		'reports $reason with a recovery',
 		async ({ reason, taskId, options, detail, action }) => {
-			const verdict = await resolveTaskReadiness(taskId, options);
-			expect(verdict.state).toBe('unavailable');
-			expect(verdict.reason).toBe(reason);
-			expect(verdict.detail).toMatch(detail);
-			expect(verdict.suggestedAction).toMatch(action);
-			expect(isTaskRunnable(verdict)).toBe(false);
+			// Keep the generic pending guard covered after real qualification of Base.
+			const original = localModelCatalog.getLocalModel;
+			const pending =
+				reason === 'model-pending'
+					? vi.spyOn(localModelCatalog, 'getLocalModel').mockImplementation((id) =>
+							id === 'whisper-base'
+								? {
+										...original(id)!,
+										pending: 'Candidate real-runtime acceptance is still required.',
+									}
+								: original(id)
+						)
+					: undefined;
+			try {
+				const verdict = await resolveTaskReadiness(taskId, options);
+				expect(verdict.state).toBe('unavailable');
+				expect(verdict.reason).toBe(reason);
+				expect(verdict.detail).toMatch(detail);
+				expect(verdict.suggestedAction).toMatch(action);
+				expect(isTaskRunnable(verdict)).toBe(false);
+			} finally {
+				pending?.mockRestore();
+			}
 		}
 	);
 
@@ -634,5 +743,18 @@ describe('endpointListsModel', () => {
 		expect(endpointListsModel(models, 'llama3.2:3b')).toBe(true);
 		expect(endpointListsModel(models, 'llama3.2')).toBe(false);
 		expect(endpointListsModel(models, 'qwen3:8b')).toBe(false);
+	});
+});
+
+describe('local-only Dictation readiness', () => {
+	it('does not probe a configured endpoint for a local-only consumer', async () => {
+		const options = healthy({
+			assignments: { dictation: { type: 'endpoint', endpointId: 'ep-1', model: 'paid' } },
+			localOnly: true,
+		});
+		const verdict = await resolveTaskReadiness('dictation', options);
+		expect(verdict).toMatchObject({ state: 'unavailable', reason: 'endpoint-unsupported' });
+		expect(options.findEndpoint).not.toHaveBeenCalled();
+		expect(options.listEndpointModels).not.toHaveBeenCalled();
 	});
 });

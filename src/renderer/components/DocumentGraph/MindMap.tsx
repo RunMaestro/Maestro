@@ -1001,40 +1001,20 @@ export function MindMap({
 					break;
 
 				case 'ArrowLeft':
-					// Find closest node to the left, preferring similar Y position
-					nextNode = leftNodes.sort((a, b) => {
-						// Primary: prefer nodes in the closest column (largest X)
-						// Secondary: prefer nodes at similar Y position
-						const xDiffA = focusedNode.x - a.x;
-						const xDiffB = focusedNode.x - b.x;
-						const yDistA = Math.abs(a.y - focusedNode.y);
-						const yDistB = Math.abs(b.y - focusedNode.y);
-						// Group by column (nodes with similar X), then sort by Y distance
+				case 'ArrowRight': {
+					const dir = e.key === 'ArrowLeft' ? -1 : 1;
+					const candidates = dir < 0 ? leftNodes : rightNodes;
+					nextNode = candidates.sort((a, b) => {
+						const xDiffA = (a.x - focusedNode.x) * dir;
+						const xDiffB = (b.x - focusedNode.x) * dir;
 						if (Math.abs(xDiffA - xDiffB) < COLUMN_THRESHOLD) {
-							return yDistA - yDistB;
+							return Math.abs(a.y - focusedNode.y) - Math.abs(b.y - focusedNode.y);
 						}
-						return xDiffA - xDiffB; // Prefer closer columns
+						return xDiffA - xDiffB;
 					})[0];
 					e.preventDefault();
 					break;
-
-				case 'ArrowRight':
-					// Find closest node to the right, preferring similar Y position
-					nextNode = rightNodes.sort((a, b) => {
-						// Primary: prefer nodes in the closest column (smallest X)
-						// Secondary: prefer nodes at similar Y position
-						const xDiffA = a.x - focusedNode.x;
-						const xDiffB = b.x - focusedNode.x;
-						const yDistA = Math.abs(a.y - focusedNode.y);
-						const yDistB = Math.abs(b.y - focusedNode.y);
-						// Group by column (nodes with similar X), then sort by Y distance
-						if (Math.abs(xDiffA - xDiffB) < COLUMN_THRESHOLD) {
-							return yDistA - yDistB;
-						}
-						return xDiffA - xDiffB; // Prefer closer columns
-					})[0];
-					e.preventDefault();
-					break;
+				}
 
 				case 'Enter':
 					// Open in-graph preview for focused document node
@@ -1163,18 +1143,7 @@ export function convertToMindMapData(
 	previewCharLimit: number = 100
 ): { nodes: MindMapNode[]; links: MindMapLink[] } {
 	// Build neighbor map for connection counting
-	const neighborMap = new Map<string, Set<string>>();
-
-	graphEdges.forEach((edge) => {
-		if (!neighborMap.has(edge.source)) {
-			neighborMap.set(edge.source, new Set());
-		}
-		if (!neighborMap.has(edge.target)) {
-			neighborMap.set(edge.target, new Set());
-		}
-		neighborMap.get(edge.source)!.add(edge.target);
-		neighborMap.get(edge.target)!.add(edge.source);
-	});
+	const neighborMap = buildAdjacencyMap(graphEdges);
 
 	// Use Map for deduplication - prevents duplicate nodes with same ID
 	const nodeMap = new Map<string, MindMapNode>();

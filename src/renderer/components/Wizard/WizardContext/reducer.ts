@@ -14,6 +14,7 @@ export const initialState: WizardState = {
 	maestroPMode: undefined,
 	maestroPPath: undefined,
 	codexTransport: undefined,
+	harnessControlMode: undefined,
 	plannerModel: undefined,
 	sessionSshRemoteConfig: undefined,
 	directoryPath: '',
@@ -21,6 +22,9 @@ export const initialState: WizardState = {
 	peerAgents: [],
 	groupPeerAccess: undefined,
 	worktreePeerAccess: undefined,
+	subLeadPeerAccess: undefined,
+	leadPeerAccess: undefined,
+	allPeerAccess: undefined,
 	isGitRepo: false,
 	detectedAgentPath: null,
 	directoryError: null,
@@ -39,6 +43,7 @@ export const initialState: WizardState = {
 	editedPhase1Content: null,
 	autoRunMode: 'all',
 	wantsTour: true,
+	crewCompatible: false,
 	isComplete: false,
 	createdSessionId: null,
 };
@@ -81,6 +86,8 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
 			return { ...state, maestroPPath: action.path };
 		case 'SET_CODEX_TRANSPORT':
 			return { ...state, codexTransport: action.transport };
+		case 'SET_HARNESS_CONTROL_MODE':
+			return { ...state, harnessControlMode: action.mode };
 		case 'SET_PLANNER_MODEL':
 			return { ...state, plannerModel: action.model };
 		case 'SET_SESSION_SSH_REMOTE_CONFIG':
@@ -91,10 +98,8 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
 			return { ...state, additionalDirectories: action.directories };
 		case 'SET_PEER_AGENTS':
 			return { ...state, peerAgents: action.peers };
-		case 'SET_GROUP_PEER_ACCESS':
-			return { ...state, groupPeerAccess: action.access };
-		case 'SET_WORKTREE_PEER_ACCESS':
-			return { ...state, worktreePeerAccess: action.access };
+		case 'SET_PEER_GRANT':
+			return { ...state, [action.field]: action.access };
 		case 'SET_IS_GIT_REPO':
 			return { ...state, isGitRepo: action.isGitRepo };
 		case 'SET_DETECTED_AGENT_PATH':
@@ -138,6 +143,8 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
 			return { ...state, autoRunMode: action.mode };
 		case 'SET_WANTS_TOUR':
 			return { ...state, wantsTour: action.wantsTour };
+		case 'SET_CREW_COMPATIBLE':
+			return { ...state, crewCompatible: action.crewCompatible };
 		case 'SET_COMPLETE':
 			return {
 				...state,

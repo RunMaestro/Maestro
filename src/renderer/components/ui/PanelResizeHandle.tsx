@@ -1,45 +1,72 @@
 /**
- * PanelResizeHandle - the thin strip on a side panel's edge that the user drags
- * to change the panel's width. Pair it with `useResizablePanel()`: hand it the
- * hook's `onResizeStart`, and put it inside the panel, which must be
- * `position: relative`.
+ * PanelResizeHandle - the draggable edge of a pane the user can resize.
  *
- * The strip is 12px wide for an easy grab and draws a 4px line on its outer
- * edge while hovered. The `.resize-handle` class (index.css) sets
- * `touch-action: none`, so a touch drag is not taken as a scroll, and widens
- * the hit area under a coarse pointer. Pass `onReset` to make a double-click
- * restore the default width.
+ * Sits on one edge of a `relative` pane and feeds `useResizablePanel`. It draws
+ * nothing until the pointer is over it or a drag is running, then shows a line
+ * in the theme accent. Double-click restores the default width when the caller
+ * passes `onReset`.
+ *
+ * Usage:
+ * ```tsx
+ * const { width, setWidth, reset } = usePersistedPanelWidth(KEY, bounds);
+ * const { panelRef, isResizing, onResizeStart } = useResizablePanel({
+ *   width, setWidth, side: 'right', minWidth, maxWidth,
+ * });
+ * <section ref={panelRef} className="relative" style={{ width }}>
+ *   <PanelResizeHandle theme={theme} edge="left" isResizing={isResizing}
+ *     onResizeStart={onResizeStart} onReset={reset} label="Resize preview" />
+ * </section>
+ * ```
  */
 
-import type React from 'react';
+import { useState } from 'react';
+import type { PointerEvent } from 'react';
+import type { Theme } from '../../types';
 
 export interface PanelResizeHandleProps {
-	/** `onResizeStart` from `useResizablePanel()`. */
-	onResizeStart: (event: React.PointerEvent) => void;
-	/** Double-click restores the default width. */
+	theme: Theme;
+	/** Which edge of the pane the handle sits on. */
+	edge: 'left' | 'right';
+	/** True while the drag runs (from `useResizablePanel`). */
+	isResizing: boolean;
+	/** `onResizeStart` from `useResizablePanel`. */
+	onResizeStart: (e: PointerEvent) => void;
+	/** Double-click handler that restores the default width. */
 	onReset?: () => void;
-	/** The panel edge the handle sits on: 'left' for a panel docked right. */
-	edge?: 'left' | 'right';
-	/** Accessible name, such as "Resize the Collaborate panel". */
-	label?: string;
+	/** Accessible name, e.g. "Resize filters". */
+	label: string;
+	testId?: string;
 }
 
 export function PanelResizeHandle({
+	theme,
+	edge,
+	isResizing,
 	onResizeStart,
 	onReset,
-	edge = 'left',
 	label,
+	testId,
 }: PanelResizeHandleProps) {
-	const placement = edge === 'left' ? 'left-0 border-l-4' : 'right-0 border-r-4';
+	const [hovered, setHovered] = useState(false);
+	const lineColor = isResizing || hovered ? theme.colors.accent : 'transparent';
 	return (
 		<div
-			className={`resize-handle absolute top-0 ${placement} w-3 h-full cursor-col-resize border-transparent hover:border-blue-500 transition-colors z-20`}
-			onPointerDown={onResizeStart}
-			onDoubleClick={onReset}
 			role="separator"
 			aria-orientation="vertical"
 			aria-label={label}
-			title={onReset ? 'Drag to resize (double-click to reset)' : 'Drag to resize'}
+			title={onReset ? 'Drag to resize. Double-click to reset.' : 'Drag to resize.'}
+			data-testid={testId}
+			// touch-none: without it a touch drag is taken by the browser as a pan.
+			// `.resize-handle` (index.css) widens the hit area under a coarse pointer
+			// and hides a side panel's handle where that panel is a drawer.
+			className={`resize-handle absolute top-0 h-full w-3 cursor-col-resize touch-none z-20 ${
+				edge === 'left' ? 'left-0 border-l-4' : 'right-0 border-r-4'
+			} ${isResizing ? '' : 'transition-colors'}`}
+			style={{ borderColor: lineColor }}
+			onPointerDown={onResizeStart}
+			onDoubleClick={onReset}
+			onMouseEnter={() => setHovered(true)}
+			onMouseLeave={() => setHovered(false)}
 		/>
 	);
 }

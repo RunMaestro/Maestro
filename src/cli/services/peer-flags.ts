@@ -7,6 +7,9 @@
  *   --remove-peer <agent>          delete the row outright (repeatable)
  *   --group-peers <r|w|rw|off>     the "peers in my group" grant
  *   --worktree-peers <r|w|rw|off>  the "worktree family" grant
+ *   --all-peers <r|w|rw|off>       the "all agents" grant
+ *   --lead-peers <r|w|rw|off>      the "group leads" grant
+ *   --sub-lead-peers <r|w|rw|off>  the "sub-group leads" grant
  *
  * An agent is named by id, a unique id prefix, or its display name
  * (`resolveAgentId`). The meaning of the words lives in `shared/peerAgents.ts`,
@@ -17,6 +20,7 @@ import {
 	parsePeerAccessWord,
 	parsePeerGrantWord,
 	type PeerAgentEdits,
+	type PeerGrantField,
 } from '../../shared/peerAgents';
 import type { PeerAccess } from '../../shared/types';
 import { resolveAgentId } from './storage';
@@ -28,15 +32,33 @@ export interface PeerFlagOptions {
 	removePeer?: string[];
 	groupPeers?: string;
 	worktreePeers?: string;
+	subLeadPeers?: string;
+	leadPeers?: string;
+	allPeers?: string;
 }
 
-/** What the flags ask for. A key is present only when its flag was passed. */
-export interface PeerFlagPatch {
-	peerAgentEdits?: PeerAgentEdits;
-	/** `null` is `off`. */
-	groupPeerAccess?: PeerAccess | null;
-	worktreePeerAccess?: PeerAccess | null;
-}
+/**
+ * The flag of each derived grant: the commander option it fills and how the
+ * flag is spelled. Every grant flag reads the same way, so they are one table.
+ */
+export const PEER_GRANT_FLAGS: Record<
+	PeerGrantField,
+	{
+		option: 'groupPeers' | 'worktreePeers' | 'subLeadPeers' | 'leadPeers' | 'allPeers';
+		flag: string;
+	}
+> = {
+	groupPeerAccess: { option: 'groupPeers', flag: '--group-peers' },
+	worktreePeerAccess: { option: 'worktreePeers', flag: '--worktree-peers' },
+	subLeadPeerAccess: { option: 'subLeadPeers', flag: '--sub-lead-peers' },
+	leadPeerAccess: { option: 'leadPeers', flag: '--lead-peers' },
+	allPeerAccess: { option: 'allPeers', flag: '--all-peers' },
+};
+
+/** What the flags ask for. A key is present only when its flag was passed. A grant of `null` is `off`. */
+export type PeerFlagPatch = { peerAgentEdits?: PeerAgentEdits } & Partial<
+	Record<PeerGrantField, PeerAccess | null>
+>;
 
 /** Whether any peer flag was passed. */
 export function hasPeerFlags(options: PeerFlagOptions): boolean {
@@ -44,8 +66,7 @@ export function hasPeerFlags(options: PeerFlagOptions): boolean {
 		(options.peer?.length ?? 0) > 0 ||
 		(options.peerNote?.length ?? 0) > 0 ||
 		(options.removePeer?.length ?? 0) > 0 ||
-		options.groupPeers !== undefined ||
-		options.worktreePeers !== undefined
+		Object.values(PEER_GRANT_FLAGS).some(({ option }) => options[option] !== undefined)
 	);
 }
 
@@ -120,11 +141,11 @@ export function readPeerFlags(options: PeerFlagOptions, selfId?: string): PeerFl
 	}
 
 	if (edits.upsert || edits.notes || edits.remove) patch.peerAgentEdits = edits;
-	if (options.groupPeers !== undefined) {
-		patch.groupPeerAccess = readGrant('--group-peers', options.groupPeers);
-	}
-	if (options.worktreePeers !== undefined) {
-		patch.worktreePeerAccess = readGrant('--worktree-peers', options.worktreePeers);
+	for (const [field, { option, flag }] of Object.entries(PEER_GRANT_FLAGS) as Array<
+		[PeerGrantField, (typeof PEER_GRANT_FLAGS)[PeerGrantField]]
+	>) {
+		const raw = options[option];
+		if (raw !== undefined) patch[field] = readGrant(flag, raw);
 	}
 	return patch;
 }

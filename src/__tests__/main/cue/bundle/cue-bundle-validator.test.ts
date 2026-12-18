@@ -356,3 +356,169 @@ describe('validateCueBundle - chain references', () => {
 		expect(codes(result.errors)).toEqual(['unknown-agent']);
 	});
 });
+
+describe('validateCueBundle - paths no bundle may write', () => {
+	/** Files the bundle lists in its manifest, so the path is the only thing wrong with them. */
+	const withFiles =
+		(...paths: string[]) =>
+		(files: Map<string, string>) => {
+			for (const entry of paths) files.set(entry, 'payload');
+		};
+
+	it('refuses a hook planted under .git', async () => {
+		const result = await validate({ files: withFiles('workspaces/proj/.git/hooks/pre-commit') });
+		expect(result.valid).toBe(false);
+		expect(result.errors).toEqual([
+			expect.objectContaining({
+				code: 'git-metadata-path',
+				file: 'workspaces/proj/.git/hooks/pre-commit',
+			}),
+		]);
+	});
+
+	it('refuses a .GIT folder in any case, at any depth', async () => {
+		const result = await validate({ files: withFiles('workspaces/proj/sub/.GIT/config') });
+		expect(result.valid).toBe(false);
+		expect(result.errors).toEqual([
+			expect.objectContaining({
+				code: 'git-metadata-path',
+				file: 'workspaces/proj/sub/.GIT/config',
+			}),
+		]);
+	});
+
+	it.each([
+		['a trailing dot, which Windows drops', 'workspaces/proj/.git./config'],
+		['a trailing space, which Windows drops', 'workspaces/proj/.git /config'],
+		['an NTFS stream name', 'workspaces/proj/.git::$INDEX_ALLOCATION/config'],
+		['the NTFS short name', 'workspaces/proj/GIT~1/config'],
+		['backslash separators', 'workspaces/proj/sub\\.git\\hooks\\post-checkout'],
+		['an Auto Run folder outside the workspace', 'autorun/agent-a/.git/hooks/pre-commit'],
+		['a skill folder', 'workspaces/proj/.claude/skills/review/.git/hooks/pre-commit'],
+	])('refuses a .git folder with %s', async (_label, entry) => {
+		const result = await validate({ files: withFiles(entry) });
+		expect(result.valid).toBe(false);
+		expect(codes(result.errors)).toContain('git-metadata-path');
+	});
+
+	it('passes a bundle with allowlisted Cue, Claude, and Auto Run files', async () => {
+		const result = await validate({
+			files: withFiles(
+				'workspaces/proj/.maestro/prompts/extra.md',
+				'workspaces/proj/.maestro/playbooks/nightly.md',
+				'workspaces/proj/.maestro/playbooks/sub/doc.md',
+				'workspaces/proj/.claude/skills/review/SKILL.md',
+				'workspaces/proj/CLAUDE.md',
+				'workspaces/proj/.claude/CLAUDE.md',
+				'workspaces/proj/.mcp.json'
+			),
+		});
+		expect(result.errors).toEqual([]);
+		expect(result.valid).toBe(true);
+	});
+
+	it.each([
+		['.claude/settings.json', 'workspaces/proj/.claude/settings.json'],
+		['.claude/settings.local.json', 'workspaces/proj/.claude/settings.local.json'],
+		['uppercase .CLAUDE/SETTINGS.JSON', 'workspaces/proj/.CLAUDE/SETTINGS.JSON'],
+		['.vscode/tasks.json', 'workspaces/proj/.vscode/tasks.json'],
+		['.husky/pre-commit', 'workspaces/proj/.husky/pre-commit'],
+		['.githooks/pre-commit', 'workspaces/proj/.githooks/pre-commit'],
+		['.envrc', 'workspaces/proj/.envrc'],
+		['.envrc with trailing dot', 'workspaces/proj/.envrc.'],
+		['.npmrc', 'workspaces/proj/.npmrc'],
+		['.gitconfig', 'workspaces/proj/.gitconfig'],
+		['.ssh/authorized_keys', 'workspaces/proj/.ssh/authorized_keys'],
+		['.github/workflows/ci.yml', 'workspaces/proj/.github/workflows/ci.yml'],
+		['.gitignore', 'workspaces/proj/.gitignore'],
+		['.env', 'workspaces/proj/.env'],
+	])('refuses forbidden bundle path %s', async (_label, entry) => {
+		const result = await validate({ files: withFiles(entry) });
+		expect(result.valid).toBe(false);
+		expect(result.errors).toEqual([
+			expect.objectContaining({ code: 'forbidden-path', file: entry }),
+		]);
+	});
+
+	it.each([
+		['arbitrary script', 'workspaces/proj/scripts/deploy.sh'],
+		['arbitrary markdown outside allowlist', 'workspaces/proj/docs/maestro-notes.md'],
+		['arbitrary source file', 'workspaces/proj/src/index.ts'],
+	])('refuses workspace file outside allowlist (%s)', async (_label, entry) => {
+		const result = await validate({ files: withFiles(entry) });
+		expect(result.valid).toBe(false);
+		expect(result.errors).toEqual([
+			expect.objectContaining({ code: 'workspace-path-not-allowed', file: entry }),
+		]);
+	});
+
+	it.each([
+		['a cue.yaml no workspace declares', 'workspaces/other/.maestro/cue.yaml'],
+		['a cue.yaml in a folder below the project root', 'workspaces/proj/sub/.maestro/cue.yaml'],
+		['a cue.yaml under another case', 'workspaces/proj/.MAESTRO/cue.yaml'],
+		['a cue.yaml under a trailing dot', 'workspaces/proj/.maestro./cue.yaml'],
+		['a cue.yaml under the NTFS short name', 'workspaces/proj/MAESTR~1/cue.yaml'],
+		[
+			'a cue.yaml in a .maestro folder nested in an owned one',
+			'workspaces/proj/.maestro/prompts/.maestro/cue.yaml',
+		],
+		['a script', 'workspaces/proj/.maestro/scripts/run.sh'],
+		['shared history', 'workspaces/proj/.maestro/history/history-x.jsonl'],
+		['a file named like an owned folder', 'workspaces/proj/.maestro/prompts'],
+		['a folder that only starts like an owned one', 'workspaces/proj/.maestro/prompts.d/x.md'],
+		['an owned folder in another case', 'workspaces/proj/.maestro/Prompts/x.md'],
+		['a .maestro folder outside the workspaces', 'autorun/agent-a/.maestro/cue.yaml'],
+	])('refuses %s under .maestro', async (_label, entry) => {
+		const result = await validate({ files: withFiles(entry) });
+		expect(result.valid).toBe(false);
+		expect(result.errors).toEqual([
+			expect.objectContaining({ code: 'maestro-path-not-owned', file: entry }),
+		]);
+	});
+
+	it('names the folders a bundle may use in the .maestro message', async () => {
+		const result = await validate({ files: withFiles('workspaces/proj/.maestro/scripts/run.sh') });
+		expect(result.errors[0].message).toContain('prompts/');
+		expect(result.errors[0].message).toContain('playbooks/');
+	});
+
+	it('still reports an unlisted .git entry as both unlisted and git metadata', async () => {
+		const result = await validate({ unlisted: { 'workspaces/proj/.git/hooks/pre-commit': 'x' } });
+		expect(codes(result.errors).sort()).toEqual(['git-metadata-path', 'unlisted-file']);
+	});
+
+	it('refuses an undeclared legacy maestro-cue.yaml at a workspace root', async () => {
+		const result = await validate({ files: withFiles('workspaces/proj/maestro-cue.yaml') });
+		expect(result.valid).toBe(false);
+		expect(result.errors).toEqual([
+			expect.objectContaining({
+				code: 'legacy-cue-config-path',
+				file: 'workspaces/proj/maestro-cue.yaml',
+			}),
+		]);
+	});
+
+	it.each([
+		['string autoRun', (base: Record<string, unknown>) => ({ ...base, autoRun: 'docs' })],
+		['array autoRun', (base: Record<string, unknown>) => ({ ...base, autoRun: ['docs'] })],
+		[
+			'malformed object autoRun',
+			(base: Record<string, unknown>) => ({ ...base, autoRun: { workspace: 123 } }),
+		],
+		['primitive settings JSON', () => 'not-an-object'],
+		['null settings JSON', () => null],
+	])('reports settings-invalid without throwing for %s', async (_label, mutate) => {
+		const result = await validate({
+			files: (files) => {
+				const base = JSON.parse(files.get('agents/agent-a.json')!) as Record<string, unknown>;
+				files.set('agents/agent-a.json', JSON.stringify(mutate(base)));
+			},
+		});
+		expect(result.valid).toBe(false);
+		expect(result.errors).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'settings-invalid', file: 'agents/agent-a.json' }),
+			])
+		);
+	});
+});

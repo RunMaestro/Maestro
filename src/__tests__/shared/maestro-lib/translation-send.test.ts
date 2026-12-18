@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import {
+	migrationHoldsTab,
 	pendingTranslationSource,
 	prepareTabForSend,
 	TranslationSendHeldError,
@@ -133,9 +134,13 @@ describe('translate at send', () => {
 	it.each(['warning', 'block'] as const)('holds a new %s without importing', async (severity) => {
 		const { session, host, plan } = scenario();
 		plan.limitations = [{ code: 'new-limit', severity, message: 'Needs review' }];
-		await expect(prepareTabForSend('tab', 'codex', host)).rejects.toBeInstanceOf(
-			TranslationSendHeldError
+		const held = await prepareTabForSend('tab', 'codex', host).then(
+			() => undefined,
+			(error: unknown) => error
 		);
+		expect(held).toBeInstanceOf(TranslationSendHeldError);
+		// The reason names what needs review, so the user is not left guessing.
+		expect((held as Error).message).toContain('new-limit: Needs review');
 		expect(host.translate).toHaveBeenCalledTimes(1);
 		expect(session.aiTabs[0].agentSessionId).toBeNull();
 		expect(host.onProgress).toHaveBeenLastCalledWith(undefined);
@@ -175,6 +180,40 @@ describe('translate at send', () => {
 		session.aiTabs[0].providerSessions = {};
 		expect(await prepareTabForSend('tab', 'codex', host)).toBeUndefined();
 		expect(host.translate).not.toHaveBeenCalled();
+	});
+	// Pedsidian: one tab's deferred migration held every other tab's message as "needs review".
+	describe('another tab is waiting on its own deferred migration', () => {
+		const deferOn = (session: TranslatableSession, tabId: string) => {
+			session.providerMigration = {
+				operationId: 'other',
+				tabId,
+				destination: 'codex',
+				state: 'deferred',
+				verification: 'verified',
+			};
+		};
+		it('waits, without a review hold, when this tab must translate too', async () => {
+			const { host, session } = scenario();
+			deferOn(session, 'other-tab');
+			await expect(prepareTabForSend('tab', 'codex', host)).rejects.toMatchObject({
+				deferred: true,
+				message: 'Waiting for another tab to finish its context translation.',
+			});
+			expect(host.translate).not.toHaveBeenCalled();
+		});
+		it('sends at once when this tab has nothing to translate', async () => {
+			const { host, session } = scenario();
+			deferOn(session, 'other-tab');
+			expect(await prepareTabForSend('tab', 'claude-code', host)).toBe('source');
+		});
+		it('still holds every tab for review while a migration is staged or needs recovery', async () => {
+			const { host, session } = scenario();
+			deferOn(session, 'other-tab');
+			session.providerMigration!.state = 'recovery-required';
+			await expect(prepareTabForSend('tab', 'claude-code', host)).rejects.toMatchObject({
+				deferred: false,
+			});
+		});
 	});
 	it('holds ambiguous parked sources', async () => {
 		const { host, session } = scenario();
@@ -234,5 +273,47 @@ describe('Ensemble send ownership', () => {
 			})
 		).rejects.toMatchObject({ deferred: true });
 		expect(translate).not.toHaveBeenCalled();
+	});
+});
+
+describe('migrationHoldsTab', () => {
+	const session = (state: 'deferred' | 'staging', tabId?: string): TranslatableSession => ({
+		id: 'agent',
+		toolType: 'codex',
+		aiTabs: [
+			{ id: 'source-tab', agentSessionId: 'live' },
+			{
+				id: 'pending-tab',
+				agentSessionId: null,
+				providerSessions: { 'claude-code': { agentSessionId: 'parked' } },
+			},
+			{ id: 'plain-tab', agentSessionId: 'codex-live' },
+		],
+		providerMigration: {
+			operationId: 'op',
+			...(tabId && { tabId }),
+			destination: 'codex',
+			state,
+			verification: 'verified',
+		},
+	});
+
+	it('holds only its own tab, and tabs that must translate, while one tab is deferred', () => {
+		const deferred = session('deferred', 'source-tab');
+		expect(migrationHoldsTab(deferred, 'source-tab')).toBe(true);
+		expect(migrationHoldsTab(deferred, 'plain-tab', 'codex')).toBe(false);
+		expect(migrationHoldsTab(deferred, 'pending-tab', 'codex')).toBe(true);
+		// A spawn asks without a provider: its send already passed the translation gate.
+		expect(migrationHoldsTab(deferred, 'pending-tab')).toBe(false);
+	});
+	it('holds an unreadable tab rather than guess', () => {
+		expect(migrationHoldsTab(session('deferred', 'source-tab'), 'gone-tab', 'codex')).toBe(true);
+	});
+	it('holds every tab for an agent-wide deferral and for every other migration state', () => {
+		expect(migrationHoldsTab(session('deferred'), 'plain-tab', 'codex')).toBe(true);
+		expect(migrationHoldsTab(session('staging', 'source-tab'), 'plain-tab', 'codex')).toBe(true);
+	});
+	it('holds nothing once no migration is in flight', () => {
+		expect(migrationHoldsTab({ providerMigration: undefined }, 'plain-tab')).toBe(false);
 	});
 });

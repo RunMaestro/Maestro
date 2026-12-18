@@ -119,6 +119,26 @@ export function isValidSyncPath(customPath: string): boolean {
 	return true;
 }
 
+/** Shown when the user picks a Storage Location inside the install directory. */
+export const INSTALL_DIR_SYNC_PATH_ERROR =
+	'This folder is removed when Maestro updates. Pick a folder outside the Maestro install directory.';
+
+/**
+ * Whether `customPath` is the app's install directory or lives inside it.
+ *
+ * An update replaces the install directory wholesale: the NSIS updater runs the
+ * old uninstaller, which deletes everything under `$INSTDIR`, and macOS swaps
+ * the whole `.app` bundle. A Storage Location in there loses every agent, group
+ * and setting on the next update (issue #1875). `installDir` comes from the
+ * main process so this module stays free of Electron.
+ */
+export function isInsideInstallDir(customPath: string, installDir: string): boolean {
+	const fold = (p: string) => (isWindows() ? path.resolve(p).toLowerCase() : path.resolve(p));
+	const relative = path.relative(fold(installDir), fold(customPath));
+	if (relative === '') return true;
+	return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
 /**
  * The directory the synced stores live in, for a process without Electron.
  *
@@ -126,11 +146,16 @@ export function isValidSyncPath(customPath: string): boolean {
  * `src/main/stores/utils.ts`) and falls back to `userDataDir` in every case the
  * app does: no bootstrap file, an unparseable one (the app quarantines it and
  * starts from defaults), no path configured, or a path that fails
- * `isValidSyncPath`. A missing directory falls back too rather than being
- * created: the app creates it at startup, so its absence means the app is not
- * using it, and a reader has no business making one.
+ * `isValidSyncPath`.
+ *
+ * A configured directory that does not exist yet is where the app diverges
+ * from a plain reader: the app CREATES it at startup and uses it, falling back
+ * only when it cannot be created. A reader falls back without creating it, so
+ * a read never leaves a folder behind. A caller that is about to WRITE a synced
+ * store passes `{ create: true }` to make the same decision the app makes;
+ * otherwise the write lands in a file the app will not read (issue #2082).
  */
-export function resolveSyncDir(userDataDir: string): string {
+export function resolveSyncDir(userDataDir: string, options: { create?: boolean } = {}): string {
 	let raw: string;
 	try {
 		raw = fs.readFileSync(path.join(userDataDir, BOOTSTRAP_STORE_FILE), 'utf-8');
@@ -151,8 +176,20 @@ export function resolveSyncDir(userDataDir: string): string {
 	if (typeof customPath !== 'string' || customPath.length === 0) {
 		return userDataDir;
 	}
-	if (!isValidSyncPath(customPath) || !fs.existsSync(customPath)) {
+	if (!isValidSyncPath(customPath)) {
 		return userDataDir;
+	}
+	if (!fs.existsSync(customPath)) {
+		if (!options.create) {
+			return userDataDir;
+		}
+		try {
+			fs.mkdirSync(customPath, { recursive: true });
+		} catch {
+			// Same fallback as the app's `getCustomSyncPath()` when it cannot
+			// create the folder (an unmounted volume, a read-only parent).
+			return userDataDir;
+		}
 	}
 	return customPath;
 }

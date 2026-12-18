@@ -4,8 +4,16 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { resolveUserDataDir } from '../../shared/userDataDir';
-import { readSessionsStoreFile } from '../../main/stores/sessions-store-file';
-import { readAgentConfigsStoreFile } from '../../main/stores/agent-configs-store-file';
+import {
+	readSessionsStoreFile,
+	SESSIONS_STORE_FILENAME,
+	type SessionsStoreFile,
+} from '../../main/stores/sessions-store-file';
+import {
+	readAgentConfigsStoreFile,
+	AGENT_CONFIGS_STORE_FILENAME,
+	type AgentConfigsStoreFile,
+} from '../../main/stores/agent-configs-store-file';
 import type { Group, SessionInfo, HistoryEntry, SshRemoteConfig } from '../../shared/types';
 import {
 	HISTORY_JSONL_EXT,
@@ -13,28 +21,16 @@ import {
 	parseHistoryJsonl,
 	serializeHistoryEntryLine,
 	HistoryFileData,
-	PaginationOptions,
-	PaginatedResult,
 	sanitizeSessionId,
-	paginateEntries,
 	sortEntriesByTimestamp,
 	normalizeHistoryEntries,
 } from '../../shared/history';
-import {
-	parseLocalModelEndpoints,
-	type LocalModelEndpoint,
-} from '../../shared/local-models/endpoints';
-import {
-	parseLocalModelAssignments,
-	type LocalModelAssignments,
-} from '../../shared/local-models/tasks';
-import { setUserLocalModels } from '../../shared/local-models/model-catalog';
-import { parseHarnessTierDefaults, type HarnessTierDefaults } from '../../shared/modelTiers';
-import {
-	USER_LOCAL_MODELS_FILE,
-	parseUserLocalModels,
-} from '../../shared/local-models/user-models';
 import { resolveSyncDir } from '../../shared/syncPath';
+import { resolveMaestroPaths } from '../../shared/maestro-lib/paths/resolve';
+import { PRIMARY_AGENT_SETTING_KEY } from '../../shared/primaryAgent';
+import { withFederationHostingDefaultOff } from '../../shared/federationAuto';
+import type { ReadJourneyOptions, UserJourneyEntry } from '../../shared/userJourney';
+import { journeyFilePath, readJourneyFile } from '../../shared/maestro-lib/store/read-journey';
 import {
 	DORMANT_PIANOLA_MESSAGE,
 	filterLiveAgents,
@@ -62,32 +58,244 @@ export function getSyncDir(): string {
 }
 
 /**
+ * Why `getSyncDir()` is NOT the Storage Location the settings name, as a
+ * sentence ready to print, or undefined when it is (or no location is set).
+ *
+ * `resolveSyncDir()` answers the config directory, without a word, when the
+ * named folder is missing (an unmounted drive, a renamed folder) or is one the
+ * desktop refuses. Every agent, group and setting this module reads then comes
+ * from the config directory's own copy, which is empty or out of date. A
+ * command that DELETES on the strength of that list must check this first.
+ * Read-only: it creates nothing.
+ */
+export function getSyncDirFallbackReason(): string | undefined {
+	return resolveMaestroPaths().customSyncPathRejection;
+}
+
+/**
+ * Resolve the sync directory, any custom Storage Location fallback reason, and
+ * the session list in one pass so callers that guard destructive cleanup
+ * against a stale fallback list judge the exact resolution that produced the
+ * list (not a second resolution later).
+ */
+export function readSessionsWithSyncResolution(): {
+	sessions: SessionInfo[];
+	syncDir: string;
+	fallbackReason: string | undefined;
+} {
+	const resolved = resolveMaestroPaths();
+	const syncDir = resolved.syncDir;
+	return {
+		sessions: readCachedSessionsStoreFile(syncDir).sessions,
+		syncDir,
+		fallbackReason: resolved.customSyncPathRejection,
+	};
+}
+
+/**
  * Store files the desktop opens under the sync directory. Must match the
  * stores `initializeStores()` (src/main/stores/instances.ts) gives
- * `cwd: _syncPath`; anything not listed is read from the config directory.
+ * `cwd: _syncPath`, for every one of them the CLI reads; anything not listed
+ * is read from the config directory. `maestro-agent-session-origins` is synced
+ * too, but nothing in the CLI reads it yet: list it here when something does.
  */
 const SYNCED_STORE_FILES: ReadonlySet<string> = new Set([
 	'maestro-sessions.json',
 	'maestro-groups.json',
 	'maestro-settings.json',
+	'maestro-claude-session-origins.json',
 ]);
 
-function getStoreFileDir(filename: string): string {
-	return SYNCED_STORE_FILES.has(filename) ? getSyncDir() : getConfigDir();
+const SETTINGS_FILE = 'maestro-settings.json';
+
+/**
+ * Directory a store file lives in. `forWrite` resolves a missing custom Storage
+ * Location the way the desktop does at startup (create it and use it), so a
+ * write lands in the file the app will read rather than the stale copy in the
+ * config directory (issue #2082). Reads never create the folder.
+ */
+function getStoreFileDir(filename: string, forWrite = false): string {
+	if (!SYNCED_STORE_FILES.has(filename)) return getConfigDir();
+	return forWrite ? resolveSyncDir(getConfigDir(), { create: true }) : getSyncDir();
+}
+
+/**
+ * Absolute path of a desktop store file, in the directory the desktop keeps
+ * it in (see `SYNCED_STORE_FILES`). For readers outside this module that need
+ * their own error handling around the read.
+ */
+export function getStoreFilePath(filename: string): string {
+	return path.join(getStoreFileDir(filename), filename);
+}
+
+interface StatSignature {
+	mtimeMs: number;
+	size: number;
+	ino: number;
+}
+
+interface CachedStoreEntry<T> {
+	sig: StatSignature;
+	value: T;
+}
+
+// Stat-validated in-process caches keyed by normalized absolute file path.
+// Avoids re-reading and re-parsing multi-megabyte store files (like
+// `maestro-sessions.json` and `maestro-settings.json`) multiple times during a
+// single CLI command while staying coherent with external writes via (mtimeMs, size, ino).
+const jsonStoreCache = new Map<string, CachedStoreEntry<unknown>>();
+const sessionsStoreCache = new Map<string, CachedStoreEntry<SessionsStoreFile>>();
+const agentConfigsStoreCache = new Map<string, CachedStoreEntry<AgentConfigsStoreFile>>();
+
+function readStatSignature(filePath: string): StatSignature | null {
+	try {
+		const stat = fs.statSync(filePath);
+		if (
+			!stat ||
+			typeof stat.mtimeMs !== 'number' ||
+			typeof stat.size !== 'number' ||
+			typeof stat.ino !== 'number'
+		) {
+			return null;
+		}
+		return { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino };
+	} catch {
+		return null;
+	}
+}
+
+function statSignatureMatches(a: StatSignature, b: StatSignature): boolean {
+	return a.mtimeMs === b.mtimeMs && a.size === b.size && a.ino === b.ino;
+}
+
+function cloneStoreContainer<T>(value: T): T {
+	if (Array.isArray(value)) {
+		return [...value] as unknown as T;
+	}
+	if (value && typeof value === 'object') {
+		const copy: Record<string, unknown> = {};
+		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+			if (Array.isArray(v)) {
+				copy[k] = [...v];
+			} else if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
+				copy[k] = { ...(v as Record<string, unknown>) };
+			} else {
+				copy[k] = v;
+			}
+		}
+		return copy as T;
+	}
+	return value;
+}
+
+function invalidateCachePath(filePath: string): void {
+	const key = path.resolve(filePath);
+	jsonStoreCache.delete(key);
+	sessionsStoreCache.delete(key);
+	agentConfigsStoreCache.delete(key);
+}
+
+/** Clear all in-process CLI store caches (primarily for tests). */
+export function clearStorageCache(): void {
+	jsonStoreCache.clear();
+	sessionsStoreCache.clear();
+	agentConfigsStoreCache.clear();
+}
+
+function readCachedSessionsStoreFile(syncDir: string): SessionsStoreFile {
+	const filePath = path.join(syncDir, SESSIONS_STORE_FILENAME);
+	const key = path.resolve(filePath);
+	const sig = readStatSignature(filePath);
+	if (sig) {
+		const cached = sessionsStoreCache.get(key);
+		if (cached && statSignatureMatches(cached.sig, sig)) {
+			return {
+				data: cached.value.data ? { ...cached.value.data } : undefined,
+				sessions: [...cached.value.sessions],
+			};
+		}
+	} else {
+		sessionsStoreCache.delete(key);
+	}
+
+	const fresh = readSessionsStoreFile(syncDir);
+	if (sig && fresh.data !== undefined) {
+		sessionsStoreCache.set(key, {
+			sig,
+			value: {
+				data: { ...fresh.data },
+				sessions: [...fresh.sessions],
+			},
+		});
+	}
+	return fresh;
+}
+
+function readCachedAgentConfigsStoreFile(configDir: string): AgentConfigsStoreFile {
+	const filePath = path.join(configDir, AGENT_CONFIGS_STORE_FILENAME);
+	const key = path.resolve(filePath);
+	const sig = readStatSignature(filePath);
+	if (sig) {
+		const cached = agentConfigsStoreCache.get(key);
+		if (cached && statSignatureMatches(cached.sig, sig)) {
+			const configsCopy: Record<string, Record<string, unknown>> = {};
+			for (const [k, v] of Object.entries(cached.value.configs)) {
+				configsCopy[k] = { ...v };
+			}
+			return {
+				data: cached.value.data ? { ...cached.value.data } : undefined,
+				configs: configsCopy,
+			};
+		}
+	} else {
+		agentConfigsStoreCache.delete(key);
+	}
+
+	const fresh = readAgentConfigsStoreFile(configDir);
+	if (sig && fresh.data !== undefined) {
+		const configsCopy: Record<string, Record<string, unknown>> = {};
+		for (const [k, v] of Object.entries(fresh.configs)) {
+			configsCopy[k] = { ...v };
+		}
+		agentConfigsStoreCache.set(key, {
+			sig,
+			value: {
+				data: { ...fresh.data },
+				configs: configsCopy,
+			},
+		});
+	}
+	return fresh;
 }
 
 /**
  * Read and parse an Electron Store JSON file
  * Returns undefined if file doesn't exist
  */
-function readStoreFile<T>(filename: string): T | undefined {
-	const filePath = path.join(getStoreFileDir(filename), filename);
+function readStoreFile<T>(filename: string, dir = getStoreFileDir(filename)): T | undefined {
+	const filePath = path.join(dir, filename);
+	const key = path.resolve(filePath);
+	const sig = readStatSignature(filePath);
+
+	if (sig) {
+		const cached = jsonStoreCache.get(key);
+		if (cached && statSignatureMatches(cached.sig, sig)) {
+			return cloneStoreContainer(cached.value as T);
+		}
+	} else {
+		jsonStoreCache.delete(key);
+	}
 
 	try {
 		const content = fs.readFileSync(filePath, 'utf-8');
-		return JSON.parse(content) as T;
+		const parsed = JSON.parse(content) as T;
+		if (sig) {
+			jsonStoreCache.set(key, { sig, value: cloneStoreContainer(parsed) });
+		}
+		return parsed;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+			jsonStoreCache.delete(key);
 			return undefined;
 		}
 		throw error;
@@ -98,12 +306,16 @@ function readStoreFile<T>(filename: string): T | undefined {
  * Write a JSON value back to an Electron Store JSON file.
  * Creates the file (and parent directory) if it doesn't exist.
  */
-function writeStoreFile<T>(filename: string, data: T): void {
-	const dirPath = getStoreFileDir(filename);
+function writeStoreFile<T>(
+	filename: string,
+	data: T,
+	dirPath = getStoreFileDir(filename, true)
+): void {
 	if (!fs.existsSync(dirPath)) {
 		fs.mkdirSync(dirPath, { recursive: true });
 	}
 	const filePath = path.join(dirPath, filename);
+	invalidateCachePath(filePath);
 	fs.writeFileSync(filePath, JSON.stringify(data, null, '\t'), 'utf-8');
 }
 
@@ -129,7 +341,7 @@ interface AgentConfigsStore {
  * Read all sessions from storage
  */
 export function readSessions(): SessionInfo[] {
-	return readSessionsStoreFile(getSyncDir()).sessions;
+	return readCachedSessionsStoreFile(getSyncDir()).sessions;
 }
 
 /**
@@ -165,7 +377,16 @@ function refersToDormantAgent(ref: string): boolean {
  * themselves, so this is the same read `readSessions` already does.
  */
 export function readActiveAgentId(): string | null {
-	const id = readSessionsStoreFile(getSyncDir()).data?.activeSessionId;
+	const id = readCachedSessionsStoreFile(getSyncDir()).data?.activeSessionId;
+	return typeof id === 'string' && id.length > 0 ? id : null;
+}
+
+/**
+ * The Primary Agent's id (Settings > General > Primary Agent), or null when
+ * none is set. The stored id is not checked against the agent list here.
+ */
+export function readPrimaryAgentId(): string | null {
+	const id = readSettingValue(PRIMARY_AGENT_SETTING_KEY);
 	return typeof id === 'string' && id.length > 0 ? id : null;
 }
 
@@ -318,19 +539,40 @@ export function readHistory(projectPath?: string, sessionId?: string): HistoryEn
 	return entries;
 }
 
+// ============================================================================
+// User Journey
+// ============================================================================
+
 /**
- * Read history entries from storage with pagination support
- * Supports both legacy single-file and new per-session format.
- * Optionally filter by project path or session ID.
+ * Absolute path of an agent's User Journey file. Lives in the config directory
+ * (never the sync directory), next to `history/`, matching
+ * `getJourneyFilePath()` in `src/main/user-journey-manager.ts`.
  */
-export function readHistoryPaginated(options?: {
-	projectPath?: string;
-	sessionId?: string;
-	pagination?: PaginationOptions;
-}): PaginatedResult<HistoryEntry> {
-	const { projectPath, sessionId, pagination } = options || {};
-	const entries = readHistory(projectPath, sessionId);
-	return paginateEntries(entries, pagination);
+export function getJourneyFilePath(agentId: string): string {
+	return journeyFilePath(getConfigDir(), agentId);
+}
+
+/**
+ * An agent's User Journey, oldest first, inside retention and the entry cap,
+ * with the same filters the desktop's `journey:read` applies. Read-only: the
+ * desktop app owns every write and prune. A missing or unreadable file reads
+ * as no entries.
+ */
+export function readJourney(agentId: string, options: ReadJourneyOptions = {}): UserJourneyEntry[] {
+	return readJourneyFile(getJourneyFilePath(agentId), options);
+}
+
+// ============================================================================
+// Timeline
+// ============================================================================
+
+/**
+ * The data directories `readTimeline()` reads: history and journey files and
+ * the Computer History store all live in the config directory, never the sync
+ * directory.
+ */
+export function getTimelinePaths(): { userDataDir: string; historyDir: string } {
+	return { userDataDir: getConfigDir(), historyDir: getHistoryDir() };
 }
 
 /**
@@ -338,7 +580,8 @@ export function readHistoryPaginated(options?: {
  */
 export function readSettings(): SettingsStore {
 	const data = readStoreFile<SettingsStore>('maestro-settings.json');
-	return data || {};
+	// Before the desktop's first launch of this version, an old default's `true` is not an opt-in.
+	return withFederationHostingDefaultOff(data || {});
 }
 
 /**
@@ -356,10 +599,17 @@ export function readSettingValue(key: string): unknown {
  * Returns true on success.
  */
 export function writeSettingValue(key: string, value: unknown): boolean {
-	const settings = readSettings();
-	setNestedValue(settings, key, value);
-	writeStoreFile('maestro-settings.json', settings);
+	// Read and write the same directory, resolved for a write, so the merge
+	// starts from the file the desktop reads and never from a stale copy.
+	writeSettingValueIn(getStoreFileDir(SETTINGS_FILE, true), key, value);
 	return true;
+}
+
+/** `writeSettingValue` against a settings directory the caller already resolved. */
+export function writeSettingValueIn(dir: string, key: string, value: unknown): void {
+	const settings = readStoreFile<SettingsStore>(SETTINGS_FILE, dir) || {};
+	setNestedValue(settings, key, value);
+	writeStoreFile(SETTINGS_FILE, settings, dir);
 }
 
 /**
@@ -368,10 +618,11 @@ export function writeSettingValue(key: string, value: unknown): boolean {
  * Returns true if the key existed and was removed.
  */
 export function deleteSettingValue(key: string): boolean {
-	const settings = readSettings();
+	const dir = getStoreFileDir(SETTINGS_FILE, true);
+	const settings = readStoreFile<SettingsStore>(SETTINGS_FILE, dir) || {};
 	const removed = deleteNestedValue(settings, key);
 	if (removed) {
-		writeStoreFile('maestro-settings.json', settings);
+		writeStoreFile(SETTINGS_FILE, settings, dir);
 	}
 	return removed;
 }
@@ -430,7 +681,7 @@ function deleteNestedValue(obj: Record<string, unknown>, path: string): boolean 
  * This includes custom paths set by the user in the desktop app
  */
 export function readAgentConfigs(): Record<string, Record<string, unknown>> {
-	return readAgentConfigsStoreFile(getConfigDir()).configs;
+	return readCachedAgentConfigsStoreFile(getConfigDir()).configs;
 }
 
 /**
@@ -467,7 +718,7 @@ export function readAgentConfigValue(agentId: string, key: string): unknown {
  * Write a single agent config value.
  */
 export function writeAgentConfigValue(agentId: string, key: string, value: unknown): boolean {
-	const file = readAgentConfigsStoreFile(getConfigDir());
+	const file = readCachedAgentConfigsStoreFile(getConfigDir());
 	const data: AgentConfigsStore = { ...file.data, configs: file.configs };
 	if (!data.configs[agentId]) {
 		data.configs[agentId] = {};
@@ -482,7 +733,7 @@ export function writeAgentConfigValue(agentId: string, key: string, value: unkno
  * Returns true if the key existed and was removed.
  */
 export function deleteAgentConfigValue(agentId: string, key: string): boolean {
-	const file = readAgentConfigsStoreFile(getConfigDir());
+	const file = readCachedAgentConfigsStoreFile(getConfigDir());
 	const data: AgentConfigsStore = { ...file.data, configs: file.configs };
 	if (!data.configs[agentId] || !(key in data.configs[agentId])) {
 		return false;
@@ -534,9 +785,13 @@ function resolveId(partialId: string, allIds: string[]): IdResolution {
  *
  * `sessions` defaults to the LIVE agents in Maestro's data directory (a dormant
  * Pianola never resolves; naming it throws a "turned off" error); pass a list
- * read from somewhere else (`bundle export --data-dir`) to resolve against it.
+ * read from somewhere else (`bundle export --data-dir`, a Federation peer's host)
+ * to resolve against it. Only `id` and `name` are read.
  */
-export function resolveAgentId(partialId: string, sessionList?: SessionInfo[]): string {
+export function resolveAgentId(
+	partialId: string,
+	sessionList?: ReadonlyArray<Pick<SessionInfo, 'id' | 'name'>>
+): string {
 	const sessions = sessionList ?? readLiveSessions();
 	const allIds = sessions.map((s) => s.id);
 	const resolution = resolveId(partialId, allIds);
@@ -590,7 +845,7 @@ export function resolveAgentId(partialId: string, sessionList?: SessionInfo[]): 
 	if (!sessionList && refersToDormantAgent(partialId)) {
 		throw new Error(DORMANT_PIANOLA_MESSAGE);
 	}
-	throw new Error(`Agent not found: ${partialId}`);
+	throw Object.assign(new Error(`Agent not found: ${partialId}`), { code: 'AGENT_NOT_FOUND' });
 }
 
 /**
@@ -608,7 +863,7 @@ function readableAgentName(name: string): string {
 }
 
 /**
- * Resolve a group ID (partial or full)
+ * Resolve a group ID (partial or full), or a group name.
  * Throws if ambiguous or not found
  */
 export function resolveGroupId(partialId: string): string {
@@ -626,11 +881,28 @@ export function resolveGroupId(partialId: string): string {
 		throw new Error(`Ambiguous group ID '${partialId}'. Matches:\n${matchList}`);
 	}
 
-	if (!resolution.id) {
-		throw new Error(`Group not found: ${partialId}`);
+	if (resolution.id) {
+		return resolution.id;
 	}
 
-	return resolution.id;
+	// Fall back to the group's name, exact and case-insensitive, then the
+	// readable name without its emoji: the Left Bar shows names, never ids, so
+	// "suspend the SANS group" names the group the way the user reads it.
+	const lower = partialId.toLowerCase();
+	const readable = readableAgentName(partialId);
+	for (const matchesName of [
+		(g: Group) => g.name.toLowerCase() === lower,
+		(g: Group) => readable !== '' && readableAgentName(g.name) === readable,
+	]) {
+		const byName = groups.filter(matchesName);
+		if (byName.length === 1) return byName[0].id;
+		if (byName.length > 1) {
+			const matchList = byName.map((g) => `  ${g.id}  ${g.name}`).join('\n');
+			throw new Error(`Ambiguous group name '${partialId}'. Matches:\n${matchList}`);
+		}
+	}
+
+	throw new Error(`Group not found: ${partialId}`);
 }
 
 /**
@@ -685,6 +957,43 @@ export function getSessionById(sessionId: string): SessionInfo | undefined {
 	}
 
 	return undefined;
+}
+
+/**
+ * The identity fields every persisted AI tab carries. `SessionInfo` does not
+ * declare `aiTabs` (the CLI reads a narrowed agent shape), so readers that need
+ * more of a stored tab widen this through {@link readStoredAiTabs}'s type
+ * parameter. Persisted `state` is always `idle`: busy state is runtime-only and
+ * stripped on save, so ask the desktop (`listDesktopTabs`) for that.
+ */
+export interface StoredAiTabRef {
+	id: string;
+	/** Provider session id (Claude `session_id`, Codex thread id) of the tab. */
+	agentSessionId?: string | null;
+	name?: string | null;
+}
+
+/** The AI tabs persisted for one agent, in stored order. Empty when unknown. */
+export function readStoredAiTabs<T extends StoredAiTabRef = StoredAiTabRef>(agentId: string): T[] {
+	const agent = readSessions().find((s) => s.id === agentId);
+	return ((agent as { aiTabs?: T[] } | undefined)?.aiTabs ?? []) as T[];
+}
+
+/**
+ * Resolve a tab id (exact, or a unique prefix) among an agent's persisted AI
+ * tabs. `null` when nothing matches; throws when a prefix is ambiguous.
+ */
+export function resolveStoredAiTabId(agentId: string, tabId: string): string | null {
+	const tabs = readStoredAiTabs(agentId);
+	if (tabs.some((tab) => tab.id === tabId)) return tabId;
+	const matches = tabs.filter((tab) => tab.id.startsWith(tabId));
+	if (matches.length === 1) return matches[0].id;
+	if (matches.length > 1) {
+		throw new Error(
+			`Ambiguous tab identifier "${tabId}" - matches ${matches.map((tab) => tab.id.slice(0, 8)).join(', ')}`
+		);
+	}
+	return null;
 }
 
 /**
@@ -762,6 +1071,7 @@ export function addHistoryEntry(entry: HistoryEntry): void {
 
 			data.entries.unshift(entry); // Add to beginning (most recent first)
 
+			invalidateCachePath(filePath);
 			fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
 		}
 	} catch (error) {
@@ -773,103 +1083,75 @@ export function addHistoryEntry(entry: HistoryEntry): void {
 }
 
 // ============================================================================
-// Local Models Endpoint Helpers
-// ============================================================================
-
-/**
- * The configured model-server endpoints, read through the same validator the
- * desktop reads them with, so the CLI never lists a record the app would drop.
- */
-export function readLocalModelEndpoints(): LocalModelEndpoint[] {
-	return parseLocalModelEndpoints(readSettings().localModelEndpoints);
-}
-
-/** Write the endpoint list back; the settings watcher reloads every window. */
-export function writeLocalModelEndpoints(endpoints: LocalModelEndpoint[]): void {
-	writeSettingValue('localModelEndpoints', endpoints);
-}
-
-/**
- * The stored task assignments, read through the same parser the desktop reads
- * them with (unknown tasks and unusable entries dropped, defaults elided), so
- * the CLI never reports or rewrites an entry the app would ignore.
- */
-export function readLocalModelAssignments(): LocalModelAssignments {
-	return parseLocalModelAssignments(readSettings().localModelAssignments);
-}
-
-/** Write the assignments back; the settings watcher reloads every window. */
-export function writeLocalModelAssignments(assignments: LocalModelAssignments): void {
-	writeSettingValue('localModelAssignments', assignments);
-}
-
-/**
- * Read the harness tier defaults (Settings -> Models -> Tier defaults), through
- * the parser the desktop reads them with, so a CLI Auto Run resolves a tier to
- * the same target the desktop does.
- */
-export function readHarnessTierDefaults(): HarnessTierDefaults {
-	return parseHarnessTierDefaults(readSettings().harnessTierDefaults);
-}
-
-/**
- * Write the harness tier defaults back, in the one form every reader parses;
- * the settings watcher reloads every window. An empty record removes nothing
- * else: absent and empty both mean the built-in table.
- */
-export function writeHarnessTierDefaults(defaults: HarnessTierDefaults): void {
-	writeSettingValue('harnessTierDefaults', parseHarnessTierDefaults(defaults));
-}
-
-/**
- * Put the models the user added from Hugging Face into this process's catalog,
- * so every `models` verb knows their ids and names the way the desktop does.
- *
- * The file is machine-local and written only by the desktop. It is read through
- * the same parser, so the CLI never knows a record the app would drop. No file,
- * or one that is not JSON (the desktop moves that aside at its next start),
- * means no added models.
- */
-export function loadUserLocalModels(): void {
-	let raw: unknown;
-	try {
-		raw = JSON.parse(fs.readFileSync(path.join(getConfigDir(), USER_LOCAL_MODELS_FILE), 'utf-8'));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError) {
-			setUserLocalModels([]);
-			return;
-		}
-		throw error;
-	}
-	setUserLocalModels(parseUserLocalModels(raw).entries);
-}
-
-// ============================================================================
 // SSH Remote Helpers
 // ============================================================================
 
 /**
- * Read all SSH remote configurations from settings
+ * Read all SSH remote configurations from settings.
  */
 export function readSshRemotes(): SshRemoteConfig[] {
 	const settings = readSettings();
 	return (settings.sshRemotes as SshRemoteConfig[]) || [];
 }
 
-/**
- * Write SSH remotes array back to settings
- */
-export function writeSshRemotes(remotes: SshRemoteConfig[]): void {
-	writeSettingValue('sshRemotes', remotes);
+/** An SSH remote list read for an edit, with the settings directory it came from. */
+export interface SshRemotesEdit {
+	remotes: SshRemoteConfig[];
+	/** `defaultSshRemoteId` from the same settings file as `remotes`. */
+	defaultId: string | null;
+	dir: string;
 }
 
 /**
- * Resolve an SSH remote ID (partial or full)
- * Throws if ambiguous or not found
+ * Read the SSH remote list for an edit. Resolves the settings file the way a
+ * write does (creating a missing custom Storage Location), so the edit starts
+ * from the list the desktop reads (issue #2082). Pass the returned `dir` to
+ * `writeSshRemotes()` (and `writeSettingValueIn()` for the default remote) so
+ * every write lands in the same store even if a later resolution would pick a
+ * different directory.
+ */
+export function readSshRemotesForEdit(): SshRemotesEdit {
+	const dir = getStoreFileDir(SETTINGS_FILE, true);
+	const settings = readStoreFile<SettingsStore>(SETTINGS_FILE, dir) || {};
+	return {
+		remotes: (settings.sshRemotes as SshRemoteConfig[]) || [],
+		defaultId: (settings.defaultSshRemoteId as string | null | undefined) ?? null,
+		dir,
+	};
+}
+
+/**
+ * Write SSH remotes array back to settings. `dir` is the directory
+ * `readSshRemotesForEdit()` returned; without it the directory is resolved for
+ * a write.
+ */
+export function writeSshRemotes(remotes: SshRemoteConfig[], dir?: string): void {
+	writeSettingValueIn(dir ?? getStoreFileDir(SETTINGS_FILE, true), 'sshRemotes', remotes);
+}
+
+/**
+ * Resolve an SSH remote by its ID (full or a prefix) or its name.
+ * Throws if ambiguous or not found.
+ *
+ * An exact ID wins, then an exact (case-insensitive) name, then an ID prefix.
+ * The name comes before the prefix: `create-agent --ssh-remote durable` once
+ * stored the NAME as the remote ID, and every spawn on that agent was refused,
+ * so a name a person reads in `list-ssh-remotes` must resolve to the remote it
+ * names, never to a remote whose ID merely starts with the same letters.
  */
 export function resolveSshRemoteId(partialId: string): string {
 	const remotes = readSshRemotes();
 	const allIds = remotes.map((r) => r.id);
+	if (allIds.includes(partialId)) return partialId;
+
+	const lower = partialId.trim().toLowerCase();
+	const byName = remotes.filter((r) => (r.name ?? '').trim().toLowerCase() === lower);
+	if (byName.length === 1) return byName[0].id;
+	if (byName.length > 1) {
+		const matchList = byName.map((r) => `  ${r.id.slice(0, 8)}  ${r.name}`).join('\n');
+		throw new Error(`Ambiguous SSH remote name '${partialId}'. Matches:\n${matchList}`);
+	}
+
 	const resolution = resolveId(partialId, allIds);
 
 	if (resolution.ambiguous) {

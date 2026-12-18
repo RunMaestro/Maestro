@@ -39,8 +39,8 @@ function renderSection(overrides: Partial<PeerAgentsSectionProps> = {}) {
 		theme: mockTheme,
 		peers: [],
 		onChange: vi.fn(),
-		onGroupAccessChange: vi.fn(),
-		onWorktreeAccessChange: vi.fn(),
+		grants: {},
+		onGrantChange: vi.fn(),
 		availableAgents: FLEET,
 		selfSessionId: 'self',
 		groupId: 'g-backend',
@@ -51,8 +51,18 @@ function renderSection(overrides: Partial<PeerAgentsSectionProps> = {}) {
 	return props;
 }
 
+/** The calls one grant received on the section's single `onGrantChange`. */
+function grantCalls(onGrantChange: unknown, field: string): unknown[][] {
+	return vi
+		.mocked(onGrantChange as (...args: unknown[]) => void)
+		.mock.calls.filter(([called]) => called === field);
+}
+
 const groupCheckbox = () => screen.getByRole('checkbox', { name: /Peers in my group/ });
 const worktreeCheckbox = () => screen.getByRole('checkbox', { name: /Worktree family/ });
+const allCheckbox = () => screen.getByRole('checkbox', { name: /All agents/ });
+const leadsCheckbox = () => screen.getByRole('checkbox', { name: /^Group leads/ });
+const subLeadsCheckbox = () => screen.getByRole('checkbox', { name: /Sub-group leads/ });
 const square = (name: string) => screen.getByRole('switch', { name });
 const pickers = () => screen.getAllByRole('button', { name: 'Peer agent' });
 
@@ -73,16 +83,17 @@ describe('PeerAgentsSection', () => {
 			expect(copy).toHaveTextContent('R lets it consult a peer');
 			expect(copy).toHaveTextContent("the peer's open tab is not touched");
 			expect(copy).toHaveTextContent("W lets it delegate: the work lands in the peer's live tab");
-			expect(copy).toHaveTextContent(
-				'A row for a named agent overrides the group and worktree grants'
-			);
+			expect(copy).toHaveTextContent('A row for a named agent overrides the grants above it');
 			expect(copy).toHaveTextContent('a row with neither square lit excludes that agent');
 		});
 
-		it('draws the two grants above the explicit rows, the broader statement first', () => {
+		it('draws the grants above the explicit rows, the broadest statement first', () => {
 			renderSection({ peers: [DOCS_ROW] });
 
 			const order = [
+				allCheckbox(),
+				leadsCheckbox(),
+				subLeadsCheckbox(),
 				groupCheckbox(),
 				worktreeCheckbox(),
 				pickers()[0],
@@ -276,9 +287,10 @@ describe('PeerAgentsSection', () => {
 			expect(groupCheckbox()).not.toBeChecked();
 			expect(square('Consult peers in my group')).toBeDisabled();
 			expect(square('Delegate to peers in my group')).toBeDisabled();
+			// The sub-group leads grant needs a group too, and says the same.
 			expect(
-				screen.getByText('This agent is not in a group. Put it in one to use this.')
-			).toBeInTheDocument();
+				screen.getAllByText('This agent is not in a group. Put it in one to use this.')
+			).toHaveLength(2);
 		});
 
 		it('is enabled in a group and counts the other members, not the agent itself', () => {
@@ -316,48 +328,61 @@ describe('PeerAgentsSection', () => {
 		});
 
 		it('emits a consult-only grant when checked', () => {
-			const { onGroupAccessChange, onWorktreeAccessChange } = renderSection();
+			const { onGrantChange } = renderSection();
 
 			fireEvent.click(groupCheckbox());
 
-			expect(onGroupAccessChange).toHaveBeenCalledWith({ read: true, write: false });
-			expect(onWorktreeAccessChange).not.toHaveBeenCalled();
+			expect(onGrantChange).toHaveBeenCalledWith('groupPeerAccess', { read: true, write: false });
+			expect(grantCalls(onGrantChange, 'worktreePeerAccess')).toHaveLength(0);
 		});
 
 		// Absent is what the data model uses for "off". A pair of false bits would
 		// be stored as a grant that is on and grants nothing.
 		it('emits undefined when unchecked, not a pair of false bits', () => {
-			const { onGroupAccessChange } = renderSection({ groupAccess: { read: true, write: true } });
+			const { onGrantChange } = renderSection({
+				grants: { groupPeerAccess: { read: true, write: true } },
+			});
 			expect(groupCheckbox()).toBeChecked();
 
 			fireEvent.click(groupCheckbox());
 
-			expect(onGroupAccessChange).toHaveBeenCalledTimes(1);
-			expect(vi.mocked(onGroupAccessChange).mock.calls[0]).toEqual([undefined]);
-			expect(onGroupAccessChange).not.toHaveBeenCalledWith({ read: false, write: false });
+			expect(onGrantChange).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(onGrantChange).mock.calls[0]).toEqual(['groupPeerAccess', undefined]);
+			expect(onGrantChange).not.toHaveBeenCalledWith('groupPeerAccess', {
+				read: false,
+				write: false,
+			});
 		});
 
 		it('toggles consult and delegate independently while it is on', () => {
-			const { onGroupAccessChange } = renderSection({ groupAccess: { read: true, write: false } });
+			const { onGrantChange } = renderSection({
+				grants: { groupPeerAccess: { read: true, write: false } },
+			});
 
 			fireEvent.click(square('Delegate to peers in my group'));
-			expect(onGroupAccessChange).toHaveBeenLastCalledWith({ read: true, write: true });
+			expect(onGrantChange).toHaveBeenLastCalledWith('groupPeerAccess', {
+				read: true,
+				write: true,
+			});
 
 			fireEvent.click(square('Consult peers in my group'));
 			// Only the checkbox turns the grant off. Clearing a square does not.
-			expect(onGroupAccessChange).toHaveBeenLastCalledWith({ read: false, write: false });
+			expect(onGrantChange).toHaveBeenLastCalledWith('groupPeerAccess', {
+				read: false,
+				write: false,
+			});
 		});
 
 		it('turns on with only that access when a square is clicked while it is off', () => {
-			const { onGroupAccessChange } = renderSection();
+			const { onGrantChange } = renderSection();
 
 			fireEvent.click(square('Delegate to peers in my group'));
 
-			expect(onGroupAccessChange).toHaveBeenCalledWith({ read: false, write: true });
+			expect(onGrantChange).toHaveBeenCalledWith('groupPeerAccess', { read: false, write: true });
 		});
 
 		it('reflects the grant in the checkbox and the squares', () => {
-			renderSection({ groupAccess: { read: false, write: true } });
+			renderSection({ grants: { groupPeerAccess: { read: false, write: true } } });
 
 			expect(groupCheckbox()).toBeChecked();
 			expect(square('Consult peers in my group')).toHaveAttribute('aria-checked', 'false');
@@ -365,7 +390,7 @@ describe('PeerAgentsSection', () => {
 		});
 
 		it('says a checked grant with neither square lit grants nothing', () => {
-			renderSection({ groupAccess: { read: false, write: false } });
+			renderSection({ grants: { groupPeerAccess: { read: false, write: false } } });
 
 			expect(groupCheckbox()).toBeChecked();
 			expect(screen.getByText(/this grants nothing/)).toBeInTheDocument();
@@ -378,7 +403,7 @@ describe('PeerAgentsSection', () => {
 		});
 
 		it('does not warn about a grant that grants something', () => {
-			renderSection({ groupAccess: { read: true, write: false } });
+			renderSection({ grants: { groupPeerAccess: { read: true, write: false } } });
 
 			expect(screen.queryByText(/this grants nothing/)).not.toBeInTheDocument();
 		});
@@ -386,10 +411,10 @@ describe('PeerAgentsSection', () => {
 		// An agent that left its group keeps the stored grant. It must stay
 		// editable, or the user could never switch it off.
 		it('keeps a stored grant editable after the agent left its group', () => {
-			const { onGroupAccessChange } = renderSection({
+			const { onGrantChange } = renderSection({
 				groupId: undefined,
 				groupName: undefined,
-				groupAccess: { read: true, write: false },
+				grants: { groupPeerAccess: { read: true, write: false } },
 			});
 
 			expect(groupCheckbox()).toBeEnabled();
@@ -398,7 +423,7 @@ describe('PeerAgentsSection', () => {
 			).toBeInTheDocument();
 
 			fireEvent.click(groupCheckbox());
-			expect(vi.mocked(onGroupAccessChange).mock.calls[0]).toEqual([undefined]);
+			expect(vi.mocked(onGrantChange).mock.calls[0]).toEqual(['groupPeerAccess', undefined]);
 		});
 	});
 
@@ -412,41 +437,176 @@ describe('PeerAgentsSection', () => {
 		});
 
 		it('emits a consult-only grant when checked', () => {
-			const { onWorktreeAccessChange, onGroupAccessChange } = renderSection();
+			const { onGrantChange } = renderSection();
 
 			fireEvent.click(worktreeCheckbox());
 
-			expect(onWorktreeAccessChange).toHaveBeenCalledWith({ read: true, write: false });
-			expect(onGroupAccessChange).not.toHaveBeenCalled();
+			expect(onGrantChange).toHaveBeenCalledWith('worktreePeerAccess', {
+				read: true,
+				write: false,
+			});
+			expect(grantCalls(onGrantChange, 'groupPeerAccess')).toHaveLength(0);
 		});
 
 		it('emits undefined when unchecked, not a pair of false bits', () => {
-			const { onWorktreeAccessChange } = renderSection({
-				worktreeAccess: { read: true, write: false },
+			const { onGrantChange } = renderSection({
+				grants: { worktreePeerAccess: { read: true, write: false } },
 			});
 
 			fireEvent.click(worktreeCheckbox());
 
-			expect(onWorktreeAccessChange).toHaveBeenCalledTimes(1);
-			expect(vi.mocked(onWorktreeAccessChange).mock.calls[0]).toEqual([undefined]);
+			expect(onGrantChange).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(onGrantChange).mock.calls[0]).toEqual(['worktreePeerAccess', undefined]);
 		});
 
 		it('toggles consult and delegate independently while it is on', () => {
-			const { onWorktreeAccessChange } = renderSection({
-				worktreeAccess: { read: true, write: false },
+			const { onGrantChange } = renderSection({
+				grants: { worktreePeerAccess: { read: true, write: false } },
 			});
 
 			fireEvent.click(square('Delegate to the worktree family'));
-			expect(onWorktreeAccessChange).toHaveBeenLastCalledWith({ read: true, write: true });
+			expect(onGrantChange).toHaveBeenLastCalledWith('worktreePeerAccess', {
+				read: true,
+				write: true,
+			});
 
 			fireEvent.click(square('Consult the worktree family'));
-			expect(onWorktreeAccessChange).toHaveBeenLastCalledWith({ read: false, write: false });
+			expect(onGrantChange).toHaveBeenLastCalledWith('worktreePeerAccess', {
+				read: false,
+				write: false,
+			});
 		});
 
 		it('says a checked grant with neither square lit grants nothing', () => {
-			renderSection({ worktreeAccess: { read: false, write: false } });
+			renderSection({ grants: { worktreePeerAccess: { read: false, write: false } } });
 
 			expect(screen.getByText(/this grants nothing/)).toBeInTheDocument();
 		});
+	});
+
+	describe('group leads grant', () => {
+		// Backend leads by Infra; Frontend by Web; a nested Platform group under
+		// Backend leads by Solo (an agent in no group is no lead: ignored).
+		const GROUPS = [
+			{ id: 'g-backend', name: 'Backend', leadAgentId: 'peer-infra' },
+			{ id: 'g-frontend', name: 'Frontend', leadAgentId: 'peer-web' },
+			{ id: 'g-platform', name: 'Platform', parentGroupId: 'g-backend', leadAgentId: 'peer-solo' },
+		];
+
+		it('counts the live leads of every group, not a lead that is not a member', () => {
+			renderSection({ groups: GROUPS });
+
+			expect(leadsCheckbox()).toBeEnabled();
+			expect(
+				screen.getByText('The lead of every group, 2 today. A new lead is covered.')
+			).toBeInTheDocument();
+		});
+
+		it('says when no group has a lead yet', () => {
+			renderSection({ groups: [] });
+
+			expect(screen.getByText(/No group has a lead yet/)).toBeInTheDocument();
+		});
+
+		it('emits its own field, and no other grant', () => {
+			const { onGrantChange } = renderSection({ groups: GROUPS });
+
+			fireEvent.click(leadsCheckbox());
+
+			expect(onGrantChange).toHaveBeenCalledTimes(1);
+			expect(onGrantChange).toHaveBeenCalledWith('leadPeerAccess', { read: true, write: false });
+		});
+	});
+
+	describe('sub-group leads grant', () => {
+		it('names the nested groups and how many of them have a lead', () => {
+			renderSection({
+				groups: [
+					{ id: 'g-backend', name: 'Backend' },
+					{ id: 'g-api', name: 'API', parentGroupId: 'g-backend', leadAgentId: 'peer-web' },
+					{ id: 'g-db', name: 'DB', parentGroupId: 'g-backend' },
+				],
+				availableAgents: [...FLEET.slice(0, 3), { id: 'peer-web', name: 'Web', groupId: 'g-api' }],
+			});
+
+			expect(subLeadsCheckbox()).toBeEnabled();
+			expect(
+				screen.getByText('The leads of the groups nested in Backend: 1 of 2 have one today.')
+			).toBeInTheDocument();
+		});
+
+		it('is disabled when the agent is in no group', () => {
+			renderSection({ groupId: undefined, groupName: undefined });
+
+			expect(subLeadsCheckbox()).toBeDisabled();
+		});
+
+		it('emits its own field when checked', () => {
+			const { onGrantChange } = renderSection();
+
+			fireEvent.click(subLeadsCheckbox());
+
+			expect(onGrantChange).toHaveBeenCalledWith('subLeadPeerAccess', { read: true, write: false });
+		});
+	});
+
+	describe('all-agents grant', () => {
+		it('counts every other agent, in any group or none, and says later agents are covered', () => {
+			renderSection({ groupId: undefined, groupName: undefined });
+
+			expect(allCheckbox()).toBeEnabled();
+			expect(
+				screen.getByText('Every other agent, 4 today. Agents created later are covered too.')
+			).toBeInTheDocument();
+		});
+
+		it('emits a consult-only grant when checked, and touches no other grant', () => {
+			const { onGrantChange } = renderSection();
+
+			fireEvent.click(allCheckbox());
+
+			expect(onGrantChange).toHaveBeenCalledWith('allPeerAccess', { read: true, write: false });
+			expect(grantCalls(onGrantChange, 'groupPeerAccess')).toHaveLength(0);
+			expect(grantCalls(onGrantChange, 'worktreePeerAccess')).toHaveLength(0);
+		});
+
+		it('emits undefined when unchecked, not a pair of false bits', () => {
+			const { onGrantChange } = renderSection({
+				grants: { allPeerAccess: { read: true, write: false } },
+			});
+
+			fireEvent.click(allCheckbox());
+
+			expect(vi.mocked(onGrantChange).mock.calls[0]).toEqual(['allPeerAccess', undefined]);
+		});
+
+		it('turns on with delegate from a click on W while it is off', () => {
+			const { onGrantChange } = renderSection();
+
+			fireEvent.click(square('Delegate to every other agent'));
+
+			expect(onGrantChange).toHaveBeenLastCalledWith('allPeerAccess', { read: false, write: true });
+		});
+	});
+});
+
+describe('PeerAgentsSection on a Federation hosted agent', () => {
+	it('shows the notice a hosted editor gives for a row its host cannot honor', () => {
+		renderSection({
+			peers: [DOCS_ROW, INFRA_ROW],
+			rowNotice: (peer) =>
+				peer.sessionId === 'peer-docs'
+					? 'Not honored by box: this agent is not on the host.'
+					: undefined,
+		});
+		const notices = screen.getAllByTestId('peer-row-notice');
+		expect(notices).toHaveLength(1);
+		expect(notices[0]).toHaveTextContent('Not honored by box');
+	});
+
+	it('draws no badge and no notice for an ordinary local agent', () => {
+		renderSection({ peers: [DOCS_ROW] });
+		expect(screen.queryByTestId('peer-row-notice')).not.toBeInTheDocument();
+		expect(screen.queryByTestId('federation-badge-peerAgents')).not.toBeInTheDocument();
 	});
 });

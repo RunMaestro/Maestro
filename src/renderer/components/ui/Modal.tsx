@@ -34,13 +34,16 @@
  * ```
  */
 
-import React, { useRef, useEffect, ReactNode, useCallback } from 'react';
+import React, { useRef, useEffect, useLayoutEffect, ReactNode, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { GhostIconButton } from './GhostIconButton';
+import { EscCloseButton } from './EscCloseButton';
 import type { Theme } from '../../types';
-import { useModalLayer, type UseModalLayerOptions } from '../../hooks';
+import { getStatusForeground } from '../../../shared/colorContrast';
+import { useModalLayer, type UseModalLayerOptions } from '../../hooks/ui/useModalLayer';
 import { useResizableModal, type ModalResizeDirection } from '../../hooks/ui/useResizableModal';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import type { ModalResizeKey, ModalSize } from '../../utils/modalSizing';
 import { ResizeHandles } from './ResizeHandles';
 
@@ -105,6 +108,12 @@ export interface ModalProps {
 	priority: number;
 	/** Callback when modal should close (via X button, Escape, or backdrop click) */
 	onClose: () => void;
+	/**
+	 * Escape handler when Escape should do something short of closing first
+	 * (clear a search box, then close on the next press). Defaults to `onClose`;
+	 * the X button and a backdrop click still call `onClose`.
+	 */
+	onEscape?: () => void;
 	/** Modal content */
 	children: ReactNode;
 	/** Optional footer content (typically action buttons) */
@@ -113,6 +122,19 @@ export interface ModalProps {
 	customHeader?: ReactNode;
 	/** Optional icon to display before the title */
 	headerIcon?: ReactNode;
+	/**
+	 * How the standard header is drawn.
+	 *
+	 * - `dialog` (default): the compact header of a dialog that asks or confirms
+	 *   something. Small bold title, X to close.
+	 * - `surface`: the header of a surface the user works in (a search, a
+	 *   dashboard), matching Maestro Cue and Pianola: larger bold title, roomier
+	 *   padding, and the ESC pill as the close control. Pass a `w-5 h-5`
+	 *   `headerIcon` with it.
+	 *
+	 * Use this instead of a `customHeader` copy of those classes.
+	 */
+	headerVariant?: 'dialog' | 'surface';
 	/**
 	 * Optional content rendered in the header, just before the close button.
 	 * For secondary affordances that belong to the modal as a whole (a "View
@@ -167,6 +189,17 @@ export interface ModalProps {
 	contentClassName?: string;
 	/** Allow content to overflow the modal container (e.g., for dropdowns). Defaults to false */
 	allowOverflow?: boolean;
+	/**
+	 * Decoration hung around the OUTSIDE of the card, such as
+	 * `<GiltFrameBorder placement="outside" />`. It follows the card through a
+	 * resize, never takes the pointer (the resize handles paint above it), and
+	 * covers nothing inside the card. The card goes square-cornered and stops
+	 * clipping overflow so the frame shows; the content area still scrolls on
+	 * its own. Keep the frame within the room the overlay leaves around a
+	 * resizable card, or give `GiltFrameBorder` `fitToViewport` so its rails
+	 * shrink to that room. Hidden on a phone, where the card fills the screen.
+	 */
+	frame?: ReactNode;
 	/** Ref to the inner modal card (used by callers that need to animate the card itself) */
 	cardRef?: React.Ref<HTMLDivElement>;
 	/**
@@ -197,10 +230,35 @@ export interface ModalProps {
 	/** Maximum resizable frame size in pixels before viewport clamping. */
 	maxSize?: Partial<ModalSize>;
 	/**
-	 * Render as a floating, non-blocking window instead of a centered dialog.
+	 * With a `resizeKey`: the card is as tall as its content, and the resolved
+	 * height (saved, else `defaultSize`) is only its cap, past which the content
+	 * area scrolls. A drag sets the cap. See `fitContentHeight` on
+	 * `useResizableModal`.
+	 */
+	fitContentHeight?: boolean;
+	/** Dialog ARIA role. Defaults to 'dialog'. Use 'alertdialog' for security/critical consent modals. */
+	role?: 'dialog' | 'alertdialog';
+	/** Optional element ID labeling the modal (wired to aria-labelledby; omits aria-label when set). */
+	ariaLabelledBy?: string;
+	/** Optional element ID describing the modal body (wired to aria-describedby). */
+	ariaDescribedBy?: string;
+	/** Render as a floating, non-blocking window instead of a centered dialog.
 	 * See ModalFloatingConfig. Pass `null`/omit for the normal docked dialog.
 	 */
 	floating?: ModalFloatingConfig | null;
+	/**
+	 * Fill the visible viewport edge-to-edge on phone layouts (`usePhoneLayout()`),
+	 * disabling resize handles and applying iOS safe-area insets. Defaults to false.
+	 */
+	phoneFullscreen?: boolean;
+	/** Theme surface token for the modal card background. Defaults to 'bgSidebar'. */
+	surfaceColor?: 'bgSidebar' | 'bgActivity' | 'bgMain';
+	/** Extra class names appended to the inner modal card. */
+	cardClassName?: string;
+	/** Optional data-testid placed on the inner modal card. */
+	cardTestId?: string;
+	/** Optional keydown handler invoked on the modal container (in addition to Tab focus-trap). */
+	onKeyDown?: (e: React.KeyboardEvent<HTMLDivElement>) => void;
 }
 
 /**
@@ -239,10 +297,12 @@ export function Modal({
 	subtitle,
 	priority,
 	onClose,
+	onEscape,
 	children,
 	footer,
 	customHeader,
 	headerIcon,
+	headerVariant = 'dialog',
 	headerActions,
 	width = 400,
 	scaleWidthWithFont = true,
@@ -258,6 +318,7 @@ export function Modal({
 	testId,
 	contentClassName,
 	allowOverflow = false,
+	frame,
 	cardRef,
 	portal = false,
 	resizable = true,
@@ -265,17 +326,30 @@ export function Modal({
 	defaultSize,
 	minSize,
 	maxSize,
+	fitContentHeight = false,
+	role = 'dialog',
+	ariaLabelledBy,
+	ariaDescribedBy,
 	floating = null,
+	phoneFullscreen = false,
+	surfaceColor = 'bgSidebar',
+	cardClassName = '',
+	cardTestId,
+	onKeyDown,
 }: ModalProps) {
 	const isFloating = floating !== null;
+	const isPhone = usePhoneLayout();
+	const isPhoneFullscreen = phoneFullscreen && isPhone && !isFloating;
+	const isSurfaceHeader = headerVariant === 'surface';
 	const containerRef = useRef<HTMLDivElement>(null);
 	const cardElementRef = useRef<HTMLDivElement | null>(null);
+	const mousedownInsideCardRef = useRef(false);
 	// Resizing requires a caller-supplied resizeKey. A title-derived fallback key
 	// is not stable across unrelated dialogs (e.g. every default-titled ConfirmModal
 	// would collide on the same persisted size), so without an explicit key we fall
 	// back to the legacy fixed-size rendering below instead of enabling resize.
 	const effectiveResizeKey = resizeKey ?? getDefaultResizeKey(priority, title);
-	const resizingEnabled = resizable && resizeKey !== undefined;
+	const resizingEnabled = resizable && resizeKey !== undefined && !isPhoneFullscreen;
 	const resizableModal = useResizableModal({
 		resizeKey: effectiveResizeKey,
 		defaultSize: {
@@ -287,6 +361,7 @@ export function Modal({
 		enabled: resizingEnabled,
 		externalRef: cardElementRef,
 		anchor: isFloating ? 'top-left' : 'center',
+		fitContentHeight,
 	});
 
 	// Register with layer stack for Escape handling and focus management. A hidden
@@ -295,7 +370,7 @@ export function Modal({
 	// passively: it sits BESIDE the app rather than over it, so blocking the
 	// app's shortcuts or trapping focus would make the rest of Maestro go dead
 	// while the window is merely open.
-	useModalLayer(priority, title, onClose, {
+	useModalLayer(priority, title, onEscape ?? onClose, {
 		...layerOptions,
 		enabled: (layerOptions?.enabled ?? true) && !hidden,
 		...(isFloating
@@ -324,12 +399,15 @@ export function Modal({
 	}, [hidden, isFloating, initialFocusRef]);
 
 	const handleBackdropClick = (e: React.MouseEvent) => {
-		// Only close if clicking directly on backdrop, not on modal content.
+		const startedInsideCard = mousedownInsideCardRef.current;
+		mousedownInsideCardRef.current = false;
+		// Only close if clicking directly on backdrop, not on modal content (or a
+		// drag selection that started inside the card and released on the backdrop).
 		// Stop propagation so a parent modal's backdrop handler doesn't also
 		// fire, which matters when a Modal renders nested inside another modal
 		// (e.g. AgentDetailModal inside UsageDashboardModal); without this
 		// the outer modal would close too.
-		if (closeOnBackdropClick && e.target === e.currentTarget) {
+		if (closeOnBackdropClick && !startedInsideCard && e.target === e.currentTarget) {
 			e.stopPropagation();
 			onClose();
 		}
@@ -355,40 +433,99 @@ export function Modal({
 			className={
 				isFloating
 					? 'fixed inset-0 pointer-events-none outline-none'
-					: 'fixed inset-0 modal-overlay flex items-center justify-center animate-in fade-in duration-200 outline-none'
+					: isPhoneFullscreen
+						? 'fixed inset-0 animate-in fade-in duration-100 outline-none'
+						: 'fixed inset-0 modal-overlay flex items-center justify-center animate-in fade-in duration-200 outline-none'
 			}
 			style={{ zIndex, ...(hidden ? { display: 'none' } : null) }}
-			role="dialog"
+			role={role}
 			aria-modal={isFloating ? undefined : 'true'}
-			aria-label={title}
+			aria-label={ariaLabelledBy ? undefined : title}
+			aria-labelledby={ariaLabelledBy}
+			aria-describedby={ariaDescribedBy}
 			aria-hidden={hidden || undefined}
 			data-floating={isFloating || undefined}
 			tabIndex={-1}
+			onMouseDown={
+				isFloating
+					? undefined
+					: (e) => {
+							mousedownInsideCardRef.current = e.target !== e.currentTarget;
+						}
+			}
 			onClick={isFloating ? undefined : handleBackdropClick}
-			onKeyDown={(e) => e.stopPropagation()}
+			onKeyDown={(e) => {
+				e.stopPropagation();
+				onKeyDown?.(e);
+				if (e.defaultPrevented) return;
+				if (e.key === 'Tab' && !isFloating && !hidden && containerRef.current) {
+					const focusables = Array.from(
+						containerRef.current.querySelectorAll<HTMLElement>(
+							'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+						)
+					).filter((el) => el.offsetParent !== null);
+					if (focusables.length === 0) {
+						e.preventDefault();
+						return;
+					}
+					const first = focusables[0];
+					const last = focusables[focusables.length - 1];
+					const active = document.activeElement;
+					if (e.shiftKey) {
+						if (active === first || !containerRef.current.contains(active)) {
+							e.preventDefault();
+							last.focus();
+						}
+					} else if (active === last || !containerRef.current.contains(active)) {
+						e.preventDefault();
+						first.focus();
+					}
+				}
+			}}
 			data-testid={testId}
 		>
 			<div
 				ref={setCardRef}
-				className={`relative border rounded-lg shadow-2xl flex flex-col ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'} ${
-					isFloating ? 'pointer-events-auto absolute' : ''
-				}`}
-				style={{
-					...(resizingEnabled
-						? resizableModal.style
+				tabIndex={-1}
+				className={
+					isPhoneFullscreen
+						? `relative w-full flex flex-col outline-none ${cardClassName}`
+						: `relative border ${frame ? '' : 'rounded-lg'} shadow-2xl flex flex-col outline-none ${allowOverflow || frame ? 'overflow-visible' : 'overflow-hidden'} ${
+								isFloating ? 'pointer-events-auto absolute' : ''
+							} ${cardClassName}`
+				}
+				style={
+					isPhoneFullscreen
+						? {
+								backgroundColor: theme.colors[surfaceColor],
+								paddingTop: 'var(--maestro-top-inset, 0px)',
+								paddingBottom: 'env(safe-area-inset-bottom)',
+								height: 'var(--maestro-viewport-height, 100dvh)',
+							}
 						: {
-								width: scaleWidthWithFont
-									? `min(calc(${width}px * var(--font-scale, 1)), ${maxWidthCss})`
-									: `${width}px`,
-								maxHeight,
-							}),
-					...(floating ? { left: floating.position.x, top: floating.position.y } : null),
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
-				}}
+								...(resizingEnabled
+									? resizableModal.style
+									: {
+											width: scaleWidthWithFont
+												? `min(calc(${width}px * var(--font-scale, 1)), ${maxWidthCss})`
+												: `${width}px`,
+											maxHeight,
+										}),
+								...(floating ? { left: floating.position.x, top: floating.position.y } : null),
+								backgroundColor: theme.colors[surfaceColor],
+								borderColor: theme.colors.border,
+							}
+				}
 				onClick={(e) => e.stopPropagation()}
 				data-modal-resize-key={resizingEnabled ? effectiveResizeKey : undefined}
+				data-testid={cardTestId}
 			>
+				{/* Before the handles in DOM order, so the handles paint above it. */}
+				{frame && !isPhoneFullscreen && (
+					<div className="absolute inset-0 pointer-events-none" data-modal-frame aria-hidden="true">
+						{frame}
+					</div>
+				)}
 				{resizingEnabled && (
 					<ResizeHandles
 						onResizeStart={resizableModal.onResizeStart}
@@ -406,31 +543,59 @@ export function Modal({
 				{showHeader &&
 					(customHeader || (
 						<div
-							className={`p-4 border-b flex items-center justify-between shrink-0 ${
+							className={`${
+								isSurfaceHeader ? 'px-5 py-4' : 'p-4'
+							} border-b flex items-center justify-between shrink-0 ${
 								isFloating ? 'cursor-grab active:cursor-grabbing select-none' : ''
 							}`}
 							style={{ borderColor: theme.colors.border }}
 							onPointerDown={floating?.onMovePointerDown}
 							data-testid={isFloating ? 'modal-float-handle' : undefined}
 						>
-							<div className="flex items-center gap-2 min-w-0">
-								{headerIcon}
-								<h2 className="text-sm font-bold shrink-0" style={{ color: theme.colors.textMain }}>
-									{title}
-								</h2>
-								<ModalSubtitle theme={theme} subtitle={subtitle} />
+							<div className="flex items-start gap-2 min-w-0 flex-1 pr-2">
+								{headerIcon && <span className="mt-0.5 shrink-0">{headerIcon}</span>}
+								{typeof subtitle === 'string' && subtitle.length > 32 ? (
+									<div className="flex flex-col min-w-0">
+										<h2
+											className={`${isSurfaceHeader ? 'text-base' : 'text-sm'} font-bold leading-snug`}
+											style={{ color: theme.colors.textMain }}
+										>
+											{title}
+										</h2>
+										<span
+											className="text-xs leading-snug mt-0.5"
+											style={{ color: theme.colors.textDim }}
+											data-testid="modal-subtitle"
+										>
+											{subtitle}
+										</span>
+									</div>
+								) : (
+									<div className="flex items-center gap-2 min-w-0">
+										<h2
+											className={`${isSurfaceHeader ? 'text-base' : 'text-sm'} font-bold shrink-0`}
+											style={{ color: theme.colors.textMain }}
+										>
+											{title}
+										</h2>
+										<ModalSubtitle theme={theme} subtitle={subtitle} />
+									</div>
+								)}
 							</div>
 							<div className="flex items-center gap-2">
 								{headerActions}
-								{showCloseButton && (
-									<GhostIconButton
-										onClick={onClose}
-										ariaLabel="Close modal"
-										color={theme.colors.textDim}
-									>
-										<X className="w-4 h-4" />
-									</GhostIconButton>
-								)}
+								{showCloseButton &&
+									(isSurfaceHeader ? (
+										<EscCloseButton theme={theme} onClose={onClose} label="Close (Esc)" />
+									) : (
+										<GhostIconButton
+											onClick={onClose}
+											ariaLabel="Close modal"
+											color={theme.colors.textDim}
+										>
+											<X className="w-4 h-4" />
+										</GhostIconButton>
+									))}
 							</div>
 						</div>
 					))}
@@ -499,6 +664,30 @@ export interface ModalFooterProps {
 	 * `MODAL_BUTTON_SECONDARY_CLASS` so it takes the footer's type scale.
 	 */
 	between?: React.ReactNode;
+	/**
+	 * Answer only a key press that began after the footer mounted. An Enter or
+	 * Space keydown that auto-repeats, or that the platform stamped before the
+	 * mount, is swallowed along with its default action (the click a button
+	 * makes of Enter, and of Space on release), and a handled Enter cancels its
+	 * own default so one press answers once. For a dialog that can appear under
+	 * the user's fingers, such as an approval queue, where a held Enter would
+	 * otherwise answer each dialog as it mounts. Defaults to false.
+	 */
+	ignoreHeldKeys?: boolean;
+}
+
+/** Keys that press a focused button. */
+const BUTTON_ACTIVATION_KEYS = new Set(['Enter', ' ']);
+
+/**
+ * Whether a keydown belongs to a press that began before `mountedAt` (a
+ * `performance.now()` reading): an auto-repeat of a held key, or a press the
+ * platform stamped earlier. A browser keeps `Event.timeStamp` on the same
+ * clock. It is read off the native event because React substitutes
+ * `Date.now()` for a zero stamp.
+ */
+function isHeldKeyPress(e: React.KeyboardEvent, mountedAt: number): boolean {
+	return e.repeat || e.nativeEvent.timeStamp < mountedAt;
 }
 
 /**
@@ -539,11 +728,30 @@ export function ModalFooter({
 	confirmButtonRef,
 	cancelButtonRef,
 	between,
+	ignoreHeldKeys = false,
 }: ModalFooterProps) {
+	// When the footer mounted, for `ignoreHeldKeys`. Set in a layout effect: no
+	// key can reach the buttons before the commit it runs in. Until then every
+	// press reads as held, so the guard fails closed.
+	const mountedAtRef = useRef(Number.POSITIVE_INFINITY);
+	useLayoutEffect(() => {
+		mountedAtRef.current = performance.now();
+	}, []);
+
 	// Stop Enter key propagation to prevent parent handlers from triggering after modal closes
 	const handleKeyDown = (e: React.KeyboardEvent, action: () => void) => {
+		if (
+			ignoreHeldKeys &&
+			BUTTON_ACTIVATION_KEYS.has(e.key) &&
+			isHeldKeyPress(e, mountedAtRef.current)
+		) {
+			e.preventDefault();
+			e.stopPropagation();
+			return;
+		}
 		if (e.key === 'Enter') {
 			e.stopPropagation();
+			if (ignoreHeldKeys) e.preventDefault();
 			action();
 		}
 	};
@@ -575,7 +783,9 @@ export function ModalFooter({
 				className={`px-4 py-1.5 rounded text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed outline-none focus:ring-2 focus:ring-offset-1 ${confirmClassName}`}
 				style={{
 					backgroundColor: destructive ? theme.colors.error : theme.colors.accent,
-					color: destructive ? '#ffffff' : theme.colors.accentForeground,
+					color: destructive
+						? getStatusForeground(theme.colors, 'error')
+						: theme.colors.accentForeground,
 				}}
 			>
 				{confirmLabel}

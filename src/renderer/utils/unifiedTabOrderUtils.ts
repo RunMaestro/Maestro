@@ -1,3 +1,4 @@
+import { newEmptyTranscript } from '../../shared/sessionTranscript';
 // Shared helpers for the per-session `unifiedTabOrder` array.
 //
 // Lives in its own file (rather than tabHelpers or terminalTabHelpers.ts)
@@ -18,6 +19,15 @@ import { aiTabFocusFields } from './tabHelpers/focusFields';
  */
 export function isAiTabHidden(tab: AITab): boolean {
 	return tab.hidden === true;
+}
+
+/**
+ * Whether a finished turn in this tab should skip its completion toast: a hidden
+ * tab main opened for unwatched work (`AITab.quietCompletion`). Once the user
+ * reveals the tab it is theirs, and announces its turns like any other.
+ */
+export function isQuietCompletionTab(tab: AITab | undefined): boolean {
+	return !!tab && tab.quietCompletion === true && isAiTabHidden(tab);
 }
 
 /**
@@ -66,7 +76,7 @@ export function createBlankAiTab(): AITab {
 		agentSessionId: null,
 		name: null,
 		starred: false,
-		logs: [],
+		logs: newEmptyTranscript(),
 		inputValue: '',
 		stagedImages: [],
 		createdAt: Date.now(),

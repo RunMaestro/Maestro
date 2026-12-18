@@ -7,6 +7,8 @@ import type {
 	ToolType,
 } from '../../../types';
 import type { CodexTransport } from '../../../../shared/codexTransport';
+import type { PeerGrantField } from '../../../../shared/peerAgents';
+import type { HarnessControlMode } from '../../../../shared/maestro-lib/providers/native-control';
 
 export type WizardStep =
 	| 'agent-selection'
@@ -56,6 +58,8 @@ export interface WizardState {
 	maestroPPath?: string;
 	/** Codex transport choice (codex only). Undefined means `exec`, the default. */
 	codexTransport?: CodexTransport;
+	/** Optional native protocol mode. Undefined means current. */
+	harnessControlMode?: HarnessControlMode;
 	/**
 	 * Model the WIZARD plans with, for this run only. Undefined means "whatever
 	 * the agent is configured to use". Deliberately not carried onto the created
@@ -75,6 +79,9 @@ export interface WizardState {
 	peerAgents: PeerAgent[];
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
+	subLeadPeerAccess?: PeerAccess;
+	leadPeerAccess?: PeerAccess;
+	allPeerAccess?: PeerAccess;
 	isGitRepo: boolean;
 	detectedAgentPath: string | null;
 	directoryError: string | null;
@@ -93,6 +100,8 @@ export interface WizardState {
 	editedPhase1Content: string | null;
 	autoRunMode: WizardAutoRunMode;
 	wantsTour: boolean;
+	/** Whether to generate a Crew-compatible Auto Run Playbook */
+	crewCompatible?: boolean;
 	isComplete: boolean;
 	createdSessionId: string | null;
 }
@@ -113,6 +122,7 @@ export type WizardAction =
 	| { type: 'SET_ENABLE_MAESTRO_P'; value: boolean | undefined }
 	| { type: 'SET_MAESTRO_P_MODE'; mode: 'interactive' | 'dynamic' }
 	| { type: 'SET_CODEX_TRANSPORT'; transport: CodexTransport }
+	| { type: 'SET_HARNESS_CONTROL_MODE'; mode: HarnessControlMode }
 	| { type: 'SET_MAESTRO_P_PATH'; path: string | undefined }
 	| { type: 'SET_PLANNER_MODEL'; model: string | undefined }
 	| {
@@ -122,8 +132,7 @@ export type WizardAction =
 	| { type: 'SET_DIRECTORY_PATH'; path: string }
 	| { type: 'SET_ADDITIONAL_DIRECTORIES'; directories: AdditionalDirectory[] }
 	| { type: 'SET_PEER_AGENTS'; peers: PeerAgent[] }
-	| { type: 'SET_GROUP_PEER_ACCESS'; access: PeerAccess | undefined }
-	| { type: 'SET_WORKTREE_PEER_ACCESS'; access: PeerAccess | undefined }
+	| { type: 'SET_PEER_GRANT'; field: PeerGrantField; access: PeerAccess | undefined }
 	| { type: 'SET_IS_GIT_REPO'; isGitRepo: boolean }
 	| { type: 'SET_DETECTED_AGENT_PATH'; path: string | null }
 	| { type: 'SET_DIRECTORY_ERROR'; error: string | null }
@@ -142,6 +151,7 @@ export type WizardAction =
 	| { type: 'SET_EDITED_PHASE1_CONTENT'; content: string | null }
 	| { type: 'SET_AUTO_RUN_MODE'; mode: WizardAutoRunMode }
 	| { type: 'SET_WANTS_TOUR'; wantsTour: boolean }
+	| { type: 'SET_CREW_COMPATIBLE'; crewCompatible: boolean }
 	| { type: 'SET_COMPLETE'; sessionId: string | null }
 	| { type: 'RESTORE_STATE'; state: Partial<WizardState> };
 
@@ -154,6 +164,9 @@ export interface SerializableWizardState {
 	peerAgents?: PeerAgent[];
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
+	subLeadPeerAccess?: PeerAccess;
+	leadPeerAccess?: PeerAccess;
+	allPeerAccess?: PeerAccess;
 	isGitRepo: boolean;
 	conversationHistory: WizardMessage[];
 	confidenceLevel: number;
@@ -162,6 +175,7 @@ export interface SerializableWizardState {
 	editedPhase1Content: string | null;
 	autoRunMode: WizardAutoRunMode;
 	wantsTour: boolean;
+	crewCompatible?: boolean;
 	sessionSshRemoteConfig?: WizardSessionSshRemoteConfig;
 }
 
@@ -174,6 +188,12 @@ export interface WizardContextAPI {
 	nextStep: () => void;
 	previousStep: () => void;
 	canProceedToNext: () => boolean;
+	/**
+	 * The existing agent's name when `state.agentName` is already taken (case
+	 * and surrounding spaces ignored), else null. Blocks the agent-selection
+	 * step, since launch would refuse the name anyway.
+	 */
+	duplicateAgentName: string | null;
 	getCurrentStepNumber: () => number;
 	setSelectedAgent: (agent: ToolType | null) => void;
 	setAvailableAgents: (agents: AgentConfig[]) => void;
@@ -185,13 +205,13 @@ export interface WizardContextAPI {
 	setMaestroPMode: (mode: 'interactive' | 'dynamic') => void;
 	setMaestroPPath: (path: string | undefined) => void;
 	setCodexTransport: (transport: CodexTransport) => void;
+	setHarnessControlMode: (mode: HarnessControlMode) => void;
 	setPlannerModel: (model: string | undefined) => void;
 	setSessionSshRemoteConfig: (config: WizardSessionSshRemoteConfig | undefined) => void;
 	setDirectoryPath: (path: string) => void;
 	setAdditionalDirectories: (directories: AdditionalDirectory[]) => void;
 	setPeerAgents: (peers: PeerAgent[]) => void;
-	setGroupPeerAccess: (access: PeerAccess | undefined) => void;
-	setWorktreePeerAccess: (access: PeerAccess | undefined) => void;
+	setPeerGrant: (field: PeerGrantField, access: PeerAccess | undefined) => void;
 	setIsGitRepo: (isGitRepo: boolean) => void;
 	setDetectedAgentPath: (path: string | null) => void;
 	setDirectoryError: (error: string | null) => void;
@@ -211,6 +231,7 @@ export interface WizardContextAPI {
 	getPhase1Content: () => string;
 	setAutoRunMode: (mode: WizardAutoRunMode) => void;
 	setWantsTour: (wantsTour: boolean) => void;
+	setCrewCompatible: (crewCompatible: boolean) => void;
 	completeWizard: (sessionId: string | null) => Promise<void>;
 	saveStateForResume: () => Promise<void>;
 	restoreState: (state: Partial<WizardState>) => void;

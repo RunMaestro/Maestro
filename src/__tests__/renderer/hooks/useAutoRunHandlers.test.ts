@@ -17,11 +17,19 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import { useAutoRunHandlers } from '../../../renderer/hooks';
+import { useAutoRunHandlers } from '../../../renderer/hooks/batch/useAutoRunHandlers';
 import type { Session, BatchRunConfig } from '../../../renderer/types';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { AGENT_MODES, agentModeFields } from '../../helpers/mockSession';
+import {
+	createAutoRunDeps as createMockDeps,
+	createAutoRunSession as createMockSession,
+	mountAutoRunHandlers,
+	seedActiveSession,
+} from './batch/autoRunTestHelpers';
+import { browseAndPick, MODE_REMOTE_ID, resetPathPicker } from '../../helpers/pathPicker';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { usePathPickerStore } from '../../../renderer/services/pathPicker';
 
 // Mock gitService for worktree operations
 vi.mock('../../../renderer/services/git', () => ({
@@ -40,48 +48,7 @@ vi.mock('../../../renderer/stores/notificationStore', async () => {
 import { gitService } from '../../../renderer/services/git';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 
-// ============================================================================
-// Test Helpers
-// ============================================================================
-
-// Thin wrapper: seeds auto run folder and content so the auto run
-// handlers have state to manipulate. Preserves the historical id
-// 'test-session-1' since downstream assertions compare against it.
-const createMockSession = (overrides: Partial<Session> = {}): Session =>
-	baseCreateMockSession({
-		id: 'test-session-1',
-		isGitRepo: true,
-		autoRunFolderPath: '/test/autorun',
-		autoRunSelectedFile: 'Phase 1',
-		autoRunContent: '# Phase 1\n\nInitial content',
-		autoRunContentVersion: 1,
-		autoRunMode: 'edit',
-		...overrides,
-	});
-
-/** Seed useSessionStore so handlers resolve Session via selectActiveSession(getState()). */
-function seedActiveSession(session: Session | null) {
-	if (session) {
-		useSessionStore.setState({ sessions: [session], activeSessionId: session.id } as any);
-	} else {
-		useSessionStore.setState({ sessions: [], activeSessionId: null } as any);
-	}
-}
-
-const createMockDeps = () => ({
-	setSessions: vi.fn(),
-	setAutoRunDocumentList: vi.fn(),
-	setAutoRunDocumentTree: vi.fn(),
-	setAutoRunIsLoadingDocuments: vi.fn(),
-	setAutoRunSetupModalOpen: vi.fn(),
-	setBatchRunnerModalOpen: vi.fn(),
-	setActiveRightTab: vi.fn(),
-	setRightPanelOpen: vi.fn(),
-	setActiveFocus: vi.fn(),
-	setSuccessFlashNotification: vi.fn(),
-	autoRunDocumentList: ['Phase 1', 'Phase 2', 'Phase 3'],
-	startBatchRun: vi.fn(),
-});
+// Helpers imported from ./batch/autoRunTestHelpers
 
 // ============================================================================
 // Tests for handleAutoRunContentChange
@@ -106,10 +73,7 @@ describe('useAutoRunHandlers', () => {
 	describe('handleAutoRunContentChange', () => {
 		it('should update session state with new content', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunContentChange('Updated content');
@@ -123,10 +87,7 @@ describe('useAutoRunHandlers', () => {
 
 		it('should NOT call writeDoc (content changes are in-memory only)', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunContentChange('New content');
@@ -137,10 +98,7 @@ describe('useAutoRunHandlers', () => {
 		});
 
 		it('should do nothing when activeSession is null', async () => {
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(null);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(null);
 
 			await act(async () => {
 				await result.current.handleAutoRunContentChange('Content');
@@ -151,10 +109,7 @@ describe('useAutoRunHandlers', () => {
 
 		it('should only update the active session in an array of sessions', async () => {
 			const mockSession = createMockSession({ id: 'session-2' });
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunContentChange('Session 2 content');
@@ -175,10 +130,7 @@ describe('useAutoRunHandlers', () => {
 
 		it('should handle empty content', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunContentChange('');
@@ -197,10 +149,7 @@ describe('useAutoRunHandlers', () => {
 	describe('handleAutoRunModeChange', () => {
 		it('should update session mode to edit', () => {
 			const mockSession = createMockSession({ autoRunMode: 'preview' });
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			act(() => {
 				result.current.handleAutoRunModeChange('edit');
@@ -213,10 +162,7 @@ describe('useAutoRunHandlers', () => {
 
 		it('should update session mode to preview', () => {
 			const mockSession = createMockSession({ autoRunMode: 'edit' });
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			act(() => {
 				result.current.handleAutoRunModeChange('preview');
@@ -228,10 +174,7 @@ describe('useAutoRunHandlers', () => {
 		});
 
 		it('should do nothing when activeSession is null', () => {
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(null);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(null);
 
 			act(() => {
 				result.current.handleAutoRunModeChange('edit');
@@ -242,10 +185,7 @@ describe('useAutoRunHandlers', () => {
 
 		it('should only update the active session mode', () => {
 			const mockSession = createMockSession({ id: 'session-2', autoRunMode: 'edit' });
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			act(() => {
 				result.current.handleAutoRunModeChange('preview');
@@ -270,10 +210,7 @@ describe('useAutoRunHandlers', () => {
 	describe('handleAutoRunStateChange', () => {
 		it('should update all state properties atomically', () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			act(() => {
 				result.current.handleAutoRunStateChange({
@@ -293,10 +230,7 @@ describe('useAutoRunHandlers', () => {
 		});
 
 		it('should do nothing when activeSession is null', () => {
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(null);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(null);
 
 			act(() => {
 				result.current.handleAutoRunStateChange({
@@ -318,15 +252,13 @@ describe('useAutoRunHandlers', () => {
 	describe('handleAutoRunSelectDocument', () => {
 		it('should load document content and update session atomically', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.readDoc).mockResolvedValue({
 				success: true,
 				content: '# Phase 2\n\nNew document content',
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunSelectDocument('Phase 2');
@@ -347,15 +279,13 @@ describe('useAutoRunHandlers', () => {
 
 		it('should handle failed document read gracefully', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.readDoc).mockResolvedValue({
 				success: false,
 				content: undefined,
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunSelectDocument('Missing Doc');
@@ -368,10 +298,7 @@ describe('useAutoRunHandlers', () => {
 		});
 
 		it('should do nothing when activeSession is null', async () => {
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(null);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(null);
 
 			await act(async () => {
 				await result.current.handleAutoRunSelectDocument('Phase 1');
@@ -383,10 +310,7 @@ describe('useAutoRunHandlers', () => {
 
 		it('should do nothing when autoRunFolderPath is not set', async () => {
 			const mockSession = createMockSession({ autoRunFolderPath: undefined });
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunSelectDocument('Phase 1');
@@ -398,15 +322,13 @@ describe('useAutoRunHandlers', () => {
 
 		it('should increment contentVersion to force sync', async () => {
 			const mockSession = createMockSession({ autoRunContentVersion: 5 });
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.readDoc).mockResolvedValue({
 				success: true,
 				content: 'Content',
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunSelectDocument('Phase 2');
@@ -490,7 +412,6 @@ describe('useAutoRunHandlers', () => {
 			// handler calls it with a MouseEvent in the options slot. Reading that
 			// as an opt-in would swallow the confirmation the user clicked for.
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
 				success: true,
@@ -498,8 +419,7 @@ describe('useAutoRunHandlers', () => {
 				tree: [],
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunRefresh({
@@ -577,7 +497,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should clear flash notification after 2 seconds', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
 				success: true,
@@ -585,8 +504,7 @@ describe('useAutoRunHandlers', () => {
 				tree: [],
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunRefresh();
@@ -604,10 +522,7 @@ describe('useAutoRunHandlers', () => {
 		});
 
 		it('should do nothing when activeSession is null', async () => {
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(null);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(null);
 
 			await act(async () => {
 				await result.current.handleAutoRunRefresh();
@@ -618,10 +533,7 @@ describe('useAutoRunHandlers', () => {
 
 		it('should do nothing when autoRunFolderPath is not set', async () => {
 			const mockSession = createMockSession({ autoRunFolderPath: undefined });
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunRefresh();
@@ -632,7 +544,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should stop loading indicator even on failure', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
 				success: false,
@@ -640,8 +551,7 @@ describe('useAutoRunHandlers', () => {
 				tree: [],
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunRefresh();
@@ -658,7 +568,6 @@ describe('useAutoRunHandlers', () => {
 	describe('handleAutoRunCreateDocument', () => {
 		it('should create document with empty content', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.writeDoc).mockResolvedValue({ success: true });
 			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
@@ -667,8 +576,7 @@ describe('useAutoRunHandlers', () => {
 				tree: [],
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			let success: boolean = false;
 			await act(async () => {
@@ -686,7 +594,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should refresh document list after creation', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.writeDoc).mockResolvedValue({ success: true });
 			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
@@ -695,8 +602,7 @@ describe('useAutoRunHandlers', () => {
 				tree: [{ name: 'Phase 1', type: 'file', path: 'Phase 1.md' }],
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunCreateDocument('New Doc');
@@ -711,7 +617,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should select the new document and switch to edit mode', async () => {
 			const mockSession = createMockSession({ autoRunMode: 'preview' });
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.writeDoc).mockResolvedValue({ success: true });
 			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
@@ -720,8 +625,7 @@ describe('useAutoRunHandlers', () => {
 				tree: [],
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunCreateDocument('New Doc');
@@ -736,7 +640,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should increment contentVersion', async () => {
 			const mockSession = createMockSession({ autoRunContentVersion: 3 });
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.writeDoc).mockResolvedValue({ success: true });
 			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
@@ -745,8 +648,7 @@ describe('useAutoRunHandlers', () => {
 				tree: [],
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunCreateDocument('New Doc');
@@ -759,12 +661,10 @@ describe('useAutoRunHandlers', () => {
 
 		it('should return false when write fails', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.writeDoc).mockResolvedValue({ success: false });
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			let success: boolean = true;
 			await act(async () => {
@@ -776,10 +676,7 @@ describe('useAutoRunHandlers', () => {
 		});
 
 		it('should return false when activeSession is null', async () => {
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(null);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(null);
 
 			let success: boolean = true;
 			await act(async () => {
@@ -792,10 +689,7 @@ describe('useAutoRunHandlers', () => {
 
 		it('should return false when autoRunFolderPath is not set', async () => {
 			const mockSession = createMockSession({ autoRunFolderPath: undefined });
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			let success: boolean = true;
 			await act(async () => {
@@ -808,12 +702,10 @@ describe('useAutoRunHandlers', () => {
 
 		it('should handle write exception gracefully', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.writeDoc).mockRejectedValue(new Error('Write failed'));
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			let success: boolean = true;
 			await act(async () => {
@@ -831,7 +723,6 @@ describe('useAutoRunHandlers', () => {
 	describe('getDocumentTaskCount', () => {
 		it('should count unchecked tasks in document', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.readDoc).mockResolvedValue({
 				success: true,
@@ -842,8 +733,7 @@ describe('useAutoRunHandlers', () => {
 - [ ] Task three`,
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			let count: number = 0;
 			await act(async () => {
@@ -860,15 +750,13 @@ describe('useAutoRunHandlers', () => {
 
 		it('should return 0 for document with no tasks', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.readDoc).mockResolvedValue({
 				success: true,
 				content: '# Just a heading\n\nSome text without tasks.',
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			let count: number = 99;
 			await act(async () => {
@@ -880,7 +768,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should return 0 for document with only completed tasks', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.readDoc).mockResolvedValue({
 				success: true,
@@ -890,8 +777,7 @@ describe('useAutoRunHandlers', () => {
 - [x] Done 3`,
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			let count: number = 99;
 			await act(async () => {
@@ -903,15 +789,13 @@ describe('useAutoRunHandlers', () => {
 
 		it('should return 0 when document read fails', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.readDoc).mockResolvedValue({
 				success: false,
 				content: undefined,
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			let count: number = 99;
 			await act(async () => {
@@ -923,10 +807,7 @@ describe('useAutoRunHandlers', () => {
 
 		it('should return 0 when activeSession has no folder path', async () => {
 			const mockSession = createMockSession({ autoRunFolderPath: undefined });
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			let count: number = 99;
 			await act(async () => {
@@ -939,7 +820,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should handle indented tasks', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.readDoc).mockResolvedValue({
 				success: true,
@@ -949,8 +829,7 @@ describe('useAutoRunHandlers', () => {
     - [ ] Grandchild`,
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			let count: number = 0;
 			await act(async () => {
@@ -962,7 +841,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should handle tasks with special characters', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.readDoc).mockResolvedValue({
 				success: true,
@@ -973,8 +851,7 @@ describe('useAutoRunHandlers', () => {
 - [ ] Task with [link](url)`,
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			let count: number = 0;
 			await act(async () => {
@@ -986,15 +863,13 @@ describe('useAutoRunHandlers', () => {
 
 		it('should handle empty document content', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.readDoc).mockResolvedValue({
 				success: true,
 				content: '',
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			let count: number = 99;
 			await act(async () => {
@@ -1012,7 +887,6 @@ describe('useAutoRunHandlers', () => {
 	describe('handleAutoRunFolderSelected', () => {
 		it('should load documents and set up folder', async () => {
 			const mockSession = createMockSession({ autoRunFolderPath: undefined });
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
 				success: true,
@@ -1024,8 +898,7 @@ describe('useAutoRunHandlers', () => {
 				content: '# Phase 1 Content',
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunFolderSelected('/new/folder');
@@ -1042,7 +915,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should auto-select and load first document', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
 				success: true,
@@ -1054,8 +926,7 @@ describe('useAutoRunHandlers', () => {
 				content: '# First Doc Content',
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunFolderSelected('/folder');
@@ -1076,7 +947,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should handle empty folder', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
 				success: true,
@@ -1084,8 +954,7 @@ describe('useAutoRunHandlers', () => {
 				tree: [],
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunFolderSelected('/empty/folder');
@@ -1103,7 +972,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should handle listDocs failure', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
 				success: false,
@@ -1111,8 +979,7 @@ describe('useAutoRunHandlers', () => {
 				tree: [],
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunFolderSelected('/bad/folder');
@@ -1128,10 +995,7 @@ describe('useAutoRunHandlers', () => {
 		});
 
 		it('should do nothing when activeSession is null', async () => {
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(null);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(null);
 
 			await act(async () => {
 				await result.current.handleAutoRunFolderSelected('/folder');
@@ -1143,7 +1007,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should increment contentVersion', async () => {
 			const mockSession = createMockSession({ autoRunContentVersion: 7 });
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
 				success: true,
@@ -1155,8 +1018,7 @@ describe('useAutoRunHandlers', () => {
 				content: 'Content',
 			});
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleAutoRunFolderSelected('/folder');
@@ -1175,7 +1037,6 @@ describe('useAutoRunHandlers', () => {
 	describe('handleStartBatchRun', () => {
 		it('should start batch run with config', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			const config: BatchRunConfig = {
 				documents: [{ id: '1', filename: 'Phase 1', resetOnCompletion: false, isDuplicate: false }],
@@ -1183,8 +1044,7 @@ describe('useAutoRunHandlers', () => {
 				loopEnabled: false,
 			};
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleStartBatchRun(config);
@@ -1199,16 +1059,13 @@ describe('useAutoRunHandlers', () => {
 		});
 
 		it('should do nothing when activeSession is null', async () => {
-			const mockDeps = createMockDeps();
-
 			const config: BatchRunConfig = {
 				documents: [],
 				prompt: 'Test',
 				loopEnabled: false,
 			};
 
-			seedActiveSession(null);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(null);
 
 			await act(async () => {
 				await result.current.handleStartBatchRun(config);
@@ -1219,7 +1076,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should do nothing when autoRunFolderPath is not set', async () => {
 			const mockSession = createMockSession({ autoRunFolderPath: undefined });
-			const mockDeps = createMockDeps();
 
 			const config: BatchRunConfig = {
 				documents: [],
@@ -1227,8 +1083,7 @@ describe('useAutoRunHandlers', () => {
 				loopEnabled: false,
 			};
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleStartBatchRun(config);
@@ -1282,7 +1137,6 @@ describe('useAutoRunHandlers', () => {
 			const mockSession = createMockSession({
 				worktreeConfig: { basePath: '/projects/worktrees' },
 			});
-			const mockDeps = createMockDeps();
 
 			// Set up stores
 			useSettingsStore.setState({
@@ -1307,8 +1161,7 @@ describe('useAutoRunHandlers', () => {
 				},
 			};
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleStartBatchRun(config);
@@ -1340,7 +1193,6 @@ describe('useAutoRunHandlers', () => {
 			const mockSession = createMockSession({
 				worktreeConfig: { basePath: '/projects/worktrees' },
 			});
-			const mockDeps = createMockDeps();
 
 			useSettingsStore.setState({
 				defaultSaveToHistory: true,
@@ -1364,8 +1216,7 @@ describe('useAutoRunHandlers', () => {
 				},
 			};
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleStartBatchRun(config);
@@ -1385,7 +1236,6 @@ describe('useAutoRunHandlers', () => {
 			const mockSession = createMockSession({
 				worktreeConfig: { basePath: '/projects/worktrees' },
 			});
-			const mockDeps = createMockDeps();
 
 			vi.mocked(window.maestro.git.worktreeSetup).mockResolvedValue({
 				success: false,
@@ -1403,8 +1253,7 @@ describe('useAutoRunHandlers', () => {
 				},
 			};
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleStartBatchRun(config);
@@ -1425,7 +1274,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should fallback to parent dir + /worktrees when worktreeConfig.basePath is not set', async () => {
 			const mockSession = createMockSession(); // no worktreeConfig
-			const mockDeps = createMockDeps();
 
 			useSettingsStore.setState({
 				defaultSaveToHistory: true,
@@ -1448,8 +1296,7 @@ describe('useAutoRunHandlers', () => {
 				},
 			};
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleStartBatchRun(config);
@@ -1467,7 +1314,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should handle existing-closed worktree mode', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			useSettingsStore.setState({
 				defaultSaveToHistory: true,
@@ -1487,8 +1333,7 @@ describe('useAutoRunHandlers', () => {
 				},
 			};
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleStartBatchRun(config);
@@ -1511,7 +1356,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should populate config.worktree for existing-closed with createPROnCompletion', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			useSettingsStore.setState({
 				defaultSaveToHistory: true,
@@ -1532,8 +1376,7 @@ describe('useAutoRunHandlers', () => {
 				},
 			};
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleStartBatchRun(config);
@@ -1556,7 +1399,6 @@ describe('useAutoRunHandlers', () => {
 
 		it('should handle existing-closed worktree exception gracefully', async () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
 
 			useSettingsStore.setState({
 				defaultSaveToHistory: true,
@@ -1577,8 +1419,7 @@ describe('useAutoRunHandlers', () => {
 				},
 			};
 
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			await act(async () => {
 				await result.current.handleStartBatchRun(config);
@@ -1602,16 +1443,147 @@ describe('useAutoRunHandlers', () => {
 	describe('handleAutoRunOpenSetup', () => {
 		it('should open setup modal', () => {
 			const mockSession = createMockSession();
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
 
 			act(() => {
 				result.current.handleAutoRunOpenSetup();
 			});
 
 			expect(mockDeps.setAutoRunSetupModalOpen).toHaveBeenCalledWith(true);
+		});
+
+		// Parity: the first folder pick is the same step in every mode (the native dialog for a
+		// local agent, the remote folder picker for an SSH or hosted one), never the setup modal.
+		it.each(AGENT_MODES)(
+			'%s: with no folder yet, opens the folder picker and reads the pick where it lives',
+			async (mode) => {
+				vi.useRealTimers();
+				const mockSession = createMockSession({
+					...agentModeFields(mode),
+					autoRunFolderPath: undefined,
+					cwd: '/work/project',
+				});
+				const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
+
+				await browseAndPick(
+					mode,
+					() => void result.current.handleAutoRunOpenSetup(),
+					'/picked/autorun'
+				);
+
+				expect(mockDeps.setAutoRunSetupModalOpen).not.toHaveBeenCalledWith(true);
+				await waitFor(() =>
+					expect(window.maestro.autorun.listDocs).toHaveBeenCalledWith(
+						'/picked/autorun',
+						mode === 'local' ? undefined : MODE_REMOTE_ID
+					)
+				);
+				resetPathPicker();
+			}
+		);
+
+		// The picker stays open while the user can switch agents. The pick belongs to the agent
+		// that opened it: saved on that agent, listed through that agent's transport.
+		it('applies the picked folder to the agent that opened the picker, not the active one', async () => {
+			vi.useRealTimers();
+			const opener = createMockSession({
+				...agentModeFields('ssh'),
+				id: 'opener',
+				autoRunFolderPath: undefined,
+			});
+			const other = createMockSession({ id: 'other', autoRunFolderPath: undefined });
+			const mockDeps = createMockDeps();
+			vi.mocked(window.maestro.autorun.listDocs).mockResolvedValue({
+				success: true,
+				files: [],
+				tree: [],
+			});
+			useSessionStore.setState({ sessions: [opener, other], activeSessionId: 'opener' } as any);
+			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+
+			await act(async () => {
+				void result.current.handleAutoRunOpenSetup();
+			});
+			expect(usePathPickerStore.getState().request).toMatchObject({ sshRemoteId: MODE_REMOTE_ID });
+			// The user moves to another agent while the picker is open, then picks.
+			useSessionStore.setState({ activeSessionId: 'other' } as any);
+			await act(async () => {
+				usePathPickerStore.getState().settle('/picked/autorun');
+			});
+
+			await waitFor(() => expect(mockDeps.setSessions).toHaveBeenCalledTimes(1));
+			expect(window.maestro.autorun.listDocs).toHaveBeenCalledWith(
+				'/picked/autorun',
+				MODE_REMOTE_ID
+			);
+			const updated = mockDeps.setSessions.mock.calls[0][0]([opener, other]);
+			expect(updated.find((s: Session) => s.id === 'opener').autoRunFolderPath).toBe(
+				'/picked/autorun'
+			);
+			expect(updated.find((s: Session) => s.id === 'other')).toBe(other);
+			// The lists and the Right Bar show the agent the user is on now. They stay as they are.
+			expect(mockDeps.setAutoRunDocumentList).not.toHaveBeenCalled();
+			expect(mockDeps.setAutoRunDocumentTree).not.toHaveBeenCalled();
+			expect(mockDeps.setActiveRightTab).not.toHaveBeenCalled();
+			expect(mockDeps.setActiveFocus).not.toHaveBeenCalled();
+		});
+
+		it('drops the picked folder when the agent that opened the picker is gone', async () => {
+			vi.useRealTimers();
+			const opener = createMockSession({
+				...agentModeFields('ssh'),
+				id: 'opener',
+				autoRunFolderPath: undefined,
+			});
+			const other = createMockSession({ id: 'other', autoRunFolderPath: undefined });
+			const mockDeps = createMockDeps();
+			useSessionStore.setState({ sessions: [opener, other], activeSessionId: 'opener' } as any);
+			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+
+			await act(async () => {
+				void result.current.handleAutoRunOpenSetup();
+			});
+			useSessionStore.setState({ sessions: [other], activeSessionId: 'other' } as any);
+			await act(async () => {
+				usePathPickerStore.getState().settle('/picked/autorun');
+			});
+
+			expect(window.maestro.autorun.listDocs).not.toHaveBeenCalled();
+			expect(mockDeps.setSessions).not.toHaveBeenCalled();
+			expect(mockDeps.setAutoRunDocumentList).not.toHaveBeenCalled();
+		});
+
+		// The remote id alone does not decide where Browse looks: SSH has to be on.
+		it('a remote id left on an agent with SSH off opens the native dialog', async () => {
+			vi.useRealTimers();
+			const mockSession = createMockSession({
+				sessionSshRemoteConfig: { enabled: false, remoteId: MODE_REMOTE_ID },
+				autoRunFolderPath: undefined,
+			});
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
+
+			await browseAndPick('local', () => void result.current.handleAutoRunOpenSetup(), null);
+		});
+
+		it('an SSH agent with no remote resolved yet never opens the native dialog', async () => {
+			vi.useRealTimers();
+			const mockSession = createMockSession({
+				sessionSshRemoteConfig: { enabled: true, remoteId: null },
+				autoRunFolderPath: undefined,
+			});
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession);
+			vi.mocked(window.maestro.dialog.selectFolder).mockClear();
+
+			await act(async () => {
+				await result.current.handleAutoRunOpenSetup();
+			});
+
+			expect(window.maestro.dialog.selectFolder).not.toHaveBeenCalled();
+			expect(usePathPickerStore.getState().request).toBeNull();
+			expect(notifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({ title: 'Nothing to browse yet' })
+			);
+			expect(window.maestro.autorun.listDocs).not.toHaveBeenCalled();
 		});
 	});
 
@@ -1640,10 +1612,7 @@ describe('useAutoRunHandlers', () => {
 		it('should keep stable handlers when active session changes (getState at call time)', async () => {
 			const mockSession1 = createMockSession({ id: 'session-1' });
 			const mockSession2 = createMockSession({ id: 'session-2' });
-			const mockDeps = createMockDeps();
-
-			seedActiveSession(mockSession1);
-			const { result } = renderHook(() => useAutoRunHandlers(mockDeps));
+			const { result, deps: mockDeps } = mountAutoRunHandlers(mockSession1);
 
 			const firstHandler = result.current.handleAutoRunContentChange;
 

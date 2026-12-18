@@ -114,19 +114,24 @@ describe('expandCommandArguments', () => {
 	});
 
 	it('removes the placeholder when there are no arguments', () => {
-		expect(expandCommandArguments('do $ARGUMENTS now', '')).toBe('do  now');
-		expect(expandCommandArguments('do $ARGUMENTS now')).toBe('do  now');
+		expect(expandCommandArguments('do $ARGUMENTS then $ARGUMENTS now', '')).toBe('do  then  now');
+		expect(expandCommandArguments('do $ARGUMENTS then $ARGUMENTS now')).toBe('do  then  now');
 	});
 
 	it('leaves a prompt without a placeholder alone when there are no arguments', () => {
 		expect(expandCommandArguments('do it')).toBe('do it');
+		expect(expandCommandArguments('do it', '')).toBe('do it');
 	});
 
-	it('reads a replacement pattern in the arguments as the desktop does (PA4)', () => {
-		// The desktop passes the arguments as a replacement STRING, so `$&` expands to the match.
-		// Parity means the TUI does the same; fixing it is one change for both surfaces.
-		expect(expandCommandArguments('run $ARGUMENTS', 'a$&b')).toBe('run a$ARGUMENTSb');
-	});
+	it.each(['a$&b', 'a$$b', 'a$`b', "a$'b", '$ARGUMENTS', "  $&\t$$\n$` $'  "])(
+		'inserts literal arguments %j once per placeholder and preserves append behavior',
+		(args) => {
+			expect(expandCommandArguments('before $ARGUMENTS between $ARGUMENTS after', args)).toBe(
+				`before ${args} between ${args} after`
+			);
+			expect(expandCommandArguments('run', args)).toBe(`run\n\n${args}`);
+		}
+	);
 });
 
 describe('resolveSlashCommand', () => {
@@ -146,6 +151,20 @@ describe('resolveSlashCommand', () => {
 
 	it('matches a bare command with empty arguments', () => {
 		expect(resolveSlashCommand('/plain', commands)).toMatchObject({ command: '/plain', args: '' });
+	});
+
+	it("carries a custom command's tier and effort, so the host can apply them", () => {
+		const leveled = [
+			{ command: '/commit', prompt: 'Commit', tier: 'low' as const, effort: 'high' as const },
+		];
+		expect(resolveSlashCommand('/commit now', leveled)).toEqual({
+			command: '/commit',
+			description: undefined,
+			prompt: 'Commit',
+			tier: 'low',
+			effort: 'high',
+			args: 'now',
+		});
 	});
 
 	it('falls back to commands the agent discovered, when they carry a prompt', () => {
@@ -220,6 +239,15 @@ describe('buildAgentSystemPrompt', () => {
 		expect(out).toBe(
 			`BASE${SEP}MANAGER Alpha${SEP}CH /d/computer-history${SEP}MR /bin/maestro-run`
 		);
+	});
+
+	it('fills the journey path, and leaves it out for SSH', () => {
+		const context = {
+			prompts: { maestroSystem: '[{{AGENT_JOURNEY_PATH}}]' },
+			journeyFilePath: '/j/a-1.jsonl',
+		};
+		expect(buildAgentSystemPrompt(agent, undefined, context)).toBe('[/j/a-1.jsonl]');
+		expect(buildAgentSystemPrompt(ssh, undefined, context)).toBe('[]');
 	});
 
 	it('leaves out what is read from this machine for an SSH agent', () => {

@@ -17,13 +17,17 @@
  * - /:token - Invalid token catch-all, redirect to GitHub
  */
 
+import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import path from 'path';
 import { existsSync, readFileSync } from 'fs';
+import * as fsPromises from 'fs/promises';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { OG_IMAGE_ROUTE, buildSocialPreviewTags, resolveRequestOrigin } from '../social-preview';
 import { isWebRequestAuthorized, resolveWebRequestAuth } from '../auth/web-login-policy';
+import { negotiateAssetEncoding } from '../asset-compression';
 import { WEB_LOGIN_PATHS } from '../../../shared/webLogin';
 
 // Logger context for all static route logs
@@ -36,37 +40,359 @@ const REDIRECT_URL = 'https://runmaestro.ai';
  * File cache for static assets that don't change at runtime.
  * Prevents blocking file reads on every request.
  */
+const MIN_STATIC_COMPRESS_BYTES = 1024;
+const MAX_STATIC_CACHE_ENTRIES = 16;
+const MAX_STATIC_CACHE_BYTES = 2 * 1024 * 1024;
+
 interface CachedFile {
-	content: string;
+	buf: Buffer;
+	etag: string;
+	br?: Buffer;
+	gzip?: Buffer;
 	exists: boolean;
 }
 
 const fileCache = new Map<string, CachedFile>();
+let fileCacheBytes = 0;
+
+function cachedFileSize(entry: CachedFile): number {
+	return entry.buf.length + (entry.br?.length ?? 0) + (entry.gzip?.length ?? 0);
+}
+
+function evictFileCache(incomingBytes: number): void {
+	while (
+		fileCache.size >= MAX_STATIC_CACHE_ENTRIES ||
+		(fileCacheBytes + incomingBytes > MAX_STATIC_CACHE_BYTES && fileCache.size > 0)
+	) {
+		const oldestKey = fileCache.keys().next().value;
+		if (!oldestKey) break;
+		const oldest = fileCache.get(oldestKey);
+		if (oldest) fileCacheBytes -= cachedFileSize(oldest);
+		fileCache.delete(oldestKey);
+	}
+}
+
+function putFileCache(filePath: string, entry: CachedFile): void {
+	const size = cachedFileSize(entry);
+	if (size > MAX_STATIC_CACHE_BYTES) return;
+	const existing = fileCache.get(filePath);
+	if (existing) {
+		fileCacheBytes -= cachedFileSize(existing);
+		fileCache.delete(filePath);
+	}
+	evictFileCache(size);
+	if (fileCacheBytes + size > MAX_STATIC_CACHE_BYTES) return;
+	fileCache.set(filePath, entry);
+	fileCacheBytes += size;
+}
+
+function touchFileCache(filePath: string, entry: CachedFile): void {
+	fileCache.delete(filePath);
+	fileCache.set(filePath, entry);
+}
+
+function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
+	if (!header) return false;
+	const raw = Array.isArray(header) ? header.join(',') : header;
+	const bare = etag.startsWith('W/') ? etag.slice(2) : etag;
+	for (const part of raw.split(',')) {
+		const token = part.trim();
+		if (token === '*' || token === etag || token === bare || token === `W/${bare}`) return true;
+	}
+	return false;
+}
+
+interface CachedBinaryAsset {
+	data: Buffer;
+	mtimeNs: bigint;
+	ctimeNs: bigint;
+	size: bigint;
+}
+
+interface CachedIndexTemplate {
+	html: string;
+	bytes: number;
+	mtimeNs: bigint;
+	ctimeNs: bigint;
+	size: bigint;
+}
+
+const ogImageCache = new Map<string, CachedBinaryAsset>();
+let ogImageCacheBytes = 0;
+const indexTemplateCache = new Map<string, CachedIndexTemplate>();
+let indexTemplateCacheBytes = 0;
+// Monotonic generation bumped on every cache clear so in-flight async reads
+// that started before clear/stop cannot repopulate cleared caches when they settle.
+let staticCacheGeneration = 0;
+
+/** Clear all in-memory static route caches (invoked on `WebServer.stop()`). */
+export function clearStaticRouteCaches(): void {
+	staticCacheGeneration += 1;
+	fileCache.clear();
+	fileCacheBytes = 0;
+	ogImageCache.clear();
+	ogImageCacheBytes = 0;
+	indexTemplateCache.clear();
+	indexTemplateCacheBytes = 0;
+}
+
+/** Inspect static route cache utilization (used in tests and diagnostics). */
+export function getStaticRouteCacheStats(): {
+	fileEntries: number;
+	fileBytes: number;
+	ogImageEntries: number;
+	ogImageBytes: number;
+	indexTemplateEntries: number;
+	indexTemplateBytes: number;
+} {
+	return {
+		fileEntries: fileCache.size,
+		fileBytes: fileCacheBytes,
+		ogImageEntries: ogImageCache.size,
+		ogImageBytes: ogImageCacheBytes,
+		indexTemplateEntries: indexTemplateCache.size,
+		indexTemplateBytes: indexTemplateCacheBytes,
+	};
+}
+
+function putOgImageCache(filePath: string, entry: CachedBinaryAsset): void {
+	const size = entry.data.length;
+	if (size > MAX_STATIC_CACHE_BYTES) return;
+	const existing = ogImageCache.get(filePath);
+	if (existing) {
+		ogImageCacheBytes -= existing.data.length;
+		ogImageCache.delete(filePath);
+	}
+	while (
+		ogImageCache.size >= MAX_STATIC_CACHE_ENTRIES ||
+		(ogImageCacheBytes + size > MAX_STATIC_CACHE_BYTES && ogImageCache.size > 0)
+	) {
+		const oldestKey = ogImageCache.keys().next().value;
+		if (!oldestKey) break;
+		const oldest = ogImageCache.get(oldestKey);
+		if (oldest) ogImageCacheBytes -= oldest.data.length;
+		ogImageCache.delete(oldestKey);
+	}
+	if (ogImageCacheBytes + size > MAX_STATIC_CACHE_BYTES) return;
+	ogImageCache.set(filePath, entry);
+	ogImageCacheBytes += size;
+}
+
+function putIndexTemplateCache(cacheKey: string, entry: CachedIndexTemplate): void {
+	if (entry.bytes > MAX_STATIC_CACHE_BYTES) return;
+	const existing = indexTemplateCache.get(cacheKey);
+	if (existing) {
+		indexTemplateCacheBytes -= existing.bytes;
+		indexTemplateCache.delete(cacheKey);
+	}
+	while (
+		indexTemplateCache.size >= MAX_STATIC_CACHE_ENTRIES ||
+		(indexTemplateCacheBytes + entry.bytes > MAX_STATIC_CACHE_BYTES && indexTemplateCache.size > 0)
+	) {
+		const oldestKey = indexTemplateCache.keys().next().value;
+		if (!oldestKey) break;
+		const oldest = indexTemplateCache.get(oldestKey);
+		if (oldest) indexTemplateCacheBytes -= oldest.bytes;
+		indexTemplateCache.delete(oldestKey);
+	}
+	if (indexTemplateCacheBytes + entry.bytes > MAX_STATIC_CACHE_BYTES) return;
+	indexTemplateCache.set(cacheKey, entry);
+	indexTemplateCacheBytes += entry.bytes;
+}
+
+async function readMtimeCachedBuffer(filePath: string): Promise<Buffer | null> {
+	const cacheGeneration = staticCacheGeneration;
+	let stat: { mtimeNs: bigint; ctimeNs: bigint; size: bigint };
+	try {
+		stat = await fsPromises.stat(filePath, { bigint: true });
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+			if (cacheGeneration === staticCacheGeneration) {
+				const existing = ogImageCache.get(filePath);
+				if (existing) {
+					ogImageCacheBytes -= existing.data.length;
+					ogImageCache.delete(filePath);
+				}
+			}
+			return null;
+		}
+		throw err;
+	}
+	if (cacheGeneration === staticCacheGeneration) {
+		const cached = ogImageCache.get(filePath);
+		if (
+			cached &&
+			cached.mtimeNs === stat.mtimeNs &&
+			cached.ctimeNs === stat.ctimeNs &&
+			cached.size === stat.size
+		) {
+			ogImageCache.delete(filePath);
+			ogImageCache.set(filePath, cached);
+			return cached.data;
+		}
+	}
+	const data = await fsPromises.readFile(filePath);
+	if (cacheGeneration === staticCacheGeneration) {
+		putOgImageCache(filePath, {
+			data,
+			mtimeNs: stat.mtimeNs,
+			ctimeNs: stat.ctimeNs,
+			size: stat.size,
+		});
+	}
+	return data;
+}
+
+async function readMtimeCachedIndexHtml(indexPath: string, token: string): Promise<string | null> {
+	const cacheGeneration = staticCacheGeneration;
+	let stat: { mtimeNs: bigint; ctimeNs: bigint; size: bigint };
+	const cacheKey = `${token}\0${indexPath}`;
+	try {
+		stat = await fsPromises.stat(indexPath, { bigint: true });
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+			if (cacheGeneration === staticCacheGeneration) {
+				const existing = indexTemplateCache.get(cacheKey);
+				if (existing) {
+					indexTemplateCacheBytes -= existing.bytes;
+					indexTemplateCache.delete(cacheKey);
+				}
+			}
+			return null;
+		}
+		throw err;
+	}
+	if (cacheGeneration === staticCacheGeneration) {
+		const cached = indexTemplateCache.get(cacheKey);
+		if (
+			cached &&
+			cached.mtimeNs === stat.mtimeNs &&
+			cached.ctimeNs === stat.ctimeNs &&
+			cached.size === stat.size
+		) {
+			indexTemplateCache.delete(cacheKey);
+			indexTemplateCache.set(cacheKey, cached);
+			return cached.html;
+		}
+	}
+	let html = await fsPromises.readFile(indexPath, 'utf-8');
+	html = html.replace(/\.\/assets\//g, `/${token}/desktop/assets/`);
+	html = html.replace(/="\/assets\//g, `="/${token}/desktop/assets/`);
+	if (cacheGeneration === staticCacheGeneration) {
+		putIndexTemplateCache(cacheKey, {
+			html,
+			bytes: Buffer.byteLength(html, 'utf8'),
+			mtimeNs: stat.mtimeNs,
+			ctimeNs: stat.ctimeNs,
+			size: stat.size,
+		});
+	}
+	return html;
+}
 
 /**
- * Read a file with caching - only reads from disk once per path.
+ * Read a token-free static PWA file with caching - only reads from disk once per path.
  * Returns null if file doesn't exist.
  */
-function getCachedFile(filePath: string): string | null {
+function getCachedStaticFile(filePath: string): CachedFile | null {
 	const cached = fileCache.get(filePath);
 	if (cached !== undefined) {
-		return cached.exists ? cached.content : null;
+		touchFileCache(filePath, cached);
+		return cached.exists ? cached : null;
 	}
 
 	// First access - read from disk and cache
 	if (!existsSync(filePath)) {
-		fileCache.set(filePath, { content: '', exists: false });
+		putFileCache(filePath, { buf: Buffer.alloc(0), etag: '', exists: false });
 		return null;
 	}
 
 	try {
-		const content = readFileSync(filePath, 'utf-8');
-		fileCache.set(filePath, { content, exists: true });
-		return content;
+		const buf = readFileSync(filePath);
+		const digest = createHash('sha256').update(buf).digest('base64url').slice(0, 16);
+		const entry: CachedFile = {
+			buf,
+			etag: `W/"${digest}"`,
+			exists: true,
+		};
+		putFileCache(filePath, entry);
+		return entry;
 	} catch {
-		fileCache.set(filePath, { content: '', exists: false });
+		putFileCache(filePath, { buf: Buffer.alloc(0), etag: '', exists: false });
 		return null;
 	}
+}
+
+/**
+ * Serve a token-free cached PWA static asset (`manifest.json`, `sw.js`) with ETag/304
+ * and BREACH-safe Brotli/Gzip compression. Never used for token-injected HTML.
+ */
+function sendCachedPwaAsset(
+	request: FastifyRequest,
+	reply: FastifyReply,
+	filePath: string,
+	entry: CachedFile,
+	contentType: string
+) {
+	if (typeof reply.header === 'function') {
+		reply.header('Vary', 'Accept-Encoding');
+		reply.header('ETag', entry.etag);
+	}
+	if (matchesIfNoneMatch(request?.headers?.['if-none-match'], entry.etag)) {
+		return reply.code(304).send();
+	}
+	const encoding =
+		entry.buf.length >= MIN_STATIC_COMPRESS_BYTES
+			? negotiateAssetEncoding(request?.headers?.['accept-encoding'])
+			: null;
+	if (encoding === 'br') {
+		if (!entry.br) {
+			const compressed = brotliCompressSync(entry.buf, {
+				params: {
+					[zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+					[zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+				},
+			});
+			if (
+				fileCache.get(filePath) === entry &&
+				fileCacheBytes + compressed.length <= MAX_STATIC_CACHE_BYTES
+			) {
+				entry.br = compressed;
+				fileCacheBytes += compressed.length;
+			} else {
+				if (typeof reply.header === 'function') {
+					reply.header('Content-Encoding', 'br');
+				}
+				return reply.type(contentType).send(compressed);
+			}
+		}
+		if (typeof reply.header === 'function') {
+			reply.header('Content-Encoding', 'br');
+		}
+		return reply.type(contentType).send(entry.br);
+	}
+	if (encoding === 'gzip') {
+		if (!entry.gzip) {
+			const compressed = gzipSync(entry.buf, { level: 6 });
+			if (
+				fileCache.get(filePath) === entry &&
+				fileCacheBytes + compressed.length <= MAX_STATIC_CACHE_BYTES
+			) {
+				entry.gzip = compressed;
+				fileCacheBytes += compressed.length;
+			} else {
+				if (typeof reply.header === 'function') {
+					reply.header('Content-Encoding', 'gzip');
+				}
+				return reply.type(contentType).send(compressed);
+			}
+		}
+		if (typeof reply.header === 'function') {
+			reply.header('Content-Encoding', 'gzip');
+		}
+		return reply.type(contentType).send(entry.gzip);
+	}
+	return reply.type(contentType).send(entry.buf.toString('utf8'));
 }
 
 /**
@@ -132,7 +458,7 @@ export class StaticRoutes {
 	 * injected below have to name an ABSOLUTE origin and only the request knows
 	 * which host the page is being reached on.
 	 */
-	private serveDesktopIndex(request: FastifyRequest, reply: FastifyReply): void {
+	private async serveDesktopIndex(request: FastifyRequest, reply: FastifyReply): Promise<void> {
 		// The Web Login gate for the HTML surface. This is a document request, so
 		// it redirects to the form rather than answering 401 - a JSON error body
 		// renders as a wall of text with nothing to click. `next` carries the URL
@@ -156,23 +482,17 @@ export class StaticRoutes {
 		}
 
 		const indexPath = path.join(this.webDesktopPath, 'index.html');
-		if (!existsSync(indexPath)) {
-			reply.code(404).send({
-				error: 'Not Found',
-				message: 'Web-Desktop bundle index.html not found.',
-			});
-			return;
-		}
-
 		try {
-			// Read index.html fresh so rebuilt asset hashes are reflected immediately.
-			let html = readFileSync(indexPath, 'utf-8');
 			const token = this.securityToken;
-
-			// Rewrite the bundle's relative asset references to the absolute
-			// token-prefixed path the asset mount serves from.
-			html = html.replace(/\.\/assets\//g, `/${token}/desktop/assets/`);
-			html = html.replace(/="\/assets\//g, `="/${token}/desktop/assets/`);
+			// Async mtime-cached read so rebuilt asset hashes are reflected immediately without blocking I/O.
+			const baseHtml = await readMtimeCachedIndexHtml(indexPath, token);
+			if (baseHtml === null) {
+				reply.code(404).send({
+					error: 'Not Found',
+					message: 'Web-Desktop bundle index.html not found.',
+				});
+				return;
+			}
 
 			// Inject config so the renderer's electron-shim knows where to open
 			// the WebSocket bridge. The desktop app manages its own session
@@ -215,7 +535,17 @@ export class StaticRoutes {
 			const origin = resolveRequestOrigin(request.headers as Record<string, unknown> | undefined);
 			const socialTags = origin ? buildSocialPreviewTags(origin) : '';
 
-			html = html.replace('</head>', `${socialTags}${configScript}${pwaLinks}</head>`);
+			// Random 16-32 byte hex comment masks compressed HTML length per request
+			// as a BREACH mitigation for token-bearing desktop HTML (which is already
+			// same-origin only with no CORS). Preserves CSP and HTML validity.
+			const padLen = 16 + randomInt(17);
+			const breachMask = `<!--${randomBytes(Math.ceil(padLen / 2))
+				.toString('hex')
+				.slice(0, padLen)}-->`;
+			const html = baseHtml.replace(
+				'</head>',
+				`${socialTags}${configScript}${pwaLinks}${breachMask}</head>`
+			);
 
 			reply.type('text/html').send(html);
 		} catch (err) {
@@ -296,63 +626,56 @@ export class StaticRoutes {
 					return reply.code(404).send({ error: 'Not Found' });
 				}
 				const imagePath = path.join(this.webAssetsPath, 'og-image.png');
-				if (!existsSync(imagePath)) {
+				const bytes = await readMtimeCachedBuffer(imagePath);
+				if (!bytes) {
 					return reply.code(404).send({ error: 'Not Found' });
 				}
-				// Not run through getCachedFile: that cache holds utf-8 strings, which
-				// would corrupt a PNG. A crawler fetches this once per share, so the
-				// read is not worth a second cache - but it IS worth a long max-age,
-				// since a brand mark that changes only on rebuild is what immutable
-				// caching is for, and chat clients re-fetch previews aggressively.
-				return reply
-					.type('image/png')
-					.header('Cache-Control', 'public, max-age=86400')
-					.send(readFileSync(imagePath));
+				return reply.type('image/png').header('Cache-Control', 'public, max-age=86400').send(bytes);
 			});
 		}
-		// PWA manifest.json (cached)
-		server.get(`/${token}/manifest.json`, async (_request, reply) => {
+		// PWA manifest.json (cached, token-free: safe for ETag + br/gzip)
+		server.get(`/${token}/manifest.json`, async (request, reply) => {
 			if (!this.webAssetsPath) {
 				return reply.code(404).send({ error: 'Not Found' });
 			}
 			const manifestPath = path.join(this.webAssetsPath, 'manifest.json');
-			const content = getCachedFile(manifestPath);
-			if (content === null) {
+			const entry = getCachedStaticFile(manifestPath);
+			if (entry === null) {
 				return reply.code(404).send({ error: 'Not Found' });
 			}
-			return reply.type('application/json').send(content);
+			return sendCachedPwaAsset(request, reply, manifestPath, entry, 'application/json');
 		});
 
-		// PWA service worker (cached)
-		server.get(`/${token}/sw.js`, async (_request, reply) => {
+		// PWA service worker (cached, token-free: safe for ETag + br/gzip)
+		server.get(`/${token}/sw.js`, async (request, reply) => {
 			if (!this.webAssetsPath) {
 				return reply.code(404).send({ error: 'Not Found' });
 			}
 			const swPath = path.join(this.webAssetsPath, 'sw.js');
-			const content = getCachedFile(swPath);
-			if (content === null) {
+			const entry = getCachedStaticFile(swPath);
+			if (entry === null) {
 				return reply.code(404).send({ error: 'Not Found' });
 			}
-			return reply.type('application/javascript').send(content);
+			return sendCachedPwaAsset(request, reply, swPath, entry, 'application/javascript');
 		});
 
 		// Web-desktop interface - the default UI at the token root.
 		server.get(`/${token}`, async (request, reply) => {
-			this.serveDesktopIndex(request, reply);
+			await this.serveDesktopIndex(request, reply);
 		});
 
 		// Token root with trailing slash
 		server.get(`/${token}/`, async (request, reply) => {
-			this.serveDesktopIndex(request, reply);
+			await this.serveDesktopIndex(request, reply);
 		});
 
 		// Legacy /desktop alias - kept so URLs from before the desktop bundle
 		// became the default (when it lived at /<token>/desktop) still resolve.
 		server.get(`/${token}/desktop`, async (request, reply) => {
-			this.serveDesktopIndex(request, reply);
+			await this.serveDesktopIndex(request, reply);
 		});
 		server.get(`/${token}/desktop/`, async (request, reply) => {
-			this.serveDesktopIndex(request, reply);
+			await this.serveDesktopIndex(request, reply);
 		});
 
 		// The A Cappella reference client. Registered before the `/:token`
@@ -367,7 +690,7 @@ export class StaticRoutes {
 		// Deprecated single-session deep link. The desktop app manages its own
 		// session selection, so this just serves the full interface.
 		server.get(`/${token}/session/:sessionId`, async (request, reply) => {
-			this.serveDesktopIndex(request, reply);
+			await this.serveDesktopIndex(request, reply);
 		});
 
 		if (prefixOnly) return;
@@ -378,7 +701,7 @@ export class StaticRoutes {
 				return reply.redirect(REDIRECT_URL, 302);
 			}
 			// Valid token but no specific route - serve the desktop interface
-			this.serveDesktopIndex(request, reply);
+			await this.serveDesktopIndex(request, reply);
 		});
 
 		logger.debug('Static routes registered', LOG_CONTEXT);

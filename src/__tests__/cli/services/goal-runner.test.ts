@@ -45,17 +45,6 @@ vi.mock('../../../shared/cli-activity', () => ({
 	unregisterCliActivity: vi.fn(),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		toast: vi.fn(),
-		autorun: vi.fn(),
-	},
-}));
-
 import { runGoal } from '../../../cli/services/goal-runner';
 import { GOAL_SYNOPSIS_REQUEST_PROMPT } from '../../../shared/goalDriven/goalHandoff';
 import { spawnAgent } from '../../../cli/services/agent-spawner';
@@ -384,7 +373,7 @@ describe('goal-runner (runGoal)', () => {
 		});
 	});
 
-	it("runs every spawn on the agent's Run on target", async () => {
+	it("runs every spawn on the agent's model source", async () => {
 		const runOn = { type: 'source', endpointId: 'ep-ollama', model: 'qwen3:latest' };
 
 		await collectEvents(runGoal(mockSession({ runOn } as never), goalConfig()));

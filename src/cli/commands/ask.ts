@@ -13,13 +13,33 @@
 //
 // So: `ask` when you want an answer, `dispatch` when you want the other agent to
 // go do something.
+//
+// A `peer:agent` target (Federation) sends the same `cross_agent_ask` to that
+// peer's host and reads the reply the same way. `--from` names the asker there
+// (its consult tab and name), as the caller's own identity does; `--with-context`
+// forwards a LOCAL transcript the host cannot read, so it is refused there rather
+// than dropped.
 
-import { resolveAgentId } from '../services/storage';
-import { withMaestroClient } from '../services/maestro-client';
+import { getSessionById, resolveAgentId } from '../services/storage';
+import {
+	hostedTurnTargetRefusal,
+	TARGET_OFF_HOST_CODE,
+} from '../../shared/maestro-lib/agents/lift-pointer';
+import { withMaestroClient, type MaestroClient } from '../services/maestro-client';
+import * as os from 'os';
 import { readCallerIdentity } from '../../shared/agentDelegation';
 import { admitCliConsult } from '../services/consult-budget-guard';
 import { ExitCode, exitWith } from '../exit-codes';
+import { buildRemoteAskerKey, CROSS_AGENT_ASK_TAB_ID } from '../../shared/crossAgentTypes';
 import { exitIfMaestroNotRunning } from '../services/session-command';
+import {
+	PeerResolveError,
+	peerErrorCode,
+	liftedPeerTarget,
+	routeAgentTarget,
+	withPeerAgent,
+	type PeerTarget,
+} from '../services/peer-resolver';
 
 export interface AskOptions {
 	/**
@@ -30,6 +50,13 @@ export interface AskOptions {
 	from?: string;
 	/** Forward your current transcript as context (off by default). */
 	withContext?: boolean;
+	/**
+	 * Ask a side question (`/btw`) of the target's tab instead of consulting the
+	 * agent: answered from a throwaway fork of that tab's conversation.
+	 */
+	btw?: boolean;
+	/** With `btw`: the target's AI tab to fork. Defaults to its active tab. */
+	tab?: string;
 	/** Seconds to wait for the answer. */
 	timeout?: string;
 	json?: boolean;
@@ -65,13 +92,17 @@ export async function ask(agentId: string, question: string, options: AskOptions
 	 * would still consult the agent, and the tests that prove a bad invocation
 	 * consults nobody can only do that if the guard actually stops.
 	 */
-	const fail = (message: string, code?: string) => {
+	const fail = (
+		message: string,
+		extra: Record<string, unknown> = {},
+		exitCode: ExitCode = ExitCode.GeneralError
+	) => {
 		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: message, ...(code ? { code } : {}) }));
+			console.log(JSON.stringify({ success: false, error: message, ...extra }));
 		} else {
 			console.error(`Error: ${message}`);
 		}
-		exitWith(ExitCode.GeneralError);
+		exitWith(exitCode);
 	};
 
 	if (!question.trim()) {
@@ -79,13 +110,113 @@ export async function ask(agentId: string, question: string, options: AskOptions
 		return;
 	}
 
+	const timeoutError = `--timeout must be between ${MIN_TIMEOUT_SECONDS} and ${MAX_TIMEOUT_SECONDS} seconds`;
+
+	const sideQuestion = options.btw === true;
+	if (options.tab !== undefined && !sideQuestion) {
+		fail('--tab only applies to --btw');
+		return;
+	}
+	if (sideQuestion && options.withContext) {
+		fail('--with-context does not apply to --btw: a side question already reads the tab');
+		return;
+	}
+
+	// A peer's agent answers on its host: the question goes there over the peer link.
+	const askOnPeer = async (target: PeerTarget) => {
+		// `--btw` (and its `--tab`) rides the same message: a desktop host forks its own tab, as a
+		// `/btw` typed there does. A headless host refuses it.
+		if (options.withContext) {
+			fail(
+				`--with-context forwards a local transcript, which the host on peer "${target.peer}" cannot read. Ask without it.`,
+				{},
+				ExitCode.InvalidUsage
+			);
+			return;
+		}
+		const peerTimeoutMs = parseTimeoutMs(options.timeout);
+		if (peerTimeoutMs === null) {
+			fail(timeoutError);
+			return;
+		}
+		// `--from`, or an agent's own shell, names the asker as a local ask does: the host keeps one
+		// consult tab per asking (machine, agent), named after it, so a follow-up continues that
+		// thread. The asker's working directory stays here: the host cannot read it.
+		let askerId: string | undefined;
+		if (options.from !== undefined) {
+			try {
+				askerId = resolveAgentId(options.from);
+			} catch (error) {
+				fail(`--from: ${error instanceof Error ? error.message : String(error)}`);
+				return;
+			}
+		} else {
+			askerId = readCallerIdentity(process.env)?.agentId;
+		}
+		const askerName = askerId ? getSessionById(askerId)?.name : undefined;
+		const askerFields: Record<string, unknown> = askerId
+			? {
+					askerKey: buildRemoteAskerKey({
+						machine: os.hostname(),
+						agentId: askerId,
+						tabId: CROSS_AGENT_ASK_TAB_ID,
+					}),
+					...(askerName ? { fromAgentName: askerName } : {}),
+				}
+			: {};
+		// A peer consult spends from this machine's chain like a local one, once the
+		// asker resolved. The chain id is not forwarded: the host keeps its own ledger.
+		const peerAdmission = admitCliConsult();
+		if (!peerAdmission.allowed) {
+			fail(peerAdmission.message, { code: peerAdmission.code });
+			return;
+		}
+		try {
+			await withPeerAgent(target, ({ agent, peer, withBridge }) =>
+				consult(withBridge, agent.id, question, askerFields, peerTimeoutMs, options, fail, {
+					peer,
+				})
+			);
+		} catch (error) {
+			if (!(error instanceof PeerResolveError)) throw error;
+			fail(
+				error.message,
+				{ code: peerErrorCode(error.code), ...(error.peer ? { peer: error.peer } : {}) },
+				error.exitCode
+			);
+		}
+	};
+
+	const route = routeAgentTarget(agentId);
+	if (route.kind === 'peer') {
+		// A hosted agent's turn cannot reach back to a conductor's machine.
+		const offHost = hostedTurnTargetRefusal(agentId, process.env);
+		if (offHost) {
+			fail(offHost, { code: TARGET_OFF_HOST_CODE });
+			return;
+		}
+		return askOnPeer(route.target);
+	}
+
 	let targetSessionId: string;
 	try {
 		targetSessionId = resolveAgentId(agentId);
 	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error));
+		const offHost = hostedTurnTargetRefusal(agentId, process.env);
+		if (offHost) fail(offHost, { code: TARGET_OFF_HOST_CODE });
+		else fail(error instanceof Error ? error.message : String(error));
 		return;
 	}
+	// A hosted agent answers on its host, so the question goes there, as it does for `peer:agent`.
+	let hostRoute: PeerTarget | undefined;
+	try {
+		hostRoute = liftedPeerTarget(getSessionById(targetSessionId));
+	} catch (error) {
+		if (!(error instanceof PeerResolveError)) throw error;
+		fail(error.message, { code: peerErrorCode(error.code) }, error.exitCode);
+		return;
+	}
+	if (hostRoute) return askOnPeer(hostRoute);
 
 	const caller = readCallerIdentity(process.env);
 	let fromSessionId: string | undefined;
@@ -99,7 +230,9 @@ export async function ask(agentId: string, question: string, options: AskOptions
 	} else {
 		fromSessionId = caller?.agentId;
 	}
-	if (fromSessionId && fromSessionId === targetSessionId) {
+	// A side question forks a tab and never writes to it, so an agent asking
+	// about its own conversation is fine; a consult of itself would deadlock.
+	if (!sideQuestion && fromSessionId && fromSessionId === targetSessionId) {
 		fail('an agent cannot consult itself');
 		return;
 	}
@@ -107,19 +240,11 @@ export async function ask(agentId: string, question: string, options: AskOptions
 	// `--from` naming some other agent must not borrow this shell's tab.
 	const fromTabId = caller?.tabId && fromSessionId === caller.agentId ? caller.tabId : undefined;
 
-	let seconds = DEFAULT_TIMEOUT_SECONDS;
-	if (options.timeout !== undefined) {
-		seconds = Number(options.timeout);
-		if (
-			!Number.isFinite(seconds) ||
-			seconds < MIN_TIMEOUT_SECONDS ||
-			seconds > MAX_TIMEOUT_SECONDS
-		) {
-			fail(`--timeout must be between ${MIN_TIMEOUT_SECONDS} and ${MAX_TIMEOUT_SECONDS} seconds`);
-			return;
-		}
+	const timeoutMs = parseTimeoutMs(options.timeout);
+	if (timeoutMs === null) {
+		fail(timeoutError);
+		return;
 	}
-	const timeoutMs = Math.round(seconds * 1000);
 
 	// The consult budget, checked last so an ask that was never going to start
 	// spends nothing. An ask from an agent's shell is a consult made while
@@ -132,22 +257,61 @@ export async function ask(agentId: string, question: string, options: AskOptions
 	// delegates is counted against the same budget (see admitConsult).
 	const admission = admitCliConsult();
 	if (!admission.allowed) {
-		fail(admission.message, admission.code);
+		fail(admission.message, { code: admission.code });
 		return;
 	}
 
+	await consult(
+		withMaestroClient,
+		targetSessionId,
+		question,
+		{ fromSessionId, ...(fromTabId ? { fromTabId } : {}), consultChain: admission.chain },
+		timeoutMs,
+		options,
+		fail
+	);
+}
+
+/** `--timeout` in ms, the default when absent, or null when it is out of bounds. */
+function parseTimeoutMs(timeout: string | undefined): number | null {
+	if (timeout === undefined) return DEFAULT_TIMEOUT_SECONDS * 1000;
+	const seconds = Number(timeout);
+	if (!Number.isFinite(seconds) || seconds < MIN_TIMEOUT_SECONDS || seconds > MAX_TIMEOUT_SECONDS) {
+		return null;
+	}
+	return Math.round(seconds * 1000);
+}
+
+/** Runs one bridge call: the local desktop's, or a peer host's (`withBridge`). */
+type BridgeRunner = <T>(action: (client: MaestroClient) => Promise<T>) => Promise<T>;
+
+/**
+ * Send `cross_agent_ask` through `run` and print the reply. One body for the local desktop and a
+ * peer's host, which answers the same message with the same fields. `extra` is merged into the
+ * JSON (a peer's name).
+ */
+async function consult(
+	run: BridgeRunner,
+	targetSessionId: string,
+	question: string,
+	fromFields: Record<string, unknown>,
+	timeoutMs: number,
+	options: AskOptions,
+	fail: (message: string) => void,
+	extra: Record<string, unknown> = {}
+): Promise<void> {
 	try {
-		const result = await withMaestroClient(async (client) =>
+		const result = await run(async (client) =>
 			client.sendCommand<AskResponse>(
 				{
 					type: 'cross_agent_ask',
 					sessionId: targetSessionId,
 					question,
-					fromSessionId,
-					...(fromTabId ? { fromTabId } : {}),
+					...fromFields,
 					withContext: options.withContext === true,
+					...(options.btw === true ? { sideQuestion: true } : {}),
+					...(options.tab ? { targetTabId: options.tab } : {}),
 					timeoutMs,
-					consultChain: admission.chain,
 				},
 				'cross_agent_ask_result',
 				timeoutMs + CLIENT_TIMEOUT_GRACE_MS
@@ -164,6 +328,7 @@ export async function ask(agentId: string, question: string, options: AskOptions
 					agentId: targetSessionId,
 					agentName: result.targetAgentName,
 					tabId: result.targetTabId,
+					...extra,
 				})
 			);
 			if (!result.success) exitWith(ExitCode.GeneralError);
@@ -186,6 +351,8 @@ export async function ask(agentId: string, question: string, options: AskOptions
 			console.error(`Note: ${result.targetAgentName ?? 'The agent'} answered with nothing`);
 		}
 	} catch (error) {
+		// A peer that could not be attached is reported by the caller, with its code and exit code.
+		if (error instanceof PeerResolveError) throw error;
 		exitIfMaestroNotRunning(error, { json: options.json });
 		fail(error instanceof Error ? error.message : String(error));
 	}

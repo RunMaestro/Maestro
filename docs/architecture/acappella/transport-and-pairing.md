@@ -128,6 +128,23 @@ The QR payload carries the host candidates, the port, the server token, the pair
 fingerprint derived from the server token. The fingerprint is shown on both screens so a user can
 compare four characters and notice a man in the middle.
 
+### The web interface registers itself (`owner-pair`)
+
+The web interface's microphone button makes the browser a device (`src/web-desktop/browser-voice.ts`
+replaces the session methods of `window.maestro.voice` with ones that drive the reference client).
+It does not claim a code. It sends `owner-pair` with its name and platform, gets `pair-approved`
+back on the same socket, and authenticates like any device; the credential lives in
+`localStorage`. A stale one (forgotten or revoked on the desktop) makes `auth` fail, and the client
+registers again on that socket.
+
+This is not a weaker door than `pair-claim`. A socket only reaches the signaling service after
+clearing the server token, and Web Login when it is on, and such a socket can already invoke the
+owner's whole bridge, which is strictly more than a device is ever granted. The QR payload hands a
+phone that same token, so the approval sheet was never what stood between a token holder and the
+agents: it names a device for a person. The web server marks every admitted socket an owner except
+`maestro-cli`'s, which keeps "pairing needs a person at the desktop" true for the command line. One
+`owner-pair` per socket, so a reconnect loop cannot fill `devices.json`.
+
 ### Discovery
 
 The desktop advertises `_maestro._tcp` over Bonjour so a device on the same network finds it

@@ -36,13 +36,17 @@ import {
 	formatHourOfDay,
 	formatNumber,
 } from '../../../shared/formatters';
-import { MetricCard } from './MetricCard';
+import { MetricCard } from './SummaryCards';
 import { PercentilesCard } from './PercentilesCard';
 import { chunkIntoEqualGroups, computeAxisLabelIndices, PHONE_AXIS_LABELS } from './chartUtils';
-import { formatHourShort } from './tasksByHourUtils';
-import { parseYmd } from './delegationTrendUtils';
+import { parseLocalYmd } from '../../../shared/localDay';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
-import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import {
+	ChartCard,
+	VerticalBarChart,
+	type VerticalBarAxisTick,
+	type VerticalBarItem,
+} from './primitives';
 
 interface PromptCadenceStatsProps {
 	cadence: PromptCadence;
@@ -74,7 +78,9 @@ function formatRate(value: number): string {
 }
 
 function shortDay(ymd: string): string {
-	return parseYmd(ymd)?.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) ?? ymd;
+	return (
+		parseLocalYmd(ymd)?.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) ?? ymd
+	);
 }
 
 function bucketLabel(bucket: PromptBucket): string {
@@ -177,14 +183,13 @@ const MiniBars = memo(function MiniBars({
 	);
 });
 
-const HOUR_LABELS = Array.from({ length: 24 }, (_, hour) => formatHourShort(hour));
+const HOUR_LABELS = Array.from({ length: 24 }, (_, hour) => formatHourOfDay(hour));
 const HOUR_AXIS = new Set([0, 6, 12, 18, 23]);
 
 export const PromptCadenceStats = memo(function PromptCadenceStats({
 	cadence,
 	theme,
 }: PromptCadenceStatsProps) {
-	const [hovered, setHovered] = useState<number | null>(null);
 	const phone = usePhoneLayout();
 
 	const buckets = useMemo(() => buildBuckets(cadence.days), [cadence.days]);
@@ -192,9 +197,24 @@ export const PromptCadenceStats = memo(function PromptCadenceStats({
 		() => buckets.reduce((max, b) => Math.max(max, b.perDay, b.rolling), cadence.avgPerDay),
 		[buckets, cadence.avgPerDay]
 	);
-	const labelIndices = useMemo(
-		() => computeAxisLabelIndices(buckets.length, phone ? PHONE_AXIS_LABELS : undefined),
-		[buckets.length, phone]
+	const axisTicks = useMemo<VerticalBarAxisTick[]>(() => {
+		const indices = computeAxisLabelIndices(buckets.length, phone ? PHONE_AXIS_LABELS : undefined);
+		const ticks: VerticalBarAxisTick[] = [];
+		buckets.forEach((bucket, index) => {
+			if (indices.has(index)) {
+				ticks.push({ index, label: shortDay(bucket.date) });
+			}
+		});
+		return ticks;
+	}, [buckets, phone]);
+	const barItems = useMemo<VerticalBarItem[]>(
+		() =>
+			buckets.map((bucket) => ({
+				key: bucket.date,
+				segments: [{ value: bucket.perDay, color: theme.colors.accent }],
+				testId: 'prompt-cadence-bar',
+			})),
+		[buckets, theme.colors.accent]
 	);
 	const grouped = buckets.some((b) => b.days > 1);
 	const heightPct = (value: number) => (maxValue > 0 ? (value / maxValue) * 100 : 0);
@@ -202,7 +222,6 @@ export const PromptCadenceStats = memo(function PromptCadenceStats({
 	const rollingPoints = buckets
 		.map((b, i) => `${((i + 0.5) / buckets.length) * 100},${100 - heightPct(b.rolling)}`)
 		.join(' ');
-	const hoveredBucket = hovered !== null ? buckets[hovered] : null;
 
 	const heading = (
 		<h3
@@ -281,9 +300,9 @@ export const PromptCadenceStats = memo(function PromptCadenceStats({
 				/>
 				<MetricCard
 					icon={<Flame className="w-4 h-4" />}
-					label="Current Streak"
+					label="Streak in Range"
 					value={`${cadence.currentStreak} ${cadence.currentStreak === 1 ? 'day' : 'days'}`}
-					subValue={`longest ${cadence.longestStreak} ${cadence.longestStreak === 1 ? 'day' : 'days'}`}
+					subValue={`longest in range ${cadence.longestStreak} ${cadence.longestStreak === 1 ? 'day' : 'days'}`}
 					theme={theme}
 					testId="prompt-streak"
 				/>
@@ -318,17 +337,12 @@ export const PromptCadenceStats = memo(function PromptCadenceStats({
 			</div>
 
 			{!singleDay && (
-				<div
-					className="p-4 rounded-lg mb-4"
-					style={{ backgroundColor: theme.colors.bgMain }}
-					data-testid="prompt-cadence-chart"
-					role="figure"
-					aria-label="Prompts per day"
-				>
-					<div className="flex items-baseline justify-between gap-3 mb-3">
-						<h4 className="text-xs font-medium" style={{ color: theme.colors.textDim }}>
-							Prompts per Day{grouped ? ' (averaged per bar)' : ''}
-						</h4>
+				<ChartCard
+					theme={theme}
+					title={`Prompts per Day${grouped ? ' (averaged per bar)' : ''}`}
+					headingLevel="h4"
+					headerClassName="flex items-baseline justify-between gap-3 mb-3"
+					headerRight={
 						<div
 							className="flex items-center gap-3 text-2xs"
 							style={{ color: theme.colors.textDim }}
@@ -345,59 +359,25 @@ export const PromptCadenceStats = memo(function PromptCadenceStats({
 								7-day rolling
 							</span>
 						</div>
-					</div>
-
-					<div className="relative">
-						{hoveredBucket && (
-							<div
-								className="absolute z-10 px-3 py-2 rounded text-xs whitespace-nowrap pointer-events-none"
-								style={{
-									left: `${((hovered! + 0.5) / buckets.length) * 100}%`,
-									bottom: '100%',
-									transform: 'translateX(-50%)',
-									marginBottom: '8px',
-									...elevatedSurfaceStyle(theme),
-									color: theme.colors.textMain,
-								}}
-							>
-								<div className="font-medium mb-1">{bucketLabel(hoveredBucket)}</div>
-								<div className="flex flex-col gap-0.5" style={{ color: theme.colors.textDim }}>
-									<span>
-										{formatNumber(hoveredBucket.total)}{' '}
-										{hoveredBucket.total === 1 ? 'prompt' : 'prompts'}
-										{hoveredBucket.days > 1 ? ` (${formatRate(hoveredBucket.perDay)} / day)` : ''}
-									</span>
-									<span>7-day average {formatRate(hoveredBucket.rolling)}</span>
-								</div>
-							</div>
-						)}
-
-						<div className="relative" style={{ height: CHART_HEIGHT }}>
-							<div
-								className="absolute inset-0 flex items-end gap-0.5"
-								role="img"
-								aria-label="Prompts per day bars"
-							>
-								{buckets.map((bucket, index) => (
-									<div
-										key={bucket.date}
-										className="flex-1 h-full flex flex-col justify-end"
-										onMouseEnter={() => setHovered(index)}
-										onMouseLeave={() => setHovered(null)}
-										data-testid="prompt-cadence-bar"
-									>
-										<div
-											className="w-full rounded-t"
-											style={{
-												height: `${bucket.perDay > 0 ? Math.max(heightPct(bucket.perDay), 1.5) : 0}%`,
-												backgroundColor: theme.colors.accent,
-												opacity: hovered === null || hovered === index ? 0.85 : 0.45,
-												transition: 'opacity 150ms ease',
-											}}
-										/>
-									</div>
-								))}
-							</div>
+					}
+					className="p-4 rounded-lg mb-4"
+					testId="prompt-cadence-chart"
+					role="figure"
+					ariaLabel="Prompts per day"
+				>
+					<VerticalBarChart
+						items={barItems}
+						theme={theme}
+						ariaLabel="Prompts per day bars"
+						maxValue={maxValue}
+						height={CHART_HEIGHT}
+						minBarPct={1.5}
+						inactiveOpacity={0.85}
+						dimOthersOpacity={0.45}
+						axisTicks={axisTicks}
+						axisClassName="mt-2 text-2xs"
+						tooltipTestId="prompt-cadence-tooltip"
+						overlay={
 							<svg
 								className="absolute inset-0 w-full h-full pointer-events-none"
 								viewBox="0 0 100 100"
@@ -425,35 +405,25 @@ export const PromptCadenceStats = memo(function PromptCadenceStats({
 									/>
 								)}
 							</svg>
-						</div>
-
-						<div
-							className="relative mt-2 h-4 text-2xs"
-							style={{ color: theme.colors.textDim }}
-							aria-hidden="true"
-						>
-							{buckets.map((bucket, index) =>
-								labelIndices.has(index) ? (
-									<span
-										key={bucket.date}
-										className="absolute top-0 whitespace-nowrap"
-										style={{
-											left: `${((index + 0.5) / buckets.length) * 100}%`,
-											transform:
-												index === 0
-													? 'translateX(0)'
-													: index === buckets.length - 1
-														? 'translateX(-100%)'
-														: 'translateX(-50%)',
-										}}
-									>
-										{shortDay(bucket.date)}
-									</span>
-								) : null
-							)}
-						</div>
-					</div>
-				</div>
+						}
+						renderTooltip={(idx) => {
+							const hoveredBucket = buckets[idx];
+							return (
+								<>
+									<div className="font-medium mb-1">{bucketLabel(hoveredBucket)}</div>
+									<div className="flex flex-col gap-0.5" style={{ color: theme.colors.textDim }}>
+										<span>
+											{formatNumber(hoveredBucket.total)}{' '}
+											{hoveredBucket.total === 1 ? 'prompt' : 'prompts'}
+											{hoveredBucket.days > 1 ? ` (${formatRate(hoveredBucket.perDay)} / day)` : ''}
+										</span>
+										<span>7-day average {formatRate(hoveredBucket.rolling)}</span>
+									</div>
+								</>
+							);
+						}}
+					/>
+				</ChartCard>
 			)}
 
 			<div className="grid grid-cols-1 lg:grid-cols-2 gap-3 mb-4">

@@ -20,11 +20,11 @@ import {
 	useDirectoryAgentConfig,
 	useDirectoryAnnouncements,
 	useDirectoryKeyboard,
-	useDirectorySshRemoteHost,
 	useDirectoryValidation,
 	useSkipPlaybookLaunch,
 } from './hooks';
 import type { DirectorySelectionScreenProps } from './types';
+import { peerGrantAccessMap } from '../../../../../shared/peerAgents';
 import { getWizardYoloFlag } from './utils/yoloFlag';
 
 export function DirectorySelectionScreen({
@@ -38,12 +38,12 @@ export function DirectorySelectionScreen({
 		setDirectoryPath,
 		setAdditionalDirectories,
 		setPeerAgents,
-		setGroupPeerAccess,
-		setWorktreePeerAccess,
+		setPeerGrant,
 		setIsGitRepo,
 		setDirectoryError,
 		setHasExistingAutoRunDocs,
 		setExistingDocsChoice,
+		setCrewCompatible,
 		nextStep,
 		previousStep,
 		canProceedToNext,
@@ -59,10 +59,14 @@ export function DirectorySelectionScreen({
 
 	const { announcement, announcementKey, announce } = useDirectoryAnnouncements();
 	const agentConfig = useDirectoryAgentConfig(state.selectedAgent);
-	const sshRemoteHost = useDirectorySshRemoteHost(state.sessionSshRemoteConfig);
 	// The wizard creates its agent in no group, so no group id: the section
 	// draws the group grant disabled and says why.
 	const peerFleet = usePeerFleet(undefined);
+	// Where Browse looks, for both path rows: this machine, the chosen SSH remote, or `null` while
+	// SSH is chosen and no remote is picked yet (`pickDirectory()`).
+	const pickerRemoteId = state.sessionSshRemoteConfig?.enabled
+		? (state.sessionSshRemoteConfig.remoteId ?? null)
+		: undefined;
 
 	const focusInput = useCallback(() => {
 		inputRef.current?.focus();
@@ -96,6 +100,7 @@ export function DirectorySelectionScreen({
 		setExistingDocsChoice,
 		setInitRepoError,
 		getSshRemoteId: validation.getSshRemoteId,
+		pickerRemoteId,
 		validateDirectory: validation.validateDirectory,
 		focusInput,
 		focusContinue,
@@ -142,7 +147,6 @@ export function DirectorySelectionScreen({
 
 	const isValid = canProceedToNext();
 	const showContinue = state.directoryPath.trim() !== '';
-	const isRemoteSession = !!state.sessionSshRemoteConfig?.enabled;
 
 	return (
 		<div
@@ -171,8 +175,6 @@ export function DirectorySelectionScreen({
 						theme={theme}
 						directoryPath={state.directoryPath}
 						directoryError={state.directoryError}
-						isRemoteSession={isRemoteSession}
-						sshRemoteHost={sshRemoteHost}
 						isBrowsing={actions.isBrowsing}
 						inputRef={inputRef}
 						browseButtonRef={browseButtonRef}
@@ -197,7 +199,7 @@ export function DirectorySelectionScreen({
 							theme={theme}
 							directories={state.additionalDirectories}
 							onChange={setAdditionalDirectories}
-							disableBrowse={isRemoteSession}
+							sshRemoteId={pickerRemoteId}
 							nativelyEnforced={!!agentConfig?.capabilities?.supportsAdditionalDirectories}
 						/>
 					</div>
@@ -209,10 +211,8 @@ export function DirectorySelectionScreen({
 							theme={theme}
 							peers={state.peerAgents}
 							onChange={setPeerAgents}
-							groupAccess={state.groupPeerAccess}
-							onGroupAccessChange={setGroupPeerAccess}
-							worktreeAccess={state.worktreePeerAccess}
-							onWorktreeAccessChange={setWorktreePeerAccess}
+							grants={peerGrantAccessMap(state)}
+							onGrantChange={setPeerGrant}
 							{...peerFleet}
 						/>
 					</div>
@@ -236,6 +236,8 @@ export function DirectorySelectionScreen({
 				isSkipping={skipPlaybook.isSkipping}
 				skipError={skipPlaybook.skipError}
 				onSkip={skipPlaybook.handleSkipPlaybook}
+				crewCompatible={Boolean(state.crewCompatible)}
+				onToggleCrewCompatible={setCrewCompatible}
 			/>
 
 			<div className="flex-1" />

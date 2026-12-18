@@ -14,13 +14,14 @@ This is not a demo. It exists for two reasons:
 
 ## Layout
 
-| File         | What it is                                                                                      |
-| ------------ | ----------------------------------------------------------------------------------------------- |
-| `client.ts`  | The whole protocol, with **no DOM in it**. Socket, peer, microphone, clock, and store injected. |
-| `main.ts`    | The browser adapters: WebSocket, `RTCPeerConnection`, `getUserMedia`, meter, playback, gesture. |
-| `ui.ts`      | Plain-DOM rendering: project wheel, status strip, transcript.                                   |
-| `index.html` | The page. A second Rollup input in the web-desktop bundle.                                      |
-| `styles.css` | No framework, no theme system.                                                                  |
+| File                  | What it is                                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `client.ts`           | The whole protocol, with **no DOM in it**. Socket, peer, microphone, clock, and store injected.                                                                     |
+| `browser-adapters.ts` | The browser seams: WebSocket, `getUserMedia`, the level meter, the `localStorage` pairing store. Shared with the web interface's own voice (`../browser-voice.ts`). |
+| `main.ts`             | The page: wires the adapters, playback, and the push-to-talk gesture to the form and the UI.                                                                        |
+| `ui.ts`               | Plain-DOM rendering: project wheel, status strip, transcript.                                                                                                       |
+| `index.html`          | The page. A second Rollup input in the web-desktop bundle.                                                                                                          |
+| `styles.css`          | No framework, no theme system.                                                                                                                                      |
 
 The split is the point. `client.ts` is DOM-free so the conformance suite at
 `src/__tests__/acappella/conformance/` can drive it against fakes, and so the parts a phone has to

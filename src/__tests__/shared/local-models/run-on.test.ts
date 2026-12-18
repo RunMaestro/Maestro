@@ -22,6 +22,8 @@ import {
 	RUN_ON_PLACEHOLDER_KEY,
 	agentRunOnSupport,
 	formatRunOnSpec,
+	RUN_ON_CONTEXT_PRESETS,
+	runOnContextChoices,
 	runOnContextProblem,
 	runOnOutputTokens,
 	runOnPillLabel,
@@ -34,6 +36,7 @@ import {
 	RUN_ON_GATEWAY_SKIPPED_REASON,
 	runOnDefaultContextTokens,
 	runOnGatewayEditProblem,
+	runOnArgPathProblem,
 	runOnHarnessMode,
 	runOnTargetLabel,
 	runOnUnavailable,
@@ -498,6 +501,60 @@ describe('resolveRunOnLaunch: Codex', () => {
 
 		expect(resolution.args).toContain('model_context_window=131072');
 	});
+
+	it('declares that Codex needs a model catalog', () => {
+		const support = agentRunOnSupport('codex');
+		expect(support.supported && support.modelCatalog).toBe('codex');
+	});
+
+	it('hands Codex the model catalog as a TOML literal, after the context window', () => {
+		const resolution = injected({
+			toolType: 'codex',
+			target,
+			endpoint: server,
+			modelCatalogPath: '/tmp/maestro-run-on/codex-0123456789abcdef.json',
+		});
+
+		expect(resolution.args.slice(-4)).toEqual([
+			'-c',
+			`model_context_window=${RUN_ON_DEFAULT_CONTEXT_TOKENS}`,
+			'-c',
+			"model_catalog_json='/tmp/maestro-run-on/codex-0123456789abcdef.json'",
+		]);
+	});
+
+	it('names no catalog when the launch has none, so Codex runs on its own fallback', () => {
+		const resolution = injected({ toolType: 'codex', target, endpoint: server });
+
+		expect(resolution.args.join(' ')).not.toContain('model_catalog_json');
+	});
+
+	it('gives no other harness a catalog argument', () => {
+		for (const toolType of MEASURED.filter((id) => id !== 'codex')) {
+			const resolution = injected({ toolType, modelCatalogPath: '/tmp/catalog.json' });
+			expect([...resolution.args, ...resolution.subcommandArgs].join(' ')).not.toContain('catalog');
+		}
+	});
+});
+
+describe('runOnArgPathProblem', () => {
+	it.each([
+		'/var/folders/c3/T/maestro-run-on/codex-0123456789abcdef.json',
+		'C:\\Users\\pedram\\AppData\\Local\\Temp\\maestro-run-on\\codex-0123.json',
+		'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\maestro-run-on\\codex-0123.json',
+	])('passes %s', (filePath) => {
+		expect(runOnArgPathProblem(filePath)).toBeNull();
+	});
+
+	it.each([
+		'C:\\Users\\Jane Doe\\AppData\\Local\\Temp\\codex.json',
+		"/tmp/it's/codex.json",
+		'/tmp/"quoted"/codex.json',
+		'/tmp/$HOME/codex.json',
+		'~/codex.json',
+	])('refuses %s, which a shell or a TOML literal would change', (filePath) => {
+		expect(runOnArgPathProblem(filePath)).toMatch(/shell/);
+	});
 });
 
 describe('resolveRunOnLaunch: arguments a shell cannot change', () => {
@@ -724,7 +781,7 @@ describe('resolveRunOnLaunch: refusals', () => {
 
 			expect(resolution.code).toBe('run-on-unsupported-provider');
 			expect(resolution.message).toContain('qwen3:latest on Ollama');
-			expect(resolution.message).toContain('Set Run on to Provider');
+			expect(resolution.message).toContain('Set the model source to Provider');
 		}
 	);
 
@@ -740,7 +797,7 @@ describe('resolveRunOnLaunch: refusals', () => {
 		const resolution = refused({ target: target as unknown as RunOnTarget });
 
 		expect(resolution.code).toBe('run-on-invalid-target');
-		expect(resolution.message).toContain('set Run on to Provider');
+		expect(resolution.message).toContain('set the model source to Provider');
 	});
 
 	it.each<[string, LocalModelEndpoint | null | undefined]>([
@@ -838,7 +895,7 @@ describe('runOnUnavailable', () => {
 		expect(refusal).toMatchObject({ kind: 'refused', code });
 		expect(refusal.message).toContain('This agent is set to run on qwen3:latest on Ollama, but ');
 		expect(refusal.message).toContain(expected);
-		expect(refusal.message).toContain('set Run on to Provider');
+		expect(refusal.message).toContain('set the model source to Provider');
 	});
 
 	it('names the Maestro model server and what it said when it cannot serve the model', () => {
@@ -851,7 +908,7 @@ describe('runOnUnavailable', () => {
 
 		expect(refusal.code).toBe('run-on-server-failed');
 		expect(refusal.message).toBe(
-			'This agent is set to run on gpt-oss 20B (MXFP4) on Maestro model server, but the Maestro model server could not serve it (The llama-server engine is not installed). Fix the source, or set Run on to Provider.'
+			'This agent is set to run on gpt-oss 20B (MXFP4) on Maestro model server, but the Maestro model server could not serve it (The llama-server engine is not installed). Fix the source, or set the model source to Provider.'
 		);
 	});
 });
@@ -935,6 +992,61 @@ describe('runOnDefaultContextTokens', () => {
 			runOnDefaultContextTokens({ endpointId: MODEL_SERVER_ENDPOINT_ID, model: 'not-a-model' })
 		).toBe(RUN_ON_DEFAULT_CONTEXT_TOKENS);
 	});
+
+	it('starts a model on another source at the context its source reports', () => {
+		expect(runOnDefaultContextTokens(QWEN, 1_048_576)).toBe(1_048_576);
+		// Never under the agent minimum, whatever the source says.
+		expect(runOnDefaultContextTokens(QWEN, 8192)).toBe(RUN_ON_MIN_CONTEXT_TOKENS);
+	});
+
+	it("keeps the catalog's context on the Maestro model server over a reported one", () => {
+		const catalog = getLocalModel(GPT_OSS_20B_ID)?.defaultContext ?? RUN_ON_DEFAULT_CONTEXT_TOKENS;
+
+		expect(
+			runOnDefaultContextTokens(
+				{ endpointId: MODEL_SERVER_ENDPOINT_ID, model: GPT_OSS_20B_ID },
+				1_048_576
+			)
+		).toBe(Math.max(catalog, RUN_ON_MIN_CONTEXT_TOKENS));
+	});
+});
+
+describe('runOnContextChoices', () => {
+	it('offers every preset, smallest first, with the minimum named, when nothing says how much the model holds', () => {
+		const choices = runOnContextChoices();
+
+		expect(choices.map((choice) => choice.tokens)).toEqual([...RUN_ON_CONTEXT_PRESETS]);
+		expect(choices[0].label).toBe('40K (40,960), minimum');
+		expect(choices.map((choice) => choice.label)).toContain('128K (131,072)');
+		expect(choices.at(-1)?.label).toBe('1M (1,048,576)');
+	});
+
+	it('names a maximum that is a preset', () => {
+		const choices = runOnContextChoices(1_048_576);
+
+		expect(choices.at(-1)).toEqual({ tokens: 1_048_576, label: '1M (1,048,576), model maximum' });
+	});
+
+	it('drops presets past the maximum and adds the maximum itself', () => {
+		expect(runOnContextChoices(160_000).map((choice) => choice.label)).toEqual([
+			'40K (40,960), minimum',
+			'64K (65,536)',
+			'128K (131,072)',
+			'160K (160,000), model maximum',
+		]);
+	});
+
+	it('offers only the minimum for a model that holds less than a harness needs', () => {
+		expect(runOnContextChoices(8192)).toEqual([
+			{ tokens: RUN_ON_MIN_CONTEXT_TOKENS, label: '40K (40,960), minimum' },
+		]);
+	});
+
+	it('names a maximum that is the minimum both ways', () => {
+		expect(runOnContextChoices(RUN_ON_MIN_CONTEXT_TOKENS)).toEqual([
+			{ tokens: RUN_ON_MIN_CONTEXT_TOKENS, label: '40K (40,960), minimum, model maximum' },
+		]);
+	});
 });
 
 describe('parseRunOnEdit', () => {
@@ -956,7 +1068,7 @@ describe('parseRunOnEdit', () => {
 	it("refuses a malformed target with the parser's own reason", () => {
 		const edit = parseRunOnEdit('claude-code', { type: 'source', endpointId: OLLAMA.id });
 
-		expect(edit).toEqual({ ok: false, error: 'A Run on target names a model.' });
+		expect(edit).toEqual({ ok: false, error: 'A model source names a model.' });
 	});
 
 	it('refuses a context under the agent minimum', () => {

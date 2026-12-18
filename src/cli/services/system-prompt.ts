@@ -9,6 +9,7 @@
 
 import type { SessionInfo } from '../../shared/types';
 import { resolvePeerRosterForPrompt, type PeerRosterInput } from '../../shared/peerAgents';
+import { groupLedBy, type PeerRosterGroup } from '../../shared/groupLead';
 import {
 	MAX_CONSULTATIONS_PER_TURN_SETTING,
 	normalizeMaxConsultationsPerTurn,
@@ -32,7 +33,9 @@ import { getCliPrompt } from './prompt-loader';
 import { readSystemOneAccessFromDesktop, type SystemOneAccessReader } from './system-one-access';
 import {
 	getConfigDirectory,
+	readGroups,
 	readSessions,
+	getJourneyFilePath,
 	readSettingValue,
 	resolveSessionHistoryFilePath,
 } from './storage';
@@ -67,6 +70,8 @@ async function loadSection(promptId: string): Promise<string | undefined> {
 }
 
 export interface PrepareMaestroSystemPromptCliOptions {
+	/** Already observed Git facts. Desktop read-only callers use bounded async probes. */
+	gitInfo?: { isRepo: boolean; branch?: string };
 	/**
 	 * How to learn whether a System One request from the agent would be
 	 * answered. The CLI asks the desktop app over the WS bridge (the default). A
@@ -82,6 +87,11 @@ export interface PrepareMaestroSystemPromptCliOptions {
 	 * Called only when the agent has a peer grant.
 	 */
 	readAgents?: () => readonly PeerRosterInput[];
+	/**
+	 * How to read every group, for the Group Lead parts of the roster. Defaults
+	 * to the groups file, the way `readAgents` defaults to the sessions file.
+	 */
+	readGroups?: () => readonly PeerRosterGroup[];
 	/**
 	 * The place the spawned turn takes in a consult chain (the chain
 	 * `admitCliConsult()` returned for a `send`). The Peer Agents block then
@@ -125,14 +135,19 @@ export async function prepareMaestroSystemPromptCli(
 		throw err;
 	}
 
-	const sessionIsGitRepo = isGitRepo(session.cwd);
-	const gitBranch = sessionIsGitRepo ? getGitBranch(session.cwd) : undefined;
+	const sessionIsGitRepo = options.gitInfo?.isRepo ?? isGitRepo(session.cwd);
+	const gitBranch = sessionIsGitRepo
+		? options.gitInfo
+			? options.gitInfo.branch
+			: getGitBranch(session.cwd)
+		: undefined;
 
 	// Skip the history-file pointer for SSH sessions - the path is local to the
 	// Maestro app's machine, not the remote where the agent will actually run.
 	// The Computer History store is local for the same reason.
 	const isSsh = !!session.sessionSshRemoteConfig?.enabled;
 	const historyFilePath = isSsh ? undefined : resolveSessionHistoryFilePath(session.id);
+	const journeyFilePath = isSsh ? undefined : getJourneyFilePath(session.id);
 
 	const conductorProfileSetting = readSettingValue('conductorProfile');
 	const conductorProfile =
@@ -167,7 +182,14 @@ export async function prepareMaestroSystemPromptCli(
 
 	// {{PEER_AGENTS}}: the same call the desktop builders make, so a headless
 	// run and a desktop tab of one agent are told about the same peers.
-	const peerRoster = resolvePeerRosterForPrompt(session, options.readAgents ?? readSessions);
+	const readGroupList = options.readGroups ?? readGroups;
+	const peerRoster = resolvePeerRosterForPrompt(
+		session,
+		options.readAgents ?? readSessions,
+		readGroupList
+	);
+	// Only an agent in a group can lead one, so the groups are read only then.
+	const peerLeadsGroup = session.groupId ? groupLedBy(session, readGroupList())?.name : undefined;
 	// The budget sentence of that block: only for an agent that has peers, and
 	// only when the caller named the chain this spawn is in.
 	const consultBudget =
@@ -200,11 +222,13 @@ export async function prepareMaestroSystemPromptCli(
 			gitBranch,
 			groupId: session.groupId,
 			historyFilePath,
+			journeyFilePath,
 			conductorProfile,
 			computerHistoryDir: isSsh ? undefined : computerHistoryDir(getConfigDirectory()),
 			maestroRunPath,
 			peerRoster,
 			consultBudget,
+			peerLeadsGroup,
 			...coreSystemPromptContext(core),
 		},
 		roleSections,

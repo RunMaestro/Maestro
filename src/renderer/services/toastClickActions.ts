@@ -1,4 +1,3 @@
-import { useModalStore } from '../stores/modalStore';
 /**
  * toastClickActions - the single place that turns a toast's data-driven
  * `clickAction` into navigation.
@@ -18,6 +17,8 @@ import { useModalStore } from '../stores/modalStore';
 import type { ToastClickAction } from '../../shared/toastClickAction';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
+import { useModalStore } from '../stores/modalStore';
+import { useSettingsStore } from '../stores/settingsStore';
 import { notifyToast, type Toast } from '../stores/notificationStore';
 import { resolveTerminalTab } from '../utils/terminalTabHelpers';
 import { browserTabFocusFields, terminalTabFocusFields } from '../utils/tabFocusFields';
@@ -25,6 +26,7 @@ import { openUrl } from '../utils/openUrl';
 import { undoGroupDefaultsPublish } from './groupDefaultsPublish';
 import { openSketchInSession } from './sketchTabs';
 import { logger } from '../utils/logger';
+import { openAutoRunProgramme } from './autoRunProgramme';
 
 export interface ToastClickActionHandlers {
 	/**
@@ -196,6 +198,29 @@ export function dispatchToastClickAction(
 			// The service says what it restored, or that there is nothing left to
 			// undo, so this click never ends in silence either.
 			void undoGroupDefaultsPublish(action.publishId);
+			return true;
+
+		case 'open-surface': {
+			if (action.surface === 'cue') {
+				if (useSettingsStore.getState().encoreFeatures?.maestroCue !== true) {
+					return false;
+				}
+				const { openModal } = useModalStore.getState();
+				if (action.tab || action.escalationId) {
+					openModal('cueModal', {
+						initialTab: action.tab ?? 'safety',
+						escalationId: action.escalationId,
+					});
+				} else {
+					openModal('cueModal');
+				}
+				return true;
+			}
+			return false;
+		}
+
+		case 'open-autorun-programme':
+			void openAutoRunProgramme({ sessionId: action.sessionId, entryId: action.entryId });
 			return true;
 
 		default: {

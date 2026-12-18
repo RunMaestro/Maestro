@@ -62,9 +62,11 @@ Open the Cue modal to monitor and manage all automation activity.
 
 - Press `Cmd+K` / `Ctrl+K` and search for "Maestro Cue"
 
-The modal has eight tabs - **Dashboard**, **Scheduled Tasks**, **Pipeline Graph**, **Pipeline List**, **Activity Log**, **Backup**, **Bundles** (see [Cue Bundles](./maestro-cue-bundles)), and **Readiness** - plus a **Help** button and an **Enabled** master toggle in the header that starts and stops the engine globally.
+The modal has seven tabs - **Dashboard**, **Scheduled Tasks**, **Pipeline Graph**, **Pipeline List**, **Activity Log**, **Backup**, and **Safety** - plus a **Help** button, a safety pill, and an **Enabled** master toggle in the header that starts and stops the engine globally. Press `Cmd+Shift+[` / `Cmd+Shift+]` (`Ctrl+Shift+[` / `Ctrl+Shift+]`) to move to the previous or next tab. The modal opens on the tab you used last.
 
-**From an agent:** ask any Maestro agent to open it and it will run `maestro-cli open cue`, optionally on a tab (`maestro-cli open cue --tab scheduled`). See [Opening a surface from the CLI](./cli-reference#maestro-cli-open).
+**From an agent:** ask any Maestro agent to open it and it will run `maestro-cli open cue`, optionally on a tab (`maestro-cli open cue --tab scheduled`, `--tab safety`). See [Opening a surface from the CLI](./cli-reference#maestro-cli-open).
+
+The **Safety** tab shows runs that wait for your approval, quarantined GitHub and webhook items, the overrides in effect, and the limits Cue keeps to. Open it directly with `Opt+Cmd+Shift+S` (`Alt+Ctrl+Shift+S`). See [Cue Safety and Limits](./maestro-cue-safety).
 
 ## Dashboard
 
@@ -113,6 +115,8 @@ scope. The scope only changes what the canvas draws - it never edits a pipeline,
 and the narrowed view is read-only like All Pipelines.
 
 Below the sessions table, the **Active Runs** section lists subscriptions that are currently executing, with a **Stop** button for each.
+
+Only one Cue engine runs per data directory. When another Maestro window or a [standalone engine](./maestro-cue-server) already runs Cue on the same data directory, this window does not start a second engine. The Dashboard shows a banner with the reason, and the **Enabled** switch stays on. This window takes over on its own when the other process stops. `maestro-cli cue status` reports the same state (`running`, `stopped`, or `blocked` with the reason), and `maestro-cli cue list` prints the reason as a warning.
 
 ## Scheduled Tasks
 
@@ -221,12 +225,31 @@ Health is derived, not stored. The badge is one of:
 | ------------------- | -------------------------------------------------------------------------------- |
 | **Running**         | A run for this pipeline is in flight right now                                   |
 | **Needs attention** | The configuration is broken, or a node references an agent that no longer exists |
-| **Disabled**        | Every subscription behind this pipeline is switched off in `cue.yaml`            |
+| **Suspended**       | Every subscription behind this pipeline is switched off in `cue.yaml`            |
 | **Failing**         | The most recent finished run failed, timed out, or was stopped                   |
 | **Healthy**         | The most recent finished run completed                                           |
 | **No recent runs**  | Nothing for this pipeline in the recent activity window                          |
 
 "No recent runs" is deliberately not "never run" - the activity log is a bounded window, so a pipeline that ran successfully a long time ago lands here too.
+
+### Suspending and resuming pipelines
+
+Every row with subscriptions on disk carries a **Suspend** button. Suspending switches `enabled: false` onto every subscription of that pipeline, in every agent's `cue.yaml` it spans, without deleting anything. The badge turns **Suspended** and the button becomes **Resume**, which switches them all back on. A pipeline with some subscriptions already off still shows **Suspend**, and its tooltip says how many are still on.
+
+To suspend many at once, group the list with the **Flat / By agent / By group** control. **By agent** files each pipeline under the agent that owns it (the one whose `cue.yaml` declares most of its subscriptions); **By group** files it under that agent's Left Bar group, with ungrouped agents last. Each section header has **Suspend all** and **Resume all**. They act only on the rows the section shows, so with a search or a filter active, hidden pipelines are left alone.
+
+Resume turns every subscription back on, including one you had switched off by hand before the suspend. Use the per-subscription switch on the Dashboard (or `maestro-cli cue disable`) afterwards to put a single one back off.
+
+The same switch is on the CLI, so an agent can do it for you:
+
+```bash
+maestro-cli cue pipelines --group "SANS"          # owner, group, and state of each pipeline
+maestro-cli cue suspend --agent "Bench Lab"       # every pipeline Bench Lab owns
+maestro-cli cue suspend --group "SANS" --dry-run  # what would change, without writing
+maestro-cli cue resume "Daily Digest"             # one pipeline by name
+```
+
+The CLI writes the `cue.yaml` files directly, so it works with the app closed; the engine picks the change up when it next reads them.
 
 ### Searching, filtering, and sorting
 
@@ -289,12 +312,6 @@ Click any row - or use **Expand all** - to reveal the full event data: payload f
 
 For `file.changed` events the payload includes the path, filename, directory, extension, and change type. For GitHub triggers it includes the PR/issue number, title, author, URL, and body.
 
-## Readiness
-
-The Readiness tab answers one question: could Cue run your enabled subscriptions unattended right now? It checks every agent those subscriptions use (its provider binary, working directory, declared secrets, and SSH remote), every `cue.yaml`, webhook secrets, and `gh` plus a `repo:` on each GitHub trigger. It then shows **Ready**, or **Not ready** with every gap listed, each tagged with its kind and saying what to fix. Press **Refresh** after you fix something.
-
-It is the same report as `maestro-cli cue engine check` (see [Running Cue on a Server](./maestro-cue-server)), and `maestro-cli open cue --tab readiness` opens it.
-
 ## YAML Editor
 
 Click **Edit YAML** on any Dashboard row to open the inline editor. The left column offers **pattern templates** (Startup, Heartbeat, Scheduled, Reactive, Sequential Chain, PR Review, Issue Triage, Task Queue, and more) - click one to insert a pre-configured subscription block. An **AI Assist** panel below lets you describe what you want in plain English and have the agent edit the config for you.
@@ -321,20 +338,24 @@ Cue is configured via a `.maestro/cue.yaml` file placed inside the `.maestro/` d
 
 ## Event Types
 
-Cue supports eleven event types that trigger subscriptions:
+Cue supports fourteen event types that trigger subscriptions:
 
-| Event Type            | Trigger                             | Key Fields                        |
-| --------------------- | ----------------------------------- | --------------------------------- |
-| `app.startup`         | Maestro launches                    | -                                 |
-| `time.heartbeat`      | Periodic timer ("every N minutes")  | `interval_minutes`                |
-| `time.scheduled`      | Specific times and days of the week | `schedule_times`, `schedule_days` |
-| `file.changed`        | File created, modified, or deleted  | `watch` (glob pattern)            |
-| `agent.completed`     | Another agent finishes a task       | `source_session`                  |
-| `task.pending`        | Unchecked markdown tasks found      | `watch` (glob pattern)            |
-| `github.pull_request` | New PR opened on GitHub             | `repo` (optional)                 |
-| `github.issue`        | New issue opened on GitHub          | `repo` (optional)                 |
-| `github.label`        | A label lands on a PR or issue      | `gh_label_target`, `gh_labels`    |
-| `cli.trigger`         | Manual trigger via `maestro-cli`    | -                                 |
+| Event Type            | Trigger                                  | Key Fields                        |
+| --------------------- | ---------------------------------------- | --------------------------------- |
+| `app.startup`         | Maestro launches                         | -                                 |
+| `time.heartbeat`      | Periodic timer ("every N minutes")       | `interval_minutes`                |
+| `time.scheduled`      | Specific times and days of the week      | `schedule_times`, `schedule_days` |
+| `time.once`           | One moment, then the task deletes itself | `fire_at`                         |
+| `file.changed`        | File created, modified, or deleted       | `watch` (glob pattern)            |
+| `agent.completed`     | Another agent finishes a task            | `source_session`                  |
+| `task.pending`        | Unchecked markdown tasks found           | `watch` (glob pattern)            |
+| `github.pull_request` | New PR opened on GitHub                  | `repo` (optional)                 |
+| `github.issue`        | New issue opened on GitHub               | `repo` (optional)                 |
+| `github.label`        | A label lands on a PR or issue           | `gh_label_target`, `gh_labels`    |
+| `cli.trigger`         | Manual trigger via `maestro-cli`         | -                                 |
+| `presence.return`     | You come back to the machine             | `away_minutes`, `settle_minutes`  |
+| `presence.leave`      | You step away from the machine           | `away_minutes`                    |
+| `webhook.received`    | An HTTP POST reaches Cue's listener      | `webhook`                         |
 
 See [Event Types](./maestro-cue-events) for detailed documentation and examples for each type.
 
@@ -363,15 +384,18 @@ Cue supports sophisticated automation patterns beyond simple trigger-prompt pair
 - **[Payload filtering](./maestro-cue-advanced#filtering)** - Conditionally trigger based on event data (glob matching, comparisons, negation)
 - **[Agent chaining](./maestro-cue-advanced#agent-chaining)** - Build multi-step pipelines where each agent's output feeds the next
 - **[Concurrency control](./maestro-cue-advanced#concurrency-control)** - Limit simultaneous runs and queue overflow events
+- **[Safety and limits](./maestro-cue-safety)** - Presets, run and spend limits, approvals for risky settings, and prompt-injection screening
 
 See [Advanced Patterns](./maestro-cue-advanced) for full documentation.
 
 ## Keyboard Shortcuts
 
-| Shortcut             | Action         |
-| -------------------- | -------------- |
-| `Option+Q` / `Alt+Q` | Open Cue Modal |
-| `Esc`                | Close modal    |
+| Shortcut                                  | Action                                                            |
+| ----------------------------------------- | ----------------------------------------------------------------- |
+| `Option+Q` / `Alt+Q`                      | Open Cue Modal                                                    |
+| `Opt+Cmd+Shift+S` / `Alt+Ctrl+Shift+S`    | Open Cue Modal on the Safety tab                                  |
+| `Cmd+Shift+[` / `]`, `Ctrl+Shift+[` / `]` | Previous / next tab                                               |
+| `Esc`                                     | Clear the Activity Log or Safety History search, then close modal |
 
 ## History Integration
 
@@ -394,6 +418,7 @@ Filter by CUE entries in the History panel or in Director's Notes (when both Enc
 - **Start simple** - Begin with a single `file.changed` or `time.heartbeat` subscription before building complex chains
 - **Use the YAML editor** - The inline editor validates your config in real-time, catching errors before they reach the engine
 - **Check the Activity Log** - If a subscription isn't firing, the activity log shows failures with error details
+- **Check the Safety tab** - A run can wait for your approval, or a GitHub or webhook item can be quarantined. See [Cue Safety and Limits](./maestro-cue-safety)
 - **Prompt files vs inline** - For complex prompts, point the `prompt` field at a `.md` file instead of inlining YAML
 - **Hot reload** - The engine watches `.maestro/cue.yaml` for changes and reloads automatically - no need to restart Maestro
 - **Template variables** - Use `{{CUE_TRIGGER_NAME}}` in prompts so the agent knows which automation triggered it

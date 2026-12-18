@@ -43,10 +43,13 @@ import {
 import type { ConsultChain } from '../../shared/consultBudget';
 import { sendCrossAgentRequest } from '../hooks/agent/useCrossAgentDispatch';
 import {
+	consultPendingNoteText,
+	handoffPendingNoteText,
 	holdTurnForConsults,
 	resolveConsultTargets,
 	withConsultPendingNote,
 	withHandoffPendingNote,
+	type ConsultHoldSettings,
 } from './crossAgentConsultHold';
 import { armMentionHandoff } from './crossAgentHandoff';
 
@@ -126,6 +129,22 @@ export function withMentionTurnNotes(
 }
 
 /**
+ * The notes {@link withMentionTurnNotes} appends, alone and joined the same way, for a turn whose
+ * prompt is built elsewhere (a hosted agent's host appends them: `TurnInput.agentNotes`).
+ * Undefined when the dispatch adds none.
+ */
+export function mentionTurnNotes(
+	dispatch: CrossAgentMentionDispatch | null | undefined
+): string | undefined {
+	if (!dispatch) return undefined;
+	const notes = [
+		consultPendingNoteText(dispatch.consultTargets),
+		handoffPendingNoteText(dispatch.handoffTargets),
+	].filter((note): note is string => !!note);
+	return notes.length > 0 ? notes.join('\n\n---\n\n') : undefined;
+}
+
+/**
  * Resolve the mentions in `message` without sending anything.
  *
  * Returns `null` when the message mentions no other agent, so callers can treat
@@ -198,7 +217,7 @@ export function queuedMentionFields(
  * - `handoff`: consult nobody yet; arm a hand-off that forwards the source
  *   turn's answer when it ends (see `crossAgentHandoff`).
  *
- * `sourceConsultChain` is the place in a consult chain of the turn `message`
+ * `options.consultChain` is the place in a consult chain of the turn `message`
  * starts, and only a message another agent sent has one (`maestro-cli
  * dispatch`; see `QueuedItem.consultChain`). It goes with everything the mention
  * sets off: each consult and hand-off, so main spends one from that chain for
@@ -208,6 +227,11 @@ export function queuedMentionFields(
  *
  * Returns what the caller must tell the local turn: the parallel consult
  * targets (pending note) and the hand-off targets (hand-off note).
+ *
+ * `options.settings` are a queued message's own settings (codified at send):
+ * the hold, and the turn it releases into, run on them rather than on the
+ * tab's settings at dispatch time. `options.managedQueue` is the host-native
+ * queue barrier of a managed dispatch.
  */
 export function dispatchCrossAgentMentions(
 	plan: CrossAgentMentionPlan,
@@ -215,38 +239,53 @@ export function dispatchCrossAgentMentions(
 	sourceSession: Session,
 	sourceTabId: string,
 	images?: string[],
-	sourceConsultChain?: ConsultChain
+	options: {
+		managedQueue?: { dispatchId: string; generation: string; starts: Promise<void>[] };
+		settings?: ConsultHoldSettings;
+		/**
+		 * The sending turn's place in a consult chain, when another agent's `maestro-cli dispatch`
+		 * started it, so the hold's release does not root a fresh chain with a fresh budget.
+		 */
+		consultChain?: ConsultChain;
+	} = {}
 ): CrossAgentMentionDispatch {
+	const { managedQueue, settings, consultChain: sourceConsultChain } = options;
 	const targets = resolveConsultTargets(plan.targetSessionIds);
 	if (plan.routing === 'handoff') {
-		armMentionHandoff(sourceSession.id, sourceTabId, {
-			targets,
-			message,
-			...(sourceConsultChain && { sourceConsultChain }),
-		});
+		if (!managedQueue)
+			armMentionHandoff(sourceSession.id, sourceTabId, {
+				targets,
+				message,
+				...(sourceConsultChain && { sourceConsultChain }),
+			});
 		return { consultTargets: [], handoffTargets: targets };
 	}
 
 	// Hold BEFORE sending, so a consult that settles almost at once (a target
 	// that no longer exists) still finds the hold waiting to record it.
-	if (plan.routing === 'parallel') {
+	if (!managedQueue && plan.routing === 'parallel') {
 		holdTurnForConsults(sourceSession.id, sourceTabId, targets, {
 			consultChain: sourceConsultChain,
+			settings,
 		});
-	} else if (plan.routing === 'consult-first') {
+	} else if (!managedQueue && plan.routing === 'consult-first') {
 		holdTurnForConsults(sourceSession.id, sourceTabId, targets, {
 			deferred: {
 				message,
 				...(images && images.length > 0 && { images: [...images] }),
 			},
 			consultChain: sourceConsultChain,
+			settings,
 		});
 	}
 
 	const sourceTab = sourceSession.aiTabs.find((t) => t.id === sourceTabId);
 	const sourceLogs = sourceTab?.logs ?? [];
 	for (const targetSessionId of plan.targetSessionIds) {
-		sendCrossAgentRequest({
+		const started = sendCrossAgentRequest({
+			...(managedQueue && {
+				managedQueue: { dispatchId: managedQueue.dispatchId, generation: managedQueue.generation },
+			}),
 			sourceSessionId: sourceSession.id,
 			sourceAgentName: sourceSession.name,
 			sourceTabId,
@@ -258,6 +297,7 @@ export function dispatchCrossAgentMentions(
 			sourceCwd: sourceSession.cwd,
 			...(sourceConsultChain && { sourceConsultChain }),
 		});
+		if (managedQueue) managedQueue.starts.push(started);
 	}
 	return plan.routing === 'parallel'
 		? { consultTargets: targets, handoffTargets: [] }
@@ -270,23 +310,31 @@ export function dispatchCrossAgentMentions(
  * or deleted while the message sat in the queue then resolves correctly, or
  * drops out, instead of consulting a stale id. Returns what
  * `dispatchCrossAgentMentions` does.
+ *
+ * `options.planText` is what the mentions are resolved from when the message
+ * holds text the user did not type (Design Mode chip blocks); the consult still
+ * gets the whole `message`. `options.routingOverride` is a routing the user
+ * picked when queuing it (`QueuedItem.mentionRouting`), which wins over wording.
+ * `options.settings` are the queued message's own settings, for its hold.
  */
 export function dispatchCrossAgentMentionsForMessage(
 	message: string,
 	sourceSession: Session,
 	sourceTabId: string,
 	images?: string[],
-	sourceConsultChain?: ConsultChain,
-	routingOverride?: MentionRouting
+	options: {
+		routingOverride?: MentionRouting;
+		planText?: string;
+		settings?: ConsultHoldSettings;
+		/** The sending turn's place in a consult chain (`dispatchCrossAgentMentions()`). */
+		consultChain?: ConsultChain;
+	} = {}
 ): CrossAgentMentionDispatch {
-	const plan = planCrossAgentMentions(message, sourceSession.id, routingOverride);
+	const { routingOverride, planText = message, settings, consultChain } = options;
+	const plan = planCrossAgentMentions(planText, sourceSession.id, routingOverride);
 	if (!plan) return NO_MENTION_DISPATCH;
-	return dispatchCrossAgentMentions(
-		plan,
-		message,
-		sourceSession,
-		sourceTabId,
-		images,
-		sourceConsultChain
-	);
+	return dispatchCrossAgentMentions(plan, message, sourceSession, sourceTabId, images, {
+		settings,
+		consultChain,
+	});
 }

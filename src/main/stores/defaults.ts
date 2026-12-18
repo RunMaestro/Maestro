@@ -15,6 +15,7 @@ import { DEFAULT_SPOKEN_NOTICE_MODE } from '../../shared/spokenNotices';
 import { DEFAULT_QUICK_CHAT_SETTINGS } from '../../shared/quickChat';
 import { DEFAULT_MAX_CONSULTATIONS_PER_TURN } from '../../shared/consultBudget';
 import { DEFAULT_THROUGHPUT_GAUGE_SETTINGS } from '../../shared/throughputGauge';
+import { DEFAULT_OMP_WORKBENCH_SETTINGS } from '../../shared/ompWorkbench';
 
 import type {
 	MaestroSettings,
@@ -81,6 +82,7 @@ export function resolveConfiguredShell(store: ShellSettingsReader): string {
 // ============================================================================
 
 export const SETTINGS_DEFAULTS: MaestroSettings = {
+	relayArchiveHours: 24,
 	activeThemeId: 'dracula',
 	shortcuts: {},
 	fontSize: 14,
@@ -95,6 +97,9 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	filePreviewFontSize: 0,
 	fileEditorFontSize: 0,
 	documentGraphFontSize: 0,
+	// Per-level H1-H6 overrides. Sparse; empty means every heading keeps its
+	// stylesheet's look. See HeadingTypography in shared/typography.ts.
+	headingTypography: {},
 	fontZoom: 1,
 	// The user's own saved fonts and sizes, so the Factory Reset presets are
 	// safe to try. Null until they save one. See shared/typographySnapshot.ts.
@@ -115,6 +120,8 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	webAuthEnabled: false,
 	webAuthToken: null,
 	persistentWebLink: false,
+	webInterfaceWasLive: false,
+	webInterfaceLastPort: null,
 	webInterfaceAutoStart: false,
 	webInterfaceUseCustomPort: false,
 	webInterfaceCustomPort: 8080,
@@ -122,12 +129,15 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	defaultSshRemoteId: null,
 	sshRemoteIgnorePatterns: ['.git', '.*cache*'],
 	sshRemoteHonorGitignore: false,
+	federationAutoMove: false,
+	federationHostedAgents: false,
 	installationId: null,
 	wakatimeEnabled: false,
 	wakatimeApiKey: '',
 	wakatimeDetailedTracking: false,
 	totalActiveTimeMs: 0,
 	delegationMilestone: 0,
+	lifetimeCostAdjustmentUsd: 0,
 	lastSelectedPromptId: null,
 	modalSizes: {},
 	// Delegation Graph: the layout and agent positions the user left, per scope.
@@ -137,11 +147,14 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	concertoStageFloating: false,
 	concertoStagePosition: null,
 	spellCheck: false,
+	userJourneyEnabled: true,
+	confirmQuitWhileBusy: true,
 	usageRefreshIntervals: {},
 	pianolaAutoWatchNewAgents: false,
 	// Consultation budget: peer consults and delegations per user message, whole
 	// chain. Main and the CLI enforce it. See shared/consultBudget.ts.
 	maxConsultationsPerTurn: DEFAULT_MAX_CONSULTATIONS_PER_TURN,
+	pianolaAutoFixEnabled: false,
 	annotatorPenColor: '#9146FF',
 	annotatorPenSize: 10,
 	annotatorThinning: 0.5,
@@ -161,14 +174,19 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	},
 	// Throughput Gauge: scope, metric, layout, style, and rate window
 	throughputGaugeSettings: { ...DEFAULT_THROUGHPUT_GAUGE_SETTINGS },
-	// Utility agent for auxiliary tasks (tab naming, context grooming); null = use session agent
-	utilityAgentId: null,
-	utilitySource: { type: 'utility-agent' },
-	utilityModelId: null,
+	// Ask the Model Map's Refusal model when a chat model refuses (shared/refusalSideStep.ts)
+	refusalSideStepEnabled: false,
+	// Model Map; null reads the old Utility source into the Housekeeping slot (readModelMap)
+	modelMap: null,
+	// OMP Workbench: experimental warm RPC, lean wrapper, power status, editable todos, safety guards
+	ompWorkbenchSettings: { ...DEFAULT_OMP_WORKBENCH_SETTINGS },
+	// Primary Agent (#2050): null until the user picks one (or the seed migration does)
+	primaryAgentId: null,
 	// Coworking: agent ids allowed to use browser interaction tools (empty = all off)
 	coworkingBrowserInteraction: [],
 	// Coworking: per-agent browser-interaction per-call confirm policy (off|dangerous|all; default dangerous)
 	coworkingBrowserInteractionConfirm: {},
+	coworkingBrowserTypingWithoutConfirmation: [],
 	// Coworking: opt-in background webview host for cross-session browser access + LRU cap
 	coworkingBackgroundBrowsers: false,
 	coworkingBackgroundBrowsersLimit: 2,
@@ -187,6 +205,10 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	// Local Models endpoints the user runs (Ollama, LM Studio, OpenAI-compatible).
 	// See shared/local-models/endpoints.ts.
 	localModelEndpoints: [],
+	defaultTokenProxyMode: 'off',
+	// The proxy default the agents last followed; null until the first sync.
+	// See TOKEN_PROXY_DEFAULT_APPLIED_SETTING in shared/local-models/token-proxy.ts.
+	tokenProxyDefaultApplied: null,
 	// Where Local Models downloads model files from. See
 	// shared/local-models/download-base.ts.
 	localModelsDownloadBase: DEFAULT_DOWNLOAD_BASE,

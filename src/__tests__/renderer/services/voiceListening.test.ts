@@ -24,6 +24,7 @@ vi.mock('../../../renderer/stores/notificationStore', () => ({
 
 let start: Mock;
 let setListening: Mock;
+let setListenMode: Mock;
 let settingsSet: Mock;
 /** Every call that reached main, in the order it arrived. */
 let order: string[];
@@ -55,9 +56,10 @@ beforeEach(() => {
 		);
 		return true;
 	});
+	setListenMode = vi.fn(async () => true);
 	settingsSet = vi.fn(async () => true);
 	(window as unknown as { maestro: unknown }).maestro = {
-		voice: { start, setListening, stop: vi.fn().mockResolvedValue(undefined) },
+		voice: { start, setListening, setListenMode, stop: vi.fn().mockResolvedValue(undefined) },
 		settings: { get: vi.fn(async () => ({})), set: settingsSet },
 	};
 
@@ -306,41 +308,37 @@ describe('a press and its release', () => {
 });
 
 describe('setVoiceListenMode', () => {
-	it('remembers the mode', async () => {
-		await setVoiceListenMode('push-to-talk');
+	it('shows the mode at once and hands it to main, which stores it and moves the microphone', async () => {
+		await setVoiceListenMode('wake-word');
 
-		expect(useVoiceUiStore.getState().listenMode).toBe('push-to-talk');
-		expect(settingsSet).toHaveBeenCalledWith(
-			'acappella',
-			expect.objectContaining({ ui: expect.objectContaining({ listenMode: 'push-to-talk' }) })
-		);
+		expect(useVoiceUiStore.getState().listenMode).toBe('wake-word');
+		expect(setListenMode).toHaveBeenCalledWith('wake-word');
+		// Main does the device: a second copy here would drift from the spoken switch.
+		expect(setListening).not.toHaveBeenCalled();
+		expect(settingsSet).not.toHaveBeenCalled();
 	});
 
 	it('does not start a session: picking a mode is not asking to talk', async () => {
 		await setVoiceListenMode('push-to-talk');
 
 		expect(start).not.toHaveBeenCalled();
-		expect(setListening).not.toHaveBeenCalled();
 	});
 
-	it('shuts a live microphone on the way into push-to-talk', async () => {
-		useVoiceSessionStore.setState({ state: 'listening' });
+	it('still remembers the choice when main cannot take it', async () => {
+		setListenMode.mockRejectedValueOnce(new Error('A Cappella is switched off'));
 
 		await setVoiceListenMode('push-to-talk');
 
-		expect(setListening).toHaveBeenCalledWith({ listening: false });
+		expect(settingsSet).toHaveBeenCalledWith(
+			'acappella',
+			expect.objectContaining({ ui: expect.objectContaining({ listenMode: 'push-to-talk' }) })
+		);
 	});
 
-	it('opens a live session again on the way back to hands-free', async () => {
-		useVoiceSessionStore.setState({ state: 'listening' });
-		useVoiceUiStore.setState({ listenMode: 'push-to-talk' });
+	it('cycles through the three modes', async () => {
+		await toggleVoiceListenMode();
+		expect(useVoiceUiStore.getState().listenMode).toBe('wake-word');
 
-		await setVoiceListenMode('hands-free');
-
-		expect(setListening).toHaveBeenCalledWith({ listening: true });
-	});
-
-	it('toggles to the other mode', async () => {
 		await toggleVoiceListenMode();
 		expect(useVoiceUiStore.getState().listenMode).toBe('push-to-talk');
 

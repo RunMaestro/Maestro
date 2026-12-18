@@ -168,6 +168,81 @@ describe('findEditorRegion', () => {
 	});
 });
 
+/**
+ * claude 2.1.341 writes the conversation title, and "(Branch N)" on a resumed
+ * fork, into the editor box's TOP border. Shape from a capture of a session
+ * carried to another account (200 columns); the title is replaced.
+ */
+function labeledBorder(label: string, width = 200): string {
+	const head = `${'─'.repeat(width - label.length - 4)} ${label} `;
+	return `${head}${'─'.repeat(width - [...head].length)}`;
+}
+
+const LABELED_TOP = labeledBorder('An earlier prompt. (Branch 5)');
+
+describe('the labeled top border', () => {
+	const box = (top: string) =>
+		[
+			'∷ Copied to <email>. The original stays with the account that started it.',
+			top,
+			'❯',
+			'─'.repeat(200),
+			'  [pedram:~/Scratch/mp-lab]',
+			'  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+		].join('\n');
+
+	it('counts as the editor box top for ready and steering alike', () => {
+		const screen = box(LABELED_TOP);
+		expect(findEditorRegion(screen)).toEqual(['❯']);
+		expect(editorIsAcceptingInput(screen)).toBe(true);
+		const typed = box(LABELED_TOP).replace('\n❯\n', '\n❯ stop and summarize\n');
+		expect(editorShowsTypedText(typed, 'stop and summarize')).toBe(true);
+	});
+
+	it('accepts a label made only of the branch marker', () => {
+		expect(editorIsAcceptingInput(box(labeledBorder('(Branch 2)', 80)))).toBe(true);
+	});
+
+	it('accepts a label longer than its dashes when the border is as wide as the box', () => {
+		// The title is the first ~100 characters of the opening prompt, so a fork of
+		// a conversation with a long first message leaves 86 dashes for 112 characters.
+		const title = `${'a long opening prompt '.repeat(5).slice(0, 99)}. (Branch 12)`;
+		expect(title).toHaveLength(112);
+		const screen = box(`${'─'.repeat(85)} ${title} ─`);
+		expect(findEditorRegion(screen)).toEqual(['❯']);
+		expect(editorIsAcceptingInput(screen)).toBe(true);
+	});
+
+	it('refuses a row with two labels', () => {
+		const two = `${'─'.repeat(60)} first ${'─'.repeat(60)} second ${'─'.repeat(60)}`;
+		expect(editorIsAcceptingInput(box(two))).toBe(false);
+	});
+
+	it('refuses a label that outweighs its dashes', () => {
+		const heavy = `──── ${'x'.repeat(60)} ────`;
+		expect(editorIsAcceptingInput(box(heavy))).toBe(false);
+	});
+
+	it('refuses a short labeled row', () => {
+		expect(editorIsAcceptingInput(box('──── tag ────'))).toBe(false);
+	});
+
+	it('refuses a label that holds a selector or a box side', () => {
+		expect(editorIsAcceptingInput(box(labeledBorder('❯ 1. Yes')))).toBe(false);
+		expect(editorIsAcceptingInput(box(labeledBorder('a │ b')))).toBe(false);
+	});
+
+	it('refuses a plain text row in place of the top border', () => {
+		expect(editorIsAcceptingInput(box('An earlier prompt. (Branch 5)'))).toBe(false);
+	});
+
+	it('is not accepted as the bottom border', () => {
+		// Only the top carries a label; a labeled row below the prompt is not the box.
+		const screen = [RULE, '❯', LABELED_TOP].join('\n');
+		expect(findEditorRegion(screen)).toBeNull();
+	});
+});
+
 describe('editorShowsTypedText', () => {
 	it('ignores a match that is only in the transcript above the editor', () => {
 		// The short-steer trap: "stop" is already in scrollback, the box is empty.
@@ -199,6 +274,46 @@ describe('describeBlockingDialog', () => {
 		expect(describeBlockingDialog('Bypass Permissions mode\n 1. No, exit')).toBe(
 			'the bypass-permissions gate'
 		);
+	});
+
+	it('names the add-directory prompt (Claude Code 2.1.326)', () => {
+		expect(
+			describeBlockingDialog(
+				'Adding a new directory:\n\n/work/sec590\n\n ❯ 1. Yes, add it\n   2. No, exit'
+			)
+		).toBe('an add-directory prompt');
+	});
+
+	it('does not name an add-directory prompt the conversation only quotes', () => {
+		// The quote sits above a real permission prompt: the label must be the
+		// permission prompt, not the dialog the conversation talked about.
+		const screen = [
+			'⏺ The turn failed on "Adding a new directory: /work/sec590 … Yes, add it".',
+			'',
+			' Do you want to make this edit to notes.md?',
+			' ❯ 1. Yes',
+			'   2. No',
+		].join('\n');
+		expect(describeBlockingDialog(screen)).toBe('a permission prompt');
+	});
+
+	it('names the account-switch prompt', () => {
+		expect(
+			describeBlockingDialog(
+				[
+					' This session belongs to another account',
+					'',
+					' Started as    another account',
+					' Logged in as  me@example.com',
+					'',
+					' ❯ Exit Claude Code',
+					'   Change login',
+					'   Copy to me@example.com and continue',
+					'',
+					' Enter to confirm · Esc to exit',
+				].join('\n')
+			)
+		).toBe('an account-switch prompt');
 	});
 
 	it('returns null on an ordinary screen', () => {

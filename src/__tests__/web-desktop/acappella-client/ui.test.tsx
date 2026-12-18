@@ -35,6 +35,7 @@ function baseState(patch: Partial<ClientState> = {}): ClientState {
 		protocolVersion: 1,
 		floor: { holder: null, isSelf: false },
 		sending: false,
+		ready: true,
 		desktopVersion: null,
 		quality: null,
 		transcriptSuspect: false,

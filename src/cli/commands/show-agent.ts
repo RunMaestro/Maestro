@@ -1,23 +1,36 @@
 // Show agent command
-// Displays detailed information about a specific agent including history and usage stats
+// Displays detailed information about a specific agent including history and usage stats.
+// A `peer:agent` target (Federation) reads the agent from that peer's host instead, in the same
+// shape: its History is the host's (with the project's shared History), the same entries the
+// desktop's mirrored History column shows.
+//
+// A hosted agent (a `peer:agent` target, or a local agent lifted onto its host) also gets a
+// `federation` block: where each setting lives and what waits on it, the facts the Edit Agent
+// badges draw (`readAgentFederation()`).
 
+import os from 'os';
+import type { AgentRecord } from '../../shared/maestro-lib/store/records';
+import type { HistoryEntry, SessionInfo } from '../../shared/types';
+import { agentGroupLookup } from '../../shared/groupHierarchy';
 import {
 	getSessionById,
-	readHarnessTierDefaults,
 	readHistory,
 	readGroups,
+	readAgentConfig,
 	readAgentConfigValue,
-	readLocalModelEndpoints,
+	readPrimaryAgentId,
 	readSessions,
+	readSettings,
 	readSettingValue,
 } from '../services/storage';
+import { readHarnessTierDefaults, readLocalModelEndpoints } from '../services/local-model-settings';
 import {
 	isSecretEnvKey,
 	maskEnvValue,
 	resolveAgentEnvironment,
 } from '../../shared/agentEnvironment';
 import { gatewayEnvVarsFor } from '../../shared/local-models/gateway';
-import { formatAgentDetail } from '../output/formatter';
+import { formatAgentDetail, formatError } from '../output/formatter';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { resolveCodexTransport } from '../../shared/codexTransport';
 import {
@@ -30,9 +43,50 @@ import {
 	parseBackgroundRequests,
 } from '../../shared/local-models/background-requests';
 import { agentTierRows, tierHarnessProblem, tierRowRecord } from '../../shared/modelTiers';
-import { describePeerConfiguration } from '../../shared/peerAgents';
+import { describePeerConfiguration, PEER_GRANT_FIELDS } from '../../shared/peerAgents';
 import { failCommand } from '../services/session-command';
 import { readAgentSessionSettings } from '../services/agent-settings';
+import {
+	PeerResolveError,
+	peerErrorCode,
+	routeAgentTarget,
+	withPeerAgent,
+	type PeerTarget,
+} from '../services/peer-resolver';
+import { ExitCode } from '../exit-codes';
+import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { readAgentFederation, type AgentFederationReport } from '../services/federation-fields';
+import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
+import { describeCodexModelIssue } from '../../shared/codexCyberAccess';
+import { readCodexAccountAccess } from '../../main/agents/codex-model-access';
+
+/**
+ * The model warning the Edit Agent modal would show for a Codex agent, read
+ * from the agent's own account cache (`$CODEX_HOME/models_cache.json`): the
+ * model is missing (retired) or does not accept the agent's Daybreak program.
+ * `null` when there is nothing to warn about or nothing can be known (SSH).
+ */
+function codexModelWarning(agent: SessionInfo): string | null {
+	if (agent.toolType !== 'codex' || agent.sessionSshRemoteConfig?.enabled) return null;
+	const agentConfig = readAgentConfig('codex');
+	const codexHome = resolveAgentAccountDir(
+		{ toolType: 'codex', customEnvVars: agent.customEnvVars },
+		{
+			agentLevelEnvVars: agentConfig.customEnvVars as Record<string, string> | undefined,
+			globalShellEnvVars: readSettings().shellEnvVars as Record<string, string> | undefined,
+			env: process.env,
+			homeDir: os.homedir(),
+		}
+	);
+	if (!codexHome) return null;
+	const model =
+		agent.customModel || (typeof agentConfig.model === 'string' ? agentConfig.model : '');
+	return describeCodexModelIssue(
+		readCodexAccountAccess(codexHome),
+		model,
+		agent.cyberAccessProgram ?? null
+	);
+}
 
 interface ShowAgentOptions {
 	json?: boolean;
@@ -68,7 +122,67 @@ function maskSecrets(
 	);
 }
 
-export function showAgent(agentId: string, options: ShowAgentOptions): void {
+/** The History entry fields the stats and the recent rows read. */
+type StatsEntry = Pick<
+	HistoryEntry,
+	'id' | 'type' | 'timestamp' | 'summary' | 'success' | 'elapsedTimeMs' | 'usageStats' | 'hostname'
+>;
+
+/** Totals over an agent's History: the same for a local agent and a peer's. */
+function historyStats(history: readonly StatsEntry[]) {
+	let totalInputTokens = 0;
+	let totalOutputTokens = 0;
+	let totalCacheReadTokens = 0;
+	let totalCacheCreationTokens = 0;
+	let totalCost = 0;
+	let totalElapsedMs = 0;
+	let successCount = 0;
+	let failureCount = 0;
+	for (const entry of history) {
+		if (entry.usageStats) {
+			totalInputTokens += entry.usageStats.inputTokens || 0;
+			totalOutputTokens += entry.usageStats.outputTokens || 0;
+			totalCacheReadTokens += entry.usageStats.cacheReadInputTokens || 0;
+			totalCacheCreationTokens += entry.usageStats.cacheCreationInputTokens || 0;
+			totalCost += entry.usageStats.totalCostUsd || 0;
+		}
+		if (entry.elapsedTimeMs) totalElapsedMs += entry.elapsedTimeMs;
+		if (entry.success === true) successCount++;
+		else if (entry.success === false) failureCount++;
+	}
+	return {
+		historyEntries: history.length,
+		successCount,
+		failureCount,
+		totalInputTokens,
+		totalOutputTokens,
+		totalCacheReadTokens,
+		totalCacheCreationTokens,
+		totalCost,
+		totalElapsedMs,
+	};
+}
+
+/** The newest 10 entries as `show agent` lists them; `hostname` names another machine's work. */
+function recentHistoryRows(history: readonly StatsEntry[]) {
+	return [...history]
+		.sort((a, b) => b.timestamp - a.timestamp)
+		.slice(0, 10)
+		.map((entry) => ({
+			id: entry.id,
+			type: entry.type,
+			timestamp: entry.timestamp,
+			summary: entry.summary,
+			success: entry.success,
+			elapsedTimeMs: entry.elapsedTimeMs,
+			cost: entry.usageStats?.totalCostUsd,
+			...(entry.hostname ? { hostname: entry.hostname } : {}),
+		}));
+}
+
+export function showAgent(agentId: string, options: ShowAgentOptions): void | Promise<void> {
+	const route = routeAgentTarget(agentId);
+	if (route.kind === 'peer') return showPeerAgent(route.target, options);
 	try {
 		const agent = getSessionById(agentId);
 
@@ -76,43 +190,11 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void {
 			throw new Error(`Agent not found: ${agentId}`);
 		}
 
-		// Get group name if agent belongs to a group
-		const groups = readGroups();
-		const group = agent.groupId ? groups.find((g) => g.id === agent.groupId) : undefined;
+		// The group's name, and whether it (or its parent) is hidden from the Left Bar
+		const { groupName, groupHidden } = agentGroupLookup(readGroups())(agent.groupId);
 
 		// Get history entries for this agent
 		const history = readHistory(undefined, agent.id);
-
-		// Calculate aggregate stats from history
-		let totalInputTokens = 0;
-		let totalOutputTokens = 0;
-		let totalCacheReadTokens = 0;
-		let totalCacheCreationTokens = 0;
-		let totalCost = 0;
-		let totalElapsedMs = 0;
-		let successCount = 0;
-		let failureCount = 0;
-
-		for (const entry of history) {
-			if (entry.usageStats) {
-				totalInputTokens += entry.usageStats.inputTokens || 0;
-				totalOutputTokens += entry.usageStats.outputTokens || 0;
-				totalCacheReadTokens += entry.usageStats.cacheReadInputTokens || 0;
-				totalCacheCreationTokens += entry.usageStats.cacheCreationInputTokens || 0;
-				totalCost += entry.usageStats.totalCostUsd || 0;
-			}
-			if (entry.elapsedTimeMs) {
-				totalElapsedMs += entry.elapsedTimeMs;
-			}
-			if (entry.success === true) {
-				successCount++;
-			} else if (entry.success === false) {
-				failureCount++;
-			}
-		}
-
-		// Get recent history (last 10 entries)
-		const recentHistory = history.sort((a, b) => b.timestamp - a.timestamp).slice(0, 10);
 
 		// Resolve the Claude token source to the friendly tri-state (api | tui via
 		// 'interactive' | dynamic) the Edit Agent modal shows. SSH enablement flips
@@ -122,7 +204,7 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void {
 			{ sshEnabled: agent.sessionSshRemoteConfig?.enabled === true }
 		);
 
-		// Where the agent's model runs (the Models tab's Run on picker). An agent
+		// Where the agent's model runs (the Models tab's model source picker). An agent
 		// with no stored target runs on its provider's model, which is a value, not
 		// an unset field. A stored target that cannot be read is reported as it is
 		// stored, with the reason: every launch of that agent is refused for it.
@@ -138,7 +220,12 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void {
 		const tiers = tierHarnessProblem(agent.toolType)
 			? []
 			: agentTierRows(
-					{ toolType: agent.toolType, tierTargets: agent.tierTargets, runOn: agent.runOn },
+					{
+						toolType: agent.toolType,
+						tierTargets: agent.tierTargets,
+						runOn: agent.runOn,
+						customModel: agent.customModel,
+					},
 					readHarnessTierDefaults()
 				).map((row) => tierRowRecord(row, endpoints));
 
@@ -152,8 +239,12 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void {
 		// they resolve to. The agent list is read only for an agent that has peer
 		// configuration, the same guard the prompt builders use.
 		const hasPeerConfig =
-			!!agent.peerAgents?.length || !!agent.groupPeerAccess || !!agent.worktreePeerAccess;
-		const peers = describePeerConfiguration(agent, hasPeerConfig ? readSessions() : []);
+			!!agent.peerAgents?.length || PEER_GRANT_FIELDS.some((field) => !!agent[field]);
+		const peers = describePeerConfiguration(
+			agent,
+			hasPeerConfig ? readSessions() : [],
+			hasPeerConfig ? readGroups() : []
+		);
 
 		// What the agent is spawned with, and the layer each value came from: the
 		// Edit Agent dialog's "Show environment" table, from the same resolver.
@@ -173,18 +264,25 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void {
 			id: agent.id,
 			name: agent.name,
 			toolType: agent.toolType,
+			sessionKind: agent.sessionKind ?? 'agent',
+			archived: typeof agent.archivedAt === 'number',
+			...(typeof agent.archivedAt === 'number' ? { archivedAt: agent.archivedAt } : {}),
 			cwd: agent.cwd,
 			projectRoot: agent.projectRoot,
 			groupId: agent.groupId,
-			groupName: group?.name,
+			groupName: groupName ?? undefined,
+			groupHidden,
 			autoRunFolderPath: agent.autoRunFolderPath,
 			// Where this agent's worktrees go (Git menu -> Configure Worktrees).
 			// Null when unset; `create-worktree` then picks the desktop default.
 			worktreeBasePath: agent.worktreeConfig?.basePath ?? null,
+			// Whether this is the Primary Agent (Settings > General > Primary Agent).
+			primary: agent.id === readPrimaryAgentId(),
 			// Editable per-agent settings (the Edit Agent modal fields) so callers
 			// can read the full config without parsing raw store files.
 			...readAgentSessionSettings(agent),
 			nudgeMessage: agent.nudgeMessage ?? null,
+			peerDescription: agent.peerDescription ?? null,
 			newSessionMessage: agent.newSessionMessage ?? null,
 			customPath: agent.customPath ?? null,
 			customArgs: agent.customArgs ?? null,
@@ -203,8 +301,11 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void {
 			// gateway points at it (settable with `update-agent --proxy-mode`).
 			// Null means the default, passthrough.
 			tokenProxyMode: agent.tokenProxyMode ?? null,
-			// Run on (settable with `update-agent --run-on` / `--run-on-context`).
-			// `runOnSpec` is the spelling `--run-on` takes, so a read can be written
+			// Retrieval (settable with `update-agent --proxy-retrieval on|off`).
+			// False is the default: the model has no retrieve tool.
+			tokenProxyRetrieval: agent.tokenProxyRetrieval === true,
+			// Model source (settable with `update-agent --model-source` / `--model-source-context`).
+			// `runOnSpec` is the spelling `--model-source` takes, so a read can be written
 			// back; `runOnLabel` is the target as the desktop names it.
 			runOn: runOn.ok ? runOn.target : (agent.runOn ?? null),
 			runOnSpec: runOn.ok ? formatRunOnSpec(runOn.target) : null,
@@ -226,8 +327,8 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void {
 				: null,
 			backgroundRequestsProblem: background.ok ? null : background.error,
 			// Peer agents (settable with `update-agent --peer`, `--peer-note`,
-			// `--remove-peer`, `--group-peers`, `--worktree-peers`). `rows` and the two
-			// grants are what is stored; `roster` is who the agent can reach now,
+			// `--remove-peer`, `--group-peers`, `--worktree-peers`, `--all-peers`). `rows`
+			// and the three grants are what is stored; `roster` is who the agent can reach now,
 			// each with the grant (`source`) that produced it.
 			peers,
 			// System One switch (settable with `update-agent --system-one on|off`).
@@ -249,35 +350,133 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void {
 			// agent's remote, working-dir override, and history-sync state without
 			// reading raw store files.
 			sessionSshRemoteConfig: agent.sessionSshRemoteConfig ?? null,
-			stats: {
-				historyEntries: history.length,
-				successCount,
-				failureCount,
-				totalInputTokens,
-				totalOutputTokens,
-				totalCacheReadTokens,
-				totalCacheCreationTokens,
-				totalCost,
-				totalElapsedMs,
-			},
-			recentHistory: recentHistory.map((entry) => ({
-				id: entry.id,
-				type: entry.type,
-				timestamp: entry.timestamp,
-				summary: entry.summary,
-				success: entry.success,
-				elapsedTimeMs: entry.elapsedTimeMs,
-				cost: entry.usageStats?.totalCostUsd,
-			})),
+			// The warning for a Codex model that is retired or does not accept the
+			// agent's Daybreak program on this account (read from the local cache).
+			codexModelWarning: codexModelWarning(agent),
+			stats: historyStats(history),
+			recentHistory: recentHistoryRows(history),
 		};
 
-		if (options.json) {
-			console.log(JSON.stringify(output, null, 2));
-		} else {
-			console.log(formatAgentDetail(output));
+		const print = (shown: typeof output & { federation?: AgentFederationReport }) => {
+			if (options.json) {
+				console.log(JSON.stringify(shown, null, 2));
+			} else {
+				console.log(formatAgentDetail(shown));
+			}
+		};
+		// A lifted agent's settings live on its host now: say where each one is kept.
+		const lifted = readLiftedTo(agent.liftedTo);
+		if (lifted) {
+			return readAgentFederation(lifted.peer, lifted.agentId).then((federation) =>
+				print({ ...output, federation })
+			);
 		}
+		print(output);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'Unknown error';
 		failCommand(message, options.json);
+	}
+}
+
+/** A host tab as `show agent` lists it, so a turn started from here can be found again. */
+interface PeerTabRow {
+	id: string;
+	name: string | null;
+	state: 'idle' | 'busy';
+	agentSessionId: string | null;
+}
+
+/**
+ * The peer's agent in the local output shape, plus `peer` and its tabs. `history` is the host's
+ * (its own entries and the project's shared History); null when the host could not serve it, and
+ * `stats` is null then too.
+ */
+function peerAgentOutput(
+	agent: AgentRecord,
+	peer: string,
+	groupName: string | null | undefined,
+	groupHidden: boolean | null,
+	history: HistoryEntry[] | null
+) {
+	const worktree = agent.worktreeConfig as { basePath?: string } | undefined;
+	const tabs: PeerTabRow[] = (agent.aiTabs ?? []).map((tab) => ({
+		id: tab.id,
+		name: tab.name ?? null,
+		state: tab.state === 'busy' ? 'busy' : 'idle',
+		agentSessionId: tab.agentSessionId ?? null,
+	}));
+	return {
+		id: agent.id,
+		name: agent.name,
+		toolType: agent.toolType,
+		cwd: agent.cwd ?? '',
+		projectRoot: agent.projectRoot ?? agent.cwd ?? '',
+		groupId: agent.groupId,
+		groupName,
+		groupHidden,
+		autoRunFolderPath: agent.autoRunFolderPath,
+		worktreeBasePath: worktree?.basePath ?? null,
+		// The Primary Agent is a setting of THIS machine; a peer's agent is never it.
+		primary: false,
+		// The record mirrors the persisted `Session` fields these settings are read from; every
+		// one is optional and read with a null default, so a field the host did not send is unset.
+		...readAgentSessionSettings(agent as unknown as SessionInfo),
+		peer,
+		activeTabId: agent.activeTabId ?? null,
+		tabs,
+		stats: history ? historyStats(history) : null,
+		recentHistory: history ? recentHistoryRows(history) : [],
+	};
+}
+
+async function showPeerAgent(target: PeerTarget, options: ShowAgentOptions): Promise<void> {
+	try {
+		const output = await withPeerAgent(target, async ({ agent, client, peer }) => {
+			// The group is a label only: a host that cannot list its groups still shows the agent,
+			// with `groupName` and `groupHidden` null (unknown). An ungrouped agent omits `groupName`.
+			let groupName: string | null | undefined;
+			let groupHidden: boolean | null = false;
+			if (agent.groupId) {
+				const groups = await client.groups.list();
+				if (groups.ok) {
+					const info = agentGroupLookup(groups.value)(agent.groupId);
+					groupName = info.groupName ?? undefined;
+					groupHidden = info.groupHidden;
+				} else {
+					groupName = null;
+					groupHidden = null;
+				}
+			}
+			// A host too old to serve History still shows the agent, with `stats: null`.
+			const history = await client.history.list(agent.id);
+			return peerAgentOutput(
+				agent,
+				peer,
+				groupName,
+				groupHidden,
+				history.ok ? history.value : null
+			);
+		});
+		const federation = await readAgentFederation(output.peer, output.id);
+		const shown = { ...output, federation };
+		if (options.json) {
+			console.log(JSON.stringify(shown, null, 2));
+		} else {
+			console.log(formatAgentDetail(shown));
+		}
+	} catch (error) {
+		const message = error instanceof Error ? error.message : 'Unknown error';
+		const peerError = error instanceof PeerResolveError ? error : undefined;
+		if (options.json) {
+			console.error(
+				JSON.stringify({
+					error: message,
+					...(peerError ? { code: peerErrorCode(peerError.code), peer: peerError.peer } : {}),
+				})
+			);
+		} else {
+			console.error(formatError(message));
+		}
+		process.exit(peerError?.exitCode ?? ExitCode.GeneralError);
 	}
 }

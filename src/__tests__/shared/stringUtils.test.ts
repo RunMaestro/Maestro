@@ -7,9 +7,33 @@
 import { describe, it, expect } from 'vitest';
 import {
 	normalizedEditSimilarity,
+	revealHiddenCharacters,
 	safeDecodeURIComponent,
 	stripAnsiCodes,
+	stripBlankLineEdges,
+	stripControlCharacters,
 } from '../../shared/stringUtils';
+
+describe('stripBlankLineEdges', () => {
+	it('drops trailing line breaks from copied text', () => {
+		expect(stripBlankLineEdges('hello\n\n\n')).toBe('hello');
+		expect(stripBlankLineEdges('hello\r\n\r\n')).toBe('hello');
+		expect(stripBlankLineEdges('hello\n  \n\t\n')).toBe('hello');
+	});
+
+	it('drops leading blank lines but keeps the first line indentation', () => {
+		expect(stripBlankLineEdges('\n\n  indented\n')).toBe('  indented');
+	});
+
+	it('keeps a dictation trailing space and inner blank lines', () => {
+		expect(stripBlankLineEdges('dictated text ')).toBe('dictated text ');
+		expect(stripBlankLineEdges('a\n\nb')).toBe('a\n\nb');
+	});
+
+	it('reduces blank-only text to an empty string', () => {
+		expect(stripBlankLineEdges('\n\n')).toBe('');
+	});
+});
 
 describe('normalizedEditSimilarity', () => {
 	it('handles identical and empty inputs without division by zero', () => {
@@ -251,6 +275,23 @@ describe('stripAnsiCodes', () => {
 			expect(safeDecodeURIComponent('a%20b')).toBe('a b');
 		});
 	});
+
+	describe('escapedLiterals', () => {
+		it('keeps escapes written out as text by default', () => {
+			expect(stripAnsiCodes('echo -e "\\033[31mred\\033[0m"')).toBe(
+				'echo -e "\\033[31mred\\033[0m"'
+			);
+		});
+
+		it('strips the literal \\033, \\x1b, \\u001b and \\e forms when asked', () => {
+			const text = '\\033[1;30m~/work\\033[0m \\x1b[32mok\\x1B[0m \\u001b[31mno\\e[0m';
+			expect(stripAnsiCodes(text, { escapedLiterals: true })).toBe('~/work ok no');
+		});
+
+		it('strips a double-backslashed escape', () => {
+			expect(stripAnsiCodes('\\\\033[1;30m$ \\\\033[0m', { escapedLiterals: true })).toBe('$ ');
+		});
+	});
 });
 
 describe('safeDecodeURIComponent', () => {
@@ -285,5 +326,138 @@ describe('safeDecodeURIComponent', () => {
 		} finally {
 			spy.mockRestore();
 		}
+	});
+});
+
+describe('stripControlCharacters', () => {
+	it('leaves ordinary text, tabs and line feeds exactly as they are', () => {
+		const text = 'Plain text\twith a tab\nand a second line, with 100% of the glyphs: é ü 漢字 🙂';
+		expect(stripControlCharacters(text)).toBe(text);
+	});
+
+	it('removes an escape so a sequence cannot act, and leaves its printable remainder', () => {
+		expect(stripControlCharacters('a\u001b[2Jb')).toBe('a[2Jb');
+		expect(stripControlCharacters('a\u001b]0;title\u0007b')).toBe('a]0;titleb');
+	});
+
+	it('reads a carriage return as a line break, so \\r\\n stays one break and \\r cannot redraw a line', () => {
+		expect(stripControlCharacters('one\r\ntwo')).toBe('one\ntwo');
+		expect(stripControlCharacters('safe\rhidden')).toBe('safe\nhidden');
+	});
+
+	it.each([
+		['NUL', '\u0000'],
+		['BEL', '\u0007'],
+		['backspace', '\u0008'],
+		['vertical tab', '\u000b'],
+		['form feed', '\u000c'],
+		['SUB', '\u001a'],
+		['DEL', '\u007f'],
+		['a C1 control', '\u009b'],
+	])('removes %s', (_name, character) => {
+		expect(stripControlCharacters(`x${character}y`)).toBe('xy');
+	});
+
+	it.each([
+		['left-to-right embedding', '\u202a'],
+		['right-to-left override', '\u202e'],
+		['pop directional formatting', '\u202c'],
+		['right-to-left isolate', '\u2067'],
+		['pop directional isolate', '\u2069'],
+	])('removes the bidirectional control %s', (_name, character) => {
+		expect(stripControlCharacters(`pay${character}evil`)).toBe('payevil');
+	});
+
+	it('keeps the directional marks right-to-left writing uses, and the joiner emoji need', () => {
+		const marks = 'a\u200eb\u200fc\u061cd';
+		expect(stripControlCharacters(marks)).toBe(marks);
+		const family = '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}';
+		expect(stripControlCharacters(family)).toBe(family);
+	});
+
+	it('does not need a second pass', () => {
+		const once = stripControlCharacters('a\u001b\u202e\rb');
+		expect(stripControlCharacters(once)).toBe(once);
+	});
+});
+
+describe('revealHiddenCharacters', () => {
+	// Built from code points: a typed escape of a printable character can reach
+	// disk as the character itself, and the point here is which bytes are in.
+	const ch = (codePoint: number) => String.fromCodePoint(codePoint);
+	const mark = (hex: string) => `${ch(0x27e8)}U+${hex}${ch(0x27e9)}`;
+	/** Anything the helper must never leave in its output, besides tab and LF. */
+	const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+	const leftovers = (text: string) => text.replace(/[\t\n]/g, '').match(HIDDEN);
+
+	it('leaves ordinary code alone, tabs and line breaks included', () => {
+		const code = 'function f() {\n\treturn document.title;\n}\n';
+		expect(revealHiddenCharacters(code)).toEqual({ text: code, hiddenCount: 0 });
+		expect(revealHiddenCharacters('')).toEqual({ text: '', hiddenCount: 0 });
+	});
+
+	it('shows a Windows line ending as one plain line break', () => {
+		expect(revealHiddenCharacters('a();\r\nb();')).toEqual({ text: 'a();\nb();', hiddenCount: 0 });
+	});
+
+	it('marks a lone CR and breaks the line there, as JavaScript does', () => {
+		// A `//` comment ends at the CR, so `steal()` runs. In a text block the CR
+		// reads as a space and the call looks like part of the comment.
+		const { text, hiddenCount } = revealHiddenCharacters('// read the title\rsteal();');
+		expect(text).toBe(`// read the title${mark('000D')}\nsteal();`);
+		expect(hiddenCount).toBe(1);
+	});
+
+	it('marks the line and paragraph separators and breaks the line after each', () => {
+		const { text, hiddenCount } = revealHiddenCharacters(`a${ch(0x2028)}b${ch(0x2029)}c`);
+		expect(text).toBe(`a${mark('2028')}\nb${mark('2029')}\nc`);
+		expect(hiddenCount).toBe(2);
+	});
+
+	it('marks bidi controls so they cannot reorder what the reader sees', () => {
+		const embeddingsAndIsolates = [
+			0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069,
+		];
+		const directionMarks = [0x200e, 0x200f, 0x061c];
+		const all = [...embeddingsAndIsolates, ...directionMarks];
+		const source = `/* ok ${all.map(ch).join('')} */ run();`;
+		const { text, hiddenCount } = revealHiddenCharacters(source);
+		expect(hiddenCount).toBe(all.length);
+		expect(text).toBe(
+			`/* ok ${all.map((cp) => mark(cp.toString(16).toUpperCase().padStart(4, '0'))).join('')} */ run();`
+		);
+		expect(leftovers(text)).toBeNull();
+	});
+
+	it('marks zero-width characters, the byte order mark, and the soft hyphen', () => {
+		const { text, hiddenCount } = revealHiddenCharacters(
+			`${ch(0xfeff)}a${ch(0x200b)}b${ch(0x200c)}c${ch(0x200d)}d${ch(0x2060)}e${ch(0x00ad)}f`
+		);
+		expect(text).toBe(
+			`${mark('FEFF')}a${mark('200B')}b${mark('200C')}c${mark('200D')}d${mark('2060')}e${mark('00AD')}f`
+		);
+		expect(hiddenCount).toBe(6);
+	});
+
+	it('marks a Hangul filler, a blank-looking but legal JavaScript identifier', () => {
+		const { text, hiddenCount } = revealHiddenCharacters(
+			`const { a,${ch(0x3164)} } = q; run(${ch(0x3164)});`
+		);
+		expect(text).toBe(`const { a,${mark('3164')} } = q; run(${mark('3164')});`);
+		expect(hiddenCount).toBe(2);
+	});
+
+	it('marks controls, a tag character as one code point, and a lone surrogate', () => {
+		const source = `${ch(0x00)}${ch(0x1b)}${ch(0x7f)}${ch(0x85)}${ch(0xe0041)}${String.fromCharCode(0xd800)}`;
+		const { text, hiddenCount } = revealHiddenCharacters(source);
+		expect(text).toBe(
+			`${mark('0000')}${mark('001B')}${mark('007F')}${mark('0085')}${mark('E0041')}${mark('D800')}`
+		);
+		expect(hiddenCount).toBe(6);
+	});
+
+	it('keeps visible characters, including non-ASCII ones and plain spaces', () => {
+		const visible = `caf${ch(0xe9)} ${ch(0x65e5)}${ch(0x672c)} ${ch(0x1f600)}${ch(0xa0)}x`;
+		expect(revealHiddenCharacters(visible)).toEqual({ text: visible, hiddenCount: 0 });
 	});
 });

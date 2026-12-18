@@ -51,7 +51,7 @@ vi.mock('../../../main/cue/cue-yaml-loader', () => ({
 	watchCueYaml: () => () => {},
 }));
 
-import { createCueFanInTracker } from '../../../main/cue/cue-fan-in-tracker';
+import { createCueFanInTracker, makeFanInKey } from '../../../main/cue/cue-fan-in-tracker';
 import type { CueFanInPersistence } from '../../../main/cue/cue-fan-in-persistence';
 import { CueEngine } from '../../../main/cue/cue-engine';
 import { createMockSession, createMockDeps } from './cue-test-helpers';
@@ -182,7 +182,7 @@ describe('CueFanInTracker durability', () => {
 			if (end === 'timeout') vi.advanceTimersByTime(30 * 60_000);
 			if (end === 'reset') tracker.reset();
 			if (end === 'clear') tracker.clearForSession('s-owner');
-			if (end === 'expire') tracker.expireTracker('s-owner:join');
+			if (end === 'expire') tracker.expireTracker(makeFanInKey('s-owner', 'join'));
 			expect(rows.size, end).toBe(0);
 		}
 	});
@@ -213,7 +213,9 @@ describe('CueFanInTracker durability', () => {
 			completed: 0,
 			invalid: 0,
 		});
-		expect(second.tracker.getTrackerCreatedAt('s-owner:join')).toBeLessThan(Date.now());
+		expect(second.tracker.getTrackerCreatedAt(makeFanInKey('s-owner', 'join'))).toBeLessThan(
+			Date.now()
+		);
 		complete(second.tracker, 's-beta', 'Beta');
 		expect(second.dispatchSubscription).toHaveBeenCalledTimes(1);
 		const event = second.dispatchSubscription.mock.calls[0][2] as {

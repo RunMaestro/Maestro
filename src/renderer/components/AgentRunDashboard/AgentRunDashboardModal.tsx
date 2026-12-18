@@ -1,11 +1,11 @@
 import { useCallback, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { ListChecks, RefreshCw, Search, X } from 'lucide-react';
 import { AGENT_RUN_STATUSES, KNOWN_AGENT_RUN_PROVIDERS } from '../../../shared/agent-run';
 import type { CampaignTask } from '../../../shared/campaign';
 import type { Theme } from '../../types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { Modal } from '../ui/Modal';
+import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { useAgentRun } from '../../hooks/agentRun/useAgentRun';
 import {
 	CAMPAIGN_LIMIT,
@@ -22,6 +22,9 @@ import { CampaignDetail } from './CampaignDetail';
 import { RunList } from './RunList';
 import { CampaignList } from './CampaignList';
 
+/** Tab order of the Runs / Campaigns strip, walked by Cmd/Ctrl+Shift+[ / ]. */
+const VIEW_MODES: readonly ViewMode[] = ['runs', 'campaigns'];
+
 interface AgentRunDashboardModalProps {
 	isOpen: boolean;
 	onClose: () => void;
@@ -34,8 +37,13 @@ function AgentRunDashboardBody({
 	onClose,
 	onNavigateToSession,
 }: Omit<AgentRunDashboardModalProps, 'isOpen'>) {
-	useModalLayer(MODAL_PRIORITIES.AGENT_RUN_DASHBOARD, 'AgentRun Dashboard', onClose);
 	const [viewMode, setViewMode] = useState<ViewMode>('runs');
+	useBracketTabCycle({
+		enabled: true,
+		values: VIEW_MODES,
+		active: viewMode,
+		onChange: setViewMode,
+	});
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 	const [providerFilter, setProviderFilter] = useState<ProviderFilter>('all');
 	const [campaignFilter, setCampaignFilter] = useState('all');
@@ -148,16 +156,23 @@ function AgentRunDashboardBody({
 		[loadRunEvents, showRun]
 	);
 
-	return createPortal(
-		<div className="fixed inset-0 z-[542] flex items-center justify-center bg-black/60 p-4">
-			<div
-				className="flex h-[86vh] w-[min(1500px,96vw)] flex-col overflow-hidden rounded-2xl border shadow-2xl"
-				style={{
-					backgroundColor: theme.colors.bgMain,
-					borderColor: theme.colors.border,
-					color: theme.colors.textMain,
-				}}
-			>
+	return (
+		<Modal
+			theme={theme}
+			title="AgentRun Dashboard"
+			priority={MODAL_PRIORITIES.AGENT_RUN_DASHBOARD}
+			onClose={onClose}
+			portal
+			zIndex={542}
+			width={1500}
+			maxWidthCss="96vw"
+			maxHeight="86vh"
+			surfaceColor="bgMain"
+			showHeader={false}
+			cardClassName="h-[86vh] rounded-2xl"
+			contentClassName="flex-1 flex flex-col min-h-0 overflow-hidden"
+		>
+			<div className="flex-1 flex flex-col min-h-0" style={{ color: theme.colors.textMain }}>
 				<header
 					className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4"
 					style={{ borderColor: theme.colors.border }}
@@ -319,8 +334,7 @@ function AgentRunDashboardBody({
 					</section>
 				</main>
 			</div>
-		</div>,
-		document.body
+		</Modal>
 	);
 }
 

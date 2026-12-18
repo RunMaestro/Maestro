@@ -99,7 +99,14 @@ export function assertAcceptanceContextWindow(
 		throw new Error('Unsupported acceptance destination');
 	const payload = (native: unknown): unknown => {
 		const row = native as Record<string, unknown>;
-		if (provider === 'codex') return row.payload;
+		if (provider === 'codex') {
+			// Match the adapter's durable readback: Codex assigns IDs and persistence
+			// metadata. Every model-visible field must still equal the projected source.
+			const item = { ...(row.payload as Record<string, unknown>) };
+			delete item.id;
+			delete item.internal_chat_message_metadata_passthrough;
+			return item;
+		}
 		const message = row.message as Record<string, unknown>;
 		return { role: message.role, content: message.content };
 	};
@@ -612,7 +619,17 @@ export async function runIsolatedAcceptance(workspace: string, args: string[]): 
 					.extract(current, GUINEA_PIG.tabId, nativeId, await fs.readFile(nativeFile));
 				hop.limitations = [...hop.limitations, ...staged.limitations];
 				assertAcceptancePlan({ ...plan, limitations: hop.limitations });
-				assertAcceptanceContextWindow(reconciled.conversation, staged);
+				// A fresh Codex thread also persists its own project/environment messages.
+				// The journal identifies imported rows exactly; compare all of them, in order,
+				// without treating provider bootstrap messages as source conversation rows.
+				const importedRecords = staged.records.filter(
+					(record) =>
+						result.mappings[0].lineage[nativeRecordKey(current, nativeId, record.nativeId)]
+				);
+				assertAcceptanceContextWindow(reconciled.conversation, {
+					...staged,
+					records: importedRecords,
+				});
 				const committedCheckpoint = await archive.checkpoint('isolated-guinea-pig');
 				if (!committedCheckpoint) throw new Error('Native import did not persist its checkpoint');
 				const imported = reconcileConversation(staged, committedCheckpoint);
@@ -623,7 +640,7 @@ export async function runIsolatedAcceptance(workspace: string, args: string[]): 
 					reconciled.conversation.records.map((record) => recordKey(record.origin))
 				);
 				if (
-					staged.records
+					importedRecords
 						.filter((record) => record.role === 'user' || record.role === 'assistant')
 						.some((record) => {
 							const origin =

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import {
 	useFeedbackDraftStore,
 	type FeedbackDraft,
@@ -23,15 +24,7 @@ const makeDraft = (overrides: Partial<FeedbackDraft> = {}): FeedbackDraft => ({
 describe('feedbackDraftStore', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		useFeedbackDraftStore.setState({
-			isMinimized: false,
-			hasDraft: false,
-			drafts: [],
-			resumeDraftId: null,
-			activeDraftId: null,
-			activeDraft: null,
-			saveError: null,
-		});
+		resetStore(useFeedbackDraftStore);
 		window.maestro.feedback.drafts.list.mockResolvedValue({ drafts: [] });
 		window.maestro.feedback.drafts.save.mockImplementation((draft: FeedbackDraft) =>
 			Promise.resolve({ draft })

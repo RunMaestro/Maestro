@@ -537,4 +537,63 @@ describe('UtteranceComposer', () => {
 			expect(settled.map((u) => u.text)).toEqual(['after the cancel']);
 		});
 	});
+
+	describe('a thought that is a whole command', () => {
+		/** Commands the predicate recognises: stands in for the Operator matcher. */
+		const COMMANDS = new Set(['next unread', 'open settings']);
+
+		function makeCommandComposer() {
+			const settled: ComposedUtterance[] = [];
+			const composer = new UtteranceComposer({
+				settleMs: SETTLE,
+				onSettled: (utterance) => settled.push(utterance),
+				completesThought: (pending) => COMMANDS.has(pending),
+			});
+			return { composer, settled };
+		}
+
+		it('sends a standalone command on arrival instead of waiting out the window', () => {
+			// Rapid fire: three commands, three sends, and no settle window between.
+			const { composer, settled } = makeCommandComposer();
+
+			composer.add('next unread', 0.9);
+			composer.add('next unread', 0.9);
+			composer.add('open settings', 0.9);
+
+			expect(settled.map((u) => [u.text, u.sentBy])).toEqual([
+				['next unread', 'command'],
+				['next unread', 'command'],
+				['open settings', 'command'],
+			]);
+			// Nothing left counting down to send a second copy.
+			vi.advanceTimersByTime(SETTLE * 2);
+			expect(settled).toHaveLength(3);
+		});
+
+		it('still waits when the command words are only the end of a longer thought', () => {
+			// Asked of the whole buffer: "tell backend" + "next unread" is a request.
+			const { composer, settled } = makeCommandComposer();
+
+			composer.add('tell backend', 0.9);
+			composer.add('next unread', 0.9);
+			expect(settled).toEqual([]);
+
+			vi.advanceTimersByTime(SETTLE);
+			expect(settled).toHaveLength(1);
+			expect(settled[0].text).toBe('tell backend next unread');
+			expect(settled[0].sentBy).toBeUndefined();
+		});
+
+		it('waits for the release while a push-to-talk control is down', () => {
+			const { composer, settled } = makeCommandComposer();
+
+			composer.holdOpen();
+			composer.add('next unread', 0.9);
+			vi.advanceTimersByTime(SETTLE * 2);
+			expect(settled).toEqual([]);
+
+			composer.armImmediateSettle();
+			expect(settled.map((u) => u.sentBy)).toEqual(['release']);
+		});
+	});
 });

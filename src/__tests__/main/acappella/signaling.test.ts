@@ -19,6 +19,10 @@ import { PairingService } from '../../../main/acappella/pairing/pairing-service'
 import { DEFAULT_ICE_SETTINGS } from '../../../main/acappella/transport/ice-config';
 import {
 	AUTH_ATTEMPT_LIMIT,
+	MAX_ICE_CANDIDATE_LENGTH,
+	MAX_ICE_SDP_MID_LENGTH,
+	MAX_ICE_UFRAG_LENGTH,
+	MAX_SDP_LENGTH,
 	OFFER_RATE_LIMIT,
 	OFFER_RATE_WINDOW_MS,
 	SignalingService,
@@ -43,12 +47,13 @@ let now = 5_000_000;
 
 const OFFER = { type: 'offer' as const, sdp: 'v=0\r\na=rtpmap:111 opus/48000/2\r\n' };
 
-function connect(clientId: string): void {
+function connect(clientId: string, options: { owner?: boolean } = {}): void {
 	sent[clientId] = [];
 	service.register({
 		clientId,
 		send: (message) => sent[clientId].push(message),
 		remoteAddress: '192.168.1.20',
+		owner: options.owner,
 	});
 }
 
@@ -309,6 +314,7 @@ describe('pairing over the socket', () => {
 		});
 		const pending = last('c1');
 		expect(pending).toMatchObject({ op: 'pair-pending' });
+		expect(pairing.pendingRequest()).toMatchObject({ remoteAddress: '192.168.1.20' });
 		if (!pending || pending.op !== 'pair-pending') return;
 
 		// Still nothing usable: the human has not approved.
@@ -330,6 +336,60 @@ describe('pairing over the socket', () => {
 			platform: 'ios',
 		});
 		expect(last('c1')).toMatchObject({ op: 'pair-rejected', reason: 'unknown-code' });
+	});
+});
+
+describe('owner registration (the web interface)', () => {
+	const OWNER_PAIR = {
+		op: 'owner-pair',
+		name: 'Web interface (Safari on iPad)',
+		platform: 'browser',
+	};
+
+	it('registers an owner socket with no code and no approval, and the token authenticates', async () => {
+		connect('c1', { owner: true });
+		await service.handleMessage('c1', OWNER_PAIR);
+		const approved = last('c1');
+		expect(approved).toMatchObject({ op: 'pair-approved' });
+		if (!approved || approved.op !== 'pair-approved') return;
+		// A real device record, so Revoke and Forget work on it like any other.
+		expect(await pairing.list()).toEqual([
+			expect.objectContaining({ id: approved.deviceId, name: 'Web interface (Safari on iPad)' }),
+		]);
+		expect(pairing.pendingRequest()).toBeNull();
+
+		await authenticate('c1', { deviceId: approved.deviceId, token: approved.token });
+		expect(last('c1')).toMatchObject({ op: 'authenticated', deviceId: approved.deviceId });
+	});
+
+	it('refuses a socket the server did not admit as an owner', async () => {
+		connect('c1');
+		await service.handleMessage('c1', OWNER_PAIR);
+		expect(last('c1')).toMatchObject({ op: 'error', code: 'not-authenticated' });
+		expect(await pairing.list()).toEqual([]);
+	});
+
+	it('mints one device per socket, so a looping client cannot fill the device list', async () => {
+		connect('c1', { owner: true });
+		await service.handleMessage('c1', OWNER_PAIR);
+		await service.handleMessage('c1', OWNER_PAIR);
+		expect(last('c1')).toMatchObject({ op: 'error', code: 'malformed' });
+		expect(await pairing.list()).toHaveLength(1);
+	});
+
+	it('refuses while A Cappella is switched off', async () => {
+		service.dispose();
+		service = new SignalingService({
+			pairing,
+			peerHost,
+			getIceSettings: () => DEFAULT_ICE_SETTINGS,
+			featureEnabled: () => false,
+			now: () => now,
+		});
+		connect('c1', { owner: true });
+		await service.handleMessage('c1', OWNER_PAIR);
+		expect(last('c1')).toMatchObject({ op: 'closed' });
+		expect(await pairing.list()).toEqual([]);
 	});
 });
 
@@ -361,6 +421,97 @@ describe('disconnection', () => {
 		service.handleDisconnect('c1');
 		expect(offline).toEqual([credentials.deviceId]);
 	});
+
+	it('refuses auth if the device is revoked while authenticate() is in flight', async () => {
+		const credentials = await pairDevice();
+		const view = await pairing.authenticate(credentials.deviceId, credentials.token);
+		expect(view).not.toBeNull();
+
+		let resolveAuth!: (value: typeof view) => void;
+		const authSpy = vi.spyOn(pairing, 'authenticate').mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveAuth = resolve;
+				})
+		);
+
+		connect('c1');
+		const pendingAuth = authenticate('c1', credentials);
+		await pairing.revoke(credentials.deviceId);
+		resolveAuth(view);
+		await pendingAuth;
+		authSpy.mockRestore();
+
+		expect(sent['c1'].some((m) => m.op === 'authenticated')).toBe(false);
+		expect(last('c1')).toMatchObject({ op: 'auth-failed', reason: 'unauthorized' });
+
+		await service.handleMessage('c1', { op: 'offer', sdp: OFFER });
+		expect(last('c1')).toMatchObject({ op: 'error', code: 'not-authenticated' });
+		expect(peerHost.acceptOffer).not.toHaveBeenCalled();
+	});
+
+	it('refuses auth if the feature is disabled while authenticate() is in flight', async () => {
+		let enabled = true;
+		service = new SignalingService({
+			pairing,
+			peerHost,
+			getIceSettings: () => DEFAULT_ICE_SETTINGS,
+			featureEnabled: () => enabled,
+			now: () => now,
+		});
+		const credentials = await pairDevice();
+		const view = await pairing.authenticate(credentials.deviceId, credentials.token);
+
+		let resolveAuth!: (value: typeof view) => void;
+		const authSpy = vi.spyOn(pairing, 'authenticate').mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveAuth = resolve;
+				})
+		);
+
+		connect('c1');
+		const pendingAuth = authenticate('c1', credentials);
+		enabled = false;
+		resolveAuth(view);
+		await pendingAuth;
+		authSpy.mockRestore();
+
+		expect(sent['c1'].some((m) => m.op === 'authenticated')).toBe(false);
+		expect(last('c1')).toMatchObject({ op: 'closed' });
+	});
+
+	it('refuses re-authentication on an already-authenticated socket without orphaning the first device', async () => {
+		const deviceA = await pairDevice();
+		const deviceB = await pairDevice();
+
+		connect('c1');
+		await authenticate('c1', deviceA);
+		expect(service.isOnline(deviceA.deviceId)).toBe(true);
+
+		await authenticate('c1', deviceB);
+		expect(last('c1')).toMatchObject({ op: 'error', code: 'malformed' });
+		expect(service.isOnline(deviceA.deviceId)).toBe(true);
+		expect(service.isOnline(deviceB.deviceId)).toBe(false);
+	});
+
+	it('enforces AUTH_ATTEMPT_LIMIT across a concurrent burst of auth messages', async () => {
+		connect('c1');
+		const burst = Array.from({ length: AUTH_ATTEMPT_LIMIT + 2 }, () =>
+			service.handleMessage('c1', {
+				op: 'auth',
+				deviceId: 'unknown',
+				token: 'wrong',
+				protocolVersion: 1,
+			})
+		);
+		await Promise.all(burst);
+
+		const failed = sent['c1'].filter((m) => m.op === 'auth-failed');
+		const rateLimited = sent['c1'].filter((m) => m.op === 'error' && m.code === 'rate-limited');
+		expect(failed).toHaveLength(AUTH_ATTEMPT_LIMIT);
+		expect(rateLimited).toHaveLength(2);
+	});
 });
 
 describe('parseClientMessage', () => {
@@ -384,5 +535,100 @@ describe('parseClientMessage', () => {
 		connect('c1');
 		await service.handleMessage('c1', { op: 'nonsense' });
 		expect(last('c1')).toMatchObject({ op: 'error', code: 'malformed' });
+	});
+
+	describe('field size bounds', () => {
+		it.each([
+			['just under', MAX_SDP_LENGTH - 1, true],
+			['at', MAX_SDP_LENGTH, true],
+			['just over', MAX_SDP_LENGTH + 1, false],
+		])('handles offer sdp.sdp %s MAX_SDP_LENGTH (%i)', (_label, length, accepted) => {
+			const parsed = parseClientMessage({
+				op: 'offer',
+				sdp: { type: 'offer', sdp: 'v'.repeat(length) },
+			});
+			if (accepted) {
+				expect(parsed).toMatchObject({ op: 'offer' });
+			} else {
+				expect(parsed).toBeNull();
+			}
+		});
+
+		it.each([
+			['just under', MAX_ICE_CANDIDATE_LENGTH - 1, true],
+			['at', MAX_ICE_CANDIDATE_LENGTH, true],
+			['just over', MAX_ICE_CANDIDATE_LENGTH + 1, false],
+		])(
+			'handles ice-candidate candidate %s MAX_ICE_CANDIDATE_LENGTH (%i)',
+			(_label, length, accepted) => {
+				const parsed = parseClientMessage({
+					op: 'ice-candidate',
+					candidate: { candidate: 'c'.repeat(length) },
+				});
+				if (accepted) {
+					expect(parsed).toMatchObject({ op: 'ice-candidate' });
+				} else {
+					expect(parsed).toBeNull();
+				}
+			}
+		);
+
+		it.each([
+			['just under', MAX_ICE_SDP_MID_LENGTH - 1, true],
+			['at', MAX_ICE_SDP_MID_LENGTH, true],
+			['just over', MAX_ICE_SDP_MID_LENGTH + 1, false],
+		])(
+			'handles ice-candidate sdpMid %s MAX_ICE_SDP_MID_LENGTH (%i)',
+			(_label, length, accepted) => {
+				const parsed = parseClientMessage({
+					op: 'ice-candidate',
+					candidate: { candidate: 'candidate:1', sdpMid: 'm'.repeat(length) },
+				});
+				if (accepted) {
+					expect(parsed).toMatchObject({ op: 'ice-candidate' });
+				} else {
+					expect(parsed).toBeNull();
+				}
+			}
+		);
+
+		it.each([
+			['just under', MAX_ICE_UFRAG_LENGTH - 1, true],
+			['at', MAX_ICE_UFRAG_LENGTH, true],
+			['just over', MAX_ICE_UFRAG_LENGTH + 1, false],
+		])(
+			'handles ice-candidate usernameFragment %s MAX_ICE_UFRAG_LENGTH (%i)',
+			(_label, length, accepted) => {
+				const parsed = parseClientMessage({
+					op: 'ice-candidate',
+					candidate: { candidate: 'candidate:1', usernameFragment: 'u'.repeat(length) },
+				});
+				if (accepted) {
+					expect(parsed).toMatchObject({ op: 'ice-candidate' });
+				} else {
+					expect(parsed).toBeNull();
+				}
+			}
+		);
+
+		it('replies malformed and skips peerHost for oversized offer or ice-candidate', async () => {
+			const credentials = await pairDevice();
+			connect('c1');
+			await authenticate('c1', credentials);
+
+			await service.handleMessage('c1', {
+				op: 'offer',
+				sdp: { type: 'offer', sdp: 'v'.repeat(MAX_SDP_LENGTH + 1) },
+			});
+			expect(last('c1')).toMatchObject({ op: 'error', code: 'malformed' });
+			expect(peerHost.acceptOffer).not.toHaveBeenCalled();
+
+			await service.handleMessage('c1', {
+				op: 'ice-candidate',
+				candidate: { candidate: 'c'.repeat(MAX_ICE_CANDIDATE_LENGTH + 1) },
+			});
+			expect(last('c1')).toMatchObject({ op: 'error', code: 'malformed' });
+			expect(peerHost.addIceCandidate).not.toHaveBeenCalled();
+		});
 	});
 });

@@ -19,6 +19,7 @@
  * position.
  */
 
+import type { FloatingWidgetOverflow } from '../../shared/floatingWidgets';
 import type { MediaKind } from '../../shared/mediaTypes';
 import {
 	MEDIA_FLOAT_TRANSPORT_FALLBACK_HEIGHT,
@@ -60,6 +61,27 @@ export interface MediaWindowFit {
 	aspect?: number;
 	/** Measured transport height, or null before the first measurement. */
 	transportHeight: number | null;
+	/**
+	 * Narrowest the transport can be without clipping a control (from
+	 * `MediaViewer`'s `onTransportMinWidthChange`), or null before the first
+	 * measurement. The row gains prev/next and fullscreen with the queue and the
+	 * file, so this moves while the window is open.
+	 */
+	transportMinWidth?: number | null;
+}
+
+/**
+ * Window width that shows every transport control: the measured row plus the
+ * frame's border on each side, or null before the row has been measured.
+ *
+ * Not `mediaFloatMinWidth()`: that one also floors at the in-app frame's own
+ * minimum (300). This window's floor below the controls is its spec minimum,
+ * which main already enforces, so adding the in-app floor here would only
+ * widen a window whose controls fit.
+ */
+export function mediaWindowMinWidth(transportMinWidth?: number | null): number | null {
+	if (typeof transportMinWidth !== 'number' || !(transportMinWidth > 0)) return null;
+	return Math.ceil(transportMinWidth) + 2 * MEDIA_WINDOW_FRAME_BORDER;
 }
 
 /**
@@ -80,7 +102,12 @@ export function mediaWindowSizeFor(fit: MediaWindowFit): MediaWindowSize {
 		typeof fit.transportHeight === 'number' && fit.transportHeight > 0
 			? Math.round(fit.transportHeight)
 			: MEDIA_FLOAT_TRANSPORT_FALLBACK_HEIGHT;
-	const width = MEDIA_WINDOW_WIDTH[fit.kind];
+	// Never narrower than the controls: a clipped transport hides buttons (the
+	// "Open in default app" one first) that the user cannot reach another way.
+	const width = Math.max(
+		MEDIA_WINDOW_WIDTH[fit.kind],
+		mediaWindowMinWidth(fit.transportMinWidth) ?? 0
+	);
 	const chrome = MEDIA_WINDOW_STRIP_HEIGHT + transport + 2 * MEDIA_WINDOW_FRAME_BORDER;
 	if (fit.kind !== 'video') return { width, height: chrome };
 	const stageWidth = width - 2 * MEDIA_WINDOW_FRAME_BORDER;
@@ -163,4 +190,41 @@ export function sanitizeMediaWindowBaseline(value: unknown): MediaWindowBaseline
 	const actualSize = sanitizeSize(actual);
 	if (!requestedSize || !actualSize) return null;
 	return { kind, requested: requestedSize, actual: actualSize };
+}
+
+/**
+ * Space a list needs beyond its own height: the gap `useAnchoredMenuPosition`
+ * leaves under the button (6) plus the edge padding `useContextMenuPosition`
+ * keeps from the viewport (8), with a couple of pixels for rounding.
+ */
+export const MEDIA_LIST_CLEARANCE = 16;
+
+/** The vertical span of an element, in the window's coordinates. */
+export interface VerticalSpan {
+	top: number;
+	bottom: number;
+}
+
+/**
+ * How far the window would have to grow on each side for a queue or history
+ * list of `listHeight` px to fit beside its button.
+ *
+ * Measured against the CARD rather than the window, so the answer is the same
+ * whether or not the window already borrowed room: a list that shrinks while
+ * open (a row removed) asks for less, not for its old room plus more.
+ *
+ * @param card       The widget's card.
+ * @param anchor     The button the list hangs off (inside the card).
+ * @param listHeight The list's height, already capped at its design height.
+ */
+export function mediaListOverflowNeed(
+	card: VerticalSpan,
+	anchor: VerticalSpan,
+	listHeight: number
+): FloatingWidgetOverflow {
+	const reach = listHeight + MEDIA_LIST_CLEARANCE;
+	return {
+		above: Math.max(0, Math.ceil(reach - (anchor.top - card.top))),
+		below: Math.max(0, Math.ceil(reach - (card.bottom - anchor.bottom))),
+	};
 }

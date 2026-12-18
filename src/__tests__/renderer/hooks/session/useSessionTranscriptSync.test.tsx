@@ -1,3 +1,6 @@
+import { NativeCurrentTurns } from '../../../../main/pianola/current-turn';
+import { buildNewAgentRecord } from '../../../../shared/newAgentRecord';
+import * as permissionRegistry from '../../../../main/permission-relay/registry';
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSessionTranscriptSync } from '../../../../renderer/hooks/session/useSessionTranscriptSync';
@@ -6,14 +9,17 @@ import { useAgentDataListener } from '../../../../renderer/hooks/agent/internal/
 import { useAgentStderrListener } from '../../../../renderer/hooks/agent/internal/useAgentStderrListener';
 import { useAgentToolExecutionListener } from '../../../../renderer/hooks/agent/internal/useAgentToolExecutionListener';
 import { useAgentUserInputListener } from '../../../../renderer/hooks/agent/internal/useAgentUserInputListener';
-import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { updateAiTab, useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import type { LogEntry, TerminalTab } from '../../../../renderer/types';
 import type { BrowserTab } from '../../../../shared/browserPage';
 import type { SessionTranscriptPatch } from '../../../../shared/sessionTranscript';
 import { useAgentThinkingListener } from '../../../../renderer/hooks/agent/internal/useAgentThinkingListener';
-import { OmpOutputParser } from '../../../../main/parsers/omp-output-parser';
+import { OmpOutputParser } from '../../../../shared/maestro-lib/parsers/omp-output-parser';
+import { BridgeTransportError } from '../../../../shared/bridgeError';
+import { captureException } from '../../../../renderer/utils/sentry';
+import { registerBatchedOutputFlush } from '../../../../renderer/services/sessionPersistenceFlush';
 
 let web = false;
 vi.mock('../../../../renderer/utils/runtimeContext', () => ({ isWebDesktop: () => web }));
@@ -33,6 +39,7 @@ let request: (payload: {
 let published: SessionTranscriptPatch<LogEntry>[];
 
 beforeEach(() => {
+	vi.mocked(captureException).mockClear();
 	web = false;
 	published = [];
 	useSessionStore.setState({ sessions: [], activeSessionId: '', initialLoadComplete: true });
@@ -80,6 +87,194 @@ beforeEach(() => {
 });
 
 describe('owning host transcript identities', () => {
+	it('publishes an independent runtime update without revoking the native user boundary', async () => {
+		const native = new NativeCurrentTurns();
+		native.setEnabled(true);
+		vi.mocked(window.maestro.sessions.publishTranscript).mockImplementation(async (patch) => {
+			published.push(structuredClone(patch));
+			native.commit(patch);
+			return true;
+		});
+		const binding = {
+			agentId: 'host',
+			tabId: 'tab',
+			createdAt: 1,
+			provider: 'codex',
+			agentSessionId: null,
+			open: true,
+		};
+		renderHook(() => useSessionTranscriptSync(ready));
+		await act(async () =>
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({
+						id: 'host',
+						toolType: 'codex',
+						aiTabs: [createMockAITab({ id: 'tab', createdAt: 1, logs: [] })],
+					}),
+				],
+			})
+		);
+		const before = native.read(binding);
+		expect(before).toMatchObject({ status: 'incomplete', reason: 'missing-native-boundary' });
+		const user: LogEntry = { id: 'submitted', source: 'user', text: 'Start', timestamp: 2 };
+		act(() => updateAiTab('host', 'tab', (tab) => ({ ...tab, logs: [user], state: 'busy' })));
+		act(() => updateAiTab('host', 'tab', (tab) => ({ ...tab, statusMessage: 'Preparing' })));
+		const [rowPatch, runtimePatch] = published.filter((patch) => patch.tabId === 'tab').slice(-2);
+		expect(rowPatch).toMatchObject({ upserts: [user], orderIds: ['submitted'] });
+		expect(runtimePatch).toMatchObject({
+			upserts: [],
+			removedIds: [],
+			orderIds: [],
+			observation: { sequence: rowPatch.observation!.sequence + 1 },
+			runtime: { statusMessage: 'Preparing' },
+		});
+		expect(() =>
+			native.assertHandoverDispatch(before.cursor, user.id, user.text, undefined)
+		).not.toThrow();
+	});
+
+	// Parity R29: a desktop host's turn end reaches a Federation client before this window's exit
+	// listener flushes the output batch. A read begun at that end must still hold the reply, or the
+	// client drops its live copy of the reply for a blank.
+	it('answers a transcript read with the output still in the batch (R29)', async () => {
+		const sync = renderHook(() => useSessionTranscriptSync(ready));
+		const batch = renderHook(() => useBatchedSessionUpdates());
+		registerBatchedOutputFlush(() => batch.result.current.flushNow());
+		const session = createMockSession({
+			id: 'host',
+			aiTabs: [
+				createMockAITab({
+					id: 'tab',
+					logs: [{ id: 'ask', source: 'user', text: 'Explain', timestamp: 1 }],
+				}),
+			],
+		});
+		await act(async () => {
+			useSessionStore.setState({ sessions: [session] });
+		});
+		try {
+			await act(async () => {
+				batch.result.current.appendLog('host', 'tab', true, 'The reply.');
+				request({ sessionId: 'host', tabId: 'tab', requestId: 'after-end' });
+			});
+			const answer = vi
+				.mocked(window.maestro.sessions.publishTranscript)
+				.mock.calls.find(([, requestId]) => requestId === 'after-end')?.[0];
+			expect(answer?.upserts.map((row) => row.text)).toContain('The reply.');
+		} finally {
+			registerBatchedOutputFlush(null);
+			batch.unmount();
+			sync.unmount();
+		}
+	});
+
+	it('publishes ordered native observation commits for same-length rewrites and snooze', async () => {
+		const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+		const session = createMockSession({
+			id: 'ordered',
+			aiTabs: [
+				createMockAITab({
+					id: 'tab',
+					createdAt: 7,
+					logs: [{ id: 'user', source: 'user', text: 'Inspect', timestamp: 1 }],
+				}),
+			],
+		});
+		await act(async () => {
+			useSessionStore.setState({ sessions: [session] });
+		});
+		const first = published.find((patch) => patch.tabId === 'tab')!;
+		expect(first).toMatchObject({
+			snapshot: true,
+			observation: { sequence: 1, createdAt: 7, provider: session.toolType },
+		});
+		await act(async () => {
+			useSessionStore.setState({
+				sessions: [
+					{
+						...session,
+						aiTabs: [
+							{ ...session.aiTabs[0], logs: [{ ...session.aiTabs[0].logs[0], text: 'Revised' }] },
+						],
+					},
+				],
+			});
+		});
+		const second = published.filter((patch) => patch.tabId === 'tab').at(-1)!;
+		expect(second.observation).toMatchObject({
+			sourceGeneration: first.observation!.sourceGeneration,
+			sequence: 2,
+		});
+		expect(second.upserts[0].text).toBe('Revised');
+		await act(async () => {
+			useSessionStore.setState({ sessions: [{ ...session, aiTabs: [] }] });
+		});
+		expect(published.at(-1)).toMatchObject({ observation: { sequence: 3, closed: true } });
+		unmount();
+	});
+
+	it('publishes a provider binding change even when logs and runtime references stay equal', async () => {
+		const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+		const session = createMockSession({
+			id: 'switch',
+			toolType: 'codex',
+			aiTabs: [createMockAITab({ id: 'tab', createdAt: 7 })],
+		});
+		await act(async () => {
+			useSessionStore.setState({ sessions: [session] });
+		});
+		await act(async () => {
+			useSessionStore.setState({ sessions: [{ ...session, toolType: 'claude-code' }] });
+		});
+		expect(published.filter((patch) => patch.tabId === 'tab').at(-1)).toMatchObject({
+			observation: { sequence: 2, provider: 'claude-code' },
+		});
+		unmount();
+	});
+
+	it.each([
+		{ error: new Error('Host hydration failed'), reports: true },
+		{
+			error: new BridgeTransportError('Host reconnecting', 'BRIDGE_RECONNECTING'),
+			reports: false,
+		},
+	])('reports unexpected snapshot errors only: $reports', async ({ error, reports }) => {
+		renderHook(() => useSessionTranscriptSync(() => Promise.reject(error)));
+		await act(async () => {
+			request({ sessionId: 'loading', tabId: '', requestId: 'failed-owner' });
+		});
+		if (reports) {
+			expect(captureException).toHaveBeenCalledWith(error, {
+				extra: { operation: 'useSessionTranscriptSync.answerSnapshot' },
+			});
+		} else {
+			expect(captureException).not.toHaveBeenCalled();
+		}
+	});
+
+	it('answers an owner snapshot requested before native session hydration completes', async () => {
+		let finish!: () => void;
+		const hydration = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		renderHook(() => useSessionTranscriptSync(() => hydration));
+		request({ sessionId: 'loading', tabId: '', requestId: 'early-owner', metadataOnly: true });
+		const session = createMockSession({ id: 'loading', aiTabs: [createMockAITab({ id: 'tab' })] });
+		await act(async () => {
+			useSessionStore.setState({ sessions: [session] });
+			finish();
+		});
+		expect(window.maestro.sessions.publishTranscript).toHaveBeenCalledWith(
+			expect.objectContaining({
+				sessionId: 'loading',
+				snapshot: true,
+				tabInventory: expect.any(Array),
+			}),
+			'early-owner'
+		);
+	});
+
 	it('keeps two mirrors on the exact host OMP thinking, stdout, stderr, tool and user rows without generating their own output IDs', async () => {
 		const tab = createMockAITab({ id: 'tab', logs: [], showThinking: 'sticky' });
 		const session = createMockSession({
@@ -234,7 +429,19 @@ describe('owning host transcript identities', () => {
 			source: 'stdout',
 			text: 'Host terminal output',
 		}));
-		const session = createMockSession({ id: 'session', shellLogs, browserTabs, terminalTabs });
+		const tab = createMockAITab({
+			id: 'new-live-tab',
+			inputValue: 'private host draft',
+			stagedImages: ['private image'],
+			logs: shellLogs,
+		});
+		const session = createMockSession({
+			id: 'session',
+			aiTabs: [tab],
+			shellLogs,
+			browserTabs,
+			terminalTabs,
+		});
 		useSessionStore.setState({ sessions: [session], activeSessionId: 'session' });
 		const owner = renderHook(() => useSessionTranscriptSync(ready));
 		await act(async () => {
@@ -246,8 +453,58 @@ describe('owning host transcript identities', () => {
 		expect(snapshot.orderIds).toEqual([]);
 		expect(snapshot.runtime?.browserTabs).toEqual(browserTabs);
 		expect(snapshot.runtime?.terminalTabs).toEqual(terminalTabs);
+		expect(snapshot.tabInventory).toEqual([expect.objectContaining({ id: 'new-live-tab' })]);
+		expect(snapshot.tabInventory?.[0]).not.toHaveProperty('logs');
+		expect(snapshot.tabInventory?.[0]).not.toHaveProperty('inputValue');
+		expect(snapshot.tabInventory?.[0]).not.toHaveProperty('stagedImages');
 		expect(useSessionStore.getState().sessions[0].shellLogs).toEqual(shellLogs);
 		owner.unmount();
+	});
+
+	it('drops pre-recovery transcript work without delaying fresh host output', async () => {
+		web = true;
+		let release!: () => void;
+		const firstRead = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const loaded = vi.fn().mockReturnValueOnce(firstRead).mockResolvedValue(undefined);
+		const row = {
+			id: 'answer',
+			timestamp: 1,
+			source: 'stdout' as const,
+			text: 'canonical completed answer',
+		};
+		const session = createMockSession({
+			id: 'session',
+			aiTabs: [createMockAITab({ id: 'tab', logs: [] })],
+		});
+		useSessionStore.setState({ sessions: [session] });
+		renderHook(() => useSessionTranscriptSync(loaded));
+		const patch: SessionTranscriptPatch<LogEntry> = {
+			sessionId: 'session',
+			tabId: 'tab',
+			field: 'logs',
+			upserts: [{ ...row, text: 'stale partial answer' }],
+			removedIds: [],
+			orderIds: ['answer'],
+		};
+		const old = receive(patch);
+		await vi.waitFor(() => expect(loaded).toHaveBeenCalledTimes(1));
+		useSessionStore.setState((state) => ({
+			sessionReconciliationGeneration: (state.sessionReconciliationGeneration ?? 0) + 1,
+			sessions: [{ ...session, aiTabs: [{ ...session.aiTabs[0], logs: [row] }] }],
+		}));
+		const next = { ...row, id: 'next', text: 'new host output' };
+		try {
+			receive({ ...patch, upserts: [next], orderIds: ['answer', 'next'] });
+			await vi.waitFor(() =>
+				expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toEqual([row, next])
+			);
+		} finally {
+			release();
+			await old;
+		}
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toEqual([row, next]);
 	});
 
 	it('marks only newly received output unread relative to this client and does not re-mark replayed or bootstrap rows', async () => {
@@ -367,5 +624,345 @@ describe('owning host transcript identities', () => {
 		]);
 		expect(current.terminalDraftInput).toBe('client draft');
 		mirror.unmount();
+	});
+});
+
+describe('real permission relay runtime producer', () => {
+	it('projects a real pending request into host runtime until the last decision resolves', async () => {
+		const first = permissionRegistry.registerSpawn({ sessionId: 'agent-ai-tab-1', tabId: 'tab-1' });
+		const second = permissionRegistry.registerSpawn({
+			sessionId: 'agent-ai-tab-2',
+			tabId: 'tab-2',
+		});
+		window.maestro.process.getPendingPermissions = vi.fn(async () =>
+			permissionRegistry.getPendingPermissionSnapshot()
+		);
+		window.maestro.process.onPendingPermissionsChanged = (handler) =>
+			permissionRegistry.subscribePendingPermissions(handler);
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'agent',
+					state: 'busy',
+					aiTabs: [
+						createMockAITab({ id: 'tab-1', state: 'busy' }),
+						createMockAITab({ id: 'tab-2', state: 'busy' }),
+					],
+				}),
+			],
+		});
+		const view = renderHook(() => useSessionTranscriptSync(ready));
+		try {
+			await act(async () => {
+				void permissionRegistry.createPending('real-first', first.token);
+			});
+			expect(useSessionStore.getState().sessions[0].state).toBe('waiting_input');
+			expect(published.some((patch) => patch.runtime?.state === 'waiting_input')).toBe(true);
+			act(() => useSessionStore.getState().updateSession('agent', { state: 'busy' }));
+			expect(useSessionStore.getState().sessions[0].state).toBe('waiting_input');
+			expect(published.filter((patch) => patch.field === 'shellLogs').at(-1)?.runtime?.state).toBe(
+				'waiting_input'
+			);
+
+			await act(async () => {
+				void permissionRegistry.createPending('real-second', second.token);
+			});
+			await act(async () => {
+				permissionRegistry.resolvePending('real-first', { behavior: 'allow' });
+			});
+			expect(useSessionStore.getState().sessions[0].state).toBe('waiting_input');
+			await act(async () => {
+				permissionRegistry.resolvePending('real-second', { behavior: 'deny', message: 'No' });
+			});
+			expect(useSessionStore.getState().sessions[0].state).toBe('busy');
+		} finally {
+			view.unmount();
+			first.cleanup();
+			second.cleanup();
+			delete (window.maestro.process as any).getPendingPermissions;
+			delete (window.maestro.process as any).onPendingPermissionsChanged;
+		}
+	});
+	it('ignores an initial registry snapshot that arrives after a newer request', async () => {
+		const spawn = permissionRegistry.registerSpawn({ sessionId: 'agent-ai-tab-1', tabId: 'tab-1' });
+		const before = permissionRegistry.getPendingPermissionSnapshot();
+		let finish!: (snapshot: typeof before) => void;
+		window.maestro.process.getPendingPermissions = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					finish = resolve;
+				})
+		);
+		window.maestro.process.onPendingPermissionsChanged =
+			permissionRegistry.subscribePendingPermissions;
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'agent',
+					state: 'busy',
+					aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy' })],
+				}),
+			],
+		});
+		const view = renderHook(() => useSessionTranscriptSync(ready));
+		try {
+			await act(async () => {
+				void permissionRegistry.createPending('registry-race', spawn.token);
+			});
+			expect(useSessionStore.getState().sessions[0].state).toBe('waiting_input');
+			await act(async () => finish(before));
+			expect(useSessionStore.getState().sessions[0].state).toBe('waiting_input');
+		} finally {
+			view.unmount();
+			spawn.cleanup();
+			delete (window.maestro.process as any).getPendingPermissions;
+			delete (window.maestro.process as any).onPendingPermissionsChanged;
+		}
+	});
+});
+
+describe('new empty enrollment provenance', () => {
+	it('publishes creation evidence once and never reconstructs it from hydration', async () => {
+		renderHook(() => useSessionTranscriptSync(ready));
+		const record = buildNewAgentRecord(
+			{ id: 'created', name: 'New', toolType: 'codex', cwd: '/project' },
+			{
+				generateId: (() => {
+					let id = 0;
+					return () => `new-${++id}`;
+				})(),
+			}
+		);
+		const created = createMockSession({ ...record, toolType: 'codex' });
+		act(() => useSessionStore.setState({ sessions: [created] }));
+		expect(published.find((patch) => patch.tabId)?.observation?.emptyCreation).toBe(true);
+		published = [];
+		act(() => useSessionStore.setState({ sessions: [] }));
+		act(() => useSessionStore.setState({ sessions: [structuredClone(created)] }));
+		expect(
+			published.filter((patch) => patch.tabId).every((patch) => !patch.observation?.emptyCreation)
+		).toBe(true);
+	});
+});
+
+describe('transcript publish coalescing and zero-subscriber bypass', () => {
+	it('coalesces rapid streaming updates per (sessionId, tabId) within 150ms and flushes on idle transition', async () => {
+		vi.useFakeTimers();
+		try {
+			const session = createMockSession({
+				id: 'stream',
+				aiTabs: [createMockAITab({ id: 'tab', state: 'busy', logs: [] })],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+			published = [];
+
+			// Leading chunk ships immediately
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'A', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Subsequent rapid streaming updates within 150ms coalesce
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'AB', timestamp: 1 }],
+				}))
+			);
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'ABC', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Timer flushes a single coalesced patch with the final text
+			act(() => {
+				vi.advanceTimersByTime(150);
+			});
+			expect(published).toHaveLength(2);
+			expect(published[1].upserts).toEqual([
+				{ id: 'out-1', source: 'stdout', text: 'ABC', timestamp: 1 },
+			]);
+
+			// Idle transition flushes pending streaming tail immediately without waiting 150ms
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'ABCD', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(2);
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					state: 'idle',
+					logs: [{ id: 'out-1', source: 'stdout', text: 'ABCDE', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(3);
+			expect(published[2].upserts[0].text).toBe('ABCDE');
+			expect(published[2].runtime?.state).toBe('idle');
+			unmount();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('skips live publishTranscript when main reports 0 subscribers while still answering onTranscriptRequest snapshots', async () => {
+		let notifySubscribers: ((active: boolean) => void) | null = null;
+		window.maestro.sessions.hasTranscriptSubscribers = vi.fn().mockResolvedValue(false);
+		window.maestro.sessions.onTranscriptSubscribersChanged = vi.fn((cb) => {
+			notifySubscribers = cb;
+			return () => {
+				notifySubscribers = null;
+			};
+		});
+
+		const session = createMockSession({
+			id: 'solo',
+			aiTabs: [createMockAITab({ id: 'tab', state: 'busy', logs: [] })],
+		});
+		useSessionStore.setState({ sessions: [session] });
+		const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+		// Let initial hasTranscriptSubscribers() resolve false
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		published = [];
+
+		act(() =>
+			updateAiTab('solo', 'tab', (tab) => ({
+				...tab,
+				logs: [{ id: 'out-1', source: 'stdout', text: 'local only', timestamp: 1 }],
+			}))
+		);
+		expect(published).toHaveLength(0);
+
+		// On-demand snapshot requests still succeed even with 0 live subscribers
+		await act(async () => {
+			request({ sessionId: 'solo', tabId: 'tab', requestId: 'snap-1' });
+		});
+		expect(published).toHaveLength(1);
+		expect(published[0].snapshot).toBe(true);
+		expect(published[0].upserts[0].text).toBe('local only');
+
+		// Once a subscriber connects, live publishing resumes immediately
+		published = [];
+		act(() => notifySubscribers?.(true));
+		act(() =>
+			updateAiTab('solo', 'tab', (tab) => ({
+				...tab,
+				logs: [{ id: 'out-1', source: 'stdout', text: 'now shared', timestamp: 1 }],
+			}))
+		);
+		expect(published).toHaveLength(1);
+		expect(published[0].upserts[0].text).toBe('now shared');
+		unmount();
+	});
+
+	it('flushes pending coalesced transcript updates on unmount before marking disposed', () => {
+		vi.useFakeTimers();
+		try {
+			const session = createMockSession({
+				id: 'unmount-flush',
+				aiTabs: [createMockAITab({ id: 'tab', state: 'busy', logs: [] })],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+			published = [];
+
+			// Leading chunk ships immediately
+			act(() =>
+				updateAiTab('unmount-flush', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'first', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Trailing update is held in pendingPublishes within the 150ms coalesce window
+			act(() =>
+				updateAiTab('unmount-flush', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'first+tail', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Unmount must flush the pending trailing update immediately before disposing
+			unmount();
+			expect(published).toHaveLength(2);
+			expect(published[1].upserts[0].text).toBe('first+tail');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('answers batched bootstrap transcript requests in one response IPC call and unsubscribes on unmount', async () => {
+		let batchHandler:
+			| ((request: { sessionIds: string[]; requestId: string; metadataOnly?: boolean }) => void)
+			| undefined;
+		const unsubscribeBatch = vi.fn();
+		const sendBatchResponse = vi.fn().mockResolvedValue(true);
+		const prevAgentSessions = window.maestro.agentSessions;
+		window.maestro.agentSessions = {
+			...window.maestro.agentSessions,
+			onTranscriptBatchRequest: (handler) => {
+				batchHandler = handler;
+				return unsubscribeBatch;
+			},
+			sendTranscriptBatchResponse: sendBatchResponse,
+		};
+		try {
+			const s1 = createMockSession({
+				id: 'batch-s1',
+				state: 'busy',
+				aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy' })],
+			});
+			const s2 = createMockSession({
+				id: 'batch-s2',
+				state: 'waiting_input',
+				aiTabs: [createMockAITab({ id: 'tab-2', state: 'idle' })],
+			});
+			useSessionStore.setState({ sessions: [s1, s2] });
+			const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+			expect(batchHandler).toBeDefined();
+
+			await act(async () => {
+				batchHandler?.({
+					sessionIds: ['batch-s1', 'batch-s2'],
+					requestId: 'batch-req-1',
+					metadataOnly: true,
+				});
+			});
+
+			expect(sendBatchResponse).toHaveBeenCalledTimes(1);
+			const [requestId, patches] = sendBatchResponse.mock.calls[0] as [
+				string,
+				SessionTranscriptPatch<LogEntry>[],
+			];
+			expect(requestId).toBe('batch-req-1');
+			expect(patches).toHaveLength(2);
+			expect(
+				patches.map((p) => ({ id: p.sessionId, snapshot: p.snapshot, state: p.runtime?.state }))
+			).toEqual([
+				{ id: 'batch-s1', snapshot: true, state: 'busy' },
+				{ id: 'batch-s2', snapshot: true, state: 'waiting_input' },
+			]);
+			expect(patches[0].tabInventory).toEqual([expect.objectContaining({ id: 'tab-1' })]);
+			expect(patches[1].tabInventory).toEqual([expect.objectContaining({ id: 'tab-2' })]);
+
+			unmount();
+			expect(unsubscribeBatch).toHaveBeenCalledTimes(1);
+		} finally {
+			window.maestro.agentSessions = prevAgentSessions;
+		}
 	});
 });

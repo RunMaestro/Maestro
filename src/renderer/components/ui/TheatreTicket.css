@@ -1,0 +1,86 @@
+/* ---- The house ticket (TheatreTicket.tsx) ---------------------------------
+ * The runmaestro.ai `.v3-ticket`, untilted. Cream stock and ink in every
+ * theme; colours match utils/theatrePalette.ts (ticket, ticketInk,
+ * ticketInkSoft). `--stub` (px) is set inline from the `stubWidth` prop.
+ */
+
+.theatre-ticket {
+	--stub: 132px;
+	display: flex;
+	color: #2a1440;
+	border-radius: 10px;
+	/* Card stock with a notch punched top and bottom at the perforation. */
+	background:
+		radial-gradient(circle at var(--stub) 0, transparent 8px, #f3e4c2 8.5px) top / 100% 51%
+			no-repeat,
+		radial-gradient(circle at var(--stub) 100%, transparent 8px, #f3e4c2 8.5px) bottom / 100% 51%
+			no-repeat;
+	filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.5));
+}
+
+.theatre-ticket-stub {
+	width: var(--stub);
+	flex-shrink: 0;
+	margin: 10px 0;
+	padding: 0 8px;
+	border-right: 2px dashed rgba(42, 20, 64, 0.35);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	text-align: center;
+}
+
+.theatre-ticket-admit {
+	font-size: 8.5px;
+	font-weight: 600;
+}
+
+.theatre-ticket-body {
+	flex: 1;
+	min-width: 0;
+	margin: 7px;
+	padding: 8px 14px;
+	outline: 1px dashed rgba(42, 20, 64, 0.22);
+	outline-offset: -3px;
+	border-radius: 6px;
+}
+
+.theatre-ticket-heading {
+	font-size: 9px;
+	font-weight: 600;
+	color: #6b3fa0;
+}
+
+.theatre-ticket-grid {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 3px 26px;
+	margin-top: 6px;
+	font-size: 12px;
+}
+
+.theatre-ticket-grid--single {
+	grid-template-columns: 1fr;
+}
+
+.theatre-ticket-grid > div,
+.theatre-ticket-line {
+	display: flex;
+	justify-content: space-between;
+	align-items: baseline;
+	gap: 8px;
+}
+
+.theatre-ticket-value {
+	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
+	font-weight: 700;
+}
+
+.theatre-ticket-line {
+	margin-top: 6px;
+	padding-top: 5px;
+	border-top: 1px solid rgba(42, 20, 64, 0.2);
+	font-size: 12px;
+}

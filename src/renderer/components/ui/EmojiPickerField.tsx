@@ -23,10 +23,8 @@
  * ```
  */
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { X } from 'lucide-react';
-import data from '@emoji-mart/data';
-import Picker from '@emoji-mart/react';
 import type { Theme } from '../../types';
 import type { IconPackContribution } from '../../../shared/plugins/contributions';
 import { SafeSvgIcon } from './SafeSvgIcon';
@@ -55,6 +53,25 @@ export interface EmojiPickerOverlayProps {
  * `EmojiPickerField` (group modals) and the tab-group chip's "Change icon" flow so
  * every emoji selection surface uses the exact same picker.
  */
+type EmojiMartBundle = {
+	Picker: React.ComponentType<Record<string, unknown>>;
+	data: unknown;
+};
+
+let emojiMartPromise: Promise<EmojiMartBundle> | null = null;
+function loadEmojiMart(): Promise<EmojiMartBundle> {
+	emojiMartPromise ??= Promise.all([import('@emoji-mart/react'), import('@emoji-mart/data')])
+		.then(([pickerMod, dataMod]) => ({
+			Picker: (pickerMod.default ?? pickerMod) as React.ComponentType<Record<string, unknown>>,
+			data: dataMod.default ?? dataMod,
+		}))
+		.catch((err) => {
+			emojiMartPromise = null;
+			throw err;
+		});
+	return emojiMartPromise;
+}
+
 export function EmojiPickerOverlay({
 	theme,
 	onSelect,
@@ -62,6 +79,23 @@ export function EmojiPickerOverlay({
 	restoreFocusRef,
 	'data-testid': testId,
 }: EmojiPickerOverlayProps) {
+	const [emojiMart, setEmojiMart] = useState<EmojiMartBundle | null>(null);
+	const [loadError, setLoadError] = useState(false);
+	const [retryCount, setRetryCount] = useState(0);
+	useEffect(() => {
+		let active = true;
+		setLoadError(false);
+		void loadEmojiMart()
+			.then((bundle) => {
+				if (active) setEmojiMart(bundle);
+			})
+			.catch(() => {
+				if (active) setLoadError(true);
+			});
+		return () => {
+			active = false;
+		};
+	}, [retryCount]);
 	const restoreFocus = useCallback(() => {
 		// Restore focus after a tick so the overlay has unmounted first.
 		setTimeout(() => {
@@ -129,16 +163,43 @@ export function EmojiPickerOverlay({
 				</button>
 
 				{/* Emoji Picker */}
-				<Picker
-					data={data}
-					onEmojiSelect={handleEmojiSelect}
-					theme={theme.mode}
-					previewPosition="none"
-					searchPosition="sticky"
-					perLine={9}
-					set="native"
-					autoFocus
-				/>
+				{emojiMart ? (
+					<emojiMart.Picker
+						data={emojiMart.data}
+						onEmojiSelect={handleEmojiSelect}
+						theme={theme.mode}
+						previewPosition="none"
+						searchPosition="sticky"
+						perLine={9}
+						set="native"
+						autoFocus
+					/>
+				) : loadError ? (
+					<div
+						className="flex flex-col items-center justify-center gap-2 text-xs px-4 text-center"
+						style={{ width: 352, height: 435, color: theme.colors.textDim }}
+					>
+						<span>Failed to load emoji picker.</span>
+						<button
+							type="button"
+							onClick={() => setRetryCount((c) => c + 1)}
+							className="px-3 py-1 rounded border text-xs font-medium hover:opacity-90"
+							style={{
+								borderColor: theme.colors.accent,
+								color: theme.colors.accent,
+							}}
+						>
+							Retry
+						</button>
+					</div>
+				) : (
+					<div
+						className="flex items-center justify-center text-xs"
+						style={{ width: 352, height: 435, color: theme.colors.textDim }}
+					>
+						Loading emojis...
+					</div>
+				)}
 			</div>
 		</div>
 	);

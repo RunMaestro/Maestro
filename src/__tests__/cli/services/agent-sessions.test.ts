@@ -5,7 +5,7 @@
  * Tests session listing from Claude Code's .jsonl files on disk.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -13,12 +13,7 @@ import { listClaudeSessions } from '../../../cli/services/agent-sessions';
 import { readClaudeSubagentTranscriptsSync } from '../../../shared/claudeSessionUsage';
 
 // Mock fs
-vi.mock('fs', () => ({
-	existsSync: vi.fn(),
-	readdirSync: vi.fn(),
-	readFileSync: vi.fn(),
-	statSync: vi.fn(),
-}));
+vi.mock('fs', async () => (await import('../../helpers/mockFs')).createMockFsSync());
 
 // The fs mock above answers every readdirSync with the session listing, which
 // would hand the session files back as their own "subagents". Subagent reads are
@@ -351,7 +346,7 @@ describe('listClaudeSessions', () => {
 
 		vi.mocked(fs.readFileSync).mockImplementation((p) => {
 			const pStr = p.toString();
-			if (pStr.includes('claude-session-origins.json')) {
+			if (pStr.endsWith('maestro-claude-session-origins.json')) {
 				return JSON.stringify({
 					origins: {
 						[projectPath]: {
@@ -387,7 +382,10 @@ describe('listClaudeSessions', () => {
 	it('reads the origins store from MAESTRO_USER_DATA', () => {
 		const saved = process.env.MAESTRO_USER_DATA;
 		process.env.MAESTRO_USER_DATA = '/data/maestro-dev';
-		const originsPath = path.join(path.resolve('/data/maestro-dev'), 'claude-session-origins.json');
+		const originsPath = path.join(
+			path.resolve('/data/maestro-dev'),
+			'maestro-claude-session-origins.json'
+		);
 		try {
 			vi.mocked(fs.existsSync).mockImplementation((p) => p === sessionsDir);
 			vi.mocked(fs.readdirSync).mockReturnValue(['session-named.jsonl' as unknown as fs.Dirent]);
@@ -434,7 +432,7 @@ describe('listClaudeSessions', () => {
 
 		vi.mocked(fs.readFileSync).mockImplementation((p) => {
 			const pStr = p.toString();
-			if (pStr.includes('claude-session-origins.json')) {
+			if (pStr.endsWith('maestro-claude-session-origins.json')) {
 				return JSON.stringify({
 					origins: {
 						[projectPath]: {
@@ -463,6 +461,82 @@ describe('listClaudeSessions', () => {
 
 		expect(result.filteredCount).toBe(1);
 		expect(result.sessions[0].sessionName).toBe('Database migration');
+	});
+
+	// The desktop store is `maestro-claude-session-origins` and lives in the sync
+	// directory when a custom Storage Location is set. The CLI used to read
+	// `claude-session-origins.json` from the data directory, a file nothing
+	// writes, so every listing came back without names.
+	describe('origins store location', () => {
+		const dataDir = path.resolve('/data/Maestro');
+		const syncDir = path.resolve('/sync/Maestro');
+		const originalUserData = process.env.MAESTRO_USER_DATA;
+
+		const originsFor = (sessionName: string) =>
+			JSON.stringify({
+				origins: { [projectPath]: { 'session-a': { origin: 'user', sessionName } } },
+			});
+
+		/** Serve the transcript plus the given files by absolute path. */
+		function mockDisk(files: Record<string, string>, existingDirs: string[] = []): void {
+			vi.mocked(fs.existsSync).mockImplementation(
+				(p) => p === sessionsDir || existingDirs.includes(p as string)
+			);
+			vi.mocked(fs.readdirSync).mockReturnValue(['session-a.jsonl' as unknown as fs.Dirent]);
+			vi.mocked(fs.statSync).mockReturnValue({ size: 500, mtimeMs: Date.now() } as fs.Stats);
+			vi.mocked(fs.readFileSync).mockImplementation((p) => {
+				const pStr = p.toString();
+				if (pStr.endsWith('session-a.jsonl')) {
+					return makeJsonlContent({ userMessage: 'Hi', assistantMessage: 'Hello' });
+				}
+				if (files[pStr] !== undefined) return files[pStr];
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+		}
+
+		beforeEach(() => {
+			process.env.MAESTRO_USER_DATA = dataDir;
+		});
+
+		afterEach(() => {
+			if (originalUserData === undefined) delete process.env.MAESTRO_USER_DATA;
+			else process.env.MAESTRO_USER_DATA = originalUserData;
+		});
+
+		it('reads the store from the data directory when no custom location is set', () => {
+			mockDisk({
+				[path.join(dataDir, 'maestro-claude-session-origins.json')]: originsFor('From data dir'),
+			});
+
+			expect(listClaudeSessions(projectPath).sessions[0].sessionName).toBe('From data dir');
+		});
+
+		it('reads the store from the sync directory when a custom location is set', () => {
+			mockDisk(
+				{
+					[path.join(dataDir, 'maestro-bootstrap.json')]: JSON.stringify({
+						customSyncPath: syncDir,
+					}),
+					[path.join(dataDir, 'maestro-claude-session-origins.json')]: originsFor('Stale copy'),
+					[path.join(syncDir, 'maestro-claude-session-origins.json')]: originsFor('From sync dir'),
+				},
+				[syncDir]
+			);
+
+			expect(listClaudeSessions(projectPath).sessions[0].sessionName).toBe('From sync dir');
+		});
+
+		it('does not read a store under the old file name', () => {
+			mockDisk({
+				[path.join(dataDir, 'claude-session-origins.json')]: originsFor('Old name'),
+			});
+
+			const session = listClaudeSessions(projectPath).sessions[0];
+			expect(session.sessionName).toBeUndefined();
+			expect(vi.mocked(fs.readFileSync).mock.calls.map(([p]) => p)).not.toContain(
+				path.join(dataDir, 'claude-session-origins.json')
+			);
+		});
 	});
 
 	it('should extract token counts and calculate cost', () => {
@@ -539,5 +613,79 @@ describe('listClaudeSessions', () => {
 			path.join(sessionsDir, 'session-sub.jsonl')
 		);
 		expect(session.inputTokens).toBe(4000);
+	});
+
+	it('excludes unreadable files from skip offsets and keeps pagination totals stable across pages', () => {
+		vi.mocked(fs.existsSync).mockImplementation((p) => p === sessionsDir);
+		// Sorted newest-first: 6 (unreadable), 5, 4 (unreadable), 3, 2, 1 (unreadable)
+		// Readable sessions in order: [5, 3, 2] -> totalCount = 3 on EVERY page.
+		vi.mocked(fs.readdirSync).mockReturnValue([
+			'session-1.jsonl',
+			'session-2.jsonl',
+			'session-3.jsonl',
+			'session-4.jsonl',
+			'session-5.jsonl',
+			'session-6.jsonl',
+		] as unknown as fs.Dirent[]);
+		vi.mocked(fs.statSync).mockImplementation((p) => {
+			const idx = Number(/session-(\d+)\.jsonl$/.exec(String(p))?.[1] ?? 0);
+			return { size: 500, mtimeMs: idx * 1000 } as fs.Stats;
+		});
+		const unreadable = new Set(['session-6.jsonl', 'session-4.jsonl', 'session-1.jsonl']);
+		vi.mocked(fs.readFileSync).mockImplementation((p) => {
+			const pStr = String(p);
+			if ([...unreadable].some((name) => pStr.includes(name))) {
+				throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+			}
+			if (pStr.endsWith('.jsonl')) {
+				return makeJsonlContent({ userMessage: 'Task', assistantMessage: 'Done' });
+			}
+			throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+		});
+
+		const page1 = listClaudeSessions(projectPath, { skip: 0, limit: 2 });
+		expect(page1.totalCount).toBe(3);
+		expect(page1.filteredCount).toBe(3);
+		expect(page1.sessions.map((s) => s.sessionId)).toEqual(['session-5', 'session-3']);
+
+		const page2 = listClaudeSessions(projectPath, { skip: 2, limit: 2 });
+		expect(page2.totalCount).toBe(3);
+		expect(page2.filteredCount).toBe(3);
+		expect(page2.sessions.map((s) => s.sessionId)).toEqual(['session-2']);
+
+		const page3 = listClaudeSessions(projectPath, { skip: 3, limit: 2 });
+		expect(page3.totalCount).toBe(3);
+		expect(page3.filteredCount).toBe(3);
+		expect(page3.sessions).toEqual([]);
+	});
+
+	it('skips unreadable files inside the page and fills up to limit', () => {
+		vi.mocked(fs.existsSync).mockImplementation((p) => p === sessionsDir);
+		vi.mocked(fs.readdirSync).mockReturnValue([
+			'session-1.jsonl',
+			'session-2.jsonl',
+			'session-3.jsonl',
+			'session-4.jsonl',
+		] as unknown as fs.Dirent[]);
+		vi.mocked(fs.statSync).mockImplementation((p) => {
+			const idx = Number(/session-(\d+)\.jsonl$/.exec(String(p))?.[1] ?? 0);
+			return { size: 500, mtimeMs: idx * 1000 } as fs.Stats;
+		});
+		vi.mocked(fs.readFileSync).mockImplementation((p) => {
+			const pStr = String(p);
+			if (pStr.includes('session-3.jsonl')) {
+				throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+			}
+			if (pStr.endsWith('.jsonl')) {
+				return makeJsonlContent({ userMessage: 'Task', assistantMessage: 'Done' });
+			}
+			throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+		});
+
+		const result = listClaudeSessions(projectPath, { limit: 2 });
+
+		expect(result.totalCount).toBe(3);
+		expect(result.filteredCount).toBe(3);
+		expect(result.sessions.map((s) => s.sessionId)).toEqual(['session-4', 'session-2']);
 	});
 });

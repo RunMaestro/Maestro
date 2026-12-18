@@ -35,6 +35,7 @@ import {
 	type PeerRosterInput,
 	type ResolvedPeer,
 } from './peerAgents';
+import { resolveGroupLeads, type PeerRosterGroup } from './groupLead';
 import type { PeerAccess } from './types';
 
 /** Why an agent appears on the graph at all. */
@@ -44,6 +45,8 @@ export interface DelegationGraphNode {
 	sessionId: string;
 	name: string;
 	groupId?: string;
+	/** The name of the group this agent leads, when it is a Group Lead. The canvas draws it as a hub. */
+	leadOf?: string;
 	/**
 	 * 'spill' means: outside the requested scope. It is drawn because an edge
 	 * reaches it, or because the user placed it on the canvas
@@ -96,6 +99,11 @@ export interface DelegationGraphOptions {
 	 * live agent, changes nothing.
 	 */
 	placedIds?: Iterable<string>;
+	/**
+	 * The live groups. The lead grants and the lead marks read them; a caller
+	 * that passes none gets a graph with no Group Leads in it.
+	 */
+	groups?: readonly PeerRosterGroup[];
 }
 
 /** The counts the legend and the empty-state copy read. */
@@ -168,7 +176,7 @@ export function buildDelegationGraph(
 	options: DelegationGraphOptions = {}
 ): DelegationGraphModel {
 	if (scope.kind === 'agent') {
-		const fleet = buildDelegationGraph({ kind: 'all' }, sessions);
+		const fleet = buildDelegationGraph({ kind: 'all' }, sessions, { groups: options.groups });
 		const neighbors = new Map<string, Set<string>>();
 		for (const edge of fleet.edges) {
 			if (!neighbors.has(edge.sourceId)) neighbors.set(edge.sourceId, new Set());
@@ -190,6 +198,8 @@ export function buildDelegationGraph(
 		};
 	}
 	const placedIds = new Set(options.placedIds);
+	const groups = options.groups ?? [];
+	const leads = resolveGroupLeads(groups, sessions);
 	const inScopeIds = new Set<string>();
 	for (const session of sessions) {
 		if (scope.kind === 'all' || session.groupId === scope.groupId) inScopeIds.add(session.id);
@@ -199,7 +209,7 @@ export function buildDelegationGraph(
 	const reachedIds = new Set<string>();
 	for (const session of sessions) {
 		const sourceInScope = inScopeIds.has(session.id);
-		for (const peer of resolvePeerRoster(session, sessions)) {
+		for (const peer of resolvePeerRoster(session, sessions, groups)) {
 			if (!sourceInScope && !inScopeIds.has(peer.sessionId)) continue;
 			edges.push({
 				id: delegationEdgeId(session.id, peer.sessionId),
@@ -219,10 +229,12 @@ export function buildDelegationGraph(
 	for (const session of sessions) {
 		const inScope = inScopeIds.has(session.id);
 		if (!inScope && !reachedIds.has(session.id) && !placedIds.has(session.id)) continue;
+		const leadOf = leads.get(session.id)?.name;
 		nodes.push({
 			sessionId: session.id,
 			name: session.name,
 			...(session.groupId ? { groupId: session.groupId } : {}),
+			...(leadOf ? { leadOf } : {}),
 			scope: inScope ? 'in-scope' : 'spill',
 		});
 	}

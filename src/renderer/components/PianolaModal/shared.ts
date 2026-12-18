@@ -15,7 +15,9 @@ import type {
 } from '../../../shared/pianola/types';
 import { generateId } from '../../utils/ids';
 
-export type PianolaTab = 'decisions' | 'rules' | 'suggestions';
+export type PianolaTab = 'decisions' | 'rules' | 'suggestions' | 'memory';
+/** Tab strip order, walked by Cmd/Ctrl+Shift+[ / ]. */
+export const PIANOLA_TABS: readonly PianolaTab[] = ['decisions', 'rules', 'memory', 'suggestions'];
 export type DecisionFilter = 'all' | 'escalate' | 'auto_answer';
 
 export const ACTION_META: Record<

@@ -2,13 +2,15 @@
  * Computer History viewer - pure model (no React, no IPC).
  *
  * Turns what the service returns (a flat event list, per-window activity
- * buckets) into what the viewer draws: visits (a run of events in one app and
- * window), histogram bars sized to the strip's width, and the range presets.
+ * buckets, digests) into what the viewer draws: the story (15-minute windows
+ * under their 6-hour blocks, each with its digest), visits (a run of events
+ * in one app and window), histogram bars sized to the strip's width, and the
+ * range presets.
  */
 
-import type { ActivityBucket } from '../../../shared/computer-history/reader';
+import type { ActivityBucket, DigestWithBody } from '../../../shared/computer-history/reader';
 import type { StoredEvent, StoredEventKind } from '../../../shared/computer-history/types';
-import { SEGMENT_MS } from '../../../shared/computer-history/paths';
+import { ROLLUP_MS, SEGMENT_MS, rollupBlockStartMs } from '../../../shared/computer-history/paths';
 import { DURATION_MS } from '../../../shared/duration';
 
 // ---------------------------------------------------------------------------
@@ -161,6 +163,202 @@ export function groupIntoVisits(events: readonly StoredEvent[]): Visit[] {
 		visit.rows.push(e);
 	}
 	return visits.reverse();
+}
+
+/**
+ * Whether a window title only repeats the app's name ("Messages" in
+ * Messages), so a header can show the app once.
+ */
+export function isTitleRedundant(appName: string, title: string | undefined): boolean {
+	return !title || title.trim().toLowerCase() === appName.trim().toLowerCase();
+}
+
+// ---------------------------------------------------------------------------
+// Story (15-minute windows under 6-hour blocks)
+// ---------------------------------------------------------------------------
+
+/** One app's share of a window or block. */
+export interface StoryApp {
+	id: string;
+	/** Foreground ms (0 for windows indexed before time was tracked). */
+	activeMs: number;
+	events: number;
+}
+
+/** One 15-minute window with activity. */
+export interface StoryWindow {
+	startMs: number;
+	endMs: number;
+	events: number;
+	activeMs: number;
+	/** Heaviest first: foreground time, then events. */
+	apps: StoryApp[];
+	digest?: DigestWithBody;
+}
+
+/** One 6-hour block (the roll-up's span), newest window first. */
+export interface StoryBlock {
+	startMs: number;
+	endMs: number;
+	activeMs: number;
+	windows: StoryWindow[];
+	rollup?: DigestWithBody;
+}
+
+export interface StoryInput {
+	buckets: readonly ActivityBucket[];
+	/** 15-minute digests and roll-ups, any order. */
+	digests: readonly DigestWithBody[];
+	sinceMs: number;
+	untilMs: number;
+	/** App ids to keep (a window shows when any of them was active); empty keeps all. */
+	apps?: ReadonlySet<string>;
+	/** Searching: keep only windows and blocks whose digest matched. */
+	matchesOnly?: boolean;
+}
+
+function sortApps(apps: Map<string, StoryApp>): StoryApp[] {
+	return [...apps.values()].sort(
+		(a, b) => b.activeMs - a.activeMs || b.events - a.events || a.id.localeCompare(b.id)
+	);
+}
+
+/** A window's apps from its bucket, heaviest first. */
+function windowApps(bucket: ActivityBucket): StoryApp[] {
+	const apps = new Map<string, StoryApp>();
+	for (const [id, events] of Object.entries(bucket.apps)) {
+		apps.set(id, { id, events, activeMs: bucket.activeMs[id] ?? 0 });
+	}
+	return sortApps(apps);
+}
+
+/** Apps summed across windows, heaviest first. */
+export function sumStoryApps(windows: readonly StoryWindow[]): StoryApp[] {
+	const apps = new Map<string, StoryApp>();
+	for (const w of windows) {
+		for (const a of w.apps) {
+			const cur = apps.get(a.id) ?? { id: a.id, activeMs: 0, events: 0 };
+			cur.activeMs += a.activeMs;
+			cur.events += a.events;
+			apps.set(a.id, cur);
+		}
+	}
+	return sortApps(apps);
+}
+
+/**
+ * Fold activity buckets and digests into blocks, NEWEST FIRST, each holding
+ * its windows newest first. A window is kept when it overlaps the range and,
+ * with an app filter, when one of those apps was active in it. While
+ * searching, a window is kept only when its digest matched, and a block when
+ * its roll-up matched or a window in it did.
+ */
+export function buildStory(input: StoryInput): StoryBlock[] {
+	const { sinceMs, untilMs, apps, matchesOnly } = input;
+	const windowDigests = new Map<number, DigestWithBody>();
+	const rollups = new Map<number, DigestWithBody>();
+	for (const d of input.digests) {
+		(d.kind === '6h' ? rollups : windowDigests).set(d.startMs, d);
+	}
+	const blocks = new Map<number, StoryBlock>();
+	const blockFor = (startMs: number): StoryBlock => {
+		let block = blocks.get(startMs);
+		if (!block) {
+			block = { startMs, endMs: startMs + ROLLUP_MS, activeMs: 0, windows: [] };
+			const rollup = rollups.get(startMs);
+			if (rollup) block.rollup = rollup;
+			blocks.set(startMs, block);
+		}
+		return block;
+	};
+	for (const bucket of input.buckets) {
+		const endMs = bucket.startMs + SEGMENT_MS;
+		if (endMs <= sinceMs || bucket.startMs >= untilMs) continue;
+		if (apps && apps.size > 0 && !Object.keys(bucket.apps).some((id) => apps.has(id))) continue;
+		const digest = windowDigests.get(bucket.startMs);
+		if (matchesOnly && !digest) continue;
+		const windowAppList = windowApps(bucket);
+		const window: StoryWindow = {
+			startMs: bucket.startMs,
+			endMs,
+			events: bucket.events,
+			activeMs: windowAppList.reduce((sum, a) => sum + a.activeMs, 0),
+			apps: windowAppList,
+		};
+		if (digest) window.digest = digest;
+		const block = blockFor(rollupBlockStartMs(bucket.startMs));
+		block.windows.push(window);
+		block.activeMs += window.activeMs;
+	}
+	// A matching roll-up stands on its own while searching (its windows may not match).
+	if (matchesOnly && !(apps && apps.size > 0)) {
+		for (const startMs of rollups.keys()) {
+			if (startMs + ROLLUP_MS > sinceMs && startMs < untilMs) blockFor(startMs);
+		}
+	}
+	const out = [...blocks.values()].sort((a, b) => b.startMs - a.startMs);
+	for (const block of out) block.windows.sort((a, b) => b.startMs - a.startMs);
+	return out;
+}
+
+/**
+ * The newest `limit` windows of a story, with the blocks that hold them (a
+ * block keeps its roll-up even when only some of its windows fit). A block
+ * with no windows (a search hit on its roll-up alone) costs nothing.
+ */
+export function limitStory(
+	blocks: readonly StoryBlock[],
+	limit: number
+): { blocks: StoryBlock[]; hidden: number } {
+	const out: StoryBlock[] = [];
+	let left = limit;
+	let hidden = 0;
+	for (const block of blocks) {
+		if (left <= 0) {
+			hidden += block.windows.length;
+			continue;
+		}
+		const windows = block.windows.slice(0, left);
+		hidden += block.windows.length - windows.length;
+		left -= windows.length;
+		out.push(windows.length === block.windows.length ? block : { ...block, windows });
+	}
+	return { blocks: out, hidden };
+}
+
+/** What a window's app and window-change events say about it. */
+export interface WindowPlaces {
+	/** Distinct app + title pairs, in the order first seen. */
+	windows: Array<{ appName: string; title: string }>;
+	/** Distinct URL hosts, in the order first seen. */
+	hosts: string[];
+}
+
+/** Distinct windows and sites in a list of events (any order), oldest first. */
+export function summarizeWindowPlaces(events: readonly StoredEvent[]): WindowPlaces {
+	const sorted = [...events].sort(
+		(a, b) => Date.parse(a.ts) - Date.parse(b.ts) || (a.seq ?? 0) - (b.seq ?? 0)
+	);
+	const seenWindows = new Set<string>();
+	const seenHosts = new Set<string>();
+	const out: WindowPlaces = { windows: [], hosts: [] };
+	for (const e of sorted) {
+		const appName = e.app?.name || e.app?.id || 'Unknown app';
+		const title = e.window?.title?.trim();
+		if (title && !isTitleRedundant(appName, title)) {
+			const key = `${appName}\u0000${title}`;
+			if (!seenWindows.has(key)) {
+				seenWindows.add(key);
+				out.windows.push({ appName, title });
+			}
+		}
+		const host = urlHostLabel(e.window?.url);
+		if (host && !seenHosts.has(host)) {
+			seenHosts.add(host);
+			out.hosts.push(host);
+		}
+	}
+	return out;
 }
 
 // ---------------------------------------------------------------------------

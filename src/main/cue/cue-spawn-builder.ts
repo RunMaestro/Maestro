@@ -3,11 +3,14 @@
  * from a CueExecutionConfig.
  *
  * Single responsibility: given session/agent/prompt/SSH config, produce a
- * SpawnSpec (command, args, cwd, env, stdin data). No side effects beyond
- * the async SSH resolution.
+ * SpawnSpec (command, args, cwd, env, stdin data). Owns plugin run proofs
+ * during preparation; a successful spec transfers them to the executor.
  */
 
 import type { CueExecutionConfig } from './cue-executor';
+import type { CueSubscription } from './cue-types';
+import type { CueDispatchPolicyContext } from './cue-queue-persistence';
+import type { SessionInfo } from '../../shared/types';
 import { getAgentDefinition, getAgentCapabilities } from '../agents';
 import { buildAgentArgs, applyAgentConfigOverrides } from '../utils/agent-args';
 import {
@@ -26,19 +29,34 @@ import {
 import { logRunOnLaunch, prepareLaunchRunOn } from '../local-models/run-on';
 import { runOnHarnessMode } from '../../shared/local-models/run-on';
 import { buildSpawnPath } from '../utils/spawnPath';
+import {
+	cmdShellArgsRefusal,
+	windowsShellReason,
+} from '../../shared/maestro-lib/launch/windows-command';
+import { isWindows } from '../../shared/platformDetection';
 import { QUERY_SOURCE_ENV_VAR } from '../../shared/querySource';
 import { ensureRemoteMaestroPProbed } from '../agents/probeRemoteMaestroP';
-import { sanitizeCustomEnvVars } from './cue-env-sanitizer';
+import { withOpenCodeUserDenyRules } from '../agents/opencode-config';
+import { sanitizeCustomEnvVars, sanitizeInheritedEnv } from './cue-env-sanitizer';
 import {
 	resolveClaudeSpawnMode,
 	applyClaudeSpawnDecision,
 	buildRemoteInteractiveSpawn,
-	isAgentOwnWorkingDirectory,
 } from '../agents/resolveClaudeSpawnMode';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { logger } from '../utils/logger';
+import { captureException } from '../utils/sentry';
+import { redactedErrorFields } from '../../shared/processErrors';
 import os from 'os';
 import path from 'path';
+import * as yaml from 'js-yaml';
+import { readCueConfigFile } from './config/cue-config-repository';
+import { readContainedCuePromptFile } from './config/cue-config-normalizer';
+import type {
+	CueConfigPolicyInput,
+	CuePolicyService,
+	CueSubscriptionPolicyInput,
+} from './policy/cue-policy-service';
 import {
 	buildMcpInjection,
 	mergeMcpInjectionArgs,
@@ -55,6 +73,467 @@ import {
 } from '../plugins/plugin-tool-run-identity';
 import { resolveMaestroCliScriptPath } from './cue-cli-executor';
 import { applySystemPromptDelivery } from '../utils/system-prompt-delivery';
+import { resolveSshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
+import { newRemotePromptFileDestination } from '../../shared/maestro-lib/launch/ssh-command-builder';
+import type { TurnProcessSpec } from '../../shared/maestro-lib/run/start-turn';
+import {
+	isUntrustedExternalTrigger,
+	type CuePermissionMode,
+} from '../../shared/cue/policy-contracts';
+import {
+	getActiveCueEscalationGate,
+	getDesktopCuePolicyService,
+} from './policy/cue-policy-runtime';
+import { buildRuntimeEscalationViolation } from './policy/cue-escalation-gate';
+
+export { isUntrustedExternalTrigger };
+
+export function normalizeCuePermissionMode(raw: unknown): CuePermissionMode | undefined {
+	if (typeof raw !== 'string') return undefined;
+	const trimmed = raw.trim().toLowerCase();
+	if (trimmed === 'readonly' || trimmed === 'read-only') return 'readonly';
+	if (trimmed === 'standard' || trimmed === 'workspace-write') return 'standard';
+	if (trimmed === 'full') return 'full';
+	return undefined;
+}
+
+export type CueSpawnPermissionResolution =
+	| { ok: true; mode: CuePermissionMode; policyReceiptId?: string }
+	| { ok: false; message: string };
+
+export interface CuePolicyIdentityInput {
+	subscription: CueSubscription;
+	session: Pick<SessionInfo, 'id' | 'autoRunFolderPath'>;
+	projectRoot: string;
+	pipelineName?: string;
+	shellCommand?: string;
+	promptPath?: string;
+	permissionMode?: CuePermissionMode;
+	policySessionId?: string;
+	policyProjectRoot?: string;
+	policyAutoRunFolderPath?: string;
+}
+
+function collectSavedPromptBodies(
+	savedSub: CueSubscriptionPolicyInput,
+	policyProjectRoot: string | undefined,
+	isOutputPhase: boolean
+): Set<string> {
+	const allowed = new Set<string>();
+	const addNonEmpty = (value: unknown): void => {
+		if (typeof value === 'string' && value.length > 0) {
+			allowed.add(value);
+		}
+	};
+	const addFromFile = (fileRef: unknown): void => {
+		if (typeof fileRef !== 'string' || fileRef.trim().length === 0 || !policyProjectRoot) return;
+		const content = readContainedCuePromptFile(policyProjectRoot, fileRef);
+		if (typeof content === 'string' && content.length > 0) {
+			allowed.add(content);
+		}
+	};
+
+	if (typeof savedSub.prompt === 'string' && savedSub.prompt.length > 0) {
+		allowed.add(savedSub.prompt);
+	} else {
+		addFromFile(savedSub.prompt_file ?? savedSub.promptSpec?.file);
+	}
+
+	if (isOutputPhase) {
+		if (typeof savedSub.output_prompt === 'string' && savedSub.output_prompt.length > 0) {
+			allowed.add(savedSub.output_prompt);
+		} else {
+			addFromFile(savedSub.output_prompt_file ?? savedSub.outputPromptSpec?.file);
+		}
+	}
+
+	const fanOutFiles = savedSub.fan_out_prompt_files;
+	if (Array.isArray(fanOutFiles)) {
+		for (const fileRef of fanOutFiles) addFromFile(fileRef);
+	} else if (fanOutFiles && typeof fanOutFiles === 'object') {
+		for (const fileRef of Object.values(fanOutFiles)) addFromFile(fileRef);
+	}
+
+	const fanOutInline = savedSub.fan_out_prompts;
+	if (Array.isArray(fanOutInline)) {
+		for (const promptText of fanOutInline) addNonEmpty(promptText);
+	} else if (fanOutInline && typeof fanOutInline === 'object') {
+		for (const promptText of Object.values(fanOutInline)) addNonEmpty(promptText);
+	}
+
+	return allowed;
+}
+
+/**
+ * Verify that an in-flight/queued execution payload still matches the saved
+ * subscription currently stored in `.maestro/cue.yaml` before borrowing that
+ * saved subscription's policy hashes. Prevents an older queued command or prompt
+ * from reusing an approval granted after the subscription was edited on disk.
+ */
+function savedSubscriptionMatchesExecution(
+	config: CuePolicyIdentityInput,
+	savedSub: CueSubscriptionPolicyInput,
+	policyProjectRoot: string | undefined,
+	isOutputPhase: boolean
+): boolean {
+	if (
+		typeof savedSub.event === 'string' &&
+		savedSub.event.length > 0 &&
+		config.subscription.event &&
+		savedSub.event !== config.subscription.event
+	) {
+		return false;
+	}
+
+	const isShellExecution =
+		config.shellCommand !== undefined ||
+		(config.subscription.action === 'command' && config.subscription.command?.mode === 'shell');
+	if (isShellExecution) {
+		if (savedSub.action !== 'command') return false;
+		const savedCmd = savedSub.command as Record<string, unknown> | undefined;
+		if (!savedCmd || typeof savedCmd !== 'object' || Array.isArray(savedCmd)) return false;
+		if (savedCmd.mode !== 'shell' || typeof savedCmd.shell !== 'string') return false;
+
+		const queuedShell =
+			config.shellCommand ??
+			(config.subscription.command?.mode === 'shell'
+				? config.subscription.command.shell
+				: undefined);
+		if (typeof queuedShell !== 'string' || queuedShell !== savedCmd.shell) {
+			return false;
+		}
+
+		const queuedMode =
+			config.subscription.shell_arg_mode ??
+			(config.subscription.command?.mode === 'shell'
+				? config.subscription.command.shell_arg_mode
+				: undefined) ??
+			'env-only';
+		const savedMode =
+			(typeof savedSub.shell_arg_mode === 'string' ? savedSub.shell_arg_mode : undefined) ??
+			(typeof savedCmd.shell_arg_mode === 'string' ? savedCmd.shell_arg_mode : undefined) ??
+			'env-only';
+		if (queuedMode !== savedMode) {
+			return false;
+		}
+		return true;
+	}
+
+	if (config.subscription.action === undefined || config.subscription.action === 'prompt') {
+		if (savedSub.action !== undefined && savedSub.action !== 'prompt') {
+			return false;
+		}
+		const queuedPerm = normalizeCuePermissionMode(
+			config.permissionMode ?? config.subscription.permission_mode
+		);
+		const savedPerm = normalizeCuePermissionMode(savedSub.permission_mode);
+		if (queuedPerm === 'full' && savedPerm !== 'full') {
+			return false;
+		}
+		if (queuedPerm !== undefined && savedPerm !== undefined && queuedPerm !== savedPerm) {
+			return false;
+		}
+
+		const queuedPrompt = config.subscription.prompt || config.promptPath || '';
+		if (queuedPrompt.length > 0) {
+			const allowedPrompts = collectSavedPromptBodies(savedSub, policyProjectRoot, isOutputPhase);
+			if (!allowedPrompts.has(queuedPrompt)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	return true;
+}
+
+export function resolveSavedSubscriptionPolicyIdentity(
+	config: CuePolicyIdentityInput,
+	policyService: CuePolicyService
+): {
+	subscriptionName: string;
+	pipelineName?: string;
+	subscriptionHash: string;
+	configHash?: string;
+	/**
+	 * True when `.maestro/cue.yaml` holds a subscription with the same name
+	 * whose saved command/mode/prompt/permission_mode/event no longer matches
+	 * this queued execution payload. Callers must fail closed rather than letting
+	 * stale queued work reuse the edited subscription's approval.
+	 */
+	savedMismatch: boolean;
+} {
+	const policyProjectRoot = config.policyProjectRoot ?? config.projectRoot;
+	const policyAutoRunFolderPath =
+		config.policyAutoRunFolderPath ??
+		(config.policySessionId && config.policySessionId !== config.session.id
+			? undefined
+			: config.session.autoRunFolderPath);
+	const hashOpts = {
+		projectRoot: policyProjectRoot,
+		autoRunFolderPath: policyAutoRunFolderPath,
+	};
+	const rawName = config.subscription.name;
+	const isOutputPhase = rawName.endsWith(':output');
+	const baseName = isOutputPhase ? rawName.slice(0, -':output'.length) : rawName;
+	let savedMismatch = false;
+
+	if (policyProjectRoot) {
+		try {
+			const file = readCueConfigFile(policyProjectRoot);
+			if (file) {
+				const loaded = yaml.load(file.raw);
+				if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) {
+					const doc = loaded as Record<string, unknown>;
+					const subs = Array.isArray(doc.subscriptions)
+						? (doc.subscriptions.filter(
+								(s) => s && typeof s === 'object' && !Array.isArray(s)
+							) as CueSubscriptionPolicyInput[])
+						: [];
+					const parsedConfig: CueConfigPolicyInput = {
+						settings:
+							doc.settings && typeof doc.settings === 'object' && !Array.isArray(doc.settings)
+								? (doc.settings as CueConfigPolicyInput['settings'])
+								: {},
+						subscriptions: subs,
+					};
+					const savedSub =
+						subs.find((s) => s.name === rawName) ??
+						(baseName !== rawName ? subs.find((s) => s.name === baseName) : undefined);
+					if (savedSub && savedSub.name) {
+						if (
+							savedSubscriptionMatchesExecution(config, savedSub, policyProjectRoot, isOutputPhase)
+						) {
+							return {
+								subscriptionName: savedSub.name,
+								pipelineName:
+									savedSub.pipeline_name ??
+									config.pipelineName ??
+									config.subscription.pipeline_name,
+								subscriptionHash: policyService.computeSubscriptionHash(savedSub, hashOpts),
+								configHash: policyService.computeConfigHash(parsedConfig, hashOpts),
+								savedMismatch: false,
+							};
+						}
+						savedMismatch = true;
+					}
+				}
+			}
+		} catch {
+			// Fall back to the in-memory subscription when cue.yaml cannot be read or parsed.
+		}
+	}
+
+	const fallbackSub: CueSubscriptionPolicyInput =
+		config.shellCommand !== undefined
+			? {
+					...config.subscription,
+					action: 'command',
+					command: {
+						mode: 'shell',
+						shell: config.shellCommand,
+						...(config.subscription.shell_arg_mode
+							? { shell_arg_mode: config.subscription.shell_arg_mode }
+							: config.subscription.command?.mode === 'shell' &&
+								  config.subscription.command.shell_arg_mode
+								? { shell_arg_mode: config.subscription.command.shell_arg_mode }
+								: {}),
+					},
+				}
+			: config.subscription;
+
+	return {
+		subscriptionName: rawName,
+		pipelineName: config.pipelineName ?? config.subscription.pipeline_name,
+		subscriptionHash: policyService.computeSubscriptionHash(fallbackSub, hashOpts),
+		savedMismatch,
+	};
+}
+
+/**
+ * Resolve the effective `permission_mode` for a Cue prompt spawn (F-04).
+ *
+ * - Internal triggers (`file.changed`, `time.*`, `task.pending`, `app.startup`,
+ *   `agent.completed`, `cli.trigger`) honor `subscription.permission_mode` when
+ *   set and default to `'full'` for backwards compatibility.
+ * - Untrusted external triggers (`github.*`, `webhook.received`, `plugin.event`)
+ *   default to the active preset's safe non-YOLO mode (`'standard'` on
+ *   `balanced`/`power-user`, `'readonly'` on `strict`, clamped to any managed
+ *   enterprise ceiling).
+ * - Requesting `permission_mode: 'full'` on an untrusted external trigger
+ *   requires an active, verified Tier 3 `cue.critical.unattended-full-access`
+ *   waiver (and enterprise ceiling permission); otherwise spawn fails closed.
+ */
+export async function resolveCueSpawnPermissionMode(
+	config: CueExecutionConfig
+): Promise<CueSpawnPermissionResolution> {
+	const requested = normalizeCuePermissionMode(
+		config.permissionMode ?? config.subscription?.permission_mode
+	);
+	const eventType = config.event?.type ?? config.subscription?.event ?? '';
+
+	if (!isUntrustedExternalTrigger(eventType)) {
+		return { ok: true, mode: requested ?? 'full' };
+	}
+
+	const policyService = config.policyService ?? getDesktopCuePolicyService();
+	const defaults = policyService
+		? policyService.resolveExternalPermissionDefaults()
+		: {
+				defaultMode: 'standard' as CuePermissionMode,
+				maxExternalMode: 'full' as CuePermissionMode,
+			};
+
+	if (requested === undefined) {
+		return { ok: true, mode: defaults.defaultMode };
+	}
+
+	if (requested === 'readonly') {
+		return { ok: true, mode: 'readonly' };
+	}
+
+	if (requested === 'standard') {
+		const effective: CuePermissionMode =
+			defaults.maxExternalMode === 'readonly' ? 'readonly' : 'standard';
+		return { ok: true, mode: effective };
+	}
+
+	// requested === 'full' on an untrusted external trigger
+	if (defaults.maxExternalMode !== 'full') {
+		return {
+			ok: false,
+			message: `External trigger "${eventType}" on "${config.subscription.name}" requested permission_mode: 'full', which exceeds the managed ceiling ('${defaults.maxExternalMode}').`,
+		};
+	}
+
+	if (!policyService) {
+		return {
+			ok: false,
+			message: `External trigger "${eventType}" on "${config.subscription.name}" requested permission_mode: 'full' without an active Tier 3 cue.critical.unattended-full-access waiver.`,
+		};
+	}
+
+	const policySessionId = config.policySessionId ?? config.session.id;
+	const policyProjectRoot = config.policyProjectRoot ?? config.projectRoot;
+	const { subscriptionName, pipelineName, subscriptionHash, configHash, savedMismatch } =
+		resolveSavedSubscriptionPolicyIdentity(config, policyService);
+	if (savedMismatch) {
+		return {
+			ok: false,
+			message: `External trigger "${eventType}" on "${subscriptionName}" cannot run with permission_mode: 'full' because the queued prompt or permission mode no longer matches the saved subscription in cue.yaml.`,
+		};
+	}
+	const decision = await policyService.evaluateAction({
+		policyId: 'cue.critical.unattended-full-access',
+		chokePoint: 'execute',
+		projectRoot: policyProjectRoot,
+		sessionId: policySessionId,
+		subscriptionName,
+		pipelineName,
+		subscriptionHash,
+		...(configHash ? { configHash } : {}),
+		currentValue: 'full',
+		consumeOnceWaiver: true,
+		runId: config.runId,
+		blastRadius: {
+			summary: `Unattended external trigger "${eventType}" running with permission_mode=full on "${subscriptionName}"`,
+			affectedAgents: [config.session.name || config.session.id],
+			affectedSubscriptions: [subscriptionName],
+			triggerSource: eventType,
+			permissionMode: 'full',
+		},
+	});
+
+	if (!decision.allowed) {
+		const primaryViolation = decision.evaluation.violations[0];
+		const reason =
+			primaryViolation?.message ??
+			`External trigger "${eventType}" on "${subscriptionName}" requires an active Tier 3 cue.critical.unattended-full-access waiver for permission_mode: 'full'.`;
+
+		// Route runtime unattended-full-access block to CP5 escalation gate (parks on Desktop,
+		// fails closed + notifies webhook on standalone headless) without ever spawning unguarded.
+		const gate = getActiveCueEscalationGate();
+		if (gate && primaryViolation && !primaryViolation.enterpriseLocked && config.event) {
+			const violation = primaryViolation.remediation
+				? primaryViolation
+				: buildRuntimeEscalationViolation({
+						policyId: 'cue.critical.unattended-full-access',
+						message: reason,
+						subscriptionName,
+						sessionName: config.session.name,
+						triggerSource: eventType,
+						subscriptionHash,
+						...(configHash ? { configHash } : {}),
+					});
+			const isCrossSession =
+				policySessionId !== config.session.id || policyProjectRoot !== config.projectRoot;
+			const mergedDispatchPolicy: CueDispatchPolicyContext | undefined =
+				config.dispatchPolicy || isCrossSession
+					? {
+							...(config.dispatchPolicy ?? {}),
+							...(isCrossSession
+								? {
+										sourceSessionId: config.dispatchPolicy?.sourceSessionId ?? policySessionId,
+										...(config.dispatchPolicy?.sourceProjectRoot || policyProjectRoot
+											? {
+													sourceProjectRoot:
+														config.dispatchPolicy?.sourceProjectRoot ?? policyProjectRoot,
+												}
+											: {}),
+										permissionMode: config.dispatchPolicy?.permissionMode ?? ('full' as const),
+									}
+								: {}),
+						}
+					: undefined;
+			const resolvedOutputPrompt = config.outputPrompt ?? config.subscription.output_prompt;
+			const resolvedCliOutput = config.cliOutput ?? config.subscription.cli_output;
+			await gate
+				.parkOrBlock({
+					policyId: 'cue.critical.unattended-full-access',
+					tier: 3,
+					chokePoint: 'execute',
+					sessionId: config.session.id,
+					sessionName: config.session.name,
+					toolType: config.session.toolType,
+					subscriptionName,
+					pipelineName: config.pipelineName ?? pipelineName,
+					projectRoot: policyProjectRoot,
+					event: config.event,
+					dispatchContext: {
+						prompt: config.subscription.prompt ?? '',
+						...(resolvedOutputPrompt !== undefined ? { outputPrompt: resolvedOutputPrompt } : {}),
+						...(resolvedCliOutput !== undefined ? { cliOutput: resolvedCliOutput } : {}),
+						action: config.subscription.action,
+						command: config.subscription.command,
+						notify: config.subscription.notify,
+						autoRun: config.subscription.auto_run,
+						...(config.turnSettings !== undefined ? { turnSettings: config.turnSettings } : {}),
+						...(config.chainDepth !== undefined ? { chainDepth: config.chainDepth } : {}),
+						...(config.chainRootId !== undefined ? { chainRootId: config.chainRootId } : {}),
+						...(config.parentEventId !== undefined ? { parentEventId: config.parentEventId } : {}),
+						projectRoot: policyProjectRoot,
+						guardKind: 'unattended_full_access',
+						...(mergedDispatchPolicy ? { dispatchPolicy: mergedDispatchPolicy } : {}),
+					},
+					violation,
+					subscriptionHash,
+					...(configHash ? { configHash } : {}),
+					guardKind: 'unattended_full_access',
+				})
+				.catch(() => {
+					/* never fail open if escalation recording fails */
+				});
+		}
+
+		return { ok: false, message: reason };
+	}
+
+	return {
+		ok: true,
+		mode: 'full',
+		...(decision.policyReceiptId ? { policyReceiptId: decision.policyReceiptId } : {}),
+	};
+}
 
 // ─── Types ──────���────────────────────────────────────────────────────────────
 
@@ -70,11 +549,17 @@ export interface SpawnSpec {
 	sshRemoteCommand?: string;
 	/** For SSH small-prompt mode: raw prompt to send via stdin */
 	stdinPrompt?: string;
+	/** Private file source. Only a local artifact may reach the local turn sink. */
+	promptArtifact?: TurnProcessSpec['promptArtifact'];
 	/** Whether SSH remote execution was actually used */
-	sshRemoteUsed?: { name?: string; host: string };
+	sshRemoteUsed?: { id?: string; name?: string; host: string };
 	/** Main-process proof to revoke after this Cue run. Never logged. */
 	pluginRunToken?: string;
 	pluginRunProofFile?: string;
+	/** Effective permission mode resolved for this Cue spawn. */
+	permissionMode?: CuePermissionMode;
+	/** Authenticated policy receipt ID when a Tier 3 waiver authorized `'full'` on an external trigger. */
+	policyReceiptId?: string;
 }
 
 /** Error result when the spawn spec cannot be built (e.g. unknown agent). */
@@ -102,7 +587,7 @@ export type SpawnBuildResult = SpawnBuildSuccess | SpawnBuildError;
  * 3. Apply config overrides (custom model, args)
  * 4. Plan the launch (target, command, env, prompt delivery) via
  *    `buildAgentLaunchPlan`, failing on an unresolvable SSH remote, a gateway
- *    that cannot be used, or a Run on target that cannot run
+ *    that cannot be used, or a model source that cannot run
  * 5. Wrap a remote launch with SSH, or realize a local maestro-p decision
  */
 export async function buildSpawnSpec(
@@ -122,6 +607,7 @@ export async function buildSpawnSpec(
 		requiredSecrets,
 		customModel,
 		customEffort,
+		cyberAccessProgram,
 		sshStore,
 		agentConfigValues,
 	} = config;
@@ -131,6 +617,13 @@ export async function buildSpawnSpec(
 	if (!agentDef) {
 		return { ok: false, message: `Unknown agent type: ${toolType}` };
 	}
+
+	// 1b. Resolve subscription-aware permission_mode & external-trigger gating (F-04)
+	const permissionResolution = await resolveCueSpawnPermissionMode(config);
+	if (!permissionResolution.ok) {
+		return { ok: false, message: permissionResolution.message };
+	}
+	const effectivePermissionMode = permissionResolution.mode;
 
 	// 2. Build args following the same pipeline as process:spawn
 	const agentConfig = {
@@ -147,8 +640,9 @@ export async function buildSpawnSpec(
 		// A Cue-triggered run is the same agent doing the same work unattended, so
 		// it gets the same directory grants an interactive turn would.
 		additionalDirectories: session?.additionalDirectories,
-		yoloMode: true, // Cue runs always use YOLO mode like Auto Run
-		permissionMode: 'full' as const,
+		yoloMode: effectivePermissionMode === 'full',
+		readOnlyMode: effectivePermissionMode === 'readonly',
+		permissionMode: effectivePermissionMode,
 		// Cue spawns with `stdio: ['ignore', 'pipe', 'pipe']` and no TTY, so the
 		// agent must run in batch mode every time. Without this, a prompt that
 		// substituted to `""` (e.g. `{{CUE_SOURCE_OUTPUT}}` when the upstream
@@ -165,6 +659,8 @@ export async function buildSpawnSpec(
 		sessionCustomEffort: customEffort,
 		sessionCustomArgs: customArgs,
 		sessionCustomEnvVars: customEnvVars,
+		readOnlyMode: effectivePermissionMode === 'readonly',
+		sessionCyberAccessProgram: cyberAccessProgram,
 	});
 	finalArgs = configResolution.args;
 
@@ -197,12 +693,23 @@ export async function buildSpawnSpec(
 	const sanitizeLayer = (vars: Record<string, string> | undefined) =>
 		vars === undefined ? undefined : sanitizeCustomEnvVars(vars, config.onLog).sanitized;
 
+	// A Windows `.cmd` / `.bat` shim (claude.cmd, codex.cmd) only starts
+	// through cmd.exe (cue-process-lifecycle applies the shell), and cmd.exe ends
+	// a command at a line break, so its prompt goes over stdin for a provider
+	// that reads it there, as the desktop and the CLI session turn send it.
+	const cmdShellLaunch =
+		isWindows() && windowsShellReason(customPath || agentDef.command).reason !== null;
+
 	// 4. The launch plan decides where the run happens, what it execs, its
 	// environment and how the prompt reaches it, as the `cue` surface: the
 	// inherited environment, then the provider defaults, then the agent's own
-	// vars, with the prompt on the command line. An SSH remote that cannot be
-	// resolved fails the run here: it never falls back to running the agent on
-	// this machine.
+	// vars. Explicit file delivery takes priority over legacy argv; otherwise the
+	// prompt rides the command line (on stdin for a cmd.exe launch, above). An
+	// SSH remote that cannot be resolved fails the run here: it never falls back
+	// to running the agent on this machine.
+	const fileTarget = agentDef.promptFile
+		? resolveSshLaunchTarget(sshStore, sshRemoteConfig)
+		: undefined;
 	const sessionEnvVars = sanitizeLayer(customEnvVars);
 	const agentEnvVars = sanitizeLayer(
 		(agentConfigValues as Record<string, unknown> | undefined)?.customEnvVars as
@@ -210,7 +717,7 @@ export async function buildSpawnSpec(
 			| undefined
 	);
 
-	// The agent's Run on target: its source looked up and asked whether it can
+	// The agent's model source: its source looked up and asked whether it can
 	// serve the model, before the plan. A Cue run is the agent working
 	// unattended, so it runs where the agent's own turns run. One that cannot
 	// fails the run by name; it never runs on the provider's model.
@@ -233,14 +740,27 @@ export async function buildSpawnSpec(
 		surface: 'cue',
 		agent: { ...agentDef, capabilities: agentConfig.capabilities },
 		command: customPath || agentDef.command,
+		cmdShellLaunch,
+		// With no selected path, keep the planner's remote binary-name fallback.
+		remoteCommand: customPath,
 		args: finalArgs,
 		cwd: projectRoot,
+		// Preserve grants for planner refusal when the provider has no native builder.
+		additionalDirectories: session?.additionalDirectories,
 		prompt: promptToSend,
+		...(agentDef.promptFile && fileTarget?.kind === 'remote'
+			? {
+					promptFileDestination: newRemotePromptFileDestination(
+						fileTarget.remote.id,
+						agentDef.promptFile.format
+					),
+				}
+			: {}),
 		agentCustomEnvVars: agentEnvVars,
 		sessionCustomEnvVars: sessionEnvVars,
 		// The agent's Local Models gateway. A gateway that cannot be used (a
-		// loopback URL for an SSH remote) fails the run by name below. A Run on
-		// target takes its place: the plan then skips it.
+		// loopback URL for an SSH remote) fails the run by name below. A model
+		// source takes its place: the plan then skips it.
 		gateway: { toolType, url: launchGatewayUrl },
 		runOn: preparedRunOn.kind === 'ready' ? preparedRunOn.runOn : undefined,
 		// A Cue run is a Cue run no matter what the agent's env overrides say.
@@ -267,6 +787,7 @@ export async function buildSpawnSpec(
 		const proxy = await ensureTokenProxyForGateway(plan.gateway.url);
 		if (!proxy.ok) return { ok: false, message: proxy.error };
 	}
+	const promptArtifact = plan.prompt.via === 'file' ? { ...plan.prompt.artifact } : undefined;
 	// Names only: the run still starts, and the agent reports its own auth error.
 	const undeliveredSecrets = describeUndeliveredSecrets(session?.name ?? toolType, plan.secrets);
 	if (undeliveredSecrets) config.onLog('warn', `[CUE] ${undeliveredSecrets}`);
@@ -274,7 +795,16 @@ export async function buildSpawnSpec(
 	let command = plan.command;
 	let spawnArgs = plan.args;
 	let spawnCwd = plan.cwd;
-	let spawnEnv: Record<string, string> = (plan.env ?? { ...process.env }) as Record<string, string>;
+	// Strip inherited loader/hook env vars (LD_*, DYLD_*, BASH_ENV,
+	// NODE_OPTIONS, ELECTRON_RUN_AS_NODE, etc.) while preserving PATH/HOME/COMSPEC
+	// and before applyClaudeSpawnDecision stamps Maestro's own maestro-p env.
+	let spawnEnv: Record<string, string> = sanitizeInheritedEnv(plan.env ?? process.env).sanitized;
+	// Keep the user's own OpenCode deny rules in force (#2265): Maestro's blanket
+	// auto-approve would otherwise override every deny in their opencode.json.
+	// Local only: an SSH spawn's OpenCode reads the remote host's config.
+	if (toolType === 'opencode' && plan.target.kind !== 'remote') {
+		spawnEnv = await withOpenCodeUserDenyRules(spawnEnv, spawnCwd);
+	}
 	let sshStdinScript: string | undefined;
 	let sshRemoteCommand: string | undefined;
 	let stdinPrompt: string | undefined = plan.stdin;
@@ -288,7 +818,8 @@ export async function buildSpawnSpec(
 	// so a headless Cue spawn falls a remote TUI selection back to API instead of
 	// exiting 127 when maestro-p isn't installed on the remote (no UI/readiness
 	// probe runs first).
-	const remoteTarget = plan.target.kind === 'remote' ? plan.target.remote : undefined;
+	const remoteTarget =
+		plan.target.kind === 'remote' ? structuredClone(plan.target.remote) : undefined;
 	const remoteMaestroPAvailable = remoteTarget
 		? await ensureRemoteMaestroPProbed(remoteTarget)
 		: undefined;
@@ -324,10 +855,6 @@ export async function buildSpawnSpec(
 		now: new Date(),
 	});
 
-	// A Cue run is the agent working in its own project root, so a TUI run may
-	// accept claude's folder-trust prompt there (#1872).
-	const acceptWorkspaceTrust = isAgentOwnWorkingDirectory(projectRoot, session);
-
 	if (remoteTarget && sshRemoteConfig && sshStore) {
 		// 5. Remote: hand the plan to the SSH wrapper, which owns the ssh command
 		// and places the prompt (inline or through its stdin script). Claude
@@ -340,13 +867,13 @@ export async function buildSpawnSpec(
 			interactiveModeArgs: agentDef.interactiveModeArgs,
 			remoteClaudeBin: claudeSpawnDecision.claudeRealBinPath,
 			maxWaitSeconds: Math.ceil(config.timeoutMs / 1000),
-			acceptWorkspaceTrust,
 		});
 		const sshWrapConfig: SshSpawnWrapConfig = {
 			command: plan.command,
 			args: remoteInteractive ? [...remoteInteractive.prependArgs, ...plan.args] : plan.args,
 			cwd: plan.cwd,
-			prompt: promptToSend,
+			prompt: promptArtifact ? undefined : promptToSend,
+			...(promptArtifact ? { promptArtifact } : {}),
 			customEnvVars: remoteInteractive
 				? { ...(plan.envVars ?? {}), ...remoteInteractive.env }
 				: plan.envVars,
@@ -359,7 +886,17 @@ export async function buildSpawnSpec(
 			launchViaStdinScript: true,
 		};
 
-		const sshResult = await wrapSpawnWithSsh(sshWrapConfig, sshRemoteConfig, sshStore);
+		let sshResult;
+		try {
+			sshResult = await wrapSpawnWithSsh(
+				sshWrapConfig,
+				sshRemoteConfig,
+				promptArtifact ? { getSshRemotes: () => [remoteTarget] } : sshStore
+			);
+		} catch (error) {
+			if (promptArtifact) return { ok: false, message: 'Remote prompt preparation unavailable.' };
+			throw error;
+		}
 		if (!sshResult.sshRemoteUsed) {
 			// The plan resolved this remote a moment ago; losing it now is still a
 			// failure, not a reason to run locally.
@@ -369,9 +906,10 @@ export async function buildSpawnSpec(
 		spawnArgs = sshResult.args;
 		spawnCwd = sshResult.cwd;
 		// The local ssh client inherits this process's env (SSH_AUTH_SOCK and the
-		// like); the agent's own vars travel inside the ssh command or script.
+		// like) with loader/hook vars stripped; the agent's own vars travel inside
+		// the ssh command or script.
 		spawnEnv = {
-			...process.env,
+			...sanitizeInheritedEnv(process.env).sanitized,
 			PATH: buildSpawnPath(),
 			...(sshResult.customEnvVars ?? {}),
 			[QUERY_SOURCE_ENV_VAR]: 'cue',
@@ -388,6 +926,9 @@ export async function buildSpawnSpec(
 		// claude TUI, and reads the trailing positional as the prompt). The vars
 		// it adds (MAESTRO_CLAUDE_BIN and its Node settings) are merged over the
 		// planned env, which already holds the agent's own.
+		// A prompt the plan sent to stdin (a cmd.exe launch, or one too long for
+		// the command line) stays there: with no trailing positional, maestro-p
+		// reads it from its non-TTY stdin, as in run-agent-turn.
 		const applied = applyClaudeSpawnDecision({
 			decision: claudeSpawnDecision,
 			interactiveModeArgs: agentDef.interactiveModeArgs,
@@ -399,7 +940,6 @@ export async function buildSpawnSpec(
 			// prompt dispatch through maestro-p was capped at 300s regardless of
 			// `timeout_minutes`, killing every long-running background turn.
 			maxWaitSeconds: Math.ceil(config.timeoutMs / 1000),
-			acceptWorkspaceTrust,
 		});
 		command = applied.command;
 		spawnArgs = applied.args;
@@ -416,46 +956,94 @@ export async function buildSpawnSpec(
 		isPluginsFeatureEnabled() &&
 		(getActivePluginManager()?.getContributions().tools.length ?? 0) > 0
 	) {
-		pluginRunToken = pluginToolRunIdentity.issue(session.id, config.timeoutMs + 60_000);
+		// Retain ownership until all injection preparation succeeds. Failed or
+		// unused injections must release both the identity and its private file.
+		let pluginProofReady = false;
 		try {
+			pluginRunToken = pluginToolRunIdentity.issue(session.id, config.timeoutMs + 60_000);
 			pluginRunProofFile = createPluginRunProofFile(pluginRunToken, config.timeoutMs + 60_000);
-		} catch (error) {
-			pluginToolRunIdentity.revoke(pluginRunToken);
-			throw error;
-		}
-		const injection = buildMcpInjection(
-			mcpCap,
-			{
-				command: process.execPath,
-				args: [resolveMaestroCliScriptPath(), 'mcp', 'serve'],
-				env: {
-					ELECTRON_RUN_AS_NODE: '1',
-					MAESTRO_PLUGIN_RUN_TOKEN_FILE: pluginRunProofFile,
-					...(process.env.MAESTRO_USER_DATA
-						? { MAESTRO_USER_DATA: process.env.MAESTRO_USER_DATA }
-						: {}),
-					...(process.env.XDG_CONFIG_HOME ? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME } : {}),
+			const injection = buildMcpInjection(
+				mcpCap,
+				{
+					command: process.execPath,
+					args: [resolveMaestroCliScriptPath(), 'mcp', 'serve'],
+					env: {
+						ELECTRON_RUN_AS_NODE: '1',
+						MAESTRO_PLUGIN_RUN_TOKEN_FILE: pluginRunProofFile,
+						...(process.env.MAESTRO_USER_DATA
+							? { MAESTRO_USER_DATA: process.env.MAESTRO_USER_DATA }
+							: {}),
+						...(process.env.XDG_CONFIG_HOME
+							? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }
+							: {}),
+					},
 				},
-			},
-			{ tmpDir: os.tmpdir(), join: path.join }
-		);
-		if (injection.files.length === 0) {
-			spawnArgs = mergeMcpInjectionArgs(mcpCap, spawnArgs, injection.globalArgs);
-			spawnEnv = {
-				...spawnEnv,
-				...injection.env,
-			};
-		} else {
-			pluginToolRunIdentity.revoke(pluginRunToken);
-			try {
-				removePluginRunProofFile(pluginRunProofFile);
-			} catch (error) {
-				logger.warn('Could not remove plugin run proof file', '[PluginRunIdentity]', {
-					error: String(error),
-				});
+				{ tmpDir: os.tmpdir(), join: path.join }
+			);
+			if (injection.files.length === 0) {
+				spawnArgs = mergeMcpInjectionArgs(mcpCap, spawnArgs, injection.globalArgs);
+				spawnEnv = {
+					...spawnEnv,
+					...injection.env,
+				};
+				pluginProofReady = true;
 			}
-			pluginRunToken = undefined;
-			pluginRunProofFile = undefined;
+		} catch (error) {
+			// Injection errors can contain prompt-bearing argv or private paths, so
+			// only the error's class and code leave this process, never its message.
+			const { errorName, errorCode } = redactedErrorFields(error);
+			logger.warn(
+				`Plugin tool preparation failed (${errorName}${errorCode ? ` ${errorCode}` : ''})`,
+				'[PluginRunIdentity]'
+			);
+			void captureException(new Error(`Cue plugin tool preparation failed: ${errorName}`), {
+				operation: 'cue:pluginToolPreparation',
+				errorName,
+				errorCode,
+			});
+			return { ok: false, message: 'Plugin tool preparation unavailable.' };
+		} finally {
+			if (!pluginProofReady) {
+				if (pluginRunToken) pluginToolRunIdentity.revoke(pluginRunToken);
+				if (pluginRunProofFile) {
+					try {
+						removePluginRunProofFile(pluginRunProofFile);
+					} catch {
+						logger.warn('Could not remove plugin run proof file', '[PluginRunIdentity]');
+					}
+				}
+				pluginRunToken = undefined;
+				pluginRunProofFile = undefined;
+			}
+		}
+	}
+
+	// 7. A local run whose command only starts through cmd.exe gets the shell in
+	// cue-process-lifecycle (applyWindowsShellRules, same condition), and every
+	// argument then rides the cmd.exe command line: the agent's own flags, the
+	// model, custom args, the MCP injection, and the prompt when the provider
+	// cannot read it from stdin (omp). One that cmd.exe would cut off or
+	// rewrite fails the run here rather than handing the agent different
+	// instructions, as planSessionTurn does.
+	if (!sshRemoteUsed && isWindows() && windowsShellReason(command).reason !== null) {
+		const promptArgs = plan.prompt.via === 'argv' ? new Set(plan.prompt.args) : new Set<string>();
+		const refusal = cmdShellArgsRefusal(spawnArgs, promptArgs);
+		if (refusal) {
+			// The run never starts, so nothing else would release its MCP identity.
+			if (pluginRunToken) pluginToolRunIdentity.revoke(pluginRunToken);
+			if (pluginRunProofFile) {
+				try {
+					removePluginRunProofFile(pluginRunProofFile);
+				} catch (error) {
+					logger.warn('Could not remove plugin run proof file', '[PluginRunIdentity]', {
+						error: String(error),
+					});
+				}
+			}
+			return {
+				ok: false,
+				message: `${agentDef.name} at ${command} only starts through cmd.exe, which ${refusal}`,
+			};
 		}
 	}
 
@@ -469,9 +1057,14 @@ export async function buildSpawnSpec(
 			sshStdinScript,
 			sshRemoteCommand,
 			stdinPrompt,
+			...(promptArtifact ? { promptArtifact } : {}),
 			sshRemoteUsed,
 			pluginRunToken,
 			pluginRunProofFile,
+			permissionMode: effectivePermissionMode,
+			...(permissionResolution.policyReceiptId
+				? { policyReceiptId: permissionResolution.policyReceiptId }
+				: {}),
 		},
 	};
 }

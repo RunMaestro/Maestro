@@ -9,6 +9,8 @@
  * `group-chat-storage.ts`.
  */
 
+import type { HostedLaunchFeature } from '../agents/hosted-launch';
+import type { GroupChatWorkflowRun } from '../../group-chat-workflow-types';
 import type {
 	GroupChatHistoryEntry,
 	GroupChatMessage as GroupChatRoomMessage,
@@ -26,7 +28,10 @@ import type { AgentConfig } from '../providers/definitions';
  */
 export interface GroupChatParticipant {
 	name: string;
+	/** Provider type (e.g. `claude-code`), NOT the Maestro agent. See `sourceSessionId`. */
 	agentId: string;
+	/** GUID of the Maestro agent this participant was added from (survives a rename). */
+	sourceSessionId?: string;
 	/** Internal process session ID (used for routing) */
 	sessionId: string;
 	/** Agent's session ID (e.g., Claude Code's session GUID for continuity) */
@@ -111,6 +116,7 @@ export type ParticipantUpdate = Partial<
 		| 'processingTimeMs'
 		| 'agentSessionId'
 		| 'totalCost'
+		| 'sourceSessionId'
 	>
 >;
 
@@ -130,9 +136,13 @@ export interface GroupChatSessionInfo {
 	name: string;
 	toolType: string;
 	cwd: string;
+	/** The agent's own binary (`Session.customPath`); see `resolveAgentBinary`. */
+	customPath?: string;
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
 	customModel?: string;
+	/** Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** Claude token-source opt-in (Claude Code participants only). See getClaudeTokenMode. */
 	enableMaestroP?: boolean;
 	/** Refines enableMaestroP: 'interactive' (always TUI) vs 'dynamic' (auto-switch). */
@@ -158,10 +168,16 @@ export interface GroupChatSessionInfo {
 	isBusy?: boolean;
 }
 
-/** Moderator usage for the moderator card. */
+/**
+ * Moderator usage for the moderator card. Context/token observations use nonnegative
+ * measurements, -1 for accumulated usage that preserves the previous measurement,
+ * and -2 for an unknown window that clears it. Total cost advances in every case.
+ */
 export interface ModeratorUsage {
+	/** Context percentage, or the unavailable observation sentinel described above. */
 	contextUsage: number;
 	totalCost: number;
+	/** Context tokens, or the same sentinel as contextUsage. */
 	tokenCount: number;
 }
 
@@ -174,7 +190,9 @@ export type GroupChatPromptId =
 	| 'group-chat-moderator-synthesis'
 	| 'group-chat-participant'
 	| 'group-chat-participant-request'
-	| 'group-chat-participant-continuation';
+	| 'group-chat-participant-continuation'
+	| 'group-chat-workflow-planning'
+	| 'group-chat-workflow-stage';
 
 /**
  * One spawn as the router describes it. The runner turns it into a process
@@ -189,6 +207,11 @@ export interface GroupChatSpawn {
 	providerId: string;
 	agent: AgentConfig;
 	command?: string;
+	/**
+	 * The binary on an SSH remote, when the agent names its own (`customPath`). Absent: the
+	 * provider's bare binary name, which the remote resolves on its own PATH.
+	 */
+	remoteCommand?: string;
 	args: string[];
 	cwd: string;
 	prompt?: string;
@@ -203,12 +226,6 @@ export interface GroupChatSpawn {
 	/** The silence budget a maestro-p run is told, in seconds (`--max-wait`). */
 	maxWaitSeconds?: number;
 	/**
-	 * `cwd` is the agent's own working directory, so maestro-p may accept
-	 * claude's folder-trust prompt there (#1872). Leave unset for any other
-	 * folder (the moderator's, a synthesis scratch dir).
-	 */
-	acceptWorkspaceTrust?: boolean;
-	/**
 	 * The Maestro system prompt this turn carries, when the host built one. The
 	 * host delivers it exactly like a tab spawn: the native flag when the agent
 	 * has one, otherwise embedded into `prompt`, and not re-embedded when
@@ -217,6 +234,33 @@ export interface GroupChatSpawn {
 	appendSystemPrompt?: string;
 	/** True when `args` resume an existing provider session. */
 	isResume?: boolean;
+	/**
+	 * The Maestro agent record this process runs as (a participant's or a consulted agent's id),
+	 * and the feature launching it. The host checks a hosted agent's launch against
+	 * `HOSTED_STATELESS_HELPERS` with them. Absent for a process that runs as no agent (the
+	 * moderator, a synthesis).
+	 */
+	ownerAgentId?: string;
+	launchFeature?: HostedLaunchFeature;
+	/**
+	 * Set by a group chat round turn (moderator, participant, synthesis, recovery): the turn
+	 * asks for a transport the user can steer mid-turn, and these are the settings a native
+	 * control adapter reads in place of the CLI args. Absent (a consult): the CLI transport.
+	 * Built by `groupChatNativeTurn`; `prepareGroupChatSpawn` decides whether it is used.
+	 */
+	nativeTurn?: GroupChatNativeTurn;
+}
+
+/** The turn settings a native control adapter (SDK or RPC) reads instead of CLI args. */
+export interface GroupChatNativeTurn {
+	/** `readonly` for the moderator and a read-only round, `full` otherwise (batch: no relay). */
+	permissionMode: 'readonly' | 'full';
+	/** The model the CLI args select (`applyAgentConfigOverrides`). */
+	modelId?: string;
+	/** The effort the CLI args select. */
+	effort?: string;
+	/** Pi/OMP: the RPC launch args, built from the same overrides as the CLI args. */
+	nativeRpcArgs?: string[];
 }
 
 /** Starts and stops the processes a round is made of. */
@@ -261,9 +305,12 @@ export interface GroupChatEventSink {
 	historyEntry(chatId: string, entry: GroupChatHistoryEntry): void;
 	participantState(chatId: string, name: string, state: ParticipantState): void;
 	moderatorSessionIdChanged(chatId: string, sessionId: string): void;
-	autoRunTriggered(chatId: string, name: string, filename?: string): void;
+	/** `agentId` is the participant's Maestro agent (`Session.id`) when the router resolved it. */
+	autoRunTriggered(chatId: string, name: string, filename?: string, agentId?: string): void;
 	autoRunBatchComplete(chatId: string, name: string): void;
 	participantLiveOutput(chatId: string, name: string, chunk: string): void;
+	/** The chat's staged workflow run changed; null when it no longer holds one. */
+	workflowRun?(chatId: string, run: GroupChatWorkflowRun | null): void;
 }
 
 /**

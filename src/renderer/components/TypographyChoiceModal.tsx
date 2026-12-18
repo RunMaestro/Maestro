@@ -26,10 +26,10 @@ import { Check, Sparkles, Terminal, Type } from 'lucide-react';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
-import { ModalBackButton } from './ui/ModalBackButton';
+import { OnboardingStepFooter } from './ui/OnboardingStepFooter';
 import {
 	TYPOGRAPHY_PRESETS,
-	TYPOGRAPHY_PRESET_IDS,
+	FIRST_RUN_TYPOGRAPHY_PRESET_IDS,
 	type TypographyPresetId,
 } from '../../shared/typographyPresets';
 import {
@@ -216,45 +216,27 @@ export function TypographyChoiceModal({
 			initialFocusRef={confirmRef}
 			testId="typography-choice-modal"
 			footer={
-				<div className="flex items-center gap-3 w-full">
-					{onBack && (
-						<ModalBackButton theme={theme} onBack={onBack} testId="typography-choice-back" />
-					)}
-					<button
-						type="button"
-						onClick={handleOpenSettings}
-						className="text-xs underline underline-offset-2 hover:opacity-80 transition-opacity"
-						style={{ color: theme.colors.textDim }}
-					>
-						Fine-tune in Settings
-					</button>
-					<div className="ml-auto flex items-center gap-2">
-						<button
-							ref={confirmRef}
-							type="button"
-							onClick={handleConfirm}
-							data-testid="typography-choice-confirm"
-							className="px-3 py-1.5 rounded text-xs font-bold"
-							style={{
-								backgroundColor: theme.colors.accent,
-								color: theme.colors.accentForeground,
-							}}
-						>
-							Use {TYPOGRAPHY_PRESETS[selected].label}
-						</button>
-					</div>
-				</div>
+				<OnboardingStepFooter
+					theme={theme}
+					onBack={onBack}
+					backTestId="typography-choice-back"
+					secondaryAction={{ label: 'Fine-tune in Settings', onClick: handleOpenSettings }}
+					confirmLabel={`Use ${TYPOGRAPHY_PRESETS[selected].label}`}
+					onConfirm={handleConfirm}
+					confirmRef={confirmRef}
+					confirmTestId="typography-choice-confirm"
+				/>
 			}
 		>
 			<div className="space-y-4">
 				<p className="text-sm leading-relaxed" style={{ color: theme.colors.textMain }}>
 					{isReturningUser
-						? "We're changing the look of things a little bit. You've been using Hacker, which is monospace on every surface. The new Default keeps monospace where it earns its keep - the terminal, the file preview, and the editor - and uses a proportional face for the interface and the AI chat. Your current look is still here if you prefer it."
-						: 'Pick how Maestro should read. Default keeps monospace where it earns its keep - the terminal, the file preview, and the editor - and uses a proportional face for the interface and the AI chat. Hacker is monospace everywhere.'}
+						? "We're changing the look of things a little bit. You've been using Hacker, which is monospace on every surface. The new Default keeps monospace where it earns its keep, the terminal, the file preview, and the editor, and uses a proportional face for the interface and the AI chat. Your current look is still here if you prefer it."
+						: 'Pick how Maestro should read. Default keeps monospace where it earns its keep, the terminal, the file preview, and the editor, and uses a proportional face for the interface and the AI chat. Hacker is monospace everywhere.'}
 				</p>
 
 				<div className="flex gap-4">
-					{TYPOGRAPHY_PRESET_IDS.map((id) => (
+					{FIRST_RUN_TYPOGRAPHY_PRESET_IDS.map((id) => (
 						<PresetCard
 							key={id}
 							theme={theme}

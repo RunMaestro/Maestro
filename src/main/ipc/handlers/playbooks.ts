@@ -3,19 +3,14 @@ import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
 import { createWriteStream } from 'fs';
-import archiver from 'archiver';
 import { readZipArchive } from '../../utils/zip-archive';
 import { logger } from '../../utils/logger';
-import { createIpcHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { createIpcHandler, createHandlerOpts } from '../../utils/ipcHandler';
 
 const LOG_CONTEXT = '[Playbooks]';
 
 // Helper to create handler options with consistent context
-const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Dependencies required for playbooks handler registration
@@ -280,6 +275,7 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 				const zipPath = result.filePath;
 
 				// Create ZIP archive
+				const { default: archiver } = await import('archiver');
 				const output = createWriteStream(zipPath);
 				const archive = archiver('zip', { zlib: { level: 9 } });
 

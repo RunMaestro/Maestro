@@ -4,6 +4,7 @@ import { GhostIconButton } from '../ui/GhostIconButton';
 import { ProviderAvailabilityBar } from '../ui/ProviderAvailabilityBar';
 import { AgentConfigPanel } from '../shared/AgentConfigPanel';
 import { isBetaAgent } from '../../../shared/agentMetadata';
+import { CODEX_DEFAULT_TRANSPORT } from '../../../shared/codexTransport';
 import { isAdaptiveModeDefaultOn } from '../../../shared/agentConstants';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
 import { SUPPORTED_AGENTS } from './types';
@@ -47,6 +48,7 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 	onEnvVarValueChange,
 	onEnvVarRemove,
 	onEnvVarAdd,
+	onEnvVarsReplace,
 	onConfigChange,
 	onConfigBlur,
 	onRefreshModels,
@@ -60,7 +62,13 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 	codexTransportByAgent,
 	onCodexTransportChange,
 	hideEnvVars = false,
+	hideModelOptions = false,
 	autoModelFor,
+	harnessControlModeByAgent,
+	onHarnessControlModeChange,
+	cyberAccessProgramByAgent,
+	onCyberAccessProgramChange,
+	codexModelAccess,
 }: AgentPickerGridProps) {
 	return (
 		<div>
@@ -245,6 +253,7 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 											theme={theme}
 											agent={agent}
 											hideEnvVars={hideEnvVars}
+											hideModelOptions={hideModelOptions}
 											autoModelFor={autoModelFor}
 											customPath={customAgentPaths[agent.id] || ''}
 											onCustomPathChange={(value) => {
@@ -273,6 +282,9 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 											onEnvVarAdd={() => {
 												onEnvVarAdd(agent.id);
 											}}
+											onEnvVarsReplace={(vars) => {
+												onEnvVarsReplace(agent.id, vars);
+											}}
 											onEnvVarsBlur={() => {
 												/* Saved on agent create */
 											}}
@@ -300,15 +312,28 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 													: undefined
 											}
 											codexAutoResetOnExhaustion={codexAutoResetByAgent?.[agent.id] ?? false}
+											cyberAccessProgram={cyberAccessProgramByAgent?.[agent.id] ?? ''}
+											onCyberAccessProgramChange={
+												onCyberAccessProgramChange
+													? (value) => onCyberAccessProgramChange(agent.id, value)
+													: undefined
+											}
+											codexModelAccess={agent.id === 'codex' ? codexModelAccess : null}
 											onCodexAutoResetChange={
 												onCodexAutoResetChange
 													? (value) => onCodexAutoResetChange(agent.id, value)
 													: undefined
 											}
-											codexTransport={codexTransportByAgent?.[agent.id] ?? 'exec'}
+											codexTransport={codexTransportByAgent?.[agent.id] ?? CODEX_DEFAULT_TRANSPORT}
 											onCodexTransportChange={
 												onCodexTransportChange
 													? (value) => onCodexTransportChange(agent.id, value)
+													: undefined
+											}
+											harnessControlMode={harnessControlModeByAgent?.[agent.id] ?? 'current'}
+											onHarnessControlModeChange={
+												onHarnessControlModeChange
+													? (value) => onHarnessControlModeChange(agent.id, value)
 													: undefined
 											}
 											maestroPMode={maestroPModeByAgent?.[agent.id] ?? 'dynamic'}

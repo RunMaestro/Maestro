@@ -24,6 +24,7 @@ import {
 	type CoreSystemPromptInput,
 } from '../../shared/maestroSystemPrompt';
 import { resolvePeerRosterForPrompt } from '../../shared/peerAgents';
+import { groupLedBy } from '../../shared/groupLead';
 import {
 	MAX_CONSULTATIONS_PER_TURN_SETTING,
 	normalizeMaxConsultationsPerTurn,
@@ -34,13 +35,14 @@ import type { TemplateContext } from '../../shared/templateVariables';
 import type { StoredSession } from '../stores/types';
 import type { ToolType } from '../../shared/types';
 import { getPrompt } from '../prompt-manager';
-import { getSessionsStore, getSettingsStore } from '../stores/getters';
+import { getGroupsStore, getSessionsStore, getSettingsStore } from '../stores/getters';
 import { getHistoryManager } from '../history-manager';
 import { getSystemOneAgentAccess } from '../local-models/system-one/agent-service';
 import {
 	readConsultBudgetStatus,
 	type ConsultBudgetStoreOptions,
 } from '../peer-consults/consult-budget';
+import { getJourneyFilePath } from '../user-journey-manager';
 import { getMaestroRunService } from '../maestro-run';
 import { resolveBundledCliPathSync } from '../maestro-cli-manager';
 import { execFileNoThrow } from './execFile';
@@ -168,6 +170,15 @@ async function localHistoryFilePath(sessionId: string): Promise<string | undefin
 	}
 }
 
+/** The agent's journey file, or undefined when the data directory cannot be resolved. */
+function localJourneyFilePath(sessionId: string): string | undefined {
+	try {
+		return getJourneyFilePath(sessionId);
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * The MaestroRun launcher while it is installed, verified, and granted on this
  * Mac, else undefined. Never throws: a failed check reads as "not ready", which
@@ -231,7 +242,7 @@ function loadPluginSections(
 
 /**
  * The full Maestro system prompt for one persisted agent: the base template
- * with that agent's identity, git branch (local only), history file (local
+ * with that agent's identity, git branch (local only), history and journey files (local
  * only), conductor profile, its Peer Agents roster, the Pianola role section
  * when it is the Pianola agent, the core sections that are ready for it (System One, local agents
  * only), and every enabled plugin section (`localOnly` ones skipped over SSH).
@@ -262,6 +273,7 @@ export async function buildMaestroSystemPromptForSession(
 	// neither: the values would describe the wrong host.
 	const gitBranch = !isSsh && record.isGitRepo && cwd ? await localGitBranch(cwd) : undefined;
 	const historyFilePath = isSsh ? undefined : await localHistoryFilePath(record.id);
+	const journeyFilePath = isSsh ? undefined : localJourneyFilePath(record.id);
 	// The launcher is on this Mac, so an SSH agent is never told about it.
 	const maestroRunPath = isSsh ? undefined : await localMaestroRunPath();
 	// `maestro-cli s1` reaches this desktop, so an SSH agent is never asked about.
@@ -273,7 +285,16 @@ export async function buildMaestroSystemPromptForSession(
 	// {{PEER_AGENTS}}. The grants are read from `record`: the `session` literal
 	// below is hand-built and does not carry them. The agent list is read only
 	// when the agent has a grant.
-	const peerRoster = resolvePeerRosterForPrompt(record, () => readStoredSessions(record.id));
+	const readGroups = () => getGroupsStore().get('groups', []);
+	const peerRoster = resolvePeerRosterForPrompt(
+		record,
+		() => readStoredSessions(record.id),
+		readGroups
+	);
+	// Only an agent in a group can lead one, and the block that says so renders
+	// only for an agent with peers, so the groups are read only then.
+	const peerLeadsGroup =
+		record.groupId && peerRoster?.length ? groupLedBy(record, readGroups())?.name : undefined;
 	// The budget sentence of that block: only for an agent that has peers, and
 	// only when the caller named the chain this spawn is in.
 	const consultBudget: ConsultBudgetStatus | undefined =
@@ -301,12 +322,14 @@ export async function buildMaestroSystemPromptForSession(
 		groupId: record.groupId,
 		activeTabId: opts.activeTabId,
 		historyFilePath,
+		journeyFilePath,
 		conductorProfile,
 		computerHistoryDir: isSsh ? undefined : localComputerHistoryDir(),
 		maestroRunPath,
 		maestroCliPath: resolvedCliPath(),
 		peerRoster,
 		consultBudget,
+		peerLeadsGroup,
 		...coreSystemPromptContext(core),
 	};
 

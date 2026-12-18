@@ -2,7 +2,7 @@
  * Tests for context usage estimation utilities
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
 	estimateContextUsage,
 	calculateContextTokens,
@@ -11,9 +11,17 @@ import {
 	calculateDisplayInputTokens,
 	estimateAccumulatedGrowth,
 	resolveGaugeTokenStats,
+	readTabContextUsage,
 	DEFAULT_CONTEXT_WINDOWS,
+	resolveGrokContextSelection,
+	__resetGrokContextSelectionForTests,
 } from '../../../renderer/utils/contextUsage';
 import type { UsageStats } from '../../../shared/types';
+import { useAgentStore } from '../../../renderer/stores/agentStore';
+import { REMOTE_ACCOUNT_HOME_DIR, resolveAgentAccountKey } from '../../../shared/providerProfiles';
+import { buildSnapshotKey } from '../../../shared/agentCapabilities';
+import { AGENT_MODES, agentModeFields } from '../../helpers/mockSession';
+import { getHomeDirAsync } from '../../../renderer/utils/homeDir';
 
 describe('estimateContextUsage', () => {
 	const createStats = (overrides: Partial<UsageStats> = {}): UsageStats => ({
@@ -845,5 +853,162 @@ describe('resolveGaugeTokenStats (issue #1782)', () => {
 
 		expect(resolveGaugeTokenStats(stats, 'codex')).toBe(stats);
 		expect(resolveGaugeTokenStats(stats, 'copilot-cli')).toBe(stats);
+	});
+});
+
+// A Grok gauge divides by the window its account cache recorded
+// for the tab's model, and stays unknown until model and account can be named.
+describe('Grok context percentage from an account-scoped snapshot', () => {
+	const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+	const stats = {
+		inputTokens: 51200,
+		outputTokens: 0,
+		cacheReadInputTokens: 0,
+		cacheCreationInputTokens: 0,
+		contextWindow: 0,
+	};
+	const session = { toolType: 'grok' as const, customModel: 'grok-4.5' };
+	let accountKey: string;
+
+	beforeEach(async () => {
+		// $HOME resolves once per module, as in the app; the account key needs it.
+		await getHomeDirAsync();
+		__resetGrokContextSelectionForTests();
+		vi.mocked(window.maestro.agents.getCustomEnvVars).mockResolvedValue(null);
+		vi.mocked(window.maestro.agents.getConfig).mockResolvedValue({});
+		accountKey = resolveAgentAccountKey('grok', undefined, '/home/testuser')!;
+		useAgentStore.setState({
+			capabilitySnapshots: {
+				grok: {
+					status: 'ok',
+					accountModelContextWindows: { [accountKey]: { windows: { 'grok-4.5': 256000 } } },
+					lastProbedAt: 1,
+				},
+			},
+		});
+	});
+
+	afterEach(() => {
+		__resetGrokContextSelectionForTests();
+		useAgentStore.setState({ capabilitySnapshots: {} });
+	});
+
+	it('computes a percentage once the selection names the cached model and account', async () => {
+		expect(resolveGrokContextSelection(session)).toBeUndefined();
+		expect(estimateContextUsage(stats, 'grok')).toBeNull();
+		await flush();
+		const selection = resolveGrokContextSelection(session);
+		expect(selection).toEqual({ model: 'grok-4.5', accountKey });
+		expect(estimateContextUsage(stats, 'grok', undefined, selection)).toBe(20);
+		// The provider-wide lookup with no selection never guesses the window.
+		expect(estimateContextUsage(stats, 'grok')).toBeNull();
+	});
+
+	it('stays unknown for an uncached model or another account', async () => {
+		resolveGrokContextSelection(session);
+		await flush();
+		const uncached = resolveGrokContextSelection(session, { customModel: 'grok-4.6' });
+		expect(estimateContextUsage(stats, 'grok', undefined, uncached)).toBeNull();
+		const other = resolveGrokContextSelection({
+			...session,
+			customEnvVars: { GROK_HOME: '/synthetic/other-account' },
+		});
+		expect(other?.accountKey).toBeTruthy();
+		expect(other?.accountKey).not.toBe(accountKey);
+		expect(estimateContextUsage(stats, 'grok', undefined, other)).toBeNull();
+	});
+
+	it.each(AGENT_MODES)(
+		"reads the same percentage for a %s agent from its own machine's account catalog",
+		async (mode) => {
+			const modeSession = { ...session, ...agentModeFields(mode) };
+			const remoteId = mode === 'local' ? undefined : 'r1';
+			// Each machine's account catalog lands on that machine's snapshot: the
+			// local one under this home, a remote's under the remote home key that
+			// probeRemoteGrokContextWindows records.
+			useAgentStore.setState({
+				capabilitySnapshots: {
+					grok: {
+						status: 'ok',
+						accountModelContextWindows: { [accountKey]: { windows: { 'grok-4.5': 256000 } } },
+						lastProbedAt: 1,
+					},
+					[buildSnapshotKey('grok', 'r1')]: {
+						status: 'ok',
+						accountModelContextWindows: {
+							[resolveAgentAccountKey('grok', undefined, REMOTE_ACCOUNT_HOME_DIR)!]: {
+								windows: { 'grok-4.5': 256000 },
+							},
+						},
+						lastProbedAt: 1,
+					},
+				},
+			});
+			resolveGrokContextSelection(modeSession);
+			await flush();
+			const selection = resolveGrokContextSelection(modeSession);
+			expect(selection?.model).toBe('grok-4.5');
+			expect(estimateContextUsage(stats, 'grok', remoteId, selection)).toBe(20);
+		}
+	);
+});
+
+describe('readTabContextUsage', () => {
+	const ONE_M = 1_000_000;
+
+	it('reads a tab usage record the way the gauge does and keeps the window it measured against', () => {
+		expect(
+			readTabContextUsage(
+				{
+					inputTokens: 40_000,
+					outputTokens: 2_000,
+					cacheReadInputTokens: 50_000,
+					cacheCreationInputTokens: 10_000,
+					contextWindow: 200_000,
+				},
+				'claude-code'
+			)
+		).toEqual({ tokens: 100_000, window: 200_000, percent: 50 });
+	});
+
+	it('measures the occupancy snapshot, not the summed spend of a multi-call turn (issue #1782)', () => {
+		const reading = readTabContextUsage(
+			{
+				inputTokens: 22,
+				outputTokens: 4_100,
+				cacheReadInputTokens: 437_222,
+				cacheCreationInputTokens: 89_297,
+				contextWindow: ONE_M,
+				absoluteUsage: {
+					inputTokens: 3,
+					outputTokens: 600,
+					cacheReadInputTokens: 78_900,
+					cacheCreationInputTokens: 4_500,
+				},
+			},
+			'claude-code'
+		);
+		expect(reading).toEqual({ tokens: 83_403, window: ONE_M, percent: 8 });
+	});
+
+	it.each([
+		['no usage record', undefined],
+		['a null record', null],
+		['no window', { inputTokens: 5 }],
+		['a zero window', { inputTokens: 5, contextWindow: 0 }],
+		[
+			'accumulated tokens that overflow the window with no fallback',
+			{ inputTokens: 900_000, cacheReadInputTokens: 900_000, contextWindow: 200_000 },
+		],
+	])('returns null, never 0%, for %s', (_label, stats) => {
+		expect(readTabContextUsage(stats, 'claude-code')).toBeNull();
+	});
+
+	it('is the Tab Switcher reading: one function, so the two cannot disagree', () => {
+		const stats = { inputTokens: 30_000, contextWindow: 100_000 };
+		expect(readTabContextUsage(stats, 'claude-code')?.percent).toBe(
+			calculateContextDisplay(resolveGaugeTokenStats(stats, 'claude-code'), 100_000, 'claude-code')
+				.percentage
+		);
 	});
 });

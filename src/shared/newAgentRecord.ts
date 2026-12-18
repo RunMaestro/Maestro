@@ -1,3 +1,4 @@
+import { newEmptyTranscript } from './sessionTranscript';
 /**
  * The record a brand-new agent starts as: one idle AI tab and every empty
  * collection the desktop expects to find on a restored agent.
@@ -21,7 +22,8 @@
 
 import { PLAYBOOKS_DIR } from './maestro-paths';
 import { isAdaptiveModeDefaultOn, resilienceEnabled } from './agentConstants';
-import type { CodexTransport } from './codexTransport';
+import { isCodexTransport, type CodexTransport } from './codexTransport';
+import type { HarnessControlMode } from './maestro-lib/providers/native-control';
 import type { AdditionalDirectory, ThinkingMode } from './types';
 
 export interface NewAgentRecordInput {
@@ -33,6 +35,8 @@ export interface NewAgentRecordInput {
 	/** Defaults to `<cwd>/.maestro/playbooks`, the desktop's default Auto Run folder. */
 	autoRunFolderPath?: string;
 	groupId?: string;
+	/** `'conversation'` for a lightweight single-thread conversation; omitted for a long-lasting agent. */
+	sessionKind?: 'agent' | 'conversation';
 	/** Per-tab defaults from the user's settings (`defaultSaveToHistory`, `defaultShowThinking`). */
 	saveToHistory?: boolean;
 	showThinking?: ThinkingMode;
@@ -57,7 +61,7 @@ export function buildNewAgentRecord(input: NewAgentRecordInput, deps: NewAgentRe
 		agentSessionId: null,
 		name: null,
 		starred: false,
-		logs: [] as never[],
+		logs: newEmptyTranscript<never>(),
 		inputValue: '',
 		stagedImages: [] as string[],
 		createdAt: now,
@@ -114,6 +118,7 @@ export function buildNewAgentRecord(input: NewAgentRecordInput, deps: NewAgentRe
 		tabGroups: [] as never[],
 		activeGroupId: null,
 		groupId: input.groupId,
+		...(input.sessionKind ? { sessionKind: input.sessionKind } : {}),
 		autoRunFolderPath: input.autoRunFolderPath ?? `${input.cwd}/${PLAYBOOKS_DIR}`,
 	};
 }
@@ -157,6 +162,7 @@ export interface DuplicateAgentSource {
 	retryOnTokenExhaustion?: boolean;
 	codexAutoResetOnExhaustion?: boolean;
 	codexTransport?: CodexTransport;
+	harnessControlMode?: HarnessControlMode;
 	sessionSshRemoteConfig?: {
 		enabled?: boolean;
 		remoteId?: string | null;
@@ -200,7 +206,8 @@ export interface DuplicateAgentInput {
 	retryOnAvailabilityErrors: boolean;
 	retryOnTokenExhaustion: boolean;
 	codexAutoResetOnExhaustion: boolean;
-	codexTransport: CodexTransport;
+	codexTransport?: CodexTransport;
+	harnessControlMode?: HarnessControlMode;
 	sessionSshRemoteConfig:
 		| { enabled: true; remoteId: string; workingDirOverride?: string }
 		| { enabled: false; remoteId: null };
@@ -275,7 +282,9 @@ export function buildDuplicateAgentInput(
 		retryOnTokenExhaustion: resilienceEnabled(source.retryOnTokenExhaustion),
 		// A copy must not start spending reset credits the original never did.
 		codexAutoResetOnExhaustion: source.codexAutoResetOnExhaustion === true,
-		codexTransport: source.codexTransport === 'app-server' ? 'app-server' : 'exec',
+		// A stored choice is carried; an unset one stays unset, which is the default for a Codex copy.
+		codexTransport: isCodexTransport(source.codexTransport) ? source.codexTransport : undefined,
+		...(source.harnessControlMode === 'native' ? { harnessControlMode: 'native' as const } : {}),
 		// The override is always the copy's own directory, never the source's
 		// stored one: carrying that pinned the copy's terminals, git and file
 		// tree to the OLD remote directory. History-sync flags are not carried.

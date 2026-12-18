@@ -126,7 +126,7 @@ export function ImageDiffViewer({
 							color: theme.colors.textMain,
 						}}
 					>
-						<span className="text-red-500">Before</span>
+						<span style={{ color: theme.colors.error }}>Before</span>
 						<span className="text-xs" style={{ color: theme.colors.textDim }}>
 							{isNewFile ? '(file did not exist)' : oldPath}
 						</span>
@@ -148,7 +148,7 @@ export function ImageDiffViewer({
 								className="flex flex-col items-center gap-2 text-center"
 								style={{ color: theme.colors.textDim }}
 							>
-								<AlertCircle className="w-8 h-8 text-red-500" />
+								<AlertCircle className="w-8 h-8" style={{ color: theme.colors.error }} />
 								<span className="text-sm">Failed to load</span>
 								<span className="text-xs opacity-70">{oldError}</span>
 							</div>
@@ -180,7 +180,7 @@ export function ImageDiffViewer({
 							color: theme.colors.textMain,
 						}}
 					>
-						<span className="text-green-500">After</span>
+						<span style={{ color: theme.colors.success }}>After</span>
 						<span className="text-xs" style={{ color: theme.colors.textDim }}>
 							{isDeletedFile ? '(file deleted)' : newPath}
 						</span>
@@ -202,7 +202,7 @@ export function ImageDiffViewer({
 								className="flex flex-col items-center gap-2 text-center"
 								style={{ color: theme.colors.textDim }}
 							>
-								<AlertCircle className="w-8 h-8 text-red-500" />
+								<AlertCircle className="w-8 h-8" style={{ color: theme.colors.error }} />
 								<span className="text-sm">Failed to load</span>
 								<span className="text-xs opacity-70">{newError}</span>
 							</div>

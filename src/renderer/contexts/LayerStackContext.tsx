@@ -1,9 +1,14 @@
 import React, { createContext, useContext, useEffect, useMemo, ReactNode } from 'react';
 import { useLayerStack as useLayerStackHook, type LayerStackAPI } from '../hooks/ui/useLayerStack';
 import { useLayerSwipeDismiss } from '../hooks/ui/useLayerSwipeDismiss';
+import { registerDismissTopLayer } from '../services/interfaceNavigation';
+import type { Layer } from '../types/layer';
+import { isImeComposing } from '../utils/ime';
 
-// Create context with null as default (will throw if used outside provider)
+// Create contexts with null as default (will throw if used outside provider)
 const LayerStackContext = createContext<LayerStackAPI | null>(null);
+const LayerCountContext = createContext<number | null>(null);
+const LayerSnapshotContext = createContext<readonly Layer[] | null>(null);
 
 interface LayerStackProviderProps {
 	children: ReactNode;
@@ -32,7 +37,7 @@ export function LayerStackProvider({ children }: LayerStackProviderProps) {
 
 	useEffect(() => {
 		const handleEscape = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
+			if (e.key === 'Escape' && !isImeComposing(e)) {
 				const stack = layerStackRef.current;
 				const topLayer = stack.getTopLayer();
 				if (topLayer) {
@@ -66,7 +71,66 @@ export function LayerStackProvider({ children }: LayerStackProviderProps) {
 	);
 	useLayerSwipeDismiss(swipeDismissApi);
 
-	return <LayerStackContext.Provider value={layerStack}>{children}</LayerStackContext.Provider>;
+	// `maestro-cli nav dismiss` and a spoken "close that" press Escape on the top
+	// modal through the same path, from outside the React tree.
+	useEffect(() => {
+		registerDismissTopLayer(() => layerStackRef.current.closeTopLayer({ skipPassive: true }));
+		return () => registerDismissTopLayer(null);
+	}, []);
+
+	const {
+		registerLayer,
+		unregisterLayer,
+		updateLayerHandler,
+		getTopLayer,
+		closeTopLayer,
+		getLayers,
+		hasOpenLayers,
+		hasOpenModal,
+		layerCount,
+		layers,
+	} = layerStack;
+
+	// Stabilize the main context value WITHOUT depending on `layerCount` so
+	// opening/closing any modal never invalidates every `useLayerStack()`
+	// consumer across the app tree. Callers needing reactive open/closed
+	// state subscribe via `useLayerCount()` or `useLayerSnapshot()`.
+	const stableLayerStack = useMemo<LayerStackAPI>(
+		() => ({
+			registerLayer,
+			unregisterLayer,
+			updateLayerHandler,
+			getTopLayer,
+			closeTopLayer,
+			getLayers,
+			hasOpenLayers,
+			hasOpenModal,
+			get layerCount() {
+				return layerStackRef.current.layerCount;
+			},
+			get layers() {
+				return layerStackRef.current.layers;
+			},
+		}),
+		[
+			registerLayer,
+			unregisterLayer,
+			updateLayerHandler,
+			getTopLayer,
+			closeTopLayer,
+			getLayers,
+			hasOpenLayers,
+			hasOpenModal,
+		]
+	);
+
+	return (
+		<LayerStackContext.Provider value={stableLayerStack}>
+			<LayerCountContext.Provider value={layerCount}>
+				<LayerSnapshotContext.Provider value={layers}>{children}</LayerSnapshotContext.Provider>
+			</LayerCountContext.Provider>
+		</LayerStackContext.Provider>
+	);
 }
 
 /**
@@ -98,4 +162,50 @@ export function useLayerStack(): LayerStackAPI {
 	}
 
 	return context;
+}
+
+/**
+ * useLayerCount - Reactive hook to subscribe to the number of registered layers.
+ *
+ * Kept separate from `useLayerStack()` so registering/unregistering a modal only
+ * re-renders consumers that explicitly need reactive layer count updates.
+ */
+export function useLayerCount(): number {
+	const count = useContext(LayerCountContext);
+
+	if (count === null) {
+		throw new Error('useLayerCount must be used within a LayerStackProvider');
+	}
+
+	return count;
+}
+
+/**
+ * useLayerSnapshot - Reactive hook to subscribe to the ordered layer stack snapshot.
+ *
+ * Updates on layer registration, unregistration, and simultaneous swaps without
+ * invalidating stable `useLayerStack()` consumers across the rest of the app tree.
+ */
+export function useLayerSnapshot(): readonly Layer[] {
+	const layers = useContext(LayerSnapshotContext);
+
+	if (layers === null) {
+		throw new Error('useLayerSnapshot must be used within a LayerStackProvider');
+	}
+
+	return layers;
+}
+
+/**
+ * useHasOpenModal - Reactive boolean matching `useLayerStack().hasOpenModal()`.
+ *
+ * Subscribes only consumers that render conditionally on modal visibility without
+ * re-rendering stable `useLayerStack()` callers across the rest of the app tree.
+ */
+export function useHasOpenModal(): boolean {
+	const layers = useLayerSnapshot();
+	return layers.some(
+		(layer) =>
+			layer.type === 'modal' && layer.blocksLowerLayers && layer.blocksAppShortcuts !== false
+	);
 }

@@ -1,4 +1,5 @@
-import { mergeDeferredItems } from '../../shared/deferredSessionContent';
+import { isBridgeNotSentError, waitForBridgeTransportReady } from '../../shared/bridgeError';
+import { mergeDeferredLogs } from '../../shared/deferredSessionContent';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import { useComposerInputStore } from '../stores/composerInputStore';
 import { notifyToast } from '../stores/notificationStore';
@@ -9,6 +10,8 @@ import { logger } from '../utils/logger';
 import { reopenClosedTabWithTiling } from '../utils/panelLayout';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { snapshotClosedTabTranscript } from '../utils/starredSessions';
+import { persistTabPins } from './messagePins';
+import { reopenHostedTabIfNeeded } from './closedTabCommands';
 import {
 	addAiTabToUnifiedHistory,
 	aiTabFocusFields,
@@ -37,6 +40,7 @@ export function requestDesktopTabCloses(
 ): Promise<boolean> {
 	return tabOperations.enqueue(sessionId, async () => {
 		let failed = false;
+		let notSent = false;
 		for (const tabId of new Set(tabIds)) {
 			const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 			const tab = session?.aiTabs.find((t) => t.id === tabId);
@@ -45,11 +49,16 @@ export function requestDesktopTabCloses(
 				(ref) => ref.type === 'ai' && ref.id === tabId
 			);
 			try {
-				const closed = await window.maestro.web.requestCloseTab(sessionId, tabId);
+				const closed = await requestCloseOnceConnected(sessionId, tabId);
 				if (closed !== true) throw new Error('The desktop did not confirm closure.');
 			} catch (error) {
 				failed = true;
-				logger.error('[requestDesktopTabClose] Close was not confirmed:', undefined, error);
+				if (isBridgeNotSentError(error)) {
+					notSent = true;
+					logger.info('[requestDesktopTabClose] Close not sent: the bridge is still reconnecting');
+				} else {
+					logger.error('[requestDesktopTabClose] Close was not confirmed:', undefined, error);
+				}
 				continue;
 			}
 
@@ -62,6 +71,7 @@ export function requestDesktopTabCloses(
 			}
 			clearLiveDraft(tabId);
 			snapshotClosedTabTranscript(session, tab);
+			if (tab.pinnedMessages?.length) persistTabPins(session, tab);
 			if (hasActiveWizard(tab) && endWizard) {
 				await endWizard(tabId).catch((error) =>
 					logger.warn('Failed to end closed wizard', undefined, error)
@@ -69,19 +79,50 @@ export function requestDesktopTabCloses(
 			}
 		}
 		if (failed) {
-			notifyToast({
-				color: 'red',
-				title: 'Could not close session',
-				message: 'The desktop did not confirm every close. Please check the tabs and try again.',
-			});
+			notifyToast(
+				notSent
+					? {
+							color: 'yellow',
+							title: 'Session not closed yet',
+							message: CLOSE_NOT_SENT_MESSAGE,
+						}
+					: {
+							color: 'red',
+							title: 'Could not close session',
+							message:
+								'The desktop did not confirm every close. Please check the tabs and try again.',
+						}
+			);
 		}
 		return !failed;
 	});
 }
 
+/** How long a close waits for the bridge to come back before it gives up. */
+export const CLOSE_RECONNECT_WAIT_MS = 30_000;
+
+export const CLOSE_NOT_SENT_MESSAGE =
+	'Still reconnecting to the host, so the close was not sent. Close it again once reconnected.';
+
+/**
+ * Ask the desktop to close a tab. A close the bridge refused while reconnecting
+ * never reached the host, so it waits for the reconnect and goes out once more;
+ * any other failure (or a second refusal) is the caller's.
+ */
+async function requestCloseOnceConnected(sessionId: string, tabId: string): Promise<boolean> {
+	try {
+		return await window.maestro.web.requestCloseTab(sessionId, tabId);
+	} catch (error) {
+		if (!isBridgeNotSentError(error)) throw error;
+		if (!(await waitForBridgeTransportReady(CLOSE_RECONNECT_WAIT_MS))) throw error;
+		return await window.maestro.web.requestCloseTab(sessionId, tabId);
+	}
+}
+
 /** Order browser reopen intents; route AI history through the desktop and restore other types locally. */
 export function reopenDesktopTabIfNeeded(session: Session): boolean {
-	if (!isWebDesktop()) return false;
+	// On the desktop, a hosted agent's AI tab reopens on its host (`reopenHostedTabIfNeeded`).
+	if (!isWebDesktop()) return reopenHostedTabIfNeeded(session);
 	// Coalesce repeated key presses while this intent waits for earlier closes or
 	// its own acknowledgement. Select the history head only when the queue runs.
 	if (pendingReopens.has(session.id)) return true;
@@ -136,7 +177,7 @@ export function reopenDesktopTabIfNeeded(session: Session): boolean {
 							return {
 								...entry.tab,
 								...tab,
-								logs: mergeDeferredItems(entry.tab.logs, tab.logs, (log) => log.id),
+								logs: mergeDeferredLogs(entry.tab.logs, tab.logs),
 								inputValue:
 									(editedComposerTabs.has(tab.id) || liveDraft !== firstSeen?.inputValue
 										? liveDraft

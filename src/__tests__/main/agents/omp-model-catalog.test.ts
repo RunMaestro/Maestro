@@ -8,17 +8,6 @@ vi.mock('../../../main/utils/execFile', () => ({
 	execFileNoThrow: vi.fn(),
 }));
 
-// The prime's failure diagnostics (command + PATH + elapsed) are the packaged-app
-// debugging surface, so assert on them rather than letting warns hit the console.
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 import {
 	setOmpModelCatalog,
 	getOmpModelContextWindow,

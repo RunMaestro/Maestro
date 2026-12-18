@@ -20,6 +20,7 @@ import { useSessionStore, selectActiveSession } from '../../stores/sessionStore'
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useFileExplorerStore } from '../../stores/fileExplorerStore';
+import { workingDirectoryFileTree } from '../../utils/fileTreeRoot';
 import { shouldOpenExternally, flattenTree, type FlatTreeNode } from '../../utils/fileExplorer';
 import { useLayerStack } from '../../contexts/LayerStackContext';
 import { captureException } from '../../utils/sentry';
@@ -27,6 +28,11 @@ import { resolveFileReference } from '../../utils/fileLinks/resolve';
 import { getBasename } from '../../../shared/formatters';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
 import { readPathForOpen, revealPathInFileTree } from '../../services/fileTreeReveal';
+import {
+	openFileInDefaultApp,
+	openFolderInFileManager,
+	resolveOpenSource,
+} from '../../services/fileActions';
 
 // ============================================================================
 // Dependencies interface
@@ -102,7 +108,13 @@ export function useFileExplorerEffects(
 	// (same fallback as selectActiveSession) so jump clear / toggleFolder match
 	// the session those fields came from.
 	const activeSessionId = useSessionStore((s) => selectActiveSession(s)?.id);
-	const fileTree = useSessionStore((s) => selectActiveSession(s)?.fileTree);
+	// Chat links resolve against the working directory, so they read the tree
+	// only while it describes that directory (not an additional one the Files
+	// panel is browsing). See workingDirectoryFileTree().
+	const fileTree = useSessionStore((s) => {
+		const session = selectActiveSession(s);
+		return session ? workingDirectoryFileTree(session) : undefined;
+	});
 	const fileExplorerExpanded = useSessionStore((s) => selectActiveSession(s)?.fileExplorerExpanded);
 	const pendingJumpPath = useSessionStore((s) => selectActiveSession(s)?.pendingJumpPath);
 	const setSessions = useMemo(() => useSessionStore.getState().setSessions, []);
@@ -152,30 +164,38 @@ export function useFileExplorerEffects(
 			const sshRemoteId =
 				currentSession.sshRemoteId || currentSession.sessionSshRemoteConfig?.remoteId || undefined;
 
-			// Check if file should be opened externally (PDF, etc.)
-			if (!sshRemoteId && shouldOpenExternally(filename)) {
-				window.maestro.shell.openPath(fullPath);
+			// A file Maestro cannot preview (PDF, etc.) opens in this machine's
+			// default app in every mode; a remote one is fetched first.
+			if (shouldOpenExternally(filename)) {
+				await openFileInDefaultApp({ path: fullPath, sshRemoteId });
 				return;
 			}
 
 			try {
-				const target = await readPathForOpen(fullPath, sshRemoteId);
+				// Media plays from this disk only, so a remote media file is read
+				// from its fetched local copy. Everything else reads in place.
+				const source = await resolveOpenSource({ path: fullPath, sshRemoteId }, filename);
+				const target = await readPathForOpen(source.path, source.sshRemoteId);
 				if (!target) return;
 				if (target.kind === 'directory') {
 					// A folder has no preview: take the user to it in the Files panel.
-					// One outside the tree can't be shown there, so hand it to the OS.
-					if (!revealPathInFileTree(currentSession.id, fullPath, { focus: true }) && !sshRemoteId) {
-						void window.maestro.shell.openPath(fullPath);
+					// One outside the tree can't be shown there, so it opens in the file
+					// manager (a remote folder, which has none here, says so instead).
+					if (!revealPathInFileTree(currentSession.id, fullPath, { focus: true })) {
+						await openFolderInFileManager(
+							{ path: fullPath, sshRemoteId },
+							{ sessionId: currentSession.id }
+						);
 					}
 					return;
 				}
 				const { content, lastModified } = target;
 				handleOpenFileTab(
 					{
-						path: fullPath,
+						path: source.path,
 						name: filename,
 						content,
-						sshRemoteId,
+						sshRemoteId: source.sshRemoteId,
 						lastModified,
 					},
 					{ openInNewTab: options?.openInNewTab ?? false }
@@ -201,13 +221,15 @@ export function useFileExplorerEffects(
 
 	useEffect(() => {
 		const activeSession = selectActiveSession(useSessionStore.getState());
-		if (
-			activeSession &&
-			fileTreeContainerRef.current &&
-			activeSession.fileExplorerScrollPos !== undefined
-		) {
-			fileTreeContainerRef.current.scrollTop = activeSession.fileExplorerScrollPos;
-		}
+		const target = activeSession?.fileExplorerScrollPos;
+		if (target === undefined) return;
+		const rafId = requestAnimationFrame(() => {
+			const el = fileTreeContainerRef.current;
+			if (el && el.scrollTop !== target) {
+				el.scrollTop = target;
+			}
+		});
+		return () => cancelAnimationFrame(rafId);
 	}, [activeSessionId]); // Only restore on session switch
 
 	// ====================================================================
@@ -215,22 +237,37 @@ export function useFileExplorerEffects(
 	// ====================================================================
 
 	useEffect(() => {
-		if (!fileExplorerExpanded) {
-			setFilteredFileTree([]);
-			setFlatFileList([]);
+		if (!fileExplorerExpanded || filteredFileTree.length === 0) {
+			const cur = useFileExplorerStore.getState();
+			if (cur.filteredFileTree.length > 0) setFilteredFileTree([]);
+			if (cur.flatFileList.length > 0) setFlatFileList([]);
 			return;
 		}
 		const expandedSet = new Set(fileExplorerExpanded);
 
-		// Apply hidden files filter to match FileExplorerPanel's display
+		// Structural-sharing hidden file filter: only allocate a new array/node
+		// when a directory actually contains a hidden child to omit.
 		const filterHiddenFiles = (nodes: FileNode[]): FileNode[] => {
 			if (showHiddenFiles) return nodes;
-			return nodes
-				.filter((node) => !node.name.startsWith('.') || node.name === '.maestro')
-				.map((node) => ({
-					...node,
-					children: node.children ? filterHiddenFiles(node.children) : undefined,
-				}));
+			let changed = false;
+			const out: FileNode[] = [];
+			for (let i = 0; i < nodes.length; i++) {
+				const node = nodes[i];
+				if (node.name.startsWith('.') && node.name !== '.maestro') {
+					changed = true;
+					continue;
+				}
+				if (node.children) {
+					const filteredChildren = filterHiddenFiles(node.children);
+					if (filteredChildren !== node.children) {
+						changed = true;
+						out.push({ ...node, children: filteredChildren });
+						continue;
+					}
+				}
+				out.push(node);
+			}
+			return changed ? out : nodes;
 		};
 
 		const displayTree = filterHiddenFiles(filteredFileTree);

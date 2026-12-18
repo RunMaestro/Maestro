@@ -8,17 +8,32 @@
 // first and switches after. The CLI then reconnects (the discovery file names
 // the new server) and polls `status` until the switch has finished. Any other
 // maestro-cli call in flight at that moment drops, as it does for the pill.
+//
+// `live tunnel-config` reads, saves, or clears the user's own Cloudflare
+// tunnel (a fixed Remote Control address), the LIVE panel's "Use your own
+// domain" form.
+//
+// `live stable-link` reads or changes the one fixed Remote Control address
+// through runmaestro.ai, the LIVE panel's "Stable Link" row.
 
+import { readFileSync } from 'fs';
 import { withMaestroClient } from '../services/maestro-client';
 import { failCommand, failFromError } from '../services/session-command';
 import { formatSuccess } from '../output/formatter';
+import { resolveCliPath } from '../utils/parse';
 import {
 	LIVE_COMMAND,
 	LIVE_COMMAND_RESULT,
 	type LiveCommandAction,
 	type LiveCommandResult,
 	type LiveModeStatus,
+	type NamedTunnelSummary,
 } from '../../shared/liveMode';
+import {
+	describeStableLinkBlocker,
+	isStableLinkAction,
+	STABLE_LINK_ADDRESS_PENDING_TEXT,
+} from '../../shared/stableLink';
 
 export interface LiveOptions {
 	json?: boolean;
@@ -44,11 +59,12 @@ export const REMOTE_CONTROL_TIMEOUT_MS = 45_000;
 
 async function sendLiveCommand(
 	action: LiveCommandAction,
-	timeoutMs?: number
+	timeoutMs?: number,
+	extra: Record<string, unknown> = {}
 ): Promise<LiveCommandResult> {
 	return withMaestroClient((client) =>
 		client.sendCommand<LiveCommandResult & { type: string }>(
-			{ type: LIVE_COMMAND, action },
+			{ type: LIVE_COMMAND, action, ...extra },
 			LIVE_COMMAND_RESULT,
 			timeoutMs
 		)
@@ -101,7 +117,20 @@ function printStatus(status: LiveModeStatus): void {
 			`  Remote Control: ${status.remoteControlError ? `error - ${status.remoteControlError}` : 'off'}`
 		);
 	}
+	if (status.namedTunnel) {
+		console.log(`  Named tunnel: ${describeNamedTunnel(status.namedTunnel)}`);
+	}
+	if (status.stableLink) {
+		console.log(
+			`  Stable link: ${status.stableLink.url ?? 'on (turn the web interface on to see it)'}`
+		);
+	}
 	if (status.lastError) console.log(`  Last error: ${status.lastError}`);
+}
+
+function describeNamedTunnel(summary: NamedTunnelSummary): string {
+	const auth = summary.kind === 'token' ? 'dashboard token' : `tunnel "${summary.name}"`;
+	return `https://${summary.hostname} (${auth})`;
 }
 
 function statusJson(status: LiveModeStatus, extra: Record<string, unknown> = {}) {
@@ -218,4 +247,184 @@ export async function liveTunnel(state: string, options: LiveOptions): Promise<v
 	}
 	console.log(formatSuccess(`Remote Control is ${word}`));
 	printStatus(status);
+}
+
+export interface LiveTunnelConfigOptions extends LiveOptions {
+	hostname?: string;
+	token?: string;
+	tokenFile?: string;
+	name?: string;
+	clear?: boolean;
+}
+
+function printNamedTunnel(reply: LiveCommandResult, json: boolean | undefined, headline?: string) {
+	const summary = reply.namedTunnel ?? null;
+	if (json) {
+		console.log(
+			JSON.stringify({
+				success: true,
+				namedTunnel: summary,
+				...(reply.tunnel ? { tunnel: reply.tunnel } : {}),
+			})
+		);
+		return;
+	}
+	if (headline) console.log(formatSuccess(headline));
+	if (!summary) {
+		console.log('Remote Control uses a quick tunnel (a new trycloudflare.com address each start).');
+		return;
+	}
+	console.log(`Named tunnel: ${describeNamedTunnel(summary)}`);
+	if (summary.kind === 'token') {
+		console.log(
+			summary.service
+				? `  In Cloudflare, point the public hostname's service at ${summary.service}`
+				: '  Turn the web interface on to see the service address the public hostname must point at.'
+		);
+	}
+	if (reply.tunnel && !reply.tunnel.success) {
+		console.log(`  Tunnel restart failed: ${reply.tunnel.error ?? 'unknown error'}`);
+	} else if (reply.tunnel?.url) {
+		console.log(`  Tunnel: ${reply.tunnel.url}`);
+	}
+}
+
+/**
+ * `maestro-cli live tunnel-config` - show, set, or clear the user's own
+ * Cloudflare tunnel (a fixed Remote Control address). Mirrors the LIVE panel's
+ * "Use your own domain" form; both reach the Live mode controller.
+ */
+export async function liveTunnelConfig(options: LiveTunnelConfigOptions): Promise<void> {
+	const json = options.json;
+	const sources = [options.token, options.tokenFile, options.name].filter(
+		(value) => value !== undefined
+	);
+	const writing = options.clear || options.hostname !== undefined || sources.length > 0;
+
+	if (!writing) {
+		let reply: LiveCommandResult;
+		try {
+			reply = await sendLiveCommand('tunnel-config-get');
+		} catch (error) {
+			failFromError(error, json);
+		}
+		if (!reply.success) failCommand(reply.error || 'Failed to read the named tunnel', json);
+		printNamedTunnel(reply, json);
+		return;
+	}
+
+	let config: { hostname: string; tunnel: string } | null = null;
+	if (options.clear) {
+		if (options.hostname !== undefined || sources.length > 0) {
+			failCommand('--clear takes no other options.', json);
+		}
+	} else {
+		if (!options.hostname) failCommand("Pass --hostname with the tunnel's public hostname.", json);
+		if (sources.length !== 1) {
+			failCommand('Pass exactly one of --token, --token-file, or --name.', json);
+		}
+		let tunnel: string;
+		try {
+			tunnel = options.tokenFile
+				? readFileSync(resolveCliPath(options.tokenFile), 'utf8').trim()
+				: (options.token ?? options.name ?? '').trim();
+		} catch (error) {
+			failFromError(error, json);
+		}
+		config = { hostname: options.hostname, tunnel };
+	}
+
+	// A save restarts a running tunnel, which waits for cloudflared to connect.
+	let reply: LiveCommandResult;
+	try {
+		reply = await sendLiveCommand('tunnel-config-set', REMOTE_CONTROL_TIMEOUT_MS, {
+			namedTunnelConfig: config,
+		});
+	} catch (error) {
+		failFromError(error, json);
+	}
+	if (!reply.success) failCommand(reply.error || 'Failed to save the named tunnel', json);
+	printNamedTunnel(
+		reply,
+		json,
+		config ? 'Named tunnel saved' : 'Named tunnel removed; Remote Control uses a quick tunnel'
+	);
+}
+
+function printStableLink(reply: LiveCommandResult, json: boolean | undefined, headline?: string) {
+	const summary = reply.stableLink ?? null;
+	if (json) {
+		console.log(JSON.stringify({ success: true, stableLink: summary }));
+		return;
+	}
+	if (headline) console.log(formatSuccess(headline));
+	if (!summary) {
+		console.log(
+			'Stable link: off. Run `maestro-cli live stable-link on` to get one fixed address.'
+		);
+		return;
+	}
+	console.log(`Stable link: ${summary.url ?? 'on (turn the web interface on to see the link)'}`);
+	const blocker = describeStableLinkBlocker(summary.blocker);
+	if (blocker) console.log(`  ${blocker}`);
+	const last = summary.lastPublish;
+	if (summary.addressPending) {
+		console.log(`  ${STABLE_LINK_ADDRESS_PENDING_TEXT}`);
+	} else if (last) {
+		console.log(
+			last.ok
+				? `  runmaestro.ai forwards to: ${last.origin ?? 'offline'}`
+				: `  Last update to runmaestro.ai failed: ${last.error ?? 'unknown error'}`
+		);
+	} else {
+		console.log('  runmaestro.ai is updated when the tunnel next connects.');
+	}
+	console.log('  Anyone with this link can control Maestro. Share it like a password.');
+}
+
+/**
+ * `maestro-cli live stable-link [on|off|rotate]` - one fixed Remote Control
+ * address through runmaestro.ai. No action reads the current state. Mirrors the
+ * LIVE panel's "Stable Link" toggle and its "New link" button.
+ */
+export async function liveStableLink(
+	action: string | undefined,
+	options: LiveOptions
+): Promise<void> {
+	const json = options.json;
+	let reply: LiveCommandResult;
+
+	if (action === undefined) {
+		try {
+			reply = await sendLiveCommand('stable-link-get');
+		} catch (error) {
+			failFromError(error, json);
+		}
+		if (!reply.success) failCommand(reply.error || 'Failed to read the stable link', json);
+		printStableLink(reply, json);
+		return;
+	}
+
+	const word = action.trim().toLowerCase();
+	if (!isStableLinkAction(word)) {
+		failCommand(`Expected "on", "off", or "rotate", got "${action}".`, json);
+	}
+	// Off and rotate wait for runmaestro.ai to forget the old link.
+	try {
+		reply = await sendLiveCommand('stable-link-set', REMOTE_CONTROL_TIMEOUT_MS, {
+			stableLinkAction: word,
+		});
+	} catch (error) {
+		failFromError(error, json);
+	}
+	if (!reply.success) failCommand(reply.error || 'Failed to change the stable link', json);
+	printStableLink(
+		reply,
+		json,
+		word === 'off'
+			? 'Stable link is off; runmaestro.ai forgot it'
+			: word === 'rotate'
+				? 'New stable link made; the old one no longer works'
+				: 'Stable link is on'
+	);
 }

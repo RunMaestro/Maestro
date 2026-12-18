@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	isRunnableQueueItem,
 	nextRunnableQueueItem,
+	nextQueueDrainItem,
 	hasRunnableQueueItem,
 	takeNextRunnableQueueItem,
 	reorderQueueItem,
@@ -9,12 +10,14 @@ import {
 	hasWorkAheadOfNewMessage,
 	applyQueuedItemRelease,
 	getForceSendEligibility,
+	getForceSendTitle,
 	shouldOfferForceSend,
 	describeSteerBlocked,
 	getSteerEligibility,
 	shouldOfferSteer,
 	getSteerTitle,
 	applyQueuedItemEdit,
+	toQueuedCommandItem,
 	applyQueuedItemDispatchFailure,
 	isSameQueuedPrompt,
 	findQueuedDuplicate,
@@ -24,9 +27,13 @@ import {
 	findQueuedMergeTarget,
 	mergeQueuedItemIntoPrevious,
 	applyReplayDispatch,
+	releaseTranslationHolds,
 } from '../../../renderer/utils/executionQueue';
+import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import type { AITab, QueuedItem, Session } from '../../../renderer/types';
-import { createMockSession } from '../../helpers/mockSession';
+import { AGENT_MODES, agentModeFields } from '../../helpers';
+import { createMockSession, createModeSession } from '../../helpers/mockSession';
+import { joinMergedQueueImages } from '../../../shared/maestro-lib/turns/queue';
 import { createMockAITab } from '../../helpers/mockTab';
 
 function item(id: string, paused = false): QueuedItem {
@@ -37,7 +44,84 @@ function tabItem(id: string, tabId: string): QueuedItem {
 	return { id, timestamp: 0, tabId, type: 'message', text: id };
 }
 
+describe('queued images in every mode (M2)', () => {
+	const PNG = 'data:image/png;base64,iVBORw0KGgo=';
+	const JPEG = 'data:image/jpeg;base64,/9j/4AAQ';
+
+	// A local or SSH agent's queue lives in this desktop; a hosted agent's lives on its host, which
+	// merges with the same `joinMergedQueueImages` rule. The merged card carries the same images.
+	it.each(AGENT_MODES)('%s: a merge keeps the upper images, then the lower ones', (mode) => {
+		const session = createModeSession(mode, {
+			executionQueue: [
+				{ ...item('upper'), images: [PNG] },
+				{ ...item('lower'), images: [JPEG] },
+			],
+		});
+		const merged =
+			mode === 'hosted'
+				? joinMergedQueueImages(session.executionQueue[0].images, session.executionQueue[1].images)
+				: mergeQueuedItemIntoPrevious(session.executionQueue, 'lower')!.queue[0].images;
+		expect(merged).toEqual([PNG, JPEG]);
+		expect(joinMergedQueueImages(undefined, [])).toBeUndefined();
+	});
+});
+
 describe('executionQueue helpers', () => {
+	it('an isHeld item blocks only its own tab, keeping each tab in order', () => {
+		const heldHead = tabItem('a1', 'tab-a');
+		const behindHeld = tabItem('a2', 'tab-a');
+		const otherTab = tabItem('b1', 'tab-b');
+		const queue = [heldHead, otherTab, behindHeld];
+		const isHeld = (candidate: QueuedItem) => candidate.id === 'a1';
+		expect(nextRunnableQueueItem(queue, isHeld)).toBe(otherTab);
+		expect(nextQueueDrainItem(queue, isHeld)).toBe(otherTab);
+		expect(takeNextRunnableQueueItem(queue, isHeld)).toEqual({
+			item: otherTab,
+			remaining: [heldHead, behindHeld],
+		});
+		// a2 never jumps its held head, even with tab-b drained.
+		expect(nextRunnableQueueItem([heldHead, behindHeld], isHeld)).toBeUndefined();
+		// Without a predicate the walk is unchanged.
+		expect(nextRunnableQueueItem(queue)).toBe(heldHead);
+	});
+
+	it('holds admission work and later work on the same tab while other tabs proceed', () => {
+		const held = { ...tabItem('held', 'tab-1'), pendingAdmissionId: 'dispatch-1' };
+		const sameTab = tabItem('same', 'tab-1');
+		const otherTab = tabItem('other', 'tab-2');
+		const queue = [held, sameTab, otherTab];
+		expect(isRunnableQueueItem(held)).toBe(false);
+		expect(nextRunnableQueueItem(queue)).toBe(otherTab);
+		expect(takeNextRunnableQueueItem(queue)).toEqual({
+			item: otherTab,
+			remaining: [held, sameTab],
+		});
+		expect(hasWorkAheadOfNewMessage(createMockSession({ executionQueue: [held] }))).toBe(true);
+		expect(releaseConnectionHeldQueueItems([held])[0]).toEqual(held);
+	});
+
+	it('prevents editing or merging either side of a pending admission', () => {
+		const first = item('first');
+		const held = { ...item('held'), pendingAdmissionId: 'dispatch-1' };
+		const last = item('last');
+		expect(mergeQueuedItemIntoPrevious([first, held], held.id)).toBeNull();
+		expect(mergeQueuedItemIntoPrevious([held, last], last.id)).toBeNull();
+		expect(applyQueuedItemEdit([held], held.id, { text: 'changed' })[0]).toEqual(held);
+	});
+
+	it('disables force send and steering for pending admission independently of user pause', () => {
+		const held = { ...item('held'), pendingAdmissionId: 'dispatch-1' };
+		const session = createMockSession({
+			aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy' })],
+		});
+		const force = getForceSendEligibility(session, held, { forcedParallelEnabled: true });
+		expect(force).toMatchObject({ canForce: false, blockedReason: 'pending-admission' });
+		expect(shouldOfferForceSend(force)).toBe(false);
+		expect(getSteerEligibility(session, held)).toEqual({
+			canSteer: false,
+			blockedReason: 'pending-admission',
+		});
+	});
 	it('isRunnableQueueItem treats user and connection holds as non-runnable', () => {
 		expect(isRunnableQueueItem(item('a'))).toBe(true);
 		expect(isRunnableQueueItem(item('b', true))).toBe(false);
@@ -95,6 +179,20 @@ describe('executionQueue helpers', () => {
 });
 
 describe('mergeQueuedItemIntoPrevious', () => {
+	it.each([
+		['user', 'user', 'user'],
+		['user', 'auto', 'auto'],
+		['user', undefined, undefined],
+		['auto', 'user', 'auto'],
+		[undefined, 'user', undefined],
+	] as const)('keeps merged provenance conservative for %s + %s', (first, second, expected) => {
+		const result = mergeQueuedItemIntoPrevious(
+			[msg('a', { querySource: first }), msg('b', { querySource: second })],
+			'b'
+		);
+		expect(result?.queue[0].querySource).toBe(expected);
+	});
+
 	const msg = (id: string, overrides: Partial<QueuedItem> = {}): QueuedItem => ({
 		id,
 		timestamp: 0,
@@ -169,6 +267,33 @@ describe('mergeQueuedItemIntoPrevious', () => {
 });
 
 describe('reorderQueueItem', () => {
+	it('keeps admission holds and same-tab work in order in both queue views', () => {
+		const held = { ...tabItem('held', 'tab-1'), pendingAdmissionId: 'dispatch-1' };
+		const q = [
+			tabItem('before', 'tab-1'),
+			held,
+			tabItem('other', 'tab-2'),
+			tabItem('after', 'tab-1'),
+		];
+		expect(reorderQueueItem(q, 1, 3)).toBe(q);
+		expect(reorderQueueItem(q, 3, 0)).toBe(q);
+		expect(reorderQueueItem(q, 0, 3)).toBe(q);
+		expect(reorderQueueItem(q, 1, 2, 'tab-1')).toBe(q);
+		expect(reorderQueueItem(q, 2, 0, 'tab-1')).toBe(q);
+		expect(nextRunnableQueueItem(reorderQueueItem(q, 3, 0))?.id).toBe('before');
+	});
+
+	it('allows other tabs and same-tab work on one side of an admission hold to reorder', () => {
+		const held = { ...tabItem('held', 'tab-1'), pendingAdmissionId: 'dispatch-1' };
+		const q = [held, tabItem('a', 'tab-1'), tabItem('other', 'tab-2'), tabItem('b', 'tab-1')];
+		expect(reorderQueueItem(q, 2, 0).map((i) => i.id)).toEqual(['other', 'held', 'a', 'b']);
+		expect(reorderQueueItem(q, 2, 1, 'tab-1').map((i) => i.id)).toEqual([
+			'held',
+			'b',
+			'other',
+			'a',
+		]);
+	});
 	it('moves an item within the whole queue when no tabId is given', () => {
 		const q = [item('a'), item('b'), item('c')];
 		expect(reorderQueueItem(q, 0, 2).map((i) => i.id)).toEqual(['b', 'c', 'a']);
@@ -393,6 +518,22 @@ describe('shouldOfferForceSend', () => {
 		expect(shouldOfferForceSend(null)).toBe(false);
 		expect(shouldOfferForceSend(undefined)).toBe(false);
 	});
+
+	it('hides it for a message held on a context translation review, even on a quiet agent', () => {
+		// Every send of it meets the same translation gate, so a forced send could only be held
+		// again. The card's Review Translation is its way out.
+		const held = {
+			tabId: 'tab-1',
+			translationHold: { provider: 'claude-code' as const, reason: 'Review it first.' },
+		};
+		const e = getForceSendEligibility(session([tab('tab-1', 'idle')]), held, {
+			forcedParallelEnabled: true,
+		});
+		expect(e.canForce).toBe(false);
+		expect(e.blockedReason).toBe('translation-review');
+		expect(shouldOfferForceSend(e)).toBe(false);
+		expect(getForceSendTitle(e)).toContain('Review Translation');
+	});
 });
 
 /**
@@ -402,6 +543,35 @@ describe('shouldOfferForceSend', () => {
  * had already drifted once: one of them dropped `turnSettings`, silently
  * discarding the model and effort the user had just picked in the modal.
  */
+describe('toQueuedCommandItem', () => {
+	it('turns a message into the named command and drops its mention flags', () => {
+		const message: QueuedItem = {
+			...item('a'),
+			crossAgentMention: true,
+			crossAgentOnly: false,
+			images: ['data:image/png;base64,A'],
+		};
+
+		const command = toQueuedCommandItem(message, {
+			command: '/commit',
+			commandArgs: 'the auth fix',
+			description: 'Commit changes',
+		});
+
+		expect(command).toMatchObject({
+			id: 'a',
+			type: 'command',
+			command: '/commit',
+			commandArgs: 'the auth fix',
+			commandDescription: 'Commit changes',
+			images: ['data:image/png;base64,A'],
+		});
+		expect(command.text).toBeUndefined();
+		expect(command.crossAgentMention).toBeUndefined();
+		expect(command.crossAgentOnly).toBeUndefined();
+	});
+});
+
 describe('applyQueuedItemEdit', () => {
 	const patch = (over: Partial<QueuedItem['turnSettings']> | undefined = undefined) => ({
 		text: 'edited',
@@ -557,6 +727,60 @@ describe('applyQueuedItemEdit', () => {
 
 		expect(next[0].paused).toBe(true);
 	});
+
+	// The user replaced a queued message with `/commit` and it drained as the
+	// literal text, which the provider refused as an unknown command.
+	it('turns a message edited into a slash command into that command', () => {
+		const queue = [{ ...item('a'), crossAgentMention: true, crossAgentOnly: true }];
+
+		const next = applyQueuedItemEdit(
+			queue,
+			'a',
+			{ text: '/commit', images: [], turnSettings: { model: 'opus' } },
+			{ crossAgentMention: false, crossAgentOnly: false },
+			{ command: '/commit', commandArgs: '', description: 'Commit and push' }
+		);
+
+		expect(next[0]).toMatchObject({
+			id: 'a',
+			type: 'command',
+			command: '/commit',
+			commandArgs: '',
+			commandDescription: 'Commit and push',
+			turnSettings: { model: 'opus' },
+		});
+		expect(next[0].text).toBeUndefined();
+		expect(next[0].crossAgentMention).toBeUndefined();
+		expect(next[0].crossAgentOnly).toBeUndefined();
+	});
+
+	it('keeps the item a message when no slash command is passed', () => {
+		const next = applyQueuedItemEdit([item('a')], 'a', patch());
+
+		expect(next[0].type).toBe('message');
+		expect(next[0].command).toBeUndefined();
+	});
+
+	// A queued `/plan auth` edited to plain text still ran `/plan`: the drain reads the command first.
+	it('turns a command edited into ordinary text back into a message', () => {
+		const queue: QueuedItem[] = [
+			{
+				...item('a'),
+				type: 'command',
+				text: undefined,
+				command: '/plan',
+				commandArgs: 'auth',
+				commandDescription: 'Plan it',
+			},
+		];
+
+		const next = applyQueuedItemEdit(queue, 'a', { ...patch(), text: 'Explain the design' });
+
+		expect(next[0]).toMatchObject({ type: 'message', text: 'Explain the design' });
+		expect(next[0].command).toBeUndefined();
+		expect(next[0].commandArgs).toBeUndefined();
+		expect(next[0].commandDescription).toBeUndefined();
+	});
 });
 
 // ============================================================================
@@ -611,6 +835,57 @@ describe('applyQueuedItemDispatchFailure', () => {
 		// Head of the queue, so it keeps its place ahead of everything behind it.
 		expect(next.executionQueue.map((i) => i.id)).toEqual(['q1', 'q2']);
 	});
+
+	it('stamps a translation review hold on the held item, and any other failure clears it', () => {
+		const hold = { provider: 'codex' as const, reason: 'Review context translation first.' };
+		const held = applyQueuedItemDispatchFailure(sessionWithCard(), failed, {
+			collision: false,
+			translationHold: hold,
+		});
+		expect(held.executionQueue[0]).toMatchObject({ id: 'q1', paused: true, translationHold: hold });
+		// The tab is released either way: a held send leaves nothing running.
+		expect(held.aiTabs[0].state).toBe('idle');
+		expect(held.aiTabs[0].thinkingStartTime).toBeUndefined();
+
+		const later = applyQueuedItemDispatchFailure(sessionWithCard(), held.executionQueue[0], {
+			collision: false,
+		});
+		expect(later.executionQueue[0]).not.toHaveProperty('translationHold');
+	});
+
+	it.each([false, true])(
+		'retains recovered work against a stale peer dequeue (collision=%s)',
+		(collision) => {
+			const baseline = sessionWithCard({ executionQueue: [failed] });
+			const recovered = applyQueuedItemDispatchFailure(sessionWithCard(), failed, { collision });
+			// A peer persisted the original dequeue before hearing about spawn failure.
+			const stored = mergeSessionPersistenceChanges(
+				{ ...baseline, executionQueue: [] },
+				recovered,
+				baseline,
+				true
+			);
+			expect(stored.executionQueue).toEqual(recovered.executionQueue);
+			const mirrored = mergeSessionPersistenceChanges(
+				{ ...baseline, executionQueue: [] },
+				recovered,
+				baseline,
+				true,
+				true
+			);
+			expect(mirrored.executionQueue).toEqual(recovered.executionQueue);
+			// Once the recovered attempt really runs, its own removal must win.
+			expect(
+				mergeSessionPersistenceChanges(
+					{ ...recovered, executionQueue: [] },
+					recovered,
+					recovered,
+					true,
+					true
+				).executionQueue
+			).toEqual([]);
+		}
+	);
 
 	it('holds the item when the failure is not a transient collision', () => {
 		const next = applyQueuedItemDispatchFailure(sessionWithCard(), failed, { collision: false });
@@ -855,7 +1130,13 @@ describe('getSteerEligibility', () => {
 		return createMockSession({
 			id: 's1',
 			toolType: 'claude-code',
-			aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy' })],
+			aiTabs: [
+				createMockAITab({
+					id: 'tab-1',
+					state: 'busy',
+					turnCodexTransport: overrides.codexTransport,
+				}),
+			],
 			activeTabId: 'tab-1',
 			claudeInteractive: { mode: 'interactive', modeReason: 'auto' },
 			...overrides,
@@ -881,6 +1162,19 @@ describe('getSteerEligibility', () => {
 		const eligibility = getSteerEligibility(steerableSession(), item);
 		expect(eligibility).toEqual({ canSteer: true });
 		expect(shouldOfferSteer(eligibility)).toBe(true);
+	});
+
+	// A dispatch callback is another agent's report. Typing it into the running
+	// turn would land it mid-thread as if the user wrote it, so the control is
+	// not offered at all; the callback runs as its own turn once the tab is idle.
+	it('refuses and hides Steer for a queued dispatch callback', () => {
+		const eligibility = getSteerEligibility(steerableSession(), {
+			...item,
+			dispatchCallback: true,
+		});
+		expect(eligibility).toEqual({ canSteer: false, blockedReason: 'dispatch-callback' });
+		expect(shouldOfferSteer(eligibility)).toBe(false);
+		expect(describeSteerBlocked('dispatch-callback')).toMatch(/own turn/);
 	});
 
 	it('refuses when the target tab is not working', () => {
@@ -939,6 +1233,41 @@ describe('getSteerEligibility', () => {
 		expect(getSteerEligibility(session, item).blockedReason).toBe('not-claude');
 	});
 
+	it('offers steering only for native adapters with an in-turn channel', () => {
+		for (const toolType of ['claude-code', 'copilot-cli', 'hermes', 'pi', 'omp'] as const) {
+			const session = steerableSession({
+				toolType,
+				harnessControlMode: 'native',
+				claudeInteractive: undefined,
+			});
+			expect(getSteerEligibility(session, item).canSteer, toolType).toBe(true);
+		}
+		const acpSession = steerableSession({
+			toolType: 'qwen3-coder',
+			harnessControlMode: 'native',
+			claudeInteractive: undefined,
+		});
+		expect(getSteerEligibility(acpSession, item).blockedReason).toBe('not-claude');
+	});
+
+	it('allows native steering after Claude publishes API transport mode', () => {
+		const session = steerableSession({
+			harnessControlMode: 'native',
+			claudeInteractive: { mode: 'api', modeReason: 'auto' },
+		});
+		expect(getSteerEligibility(session, { ...item, text: '/clear' }).canSteer).toBe(true);
+	});
+
+	it('keeps the TUI prefix guard when native startup resolves to interactive fallback', () => {
+		const session = steerableSession({
+			harnessControlMode: 'native',
+			claudeInteractive: { mode: 'interactive', modeReason: 'auto' },
+		});
+		expect(getSteerEligibility(session, { ...item, text: '/clear' }).blockedReason).toBe(
+			'tui-command-prefix'
+		);
+	});
+
 	it('allows a Codex agent on the app-server transport', () => {
 		// `turn/steer` reaches a running app-server turn; the Claude token-mode check
 		// does not apply to Codex at all.
@@ -952,9 +1281,33 @@ describe('getSteerEligibility', () => {
 		expect(shouldOfferSteer(eligibility)).toBe(true);
 	});
 
+	it.each(['exec', undefined] as const)(
+		'hides Steer when app-server was requested but the actual transport is %s',
+		(turnCodexTransport) => {
+			const session = steerableSession({
+				toolType: 'codex',
+				codexTransport: 'app-server',
+				aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy', turnCodexTransport })],
+			});
+			const eligibility = getSteerEligibility(session, item);
+			expect(eligibility).toEqual({ canSteer: false, blockedReason: 'codex-exec' });
+			expect(shouldOfferSteer(eligibility)).toBe(false);
+		}
+	);
+
+	it('keeps the running transport when the preference changes mid-turn', () => {
+		const session = steerableSession({
+			toolType: 'codex',
+			codexTransport: 'exec',
+			aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy', turnCodexTransport: 'app-server' })],
+		});
+		expect(getSteerEligibility(session, item).canSteer).toBe(true);
+	});
+
 	it('refuses a Codex agent on exec with codex-exec', () => {
-		// `codex exec` is the default and accepts nothing once a turn has started.
-		for (const codexTransport of [undefined, 'exec'] as const) {
+		// `codex exec` accepts nothing once a turn has started. An unset transport is the
+		// default app-server, which does steer (see the next test).
+		for (const codexTransport of ['exec'] as const) {
 			const eligibility = getSteerEligibility(
 				steerableSession({ toolType: 'codex', codexTransport }),
 				item
@@ -1045,11 +1398,60 @@ describe('getSteerEligibility', () => {
 		).toBe('waiting-for-connection');
 	});
 
-	it('refuses an SSH Claude agent, whose TUI runs on another host', () => {
-		const claude = steerableSession({
+	it.each(AGENT_MODES)('steers a %s Claude TUI agent the same way (parity F1)', (mode) => {
+		const session = steerableSession(agentModeFields(mode));
+		const queued = { ...item, hostQueued: mode === 'hosted' || undefined };
+		expect(getSteerEligibility(session, queued)).toEqual({ canSteer: true });
+		// The blocked reasons are the same in every mode too.
+		expect(getSteerEligibility(session, { ...queued, text: '/compact' })).toEqual(
+			getSteerEligibility(steerableSession(), { ...item, text: '/compact' })
+		);
+	});
+
+	it('refuses an SSH Claude agent whose remote maestro-p is too old to relay a steer', () => {
+		const outdated = {
+			claudeInteractive: {
+				mode: 'interactive' as const,
+				modeReason: 'auto' as const,
+				steeringUnavailable: 'maestro-p-outdated' as const,
+			},
+		};
+		const ssh = steerableSession({ ...agentModeFields('ssh'), ...outdated });
+		expect(getSteerEligibility(ssh, item).blockedReason).toBe('maestro-p-outdated');
+		expect(describeSteerBlocked('maestro-p-outdated')).toBe(
+			'Update maestro-p on this remote to steer.'
+		);
+		// A version fact about the remote: the same record on an agent whose turns run
+		// elsewhere (local, or on its host) says nothing about them.
+		expect(getSteerEligibility(steerableSession(outdated), item).canSteer).toBe(true);
+		expect(
+			getSteerEligibility(steerableSession({ ...agentModeFields('hosted'), ...outdated }), {
+				...item,
+				hostQueued: true,
+			}).canSteer
+		).toBe(true);
+	});
+
+	it('names the native transport, not SSH, for a native-control agent on a remote (F2 lock)', () => {
+		const native = steerableSession({
+			...agentModeFields('ssh'),
+			toolType: 'copilot-cli',
+			harnessControlMode: 'native',
+			claudeInteractive: undefined,
+		});
+		expect(getSteerEligibility(native, item).blockedReason).toBe('native-local-only');
+	});
+
+	it("steers a hosted agent's host item as a local one: its host runs the TUI, not SSH", () => {
+		const hosted = steerableSession({
+			sshRemoteId: 'r1',
 			sessionSshRemoteConfig: { enabled: true, remoteId: 'r1', workingDirOverride: undefined },
 		} as Partial<Session>);
-		expect(getSteerEligibility(claude, item).blockedReason).toBe('ssh-remote');
+		const local = steerableSession();
+		expect(getSteerEligibility(hosted, { ...item, hostQueued: true })).toEqual(
+			getSteerEligibility(local, item)
+		);
+		expect(getSteerEligibility(hosted, { ...item, hostQueued: true }).canSteer).toBe(true);
 	});
 
 	it('steers an SSH Codex agent on app-server, and names the transport for one on exec', () => {
@@ -1059,7 +1461,7 @@ describe('getSteerEligibility', () => {
 			sessionSshRemoteConfig: { enabled: true, remoteId: 'r1', workingDirOverride: undefined },
 		} as Partial<Session>;
 		const appServer = steerableSession({ ...remote, codexTransport: 'app-server' });
-		const exec = steerableSession(remote);
+		const exec = steerableSession({ ...remote, codexTransport: 'exec' });
 		expect(getSteerEligibility(appServer, item).canSteer).toBe(true);
 		expect(getSteerEligibility(exec, item).blockedReason).toBe('codex-exec');
 	});
@@ -1186,7 +1588,8 @@ describe('shouldOfferSteer', () => {
 			'too-long',
 			'paused',
 			'waiting-for-connection',
-			'ssh-remote',
+			'native-local-only',
+			'maestro-p-outdated',
 			'steer-in-flight',
 			'tui-command-prefix',
 		] as const) {
@@ -1237,7 +1640,8 @@ describe('describeSteerBlocked', () => {
 			'too-long',
 			'paused',
 			'waiting-for-connection',
-			'ssh-remote',
+			'native-local-only',
+			'maestro-p-outdated',
 			'steer-in-flight',
 			'tui-command-prefix',
 			'read-only',
@@ -1251,7 +1655,7 @@ describe('describeSteerBlocked', () => {
 	});
 
 	it('names the remedy where there is one', () => {
-		expect(describeSteerBlocked('codex-exec')).toContain('app server');
+		expect(describeSteerBlocked('codex-exec')).toContain('exec fallbacks');
 		expect(describeSteerBlocked('too-long')).toContain('8 KB');
 	});
 
@@ -1261,5 +1665,55 @@ describe('describeSteerBlocked', () => {
 		const fallback = describeSteerBlocked(undefined);
 		expect(describeSteerBlocked('some-future-reason')).toBe(fallback);
 		expect(describeSteerBlocked('toString')).toBe(fallback);
+	});
+});
+
+describe('host queue drain candidate selection', () => {
+	it('offers an unpaused managed item only to the host consumer, retaining its exact row', () => {
+		const held = { ...item('held'), pendingAdmissionId: 'dispatch' };
+		expect(nextQueueDrainItem([held])).toBe(held);
+		expect(nextRunnableQueueItem([held])).toBeUndefined();
+		expect(held.pendingAdmissionId).toBe('dispatch');
+	});
+	it('preserves a paused admission barrier for its own tab while other tabs proceed', () => {
+		const held = { ...item('held', true), pendingAdmissionId: 'dispatch' };
+		const same = item('same');
+		const other = tabItem('other', 'tab-2');
+		expect(nextQueueDrainItem([held, same, other])).toBe(other);
+	});
+	it('keeps connection and consult barriers and earlier eligible work ahead of managed work', () => {
+		const held = { ...item('held'), pendingAdmissionId: 'dispatch' };
+		const earlier = item('earlier');
+		expect(nextQueueDrainItem([earlier, held])).toBe(earlier);
+		expect(nextQueueDrainItem([{ ...earlier, waitingForConnection: true }, held])).toBeUndefined();
+		expect(nextQueueDrainItem([{ ...earlier, awaitingConsult: 'consult' }, held])).toBeUndefined();
+	});
+});
+
+describe('releaseTranslationHolds', () => {
+	const hold = { provider: 'codex' as const, reason: 'Review context translation first.' };
+	const heldOn = (id: string, tabId: string, provider = hold.provider): QueuedItem => ({
+		...tabItem(id, tabId),
+		paused: true,
+		translationHold: { ...hold, provider },
+	});
+
+	it('runs the messages a committed translation held, on its tabs and provider only', () => {
+		const queue = [
+			heldOn('a', 'tab-1'),
+			heldOn('b', 'tab-2'),
+			heldOn('c', 'tab-1', 'claude-code'),
+			{ ...tabItem('d', 'tab-1'), paused: true },
+		];
+		const released = releaseTranslationHolds(queue, new Set(['tab-1']), 'codex');
+		expect(released[0]).not.toHaveProperty('translationHold');
+		expect(released[0].paused).toBe(false);
+		// Another tab, another provider, and the user's own hold are untouched.
+		expect(released.slice(1)).toEqual(queue.slice(1));
+	});
+
+	it('returns the same queue when nothing on those tabs is held', () => {
+		const queue = [tabItem('a', 'tab-1')];
+		expect(releaseTranslationHolds(queue, new Set(['tab-1']), 'codex')).toBe(queue);
 	});
 });

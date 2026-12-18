@@ -18,6 +18,31 @@ import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
 
+// Real fs, except that a path in `stuckPaths` can be neither renamed nor
+// removed (a sidecar another process holds open on Windows).
+const { stuckPaths } = vi.hoisted(() => ({ stuckPaths: new Set<string>() }));
+vi.mock('fs', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('fs')>();
+	const refuse = (p: fs.PathLike) => {
+		if (stuckPaths.has(String(p))) {
+			throw Object.assign(new Error(`EBUSY: resource busy or locked, '${String(p)}'`), {
+				code: 'EBUSY',
+			});
+		}
+	};
+	return {
+		...actual,
+		renameSync: (from: fs.PathLike, to: fs.PathLike) => {
+			refuse(from);
+			return actual.renameSync(from, to);
+		},
+		rmSync: (p: fs.PathLike, options?: fs.RmOptions) => {
+			refuse(p);
+			return actual.rmSync(p, options);
+		},
+	};
+});
+
 // Store parameters passed to mock statement methods
 const runCalls: unknown[][] = [];
 const getCalls: unknown[][] = [];
@@ -131,6 +156,7 @@ import {
 	recordCueEvent,
 	updateCueEventStatus,
 	getRecentCueEvents,
+	getCueSubscriptionTriggerStats,
 	updateHeartbeat,
 	getLastHeartbeat,
 	pruneCueEvents,
@@ -147,6 +173,7 @@ import {
 	WEBHOOK_DELIVERY_RETENTION_MS,
 	readCueDbStatusFigures,
 	readRecentCueEventsReadOnly,
+	quarantineCorruptCueDb,
 } from '../../../main/cue/cue-db';
 
 beforeEach(() => {
@@ -207,6 +234,14 @@ describe('cue-db lifecycle', () => {
 		).toBe(true);
 		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_created'))).toBe(true);
 		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_session'))).toBe(true);
+		// `cue list` trigger stats scan this index instead of every payload.
+		expect(
+			prepareCalls.some((sql) =>
+				sql.includes(
+					'idx_cue_events_trigger_stats ON cue_events(session_id, subscription_name, status, created_at)'
+				)
+			)
+		).toBe(true);
 		expect(
 			prepareCalls.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS cue_github_seen'))
 		).toBe(true);
@@ -513,6 +548,107 @@ describe('readRecentCueEventsReadOnly (activity history without the engine)', ()
 	});
 });
 
+describe('cue-db corruption handling', () => {
+	function sqliteError(code: string): Error {
+		return Object.assign(new Error(code), { code });
+	}
+
+	it('closes the handle and stays not ready when preparing the schema throws', () => {
+		const dbPath = path.join(os.tmpdir(), 'test-cue.db');
+		mockDb.prepare.mockImplementationOnce(() => {
+			throw sqliteError('SQLITE_CORRUPT');
+		});
+
+		expect(() => initCueDb(undefined, dbPath)).toThrow('SQLITE_CORRUPT');
+		expect(isCueDbReady()).toBe(false);
+		expect(mockDb.close).toHaveBeenCalledOnce();
+
+		// A retry opens again instead of returning early on the dead handle.
+		initCueDb(undefined, dbPath);
+		expect(isCueDbReady()).toBe(true);
+	});
+
+	describe('quarantineCorruptCueDb', () => {
+		let dir: string;
+
+		beforeEach(() => {
+			dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-db-quarantine-'));
+		});
+
+		afterEach(() => {
+			stuckPaths.clear();
+			vi.useRealTimers();
+			fs.rmSync(dir, { recursive: true, force: true });
+		});
+
+		it('never renames onto an earlier quarantine from the same second', () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			vi.setSystemTime(new Date(2026, 10, 11, 9, 30, 0));
+			const dbPath = path.join(dir, 'cue.db');
+
+			fs.writeFileSync(dbPath, 'first');
+			const first = quarantineCorruptCueDb(dbPath);
+			fs.writeFileSync(dbPath, 'second');
+			const second = quarantineCorruptCueDb(dbPath);
+
+			expect(first).not.toBeNull();
+			expect(second).not.toBeNull();
+			expect(second).not.toBe(first);
+			expect(path.basename(second!)).toMatch(/^cue\.corrupt-.+-2\.db$/);
+			expect(fs.readFileSync(first!, 'utf-8')).toBe('first');
+			expect(fs.readFileSync(second!, 'utf-8')).toBe('second');
+		});
+
+		it('puts the database back when a WAL can be neither moved nor removed', () => {
+			const dbPath = path.join(dir, 'cue.db');
+			fs.writeFileSync(dbPath, 'main');
+			fs.writeFileSync(`${dbPath}-wal`, 'wal');
+			stuckPaths.add(`${dbPath}-wal`);
+
+			expect(quarantineCorruptCueDb(dbPath)).toBeNull();
+			expect(fs.readFileSync(dbPath, 'utf-8')).toBe('main');
+			expect(fs.readFileSync(`${dbPath}-wal`, 'utf-8')).toBe('wal');
+			expect(fs.readdirSync(dir).filter((f) => f.includes('.corrupt-'))).toEqual([]);
+		});
+
+		it('closes the database and moves the file and its WAL/SHM aside', () => {
+			const dbPath = path.join(dir, 'cue.db');
+			fs.writeFileSync(dbPath, 'main');
+			fs.writeFileSync(`${dbPath}-wal`, 'wal');
+			fs.writeFileSync(`${dbPath}-shm`, 'shm');
+			initCueDb(undefined, dbPath);
+
+			const moved = quarantineCorruptCueDb(dbPath);
+
+			expect(moved).not.toBeNull();
+			expect(path.basename(moved!)).toMatch(/^cue\.corrupt-.+\.db$/);
+			expect(isCueDbReady()).toBe(false);
+			expect(mockDb.close).toHaveBeenCalled();
+			expect(fs.existsSync(dbPath)).toBe(false);
+			expect(fs.existsSync(`${dbPath}-wal`)).toBe(false);
+			expect(fs.existsSync(`${dbPath}-shm`)).toBe(false);
+			expect(fs.readFileSync(moved!, 'utf-8')).toBe('main');
+			expect(fs.readFileSync(`${moved}-wal`, 'utf-8')).toBe('wal');
+			expect(fs.readFileSync(`${moved}-shm`, 'utf-8')).toBe('shm');
+		});
+
+		it('moves the main file when there is no WAL or SHM', () => {
+			const dbPath = path.join(dir, 'cue.db');
+			fs.writeFileSync(dbPath, 'main');
+
+			const moved = quarantineCorruptCueDb(dbPath);
+
+			expect(moved).not.toBeNull();
+			expect(fs.existsSync(dbPath)).toBe(false);
+			expect(fs.existsSync(moved!)).toBe(true);
+		});
+
+		it('returns null when the main file cannot be moved', () => {
+			expect(quarantineCorruptCueDb(path.join(dir, 'missing.db'))).toBeNull();
+		});
+	});
+});
+
 describe('cue-db additive column migration', () => {
 	const dbPath = path.join(os.tmpdir(), 'test-cue.db');
 
@@ -589,6 +725,8 @@ describe('cue-db additive column migration', () => {
 					{ name: 'output_excerpt' },
 					{ name: 'full_output' },
 					{ name: 'stream_usage_json' },
+					{ name: 'policy_receipt_id' },
+					{ name: 'policy_id' },
 				];
 			}
 			return originalPragma?.(query);
@@ -759,6 +897,46 @@ describe('cue-db event journal', () => {
 			outputExcerpt: 'Reformatted test.ts.',
 			fullOutput: 'Reformatted test.ts.\nNothing else to do.',
 		});
+	});
+
+	// Issue #2046: `cue list` said "never triggered" for heartbeats that fire
+	// hourly. The rollup must count quiet completed runs (no output excerpt),
+	// so it must not reuse the History "worth showing" filter.
+	it('rolls up trigger counts per subscription without the History filter', () => {
+		mockAllReturn = [
+			{
+				session_id: 'session-1',
+				subscription_name: 'hourly-heartbeat',
+				trigger_count: 312,
+				last_triggered: 1_700_000_000_000,
+			},
+		];
+
+		const stats = getCueSubscriptionTriggerStats();
+
+		const sql = prepareCalls.find((s) => s.includes('trigger_count')) ?? '';
+		expect(sql).toContain('GROUP BY session_id, subscription_name');
+		expect(sql).not.toContain('output_excerpt');
+		// Work a queue cleanup discarded is not a trigger (#2046 review).
+		expect(sql).toContain(
+			"NOT (payload IS NOT NULL AND json_valid(payload) AND json_extract(payload, '$.droppedFromQueue') IS 1)"
+		);
+		// Dropped rows are always `timeout`; the guard keeps every other row on
+		// the covering index so the payload is never read for it.
+		expect(sql).toContain("WHERE status != 'timeout' OR NOT (");
+		expect(stats).toEqual([
+			{
+				sessionId: 'session-1',
+				subscriptionName: 'hourly-heartbeat',
+				triggerCount: 312,
+				lastTriggered: 1_700_000_000_000,
+			},
+		]);
+	});
+
+	it('returns [] for trigger stats when the DB is not initialized', () => {
+		closeCueDb();
+		expect(getCueSubscriptionTriggerStats()).toEqual([]);
 	});
 });
 
@@ -1088,5 +1266,40 @@ describe('cue-db webhook delivery dedupe', () => {
 
 	it('remembers deliveries for 24 hours', () => {
 		expect(WEBHOOK_DELIVERY_RETENTION_MS).toBe(24 * 60 * 60 * 1000);
+	});
+});
+
+describe('CueDB pragmas, indexes, and prepared statement cache', () => {
+	it('configures WAL tuning pragmas and composite/partial event indexes on init', () => {
+		closeCueDb();
+		vi.clearAllMocks();
+		prepareCalls.length = 0;
+
+		initCueDb(undefined, '/tmp/cue-perf-test.db');
+
+		expect(mockDb.pragma).toHaveBeenCalledWith('journal_mode = WAL');
+		expect(mockDb.pragma).toHaveBeenCalledWith('synchronous = NORMAL');
+		expect(mockDb.pragma).toHaveBeenCalledWith('busy_timeout = 5000');
+		expect(mockDb.pragma).toHaveBeenCalledWith('temp_store = MEMORY');
+		expect(mockDb.pragma).toHaveBeenCalledWith('cache_size = -16000');
+
+		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_session_created'))).toBe(true);
+		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_visible_session_created'))).toBe(
+			true
+		);
+		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_running'))).toBe(true);
+	});
+
+	it('reuses cached prepared statements across repeated hot queries on the same DB handle', () => {
+		closeCueDb();
+		initCueDb(undefined, '/tmp/cue-stmt-cache-test.db');
+		prepareCalls.length = 0;
+
+		updateHeartbeat();
+		updateHeartbeat();
+		updateHeartbeat();
+
+		const heartbeatPrepares = prepareCalls.filter((sql) => sql.includes('cue_heartbeat'));
+		expect(heartbeatPrepares).toHaveLength(1);
 	});
 });

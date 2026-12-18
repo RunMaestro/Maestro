@@ -34,10 +34,15 @@ import {
 	resolveClaudeSpawnModeCore,
 	createStandaloneClaudeSpawnCoreDeps,
 } from '../launch/interactive-mode';
-import type { SshRemoteSettingsStore } from '../launch/ssh-remote-resolver';
+import { resolveSshLaunchTarget, type SshRemoteSettingsStore } from '../launch/ssh-remote-resolver';
 import { createOutputParser } from '../parsers/parser-factory';
 import type { MaestroPaths } from '../paths/resolve';
-import { planPipeSpawn, removeTempFiles, resumeIdFromArgs } from '../run/pipe-spawn';
+import {
+	argsResumeSession,
+	planPipeSpawn,
+	removeTempFiles,
+	resumeIdFromArgs,
+} from '../run/pipe-spawn';
 import {
 	runTurn,
 	type CompletedTurn,
@@ -52,6 +57,9 @@ import {
 import { prepareGroupChatSpawn, type GroupChatSpawnDeps } from '../groupchat/spawn';
 import { getWindowsSpawnConfig } from '../groupchat/windows-spawn';
 import type { GroupChatSpawn, GroupChatTurnRunner } from '../groupchat/types';
+
+/** How a turn started: running with a pid, or refused with nothing running. */
+type GroupChatTurnStart = Awaited<ReturnType<GroupChatTurnRunner['start']>>;
 import { readSettingsStore } from '../store/read-stores';
 import type { AgentConfig } from '../providers/definitions';
 import { deliverSystemPrompt } from '../turns/args';
@@ -59,9 +67,19 @@ import type { BinaryProbe } from '../turns/provider-binary';
 import { resolveProviderAgent } from '../turns/provider-agent';
 import {
 	noteEffortRefusal,
+	noteSteeringLine,
 	primeClaudeResume,
 	readClaudeResumeBaseline,
 } from '../turns/run-agent-turn';
+import { randomUUID } from 'crypto';
+import {
+	STEERING_REPLY_TIMEOUT_MS,
+	STEERING_SOCKET_ENV_VAR,
+	STEERING_TURN_FINISHED_DETAIL,
+	type SteeringResultFrame,
+} from '../../chatSteering';
+import { errorText } from '../../serializeError';
+import { steerOverSocket, steeringSocketPathFor } from '../../chatSteeringSocket';
 import type { ProcessRegistry } from './processes';
 import type { RuntimeTurnOptions } from './turns';
 import { createSshRemoteStore } from './ssh-store';
@@ -79,6 +97,8 @@ export interface BackgroundTurnDeps {
 	/** Start one buffered turn. A test replaces it with a recorded provider. */
 	runTurn(spec: TurnProcessSpec, options: RunTurnOptions, handlers: TurnHandlers): RunningTurn;
 	probeBinary?: BinaryProbe;
+	/** Type a steer into a turn's socket. A test replaces it. Default: `steerOverSocket()`. */
+	sendSteer(socketPath: string, text: string, id: string): Promise<SteeringResultFrame>;
 }
 
 export interface BackgroundTurnsOptions {
@@ -101,6 +121,8 @@ interface TurnHooks {
 	onSessionId?(sessionId: string): Promise<void> | void;
 	/** What the turn cost. Reported once, before the end. */
 	onUsage?(usage: UsageStats): void;
+	/** A verdict maestro-p printed for a steer typed into this turn (its stdout line). */
+	onSteeringVerdict?(verdict: SteeringResultFrame): void;
 	/** The turn is over and everything above has been reported. The registry waits for this. */
 	onEnd(completed: CompletedTurn): Promise<void> | void;
 }
@@ -112,6 +134,8 @@ export interface GroupChatRunnerHandlers {
 	onOutput(processId: string, chunk: string): void;
 	onSessionId(processId: string, sessionId: string): Promise<void>;
 	onUsage(processId: string, usage: UsageStats): void;
+	/** A steer typed into this turn was settled by the turn (absorbed, queued, dropped). */
+	onSteeringVerdict?(processId: string, verdict: SteeringResultFrame): void;
 	onEnd(processId: string, completed: CompletedTurn): Promise<void>;
 }
 
@@ -137,18 +161,30 @@ export interface BackgroundTurns {
 	 * what those reports write to waits here first.
 	 */
 	whenSettled(match: (processId: string) => boolean): Promise<void>;
+	/**
+	 * Type `text` into a running turn (group chat steering): a local maestro-p turn through its
+	 * steering socket. Any other turn is refused, with the reason its launch recorded. Never rejects.
+	 */
+	steer(processId: string, text: string): Promise<SteeringResultFrame>;
 }
-
-const errorText = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 export function createBackgroundTurns(options: BackgroundTurnsOptions): BackgroundTurns {
 	const { paths, registry } = options;
-	const deps: BackgroundTurnDeps = { runTurn, ...options.deps };
+	const deps: BackgroundTurnDeps = {
+		runTurn,
+		sendSteer: (socketPath, text, id) =>
+			steerOverSocket({ socketPath, text, id, timeoutMs: STEERING_REPLY_TIMEOUT_MS }),
+		...options.deps,
+	};
 	const sshStore = createSshRemoteStore(paths);
 
 	/** Turns running, by their full process id: what Stop reaches, through the guarded stops. */
-	const running = new Map<string, { turn: RunningTurn; stops: GuardedTurnStops }>();
+	const running = new Map<
+		string,
+		{ turn: RunningTurn; stops: GuardedTurnStops; steering: TurnSteering }
+	>();
+	// Stop must also reach a turn waiting for system delivery or SSH preparation.
+	const preparing = new Map<string, AbortController>();
 	// A turn stays in the process registry until `done` settles, which is after its end has been
 	// reported (and the moderator's report starts the participants). `running` drops it earlier.
 	const registered = new Map<string, Promise<void>>();
@@ -172,6 +208,8 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 		windowsSpawnConfig: (agentId, ssh) =>
 			getWindowsSpawnConfig(agentId, ssh ?? undefined, { customShellPath: readCustomShellPath() }),
 		beginTurn: options.beginTurn,
+		// A fresh socket per spawn: a steer meant for a turn that just ended can never reach the next.
+		steeringSocketPath: (processId) => steeringSocketPathFor(`${processId}:${randomUUID()}`),
 	});
 
 	/**
@@ -185,7 +223,73 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 		spawn: GroupChatSpawn,
 		owner: string,
 		hooks: TurnHooks
-	): Promise<{ success: boolean; pid?: number; error?: string }> {
+	): Promise<GroupChatTurnStart> {
+		if (preparing.has(spawn.processId) || running.has(spawn.processId)) {
+			return { success: false, error: 'A background turn with this process id already exists.' };
+		}
+		const abort = new AbortController();
+		const processId = spawn.processId;
+		const privatePrompt = !!spawn.agent.promptFile;
+		const preparationFiles: string[] = [];
+		let started = false;
+		preparing.set(processId, abort);
+		try {
+			const result = await launchPrepared(spawn, owner, hooks, abort.signal, preparationFiles);
+			started = result.success;
+			return result;
+		} catch (error) {
+			if (privatePrompt) throw new Error('Prompt-file background preparation unavailable.');
+			throw error;
+		} finally {
+			if (!started) removeTempFiles(preparationFiles);
+			preparing.delete(processId);
+		}
+	}
+
+	async function launchPrepared(
+		spawn: GroupChatSpawn,
+		owner: string,
+		hooks: TurnHooks,
+		signal: AbortSignal,
+		preparationFiles: string[]
+	): Promise<GroupChatTurnStart> {
+		// Keep selected account, model, host and arguments stable across preparation's awaits.
+		spawn = {
+			...spawn,
+			agent: {
+				...spawn.agent,
+				capabilities: { ...spawn.agent.capabilities },
+				promptFile: spawn.agent.promptFile
+					? {
+							...spawn.agent.promptFile,
+							exclusivePromptFlags: [...spawn.agent.promptFile.exclusivePromptFlags],
+						}
+					: undefined,
+			},
+			args: [...spawn.args],
+			customEnvVars: spawn.customEnvVars ? { ...spawn.customEnvVars } : undefined,
+			agentConfigValues: spawn.agentConfigValues ? { ...spawn.agentConfigValues } : undefined,
+			sshRemoteConfig: spawn.sshRemoteConfig ? { ...spawn.sshRemoteConfig } : spawn.sshRemoteConfig,
+		};
+		const privatePrompt = !!spawn.agent.promptFile;
+		// Pin the selected endpoint before system delivery yields. The shared preparer
+		// and SSH wrapper must read the same host even if settings change meanwhile.
+		const preparation = spawnDeps();
+		const target = resolveSshLaunchTarget(sshStore, spawn.sshRemoteConfig);
+		if (target.kind === 'unresolved') throw new Error(target.message);
+		if (target.kind === 'remote') {
+			const remote = structuredClone(target.remote);
+			preparation.sshStore = { getSshRemotes: () => [structuredClone(remote)] };
+		}
+		const isResume = !!spawn.isResume || (privatePrompt && argsResumeSession(spawn.args));
+		if (privatePrompt && isResume && !resumeIdFromArgs(spawn.args)) {
+			throw new Error('Prompt-file resume requires an explicit provider session identity.');
+		}
+		spawn.isResume = isResume;
+		const cancelled: GroupChatTurnStart = {
+			success: false,
+			error: 'Background turn cancelled before spawn.',
+		};
 		// System prompt first, so every later step (maestro-p rewrite, SSH wrap, Windows stdin)
 		// sees the final args and prompt, as on the desktop (`spawnGroupChatAgent`).
 		const delivered = await deliverSystemPrompt({
@@ -193,23 +297,44 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 			prompt: spawn.prompt,
 			systemPrompt: spawn.appendSystemPrompt,
 			supportsAppendSystemPrompt: !!spawn.agent.capabilities?.supportsAppendSystemPrompt,
-			isResume: !!spawn.isResume,
+			isResume,
 			isSshSession: !!spawn.sshRemoteConfig?.enabled,
 			sessionId: spawn.processId,
 			agentId: spawn.providerId,
 			logContext: LOG_CONTEXT,
+		}).catch((error: unknown) => {
+			if (privatePrompt) throw new Error('Prompt-file system preparation unavailable.');
+			throw error;
 		});
+		if (delivered.tempFile) preparationFiles.push(delivered.tempFile);
+		if (signal.aborted) return cancelled;
 		const prepared = await prepareGroupChatSpawn(
 			{ ...spawn, args: delivered.args, prompt: delivered.prompt },
-			spawnDeps()
-		);
+			preparation
+		).catch((error: unknown) => {
+			if (privatePrompt) throw new Error('Prompt-file background preparation unavailable.');
+			throw error;
+		});
+		if (signal.aborted) return cancelled;
+		const artifact = prepared.promptDelivery?.artifact;
+		if (
+			artifact?.owner === 'remote' &&
+			(!spawn.sshRemoteConfig?.enabled ||
+				artifact.sshRemoteId !== spawn.sshRemoteConfig.remoteId ||
+				prepared.promptArtifactPath !== artifact.path)
+		) {
+			throw new Error('Prompt-file delivery does not match its host plan.');
+		}
 		const plan = planPipeSpawn({
 			sessionId: prepared.processId,
 			toolType: prepared.providerId,
 			cwd: prepared.cwd,
 			command: prepared.command,
 			args: prepared.args,
-			prompt: prepared.prompt,
+			prompt: artifact ? undefined : prepared.prompt,
+			// startTurn owns local files; the SSH script and guarded remote stop own remote files.
+			promptDelivery: artifact?.owner === 'local' ? prepared.promptDelivery : undefined,
+			promptArtifactPath: prepared.promptArtifactPath,
 			promptArgs: prepared.promptArgs,
 			noPromptSeparator: prepared.noPromptSeparator,
 			// Group chat turns get no global Settings -> Environment variables: their environment is
@@ -217,11 +342,14 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 			customEnvVars: prepared.customEnvVars,
 			runInShell: prepared.runInShell,
 			shell: prepared.shell,
-			sendPromptViaStdin: prepared.sendPromptViaStdin,
-			sendPromptViaStdinRaw: prepared.sendPromptViaStdinRaw,
+			sendPromptViaStdin: artifact ? false : prepared.sendPromptViaStdin,
+			sendPromptViaStdinRaw: artifact ? false : prepared.sendPromptViaStdinRaw,
 			sshStdinScript: prepared.sshStdinScript,
 			hasOutputParser: createOutputParser(prepared.providerId) !== null,
 		});
+		preparationFiles.push(...plan.tempFiles);
+		if (delivered.tempFile) plan.tempFiles.push(delivered.tempFile);
+		const steering = turnSteeringOf(prepared);
 		const claudeResume = readClaudeResumeBaseline({
 			providerId: prepared.providerId,
 			// An SSH spawn's arguments hold no resume flag of their own (the remote command does), so
@@ -232,6 +360,7 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 			remote: !!spawn.sshRemoteConfig?.enabled,
 		});
 
+		if (signal.aborted) return cancelled;
 		let turn: RunningTurn;
 		try {
 			turn = deps.runTurn(
@@ -243,6 +372,7 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 					stdoutTailLimit: DEFAULT_STDOUT_TAIL_LIMIT,
 					keepStdinOpen: plan.keepStdinOpen,
 					label: spawn.debugLabel,
+					signal,
 				},
 				{
 					onStdout: (chunk) => {
@@ -251,13 +381,21 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 						hooks.onActivity?.();
 					},
 					onEvent: () => hooks.onActivity?.(),
+					// maestro-p prints each steer's later verdict as its own stdout line.
+					...(steering.socketPath && hooks.onSteeringVerdict
+						? { onLine: (line: string) => noteSteeringLine(line, hooks.onSteeringVerdict!) }
+						: {}),
 				}
 			);
 		} catch (error) {
 			// An unknown provider, or an option the process could not be created with.
-			removeTempFiles(plan.tempFiles);
-			return { success: false, error: errorText(error) };
+			return {
+				success: false,
+				error: privatePrompt ? 'Prompt-file process could not be started.' : errorText(error),
+			};
 		}
+		// The running turn now owns legacy preparation cleanup through its completion.
+		preparationFiles.length = 0;
 		// Before the first line is read, which is on a later tick.
 		primeClaudeResume(turn.handle.parser, claudeResume);
 		const stops = guardTurn(turn.handle, {
@@ -265,6 +403,7 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 			graceMs: BACKGROUND_STOP_GRACE_MS,
 			remote: plan.remoteAgent,
 		});
+		if (signal.aborted) stops.terminate();
 		const ended = turn.completed.then((completed) => {
 			removeTempFiles(plan.tempFiles);
 			noteEffortRefusal(prepared.providerId, completed);
@@ -276,12 +415,14 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 			const failed = await ended;
 			return {
 				success: false,
-				error: failed.exit.spawnError?.message ?? 'The process could not be started.',
+				error: privatePrompt
+					? 'Prompt-file process could not be started.'
+					: (failed.exit.spawnError?.message ?? 'The process could not be started.'),
 			};
 		}
 
 		const processId = prepared.processId;
-		running.set(processId, { turn, stops });
+		running.set(processId, { turn, stops, steering });
 		const done = ended.then(async (completed) => {
 			running.delete(processId);
 			try {
@@ -324,10 +465,12 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 					onOutput: (chunk) => handlers.onOutput(processId, chunk),
 					onSessionId: (sessionId) => handlers.onSessionId(processId, sessionId),
 					onUsage: (usage) => handlers.onUsage(processId, usage),
+					onSteeringVerdict: (verdict) => handlers.onSteeringVerdict?.(processId, verdict),
 					onEnd: (completed) => handlers.onEnd(processId, completed),
 				});
 			},
 			stop: (processId) => {
+				preparing.get(processId)?.abort();
 				running.get(processId)?.stops.terminate();
 			},
 		}),
@@ -356,10 +499,13 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 								readText: () => completed.answerText ?? '',
 							});
 						},
+					}).finally(() => {
+						if (!running.has(processId)) detached.delete(processId);
 					});
 				},
 				stop: (processId) => {
 					detached.add(processId);
+					preparing.get(processId)?.abort();
 					const entry = running.get(processId);
 					const partial = entry?.turn.answerSoFar() ?? '';
 					entry?.stops.terminate();
@@ -373,5 +519,63 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 		whenSettled: async (match) => {
 			await Promise.all([...registered].filter(([id]) => match(id)).map(([, done]) => done));
 		},
+
+		steer: async (processId, text) => {
+			const id = randomUUID();
+			const entry = running.get(processId);
+			if (!entry) {
+				return {
+					type: 'steering',
+					id,
+					verdict: 'refused',
+					refusal: 'not-running',
+					detail: STEERING_TURN_FINISHED_DETAIL,
+				};
+			}
+			const { socketPath, unavailable } = entry.steering;
+			if (!socketPath) {
+				return {
+					type: 'steering',
+					id,
+					verdict: 'refused',
+					refusal: 'not-running',
+					detail: `this turn is not steerable - ${unavailable ?? 'no steering channel is open for it'}`,
+				};
+			}
+			try {
+				return await deps.sendSteer(socketPath, text, id);
+			} catch (error) {
+				// The text may have been typed before the failure, so nobody knows.
+				return { type: 'steering', id, verdict: 'unknown', detail: errorText(error) };
+			}
+		},
 	};
+}
+
+/** How a steer reaches one running turn, or why none can. */
+interface TurnSteering {
+	/** The maestro-p socket this turn listens on (a local TUI turn). */
+	socketPath?: string;
+	/** Why the turn opens no channel, worded to follow "not steerable - ". */
+	unavailable?: string;
+}
+
+/**
+ * What the launch plan decided about steering this turn. A local maestro-p turn carries its socket
+ * in the env the plan built; every other turn carries the plan's reason. This host runs Codex on
+ * `codex exec` only, which takes no steer.
+ */
+function turnSteeringOf(prepared: {
+	providerId: string;
+	customEnvVars?: Record<string, string>;
+	steeringUnavailable?: string;
+}): TurnSteering {
+	const socketPath = prepared.customEnvVars?.[STEERING_SOCKET_ENV_VAR];
+	if (socketPath) return { socketPath };
+	const unavailable =
+		prepared.steeringUnavailable ??
+		(prepared.providerId === 'codex'
+			? 'this host runs Codex turns on codex exec, which takes no steer'
+			: undefined);
+	return unavailable ? { unavailable } : {};
 }

@@ -117,7 +117,7 @@ describe('requestCliSynopsis', () => {
 		});
 	});
 
-	it("runs on the agent's Run on target, where the conversation it resumes ran", async () => {
+	it("runs on the agent's model source, where the conversation it resumes ran", async () => {
 		const runOn = { type: 'source', endpointId: 'ep-ollama', model: 'qwen3:latest' };
 
 		await requestCliSynopsis(mockSession({ runOn } as never), 's', {
@@ -160,6 +160,7 @@ describe('requestCliSynopsis', () => {
 		await requestCliSynopsis(
 			mockSession({
 				customArgs: '--flag',
+				customPath: '/agent/bin/claude',
 				customEnvVars: { KEY: 'value' },
 				additionalDirectories,
 				sessionSshRemoteConfig: sshRemoteConfig,
@@ -174,6 +175,7 @@ describe('requestCliSynopsis', () => {
 		const opts = vi.mocked(spawnAgent).mock.calls[0][4];
 		expect(opts).toMatchObject({
 			customArgs: '--flag',
+			sessionCustomPath: '/agent/bin/claude',
 			customEnvVars: { KEY: 'value' },
 			additionalDirectories,
 			sshRemoteConfig,

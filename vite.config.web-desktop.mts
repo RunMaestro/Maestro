@@ -107,8 +107,8 @@ export default defineConfig(({ mode }) => ({
 		'process.env.NODE_ENV': JSON.stringify(mode === 'production' ? 'production' : 'development'),
 	},
 
-	esbuild: {
-		drop: mode === 'production' ? ['debugger'] : [],
+	oxc: {
+		drop: mode === 'production' ? ['console', 'debugger'] : [],
 	},
 
 	resolve: {
@@ -127,8 +127,11 @@ export default defineConfig(({ mode }) => ({
 	build: {
 		outDir: path.join(__dirname, 'dist/web-desktop'),
 		emptyOutDir: true,
-		sourcemap: true,
-		rollupOptions: {
+		sourcemap: process.env.MAESTRO_WEB_SOURCEMAPS === '1',
+		// Never inline fonts as data: URIs so bundled webfonts stay cacheable files.
+		assetsInlineLimit: (filePath: string) =>
+			/\.(woff2?|ttf|otf|eot)$/i.test(filePath) ? false : undefined,
+		rolldownOptions: {
 			input: {
 				main: path.join(__dirname, 'src/web-desktop/index.html'),
 				// The A Cappella reference client: a second, self-contained page in the
@@ -137,27 +140,142 @@ export default defineConfig(({ mode }) => ({
 				// the desktop's WebRTC transport is tested against.
 				'acappella-client': path.join(__dirname, 'src/web-desktop/acappella-client/index.html'),
 			},
+			// Mirror vite.config.mts's skip-xterm-minify guard so xterm's pre-minified CSI
+			// parser is never double-minified in web-desktop / Maestro Lite either.
+			plugins: (() => {
+				const xtermPreMinifyCache = new Map<string, string>();
+				const placeholderRe = /([\w./-]+)-!~\{\d+\}~\.([a-z]+)/g;
+				return [
+					{
+						name: 'skip-xterm-minify',
+						renderChunk(code: string, chunk: { name: string }) {
+							if (chunk.name === 'vendor-xterm') {
+								xtermPreMinifyCache.set(chunk.name, code);
+							}
+							return null;
+						},
+						generateBundle(
+							_options: unknown,
+							bundle: Record<
+								string,
+								{ type: string; name?: string; fileName: string; code?: string; map?: unknown }
+							>
+						) {
+							for (const asset of Object.values(bundle)) {
+								if (
+									asset.type !== 'chunk' ||
+									!asset.name ||
+									!xtermPreMinifyCache.has(asset.name) ||
+									typeof asset.code !== 'string'
+								) {
+									continue;
+								}
+								const preMinified = xtermPreMinifyCache.get(asset.name)!;
+								const resolvedSource = asset.code;
+								let fixed = preMinified;
+								const seen = new Set<string>();
+								for (const match of preMinified.matchAll(placeholderRe)) {
+									const placeholder = match[0];
+									if (seen.has(placeholder)) continue;
+									seen.add(placeholder);
+									const prefix = match[1];
+									const ext = match[2];
+									const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+									const resolvedMatch = resolvedSource.match(
+										new RegExp(`${escapedPrefix}-([\\w-]+)\\.${ext}`)
+									);
+									if (!resolvedMatch) {
+										throw new Error(
+											`skip-xterm-minify: could not resolve placeholder ${placeholder} ` +
+												`in ${asset.fileName} - Rolldown internals may have changed.`
+										);
+									}
+									fixed = fixed.split(placeholder).join(`${prefix}-${resolvedMatch[1]}.${ext}`);
+								}
+								asset.code = fixed;
+								asset.map = null;
+								delete bundle[`${asset.fileName}.map`];
+							}
+							xtermPreMinifyCache.clear();
+						},
+					},
+				];
+			})(),
 			output: {
-				manualChunks: (id) => {
-					if (id.includes('node_modules/react-dom')) {
-						return 'vendor-react';
-					}
-					if (id.includes('node_modules/react/') || id.includes('node_modules/react-is')) {
-						return 'vendor-react';
-					}
-					if (id.includes('node_modules/scheduler')) {
-						return 'vendor-react';
-					}
-					// Keep these CJS-heavy libraries isolated. Letting Rollup tuck
-					// their interop helpers into unrelated lazy chunks has produced
-					// production-only boot failures in sibling Vite builds.
-					if (id.includes('node_modules/dayjs')) {
-						return 'vendor-dayjs';
-					}
-					if (id.includes('node_modules/khroma')) {
-						return 'vendor-khroma';
-					}
-					return undefined;
+				// Coalesce Rolldown's icon & vendor micro-chunks (120+ tiny lucide icon
+				// files that stall HTTP/1.1 connections over 5G/Tailscale) while keeping
+				// heavy lazy modals and terminal/markdown/vendor chunks cleanly split
+				// without creating circular app-class chunks.
+				codeSplitting: {
+					groups: [
+						{
+							name: 'vendor-katex',
+							test: /node_modules[\\/](rehype-katex|katex)([\\/]|$)/,
+							priority: 45,
+							includeDependenciesRecursively: false,
+						},
+						{
+							name: 'vendor-react',
+							test: /node_modules[\\/](react-dom|react[\\/]|react-is|scheduler)/,
+							priority: 40,
+						},
+						{
+							name: 'vendor-xterm',
+							test: /node_modules[\\/](@xterm|xterm)/,
+							priority: 40,
+						},
+						{
+							name: 'vendor-markdown',
+							test: /node_modules[\\/](react-markdown|remark-|rehype-(?!katex)|unified|unist-|mdast-|hast-|micromark)/,
+							priority: 40,
+						},
+						{
+							name: 'vendor-icons',
+							test: /node_modules[\\/]lucide-react/,
+							priority: 35,
+						},
+						// Keep CJS-heavy libraries isolated so their interop helpers never land
+						// in unrelated lazy chunks.
+						{
+							name: 'vendor-dayjs',
+							test: /node_modules[\\/]dayjs/,
+							priority: 30,
+						},
+						{
+							name: 'vendor-khroma',
+							test: /node_modules[\\/]khroma/,
+							priority: 30,
+						},
+						// Collapse ~150 tiny (<5KB) shared helper/store/hook micro-chunks into
+						// 4 cycle-free chunks so HTTP/1.1 cold boot over 5G/Tailscale finishes
+						// in ~35 requests instead of 180+, while excluding lazy-only subtrees
+						// (Dataview vendor, markdown pipeline, Shiki, Sentry, exports, viewers,
+						// lazy modal hooks) so they are never hoisted into eager boot chunks.
+						{
+							name: 'app-shared',
+							test: /[\\/]src[\\/]shared[\\/](?!(dataview[\\/]|sqlite[\\/]|parquet[\\/]|computer-history[\\/]|markdownPlugins|remark|mermaid|convertBracketMath|normalizeChatDisplayMath))/,
+							minShareCount: 2,
+							priority: 20,
+						},
+						{
+							name: 'app-utils',
+							test: /[\\/]src[\\/]renderer[\\/](utils|constants)[\\/](?!(shiki[\\/]|tabExport|htmlConversationExport|groupChatExport|remark|markdownConfig|markdownPlugins|sentry|jqFilter|gitDiffParser|diffReviewComments|gitGraphLayout|gitLogSearch|recallSearch|imageExport|svgViewBox|diagramLabelContrast|xyChartAxisLabels|dataviewSyntax))/,
+							minShareCount: 2,
+							priority: 20,
+						},
+						{
+							name: 'app-stores',
+							test: /[\\/]src[\\/]renderer[\\/]stores[\\/]/,
+							minShareCount: 2,
+							priority: 18,
+						},
+						{
+							name: 'app-hooks',
+							test: /[\\/]src[\\/]renderer[\\/]hooks[\\/](?!(symphony[\\/]|batch[\\/](useAutoRunMarkdown|inlineWizard[\\/]|useGoalDrivenConfig|useSpecDrivenConfig|usePlaybookManagement|usePromptComposerState|useTaskSelectionRecommendation|useWorktreeRunTarget|useWorktreeValidation|useMarketplace|useInlineWizard)|file[\\/](useLiveDataviewResult|useDataviewJsRunPolicy)|cue[\\/](usePipeline|useCueAiChat|useCueGraphData)|agent[\\/](useSessionViewer|useSessionPagination|useAgentSessionManagement)))/,
+							minShareCount: 2,
+							priority: 15,
+						},
+					],
 				},
 			},
 		},

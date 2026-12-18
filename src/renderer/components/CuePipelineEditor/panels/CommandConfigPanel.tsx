@@ -11,8 +11,9 @@
  * affordance; to re-bind, the user clears the selection via the dropdown.
  */
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { ExternalLink, Send, Terminal } from 'lucide-react';
+import type { CuePolicyViolation } from '../../../../shared/cue/policy-contracts';
 import type { Theme } from '../../../types';
 import {
 	CUE_COLOR,
@@ -21,10 +22,16 @@ import {
 	type CuePipelineSessionInfo as SessionInfo,
 	type PipelineNode,
 } from '../../../../shared/cue-pipeline-types';
-import { useDebouncedCallback } from '../../../hooks/utils';
-import { registerPendingEdit } from '../../../hooks/cue/pendingEditsRegistry';
+import { isWindows } from '../../../../shared/platformDetection';
+import { useSessionStore } from '../../../stores/sessionStore';
+import { isSessionRemote } from '../../../utils/sessionHelpers';
+import { rewriteShellCueVariablesToEnv } from '../../../../shared/shellTemplateVariables';
+import { CuePolicyFloorNotice } from '../../CueModal/policy/CuePolicyFloorNotice';
 import { getInputStyle, getLabelStyle } from './triggers/triggerConfigStyles';
 import { CueSelect } from './CueSelect';
+import { useDebouncedNodeField } from './useDebouncedNodeField';
+
+const RAW_SHELL_TEMPLATE_REGEX = /\{\{\s*(CUE_[A-Z0-9_]+)\s*\}\}/g;
 
 interface CommandConfigPanelProps {
 	node: PipelineNode;
@@ -45,63 +52,28 @@ export function CommandConfigPanel({
 	const themedInputStyle = getInputStyle(theme);
 	const themedLabelStyle = getLabelStyle(theme);
 
-	const [localName, setLocalName] = useState(data.name ?? '');
-	const [localShell, setLocalShell] = useState(data.shell ?? '');
-	const [localCliTarget, setLocalCliTarget] = useState(data.cliTarget ?? '');
-	const [localCliMessage, setLocalCliMessage] = useState(data.cliMessage ?? '');
-
-	useEffect(() => setLocalName(data.name ?? ''), [data.name]);
-	useEffect(() => setLocalShell(data.shell ?? ''), [data.shell]);
-	useEffect(() => setLocalCliTarget(data.cliTarget ?? ''), [data.cliTarget]);
-	useEffect(() => setLocalCliMessage(data.cliMessage ?? ''), [data.cliMessage]);
-
-	const { debouncedCallback: debouncedSetName, flush: flushName } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			onUpdateNode(node.id, { name: args[0] as string });
-		},
-		300
+	const nameField = useDebouncedNodeField(data.name ?? '', (name) =>
+		onUpdateNode(node.id, { name })
 	);
-	const { debouncedCallback: debouncedSetShell, flush: flushShell } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			onUpdateNode(node.id, { shell: args[0] as string });
-		},
-		300
+	const shellField = useDebouncedNodeField(data.shell ?? '', (shell) =>
+		onUpdateNode(node.id, { shell })
 	);
-	const { debouncedCallback: debouncedSetTarget, flush: flushTarget } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			onUpdateNode(node.id, { cliTarget: args[0] as string });
-		},
-		300
+	const cliTargetField = useDebouncedNodeField(data.cliTarget ?? '', (cliTarget) =>
+		onUpdateNode(node.id, { cliTarget })
 	);
-	const { debouncedCallback: debouncedSetMessage, flush: flushMessage } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			onUpdateNode(node.id, { cliMessage: args[0] as string });
-		},
-		300
+	const cliMessageField = useDebouncedNodeField(data.cliMessage ?? '', (cliMessage) =>
+		onUpdateNode(node.id, { cliMessage })
 	);
 
-	// Flush any pending edits on unmount. Combined with `key={node.id}` on the
-	// parent render, this guarantees the user's last keystrokes commit to THIS
-	// node before the component is torn down on selection change.
-	//
-	// Also register with the pending-edits registry so `handleSave` can flush
-	// this panel's pending writes before it reads pipelineState - clicking Save
-	// within 300ms of a keystroke would otherwise persist stale values.
-	useEffect(() => {
-		const unregister = registerPendingEdit(() => {
-			flushName();
-			flushShell();
-			flushTarget();
-			flushMessage();
-		});
-		return () => {
-			flushName();
-			flushShell();
-			flushTarget();
-			flushMessage();
-			unregister();
-		};
-	}, [flushName, flushShell, flushTarget, flushMessage]);
+	const localName = nameField.value;
+	const localShell = shellField.value;
+	const localCliTarget = cliTargetField.value;
+	const localCliMessage = cliMessageField.value;
+
+	const owningStoreSession = useSessionStore((state) =>
+		data.owningSessionId ? state.sessions.find((s) => s.id === data.owningSessionId) : undefined
+	);
+	const isPosixShellTarget = !isWindows() || isSessionRemote(owningStoreSession);
 
 	const setOwningSession = useCallback(
 		(sessionId: string) => {
@@ -136,32 +108,20 @@ export function CommandConfigPanel({
 	}, [sessions]);
 
 	const handleNameChange = useCallback(
-		(e: React.ChangeEvent<HTMLInputElement>) => {
-			setLocalName(e.target.value);
-			debouncedSetName(e.target.value);
-		},
-		[debouncedSetName]
+		(e: React.ChangeEvent<HTMLInputElement>) => nameField.setValue(e.target.value),
+		[nameField]
 	);
 	const handleShellChange = useCallback(
-		(e: React.ChangeEvent<HTMLTextAreaElement>) => {
-			setLocalShell(e.target.value);
-			debouncedSetShell(e.target.value);
-		},
-		[debouncedSetShell]
+		(e: React.ChangeEvent<HTMLTextAreaElement>) => shellField.setValue(e.target.value),
+		[shellField]
 	);
 	const handleTargetChange = useCallback(
-		(e: React.ChangeEvent<HTMLInputElement>) => {
-			setLocalCliTarget(e.target.value);
-			debouncedSetTarget(e.target.value);
-		},
-		[debouncedSetTarget]
+		(e: React.ChangeEvent<HTMLInputElement>) => cliTargetField.setValue(e.target.value),
+		[cliTargetField]
 	);
 	const handleMessageChange = useCallback(
-		(e: React.ChangeEvent<HTMLTextAreaElement>) => {
-			setLocalCliMessage(e.target.value);
-			debouncedSetMessage(e.target.value);
-		},
-		[debouncedSetMessage]
+		(e: React.ChangeEvent<HTMLTextAreaElement>) => cliMessageField.setValue(e.target.value),
+		[cliMessageField]
 	);
 
 	const setMode = useCallback(
@@ -364,13 +324,77 @@ export function CommandConfigPanel({
 						minHeight: 0,
 						display: 'flex',
 						flexDirection: 'column',
+						gap: 6,
 					}}
 				>
+					{(() => {
+						const matches = Array.from(localShell.matchAll(RAW_SHELL_TEMPLATE_REGEX)).map(
+							(m) => m[1]
+						);
+						if (matches.length === 0) return null;
+						const firstVar = matches[0];
+						const fixedCommand = isPosixShellTarget
+							? rewriteShellCueVariablesToEnv(localShell)
+							: null;
+						const floorViolation: CuePolicyViolation = {
+							policyId: 'cue.floor.shell-arg-safety',
+							tier: 0,
+							outcome: 'block',
+							code: 'CUE_SAFETY_FLOOR_VIOLATION',
+							message: `Raw {{${firstVar}}} inside a shell string lets external filenames or event text execute arbitrary shell syntax.`,
+							overridable: false,
+							allowedScopes: [],
+							maxDurationMs: null,
+							requireConfirmPhrase: false,
+							requireReason: false,
+							enterpriseLocked: false,
+							...(fixedCommand !== null
+								? {
+										safeFix: {
+											label: `Replace with "$${firstVar}" env var`,
+											patch: { shell: fixedCommand },
+										},
+									}
+								: {}),
+							blastRadius: {
+								summary: 'Shell command interpolates untrusted template values directly.',
+								affectedAgents: data.owningSessionName ? [data.owningSessionName] : [],
+								affectedSubscriptions: [localName || 'command'],
+								shellCommands: [localShell],
+							},
+							remediation: {
+								summary: isPosixShellTarget
+									? `Reference the sanitized environment variable "$${firstVar}" instead of raw {{${firstVar}}} interpolation.`
+									: `Read the sanitized ${firstVar} environment variable directly in your script or program (or use %${firstVar}% where safe in cmd.exe) instead of raw {{${firstVar}}} interpolation.`,
+							},
+						};
+						return (
+							<CuePolicyFloorNotice
+								theme={theme}
+								violation={floorViolation}
+								compact
+								testId="command-shell-floor-notice"
+								onApplySafeFix={
+									fixedCommand !== null
+										? () => {
+												shellField.cancel();
+												shellField.setLocalOnly(fixedCommand);
+												onUpdateNode(node.id, { shell: fixedCommand });
+											}
+										: undefined
+								}
+							/>
+						);
+					})()}
 					<label style={themedLabelStyle}>Shell command</label>
 					<textarea
 						value={localShell}
 						onChange={handleShellChange}
-						placeholder="e.g. npm run lint -- {{CUE_FILE_PATH}}"
+						placeholder={
+							isPosixShellTarget
+								? 'e.g. npm run lint -- "$CUE_FILE_PATH"'
+								: 'e.g. node scripts/lint.mjs "%CUE_FILE_PATH%"'
+						}
 						spellCheck={false}
 						style={{
 							...themedInputStyle,
@@ -385,13 +409,27 @@ export function CommandConfigPanel({
 						style={{
 							color: theme.colors.textDim,
 							fontSize: 10,
-							marginTop: 4,
+							marginTop: 2,
 							flexShrink: 0,
 						}}
 					>
-						Runs through the user&apos;s shell so PATH and quoting/pipes/globs work as in a
-						terminal. Cue template variables ({'{{CUE_FILE_PATH}}'}, {'{{CUE_FROM_AGENT}}'},{' '}
-						{'{{CUE_SOURCE_OUTPUT}}'}, etc.) are substituted before spawn.
+						{isPosixShellTarget ? (
+							<>
+								Runs through the user&apos;s shell in the owning agent&apos;s project root.
+								Reference Cue values via sanitized environment variables (
+								<code>&quot;$CUE_FILE_PATH&quot;</code>, <code>&quot;$CUE_FROM_AGENT&quot;</code>,{' '}
+								<code>&quot;$CUE_SOURCE_OUTPUT&quot;</code>) rather than raw{' '}
+								<code>{'{{CUE_*}}'}</code> interpolation to prevent shell injection.
+							</>
+						) : (
+							<>
+								Runs through Windows cmd.exe in the owning agent&apos;s project root. Read sanitized
+								Cue environment variables (<code>CUE_FILE_PATH</code>, <code>CUE_FROM_AGENT</code>,{' '}
+								<code>CUE_SOURCE_OUTPUT</code>) directly from your script or program (or{' '}
+								<code>%CUE_FILE_PATH%</code> where safe) rather than raw <code>{'{{CUE_*}}'}</code>{' '}
+								interpolation to prevent shell injection.
+							</>
+						)}
 					</div>
 				</div>
 			) : (
@@ -409,10 +447,7 @@ export function CommandConfigPanel({
 						<CueSelect
 							aria-label="Target agent"
 							value={localCliTarget}
-							onChange={(target) => {
-								setLocalCliTarget(target);
-								debouncedSetTarget(target);
-							}}
+							onChange={(target) => cliTargetField.setValue(target)}
 							options={targetSelectOptions}
 							theme={theme}
 							filterable

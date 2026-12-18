@@ -5,14 +5,15 @@
  * suggest cross the WS bridge in the shape the desktop handler expects, and the
  * writers check and store through the same shared helpers as the Tier defaults
  * table (a source named by id prefix is stored by full id, a source on a
- * harness with no Run on recipe is refused, `default` clears one tier).
+ * harness with no model source recipe is refused, `default` clears one tier).
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
 
-vi.mock('../../../cli/services/storage', () => ({
-	readHarnessTierDefaults: vi.fn(() => ({})),
+vi.mock('../../../cli/services/storage', () => ({}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
 	writeHarnessTierDefaults: vi.fn(),
+	readHarnessTierDefaults: vi.fn(() => ({})),
 	readLocalModelEndpoints: vi.fn(() => []),
 }));
 
@@ -32,7 +33,7 @@ import {
 	readHarnessTierDefaults,
 	readLocalModelEndpoints,
 	writeHarnessTierDefaults,
-} from '../../../cli/services/storage';
+} from '../../../cli/services/local-model-settings';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { ExitCode } from '../../../cli/exit-codes';
 import type { LocalModelEndpoint } from '../../../shared/local-models/endpoints';
@@ -191,7 +192,7 @@ describe('models tiers commands', () => {
 			expect(writeHarnessTierDefaults).not.toHaveBeenCalled();
 		});
 
-		it('saves the suggested tiers with --apply and keeps a tier nothing was suggested for', async () => {
+		it('saves every suggested tier with --apply, a borrowed guess included', async () => {
 			stored = { codex: { high: { type: 'provider-model', model: 'mine' } } };
 			const noAstra = {
 				...CODEX_OPTIONS,
@@ -204,10 +205,11 @@ describe('models tiers commands', () => {
 				codex: {
 					low: { type: 'provider-model', model: 'gpt-7-luna' },
 					medium: { type: 'provider-model', model: 'gpt-6.1-sol' },
-					high: { type: 'provider-model', model: 'mine' },
+					// No Astra is listed, so high borrows the medium pick.
+					high: { type: 'provider-model', model: 'gpt-6.1-sol' },
 				},
 			});
-			expect(json().applied).toEqual(['low', 'medium']);
+			expect(json().applied).toEqual(['low', 'medium', 'high']);
 		});
 
 		it('says so when there is nothing to save', async () => {
@@ -269,7 +271,7 @@ describe('models tiers commands', () => {
 			expect(printed()).toMatch(/Claude Code low -> provider:haiku \(Built-in\)/);
 		});
 
-		it('refuses a source for a harness with no Run on recipe', () => {
+		it('refuses a source for a harness with no model source recipe', () => {
 			expect(() => modelsTiersSet('factory-droid', 'low', 'aaaa:qwen3', {})).toThrow('__exit__');
 			expect(writeHarnessTierDefaults).not.toHaveBeenCalled();
 			expect(exitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);

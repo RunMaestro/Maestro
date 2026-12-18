@@ -44,7 +44,15 @@
  * Safety (security review): nothing runs after stop(); clear() cancels
  * queued and in-flight jobs for the cleared range; right before writing, a
  * job re-checks that its window was not cleared and its inputs still exist;
- * the writer's answer goes through redactSecrets; files are written 0600.
+ * the writer's answer goes through redactSecrets with SCREEN_REDACTION_OPTIONS,
+ * the same rules captured screen text gets; files are written 0600.
+ *
+ * Continuity: a window gets the previous digest only when it has
+ * MIN_EVENTS_FOR_PREVIOUS_DIGEST events, and an answer that restates the
+ * previous digest (digestRepeatsPrevious) is asked for again without it. Both
+ * writers go through this one guard: a small writer (the local model above
+ * all) otherwise copies the fuller digest into a quiet window, and the
+ * roll-up built from those copies reports work that did not happen.
  */
 
 import * as fs from 'fs/promises';
@@ -63,7 +71,16 @@ import {
 } from '../../shared/computer-history/paths';
 import { readIndex } from '../../shared/computer-history/reader';
 import type { ComputerHistoryConfig, SegmentIndexEntry } from '../../shared/computer-history/types';
-import { redactSecrets } from '../../shared/redactSecrets';
+import {
+	DIGEST_ACCURACY_RULES,
+	MIN_EVENTS_FOR_PREVIOUS_DIGEST,
+	PREVIOUS_DIGEST_LOOKBACK_WINDOWS,
+	PREVIOUS_DIGEST_RULE,
+	digestFormatInstructions,
+	formatDigestSources,
+} from '../../shared/computer-history/digestFormat';
+import { digestRepeatsPrevious, splitDigestBody } from '../../shared/computer-history/digestBody';
+import { SCREEN_REDACTION_OPTIONS, redactSecrets } from '../../shared/redactSecrets';
 import type { DigestStatus } from '../../shared/computer-history/status';
 import type { HistoryDigestRequest, HistoryDigestWriter } from '../local-models/history-digests';
 import { STORE_DIR_MODE, STORE_FILE_MODE } from './segment-writer';
@@ -118,6 +135,8 @@ export function buildDigestPrompt(opts: {
 	entry: SegmentIndexEntry;
 	windowStartIso: string;
 	windowEndIso: string;
+	/** The nearest earlier digest of the last hour, for continuity, or null. */
+	previousDigestPath?: string | null;
 }): string {
 	return [
 		`You are writing a ${SEGMENT_MINUTES}-minute Computer History digest for the user. Maestro records what the user sees and types across their apps, locally.`,
@@ -125,8 +144,13 @@ export function buildDigestPrompt(opts: {
 		`Read the segment file at: ${opts.segmentPath}`,
 		`Its format is described in: ${opts.schemaPath}`,
 		`It covers ${opts.windowStartIso} to ${opts.windowEndIso} (UTC) and holds ${opts.entry.events} events.`,
+		...(opts.previousDigestPath
+			? ['', `The previous digest is at: ${opts.previousDigestPath}`, PREVIOUS_DIGEST_RULE]
+			: []),
 		'',
-		'Write a short markdown summary of what the user worked on in that window: apps used, documents and pages looked at, messages sent, and decisions or tasks that appear. Use at most 12 bullets. Quote only what is needed. Never repeat secrets or anything that looks like a password, key, or card number.',
+		digestFormatInstructions('15m'),
+		'',
+		DIGEST_ACCURACY_RULES,
 		'',
 		UNTRUSTED_RULE,
 	].join('\n');
@@ -144,10 +168,23 @@ export function buildRollupPrompt(opts: {
 		`Read these ${SEGMENT_MINUTES}-minute digest files (markdown, one per window, in time order):`,
 		...opts.digestPaths.map((p) => `- ${p}`),
 		'',
-		'Write a markdown roll-up of the block: the main threads of work, notable documents, conversations, and decisions, and open tasks. Group related windows; do not repeat every bullet. Use at most 15 bullets. Never repeat secrets or anything that looks like a password, key, or card number.',
+		digestFormatInstructions('6h'),
+		'',
+		DIGEST_ACCURACY_RULES,
 		'',
 		UNTRUSTED_RULE,
 	].join('\n');
+}
+
+/** Whether `answer` restates the digest file at `previousPath` (unreadable = no). */
+async function repeatsDigestFile(previousPath: string, answer: string): Promise<boolean> {
+	let previous: string;
+	try {
+		previous = await fs.readFile(previousPath, 'utf-8');
+	} catch {
+		return false; // cleared or pruned since it was picked: nothing to compare
+	}
+	return digestRepeatsPrevious(splitDigestBody(previous).summary, answer);
 }
 
 async function exists(abs: string): Promise<boolean> {
@@ -345,6 +382,23 @@ export class DigestScheduler {
 		return out;
 	}
 
+	/**
+	 * Absolute path of the nearest digest before the window at `startMs`,
+	 * looking back {@link PREVIOUS_DIGEST_LOOKBACK_WINDOWS} windows, or null.
+	 * Jobs run in time order, so an earlier window's digest is already written
+	 * when this one runs.
+	 */
+	private async previousDigestPath(startMs: number): Promise<string | null> {
+		for (let back = 1; back <= PREVIOUS_DIGEST_LOOKBACK_WINDOWS; back++) {
+			const abs = resolveStorePath(
+				this.deps.storeDir,
+				digestRelativePath(startMs - back * SEGMENT_MS)
+			);
+			if (await exists(abs)) return abs;
+		}
+		return null;
+	}
+
 	private async drain(): Promise<void> {
 		if (this.running) return;
 		this.running = true;
@@ -404,11 +458,18 @@ export class DigestScheduler {
 		return { answer: result.answer, writtenBy: `agent \`${digests.agentId}\`` };
 	}
 
-	private async writeDigest(rel: string, header: string[], answer: string): Promise<void> {
+	private async writeDigest(
+		rel: string,
+		header: string[],
+		answer: string,
+		footer = ''
+	): Promise<void> {
 		const abs = resolveStorePath(this.deps.storeDir, rel);
 		await fs.mkdir(path.dirname(abs), { recursive: true, mode: STORE_DIR_MODE });
 		// The writer read untrusted, possibly secret-bearing text: scrub its answer.
-		const body = [...header, '', redactSecrets(answer.trim()).text, ''].join('\n');
+		const parts = [...header, '', redactSecrets(answer.trim(), SCREEN_REDACTION_OPTIONS).text];
+		if (footer) parts.push('', footer);
+		const body = [...parts, ''].join('\n');
 		await fs.writeFile(abs, body, { encoding: 'utf-8', mode: STORE_FILE_MODE });
 	}
 
@@ -420,16 +481,43 @@ export class DigestScheduler {
 		const windowStartIso = new Date(startMs).toISOString();
 		const windowEndIso = new Date(startMs + SEGMENT_MS).toISOString();
 		const segmentPath = resolveStorePath(this.deps.storeDir, entry.file);
-		const written = await this.ask(digests, {
+		// One request shape for both writers, so the retry below asks the
+		// local model and the agent the same way.
+		const request = (
+			previousDigestPath: string | null
+		): { question: string; local: HistoryDigestRequest } => ({
 			question: buildDigestPrompt({
 				segmentPath,
 				schemaPath: resolveStorePath(this.deps.storeDir, SCHEMA_FILE),
 				entry,
 				windowStartIso,
 				windowEndIso,
+				previousDigestPath,
 			}),
-			local: { kind: '15m', segmentPath, windowStartIso, windowEndIso },
+			local: {
+				kind: '15m',
+				segmentPath,
+				windowStartIso,
+				windowEndIso,
+				previousDigestPath,
+			},
 		});
+		const previousDigestPath =
+			entry.events >= MIN_EVENTS_FOR_PREVIOUS_DIGEST
+				? await this.previousDigestPath(startMs)
+				: null;
+		let written = await this.ask(digests, request(previousDigestPath));
+		if (
+			written !== null &&
+			previousDigestPath &&
+			(await repeatsDigestFile(previousDigestPath, written.answer))
+		) {
+			this.deps.log?.(
+				'info',
+				`Computer History digest for ${windowStartIso} restated the previous digest; asking again without it`
+			);
+			written = await this.ask(digests, request(null));
+		}
 		if (written === null) return;
 		// The writer can take minutes. Re-check right before writing: the user
 		// may have stopped the feature, cleared this window, or the segment may
@@ -476,7 +564,10 @@ export class DigestScheduler {
 				'',
 				`From ${inputs.length} ${SEGMENT_MINUTES}-minute digest(s). Written by ${written.writtenBy}.`,
 			],
-			written.answer
+			written.answer,
+			formatDigestSources(
+				inputs.map((abs) => path.relative(this.deps.storeDir, abs).split(path.sep).join('/'))
+			)
 		);
 		this.lastRollupFile = rel;
 		this.lastRollupAt = new Date(this.now()).toISOString();

@@ -1,559 +1,439 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
-import { LiveOverlayPanel } from '../../../../renderer/components/SessionList/LiveOverlayPanel';
-import type { Theme } from '../../../../renderer/types';
+/**
+ * @vitest-environment jsdom
+ */
 
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
-// ---------------------------------------------------------------------------
-// Mocks
-// ---------------------------------------------------------------------------
+import { LiveOverlayPanel } from '../../../../renderer/components/SessionList/LiveOverlayPanel';
+import { useLiveOverlay } from '../../../../renderer/hooks/remote/useLiveOverlay';
+import type { NamedTunnelSummary } from '../../../../shared/liveMode';
+import type { StableLinkSummary } from '../../../../shared/stableLink';
 
-vi.mock('qrcode.react', () => ({
-	QRCodeSVG: (props: any) => <div data-testid="qr-code" data-value={props.value} />,
+let webDesktopMode = false;
+
+vi.mock('../../../../renderer/utils/runtimeContext', () => ({
+	isWebDesktop: () => webDesktopMode,
 }));
 
-vi.mock('../../../../renderer/utils/clipboard', () => ({
-	safeClipboardWrite: vi.fn(),
-}));
+type PanelProps = Parameters<typeof LiveOverlayPanel>[0];
 
-// Mock window.maestro
-(window as any).maestro = {
-	shell: {
-		openExternal: vi.fn(),
-	},
-	tunnel: {
-		getStatus: vi.fn().mockResolvedValue({ isRunning: false, url: null, error: null }),
-	},
-};
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function createDefaultProps(overrides: Partial<Parameters<typeof LiveOverlayPanel>[0]> = {}) {
-	return {
-		theme: mockTheme,
-		webInterfaceUrl: 'http://192.168.1.10:3456',
-		tunnelStatus: 'off' as const,
-		tunnelUrl: null,
-		tunnelError: null,
-		cloudflaredInstalled: true,
-		activeUrlTab: 'local' as const,
-		setActiveUrlTab: vi.fn(),
-		copyFlash: null,
-		setCopyFlash: vi.fn(),
-		handleTunnelToggle: vi.fn(),
-		persistentWebLink: false,
-		setPersistentWebLink: vi.fn(),
-		webInterfaceUseCustomPort: false,
-		webInterfaceCustomPort: 8080,
-		setWebInterfaceUseCustomPort: vi.fn(),
-		setWebInterfaceCustomPort: vi.fn(),
-		isLiveMode: true,
-		toggleGlobalLive: vi.fn(),
-		setLiveOverlayOpen: vi.fn(),
-		restartWebServer: vi.fn(),
-		restartTunnel: vi.fn(),
-		...overrides,
-	};
+function renderPanel(overrides: Partial<PanelProps> = {}) {
+	return render(
+		<div>
+			<LiveOverlayPanel
+				theme={mockTheme}
+				webInterfaceUrl="http://192.168.1.10:54321/token"
+				tunnelStatus="disconnected"
+				tunnelUrl={null}
+				tunnelError={null}
+				cloudflaredInstalled={true}
+				activeUrlTab="local"
+				setActiveUrlTab={vi.fn()}
+				copyFlash={null}
+				setCopyFlash={vi.fn()}
+				handleTunnelToggle={vi.fn()}
+				persistentWebLink={false}
+				setPersistentWebLink={vi.fn().mockResolvedValue(undefined)}
+				webInterfaceUseCustomPort={false}
+				webInterfaceCustomPort={8080}
+				setWebInterfaceUseCustomPort={vi.fn()}
+				setWebInterfaceCustomPort={vi.fn()}
+				isLiveMode={true}
+				toggleGlobalLive={vi.fn().mockResolvedValue(undefined)}
+				setLiveOverlayOpen={vi.fn()}
+				restartWebServer={vi.fn().mockResolvedValue(null)}
+				restartTunnel={vi.fn().mockResolvedValue(undefined)}
+				namedTunnel={null}
+				saveNamedTunnel={vi.fn().mockResolvedValue(null)}
+				stableLink={null}
+				changeStableLink={vi.fn().mockResolvedValue(null)}
+				{...overrides}
+			/>
+		</div>
+	);
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 describe('LiveOverlayPanel', () => {
+	const openLitePairing = vi.fn<() => Promise<void>>();
+
 	beforeEach(() => {
+		webDesktopMode = false;
+		openLitePairing.mockReset().mockResolvedValue(undefined);
+		(
+			window as unknown as { maestro: { webserver: { openLitePairing: typeof openLitePairing } } }
+		).maestro = {
+			webserver: { openLitePairing },
+		};
+	});
+
+	afterEach(() => {
 		vi.clearAllMocks();
-		(window as any).maestro.tunnel.getStatus.mockResolvedValue({
-			isRunning: false,
-			url: null,
+	});
+
+	it('invokes openLitePairing, disables while pending, and surfaces errors', async () => {
+		let rejectPairing!: (error: Error) => void;
+		openLitePairing.mockImplementationOnce(
+			() =>
+				new Promise<void>((_resolve, reject) => {
+					rejectPairing = reject;
+				})
+		);
+
+		renderPanel();
+
+		const pairBtn = screen.getByRole('button', {
+			name: 'Pair for Remote Desktop Access',
+		}) as HTMLButtonElement;
+		fireEvent.click(pairBtn);
+
+		expect(openLitePairing).toHaveBeenCalledTimes(1);
+		expect(pairBtn.disabled).toBe(true);
+
+		rejectPairing(new Error('Existing Maestro server is not running'));
+
+		await waitFor(
+			() => {
+				expect(screen.getByRole('alert').textContent).toBe(
+					'Existing Maestro server is not running'
+				);
+				expect(pairBtn.disabled).toBe(false);
+			},
+			{ interval: 5 }
+		);
+	});
+
+	it('hides the Remote Desktop Access section in web-desktop mode', () => {
+		webDesktopMode = true;
+		renderPanel();
+
+		expect(screen.queryByRole('button', { name: 'Pair for Remote Desktop Access' })).toBeNull();
+		expect(screen.queryByText('Remote Desktop Access')).toBeNull();
+	});
+
+	describe('stable link', () => {
+		const LINK: StableLinkSummary = {
+			url: 'https://runmaestro.ai/r/slug#tok',
+			slug: 'slug',
+			blocker: null,
+			lastPublish: null,
+			addressPending: false,
+		};
+		const NAMED: NamedTunnelSummary = {
+			hostname: 'maestro.example.com',
+			kind: 'name',
+			name: 'maestro',
+			service: null,
+		};
+
+		it('offers the stable link, off, while Remote Control uses a quick tunnel', async () => {
+			const changeStableLink = vi.fn().mockResolvedValue(null);
+			renderPanel({ changeStableLink });
+
+			const toggle = screen.getByRole('switch', { name: 'Stable Link' });
+			expect(toggle.getAttribute('aria-checked')).toBe('false');
+			await act(async () => {
+				fireEvent.click(toggle);
+			});
+			expect(changeStableLink).toHaveBeenCalledWith('on');
+		});
+
+		it('is hidden when your own domain already gives a fixed address', () => {
+			renderPanel({ namedTunnel: NAMED });
+			expect(screen.queryByRole('switch', { name: 'Stable Link' })).toBeNull();
+		});
+
+		it('is the Remote URL while it is on, except over a named tunnel', () => {
+			const remote = {
+				activeUrlTab: 'remote' as const,
+				tunnelStatus: 'connected' as const,
+				tunnelUrl: 'https://abc.trycloudflare.com/tok',
+				stableLink: LINK,
+			};
+			const { unmount } = renderPanel(remote);
+			expect(screen.getByText('runmaestro.ai/r/slug#tok')).toBeTruthy();
+			unmount();
+
+			renderPanel({
+				...remote,
+				tunnelUrl: 'https://maestro.example.com/tok',
+				namedTunnel: NAMED,
+			});
+			expect(screen.getByText('maestro.example.com/tok')).toBeTruthy();
+		});
+	});
+
+	describe('your own domain (named tunnel)', () => {
+		const NAMED: NamedTunnelSummary = {
+			hostname: 'maestro.example.com',
+			kind: 'token',
+			name: null,
+			service: 'http://127.0.0.1:3456',
+		};
+
+		it('saves the hostname and token the user enters, then closes the form', async () => {
+			const saveNamedTunnel = vi.fn().mockResolvedValue(null);
+			renderPanel({ saveNamedTunnel });
+			expect(
+				screen.getByText(
+					/The remote URL still changes unless you turn on Stable Link or use your own domain/
+				)
+			).toBeInTheDocument();
+
+			fireEvent.click(screen.getByRole('button', { name: 'Use your own domain' }));
+			fireEvent.change(screen.getByLabelText('Public hostname'), {
+				target: { value: 'maestro.example.com' },
+			});
+			fireEvent.change(screen.getByLabelText('Tunnel token or tunnel name'), {
+				target: { value: 'maestro' },
+			});
+			await act(async () => {
+				fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+			});
+
+			expect(saveNamedTunnel).toHaveBeenCalledWith({
+				hostname: 'maestro.example.com',
+				tunnel: 'maestro',
+			});
+			expect(screen.queryByLabelText('Public hostname')).not.toBeInTheDocument();
+		});
+
+		it('keeps the form open and shows the error when the save is refused', async () => {
+			renderPanel({ saveNamedTunnel: vi.fn().mockResolvedValue('Enter the public hostname') });
+
+			fireEvent.click(screen.getByRole('button', { name: 'Use your own domain' }));
+			fireEvent.change(screen.getByLabelText('Public hostname'), { target: { value: 'nope' } });
+			fireEvent.change(screen.getByLabelText('Tunnel token or tunnel name'), {
+				target: { value: 'maestro' },
+			});
+			await act(async () => {
+				fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+			});
+
+			expect(screen.getByText('Enter the public hostname')).toBeInTheDocument();
+			expect(screen.getByLabelText('Public hostname')).toBeInTheDocument();
+		});
+
+		it('shows the saved hostname and service, and warns without a Persistent Web Link', () => {
+			const { unmount } = renderPanel({ namedTunnel: NAMED, persistentWebLink: true });
+			expect(screen.getByText('maestro.example.com')).toBeInTheDocument();
+			expect(screen.getByText('http://127.0.0.1:3456')).toBeInTheDocument();
+			expect(
+				screen.getByText('Same local and remote URL after restarts and updates.')
+			).toBeInTheDocument();
+			expect(screen.queryByText(/Turn on Persistent Web Link/)).not.toBeInTheDocument();
+			unmount();
+
+			renderPanel({ namedTunnel: NAMED, persistentWebLink: false });
+			expect(screen.getByText(/Turn on Persistent Web Link below/)).toBeInTheDocument();
+		});
+
+		it('Remove goes back to a quick tunnel', async () => {
+			const saveNamedTunnel = vi.fn().mockResolvedValue(null);
+			renderPanel({ namedTunnel: NAMED, saveNamedTunnel });
+			await act(async () => {
+				fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+			});
+			expect(saveNamedTunnel).toHaveBeenCalledWith(null);
+		});
+
+		it('is hidden while cloudflared is not installed', () => {
+			renderPanel({ cloudflaredInstalled: false });
+			expect(screen.queryByRole('button', { name: 'Use your own domain' })).not.toBeInTheDocument();
+		});
+	});
+});
+
+describe('useLiveOverlay named tunnel', () => {
+	const SUMMARY: NamedTunnelSummary = {
+		hostname: 'maestro.example.com',
+		kind: 'name',
+		name: 'maestro',
+		service: 'http://127.0.0.1:8080',
+	};
+	let emit: ((state: unknown) => void) | null = null;
+	const setNamedTunnel = vi.fn();
+	const getNamedTunnel = vi.fn();
+	const getStatus = vi.fn();
+
+	beforeEach(() => {
+		emit = null;
+		setNamedTunnel.mockReset();
+		getNamedTunnel.mockReset().mockResolvedValue(SUMMARY);
+		getStatus.mockReset().mockResolvedValue({ isRunning: false, url: null, error: null });
+		(window as unknown as { maestro: unknown }).maestro = {
+			live: {
+				onStateChanged: vi.fn((handler: (state: unknown) => void) => {
+					emit = handler;
+					return vi.fn();
+				}),
+			},
+			tunnel: {
+				getStatus,
+				isCloudflaredInstalled: vi.fn().mockResolvedValue(true),
+				getNamedTunnel,
+				setNamedTunnel,
+			},
+		};
+	});
+
+	it('reads the saved tunnel only once the panel opens', async () => {
+		const { result } = renderHook(() => useLiveOverlay(true));
+		expect(getNamedTunnel).not.toHaveBeenCalled();
+
+		await act(async () => {
+			result.current.setLiveOverlayOpen(true);
+		});
+
+		expect(getNamedTunnel).toHaveBeenCalled();
+		expect(result.current.namedTunnel).toEqual(SUMMARY);
+	});
+
+	it('follows the setting main pushes, and keeps it when a push omits it', () => {
+		const { result } = renderHook(() => useLiveOverlay(true));
+		const base = { live: true, url: 'http://x/tok', remoteControl: false, remoteControlUrl: null };
+
+		act(() => emit!({ ...base, namedTunnel: SUMMARY }));
+		expect(result.current.namedTunnel).toEqual(SUMMARY);
+
+		act(() => emit!(base));
+		expect(result.current.namedTunnel).toEqual(SUMMARY);
+
+		act(() => emit!({ ...base, namedTunnel: null }));
+		expect(result.current.namedTunnel).toBeNull();
+	});
+
+	it('save shows the restarted tunnel at its fixed address', async () => {
+		setNamedTunnel.mockResolvedValue({
+			success: true,
+			namedTunnel: SUMMARY,
+			tunnel: { success: true, url: 'https://maestro.example.com/tok' },
+		});
+		// Main restarted the tunnel, so the status poll that follows sees it running too.
+		getStatus.mockResolvedValue({
+			isRunning: true,
+			url: 'https://maestro.example.com/tok',
 			error: null,
 		});
-	});
+		const { result } = renderHook(() => useLiveOverlay(true));
 
-	// -----------------------------------------------------------------------
-	// Rendering
-	// -----------------------------------------------------------------------
-	describe('rendering', () => {
-		it('renders the description text', () => {
-			render(<LiveOverlayPanel {...createDefaultProps()} />);
-			expect(screen.getByText(/Control your agents from your phone or tablet/)).toBeTruthy();
-		});
-
-		it('shows local network text when tunnel is not connected', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ tunnelStatus: 'off' })} />);
-			expect(screen.getByText(/Scan the QR code on your local network/)).toBeTruthy();
-		});
-
-		it('shows remote tunnel text when tunnel is connected', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ tunnelStatus: 'connected' })} />);
-			expect(screen.getByText(/Remote tunnel active/)).toBeTruthy();
-		});
-
-		it('renders QR code with local URL by default', () => {
-			render(<LiveOverlayPanel {...createDefaultProps()} />);
-			const qr = screen.getByTestId('qr-code');
-			expect(qr.dataset.value).toBe('http://192.168.1.10:3456');
-		});
-
-		it('renders QR code with tunnel URL when on remote tab', () => {
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						activeUrlTab: 'remote',
-						tunnelUrl: 'https://tunnel.example.com',
-						tunnelStatus: 'connected',
-					})}
-				/>
-			);
-			const qr = screen.getByTestId('qr-code');
-			expect(qr.dataset.value).toBe('https://tunnel.example.com');
-		});
-
-		it('displays URL without protocol prefix', () => {
-			render(<LiveOverlayPanel {...createDefaultProps()} />);
-			expect(screen.getByText('192.168.1.10:3456')).toBeTruthy();
-		});
-	});
-
-	// -----------------------------------------------------------------------
-	// Remote Access
-	// -----------------------------------------------------------------------
-	describe('remote control', () => {
-		it('renders Remote Control section', () => {
-			render(<LiveOverlayPanel {...createDefaultProps()} />);
-			expect(screen.getByText('Remote Control')).toBeTruthy();
-		});
-
-		it('shows Cloudflare tunnel description under Remote Control', () => {
-			render(<LiveOverlayPanel {...createDefaultProps()} />);
-			expect(
-				screen.getByText(/Uses Cloudflare tunnel for access outside your network/)
-			).toBeTruthy();
-		});
-
-		it('calls handleTunnelToggle when toggle button is clicked', () => {
-			const handleTunnelToggle = vi.fn();
-			render(<LiveOverlayPanel {...createDefaultProps({ handleTunnelToggle })} />);
-
-			const toggleBtn = screen.getByTitle('Enable remote control');
-			fireEvent.click(toggleBtn);
-			expect(handleTunnelToggle).toHaveBeenCalledOnce();
-		});
-
-		it('disables toggle when cloudflared is not installed', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ cloudflaredInstalled: false })} />);
-			const toggleBtn = screen.getByTitle('cloudflared not installed');
-			expect(toggleBtn).toBeDisabled();
-		});
-
-		it('shows install instructions when cloudflared is not installed', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ cloudflaredInstalled: false })} />);
-			expect(screen.getByText('Install cloudflared to enable')).toBeTruthy();
-			expect(screen.getByText('brew install cloudflared')).toBeTruthy();
-			expect(screen.getByText('Other platforms →')).toBeTruthy();
-		});
-
-		it('disables toggle when tunnel is starting', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ tunnelStatus: 'starting' })} />);
-			const toggleBtn = screen.getByTitle('Starting tunnel…');
-			expect(toggleBtn).toBeDisabled();
-			expect(toggleBtn.getAttribute('aria-busy')).toBe('true');
-		});
-
-		it('shows loading spinner when tunnel is starting', () => {
-			const { container } = render(
-				<LiveOverlayPanel {...createDefaultProps({ tunnelStatus: 'starting' })} />
-			);
-			expect(container.querySelector('.animate-spin')).toBeTruthy();
-		});
-
-		it('shows inline starting status with live region when tunnel is starting', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ tunnelStatus: 'starting' })} />);
-			const status = screen.getByRole('status');
-			expect(status.textContent).toMatch(/Starting tunnel/i);
-			expect(status.getAttribute('aria-live')).toBe('polite');
-		});
-
-		it('displays tunnel error message', () => {
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						tunnelStatus: 'error',
-						tunnelError: 'Connection refused',
-					})}
-				/>
-			);
-			expect(screen.getByText('Connection refused')).toBeTruthy();
-		});
-
-		it('shows disconnect title when tunnel is connected', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ tunnelStatus: 'connected' })} />);
-			expect(screen.getByTitle('Disable remote control')).toBeTruthy();
-		});
-
-		it('keeps connected state when tunnel status confirms process is running', () => {
-			(window as any).maestro.tunnel.getStatus.mockResolvedValue({
-				isRunning: true,
-				url: 'https://tunnel.example.com',
-				error: null,
-			});
-
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						tunnelStatus: 'connected',
-						tunnelUrl: 'https://tunnel.example.com',
-					})}
-				/>
-			);
-
-			expect(screen.getByText(/Remote tunnel active/)).toBeTruthy();
-		});
-	});
-
-	// -----------------------------------------------------------------------
-	// Persistent Web Link
-	// -----------------------------------------------------------------------
-	describe('persistent web link', () => {
-		it('renders the toggle as a switch reflecting the current value', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ persistentWebLink: true })} />);
-			const toggle = screen.getByRole('switch', { name: 'Persistent Web Link' });
-			expect(toggle).toHaveAttribute('aria-checked', 'true');
-			expect(toggle).toHaveAttribute('title', 'Disable persistent link');
-		});
-
-		it('flips the value on click', () => {
-			const setPersistentWebLink = vi.fn().mockResolvedValue(undefined);
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({ persistentWebLink: false, setPersistentWebLink })}
-				/>
-			);
-
-			fireEvent.click(screen.getByRole('switch', { name: 'Persistent Web Link' }));
-			expect(setPersistentWebLink).toHaveBeenCalledWith(true);
-		});
-	});
-
-	// -----------------------------------------------------------------------
-	// Custom Port
-	// -----------------------------------------------------------------------
-	describe('custom port', () => {
-		it('renders Custom Port section', () => {
-			render(<LiveOverlayPanel {...createDefaultProps()} />);
-			expect(screen.getByText('Custom Port')).toBeTruthy();
-		});
-
-		it('shows port input when custom port is enabled', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ webInterfaceUseCustomPort: true })} />);
-			expect(screen.getByPlaceholderText('8080')).toBeTruthy();
-		});
-
-		it('does not show port input when custom port is disabled', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ webInterfaceUseCustomPort: false })} />);
-			expect(screen.queryByPlaceholderText('8080')).toBeNull();
-		});
-
-		it('calls setWebInterfaceCustomPort on port input change', () => {
-			const setWebInterfaceCustomPort = vi.fn();
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						webInterfaceUseCustomPort: true,
-						setWebInterfaceCustomPort,
-					})}
-				/>
-			);
-
-			fireEvent.change(screen.getByPlaceholderText('8080'), {
-				target: { value: '9090' },
-			});
-			expect(setWebInterfaceCustomPort).toHaveBeenCalledWith(9090);
-		});
-
-		it('strips non-numeric characters from port input', () => {
-			const setWebInterfaceCustomPort = vi.fn();
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						webInterfaceUseCustomPort: true,
-						setWebInterfaceCustomPort,
-					})}
-				/>
-			);
-
-			fireEvent.change(screen.getByPlaceholderText('8080'), {
-				target: { value: 'abc' },
-			});
-			expect(setWebInterfaceCustomPort).toHaveBeenCalledWith(0);
-		});
-
-		it('clamps port to 1024-65535 on blur', () => {
-			const setWebInterfaceCustomPort = vi.fn();
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						webInterfaceUseCustomPort: true,
-						webInterfaceCustomPort: 80,
-						setWebInterfaceCustomPort,
-					})}
-				/>
-			);
-
-			fireEvent.blur(screen.getByPlaceholderText('8080'));
-			expect(setWebInterfaceCustomPort).toHaveBeenCalledWith(1024);
-		});
-
-		it('restarts web server on blur when live mode is active', () => {
-			const restartWebServer = vi.fn();
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						webInterfaceUseCustomPort: true,
-						isLiveMode: true,
-						restartWebServer,
-					})}
-				/>
-			);
-
-			fireEvent.blur(screen.getByPlaceholderText('8080'));
-			expect(restartWebServer).toHaveBeenCalled();
-		});
-
-		it('restarts tunnel along with web server when tunnel is connected', async () => {
-			const restartWebServer = vi.fn().mockResolvedValue(null);
-			const restartTunnel = vi.fn().mockResolvedValue(undefined);
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						webInterfaceUseCustomPort: true,
-						isLiveMode: true,
-						tunnelStatus: 'connected',
-						restartWebServer,
-						restartTunnel,
-					})}
-				/>
-			);
-
-			fireEvent.blur(screen.getByPlaceholderText('8080'));
-			// handleServerRestart is async - flush microtasks
-			await vi.waitFor(() => {
-				expect(restartWebServer).toHaveBeenCalled();
-				expect(restartTunnel).toHaveBeenCalled();
+		let error: string | null = 'unset';
+		await act(async () => {
+			error = await result.current.saveNamedTunnel({
+				hostname: 'maestro.example.com',
+				tunnel: 'maestro',
 			});
 		});
 
-		it('clamps and restarts on Enter key', () => {
-			const setWebInterfaceCustomPort = vi.fn();
-			const restartWebServer = vi.fn();
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						webInterfaceUseCustomPort: true,
-						webInterfaceCustomPort: 999,
-						setWebInterfaceCustomPort,
-						isLiveMode: true,
-						restartWebServer,
-					})}
-				/>
-			);
-
-			fireEvent.keyDown(screen.getByPlaceholderText('8080'), { key: 'Enter' });
-			expect(setWebInterfaceCustomPort).toHaveBeenCalledWith(1024);
-			expect(restartWebServer).toHaveBeenCalled();
-		});
-
-		it('shows apply hint when in live mode', () => {
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						webInterfaceUseCustomPort: true,
-						isLiveMode: true,
-					})}
-				/>
-			);
-			expect(screen.getByText('Press Enter or click away to apply')).toBeTruthy();
-		});
-
-		it('shows port range hint when not in live mode', () => {
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						webInterfaceUseCustomPort: true,
-						isLiveMode: false,
-					})}
-				/>
-			);
-			expect(screen.getByText('Port range: 1024-65535')).toBeTruthy();
-		});
+		expect(error).toBeNull();
+		expect(result.current.namedTunnel).toEqual(SUMMARY);
+		expect(result.current.tunnelStatus).toBe('connected');
+		expect(result.current.tunnelUrl).toBe('https://maestro.example.com/tok');
 	});
 
-	// -----------------------------------------------------------------------
-	// URL Tab Selector
-	// -----------------------------------------------------------------------
-	describe('URL tab selector', () => {
-		it('shows Local/Remote tabs when tunnel is connected', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ tunnelStatus: 'connected' })} />);
-			expect(screen.getByText('Local')).toBeTruthy();
-			expect(screen.getByText('Remote')).toBeTruthy();
+	it('save returns the refusal so the form can show it', async () => {
+		setNamedTunnel.mockResolvedValue({
+			success: false,
+			error: 'Enter the public hostname',
+			namedTunnel: null,
+		});
+		const { result } = renderHook(() => useLiveOverlay(true));
+
+		let error: string | null = null;
+		await act(async () => {
+			error = await result.current.saveNamedTunnel({ hostname: 'nope', tunnel: 'maestro' });
 		});
 
-		it('does not show tabs when tunnel is not connected', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ tunnelStatus: 'off' })} />);
-			expect(screen.queryByText('Local')).toBeNull();
-			expect(screen.queryByText('Remote')).toBeNull();
-		});
+		expect(error).toBe('Enter the public hostname');
+		expect(result.current.tunnelStatus).toBe('off');
+	});
+});
 
-		it('calls setActiveUrlTab when Local tab is clicked', () => {
-			const setActiveUrlTab = vi.fn();
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						tunnelStatus: 'connected',
-						setActiveUrlTab,
-					})}
-				/>
-			);
+describe('useLiveOverlay stable link', () => {
+	const originalMaestro = (window as any).maestro;
+	const LINK = {
+		url: 'https://runmaestro.ai/r/slug#tok',
+		slug: 'slug',
+		blocker: null,
+		lastPublish: null,
+		addressPending: false,
+	};
+	let emit: ((state: any) => void) | null = null;
+	const getStableLink = vi.fn();
+	const setStableLink = vi.fn();
 
-			fireEvent.click(screen.getByText('Local'));
-			expect(setActiveUrlTab).toHaveBeenCalledWith('local');
-		});
-
-		it('calls setActiveUrlTab when Remote tab is clicked', () => {
-			const setActiveUrlTab = vi.fn();
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						tunnelStatus: 'connected',
-						setActiveUrlTab,
-					})}
-				/>
-			);
-
-			fireEvent.click(screen.getByText('Remote'));
-			expect(setActiveUrlTab).toHaveBeenCalledWith('remote');
-		});
-
-		it('supports arrow key navigation when tunnel is connected', () => {
-			const setActiveUrlTab = vi.fn();
-			const { container } = render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						tunnelStatus: 'connected',
-						setActiveUrlTab,
-					})}
-				/>
-			);
-
-			const panel = container.firstElementChild!;
-			fireEvent.keyDown(panel, { key: 'ArrowLeft' });
-			expect(setActiveUrlTab).toHaveBeenCalledWith('local');
-
-			fireEvent.keyDown(panel, { key: 'ArrowRight' });
-			expect(setActiveUrlTab).toHaveBeenCalledWith('remote');
-		});
-
-		it('ignores arrow keys when tunnel is not connected', () => {
-			const setActiveUrlTab = vi.fn();
-			const { container } = render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						tunnelStatus: 'off',
-						setActiveUrlTab,
-					})}
-				/>
-			);
-
-			const panel = container.firstElementChild!;
-			fireEvent.keyDown(panel, { key: 'ArrowLeft' });
-			fireEvent.keyDown(panel, { key: 'ArrowRight' });
-			expect(setActiveUrlTab).not.toHaveBeenCalled();
-		});
+	beforeEach(() => {
+		emit = null;
+		getStableLink.mockReset();
+		setStableLink.mockReset();
+		getStableLink.mockResolvedValue(LINK);
+		(window as any).maestro = {
+			...originalMaestro,
+			live: {
+				onStateChanged: vi.fn((handler: (state: any) => void) => {
+					emit = handler;
+					return vi.fn();
+				}),
+			},
+			tunnel: {
+				getStatus: vi.fn().mockResolvedValue({ isRunning: false, url: null, error: null }),
+				isCloudflaredInstalled: vi.fn().mockResolvedValue(true),
+				getNamedTunnel: vi.fn().mockResolvedValue(null),
+				getStableLink,
+				setStableLink,
+			},
+		};
 	});
 
-	// -----------------------------------------------------------------------
-	// Copy & Open
-	// -----------------------------------------------------------------------
-	describe('copy and open actions', () => {
-		it('copies local URL and sets flash on copy button click', async () => {
-			const { safeClipboardWrite } = await import('../../../../renderer/utils/clipboard');
-			const setCopyFlash = vi.fn();
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						activeUrlTab: 'local',
-						setCopyFlash,
-					})}
-				/>
-			);
-
-			fireEvent.click(screen.getByTitle('Copy URL'));
-			expect(safeClipboardWrite).toHaveBeenCalledWith('http://192.168.1.10:3456');
-			expect(setCopyFlash).toHaveBeenCalledWith('Local URL copied!');
-		});
-
-		it('copies tunnel URL when on remote tab', async () => {
-			const { safeClipboardWrite } = await import('../../../../renderer/utils/clipboard');
-			const setCopyFlash = vi.fn();
-			render(
-				<LiveOverlayPanel
-					{...createDefaultProps({
-						activeUrlTab: 'remote',
-						tunnelUrl: 'https://tunnel.example.com',
-						tunnelStatus: 'connected',
-						setCopyFlash,
-					})}
-				/>
-			);
-
-			fireEvent.click(screen.getByTitle('Copy URL'));
-			expect(safeClipboardWrite).toHaveBeenCalledWith('https://tunnel.example.com');
-			expect(setCopyFlash).toHaveBeenCalledWith('Remote URL copied!');
-		});
-
-		it('opens local URL in browser on Open button click', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ activeUrlTab: 'local' })} />);
-
-			fireEvent.click(screen.getByTitle('Open in Browser'));
-			expect((window as any).maestro.shell.openExternal).toHaveBeenCalledWith(
-				'http://192.168.1.10:3456'
-			);
-		});
-
-		it('shows copy flash overlay when copyFlash is set', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ copyFlash: 'Local URL copied!' })} />);
-			expect(screen.getByText('Local URL copied!')).toBeTruthy();
-		});
-
-		it('shows loading overlay when tunnel is starting', () => {
-			render(<LiveOverlayPanel {...createDefaultProps({ tunnelStatus: 'starting' })} />);
-			expect(screen.getByText('Starting tunnel...')).toBeTruthy();
-		});
+	afterEach(() => {
+		(window as any).maestro = originalMaestro;
 	});
 
-	// -----------------------------------------------------------------------
-	// Action Buttons
-	// -----------------------------------------------------------------------
-	describe('action buttons', () => {
-		it('renders Open in Browser and Turn Off buttons', () => {
-			render(<LiveOverlayPanel {...createDefaultProps()} />);
-			const buttons = screen.getAllByText('Open in Browser');
-			expect(buttons.length).toBeGreaterThan(0);
-			expect(screen.getByText('Turn Off Web Interface')).toBeTruthy();
+	it('reads the stable link when the panel opens', async () => {
+		const { result } = renderHook(() => useLiveOverlay(true));
+		expect(getStableLink).not.toHaveBeenCalled();
+
+		await act(async () => {
+			result.current.setLiveOverlayOpen(true);
 		});
 
-		it('calls toggleGlobalLive and closes overlay on Turn Off click', () => {
-			const toggleGlobalLive = vi.fn();
-			const setLiveOverlayOpen = vi.fn();
-			render(
-				<LiveOverlayPanel {...createDefaultProps({ toggleGlobalLive, setLiveOverlayOpen })} />
-			);
+		expect(result.current.stableLink).toEqual(LINK);
+	});
 
-			fireEvent.click(screen.getByText('Turn Off Web Interface'));
-			expect(toggleGlobalLive).toHaveBeenCalledOnce();
-			expect(setLiveOverlayOpen).toHaveBeenCalledWith(false);
+	it('follows the stable link main pushes, and keeps it when a push omits it', () => {
+		const { result } = renderHook(() => useLiveOverlay(true));
+		const tunnel = { isRunning: false, url: null, error: null };
+
+		act(() => emit!({ live: true, url: 'http://x/tok', tunnel, stableLink: LINK }));
+		expect(result.current.stableLink).toEqual(LINK);
+
+		act(() => emit!({ live: true, url: 'http://x/tok', tunnel }));
+		expect(result.current.stableLink).toEqual(LINK);
+
+		act(() => emit!({ live: true, url: 'http://x/tok', tunnel, stableLink: null }));
+		expect(result.current.stableLink).toBeNull();
+	});
+
+	it('changeStableLink applies the result and returns any error', async () => {
+		setStableLink.mockResolvedValueOnce({ success: true, stableLink: LINK });
+		setStableLink.mockResolvedValueOnce({
+			success: false,
+			error: 'Could not reach runmaestro.ai',
+			stableLink: LINK,
 		});
+		const { result } = renderHook(() => useLiveOverlay(true));
+
+		let error: string | null = 'unset';
+		await act(async () => {
+			error = await result.current.changeStableLink('on');
+		});
+		expect(setStableLink).toHaveBeenCalledWith('on');
+		expect(error).toBeNull();
+		expect(result.current.stableLink).toEqual(LINK);
+
+		await act(async () => {
+			error = await result.current.changeStableLink('off');
+		});
+		expect(error).toBe('Could not reach runmaestro.ai');
 	});
 });

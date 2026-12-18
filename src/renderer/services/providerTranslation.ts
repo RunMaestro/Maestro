@@ -5,6 +5,7 @@ import {
 import { notifyToast } from '../stores/notificationStore';
 import { probeSessionAiProcesses } from './process';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
+import { isWebDesktop } from '../utils/runtimeContext';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { limitationsNeedingAcceptance } from '../../shared/maestro-lib/translation/limitations';
 import {
@@ -13,40 +14,78 @@ import {
 	translationSessionTabs,
 	migrationHoldsTurns,
 } from '../../shared/maestro-lib/translation/session';
-import { switchAgentProvider } from '../../shared/maestro-lib/agents/providerSwap';
+import {
+	resolveTabProvider,
+	switchAgentProvider,
+} from '../../shared/maestro-lib/agents/providerSwap';
 import type {
 	TranslationReport,
 	TranslationRequest,
 } from '../../shared/maestro-lib/translation/types';
-import type { Session, ToolType } from '../types';
+import type { QueuedTranslationHold, Session, ToolType } from '../types';
+import { releaseTranslationHolds } from '../utils/executionQueue';
+import { prepareSessionForPersistence } from '../hooks/utils/useDebouncedPersistence';
+import { flushSessionPersistenceNow, hasSessionPersistenceFlush } from './sessionPersistenceFlush';
 
-const pending = new Map<string, Promise<TranslationReport>>();
+/** One deferred migration per agent (it holds the agent's one `providerMigration`), and its tab. */
+const pending = new Map<string, { tabId?: string; completion: Promise<TranslationReport> }>();
 
-async function waitForSourceIdle(agentId: string): Promise<void> {
+/**
+ * Wait until the source turn a deferred migration waits on has ended.
+ *
+ * A migration of one tab waits on that tab alone: its state and its own process. Waiting on every
+ * tab never ended on a busy agent (some tab is nearly always mid-turn), so the migration held
+ * that tab's messages for good. A migration of the whole agent waits on every tab and its Auto Run.
+ */
+async function waitForSourceIdle(agentId: string, tabId?: string): Promise<void> {
 	for (;;) {
 		const session = useSessionStore.getState().sessions.find((s) => s.id === agentId);
 		if (!session) throw new Error('Agent removed while provider migration was deferred');
-		const localBusy =
-			[...session.aiTabs, ...(session.orphanedThinkingTabs ?? [])].some(
-				(tab) => tab.state === 'busy'
-			) ||
-			session.state === 'busy' ||
-			session.state === 'connecting';
-		const active = await window.maestro.process.getActiveProcesses({
-			includeChildProcesses: false,
-		});
-		const managedBusy = active.some(
-			(p) =>
-				p.sessionId === `${agentId}-ai` ||
-				p.sessionId.startsWith(`${agentId}-ai-`) ||
-				p.sessionId.startsWith(`${agentId}-batch-`)
-		);
-		if (!localBusy && !managedBusy) return;
+		const tabs = [...session.aiTabs, ...(session.orphanedThinkingTabs ?? [])];
+		if (tabId) {
+			const tab = tabs.find((candidate) => candidate.id === tabId);
+			if (tab?.state !== 'busy' && !(await probeSessionAiProcesses(agentId, tabId)).targetTabActive)
+				return;
+		} else {
+			const localBusy =
+				tabs.some((tab) => tab.state === 'busy') ||
+				session.state === 'busy' ||
+				session.state === 'connecting';
+			const active = await window.maestro.process.getActiveProcesses({
+				includeChildProcesses: false,
+			});
+			const managedBusy = active.some(
+				(p) =>
+					p.sessionId === `${agentId}-ai` ||
+					p.sessionId.startsWith(`${agentId}-ai-`) ||
+					p.sessionId.startsWith(`${agentId}-batch-`)
+			);
+			if (!localBusy && !managedBusy) return;
+		}
 		await new Promise<void>((resolve) => setTimeout(resolve, 500));
 	}
 }
 
-/** Inventory retains native ownership of closed tabs without persisting their private transcript twice. */
+/** Run a deferred migration to its end, recorded as the agent's one pending migration. */
+function trackDeferred(
+	request: TranslationRequest,
+	acceptedLimitationCodes: string[]
+): Promise<TranslationReport> {
+	const completion = finishDeferred(request, acceptedLimitationCodes);
+	pending.set(request.agentId, { tabId: request.tabId, completion });
+	return completion;
+}
+
+/**
+ * Inventory retains native ownership of closed tabs without persisting their private transcript twice.
+ *
+ * Main plans from the stored agent, so the inventory must be on disk before it is asked. It goes
+ * through the tracked persistence (`flushSessionPersistenceNow`), never a raw `sessions.setMany`:
+ * a send calls this while its dispatch has the tab marked busy and the message out of the queue.
+ * A raw write put that runtime state on disk behind the persistence baseline, and the release
+ * that followed a held send then read as "unchanged" in the three-way merge: the stored agent
+ * kept the tab busy with an empty queue, and the held message was gone from disk.
+ */
 async function snapshotAgent(agentId: string): Promise<void> {
 	const session = useSessionStore.getState().sessions.find((s) => s.id === agentId);
 	if (!session) throw new Error('Agent not found');
@@ -57,27 +96,48 @@ async function snapshotAgent(agentId: string): Promise<void> {
 		pendingTranslation: tab.pendingTranslation,
 	}));
 	updateSessionWith(agentId, (s) => ({ ...s, providerTranslationTabInventory: inventory }));
-	await window.maestro.sessions.setMany(
-		[
-			{
-				...session,
-				aiTabs: session.aiTabs.map((tab) => ({ ...tab, translatingFrom: undefined })),
-				orphanedThinkingTabs: session.orphanedThinkingTabs?.map((tab) => ({
-					...tab,
-					translatingFrom: undefined,
-				})),
-				providerTranslationTabInventory: inventory,
-			} as any,
-		],
-		[]
-	);
+	const sessions = useSessionStore.getState().sessions;
+	if (hasSessionPersistenceFlush()) {
+		await flushSessionPersistenceNow(sessions);
+		return;
+	}
+	// No App persistence yet (startup, headless): write the persisted form, runtime state stripped.
+	const current = sessions.find((s) => s.id === agentId);
+	if (current) await window.maestro.sessions.setMany([prepareSessionForPersistence(current)], []);
+}
+
+/** The hold a refused send leaves on its message, or none (`QueuedItem.translationHold`). */
+export function translationHoldOf(
+	error: unknown,
+	provider: ToolType
+): QueuedTranslationHold | undefined {
+	return error instanceof TranslationSendHeldError && !error.deferred
+		? { provider, reason: error.message }
+		: undefined;
+}
+
+/**
+ * The provider a review of one tab's translation targets: the provider its held message runs
+ * on, or else the tab's own. Edit Agent's review and `maestro-cli tab translate` both ask it.
+ */
+export function translationReviewDestination(session: Session, tabId: string): ToolType {
+	const held = session.executionQueue?.find(
+		(item) => item.tabId === tabId && item.translationHold
+	)?.translationHold;
+	if (held) return held.provider;
+	const [tab] = translationSessionTabs(session, tabId);
+	return resolveTabProvider(tab, session) as ToolType;
 }
 
 async function applyReport(agentId: string, report: TranslationReport): Promise<void> {
 	if (!report.success || report.result?.state !== 'committed' || !report.plan) return;
 	const result = report.result;
 	// The host resolves the destination account, config and binding. Never infer them in the renderer.
-	const stored = (await window.maestro.sessions.getAll()).find((s: any) => s.id === agentId) as any;
+	// On web-desktop/Lite, use getBootstrap() so we don't download full multi-MB transcripts just to read metadata.
+	const allStored = isWebDesktop()
+		? await window.maestro.sessions.getBootstrap()
+		: await window.maestro.sessions.getAll();
+	const stored = allStored.find((s: any) => s.id === agentId) as any;
 	updateSessionWith(agentId, (s) => {
 		// The lifecycle push can reach this renderer before the IPC reply.
 		const committed = commitTranslationSession(
@@ -91,8 +151,19 @@ async function applyReport(agentId: string, report: TranslationReport): Promise<
 			report.plan!.deferredTabs
 		);
 		const updated = recordTranslationCommit(committed, report);
+		// The review was the go-ahead for the messages this translation held.
+		const translatedTabs = new Set([
+			...(report.plan!.tabId ? [report.plan!.tabId] : []),
+			...report.plan!.tabs.map((tab) => tab.tabId),
+			...result.mappings.map((mapping) => mapping.tabId),
+		]);
 		return {
 			...updated,
+			executionQueue: releaseTranslationHolds(
+				updated.executionQueue ?? [],
+				translatedTabs,
+				report.plan!.destination.provider as ToolType
+			),
 			customEnvVars: stored?.customEnvVars,
 			providerOverrides: stored?.providerOverrides ?? updated.providerOverrides,
 			providerTranslationTabInventory: stored?.providerTranslationTabInventory,
@@ -107,7 +178,7 @@ async function finishDeferred(
 	acceptedLimitationCodes: string[]
 ): Promise<TranslationReport> {
 	try {
-		await waitForSourceIdle(request.agentId);
+		await waitForSourceIdle(request.agentId, request.tabId);
 		// Allow the final exit/session-id updates in the current event task to settle.
 		await new Promise<void>((resolve) => setTimeout(resolve, 0));
 		await snapshotAgent(request.agentId);
@@ -163,10 +234,21 @@ export async function requestProviderTranslation(
 	request: TranslationRequest,
 	options: { waitForDeferred?: boolean; deferAutomatically?: boolean } = {}
 ): Promise<TranslationReport> {
-	if (request.action === 'apply' && pending.has(request.agentId))
-		return options.waitForDeferred
-			? pending.get(request.agentId)!
-			: { success: false, error: 'Provider migration is already deferred for this agent' };
+	const deferred = pending.get(request.agentId);
+	if (request.action === 'apply' && deferred) {
+		// Another tab's migration is not this request's to wait on: name it instead of a bare refusal.
+		const otherTab =
+			deferred.tabId && request.tabId && deferred.tabId !== request.tabId
+				? deferred.tabId
+				: undefined;
+		if (options.waitForDeferred && !otherTab) return deferred.completion;
+		return {
+			success: false,
+			error: otherTab
+				? `Tab ${otherTab} is translating its context once its own turn finishes. Translate this tab after it settles.`
+				: 'Provider migration is already deferred for this agent',
+		};
+	}
 	try {
 		if (request.action === 'plan' || request.action === 'apply')
 			await snapshotAgent(request.agentId);
@@ -197,8 +279,7 @@ export async function requestProviderTranslation(
 					acceptedLimitationCodes,
 				},
 			}));
-			const completion = finishDeferred(request, acceptedLimitationCodes);
-			pending.set(request.agentId, completion);
+			const completion = trackDeferred(request, acceptedLimitationCodes);
 			if (options.waitForDeferred) return completion;
 		}
 		return report;
@@ -234,6 +315,12 @@ export function switchProviderWithoutConversion(agentId: string, destination: To
 	return notices;
 }
 
+/** Tell the user what a plain provider switch cleared, one toast per line it returned. */
+export function notifyProviderSwitchNotices(notices: string[]): void {
+	for (const message of notices)
+		notifyToast({ color: 'yellow', title: 'Setting not kept on the new provider', message });
+}
+
 /** Persisted deferrals survive reload; newly discovered warnings still require review. */
 export function resumeDeferredProviderTranslations(sessions: Session[]): void {
 	for (const session of sessions) {
@@ -249,7 +336,7 @@ export function resumeDeferredProviderTranslations(sessions: Session[]): void {
 			projectResourcesIntoRepo: state.projectResourcesIntoRepo,
 		};
 		// Legacy code/artifact keys cannot prove acceptance of the completed source's exact warning.
-		pending.set(session.id, finishDeferred(request, state.acceptedLimitationCodes ?? []));
+		void trackDeferred(request, state.acceptedLimitationCodes ?? []);
 	}
 }
 
@@ -270,10 +357,11 @@ export async function prepareProviderTranslationForSend(
 		return await prepareTabForSend(tabId, provider, {
 			getSession,
 			translate: (request) => requestProviderTranslation(request, { deferAutomatically: false }),
+			// The source turn is this tab's: another tab's turn never touches its transcript.
 			isBusy: async () => {
 				const probe = await probeSessionAiProcesses(agentId, tabId);
 				if (probe.probeFailed) throw new Error('Cannot verify the source turn has finished');
-				return probe.anyActive;
+				return probe.targetTabActive;
 			},
 			onProgress: (source) =>
 				updateSessionWith(agentId, (s) => ({

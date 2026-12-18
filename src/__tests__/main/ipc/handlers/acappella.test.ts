@@ -62,6 +62,16 @@ vi.mock('../../../../main/acappella/audio-host-window', async (importOriginal) =
 		isAcappellaAudioHostContents: vi.fn(() => audioHost.isHostContents),
 	};
 });
+vi.mock('../../../../main/acappella/permissions/mic-permission', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../../main/acappella/permissions/mic-permission')>();
+	return {
+		...actual,
+		requestMicPermission: vi.fn((...args: Parameters<typeof actual.requestMicPermission>) =>
+			actual.requestMicPermission(...args)
+		),
+	};
+});
 /**
  * The core dictation service is not under test here; what is, is that these
  * handlers hand it a microphone. The registration is captured so a test can
@@ -93,6 +103,134 @@ vi.mock('../../../../main/local-models/spoken-notices', () => ({
 	}),
 	cancelSpokenNotices: notices.cancelSpokenNotices,
 }));
+const teardownProbe = vi.hoisted(() => ({
+	record: null as ((step: string) => void) | null,
+	wakeTestActive: false,
+}));
+
+vi.mock('../../../../main/acappella/hotkeys', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../../main/acappella/hotkeys')>();
+	return {
+		...actual,
+		installVoiceHotkeys: vi.fn((...args: Parameters<typeof actual.installVoiceHotkeys>) => {
+			const inst = actual.installVoiceHotkeys(...args);
+			const origDispose = inst.dispose.bind(inst);
+			inst.dispose = () => {
+				teardownProbe.record?.('voiceHotkeys.dispose');
+				return origDispose();
+			};
+			return inst;
+		}),
+	};
+});
+
+vi.mock('../../../../main/acappella', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../../main/acappella')>();
+	return {
+		...actual,
+		disposeACappellaTransport: vi.fn(() => {
+			teardownProbe.record?.('disposeACappellaTransport');
+			return actual.disposeACappellaTransport();
+		}),
+		createVoiceAudioBridge: vi.fn((...args: Parameters<typeof actual.createVoiceAudioBridge>) => {
+			const bridge = actual.createVoiceAudioBridge(...args);
+			const origDispose = bridge.dispose.bind(bridge);
+			bridge.dispose = () => {
+				teardownProbe.record?.('audioBridge.dispose');
+				return origDispose();
+			};
+			return bridge;
+		}),
+	};
+});
+
+vi.mock('../../../../main/acappella/wake/wake-enrollment-service', async (importOriginal) => {
+	const actual =
+		await importOriginal<
+			typeof import('../../../../main/acappella/wake/wake-enrollment-service')
+		>();
+	return {
+		...actual,
+		registerWakeEnrollmentService: vi.fn(
+			(...args: Parameters<typeof actual.registerWakeEnrollmentService>) => {
+				const release = actual.registerWakeEnrollmentService(...args);
+				return () => {
+					teardownProbe.record?.('releaseWakeEnrollment');
+					return release();
+				};
+			}
+		),
+	};
+});
+
+vi.mock('../../../../main/acappella/voice-control-service', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../../main/acappella/voice-control-service')>();
+	return {
+		...actual,
+		registerVoiceControlService: vi.fn(
+			(...args: Parameters<typeof actual.registerVoiceControlService>) => {
+				const release = actual.registerVoiceControlService(...args);
+				return () => {
+					teardownProbe.record?.('releaseVoiceControl');
+					return release();
+				};
+			}
+		),
+	};
+});
+
+vi.mock('../../../../main/ipc/handlers/acappella-models', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../../main/ipc/handlers/acappella-models')>();
+	return {
+		...actual,
+		readVoiceReadiness: vi.fn(async (...args: Parameters<typeof actual.readVoiceReadiness>) => {
+			if (teardownProbe.wakeTestActive) {
+				return {
+					slots: [{ slot: 'wake-word', satisfied: true }],
+					canRunHandsFree: true,
+				} as Awaited<ReturnType<typeof actual.readVoiceReadiness>>;
+			}
+			return actual.readVoiceReadiness(...args);
+		}),
+	};
+});
+
+vi.mock('../../../../main/acappella/wake/wake-detector', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../../main/acappella/wake/wake-detector')>();
+	return {
+		...actual,
+		createWakeDetector: vi.fn((...args: Parameters<typeof actual.createWakeDetector>) => {
+			if (teardownProbe.wakeTestActive) {
+				let armed = false;
+				return {
+					get isArmed() {
+						return armed;
+					},
+					start: vi.fn(async () => {
+						armed = true;
+					}),
+					stop: vi.fn(async () => {
+						armed = false;
+						teardownProbe.record?.('wakeTestDetector.stop');
+					}),
+					pushAudio: vi.fn(),
+					getStats: () => ({
+						framesReceived: 0,
+						peakLevel: 0,
+						hopsScored: 0,
+						detections: 0,
+						peakScore: 0,
+					}),
+				} as unknown as ReturnType<typeof actual.createWakeDetector>;
+			}
+			return actual.createWakeDetector(...args);
+		}),
+	};
+});
+
 /**
  * The voice a notice speaks with is the operating system's, which is a child
  * process. Here it is one second of silence, so a test can follow the audio
@@ -104,6 +242,15 @@ vi.mock('../../../../main/acappella/providers/provider-registry', async (importO
 		await importOriginal<typeof import('../../../../main/acappella/providers/provider-registry')>();
 	return {
 		...actual,
+		resolveVoicePipeline: vi.fn((...args: Parameters<typeof actual.resolveVoicePipeline>) => {
+			const res = actual.resolveVoicePipeline(...args);
+			const origDispose = res.pipeline.dispose.bind(res.pipeline);
+			res.pipeline.dispose = async () => {
+				teardownProbe.record?.('activePipeline.dispose');
+				return origDispose();
+			};
+			return res;
+		}),
 		createNoticeTtsProvider: vi.fn((voiceSettings: { tts?: string }) => {
 			const id = actual.noticeTtsProviderId(voiceSettings);
 			noticeVoice.ids.push(id);
@@ -112,6 +259,9 @@ vi.mock('../../../../main/acappella/providers/provider-registry', async (importO
 				label: 'Notice voice',
 				tier: 'local',
 				cancel: vi.fn(),
+				dispose: vi.fn(async () => {
+					teardownProbe.record?.('noticeTts.dispose');
+				}),
 				async *speak(text: string, options: { utteranceId: string }) {
 					yield {
 						utteranceId: options.utteranceId,
@@ -135,6 +285,9 @@ vi.mock('../../../../main/utils/safe-send', () => ({
 }));
 vi.mock('../../../../main/web-server/callbacks/remoteRequest', () => ({
 	requestFromRenderer: vi.fn(),
+	// The voice Operator binds its window bridge when the handlers wire up; no
+	// test here drives an Operator action through it.
+	createRendererBridge: vi.fn(() => ({ request: vi.fn(), send: vi.fn() })),
 }));
 vi.mock('../../../../main/stores/getters', () => ({
 	getSessionsStore: vi.fn(),
@@ -155,6 +308,15 @@ import {
 	type VoiceStartSessionResult,
 	type WakeTestStartResult,
 } from '../../../../main/ipc/handlers/acappella';
+import {
+	closeAcappellaAudioHostWindow,
+	ensureAcappellaAudioHostWindow,
+} from '../../../../main/acappella/audio-host-window';
+import { installVoiceHotkeys } from '../../../../main/acappella/hotkeys';
+import { requestMicPermission } from '../../../../main/acappella/permissions/mic-permission';
+import type { MicPermission } from '../../../../shared/acappella/protocol';
+import { HandsFreeListener } from '../../../../main/acappella/wake/hands-free';
+import { WakeEnrollmentService } from '../../../../main/acappella/wake/wake-enrollment-service';
 import { setWakeEnrollmentRoot } from '../../../../main/acappella/wake/wake-enrollment-store';
 import type {
 	WakeEnrollmentEvent,
@@ -179,7 +341,7 @@ import type { RosterAgent, VoiceEvent } from '../../../../shared/acappella/proto
 import type { QuickChatVoiceHost } from '../../../../main/acappella/dispatch/quick-chat-dispatch';
 import { runVoiceControlRequest } from '../../../../main/acappella/voice-control-service';
 import { EMPTY_QUICK_CHAT_SNAPSHOT, type QuickChatStatus } from '../../../../shared/quickChat';
-import type { DictationMicrophone } from '../../../../main/local-models/dictation';
+import type { DictationMicrophone } from '../../../../shared/local-models/dictation';
 import type { NoticeSpeaker } from '../../../../main/local-models/spoken-notices';
 import type { VoiceSessionSnapshot } from '../../../../main/acappella';
 import type { StoredSession } from '../../../../main/stores/types';
@@ -333,6 +495,7 @@ describe('A Cappella IPC handlers - registration', () => {
 				'acappella:submit-utterance',
 				'acappella:interrupt',
 				'acappella:set-listening',
+				'acappella:set-listen-mode',
 				'acappella:set-force-send',
 				'acappella:get-send-wait',
 				'acappella:set-send-wait',
@@ -481,6 +644,119 @@ describe('A Cappella IPC handlers - shutdownACappellaForDisable', () => {
 		await shutdownACappellaForDisable();
 
 		expect(getVoiceSessionService()?.getState()).toBe('idle');
+	});
+
+	it('cancels a pending wake word Test when A Cappella is turned off', async () => {
+		vi.mocked(ipcMain.handle).mockClear();
+		resetACappellaHandlerState();
+		register({ withAudio: true });
+		const starting = handlerFor('acappella:wake-test')({}, {});
+
+		settings.encoreFeatures = { aCappella: false };
+		await shutdownACappellaForDisable();
+
+		await expect(starting).resolves.toMatchObject({
+			started: false,
+			reason: 'The wake word Test was cancelled.',
+		});
+		expect(audioCommands().map((command) => command.kind)).not.toContain('start-capture');
+	});
+
+	it('cancels an in-flight IPC start when A Cappella is turned off during mic permission', async () => {
+		vi.mocked(ipcMain.handle).mockClear();
+		await disposeVoiceSessionService();
+		resetACappellaHandlerState();
+		register({ withAudio: true });
+		vi.mocked(ensureAcappellaAudioHostWindow).mockClear();
+		vi.mocked(requestMicPermission).mockClear();
+
+		const micGate = Promise.withResolvers<MicPermission>();
+		vi.mocked(requestMicPermission).mockReturnValueOnce(micGate.promise);
+
+		const starting = handlerFor('acappella:start-session')({});
+		await vi.waitFor(() => expect(requestMicPermission).toHaveBeenCalledOnce());
+
+		settings.encoreFeatures = { aCappella: false };
+		await shutdownACappellaForDisable();
+		micGate.resolve('granted');
+
+		await expect(starting).rejects.toThrow('ACappellaDisabled');
+		expect(ensureAcappellaAudioHostWindow).not.toHaveBeenCalled();
+		expect(getVoiceSessionService()).toBeNull();
+	});
+
+	it('cancels an in-flight floor-control start when A Cappella is turned off during mic permission', async () => {
+		vi.mocked(ipcMain.handle).mockClear();
+		vi.mocked(installVoiceHotkeys).mockClear();
+		await disposeVoiceSessionService();
+		resetACappellaHandlerState();
+		register({ withAudio: true });
+		vi.mocked(ensureAcappellaAudioHostWindow).mockClear();
+		vi.mocked(requestMicPermission).mockClear();
+
+		const floorSession = vi.mocked(installVoiceHotkeys).mock.calls.at(-1)![0].session;
+		const micGate = Promise.withResolvers<MicPermission>();
+		vi.mocked(requestMicPermission).mockReturnValueOnce(micGate.promise);
+
+		const starting = floorSession.startSession({
+			scope: { kind: 'conductor' },
+			source: 'hotkey',
+		});
+		await vi.waitFor(() => expect(requestMicPermission).toHaveBeenCalledOnce());
+
+		settings.encoreFeatures = { aCappella: false };
+		await shutdownACappellaForDisable();
+		micGate.resolve('granted');
+
+		await expect(starting).rejects.toThrow('ACappellaDisabled');
+		expect(ensureAcappellaAudioHostWindow).not.toHaveBeenCalled();
+		expect(getVoiceSessionService()).toBeNull();
+	});
+
+	it('completes an ordinary start when A Cappella stays on across mic permission', async () => {
+		vi.mocked(ipcMain.handle).mockClear();
+		await disposeVoiceSessionService();
+		resetACappellaHandlerState();
+		register({ withAudio: true });
+		vi.mocked(ensureAcappellaAudioHostWindow).mockClear();
+		vi.mocked(requestMicPermission).mockClear();
+
+		const micGate = Promise.withResolvers<MicPermission>();
+		vi.mocked(requestMicPermission).mockReturnValueOnce(micGate.promise);
+
+		const starting = handlerFor('acappella:start-session')({});
+		await vi.waitFor(() => expect(requestMicPermission).toHaveBeenCalledOnce());
+
+		micGate.resolve('granted');
+
+		const result = (await starting) as VoiceStartSessionResult;
+		expect(result.snapshot.state).toBe('listening');
+		expect(ensureAcappellaAudioHostWindow).toHaveBeenCalledOnce();
+	});
+
+	it('ends an active wake enrollment without shutting down the shared audio host', async () => {
+		vi.mocked(ipcMain.handle).mockClear();
+		vi.mocked(closeAcappellaAudioHostWindow).mockClear();
+		resetACappellaHandlerState();
+		register({ withAudio: true });
+		const wakeEnrollment = handlerFor('acappella:wake-enrollment');
+		const phrase = 'voice disable regression test';
+		await expect(
+			wakeEnrollment({}, { action: 'record', phrase, kind: 'phrase' })
+		).resolves.toMatchObject({
+			ok: true,
+			status: { recording: 'phrase' },
+		});
+
+		settings.encoreFeatures = { aCappella: false };
+		await shutdownACappellaForDisable();
+
+		await expect(wakeEnrollment({}, { action: 'status', phrase })).resolves.toMatchObject({
+			ok: true,
+			status: { recording: null },
+		});
+		expect(audioCommands()).toContainEqual({ kind: 'stop-capture' });
+		expect(closeAcappellaAudioHostWindow).not.toHaveBeenCalled();
 	});
 
 	it('stands the transport down, so no advert and no device outlive the switch', async () => {
@@ -662,6 +938,158 @@ describe('A Cappella IPC handlers - session lifecycle', () => {
 	it('stop-session with no service is a no-op', async () => {
 		await expect(handlerFor('acappella:stop-session')({})).resolves.toBeUndefined();
 	});
+
+	it('stop-session during mic permission cancels the pending start quietly without opening the audio host', async () => {
+		vi.mocked(ipcMain.handle).mockClear();
+		await disposeVoiceSessionService();
+		resetACappellaHandlerState();
+		register({ withAudio: true });
+		vi.mocked(ensureAcappellaAudioHostWindow).mockClear();
+		vi.mocked(requestMicPermission).mockClear();
+
+		const micGate = Promise.withResolvers<MicPermission>();
+		vi.mocked(requestMicPermission).mockReturnValueOnce(micGate.promise);
+
+		const starting = handlerFor('acappella:start-session')({});
+		await vi.waitFor(() => expect(requestMicPermission).toHaveBeenCalledOnce());
+
+		await handlerFor('acappella:stop-session')({});
+		micGate.resolve('granted');
+
+		const result = (await starting) as VoiceStartSessionResult;
+		expect(result.snapshot.state).toBe('idle');
+		expect(result.snapshot.sessionId).toBeNull();
+		expect(ensureAcappellaAudioHostWindow).not.toHaveBeenCalled();
+		expect(getVoiceSessionService()).toBeNull();
+	});
+
+	it('hotkey stopSession during mic permission cancels a pending start', async () => {
+		vi.mocked(ipcMain.handle).mockClear();
+		vi.mocked(installVoiceHotkeys).mockClear();
+		await disposeVoiceSessionService();
+		resetACappellaHandlerState();
+		register({ withAudio: true });
+		vi.mocked(ensureAcappellaAudioHostWindow).mockClear();
+		vi.mocked(requestMicPermission).mockClear();
+
+		const floorSession = vi.mocked(installVoiceHotkeys).mock.calls.at(-1)![0].session;
+		const micGate = Promise.withResolvers<MicPermission>();
+		vi.mocked(requestMicPermission).mockReturnValueOnce(micGate.promise);
+
+		const starting = floorSession.startSession({
+			scope: { kind: 'conductor' },
+			source: 'hotkey',
+		});
+		await vi.waitFor(() => expect(requestMicPermission).toHaveBeenCalledOnce());
+
+		await floorSession.stopSession('user');
+		micGate.resolve('granted');
+
+		const snapshot = await starting;
+		expect(snapshot.state).toBe('idle');
+		expect(ensureAcappellaAudioHostWindow).not.toHaveBeenCalled();
+		expect(getVoiceSessionService()).toBeNull();
+	});
+
+	it('voice-control stop during mic permission cancels a pending start and voice-control start reports it', async () => {
+		vi.mocked(ipcMain.handle).mockClear();
+		await disposeVoiceSessionService();
+		resetACappellaHandlerState();
+		register({ withAudio: true });
+		vi.mocked(ensureAcappellaAudioHostWindow).mockClear();
+		vi.mocked(requestMicPermission).mockClear();
+
+		const micGate = Promise.withResolvers<MicPermission>();
+		vi.mocked(requestMicPermission).mockReturnValueOnce(micGate.promise);
+
+		const starting = runVoiceControlRequest({ action: 'start', scope: { kind: 'conductor' } });
+		await vi.waitFor(() => expect(requestMicPermission).toHaveBeenCalledOnce());
+
+		await expect(runVoiceControlRequest({ action: 'stop' })).resolves.toMatchObject({ ok: true });
+		micGate.resolve('granted');
+
+		await expect(starting).resolves.toEqual({
+			ok: false,
+			reason: 'The voice start was cancelled.',
+		});
+		expect(ensureAcappellaAudioHostWindow).not.toHaveBeenCalled();
+		expect(getVoiceSessionService()?.getState() ?? 'idle').toBe('idle');
+	});
+
+	it('voice-control stop while ensureService is pending cancels the start and opens no microphone', async () => {
+		vi.mocked(ipcMain.handle).mockClear();
+		await disposeVoiceSessionService();
+		resetACappellaHandlerState();
+		register({ withAudio: true });
+
+		// Build an initial pipeline, then swap providers so the next ensureService awaits dispose().
+		await handlerFor('acappella:start-session')({});
+		await handlerFor('acappella:stop-session')({});
+		vi.mocked(ensureAcappellaAudioHostWindow).mockClear();
+
+		const disposeEntered = Promise.withResolvers<void>();
+		const disposeGate = Promise.withResolvers<void>();
+		const prevRecord = teardownProbe.record;
+		teardownProbe.record = (step: string) => {
+			prevRecord?.(step);
+			if (step === 'activePipeline.dispose') {
+				disposeEntered.resolve();
+			}
+		};
+		// Hook the live pipeline's dispose so ensureService pauses mid-rebuild.
+		const { sharedState } = await import('../../../../main/ipc/handlers/acappella/state');
+		const origDispose = sharedState.activePipeline!.pipeline.dispose.bind(
+			sharedState.activePipeline!.pipeline
+		);
+		sharedState.activePipeline!.pipeline.dispose = async () => {
+			disposeEntered.resolve();
+			await disposeGate.promise;
+			return origDispose();
+		};
+		settings.acappella = {
+			providers: { stt: 'mock-stt', tts: 'mock-tts', brain: 'mock-brain' },
+		};
+
+		const starting = runVoiceControlRequest({ action: 'start', scope: { kind: 'conductor' } });
+		await disposeEntered.promise;
+
+		await expect(runVoiceControlRequest({ action: 'stop' })).resolves.toMatchObject({ ok: true });
+		disposeGate.resolve();
+
+		await expect(starting).resolves.toEqual({
+			ok: false,
+			reason: 'The voice start was cancelled.',
+		});
+		expect(ensureAcappellaAudioHostWindow).not.toHaveBeenCalled();
+		expect(getVoiceSessionService()?.getState() ?? 'idle').toBe('idle');
+	});
+
+	it('stopVoiceSessionForWindow cancels a pending start for that window only', async () => {
+		vi.mocked(ipcMain.handle).mockClear();
+		await disposeVoiceSessionService();
+		resetACappellaHandlerState();
+		voiceWindowId = 'window-1';
+		register({ withAudio: true });
+		vi.mocked(ensureAcappellaAudioHostWindow).mockClear();
+		vi.mocked(requestMicPermission).mockClear();
+
+		const micGate = Promise.withResolvers<MicPermission>();
+		vi.mocked(requestMicPermission).mockReturnValueOnce(micGate.promise);
+
+		const starting = handlerFor('acappella:start-session')({});
+		await vi.waitFor(() => expect(requestMicPermission).toHaveBeenCalledOnce());
+
+		// Closing a different window leaves this start intact.
+		await stopVoiceSessionForWindow('window-other', 'closed');
+		// Closing the owning window cancels it.
+		await stopVoiceSessionForWindow('window-1', 'closed');
+		micGate.resolve('granted');
+
+		const result = (await starting) as VoiceStartSessionResult;
+		expect(result.snapshot.state).toBe('idle');
+		expect(ensureAcappellaAudioHostWindow).not.toHaveBeenCalled();
+		voiceWindowId = undefined;
+	});
 });
 
 /**
@@ -803,6 +1231,23 @@ describe('A Cappella IPC handlers - a Quick Chat session', () => {
 		);
 	});
 
+	it('cancels a pending start quietly when the Quick Chat window is put away', async () => {
+		registerWith(makeQuickChat());
+		const micGate = Promise.withResolvers<MicPermission>();
+		vi.mocked(requestMicPermission).mockReturnValueOnce(micGate.promise);
+
+		const start = handlerFor('acappella:start-session')({}, QUICK_CHAT_SCOPE);
+		await vi.waitFor(() => expect(requestMicPermission).toHaveBeenCalledOnce());
+
+		await stopVoiceSessionForWindow('window-quick', 'hidden');
+		micGate.resolve('granted');
+
+		const result = (await start) as VoiceStartSessionResult;
+		expect(result.snapshot.state).toBe('idle');
+		expect(getVoiceSessionService()?.getState() ?? 'idle').toBe('idle');
+		expect(voiceEvents().some((event) => event.type === 'listen-start')).toBe(false);
+	});
+
 	it('ends when the Quick Chat window is put away', async () => {
 		registerWith(makeQuickChat());
 		await handlerFor('acappella:start-session')({}, QUICK_CHAT_SCOPE);
@@ -863,8 +1308,14 @@ describe('A Cappella IPC handlers - event fan-out', () => {
 		await handlerFor('acappella:start-session')({});
 
 		const types = voiceEvents().map((event) => event.type);
-		expect(types).toEqual(['wake', 'listen-start', 'provider-state', 'agent-roster']);
-		expect(voiceEvents().map((event) => event.seq)).toEqual([1, 2, 3, 4]);
+		expect(types).toEqual([
+			'wake',
+			'listen-start',
+			'provider-state',
+			'listen-mode',
+			'agent-roster',
+		]);
+		expect(voiceEvents().map((event) => event.seq)).toEqual([1, 2, 3, 4, 5]);
 	});
 
 	it('reuses the service across starts, so the fan-out is registered once', async () => {
@@ -995,6 +1446,70 @@ describe('A Cappella IPC handlers - microphone gate', () => {
 		await expect(handlerFor('acappella:set-listening')({}, { listening: true })).rejects.toThrow(
 			'ACappellaDisabled'
 		);
+	});
+});
+
+describe('A Cappella IPC handlers - listen mode', () => {
+	// The shared store is read-only; this block needs the write a real store has.
+	const store = settingsStore as typeof settingsStore & {
+		set?: (key: string, value: unknown) => void;
+	};
+	beforeEach(() => {
+		store.set = (key, value) => {
+			(settings as Record<string, unknown>)[key] = value;
+		};
+	});
+	afterEach(() => {
+		delete store.set;
+	});
+
+	const storedMode = () =>
+		(settings.acappella as { ui?: { listenMode?: string } } | undefined)?.ui?.listenMode;
+
+	it('stores the mode with no session, keeps the rest of the ui section, and reports false', async () => {
+		settings.acappella = { ui: { hudPosition: 'top' } };
+
+		await expect(handlerFor('acappella:set-listen-mode')({}, 'wake-word')).resolves.toBe(false);
+
+		expect(storedMode()).toBe('wake-word');
+		expect((settings.acappella as { ui: { hudPosition: string } }).ui.hudPosition).toBe('top');
+		expect(voiceEvents().map((event) => event.type)).not.toContain('listen-mode');
+	});
+
+	it('switches a live session and tells every client the mode and the phrase', async () => {
+		await handlerFor('acappella:start-session')({});
+		broadcasts = [];
+
+		await expect(handlerFor('acappella:set-listen-mode')({}, 'wake-word')).resolves.toBe(true);
+
+		expect(storedMode()).toBe('wake-word');
+		const event = voiceEvents().find((entry) => entry.type === 'listen-mode');
+		// Entering Wake word mode starts asleep: the next request needs the phrase.
+		expect(event).toMatchObject({ mode: 'wake-word', awake: false });
+		expect(getVoiceSessionService()?.getSnapshot()).toMatchObject({
+			listenMode: 'wake-word',
+			awake: false,
+		});
+	});
+
+	it('shuts the microphone for push-to-talk and opens it again on the way out', async () => {
+		await handlerFor('acappella:start-session')({});
+
+		await handlerFor('acappella:set-listen-mode')({}, 'push-to-talk');
+		expect(getVoiceSessionService()?.getSnapshot().listenPaused).toBe(true);
+
+		await handlerFor('acappella:set-listen-mode')({}, 'hands-free');
+		expect(getVoiceSessionService()?.getSnapshot().listenPaused).toBe(false);
+	});
+
+	it('rejects anything that is not a listen mode, and stores nothing', async () => {
+		await expect(handlerFor('acappella:set-listen-mode')({}, 'whisper')).rejects.toThrow(
+			'InvalidListenMode'
+		);
+		await expect(handlerFor('acappella:set-listen-mode')({}, undefined)).rejects.toThrow(
+			'InvalidListenMode'
+		);
+		expect(storedMode()).toBeUndefined();
 	});
 });
 
@@ -1400,6 +1915,51 @@ describe('A Cappella IPC handlers - audio host transport', () => {
 			await expect(enroll({ action: 'train', phrase: 'hey scout' })).resolves.toEqual(off);
 			expect(audioCommands()).toEqual([]);
 		});
+
+		it('opens the microphone normally for wake phrase enrollment when A Cappella is enabled and the mic is free', async () => {
+			vi.mocked(ensureAcappellaAudioHostWindow).mockClear();
+			const result = await enroll({ action: 'record', phrase: 'hey scout', kind: 'phrase' });
+
+			expect(result).toMatchObject({ ok: true, status: { recording: 'phrase' } });
+			expect(ensureAcappellaAudioHostWindow).toHaveBeenCalledOnce();
+			expect(audioCommands()).toContainEqual({ kind: 'start-capture' });
+		});
+
+		it('refuses wake phrase recording if A Cappella is disabled during mic permission', async () => {
+			vi.mocked(ensureAcappellaAudioHostWindow).mockClear();
+			vi.mocked(requestMicPermission).mockClear();
+			const micGate = Promise.withResolvers<MicPermission>();
+			vi.mocked(requestMicPermission).mockReturnValueOnce(micGate.promise);
+
+			const recording = enroll({ action: 'record', phrase: 'hey scout', kind: 'phrase' });
+			await vi.waitFor(() => expect(requestMicPermission).toHaveBeenCalledOnce());
+
+			settings.encoreFeatures = { aCappella: false };
+			await shutdownACappellaForDisable();
+			micGate.resolve('granted');
+
+			await expect(recording).rejects.toThrow('ACappellaDisabled');
+			expect(ensureAcappellaAudioHostWindow).not.toHaveBeenCalled();
+			expect(audioCommands()).toEqual([]);
+		});
+
+		it('refuses wake phrase recording if another consumer claims the microphone during mic permission', async () => {
+			vi.mocked(ensureAcappellaAudioHostWindow).mockClear();
+			vi.mocked(requestMicPermission).mockClear();
+			const micGate = Promise.withResolvers<MicPermission>();
+			vi.mocked(requestMicPermission).mockReturnValueOnce(micGate.promise);
+
+			const recording = enroll({ action: 'record', phrase: 'hey scout', kind: 'phrase' });
+			await vi.waitFor(() => expect(requestMicPermission).toHaveBeenCalledOnce());
+
+			await handlerFor('acappella:start-session')({});
+			vi.mocked(ensureAcappellaAudioHostWindow).mockClear();
+			micGate.resolve('granted');
+
+			await expect(recording).rejects.toThrow('The microphone is in use.');
+			expect(ensureAcappellaAudioHostWindow).not.toHaveBeenCalled();
+			await handlerFor('acappella:stop-session')({});
+		});
 	});
 
 	// -- Dictation's microphone: the capture path with no session behind it ----
@@ -1635,5 +2195,115 @@ describe('A Cappella IPC handlers - roster', () => {
 			cwd: '/repo/api',
 		});
 		expect(roster[0].tabs.map((tab) => tab.id)).toEqual(['tab-auth']);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Teardown order (runs on will-quit as well as in tests)
+// ---------------------------------------------------------------------------
+
+describe('A Cappella IPC handlers - resetACappellaHandlerState order', () => {
+	it('disposes every active voice resource in the exact quit teardown order', async () => {
+		await disposeVoiceSessionService();
+		resetACappellaHandlerState();
+		vi.clearAllMocks();
+		register({ withAudio: true });
+
+		const order: string[] = [];
+
+		// Activate every resource touched by resetACappellaHandlerState():
+		// 1. Start and stop a session so activePipeline and audioBridge stay live.
+		const startResult = (await handlerFor('acappella:start-session')(
+			{}
+		)) as VoiceStartSessionResult;
+		expect(startResult.snapshot.state).toBe('listening');
+		await handlerFor('acappella:stop-session')({});
+
+		// 2. Speak a notice while idle so noticeTts is constructed.
+		const speaker = notices.speakers.at(-1) as {
+			speak: (text: string, signal: AbortSignal) => Promise<void>;
+		};
+		const speaking = speaker.speak('Teardown check', new AbortController().signal);
+		const onStatus = vi
+			.mocked(ipcMain.on)
+			.mock.calls.find(([ch]) => ch === 'acappella:audio-status')?.[1] as
+			| ((event: unknown, status: unknown) => void)
+			| undefined;
+		onStatus?.({ sender: {} }, { kind: 'ready' });
+		await vi.waitFor(() =>
+			expect(
+				vi
+					.mocked(audioHost.webContents.send)
+					.mock.calls.some(
+						([ch, cmd]) =>
+							ch === 'acappella:audio-command' &&
+							(cmd as { kind?: string })?.kind === 'end-utterance'
+					)
+			).toBe(true)
+		);
+		onStatus?.({ sender: {} }, { kind: 'drained', utteranceId: 'any' });
+		await speaking;
+
+		// 3. Start a wake test so wakeTestDetector is active.
+		teardownProbe.wakeTestActive = true;
+		const wakeResult = (await handlerFor('acappella:wake-test')({}, {})) as WakeTestStartResult;
+		expect(wakeResult).toEqual({ started: true });
+
+		const handsFreeSpy = vi
+			.spyOn(HandsFreeListener.prototype, 'dispose')
+			.mockImplementation(async () => {
+				order.push('handsFree.dispose');
+			});
+		const wakeEnrollSpy = vi
+			.spyOn(WakeEnrollmentService.prototype, 'dispose')
+			.mockImplementation(async () => {
+				order.push('wakeEnrollment.dispose');
+			});
+		const origSetClear = Set.prototype.clear;
+		const setClearSpy = vi.spyOn(Set.prototype, 'clear').mockImplementation(function (
+			this: Set<unknown>
+		) {
+			order.push('wakeTestTaps.clear');
+			return origSetClear.call(this);
+		});
+		const origDictation = dictation.unregister.getMockImplementation();
+		const origNotices = notices.unregister.getMockImplementation();
+		dictation.unregister.mockImplementation(() => {
+			order.push('releaseDictationMicrophone');
+		});
+		notices.unregister.mockImplementation(() => {
+			order.push('releaseNoticeSpeaker');
+		});
+		teardownProbe.record = (step) => order.push(step);
+
+		try {
+			resetACappellaHandlerState();
+		} finally {
+			teardownProbe.record = null;
+			teardownProbe.wakeTestActive = false;
+			handsFreeSpy.mockRestore();
+			wakeEnrollSpy.mockRestore();
+			setClearSpy.mockRestore();
+			if (origDictation) dictation.unregister.mockImplementation(origDictation);
+			else dictation.unregister.mockReset();
+			if (origNotices) notices.unregister.mockImplementation(origNotices);
+			else notices.unregister.mockReset();
+		}
+
+		expect(order).toEqual([
+			'voiceHotkeys.dispose',
+			'disposeACappellaTransport',
+			'handsFree.dispose',
+			'wakeEnrollment.dispose',
+			'releaseWakeEnrollment',
+			'releaseVoiceControl',
+			'wakeTestTaps.clear',
+			'releaseDictationMicrophone',
+			'releaseNoticeSpeaker',
+			'noticeTts.dispose',
+			'wakeTestDetector.stop',
+			'activePipeline.dispose',
+			'audioBridge.dispose',
+		]);
 	});
 });

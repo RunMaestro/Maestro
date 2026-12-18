@@ -12,6 +12,7 @@ import type { GroupChatRightTab } from '../../components/GroupChatRightPanel';
 import type { RecoveryAction } from '../../components/AgentErrorModal';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import type { GroupChatQueueState } from '../../../shared/group-chat-types';
+import { ipcErrorMessage } from '../../../shared/serializeError';
 import { useModalStore } from '../../stores/modalStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useBatchStore } from '../../stores/batchStore';
@@ -25,9 +26,15 @@ import type { ToolType } from '../../../shared/types';
 import { notifyToast } from '../../stores/notificationStore';
 import { generateId } from '../../utils/ids';
 import { aiTabFocusFields } from '../../utils/tabHelpers';
-import { getAutoRunSessionsForGroupChat } from '../../utils/groupChatAutoRunRegistry';
+import {
+	consumeGroupChatAutoRun,
+	getAutoRunSessionsForGroupChat,
+	hasGroupChatAutoRun,
+} from '../../utils/groupChatAutoRunRegistry';
 import { archiveGroupChat, stopGroupChatWork } from '../../services/remoteGroupChat';
 import { steerGroupChatQueuedItem } from '../../services/groupChatSteering';
+import { saveGroupChatQueuedItemEdit } from '../../services/editQueuedMessage';
+import type { ModalSaveOutcome, QueuedItemEditPatch } from '../../types';
 import { logger } from '../../utils/logger';
 
 // ---------------------------------------------------------------------------
@@ -100,6 +107,10 @@ export interface GroupChatHandlersReturn {
 	handleReorderGroupChatQueueItems: (fromIndex: number, toIndex: number) => void;
 	handleResumeGroupChatQueue: () => void;
 	handleSteerGroupChatQueueItem: (itemId: string) => void;
+	handleEditGroupChatQueueItem: (
+		itemId: string,
+		patch: QueuedItemEditPatch
+	) => Promise<ModalSaveOutcome>;
 
 	// Modal openers
 	handleNewGroupChat: () => void;
@@ -129,12 +140,14 @@ function resetGroupChatUI(): void {
 		setGroupChatState,
 		setParticipantStates,
 		setGroupChatError,
+		setWorkflowRun,
 	} = useGroupChatStore.getState();
 	setActiveGroupChatId(null);
 	setGroupChatMessages([]);
 	setGroupChatState('idle');
 	setParticipantStates(new Map());
 	setGroupChatError(null);
+	setWorkflowRun(null);
 }
 
 // ---------------------------------------------------------------------------
@@ -159,9 +172,11 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 		setTimeout(() => groupChatInputRef.current?.focus(), 0);
 	}, []);
 
-	const groupChats = useGroupChatStore((s) => s.groupChats);
-	const moderatorAgentId = (groupChats.find((c) => c.id === activeGroupChatId)?.moderatorAgentId ??
-		'claude-code') as ToolType;
+	const moderatorAgentId = useGroupChatStore(
+		(s) =>
+			(s.groupChats.find((c) => c.id === s.activeGroupChatId)?.moderatorAgentId ??
+				'claude-code') as ToolType
+	);
 
 	const { recoveryActions: groupChatRecoveryActions } = useAgentErrorRecovery({
 		error: groupChatError?.error,
@@ -184,6 +199,7 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			setParticipantStates,
 			appendParticipantLiveOutput,
 			clearParticipantLiveOutput,
+			setWorkflowRun,
 		} = useGroupChatStore.getState();
 
 		const unsubState = window.maestro.groupChat.onStateChange((id, state) => {
@@ -295,6 +311,12 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			}
 		);
 
+		const unsubWorkflowRun = window.maestro.groupChat.onWorkflowRunChanged((id, run) => {
+			if (id === useGroupChatStore.getState().activeGroupChatId) {
+				setWorkflowRun(run);
+			}
+		});
+
 		// Force-complete the batch run for an autorun participant.
 		// Fired by the main process on both normal completion (reportAutoRunComplete) and
 		// on the participant timeout, so the AUTO badge and progress bar always clear.
@@ -309,6 +331,9 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 						sessions.some((s) => s.id === sid && s.name === participantName)
 					);
 					if (matchingSessionId) {
+						// The chat is done waiting (a report or its timeout): a later run of
+						// this agent must not report to it.
+						consumeGroupChatAutoRun(matchingSessionId);
 						useBatchStore.getState().dispatchBatch({
 							type: 'COMPLETE_BATCH',
 							sessionId: matchingSessionId,
@@ -319,6 +344,15 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 				// Fallback: resolve by participant name if registry entry was already consumed
 				const session = useSessionStore.getState().sessions.find((s) => s.name === participantName);
 				if (!session) return;
+				// This chat holds no entry for the agent, so a run still going on it, or
+				// one another chat is waiting on, is not this chat's run. That is the case
+				// when this chat's request was refused because the agent was busy.
+				if (
+					hasGroupChatAutoRun(session.id) ||
+					useBatchStore.getState().batchRunStates[session.id]?.isRunning
+				) {
+					return;
+				}
 				useBatchStore.getState().dispatchBatch({
 					type: 'COMPLETE_BATCH',
 					sessionId: session.id,
@@ -333,6 +367,7 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			unsubParticipantState?.();
 			unsubLiveOutput?.();
 			unsubModeratorSessionId?.();
+			unsubWorkflowRun?.();
 			unsubBatchComplete?.();
 		};
 	}, []); // Mount once - global listeners read activeGroupChatId from store at call time
@@ -355,14 +390,12 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 		const unsubModeratorUsage = window.maestro.groupChat.onModeratorUsage?.((id, usage) => {
 			if (id === activeGroupChatId) {
 				// When contextUsage is -1, tokens were accumulated from multi-tool turns.
-				// Preserve previous context/token values; only update cost.
-				if (usage.contextUsage < 0) {
-					setModeratorUsage((prev) =>
-						prev
-							? { ...prev, totalCost: usage.totalCost }
-							: { contextUsage: 0, totalCost: usage.totalCost, tokenCount: 0 }
-					);
+				// Preserve previous context/token values, including unavailable ones; only update cost.
+				// Without a previous observation, keep usage unavailable rather than inventing zero.
+				if (usage.contextUsage === -1) {
+					setModeratorUsage((prev) => (prev ? { ...prev, totalCost: usage.totalCost } : usage));
 				} else {
+					// Unknown-window observations (-2) replace any stale measurement.
 					setModeratorUsage(usage);
 				}
 			}
@@ -426,6 +459,7 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			setGroupChatRightTab,
 			setGroupChats,
 			setParticipantStates,
+			setWorkflowRun,
 			clearGroupChatUnread,
 		} = useGroupChatStore.getState();
 		const { setActiveFocus, closeLeftSidebarForNavigation } = useUIStore.getState();
@@ -442,8 +476,16 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			// Deferred until the room actually loads, so a chat that could not be
 			// opened does not dismiss the drawer for nothing.
 			closeLeftSidebarForNavigation();
-			const messages = await window.maestro.groupChat.getMessages(id);
+			setWorkflowRun(null);
+			const [messages, workflowRun] = await Promise.all([
+				window.maestro.groupChat.getMessages(id),
+				window.maestro.groupChat
+					.workflowAction(id, 'show')
+					.then((result) => result.run)
+					.catch(() => null),
+			]);
 			setGroupChatMessages(messages);
+			setWorkflowRun(workflowRun);
 
 			// Restore the state for this specific chat from the per-chat state map.
 			//
@@ -596,9 +638,7 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 				notifyToast({
 					type: 'error',
 					title: 'Group Chat',
-					message: isValidationError
-						? message.replace(/^Error invoking remote method '[^']+': /, '')
-						: 'Failed to create group chat',
+					message: isValidationError ? ipcErrorMessage(err) : 'Failed to create group chat',
 				});
 				if (!isValidationError) {
 					throw err; // Unexpected - let Sentry capture via unhandledrejection
@@ -833,6 +873,16 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 		await window.maestro.groupChat.queueResume(activeGroupChatId);
 	}, []);
 
+	/** Edit a queued message's text and images (the pencil, and Edit Last Queued Message). */
+	const handleEditGroupChatQueueItem = useCallback(
+		async (itemId: string, patch: QueuedItemEditPatch): Promise<ModalSaveOutcome> => {
+			const { activeGroupChatId } = useGroupChatStore.getState();
+			if (!activeGroupChatId) return { saved: false, reason: 'No group chat is open.' };
+			return saveGroupChatQueuedItemEdit(activeGroupChatId, itemId, patch);
+		},
+		[]
+	);
+
 	/** Steer a queued message into the round that is running instead of waiting for it to end. */
 	const handleSteerGroupChatQueueItem = useCallback(async (itemId: string) => {
 		const { activeGroupChatId } = useGroupChatStore.getState();
@@ -844,6 +894,7 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 			// the steer, so the message is still queued; say so instead of nothing.
 			logger.error('[GroupChat] Steer failed:', undefined, error);
 			notifyToast({
+				flashWhenToastsOff: true,
 				color: 'red',
 				title: 'Could not steer this round',
 				message: 'The request did not reach the app. The message stays queued.',
@@ -956,6 +1007,7 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 		handleReorderGroupChatQueueItems,
 		handleResumeGroupChatQueue,
 		handleSteerGroupChatQueueItem,
+		handleEditGroupChatQueueItem,
 
 		// Modal openers
 		handleNewGroupChat,

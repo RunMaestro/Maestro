@@ -4,22 +4,17 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
 // Mock electron
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
+// Mock the stats read the submit handler takes its delegation split from
+const mockGetDelegationTotals = vi.fn();
+vi.mock('../../../../main/stats/usage-dashboard-reads', () => ({
+	getDelegationTotals: (...args: unknown[]) => mockGetDelegationTotals(...args),
 }));
 
 // Mock global fetch
@@ -38,16 +33,12 @@ describe('Leaderboard IPC Handlers', () => {
 		set: vi.fn(),
 	};
 
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		handlers = new Map();
-
-		// Capture registered handlers
-		vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: Function) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		registerLeaderboardHandlers({
 			app: mockApp as any,
@@ -68,6 +59,7 @@ describe('Leaderboard IPC Handlers', () => {
 			expect(handlers.has('leaderboard:get')).toBe(true);
 			expect(handlers.has('leaderboard:getLongestRuns')).toBe(true);
 			expect(handlers.has('leaderboard:sync')).toBe(true);
+			expect(handlers.has('leaderboard:getStanding')).toBe(true);
 		});
 	});
 
@@ -192,6 +184,98 @@ describe('Leaderboard IPC Handlers', () => {
 			const fetchCall = mockFetch.mock.calls[0];
 			const body = JSON.parse(fetchCall[1].body);
 			expect(body.installId).toBe('auto-injected-id');
+		});
+
+		it('never sends a cost, so the lifetime cost adjustment stays off the leaderboard', async () => {
+			mockSettingsStore.get.mockImplementation((key: string) =>
+				key === 'lifetimeCostAdjustmentUsd' ? 50_000 : undefined
+			);
+			mockFetch.mockResolvedValue({
+				ok: true,
+				json: () => Promise.resolve({ success: true, message: 'OK' }),
+			});
+
+			const handler = handlers.get('leaderboard:submit')!;
+			await handler({}, mockSubmitData);
+
+			const body = String(mockFetch.mock.calls[0][1].body);
+			expect(body).not.toMatch(/cost/i);
+			expect(body).not.toContain('50000');
+		});
+
+		describe('delegation time', () => {
+			const delegationTotals = {
+				interactive: { count: 10, durationMs: 300_000 },
+				autoRun: { count: 2, durationMs: 600_000 },
+				cue: { count: 4, durationMs: 20_000 },
+			};
+
+			afterEach(() => {
+				// clearAllMocks keeps implementations; do not leak these into later suites.
+				mockGetDelegationTotals.mockReset();
+				mockSettingsStore.get.mockReset();
+			});
+
+			const submitAndReadBody = async (data: Record<string, unknown> = mockSubmitData) => {
+				mockFetch.mockResolvedValue({
+					ok: true,
+					json: () => Promise.resolve({ success: true, message: 'OK' }),
+				});
+				const handler = handlers.get('leaderboard:submit')!;
+				const result = await handler({}, data);
+				return { result, body: JSON.parse(mockFetch.mock.calls[0][1].body) };
+			};
+
+			it('sends lifetime interactive and delegated time with the lifetime Cue accumulator', async () => {
+				mockGetDelegationTotals.mockReturnValue(delegationTotals);
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'autoRunStats' ? { cueTimeMs: 100_000 } : 'install-1'
+				);
+
+				const { body } = await submitAndReadBody();
+
+				expect(mockGetDelegationTotals).toHaveBeenCalledWith('all');
+				expect(body.interactiveTimeMs).toBe(300_000);
+				expect(body.delegatedTimeMs).toBe(700_000);
+				expect(body.installId).toBe('install-1');
+			});
+
+			it('omits both fields when nothing is tracked', async () => {
+				mockGetDelegationTotals.mockReturnValue({
+					interactive: { count: 0, durationMs: 0 },
+					autoRun: { count: 0, durationMs: 0 },
+					cue: { count: 0, durationMs: 0 },
+				});
+
+				const { body } = await submitAndReadBody();
+
+				expect(body).not.toHaveProperty('interactiveTimeMs');
+				expect(body).not.toHaveProperty('delegatedTimeMs');
+			});
+
+			it('still submits, without the fields, when the stats read throws', async () => {
+				mockGetDelegationTotals.mockImplementation(() => {
+					throw new Error('stats DB not initialized');
+				});
+
+				const { result, body } = await submitAndReadBody();
+
+				expect(result.success).toBe(true);
+				expect(body).not.toHaveProperty('interactiveTimeMs');
+				expect(body).not.toHaveProperty('delegatedTimeMs');
+				expect(body.email).toBe('test@example.com');
+			});
+
+			it('never forwards a caller value without its partner', async () => {
+				mockGetDelegationTotals.mockImplementation(() => {
+					throw new Error('stats DB not initialized');
+				});
+
+				const { body } = await submitAndReadBody({ ...mockSubmitData, interactiveTimeMs: 5 });
+
+				expect(body).not.toHaveProperty('interactiveTimeMs');
+				expect(body).not.toHaveProperty('delegatedTimeMs');
+			});
 		});
 	});
 
@@ -621,6 +705,23 @@ describe('Leaderboard IPC Handlers', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error).toBe('Request timed out');
+		});
+	});
+
+	describe('leaderboard:getStanding', () => {
+		it('reads the stored registration and sends nothing until it is finished', async () => {
+			mockSettingsStore.get.mockReturnValueOnce({
+				email: 'test@example.com',
+				authToken: 'token',
+				emailConfirmed: false,
+			});
+
+			const handler = handlers.get('leaderboard:getStanding')!;
+			const result = await handler({});
+
+			expect(mockSettingsStore.get).toHaveBeenCalledWith('leaderboardRegistration');
+			expect(result).toMatchObject({ success: false, reason: 'not-registered' });
+			expect(mockFetch).not.toHaveBeenCalled();
 		});
 	});
 });

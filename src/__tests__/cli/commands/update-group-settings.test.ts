@@ -12,14 +12,18 @@ import type { Group } from '../../../shared/types';
 vi.mock('../../../cli/services/maestro-client', () => ({ withMaestroClient: vi.fn() }));
 vi.mock('../../../cli/services/storage', () => ({
 	resolveGroupId: vi.fn((id: string) => id),
+	// `--ssh-remote` resolves a name or an ID prefix (`buildSshPatch()`).
+	resolveSshRemoteId: vi.fn((id: string) => id),
 	resolveAgentId: vi.fn((id: string) => id),
 	readActiveAgentId: vi.fn(() => undefined),
 	readGroups: vi.fn(() => [] as Group[]),
 	getSessionsByGroup: vi.fn(() => []),
-	readLocalModelEndpoints: vi.fn(() => []),
 	readSessions: vi.fn(() => []),
 	readSettingValue: vi.fn(() => undefined),
 	readSshRemotes: vi.fn(() => []),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readLocalModelEndpoints: vi.fn(() => []),
 }));
 vi.mock('../../../cli/utils/confirm', () => ({
 	canPrompt: vi.fn(() => false),
@@ -214,8 +218,8 @@ describe('update-group-settings command', () => {
 			await refused({ clear: true, publish: true }, 'Clear on its own');
 		});
 
-		it('refuses --run-on when the group has no provider', async () => {
-			await refused({ runOn: 'ollama:qwen3' }, 'default provider');
+		it('refuses --model-source when the group has no provider', async () => {
+			await refused({ modelSource: 'ollama:qwen3' }, 'default provider');
 		});
 
 		it('refuses a peer note on a peer with no row', async () => {
@@ -275,7 +279,7 @@ describe('update-group-settings command', () => {
 					{ id: 'agent-0', name: 'Scraper' },
 					{ id: 'agent-1', name: 'API' },
 				],
-				skipped: [{ agentName: 'API', label: 'Run On', reason: 'Cannot reach it.' }],
+				skipped: [{ agentName: 'API', label: 'Model Source', reason: 'Cannot reach it.' }],
 				changed: ['Nudge Message'],
 				unpublished: ['Working Directory'],
 				replaced: [],
@@ -308,7 +312,7 @@ describe('update-group-settings command', () => {
 			expect(out).toContain('Published to 2 agents');
 			expect(out).toContain('Scraper, API');
 			expect(out).toContain('Not published (new agents only): Working Directory');
-			expect(out).toContain('Skipped on API: Run On. Cannot reach it.');
+			expect(out).toContain('Skipped on API: Model Source. Cannot reach it.');
 		});
 
 		it('asks on a terminal, and sends only when the answer is yes', async () => {
@@ -406,6 +410,43 @@ describe('update-group-settings command', () => {
 			expect(out).toContain('Updated group settings');
 			expect(out).toContain('Changed: Nudge Message');
 			expect(out).toContain('Pill label');
+		});
+	});
+	describe('lifecycle prompts', () => {
+		it('sends the lifecycle flags as a lifecycle patch', async () => {
+			const lifecycle = {
+				onboarding: { enabled: true, prompt: 'Set up', triggers: ['agent'] },
+			};
+			const payload = mockSend({
+				success: true,
+				defaults: null,
+				shortLabel: null,
+				lifecycle,
+				changed: ['Onboarding'],
+			});
+			stored({ lifecycle: lifecycle as Group['lifecycle'] });
+
+			await updateGroupSettings('g1', {
+				onboarding: 'on',
+				onboardingPrompt: 'Set up',
+				onboardingEvents: 'agent',
+			});
+
+			expect(payload()).toEqual({
+				type: 'update_group_settings',
+				groupId: 'g1',
+				lifecyclePatch: { onboarding: { enabled: true, prompt: 'Set up', triggers: ['agent'] } },
+			});
+			expect(exitSpy).not.toHaveBeenCalled();
+		});
+
+		it('fails when the app answers without a lifecycle, having dropped the patch', async () => {
+			mockSend({ success: true, defaults: null, shortLabel: null, changed: [] });
+
+			await updateGroupSettings('g1', { offboarding: 'off', json: true });
+
+			expect(exitSpy).toHaveBeenCalled();
+			expect(logSpy.mock.calls.flat().join(' ')).toContain('does not know Onboarding');
 		});
 	});
 });

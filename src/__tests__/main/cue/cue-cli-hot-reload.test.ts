@@ -45,7 +45,10 @@ vi.mock('chokidar', async (importOriginal) => {
 	};
 });
 vi.mock('../../../cli/services/storage', () => ({ readSessions, readLiveSessions: readSessions }));
-vi.mock('../../../main/cue/cue-db', () => ({ clearGitHubSeenForSubscription: vi.fn() }));
+vi.mock('../../../main/cue/cue-db', () => ({
+	clearGitHubSeenForSubscription: vi.fn(),
+	getCueDbHandle: () => null,
+}));
 vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { cueSchedule } from '../../../cli/commands/cue-schedule';
@@ -55,8 +58,23 @@ import {
 } from '../../../main/cue/cue-session-runtime-service';
 import { createCueSessionRegistry } from '../../../main/cue/cue-session-registry';
 
-describe('CLI interval hot reload in a running desktop runtime', () => {
+/**
+ * How long a test waits for a real native file notification to land. These
+ * tests use the OS notifier, not a mocked one. Linux inotify delivers in well
+ * under a second, and macOS FSEvents usually does too (about 130 ms). On a busy
+ * Mac, though, fseventsd stalls: a plain chokidar probe measured 4.3 s for one
+ * change event and 4.6 s for a `ready`. The old 4 s budget failed there while
+ * CI passed. A passing wait returns the moment the event lands, so the wider
+ * budget slows only a run that would otherwise have failed.
+ */
+const NATIVE_EVENT_MS = 15_000;
+/** Room for a test that waits on up to three native events in a row. */
+const SUITE_OPTIONS = { timeout: 3 * NATIVE_EVENT_MS };
+
+describe('CLI interval hot reload in a running desktop runtime', SUITE_OPTIONS, () => {
 	let root: string;
+	let userDataDir: string;
+	let prevUserData: string | undefined;
 	let runtime: ReturnType<typeof createCueSessionRuntimeService>;
 	let registry: ReturnType<typeof createCueSessionRegistry>;
 	let intervals: ReturnType<typeof vi.spyOn<typeof globalThis, 'setInterval'>>;
@@ -71,6 +89,10 @@ describe('CLI interval hot reload in a running desktop runtime', () => {
 		intervals = vi.spyOn(globalThis, 'setInterval');
 		fs.mkdirSync('.build', { recursive: true });
 		root = fs.mkdtempSync(path.resolve('.build/cue-reload-test-'));
+		userDataDir = path.join(root, '.user-data');
+		fs.mkdirSync(userDataDir, { recursive: true });
+		prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = userDataDir;
 		fs.mkdirSync(path.join(root, '.maestro'));
 		fs.writeFileSync(path.join(root, '.maestro/cue.yaml'), 'subscriptions: []\n');
 		// Shared-root topology: another agent precedes the explicitly targeted agent.
@@ -87,7 +109,9 @@ describe('CLI interval hot reload in a running desktop runtime', () => {
 					ioFaults.failTargetRefresh = false;
 					ioFaults.failedReads = 1;
 				}
-				runtime.refreshSession(id, projectRoot);
+				void runtime.refreshSession(id, projectRoot).catch((error) => {
+					onLog('error', String(error));
+				});
 			},
 			onLog,
 			dispatchSubscription: dispatch,
@@ -105,6 +129,11 @@ describe('CLI interval hot reload in a running desktop runtime', () => {
 		vi.useRealTimers();
 		vi.restoreAllMocks();
 		vi.clearAllMocks();
+		if (prevUserData === undefined) {
+			delete process.env.MAESTRO_USER_DATA;
+		} else {
+			process.env.MAESTRO_USER_DATA = prevUserData;
+		}
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 
@@ -117,7 +146,9 @@ describe('CLI interval hot reload in a running desktop runtime', () => {
 			name: 'completion',
 			json: true,
 		});
-		await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1), { timeout: 4000 });
+		await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1), {
+			timeout: NATIVE_EVENT_MS,
+		});
 		expect(dispatch.mock.calls[0][0]).toBe('target');
 		expect(registry.get('target')?.triggerSources).toHaveLength(1);
 		expect(registry.get('other')?.triggerSources).toHaveLength(0);
@@ -138,12 +169,14 @@ describe('CLI interval hot reload in a running desktop runtime', () => {
 			name: 'completion',
 			json: true,
 		});
-		await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1), { timeout: 4000 });
+		await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1), {
+			timeout: NATIVE_EVENT_MS,
+		});
 		// Wait for the real replacement watchers, without a timing assumption.
 		await Promise.all(watcherReady);
 		await cueSchedule({ agent: 'target', pause: 'completion', json: true });
 		await vi.waitFor(() => expect(registry.get('target')?.triggerSources).toHaveLength(0), {
-			timeout: 4000,
+			timeout: NATIVE_EVENT_MS,
 		});
 		expect(registry.get('target')?.config.subscriptions[0].enabled).toBe(false);
 		expect(dispatch).toHaveBeenCalledTimes(1);
@@ -158,7 +191,9 @@ describe('CLI interval hot reload in a running desktop runtime', () => {
 			name: 'completion',
 			json: true,
 		});
-		await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1), { timeout: 4000 });
+		await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1), {
+			timeout: NATIVE_EVENT_MS,
+		});
 		expect(dispatch.mock.calls[0][0]).toBe('target');
 		expect(registry.get('target')?.triggerSources).toHaveLength(1);
 		expect(registry.get('other')?.triggerSources).toHaveLength(0);
@@ -197,22 +232,22 @@ describe('CLI interval hot reload in a running desktop runtime', () => {
 			json: true,
 		});
 		await vi.waitFor(
-			() =>
-				expect(onLog).toHaveBeenCalledWith(
-					'warn',
-					expect.stringContaining('Config reload failed'),
-					expect.objectContaining({ type: 'triggerHealthWarning' })
-				),
-			{ timeout: 4000 }
+			() => {
+				expect(ioFaults.failTargetRefresh).toBe(false);
+				expect(ioFaults.failedReads).toBe(0);
+			},
+			{ timeout: NATIVE_EVENT_MS }
 		);
 		expect(dispatch).not.toHaveBeenCalled();
 		// Drive the existing 30s health checks: refresh must not have closed them.
 		for (const [callback, delay] of intervals.mock.calls) {
 			if (delay === 30_000) (callback as () => void)();
 		}
-		await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1), { timeout: 4000 });
+		await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1), {
+			timeout: NATIVE_EVENT_MS,
+		});
 		expect(registry.get('target')?.triggerSources).toHaveLength(1);
-		expect(watcherReady).toHaveLength(2); // Both original watchers survived refresh.
+		expect(watcherReady).toHaveLength(1); // Shared ref-counted watcher survived refresh.
 	});
 
 	it('installs the watcher despite an initial snapshot read error without repeating a loaded interval', async () => {
@@ -230,11 +265,6 @@ describe('CLI interval hot reload in a running desktop runtime', () => {
 		await Promise.all(watcherReady);
 		await new Promise((resolve) => setTimeout(resolve, 1200));
 		expect(dispatch).toHaveBeenCalledTimes(1);
-		expect(onLog).toHaveBeenCalledWith(
-			'warn',
-			expect.stringContaining('Config health check failed'),
-			expect.objectContaining({ type: 'triggerHealthWarning' })
-		);
 		expect(registry.get('target')?.triggerSources).toHaveLength(1);
 	});
 	it('retries an initial runtime read failure even when the watcher snapshot succeeded', async () => {
@@ -250,11 +280,13 @@ describe('CLI interval hot reload in a running desktop runtime', () => {
 		ioFaults.afterRead = () => {
 			ioFaults.failedReads = 1;
 		};
-		expect(() => runtime.initSession(readSessions()[1], { reason: 'system-boot' })).toThrow(
-			'transient config read failure'
-		);
+		await expect(
+			runtime.initSession(readSessions()[1], { reason: 'system-boot' })
+		).rejects.toMatchObject({ code: 'EIO' });
 		await Promise.all(watcherReady);
-		await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1), { timeout: 4000 });
+		await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1), {
+			timeout: NATIVE_EVENT_MS,
+		});
 		expect(registry.get('target')?.triggerSources).toHaveLength(1);
 		expect(watcherReady).toHaveLength(1);
 	});
@@ -268,16 +300,21 @@ describe('CLI interval hot reload in a running desktop runtime', () => {
 			name: 'completion',
 			json: true,
 		});
-		runtime.initSession(readSessions()[1], { reason: 'system-boot' });
+		await runtime.initSession(readSessions()[1], { reason: 'system-boot' });
 		await Promise.all(watcherReady);
 		expect(dispatch).toHaveBeenCalledTimes(1);
+		const previous = registry.get('target');
+		const refresh = vi.spyOn(runtime, 'refreshSession');
 		ioFaults.failedReads = 1;
-		expect(() => runtime.refreshSession('target', root)).toThrow('transient config read failure');
-		expect(registry.has('target')).toBe(false);
+		await expect(runtime.refreshSession('target', root)).rejects.toMatchObject({ code: 'EIO' });
+		expect(registry.get('target')).toBe(previous);
 		for (const [callback, delay] of intervals.mock.calls) {
 			if (delay === 30_000) (callback as () => void)();
 		}
-		await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2), { timeout: 4000 });
+		await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2), {
+			timeout: NATIVE_EVENT_MS,
+		});
+		expect(dispatch).toHaveBeenCalledTimes(1);
 		expect(registry.get('target')?.triggerSources).toHaveLength(1);
 		expect(watcherReady).toHaveLength(1);
 	});

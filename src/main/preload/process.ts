@@ -20,6 +20,9 @@ import { createGistRemoteApi } from './process/gistRemote';
 import { createCueRemoteApi } from './process/cueRemote';
 import { createAutoRunConfigRemoteApi } from './process/autoRunConfigRemote';
 import { createAutoRunControlRemoteApi } from './process/autoRunControlRemote';
+import { createDiffReviewRemoteApi } from './process/diffReviewRemote';
+import { createDesignPickRemoteApi } from './process/designPickRemote';
+import { createAchievementCardRemoteApi } from './process/achievementCardRemote';
 import { createPlaybookRemoteApi } from './process/playbookRemote';
 import { createSessionCrudRemoteApi } from './process/sessionCrudRemote';
 import { createGroupCrudRemoteApi } from './process/groupCrudRemote';
@@ -56,6 +59,9 @@ export function createProcessApi() {
 		...createAutoRunConfigRemoteApi(),
 		...createSessionCrudRemoteApi(),
 		...createAutoRunControlRemoteApi(),
+		...createDiffReviewRemoteApi(),
+		...createDesignPickRemoteApi(),
+		...createAchievementCardRemoteApi(),
 		...createPlaybookRemoteApi(),
 		...createSettingsRemoteApi(),
 		...createGroupCrudRemoteApi(),

@@ -29,17 +29,25 @@ vi.mock('../../../main/prompt-manager', () => ({
 vi.mock('../../../main/utils/sentry', () => sentry);
 vi.mock('../../../main/local-models/task-router', () => router);
 vi.mock('../../../main/local-models/task-notices', () => notices);
+// What the real reader returns with nothing stored: the inherited Housekeeping
+// model is the session provider, resolved to off for a task with no agent path.
 vi.mock('../../../main/local-models/sources', () => ({
-	readLocalModelAssignments: vi.fn(() => ({})),
+	readLocalModelAssignments: vi.fn(() => ({ 'history-digests': { type: 'off' } })),
 }));
 vi.mock('../../../main/local-models/endpoint-service', () => ({
 	getConfiguredLocalModelEndpoints: vi.fn(() => [{ id: 'ep-1', name: 'Ollama' }]),
 }));
 
 import {
-	DIGEST_MAX_INPUT_CHARS,
+	DIGEST_CONTEXT_TOKENS,
+	LARGE_DIGEST_BUDGET,
+	SMALL_DIGEST_BUDGET,
 	createHistoryDigestWriter,
+	digestBudgetFor,
+	digestMaxInputChars,
 } from '../../../main/local-models/history-digests';
+import { QWEN3_1_7B_ID } from '../../../shared/local-models/model-catalog';
+import { MODEL_SERVER_ENDPOINT_ID } from '../../../shared/local-models/model-server';
 import {
 	UNTRUSTED_FENCE_BEGIN,
 	UNTRUSTED_FENCE_END,
@@ -149,7 +157,9 @@ describe('createHistoryDigestWriter: a 15-minute digest', () => {
 		expect(calls).toHaveLength(parts.length + 1);
 		expect(parts[0].prompt).toContain(`part 1 of ${parts.length}`);
 		// No piece is longer than the whole budget, and the notes get a smaller reply budget.
-		for (const part of parts) expect(part.prompt.length).toBeLessThan(DIGEST_MAX_INPUT_CHARS);
+		for (const part of parts) {
+			expect(part.prompt.length).toBeLessThan(digestMaxInputChars(SMALL_DIGEST_BUDGET));
+		}
 		expect(parts[0].maxTokens!).toBeLessThan(calls.at(-1)!.maxTokens!);
 		const merge = calls.at(-1)!;
 		expect(merge.prompt).toContain(`notes taken on ${parts.length} parts`);
@@ -235,15 +245,15 @@ describe('createHistoryDigestWriter: the verdicts', () => {
 		expect(notices.clearLocalTaskNotice).not.toHaveBeenCalled();
 	});
 
-	it('an empty reply and a Utility Agent assignment are failures, not digests', async () => {
+	it('an empty reply and a provider Model Map slot are failures, not digests', async () => {
 		expect(await writer(() => ok('   ')).write(request())).toEqual({
 			success: false,
 			error: 'The assigned model returned an empty digest.',
 		});
-		const agent = await writer(() => ({ status: 'use-utility-agent' })).write(request());
+		const agent = await writer(() => ({ status: 'use-provider' })).write(request());
 		expect(agent.success).toBe(false);
 		expect(agent).toMatchObject({
-			error: expect.stringMatching(/cannot run on the Utility Agent/),
+			error: expect.stringMatching(/cannot run on a provider agent/),
 		});
 	});
 
@@ -278,9 +288,14 @@ describe('createHistoryDigestWriter: hasModel', () => {
 			readAssignments: () => ({ 'history-digests': SOURCE }),
 		});
 		expect(assigned.hasModel()).toBe(true);
-		expect(createHistoryDigestWriter({ readAssignments: () => ({}) }).hasModel()).toBe(false);
-		expect(createHistoryDigestWriter({ readAssignments: () => undefined }).hasModel()).toBe(false);
-		// The default reads the stored assignments (none in this file).
+		// The assignments arrive resolved: an inherited provider Model Map slot is
+		// already `off` for a task with no agent path.
+		expect(
+			createHistoryDigestWriter({
+				readAssignments: () => ({ 'history-digests': { type: 'off' } }),
+			}).hasModel()
+		).toBe(false);
+		// The default reads the resolved assignments (off in this file).
 		expect(createHistoryDigestWriter().hasModel()).toBe(false);
 	});
 });
@@ -306,5 +321,151 @@ describe('createHistoryDigestWriter: a 6-hour roll-up', () => {
 			calls[0].prompt.indexOf('- sent the report')
 		);
 		expect(calls[0].prompt).not.toContain(a);
+	});
+});
+
+describe('createHistoryDigestWriter: the previous digest', () => {
+	function writePrevious(summary: string): string {
+		const file = path.join(dir, '1400Z.md');
+		fs.writeFileSync(
+			file,
+			[
+				'# 15-minute digest a - b',
+				'',
+				'Segment: `segments/x.jsonl` (5 events). Written by local model `m`.',
+				'',
+				summary,
+				'',
+			].join('\n')
+		);
+		return file;
+	}
+
+	it('is fenced before the record, as its summary only', async () => {
+		const segmentPath = writeSegment([{ text: 'invoice list' }]);
+		const previousDigestPath = writePrevious(
+			'**Invoice cleanup**\n\n### Threads\n- **Invoices:** half done.'
+		);
+		const { write, calls } = writer(() => ok('- x'));
+		await write({ kind: '15m', segmentPath, ...WINDOW, previousDigestPath });
+		const [call] = calls;
+		expect(call.prompt).toContain(
+			'The first fenced block is the digest of the window before this one.'
+		);
+		const first = call.prompt.indexOf(UNTRUSTED_FENCE_BEGIN);
+		const firstEnd = call.prompt.indexOf(UNTRUSTED_FENCE_END);
+		const fencedPrevious = call.prompt.slice(first, firstEnd);
+		expect(fencedPrevious).toContain('**Invoice cleanup**');
+		expect(fencedPrevious).not.toContain('Written by');
+		// The record is the second fenced block.
+		expect(call.prompt.indexOf(UNTRUSTED_FENCE_BEGIN, firstEnd)).toBeGreaterThan(firstEnd);
+		expect(call.prompt.slice(firstEnd)).toContain('Safari: on screen: invoice list');
+	});
+
+	it('goes to the call that writes the digest, never to a notes call', async () => {
+		const segmentPath = writeSegment(
+			Array.from({ length: 60 }, (_, i) => ({ text: `screen ${i} ${'word '.repeat(150)}` }))
+		);
+		const previousDigestPath = writePrevious('**Earlier thread**');
+		const { write, calls } = writer((input) =>
+			input.prompt.includes('Take notes') ? ok('- note') : ok('- the digest')
+		);
+		await write({ kind: '15m', segmentPath, ...WINDOW, previousDigestPath });
+		const parts = calls.filter((c) => c.prompt.includes('Take notes'));
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) expect(part.prompt).not.toContain('Earlier thread');
+		expect(calls.at(-1)!.prompt).toContain('Earlier thread');
+	});
+
+	it('a previous digest that is gone costs only the continuity', async () => {
+		const segmentPath = writeSegment([{ text: 'invoice list' }]);
+		const { write, calls } = writer(() => ok('- x'));
+		const result = await write({
+			kind: '15m',
+			segmentPath,
+			...WINDOW,
+			previousDigestPath: path.join(dir, 'gone.md'),
+		});
+		expect(result).toMatchObject({ success: true });
+		expect(calls[0].prompt).not.toContain('window before this one');
+		expect(sentry.captureException).not.toHaveBeenCalled();
+	});
+});
+
+describe('digest budgets', () => {
+	const endpoints = [
+		{ id: 'ollama-1', name: 'Ollama', kind: 'ollama' },
+		{ id: 'lms-1', name: 'LM Studio', kind: 'lmstudio' },
+	] as never;
+
+	it('is large where Maestro sets or knows the context, small otherwise', () => {
+		expect(digestBudgetFor({ type: 'local', modelId: QWEN3_1_7B_ID }, endpoints)).toBe(
+			LARGE_DIGEST_BUDGET
+		);
+		expect(
+			digestBudgetFor(
+				{ type: 'endpoint', endpointId: MODEL_SERVER_ENDPOINT_ID, model: 'm' },
+				endpoints
+			)
+		).toBe(LARGE_DIGEST_BUDGET);
+		expect(
+			digestBudgetFor({ type: 'endpoint', endpointId: 'ollama-1', model: 'm' }, endpoints)
+		).toBe(LARGE_DIGEST_BUDGET);
+		// A server that runs at the context it was started with, and a model the catalog does not know.
+		expect(digestBudgetFor({ type: 'endpoint', endpointId: 'lms-1', model: 'm' }, endpoints)).toBe(
+			SMALL_DIGEST_BUDGET
+		);
+		expect(digestBudgetFor({ type: 'local', modelId: 'unknown' }, endpoints)).toBe(
+			SMALL_DIGEST_BUDGET
+		);
+		expect(digestBudgetFor({ type: 'off' }, endpoints)).toBe(SMALL_DIGEST_BUDGET);
+		expect(digestBudgetFor({ type: 'housekeeping-model' }, endpoints)).toBe(SMALL_DIGEST_BUDGET);
+		expect(digestBudgetFor({ type: 'agent-model' }, endpoints)).toBe(SMALL_DIGEST_BUDGET);
+	});
+
+	it('fits a full piece, the reply, and the rest of the call inside its context', () => {
+		for (const budget of [LARGE_DIGEST_BUDGET, SMALL_DIGEST_BUDGET]) {
+			// A piece at 3 characters per token, the previous digest at 3, the reply,
+			// and 1,000 tokens for the system prompt and the instruction.
+			const worst =
+				Math.ceil((budget.pieceTokens * 4) / 3) +
+				Math.ceil(budget.previousChars / 3) +
+				budget.replyMaxTokens +
+				1000;
+			expect(worst).toBeLessThanOrEqual(budget.contextTokens);
+			// The notes of every piece fit the call that merges them.
+			expect(
+				budget.maxPieces * 2 * budget.notesMaxTokens + budget.replyMaxTokens + 1000
+			).toBeLessThanOrEqual(budget.contextTokens);
+		}
+		expect(LARGE_DIGEST_BUDGET.contextTokens).toBe(DIGEST_CONTEXT_TOKENS);
+	});
+
+	it('reads a busy window whole on a large context, and asks for that context', async () => {
+		const segmentPath = writeSegment(
+			Array.from({ length: 60 }, (_, i) => ({ text: `screen ${i} ${'word '.repeat(150)}` }))
+		);
+		const calls: LocalTaskInput[] = [];
+		const { write } = createHistoryDigestWriter({
+			readAssignments: () => ({ 'history-digests': { type: 'local', modelId: QWEN3_1_7B_ID } }),
+			runTask: async (input) => {
+				calls.push(input);
+				return ok('- the digest');
+			},
+		});
+		await write({ kind: '15m', segmentPath, ...WINDOW });
+
+		// The same window takes several pieces on the small budget (see above).
+		expect(calls).toHaveLength(1);
+		expect(calls[0].prompt).not.toContain('Take notes');
+		expect(calls[0].contextTokens).toBe(DIGEST_CONTEXT_TOKENS);
+		expect(calls[0].maxTokens).toBe(LARGE_DIGEST_BUDGET.replyMaxTokens);
+	});
+
+	it('asks for the small context on a source whose context it cannot set', async () => {
+		const segmentPath = writeSegment([{ text: 'invoice list' }]);
+		const { write, calls } = writer(() => ok('- x'));
+		await write({ kind: '15m', segmentPath, ...WINDOW });
+		expect(calls[0].contextTokens).toBe(SMALL_DIGEST_BUDGET.contextTokens);
 	});
 });

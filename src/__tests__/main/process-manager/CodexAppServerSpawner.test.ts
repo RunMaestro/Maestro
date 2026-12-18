@@ -16,23 +16,11 @@ import { join } from 'path';
 
 const mockSpawn = vi.fn();
 
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
 		spawn: (...args: unknown[]) => mockSpawn(...args),
-		default: { ...actual, spawn: (...args: unknown[]) => mockSpawn(...args) },
-	};
-});
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
+	})
+);
 
 const mockStopProcess = vi.fn(() => ({ stage: () => undefined, dispose: () => {} }));
 vi.mock('../../../shared/maestro-lib/control/termination', async (importOriginal) => {
@@ -60,6 +48,11 @@ import type { ManagedProcess, ProcessConfig } from '../../../main/process-manage
 import type { CodexAppServerMessage } from '../../../main/codex-app-server/protocol';
 import { steerCodexAppServerTurn } from '../../../main/codex-app-server/steering';
 import { STEERING_MAX_TEXT_BYTES, type SteeringResultFrame } from '../../../shared/chatSteering';
+import {
+	harnessInteractionBroker,
+	initHarnessControl,
+} from '../../../main/harness-control/integration';
+import type { HarnessInteractionRequest } from '../../../shared/harness-control/types';
 
 // ── Fixtures ───────────────────────────────────────────────────────────────
 
@@ -279,6 +272,7 @@ beforeEach(() => {
 	mockSpawn.mockReset();
 	mockStopProcess.mockClear();
 	mockSignalRemoteAgent.mockClear();
+	harnessInteractionBroker.closeAll();
 });
 
 // ── Tests ──────────────────────────────────────────────────────────────────
@@ -315,9 +309,11 @@ describe('CodexAppServerSpawner', () => {
 			approvalPolicy: 'never',
 			sandbox: 'danger-full-access',
 		});
+		// An unset Reasoning Summary still requests `auto`, or app-server sends no reasoning text.
 		expect(server.sent('turn/start')[0].params).toEqual({
 			threadId: '01a129a3-ae2d-7a03-a717-b7374d497e31',
 			input: [{ type: 'text', text: 'Reply with the word OK' }],
+			summary: 'auto',
 		});
 
 		expect(h.data.join('')).toContain(finalAgentMessage(fixture));
@@ -356,6 +352,37 @@ describe('CodexAppServerSpawner', () => {
 		]);
 		expect(server.sent('thread/start')[0].params).toMatchObject({ model: 'gpt-5.3-codex' });
 		expect(server.sent('turn/start')[0].params).toMatchObject({ effort: 'high', summary: 'auto' });
+	});
+
+	it('sends the cyber access program on turn/start in camelCase', async () => {
+		const server = new FakeAppServer(fixtureDriver(loadFixture('plain-turn')).onClientMessage);
+		const h = createHarness(server);
+
+		h.spawner.spawn(h.config({ args: [...BYPASS_ARGS, '--cyber-access-program', 'daybreak_red'] }));
+		expect(await h.exited).toBe(0);
+		expect(h.fallbackToCli).not.toHaveBeenCalled();
+
+		// A turn param, never an arg of the app-server child or a thread field;
+		// a Daybreak program also sets the new thread's initial Daybreak choice.
+		expect(mockSpawn.mock.calls[0][1]).toEqual(['app-server']);
+		const threadStart = server.sent('thread/start')[0].params;
+		expect(threadStart).not.toHaveProperty('cyberAccessProgram');
+		expect(threadStart).toMatchObject({ daybreakEnabled: true });
+		expect(threadStart).not.toHaveProperty('daybreakProgramPropagationEnrolled');
+		expect(server.sent('turn/start')[0].params).toMatchObject({
+			cyberAccessProgram: 'daybreakRed',
+		});
+	});
+
+	it('sends standard explicitly on turn/start, with no Daybreak choice on the thread', async () => {
+		const server = new FakeAppServer(fixtureDriver(loadFixture('plain-turn')).onClientMessage);
+		const h = createHarness(server);
+
+		h.spawner.spawn(h.config({ args: [...BYPASS_ARGS, '--cyber-access-program=standard'] }));
+		expect(await h.exited).toBe(0);
+
+		expect(server.sent('thread/start')[0].params).not.toHaveProperty('daybreakEnabled');
+		expect(server.sent('turn/start')[0].params).toMatchObject({ cyberAccessProgram: 'standard' });
 	});
 
 	it('resumes a thread with thread/resume when the exec args carry a resume id', async () => {
@@ -485,6 +512,58 @@ describe('CodexAppServerSpawner', () => {
 		);
 	});
 
+	it('routes a Standard approval through the broker and returns the native decision', async () => {
+		const server = new FakeAppServer((msg, s) => {
+			if (msg.method === 'initialize') s.send({ id: msg.id, result: {} });
+			if (msg.method === 'thread/start')
+				s.send({ id: msg.id, result: { thread: { id: 'thread-1' } } });
+			if (msg.method === 'turn/start') {
+				s.send({ id: msg.id, result: { turn: { id: 'turn-1' } } });
+				s.send({
+					id: 'approval-1',
+					method: 'item/commandExecution/requestApproval',
+					params: {
+						turnId: 'turn-1',
+						itemId: 'item-1',
+						reason: 'Run tests?',
+						availableDecisions: ['accept', 'decline', 'cancel'],
+					},
+				});
+			}
+		});
+		const h = createHarness(server);
+		const requests: HarnessInteractionRequest[] = [];
+		const window = {
+			isDestroyed: () => false,
+			webContents: {
+				isDestroyed: () => false,
+				send: (_channel: string, request: HarnessInteractionRequest) => {
+					requests.push(request);
+					queueMicrotask(() => {
+						harnessInteractionBroker.resolve({
+							requestId: request.requestId,
+							outcome: 'selected',
+							optionId: 'decision-0',
+						});
+					});
+				},
+			},
+		};
+		initHarnessControl({ getMainWindow: () => window as never }, null);
+
+		h.spawner.spawn(
+			h.config({
+				permissionMode: 'standard',
+				args: ['-C', '/tmp/codex-project', 'exec', '--json', '--skip-git-repo-check'],
+			})
+		);
+
+		await vi.waitFor(() => expect(server.responseTo('approval-1')).toBeDefined());
+		expect(server.responseTo('approval-1')?.result).toEqual({ decision: 'accept' });
+		expect(server.sent('thread/start')[0].params).toMatchObject({ approvalPolicy: 'on-request' });
+		expect(requests[0]).toMatchObject({ sessionId: h.sessionId, provider: 'codex' });
+		server.exit(0);
+	});
 	it('falls back to exec when the handshake fails', async () => {
 		const server = new FakeAppServer((msg, s) => {
 			if (msg.method === 'initialize') {
@@ -525,6 +604,20 @@ describe('CodexAppServerSpawner', () => {
 
 		await vi.waitFor(() => expect(h.fallbackToCli).toHaveBeenCalledTimes(1));
 		expect(h.errors).toEqual([]);
+	});
+
+	it('does not fall back to prompt-less exec for a Standard turn', async () => {
+		const server = new FakeAppServer((msg, s) => {
+			if (msg.method === 'initialize') {
+				s.send({ id: msg.id, error: { code: -32603, message: 'boom' } });
+			}
+		});
+		const h = createHarness(server);
+		h.spawner.spawn(h.config({ permissionMode: 'standard' }));
+
+		await vi.waitFor(() => expect(h.errors).toHaveLength(1));
+		expect(h.fallbackToCli).not.toHaveBeenCalled();
+		expect(server.sent('turn/start')).toEqual([]);
 	});
 
 	it('hands turns it cannot carry straight to exec', () => {

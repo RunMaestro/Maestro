@@ -18,6 +18,7 @@ import {
 	pickGroupChatSteerTarget,
 	STEERED_LOG_FIELD_PREFIX,
 	type GroupChatSteerTarget,
+	parseGroupChatSteerResult,
 } from '../../shared/groupChatSteering';
 
 const alice: GroupChatSteerTarget = {
@@ -215,5 +216,18 @@ describe('steered log field', () => {
 
 	it('keeps a name that is not valid percent-encoding as written', () => {
 		expect(parseSteeredLogField(`${STEERED_LOG_FIELD_PREFIX}100%,Bob`)).toEqual(['100%', 'Bob']);
+	});
+});
+
+describe('parseGroupChatSteerResult', () => {
+	it('reads an outcome with its targets, and rejects what is not one', () => {
+		expect(
+			parseGroupChatSteerResult({ outcome: 'delivered', verdict: 'delivered', targets: ['Alice'] })
+		).toEqual({ outcome: 'delivered', verdict: 'delivered', targets: ['Alice'] });
+		expect(parseGroupChatSteerResult({ outcome: 'refused', targets: [1] })).toEqual({
+			outcome: 'refused',
+		});
+		expect(parseGroupChatSteerResult({ outcome: 'nope' })).toBeNull();
+		expect(parseGroupChatSteerResult(null)).toBeNull();
 	});
 });

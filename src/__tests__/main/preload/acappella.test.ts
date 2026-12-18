@@ -80,6 +80,13 @@ describe('A Cappella Preload API', () => {
 		});
 	});
 
+	it('switches the listen mode through main', async () => {
+		mockInvoke.mockResolvedValue(false);
+
+		await expect(createVoiceApi().setListenMode('wake-word')).resolves.toBe(false);
+		expect(mockInvoke).toHaveBeenLastCalledWith('acappella:set-listen-mode', 'wake-word');
+	});
+
 	it('reads and picks the send wait', async () => {
 		const api = createVoiceApi();
 

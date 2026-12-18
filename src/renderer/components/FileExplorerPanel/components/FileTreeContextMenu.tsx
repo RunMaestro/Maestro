@@ -20,6 +20,8 @@ import {
 	Play,
 	PlayCircle,
 	FileArchive,
+	File,
+	Folder,
 } from 'lucide-react';
 import { getRevealLabel } from '../../../utils/platformUtils';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
@@ -27,16 +29,23 @@ import { isMediaFile } from '../../../../shared/mediaTypes';
 import { isTalkableDocumentPath } from '../../../../shared/fileKinds';
 import { collectPreviewableFiles } from '../utils/pathHelpers';
 import { isWebDesktop } from '../../../utils/runtimeContext';
+import { hostShellAvailable } from '../../../services/hostShell';
 import type { Theme } from '../../../types';
 import type { ContextMenuState } from '../types';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
+import { getBasename } from '../../../../shared/formatters';
+import { ContextMenuHeader, contextMenuIconStyle } from '../../ui/ContextMenuHeader';
 
 interface FileTreeContextMenuProps {
 	theme: Theme;
 	contextMenu: ContextMenuState;
 	contextMenuRef: React.RefObject<HTMLDivElement>;
 	contextMenuPos: { top: number; left: number; maxHeight: number; ready?: boolean };
-	sshRemoteId: string | undefined;
+	/**
+	 * Absolute path of the tree's root folder. Names the empty-space menu, whose
+	 * actions target that root.
+	 */
+	rootPath?: string;
 	onFocusFileInGraph?: (relativePath: string) => void;
 	/** Graph every markdown file under the right-clicked folder. */
 	onGraphFolder?: () => void;
@@ -88,7 +97,7 @@ export function FileTreeContextMenu({
 	contextMenu,
 	contextMenuRef,
 	contextMenuPos,
-	sshRemoteId,
+	rootPath,
 	onFocusFileInGraph,
 	onGraphFolder,
 	onGraphSelection,
@@ -121,6 +130,8 @@ export function FileTreeContextMenu({
 	onOpenRename,
 	onOpenDelete,
 }: FileTreeContextMenuProps) {
+	// Row icons in the accent; destructive rows keep their error color.
+	const iconStyle = contextMenuIconStyle(theme);
 	// node === null is the empty-space / workspace-root menu (no row under the
 	// cursor). It only offers "New Folder", targeting the workspace root.
 	const node = contextMenu.node;
@@ -149,10 +160,11 @@ export function FileTreeContextMenu({
 	const showDocumentGraph = !usePhoneLayout();
 	const isHtml = isFile && (nodeName.endsWith('.html') || nodeName.endsWith('.htm'));
 	const isMarkdown = isFile && (nodeName.endsWith('.md') || nodeName.endsWith('.markdown'));
-	// Media plays in the floating player, which only serves local files - over
-	// SSH there is nothing to stream, so the playback actions stay hidden.
-	const isMedia = isFile && !sshRemoteId && isMediaFile(nodeName);
-	const queueableCount = sshRemoteId ? 0 : selectedMediaCount;
+	// Media plays in the floating player. A file on the agent's remote is fetched
+	// to this machine first (services/fileActions), so the actions are the same
+	// in every mode.
+	const isMedia = isFile && isMediaFile(nodeName);
+	const queueableCount = selectedMediaCount;
 	// Same entry in three branches (folder, file, multi-selection): the count is
 	// already resolved per context, so the only thing that varies is the label.
 	const stageForAutoRunButton =
@@ -162,7 +174,7 @@ export function FileTreeContextMenu({
 				className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 				style={{ color: theme.colors.textMain }}
 			>
-				<PlayCircle className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+				<PlayCircle className="w-3.5 h-3.5" style={iconStyle} />
 				<span>
 					{autoRunStagedCount === 1
 						? 'Stage Document for Auto Run'
@@ -170,6 +182,15 @@ export function FileTreeContextMenu({
 				</span>
 			</button>
 		) : null;
+
+	// The band names what the menu acts on: the selection, the right-clicked
+	// row, or (empty space) the tree root.
+	const isMultiSelectionMenu = !isRoot && isMultiSelectionContext && selectedCount > 1;
+	const header = !node
+		? { label: (rootPath && getBasename(rootPath)) || 'Workspace', icon: Folder, title: rootPath }
+		: isMultiSelectionMenu
+			? { label: `${selectedCount} items selected`, icon: Files }
+			: { label: node.name, icon: isFolder ? Folder : File, title: contextMenu.path };
 
 	return createPortal(
 		<div
@@ -190,7 +211,13 @@ export function FileTreeContextMenu({
 				opacity: contextMenuPos.ready ? 1 : 0,
 			}}
 		>
-			<div className="p-1">
+			<ContextMenuHeader
+				theme={theme}
+				label={header.label}
+				icon={header.icon}
+				title={header.title}
+			/>
+			<div className="px-1 pb-1">
 				{isRoot ? (
 					<>
 						<button
@@ -198,7 +225,7 @@ export function FileTreeContextMenu({
 							className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 							style={{ color: theme.colors.textMain }}
 						>
-							<FilePlus className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+							<FilePlus className="w-3.5 h-3.5" style={iconStyle} />
 							<span>New File</span>
 						</button>
 						<button
@@ -206,18 +233,18 @@ export function FileTreeContextMenu({
 							className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 							style={{ color: theme.colors.textMain }}
 						>
-							<FolderPlus className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+							<FolderPlus className="w-3.5 h-3.5" style={iconStyle} />
 							<span>New Folder</span>
 						</button>
 					</>
-				) : isMultiSelectionContext && selectedCount > 1 ? (
+				) : isMultiSelectionMenu ? (
 					<>
 						<button
 							onClick={onPreviewMulti}
 							className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 							style={{ color: theme.colors.textMain }}
 						>
-							<FileText className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+							<FileText className="w-3.5 h-3.5" style={iconStyle} />
 							<span>Preview {selectedCount} items</span>
 						</button>
 						{/* Opening the selection already plays the first media file and
@@ -229,17 +256,18 @@ export function FileTreeContextMenu({
 								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 								style={{ color: theme.colors.textMain }}
 							>
-								<ListPlus className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+								<ListPlus className="w-3.5 h-3.5" style={iconStyle} />
 								<span>Add {queueableCount} to Play Queue</span>
 							</button>
 						)}
-						{!sshRemoteId && (
+						{/* The host's opener: a browser gets Download to This Client instead */}
+						{hostShellAvailable() && (
 							<button
 								onClick={onOpenInDefaultAppMulti}
 								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 								style={{ color: theme.colors.textMain }}
 							>
-								<ExternalLink className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+								<ExternalLink className="w-3.5 h-3.5" style={iconStyle} />
 								<span>Open {selectedCount} in Default App</span>
 							</button>
 						)}
@@ -249,7 +277,7 @@ export function FileTreeContextMenu({
 								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 								style={{ color: theme.colors.textMain }}
 							>
-								<Network className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+								<Network className="w-3.5 h-3.5" style={iconStyle} />
 								<span>Open {selectedMarkdownCount} in Document Graph</span>
 							</button>
 						)}
@@ -274,7 +302,7 @@ export function FileTreeContextMenu({
 									className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 									style={{ color: theme.colors.textMain }}
 								>
-									<FilePlus className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+									<FilePlus className="w-3.5 h-3.5" style={iconStyle} />
 									<span>New File</span>
 								</button>
 								<button
@@ -282,31 +310,28 @@ export function FileTreeContextMenu({
 									className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 									style={{ color: theme.colors.textMain }}
 								>
-									<FolderPlus className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+									<FolderPlus className="w-3.5 h-3.5" style={iconStyle} />
 									<span>New Folder</span>
 								</button>
 								{/* New Agent Here - opens the New Agent modal with this folder
-								    pre-filled as the working directory. Hidden over SSH: the
-								    path is remote, and a fresh agent starts out local, so
-								    seeding it would point the new agent at a local path that
-								    doesn't exist. */}
-								{!sshRemoteId && (
-									<button
-										onClick={onNewAgentHere}
-										className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-										style={{ color: theme.colors.textMain }}
-									>
-										<Bot className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
-										<span>New Agent Here</span>
-									</button>
-								)}
+								    pre-filled as the working directory. For an SSH or hosted
+								    agent the folder is on its remote, so the new agent is
+								    seeded with that remote too. */}
+								<button
+									onClick={onNewAgentHere}
+									className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
+									style={{ color: theme.colors.textMain }}
+								>
+									<Bot className="w-3.5 h-3.5" style={iconStyle} />
+									<span>New Agent Here</span>
+								</button>
 								{showDocumentGraph && onGraphFolder && (
 									<button
 										onClick={onGraphFolder}
 										className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 										style={{ color: theme.colors.textMain }}
 									>
-										<Network className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+										<Network className="w-3.5 h-3.5" style={iconStyle} />
 										<span>Open in Document Graph</span>
 									</button>
 								)}
@@ -316,7 +341,7 @@ export function FileTreeContextMenu({
 										className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 										style={{ color: theme.colors.textMain }}
 									>
-										<Files className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+										<Files className="w-3.5 h-3.5" style={iconStyle} />
 										<span>
 											Preview All {previewableCount} {previewableCount === 1 ? 'File' : 'Files'} in
 											Folder
@@ -329,7 +354,7 @@ export function FileTreeContextMenu({
 									className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 									style={{ color: theme.colors.textMain }}
 								>
-									<FileArchive className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+									<FileArchive className="w-3.5 h-3.5" style={iconStyle} />
 									<span>Compress</span>
 								</button>
 								<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
@@ -348,7 +373,7 @@ export function FileTreeContextMenu({
 									className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 									style={{ color: theme.colors.textMain }}
 								>
-									<FilePlus className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+									<FilePlus className="w-3.5 h-3.5" style={iconStyle} />
 									<span>New File</span>
 								</button>
 								<button
@@ -356,7 +381,7 @@ export function FileTreeContextMenu({
 									className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 									style={{ color: theme.colors.textMain }}
 								>
-									<FolderPlus className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+									<FolderPlus className="w-3.5 h-3.5" style={iconStyle} />
 									<span>New Folder</span>
 								</button>
 								<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
@@ -373,9 +398,9 @@ export function FileTreeContextMenu({
 								style={{ color: theme.colors.textMain }}
 							>
 								{isMedia ? (
-									<Play className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+									<Play className="w-3.5 h-3.5" style={iconStyle} />
 								) : (
-									<FileText className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+									<FileText className="w-3.5 h-3.5" style={iconStyle} />
 								)}
 								<span>{isMedia ? 'Play' : 'Preview'}</span>
 							</button>
@@ -392,7 +417,7 @@ export function FileTreeContextMenu({
 								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 								style={{ color: theme.colors.textMain }}
 							>
-								<Mic className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+								<Mic className="w-3.5 h-3.5" style={iconStyle} />
 								<span>Talk with Document</span>
 							</button>
 						)}
@@ -403,7 +428,7 @@ export function FileTreeContextMenu({
 								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 								style={{ color: theme.colors.textMain }}
 							>
-								<ListPlus className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+								<ListPlus className="w-3.5 h-3.5" style={iconStyle} />
 								<span>Add to Play Queue</span>
 							</button>
 						)}
@@ -417,44 +442,47 @@ export function FileTreeContextMenu({
 								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 								style={{ color: theme.colors.textMain }}
 							>
-								<Target className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+								<Target className="w-3.5 h-3.5" style={iconStyle} />
 								<span>Document Graph</span>
 							</button>
 						)}
 
-						{/* Open in Maestro Browser - HTML files only, not over SSH */}
-						{isHtml && !sshRemoteId && onOpenBrowserTabAt && (
+						{/* Open in Maestro Browser - HTML files only */}
+						{isHtml && onOpenBrowserTabAt && (
 							<button
 								onClick={onOpenInMaestroBrowser}
 								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 								style={{ color: theme.colors.textMain }}
 							>
-								<Globe className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+								<Globe className="w-3.5 h-3.5" style={iconStyle} />
 								<span>Open in Maestro Browser</span>
 							</button>
 						)}
 
-						{/* Open in Default App option - for files only, not available over SSH */}
-						{isFile && !sshRemoteId && (
+						{/* Open in Default App - files only; a remote file opens its fetched copy.
+						    The host's opener: desktop only (a browser has Download to This Client below) */}
+						{isFile && hostShellAvailable() && (
 							<button
 								onClick={onOpenInDefaultApp}
 								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 								style={{ color: theme.colors.textMain }}
 							>
-								<ExternalLink className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
+								<ExternalLink className="w-3.5 h-3.5" style={iconStyle} />
 								<span>Open in Default App</span>
 							</button>
 						)}
 
-						{/* Explicit host-to-client transfer in browser/Lite; SSH-to-desktop in full mode. */}
-						{isFile && (sshRemoteId || isWebDesktop()) && (
+						{/* Save a copy where the user picks, the same in every mode (a remote
+						    file is downloaded to that path). In browser/Lite it transfers
+						    the file from the host to this client instead. */}
+						{isFile && (
 							<button
 								onClick={onDownloadFile}
 								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 								style={{ color: theme.colors.textMain }}
 							>
-								<Download className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
-								<span>{isWebDesktop() ? 'Download to This Client' : 'Download File'}</span>
+								<Download className="w-3.5 h-3.5" style={iconStyle} />
+								<span>{isWebDesktop() ? 'Download to This Client' : 'Save a Copy…'}</span>
 							</button>
 						)}
 
@@ -469,7 +497,7 @@ export function FileTreeContextMenu({
 							className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 							style={{ color: theme.colors.textMain }}
 						>
-							<Copy className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+							<Copy className="w-3.5 h-3.5" style={iconStyle} />
 							<span>Copy Path</span>
 						</button>
 
@@ -479,18 +507,19 @@ export function FileTreeContextMenu({
 							className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 							style={{ color: theme.colors.textMain }}
 						>
-							<FileText className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+							<FileText className="w-3.5 h-3.5" style={iconStyle} />
 							<span>Copy File Name</span>
 						</button>
 
-						{/* Reveal in Finder / Explorer - local-only, hidden over SSH */}
-						{!sshRemoteId && (
+						{/* Reveal in Finder / Explorer - a remote file reveals its fetched copy; a
+						    remote folder is shown in the Files panel. The host's: desktop only. */}
+						{hostShellAvailable() && (
 							<button
 								onClick={onOpenInExplorer}
 								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 								style={{ color: theme.colors.textMain }}
 							>
-								<FolderOpen className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+								<FolderOpen className="w-3.5 h-3.5" style={iconStyle} />
 								<span>{getRevealLabel(platform)}</span>
 							</button>
 						)}
@@ -504,7 +533,7 @@ export function FileTreeContextMenu({
 							className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
 							style={{ color: theme.colors.textMain }}
 						>
-							<Edit2 className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+							<Edit2 className="w-3.5 h-3.5" style={iconStyle} />
 							<span>Rename</span>
 						</button>
 

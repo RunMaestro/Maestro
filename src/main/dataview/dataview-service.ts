@@ -10,6 +10,8 @@
  *   counts on from where the last one stopped, so a consumer that keyed a result by `(root, revision)`
  *   never mistakes a new answer for an old one.
  * - `onChange` relays every index's changes with the root they belong to (DV-7).
+ * - Each root's DQL runs on that root's query worker (`DataviewQueryRunner`), never on this thread, so a
+ *   slow query cannot freeze the app; the runner is disposed with its index.
  *
  * IPC handlers and the WS bridge (the CLI) both call this one instance (`getDataviewService()`), so every
  * surface reads the same index. The request methods (`query`, `queryInline`, `indexStatus`, `rebuildIndex`,
@@ -37,31 +39,28 @@ import { getSettingsStore, getSshRemoteById } from '../stores/getters';
 import { encoreDisabledMessage, isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { sshUnresolvedRemoteMessage } from '../../shared/maestro-lib/launch/ssh-spawn-wrapper';
 import { isAbsolutePath } from '../../shared/formatters';
-import {
-	executeDql,
-	executeInlineDql,
-	extractDataviewBlocks,
-	type DataviewChangeEvent,
-	type DataviewErrorResult,
-	type DataviewFileBlock,
-	type DataviewFileQueryRequest,
-	type DataviewFileQueryResult,
-	type DataviewIndexStatus,
-	type DataviewInlineQueryRequest,
-	type DataviewInlineResult,
-	type DataviewQueryRequest,
-	type DataviewQueryResponse,
-	type DataviewJsRoot,
-	type DataviewJsRootRequest,
-	type DataviewJsSnapshotRequest,
-	type DataviewReadInRootRequest,
-	type DataviewReadInRootResponse,
-	type DataviewRebuildRequest,
-	type DataviewResult,
-	type DataviewStatusRequest,
-	type DataviewTrustRequest,
-	type DataviewTrustResponse,
-	type SandboxSnapshotPayload,
+import type {
+	DataviewChangeEvent,
+	DataviewErrorResult,
+	DataviewFileBlock,
+	DataviewFileQueryRequest,
+	DataviewFileQueryResult,
+	DataviewIndexStatus,
+	DataviewInlineQueryRequest,
+	DataviewInlineResult,
+	DataviewQueryRequest,
+	DataviewQueryResponse,
+	DataviewJsRoot,
+	DataviewJsRootRequest,
+	DataviewJsSnapshotRequest,
+	DataviewReadInRootRequest,
+	DataviewReadInRootResponse,
+	DataviewRebuildRequest,
+	DataviewResult,
+	DataviewStatusRequest,
+	DataviewTrustRequest,
+	DataviewTrustResponse,
+	SandboxSnapshotPayload,
 } from '../../shared/dataview';
 import {
 	cleanTrustedRoots,
@@ -81,7 +80,8 @@ import {
 	isIndexedVaultPath,
 	type VaultFs,
 } from './vault-fs';
-import { VaultIndex } from './vault-index';
+import type { VaultIndex } from './vault-index';
+import type { DataviewQueryRunner, DataviewQueryRunnerOptions } from './query-runner';
 import { resolveVaultRoot } from './vault-root';
 import { toVaultRelativePath } from './vault-watcher';
 import { resolveDataviewAgentContext } from './agent-context';
@@ -113,6 +113,12 @@ export interface DataviewAgentContext {
 	sshRemoteId?: string | null;
 }
 
+/** What names the note of a request: a path (none for a chat message) and the agent it belongs to. */
+type DataviewNoteRequest = DataviewJsSnapshotRequest;
+
+/** The made-up file that stands in for a missing note while its vault root resolves. Never read. */
+const NOTELESS_FILE_NAME = '.maestro-no-note';
+
 // The wire shapes live in `src/shared/dataview/types.ts`, so the preload and the CLI can name them.
 export type { DataviewChangeEvent, DataviewIndexStatus };
 
@@ -137,6 +143,8 @@ export interface DataviewServiceOptions {
 	trustedRoots?: () => readonly unknown[];
 	/** Store a new trust list. Defaults to writing the settings store. */
 	setTrustedRoots?: (roots: string[]) => void;
+	/** How each root's queries run (`query-runner.ts`). Defaults to a worker thread per root. */
+	queryRunner?: DataviewQueryRunnerOptions;
 }
 
 export type DataviewTrustedRootsListener = (roots: string[]) => void;
@@ -144,6 +152,8 @@ export type DataviewTrustedRootsListener = (roots: string[]) => void;
 interface IndexEntry {
 	key: string;
 	index: VaultIndex;
+	/** Runs the root's DQL off the main thread, under a watchdog. */
+	runner: DataviewQueryRunner;
 	/** Settles when the index has opened; rejects when it could not. */
 	ready: Promise<void>;
 	idleTimer: ReturnType<typeof setTimeout> | null;
@@ -208,6 +218,7 @@ export class DataviewService {
 	private readonly isJsEnabled: () => boolean;
 	private readonly trustedRoots: () => readonly unknown[];
 	private readonly setTrustedRoots: (roots: string[]) => void;
+	private readonly queryRunnerOptions: DataviewQueryRunnerOptions;
 	private readonly trustListeners = new Set<DataviewTrustedRootsListener>();
 	/** Roots a block's "Run once" opened for this app session, keyed like `entries`. Never persisted. */
 	private readonly runOnceGrants = new Set<string>();
@@ -222,6 +233,7 @@ export class DataviewService {
 		this.isJsEnabled = options.isJsEnabled ?? defaultIsJsEnabled;
 		this.trustedRoots = options.trustedRoots ?? defaultTrustedRoots;
 		this.setTrustedRoots = options.setTrustedRoots ?? defaultSetTrustedRoots;
+		this.queryRunnerOptions = options.queryRunner ?? {};
 	}
 
 	/** How many roots are open right now. */
@@ -242,6 +254,14 @@ export class DataviewService {
 		return this.openRoot(root, sshRemoteId);
 	}
 
+	/** {@link getIndex}, answering with the root's whole entry (its query runner too). */
+	private async getEntry(filePath: string, agent: DataviewAgentContext): Promise<IndexEntry> {
+		this.requireEnabled();
+		const sshRemoteId = agent.sshRemoteId ?? null;
+		const root = await this.resolveRoot(filePath, { agentCwd: agent.agentCwd, sshRemoteId });
+		return this.openRootEntry(root, sshRemoteId);
+	}
+
 	/**
 	 * Run one `dataview` block with `this` bound to the note at `filePath` (`dataview:query`). Query
 	 * problems come back as an error result (DV-9); a bad request, an unknown agent, an unresolvable SSH
@@ -250,7 +270,7 @@ export class DataviewService {
 	async query(request: DataviewQueryRequest): Promise<DataviewQueryResponse<DataviewResult>> {
 		this.requireEnabled();
 		const source = requireString(request?.source, 'source');
-		return this.runForNote(request, (index, thisPath) => executeDql(source, thisPath, index));
+		return this.runForNote(request, ({ runner }, thisPath) => runner.dql(source, thisPath));
 	}
 
 	/** Evaluate one inline `` `= expr` `` against the note at `filePath` (`dataview:queryInline`). */
@@ -259,8 +279,8 @@ export class DataviewService {
 	): Promise<DataviewQueryResponse<DataviewInlineResult>> {
 		this.requireEnabled();
 		const expression = requireString(request?.expression, 'expression');
-		return this.runForNote(request, async (index, thisPath) =>
-			executeInlineDql(expression, thisPath, index)
+		return this.runForNote(request, ({ runner }, thisPath) =>
+			runner.inlineQuery(expression, thisPath)
 		);
 	}
 
@@ -278,21 +298,26 @@ export class DataviewService {
 		if (wanted !== undefined && (!Number.isInteger(wanted) || wanted < 1)) {
 			throw new Error('Dataview: block must be a whole number from 1');
 		}
-		return this.runForNote(request, async (index, thisPath): Promise<DataviewFileQueryResult> => {
-			const fences = extractDataviewBlocks(await index.fs.readText(thisPath));
-			const blocks: DataviewFileBlock[] = [];
-			let position = 0;
-			for (const fence of fences) {
-				const block = fence.language === 'dataview' ? ++position : null;
-				if (wanted !== undefined && block !== wanted) continue;
-				blocks.push({
-					...fence,
-					block,
-					...(block === null ? {} : { result: await executeDql(fence.source, thisPath, index) }),
-				});
+		const filePath = requireAbsolutePath(request?.filePath, 'filePath');
+		return this.runForNote(
+			{ filePath, agentId: request.agentId },
+			async ({ index, runner }, thisPath): Promise<DataviewFileQueryResult> => {
+				const { extractDataviewBlocks } = await import('../../shared/dataview');
+				const fences = extractDataviewBlocks(await index.fs.readText(thisPath));
+				const blocks: DataviewFileBlock[] = [];
+				let position = 0;
+				for (const fence of fences) {
+					const block = fence.language === 'dataview' ? ++position : null;
+					if (wanted !== undefined && block !== wanted) continue;
+					blocks.push({
+						...fence,
+						block,
+						...(block === null ? {} : { result: await runner.dql(fence.source, thisPath) }),
+					});
+				}
+				return { kind: 'blocks', blockCount: position, blocks };
 			}
-			return { kind: 'blocks', blockCount: position, blocks };
-		});
+		);
 	}
 
 	/**
@@ -354,8 +379,7 @@ export class DataviewService {
 	 */
 	async jsRoot(request: DataviewJsRootRequest): Promise<DataviewJsRoot> {
 		this.requireJsEnabled();
-		const filePath = requireAbsolutePath(request?.filePath, 'filePath');
-		const agent = this.resolveAgent(requireString(request?.agentId, 'agentId'));
+		const { filePath, agent } = this.locateNote(request);
 		const sshRemoteId = agent.sshRemoteId ?? null;
 		const root = await this.resolveRoot(filePath, { agentCwd: agent.agentCwd, sshRemoteId });
 		return { root: normalizeVaultRoot(root, sshRemoteId), sshRemoteId };
@@ -536,26 +560,48 @@ export class DataviewService {
 	}
 
 	/**
-	 * Open the index of the note a request names, and find the note in it. `thisPath` is the note's
-	 * vault-relative path, or null when the agent's cwd roots the note but the note sits outside it.
+	 * The note a request names and the agent it runs for. Markdown that is no note (a chat message) names
+	 * none: it stands in for a file directly in the agent's cwd, so its vault root resolves as a note's does.
 	 */
-	private async openNote(request: {
+	private locateNote(request: DataviewNoteRequest): {
+		agent: DataviewAgentContext;
 		filePath: string;
-		agentId: string;
-	}): Promise<{ index: VaultIndex; filePath: string; thisPath: string | null }> {
-		const filePath = requireAbsolutePath(request?.filePath, 'filePath');
+		hasNote: boolean;
+	} {
 		const agent = this.resolveAgent(requireString(request?.agentId, 'agentId'));
-		const index = await this.getIndex(filePath, agent);
+		if (request.filePath !== undefined && request.filePath !== null) {
+			const filePath = requireAbsolutePath(request.filePath, 'filePath');
+			return { agent, filePath, hasNote: true };
+		}
+		const pathApi = agent.sshRemoteId ? path.posix : path;
+		return { agent, filePath: pathApi.join(agent.agentCwd, NOTELESS_FILE_NAME), hasNote: false };
+	}
+
+	/**
+	 * Open the index of the note a request names, and find the note in it. `thisPath` is the note's
+	 * vault-relative path, null when the agent's cwd roots the note but the note sits outside it, or empty
+	 * when the request names no note (no page has that path, so `this` is empty, as upstream binds it).
+	 */
+	private async openNote(request: DataviewNoteRequest): Promise<{
+		entry: IndexEntry;
+		index: VaultIndex;
+		filePath: string;
+		thisPath: string | null;
+	}> {
+		const { agent, filePath, hasNote } = this.locateNote(request);
+		const entry = await this.getEntry(filePath, agent);
+		const { index } = entry;
 		const pathApi = index.fs.sshRemoteId ? path.posix : path;
-		return { index, filePath, thisPath: toVaultRelativePath(index.root, filePath, pathApi) };
+		const thisPath = hasNote ? toVaultRelativePath(index.root, filePath, pathApi) : '';
+		return { entry, index, filePath, thisPath };
 	}
 
 	/** Open the note's index and run `run` with the note's vault-relative path bound as `this`. */
 	private async runForNote<R>(
-		request: { filePath: string; agentId: string },
-		run: (index: VaultIndex, thisPath: string) => Promise<R>
+		request: DataviewNoteRequest,
+		run: (entry: IndexEntry, thisPath: string) => Promise<R>
 	): Promise<DataviewQueryResponse<R | DataviewErrorResult>> {
-		const { index, filePath, thisPath } = await this.openNote(request);
+		const { entry, index, filePath, thisPath } = await this.openNote(request);
 		const sshRemoteId = index.fs.sshRemoteId;
 		// Read before running: a change that lands mid-query then carries a newer revision, and the
 		// consumer re-runs instead of keeping a result that might predate it.
@@ -575,7 +621,7 @@ export class DataviewService {
 			sshRemoteId,
 			revision,
 			path: thisPath,
-			result: await run(index, thisPath),
+			result: await run(entry, thisPath),
 		};
 	}
 
@@ -586,6 +632,10 @@ export class DataviewService {
 	}
 
 	private async openRoot(root: string, sshRemoteId: string | null): Promise<VaultIndex> {
+		return (await this.openRootEntry(root, sshRemoteId)).index;
+	}
+
+	private async openRootEntry(root: string, sshRemoteId: string | null): Promise<IndexEntry> {
 		const normalized = normalizeVaultRoot(root, sshRemoteId);
 		const key = rootKey(normalized, sshRemoteId);
 		let entry = this.entries.get(key);
@@ -593,17 +643,32 @@ export class DataviewService {
 			// Re-insert, so the map's order stays least recently queried first.
 			this.entries.delete(key);
 		} else {
-			entry = this.createEntry(key, normalized, sshRemoteId);
+			// Lazy-load VaultIndex and DataviewQueryRunner (which pull in luxon,
+			// markdown-it, and the DQL parser) only when a vault is actually opened.
+			const [{ VaultIndex: VaultIndexCtor }, { DataviewQueryRunner: QueryRunnerCtor }] =
+				await Promise.all([import('./vault-index'), import('./query-runner')]);
+			entry = this.entries.get(key);
+			if (entry) {
+				this.entries.delete(key);
+			} else {
+				entry = this.createEntry(key, normalized, sshRemoteId, VaultIndexCtor, QueryRunnerCtor);
+			}
 		}
 		this.entries.set(key, entry);
 		this.armIdleTimer(entry);
 		this.evictOverCap();
 		await entry.ready;
-		return entry.index;
+		return entry;
 	}
 
-	private createEntry(key: string, root: string, sshRemoteId: string | null): IndexEntry {
-		const index = new VaultIndex(this.createVaultFs(root, sshRemoteId), {
+	private createEntry(
+		key: string,
+		root: string,
+		sshRemoteId: string | null,
+		VaultIndexCtor: typeof import('./vault-index').VaultIndex,
+		QueryRunnerCtor: typeof import('./query-runner').DataviewQueryRunner
+	): IndexEntry {
+		const index = new VaultIndexCtor(this.createVaultFs(root, sshRemoteId), {
 			cacheDir: this.cacheDir() ?? undefined,
 			watch: this.watch,
 		});
@@ -613,6 +678,7 @@ export class DataviewService {
 		const entry: IndexEntry = {
 			key,
 			index,
+			runner: new QueryRunnerCtor(index, this.queryRunnerOptions),
 			ready: Promise.resolve(),
 			idleTimer: null,
 			unsubscribe,
@@ -684,6 +750,7 @@ export class DataviewService {
 		// An index still opening finishes first (or fails), so dispose sees its final state.
 		await entry.ready.catch(() => undefined);
 		await entry.index.dispose();
+		await entry.runner.dispose();
 		const floor = this.revisionFloors.get(entry.key) ?? 0;
 		this.revisionFloors.set(entry.key, Math.max(floor, entry.index.revision));
 	}

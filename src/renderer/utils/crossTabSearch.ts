@@ -66,6 +66,11 @@ export interface CrossTabSearchOptions {
 	caseSensitive?: boolean;
 	maxPerTab?: number;
 	maxTotal?: number;
+	/**
+	 * Scan each tab's messages newest first, so a cap keeps the most recent
+	 * matches instead of the oldest. A tab's matches then come back newest first.
+	 */
+	newestFirst?: boolean;
 }
 
 const EMPTY_RESULT: CrossTabSearchResult = {
@@ -149,7 +154,9 @@ export function searchTabsMessages(
 		const matches: CrossTabSearchMatch[] = [];
 		let tabTotal = 0;
 
-		for (const log of tab.logs ?? []) {
+		const logs = tab.logs ?? [];
+		for (let i = 0; i < logs.length; i++) {
+			const log = logs[options.newestFirst ? logs.length - 1 - i : i];
 			const text = log.text;
 			if (!text) continue;
 			regex.lastIndex = 0;

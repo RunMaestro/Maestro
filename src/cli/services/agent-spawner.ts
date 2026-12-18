@@ -5,17 +5,26 @@ import { redactSecrets } from '../../shared/redactSecrets';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { randomUUID } from 'crypto';
 import type {
 	AdditionalDirectory,
+	AgentError,
 	AgentSshRemoteConfig,
+	SshRemoteConfig,
 	ToolType,
 	UsageStats,
 } from '../../shared/types';
 import { createOutputParser } from '../../shared/maestro-lib/parsers/parser-factory';
-import { aggregateModelUsage } from '../../shared/maestro-lib/parsers/usage-aggregator';
+import type {
+	AgentOutputParser,
+	ParsedEvent,
+} from '../../shared/maestro-lib/parsers/agent-output-parser';
 import { ClaudeOutputParser } from '../../shared/maestro-lib/parsers/claude-output-parser';
-import { claudeTurnCost, readClaudeTurnBaseline } from '../../shared/claudeCostTracker';
-import { getAgentDefinition } from '../../shared/maestro-lib/providers/definitions';
+import { readClaudeTurnBaseline } from '../../shared/claudeCostTracker';
+import {
+	getAgentDefinition,
+	type AgentDefinition,
+} from '../../shared/maestro-lib/providers/definitions';
 import {
 	getAgentCapabilities,
 	hasCapability,
@@ -25,25 +34,31 @@ import {
 	describeUndeliveredSecrets,
 	type AgentLaunchPlanResult,
 } from '../../shared/maestro-lib/launch/launch-plan';
+import { windowsShellReason } from '../../shared/maestro-lib/launch/windows-command';
 import {
 	resolveSystemPromptDelivery,
+	type PromptFileDestination,
 	type SystemPromptDelivery,
 } from '../../shared/maestro-lib/launch/prompt-delivery';
 import { buildChildProcessEnv } from '../../shared/maestro-lib/launch/env';
 import { checkBinaryExists, checkCustomPath } from '../../shared/maestro-lib/launch/path-prober';
+import { withOpenCodeUserDenyRules } from '../../main/agents/opencode-config';
 import { BACKGROUND_STOP_GRACE_MS } from '../../shared/maestro-lib/control/termination';
 import {
 	startTurn,
+	turnProcessSpecFromPlan,
 	DEFAULT_STDERR_TAIL_LIMIT,
 	type StartTurnOptions,
+	type TurnProcessSpec,
 } from '../../shared/maestro-lib/run/start-turn';
-import { TurnCapture } from '../../shared/maestro-lib/run/turn-capture';
+import { TurnCapture, usageReportingFor } from '../../shared/maestro-lib/run/turn-capture';
 import { replaceUsageStats } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import { resolveCliTurnResult, interruptedResult, spawnFailureResult } from './turn-result';
 import { getAgentCustomPath, readAgentConfig, readSshRemotes } from './storage';
 import { prepareCliRunOn } from './run-on';
 import { runOnHarnessMode, type ResolvedRunOn } from '../../shared/local-models/run-on';
+import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
 import { generateUUID } from '../../shared/uuid';
 import type { QuerySource } from '../../shared/querySource';
 import { buildConsultChainEnv, type ConsultChain } from '../../shared/consultBudget';
@@ -59,8 +74,12 @@ import {
 	applyAgentConfigOverrides,
 	buildAdditionalDirArgs,
 } from '../../shared/maestro-lib/launch/agent-args';
-import { superviseAgentProcess } from './agent-process-supervisor';
-import { CODEX_STARTUP_TIMEOUT_MS } from '../../shared/plugins/headless-agent-timeouts';
+import { superviseAgentProcess, assertHeadlessIdleProfile } from './agent-process-supervisor';
+import {
+	CODEX_STARTUP_TIMEOUT_MS,
+	HEADLESS_IDLE_PROFILE,
+	type HeadlessIdleProfile,
+} from '../../shared/plugins/headless-agent-timeouts';
 import {
 	buildMcpInjection,
 	mergeMcpInjectionArgs,
@@ -82,13 +101,23 @@ import {
 	type ClaudeSpawnCoreDeps,
 	type PackagedAppHost,
 } from '../../shared/maestro-lib/launch/interactive-mode';
+import {
+	resolveHarnessControlMode,
+	type HarnessControlMode,
+} from '../../shared/maestro-lib/providers/native-control';
+import type {
+	HarnessInteractionRequest,
+	HarnessInteractionResolution,
+} from '../../shared/harness-control/types';
 
 // Types from the SSH wrapper are imported type-only so no runtime module load
 // happens for non-SSH sessions - the SSH chain pulls in execFile/which helpers
 // that aren't needed when a session runs locally. The wrapSpawnWithSsh
 // implementation is dynamically imported inside maybeWrapSpawnWithSsh().
-type SshSpawnWrapConfig = import('../../main/utils/ssh-spawn-wrapper').SshSpawnWrapConfig;
-type SshSpawnWrapResult = import('../../main/utils/ssh-spawn-wrapper').SshSpawnWrapResult;
+type SshSpawnWrapConfig =
+	import('../../shared/maestro-lib/launch/ssh-spawn-wrapper').SshSpawnWrapConfig;
+type SshSpawnWrapResult =
+	import('../../shared/maestro-lib/launch/ssh-spawn-wrapper').SshSpawnWrapResult;
 
 /**
  * Locate the maestro-p script shipped beside the bundled CLI. esbuild emits the
@@ -145,16 +174,21 @@ const cliSpawnCoreDeps: ClaudeSpawnCoreDeps = createStandaloneClaudeSpawnCoreDep
 
 async function maybeWrapSpawnWithSsh(
 	config: SshSpawnWrapConfig,
-	sshConfig: AgentSshRemoteConfig
+	sshConfig: AgentSshRemoteConfig,
+	selectedRemote?: SshRemoteConfig
 ): Promise<SshSpawnWrapResult> {
+	selectedRemote = selectedRemote ? structuredClone(selectedRemote) : undefined;
 	const { wrapSpawnWithSsh } = await import('../../main/utils/ssh-spawn-wrapper');
-	return wrapSpawnWithSsh(config, sshConfig, { getSshRemotes: () => readSshRemotes() });
+	return wrapSpawnWithSsh(config, sshConfig, {
+		getSshRemotes: () => (selectedRemote ? [selectedRemote] : readSshRemotes()),
+	});
 }
 
 type SpawnOverrides = Pick<
 	SpawnAgentOptions,
 	| 'customModel'
 	| 'customEffort'
+	| 'cyberAccessProgram'
 	| 'customArgs'
 	| 'customEnvVars'
 	| 'gatewayUrl'
@@ -163,6 +197,7 @@ type SpawnOverrides = Pick<
 	| 'globalEnvVars'
 	| 'agentConfigValues'
 	| 'agentCommand'
+	| 'sessionCustomPath'
 	| 'appendSystemPrompt'
 	| 'additionalDirectories'
 	| 'querySource'
@@ -171,11 +206,12 @@ type SpawnOverrides = Pick<
 	| 'pluginRunProofFile'
 	| 'mcpCliScriptPath'
 	| 'timeoutMs'
+	| 'idle'
 	| 'onProgress'
 	| 'onProcessStarted'
+	| 'requireProcessExit'
 	| 'maestroPMaxWaitSeconds'
-	| 'acceptWorkspaceTrust'
->;
+> & { deadlineAt?: number };
 
 /** Derive an action only from known tool names and narrow public metadata fields. */
 function publicToolSummary(tool: string, input: unknown): string | undefined {
@@ -342,6 +378,62 @@ function emitAgentProgress(
 	}
 }
 
+function sanitizeToolName(name: unknown): string {
+	return typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(name) ? name : 'Tool';
+}
+
+/** Bounded tool-invocation tracker shared by Claude and JSON-line spawners. */
+function createToolProgressTracker(onProgress: SpawnAgentOptions['onProgress']) {
+	const active = new Map<string, { tool: string; summary?: string }>();
+	const record = (id: string, entry: { tool: string; summary?: string }): void => {
+		active.set(id, entry);
+		if (active.size > 128) {
+			const oldest = active.keys().next().value;
+			if (oldest) active.delete(oldest);
+		}
+	};
+	return {
+		start(name: unknown, id: unknown, input: unknown): void {
+			const tool = sanitizeToolName(name);
+			const summary = publicToolSummary(tool, input);
+			if (typeof id === 'string' && id.length <= 128) record(id, { tool, summary });
+			emitAgentProgress(onProgress, {
+				type: 'tool',
+				tool,
+				status: 'started',
+				...(summary ? { summary } : {}),
+				at: new Date().toISOString(),
+			});
+		},
+		finish(name: unknown, id: unknown, status: 'completed' | 'failed'): void {
+			const invocation = typeof id === 'string' ? active.get(id) : undefined;
+			if (typeof id === 'string') active.delete(id);
+			const tool = invocation?.tool ?? sanitizeToolName(name);
+			emitAgentProgress(onProgress, {
+				type: 'tool',
+				tool,
+				status,
+				...(invocation?.summary ? { summary: invocation.summary } : {}),
+				at: new Date().toISOString(),
+			});
+		},
+	};
+}
+
+/** Convert ClaudeOutputParser's `ParsedEvent['usage']` to the CLI's `UsageStats` shape. */
+function claudeParsedUsageToStats(usage: NonNullable<ParsedEvent['usage']>): UsageStats {
+	return {
+		inputTokens: usage.inputTokens,
+		outputTokens: usage.outputTokens,
+		cacheReadInputTokens: usage.cacheReadTokens ?? 0,
+		cacheCreationInputTokens: usage.cacheCreationTokens ?? 0,
+		totalCostUsd: usage.costUsd ?? 0,
+		contextWindow: usage.contextWindow ?? 0,
+		...(usage.contextWindowReported ? { contextWindowResolved: true } : {}),
+		...(usage.absoluteUsage ? { absoluteUsage: usage.absoluteUsage } : {}),
+	};
+}
+
 /** Verified local MCP strategies need no config files. The server spec carries
  * only a path to the owner-only run proof, never the proof bytes. */
 function localPluginMcp(
@@ -382,6 +474,66 @@ function localPluginMcp(
 const SYSTEM_PROMPT_TMPFILE_CLEANUP_MS = 30_000;
 
 /**
+ * Prompts longer than this go through a file on Windows for agents that
+ * declare `promptFileArgs` (omp's `@path`). Same threshold as the desktop's
+ * `ChildProcessSpawner`: agents without a native system-prompt flag get the
+ * instructions embedded in the user message, which alone can exceed
+ * CreateProcess's ~32K argv cap and fail the spawn with ENAMETOOLONG.
+ */
+const PROMPT_FILE_THRESHOLD_CHARS = 24_000;
+
+/**
+ * Write a long prompt to a unique, exclusive temp file and return its file-delivery
+ * args, or null when the agent cannot take a file, the platform does not
+ * need it, or the write fails (the caller then delivers inline as before).
+ * The child lifecycle removes the file; an unref'd timer is a fallback.
+ */
+function buildPromptFileArgs(
+	def: AgentDefinition | undefined,
+	prompt: string,
+	isSshSession: boolean
+): { args: string[]; cleanup: () => void } | null {
+	if (!isWindows() || isSshSession || !def?.promptFileArgs) return null;
+	if (prompt.length <= PROMPT_FILE_THRESHOLD_CHARS) return null;
+	let tempFile: string;
+	for (;;) {
+		tempFile = path.join(
+			os.tmpdir(),
+			`maestro-prompt-${Date.now()}-${process.pid}-${randomUUID()}.md`
+		);
+		try {
+			fs.writeFileSync(tempFile, prompt, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+			break;
+		} catch (writeErr) {
+			if ((writeErr as NodeJS.ErrnoException).code === 'EEXIST') continue;
+			const reason = writeErr instanceof Error ? writeErr.message : String(writeErr);
+			console.error(
+				`[maestro-cli] prompt tempfile write failed (${reason}); delivering the prompt inline`
+			);
+			return null;
+		}
+	}
+	let cleaned = false;
+	const cleanup = () => {
+		if (cleaned) return;
+		cleaned = true;
+		clearTimeout(cleanupTimer);
+		try {
+			fs.unlinkSync(tempFile);
+		} catch (unlinkErr) {
+			if ((unlinkErr as NodeJS.ErrnoException).code !== 'ENOENT') {
+				console.error(
+					`[maestro-cli] prompt temp file cleanup failed (${String(unlinkErr)}): ${tempFile}`
+				);
+			}
+		}
+	};
+	const cleanupTimer = setTimeout(cleanup, SYSTEM_PROMPT_TMPFILE_CLEANUP_MS);
+	cleanupTimer.unref?.();
+	return { args: def.promptFileArgs(tempFile), cleanup };
+}
+
+/**
  * Resolve agent-level + session-level overrides and produce final args plus
  * the user-configured customEnvVars. Mirrors what the desktop process handler
  * does in `applyAgentConfigOverrides()` so CLI-spawned agents honor the same
@@ -411,6 +563,7 @@ function resolveAgentOverrides(
 		sessionCustomEffort: overrides.customEffort,
 		sessionCustomArgs: overrides.customArgs,
 		sessionCustomEnvVars: overrides.customEnvVars,
+		sessionCyberAccessProgram: overrides.cyberAccessProgram,
 		readOnlyMode,
 	});
 	const agentCustomEnvVars = agentConfigValues.customEnvVars as Record<string, string> | undefined;
@@ -422,7 +575,7 @@ function resolveAgentOverrides(
  * Plan a CLI agent launch with the shared `buildAgentLaunchPlan`, as the `cli`
  * surface: provider defaults fill only what the shell has not set, so a value
  * exported in the shell that runs the command survives; the user's own vars
- * override it; and the prompt goes on the command line on every host. The
+ * override it; explicit file delivery takes priority over legacy argv. The
  * CLI's own inputs: SSH remotes read from disk, and batch-mode vars always on
  * (every CLI spawn is a batch spawn). A desktop-backed local turn with live
  * global settings uses the canonical desktop environment rules, including
@@ -436,7 +589,9 @@ function planCliLaunch(
 		args: string[];
 		cwd: string;
 		prompt: string;
+		promptFileDestination?: PromptFileDestination;
 		readOnlyMode?: boolean;
+		additionalDirectories?: AdditionalDirectory[];
 		agentCustomEnvVars?: Record<string, string>;
 		globalEnvVars?: Record<string, string>;
 		sessionCustomEnvVars?: Record<string, string>;
@@ -453,12 +608,21 @@ function planCliLaunch(
 		surface: 'cli',
 		agent: def ? { ...def, capabilities: getAgentCapabilities(toolType) } : null,
 		command: input.command,
+		// A Windows `.cmd` shim (codex.cmd, claude.cmd from npm) only starts
+		// through cmd.exe, which caps the whole command line at 8191 characters
+		// and ends it at a line break. The CreateProcess check in the launch plan
+		// allows 30,000, so a long prompt passed it and failed the spawn with
+		// ENAMETOOLONG (#1971). Send it over stdin instead, as Cue and the CLI
+		// session turn do, for a provider that reads it there.
+		cmdShellLaunch: isWindows() && windowsShellReason(input.command).reason !== null,
 		args: input.args,
 		cwd: input.cwd,
 		prompt: input.prompt,
+		promptFileDestination: input.promptFileDestination,
 		agentCustomEnvVars: input.agentCustomEnvVars,
 		sessionCustomEnvVars: input.sessionCustomEnvVars,
 		readOnlyMode: input.readOnlyMode,
+		additionalDirectories: input.additionalDirectories,
 		batchMode: true,
 		isResuming: input.isResuming,
 		querySource: input.querySource,
@@ -600,7 +764,18 @@ export interface AgentResult {
 	response?: string;
 	agentSessionId?: string;
 	usageStats?: UsageStats;
+	/**
+	 * The model the provider reported the turn ran on (`ParsedEvent.servedModel`).
+	 * `maestro-cli send --model auto` reads it back as what the turn ran on.
+	 */
+	servedModel?: string;
 	error?: string;
+	/**
+	 * The classified provider failure (auth, rate limit, quota, context, model,
+	 * network) behind a failed turn, so the Auto Run engine can pause on it and
+	 * tell a limit from a crash. Set only for Grok today (`grokCliFailure`).
+	 */
+	agentError?: AgentError;
 	/**
 	 * How the turn ended, from the shared `resolveTurnOutcome`. `success` is
 	 * derived from it (`completed` and `completed-with-warning` succeed), so
@@ -664,11 +839,8 @@ export async function detectAgent(toolType: ToolType): Promise<DetectResult> {
 	return { available: false };
 }
 
-// Backward-compatible wrappers
+// Backward-compatible wrapper
 export const detectClaude = () => detectAgent('claude-code');
-export const detectCodex = () => detectAgent('codex');
-export const detectOpenCode = () => detectAgent('opencode');
-export const detectDroid = () => detectAgent('factory-droid');
 
 /**
  * Get the resolved command/path for spawning an agent.
@@ -712,11 +884,27 @@ export async function resolveLocalAgentCommand(toolType: ToolType): Promise<stri
 	return detection.available && detection.path ? detection.path : getAgentCommand(toolType);
 }
 
-// Backward-compatible wrappers
+/**
+ * The local binary for an agent that names its OWN custom path: that path when
+ * it is executable, else the provider's path or detection (`resolveLocalAgentCommand`),
+ * with a warning. The same order a desktop tab spawn and a Cue run use.
+ */
+async function resolveSessionAgentCommand(
+	toolType: ToolType,
+	sessionCustomPath: string
+): Promise<string> {
+	const fallback = () => resolveLocalAgentCommand(toolType);
+	const resolved = await resolveAgentBinary({
+		sessionCustomPath,
+		sshEnabled: false,
+		getDetectedPath: fallback,
+		onWarn: (message) => console.error(`Warning: ${message}`),
+	});
+	return resolved ?? (await fallback());
+}
+
+// Backward-compatible wrapper
 export const getClaudeCommand = () => getAgentCommand('claude-code');
-export const getCodexCommand = () => getAgentCommand('codex');
-export const getOpenCodeCommand = () => getAgentCommand('opencode');
-export const getDroidCommand = () => getAgentCommand('factory-droid');
 
 /**
  * Providers only pattern-match stdout inside `detectErrorFromExit`, so a
@@ -749,19 +937,8 @@ function warnOversizedLineBuffer(droppedLength: number): void {
 	);
 }
 
-/** Stand-in when a provider has no registered parser to classify a bad exit. */
-const NO_EXIT_CLASSIFICATION = { detectErrorFromExit: () => null };
+type TurnExit = Awaited<ReturnType<typeof startTurn>['done']>;
 
-/**
- * The canonical turn owns streaming, bounded output tails and process cleanup.
- * The supervisor below owns startup, lifetime and cancellation deadlines and
- * invokes the shared ownership-aware stop ladder. Cancellation settles as
- * `interrupted`; timeout and startup failures settle as `crashed`.
- *
- * Over SSH this stops the LOCAL ssh client; without a forced TTY the remote
- * process is not guaranteed to receive the hangup, so a remote agent may
- * outlive an interrupted CLI run. Documented in Plans/maestro-lib-cli-migration.md.
- */
 function cliTurnOptions(signal: AbortSignal | undefined): StartTurnOptions {
 	return {
 		stopGraceMs: BACKGROUND_STOP_GRACE_MS,
@@ -774,14 +951,256 @@ function cliTurnOptions(signal: AbortSignal | undefined): StartTurnOptions {
 }
 
 /**
+ * Shared supervised CLI turn runner used by both Claude (`stream-json`) and
+ * JSON-line providers. Owns deadline/abort preflight, `startTurn`, optional
+ * remote turn guard, `superviseAgentProcess`, WakaTime heartbeats, forced-stop
+ * racing, and spawn-error reporting.
+ */
+async function runSupervisedCliTurn(config: {
+	toolType: ToolType;
+	spec: TurnProcessSpec;
+	parser: AgentOutputParser;
+	overrides: SpawnOverrides;
+	cwd: string;
+	isSsh: boolean;
+	hasPromptArtifact?: boolean;
+	startupMs?: number;
+	remoteGuard?: {
+		remoteControl: typeof import('../../shared/maestro-lib/control/turn-guard');
+		remote: import('../../shared/maestro-lib/control/turn-guard').RemoteAgentTarget;
+		sessionId: string;
+	};
+	onEvent: (
+		event: ParsedEvent,
+		state: { stopped: boolean; observe: (e: ParsedEvent) => void }
+	) => void;
+	formatSpawnError: (error: Error) => string;
+	getStopSnapshot: () => {
+		agentSessionId?: string;
+		usageStats?: UsageStats;
+		servedModel?: string;
+	};
+	finalize: (exit: TurnExit) => AgentResult;
+}): Promise<AgentResult> {
+	const { overrides, hasPromptArtifact } = config;
+	if (overrides.signal?.aborted) return interruptedResult();
+	if (overrides.deadlineAt !== undefined && Date.now() >= overrides.deadlineAt) {
+		return spawnFailureResult('Agent run stopped: absolute runtime ceiling exceeded');
+	}
+
+	// Beat WakaTime for the life of the run. CLI-spawned agents never reach the
+	// desktop's ProcessManager listener, so without this their time goes unrecorded.
+	const wakaHeartbeat = buildCliWakaTimeHeartbeat(`cli:${config.cwd}`, config.cwd, config.isSsh);
+
+	let stopped = false;
+	let stopReason: string | undefined;
+	let turn: ReturnType<typeof startTurn>;
+	try {
+		turn = startTurn(
+			config.spec,
+			{
+				onStarted: overrides.onProcessStarted,
+				onStdout: () => wakaHeartbeat?.(),
+				onEvent: (event) =>
+					config.onEvent(event, {
+						stopped: stopped || !!overrides.signal?.aborted,
+						observe: (e) => supervision.observe(e),
+					}),
+				onOversizedLine: warnOversizedLineBuffer,
+			},
+			{ ...cliTurnOptions(hasPromptArtifact ? overrides.signal : undefined), parser: config.parser }
+		);
+	} catch (error) {
+		if (hasPromptArtifact) {
+			return overrides.signal?.aborted
+				? interruptedResult()
+				: spawnFailureResult('Could not start the private prompt-file turn.');
+		}
+		throw error;
+	}
+
+	const guarded = config.remoteGuard?.remoteControl.guardTurn(turn, {
+		sessionId: config.remoteGuard.sessionId,
+		graceMs: BACKGROUND_STOP_GRACE_MS,
+		remote: config.remoteGuard.remote,
+	});
+	let forcedStop!: () => void;
+	const forced = new Promise<undefined>((resolve) => {
+		forcedStop = () => resolve(undefined);
+	});
+	const supervision = superviseAgentProcess(turn.child, {
+		timeoutMs:
+			overrides.deadlineAt === undefined
+				? overrides.timeoutMs
+				: Math.max(1, overrides.deadlineAt - Date.now()),
+		idle: overrides.idle,
+		usageReporting: usageReportingFor(config.toolType),
+		onStatus: (text) =>
+			emitAgentProgress(overrides.onProgress, {
+				type: 'activity',
+				text,
+				at: new Date().toISOString(),
+			}),
+		signal: overrides.signal,
+		startupMs: config.startupMs,
+		onStop: (reason) => {
+			stopped = true;
+			stopReason = reason;
+			guarded?.terminateNow();
+		},
+		onForcedStop: forcedStop,
+	});
+
+	const exit = await Promise.race([turn.done, forced]);
+	if (overrides.requireProcessExit) await supervision.processExited;
+	stopped = true;
+	supervision.dispose();
+	if (stopReason) {
+		const snap = config.getStopSnapshot();
+		return {
+			...(overrides.signal?.aborted ? interruptedResult() : spawnFailureResult(stopReason)),
+			error: stopReason,
+			agentSessionId: snap.agentSessionId,
+			usageStats: snap.usageStats,
+			...(snap.servedModel ? { servedModel: snap.servedModel } : {}),
+		};
+	}
+	if (!exit) return interruptedResult();
+	if (exit.spawnError) {
+		return spawnFailureResult(config.formatSpawnError(exit.spawnError));
+	}
+	return config.finalize(exit);
+}
+
+/** Shared pre-spawn arg/env/command/launch-plan preparation for CLI turns. */
+async function prepareCliLaunch(input: {
+	toolType: ToolType;
+	def: AgentDefinition | undefined;
+	preOverrideArgs: string[];
+	cwd: string;
+	prompt: string;
+	isResume: boolean;
+	agentSessionId?: string;
+	readOnlyMode?: boolean;
+	sshRemoteConfig?: AgentSshRemoteConfig;
+	overrides: SpawnOverrides;
+	embedSystemPrompt: boolean;
+}): Promise<
+	| { ok: false; result: AgentResult }
+	| {
+			ok: true;
+			plan: Extract<AgentLaunchPlanResult, { ok: true }>['plan'];
+			baseArgs: string[];
+			effectivePrompt: string;
+			agentCommand: string;
+			userCustomEnvVars?: Record<string, string>;
+	  }
+> {
+	const {
+		toolType,
+		def,
+		preOverrideArgs,
+		cwd,
+		prompt,
+		isResume,
+		agentSessionId,
+		readOnlyMode,
+		sshRemoteConfig,
+		overrides,
+	} = input;
+	const {
+		args: resolvedArgs,
+		userCustomEnvVars,
+		agentCustomEnvVars,
+	} = resolveAgentOverrides(toolType, def, preOverrideArgs, overrides, readOnlyMode);
+
+	const systemPromptDelivery = cliSystemPromptDelivery(
+		toolType,
+		overrides.appendSystemPrompt,
+		prompt,
+		isResume,
+		sshRemoteConfig
+	);
+	let baseArgs = [
+		...resolvedArgs,
+		...buildAppendSystemPromptArgs(
+			systemPromptDelivery,
+			overrides.appendSystemPrompt,
+			agentSessionId || 'fresh'
+		),
+	];
+	const effectivePrompt = input.embedSystemPrompt
+		? promptWithSystemPrompt(systemPromptDelivery, overrides.appendSystemPrompt, prompt)
+		: prompt;
+
+	const sshEnabled = !!sshRemoteConfig?.enabled;
+	if (!sshEnabled) {
+		const mcp = localPluginMcp(toolType, overrides);
+		baseArgs = mergeMcpInjectionArgs(MCP_CONFIG_BY_AGENT[toolType], baseArgs, mcp.args);
+	}
+
+	const agentCommand = sshEnabled
+		? getAgentCommand(toolType)
+		: (overrides.agentCommand ?? (await resolveLocalAgentCommand(toolType)));
+
+	// The agent's model source, with its source looked up (see prepareCliRunOn).
+	// One that cannot run fails the turn by name; it never runs on the
+	// provider's own model instead.
+	const preparedRunOn = await prepareCliRunOn({
+		toolType,
+		target: overrides.runOn,
+		userEnvVars: userCustomEnvVars,
+		sshRemoteConfig,
+	});
+	if (preparedRunOn.kind === 'refused') {
+		return { ok: false, result: spawnFailureResult(preparedRunOn.message) };
+	}
+
+	let promptFileDestination: PromptFileDestination | undefined;
+	if (def?.promptFile && sshEnabled && sshRemoteConfig?.remoteId) {
+		const { newRemotePromptFileDestination } =
+			await import('../../shared/maestro-lib/launch/ssh-command-builder');
+		promptFileDestination = newRemotePromptFileDestination(
+			sshRemoteConfig.remoteId,
+			def.promptFile.format
+		);
+	}
+
+	const planResult = planCliLaunch(toolType, def, {
+		command: agentCommand,
+		args: baseArgs,
+		cwd,
+		prompt: effectivePrompt,
+		promptFileDestination,
+		readOnlyMode,
+		additionalDirectories: overrides.additionalDirectories,
+		agentCustomEnvVars,
+		globalEnvVars: overrides.globalEnvVars,
+		sessionCustomEnvVars: overrides.customEnvVars,
+		isResuming: isResume,
+		querySource: overrides.querySource,
+		consultChain: overrides.consultChain,
+		sshRemoteConfig,
+		gatewayUrl: overrides.gatewayUrl,
+		runOn: preparedRunOn.kind === 'ready' ? preparedRunOn.runOn : undefined,
+		requiredSecrets: overrides.requiredSecrets,
+	});
+	if (!planResult.ok) return { ok: false, result: spawnFailureResult(planResult.error) };
+	return {
+		ok: true,
+		plan: planResult.plan,
+		baseArgs,
+		effectivePrompt,
+		agentCommand,
+		userCustomEnvVars,
+	};
+}
+
+/**
  * Spawn Claude Code with a prompt and return the result.
  *
  * Honors the same agent-level and session-level overrides as the desktop app:
- * custom model, effort, CLI args, env vars, and SSH remote execution. Custom
- * binary path is applied via getAgentCommand()/detectAgent().
- *
- * Claude uses a unique JSON format (stream-json) that differs from the
- * AgentOutputParser interface used by other agents, so it has its own spawner.
+ * custom model, effort, CLI args, env vars, and SSH remote execution.
  */
 async function spawnClaudeAgent(
 	cwd: string,
@@ -793,118 +1212,35 @@ async function spawnClaudeAgent(
 	tokenSource: ClaudeTokenSourceFields = {}
 ): Promise<AgentResult> {
 	const def = getAgentDefinition('claude-code');
-
-	// Build args WITHOUT the prompt - the prompt is appended below for local
-	// execution or embedded into the SSH wrapper for remote execution.
 	const preOverrideArgs = [...CLAUDE_ARGS];
-
 	if (readOnlyMode) {
 		if (def?.readOnlyArgs) preOverrideArgs.push(...def.readOnlyArgs);
 	} else {
 		preOverrideArgs.push(...CLAUDE_YOLO_ARGS);
 	}
-
-	if (agentSessionId) {
-		preOverrideArgs.push('--resume', agentSessionId);
-	} else {
-		// Force a fresh, isolated session for each task execution
-		// This prevents context bleeding between tasks in Auto Run
-		preOverrideArgs.push('--session-id', generateUUID());
-	}
-
-	// Layer agent-level + session-level overrides (model, effort, customArgs)
-	// and extract the user-configured env vars (agent + session customEnvVars).
-	const {
-		args: resolvedArgs,
-		userCustomEnvVars,
-		agentCustomEnvVars,
-	} = resolveAgentOverrides('claude-code', def, preOverrideArgs, overrides, readOnlyMode);
-
-	// Inject the Maestro system prompt via `--append-system-prompt(-file)`. The
-	// flag rides through both the local args and the SSH-wrapped args because
-	// `wrapSpawnWithSsh` rebuilds the remote command from `baseArgs` below.
-	// Claude Code re-reads this flag every turn (not persisted in the session
-	// transcript), so include it on resume too - matches desktop behavior at
-	// `src/main/ipc/handlers/process.ts:254`.
-	const systemPromptDelivery = cliSystemPromptDelivery(
-		'claude-code',
-		overrides.appendSystemPrompt,
-		prompt,
-		!!agentSessionId,
-		sshRemoteConfig
+	preOverrideArgs.push(...buildAdditionalDirArgs(def, overrides.additionalDirectories));
+	preOverrideArgs.push(
+		...(agentSessionId ? ['--resume', agentSessionId] : ['--session-id', generateUUID()])
 	);
-	let baseArgs = [
-		...resolvedArgs,
-		...buildAppendSystemPromptArgs(
-			systemPromptDelivery,
-			overrides.appendSystemPrompt,
-			agentSessionId || 'fresh'
-		),
-	];
 
-	if (!sshRemoteConfig?.enabled) {
-		const mcp = localPluginMcp('claude-code', overrides);
-		baseArgs = mergeMcpInjectionArgs(MCP_CONFIG_BY_AGENT['claude-code'], baseArgs, mcp.args);
-	}
-
-	// A local spawn needs a REAL path (see resolveLocalAgentCommand). An SSH run
-	// keeps the bare name so the remote's own PATH resolves it.
-	const claudeCommand = sshRemoteConfig?.enabled
-		? getAgentCommand('claude-code')
-		: (overrides.agentCommand ?? (await resolveLocalAgentCommand('claude-code')));
-	const sshEnabled = !!sshRemoteConfig?.enabled;
-
-	// The agent's Run on target, with its source looked up (see prepareCliRunOn).
-	// One that cannot run fails the turn by name; it never runs on Claude's own
-	// model instead.
-	const preparedRunOn = await prepareCliRunOn({
+	const prepared = await prepareCliLaunch({
 		toolType: 'claude-code',
-		target: overrides.runOn,
-		userEnvVars: userCustomEnvVars,
-		sshRemoteConfig,
-	});
-	if (preparedRunOn.kind === 'refused') {
-		return spawnFailureResult(preparedRunOn.message);
-	}
-
-	// Target, environment and prompt delivery come from the shared launch plan,
-	// by the CLI's own rules (see planCliLaunch). An SSH remote that cannot be
-	// resolved fails here, before anything is spawned.
-	const planResult = planCliLaunch('claude-code', def, {
-		command: claudeCommand,
-		args: baseArgs,
+		def,
+		preOverrideArgs,
 		cwd,
 		prompt,
+		isResume: !!agentSessionId,
+		agentSessionId,
 		readOnlyMode,
-		agentCustomEnvVars,
-		globalEnvVars: overrides.globalEnvVars,
-		sessionCustomEnvVars: overrides.customEnvVars,
-		isResuming: !!agentSessionId,
-		querySource: overrides.querySource,
-		consultChain: overrides.consultChain,
 		sshRemoteConfig,
-		gatewayUrl: overrides.gatewayUrl,
-		runOn: preparedRunOn.kind === 'ready' ? preparedRunOn.runOn : undefined,
-		requiredSecrets: overrides.requiredSecrets,
+		overrides,
+		embedSystemPrompt: false,
 	});
-	if (!planResult.ok) {
-		return spawnFailureResult(planResult.error);
-	}
-	const plan = planResult.plan;
-	const agentCustomPath = getAgentCustomPath('claude-code');
+	if (!prepared.ok) return prepared.result;
+	const { plan, agentCommand: claudeCommand, userCustomEnvVars } = prepared;
+	const sshEnabled = !!sshRemoteConfig?.enabled;
 
-	// Resolve the per-agent Claude token source through the SAME shared decision
-	// core the desktop uses, so CLI Auto Run / batch / `send` honor API vs TUI vs
-	// Dynamic identically.
-	//
-	// Default is API (`claude --print`): an UNCONFIGURED agent must NOT be flipped
-	// to maestro-p. That's doubly important for SSH here - the CLI can't probe the
-	// remote, and maestro-p may not be installed there, so an optimistic TUI
-	// default would try to exec a missing binary and fail the turn. We therefore
-	// do NOT pass the `{ sshEnabled }` default-flip option (which the desktop uses
-	// only because it has a live remote maestro-p probe as a safety net). Only an
-	// EXPLICIT TUI/Dynamic selection routes through maestro-p.
-	//
+	const agentCustomPath = overrides.sessionCustomPath ?? getAgentCustomPath('claude-code');
 	// An agent that runs on a source keeps to `claude --print`, the mode its
 	// recipe was measured in, whatever it selected.
 	const tokenMode = runOnHarnessMode(
@@ -936,18 +1272,6 @@ async function spawnClaudeAgent(
 		cliSpawnCoreDeps
 	);
 
-	// Beat WakaTime for the life of the run. CLI-spawned agents never reach the
-	// desktop's ProcessManager listener, so without this their time goes
-	// unrecorded under Maestro entirely.
-	const wakaHeartbeat = buildCliWakaTimeHeartbeat(
-		`cli:${cwd}`,
-		cwd,
-		Boolean(sshRemoteConfig?.enabled)
-	);
-
-	// SSH-wrap a remote plan; a local plan already carries the prompt (in argv,
-	// or for stdin delivery in `plan.stdin`). Claude uses '-- <prompt>'
-	// positional form - the default in wrapSpawnWithSsh.
 	let spawnCommand = plan.command;
 	let spawnArgs: string[] = plan.args;
 	let spawnCwd = plan.cwd;
@@ -955,17 +1279,11 @@ async function spawnClaudeAgent(
 	let sshStdinScript: string | undefined;
 
 	if (plan.target.kind === 'remote' && sshRemoteConfig) {
-		// Remote interactive (TUI): run maestro-p on the remote host instead of
-		// `claude`, prepend its interactive flags, and point MAESTRO_CLAUDE_BIN at
-		// the remote claude when a custom path is set. Mirrors the desktop SSH
-		// remote-interactive path. API / Dynamic-over-SSH leave the command on
-		// `claude` (the resolver already collapses Dynamic→API for SSH).
 		const remoteInteractive = buildRemoteInteractiveSpawn({
 			decision: spawnDecision,
 			interactiveModeArgs: def?.interactiveModeArgs,
 			remoteClaudeBin: spawnDecision.claudeRealBinPath,
 			maxWaitSeconds: overrides.maestroPMaxWaitSeconds,
-			acceptWorkspaceTrust: overrides.acceptWorkspaceTrust,
 		});
 		const remoteEnv = plan.envVars;
 		const wrapped = await maybeWrapSpawnWithSsh(
@@ -980,15 +1298,9 @@ async function spawnClaudeAgent(
 			},
 			sshRemoteConfig
 		);
-		if (!wrapped.sshRemoteUsed) {
-			return sshUnresolvedFailure(sshRemoteConfig);
-		}
+		if (!wrapped.sshRemoteUsed) return sshUnresolvedFailure(sshRemoteConfig);
 		({ spawnCommand, spawnArgs, spawnCwd, spawnEnv, sshStdinScript } = applySshWrapResult(wrapped));
 	} else if (spawnDecision.mode === 'interactive' && spawnDecision.maestroPBinPath) {
-		// Local TUI: wrap the spawn with maestro-p via process.execPath (node),
-		// injecting MAESTRO_CLAUDE_BIN. maestro-p strips the headless-only flags,
-		// drives the real claude TUI on the Max plan, and reads the prompt after
-		// `--`. API / direct-binary decisions leave the local spawn untouched.
 		const packagedHost = getCliPackagedAppHost();
 		const applied = applyClaudeSpawnDecision({
 			decision: spawnDecision,
@@ -999,245 +1311,132 @@ async function spawnClaudeAgent(
 			execPath: packagedHost?.execPath,
 			resourcesPath: packagedHost?.resourcesPath,
 			maxWaitSeconds: overrides.maestroPMaxWaitSeconds,
-			acceptWorkspaceTrust: overrides.acceptWorkspaceTrust,
 		});
 		spawnCommand = applied.command;
 		spawnArgs = applied.args;
-		// Merge what maestro-p adds (MAESTRO_CLAUDE_BIN, ELECTRON_RUN_AS_NODE,
-		// NODE_PATH) over the planned env, which already holds the user's vars.
 		spawnEnv = { ...spawnEnv, ...(applied.customEnvVars ?? {}) };
 	}
 
-	// Claude reports its cost and per-model usage as running SESSION totals; the
-	// session's total as this turn starts turns them into this turn's (see
-	// src/shared/claudeCostTracker.ts). A fresh session starts from nothing.
 	const costBaseline = agentSessionId
 		? readClaudeTurnBaseline({
 				resumeSessionId: agentSessionId,
 				cwd,
 				env: spawnEnv,
 				homeDir: os.homedir(),
-				remote: !!sshRemoteConfig?.enabled,
+				remote: sshEnabled,
 			})
 		: null;
 
-	// Used for `detectErrorFromExit` and for in-band failures; Claude's stream
-	// is still read by `processMessage` below because its stream-json shape is
-	// richer than the AgentOutputParser event vocabulary.
-	const claudeParser = createOutputParser('claude-code');
-	const exitClassifier = claudeParser ?? NO_EXIT_CLASSIFICATION;
+	const claudeParser = new ClaudeOutputParser();
+	claudeParser.primeResumedSession(agentSessionId ?? '', costBaseline);
 
 	let result: string | undefined;
-	let assistantText = ''; // Accumulate text from assistant messages as fallback
+	let assistantText = '';
 	let sessionId: string | undefined;
 	let usageStats: UsageStats | undefined;
-	let resultEmitted = false;
 	let resultMessageSeen = false;
-	let sessionIdEmitted = false;
 	let errorText: string | undefined;
+	const toolTracker = createToolProgressTracker(overrides.onProgress);
 
-	// Sees every message only to track the last main-transcript API call's
-	// usage, which is the turn's real context occupancy (`absoluteUsage`).
-	// The totals themselves still come from `aggregateModelUsage` below.
-	const occupancyTracker = new ClaudeOutputParser();
-	const progressTools = new Map<string, { tool: string; summary?: string }>();
-	let stopped = false;
-	let stopReason: string | undefined;
-	// The model the main thread last ran on; prices a turn whose baseline is unknown.
-	let lastMainModel: string | undefined;
-
-	// Process a single parsed JSON message from Claude Code's stream-json output
-
-	const processMessage = (msg: any) => {
-		if (!stopped && !overrides.signal?.aborted) {
-			if (msg.type === 'assistant' && Array.isArray(msg.message?.content)) {
-				for (const block of msg.message.content) {
-					if (block?.type !== 'tool_use') continue;
-					const tool =
-						typeof block.name === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(block.name)
-							? block.name
-							: 'Tool';
-					const summary = publicToolSummary(tool, block.input);
-					if (typeof block.id === 'string' && block.id.length <= 128) {
-						progressTools.set(block.id, { tool, summary });
-						if (progressTools.size > 128) {
-							const oldest = progressTools.keys().next().value;
-							if (oldest) progressTools.delete(oldest);
-						}
-					}
-					emitAgentProgress(overrides.onProgress, {
-						type: 'tool',
-						tool,
-						status: 'started',
-						...(summary ? { summary } : {}),
-						at: new Date().toISOString(),
-					});
-				}
-			}
-			if (msg.type === 'user' && Array.isArray(msg.message?.content)) {
-				for (const block of msg.message.content) {
-					if (block?.type !== 'tool_result') continue;
-					const invocation =
-						typeof block.tool_use_id === 'string'
-							? progressTools.get(block.tool_use_id)
-							: undefined;
-					if (typeof block.tool_use_id === 'string') progressTools.delete(block.tool_use_id);
-					emitAgentProgress(overrides.onProgress, {
-						type: 'tool',
-						tool: invocation?.tool ?? 'Tool',
-						status: block.is_error ? 'failed' : 'completed',
-						...(invocation?.summary ? { summary: invocation.summary } : {}),
-						at: new Date().toISOString(),
-					});
-				}
-			}
-		}
-		// An explicit result event is the provider's "done" signal, independent
-		// of whether it carried any text.
-		if (msg.type === 'result') resultMessageSeen = true;
-
-		// A failure Claude reports in its own stream (a `result` flagged
-		// `is_error: true`, a plan-limit notice, a structured `error` event), which
-		// it follows with exit 0, so the exit code alone reads it as success. The
-		// same classifier desktop chat runs on every line. An in-turn API error
-		// notice is skipped: Claude may retry past it, and if it does not, the
-		// failed `result` that ends the turn is caught here instead.
-		if (!errorText && claudeParser && !claudeParser.isProvisionalErrorNotice?.(msg)) {
-			const inBand = claudeParser.detectErrorFromParsed(msg);
-			if (inBand) errorText = inBand.message;
-		}
-
-		// Capture result text (only once)
-		if (msg.type === 'result' && msg.result && !resultEmitted) {
-			resultEmitted = true;
-			result = msg.result;
-		}
-
-		// Accumulate text from assistant messages - Claude Code may emit
-		// an empty result field with the actual text in assistant messages
-		if (msg.type === 'assistant' && msg.message?.content) {
-			const content = msg.message.content;
-			if (typeof content === 'string') {
-				if (assistantText) assistantText += '\n';
-				assistantText += content;
-			} else if (Array.isArray(content)) {
-				for (const block of content) {
-					if (block.type === 'text' && block.text) {
-						if (assistantText) assistantText += '\n';
-						assistantText += block.text;
-					}
-				}
-			}
-		}
-
-		// Capture session_id (only once)
-		if (msg.session_id && !sessionIdEmitted) {
-			sessionIdEmitted = true;
-			sessionId = msg.session_id;
-		}
-
-		// Extract usage statistics using shared aggregator. Deliberately last-
-		// write-wins and NOT routed through UsageAccumulator: Claude's terminal
-		// `result` message carries the whole turn's totals, so the last message
-		// is already the right answer, whereas delta-normalizing it against the
-		// preceding per-call `assistant` usage would report only the difference.
-		// `replaceUsageStats` keeps an occupancy snapshot or resolved window an
-		// earlier message reported when a later one (a trailing usage-only
-		// message, say) carries none.
-		if (
-			msg.type === 'assistant' &&
-			!msg.parent_tool_use_id &&
-			typeof msg.message?.model === 'string' &&
-			msg.message.model !== '<synthetic>'
-		) {
-			lastMainModel = msg.message.model;
-		}
-
-		const absoluteUsage = occupancyTracker.parseJsonObject(msg)?.usage?.absoluteUsage;
-		if (msg.modelUsage || msg.usage || msg.total_cost_usd !== undefined) {
-			// A result's modelUsage and total_cost_usd are the SESSION's running
-			// totals; reduce them to this turn's before anything records them.
-			const turn =
-				msg.type === 'result'
-					? claudeTurnCost(msg, costBaseline, lastMainModel)
-					: { modelUsage: msg.modelUsage, totalCostUsd: msg.total_cost_usd || 0 };
-			const step = aggregateModelUsage(turn.modelUsage, msg.usage || {}, turn.totalCostUsd);
-			usageStats = replaceUsageStats(usageStats, absoluteUsage ? { ...step, absoluteUsage } : step);
-		}
-	};
-
-	const processLine = (line: string) => {
-		try {
-			processMessage(JSON.parse(line));
-		} catch {
-			// Ignore non-JSON lines
-		}
-	};
-
-	const turn = startTurn(
-		{
+	return runSupervisedCliTurn({
+		toolType: 'claude-code',
+		spec: {
 			command: spawnCommand,
 			args: spawnArgs,
 			cwd: spawnCwd,
 			env: spawnEnv,
 			stdin: sshStdinScript || plan.stdin,
 		},
-		{
-			onStarted: overrides.onProcessStarted,
-			onStdout: () => wakaHeartbeat?.(),
-			onLine: processLine,
-			onOversizedLine: warnOversizedLineBuffer,
-		},
-		cliTurnOptions(undefined)
-	);
-	let forcedStop!: () => void;
-	const forced = new Promise<undefined>((resolve) => {
-		forcedStop = () => resolve(undefined);
-	});
-	const supervision = superviseAgentProcess(turn.child, {
-		timeoutMs: overrides.timeoutMs,
-		signal: overrides.signal,
-		onStop: (reason) => {
-			stopped = true;
-			stopReason = reason;
-		},
-		onForcedStop: forcedStop,
-	});
-	const exit = await Promise.race([turn.done, forced]);
-	stopped = true;
-	supervision.dispose();
-	if (stopReason)
-		return {
-			...(overrides.signal?.aborted ? interruptedResult() : spawnFailureResult(stopReason)),
-			error: stopReason,
-			agentSessionId: sessionId,
-			usageStats,
-		};
-	if (!exit) return interruptedResult();
-	if (exit.spawnError) {
-		return spawnFailureResult(`Failed to spawn Claude: ${exit.spawnError.message}`);
-	}
+		parser: claudeParser,
+		overrides,
+		cwd,
+		isSsh: sshEnabled,
+		onEvent: (event, { stopped, observe }) => {
+			observe(event);
+			if (!stopped) {
+				if (event.toolUseBlocks) {
+					for (const block of event.toolUseBlocks) {
+						toolTracker.start(block.name, block.id, block.input);
+					}
+				}
+				if (event.type === 'tool_use') {
+					const emitToolResult = (
+						toolName: string | undefined,
+						toolCallId: string | undefined,
+						toolState: unknown
+					) => {
+						const state =
+							toolState && typeof toolState === 'object' && 'status' in toolState
+								? (toolState as { status?: unknown }).status
+								: undefined;
+						toolTracker.finish(toolName, toolCallId, state === 'failed' ? 'failed' : 'completed');
+					};
+					emitToolResult(event.toolName, event.toolCallId, event.toolState);
+					for (const extra of event.toolResultBlocks ?? []) {
+						emitToolResult(extra.toolName, extra.toolCallId, extra.toolState);
+					}
+				}
+			}
 
-	return resolveCliTurnResult({
-		toolType: 'claude-code',
-		provider: exitClassifier,
-		exitCode: exit.exitCode,
-		signal: exit.signal,
-		interrupted: exit.interrupted,
-		stderrText: exit.stderrText,
-		stdoutText: exit.stdoutText,
-		stdinError: exit.stdinError,
-		// Use accumulated assistant text as fallback when result field is empty
-		answerText: result || assistantText || undefined,
-		resultMessageSeen,
-		errorText,
-		agentSessionId: sessionId,
-		usageStats,
-		// Claude's CLI path has always failed a clean exit that captured nothing,
-		// and a non-zero exit even when text was streamed (`code === 0 && finalResult`).
-		strictEmptyAnswer: true,
-		answerOutranksBareExit: false,
-		droppedOutputBytes: exit.droppedOutputBytes,
+			if (event.type === 'result') {
+				resultMessageSeen = true;
+				if (event.text && result === undefined) result = event.text;
+			}
+			if (!errorText && event.raw && !claudeParser.isProvisionalErrorNotice(event.raw)) {
+				const inBand = claudeParser.detectErrorFromParsed(event.raw);
+				if (inBand) errorText = inBand.message;
+			}
+			// Accumulate assistant text blocks from raw assistant messages as fallback
+			// when `result` is empty (preserves text blocks even when thinking blocks
+			// are present in the same message, and preserves newline block separators).
+			const rawMsg =
+				event.raw && typeof event.raw === 'object'
+					? (event.raw as {
+							type?: unknown;
+							message?: {
+								content?: string | Array<{ type?: unknown; text?: unknown }>;
+							};
+						})
+					: undefined;
+			if (rawMsg?.type === 'assistant' && rawMsg.message?.content) {
+				if (typeof rawMsg.message.content === 'string') {
+					if (assistantText) assistantText += '\n';
+					assistantText += rawMsg.message.content;
+				} else if (Array.isArray(rawMsg.message.content)) {
+					for (const block of rawMsg.message.content) {
+						if (block.type === 'text' && typeof block.text === 'string' && block.text) {
+							if (assistantText) assistantText += '\n';
+							assistantText += block.text;
+						}
+					}
+				}
+			}
+			if (event.sessionId && !sessionId) sessionId = event.sessionId;
+			if (event.usage) {
+				usageStats = replaceUsageStats(usageStats, claudeParsedUsageToStats(event.usage));
+			}
+		},
+		formatSpawnError: (error) => `Failed to spawn Claude: ${error.message}`,
+		getStopSnapshot: () => ({ agentSessionId: sessionId, usageStats }),
+		finalize: (exit) =>
+			resolveCliTurnResult({
+				toolType: 'claude-code',
+				provider: claudeParser,
+				exitCode: exit.exitCode,
+				signal: exit.signal,
+				interrupted: exit.interrupted,
+				stderrText: exit.stderrText,
+				stdoutText: exit.stdoutText,
+				stdinError: exit.stdinError,
+				answerText: result || assistantText || undefined,
+				resultMessageSeen,
+				errorText,
+				agentSessionId: sessionId,
+				usageStats,
+				strictEmptyAnswer: true,
+				answerOutranksBareExit: false,
+				droppedOutputBytes: exit.droppedOutputBytes,
+			}),
 	});
 }
 
@@ -1312,6 +1511,7 @@ async function spawnJsonLineAgent(
 	overrides: SpawnOverrides = {}
 ): Promise<AgentResult> {
 	const def = getAgentDefinition(toolType);
+	sshRemoteConfig = sshRemoteConfig ? { ...sshRemoteConfig } : undefined;
 
 	// Build args from agent definition (without the prompt or model/customArgs -
 	// those come from applyAgentConfigOverrides via configOptions).
@@ -1337,8 +1537,9 @@ async function spawnJsonLineAgent(
 
 	// Native Additional Directories grants (e.g. `--add-dir`). Shares the exact
 	// mapping the desktop uses via `buildAgentArgs`, so a CLI/playbook spawn and
-	// an interactive turn hand the provider identical flags. Providers with no
-	// native mechanism emit nothing here and rely on the prompt block instead.
+	// an interactive turn hand the provider identical flags. The typed requests
+	// also reach launch planning: Grok refuses unqualified native grants there
+	// even though its absent builder emits no flags here.
 	// Emitted BEFORE the resume selector, same as the desktop: Codex resumes with
 	// a subcommand, and `codex exec resume` rejects `--add-dir` with exit 2.
 	preOverrideArgs.push(...buildAdditionalDirArgs(def, overrides.additionalDirectories));
@@ -1347,208 +1548,139 @@ async function spawnJsonLineAgent(
 		preOverrideArgs.push(...def.resumeArgs(agentSessionId));
 	}
 
-	// Layer agent-level + session-level overrides (model, effort, customArgs)
-	// and extract the user-configured env vars (agent + session customEnvVars).
-	const {
-		args: resolvedArgs,
-		userCustomEnvVars,
-		agentCustomEnvVars,
-	} = resolveAgentOverrides(toolType, def, preOverrideArgs, overrides, readOnlyMode);
-
-	// System prompt delivery for JSON-line agents:
-	//  - Agents declaring `supportsAppendSystemPrompt: true` get the dedicated
-	//    flag (no agent in this branch does today, but the gate future-proofs).
-	//  - Everyone else gets the prompt embedded in the user message on first
-	//    turn; on resume we skip - desktop relies on the prompt being already
-	//    captured in the agent's session transcript (see
-	//    `src/main/ipc/handlers/process.ts:300-312`).
-	const isResume = !!agentSessionId;
-	const systemPromptDelivery = cliSystemPromptDelivery(
+	const prepared = await prepareCliLaunch({
 		toolType,
-		overrides.appendSystemPrompt,
+		def,
+		preOverrideArgs,
+		cwd,
 		prompt,
-		isResume,
-		sshRemoteConfig
-	);
-	let baseArgs = [
-		...resolvedArgs,
-		...buildAppendSystemPromptArgs(
-			systemPromptDelivery,
-			overrides.appendSystemPrompt,
-			agentSessionId || 'fresh'
-		),
-	];
-	const effectivePrompt = promptWithSystemPrompt(
-		systemPromptDelivery,
-		overrides.appendSystemPrompt,
-		prompt
-	);
-
-	if (!sshRemoteConfig?.enabled) {
-		const mcp = localPluginMcp(toolType, overrides);
-		baseArgs = mergeMcpInjectionArgs(MCP_CONFIG_BY_AGENT[toolType], baseArgs, mcp.args);
-	}
-
-	const noPromptSeparator = !!def?.noPromptSeparator;
-
-	// A local spawn needs a REAL path (see resolveLocalAgentCommand). An SSH run
-	// keeps the bare name so the remote's own PATH resolves it.
-	const agentCommand = sshRemoteConfig?.enabled
-		? getAgentCommand(toolType)
-		: (overrides.agentCommand ?? (await resolveLocalAgentCommand(toolType)));
-
-	// The agent's Run on target, with its source looked up (see prepareCliRunOn).
-	// One that cannot run fails the turn by name; it never runs on the
-	// provider's own model instead.
-	const preparedRunOn = await prepareCliRunOn({
-		toolType,
-		target: overrides.runOn,
-		userEnvVars: userCustomEnvVars,
-		sshRemoteConfig,
-	});
-	if (preparedRunOn.kind === 'refused') {
-		return spawnFailureResult(preparedRunOn.message);
-	}
-
-	// Target, environment and prompt delivery come from the shared launch plan,
-	// by the CLI's own rules (see planCliLaunch): the provider's own prompt flag
-	// (Copilot's `-p`), a bare positional or `-- <prompt>`, on the command line
-	// on every host. An SSH remote that cannot be resolved fails here, before
-	// anything is spawned.
-	const planResult = planCliLaunch(toolType, def, {
-		command: agentCommand,
-		args: baseArgs,
-		cwd,
-		prompt: effectivePrompt,
+		isResume: !!agentSessionId,
+		agentSessionId,
 		readOnlyMode,
-		agentCustomEnvVars,
-		globalEnvVars: overrides.globalEnvVars,
-		sessionCustomEnvVars: overrides.customEnvVars,
-		isResuming: isResume,
-		querySource: overrides.querySource,
-		consultChain: overrides.consultChain,
 		sshRemoteConfig,
-		gatewayUrl: overrides.gatewayUrl,
-		runOn: preparedRunOn.kind === 'ready' ? preparedRunOn.runOn : undefined,
-		requiredSecrets: overrides.requiredSecrets,
+		overrides,
+		embedSystemPrompt: true,
 	});
-	if (!planResult.ok) {
-		return spawnFailureResult(planResult.error);
-	}
-	const plan = planResult.plan;
+	if (!prepared.ok) return prepared.result;
+	const { plan, baseArgs, effectivePrompt, agentCommand } = prepared;
+	const artifact = plan.prompt.via === 'file' ? plan.prompt.artifact : undefined;
 
-	// See the note in spawnClaudeAgent: CLI runs are invisible to the desktop
-	// WakaTime listener, so they beat from their own output stream.
-	const wakaHeartbeat = buildCliWakaTimeHeartbeat(
-		`cli:${cwd}`,
-		cwd,
-		Boolean(sshRemoteConfig?.enabled)
-	);
-
-	let spawnCommand = plan.command;
-	let spawnArgs = plan.args;
-	let spawnCwd = plan.cwd;
-	let spawnEnv: NodeJS.ProcessEnv = plan.env ?? { ...process.env };
-	let sshStdinScript: string | undefined;
-
-	if (plan.target.kind === 'remote' && sshRemoteConfig) {
-		// Pass `effectivePrompt` (not the raw `prompt`) so the embed-in-turn-1
-		// fallback for agents without native --append-system-prompt support
-		// also reaches the SSH remote. baseArgs already carries the native
-		// flag for agents that support it.
-		const wrapped = await maybeWrapSpawnWithSsh(
-			{
-				command: agentCommand,
-				args: plan.args,
-				cwd,
-				prompt: effectivePrompt,
-				customEnvVars: plan.envVars,
-				agentBinaryName: def?.binaryName,
-				noPromptSeparator,
-				promptArgs: def?.promptArgs,
-				querySource: overrides.querySource,
-			},
-			sshRemoteConfig
-		);
-		if (!wrapped.sshRemoteUsed) {
-			return sshUnresolvedFailure(sshRemoteConfig);
+	const promptFileArgs = buildPromptFileArgs(def, effectivePrompt, plan.target.kind === 'remote');
+	try {
+		let spawnCommand = plan.command;
+		let spawnArgs = promptFileArgs ? [...baseArgs, ...promptFileArgs.args] : plan.args;
+		let spawnCwd = plan.cwd;
+		let spawnEnv: NodeJS.ProcessEnv = plan.env ?? { ...process.env };
+		let sshStdinScript: string | undefined;
+		// Keep the user's own OpenCode deny rules in force (#2265): Maestro's blanket
+		// auto-approve would otherwise override every deny in their opencode.json.
+		// Local only: an SSH spawn's OpenCode reads the remote host's config.
+		if (toolType === 'opencode' && plan.target.kind !== 'remote') {
+			spawnEnv = await withOpenCodeUserDenyRules(spawnEnv, spawnCwd);
 		}
-		({ spawnCommand, spawnArgs, spawnCwd, spawnEnv, sshStdinScript } = applySshWrapResult(wrapped));
-	}
 
-	// Resolve the output parser before spawning so a misconfigured agent type
-	// fails fast instead of leaving an orphaned child process. Reviewer flagged
-	// the previous post-spawn null-check as a process leak (greptile P1).
-	const parser = createOutputParser(toolType);
-	if (!parser) {
-		return spawnFailureResult(`No parser available for agent type: ${toolType}`);
-	}
-	if (toolType === 'antigravity') {
-		// Registers agy's conversation-store reader with maestro-lib (see host.ts),
-		// so the run keeps its thinking text and command status. Loaded on demand:
-		// the reader links better-sqlite3, which the plain-Node CLI bundle cannot
-		// reach through a static import (plain-node-imports.test.ts).
-		await import('../../main/parsers/antigravity-step-store');
-	}
+		let remote: import('../../shared/maestro-lib/control/turn-guard').RemoteAgentTarget | undefined;
+		let remoteControl: typeof import('../../shared/maestro-lib/control/turn-guard') | undefined;
+		if (plan.target.kind === 'remote' && sshRemoteConfig) {
+			try {
+				const wrapped = await maybeWrapSpawnWithSsh(
+					{
+						command: artifact ? plan.command : agentCommand,
+						args: plan.args,
+						cwd,
+						prompt: artifact ? undefined : effectivePrompt,
+						...(artifact ? { promptArtifact: artifact } : {}),
+						customEnvVars: plan.envVars,
+						agentBinaryName: artifact ? plan.command : def?.binaryName,
+						noPromptSeparator: !!def?.noPromptSeparator,
+						promptArgs: def?.promptArgs,
+						querySource: overrides.querySource,
+					},
+					sshRemoteConfig,
+					artifact ? plan.target.remote : undefined
+				);
+				if (!wrapped.sshRemoteUsed) return sshUnresolvedFailure(sshRemoteConfig);
+				({ spawnCommand, spawnArgs, spawnCwd, spawnEnv, sshStdinScript } =
+					applySshWrapResult(wrapped));
+				if (artifact) {
+					remoteControl = await import('../../shared/maestro-lib/control/turn-guard');
+					const recorded = remoteControl.recordRemoteAgent({
+						command: spawnCommand,
+						args: spawnArgs,
+						sshStdinScript,
+						sessionId: agentSessionId ?? 'cli-turn',
+						promptArtifactPath: artifact.path,
+					});
+					sshStdinScript = recorded.sshStdinScript;
+					remote = recorded.remote;
+				}
+			} catch (error) {
+				if (artifact) return spawnFailureResult('Remote prompt preparation unavailable.');
+				throw error;
+			}
+		}
 
-	// The shared capture applies the provider's usage rule (Codex reports a
-	// running session total that is turned into deltas before summing; everyone
-	// else reports per-step values that sum as they are), keeps the first
-	// session id announced, and falls back to the streamed text when no result
-	// event carries any. This path settles on the text of `error` events, so the
-	// in-band classifier stays off and its outcomes are what they always were.
-	const capture = new TurnCapture(toolType, parser, { classifyInBandErrors: false });
-	let stopped = false;
-	let stopReason: string | undefined;
-	const progressSummaries = new Map<string, string>();
-	let codexCandidate: string | undefined;
-	let codexFinal: string | undefined;
-	const codexProgressTexts = new Set<string>();
-	const emitCodexInterim = (text: string): void => {
-		if (codexProgressTexts.has(text)) return;
-		codexProgressTexts.add(text);
-		if (codexProgressTexts.size > 128)
-			codexProgressTexts.delete(codexProgressTexts.values().next().value!);
-		emitAgentProgress(overrides.onProgress, {
-			type: 'commentary',
-			text: text.slice(0, 2000),
-			at: new Date().toISOString(),
+		const parser = createOutputParser(toolType);
+		if (!parser) {
+			return spawnFailureResult(`No parser available for agent type: ${toolType}`);
+		}
+		if (toolType === 'antigravity') {
+			await import('../../main/parsers/antigravity-step-store');
+		}
+
+		const capture = new TurnCapture(toolType, parser, {
+			classifyInBandErrors: toolType === 'grok',
 		});
-	};
+		const toolTracker = createToolProgressTracker(overrides.onProgress);
+		let codexCandidate: string | undefined;
+		let codexFinal: string | undefined;
+		const codexProgressTexts = new Set<string>();
+		const emitCodexInterim = (text: string): void => {
+			if (codexProgressTexts.has(text)) return;
+			codexProgressTexts.add(text);
+			if (codexProgressTexts.size > 128)
+				codexProgressTexts.delete(codexProgressTexts.values().next().value!);
+			emitAgentProgress(overrides.onProgress, {
+				type: 'commentary',
+				text: text.slice(0, 2000),
+				at: new Date().toISOString(),
+			});
+		};
 
-	const turn = startTurn(
-		{
-			command: spawnCommand,
-			args: spawnArgs,
-			cwd: spawnCwd,
-			env: spawnEnv,
-			stdin: sshStdinScript || plan.stdin,
-		},
-		{
-			onStarted: overrides.onProcessStarted,
-			onStdout: () => wakaHeartbeat?.(),
-			onEvent: (event) => {
-				if (stopped || overrides.signal?.aborted) {
+		const spec: TurnProcessSpec =
+			artifact?.owner === 'local' && plan.env !== undefined
+				? turnProcessSpecFromPlan({ ...plan, env: spawnEnv })
+				: {
+						command: spawnCommand,
+						args: spawnArgs,
+						cwd: spawnCwd,
+						env: spawnEnv,
+						stdin: sshStdinScript || plan.stdin,
+					};
+
+		const grok = toolType === 'grok';
+		return await runSupervisedCliTurn({
+			toolType,
+			spec,
+			parser,
+			overrides,
+			cwd,
+			isSsh: Boolean(sshRemoteConfig?.enabled),
+			hasPromptArtifact: Boolean(artifact),
+			startupMs: toolType === 'codex' ? CODEX_STARTUP_TIMEOUT_MS : undefined,
+			remoteGuard:
+				remoteControl && remote
+					? { remoteControl, remote, sessionId: agentSessionId ?? 'cli-turn' }
+					: undefined,
+			onEvent: (event, { stopped, observe }) => {
+				if (stopped) {
 					capture.handleEvent({ ...event, type: 'system', text: undefined });
 					return;
 				}
 				capture.handleEvent(event);
-				if (
-					toolType === 'codex' &&
-					!event.isRetryNotice &&
-					event.raw &&
-					typeof event.raw === 'object' &&
-					((['text', 'result'].includes(event.type) && Boolean(event.text)) ||
-						event.type === 'tool_use' ||
-						event.type === 'usage')
-				)
-					supervision.modelActivity();
+				observe(event);
+				if (event.type === 'warning' && event.text) console.error(event.text);
 				if (event.type === 'tool_use') {
-					const tool =
-						typeof event.toolName === 'string' &&
-						/^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(event.toolName)
-							? event.toolName
-							: 'Tool';
 					const state =
 						event.toolState && typeof event.toolState === 'object' && 'status' in event.toolState
 							? (event.toolState as { status?: unknown }).status
@@ -1559,114 +1691,115 @@ async function spawnJsonLineAgent(
 							: state === 'completed' || state === 'success'
 								? 'completed'
 								: 'started';
-					const input =
-						event.toolState && typeof event.toolState === 'object' && 'input' in event.toolState
-							? (event.toolState as { input?: unknown }).input
-							: undefined;
-					let summary = status === 'started' ? publicToolSummary(tool, input) : undefined;
-					if (event.toolCallId && event.toolCallId.length <= 128) {
-						if (status === 'started' && summary) {
-							progressSummaries.set(event.toolCallId, summary);
-							if (progressSummaries.size > 128) {
-								const oldest = progressSummaries.keys().next().value;
-								if (oldest) progressSummaries.delete(oldest);
-							}
-						} else if (status !== 'started') {
-							summary = progressSummaries.get(event.toolCallId);
-							progressSummaries.delete(event.toolCallId);
-						}
+					if (status === 'started') {
+						const input =
+							event.toolState && typeof event.toolState === 'object' && 'input' in event.toolState
+								? (event.toolState as { input?: unknown }).input
+								: undefined;
+						toolTracker.start(event.toolName, event.toolCallId, input);
+					} else {
+						toolTracker.finish(event.toolName, event.toolCallId, status);
 					}
-					emitAgentProgress(overrides.onProgress, {
-						type: 'tool',
-						tool,
-						status,
-						...(summary ? { summary } : {}),
-						at: new Date().toISOString(),
-					});
 				}
-				// Phase-less Codex messages remain buffered until a distinct answer
-				// follows. Only then can we safely release one as public progress.
 				if (toolType === 'codex' && event.responsePhase === 'commentary' && event.text) {
 					emitCodexInterim(event.text);
 				}
-
-				if (event.type === 'result' && event.text) {
-					if (toolType === 'codex') {
-						if (event.responsePhase === 'final') {
-							if (codexCandidate && codexCandidate !== event.text) {
-								emitCodexInterim(codexCandidate);
-							}
-							codexCandidate = undefined;
-							codexFinal = event.text;
-						} else if (!codexFinal && event.text !== codexCandidate) {
-							if (codexCandidate) emitCodexInterim(codexCandidate);
-							codexCandidate = event.text;
-						}
+				if (event.type === 'result' && event.text && toolType === 'codex') {
+					if (event.responsePhase === 'final') {
+						if (codexCandidate && codexCandidate !== event.text) emitCodexInterim(codexCandidate);
+						codexCandidate = undefined;
+						codexFinal = event.text;
+					} else if (!codexFinal && event.text !== codexCandidate) {
+						if (codexCandidate) emitCodexInterim(codexCandidate);
+						codexCandidate = event.text;
 					}
 				}
 			},
-			onOversizedLine: warnOversizedLineBuffer,
-		},
-		{ ...cliTurnOptions(undefined), parser }
-	);
-	let forcedStop!: () => void;
-	const forced = new Promise<undefined>((resolve) => {
-		forcedStop = () => resolve(undefined);
-	});
-	const supervision = superviseAgentProcess(turn.child, {
-		timeoutMs: overrides.timeoutMs,
-		signal: overrides.signal,
-		startupMs: toolType === 'codex' ? CODEX_STARTUP_TIMEOUT_MS : undefined,
-		onStop: (reason) => {
-			stopped = true;
-			stopReason = reason;
-		},
-		onForcedStop: forcedStop,
-	});
-	const exit = await Promise.race([turn.done, forced]);
-	stopped = true;
-	supervision.dispose();
-	if (stopReason)
-		return {
-			...(overrides.signal?.aborted ? interruptedResult() : spawnFailureResult(stopReason)),
-			error: stopReason,
-			agentSessionId: capture.sessionId,
-			usageStats: capture.usage,
-		};
-	if (!exit) return interruptedResult();
-	if (exit.spawnError) {
-		const agentName = def?.name || toolType;
-		return spawnFailureResult(`Failed to spawn ${agentName}: ${exit.spawnError.message}`);
+			formatSpawnError: (error) =>
+				artifact
+					? 'Could not start the private prompt-file turn.'
+					: `Failed to spawn ${def?.name || toolType}: ${error.message}`,
+			getStopSnapshot: () => ({
+				agentSessionId: capture.sessionId,
+				usageStats: capture.usage,
+				servedModel: capture.servedModel,
+			}),
+			finalize: (exit) => {
+				const result = resolveCliTurnResult({
+					toolType,
+					provider: parser,
+					exitCode: exit.exitCode,
+					signal: exit.signal,
+					interrupted: exit.interrupted,
+					stderrText: exit.stderrText,
+					stdoutText: exit.stdoutText,
+					stdinError: exit.stdinError,
+					errorText:
+						capture.errorText ??
+						(toolType === 'codex' && exit.exitCode === 0 && !codexFinal && !codexCandidate
+							? 'Agent returned no final text'
+							: grok && exit.exitCode === 0 && !exit.interrupted && !capture.resultMessageSeen
+								? GROK_NO_TERMINAL_MESSAGE
+								: undefined),
+					answerText: toolType === 'codex' ? codexFinal || codexCandidate : capture.answerText,
+					resultMessageSeen: capture.resultMessageSeen,
+					agentSessionId: capture.sessionId,
+					usageStats: capture.usage,
+					servedModel: capture.servedModel,
+					strictEmptyAnswer: toolType === 'codex' || overrides.timeoutMs !== undefined,
+					answerOutranksBareExit: !grok || capture.resultMessageSeen,
+					droppedOutputBytes: exit.droppedOutputBytes,
+				});
+				return grok ? grokCliFailure(result, capture, parser, exit) : result;
+			},
+		});
+	} finally {
+		promptFileArgs?.cleanup();
 	}
+}
 
-	// Soft success: agents like Grok may exit non-zero after a full
-	// answer (e.g. --max-turns) with no structured error event. The shared
-	// resolver reports that as `completed-with-warning`, still a success;
-	// the answer is preferred over raw stderr when there is no errorText.
-	return resolveCliTurnResult({
-		toolType,
-		provider: parser,
-		exitCode: exit.exitCode,
-		signal: exit.signal,
-		interrupted: exit.interrupted,
-		stderrText: exit.stderrText,
-		stdoutText: exit.stdoutText,
-		stdinError: exit.stdinError,
-		errorText:
-			capture.errorText ??
-			(toolType === 'codex' && exit.exitCode === 0 && !codexFinal && !codexCandidate
-				? 'Agent returned no final text'
-				: undefined),
-		answerText: toolType === 'codex' ? codexFinal || codexCandidate : capture.answerText,
-		resultMessageSeen: capture.resultMessageSeen,
-		agentSessionId: capture.sessionId,
-		usageStats: capture.usage,
-		// This path has always accepted a clean exit with no answer, and a
-		// non-zero exit after a full answer (Grok with `--max-turns`).
-		strictEmptyAnswer: toolType === 'codex' || overrides.timeoutMs !== undefined,
-		answerOutranksBareExit: true,
-		droppedOutputBytes: exit.droppedOutputBytes,
-	});
+/**
+ * What a Grok CLI turn that wrote no native terminal record reads as. A clean
+ * exit with no `end` record (an empty stdout, a stream cut before its last
+ * line) is never a completed task: the shared parser says the same when it saw
+ * native frames, and this covers the stream that carried none at all.
+ */
+const GROK_NO_TERMINAL_MESSAGE =
+	'Grok exited without a native terminal record. Any response is incomplete.';
+
+/**
+ * Keep a failed Grok turn's failure actionable. The in-band error
+ * envelope, or a non-zero exit's stderr, is classified by the Grok parser's
+ * own pattern bank; an auth, rate-limit, quota, context, model or network
+ * category is carried on `agentError` (the Auto Run engine's pause and limit
+ * rules read it) and its message leads `error`, with the provider's own words
+ * kept beside it. An unclassified or generic crash keeps the error it had.
+ * Success and interruption pass through untouched.
+ */
+function grokCliFailure(
+	result: AgentResult,
+	capture: TurnCapture,
+	parser: NonNullable<ReturnType<typeof createOutputParser>>,
+	exit: { exitCode: number | null; stderrText: string }
+): AgentResult {
+	if (result.success || result.outcome === 'interrupted') return result;
+	const classified =
+		capture.inBandError ??
+		(exit.exitCode !== null && exit.exitCode !== 0
+			? parser.detectErrorFromExit(exit.exitCode, exit.stderrText, '')
+			: null);
+	if (!classified || classified.type === 'unknown' || classified.type === 'agent_crashed') {
+		return result;
+	}
+	const detail = result.error?.trim();
+	return {
+		...result,
+		agentError: classified,
+		error:
+			detail && detail !== classified.message
+				? `${classified.message} (${detail})`
+				: classified.message,
+	};
 }
 
 /**
@@ -1677,20 +1810,41 @@ async function spawnJsonLineAgent(
  * the spawner merges agent + session overrides via applyAgentConfigOverrides().
  */
 export interface SpawnAgentOptions {
+	/**
+	 * Host-owned original attachments must outlive the actual child. On an
+	 * unconfirmed stop, retain this call and its caller's resources until exit,
+	 * close or a failed spawn is observed. Generic turns keep their bounded stop.
+	 */
+	requireProcessExit?: boolean;
 	/** Host-only lifecycle callback; no plugin can assert its own busy state. */
 	onProcessStarted?: (pid: number | undefined) => void;
 	pluginRunProofFile?: string;
 	mcpCliScriptPath?: string;
 	timeoutMs?: number;
+	/** Host-owned semantic inactivity policy; no public CLI flag. */
+	idle?: Readonly<HeadlessIdleProfile>;
 	onProgress?: (event: AgentSendProgressEvent) => void;
 	/** Resume an existing agent session */
 	agentSessionId?: string;
 	/** Run in read-only/plan mode (uses centralized agent definitions for provider-specific flags) */
 	readOnlyMode?: boolean;
+	/** Opt into a provider-native SDK/protocol transport for this CLI turn. */
+	harnessControlMode?: HarnessControlMode;
+	/** Native approval behavior. Absent preserves the CLI's existing full-access behavior. */
+	permissionMode?: 'full' | 'standard' | 'readonly';
+	/** Authorized CLI owner for native permission, question, and elicitation requests. */
+	onHarnessInteraction?: (
+		request: HarnessInteractionRequest
+	) => Promise<HarnessInteractionResolution> | HarnessInteractionResolution;
+	/** Stable ownership identity included in native interaction requests. */
+	nativeSessionId?: string;
+	nativeTabId?: string;
 	/** Per-session model override (wins over agent-level model). */
 	customModel?: string;
 	/** Per-session effort/reasoning override (wins over agent-level). */
 	customEffort?: string;
+	/** The agent's Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** Per-session extra CLI args (shell-quote aware, appended after built-in args). */
 	customArgs?: string;
 	/** Per-session env vars merged over agent-level customEnvVars and agent defaults. */
@@ -1706,12 +1860,19 @@ export interface SpawnAgentOptions {
 	 */
 	gatewayUrl?: string;
 	/**
-	 * The agent's stored Run on target, as data (the launch validates it). One
+	 * The agent's stored model source, as data (the launch validates it). One
 	 * that names a source replaces `customModel` and the gateway: the launch plan
 	 * points the harness at the source, and fails the spawn by name when the
 	 * source cannot serve the model. It never falls back to the provider's model.
 	 */
 	runOn?: unknown;
+	/**
+	 * The agent's OWN custom binary (`SessionInfo.customPath`). Wins over the
+	 * provider-level path, the same order a desktop tab spawn and a Cue run use
+	 * (`resolveAgentBinary`). Local runs only: an invalid path warns and falls
+	 * back. Ignored when `agentCommand` is set.
+	 */
+	sessionCustomPath?: string;
 	/**
 	 * Secret names the agent declared (`SessionInfo.requiredSecrets`, from bundle
 	 * import). Resolved from systemd credentials, `/run/secrets` or the
@@ -1724,7 +1885,8 @@ export interface SpawnAgentOptions {
 	 * the definition's `additionalDirArgs` (e.g. `--add-dir`); every agent also
 	 * receives them in the `{{ADDITIONAL_DIRECTORIES}}` system-prompt block built
 	 * by `prepareMaestroSystemPromptCli()`. Mirrors the desktop `process:spawn`
-	 * handler's `sessionAdditionalDirectories`.
+	 * handler's `sessionAdditionalDirectories`. Grok refuses active requests in
+	 * shared launch planning; a prompt block does not qualify a native grant.
 	 */
 	additionalDirectories?: AdditionalDirectory[];
 	/**
@@ -1757,12 +1919,6 @@ export interface SpawnAgentOptions {
 	 * budget (see autoRunMaestroPMaxWaitSeconds) so a silent test run survives.
 	 */
 	maestroPMaxWaitSeconds?: number;
-	/**
-	 * `cwd` is the agent's own working directory, so a TUI turn may accept
-	 * claude's folder-trust prompt there (#1872). Leave unset for any other
-	 * folder.
-	 */
-	acceptWorkspaceTrust?: boolean;
 	/**
 	 * Who asked for this turn. Stamped into the agent's env as
 	 * MAESTRO_QUERY_SOURCE so tooling downstream of the spawn can tell a
@@ -1798,6 +1954,8 @@ export interface SpawnAgentOptions {
  * failing every task of a playbook on a value nobody typed is the wrong
  * outcome. The refusal is noted, so later `resolveTurnSettings` calls in this
  * run stop asking for the value and report why (see shared/effortRejection.ts).
+ * Grok preserves the failure: these options carry neither automatic-hint
+ * provenance nor a distinct fallback validated for the selected model/account/host.
  */
 export async function spawnAgent(
 	toolType: ToolType,
@@ -1806,20 +1964,83 @@ export async function spawnAgent(
 	agentSessionId?: string,
 	options?: SpawnAgentOptions
 ): Promise<AgentResult> {
-	const result = await spawnAgentOnce(toolType, cwd, prompt, agentSessionId, options);
-	if (result.success || !options?.customEffort) return result;
+	// A standalone Codex caller gets the same host-owned inactivity/tool
+	// budgets as agents.send. Startup alone cannot catch a later auth/MCP stall.
+	// Preserve an absolute ceiling only when the caller explicitly supplies one.
+	if (toolType === 'codex')
+		options = {
+			...options,
+			idle: options?.idle ?? HEADLESS_IDLE_PROFILE,
+		};
+	assertHeadlessIdleProfile(options?.idle, options?.timeoutMs);
+	// Effort fallback and asynchronous launch planning share one absolute ceiling.
+	const deadlineAt = options?.timeoutMs ? Date.now() + options.timeoutMs : undefined;
+	const runAttempt = async (attemptOptions?: SpawnAgentOptions): Promise<AgentResult> => {
+		const signal = attemptOptions?.signal;
+		if (signal?.aborted) return interruptedResult();
+		const remainingMs = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
+		if (remainingMs !== undefined && remainingMs <= 0)
+			return spawnFailureResult('Agent run stopped: absolute runtime ceiling exceeded');
+		if (remainingMs === undefined && !signal)
+			return spawnAgentOnce(toolType, cwd, prompt, agentSessionId, attemptOptions, deadlineAt);
+
+		// Bound preparation only. Once a child exists its supervisor owns stop and
+		// settlement, so the caller keeps authority until process cleanup finishes.
+		let stopPreparation: () => void = () => {};
+		const stopped = new Promise<AgentResult>((resolve) => {
+			stopPreparation = () =>
+				resolve(
+					signal?.aborted
+						? { ...interruptedResult(), error: 'Agent run cancelled' }
+						: spawnFailureResult('Agent run stopped: absolute runtime ceiling exceeded')
+				);
+		});
+		const timer = remainingMs === undefined ? undefined : setTimeout(stopPreparation, remainingMs);
+		timer?.unref?.();
+		const cleanupPreparation = () => {
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', stopPreparation);
+		};
+		signal?.addEventListener('abort', stopPreparation, { once: true });
+		try {
+			return await Promise.race([
+				spawnAgentOnce(
+					toolType,
+					cwd,
+					prompt,
+					agentSessionId,
+					{
+						...attemptOptions,
+						onProcessStarted: (pid) => {
+							cleanupPreparation();
+							attemptOptions?.onProcessStarted?.(pid);
+						},
+					},
+					deadlineAt
+				),
+				stopped,
+			]);
+		} finally {
+			cleanupPreparation();
+		}
+	};
+	const result = await runAttempt(options);
+	if (result.success || (!options?.customEffort && toolType !== 'grok')) return result;
 
 	const rejection = parseEffortRejection(`${result.error ?? ''}\n${result.response ?? ''}`);
 	if (!rejection) return result;
 
 	noteEffortRejection(toolType, rejection);
+	// Dropping Grok's override could resend the same configured value or change
+	// an explicit choice. Diagnostic supported values are not fallback authority.
+	if (toolType === 'grok') {
+		console.error(`[maestro] ${describeEffortRejection(toolType, rejection)}`);
+		return result;
+	}
 	console.error(
 		`[maestro] ${describeEffortRejection(toolType, rejection)} Retrying at the agent's configured effort.`
 	);
-	return spawnAgentOnce(toolType, cwd, prompt, agentSessionId, {
-		...options,
-		customEffort: undefined,
-	});
+	return runAttempt({ ...options, customEffort: undefined });
 }
 
 async function spawnAgentOnce(
@@ -1827,21 +2048,46 @@ async function spawnAgentOnce(
 	cwd: string,
 	prompt: string,
 	agentSessionId?: string,
-	options?: SpawnAgentOptions
+	options?: SpawnAgentOptions,
+	deadlineAt?: number
 ): Promise<AgentResult> {
 	if (options?.signal?.aborted) return interruptedResult();
 
+	// The agent's own binary, resolved once for every local transport below. Over
+	// SSH the remote resolves its own binary, so the local path is not used there.
+	const sessionAgentCommand =
+		!options?.agentCommand && options?.sessionCustomPath && !options.sshRemoteConfig?.enabled
+			? await resolveSessionAgentCommand(toolType, options.sessionCustomPath)
+			: undefined;
+	const agentCommand = options?.agentCommand ?? sessionAgentCommand;
+
+	if (
+		options &&
+		resolveHarnessControlMode({ toolType, harnessControlMode: options.harnessControlMode }) ===
+			'native'
+	) {
+		if (options.sshRemoteConfig?.enabled) {
+			return spawnFailureResult('Native CLI control is local-only; use the current SSH transport');
+		}
+		const command = agentCommand ?? (await resolveLocalAgentCommand(toolType));
+		const { spawnNativeSdkAgent } = await import('./native-sdk-agent');
+		return spawnNativeSdkAgent(toolType, cwd, prompt, agentSessionId, options, command);
+	}
 	const readOnly = options?.readOnlyMode;
 	const sshRemoteConfig = options?.sshRemoteConfig;
 	const overrides: SpawnOverrides = {
+		requireProcessExit: options?.requireProcessExit,
 		signal: options?.signal,
 		pluginRunProofFile: options?.pluginRunProofFile,
 		mcpCliScriptPath: options?.mcpCliScriptPath,
 		timeoutMs: options?.timeoutMs,
+		deadlineAt,
+		idle: options?.idle,
 		onProgress: options?.onProgress,
 		onProcessStarted: options?.onProcessStarted,
 		customModel: options?.customModel,
 		customEffort: options?.customEffort,
+		cyberAccessProgram: options?.cyberAccessProgram,
 		customArgs: options?.customArgs,
 		customEnvVars: options?.customEnvVars,
 		gatewayUrl: options?.gatewayUrl,
@@ -1849,13 +2095,13 @@ async function spawnAgentOnce(
 		requiredSecrets: options?.requiredSecrets,
 		globalEnvVars: options?.globalEnvVars,
 		agentConfigValues: options?.agentConfigValues,
-		agentCommand: options?.agentCommand,
+		agentCommand,
+		sessionCustomPath: sessionAgentCommand,
 		appendSystemPrompt: options?.appendSystemPrompt,
 		additionalDirectories: options?.additionalDirectories,
 		querySource: options?.querySource,
 		consultChain: options?.consultChain,
 		maestroPMaxWaitSeconds: options?.maestroPMaxWaitSeconds,
-		acceptWorkspaceTrust: options?.acceptWorkspaceTrust,
 	};
 	// Single source of truth for the token-source triple (never a partial forward).
 	const tokenSource = getClaudeTokenSourceFields(options);

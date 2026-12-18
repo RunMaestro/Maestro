@@ -1,7 +1,13 @@
 import type { UseSettingsReturn } from '../../../../hooks/settings/useSettings';
 import type { UseAgentConfigurationReturn } from '../../../../hooks/agent/useAgentConfiguration';
-import type { CueSettings } from '../../../../../shared/cue';
+import type {
+	CueBoundaryPreset,
+	CueSettings,
+	CueSusFactorFailMode,
+} from '../../../../../shared/cue';
+import type { CuePresetState } from '../../../../../main/cue/policy/cue-policy-service';
 import type { AgentConfig, EncoreFeatureFlags, Theme, ToolType } from '../../../../types';
+import type { CueBoundaryNumberKey, CueBoundaryStringMap } from './utils/cueSettings';
 
 /**
  * A request to open one built-in tile's details pane (a deep link or search
@@ -49,12 +55,29 @@ export interface CueSettingsState {
 	cueSettingsLoaded: boolean;
 	cueSettingsSaveState: CueSettingsSaveState;
 	cueQueueSizeStr: string;
+	cueCommandLaneStr: string;
 	updateCueSettings: (patch: Partial<CueSettings>) => void;
 	handleTimeoutMinutesChange: (value: string) => void;
 	handleTimeoutOnFailChange: (value: CueSettings['timeout_on_fail']) => void;
 	handleMaxConcurrentChange: (value: string) => void;
 	handleQueueSizeChange: (value: string) => void;
 	handleQueueSizeBlur: () => void;
+	handleCommandLaneChange: (value: string) => void;
+	handleCommandLaneBlur: () => void;
+	/** Host-level Cue safety boundary preset state (optional in isolated mocks). */
+	presetState?: CuePresetState | null;
+	presetSaving?: boolean;
+	presetError?: string | null;
+	handlePresetChange?: (preset: CueBoundaryPreset) => Promise<void>;
+	/** Text state and handlers for optional boundary limit overrides. */
+	boundaryStrings?: CueBoundaryStringMap;
+	boundaryError?: string | null;
+	customBoundaryCount?: number;
+	handleBoundaryNumberChange?: (key: CueBoundaryNumberKey, value: string) => void;
+	handleBoundaryNumberBlur?: (key: CueBoundaryNumberKey) => void;
+	handleSusFactorEnabledChange?: (enabled: boolean) => void;
+	handleSusFactorFailModeChange?: (mode: CueSusFactorFailMode | 'preset') => void;
+	handleResetBoundaryLimits?: () => void;
 }
 
 export interface DirectorNotesTile {

@@ -11,15 +11,29 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session, QueuedItem } from '../../../renderer/types';
 
+// A hosted agent's queue actions go to its host; the test reads which one went.
+const removeMirrorQueuedItem = vi.fn(async () => undefined);
+const moveMirrorQueuedItem = vi.fn(async () => undefined);
+vi.mock('../../../renderer/services/peerMirror', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/peerMirror')>()),
+	removeMirrorQueuedItem: (...args: unknown[]) => removeMirrorQueuedItem(...(args as [])),
+	moveMirrorQueuedItem: (...args: unknown[]) => moveMirrorQueuedItem(...(args as [])),
+}));
+
 // ============================================================================
-// Imports (after mocks - no external mocks needed for this hook)
+// Imports (after mocks)
 // ============================================================================
 
 import { useQueueHandlers } from '../../../renderer/hooks/agent/useQueueHandlers';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 
 // ============================================================================
 // Helpers
@@ -37,60 +51,19 @@ function createQueuedItem(overrides: Partial<QueuedItem> = {}): QueuedItem {
 }
 
 function createSession(overrides: Partial<Session> = {}): Session {
-	return {
+	return createMockSession({
 		id: 'sess-1',
-		name: 'Test Session',
-		toolType: 'claude-code' as any,
-		state: 'idle',
-		cwd: '/test/project',
-		fullPath: '/test/project',
-		projectRoot: '/test/project',
-		isGitRepo: false,
-		aiLogs: [],
-		shellLogs: [],
-		workLog: [],
-		contextUsage: 0,
-		inputMode: 'ai',
-		aiPid: 0,
-		terminalPid: 0,
 		port: 3001,
-		isLive: false,
-		changedFiles: [],
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
 		fileTreeAutoRefreshInterval: 180,
 		shellCwd: '/test/project',
 		aiCommandHistory: [],
 		shellCommandHistory: [],
-		executionQueue: [],
-		activeTimeMs: 0,
-		aiTabs: [
-			{
-				id: 'tab-1',
-				agentSessionId: null,
-				name: null,
-				starred: false,
-				logs: [],
-				inputValue: '',
-				stagedImages: [],
-				createdAt: Date.now(),
-				state: 'idle',
-				saveToHistory: false,
-				showThinking: false,
-			},
-		],
+		aiTabs: [createMockAITab({ saveToHistory: false, showThinking: false })],
 		activeTabId: 'tab-1',
-		closedTabHistory: [],
-		filePreviewTabs: [],
-		activeFileTabId: null,
 		unifiedTabOrder: [{ type: 'ai' as const, id: 'tab-1' }],
-		unifiedClosedTabHistory: [],
 		autoRunFolderPath: '/test/project/.maestro/playbooks',
-		terminalTabs: [],
-		activeTerminalTabId: null,
 		...overrides,
-	} as Session;
+	});
 }
 
 // ============================================================================
@@ -104,11 +77,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	processQueuedItem.mockResolvedValue();
 
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-	});
+	resetStore(useSessionStore);
 });
 
 afterEach(() => {
@@ -219,6 +188,40 @@ describe('useQueueHandlers', () => {
 			expect(a.executionQueue[0].turnSettings).toEqual({ model: 'opus' });
 			expect(b.executionQueue[0].turnSettings).toBeUndefined();
 			expect(b.executionQueue[0].text).toBe('Test message');
+		});
+	});
+
+	describe("a hosted agent's Execution Queue", () => {
+		afterEach(() => useSettingsStore.setState({ federationHostedAgents: false }));
+
+		it('removes and reorders on the host, as the inline card does', () => {
+			useSettingsStore.setState({ federationHostedAgents: true });
+			const queue = [
+				createQueuedItem({ id: 'h1', hostQueued: true }),
+				createQueuedItem({ id: 'h2', hostQueued: true }),
+			];
+			useSessionStore.setState({
+				sessions: [
+					createSession({
+						id: 'sess-1',
+						liftedTo: { peer: 'box', agentId: 'host-agent', at: 1 },
+						executionQueue: queue,
+					} as Partial<Session>),
+				],
+			});
+			removeMirrorQueuedItem.mockClear();
+			moveMirrorQueuedItem.mockClear();
+			const { result } = renderHook(() => useQueueHandlers({ processQueuedItem }));
+
+			act(() => {
+				result.current.handleRemoveQueueItem('sess-1', 'h1');
+				result.current.handleReorderQueueItems('sess-1', 1, 0);
+			});
+
+			expect(removeMirrorQueuedItem).toHaveBeenCalledWith('box', 'host-agent', 'h1');
+			expect(moveMirrorQueuedItem).toHaveBeenCalledWith('box', 'host-agent', 'h2', 0, undefined);
+			// The host's queue update redraws the list; this copy is not edited first.
+			expect(useSessionStore.getState().sessions[0].executionQueue).toEqual(queue);
 		});
 	});
 
@@ -1003,7 +1006,7 @@ describe('useQueueHandlers', () => {
 			expect(updated.executionQueue).toEqual([]);
 		});
 
-		it('keeps a refused item queued exactly as it was', async () => {
+		it('keeps a refused item queued with a newer recovery generation', async () => {
 			// Nothing was typed, so the message is still ours and sends normally later.
 			steer.mockResolvedValue({
 				type: 'steering',
@@ -1017,7 +1020,7 @@ describe('useQueueHandlers', () => {
 
 			const updated = await steerItem('item-a');
 
-			expect(updated.executionQueue).toEqual([item]);
+			expect(updated.executionQueue).toEqual([{ ...item, dispatchRecoveryGeneration: 1 }]);
 		});
 
 		it('pauses an item whose outcome is unknown rather than dropping or resending it', async () => {
@@ -1027,7 +1030,9 @@ describe('useQueueHandlers', () => {
 
 			const updated = await steerItem('item-a');
 
-			expect(updated.executionQueue).toEqual([{ ...item, paused: true }]);
+			expect(updated.executionQueue).toEqual([
+				{ ...item, paused: true, dispatchRecoveryGeneration: 1 },
+			]);
 		});
 
 		it('does not steer an item the live state says is not steerable', async () => {
@@ -1046,12 +1051,18 @@ describe('useQueueHandlers', () => {
 
 			expect(steer).not.toHaveBeenCalled();
 			expect(updated.executionQueue).toEqual([item]);
+			// The card was drawn as steerable, so the click says why it did nothing.
+			expect(useNotificationStore.getState().toasts).toContainEqual(
+				expect.objectContaining({ title: 'Could not steer this turn' })
+			);
 		});
 
-		it('does not steer a non-Claude agent', async () => {
+		it('does not steer a Codex agent on the exec transport', async () => {
 			const item = createQueuedItem({ id: 'item-a', text: 'go left' });
 			useSessionStore.setState({
-				sessions: [{ ...steerableSession([item]), toolType: 'codex' } as Session],
+				sessions: [
+					{ ...steerableSession([item]), toolType: 'codex', codexTransport: 'exec' } as Session,
+				],
 			});
 
 			await steerItem('item-a');

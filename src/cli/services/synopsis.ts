@@ -23,7 +23,7 @@ export interface CliSynopsisRequest {
 	effort?: string;
 	/**
 	 * Where the summarized turn ran, as data, when a tier's target decided it
-	 * (`turnRunOnTarget`). Absent means the agent's own Run on target.
+	 * (`turnRunOnTarget`). Absent means the agent's own model source.
 	 */
 	runOn?: unknown;
 	/** True when the summarized turn was read-only. */
@@ -83,6 +83,7 @@ export async function requestCliSynopsis(
 					customModel: turn.model,
 					customEffort: turn.effort,
 					customArgs: session.customArgs,
+					sessionCustomPath: session.customPath,
 					additionalDirectories: session.additionalDirectories,
 					customEnvVars: session.customEnvVars,
 					gatewayUrl: session.gatewayUrl,
@@ -93,6 +94,8 @@ export async function requestCliSynopsis(
 					runOn: request.runOn ?? session.runOn,
 					requiredSecrets: session.requiredSecrets,
 					sshRemoteConfig: session.sessionSshRemoteConfig,
+					harnessControlMode: session.harnessControlMode,
+					nativeSessionId: session.id,
 					// A synopsis is never someone typing, whatever turn it summarizes.
 					querySource: 'auto',
 					// Honor the agent's Claude token source for the synopsis turn too.

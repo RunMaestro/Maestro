@@ -1,3 +1,19 @@
+import type { ManagedQueueRoutingProgress } from '../../shared/crossAgentTypes';
+import {
+	formatConsultedAgentNames,
+	buildConsultPendingNote,
+	buildHandoffPendingNote,
+	buildConsultReplyContext,
+	buildConsultFirstContext,
+} from '../../shared/crossAgentContext';
+export {
+	formatConsultReplies,
+	formatConsultedAgentNames,
+	buildConsultPendingNote,
+	buildHandoffPendingNote,
+	buildConsultReplyContext,
+	buildConsultFirstContext,
+} from '../../shared/crossAgentContext';
 /**
  * crossAgentConsultHold - a turn that consults another agent does not finish
  * until the consult has answered.
@@ -49,19 +65,30 @@ import type {
 } from '../types';
 import type { ConsultChain } from '../../shared/consultBudget';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
+import { useAgentStore } from '../stores/agentStore';
+import { getManagedQueueHandoffReleaser } from './managedQueueHandoffRegistry';
 import { getTabDisplayName } from '../utils/tabHelpers';
-import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
+import {
+	captureQueuedTurnSettings,
+	queuedSettingsFromOtherProvider,
+} from '../utils/providerTabSessions';
+import {
+	queuedItemRunsReadOnly,
+	type QueuedTurnOverrideFields,
+} from '../../shared/queuedTurnSettings';
 import { generateId } from '../utils/ids';
+import { getPrompt, loadPromptIds } from './promptCache';
 
 // ============================================================================
 // Prompts
 // ============================================================================
 
-let pendingNoteTemplate = '';
-let replyTemplate = '';
-let consultFirstTemplate = '';
-let handoffNoteTemplate = '';
-let consultPromptsLoaded = false;
+const CROSS_AGENT_CONSULT_PROMPT_IDS = [
+	'cross-agent-consult-pending',
+	'cross-agent-consult-reply',
+	'cross-agent-consult-first',
+	'cross-agent-handoff-pending',
+] as const;
 
 /**
  * Load every cross-agent turn prompt (editable in Settings -> Maestro Prompts):
@@ -69,39 +96,12 @@ let consultPromptsLoaded = false;
  * the hand-off note.
  */
 export async function loadCrossAgentConsultPrompts(force = false): Promise<void> {
-	if (consultPromptsLoaded && !force) return;
-	const ids = [
-		'cross-agent-consult-pending',
-		'cross-agent-consult-reply',
-		'cross-agent-consult-first',
-		'cross-agent-handoff-pending',
-	] as const;
-	const results = await Promise.all(ids.map((id) => window.maestro.prompts.get(id)));
-	results.forEach((result, i) => {
-		if (!result.success) {
-			throw new Error(`Failed to load ${ids[i]} prompt: ${result.error}`);
-		}
-	});
-	[pendingNoteTemplate, replyTemplate, consultFirstTemplate, handoffNoteTemplate] = results.map(
-		(result) => result.content!
-	);
-	consultPromptsLoaded = true;
+	await loadPromptIds(CROSS_AGENT_CONSULT_PROMPT_IDS, force);
 }
 
 // ============================================================================
 // Pure helpers
 // ============================================================================
-
-/** "A", "A and B", "A, B and C". */
-export function formatConsultedAgentNames(names: string[]): string {
-	if (names.length <= 1) return names[0] ?? 'another agent';
-	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-}
-
-/** The agent-only note appended to the local turn's prompt. */
-export function buildConsultPendingNote(template: string, names: string[]): string {
-	return template.split('{{CONSULTED_AGENTS}}').join(formatConsultedAgentNames(names));
-}
 
 /**
  * Append the pending note to a prompt about to be spawned. A no-op when the
@@ -109,17 +109,18 @@ export function buildConsultPendingNote(template: string, names: string[]): stri
  * sending a note with its placeholders still in it.
  */
 export function withConsultPendingNote(prompt: string, targets: ConsultHoldTarget[]): string {
-	if (targets.length === 0 || !pendingNoteTemplate) return prompt;
-	const note = buildConsultPendingNote(
+	const note = consultPendingNoteText(targets);
+	return note ? `${prompt}\n\n---\n\n${note}` : prompt;
+}
+
+/** The pending note alone, or undefined when nothing is consulted or the prompt has not loaded. */
+export function consultPendingNoteText(targets: ConsultHoldTarget[]): string | undefined {
+	const pendingNoteTemplate = getPrompt('cross-agent-consult-pending');
+	if (targets.length === 0 || !pendingNoteTemplate) return undefined;
+	return buildConsultPendingNote(
 		pendingNoteTemplate,
 		targets.map((t) => t.targetAgentName)
 	);
-	return `${prompt}\n\n---\n\n${note}`;
-}
-
-/** The agent-only note appended to a turn whose answer is handed off. */
-export function buildHandoffPendingNote(template: string, names: string[]): string {
-	return template.split('{{HANDOFF_AGENTS}}').join(formatConsultedAgentNames(names));
 }
 
 /**
@@ -128,52 +129,18 @@ export function buildHandoffPendingNote(template: string, names: string[]): stri
  * nothing is handed off or the prompt has not loaded.
  */
 export function withHandoffPendingNote(prompt: string, targets: ConsultHoldTarget[]): string {
-	if (targets.length === 0 || !handoffNoteTemplate) return prompt;
-	const note = buildHandoffPendingNote(
+	const note = handoffPendingNoteText(targets);
+	return note ? `${prompt}\n\n---\n\n${note}` : prompt;
+}
+
+/** The hand-off note alone, or undefined when nothing is handed off or the prompt has not loaded. */
+export function handoffPendingNoteText(targets: ConsultHoldTarget[]): string | undefined {
+	const handoffNoteTemplate = getPrompt('cross-agent-handoff-pending');
+	if (targets.length === 0 || !handoffNoteTemplate) return undefined;
+	return buildHandoffPendingNote(
 		handoffNoteTemplate,
 		targets.map((t) => t.targetAgentName)
 	);
-	return `${prompt}\n\n---\n\n${note}`;
-}
-
-/** Every reply, verbatim, under a heading naming who said it. */
-export function formatConsultReplies(replies: ConsultHoldReply[]): string {
-	return replies
-		.map((reply) => {
-			if (!reply.error) return `### Reply from ${reply.targetAgentName}\n\n${reply.text}`;
-			const partial = reply.text ? `\n\nPartial reply before it stopped:\n\n${reply.text}` : '';
-			return `### ${reply.targetAgentName} could not respond\n\n${reply.error}${partial}`;
-		})
-		.join('\n\n');
-}
-
-/** The agent-only context a released hold carries into its spawn. */
-export function buildConsultReplyContext(template: string, replies: ConsultHoldReply[]): string {
-	const body = formatConsultReplies(replies);
-	if (!template) return body;
-	return template.split('{{CONSULT_REPLIES}}').join(body);
-}
-
-/**
- * The agent-only context a released CONSULT-FIRST hold carries: the replies,
- * then the user's message the agent has not seen yet. Without a template (not
- * loaded) the message still rides along, so the turn can answer it.
- */
-export function buildConsultFirstContext(
-	template: string,
-	replies: ConsultHoldReply[],
-	message: string
-): string {
-	const body = formatConsultReplies(replies);
-	if (!template) return `${body}\n\n${message}`;
-	const names = formatConsultedAgentNames(replies.map((r) => r.targetAgentName));
-	return template
-		.split('{{CONSULTED_AGENTS}}')
-		.join(names)
-		.split('{{CONSULT_REPLIES}}')
-		.join(body)
-		.split('{{USER_MESSAGE}}')
-		.join(message);
 }
 
 /** What the hold reads as in the queue while it waits. */
@@ -205,7 +172,22 @@ export function consultHoldReleasedText(replies: ConsultHoldReply[], deferred = 
 	return parts.join(' ');
 }
 
-/** Build the hold item for one source tab. */
+/**
+ * The settings a queued message was codified with when the user sent it (model, effort,
+ * read-only, save to History). The hold of its consult carries them, and so does the turn the
+ * hold releases into, so a message queued read-only or on a model runs that way when the replies
+ * are in, whatever the tab is set to by then.
+ */
+export type ConsultHoldSettings = Pick<
+	QueuedTurnOverrideFields,
+	'readOnlyMode' | 'turnReadOnly' | 'turnSettings' | 'turnSaveToHistory'
+> &
+	Partial<Pick<QueuedItem, 'id'>>;
+
+/**
+ * Build the hold item for one source tab. `settings` are the queued message's own (a drain);
+ * with none (a message sent at once), the tab's current settings are the ones it was sent with.
+ */
 export function buildConsultHoldItem(opts: {
 	session: Session;
 	tab: AITab;
@@ -218,8 +200,9 @@ export function buildConsultHoldItem(opts: {
 	 * without this that spawn would root a fresh chain with a fresh budget.
 	 */
 	consultChain?: ConsultChain;
+	settings?: ConsultHoldSettings;
 }): QueuedItem {
-	const { session, tab, targets, deferred, consultChain } = opts;
+	const { session, tab, targets, deferred, consultChain, settings } = opts;
 	return {
 		id: generateId(),
 		timestamp: Date.now(),
@@ -227,8 +210,17 @@ export function buildConsultHoldItem(opts: {
 		type: 'message',
 		text: consultHoldWaitingText(targets, !!deferred),
 		tabName: getTabDisplayName(tab, session.agentSessionId),
-		readOnlyMode: tab.readOnlyMode === true || tab.permissionMode === 'readonly',
-		turnSettings: captureQueuedTurnSettings(tab, session),
+		readOnlyMode: queuedItemRunsReadOnly(settings, tab),
+		// The hold has an id of its own, so the provider-translation rule is applied here, by the
+		// queued message's id: settings frozen on a provider the agent left give way to the tab's.
+		turnSettings:
+			settings?.turnSettings && !queuedSettingsFromOtherProvider(settings, session)
+				? settings.turnSettings
+				: captureQueuedTurnSettings(tab, session),
+		...(typeof settings?.turnReadOnly === 'boolean' && { turnReadOnly: settings.turnReadOnly }),
+		...(typeof settings?.turnSaveToHistory === 'boolean' && {
+			turnSaveToHistory: settings.turnSaveToHistory,
+		}),
 		awaitingConsult: { pending: [...targets], replies: [], ...(deferred && { deferred }) },
 		...(consultChain && { consultChain }),
 	};
@@ -260,7 +252,7 @@ export function settleConsultInQueue(
 	queue: QueuedItem[],
 	settlement: ConsultSettlement,
 	template: string,
-	firstTemplate: string = consultFirstTemplate
+	firstTemplate: string = getPrompt('cross-agent-consult-first')
 ): QueuedItem[] {
 	const index = queue.findIndex(
 		(item) =>
@@ -322,7 +314,7 @@ export const CONSULT_INTERRUPTED_BY_RESTART =
  */
 export function interruptConsultHolds(
 	queue: QueuedItem[],
-	template: string = replyTemplate
+	template: string = getPrompt('cross-agent-consult-reply')
 ): QueuedItem[] {
 	let next = queue;
 	for (const item of queue) {
@@ -369,7 +361,11 @@ export function holdTurnForConsults(
 	sessionId: string,
 	tabId: string,
 	targets: ConsultHoldTarget[],
-	options: { deferred?: ConsultHold['deferred']; consultChain?: ConsultChain } = {}
+	options: {
+		deferred?: ConsultHold['deferred'];
+		consultChain?: ConsultChain;
+		settings?: ConsultHoldSettings;
+	} = {}
 ): void {
 	if (targets.length === 0) return;
 	updateSessionWith(sessionId, (session) => {
@@ -387,11 +383,63 @@ export function settleConsultHold(settlement: ConsultSettlement): void {
 		.sessions.find((s) => s.id === settlement.sourceSessionId);
 	if (!session) return;
 	const queue = session.executionQueue ?? [];
+	const replyTemplate = getPrompt('cross-agent-consult-reply');
 	if (settleConsultInQueue(queue, settlement, replyTemplate) === queue) return;
 	// Re-run inside the updater against the live queue, so a concurrent write
 	// between the probe above and this update cannot be overwritten.
 	updateSessionWith(settlement.sourceSessionId, (s) => {
 		const executionQueue = settleConsultInQueue(s.executionQueue ?? [], settlement, replyTemplate);
 		return executionQueue === s.executionQueue ? s : { ...s, executionQueue };
+	});
+}
+
+/** The host's native aggregate releases the original managed queue barrier.
+ * Consult chunks never convert it to an unmanaged agentContext continuation. */
+export async function settleManagedQueue(
+	result: ManagedQueueRoutingProgress & {
+		sourceSessionId: string;
+		sourceTabId: string;
+		dispatchId: string;
+	}
+): Promise<void> {
+	if (result.handoff) {
+		await getManagedQueueHandoffReleaser()?.(result.sourceSessionId, result.sourceTabId, {
+			failed: result.failed,
+			managedQueue: { dispatchId: result.dispatchId, ...result.handoff },
+		});
+		return;
+	}
+	if (result.continuationStepId) {
+		const item = useSessionStore
+			.getState()
+			.sessions.find((s) => s.id === result.sourceSessionId)
+			?.executionQueue.find(
+				(row) =>
+					row.id === result.dispatchId &&
+					row.pendingAdmissionId === result.dispatchId &&
+					row.tabId === result.sourceTabId
+			);
+		if (!item) return;
+		await useAgentStore.getState().processQueuedItem(result.sourceSessionId, item, {
+			conductorProfile: '',
+			customAICommands: [],
+			speckitCommands: [],
+			openspecCommands: [],
+			managedStepId: result.continuationStepId,
+		});
+		return;
+	}
+	updateSessionWith(result.sourceSessionId, (session) => {
+		const item = session.executionQueue.find(
+			(row) =>
+				row.id === result.dispatchId &&
+				row.pendingAdmissionId === result.dispatchId &&
+				row.tabId === result.sourceTabId
+		);
+		if (!item) return session;
+		return {
+			...session,
+			executionQueue: session.executionQueue.filter((row) => row.id !== item.id),
+		};
 	});
 }

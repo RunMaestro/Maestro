@@ -9,8 +9,24 @@ import type { AgentId } from './agentIds';
 import type { AgentCapabilitiesSnapshot } from './agentCapabilities';
 
 /**
+ * How long the desktop waits for its renderer to confirm a new agent
+ * (`create_session`, `create_worktree_session`). Creating a checkout or saving
+ * a large roster can outlast an ordinary bridge request; giving up sooner
+ * reports a failure for an agent that is then created.
+ */
+export const AGENT_CREATION_REPLY_MS = 60_000;
+
+/**
+ * How long the CLI waits for that answer. Longer than the desktop's own wait,
+ * so the desktop's "creation is unconfirmed" reply, which names what to check,
+ * arrives before the CLI gives up on its own.
+ */
+export const AGENT_CREATION_CLI_TIMEOUT_MS = AGENT_CREATION_REPLY_MS + 5_000;
+
+/**
  * Default context window sizes for different agents.
  * Used as fallback when the agent doesn't report its context window size.
+ * An explicit 0 keeps an unknown window from using the generic fallback.
  * Not all agents have a known default - agents without an entry here
  * should configure contextWindow via their configOptions in definitions.ts.
  */
@@ -18,13 +34,14 @@ export const DEFAULT_CONTEXT_WINDOWS: Partial<Record<AgentId, number>> = {
 	'claude-code': 200000, // Claude 3.5 Sonnet/Claude 4 default context
 	codex: 200000, // OpenAI o3/o4-mini context window
 	opencode: 128000, // OpenCode (depends on model, 128k is conservative default)
+	kilo: 128000, // Kilo, a fork of OpenCode (same conservative default)
 	'factory-droid': 200000, // Factory Droid (varies by model, defaults to Claude Opus)
 	hermes: 200000, // Conservative fallback until runtime-specific reporting lands
 	pi: 200000, // Conservative fallback until runtime-specific reporting lands
 	'copilot-cli': 200000, // Copilot-CLI (varies by model, defaults to Claude Sonnet)
 	'qwen3-coder': 262144, // Qwen3-Coder native 256K context window
 	omp: 200000, // Oh My Pi (fallback until runtime-specific reporting lands)
-	grok: 500000, // Grok CLI (grok-4.5 default, per ~/.grok/models_cache.json)
+	grok: 0, // Unknown until the selected model/account reports a qualified window
 	antigravity: 1048576, // Antigravity CLI drives Gemini 3.x models (1M token window)
 	terminal: 0, // Terminal has no context window
 };
@@ -113,9 +130,29 @@ export const COMBINED_CONTEXT_AGENTS: ReadonlySet<AgentId> = new Set<AgentId>([
 ]);
 
 /**
+ * Providers whose partial `text` events are token-sized fragments of one reply
+ * (Grok `text` records, Antigravity `step_update.text_delta`), not whole
+ * messages. When a turn has no final result text, readers that rebuild the
+ * answer from partials must concatenate these with no separator: joining them
+ * with `\n` splits words mid-token.
+ */
+const TOKEN_DELTA_TEXT_AGENTS: ReadonlySet<string> = new Set<AgentId>(['grok', 'antigravity']);
+
+/** Whether `toolType`'s partial text events concatenate without a separator. */
+export function streamsTokenDeltaText(toolType: string): boolean {
+	return TOKEN_DELTA_TEXT_AGENTS.has(toolType);
+}
+
+/**
  * Resolve the context window size for an agent, preferring a runtime
  * capability snapshot when available and falling back to the static
  * `DEFAULT_CONTEXT_WINDOWS` table (and finally `FALLBACK_CONTEXT_WINDOW`).
+ * Grok snapshots are provider/host-scoped, so their provider-wide window is
+ * never used. A Grok window comes only from `accountModelContextWindows`, and
+ * only when `selection` names the agent's account and the model is the agent's
+ * configured model (or, with none configured, the default an owned observation
+ * reported for that account); anything else stays `0`, unknown.
+ * Explicit user overrides and qualified turn metadata resolve at the caller.
  *
  * Use this anywhere the previous hard-coded `DEFAULT_CONTEXT_WINDOWS[agentId]`
  * pattern appears so context-window changes shipped by an agent vendor flow
@@ -126,9 +163,21 @@ export const COMBINED_CONTEXT_AGENTS: ReadonlySet<AgentId> = new Set<AgentId>([
  */
 export function getContextWindowForAgent(
 	agentId: AgentId | string,
-	snapshot?: AgentCapabilitiesSnapshot
+	snapshot?: AgentCapabilitiesSnapshot,
+	selection?: { model?: string | null; accountKey?: string | null }
 ): number {
-	if (typeof snapshot?.contextWindow === 'number' && snapshot.contextWindow > 0) {
+	if (agentId === 'grok') {
+		const accountKey = selection?.accountKey;
+		const scope =
+			accountKey && snapshot?.accountModelContextWindows
+				? ownValue(snapshot.accountModelContextWindows, accountKey)
+				: undefined;
+		const model = selection?.model?.trim() || scope?.defaultModel;
+		const window = scope && model ? ownValue(scope.windows, model) : undefined;
+		if (typeof window === 'number' && Number.isSafeInteger(window) && window > 0) {
+			return window;
+		}
+	} else if (typeof snapshot?.contextWindow === 'number' && snapshot.contextWindow > 0) {
 		return snapshot.contextWindow;
 	}
 	const fromTable = DEFAULT_CONTEXT_WINDOWS[agentId as AgentId];
@@ -136,4 +185,9 @@ export function getContextWindowForAgent(
 		return fromTable;
 	}
 	return FALLBACK_CONTEXT_WINDOW;
+}
+
+/** A record's own entry, never one inherited from `Object.prototype`. */
+function ownValue<T>(record: Record<string, T>, key: string): T | undefined {
+	return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
 }

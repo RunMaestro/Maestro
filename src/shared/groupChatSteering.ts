@@ -25,6 +25,7 @@
  */
 
 import {
+	parseQueueSteerResult,
 	startsWithTuiCommandPrefix,
 	steeringTextTooLong,
 	STEERING_TOO_LONG_DETAIL,
@@ -153,6 +154,23 @@ export interface GroupChatSteerResult extends QueueSteerResult {
 	/** The turn that took the message (delivered, absorbed or queued). */
 	targets?: string[];
 }
+
+/** Read a group chat steer result off the wire, or null when it is not one. */
+export function parseGroupChatSteerResult(raw: unknown): GroupChatSteerResult | null {
+	const base = parseQueueSteerResult(raw);
+	if (!base) return null;
+	const targets = (raw as { targets?: unknown }).targets;
+	return Array.isArray(targets) && targets.every((name) => typeof name === 'string')
+		? { ...base, targets: [...targets] }
+		: base;
+}
+
+/**
+ * Why a headless host (`maestro-cli host`) refuses a QUEUED room message: it runs one round at a
+ * time and refuses a send while one runs, so it keeps no queue a message could wait in.
+ */
+export const HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL =
+	'this host keeps no group chat queue (a send is refused while a round runs), so there is no queued message to act on. Steer the text itself instead.';
 
 /**
  * One socket answer as a steer result. `delivered`, `absorbed` and `queued` all

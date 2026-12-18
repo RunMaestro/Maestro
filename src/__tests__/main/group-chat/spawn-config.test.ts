@@ -8,6 +8,7 @@ describe('toSpawnGroupChatAgentConfig', () => {
 		providerId: 'codex',
 		agent: { id: 'codex' } as never,
 		command: '/opt/codex',
+		remoteCommand: '/remote/codex',
 		args: ['exec'],
 		cwd: '/proj',
 		prompt: 'hi',
@@ -19,7 +20,7 @@ describe('toSpawnGroupChatAgentConfig', () => {
 		readOnlyMode: true,
 		debugLabel: 'label',
 		maxWaitSeconds: 600,
-		acceptWorkspaceTrust: true,
+		nativeTurn: { permissionMode: 'readonly', modelId: 'm' },
 	};
 
 	it('carries every field of the library spawn across, renaming the two ids', () => {
@@ -33,6 +34,7 @@ describe('toSpawnGroupChatAgentConfig', () => {
 			agentId: 'codex',
 			agent: spawn.agent,
 			command: '/opt/codex',
+			remoteCommand: '/remote/codex',
 			args: ['exec'],
 			cwd: '/proj',
 			prompt: 'hi',
@@ -46,7 +48,7 @@ describe('toSpawnGroupChatAgentConfig', () => {
 			readOnlyMode: true,
 			debugLabel: 'label',
 			maxWaitSeconds: 600,
-			acceptWorkspaceTrust: true,
+			nativeTurn: { permissionMode: 'readonly', modelId: 'm' },
 		});
 	});
 

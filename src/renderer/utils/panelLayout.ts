@@ -120,6 +120,33 @@ export function dropZoneToSplit(
 	}
 }
 
+/** Half-region of a pane rect for an edge zone; the whole rect for center (swap). */
+export function highlightForZone(rect: DropRect, zone: DropZone): DropRect {
+	const half = 0.5;
+	switch (zone) {
+		case 'left':
+			return { left: rect.left, top: rect.top, width: rect.width * half, height: rect.height };
+		case 'right':
+			return {
+				left: rect.left + rect.width * half,
+				top: rect.top,
+				width: rect.width * half,
+				height: rect.height,
+			};
+		case 'top':
+			return { left: rect.left, top: rect.top, width: rect.width, height: rect.height * half };
+		case 'bottom':
+			return {
+				left: rect.left,
+				top: rect.top + rect.height * half,
+				width: rect.width,
+				height: rect.height * half,
+			};
+		default:
+			return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+	}
+}
+
 /** Compare two tab refs by type + id (leaves reference tabs by value, not identity). */
 export function sameTabRef(a: UnifiedTabRef, b: UnifiedTabRef): boolean {
 	return a.type === b.type && a.id === b.id;
@@ -272,6 +299,22 @@ export function findLeafByTabRef(
 		if (found) return found;
 	}
 	return null;
+}
+
+/**
+ * `layout` with every leaf that shows `from` showing `to` instead (a tab whose id changed). The
+ * same reference back when no leaf shows `from`.
+ */
+export function retargetLeafTab(
+	layout: PanelLayoutNode,
+	from: UnifiedTabRef,
+	to: UnifiedTabRef
+): PanelLayoutNode {
+	if (layout.kind === 'leaf') return sameTabRef(layout.tab, from) ? { ...layout, tab: to } : layout;
+	const children = layout.children.map((child) => retargetLeafTab(child, from, to));
+	return children.every((child, i) => child === layout.children[i])
+		? layout
+		: { ...layout, children };
 }
 
 /** Find the leaf whose node id is `leafId`, or null if none matches. */

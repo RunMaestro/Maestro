@@ -1,3 +1,4 @@
+import type { RelayConversations, RelaySendOptions } from './relay-conversations';
 import { PLUGIN_PRIMITIVE_METHODS, type PluginPrimitives } from './plugin-primitives';
 import { PluginAuthorityError } from './plugin-authority';
 /**
@@ -17,6 +18,7 @@ import { PluginAuthorityError } from './plugin-authority';
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { fileURLToPath, pathToFileURL } from 'url';
 import Database from 'better-sqlite3';
 import { logger } from '../utils/logger';
 import { fetchWithTimeout } from '../utils/fetchWithTimeout';
@@ -24,7 +26,7 @@ import { PluginServiceHost, ServiceError } from './plugin-service-host';
 import { RELAY_PLUGIN_ID, isRelayConversationIdentity } from '../../shared/plugins/relay-identity';
 import type { PluginSignatureInfo } from '../../shared/plugins/plugin-registry';
 import type { PluginManifest } from '../../shared/plugins/plugin-manifest';
-import { PluginMediaTools, resolveMediaRuntime } from './plugin-media-tools';
+import { MediaError, PluginMediaTools, resolveMediaRuntime } from './plugin-media-tools';
 import type { HostCallHandler, HostCallHandlers } from './plugin-sandbox-host';
 import type { PermissionBroker } from './permission-broker';
 import type { AgentSendProgressEvent, HostMethod } from '../../shared/plugins/rpc-protocol';
@@ -328,19 +330,7 @@ export interface HostHandlerDeps {
 	 * calling; the sink resolves the agent id to a live session at call time. */
 	dispatch?: (agentId: string, prompt: string) => Promise<unknown>;
 	/** Headless, resumable provider turn. The host returns the provider session id. */
-	sendAgent?: (
-		agentId: string,
-		prompt: string,
-		sessionId?: string,
-		signal?: AbortSignal,
-		origin?: 'user' | 'auto' | 'relay',
-		onProgress?: (event: AgentSendProgressEvent) => void
-	) => Promise<{
-		success: boolean;
-		response: string | null;
-		sessionId: string | null;
-		error?: string;
-	}>;
+	sendAgent?: import('./plugin-manager-singleton').HeadlessAgentRunner;
 	/** Host-owned tab naming turn; resolves provider, cwd and auth by agent id. */
 	generateTitle?: (
 		agentId: string,
@@ -349,11 +339,13 @@ export interface HostHandlerDeps {
 	) => Promise<string | null>;
 	/** Host-only persistent ownership ledger for resumable provider sessions. */
 	providerSessions?: PluginAgentSessionBindings;
+	relayConversations?: RelayConversations;
 	/** Host-owned persistence for a turn from the authenticated Relay plugin. */
 	recordRelayTurn?: (
 		agentId: string,
 		prompt: string,
-		result: { success: boolean; response: string | null; sessionId: string | null; error?: string }
+		result: { success: boolean; response: string | null; sessionId: string | null; error?: string },
+		beforeWrite?: () => void
 	) => Promise<void>;
 	/** Whether the plugin holds the separate, revocable UNATTENDED consent for
 	 * `agents:dispatch` against `agentId`. Direct plugin dispatch is definitionally
@@ -801,6 +793,140 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 		return session;
 	};
 
+	const guardHostHandler = <T>(
+		pluginId: string,
+		capability: PluginCapability,
+		target: string | undefined,
+		fn: () => Promise<T>
+	): Promise<T> => underGuard(deps.actionGuard, pluginId, capability, target, fn);
+
+	const requireDeclaredHostView = (
+		pluginId: string,
+		method: 'ui.hostViewUpdate' | 'ui.hostViewRemove',
+		p: Record<string, unknown>
+	): string => {
+		const id = p.id;
+		if (typeof id !== 'string' || id.trim() === '' || id !== id.trim()) {
+			throw new Error('host view id is required');
+		}
+		assertBrokerAllowed(deps, pluginId, method, p);
+		if (!deps.getHostView?.(pluginId, id)) {
+			throw new Error(`host view "${id}" is not declared by this plugin`);
+		}
+		return id;
+	};
+
+	const assertAgentActAuthorized = (
+		pluginId: string,
+		method:
+			| 'agents.dispatch'
+			| 'agents.send'
+			| 'agents.restoreConversation'
+			| 'agents.completeConversation'
+			| 'agents.generateTitle',
+		params: Record<string, unknown>,
+		agentId: string,
+		options?: {
+			requireRelay?: boolean;
+			unattendedError?: string;
+			relayError?: string;
+		}
+	): void => {
+		assertBrokerAllowed(deps, pluginId, method, params);
+		if (!deps.dispatchUnattendedAllowed?.(pluginId, agentId)) {
+			throw new Error(options?.unattendedError ?? `${method} requires separate unattended consent`);
+		}
+		assertTrustedActVerb(deps, pluginId);
+		if (
+			options?.requireRelay &&
+			!isRelayConversationIdentity(pluginId, deps.getPluginSignature?.(pluginId))
+		) {
+			throw new Error(options.relayError ?? 'Relay conversation authorization required');
+		}
+	};
+
+	const withPluginRunController = async <T>(
+		pluginId: string,
+		fn: (controller: AbortController) => Promise<T>
+	): Promise<T> => {
+		const controller = new AbortController();
+		const runs = pluginRunControllers.get(pluginId) ?? new Set<AbortController>();
+		runs.add(controller);
+		pluginRunControllers.set(pluginId, runs);
+		try {
+			return await fn(controller);
+		} finally {
+			runs.delete(controller);
+			if (runs.size === 0 && pluginRunControllers.get(pluginId) === runs) {
+				pluginRunControllers.delete(pluginId);
+			}
+		}
+	};
+
+	const requireDeclaredPanel = (
+		pluginId: string,
+		method: 'ui.panelPost' | 'ui.openPanel' | 'ui.closePanel' | 'ui.togglePanel',
+		p: Record<string, unknown>
+	) => {
+		const panelId = p.panelId;
+		if (typeof panelId !== 'string' || panelId.trim() === '' || panelId !== panelId.trim()) {
+			throw new Error('panelId is required');
+		}
+		assertBrokerAllowed(deps, pluginId, method, p);
+		const panel = deps.getPanel?.(pluginId, panelId);
+		if (!panel) throw new Error(`panel "${panelId}" is not declared by this plugin`);
+		return { panelId, panel };
+	};
+
+	const makeTabActionHandler =
+		(
+			method: 'tabs.focus' | 'tabs.close',
+			getFn: () => ((tabId: string) => Promise<boolean> | boolean) | undefined
+		): HostCallHandler =>
+		async (pluginId, params) => {
+			const p = asObject(params);
+			if (typeof p.tabId !== 'string') throw new Error('tabId is required');
+			assertBrokerAllowed(deps, pluginId, method, p);
+			const fn = getFn();
+			if (!fn) throw new Error(`${method} is unavailable`);
+			const ok = await fn(p.tabId);
+			if (!ok) throw new Error(`unknown tabId: ${p.tabId}`);
+			return { ok: true };
+		};
+
+	const makeGroupingHandler =
+		(
+			method: 'ui.groupingPublish' | 'ui.groupingClear',
+			allowedKeys: Record<string, true>,
+			run: (pluginId: string, id: string, p: Record<string, unknown>) => void
+		): HostCallHandler =>
+		async (pluginId, params) => {
+			const p = asObject(params);
+			assertClosedSchema(method, p, allowedKeys);
+			if (typeof p.id !== 'string' || !deps.isDeclaredGrouping?.(pluginId, p.id)) {
+				throw new Error('grouping id is not declared by this plugin');
+			}
+			assertBrokerAllowed(deps, pluginId, method, p);
+			run(pluginId, p.id, p);
+			return { ok: true };
+		};
+
+	const prunePluginMap = <T extends { pluginId: string }>(
+		map: Map<string, T>,
+		pluginId: string,
+		release: (id: string, entry: T) => void
+	): void => {
+		for (const [id, entry] of map) {
+			if (entry.pluginId !== pluginId) continue;
+			try {
+				release(id, entry);
+			} catch {
+				// best-effort cleanup
+			}
+			map.delete(id);
+		}
+	};
+
 	const handlers: HostCallHandlers = {
 		'fs.read': async (pluginId, params) => {
 			const p = asObject(params);
@@ -819,7 +945,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			const real = resolveRealPath(p.path);
 			authorizeRealPath(pluginId, 'fs.write', real);
 			const contents = p.contents;
-			return underGuard(deps.actionGuard, pluginId, 'fs:write', real, async () => {
+			return guardHostHandler(pluginId, 'fs:write', real, async () => {
 				fs.mkdirSync(path.dirname(real), { recursive: true });
 				fs.writeFileSync(real, contents, 'utf-8');
 				return { ok: true };
@@ -936,7 +1062,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 				throw new Error('settings value exceeds size limit');
 			}
 			const value = p.value;
-			return underGuard(deps.actionGuard, pluginId, 'settings:write', key, async () => {
+			return guardHostHandler(pluginId, 'settings:write', key, async () => {
 				deps.settingsSet(key, value);
 				return { ok: true };
 			});
@@ -959,7 +1085,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			const p = asObject(params);
 			assertBrokerAllowed(deps, pluginId, 'sessions.create', p);
 			if (!deps.sessionsCreate) throw new Error('sessions.create is unavailable');
-			return underGuard(deps.actionGuard, pluginId, 'sessions:create', undefined, async () =>
+			return guardHostHandler(pluginId, 'sessions:create', undefined, async () =>
 				toSessionMetadata(await deps.sessionsCreate!(p))
 			);
 		},
@@ -971,7 +1097,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			assertBrokerAllowed(deps, pluginId, 'sessions.update', p);
 			requireSession(p.sessionId);
 			if (!deps.sessionsUpdate) throw new Error('sessions.update is unavailable');
-			return underGuard(deps.actionGuard, pluginId, 'sessions:write', p.sessionId, async () => {
+			return guardHostHandler(pluginId, 'sessions:write', p.sessionId, async () => {
 				const updated = await deps.sessionsUpdate!(p.sessionId as string, patch);
 				if (!updated) throw new Error(`stale sessionId: ${p.sessionId}`);
 				return toSessionMetadata(updated);
@@ -984,7 +1110,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			assertBrokerAllowed(deps, pluginId, 'sessions.delete', p);
 			requireSession(p.sessionId);
 			if (!deps.sessionsDelete) throw new Error('sessions.delete is unavailable');
-			return underGuard(deps.actionGuard, pluginId, 'sessions:write', p.sessionId, async () => {
+			return guardHostHandler(pluginId, 'sessions:write', p.sessionId, async () => {
 				const deleted = await deps.sessionsDelete!(p.sessionId as string);
 				if (!deleted) throw new Error(`stale sessionId: ${p.sessionId}`);
 				return { ok: true };
@@ -1050,7 +1176,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			assertBrokerAllowed(deps, pluginId, 'transcripts.read', {
 				...(realProject !== undefined ? { projectPath: realProject } : {}),
 			});
-			return underGuard(deps.actionGuard, pluginId, 'transcripts:read', realProject, async () => {
+			return guardHostHandler(pluginId, 'transcripts:read', realProject, async () => {
 				const entries = await deps.readSessionTranscript(sessionId);
 				let rows = entries;
 				if (typeof p.since === 'number') {
@@ -1099,7 +1225,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			const entries = rawEntries.map((raw) =>
 				sanitizeTranscriptWriteEntry(asObject(raw), p.sessionId as string, projectPath)
 			);
-			return underGuard(deps.actionGuard, pluginId, 'transcripts:write', projectPath, async () => {
+			return guardHostHandler(pluginId, 'transcripts:write', projectPath, async () => {
 				await deps.appendSessionTranscript!(p.sessionId as string, projectPath, entries);
 				deps.auditTranscriptWrite?.(pluginId, {
 					sessionId: p.sessionId as string,
@@ -1130,7 +1256,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			assertBrokerAllowed(deps, pluginId, 'storage.set', p);
 			const key = p.key;
 			const value = p.value;
-			return underGuard(deps.actionGuard, pluginId, 'storage:write', key, async () => {
+			return guardHostHandler(pluginId, 'storage:write', key, async () => {
 				deps.kvStore.set(pluginId, key, value);
 				return { ok: true };
 			});
@@ -1141,7 +1267,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			if (typeof p.key !== 'string') throw new Error('key is required');
 			assertBrokerAllowed(deps, pluginId, 'storage.delete', p);
 			const key = p.key;
-			return underGuard(deps.actionGuard, pluginId, 'storage:write', key, async () => {
+			return guardHostHandler(pluginId, 'storage:write', key, async () => {
 				const existed = deps.kvStore.delete(pluginId, key);
 				return { ok: true, existed };
 			});
@@ -1154,7 +1280,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			if (!deps.storageSqlBaseDir && !deps.runStorageSql)
 				throw new Error('storage.sql is unavailable');
 			const sqlParams = Array.isArray(p.params) ? p.params : [];
-			return underGuard(deps.actionGuard, pluginId, 'storage:sql', undefined, async () =>
+			return guardHostHandler(pluginId, 'storage:sql', undefined, async () =>
 				deps.runStorageSql
 					? deps.runStorageSql(pluginId, p.query as string, sqlParams)
 					: runPluginSql(deps.storageSqlBaseDir!, pluginId, p.query as string, sqlParams)
@@ -1192,11 +1318,8 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 					`host view blocks exceed the ${MAX_HOST_VIEW_BLOCKS_BYTES}-byte size limit`
 				);
 			}
-			assertBrokerAllowed(deps, pluginId, 'ui.hostViewUpdate', p);
-			if (!deps.getHostView?.(pluginId, p.id)) {
-				throw new Error(`host view "${p.id}" is not declared by this plugin`);
-			}
-			if (!deps.forwardHostView?.(pluginId, 'update', p.id, p.blocks)) {
+			const id = requireDeclaredHostView(pluginId, 'ui.hostViewUpdate', p);
+			if (!deps.forwardHostView?.(pluginId, 'update', id, p.blocks)) {
 				throw new Error('host view update is unavailable');
 			}
 			return { ok: true };
@@ -1206,14 +1329,8 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			const p = asObject(params);
 			if (deps.isHostViewsEnabled?.() !== true) throw new Error('host views are disabled');
 			assertClosedSchema('ui.hostViewRemove', p, { id: true });
-			if (typeof p.id !== 'string' || p.id.trim() === '' || p.id !== p.id.trim()) {
-				throw new Error('host view id is required');
-			}
-			assertBrokerAllowed(deps, pluginId, 'ui.hostViewRemove', p);
-			if (!deps.getHostView?.(pluginId, p.id)) {
-				throw new Error(`host view "${p.id}" is not declared by this plugin`);
-			}
-			if (!deps.forwardHostView?.(pluginId, 'remove', p.id)) {
+			const id = requireDeclaredHostView(pluginId, 'ui.hostViewRemove', p);
+			if (!deps.forwardHostView?.(pluginId, 'remove', id)) {
 				throw new Error('host view removal is unavailable');
 			}
 			return { ok: true };
@@ -1230,32 +1347,16 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			const p = asObject(params);
 			assertBrokerAllowed(deps, pluginId, 'tabs.create', p);
 			if (!deps.tabsCreate) throw new Error('tabs.create is unavailable');
-			return underGuard(deps.actionGuard, pluginId, 'tabs:manage', undefined, async () => {
+			return guardHostHandler(pluginId, 'tabs:manage', undefined, async () => {
 				const tab = await deps.tabsCreate!(p);
 				if (!tab) throw new Error('stale sessionId for tabs.create');
 				return tab;
 			});
 		},
 
-		'tabs.focus': async (pluginId, params) => {
-			const p = asObject(params);
-			if (typeof p.tabId !== 'string') throw new Error('tabId is required');
-			assertBrokerAllowed(deps, pluginId, 'tabs.focus', p);
-			if (!deps.tabsFocus) throw new Error('tabs.focus is unavailable');
-			const ok = await deps.tabsFocus(p.tabId);
-			if (!ok) throw new Error(`unknown tabId: ${p.tabId}`);
-			return { ok: true };
-		},
+		'tabs.focus': makeTabActionHandler('tabs.focus', () => deps.tabsFocus),
 
-		'tabs.close': async (pluginId, params) => {
-			const p = asObject(params);
-			if (typeof p.tabId !== 'string') throw new Error('tabId is required');
-			assertBrokerAllowed(deps, pluginId, 'tabs.close', p);
-			if (!deps.tabsClose) throw new Error('tabs.close is unavailable');
-			const ok = await deps.tabsClose(p.tabId);
-			if (!ok) throw new Error(`unknown tabId: ${p.tabId}`);
-			return { ok: true };
-		},
+		'tabs.close': makeTabActionHandler('tabs.close', () => deps.tabsClose),
 
 		'events.subscribe': async (pluginId, params) => {
 			const p = asObject(params);
@@ -1304,8 +1405,27 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			const p = asObject(params);
 			if (typeof p.url !== 'string') throw new Error('url is required');
 			assertBrokerAllowed(deps, pluginId, 'shell.openExternal', p);
+			let targetUrl = p.url;
+			if (/^file:/i.test(targetUrl)) {
+				// Re-authorize the symlink-resolved target: a symlink inside a granted
+				// `file:` scope can point outside it, so resolve to the real path and
+				// check the grant again before handing the resolved URL to the opener.
+				let parsed: URL;
+				try {
+					parsed = new URL(targetUrl);
+				} catch {
+					throw new Error(`Invalid file URL: ${targetUrl}`);
+				}
+				if (parsed.hostname !== '') {
+					throw new Error(`Refused to open a file on another host: ${parsed.hostname}`);
+				}
+				const localPath = fileURLToPath(parsed);
+				const resolvedPath = resolveRealPath(localPath);
+				targetUrl = pathToFileURL(resolvedPath).href;
+				assertBrokerAllowed(deps, pluginId, 'shell.openExternal', { ...p, url: targetUrl });
+			}
 			if (!deps.openExternal) throw new Error('shell.openExternal is unavailable');
-			await deps.openExternal(p.url, p.opts);
+			await deps.openExternal(targetUrl, p.opts);
 			return { ok: true };
 		},
 
@@ -1314,7 +1434,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			const decision = asObject(p.decision);
 			assertBrokerAllowed(deps, pluginId, 'decisions.record', p);
 			if (!deps.recordDecision) throw new Error('decisions.record is unavailable');
-			return underGuard(deps.actionGuard, pluginId, 'decisions:write', undefined, async () =>
+			return guardHostHandler(pluginId, 'decisions:write', undefined, async () =>
 				deps.recordDecision!(pluginId, decision)
 			);
 		},
@@ -1350,7 +1470,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			const p = asObject(params);
 			const service = asObject(p.service) as PluginBackgroundService;
 			assertBrokerAllowed(deps, pluginId, 'background.register', p);
-			return underGuard(deps.actionGuard, pluginId, 'background:service', undefined, async () => {
+			return guardHostHandler(pluginId, 'background:service', undefined, async () => {
 				// Delegated: the supervisor owns bookkeeping AND the per-plugin cap.
 				if (deps.backgroundRegister) {
 					return deps.backgroundRegister(pluginId, service);
@@ -1375,7 +1495,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			if (typeof p.serviceId !== 'string') throw new Error('serviceId is required');
 			const serviceId = p.serviceId;
 			assertBrokerAllowed(deps, pluginId, 'background.unregister', { ...p, serviceId });
-			return underGuard(deps.actionGuard, pluginId, 'background:service', serviceId, async () => {
+			return guardHostHandler(pluginId, 'background:service', serviceId, async () => {
 				if (deps.backgroundUnregister) {
 					const ok = await deps.backgroundUnregister(pluginId, serviceId);
 					if (!ok) throw new Error(`unknown background service: ${serviceId}`);
@@ -1402,28 +1522,18 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 				services: services.map((s) => ({ id: s.id, ...(s.name ? { name: s.name } : {}) })),
 			};
 		},
-		'ui.groupingPublish': async (pluginId, params) => {
-			const p = asObject(params);
-			assertClosedSchema('ui.groupingPublish', p, { id: true, groups: true, assignments: true });
-			if (typeof p.id !== 'string' || !deps.isDeclaredGrouping?.(pluginId, p.id)) {
-				throw new Error('grouping id is not declared by this plugin');
+		'ui.groupingPublish': makeGroupingHandler(
+			'ui.groupingPublish',
+			{ id: true, groups: true, assignments: true },
+			(pluginId, id, p) => {
+				if (!deps.groupingRegistry) throw new Error('grouping registry unavailable');
+				deps.groupingRegistry.publish(validatePublishedGrouping(pluginId, id, p));
 			}
-			assertBrokerAllowed(deps, pluginId, 'ui.groupingPublish', p);
-			if (!deps.groupingRegistry) throw new Error('grouping registry unavailable');
-			deps.groupingRegistry.publish(validatePublishedGrouping(pluginId, p.id, p));
-			return { ok: true };
-		},
+		),
 
-		'ui.groupingClear': async (pluginId, params) => {
-			const p = asObject(params);
-			assertClosedSchema('ui.groupingClear', p, { id: true });
-			if (typeof p.id !== 'string' || !deps.isDeclaredGrouping?.(pluginId, p.id)) {
-				throw new Error('grouping id is not declared by this plugin');
-			}
-			assertBrokerAllowed(deps, pluginId, 'ui.groupingClear', p);
-			deps.groupingRegistry?.clear(pluginId, p.id);
-			return { ok: true };
-		},
+		'ui.groupingClear': makeGroupingHandler('ui.groupingClear', { id: true }, (pluginId, id) => {
+			deps.groupingRegistry?.clear(pluginId, id);
+		}),
 	};
 
 	// Arbitrary-code-execution-grade, app-coupled methods only exist when
@@ -1452,16 +1562,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 		handlers['ui.panelPost'] = async (pluginId, params) => {
 			const p = asObject(params);
 			assertClosedSchema('ui.panelPost', p, { panelId: true, data: true });
-			const panelId = p.panelId;
-			if (typeof panelId !== 'string' || panelId.trim() === '' || panelId !== panelId.trim()) {
-				throw new Error('panelId is required');
-			}
-			assertBrokerAllowed(deps, pluginId, 'ui.panelPost', p);
-			// Own-panels-only: `panelId` is the caller's LOCAL id, resolved against
-			// this plugin's declarations. A namespaced or foreign id never resolves.
-			if (!deps.getPanel?.(pluginId, panelId)) {
-				throw new Error(`panel "${panelId}" is not declared by this plugin`);
-			}
+			const { panelId } = requireDeclaredPanel(pluginId, 'ui.panelPost', p);
 			const byteLength = serializedJsonByteLength(p.data);
 			if (byteLength === null) throw new Error('panel data must be JSON-serializable');
 			if (byteLength > MAX_PANEL_POST_BYTES) {
@@ -1472,13 +1573,6 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 		};
 	}
 
-	// ui.openPanel / ui.closePanel / ui.togglePanel: let a plugin summon or dismiss
-	// its OWN modal panel, or open its own Settings card. Same own-panels-only
-	// resolution as ui.panelPost, so a plugin can never open, close, or flicker
-	// another plugin's surface, and no new consent is needed: anything that can
-	// contribute a panel at all already holds `ui:panel`. The verbs carry no data -
-	// they are pure show/hide signals - and are registered only when the sink is
-	// wired (fail closed).
 	if (deps.panelVisibility) {
 		const panelVisibility = deps.panelVisibility;
 		const makeVisibilityHandler = (
@@ -1488,18 +1582,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			return async (pluginId, params) => {
 				const p = asObject(params);
 				assertClosedSchema(method, p, { panelId: true });
-				const panelId = p.panelId;
-				if (typeof panelId !== 'string' || panelId.trim() === '' || panelId !== panelId.trim()) {
-					throw new Error('panelId is required');
-				}
-				assertBrokerAllowed(deps, pluginId, method, p);
-				const panel = deps.getPanel?.(pluginId, panelId);
-				if (!panel) {
-					throw new Error(`panel "${panelId}" is not declared by this plugin`);
-				}
-				// Modal panels support all visibility actions. Settings cards can only
-				// be opened; plugins cannot close or toggle the host Settings modal.
-				// Other docked panels are always mounted, so visibility would be a no-op.
+				const { panelId, panel } = requireDeclaredPanel(pluginId, method, p);
 				if (panel.placement !== 'modal' && !(panel.placement === 'settings' && action === 'open')) {
 					throw new Error(`panel "${panelId}" is not a modal panel`);
 				}
@@ -1536,28 +1619,19 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 					`agents.dispatch: prompt too long (max ${MAX_DISPATCH_PROMPT_CHARS} chars)`
 				);
 			}
-			// Broker: allowlist scope - the grant must name THIS exact agentId.
-			assertBrokerAllowed(deps, pluginId, 'agents.dispatch', p);
-			// Unattended gate: direct plugin dispatch is never user-present, so it
-			// requires the separate unattended consent on top of the allowlist grant.
-			// Fail CLOSED: an absent predicate denies (mirrors the net.connect trust
-			// gate) so a missing wiring can never silently drop the gate - dispatch is
-			// arbitrary-code-execution and must never revert to pre-gate behavior.
-			if (!deps.dispatchUnattendedAllowed || !deps.dispatchUnattendedAllowed(pluginId, agentId)) {
-				throw new Error(
-					'agents.dispatch requires the separate unattended consent (plugin dispatch is never user-present)'
-				);
-			}
-			assertTrustedActVerb(deps, pluginId);
+			// Broker + unattended + trust gate (fail closed).
+			assertAgentActAuthorized(pluginId, 'agents.dispatch', p, agentId, {
+				unattendedError:
+					'agents.dispatch requires the separate unattended consent (plugin dispatch is never user-present)',
+			});
 			assertLowOrMediumRisk(prompt);
-			return underGuard(deps.actionGuard, pluginId, 'agents:dispatch', `agent:${agentId}`, () =>
+			return guardHostHandler(pluginId, 'agents:dispatch', `agent:${agentId}`, () =>
 				dispatch(agentId, prompt)
 			);
 		};
 	}
 	if (deps.sendAgent) {
 		const sendAgent = deps.sendAgent;
-		const activeRuns = pluginRunControllers;
 		// Joined into the existing resource cleanup below; a disabled/crashed
 		// plugin cannot leave its unattended provider run editing for 20 minutes.
 		handlers['agents.send'] = async (pluginId, params, context) => {
@@ -1570,7 +1644,37 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 				throw new Error('agents.send: opts must be an object');
 			}
 			const opts = p.opts === undefined ? {} : asObject(p.opts);
-			assertClosedSchema('agents.send opts', opts, { sessionId: true });
+			assertClosedSchema('agents.send opts', opts, {
+				sessionId: true,
+				originalAttachments: true,
+				conversationId: true,
+				messageId: true,
+			});
+			const hasConversation = opts.conversationId !== undefined || opts.messageId !== undefined;
+			if (hasConversation && (!isOpaqueId(opts.conversationId) || !isOpaqueId(opts.messageId)))
+				throw new Error(
+					'agents.send: conversationId and messageId must be supplied together (1-256 characters)'
+				);
+			const originalInput = opts.originalAttachments;
+			if (
+				originalInput !== undefined &&
+				(!Array.isArray(originalInput) ||
+					originalInput.length !== 1 ||
+					!originalInput[0] ||
+					typeof originalInput[0] !== 'object' ||
+					Array.isArray(originalInput[0]) ||
+					Object.keys(originalInput[0]).length !== 2 ||
+					!['jobId', 'audioId'].every(
+						(key) =>
+							typeof originalInput[0][key] === 'string' &&
+							/^[a-f0-9-]{36}$/.test(originalInput[0][key])
+					))
+			)
+				throw new MediaError('MediaInvalid');
+			const originals =
+				originalInput === undefined
+					? undefined
+					: originalInput.map((ref) => ({ jobId: ref.jobId, audioId: ref.audioId }));
 			const agentId = p.agentId;
 			const prompt = p.prompt;
 			if (
@@ -1593,11 +1697,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			) {
 				throw new Error('agents.send: invalid provider sessionId');
 			}
-			assertBrokerAllowed(deps, pluginId, 'agents.send', p);
-			if (!deps.dispatchUnattendedAllowed?.(pluginId, agentId)) {
-				throw new Error('agents.send requires separate unattended consent');
-			}
-			assertTrustedActVerb(deps, pluginId);
+			assertAgentActAuthorized(pluginId, 'agents.send', p, agentId);
 			// The trusted Relay is an authorized user conversation transport.
 			// Preserve its full prompt and the agent's configured execution mode;
 			// topic keywords are not an additional conversation permission gate.
@@ -1606,7 +1706,35 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 				pluginId,
 				deps.getPluginSignature?.(pluginId)
 			);
+			if (hasConversation && (!relayConversation || !deps.relayConversations))
+				throw new Error('Relay conversation transport unavailable for this caller');
 			if (!relayConversation) assertLowOrMediumRisk(prompt);
+			const authorizeOriginal = (): void => {
+				try {
+					assertBrokerAllowed(deps, pluginId, 'agents.send', p, { audit: false });
+					assertBrokerAllowed(deps, pluginId, 'media.open', {}, { audit: false });
+					assertTrustedActVerb(deps, pluginId);
+					if (
+						!deps.dispatchUnattendedAllowed?.(pluginId, agentId) ||
+						!deps.serviceAllowed?.(pluginId, 'media:tools', 'discord-original-audio') ||
+						(relayConversation &&
+							!isRelayConversationIdentity(pluginId, deps.getPluginSignature?.(pluginId)))
+					)
+						throw new MediaError('MediaDenied');
+					if (opts.sessionId)
+						deps.providerSessions?.assertOwned(pluginId, agentId, opts.sessionId as string);
+				} catch {
+					throw new MediaError('MediaDenied');
+				}
+			};
+			let commitOriginalOwnership: (() => void) | undefined;
+			if (originals !== undefined) {
+				authorizeOriginal();
+				context?.setResponseGuard?.(() => {
+					authorizeOriginal();
+					commitOriginalOwnership?.();
+				});
+			}
 			const providerSessions = deps.providerSessions;
 			if (!providerSessions) {
 				throw new Error('agents.send: provider session binding store unavailable');
@@ -1614,39 +1742,43 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			if (opts.sessionId) {
 				providerSessions.assertOwned(pluginId, agentId, opts.sessionId as string);
 			}
-			return underGuard(
-				deps.actionGuard,
-				pluginId,
-				'agents:dispatch',
-				`agent:${agentId}`,
-				async () => {
-					const controller = new AbortController();
-					const runs = activeRuns.get(pluginId) ?? new Set<AbortController>();
-					runs.add(controller);
-					activeRuns.set(pluginId, runs);
-					try {
-						/** Forward progress only while the run retains live grants, consent and Relay identity. */
-						const onProgress = (event: AgentSendProgressEvent): void => {
-							if (controller.signal.aborted) return;
-							if (
-								!deps.broker.authorize(pluginId, 'agents.send', p, { audit: false }).allowed ||
-								!deps.dispatchUnattendedAllowed?.(pluginId, agentId) ||
-								(relayConversation &&
-									!isRelayConversationIdentity(pluginId, deps.getPluginSignature?.(pluginId)))
-							) {
-								controller.abort();
+			return guardHostHandler(pluginId, 'agents:dispatch', `agent:${agentId}`, () =>
+				withPluginRunController(pluginId, async (controller) => {
+					/** Forward progress only while the run retains live grants, consent and Relay identity. */
+					const onProgress = (event: AgentSendProgressEvent): void => {
+						if (controller.signal.aborted) return;
+						if (originals !== undefined) {
+							try {
+								authorizeOriginal();
+							} catch {
+								controller.abort(new MediaError('MediaDenied'));
 								return;
 							}
-							context?.onProgress(event);
-						};
-						const { success, response, sessionId, error } = await sendAgent(
-							agentId,
-							prompt,
-							opts.sessionId as string | undefined,
-							controller.signal,
-							pluginId === RELAY_PLUGIN_ID ? 'relay' : 'auto',
-							onProgress
-						);
+						}
+						if (
+							!deps.broker.authorize(pluginId, 'agents.send', p, { audit: false }).allowed ||
+							!deps.dispatchUnattendedAllowed?.(pluginId, agentId) ||
+							(relayConversation &&
+								!isRelayConversationIdentity(pluginId, deps.getPluginSignature?.(pluginId)))
+						) {
+							controller.abort();
+							return;
+						}
+						context?.onProgress(event);
+					};
+					const invoke = async (
+						attachment: import('./plugin-media-tools').OriginalAttachmentLease | undefined,
+						runnerArgs: Parameters<typeof sendAgent>
+					) => {
+						const args = [...runnerArgs] as Parameters<typeof sendAgent>;
+						if (attachment) args[9] = { originalAttachment: attachment };
+						const result = await sendAgent(...args);
+						const { success, response, sessionId, error, originalAttachments } = result;
+						attachment?.check();
+						if (attachment && !success)
+							throw new MediaError(
+								controller.signal.aborted ? 'MediaCancelled' : 'MediaProcessFailed'
+							);
 						// Stop/uninstall may have purged this plugin's bindings while the
 						// provider was closing. A late successful result must not restore them.
 						if (controller.signal.aborted) {
@@ -1659,41 +1791,193 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 						}
 						// Quiet providers may finish without any progress callbacks. Check
 						// current grants again before releasing text or recording ownership.
-						assertBrokerAllowed(deps, pluginId, 'agents.send', p);
-						if (!deps.dispatchUnattendedAllowed?.(pluginId, agentId)) {
-							throw new Error('agents.send requires separate unattended consent');
-						}
-						assertTrustedActVerb(deps, pluginId);
-						if (
-							relayConversation &&
-							!isRelayConversationIdentity(pluginId, deps.getPluginSignature?.(pluginId))
-						) {
-							throw new Error('Relay conversation identity was revoked');
-						}
-						if (success && sessionId) {
+						assertAgentActAuthorized(pluginId, 'agents.send', p, agentId, {
+							requireRelay: relayConversation,
+							relayError: 'Relay conversation identity was revoked',
+						});
+						if (success && sessionId && !attachment && !hasConversation) {
 							providerSessions.remember(pluginId, agentId, sessionId);
 						}
-						if (pluginId === RELAY_PLUGIN_ID) {
+						if (pluginId === RELAY_PLUGIN_ID && !hasConversation) {
 							try {
-								await deps.recordRelayTurn?.(agentId, prompt, {
-									success,
-									response,
-									sessionId,
-									error,
-								});
+								await deps.recordRelayTurn?.(
+									agentId,
+									prompt,
+									{
+										success,
+										response,
+										sessionId,
+										error,
+									},
+									...(attachment ? [() => attachment.check()] : [])
+								);
 							} catch (recordError) {
+								if (attachment && recordError instanceof MediaError) throw recordError;
+								attachment?.check();
 								logger.error(`Could not record Relay turn: ${String(recordError)}`, '[Plugins]');
 							}
 						}
-						return { success, response, sessionId, ...(error ? { error } : {}) };
-					} finally {
-						runs.delete(controller);
-						if (runs.size === 0 && activeRuns.get(pluginId) === runs) {
-							activeRuns.delete(pluginId);
+						return {
+							...result,
+							success,
+							response,
+							sessionId,
+							...(error ? { error } : {}),
+							...(originalAttachments ? { originalAttachments } : {}),
+						};
+					};
+					const execute: typeof sendAgent = async (...runnerArgs) => {
+						if (originals !== undefined) {
+							const result = await mediaTools.forwardOriginal(
+								pluginId,
+								originals[0],
+								authorizeOriginal,
+								async (lease) => {
+									const abort = () => controller.abort(lease.signal.reason);
+									lease.signal.addEventListener('abort', abort, { once: true });
+									try {
+										lease.check();
+										return await invoke(lease, runnerArgs);
+									} finally {
+										lease.signal.removeEventListener('abort', abort);
+									}
+								}
+							);
+							// Cleanup and history recording may await. Original resume authority
+							// is minted only once both have drained under current consent.
+							authorizeOriginal();
+							if (controller.signal.aborted) throw new MediaError('MediaCancelled');
+							return result;
 						}
+						return await invoke(undefined, runnerArgs);
+					};
+					const authorize = () => {
+						assertAgentActAuthorized(pluginId, 'agents.send', p, agentId, {
+							requireRelay: true,
+							unattendedError: 'Relay conversation authorization revoked',
+							relayError: 'Relay conversation authorization revoked',
+						});
+						if (originals !== undefined) authorizeOriginal();
+					};
+					const result = hasConversation
+						? await deps.relayConversations!.send(
+								agentId,
+								prompt,
+								{
+									...opts,
+									...(originals ? { originalAttachments: originals } : {}),
+								} as unknown as RelaySendOptions,
+								controller.signal,
+								onProgress,
+								authorize,
+								execute
+							)
+						: await execute(
+								agentId,
+								prompt,
+								opts.sessionId as string | undefined,
+								controller.signal,
+								pluginId === RELAY_PLUGIN_ID ? 'relay' : 'auto',
+								onProgress
+							);
+					if (hasConversation) authorize();
+					if (controller.signal.aborted)
+						return {
+							success: false,
+							response: null,
+							sessionId: null,
+							error: 'Agent run timed out or was cancelled',
+						};
+					if (originals !== undefined) {
+						authorizeOriginal();
+						if (result.success && result.sessionId) {
+							const sessionId = result.sessionId;
+							commitOriginalOwnership = () =>
+								providerSessions.remember(pluginId, agentId, sessionId);
+							if (!context?.setResponseGuard) commitOriginalOwnership();
+						}
+					} else if (hasConversation && result.success && result.sessionId) {
+						providerSessions.remember(pluginId, agentId, result.sessionId);
 					}
-				}
+					return {
+						success: result.success,
+						response: result.response,
+						sessionId: result.sessionId,
+						...(result.error ? { error: result.error } : {}),
+						...(result.originalAttachments
+							? { originalAttachments: result.originalAttachments }
+							: {}),
+						...(hasConversation
+							? {
+									conversationId: 'conversationId' in result ? result.conversationId : undefined,
+									tabId: 'tabId' in result ? result.tabId : undefined,
+									...('replayed' in result && result.replayed ? { replayed: true } : {}),
+								}
+							: {}),
+					};
+				})
 			);
+		};
+	}
+	if (deps.relayConversations) {
+		handlers['agents.restoreConversation'] = async (pluginId, params) => {
+			const p = asObject(params);
+			assertClosedSchema('agents.restoreConversation', p, {
+				agentId: true,
+				conversationId: true,
+				sessionId: true,
+			});
+			if (!isOpaqueId(p.agentId) || !isOpaqueId(p.conversationId) || !isOpaqueId(p.sessionId))
+				throw new Error('Invalid Relay conversation restore identity');
+			const authorize = () => {
+				assertAgentActAuthorized(pluginId, 'agents.restoreConversation', p, p.agentId as string, {
+					requireRelay: true,
+					unattendedError: 'Relay conversation authorization required',
+					relayError: 'Relay conversation authorization required',
+				});
+				deps.providerSessions?.assertOwned(pluginId, p.agentId as string, p.sessionId as string);
+				if (!deps.providerSessions) throw new Error('Provider ownership unavailable');
+			};
+			authorize();
+			return guardHostHandler(pluginId, 'agents:dispatch', `agent:${p.agentId}`, async () => {
+				authorize();
+				const restored = await deps.relayConversations!.restore(
+					p.agentId as string,
+					p.conversationId as string,
+					p.sessionId as string,
+					authorize
+				);
+				authorize();
+				return restored;
+			});
+		};
+		handlers['agents.completeConversation'] = async (pluginId, params) => {
+			const p = asObject(params);
+			assertClosedSchema('agents.completeConversation', p, {
+				agentId: true,
+				conversationId: true,
+				messageId: true,
+			});
+			if (!isOpaqueId(p.agentId) || !isOpaqueId(p.conversationId) || !isOpaqueId(p.messageId))
+				throw new Error('Invalid Relay conversation completion identity');
+			const authorize = () => {
+				assertAgentActAuthorized(pluginId, 'agents.completeConversation', p, p.agentId as string, {
+					requireRelay: true,
+					unattendedError: 'Relay conversation authorization required',
+					relayError: 'Relay conversation authorization required',
+				});
+			};
+			authorize();
+			return guardHostHandler(pluginId, 'agents:dispatch', `agent:${p.agentId}`, async () => {
+				await deps.relayConversations!.complete(
+					p.agentId as string,
+					p.conversationId as string,
+					p.messageId as string,
+					authorize
+				);
+				authorize();
+				return { success: true };
+			});
 		};
 	}
 	if (deps.generateTitle) {
@@ -1719,30 +2003,14 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 					`agents.generateTitle: firstMessage must be 1-${MAX_TITLE_MESSAGE_CHARS} characters`
 				);
 			}
-			assertBrokerAllowed(deps, pluginId, 'agents.generateTitle', p);
-			if (!deps.dispatchUnattendedAllowed?.(pluginId, agentId)) {
-				throw new Error('agents.generateTitle requires separate unattended consent');
-			}
-			assertTrustedActVerb(deps, pluginId);
+			assertAgentActAuthorized(pluginId, 'agents.generateTitle', p, agentId);
 			assertLowOrMediumRisk(firstMessage);
-			return underGuard(
-				deps.actionGuard,
-				pluginId,
-				'agents:dispatch',
-				`agent:${agentId}`,
-				async () => {
-					const controller = new AbortController();
-					const runs = pluginRunControllers.get(pluginId) ?? new Set<AbortController>();
-					runs.add(controller);
-					pluginRunControllers.set(pluginId, runs);
+			return guardHostHandler(pluginId, 'agents:dispatch', `agent:${agentId}`, () =>
+				withPluginRunController(pluginId, async (controller) => {
 					try {
 						const title = await generateTitle(agentId, firstMessage, controller.signal);
 						if (controller.signal.aborted) return null;
-						assertBrokerAllowed(deps, pluginId, 'agents.generateTitle', p);
-						if (!deps.dispatchUnattendedAllowed?.(pluginId, agentId)) {
-							throw new Error('agents.generateTitle requires separate unattended consent');
-						}
-						assertTrustedActVerb(deps, pluginId);
+						assertAgentActAuthorized(pluginId, 'agents.generateTitle', p, agentId);
 						return title;
 					} catch (error) {
 						logger.warn(
@@ -1750,13 +2018,8 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 							'[PluginAudit]'
 						);
 						return null;
-					} finally {
-						runs.delete(controller);
-						if (runs.size === 0 && pluginRunControllers.get(pluginId) === runs) {
-							pluginRunControllers.delete(pluginId);
-						}
 					}
-				}
+				})
 			);
 		};
 	}
@@ -1795,7 +2058,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 				env: { ...(entry.env ?? {}) },
 				...(entry.cwd !== undefined ? { cwd: entry.cwd } : {}),
 			};
-			return underGuard(deps.actionGuard, pluginId, 'process:spawn', `binary:${command}`, () =>
+			return guardHostHandler(pluginId, 'process:spawn', `binary:${command}`, () =>
 				spawn(pluginId, spec)
 			);
 		};
@@ -1888,13 +2151,8 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 				// egressGuard.lookup by the sink.
 				const httpEquivalent = 'https:' + p.url.slice('wss:'.length);
 				await deps.egressGuard.assertUrlAllowed(httpEquivalent);
-				const { socketId } = await underGuard(
-					deps.actionGuard,
-					pluginId,
-					'net:connect',
-					parsed.hostname,
-					() =>
-						netConnect(pluginId, p.url as string, { protocols: p.protocols, headers: p.headers })
+				const { socketId } = await guardHostHandler(pluginId, 'net:connect', parsed.hostname, () =>
+					netConnect(pluginId, p.url as string, { protocols: p.protocols, headers: p.headers })
 				);
 				netSockets.set(socketId, { pluginId, url: p.url });
 				return { socketId };
@@ -1918,7 +2176,7 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			const entry = requireOwnedSocket(pluginId, socketId);
 			// Live-revoke: deny if the grant was revoked after connect.
 			reauthorizeSocket(pluginId, entry.url);
-			return underGuard(deps.actionGuard, pluginId, 'net:connect', hostnameOf(entry.url), () =>
+			return guardHostHandler(pluginId, 'net:connect', hostnameOf(entry.url), () =>
 				deps.netSend!(pluginId, socketId, p.data as string)
 			);
 		};
@@ -1932,12 +2190,8 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 			const code = typeof p.code === 'number' ? p.code : undefined;
 			const reason = typeof p.reason === 'string' ? p.reason : undefined;
 			try {
-				return await underGuard(
-					deps.actionGuard,
-					pluginId,
-					'net:connect',
-					hostnameOf(entry.url),
-					() => deps.netClose!(pluginId, socketId, code, reason)
+				return await guardHostHandler(pluginId, 'net:connect', hostnameOf(entry.url), () =>
+					deps.netClose!(pluginId, socketId, code, reason)
 				);
 			} finally {
 				// The socket is gone from the plugin's perspective regardless of the
@@ -1949,6 +2203,8 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 
 	for (const method of [
 		'media.status',
+		'media.transcriptionStatus',
+		'media.transcribe',
 		'media.open',
 		'media.download',
 		'media.probe',
@@ -1959,9 +2215,17 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 		handlers[method] = (pluginId, params) => {
 			// Per-job serialization bounds download/probe/decode; close uses reserved
 			// cancellation slots. Only status/open/run need the ActionGuard as well.
-			if (!['media.status', 'media.open', 'media.run'].includes(method))
+			if (
+				![
+					'media.status',
+					'media.transcriptionStatus',
+					'media.open',
+					'media.run',
+					'media.transcribe',
+				].includes(method)
+			)
 				return mediaTools.call(pluginId, method, params);
-			return underGuard(deps.actionGuard, pluginId, 'media:tools', 'discord-voice', () =>
+			return guardHostHandler(pluginId, 'media:tools', 'discord-voice', () =>
 				mediaTools.call(pluginId, method, params)
 			);
 		};
@@ -2069,37 +2333,15 @@ export function buildHostCallHandlers(deps: HostHandlerDeps): HostCallHandlers {
 		void drain.catch(() => {});
 		for (const controller of pluginRunControllers.get(pluginId) ?? []) controller.abort();
 		pluginRunControllers.delete(pluginId);
-		for (const [watchId, entry] of fsWatchers) {
-			if (entry.pluginId !== pluginId) continue;
-			try {
-				entry.watcher.close();
-			} catch {
-				// best-effort: the watcher may already be closed
-			}
-			fsWatchers.delete(watchId);
-		}
-		for (const [handleId, handle] of sleepHandles) {
-			if (handle.pluginId !== pluginId) continue;
-			try {
-				deps.powerReleaseSleep?.(handle.reason);
-			} catch {
-				// best-effort: releasing a stale reason must not abort cleanup
-			}
-			sleepHandles.delete(handleId);
-		}
-		// Close every net:connect socket this plugin still holds. Disable / crash /
-		// uninstall must not leave a persistent connection open, matching the
-		// fs.watch and wake-lock discipline above.
-		for (const [socketId, entry] of netSockets) {
-			if (entry.pluginId !== pluginId) continue;
-			// `netClose` is async: a synchronous try/catch would miss a rejected
-			// promise (surfacing as an unhandled rejection). Swallow it on the
-			// promise itself so best-effort cleanup never crashes the process.
+		prunePluginMap(fsWatchers, pluginId, (_id, entry) => entry.watcher.close());
+		prunePluginMap(sleepHandles, pluginId, (_id, handle) =>
+			deps.powerReleaseSleep?.(handle.reason)
+		);
+		prunePluginMap(netSockets, pluginId, (socketId) => {
 			void deps.netClose?.(pluginId, socketId)?.catch(() => {
 				// best-effort: the socket may already be closing or the sink absent
 			});
-			netSockets.delete(socketId);
-		}
+		});
 		return drain;
 	};
 	deps.registerResourceCleanup?.(cleanupPluginResources);
@@ -2139,4 +2381,8 @@ export function purgePluginData(
 	deps.settingsDeleteNamespace(`plugins.${pluginId}.`);
 	deps.eventBus.clear(pluginId);
 	deps.hostViews?.purge(pluginId);
+}
+
+function isOpaqueId(value: unknown): value is string {
+	return typeof value === 'string' && /^[^\x00-\x1f\x7f]{1,256}$/.test(value);
 }

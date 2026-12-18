@@ -27,8 +27,7 @@ import { SpeechBurstSegmenter } from '../audio/speech-burst';
 import { TRANSCRIPTION_WAKE_PROVIDER_ID } from '../models/capability-gate';
 import { getSpeechToTextPool } from '../../local-models/speech-to-text';
 import { PARAKEET_TDT_V2_ID } from '../../../shared/local-models/model-catalog';
-import { normalizedEditSimilarity } from '../../../shared/stringUtils';
-import { normalizeWakePhrase } from '../../../shared/acappella/voice-models';
+import { locateWakePhrase } from '../../../shared/acappella/wake-address';
 import { ACAPPELLA_AUDIO_FRAME_SAMPLES } from '../../../shared/acappella/audio-host';
 import { int16ToFloat32 } from '../../../shared/audio/pcm';
 import type { WakeEngine } from '../../../shared/acappella/voice-controls';
@@ -64,25 +63,12 @@ const SIMILARITY_FLOOR = 0.6;
 /**
  * How well `phrase` appears in `transcript`, 0 to 1.
  *
- * Both are normalised (case, punctuation), then every run of transcript words
- * as long as the phrase is compared to it by character edit similarity, so
- * "Hey, Jarvis!" and "hey jarvis" match exactly and a recogniser's near miss
- * ("hey jarvi") still scores high. Exported for tests.
+ * The best window anywhere in the burst (`locateWakePhrase`, shared with the
+ * Wake word listen mode so the two agree on what "said the phrase" means),
+ * rescaled from {@link SIMILARITY_FLOOR}. Exported for tests.
  */
 export function scoreWakePhraseInTranscript(phrase: string, transcript: string): number {
-	const wanted = normalizeWakePhrase(phrase);
-	const heard = normalizeWakePhrase(transcript);
-	if (!wanted || !heard) return 0;
-
-	const wantedWords = wanted.split(' ').length;
-	const words = heard.split(' ');
-	let best = 0;
-	for (let start = 0; start + wantedWords <= words.length; start++) {
-		const window = words.slice(start, start + wantedWords).join(' ');
-		best = Math.max(best, normalizedEditSimilarity(wanted, window));
-		if (best === 1) break;
-	}
-	if (words.length < wantedWords) best = normalizedEditSimilarity(wanted, heard);
+	const best = locateWakePhrase(phrase, transcript)?.similarity ?? 0;
 	return Math.max(0, (best - SIMILARITY_FLOOR) / (1 - SIMILARITY_FLOOR));
 }
 

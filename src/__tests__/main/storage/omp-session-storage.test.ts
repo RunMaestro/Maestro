@@ -3,14 +3,6 @@ import os from 'os';
 import path from 'path';
 import { promises as fs } from 'fs';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 import { OmpSessionStorage } from '../../../main/storage/omp-session-storage';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
@@ -217,6 +209,12 @@ describe('OmpSessionStorage', () => {
 			'user',
 			'<file name="/tmp/maestro-prompt-193d3119-8a93-4b08-8d1f-d59d57cff686.txt">\nKeep <file>example</file>\n</file>\n',
 			'Keep <file>example</file>',
+		],
+		[
+			'generated markdown prompt',
+			'user',
+			'<file name="C:\\Temp\\maestro-prompt-1790000000000-42-193d3119-8a93-4b08-8d1f-d59d57cff686.md">\nNew format\n</file>\n',
+			'New format',
 		],
 		[
 			'ordinary attachment',

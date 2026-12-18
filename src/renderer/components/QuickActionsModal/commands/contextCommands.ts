@@ -4,6 +4,13 @@ import { requestFileDeletion } from '../../../services/fileDeletion';
 import { talkWithDocument } from '../../../services/documentVoice';
 import { requestDocumentChatPanel } from '../../../services/documentChatPanel';
 import { isTalkableDocumentPath } from '../../../../shared/fileKinds';
+import {
+	BROWSER_VIEWPORT_PRESETS,
+	DEFAULT_BROWSER_VIEWPORT_PRESET,
+	browserViewportLabel,
+	browserViewportWidth,
+	describeBrowserViewport,
+} from '../../../../shared/browserViewport';
 import type { Session } from '../../../types';
 import type { MainPanelHandle } from '../../MainPanel/types';
 import type { ActiveTabInfo, QuickAction } from '../types';
@@ -11,6 +18,7 @@ import type { ActiveTabInfo, QuickAction } from '../types';
 interface BuildActiveTabContextCommandsArgs {
 	activeSession: Session | undefined;
 	activeSessionId: string;
+	activeGroupChatId?: string | null;
 	/**
 	 * Resolved type of the active tab. Selects the action noun and command set:
 	 * Context (ai) / Buffer (terminal) / Content (browser) / none (file).
@@ -32,11 +40,47 @@ interface BuildActiveTabContextCommandsArgs {
 	toggleTabUnreadShortcut?: QuickAction['shortcut'];
 	/** Chord that toggles the preview's chat bubble, shown on the palette row. */
 	documentChatShortcut?: QuickAction['shortcut'];
+	/** Chord shown on the browser tab's Design Mode entry. */
+	toggleDesignModeShortcut?: QuickAction['shortcut'];
+}
+
+/**
+ * "Browser: Viewport ..." entries: show the active browser tab's page at a
+ * preset width. The tab's current preset says so in its subtext, and every
+ * entry closes the palette and runs through the MainPanel handle, which is
+ * what the toolbar control writes through too.
+ */
+function buildBrowserViewportCommands(
+	activeSession: Session,
+	mainPanelRef: React.RefObject<MainPanelHandle | null>,
+	setQuickActionOpen: (open: boolean) => void
+): QuickAction[] {
+	const activeTab = activeSession.browserTabs?.find(
+		(tab) => tab.id === activeSession.activeBrowserTabId
+	);
+	const current = activeTab?.viewportPreset ?? DEFAULT_BROWSER_VIEWPORT_PRESET;
+	return BROWSER_VIEWPORT_PRESETS.map((preset) => {
+		const width = browserViewportWidth(preset);
+		const doing =
+			width === null
+				? "Show the page at the tab's own width"
+				: `Show the page ${width} px wide, scaled to fit the tab`;
+		return {
+			id: `browserViewport-${preset}`,
+			label: `Browser: Viewport ${browserViewportLabel(preset)}${width === null ? '' : ` (${width})`}`,
+			subtext: preset === current ? `Current: ${describeBrowserViewport(preset)}` : doing,
+			action: () => {
+				setQuickActionOpen(false);
+				mainPanelRef.current?.setBrowserViewportPreset(preset);
+			},
+		};
+	});
 }
 
 export function buildActiveTabContextCommands({
 	activeSession,
 	activeSessionId,
+	activeGroupChatId,
 	activeTabType,
 	voiceEnabled = false,
 	ghCliAvailable,
@@ -51,6 +95,7 @@ export function buildActiveTabContextCommands({
 	toggleTabStarShortcut,
 	toggleTabUnreadShortcut,
 	documentChatShortcut,
+	toggleDesignModeShortcut,
 }: BuildActiveTabContextCommandsArgs): QuickAction[] {
 	if (!activeSession) return [];
 	const commands: QuickAction[] = [];
@@ -106,6 +151,17 @@ export function buildActiveTabContextCommands({
 				setQuickActionOpen(false);
 			},
 		});
+		commands.push({
+			id: 'toggleBrowserDesignMode',
+			label: 'Design Mode: Pick an Element',
+			subtext: 'Click an element in the page to send it to the agent',
+			shortcut: toggleDesignModeShortcut,
+			action: () => {
+				setQuickActionOpen(false);
+				mainPanelRef.current?.toggleBrowserDesignMode();
+			},
+		});
+		commands.push(...buildBrowserViewportCommands(activeSession, mainPanelRef, setQuickActionOpen));
 		return commands;
 	}
 
@@ -201,25 +257,27 @@ export function buildActiveTabContextCommands({
 			},
 		});
 
-		commands.push({
-			id: 'toggleStarTab',
-			label: activeTab.starred ? 'Unstar Session' : 'Star Session',
-			shortcut: toggleTabStarShortcut,
-			action: () => {
-				setSessions((prev) =>
-					prev.map((session) => {
-						if (session.id !== activeSessionId) return session;
-						return {
-							...session,
-							aiTabs: session.aiTabs.map((tab) =>
-								tab.id === activeTab.id ? { ...tab, starred: !tab.starred } : tab
-							),
-						};
-					})
-				);
-				setQuickActionOpen(false);
-			},
-		});
+		if (!activeGroupChatId) {
+			commands.push({
+				id: 'toggleStarTab',
+				label: activeTab.starred ? 'Unstar Session' : 'Star Session',
+				shortcut: toggleTabStarShortcut,
+				action: () => {
+					setSessions((prev) =>
+						prev.map((session) => {
+							if (session.id !== activeSessionId) return session;
+							return {
+								...session,
+								aiTabs: session.aiTabs.map((tab) =>
+									tab.id === activeTab.id ? { ...tab, starred: !tab.starred } : tab
+								),
+							};
+						})
+					);
+					setQuickActionOpen(false);
+				},
+			});
+		}
 
 		commands.push({
 			id: 'markTabUnread',

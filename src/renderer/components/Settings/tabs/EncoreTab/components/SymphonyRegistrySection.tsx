@@ -1,24 +1,21 @@
 import { Lock, Plus, X } from 'lucide-react';
 import { SYMPHONY_REGISTRY_URL } from '../../../../../../shared/symphony-constants';
-import type { Theme } from '../../../../../types';
-import type { SymphonyRegistryState } from '../types';
-
-interface SymphonyRegistrySectionProps {
-	theme: Theme;
-	symphonyRegistryUrls: string[];
-	registryState: SymphonyRegistryState;
-}
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useSymphonyRegistryState } from '../hooks';
+import { isImeComposing } from '../../../../../utils/ime';
 
 /**
  * Symphony config BODY (rendered in the extension detail pane's Settings tab).
  * No card chrome / enable toggle - the detail-pane header owns those; this is
  * pure configuration. The data-setting-id stays for settings-search jumps.
  */
-export function SymphonyRegistrySection({
-	theme,
-	symphonyRegistryUrls,
-	registryState,
-}: SymphonyRegistrySectionProps) {
+export function SymphonyRegistrySection({ theme }: SettingsSectionProps) {
+	const { symphonyRegistryUrls, setSymphonyRegistryUrls } = useSettingsValues();
+	const registryState = useSymphonyRegistryState({
+		symphonyRegistryUrls,
+		setSymphonyRegistryUrls,
+	});
 	return (
 		<div data-setting-id="encore-symphony">
 			<label
@@ -82,7 +79,7 @@ export function SymphonyRegistrySection({
 						value={registryState.newRegistryUrl}
 						onChange={(event) => registryState.setNewRegistryUrl(event.target.value)}
 						onKeyDown={(event) => {
-							if (event.key === 'Enter') {
+							if (event.key === 'Enter' && !isImeComposing(event)) {
 								event.preventDefault();
 								registryState.addRegistryUrl();
 							}

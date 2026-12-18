@@ -18,7 +18,7 @@ import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { logger } from '../../utils/logger';
 import { projectTabProvider, resolveTabNativeProvider } from '../../utils/providerTabSessions';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 
 // ============================================================================
 // Dependencies interface
@@ -255,7 +255,7 @@ export function useTabExportHandlers(deps: UseTabExportHandlersDeps): UseTabExpo
 			return;
 		}
 		useTabStore.getState().setPendingTerminalBufferSend({ content: text, sourceName });
-		getModalActions().setSendToAgentModalOpen(true);
+		useModalStore.getState().openModal('sendToAgent');
 	}, []);
 
 	return {

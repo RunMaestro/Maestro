@@ -41,7 +41,7 @@ import type {
 } from '../agents';
 import type { ToolType, SshRemoteConfig } from '../../shared/types';
 import { stripEmbeddedSystemPrompt } from '../../shared/embeddedSystemPrompt';
-import { BaseSessionStorage, type SearchableMessage } from './base-session-storage';
+import { BaseSessionStorage } from './base-session-storage';
 import { fileFingerprint, getSessionInfoCache, type SessionFileRef } from './session-info-cache';
 import {
 	ANTIGRAVITY_CONVERSATION_ID,
@@ -64,7 +64,8 @@ const USER_STEP = 14;
 const MODEL_STEP = 15;
 const TOOL_STEP = 132;
 
-interface SummaryRow {
+/** One row of agy's conversation summary index. */
+export interface SummaryRow {
 	conversation_id: string;
 	title: string;
 	step_count: number;
@@ -234,9 +235,115 @@ export function parseConversationSteps(
 	return out;
 }
 
+/** Read a single top-level summary row by conversation ID (indexed PK lookup). */
+export function readSummaryById(
+	conversationId: string,
+	home = antigravityHome()
+): SummaryRow | undefined {
+	if (!ANTIGRAVITY_CONVERSATION_ID.test(conversationId)) return undefined;
+	const db = openAntigravityDb(path.join(home, 'conversation_summaries.db'));
+	if (!db) return undefined;
+	try {
+		return db
+			.prepare(
+				`SELECT conversation_id, title, step_count, last_modified_time, workspace_uris
+				 FROM conversation_summaries WHERE conversation_id = ? AND parent_conversation_id = '' LIMIT 1`
+			)
+			.get(conversationId) as SummaryRow | undefined;
+	} catch (error) {
+		logger.debug(`Unreadable agy summary ${conversationId}: ${String(error)}`, LOG_CONTEXT);
+		return undefined;
+	} finally {
+		db.close();
+	}
+}
+
+/**
+ * Fast bounded tail reader for live sync & initial mobile load. Queries only the
+ * newest N steps via `ORDER BY idx DESC LIMIT ?` instead of protobuf-decoding
+ * thousands of historical steps synchronously on the main thread.
+ */
+export function readConversationTail(
+	conversationId: string,
+	limit: number,
+	home = antigravityHome()
+): { messages: SessionMessage[]; total: number; hasMore: boolean } | null {
+	const db = openAntigravityDb(antigravityConversationDbPath(conversationId, home));
+	if (!db) return null;
+	try {
+		// O(1) index count avoids scanning thousands of protobuf blobs on cold disk cache.
+		const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM steps').get() as
+			| { cnt?: number }
+			| undefined;
+		const totalSteps = Number(countRow?.cnt ?? 0) || 0;
+		if (totalSteps === 0) return { messages: [], total: 0, hasMore: false };
+
+		// Keep initial step scan bounded (max 720 steps) so cold reads stay fast;
+		// widen once if tool-only steps starved visible text replies.
+		let stepBudget = Math.min(totalSteps, Math.min(720, Math.max(limit * 3, 180)));
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const descRows = db
+				.prepare(
+					'SELECT idx, step_type, step_payload FROM steps WHERE step_type IN (?, ?, ?) ORDER BY idx DESC LIMIT ?'
+				)
+				.all(USER_STEP, MODEL_STEP, TOOL_STEP, stepBudget) as Array<{
+				idx: number;
+				step_type: number;
+				step_payload: Uint8Array | null;
+			}>;
+			descRows.reverse();
+			const parsed = parseConversationSteps(descRows);
+			const visibleCount = parsed.messages.filter((m) => m.content.trim().length > 0).length;
+			const reachedStart = descRows.length < stepBudget || descRows.length >= totalSteps;
+			if (visibleCount >= Math.min(limit, 16) || reachedStart || attempt === 1) {
+				const slice =
+					parsed.messages.length > limit
+						? parsed.messages.slice(parsed.messages.length - limit)
+						: parsed.messages;
+				// Cap oversized raw tool outputs inside bounded tail reads so multi-MB
+				// command dumps never bloat over-the-wire WebSocket transfers on mobile.
+				const compacted = slice.map((msg) => {
+					if (!Array.isArray(msg.toolUse) || msg.toolUse.length === 0) return msg;
+					let touched = false;
+					const toolUse = (msg.toolUse as ToolUseEntry[]).map((tu) => {
+						const out = tu.state?.output;
+						if (typeof out === 'string' && out.length > 2000) {
+							touched = true;
+							return {
+								...tu,
+								state: {
+									...tu.state,
+									output: `${out.slice(0, 2000)}\n... [truncated ${out.length - 2000} chars]`,
+								},
+							};
+						}
+						return tu;
+					});
+					return touched ? { ...msg, toolUse } : msg;
+				});
+				return {
+					messages: compacted,
+					total: Math.max(parsed.messages.length, totalSteps),
+					hasMore: !reachedStart || parsed.messages.length > compacted.length,
+				};
+			}
+			stepBudget = Math.min(totalSteps, Math.min(1440, stepBudget * 2));
+		}
+		return { messages: [], total: 0, hasMore: false };
+	} catch (error) {
+		logger.debug(`Unreadable agy tail ${conversationId}: ${String(error)}`, LOG_CONTEXT);
+		return null;
+	} finally {
+		db.close();
+	}
+}
+
 /** Read a conversation's steps, or null if its store cannot be opened. */
-function readConversation(conversationId: string): ParsedConversation | null {
-	const db = openAntigravityDb(antigravityConversationDbPath(conversationId));
+export function readConversation(
+	conversationId: string,
+	home = antigravityHome()
+): ParsedConversation | null {
+	const db = openAntigravityDb(antigravityConversationDbPath(conversationId, home));
 	if (!db) return null;
 	try {
 		const rows = db
@@ -257,9 +364,9 @@ function readConversation(conversationId: string): ParsedConversation | null {
 	}
 }
 
-/** Top-level conversations from agy's summary index. */
-function readSummaries(): SummaryRow[] {
-	const db = openAntigravityDb(path.join(antigravityHome(), 'conversation_summaries.db'));
+/** Top-level conversations from agy's summary index ([] when it is missing or unreadable). */
+export function readSummaries(home = antigravityHome()): SummaryRow[] {
+	const db = openAntigravityDb(path.join(home, 'conversation_summaries.db'));
 	if (!db) return [];
 	try {
 		return db
@@ -276,11 +383,52 @@ function readSummaries(): SummaryRow[] {
 	}
 }
 
+/** One top-level conversation agy indexed, fingerprinted without opening its store. */
+export interface AntigravityConversationStore {
+	conversationId: string;
+	/** Newest of the index row's time, the store's mtime and its `-wal` mtime. */
+	mtimeMs: number;
+	sizeBytes: number;
+}
+
+/**
+ * Every top-level conversation that still has a store, across all projects
+ * (the lifetime usage scan's discovery; listing stays per project). The index
+ * row moves with every step and a live run writes `-wal` before the `.db`, so
+ * the newest of the three changes whenever the conversation does. No agy
+ * folder, or no index, is an empty list.
+ */
+export function listConversationStores(): AntigravityConversationStore[] {
+	const out: AntigravityConversationStore[] = [];
+	for (const row of readSummaries()) {
+		if (!ANTIGRAVITY_CONVERSATION_ID.test(row.conversation_id)) continue;
+		const dbPath = antigravityConversationDbPath(row.conversation_id);
+		let stat: fs.Stats;
+		try {
+			stat = fs.statSync(dbPath);
+		} catch {
+			continue; // indexed, but the store is gone
+		}
+		let walMtimeMs = 0;
+		try {
+			walMtimeMs = fs.statSync(`${dbPath}-wal`).mtimeMs;
+		} catch {
+			// A finished store has no sidecar.
+		}
+		out.push({
+			conversationId: row.conversation_id,
+			mtimeMs: Math.max(Date.parse(row.last_modified_time) || 0, stat.mtimeMs, walMtimeMs),
+			sizeBytes: stat.size,
+		});
+	}
+	return out;
+}
+
 /** conversation id -> folder, from agy's per-folder last-conversation map. */
-function readLastConversationFolders(): Map<string, string> {
+export function readLastConversationFolders(home = antigravityHome()): Map<string, string> {
 	const out = new Map<string, string>();
 	try {
-		const file = path.join(antigravityHome(), 'cache', 'last_conversations.json');
+		const file = path.join(home, 'cache', 'last_conversations.json');
 		const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
 		for (const [folder, id] of Object.entries(parsed)) {
 			if (typeof id === 'string') out.set(id, folder);
@@ -291,9 +439,21 @@ function readLastConversationFolders(): Map<string, string> {
 	return out;
 }
 
+/**
+ * The folders a summary row names without opening its store: the index's
+ * workspace_uris, else agy's folder -> last-conversation map. [] means only
+ * `firstCommandCwd` can still attribute it.
+ */
+export function indexedWorkspaces(row: SummaryRow, lastFolders: Map<string, string>): string[] {
+	const indexed = workspacePaths(row.workspace_uris);
+	if (indexed.length > 0) return indexed;
+	const last = lastFolders.get(row.conversation_id);
+	return last ? [last] : [];
+}
+
 /** The `Cwd` of the conversation's first run_command, or null if it ran none. */
-export function firstCommandCwd(conversationId: string): string | null {
-	const db = openAntigravityDb(antigravityConversationDbPath(conversationId));
+export function firstCommandCwd(conversationId: string, home = antigravityHome()): string | null {
+	const db = openAntigravityDb(antigravityConversationDbPath(conversationId, home));
 	if (!db) return null;
 	try {
 		const rows = db
@@ -327,10 +487,8 @@ export class AntigravitySessionStorage extends BaseSessionStorage {
 		row: SummaryRow,
 		lastFolders: Map<string, string>
 	): Promise<string[]> {
-		const indexed = workspacePaths(row.workspace_uris);
-		if (indexed.length > 0) return indexed;
-		const last = lastFolders.get(row.conversation_id);
-		if (last) return [last];
+		const known = indexedWorkspaces(row, lastFolders);
+		if (known.length > 0) return known;
 		const cached = this.scannedCwd.get(row.conversation_id);
 		if (cached && cached.steps === row.step_count) return cached.cwd ? [cached.cwd] : [];
 		// The scan is synchronous SQLite on the main process: yield between stores
@@ -341,16 +499,23 @@ export class AntigravitySessionStorage extends BaseSessionStorage {
 		return cwd ? [cwd] : [];
 	}
 
-	/** The summary row for one conversation, when it belongs to the project. */
+	/** The summary row for one conversation, when it belongs to the project
+	 *  (or a git worktree inside that project, or has no indexed workspace yet). */
 	private async summaryForProject(
 		projectPath: string,
 		conversationId: string
 	): Promise<SummaryRow | undefined> {
 		if (!ANTIGRAVITY_CONVERSATION_ID.test(conversationId)) return undefined;
-		const row = readSummaries().find((candidate) => candidate.conversation_id === conversationId);
+		const row = readSummaryById(conversationId);
 		if (!row) return undefined;
 		const workspaces = await this.rowWorkspaces(row, readLastConversationFolders());
-		return workspaces.some((workspace) => matchesProject(workspace, projectPath)) ? row : undefined;
+		if (workspaces.length === 0) return row;
+		const matches = workspaces.some(
+			(workspace) =>
+				matchesProject(workspace, projectPath) ||
+				(projectPath.toLowerCase().includes('.worktrees') && matchesProject(projectPath, workspace))
+		);
+		return matches ? row : undefined;
 	}
 
 	async listSessions(
@@ -421,9 +586,7 @@ export class AntigravitySessionStorage extends BaseSessionStorage {
 			{ prune: true }
 		);
 
-		return [...sessions].sort(
-			(a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime()
-		);
+		return BaseSessionStorage.sortSessionsByModifiedDesc([...sessions]);
 	}
 
 	async readSessionMessages(
@@ -432,31 +595,18 @@ export class AntigravitySessionStorage extends BaseSessionStorage {
 		options?: SessionReadOptions,
 		sshConfig?: SshRemoteConfig
 	): Promise<SessionMessagesResult> {
-		const parsed =
-			!sshConfig && (await this.summaryForProject(projectPath, sessionId))
-				? readConversation(sessionId)
-				: null;
+		if (sshConfig || !(await this.summaryForProject(projectPath, sessionId))) {
+			return { messages: [], total: 0, hasMore: false };
+		}
+		const offset = options?.offset ?? 0;
+		const limit = options?.limit;
+		if (offset === 0 && typeof limit === 'number' && limit > 0) {
+			const tail = readConversationTail(sessionId, limit);
+			if (tail) return tail;
+		}
+		const parsed = readConversation(sessionId);
 		if (!parsed) return { messages: [], total: 0, hasMore: false };
 		return BaseSessionStorage.applyMessagePagination(parsed.messages, options);
-	}
-
-	protected async getSearchableMessages(
-		sessionId: string,
-		projectPath: string,
-		sshConfig?: SshRemoteConfig
-	): Promise<SearchableMessage[]> {
-		const { messages } = await this.readSessionMessages(
-			projectPath,
-			sessionId,
-			undefined,
-			sshConfig
-		);
-		return messages
-			.filter((message) => message.content.trim())
-			.map((message) => ({
-				role: message.role as 'user' | 'assistant',
-				textContent: message.content,
-			}));
 	}
 
 	/**

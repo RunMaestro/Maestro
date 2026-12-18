@@ -6,7 +6,6 @@ import {
 	findNodeAtPath,
 	computeAutoRenameName,
 	collectPreviewableFiles,
-	formatBytes,
 } from '../../../../../renderer/components/FileExplorerPanel/utils/pathHelpers';
 import type { FileNode } from '../../../../../renderer/types/fileTree';
 
@@ -192,37 +191,5 @@ describe('collectPreviewableFiles', () => {
 	it('handles undefined children gracefully', () => {
 		const node: FileNode = { name: 'empty', type: 'folder', children: undefined };
 		expect(collectPreviewableFiles(node, 'empty')).toHaveLength(0);
-	});
-});
-
-// ─── formatBytes ──────────────────────────────────────────────────────────
-
-describe('formatBytes', () => {
-	it('formats 0 bytes', () => {
-		expect(formatBytes(0)).toBe('0 B');
-	});
-
-	it('formats bytes', () => {
-		expect(formatBytes(512)).toBe('512 B');
-	});
-
-	it('formats kilobytes', () => {
-		expect(formatBytes(1024)).toBe('1 KB');
-	});
-
-	it('formats megabytes', () => {
-		expect(formatBytes(1024 * 1024)).toBe('1 MB');
-	});
-
-	it('formats gigabytes', () => {
-		expect(formatBytes(1024 * 1024 * 1024)).toBe('1 GB');
-	});
-
-	it('rounds to one decimal place', () => {
-		expect(formatBytes(1536)).toBe('1.5 KB');
-	});
-
-	it('clamps the suffix for values larger than terabytes', () => {
-		expect(formatBytes(1024 ** 6)).toBe('1048576 TB');
 	});
 });

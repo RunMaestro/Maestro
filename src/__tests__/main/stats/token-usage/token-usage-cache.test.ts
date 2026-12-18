@@ -138,10 +138,44 @@ describe('TokenUsageCache', () => {
 		expect(cache.get('k', 'fp')).toBeUndefined();
 	});
 
+	it('discards entries persisted at the previous version even when the fingerprint matches', async () => {
+		const file = path.join(tmpDir, 'c.json');
+		fs.writeFileSync(
+			file,
+			JSON.stringify({
+				version: TOKEN_USAGE_CACHE_VERSION - 1,
+				savedAt: Date.now(),
+				sessions: { k: { fingerprint: 'fp', breakdown: makeBreakdown({ costUsd: 3.75 }) } },
+			})
+		);
+		const cache = new TokenUsageCache(file);
+		await cache.load();
+		expect(cache.get('k', 'fp')).toBeUndefined();
+	});
+
 	it('tolerates a missing cache file on first run', async () => {
 		const cache = new TokenUsageCache(path.join(tmpDir, 'does-not-exist.json'));
 		await expect(cache.load()).resolves.toBeUndefined();
 		expect(cache.get('k', 'fp')).toBeUndefined();
+	});
+
+	it('coalesces bursty persist calls into a single atomic write and resolves all waiters', async () => {
+		const file = path.join(tmpDir, 'coalesced.json');
+		const cache = new TokenUsageCache(file);
+		cache.set('k1', 'fp1', makeBreakdown({ sessionId: 'k1', costUsd: 1.0 }));
+		const p1 = cache.persist();
+		cache.set('k2', 'fp2', makeBreakdown({ sessionId: 'k2', costUsd: 2.0 }));
+		const p2 = cache.persist();
+		cache.set('k3', 'fp3', makeBreakdown({ sessionId: 'k3', costUsd: 3.0 }));
+		const p3 = cache.persist();
+
+		await Promise.all([p1, p2, p3]);
+
+		const reloaded = new TokenUsageCache(file);
+		await reloaded.load();
+		expect(reloaded.get('k1', 'fp1')?.costUsd).toBe(1.0);
+		expect(reloaded.get('k2', 'fp2')?.costUsd).toBe(2.0);
+		expect(reloaded.get('k3', 'fp3')?.costUsd).toBe(3.0);
 	});
 });
 

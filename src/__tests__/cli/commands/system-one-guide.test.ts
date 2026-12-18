@@ -428,10 +428,10 @@ describe('the guide text', () => {
 
 	it('gives the exit codes the verbs exit with', () => {
 		const limits = topic('limits');
-		for (const row of ['| 0 ', '| 1 ', '| 2 ', '| 3, 4, 5 ', '| 6 ', '| 7 ']) {
+		for (const row of ['| 0 ', '| 1 ', '| 2 ', '| 3, 4, 5 ', '| 8 ', '| 7 ']) {
 			expect(limits, row).toContain(row);
 		}
-		expect(ExitCode.Refused).toBe(6);
+		expect(ExitCode.Refused).toBe(8);
 		expect(ExitCode.NoAnswer).toBe(7);
 	});
 });
@@ -621,7 +621,7 @@ describe('the System One reference (_system-one)', () => {
 			expect(text, field).toContain(field);
 		}
 		// Exit codes, as the verbs exit.
-		for (const row of ['| 0 ', '| 1 ', '| 2 ', '| 3, 4, 5 ', '| 6 ', '| 7 ']) {
+		for (const row of ['| 0 ', '| 1 ', '| 2 ', '| 3, 4, 5 ', '| 8 ', '| 7 ']) {
 			expect(text, row).toContain(row);
 		}
 		// Every topic and every recipe of the level below.

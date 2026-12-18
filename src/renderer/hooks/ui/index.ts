@@ -32,13 +32,24 @@ export type {
 // Horizontal strip scrolling (edge affordances + wheel-to-horizontal)
 export { useHorizontalScroll } from './useHorizontalScroll';
 export type { HorizontalScrollState } from './useHorizontalScroll';
+export { useScrollMeasure } from './useScrollMeasure';
 
 // Live CSS-grid column count (for arrow navigation over a responsive grid)
 export { useGridColumnCount } from './useGridColumnCount';
 
 // Scroll into view helper
 export { useScrollIntoView } from './useScrollIntoView';
-export { useStickToBottom } from './useStickToBottom';
+
+// Keep a scrolling strip's active item on screen (tab bars, segmented controls)
+export {
+	useRevealActiveItem,
+	revealActiveProps,
+	computeRevealScroll,
+	REVEAL_ACTIVE_ATTRIBUTE,
+} from './useRevealActiveItem';
+export type { RevealAlign, RevealAxis } from './useRevealActiveItem';
+export { useStickToBottom, useStickToBottomState } from './useStickToBottom';
+export type { StickToBottomOptions, StickToBottomState } from './useStickToBottom';
 
 // Edge auto-scroll while an HTML5 drag hovers a scrollable container
 export { useDragAutoScroll } from './useDragAutoScroll';
@@ -46,6 +57,14 @@ export type { UseDragAutoScrollOptions } from './useDragAutoScroll';
 
 // Hover tooltip management
 export { useHoverTooltip } from './useHoverTooltip';
+
+// Menu that peeks on mouse hover and pins open on click (tab bar search and +)
+export {
+	useHoverPopover,
+	HOVER_POPOVER_OPEN_DELAY_MS,
+	HOVER_POPOVER_CLOSE_DELAY_MS,
+} from './useHoverPopover';
+export type { UseHoverPopoverOptions } from './useHoverPopover';
 
 // Fixed-pitch font for surfaces that render shell text
 export { useFixedPitchFont } from './useFixedPitchFont';
@@ -131,7 +150,7 @@ export { usePagination } from './usePagination';
 export type { UsePaginationResult } from './usePagination';
 
 // ResizeObserver-backed element width, for JS-computed layout
-export { useElementWidth, useFreeHeightInFlexColumn } from './useElementWidth';
+export { useElementSize, useElementWidth, useFreeHeightInFlexColumn } from './useElementWidth';
 
 // Composer rects the toast stack lifts itself above
 export { useToastAvoidZone, useToastAvoidZoneStore, toastBottomInset } from './useToastAvoidZone';
@@ -156,6 +175,7 @@ export { useIdleNotification } from './useIdleNotification';
 
 // Deferred update-restart (installs downloaded update on idle transition)
 export { useRestartWhenIdle } from './useRestartWhenIdle';
+export { useAutoInstallUpdates } from './useAutoInstallUpdates';
 
 // Responsive viewport breakpoint (drives drawer-mode sidebars on narrow widths)
 export { useViewportBreakpoint } from './useViewportBreakpoint';
@@ -164,3 +184,7 @@ export type { Breakpoint } from './useViewportBreakpoint';
 // Per-window panel-collapse state (reads/persists left/right panel collapse
 // through window.maestro.windows.*, keyed per-window not as a global setting)
 export { useWindowState } from './useWindowState';
+
+// Folds the Left Bar and Right Bar while Design Mode is up in a browser tab,
+// then brings back only what it closed (rules in utils/sidePanelCollapse.ts)
+export { useDesignModePanelCollapse } from './useDesignModePanelCollapse';

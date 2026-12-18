@@ -54,7 +54,8 @@ import type {
 	SketchBotTurnResult,
 	SketchBotTurnRunner,
 } from './sketchBotRelay';
-import { TURN_CANCELED_NOTE, TURN_FORCE_KILLED_NOTE } from './turnInterrupt';
+import { TURN_CANCELED_NOTE } from '../../shared/maestro-lib/store/transcript';
+import { TURN_FORCE_KILLED_NOTE } from './turnInterrupt';
 
 const LOG_CTX = '[SketchBook][BotTurns]';
 

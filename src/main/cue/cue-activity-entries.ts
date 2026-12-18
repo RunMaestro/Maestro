@@ -85,6 +85,8 @@ export function cueEventRecordToRunResult(
 		durationMs,
 		startedAt,
 		endedAt,
+		...(record.policyReceiptId ? { policyReceiptId: record.policyReceiptId } : {}),
+		...(record.policyId ? { policyId: record.policyId } : {}),
 	};
 }
 

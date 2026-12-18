@@ -8,7 +8,7 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { Keyboard, MessageSquare, X } from 'lucide-react';
-import { useSettings } from '../../../hooks';
+import { useSettings } from '../../../hooks/settings/useSettings';
 import { formatShortcutKeys } from '../../../utils/shortcutFormatter';
 import { buildKeysFromEvent } from '../../../utils/shortcutRecorder';
 import { shortcutKeysEqual, findReservedShortcutCombo } from '../../../../shared/shortcutKeys';
@@ -184,6 +184,7 @@ export function ShortcutsTab({ theme, hasNoAgents, onRecordingChange }: Shortcut
 						setRecordingId(sc.id);
 						e.currentTarget.focus();
 					}}
+					data-key-recorder={recordingId === sc.id || undefined}
 					onKeyDownCapture={(e) => {
 						if (recordingId === sc.id) {
 							e.preventDefault();

@@ -253,6 +253,15 @@ export interface VoiceSessionProjection {
 	 */
 	listenPaused: boolean;
 	/**
+	 * The phrase a Wake word session is waiting for, or null when it is taking
+	 * requests (awake, or another listen mode). From `listen-mode`.
+	 *
+	 * Beside `listenPaused` and not folded into it: the microphone IS open, and
+	 * has to be, to hear the phrase. What a surface says is "Say hey jarvis",
+	 * not "Paused", because a person who reads "Paused" stops talking to it.
+	 */
+	wakeWait: string | null;
+	/**
 	 * A session has been live since the HUD was last closed.
 	 *
 	 * What keeps the HUD on screen after its session ends. Only Escape (the close

@@ -13,7 +13,7 @@
  */
 
 import { logger } from '../../../utils/logger';
-import { getDataviewService } from '../../../dataview/dataview-service';
+import { ensureDataviewService } from '../../../ipc/handlers/dataview';
 import { LOG_CONTEXT } from './shared';
 import type { DataviewCommandAction } from '../../../../shared/dataview';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
@@ -40,8 +40,8 @@ function field<T>(message: WebClientMessage, key: string): T {
 	return message[key] as T;
 }
 
-function run(action: DataviewCommandAction, message: WebClientMessage): Promise<unknown> {
-	const service = getDataviewService();
+async function run(action: DataviewCommandAction, message: WebClientMessage): Promise<unknown> {
+	const service = await ensureDataviewService();
 	const filePath = field<string>(message, 'filePath');
 	const agentId = field<string>(message, 'agentId');
 	switch (action) {
@@ -52,17 +52,18 @@ function run(action: DataviewCommandAction, message: WebClientMessage): Promise<
 		case 'queryFile':
 			return service.queryFile({ filePath, agentId, block: field(message, 'block') });
 		case 'status':
-			return Promise.resolve(
-				service.indexStatus({ root: field(message, 'root'), agentId: field(message, 'agentId') })
-			);
+			return service.indexStatus({
+				root: field(message, 'root'),
+				agentId: field(message, 'agentId'),
+			});
 		case 'rebuild':
 			return service.rebuildIndex({ root: field(message, 'root'), agentId });
 		case 'trust':
-			return Promise.resolve(service.trustRoot({ root: field(message, 'root') }));
+			return service.trustRoot({ root: field(message, 'root') });
 		case 'untrust':
-			return Promise.resolve(service.untrustRoot({ root: field(message, 'root') }));
+			return service.untrustRoot({ root: field(message, 'root') });
 		case 'trusted':
-			return Promise.resolve(service.trustedRootList());
+			return service.trustedRootList();
 	}
 }
 

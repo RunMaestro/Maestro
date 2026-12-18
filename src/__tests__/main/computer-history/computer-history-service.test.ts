@@ -3,8 +3,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-
 import {
 	ACCESS_RECHECK_MS,
 	ComputerHistoryService,
@@ -229,6 +227,23 @@ describe('ingest pipeline', () => {
 			'see you at 5pm',
 			'94110',
 			'Your verification code is [REDACTED_CODE]',
+		]);
+		await service.stop();
+	});
+
+	it('never stores a password handed over in a chat or email on screen', async () => {
+		const service = makeService();
+		await service.start();
+		expect(
+			await service.ingest(
+				textEvent('The password for all three files is: juniper-meadow-amber59', {
+					kind: 'content.snapshot',
+					element: undefined,
+				})
+			)
+		).toBe(true);
+		expect(segmentEvents().map((e) => e.text)).toEqual([
+			'The password for all three files is: [REDACTED_SECRET]',
 		]);
 		await service.stop();
 	});
@@ -573,6 +588,31 @@ describe('requestAccessibility', () => {
 		// Every outcome carries a message, so the button never reads as dead.
 		expect(result.detail).toBeTruthy();
 		expect(grantedPane).not.toHaveBeenCalled();
+	});
+
+	it('macOS asks the helper for every app when Electron sees only partial trust', async () => {
+		// macOS 27.3+: Electron's check is true when only some apps were allowed,
+		// while the helper, which checks every app, reports denied.
+		const trusted = vi.fn(() => true);
+		const openPane = vi.fn(async () => {});
+		const service = makeService({
+			isMacAccessibilityTrusted: trusted,
+			openMacAccessibilitySettings: openPane,
+		});
+		await service.start();
+		await service.ingest({
+			v: 1,
+			ts: new Date(now).toISOString(),
+			kind: 'helper.status',
+			status: { version: '0.1.0', platform: 'macos', state: 'blocked', permission: 'denied' },
+		});
+		const result = await service.requestAccessibility();
+		expect(result.outcome).toBe('prompted');
+		expect(result.detail).toContain('All Apps');
+		expect(sent.at(-1)).toEqual({ cmd: 'enable-accessibility' });
+		expect(trusted).not.toHaveBeenCalledWith(true);
+		expect(openPane).toHaveBeenCalledTimes(1);
+		await service.stop();
 	});
 
 	it('macOS still returns the instructions when the settings pane cannot open', async () => {

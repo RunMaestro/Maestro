@@ -19,13 +19,18 @@ import type { AgentConfig } from '../agents/definitions';
 import type { AgentSshRemoteConfig } from '../../shared/types';
 import { resolveClaudeSpawnMode } from '../agents/resolveClaudeSpawnMode';
 import type { ClaudeTokenMode } from '../../shared/claudeTokenMode';
+import type { AgentLaunchInput } from '../../shared/maestro-lib/launch/launch-plan';
+import { argsResumeSession, resumeIdFromArgs } from '../../shared/maestro-lib/run/pipe-spawn';
 import { prepareGroupChatSpawn } from '../../shared/maestro-lib/groupchat/spawn';
 import { applySystemPromptDelivery } from '../utils/system-prompt-delivery';
-import { steeringSocketPathFor } from '../process-manager/steering-client';
+import { remoteSteeringSocketFor, steeringSocketPathFor } from '../process-manager/steering-client';
 import { resolveSshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
 import { applyAgentGatewayToSpawn } from '../local-models/proxy/service';
 import { applyAgentRunOnToSpawn, logRunOnLaunch, storedAgentRunOn } from '../local-models/run-on';
 import { runOnHarnessMode } from '../../shared/local-models/run-on';
+import { getRemoteMaestroPCanSteer } from '../agents/remoteMaestroPCache';
+import { parseCodexAppServerInvocation, wantsCodexAppServer } from '../codex-app-server/invocation';
+import { buildCodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
 
 /** The remote's display name for a refusal message; its id when it cannot be resolved. */
 function sshRemoteName(
@@ -35,8 +40,16 @@ function sshRemoteName(
 	const target = resolveSshLaunchTarget(store ?? undefined, config);
 	return target.kind === 'remote' ? target.remote.name : (config.remoteId ?? 'unknown');
 }
+import type { ProcessConfig } from '../process-manager/types';
+import type { GroupChatSpawn } from '../../shared/maestro-lib/groupchat/types';
+import { checkHostedAgentLaunch } from '../utils/hosted-launch-guard';
 
-export interface SpawnGroupChatAgentConfig {
+export interface SpawnGroupChatAgentConfig extends Pick<
+	AgentLaunchInput,
+	'remoteCommand' | 'promptBlocks' | 'embeddedImageSupport' | 'hasImages' | 'promptFileDestination'
+> {
+	/** Host capability: final synchronous fence after all asynchronous preparation. */
+	beforeSpawn?: () => void;
 	/** Stable session id for the process manager */
 	sessionId: string;
 	/** Agent id (e.g. 'claude-code', 'codex') - used as `toolType` */
@@ -55,7 +68,7 @@ export interface SpawnGroupChatAgentConfig {
 	customEnvVars?: Record<string, string>;
 	/**
 	 * The Left Bar agent this process runs AS, when there is one (a participant,
-	 * a cross-agent consult target). Its Run on target, or failing that its Local
+	 * a cross-agent consult target). Its model source, or failing that its Local
 	 * Models gateway, is applied to the spawn, so the turn runs on the same model
 	 * by the same route as that agent's own tab. Omit for a process that is
 	 * nobody's agent (the moderator, synthesis): both are per-agent settings and
@@ -101,12 +114,13 @@ export interface SpawnGroupChatAgentConfig {
 	appendSystemPrompt?: string;
 	/** True when `args` resume an existing provider session. */
 	isResume?: boolean;
-	/**
-	 * `cwd` is the agent's own working directory, so maestro-p may accept
-	 * claude's folder-trust prompt there (#1872). Leave unset for any other
-	 * folder (the moderator's, a synthesis scratch dir).
-	 */
-	acceptWorkspaceTrust?: boolean;
+	/** Provider session identity before SSH wrapping hides the original resume arguments. */
+	agentSessionId?: ProcessConfig['agentSessionId'];
+	/** The agent record this process runs as, and why: see `GroupChatSpawn.ownerAgentId`. */
+	ownerAgentId?: GroupChatSpawn['ownerAgentId'];
+	launchFeature?: GroupChatSpawn['launchFeature'];
+	/** A round turn's request for a steerable transport: see `GroupChatSpawn.nativeTurn`. */
+	nativeTurn?: GroupChatSpawn['nativeTurn'];
 }
 
 export interface SpawnGroupChatAgentResult {
@@ -129,26 +143,100 @@ export interface SpawnGroupChatAgentResult {
 export async function spawnGroupChatAgent(
 	config: SpawnGroupChatAgentConfig
 ): Promise<SpawnGroupChatAgentResult> {
+	// A hosted agent's launch from here is reported unless its feature is a stateless helper.
+	if (config.ownerAgentId && config.launchFeature) {
+		checkHostedAgentLaunch(config.ownerAgentId, config.launchFeature);
+	}
+	// Snapshot private input before system delivery or SSH preparation yields.
+	config = {
+		...config,
+		agent: {
+			...config.agent,
+			capabilities: { ...config.agent.capabilities },
+			promptFile: config.agent.promptFile
+				? {
+						...config.agent.promptFile,
+						exclusivePromptFlags: [...config.agent.promptFile.exclusivePromptFlags],
+					}
+				: undefined,
+		},
+		args: [...config.args],
+		customEnvVars: config.customEnvVars ? { ...config.customEnvVars } : undefined,
+		agentConfigValues: config.agentConfigValues ? { ...config.agentConfigValues } : undefined,
+		sshRemoteConfig: config.sshRemoteConfig
+			? { ...config.sshRemoteConfig }
+			: config.sshRemoteConfig,
+		promptFileDestination: config.promptFileDestination
+			? { ...config.promptFileDestination }
+			: undefined,
+		embeddedImageSupport: config.embeddedImageSupport
+			? {
+					...config.embeddedImageSupport,
+					mimeTypes: Array.isArray(config.embeddedImageSupport.mimeTypes)
+						? [...config.embeddedImageSupport.mimeTypes]
+						: config.embeddedImageSupport.mimeTypes,
+				}
+			: undefined,
+	};
 	const { processManager, sshStore } = config;
 	const { sessionId, agentId, agent, sshRemoteConfig } = config;
+	let promptBlocks = Array.isArray(config.promptBlocks)
+		? config.promptBlocks.map((block) => ({ ...block }))
+		: config.promptBlocks;
+	if (promptBlocks !== undefined && config.prompt !== undefined) {
+		throw new Error('Supply either prompt text or ordered content blocks, not both.');
+	}
+	const argumentSessionId = resumeIdFromArgs(config.args);
+	if (
+		config.agent.promptFile &&
+		config.agentSessionId !== undefined &&
+		config.agentSessionId !== argumentSessionId
+	) {
+		throw new Error('Prompt-file resume identity does not match its launch arguments.');
+	}
+	const agentSessionId = config.agentSessionId ?? argumentSessionId;
+	const isResume =
+		!!config.isResume ||
+		!!agentSessionId ||
+		(!!config.agent.promptFile && argsResumeSession(config.args));
+	if (config.agent.promptFile && isResume && !agentSessionId) {
+		throw new Error('Prompt-file resume requires an explicit provider session identity.');
+	}
+	// Apply the canonical system placement once to the first text block; every
+	// other block keeps its order and bytes. Image-only turns can gain a system
+	// text block, but malformed/empty blocks still reach canonical validation.
+	const textIndex = Array.isArray(promptBlocks)
+		? promptBlocks.findIndex((block) => block?.type === 'text' && typeof block.text === 'string')
+		: -1;
+	const textBlock = promptBlocks?.[textIndex];
 
 	// System prompt first, so every later step (maestro-p rewrite, SSH wrap,
 	// Windows stdin) sees the final args and prompt.
 	const delivered = await applySystemPromptDelivery({
 		args: config.args,
-		prompt: config.prompt,
+		prompt:
+			promptBlocks === undefined
+				? config.prompt
+				: textBlock?.type === 'text'
+					? textBlock.text
+					: undefined,
 		systemPrompt: config.appendSystemPrompt,
 		supportsAppendSystemPrompt: !!config.agent.capabilities?.supportsAppendSystemPrompt,
-		isResume: !!config.isResume,
+		isResume,
 		isSshSession: !!config.sshRemoteConfig?.enabled,
 		sessionId: config.sessionId,
 		agentId: config.agentId,
 		logContext: '[GroupChat:Spawn]',
+	}).catch((error: unknown) => {
+		if (config.agent.promptFile || promptBlocks !== undefined) {
+			throw new Error('Prompt-file system preparation unavailable.');
+		}
+		throw error;
 	});
 	// Where the agent's model runs, applied before anything below reads the
 	// arguments or the env, so the local, maestro-p and SSH paths all carry it:
-	// its Run on target first, and its Local Models gateway only when it has
-	// none (a Run on target takes the gateway's place, since the gateway routes
+	// its model source first, and its Local Models gateway only when it has
+	// none (a model source takes the gateway's place, since the gateway routes
 	// to the provider). Either one that cannot be used (a source that is down, a
 	// loopback address for a remote host, a proxy that will not start) refuses
 	// the turn by name rather than running it somewhere the user did not choose.
@@ -175,6 +263,7 @@ export async function spawnGroupChatAgent(
 			const gateway = await applyAgentGatewayToSpawn({
 				agentId: config.maestroAgentId,
 				toolType: agentId,
+				agent,
 				args,
 				customEnvVars,
 				remote,
@@ -184,6 +273,14 @@ export async function spawnGroupChatAgent(
 			customEnvVars = gateway.customEnvVars;
 		}
 	}
+	if (Array.isArray(promptBlocks) && promptBlocks.length > 0 && delivered.prompt !== undefined) {
+		promptBlocks =
+			textIndex >= 0
+				? promptBlocks.map((block, index) =>
+						index === textIndex ? { type: 'text', text: delivered.prompt! } : block
+					)
+				: [{ type: 'text', text: delivered.prompt }, ...promptBlocks];
+	}
 
 	const prepared = await prepareGroupChatSpawn(
 		{
@@ -191,9 +288,14 @@ export async function spawnGroupChatAgent(
 			providerId: config.agentId,
 			agent: config.agent,
 			command: config.command,
+			remoteCommand: config.remoteCommand,
 			args,
 			cwd: config.cwd,
-			prompt: delivered.prompt,
+			prompt: promptBlocks === undefined ? delivered.prompt : undefined,
+			promptBlocks,
+			embeddedImageSupport: config.embeddedImageSupport,
+			hasImages: config.hasImages,
+			promptFileDestination: config.promptFileDestination,
 			customEnvVars,
 			agentConfigValues: config.agentConfigValues,
 			sshRemoteConfig: config.sshRemoteConfig,
@@ -206,7 +308,8 @@ export async function spawnGroupChatAgent(
 			readOnlyMode: config.readOnlyMode,
 			debugLabel: config.debugLabel,
 			maxWaitSeconds: config.maxWaitSeconds,
-			acceptWorkspaceTrust: config.acceptWorkspaceTrust,
+			isResume,
+			nativeTurn: config.nativeTurn,
 		},
 		{
 			sshStore: sshStore ?? null,
@@ -215,26 +318,103 @@ export async function spawnGroupChatAgent(
 			windowsSpawnConfig: getWindowsSpawnConfig,
 			beginTurn: beginGroupChatTurn,
 			steeringSocketPath: steeringSocketPathFor,
+			nativeControl: true,
+			remoteSteering: { canSteer: getRemoteMaestroPCanSteer, socketFor: remoteSteeringSocketFor },
 		}
-	);
-
-	return processManager.spawn({
-		sessionId: prepared.processId,
-		toolType: prepared.providerId,
-		cwd: prepared.cwd,
-		command: prepared.command,
-		args: prepared.args,
-		readOnlyMode: prepared.readOnlyMode,
-		prompt: prepared.prompt,
-		contextWindow: prepared.contextWindow,
-		customEnvVars: prepared.customEnvVars,
-		promptArgs: prepared.promptArgs,
-		noPromptSeparator: prepared.noPromptSeparator,
-		shell: prepared.shell,
-		runInShell: prepared.runInShell,
-		sendPromptViaStdin: prepared.sendPromptViaStdin,
-		sendPromptViaStdinRaw: prepared.sendPromptViaStdinRaw,
-		sshStdinScript: prepared.sshStdinScript,
-		sshRemoteCommand: prepared.sshRemoteCommand,
+	).catch((error: unknown) => {
+		if (config.agent.promptFile || promptBlocks !== undefined) {
+			throw new Error('Prompt-file group chat preparation unavailable.');
+		}
+		throw error;
 	});
+
+	const promptArtifact = prepared.promptDelivery?.artifact;
+	if (
+		promptArtifact?.owner === 'remote' &&
+		(!config.sshRemoteConfig?.enabled ||
+			promptArtifact.sshRemoteId !== config.sshRemoteConfig.remoteId ||
+			prepared.promptArtifactPath !== promptArtifact.path)
+	) {
+		throw new Error('Prompt-file delivery does not match its host plan.');
+	}
+	const spawnConfig: ProcessConfig & Pick<Parameters<IProcessManager['spawn']>[0], 'readOnlyMode'> =
+		{
+			sessionId: prepared.processId,
+			toolType: prepared.providerId,
+			cwd: prepared.cwd,
+			command: prepared.command,
+			args: prepared.args,
+			readOnlyMode: prepared.readOnlyMode,
+			prompt: promptArtifact ? undefined : prepared.prompt,
+			...(promptArtifact ? { promptArtifact } : {}),
+			...(promptArtifact?.owner === 'remote' ? { sshRemoteId: promptArtifact.sshRemoteId } : {}),
+			...(agentSessionId ? { agentSessionId } : {}),
+			contextWindow: prepared.contextWindow,
+			customEnvVars: prepared.customEnvVars,
+			promptArgs: prepared.promptArgs,
+			noPromptSeparator: prepared.noPromptSeparator,
+			shell: prepared.shell,
+			runInShell: prepared.runInShell,
+			sendPromptViaStdin: promptArtifact ? false : prepared.sendPromptViaStdin,
+			sendPromptViaStdinRaw: promptArtifact ? false : prepared.sendPromptViaStdinRaw,
+			sshStdinScript: prepared.sshStdinScript,
+			sshRemoteCommand: prepared.sshRemoteCommand,
+			...steerableTransport(prepared, config, delivered.delivery),
+		};
+	// A Codex turn on an SSH remote steers through `codex app-server` there, launched beside
+	// the exec wrapper exactly as a tab's SSH turn is (the wrapper stays as the fallback).
+	if (prepared.remoteTurn && wantsCodexAppServer(spawnConfig)) {
+		const { remote, remoteCommand, args, cwd, env, prompt } = prepared.remoteTurn;
+		const launch = await buildCodexAppServerSshLaunch(remote, {
+			remoteCommand,
+			execArgs: args,
+			cwd,
+			env,
+			prompt,
+		});
+		if (launch) spawnConfig.codexAppServerSsh = launch;
+	}
+	// Codex: name the reason when app-server cannot carry the turn, so a steer says why.
+	if (spawnConfig.toolType === 'codex' && !spawnConfig.steeringUnavailable) {
+		const invocation = wantsCodexAppServer(spawnConfig)
+			? parseCodexAppServerInvocation(spawnConfig)
+			: ({ ok: false, reason: 'this turn runs on codex exec' } as const);
+		if (!invocation.ok) {
+			spawnConfig.steeringUnavailable = `Codex app-server cannot carry this turn (${invocation.reason}), so it runs on codex exec, which takes no steer`;
+		}
+	}
+	config.beforeSpawn?.();
+	return processManager.spawn(spawnConfig);
+}
+
+/**
+ * The transport fields that make a prepared turn steerable: the native control adapter (with
+ * the system prompt it applies itself, since it ignores the `--append-system-prompt` arg), the
+ * remote maestro-p relay, and why there is none when the plan knows.
+ */
+function steerableTransport(
+	prepared: Awaited<ReturnType<typeof prepareGroupChatSpawn>>,
+	config: SpawnGroupChatAgentConfig,
+	delivery: string | undefined
+): Partial<ProcessConfig> {
+	const { native } = prepared;
+	return {
+		...(native
+			? {
+					harnessControlMode: 'native' as const,
+					permissionMode: native.permissionMode,
+					...(native.modelId ? { modelId: native.modelId } : {}),
+					...(native.effort ? { effort: native.effort } : {}),
+					...(native.nativeRpcProtocol
+						? { nativeRpcProtocol: native.nativeRpcProtocol, nativeRpcArgs: native.nativeRpcArgs }
+						: {}),
+					// Placed as an arg (flag or Windows temp file): the adapter needs it handed over.
+					...(config.appendSystemPrompt && (delivery === 'cli-arg' || delivery === 'file')
+						? { appendSystemPrompt: config.appendSystemPrompt }
+						: {}),
+				}
+			: {}),
+		...(prepared.remoteSteering ? { remoteSteering: prepared.remoteSteering } : {}),
+		...(prepared.steeringUnavailable ? { steeringUnavailable: prepared.steeringUnavailable } : {}),
+	};
 }

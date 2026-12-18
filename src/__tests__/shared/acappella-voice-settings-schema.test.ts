@@ -16,6 +16,8 @@ import {
 	isSensitiveVoiceSetting,
 	isVoiceSettingPath,
 	readAgentWakePhrases,
+	liveDefaultVoiceAgentId,
+	readDefaultVoiceAgentId,
 	redactVoiceSettings,
 	storableVoiceProviderIds,
 	voiceSettingDefault,
@@ -37,6 +39,19 @@ import {
 import { DEFAULT_STUN_URLS } from '../../shared/acappella/webrtc-host';
 
 describe('voiceSettingProblem', () => {
+	it.each(['local', 'cloud', 'custom'])(
+		'accepts the %s voice setup preset in saved settings',
+		(setupMode) => {
+			expect(voiceSettingProblem('setupMode', setupMode)).toBeNull();
+			expect(voiceSettingProblem('', { setupMode, pipeline: 'cascade' })).toBeNull();
+		}
+	);
+
+	it('rejects an unknown voice setup preset and leaves legacy defaults inferred', () => {
+		expect(voiceSettingProblem('setupMode', 'automatic')).toContain('one of');
+		expect(voiceSettingDefault('setupMode')).toBeUndefined();
+	});
+
 	it('validates the VoiceStudio source for CLI field, section and whole-blob writes', () => {
 		expect(
 			voiceSettingProblem('voiceStudio', {
@@ -62,6 +77,20 @@ describe('voiceSettingProblem', () => {
 		expect(voiceSettingProblem('ui.hudPosition', { top: 10, left: 20 })).toBeNull();
 		expect(voiceSettingProblem('ui.hudPosition', null)).toBeNull();
 		expect(voiceSettingProblem('ice.stunUrls', [])).toBeNull();
+	});
+
+	it('takes the caption options a script sets, and refuses what the panel cannot show', () => {
+		expect(voiceSettingProblem('ui.defaultMode', 'conductor')).toBeNull();
+		expect(voiceSettingProblem('ui.defaultMode', 'group-chat')).not.toBeNull();
+		expect(voiceSettingProblem('ui.captionsEnabled', false)).toBeNull();
+		expect(voiceSettingProblem('ui.captionsPosition', 'top')).toBeNull();
+		expect(voiceSettingProblem('ui.captionsPosition', 'left')).not.toBeNull();
+		expect(voiceSettingProblem('ui.captionsSize', 'huge')).toBeNull();
+		expect(voiceSettingProblem('ui.captionsFont', 'serif')).toBeNull();
+		expect(voiceSettingProblem('ui.captionsFont', 'comic')).not.toBeNull();
+		expect(voiceSettingProblem('ui.captionsOpacity', 0)).toBeNull();
+		expect(voiceSettingProblem('ui.captionsOpacity', 1)).toBeNull();
+		expect(voiceSettingProblem('ui.captionsOpacity', 1.2)).not.toBeNull();
 	});
 
 	it('refuses a number outside the bounds the panel has, and names them', () => {
@@ -199,9 +228,12 @@ describe('redactVoiceSettings', () => {
 		ice: { turn: { enabled: true, url: 'turn:relay.test:3478', credential: 'hunter2' } },
 	};
 
-	it('marks the TURN credential as the one secret', () => {
+	it('marks ice.turn.credential as sensitive for legacy redaction while keeping it out of settable fields', () => {
 		expect(isSensitiveVoiceSetting('ice.turn.credential')).toBe(true);
-		expect(VOICE_SETTING_PATHS.filter(isSensitiveVoiceSetting)).toEqual(['ice.turn.credential']);
+		expect(VOICE_SETTING_PATHS).not.toContain('ice.turn.credential');
+		expect(voiceSettingProblem('ice.turn.credential', 'hunter2')).toContain(
+			'voice devices turn-credential set'
+		);
 	});
 
 	it('masks the secret in a read of the blob or of a section around it', () => {
@@ -217,8 +249,9 @@ describe('redactVoiceSettings', () => {
 		});
 	});
 
-	it('returns the secret for a read of its own path, which is asking for it', () => {
-		expect(redactVoiceSettings('ice.turn.credential', 'hunter2')).toBe('hunter2');
+	it('masks the secret even on a direct read of its own path, while keeping empty visible', () => {
+		expect(redactVoiceSettings('ice.turn.credential', 'hunter2')).toBe(VOICE_SETTING_MASK);
+		expect(redactVoiceSettings('ice.turn.credential', '')).toBe('');
 	});
 
 	it('leaves an empty secret visible as empty, and does not edit what it was given', () => {
@@ -261,5 +294,25 @@ describe('withAgentWakePhrase', () => {
 			])
 		).toEqual([{ agentSessionId: 'a1', phrase: 'hey scout' }]);
 		expect(readAgentWakePhrases(undefined)).toEqual([]);
+	});
+});
+
+describe('default voice agent', () => {
+	it('reads a stored id, trimmed, and anything blank or malformed as unset', () => {
+		expect(readDefaultVoiceAgentId(' agent-1 ')).toBe('agent-1');
+		expect(readDefaultVoiceAgentId('   ')).toBeNull();
+		expect(readDefaultVoiceAgentId(42)).toBeNull();
+		expect(readDefaultVoiceAgentId(undefined)).toBeNull();
+	});
+
+	it('is the default only while that agent is running', () => {
+		const roster = [{ sessionId: 'agent-1' }, { sessionId: 'agent-2' }];
+		expect(liveDefaultVoiceAgentId('agent-2', roster)).toBe('agent-2');
+		expect(liveDefaultVoiceAgentId('agent-gone', roster)).toBeNull();
+		expect(liveDefaultVoiceAgentId(null, roster)).toBeNull();
+	});
+
+	it('is a stored string field with no default', () => {
+		expect(voiceSettingProblem('controls.defaultAgentSessionId', 'agent-1')).toBeNull();
 	});
 });

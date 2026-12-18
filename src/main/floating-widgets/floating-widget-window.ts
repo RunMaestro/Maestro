@@ -6,8 +6,10 @@
  *
  * Built like Quick Chat's window (src/main/quick-chat/quick-chat-window.ts):
  * created lazily, then only hidden, never closed, except by `close()` (feature
- * switched off, app quit). On macOS it is a `panel`, so it floats over
- * full-screen apps and shows without activating Maestro. Unlike Quick Chat it
+ * switched off, app quit). On macOS it is a `panel`, so it shows without
+ * activating Maestro. It follows the user across ordinary desktops and enters
+ * a full-screen app's space only when shown there (see
+ * src/main/utils/summoned-spaces.ts). Unlike Quick Chat it
  * never takes focus: it appears with `showInactive()` while the user types
  * somewhere else.
  *
@@ -16,15 +18,19 @@
  */
 
 import { BrowserWindow, screen } from 'electron';
-import type {
-	FloatingWidgetBounds,
-	FloatingWidgetId,
-	FloatingWidgetSize,
-	FloatingWidgetSpec,
+import {
+	NO_FLOATING_WIDGET_OVERFLOW,
+	planFloatingWidgetOverflow,
+	type FloatingWidgetBounds,
+	type FloatingWidgetId,
+	type FloatingWidgetOverflow,
+	type FloatingWidgetSize,
+	type FloatingWidgetSpec,
 } from '../../shared/floatingWidgets';
 import { isMacOS } from '../../shared/platformDetection';
 import { debounce } from '../utils/debounce';
 import { logger } from '../utils/logger';
+import { followSpacesWhenSummoned, type SummonedSpaces } from '../utils/summoned-spaces';
 import type { WindowRegistry } from '../window-registry';
 import { WINDOW_STATE_SAVE_DEBOUNCE_MS } from '../window-state-persistence';
 import {
@@ -70,7 +76,7 @@ export interface FloatingWidgetController {
 	ensureCreated(): BrowserWindow | null;
 	/** The live window, or null when it has not been created (or was closed). */
 	getWindow(): BrowserWindow | null;
-	/** The live window's bounds, or null when there is no window. */
+	/** The live window's bounds, without any overflow, or null when there is no window. */
 	getBounds(): Electron.Rectangle | null;
 	/**
 	 * Move or resize the window the way a drag would, and remember it. Fields
@@ -79,6 +85,24 @@ export interface FloatingWidgetController {
 	 * window's bounds afterwards, or null when there is no window.
 	 */
 	setBounds(partial: FloatingWidgetBounds): Electron.Rectangle | null;
+	/**
+	 * Raise the window's minimum width past the spec's while the widget's content
+	 * needs more (the media player's transport row, which gains buttons with the
+	 * queue and the file). The OS window then refuses a narrower drag, `setBounds`
+	 * clamps to it, and a window already narrower is widened, kept inside its
+	 * work area. A width at or below the spec minimum (or not a usable number)
+	 * puts the spec minimum back. Not saved; dropped when the window closes.
+	 * Returns the window's bounds afterwards, or null when there is no window.
+	 */
+	setMinWidth(width: number): Electron.Rectangle | null;
+	/**
+	 * Borrow room past the card for content taller than it (see
+	 * `FloatingWidgetOverflow`). `need` is how far each side would have to grow;
+	 * the window grows on one side only, within the work area, and resolves with
+	 * what it granted. A zero need gives the room back. Never saved; dropped on
+	 * hide and on reload.
+	 */
+	setOverflow(need: FloatingWidgetOverflow): FloatingWidgetOverflow;
 	/** Whether the widget's renderer has mounted and subscribed (see the relay). */
 	isReady(): boolean;
 	/** Called by the relay when the window's renderer says it is ready. */
@@ -103,6 +127,8 @@ export function createFloatingWidgetWindow(
 ): FloatingWidgetController {
 	const minSize = spec.minSize;
 	let win: BrowserWindow | null = null;
+	/** Which spaces the live window appears in (see followSpacesWhenSummoned). */
+	let spaces: SummonedSpaces | null = null;
 	let registryId: string | null = null;
 	/** The remembered size and spot, loaded once from the bounds store. */
 	let saved: FloatingWidgetBounds | null = null;
@@ -112,10 +138,48 @@ export function createFloatingWidgetWindow(
 	let revealPending = false;
 	let ready = false;
 	let flushPendingSave: (() => void) | null = null;
+	/** Room currently borrowed past the card. Everything saved or reported excludes it. */
+	let overflow: FloatingWidgetOverflow = NO_FLOATING_WIDGET_OVERFLOW;
+	/** Width the widget's content asked for past the spec minimum (see `setMinWidth`). 0 means none. */
+	let contentMinWidth = 0;
+
+	/** The narrowest the window may be right now. */
+	const minWidthNow = () => Math.max(minSize.width, contentMinWidth);
 
 	const enabled = () => deps.isEnabled?.() ?? true;
 
 	const live = (): BrowserWindow | null => (win && !win.isDestroyed() ? win : null);
+
+	/** The card's rect inside the window's real one. */
+	function withoutOverflow(b: Electron.Rectangle): Electron.Rectangle {
+		return {
+			x: b.x,
+			y: b.y + overflow.above,
+			width: b.width,
+			height: b.height - overflow.above - overflow.below,
+		};
+	}
+
+	/** The window's real rect around a card rect. */
+	function withOverflow(b: Electron.Rectangle): Electron.Rectangle {
+		return {
+			x: b.x,
+			y: b.y - overflow.above,
+			width: b.width,
+			height: b.height + overflow.above + overflow.below,
+		};
+	}
+
+	/**
+	 * Give the borrowed room back. The card is put back exactly where the user
+	 * sees it now, so a drag made while a list was open is kept.
+	 */
+	function dropOverflow(target: BrowserWindow | null): void {
+		if (overflow.above === 0 && overflow.below === 0) return;
+		const card = target ? withoutOverflow(target.getBounds()) : null;
+		overflow = NO_FLOATING_WIDGET_OVERFLOW;
+		if (card && target && !target.isDestroyed()) target.setBounds(card);
+	}
 
 	function loadSaved(): FloatingWidgetBounds {
 		if (!saved) saved = sanitizeSavedBounds(deps.boundsStore.get());
@@ -126,7 +190,7 @@ export function createFloatingWidgetWindow(
 	function sizeNow(): FloatingWidgetSize {
 		const s = loadSaved();
 		return {
-			width: Math.max(minSize.width, Math.round(s.width ?? spec.defaultSize.width)),
+			width: Math.max(minWidthNow(), Math.round(s.width ?? spec.defaultSize.width)),
 			height: Math.max(minSize.height, Math.round(s.height ?? spec.defaultSize.height)),
 		};
 	}
@@ -169,7 +233,9 @@ export function createFloatingWidgetWindow(
 	function reveal(target: BrowserWindow): void {
 		revealPending = false;
 		if (target.isDestroyed()) return;
-		target.showInactive();
+		// Shown over a full-screen app, the widget appears in that app's space.
+		if (target === win && spaces) spaces.summon(() => target.showInactive());
+		else target.showInactive();
 	}
 
 	function create(): BrowserWindow {
@@ -189,7 +255,7 @@ export function createFloatingWidgetWindow(
 			fullscreenable: false,
 			skipTaskbar: true,
 			show: false,
-			minWidth: minSize.width,
+			minWidth: minWidthNow(),
 			minHeight: minSize.height,
 			webPreferences: {
 				preload: deps.preloadPath,
@@ -208,7 +274,7 @@ export function createFloatingWidgetWindow(
 		});
 
 		created.setAlwaysOnTop(true, 'floating');
-		created.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+		spaces = followSpacesWhenSummoned(created);
 
 		const url = withWidgetParam(
 			deps.isDevelopment ? deps.devServerUrl : deps.rendererProductionUrl,
@@ -233,11 +299,14 @@ export function createFloatingWidgetWindow(
 
 		// A reload or a crashed renderer has to mount and subscribe again before
 		// it can take commands.
+		// Overflow belongs to the page that asked for it, so a reload gives it back.
 		created.webContents.on('did-start-loading', () => {
 			ready = false;
+			dropOverflow(created);
 		});
 		created.webContents.on('render-process-gone', () => {
 			ready = false;
+			dropOverflow(created);
 		});
 
 		// Once the window starts closing, its moves and resizes are teardown, not
@@ -248,11 +317,14 @@ export function createFloatingWidgetWindow(
 		const persist = debounce(recordBounds, WINDOW_STATE_SAVE_DEBOUNCE_MS);
 		const capture = () => {
 			if (closing || created.isDestroyed()) return;
-			persist(created.getBounds());
+			persist(withoutOverflow(created.getBounds()));
 		};
 		created.on('move', capture);
 		created.on('resize', capture);
-		created.on('hide', () => persist.flush());
+		created.on('hide', () => {
+			dropOverflow(created);
+			persist.flush();
+		});
 		created.on('close', () => {
 			closing = true;
 			persist.flush();
@@ -267,10 +339,13 @@ export function createFloatingWidgetWindow(
 				registryId = null;
 			}
 			win = null;
+			spaces = null;
 			flushPendingSave = null;
 			painted = false;
 			revealPending = false;
 			ready = false;
+			overflow = NO_FLOATING_WIDGET_OVERFLOW;
+			contentMinWidth = 0;
 			// The next window reloads the store, so a spot the user chose survives a
 			// close (feature toggled off and on) the same way it survives a restart.
 			saved = null;
@@ -322,7 +397,7 @@ export function createFloatingWidgetWindow(
 		const next: FloatingWidgetBounds = { ...loadSaved() };
 		const width = positiveNumber(partial?.width);
 		const height = positiveNumber(partial?.height);
-		if (width !== undefined) next.width = Math.max(minSize.width, Math.round(width));
+		if (width !== undefined) next.width = Math.max(minWidthNow(), Math.round(width));
 		if (height !== undefined) next.height = Math.max(minSize.height, Math.round(height));
 		const x = finiteNumber(partial?.x);
 		const y = finiteNumber(partial?.y);
@@ -335,15 +410,47 @@ export function createFloatingWidgetWindow(
 		// A resize of a window never placed keeps it where it is, rather than
 		// jumping to the default corner.
 		if (target && (next.x === undefined || next.y === undefined)) {
-			const current = target.getBounds();
+			const current = withoutOverflow(target.getBounds());
 			next.x = current.x;
 			next.y = current.y;
 		}
 		saved = next;
 		deps.boundsStore.set(next);
 		if (!target) return null;
-		target.setBounds(openingBounds());
-		return target.getBounds();
+		target.setBounds(withOverflow(openingBounds()));
+		return withoutOverflow(target.getBounds());
+	}
+
+	function setMinWidth(width: number): Electron.Rectangle | null {
+		const asked = positiveNumber(width);
+		contentMinWidth = asked === undefined ? 0 : Math.ceil(asked);
+		const target = live();
+		if (!target) return null;
+		const min = minWidthNow();
+		target.setMinimumSize(min, minSize.height);
+		const card = withoutOverflow(target.getBounds());
+		if (card.width >= min) return card;
+		// Grow toward the left when the right edge would leave the work area: the
+		// player opens in the bottom-right corner, flush against that edge.
+		const area = screen.getDisplayMatching(card).workArea;
+		const x = Math.max(area.x, Math.min(card.x, area.x + area.width - min));
+		return setBounds({ x, y: card.y, width: min });
+	}
+
+	function setOverflow(need: FloatingWidgetOverflow): FloatingWidgetOverflow {
+		const target = live();
+		if (!target) return NO_FLOATING_WIDGET_OVERFLOW;
+		const card = withoutOverflow(target.getBounds());
+		const area = screen.getDisplayMatching(card).workArea;
+		const granted = planFloatingWidgetOverflow(need, {
+			above: card.y - area.y,
+			below: area.y + area.height - (card.y + card.height),
+		});
+		if (granted.above === overflow.above && granted.below === overflow.below) return granted;
+		// Set before the resize: the move and resize events it fires read it.
+		overflow = granted;
+		target.setBounds(withOverflow(card));
+		return granted;
 	}
 
 	return {
@@ -354,8 +461,13 @@ export function createFloatingWidgetWindow(
 		isVisible,
 		ensureCreated,
 		getWindow: live,
-		getBounds: () => live()?.getBounds() ?? null,
+		getBounds: () => {
+			const target = live();
+			return target ? withoutOverflow(target.getBounds()) : null;
+		},
 		setBounds,
+		setMinWidth,
+		setOverflow,
 		isReady: () => !!live() && ready,
 		markReady: () => {
 			if (live()) ready = true;

@@ -12,9 +12,28 @@ import path from 'path';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
 import type { AutoRunState } from '../../types';
-import { LOG_CONTEXT } from './shared';
+import { invokeCallbackReply, LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
+import { isTaskSelectionMode, type TaskSelectionMode } from '../../../../shared/types';
+import { parseRunOnTarget, type RunOnTarget } from '../../../../shared/local-models/run-on';
+
+/**
+ * A run's own model source (CLI `--model-source`), read as data. `undefined` when the
+ * message names none; `null` after an error was sent, because a malformed
+ * target is refused, never launched on the provider in its place.
+ */
+function readRunOnField(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): RunOnTarget | undefined | null {
+	if (message.runOn === undefined) return undefined;
+	const parsed = parseRunOnTarget(message.runOn);
+	if (parsed.ok) return parsed.target;
+	ctx.sendError(client, `runOn: ${parsed.error}`);
+	return null;
+}
 
 /**
  * Validate that a filename is safe for Auto Run read/save operations.
@@ -53,24 +72,17 @@ export function handleRefreshAutoRunDocs(
 		return;
 	}
 
-	if (!ctx.callbacks.refreshAutoRunDocs) {
-		ctx.sendError(client, 'Auto-run docs refresh not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.refreshAutoRunDocs(sessionId, readBackgroundField(message))
-		.then((success) => {
-			ctx.send(client, {
-				type: 'refresh_auto_run_docs_result',
-				success,
-				sessionId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to refresh auto-run docs: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'refreshAutoRunDocs',
+		notConfigured: 'Auto-run docs refresh not configured',
+		replyType: 'refresh_auto_run_docs_result',
+		invoke: (cb) => cb(sessionId, readBackgroundField(message)),
+		formatReply: (success) => ({ success, sessionId }),
+		errorPrefix: 'Failed to refresh auto-run docs',
+	});
 }
 
 /**
@@ -165,6 +177,23 @@ export function handleConfigureAutoRun(
 		ctx.sendError(client, 'ignoreModelHints must be a boolean');
 		return;
 	}
+	const runOn = readRunOnField(ctx, client, message);
+	if (runOn === null) return;
+	if (message.taskSelectionMode !== undefined && !isTaskSelectionMode(message.taskSelectionMode)) {
+		ctx.sendError(client, 'taskSelectionMode must be "task" or "document"');
+		return;
+	}
+	if (message.autoResumeOnError !== undefined && typeof message.autoResumeOnError !== 'boolean') {
+		ctx.sendError(client, 'autoResumeOnError must be a boolean');
+		return;
+	}
+	for (const field of ['autoResumeAfterMin', 'maxAutoResumes'] as const) {
+		const value = message[field];
+		if (value !== undefined && !(Number.isInteger(value) && (value as number) >= 1)) {
+			ctx.sendError(client, `${field} must be a whole number of 1 or more`);
+			return;
+		}
+	}
 
 	// Validate optional worktree config - desktop app uses this to create a
 	// git worktree, checkout the branch, and optionally open a PR on completion.
@@ -227,25 +256,31 @@ export function handleConfigureAutoRun(
 		launch: message.launch as boolean | undefined,
 		model: message.model as string | undefined,
 		effort: message.effort as string | undefined,
+		runOn,
 		ignoreModelHints: message.ignoreModelHints === true || undefined,
+		taskSelectionMode: message.taskSelectionMode as TaskSelectionMode | undefined,
+		autoResumeOnError: message.autoResumeOnError as boolean | undefined,
+		autoResumeAfterMin: message.autoResumeAfterMin as number | undefined,
+		maxAutoResumes: message.maxAutoResumes as number | undefined,
 		worktree,
 	};
 
-	ctx.callbacks
-		.configureAutoRun(sessionId, config)
-		.then((result) => {
-			ctx.send(client, {
-				type: 'configure_auto_run_result',
-				success: result.success,
-				playbookId: result.playbookId,
-				error: result.error,
-				sessionId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to configure auto-run: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'configureAutoRun',
+		notConfigured: 'Auto-run configuration not configured',
+		replyType: 'configure_auto_run_result',
+		invoke: (cb) => cb(sessionId, config),
+		formatReply: (result) => ({
+			success: result.success,
+			playbookId: result.playbookId,
+			error: result.error,
+			sessionId,
+		}),
+		errorPrefix: 'Failed to configure auto-run',
+	});
 }
 
 /**
@@ -313,6 +348,9 @@ export function handleLaunchGoalRun(
 		return;
 	}
 
+	const runOn = readRunOnField(ctx, client, message);
+	if (runOn === null) return;
+
 	if (!ctx.callbacks.launchGoalRun) {
 		ctx.sendError(client, 'Goal run launch not configured');
 		return;
@@ -325,6 +363,7 @@ export function handleLaunchGoalRun(
 			maxIterations,
 			model: message.model as string | undefined,
 			effort: message.effort as string | undefined,
+			runOn,
 		})
 		.then((result) => {
 			ctx.send(client, {
@@ -426,24 +465,17 @@ export function handleGetAutoRunDocs(
 		return;
 	}
 
-	if (!ctx.callbacks.getAutoRunDocs) {
-		ctx.sendError(client, 'Auto-run docs listing not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.getAutoRunDocs(sessionId)
-		.then((documents) => {
-			ctx.send(client, {
-				type: 'auto_run_docs',
-				sessionId,
-				documents,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to get auto-run docs: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'getAutoRunDocs',
+		notConfigured: 'Auto-run docs listing not configured',
+		replyType: 'auto_run_docs',
+		invoke: (cb) => cb(sessionId),
+		formatReply: (documents) => ({ sessionId, documents }),
+		errorPrefix: 'Failed to get auto-run docs',
+	});
 }
 
 /**
@@ -508,25 +540,17 @@ export function handleGetAutoRunDocument(
 		return;
 	}
 
-	if (!ctx.callbacks.getAutoRunDocContent) {
-		ctx.sendError(client, 'Auto-run document reading not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.getAutoRunDocContent(sessionId, filename)
-		.then((content) => {
-			ctx.send(client, {
-				type: 'auto_run_document_content',
-				sessionId,
-				filename,
-				content,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to read auto-run document: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'getAutoRunDocContent',
+		notConfigured: 'Auto-run document reading not configured',
+		replyType: 'auto_run_document_content',
+		invoke: (cb) => cb(sessionId, filename),
+		formatReply: (content) => ({ sessionId, filename, content }),
+		errorPrefix: 'Failed to read auto-run document',
+	});
 }
 
 /**
@@ -549,12 +573,10 @@ export function handleSaveAutoRunDocument(
 		ctx.sendError(client, 'Missing sessionId or filename');
 		return;
 	}
-
 	if (typeof content !== 'string') {
 		ctx.sendError(client, 'Missing or invalid content');
 		return;
 	}
-
 	if (!isValidFilename(filename)) {
 		ctx.sendError(
 			client,
@@ -563,25 +585,17 @@ export function handleSaveAutoRunDocument(
 		return;
 	}
 
-	if (!ctx.callbacks.saveAutoRunDoc) {
-		ctx.sendError(client, 'Auto-run document saving not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.saveAutoRunDoc(sessionId, filename, content)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'save_auto_run_document_result',
-				success,
-				sessionId,
-				filename,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to save auto-run document: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'saveAutoRunDoc',
+		notConfigured: 'Auto-run document saving not configured',
+		replyType: 'save_auto_run_document_result',
+		invoke: (cb) => cb(sessionId, filename, content),
+		formatReply: (success) => ({ success, sessionId, filename }),
+		errorPrefix: 'Failed to save auto-run document',
+	});
 }
 
 /**
@@ -600,30 +614,22 @@ export function handleStopAutoRun(
 		return;
 	}
 
-	if (!ctx.callbacks.stopAutoRun) {
-		ctx.sendError(client, 'Auto-run stopping not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.stopAutoRun(sessionId)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'stop_auto_run_result',
-				success,
-				sessionId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to stop auto-run: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'stopAutoRun',
+		notConfigured: 'Auto-run stopping not configured',
+		replyType: 'stop_auto_run_result',
+		invoke: (cb) => cb(sessionId),
+		formatReply: (success) => ({ success, sessionId }),
+		errorPrefix: 'Failed to stop auto-run',
+	});
 }
 
 /**
  * Handle reset_auto_run_doc_tasks message - revert all completed `[x]`
- * checkboxes back to `[ ]` for a single document. Mirrors the desktop's
- * "Reset Tasks" action so a playbook can be re-run from scratch.
+ * checkboxes back to `[ ]` for a single document.
  */
 export function handleResetAutoRunDocTasks(
 	ctx: MessageHandlerContext,
@@ -641,160 +647,93 @@ export function handleResetAutoRunDocTasks(
 		ctx.sendError(client, 'Missing sessionId or filename');
 		return;
 	}
-
-	// Allow relative subdirectory paths (forward slashes) but reject traversal and
-	// absolute paths (POSIX `/foo.md` and Windows `C:/foo.md` / `C:\foo.md`) so the
-	// target always resolves under the Auto Run root.
-	if (
-		typeof filename !== 'string' ||
-		filename.length === 0 ||
-		filename.includes('..') ||
-		filename.includes('\\') ||
-		filename.startsWith('/') ||
-		/^[A-Za-z]:[\\/]/.test(filename)
-	) {
+	if (!isValidFilename(filename)) {
 		ctx.sendError(client, 'Invalid filename');
 		return;
 	}
 
-	if (!ctx.callbacks.resetAutoRunDocTasks) {
-		ctx.sendError(client, 'Auto-run task reset not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.resetAutoRunDocTasks(sessionId, filename)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'reset_auto_run_doc_tasks_result',
-				success,
-				sessionId,
-				filename,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.reportHandlerError(
-				client,
-				error,
-				'reset_auto_run_doc_tasks',
-				{ sessionId, filename, requestId: message.requestId },
-				'Failed to reset auto-run doc tasks'
-			);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'resetAutoRunDocTasks',
+		notConfigured: 'Auto-run task reset not configured',
+		replyType: 'reset_auto_run_doc_tasks_result',
+		invoke: (cb) => cb(sessionId, filename),
+		formatReply: (success) => ({ success, sessionId, filename }),
+		errorMode: 'report',
+		handlerName: 'reset_auto_run_doc_tasks',
+		errorExtra: { sessionId, filename, requestId: message.requestId },
+		errorPrefix: 'Failed to reset auto-run doc tasks',
+	});
 }
 
-/**
- * Handle resume_auto_run_error message - clear the error pause and continue.
- */
-export function handleResumeAutoRunError(
-	ctx: MessageHandlerContext,
-	client: WebClient,
-	message: WebClientMessage
-): void {
-	const sessionId = message.sessionId as string;
-	if (!sessionId) {
-		ctx.sendError(client, 'Missing sessionId');
-		return;
-	}
-	if (!ctx.callbacks.resumeAutoRunError) {
-		ctx.sendError(client, 'Auto-run resume not configured');
-		return;
-	}
-	ctx.callbacks
-		.resumeAutoRunError(sessionId)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'resume_auto_run_error_result',
-				success,
-				sessionId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.reportHandlerError(
-				client,
-				error,
-				'resume_auto_run_error',
-				{ sessionId, requestId: message.requestId },
-				'Failed to resume auto-run'
-			);
+function handleSessionAutoRunErrorAction(
+	callbackKey: 'resumeAutoRunError' | 'skipAutoRunDocument' | 'abortAutoRunError',
+	notConfigured: string,
+	handlerName: string,
+	replyType: string,
+	errorPrefix: string
+): MessageHandlerFn {
+	return (ctx, client, message) => {
+		const sessionId = message.sessionId as string;
+		if (!sessionId) {
+			ctx.sendError(client, 'Missing sessionId');
+			return;
+		}
+		invokeCallbackReply({
+			ctx,
+			client,
+			message,
+			callbackKey,
+			notConfigured,
+			replyType,
+			invoke: (cb) => cb(sessionId),
+			formatReply: (success) => ({ success, sessionId }),
+			errorMode: 'report',
+			handlerName,
+			errorExtra: { sessionId, requestId: message.requestId },
+			errorPrefix,
 		});
+	};
 }
 
-/**
- * Handle skip_auto_run_document message - skip the failing document and
- * continue with the next one in the queue.
- */
-export function handleSkipAutoRunDocument(
-	ctx: MessageHandlerContext,
-	client: WebClient,
-	message: WebClientMessage
-): void {
-	const sessionId = message.sessionId as string;
-	if (!sessionId) {
-		ctx.sendError(client, 'Missing sessionId');
-		return;
-	}
-	if (!ctx.callbacks.skipAutoRunDocument) {
-		ctx.sendError(client, 'Auto-run skip not configured');
-		return;
-	}
-	ctx.callbacks
-		.skipAutoRunDocument(sessionId)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'skip_auto_run_document_result',
-				success,
-				sessionId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.reportHandlerError(
-				client,
-				error,
-				'skip_auto_run_document',
-				{ sessionId, requestId: message.requestId },
-				'Failed to skip auto-run document'
-			);
-		});
-}
+export const handleResumeAutoRunError = handleSessionAutoRunErrorAction(
+	'resumeAutoRunError',
+	'Auto-run resume not configured',
+	'resume_auto_run_error',
+	'resume_auto_run_error_result',
+	'Failed to resume auto-run'
+);
 
-/**
- * Handle abort_auto_run_error message - fully stop the run after an error.
- */
-export function handleAbortAutoRunError(
-	ctx: MessageHandlerContext,
-	client: WebClient,
-	message: WebClientMessage
-): void {
-	const sessionId = message.sessionId as string;
-	if (!sessionId) {
-		ctx.sendError(client, 'Missing sessionId');
-		return;
-	}
-	if (!ctx.callbacks.abortAutoRunError) {
-		ctx.sendError(client, 'Auto-run abort not configured');
-		return;
-	}
-	ctx.callbacks
-		.abortAutoRunError(sessionId)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'abort_auto_run_error_result',
-				success,
-				sessionId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.reportHandlerError(
-				client,
-				error,
-				'abort_auto_run_error',
-				{ sessionId, requestId: message.requestId },
-				'Failed to abort auto-run'
-			);
-		});
-}
+export const handleSkipAutoRunDocument = handleSessionAutoRunErrorAction(
+	'skipAutoRunDocument',
+	'Auto-run skip not configured',
+	'skip_auto_run_document',
+	'skip_auto_run_document_result',
+	'Failed to skip auto-run document'
+);
+
+export const handleAbortAutoRunError = handleSessionAutoRunErrorAction(
+	'abortAutoRunError',
+	'Auto-run abort not configured',
+	'abort_auto_run_error',
+	'abort_auto_run_error_result',
+	'Failed to abort auto-run'
+);
+
+export const AUTO_RUN_HANDLERS: Record<string, MessageHandlerFn> = {
+	refresh_auto_run_docs: handleRefreshAutoRunDocs,
+	configure_auto_run: handleConfigureAutoRun,
+	launch_goal_run: handleLaunchGoalRun,
+	set_auto_run_folder: handleSetAutoRunFolder,
+	get_auto_run_docs: handleGetAutoRunDocs,
+	get_auto_run_state: handleGetAutoRunState,
+	get_auto_run_document: handleGetAutoRunDocument,
+	save_auto_run_document: handleSaveAutoRunDocument,
+	stop_auto_run: handleStopAutoRun,
+	reset_auto_run_doc_tasks: handleResetAutoRunDocTasks,
+	resume_auto_run_error: handleResumeAutoRunError,
+	skip_auto_run_document: handleSkipAutoRunDocument,
+	abort_auto_run_error: handleAbortAutoRunError,
+};

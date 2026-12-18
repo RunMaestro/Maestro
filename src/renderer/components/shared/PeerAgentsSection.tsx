@@ -3,8 +3,8 @@
  * without the user typing an `@mention`.
  *
  * Shared by the create (NewInstanceModal), edit (EditAgentModal), and Wizard
- * surfaces so all three produce the same three session fields: `peerAgents`,
- * `groupPeerAccess` and `worktreePeerAccess`. It reads no store: the fleet and
+ * surfaces so all three produce the same session fields: `peerAgents` and the
+ * derived grants (`PEER_GRANT_FIELDS`), edited as one map. It reads no store: the fleet, the groups and
  * the id of the agent being edited come in as props, so a surface that edits a
  * seed and not a live agent (Group Settings) can mount it too.
  *
@@ -15,17 +15,20 @@
  *   - W = may DELEGATE to the peer: the work lands in the peer's live tab
  *     (`maestro-cli dispatch ... --notify-on-complete <me>`).
  *
- * There are three sources, drawn broadest first:
+ * The sources, drawn broadest first:
  *
- *   1. The group grant: every other agent in this agent's own group.
- *   2. The worktree grant: the worktree parent, the sibling worktrees and this
+ *   1. The all-agents grant: every other agent, including agents created later.
+ *   2. The group leads grant: the lead of every group (`src/shared/groupLead.ts`).
+ *   3. The sub-group leads grant: the leads of the groups nested in this one's.
+ *   4. The group grant: every other agent in this agent's own group.
+ *   5. The worktree grant: the worktree parent, the sibling worktrees and this
  *      agent's own worktree children.
- *   3. Explicit rows: one named agent each.
+ *   6. Explicit rows: one named agent each.
  *
- * An explicit row OVERRIDES what the two grants gave that agent. It does not
+ * An explicit row OVERRIDES what the grants gave that agent. It does not
  * add to them. So, unlike an Additional Directory, a row with NEITHER square
- * lit is not inert: it is an exclusion, and it removes that agent from a group
- * or worktree grant that would otherwise cover it. Nothing here may drop such a
+ * lit is not inert: it is an exclusion, and it removes that agent from a grant
+ * that would otherwise cover it. Nothing here may drop such a
  * row. A grant is different: a checked box with neither square lit grants
  * nothing, and the row says so.
  *
@@ -33,24 +36,34 @@
  * false }`. Absent is what the data model uses for "off".
  *
  * The precedence itself lives in `resolvePeerRoster` (`src/shared/peerAgents.ts`).
- * This component only edits the three stored sources.
+ * This component only edits the stored sources.
+ *
+ * On a Federation hosted agent each source carries its badge (`FederationFieldBadge`,
+ * which renders nothing elsewhere), and `rowNotice` says which rows the host
+ * cannot honor because they name an agent that is not on it.
  */
 
 import React, { useCallback, useMemo } from 'react';
-import { GitBranch, Plus, Trash2, Users } from 'lucide-react';
+import { Award, GitBranch, ListTree, Network, Plus, Trash2, Users } from 'lucide-react';
 
 import {
 	DEFAULT_PEER_ACCESS,
 	hasAnyPeerAccess,
 	PEER_ACCESS_CONTROLS,
 	PEER_GRANT_LABELS,
+	PEER_GRANT_SOURCE_OF_FIELD,
 	PEER_NOTE_PLACEHOLDER,
+	type PeerGrantAccessMap,
+	type PeerGrantField,
 } from '../../../shared/peerAgents';
+import { resolveGroupLeads, type PeerRosterGroup } from '../../../shared/groupLead';
 import { FormFieldLabel } from '../ui/FormFieldLabel';
 import { FormInput } from '../ui/FormInput';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { PermissionSquare } from './AdditionalDirectoriesSection';
 import { ThemedSelect, type ThemedSelectOption } from './ThemedSelect';
+import { FederationFieldBadge } from '../HostedAgentSettings/FederationFieldBadge';
+import type { FederationFieldId } from '../../../shared/maestro-lib/agents/lift-settings-sync';
 import type { PeerAccess, PeerAgent, Theme } from '../../types';
 
 /** What the section needs to know about one agent of the fleet. */
@@ -65,18 +78,23 @@ export interface PeerAgentsSectionProps {
 	/** Explicit rows. */
 	peers: PeerAgent[];
 	onChange: (peers: PeerAgent[]) => void;
-	/** Absent = checkbox off. */
-	groupAccess?: PeerAccess;
-	onGroupAccessChange: (access: PeerAccess | undefined) => void;
-	worktreeAccess?: PeerAccess;
-	onWorktreeAccessChange: (access: PeerAccess | undefined) => void;
-	/** Live fleet for the picker and for the "N agents in this group" hint. */
+	/** The derived grants. An absent field is that checkbox off. */
+	grants: PeerGrantAccessMap;
+	onGrantChange: (field: PeerGrantField, access: PeerAccess | undefined) => void;
+	/** Live fleet for the picker and for the "N agents" hints. */
 	availableAgents: PeerAgentOption[];
+	/** Live groups, for the lead counts of the two lead grants. */
+	groups?: readonly PeerRosterGroup[];
 	/** The agent being edited; excluded from the picker. Absent on create. */
 	selfSessionId?: string;
 	/** Drives whether the group checkbox is enabled and what its hint says. */
 	groupId?: string;
 	groupName?: string;
+	/**
+	 * A warning for one explicit row, shown under it, or undefined for none. A
+	 * hosted agent's editor names the rows its host cannot honor here.
+	 */
+	rowNotice?: (peer: PeerAgent) => string | undefined;
 }
 
 const NO_ACCESS: PeerAccess = { read: false, write: false };
@@ -93,6 +111,8 @@ interface PeerGrantRowProps {
 	consultTitle: string;
 	delegateTitle: string;
 	disabled?: boolean;
+	/** The Federation field this grant is saved to. */
+	federationField: FederationFieldId;
 }
 
 /**
@@ -110,6 +130,7 @@ function PeerGrantRow({
 	consultTitle,
 	delegateTitle,
 	disabled = false,
+	federationField,
 }: PeerGrantRowProps): React.ReactElement {
 	const checked = access !== undefined;
 	const current = access ?? NO_ACCESS;
@@ -138,6 +159,7 @@ function PeerGrantRow({
 					<span className="flex min-w-0 flex-col">
 						<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
 							{label}
+							<FederationFieldBadge field={federationField} className="ml-2" />
 						</span>
 						<span className="text-2xs" style={{ color: theme.colors.textDim }}>
 							{hint}
@@ -171,6 +193,12 @@ function PeerGrantRow({
 	);
 }
 
+function allAgentsHint(count: number): string {
+	const covered = 'Agents created later are covered too.';
+	if (count === 0) return `No other agents yet. ${covered}`;
+	return `Every other agent, ${count} today. ${covered}`;
+}
+
 /** "5 other agents in Backend", for the group checkbox. */
 function groupCountHint(count: number, groupName: string | undefined): string {
 	const where = groupName?.trim() ? `in ${groupName.trim()}` : 'in this group';
@@ -178,18 +206,48 @@ function groupCountHint(count: number, groupName: string | undefined): string {
 	return `${count} other ${count === 1 ? 'agent' : 'agents'} ${where}`;
 }
 
+function leadsHint(count: number): string {
+	if (count === 0)
+		return 'No group has a lead yet. Pick one in Group Settings; a new lead is covered.';
+	return `The lead of every group, ${count} today. A new lead is covered.`;
+}
+
+function subLeadsHint(count: number, nestedGroups: number, groupName: string | undefined): string {
+	const where = groupName?.trim() ? groupName.trim() : 'this group';
+	if (nestedGroups === 0)
+		return `No groups are nested in ${where} yet. Their leads are covered once there are.`;
+	return `The leads of the groups nested in ${where}: ${count} of ${nestedGroups} have one today.`;
+}
+
+/** What a grant row says when the agent is in no group and the grant needs one. */
+function noGroupHint(on: boolean): string {
+	return on
+		? 'This agent is not in a group, so this grants nothing until it joins one.'
+		: 'This agent is not in a group. Put it in one to use this.';
+}
+
+/** One derived grant row of the section, in drawing order. */
+interface GrantRowSpec {
+	field: PeerGrantField;
+	icon: React.ReactNode;
+	hint: string;
+	consultTitle: string;
+	delegateTitle: string;
+	disabled?: boolean;
+}
+
 export function PeerAgentsSection({
 	theme,
 	peers,
 	onChange,
-	groupAccess,
-	onGroupAccessChange,
-	worktreeAccess,
-	onWorktreeAccessChange,
+	grants,
+	onGrantChange,
 	availableAgents,
+	groups = [],
 	selfSessionId,
 	groupId,
 	groupName,
+	rowNotice,
 }: PeerAgentsSectionProps): React.ReactElement {
 	const updateAt = useCallback(
 		(index: number, patch: Partial<PeerAgent>) => {
@@ -246,52 +304,98 @@ export function PeerAgentsSection({
 	const groupMemberCount = groupId
 		? pickable.filter((agent) => agent.groupId === groupId).length
 		: 0;
-	// A grant left on an agent that has since left its group stays editable, so
-	// the user can still switch it off.
-	const groupDisabled = !groupId && groupAccess === undefined;
-	const groupHint = groupId
-		? groupCountHint(groupMemberCount, groupName)
-		: groupAccess
-			? 'This agent is not in a group, so this grants nothing until it joins one.'
-			: 'This agent is not in a group. Put it in one to use this.';
+	const leads = useMemo(
+		() => resolveGroupLeads(groups, availableAgents),
+		[groups, availableAgents]
+	);
+	const otherLeadCount = [...leads.keys()].filter((id) => id !== selfSessionId).length;
+	const nestedGroups = groupId ? groups.filter((group) => group.parentGroupId === groupId) : [];
+	const nestedLeadCount = [...leads.values()].filter(
+		(group) => !!groupId && group.parentGroupId === groupId
+	).length;
+
+	// A grant that needs a group, left on an agent that has since left its
+	// group, stays editable so the user can still switch it off.
+	const needsGroup = (field: PeerGrantField) => !groupId && grants[field] === undefined;
+	const grantRows: GrantRowSpec[] = [
+		{
+			field: 'allPeerAccess',
+			icon: <Network className="w-3 h-3" />,
+			hint: allAgentsHint(pickable.length),
+			consultTitle: 'Consult every other agent',
+			delegateTitle: 'Delegate to every other agent',
+		},
+		{
+			field: 'leadPeerAccess',
+			icon: <Award className="w-3 h-3" />,
+			hint: leadsHint(otherLeadCount),
+			consultTitle: 'Consult the group leads',
+			delegateTitle: 'Delegate to the group leads',
+		},
+		{
+			field: 'subLeadPeerAccess',
+			icon: <ListTree className="w-3 h-3" />,
+			hint: groupId
+				? subLeadsHint(nestedLeadCount, nestedGroups.length, groupName)
+				: noGroupHint(!!grants.subLeadPeerAccess),
+			consultTitle: 'Consult the sub-group leads',
+			delegateTitle: 'Delegate to the sub-group leads',
+			disabled: needsGroup('subLeadPeerAccess'),
+		},
+		{
+			field: 'groupPeerAccess',
+			icon: <Users className="w-3 h-3" />,
+			hint: groupId
+				? groupCountHint(groupMemberCount, groupName)
+				: noGroupHint(!!grants.groupPeerAccess),
+			consultTitle: 'Consult peers in my group',
+			delegateTitle: 'Delegate to peers in my group',
+			disabled: needsGroup('groupPeerAccess'),
+		},
+		{
+			field: 'worktreePeerAccess',
+			icon: <GitBranch className="w-3 h-3" />,
+			hint: "The worktree parent, the sibling worktrees and this agent's own worktree children.",
+			consultTitle: 'Consult the worktree family',
+			delegateTitle: 'Delegate to the worktree family',
+		},
+	];
 
 	return (
 		<div>
-			<FormFieldLabel theme={theme}>Peer Agents</FormFieldLabel>
+			<FormFieldLabel theme={theme}>
+				Peer Agents
+				<FederationFieldBadge field="peerAgents" className="ml-2" />
+			</FormFieldLabel>
 			<p className="text-xs mb-2" style={{ color: theme.colors.textDim }}>
 				Agents this one may reach on its own, without an @mention.{' '}
 				<span className="font-bold">R</span> lets it consult a peer: it asks a question and gets the
 				answer back, and the peer's open tab is not touched. <span className="font-bold">W</span>{' '}
 				lets it delegate: the work lands in the peer's live tab. A row for a named agent overrides
-				the group and worktree grants, so a row with neither square lit excludes that agent.
+				the grants above it, so a row with neither square lit excludes that agent.
 			</p>
 
 			<div className="space-y-2">
-				<PeerGrantRow
-					theme={theme}
-					icon={<Users className="w-3 h-3" />}
-					label={PEER_GRANT_LABELS.group}
-					hint={groupHint}
-					access={groupAccess}
-					onChange={onGroupAccessChange}
-					consultTitle="Consult peers in my group"
-					delegateTitle="Delegate to peers in my group"
-					disabled={groupDisabled}
-				/>
-				<PeerGrantRow
-					theme={theme}
-					icon={<GitBranch className="w-3 h-3" />}
-					label={PEER_GRANT_LABELS.worktree}
-					hint="The worktree parent, the sibling worktrees and this agent's own worktree children."
-					access={worktreeAccess}
-					onChange={onWorktreeAccessChange}
-					consultTitle="Consult the worktree family"
-					delegateTitle="Delegate to the worktree family"
-				/>
+				{grantRows.map((row) => (
+					<PeerGrantRow
+						key={row.field}
+						theme={theme}
+						icon={row.icon}
+						label={PEER_GRANT_LABELS[PEER_GRANT_SOURCE_OF_FIELD[row.field]]}
+						hint={row.hint}
+						access={grants[row.field]}
+						onChange={(access) => onGrantChange(row.field, access)}
+						consultTitle={row.consultTitle}
+						delegateTitle={row.delegateTitle}
+						disabled={row.disabled}
+						federationField={row.field}
+					/>
+				))}
 
 				{peers.map((peer, index) => {
 					const missing = !!peer.sessionId && !pickableIds.has(peer.sessionId);
 					const excluded = !!peer.sessionId && !missing && !hasAnyPeerAccess(peer);
+					const notice = missing ? undefined : rowNotice?.(peer);
 					return (
 						<div key={index}>
 							<div className="flex gap-2">
@@ -347,8 +451,17 @@ export function PeerAgentsSection({
 							)}
 							{excluded && (
 								<p className="mt-1 text-xs" style={{ color: theme.colors.warning }}>
-									No access selected - this row excludes the agent, even when a group or worktree
-									grant covers it.
+									No access selected - this row excludes the agent, even when a grant above covers
+									it.
+								</p>
+							)}
+							{notice && (
+								<p
+									className="mt-1 text-xs"
+									style={{ color: theme.colors.warning }}
+									data-testid="peer-row-notice"
+								>
+									{notice}
 								</p>
 							)}
 						</div>

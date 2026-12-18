@@ -12,11 +12,12 @@
  * ```
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback } from 'react';
 import { Check, Copy } from 'lucide-react';
 import type { Theme } from '../../types';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
+import { COPIED_FEEDBACK_MS, useCopiedFeedback } from '../../hooks/ui/useCopiedFeedback';
 import { GhostIconButton } from './GhostIconButton';
 
 export interface CopyIconButtonProps {
@@ -58,28 +59,18 @@ export function CopyIconButton({
 	flash = false,
 	flashDetail,
 	onCopied,
-	feedbackDuration = 1500,
+	feedbackDuration = COPIED_FEEDBACK_MS,
 	testId,
 }: CopyIconButtonProps) {
-	const [copied, setCopied] = useState(false);
-	const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-	useEffect(() => {
-		return () => {
-			if (timerRef.current) clearTimeout(timerRef.current);
-		};
-	}, []);
+	const { copied, runCopy } = useCopiedFeedback(feedbackDuration);
 
 	const handleCopy = useCallback(async () => {
 		const text = typeof value === 'function' ? value() : value;
-		const ok = await safeClipboardWrite(text);
+		const ok = await runCopy(() => safeClipboardWrite(text));
 		if (!ok) return;
 		if (flash) flashCopiedToClipboard(flashDetail);
-		setCopied(true);
-		if (timerRef.current) clearTimeout(timerRef.current);
-		timerRef.current = setTimeout(() => setCopied(false), feedbackDuration);
 		onCopied?.();
-	}, [value, flash, flashDetail, feedbackDuration, onCopied]);
+	}, [value, flash, flashDetail, runCopy, onCopied]);
 
 	return (
 		<GhostIconButton

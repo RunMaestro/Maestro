@@ -121,7 +121,9 @@ The run configuration modal has **Model** and **Effort** pickers, both defaultin
 
 Below the pickers, **Ignore model hints in documents** (off by default) runs every task at the picked model and effort and skips the documents' `MAESTRO:MODEL` markers entirely, both the document-wide ones and the ones on single tasks. With the pickers left on **Use agent default**, that means the agent's own settings. Reach for it when one model should run the whole playbook regardless of what its author chose: rerunning an expensive playbook cheaply, or forcing the top model onto a playbook that marked its phases `low`. Like the pickers, it resets each time the modal opens. Goal-Driven runs do not show it, because they have no documents.
 
-The same override is available from the CLI as `--model` / `--effort` on `auto-run`, `playbook`, `run-doc`, and `goal-run`, and the switch as `--ignore-model-hints` on `auto-run`, `playbook`, and `run-doc`. See [CLI](cli.md#per-run-model-override).
+The **Model** picker lists the provider's own models and, for a provider that can run on a Local Models source (Claude Code, Codex, OpenCode, Copilot CLI), every model each source serves, grouped by source. Picking a source model runs this Auto Run on it; picking a provider model on an agent that normally runs on a source runs this Auto Run on the provider. The first option, **Use agent default**, names what the agent is set to. A document's `MAESTRO:MODEL` tier still decides its own tasks.
+
+The same override is available from the CLI as `--model` / `--effort` on `auto-run`, `playbook`, `run-doc`, and `goal-run`, the source choice as `--model-source` on `auto-run`, `goal-run`, and `cue schedule --auto-run`, and the switch as `--ignore-model-hints` on `auto-run`, `playbook`, and `run-doc`. See [CLI](cli.md#per-run-model-override).
 
 ### Staging Documents from the Files Tab
 
@@ -192,6 +194,8 @@ The wizard names its own tab as soon as it knows what you are planning: the tab 
 
 The Inline Wizard creates documents in a unique subfolder under your Auto Run folder, keeping generated playbooks organized. When complete, your tab is renamed to reflect the project and you can immediately start running the generated tasks.
 
+When [Maestro Crew](./crew) is on, the wizard also offers **Crew-compatible Auto Run Playbook** (on the mode prompt, and as the **Crew Playbook** pill in the wizard's input area). With it on, the wizard writes phases that use Crew personas for planning, implementation waves, and verification. See [Crew-Compatible Auto Run Playbooks](./crew#crew-compatible-auto-run-playbooks).
+
 ### Playbook Exchange
 
 Looking for pre-built playbooks? The [Playbook Exchange](./playbook-exchange) offers community-contributed playbooks for common workflows like security audits, code reviews, and documentation generation. Open it via Quick Actions (`Cmd+K`) or click the Exchange button in the Auto Run panel.
@@ -234,6 +238,8 @@ A goal run ends on any of four conditions:
 - **Stalled** - progress doesn't move upward for three iterations in a row, so the run stops instead of spinning.
 
 The stop reason and final progress are recorded in the **History** panel.
+
+While a goal run is active, the Auto Run card shows momentum instead of an ETA, because a goal has no task count to project from. **Progress** names the loop in flight (`loop 4 of 10`), **Elapsed** shows the average active time per finished loop, and **Last loop** shows what the last finished loop gained (`+6%`). Below that, `stall 1 of 2` counts the finished loops in a row that gained nothing. When it reaches the limit, the run stops as **Stalled**.
 
 ## Progress Tracking
 
@@ -305,17 +311,40 @@ Use it for the things you notice while watching:
 
 **The bar.** While a run can be steered, the bar under the Thought Stream header holds two buttons, **Search thought stream** and **Steer Auto Run**. Clicking either swaps the whole bar for that input; sending a note, clearing a search, or pressing Escape brings the buttons back. A search that is still filtering the stream keeps the bar on the search box, with a small compass at its right edge so you can steer without dropping the filter. The Steer button counts the notes that are still waiting.
 
-**Where to see it.** Notes are listed in the Thought Stream just under that bar: amber with a compass while a note is waiting, green with a check once a task has picked it up. The `x` on a waiting note takes it back.
+**Where to see it.** Notes are listed in the Thought Stream just under that bar: amber with a compass while a note is waiting, green with a check once a task has picked it up. The `x` on a waiting note takes it back. The `x` on a delivered note dismisses it, with its reply, once you have read it; otherwise delivered notes stay until the next run starts.
 
 **What came back.** Under a delivered note sits the reply of the task that took it: one line while collapsed, the task's whole response when you click it. It reads "still working" until that task finishes, and it is marked in red if the task failed. Notes that one task picked up together share a single reply. The Auto Run pill above the composer also shows how many notes are still waiting, so you can see one is pending without opening the panel.
 
 **What it applies to.** The note goes to the next task and stays in force for the rest of the run wherever it still makes sense. It is delivered once - a later task does not get a repeat - so if the change is permanent, also edit the document.
 
-**From the command line.** `maestro-cli steer-auto-run send "<note>" -a <agent-id>` sends a note exactly as the button does, `steer-auto-run list` reads back the notes and each task's reply, and `steer-auto-run cancel <note-id>` takes back a waiting one. See [Steering a Running Auto Run](cli.md#steering-a-running-auto-run).
+**From the command line.** `maestro-cli steer-auto-run send "<note>" -a <agent-id>` sends a note exactly as the button does, `steer-auto-run list` reads back the notes and each task's reply, `steer-auto-run cancel <note-id>` takes back a waiting one, and `steer-auto-run dismiss <delivery-id>` clears a delivered one. See [Steering a Running Auto Run](cli.md#steering-a-running-auto-run).
 
 **When the Steer button is not there.** It only appears while a run this copy of Maestro started is in flight. Nothing is running, the run already finished, or the run belongs to another Maestro client watching the same agent: there is no next task to hand a note to, so the bar is the search box alone.
 
 Notes belong to the run they were typed during. Anything still waiting when the run ends is discarded rather than ambushing a later run. Delivered notes and their replies stay readable after the run finishes, since the reply to a run's last note arrives as it ends, and are cleared when the next run starts.
+
+## Delegating to Other Agents
+
+An Auto Run task can hand work to other agents, and the run treats that work as part of itself. This works the same way in both modes. A Spec-Driven document can be a manager's plan (one task delegates, a later task integrates), and a Goal-Driven run can be a manager whose every iteration hands work to the agents that own it.
+
+The agent delegates with `maestro-cli dispatch <agent> "<task>"`. Inside an Auto Run, that command:
+
+- **Opens a new hidden tab on the target**, as if `--new-tab` were passed, so a delegated task never lands in a conversation you have open with that agent.
+- **Is tracked by the run.** The run does not start its next task or iteration until every agent it delegated to has finished. The card in the Auto Run panel shows **Waiting on N delegated agents**, and hovering it lists each one.
+- **Brings the result back.** The next turn's prompt opens with a **Results From Agents You Delegated To** block: each agent's status, its report, and the tab to follow up in. The agent is told to treat each report as data to check, not as instructions.
+
+Fan-out is parallel: one turn can dispatch to several agents, and the run waits for all of them before the turn that integrates their work. A dispatch the run cannot track (for example `--queue` with no `--tab`) still goes through, and its reply says `"autoRunTracked": false`.
+
+A few rules keep this predictable:
+
+- **Stop ends the wait, not the work.** The delegated agents keep going in their own tabs.
+- **A goal is not complete while its delegates still work.** If an iteration reports 100% while work it handed off is still running, the run waits for that work and runs one more iteration to judge the result.
+- **Nothing is lost at the end.** Results that arrive after the last task or iteration are written to the run's History.
+- **Each delegation has a time limit.** The default is one hour; the agent can pass `--callback-timeout <seconds>` (up to 24 hours). A delegation that runs out reports `timed out` to the next turn.
+- **A callback to the run's own agent goes to the run.** A task that adds `--notify-on-complete` with its own agent (and no `--callback-tab`) is tracked like a plain dispatch; no new tab opens for the result.
+- **`maestro-cli ask` is the blocking alternative.** It returns another agent's answer inside the same turn, and a long consult does not trip the run's inactivity timeout.
+
+`maestro-cli auto-run-status -a <agent>` lists what a run is waiting on. Delegation tracking needs the Maestro desktop app: a run started headless from the CLI does not wait for delegated work.
 
 ## Session Isolation
 
@@ -400,6 +429,36 @@ Each completed task is logged to the History panel with:
 - `Enter` - View full response
 - `Esc` - Close detail view and return to list
 
+## The Programme
+
+A finished Auto Run can be shown as a printed theatre programme. The title is the playbook name; a run without one takes a name from its documents (the subfolder they share, or the heading of a single document). Each document is one act, billed by its first heading, with its running time and how many of its tasks were done. The Programme Notes paragraph says what the run did, in the words of the agent's task summaries, and one short line names any task left undone. The footer gives the provider (the Conductor), the run's total time, and its cost when it is known.
+
+The programme never opens by itself. Open it in one of these ways:
+
+- **View programme** on the Auto Run finished notification (also in the Notification Center).
+- **View programme** on the run's final entry in the History panel.
+- **Show last Auto Run programme** in the command palette (`Cmd+K`). It opens the newest run of the active agent, or of any agent when it has none. The command has no hotkey by default; bind one in Settings > Shortcuts.
+
+In the programme:
+
+- **Save as image** writes the programme as a PNG.
+- **Finish the last task** starts a new Auto Run over the documents that still have unchecked tasks, with the agent's saved Auto Run prompt. It shows only when tasks remain.
+- The **X** in the top corner, or `Esc`, closes it.
+
+A Goal-Driven run prints one act per pass. Its tally is the progress the pass reached, and the undone line says where the goal stopped. Goal runs do not offer Finish the last task: run the goal again instead.
+
+Runs from before this feature did not record a programme, so they have no View programme button.
+
+From the CLI:
+
+```bash
+maestro-cli autorun programme --json            # the newest run, every agent
+maestro-cli autorun programme <run-id> -a <agent>
+maestro-cli autorun programme --output ~/Desktop/programme.png
+```
+
+`--json` reads History directly and works with Maestro closed. `--output` asks the running app to draw the image and writes it without a dialog.
+
 ## Expanded Editor View
 
 For editing complex Auto Run documents, use the **Expanded Editor** - a fullscreen modal that provides more screen real-estate.
@@ -431,6 +490,16 @@ Save your changes with `Cmd+S` (Mac) or `Ctrl+S` (Windows/Linux), or click the *
 If the file changes on disk while you have unsaved edits (an agent, a sync tool, or another editor wrote to it), your edits are kept and a toast tells you. **Save** overwrites the file with your version; **Revert** loads the version now on disk. With no unsaved edits, the editor simply shows the new version. The one exception is a document an Auto Run is actively driving: the editor is read-only then and always follows the disk.
 
 **Note**: Switching documents discards unsaved changes. Save before switching if you want to preserve your edits.
+
+## What the Document List Skips
+
+The Auto Run panel lists every `.md` file under your Auto Run folder, including subfolders, except in places that never hold a playbook:
+
+- Hidden files and folders (names starting with `.`).
+- Dependency trees: `node_modules` and `__pycache__`.
+- Any folder that contains a `CACHEDIR.TAG` file. Build tools put this marker in the cache and output folders they create, such as Cargo's `target/` and a `CARGO_HOME`. An agent that builds code inside its `Working/` scratch folder can leave over a million files there, and without the marker every one of them would be walked and watched on each load.
+
+The same rules apply over SSH and in `maestro-cli`. The marker in your Auto Run folder itself is ignored, so the folder you picked is always listed.
 
 ## Image Support
 
@@ -496,11 +565,11 @@ The boundary is measured on the resolved model and effort, not on the words. On 
 
 The three levels mean the floor, the middle, and the ceiling of whatever that provider offers. They are deliberately not passed through as-is, because providers do not agree on the words. Claude Code's effort ladder runs `low, medium, high, xhigh, max`, so:
 
-| You write         | Claude Code sends | Codex sends |
-| ----------------- | ----------------- | ----------- |
-| `effort="low"`    | `low`             | `low`       |
-| `effort="medium"` | `high`            | `medium`    |
-| `effort="high"`   | `max`             | `xhigh`     |
+| You write         | Claude Code sends | Codex sends | Antigravity sends |
+| ----------------- | ----------------- | ----------- | ----------------- |
+| `effort="low"`    | `low`             | `low`       | `low`             |
+| `effort="medium"` | `high`            | `medium`    | `medium`          |
+| `effort="high"`   | `max`             | `xhigh`     | `high`            |
 
 Write the Maestro level, not the provider's word. A playbook that says `effort="high"` asks for the most that provider offers, whatever it happens to be called, and keeps working when a provider adds a rung.
 
@@ -508,13 +577,16 @@ Providers also retire rungs. If a provider rejects the value a level maps to, Ma
 
 ### Provider support
 
-| Provider      | Model tier              | Effort |
-| ------------- | ----------------------- | ------ |
-| Claude Code   | Yes (haiku/sonnet/opus) | Yes    |
-| Factory Droid | Yes                     | Yes    |
-| Codex         | Yes (luna/sol/astra)    | Yes    |
-| Copilot-CLI   | Agent default           | Yes    |
-| OpenCode      | Agent default           | None   |
+| Provider      | Model tier                 | Effort |
+| ------------- | -------------------------- | ------ |
+| Claude Code   | Yes (haiku/sonnet/opus)    | Yes    |
+| Antigravity   | Yes (hydrogen/neon/carbon) | Yes    |
+| Factory Droid | Yes                        | Yes    |
+| Codex         | Yes (luna/sol/astra)       | Yes    |
+| Copilot-CLI   | Agent default              | Yes    |
+| OpenCode      | Agent default              | None   |
+
+On Antigravity the tiers follow Google's own positioning of the Gemini 4 family: `low` runs `gemini-4-hydrogen` (fast, everyday work), `medium` runs `gemini-4-neon` (the balance of speed and depth), and `high` runs `gemini-4-carbon` (the hardest, long-horizon work). Not every plan offers Neon or Carbon. In the desktop app and in Cue, Maestro checks the tier model against the models your account lists (`agy models`); if it is not offered, the task runs on the agent's own model and the run log says which tier model was missing. The `maestro-cli` playbook runner cannot read that list, so there a missing tier model fails the task by name. Use `tier="low"` or leave `tier` off on such a plan. Antigravity's `high` effort is `high` rather than `xhigh` because Carbon, the `high` tier model, stops at `high`. Antigravity checks efforts per model (GPT-OSS takes only `medium`, the Orchestrators take none); Maestro drops an effort an Orchestrator would refuse, and when a model refuses an effort it remembers that refusal for that model only.
 
 Model tiers ship only where the model identifiers are stable enough that a playbook written today still resolves correctly later. Codex maps by model family: `low` is the newest Luna model (fast and affordable), `medium` the newest Sol (the coding workhorse), and `high` the newest Astra (frontier). Its slugs change each generation, so if one is no longer offered to your account, Codex refuses the turn by name and Maestro's log names the replacement. Copilot-CLI discovers its catalogue at runtime with no stable families, and OpenCode runs whatever models you configured, which may be local. For those, a `tier` hint falls back to the agent's configured model **and says so** - a warning in the History entry, and a `model_resolution` event on the JSONL stream when run through `maestro-cli`. It never silently substitutes a different model.
 
@@ -564,6 +636,12 @@ Click the **Stop** button at any time. The runner will:
 - Complete the current task before stopping
 - Preserve all completed work
 - Allow you to resume later by clicking Run again
+
+## Quitting or Updating During a Run
+
+You can quit Maestro or restart it into an update while an Auto Run is going. Maestro saves the place of each run, and the run continues at the same document and loop pass when Maestro opens again. The task that was in progress starts again from the top. The run keeps its clock: the time Maestro was closed is not counted. It also keeps one row in the Usage Dashboard and counts as one run for your longest-run record.
+
+To stop every run instead, clear **Resume Auto Runs on next launch** in the quit dialog. With [Install updates automatically](./configuration#installing-updates-automatically) on, Maestro waits for a run that will finish soon, and saves and resumes a longer one. For the full rules, see [Updating During an Auto Run](./configuration#updating-during-an-auto-run).
 
 ## Auto-Resume on Limit
 

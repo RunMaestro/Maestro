@@ -15,15 +15,18 @@
  */
 
 import { create } from 'zustand';
-import type { Session, SettingsTab, AgentError } from '../types';
+import type { Session, SettingsTab, AgentError, ToolType } from '../types';
 import type { GitStreamingOperation } from '../../shared/gitUtils';
 import type { SerializableWizardState } from '../components/Wizard';
 import type { ConductorBadge } from '../constants/conductorBadges';
 import type { AgentSettingsTabId } from '../components/AgentSettings/agentSettingsTabs';
+import type { GroupSettingsTabId } from '../../shared/agentSettingsTabs';
 import { UI_SURFACES } from '../../shared/uiSurfaces';
 import type { DelegationGraphScope } from '../../shared/delegationGraph';
+import type { LogSourceId } from '../../shared/logSources';
 import { logger } from '../utils/logger';
 import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
+import type { AutoRunProgramme } from '../../shared/autoRunProgramme';
 
 // ============================================================================
 // Prompt Composer full-screen preference (persisted)
@@ -61,6 +64,16 @@ export interface FirstRunCelebrationData {
 	totalTasks: number;
 }
 
+/** Did You Know modal data */
+export interface DidYouKnowData {
+	startTipId?: string;
+}
+
+/** Auto Run programme modal data: the programme, already built from its History entry. */
+export interface AutoRunProgrammeData {
+	programme: AutoRunProgramme;
+}
+
 /** Lightbox modal data */
 export interface LightboxData {
 	image: string | null;
@@ -84,6 +97,18 @@ export interface SettingsModalData {
 	subTab?: string;
 }
 
+/** System Log Viewer data */
+export interface LogViewerModalData {
+	/** The log source pill to open on. Omitted, the viewer opens on Maestro's own log. */
+	source?: LogSourceId;
+	/**
+	 * Where Escape (or the close button) goes back to. The viewer is opened from
+	 * a Settings control (Models > Sources > Open log) and Settings closes for it,
+	 * since only one destination is up at a time, so closing reopens Settings there.
+	 */
+	returnTo?: SettingsModalData;
+}
+
 /** New instance modal data */
 export interface NewInstanceModalData {
 	duplicatingSessionId: string | null;
@@ -91,6 +116,15 @@ export interface NewInstanceModalData {
 	presetGroupId?: string | null;
 	/** When set, seeds the working directory (and a default name from its basename). Ignored if duplicatingSessionId is set - duplicates inherit the source's cwd. */
 	presetWorkingDir?: string | null;
+	/**
+	 * `'host'`: open on the first Federation host that runs agents the Left Bar does not show yet,
+	 * with its list (Add Hosted Agent in the palette, `open add-hosted-agent`).
+	 */
+	presetSource?: 'host';
+	/** The SSH remote `presetWorkingDir` is on, so a folder of an SSH or hosted agent seeds an agent on that remote. Ignored when duplicating. */
+	presetSshRemoteId?: string | null;
+	/** When set, pre-targets the modal to create the new agent on this connected Federation Station. */
+	targetStationRemoteId?: string | null;
 }
 
 /** Edit agent modal data */
@@ -126,6 +160,11 @@ export interface RenameTabModalData {
 	initialName: string;
 }
 
+/** Switch Account modal data - which agent to switch. Defaults to the active agent. */
+export interface AccountSwitcherModalData {
+	sessionId?: string;
+}
+
 /**
  * Snooze tab modal data - what is being snoozed, how to label it, and what the
  * dialog may offer for it. Openers build this with `resolveSnoozeTarget()`
@@ -145,6 +184,19 @@ export interface SnoozeTabModalData {
 }
 
 /**
+ * Prompt Links modal data. Every field is a prefill for the create form: the
+ * hotkey and the palette open it on the active agent, an AI tab's menu on that
+ * tab's agent with its unsent draft as the prompt. Absent = the form starts
+ * empty on the active agent.
+ */
+export interface PromptLinksModalData {
+	agentId?: string;
+	prompt?: string;
+	/** Open on the create form. Without it the window opens on the newest link. */
+	compose?: boolean;
+}
+
+/**
  * Model & effort modal data. Only the tab id travels: the modal resolves the
  * agent, the option lists, and the tab > session > agent-default ladder from
  * the stores itself, so an opener can't hand it a stale snapshot.
@@ -159,6 +211,16 @@ export interface ModelEffortModalData {
  */
 export interface SketchBooksModalData {
 	agentId?: string;
+}
+
+/**
+ * Continuity preview modal data: which tab to preview, and nothing else. The
+ * preview itself is never stored here. The modal reads it when it opens and
+ * keeps it in its own state, so closing the modal leaves nothing behind.
+ */
+export interface ContinuityPreviewModalData {
+	sessionId: string;
+	tabId: string;
 }
 
 /** Terminal tab startup command modal data */
@@ -182,6 +244,8 @@ export interface RenameGroupModalData {
 /** Group Settings modal data: the group whose defaults for new agents are edited. */
 export interface GroupSettingsModalData {
 	groupId: string;
+	/** The tab to open on, from `maestro-cli open group-settings --tab`. */
+	tab?: GroupSettingsTabId;
 }
 
 /** Agent sessions browser data */
@@ -242,6 +306,20 @@ export type ReauthHost = Pick<
 	| 'remoteCwd'
 >;
 
+/**
+ * Provider CLI install modal data. Addressed by the agent whose turn failed:
+ * the install runs in its working directory, and Retry resends its turn.
+ */
+export interface ProviderInstallModalData {
+	sessionId: string;
+	/** The tab whose turn failed, replayed by Retry. */
+	tabId?: string;
+	/** The failed provider (e.g. a per-tab provider different from session.toolType). */
+	agentId?: ToolType;
+	/** The classified error message, shown above the install terminal. */
+	reason?: string;
+}
+
 /** Delete agent modal data */
 export interface DeleteAgentModalData {
 	session: Session;
@@ -249,6 +327,11 @@ export interface DeleteAgentModalData {
 
 /** Export Agent modal: the agent to export. */
 export interface AgentExportModalData {
+	sessionId: string;
+}
+
+/** Move to Host modal (Federation lift): the SSH agent to lift onto its remote's host. */
+export interface MoveToHostModalData {
 	sessionId: string;
 }
 
@@ -286,8 +369,7 @@ export interface CueModalData {
 		| 'pipeline-list'
 		| 'activity'
 		| 'backup'
-		| 'bundles'
-		| 'readiness';
+		| 'safety';
 	/**
 	 * Agent to highlight and scroll to in the dashboard's session table.
 	 *
@@ -305,6 +387,8 @@ export interface CueModalData {
 	 * disambiguate.
 	 */
 	focusSessionId?: string;
+	/** Optional runtime escalation ID to focus in CueEscalationDrawer when deep-linking. */
+	escalationId?: string;
 }
 
 /** Cue YAML editor data */
@@ -334,18 +418,23 @@ export interface GitDiffModalData {
 	diff: string;
 	/**
 	 * Repo the diff was taken from, used to resolve files clicked inside the
-	 * viewer. Optional: opened without it (keyboard shortcut, command palette)
-	 * the viewer follows the active agent. The Left Bar's right-click menu passes
-	 * it so it can diff an agent that isn't active.
+	 * viewer and pin Studio working-tree mutations. Captured at open time so
+	 * switching the active agent cannot retarget Stage/Revert/Commit.
 	 */
 	cwd?: string;
 	/**
-	 * Agent the diff was taken for, used to name it in the header. Optional for
-	 * the same reason as `cwd`: the keyboard shortcut and command palette follow
-	 * the active agent, so there is nothing to disambiguate.
+	 * Agent the diff was taken for: names it in the header and receives a review
+	 * annotated in the viewer.
 	 */
 	sessionId?: string;
+	/**
+	 * Pinned SSH remote identity captured when the diff was fetched. `undefined`
+	 * when opened against a local repository.
+	 */
+	sshRemoteId?: string;
 }
+
+export type GitDiffTarget = Omit<GitDiffModalData, 'diff'>;
 
 /**
  * Git log viewer data. Optional: opened without it (keyboard shortcut, command
@@ -419,13 +508,19 @@ export type ModalId =
 	| 'deleteAgent'
 	| 'agentExport'
 	| 'agentImport'
+	| 'moveToHost'
+	| 'linkStation'
 	| 'renameInstance'
 	| 'agentError'
 	| 'reauth'
+	| 'accountSwitcher'
+	| 'providerInstall'
 	// Quick Actions
 	| 'quickAction'
 	| 'tabSwitcher'
 	| 'crossTabSearch'
+	// Recall (Encore: recall) - message search across every agent
+	| 'recall'
 	| 'fuzzyFileSearch'
 	| 'promptComposer'
 	// Tab Management
@@ -433,9 +528,11 @@ export type ModalId =
 	| 'terminalStartupCommand'
 	| 'snoozeTab'
 	| 'modelEffort'
+	| 'continuityPreview'
 	| 'snoozedTabs'
 	| 'tabCleanup'
 	| 'sketchBooks'
+	| 'promptLinks'
 	// Group Management
 	| 'renameGroup'
 	| 'groupSettings'
@@ -446,6 +543,7 @@ export type ModalId =
 	// Batch & Auto Run
 	| 'memoryViewer'
 	| 'queueBrowser'
+	| 'draftMessages'
 	| 'batchRunner'
 	| 'autoRunSetup'
 	| 'marketplace'
@@ -470,6 +568,10 @@ export type ModalId =
 	// Wizard & Tour
 	| 'wizardResume'
 	| 'tour'
+	// Did You Know
+	| 'didYouKnow'
+	// Auto Run programme
+	| 'autoRunProgramme'
 	// Debug & Dev
 	| 'debugPackage'
 	| 'debugApplicationStats'
@@ -509,7 +611,9 @@ export type ModalId =
 	// Delegation Graph (the fleet's peer relationships, drawn)
 	| 'delegationGraph'
 	// Concerto (agent-composed views)
-	| 'concertoStage';
+	| 'concertoStage'
+	// Maestro Crew HQ (live stage, dossiers & watercooler)
+	| 'crewHq';
 
 // ============================================================================
 // Destination surfaces (mutually exclusive)
@@ -628,8 +732,10 @@ export interface ModalDataMap {
 	renameInstance: RenameInstanceModalData;
 	renameTab: RenameTabModalData;
 	snoozeTab: SnoozeTabModalData;
+	promptLinks: PromptLinksModalData;
 	modelEffort: ModelEffortModalData;
 	sketchBooks: SketchBooksModalData;
+	continuityPreview: ContinuityPreviewModalData;
 	terminalStartupCommand: TerminalStartupCommandModalData;
 	renameGroup: RenameGroupModalData;
 	groupSettings: GroupSettingsModalData;
@@ -638,9 +744,12 @@ export interface ModalDataMap {
 	wizardResume: WizardResumeModalData;
 	agentError: AgentErrorModalData;
 	reauth: ReauthModalData;
+	accountSwitcher: AccountSwitcherModalData;
+	providerInstall: ProviderInstallModalData;
 	deleteAgent: DeleteAgentModalData;
 	agentExport: AgentExportModalData;
 	agentImport: AgentImportModalData;
+	moveToHost: MoveToHostModalData;
 	/**
 	 * Present when opened from the Left Bar's right-click menu, naming the agent
 	 * to configure. Absent when opened from the header or Settings, where the
@@ -658,6 +767,8 @@ export interface ModalDataMap {
 	gitCommandRunner: GitCommandRunnerData;
 	branchSwitcher: BranchSwitcherModalData;
 	tour: TourModalData;
+	didYouKnow: DidYouKnowData;
+	autoRunProgramme: AutoRunProgrammeData;
 	standingOvation: StandingOvationData;
 	firstRunCelebration: FirstRunCelebrationData;
 	keyboardMastery: KeyboardMasteryData;
@@ -667,6 +778,7 @@ export interface ModalDataMap {
 	cueYamlEditor: CueYamlEditorData;
 	delegationGraph: DelegationGraphModalData;
 	quitConfirm: QuitConfirmModalData;
+	logViewer: LogViewerModalData;
 }
 
 // Helper type to get data type for a modal ID
@@ -891,10 +1003,25 @@ export const selectModalData =
 		state.modals.get(id)?.data as ModalDataFor<T> | undefined;
 
 // ============================================================================
-// ModalContext Compatibility Layer
+// Stable Action Helpers
 // ============================================================================
-// These exports mirror the ModalContext API exactly, making migration seamless.
-// App.tsx can change `useModalContext()` to `useModalActions()` with minimal changes.
+
+const stableOpeners = new Map<ModalId, () => void>();
+const stableClosers = new Map<ModalId, () => void>();
+const stableSetters = new Map<ModalId, (open: boolean) => void>();
+
+/**
+ * Return a referentially stable callback that opens the given modal.
+ * Preferred over inline `useCallback(() => useModalStore.getState().openModal(id), [])`.
+ */
+export function modalOpener(id: ModalId): () => void {
+	let fn = stableOpeners.get(id);
+	if (!fn) {
+		fn = () => useModalStore.getState().openModal(id);
+		stableOpeners.set(id, fn);
+	}
+	return fn;
+}
 
 /**
  * Get all modal actions (stable references, no re-renders).
@@ -1004,6 +1131,14 @@ export function getModalActions() {
 
 		// Log Viewer
 		setLogViewerOpen: (open: boolean) => (open ? openModal('logViewer') : closeModal('logViewer')),
+		/** Open the System Log Viewer on one source, optionally returning to Settings on close. */
+		openLogViewer: (data?: LogViewerModalData) => openModal('logViewer', data ?? {}),
+		/** Close the viewer the way Escape does: back to Settings when it came from there. */
+		closeLogViewer: () => {
+			const returnTo = useModalStore.getState().getData('logViewer')?.returnTo;
+			closeModal('logViewer');
+			if (returnTo) openModal('settings', returnTo);
+		},
 
 		// Process Monitor
 		setProcessMonitorOpen: (open: boolean) =>
@@ -1213,6 +1348,11 @@ export function getModalActions() {
 		openReauthModal: (data: ReauthModalData) => openModal('reauth', data),
 		closeReauthModal: () => closeModal('reauth'),
 
+		// Provider CLI Install Modal
+		openProviderInstallModal: (data: ProviderInstallModalData) =>
+			openModal('providerInstall', data),
+		closeProviderInstallModal: () => closeModal('providerInstall'),
+
 		// Worktree Modals
 		// Opened WITHOUT a target (header pill, Settings): follows the active agent.
 		setWorktreeConfigModalOpen: (open: boolean) =>
@@ -1310,8 +1450,11 @@ export function getModalActions() {
 
 		// Maestro Cue Modal
 		setCueModalOpen: (open: boolean) => (open ? openModal('cueModal') : closeModal('cueModal')),
-		openCueModalWithTab: (tab: NonNullable<CueModalData['initialTab']>, focusSessionId?: string) =>
-			openModal('cueModal', { initialTab: tab, focusSessionId }),
+		openCueModalWithTab: (
+			tab: NonNullable<CueModalData['initialTab']>,
+			focusSessionId?: string,
+			escalationId?: string
+		) => openModal('cueModal', { initialTab: tab, focusSessionId, escalationId }),
 
 		// Maestro Cue YAML Editor (standalone, bypasses CueModal dashboard)
 		openCueYamlEditor: (sessionId: string, projectRoot: string) =>
@@ -1341,322 +1484,35 @@ export function getModalActions() {
 }
 
 /**
- * Hook that provides ModalContext-compatible API.
- * This is the main migration path from useModalContext().
- *
- * DESIGN NOTE: This hook subscribes to ~40 selectors to provide the same
- * reactive API shape as the old ModalContext. Each selector returns a primitive
- * (boolean) so Zustand's Object.is equality prevents re-renders unless the
- * specific value changes. However, the component calling this hook (App.tsx)
- * will re-evaluate all selectors on any modal state change - the same behavior
- * as the old Context. This is intentionally transitional: as components migrate
- * to direct useModalStore(selectModalOpen('xyz')) calls, they decouple from
- * App.tsx's prop-drilling and get truly granular subscriptions.
- *
- * Usage: Replace `useModalContext()` with `useModalActions()` in App.tsx
+ * Return a referentially stable callback that closes the given modal.
+ * Preferred over inline `useCallback(() => useModalStore.getState().closeModal(id), [])`.
  */
-export function useModalActions() {
-	// Get reactive state via selectors
-	const settingsModalOpen = useModalStore(selectModalOpen('settings'));
-	const settingsData = useModalStore(selectModalData('settings'));
-	const newInstanceModalOpen = useModalStore(selectModalOpen('newInstance'));
-	const newInstanceData = useModalStore(selectModalData('newInstance'));
-	const editAgentModalOpen = useModalStore(selectModalOpen('editAgent'));
-	const editAgentData = useModalStore(selectModalData('editAgent'));
-	const deleteAgentModalOpen = useModalStore(selectModalOpen('deleteAgent'));
-	const deleteAgentData = useModalStore(selectModalData('deleteAgent'));
-	const shortcutsHelpOpen = useModalStore(selectModalOpen('shortcutsHelp'));
-	const quickActionOpen = useModalStore(selectModalOpen('quickAction'));
-	const quickActionData = useModalStore(selectModalData('quickAction'));
-	const lightboxData = useModalStore(selectModalData('lightbox'));
-	const aboutModalOpen = useModalStore(selectModalOpen('about'));
-	const feedbackModalOpen = useModalStore(selectModalOpen('feedback'));
-	const updateCheckModalOpen = useModalStore(selectModalOpen('updateCheck'));
-	const leaderboardRegistrationOpen = useModalStore(selectModalOpen('leaderboard'));
-	const standingOvationData = useModalStore(selectModalData('standingOvation'));
-	const firstRunCelebrationData = useModalStore(selectModalData('firstRunCelebration'));
-	const logViewerOpen = useModalStore(selectModalOpen('logViewer'));
-	const processMonitorOpen = useModalStore(selectModalOpen('processMonitor'));
-	const usageDashboardOpen = useModalStore(selectModalOpen('usageDashboard'));
-	const agentRunDashboardOpen = useModalStore(selectModalOpen('agentRunDashboard'));
-	const keyboardMasteryData = useModalStore(selectModalData('keyboardMastery'));
-	const playgroundOpen = useModalStore(selectModalOpen('playground'));
-	const debugPackageModalOpen = useModalStore(selectModalOpen('debugPackage'));
-	const debugApplicationStatsOpen = useModalStore(selectModalOpen('debugApplicationStats'));
-	const debugAgentProbeOpen = useModalStore(selectModalOpen('debugAgentProbe'));
-	const profilingCaptureOpen = useModalStore(selectModalOpen('profilingCapture'));
-	const confirmModalOpen = useModalStore(selectModalOpen('confirm'));
-	const confirmData = useModalStore(selectModalData('confirm'));
-	const quitConfirmModalOpen = useModalStore(selectModalOpen('quitConfirm'));
-	const quitConfirmData = useModalStore(selectModalData('quitConfirm'));
-	const renameInstanceModalOpen = useModalStore(selectModalOpen('renameInstance'));
-	const renameInstanceData = useModalStore(selectModalData('renameInstance'));
-	const renameTabModalOpen = useModalStore(selectModalOpen('renameTab'));
-	const renameTabData = useModalStore(selectModalData('renameTab'));
-	const renameGroupModalOpen = useModalStore(selectModalOpen('renameGroup'));
-	const renameGroupData = useModalStore(selectModalData('renameGroup'));
-	const agentSessionsOpen = useModalStore(selectModalOpen('agentSessions'));
-	const agentSessionsData = useModalStore(selectModalData('agentSessions'));
-	const memoryViewerOpen = useModalStore(selectModalOpen('memoryViewer'));
-	const queueBrowserOpen = useModalStore(selectModalOpen('queueBrowser'));
-	const batchRunnerModalOpen = useModalStore(selectModalOpen('batchRunner'));
-	const autoRunSetupModalOpen = useModalStore(selectModalOpen('autoRunSetup'));
-	const marketplaceModalOpen = useModalStore(selectModalOpen('marketplace'));
-	const wizardResumeModalOpen = useModalStore(selectModalOpen('wizardResume'));
-	const wizardResumeData = useModalStore(selectModalData('wizardResume'));
-	const agentErrorData = useModalStore(selectModalData('agentError'));
-	const reauthData = useModalStore(selectModalData('reauth'));
-	const worktreeConfigModalOpen = useModalStore(selectModalOpen('worktreeConfig'));
-	const createWorktreeModalOpen = useModalStore(selectModalOpen('createWorktree'));
-	const createWorktreeData = useModalStore(selectModalData('createWorktree'));
-	const createPRModalOpen = useModalStore(selectModalOpen('createPR'));
-	const createPRData = useModalStore(selectModalData('createPR'));
-	const deleteWorktreeModalOpen = useModalStore(selectModalOpen('deleteWorktree'));
-	const deleteWorktreeData = useModalStore(selectModalData('deleteWorktree'));
-	const tabSwitcherOpen = useModalStore(selectModalOpen('tabSwitcher'));
-	const crossTabSearchOpen = useModalStore(selectModalOpen('crossTabSearch'));
-	const fuzzyFileSearchOpen = useModalStore(selectModalOpen('fuzzyFileSearch'));
-	const promptComposerOpen = useModalStore(selectModalOpen('promptComposer'));
-	const mergeSessionModalOpen = useModalStore(selectModalOpen('mergeSession'));
-	const sendToAgentModalOpen = useModalStore(selectModalOpen('sendToAgent'));
-	const newGroupChatModalOpen = useModalStore(selectModalOpen('newGroupChat'));
-	const deleteGroupChatData = useModalStore(selectModalData('deleteGroupChat'));
-	const renameGroupChatData = useModalStore(selectModalData('renameGroupChat'));
-	const editGroupChatData = useModalStore(selectModalData('editGroupChat'));
-	const groupChatInfoOpen = useModalStore(selectModalOpen('groupChatInfo'));
-	const gitDiffData = useModalStore(selectModalData('gitDiff'));
-	const gitLogOpen = useModalStore(selectModalOpen('gitLog'));
-	const gitLogData = useModalStore(selectModalData('gitLog'));
-	const tourOpen = useModalStore(selectModalOpen('tour'));
-	const tourData = useModalStore(selectModalData('tour'));
-	const symphonyModalOpen = useModalStore(selectModalOpen('symphony'));
-	const windowsWarningModalOpen = useModalStore(selectModalOpen('windowsWarning'));
-	const typographyChoiceModalOpen = useModalStore(selectModalOpen('typographyChoice'));
-	const directorNotesOpen = useModalStore(selectModalOpen('directorNotes'));
-	const cueModalOpen = useModalStore(selectModalOpen('cueModal'));
-	const cueYamlEditorOpen = useModalStore(selectModalOpen('cueYamlEditor'));
-	const cueYamlEditorData = useModalStore(selectModalData('cueYamlEditor'));
-	const pianolaModalOpen = useModalStore(selectModalOpen('pianolaModal'));
-	const computerHistoryOpen = useModalStore(selectModalOpen('computerHistory'));
+export function modalCloser(id: ModalId): () => void {
+	let fn = stableClosers.get(id);
+	if (!fn) {
+		fn = () => useModalStore.getState().closeModal(id);
+		stableClosers.set(id, fn);
+	}
+	return fn;
+}
 
-	// Get stable actions
-	const actions = getModalActions();
+/**
+ * Return a referentially stable boolean open/close setter for a modal.
+ */
+export function modalSetter(id: ModalId): (open: boolean) => void {
+	let fn = stableSetters.get(id);
+	if (!fn) {
+		fn = (open: boolean) => {
+			const store = useModalStore.getState();
+			if (open) store.openModal(id);
+			else store.closeModal(id);
+		};
+		stableSetters.set(id, fn);
+	}
+	return fn;
+}
 
-	return {
-		// Settings Modal
-		settingsModalOpen,
-		// `undefined` means "no explicit tab requested" - SettingsModal restores
-		// the last in-session tab, falling back to 'general' on first open.
-		settingsTab: settingsData?.tab,
-		settingsPromptId: settingsData?.promptId,
-		settingsSettingId: settingsData?.settingId,
-		settingsNavigationRequest: settingsData,
-		...actions,
-
-		// New Instance Modal
-		newInstanceModalOpen,
-		duplicatingSessionId: newInstanceData?.duplicatingSessionId ?? null,
-		newInstancePresetGroupId: newInstanceData?.presetGroupId ?? null,
-		newInstancePresetWorkingDir: newInstanceData?.presetWorkingDir ?? null,
-
-		// Edit Agent Modal
-		editAgentModalOpen,
-		editAgentSession: editAgentData?.session ?? null,
-
-		// Delete Agent Modal
-		deleteAgentModalOpen,
-		deleteAgentSession: deleteAgentData?.session ?? null,
-
-		// Shortcuts Help Modal
-		shortcutsHelpOpen,
-
-		// Quick Actions Modal
-		quickActionOpen,
-		quickActionInitialMode: quickActionData?.initialMode ?? 'main',
-
-		// Lightbox Modal
-		lightboxImage: lightboxData?.image ?? null,
-		lightboxImages: lightboxData?.images ?? [],
-
-		// About Modal
-		aboutModalOpen,
-		feedbackModalOpen,
-
-		// Update Check Modal
-		updateCheckModalOpen,
-
-		// Leaderboard Registration Modal
-		leaderboardRegistrationOpen,
-
-		// Standing Ovation Overlay
-		standingOvationData: standingOvationData ?? null,
-
-		// First Run Celebration
-		firstRunCelebrationData: firstRunCelebrationData ?? null,
-
-		// Log Viewer
-		logViewerOpen,
-
-		// Process Monitor
-		processMonitorOpen,
-
-		// Usage Dashboard
-		usageDashboardOpen,
-
-		// AgentRun Dashboard
-		agentRunDashboardOpen,
-
-		// Keyboard Mastery Celebration
-		pendingKeyboardMasteryLevel: keyboardMasteryData?.level ?? null,
-
-		// Playground Panel
-		playgroundOpen,
-
-		// Debug Package Modal
-		debugPackageModalOpen,
-
-		// Debug Application Stats Modal
-		debugApplicationStatsOpen,
-
-		// Debug Agent Probe Modal
-		debugAgentProbeOpen,
-
-		// Profiling Capture Modal
-		profilingCaptureOpen,
-
-		// Confirmation Modal
-		confirmModalOpen,
-		confirmModalMessage: confirmData?.message ?? '',
-		confirmModalOnConfirm: confirmData?.onConfirm ?? null,
-		confirmModalTitle: confirmData?.title,
-		confirmModalDestructive: confirmData?.destructive,
-
-		// Quit Confirmation Modal
-		quitConfirmModalOpen,
-		activeTerminalTasks: (quitConfirmData?.activeTerminalTasks as string[]) ?? [],
-
-		// Rename Instance Modal
-		renameInstanceModalOpen,
-		renameInstanceValue: renameInstanceData?.value ?? '',
-		renameInstanceSessionId: renameInstanceData?.sessionId ?? null,
-
-		// Rename Tab Modal
-		renameTabModalOpen,
-		renameTabId: renameTabData?.tabId ?? null,
-		renameTabInitialName: renameTabData?.initialName ?? '',
-
-		// Rename Group Modal
-		renameGroupModalOpen,
-		renameGroupId: renameGroupData?.groupId ?? null,
-		renameGroupValue: renameGroupData?.value ?? '',
-		renameGroupEmoji: renameGroupData?.emoji ?? '📂',
-		renameGroupIcon: renameGroupData?.icon,
-		renameGroupColor: renameGroupData?.color,
-
-		// Agent Sessions Browser
-		agentSessionsOpen,
-		activeAgentSessionId: agentSessionsData?.activeAgentSessionId ?? null,
-
-		// Memory Viewer (Claude Code per-project memory)
-		memoryViewerOpen,
-
-		// Execution Queue Browser Modal
-		queueBrowserOpen,
-
-		// Batch Runner Modal
-		batchRunnerModalOpen,
-
-		// Auto Run Setup Modal
-		autoRunSetupModalOpen,
-
-		// Marketplace Modal
-		marketplaceModalOpen,
-
-		// Wizard Resume Modal
-		wizardResumeModalOpen,
-		wizardResumeState: wizardResumeData?.state ?? null,
-
-		// Agent Error Modal
-		agentErrorModalSessionId: agentErrorData?.sessionId ?? null,
-
-		// Provider Re-authentication Modal
-		reauthModalData: reauthData ?? null,
-
-		// Worktree Modals
-		worktreeConfigModalOpen,
-		createWorktreeModalOpen,
-		createWorktreeSession: createWorktreeData?.session ?? null,
-		createPRModalOpen,
-		createPRSession: createPRData?.session ?? null,
-		createPRSourceBranch: createPRData?.sourceBranch,
-		deleteWorktreeModalOpen,
-		deleteWorktreeSession: deleteWorktreeData?.session ?? null,
-
-		// Tab Switcher Modal
-		tabSwitcherOpen,
-
-		// Cross-Tab Message Search Modal
-		crossTabSearchOpen,
-
-		// Fuzzy File Search Modal
-		fuzzyFileSearchOpen,
-
-		// Prompt Composer Modal
-		promptComposerOpen,
-
-		// Merge Session Modal
-		mergeSessionModalOpen,
-
-		// Send to Agent Modal
-		sendToAgentModalOpen,
-
-		// Group Chat Modals
-		showNewGroupChatModal: newGroupChatModalOpen,
-		showDeleteGroupChatModal: deleteGroupChatData?.groupChatId ?? null,
-		showRenameGroupChatModal: renameGroupChatData?.groupChatId ?? null,
-		showEditGroupChatModal: editGroupChatData?.groupChatId ?? null,
-		showGroupChatInfo: groupChatInfoOpen,
-
-		// Git Diff Viewer. `gitDiffCwd` is set only when the diff was taken for a
-		// specific agent (Left Bar menu); otherwise the viewer follows the active one.
-		gitDiffPreview: gitDiffData?.diff ?? null,
-		gitDiffCwd: gitDiffData?.cwd ?? null,
-
-		// Git Log Viewer. The target is set only when the log was opened for a
-		// specific agent (Left Bar menu); otherwise the viewer follows the active one.
-		gitLogOpen,
-		gitLogTarget: gitLogData ?? null,
-
-		// Tour Overlay
-		tourOpen,
-		tourFromWizard: tourData?.fromWizard ?? false,
-
-		// Symphony Modal
-		symphonyModalOpen,
-
-		// Windows Warning Modal
-		windowsWarningModalOpen,
-
-		// Typography Choice Modal
-		typographyChoiceModalOpen,
-
-		// Director's Notes Modal
-		directorNotesOpen,
-
-		// Maestro Cue Modal
-		cueModalOpen,
-
-		// Maestro Cue YAML Editor (standalone)
-		cueYamlEditorOpen,
-		cueYamlEditorSessionId: cueYamlEditorData?.sessionId ?? null,
-		cueYamlEditorProjectRoot: cueYamlEditorData?.projectRoot ?? null,
-
-		// Pianola Modal (autonomous manager)
-		pianolaModalOpen,
-		computerHistoryOpen,
-
-		// Lightbox ref replacements (now stored as data)
-		lightboxIsGroupChat: lightboxData?.isGroupChat ?? false,
-		lightboxAllowDelete: lightboxData?.allowDelete ?? false,
-	};
+/** Open the standard confirmation dialog with a message and confirm callback. */
+export function openConfirmModal(message: string, onConfirm: () => void): void {
+	useModalStore.getState().openModal('confirm', { message, onConfirm });
 }

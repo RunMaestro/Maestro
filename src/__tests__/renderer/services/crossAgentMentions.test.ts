@@ -367,8 +367,7 @@ describe('dispatchCrossAgentMentionsForMessage', () => {
 			source,
 			SOURCE_TAB,
 			undefined,
-			undefined,
-			'parallel'
+			{ routingOverride: 'parallel' }
 		);
 
 		expect(sendCrossAgentRequest).toHaveBeenCalledTimes(1);
@@ -390,6 +389,27 @@ describe('dispatchCrossAgentMentionsForMessage', () => {
 			})
 		);
 	});
+
+	it('resolves from planText but sends the whole message', () => {
+		// The drain hands in the message with its Design Mode chip blocks removed:
+		// a picked page that says @Other must not consult Other.
+		const source = sourceSession();
+		seed([
+			source,
+			targetSession('session-backend', 'Backend'),
+			targetSession('session-other', 'Other'),
+		]);
+		const message = '<a>ping @Other</a>\n\nask @Backend to review';
+
+		dispatchCrossAgentMentionsForMessage(message, source, SOURCE_TAB, undefined, {
+			planText: 'ask @Backend to review',
+		});
+
+		expect(sendCrossAgentRequest).toHaveBeenCalledTimes(1);
+		expect(sendCrossAgentRequest).toHaveBeenCalledWith(
+			expect.objectContaining({ targetSessionId: 'session-backend', userPrompt: message })
+		);
+	});
 });
 
 // A message another agent sent with `maestro-cli dispatch` arrives in a consult
@@ -409,7 +429,9 @@ describe('dispatchCrossAgentMentions consult chain', () => {
 		const message = '@Backend and @API look at this';
 		const plan = planCrossAgentMentions(message, SOURCE_ID)!;
 
-		dispatchCrossAgentMentions(plan, message, source, SOURCE_TAB, undefined, chain);
+		dispatchCrossAgentMentions(plan, message, source, SOURCE_TAB, undefined, {
+			consultChain: chain,
+		});
 
 		expect(sendCrossAgentRequest).toHaveBeenCalledTimes(2);
 		for (const [options] of sendCrossAgentRequest.mock.calls) {
@@ -437,7 +459,9 @@ describe('dispatchCrossAgentMentions consult chain', () => {
 		const message = 'work with @Backend on this';
 		const plan = planCrossAgentMentions(message, SOURCE_ID)!;
 
-		dispatchCrossAgentMentions(plan, message, source, SOURCE_TAB, undefined, chain);
+		dispatchCrossAgentMentions(plan, message, source, SOURCE_TAB, undefined, {
+			consultChain: chain,
+		});
 
 		expect(sourceOf()?.executionQueue?.[0].consultChain).toEqual(chain);
 	});
@@ -448,7 +472,9 @@ describe('dispatchCrossAgentMentions consult chain', () => {
 		const message = 'check with @Backend first, then write the migration';
 		const plan = planCrossAgentMentions(message, SOURCE_ID)!;
 
-		dispatchCrossAgentMentions(plan, message, source, SOURCE_TAB, undefined, chain);
+		dispatchCrossAgentMentions(plan, message, source, SOURCE_TAB, undefined, {
+			consultChain: chain,
+		});
 
 		const [hold] = sourceOf()?.executionQueue ?? [];
 		expect(hold.consultChain).toEqual(chain);
@@ -471,7 +497,9 @@ describe('dispatchCrossAgentMentions consult chain', () => {
 		const message = 'research MNQ trading and feed whatever we learn over to @Kensho';
 		const plan = planCrossAgentMentions(message, SOURCE_ID)!;
 
-		dispatchCrossAgentMentions(plan, message, source, SOURCE_TAB, undefined, chain);
+		dispatchCrossAgentMentions(plan, message, source, SOURCE_TAB, undefined, {
+			consultChain: chain,
+		});
 
 		const handoff = sourceOf()?.aiTabs.find((t) => t.id === SOURCE_TAB)?.pendingMentionHandoff;
 		expect(handoff?.sourceConsultChain).toEqual(chain);
@@ -481,13 +509,9 @@ describe('dispatchCrossAgentMentions consult chain', () => {
 		const source = sourceSession();
 		seed([source, targetSession('session-backend', 'Backend')]);
 
-		dispatchCrossAgentMentionsForMessage(
-			'@Backend review this',
-			source,
-			SOURCE_TAB,
-			undefined,
-			chain
-		);
+		dispatchCrossAgentMentionsForMessage('@Backend review this', source, SOURCE_TAB, undefined, {
+			consultChain: chain,
+		});
 
 		expect(sendCrossAgentRequest.mock.calls[0][0].sourceConsultChain).toEqual(chain);
 	});

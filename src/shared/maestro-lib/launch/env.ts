@@ -10,7 +10,7 @@ import {
 	isBlankEnvValue,
 	type EnvVarMerge,
 } from '../../agentEnvironment';
-import { CALLER_AGENT_ID_ENV_VAR, CALLER_TAB_ID_ENV_VAR } from '../../agentDelegation';
+import { CALLER_IDENTITY_ENV_VARS } from '../../agentDelegation';
 import { CONSULT_CHAIN_ENV_VAR, CONSULT_DEPTH_ENV_VAR } from '../../consultBudget';
 import { PROVIDER_ENV_VAR_SUGGESTIONS } from '../../envVarCatalog';
 
@@ -112,8 +112,9 @@ export function buildPtyTerminalEnv(shellEnvVars?: Record<string, string>): Node
 	delete env[QUERY_SOURCE_ENV_VAR];
 	// Same for the caller identity: a dispatch typed into a terminal is the user's,
 	// and attributing it to whichever agent launched Maestro would be a lie.
-	delete env[CALLER_AGENT_ID_ENV_VAR];
-	delete env[CALLER_TAB_ID_ENV_VAR];
+	for (const key of CALLER_IDENTITY_ENV_VARS) {
+		delete env[key];
+	}
 	// And for the consult chain: a terminal is where a chain STARTS, so a consult
 	// typed into one must not spend the budget of whichever turn launched Maestro.
 	delete env[CONSULT_CHAIN_ENV_VAR];
@@ -178,8 +179,7 @@ const STRIPPED_ENV_VARS = [
 	// Caller identity inherited from whatever launched Maestro (an agent shell, in
 	// development). The real identity is re-applied from the session layer, which
 	// is merged after this list is stripped, so only a stale inherited copy dies.
-	CALLER_AGENT_ID_ENV_VAR,
-	CALLER_TAB_ID_ENV_VAR,
+	...CALLER_IDENTITY_ENV_VARS,
 	// The consult chain of whatever launched Maestro or `maestro-cli`. A chain
 	// reaches a child only when the spawner states it (the session layer again),
 	// at the child's own depth. An inherited copy would put every agent the app
@@ -439,10 +439,10 @@ export interface AgentEnvLayers {
 	 */
 	gatewayEnvVars?: Record<string, string>;
 	/**
-	 * The variables the agent's Run on target sets (`resolveRunOnLaunch`): the
+	 * The variables the agent's model source sets (`resolveRunOnLaunch`): the
 	 * source's base URL and key, the model for each tier, the context size. The
 	 * launch plan passes only the ones the user layer does not set itself, and
-	 * never together with `gatewayEnvVars` (a Run on target takes the gateway's
+	 * never together with `gatewayEnvVars` (a model source takes the gateway's
 	 * place), so it sits in the same slot for the same reason.
 	 */
 	runOnEnvVars?: Record<string, string>;
@@ -453,7 +453,7 @@ export interface AgentEnvLayers {
 	 */
 	readOnlyEnvOverrides?: Record<string, string>;
 	/**
-	 * Variables the agent's Run on target ADDS TO instead of setting
+	 * Variables the agent's model source ADDS TO instead of setting
 	 * (`resolveRunOnLaunch`'s `envVarMerges`): OpenCode's inline config, which
 	 * also carries Maestro's permission block and its read-only override. Each
 	 * merge is handed the value every layer above has settled on, the read-only
@@ -461,6 +461,13 @@ export interface AgentEnvLayers {
 	 * nothing.
 	 */
 	runOnEnvVarMerges?: Record<string, EnvVarMerge>;
+	/**
+	 * Variables the agent's Local Models gateway ADDS TO (`resolveAgentGateway`'s
+	 * `envVarMerges`): OpenCode's inline config again, for the same reason and
+	 * applied at the same point. Never together with `runOnEnvVarMerges`: a Run
+	 * on target takes the gateway's place.
+	 */
+	gatewayEnvVarMerges?: Record<string, EnvVarMerge>;
 }
 
 /**
@@ -471,7 +478,7 @@ export interface AgentEnvLayers {
  *     < (sessionCustomEnvVars ?? agentCustomEnvVars) < gatewayEnvVars
  *     < runOnEnvVars < readOnlyEnvOverrides
  *
- * and then `runOnEnvVarMerges`, each applied to the value that order settled
+ * and then `gatewayEnvVarMerges` or `runOnEnvVarMerges`, each applied to the value that order settled
  * on. The same on every surface. This is the record that crosses to an SSH remote,
  * where `process.env` does not exist, and the one Process Details shows. The
  * global Settings vars are NOT in it: on desktop they sit beneath this record.
@@ -491,6 +498,7 @@ export function resolveAgentEnvVars(layers: AgentEnvLayers): Record<string, stri
 		...(layers.runOnEnvVars ?? {}),
 		...(layers.readOnlyEnvOverrides ?? {}),
 	};
+	applyEnvVarMerges(merged, layers.gatewayEnvVarMerges);
 	applyEnvVarMerges(merged, layers.runOnEnvVarMerges);
 	for (const key of Object.keys(merged)) {
 		if (isBlankEnvKey(key)) delete merged[key];
@@ -582,8 +590,8 @@ function buildDesktopAgentEnvironment(options: BuildAgentEnvironmentOptions): No
  *
  * The shell wins over the provider defaults, so a value exported in the shell
  * that runs the command survives; the user's own vars override it, because the
- * user explicitly opted into them, and so do the agent's gateway and its Run on
- * target, which the user set on this one agent. `process.env` is inherited as it is, with
+ * user explicitly opted into them, and so do the agent's gateway and its model
+ * source, which the user set on this one agent. `process.env` is inherited as it is, with
  * PATH expanded. Values are written as given: no `~/` expansion, and a blank
  * value is exported blank. MAESTRO_SESSION_RESUMED is set for a resumed turn
  * and cleared otherwise, as on desktop, so a marker inherited from the shell
@@ -612,6 +620,7 @@ function buildCliAgentEnvironment(options: BuildAgentEnvironmentOptions): NodeJS
 	Object.assign(env, options.readOnlyEnvOverrides ?? {});
 	// After every layer, the shell's own value included: a merge adds to
 	// whichever value this launch ended up with.
+	applyEnvVarMerges(env, options.gatewayEnvVarMerges);
 	applyEnvVarMerges(env, options.runOnEnvVarMerges);
 	Object.assign(env, options.maestroEnvVars ?? {});
 	env[QUERY_SOURCE_ENV_VAR] = options.querySource ?? DEFAULT_QUERY_SOURCE;
@@ -650,6 +659,14 @@ function buildCueAgentEnvironment(options: BuildAgentEnvironmentOptions): NodeJS
 		[QUERY_SOURCE_ENV_VAR]: options.querySource ?? DEFAULT_QUERY_SOURCE,
 	};
 }
+
+/**
+ * The permission modes a launch can ask for, as the argument builder names
+ * them (`BuildAgentArgsOptions.permissionMode`): `readonly` is the provider's
+ * plan or read-only mode, `standard` its own prompting, `full` its bypass of
+ * every approval. Ordered by width: `readonly` < `standard` < `full`.
+ */
+export type LaunchPermissionMode = 'readonly' | 'standard' | 'full';
 
 // ─── Server mode ─────────────────────────────────────────────────────────────
 
@@ -714,8 +731,7 @@ const SERVER_ENV_ALLOWED_PREFIXES: readonly string[] = ['LC_', 'XDG_', 'SSH_', '
  * process, and the Cue spawn restates both itself (see `STRIPPED_ENV_VARS`).
  */
 const SERVER_ENV_DENIED_NAMES: readonly string[] = [
-	CALLER_AGENT_ID_ENV_VAR,
-	CALLER_TAB_ID_ENV_VAR,
+	...CALLER_IDENTITY_ENV_VARS,
 	QUERY_SOURCE_ENV_VAR,
 ];
 

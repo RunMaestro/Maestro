@@ -32,6 +32,18 @@ export const ENCORE_FEATURE_DEFAULTS = {
 	throughputGauge: false,
 	dataview: false,
 	sketchBook: false,
+	// Off by default on purpose: a link that runs a prompt is a code-execution
+	// path, so nobody gets one without asking for it.
+	promptLinks: false,
+	// Off by default: Maestro Crew stays zero-footprint until enabled in Settings > Plugins.
+	crew: false,
+	// Recall reads every agent's conversations at once, so it stays off until asked for.
+	recall: false,
+	studio: false,
+	// OMP Workbench: first-party experimental plugin bringing persistent warm OMP RPC,
+	// live events/jobs/todos, lean interactive wrapper, scratchpads, delete path guards,
+	// and >100 MB streaming transcripts. Off by default.
+	ompWorkbench: false,
 } as const satisfies Readonly<Record<string, boolean>>;
 
 /** The flag shape these defaults describe, derived so the two cannot drift. */

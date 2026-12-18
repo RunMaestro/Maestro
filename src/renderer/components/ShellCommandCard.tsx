@@ -46,6 +46,7 @@ import { CopyIconButton } from './ui/CopyIconButton';
 import { formatDuration } from '../../shared/performance-metrics';
 import { truncatePath } from '../../shared/formatters';
 import { stripAnsiCodes } from '../../shared/stringUtils';
+import { getStatusForeground } from '../../shared/colorContrast';
 
 interface ShellCommandCardProps {
 	log: LogEntry;
@@ -214,9 +215,8 @@ export function ShellCommandCard({
 					<span
 						className="text-2xs hidden sm:inline"
 						style={{ color: theme.colors.textDim }}
-						title={shell.remoteName ? `${shell.remoteName}:${shell.cwd}` : shell.cwd}
+						title={shell.cwd}
 					>
-						{shell.remoteName ? `${shell.remoteName}:` : ''}
 						{truncatePath(shell.cwd, 32)}
 					</span>
 
@@ -302,7 +302,10 @@ export function ShellCommandCard({
 										onDelete?.(log.id);
 									}}
 									className="px-1.5 py-0.5 rounded text-2xs font-medium hover:opacity-80"
-									style={{ backgroundColor: theme.colors.error, color: '#fff' }}
+									style={{
+										backgroundColor: theme.colors.error,
+										color: getStatusForeground(theme.colors, 'error'),
+									}}
 									data-testid="shell-command-delete-yes"
 								>
 									Yes

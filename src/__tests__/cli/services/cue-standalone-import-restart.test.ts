@@ -107,6 +107,7 @@ async function importAgent(agentId: string, workspace: string, force = false): P
 		dataDir,
 		workspaces: { [workspaceKey]: workspace },
 		runningVersion: '99.0.0',
+		startPaused: false,
 		force,
 	});
 }

@@ -3,7 +3,7 @@
 // and import one into a data directory.
 //
 // With the desktop app running (and no --data-dir), export and import go
-// through it: the same functions as the Cue modal's Bundles tab
+// through it: the same functions as the Export Agent and Import Agent modals
 // (`src/main/cue-bundle-service.ts`), so agents land in the running app
 // instead of a sessions file it would overwrite. Otherwise they read and
 // write the data directory straight off disk, and import refuses while an
@@ -11,6 +11,8 @@
 // reader are loaded with a dynamic `import()` so archiver, js-yaml, and the
 // Cue config reader stay out of every other command's startup path.
 
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
 import { assertUserDataDirExists, resolveUserDataDir } from '../../shared/userDataDir';
 import { resolveAgentId, resolveGroupId } from '../services/storage';
 import { readSessionsStoreFile } from '../../main/stores/sessions-store-file';
@@ -19,6 +21,12 @@ import { ExitCode } from '../exit-codes';
 import { isCliServerRunning } from '../../shared/cli-server-discovery';
 import { withMaestroClient } from '../services/maestro-client';
 import { formatSize } from '../../shared/formatters';
+import { errorText } from '../../shared/serializeError';
+import { pluralize } from '../../shared/stringUtils';
+import {
+	enforceConfigPolicyWithInlineFlags,
+	type InlineCuePolicyOptions,
+} from '../services/cue-policy-cli';
 import {
 	bundleFileName,
 	type CueBundleClaudeAssetSelection,
@@ -37,6 +45,8 @@ import type {
 import type {
 	CueBundleImportConflict,
 	CueBundleImportErrorCode,
+	CueBundleImportExecutable,
+	CueBundleImportMcpServer,
 	CueBundleImportPlan,
 } from '../../main/cue/bundle/cue-bundle-importer';
 
@@ -137,12 +147,7 @@ export async function bundleExport(
 			assertUserDataDirExists(dataDir);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code) throw error;
-			fail(
-				error instanceof Error ? error.message : String(error),
-				options,
-				ExitCode.GeneralError,
-				'DATA_DIR_NOT_FOUND'
-			);
+			fail(errorText(error), options, ExitCode.GeneralError, 'DATA_DIR_NOT_FOUND');
 		}
 
 		const { exportCueBundle, CueBundleExportInvalidError } =
@@ -232,7 +237,7 @@ export async function bundleExport(
 		const { manifest } = result;
 		const lines = [
 			`Exported ${manifest.kind === 'maestro-pipeline' ? 'pipeline' : 'agent'} "${manifest.name}" to ${result.outputPath}`,
-			`  ${manifest.agents.length} agent${manifest.agents.length === 1 ? '' : 's'}, ${manifest.workspaces.length} workspace${manifest.workspaces.length === 1 ? '' : 's'}, ${manifest.files.length} file${manifest.files.length === 1 ? '' : 's'}`,
+			`  ${pluralize(manifest.agents.length, 'agent')}, ${pluralize(manifest.workspaces.length, 'workspace')}, ${pluralize(manifest.files.length, 'file')}`,
 			`  sha256 ${result.sha256}`,
 		];
 		if (manifest.local) {
@@ -245,7 +250,7 @@ export async function bundleExport(
 		}
 		console.log(lines.join('\n'));
 	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options);
+		fail(errorText(error), options);
 	}
 }
 
@@ -276,10 +281,6 @@ function formatSecretCheck(check: CueBundleSecretCheck): string {
 	return `  ${check.name}  ${status}`;
 }
 
-function plural(count: number, noun: string): string {
-	return `${count} ${noun}${count === 1 ? '' : 's'}`;
-}
-
 /**
  * Check a bundle's integrity, completeness, and compatibility with this CLI.
  * Exits 1 when the bundle has errors or cannot be read, 0 when it is valid.
@@ -300,10 +301,7 @@ export async function bundleValidate(
 			checkEnv: options.checkEnv,
 		});
 	} catch (error) {
-		fail(
-			`Could not read bundle ${resolved}: ${error instanceof Error ? error.message : String(error)}`,
-			options
-		);
+		fail(`Could not read bundle ${resolved}: ${errorText(error)}`, options);
 	}
 
 	if (options.json) {
@@ -322,7 +320,7 @@ export async function bundleValidate(
 		);
 	} else {
 		const lines = [
-			`${result.valid ? 'PASS' : 'FAIL'}  ${resolved}  (${plural(result.errors.length, 'error')}, ${plural(result.warnings.length, 'warning')})`,
+			`${result.valid ? 'PASS' : 'FAIL'}  ${resolved}  (${pluralize(result.errors.length, 'error')}, ${pluralize(result.warnings.length, 'warning')})`,
 		];
 		if (result.errors.length > 0) lines.push('Errors:', ...result.errors.map(formatIssue));
 		if (result.warnings.length > 0) lines.push('Warnings:', ...result.warnings.map(formatIssue));
@@ -359,7 +357,7 @@ export async function bundleInspect(
 		if (!manifestEntry) problem = 'The archive has no manifest.json';
 		else manifest = JSON.parse(manifestEntry.getData().toString('utf-8')) as CueBundleManifest;
 	} catch (error) {
-		problem = `Could not read bundle ${resolved}: ${error instanceof Error ? error.message : String(error)}`;
+		problem = `Could not read bundle ${resolved}: ${errorText(error)}`;
 	}
 	if (!manifest) fail(problem ?? 'The archive has no manifest.json', options);
 
@@ -377,7 +375,7 @@ export async function bundleInspect(
 		`  Format v${manifest.bundleVersion}, exported by Maestro ${manifest.producer?.version ?? 'unknown'}, needs Cue engine ${manifest.minEngineVersion} or newer`,
 	];
 	if (manifest.createdAt) lines.push(`  Created ${manifest.createdAt}`);
-	lines.push(`  ${plural(files.length, 'file')}, ${formatSize(totalSize)}`, '', 'Agents:');
+	lines.push(`  ${pluralize(files.length, 'file')}, ${formatSize(totalSize)}`, '', 'Agents:');
 	for (const agent of manifest.agents ?? []) {
 		lines.push(`  ${agent.name} (${agent.toolType}) in workspace ${agent.workspace}`);
 	}
@@ -402,7 +400,7 @@ export async function bundleInspect(
 	console.log(lines.join('\n'));
 }
 
-export interface BundleImportOptions {
+export interface BundleImportOptions extends InlineCuePolicyOptions {
 	/** `key=path`, one per bundle workspace. */
 	workspace?: string[];
 	/** `tool=path`, provider binary overrides. */
@@ -410,10 +408,21 @@ export interface BundleImportOptions {
 	dataDir?: string;
 	dryRun?: boolean;
 	force?: boolean;
+	/** `--allow-shell`: permit subscriptions that run shell commands (refused by default). */
+	allowShell?: boolean;
+	/** `--reject-shell-commands`: refuse shell commands (default). */
 	rejectShellCommands?: boolean;
+	/** `--allow-mcp`: permit merging `.mcp.json` MCP server definitions (refused by default). */
+	allowMcp?: boolean;
+	/** `--allow-executables`: permit setting `0o755` on skill scripts (refused by default). */
+	allowExecutables?: boolean;
+	/** `--start-active`: keep imported Cue triggers enabled instead of pausing them by default. */
+	startActive?: boolean;
 	/** Left Bar group (id or unique id prefix) the created agents go in. */
 	group?: string;
-	/** `--no-local` sets false: ignore an exact copy's machine data. */
+	/** `--use-local`: apply an exact copy's machine data (default false). */
+	useLocal?: boolean;
+	/** `--no-local` sets false: ignore an exact copy's machine data (default). */
 	local?: boolean;
 	json?: boolean;
 }
@@ -474,6 +483,19 @@ function formatShellCommands(commands: CueBundleImportPlan['shellCommands']): st
 	return commands.map((c) => `  ${c.workspace} / ${c.subscription}: ${c.command}`);
 }
 
+function formatMcpServers(servers: CueBundleImportMcpServer[]): string[] {
+	return servers.map((s) => {
+		const target = s.command
+			? `${s.command}${s.args?.length ? ` ${s.args.join(' ')}` : ''}`
+			: (s.url ?? '(no command)');
+		return `  ${s.workspace} / ${s.name}: ${target}`;
+	});
+}
+
+function formatExecutables(executables: CueBundleImportExecutable[]): string[] {
+	return executables.map((e) => `  ${e.workspace}: ${e.source}`);
+}
+
 function formatImportPlan(
 	plan: CueBundleImportPlan,
 	phase: ImportPhase,
@@ -513,7 +535,7 @@ function formatImportPlan(
 
 	if (plan.local) {
 		if (!plan.local.applied) {
-			lines.push('', 'Exact copy: machine settings ignored (--no-local).');
+			lines.push('', 'Exact copy: machine settings ignored (pass --use-local to restore them).');
 		} else {
 			lines.push('', 'Exact copy: restores machine settings.');
 			for (const [key, folder] of Object.entries(plan.local.workspaces)) {
@@ -530,6 +552,27 @@ function formatImportPlan(
 			'',
 			`Shell commands (${plan.shellCommands.length}):`,
 			...formatShellCommands(plan.shellCommands)
+		);
+	}
+	if (plan.mcpServers?.length > 0) {
+		lines.push(
+			'',
+			`MCP servers (${plan.mcpServers.length}):`,
+			...formatMcpServers(plan.mcpServers)
+		);
+	}
+	if (plan.executables?.length > 0) {
+		lines.push(
+			'',
+			`Executable files (${plan.executables.length}):`,
+			...formatExecutables(plan.executables)
+		);
+	}
+	if (plan.pausedSubscriptions?.length > 0) {
+		lines.push(
+			'',
+			`Paused triggers (${plan.pausedSubscriptions.length}, pass --start-active to keep enabled):`,
+			...plan.pausedSubscriptions.map((p) => `  ${p.workspace} / ${p.subscription} (${p.event})`)
 		);
 	}
 	const dropped = plan.env.filter((e) => e.dropped.length > 0);
@@ -601,6 +644,12 @@ function reportImportFailure(
 					| Array<{ workspace: string; subscription: string; command: string }>
 					| undefined) ?? [];
 			detail.push(...formatShellCommands(commands));
+		} else if (code === 'MCP_COMMANDS_REFUSED') {
+			const servers = (details.mcpServers as CueBundleImportMcpServer[] | undefined) ?? [];
+			detail.push(...formatMcpServers(servers));
+		} else if (code === 'EXECUTABLES_REFUSED') {
+			const execs = (details.executables as CueBundleImportExecutable[] | undefined) ?? [];
+			detail.push(...formatExecutables(execs));
 		} else if (code === 'BUNDLE_INVALID') {
 			const issues = (details.errors as CueBundleValidationIssue[] | undefined) ?? [];
 			detail.push(...issues.map(formatIssue));
@@ -630,12 +679,7 @@ export async function bundleImport(
 		workspaces = parsePairs(options.workspace, '--workspace', resolveCliPath);
 		agentPaths = parsePairs(options.agentPath, '--agent-path', resolveCliPath);
 	} catch (error) {
-		fail(
-			error instanceof Error ? error.message : String(error),
-			options,
-			ExitCode.InvalidUsage,
-			'INVALID_OPTIONS'
-		);
+		fail(errorText(error), options, ExitCode.InvalidUsage, 'INVALID_OPTIONS');
 	}
 	const dataDir = options.dataDir ? resolveCliPath(options.dataDir) : resolveUserDataDir();
 	let groupId: string | undefined;
@@ -652,7 +696,62 @@ export async function bundleImport(
 			);
 		}
 	}
-	const useLocal = options.local !== false;
+	const useLocal = options.useLocal === true && options.local !== false;
+	const refuseShellCommands = options.rejectShellCommands === true || options.allowShell !== true;
+	const allowMcpCommands = options.allowMcp === true;
+	const allowExecutables = options.allowExecutables === true;
+	const startPaused = options.startActive !== true;
+
+	// Evaluate bundled cue.yaml configs against CuePolicyService before writing.
+	// Read the archive bytes once and pin `evaluatedBundleSha256` into the import
+	// request so an archive swap between policy evaluation and apply is refused
+	// with `BUNDLE_CHANGED`.
+	// `--force` only applies to merge conflicts and NEVER satisfies Tier 2/3 risk
+	// acknowledgements (`--acknowledge-risk` / `--override` / `--confirm-phrase`).
+	let evaluatedBundleSha256: string | undefined;
+	if (!options.dryRun) {
+		const resolvedBundlePath = resolveCliPath(bundlePath);
+		if (fs.existsSync(resolvedBundlePath)) {
+			const cueYamlEntryRegex = /^workspaces\/([^/]+)\/(?:\.maestro\/cue\.yaml|cue\.yaml)$/;
+			let cueEntries: Array<{ workspaceKey: string; yamlText: string }> = [];
+			try {
+				const rawArchive = fs.readFileSync(resolvedBundlePath);
+				evaluatedBundleSha256 = crypto.createHash('sha256').update(rawArchive).digest('hex');
+				const { readZipArchiveBuffer } = await import('../../main/utils/zip-archive');
+				const archive = readZipArchiveBuffer(rawArchive, {
+					filter: (file) => cueYamlEntryRegex.test(file.name),
+				});
+				cueEntries = archive
+					.getEntries()
+					.map((entry) => {
+						const match = cueYamlEntryRegex.exec(entry.entryName);
+						if (!match) return null;
+						return {
+							workspaceKey: match[1],
+							yamlText: entry.getData().toString('utf8'),
+						};
+					})
+					.filter((item): item is { workspaceKey: string; yamlText: string } => item !== null);
+			} catch {
+				// Let the bundle importer report malformed/unreadable archives with its own codes.
+			}
+			for (const entry of cueEntries) {
+				await enforceConfigPolicyWithInlineFlags(
+					{
+						yamlText: entry.yamlText,
+						projectRoot: workspaces[entry.workspaceKey],
+						chokePoint: 'config-save',
+					},
+					{
+						...options,
+						dataDir,
+						createDataDir: true,
+						forceOffline: !shouldGoThroughApp(options),
+					}
+				);
+			}
+		}
+	}
 
 	if (shouldGoThroughApp(options)) {
 		if (Object.keys(agentPaths).length > 0) {
@@ -667,9 +766,14 @@ export async function bundleImport(
 			bundlePath: resolveCliPath(bundlePath),
 			workspaces,
 			force: options.force,
-			refuseShellCommands: options.rejectShellCommands,
+			refuseShellCommands,
+			allowShellCommands: !refuseShellCommands,
+			allowMcpCommands,
+			allowExecutables,
+			startPaused,
 			useLocal,
 			...(groupId ? { groupId } : {}),
+			...(evaluatedBundleSha256 ? { expectedBundleSha256: evaluatedBundleSha256 } : {}),
 			dryRun: options.dryRun,
 		};
 		const send = async (req: CueBundleImportRequest) => {
@@ -677,7 +781,7 @@ export async function bundleImport(
 			try {
 				outcome = await viaApp<CueBundleImportOutcome>('cue_bundle_import', req);
 			} catch (error) {
-				fail(error instanceof Error ? error.message : String(error), options);
+				fail(errorText(error), options);
 			}
 			if (!outcome.ok) {
 				reportImportFailure(outcome.code, outcome.message, outcome.details ?? {}, options);
@@ -687,11 +791,15 @@ export async function bundleImport(
 		// The app plans and writes in one call, so the plan is shown first from a
 		// dry run of the same request: what it installs, shell commands included,
 		// is on screen before anything is written. Skipped when the import is
-		// going to refuse its conflicts anyway.
+		// going to refuse its conflicts or security gates anyway.
 		let preview: CueBundleImportPlan | undefined;
 		if (!options.json && !options.dryRun) {
 			const planned = await send({ ...request, dryRun: true });
-			if (planned.plan.conflicts.length === 0 || options.force) {
+			const willRefuseGate =
+				(refuseShellCommands && planned.plan.shellCommands.length > 0) ||
+				(!allowMcpCommands && (planned.plan.mcpServers?.length ?? 0) > 0) ||
+				(!allowExecutables && (planned.plan.executables?.length ?? 0) > 0);
+			if (!willRefuseGate && (planned.plan.conflicts.length === 0 || options.force)) {
 				preview = planned.plan;
 				console.log(formatImportPlan(preview, 'importing', !!options.force, true));
 			}
@@ -749,9 +857,14 @@ export async function bundleImport(
 			runningVersion: cliVersion,
 			dryRun: options.dryRun,
 			force: options.force,
-			refuseShellCommands: options.rejectShellCommands,
+			refuseShellCommands,
+			allowShellCommands: !refuseShellCommands,
+			allowMcpCommands,
+			allowExecutables,
+			startPaused,
 			useLocal,
 			groupId,
+			...(evaluatedBundleSha256 ? { expectedBundleSha256: evaluatedBundleSha256 } : {}),
 			// The plan, shell commands included, goes out before the first write.
 			// The write applies this same plan; it is not planned again.
 			onBeforeWrite: options.json
@@ -760,7 +873,7 @@ export async function bundleImport(
 		});
 	} catch (error) {
 		if (!(error instanceof CueBundleImportError)) {
-			fail(error instanceof Error ? error.message : String(error), options);
+			fail(errorText(error), options);
 		}
 		reportImportFailure(error.code, error.message, error.details, options);
 	}

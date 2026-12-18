@@ -19,6 +19,8 @@ import { computerHistoryDir } from '../../computer-history/paths';
 import { readMaestroRunReadyPath } from '../../maestro-run/state-file';
 import { systemPromptSectionsFor } from '../../maestroSystemPrompt';
 import { PROMPT_IDS } from '../../promptDefinitions';
+import { asRecord } from '../../typeGuards';
+import { effectiveCommandLevels } from '../../customCommandLevels';
 import { logger } from '../host';
 import { getShellPath } from '../launch/getShellPath';
 import type { BinaryDetectionResult } from '../launch/path-prober';
@@ -29,6 +31,7 @@ import { getAgentCapabilities } from '../providers/capabilities';
 import { getAgentDefinition, type AgentConfig } from '../providers/definitions';
 import { readAgentConfigsStore, readSettingsStore } from '../store/read-stores';
 import { historyFilePath } from '../store/read-history';
+import { journeyFilePath } from '../store/read-journey';
 import type { TurnAgent, TurnContext } from './assemble';
 import { locateProviderBinary } from './provider-binary';
 import { isPianolaEnabled } from '../../agentVisibility';
@@ -82,14 +85,8 @@ export type TurnContextResult =
 	| { ok: true; context: TurnContext; commands: TurnCommand[] }
 	| { ok: false; reason: 'unknown-provider' | 'not-installed'; message: string };
 
-function asRecord(value: unknown): Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: {};
-}
-
 function stringRecord(value: unknown): Record<string, string> | undefined {
-	const entries = Object.entries(asRecord(value)).filter(
+	const entries = Object.entries(asRecord(value) ?? {}).filter(
 		(entry): entry is [string, string] => typeof entry[1] === 'string'
 	);
 	return entries.length > 0 ? Object.fromEntries(entries) : undefined;
@@ -182,6 +179,7 @@ async function readSystemPromptContext(
 	}
 
 	const shared = readPluginSectionContext(sshEnabled, sources, settingsData, loader);
+	const journeyFile = journeyFilePath(sources.paths.userDataDir, agent.id);
 	return {
 		...shared,
 		prompts: {
@@ -195,6 +193,7 @@ async function readSystemPromptContext(
 		},
 		gitBranch,
 		historyFilePath: historyPath,
+		journeyFilePath: sshEnabled ? undefined : journeyFile,
 	};
 }
 
@@ -277,9 +276,10 @@ export async function loadTurnContext(
 	if (configs.status === 'corrupt' || configs.status === 'unreadable') {
 		logger.warn(`Agent configs are ${configs.status}: ${configs.reason}`, LOG_CONTEXT);
 	}
-	const providerConfig = asRecord(
-		configs.status === 'ok' ? asRecord(configs.data.configs)[agent.toolType] : undefined
-	);
+	const providerConfig =
+		asRecord(
+			configs.status === 'ok' ? asRecord(configs.data.configs)?.[agent.toolType] : undefined
+		) ?? {};
 	const settingsData = readSettingsData(sources.paths.settingsFile);
 
 	// The binary. A turn on an SSH remote runs the remote's own binary, so nothing is probed here.
@@ -314,7 +314,7 @@ export async function loadTurnContext(
 
 	const commands: TurnCommand[] = Array.isArray(settingsData.customAICommands)
 		? (settingsData.customAICommands as unknown[]).flatMap((entry) => {
-				const record = asRecord(entry);
+				const record = asRecord(entry) ?? {};
 				return typeof record.command === 'string' && typeof record.prompt === 'string'
 					? [
 							{
@@ -323,6 +323,11 @@ export async function loadTurnContext(
 								...(typeof record.description === 'string'
 									? { description: record.description }
 									: {}),
+								// A built-in's level is Maestro's unless the saved entry set its own.
+								...effectiveCommandLevels(
+									typeof record.id === 'string' ? record.id : undefined,
+									record
+								),
 							},
 						]
 					: [];

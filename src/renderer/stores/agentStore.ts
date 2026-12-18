@@ -1,10 +1,20 @@
 import { getAgentCommands } from '../utils/agentCommands';
-import { prepareProviderTranslationForSend } from '../services/providerTranslation';
-import { TranslationSendHeldError } from '../../shared/maestro-lib/translation/send';
+import {
+	prepareProviderTranslationForSend,
+	translationHoldOf,
+} from '../services/providerTranslation';
+import {
+	migrationHoldsTab,
+	TranslationSendHeldError,
+} from '../../shared/maestro-lib/translation/send';
 import {
 	projectTabProvider,
 	resolveTabProvider,
 } from '../../shared/maestro-lib/agents/providerSwap';
+import {
+	flushSessionPersistenceNow,
+	flushSessionTranscriptNow,
+} from '../services/sessionPersistenceFlush';
 /**
  * agentStore - Zustand store for agent lifecycle orchestration
  *
@@ -23,6 +33,7 @@ import {
 
 import { create } from 'zustand';
 import type {
+	AITab,
 	Session,
 	SessionState,
 	AgentConfig,
@@ -41,16 +52,25 @@ import { buildSnapshotKey } from '../../shared/agentCapabilities';
 import { resolveTabPermissionMode } from '../../shared/agentMetadata';
 import { prependNewSessionMessageOnFirstTurn } from '../../shared/newSessionMessage';
 import { isAgentAlreadyRunningError } from '../../shared/processErrors';
-import { createTab, getActiveTab } from '../utils/tabHelpers';
+import { isBridgeNotSentError } from '../../shared/bridgeError';
+import { requestWebBridgeReconcile } from '../services/webBridgeReconcile';
+import { createTab, getActiveTab, markTabRunningQueuedItem } from '../utils/tabHelpers';
 import { codifyQueuedTurnSettings } from '../utils/providerTabSessions';
 import { isAutoModel } from '../../shared/autoModel';
 import { settleAutoTurn, turnSpawnSettings } from '../services/autoTurn';
+import { queuedItemRunsReadOnly } from '../../shared/queuedTurnSettings';
 import { prepareMaestroSystemPrompt } from '../utils/spawnHelpers';
 import { generateId } from '../utils/ids';
+import { withoutDesignPickPageText } from '../utils/designModePicker';
 import {
 	useSessionStore,
 	selectSessionById,
+	consumePendingProviderHandoff,
+	peekPendingProviderHandoff,
+	restorePendingProviderHandoff,
 	takePendingMergedContext,
+	takePendingProviderHandoff,
+	mapSessionTab,
 	updateSessionWith,
 } from './sessionStore';
 import { probeSessionAiProcesses } from '../services/process';
@@ -58,12 +78,23 @@ import { probeSessionAiProcesses } from '../services/process';
 // with retryStore is safe - both sides only touch each other inside runtime
 // callbacks, never at module-eval time.
 import { noteDispatch } from './retryStore';
-import { expandCommandArguments } from '../../shared/maestro-lib/turns/prompt';
-import { DEFAULT_IMAGE_ONLY_PROMPT } from '../hooks/input/useInputProcessing';
+import {
+	appendAgentNotes,
+	expandCommandArguments,
+	withTurnAgentText,
+} from '../../shared/maestro-lib/turns/prompt';
+import {
+	DEFAULT_IMAGE_ONLY_PROMPT,
+	loadInputProcessingPrompts,
+} from '../hooks/input/useInputProcessing';
 import { substituteTemplateVariables } from '../utils/templateVariables';
 import { gitService } from '../services/git';
+import { hostedTargetOf, openHostedTab } from '../services/hostedTurns';
+import { isQueuedItemForHost, sendTakenItemToHost } from '../services/hostedQueuedTurn';
 import {
 	dispatchCrossAgentMentionsForMessage,
+	dispatchCrossAgentMentions,
+	planCrossAgentMentions,
 	withMentionTurnNotes,
 	type CrossAgentMentionDispatch,
 } from '../services/crossAgentMentions';
@@ -71,6 +102,7 @@ import { filterYoloArgs } from '../utils/agentArgs';
 import {
 	applyQueuedItemAbort,
 	applyQueuedItemDispatchFailure,
+	applyQueuedItemDispatch,
 	applyQueuedItemRelease,
 	clearSpawnCollision,
 	noteSpawnCollision,
@@ -78,7 +110,16 @@ import {
 	SPAWN_COLLISION_MAX_ATTEMPTS,
 } from '../utils/executionQueue';
 import { logger } from '../utils/logger';
-import { requestTabAutoNameForMessage } from '../services/tabAutoNaming';
+import { queuedItemNamingText, requestTabAutoNameForMessage } from '../services/tabAutoNaming';
+import { broadcastUserInput } from '../services/userInputBroadcast';
+import { admitGrokNativeCommand, getGrokSlashCommandRefusal } from '../slashCommands';
+import type { GrokAcpNativeCommandIntent } from '../../shared/maestro-lib/grok/acp-turn';
+import {
+	getQueuedCommandScopeRefusal,
+	getQueuedCommandSelectionRefusal,
+	getQueuedCommandSpawnSelection,
+} from '../services/queuedPrompt';
+import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 
 // ============================================================================
 // Store Types
@@ -192,6 +233,8 @@ export interface AgentStoreActions {
  * These are mutable values from hooks/refs that can't be imported directly.
  */
 export interface ProcessQueuedItemDeps {
+	/** Host-selected parallel reply step. Does not grant authority without live native proofs. */
+	managedStepId?: string;
 	conductorProfile: string;
 	customAICommands: CustomAICommand[];
 	speckitCommands: SpecKitCommand[];
@@ -237,6 +280,8 @@ function updateSession(sessionId: string, updater: (s: Session) => Session): voi
  * more than once (e.g. during hot reload).
  */
 let snapshotUnsubscribe: (() => void) | null = null;
+// Different drain callers may enter before the owner IPC acknowledges submission.
+const pendingPlainQueueDispatches = new Set<string>();
 
 export const useAgentStore = create<AgentStore>()((set, get) => ({
 	// --- State ---
@@ -370,6 +415,18 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		// Clear the error state
 		get().clearAgentError(sessionId);
 
+		// A hosted agent's tabs live on its host: the host opens the new tab, as New Tab does, with
+		// the same Save to History and thinking a local new tab gets here.
+		if (hostedTargetOf(session)) {
+			void openHostedTab(session, {
+				fields: {
+					...(options?.saveToHistory !== undefined ? { saveToHistory: options.saveToHistory } : {}),
+					...(options?.showThinking !== undefined ? { showThinking: options.showThinking } : {}),
+				},
+			});
+			return;
+		}
+
 		// Create a new tab in the session
 		updateSession(sessionId, (s) => {
 			const result = createTab(s, {
@@ -421,11 +478,42 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 	},
 
 	processQueuedItem: async (sessionId, item, deps) => {
+		const managedQueue = !!item.pendingAdmissionId;
+		if (managedQueue && item.admissionRelease && !deps.managedStepId) return false; // native in-flight/Unknown barrier, never resend
 		let session = getSession(sessionId);
 		if (!session) {
 			logger.error('[processQueuedItem] Session not found:', undefined, sessionId);
 			return false;
 		}
+
+		if (
+			managedQueue &&
+			!deps.managedStepId &&
+			session.executionQueue.some((row) => row.id === item.id && row.admissionRelease)
+		)
+			return false;
+		if (migrationHoldsTab(session, item.tabId)) {
+			// Every drain holds such an item before it dequeues (`isQueuedItemTargetBusy`). A path
+			// that took it anyway (Force Send) puts it back as it was: it runs once the migration
+			// settles. A managed admission was never dequeued.
+			if (!managedQueue)
+				updateSessionWith(sessionId, (s) => {
+					const recovered = applyQueuedItemDispatchFailure(s, item, { collision: false });
+					return {
+						...recovered,
+						executionQueue: recovered.executionQueue.map((queued) =>
+							queued.id === item.id ? { ...queued, paused: item.paused } : queued
+						),
+					};
+				});
+			return false;
+		}
+
+		// A hosted agent's turns run on its Federation host, and main refuses a spawn here. Whatever
+		// queued this item (a snooze, a review, a web client, one left from before the move), it goes
+		// to the host the way the composer's send does, releasing the tab the dequeue marked running
+		// (the host's update draws the turn). Its `@mentions` consult from here, as below.
+		if (isQueuedItemForHost(session, item)) return sendTakenItemToHost(sessionId, item);
 
 		// Find the TARGET tab for this queued item (NOT the active tab!)
 		// The item carries its intended tabId from when it was queued. A tab that
@@ -449,7 +537,13 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 				? (await probeSessionAiProcesses(sessionId, ownerTabId)).targetTabActive
 				: false;
 			updateSessionWith(sessionId, (s) =>
-				applyQueuedItemAbort(s, item, ownerRunning ? undefined : ownerTabId)
+				applyQueuedItemAbort(
+					item.type === 'command' && (s.toolType === 'grok' || item.commandScope)
+						? applyQueuedItemDispatchFailure(s, { ...item, paused: true }, { collision: true })
+						: s,
+					item,
+					ownerRunning ? undefined : ownerTabId
+				)
 			);
 			return false;
 		}
@@ -485,7 +579,10 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			const targetRunning =
 				deferred && (await probeSessionAiProcesses(sessionId, translationTabId)).targetTabActive;
 			updateSessionWith(sessionId, (s) => {
-				const recovered = applyQueuedItemDispatchFailure(s, item, { collision: targetRunning });
+				const recovered = applyQueuedItemDispatchFailure(s, item, {
+					collision: targetRunning,
+					translationHold: translationHoldOf(error, provider),
+				});
 				return deferred
 					? {
 							...recovered,
@@ -500,6 +597,83 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 
 		const targetSessionId = `${sessionId}-ai-${targetTab.id}`;
 
+		// External/remote producers can bypass the composer and queue raw slash
+		// text as a message. Refuse before naming, mentions, retries or spawning.
+		// A command item that is none of the user's prompts is a native Grok command: it runs
+		// only as the intent admitted here, against this tab's current catalog. Raw slash
+		// text in a message item has no intent and is refused as before.
+		let grokNativeCommand: GrokAcpNativeCommandIntent | undefined;
+		const slashInput =
+			item.type === 'command'
+				? [item.command, item.commandArgs].filter(Boolean).join(' ')
+				: item.text?.trim();
+		if (session.toolType === 'grok' && slashInput?.startsWith('/')) {
+			const isMaestroPrompt =
+				item.type === 'command' &&
+				[
+					...deps.customAICommands,
+					...deps.speckitCommands,
+					...deps.openspecCommands,
+					...(deps.bmadCommands ?? []),
+				].some((command) => command.command === item.command);
+			const admission = isMaestroPrompt
+				? undefined
+				: item.type === 'command'
+					? await admitGrokNativeCommand(session, targetTab, slashInput, {
+							imageCount: item.images?.length ?? 0,
+						})
+					: { refusal: await getGrokSlashCommandRefusal(session, targetTab, slashInput) };
+			grokNativeCommand = admission?.intent;
+			if (admission?.refusal) {
+				const refusal = admission.refusal;
+				const ownerRunning = (await probeSessionAiProcesses(sessionId, targetTab.id))
+					.targetTabActive;
+				updateSessionWith(sessionId, (s) =>
+					applyQueuedItemAbort(s, item, ownerRunning ? undefined : targetTab.id)
+				);
+				useSessionStore
+					.getState()
+					.addLogToTab(sessionId, { source: 'error', text: refusal }, targetTab.id);
+				return false;
+			}
+		}
+
+		// The receipt is also checked after a provider switch, before another
+		// provider could interpret this command. Held legacy items require requeue.
+		const scopedCommand =
+			item.type === 'command' && (session.toolType === 'grok' || !!item.commandScope);
+		const settleUnsentCommand = async (refusal?: string): Promise<void> => {
+			const live = getSession(sessionId);
+			const ownerTabId = live && queuedItemOwnerTabId(live, item);
+			const ownerRunning = ownerTabId
+				? (await probeSessionAiProcesses(sessionId, ownerTabId)).targetTabActive
+				: false;
+			updateSessionWith(sessionId, (current) =>
+				applyQueuedItemAbort(
+					refusal
+						? applyQueuedItemDispatchFailure(
+								current,
+								{ ...item, paused: true },
+								{ collision: true }
+							)
+						: current,
+					item,
+					ownerRunning ? undefined : ownerTabId
+				)
+			);
+			if (refusal)
+				useSessionStore
+					.getState()
+					.addLogToTab(sessionId, { source: 'error', text: refusal }, item.tabId);
+		};
+		const refuseChangedCommand = async (): Promise<boolean> => {
+			const refusal = await getQueuedCommandScopeRefusal(sessionId, item);
+			if (!refusal) return false;
+			await settleUnsentCommand(refusal);
+			return true;
+		};
+		if (scopedCommand && (await refuseChangedCommand())) return false;
+
 		// Name the tab from the message it is about to run. The composer names at
 		// submit time, but `dispatch --queue`, a busy `dispatch --new-tab`, a snooze
 		// wake prompt and other external producers only reach a tab through this
@@ -510,13 +684,9 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		// way the composer does. A released consult hold (`agentContext`) is
 		// skipped: its text is Maestro's own "X replied" note, not something the
 		// user asked for, and the message it continues was named when it was sent.
-		if (
-			item.type === 'message' &&
-			item.text?.trim() &&
-			!item.agentContext &&
-			!item.awaitingConsult
-		) {
-			requestTabAutoNameForMessage(session, targetTab.id, item.text, 'queue');
+		const namingText = managedQueue ? undefined : queuedItemNamingText(item);
+		if (namingText) {
+			requestTabAutoNameForMessage(session, targetTab.id, namingText, 'queue');
 		}
 
 		// Cross-agent `@mentions` inside a QUEUED message fire HERE, as the message
@@ -527,16 +697,23 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		// the consult replies, or arms a hand-off of its answer; `mentionDispatch`
 		// is what the turn's prompt has to be told about either.
 		let mentionDispatch: CrossAgentMentionDispatch | undefined;
-		if (item.crossAgentMention && item.type === 'message' && item.text?.trim()) {
+		if (!managedQueue && item.crossAgentMention && item.type === 'message' && item.text?.trim()) {
+			// Resolved without the page text of the Design Mode chips the send
+			// expanded in: page content must not consult an agent the user never named.
 			mentionDispatch = dispatchCrossAgentMentionsForMessage(
 				item.text,
 				session,
 				targetTab.id,
 				item.images,
-				// Set only when another agent's `maestro-cli dispatch` queued the item:
-				// the mentions in it are then that agent's consults, and spend its chain.
-				item.consultChain,
-				item.mentionRouting
+				{
+					// Set only when another agent's `maestro-cli dispatch` queued the item:
+					// the mentions in it are then that agent's consults, and spend its chain.
+					consultChain: item.consultChain,
+					routingOverride: item.mentionRouting,
+					planText: withoutDesignPickPageText(item.text, item.designPickPageText),
+					// The hold, and the turn it releases into, run on what the message was queued with.
+					settings: item,
+				}
 			);
 
 			// Addressed ONLY at the mentioned agent(s): the consult above IS the whole
@@ -588,19 +765,80 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		// its tabId pinned to the resolved target - `item.tabId` may be undefined
 		// when the item fell back to the active tab. `crossAgentMention` is dropped:
 		// the consult just fired, and an auto-retry of this turn must not re-fire it.
-		noteDispatch(sessionId, { ...item, tabId: targetTab.id, crossAgentMention: undefined }, deps);
+		if (!managedQueue)
+			noteDispatch(sessionId, { ...item, tabId: targetTab.id, crossAgentMention: undefined }, deps);
 
+		let synopsisBeforeCommand: Session['pendingAICommandForSynopsis'];
+		let commandSynopsisWritten = false;
+		let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
+		let managedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
+		const plainQueueKey =
+			managedQueue && !item.crossAgentMention ? item.pendingAdmissionId : undefined;
+		if (plainQueueKey && pendingPlainQueueDispatches.has(plainQueueKey)) return false;
+		if (plainQueueKey) pendingPlainQueueDispatches.add(plainQueueKey);
 		try {
+			// A managed spawn's prompt must equal the item text, so agent-only text (a consult's
+			// replies ahead, a Federation sender's @mention notes behind) cannot ride on it.
+			if (managedQueue && (item.type !== 'message' || item.agentContext || item.agentNotes))
+				throw new Error('DispatchQueueRoutingUnsupported');
+			if (managedQueue && item.crossAgentMention && !deps.managedStepId) {
+				if (deps.isCancelled?.()) return false;
+				await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+				const prepared = await window.maestro.crossAgent.prepareQueue({
+					sourceSessionId: sessionId,
+					sourceTabId: targetTab.id,
+					dispatchId: item.pendingAdmissionId!,
+				});
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					executionQueue: s.executionQueue.map((row) =>
+						row.id === item.id
+							? { ...row, admissionRelease: { generation: prepared.generation } }
+							: row
+					),
+				}));
+				const plan = planCrossAgentMentions(item.text!, sessionId, item.mentionRouting);
+				if (
+					!plan ||
+					plan.routing !== prepared.routing ||
+					plan.targetSessionIds.length !== prepared.targetSessionIds.length ||
+					plan.targetSessionIds.some((id) => !prepared.targetSessionIds.includes(id))
+				)
+					throw new Error('DispatchRoutingRecipientChanged');
+				updateSessionWith(sessionId, (s) => {
+					const current = s.executionQueue.find((row) => row.id === item.id);
+					if (!current) return s;
+					return {
+						...applyQueuedItemRelease(applyQueuedItemDispatch(s, current), targetTab.id),
+						executionQueue: s.executionQueue,
+					};
+				});
+				const starts: Promise<void>[] = [];
+				mentionDispatch = dispatchCrossAgentMentions(
+					plan,
+					item.text!,
+					session,
+					targetTab.id,
+					item.images,
+					{
+						managedQueue: {
+							dispatchId: item.pendingAdmissionId!,
+							generation: prepared.generation,
+							starts,
+						},
+						consultChain: item.consultChain,
+					}
+				);
+				await Promise.all(starts);
+				if (prepared.routing === 'only' || prepared.routing === 'consult-first') return true; // no local AgentRun, retry snapshot or spawn
+			}
 			// Get agent configuration for this session's tool type
 			const agent = await window.maestro.agents.get(session.toolType);
 			if (!agent) throw new Error(`Agent not found for toolType: ${session.toolType}`);
 
 			// Get the TARGET TAB's agentSessionId for session continuity
 			const tabAgentSessionId = targetTab.agentSessionId;
-			const isReadOnly =
-				item.readOnlyMode === true ||
-				targetTab.readOnlyMode === true ||
-				targetTab.permissionMode === 'readonly';
+			const isReadOnly = queuedItemRunsReadOnly(item, targetTab);
 			const effectivePermissionMode = isReadOnly ? 'readonly' : resolveTabPermissionMode(targetTab);
 
 			// Filter out YOLO/skip-permissions flags when read-only mode is active
@@ -616,25 +854,60 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			const isImageOnlyMessage = item.type === 'message' && hasImages && !hasText;
 
 			if (item.type === 'message' && (hasText || isImageOnlyMessage)) {
-				// Process a message - spawn agent with the message text
+				// Process a message - spawn agent with the message text.
+				// Ensure prompts are loaded if an early queued send beats deferred prompt init.
+				if (isImageOnlyMessage && !DEFAULT_IMAGE_ONLY_PROMPT) {
+					try {
+						await loadInputProcessingPrompts();
+					} catch {
+						// Non-fatal: fall back to current value if prompt bridge is unavailable
+					}
+				}
 				const messagePrompt = isImageOnlyMessage ? DEFAULT_IMAGE_ONLY_PROMPT : item.text!;
 				// `agentContext` is agent-only text the transcript never shows (a
-				// released consult hold carries the replies verbatim in it).
+				// released consult hold carries the replies verbatim in it), and
+				// `agentNotes` (a Federation sender's `@mention` notes) goes behind.
+				// Both are laid out as a host lays them (`withTurnAgentText()`).
 				// A queued message that is the tab's FIRST turn opens a new provider
 				// session, so it carries the New Session Message like a typed one does.
 				// A message queued behind a running turn resumes, and gets nothing.
-				const effectivePrompt = withMentionTurnNotes(
-					takePendingMergedContext(
+				let effectivePrompt: string;
+				if (managedQueue) {
+					const baseManagedPrompt = prependNewSessionMessageOnFirstTurn(
+						messagePrompt,
+						session.newSessionMessage,
+						tabAgentSessionId
+					);
+					const peeked = peekPendingProviderHandoff(
+						sessionId,
+						targetTab.id,
+						session.toolType,
+						baseManagedPrompt
+					);
+					effectivePrompt = peeked.prompt;
+					managedProviderHandoff = peeked.claimed;
+				} else {
+					const mergedPrompt = takePendingMergedContext(
 						sessionId,
 						targetTab.id,
 						prependNewSessionMessageOnFirstTurn(
-							item.agentContext ? `${item.agentContext}\n\n---\n\n${messagePrompt}` : messagePrompt,
+							withTurnAgentText(messagePrompt, { agentContext: item.agentContext }),
 							session.newSessionMessage,
 							tabAgentSessionId
 						)
-					),
-					mentionDispatch
-				);
+					);
+					const handoffResult = takePendingProviderHandoff(
+						sessionId,
+						targetTab.id,
+						session.toolType,
+						mergedPrompt
+					);
+					claimedProviderHandoff = handoffResult.claimed;
+					effectivePrompt = appendAgentNotes(
+						withMentionTurnNotes(handoffResult.prompt, mentionDispatch),
+						item.agentNotes
+					);
+				}
 
 				// NOTE: The user-visible log entry for this message is appended by the
 				// caller that dequeued the item (e.g. useAgentListeners onExit,
@@ -668,11 +941,65 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 				});
 
 				if (deps.isCancelled?.()) {
+					restorePendingProviderHandoff(sessionId, targetTab.id, claimedProviderHandoff);
 					updateSessionWith(sessionId, (s) => applyQueuedItemRelease(s, targetTab.id));
 					return false;
 				}
-				await window.maestro.process.spawn({
+				if (managedQueue && !item.crossAgentMention) {
+					// Submit the canonical queue card without starting the turn or releasing
+					// its admission hold. Repeated drains reuse this exact boundary; only
+					// the host journal may reconcile an uncertain previous start.
+					updateSessionWith(sessionId, (s) => {
+						const current = s.executionQueue.find((row) => row.id === item.id);
+						if (!current || current.pendingAdmissionId !== item.pendingAdmissionId) return s;
+						return {
+							...s,
+							aiTabs: mapSessionTab(s.aiTabs, targetTab.id, (tab) =>
+								tab.logs.some((log) => log.queuedItemId === item.id && log.source === 'user')
+									? tab
+									: { ...tab, logs: markTabRunningQueuedItem(tab, current, s).logs }
+							),
+						};
+					});
+				}
+				const boundaryEntry = getSession(sessionId)
+					?.aiTabs.find((tab) => tab.id === targetTab.id)
+					?.logs.slice()
+					.reverse()
+					.find((log) => log.source === 'user' && log.queuedItemId === item.id);
+				const transcriptBoundaryId = boundaryEntry?.id;
+				if (managedQueue) {
+					await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+					if (!item.crossAgentMention) {
+						if (!transcriptBoundaryId) throw new Error('DispatchTranscriptBoundaryUnavailable');
+						await flushSessionTranscriptNow(sessionId, targetTab.id, transcriptBoundaryId);
+					}
+					if (deps.isCancelled?.()) return false;
+				}
+				// The message starts its turn now: this host's other windows and its Federation clients
+				// draw it at once, as a composer send is announced, not when the answer comes back.
+				if (boundaryEntry) {
+					broadcastUserInput(
+						{
+							sessionId,
+							tabId: targetTab.id,
+							inputMode: 'ai',
+							entry: { ...boundaryEntry, source: 'user' },
+						},
+						'[processQueuedItem] Failed to broadcast user input:'
+					);
+				}
+				const spawnResult = await window.maestro.process.spawn({
+					transcriptBoundaryId,
+					...(managedQueue
+						? {
+								pianolaDispatchId: item.pendingAdmissionId,
+								pianolaQueueItemId: item.id,
+								...(deps.managedStepId ? { pianolaQueueStepId: deps.managedStepId } : {}),
+							}
+						: {}),
 					sessionId: targetSessionId,
+					querySource: item.querySource,
 					toolType: session.toolType,
 					cwd: session.cwd,
 					command: commandToUse,
@@ -695,20 +1022,50 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						effort: turnEffort,
 						runOn: settings.turnRunOnTarget,
 					}),
+					sessionCyberAccessProgram: session.cyberAccessProgram,
 					sessionCustomContextWindow: session.customContextWindow,
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 					// A turn another agent delegated runs in the chain that agent
 					// was admitted to, so its own consults spend the same budget.
 					...(item.consultChain ? { consultChain: item.consultChain } : {}),
+					// A conductor's message to a hosted agent: its consults stay on this host.
+					...(item.hostedTurn ? { hostedTurn: true } : {}),
+					codexTransport: session.codexTransport,
 				});
+				// A spawn refused before it starts (an SSH remote that does not
+				// resolve) has no process, so no exit will ever settle this tab: it
+				// stayed Thinking until Stop. Throw it into the recovery below, which
+				// writes the refusal as an error entry and holds the message.
+				if (!managedQueue && spawnResult?.success === false) {
+					throw new Error(spawnResult.error ?? 'Agent spawn was refused');
+				}
+				if (managedQueue) {
+					if (!spawnResult.success)
+						throw new Error(spawnResult.error ?? 'DispatchNativeStartFailed');
+					if (!spawnResult.pianolaRunId) throw new Error('DispatchCaptureUnknown');
+					consumePendingProviderHandoff(sessionId, targetTab.id, managedProviderHandoff);
+					updateSessionWith(sessionId, (s) => {
+						const current = s.executionQueue?.find((row) => row.id === item.id);
+						if (!current || current.pendingAdmissionId !== item.pendingAdmissionId) return s;
+						if (item.crossAgentMention)
+							return {
+								...applyQueuedItemDispatch(s, current, false),
+								executionQueue: s.executionQueue,
+							};
+						return spawnResult.pianolaQueueReconciled
+							? { ...s, executionQueue: s.executionQueue.filter((row) => row.id !== item.id) }
+							: applyQueuedItemDispatch(s, current, false);
+					});
+				}
 			} else if (item.type === 'command' && item.command) {
 				// Process a slash command - find matching command
 				// Check user-defined commands first, then agent-discovered commands with prompts
-				const matchingAgentCommand = getAgentCommands(
-					getSession(sessionId),
-					targetTab,
-					provider
-				)?.find((cmd) => cmd.command === item.command && cmd.prompt);
+				const matchingAgentCommand =
+					provider === 'grok'
+						? undefined
+						: getAgentCommands(getSession(sessionId), targetTab, provider)?.find(
+								(cmd) => cmd.command === item.command && cmd.prompt
+							);
 				const matchingCommand =
 					deps.customAICommands.find((cmd) => cmd.command === item.command) ||
 					deps.speckitCommands.find((cmd) => cmd.command === item.command) ||
@@ -722,11 +1079,87 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							}
 						: undefined);
 
-				if (matchingCommand) {
+				if (grokNativeCommand) {
+					// The exact `/name args` text, with no system prompt, New Session Message
+					// or template pass: main refuses any other prompt for the intent, and the
+					// new process must advertise the same entry before it is submitted.
+					const nativeText = slashInput!;
+					if (await refuseChangedCommand()) return false;
+					// The native command must reach Grok exactly as typed, so it has no place for a
+					// Federation sender's agent-only text: refuse it rather than run without it.
+					if (item.agentContext || item.agentNotes) {
+						await settleUnsentCommand(
+							`${item.command} is a Grok command that runs exactly as typed, so it cannot carry a consult's replies or the @mention notes. Send it without an @mention, or as a message.`
+						);
+						return false;
+					}
+					const expectedGrokSpawnSelection = await getQueuedCommandSpawnSelection(sessionId, item);
+					if (deps.isCancelled?.()) {
+						await settleUnsentCommand();
+						return false;
+					}
+					// No asynchronous gap between this selection check and the spawn.
+					const selectionRefusal = getQueuedCommandSelectionRefusal(sessionId, item);
+					if (selectionRefusal) {
+						await settleUnsentCommand(selectionRefusal);
+						return false;
+					}
+					useSessionStore.getState().addLogToTab(
+						sessionId,
+						{
+							source: 'user',
+							text: nativeText,
+							aiCommand: { command: item.command, description: 'Grok native command' },
+							queuedItemId: item.id,
+							...(item.forceParallel && { forceParallel: true }),
+						},
+						targetTab.id
+					);
+					const result = await window.maestro.process.spawn({
+						sessionId: targetSessionId,
+						toolType: session.toolType,
+						cwd: session.cwd,
+						command: commandToUse,
+						args: spawnArgs,
+						prompt: nativeText,
+						grokNativeCommand,
+						expectedGrokSpawnSelection,
+						agentSessionId: tabAgentSessionId ?? undefined,
+						readOnlyMode: isReadOnly,
+						permissionMode: effectivePermissionMode,
+						sessionCustomPath: session.customPath,
+						sessionCustomArgs: session.customArgs,
+						sessionAdditionalDirectories: session.additionalDirectories,
+						sessionCustomEnvVars: session.customEnvVars,
+						sessionCustomModel: turnModel,
+						sessionCustomEffort: turnEffort,
+						sessionCustomContextWindow: session.customContextWindow,
+						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+						codexTransport: session.codexTransport,
+					});
+					if (result?.success === false) {
+						throw new Error(
+							'error' in result && typeof result.error === 'string'
+								? result.error
+								: 'Native Grok command spawn was refused'
+						);
+					}
+				} else if (matchingCommand) {
+					if (scopedCommand && (await refuseChangedCommand())) return false;
+					if (deps.isCancelled?.()) {
+						await settleUnsentCommand();
+						return false;
+					}
+					const remote = session.sessionSshRemoteConfig?.enabled === true;
+					const sshRemoteId = remote
+						? getSessionSshRemoteId({ sessionSshRemoteConfig: session.sessionSshRemoteConfig })
+						: undefined;
+					if (remote && !sshRemoteId) throw new Error('Queued command SSH target is unresolved');
 					let gitBranch: string | undefined;
 					if (session.isGitRepo) {
 						try {
-							const status = await gitService.getStatus(session.cwd);
+							// AI turns launch in session.cwd; remoteCwd tracks the terminal's cd.
+							const status = await gitService.getStatus(session.cwd, sshRemoteId);
 							gitBranch = status.branch;
 						} catch {
 							// Ignore git errors
@@ -756,12 +1189,32 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						settleAuto(substitutedPrompt),
 					]);
 
+					// Preparation yields to settings/tab changes and Stop. Validate before
+					// recording a command that may never be admitted.
+					if (scopedCommand && (await refuseChangedCommand())) return false;
+					const expectedGrokSpawnSelection = scopedCommand
+						? await getQueuedCommandSpawnSelection(sessionId, item)
+						: undefined;
+					if (deps.isCancelled?.()) {
+						await settleUnsentCommand();
+						return false;
+					}
+
+					// No asynchronous gap between this selection check and the spawn.
+					const selectionRefusal =
+						scopedCommand && getQueuedCommandSelectionRefusal(sessionId, item);
+					if (selectionRefusal) {
+						await settleUnsentCommand(selectionRefusal);
+						return false;
+					}
+
 					// Add user log showing the command with its interpolated prompt
 					useSessionStore.getState().addLogToTab(
 						sessionId,
 						{
 							source: 'user',
 							text: substitutedPrompt,
+							images: hasImages ? item.images : undefined,
 							aiCommand: {
 								command: matchingCommand.command,
 								description: matchingCommand.description,
@@ -772,34 +1225,50 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							queuedItemId: item.id,
 							...(item.forceParallel && { forceParallel: true }),
 						},
-						item.tabId
+						targetTab.id
 					);
 
 					// Track this command for automatic synopsis on completion
+					synopsisBeforeCommand = getSession(sessionId)?.pendingAICommandForSynopsis;
+					commandSynopsisWritten = true;
 					updateSession(sessionId, (s) => ({
 						...s,
 						pendingAICommandForSynopsis: matchingCommand.command,
 					}));
 
-					// Spawn agent with the prompt
-					if (deps.isCancelled?.()) {
-						updateSessionWith(sessionId, (s) => applyQueuedItemRelease(s, targetTab.id));
-						return false;
-					}
-					await window.maestro.process.spawn({
+					// Claim any pending inline provider handoff so configured Maestro prompt
+					// commands carry prior thread context just like normal messages. Native
+					// Grok commands stay outside this branch so they reach Grok verbatim.
+					const baseCommandPrompt = prependNewSessionMessageOnFirstTurn(
+						withTurnAgentText(substitutedPrompt, { agentContext: item.agentContext }),
+						session.newSessionMessage,
+						tabAgentSessionId
+					);
+					const commandHandoff = takePendingProviderHandoff(
+						sessionId,
+						targetTab.id,
+						session.toolType,
+						baseCommandPrompt
+					);
+					claimedProviderHandoff = commandHandoff.claimed;
+					const effectiveCommandPrompt = appendAgentNotes(commandHandoff.prompt, item.agentNotes);
+
+					// Spawn agent with the prompt through the existing admission boundary.
+					const result = await window.maestro.process.spawn({
 						sessionId: targetSessionId,
+						querySource: item.querySource,
 						toolType: session.toolType,
 						cwd: session.cwd,
 						command: commandToUse,
 						args: spawnArgs,
 						// Agent-only, like the message branch: the log entry above keeps
-						// the bare command prompt.
-						prompt: prependNewSessionMessageOnFirstTurn(
-							substitutedPrompt,
-							session.newSessionMessage,
-							tabAgentSessionId
-						),
+						// the bare command prompt. A Federation sender's agent-only text
+						// lays around it as a headless host lays it (`assembleTurn()`).
+						prompt: effectiveCommandPrompt,
+						images: hasImages ? item.images : undefined,
 						appendSystemPrompt: appendSystemPromptForCommand,
+						// Main checks enqueue-time configuration before its own preparation.
+						...(scopedCommand && { expectedGrokSpawnSelection }),
 						agentSessionId: tabAgentSessionId ?? undefined,
 						readOnlyMode: isReadOnly,
 						permissionMode: effectivePermissionMode,
@@ -812,10 +1281,19 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							effort: turnEffort,
 							runOn: settings.turnRunOnTarget,
 						}),
+						sessionCyberAccessProgram: session.cyberAccessProgram,
 						sessionCustomContextWindow: session.customContextWindow,
 						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 						...(item.consultChain ? { consultChain: item.consultChain } : {}),
+						codexTransport: session.codexTransport,
 					});
+					if (result?.success === false) {
+						throw new Error(
+							'error' in result && typeof result.error === 'string'
+								? result.error
+								: 'Queued command spawn was refused'
+						);
+					}
 				} else {
 					// Unknown command - add error log and reset to idle
 					useSessionStore.getState().addLogToTab(
@@ -837,6 +1315,23 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			return true;
 		} catch (error: any) {
 			logger.error('[processQueuedItem] Failed to process queued item:', undefined, error);
+			if (managedQueue) {
+				const id = `queue-admission:${item.id}`;
+				const tab = getSession(sessionId)?.aiTabs.find((t) => t.id === item.tabId);
+				if (tab && !tab.logs.some((log) => log.id === id))
+					useSessionStore.getState().addLogToTab(
+						sessionId,
+						{
+							id,
+							source: 'error',
+							text: `Managed queue held: ${error.message ?? String(error)}. Check admission status before retrying.`,
+						},
+						item.tabId
+					);
+				throw error; // host journal owns uncertainty; never recreate/resume this row
+			}
+
+			restorePendingProviderHandoff(sessionId, targetTab.id, claimedProviderHandoff);
 
 			// This is the ONE owner of dispatch-failure recovery. It used to only do
 			// the bookkeeping half (idle the tab, write an error frame) and leave the
@@ -863,10 +1358,24 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			// failed, so collisions are counted: the drain backs off between them
 			// (see noteSpawnCollision), and past the cap the item is held with an
 			// error frame like any other failure rather than spinning forever.
+			// The web-desktop bridge refused the dispatch locally while it reconnects:
+			// the host never received it. Held quietly until the reconnect reconcile
+			// releases it (no red frame), never paused. The ownership probe below
+			// would be refused the same way, so it is not asked.
+			const notSent = isBridgeNotSentError(error);
+			// A refused command can arrive beside a live read-only/forced turn.
+			// Recovery must hold this item without releasing that process's tab.
+			const liveCommandOwner =
+				!notSent &&
+				scopedCommand &&
+				(await probeSessionAiProcesses(sessionId, targetTab.id)).targetTabActive;
 			const isSpawnCollision = isAgentAlreadyRunningError(error);
 			const isTransientCollision =
 				isSpawnCollision && noteSpawnCollision(item.id) < SPAWN_COLLISION_MAX_ATTEMPTS;
 			if (!isTransientCollision) clearSpawnCollision(item.id);
+			// An item with no tabId was dispatched to the active tab. Recover THAT
+			// tab: releasing an undefined tab left it Thinking with nothing running.
+			const recoveryItem = item.tabId ? item : { ...item, tabId: targetTab.id };
 			const errorLogEntry: LogEntry = {
 				id: generateId(),
 				timestamp: Date.now(),
@@ -876,35 +1385,52 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			useSessionStore.getState().setSessions((prev) =>
 				prev.map((s) => {
 					if (s.id !== sessionId) return s;
-					const recovered = applyQueuedItemDispatchFailure(s, item, {
-						collision: isTransientCollision,
-					});
-					if (isTransientCollision) return recovered;
-
-					const resolvedTabId = item.tabId ?? s.activeTabId;
-					const targetTabExists = recovered.aiTabs?.some((tab) => tab.id === resolvedTabId);
-					if (!targetTabExists) {
-						logger.error(
-							'[processQueuedItem error] Target tab not found - error log dropped',
-							undefined,
-							{ sessionId, resolvedTabId }
-						);
-						return recovered;
+					let recovered = applyQueuedItemDispatchFailure(
+						s,
+						isTransientCollision || notSent ? recoveryItem : { ...recoveryItem, paused: true },
+						{ collision: isTransientCollision || liveCommandOwner, waitForConnection: notSent }
+					);
+					if (commandSynopsisWritten && recovered.pendingAICommandForSynopsis === item.command) {
+						recovered = {
+							...recovered,
+							pendingAICommandForSynopsis: synopsisBeforeCommand,
+						};
 					}
-					return {
-						...recovered,
-						aiTabs: recovered.aiTabs.map((tab) =>
-							tab.id === resolvedTabId ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab
-						),
-					};
+					if (isTransientCollision || notSent) return recovered;
+
+					const resolvedTabId = recoveryItem.tabId;
+					const withError = (tab: AITab): AITab =>
+						tab.id === resolvedTabId ? { ...tab, logs: [...tab.logs, errorLogEntry] } : tab;
+					if (recovered.aiTabs?.some((tab) => tab.id === resolvedTabId)) {
+						return { ...recovered, aiTabs: recovered.aiTabs.map(withError) };
+					}
+					// A closed tab's queued work dispatches from orphanedThinkingTabs: its record keeps the
+					// refusal too (CodeRabbit on #2204).
+					if (recovered.orphanedThinkingTabs?.some((tab) => tab.id === resolvedTabId)) {
+						return {
+							...recovered,
+							orphanedThinkingTabs: recovered.orphanedThinkingTabs.map(withError),
+						};
+					}
+					logger.error(
+						'[processQueuedItem error] Target tab not found - error log dropped',
+						undefined,
+						{ sessionId, resolvedTabId }
+					);
+					return recovered;
 				})
 			);
+
+			// Ask the bridge to reconcile now: that pass releases the hold.
+			if (notSent) requestWebBridgeReconcile();
 
 			// Rethrow. Recovery is not the same as handling: `retryStore.fireRetry`
 			// documents that it expects a dispatch-time throw so it can reschedule
 			// rather than strand an outage entry in-flight, and callers that want to
 			// know a send failed (Force Send's toast, the batch loop) read it here.
 			throw error;
+		} finally {
+			if (plainQueueKey) pendingPlainQueueDispatches.delete(plainQueueKey);
 		}
 	},
 

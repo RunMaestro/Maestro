@@ -4,6 +4,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { withMaestroClient, resolveTargetSessionId } from '../services/maestro-client';
 import { failCommand, failFromError } from '../services/session-command';
+import { readRunOnFlags, reportedRunOnFlagContext } from '../services/run-on';
+import { getSessionById, readSessions } from '../services/storage';
+import type { RunOnTarget } from '../../shared/local-models/run-on';
+import type { SessionInfo } from '../../shared/types';
 
 interface AutoRunOptions {
 	agent?: string;
@@ -25,7 +29,84 @@ interface AutoRunOptions {
 	effort?: string;
 	/** Skip the documents' MAESTRO:MODEL markers for this run (--ignore-model-hints). */
 	ignoreModelHints?: boolean;
+	/** This run's model source (`<source id>:<model>` or `provider`), and its context. */
+	modelSource?: string;
+	modelSourceContext?: string;
+	/** One agent turn per document instead of one per task (--per-document). */
+	perDocument?: boolean;
+	/** Commander's `--no-auto-resume`: true unless the flag was passed. */
+	autoResume?: boolean;
+	autoResumeAfter?: string;
+	maxAutoResumes?: string;
 	json?: boolean;
+}
+
+/** A whole-number flag of 1 or more, or exit naming the flag that was wrong. */
+function positiveCountFlag(raw: string | undefined, flag: string): number | undefined {
+	if (raw === undefined) return undefined;
+	const n = Number(raw);
+	if (!Number.isInteger(n) || n < 1) {
+		console.error(`Error: ${flag} must be a positive integer`);
+		process.exit(1);
+	}
+	return n;
+}
+
+/**
+ * The run's model source from `--model-source` / `--model-source-context`, read by the
+ * rules `update-agent` uses (`readRunOnFlags`), against the agent the run
+ * belongs to. `provider` sends a source-backed agent's run to its provider.
+ */
+async function readRunOnOverride(
+	options: AutoRunOptions,
+	sessionId: string
+): Promise<RunOnTarget | undefined> {
+	if (options.modelSource === undefined && options.modelSourceContext === undefined)
+		return undefined;
+	const agent = readSessions().find((session) => session.id === sessionId);
+	if (!agent) failCommand(`Agent not found: ${sessionId}`, options.json);
+	const reported = await reportedRunOnFlagContext(options);
+	const edit = readRunOnFlags(options, agent!, reported);
+	if (edit.kind === 'refused') failCommand(edit.error, options.json);
+	if (edit.kind !== 'set') return undefined;
+	return edit.target ?? { type: 'provider' };
+}
+
+/** Whether the agent's files live on an SSH remote rather than this computer. */
+function isSshAgent(session: SessionInfo | undefined): boolean {
+	return Boolean(session?.sshRemoteId || session?.sessionSshRemoteConfig?.enabled);
+}
+
+/**
+ * Turn the document arguments into the paths the desktop resolves against the
+ * agent's Auto Run folder. A local agent's documents are on this computer, so
+ * each one is resolved and checked here. An SSH agent's documents are on its
+ * remote: a path is passed as typed (absolute on the remote, or relative to the
+ * agent's Auto Run folder) and the desktop, which reads them over SSH, resolves it.
+ */
+function resolveDocumentPaths(docs: string[], onRemote: boolean, json?: boolean): string[] {
+	const resolved: string[] = [];
+	for (const doc of docs) {
+		if (onRemote) {
+			const name = doc.trim();
+			if (!name) failCommand('Document path is empty', json);
+			resolved.push(name);
+			continue;
+		}
+
+		const absolutePath = path.resolve(doc);
+
+		if (!fs.existsSync(absolutePath)) {
+			failCommand(`File not found: ${absolutePath}`, json);
+		}
+
+		if (path.extname(absolutePath).toLowerCase() !== '.md') {
+			failCommand(`File must be a .md file: ${absolutePath}`, json);
+		}
+
+		resolved.push(absolutePath);
+	}
+	return resolved;
 }
 
 export async function autoRun(docs: string[], options: AutoRunOptions): Promise<void> {
@@ -33,23 +114,12 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 		failCommand('At least one document path is required', options.json);
 	}
 
-	// Resolve and validate each document path
-	const resolvedPaths: string[] = [];
-	for (const doc of docs) {
-		const absolutePath = path.resolve(doc);
-
-		if (!fs.existsSync(absolutePath)) {
-			failCommand(`File not found: ${absolutePath}`, options.json);
-		}
-
-		if (path.extname(absolutePath).toLowerCase() !== '.md') {
-			failCommand(`File must be a .md file: ${absolutePath}`, options.json);
-		}
-
-		resolvedPaths.push(absolutePath);
-	}
-
 	const sessionId = resolveTargetSessionId(options.agent);
+	const resolvedPaths = resolveDocumentPaths(
+		docs,
+		isSshAgent(getSessionById(sessionId)),
+		options.json
+	);
 
 	const documents = resolvedPaths.map((d) => ({
 		filename: d,
@@ -111,10 +181,16 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 		);
 	}
 
+	// Auto-resume after an error, this run only, as the Auto Run panel sets it. Absent fields keep
+	// the defaults; `autoResumeOnError` defaults to on, so only the opt-out is sent.
+	const autoResumeAfterMin = positiveCountFlag(options.autoResumeAfter, '--auto-resume-after');
+	const maxAutoResumes = positiveCountFlag(options.maxAutoResumes, '--max-auto-resumes');
+
 	// Run-scoped model/effort overrides. Sent only when set so an omitted flag
 	// leaves the agent's configured default untouched.
 	const runModel = options.model?.trim() || undefined;
 	const runEffort = options.effort?.trim() || undefined;
+	const runOn = await readRunOnOverride(options, sessionId);
 
 	try {
 		const result = await withMaestroClient(async (client) => {
@@ -136,7 +212,12 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 					worktree,
 					...(runModel && { model: runModel }),
 					...(runEffort && { effort: runEffort }),
+					...(runOn && { runOn }),
 					...(options.ignoreModelHints && { ignoreModelHints: true }),
+					...(options.perDocument && { taskSelectionMode: 'document' }),
+					...(options.autoResume === false && { autoResumeOnError: false }),
+					...(autoResumeAfterMin !== undefined && { autoResumeAfterMin }),
+					...(maxAutoResumes !== undefined && { maxAutoResumes }),
 				},
 				'configure_auto_run_result'
 			);

@@ -13,6 +13,15 @@
  * `parseGroupSettingsUpdateRequest`, the app validates the values.
  */
 
+import {
+	parseGroupLifecyclePatch,
+	parseGroupLifecycleRunRequest,
+	type GroupLifecycle,
+	type GroupLifecyclePatch,
+	type GroupLifecycleRunReport,
+	type GroupLifecycleRunRequest,
+} from './groupLifecycle';
+import { PEER_GRANT_FIELDS } from './peerAgents';
 import type { GroupAgentDefaults } from './types';
 
 /**
@@ -46,8 +55,7 @@ export const GROUP_SETTINGS_PATCH_KEYS = [
 	'tokenProxyMode',
 	'customEnvVars',
 	'peerAgentEdits',
-	'groupPeerAccess',
-	'worktreePeerAccess',
+	...PEER_GRANT_FIELDS,
 ] as const;
 
 export type GroupSettingsPatchKey = (typeof GROUP_SETTINGS_PATCH_KEYS)[number];
@@ -68,10 +76,25 @@ export interface GroupSettingsUpdateRequest {
 	sshPatch?: Record<string, unknown>;
 	/** The pill label. An empty string clears it back to the automatic abbreviation. */
 	shortLabel?: string;
-	/** Remove the profile entirely. Never touches `shortLabel`. */
+	/**
+	 * The Group Lead (`src/shared/groupLead.ts`): a member agent's id, or `null`
+	 * for no lead. A property of the group, like `shortLabel`: never published.
+	 */
+	leadAgentId?: string | null;
+	/** Remove the profile entirely. Never touches `shortLabel` or the lead. */
 	clearDefaults?: boolean;
 	/** Also write this save's change into the agents already in the group. */
 	publish?: boolean;
+	/**
+	 * A change to the group's Onboarding and Offboarding prompts. Not a default:
+	 * it is never copied into an agent and never published.
+	 */
+	lifecyclePatch?: GroupLifecyclePatch;
+	/**
+	 * Run one stage's prompt now, on one agent of the group (the dialog's "Run
+	 * now on an agent..."). Writes nothing, so it cannot ride with a write.
+	 */
+	runLifecycle?: GroupLifecycleRunRequest;
 }
 
 /** What a publish did, in the names a person reads. */
@@ -97,10 +120,16 @@ export interface GroupSettingsUpdateResult {
 	defaults?: GroupAgentDefaults | null;
 	/** The group's pill label after the write. `null` when it holds none. */
 	shortLabel?: string | null;
+	/** The group's lead after the write. `null` when it has none. */
+	leadAgentId?: string | null;
 	/** Names of the defaults this write changed, in form order. */
 	changed?: string[];
 	/** Present only when `publish` was requested. */
 	publish?: GroupSettingsPublishReport;
+	/** The group's lifecycle prompts after the write. `null` when it holds none. */
+	lifecycle?: GroupLifecycle | null;
+	/** Present only when `runLifecycle` was requested: where the prompt was queued. */
+	lifecycleRun?: GroupLifecycleRunReport;
 }
 
 export type GroupSettingsUpdateParse =
@@ -155,11 +184,39 @@ export function parseGroupSettingsUpdateRequest(raw: unknown): GroupSettingsUpda
 		request.shortLabel = raw.shortLabel;
 	}
 
+	if (raw.leadAgentId !== undefined) {
+		if (raw.leadAgentId !== null && (typeof raw.leadAgentId !== 'string' || !raw.leadAgentId)) {
+			return { ok: false, error: 'leadAgentId must be an agent id, or null for no lead.' };
+		}
+		request.leadAgentId = raw.leadAgentId;
+	}
+
 	for (const key of ['clearDefaults', 'publish'] as const) {
 		const value = raw[key];
 		if (value === undefined) continue;
 		if (typeof value !== 'boolean') return { ok: false, error: `${key} must be true or false.` };
 		if (value) request[key] = true;
+	}
+
+	if (raw.lifecyclePatch !== undefined) {
+		const lifecycle = parseGroupLifecyclePatch(raw.lifecyclePatch);
+		if (!lifecycle.ok) return lifecycle;
+		request.lifecyclePatch = lifecycle.patch;
+	}
+
+	if (raw.runLifecycle !== undefined) {
+		const run = parseGroupLifecycleRunRequest(raw.runLifecycle);
+		if (!run.ok) return run;
+		request.runLifecycle = run.request;
+		const writes = Object.keys(request).filter((key) => key !== 'runLifecycle');
+		if (writes.length > 0) {
+			return {
+				ok: false,
+				error:
+					'Running a lifecycle prompt writes nothing, so it cannot ride with a settings change. Do one, then the other.',
+			};
+		}
+		return { ok: true, request };
 	}
 
 	if (request.clearDefaults && (request.configPatch || request.sshPatch)) {
@@ -180,6 +237,8 @@ export function parseGroupSettingsUpdateRequest(raw: unknown): GroupSettingsUpda
 		request.configPatch === undefined &&
 		request.sshPatch === undefined &&
 		request.shortLabel === undefined &&
+		request.leadAgentId === undefined &&
+		request.lifecyclePatch === undefined &&
 		!request.clearDefaults
 	) {
 		return { ok: false, error: 'Nothing to update' };

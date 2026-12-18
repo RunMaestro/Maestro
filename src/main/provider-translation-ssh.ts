@@ -56,7 +56,7 @@ export async function resolveSshTranslationHost(
 	) => {
 		const detected = await providers.getProvider(provider);
 		const providerConfig = providers.providerConfig(provider);
-		const overrides = providerOverridesFor({ ...agent, aiTabs: undefined }, provider);
+		const overrides = providerOverridesFor(agent, provider);
 		const binary =
 			(source ? overrides.customPath : undefined) ||
 			providerConfig.customPath ||

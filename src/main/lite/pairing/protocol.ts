@@ -1,9 +1,12 @@
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { DiscoverySource, ConnectionDescriptor } from '../../../shared/lite-discovery';
 export const PROTOCOL = 'maestro-device-pairing/1';
+export type PairedDevicePurpose = 'lite' | 'federation';
 /** Explicit host approval grants full operator access to a revocable paired device. */
 export const SCOPE = 'host.control';
-export const PIN_TTL = 120000;
+export const LEGACY_PIN_TTL = 120000;
+export const PIN_TTL = 10 * 60 * 1000;
+export const CONFIRM_TTL = 10 * 60 * 1000;
 export const GRANT_TTL = 8 * 60 * 60 * 1000;
 export const CONNECT_PATH: ConnectionDescriptor['path'] = '/.well-known/maestro/connect';
 export const ADMISSION_HEADER = 'x-maestro-device-credential';
@@ -15,6 +18,9 @@ export const CONNECTION: ConnectionDescriptor = {
 	capabilities: CONNECTION_CAPABILITIES,
 };
 export const PAIR_PATH = '/.well-known/maestro/pairing';
+export const DEVICE_CREDENTIAL_RE = /^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/;
+export const isValidDeviceCredential = (value: unknown): value is string =>
+	typeof value === 'string' && DEVICE_CREDENTIAL_RE.test(value);
 export const token = () => randomBytes(32).toString('base64url');
 export const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 export function fail(code: string): never {
@@ -40,6 +46,8 @@ export interface Challenge extends Descriptor, Route {
 	clientNonce: string;
 	hostNonce: string;
 	clientName: string;
+	purpose?: PairedDevicePurpose;
+	issuedAt?: number;
 	expiresAt: number;
 }
 export interface Grant {
@@ -47,6 +55,7 @@ export interface Grant {
 	requestId: string;
 	hostKey: string;
 	scope: typeof SCOPE;
+	issuedAt?: number;
 	expiresAt: number;
 	binding: string;
 }
@@ -67,11 +76,18 @@ export interface LocalRequest extends RemoteStatus {
 	requestId: string;
 	clientName: string;
 	endpoint: string;
+	purpose?: PairedDevicePurpose;
 	pin?: string;
 }
 export function identifiers(c: Challenge) {
 	return {
-		client: JSON.stringify([PROTOCOL, c.requestId, c.clientNonce, c.clientName]),
+		client: JSON.stringify([
+			PROTOCOL,
+			c.requestId,
+			c.clientNonce,
+			c.clientName,
+			...(c.purpose === 'federation' ? [c.purpose] : []),
+		]),
 		server: JSON.stringify([
 			PROTOCOL,
 			c.hostNonce,
@@ -80,6 +96,7 @@ export function identifiers(c: Challenge) {
 			c.epoch,
 			c.endpoint,
 			c.source,
+			...(c.issuedAt !== undefined ? [c.issuedAt] : []),
 			c.expiresAt,
 			c.scope,
 		]),
@@ -91,6 +108,7 @@ export const grantBody = (g: Grant) => [
 	g.requestId,
 	g.hostKey,
 	g.scope,
+	...(g.issuedAt !== undefined ? [g.issuedAt] : []),
 	g.expiresAt,
 	g.binding,
 ];
@@ -106,4 +124,27 @@ export function verifies(key: string, proof: unknown, body: unknown[]): boolean 
 }
 export interface PairingTransport {
 	call<T>(operation: string, payload: unknown, signal?: AbortSignal): Promise<T>;
+}
+
+export type OpaqueModule = typeof import('@serenity-kit/opaque');
+let opaqueLoadPromise: Promise<OpaqueModule> | undefined;
+let opaqueCached: OpaqueModule | undefined;
+
+/** Lazy-load the OPAQUE WASM library only when interactive PIN pairing is needed. */
+export async function loadOpaque(): Promise<OpaqueModule> {
+	if (opaqueCached) return opaqueCached;
+	if (!opaqueLoadPromise) {
+		const loading = import('@serenity-kit/opaque')
+			.then(async (mod) => {
+				await mod.ready;
+				opaqueCached = mod;
+				return mod;
+			})
+			.catch((error) => {
+				if (opaqueLoadPromise === loading) opaqueLoadPromise = undefined;
+				throw error;
+			});
+		opaqueLoadPromise = loading;
+	}
+	return opaqueLoadPromise;
 }

@@ -40,7 +40,7 @@ export function delegationGraph(options: DelegationGraphOptions): void {
 	const scope: DelegationGraphScope = group
 		? { kind: 'group', groupId: group.id }
 		: { kind: 'all' };
-	const model = buildDelegationGraph(scope, readSessions());
+	const model = buildDelegationGraph(scope, readSessions(), { groups: readGroups() });
 	const stats = delegationGraphStats(model);
 
 	if (options.json) {

@@ -7,21 +7,50 @@
  * on remote hosts via SSH.
  */
 
+import { createHash, randomUUID } from 'node:crypto';
 import { SshRemoteConfig } from '../../types';
-import { shellEscape, buildShellCommand, shellEscapeRemotePath } from './shell-escape';
+import {
+	shellEscape,
+	buildShellCommand,
+	shellEscapeRemoteArg,
+	shellEscapeRemotePath,
+} from './shell-escape';
 import { expandTilde } from '../../pathUtils';
 import { logger } from '../host';
 import { resolveSshPath } from './ssh-path';
 import { buildSshOptionArgs } from '../../sshOptions';
 import { parseDataUrl, buildImagePromptPrefix } from './image-refs';
+import { stripBlankEnvVars } from '../../agentEnvironment';
+import type { PromptDelivery, PromptFileDestination } from './prompt-delivery';
+import { buildRemoteFolderTrustLine, folderTrustEnv } from './folder-trust';
+
+/** Select in the supported remote Linux namespace, never the local temp/home directory. */
+export function newRemotePromptFileDestination(
+	sshRemoteId: string,
+	format: 'text' | 'acp-json' = 'acp-json'
+): PromptFileDestination {
+	if (!sshRemoteId) throw new Error('Prompt-file delivery requires a selected remote host.');
+	return {
+		owner: 'remote',
+		sshRemoteId,
+		path: `/tmp/maestro-prompt-${randomUUID()}.${format === 'acp-json' ? 'json' : 'txt'}`,
+	};
+}
 
 /**
  * Base PATH directories that are always added to the remote PATH.
  * These cover common binary locations that don't require dynamic detection.
  */
+/**
+ * The maestro-cli Federation installs (`remote-host install`). Prepended AFTER the version-manager
+ * setup, which prepends directories of its own, so it stays first and wins over an older copy.
+ */
+const MAESTRO_INSTALL_PATH_LINE = 'export PATH="$HOME/.maestro/bin:$PATH"';
+
 const BASE_SSH_PATH_DIRS = [
 	'$HOME/.local/bin',
 	'$HOME/.opencode/bin',
+	'$HOME/.kilo/bin',
 	'$HOME/.claude/local',
 	'$HOME/bin',
 	'/usr/local/bin',
@@ -139,6 +168,28 @@ function buildNodeVersionManagerPathSnippet(): string {
 }
 
 /**
+ * Wrap a remote shell command so it runs under `/bin/bash --norc --noprofile`
+ * with the PATH an agent spawn gets: the base directories above plus the Node
+ * version managers. A non-interactive SSH shell reads no profile, so its PATH
+ * is short; this is how `claude`, `codex` and `maestro-cli` are found there
+ * without sourcing rc files that break `-c` embedding. The whole command is
+ * single-quoted, so the remote login shell (often zsh) passes it to bash
+ * untouched. Shared by every one-shot SSH command that must find a binary the
+ * user installed (agent spawns, Federation's remote host discovery).
+ */
+export function wrapRemoteCommandWithPath(
+	remoteCommand: string,
+	options?: { includeNodeVersionManagers?: boolean }
+): string {
+	const pathSetup = `export PATH="${BASE_SSH_PATH_DIRS.join(':')}:$PATH"`;
+	const fullBashCommand =
+		options?.includeNodeVersionManagers === false
+			? `${pathSetup}; ${MAESTRO_INSTALL_PATH_LINE}; ${remoteCommand}`
+			: `${pathSetup}; ${buildNodeVersionManagerPathSnippet()}; ${MAESTRO_INSTALL_PATH_LINE}; ${remoteCommand}`;
+	return `/bin/bash --norc --noprofile -c ${shellEscape(fullBashCommand)}`;
+}
+
+/**
  * Result of building an SSH command.
  * Contains the command and arguments to pass to spawn().
  */
@@ -171,6 +222,16 @@ export interface RemoteCommandOptions {
 	env?: Record<string, string>;
 	/** Indicates the caller will send input via stdin to the remote command (optional) */
 	useStdin?: boolean;
+	/** Private file plan. Its remote PID/stop owner must bind the returned script before spawn. */
+	promptArtifact?: Extract<PromptDelivery, { via: 'file' }>['artifact'];
+	/**
+	 * Whether to run the dynamic Node version-manager PATH scan (`nvm`/`fnm` `ls | sort -rV`).
+	 * Defaults to `true` for agent spawns; pass `false` for hot-path system commands
+	 * (`git`, `find`, `sh` probes) that never need nvm/fnm and should avoid subshell forks.
+	 */
+	includeNodeVersionManagers?: boolean;
+	/** Optional POSIX ControlPath socket from `sshControlPool` for OpenSSH multiplexing. */
+	controlPath?: string;
 }
 
 /**
@@ -307,6 +368,36 @@ export async function buildSshCommandWithStdin(
 		imageResumeMode?: 'prompt-embed';
 	}
 ): Promise<SshCommandResult> {
+	// Snapshot private bytes and arguments before the first asynchronous operation.
+	const artifact = remoteOptions.promptArtifact ? { ...remoteOptions.promptArtifact } : undefined;
+	if (artifact) {
+		remoteOptions = {
+			...remoteOptions,
+			args: [...remoteOptions.args],
+			env: { ...remoteOptions.env },
+		};
+		if (
+			artifact.owner !== 'remote' ||
+			artifact.sshRemoteId !== config.id ||
+			!/^\/tmp\/maestro-prompt-[0-9a-f-]{36}\.(json|txt)$/.test(artifact.path) ||
+			artifact.encoding !== 'utf8' ||
+			artifact.mode !== 0o600 ||
+			artifact.flag !== 'wx' ||
+			artifact.cleanup !== 'turn' ||
+			typeof artifact.content !== 'string' ||
+			!remoteOptions.args.includes(artifact.path) ||
+			remoteOptions.prompt !== undefined ||
+			remoteOptions.stdinInput !== undefined ||
+			remoteOptions.images?.length ||
+			Object.keys({ ...config.remoteEnv, ...remoteOptions.env }).some((key) =>
+				key.startsWith('_maestro_')
+			)
+		) {
+			throw new Error(
+				'Prompt-file delivery requires an exclusive artifact on the selected remote without other prompt sources.'
+			);
+		}
+	}
 	const args: string[] = [];
 
 	// Resolve the SSH binary path
@@ -348,6 +439,7 @@ export async function buildSshCommandWithStdin(
 	scriptLines.push(`export PATH="${BASE_SSH_PATH_DIRS.join(':')}:$PATH"`);
 	// Dynamically detect Node version manager paths (nvm, fnm, volta, etc.)
 	scriptLines.push(...buildNodeVersionManagerPathLines());
+	scriptLines.push(MAESTRO_INSTALL_PATH_LINE);
 
 	// Change directory if specified
 	if (remoteOptions.cwd) {
@@ -356,10 +448,12 @@ export async function buildSshCommandWithStdin(
 		scriptLines.push(`cd ${shellEscapeRemotePath(remoteOptions.cwd)} || exit 1`);
 	}
 
-	// Merge environment variables
+	// Merge environment variables. Last, the env that pre-answers the provider's
+	// folder-trust question (Gemini CLI, Copilot CLI): see folder-trust.ts.
 	const mergedEnv: Record<string, string> = {
 		...(config.remoteEnv || {}),
 		...(remoteOptions.env || {}),
+		...folderTrustEnv([], remoteOptions.command, remoteOptions.args),
 	};
 
 	// Export environment variables
@@ -367,6 +461,65 @@ export async function buildSshCommandWithStdin(
 		if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key)) {
 			scriptLines.push(`export ${key}=${shellEscape(value)}`);
 		}
+	}
+
+	// Trust the remote cwd for a provider whose folder trust lives in a file
+	// (Qwen Code, Antigravity). After the `cd` and the exports, so it sees both.
+	const folderTrustLine = buildRemoteFolderTrustLine(remoteOptions.command, remoteOptions.args);
+	if (folderTrustLine) scriptLines.push(folderTrustLine);
+
+	if (artifact) {
+		const bytes = Buffer.from(artifact.content, 'utf8');
+		const digest = createHash('sha256').update(bytes).digest('hex');
+		const fail =
+			"printf '%s\\n' 'Could not prepare the private remote prompt artifact.' >&2; exit 1";
+		// withRemotePidRecord supplies the ownership binding. A caller that drops it
+		// cannot create a file. Keep the whole payload in one parsed compound so a
+		// truncated stdin script cannot begin preparation or execute a partial prompt.
+		scriptLines.push(
+			`[ "\${_maestro_prompt_path-}" = ${shellEscape(artifact.path)} ] && [ -n "\${_maestro_prompt_pid_file-}" ] && [ -f /proc/$$/fd/8 ] || { ${fail}; }`,
+			`command -v base64 >/dev/null && command -v sha256sum >/dev/null || { ${fail}; }`,
+			'_maestro_prompt_cleanup() {',
+			'  _maestro_status=$?',
+			'  trap - EXIT',
+			'  if [ -f /proc/$$/fd/9 ]; then',
+			'    if [ ! -L "$_maestro_prompt_path" ] && [ "$_maestro_prompt_path" -ef /proc/$$/fd/9 ]; then',
+			'      rm -f -- "$_maestro_prompt_path" 2>/dev/null || printf "%s\\n" "Could not remove an owned remote prompt artifact." >&2',
+			'    elif [ -e "$_maestro_prompt_path" ] || [ -L "$_maestro_prompt_path" ]; then',
+			'      printf "%s\\n" "Remote prompt artifact changed ownership; cleanup skipped." >&2',
+			'    fi',
+			'  fi',
+			'  if [ ! -L "$_maestro_prompt_pid_file" ] && [ "$_maestro_prompt_pid_file" -ef /proc/$$/fd/8 ]; then',
+			'    rm -f -- "$_maestro_prompt_pid_file" 2>/dev/null || printf "%s\\n" "Could not remove the remote ownership record." >&2',
+			'  fi',
+			'  exec 9>&- 8>&-',
+			'  exit "$_maestro_status"',
+			'}',
+			'trap _maestro_prompt_cleanup EXIT',
+			"trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP",
+			`[ ! -e "$_maestro_prompt_path" ] && [ ! -L "$_maestro_prompt_path" ] || { ${fail}; }`,
+			'_maestro_mask=$(umask); umask 077; set -C',
+			`{ exec 9>"$_maestro_prompt_path"; } 2>/dev/null || { ${fail}; }`,
+			'set +C; umask "$_maestro_mask"',
+			`[ -f /proc/$$/fd/9 ] && [ "$(stat -Lc %a /proc/$$/fd/9 2>/dev/null)" = 600 ] || { ${fail}; }`,
+			`base64 -d >&9 2>/dev/null <<'MAESTRO_PROMPT_EOF' || { ${fail}; }`,
+			bytes.toString('base64'),
+			'MAESTRO_PROMPT_EOF',
+			'_maestro_hash=$(sha256sum /proc/$$/fd/9 2>/dev/null)',
+			`[ "\${_maestro_hash%% *}" = '${digest}' ] && [ ! -L "$_maestro_prompt_path" ] && [ "$_maestro_prompt_path" -ef /proc/$$/fd/9 ] || { ${fail}; }`,
+			`${shellEscapeRemotePath(remoteOptions.command)} ${remoteOptions.args.map(shellEscapeRemoteArg).join(' ')} </dev/null 8>&- 9>&-`,
+			'exit $?'
+		);
+		logger.info('SSH command built with private prompt artifact', '[ssh-command-builder]', {
+			sshArgsCount: args.length,
+		});
+		return {
+			command: sshPath,
+			args,
+			stdinScript: `{\n${scriptLines.join('\n')}\n}\n`,
+			// The actual argv contains a private artifact destination. Do not expose it in UI/logs.
+			remoteCommandLine: `${shellEscapeRemotePath(remoteOptions.command)} [private prompt file]`,
+		};
 	}
 
 	// Decode images into remote temp files for file-based agents (Codex, OpenCode)
@@ -432,7 +585,9 @@ export async function buildSshCommandWithStdin(
 
 	// Build the command line
 	// For the script, we use simple quoting since we're not going through shell parsing layers
-	const cmdParts = [remoteOptions.command, ...remoteOptions.args.map((arg) => shellEscape(arg))];
+	// A home-relative path argument (a `~/ref` Additional Directory grant) keeps its `~`
+	// expandable, since only the remote knows its own home.
+	const cmdParts = [remoteOptions.command, ...remoteOptions.args.map(shellEscapeRemoteArg)];
 
 	// Add image args for file-based agents (decoded temp files on remote)
 	if (imageArgParts.length > 0) {
@@ -481,8 +636,6 @@ export async function buildSshCommandWithStdin(
 		stdinLength: stdinScript.length,
 		hasStdinInput,
 		stdinInputLength: remoteOptions.stdinInput?.length,
-		// Show first part of script for debugging (truncate if long)
-		scriptPreview: stdinScript.length > 500 ? stdinScript.substring(0, 500) + '...' : stdinScript,
 	});
 
 	return {
@@ -492,6 +645,24 @@ export async function buildSshCommandWithStdin(
 		remoteTempImagePaths: allRemoteTempPaths.length > 0 ? allRemoteTempPaths : undefined,
 		remoteCommandLine,
 	};
+}
+
+/**
+ * The remote and env for a one-shot command that runs as one agent (a discovery
+ * probe): the agent's vars over the remote's, and a blank agent value cancels
+ * the remote's value instead of falling back to it. {@link buildSshCommand}
+ * merges `config.remoteEnv` under `env`, so the config returned carries none:
+ * the layering is done once, here.
+ */
+export function agentEnvOverRemote(
+	config: SshRemoteConfig,
+	agentEnv: Record<string, string | undefined> = {}
+): { config: SshRemoteConfig; env: Record<string, string> } {
+	const layered: Record<string, string> = { ...(config.remoteEnv || {}) };
+	for (const [key, value] of Object.entries(agentEnv)) {
+		if (value !== undefined) layered[key] = value;
+	}
+	return { config: { ...config, remoteEnv: {} }, env: stripBlankEnvVars(layered) };
 }
 
 /**
@@ -550,6 +721,7 @@ export async function buildSshCommand(
 	config: SshRemoteConfig,
 	remoteOptions: RemoteCommandOptions
 ): Promise<SshCommandResult> {
+	if (remoteOptions.promptArtifact) return buildSshCommandWithStdin(config, remoteOptions);
 	const args: string[] = [];
 
 	// Resolve the SSH binary path (handles packaged Electron apps where PATH is limited)
@@ -591,7 +763,12 @@ export async function buildSshCommand(
 	// overrides. These are always needed to ensure BatchMode behavior. When
 	// `forceTty` is true RequestTTY becomes `force` so SSH allocates a TTY even
 	// in non-interactive contexts.
-	args.push(...buildSshOptionArgs(config.sshOptions, { forceTty }));
+	args.push(
+		...buildSshOptionArgs(config.sshOptions, {
+			forceTty,
+			...(remoteOptions.controlPath ? { controlPath: remoteOptions.controlPath } : {}),
+		})
+	);
 
 	// Port specification - only add if not default and not using SSH config
 	// (when using SSH config, let SSH config handle the port)
@@ -637,6 +814,7 @@ export async function buildSshCommand(
 	// We prepend common binary locations to PATH:
 	// - ~/.local/bin: Claude Code, pip --user installs
 	// - ~/.opencode/bin: OpenCode installer default location
+	// - ~/.kilo/bin: Kilo installer default location
 	// - ~/.claude/local: Claude Code local-install layout (auto-update bundle)
 	// - ~/bin: User scripts
 	// - /usr/local/bin: Homebrew on Intel Mac, manual installs
@@ -656,14 +834,37 @@ export async function buildSshCommand(
 	// Single quotes are parsed literally by zsh - it just passes the content to bash as-is.
 	//
 	// The inner command uses shellEscape() which handles embedded single quotes via '\'' pattern.
-	const pathSetup = `export PATH="${BASE_SSH_PATH_DIRS.join(':')}:$PATH"`;
-	const versionManagerSetup = buildNodeVersionManagerPathSnippet();
-	const fullBashCommand = `${pathSetup}; ${versionManagerSetup}; ${remoteCommand}`;
-	const wrappedCommand = `/bin/bash --norc --noprofile -c ${shellEscape(fullBashCommand)}`;
+	const wrapOpts =
+		remoteOptions.includeNodeVersionManagers === false
+			? { includeNodeVersionManagers: false }
+			: undefined;
+	const wrappedCommand = wrapRemoteCommandWithPath(remoteCommand, wrapOpts);
 	args.push(wrappedCommand);
 
-	// Log the exact command being built - use info level so it appears in system logs
-	logger.info('SSH command built for remote execution', '[ssh-command-builder]', {
+	// Log the command being built - use debug level for hot-path non-agent calls
+	// (git/fs probes where includeNodeVersionManagers is false) and info level for
+	// agent spawns so they appear in system logs.
+	// Env values are masked: an agent's custom vars can carry a credential
+	// (ANTHROPIC_API_KEY), and the log is kept in memory, on the console, and on disk.
+	const loggedRemoteCommand =
+		Object.keys(mergedEnv).length > 0
+			? buildRemoteCommand({
+					command: remoteOptions.command,
+					args: remoteOptions.args,
+					cwd: effectiveCwd,
+					env: Object.fromEntries(Object.keys(mergedEnv).map((key) => [key, '***'])),
+				})
+			: remoteCommand;
+	const loggedWrappedCommand =
+		loggedRemoteCommand === remoteCommand
+			? wrappedCommand
+			: wrapRemoteCommandWithPath(loggedRemoteCommand, wrapOpts);
+	const loggedArgs = [...args.slice(0, -1), loggedWrappedCommand];
+	const logBuild =
+		remoteOptions.includeNodeVersionManagers === false
+			? logger.debug.bind(logger)
+			: logger.info.bind(logger);
+	logBuild('SSH command built for remote execution', '[ssh-command-builder]', {
 		host: config.host,
 		username: config.username || '(using SSH config/system default)',
 		port: config.port,
@@ -673,12 +874,14 @@ export async function buildSshCommand(
 		// outlive the session that wrote them, so name them in the log rather than
 		// leaving them buried in the argv.
 		sshOptionOverrides: config.sshOptions,
-		remoteCommand,
-		wrappedCommand,
+		remoteCommand: loggedRemoteCommand,
+		wrappedCommand: loggedWrappedCommand,
+		envKeys: Object.keys(mergedEnv),
 		sshPath,
+		sshArgs: args.slice(0, -1),
 		sshArgsCount: args.length,
 		// Full command for debugging - escape quotes for readability
-		fullCommand: `${sshPath} ${args.map((a) => (a.includes(' ') ? `"${a}"` : a)).join(' ')}`,
+		fullCommand: `${sshPath} ${loggedArgs.map((a) => (a.includes(' ') ? `"${a}"` : a)).join(' ')}`,
 	});
 
 	return {

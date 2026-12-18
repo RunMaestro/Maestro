@@ -22,6 +22,7 @@ import {
 	type EncoreFeatureDefaults,
 } from '../../encoreFeatureDefaults';
 import { isSecretEnvKey, maskEnvValue } from '../../agentEnvironment';
+import { isRecord } from '../../typeGuards';
 import { asThinkingMode, type SshRemoteConfig, type ThinkingMode } from '../../types';
 import type { MaestroClient } from '../client/types';
 import type { MaestroPaths } from '../paths/resolve';
@@ -70,6 +71,11 @@ export const ENCORE_FEATURE_LABELS: Record<EncoreFlag, string> = {
 	throughputGauge: 'Throughput Gauge',
 	dataview: 'Dataview',
 	sketchBook: 'Sketch Book',
+	promptLinks: 'Prompt Links',
+	crew: 'Maestro Crew',
+	recall: 'Recall',
+	studio: 'Studio',
+	ompWorkbench: 'Native Workbench',
 };
 
 /** One `key: value` line of a provider's config, ready to print. A secret is already masked. */
@@ -135,23 +141,19 @@ export interface SettingsInput {
 	problems?: string[];
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** `NAME=value` pairs, secrets masked. A blank-valued name is shown as unset. */
 function envEntries(vars: Record<string, unknown>): SettingsEntry[] {
 	return Object.entries(vars)
 		.filter(([, value]) => typeof value === 'string')
 		.map(([key, value]) => ({
 			key,
-			value: isSecretEnvKey(key) ? maskEnvValue(value as string) : (value as string),
+			value: isSecretEnvKey(key) ? maskEnvValue(value as string, key) : (value as string),
 		}))
 		.sort((a, b) => a.key.localeCompare(b.key));
 }
 
 function describeConfigValue(key: string, value: unknown): string {
-	if (typeof value === 'string') return isSecretEnvKey(key) ? maskEnvValue(value) : value;
+	if (typeof value === 'string') return isSecretEnvKey(key) ? maskEnvValue(value, key) : value;
 	if (typeof value === 'number' || typeof value === 'boolean') return String(value);
 	if (Array.isArray(value)) return value.map((item) => String(item)).join(' ');
 	if (isRecord(value)) {

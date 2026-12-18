@@ -12,12 +12,8 @@
  * the series to look at it does not consume a real user's first run.
  */
 
-import { useCallback, useMemo } from 'react';
+import { lazy, Suspense, useCallback, useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { TypographyChoiceModal } from './TypographyChoiceModal';
-import { ThemeChoiceModal } from './ThemeChoiceModal';
-import { UpdatesChoiceModal } from './UpdatesChoiceModal';
-import { AgentPowersModal } from './AgentPowersModal';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useComposerInputStore } from '../stores/composerInputStore';
 import {
@@ -26,6 +22,19 @@ import {
 	useOnboardingSeriesStore,
 } from '../stores/onboardingSeriesStore';
 import type { Theme, ThemeId } from '../types';
+
+const TypographyChoiceModal = lazy(() =>
+	import('./TypographyChoiceModal').then((m) => ({ default: m.TypographyChoiceModal }))
+);
+const ThemeChoiceModal = lazy(() =>
+	import('./ThemeChoiceModal').then((m) => ({ default: m.ThemeChoiceModal }))
+);
+const UpdatesChoiceModal = lazy(() =>
+	import('./UpdatesChoiceModal').then((m) => ({ default: m.UpdatesChoiceModal }))
+);
+const AgentPowersModal = lazy(() =>
+	import('./AgentPowersModal').then((m) => ({ default: m.AgentPowersModal }))
+);
 
 export interface OnboardingSeriesHostProps {
 	theme: Theme;
@@ -126,8 +135,9 @@ export function OnboardingSeriesHost({
 
 	if (!step) return null;
 
+	let modal: JSX.Element;
 	if (step === 'typography') {
-		return (
+		modal = (
 			<TypographyChoiceModal
 				theme={theme}
 				isOpen
@@ -138,10 +148,8 @@ export function OnboardingSeriesHost({
 				onOpenDisplaySettings={() => onOpenSettings('display')}
 			/>
 		);
-	}
-
-	if (step === 'theme') {
-		return (
+	} else if (step === 'theme') {
+		modal = (
 			<ThemeChoiceModal
 				theme={theme}
 				isOpen
@@ -154,10 +162,8 @@ export function OnboardingSeriesHost({
 				onOpenThemeSettings={() => onOpenSettings('theme')}
 			/>
 		);
-	}
-
-	if (step === 'updates') {
-		return (
+	} else if (step === 'updates') {
+		modal = (
 			<UpdatesChoiceModal
 				theme={theme}
 				isOpen
@@ -171,17 +177,19 @@ export function OnboardingSeriesHost({
 				onBack={onBack}
 			/>
 		);
+	} else {
+		modal = (
+			<AgentPowersModal
+				theme={theme}
+				isOpen
+				onDismiss={() => finishStep(setAgentPowersPromptSeen)}
+				onBack={onBack}
+				onTryExample={onTryExample}
+			/>
+		);
 	}
 
-	return (
-		<AgentPowersModal
-			theme={theme}
-			isOpen
-			onDismiss={() => finishStep(setAgentPowersPromptSeen)}
-			onBack={onBack}
-			onTryExample={onTryExample}
-		/>
-	);
+	return <Suspense fallback={null}>{modal}</Suspense>;
 }
 
 export default OnboardingSeriesHost;

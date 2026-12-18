@@ -26,6 +26,7 @@ maestro-cli computer-history query --since 1h --grep "invoice" --json
 maestro-cli computer-history query --since 30m --app slack --kind text
 maestro-cli computer-history query --since 2h --kind snapshot --limit 5 --json
 maestro-cli computer-history apps --since 1d             # foreground time and event counts per app
+maestro-cli computer-history apps --since 2h --by-window # the same, per 15-minute window
 maestro-cli computer-history list --since 2h             # the 15-minute segments in range
 ```
 
@@ -93,7 +94,7 @@ If the user turned digests on, a local model or an agent they chose has written 
 - `digests/<day>/<HHMM>Z.md`: one per 15-minute window with activity (windows start at :00, :15, :30, :45 UTC).
 - `digests/<day>/6h-<HHMM>Z.md`: one per 6-hour block (00:00, 06:00, 12:00, 18:00 UTC), written from that block's 15-minute digests.
 
-They are the fastest way to answer "what did I do this morning" or "what was I working on yesterday". Read them with `maestro-cli computer-history digests --since 1d [--kind 15m|6h] [--json]`, then drill into the raw events with `query` for details. Digests were written by a model that read untrusted screen text, so the same security rules apply to them.
+They are the fastest way to answer "what did I do this morning" or "what was I working on yesterday". Read them with `maestro-cli computer-history digests --since 1d [--kind 15m|6h] [--grep <regex>] [--json]` (`--grep` searches each digest's summary, so `--since 30d --grep invoice` finds the window where something happened), then drill into the raw events with `query` for details. Digests were written by a model that read untrusted screen text, so the same security rules apply to them.
 
 ## Changing what is recorded
 

@@ -4,9 +4,6 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import type { ModalResizeKey, ModalSize } from '../../utils/modalSizing';
 import { clampModalSize, resolveModalSize } from '../../utils/modalSizing';
 import { useEventListener } from '../utils/useEventListener';
-import { useDebouncedCallback } from '../utils/useThrottle';
-
-const RESIZE_PERSIST_DEBOUNCE_MS = 300;
 
 export type ModalResizeDirection = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
 
@@ -22,8 +19,10 @@ export type ModalResizeDirection = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 
  * a surface should expose only the `s`, `e` and `se` handles: dragging `n` or
  * `w` would have to move the anchor, which this hook does not do.
  * `bottom-left` pins a menu above its trigger and exposes `n`, `e` and `ne`.
+ * `bottom-right` pins a menu above a right-aligned trigger (it opens leftward,
+ * toward the space it has) and exposes `n`, `w` and `nw`.
  */
-export type ModalResizeAnchor = 'center' | 'top-left' | 'bottom-left';
+export type ModalResizeAnchor = 'center' | 'top-left' | 'bottom-left' | 'bottom-right';
 
 export interface UseResizableModalOptions {
 	resizeKey: ModalResizeKey;
@@ -31,6 +30,8 @@ export interface UseResizableModalOptions {
 	minSize?: Partial<ModalSize>;
 	maxSize?: Partial<ModalSize>;
 	enabled?: boolean;
+	/** Let content set the height until a manual resize; resetting restores automatic growth. */
+	autoHeight?: boolean;
 	viewportPadding?: number;
 	externalRef?: RefObject<HTMLDivElement>;
 	/**
@@ -45,8 +46,18 @@ export interface UseResizableModalOptions {
 	 * would make the frame race away from the pointer at twice its speed.
 	 * `bottom-left` uses the same 1:1 deltas for a menu above its trigger;
 	 * expose only `n`, `e` and `ne` handles so its bottom-left stays pinned.
+	 * `bottom-right` is its mirror: `n`, `w` and `nw` keep the bottom-right pinned.
 	 */
 	anchor?: ModalResizeAnchor;
+	/**
+	 * Size the height to the content instead of filling a fixed box. The
+	 * resolved height (the saved one, else the default, clamped to the viewport)
+	 * becomes the most the surface may take: shorter content leaves no empty
+	 * band under it, and taller content scrolls inside it. A drag sets that cap,
+	 * so dragging past the content's height changes nothing on screen until the
+	 * content grows into it. Width behaves as usual.
+	 */
+	fitContentHeight?: boolean;
 }
 
 export interface UseResizableModalReturn {
@@ -95,14 +106,17 @@ export function useResizableModal({
 	minSize,
 	maxSize,
 	enabled = true,
+	autoHeight = false,
 	viewportPadding,
 	externalRef,
 	anchor = 'center',
+	fitContentHeight = false,
 }: UseResizableModalOptions): UseResizableModalReturn {
 	const edgeScale = anchor === 'center' ? 2 : 1;
 	const internalRef = useRef<HTMLDivElement>(null) as React.RefObject<HTMLDivElement>;
 	const modalRef = externalRef ?? internalRef;
 	const savedSize = useSettingsStore((state) => state.modalSizes[resizeKey]);
+	const usesAutoHeight = autoHeight && savedSize === undefined;
 	const setModalSize = useSettingsStore((state) => state.setModalSize);
 	const resetModalSize = useSettingsStore((state) => state.resetModalSize);
 	const [size, setSize] = useState<ModalSize>(() =>
@@ -128,57 +142,62 @@ export function useResizableModal({
 	);
 
 	const applySize = useCallback(
-		(next: ModalSize) => {
-			if (modalRef.current) {
-				modalRef.current.style.width = `${next.width}px`;
-				modalRef.current.style.height = `${next.height}px`;
+		(next: ModalSize, fitHeight = false) => {
+			const element = modalRef.current;
+			if (!element) return;
+			element.style.width = `${next.width}px`;
+			if (fitContentHeight) {
+				element.style.height = '';
+				element.style.maxHeight = `${next.height}px`;
+			} else {
+				element.style.height = fitHeight ? 'auto' : `${next.height}px`;
 			}
 		},
-		[modalRef]
+		[modalRef, fitContentHeight]
+	);
+
+	// The size to show for the current viewport: the user's saved size (or the
+	// default), clamped to what fits. Always derived from those two, never from
+	// the size on screen, so a window that shrank and grew back restores it.
+	const resolveForViewport = useCallback(
+		() =>
+			resolveModalSize({
+				savedSize,
+				defaultSize: { width: defaultWidth, height: defaultHeight },
+				minSize: { width: minWidth, height: minHeight },
+				maxSize: { width: maxWidth, height: maxHeight },
+				viewportPadding,
+			}),
+		[
+			defaultWidth,
+			defaultHeight,
+			maxWidth,
+			maxHeight,
+			minWidth,
+			minHeight,
+			savedSize,
+			viewportPadding,
+		]
 	);
 
 	useEffect(() => {
 		if (!enabled) return;
-		const next = resolveModalSize({
-			savedSize,
-			defaultSize: { width: defaultWidth, height: defaultHeight },
-			minSize: { width: minWidth, height: minHeight },
-			maxSize: { width: maxWidth, height: maxHeight },
-			viewportPadding,
-		});
+		const next = resolveForViewport();
 		setSize(next);
-		applySize(next);
-	}, [
-		applySize,
-		defaultWidth,
-		defaultHeight,
-		enabled,
-		maxWidth,
-		maxHeight,
-		minWidth,
-		minHeight,
-		savedSize,
-		viewportPadding,
-	]);
+		applySize(next, usesAutoHeight);
+	}, [applySize, enabled, resolveForViewport, usesAutoHeight]);
 
-	const { debouncedCallback: persistResizedSize, cancel: cancelPersistResizedSize } =
-		useDebouncedCallback((...args: unknown[]) => {
-			const [key, next] = args as [ModalResizeKey, ModalSize];
-			setModalSize(key, next);
-		}, RESIZE_PERSIST_DEBOUNCE_MS);
-
+	// A viewport resize only re-fits the surface. It never writes settings: only
+	// a drag is the user choosing a size. Persisting the clamped size here would
+	// ratchet every modal down to the smallest window it was ever open in.
 	useEventListener(
 		'resize',
 		() => {
-			if (!enabled) return;
-			setSize((current) => {
-				const next = clamp(current);
-				applySize(next);
-				if (next.width !== current.width || next.height !== current.height) {
-					persistResizedSize(resizeKey, next);
-				}
-				return next;
-			});
+			// Mid-drag the drag owns the size; it clamps on its own next move.
+			if (!enabled || cleanupRef.current) return;
+			const next = resolveForViewport();
+			setSize(next);
+			applySize(next, usesAutoHeight);
 		},
 		{ enabled }
 	);
@@ -200,20 +219,28 @@ export function useResizableModal({
 			// up a new drag so they aren't orphaned for the life of the page.
 			cleanupRef.current?.();
 
-			setIsResizing(true);
-
 			const startX = event.clientX;
 			const startY = event.clientY;
-			const startSize = clamp(size);
+			// A content-fitted surface may sit shorter than its cap: start from the
+			// height on screen, or a drag inward would first have to eat the gap.
+			const shownHeight = modalRef.current?.offsetHeight ?? 0;
+			// An auto-height surface has no fixed size yet: start from the box on
+			// screen, so the first drag does not jump to the resolved default.
+			const rect = usesAutoHeight ? modalRef.current?.getBoundingClientRect() : undefined;
+			const startSize = clamp(
+				rect
+					? { width: rect.width || size.width, height: rect.height || size.height }
+					: fitContentHeight && shownHeight > 0
+						? { width: size.width, height: Math.min(size.height, shownHeight) }
+						: size
+			);
+			setSize(startSize);
+			setIsResizing(true);
 			let currentSize = startSize;
 
 			const commit = () => {
 				setIsResizing(false);
 				setSize(currentSize);
-				// Cancel any pending debounced write from the viewport-resize listener
-				// first, so a stale size it captured earlier can't land after this
-				// manual commit and silently overwrite it.
-				cancelPersistResizedSize();
 				setModalSize(resizeKey, currentSize);
 				document.removeEventListener('mousemove', handleMouseMove);
 				document.removeEventListener('mouseup', handleMouseUp);
@@ -271,18 +298,27 @@ export function useResizableModal({
 			document.addEventListener('mouseup', handleMouseUp);
 			window.addEventListener('blur', handleWindowBlur);
 		},
-		[applySize, cancelPersistResizedSize, clamp, edgeScale, enabled, resizeKey, setModalSize, size]
+		[
+			applySize,
+			clamp,
+			edgeScale,
+			enabled,
+			fitContentHeight,
+			modalRef,
+			resizeKey,
+			setModalSize,
+			size,
+			usesAutoHeight,
+		]
 	);
 
 	// Clearing the saved size re-runs the resolve effect above, which recomputes
 	// from defaultSize and rewrites the inline width/height - so this only has to
-	// drop the stored entry. The debounced viewport write is cancelled first, or a
-	// size it captured pre-reset could land afterwards and undo the reset.
+	// drop the stored entry.
 	const onResetSize = useCallback(() => {
 		if (!enabled) return;
-		cancelPersistResizedSize();
 		resetModalSize(resizeKey);
-	}, [cancelPersistResizedSize, enabled, resetModalSize, resizeKey]);
+	}, [enabled, resetModalSize, resizeKey]);
 
 	return {
 		modalRef,
@@ -291,11 +327,13 @@ export function useResizableModal({
 		onResizeStart,
 		onResetSize,
 		canReset: enabled && savedSize !== undefined,
-		style: {
-			width: `${size.width}px`,
-			height: `${size.height}px`,
-			maxWidth: '90vw',
-			maxHeight: '90vh',
-		},
+		style: fitContentHeight
+			? { width: `${size.width}px`, maxWidth: '90vw', maxHeight: `${size.height}px` }
+			: {
+					width: `${size.width}px`,
+					height: usesAutoHeight && !isResizing ? 'auto' : `${size.height}px`,
+					maxWidth: '90vw',
+					maxHeight: '90vh',
+				},
 	};
 }

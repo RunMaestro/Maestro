@@ -21,7 +21,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { Session, SessionWorktreeConfig } from '../../types';
 import type { PRDetails } from '../../components/CreatePRModal';
 import type { RightPanelHandle } from '../../components/RightPanel';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import {
 	useSessionStore,
 	updateSessionWith,
@@ -31,16 +31,19 @@ import {
 import { useSettingsStore } from '../../stores/settingsStore';
 import { gitService } from '../../services/git';
 import { notifyToast } from '../../stores/notificationStore';
-import { buildWorktreeSession } from '../../utils/worktreeSession';
+import { buildWorktreeSession, recordWorktreeAgentsCreated } from '../../utils/worktreeSession';
 import { isPathAtOrUnderRoot } from '../../../shared/worktreePaths';
 import {
 	isRecentlyCreatedWorktreePath,
 	normalizePath,
 	sessionMatchesWorktreeRoot,
+	sessionOwnedByParent,
 } from '../../utils/worktreeDedup';
 import { runWorktreeSetupScript } from '../../utils/worktreeSetupScript';
+import { offboardBeforeRemoval, startGroupOnboarding } from '../../services/groupLifecycle';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
+import { isExpectedBridgeError } from '../../../shared/bridgeError';
 import { generateId } from '../../utils/ids';
 
 // ============================================================================
@@ -93,7 +96,7 @@ export interface WorktreeHandlersReturn {
 	handleCloseCreateWorktreeModal: () => void;
 	handleCreateWorktree: (branchName: string, baseBranch?: string) => Promise<void>;
 	handleCloseDeleteWorktreeModal: () => void;
-	handleConfirmDeleteWorktree: () => void;
+	handleConfirmDeleteWorktree: () => Promise<void>;
 	handleConfirmAndDeleteWorktreeOnDisk: () => Promise<void>;
 	handlePRCreated: (prDetails: PRDetails) => Promise<void>;
 	refreshWorktreeState: () => Promise<void>;
@@ -115,6 +118,24 @@ function getSshRemoteId(session: Session, inheritParent = false): string | undef
 	// Generated children copy the parent's config. A child without one remains
 	// local when its parent is later configured for SSH; only legacy state inherits.
 	return parent && !parent.sessionSshRemoteConfig ? getSshRemoteId(parent) : undefined;
+}
+
+/** Reopen only this parent's child on the same host, even when another root path matches. */
+function findOwnedWorktreeSession(parentSession: Session, path: string): Session | undefined {
+	const sshRemoteId = getSshRemoteId(parentSession);
+	const normalizedRoot = normalizePath(path, !!sshRemoteId);
+	return useSessionStore
+		.getState()
+		.sessions.find(
+			(session) =>
+				sessionOwnedByParent(session, parentSession) &&
+				getSshRemoteId(session, true) === sshRemoteId &&
+				(sshRemoteId
+					? [session.projectRoot, session.cwd].some(
+							(root) => root && normalizePath(root, true) === normalizedRoot
+						)
+					: sessionMatchesWorktreeRoot(session, normalizedRoot))
+		);
 }
 
 /** Fetch git branches and tags for a path, with optional SSH remote support. */
@@ -534,6 +555,14 @@ async function scanConfiguredWorktrees(
 
 const EMPTY_RIGHT_PANEL_REF: React.RefObject<RightPanelHandle | null> = { current: null };
 
+/**
+ * How often a watched Worktree Directory on an SSH remote is rescanned. A local
+ * directory has a file watcher; a remote one has none, so this bounded poll
+ * (one registry read per remote parent, skipped while the window is hidden or a
+ * scan is still running) gives it the same "new worktree appears" result.
+ */
+export const REMOTE_WORKTREE_POLL_MS = 30_000;
+
 // ============================================================================
 // Hook
 // ============================================================================
@@ -603,11 +632,11 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	}, []);
 
 	const handleOpenWorktreeConfig = useCallback(() => {
-		getModalActions().setWorktreeConfigModalOpen(true);
+		useModalStore.getState().openModal('worktreeConfig');
 	}, []);
 
 	const handleQuickCreateWorktree = useCallback((session: Session) => {
-		getModalActions().setCreateWorktreeSession(session);
+		useModalStore.getState().openModal('createWorktree', { session });
 	}, []);
 
 	const handleOpenWorktreeConfigSession = useCallback((session: Session) => {
@@ -615,11 +644,11 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 		// Opening a config dialog must not change which agent is selected: the
 		// activation was a side effect the user never asked for, and it silently
 		// retargeted every other surface bound to the active agent.
-		getModalActions().setWorktreeConfigSession(session);
+		useModalStore.getState().openModal('worktreeConfig', { session });
 	}, []);
 
 	const handleDeleteWorktreeSession = useCallback((session: Session) => {
-		getModalActions().setDeleteWorktreeSession(session);
+		useModalStore.getState().openModal('deleteWorktree', { session });
 	}, []);
 
 	const handleToggleWorktreeExpanded = useCallback((sessionId: string) => {
@@ -634,7 +663,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	// ---------------------------------------------------------------------------
 
 	const handleCloseWorktreeConfigModal = useCallback(() => {
-		getModalActions().setWorktreeConfigModalOpen(false);
+		useModalStore.getState().closeModal('worktreeConfig');
 	}, []);
 
 	const handleSaveWorktreeConfig = useCallback(async (config: SessionWorktreeConfig) => {
@@ -772,6 +801,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 					const unmarkedSessions = newWorktreeSessions.filter((s) => !isRecentlyCreated(s.cwd));
 					if (unmarkedSessions.length === 0) return;
 					useSessionStore.getState().setSessions((prev) => [...prev, ...unmarkedSessions]);
+					recordWorktreeAgentsCreated(unmarkedSessions);
 					// Expand worktrees on parent
 					useSessionStore.getState().updateSession(activeSession.id, { worktreesExpanded: true });
 					notifyToast({
@@ -824,8 +854,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 
 	const handleCreateWorktreeFromConfig = useCallback(
 		async (branchName: string, basePath: string) => {
-			const { sessions: currentSessions, activeSessionId } = useSessionStore.getState();
-			const activeSession = currentSessions.find((s) => s.id === activeSessionId);
+			const activeSession = resolveWorktreeConfigTarget();
 			if (!activeSession || !basePath) {
 				notifyToast({
 					type: 'error',
@@ -855,6 +884,9 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 			);
 
 			try {
+				if (activeSession.sessionSshRemoteConfig?.enabled && !sshRemoteId) {
+					throw new Error('Select an SSH remote before creating a worktree.');
+				}
 				// Create the worktree via git (pass SSH remote ID for remote sessions)
 				const result = await window.maestro.git.worktreeSetup(
 					activeSession.cwd,
@@ -893,10 +925,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 				// and skip the duplicate creation. Done before fetchGitInfo so we don't
 				// pay for an unnecessary git round-trip when there's nothing to build.
 				if (reusedExisting) {
-					const normalizedActual = normalizePath(actualPath);
-					const existingSession = useSessionStore
-						.getState()
-						.sessions.find((s) => sessionMatchesWorktreeRoot(s, normalizedActual));
+					const existingSession = findOwnedWorktreeSession(activeSession, actualPath);
 					if (existingSession) {
 						useSessionStore.getState().setActiveSessionId(existingSession.id);
 						notifyToast({
@@ -928,9 +957,12 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 						...prev.map((s) => (s.id === activeSession.id ? { ...s, worktreesExpanded: true } : s)),
 						worktreeSession,
 					]);
+				recordWorktreeAgentsCreated([worktreeSession]);
 
 				// Auto-focus the new worktree session
 				useSessionStore.getState().setActiveSessionId(worktreeSession.id);
+				// The group's Onboarding prompt, when it has one.
+				startGroupOnboarding(worktreeSession.id);
 
 				notifyToast({
 					type: reusedExisting ? 'info' : 'success',
@@ -948,24 +980,25 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 				throw err; // Re-throw so the modal can show the error
 			}
 		},
-		[]
+		[resolveWorktreeConfigTarget]
 	);
 
 	const handleCloseCreateWorktreeModal = useCallback(() => {
-		getModalActions().setCreateWorktreeModalOpen(false);
-		getModalActions().setCreateWorktreeSession(null);
+		useModalStore.getState().closeModal('createWorktree');
 	}, []);
 
 	const handleCreateWorktree = useCallback(async (branchName: string, baseBranch?: string) => {
-		const createWtSession = useModalStore.getState().getData('createWorktree')?.session ?? null;
+		const targetId = useModalStore.getState().getData('createWorktree')?.session?.id;
+		const createWtSession = useSessionStore.getState().sessions.find((s) => s.id === targetId);
 		if (!createWtSession) return;
 		const { defaultSaveToHistory: savToHist, defaultShowThinking: showThink } =
 			useSettingsStore.getState();
 
 		// Determine base path: use configured path or default to parent directory
+		// (handles both POSIX '/' and Windows '\' separators cleanly).
 		const basePath =
 			createWtSession.worktreeConfig?.basePath ||
-			createWtSession.cwd.replace(/\/[^/]+$/, '') + '/worktrees';
+			createWtSession.cwd.replace(/[\\/][^\\/]+$/, '') + '/worktrees';
 
 		const worktreePath = `${basePath}/${branchName}`;
 
@@ -982,6 +1015,9 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 		setTimeout(() => recentlyCreatedWorktreePathsRef.current.delete(normalizedCreatedPath), 10000);
 
 		try {
+			if (createWtSession.sessionSshRemoteConfig?.enabled && !sshRemoteId) {
+				throw new Error('Select an SSH remote before creating a worktree.');
+			}
 			// Create the worktree via git (pass SSH remote ID for remote sessions).
 			// baseBranch is honored only when the named branch doesn't already exist
 			// - see git.ts handler for the full semantics.
@@ -1019,10 +1055,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 			// If a session for the existing worktree path already exists, focus it
 			// and skip the duplicate creation.
 			if (reusedExisting) {
-				const normalizedActual = normalizePath(actualPath);
-				const existingSession = useSessionStore
-					.getState()
-					.sessions.find((s) => sessionMatchesWorktreeRoot(s, normalizedActual));
+				const existingSession = findOwnedWorktreeSession(createWtSession, actualPath);
 				if (existingSession) {
 					useSessionStore.getState().setActiveSessionId(existingSession.id);
 					notifyToast({
@@ -1062,9 +1095,12 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 				}),
 				worktreeSession,
 			]);
+			recordWorktreeAgentsCreated([worktreeSession]);
 
 			// Auto-focus the new worktree session
 			useSessionStore.getState().setActiveSessionId(worktreeSession.id);
+			// The group's Onboarding prompt, when it has one.
+			startGroupOnboarding(worktreeSession.id);
 
 			notifyToast({
 				type: reusedExisting ? 'info' : 'success',
@@ -1078,13 +1114,14 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	}, []);
 
 	const handleCloseDeleteWorktreeModal = useCallback(() => {
-		getModalActions().setDeleteWorktreeModalOpen(false);
-		getModalActions().setDeleteWorktreeSession(null);
+		useModalStore.getState().closeModal('deleteWorktree');
 	}, []);
 
-	const handleConfirmDeleteWorktree = useCallback(() => {
+	const handleConfirmDeleteWorktree = useCallback(async () => {
 		const deleteWtSession = useModalStore.getState().getData('deleteWorktree')?.session ?? null;
 		if (!deleteWtSession) return;
+		// The group's Offboarding prompt runs first, and removal waits for it.
+		await offboardBeforeRemoval(deleteWtSession.id);
 		// Remove the session but keep the worktree on disk
 		useSessionStore
 			.getState()
@@ -1094,6 +1131,20 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	const handleConfirmAndDeleteWorktreeOnDisk = useCallback(async () => {
 		const deleteWtSession = useModalStore.getState().getData('deleteWorktree')?.session ?? null;
 		if (!deleteWtSession) return;
+		// Offboarding runs while the worktree is still on disk, so it can tear down
+		// what lives there.
+		await offboardBeforeRemoval(deleteWtSession.id);
+		// Stop running AI/terminal processes before deleting on disk (prevents Windows EBUSY locks).
+		try {
+			await window.maestro.process.kill(`${deleteWtSession.id}-ai`);
+		} catch {
+			// Best-effort process cleanup
+		}
+		try {
+			await window.maestro.process.kill(`${deleteWtSession.id}-terminal`);
+		} catch {
+			// Best-effort process cleanup
+		}
 		// Remove the session AND delete the worktree from disk
 		const result = await window.maestro.git.removeWorktree(deleteWtSession.cwd, true);
 		if (!result.success) {
@@ -1144,7 +1195,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 				});
 				rightPanelRef.current?.refreshHistoryPanel();
 			}
-			getModalActions().setCreatePRSession(null);
+			useModalStore.getState().closeModal('createPR');
 		},
 		[rightPanelRef]
 	);
@@ -1156,13 +1207,18 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	// Shared scan logic: discovers new worktrees in configured basePath directories,
 	// adds them as child sessions, and removes child sessions whose worktree directories
 	// no longer exist on disk. Used by startup scan, visibility-change rescan, and manual refresh.
-	const scanWorktreeConfigs = useCallback(async () => {
+	// `onlyParentIds` narrows the scan to those parents (the remote poll); with
+	// none, every configured parent is scanned.
+	const scanWorktreeConfigs = useCallback(async (onlyParentIds?: ReadonlySet<string>) => {
 		const currentSessions = useSessionStore.getState().sessions;
 		const { defaultSaveToHistory: savToHist, defaultShowThinking: showThink } =
 			useSettingsStore.getState();
 
 		const sessionsWithWorktreeConfig = currentSessions.filter(
-			(s) => s.worktreeConfig?.basePath && !s.parentSessionId
+			(s) =>
+				s.worktreeConfig?.basePath &&
+				!s.parentSessionId &&
+				(!onlyParentIds || onlyParentIds.has(s.id))
 		);
 
 		if (sessionsWithWorktreeConfig.length === 0) return;
@@ -1404,9 +1460,11 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 			const staleSet = new Set(staleSessionIds);
 			const reassignedSet = new Set(reassignedSessionIds);
 			const removalSet = new Set([...staleSessionIds, ...reassignedSessionIds]);
+			let closedIds: string[] = [];
 			useSessionStore.getState().setSessions((prev) => {
 				const removed = prev.filter((s) => removalSet.has(s.id) && removalGuards.get(s.id)?.(s));
 				const currentRemovalIds = new Set(removed.map((s) => s.id));
+				closedIds = [...currentRemovalIds];
 				for (const s of removed) {
 					if (reassignedSet.has(s.id)) {
 						notifyToast({
@@ -1424,9 +1482,14 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 				}
 				return prev.filter((s) => !currentRemovalIds.has(s.id));
 			});
+			// The agents this scan removed are gone from the Left Bar; record the
+			// closure so the Usage Dashboard's agent count drops on this day.
+			const closedAt = Date.now();
+			for (const id of closedIds) void window.maestro.stats.recordSessionClosed(id, closedAt);
 		}
 
 		if (newWorktreeSessions.length > 0) {
+			let addedSessions: Session[] = [];
 			useSessionStore.getState().setSessions((prev) => {
 				const pathKey = (session: Session) => {
 					const remoteId = getSshRemoteId(session, true);
@@ -1459,9 +1522,11 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 						!currentPaths.has(pathKey(s)) &&
 						!currentRawPaths.has(rawPathKey(s))
 				);
+				addedSessions = trulyNew;
 				if (trulyNew.length === 0) return prev;
 				return [...prev, ...trulyNew];
 			});
+			recordWorktreeAgentsCreated(addedSessions);
 
 			const parentIds = new Set(newWorktreeSessions.map((s) => s.parentSessionId));
 			useSessionStore
@@ -1479,7 +1544,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	useEffect(() => {
 		if (!isLifecycleOwner || !sessionsLoaded) return;
 
-		const timer = setTimeout(scanWorktreeConfigs, 500);
+		const timer = setTimeout(() => void scanWorktreeConfigs(), 500);
 		return () => clearTimeout(timer);
 	}, [isLifecycleOwner, sessionsLoaded, scanWorktreeConfigs]);
 
@@ -1647,6 +1712,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 					return [...prev, worktreeSession];
 				});
 				if (!added) return;
+				recordWorktreeAgentsCreated([worktreeSession]);
 
 				useSessionStore.getState().updateSession(sessionId, { worktreesExpanded: true });
 
@@ -1703,12 +1769,41 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 
 		document.addEventListener('visibilitychange', handleVisibilityChange);
 
+		// A Worktree Directory on an SSH remote has no file watcher (the main
+		// process answers `isRemote`), so it is polled instead: a worktree created
+		// there appears within one interval, as a local one appears from its
+		// watcher, without waiting for the user to refocus the app. Hosted agents
+		// keep their SSH fields, so they are polled the same way.
+		const remoteWatchedIds = new Set(
+			watchableSessions.filter((s) => getSshRemoteId(s)).map((s) => s.id)
+		);
+		let remotePollInFlight = false;
+		const remotePoll =
+			remoteWatchedIds.size > 0
+				? setInterval(() => {
+						if (document.hidden || remotePollInFlight) return;
+						remotePollInFlight = true;
+						void scanWorktreeConfigs(remoteWatchedIds).finally(() => {
+							remotePollInFlight = false;
+						});
+					}, REMOTE_WORKTREE_POLL_MS)
+				: undefined;
+
 		return () => {
+			if (remotePoll) clearInterval(remotePoll);
 			cleanupListener();
 			cleanupRemovalListener();
 			document.removeEventListener('visibilitychange', handleVisibilityChange);
 			for (const session of watchableSessions) {
-				window.maestro.git.unwatchWorktreeDirectory(session.id);
+				void Promise.resolve(window.maestro.git.unwatchWorktreeDirectory(session.id)).catch(
+					(err) => {
+						if (!isExpectedBridgeError(err)) {
+							captureException(err, {
+								extra: { operation: 'git:unwatchWorktreeDirectory', sessionId: session.id },
+							});
+						}
+					}
+				);
 			}
 		};
 	}, [isLifecycleOwner, worktreeConfigKey, defaultSaveToHistory, scanWorktreeConfigs]);
@@ -1819,6 +1914,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 
 				// Add all new sessions in a single update (uses functional update to get fresh state)
 				if (newSessionsToAdd.length > 0) {
+					let addedSessions: Session[] = [];
 					useSessionStore.getState().setSessions((prev) => {
 						// Double-check against current state to avoid duplicates
 						const currentPaths = new Set(
@@ -1827,9 +1923,11 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 						const trulyNew = newSessionsToAdd.filter(
 							(s) => !currentPaths.has(normalizePath(s.cwd))
 						);
+						addedSessions = trulyNew;
 						if (trulyNew.length === 0) return prev;
 						return [...prev, ...trulyNew];
 					});
+					recordWorktreeAgentsCreated(addedSessions);
 
 					for (const session of newSessionsToAdd) {
 						notifyToast({

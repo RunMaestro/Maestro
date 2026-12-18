@@ -1,6 +1,17 @@
 import { useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
 import { useClickOutside } from '../ui/useClickOutside';
+import { useEventListener } from '../utils/useEventListener';
 import { installPointerTypeTracking, isTouchEmulatedMouseEvent } from '../../utils/touch';
+
+/** Gap kept between a tab's action menu and every edge of the viewport. */
+export const OVERLAY_VIEWPORT_PADDING = 8;
+
+/**
+ * Shortest a tab's action menu may get before it stops hanging off its chip
+ * and slides up instead. Below this the menu would be a scroll well a couple
+ * of rows tall, which is worse than covering the chip.
+ */
+export const OVERLAY_MIN_HEIGHT = 160;
 
 export interface OverlayPosition {
 	top: number;
@@ -93,19 +104,15 @@ export function useTabHoverOverlay(options?: UseTabHoverOverlayOptions): UseTabH
 	// over the still-open menu lands the drop on a target that never preventDefaults
 	// dragover, so the browser cancels it and no tile commits. Closing on dragstart
 	// clears the menu and its pending open timer for every tab type at once.
-	useEffect(() => {
-		const dismissOnDragStart = () => {
-			if (hoverTimeoutRef.current) {
-				clearTimeout(hoverTimeoutRef.current);
-				hoverTimeoutRef.current = null;
-			}
-			isOverOverlayRef.current = false;
-			setOverlayOpen(false);
-			setIsHovered(false);
-		};
-		window.addEventListener('dragstart', dismissOnDragStart);
-		return () => window.removeEventListener('dragstart', dismissOnDragStart);
-	}, []);
+	useEventListener('dragstart', () => {
+		if (hoverTimeoutRef.current) {
+			clearTimeout(hoverTimeoutRef.current);
+			hoverTimeoutRef.current = null;
+		}
+		isOverOverlayRef.current = false;
+		setOverlayOpen(false);
+		setIsHovered(false);
+	});
 
 	// Position the overlay against the tab and open it now. Shared by the hover
 	// timeout (below) and the touch tap path (openOverlay).
@@ -200,7 +207,7 @@ export function useTabHoverOverlay(options?: UseTabHoverOverlayOptions): UseTabH
 		if (!overlayOpen || !overlayPosition || !el) return;
 
 		const { width, height } = el.getBoundingClientRect();
-		const padding = 8;
+		const padding = OVERLAY_VIEWPORT_PADDING;
 		const maxLeft = window.innerWidth - width - padding;
 		const maxTop = window.innerHeight - height - padding;
 

@@ -35,6 +35,7 @@ import {
 	SYSTEM_ONE_LEDGER_DEFAULT_LIMIT,
 	SYSTEM_ONE_LEDGER_RETENTION_DAYS,
 	SYSTEM_ONE_LEDGER_RETENTION_MS,
+	createSystemOneLedgerMatcher,
 	formatSystemOneLedgerInput,
 	parseSystemOneLedgerQuery,
 	systemOneDecisionRun,
@@ -44,7 +45,7 @@ import {
 import type { SystemOneAgentSpendRow } from '../../stats/s1-decisions';
 import { getStatsDB } from '../../stats/singleton';
 import { isStatsCollectionEnabled, LOG_CONTEXT as STATS_LOG_CONTEXT } from '../../stats/utils';
-import { getSettingsStore } from '../../stores/getters';
+import { getLiveSessions, getSettingsStore } from '../../stores/getters';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 
@@ -174,13 +175,27 @@ export function readSystemOneLedger(raw: unknown, now: number = Date.now()): Sys
 	const db = getStatsDB();
 	if (!db.isReady()) return page([], 0, SYSTEM_ONE_LEDGER_UNAVAILABLE_NOTICE);
 	pruneIfDue(db, now);
-	const { entries, total } = db.getSystemOneDecisions({
+	const limit = query.limit ?? SYSTEM_ONE_LEDGER_DEFAULT_LIMIT;
+	const read = {
 		...(query.taskId !== undefined ? { taskId: query.taskId } : {}),
 		...(query.outcome !== undefined ? { outcome: query.outcome } : {}),
 		since: Math.max(query.since ?? 0, now - SYSTEM_ONE_LEDGER_RETENTION_MS),
-		limit: query.limit ?? SYSTEM_ONE_LEDGER_DEFAULT_LIMIT,
-	});
-	return page(entries, total, systemOneLedgerNotice());
+	};
+	const matches = createSystemOneLedgerMatcher(query.text);
+	if (!matches) {
+		const { entries, total } = db.getSystemOneDecisions({ ...read, limit });
+		return page(entries, total, systemOneLedgerNotice());
+	}
+	// The text matches words the row shows (the subject, the answer, the agent's
+	// name), not columns, so it filters every record in the window here. The
+	// window is bounded by the retention, so the read is too.
+	const agentNames = new Map(getLiveSessions().map((session) => [session.id, session.name]));
+	const found = db
+		.getSystemOneDecisions(read)
+		.entries.filter((entry) =>
+			matches(entry, entry.agentId === undefined ? null : agentNames.get(entry.agentId))
+		);
+	return page(found.slice(0, limit), found.length, systemOneLedgerNotice());
 }
 
 /** Forget when the ledger was last pruned, so each test starts from a fresh process. */

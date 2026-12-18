@@ -24,10 +24,25 @@ import {
 	rescaleArchivedEntries,
 	statsCacheScope,
 	isDerivationStale,
+	isUnchangedPricingSample,
 	accumulateUpgradeBaseline,
+	beginDerivationUpgrade,
+	recordUpgradeBaseline,
+	shouldFinalizeDerivationUpgrade,
+	MAX_DEFERRED_UPGRADE_SCANS,
 	finishDerivationUpgrade,
+	type DerivationUpgrade,
 	type DerivationUpgradeBaseline,
+	GLOBAL_STATS_CACHE_VERSION,
+	loadGlobalStatsCache,
+	saveGlobalStatsCache,
+	qualifiedGlobalStatsSessionKey,
+	summarizeCachedSessionCost,
+	mergeStatsCostCoverage,
+	type CachedSessionStats,
+	type GlobalStatsCache,
 } from '../../../main/utils/statsCache';
+import { atomicWriteFile } from '../../../main/utils/atomic-json-store';
 
 // Mock electron app module
 vi.mock('electron', () => ({
@@ -37,16 +52,11 @@ vi.mock('electron', () => ({
 }));
 
 // Mock fs/promises for file operations
-vi.mock('fs/promises', () => ({
-	default: {
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		mkdir: vi.fn(),
-		access: vi.fn(),
-		readdir: vi.fn(),
-		stat: vi.fn(),
-		realpath: vi.fn(),
-	},
+vi.mock('fs/promises', async () => (await import('../../helpers/mockFs')).createMockFsPromises());
+
+// The global cache is saved through the atomic temp-file + rename writer.
+vi.mock('../../../main/utils/atomic-json-store', () => ({
+	atomicWriteFile: vi.fn(),
 }));
 
 describe('SessionStatsCache', () => {
@@ -754,7 +764,12 @@ describe('resumable derivation upgrades', () => {
 			entries,
 			5,
 			6,
-			{ costUsd: { oldSum: 10, newSum: 5 }, tokens: { oldSum: 20, newSum: 10 } },
+			{
+				toVersion: 6,
+				baselines: {
+					5: { costUsd: { oldSum: 10, newSum: 5 }, tokens: { oldSum: 20, newSum: 10 } },
+				},
+			},
 			['costUsd', 'tokens'],
 			['costUsd']
 		);
@@ -765,7 +780,397 @@ describe('resumable derivation upgrades', () => {
 
 	it('leaves a field with no baseline unscaled but still stamps the entry', () => {
 		const entries: Record<string, Entry> = { gone: { costUsd: 12, tokens: 40, archived: true } };
-		finishDerivationUpgrade(entries, 5, 6, {}, ['costUsd', 'tokens']);
+		finishDerivationUpgrade(entries, 5, 6, { toVersion: 6, baselines: {} }, ['costUsd', 'tokens']);
 		expect(entries.gone).toEqual({ costUsd: 12, tokens: 40, archived: true, derivedVersion: 6 });
+	});
+
+	it('carries forward an unfinished earlier upgrade as a frozen stage and composes per-version baselines', () => {
+		expect(beginDerivationUpgrade(null, 7)).toBeUndefined();
+		expect(beginDerivationUpgrade({ version: 7 }, 7)).toBeUndefined();
+		expect(beginDerivationUpgrade({ version: 5 }, 7)).toEqual({ toVersion: 7, baselines: {} });
+
+		// Same-version resume from legacy { toVersion, baseline } shape loads into baselines[cacheVersion].
+		const resumedLegacy = beginDerivationUpgrade(
+			{
+				version: 6,
+				upgrade: { toVersion: 7, baseline: { costUsd: { oldSum: 4, newSum: 2 } } },
+			},
+			7
+		);
+		expect(resumedLegacy).toEqual({
+			toVersion: 7,
+			baselines: { 6: { costUsd: { oldSum: 4, newSum: 2 } } },
+		});
+
+		// Interrupted v5 -> v6 upgrade carried into v7 freezes 5 -> 6 as a carried stage.
+		const carried = beginDerivationUpgrade(
+			{
+				version: 5,
+				upgrade: { toVersion: 6, baseline: { costUsd: { oldSum: 1, newSum: 2 } } },
+			},
+			7
+		)!;
+		expect(carried).toEqual({
+			toVersion: 7,
+			baselines: {},
+			carried: [{ fromVersion: 5, toVersion: 6, baseline: { costUsd: { oldSum: 1, newSum: 2 } } }],
+		});
+
+		// Live entry re-parsed from v6 -> v7 goes into baselines[6] (2 -> 3, 1.5x).
+		recordUpgradeBaseline<Entry>(
+			carried,
+			{ costUsd: 2, tokens: 10, derivedVersion: 6 },
+			{ costUsd: 3, tokens: 10 },
+			5,
+			['costUsd']
+		);
+		// Live entry re-parsed from v5 -> v7 goes into baselines[5] (1 -> 3, 3x).
+		recordUpgradeBaseline<Entry>(
+			carried,
+			{ costUsd: 1, tokens: 10 },
+			{ costUsd: 3, tokens: 10 },
+			5,
+			['costUsd']
+		);
+
+		const entries: Record<string, Entry> = {
+			archivedV5: { costUsd: 4, tokens: 10, archived: true },
+			archivedV6: { costUsd: 4, tokens: 10, archived: true, derivedVersion: 6 },
+		};
+		finishDerivationUpgrade(entries, 5, 7, carried, ['costUsd'], ['costUsd']);
+		expect(entries.archivedV5.costUsd).toBeCloseTo(12, 10);
+		expect(entries.archivedV6.costUsd).toBeCloseTo(6, 10);
+	});
+
+	it('composes carried 5 -> 6 with fresh 6 -> 7 when no v5 live entries remain, and leaves fields unscaled if neither has data', () => {
+		const carried = beginDerivationUpgrade(
+			{
+				version: 5,
+				upgrade: { toVersion: 6, baseline: { costUsd: { oldSum: 1, newSum: 2 } } },
+			},
+			7
+		)!;
+		recordUpgradeBaseline<Entry>(
+			carried,
+			{ costUsd: 2, tokens: 10, derivedVersion: 6 },
+			{ costUsd: 3, tokens: 10 },
+			5,
+			['costUsd']
+		);
+
+		const entries: Record<string, Entry> = {
+			archivedV5: { costUsd: 4, tokens: 40, archived: true },
+		};
+		finishDerivationUpgrade(entries, 5, 7, carried, ['costUsd', 'tokens'], ['costUsd']);
+		// costUsd: 2x (5->6) * 1.5x (6->7) = 3x -> 12; tokens has no baseline -> left at 40.
+		expect(entries.archivedV5.costUsd).toBeCloseTo(12, 10);
+		expect(entries.archivedV5.tokens).toBe(40);
+		expect(entries.archivedV5.derivedVersion).toBe(7);
+	});
+
+	it('applies a carried stage alone when no later sample exists, and keeps later corrections', () => {
+		const carried = beginDerivationUpgrade(
+			{
+				version: 5,
+				upgrade: { toVersion: 6, baseline: { costUsd: { oldSum: 1, newSum: 2 } } },
+			},
+			7
+		)!;
+
+		const entries: Record<string, Entry> = {
+			archivedV5: { costUsd: 4, tokens: 40, archived: true },
+		};
+		// No v6 -> v7 sample: the measured 5 -> 6 factor (2x) still applies, and
+		// tokens, which no stage measured, stay as they are.
+		finishDerivationUpgrade(entries, 5, 7, carried, ['costUsd', 'tokens'], ['costUsd']);
+		expect(entries.archivedV5.costUsd).toBeCloseTo(8, 10);
+		expect(entries.archivedV5.tokens).toBe(40);
+		expect(entries.archivedV5.derivedVersion).toBe(7);
+
+		// Finishing again never re-applies the stage.
+		finishDerivationUpgrade(entries, 5, 7, carried, ['costUsd', 'tokens'], ['costUsd']);
+		expect(entries.archivedV5.costUsd).toBeCloseTo(8, 10);
+
+		// The next bump starts from a v7 cache whose live entries are all v7, and
+		// its 7 -> 8 ratio (1.5x) still reaches this archived entry.
+		const v8Upgrade = beginDerivationUpgrade({ version: 7 }, 8)!;
+		recordUpgradeBaseline<Entry>(
+			v8Upgrade,
+			{ costUsd: 2, tokens: 10, derivedVersion: 7 },
+			{ costUsd: 3, tokens: 10 },
+			7,
+			['costUsd', 'tokens']
+		);
+		finishDerivationUpgrade(entries, 7, 8, v8Upgrade, ['costUsd', 'tokens'], ['costUsd']);
+		expect(entries.archivedV5.costUsd).toBeCloseTo(12, 10);
+		expect(entries.archivedV5.tokens).toBe(40);
+		expect(entries.archivedV5.derivedVersion).toBe(8);
+	});
+
+	it('prefers a carried path measured to current over one that stops short', () => {
+		// Two interrupted upgrades left 5 -> 6 (2x) and 5 -> 7 (3x), in that order.
+		// This scan measured 7 -> 8 (2x) and has no v6 sample.
+		const upgrade: DerivationUpgrade = {
+			toVersion: 8,
+			baselines: { 7: { costUsd: { oldSum: 1, newSum: 2 } } },
+			carried: [
+				{ fromVersion: 5, toVersion: 6, baseline: { costUsd: { oldSum: 1, newSum: 2 } } },
+				{ fromVersion: 5, toVersion: 7, baseline: { costUsd: { oldSum: 1, newSum: 3 } } },
+			],
+		};
+		const entries: Record<string, Entry> = {
+			archivedV5: { costUsd: 4, tokens: 40, archived: true, derivedVersion: 5 },
+		};
+		finishDerivationUpgrade(entries, 5, 8, upgrade, ['costUsd', 'tokens'], ['costUsd']);
+		expect(entries.archivedV5.costUsd).toBeCloseTo(24, 10);
+		expect(entries.archivedV5.derivedVersion).toBe(8);
+	});
+
+	it('keeps the real stamp of a live entry that never re-parsed, and stamps an unstamped one', () => {
+		const entries: Record<string, Entry> = {
+			// v6 values in a v5 file: its stamp is the truth and must survive.
+			stampedLive: { costUsd: 2, tokens: 20, derivedVersion: 6 },
+			// No stamp: without one it would read as current once the file is v7.
+			unstampedLive: { costUsd: 1, tokens: 10 },
+			parsedLive: { costUsd: 3, tokens: 30, derivedVersion: 7 },
+		};
+		finishDerivationUpgrade(
+			entries,
+			5,
+			7,
+			{ toVersion: 7, baselines: {} },
+			['costUsd', 'tokens'],
+			['costUsd']
+		);
+		expect(entries.stampedLive.derivedVersion).toBe(6);
+		expect(entries.unstampedLive.derivedVersion).toBe(5);
+		expect(entries.parsedLive.derivedVersion).toBe(7);
+	});
+
+	it('defers finalization while live entries are stale up to MAX_DEFERRED_UPGRADE_SCANS', () => {
+		const upgrade = beginDerivationUpgrade({ version: 6 }, 7)!;
+		const staleLive: Record<string, Entry> = {
+			live: { costUsd: 1, tokens: 10, archived: false },
+			gone: { costUsd: 2, tokens: 20, archived: true },
+		};
+		for (let i = 1; i < MAX_DEFERRED_UPGRADE_SCANS; i++) {
+			expect(shouldFinalizeDerivationUpgrade(staleLive, 6, 7, upgrade)).toBe(false);
+			expect(upgrade.deferredScans).toBe(i);
+		}
+		expect(shouldFinalizeDerivationUpgrade(staleLive, 6, 7, upgrade)).toBe(true);
+
+		// The count is saved with the checkpoint, so a resumed upgrade keeps counting
+		// instead of starting over and deferring forever.
+		const resumed = beginDerivationUpgrade(
+			{ version: 6, upgrade: { toVersion: 7, baselines: {}, deferredScans: 2 } },
+			7
+		)!;
+		expect(resumed.deferredScans).toBe(2);
+		expect(shouldFinalizeDerivationUpgrade(staleLive, 6, 7, resumed)).toBe(true);
+
+		// When all live entries are current, finalizes immediately even if archived entries are stale.
+		const readyUpgrade = beginDerivationUpgrade({ version: 6 }, 7)!;
+		const readyEntries: Record<string, Entry> = {
+			live: { costUsd: 3, tokens: 10, archived: false, derivedVersion: 7 },
+			gone: { costUsd: 2, tokens: 20, archived: true },
+		};
+		expect(shouldFinalizeDerivationUpgrade(readyEntries, 6, 7, readyUpgrade)).toBe(true);
+	});
+});
+
+describe('isUnchangedPricingSample', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it('returns true when cached mtime matches discovery and post-parse stat matches mtime and size', async () => {
+		vi.mocked(fs.stat).mockResolvedValueOnce({ mtimeMs: 1000, size: 100 } as never);
+		await expect(
+			isUnchangedPricingSample({
+				filePath: '/tmp/session.jsonl',
+				cachedMtimeMs: 1000,
+				mtimeMs: 1000,
+				sizeBytes: 100,
+			})
+		).resolves.toBe(true);
+	});
+
+	it('returns false without statting when cached mtime differs from discovery', async () => {
+		await expect(
+			isUnchangedPricingSample({
+				filePath: '/tmp/session.jsonl',
+				cachedMtimeMs: 2000,
+				mtimeMs: 1000,
+				sizeBytes: 100,
+			})
+		).resolves.toBe(false);
+		expect(fs.stat).not.toHaveBeenCalled();
+	});
+
+	it('returns false when post-parse size or mtime moved', async () => {
+		vi.mocked(fs.stat).mockResolvedValueOnce({ mtimeMs: 1000, size: 200 } as never);
+		await expect(
+			isUnchangedPricingSample({
+				filePath: '/tmp/session.jsonl',
+				cachedMtimeMs: 1000,
+				mtimeMs: 1000,
+				sizeBytes: 100,
+			})
+		).resolves.toBe(false);
+
+		vi.mocked(fs.stat).mockResolvedValueOnce({ mtimeMs: 1001, size: 100 } as never);
+		await expect(
+			isUnchangedPricingSample({
+				filePath: '/tmp/session.jsonl',
+				cachedMtimeMs: 1000,
+				mtimeMs: 1000,
+				sizeBytes: 100,
+			})
+		).resolves.toBe(false);
+	});
+
+	it('returns false without throwing when post-parse stat fails', async () => {
+		vi.mocked(fs.stat).mockRejectedValueOnce(
+			Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+		);
+		await expect(
+			isUnchangedPricingSample({
+				filePath: '/tmp/session.jsonl',
+				cachedMtimeMs: 1000,
+				mtimeMs: 1000,
+				sizeBytes: 100,
+			})
+		).resolves.toBe(false);
+	});
+});
+
+// The global cache contract Grok history is stored under. Isolated
+// fixtures only: identities are synthetic and fs is the suite's mock.
+describe('Grok global stats cache contract', () => {
+	const USD = 10_000_000_000; // costUsdTicks per dollar
+	const grokEntry = (overrides: Partial<CachedSessionStats> = {}): CachedSessionStats => ({
+		messages: 2,
+		inputTokens: 10,
+		outputTokens: 1,
+		cacheReadTokens: 0,
+		cacheCreationTokens: 0,
+		cachedInputTokens: 0,
+		sizeBytes: 100,
+		cost: { status: 'unknown' },
+		usageSource: 'runtime-stream',
+		fileMtimeMs: 1,
+		archived: false,
+		...overrides,
+	});
+
+	it('keys the same native ID in two accounts or roots apart, and one identity stably', () => {
+		const a = { accountScope: '/home/.grok/sessions', projectPath: '/work', nativeSessionId: 'S1' };
+		const b = { ...a, accountScope: '/home/.grok-work/sessions' };
+		const c = { ...a, projectPath: '/other' };
+		const keys = new Set([a, b, c].map(qualifiedGlobalStatsSessionKey));
+		expect(keys.size).toBe(3);
+		expect(qualifiedGlobalStatsSessionKey({ ...a })).toBe(qualifiedGlobalStatsSessionKey(a));
+		// A separator inside one part cannot make two identities share a key.
+		expect(
+			qualifiedGlobalStatsSessionKey({
+				accountScope: 'x/y',
+				projectPath: 'z',
+				nativeSessionId: 'S',
+			})
+		).not.toBe(
+			qualifiedGlobalStatsSessionKey({
+				accountScope: 'x',
+				projectPath: 'y/z',
+				nativeSessionId: 'S',
+			})
+		);
+	});
+
+	it('sums exact ticks exactly, archived sessions included, as complete coverage', () => {
+		const summary = summarizeCachedSessionCost({
+			live: grokEntry({ cost: { status: 'exact', costUsdTicks: '9007199254740993' } }),
+			gone: grokEntry({ cost: { status: 'exact', costUsdTicks: String(USD) }, archived: true }),
+		});
+		expect(summary).toMatchObject({ coverage: 'complete', costUsdTicks: '9007209254740993' });
+	});
+
+	it('distinguishes an unknown cost from an explicit zero and from a partial floor', () => {
+		const unknown = summarizeCachedSessionCost({ a: grokEntry(), b: grokEntry() });
+		expect(unknown).toMatchObject({ coverage: 'unknown', costUsd: 0 });
+		expect(unknown?.costUsdTicks).toBeUndefined();
+
+		const zero = summarizeCachedSessionCost({
+			a: grokEntry({ cost: { status: 'exact', costUsdTicks: '0' } }),
+		});
+		expect(zero).toMatchObject({ coverage: 'complete', costUsd: 0, costUsdTicks: '0' });
+
+		const floor = summarizeCachedSessionCost({
+			a: grokEntry({ cost: { status: 'partial', costUsdTicks: String(2 * USD) } }),
+			b: grokEntry(),
+		});
+		expect(floor).toMatchObject({ coverage: 'partial', costUsdTicks: String(2 * USD) });
+		expect(floor?.costUsd).toBeCloseTo(2, 10);
+	});
+
+	it('leaves legacy entries without their own cost to the legacy rule', () => {
+		const { cost: _cost, ...legacy } = grokEntry({ costUsd: 5 });
+		expect(summarizeCachedSessionCost({ claude: legacy })).toBeNull();
+		expect(
+			summarizeCachedSessionCost({
+				claude: legacy,
+				grok: grokEntry({ cost: { status: 'exact', costUsdTicks: String(USD) } }),
+			})
+		).toMatchObject({ coverage: 'complete', costUsdTicks: String(USD) });
+	});
+
+	it('merges provider coverage so a missing cost never reads complete', () => {
+		expect(mergeStatsCostCoverage([undefined, undefined])).toBeUndefined();
+		expect(mergeStatsCostCoverage(['complete', undefined, 'complete'])).toBe('complete');
+		expect(mergeStatsCostCoverage(['unknown', 'unknown'])).toBe('unknown');
+		expect(mergeStatsCostCoverage(['complete', 'unknown'])).toBe('partial');
+		expect(mergeStatsCostCoverage(['partial', 'complete'])).toBe('partial');
+	});
+
+	it('round-trips Grok entries (identity, exact tick strings, archive flag) through save and reload', async () => {
+		const identity = {
+			accountScope: '/home/.grok-work/sessions',
+			projectPath: '/work',
+			nativeSessionId: 'S1',
+		};
+		const cache: GlobalStatsCache = {
+			version: GLOBAL_STATS_CACHE_VERSION,
+			lastUpdated: 1,
+			providers: {
+				grok: {
+					sessions: {
+						[qualifiedGlobalStatsSessionKey(identity)]: grokEntry({
+							identity,
+							cost: { status: 'partial', costUsdTicks: '9007199254740993' },
+							usageCompleteness: 'partial',
+							archived: true,
+						}),
+					},
+				},
+			},
+		};
+		vi.mocked(fs.mkdir).mockResolvedValueOnce(undefined);
+		vi.mocked(atomicWriteFile).mockResolvedValueOnce(undefined);
+		await saveGlobalStatsCache(cache);
+		const written = vi.mocked(atomicWriteFile).mock.calls.at(-1)!;
+		expect(written[0]).toBe(path.join('/mock/user/data', 'stats-cache', 'global-stats.json'));
+
+		vi.mocked(fs.readFile).mockResolvedValueOnce(written[1] as string);
+		const reloaded = await loadGlobalStatsCache();
+		expect(reloaded).toEqual(cache);
+		expect(summarizeCachedSessionCost(reloaded!.providers.grok.sessions)?.costUsdTicks).toBe(
+			'9007199254740993'
+		);
+	});
+
+	it('starts cold instead of reading a cache from a newer writer', async () => {
+		vi.mocked(fs.readFile).mockResolvedValueOnce(
+			JSON.stringify({ version: GLOBAL_STATS_CACHE_VERSION + 1, lastUpdated: 0, providers: {} })
+		);
+		expect(await loadGlobalStatsCache()).toBeNull();
 	});
 });

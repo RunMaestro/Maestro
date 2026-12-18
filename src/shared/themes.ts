@@ -347,6 +347,33 @@ const maestrosChoiceAnsi: AnsiPalette = {
 	selection: 'rgba(244, 196, 48, 0.3)',
 };
 
+/**
+ * Maestro Hall (vibe) - the house palette: velvet, gilt and footlights.
+ *
+ * Gold is the yellow slot and purple carries magenta and blue, so the theatre
+ * colors come through in a terminal. Red stays a clear rose and green a clear
+ * mint, so an error or a pass never reads as part of the decor.
+ */
+const maestroHallAnsi: AnsiPalette = {
+	ansiBlack: '#1b0f27',
+	ansiRed: '#ff5a7a',
+	ansiGreen: '#6fd39e',
+	ansiYellow: '#d8ac4a',
+	ansiBlue: '#8f7cff',
+	ansiMagenta: '#b26bff',
+	ansiCyan: '#6cc9c9',
+	ansiWhite: '#d9ccb6',
+	ansiBrightBlack: '#5e4a6e',
+	ansiBrightRed: '#ff7f96',
+	ansiBrightGreen: '#94e4b9',
+	ansiBrightYellow: '#ecc66a',
+	ansiBrightBlue: '#b0a3ff',
+	ansiBrightMagenta: '#cd9bff',
+	ansiBrightCyan: '#94dede',
+	ansiBrightWhite: '#f5ead6',
+	selection: 'rgba(178, 107, 255, 0.32)',
+};
+
 /** Dre Synth (vibe) - cyberpunk/neon ANSI palette */
 const dreSynthAnsi: AnsiPalette = {
 	ansiBlack: '#0d0221',
@@ -387,6 +414,27 @@ const winampAnsi: AnsiPalette = {
 	ansiBrightCyan: '#aaaa77',
 	ansiBrightWhite: '#ffffff',
 	selection: 'rgba(255, 137, 36, 0.3)',
+};
+
+/** Maesbro (dark) - warm espresso ANSI palette */
+const maesbroAnsi: AnsiPalette = {
+	ansiBlack: '#573b30',
+	ansiRed: '#f0705f',
+	ansiGreen: '#8bcb7a',
+	ansiYellow: '#f2c25a',
+	ansiBlue: '#7fb0e0',
+	ansiMagenta: '#d49bd0',
+	ansiCyan: '#6cc7c0',
+	ansiWhite: '#f3e6da',
+	ansiBrightBlack: '#bca394',
+	ansiBrightRed: '#f79486',
+	ansiBrightGreen: '#a8db98',
+	ansiBrightYellow: '#f7d47f',
+	ansiBrightBlue: '#9fc6ee',
+	ansiBrightMagenta: '#e3b4df',
+	ansiBrightCyan: '#8fd9d2',
+	ansiBrightWhite: '#fff6ec',
+	selection: 'rgba(238, 139, 94, 0.28)',
 };
 
 export const THEMES: Record<ThemeId, Theme> = {
@@ -586,6 +634,28 @@ export const THEMES: Record<ThemeId, Theme> = {
 			error: '#ff5555',
 		},
 	},
+	maesbro: {
+		id: 'maesbro',
+		name: 'Maesbro',
+		mode: 'dark',
+		colors: {
+			bgMain: '#33221c',
+			bgTitleBar: '#2a1b16',
+			bgSidebar: '#2a1b16',
+			bgActivity: '#402b23',
+			border: '#573b30',
+			textMain: '#f3e6da',
+			textDim: '#bca394',
+			accent: '#ee8b5e',
+			accentDim: 'rgba(238, 139, 94, 0.18)',
+			accentText: '#ee8b5e',
+			accentForeground: '#33221c',
+			success: '#8fcc7a',
+			warning: '#f5be55',
+			error: '#f46a6a',
+			...maesbroAnsi,
+		},
+	},
 	// Light themes
 	'github-light': {
 		id: 'github-light',
@@ -770,6 +840,39 @@ export const THEMES: Record<ThemeId, Theme> = {
 			warning: '#f4c430',
 			error: '#e05070',
 			...maestrosChoiceAnsi,
+		},
+	},
+	// The house palette of the theatre pieces (the gilt frame, the portraits,
+	// the curtains): deep velvet surfaces, a gilt border, cream text, gold for
+	// the accent and purple as the second voice (selection, the cross-agent
+	// bubble, mention chips). Pedurple is slate with a purple accent and
+	// Maestro's Choice is midnight blue with gold; this one is purple through
+	// to the walls. Contrast is pinned in themes.test.ts.
+	'maestro-hall': {
+		id: 'maestro-hall',
+		name: 'Maestro Hall',
+		mode: 'vibe',
+		colors: {
+			bgMain: '#1b0f27',
+			bgTitleBar: '#150b1f',
+			bgSidebar: '#150b1f',
+			bgActivity: '#2c1744',
+			border: '#6a5130',
+			textMain: '#f5ead6',
+			textDim: '#b9a68e',
+			accent: '#d8ac4a',
+			accentDim: 'rgba(216, 172, 74, 0.22)',
+			accentText: '#ecc66a',
+			accentForeground: '#1b0f27',
+			crossAgentBubbleBg: 'rgba(178, 107, 255, 0.12)',
+			crossAgentBubbleBorder: 'rgba(178, 107, 255, 0.45)',
+			mentionChipBg: '#33194f',
+			mentionChipBorder: '#5b3a85',
+			mentionChipText: '#e3cdff',
+			success: '#6fd39e',
+			warning: '#ff7f45',
+			error: '#ff5a7a',
+			...maestroHallAnsi,
 		},
 	},
 	'dre-synth': {

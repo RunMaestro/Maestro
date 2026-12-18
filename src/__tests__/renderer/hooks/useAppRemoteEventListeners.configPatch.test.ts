@@ -7,11 +7,17 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { renderHook, act, cleanup } from '@testing-library/react';
-import { useAppRemoteEventListeners } from '../../../renderer/hooks/remote/useAppRemoteEventListeners';
+import { act, cleanup } from '@testing-library/react';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { RUN_ON_GATEWAY_SKIPPED_REASON } from '../../../shared/local-models/run-on';
 import type { Session } from '../../../renderer/types';
+import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import { createMockSession } from '../../helpers/mockSession';
+import {
+	dispatchRemoteEvent,
+	mountRemoteEventListeners,
+} from './remote/remoteEventListenersHarness';
 
 // The mode switch is its own suite (agentGateway.test.ts). Here it is the one
 // call a `tokenProxyMode` patch must make, and whose answer it must carry.
@@ -21,72 +27,55 @@ import type { Session } from '../../../renderer/types';
 const gatewayService = vi.hoisted(() => ({
 	setAgentTokenProxyMode: vi.fn(),
 	setAgentBackgroundRequests: vi.fn(),
+	setAgentTokenProxyRetrieval: vi.fn(),
 	flushAgentToStore: vi.fn(async () => {}),
 	setAgentGatewayUrl: vi.fn(),
-	OFF_TOKEN_PROXY_FIELDS: { tokenProxyMode: undefined, backgroundRequests: undefined },
+	OFF_TOKEN_PROXY_FIELDS: {
+		tokenProxyMode: undefined,
+		backgroundRequests: undefined,
+		tokenProxyRetrieval: undefined,
+	},
 }));
 vi.mock('../../../renderer/services/agentGateway', () => gatewayService);
 
 const RESPONSE_CHANNEL = 'remote:updateSessionConfig:response:test';
 
-function makeSession(overrides: Partial<Session> = {}): Session {
-	return {
-		id: 'session-1',
+const makeSession = (overrides: Partial<Session> = {}): Session =>
+	createMockSession({
 		name: 'Agent',
-		toolType: 'claude-code',
 		projectRoot: '/project',
 		cwd: '/project',
-		aiTabs: [],
-		activeTabId: null,
+		activeTabId: null as unknown as string,
 		...overrides,
-	} as unknown as Session;
-}
-
-/** Only the deps this branch actually touches; the rest are inert spies. */
-function makeDeps(session: Session) {
-	return {
-		sessionsRef: { current: [session] },
-		setActiveSessionId: vi.fn(),
-		setSessions: vi.fn(),
-		setGroups: vi.fn(),
-		handleOpenFileTab: vi.fn(),
-		refreshFileTree: vi.fn(),
-		handleAutoRunRefresh: vi.fn(),
-		startBatchRun: vi.fn().mockResolvedValue(undefined),
-		stopBatchRun: vi.fn(),
-		resumeAfterError: vi.fn(),
-		skipCurrentDocument: vi.fn(),
-		abortBatchOnError: vi.fn(),
-	} as unknown as Parameters<typeof useAppRemoteEventListeners>[0];
-}
+	});
 
 /** Dispatch a config patch and return what was written onto the session. */
 async function applyPatch(
 	session: Session,
 	configPatch: Record<string, unknown>
 ): Promise<Partial<Session>> {
-	const deps = makeDeps(session);
-	renderHook(() => useAppRemoteEventListeners(deps));
+	useSessionStore.setState({ sessions: [session] });
+	mountRemoteEventListeners([session], { startBatchRun: vi.fn().mockResolvedValue(undefined) });
 
 	await act(async () => {
-		window.dispatchEvent(
-			new CustomEvent('maestro:remoteUpdateSessionConfig', {
-				detail: { sessionId: session.id, configPatch, responseChannel: RESPONSE_CHANNEL },
-			})
-		);
+		dispatchRemoteEvent('maestro:remoteUpdateSessionConfig', {
+			sessionId: session.id,
+			configPatch,
+			responseChannel: RESPONSE_CHANNEL,
+		});
 		// Let the handler's awaited persist call settle.
 		await Promise.resolve();
 	});
 
-	const setSessions = (deps as unknown as { setSessions: ReturnType<typeof vi.fn> }).setSessions;
-	expect(setSessions).toHaveBeenCalled();
-	const updater = setSessions.mock.calls[0][0] as (prev: Session[]) => Session[];
-	return updater([session])[0];
+	const updated = useSessionStore.getState().sessions.find((s) => s.id === session.id);
+	expect(updated).toBeDefined();
+	return updated!;
 }
 
 beforeEach(() => {
 	gatewayService.setAgentTokenProxyMode.mockReset();
 	gatewayService.setAgentBackgroundRequests.mockReset();
+	gatewayService.setAgentTokenProxyRetrieval.mockReset();
 	vi.mocked(window.maestro.sessions.setMany).mockResolvedValue(undefined as never);
 	// Not part of the shared preload mock in setup.ts, so stub it here rather
 	// than widening the global surface for one branch.
@@ -95,25 +84,29 @@ beforeEach(() => {
 	).sendRemoteUpdateSessionConfigResponse = vi.fn();
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+	cleanup();
+	useSessionStore.setState({ sessions: [] });
+});
 
 /** Dispatch a patch the handler is expected to refuse; returns its reply. */
 async function refusePatch(session: Session, configPatch: Record<string, unknown>) {
-	const deps = makeDeps(session);
-	renderHook(() => useAppRemoteEventListeners(deps));
+	useSessionStore.setState({ sessions: [session] });
+	const { setSessions } = mountRemoteEventListeners([session], {
+		startBatchRun: vi.fn().mockResolvedValue(undefined),
+	});
 
 	await act(async () => {
-		window.dispatchEvent(
-			new CustomEvent('maestro:remoteUpdateSessionConfig', {
-				detail: { sessionId: session.id, configPatch, responseChannel: RESPONSE_CHANNEL },
-			})
-		);
+		dispatchRemoteEvent('maestro:remoteUpdateSessionConfig', {
+			sessionId: session.id,
+			configPatch,
+			responseChannel: RESPONSE_CHANNEL,
+		});
 		await Promise.resolve();
 	});
 
-	expect(
-		(deps as unknown as { setSessions: ReturnType<typeof vi.fn> }).setSessions
-	).not.toHaveBeenCalled();
+	expect(setSessions).not.toHaveBeenCalled();
+	expect(useSessionStore.getState().sessions[0]).toBe(session);
 	const respond = (window.maestro.process as unknown as Record<string, ReturnType<typeof vi.fn>>)
 		.sendRemoteUpdateSessionConfigResponse;
 	return respond.mock.calls[0][1] as { success: boolean; error?: string };
@@ -147,7 +140,7 @@ describe('remoteUpdateSessionConfig - Local Models gateway', () => {
 		});
 
 		expect(reply.success).toBe(false);
-		expect(reply.error).toContain('ignores base-URL variables');
+		expect(reply.error).toContain('reads a base URL only for a BYOK provider');
 	});
 
 	it('refuses a value that is not a URL, even beside a valid field', async () => {
@@ -200,7 +193,7 @@ describe('remoteUpdateSessionConfig - token proxy mode', () => {
 	it('reports the reason the service refused, and writes nothing', async () => {
 		gatewayService.setAgentTokenProxyMode.mockResolvedValue({
 			ok: false,
-			error: 'Copilot CLI ignores base-URL variables',
+			error: 'Copilot CLI reads a base URL only for a BYOK provider',
 		});
 
 		const reply = await refusePatch(makeSession({ toolType: 'copilot-cli' } as Partial<Session>), {
@@ -208,7 +201,7 @@ describe('remoteUpdateSessionConfig - token proxy mode', () => {
 		});
 
 		expect(reply.success).toBe(false);
-		expect(reply.error).toContain('Copilot CLI ignores base-URL variables');
+		expect(reply.error).toContain('Copilot CLI reads a base URL only for a BYOK provider');
 	});
 
 	it('refuses a value that is not a mode, without asking the service', async () => {
@@ -252,7 +245,7 @@ describe('remoteUpdateSessionConfig - token proxy mode', () => {
 	});
 });
 
-describe('remoteUpdateSessionConfig - Run on target', () => {
+describe('remoteUpdateSessionConfig - model source', () => {
 	const OLLAMA = {
 		id: 'ep-ollama',
 		name: 'Ollama',
@@ -469,7 +462,7 @@ describe('remoteUpdateSessionConfig - tier targets', () => {
 		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
 	});
 
-	it('refuses a source on a harness with no Run on recipe', async () => {
+	it('refuses a source on a harness with no model source recipe', async () => {
 		const reply = await refusePatch(makeSession({ toolType: 'factory-droid' }), {
 			tierTargets: { high: LOCAL },
 		});
@@ -611,6 +604,136 @@ describe('remoteUpdateSessionConfig - background requests', () => {
 	});
 });
 
+describe('remoteUpdateSessionConfig - retrieval', () => {
+	const onProxy = 'http://127.0.0.1:48123/anthropic';
+
+	beforeEach(() => {
+		vi.mocked(window.maestro.sessions.setMany).mockClear();
+	});
+
+	it('turns it on through the service and carries what it stored', async () => {
+		gatewayService.setAgentTokenProxyRetrieval.mockResolvedValue({ ok: true, retrieval: true });
+		const session = makeSession({ gatewayUrl: onProxy, tokenProxyMode: 'compress-early' });
+
+		const updated = await applyPatch(session, { tokenProxyRetrieval: true });
+
+		expect(gatewayService.setAgentTokenProxyRetrieval).toHaveBeenCalledWith(session.id, true);
+		expect(updated.tokenProxyRetrieval).toBe(true);
+	});
+
+	it('turns it off on null, which removes the field', async () => {
+		gatewayService.setAgentTokenProxyRetrieval.mockResolvedValue({ ok: true, retrieval: false });
+
+		const updated = await applyPatch(
+			makeSession({
+				gatewayUrl: onProxy,
+				tokenProxyMode: 'compress-early',
+				tokenProxyRetrieval: true,
+			}),
+			{ tokenProxyRetrieval: null }
+		);
+
+		expect(gatewayService.setAgentTokenProxyRetrieval).toHaveBeenCalledWith('session-1', null);
+		expect('tokenProxyRetrieval' in updated).toBe(true);
+		expect(updated.tokenProxyRetrieval).toBeUndefined();
+	});
+
+	it('reports the reason the service refused, and writes nothing', async () => {
+		gatewayService.setAgentTokenProxyRetrieval.mockResolvedValue({
+			ok: false,
+			error: 'the proxy does not compress for this agent',
+		});
+
+		const reply = await refusePatch(makeSession(), { tokenProxyRetrieval: true });
+
+		expect(reply).toEqual({
+			success: false,
+			error: 'the proxy does not compress for this agent',
+		});
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+	});
+
+	it('chooses a compress mode and turns it on in one patch, mode first', async () => {
+		const order: string[] = [];
+		gatewayService.setAgentTokenProxyMode.mockImplementation(async () => {
+			order.push('mode');
+			return { ok: true, mode: 'compress-early', gatewayUrl: onProxy };
+		});
+		gatewayService.setAgentTokenProxyRetrieval.mockImplementation(async () => {
+			order.push('retrieval');
+			return { ok: true, retrieval: true };
+		});
+
+		const updated = await applyPatch(makeSession(), {
+			tokenProxyRetrieval: true,
+			tokenProxyMode: 'compress-early',
+		});
+
+		expect(order).toEqual(['mode', 'retrieval']);
+		expect(updated).toMatchObject({
+			gatewayUrl: onProxy,
+			tokenProxyMode: 'compress-early',
+			tokenProxyRetrieval: true,
+		});
+	});
+
+	it.each([
+		['the proxy mode off', { tokenProxyMode: 'off' }],
+		['a gateway of its own', { gatewayUrl: 'http://127.0.0.1:8787' }],
+	])('refuses turning it on beside %s', async (_what, rest) => {
+		gatewayService.setAgentTokenProxyMode.mockResolvedValue({
+			ok: true,
+			mode: 'off',
+			gatewayUrl: undefined,
+		});
+
+		const reply = await refusePatch(makeSession({ gatewayUrl: onProxy }), {
+			tokenProxyRetrieval: true,
+			...rest,
+		});
+
+		expect(reply.success).toBe(false);
+		expect(reply.error).toContain('compress or compress-early');
+		expect(gatewayService.setAgentTokenProxyRetrieval).not.toHaveBeenCalled();
+	});
+
+	it('drops it when the mode goes off: the write starts from the record before it', async () => {
+		gatewayService.setAgentTokenProxyMode.mockResolvedValue({
+			ok: true,
+			mode: 'off',
+			gatewayUrl: undefined,
+		});
+
+		const updated = await applyPatch(
+			makeSession({
+				gatewayUrl: onProxy,
+				tokenProxyMode: 'compress-early',
+				tokenProxyRetrieval: true,
+			}),
+			{ tokenProxyMode: 'off' }
+		);
+
+		expect('tokenProxyRetrieval' in updated).toBe(true);
+		expect(updated.tokenProxyRetrieval).toBeUndefined();
+	});
+
+	it('drops it when a patch changes the gateway, and keeps it when it does not', async () => {
+		const session = () =>
+			makeSession({
+				gatewayUrl: onProxy,
+				tokenProxyMode: 'compress-early',
+				tokenProxyRetrieval: true,
+			});
+
+		const moved = await applyPatch(session(), { gatewayUrl: 'http://127.0.0.1:8787' });
+		expect(moved.tokenProxyRetrieval).toBeUndefined();
+		cleanup();
+
+		const same = await applyPatch(session(), { gatewayUrl: `${onProxy}/` });
+		expect(same.tokenProxyRetrieval).toBe(true);
+	});
+});
+
 describe('remoteUpdateSessionConfig - context window provenance (finding AD1)', () => {
 	it('writes contextWindowSource through the editable-key allowlist', async () => {
 		// Without the allowlist entry the CLI writes the number but not its
@@ -681,5 +804,193 @@ describe('remoteUpdateSessionConfig - System One switch', () => {
 		expect(reply.success).toBe(false);
 		expect(reply.error).toContain('systemOneOptOut');
 		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+	});
+});
+
+describe('remoteUpdateSessionConfig - Peers tab from a Federation conductor', () => {
+	it('replaces the explicit rows whole, read the way the Peers tab saves them', async () => {
+		const session = makeSession({
+			peerAgents: [{ sessionId: 'old-peer', read: true, write: false }],
+		} as Partial<Session>);
+		const updated = await applyPatch(session, {
+			peerAgents: [
+				{ sessionId: ' peer-1 ', read: true, write: false, description: ' api ' },
+				{ sessionId: 'peer-2', read: false, write: false },
+			],
+		});
+		expect(updated.peerAgents).toEqual([
+			{ sessionId: 'peer-1', read: true, write: false, description: 'api' },
+			// A row with neither bit lit is an exclusion, and is kept.
+			{ sessionId: 'peer-2', read: false, write: false },
+		]);
+	});
+
+	it('clears the rows on null', async () => {
+		const session = makeSession({
+			peerAgents: [{ sessionId: 'old-peer', read: true, write: false }],
+		} as Partial<Session>);
+		const updated = await applyPatch(session, { peerAgents: null });
+		expect(updated.peerAgents).toBeUndefined();
+	});
+
+	it('refuses a malformed row, and writes nothing', async () => {
+		const reply = await refusePatch(makeSession(), {
+			peerAgents: [{ sessionId: 'peer-1', read: 'yes', write: false }],
+		});
+		expect(reply.success).toBe(false);
+		expect(reply.error).toContain('peerAgents');
+	});
+
+	it('stores how peers see this agent trimmed, and clears it when blank', async () => {
+		const stored = await applyPatch(makeSession(), { peerDescription: '  Owns the docs  ' });
+		expect(stored.peerDescription).toBe('Owns the docs');
+		cleanup();
+		const cleared = await applyPatch(
+			makeSession({ peerDescription: 'Owns the docs' } as Partial<Session>),
+			{ peerDescription: '   ' }
+		);
+		expect(cleared.peerDescription).toBeUndefined();
+	});
+
+	it('refuses a peer description that is not text', async () => {
+		const reply = await refusePatch(makeSession(), { peerDescription: 42 });
+		expect(reply).toMatchObject({
+			success: false,
+			// `applyAgentConfigExtras()` owns the field, and its message.
+			error: 'peerDescription must be text or null.',
+		});
+	});
+});
+
+describe('remoteUpdateSessionConfig - a Move Back restore (#2195)', () => {
+	const moved = () =>
+		makeSession({
+			liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+		} as unknown as Partial<Session>);
+
+	beforeEach(() => vi.mocked(window.maestro.sessions.setMany).mockClear());
+
+	async function dispatchRestore(session: Session, configPatch: Record<string, unknown>) {
+		useSessionStore.setState({ sessions: [session] });
+		const updateSpy = vi.spyOn(useSessionStore.getState(), 'updateSession');
+		updateSpy.mockClear();
+		mountRemoteEventListeners([session], {
+			startBatchRun: vi.fn().mockResolvedValue(undefined),
+		});
+		await act(async () => {
+			dispatchRemoteEvent('maestro:remoteUpdateSessionConfig', {
+				sessionId: session.id,
+				configPatch,
+				responseChannel: RESPONSE_CHANNEL,
+			});
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		const respond = (
+			window.maestro.process as unknown as {
+				sendRemoteUpdateSessionConfigResponse: ReturnType<typeof vi.fn>;
+			}
+		).sendRemoteUpdateSessionConfigResponse;
+		return {
+			updateSpy,
+			reply: respond.mock.calls.at(-1)?.[1] as { success: boolean; error?: string },
+		};
+	}
+
+	it('refuses a restore that reaches the window after its deadline, and applies nothing', async () => {
+		const { updateSpy, reply } = await dispatchRestore(moved(), {
+			returnedFromHost: { tabs: [] },
+			restoreBy: Date.now() - 1,
+		});
+		expect(reply).toEqual({
+			success: false,
+			error: 'The move back reached this window after Maestro stopped waiting for it',
+		});
+		expect(updateSpy).not.toHaveBeenCalled();
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+	});
+
+	it('applies a restore in time, saved before it is shown', async () => {
+		// The save is still on its way: nothing is shown and nothing is answered until it lands (#2199).
+		let landSave!: (written: boolean) => void;
+		vi.mocked(window.maestro.sessions.setMany).mockImplementationOnce(
+			() => new Promise<boolean>((resolve) => (landSave = resolve))
+		);
+		const respond = (
+			window.maestro.process as unknown as {
+				sendRemoteUpdateSessionConfigResponse: ReturnType<typeof vi.fn>;
+			}
+		).sendRemoteUpdateSessionConfigResponse;
+		const answersBefore = respond.mock.calls.length;
+		const { updateSpy } = await dispatchRestore(moved(), {
+			returnedFromHost: { tabs: [] },
+			restoreBy: Date.now() + 60_000,
+		});
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledOnce();
+		expect(updateSpy).not.toHaveBeenCalled();
+		expect(respond.mock.calls.length).toBe(answersBefore);
+		await act(async () => {
+			landSave(true);
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		expect(respond.mock.calls.at(-1)?.[1]).toEqual({ success: true });
+		expect(updateSpy).toHaveBeenCalled();
+		const updated = useSessionStore.getState().sessions[0] as unknown as { liftedTo?: unknown };
+		expect(updated.liftedTo).toBeUndefined();
+	});
+
+	it('a save that fails applies nothing here, so the host may run what it held', async () => {
+		vi.mocked(window.maestro.sessions.setMany).mockRejectedValueOnce(new Error('disk full'));
+		const { updateSpy, reply } = await dispatchRestore(moved(), {
+			returnedFromHost: { tabs: [] },
+		});
+		expect(reply).toEqual({ success: false, error: 'Could not save the agent: disk full' });
+		expect(updateSpy).not.toHaveBeenCalled();
+	});
+
+	it('a save that answers false (the write did not happen) is refused the same way (#2197)', async () => {
+		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false as never);
+		const { updateSpy, reply } = await dispatchRestore(moved(), {
+			returnedFromHost: { tabs: [] },
+		});
+		expect(reply).toEqual({
+			success: false,
+			error: 'Could not save the agent: the write did not reach the disk',
+		});
+		expect(updateSpy).not.toHaveBeenCalled();
+	});
+});
+
+describe('remoteRenameSession during a Move Back restore (#2199)', () => {
+	it('writes only the name: a restore saved meanwhile keeps its cleared host pointer', async () => {
+		(window.maestro.process as unknown as Record<string, unknown>).sendRemoteRenameSessionResponse =
+			vi.fn();
+		const moved = makeSession({
+			liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+		} as unknown as Partial<Session>);
+		mountRemoteEventListeners([moved], { startBatchRun: vi.fn().mockResolvedValue(undefined) });
+		await act(async () => {
+			dispatchRemoteEvent('maestro:remoteRenameSession', {
+				sessionId: moved.id,
+				newName: 'Renamed',
+				responseChannel: 'rename:test',
+			});
+			await Promise.resolve();
+		});
+		const [updates, removeIds, baselines] = vi
+			.mocked(window.maestro.sessions.setMany)
+			.mock.calls.at(-1) as unknown as [Session[], string[], Session[]];
+		expect(removeIds).toEqual([]);
+		expect(baselines).toEqual([moved]);
+		// What main's merge makes of it, with the restore already on disk.
+		const { liftedTo: _pointer, ...restored } = moved as unknown as Record<string, unknown>;
+		const written = mergeSessionPersistenceChanges(
+			updates[0] as unknown as Record<string, unknown>,
+			restored,
+			baselines[0] as unknown as Record<string, unknown>
+		);
+		expect(written.name).toBe('Renamed');
+		expect(written.liftedTo).toBeUndefined();
 	});
 });

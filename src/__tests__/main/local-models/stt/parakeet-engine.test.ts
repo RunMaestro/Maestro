@@ -15,18 +15,19 @@
  *     D-th value from offset `t`, not a contiguous slice.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
 import {
 	ParakeetEngine,
 	detokenizeParakeet,
 	parseParakeetVocab,
 } from '../../../../main/local-models/stt/parakeet/engine';
-import type {
-	OnnxModule,
-	OnnxSession,
-	OnnxTensor,
-	OnnxTensorData,
+import {
+	ONNX_SESSION_OPTIONS,
+	type OnnxModule,
+	type OnnxSession,
+	type OnnxTensor,
+	type OnnxTensorData,
 } from '../../../../main/local-models/runtime/onnx-types';
 
 class FakeTensor implements OnnxTensor {
@@ -159,6 +160,27 @@ describe('detokenizeParakeet', () => {
 });
 
 describe('ParakeetEngine', () => {
+	it('bounds all native sessions and rejects cancellation before inference', async () => {
+		const fake = fakeOnnx(1, []);
+		const create = vi.spyOn(fake.module.InferenceSession, 'create');
+		const recogniser = engine();
+		await recogniser.load(fake.module);
+		expect(create).toHaveBeenCalledTimes(3);
+		for (const call of create.mock.calls)
+			expect(call[1]).toEqual({
+				...ONNX_SESSION_OPTIONS,
+				intraOpNumThreads: 2,
+				interOpNumThreads: 1,
+				executionMode: 'sequential',
+			});
+		const abort = new AbortController();
+		abort.abort();
+		await expect(
+			recogniser.transcribe(new Float32Array(16000), { signal: abort.signal })
+		).rejects.toMatchObject({ code: 'cancelled' });
+		expect(fake.calls).toHaveLength(0);
+	});
+
 	it('decodes tokens, follows the duration head, and gathers channel-major frames', async () => {
 		const fake = fakeOnnx(4, [
 			{ token: 1, duration: 0 }, // "open", stay on frame 0

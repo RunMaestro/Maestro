@@ -9,6 +9,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type { ComputerHistoryConfigPatch } from '../../shared/computer-history/config';
 import type { DigestKind } from '../../shared/computer-history/paths';
 import type { BuiltInExclusionView } from '../../shared/computer-history/exclusions';
@@ -45,57 +46,52 @@ export interface ComputerHistoryRangeRequest {
 	untilMs?: number;
 }
 
+const invoke = bindInvoke('computerHistory');
+
 /** Creates the Computer History API object for contextBridge exposure. */
 export function createComputerHistoryApi() {
 	return {
-		status: (): Promise<ComputerHistoryStatus> => ipcRenderer.invoke('computerHistory:status'),
-		getConfig: (): Promise<ComputerHistoryConfig> =>
-			ipcRenderer.invoke('computerHistory:getConfig'),
-		setConfig: (patch: ComputerHistoryConfigPatch): Promise<ComputerHistoryConfig> =>
-			ipcRenderer.invoke('computerHistory:setConfig', patch),
+		status: invoke<[], ComputerHistoryStatus>('status'),
+		getConfig: invoke<[], ComputerHistoryConfig>('getConfig'),
+		setConfig: invoke<[patch: ComputerHistoryConfigPatch], ComputerHistoryConfig>('setConfig'),
 		pause: (forMs?: number | null): Promise<ComputerHistoryStatus> =>
 			ipcRenderer.invoke('computerHistory:pause', forMs ?? null),
-		resume: (): Promise<ComputerHistoryStatus> => ipcRenderer.invoke('computerHistory:resume'),
-		listRules: (): Promise<{
-			rules: CaptureRule[];
-			builtIn: string[];
-			builtInApps: BuiltInExclusionView[];
-		}> => ipcRenderer.invoke('computerHistory:listRules'),
+		resume: invoke<[], ComputerHistoryStatus>('resume'),
+		listRules: invoke<
+			[],
+			{ rules: CaptureRule[]; builtIn: string[]; builtInApps: BuiltInExclusionView[] }
+		>('listRules'),
 		addRule: (
 			match: CaptureRuleMatch,
 			value: string,
 			action: CaptureRuleAction = 'ignore'
 		): Promise<RuleAddResult> =>
 			ipcRenderer.invoke('computerHistory:addRule', match, value, action),
-		removeRule: (idOrValue: string, action?: CaptureRuleAction): Promise<CaptureRule | null> =>
-			ipcRenderer.invoke('computerHistory:removeRule', idOrValue, action),
-		clear: (options: {
-			sinceMs?: number;
-			all?: boolean;
-		}): Promise<{ deletedSegments: number; freedBytes: number }> =>
-			ipcRenderer.invoke('computerHistory:clear', options),
-		requestAccessibility: (): Promise<AccessibilityRequestResult> =>
-			ipcRenderer.invoke('computerHistory:requestAccessibility'),
-		query: (request: ComputerHistoryQueryRequest): Promise<QueryResult> =>
-			ipcRenderer.invoke('computerHistory:query', request),
+		removeRule: invoke<[idOrValue: string, action?: CaptureRuleAction], CaptureRule | null>(
+			'removeRule'
+		),
+		clear: invoke<
+			[options: { sinceMs?: number; all?: boolean }],
+			{ deletedSegments: number; freedBytes: number }
+		>('clear'),
+		requestAccessibility: invoke<[], AccessibilityRequestResult>('requestAccessibility'),
+		query: invoke<[request: ComputerHistoryQueryRequest], QueryResult>('query'),
 		/** Per-15-minute-window and per-app activity (index-backed). */
-		activity: (range: ComputerHistoryRangeRequest): Promise<ActivitySummary> =>
-			ipcRenderer.invoke('computerHistory:activity', range),
+		activity: invoke<[range: ComputerHistoryRangeRequest], ActivitySummary>('activity'),
 		/** Apps recorded in the last 30 days plus apps seen this session. */
-		knownApps: (): Promise<AppActivity[]> => ipcRenderer.invoke('computerHistory:knownApps'),
-		/** Newest digests (agent-written, untrusted) with their markdown bodies. */
-		digests: (
-			request: ComputerHistoryRangeRequest & { kind?: DigestKind; limit?: number }
-		): Promise<DigestWithBody[]> => ipcRenderer.invoke('computerHistory:digests', request),
+		knownApps: invoke<[], AppActivity[]>('knownApps'),
+		/**
+		 * Newest digests (agent-written, untrusted) with their markdown bodies.
+		 * `grep` narrows to digests whose summary matches (case-insensitive regex,
+		 * literal when invalid) across the whole range.
+		 */
+		digests: invoke<
+			[request: ComputerHistoryRangeRequest & { kind?: DigestKind; limit?: number; grep?: string }],
+			DigestWithBody[]
+		>('digests'),
 		/** Fires on every recorder state change (start, stop, pause, helper status). */
-		onStatusChanged: (handler: (status: ComputerHistoryStatus) => void): (() => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, status: ComputerHistoryStatus) =>
-				handler(status);
-			ipcRenderer.on('computerHistory:statusChanged', wrapped);
-			return () => {
-				ipcRenderer.removeListener('computerHistory:statusChanged', wrapped);
-			};
-		},
+		onStatusChanged: (handler: (status: ComputerHistoryStatus) => void): (() => void) =>
+			subscribeIpc('computerHistory:statusChanged', handler),
 	};
 }
 

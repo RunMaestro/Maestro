@@ -5,18 +5,21 @@
  * corruption recovery, VACUUM scheduling, and connection management.
  *
  * CRUD operations are delegated to focused modules (query-events, auto-run,
- * session-lifecycle, aggregations, data-management).
+ * session-lifecycle, aggregations, ...).
  */
 
 import Database from 'better-sqlite3';
+import * as crypto from 'crypto';
 import * as path from 'path';
 import * as fs from 'fs';
 import { app } from 'electron';
 import { logger } from '../utils/logger';
+import { isSqliteCorruptionError } from '../../shared/sqliteErrors';
 import type {
 	QueryEvent,
 	AutoRunSession,
 	AutoRunTask,
+	AutoRunTurnsByHour,
 	SessionLifecycleEvent,
 	ResilienceEvent,
 	WizardRun,
@@ -33,9 +36,10 @@ import type {
 	BackupResult,
 	CorruptionRecoveryResult,
 	MigrationRecord,
+	StatsInitializationResult,
 } from './types';
-import { LOG_CONTEXT } from './utils';
-import { CREATE_META_TABLE_SQL } from './schema';
+import { LOG_CONTEXT, clearDatabaseStatements, getStmt } from './utils';
+import { CREATE_META_TABLE_SQL, CREATE_QUERY_SOURCE_TIME_INDEX_SQL } from './schema';
 import {
 	runMigrations,
 	getMigrationHistory,
@@ -43,24 +47,24 @@ import {
 	getTargetVersion,
 	hasPendingMigrations,
 } from './migrations';
-import { insertQueryEvent, getQueryEvents, clearQueryEventCache } from './query-events';
+import { insertQueryEvent, getQueryEvents } from './query-events';
 import { flushQueryEventsSync } from './query-events-buffer';
 import {
 	insertAutoRunSession,
 	updateAutoRunSession,
+	finishAutoRunSession,
 	getAutoRunSessions,
 	insertAutoRunTask,
 	getAutoRunTasks,
-	clearAutoRunCache,
+	getAutoRunTurnsByHour,
 } from './auto-run';
 import {
 	recordSessionCreated,
 	recordSessionClosed,
 	getSessionLifecycleEvents,
-	clearSessionLifecycleCache,
 } from './session-lifecycle';
-import { recordResilienceEvent, getResilienceEvents, clearResilienceCache } from './resilience';
-import { recordWizardRun, getWizardRuns, clearWizardRunsCache } from './wizard-runs';
+import { recordResilienceEvent, getResilienceEvents } from './resilience';
+import { recordWizardRun, getWizardRuns } from './wizard-runs';
 import {
 	recordLocalModelRun,
 	getLocalModelRuns,
@@ -85,33 +89,31 @@ import type {
 	SystemOneDecision,
 	SystemOneLedgerEntry,
 } from '../../shared/local-models/system-one-ledger';
-import { getAggregatedStats } from './aggregations';
+import { getAggregatedStats, clearAggregationCache } from './aggregations';
 import { getModelUsage } from './model-usage';
 import type { ModelUsage, ModelUsageNames } from '../../shared/local-models/model-usage';
 import {
 	getQuerySourceTotals,
 	getQuerySourceByDay,
+	clearDelegationCache,
 	type QuerySourceTotals,
 	type QuerySourceDay,
 } from './delegation';
-import { clearOldData } from './data-management';
-import {
-	insertImageAnnotation,
-	clearImageAnnotationCache,
-	countImageAnnotations,
-} from './image-annotations';
+import { insertImageAnnotation, countImageAnnotations } from './image-annotations';
 import {
 	incrementShortcutUsage,
 	getShortcutUsageByDay,
 	getShortcutUsageTotal,
-	clearShortcutUsageCache,
+	getShortcutUsageByShortcut,
 } from './shortcut-usage';
-import {
-	recordWindowOpened,
-	getMultiWindowUsage,
-	clearMultiWindowUsageCache,
-} from './multi-window-usage';
-import type { ShortcutUsageDay, MultiWindowUsage } from '../../shared/stats-types';
+import { recordTokenSpeedSample, getTokenSpeedSources, clearTokenSpeedCache } from './token-speed';
+import type { TokenSpeedSample, TokenSpeedSource } from '../../shared/tokenSpeed';
+import { recordWindowOpened, getMultiWindowUsage } from './multi-window-usage';
+import type {
+	ShortcutUsageDay,
+	ShortcutUsageByShortcut,
+	MultiWindowUsage,
+} from '../../shared/stats-types';
 import { captureException } from '../utils/sentry';
 
 /**
@@ -131,12 +133,62 @@ function isExpectedSidecarError(error: unknown): boolean {
 }
 
 /**
+ * The one-shot notice for a damaged database that `initialize()` replaced.
+ * Exported for tests.
+ */
+export function describeRecovery(
+	recovery: CorruptionRecoveryResult,
+	opened: boolean
+): StatsInitializationResult {
+	const kept = recovery.corruptedPath
+		? ` The damaged file was kept at ${recovery.corruptedPath}.`
+		: '';
+	let userMessage: string;
+	if (!opened) {
+		userMessage =
+			'The usage statistics database was damaged and could not be recreated, so usage is not being recorded this session.' +
+			kept;
+	} else if (recovery.restoredFromBackup) {
+		const backupDay = recovery.backupPath?.match(/(\d{4}-\d{2}-\d{2})$/)?.[1];
+		userMessage =
+			`The usage statistics database was damaged and has been restored from ${backupDay ? `the backup of ${backupDay}` : 'a backup'}. Usage recorded after that backup is no longer shown.` +
+			kept;
+	} else {
+		userMessage =
+			'The usage statistics database was damaged and no usable backup was found, so a new one was started. Earlier Usage Dashboard history is no longer shown.' +
+			kept;
+	}
+	return {
+		success: opened,
+		wasReset: true,
+		backupPath: recovery.corruptedPath,
+		error: recovery.error,
+		userMessage,
+	};
+}
+
+/**
  * StatsDB manages the SQLite database for usage statistics.
  */
 export class StatsDB {
 	private db: Database.Database | null = null;
 	private dbPath: string;
 	private initialized = false;
+	/**
+	 * True when main startup armed deferred initialization so `stats.db` is not
+	 * opened before the primary window shell loads. Any early caller hitting
+	 * `isReady()`, `database`, `getInitializationResult()`, `vacuum()`, or
+	 * `checkIntegrity()` synchronously triggers `ensureInitialized()` on demand.
+	 */
+	private deferredInitPending = false;
+	/** True when a deferred initialization attempt failed and should not retry on every call. */
+	private deferredInitFailed = false;
+	/** Optional error handler invoked once when deferred initialization fails. */
+	private deferredInitOnError: ((error: unknown) => void) | null = null;
+	/** Set when `initialize()` had to replace a damaged database; see getInitializationResult. */
+	private initializationResult: StatsInitializationResult | null = null;
+	/** Unref'd deferred maintenance timer for daily backup and weekly VACUUM. */
+	private maintenanceTimer: ReturnType<typeof setTimeout> | null = null;
 
 	constructor() {
 		this.dbPath = path.join(app.getPath('userData'), 'stats.db');
@@ -151,13 +203,64 @@ export class StatsDB {
 	 * Replaces the repeated `if (!this.db) throw` guard clauses.
 	 */
 	get database(): Database.Database {
-		if (!this.db) throw new Error('Database not initialized');
+		if (!this.initialized && this.deferredInitPending) {
+			this.ensureInitialized();
+		}
+		if (!this.initialized || !this.db) throw new Error('Database not initialized');
 		return this.db;
 	}
 
 	// ============================================================================
 	// Lifecycle
 	// ============================================================================
+
+	/**
+	 * Arm deferred initialization so `stats.db` is not opened synchronously
+	 * before window creation. The database opens either when the deferred startup
+	 * tick calls `ensureStatsInitialized()` or on demand when any caller accesses
+	 * `isReady()`, `database`, `getInitializationResult()`, `vacuum()`, or
+	 * `checkIntegrity()`.
+	 */
+	armDeferredInitialize(onError?: (error: unknown) => void): void {
+		if (this.initialized && this.db) return;
+		this.deferredInitPending = true;
+		this.deferredInitFailed = false;
+		this.deferredInitOnError = onError ?? null;
+	}
+
+	/**
+	 * Ensure the database is initialized once. Safe to call repeatedly or from
+	 * deferred startup and early IPC handlers alike. Returns true when ready,
+	 * false if initialization failed.
+	 */
+	ensureInitialized(): boolean {
+		if (this.initialized && this.db) {
+			this.deferredInitPending = false;
+			return true;
+		}
+		if (this.deferredInitFailed) {
+			return false;
+		}
+		const onError = this.deferredInitOnError;
+		this.deferredInitPending = false;
+		this.deferredInitOnError = null;
+		try {
+			this.initialize();
+			return true;
+		} catch (error) {
+			this.deferredInitFailed = true;
+			onError?.(error);
+			return false;
+		}
+	}
+
+	/**
+	 * Async wrapper around `ensureInitialized()` for deferred startup and
+	 * async callers awaiting stats readiness.
+	 */
+	async ensureStatsInitialized(): Promise<boolean> {
+		return this.ensureInitialized();
+	}
 
 	/**
 	 * Initialize the database - create file, tables, and indexes.
@@ -168,6 +271,9 @@ export class StatsDB {
 	 * 3. Create a fresh database
 	 */
 	initialize(): void {
+		this.deferredInitPending = false;
+		this.deferredInitFailed = false;
+		this.deferredInitOnError = null;
 		if (this.initialized) {
 			return;
 		}
@@ -190,8 +296,12 @@ export class StatsDB {
 				this.db = new Database(this.dbPath);
 			}
 
-			// Enable WAL mode for better concurrent access
+			// Enable WAL mode and tuned pragmas for lower latency and bounded memory
 			this.db.pragma('journal_mode = WAL');
+			this.db.pragma('synchronous = NORMAL');
+			this.db.pragma('busy_timeout = 5000');
+			this.db.pragma('temp_store = MEMORY');
+			this.db.pragma('cache_size = -16000');
 
 			// Create the _meta table for internal key-value storage
 			this.db.prepare(CREATE_META_TABLE_SQL).run();
@@ -202,15 +312,83 @@ export class StatsDB {
 			this.initialized = true;
 			logger.info(`Stats database initialized at ${this.dbPath}`, LOG_CONTEXT);
 
-			// Create daily backup (keeps last 7 days)
-			this.createDailyBackupIfNeeded();
-
-			// Schedule VACUUM to run weekly instead of on every startup
-			this.vacuumIfNeededWeekly();
+			// Defer upgraded-profile index creation, daily backup (incremental async
+			// db.backup), and weekly VACUUM off synchronous startup so app launch
+			// never blocks on full table index scans, DB copy, or vacuum I/O.
+			this.scheduleDeferredMaintenance();
 		} catch (error) {
+			this.cancelDeferredMaintenance();
+			// Close directly without flushing: the schema may be missing or half-migrated.
+			const closing = this.db;
+			if (closing) {
+				try {
+					closing.close();
+				} catch {
+					// Ignore close errors so the original initialization failure propagates
+				}
+				this.db = null;
+			}
+			this.initialized = false;
+			this.clearStatementCaches(closing);
 			logger.error(`Failed to initialize stats database: ${error}`, LOG_CONTEXT);
 			throw error;
 		}
+	}
+
+	private cancelDeferredMaintenance(): void {
+		if (this.maintenanceTimer) {
+			clearTimeout(this.maintenanceTimer);
+			this.maintenanceTimer = null;
+		}
+	}
+
+	private scheduleDeferredMaintenance(): void {
+		this.cancelDeferredMaintenance();
+		const timer = setTimeout(() => {
+			if (this.maintenanceTimer === timer) {
+				this.maintenanceTimer = null;
+			}
+			if (!this.initialized || !this.db) return;
+			void this.runDeferredMaintenance();
+		}, 10_000);
+		if (typeof timer.unref === 'function') {
+			timer.unref();
+		}
+		this.maintenanceTimer = timer;
+	}
+
+	private async runDeferredMaintenance(): Promise<void> {
+		if (!this.initialized || !this.db) return;
+		this.ensureDeferredIndexes();
+		if (!this.initialized || !this.db) return;
+		await this.createDailyBackupIfNeeded();
+		if (!this.initialized || !this.db) return;
+		this.vacuumIfNeededWeekly();
+	}
+
+	/**
+	 * Build non-blocking performance indexes on upgraded profiles off the
+	 * synchronous boot path (fresh databases already receive them via schema.ts).
+	 */
+	private ensureDeferredIndexes(): void {
+		if (!this.initialized || !this.db) return;
+		try {
+			this.db.prepare(CREATE_QUERY_SOURCE_TIME_INDEX_SQL).run();
+		} catch (error) {
+			void captureException(error);
+			logger.warn(`Failed to create deferred stats indexes: ${error}`, LOG_CONTEXT);
+		}
+	}
+
+	private clearStatementCaches(db?: Database.Database | null): void {
+		clearDatabaseStatements(db);
+		// These keep their own statement caches rather than the per-database one.
+		clearLocalModelRunsCache();
+		clearProxyRequestsCache();
+		clearSystemOneDecisionsCache();
+		clearTokenSpeedCache();
+		clearAggregationCache();
+		clearDelegationCache();
 	}
 
 	/**
@@ -229,25 +407,23 @@ export class StatsDB {
 	 * is corrupt would just turn one fault into two.
 	 */
 	close(): void {
+		this.cancelDeferredMaintenance();
+		this.deferredInitPending = false;
+		this.deferredInitFailed = false;
+		this.deferredInitOnError = null;
 		if (this.db) {
 			flushQueryEventsSync();
+			// Ensure short-lived sessions that exit before the deferred maintenance
+			// timer fires still produce today's daily backup while the handle is open
+			// (weekly VACUUM remains deferred).
+			this.createDailyBackupSyncIfNeeded();
 
-			this.db.close();
+			const closing = this.db;
+			closing.close();
 			this.db = null;
 			this.initialized = false;
 
-			// Clear all statement caches
-			clearQueryEventCache();
-			clearAutoRunCache();
-			clearSessionLifecycleCache();
-			clearResilienceCache();
-			clearWizardRunsCache();
-			clearLocalModelRunsCache();
-			clearProxyRequestsCache();
-			clearSystemOneDecisionsCache();
-			clearImageAnnotationCache();
-			clearShortcutUsageCache();
-			clearMultiWindowUsageCache();
+			this.clearStatementCaches(closing);
 
 			logger.info('Stats database closed', LOG_CONTEXT);
 		}
@@ -257,6 +433,9 @@ export class StatsDB {
 	 * Check if database is initialized and ready
 	 */
 	isReady(): boolean {
+		if (!this.initialized && this.deferredInitPending) {
+			this.ensureInitialized();
+		}
 		return this.initialized && this.db !== null;
 	}
 
@@ -287,6 +466,9 @@ export class StatsDB {
 	 * Run VACUUM on the database to reclaim unused space and optimize structure.
 	 */
 	vacuum(): { success: boolean; bytesFreed: number; error?: string } {
+		if (!this.initialized && this.deferredInitPending) {
+			this.ensureInitialized();
+		}
 		if (!this.db) {
 			return { success: false, bytesFreed: 0, error: 'Database not initialized' };
 		}
@@ -400,6 +582,9 @@ export class StatsDB {
 	 * Check the integrity of the database using SQLite's PRAGMA integrity_check.
 	 */
 	checkIntegrity(): IntegrityCheckResult {
+		if (!this.initialized && this.deferredInitPending) {
+			this.ensureInitialized();
+		}
 		if (!this.db) {
 			return { ok: false, errors: ['Database not initialized'] };
 		}
@@ -462,13 +647,55 @@ export class StatsDB {
 	// Daily Backup System
 	// ============================================================================
 
+	private cleanupTempBackup(tmpPath: string): void {
+		try {
+			fs.unlinkSync(tmpPath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+				logger.warn(`Failed to clean up temporary daily backup ${tmpPath}: ${error}`, LOG_CONTEXT);
+			}
+		}
+	}
+
+	/**
+	 * Synchronous daily backup fallback used during `close()` when the deferred
+	 * maintenance timer has not yet produced today's backup.
+	 */
+	private createDailyBackupSyncIfNeeded(): void {
+		try {
+			if (!this.initialized || !this.db || !fs.existsSync(this.dbPath)) {
+				return;
+			}
+
+			const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+			const dailyBackupPath = `${this.dbPath}.daily.${today}`;
+
+			if (fs.existsSync(dailyBackupPath)) {
+				return;
+			}
+
+			this.safeBackupCopy(dailyBackupPath);
+			logger.info(`Created daily backup: ${dailyBackupPath}`, LOG_CONTEXT);
+
+			this.rotateOldBackups(7);
+		} catch (error) {
+			void captureException(error);
+			logger.warn(`Failed to create daily backup: ${error}`, LOG_CONTEXT);
+		}
+	}
+
 	/**
 	 * Create a daily backup if one hasn't been created today.
+	 * Uses better-sqlite3's incremental async `db.backup()` staged to a unique
+	 * sibling `.tmp` file and atomically renamed on completion so an interrupted
+	 * backup never leaves a partial file at the dated path. Falls back to
+	 * `safeBackupCopy()` when `db.backup` is unavailable (e.g. mocked handles).
 	 * Automatically rotates old backups to keep only the last 7 days.
 	 */
-	private createDailyBackupIfNeeded(): void {
+	private async createDailyBackupIfNeeded(): Promise<void> {
 		try {
-			if (!fs.existsSync(this.dbPath)) {
+			const db = this.db;
+			if (!this.initialized || !db || !fs.existsSync(this.dbPath)) {
 				return;
 			}
 
@@ -481,8 +708,24 @@ export class StatsDB {
 				return;
 			}
 
-			// Create today's backup (checkpoint WAL first so the copy is self-contained)
-			this.safeBackupCopy(dailyBackupPath);
+			if (typeof db.backup === 'function') {
+				const tmpBackupPath = `${dailyBackupPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+				try {
+					await db.backup(tmpBackupPath);
+					if (fs.existsSync(dailyBackupPath)) {
+						// Another path (such as close()) already created today's backup
+						this.cleanupTempBackup(tmpBackupPath);
+						return;
+					}
+					fs.renameSync(tmpBackupPath, dailyBackupPath);
+				} catch (backupError) {
+					this.cleanupTempBackup(tmpBackupPath);
+					throw backupError;
+				}
+			} else {
+				// Fallback when db.backup is unavailable (e.g. mocked DB handles)
+				this.safeBackupCopy(dailyBackupPath);
+			}
 			logger.info(`Created daily backup: ${dailyBackupPath}`, LOG_CONTEXT);
 
 			// Rotate old backups (keep last 7 days)
@@ -589,6 +832,7 @@ export class StatsDB {
 			}
 
 			// Close current database if open
+			this.cancelDeferredMaintenance();
 			if (this.db) {
 				try {
 					this.db.close();
@@ -628,9 +872,11 @@ export class StatsDB {
 	 */
 	private recoverFromCorruption(): CorruptionRecoveryResult {
 		logger.warn('Attempting to recover from database corruption...', LOG_CONTEXT);
+		let corruptedPath: string | undefined;
 
 		try {
 			// Close current database if open
+			this.cancelDeferredMaintenance();
 			if (this.db) {
 				try {
 					this.db.close();
@@ -647,6 +893,7 @@ export class StatsDB {
 				const corruptedBackupPath = `${this.dbPath}.corrupted.${timestamp}`;
 				try {
 					fs.renameSync(this.dbPath, corruptedBackupPath);
+					corruptedPath = corruptedBackupPath;
 					logger.warn(`Corrupted database moved to: ${corruptedBackupPath}`, LOG_CONTEXT);
 				} catch {
 					logger.error('Failed to backup corrupted database', LOG_CONTEXT);
@@ -689,6 +936,7 @@ export class StatsDB {
 								recovered: true,
 								backupPath: backup.path,
 								restoredFromBackup: true,
+								corruptedPath,
 							};
 						}
 					} else {
@@ -708,6 +956,7 @@ export class StatsDB {
 			return {
 				recovered: true,
 				restoredFromBackup: false,
+				corruptedPath,
 			};
 		} catch (error) {
 			const errorMessage = error instanceof Error ? error.message : String(error);
@@ -715,6 +964,7 @@ export class StatsDB {
 			return {
 				recovered: false,
 				error: errorMessage,
+				corruptedPath,
 			};
 		}
 	}
@@ -759,8 +1009,9 @@ export class StatsDB {
 		// Remove stale WAL/SHM files that may cause false corruption detection
 		this.removeStaleWalFiles(this.dbPath);
 
+		let db: Database.Database | null = null;
 		try {
-			const db = new Database(this.dbPath);
+			db = new Database(this.dbPath);
 
 			const result = db.pragma('integrity_check') as Array<{ integrity_check: string }>;
 			if (result.length === 1 && result[0].integrity_check === 'ok') {
@@ -772,6 +1023,14 @@ export class StatsDB {
 
 			db.close();
 		} catch (error) {
+			db?.close();
+			// Only SQLite saying the file is damaged justifies moving it aside. A
+			// native addon built for the wrong runtime (NODE_MODULE_VERSION
+			// mismatch), a lock, or a permission error throws from the same
+			// constructor against a perfectly healthy file; "recovering" from
+			// those renamed the user's whole history to stats.db.corrupted.* and
+			// left the Usage Dashboard empty. Leave the file alone and fail init.
+			if (!isSqliteCorruptionError(error)) throw error;
 			void captureException(error);
 			logger.error(`Failed to open database: ${error}`, LOG_CONTEXT);
 		}
@@ -787,14 +1046,17 @@ export class StatsDB {
 				// No file exists (recovery may not have restored a backup) - create fresh
 				const db = new Database(this.dbPath);
 				logger.info('Fresh database created after corruption recovery', LOG_CONTEXT);
+				this.initializationResult = describeRecovery(recoveryResult, true);
 				return db;
 			}
 			const db = new Database(this.dbPath);
 			logger.info('Database opened after corruption recovery', LOG_CONTEXT);
+			this.initializationResult = describeRecovery(recoveryResult, true);
 			return db;
 		} catch (error) {
 			void captureException(error);
 			logger.error(`Failed to create database after recovery: ${error}`, LOG_CONTEXT);
+			this.initializationResult = describeRecovery(recoveryResult, false);
 			return null;
 		}
 	}
@@ -853,6 +1115,19 @@ export class StatsDB {
 
 	getAutoRunTasks(autoRunSessionId: string): AutoRunTask[] {
 		return getAutoRunTasks(this.database, autoRunSessionId);
+	}
+
+	finishAutoRunSession(
+		id: string,
+		duration: number,
+		tasksCompleted: number,
+		tasksTotal?: number
+	): boolean {
+		return finishAutoRunSession(this.database, id, duration, tasksCompleted, tasksTotal);
+	}
+
+	getAutoRunTurnsByHour(range: StatsTimeRange): AutoRunTurnsByHour[] {
+		return getAutoRunTurnsByHour(this.database, range);
 	}
 
 	// ============================================================================
@@ -992,8 +1267,8 @@ export class StatsDB {
 	// Shortcut Usage (delegated)
 	// ============================================================================
 
-	incrementShortcutUsage(firedAt: number): string {
-		return incrementShortcutUsage(this.database, firedAt);
+	incrementShortcutUsage(firedAt: number, shortcutId?: string): string {
+		return incrementShortcutUsage(this.database, firedAt, shortcutId);
 	}
 
 	getShortcutUsageByDay(range: StatsTimeRange): ShortcutUsageDay[] {
@@ -1002,6 +1277,22 @@ export class StatsDB {
 
 	getShortcutUsageTotal(range: StatsTimeRange): number {
 		return getShortcutUsageTotal(this.database, range);
+	}
+
+	getShortcutUsageByShortcut(range: StatsTimeRange): ShortcutUsageByShortcut[] {
+		return getShortcutUsageByShortcut(this.database, range);
+	}
+
+	// ============================================================================
+	// Token speed timed off the live stream (delegated)
+	// ============================================================================
+
+	recordTokenSpeedSample(agentType: string, sample: TokenSpeedSample): void {
+		recordTokenSpeedSample(this.database, agentType, sample);
+	}
+
+	getTokenSpeedSources(sinceMs?: number): TokenSpeedSource[] {
+		return getTokenSpeedSources(this.database, sinceMs);
 	}
 
 	// ============================================================================
@@ -1017,61 +1308,46 @@ export class StatsDB {
 	}
 
 	// ============================================================================
-	// Data Management (delegated)
-	// ============================================================================
-
-	clearOldData(olderThanDays: number) {
-		if (!this.db) {
-			return {
-				success: false,
-				deletedQueryEvents: 0,
-				deletedAutoRunSessions: 0,
-				deletedAutoRunTasks: 0,
-				deletedSessionLifecycle: 0,
-				error: 'Database not initialized',
-			};
-		}
-		return clearOldData(this.database, olderThanDays);
-	}
-
-	// ============================================================================
-	// Timestamps
+	// Initialization Result
 	// ============================================================================
 
 	/**
-	 * Get the earliest timestamp across all stats tables.
-	 * Returns null if no stats data exists.
+	 * What the last `initialize()` had to do to a damaged database, for the
+	 * one-shot warning toast. Null when the database opened cleanly (or the
+	 * notice was already shown and cleared).
 	 */
-	getEarliestTimestamp(): number | null {
-		try {
-			const queryResult = this.database
-				.prepare('SELECT MIN(start_time) as earliest FROM query_events')
-				.get() as { earliest: number | null } | undefined;
-
-			const autoRunResult = this.database
-				.prepare('SELECT MIN(start_time) as earliest FROM auto_run_sessions')
-				.get() as { earliest: number | null } | undefined;
-
-			const lifecycleResult = this.database
-				.prepare('SELECT MIN(created_at) as earliest FROM session_lifecycle')
-				.get() as { earliest: number | null } | undefined;
-
-			// Find the minimum across all tables
-			const timestamps = [
-				queryResult?.earliest,
-				autoRunResult?.earliest,
-				lifecycleResult?.earliest,
-			].filter((t): t is number => t !== null && t !== undefined);
-
-			if (timestamps.length === 0) {
-				return null;
-			}
-
-			return Math.min(...timestamps);
-		} catch (error) {
-			void captureException(error);
-			logger.error(`Failed to get earliest timestamp: ${error}`, LOG_CONTEXT);
-			return null;
+	getInitializationResult(): StatsInitializationResult | null {
+		if (!this.initialized && this.deferredInitPending) {
+			this.ensureInitialized();
 		}
+		return this.initializationResult;
 	}
+
+	/** Forget the initialization result once the user has been told. */
+	clearInitializationResult(): void {
+		this.initializationResult = null;
+	}
+
+	/**
+	 * The earliest time any event was recorded (ms): a query, an agent created, an
+	 * Auto Run. Null when the database holds none. Indexed MIN reads, so cheap.
+	 */
+	getEarliestActivityMs(): number | null {
+		const row = getStmt(
+			this.database,
+			`SELECT MIN(t) AS earliest FROM (
+					SELECT MIN(start_time) AS t FROM query_events
+					UNION ALL SELECT MIN(created_at) FROM session_lifecycle
+					UNION ALL SELECT MIN(start_time) FROM auto_run_sessions
+				) WHERE t > 0`
+		).get() as { earliest: number | null } | undefined;
+		return typeof row?.earliest === 'number' ? row.earliest : null;
+	}
+}
+
+/**
+ * Ensure a `StatsDB` instance has completed initialization.
+ */
+export async function ensureStatsInitialized(db: StatsDB): Promise<boolean> {
+	return db.ensureStatsInitialized();
 }

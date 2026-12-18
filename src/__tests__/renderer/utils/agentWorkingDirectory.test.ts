@@ -5,11 +5,11 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-	isSameDirectory,
 	rebasePathOntoRoot,
 	withWorkingDirectory,
 	workingDirectoryChangeBlocker,
 } from '../../../renderer/utils/agentWorkingDirectory';
+import { isSameDirectory } from '../../../shared/sameDirectory';
 import { createMockSession } from '../../helpers/mockSession';
 
 describe('withWorkingDirectory', () => {

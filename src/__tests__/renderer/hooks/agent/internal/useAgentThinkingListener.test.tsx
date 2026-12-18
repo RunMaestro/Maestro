@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
-import { useAgentThinkingListener } from '../../../../../renderer/hooks/agent/internal/useAgentThinkingListener';
+import {
+	THINKING_CHUNK_FLUSH_INTERVAL_MS,
+	drainThinkingForTab,
+	useAgentThinkingListener,
+} from '../../../../../renderer/hooks/agent/internal/useAgentThinkingListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../../../helpers/mockSession';
 import { createMockAITab } from '../../../../helpers/mockTab';
@@ -12,7 +16,9 @@ vi.mock('../../../../../renderer/stores/retryStore', async (importOriginal) => (
 	noteRetryProgress: vi.fn(),
 }));
 
-let handler: ((sessionId: string, content: string) => void) | undefined;
+let handler:
+	| ((sessionId: string, content: string, answer?: boolean, retryNotice?: boolean) => void)
+	| undefined;
 const mockUnsubscribe = vi.fn();
 
 const mockProcess = {
@@ -22,33 +28,10 @@ const mockProcess = {
 	}),
 };
 
-let originalRaf: typeof requestAnimationFrame;
-let originalCancelRaf: typeof cancelAnimationFrame;
-// Map id -> callback so cancelAnimationFrame can actually remove the queued
-// callback (matches real browser semantics). A vi.fn() stub here would let a
-// post-unmount flushRaf() still fire the callback, masking cleanup bugs.
-let scheduled: Map<number, () => void> = new Map();
-let nextRafId = 0;
-const cancelRafSpy = vi.fn();
-
 beforeEach(() => {
+	vi.useFakeTimers();
 	vi.clearAllMocks();
-	cancelRafSpy.mockClear();
 	handler = undefined;
-	scheduled = new Map();
-	nextRafId = 0;
-	originalRaf = global.requestAnimationFrame;
-	originalCancelRaf = global.cancelAnimationFrame;
-	global.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-		nextRafId += 1;
-		const id = nextRafId;
-		scheduled.set(id, () => cb(performance.now()));
-		return id;
-	}) as any;
-	global.cancelAnimationFrame = ((id: number) => {
-		cancelRafSpy(id);
-		scheduled.delete(id);
-	}) as any;
 
 	useSessionStore.setState({
 		sessions: [],
@@ -61,14 +44,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	global.requestAnimationFrame = originalRaf;
-	global.cancelAnimationFrame = originalCancelRaf;
+	vi.useRealTimers();
 });
 
-function flushRaf() {
-	const queued = Array.from(scheduled.values());
-	scheduled.clear();
-	queued.forEach((cb) => cb());
+function flushThinkingTimer() {
+	vi.advanceTimersByTime(THINKING_CHUNK_FLUSH_INTERVAL_MS);
 }
 
 describe('useAgentThinkingListener', () => {
@@ -83,6 +63,23 @@ describe('useAgentThinkingListener', () => {
 		expect(noteRetryProgress).toHaveBeenCalledWith('sess-1', 'tab-1');
 	});
 
+	// Each failed resend printed "Reconnecting..." first, so every outage read as recovered and the
+	// retry delay never grew past its first step.
+	it('shows a reconnect notice without reporting it as model output', () => {
+		const tab = createMockAITab({ id: 'tab-1', showThinking: 'on' });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [tab] });
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		renderHook(() => useAgentThinkingListener());
+		handler!('sess-1-ai-tab-1', 'Reconnecting... 2/5', false, true);
+		flushThinkingTimer();
+
+		expect(noteRetryProgress).not.toHaveBeenCalled();
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs[0].text).toBe(
+			'Reconnecting... 2/5'
+		);
+	});
+
 	it('subscribes once and unsubscribes on unmount', () => {
 		const { unmount } = renderHook(() => useAgentThinkingListener());
 		expect(mockProcess.onThinkingChunk).toHaveBeenCalledTimes(1);
@@ -90,7 +87,7 @@ describe('useAgentThinkingListener', () => {
 		expect(mockUnsubscribe).toHaveBeenCalledTimes(1);
 	});
 
-	it('appends a thinking log on first chunk and merges on subsequent chunks (RAF-batched)', () => {
+	it('appends a thinking log on first chunk and merges on subsequent chunks (120ms timer-batched)', () => {
 		const tab = createMockAITab({ id: 'tab-1', showThinking: 'on' });
 		const session = createMockSession({ id: 'sess-1', aiTabs: [tab] });
 		useSessionStore.setState({ sessions: [session] } as any);
@@ -99,10 +96,11 @@ describe('useAgentThinkingListener', () => {
 		handler!('sess-1-ai-tab-1', 'hello ');
 		handler!('sess-1-ai-tab-1', 'world');
 
-		// Before flush - no log yet.
+		// Before 120ms timer fires - no log yet.
+		vi.advanceTimersByTime(THINKING_CHUNK_FLUSH_INTERVAL_MS - 1);
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toHaveLength(0);
 
-		flushRaf();
+		vi.advanceTimersByTime(1);
 
 		const tabAfter = useSessionStore.getState().sessions[0].aiTabs[0];
 		expect(tabAfter.logs).toHaveLength(1);
@@ -117,30 +115,37 @@ describe('useAgentThinkingListener', () => {
 
 		renderHook(() => useAgentThinkingListener());
 		handler!('sess-1-ai-tab-1', 'should not render');
-		flushRaf();
+		flushThinkingTimer();
 
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toHaveLength(0);
 	});
 
-	it('cancels pending RAF on unmount and post-unmount flushRaf is a no-op', () => {
+	it('flushes pending buffered chunks immediately on unmount and cancels the timer', () => {
+		const clearTimeoutSpy = vi.spyOn(global, 'clearTimeout');
 		// First mount with no events scheduled - nothing to cancel.
 		renderHook(() => useAgentThinkingListener()).unmount();
-		expect(cancelRafSpy).not.toHaveBeenCalled();
+		expect(clearTimeoutSpy).not.toHaveBeenCalled();
 
-		// Second mount: schedule a RAF, unmount, then assert flushing the RAF
-		// queue does NOT invoke the previously scheduled callback (it was
-		// cancelled and removed from the queue).
+		// Second mount: buffer a chunk, unmount, then assert it flushed immediately
+		// and advancing timers afterward does not duplicate or re-run the flush.
 		const tab = createMockAITab({ id: 'tab-1', showThinking: 'on' });
 		const session = createMockSession({ id: 'sess-1', aiTabs: [tab] });
 		useSessionStore.setState({ sessions: [session] } as any);
 
 		const { unmount } = renderHook(() => useAgentThinkingListener());
-		handler!('sess-1-ai-tab-1', 'data');
-		unmount();
-		expect(cancelRafSpy).toHaveBeenCalled();
-
-		flushRaf();
+		handler!('sess-1-ai-tab-1', 'flushed-on-unmount');
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toHaveLength(0);
+
+		unmount();
+		expect(clearTimeoutSpy).toHaveBeenCalled();
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toHaveLength(1);
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs[0].text).toBe(
+			'flushed-on-unmount'
+		);
+
+		flushThinkingTimer();
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toHaveLength(1);
+		clearTimeoutSpy.mockRestore();
 	});
 
 	// Regression: the fast (rAF) writer must not append a thinking log below the
@@ -175,7 +180,7 @@ describe('useAgentThinkingListener', () => {
 
 			renderHook(() => useAgentThinkingListener());
 			handler!('sess-1-ai-tab-1', 'final ans');
-			flushRaf();
+			flushThinkingTimer();
 
 			const tabAfter = useSessionStore.getState().sessions[0].aiTabs[0];
 			expect(tabAfter.logs).toHaveLength(2);
@@ -200,7 +205,7 @@ describe('useAgentThinkingListener', () => {
 			renderHook(() => useAgentThinkingListener());
 			// Buffered AFTER that stdout already existed, so it is new content.
 			handler!('sess-1-ai-tab-1', 'more reasoning');
-			flushRaf();
+			flushThinkingTimer();
 
 			const tabAfter = useSessionStore.getState().sessions[0].aiTabs[0];
 			expect(tabAfter.logs).toHaveLength(3);
@@ -219,7 +224,7 @@ describe('useAgentThinkingListener', () => {
 
 			renderHook(() => useAgentThinkingListener());
 			handler!('sess-1-ai-tab-1', 'thinking...');
-			flushRaf();
+			flushThinkingTimer();
 
 			const tabAfter = useSessionStore.getState().sessions[0].aiTabs[0];
 			expect(tabAfter.logs).toHaveLength(2);
@@ -238,7 +243,7 @@ describe('useAgentThinkingListener', () => {
 
 			renderHook(() => useAgentThinkingListener());
 			handler!('sess-1-ai-tab-1', 'world');
-			flushRaf();
+			flushThinkingTimer();
 
 			const tabAfter = useSessionStore.getState().sessions[0].aiTabs[0];
 			expect(tabAfter.logs).toHaveLength(2);
@@ -257,7 +262,7 @@ describe('useAgentThinkingListener', () => {
 
 			renderHook(() => useAgentThinkingListener());
 			handler!('sess-1-ai-tab-1', 'final ans');
-			flushRaf();
+			flushThinkingTimer();
 
 			const tabAfter = useSessionStore.getState().sessions[0].aiTabs[0];
 			expect(tabAfter.logs).toEqual(logs);
@@ -275,13 +280,40 @@ describe('useAgentThinkingListener', () => {
 
 			renderHook(() => useAgentThinkingListener());
 			handler!('sess-1-ai-tab-1', 'back to thinking');
-			flushRaf();
+			flushThinkingTimer();
 
 			const tabAfter = useSessionStore.getState().sessions[0].aiTabs[0];
 			expect(tabAfter.logs).toHaveLength(3);
 			expect(tabAfter.logs[2].source).toBe('thinking');
 			expect(tabAfter.logs[2].text).toBe('back to thinking');
 		});
+	});
+
+	it('drains buffered thinking for a tab synchronously via drainThinkingForTab without spanning boundaries', () => {
+		const tab1 = createMockAITab({ id: 'tab-1', showThinking: 'sticky' });
+		const tab2 = createMockAITab({ id: 'tab-2', showThinking: 'sticky' });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [tab1, tab2] });
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		renderHook(() => useAgentThinkingListener());
+		handler!('sess-1-ai-tab-1', 'tab1 reasoning');
+		handler!('sess-1-ai-tab-2', 'tab2 reasoning');
+
+		// Drain only tab-1 immediately (before the 120ms timer fires).
+		drainThinkingForTab('sess-1', 'tab-1');
+
+		const afterDrain = useSessionStore.getState().sessions[0];
+		expect(afterDrain.aiTabs[0].logs).toHaveLength(1);
+		expect(afterDrain.aiTabs[0].logs[0].text).toBe('tab1 reasoning');
+		// tab-2 stays buffered until its own drain or timer.
+		expect(afterDrain.aiTabs[1].logs).toHaveLength(0);
+
+		// Timer flush commits tab-2 and does NOT duplicate tab-1.
+		flushThinkingTimer();
+		const afterTimer = useSessionStore.getState().sessions[0];
+		expect(afterTimer.aiTabs[0].logs).toHaveLength(1);
+		expect(afterTimer.aiTabs[1].logs).toHaveLength(1);
+		expect(afterTimer.aiTabs[1].logs[0].text).toBe('tab2 reasoning');
 	});
 
 	it('ignores non-AI session ids', () => {
@@ -291,7 +323,7 @@ describe('useAgentThinkingListener', () => {
 
 		renderHook(() => useAgentThinkingListener());
 		handler!('sess-1-terminal', 'data');
-		flushRaf();
+		flushThinkingTimer();
 
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs).toHaveLength(0);
 	});

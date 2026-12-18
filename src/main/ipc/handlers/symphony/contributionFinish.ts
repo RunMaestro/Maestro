@@ -17,7 +17,8 @@ import {
 	getSymphonyDir,
 	checkGhAuthentication,
 	getDefaultBranch,
-	createDraftPR,
+	createSymphonyWipDraftPR,
+	recordCompletedContributionStats,
 	validateContributionId,
 	SymphonyHandlerDependencies,
 	SYMPHONY_DOCUMENT_FETCH_TIMEOUT_MS,
@@ -148,38 +149,17 @@ export function registerContributionFinishHandlers({
 					commitCount,
 				});
 
-				// Create PR title and body
-				const prTitle = `[WIP] Symphony: ${issueTitle} (#${issueNumber})`;
-				const prBody = `## Maestro Symphony Contribution
-
-Closes #${issueNumber}
-
-Contributed via [Maestro Symphony](https://runmaestro.ai).
-
-**Status:** In Progress
-**Started:** ${new Date().toISOString()}
-
----
-
-This PR will be updated automatically when the Auto Run completes.`;
-
 				// Create draft PR (this also pushes the branch)
-				const metaForkOwner = metadata.isFork ? metadata.forkSlug?.split('/')[0] : undefined;
-				if (metadata.isFork || metadata.upstreamSlug) {
-					logger.info('Creating cross-fork draft PR', LOG_CONTEXT, {
-						upstreamSlug: metadata.upstreamSlug,
-						forkSlug: metadata.forkSlug,
-						branchName: metadata.branchName,
-					});
-				}
-				const prResult = await createDraftPR(
+				const prResult = await createSymphonyWipDraftPR({
 					localPath,
 					baseBranch,
-					prTitle,
-					prBody,
-					metadata.upstreamSlug,
-					metaForkOwner
-				);
+					issueNumber,
+					issueTitle,
+					branchName: metadata.branchName,
+					isFork: metadata.isFork,
+					forkSlug: metadata.forkSlug,
+					upstreamSlug: metadata.upstreamSlug,
+				});
 				if (!prResult.success) {
 					logger.error('Failed to create draft PR', LOG_CONTEXT, {
 						contributionId,
@@ -368,60 +348,7 @@ This PR will be updated automatically when the Auto Run completes.`;
 					mergedAt: mergedAt,
 				};
 
-				// Add to history
-				state.history.push(completed);
-
-				// Update stats
-				state.stats.totalContributions += 1;
-				state.stats.totalDocumentsProcessed += completed.documentsProcessed;
-				state.stats.totalTasksCompleted += completed.tasksCompleted;
-				state.stats.totalTokensUsed +=
-					completed.tokenUsage.inputTokens + completed.tokenUsage.outputTokens;
-				state.stats.totalTimeSpent += completed.timeSpent;
-				state.stats.estimatedCostDonated += completed.tokenUsage.totalCost;
-
-				if (!state.stats.repositoriesContributed.includes(repoSlug)) {
-					state.stats.repositoriesContributed.push(repoSlug);
-				}
-
-				if (wasMerged) {
-					state.stats.totalMerged = (state.stats.totalMerged || 0) + 1;
-					state.stats.totalIssuesResolved = (state.stats.totalIssuesResolved || 0) + 1;
-				}
-
-				state.stats.lastContributionAt = completed.completedAt;
-				if (!state.stats.firstContributionAt) {
-					state.stats.firstContributionAt = completed.completedAt;
-				}
-
-				// Update streak
-				const getWeekNumber = (date: Date): string => {
-					const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-					const dayNum = d.getUTCDay() || 7;
-					d.setUTCDate(d.getUTCDate() + 4 - dayNum);
-					const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-					const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
-					return `${d.getUTCFullYear()}-W${weekNo}`;
-				};
-				const currentWeek = getWeekNumber(new Date());
-				const lastWeek = state.stats.lastContributionDate;
-				if (lastWeek) {
-					const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-					const previousWeek = getWeekNumber(oneWeekAgo);
-					if (lastWeek === previousWeek || lastWeek === currentWeek) {
-						if (lastWeek !== currentWeek) {
-							state.stats.currentStreak += 1;
-						}
-					} else {
-						state.stats.currentStreak = 1;
-					}
-				} else {
-					state.stats.currentStreak = 1;
-				}
-				state.stats.lastContributionDate = currentWeek;
-				if (state.stats.currentStreak > state.stats.longestStreak) {
-					state.stats.longestStreak = state.stats.currentStreak;
-				}
+				recordCompletedContributionStats(state, completed);
 
 				await writeState(app, state);
 

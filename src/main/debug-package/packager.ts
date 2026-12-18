@@ -4,9 +4,9 @@
  * Creates a zip file containing all debug package contents.
  */
 
-import archiver from 'archiver';
 import * as fs from 'fs';
 import * as path from 'path';
+import { writeZipArchive } from '../utils/zip-archive';
 
 export interface PackageContents {
 	'system-info.json': unknown;
@@ -121,37 +121,12 @@ export async function createZipPackage(
 		fs.mkdirSync(outputDir, { recursive: true });
 	}
 
-	return new Promise((resolve, reject) => {
-		const output = fs.createWriteStream(outputPath);
-		const archive = archiver('zip', {
-			zlib: { level: 9 }, // Maximum compression
-		});
-
-		output.on('close', () => {
-			resolve({
-				path: outputPath,
-				sizeBytes: archive.pointer(),
-			});
-		});
-
-		archive.on('error', (err) => {
-			reject(err);
-		});
-
-		// Pipe archive data to the file
-		archive.pipe(output);
-
-		// Add each JSON file to the archive
+	return writeZipArchive(outputPath, (archive) => {
 		for (const [filename, data] of Object.entries(contents)) {
 			if (data !== undefined) {
 				archive.append(serializePackageEntry(data), { name: filename });
 			}
 		}
-
-		// Add README
 		archive.append(generateReadme(), { name: 'README.md' });
-
-		// Finalize the archive
-		archive.finalize();
-	});
+	}).then(({ sizeBytes }) => ({ path: outputPath, sizeBytes }));
 }

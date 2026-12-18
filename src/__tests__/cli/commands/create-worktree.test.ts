@@ -3,7 +3,8 @@
  * @description Tests for the create-worktree CLI command
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 // Mock maestro-client
 vi.mock('../../../cli/services/maestro-client', () => ({
@@ -13,10 +14,15 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 
 import { createWorktree } from '../../../cli/commands/create-worktree';
 import { withMaestroClient, resolveTargetSessionId } from '../../../cli/services/maestro-client';
+import {
+	AGENT_CREATION_CLI_TIMEOUT_MS,
+	AGENT_CREATION_REPLY_MS,
+} from '../../../shared/agentConstants';
 
 interface SentCommand {
 	payload: Record<string, unknown>;
 	expected: string;
+	timeoutMs?: number;
 }
 
 /**
@@ -28,8 +34,8 @@ function mockClient(responses: Record<string, Record<string, unknown>>): SentCom
 	const sent: SentCommand[] = [];
 	vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 		const fakeClient = {
-			sendCommand: vi.fn().mockImplementation((payload, expected) => {
-				sent.push({ payload, expected });
+			sendCommand: vi.fn().mockImplementation((payload, expected, timeoutMs) => {
+				sent.push({ payload, expected, timeoutMs });
 				return Promise.resolve(responses[expected] ?? {});
 			}),
 		};
@@ -39,16 +45,7 @@ function mockClient(responses: Record<string, Record<string, unknown>>): SentCom
 }
 
 describe('create-worktree command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-	});
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' });
 
 	describe('successful creation', () => {
 		it('creates a worktree agent and prints the new id', async () => {
@@ -69,8 +66,25 @@ describe('create-worktree command', () => {
 				parentSessionId: 'parent-1',
 				branchName: 'feature/foo',
 			});
-			expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('wt-id-123'));
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.consoleSpy).toHaveBeenCalledWith(expect.stringContaining('wt-id-123'));
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
+		});
+
+		// A checkout plus a roster save can outlast an ordinary bridge request.
+		// Giving up first reports a failure for a worktree that is then created.
+		it('waits longer than the desktop does for the new worktree agent', async () => {
+			const sent = mockClient({
+				create_worktree_session_result: {
+					type: 'create_worktree_session_result',
+					success: true,
+					sessionId: 'wt-id-123',
+				},
+			});
+
+			await createWorktree({ agent: 'parent-1', branch: 'feature/foo' });
+
+			expect(sent[0].timeoutMs).toBe(AGENT_CREATION_CLI_TIMEOUT_MS);
+			expect(AGENT_CREATION_CLI_TIMEOUT_MS).toBeGreaterThan(AGENT_CREATION_REPLY_MS);
 		});
 
 		describe('placement', () => {
@@ -96,8 +110,8 @@ describe('create-worktree command', () => {
 				expect(sent[0].payload.background).toBe(true);
 				// Background placement never means "created but invisible": the id is
 				// still what the caller addresses the new agent by.
-				expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('wt-1'));
-				expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('in the background'));
+				expect(spies.consoleSpy).toHaveBeenCalledWith(expect.stringContaining('wt-1'));
+				expect(spies.consoleSpy).toHaveBeenCalledWith(expect.stringContaining('in the background'));
 			});
 
 			it('lets --focus win over --background', async () => {
@@ -215,7 +229,7 @@ describe('create-worktree command', () => {
 
 			await createWorktree({ agent: 'p', branch: 'feature/z', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(true);
 			expect(parsed.agentId).toBe('json-wt');
 			expect(parsed.branch).toBe('feature/z');
@@ -226,14 +240,14 @@ describe('create-worktree command', () => {
 		it('rejects a missing branch', async () => {
 			await createWorktree({ agent: 'p' });
 
-			expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('--branch'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('--branch'));
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('rejects a missing branch in JSON mode', async () => {
 			await createWorktree({ agent: 'p', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
 			expect(parsed.error).toContain('--branch');
 		});
@@ -251,10 +265,10 @@ describe('create-worktree command', () => {
 
 			await createWorktree({ agent: 'ghost', branch: 'feature/q' });
 
-			expect(consoleErrorSpy).toHaveBeenCalledWith(
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 				expect.stringContaining('Parent agent not found')
 			);
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('handles a success ack without a sessionId', async () => {
@@ -267,7 +281,7 @@ describe('create-worktree command', () => {
 
 			await createWorktree({ agent: 'p', branch: 'feature/q' });
 
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('handles connection errors in JSON mode', async () => {
@@ -275,7 +289,7 @@ describe('create-worktree command', () => {
 
 			await createWorktree({ agent: 'p', branch: 'feature/q', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
 			expect(parsed.error).toBe('App not running');
 		});

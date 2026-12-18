@@ -364,14 +364,25 @@ export function isNotAGitRepositoryError(stderr: string | undefined): boolean {
  *
  * Detached worktrees lack a `branch` line and are skipped.
  *
+ * Git always lists the main worktree first. Pass `linkedOnly` to skip it: a
+ * branch checked out in the main repository is not a worktree a caller can
+ * open as a separate checkout, and reusing that path would put a "worktree"
+ * agent in the parent's own checkout (#2189).
+ *
  * @param stdout - Raw stdout from `git worktree list --porcelain`
  * @param branchName - Branch to look up (without refs/heads/ prefix)
+ * @param options.linkedOnly - Ignore the main worktree (the first block)
  * @returns Absolute worktree path, or null if no match
  */
-export function parseWorktreePathForBranch(stdout: string, branchName: string): string | null {
+export function parseWorktreePathForBranch(
+	stdout: string,
+	branchName: string,
+	options: { linkedOnly?: boolean } = {}
+): string | null {
 	if (!stdout || !branchName) return null;
 	const blocks = stdout.split(/\r?\n\r?\n/);
-	for (const block of blocks) {
+	const candidates = options.linkedOnly ? blocks.slice(1) : blocks;
+	for (const block of candidates) {
 		const lines = block.split(/\r?\n/);
 		let wtPath: string | null = null;
 		let branch: string | null = null;
@@ -448,6 +459,32 @@ export function sanitizeGitBranchName(
 }
 
 /**
+ * Why a ref, branch name or revision that a caller handed in cannot go into
+ * git's argv, or `null` when it can.
+ *
+ * `execFile` stops shell injection, not option injection. git reads an
+ * argument that starts with `-` as an option, so a "revision" of
+ * `--output=/tmp/x` makes `git show` write its output to that file, and a
+ * "branch" of `-f` makes `git checkout` throw away local changes. `git branch`
+ * and `git tag` refuse a name that starts with `-`, and no revision expression
+ * starts with one (`HEAD~1`, `^main`, `@{-1}`, `:/fix`), so a real caller
+ * loses nothing. A bare `-` (git's "previous branch") is refused too; `@{-1}`
+ * names the same branch.
+ *
+ * Paths are different: a file can be named `-notes.txt`. Put a path after
+ * `--` instead of passing it through this check.
+ */
+export function gitRefArgProblem(value: unknown, label = 'ref'): string | null {
+	if (typeof value !== 'string' || value.length === 0) {
+		return `Invalid ${label}: expected a non-empty string`;
+	}
+	if (value.startsWith('-')) {
+		return `Invalid ${label}: ${value} (it starts with "-", so git would read it as an option)`;
+	}
+	return null;
+}
+
+/**
  * Uncommitted-change totals for one repo, as the renderer's git status polling
  * reports them. Line-level counts are only collected for the active agent, so
  * `additions`/`deletions`/`modified` are all 0 for every other agent even when
@@ -487,9 +524,9 @@ export function formatGitChangeSummary(totals: GitChangeTotals): string {
 }
 
 /**
- * Common image file extensions for git file handling
+ * Common image file extensions for git file handling and image preview classification
  */
-const GIT_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'ico'];
+const GIT_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'avif', 'svg', 'ico'];
 
 /**
  * Check if a file path is an image based on extension

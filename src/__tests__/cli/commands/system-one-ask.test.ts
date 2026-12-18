@@ -369,7 +369,7 @@ describe('s1 yes', () => {
 	});
 
 	describe('no answer is never exit 1', () => {
-		it('exits 6 when System One is off, with the reason and what to do', async () => {
+		it('exits 8 when System One is off, with the reason and what to do', async () => {
 			mockBridge(() => OFF);
 			expect(await exitCode('yes', 'Q?', '-s', 'x')).toBe(ExitCode.Refused);
 			expect(err()).toContain('System One is off');
@@ -377,7 +377,7 @@ describe('s1 yes', () => {
 			expect(logSpy).not.toHaveBeenCalled();
 		});
 
-		it('exits 6 when the budget is spent', async () => {
+		it('exits 8 when the budget is spent', async () => {
 			mockBridge(() =>
 				refusal('budget', "System One's budget for today is spent. Continue without System One.", {
 					gate: 'budget-day',
@@ -544,7 +544,7 @@ describe('s1 pick', () => {
 		expect(sent).toHaveLength(0);
 	});
 
-	it('exits 6 when System One is off', async () => {
+	it('exits 8 when System One is off', async () => {
 		mockBridge(() => OFF);
 		expect(await exitCode('pick', 'Q?', 'a', 'b', '-s', 'x')).toBe(ExitCode.Refused);
 	});
@@ -1040,7 +1040,7 @@ describe('s1 rank', () => {
 		});
 	});
 
-	it('exits 6 when System One is off', async () => {
+	it('exits 8 when System One is off', async () => {
 		mockBridge(() => OFF);
 		expect(await exitCode('rank', '--query', 'q', 'a')).toBe(ExitCode.Refused);
 	});
@@ -1236,7 +1236,7 @@ describe('s1 batch', () => {
 		});
 	});
 
-	it('exits 6 when the budget is spent before the first row', async () => {
+	it('exits 8 when the budget is spent before the first row', async () => {
 		mockBridge(() =>
 			refusal('budget', "System One's budget for today is spent. Continue without System One.", {
 				gate: 'budget-day',

@@ -174,7 +174,29 @@ describe('remote translation identity', () => {
 		});
 	});
 
-	it('uses remote HOME for unset accounts and project memory tilde overrides', async () => {
+	it('uses remote HOME for unset accounts and account memory tilde overrides', async () => {
+		vi.mocked(execShellRemote).mockResolvedValue({
+			exitCode: 0,
+			stdout: '/remote/home\0\0\0',
+			stderr: '',
+		});
+		await fs.mkdir(path.join(root, 'home/.claude'), { recursive: true });
+		await fs.writeFile(
+			path.join(root, 'home/.claude/settings.json'),
+			JSON.stringify({ autoMemoryDirectory: '~/memory' })
+		);
+		await fs.writeFile(path.join(root, 'home/memory/fact.md'), 'Remote fact');
+		const host = (await resolveSshTranslationHost(session, store, providers))!;
+		const identity = await host.resolveIdentity!(session, 'claude-code', true);
+		expect(identity.accountRoot).toBe('/remote/home/.claude');
+		// The account's own value is honored as written, and `~` is the REMOTE home.
+		expect(identity.userResourceRoots).toContainEqual({
+			path: '/remote/home/memory',
+			kind: 'memory',
+		});
+	});
+
+	it('skips a project memory override that leaves the project and the account on the remote, as it does locally', async () => {
 		vi.mocked(execShellRemote).mockResolvedValue({
 			exitCode: 0,
 			stdout: '/remote/home\0\0\0',
@@ -187,7 +209,6 @@ describe('remote translation identity', () => {
 		await fs.writeFile(path.join(root, 'home/memory/fact.md'), 'Remote fact');
 		const host = (await resolveSshTranslationHost(session, store, providers))!;
 		const identity = await host.resolveIdentity!(session, 'claude-code', true);
-		expect(identity.accountRoot).toBe('/remote/home/.claude');
 		const resources = await collectTranslationResources(
 			identity,
 			{ projectKnowledge: true, selectedUserResources: [] },
@@ -195,10 +216,8 @@ describe('remote translation identity', () => {
 			port.nativeFs
 		);
 		expect(
-			resources.artifacts
-				.find((artifact) => artifact.relativePath === 'memory/fact.md')
-				?.sourcePath.replaceAll('\\', '/')
-		).toBe('/remote/home/memory/fact.md');
+			resources.artifacts.find((artifact) => artifact.relativePath === 'memory/fact.md')
+		).toBeUndefined();
 	});
 
 	it('uses the destination binary name and account instead of source overrides', async () => {

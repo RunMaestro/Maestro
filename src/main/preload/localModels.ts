@@ -38,6 +38,7 @@ import type { RunOnTestRequest, RunOnTestResult } from '../../shared/local-model
 import type { HarnessTierOptions } from '../../shared/local-models/tier-options';
 import type {
 	TokenProxyBlockDetail,
+	TokenProxyOriginalLineRange,
 	TokenProxyReport,
 } from '../../shared/local-models/token-proxy';
 import type { DownloadProgress, DownloadResult } from '../local-models/model-downloader';
@@ -48,6 +49,7 @@ import type { LocalModelTaskId } from '../../shared/local-models/tasks';
 import type { LocalModelTaskReadiness } from '../../shared/local-models/task-readiness';
 import type { PullRequestDraftRequest, PullRequestDraftResult } from '../../shared/gitDrafts';
 import type {
+	DictationClipRequest,
 	DictationInterruption,
 	DictationResult,
 	DictationStartResult,
@@ -255,9 +257,12 @@ function createTokenProxyApi() {
 		/** The proxy's port, chosen and persisted on the first call. */
 		ensurePort: (): Promise<number> => ipcRenderer.invoke('localModels:proxy:ensurePort'),
 
-		/** Both sides of one compressed block, or null when the cache has none. */
-		block: (hash: string): Promise<TokenProxyBlockDetail | null> =>
-			ipcRenderer.invoke('localModels:proxy:block', hash),
+		/** Both sides, optionally selecting original lines only. Null when no block is stored. */
+		block: (
+			hash: string,
+			range?: TokenProxyOriginalLineRange
+		): Promise<TokenProxyBlockDetail | null> =>
+			ipcRenderer.invoke('localModels:proxy:block', hash, range),
 	};
 }
 
@@ -277,11 +282,15 @@ function createModelServerApi() {
 		/** Stop it and wait for it to exit. */
 		stop: (): Promise<ModelServerStatus> => ipcRenderer.invoke('localModels:server:stop'),
 
-		/** Change the bind mode or model count, or rotate the key. A running server restarts. */
+		/**
+		 * Change the bind mode or model count, rotate the key (a running server
+		 * restarts for these), or turn start-on-launch on or off.
+		 */
 		set: (patch: {
 			bind?: ModelServerBind;
 			maxModels?: number;
 			rotateKey?: boolean;
+			startOnLaunch?: boolean;
 		}): Promise<ModelServerStatus> => ipcRenderer.invoke('localModels:server:set', patch),
 
 		/** The server's API key, made on first use. For Copy; never log it. */
@@ -384,6 +393,14 @@ function createDictationApi() {
 		cancel: (): Promise<void> => ipcRenderer.invoke('localModels:dictation:cancel'),
 
 		/**
+		 * Transcribe a clip this client recorded on its OWN microphone: the web
+		 * interface's path, where the person is not at this computer. `cancel()`
+		 * aborts it. Answers like `stop()`.
+		 */
+		transcribe: (request: DictationClipRequest): Promise<DictationResult> =>
+			ipcRenderer.invoke('localModels:dictation:transcribe', request),
+
+		/**
 		 * This window's recording ended on its own (the microphone was lost, or
 		 * the length cap was reached). Call `stop()` for what was captured.
 		 */
@@ -468,7 +485,7 @@ export function createLocalModelsApi() {
 
 		/**
 		 * Run a text-generation task through the user's assignment for it. Answers
-		 * `off` or `use-utility-agent` without touching a model; the caller keeps
+		 * `off` or `use-provider` without touching a model; the caller keeps
 		 * its existing path for the latter. Never falls back to another source.
 		 */
 		runTask: (

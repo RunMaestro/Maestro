@@ -9,6 +9,13 @@
 import type { SettingMetadata } from './settingsMetadata';
 
 export const EXPERIENCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
+	relayArchiveHours: {
+		description:
+			'Hide explicitly completed Relay conversation tabs after this many inactive hours; 0 disables. Drafts, unread, starred, selected and active work stay open.',
+		type: 'number',
+		default: 24,
+		category: 'integrations',
+	},
 	// --- Context Management ---
 	contextManagementSettings: {
 		description: 'Context grooming settings: auto-groom, max tokens, warning thresholds.',
@@ -84,6 +91,24 @@ export const EXPERIENCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		description: 'Whether the user has completed their first Auto Run.',
 		type: 'boolean',
 		default: false,
+		category: 'onboarding',
+	},
+	didYouKnowEnabled: {
+		description: "Show a 'Did You Know?' feature tip when the app launches.",
+		type: 'boolean',
+		default: true,
+		category: 'onboarding',
+	},
+	didYouKnowSeenTipIds: {
+		description: "Ids of the 'Did You Know?' tips already shown to this user.",
+		type: 'array',
+		default: [],
+		category: 'onboarding',
+	},
+	didYouKnowSeed: {
+		description: "Per-user shuffle seed for the 'Did You Know?' tip rotation. 0 means unassigned.",
+		type: 'number',
+		default: 0,
 		category: 'onboarding',
 	},
 	ungroupedCollapsed: {

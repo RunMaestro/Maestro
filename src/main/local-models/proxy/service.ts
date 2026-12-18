@@ -12,7 +12,10 @@
  *    taken at start, the proxy does NOT move: it fails by name.
  * 2. **It listens only while an agent needs it.** `syncTokenProxy()` starts it
  *    when at least one local agent's gateway points at it and stops it when
- *    none do. It runs at startup and after every write of the sessions store
+ *    none do, unless a turn was already given its address: a turn is many
+ *    requests over many connections, so a proxy that went away mid-turn would
+ *    fail the turn. It then listens until the app quits, which costs one idle
+ *    loopback socket. It runs at startup and after every write of the sessions store
  *    (the store raises no change event of its own; see `deferred-writes.ts`),
  *    which every gateway edit goes through. Until a port exists it is a no-op,
  *    so a user who never uses the proxy pays nothing.
@@ -47,7 +50,10 @@
  */
 
 import * as fs from 'fs/promises';
+import { randomBytes } from 'crypto';
 import * as path from 'path';
+import { applyEnvVarMerges } from '../../../shared/agentEnvironment';
+import { estimateTokenCount } from '../../../shared/formatters';
 import {
 	backgroundRequestsUnavailable,
 	parseBackgroundRequests,
@@ -55,17 +61,26 @@ import {
 } from '../../../shared/local-models/background-requests';
 import { endpointServesAnthropicMessages } from '../../../shared/local-models/endpoints';
 import { resolveAgentGateway } from '../../../shared/local-models/gateway';
+import { placeSubcommandArgs } from '../../../shared/maestro-lib/launch/agent-args';
+import type { LaunchPlanAgent } from '../../../shared/maestro-lib/launch/launch-plan';
 import { formatRunOnSpec, type RunOnSourceTarget } from '../../../shared/local-models/run-on';
 import {
 	asStoredTokenProxyMode,
 	gatewayPointsAtTokenProxy,
+	isTokenProxyRetrievalInEffect,
+	resolveTokenProxyTarget,
 	TOKEN_PROXY_HOST,
 	TOKEN_PROXY_NAME,
 	TOKEN_PROXY_ROUTES,
 	tokenProxyAgentGatewayUrl,
 	tokenProxyGatewayUrl,
+	validateTokenProxyOriginalLineRange,
 	type TokenProxyAgentRow,
 	type TokenProxyBlockDetail,
+	type TokenProxyOriginalLineRange,
+	type TokenProxyRecoveryCaller,
+	type TokenProxyRecoveryObservations,
+	type TokenProxyRecoveryReadCounts,
 	type TokenProxyReport,
 	type TokenProxyRequestMode,
 	type TokenProxyRouteId,
@@ -79,8 +94,15 @@ import { isTcpPort, pickFreePort } from '../../utils/tcp-port';
 import { localModelsDataDir } from '../paths';
 import { resolveSourceCallTarget, type SourceCallTarget } from '../run-on';
 import { reportLocalTaskUnavailable } from '../task-notices';
-import { compressRequestBody } from './compress';
-import { getCompressionCache, isContentHash } from './compression-cache';
+import { compressRequestBody, type LaunchCapability } from './compress';
+import {
+	getCompressionCache,
+	isContentHash,
+	MIN_PRUNE_IDLE_MS,
+	type CompressionCachePruneResult,
+	type CompressionCacheUsage,
+} from './compression-cache';
+import { createOpportunityObserver } from './opportunity-observer';
 import { readTokenProxyUsage, recordTokenProxyRequest } from './request-stats';
 import {
 	createTokenProxyServer,
@@ -116,6 +138,110 @@ let server: TokenProxyServer | null = null;
 /** `undefined` until the state file has been read once. */
 let knownPort: number | null | undefined;
 let lastError: string | null = null;
+/**
+ * Whether a turn may hold this listener's address: a launch here was given it,
+ * or a request arrived (a `maestro-cli` launch reads the stored URL itself, so
+ * its requests are the only sign of it). See rule 2 above.
+ */
+let addressInUse = false;
+
+/** No eviction: at capacity, a new launch retains hash-only recovery. */
+const MAX_RECOVERY_LAUNCHES = 256;
+let recoveryLaunchGeneration = 0;
+const recoveryLaunches = new Map<
+	string,
+	{
+		agentId: string;
+		route: string;
+		recovery: Readonly<LaunchCapability>;
+	}
+>();
+
+// Fixed-size process-lifetime observations, not a second request ledger.
+// No hash, command, path, agent or session content is retained here.
+function emptyRecoveryReadCounts(): TokenProxyRecoveryReadCounts {
+	return {
+		invocations: 0,
+		rangedInvocations: 0,
+		recoveredOriginals: 0,
+		unavailableBlocks: 0,
+		missingOriginals: 0,
+		failedReads: 0,
+		returnedOriginalBytes: 0,
+		returnedOriginalTokenEstimate: 0,
+	};
+}
+
+// Every caller together, as the counters always were, and the same eight
+// counters per caller. A read bumps the total and its caller's part in one step,
+// so the two cannot disagree. The total is its own tally, not a sum: a sum of
+// two saturated parts would no longer be a safe integer.
+const recoveryReadCounters = emptyRecoveryReadCounts();
+const recoveryReadsByCaller: Record<TokenProxyRecoveryCaller, TokenProxyRecoveryReadCounts> = {
+	mcpRetrieveTool: emptyRecoveryReadCounts(),
+	otherReads: emptyRecoveryReadCounts(),
+};
+const allRecoveryTallies = [
+	recoveryReadCounters,
+	recoveryReadsByCaller.mcpRetrieveTool,
+	recoveryReadsByCaller.otherReads,
+];
+
+function countRecoveryRead(
+	caller: TokenProxyRecoveryCaller,
+	counter: keyof TokenProxyRecoveryReadCounts,
+	amount = 1
+): void {
+	for (const tally of [recoveryReadCounters, recoveryReadsByCaller[caller]]) {
+		tally[counter] = Math.min(Number.MAX_SAFE_INTEGER, tally[counter] + amount);
+	}
+}
+
+/** Read-only snapshot for phase 06; forwarding historical tool text never increments it. */
+export function getTokenProxyRecoveryObservations(): TokenProxyRecoveryObservations {
+	return {
+		...recoveryReadCounters,
+		scope: 'process-lifetime' as const,
+		coverage: 'canonical-block-reader' as const,
+		tokenCountKind: 'character-estimate' as const,
+		// Inspection, the CLI (including --compressed) and any other read are one
+		// `otherReads` group, so the CLI is not counted on its own.
+		// Returned archive text is not proof that a model received it.
+		cliInvocations: null,
+		modelExposure: 'unknown' as const,
+		unobservedRetrievals: 'unknown' as const,
+		byCaller: {
+			mcpRetrieveTool: { ...recoveryReadsByCaller.mcpRetrieveTool },
+			otherReads: { ...recoveryReadsByCaller.otherReads },
+		},
+		saturated: allRecoveryTallies.some((tally) =>
+			Object.values(tally).some((value) => value === Number.MAX_SAFE_INTEGER)
+		),
+	};
+}
+
+/**
+ * Where an agent works, read from its stored record: the roots a file it reads
+ * must sit under for the opportunity analyzer to compare it with another read.
+ */
+function workspaceRoots(agentId: string | null): string[] {
+	const record = agentId === null ? undefined : agentRecord(agentId);
+	return [record?.projectRoot, record?.cwd].filter(
+		(root): root is string => typeof root === 'string' && root !== ''
+	);
+}
+
+// Read opportunities (phase 04), observed on the requests the proxy reads, off
+// the forwarding path. Fixed-size tallies; no request text outlives a pass.
+const opportunityObserver = createOpportunityObserver({
+	rootsFor: workspaceRoots,
+	onFailure: (error) => {
+		logger.warn(`Read opportunity observation failed: ${error}`, LOG_CONTEXT);
+		void captureException(error instanceof Error ? error : new Error(String(error)), {
+			operation: 'tokenProxy:observeReadOpportunities',
+		});
+	},
+});
 
 // Every start, stop and port choice runs on one chain: a stop requested while
 // a start is still binding must wait for it, not race it.
@@ -124,6 +250,8 @@ const LIFECYCLE_KEY = 'token-proxy';
 
 /** Point the proxy at the app's stores. Starts nothing. */
 export function configureTokenProxy(next: TokenProxyDeps): void {
+	recoveryLaunchGeneration++;
+	recoveryLaunches.clear();
 	deps = next;
 }
 
@@ -181,6 +309,27 @@ function agentRecord(agentId: string): Record<string, unknown> | undefined {
 function modeFor(agentId: string | null): TokenProxyRequestMode {
 	if (agentId === null) return 'passthrough';
 	return asStoredTokenProxyMode(agentRecord(agentId)?.tokenProxyMode);
+}
+
+/**
+ * Whether one stored agent's model may be given the retrieve tool now: it is
+ * local, retrieval is on, and the proxy compresses its requests. Read from the
+ * stored record each time, so turning the switch off removes the tool from the
+ * next `tools/list` and refuses the next call.
+ */
+export async function agentHasTokenProxyRetrieval(agentId: string): Promise<boolean> {
+	const record = agentRecord(agentId);
+	if (!record) return false;
+	// An agent on an SSH remote cannot reach this machine's loopback proxy.
+	if ((record.sessionSshRemoteConfig as { enabled?: boolean } | undefined)?.enabled === true) {
+		return false;
+	}
+	return isTokenProxyRetrievalInEffect({
+		retrieval: record.tokenProxyRetrieval,
+		gatewayUrl: typeof record.gatewayUrl === 'string' ? record.gatewayUrl : null,
+		storedMode: record.tokenProxyMode,
+		port: await readPort(),
+	});
 }
 
 /** Why a source cannot be sent a request, as a background requests refusal. */
@@ -351,11 +500,37 @@ async function start(port: number): Promise<void> {
 				logRequest(entry);
 				recordTokenProxyRequest(entry);
 			},
-			modeFor,
+			observe: (request) => opportunityObserver.observe(request),
+			// Asked as each request arrives, before it is answered.
+			modeFor: (agentId) => {
+				addressInUse = true;
+				return modeFor(agentId);
+			},
 			backgroundRouteFor,
-			compress: (kind, body, { early }) =>
+			recoveryFor: (target) => {
+				const launch = target.launchBinding
+					? recoveryLaunches.get(target.launchBinding)
+					: undefined;
+				if (!launch || launch.agentId !== target.agentId || launch.route !== target.route)
+					return undefined;
+				if (launch.recovery.kind === 'mcp-retrieve-tool') {
+					// The launch was given the tool, AND the switch is still on: a
+					// switch turned off mid-launch refuses the next call, so its
+					// requests must not get blocks only the tool could bring back.
+					return agentRecord(launch.agentId)?.tokenProxyRetrieval === true
+						? { ...launch.recovery }
+						: undefined;
+				}
+				if (launch.recovery.dataDir !== localModelsDataDir()) {
+					recoveryLaunches.delete(target.launchBinding!);
+					return undefined;
+				}
+				return { ...launch.recovery };
+			},
+			compress: (kind, body, { early, recovery }) =>
 				compressRequestBody(kind, body, {
 					early,
+					...(recovery ? { recovery } : {}),
 					onModelUnavailable: (verdict) =>
 						reportLocalTaskUnavailable({
 							safeSend: deps?.safeSend,
@@ -373,17 +548,80 @@ async function start(port: number): Promise<void> {
 	server = next;
 	lastError = null;
 	logger.info(`${TOKEN_PROXY_NAME} listening on ${TOKEN_PROXY_HOST}:${port}`, LOG_CONTEXT);
+	schedulePrune();
+}
+
+/** The first prune waits for startup to settle; later ones run once a day. */
+const PRUNE_FIRST_DELAY_MS = 60 * 1000;
+const PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+let pruneTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Prune the compression cache while the proxy listens (it only grows then):
+ * soon after a start, then daily. A failed prune is logged and retried at the
+ * next interval; it never touches a request.
+ */
+function schedulePrune(): void {
+	if (pruneTimer) return;
+	const run = (delay: number): void => {
+		pruneTimer = setTimeout(() => {
+			void getCompressionCache()
+				.prune()
+				.catch((error: unknown) => {
+					logger.warn(`${TOKEN_PROXY_NAME} cache prune failed: ${String(error)}`, LOG_CONTEXT);
+				})
+				.finally(() => {
+					if (pruneTimer) run(PRUNE_INTERVAL_MS);
+				});
+		}, delay);
+		pruneTimer.unref?.();
+	};
+	run(PRUNE_FIRST_DELAY_MS);
+}
+
+function cancelPrune(): void {
+	if (pruneTimer) clearTimeout(pruneTimer);
+	pruneTimer = null;
+}
+
+/** What the compression cache holds, for `maestro-cli models proxy cache`. */
+export function getTokenProxyCacheUsage(): Promise<CompressionCacheUsage> {
+	return getCompressionCache().usage();
+}
+
+/**
+ * Prune the compression cache now, for `maestro-cli models proxy cache prune`.
+ * `olderThanMs` lowers the idle limit; it is never below the floor that keeps a
+ * live conversation's entries ({@link MIN_PRUNE_IDLE_MS}).
+ */
+export function pruneTokenProxyCache(options: {
+	olderThanMs?: unknown;
+}): Promise<CompressionCachePruneResult> {
+	const { olderThanMs } = options;
+	if (
+		olderThanMs !== undefined &&
+		(typeof olderThanMs !== 'number' || !Number.isFinite(olderThanMs) || olderThanMs < 0)
+	) {
+		throw new Error('The idle limit is a non-negative number of milliseconds.');
+	}
+	return getCompressionCache().prune(
+		olderThanMs === undefined ? {} : { maxIdleMs: Math.max(MIN_PRUNE_IDLE_MS, olderThanMs) }
+	);
 }
 
 /**
  * Stop listening. The port is released at once; a request in flight finishes
- * unless `force` is set (an agent whose gateway was cleared mid-turn keeps the
- * turn it already started).
+ * unless `force` is set. The turn it belongs to does not: its next connection
+ * is refused, so a caller that is not shutting down checks `addressInUse`.
  */
 async function stop(force: boolean): Promise<void> {
+	cancelPrune();
+	recoveryLaunchGeneration++;
+	recoveryLaunches.clear();
 	const closing = server;
 	if (!closing) return;
 	server = null;
+	addressInUse = false;
 	logger.info(`${TOKEN_PROXY_NAME} stopped`, LOG_CONTEXT);
 	const drained = closing.close({ force });
 	if (force) await drained;
@@ -409,7 +647,8 @@ export function ensureTokenProxyPort(): Promise<number> {
 
 /**
  * Bring the listener in line with the stored agents: up when at least one
- * local agent's gateway points at the proxy, down when none do. Never throws:
+ * local agent's gateway points at the proxy, down when none do and no turn was
+ * given its address. Never throws:
  * a failed start is logged and reported by `getTokenProxyStatus()`, and the
  * launch that needs the proxy fails by name in `ensureTokenProxyForGateway()`.
  */
@@ -418,7 +657,7 @@ export function syncTokenProxy(): Promise<void> {
 		const port = await readPort();
 		if (port === null) return;
 		if (agentsPointingAt(port).length === 0) {
-			await stop(false);
+			if (!addressInUse) await stop(false);
 			return;
 		}
 		try {
@@ -441,6 +680,7 @@ export function ensureTokenProxyForGateway(gatewayUrl: string): Promise<TokenPro
 		if (port === null || !gatewayPointsAtTokenProxy(gatewayUrl, port)) return { ok: true };
 		try {
 			await start(port);
+			addressInUse = true;
 			return { ok: true };
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
@@ -467,11 +707,115 @@ export async function tokenProxyLaunchGatewayUrl(
 	return port === null ? gatewayUrl : tokenProxyAgentGatewayUrl(gatewayUrl, port, agentId);
 }
 
+/** Bounded syntax of one capability; the host proves what it means. */
+function isRegistrableCapability(recovery: LaunchCapability | undefined): boolean {
+	if (recovery?.kind === 'mcp-retrieve-tool') return true;
+	return (
+		recovery?.kind === 'local-posix-cli' &&
+		isContentHash(recovery.environmentId) &&
+		recovery.environmentId.length === 64 &&
+		[recovery.runtimePath, recovery.cliPath, recovery.dataDir].every(
+			(value) => typeof value === 'string' && value.length <= 2048
+		) &&
+		recovery.dataDir === localModelsDataDir()
+	);
+}
+
+/**
+ * Main-process-only registration of what one launch was given. Never expose it
+ * over IPC/HTTP. Starts nothing, persists nothing; the proxy must already be
+ * running (`ensureTokenProxyForGateway()`), or there is nothing to bind to.
+ * The launch owner must release on exit, failed spawn or any change to the
+ * proven execution environment.
+ *
+ * - `mcp-retrieve-tool`: the spawn injected the MCP bridge that offers
+ *   `retrieve_compressed_original` to this launch (`handle-spawn.ts`). Its
+ *   early-mode requests are decided with the `full` profile.
+ * - `local-posix-cli`: a caller proved the launch's shell, CLI and archive
+ *   visibility. No launch caller supplies it (03.4b3, superseded by the tool).
+ */
+export function registerTokenProxyRecoveryLaunch(
+	agentId: string,
+	gatewayUrl: string,
+	recovery: LaunchCapability
+): Promise<{ gatewayUrl: string; release: () => void } | null> {
+	const generation = recoveryLaunchGeneration;
+	return lifecycle.enqueue(LIFECYCLE_KEY, async () => {
+		const port = await readPort();
+		if (
+			generation !== recoveryLaunchGeneration ||
+			!server ||
+			port === null ||
+			recoveryLaunches.size >= MAX_RECOVERY_LAUNCHES ||
+			!agentId ||
+			agentId.length > 256 ||
+			/[\x00-\x1f\x7f]/.test(agentId) ||
+			!isRegistrableCapability(recovery) ||
+			!gatewayPointsAtTokenProxy(gatewayUrl, port)
+		)
+			return null;
+		const source = new URL(gatewayUrl);
+		if (
+			source.protocol !== 'http:' ||
+			source.username ||
+			source.password ||
+			source.search ||
+			source.hash
+		)
+			return null;
+		const binding = randomBytes(32).toString('hex');
+		if (recoveryLaunches.has(binding)) return null;
+		const url = tokenProxyAgentGatewayUrl(gatewayUrl, port, agentId, binding);
+		const parsed = new URL(url);
+		const target = resolveTokenProxyTarget('POST', parsed.pathname);
+		if (
+			!target.ok ||
+			target.agentId !== agentId ||
+			target.launchBinding !== binding ||
+			parsed.search ||
+			parsed.hash ||
+			parsed.username ||
+			parsed.password ||
+			!Object.values(TOKEN_PROXY_ROUTES).some(
+				(route) => route.gatewayPath === `/${target.route}${target.path}`
+			)
+		)
+			return null;
+		recoveryLaunches.set(binding, {
+			agentId,
+			route: target.route,
+			recovery: Object.freeze(
+				recovery.kind === 'mcp-retrieve-tool'
+					? { kind: recovery.kind }
+					: {
+							kind: recovery.kind,
+							environmentId: recovery.environmentId,
+							runtimePath: recovery.runtimePath,
+							cliPath: recovery.cliPath,
+							dataDir: recovery.dataDir,
+						}
+			),
+		});
+		return {
+			gatewayUrl: url,
+			release: () => {
+				recoveryLaunches.delete(binding);
+			},
+		};
+	});
+}
+
 export interface SpawnGatewayInput {
 	/** The Maestro agent whose stored gateway applies. */
 	agentId: string;
 	/** That agent's provider, e.g. `claude-code`. */
 	toolType: string;
+	/**
+	 * The provider's definition: its batch subcommand places the gateway's
+	 * subcommand arguments, and its default variables are what a config
+	 * document merge builds on when the agent sets none (OpenCode).
+	 */
+	agent?: Pick<LaunchPlanAgent, 'batchModePrefix' | 'defaultEnvVars'> | null;
 	/** The arguments the spawn was about to use. */
 	args: string[];
 	/** The agent's effective custom vars; a base-URL variable set here wins. */
@@ -522,11 +866,19 @@ export async function applyAgentGatewayToSpawn(
 
 	const proxy = await ensureTokenProxyForGateway(gateway.url);
 	if (!proxy.ok) return { ok: false, error: proxy.error };
+	const customEnvVars = { ...(input.customEnvVars ?? {}), ...gateway.envVars };
+	// The spawn puts these over the provider's defaults, so a config document
+	// (OpenCode's inline config) is built here from the default it will cover.
+	applyEnvVarMerges(customEnvVars, gateway.envVarMerges, input.agent?.defaultEnvVars);
 	return {
 		ok: true,
-		// A global option: ahead of the agent's own arguments, subcommand included.
-		args: [...gateway.args, ...input.args],
-		customEnvVars: { ...(input.customEnvVars ?? {}), ...gateway.envVars },
+		// A global option: ahead of the agent's own arguments, subcommand
+		// included. A subcommand option: right after the subcommand.
+		args: [
+			...gateway.args,
+			...placeSubcommandArgs(input.agent, input.args, gateway.subcommandArgs),
+		],
+		customEnvVars,
 		gateway: { envVar: gateway.envVar, url: gateway.url },
 	};
 }
@@ -554,7 +906,10 @@ export async function getTokenProxyStatus(): Promise<TokenProxyStatus> {
 /**
  * The proxy's whole picture, for the Gateway section and `maestro-cli models
  * proxy status`: the listener, the agents on it with their mode, what it
- * carried lately, and the blocks it last shortened. Reads only.
+ * carried lately, the blocks it last shortened, the read opportunities it
+ * observed and the originals read back since the app started. The opportunities
+ * are potential only, and the reads are a process-lifetime count that belongs to
+ * no range; both are separate from the others. Reads only.
  */
 export async function getTokenProxyReport(): Promise<TokenProxyReport> {
 	const status = await getTokenProxyStatus();
@@ -570,33 +925,73 @@ export async function getTokenProxyReport(): Promise<TokenProxyReport> {
 			gatewayUrl: String(record.gatewayUrl),
 		});
 	}
-	return { status, agents, ...readTokenProxyUsage() };
+	return {
+		status,
+		agents,
+		...readTokenProxyUsage(),
+		readOpportunities: opportunityObserver.snapshot(),
+		recovery: getTokenProxyRecoveryObservations(),
+	};
 }
 
 /**
  * Both sides of one compressed block, from the content-addressed cache: what
  * the agent sent and what went out in its place. Null for a hash the cache
  * holds no compressed verdict for. `hash` arrives over IPC and the CLI, so it
- * is checked before it is used as a path.
+ * is checked before it is used as a path. A range selects original lines only;
+ * the replacement and token totals still describe the entire frozen block.
+ *
+ * Every read is counted (`getTokenProxyRecoveryObservations()`), in the total
+ * and under its caller. Only the retrieve tool says who it is
+ * (`{ caller: 'mcpRetrieveTool' }`); a read that names no caller is counted as
+ * `otherReads`, whose actor is unknown. The IPC and WebSocket routes that
+ * inspect a block never pass the option, and nothing they receive can set it.
  */
-export async function readTokenProxyBlock(hash: unknown): Promise<TokenProxyBlockDetail | null> {
+export async function readTokenProxyBlock(
+	hash: unknown,
+	range?: TokenProxyOriginalLineRange,
+	options: { caller?: TokenProxyRecoveryCaller } = {}
+): Promise<TokenProxyBlockDetail | null> {
 	if (!isContentHash(hash)) {
 		throw new Error(
 			'A compressed block is named by its SHA-256 hash: 64 lowercase hex characters.'
 		);
 	}
-	const cache = getCompressionCache();
-	const verdict = await cache.read(hash);
-	if (!verdict || verdict.outcome !== 'compressed') return null;
-	return {
-		hash,
-		original: await cache.readOriginal(hash),
-		compressed: verdict.text,
-		originalTokens: verdict.originalTokens,
-		compressedTokens: verdict.compressedTokens,
-		compressors: [...verdict.compressors],
-		createdAt: verdict.createdAt,
-	};
+	const requested = range === undefined ? undefined : validateTokenProxyOriginalLineRange(range);
+	const caller: TokenProxyRecoveryCaller =
+		options.caller === 'mcpRetrieveTool' ? 'mcpRetrieveTool' : 'otherReads';
+	countRecoveryRead(caller, 'invocations');
+	if (requested !== undefined) countRecoveryRead(caller, 'rangedInvocations');
+	try {
+		const cache = getCompressionCache();
+		const verdict = await cache.read(hash);
+		if (!verdict || verdict.outcome !== 'compressed') {
+			countRecoveryRead(caller, 'unavailableBlocks');
+			return null;
+		}
+		const original = requested === undefined ? await cache.readOriginal(hash) : undefined;
+		const ranged = requested === undefined ? undefined : await cache.readOriginal(hash, requested);
+		const text = requested === undefined ? (original ?? null) : (ranged?.text ?? null);
+		if (text === null) countRecoveryRead(caller, 'missingOriginals');
+		else {
+			countRecoveryRead(caller, 'recoveredOriginals');
+			countRecoveryRead(caller, 'returnedOriginalBytes', Buffer.byteLength(text, 'utf8'));
+			countRecoveryRead(caller, 'returnedOriginalTokenEstimate', estimateTokenCount(text));
+		}
+		return {
+			hash,
+			original: text,
+			...(requested === undefined ? {} : { originalRange: ranged?.range ?? null }),
+			compressed: verdict.text,
+			originalTokens: verdict.originalTokens,
+			compressedTokens: verdict.compressedTokens,
+			compressors: [...verdict.compressors],
+			createdAt: verdict.createdAt,
+		};
+	} catch (error) {
+		countRecoveryRead(caller, 'failedReads');
+		throw error;
+	}
 }
 
 /** Stop the proxy and cut what it is carrying. For app shutdown and tests. */
@@ -610,4 +1005,7 @@ export async function resetTokenProxyForTests(): Promise<void> {
 	deps = null;
 	knownPort = undefined;
 	lastError = null;
+	for (const tally of allRecoveryTallies) Object.assign(tally, emptyRecoveryReadCounts());
+	await opportunityObserver.idle();
+	opportunityObserver.reset();
 }

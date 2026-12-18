@@ -90,9 +90,11 @@ export interface UseTimeTrackingReturn {
 	/**
 	 * Start tracking time for a session
 	 * @param sessionId - The session to start tracking
+	 * @param initialElapsedMs - Active time the run already spent in an earlier
+	 *   launch (a run resumed after an app quit); the clock continues from it
 	 * @returns The start timestamp
 	 */
-	startTracking: (sessionId: string) => number;
+	startTracking: (sessionId: string, initialElapsedMs?: number) => number;
 
 	/**
 	 * Stop tracking time for a session
@@ -216,14 +218,14 @@ export function useTimeTracking(options: UseTimeTrackingOptions): UseTimeTrackin
 	/**
 	 * Start tracking time for a session
 	 */
-	const startTracking = useCallback((sessionId: string): number => {
+	const startTracking = useCallback((sessionId: string, initialElapsedMs = 0): number => {
 		const now = Date.now();
 
 		// Initialize tracking for this session. Unconditionally counting from now:
 		// a run launched from a background window (a CLI dispatch, a Cue trigger,
 		// a second monitor the user is not looking at) is running, and starting it
 		// at `null` used to leave it that way with nothing to un-pause it.
-		accumulatedTimeRefs.current[sessionId] = 0;
+		accumulatedTimeRefs.current[sessionId] = Math.max(0, initialElapsedMs);
 		lastActiveTimestampRefs.current[sessionId] = now;
 		trackingSessionsRef.current.add(sessionId);
 

@@ -15,7 +15,7 @@ import {
 	MOVEMENT_HTML_DEFAULT_WIDTH,
 	MOVEMENT_HTML_DEFAULT_HEIGHT,
 } from '../../../renderer/stores/movementStore';
-import { getModalActions, useModalStore } from '../../../renderer/stores/modalStore';
+import { useModalStore } from '../../../renderer/stores/modalStore';
 
 /** The stage is a modal, so "is the Concerto layer up" lives in modalStore. */
 function stageOpen(): boolean {
@@ -23,7 +23,8 @@ function stageOpen(): boolean {
 }
 
 function setStageOpen(open: boolean) {
-	getModalActions().setConcertoStageOpen(open);
+	if (open) useModalStore.getState().openModal('concertoStage');
+	else useModalStore.getState().closeModal('concertoStage');
 }
 
 function reset() {

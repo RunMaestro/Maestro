@@ -5,9 +5,13 @@
  */
 
 import { ipcRenderer } from 'electron';
-import type { IpcRendererEvent } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type { GlobalHotkeyStatus } from '../../shared/global-hotkeys';
 import type { ParsedDeepLink, ShellInfo, UpdateStatus } from '../../shared/types';
+import type { RollbackTargetsResult } from '../../shared/updateRollback';
+import type { AppDiagnostics } from '../../shared/appDiagnostics';
+import type { NamedTunnelSummary } from '../../shared/liveMode';
+import type { StableLinkAction, StableLinkSummary } from '../../shared/stableLink';
 export type { ShellInfo, UpdateStatus } from '../../shared/types';
 
 /**
@@ -16,6 +20,10 @@ export type { ShellInfo, UpdateStatus } from '../../shared/types';
 export function createDialogApi() {
 	return {
 		selectFolder: () => ipcRenderer.invoke('dialog:selectFolder'),
+		selectFile: (options: {
+			filters?: Array<{ name: string; extensions: string[] }>;
+			title?: string;
+		}): Promise<string | null> => ipcRenderer.invoke('dialog:selectFile', options),
 		saveFile: (options: {
 			defaultPath?: string;
 			filters?: Array<{ name: string; extensions: string[] }>;
@@ -77,6 +85,26 @@ export function createTunnelApi() {
 		start: () => ipcRenderer.invoke('tunnel:start'),
 		stop: () => ipcRenderer.invoke('tunnel:stop'),
 		getStatus: () => ipcRenderer.invoke('tunnel:getStatus'),
+		/** The saved named tunnel (no token), or null for a quick tunnel. */
+		getNamedTunnel: (): Promise<NamedTunnelSummary | null> =>
+			ipcRenderer.invoke('tunnel:getNamedTunnel'),
+		/** Save the user's own tunnel, or clear it with null. Restarts a running tunnel. */
+		setNamedTunnel: (
+			input: { hostname: string; tunnel: string } | null
+		): Promise<{
+			success: boolean;
+			error?: string;
+			namedTunnel: NamedTunnelSummary | null;
+			tunnel?: { success: boolean; url?: string; error?: string };
+		}> => ipcRenderer.invoke('tunnel:setNamedTunnel', input),
+		/** The stable link through runmaestro.ai (no write key), or null while it is off. */
+		getStableLink: (): Promise<StableLinkSummary | null> =>
+			ipcRenderer.invoke('tunnel:getStableLink'),
+		/** Turn the stable link on, off, or replace it with a new one. */
+		setStableLink: (
+			action: StableLinkAction
+		): Promise<{ success: boolean; error?: string; stableLink: StableLinkSummary | null }> =>
+			ipcRenderer.invoke('tunnel:setStableLink', action),
 	};
 }
 
@@ -146,6 +174,7 @@ export function createUpdatesApi() {
 			currentVersion: string;
 			latestVersion: string;
 			updateAvailable: boolean;
+			assetsReady: boolean;
 			versionsBehind: number;
 			releases: Array<{
 				tag_name: string;
@@ -158,15 +187,22 @@ export function createUpdatesApi() {
 			error?: string;
 		}> => ipcRenderer.invoke('updates:check', includePrerelease),
 		checkin: (): Promise<void> => ipcRenderer.invoke('updates:checkin'),
-		download: (targetTag?: string): Promise<{ success: boolean; error?: string }> =>
+		download: (
+			targetTag?: string
+		): Promise<{ success: boolean; version?: string; error?: string }> =>
 			ipcRenderer.invoke('updates:download', targetTag),
+		/** Earlier releases installable on this platform, newest first. */
+		listRollbackTargets: (includePrerelease?: boolean): Promise<RollbackTargetsResult> =>
+			ipcRenderer.invoke('updates:listRollbackTargets', includePrerelease),
+		/** Download an earlier release; the next restart installs it. */
+		rollback: (
+			targetTag: string
+		): Promise<{ success: boolean; version?: string; error?: string }> =>
+			ipcRenderer.invoke('updates:rollback', targetTag),
 		install: (): Promise<void> => ipcRenderer.invoke('updates:install'),
 		getStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('updates:getStatus'),
-		onStatus: (callback: (status: UpdateStatus) => void) => {
-			const handler = (_: any, status: UpdateStatus) => callback(status);
-			ipcRenderer.on('updates:status', handler);
-			return () => ipcRenderer.removeListener('updates:status', handler);
-		},
+		onStatus: (callback: (status: UpdateStatus) => void) =>
+			subscribeIpc('updates:status', callback),
 		setAllowPrerelease: (allow: boolean): Promise<void> =>
 			ipcRenderer.invoke('updates:setAllowPrerelease', allow),
 	};
@@ -177,11 +213,10 @@ export function createUpdatesApi() {
  */
 export function createAppApi() {
 	return {
-		onQuitConfirmationRequest: (callback: () => void) => {
-			const handler = () => callback();
-			ipcRenderer.on('app:requestQuitConfirmation', handler);
-			return () => ipcRenderer.removeListener('app:requestQuitConfirmation', handler);
-		},
+		/** Version, build commit, OS and architecture, for a bug report. */
+		getDiagnostics: (): Promise<AppDiagnostics> => ipcRenderer.invoke('app:getDiagnostics'),
+		onQuitConfirmationRequest: (callback: () => void) =>
+			subscribeIpc('app:requestQuitConfirmation', () => callback()),
 		confirmQuit: () => {
 			ipcRenderer.send('app:quitConfirmed');
 		},
@@ -197,17 +232,23 @@ export function createAppApi() {
 			ipcRenderer.send('app:quitConfirmationPending');
 		},
 		/**
+		 * Tell the main process the renderer is saving sessions before confirming quit.
+		 * Re-arms the safety timeout to a longer save deadline so slow writes can finish
+		 * while a crashed renderer still lets the app quit.
+		 */
+		quitSavePending: () => {
+			ipcRenderer.send('app:quitSavePending');
+		},
+		/**
 		 * Listen for system resume event (after sleep/suspend)
 		 * Used to refresh settings that may have been reset during sleep, and to
 		 * subtract the measured sleep gap from Auto Run durations. `sleptMs` is the
 		 * gap the main process measured between suspend and resume.
 		 */
-		onSystemResume: (callback: (info: { sleptMs: number }) => void) => {
-			const handler = (_event: IpcRendererEvent, info?: { sleptMs: number }) =>
-				callback({ sleptMs: info?.sleptMs ?? 0 });
-			ipcRenderer.on('app:systemResume', handler);
-			return () => ipcRenderer.removeListener('app:systemResume', handler);
-		},
+		onSystemResume: (callback: (info: { sleptMs: number }) => void) =>
+			subscribeIpc('app:systemResume', (info?: { sleptMs: number }) =>
+				callback({ sleptMs: info?.sleptMs ?? 0 })
+			),
 		/**
 		 * Listen for deep link navigation events (maestro:// URLs)
 		 * Fired when the app is activated via a deep link from OS notification clicks,
@@ -227,16 +268,9 @@ export function createAppApi() {
 				alt: boolean;
 				shift: boolean;
 			}) => void
-		): (() => void) => {
-			const handler = (_: unknown, input: Parameters<typeof callback>[0]) => callback(input);
-			ipcRenderer.on('browser-tab:shortcutKey', handler);
-			return () => ipcRenderer.removeListener('browser-tab:shortcutKey', handler);
-		},
-		onDeepLink: (callback: (deepLink: ParsedDeepLink) => void): (() => void) => {
-			const handler = (_: unknown, deepLink: ParsedDeepLink) => callback(deepLink);
-			ipcRenderer.on('app:deepLink', handler);
-			return () => ipcRenderer.removeListener('app:deepLink', handler);
-		},
+		): (() => void) => subscribeIpc('browser-tab:shortcutKey', callback),
+		onDeepLink: (callback: (deepLink: ParsedDeepLink) => void): (() => void) =>
+			subscribeIpc('app:deepLink', callback),
 		/**
 		 * Listen for global hotkey registration failures (e.g. another app already
 		 * owns the combo). Renderer should surface this to the user so they pick a
@@ -245,11 +279,7 @@ export function createAppApi() {
 		 */
 		onGlobalHotkeyRegistrationFailed: (
 			callback: (status: GlobalHotkeyStatus) => void
-		): (() => void) => {
-			const handler = (_: unknown, status: GlobalHotkeyStatus) => callback(status);
-			ipcRenderer.on('globalHotkey:registrationFailed', handler);
-			return () => ipcRenderer.removeListener('globalHotkey:registrationFailed', handler);
-		},
+		): (() => void) => subscribeIpc('globalHotkey:registrationFailed', callback),
 		/**
 		 * Publish the renderer's merged shortcut bindings (bundled defaults plus
 		 * the user's remaps) so the native application menu can display accurate
@@ -263,11 +293,14 @@ export function createAppApi() {
 		 * id behind the clicked item; the renderer replays it as a keystroke so
 		 * menu and keyboard share one dispatch path (see useAppMenuBridge).
 		 */
-		onMenuCommand: (callback: (shortcutId: string) => void): (() => void) => {
-			const handler = (_: unknown, shortcutId: string) => callback(shortcutId);
-			ipcRenderer.on('menu:command', handler);
-			return () => ipcRenderer.removeListener('menu:command', handler);
-		},
+		onMenuCommand: (callback: (shortcutId: string) => void): (() => void) =>
+			subscribeIpc('menu:command', callback),
+		/**
+		 * Listen for native application menu items that open a UI surface by id
+		 * (see shared/uiSurfaces.ts), such as Maestro > About Maestro.
+		 */
+		onMenuOpenSurface: (callback: (surfaceId: string) => void): (() => void) =>
+			subscribeIpc('menu:openSurface', callback),
 	};
 }
 

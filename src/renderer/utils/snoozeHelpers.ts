@@ -14,6 +14,7 @@
 import {
 	Session,
 	AITab,
+	FilePreviewTab,
 	LogEntry,
 	SnoozedTabEntry,
 	SnoozeContent,
@@ -372,7 +373,10 @@ export function snoozeTab(
 			const closed = closeFileTab(session, tabId);
 			if (!closed) return null;
 			closedSession = closed.session;
-			entry = { type: 'file', tab, ...common };
+			// Park it idle: any in-flight rehydration read is cancelled/discarded
+			// when the tab leaves `filePreviewTabs`, so waking must not return a
+			// permanently loading tab.
+			entry = { type: 'file', tab: clearTransientFileTabLoadState(tab), ...common };
 			break;
 		}
 		case 'browser': {
@@ -419,6 +423,23 @@ export function snoozeTab(
 		},
 		entry,
 	};
+}
+
+function clearTransientFileTabLoadState(tab: FilePreviewTab): FilePreviewTab {
+	if (
+		tab.isLoading === undefined &&
+		tab.loadRequestId === undefined &&
+		tab.loadError === undefined
+	) {
+		return tab;
+	}
+	const {
+		isLoading: _isLoading,
+		loadRequestId: _loadRequestId,
+		loadError: _loadError,
+		...cleanTab
+	} = tab;
+	return cleanTab;
 }
 
 /**
@@ -546,7 +567,12 @@ export function wakeSnoozedTab(
 			};
 			break;
 		case 'file':
-			tabsPatch = { filePreviewTabs: insertAt(session.filePreviewTabs || [], entry.tab) };
+			tabsPatch = {
+				filePreviewTabs: insertAt(
+					session.filePreviewTabs || [],
+					clearTransientFileTabLoadState(entry.tab)
+				),
+			};
 			break;
 		case 'browser':
 			tabsPatch = { browserTabs: insertAt(session.browserTabs || [], entry.tab) };
@@ -874,7 +900,7 @@ function captureGroupMember(session: Session, ref: UnifiedTabRef): SnoozedGroupM
 		}
 		case 'file': {
 			const tab = session.filePreviewTabs?.find((t) => t.id === ref.id);
-			return tab ? { type: 'file', tab } : null;
+			return tab ? { type: 'file', tab: clearTransientFileTabLoadState(tab) } : null;
 		}
 		case 'browser': {
 			const tab = session.browserTabs?.find((t) => t.id === ref.id);
@@ -1055,7 +1081,8 @@ export function wakeSnoozedTabGroup(
 		terminal: [] as NonNullable<Session['terminalTabs']>,
 	};
 	for (const member of keep) {
-		restored[member.type].push(member.tab as never);
+		const tab = member.type === 'file' ? clearTransientFileTabLoadState(member.tab) : member.tab;
+		restored[member.type].push(tab as never);
 	}
 
 	const group: TabGroup = {

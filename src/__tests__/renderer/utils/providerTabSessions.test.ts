@@ -25,8 +25,10 @@ import {
 	turnRunOnSource,
 	tabSessionLaunch,
 	settleAutoTurnOnTab,
+	recordAutoServedModel,
 	autoTurnLaunch,
 	queuedTurnPills,
+	withCommandTurnLevels,
 } from '../../../renderer/utils/providerTabSessions';
 import { promptCacheLifetimeMs, type AutoRouteStamp } from '../../../shared/autoTurn';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -34,25 +36,14 @@ import { switchTabProvider as translationSwitch } from '../../../shared/maestro-
 import * as providerSwap from '../../../shared/maestro-lib/agents/providerSwap';
 import type { AITab, Session } from '../../../renderer/types';
 import type { ToolType } from '../../../shared/types';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 
-function makeTab(overrides: Partial<AITab> = {}): AITab {
-	return {
-		id: 'tab-1',
-		agentSessionId: null,
-		name: null,
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
-		createdAt: 0,
-		state: 'idle',
-		...overrides,
-	} as AITab;
-}
+const makeTab = (overrides: Partial<AITab> = {}): AITab =>
+	createMockAITab({ createdAt: 0, ...overrides });
 
-function makeSession(toolType: ToolType, overrides: Partial<Session> = {}): Session {
-	return { id: 'session-1', toolType, ...overrides } as Session;
-}
+const makeSession = (toolType: ToolType, overrides: Partial<Session> = {}): Session =>
+	createMockSession({ toolType, ...overrides });
 
 describe('provider swap re-exports', () => {
 	it('are the library implementation, so renderer turn attribution and runtime parking cannot drift', () => {
@@ -143,6 +134,47 @@ describe('captureQueuedTurnSettings', () => {
 			runOn: { type: 'provider' },
 			routing: { harnessDefaults: useSettingsStore.getState().harnessTierDefaults },
 		});
+	});
+});
+
+describe('withCommandTurnLevels: a slash command that sets its own tier and effort', () => {
+	it('returns the capture untouched when the command asks for no level', () => {
+		const captured = captureQueuedTurnSettings(
+			makeTab({ customModel: 'opus' }),
+			makeSession('claude-code')
+		);
+		const result = withCommandTurnLevels(captured, 'claude-code', {
+			tier: 'default',
+			effort: 'default',
+		});
+		expect(result).toEqual({ settings: captured, notes: [], warnings: [] });
+	});
+
+	it('takes an Auto send off Auto and freezes what the tier resolved to', () => {
+		const captured = captureQueuedTurnSettings(
+			makeTab({ customModel: 'auto', customEffort: 'low' }),
+			makeSession('claude-code', {
+				tierTargets: { low: { type: 'provider-model', model: 'my-cheap-model' } },
+			})
+		);
+		const result = withCommandTurnLevels(captured, 'claude-code', { tier: 'low' });
+		if ('refusal' in result) throw new Error(result.refusal);
+		expect(result.settings.model).toBe('my-cheap-model');
+		// Effort the command left to the agent stays what the send captured.
+		expect(result.settings.effort).toBe('low');
+		expect(result.settings.provider).toBe('claude-code');
+		expect(result.settings.route).toBeUndefined();
+	});
+
+	it('refuses, queuing nothing, when the tier names a target that cannot be used', () => {
+		const captured = captureQueuedTurnSettings(
+			makeTab(),
+			makeSession('claude-code', {
+				tierTargets: { high: { type: 'bogus' } as never },
+			})
+		);
+		const result = withCommandTurnLevels(captured, 'claude-code', { tier: 'high' });
+		expect('refusal' in result).toBe(true);
 	});
 });
 
@@ -498,6 +530,39 @@ describe('a turn sent on the Auto model', () => {
 				turnAuto: { status: 'routed', route: route('medium', 'low') },
 				turnRouting: { harnessDefaults: useSettingsStore.getState().harnessTierDefaults },
 			});
+		});
+	});
+
+	describe('recordAutoServedModel: the provider named the model', () => {
+		const stamp = {
+			status: 'routed' as const,
+			route: route('high', 'low'),
+			hold: {},
+		};
+
+		it('records it on the stamp and on the log entries the turn wrote with it', () => {
+			const earlier = { status: 'router-off' as const };
+			const tab = makeTab({
+				turnAuto: stamp,
+				logs: [
+					{ id: 'old', timestamp: 1, source: 'stdout', text: 'before', turnAuto: earlier },
+					{ id: 'now', timestamp: 2, source: 'stdout', text: 'reply', turnAuto: stamp },
+				] as AITab['logs'],
+			});
+			const next = recordAutoServedModel(tab, 'gpt-6.1-sol');
+			expect(next.turnAuto).toEqual({ ...stamp, servedModel: 'gpt-6.1-sol' });
+			expect(next.logs[1].turnAuto).toBe(next.turnAuto);
+			// Another turn's entry keeps its own stamp.
+			expect(next.logs[0]).toBe(tab.logs[0]);
+		});
+
+		it('leaves a tab alone when nothing would change', () => {
+			const plain = makeTab();
+			expect(recordAutoServedModel(plain, 'gpt-6.1-sol')).toBe(plain);
+			const pendingTab = makeTab({ turnAuto: { status: 'pending' } });
+			expect(recordAutoServedModel(pendingTab, 'gpt-6.1-sol')).toBe(pendingTab);
+			const recorded = makeTab({ turnAuto: { ...stamp, servedModel: 'gpt-6.1-sol' } });
+			expect(recordAutoServedModel(recorded, 'gpt-6.1-sol')).toBe(recorded);
 		});
 	});
 

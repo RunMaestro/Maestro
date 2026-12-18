@@ -4,6 +4,11 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import {
+	installCliProcessSpies,
+	type CliProcessSpies,
+	mockMaestroClientWith,
+} from '../helpers/cliCommandHarness';
 import path from 'path';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
@@ -14,8 +19,13 @@ vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn(),
 	resolveGroupId: vi.fn(),
 	getSessionById: vi.fn(),
-	// The saved sources `--run-on`, `--tier` and `--background-requests` are
+	// The saved sources `--model-source`, `--tier` and `--background-requests` are
 	// checked against.
+	// The harness tier defaults `--model auto` is judged against.
+	resolveSshRemoteId: vi.fn((ref: string) => ref),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readHarnessTierDefaults: vi.fn(() => ({})),
 	readLocalModelEndpoints: vi.fn(() => [
 		{
 			id: 'ep-ollama',
@@ -32,8 +42,6 @@ vi.mock('../../../cli/services/storage', () => ({
 			enabled: true,
 		},
 	]),
-	// The harness tier defaults `--model auto` is judged against.
-	readHarnessTierDefaults: vi.fn(() => ({})),
 }));
 
 vi.mock('../../../cli/output/formatter', () => ({
@@ -47,19 +55,20 @@ import {
 	resolveAgentId,
 	resolveGroupId,
 	getSessionById,
-	readHarnessTierDefaults,
+	resolveSshRemoteId,
 } from '../../../cli/services/storage';
+import { readHarnessTierDefaults } from '../../../cli/services/local-model-settings';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
 
 describe('update-agent command', () => {
-	let consoleSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		spies = installCliProcessSpies({ exitBehavior: 'noop' });
+		({ consoleSpy, processExitSpy } = spies);
 	});
 
 	it('errors when no mutable field is provided', async () => {
@@ -74,13 +83,10 @@ describe('update-agent command', () => {
 	it('sends move_session_to_group when --group is provided', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		vi.mocked(resolveGroupId).mockReturnValue('full-group-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'move_session_to_group_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'move_session_to_group_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { group: 'grp' });
 
@@ -99,13 +105,10 @@ describe('update-agent command', () => {
 
 	it('treats --group none as ungroup (null) without calling resolveGroupId', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'move_session_to_group_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'move_session_to_group_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { group: 'none' });
 
@@ -118,35 +121,50 @@ describe('update-agent command', () => {
 
 	it('sends update_session_cwd with absolute resolved path', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_cwd_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_cwd_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
-		await updateAgent('agent-1', { cwd: '/tmp/some/path' });
+		await updateAgent('agent-1', { cwd: 'some/path' });
 
 		expect(sendCommand).toHaveBeenCalledWith(
 			expect.objectContaining({
 				type: 'update_session_cwd',
 				sessionId: 'full-session-id',
-				newCwd: path.resolve('/tmp/some/path'),
+				newCwd: path.resolve('some/path'),
 			}),
 			'update_session_cwd_result'
 		);
 	});
 
+	it('keeps a POSIX --cwd as typed on Windows (issue #1940)', async () => {
+		const originalPlatform = process.platform;
+		Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+		try {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			const sendCommand = vi
+				.fn()
+				.mockResolvedValue({ type: 'update_session_cwd_result', success: true });
+			mockMaestroClientWith(withMaestroClient, sendCommand);
+
+			await updateAgent('agent-1', { cwd: '/home/me/b' });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ type: 'update_session_cwd', newCwd: '/home/me/b' }),
+				'update_session_cwd_result'
+			);
+		} finally {
+			Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+		}
+	});
+
 	it('sends update_session_ssh enabling a remote with --ssh-remote and --ssh-cwd', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_ssh_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_ssh_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { sshRemote: 'remote-7', sshCwd: '/srv/app' });
 
@@ -160,15 +178,50 @@ describe('update-agent command', () => {
 		);
 	});
 
+	it('stores the resolved remote ID when --ssh-remote names the remote', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+		vi.mocked(resolveSshRemoteId).mockReturnValueOnce('remote-uuid-1');
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_ssh_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
+
+		await updateAgent('agent-1', { sshRemote: 'durable' });
+
+		expect(resolveSshRemoteId).toHaveBeenCalledWith('durable');
+		expect(sendCommand).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: 'update_session_ssh',
+				sshPatch: { enabled: true, remoteId: 'remote-uuid-1' },
+			}),
+			'update_session_ssh_result'
+		);
+	});
+
+	it('refuses an unknown --ssh-remote with a non-zero exit and changes nothing', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+		vi.mocked(resolveSshRemoteId).mockImplementationOnce(() => {
+			throw new Error('SSH remote not found: nope');
+		});
+		processExitSpy.mockImplementation(() => {
+			throw new Error('exit');
+		});
+		const sendCommand = vi.fn();
+		mockMaestroClientWith(withMaestroClient, sendCommand);
+
+		await expect(updateAgent('agent-1', { sshRemote: 'nope' })).rejects.toThrow('exit');
+
+		expect(formatError).toHaveBeenCalledWith('SSH remote not found: nope');
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(sendCommand).not.toHaveBeenCalled();
+	});
+
 	it('treats --ssh-remote none as reverting to local (enabled:false, remoteId:null)', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_ssh_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_ssh_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { sshRemote: 'none' });
 
@@ -183,34 +236,25 @@ describe('update-agent command', () => {
 
 	it('maps --sync-history-to-remote to a syncHistory-only patch', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_ssh_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_ssh_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { syncHistoryToRemote: 'true' });
 
 		expect(sendCommand).toHaveBeenCalledWith(
-			expect.objectContaining({
-				type: 'update_session_ssh',
-				sshPatch: { syncHistory: true },
-			}),
+			expect.objectContaining({ type: 'update_session_ssh', sshPatch: { syncHistory: true } }),
 			'update_session_ssh_result'
 		);
 	});
 
 	it('sends update_session_config for editable settings (nudge, model, env)', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_config_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', {
 			nudge: 'stay focused',
@@ -234,13 +278,10 @@ describe('update-agent command', () => {
 
 	it('maps an empty-string text field to a null clear in the config patch', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_config_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { nudge: '' });
 
@@ -255,13 +296,10 @@ describe('update-agent command', () => {
 
 	it('encodes --token-source tui as the enableMaestroP/maestroPMode pair', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_config_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { tokenSource: 'tui' });
 
@@ -276,34 +314,25 @@ describe('update-agent command', () => {
 
 	it('sends bookmarked in the config patch for --bookmark', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_config_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { bookmark: 'true' });
 
 		expect(sendCommand).toHaveBeenCalledWith(
-			expect.objectContaining({
-				type: 'update_session_config',
-				configPatch: { bookmarked: true },
-			}),
+			expect.objectContaining({ type: 'update_session_config', configPatch: { bookmarked: true } }),
 			'update_session_config_result'
 		);
 	});
 
 	it('sends bookmarked:false for --bookmark false rather than dropping the key', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_config_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { bookmark: 'no' });
 
@@ -316,9 +345,7 @@ describe('update-agent command', () => {
 	it('rejects a non-boolean --bookmark value before contacting the app', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		const sendCommand = vi.fn();
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { bookmark: 'maybe' });
 
@@ -329,9 +356,7 @@ describe('update-agent command', () => {
 	it('rejects an invalid --token-source value before contacting the app', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		const sendCommand = vi.fn();
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { tokenSource: 'bogus' });
 
@@ -347,9 +372,7 @@ describe('update-agent command', () => {
 			toolType: 'codex',
 		} as never);
 		const sendCommand = vi.fn();
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { tokenSource: 'tui' });
 
@@ -409,7 +432,7 @@ describe('update-agent command', () => {
 			await updateAgent('agent-1', { gatewayUrl: 'http://127.0.0.1:8787' });
 
 			expect(formatError).toHaveBeenCalledWith(
-				expect.stringContaining('ignores base-URL variables')
+				expect.stringContaining('reads a base URL only for a BYOK provider')
 			);
 			expect(processExitSpy).toHaveBeenCalledWith(1);
 		});
@@ -502,7 +525,7 @@ describe('update-agent command', () => {
 		});
 	});
 
-	describe('--run-on', () => {
+	describe('--model-source', () => {
 		const QWEN = { type: 'source', endpointId: 'ep-ollama', model: 'qwen3:latest' };
 
 		function mockAgent(agent: Record<string, unknown> = {}) {
@@ -523,7 +546,8 @@ describe('update-agent command', () => {
 		}
 
 		const sentPatch = (sendCommand: ReturnType<typeof vi.fn>) =>
-			sendCommand.mock.calls[0][0].configPatch;
+			sendCommand.mock.calls.find(([request]) => request.type === 'update_session_config')?.[0]
+				.configPatch;
 
 		/**
 		 * Run a call that must be refused. The suite's `process.exit` stub returns,
@@ -540,7 +564,7 @@ describe('update-agent command', () => {
 		it('sends the target the picker would store, at its default context', async () => {
 			const sendCommand = mockAgent();
 
-			await updateAgent('agent-1', { runOn: 'ep-ollama:qwen3:latest' });
+			await updateAgent('agent-1', { modelSource: 'ep-ollama:qwen3:latest' });
 
 			expect(sendCommand).toHaveBeenCalledWith(
 				{
@@ -551,24 +575,27 @@ describe('update-agent command', () => {
 				'update_session_config_result'
 			);
 			expect(consoleSpy).toHaveBeenCalledWith(
-				'  Run on: ep-ollama:qwen3:latest (context 40960 tokens)'
+				'  Model source: ep-ollama:qwen3:latest (context 40960 tokens)'
 			);
 		});
 
 		it.each(['provider', 'PROVIDER'])('clears the target for %j', async (value) => {
 			const sendCommand = mockAgent({ runOn: QWEN });
 
-			await updateAgent('agent-1', { runOn: value });
+			await updateAgent('agent-1', { modelSource: value });
 
 			// `null` on the wire: the app stores the absence of a target.
 			expect(sentPatch(sendCommand)).toEqual({ runOn: null });
-			expect(consoleSpy).toHaveBeenCalledWith('  Run on: provider');
+			expect(consoleSpy).toHaveBeenCalledWith('  Model source: provider');
 		});
 
 		it('stores the context it is given', async () => {
 			const sendCommand = mockAgent();
 
-			await updateAgent('agent-1', { runOn: 'ep-ollama:qwen3:latest', runOnContext: '131072' });
+			await updateAgent('agent-1', {
+				modelSource: 'ep-ollama:qwen3:latest',
+				modelSourceContext: '131072',
+			});
 
 			expect(sentPatch(sendCommand)).toEqual({ runOn: { ...QWEN, contextTokens: 131_072 } });
 		});
@@ -576,7 +603,7 @@ describe('update-agent command', () => {
 		it("changes only the context of the agent's current target, given the context alone", async () => {
 			const sendCommand = mockAgent({ runOn: { ...QWEN, contextTokens: 131_072 } });
 
-			await updateAgent('agent-1', { runOnContext: '65536' });
+			await updateAgent('agent-1', { modelSourceContext: '65536' });
 
 			expect(sentPatch(sendCommand)).toEqual({ runOn: { ...QWEN, contextTokens: 65_536 } });
 		});
@@ -584,19 +611,38 @@ describe('update-agent command', () => {
 		it('rides in the same patch as another setting', async () => {
 			const sendCommand = mockAgent();
 
-			await updateAgent('agent-1', { runOn: 'ep-ollama:qwen3:latest', nudge: 'be brief' });
+			await updateAgent('agent-1', { modelSource: 'ep-ollama:qwen3:latest', nudge: 'be brief' });
 
-			expect(sendCommand).toHaveBeenCalledTimes(1);
+			expect(sendCommand).toHaveBeenCalledTimes(2);
+			expect(sendCommand).toHaveBeenNthCalledWith(
+				1,
+				{ type: 'local_models_endpoint_models', endpoint: 'ep-ollama' },
+				'local_models_endpoint_models_result'
+			);
 			expect(sentPatch(sendCommand)).toEqual({
 				nudgeMessage: 'be brief',
 				runOn: { ...QWEN, contextTokens: 40_960 },
 			});
 		});
 
+		it('uses a source-reported default after the edit passes validation', async () => {
+			const sendCommand = mockAgent();
+			sendCommand.mockImplementation(async (request) =>
+				request.type === 'local_models_endpoint_models'
+					? {
+							success: true,
+							result: { ok: true, models: [{ id: 'qwen3:latest', contextTokens: 131_072 }] },
+						}
+					: { success: true }
+			);
+			await updateAgent('agent-1', { modelSource: 'ep-ollama:qwen3:latest' });
+			expect(sentPatch(sendCommand)).toEqual({ runOn: { ...QWEN, contextTokens: 131_072 } });
+		});
+
 		it('reports the target in JSON, the form show agent reads back', async () => {
 			mockAgent();
 
-			await updateAgent('agent-1', { runOn: 'ep-ollama:qwen3:latest', json: true });
+			await updateAgent('agent-1', { modelSource: 'ep-ollama:qwen3:latest', json: true });
 
 			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({
 				success: true,
@@ -606,24 +652,29 @@ describe('update-agent command', () => {
 		});
 
 		it.each([
-			['a spelling that is not a target', {}, { runOn: 'qwen3' }, '--run-on:'],
-			['a source id that names nothing', {}, { runOn: 'ep-typo:qwen3' }, 'No source has the id'],
+			['a spelling that is not a target', {}, { modelSource: 'qwen3' }, '--model-source:'],
+			[
+				'a source id that names nothing',
+				{},
+				{ modelSource: 'ep-typo:qwen3' },
+				'No source has the id',
+			],
 			[
 				'a context under the agent minimum',
 				{},
-				{ runOn: 'ep-ollama:qwen3', runOnContext: '8192' },
+				{ modelSource: 'ep-ollama:qwen3', modelSourceContext: '8192' },
 				'at least 40960 tokens',
 			],
 			[
 				'a context alone for an agent on its provider',
 				{},
-				{ runOnContext: '65536' },
-				'Pass --run-on',
+				{ modelSourceContext: '65536' },
+				'Pass --model-source',
 			],
 			[
 				'a source for a provider with no recipe',
 				{ toolType: 'gemini-cli' },
-				{ runOn: 'ep-ollama:qwen3' },
+				{ modelSource: 'ep-ollama:qwen3' },
 				'speaks only the Gemini API',
 			],
 		])('refuses %s before it reaches the app', async (_name, agent, flags, expected) => {
@@ -639,7 +690,7 @@ describe('update-agent command', () => {
 		it('still clears a target left on a provider with no recipe', async () => {
 			const sendCommand = mockAgent({ toolType: 'gemini-cli', runOn: QWEN });
 
-			await updateAgent('agent-1', { runOn: 'provider' });
+			await updateAgent('agent-1', { modelSource: 'provider' });
 
 			expect(sentPatch(sendCommand)).toEqual({ runOn: null });
 			expect(processExitSpy).not.toHaveBeenCalled();
@@ -648,7 +699,7 @@ describe('update-agent command', () => {
 		it('counts as a field to update on its own', async () => {
 			mockAgent();
 
-			await updateAgent('agent-1', { runOn: 'provider' });
+			await updateAgent('agent-1', { modelSource: 'provider' });
 
 			expect(formatError).not.toHaveBeenCalledWith(
 				expect.stringContaining('Specify at least one field to update')
@@ -658,7 +709,7 @@ describe('update-agent command', () => {
 		it('cannot be combined with --provider, like any other settings edit', async () => {
 			const sendCommand = mockAgent();
 
-			await refused({ runOn: 'provider', provider: 'codex', force: true });
+			await refused({ modelSource: 'provider', provider: 'codex', force: true });
 
 			expect(formatError).toHaveBeenCalledWith(
 				expect.stringContaining('Provider migration must be a separate operation')
@@ -676,7 +727,9 @@ describe('update-agent command', () => {
 				await refused(flags);
 
 				expect(formatError).toHaveBeenCalledWith(
-					expect.stringContaining(`${flag}: Not applied while Run on is a source`)
+					expect.stringContaining(
+						`${flag}: Not applied while the model source is a Local Models source`
+					)
 				);
 				expect(processExitSpy).toHaveBeenCalledWith(1);
 				expect(sendCommand).not.toHaveBeenCalled();
@@ -685,10 +738,13 @@ describe('update-agent command', () => {
 			it('refuses a gateway set in the same call as a source target', async () => {
 				const sendCommand = mockAgent();
 
-				await refused({ runOn: 'ep-ollama:qwen3:latest', gatewayUrl: 'http://127.0.0.1:8787' });
+				await refused({
+					modelSource: 'ep-ollama:qwen3:latest',
+					gatewayUrl: 'http://127.0.0.1:8787',
+				});
 
 				expect(formatError).toHaveBeenCalledWith(
-					expect.stringContaining('Not applied while Run on is a source')
+					expect.stringContaining('Not applied while the model source is a Local Models source')
 				);
 				expect(sendCommand).not.toHaveBeenCalled();
 			});
@@ -708,7 +764,10 @@ describe('update-agent command', () => {
 			it('allows a gateway in the call that moves the agent back to its provider', async () => {
 				const sendCommand = mockAgent({ runOn: QWEN });
 
-				await updateAgent('agent-1', { runOn: 'provider', gatewayUrl: 'http://127.0.0.1:8787' });
+				await updateAgent('agent-1', {
+					modelSource: 'provider',
+					gatewayUrl: 'http://127.0.0.1:8787',
+				});
 
 				expect(sentPatch(sendCommand)).toEqual({
 					gatewayUrl: 'http://127.0.0.1:8787',
@@ -718,12 +777,132 @@ describe('update-agent command', () => {
 		});
 	});
 
+	describe('--cyber-access-program (Codex Daybreak)', () => {
+		const mockCodexAgent = (toolType = 'codex') =>
+			vi.mocked(getSessionById).mockReturnValue({ id: 'full-session-id', toolType } as never);
+
+		it('sends the program as a typed config field for a Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent();
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'update_session_config_result',
+				success: true,
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'daybreak-blue' });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'update_session_config',
+					configPatch: { cyberAccessProgram: 'daybreak_blue' },
+				}),
+				'update_session_config_result'
+			);
+		});
+
+		it.each([
+			['default', null],
+			['off', 'standard'],
+			['standard', 'standard'],
+		])('maps %s to %s (default clears the field)', async (input, expected) => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent();
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'update_session_config_result',
+				success: true,
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: input });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ configPatch: { cyberAccessProgram: expected } }),
+				'update_session_config_result'
+			);
+		});
+
+		it('rejects an unknown program before contacting the app', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent();
+			const sendCommand = vi.fn();
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'daybreak_green' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('--cyber-access-program expects')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(sendCommand).not.toHaveBeenCalled();
+		});
+
+		it('rejects a Daybreak program on a non-Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent('claude-code');
+			const sendCommand = vi.fn();
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'daybreak_red' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('only applies to Codex agents')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('rejects standard on a non-Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent('claude-code');
+			const sendCommand = vi.fn();
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'standard' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('only applies to Codex agents')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('allows default (clear) on a non-Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent('claude-code');
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'update_session_config_result',
+				success: true,
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'default' });
+
+			expect(formatError).not.toHaveBeenCalledWith(
+				expect.stringContaining('only applies to Codex agents')
+			);
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ configPatch: { cyberAccessProgram: null } }),
+				'update_session_config_result'
+			);
+		});
+	});
+
 	describe('--codex-transport', () => {
 		const codexAgent = () =>
-			vi.mocked(getSessionById).mockReturnValue({
-				id: 'full-session-id',
-				toolType: 'codex',
-			} as never);
+			vi
+				.mocked(getSessionById)
+				.mockReturnValue({ id: 'full-session-id', toolType: 'codex' } as never);
 
 		const connect = (sendCommand: ReturnType<typeof vi.fn>) =>
 			vi
@@ -733,10 +912,9 @@ describe('update-agent command', () => {
 		it('stores app-server on a Codex agent', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 			codexAgent();
-			const sendCommand = vi.fn().mockResolvedValue({
-				type: 'update_session_config_result',
-				success: true,
-			});
+			const sendCommand = vi
+				.fn()
+				.mockResolvedValue({ type: 'update_session_config_result', success: true });
 			connect(sendCommand);
 
 			await updateAgent('agent-1', { codexTransport: 'App-Server' });
@@ -751,19 +929,18 @@ describe('update-agent command', () => {
 			expect(consoleSpy).toHaveBeenCalledWith('  Codex transport: app-server');
 		});
 
-		it('clears the field for exec, the default transport', async () => {
+		it('stores an explicit exec rather than clearing it (unset now means app-server)', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 			codexAgent();
-			const sendCommand = vi.fn().mockResolvedValue({
-				type: 'update_session_config_result',
-				success: true,
-			});
+			const sendCommand = vi
+				.fn()
+				.mockResolvedValue({ type: 'update_session_config_result', success: true });
 			connect(sendCommand);
 
 			await updateAgent('agent-1', { codexTransport: 'exec' });
 
 			expect(sendCommand).toHaveBeenCalledWith(
-				expect.objectContaining({ configPatch: { codexTransport: null } }),
+				expect.objectContaining({ configPatch: { codexTransport: 'exec' } }),
 				'update_session_config_result'
 			);
 			expect(consoleSpy).toHaveBeenCalledWith('  Codex transport: exec');
@@ -802,6 +979,184 @@ describe('update-agent command', () => {
 		});
 	});
 
+	describe('--control-mode', () => {
+		const agentOf = (toolType: string, sshEnabled = false, savedMode?: string) =>
+			vi.mocked(getSessionById).mockReturnValue({
+				id: 'full-session-id',
+				toolType,
+				...(savedMode ? { harnessControlMode: savedMode } : {}),
+				...(sshEnabled
+					? {
+							sessionSshRemoteConfig: {
+								enabled: true,
+								remoteId: 'box',
+								workingDirOverride: '/srv',
+							},
+						}
+					: {}),
+			} as never);
+
+		const connect = () => {
+			const sendCommand = vi.fn().mockResolvedValue({ success: true });
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+			return sendCommand;
+		};
+
+		const lastJson = () => JSON.parse(String(consoleSpy.mock.calls.at(-1)?.[0]));
+
+		it('sends native on a provider with native control, and prints it', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes');
+			const sendCommand = connect();
+
+			await updateAgent('agent-1', { controlMode: 'Native' });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'update_session_config',
+					sessionId: 'full-session-id',
+					configPatch: { harnessControlMode: 'native' },
+				}),
+				'update_session_config_result'
+			);
+			expect(consoleSpy).toHaveBeenCalledWith('  Control mode: native');
+			expect(processExitSpy).not.toHaveBeenCalled();
+		});
+
+		it('sends current as given; the app stores it as unset, as Edit Agent does', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('claude-code');
+			const sendCommand = connect();
+
+			await updateAgent('agent-1', { controlMode: 'current', json: true });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ configPatch: { harnessControlMode: 'current' } }),
+				'update_session_config_result'
+			);
+			expect(lastJson()).toMatchObject({
+				success: true,
+				config: { harnessControlMode: 'current' },
+			});
+			expect(lastJson()).not.toHaveProperty('notices');
+		});
+
+		it('refuses an unknown value before contacting the app', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes');
+			const sendCommand = connect();
+
+			await updateAgent('agent-1', { controlMode: 'sdk' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('--control-mode expects current or native, got "sdk"')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(sendCommand).not.toHaveBeenCalled();
+		});
+
+		it('refuses a provider without native control', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('codex');
+			connect();
+
+			await updateAgent('agent-1', { controlMode: 'native' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('--control-mode only applies to agents with native control')
+			);
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('"full-session-id" is a codex agent')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('saves native on an SSH agent, as Edit Agent does, and says turns there are refused', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('claude-code', true);
+			connect();
+
+			await updateAgent('agent-1', { controlMode: 'native', json: true });
+
+			expect(lastJson()).toMatchObject({
+				success: true,
+				config: { harnessControlMode: 'native' },
+				notices: [expect.stringContaining('Native control is local-only')],
+			});
+		});
+
+		it('says nothing when the same command turns SSH off', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('claude-code', true);
+			connect();
+
+			await updateAgent('agent-1', { controlMode: 'native', sshRemote: 'none', json: true });
+
+			expect(lastJson().success).toBe(true);
+			expect(lastJson()).not.toHaveProperty('notices');
+		});
+
+		it('says it when the same command turns SSH on', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('claude-code');
+			connect();
+
+			await updateAgent('agent-1', { controlMode: 'native', sshRemote: 'box' });
+
+			expect(consoleSpy).toHaveBeenCalledWith(
+				expect.stringContaining('Native control is local-only')
+			);
+		});
+
+		it('says it when SSH is turned on for an agent already saved as native', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes', false, 'native');
+			connect();
+
+			await updateAgent('agent-1', { sshRemote: 'box', json: true });
+
+			expect(lastJson()).toMatchObject({
+				success: true,
+				notices: [expect.stringContaining('Native control is local-only')],
+			});
+		});
+
+		it('says nothing on an update that changes neither the mode nor SSH', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes', true, 'native');
+			connect();
+
+			await updateAgent('agent-1', { model: 'nous/welcome', json: true });
+
+			expect(lastJson().success).toBe(true);
+			expect(lastJson()).not.toHaveProperty('notices');
+		});
+
+		it('says nothing when a native SSH agent is switched to current', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes', true, 'native');
+			connect();
+
+			await updateAgent('agent-1', { controlMode: 'current', json: true });
+
+			expect(lastJson().success).toBe(true);
+			expect(lastJson()).not.toHaveProperty('notices');
+		});
+
+		it('ignores a stale native value on a provider without native control', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('codex', false, 'native');
+			connect();
+
+			await updateAgent('agent-1', { sshRemote: 'box', json: true });
+
+			expect(lastJson().success).toBe(true);
+			expect(lastJson()).not.toHaveProperty('notices');
+		});
+	});
+
 	it('reports library refusal and sends no blanket destructive switch', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		vi.mocked(getSessionById).mockReturnValue({
@@ -812,9 +1167,7 @@ describe('update-agent command', () => {
 			success: false,
 			error: 'Native translation is unverified; explicit limitation acceptance required',
 		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { provider: 'codex', convert: true });
 
@@ -838,14 +1191,10 @@ describe('update-agent command', () => {
 			id: 'full-session-id',
 			toolType: 'claude-code',
 		} as never);
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'provider_translation_result',
-			success: true,
-			notices: [],
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'provider_translation_result', success: true, notices: [] });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { provider: 'codex', json: true });
 
@@ -877,13 +1226,10 @@ describe('update-agent command', () => {
 				id: 'full-session-id',
 				toolType: 'claude-code',
 			} as never);
-			const sendCommand = vi.fn().mockResolvedValue({
-				type: 'provider_translation_result',
-				success: true,
-			});
-			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-				action({ sendCommand } as never)
-			);
+			const sendCommand = vi
+				.fn()
+				.mockResolvedValue({ type: 'provider_translation_result', success: true });
+			mockMaestroClientWith(withMaestroClient, sendCommand);
 
 			await updateAgent('agent-1', { provider: 'codex', [flag]: true });
 
@@ -925,9 +1271,7 @@ describe('update-agent command', () => {
 			.fn()
 			.mockResolvedValueOnce({ type: 'move_session_to_group_result', success: true })
 			.mockResolvedValueOnce({ type: 'update_session_cwd_result', success: true });
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { group: 'grp', cwd: '/tmp/foo' });
 
@@ -962,19 +1306,18 @@ describe('update-agent command', () => {
 			.fn()
 			.mockResolvedValueOnce({ type: 'move_session_to_group_result', success: true })
 			.mockResolvedValueOnce({ type: 'update_session_cwd_result', success: true });
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
-		await updateAgent('agent-1', { group: 'grp', cwd: '/tmp/foo', json: true });
+		// Relative, so the expectation holds on both CI legs: a POSIX absolute
+		// path is kept as typed on Windows (#1940) and resolved elsewhere.
+		await updateAgent('agent-1', { group: 'grp', cwd: 'foo', json: true });
 
-		const output = consoleSpy.mock.calls[0][0];
-		const parsed = JSON.parse(output);
+		const parsed = spies.getJsonOutput();
 		expect(parsed).toMatchObject({
 			success: true,
 			agentId: 'full-session-id',
 			group: 'full-group-id',
-			cwd: path.resolve('/tmp/foo'),
+			cwd: path.resolve('foo'),
 		});
 	});
 
@@ -1058,7 +1401,7 @@ describe('update-agent command', () => {
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining(message));
 		});
 
-		it('refuses a source tier on a harness with no Run on recipe', async () => {
+		it('refuses a source tier on a harness with no model source recipe', async () => {
 			mockAgent({ toolType: 'factory-droid' });
 
 			await refused({ tier: ['high=ep-ollama:qwen3:latest'] });
@@ -1341,6 +1684,110 @@ describe('update-agent command', () => {
 		});
 	});
 
+	describe('--proxy-retrieval', () => {
+		function mockAgent() {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			vi.mocked(getSessionById).mockReturnValue({
+				id: 'full-session-id',
+				toolType: 'claude-code',
+				gatewayUrl: 'http://127.0.0.1:48123/anthropic',
+				tokenProxyMode: 'compress-early',
+			} as never);
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'update_session_config_result',
+				success: true,
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+			return sendCommand;
+		}
+
+		it.each(['on', 'ON', ' on '])('turns it on for %j', async (value) => {
+			const sendCommand = mockAgent();
+
+			await updateAgent('agent-1', { proxyRetrieval: value });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				{
+					type: 'update_session_config',
+					sessionId: 'full-session-id',
+					configPatch: { tokenProxyRetrieval: true },
+				},
+				'update_session_config_result'
+			);
+			expect(consoleSpy).toHaveBeenCalledWith(
+				expect.stringMatching(/^ {2}Retrieval: on\. The model can ask for the original lines/)
+			);
+		});
+
+		it('turns it off with null on the wire, never false', async () => {
+			const sendCommand = mockAgent();
+
+			await updateAgent('agent-1', { proxyRetrieval: 'off' });
+
+			expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ tokenProxyRetrieval: null });
+			expect(consoleSpy).toHaveBeenCalledWith(
+				expect.stringMatching(/^ {2}Retrieval: off\. The model cannot ask for an original/)
+			);
+			expect(consoleSpy).not.toHaveBeenCalledWith(expect.stringContaining('(cleared)'));
+		});
+
+		it('rides in one patch with the proxy mode that makes it count', async () => {
+			const sendCommand = mockAgent();
+
+			await updateAgent('agent-1', {
+				proxyRetrieval: 'on',
+				proxyMode: 'compress-early',
+				json: true,
+			});
+
+			expect(sendCommand.mock.calls[0][0].configPatch).toEqual({
+				tokenProxyMode: 'compress-early',
+				tokenProxyRetrieval: true,
+			});
+			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+				success: true,
+				config: { tokenProxyRetrieval: true },
+			});
+		});
+
+		it.each([
+			['--proxy-mode off', { proxyMode: 'off' }],
+			['--gateway-url', { gatewayUrl: 'http://127.0.0.1:8787' }],
+		])('refuses on beside %s before it reaches the app', async (_what, rest) => {
+			mockAgent();
+			processExitSpy.mockImplementation(() => {
+				throw new Error('process.exit');
+			});
+
+			await expect(updateAgent('agent-1', { proxyRetrieval: 'on', ...rest })).rejects.toThrow(
+				'process.exit'
+			);
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('--proxy-retrieval: Retrieval works only while')
+			);
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		it.each(['yes', 'true', ''])('refuses %j before it reaches the app', async (value) => {
+			mockAgent();
+			processExitSpy.mockImplementation(() => {
+				throw new Error('process.exit');
+			});
+
+			await expect(updateAgent('agent-1', { proxyRetrieval: value })).rejects.toThrow(
+				'process.exit'
+			);
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('--proxy-retrieval expects on or off')
+			);
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('peer flags', () => {
 		// Names resolve to ids the way the real helper would: `self` is the agent
 		// being edited, the rest are other agents.
@@ -1413,6 +1860,14 @@ describe('update-agent command', () => {
 				{ sessionId: 'alpha-id', read: false, write: false },
 			]);
 			expect(consoleSpy).toHaveBeenCalledWith('  Peer alpha-id: No access');
+		});
+
+		it("sets and clears the agent's advertised specialty through the config patch", async () => {
+			const sendCommand = mockAgent();
+			await updateAgent('agent-1', { peerDescription: 'Builds labs' });
+			expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ peerDescription: 'Builds labs' });
+			await updateAgent('agent-1', { peerDescription: '' });
+			expect(sendCommand.mock.calls[1][0].configPatch).toEqual({ peerDescription: null });
 		});
 
 		it('reads the access word after the last colon, so a name may hold one', async () => {
@@ -1550,10 +2005,39 @@ describe('update-agent command', () => {
 
 		await updateAgent('agent-1', { cwd: '/tmp/foo', json: true });
 
-		const output = consoleSpy.mock.calls[0][0];
-		const parsed = JSON.parse(output);
+		const parsed = spies.getJsonOutput();
 		expect(parsed).toMatchObject({ success: false, error: 'Connection lost' });
 		expect(processExitSpy).toHaveBeenCalledWith(1);
+	});
+	// A deferred plan never reads a transcript mid-turn: "0 records carried" read as "carries nothing".
+	it('says a deferred plan reads its transcript once the turn finishes, never zero records', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+		vi.mocked(getSessionById).mockReturnValue({
+			id: 'full-session-id',
+			toolType: 'claude-code',
+		} as never);
+		const sendCommand = vi.fn().mockResolvedValue({
+			success: true,
+			plan: {
+				source: { provider: 'codex' },
+				destination: { provider: 'claude-code' },
+				status: 'deferred',
+				verification: 'unverified',
+				tabs: [{ tabId: 'busy-tab', records: 0 }],
+				counts: { records: 0, artifacts: 3 },
+				limitations: [],
+			},
+		});
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({ sendCommand } as never)
+		);
+		await updateAgent('agent-1', { provider: 'claude-code', dryRun: true });
+		const lines = consoleSpy.mock.calls.map(([line]) => line);
+		expect(lines).toContain(
+			'  1 conversations; records read once the source turn finishes; 3 artifacts'
+		);
+		expect(lines).toContain('  busy-tab: transcript read once its turn finishes');
+		expect(lines.join('\n')).not.toContain('0 records');
 	});
 	it.each([false, true])(
 		'prints carried/archive counts and separates Notes from warnings=%s',
@@ -1633,9 +2117,7 @@ describe('update-agent command', () => {
 			toolType: 'claude-code',
 		} as never);
 		const sendCommand = vi.fn().mockResolvedValue({ success: true });
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 		await updateAgent('agent-1', { provider: 'codex', dryRun: true });
 		expect(sendCommand).toHaveBeenLastCalledWith(
 			expect.objectContaining({
@@ -1662,9 +2144,7 @@ describe('update-agent command', () => {
 		async (migration) => {
 			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 			const sendCommand = vi.fn().mockResolvedValue({ success: true });
-			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-				action({ sendCommand } as never)
-			);
+			mockMaestroClientWith(withMaestroClient, sendCommand);
 			await updateAgent('agent-1', { migration });
 			expect(sendCommand).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -1678,9 +2158,7 @@ describe('update-agent command', () => {
 	it('carries project resource opt-in and a reviewed operation ID through the dedicated translation request', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		const sendCommand = vi.fn().mockResolvedValue({ success: true });
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 		await updateAgent('agent-1', {
 			provider: 'codex',
 			migrationPlan: ' reviewed-plan ',
@@ -1705,13 +2183,10 @@ describe('update-agent command', () => {
 	});
 	it('refuses an older desktop without falling back to a destructive settings patch', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'error',
-			message: 'Provider translation is unavailable',
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'error', message: 'Provider translation is unavailable' });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 		await updateAgent('agent-1', { provider: 'codex', dryRun: true, json: true });
 		expect(sendCommand).toHaveBeenCalledTimes(1);
 		expect(sendCommand.mock.calls[0][0].type).toBe('provider_translation');
@@ -1835,5 +2310,272 @@ describe('update-agent command: the rest of the Edit Agent dialog', () => {
 			}),
 			'update_session_ssh_result'
 		);
+	});
+});
+
+// Grok carry-over at the CLI boundary: the CLI prints the desktop's one plan
+// and never stores a provider by itself. Deterministic tests, not native qualification.
+describe('update-agent Grok carry-over', () => {
+	let consoleSpy: MockInstance;
+	let errorSpy: MockInstance;
+	let processExitSpy: MockInstance;
+	const grokPlan = (status: string, limitations: object[]) => ({
+		id: 'grok-plan',
+		agentId: 'full-session-id',
+		status,
+		verification: 'unverified',
+		source: { provider: 'claude-code' },
+		destination: { provider: 'grok' },
+		tabs: [{ tabId: 'tab' }],
+		counts: { records: 2, artifacts: 1, bytes: 10 },
+		limitations,
+	});
+	const warning = {
+		code: 'grok-native-replay-absent',
+		severity: 'warning',
+		message: 'Grok replay may be empty.',
+	};
+	const block = {
+		code: 'destination-account-missing',
+		severity: 'block',
+		message: 'The selected Grok CLI account folder does not exist yet.',
+	};
+	const printed = () => consoleSpy.mock.calls.map((call) => String(call[0])).join('\n');
+	function connect(report: object) {
+		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+		vi.mocked(getSessionById).mockReturnValue({
+			id: 'full-session-id',
+			toolType: 'claude-code',
+		} as never);
+		// Ordinary settings edits succeed; only the translation verb answers with the plan.
+		const sendCommand = vi.fn(async (message: { type: string }) =>
+			message.type === 'provider_translation' ? report : { success: true }
+		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
+		return sendCommand;
+	}
+	/** No call may write a provider outside the translation verb. */
+	function expectNoDirectProviderWrite(sendCommand: ReturnType<typeof vi.fn>) {
+		for (const [message] of sendCommand.mock.calls) {
+			if (message.type === 'provider_translation') continue;
+			expect(message.configPatch ?? {}).not.toHaveProperty('toolType');
+		}
+	}
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+	});
+
+	it('prints a Grok dry run as unverified with each warning, without acceptance', async () => {
+		const sendCommand = connect({ success: true, plan: grokPlan('ready', [warning]) });
+		await updateAgent('agent-1', { provider: 'grok', dryRun: true });
+		expect(sendCommand).toHaveBeenCalledTimes(1);
+		expect(sendCommand).toHaveBeenCalledWith(
+			{
+				type: 'provider_translation',
+				sessionId: 'full-session-id',
+				configPatch: {
+					toolType: 'grok',
+					migrationAction: 'plan',
+					acceptTranslationLimitations: false,
+				},
+			},
+			'provider_translation_result',
+			120000
+		);
+		expect(printed()).toContain('Provider migration: claude-code -> grok; ready; unverified');
+		expect(printed()).toContain(`[warning] grok-native-replay-absent: ${warning.message}`);
+		// A plan is not a switch: no success line claims the provider changed.
+		expect(printed()).not.toContain('Provider: grok');
+		expect(formatSuccess).not.toHaveBeenCalled();
+		expect(processExitSpy).not.toHaveBeenCalled();
+	});
+
+	it('exits non-zero on a blocked Grok plan even with --force, and stores nothing', async () => {
+		const plan = grokPlan('blocked', [block]);
+		const sendCommand = connect({
+			success: false,
+			plan,
+			result: { success: false, state: 'refused', plan, mappings: [] },
+			error: block.message,
+		});
+		await updateAgent('agent-1', { provider: 'grok', force: true, model: 'grok-synthetic' });
+		const translation = sendCommand.mock.calls.filter(
+			([message]) => message.type === 'provider_translation'
+		);
+		expect(translation).toHaveLength(1);
+		expect(translation[0][0].configPatch).toMatchObject({
+			toolType: 'grok',
+			migrationAction: 'apply',
+			acceptTranslationLimitations: true,
+		});
+		expectNoDirectProviderWrite(sendCommand);
+		expect(printed()).toContain('claude-code -> grok; refused; unverified');
+		expect(printed()).toContain(`[block] destination-account-missing: ${block.message}`);
+		expect(errorSpy).toHaveBeenCalledWith(`Error: ${block.message}`);
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+	});
+
+	it('passes a stale reviewed Grok plan ID through and reports the refusal', async () => {
+		const sendCommand = connect({
+			success: false,
+			plan: { ...grokPlan('ready', [warning]), id: 'fresh-plan' },
+			error: 'Preflight changed. Review the new plan before apply.',
+		});
+		await updateAgent('agent-1', {
+			provider: 'grok',
+			migrationPlan: 'reviewed-plan',
+			acceptTranslationLimitations: true,
+			json: true,
+		});
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({
+			toolType: 'grok',
+			migrationAction: 'apply',
+			migrationPlanId: 'reviewed-plan',
+			acceptTranslationLimitations: true,
+		});
+		const output = JSON.parse(String(consoleSpy.mock.calls[0][0]));
+		expect(output).toMatchObject({
+			success: false,
+			agentId: 'full-session-id',
+			error: 'Preflight changed. Review the new plan before apply.',
+			plan: { id: 'fresh-plan', verification: 'unverified' },
+		});
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+	});
+
+	it('reports a committed Grok apply as unverified, not as certified continuity', async () => {
+		const plan = grokPlan('ready', [warning]);
+		connect({
+			success: true,
+			plan,
+			result: { success: true, state: 'committed', plan, mappings: [] },
+		});
+		await updateAgent('agent-1', { provider: 'grok', acceptTranslationLimitations: true });
+		expect(printed()).toContain('claude-code -> grok; committed; unverified');
+		expect(printed()).not.toMatch(/claude-code -> grok; committed; verified/);
+		expect(processExitSpy).not.toHaveBeenCalled();
+	});
+
+	it.each(['recover', 'rollback', 'status'] as const)(
+		'routes a Grok %s through the translation verb with no provider and no acceptance',
+		async (migration) => {
+			const sendCommand = connect({ success: true, plan: grokPlan('ready', []) });
+			await updateAgent('agent-1', { migration });
+			expect(sendCommand).toHaveBeenCalledTimes(1);
+			expect(sendCommand.mock.calls[0][0]).toEqual({
+				type: 'provider_translation',
+				sessionId: 'full-session-id',
+				configPatch: { migrationAction: migration, acceptTranslationLimitations: false },
+			});
+		}
+	);
+});
+
+// Editable settings of an existing Grok agent. Model, effort and env
+// ride the generic update_session_config message; Claude-only and Codex-only
+// fields are refused with a parseable JSON error before the bridge is touched.
+describe('update-agent Grok agent settings', () => {
+	let logSpy: MockInstance;
+	let exitSpy: MockInstance;
+	let sendCommand: ReturnType<typeof vi.fn>;
+	const lastJson = () => JSON.parse(String(logSpy.mock.calls.at(-1)![0]));
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: string | number | null) => {
+			throw new Error(`process.exit(${code})`);
+		});
+		vi.mocked(resolveAgentId).mockReturnValue('grok-session-id');
+		vi.mocked(getSessionById).mockReturnValue({ id: 'grok-session-id', toolType: 'grok' } as never);
+		sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
+	});
+
+	it('sends the selected model, effort and env as one config patch with no provider change', async () => {
+		await updateAgent('grok', {
+			model: 'grok-code-fast-1',
+			effort: 'high',
+			env: ['GROK_TELEMETRY=0'],
+			json: true,
+		});
+
+		expect(sendCommand).toHaveBeenCalledTimes(1);
+		const [message, expectType] = sendCommand.mock.calls[0];
+		expect(expectType).toBe('update_session_config_result');
+		expect(message).toEqual({
+			type: 'update_session_config',
+			sessionId: 'grok-session-id',
+			configPatch: {
+				customModel: 'grok-code-fast-1',
+				customEffort: 'high',
+				customEnvVars: { GROK_TELEMETRY: '0' },
+			},
+		});
+		expect(message.configPatch).not.toHaveProperty('toolType');
+		expect(lastJson()).toMatchObject({ success: true });
+		expect(exitSpy).not.toHaveBeenCalled();
+	});
+
+	it('clears the Grok model override with an empty value instead of substituting a default', async () => {
+		await updateAgent('grok', { model: '' });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ customModel: null });
+	});
+
+	it.each([
+		[{ tokenSource: 'tui' }, 'only applies to Claude Code agents'],
+		[{ codexTransport: 'app-server' }, 'only applies to Codex agents'],
+	])('refuses %o on a Grok agent as parseable JSON, before any bridge call', async (flags, why) => {
+		await expect(updateAgent('grok', { ...flags, json: true })).rejects.toThrow('process.exit(1)');
+		const printed = lastJson();
+		expect(printed.success).toBe(false);
+		expect(printed.error).toContain(why);
+		expect(printed.error).toContain('is a grok agent');
+		expect(withMaestroClient).not.toHaveBeenCalled();
+	});
+
+	it('refuses a non-registry provider spelling and lists grok, without a translation request', async () => {
+		await expect(updateAgent('grok', { provider: 'grok-cli', json: true })).rejects.toThrow(
+			'process.exit(1)'
+		);
+		const printed = lastJson();
+		expect(printed.error).toContain('Invalid provider "grok-cli"');
+		expect(printed.error).toMatch(/\bgrok\b/);
+		expect(withMaestroClient).not.toHaveBeenCalled();
+	});
+
+	it('updates sessionKind via --kind (conversation sets, agent clears) and rejects invalid --kind', async () => {
+		await updateAgent('grok', { kind: 'conversation' });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ sessionKind: 'conversation' });
+
+		sendCommand.mockClear();
+		await updateAgent('grok', { kind: 'agent' });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ sessionKind: null });
+
+		await expect(updateAgent('grok', { kind: 'invalid', json: true })).rejects.toThrow(
+			'process.exit(1)'
+		);
+		expect(lastJson().error).toContain('--kind expects agent or conversation');
+	});
+
+	it('archives and unarchives Studio threads via --archive / --unarchive and rejects both together', async () => {
+		await updateAgent('grok', { archive: true });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ archived: true });
+
+		sendCommand.mockClear();
+		await updateAgent('grok', { unarchive: true });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ archived: false });
+
+		await expect(
+			updateAgent('grok', { archive: true, unarchive: true, json: true })
+		).rejects.toThrow('process.exit(1)');
+		expect(lastJson().error).toContain('Cannot pass both --archive and --unarchive');
 	});
 });

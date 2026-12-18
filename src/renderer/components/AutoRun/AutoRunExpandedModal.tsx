@@ -15,10 +15,12 @@ import {
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { Spinner } from '../ui/Spinner';
 import type { Theme, BatchRunState, SessionState, Shortcut } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { useAutoRunErrorPaused } from '../../hooks/batch/useAutoRunPause';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { AutoRun } from './AutoRun';
 import type { AutoRunHandle } from './types';
@@ -256,8 +258,10 @@ export function AutoRunExpandedModal({
 	// A window-capture listener runs before any React handler, and only while
 	// this modal is mounted, so the topmost surface wins by construction rather
 	// than by whoever happens to hold focus.
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			const metaPressed = e.metaKey || e.ctrlKey;
 			if (!metaPressed || e.altKey) return;
 			const key = e.key.toLowerCase();
@@ -282,10 +286,9 @@ export function AutoRunExpandedModal({
 					setModeRef.current(localModeRef.current === 'edit' ? 'preview' : 'edit');
 				}
 			}
-		};
-		window.addEventListener('keydown', handleKeyDown, { capture: true });
-		return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
-	}, [handleSave, isEditLocked]);
+		},
+		{ capture: true }
+	);
 
 	// Use the AutoRun's switchMode for scroll sync, falling back to local mode change
 	const setMode = useCallback(
@@ -446,7 +449,7 @@ export function AutoRunExpandedModal({
 								className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs transition-colors font-semibold ${stopDisabled ? 'cursor-not-allowed' : ''}`}
 								style={{
 									backgroundColor: isStopping ? theme.colors.warning : theme.colors.error,
-									color: isStopping ? theme.colors.bgMain : 'white',
+									color: getStatusForeground(theme.colors, isStopping ? 'warning' : 'error'),
 									border: `1px solid ${isStopping ? theme.colors.warning : theme.colors.error}`,
 									opacity: isMirroredRun ? 0.6 : 1,
 								}}

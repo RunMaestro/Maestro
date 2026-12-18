@@ -281,7 +281,7 @@ A Cappella keeps everything that is about voice and imports everything that is a
   providers keep only the live streaming policy (`chunked-stt.ts`) and LEASE their model from the
   shared `SpeechToTextPool`, as does the transcription wake word, so one loaded copy serves a voice
   session, the wake word, and a dictated clip.
-- `src/main/acappella/audio/clip-capture.ts`: the audio host's microphone in a mode with no voice
+- `src/shared/local-models/clip-capture.ts`: the audio host's microphone in a mode with no voice
   session behind it, registered with the core as dictation's microphone.
 - `providers/local/assigned-brain.ts` (`AssignedBrainProvider`) is the Conductor Brain on a Local
   Models source. It owns no model and picks no source: each turn is `runLocalTask('voice-routing')`,
@@ -547,6 +547,41 @@ the reply parsed), `source`, sleep-aware `durationMs`, and token counts when kno
 | Endpoints by exact id, enabled only     | An assignment stores the full id; a prefix that later matches two servers must not pick one.                                                                           |
 | Temperature defaults to 0               | Housekeeping output should be reproducible.                                                                                                                            |
 | Failures are classified, never swapped  | `LocalModelError` (`model-unsupported`, `model-not-installed`, `runtime-unavailable`, `generation-failed`, `cancelled`) or `LocalModelEndpointError`.                  |
+
+### Where the model runs: the llama host process
+
+Under Electron the resident model never lives in the main process. `LocalTextEngine` keeps the
+queue, the idle timer, model resolution and every error message, and hands the model itself to a
+`LlamaTextHost`:
+
+| Host                                      | Where                                          | Used                                                  |
+| ----------------------------------------- | ---------------------------------------------- | ----------------------------------------------------- |
+| `LlamaHostClient` (`llama-host-client`)   | A utilityProcess running `llama-host-entry.js` | The app (Electron main, `process.type === 'browser'`) |
+| `LlamaTextSession` (`llama-text-session`) | The calling process                            | Plain Node: unit tests and the on-device E2E suites   |
+
+Why: node-llama-cpp reports a loaded model's size to V8 as external memory
+(`AdjustExternalMemory`). V8 caps a heap's total, JS heap plus external, at a multiple of its JS heap
+limit, and Electron holds every JS heap at 4 GB. An 18.5 GB model (Qwen3-Coder 30B-A3B) in main
+sat past that cap, and V8 ran full garbage collections back to back for as long as it stayed
+loaded. Measured with the same model and the same synthetic main-process load (300 MB retained
+heap, steady allocation), 15 s windows:
+
+| Model held in | Main CPU | Main major GCs | Host major GCs |
+| ------------- | -------- | -------------- | -------------- |
+| Main process  | 357%     | 2557           | n/a            |
+| Host process  | 2%       | 0              | 1              |
+
+The host holds almost no JavaScript, so the same accounting costs it one collection per window even
+mid-generation. Raising a heap limit is not a fix: Electron clamps `--max-old-space-size` at 4 GB,
+and a utilityProcess ignores V8 flags passed as `execArgv`.
+
+The host process exists only while a model is resident. The first load starts it; idle unload, a
+swap to another model, and a model-server takeover end it, which also returns every byte of the
+model to the system. The runtime is validated and classified in main (`loadLocalRuntime`), then
+imported by the host from the same entry (`nativeRuntimeImportSpecifier()`). A host that dies fails
+the call in flight with the stage it was on (`open`, `context`, `turn`), worded by the engine as
+`generation-failed`, and the next call starts a fresh host. A llama.cpp crash no longer takes the
+app down with it.
 
 ## Embedding and classifier models
 
@@ -820,33 +855,47 @@ Result, 2026-10-10, darwin-arm64 (Apple Silicon), Prompt Guard 2 22M (quantized)
 
 A **task** is a named job (`tab-naming`, `git-drafts`, `semantic-search`, ...), never a model.
 `LOCAL_MODEL_TASKS` in `src/shared/local-models/tasks.ts` lists each one with the kind of model it
-`needs`, whether it has an existing agent path (`allowsUtilityAgent`), its `defaultAssignment`, and
-its `system`. The user's choice per task is a `LocalModelAssignment`:
+`needs`, whether it may follow a Model Map slot (`allowsModelMap`), whether its caller keeps
+a provider agent spawn (`hasAgentPath`), its `defaultAssignment`, and its `system`. The user's choice per task is a `LocalModelAssignment`:
 
 | Assignment                                | Meaning                                                                                                                                                                                       |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `{ type: 'off' }`                         | The task does not run.                                                                                                                                                                        |
-| `{ type: 'utility-agent' }`               | Inherit `utilitySource`: a local model, endpoint, or provider (`utilityAgentId` / `utilityModelId`, or the tab's agent).                                                                      |
+| `{ type: 'agent-model' }`                 | Follow the Model Map's Agent slot: a local model, endpoint, or provider (a named agent and model override, or the tab's agent).                                                               |
+| `{ type: 'housekeeping-model' }`          | Follow the Model Map's Housekeeping slot, on the same terms. The legacy `utility-agent` reads as this.                                                                                        |
 | `{ type: 'local', modelId }`              | A catalog model of the needed kind, run on this machine.                                                                                                                                      |
 | `{ type: 'endpoint', endpointId, model }` | A model on one of the user's `localModelEndpoints`.                                                                                                                                           |
 | `{ type: 'system-one' }`                  | The System One engine in force answers the task's typed questions. Only for a task that declares `systemOneQuestions`. See [System One](#system-one-engines-the-router-entry-and-the-ledger). |
 
 The `localModelAssignments` setting is SPARSE: only tasks the user changed are stored, and
-`resolveLocalModelAssignment()` falls back to the registry default. Tab naming, summaries, and AI
-command mode default to `utility-agent`, inheriting the shared source. Existing installs retain
-their `utilityAgentId` / `utilityModelId` provider choice; every task new with Local Models defaults to `off`. The migration is
-`parseLocalModelAssignments()`, run on every load: unknown tasks, malformed entries, and
-`utility-agent` on a task without an agent path are dropped back to the default. A model id the
+`resolveLocalModelAssignment()` falls back to the registry default. Summaries and git drafts
+default to `agent-model`, the other System Two tasks to `housekeeping-model`. Tab naming, summaries, and AI command mode keep a provider spawn
+of their own; the other System Two tasks (git drafts, spoken notices, token proxy, history digests)
+have no agent path, so while their slot is a provider `resolveLocalModelAssignment()` resolves them
+to `off`, and readiness names the slot (`inheritsProviderWithoutAgentPath()` returns it). System
+One tasks default to `off`. The migration is `parseLocalModelAssignments()`, run on every load:
+unknown tasks, malformed entries, and a Model Map slot on a task that does not accept it are dropped
+back to the default, and a stored `utility-agent` reads as `housekeeping-model`. A model id the
 catalog no longer knows is KEPT, so the router can name it as unavailable instead of the task
 quietly changing source. Save-time checks (catalog membership, matching kind) are
 `localModelAssignmentProblem()`.
 
-`parseUtilitySource()` defaults old settings to the provider path.
-`readLocalModelAssignments()` resolves shared-source inheritance for both execution and readiness;
-task pickers keep the stored `utility-agent` choice. `resolveUtilityProvider()` reads provider
-overrides only while the shared source is on the provider path. A parked provider choice must not
-override a local source. Tool-based grooming and transfer keep the owning session's provider when
-the shared source is local or an endpoint.
+**The Model Map** (`src/shared/local-models/model-map.ts`, setting `modelMap`) holds three slots.
+Tasks inherit `agent` and `housekeeping` (`MODEL_MAP_TASK_ROLES`). `refusal` is read only by the
+refusal side-step (`src/shared/refusalSideStep.ts`); there a provider slot with no `agentId` means
+"not set" (`isModelMapSlotSet()`), because the session's provider is the one that refused. A slot is `{ type: 'provider', agentId?, modelId? }` (no `agentId`
+follows the session's provider), a catalog text model, or an endpoint model. `readModelMap(read)`
+takes a settings getter so main, renderer, and CLI read it alike; without a stored map it builds the
+Housekeeping slot from the old `utilitySource` / `utilityAgentId` / `utilityModelId` keys, so an
+install from before the map keeps its setup with no one-shot write. `readLocalModelAssignments()`
+resolves a slot on a model for both execution and readiness; task pickers keep the stored slot
+choice. For a provider slot the router answers `use-provider` and the caller asks
+`resolveTaskProvider(read, taskId, sessionProvider)` for the agent and model override of the slot
+that task follows. A local or endpoint slot never hands its caller a provider choice parked
+underneath it. Tool-based grooming and transfer read only the Housekeeping slot
+(`resolveSlotProvider(map.housekeeping, ...)`) and keep the owning session's provider while it is a
+model. A summary turn through `groomContext` (`cheapTurn` with tools allowed) asks
+`resolveTaskProvider(read, 'tab-summary', ...)` instead, so it follows the Summaries slot.
 
 One task takes two kinds of catalog model. `model-routing` declares `needs: 'text-gen'` and
 `alsoAcceptsLocal: ['embedding']`, and does its job a different way on each (see
@@ -890,12 +939,12 @@ as `subTab`, and `useModelsSettingsNav().open()` in the renderer applies it.
 `runLocalTask(taskId, input)` in `src/main/local-models/task-router.ts` is the one choke point a
 housekeeping task calls. It reads the task's assignment and answers:
 
-| Assignment      | Result                                                                                       |
-| --------------- | -------------------------------------------------------------------------------------------- |
-| `off`           | `{ status: 'off' }`. No model is touched.                                                    |
-| `utility-agent` | `{ status: 'use-utility-agent' }`. The CALLER keeps its existing spawn path; none is copied. |
-| `local`         | `generateText` on that model: `ok`, or `unavailable` with the classified `code`.             |
-| `endpoint`      | `generateText` on that endpoint: `ok`, or `unavailable` with the classified `code`.          |
+| Assignment                     | Result                                                                                  |
+| ------------------------------ | --------------------------------------------------------------------------------------- |
+| `off`                          | `{ status: 'off' }`. No model is touched.                                               |
+| a Model Map slot on a provider | `{ status: 'use-provider' }`. The CALLER keeps its existing spawn path; none is copied. |
+| `local`                        | `generateText` on that model: `ok`, or `unavailable` with the classified `code`.        |
+| `endpoint`                     | `generateText` on that endpoint: `ok`, or `unavailable` with the classified `code`.     |
 
 A caller abort is `cancelled`, not a failure. `unavailable` carries a `reason` that names the model
 or endpoint and what to do. **There is no fallback**: an unavailable local model is never swapped for
@@ -912,9 +961,9 @@ sampleRate })` runs `needs: 'stt'` tasks (`dictation`) through `transcribeSpeech
 (`ok` carries `text` and `audioMs`).
 
 Every call that reaches a model is recorded in the stats database as a `local_model_runs` row (stats
-migration v15, rebuilt in v20: task, source type, model, endpoint id, agent id, start, sleep-aware
+migration v17, rebuilt in v22: task, source type, model, endpoint id, agent id, start, sleep-aware
 duration, `ok` / `error` / `cancelled`, error code, tokens), honoring `statsCollectionEnabled`. A
-stats write that fails is reported to Sentry and never fails the task. `off` and `use-utility-agent`
+stats write that fails is reported to Sentry and never fails the task. `off` and `use-provider`
 record nothing.
 
 The source type is where the model was, one of `LOCAL_MODEL_RUN_SOURCE_TYPES`:
@@ -938,11 +987,11 @@ The source type is where the model was, one of `LOCAL_MODEL_RUN_SOURCE_TYPES`:
   routing passes the agent whose turn is routed, the Cue gate and the Cue injection screen pass the
   subscription's agent, and the local judge passes the agent of the System One request it answers.
   A caller that knows no agent leaves it out, and the column is NULL.
-- **v20 rebuilt the table.** SQLite cannot alter a CHECK constraint, and until v20 the CHECK allowed
+- **v22 rebuilt the table.** SQLite cannot alter a CHECK constraint, and until v22 the CHECK allowed
   `local` and `endpoint` only. `rebuildLocalModelRuns()` creates the table again beside the old one,
   copies every row by named column, compares the two row counts, drops the old table, renames the
   new one into place and puts the indexes back, all inside the migration runner's one transaction.
-  A failure at any step leaves the old table as it was (`migration-v20.test.ts` proves it on real
+  A failure at any step leaves the old table as it was (`migration-v22.test.ts` proves it on real
   SQLite, with a failure injected after the old table is dropped).
 
 Transports: `localModels:runTask` (IPC, `window.maestro.localModels.runTask`) and
@@ -959,12 +1008,12 @@ every unavailable verdict carries a closed `reason`, a `detail` sentence, and a 
 Shapes live in `src/shared/local-models/task-readiness.ts` (`LocalModelTaskReadiness`,
 `LOCAL_MODEL_TASK_UNREADY_REASONS`, `isTaskRunnable()`).
 
-| Assignment      | Checked, in order                                                                                  | Reasons                                                                                                                                                        |
-| --------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `off`           | nothing (state `off`, with how to assign one)                                                      | -                                                                                                                                                              |
-| `utility-agent` | nothing (state `utility-agent`; the caller's own path)                                             | -                                                                                                                                                              |
-| `local`         | catalog entry, kind, runtime WITHOUT loading it (`knownNativeRuntimeUnavailability`), model status | `model-unknown`, `model-wrong-kind`, `runtime-unavailable`, `model-not-installed`, `model-corrupt`                                                             |
-| `endpoint`      | need is servable (`endpointServesNeed`), saved and enabled, one model listing, model is listed     | `endpoint-unsupported`, `endpoint-unknown`, `endpoint-disabled`, `endpoint-key-missing`, `endpoint-rejected`, `endpoint-unreachable`, `endpoint-model-missing` |
+| Assignment           | Checked, in order                                                                                  | Reasons                                                                                                                                                        |
+| -------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off`                | nothing (state `off`, with how to assign one)                                                      | -                                                                                                                                                              |
+| a slot on a provider | nothing (state `provider`; the caller's own path)                                                  | -                                                                                                                                                              |
+| `local`              | catalog entry, kind, runtime WITHOUT loading it (`knownNativeRuntimeUnavailability`), model status | `model-unknown`, `model-wrong-kind`, `runtime-unavailable`, `model-not-installed`, `model-corrupt`                                                             |
+| `endpoint`           | need is servable (`endpointServesNeed`), saved and enabled, one model listing, model is listed     | `endpoint-unsupported`, `endpoint-unknown`, `endpoint-disabled`, `endpoint-key-missing`, `endpoint-rejected`, `endpoint-unreachable`, `endpoint-model-missing` |
 
 Runtime is checked before the model for the same reason the voice gate does: a runtime that will not
 load is not fixed by a download. Local checks never re-hash and never dlopen; only an endpoint
@@ -1519,7 +1568,7 @@ No answer includes no engine chosen: code `off`, the policy applies, nothing is 
 says where to choose one. **There is no fallback**: no other engine and no model is asked. An
 unclassified failure inside an engine still throws (a bug, for Sentry) and is not recorded. A model
 twin (`runLocalTask`) now REFUSES a task assigned to System One by name, where it used to read any
-non-model assignment as the Utility Agent.
+non-model assignment as the provider path.
 
 **Fail policy.** `failPolicy` is `open` or `closed` per task, defaulted on the task definition (the
 Cue gate is `open`, the injection screen is `closed`) and changed by the user (`s1 set fail-policy`).
@@ -1602,7 +1651,7 @@ of the subscription's owner goes into the record.
 
 Every run that reached System One is handed to `recordSystemOneDecision()`, which writes one line to
 the system log (debug for `ok`, info otherwise, never text) and one row to `s1_decisions` in
-`stats.db` (migration v18 through `runSqliteMigrations`, with `isApplied` so a database another
+`stats.db` (migration v20 through `runSqliteMigrations`, with `isApplied` so a database another
 branch stamped 18 still gets the table).
 
 | Column                                              | Holds                                                                                                                                                                                                                                                         |
@@ -2006,7 +2055,7 @@ Rules that are easy to break:
 
 - **A queued item keeps the word.** `captureQueuedTurnSettings()` stores `model: 'auto'`, never a
   resolution of it. What is frozen at queue time is the SETTING and the router's ANSWER. Rule 1 and
-  the tier's target are read when the turn takes the tab, the same split the Run on label already
+  the tier's target are read when the turn takes the tab, the same split the model source label already
   follows: the launch reads the agent's target when the turn spawns.
 - **An edit to a queued message drops its answer.** The answer is about the item's text.
   `applyQueuedItemEdit()` removes `route` when the text changed, and the dispatch routes the new
@@ -2035,10 +2084,12 @@ main process when the turn ends, keyed by provider and provider session id, and
 restart, which reads as a cold session. A turn the CLI spawns itself has no record at all, so a
 resumed one takes the router's tier.
 
-How a stamp reads is `autoTurnLabel(stamp, target)`: `Auto → medium · sonnet`,
-`Auto → low · qwen3.5-4b · Maestro`, `Auto → haiku (kept)`, `Auto (router off)`,
-`Auto (no decision)`. Its sentence is `autoTurnDetail(stamp)`: who decided and what was done with
-the answer, or why there is no decision. It is the line the resolver writes into a launch's notes,
+How a stamp reads is `autoTurnLabel(stamp, { runOn, model })`: ONLY what the turn ran on
+(`autoTurnRanOn()`), a model source label (`qwen3.5-4b · Maestro`), else the model the provider
+reported (`AutoTurnStamp.servedModel`, `claude-sonnet-4-5`), else the model asked for, else `Auto`.
+The tier, a kept session and a skipped decision are never in the label. Its sentence is
+`autoTurnDetail(stamp)`: who decided and what was done with the answer, or why there is no decision,
+plus the model the provider ran it on once it is known. It is the line the resolver writes into a launch's notes,
 so a pill's tooltip and a log cannot disagree.
 
 #### Where Auto is offered
@@ -2063,12 +2114,12 @@ The renderer reads it through one hook, `useAutoModelChoice(agent)`
 `withAutoModelOption(models, choice)` puts the word in a model list, after the leading
 `(default)` entry, and `modelChoiceLabel(model)` draws it as `Auto`.
 
-| Picker                                   | How it gets the choice                                                                                                   |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Provider tab, New Agent and Edit Agent   | `<AgentConfigPanel autoModelFor={{ tierTargets, runOn }}>`, judged against the form's working copy, not the stored agent |
-| Composer model pill, and its phone sheet | `ToolbarControls` calls the hook with the session and hands `ModelEffortPills` and `ComposerOptionsSheet` the list       |
-| Model & Effort console                   | `ModelEffortModal` calls the hook. The wheel's caption is the axes note; the tooltip is the full title                   |
-| Queued-message editor                    | `QueuedItemEditModal` calls the hook. An item with no capture is seeded from `captureQueuedTurnSettings()`               |
+| Picker                                   | How it gets the choice                                                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Models tab, New Agent and Edit Agent     | `<AgentModelSection autoModelFor={{ tierTargets, runOn }}>`, judged against the form's working copy, not the stored agent |
+| Composer model pill, and its phone sheet | `ToolbarControls` calls the hook with the session and hands `ModelEffortPills` and `ComposerOptionsSheet` the list        |
+| Model & Effort console                   | `ModelEffortModal` calls the hook. The wheel's caption is the axes note; the tooltip is the full title                    |
+| Queued-message editor                    | `QueuedItemEditModal` calls the hook. An item with no capture is seeded from `captureQueuedTurnSettings()`                |
 
 `autoModelFor` is opt-in on `AgentConfigPanel`. The Group Chat moderator, the wizard and
 `AgentCreationDialog` do not pass it, because their turns are never routed: offering Auto there
@@ -2085,20 +2136,26 @@ the word as `auto`, whatever the caller's spelling.
 `turnModel`, `turnEffort` and `turnRunOn` are copied (`useBatchedSessionUpdates`), and
 `collapseAiResponseLogs()` carries it onto the combined entry. `<TurnSettingPills auto>` draws it
 as ONE pill in the model pill's place (`data-testid="turn-auto-pill"`): the label is
-`autoTurnLabel(stamp, turnRunOn ?? turnModel)` and the tooltip is `autoTurnDetail(stamp)`. The
+`autoTurnLabel(stamp, { runOn: turnRunOn, model: turnModel })` and the tooltip is
+`autoTurnDetail(stamp)`. The provider names the model at the turn's start (`ParsedEvent.servedModel`:
+Claude Code's `init`, the Codex thread through the app-server translator); main forwards it on
+`process:served-model`, and `recordAutoServedModel()` (`providerTabSessions.ts`) writes it onto the
+tab's stamp and the log entries that carry it, through `withServedModel()`, which never touches a
+`pending` stamp. With no tab, `TurnCapture.servedModel` carries it to `AgentResult.servedModel`, and
+`autoTurnReport(turn, { servedModel })` puts it in `send`'s `auto` field. The
 effort pill beside it is the effort the turn launched at.
 
 A queued message's pills come from `queuedTurnPills(item.turnSettings)`
 (`providerTabSessions.ts`). For an item on Auto the stamp is `queuedAutoTurnStamp(route)`:
-`pending` until the router answers, then `Auto → medium` with no target, because the tier's target
-is read when the turn launches. A routed item shows no effort pill: the effort captured from the
+it reads `Auto` before and after the router answers, because nothing names the model until the turn
+launches. A routed item shows no effort pill: the effort captured from the
 tab is not the one the turn will run at.
 
 #### The command line
 
 | Verb                                        | What it does                                                                                                                                                                                                              |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `update-agent --model auto`, `create-agent` | Sets the agent's model to Auto, as the Provider tab's picker does                                                                                                                                                         |
+| `update-agent --model auto`, `create-agent` | Sets the agent's model to Auto, as the Models tab's picker does                                                                                                                                                           |
 | `send --model <model>`                      | This ONE turn's model, in place of the agent's own. `auto` routes the message. Sent to the desktop as `model` on `plugins_send_agent` (the headless runner's `turn.model`), or resolved by `resolveCliAutoTurn()` locally |
 | `s1 route "<prompt>"`                       | A dry run: the tier, the effort, the router and its latency. Nothing is sent to an agent                                                                                                                                  |
 | `s1 route "<prompt>" --agent <id>`          | Also what a turn on Auto would launch on for that agent, through `resolveAutoTurn()`, as a turn that starts a session (rule 1 needs a session a dry run does not have)                                                    |
@@ -2115,19 +2172,19 @@ when a router was asked and gave none.
 #### The stats row
 
 A turn's `query_events` row says where its model ran and what the router chose (stats migration
-v20). All three columns are NULL for a turn on a named model on the provider.
+v22). All three columns are NULL for a turn on a named model on the provider.
 
-| Column                            | Holds                                                                                                                             |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `run_on_endpoint`, `run_on_model` | The Run on source the turn launched on: the endpoint's id (`maestro-server` for the model server) and the model. Written together |
-| `routed_tier`                     | The tier the router chose, `low`, `medium` or `high`. NULL with no decision (`router-off`, `no-decision`, a named model)          |
+| Column                            | Holds                                                                                                                            |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `run_on_endpoint`, `run_on_model` | The model source the turn launched on: the endpoint's id (`maestro-server` for the model server) and the model. Written together |
+| `routed_tier`                     | The tier the router chose, `low`, `medium` or `high`. NULL with no decision (`router-off`, `no-decision`, a named model)         |
 
 `turnModelStatsFields({ runOn, auto })` in `src/shared/autoTurn.ts` shapes them, and both writers of
 the row call it, so one turn is filed one way:
 
 - **An interactive turn** (`useAgentExitListener`) reads the tab's send-time stamps:
   `AITab.turnRunOnSource`, the source frozen beside the `turnRunOn` label by `codifiedRunOn()`, and
-  `AITab.turnAuto`. It never reads the live agent record. Settings are codified at send, so a Run on
+  `AITab.turnAuto`. It never reads the live agent record. Settings are codified at send, so a model source
   target edited while a turn runs does not refile that turn.
 - **An Auto Run task** (`useAgentExecution`) reads what the spawn was sent with:
   `turnRunOnTarget({ runOn: options.runOnOverride }, session.runOn)` and `options.autoStamp`, which
@@ -2142,7 +2199,7 @@ renderer.
 
 Not recorded: `query_events` has one writer, the renderer's `stats:record-query`. A turn the main
 process runs with no tab (a Cue run, a headless `maestro-cli send`) writes no row there on any
-model, so its Run on and Auto launch is not in the table.
+model, so its model source and Auto launch is not in the table.
 
 ### The embedding router: `getEmbeddingRouter().route(source, text)`
 
@@ -2347,7 +2404,7 @@ among those below it:
    on a close call.
 5. **A local judge is too slow for a typed send on this Mac.** In-process, the 4B judge answered
    none of 40 inside 400 ms (p50 990 ms), and one to three of 40 on the model server. Under rule 2
-   every such turn runs as "Auto (no decision)". A judge fits the 5 s an unattended turn waits (an
+   every such turn runs with no decision. A judge fits the 5 s an unattended turn waits (an
    Auto Run task, a Cue run, `maestro-cli send`), and on a CPU held to 4 threads it misses that too
    on 6 of 40 (21 of 40 in an earlier run).
 6. **The in-process path is twice as slow as the model server on the same GPU.** The judge asks
@@ -2407,7 +2464,7 @@ flowchart LR
 	subgraph voice["src/main/acappella/"]
 		chunked["providers/local/chunked-stt.ts<br/>live streaming policy"]
 		wake["wake/transcription-wake.ts"]
-		clip["audio/clip-capture.ts<br/>microphone, no session"]
+		clip["shared/local-models/clip-capture.ts<br/>microphone, no session"]
 		host["audio host window<br/>(the one capture path)"]
 	end
 	chunked -- lease --> pool
@@ -2478,7 +2535,7 @@ dictation is refused as `no-microphone`. Wire shapes (`DictationStartResult`, `D
 `DictationRefusalCode`) are in `src/shared/local-models/dictation.ts`.
 
 The microphone is A Cappella's audio host in a session-less mode, `ClipCapture`
-(`src/main/acappella/audio/clip-capture.ts`):
+(`src/shared/local-models/clip-capture.ts`):
 
 - **No session, no floor.** It is given no session service. It sends `start-capture` /
   `stop-capture` to the host and taps the frames the host already ships, like the wake word Test.
@@ -2497,8 +2554,18 @@ Transport: `localModels:dictation:{start,stop,cancel}` (`window.maestro.localMod
 dictation is owned by the window that started it (`window:<webContents id>`): only that window can
 stop it, its interruption is sent to that window alone on `localModels:dictation:interrupted`
 (never broadcast), and it is cancelled if the window is destroyed or reloads. A web-desktop client
-reaches handlers with no sender; it is refused as `no-microphone`, because the microphone is on the
-computer running Maestro and not where that person is speaking.
+reaches handlers with no sender; `dictation:start` refuses it as `no-microphone`, because the
+microphone is on the computer running Maestro and not where that person is speaking.
+
+A browser on the web interface records on its OWN microphone instead
+(`src/renderer/services/browserDictation.ts`). It runs the same `ClipCapture`, with A Cappella's
+`MicCapture` graph as the device, and sends the finished clip as a 16-bit WAV `data:` URL to
+`localModels:dictation:transcribe` (`transcribeDictationClipRequest()`), which returns the same
+`DictationResult` through the same Dictation assignment. That caller is owned as
+`client:<bridge client id>`, so its `dictation:cancel` aborts its own transcription and nobody
+else's. `services/dictation.ts` picks the transport, so the renderer state machine is one. A browser
+has a microphone only in a secure context (HTTPS, localhost); over plain HTTP the button stays
+visible as `unavailable` with that reason (`browserDictationBlocker()`).
 
 ### Dictation in the renderer
 
@@ -2790,9 +2857,14 @@ The rules, and why each is a rule:
    compile until it has a variable or a reason. Claude Code is reached through
    `ANTHROPIC_BASE_URL`. Codex is reached through `OPENAI_BASE_URL` AND a config argument,
    `-c openai_base_url="<url>"`, placed ahead of its own arguments (`configArgs` on the mapping,
-   `gateway.args` on the launch plan). Copilot CLI ignores base-URL variables. OpenCode and Factory
-   Droid set a base URL per model provider in their own config files, so no single variable routes
-   them. A guessed name fails silently: the CLI ignores it and the agent runs direct while the UI
+   `gateway.args` on the launch plan). OpenCode reads no base-URL variable: the gateway is added to
+   its inline config document, `OPENCODE_CONFIG_CONTENT` (see
+   [OpenCode: the gateway in its inline config](#opencode-the-gateway-in-its-inline-config)).
+   Copilot CLI reads a base URL only for a BYOK provider, which takes it off the Copilot
+   subscription, so it stays refused (see
+   [Copilot CLI: a BYOK variable only](#copilot-cli-a-byok-variable-only)). Factory Droid is not verified (see
+   [Factory Droid: not verified](#factory-droid-not-verified)), so it stays refused, and so do the
+   providers in [Other providers: not verified](#other-providers-not-verified). A guessed name fails silently: the CLI ignores it and the agent runs direct while the UI
    says it is proxied. **The Codex mapping shipped as exactly that failure**, with the variable
    alone: Codex CLI 0.162.1 on a ChatGPT login does not read `OPENAI_BASE_URL`. See
    [Real run](#real-run-2026-10-11-darwin-arm64), finding 2, for the measurement and the fix.
@@ -2840,6 +2912,131 @@ provider's API), and a worktree agent inherits its parent's. Provenance is a fou
 `EnvVarSource`, `gateway` ("Local Models gateway"), in `resolveAgentEnvironment()`; the gateway
 table's **Show environment** draws it with `<EnvVarList>`.
 
+### OpenCode: the gateway in its inline config
+
+OpenCode has no base-URL variable. Each provider's address is `provider.<id>.options.baseURL` in
+its config, and `OPENCODE_CONFIG_CONTENT` is an inline config merged over the user's files. That
+variable already carries Maestro's permission block (the provider default, and its read-only
+override), so the gateway ADDS to it instead of setting it. The mapping is a third form of
+`AgentGatewaySupport`:
+
+- `configDocument.merge` (`withOpenCodeGateway()` in `src/shared/local-models/opencode-config.ts`)
+  sets `options.baseURL` on `anthropic` and `openai`, keeps every other key, and sets
+  `enabled_providers` to those two (narrowed by the document's own list, when it has one). A model
+  from any other provider then fails by name ("Model unavailable") instead of running direct while
+  the agent is shown as proxied. The launch applies it as `gateway.envVarMerges`, last, on the value
+  every layer settled on (`gatewayEnvVarMerges` in `resolveAgentEnvVars()`), the way a model source
+  recipe's merge is applied. `applyAgentGatewayToSpawn()` builds it on the provider default.
+- Rule 1 reads the document: an agent whose own `OPENCODE_CONFIG_CONTENT` names a base URL for
+  either provider wins (`user-override` with `inDocument`); a document that does not is the base the
+  gateway is added to.
+- `subcommandArgs: ['--standalone']`, placed after `run` (`placeSubcommandArgs()`). Without it,
+  `opencode run` talks to the background service when one is up, and whether that service reads
+  the run's document was not measured. With it, the run is proven to read it.
+- `urlIncludesApiVersion`: the gateway URL is the SDK base URL, WITH `/v1`. OpenCode appends
+  `/messages` (Anthropic) and `/responses` (OpenAI) to it. So `tokenProxyGatewayUrl(port, route,
+'opencode')` gives `/anthropic/v1` and `/openai/v1`, and a user pointing OpenCode at LiteLLM or
+  Headroom types the address that serves `/v1/messages`, with the `/v1`.
+- The route is the provider the agent's model names (`tokenProxyRouteForAgent(toolType, env,
+model)`, the model being the agent's own or the Settings -> Agents default): `anthropic/...` takes
+  the `anthropic` route, `openai/...` the `openai` route, and any other model (or none) is refused
+  by name. A gateway set for one provider while a turn runs a model of the other fails loudly at the
+  proxy (an upstream 404), never direct.
+
+Evidence, 2026-11-11, OpenCode 2.2.7 (`/opt/homebrew/bin/opencode`), with a throwaway `HOME` and
+XDG directories, a fake key (`ANTHROPIC_API_KEY=sk-ant-fake-...`, or `OPENAI_API_KEY=sk-fake-...`),
+and nothing of the user's config read or written:
+
+| Command (`opencode run --standalone --format json -m <model> "Say hi"`)                  | Result                                                             |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `anthropic/claude-haiku-4-5`, `provider.anthropic.options.baseURL=http://127.0.0.1:1/v1` | every attempt `ECONNREFUSED` (the closed port)                     |
+| `openai/gpt-5-mini`, `provider.openai.options.baseURL=http://127.0.0.1:1/v1`             | every attempt `ECONNREFUSED`                                       |
+| `anthropic/claude-haiku-4-5`, no `baseURL` (control)                                     | `401 invalid x-api-key` from Anthropic: the key went out           |
+| Anthropic `baseURL` at a recording listener                                              | `POST /v1/messages?beta=true`, `x-api-key`, title request included |
+| OpenAI `baseURL` at a recording listener                                                 | `POST /v1/responses` (and one `GET /v1/responses`), bearer         |
+| `ollama/...` or `opencode/...` with `enabled_providers: ["anthropic","openai"]`          | `provider.no-route`: "Model unavailable", exit 1                   |
+| no `-m`, same `enabled_providers`                                                        | picked an enabled provider; `ECONNREFUSED`                         |
+
+Not verified: an OpenCode login other than an API key (a Claude or ChatGPT subscription through an
+OpenCode auth plugin), and an OpenCode older than `--standalone`, which fails the launch on the
+unknown option (as it does for a model source).
+
+### Copilot CLI: a BYOK variable only
+
+Checked 2026-11-11 (G03.4) against Copilot CLI 1.0.95 (`/opt/homebrew/bin/copilot`). Every run
+used `env -i` with a throwaway `HOME` and `COPILOT_HOME`, `COPILOT_AUTO_UPDATE=false`, a fake
+key, and `copilot -p "Reply with one word: hi" --allow-all-tools -s`. No GitHub login was present
+and no real provider was reached.
+
+`copilot help environment` documents `COPILOT_PROVIDER_BASE_URL` ("API endpoint URL for a custom
+model provider (BYOK). When set, the CLI uses this provider instead of GitHub Copilot's model
+routing. GitHub authentication is not required"), with `COPILOT_PROVIDER_TYPE` (`openai`,
+`azure`, `anthropic`), `COPILOT_PROVIDER_API_KEY` and `COPILOT_PROVIDER_WIRE_API`. The reported
+`COPILOT_PROVIDER_API_URL` is not among them.
+
+| Setting                                                                  | Result                                                                                               |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `COPILOT_PROVIDER_BASE_URL=http://127.0.0.1:1`, type `anthropic`         | "Could not connect to local model provider at http://127.0.0.1:1" (also with `COPILOT_OFFLINE=true`) |
+| `COPILOT_PROVIDER_BASE_URL=http://127.0.0.1:1/v1`, type `openai`         | "Could not connect to local model provider at http://127.0.0.1:1/v1"                                 |
+| Recording listener (answers 500), type `anthropic`, URL without `/v1`    | `POST /v1/messages`, key in `x-api-key`, 6 attempts                                                  |
+| Recording listener, type `openai`, URL with `/v1`                        | `POST /v1/chat/completions`, bearer                                                                  |
+| Recording listener, type `openai`, `COPILOT_PROVIDER_WIRE_API=responses` | `POST /v1/responses`, bearer                                                                         |
+| `COPILOT_PROVIDER_API_URL=http://127.0.0.1:1`, no login                  | Ignored: the CLI asked for a GitHub login                                                            |
+| Control: no base URL, no login                                           | The CLI asked for a GitHub login                                                                     |
+
+So the variable is honored, and the closed port proves it. It is still not mapped, because it is a
+BYOK switch, not a base URL for the subscription:
+
+- **A Copilot subscription cannot be proxied with it.** Setting it takes the turn off GitHub's
+  model routing and sends only the provider key, so a subscription agent pointed at the Maestro
+  proxy would arrive with no usable credential. Proxying a subscription needs the GitHub token to
+  Copilot token exchange and the Copilot API as the upstream, which the proxy does not do.
+- **A BYOK user already sets it.** Rule 1 then lets the user's value win, so the gateway would
+  never apply to the one login it could carry.
+
+The `copilot-cli` reason says this. A BYOK user who wants the Maestro proxy can set
+`COPILOT_PROVIDER_BASE_URL` to the proxy URL in the agent's own environment variables; Maestro does
+not do that for them (not measured end to end). The model source (`run-on.ts`) uses the same
+variable on purpose, to put the agent on a local model.
+
+### Factory Droid: not verified
+
+Checked 2026-11-11 (G03.2): no `droid` binary was installed on the machine that runs the
+closed-port test (`which droid` empty, no `~/.factory`, nothing on Spotlight), so no command was
+run and nothing was measured. The mapping stays refused, with a reason that says it is unverified.
+
+What a later check should test, in this order, each against `http://127.0.0.1:1` with a temporary
+`HOME` (Droid reads `~/.factory/`, so the user's settings are never touched):
+
+1. `ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL`. Third-party gateway guides (Orq.ai) report that these
+   override Droid's config for a BYOK model; Factory's enterprise gateway page lists them too. A
+   variable would make Droid an `envVar` mapping like Claude Code.
+2. `customModels[].baseUrl` in `settings.json` (legacy `config.json`: `custom_models[].base_url`),
+   which is Factory's documented route. Two traps: the `openai` provider is reported to ignore
+   `baseUrl` (an OpenAI-compatible gateway needs `generic-chat-completion-api`), and a file under
+   `HOME` is not a per-launch setting, so a verified route here needs a per-launch config path (see
+   `src/shared/plugins/mcp-agent-config.ts`) before it can be mapped.
+
+Whatever is verified covers BYOK custom models only: the documented `baseUrl` belongs to a custom
+model entry, and nothing documented points Factory's own subscription models at another URL.
+
+### Other providers: not verified
+
+Checked 2026-11-11 (G03.3). For each provider below, no binary was installed on the machine that
+runs the closed-port test (`which`, a login shell's `command -v`, and Spotlight all came back
+empty), so no command was run and nothing was measured. Each keeps a refusal whose reason says
+Maestro has not verified a route, and the "Candidates" column is what a later check should test
+against `http://127.0.0.1:1`, with a temporary `HOME` so the user's config is never touched. A
+candidate is only reported, not proven: it is not mapped until a closed port refuses the turn.
+
+| Provider    | Binary   | Candidates (reported, unverified)                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Grok CLI    | `grok`   | xAI's settings reference names `GROK_XAI_API_BASE_URL` for API-key auth. Community Grok CLIs read `GROK_BASE_URL` and `--base-url`; which one the installed build reads is unknown.                                                                                                                                                                                                                                                                   |
+| Oh My Pi    | `omp`    | A provider's `baseUrl` in `~/.omp/agent/models.yml` (older `models.json` is migrated to it), applied over a built-in provider. One install is reported to read `~/.oh-omp/agent/` instead. A file under `HOME` needs a per-launch config path before it can be mapped.                                                                                                                                                                                |
+| Pi          | `pi`     | A provider's `baseUrl` in `~/.pi/agent/models.json`, which its docs show routing a built-in provider (for example `anthropic`) through a proxy without redefining its models. A file under `HOME` needs a per-launch config path before it can be mapped.                                                                                                                                                                                             |
+| Qwen3 Coder | `qwen`   | `OPENAI_BASE_URL`, documented for its OpenAI-compatible auth beside `OPENAI_API_KEY` and `OPENAI_MODEL`, and a `--openai-base-url` flag that its loading-priority docs rank above the variable. Either would be an `envVar` or `configArgs` mapping. A Qwen OAuth login is a different auth type and may read neither.                                                                                                                                |
+| Hermes      | `hermes` | `OPENAI_BASE_URL` (its environment-variable reference: the base URL for a custom endpoint), and `model.provider: custom` with `model.base_url` in `~/.hermes/config.yaml`, which `hermes model` writes and which persists past the variable. Reported traps: a saved config can win over the variable, and some tools (vision, web summaries) call OpenRouter directly, so a closed-port pass would not prove every request goes through the gateway. |
+
 ## Token conservation proxy
 
 Maestro's own proxy is an HTTP server on `127.0.0.1` that an agent reaches through its gateway
@@ -2875,6 +3072,10 @@ request is never inspected to learn where it goes. The table is `TOKEN_PROXY_ROU
 | `http://127.0.0.1:PORT/openai/v1` | `https://api.openai.com/v1`             | Codex with an OpenAI API key |
 | `http://127.0.0.1:PORT/chatgpt`   | `https://chatgpt.com/backend-api/codex` | Codex with a ChatGPT login   |
 
+OpenCode is given the same routes with the version in the URL: `/anthropic/v1` for an
+`anthropic/...` model and `/openai/v1` for an `openai/...` model
+([OpenCode](#opencode-the-gateway-in-its-inline-config)).
+
 The `anthropic` and `chatgpt` routes are confirmed against real turns
 ([Real run](#real-run-2026-10-11-darwin-arm64)); the `chatgpt` one only when Codex is given the
 address through its `openai_base_url` config key, because Codex 0.162.1 ignores the variable the
@@ -2902,9 +3103,9 @@ EVERY path under a route is forwarded (a provider CLI also calls token counting 
 | --------------------------------------------------------- | ------------------------------------------------------------------ |
 | `resolveTokenProxyTarget(method, url, upstreams)`         | Route, upstream, path and query of one request, or a named refusal |
 | `classifyTokenProxyPath(method, path)`                    | Which API a forwarded request speaks                               |
-| `tokenProxyGatewayUrl(port, route)`                       | The base URL to store on an agent                                  |
+| `tokenProxyGatewayUrl(port, route, toolType?)`            | The base URL to store on an agent (OpenCode's carries `/v1`)       |
 | `tokenProxyAgentGatewayUrl(url, port, agentId)`           | The base URL to give that agent's process for one launch           |
-| `tokenProxyRouteForAgent(toolType, env)`                  | Which route an agent's provider and credential take                |
+| `tokenProxyRouteForAgent(toolType, env, model?)`          | Which route an agent's provider, credential and model take         |
 | `gatewayPointsAtTokenProxy(gatewayUrl, port)`             | Whether a stored gateway reaches the proxy (any loopback spelling) |
 | `resolveTokenProxyMode({ gatewayUrl, storedMode, port })` | An agent's mode: `off`, `passthrough` or `compress`                |
 | `tokenProxyErrorBody(code, message)`                      | The body of an error the PROXY raises                              |
@@ -2999,22 +3200,30 @@ flowchart TD
 
 ### Measurement: `proxy_requests`
 
-Stats migration v16 adds one table. `proxyRequestFromLog()` in
+Stats migration v18 adds one table. `proxyRequestFromLog()` in
 `src/main/local-models/proxy/request-stats.ts` maps a request log entry to a row, and
 `recordTokenProxyRequest()` writes it on the same contract as `local_model_runs`: it honors
 `statsCollectionEnabled`, and a failed write is reported and swallowed.
 
-| Column                                                 | Holds                                                           |
-| ------------------------------------------------------ | --------------------------------------------------------------- |
-| `agent_id`                                             | The agent the base URL named. NULL for a launch outside the app |
-| `route`, `kind`, `mode`, `status`, `outcome`           | What the request was and how it ended                           |
-| `started_at`, `duration_ms`                            | When it arrived and how long it took end to end                 |
-| `request_bytes`, `sent_bytes`, `response_bytes`        | Body bytes received, sent upstream, and returned                |
-| `original_tokens`, `sent_tokens`                       | The body as it arrived and as it was sent, characters / 4       |
-| `added_latency_ms`                                     | How long the request was held to be read and shortened          |
-| `blocks_compressed`, `cache_hits`, `compressor_counts` | Blocks sent shortened, verdicts from the cache, per compressor  |
-| `new_blocks`                                           | JSON: the blocks shortened for the FIRST time in this request   |
-| `skip_reason`                                          | Why a compress mode request went out unread                     |
+| Column                                                  | Holds                                                           |
+| ------------------------------------------------------- | --------------------------------------------------------------- |
+| `agent_id`                                              | The agent the base URL named. NULL for a launch outside the app |
+| `route`, `kind`, `mode`, `status`, `outcome`            | What the request was and how it ended                           |
+| `started_at`, `duration_ms`                             | When it arrived and how long it took end to end                 |
+| `request_bytes`, `sent_bytes`, `response_bytes`         | Body bytes received, sent upstream, and returned                |
+| `original_tokens`, `sent_tokens`                        | The body as it arrived and as it was sent, characters / 4       |
+| `added_latency_ms`                                      | How long the request was held to be read and shortened          |
+| `blocks_compressed`, `cache_hits`, `compressor_counts`  | Blocks sent shortened, verdicts from the cache, per compressor  |
+| `new_blocks`                                            | JSON: the blocks shortened for the FIRST time in this request   |
+| `skip_reason`                                           | Why a compress mode request went out unread                     |
+| `provider_input_tokens`, `provider_cache_read_tokens`   | What the provider counted (v23): uncached input, cache reads    |
+| `provider_cache_write_tokens`, `provider_output_tokens` | Cache writes and output, from the `usage` in its answer         |
+| `effective_mode`                                        | The mode in force, `compress-early` included (v24)              |
+| `blocks_protected`, `blocks_vetoed_*`                   | Blocks left out of compression, and why (v24)                   |
+| `blocks_candidates`, `blocks_below_threshold`           | Blocks eligible, and those under the size threshold (v24)       |
+| `blocks_kept`, `blocks_store_failed`                    | Eligible blocks kept whole; cache could not be used (v24)       |
+| `blocks_model_failed`                                   | Blocks whose model summary failed (v24)                         |
+| `provider_*_reportedness`                               | How each provider count got its number (v24)                    |
 
 1. **Only requests that hold a message list are recorded.** Token counting and model lists are
    forwarded and logged, not recorded: they have no tokens to save and would dilute the averages.
@@ -3027,27 +3236,131 @@ Stats migration v16 adds one table. `proxyRequestFromLog()` in
    appears in every later request. `new_blocks` holds only the blocks with `cached: false`, and
    the cache makes the first verdict the only one, so "Recent compressions" needs no dedupe.
 
+5. **The provider's own count rides along, for every mode.** `response-usage.ts` reads each
+   successful answer to a message request as it is piped to the client, unchanged. An event stream
+   with no `Content-Encoding` is scanned one complete line at a time as it arrives, so the reader
+   holds only the running usage and the line not yet ended. A JSON body or an encoded answer needs
+   the whole body, so for those it keeps a bounded copy (16 MB) and decodes it once the response
+   has ended. Either way it reads the `usage` the answer names: Anthropic's
+   `message_start` and cumulative `message_delta`, an OpenAI chat completion's final chunk, and a
+   Responses `response.completed`, in an event stream or a whole JSON body, decoding gzip, deflate,
+   br and zstd. OpenAI's cached tokens are moved out of its prompt total, so `input` is uncached
+   input on every route. It is derived (the total minus the cached tokens) only when the answer
+   names both: a prompt total with no cache detail does not say how much was uncached, so it is
+   stored as neither input nor a cache read. OpenAI reports no cache writes (0, not applicable). A
+   class the answer never named is a default 0 in the four columns and `unreported` in
+   `provider_*_reportedness`, where a zero the answer named is `reported`. An answer that names no
+   class, an error status, a kept body past the bound, an encoding with no decoder, and an answer
+   from a background target all leave the eight columns NULL, never zero. These are exact where the proxy's
+   own figures are characters / 4, and they cover passthrough requests the proxy never reads, so a
+   passthrough week is the baseline a compress week is compared against. A cache write that grows
+   on a request where nothing new arrived is the mark of a broken cached prefix.
+6. **Migration v24 adds fourteen columns that are unknown, not zero, for every older row.** They
+   are `effective_mode`, the nine `blocks_*` counts and the four `provider_*_reportedness`
+   columns, added bare: no default, no CHECK, no index and no backfill. `mode` and its CHECK are
+   untouched, so `compress-early` is stored as `compress` there and in `effective_mode` as itself.
+   `effective_mode` is not read off `mode` (a stored `compress` is `compress` or `compress-early`,
+   and the row does not say) or off the agent's setting now (it may have changed since). The counts
+   are written together or not at all; a counted request that found nothing holds 0, and `SUM`
+   over rows that hold none is NULL. A provider token with no `*_reportedness` was written before
+   it was tracked, and a class the answer never named reads as 0 in it.
+7. **The mode in force and the counts describe what the proxy sent.** `effective_mode` is the
+   request's own mode and is stated for every recorded request. The block counts are stated only
+   for a request the proxy read, shortened as the row says and forwarded as the compressor decided;
+   a passthrough request, a request answered by a background target and a request forwarded as it
+   arrived (including one whose compressor returned and was followed by a failure) leave them NULL.
+   A request forwarded as it arrived credits no reduction anywhere in its row.
+8. **A range is read by one aggregation.** `getProxyRequestUsage()` in
+   `src/main/stats/proxy-requests.ts` answers the totals per agent, per effective mode and in all,
+   rolled up from one scan so that each cut adds up to the total, and adds the range's
+   `effectiveness` from `getProxyEffectiveness()` in `src/main/stats/proxy-effectiveness.ts`. The
+   Gateway section, the Models tab (`ModelUsage.proxy`) and the CLI all read that answer. Its figures
+   keep the rules of the row: block counts are summed over the requests that carry them and come with
+   their coverage (none counted is unknown, not zero); a provider class is summed only over the
+   requests where it was reported or derived; the mode of a row from before v24 is unknown, a stored
+   passthrough row included; the algorithms overlap and do not add up to the blocks shortened; the
+   compression cache's verdict reuse is not the provider's cache read; a latency distribution is
+   withheld below `PROXY_LATENCY_MIN_SAMPLES` timed requests, a display policy; and each mean added
+   latency is read against its `timedRequests`, because a mean over none reads as 0 ms.
+
 `readTokenProxyUsage()` returns the totals for the last 30 days (`getProxyRequestUsage`, in all
-and per agent) and the 25 newest compressions (`getRecentProxyCompressions`).
+and per agent, with the provider's counts summed in `provider`) and the 25 newest compressions
+(`getRecentProxyCompressions`). The Gateway section and `models proxy status` print the provider's
+sums under the table.
 
 ### The report and the diff
 
-| Surface                                 | Reads                                                               |
-| --------------------------------------- | ------------------------------------------------------------------- |
-| Settings > Models > Gateway             | `window.maestro.localModels.proxy.report()` (`useTokenProxyReport`) |
-| `maestro-cli models proxy status`       | `local_models_proxy_status`                                         |
-| A row of "Recent compressions"          | `window.maestro.localModels.proxy.block(hash)`                      |
-| `maestro-cli models proxy block <hash>` | `local_models_proxy_block`                                          |
+| Surface                                  | Reads                                                               |
+| ---------------------------------------- | ------------------------------------------------------------------- |
+| Settings > Models > Gateway              | `window.maestro.localModels.proxy.report()` (`useTokenProxyReport`) |
+| `maestro-cli models proxy status`        | `local_models_proxy_status`                                         |
+| A row of "Recent compressions"           | `window.maestro.localModels.proxy.block(hash)`                      |
+| `maestro-cli models proxy block <hash>`  | `local_models_proxy_block`                                          |
+| `maestro-cli models proxy cache [prune]` | `local_models_proxy_cache`                                          |
 
 Both pairs end in the same two service functions. `getTokenProxyReport()` returns the listener
-status, the agents on it with their mode, the usage and the recent compressions; it never chooses
-a port. `readTokenProxyBlock(hash)` returns both sides of one compressed block from the
+status, the agents on it with their mode, the usage, the recent compressions and the read
+opportunities (below); it never chooses a port. `readTokenProxyBlock(hash)` returns both sides of one compressed block from the
 content-addressed cache (`cache.read` for the replacement, `cache.readOriginal` for what the
 agent sent); it checks the hash with `isContentHash()` before the hash is used as a path, and
 answers `null` for a block that was kept or is gone. The Gateway section draws the two sides with
 `<TextDiff>` (`src/renderer/components/ui/TextDiff.tsx`), the same `react-diff-view` renderer the
 Git Diff viewer uses. The report is read on mount, on Refresh and after a mode change; nothing is
 pushed, because the proxy handles a request every few seconds while an agent works.
+
+The card reads nothing else. Its Diagnostics (the same lines `models proxy status` prints), the
+recovery counts and the read opportunities (`<TokenProxyObservations>`) are drawn from the report it
+already holds, each disclosure titled with its scope (the last 30 days, or since the app started),
+so opening one makes no read and Refresh is the only way a figure changes. An opened row of "Recent
+compressions" names its cache key and, when the original is gone, shows the replacement text where
+the diff would be.
+
+### Read opportunities
+
+The report also says what the proxy could have shortened and did not: files read again, and source
+files that an outline could stand in for. Phase 04 of the token optimization work built three pure
+steps (`read-opportunities.ts`, `read-previews.ts`, `code-structure.ts`) and `opportunity-observer.ts`
+runs them for the report. It only observes. No request is edited and no cache is opened by it, so
+what the model is shown is decided by the compress mode alone.
+
+```mermaid
+flowchart LR
+	REQ["server: compress mode request<br/>body read, compressed, forwarded"] -->|"setImmediate, after the upstream write"| OBS["observe(request)"]
+	OBS -->|"a pass is running"| BUSY["counted: skipped busy"]
+	OBS --> PASS["newest results, analyze, previews, outlines<br/>a turn of the event loop between steps"]
+	PASS --> LEDGER[("fixed-size tallies<br/>25 recent previews<br/>process lifetime")]
+	LEDGER --> REPORT["getTokenProxyReport().readOpportunities"]
+```
+
+- **Only requests the proxy already reads.** That is an agent in a compress mode. A passthrough body
+  is streamed unread, and buffering it to look at it would change forwarding, so it is never examined.
+- **Off the forwarding path.** `TokenProxyServerOptions.observe` is called on a later turn of the
+  event loop, after the body went upstream, and is not awaited. A request that arrives while a pass
+  runs is counted (`busy`) and released, so one request's strings are held at a time. Measured on
+  synthetic Messages bodies with Node 24, a pass took 3 ms for 200 KB, 10 ms for 1.3 MB and 38 ms for
+  6 MB of history, almost all of it hashing and scanning that history. A body over 8 MiB is skipped
+  without being parsed.
+- **Only the newest results are counted.** Every request sends the whole history again, so counting
+  every read would count a read once for each later request. The newest results are the run of tool
+  results at the end of the message list: the final Messages message, the trailing `tool` messages,
+  the trailing output items of a Responses `input`. A request that ends in a new prompt adds none.
+  The older reads stay the source of baselines. The analysis window is the newest reads that fit the
+  analyzer's bounds (256 reads, 8 MiB), so the bounds fall on the oldest history and never on what a
+  request adds.
+- **No identity is invented.** The report lists `tab`, `native-session`, `subagent` and `window` as
+  unavailable and nothing is remembered between requests. The price: a client that resends a request
+  is observed twice, and a request skipped as busy loses its newest results.
+- **A baseline is visible on one basis.** It is in the same request and `resultDeliveries()` shows
+  that the model received it whole. A baseline the proxy shortened is `baseline-replaced`; one that
+  cannot be lined up is `baseline-unproven`. Age is never evidence.
+- **Potential only.** Every figure carries `realized: false` and no key is named as a saving.
+  `readOpportunities` sits beside `usage` in the report and is never added to it. Re-read previews
+  and outlines can describe the same result, so they keep separate tallies.
+- **Text leaves the process redacted.** A preview holds lines of the file. It goes through
+  `redactSecrets()` and is cut at a line break before it is kept, so the report that reaches Settings
+  or the CLI never carries the raw text.
+- **Nothing is persisted.** The tallies restart with the app. Stats rows and a migration are phase 06;
+  the Gateway card and the Models record draw these tallies with `<TokenProxyObservations>`.
 
 ### Lifecycle
 
@@ -3060,7 +3373,8 @@ flowchart TD
 	WRITE["sessions:setMany / setAll<br/>(every gateway edit)"] --> SYNC
 	FILE --> SYNC
 	SYNC -->|"a local agent's gateway points at it"| UP["listen on 127.0.0.1:PORT"]
-	SYNC -->|"none do"| DOWN["stop listening<br/>requests in flight finish"]
+	SYNC -->|"none do, no turn was given the address"| DOWN["stop listening"]
+	SYNC -->|"none do, a turn was given the address"| KEEP["keep listening until the app quits"]
 	SPAWN["desktop process:spawn<br/>Cue buildSpawnSpec"] --> ENS["ensureTokenProxyForGateway(url)"]
 	ENS -->|"started or already up"| RUN["spawn"]
 	ENS -->|"cannot start"| REFUSE["launch refused<br/>message names the proxy"]
@@ -3073,7 +3387,8 @@ flowchart TD
    creates the file, and nothing calls it at startup: a user who never asks for the proxy's address
    has no file and no port, and every other entry point is then a no-op.
 2. **It listens only while a local agent needs it.** `syncTokenProxy()` starts the server when at
-   least one agent's gateway points at the proxy and stops it when none do. An agent on an SSH
+   least one agent's gateway points at the proxy and stops it when none do, unless a turn was
+   already given its address (rule 5). An agent on an SSH
    remote does not count: it cannot reach this machine's loopback, and its launch is refused for
    that (`gateway-loopback-on-remote`). The sessions store raises no change event (its `set` is
    patched, see `deferred-writes.ts`), so the sync runs from the persistence handlers'
@@ -3086,10 +3401,17 @@ flowchart TD
    gateway that is not the Maestro proxy returns `ok` untouched. One that is gets a running proxy,
    or the launch is refused with a message that names the proxy. Without this, a port held by
    another program would receive the agent's request, credentials included.
-5. **Stopping is graceful.** The port is released at once and requests in flight finish, so an
-   agent whose gateway was cleared mid-turn keeps the turn it already started. `stopTokenProxy()`
-   cuts them, for tests. Nothing stops the proxy on app quit: agents are killed first and the
-   process exit releases the socket.
+5. **A turn that started on the proxy ends on it.** One turn is many requests over many
+   connections, and its process keeps the base URL it was launched with. So once a launch was given
+   the address, or a request arrived (the only sign of a `maestro-cli` launch), clearing every
+   gateway no longer stops the listener: it stays up until the app quits. Letting only the request
+   in flight finish is not enough. The turn's next request then fails, which is what happened when
+   the proxy was switched off for all agents mid-turn. `stopTokenProxy()` stops it and cuts what it
+   carries, for tests. Nothing stops the proxy on app quit: agents are killed first and the process
+   exit releases the socket.
+6. **A wrong Host header is answered 421, never 403.** The check refuses a page that reaches
+   loopback through DNS rebinding. Claude Code reports any 403 as a failed sign-in, and Maestro
+   would then ask for a login that fixes nothing.
 
 All starts, stops and the port choice run on one `createKeyedWriteQueue()` chain, so a stop
 requested while a start is still binding waits for it.
@@ -3126,7 +3448,7 @@ flowchart TD
 	S --> F["findToolResultSpans(kind)<br/>tool results outside the protected regions"]
 	F --> T{"at least 1000 tokens?"}
 	T -->|no| KEEP["left as sent"]
-	T -->|yes| H["SHA-256 of the original"]
+	T -->|yes| H["cache key: SHA-256 of the original<br/>(verdictKey() in early mode)"]
 	H --> C{"verdict in the cache?"}
 	C -->|yes| USE["use it: same bytes as every earlier turn"]
 	C -->|no| HEUR["heuristics<br/>JSON, or logs then long lines"]
@@ -3163,12 +3485,12 @@ takes about 6 ms on the same text), because a string is skipped with `indexOf`.
 | OpenAI Chat Completions | A `tool` role message's content                                            |
 | OpenAI Responses        | The `output` of a `function_call_output` or `custom_tool_call_output` item |
 
-#### What is never touched
+#### Protected regions in Compress mode
 
 1. **Anything that is not a tool result.** The system prompt, the tool definitions and every user
    and assistant message are walked around, not read.
-2. **The most recent user message, and tool results the model has not answered yet.** The model
-   reads every tool result in full once. In an Anthropic request fresh tool results ARE the last
+2. **The most recent user message, and tool results after the last assistant/model item.** These
+   are structural protections, not evidence of actual provider exposure. In an Anthropic request fresh tool results ARE the last
    `user` message, so that message goes out whole. In the OpenAI formats a tool result is not a
    user message, so the same rule is applied by position: a `tool` message after the last
    `assistant` message, and a Responses output after the last model item (`role: assistant`,
@@ -3216,10 +3538,13 @@ Token counts are `estimateTokenCount()` (characters / 4) everywhere, including t
 A compressed block is the shortened text, a newline, and one line:
 
 ```
-[maestro-compressed sha256=<hash of the original> original_tokens=<n>]
+[maestro-compressed sha256=<cache key> original_tokens=<n>]
 ```
 
-`formatCompressionMarker()` writes it and `parseCompressionMarker()` reads it.
+`formatCompressionMarker()` writes it and `parseCompressionMarker()` reads it. The `sha256=` value
+names the cache entry that holds the original. In `compress` it is the SHA-256 of the original
+text; in `compress-early` it is `verdictKey(text, 'complete')`, which is not the hash of the
+content (rule 6), except for a launch that carries the retrieve tool, where it is the plain SHA-256.
 
 The cache is content-addressed, under `userData/proxy-cache/`:
 
@@ -3239,12 +3564,40 @@ Rules:
 2. **The verdict is stored BEFORE the replacement is used.** When the cache cannot be read or
    written (disk full, permissions) the block is sent as it was and `stats.storeFailures` counts
    it. A compression that is not recorded cannot be reproduced or audited.
-3. **One block is decided once at a time.** A process-wide `createKeyedWriteQueue()` keyed by hash
-   makes a second request that carries the same new block wait and read the first one's verdict.
+3. **One block is decided once at a time.** `cache.withEntry(hash, fn)`, over a process-wide
+   `createKeyedWriteQueue()` keyed by hash, makes a second request that carries the same new block
+   wait and read the first one's verdict. A prune removes each entry under the same queue and asks
+   again there whether it was used since the scan, so it never deletes an entry (and the original
+   its marker points to) while a request is resolving it.
 4. **A record that cannot be read is absent.** Bad JSON, another record version, another hash, or
    a missing replacement file is logged and decided again.
-5. **Nothing prunes the directory.** An entry that vanished mid conversation would be decided
-   again, which for a model-written block can mean different bytes.
+5. **Pruning is by last use.** An entry that vanished mid conversation would be decided again,
+   which for a model-written block (or after an update changed a compressor) can mean different
+   bytes: the provider's cached prefix breaks and the model sees another version of an earlier
+   result. That risk lasts only while the conversation is live, and a provider keeps a cached
+   prefix for an hour at most. So every use stamps the record's mtime (at most every 6 hours, with
+   the process's own record of the use in between; that record is bounded to the 16384 most
+   recently used hashes, and a hash it forgets has its last use written to the record first), and
+   `cache.prune()` removes text files with no record that are over a day old, then entries unused for
+   30 days (`DEFAULT_PRUNE_IDLE_MS`), then the least recently used while the directory is over
+   512 MB (`DEFAULT_PRUNE_MAX_BYTES`). Nothing used within a day (`MIN_PRUNE_IDLE_MS`) is removed,
+   by any prune. The record is deleted before its texts, so a crash leaves orphan texts, never a
+   record whose text is gone. Orphans go first, so the size pass does not count bytes that are about
+   to be freed. The service prunes a
+   minute after the listener starts and daily while it listens; `maestro-cli models proxy cache`
+   reads the size and `models proxy cache prune [--older-than 7d]` prunes now
+   (`local_models_proxy_cache`). Before this rule the directory was never pruned, which kept raw
+   tool output, secrets included, on disk forever.
+6. **Each profile has its own key.** `compress` decides with the `full` heuristic profile and keys a
+   verdict by the plain SHA-256 of the text. `compress-early` decides with the `complete` profile
+   (no array sampling, no long-line cuts, no Git message or search record sampling, no model tier)
+   and keys it by `verdictKey(text, 'complete')`, the SHA-256 of a profile prefix plus the text. The
+   marker carries that key, so `models proxy block` finds either. Without separate keys the shared
+   cache would hand a sampled `compress` verdict to an early request, where the model never read
+   the original. So early mode never drops content, unless the launch carries the retrieve tool:
+   a request from such a launch is decided with the `full` profile under the plain SHA-256, the
+   key `compress` uses, because that model can ask for what was left out
+   ([Retrieval](#retrieval-the-model-asks-for-an-original)).
 
 `createCompressionCache()` keeps the newest 1024 verdicts in memory, so a request does not read the
 disk for each block. `readOriginal(hash)` is the read for an audit view; `isContentHash()` is its
@@ -3306,6 +3659,219 @@ Limits of this phase:
   request for up to 60 seconds, once per block.
 - Parallel tool results in a Responses request that the client interleaves with their calls
   (`call A, output A, call B, output B`) are read as answered up to the last call.
+
+### Retrieval: the model asks for an original
+
+`compress-early` is the only proxy mode that shortens a tool result before the provider writes it
+to its cache, so no full copy of a result it shortens is written first. Whether that lowers a bill
+depends on provider caching, retrieval and session history (one dated measurement is under
+"Measured afterwards"). A model in early mode never reads the
+original, so without a way to ask for it early mode may use only reductions that leave nothing
+out (the `complete` profile, cache rule 6). Retrieval gives the model that way: a tool the agent
+itself calls, `retrieve_compressed_original`, that returns the original lines of a compressed
+block by its hash. A launch that carries the tool is then decided with the `full` profile again.
+
+```mermaid
+sequenceDiagram
+	participant M as Model (provider)
+	participant A as Agent CLI
+	participant P as Token proxy
+	participant B as maestro-cli mcp serve
+	participant D as Desktop (bridge handler)
+	A->>P: request, launch binding in base URL
+	P->>P: compressRequestBody(): full profile,<br/>marker [maestro-compressed sha256=H original_tokens=N]
+	P->>M: shortened request
+	M->>A: tool call retrieve_compressed_original { hash: H, start_line, end_line }
+	A->>B: MCP tools/call
+	B->>D: plugins_call_tool + run-token proof
+	D->>D: readTokenProxyBlock(H, range)
+	D->>B: header line + exact original lines
+	B->>A: tool result
+	A->>P: next request carries the retrieve result
+	P->>P: isRetrieveToolResult() veto: result left as sent
+	P->>M: request, retrieve result uncompressed
+```
+
+The nine decisions, with their reasons:
+
+1. **Transport: the per-launch MCP bridge.** The tool rides `maestro-cli mcp serve`
+   (`src/cli/commands/mcp.ts`, `src/cli/services/mcp-bridge.ts`), injected per agent by
+   `src/shared/plugins/mcp-agent-config.ts` (`MCP_CONFIG_BY_AGENT`: Claude Code through
+   `--mcp-config`, Codex through `-c mcp_servers.*`, both verified against the real binaries)
+   from `src/main/ipc/handlers/process/handle-spawn.ts`. Reason: the bridge already exists, is
+   scoped to one launch, and edits no global config. A model that has an MCP tool calls it like
+   any other tool, with no change to the request the client sends.
+2. **Tool: `retrieve_compressed_original`, input `{ hash, start_line?, end_line? }`.** It answers
+   through `readTokenProxyBlock(hash, range)` in `proxy/service.ts`: lines 1 to 200 by default,
+   the existing limits (`TOKEN_PROXY_ORIGINAL_RANGE_MAX_LINES`, 1000 lines;
+   `TOKEN_PROXY_ORIGINAL_RANGE_MAX_BYTES`, 256 KiB), a first line that says which lines came back
+   and whether more exist, then the exact text. An unknown hash or a missing original is a tool
+   error that says so. Lookup is by exact hash only, with no search and no listing. The tool
+   passes `{ caller: 'mcpRetrieveTool' }` to that read, so the in-memory recovery counters
+   (`getTokenProxyRecoveryObservations()`) count its reads apart from every other read, whose
+   actor is unknown. A served response is not proof that the model read it. Reason: the
+   same read the audit view and `models proxy block` use, so there is one implementation of the
+   range rules; an exact hash discloses only a block the model was already shown a marker for.
+3. **A core tool, not a plugin tool.** It works with the Plugins Encore Feature off. The bridge
+   was injected only when plugins are on and at least one plugin tool exists; the condition
+   becomes that, OR the agent has retrieval on. With retrieval alone, `tools/list` answers that
+   one tool. Reason: retrieval belongs to the token proxy, which is core, and a user who never
+   turned plugins on must still be able to use it.
+4. **Setting: `tokenProxyRetrieval`, a per-agent boolean** beside `tokenProxyMode` on the agent
+   record (`src/shared/types.ts`, `src/renderer/types/index.ts`). Default off. It has effect when
+   the mode is `compress` or `compress-early`. Reason: it changes what the model can call and
+   what it reads, so it is the user's decision, per agent, like the mode itself.
+5. **What it changes in compression.** In early mode, a request from a launch that carries the
+   tool is decided with the `full` profile under `verdictKey(text, 'full')` (the plain SHA-256,
+   shared with `compress` mode). A request from a launch without it keeps the `complete` profile
+   and its own key, exactly as before. Reason: the profile follows what THIS launch can do, so a
+   lossy block is never sent to a model that cannot retrieve it, whatever an earlier launch of
+   the same conversation had. Two keys also mean the two kinds of launch never share a verdict.
+6. **The launch says it has the tool, through the host-issued launch binding.**
+   `registerTokenProxyRecoveryLaunch()` and `recoveryFor` in `proxy/service.ts`, `launchBinding`
+   on `TokenProxyTarget`, and `LocalRecoveryCapability` in `proxy/compress.ts` already carry a
+   capability per launch. A second capability kind says "this launch was given the MCP retrieve
+   tool". It is never inferred from the request body, the agent id, or the stored setting alone.
+   Reason: the setting can change after a launch, and a request body can be shaped by anything
+   that reaches the port; only the spawn that injected the bridge knows the tool is there.
+7. **The model learns from the tool.** The tool's description and the MCP server's
+   `instructions` (in the `initialize` result) say that a tool result ending in
+   `[maestro-compressed sha256=<hash> original_tokens=<n>]` was shortened, and that this tool
+   returns its original lines for that hash. The marker text does not change. Reason: a stored
+   verdict's bytes, and so every cached prefix that holds them, stay the same; the instructions
+   reach the model only in launches that have the tool.
+8. **No loop.** A result of this tool is never compressed. The recovery veto in
+   `proxy/compress.ts` (`isOriginalRecovery()`, which recognized the shell recovery command)
+   extends to a tool result linked to a tool call whose name is the retrieve tool under any client
+   prefix (the bridge's server is `maestro`, so Claude Code names it
+   `mcp__maestro__retrieve_compressed_original`). Reason: a
+   retrieved original compressed again would give the model the same shortened text it asked to
+   see past, and it would ask again.
+9. **The shell-command recovery hint stays unemitted.** Tasks 03.4b3b and 03.4b3c of the
+   token optimization playbook are superseded. Reason: the hint depended on proof of how the
+   actual provider launch runs shell commands, which was never complete
+   (`docs/research/token-optimization-progress.md`, 03.4b3b), and a tool the model calls by name
+   needs no such proof.
+
+**How a launch gets the tool (`handle-spawn.ts`).** The desktop spawn decides before it builds the
+launch plan, because the binding has to be in the base URL the plan hands the process:
+
+1. The bridge is reachable: the provider's MCP strategy is verified and the agent is local (no
+   SSH). Claude through `maestro-p` is reachable too (see "The interactive Claude path and Codex"
+   below).
+2. The gateway agent is the agent the bridge's run proof names (`baseSessionId`). An Auto Run
+   task (`{id}-batch-{ts}`) or a History synopsis (`{id}-synopsis-{ts}`) spawns under another id,
+   gets no bridge, and stays on `complete`.
+3. No model source takes the gateway's place, and `agentHasTokenProxyRetrieval()` is true (the
+   switch on, the proxy compressing for this local agent).
+4. `ensureTokenProxyForGateway()` has the proxy up, then `registerTokenProxyRecoveryLaunch()`
+   with `{ kind: 'mcp-retrieve-tool' }` returns the bound URL, which goes into the plan. The
+   proxy refusing to bind (256 live launches) leaves the plain URL and no tool.
+5. If the plan does not hand the process that URL (a user base-URL variable wins), or the bridge
+   is not injected, the binding is released at once. Otherwise the bridge is injected (with
+   plugins on or off), and the binding is released with the run proofs: on exit, on a refusal
+   after it was issued, and on a failed spawn.
+
+The proxy's `recoveryFor` returns the retrieve capability only while the stored switch is still on,
+because the bridge refuses the next call once it is off: a switch turned off mid-launch drops that
+launch back to `complete` on the next request. The tool itself is offered by the bridge from the
+stored setting at `tools/list` time; the binding is what lets compression be lossy.
+
+**The interactive Claude path and Codex, checked against the real binaries (2026-11-11).**
+Claude Code 2.1.322, Codex CLI 0.167.1, darwin-arm64, no model call.
+
+- **Claude through `maestro-p`.** The bridge was skipped for this path because an old ordering
+  prepended `--mcp-config` ahead of the `maestro-p` script path, where Node would read it as its
+  own flag. The ordering changed: `handle-spawn.ts` merges the bridge flags into the agent args
+  first, and `applyLocalInteractiveSpawnDecision()` (through `applyClaudeSpawnDecision()`) then
+  builds `[maestro-p script, ...interactiveModeArgs, ...args]`, so the script path stays first.
+  `maestro-p` lists `--mcp-config` as a variadic pass-through flag (`src/maestro-p/args.ts`); the
+  inline JSON value does not look like a flag, so it is taken whole and forwarded. The skip is
+  removed, so an interactive launch gets the bridge, its binding, and the `full` profile like a
+  `--print` launch. Three checks:
+  1. The real built `dist/cli/maestro-p.js`, given the desktop's exact line (`--mcp-config
+<json>` with a path that holds a space and a `--tab` argument inside the JSON, then
+     `--print --verbose --output-format stream-json --dangerously-skip-permissions -- <prompt>`)
+     and a stub `MAESTRO_CLAUDE_BIN` that records its argv, handed claude
+     `--mcp-config <the same JSON, byte for byte> --dangerously-skip-permissions --session-id
+<uuid>`. The prompt went to the TUI, not to the argv.
+  2. The real `claude` TUI in a PTY, started with `--mcp-config <bridge JSON>
+--strict-mcp-config`, answered `/mcp` (a local command, no model call) with the server
+     `maestro`, `connected`. It showed `no tools`, which is correct: the bridge was started by
+     hand with no run proof, and a caller with no valid proof is offered no core tool.
+     (`claude mcp list` cannot be used for this check: it does not read `--mcp-config`.)
+  3. `src/__tests__/maestro-p/args.test.ts` parses the output of `buildMcpInjection()` and
+     `mergeMcpInjectionArgs()` for Claude and expects it forwarded intact;
+     `process.test.ts` expects an interactive retrieval launch to bind, keep the script path
+     first, and carry `--mcp-config` after it.
+
+  Side effect: plugin MCP tools now reach a TUI Claude launch as well, which was the same gap.
+
+- **Codex.** `codex mcp list` and `codex mcp get maestro`, run with the spawn's own overrides
+  (`-c mcp_servers.maestro.command=...`, `.args=[...]`, `.env={ ELECTRON_RUN_AS_NODE = "1" }`),
+  list the injected server `maestro`: enabled, stdio, the bridge command and arguments. Codex
+  0.167.1 does not start a server for `mcp list`, so the TOOL listing was not seen there; with a
+  run proof only the app can issue, it is covered by the bridge tests of R02.3 and is unproven in
+  a real Codex launch.
+
+**A real model uses it (2026-11-11, one sample).** The opt-in case "retrieval" of
+`token-proxy-real-e2e.test.ts`: Claude Code 2.1.322 `--print` on Haiku (`claude-haiku-5-5`),
+darwin-arm64, through the product's proxy service in `compress-early`, a launch bound as
+`handle-spawn.ts` binds it, and the built `maestro-cli mcp serve` dialing a loopback stand-in for
+the app's WebSocket that answers with the app's own `plugins_list_tools` / `plugins_call_tool`
+handlers (Plugins off). Turn one runs `cat items.json`, a JSON array of 60 objects (about 6 KB);
+turn two asks for the word of item 30. The prompts never name the tool: no nudge was needed.
+
+- The proxy sampled the array on the request that first carried it (items 1-10 and 56-60 kept,
+  `[maestro: 45 of 60 items omitted]`), and the model said the file held 60 items, of which it saw 15.
+- In turn two the model called `ToolSearch` first (Claude Code defers MCP tools, so the schema
+  is loaded on demand), then `mcp__maestro__retrieve_compressed_original` with the marker's
+  hash, and answered `marigold`, the right word. One call; the bridge listed tools
+  four times and was called once.
+- The tool's answer went to the provider as it came back (header line, then the exact text,
+  no marker), and the proxy counted one retrieval veto for it.
+- The same two turns with retrieval off got no MCP server and no lossy block: early mode kept
+  the array whole for that launch (decision 5), and the model read the answer from it.
+
+| Session       | Messages requests | Cache writes | Cache reads | Prompt cost units |
+| ------------- | ----------------: | -----------: | ----------: | ----------------: |
+| Retrieval on  |                 5 |       31,474 |      68,136 |            46,168 |
+| Retrieval off |                 3 |       10,380 |      49,653 |            17,948 |
+
+Prompt cost units are uncached input plus 1.25 per cache write and 0.1 per cache read. Read the
+cost row with care. Most of the difference is the first request of turn two (19,365 tokens
+written, none read): the test takes Bash away for that turn (`--disallowedTools Bash`, because a
+resumed session keeps turn one's grant and the question is whether the model asks the tool),
+which changes the tool list and so the cached prefix. The rest is the retrieval itself: the
+`ToolSearch` request, the call, the original written back to the cache (3,296 tokens), and the
+tool's definition and instructions (about 160 tokens on the first request). A 6 KB block is too
+small to save more than it costs to fetch back; the case shows that retrieval works, not what it
+saves. What it saves comes from large blocks that are shortened and never asked for.
+
+An earlier attempt of the same run found a harness gap, not a product gap: `maestro-cli` parses
+no command when `VITEST` is set, and Claude Code passes its environment to the MCP servers it
+starts, so the bridge exited silently and Claude reported it `failed`. `providerCliEnv()` now
+drops `VITEST*`. In that attempt the model, with only Bash, ran `cat` again, got the same sampled
+text, and said it could not tell: it did not guess.
+
+**Spawns that stay on `complete`.** Cue (`buildSpawnSpec()` in `cue-spawn-builder.ts`), Group Chat
+participants and cross-agent consults (`applyAgentGatewayToSpawn()`), and `maestro-cli send` inject
+no MCP bridge, so their requests carry no binding and early mode keeps every line for them. That is
+on purpose: binding a launch the model cannot retrieve from would send it blocks it cannot read
+back. Giving them the tool means injecting the bridge on those paths first, which is separate work.
+
+**Rejected: a tool spliced into the request by the proxy and answered inside the stream.** The
+proxy would add the tool definition to each request, watch the response for a call to it, answer
+it itself, and send a second upstream request inside the one client request. It was rejected
+because:
+
+- It rewrites a live response stream: thinking-block signatures, content block indexes, and
+  stop reasons would all have to be forged or re-numbered, and a signature cannot be forged.
+- It sends a second upstream request inside one client request, which the client never sees
+  and cannot count, retry, or cancel.
+- It changes what a subscription login's client sends: tools the client did not define reach the
+  provider under the user's account.
+- It breaks the proxy's rule that a response is never touched.
 
 ### Real run: 2026-10-11, darwin-arm64
 
@@ -3438,14 +4004,18 @@ Gateway table, `--proxy-mode compress-early`). The server passes `{ early: true 
 `compressRequestBody`, which lifts exactly the two rules that cause the double write: a tool result
 the model has not answered yet, and the block carrying the `cache_control` breakpoint, are both
 shortened (the breakpoint itself is left where the client put it). Everything else holds: only tool
-results, only over the threshold, the same bytes for the same content. `proxy_requests.mode` records
+results, only over the threshold, the same bytes for the same content. Since 2026-11-11 early mode
+never drops content, unless the launch carries the retrieve tool: without the tool it uses the
+`complete` heuristic profile under its own cache key (cache rule 6), because a model that never
+read the original cannot recover what a sample or a cut left out. A launch that carries the tool
+gets the `full` profile ([Retrieval](#retrieval-the-model-asks-for-an-original)). The measurement below predates that change; on its log (folded repeats) the output is the
+same. `proxy_requests.mode` records
 an early request as `compress`, since that column says whether the body was shortened; the agent's
 mode is read from its record.
 
-Why `compress` was not simply retimed instead: shortening a block later costs more, not less.
-Changing bytes early in a cached prefix makes the provider re-write everything after them, so the
-request right after a result is fresh (when only a short tail follows it) is already the cheapest
-moment `compress` has.
+Why retain separate timing modes: changing bytes can invalidate a provider's cached prefix, and
+later changes can affect a longer prefix. The cost depends on provider behavior and request
+history; neither timing mode is universally cheaper.
 
 **Measured afterwards** (`token-proxy-real-e2e.test.ts`, opt-in, Claude Code 2.1.296 on `haiku`,
 the real server and compressor on a loopback port, no app). One session per mode, the same four
@@ -3469,11 +4039,12 @@ requests and ran the same commands. Each cell is cache write / cache read, in th
 Prompt cost units are write x 1.25 + read x 0.1 + uncached input, Anthropic's published cache
 multipliers, in units of one uncached input token. Output is left out.
 
-- `compress-early` was the cheapest of the three in a four-turn session, and its context ended
-  about 5000 tokens smaller than passthrough's. Nothing was written twice.
+- `compress-early` had the lowest recorded prompt cost of the three in this four-turn sample,
+  and its context ended about 5000 tokens smaller than passthrough's. These aggregate counts do
+  not identify which exact blocks the provider cached.
 - `compress` cost 36% more than passthrough here (2% to 8% in the earlier run, whose log folded
-  further). Requests 3 and 5 show why: each rewrites about 12700 and 7300 tokens of cache when a
-  result is shortened for the first time.
+  further). Requests 3 and 5 reported cache writes of about 12700 and 7300 tokens. This sample
+  does not establish the cost of a different session history.
 - A result of 8835 tokens went out as 7376 in early mode, 17% shorter. The proxy's own estimate
   for that block (1458 tokens saved, at 4 characters per token) matched the provider's count
   (1459). On this log the removed text is ordinary words; on the earlier log (paths, digits) the
@@ -3559,7 +4130,7 @@ crossover in total cost.
 agent's gateway (`applyAgentGatewayToSpawn()`), so an agent in `compress` mode is shortened there
 too and its requests are counted under it.
 
-**Still direct:** jobs that hold no agent id. Tab naming on the Utility Agent path and
+**Still direct:** jobs that hold no agent id. Tab naming on a provider slot and
 `groomContext()` (context grooming, Director's Notes, AI command on the agent path) build their own
 environment and are not given the id of a Left Bar agent, and the Group Chat moderator is nobody's
 agent. Someone who runs a gateway as a REQUIRED route (a company proxy that holds the key) should
@@ -3794,8 +4365,12 @@ CUDA and ROCm zips expand past the zip reader's default bomb cap, so those asset
   row (the count resets after 60 s up); the next crash leaves it `failed`, with a red toast and a
   Sentry message. stdout and stderr go to `userData/logs/model-server.log` through
   `openCappedLogFile` (5 MiB, one `.1` file).
-- **Lifecycle.** It never starts itself. `stopModelServerNow()` runs on app quit, killing the whole
-  process tree.
+- **Lifecycle.** It starts only because the user chose it. `stopModelServerNow()` runs on app quit,
+  killing the whole process tree. `startOnLaunch` in `model-server.json` records the user's choice:
+  a successful `startModelServer()` sets it and `stopModelServer()` clears it (an engine install's
+  own stop and restart pass `{ remember: false }`, and `ensureModelServerFor()` never touches it).
+  At app start `resumeModelServerAtLaunch()` starts the server when it is set, and a failure there
+  is logged and shown in `lastError`, never thrown.
 
 ### The server as a source
 
@@ -3959,7 +4534,7 @@ and its own `CLAUDE_CONFIG_DIR`. Codex on the Responses route as a provider of i
 `CODEX_HOME`. The output budget matters: Claude Code holds back its maximum output (32,000 tokens
 by default) from the window before deciding to compact. At 40,960 that leaves about 9K, under its
 own system prompt in most tokenizers, so it compacted on every turn and gave up ("Autocompact is
-thrashing"). That first pass failed Gemma 4 12B on the recipe, not the model. Phase 06 (Run on)
+thrashing"). That first pass failed Gemma 4 12B on the recipe, not the model. Phase 06 (model source)
 needs the same budget.
 
 ### Result: 2026-10-12, darwin-arm64 (Apple M5 Max, 128 GB), engine `b11559` Metal, Claude Code 2.1.296, Codex 0.162.1
@@ -3997,16 +4572,16 @@ Claude Code retries for about 3 minutes and Codex reports "high demand". Two sys
 Anthropic `system` field are merged and work (probed directly). These models may well drive a
 harness once the request is reshaped: fold a later system message into the first, or into the
 user turn, either in a per-model chat template the server passes with `--chat-template-file` or in
-the token proxy. That is a change to what Maestro serves, so it is left to Phase 06 (Run on), and
+the token proxy. That is a change to what Maestro serves, so it is left to Phase 06 (model source), and
 they keep no `agent` role until a run passes.
 
 **Not measured:** a second machine, or a smaller memory budget. Every result here is from the
 128 GB Mac. Gemma 4 E4B (5.2 GB) and gpt-oss 20B (11.3 GB) are the qualified models a 16 GB
 machine could hold.
 
-## Run on, end to end
+## Model source, end to end
 
-**Run on** keeps an agent's harness and swaps the model behind it: the agent record carries
+**Model source** keeps an agent's harness and swaps the model behind it: the agent record carries
 `runOn` (Provider, or a source and a model), `resolveRunOnLaunch()` in
 `src/shared/local-models/run-on.ts` turns it into variables and arguments for that harness, and
 `prepareLaunchRunOn()` in `src/main/local-models/run-on.ts` makes sure the source can serve the
@@ -4078,7 +4653,7 @@ The first run failed on two harnesses, and both failures were real:
   with `PWD` unset it boots in its real one. The test now drops `PWD` from its own environment
   (`providerCliEnv`). **Maestro's launches do not set `PWD`**, so a Maestro process that has one
   (`maestro-cli` run from a shell, or a dev build started from a terminal) starts an OpenCode
-  agent in the caller's directory. That is not a Run on fault and is not fixed here; the fix is
+  agent in the caller's directory. That is not a model source fault and is not fixed here; the fix is
   for the launch to set `PWD` to the directory it spawns in.
 
 **Not measured:** a source other than the Maestro model server, an SSH remote, a turn that uses a
@@ -4090,7 +4665,7 @@ have.
 ## Cross-platform coverage
 
 Every on-device result in this document is from one machine: darwin-arm64, an Apple M5 Max.
-**Nothing in the model server, the fit rule, Run on or tier routing has run on Windows or Linux
+**Nothing in the model server, the fit rule, model sources or tier routing has run on Windows or Linux
 hardware.** The 2026-10-13 review read each of those code paths for what differs there and pinned
 each difference with a unit test that stands the platform's values in (`process.platform`, a
 Windows path, an exit status, Electron's `safeStorage` and GPU info as that platform reports
@@ -4119,11 +4694,11 @@ prints `obscured (this system has no OS key store)`.
 
 ### What the review changed
 
-| Id  | Finding                                                                                                                                                                                                                                                                                                                                                                                           | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| F1  | On Windows an agent is started through a shell, PowerShell by default. Codex's Run on arguments held double quotes and spaces (`{name="Maestro", base_url="..."}`). Windows PowerShell hands a program such an argument with the quotes dropped and split at the spaces. Measured on macOS with Codex CLI 0.162.1: given the arguments in that split form, Codex exits with "unexpected argument" | The recipe writes TOML literal strings and no spaces: `{name='Maestro',base_url='...',env_key='MAESTRO_RUN_ON_KEY',wire_api='responses'}` and `model_provider='maestro'`. A single quote in the address is written `%27`. Measured on the same run: Codex reached `/v1/responses` at the given address with the given key. `windowsSpawnShell.test.ts` pins what cmd.exe and PowerShell are handed, and `run-on.test.ts` refuses a double quote or a space in any recipe argument |
-| F2  | The Run on Test (`testAgentRunOn()`) started the harness directly. On Windows a harness that npm installed is a `.cmd` shim, which Node refuses to spawn without a shell ("spawn EINVAL")                                                                                                                                                                                                         | The local test turn takes the step a tab spawn takes, `planSpawnShell()`. Off Windows it changes nothing                                                                                                                                                                                                                                                                                                                                                                          |
-| F3  | Linux gives Electron a GPU's PCI ids and no description, so Maestro names the device by its vendor (`NVIDIA GPU 0x2882`). That name never matched the engine's description of the same card, and the hardware line listed the card twice                                                                                                                                                          | `resolveHardwareProfile()` treats a vendor-only name as the same device when the engine's description is that vendor's product                                                                                                                                                                                                                                                                                                                                                    |
+| Id  | Finding                                                                                                                                                                                                                                                                                                                                                                                                 | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | On Windows an agent is started through a shell, PowerShell by default. Codex's model source arguments held double quotes and spaces (`{name="Maestro", base_url="..."}`). Windows PowerShell hands a program such an argument with the quotes dropped and split at the spaces. Measured on macOS with Codex CLI 0.162.1: given the arguments in that split form, Codex exits with "unexpected argument" | The recipe writes TOML literal strings and no spaces: `{name='Maestro',base_url='...',env_key='MAESTRO_RUN_ON_KEY',wire_api='responses'}` and `model_provider='maestro'`. A single quote in the address is written `%27`. Measured on the same run: Codex reached `/v1/responses` at the given address with the given key. `windowsSpawnShell.test.ts` pins what cmd.exe and PowerShell are handed, and `run-on.test.ts` refuses a double quote or a space in any recipe argument |
+| F2  | The model source Test (`testAgentRunOn()`) started the harness directly. On Windows a harness that npm installed is a `.cmd` shim, which Node refuses to spawn without a shell ("spawn EINVAL")                                                                                                                                                                                                         | The local test turn takes the step a tab spawn takes, `planSpawnShell()`. Off Windows it changes nothing                                                                                                                                                                                                                                                                                                                                                                          |
+| F3  | Linux gives Electron a GPU's PCI ids and no description, so Maestro names the device by its vendor (`NVIDIA GPU 0x2882`). That name never matched the engine's description of the same card, and the hardware line listed the card twice                                                                                                                                                                | `resolveHardwareProfile()` treats a vendor-only name as the same device when the engine's description is that vendor's product                                                                                                                                                                                                                                                                                                                                                    |
 
 ### What is still open
 
@@ -4141,7 +4716,7 @@ prints `obscured (this system has no OS key store)`.
 - **R3. A profile path outside ASCII on Windows.** See Known limits under Model server.
 - **R4. The PowerShell behavior behind F1 was not reproduced on Windows.** What was measured is
   that Codex refuses the split form and accepts the new one. Claude Code, OpenCode and Copilot CLI
-  take their Run on settings from variables, so they have no argument to mangle.
+  take their model source settings from variables, so they have no argument to mangle.
 - **R5. `os.totalmem()` inside a memory limit.** In a container or a systemd slice with a memory
   limit, Linux reports the host's RAM, so a fit verdict can be too generous there.
 - **R6. A model path with `;` or `#` in it.** It is refused by name on every platform. On Windows
@@ -4236,21 +4811,21 @@ One engine picker and its Test button), and the worktree's own `maestro-cli` bui
 `MAESTRO_USER_DATA` set to the profile for the `open` verbs and for `create-agent`. Values were read
 from the DOM by `data-testid`, from the session store, and from the CLI's read verbs.
 
-| #   | Check                                          | Result                                                                                                                                                                                                                                                                                                             |
-| --- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1   | Settings opens on Models, five inner tabs      | PASS. `open settings --tab models` opened on Library. Tabs: Library, Sources, System One, System Two, Gateway                                                                                                                                                                                                      |
-| 1   | The System One and System Two split            | PASS. System One draws 9 tasks, System Two draws 6, and each list is the `system` field of `LOCAL_MODEL_TASKS` in order. On a new profile `tab-naming`, `tab-summary` and `ai-command` read Utility Agent; the other three System Two tasks read Off                                                               |
-| 2   | Install the server engine                      | PASS. The card's Install button fetched the default build (11.5 MB). The card then read "Metal build of llama-server b11559, 51.6 MB on disk. Runs on: Metal (Apple M5 Max)"                                                                                                                                       |
-| 2   | Install the smallest catalog text model        | PASS. Qwen3 1.7B Instruct (Q4_K_M), 1.0 GB, with the 39.4 MB in-process engine the same button fetches. The row went Not installed, Downloading (with speed and time left), Installed. The summary read On disk `1.0 GB`, Installed `1`                                                                            |
-| 2   | Start the server from the card, healthy        | PASS. State Running at `http://127.0.0.1:50266`, key "Stored sealed by the system key store". `GET /health` answered 200 `{"status":"ok"}`. `GET /v1/models` with no key answered 401. `models server status` agreed and listed the model under Serves                                                             |
-| 3   | An agent with Run on set to the Maestro server | PASS. `create-agent --run-on maestro-server:qwen3-1.7b-instruct-q4km` stored the target with a context of 40,960 tokens. Edit Agent > Models showed the model as the Run on choice, with "Not tested as an agent. Turns may fail or loop."                                                                         |
-| 3   | One turn, and the pills name the target        | PASS. "Reply with the single word: pong", typed in the composer, came back as `pong`. The reply carries one pill, `turn-run-on-pill`: "Qwen3 1.7B Instruct (Q4_K_M) · Maestro", and no model or effort pill. The harness ran as `claude --print --model qwen3-1.7b-instruct-q4km` with `ANTHROPIC_API_KEY` cleared |
-| 4   | The dashboard Models tab shows that turn       | PASS. `open usage-dashboard --tab models`: 1 request, 24.4K tokens in, 98 out, 100% on this machine. Sources lists the Maestro model server (Model server, This machine) with the model, 1 turn, p50 12.5 s. `stats models` printed the same numbers, with Local Coder under "Agents (Run on turns)"               |
-| 5   | The System One Test button answers             | PASS. A key resolved from `~/.config/typesafe/api_key`, with no key stored in Maestro. With Jev chosen in the card, Test read "Jev (TypeSafe cloud) answered yes (P(yes) 0.97) in 184 ms on jev-1.13.0."                                                                                                           |
-| 5   | A new agent's system prompt carries System One | PASS. An agent made after the engine was chosen got a `## System One` section (2,268 characters) in `--append-system-prompt`, read from the process arguments during a turn. Engine line: "Jev (TypeSafe cloud), calibrated". No `{{...}}` variable was left in it                                                 |
-| 6   | Edit Agent: the Peers tab lists peers          | PASS. `open agent-settings --agent <id> --tab peers` opened the form on Peers (the first run of this verb against a live app). Rows: Peers in my group (disabled, "This agent is not in a group"), Worktree family, Beta with R and W lit and its note, Gamma with R lit                                           |
-| 6   | The Delegation Graph opens                     | PASS. `open delegation-graph`: 5 agents, 2 edges. Local Coder to Beta is a solid arrow marked C D, Local Coder to Gamma a dashed arrow marked C. The two agents with no peers are drawn dashed with "No peers"                                                                                                     |
-| -   | Shutdown                                       | PASS. The instance was ended with `kill` on the process that held the CDP port. Both `llama-server` processes (the router and the model's own) and Vite ended with it. Nothing was left on any port                                                                                                                |
+| #   | Check                                                | Result                                                                                                                                                                                                                                                                                                             |
+| --- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | Settings opens on Models, five inner tabs            | PASS. `open settings --tab models` opened on Library. Tabs: Library, Sources, System One, System Two, Gateway                                                                                                                                                                                                      |
+| 1   | The System One and System Two split                  | PASS. System One draws 9 tasks, System Two draws 6, and each list is the `system` field of `LOCAL_MODEL_TASKS` in order. On a new profile `tab-naming`, `tab-summary` and `ai-command` read Utility Agent; the other three System Two tasks read Off                                                               |
+| 2   | Install the server engine                            | PASS. The card's Install button fetched the default build (11.5 MB). The card then read "Metal build of llama-server b11559, 51.6 MB on disk. Runs on: Metal (Apple M5 Max)"                                                                                                                                       |
+| 2   | Install the smallest catalog text model              | PASS. Qwen3 1.7B Instruct (Q4_K_M), 1.0 GB, with the 39.4 MB in-process engine the same button fetches. The row went Not installed, Downloading (with speed and time left), Installed. The summary read On disk `1.0 GB`, Installed `1`                                                                            |
+| 2   | Start the server from the card, healthy              | PASS. State Running at `http://127.0.0.1:50266`, key "Stored sealed by the system key store". `GET /health` answered 200 `{"status":"ok"}`. `GET /v1/models` with no key answered 401. `models server status` agreed and listed the model under Serves                                                             |
+| 3   | An agent with its model source on the Maestro server | PASS. `create-agent --model-source maestro-server:qwen3-1.7b-instruct-q4km` stored the target with a context of 40,960 tokens. Edit Agent > Models showed the model as the model source choice, with "Not tested as an agent. Turns may fail or loop."                                                             |
+| 3   | One turn, and the pills name the target              | PASS. "Reply with the single word: pong", typed in the composer, came back as `pong`. The reply carries one pill, `turn-run-on-pill`: "Qwen3 1.7B Instruct (Q4_K_M) · Maestro", and no model or effort pill. The harness ran as `claude --print --model qwen3-1.7b-instruct-q4km` with `ANTHROPIC_API_KEY` cleared |
+| 4   | The dashboard Models tab shows that turn             | PASS. `open usage-dashboard --tab models`: 1 request, 24.4K tokens in, 98 out, 100% on this machine. Sources lists the Maestro model server (Model server, This machine) with the model, 1 turn, p50 12.5 s. `stats models` printed the same numbers, with Local Coder under "Agents (model source turns)"         |
+| 5   | The System One Test button answers                   | PASS. A key resolved from `~/.config/typesafe/api_key`, with no key stored in Maestro. With Jev chosen in the card, Test read "Jev (TypeSafe cloud) answered yes (P(yes) 0.97) in 184 ms on jev-1.13.0."                                                                                                           |
+| 5   | A new agent's system prompt carries System One       | PASS. An agent made after the engine was chosen got a `## System One` section (2,268 characters) in `--append-system-prompt`, read from the process arguments during a turn. Engine line: "Jev (TypeSafe cloud), calibrated". No `{{...}}` variable was left in it                                                 |
+| 6   | Edit Agent: the Peers tab lists peers                | PASS. `open agent-settings --agent <id> --tab peers` opened the form on Peers (the first run of this verb against a live app). Rows: Peers in my group (disabled, "This agent is not in a group"), Worktree family, Beta with R and W lit and its note, Gamma with R lit                                           |
+| 6   | The Delegation Graph opens                           | PASS. `open delegation-graph`: 5 agents, 2 edges. Local Coder to Beta is a solid arrow marked C D, Local Coder to Gamma a dashed arrow marked C. The two agents with no peers are drawn dashed with "No peers"                                                                                                     |
+| -   | Shutdown                                             | PASS. The instance was ended with `kill` on the process that held the CDP port. Both `llama-server` processes (the router and the model's own) and Vite ended with it. Nothing was left on any port                                                                                                                |
 
 **The turn, measured.** The model loaded on the first request. The server's own timing: 24,369
 prompt tokens in 6.0 s (4,056 tokens per second), 98 output tokens at 96 per second. The whole turn
@@ -4260,9 +4835,9 @@ took 12.5 s, the load included. The harness prompt took 59% of the 40,960 tokens
 
 | Id  | Finding                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Whose                                                                 |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| F1  | A turn on a local model shows a dollar cost. The agent header read `$0.12` after the one turn, and `maestro-cli send --json` reported `totalCostUsd: 0.122` for a turn on the same model. The figure is the harness's own `total_cost_usd`, priced from its table for a model it does not know. The model server charges nothing. Cost enters Maestro in several places (the stream parser, the exit handler, the usage listener, the session readers that price a transcript), so the fix is a design choice (zero, or "unknown" for a cloud source) and not one line | This branch (Run on)                                                  |
-| F2  | A Run on turn sent with `maestro-cli send` is not in the Models tab. Three such turns ran on the model server and answered; the tab still showed 1 turn. The stats row of an interactive turn is written by the renderer's exit listener, and a turn the CLI starts itself writes none. Not checked: whether `rc` leaves every `send` turn out of the dashboard                                                                                                                                                                                                        | Open                                                                  |
-| F3  | The tab counts agent turns, not what the server did. The synopsis turn that followed the first turn (a resume at low effort, with the same Run on environment) ran on the model server too and is in no count                                                                                                                                                                                                                                                                                                                                                          | This branch, as designed ("1 turn"); recorded so it is not a surprise |
+| F1  | A turn on a local model shows a dollar cost. The agent header read `$0.12` after the one turn, and `maestro-cli send --json` reported `totalCostUsd: 0.122` for a turn on the same model. The figure is the harness's own `total_cost_usd`, priced from its table for a model it does not know. The model server charges nothing. Cost enters Maestro in several places (the stream parser, the exit handler, the usage listener, the session readers that price a transcript), so the fix is a design choice (zero, or "unknown" for a cloud source) and not one line | This branch (model source)                                            |
+| F2  | A model source turn sent with `maestro-cli send` is not in the Models tab. Three such turns ran on the model server and answered; the tab still showed 1 turn. The stats row of an interactive turn is written by the renderer's exit listener, and a turn the CLI starts itself writes none. Not checked: whether `rc` leaves every `send` turn out of the dashboard                                                                                                                                                                                                  | Open                                                                  |
+| F3  | The tab counts agent turns, not what the server did. The synopsis turn that followed the first turn (a resume at low effort, with the same model source environment) ran on the model server too and is in no count                                                                                                                                                                                                                                                                                                                                                    | This branch, as designed ("1 turn"); recorded so it is not a surprise |
 | F4  | One request with no key reached the model server at about the moment the first turn ended and its synopsis turn started. The server refused it with 401. Its sender was not found. It is not the smoke test's own `/v1/models` probe, which is an earlier line of the server log                                                                                                                                                                                                                                                                                       | Open                                                                  |
 | F5  | In a dev build the System One section tells the agent to run `node "/Applications/Maestro.app/Contents/Resources/maestro-cli.js" s1`: the installed release, which can be older than the build that wrote the prompt and can lack `s1`. Not checked in a packaged build, where the path is the app's own                                                                                                                                                                                                                                                               | Dev builds only, as far as this run shows                             |
 | F6  | The composer toolbar draws its pills on top of each other when the composer is narrow and the window is not. At a 1600 px window with a 470 px Left Bar and a 575 px Right Bar the composer was 473 px wide: the effort pill covered History and part of Full Access. The left group is `flex-1 min-w-0` and shrinks under its own content. `origin/rc` has the same classes, and this branch did not change them                                                                                                                                                      | `rc`                                                                  |
@@ -4271,12 +4846,12 @@ took 12.5 s, the load included. The harness prompt took 59% of the 40,960 tokens
 
 **Not run.**
 
-- Run on with Codex or OpenCode. Only Claude Code was used.
+- A model source with Codex or OpenCode. Only Claude Code was used.
 - A turn that calls a tool, and a model that passed the agent qualification. Qwen3 1.7B is the
   smallest text model, not an agent-grade one, and the turn asked for one word.
-- The New Agent dialog. The agent was made with `create-agent --run-on`, the same writer, and the
+- The New Agent dialog. The agent was made with `create-agent --model-source`, the same writer, and the
   stored target was then read in Edit Agent.
-- The Run on Test button, a tier target, the token proxy, the Auto model, and any System One verb
+- The model source Test button, a tier target, the token proxy, the Auto model, and any System One verb
   asked by an agent. The ledger held no decision after the Test button: the test is not a decision.
 - The server's Stop button, a key rotation, the Network bind mode, and a second loaded model.
 - Anything on Windows or Linux.
@@ -4291,3 +4866,90 @@ and the capture script were deleted after the run.
 - [[model-manager]] - download, verification, and disk rules, and voice's capability gate.
 - [[packaging-notes]] - why each runtime is fetched rather than bundled.
 - [[system-overview]] - where the voice consumer plugs these models in.
+
+## Explicit transcription language and clip consumers
+
+`localModelAssignments.dictation` may carry a `language` beside its local `modelId`.
+Old records without one retain English. The CLI spelling preserves it as
+`local:<modelId>?language=de`; the task's existing settings writer/parser is the persistence
+authority. A saved unsupported language stays visible as unavailable, never silently replaced.
+Catalog `speechToText.languages` describes the explicit languages this build implements;
+it does not claim automatic language detection or measured accuracy.
+
+`resolveLocalClipTranscriber` in `dictation.ts` captures a local-only assignment before
+asynchronous readiness checks. Plugin file clips and the A Cappella `dictation-local`
+recognizer share it and the existing `SpeechToTextPool`. A live recognizer holds its snapshot
+for that session; each file clip captures a new one. Neither entry downloads models or falls
+back to an endpoint. Decoder language/signal options belong to a single queued decode,
+never mutable state on the shared engine. Pool release and media close drain in-flight work.
+
+Whisper multilingual uses the pinned checkpoint's tokenizer control IDs and a prompt for
+transcription in the selected language, never the translation token. Opening a mismatched
+tokenizer is refused before graph loading. Generation applies the pinned `suppress_tokens` on
+all steps and `begin_suppress_tokens` only on the first token after the entire prefix. The
+English-only checkpoint keeps its existing token rules and numbering.
+
+### Multilingual Base qualification and limits (2026-10-18)
+
+The `whisper-base` entry is qualified for **explicit de/en transcription**, not auto language
+selection, translation or unrestricted accuracy. It uses the existing CPU ONNX pool, encoder,
+merged-q4 decoder and byte tokenizer; neither clips nor live recognition create a second engine.
+Model, runtime, language and task remain explicit user choices. Removing its pending marker does
+not download files, select an assignment, enable voice or grant plugin permissions.
+
+Evidence at checkpoint `onnx-community/whisper-base@1846881b6b3a3024392c1eea3ad983695bc23925`
+and ONNX Runtime 1.30.0: real graphs ran on independently referenced public de/en samples.
+Four natural German clips had 3/24 aggregate word errors (one short clip 2/3); the synthetic
+German sentence had 11/23, and the English sentence 0/29. These are small-corpus measurements,
+not a required accuracy threshold. The short failed German clip does not preserve the reference noun and verb literally;
+semantic reliability is not established, so users must review output, especially short phrases
+and unfamiliar terms. Perfect
+recognition is not a prerequisite for explicit language support, and these results do not
+establish accuracy across speakers, dialects, noise or long recordings.
+
+A scratch full-prefix decoder, recomputing without the production KV cache on the **same** ONNX
+graphs and features, produces identical tokens/text on all six samples. The installed independent
+Hugging Face tokenizer agrees. Applying the pinned suppression lists also leaves these samples
+unchanged: the missing filters were a real contract defect, but did not cause these measured
+word errors. The remaining errors are limitations of this checkpoint/frontend/greedy pipeline;
+this comparison does not isolate weight quantization from the frontend or prove parity with
+another complete Whisper implementation. No second model variant was downloaded.
+
+The actual clip broker and shared pool were exercised with de/en files and cooperative native
+abort/drain. They do not hard-preempt ONNX, and fatal native crashes and hard deadlines remain
+unqualified. Isolated source qualification is distinct from final packaged-byte/installation
+verification. Evidence and pins live in the task's `.maestro/acappella-relay-20261017/` receipts;
+raw transcripts are not committed.
+
+Weights derive from OpenAI Whisper's [MIT license](https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/LICENSE)
+(SHA-256 `b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d`). The
+[pinned exporter README](https://huggingface.co/onnx-community/whisper-base/blob/1846881b6b3a3024392c1eea3ad983695bc23925/README.md)
+identifies `openai/whisper-base` as its base and declares no separate export license; the catalog
+attributes upstream weights and does not invent an exporter license. The original generation configuration
+behind the formatted decoder test fixture has SHA-256
+`61070cf8de25b1e9256e8e102ded49d8d24a8369ed36ef84fdf21549e68125a0`;
+fixture JSON values are identical while formatting differs.
+
+### Optional multilingual Small (2026-10-20)
+
+`whisper-small` is an optional catalog choice using the same `WhisperEngine`, pool and
+local Dictation snapshot as Base. Its pinned exporter revision is
+`onnx-community/whisper-small@36050c46d777d46dc4b5f43f6d90574fc38f8732`:
+FP32 encoder, merged-q4 decoder and the multilingual tokenizer, 588,455,663 bytes total.
+The factory explicitly supplies 12 decoder layers, 12 heads and 64 dimensions per head;
+Base and Base.en retain their existing geometry and token rules. Small uses explicit
+German or English transcription and the same multilingual suppression rules as Base.
+It is absent from default voice model sets; catalog availability changes no assignment.
+
+Completed comparative qualification reproduced nine Small transcripts through the existing
+engine. Four independently referenced natural German clips (24 words) had Base 3 errors
+and Small 1; synthetic English had 0/29 for both. This small sample provides no general
+accuracy guarantee. Original user audio remains unscored. The same-code graph comparison
+measured median Base 6.01 s versus Small 17.56 s. A fresh Small engine run measured 6.05 s,
+but had no fresh paired Base run; it does not establish a new relative speed claim.
+
+Factory regressions cover all cache layers, transcription tokens, suppression, repetition,
+audio-proportional token budget and cooperative cancellation of cached work. Pool, Dictation
+snapshot and owned media-close tests cover both Base and Small. No beam search, cloud
+fallback, new speech plugin or default activation is introduced. Qualification assets are
+reused only from task-local staging, never assigned or copied into the live profile.

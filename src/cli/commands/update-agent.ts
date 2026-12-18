@@ -1,5 +1,4 @@
 import type { TranslationReport } from '../../shared/maestro-lib/translation/types';
-import { formatTranslationRecordCounts } from '../../shared/maestro-lib/translation/context-window';
 // Update agent command - mutate fields on an existing agent in the Maestro
 // desktop app (group assignment, working directory, and SSH execution config).
 //
@@ -7,10 +6,10 @@ import { formatTranslationRecordCounts } from '../../shared/maestro-lib/translat
 // `--group none` (or `--group ""`) to ungroup. `--cwd <path>` resolves to an
 // absolute path and routes through the `update_session_cwd` WS message.
 //
-// `--peer`, `--peer-note`, `--remove-peer`, `--group-peers` and `--worktree-peers`
-// are the Peers tab: they ride in the `update_session_config` patch as
+// `--peer`, `--peer-note`, `--remove-peer`, `--group-peers`, `--worktree-peers`
+// and `--all-peers` are the Peers tab: they ride in the `update_session_config` patch as
 // `peerAgentEdits` (a patch on the explicit rows, merged by the app onto the
-// rows it holds) and the two derived grants. See `services/peer-flags.ts`.
+// rows it holds) and the derived grants. See `services/peer-flags.ts`.
 //
 // The editable setting flags and the SSH flags are read by
 // `services/agent-setting-flags.ts`, which `update-group-settings` shares.
@@ -20,8 +19,14 @@ import { formatTranslationRecordCounts } from '../../shared/maestro-lib/translat
 // onto the agent's existing `sessionSshRemoteConfig` and flushes it to disk.
 // Use `--ssh-remote none` to revert the agent to local execution. All of these
 // (like `--cwd`) are refused by the renderer while the agent process is alive.
+//
+// A `peer:agent` target (Federation) edits the agent on the peer's host instead,
+// through the shared `runPeerAgentAction()` (`update-agent`, one `agents.update`
+// call) the desktop's peer mirror also uses. The settings flags map onto the
+// host's `AgentPatch`; the flags that name this machine's state (`--group`, the
+// SSH flags, `--maestro-p-path`) or a local conversion are refused before the
+// peer is dialed.
 
-import * as path from 'path';
 import { withMaestroClient } from '../services/maestro-client';
 import { resolveAgentId, resolveGroupId, getSessionById } from '../services/storage';
 import { ExitCode, exitWith } from '../exit-codes';
@@ -34,7 +39,7 @@ import {
 	runOnGatewayEditProblem,
 	type RunOnSourceTarget,
 } from '../../shared/local-models/run-on';
-import { readRunOnFlags } from '../services/run-on';
+import { readRunOnFlags, reportedRunOnFlagContext } from '../services/run-on';
 import {
 	formatBackgroundRequestsSpec,
 	parseBackgroundRequestsEdit,
@@ -46,11 +51,20 @@ import {
 	TIER_LEVELS,
 	type TierTarget,
 } from '../../shared/modelTiers';
-import { readHarnessTierDefaults, readLocalModelEndpoints } from '../services/storage';
+import { readHarnessTierDefaults, readLocalModelEndpoints } from '../services/local-model-settings';
 import { AUTO_MODEL, isAutoModel } from '../../shared/autoModel';
 import { autoModelProblem } from '../../shared/autoTurn';
 import { SYSTEM_ONE_AGENT_SWITCH_DESCRIPTIONS } from '../../shared/local-models/system-one-agent';
-import { applyPeerAgentEdits, peerAccessLabel, type PeerAgentEdits } from '../../shared/peerAgents';
+import {
+	TOKEN_PROXY_RETRIEVAL_DESCRIPTIONS,
+	TOKEN_PROXY_RETRIEVAL_NEEDS_COMPRESSION,
+} from '../../shared/local-models/token-proxy';
+import {
+	applyPeerAgentEdits,
+	PEER_GRANT_FIELDS,
+	peerAccessLabel,
+	type PeerAgentEdits,
+} from '../../shared/peerAgents';
 import type { AdditionalDirectory, PeerAccess } from '../../shared/types';
 import type { EnvParkEdits } from '../../shared/agentConfigExtras';
 import { hasPeerFlags, readPeerFlags, type PeerFlagOptions } from '../services/peer-flags';
@@ -62,8 +76,28 @@ import {
 	type SshFlagOptions,
 } from '../services/agent-setting-flags';
 import { failCommand, failFromError } from '../services/session-command';
+import { resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
+import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
+import { resolveHarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
+import { sshRecordOf } from '../../shared/maestro-lib/agents/rules';
 import { errorFrameMessage } from '../services/session-command';
-import { resolveCliPath } from '../utils/parse';
+import { printTranslationReport } from '../services/translation-report';
+import {
+	PeerResolveError,
+	hostCallError,
+	peerAgentRef,
+	peerErrorCode,
+	routeAgentTarget,
+	withPeerAgent,
+	type PeerTarget,
+} from '../services/peer-resolver';
+import {
+	runPeerAgentAction,
+	type PeerAgentActionResult,
+} from '../../shared/maestro-lib/client/peer-actions';
+import type { AgentPatch, AgentPatchField } from '../../shared/maestro-lib/client/types';
+import { isAbsolutePath } from '../../shared/formatters';
+import { codexCyberAccessLabel } from '../../shared/codexCyberAccess';
 
 // Provider types a user can switch an agent to. Mirrors create-agent's set
 // (the internal `terminal` type is not user-selectable).
@@ -74,12 +108,14 @@ const VALID_PROVIDER_TYPES: Set<string> = new Set(AGENT_IDS.filter((id) => id !=
 // see buildConfigPatch.
 interface UpdateAgentOptions extends PeerFlagOptions, AgentSettingFlagOptions, SshFlagOptions {
 	group?: string;
+	/** Edit Agent's Control Mode (`current` or `native`); update-agent only. */
+	controlMode?: string;
 	cwd?: string;
 	provider?: string;
 	convert?: boolean;
 	force?: boolean;
-	runOn?: string;
-	runOnContext?: string;
+	modelSource?: string;
+	modelSourceContext?: string;
 	dryRun?: boolean;
 	acceptTranslationLimitations?: boolean;
 	migration?: 'plan' | 'apply' | 'status' | 'recover' | 'rollback';
@@ -100,21 +136,360 @@ function describePeerAgentEdits(edits: PeerAgentEdits): string[] {
 	];
 }
 
+/**
+ * The flags a host agent cannot take, with why, in the order they are reported. Groups belong
+ * to each machine's own Left Bar, an agent on a host runs there (so it has no SSH remote of its
+ * own), the maestro-p path is a path on this machine, and converting memory and history is a
+ * local operation the host does not offer over Federation.
+ */
+function peerRefusals(options: UpdateAgentOptions): string[] {
+	const refused: string[] = [];
+	if (options.group !== undefined) refused.push('--group (groups belong to each machine)');
+	if (options.sshRemote !== undefined) refused.push('--ssh-remote (the agent runs on its host)');
+	if (options.sshCwd !== undefined) refused.push('--ssh-cwd (the agent runs on its host)');
+	if (options.syncHistoryToRemote !== undefined) {
+		refused.push('--sync-history-to-remote (the agent runs on its host)');
+	}
+	if (options.maestroPPath !== undefined) {
+		refused.push('--maestro-p-path (a path on this machine)');
+	}
+	if (options.kind !== undefined) {
+		refused.push('--kind (Studio Left Bar presentation belongs to each machine)');
+	}
+	if (options.archive || options.unarchive) {
+		refused.push('--archive / --unarchive (Studio thread archiving belongs to each machine)');
+	}
+	if (options.cyberAccessProgram !== undefined) {
+		refused.push('--cyber-access-program (a host does not take the Codex program over Federation)');
+	}
+	const conversion: Array<[boolean, string]> = [
+		[options.convert === true, '--convert'],
+		[options.force === true, '--force'],
+		[options.dryRun === true, '--dry-run'],
+		[options.acceptTranslationLimitations === true, '--accept-translation-limitations'],
+		[options.migration !== undefined, '--migration'],
+		[options.migrationPlan !== undefined, '--migration-plan'],
+		[(options.translationResource?.length ?? 0) > 0, '--translation-resource'],
+	];
+	for (const [present, flag] of conversion) {
+		if (present) {
+			refused.push(
+				`${flag} (conversion is not offered for a peer agent; switch with --provider alone)`
+			);
+		}
+	}
+	return refused;
+}
+
+/**
+ * The shared setting flags' patch plus the flag only `update-agent` takes:
+ * `--control-mode`. Sent as given; the app and a host both store `current` as
+ * an unset field, as Edit Agent does.
+ */
+function buildUpdateConfigPatch(options: UpdateAgentOptions): Record<string, unknown> | undefined {
+	const patch = buildConfigPatch(options);
+	if (options.controlMode === undefined) return patch;
+	return { ...patch, harnessControlMode: parseControlMode(options.controlMode) };
+}
+
+/** The host's `AgentPatch` field for each key `buildConfigPatch()` writes. */
+const CONFIG_TO_AGENT_PATCH: Record<string, AgentPatchField> = {
+	nudgeMessage: 'nudgeMessage',
+	newSessionMessage: 'newSessionMessage',
+	customPath: 'customPath',
+	customArgs: 'customArgs',
+	customModel: 'model',
+	customEffort: 'effort',
+	customEnvVars: 'env',
+	customContextWindow: 'contextWindow',
+	enableMaestroP: 'enableMaestroP',
+	maestroPMode: 'maestroPMode',
+	codexTransport: 'codexTransport',
+	harnessControlMode: 'harnessControlMode',
+	bookmarked: 'bookmarked',
+};
+
+/**
+ * The local config patch as the host's `AgentPatch`. `contextWindowSource` is left out: the host
+ * marks a window it is given as user-edited, and clears the mark with the window.
+ */
+function toAgentPatch(
+	config: Record<string, unknown> | undefined,
+	cwd: string | undefined,
+	provider: string | undefined
+): AgentPatch {
+	const patch: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(config ?? {})) {
+		const field = CONFIG_TO_AGENT_PATCH[key];
+		if (field) patch[field] = value;
+	}
+	if (cwd !== undefined) patch.cwd = cwd;
+	if (provider !== undefined) patch.provider = provider;
+	return patch as AgentPatch;
+}
+
+/**
+ * `update-agent peer:agent`: change the agent's settings on the peer's host. Everything that can
+ * be checked here is checked before the peer is dialed; the provider-specific flags are checked
+ * against the host's record of the agent.
+ */
+async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions): Promise<void> {
+	const ref = `${target.peer}:${target.agent}`;
+	const refused = peerRefusals(options);
+	if (refused.length > 0) {
+		failCommand(`Cannot use ${refused.join(', ')} with the peer agent ${ref}.`, options.json);
+	}
+
+	let configPatch: Record<string, unknown> | undefined;
+	try {
+		configPatch = buildUpdateConfigPatch(options);
+	} catch (error) {
+		failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+
+	let cwd: string | undefined;
+	if (options.cwd !== undefined) {
+		cwd = options.cwd.trim();
+		// The path is on the host, so nothing on this machine can resolve a relative one or `~`.
+		if (!isAbsolutePath(cwd)) {
+			failCommand(
+				`--cwd for the peer agent ${ref} is a directory on the host: pass an absolute path, not "${options.cwd}".`,
+				options.json
+			);
+		}
+	}
+
+	let provider: string | undefined;
+	if (options.provider !== undefined) {
+		const requested = options.provider.trim().toLowerCase();
+		if (!VALID_PROVIDER_TYPES.has(requested))
+			failCommand(
+				`Invalid provider "${options.provider}". Must be one of: ${[...VALID_PROVIDER_TYPES].join(', ')}`,
+				options.json
+			);
+		provider = requested;
+	}
+
+	if (configPatch === undefined && cwd === undefined && provider === undefined) {
+		failCommand(
+			'Specify at least one field to update (e.g. --cwd, --nudge, --model, --effort, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
+			options.json
+		);
+	}
+	if (provider !== undefined && (configPatch !== undefined || cwd !== undefined)) {
+		failCommand(
+			'A provider switch must be a separate operation from settings or directory edits.',
+			options.json
+		);
+	}
+
+	const patch = toAgentPatch(configPatch, cwd, provider);
+	let done: { peer: string; agentId: string; applied: AgentPatchField[]; notices: string[] };
+	try {
+		done = await withPeerAgent(target, async ({ agent, client, peer }) => {
+			const wrongProvider = (flag: string, label: string) =>
+				new PeerResolveError(
+					'host-failed',
+					`${flag} only applies to ${label} agents; ${peerAgentRef(peer, agent.id)} is a ${agent.toolType} agent.`,
+					ExitCode.GeneralError,
+					peer
+				);
+			if (options.tokenSource !== undefined && agent.toolType !== 'claude-code') {
+				throw wrongProvider('--token-source', 'Claude Code');
+			}
+			if (options.codexTransport !== undefined && agent.toolType !== 'codex') {
+				throw wrongProvider('--codex-transport', 'Codex');
+			}
+			const controlModeRefused =
+				options.controlMode !== undefined
+					? controlModeRefusal(agent.toolType, peerAgentRef(peer, agent.id))
+					: undefined;
+			if (controlModeRefused) {
+				throw new PeerResolveError('host-failed', controlModeRefused, ExitCode.GeneralError, peer);
+			}
+			const ran = await runPeerAgentAction(client, agent, { kind: 'update-agent', patch });
+			if (!ran.ok) throw hostCallError(peer, ran.error);
+			const result = ran.value as Extract<PeerAgentActionResult, { kind: 'update-agent' }>;
+			// The host saves native over SSH without a notice, so it is worked out here from the
+			// host's record of the agent. SSH cannot change on this path (refused above).
+			const notices = result.notices ?? [];
+			const nativeOverSsh =
+				configPatch?.harnessControlMode === 'native' &&
+				sshRecordOf(agent.sessionSshRemoteConfig)?.enabled === true &&
+				!notices.includes(NATIVE_OVER_SSH_NOTICE);
+			return {
+				peer,
+				agentId: agent.id,
+				applied: result.applied,
+				notices: nativeOverSsh ? [...notices, NATIVE_OVER_SSH_NOTICE] : notices,
+			};
+		});
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		const peerError = error instanceof PeerResolveError ? error : undefined;
+		if (options.json) {
+			console.log(
+				JSON.stringify({
+					success: false,
+					error: message,
+					...(peerError ? { code: peerErrorCode(peerError.code), peer: peerError.peer } : {}),
+				})
+			);
+		} else {
+			console.error(formatError(message));
+		}
+		return exitWith(peerError?.exitCode ?? ExitCode.GeneralError);
+	}
+
+	const { contextWindowSource: _derived, ...config } = configPatch ?? {};
+	const hasConfig = Object.keys(config).length > 0;
+	if (options.json) {
+		console.log(
+			JSON.stringify({
+				success: true,
+				agentId: done.agentId,
+				peer: done.peer,
+				...(cwd !== undefined ? { cwd } : {}),
+				...(provider !== undefined ? { provider } : {}),
+				...(hasConfig ? { config } : {}),
+				applied: done.applied,
+				notices: done.notices,
+			})
+		);
+		return;
+	}
+	console.log(formatSuccess(`Updated agent ${peerAgentRef(done.peer, done.agentId)}`));
+	if (provider !== undefined) console.log(`  Provider: ${provider}`);
+	if (cwd !== undefined) console.log(`  CWD: ${cwd}`);
+	if (hasConfig) printConfigLines(config);
+	for (const notice of done.notices) console.log(`  ${notice}`);
+}
+
+/** The editable config keys, one line each, with friendly labels; `null` means "cleared". */
+function printConfigLines(config: Record<string, unknown>): void {
+	// Friendly labels for the editable config keys; `null` means "cleared".
+	const labels: Record<string, string> = {
+		nudgeMessage: 'Nudge message',
+		peerDescription: 'Peer description',
+		newSessionMessage: 'New session message',
+		customPath: 'Binary path',
+		customArgs: 'Custom args',
+		customEnvVars: 'Env vars',
+		gatewayUrl: 'Gateway URL',
+		tokenProxyMode: 'Token proxy mode',
+		tokenProxyRetrieval: 'Retrieval',
+		runOn: 'Model source',
+		tierTargets: 'Tiers',
+		backgroundRequests: 'Background requests',
+		systemOneOptOut: 'System One',
+		groupPeerAccess: 'Peers in my group',
+		worktreePeerAccess: 'Worktree family peers',
+		allPeerAccess: 'All agents as peers',
+		leadPeerAccess: 'Group leads as peers',
+		subLeadPeerAccess: 'Sub-group leads as peers',
+		customModel: 'Model',
+		customEffort: 'Effort',
+		cyberAccessProgram: 'Cyber access program',
+		customContextWindow: 'Context window',
+		enableMaestroP: 'Claude token source',
+		maestroPMode: 'Token mode',
+		maestroPPath: 'maestro-p path',
+		codexTransport: 'Codex transport',
+		archived: 'Archived',
+		retryOnAvailabilityErrors: 'Retry on availability errors',
+		retryOnTokenExhaustion: 'Retry on token exhaustion',
+		codexAutoResetOnExhaustion: 'Codex auto reset',
+		additionalDirectories: 'Additional directories',
+		harnessControlMode: 'Control mode',
+	};
+	for (const [key, value] of Object.entries(config)) {
+		// Derived marker, not something the caller typed - it is implied by
+		// `--context-window` and printing it just adds noise (finding AD1).
+		if (key === 'contextWindowSource') continue;
+		const label = labels[key] ?? key;
+		// A cleared transport is not "unset", it is the default transport.
+		if (key === 'codexTransport') {
+			console.log(`  ${label}: ${value ?? 'exec'}`);
+		} else if (key === 'runOn') {
+			// A cleared target is not "unset", it is the provider's own model.
+			const target = value as RunOnSourceTarget | null;
+			console.log(
+				`  ${label}: ${
+					target
+						? `${formatRunOnSpec(target)} (context ${target.contextTokens} tokens)`
+						: RUN_ON_PROVIDER_SPEC
+				}`
+			);
+		} else if (key === 'tierTargets') {
+			// One line per tier named, in the spelling `--tier` takes.
+			const tiers = value as Record<string, TierTarget | null>;
+			for (const tier of TIER_LEVELS) {
+				if (tier in tiers) console.log(`  Tier ${tier}: ${formatTierTargetSpec(tiers[tier])}`);
+			}
+		} else if (key === 'backgroundRequests') {
+			// Off is not "unset", it is every request going to the provider.
+			console.log(
+				`  ${label}: ${formatBackgroundRequestsSpec(value as BackgroundRequests | null)}`
+			);
+		} else if (key === 'tokenProxyRetrieval') {
+			// Off is not "cleared", it is the model without the retrieve tool.
+			const stored = value === true ? 'on' : 'off';
+			console.log(`  ${label}: ${stored}. ${TOKEN_PROXY_RETRIEVAL_DESCRIPTIONS[stored]}`);
+		} else if (key === 'systemOneOptOut') {
+			// On is not "cleared", it is the agent following the switch for all agents.
+			const stored = value === true ? 'off' : 'on';
+			console.log(`  ${label}: ${stored}. ${SYSTEM_ONE_AGENT_SWITCH_DESCRIPTIONS[stored]}`);
+		} else if (key === 'peerAgentEdits') {
+			for (const line of describePeerAgentEdits(value as PeerAgentEdits)) {
+				console.log(`  ${line}`);
+			}
+		} else if ((PEER_GRANT_FIELDS as readonly string[]).includes(key)) {
+			// Off is not "unset" for a grant, it is the checkbox switched off.
+			console.log(`  ${label}: ${value ? peerAccessLabel(value as PeerAccess) : 'off'}`);
+		} else if (key === 'envParkEdits') {
+			const edits = value as EnvParkEdits;
+			if (edits.park?.length) console.log(`  Env vars parked: ${edits.park.join(', ')}`);
+			if (edits.unpark?.length) console.log(`  Env vars switched on: ${edits.unpark.join(', ')}`);
+		} else if (key === 'additionalDirectories' && Array.isArray(value)) {
+			const dirs = value as AdditionalDirectory[];
+			console.log(
+				`  ${label}: ${dirs.map((dir) => `${dir.path} (${dir.write ? 'read and write' : 'read'})`).join(', ')}`
+			);
+		} else if (key === 'cyberAccessProgram') {
+			// A cleared program is not "unset", it is the Codex default.
+			console.log(`  ${label}: ${codexCyberAccessLabel(value as string | null)}`);
+		} else if (value === null) {
+			console.log(`  ${label}: (cleared)`);
+		} else if (key === 'customEnvVars' && value && typeof value === 'object') {
+			const pairs = Object.keys(value as Record<string, string>);
+			console.log(`  ${label}: ${pairs.length === 0 ? '(cleared)' : pairs.join(', ')}`);
+		} else {
+			console.log(`  ${label}: ${value}`);
+		}
+	}
+}
+
 export async function updateAgent(agentId: string, options: UpdateAgentOptions): Promise<void> {
+	// A `peer:agent` target is an agent on a Federation peer's host (a local agent whose name has
+	// a colon stays local).
+	const route = routeAgentTarget(agentId);
+	if (route.kind === 'peer') return updatePeerAgent(route.target, options);
+
 	const sshFlagsPresent = hasSshFlags(options);
 
 	// Build the editable config patch up front so a malformed flag fails before
 	// we touch the running app.
 	let configPatch: Record<string, unknown> | undefined;
 	try {
-		configPatch = buildConfigPatch(options);
+		configPatch = buildUpdateConfigPatch(options);
 	} catch (error) {
 		failFromError(error, options.json);
 	}
 
-	// `--run-on` / `--run-on-context` are read once the agent is: the target is
+	// `--model-source` / `--model-source-context` are read once the agent is: the target is
 	// checked against the agent's provider and builds on the target it has.
-	const runOnFlagsPresent = options.runOn !== undefined || options.runOnContext !== undefined;
+	const runOnFlagsPresent =
+		options.modelSource !== undefined || options.modelSourceContext !== undefined;
 
 	if (
 		options.group === undefined &&
@@ -127,7 +502,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		options.migration === undefined
 	) {
 		failCommand(
-			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --token-source, --codex-transport, --bookmark, --provider, --env, --env-park, --additional-dir, --retry-on-availability, --gateway-url, --proxy-mode, --run-on, --tier, --background-requests, --system-one, --peer, --group-peers). Run "maestro-cli update-agent --help" for the full list.',
+			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --cyber-access-program, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env, --env-park, --additional-dir, --retry-on-availability, --gateway-url, --proxy-mode, --proxy-retrieval, --model-source, --tier, --background-requests, --system-one, --peer, --group-peers). Run "maestro-cli update-agent --help" for the full list.',
 			options.json
 		);
 	}
@@ -144,7 +519,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	const session = getSessionById(sessionId);
 	const currentToolType = session?.toolType;
 
-	// `--peer`, `--peer-note`, `--remove-peer`, `--group-peers`, `--worktree-peers`:
+	// `--peer`, `--peer-note`, `--remove-peer`, `--group-peers`, `--worktree-peers`, `--all-peers`:
 	// the Peers tab. Agents are resolved here, so a name works where an id does,
 	// and the edit is applied to the rows this record holds, so a note on a peer
 	// with no row is refused before it reaches the app. The patch is sent as
@@ -201,8 +576,8 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		configPatch.gatewayUrl = edit.gatewayUrl;
 	}
 
-	// `--run-on provider|<source id>:<model>` and `--run-on-context <n>`: the
-	// Models tab's Run on picker and its context field. Read into the target the
+	// `--model-source provider|<source id>:<model>` and `--model-source-context <n>`: the
+	// Models tab's model source picker and its context field. Read into the target the
 	// picker would store, with the provider and the saved sources checked, so the
 	// CLI cannot store a target every launch would refuse. `provider` clears it
 	// (`null` on the wire). The app runs the same check before it writes.
@@ -210,6 +585,8 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		if (!session) {
 			failCommand(`Agent "${sessionId}" could not be read from the agent store.`, options.json);
 		}
+		// Validate the edit before asking a source for optional default metadata.
+		// Unknown sources, unsupported providers and conflicting flags must not probe.
 		const runOnEdit = readRunOnFlags(options, session);
 		if (runOnEdit.kind === 'refused') failCommand(runOnEdit.error, options.json);
 		if (runOnEdit.kind === 'set') {
@@ -249,7 +626,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 
 	// `--model auto`: the Auto choice of the Provider tab's model picker. It is
 	// stored as the word, and only for an agent Auto can act on, judged against
-	// the tiers and the Run on target this same call leaves it with. The picker
+	// the tiers and the model source this same call leaves it with. The picker
 	// does not offer an Auto that would change nothing; the CLI refuses it by
 	// name. The app runs the same check before it writes.
 	if (configPatch !== undefined && isAutoModel(configPatch.customModel)) {
@@ -289,7 +666,36 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		}
 	}
 
+	// `--proxy-retrieval on` needs the proxy to compress for the agent. A call
+	// that turns the proxy off or sets another gateway is refused here; the
+	// stored mode against the proxy's port is checked by the app.
+	if (
+		configPatch?.tokenProxyRetrieval === true &&
+		(configPatch.tokenProxyMode === 'off' || configPatch.gatewayUrl !== undefined)
+	) {
+		failCommand(`--proxy-retrieval: ${TOKEN_PROXY_RETRIEVAL_NEEDS_COMPRESSION}`, options.json);
+	}
+
 	// Provider translation is handled separately from settings edits.
+	// Guard: --control-mode only for a provider with native control, the ones
+	// Edit Agent shows Control Mode for.
+	if (options.controlMode !== undefined && currentToolType !== undefined) {
+		const refused = controlModeRefusal(currentToolType, `"${sessionId}"`);
+		if (refused) return failCommand(refused, options.json);
+	}
+	// Guard: Daybreak is a Codex flag. Clearing it (default) is harmless anywhere.
+	if (
+		options.cyberAccessProgram !== undefined &&
+		configPatch?.cyberAccessProgram !== null &&
+		currentToolType !== undefined &&
+		currentToolType !== 'codex'
+	) {
+		return failCommand(
+			`--cyber-access-program only applies to Codex agents; "${sessionId}" is a ${currentToolType} agent.`,
+			options.json
+		);
+	}
+
 	let providerType: string | undefined;
 	if (options.provider !== undefined) {
 		const requested = options.provider.trim().toLowerCase();
@@ -358,7 +764,35 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		}
 	}
 
-	const resolvedCwd = options.cwd !== undefined ? path.resolve(options.cwd) : undefined;
+	const resolvedCwd = options.cwd !== undefined ? resolveAgentCwdArg(options.cwd) : undefined;
+
+	if (runOnFlagsPresent && session) {
+		const reportedContext = await reportedRunOnFlagContext(options);
+		if (reportedContext !== undefined) {
+			const runOnEdit = readRunOnFlags(options, session, reportedContext);
+			if (runOnEdit.kind === 'refused') failCommand(runOnEdit.error, options.json);
+			if (runOnEdit.kind === 'set') {
+				configPatch = { ...configPatch, runOn: runOnEdit.target ?? null };
+			}
+		}
+	}
+
+	// Native control over SSH is saved, as Edit Agent saves it, and said: every
+	// turn over SSH would be refused at spawn. Both sides are read as they will
+	// be after this update, so turning SSH on for an agent already saved as
+	// native warns too. An update that changes neither stays quiet.
+	const runsOverSsh =
+		sshPatch !== undefined && 'enabled' in sshPatch
+			? sshPatch.enabled === true
+			: session?.sessionSshRemoteConfig?.enabled === true;
+	const modeAfter = configPatch?.harnessControlMode ?? session?.harnessControlMode;
+	const nativeAfter =
+		currentToolType === undefined
+			? modeAfter === 'native'
+			: resolveHarnessControlMode({ toolType: currentToolType, harnessControlMode: modeAfter }) ===
+				'native';
+	const changesModeOrSsh = configPatch?.harnessControlMode !== undefined || sshPatch !== undefined;
+	const notices = changesModeOrSsh && nativeAfter && runsOverSsh ? [NATIVE_OVER_SSH_NOTICE] : [];
 
 	const applied: {
 		group?: string | null;
@@ -512,29 +946,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 						`${bridgeError}. Provider translation requires a matching desktop build; no legacy provider switch was attempted.`
 					);
 				if (options.json) console.log(JSON.stringify({ ...report, agentId: sessionId }));
-				else {
-					if (report.plan) {
-						console.log(
-							`Provider migration: ${report.plan.source.provider} -> ${report.plan.destination.provider}; ${report.result?.state ?? report.plan.status}; ${report.plan.verification}`
-						);
-						console.log(
-							`  ${report.plan.tabs.length} conversations; ${report.plan.counts.records} records; ${report.plan.counts.artifacts} artifacts`
-						);
-						console.log(`  Translated now: ${report.plan.tabs.length}`);
-						for (const tab of report.plan.tabs)
-							console.log(`  ${tab.tabId}: ${formatTranslationRecordCounts(tab)}`);
-						console.log(`  Translated on next use: ${report.plan.deferredTabs?.length ?? 0}`);
-						for (const tab of report.plan.deferredTabs ?? []) console.log(`  ${tab.id}`);
-						for (const limitation of report.plan.limitations.filter((l) => l.severity !== 'info'))
-							console.log(`  [${limitation.severity}] ${limitation.code}: ${limitation.message}`);
-						const notes = report.plan.limitations.filter((l) => l.severity === 'info');
-						if (notes.length) {
-							console.log('Notes:');
-							for (const note of notes) console.log(`  ${note.code}: ${note.message}`);
-						}
-					}
-					if (report.error) console.error(formatError(report.error));
-				}
+				else printTranslationReport(report);
 				if (!report.success) exitWith(ExitCode.GeneralError);
 				return;
 			}
@@ -551,6 +963,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 				success: true,
 				agentId: sessionId,
 				...applied,
+				...(notices.length > 0 ? { notices } : {}),
 			})
 		);
 		return;
@@ -582,91 +995,6 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 			console.log(`  Share history to project dir: ${applied.ssh.shareHistoryToProjectDir}`);
 		}
 	}
-	if (applied.config !== undefined) {
-		// Friendly labels for the editable config keys; `null` means "cleared".
-		const labels: Record<string, string> = {
-			nudgeMessage: 'Nudge message',
-			newSessionMessage: 'New session message',
-			customPath: 'Binary path',
-			customArgs: 'Custom args',
-			customEnvVars: 'Env vars',
-			gatewayUrl: 'Gateway URL',
-			tokenProxyMode: 'Token proxy mode',
-			runOn: 'Run on',
-			tierTargets: 'Tiers',
-			backgroundRequests: 'Background requests',
-			systemOneOptOut: 'System One',
-			groupPeerAccess: 'Peers in my group',
-			worktreePeerAccess: 'Worktree family peers',
-			customModel: 'Model',
-			customEffort: 'Effort',
-			customContextWindow: 'Context window',
-			enableMaestroP: 'Claude token source',
-			maestroPMode: 'Token mode',
-			maestroPPath: 'maestro-p path',
-			codexTransport: 'Codex transport',
-			retryOnAvailabilityErrors: 'Retry on availability errors',
-			retryOnTokenExhaustion: 'Retry on token exhaustion',
-			codexAutoResetOnExhaustion: 'Codex auto reset',
-			additionalDirectories: 'Additional directories',
-		};
-		for (const [key, value] of Object.entries(applied.config)) {
-			// Derived marker, not something the caller typed - it is implied by
-			// `--context-window` and printing it just adds noise (finding AD1).
-			if (key === 'contextWindowSource') continue;
-			const label = labels[key] ?? key;
-			// A cleared transport is not "unset", it is the default transport.
-			if (key === 'codexTransport') {
-				console.log(`  ${label}: ${value ?? 'exec'}`);
-			} else if (key === 'runOn') {
-				// A cleared target is not "unset", it is the provider's own model.
-				const target = value as RunOnSourceTarget | null;
-				console.log(
-					`  ${label}: ${
-						target
-							? `${formatRunOnSpec(target)} (context ${target.contextTokens} tokens)`
-							: RUN_ON_PROVIDER_SPEC
-					}`
-				);
-			} else if (key === 'tierTargets') {
-				// One line per tier named, in the spelling `--tier` takes.
-				const tiers = value as Record<string, TierTarget | null>;
-				for (const tier of TIER_LEVELS) {
-					if (tier in tiers) console.log(`  Tier ${tier}: ${formatTierTargetSpec(tiers[tier])}`);
-				}
-			} else if (key === 'backgroundRequests') {
-				// Off is not "unset", it is every request going to the provider.
-				console.log(
-					`  ${label}: ${formatBackgroundRequestsSpec(value as BackgroundRequests | null)}`
-				);
-			} else if (key === 'systemOneOptOut') {
-				// On is not "cleared", it is the agent following the switch for all agents.
-				const stored = value === true ? 'off' : 'on';
-				console.log(`  ${label}: ${stored}. ${SYSTEM_ONE_AGENT_SWITCH_DESCRIPTIONS[stored]}`);
-			} else if (key === 'peerAgentEdits') {
-				for (const line of describePeerAgentEdits(value as PeerAgentEdits)) {
-					console.log(`  ${line}`);
-				}
-			} else if (key === 'groupPeerAccess' || key === 'worktreePeerAccess') {
-				// Off is not "unset" for a grant, it is the checkbox switched off.
-				console.log(`  ${label}: ${value ? peerAccessLabel(value as PeerAccess) : 'off'}`);
-			} else if (key === 'envParkEdits') {
-				const edits = value as EnvParkEdits;
-				if (edits.park?.length) console.log(`  Env vars parked: ${edits.park.join(', ')}`);
-				if (edits.unpark?.length) console.log(`  Env vars switched on: ${edits.unpark.join(', ')}`);
-			} else if (key === 'additionalDirectories' && Array.isArray(value)) {
-				const dirs = value as AdditionalDirectory[];
-				console.log(
-					`  ${label}: ${dirs.map((dir) => `${dir.path} (${dir.write ? 'read and write' : 'read'})`).join(', ')}`
-				);
-			} else if (value === null) {
-				console.log(`  ${label}: (cleared)`);
-			} else if (key === 'customEnvVars' && value && typeof value === 'object') {
-				const pairs = Object.keys(value as Record<string, string>);
-				console.log(`  ${label}: ${pairs.length === 0 ? '(cleared)' : pairs.join(', ')}`);
-			} else {
-				console.log(`  ${label}: ${value}`);
-			}
-		}
-	}
+	if (applied.config !== undefined) printConfigLines(applied.config);
+	for (const notice of notices) console.log(`  ${notice}`);
 }

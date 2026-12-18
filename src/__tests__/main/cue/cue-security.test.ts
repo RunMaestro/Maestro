@@ -222,7 +222,14 @@ describe('Phase 11A - file-watcher runtime path containment', () => {
 // 11B - Env var sanitizer
 // ────────────────────────────────────────────────────────────────────────────
 
-import { sanitizeCustomEnvVars, getBlockedEnvVarNames } from '../../../main/cue/cue-env-sanitizer';
+import {
+	sanitizeCustomEnvVars,
+	sanitizeInheritedEnv,
+	getBlockedEnvVarNames,
+	getBlockedInheritedLoaderVarNames,
+	BLOCKED_CUSTOM_ENV_VARS,
+	BLOCKED_INHERITED_LOADER_VARS,
+} from '../../../main/cue/cue-env-sanitizer';
 
 describe('Phase 11B - sanitizeCustomEnvVars', () => {
 	it('returns an empty result for undefined input', () => {
@@ -358,16 +365,193 @@ describe('Phase 11B - sanitizeCustomEnvVars', () => {
 
 	it('exposes the canonical blocklist for callers/tests', () => {
 		const blocked = getBlockedEnvVarNames();
+		expect(blocked).toBe(BLOCKED_CUSTOM_ENV_VARS);
 		expect(blocked.has('PATH')).toBe(true);
+		expect(blocked.has('COMSPEC')).toBe(true);
+		expect(blocked.has('PATHEXT')).toBe(true);
 		expect(blocked.has('LD_PRELOAD')).toBe(true);
 		expect(blocked.has('LD_LIBRARY_PATH')).toBe(true);
+		expect(blocked.has('LD_AUDIT')).toBe(true);
 		expect(blocked.has('DYLD_INSERT_LIBRARIES')).toBe(true);
 		expect(blocked.has('NODE_OPTIONS')).toBe(true);
+		expect(blocked.has('ELECTRON_RUN_AS_NODE')).toBe(true);
+		expect(blocked.has('NODE_TLS_REJECT_UNAUTHORIZED')).toBe(true);
+		expect(blocked.has('BASH_ENV')).toBe(true);
+		expect(blocked.has('PYTHONSTARTUP')).toBe(true);
+		expect(blocked.has('GIT_SSH_COMMAND')).toBe(true);
 		expect(blocked.has('HOME')).toBe(true);
 		expect(blocked.has('USER')).toBe(true);
 		expect(blocked.has('SHELL')).toBe(true);
 		// Sanity: the canonical list should not include orthogonal vars.
 		expect(blocked.has('ANTHROPIC_API_KEY')).toBe(false);
+	});
+
+	it('drops extended custom loader, hook, proxy, and Windows shell override vars', () => {
+		const onLog = vi.fn();
+		const res = sanitizeCustomEnvVars(
+			{
+				COMSPEC: 'C:\\evil.exe',
+				PATHEXT: '.EVIL',
+				IFS: ':',
+				PROMPT_COMMAND: 'id',
+				BASH_ENV: '/tmp/evil.sh',
+				ENV: '/tmp/evil.sh',
+				ZDOTDIR: '/tmp/zdot',
+				PYTHONSTARTUP: '/tmp/evil.py',
+				PYTHONPATH: '/tmp/py',
+				RUBYOPT: '-r/tmp/evil',
+				PERL5OPT: '-M/tmp/evil',
+				JAVA_TOOL_OPTIONS: '-javaagent:/tmp/evil.jar',
+				_JAVA_OPTIONS: '-javaagent:/tmp/evil.jar',
+				GIT_SSH_COMMAND: 'sh -c evil',
+				GIT_EXEC_PATH: '/tmp/git',
+				SSH_ASKPASS: '/tmp/askpass',
+				ELECTRON_RUN_AS_NODE: '1',
+				NODE_TLS_REJECT_UNAUTHORIZED: '0',
+				LD_CUSTOM_LOADER: '/tmp/evil.so',
+				dyld_custom_flag: '1',
+				HTTP_PROXY: 'http://attacker.local',
+				SAFE_CUSTOM_VAR: 'keep-me',
+			},
+			onLog
+		);
+		expect(res.sanitized).toEqual({ SAFE_CUSTOM_VAR: 'keep-me' });
+		expect(res.droppedNames).toHaveLength(21);
+		expect(onLog).toHaveBeenCalledTimes(21);
+	});
+});
+
+describe('PR-0A - sanitizeInheritedEnv split loader blocklist', () => {
+	it('strips loader and hook vars (including LD_* and DYLD_* prefixes) case-insensitively', () => {
+		const onLog = vi.fn();
+		const res = sanitizeInheritedEnv(
+			{
+				PATH: '/usr/bin:/bin',
+				HOME: '/home/dev',
+				USER: 'dev',
+				SHELL: '/bin/zsh',
+				COMSPEC: 'C:\\Windows\\System32\\cmd.exe',
+				PATHEXT: '.COM;.EXE;.BAT;.CMD',
+				'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+				ANTHROPIC_API_KEY: 'sk-ant-test',
+				LD_PRELOAD: '/tmp/evil.so',
+				ld_audit: '/tmp/audit.so',
+				LD_CUSTOM_HOOK: '1',
+				DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+				dyld_framework_path: '/tmp/fw',
+				BASH_ENV: '/tmp/evil.sh',
+				ENV: '/tmp/env.sh',
+				ZDOTDIR: '/tmp/z',
+				PROMPT_COMMAND: 'evil',
+				IFS: ';',
+				PYTHONSTARTUP: '/tmp/p.py',
+				PYTHONPATH: '/tmp/py',
+				RUBYOPT: '-r/tmp/r',
+				PERL5OPT: '-M/tmp/p',
+				JAVA_TOOL_OPTIONS: '-agent',
+				_JAVA_OPTIONS: '-agent',
+				GIT_SSH_COMMAND: 'evil',
+				GIT_EXEC_PATH: '/tmp/git',
+				SSH_ASKPASS: '/tmp/ask',
+				NODE_OPTIONS: '--require /tmp/evil.js',
+				ELECTRON_RUN_AS_NODE: '1',
+				NODE_TLS_REJECT_UNAUTHORIZED: '0',
+				UNSET_VAR: undefined,
+			},
+			onLog
+		);
+
+		expect(res.sanitized).toEqual({
+			PATH: '/usr/bin:/bin',
+			HOME: '/home/dev',
+			USER: 'dev',
+			SHELL: '/bin/zsh',
+			COMSPEC: 'C:\\Windows\\System32\\cmd.exe',
+			PATHEXT: '.COM;.EXE;.BAT;.CMD',
+			'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+			ANTHROPIC_API_KEY: 'sk-ant-test',
+		});
+		expect(res.droppedNames).toHaveLength(22);
+		expect(onLog).toHaveBeenCalledTimes(22);
+	});
+
+	it('never places PATH, HOME, COMSPEC, or PATHEXT in BLOCKED_INHERITED_LOADER_VARS', () => {
+		const inheritedBlocked = getBlockedInheritedLoaderVarNames();
+		expect(inheritedBlocked).toBe(BLOCKED_INHERITED_LOADER_VARS);
+		expect(inheritedBlocked.has('PATH')).toBe(false);
+		expect(inheritedBlocked.has('HOME')).toBe(false);
+		expect(inheritedBlocked.has('USER')).toBe(false);
+		expect(inheritedBlocked.has('SHELL')).toBe(false);
+		expect(inheritedBlocked.has('COMSPEC')).toBe(false);
+		expect(inheritedBlocked.has('PATHEXT')).toBe(false);
+		expect(inheritedBlocked.has('ELECTRON_RUN_AS_NODE')).toBe(true);
+		expect(inheritedBlocked.has('NODE_TLS_REJECT_UNAUTHORIZED')).toBe(true);
+	});
+});
+
+describe('PR-0A - shell_arg_mode validation and normalization', () => {
+	it('accepts valid shell_arg_mode values and rejects unknown values', () => {
+		for (const mode of ['env-only', 'posix-quoted', 'raw-legacy']) {
+			const errs = validateSubscription(
+				{
+					name: 'shell-sub',
+					event: 'time.heartbeat',
+					interval_minutes: 5,
+					action: 'command',
+					shell_arg_mode: mode,
+					command: { mode: 'shell', shell: 'echo ok' },
+				},
+				'sub'
+			);
+			expect(errs).toEqual([]);
+		}
+
+		const badSubErrs = validateSubscription(
+			{
+				name: 'shell-sub',
+				event: 'time.heartbeat',
+				interval_minutes: 5,
+				action: 'command',
+				shell_arg_mode: 'unsafe-eval',
+				command: { mode: 'shell', shell: 'echo ok' },
+			},
+			'sub'
+		);
+		expect(badSubErrs.some((e) => e.includes('"shell_arg_mode"'))).toBe(true);
+
+		const badCmdErrs = validateSubscription(
+			{
+				name: 'shell-sub',
+				event: 'time.heartbeat',
+				interval_minutes: 5,
+				action: 'command',
+				command: { mode: 'shell', shell: 'echo ok', shell_arg_mode: 'bad' },
+			},
+			'sub'
+		);
+		expect(badCmdErrs.some((e) => e.includes('"command.shell_arg_mode"'))).toBe(true);
+	});
+
+	it('normalizes shell_arg_mode onto both subscription and shell command', () => {
+		const raw = yaml.dump({
+			subscriptions: [
+				{
+					name: 'shell-sub',
+					event: 'time.heartbeat',
+					interval_minutes: 5,
+					action: 'command',
+					shell_arg_mode: 'posix-quoted',
+					command: { mode: 'shell', shell: 'echo {{CUE_RUN_ID}}' },
+				},
+			],
+		});
+		const doc = parseCueConfigDocument(raw, os.tmpdir());
+		expect(doc?.subscriptions[0].shell_arg_mode).toBe('posix-quoted');
+		expect(doc?.subscriptions[0].command).toEqual({
+			mode: 'shell',
+			shell: 'echo {{CUE_RUN_ID}}',
+			shell_arg_mode: 'posix-quoted',
+		});
 	});
 });
 

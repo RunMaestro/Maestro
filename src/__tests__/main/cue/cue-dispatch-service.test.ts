@@ -303,7 +303,8 @@ describe('createCueDispatchService', () => {
 				undefined, // parentEventId
 				undefined, // notify
 				undefined, // autoRun
-				undefined // turnSettings
+				undefined, // turnSettings
+				{ sourceSessionId: 'owner' } // dispatchPolicy
 			);
 		});
 
@@ -334,7 +335,8 @@ describe('createCueDispatchService', () => {
 				undefined, // parentEventId
 				undefined, // notify
 				undefined, // autoRun
-				undefined // turnSettings
+				undefined, // turnSettings
+				{ sourceSessionId: 'owner' } // dispatchPolicy
 			);
 		});
 	});
@@ -1240,6 +1242,55 @@ describe('createCueDispatchService', () => {
 				expect.objectContaining({ variable: 'CUE_GH_BODY' })
 			);
 			expect(executeRun).toHaveBeenCalledTimes(2);
+		});
+	});
+
+	describe('dispatchPolicy.sourceOutputMaxChars precedence', () => {
+		it('prefers max_output_chars over source_output_max_chars to match resolveSourceOutputMaxChars', () => {
+			const { deps, executeRun } = makeDeps();
+			const svc = createCueDispatchService(deps);
+			const sub = makeSub({
+				prompt: 'main',
+				output_prompt: 'summarize',
+				max_output_chars: 40,
+				source_output_max_chars: 400,
+			});
+
+			svc.dispatchSubscription('owner', sub, createCueEvent('file.changed', 'my-sub'), 'src');
+
+			expect(executeRun).toHaveBeenCalledTimes(1);
+			expect(executeRun.mock.calls[0][15]).toEqual({
+				sourceSessionId: 'owner',
+				sourceOutputMaxChars: 40,
+			});
+		});
+
+		it('captures source_output_max_chars when max_output_chars is unset', () => {
+			const { deps, executeRun } = makeDeps();
+			const svc = createCueDispatchService(deps);
+			const sub = makeSub({
+				prompt: 'main',
+				source_output_max_chars: 250,
+			});
+
+			svc.dispatchSubscription('owner', sub, createCueEvent('file.changed', 'my-sub'), 'src');
+
+			expect(executeRun).toHaveBeenCalledTimes(1);
+			expect(executeRun.mock.calls[0][15]).toEqual({
+				sourceSessionId: 'owner',
+				sourceOutputMaxChars: 250,
+			});
+		});
+
+		it('does not populate dispatchPolicy when neither output cap nor other policy field is set', () => {
+			const { deps, executeRun } = makeDeps();
+			const svc = createCueDispatchService(deps);
+			const sub = makeSub({ prompt: 'main' });
+
+			svc.dispatchSubscription('owner', sub, createCueEvent('file.changed', 'my-sub'), 'src');
+
+			expect(executeRun).toHaveBeenCalledTimes(1);
+			expect(executeRun.mock.calls[0][15]).toBeUndefined();
 		});
 	});
 });

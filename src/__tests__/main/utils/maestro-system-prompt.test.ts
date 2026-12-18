@@ -23,6 +23,7 @@ vi.mock('../../../main/prompt-manager', () => ({
 }));
 
 let storedSessions: Array<Record<string, any>> = [];
+const storedGroups: Array<Record<string, any>> = [];
 let settings: Record<string, unknown> = {};
 /** Counts reads of the sessions store; `throws` makes the next reads fail. */
 const sessionsStoreRead = vi.hoisted(() => ({ count: 0, throws: false }));
@@ -35,12 +36,17 @@ vi.mock('../../../main/stores/getters', () => ({
 		}),
 	})),
 	getSettingsStore: vi.fn(() => ({ get: vi.fn((key: string) => settings[key]) })),
+	getGroupsStore: vi.fn(() => ({ get: vi.fn(() => storedGroups) })),
 }));
 
 vi.mock('../../../main/history-manager', () => ({
 	getHistoryManager: vi.fn(() => ({
 		getHistoryFilePath: vi.fn(async (id: string) => `/data/history/${id}.jsonl`),
 	})),
+}));
+
+vi.mock('../../../main/user-journey-manager', () => ({
+	getJourneyFilePath: vi.fn((id: string) => `/data/journey/${id}.jsonl`),
 }));
 
 vi.mock('../../../main/utils/execFile', () => ({
@@ -66,10 +72,6 @@ vi.mock('../../../main/maestro-run', () => ({
 				}
 			: null
 	),
-}));
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 /** What the System One service answers for the agent asked about. Off unless a test sets it. */
@@ -165,6 +167,15 @@ describe('buildMaestroSystemPromptForSession', () => {
 		expect(execFileNoThrow).not.toHaveBeenCalled();
 	});
 
+	it('fills the journey path, and leaves it empty for an SSH agent', async () => {
+		prompts['maestro-system-prompt'] = 'journey=[{{AGENT_JOURNEY_PATH}}]';
+		expect(await buildMaestroSystemPromptForSession('agent-1')).toBe(
+			'journey=[/data/journey/agent-1.jsonl]'
+		);
+		storedSessions = [agent({ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } })];
+		expect(await buildMaestroSystemPromptForSession('agent-1')).toBe('journey=[]');
+	});
+
 	it('appends the Pianola role section for the Pianola agent', async () => {
 		settings.encoreFeatures = { pianola: true };
 		storedSessions = [agent({ isPianola: true })];
@@ -187,6 +198,23 @@ describe('buildMaestroSystemPromptForSession', () => {
 		storedSessions = [agent({ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } })];
 		const remote = await buildMaestroSystemPromptForSession('agent-1');
 		expect(remote).not.toContain('HISTORY');
+	});
+
+	// Cue runs build this prompt: an SSH agent's shell reaches a maestro-cli on the
+	// remote host, which drives another Maestro install.
+	it('appends the SSH remote section for an SSH agent (sshRemoteId too), never a local one', async () => {
+		prompts['ssh-remote-system'] = 'SSH';
+		expect(await buildMaestroSystemPromptForSession('agent-1')).not.toContain('SSH');
+
+		storedSessions = [agent({ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } })];
+		expect((await buildMaestroSystemPromptForSession('agent-1'))?.endsWith('\n\n---\n\nSSH')).toBe(
+			true
+		);
+
+		storedSessions = [agent({ sshRemoteId: 'r1' })];
+		expect((await buildMaestroSystemPromptForSession('agent-1'))?.endsWith('\n\n---\n\nSSH')).toBe(
+			true
+		);
 	});
 
 	it('skips a section whose prompt is missing instead of failing', async () => {
@@ -285,13 +313,14 @@ describe('the Peer Agents roster (main builder)', () => {
 			worktreePeerAccess: R,
 			peerAgents: [{ sessionId: 'peer-b', ...R, description: 'docs' }],
 		});
-		storedSessions = [session, alpha, bravo, child];
+		storedSessions = [session, { ...alpha, peerDescription: 'Builds labs' }, bravo, child];
 		const roster = resolvePeerRoster(session as any, storedSessions as any);
 		expect(roster.map((peer) => peer.sessionId)).toEqual(['peer-a', 'peer-b', 'peer-c']);
 
 		const result = await buildMaestroSystemPromptForSession('me');
 		const table = (text: string) => text.split('\n').filter((line) => line.startsWith('| '));
 		expect(table(result ?? '')).toEqual(table(formatPeerAgentsForPrompt(roster)));
+		expect(result).toContain('| Alpha | `peer-a` | Consult + Delegate | Builds labs |');
 	});
 
 	// The one sentence that lets a consulted agent ration. Every case passes a

@@ -11,10 +11,6 @@ vi.mock('fs', async (importOriginal) => {
 	return { ...actual, renameSync: vi.fn(actual.renameSync) };
 });
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { logger } from '../../../main/utils/logger';
 import { captureException } from '../../../main/utils/sentry';
@@ -411,8 +407,11 @@ it.each(['preserved', 'read failure', 'archive failure', 'purge failure'])(
 		}
 		// Exercise the shipped startup callback, following the host wiring tests,
 		// without booting Electron or replacing the retirement implementation.
-		const source = fs.readFileSync(path.join(__dirname, '../../../main/index.ts'), 'utf8');
-		const sf = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
+		const source = fs.readFileSync(
+			path.join(__dirname, '../../../main/plugins/bootstrap-plugins.ts'),
+			'utf8'
+		);
+		const sf = ts.createSourceFile('bootstrap-plugins.ts', source, ts.ScriptTarget.Latest, true);
 		let callback: ts.ArrowFunction | undefined;
 		const visit = (node: ts.Node): void => {
 			if (

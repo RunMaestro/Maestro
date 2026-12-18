@@ -6,20 +6,17 @@
 
 import type Database from 'better-sqlite3';
 import type { QueryEvent, StatsTimeRange, StatsFilters } from '../../shared/stats-types';
-import { generateId, getTimeRangeStart, normalizePath, LOG_CONTEXT } from './utils';
+import { generateId, getTimeRangeStart, normalizePath, LOG_CONTEXT, getStmt } from './utils';
 import { INSERT_QUERY_EVENT_SQL, bindQueryEvent } from './query-event-insert';
 import { mapQueryEventRow, type QueryEventRow } from './row-mappers';
-import { StatementCache } from './utils';
 import { logger } from '../utils/logger';
-
-const stmtCache = new StatementCache();
 
 /**
  * Insert a new query event
  */
 export function insertQueryEvent(db: Database.Database, event: Omit<QueryEvent, 'id'>): string {
 	const id = generateId();
-	const stmt = stmtCache.get(db, INSERT_QUERY_EVENT_SQL);
+	const stmt = getStmt(db, INSERT_QUERY_EVENT_SQL);
 
 	stmt.run(...bindQueryEvent(id, event));
 
@@ -59,15 +56,8 @@ export function getQueryEvents(
 
 	sql += ' ORDER BY start_time DESC';
 
-	const stmt = db.prepare(sql);
+	const stmt = getStmt(db, sql);
 	const rows = stmt.all(...params) as QueryEventRow[];
 
 	return rows.map(mapQueryEventRow);
-}
-
-/**
- * Clear the statement cache (call when database is closed)
- */
-export function clearQueryEventCache(): void {
-	stmtCache.clear();
 }

@@ -25,12 +25,18 @@ import {
 import type { IProcessManager } from './group-chat-moderator';
 import type { SteeringResultFrame } from '../../shared/chatSteering';
 import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
+import type { AddParticipantByAgentIdResult } from '../../shared/maestro-lib/groupchat/router';
+import type { GroupChatWorkflowRun } from '../../shared/group-chat-workflow-types';
 
 export {
+	canSpawnGroupChatAgent,
+	moderatorCwd,
 	extractMentions,
 	extractAllMentions,
 	extractAutoRunDirectives,
+	findParticipantForMention,
 	isDeletedGroupChatFailure,
+	type AddParticipantByAgentIdResult,
 	type AutoRunDirective,
 	type GroupChatSessionInfo,
 } from '../../shared/maestro-lib/groupchat/router';
@@ -88,6 +94,37 @@ export function clearModeratorResponseTimeout(groupChatId: string): void {
 /** Gets the current read-only state for a group chat. */
 export function getGroupChatReadOnlyState(groupChatId: string): boolean {
 	return engine.getGroupChatReadOnlyState(groupChatId);
+}
+
+/** The staged workflow run a chat holds, or null. */
+export function getWorkflowRun(groupChatId: string): Promise<GroupChatWorkflowRun | null> {
+	return engine.getWorkflowRun(groupChatId);
+}
+
+/** End a chat's active workflow run (cancelled or stopped). Null when it held none. */
+export function cancelWorkflow(
+	groupChatId: string,
+	reason?: string
+): Promise<GroupChatWorkflowRun | null> {
+	return engine.cancelWorkflow(groupChatId, reason);
+}
+
+/** Hide a chat's finished workflow banner. Null when it holds no finished run. */
+export function dismissWorkflow(groupChatId: string): Promise<GroupChatWorkflowRun | null> {
+	return engine.dismissWorkflow(groupChatId);
+}
+
+/** Forget a chat's workflow run: the chat was deleted or archived. */
+export function forgetWorkflow(groupChatId: string): Promise<void> {
+	return engine.forgetWorkflow(groupChatId);
+}
+
+/** A participant left the chat: warn when a workflow stage still lists it. */
+export function noteWorkflowParticipantRemoved(
+	groupChatId: string,
+	participantName: string
+): Promise<void> {
+	return engine.noteWorkflowParticipantRemoved(groupChatId, participantName);
 }
 
 /** Clears all pending participants for a group chat (and their timeouts). */
@@ -240,4 +277,16 @@ export async function respawnParticipantWithRecovery(
 	if (!launcher)
 		throw new Error('Cannot respawn a participant without a process manager and detector');
 	await engine.respawnParticipantWithRecovery(groupChatId, participantName, launcher);
+}
+
+/**
+ * Add the agent with this exact GUID to a group chat, without an @mention
+ * (`maestro-cli group-chat add`). Links the participant by GUID so a later
+ * rename does not break it.
+ */
+export async function addParticipantByAgentId(
+	groupChatId: string,
+	agentId: string
+): Promise<AddParticipantByAgentIdResult> {
+	return engine.addParticipantByAgentId(groupChatId, agentId);
 }

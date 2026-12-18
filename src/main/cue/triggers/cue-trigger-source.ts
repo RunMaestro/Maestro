@@ -154,4 +154,10 @@ export interface CueTriggerSourceContext {
 	 * firing on start.
 	 */
 	carry?: CueScheduleCarry;
+	/**
+	 * Optional self-edit suppression predicate for `file.changed` watchers:
+	 * returns true while a Cue run is active in `projectRoot` or within its
+	 * post-run cooldown window (`F-05`).
+	 */
+	isSelfEditSuppressed?: (projectRoot: string, cooldownMs?: number) => boolean;
 }

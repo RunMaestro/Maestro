@@ -8,10 +8,12 @@ const METHODS: Record<string, string> = {
 	agent: 'clearError retryAfterError',
 	agentRun: 'cancel event events list merge record resolveFinding retry show',
 	agentSessions:
-		'deleteMessagePair getAllNamedSessions getAvailableStorages getGlobalStats getOrigins getPath hasStorage list listPaginated read releaseSnoozedTranscript search setSessionName setSessionStarred snapshotStarredTranscript',
+		'deleteMessagePair getAllNamedSessions getAvailableStorages getGlobalStats getOrigins getPath hasStorage list listPaginated read releaseSnoozedTranscript search setSessionName setSessionPins setSessionStarred snapshotStarredTranscript',
 	agents:
 		'translateProvider consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
 	aiCommand: 'suggest',
+	// Read-only: what a bug report says about the host (version, commit, OS).
+	app: 'getDiagnostics',
 	attachments: 'delete getPath list load save',
 	autorun:
 		'createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
@@ -19,68 +21,113 @@ const METHODS: Record<string, string> = {
 	browser: 'clearSessionData createTab relayAction relayClose relayFrame relayInput relayOpen',
 	campaign: 'list record show',
 	claude:
-		'deleteMessagePair getAllNamedSessions getCommands getGlobalStats getProjectStats getSessionOrigins getSessionTimestamps getSkills listSessions listSessionsPaginated readSessionMessages registerSessionOrigin searchSessions updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',
+		'getCommands getProjectStats getSessionOrigins getSkills registerSessionOrigin updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',
 	cli: 'getActivity',
 	codex: 'usage:refresh-all',
+	// Builds the sandboxed Concerto document for a Codex `visualize` reference;
+	// the browser loads it from the web server's Concerto route.
+	codexVisualization: 'load',
 	'concerto-html': 'release restore',
-	context:
-		'cancelGrooming cleanupGroomingSession createGroomingSession getStoredSession groomContext sendGroomingPrompt',
+	context: 'cancelGrooming getFootprint getStoredSession groomContext',
 	contextTimeline: 'clearCaptures getCaptures',
 	coworking: 'getInstallStatus removeSession',
-	'cross-agent': 'cancel send',
+	// Safe Crew read/write channels for web-desktop. `set-visibility` stays desktop-only
+	// (a remote browser tab must not pause host watchers), `chaos-drill` and `probe-local-inference`
+	// stay desktop-only, host setup actions (`setup-install`, `setup-update`, `setup-preview`,
+	// `setup-cancel`) stay desktop + CLI-only, and harness profile / FlashMob config writes
+	// (`model-profile-update`, `model-profile-reset`, `flashmob-config-set`) stay desktop-only.
+	crew: 'analytics-chemistry analytics-quadrant banter banter-history diagram-export diff-attribution dossier dossier-export draft-squad export-playbook export-review export-yearbook highlights meter-get model-efficacy pack-opt-in pack-opt-out packs-list posture-get posture-set pushback-list pushback-resolve refresh refresh-highlight resolve-workspace-hash roster roster-action settings-get settings-set setup-status setup-validate standup-digest status task-graph tasks trophies validate-repo-file-path watchdog-ack',
+	'cross-agent': 'cancel consultBudget send',
 	'cue-stats': 'get-aggregation get-historical-conductor-credit',
-	cue: 'cancelScheduledTask checkReadiness createScheduledTask deleteYaml disable enable getActiveRuns getActivityLog getEventCount getFanInHealth getGraphData getMetrics getQueueStatus getRunLiveOutput getSettings getStatus listScheduledTasks loadPipelineLayout readYaml refreshSession removeSession renamePipeline savePipelineLayout saveSettings setActive stopAll stopRun triggerSubscription updateScheduledTask validateYaml writeYaml',
+	// A browser client closes and raises the curtains with every other window.
+	curtains: 'getState setClosed toggle',
+	// setActive is absent on purpose: it is one host-wide visibility flag, and a
+	// browser reporting its own visibility paused the host's scanners on every
+	// phone lock.
+	cue: 'cancelScheduledTask createScheduledTask deleteYaml disable enable getActiveRuns getActivityLog getEventCount getFanInHealth getGraphData getMetrics getQueueStatus getRunLiveOutput getSettings getStatus listScheduledTasks loadPipelineLayout readYaml refreshSession removeSession renamePipeline savePipelineLayout saveSettings stopAll stopRun triggerSubscription updateScheduledTask validateYaml writeYaml',
 	cueBackup: 'create delete getDiffStatus inspect list readFile readLive restoreAll restoreFile',
+	// Remote-safe read & low-risk policy controls only (PM-04). Tier 2/3 grants,
+	// batch grants, preset changes, escalation approvals, and revoke-all stay
+	// Desktop + local maestro-cli only.
+	cuePolicy:
+		'abortEscalation evaluateConfig getPreset grantTier1Waiver listAudit listEscalations listRules listWaivers queryAudit revokeWaiver',
+	// Read-only quarantine visibility; allowBlock and dismissBlock stay Desktop + CLI only.
+	cueSusFactor: 'listBlocks',
 	// DQL only (DV-14). DataviewJS reads and the trust list stay desktop and CLI only.
 	dataview: 'query queryInline rebuild status',
 	'director-notes':
 		'generateSynopsis getGraphData getOffsetForTimestamp getRichOverviewStats getUnifiedHistory',
 	documentGraph: 'unwatchFolder watchFolder',
+	// Remote-safe Federation read, station link/unlink, and hosted-agent controls so a hosted
+	// agent works in a browser as a local or SSH agent does. Pairing, paired-station management,
+	// host lifecycle (setupHost, stopHost, autoRun, comeHome, lift, unlift, migrateStations,
+	// windowRequest) stay desktop + CLI only.
+	federation:
+		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage historyUpdate hostStatus lastComeHomeReport linkStation listModels listProviders peers reconnect snapshot stations status transcript unlinkStation',
 	feedback:
-		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt issues:delete issues:list issues:refresh-states search-issues submit submit-conversation subscribe-issue',
+		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
-	fs: 'cancelReadFile compressFolder copyPath countItems delete deleteMany directoryInfo directorySize downloadRemoteFile fetchImageAsBase64 homeDir listTreeRemote mkdir readDir readDirTree readFile rename stat writeFile writeImageFile',
-	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree runCommand scanWorktreeDirectory show showFile status switch tags unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRunSetup worktreeSetup',
+	fs: 'cancelReadFile compressFolder copyPath countItems delete deleteMany directoryInfo directorySize downloadRemoteFile fetchImageAsBase64 homeDir listTreeBatchRemote listTreeRemote mkdir readDir readDirTree readFile rename stat writeFile writeImageFile',
+	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree revert reviewDiff runCommand scanWorktreeDirectory show showFile stage status statusSummaryBatch switch tags unstage unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRunSetup worktreeSetup',
 	groupChat:
-		'addHistoryEntry addParticipant appendMessage archive clearHistory create delete deleteHistoryEntry getHistory getHistoryFilePath getImages getMessages getModeratorSessionId getQueue list load queueAdd queueRemove queueReorder queueResume queueSteer removeParticipant rename reportAutoRunComplete resetParticipantContext saveImage sendToModerator sendToParticipant startModerator stopAll stopModerator submitMessage update',
+		'addHistoryEntry addParticipant appendMessage archive clearHistory create delete deleteHistoryEntry getHistory getHistoryFilePath getImages getMessages getModeratorSessionId getQueue list load queueAdd queueEdit queueRemove queueReorder queueResume queueSteer removeParticipant rename reportAutoRunComplete resetParticipantContext saveImage sendToModerator sendToParticipant startModerator steerNew stopAll stopModerator submitMessage update',
 	groups: 'getAll setAll',
+	harnessControl: 'listPending respond',
 	history:
 		'add clear delete getAll getAllPaginated getCueGroupRuns getFilePath getGraphData getOffsetForTimestamp listSessions reload update updateSessionName',
 	images: 'resolve',
-	leaderboard: 'get getInstallationId getLongestRuns',
-	live: 'getLiveSessions getStatus',
+	// The browser records what its user opens and browses, and reads it back for the prompt.
+	journey: 'append path read',
+	leaderboard: 'get getInstallationId getLongestRuns getStanding',
+	// The Models settings tab, the tasks it assigns, and the surfaces that run them.
+	// Dictation records in the BROWSER and sends the clip (`dictation:transcribe`);
+	// `dictation:start` / `stop` would open the host's microphone and stay
+	// desktop-only, while `cancel` only aborts this client's own transcription.
+	// Credentials stay on the host: `server:key` reads the model server's key,
+	// `systemOne:setKey` / `clearKey` manage a stored engine key.
+	localModels:
+		'cancel dictation:cancel dictation:transcribe download draftPullRequest endpoints:detect endpoints:listModels endpoints:test footprint hardware hf:add hf:preview hf:remove list pause proxy:block proxy:ensurePort proxy:report remove remove-all resume routeTurn runOn:test runTask runtimes:footprint runtimes:install runtimes:list runtimes:remove-all search semanticIndex:browse semanticIndex:clear semanticIndex:status semanticIndex:storage server:installEngine server:report server:set server:start server:stop spokenNotices:agentFinished spokenNotices:speak suggestTabCleanup systemOne:agentAccess systemOne:ledger systemOne:report systemOne:set systemOne:test systemOne:usage taskReadiness tiers:options userModels verify',
 	logger: 'getLogLevel log',
 	// Read-only: a browser-spawned agent needs it to build the same system prompt.
 	maestroRun: 'readyPath',
 	marketplace: 'getDocument getManifest getReadme importPlaybook refreshManifest',
 	memory: 'create delete getPath list orphans read search write',
+	// Main owns the inbox; a browser marks read or clears through the same delta.
 	notification: 'changeHistory',
+	ompWorkbench:
+		'cancelJob cancelSubagent checkDeletePath closeWarmSession getBranchPr getConfig getSessionSyncState getSessionTree getSnapshot listRecentSessions listScratchpadFolders preloadCommands readRecentTranscript refreshExternalSession sendRpc',
 	openspec: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	parquet: 'close export open query',
 	permission: 'respond',
 	pianola:
-		'apply-suggestion get-decisions get-rules get-suggestions save-rules supervisor-add supervisor-list supervisor-remove supervisor-set-enabled',
+		'apply-suggestion dismiss-ask get-asks get-brief get-decisions get-programs get-rules get-suggestions memory resolve-ask resolve-decision review-suggestion revise-plan-task save-rules set-program-status skip-plan-task supervise-program supervisor-add supervisor-list supervisor-remove supervisor-set-enabled',
 	playbooks: 'create delete deleteAll export import list update',
 	plugins: 'contributions get-activity get-grants get-groupings invoke-command invoke-tool list',
 	process:
-		'broadcast-user-input cancelCommand getActiveProcesses getHeadlessActivity interrupt isTerminalBusy kill resize runCommand spawn spawnTerminalTab write',
-	prompts: 'get getAll getAllIds getBundledDefault getPath listFiles reset save',
+		'broadcast-transcript-changed broadcast-user-input cancelCommand getActiveProcesses getHeadlessActivity interrupt isTerminalBusy kill resize runCommand spawn spawnTerminalTab write',
+	prompts:
+		'get getAll getAllIds getBundledDefault getPath getSystemPromptPaths listFiles reset save',
 	sessions:
-		'getActiveSessionId getAll getBootstrap getDeferredContent setActiveSessionId setAll setMany',
-	settings: 'get getAll set',
+		'getActiveSessionId getAll getBootstrap getDeferredContent getFileTabContent setActiveSessionId setAll setMany',
+	settings: 'addTotalActiveTimeMs get getAll set markDidYouKnowTipSeen',
 	shell: 'trashItem',
 	shells: 'detect',
 	speckit: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
+	sqlite:
+		'beginTransaction cancelQuery checkIntegrity clearStatementLog close countRows deleteRow disableEditing enableEditing endTransaction exportQuery forgetQueryHistory insertRow listObjects open readColumns readObjectStats readQueryHistory readRows readSchema readStatementLog readSummary readTransaction runQuery saveBlob undoEdit updateCell',
 	'ssh-remote':
-		'deleteConfig getConfigs getDefaultId getSshConfigHosts saveConfig setDefaultId test',
+		'checkReachability deleteConfig getConfigs getDefaultId getReachability getSshConfigHosts saveConfig setDefaultId test',
 	stats:
-		'clear-initialization-result clear-old-data end-autorun export get-aggregation get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run start-autorun',
+		'clear-initialization-result clear-old-data end-autorun export get-aggregation get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-indexing-state get-model-usage get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run start-autorun',
 	symphony:
 		'cancel checkPRStatuses clearCache cloneRepo complete createDraftPR fetchDocumentContent getActive getCompleted getIssueCounts getIssues getRegistry getState getStats manualCredit registerActive start startContribution syncContribution updateStatus',
 	tabNaming: 'generateTabName',
-	tabs: 'aiTabClosed',
+	tabs: 'aiTabClosed aiTabRetryState',
 	tempfile: 'delete read write',
-	web: 'broadcastSessionState broadcastTabsChange broadcastUserInput requestNewTab startAutoRun controlAutoRun',
+	// claimAutoRunStart / releaseAutoRunStartClaim serialize Auto Run starts across every
+	// client, so a browser must reach them to start a run (#1862). Reclaiming orphaned
+	// runs (takeOrphanedAutoRuns, abandonAutoRunReclaim) stays desktop-owned.
+	web: 'broadcastSessionState broadcastTabsChange broadcastUserInput claimAutoRunStart controlAutoRun getAutoRunStates releaseAutoRunStartClaim requestCloseTab requestNewTab requestReopenTab startAutoRun',
 	windows: 'getForSession getState list',
 	// floatingWidgets:* is absent on purpose: the browser build never opens widget windows.
 };
@@ -90,31 +137,44 @@ const EVENTS: Record<string, string> = {
 	agentSessions: 'globalStatsUpdate',
 	agents: 'snapshot-updated',
 	app: 'systemResume',
-	autorun: 'fileChanged statusChanged',
-	claude: 'globalStatsUpdate projectStatsUpdate',
+	autorun: 'delegation fileChanged statusChanged',
+	claude: 'projectStatsUpdate',
 	cli: 'activityChange',
 	'cross-agent': 'chunk',
+	crew: 'setup-progress state-changed',
 	cue: 'activityUpdate',
+	curtains: 'changed',
+	cuePolicy: 'escalationOpened escalationResolved',
 	dataview: 'changed',
 	'director-notes': 'synopsisProgress',
 	documentGraph: 'filesChanged',
+	// The peer mirror's pushes, station link updates, and read-only Federation status events.
+	federation: 'auto comeHomeReport event reset stationsChanged',
 	git: 'commandOutput',
 	groupChat:
 		'autoRunBatchComplete autoRunTriggered historyEntry message moderatorSessionIdChanged moderatorUsage participantLiveOutput participantState participantsChanged queueState stateChange',
 	history: 'entryAdded externalChange',
+	// `dictation:interrupted` is absent: it goes to the one window recording.
+	localModels:
+		'progress runtimes:progress semanticIndex:progress server:changed server:progress systemOne:changed userModels:changed',
+	logger: 'levelChanged',
 	marketplace: 'manifestChanged',
 	notification: 'commandCompleted historyChanged',
+	'omp-workbench': 'event',
 	parquet: 'fetchProgress',
 	plugins: 'changed groupings-changed',
 	process:
-		'call-usage claude-mode-resolved command-exit data exit headlessActivity permission-request session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
+		'call-usage claude-mode-resolved command-exit data exit harness-interaction-request harness-interaction-settled headlessActivity model-refusal model-reported permission-request served-model session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
 	// Display-only remote pushes, not owner command/reply listeners. Movement
 	// is mirrored intentionally so host-created Concerto panels remain visible.
 	remote:
 		'movement cadenza cadenzaFlash cadenzaHidden notifyToast notifyCenterFlash autoRunStateMirror',
-	sessions: 'lifecycleSync transcriptSync',
+	sessions: 'lifecycleSync transcriptSync transcriptCommitted',
 	settings: 'externalChange',
-	stats: 'updated',
+	// The SQLite viewer's Log refreshes when any client or the CLI writes.
+	sqlite: 'statementLogged',
+	'ssh-remote': 'reachability',
+	stats: 'indexingUpdate updated',
 	symphony: 'contributionStarted prCreated updated',
 	worktree: 'discovered removed',
 };
@@ -146,6 +206,10 @@ export function remoteDeniedChannelError(channel: string): string {
 // Do not apply this to transcripts, file content or process output: this is an
 // owner-operator workload API, not an attempt at content-based data-loss prevention.
 export function isRemoteSecretField(key: string): boolean {
+	// The NAME of the variable a Local Models endpoint reads its key from, never
+	// the key. Stripping it would make a browser that saves the endpoint list
+	// write every endpoint back without it.
+	if (key === 'apiKeyEnvVar') return false;
 	return /^(?:.*(?:auth|access|refresh|client|session|webAuth|id)Token|token|.*secret.*|.*password.*|.*api.?key.*|.*credential.*|private.?key(?:Pem|Content)?|(?:custom|remote|shell)Env.*|env(?:Vars|Disabled)?)$/i.test(
 		key
 	);
@@ -163,23 +227,61 @@ export function isRemoteSettingReadable(key: unknown): key is string {
 export function isRemoteSettingWritable(key: unknown): key is string {
 	return (
 		isRemoteSettingReadable(key) &&
-		!/^(?:webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration)/.test(
+		!/^(?:pianolaLearningIdentity|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration|cueBoundaryPreset|crewSettings|federationHostedAgents|federationAutoMove)/.test(
 			key
 		)
 	);
 }
 
 export function sanitizeRemoteConfiguration(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(sanitizeRemoteConfiguration);
+	if (Array.isArray(value)) {
+		let copy: unknown[] | undefined;
+		for (let i = 0; i < value.length; i++) {
+			const item = value[i];
+			const sanitized = sanitizeRemoteConfiguration(item);
+			if (copy) {
+				copy[i] = sanitized;
+			} else if (!Object.is(sanitized, item)) {
+				copy = value.slice(0, i);
+				copy.push(sanitized);
+			}
+		}
+		return copy ?? value;
+	}
 	if (!value || typeof value !== 'object') return value;
-	return Object.fromEntries(
-		Object.entries(value)
-			.filter(([key]) => !isRemoteSecretField(key))
-			.map(([key, child]) => [key, sanitizeRemoteConfiguration(child)])
-	);
+	const record = value as Record<string, unknown>;
+	const keys = Object.keys(record);
+	let copy: Record<string, unknown> | undefined;
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
+		if (isRemoteSecretField(key)) {
+			if (!copy) {
+				copy = {};
+				for (let j = 0; j < i; j++) {
+					const prevKey = keys[j];
+					copy[prevKey] = record[prevKey];
+				}
+			}
+			continue;
+		}
+		const child = record[key];
+		const sanitized = sanitizeRemoteConfiguration(child);
+		if (copy) {
+			copy[key] = sanitized;
+		} else if (!Object.is(sanitized, child)) {
+			copy = {};
+			for (let j = 0; j < i; j++) {
+				const prevKey = keys[j];
+				copy[prevKey] = record[prevKey];
+			}
+			copy[key] = sanitized;
+		}
+	}
+	return copy ?? value;
 }
 
 export function sanitizeRemoteResult(channel: string, result: unknown): unknown {
+	if (channel === 'sessions:getDeferredContent') return result;
 	if (channel === 'agents:getCustomEnvVars') return null;
 	if (channel === 'agents:getAllCustomEnvVars') return {};
 	if (channel === 'settings:getAll' && result && typeof result === 'object') {
@@ -193,6 +295,7 @@ export function sanitizeRemoteResult(channel: string, result: unknown): unknown 
 		channel.startsWith('agents:') ||
 		channel.startsWith('sessions:') ||
 		channel === 'context:getStoredSession' ||
+		channel === 'federation:snapshot' ||
 		channel === 'ssh-remote:getConfigs' ||
 		channel === 'settings:get'
 	) {

@@ -115,6 +115,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 			'Task-selection block injected into {{TASK_SELECTION_BLOCK}} when Fresh Context Per is set to Document',
 		category: 'autorun',
 	},
+	{
+		id: 'autorun-document',
+		filename: 'autorun-document.md',
+		description:
+			'Names the task document ({{DOCUMENT_PATH}}). Ends the default Auto Run prompt, and is appended to a playbook prompt that never names the document',
+		category: 'autorun',
+	},
 	// Commands
 	{
 		id: 'image-only-default',
@@ -197,6 +204,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 			'System One section appended to a local agent system prompt while a System One request from that agent would be answered',
 		category: SYSTEM_ONE_GUIDE_PROMPT_CATEGORY,
 	},
+	{
+		id: 'federation-settings-merge',
+		filename: 'federation-settings-merge.md',
+		description:
+			'Federation settings conflict: proposes one merged text from the host and local versions of a field',
+		category: 'commands',
+	},
 	// Per-agent prompt preambles
 	{
 		id: 'copilot-preamble',
@@ -210,6 +224,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		id: 'maestro-system-prompt',
 		filename: 'maestro-system-prompt.md',
 		description: 'Maestro system context prompt',
+		category: 'system',
+	},
+	{
+		id: 'ssh-remote-system',
+		filename: 'ssh-remote-system.md',
+		description:
+			"Section appended to every SSH-remote agent system prompt: its shell cannot reach this Maestro, so it starts Auto Runs through the remote host's own Maestro, never for anything on the user's screen",
 		category: 'system',
 	},
 	// Pianola (autonomous manager agent)
@@ -278,6 +299,18 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		id: 'group-chat-moderator-system',
 		filename: 'group-chat-moderator-system.md',
 		description: 'Group chat moderator system prompt',
+		category: 'group-chat',
+	},
+	{
+		id: 'group-chat-workflow-planning',
+		filename: 'group-chat-workflow-planning.md',
+		description: 'Group chat workflow planning prompt',
+		category: 'group-chat',
+	},
+	{
+		id: 'group-chat-workflow-stage',
+		filename: 'group-chat-workflow-stage.md',
+		description: 'Group chat workflow stage execution prompt',
 		category: 'group-chat',
 	},
 	{
@@ -425,7 +458,20 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 	{
 		id: '_interface-primitives',
 		filename: '_interface-primitives.md',
-		description: 'Read / Write / Peek / Poke access model and intent→action routing table',
+		description: 'Read / Write / Peek / Poke access model and intent→action routing list',
+		category: 'includes',
+	},
+	{
+		id: '_terminals',
+		filename: '_terminals.md',
+		description:
+			'Native terminal tabs: when to open one, and the open / send / read / list commands',
+		category: 'includes',
+	},
+	{
+		id: '_media-playback',
+		filename: '_media-playback.md',
+		description: 'Audio and video through the floating media player: playlists, queueing, streams',
 		category: 'includes',
 	},
 	{
@@ -511,6 +557,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'includes',
 	},
 	{
+		id: '_autorun-delegation',
+		filename: '_autorun-delegation.md',
+		description:
+			'How an Auto Run task hands work to other agents and gets the result back (both modes)',
+		category: 'includes',
+	},
+	{
 		id: '_wizard-rich-replies',
 		filename: '_wizard-rich-replies.md',
 		description: 'Tells a wizard to draw mockups and diagrams inside its JSON `message`',
@@ -546,6 +599,7 @@ export const PROMPT_IDS = {
 	AUTORUN_SYNOPSIS: 'autorun-synopsis',
 	AUTORUN_PER_TASK: 'autorun-per-task',
 	AUTORUN_PER_DOCUMENT: 'autorun-per-document',
+	AUTORUN_DOCUMENT: 'autorun-document',
 	// Commands
 	IMAGE_ONLY_DEFAULT: 'image-only-default',
 	COMMIT_COMMAND: 'commit-command',
@@ -559,10 +613,12 @@ export const PROMPT_IDS = {
 	SYSTEM_ONE_JUDGE_LOCAL: 'system-one-judge-local',
 	// System One (core system-prompt section)
 	SYSTEM_ONE_SYSTEM: SYSTEM_ONE_SYSTEM_PROMPT_ID,
+	FEDERATION_SETTINGS_MERGE: 'federation-settings-merge',
 	// Per-agent prompt preambles
 	COPILOT_PREAMBLE: 'copilot-preamble',
 	// System
 	MAESTRO_SYSTEM_PROMPT: 'maestro-system-prompt',
+	SSH_REMOTE_SYSTEM: 'ssh-remote-system',
 	// Pianola
 	PIANOLA_SYSTEM: 'pianola-system',
 	// Computer History
@@ -576,6 +632,8 @@ export const PROMPT_IDS = {
 	CONCERTO_SYSTEM: 'concerto-system',
 	// Group Chat
 	GROUP_CHAT_MODERATOR_SYSTEM: 'group-chat-moderator-system',
+	GROUP_CHAT_WORKFLOW_PLANNING: 'group-chat-workflow-planning',
+	GROUP_CHAT_WORKFLOW_STAGE: 'group-chat-workflow-stage',
 	GROUP_CHAT_MODERATOR_SYNTHESIS: 'group-chat-moderator-synthesis',
 	GROUP_CHAT_PARTICIPANT: 'group-chat-participant',
 	GROUP_CHAT_PARTICIPANT_REQUEST: 'group-chat-participant-request',
@@ -601,21 +659,6 @@ export const PROMPT_IDS = {
 } as const;
 
 export type PromptId = (typeof PROMPT_IDS)[keyof typeof PROMPT_IDS];
-
-/**
- * Prompts surfaced in the command palette (Quick Actions) for direct editing.
- * Edit this list to add or remove prompts from the command palette.
- */
-export const QUICK_ACTION_PROMPTS: { id: PromptId; label: string }[] = [
-	{ id: 'maestro-system-prompt', label: 'Maestro System Prompt' },
-	{ id: 'pianola-system', label: 'Pianola Manager System Prompt' },
-	{ id: 'computer-history-system', label: 'Computer History System Prompt Section' },
-	{ id: 'maestro-run-system', label: 'MaestroRun System Prompt Section' },
-	{ id: 'autorun-default', label: 'Auto Run Default' },
-	{ id: 'commit-command', label: 'Commit Command' },
-	{ id: 'ai-command', label: 'AI Command Mode' },
-	{ id: 'group-chat-moderator-system', label: 'Group Chat Moderator' },
-];
 
 /**
  * Get filename for a prompt ID. Used by CLI loader and prompt-manager.

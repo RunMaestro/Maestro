@@ -34,6 +34,7 @@
 import { useCallback } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { readableTextOn } from '../../../shared/colorContrast';
+import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import type { Theme } from '../../types';
 
 export interface SegmentedOption<T extends string> {
@@ -49,8 +50,16 @@ export interface SegmentedOption<T extends string> {
 	shortLabel?: string;
 	/** Tooltip text. Useful when the label is abbreviated to fit the bar. */
 	title?: string;
-	/** Drawn before the label. Decorative: the label stays the accessible name. */
+	/**
+	 * Drawn before the label (or alone, with `iconOnly`). Decorative: the label
+	 * stays the accessible name.
+	 */
 	icon?: LucideIcon;
+	/**
+	 * Shown dimmed and not choosable, for an option that exists but does not
+	 * apply right now (say why in `title`). Arrow keys step over it.
+	 */
+	disabled?: boolean;
 }
 
 /** See the file comment. */
@@ -78,6 +87,12 @@ export interface SegmentedControlProps<T extends string> {
 	 * depends on the user's font.
 	 */
 	stretch?: boolean;
+	/**
+	 * Draw each option's icon and no text, for a bar that has to stay narrow. The
+	 * label still names the segment to assistive tech and is its tooltip unless
+	 * the option sets a `title`. Every option needs an `icon` then.
+	 */
+	iconOnly?: boolean;
 }
 
 export function SegmentedControl<T extends string>({
@@ -89,6 +104,7 @@ export function SegmentedControl<T extends string>({
 	testId,
 	appearance = 'bar',
 	stretch = false,
+	iconOnly = false,
 }: SegmentedControlProps<T>) {
 	const pills = appearance === 'pills';
 	// The active pill is a solid accent fill, so its text is checked against the
@@ -108,15 +124,27 @@ export function SegmentedControl<T extends string>({
 			const index = options.findIndex((o) => o.value === value);
 			e.preventDefault();
 			// No segment is on: Right enters at the first one and Left at the last.
-			const delta = e.key === 'ArrowRight' ? 1 : index === -1 ? 0 : -1;
-			const next = options[(index + delta + options.length) % options.length];
-			onChange(next.value);
+			const delta = e.key === 'ArrowRight' ? 1 : -1;
+			const start = index === -1 ? (delta === 1 ? -1 : 0) : index;
+			const span = index === -1 ? options.length : options.length - 1;
+			for (let step = 1; step <= span; step++) {
+				const next =
+					options[(((start + delta * step) % options.length) + options.length) % options.length];
+				if (next.disabled) continue;
+				onChange(next.value);
+				return;
+			}
 		},
 		[options, value, onChange]
 	);
 
+	// A bar that scrolls has to keep the chosen segment in view, or the active
+	// option can be one the user cannot see.
+	const revealRef = useRevealActiveItem<HTMLDivElement>(value);
+
 	return (
 		<div
+			ref={revealRef}
 			// Scrolls sideways when the row cannot hold every segment, rather
 			// than clipping. `overflow-hidden` is what rounds the corners, and it
 			// used to mean a bar wider than its row simply lost its last options:
@@ -148,8 +176,10 @@ export function SegmentedControl<T extends string>({
 					<button
 						key={opt.value}
 						type="button"
+						{...revealActiveProps(isActive)}
 						onClick={() => onChange(opt.value)}
-						className={`shrink-0 flex items-center justify-center gap-1.5 text-xs transition-colors whitespace-nowrap ${
+						disabled={opt.disabled}
+						className={`shrink-0 flex items-center justify-center gap-1.5 text-xs transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
 							pills
 								? `px-2.5 py-1 rounded-full font-medium focus:outline-none focus-visible:ring-2${
 										isActive ? ' shadow-sm' : ' hover:bg-white/10'
@@ -171,12 +201,13 @@ export function SegmentedControl<T extends string>({
 						role="radio"
 						aria-checked={isActive}
 						aria-pressed={isActive}
-						title={opt.title}
+						title={opt.title ?? (iconOnly ? opt.label : undefined)}
+						aria-label={iconOnly ? opt.label : undefined}
 						tabIndex={isActive || (noneActive && i === 0) ? 0 : -1}
 						data-testid={testId ? `${testId}-${opt.value}` : undefined}
 					>
 						{Icon && <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
-						{opt.shortLabel ? (
+						{iconOnly ? null : opt.shortLabel ? (
 							<>
 								<span className="segmented-label-full">{opt.label}</span>
 								<span className="segmented-label-short hidden">{opt.shortLabel}</span>

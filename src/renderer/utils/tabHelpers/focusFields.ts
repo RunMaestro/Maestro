@@ -1,5 +1,4 @@
 import type { Session, AITab, LogEntry, ThinkingMode, UnifiedTabRef } from '../../types';
-import { nextThinkingMode } from '../../../shared/types';
 
 /**
  * The session-state patch that focuses an agent's AI tab area.
@@ -94,38 +93,16 @@ export function nextPermissionMode(
 }
 
 /**
- * Field patch for cycling a tab's thinking-display mode via {@link nextThinkingMode}.
+ * Field patch for setting a tab's thinking-display mode.
  *
  * Turning the mode OFF also drops the tab's stored thinking logs - only thinking
  * logs are storage-gated (tool logs are always recorded and hidden purely at
  * render, see the global tool-call visibility setting + TerminalOutput), so this
  * must never touch anything but `source: 'thinking'` entries.
  *
- * UI callers that should also clear logs on off: tab overlay
- * (`useAITabHandlers`), prompt composer, command palette, and the keyboard
- * shortcut's non-wizard branch. The keyboard wizard branch is separate: it
- * flips `wizardState.showWizardThinking` and must not go through this helper.
- *
- * `tabStore.cycleThinkingMode` and `maestro-cli tab thinking <id> cycle`
- * already share {@link nextThinkingMode} for the step order, but they still
- * only write `showThinking` and do not clear thinking logs. That split is
- * pre-existing; do not assume this helper closed it.
- */
-export function cycleShowThinkingFields(tab: Pick<AITab, 'showThinking' | 'logs'>): {
-	showThinking: ThinkingMode;
-	logs: LogEntry[];
-} {
-	return setShowThinkingFields(tab, nextThinkingMode(tab.showThinking));
-}
-
-/**
- * Field patch for setting a tab's thinking-display mode outright.
- *
- * The set half of {@link cycleShowThinkingFields}, which now delegates here, so
- * the log-clearing rule above is written once. Reach for this from a surface
- * that NAMES a mode instead of stepping to the next one - the phone options
- * sheet lists all three, because cycling one step per tap through three states
- * is a poor control on a touchscreen.
+ * A control that changes the mode goes through `setTabThinkingMode()` /
+ * `cycleTabThinkingMode()` in `services/tabThinkingMode.ts`, which apply this
+ * patch and also hand the mode to a hosted agent's host.
  */
 export function setShowThinkingFields(
 	tab: Pick<AITab, 'logs'>,
@@ -233,57 +210,72 @@ export function terminalTabFocusFields(tabId: string): Partial<Session> {
 }
 
 /**
- * Field patch that makes `ref` the active standalone tab: sets that kind's active
- * pointer, clears the competing pointers, and picks the matching inputMode. Mirrors
- * the per-kind activation in navigateToUnifiedTabByIndex so an auto-dissolved
- * group's lone survivor lands full-screen instead of stranding the panel on a stale
- * pointer. Does NOT touch activeGroupId (callers clear it as part of the dissolve).
- * A `group` ref (never a leaf) yields an empty patch.
+ * Return the session focus-field patch for any non-group UnifiedTabRef.
+ * Pass `{ clearGroup: true }` when navigating away from an active tiled group.
  */
-export function standaloneFocusPatch(ref: UnifiedTabRef): Partial<Session> {
+export function focusFieldsForTabRef(
+	ref: Pick<UnifiedTabRef, 'type' | 'id'>,
+	options?: { clearGroup?: boolean }
+): Partial<Session> {
+	const groupPatch: Partial<Session> = options?.clearGroup ? { activeGroupId: null } : {};
 	switch (ref.type) {
 		case 'ai':
 			return {
 				activeTabId: ref.id,
 				activeFileTabId: null,
-				activeTerminalTabId: null,
 				activeBrowserTabId: null,
 				activeSketchTabId: null,
+				activeTerminalTabId: null,
 				inputMode: 'ai',
+				...groupPatch,
 			};
 		case 'file':
 			return {
 				activeFileTabId: ref.id,
-				activeTerminalTabId: null,
 				activeBrowserTabId: null,
 				activeSketchTabId: null,
+				activeTerminalTabId: null,
 				inputMode: 'ai',
+				...groupPatch,
 			};
 		case 'browser':
 			return {
+				activeFileTabId: null,
 				activeBrowserTabId: ref.id,
 				activeSketchTabId: null,
-				activeFileTabId: null,
 				activeTerminalTabId: null,
 				inputMode: 'ai',
+				...groupPatch,
 			};
 		case 'sketch':
 			return {
-				activeSketchTabId: ref.id,
-				activeBrowserTabId: null,
 				activeFileTabId: null,
+				activeBrowserTabId: null,
+				activeSketchTabId: ref.id,
 				activeTerminalTabId: null,
 				inputMode: 'ai',
+				...groupPatch,
 			};
 		case 'terminal':
 			return {
-				activeTerminalTabId: ref.id,
 				activeFileTabId: null,
 				activeBrowserTabId: null,
 				activeSketchTabId: null,
+				activeTerminalTabId: ref.id,
 				inputMode: 'terminal',
+				...groupPatch,
 			};
 		default:
 			return {};
 	}
+}
+
+/**
+ * Field patch that makes `ref` the active standalone tab, without touching
+ * activeGroupId (callers clear it as part of a dissolve). Same patch as
+ * {@link focusFieldsForTabRef} with no options; kept for the dissolve and close
+ * paths that name it. A `group` ref yields an empty patch.
+ */
+export function standaloneFocusPatch(ref: UnifiedTabRef): Partial<Session> {
+	return focusFieldsForTabRef(ref);
 }

@@ -5,7 +5,7 @@ import { Modal, ModalFooter } from './ui/Modal';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
-import { safeClipboardWrite } from '../utils/clipboard';
+import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { useSettingsStore } from '../stores/settingsStore';
 
 // Scoped prose rules for the two bubbles. The modal portals out of whichever
@@ -49,6 +49,7 @@ export function QueuedMergeConfirmModal({
 			title="Merge Queued Messages?"
 			headerIcon={<Merge className="w-5 h-5" style={{ color: theme.colors.accent }} />}
 			priority={MODAL_PRIORITIES.CONFIRM}
+			portal
 			onClose={onCancel}
 			width={560}
 			initialFocusRef={confirmButtonRef}
@@ -110,7 +111,7 @@ function MergePreviewBubble({
 					<MarkdownRenderer
 						content={text}
 						theme={theme}
-						onCopy={(copied) => void safeClipboardWrite(copied)}
+						onCopy={copyTextWithFlash}
 						chatLineBreaks
 						chatMath
 					/>

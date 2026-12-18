@@ -53,6 +53,19 @@ describe('useSystemOneLedger', () => {
 		expect(ledger()).toHaveBeenLastCalledWith({ taskId: 'cue-gate', outcome: 'timeout' });
 	});
 
+	it('sends a text filter, and leaves a blank one out', async () => {
+		const { result, rerender } = renderHook(
+			(filters: SystemOneLedgerFilters) => useSystemOneLedger(filters),
+			{ initialProps: { text: '' } as SystemOneLedgerFilters }
+		);
+		await waitFor(() => expect(result.current.page).not.toBeNull());
+		expect(ledger()).toHaveBeenLastCalledWith({});
+
+		rerender({ text: 'email' });
+
+		await waitFor(() => expect(ledger()).toHaveBeenLastCalledWith({ text: 'email' }));
+	});
+
 	it('does not read again when a re-render hands it equal filters', async () => {
 		const { result, rerender } = renderHook(
 			(filters: SystemOneLedgerFilters) => useSystemOneLedger(filters),

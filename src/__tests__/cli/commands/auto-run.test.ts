@@ -12,6 +12,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies } from '../helpers/cliCommandHarness';
 
 // Mock fs
 vi.mock('fs', () => ({
@@ -24,8 +25,40 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 	resolveTargetSessionId: vi.fn(),
 }));
 
+// The stores `--model-source` is read against: the agent, and the saved sources.
+// `getSessionById` is a local agent unless a test says otherwise.
+vi.mock('../../../cli/services/storage', () => ({
+	getSessionById: vi.fn(),
+	readSessions: vi.fn(() => [
+		{
+			id: 'agent-123',
+			toolType: 'codex',
+			runOn: {
+				type: 'source',
+				endpointId: 'ep-ollama',
+				model: 'qwen3:latest',
+				contextTokens: 524288,
+			},
+		},
+	]),
+	readSettingValue: vi.fn(),
+	readSshRemotes: vi.fn(() => []),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readLocalModelEndpoints: vi.fn(() => [
+		{
+			id: 'ep-ollama',
+			name: 'Ollama',
+			kind: 'ollama',
+			baseUrl: 'http://127.0.0.1:11434',
+			enabled: true,
+		},
+	]),
+}));
+
 import { autoRun } from '../../../cli/commands/auto-run';
 import { withMaestroClient, resolveTargetSessionId } from '../../../cli/services/maestro-client';
+import { getSessionById } from '../../../cli/services/storage';
 import { existsSync } from 'fs';
 import path from 'path';
 
@@ -36,9 +69,13 @@ describe('auto-run command', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		// clearAllMocks keeps return values: reset to a local agent so an SSH case cannot leak
+		vi.mocked(getSessionById).mockReturnValue(undefined);
+		({
+			consoleSpy: consoleSpy,
+			consoleErrorSpy: consoleErrorSpy,
+			processExitSpy: processExitSpy,
+		} = installCliProcessSpies({ exitBehavior: 'noop' }));
 	});
 
 	it('should configure auto-run with valid document paths', async () => {
@@ -46,10 +83,9 @@ describe('auto-run command', () => {
 		vi.mocked(resolveTargetSessionId).mockReturnValue('agent-123');
 		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 			const mockClient = {
-				sendCommand: vi.fn().mockResolvedValue({
-					type: 'configure_auto_run_result',
-					success: true,
-				}),
+				sendCommand: vi
+					.fn()
+					.mockResolvedValue({ type: 'configure_auto_run_result', success: true }),
 			};
 			return action(mockClient as never);
 		});
@@ -79,6 +115,38 @@ describe('auto-run command', () => {
 
 		expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('File not found'));
 		expect(processExitSpy).toHaveBeenCalledWith(1);
+	});
+
+	it('passes an SSH agent documents through without looking for them on this computer', async () => {
+		vi.mocked(existsSync).mockReturnValue(false);
+		vi.mocked(resolveTargetSessionId).mockReturnValue('agent-ssh');
+		vi.mocked(getSessionById).mockReturnValue({
+			id: 'agent-ssh',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+		} as never);
+
+		let sentMessage: Record<string, unknown> | undefined;
+		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
+			const mockClient = {
+				sendCommand: vi.fn().mockImplementation((msg) => {
+					sentMessage = msg;
+					return Promise.resolve({ type: 'configure_auto_run_result', success: true });
+				}),
+			};
+			return action(mockClient as never);
+		});
+
+		await autoRun(['/home/me/proj/.maestro/playbooks/run/PHASE-01.md', 'run/PHASE-02.md'], {
+			agent: 'agent-ssh',
+			launch: true,
+		});
+
+		expect(existsSync).not.toHaveBeenCalled();
+		expect(processExitSpy).not.toHaveBeenCalled();
+		expect(sentMessage!.documents).toEqual([
+			{ filename: '/home/me/proj/.maestro/playbooks/run/PHASE-01.md', resetOnCompletion: false },
+			{ filename: 'run/PHASE-02.md', resetOnCompletion: false },
+		]);
 	});
 
 	it('should error when document is not a .md file', async () => {
@@ -253,10 +321,9 @@ describe('auto-run command', () => {
 		vi.mocked(resolveTargetSessionId).mockReturnValue('full-agent-uuid-123');
 		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 			const mockClient = {
-				sendCommand: vi.fn().mockResolvedValue({
-					type: 'configure_auto_run_result',
-					success: true,
-				}),
+				sendCommand: vi
+					.fn()
+					.mockResolvedValue({ type: 'configure_auto_run_result', success: true }),
 			};
 			return action(mockClient as never);
 		});
@@ -364,10 +431,7 @@ describe('auto-run command', () => {
 		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
 		await expect(
-			autoRun(['/path/to/doc.md'], {
-				agent: 'agent-123',
-				baseBranch: 'rc',
-			})
+			autoRun(['/path/to/doc.md'], { agent: 'agent-123', baseBranch: 'rc' })
 		).rejects.toThrow('process.exit');
 
 		expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('--base-branch'));
@@ -530,12 +594,121 @@ describe('auto-run command', () => {
 			expect(getSent()!.ignoreModelHints).toBe(true);
 		});
 
+		it("should send the run's model source from --model-source", async () => {
+			const getSent = captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], {
+				agent: 'agent-123',
+				launch: true,
+				modelSource: 'ep-ollama:deepseek-v4.1-flash:cloud',
+				modelSourceContext: '1000000',
+			});
+
+			expect(getSent()!.runOn).toEqual({
+				type: 'source',
+				endpointId: 'ep-ollama',
+				model: 'deepseek-v4.1-flash:cloud',
+				contextTokens: 1000000,
+			});
+		});
+
+		it("should keep the agent's own context when --model-source names its own source and model", async () => {
+			const getSent = captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], {
+				agent: 'agent-123',
+				launch: true,
+				modelSource: 'ep-ollama:qwen3:latest',
+			});
+
+			expect(getSent()!.runOn).toMatchObject({ model: 'qwen3:latest', contextTokens: 524288 });
+		});
+
+		it('should send the provider for --model-source provider', async () => {
+			const getSent = captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], {
+				agent: 'agent-123',
+				launch: true,
+				modelSource: 'provider',
+				model: 'o3',
+			});
+
+			expect(getSent()).toMatchObject({ model: 'o3', runOn: { type: 'provider' } });
+		});
+
+		it('should refuse a --model-source source that is not configured', async () => {
+			captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], {
+				agent: 'agent-123',
+				launch: true,
+				modelSource: 'ep-gone:qwen3:latest',
+			});
+
+			expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('--model-source'));
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('should omit runOn entirely when --model-source is not given', async () => {
+			const getSent = captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], { agent: 'agent-123', launch: true });
+
+			expect('runOn' in getSent()!).toBe(false);
+		});
+
 		it('should omit ignoreModelHints entirely when the flag is not given', async () => {
 			const getSent = captureSentMessage();
 
 			await autoRun(['/path/to/doc.md'], { agent: 'agent-123', launch: true });
 
 			expect('ignoreModelHints' in getSent()!).toBe(false);
+		});
+
+		it('should send the task selection mode and auto-resume choices the panel offers', async () => {
+			const getSent = captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], {
+				agent: 'agent-123',
+				launch: true,
+				perDocument: true,
+				autoResume: false,
+				autoResumeAfter: '5',
+				maxAutoResumes: '2',
+			});
+
+			expect(getSent()).toMatchObject({
+				taskSelectionMode: 'document',
+				autoResumeOnError: false,
+				autoResumeAfterMin: 5,
+				maxAutoResumes: 2,
+			});
+		});
+
+		it('should send none of them when the flags are absent (Commander sets autoResume true)', async () => {
+			const getSent = captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], { agent: 'agent-123', launch: true, autoResume: true });
+
+			for (const field of [
+				'taskSelectionMode',
+				'autoResumeOnError',
+				'autoResumeAfterMin',
+				'maxAutoResumes',
+			]) {
+				expect(field in getSent()!).toBe(false);
+			}
+		});
+
+		it('should error with an invalid --auto-resume-after value', async () => {
+			vi.mocked(existsSync).mockReturnValue(true);
+			await autoRun(['/path/to/doc.md'], { agent: 'agent-123', autoResumeAfter: '0' });
+
+			expect(consoleErrorSpy).toHaveBeenCalledWith(
+				expect.stringContaining('--auto-resume-after must be a positive integer')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should treat whitespace-only --model/--effort as unset', async () => {

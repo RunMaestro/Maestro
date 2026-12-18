@@ -9,12 +9,17 @@ import type { SshRemoteConfig, Group } from '../../shared/types';
 import type { AgentCapabilitiesSnapshotMap } from '../../shared/agentCapabilities';
 import type { MultiWindowState } from '../../shared/window-types';
 import type { LocalModelEndpoint } from '../../shared/local-models/endpoints';
-import type { LocalModelAssignments, UtilitySource } from '../../shared/local-models/tasks';
+import type { TokenProxyMode } from '../../shared/local-models/token-proxy';
+import type { LocalModelAssignments } from '../../shared/local-models/tasks';
+import type { ModelMap } from '../../shared/local-models/model-map';
 import type { HarnessTierDefaults } from '../../shared/modelTiers';
 import type { SpokenNoticeMode } from '../../shared/spokenNotices';
 import type { QuickChatSettings, QuickChatWindowBounds } from '../../shared/quickChat';
 import type { FloatingWidgetBounds, FloatingWidgetId } from '../../shared/floatingWidgets';
 import type { ThroughputGaugeSettings } from '../../shared/throughputGauge';
+import type { OmpWorkbenchSettings } from '../../shared/ompWorkbench';
+import type { MessagePin } from '../../shared/messagePins';
+import type { NamedTunnelConfig } from '../../shared/liveMode';
 
 // ============================================================================
 // Stored Session Type (minimal interface for main process storage)
@@ -48,6 +53,14 @@ export interface BootstrapSettings {
 	/** Stable identity for this local host, deliberately excluded from synchronized settings. */
 	maestroRemoteInstanceId?: string;
 	iCloudSyncEnabled?: boolean; // Legacy - kept for backwards compatibility during migration
+	// Remote Control (the Cloudflare tunnel) was on when Maestro last ran on THIS
+	// machine. Kept here, never in the synced settings: a shared Storage Location
+	// must not open a public tunnel on a machine where no one turned it on.
+	remoteControlWasOn?: boolean;
+	// The user's own Cloudflare tunnel for Remote Control (fixed hostname). Kept
+	// here for the same reason, and because the token is a secret and one tunnel
+	// run from two machines would split its traffic between them.
+	remoteControlNamedTunnel?: NamedTunnelConfig | null;
 }
 
 // ============================================================================
@@ -55,6 +68,7 @@ export interface BootstrapSettings {
 // ============================================================================
 
 export interface MaestroSettings {
+	relayArchiveHours: number;
 	activeThemeId: string;
 	shortcuts: Record<string, any>;
 	fontSize: number;
@@ -69,6 +83,7 @@ export interface MaestroSettings {
 	filePreviewFontSize: number;
 	fileEditorFontSize: number;
 	documentGraphFontSize: number;
+	headingTypography: Record<string, { fontFamily: string; fontSize: number }>;
 	fontZoom: number;
 	typographySnapshot: unknown;
 	typographyPromptSeen: boolean;
@@ -102,6 +117,9 @@ export interface MaestroSettings {
 	webAuthToken: string | null;
 	// Persistent web link (reuse token across restarts)
 	persistentWebLink: boolean;
+	// Persistent web link restart memory: Live Mode was on, and the port it held
+	webInterfaceWasLive: boolean;
+	webInterfaceLastPort: number | null;
 	// Turn on the full web interface automatically when Maestro starts
 	webInterfaceAutoStart: boolean;
 	// Web interface custom port
@@ -114,6 +132,10 @@ export interface MaestroSettings {
 	sshRemoteIgnorePatterns: string[];
 	// Whether to honor .gitignore files on remote hosts
 	sshRemoteHonorGitignore: boolean;
+	// Federation: move SSH agents onto their remote's host automatically
+	federationAutoMove: boolean;
+	/** Off: every hosted agent works as its SSH agent from this machine (`HOSTED_AGENTS_SETTING`). */
+	federationHostedAgents: boolean;
 	// Unique installation identifier (generated once on first run)
 	installationId: string | null;
 	// WakaTime integration
@@ -125,10 +147,16 @@ export interface MaestroSettings {
 	// Highest delegation milestone ever unlocked (0 | 25 | 50 | 75 | 100).
 	// A high-water mark, not the live score - see src/shared/delegation.ts.
 	delegationMilestone: number;
+	// Cost of history before Maestro tracked it, added to the lifetime total (About, stats-lifetime).
+	lifetimeCostAdjustmentUsd: number;
 	// Last prompt edited in Settings → Maestro Prompts (restored on reopen)
 	lastSelectedPromptId: string | null;
 	// Spell check in input areas
 	spellCheck: boolean;
+	// Record the User Journey (src/main/user-journey-manager.ts). Off stops recording.
+	userJourneyEnabled: boolean;
+	// Ask before quitting or closing the main window while agents are working
+	confirmQuitWhileBusy: boolean;
 	// Usage Dashboard provider quota auto-refresh cadence, keyed by provider id
 	// ('claude-code' | 'codex'); value is the interval in ms (0 = off). Read by
 	// the main-process background scheduler (usage-refresh-scheduler.ts).
@@ -141,6 +169,17 @@ export interface MaestroSettings {
 	 * src/shared/consultBudget.ts.
 	 */
 	maxConsultationsPerTurn: number;
+	pianolaAutoFixEnabled: boolean;
+	/** Minimum independent matching human samples for a proposal; default three. */
+	pianolaLearningMinSamples?: number;
+	/** Owner binding for learning; absent defaults to verified native desktop ownership. */
+	pianolaLearningIdentity?: {
+		desktopIsOwner?: boolean;
+		ownerWebUserId?: string;
+		/** Legacy fields are read without migration. */
+		desktopOwnerIsChris?: boolean;
+		chrisWebUserId?: string;
+	};
 	// System-wide hotkey to summon the Maestro window (key array, e.g. ['Meta','Shift','M']).
 	// Empty array disables it. Stored in the same format as `shortcuts` so the UI can reuse
 	// the existing capture helpers; converted to an Electron Accelerator at registration time.
@@ -151,12 +190,21 @@ export interface MaestroSettings {
 	// Throughput Gauge (Encore Feature): scope, metric, layout, style, and rate
 	// window. See src/shared/throughputGauge.ts.
 	throughputGaugeSettings: ThroughputGaugeSettings;
-	// Utility agent for auxiliary tasks (tab naming, context grooming). When null,
-	// the task uses the session's own agent (fully backward compatible).
-	utilityAgentId: string | null;
-	utilitySource: UtilitySource;
-	// Optional model override for the utility agent. When null, the agent default model is used.
-	utilityModelId: string | null;
+	// A chat message the model refused is deleted and asked again on the Model Map's
+	// Refusal model. See src/shared/refusalSideStep.ts.
+	refusalSideStepEnabled: boolean;
+	// Model Map: the Agent and Housekeeping models System Two tasks point at, and
+	// the Refusal model.
+	// Null until first saved; `readModelMap()` then builds it from the old
+	// `utilitySource` / `utilityAgentId` / `utilityModelId` keys, which nothing
+	// writes any more.
+	modelMap: ModelMap | null;
+	// OMP Workbench (Encore Feature): granular toggles for warm OMP RPC, lean wrapper,
+	// power status bar, editable todos, delete path guards, and large transcript streaming.
+	ompWorkbenchSettings: OmpWorkbenchSettings;
+	// The Primary Agent (#2050): default receiver of the user's input when a
+	// feature has no agent of its own. Null = none. See src/shared/primaryAgent.ts.
+	primaryAgentId: string | null;
 	// Days of Maestro Cue run history kept in cue.db. Read by the Cue engine's
 	// prune pass at startup; declared explicitly (rather than left to the index
 	// signature) so main-process readers get `number` instead of `any`.
@@ -167,6 +215,8 @@ export interface MaestroSettings {
 	// Local Models endpoints (Ollama, LM Studio, OpenAI-compatible servers the
 	// user runs). API keys are referenced by env-var name, never stored here.
 	localModelEndpoints: LocalModelEndpoint[];
+	defaultTokenProxyMode: TokenProxyMode;
+	tokenProxyDefaultApplied: TokenProxyMode | null;
 	// Where Local Models downloads model files from (a mirror of Hugging Face
 	// for networks that block it). See shared/local-models/download-base.ts.
 	localModelsDownloadBase: string;
@@ -183,6 +233,8 @@ export interface MaestroSettings {
 	// When a finished turn is spoken about (off, unfocused, always). Declared
 	// explicitly because the main process reads it (local-models/spoken-notices.ts).
 	spokenNotices: SpokenNoticeMode;
+	// Active host-level Cue boundary preset ('strict' | 'balanced' | 'power-user' | 'custom').
+	cueBoundaryPreset?: import('../../shared/cue/policy-contracts').CueBoundaryPreset;
 	// Allow dynamic settings keys (electron-store is a key-value store
 	// with many settings not explicitly declared above)
 	[key: string]: any;
@@ -259,6 +311,7 @@ export interface ClaudeSessionOriginInfo {
 	sessionName?: string; // User-defined session name from Maestro
 	starred?: boolean; // Whether the session is starred
 	contextUsage?: number; // Last known context window usage percentage (0-100)
+	pinnedMessages?: MessagePin[]; // Messages pinned in the tab (see shared/messagePins.ts)
 }
 
 export interface ClaudeSessionOriginsData {
@@ -270,18 +323,18 @@ export interface ClaudeSessionOriginsData {
 // Agent Session Origins Store (generic, for non-Claude agents)
 // ============================================================================
 
+/** One provider session's record in the generic origins store. */
+export interface AgentSessionOriginRecord {
+	origin?: 'user' | 'auto' | 'relay';
+	sessionName?: string;
+	starred?: boolean;
+	/** Messages pinned in the tab (see shared/messagePins.ts). */
+	pinnedMessages?: MessagePin[];
+}
+
 export interface AgentSessionOriginsData {
-	// Structure: { [agentId]: { [projectPath]: { [sessionId]: { origin, sessionName, starred } } } }
-	origins: Record<
-		string,
-		Record<
-			string,
-			Record<
-				string,
-				{ origin?: 'user' | 'auto' | 'relay'; sessionName?: string; starred?: boolean }
-			>
-		>
-	>;
+	// Structure: { [agentId]: { [projectPath]: { [sessionId]: AgentSessionOriginRecord } } }
+	origins: Record<string, Record<string, Record<string, AgentSessionOriginRecord>>>;
 }
 
 // ============================================================================

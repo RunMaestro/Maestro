@@ -1,7 +1,8 @@
 /**
  * @file acappella-listen-mode.test.ts
  *
- * Hands-free versus push-to-talk, and the send wait the HUD can change without
+ * Open mic, wake word and push-to-talk (and switching between them by voice),
+ * and the send wait the HUD can change without
  * opening Settings. The wait is a timer in front of every dispatch, so the rules
  * worth pinning are the ones that decide what number that timer gets.
  */
@@ -16,24 +17,72 @@ import {
 	clampSendWaitOverrideMs,
 	defaultSendWaitMs,
 	formatSendWait,
+	listenModeSwitchLine,
+	matchListenModeCommand,
 	nextVoiceListenMode,
 	resolveSendWait,
 	sendWaitOverrideForStop,
 	sendWaitStops,
+	wakeWaitLabel,
 } from '../../shared/acappella/listen-mode';
 
 describe('listen mode', () => {
-	it('defaults to hands-free, and reads anything unrecognised as the default', () => {
+	it('defaults to open mic, and reads anything unrecognised as the default', () => {
 		expect(DEFAULT_VOICE_LISTEN_MODE).toBe('hands-free');
 		expect(asVoiceListenMode('push-to-talk')).toBe('push-to-talk');
+		expect(asVoiceListenMode('wake-word')).toBe('wake-word');
 		expect(asVoiceListenMode('hands-free')).toBe('hands-free');
 		expect(asVoiceListenMode(undefined)).toBe('hands-free');
 		expect(asVoiceListenMode(true)).toBe('hands-free');
+		expect(asVoiceListenMode('toString')).toBe('hands-free');
 	});
 
-	it('toggles between the two', () => {
-		expect(nextVoiceListenMode('hands-free')).toBe('push-to-talk');
+	it('cycles open mic, wake word, push-to-talk, and back', () => {
+		expect(nextVoiceListenMode('hands-free')).toBe('wake-word');
+		expect(nextVoiceListenMode('wake-word')).toBe('push-to-talk');
 		expect(nextVoiceListenMode('push-to-talk')).toBe('hands-free');
+	});
+});
+
+describe('switching the listen mode by voice', () => {
+	it.each([
+		['wake word mode', 'wake-word'],
+		['Switch to wake word mode.', 'wake-word'],
+		['go to the wake word', 'wake-word'],
+		['only listen when I call you', 'wake-word'],
+		['open mic', 'hands-free'],
+		['switch to open mode', 'hands-free'],
+		['Open mode please', 'hands-free'],
+		['hands-free mode', 'hands-free'],
+		['listen to everything', 'hands-free'],
+		['push to talk', 'push-to-talk'],
+		['use push-to-talk mode', 'push-to-talk'],
+	] as const)('hears "%s" as %s', (utterance, mode) => {
+		expect(matchListenModeCommand(utterance, 'hands-free')).toBe(mode);
+	});
+
+	it('toggles the wake word against the mode in force', () => {
+		expect(matchListenModeCommand('toggle wake word', 'hands-free')).toBe('wake-word');
+		expect(matchListenModeCommand('toggle wake word', 'wake-word')).toBe('hands-free');
+	});
+
+	it('needs the whole utterance, so a request that mentions a mode stays a request', () => {
+		expect(matchListenModeCommand('open the settings', 'hands-free')).toBeNull();
+		expect(matchListenModeCommand('open', 'hands-free')).toBeNull();
+		expect(matchListenModeCommand('fix the wake word mode bug', 'hands-free')).toBeNull();
+		expect(matchListenModeCommand('', 'hands-free')).toBeNull();
+	});
+
+	it('says what to do in the mode it switched to', () => {
+		expect(listenModeSwitchLine('wake-word', 'Hey Jarvis')).toBe(
+			'Wake word mode. Say Hey Jarvis when you need me.'
+		);
+		expect(listenModeSwitchLine('hands-free', 'Hey Jarvis')).toBe('Open mic. I am listening.');
+		expect(listenModeSwitchLine('push-to-talk', 'Hey Jarvis')).toContain('Hold the button');
+	});
+
+	it('labels the wait for the phrase with the phrase', () => {
+		expect(wakeWaitLabel(' Hey Jarvis ')).toBe('Say "Hey Jarvis"');
 	});
 });
 

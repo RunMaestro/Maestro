@@ -3,9 +3,10 @@
  * read into the patch the app applies:
  *
  *   --nudge, --new-session-message, --custom-path, --custom-args, --env,
- *   --clear-env, --gateway-url, --proxy-mode, --tier, --background-requests,
- *   --system-one, --model, --effort, --context-window, --token-source,
- *   --maestro-p-path, --codex-transport, --bookmark,
+ *   --clear-env, --gateway-url, --proxy-mode, --proxy-retrieval, --tier,
+ *   --background-requests,
+ *   --system-one, --model, --effort, --cyber-access-program, --context-window, --token-source,
+ *   --maestro-p-path, --codex-transport, --bookmark, --kind, --archive, --unarchive,
  *   --retry-on-availability, --retry-on-token-exhaustion, --codex-auto-reset,
  *   --additional-dir, --clear-additional-dirs, --env-park, --env-unpark
  *   --ssh-remote, --ssh-cwd, --sync-history-to-remote,
@@ -23,16 +24,19 @@
  */
 
 import { toClaudeTokenModeSource, type ClaudeTokenMode } from '../../shared/claudeTokenMode';
+import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 import { CODEX_TRANSPORTS, isCodexTransport } from '../../shared/codexTransport';
 import { parseBackgroundRequestsSpec } from '../../shared/local-models/background-requests';
 import { asTokenProxyMode, TOKEN_PROXY_MODES } from '../../shared/local-models/token-proxy';
 import { parseTierAssignment, type TierTarget } from '../../shared/modelTiers';
 import { parseAdditionalDirFlag, type EnvParkEdits } from '../../shared/agentConfigExtras';
-import { isInheritValue, parseCliBool } from '../utils/parse';
+import { isInheritValue, parseCliBool, parseCliEnvVars } from '../utils/parse';
+import { resolveSshRemoteId } from './storage';
 
 /** The commander options the setting flags populate. */
 export interface AgentSettingFlagOptions {
 	nudge?: string;
+	peerDescription?: string;
 	newSessionMessage?: string;
 	customPath?: string;
 	customArgs?: string;
@@ -40,16 +44,21 @@ export interface AgentSettingFlagOptions {
 	clearEnv?: boolean;
 	gatewayUrl?: string;
 	proxyMode?: string;
+	proxyRetrieval?: string;
 	tier?: string[];
 	backgroundRequests?: string;
 	systemOne?: string;
 	model?: string;
 	effort?: string;
+	cyberAccessProgram?: string;
 	contextWindow?: string;
 	tokenSource?: string;
 	maestroPPath?: string;
 	codexTransport?: string;
 	bookmark?: string;
+	kind?: string;
+	archive?: boolean;
+	unarchive?: boolean;
 	retryOnAvailability?: string;
 	retryOnTokenExhaustion?: string;
 	codexAutoReset?: string;
@@ -90,8 +99,10 @@ export function buildSshPatch(options: SshFlagOptions): Record<string, unknown> 
 			sshPatch.enabled = false;
 			sshPatch.remoteId = null;
 		} else {
+			// A name or an ID prefix resolves to the real ID (throws on an unknown or ambiguous
+			// one): the raw argument stored as the ID left every later spawn refused.
+			sshPatch.remoteId = resolveSshRemoteId(raw);
 			sshPatch.enabled = true;
-			sshPatch.remoteId = raw;
 		}
 	}
 	if (options.sshCwd !== undefined) {
@@ -112,21 +123,6 @@ export function buildSshPatch(options: SshFlagOptions): Record<string, unknown> 
 	return sshPatch;
 }
 
-// Parse repeatable `--env KEY=VALUE` flags into a map. The provided set REPLACES
-// the agent's customEnvVars (matching create-agent semantics); use --clear-env to
-// empty it. Throws on a malformed entry.
-export function parseEnvVars(entries: string[]): Record<string, string> {
-	const out: Record<string, string> = {};
-	for (const entry of entries) {
-		const eq = entry.indexOf('=');
-		if (eq <= 0) {
-			throw new Error(`Invalid --env "${entry}". Use KEY=VALUE (e.g. FOO=bar).`);
-		}
-		out[entry.slice(0, eq).trim()] = entry.slice(eq + 1);
-	}
-	return out;
-}
-
 // Build the per-session config patch from the editable flags. Only keys the
 // caller touched are included. A `null` value clears the field on the renderer
 // side; for string fields an empty value (e.g. `--nudge ""`) maps to null.
@@ -143,6 +139,7 @@ export function buildConfigPatch(
 	};
 
 	strField(options.nudge, 'nudgeMessage');
+	strField(options.peerDescription, 'peerDescription');
 	strField(options.newSessionMessage, 'newSessionMessage');
 	strField(options.customPath, 'customPath');
 	strField(options.customArgs, 'customArgs');
@@ -154,10 +151,29 @@ export function buildConfigPatch(
 		patch.bookmarked = parseCliBool(options.bookmark, '--bookmark');
 	}
 
+	if (options.kind !== undefined) {
+		const kind = options.kind.trim().toLowerCase();
+		if (kind !== 'agent' && kind !== 'conversation') {
+			throw new Error(`--kind expects agent or conversation, got "${options.kind}"`);
+		}
+		patch.sessionKind = kind === 'conversation' ? 'conversation' : null;
+	}
+
+	if (options.archive && options.unarchive) {
+		throw new Error('Cannot pass both --archive and --unarchive');
+	}
+	if (options.archive) {
+		patch.archived = true;
+	} else if (options.unarchive) {
+		patch.archived = false;
+	}
+
+	// The provided set REPLACES the agent's customEnvVars (matching create-agent
+	// semantics); use --clear-env to empty it. Throws on a malformed entry.
 	if (options.clearEnv) {
 		patch.customEnvVars = {};
 	} else if (options.env && options.env.length > 0) {
-		patch.customEnvVars = parseEnvVars(options.env);
+		patch.customEnvVars = parseCliEnvVars(options.env);
 	}
 
 	// `--gateway-url <url|none>`. Only the clear is decided here; a URL is
@@ -184,6 +200,17 @@ export function buildConfigPatch(
 			);
 		}
 		patch.tokenProxyMode = mode;
+	}
+
+	// `--proxy-retrieval <on|off>`: the Models tab's Retrieval switch. On is
+	// `true`; off removes the field (`null` on the wire). Whether the proxy
+	// compresses for the agent needs the proxy's port, which the app checks.
+	if (options.proxyRetrieval !== undefined) {
+		const word = options.proxyRetrieval.trim().toLowerCase();
+		if (word !== 'on' && word !== 'off') {
+			throw new Error(`--proxy-retrieval expects on or off, got "${options.proxyRetrieval}"`);
+		}
+		patch.tokenProxyRetrieval = word === 'on' ? true : null;
 	}
 
 	// `--tier <tier>=<target>` (repeatable): a patch with one entry per tier
@@ -245,6 +272,17 @@ export function buildConfigPatch(
 		}
 	}
 
+	if (options.cyberAccessProgram !== undefined) {
+		const program = parseCodexCyberAccessInput(options.cyberAccessProgram);
+		if (program === undefined) {
+			throw new Error(
+				`--cyber-access-program expects default, standard, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`
+			);
+		}
+		// `null` clears the field: Codex follows the agent's config.toml.
+		patch.cyberAccessProgram = program;
+	}
+
 	if (options.tokenSource !== undefined) {
 		const mode = options.tokenSource.trim().toLowerCase();
 		if (mode !== 'api' && mode !== 'tui' && mode !== 'dynamic') {
@@ -265,9 +303,8 @@ export function buildConfigPatch(
 				`--codex-transport expects ${CODEX_TRANSPORTS.join(' or ')}, got "${options.codexTransport}"`
 			);
 		}
-		// Only the opt-in is stored; `exec` clears the field, matching the Edit
-		// Agent modal, where Standard leaves `codexTransport` unset.
-		patch.codexTransport = transport === 'app-server' ? transport : null;
+		// Stored as given: an unset field now means the default (app-server).
+		patch.codexTransport = transport;
 	}
 
 	// The Agent Resilience switches and the Codex auto reset: on, off, or

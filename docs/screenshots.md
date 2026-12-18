@@ -20,6 +20,7 @@ For a screenshot example of every option, see [THEMES.md](https://github.com/Run
 - **Tokyo Night** - Soft neon on deep blue
 - **Catppuccin Mocha** - Soothing pastel dark theme
 - **Gruvbox Dark** - Retro groove with warm earth tones
+- **Maesbro** - Warm espresso browns with a copper accent
 
 ### Light Themes
 
@@ -36,6 +37,7 @@ Custom themes with unique personality:
 
 - **Pedurple** - Slate base with a `#9146FF` accent (shown in most screenshots)
 - **Maestro's Choice** - Golden accents on midnight blue
+- **Maestro Hall** - Velvet purple, gilt borders, and a gold accent
 - **Dre Synth** - Cyberpunk cyan and magenta
 
 ### Custom Theme

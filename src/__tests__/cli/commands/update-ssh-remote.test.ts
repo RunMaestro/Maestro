@@ -3,31 +3,37 @@
  * @description Tests for the update-ssh-remote CLI command
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import type { SshRemoteConfig } from '../../../shared/types';
 
 // Mock storage
-vi.mock('../../../cli/services/storage', () => ({
-	readSshRemotes: vi.fn(),
-	writeSshRemotes: vi.fn(),
-	writeSettingValue: vi.fn(),
-	resolveSshRemoteId: vi.fn((id: string) => id),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage({
+		readSshRemotesForEdit: vi.fn(),
+	})
+);
 
 // Mock formatter
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import { updateSshRemote } from '../../../cli/commands/update-ssh-remote';
 import {
-	readSshRemotes,
+	readSshRemotesForEdit,
 	writeSshRemotes,
-	writeSettingValue,
+	writeSettingValueIn,
 	resolveSshRemoteId,
 } from '../../../cli/services/storage';
 import { formatError } from '../../../cli/output/formatter';
+
+/** The settings directory `readSshRemotesForEdit` reports; writes must land there. */
+const STORE_DIR = '/store';
+
+function mockStoredRemotes(remotes: SshRemoteConfig[]): void {
+	vi.mocked(readSshRemotesForEdit).mockReturnValue({ remotes, defaultId: null, dir: STORE_DIR });
+}
 
 const mockRemote = (overrides: Partial<SshRemoteConfig> = {}): SshRemoteConfig => ({
 	id: 'remote-1',
@@ -46,16 +52,8 @@ function written(): SshRemoteConfig {
 }
 
 describe('update-ssh-remote command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-		vi.mocked(readSshRemotes).mockReturnValue([mockRemote()]);
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
+		mockStoredRemotes([mockRemote()]);
 		vi.mocked(resolveSshRemoteId).mockImplementation((id: string) => id);
 	});
 
@@ -95,7 +93,7 @@ describe('update-ssh-remote command', () => {
 			updateSshRemote('remote-1', { enabled: 'maybe' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('--enabled'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('switches the remote to ssh-config mode', () => {
@@ -121,9 +119,7 @@ describe('update-ssh-remote command', () => {
 
 		it('merges with existing options rather than replacing them', () => {
 			// A single edit must not silently drop the rest of the set.
-			vi.mocked(readSshRemotes).mockReturnValue([
-				mockRemote({ sshOptions: { ProxyCommand: 'tailcat tcABC 22' } }),
-			]);
+			mockStoredRemotes([mockRemote({ sshOptions: { ProxyCommand: 'tailcat tcABC 22' } })]);
 
 			updateSshRemote('remote-1', { sshOption: ['ConnectTimeout=45'] });
 
@@ -134,9 +130,7 @@ describe('update-ssh-remote command', () => {
 		});
 
 		it('overwrites the value of an option already present', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([
-				mockRemote({ sshOptions: { ConnectTimeout: '45' } }),
-			]);
+			mockStoredRemotes([mockRemote({ sshOptions: { ConnectTimeout: '45' } })]);
 
 			updateSshRemote('remote-1', { sshOption: ['ConnectTimeout=90'] });
 
@@ -144,9 +138,7 @@ describe('update-ssh-remote command', () => {
 		});
 
 		it('clears every option with --clear-ssh-options', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([
-				mockRemote({ sshOptions: { ProxyCommand: 'tailcat tcABC 22' } }),
-			]);
+			mockStoredRemotes([mockRemote({ sshOptions: { ProxyCommand: 'tailcat tcABC 22' } })]);
 
 			updateSshRemote('remote-1', { clearSshOptions: true });
 
@@ -154,7 +146,7 @@ describe('update-ssh-remote command', () => {
 		});
 
 		it('clears then re-adds when both flags are passed', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([
+			mockStoredRemotes([
 				mockRemote({ sshOptions: { ProxyCommand: 'old', ConnectTimeout: '45' } }),
 			]);
 
@@ -180,13 +172,13 @@ describe('update-ssh-remote command', () => {
 			updateSshRemote('remote-1', { sshOption: ['RequestTTY=force'] });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('cannot be overridden'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
 	describe('parking entries (the CLI spelling of the eye button)', () => {
 		it('switches an ssh option off, keeping its value', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([
+			mockStoredRemotes([
 				mockRemote({ sshOptions: { ProxyCommand: 'tailcat tcABC 22', ConnectTimeout: '45' } }),
 			]);
 
@@ -197,9 +189,7 @@ describe('update-ssh-remote command', () => {
 		});
 
 		it('switches a parked ssh option back on', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([
-				mockRemote({ sshOptionsDisabled: { ProxyCommand: 'tailcat tcABC 22' } }),
-			]);
+			mockStoredRemotes([mockRemote({ sshOptionsDisabled: { ProxyCommand: 'tailcat tcABC 22' } })]);
 
 			updateSshRemote('remote-1', { enableSshOption: ['ProxyCommand'] });
 
@@ -208,9 +198,7 @@ describe('update-ssh-remote command', () => {
 		});
 
 		it('parks and unparks env vars the same way', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([
-				mockRemote({ remoteEnv: { FOO: '1' }, remoteEnvDisabled: { BAR: '2' } }),
-			]);
+			mockStoredRemotes([mockRemote({ remoteEnv: { FOO: '1' }, remoteEnvDisabled: { BAR: '2' } })]);
 
 			updateSshRemote('remote-1', { disableEnv: ['FOO'], enableEnv: ['BAR'] });
 
@@ -219,7 +207,7 @@ describe('update-ssh-remote command', () => {
 		});
 
 		it('runs disable before enable so one command can swap which key is live', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([
+			mockStoredRemotes([
 				mockRemote({
 					sshOptions: { ConnectTimeout: '45' },
 					sshOptionsDisabled: { ProxyJump: 'bastion' },
@@ -236,9 +224,7 @@ describe('update-ssh-remote command', () => {
 		});
 
 		it('ignores a key that exists in neither record', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([
-				mockRemote({ sshOptions: { ConnectTimeout: '45' } }),
-			]);
+			mockStoredRemotes([mockRemote({ sshOptions: { ConnectTimeout: '45' } })]);
 
 			updateSshRemote('remote-1', { disableSshOption: ['NoSuchOption'] });
 
@@ -247,7 +233,7 @@ describe('update-ssh-remote command', () => {
 		});
 
 		it('clears the parked record too, so --clear leaves nothing resurrectable', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([
+			mockStoredRemotes([
 				mockRemote({
 					sshOptions: { ConnectTimeout: '45' },
 					sshOptionsDisabled: { ProxyCommand: 'tailcat tcABC 22' },
@@ -265,13 +251,11 @@ describe('update-ssh-remote command', () => {
 		});
 
 		it('reports parked entries in JSON but keeps them out of the resolved set', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([
-				mockRemote({ sshOptionsDisabled: { ProxyCommand: 'tailcat tcABC 22' } }),
-			]);
+			mockStoredRemotes([mockRemote({ sshOptionsDisabled: { ProxyCommand: 'tailcat tcABC 22' } })]);
 
 			updateSshRemote('remote-1', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.sshOptionsDisabled).toEqual({ ProxyCommand: 'tailcat tcABC 22' });
 			expect(parsed.resolvedSshOptions).not.toHaveProperty('ProxyCommand');
 		});
@@ -279,7 +263,7 @@ describe('update-ssh-remote command', () => {
 
 	describe('environment variables', () => {
 		it('merges with existing env vars', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([mockRemote({ remoteEnv: { FOO: '1' } })]);
+			mockStoredRemotes([mockRemote({ remoteEnv: { FOO: '1' } })]);
 
 			updateSshRemote('remote-1', { env: ['BAR=2'] });
 
@@ -287,7 +271,7 @@ describe('update-ssh-remote command', () => {
 		});
 
 		it('clears every env var with --clear-env', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([mockRemote({ remoteEnv: { FOO: '1' } })]);
+			mockStoredRemotes([mockRemote({ remoteEnv: { FOO: '1' } })]);
 
 			updateSshRemote('remote-1', { clearEnv: true });
 
@@ -297,31 +281,31 @@ describe('update-ssh-remote command', () => {
 
 	describe('errors and output', () => {
 		it('reports an unknown remote', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([]);
+			mockStoredRemotes([]);
 
 			updateSshRemote('nope', { name: 'x' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('not found'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('rejects an out-of-range port', () => {
 			updateSshRemote('remote-1', { port: '99999' });
 
 			expect(formatError).toHaveBeenCalledWith('--port must be a number between 1 and 65535');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('sets the remote as default when asked', () => {
 			updateSshRemote('remote-1', { setDefault: true });
 
-			expect(writeSettingValue).toHaveBeenCalledWith('defaultSshRemoteId', 'remote-1');
+			expect(writeSettingValueIn).toHaveBeenCalledWith(STORE_DIR, 'defaultSshRemoteId', 'remote-1');
 		});
 
 		it('emits the resolved option set in JSON mode', () => {
 			updateSshRemote('remote-1', { sshOption: ['ConnectTimeout=45'], json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(true);
 			expect(parsed.sshOptions).toEqual({ ConnectTimeout: '45' });
 			expect(parsed.resolvedSshOptions).toMatchObject({
@@ -330,14 +314,76 @@ describe('update-ssh-remote command', () => {
 			});
 		});
 
+		it('stores the opt-out for --federation off, and clears it again for on', () => {
+			updateSshRemote('remote-1', { federation: 'off' });
+			expect(written().federation).toBe(false);
+
+			vi.mocked(writeSshRemotes).mockClear();
+			mockStoredRemotes([mockRemote({ federation: false })]);
+			updateSshRemote('remote-1', { federation: 'on' });
+			expect(written().federation).toBeUndefined();
+		});
+
+		it('keeps an existing opt-out when --federation is not passed', () => {
+			mockStoredRemotes([mockRemote({ federation: false })]);
+
+			updateSshRemote('remote-1', { name: 'Renamed' });
+
+			expect(written()).toMatchObject({ name: 'Renamed', federation: false });
+		});
+
+		it('rejects a --federation value that is not on or off', () => {
+			updateSshRemote('remote-1', { federation: 'sometimes' });
+
+			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('--federation'));
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('stores keep-turns for --keep-turns on, and clears it again for off', () => {
+			updateSshRemote('remote-1', { keepTurns: 'on' });
+			expect(written().keepTurnsOnDisconnect).toBe(true);
+
+			vi.mocked(writeSshRemotes).mockClear();
+			mockStoredRemotes([mockRemote({ keepTurnsOnDisconnect: true })]);
+			updateSshRemote('remote-1', { keepTurns: 'off' });
+			expect(written().keepTurnsOnDisconnect).toBeUndefined();
+		});
+
+		it('keeps keep-turns when --keep-turns is not passed, and reports it in JSON', () => {
+			mockStoredRemotes([mockRemote({ keepTurnsOnDisconnect: true })]);
+
+			updateSshRemote('remote-1', { name: 'Renamed', json: true });
+
+			expect(written()).toMatchObject({ name: 'Renamed', keepTurnsOnDisconnect: true });
+			expect(spies.getJsonOutput().keepTurnsOnDisconnect).toBe(true);
+		});
+
+		it('rejects a --keep-turns value that is not on or off', () => {
+			updateSshRemote('remote-1', { keepTurns: 'sometimes' });
+
+			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('--keep-turns'));
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('reports federation in JSON: on unless the remote opted out', () => {
+			mockStoredRemotes([mockRemote()]);
+			updateSshRemote('remote-1', { json: true });
+			expect(spies.getJsonOutput().federation).toBe(true);
+
+			mockStoredRemotes([mockRemote({ federation: false })]);
+			spies.consoleSpy.mockClear();
+			updateSshRemote('remote-1', { json: true });
+			expect(spies.getJsonOutput().federation).toBe(false);
+		});
+
 		it('reports a failure as JSON when --json is set', () => {
-			vi.mocked(readSshRemotes).mockReturnValue([]);
+			mockStoredRemotes([]);
 
 			updateSshRemote('nope', { name: 'x', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
-			expect(consoleErrorSpy).not.toHaveBeenCalled();
+			expect(spies.consoleErrorSpy).not.toHaveBeenCalled();
 		});
 	});
 });

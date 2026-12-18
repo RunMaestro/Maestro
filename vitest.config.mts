@@ -1,6 +1,8 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import os from 'os';
 import path from 'path';
+import { rendererJsdomTs } from './vitest.node-renderer.mts';
 
 // Directories excluded from the default unit-test run (have their own configs).
 const sharedExclude = [
@@ -12,22 +14,14 @@ const sharedExclude = [
 	'src/__tests__/performance/**',
 ];
 
-// Test files that live under an otherwise node-only path but still require a DOM
-// (renderer/web UI, plus a handful that pull in a browser global transitively).
-// These stay on the jsdom project; everything else backend runs on the much
-// faster `node` environment (no jsdom setup cost).
-//
-// If a backend .ts test fails under the node project with something like
-// "ReferenceError: document/window is not defined", it needs a DOM: add its
-// path here (or move the DOM dependency behind a mock). Everything matched
-// here runs under jsdom and nowhere else - the node project excludes this list.
-const jsdomOnlyTs = [
+// Renderer/web .ts test globs. By default these run in the fast `node-renderer`
+// project (Node environment, worker_threads, lightweight `window.maestro` shim)
+// with zero jsdom startup cost. Only the opt-out list in `vitest.node-renderer.mts`
+// (`rendererJsdomTs`) and all `.tsx` suites pay for jsdom.
+const rendererTestTs = [
 	'src/__tests__/renderer/**/*.{test,spec}.ts',
 	'src/__tests__/web/**/*.{test,spec}.ts',
 	'src/renderer/**/*.{test,spec}.ts',
-	'src/__tests__/main/stats/integration.test.ts',
-	// The web-desktop electron shim constructs a BridgeClient and reads
-	// `window`/`document` at module load, so its suites need a DOM.
 	'src/__tests__/web-desktop/**/*.{test,spec}.ts',
 ];
 
@@ -60,8 +54,21 @@ const GIT_REPOSITORY_ENV_VARS = [
 // that agent's shell (a pre-push hook, an agent running the tests) inherits
 // them, and code under test that reads them then behaves as if it were the
 // host's spawn: `MAESTRO_CLAUDE_BIN` made a turn look like it ran under
-// maestro-p and broke run-agent-turn's API-fallback case.
-const HOST_AGENT_ENV_VARS = ['MAESTRO_CLAUDE_BIN'];
+// maestro-p and broke run-agent-turn's API-fallback case. The caller identity
+// (`MAESTRO_CALLER_*`) made `ask` attach the agent's own caller fields and broke
+// peer-targets' "no local caller fields" case; `MAESTRO_USER_DATA` would point a
+// suite at the user's live data directory.
+const HOST_AGENT_ENV_VARS = [
+	'MAESTRO_CLAUDE_BIN',
+	'MAESTRO_CALLER_AGENT_ID',
+	'MAESTRO_CALLER_TAB_ID',
+	'MAESTRO_CALLER_AUTORUN_ID',
+	'MAESTRO_CALLER_RUN_PROOF_FILE',
+	'MAESTRO_CONSULT_CHAIN',
+	'MAESTRO_CONSULT_DEPTH',
+	'MAESTRO_QUERY_SOURCE',
+	'MAESTRO_USER_DATA',
+];
 for (const name of [...GIT_REPOSITORY_ENV_VARS, ...HOST_AGENT_ENV_VARS]) {
 	delete process.env[name];
 }
@@ -75,33 +82,51 @@ for (const name of MAESTRO_P_ENV_VARS) {
 	delete process.env[name];
 }
 
+// On CI (4-vCPU runners) keep 4 workers; locally scale with available CPU cores
+// (capped at 6 on Windows and 8 on macOS/Linux so forked workers do not trigger
+// worker-start timeouts under antivirus scanning or saturate Vite's transform server).
+// Override via VITEST_MAX_WORKERS.
+const envWorkers = Number(process.env.VITEST_MAX_WORKERS);
+const localWorkerCap = process.platform === 'win32' ? 6 : 8;
+const maxWorkers =
+	Number.isFinite(envWorkers) && envWorkers > 0
+		? envWorkers
+		: process.env.CI
+			? 4
+			: Math.max(4, Math.min(localWorkerCap, Math.floor(os.cpus().length / 2)));
+
 export default defineConfig({
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	plugins: [react() as any],
 	test: {
 		globals: true,
 		// forks (not threads): suites mutate process.platform / process.env (shared
 		// under threads), and native addons loaded from multiple worker threads in
 		// one process can segfault the whole run.
 		pool: 'forks',
-		maxWorkers: 4,
+		maxWorkers,
 		testTimeout: 10000,
 		hookTimeout: 10000,
 		teardownTimeout: 5000,
-		// Split into two projects so the ~360 backend suites skip the expensive
-		// jsdom environment and run under plain node (dramatically faster); only
+		// Split across dedicated projects so backend and pure-logic renderer suites
+		// skip the expensive jsdom environment and React plugin transform; only
 		// DOM-dependent suites pay for jsdom.
 		projects: [
 			{
 				extends: true,
+				// eslint-disable-next-line @typescript-eslint/no-explicit-any
+				plugins: [react() as any],
 				test: {
 					name: 'jsdom',
 					environment: 'jsdom',
-					setupFiles: ['./src/__tests__/setup.ts'],
+					setupFiles: ['./src/__tests__/setup.ts', './src/__tests__/setup-folder-trust.ts'],
 					// NOTE: stays on the forks pool. threads is ~19% faster here but
 					// intermittently SEGFAULTS the run (native addons loaded from
-					// multiple worker threads in one process are not context-aware).
-					include: ['src/**/*.{test,spec}.tsx', ...jsdomOnlyTs],
+					// multiple worker threads in one process are not context-aware) and
+					// some DOM suites mutate process.env.
+					include: [
+						'src/**/*.{test,spec}.tsx',
+						'src/__tests__/main/stats/integration.test.ts',
+						...rendererJsdomTs,
+					],
 					exclude: sharedExclude,
 				},
 			},
@@ -110,9 +135,31 @@ export default defineConfig({
 				test: {
 					name: 'node',
 					environment: 'node',
+					setupFiles: ['./src/__tests__/setup-node.ts', './src/__tests__/setup-folder-trust.ts'],
 					// include matches .ts only, so .tsx files can never land here.
 					include: ['src/**/*.{test,spec}.ts'],
-					exclude: [...sharedExclude, ...jsdomOnlyTs],
+					exclude: [
+						...sharedExclude,
+						...rendererTestTs,
+						'src/__tests__/main/stats/integration.test.ts',
+					],
+				},
+			},
+			{
+				extends: true,
+				test: {
+					name: 'node-renderer',
+					// DOM-free renderer .test.ts suites default here (zero jsdom boot,
+					// faster worker_threads transform/import). Files needing DOM or
+					// process.env mutation opt out via `rendererJsdomTs`.
+					pool: 'threads',
+					environment: 'node',
+					setupFiles: [
+						'./src/__tests__/setup-node-renderer.ts',
+						'./src/__tests__/setup-folder-trust.ts',
+					],
+					include: rendererTestTs,
+					exclude: [...sharedExclude, ...rendererJsdomTs],
 				},
 			},
 		],
@@ -132,7 +179,7 @@ export default defineConfig({
 	},
 	resolve: {
 		alias: {
-			'@': path.resolve(__dirname, './src'),
+			'@': path.resolve(import.meta.dirname, './src'),
 		},
 	},
 });

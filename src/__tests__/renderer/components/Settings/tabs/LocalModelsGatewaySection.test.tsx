@@ -1,8 +1,9 @@
 /**
- * Tests for LocalModelsGatewaySection - the table of agents and the gateway
- * each one's provider traffic goes through. Also the Maestro token proxy on
- * the same surface: the per-agent mode control, the totals, and the list of
- * recent compressions with its diff.
+ * Tests for LocalModelsGatewaySection - the Maestro proxy default that covers
+ * every agent, and the table of overrides: agents whose gateway or proxy mode
+ * differs from it. Also the Maestro token proxy on the same surface: the
+ * per-agent mode control, the totals, and the list of recent compressions with
+ * its diff.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -14,9 +15,16 @@ import { describeProxyListener } from '../../../../../renderer/components/Settin
 import {
 	describeAddedLatency,
 	describeTokensSaved,
+	TOKEN_PROXY_DEFAULT_APPLIED_SETTING,
 	type StoredTokenProxyMode,
 	type TokenProxyReport,
 } from '../../../../../shared/local-models/token-proxy';
+import {
+	TOKEN_PROXY_PROVIDER_STORED_SUMS_NOTE,
+	TOKEN_PROXY_PROVIDER_USAGE_NOTE,
+	TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE,
+} from '../../../../../shared/local-models/token-proxy-report';
+import { emptyProxyEffectiveness, proxyReport } from '../../../../helpers/proxyTelemetryFixtures';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 
@@ -41,7 +49,7 @@ function seed(...sessions: Session[]) {
 }
 
 function addAgent(name: string) {
-	fireEvent.click(screen.getByRole('button', { name: 'Add agent gateway' }));
+	fireEvent.click(screen.getByRole('button', { name: 'Add agent override' }));
 	fireEvent.click(screen.getByRole('option', { name }));
 }
 
@@ -57,16 +65,6 @@ const PROXY_PORT = 48123;
 const proxyUrl = (path: string) => `http://127.0.0.1:${PROXY_PORT}${path}`;
 const blockHash = 'a'.repeat(64);
 
-function proxyReport(overrides: Partial<TokenProxyReport> = {}): TokenProxyReport {
-	return {
-		status: { port: null, running: false, agentIds: [], lastError: null, gatewayUrls: null },
-		agents: [],
-		usage: null,
-		recentCompressions: [],
-		...overrides,
-	};
-}
-
 /** A proxy that has a port and is listening for these agents. */
 function runningProxy(agentIds: string[], extra: Partial<TokenProxyReport> = {}): TokenProxyReport {
 	return proxyReport({
@@ -74,6 +72,19 @@ function runningProxy(agentIds: string[], extra: Partial<TokenProxyReport> = {})
 		...extra,
 	});
 }
+
+function defaultButton(mode: string): HTMLElement {
+	return screen.getByTestId(`gateway-proxy-default-${mode}`);
+}
+
+function listedIds(): string[] {
+	return screen
+		.queryAllByTestId('local-models-gateway-row')
+		.map((el) => el.getAttribute('data-agent-id') ?? '');
+}
+
+/** The settings file, read back by the proxy default sync. */
+let settingsFile: Map<string, unknown>;
 
 function modeSelect(agentId: string): HTMLSelectElement {
 	return screen.getByTestId(`gateway-proxy-mode-${agentId}`) as HTMLSelectElement;
@@ -89,16 +100,54 @@ beforeEach(() => {
 	vi.mocked(proxy.ensurePort).mockResolvedValue(PROXY_PORT);
 	vi.mocked(proxy.block).mockReset();
 	vi.mocked(proxy.block).mockResolvedValue(null);
-	useSettingsStore.setState({ shellEnvVars: {} });
+	useSettingsStore.setState({ shellEnvVars: {}, defaultTokenProxyMode: 'off' });
+	// An install that has synced before: the agents follow Off.
+	settingsFile = new Map<string, unknown>([[TOKEN_PROXY_DEFAULT_APPLIED_SETTING, 'off']]);
+	vi.mocked(window.maestro.settings.get).mockReset();
+	vi.mocked(window.maestro.settings.get).mockImplementation(async (key: string) =>
+		settingsFile.get(key)
+	);
+	vi.mocked(window.maestro.settings.set).mockReset();
+	vi.mocked(window.maestro.settings.set).mockImplementation(async (key: string, value: unknown) => {
+		settingsFile.set(key, value);
+	});
 });
 
 describe('LocalModelsGatewaySection', () => {
+	it('includes an explicit Provider target in the default', async () => {
+		seed(agent({ id: 'a', name: 'Alpha', runOn: { type: 'provider' } }));
+		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(runningProxy([]));
+		render(<LocalModelsGatewaySection theme={theme} />);
+		fireEvent.click(defaultButton('compress'));
+		await waitFor(() =>
+			expect(useSessionStore.getState().sessions[0].tokenProxyMode).toBe('compress')
+		);
+		expect(useSessionStore.getState().sessions[0].runOn).toEqual({ type: 'provider' });
+	});
+
+	it('disables proxy and gateway edits for an agent on a model source', () => {
+		seed(
+			agent({
+				id: 'a',
+				name: 'Alpha',
+				runOn: { type: 'source', endpointId: 'local', model: 'model' },
+			})
+		);
+		render(<LocalModelsGatewaySection theme={theme} />);
+		addAgent('Alpha');
+		expect(modeSelect('a')).toBeDisabled();
+		expect(within(row('a')).getByRole('textbox')).toBeDisabled();
+		expect(window.maestro.localModels.proxy.ensurePort).not.toHaveBeenCalled();
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+	});
+
 	it.each<StoredTokenProxyMode>(['passthrough', 'compress', 'compress-early'])(
-		'applies %s to all eligible agents, skipping SSH, unsupported providers, and terminals',
+		'moves every following agent to a %s default and lists none of them',
 		async (mode) => {
 			seed(
 				agent({ id: 'a', name: 'Alpha' }),
-				agent({ id: 'b', name: 'Beta', gatewayUrl: 'https://old.example.com' }),
+				agent({ id: 'b', name: 'Beta' }),
+				agent({ id: 'e', name: 'External', gatewayUrl: 'https://old.example.com' }),
 				agent({
 					id: 'r',
 					name: 'Remote',
@@ -107,94 +156,258 @@ describe('LocalModelsGatewaySection', () => {
 				agent({ id: 'c', name: 'Copilot', toolType: 'copilot-cli' }),
 				agent({ id: 't', name: 'Shell', toolType: 'terminal' })
 			);
+			vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(runningProxy([]));
 			render(<LocalModelsGatewaySection theme={theme} />);
-			await waitFor(() => expect(window.maestro.localModels.proxy.report).toHaveBeenCalled());
-			vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(
-				runningProxy(['a', 'b'])
-			);
+			await waitFor(() => expect(listedIds()).toEqual(['e']));
 
-			fireEvent.click(screen.getByTestId(`gateway-proxy-all-${mode}`));
+			fireEvent.click(defaultButton(mode));
 
 			await waitFor(() =>
-				expect(screen.getByRole('status')).toHaveTextContent('to 2 agents. Skipped 2')
+				expect(screen.getByRole('status')).toHaveTextContent('Moved 2 agents to')
 			);
 			const sessions = useSessionStore.getState().sessions;
+			expect(useSettingsStore.getState().defaultTokenProxyMode).toBe(mode);
+			expect(settingsFile.get('defaultTokenProxyMode')).toBe(mode);
+			expect(settingsFile.get(TOKEN_PROXY_DEFAULT_APPLIED_SETTING)).toBe(mode);
 			for (const id of ['a', 'b']) {
 				expect(sessions.find((s) => s.id === id)).toMatchObject({
 					gatewayUrl: proxyUrl('/anthropic'),
 					tokenProxyMode: mode,
 				});
-				await waitFor(() => expect(modeSelect(id)).toHaveValue(mode));
 			}
+			// A gateway of the user's own is an override and stays.
+			expect(sessions.find((s) => s.id === 'e')?.gatewayUrl).toBe('https://old.example.com');
 			for (const id of ['r', 'c', 't']) {
 				expect(sessions.find((s) => s.id === id)?.gatewayUrl).toBeUndefined();
 			}
-			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(2);
-			expect(window.maestro.localModels.proxy.report).toHaveBeenCalledTimes(2);
+			// The followers are not added to the table.
+			expect(listedIds()).toEqual(['e']);
 		}
 	);
 
-	it('turns all proxy agents off while preserving external gateways', async () => {
-		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(runningProxy(['a', 'b']));
+	it('keeps overrides when the default changes and moves only its followers', async () => {
+		settingsFile.set(TOKEN_PROXY_DEFAULT_APPLIED_SETTING, 'compress');
+		useSettingsStore.setState({ defaultTokenProxyMode: 'compress' });
+		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(runningProxy(['a', 'p']));
 		seed(
-			agent({ id: 'a', gatewayUrl: proxyUrl('/anthropic'), tokenProxyMode: 'compress' }),
-			agent({ id: 'b', gatewayUrl: proxyUrl('/anthropic'), tokenProxyMode: 'compress-early' }),
-			agent({ id: 'e', gatewayUrl: 'https://external.example.com' })
+			agent({
+				id: 'a',
+				name: 'Alpha',
+				gatewayUrl: proxyUrl('/anthropic'),
+				tokenProxyMode: 'compress',
+			}),
+			agent({
+				id: 'p',
+				name: 'Pass',
+				gatewayUrl: proxyUrl('/anthropic'),
+				tokenProxyMode: 'passthrough',
+			}),
+			agent({ id: 'o', name: 'Opted out' })
 		);
 		render(<LocalModelsGatewaySection theme={theme} />);
+		await waitFor(() => expect(listedIds()).toEqual(['o', 'p']));
 
-		fireEvent.click(screen.getByTestId('gateway-proxy-all-off'));
+		fireEvent.click(defaultButton('off'));
 
 		await waitFor(() =>
-			expect(screen.getByRole('status')).toHaveTextContent('Applied Off to 3 agents.')
+			expect(screen.getByRole('status')).toHaveTextContent('Moved 1 agent to Off.')
 		);
 		const sessions = useSessionStore.getState().sessions;
-		for (const id of ['a', 'b']) {
-			expect(sessions.find((s) => s.id === id)?.gatewayUrl).toBeUndefined();
-			expect(sessions.find((s) => s.id === id)?.tokenProxyMode).toBeUndefined();
-		}
-		expect(sessions.find((s) => s.id === 'e')?.gatewayUrl).toBe('https://external.example.com');
-		expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(2);
+		expect(sessions.find((s) => s.id === 'a')?.gatewayUrl).toBeUndefined();
+		expect(sessions.find((s) => s.id === 'p')?.tokenProxyMode).toBe('passthrough');
+		// Opted out of an on default, it now matches Off and follows it.
+		await waitFor(() => expect(listedIds()).toEqual(['p']));
 	});
 
-	it('reports a failed agent, continues with the rest, and unlocks the controls', async () => {
+	it('lists nothing while an on default waits for the proxy port', async () => {
+		useSettingsStore.setState({ defaultTokenProxyMode: 'compress' });
+		let answer: (report: TokenProxyReport) => void = () => {};
+		vi.mocked(window.maestro.localModels.proxy.report).mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}) as never
+		);
+		seed(
+			agent({
+				id: 'a',
+				name: 'Alpha',
+				gatewayUrl: proxyUrl('/anthropic'),
+				tokenProxyMode: 'compress',
+			}),
+			agent({ id: 'o', name: 'Opted out' })
+		);
+		render(<LocalModelsGatewaySection theme={theme} />);
+		expect(listedIds()).toEqual([]);
+		await act(async () => answer(runningProxy(['a'])));
+		await waitFor(() => expect(listedIds()).toEqual(['o']));
+	});
+
+	it('lets an agent opt out of the default without changing it or other agents', async () => {
+		settingsFile.set(TOKEN_PROXY_DEFAULT_APPLIED_SETTING, 'compress');
+		useSettingsStore.setState({ defaultTokenProxyMode: 'compress' });
+		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(runningProxy(['a', 'b']));
+		seed(
+			agent({
+				id: 'a',
+				name: 'Alpha',
+				gatewayUrl: proxyUrl('/anthropic'),
+				tokenProxyMode: 'compress',
+			}),
+			agent({
+				id: 'b',
+				name: 'Beta',
+				gatewayUrl: proxyUrl('/anthropic'),
+				tokenProxyMode: 'compress',
+			})
+		);
+		const view = render(<LocalModelsGatewaySection theme={theme} />);
+		await waitFor(() =>
+			expect(screen.getByRole('button', { name: 'Add agent override' })).toBeEnabled()
+		);
+		expect(listedIds()).toEqual([]);
+		addAgent('Alpha');
+		await waitFor(() => expect(modeSelect('a')).toHaveValue('compress'));
+
+		fireEvent.change(modeSelect('a'), { target: { value: 'off' } });
+		await waitFor(() => expect(modeSelect('a')).toHaveValue('off'));
+		expect(useSettingsStore.getState().defaultTokenProxyMode).toBe('compress');
+		expect(window.maestro.sessions.setMany).toHaveBeenLastCalledWith(
+			[expect.objectContaining({ id: 'a', gatewayUrl: undefined, tokenProxyMode: undefined })],
+			[]
+		);
+
+		// Reopened, the opted-out agent is listed as an override; the follower is not.
+		view.unmount();
+		render(<LocalModelsGatewaySection theme={theme} />);
+		await waitFor(() => expect(listedIds()).toEqual(['a']));
+		expect(modeSelect('a')).toHaveValue('off');
+		expect(useSettingsStore.getState().defaultTokenProxyMode).toBe('compress');
+	});
+
+	it('lets an agent opt into compression while the default and other agents stay off', async () => {
+		seed(agent({ id: 'a', name: 'Alpha' }), agent({ id: 'b', name: 'Beta' }));
+		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(runningProxy([]));
+		const view = render(<LocalModelsGatewaySection theme={theme} />);
+		addAgent('Alpha');
+		fireEvent.change(modeSelect('a'), { target: { value: 'compress' } });
+		await waitFor(() => expect(modeSelect('a')).toHaveValue('compress'));
+		expect(useSettingsStore.getState().defaultTokenProxyMode).toBe('off');
+		expect(
+			useSessionStore.getState().sessions.find((s) => s.id === 'b')?.gatewayUrl
+		).toBeUndefined();
+
+		view.unmount();
+		render(<LocalModelsGatewaySection theme={theme} />);
+		await waitFor(() => expect(listedIds()).toEqual(['a']));
+		expect(modeSelect('a')).toHaveValue('compress');
+	});
+
+	it('puts an override back on the default and drops its row', async () => {
+		settingsFile.set(TOKEN_PROXY_DEFAULT_APPLIED_SETTING, 'compress');
+		useSettingsStore.setState({ defaultTokenProxyMode: 'compress' });
+		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(runningProxy([]));
+		seed(agent({ id: 'o', name: 'Opted out' }));
+		render(<LocalModelsGatewaySection theme={theme} />);
+		await waitFor(() => expect(listedIds()).toEqual(['o']));
+
+		fireEvent.click(screen.getByRole('button', { name: 'Use the default for Opted out' }));
+
+		await waitFor(() => expect(listedIds()).toEqual([]));
+		expect(useSessionStore.getState().sessions[0]).toMatchObject({
+			gatewayUrl: proxyUrl('/anthropic'),
+			tokenProxyMode: 'compress',
+		});
+	});
+
+	it('replaces a gateway set by hand when its agent goes back on the default', async () => {
+		seed(agent({ id: 'e', name: 'External', gatewayUrl: 'https://external.example.com' }));
+		render(<LocalModelsGatewaySection theme={theme} />);
+		expect(listedIds()).toEqual(['e']);
+		fireEvent.click(screen.getByRole('button', { name: 'Use the default for External' }));
+		await waitFor(() => expect(listedIds()).toEqual([]));
+		expect(useSessionStore.getState().sessions[0].gatewayUrl).toBeUndefined();
+	});
+
+	it('lists an agent that could not move as an override and unlocks the controls', async () => {
 		vi.mocked(window.maestro.localModels.proxy.ensurePort).mockRejectedValueOnce(
 			new Error('Port unavailable')
 		);
+		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(runningProxy([]));
 		seed(agent({ id: 'a', name: 'Alpha' }), agent({ id: 'b', name: 'Beta' }));
 		render(<LocalModelsGatewaySection theme={theme} />);
-		addAgent('Alpha');
 
-		fireEvent.click(screen.getByTestId('gateway-proxy-all-compress'));
-		expect(screen.getByTestId('gateway-proxy-all-off')).toBeDisabled();
-		expect(modeSelect('a')).toBeDisabled();
-		expect(within(row('a')).getByRole('textbox')).toBeDisabled();
+		fireEvent.click(defaultButton('compress'));
+		expect(defaultButton('off')).toBeDisabled();
 
 		await waitFor(() =>
-			expect(screen.getByRole('alert')).toHaveTextContent('Alpha: Port unavailable')
+			expect(screen.getByRole('status')).toHaveTextContent(
+				'Moved 1 agent to Compress tool results. 1 could not move and is listed below as an override.'
+			)
 		);
-		expect(screen.getByRole('status')).toHaveTextContent('to 1 agent.');
 		expect(
 			useSessionStore.getState().sessions.find((s) => s.id === 'a')?.gatewayUrl
 		).toBeUndefined();
 		expect(useSessionStore.getState().sessions.find((s) => s.id === 'b')?.tokenProxyMode).toBe(
 			'compress'
 		);
-		expect(screen.getByTestId('gateway-proxy-all-off')).toBeEnabled();
-		expect(modeSelect('a')).toBeEnabled();
+		await waitFor(() => expect(listedIds()).toEqual(['a']));
+		expect(defaultButton('off')).toBeEnabled();
 	});
 
-	it('disables bulk enabling when no agents can use the local proxy', () => {
-		seed(agent({ id: 'c', toolType: 'copilot-cli' }));
+	it('says how many agents cannot use the proxy and keeps every default choice available', () => {
+		seed(
+			agent({ id: 'c', toolType: 'copilot-cli' }),
+			agent({ id: 'r', sessionSshRemoteConfig: { enabled: true, remoteId: 'box' } })
+		);
 		render(<LocalModelsGatewaySection theme={theme} />);
-
-		for (const mode of ['passthrough', 'compress', 'compress-early']) {
-			expect(screen.getByTestId(`gateway-proxy-all-${mode}`)).toBeDisabled();
+		expect(screen.getByText(/2 agents cannot use the proxy/)).toBeInTheDocument();
+		for (const mode of ['off', 'passthrough', 'compress', 'compress-early']) {
+			expect(defaultButton(mode)).toBeEnabled();
 		}
-		expect(screen.getByTestId('gateway-proxy-all-off')).toBeEnabled();
 	});
 
-	it('lists configured agents and adds an unconfigured agent from the filtered picker', () => {
+	it('saves a default before the first agent exists', async () => {
+		seed();
+		render(<LocalModelsGatewaySection theme={theme} />);
+		fireEvent.click(defaultButton('passthrough'));
+		await waitFor(() =>
+			expect(screen.getByRole('status')).toHaveTextContent('Moved 0 agents to Passthrough')
+		);
+		expect(useSettingsStore.getState().defaultTokenProxyMode).toBe('passthrough');
+		expect(defaultButton('passthrough')).toHaveAttribute('aria-checked', 'true');
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+	});
+
+	it('keeps an existing model source when the default changes', async () => {
+		const routed = agent({
+			id: 'routed',
+			runOn: { type: 'source', endpointId: 'local', model: 'model' },
+		});
+		seed(routed);
+		render(<LocalModelsGatewaySection theme={theme} />);
+		fireEvent.click(defaultButton('compress'));
+		await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Moved 0 agents'));
+		expect(useSessionStore.getState().sessions[0]).toBe(routed);
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		expect(useSettingsStore.getState().defaultTokenProxyMode).toBe('compress');
+	});
+
+	it('does not change agents if saving the default fails', async () => {
+		seed(agent({ id: 'a' }));
+		vi.mocked(window.maestro.settings.set).mockRejectedValueOnce(new Error('Write failed'));
+		render(<LocalModelsGatewaySection theme={theme} />);
+		fireEvent.click(defaultButton('compress'));
+		await waitFor(() =>
+			expect(screen.getByRole('alert')).toHaveTextContent(
+				'Could not save proxy default: Write failed'
+			)
+		);
+		expect(useSettingsStore.getState().defaultTokenProxyMode).toBe('off');
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		expect(defaultButton('off')).toBeEnabled();
+	});
+
+	it('lists overrides and adds a following agent from the filtered picker', () => {
 		seed(
 			agent({ id: 'z', name: 'Zed', toolType: 'codex', gatewayUrl: 'http://localhost:4000' }),
 			agent({ id: 'a', name: 'Alpha' }),
@@ -203,54 +416,32 @@ describe('LocalModelsGatewaySection', () => {
 
 		render(<LocalModelsGatewaySection theme={theme} />);
 
-		expect(screen.getAllByTestId('local-models-gateway-row')).toHaveLength(1);
-		fireEvent.click(screen.getByRole('button', { name: 'Add agent gateway' }));
+		expect(listedIds()).toEqual(['z']);
+		fireEvent.click(screen.getByRole('button', { name: 'Add agent override' }));
 		expect(screen.queryByRole('option', { name: 'Zed' })).not.toBeInTheDocument();
 		expect(screen.queryByRole('option', { name: 'Shell' })).not.toBeInTheDocument();
 		fireEvent.change(screen.getByRole('textbox', { name: 'Filter agents...' }), {
 			target: { value: 'ALP' },
 		});
 		fireEvent.keyDown(screen.getByRole('textbox', { name: 'Filter agents...' }), { key: 'Enter' });
-		const rows = screen.getAllByTestId('local-models-gateway-row');
-		expect(rows.map((el) => el.getAttribute('data-agent-id'))).toEqual(['a', 'z']);
+		expect(listedIds()).toEqual(['a', 'z']);
 		expect(within(row('z')).getByRole('textbox')).toHaveValue('http://localhost:4000');
 		expect(within(row('z')).getByText('Codex')).toBeInTheDocument();
 		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
-		expect(screen.getByRole('button', { name: 'Add agent gateway' })).toBeDisabled();
+		expect(screen.getByRole('button', { name: 'Add agent override' })).toBeDisabled();
 	});
 
-	it('hides the table until an entry is added and keeps bulk actions available', () => {
+	it('says there are no overrides until one is added, and drops an unchanged one', () => {
 		seed(agent({ id: 'a', name: 'Alpha' }));
 		render(<LocalModelsGatewaySection theme={theme} />);
-		expect(screen.getByText('No agent gateways configured.')).toBeInTheDocument();
+		expect(screen.getByText('No overrides. Every agent follows the default.')).toBeInTheDocument();
 		expect(screen.queryByTestId('local-models-gateway-table')).not.toBeInTheDocument();
-		expect(screen.getByTestId('gateway-proxy-all-compress')).toBeEnabled();
+		expect(defaultButton('compress')).toBeEnabled();
 		addAgent('Alpha');
 		expect(row('a')).toBeInTheDocument();
-		fireEvent.click(screen.getByRole('button', { name: 'Remove gateway for Alpha' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Use the default for Alpha' }));
 		expect(screen.queryByTestId('local-models-gateway-table')).not.toBeInTheDocument();
 		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
-	});
-
-	it('removes a configured gateway and proxy mode through the shared writer', async () => {
-		seed(
-			agent({
-				id: 'a',
-				name: 'Alpha',
-				gatewayUrl: proxyUrl('/anthropic'),
-				tokenProxyMode: 'compress',
-			})
-		);
-		render(<LocalModelsGatewaySection theme={theme} />);
-		fireEvent.click(screen.getByRole('button', { name: 'Remove gateway for Alpha' }));
-		await waitFor(() =>
-			expect(screen.queryByTestId('local-models-gateway-row')).not.toBeInTheDocument()
-		);
-		expect(useSessionStore.getState().sessions[0].gatewayUrl).toBeUndefined();
-		expect(useSessionStore.getState().sessions[0].tokenProxyMode).toBeUndefined();
-		expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
-		addAgent('Alpha');
-		expect(within(row('a')).getByRole('textbox')).toHaveValue('');
 	});
 
 	it('says there are no agents when there are none', () => {
@@ -315,7 +506,7 @@ describe('LocalModelsGatewaySection', () => {
 
 		expect(within(row('c')).getByRole('textbox')).toBeDisabled();
 		expect(within(row('c')).getByTestId('gateway-url-c-status')).toHaveTextContent(
-			'ignores base-URL variables'
+			'reads a base URL only for a BYOK provider'
 		);
 	});
 
@@ -411,7 +602,7 @@ describe('the Maestro proxy mode', () => {
 		expect(modeSelect('b')).toHaveValue('compress');
 	});
 
-	it('offers Compress early, and says under the picker what each mode costs', async () => {
+	it('offers Compress early and describes eligibility without cost guarantees', async () => {
 		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(runningProxy(['a', 'b']));
 		seed(
 			agent({
@@ -435,13 +626,14 @@ describe('the Maestro proxy mode', () => {
 		expect(Array.from(modeSelect('a').options).map((option) => option.textContent)).toContain(
 			'Compress early'
 		);
-		// The two modes differ in what the model sees; the note is where that is said.
+		// The notes describe eligibility, without guaranteeing prior model exposure.
 		expect(screen.getByTestId('gateway-proxy-mode-a-note')).toHaveTextContent(
-			/after the model has read it once/
+			/protected recent part/
 		);
 		expect(screen.getByTestId('gateway-proxy-mode-b-note')).toHaveTextContent(
-			/before the model first reads it/
+			/recent tool-result text eligible/
 		);
+		expect(screen.getByTestId('gateway-proxy-mode-b-note')).toHaveTextContent(/not guaranteed/);
 		// An agent that is not on the proxy has nothing to explain.
 		expect(screen.queryByTestId('gateway-proxy-mode-c-note')).not.toBeInTheDocument();
 	});
@@ -512,7 +704,9 @@ describe('the Maestro proxy mode', () => {
 		addAgent('Remote');
 
 		expect(modeSelect('c')).toBeDisabled();
-		expect(modeSelect('c').title).toContain('Copilot CLI ignores base-URL variables');
+		expect(modeSelect('c').title).toContain(
+			'Copilot CLI reads a base URL only for a BYOK provider'
+		);
 		expect(modeSelect('s')).toBeDisabled();
 		expect(modeSelect('s').title).toContain('SSH remote');
 	});
@@ -550,6 +744,8 @@ describe('the Maestro proxy usage', () => {
 		sentTokens: 30_000,
 		tokensSaved: 10_000,
 		avgAddedLatencyMs: 14,
+		// As a current desktop sends it: the sample the mean is the mean of.
+		timedRequests: 5,
 	};
 	const entry = {
 		hash: blockHash,
@@ -698,6 +894,7 @@ describe('the Maestro proxy usage', () => {
 		expect(describeProxyListener(runningProxy(['a', 'b']))).toBe(
 			`Listening on 127.0.0.1:${PROXY_PORT} for 2 agents.`
 		);
+		expect(describeProxyListener(runningProxy([]))).toContain('No agent uses it now');
 		const stopped = proxyReport({
 			status: {
 				port: PROXY_PORT,
@@ -722,5 +919,136 @@ describe('the Maestro proxy usage', () => {
 		expect(describeAddedLatency(unread)).toBe('-');
 		expect(describeTokensSaved(totals)).toBe('10,000 (25%)');
 		expect(describeAddedLatency(totals)).toBe('14 ms');
+		// An older desktop sends the mean without its sample, and says so.
+		expect(describeAddedLatency({ ...totals, timedRequests: undefined })).toBe(
+			'14 ms (sample unknown)'
+		);
+	});
+
+	it('says unknown, not 0 ms, where no read request carries a time', async () => {
+		const read = { ...totals, avgAddedLatencyMs: 0 };
+		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(
+			runningProxy(['a'], {
+				usage: {
+					range: 'month',
+					totals: { ...read, timedRequests: 1 },
+					byAgent: [
+						{ agentId: 'a', ...read, requests: 9, timedRequests: 0 },
+						{ agentId: 'b', ...read, requests: 3, timedRequests: 1 },
+						{ agentId: 'c', ...read, requests: 2, timedRequests: undefined },
+					],
+				},
+			})
+		);
+		seed(agent({ id: 'a', name: 'Alpha', gatewayUrl: proxyUrl('/anthropic') }));
+
+		render(<LocalModelsGatewaySection theme={theme} />);
+
+		expect(await screen.findByTestId('token-proxy-usage-total')).toHaveTextContent('0 ms');
+		const [none, measured, legacy] = screen.getAllByTestId('token-proxy-usage-agent');
+		// A group with no timed request is unknown. A measured zero stays 0 ms. An
+		// older desktop's zero cannot be told from no sample, so it is unknown too.
+		expect(none).toHaveTextContent('unknown');
+		expect(none).not.toHaveTextContent('0 ms');
+		expect(measured).toHaveTextContent('0 ms');
+		expect(legacy).toHaveTextContent('unknown');
+		expect(legacy).not.toHaveTextContent('0 ms');
+	});
+
+	it('shows the provider counts class by class, with the coverage of each', async () => {
+		const classes = emptyProxyEffectiveness().providerClasses;
+		const rows = {
+			reported: 0,
+			derived: 0,
+			'not-applicable': 0,
+			unreported: 0,
+			legacy: 0,
+			absent: 0,
+		};
+		const effectiveness = {
+			...emptyProxyEffectiveness(),
+			providerClasses: {
+				...classes,
+				input: {
+					tokens: {
+						kind: 'measured' as const,
+						unit: 'tokens' as const,
+						value: 4_000,
+						coverage: { scope: 'range' as const, counted: 8, of: 12 },
+					},
+					rows: { ...rows, reported: 6, derived: 2, unreported: 3, legacy: 1 },
+				},
+				output: {
+					tokens: {
+						kind: 'measured' as const,
+						unit: 'tokens' as const,
+						value: 900,
+						coverage: { scope: 'range' as const, counted: 12, of: 12 },
+					},
+					rows: { ...rows, reported: 12 },
+				},
+			},
+		};
+		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(
+			runningProxy(['a'], {
+				usage: {
+					range: 'month',
+					totals: { ...totals, timedRequests: 5, provider: { requests: 12 } },
+					byAgent: [],
+					effectiveness,
+				},
+			})
+		);
+		seed(agent({ id: 'a', name: 'Alpha', gatewayUrl: proxyUrl('/anthropic') }));
+
+		render(<LocalModelsGatewaySection theme={theme} />);
+
+		const provider = await screen.findByTestId('token-proxy-provider-usage');
+		expect(provider).toHaveTextContent(TOKEN_PROXY_PROVIDER_USAGE_NOTE);
+		// A class is summed only over the requests that reported or derived it, and
+		// the rest are named as unknown instead of being added in as zeros.
+		expect(provider).toHaveTextContent('Input4.0K tokens on 8 of 12 requests');
+		expect(provider).toHaveTextContent('3 not reported in the answer (unknown, not zero)');
+		expect(provider).toHaveTextContent('1 recorded before reporting was tracked (unknown)');
+		expect(provider).toHaveTextContent('Output900 tokens on 12 of 12 requests');
+		expect(provider).toHaveTextContent('Cache readunknown:');
+		// No dollar or quality figure exists, and the panel says so.
+		expect(screen.getByTestId('token-proxy-results-note')).toHaveTextContent(
+			TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE
+		);
+	});
+
+	it('shows the sums of an older desktop as stored sums of unknown provenance', async () => {
+		vi.mocked(window.maestro.localModels.proxy.report).mockResolvedValue(
+			runningProxy(['a'], {
+				usage: {
+					range: 'month',
+					totals: {
+						...totals,
+						provider: {
+							requests: 12,
+							inputTokens: 4_000,
+							cacheReadTokens: 120_000,
+							cacheWriteTokens: 0,
+							outputTokens: 600,
+						},
+					},
+					byAgent: [],
+				},
+			})
+		);
+		seed(agent({ id: 'a', name: 'Alpha', gatewayUrl: proxyUrl('/anthropic') }));
+
+		render(<LocalModelsGatewaySection theme={theme} />);
+
+		const provider = await screen.findByTestId('token-proxy-provider-usage');
+		// The sums sit under the note for sums. The note for classes would call them
+		// reported or derived counts, which nothing says they are.
+		expect(provider).toHaveTextContent(TOKEN_PROXY_PROVIDER_STORED_SUMS_NOTE);
+		expect(provider).not.toHaveTextContent(TOKEN_PROXY_PROVIDER_USAGE_NOTE);
+		expect(provider).toHaveTextContent(
+			'Stored sumsunknown provenance and coverage for each class, over 12 requests with usage: input 4.0K, cache read 120.0K, cache write 0, output 600'
+		);
+		expect(provider).not.toHaveTextContent('Provider counted');
 	});
 });

@@ -69,6 +69,8 @@ export const HOST_API = {
 	'services.media.decode': { capability: 'media:tools' },
 	'services.media.run': { capability: 'media:tools' },
 	'media.status': { capability: 'media:tools' },
+	'media.transcriptionStatus': { capability: 'media:tools' },
+	'media.transcribe': { capability: 'media:tools' },
 	'media.open': { capability: 'media:tools' },
 	'media.download': { capability: 'media:tools' },
 	'media.probe': { capability: 'media:tools' },
@@ -83,6 +85,8 @@ export const HOST_API = {
 	'agents.get': { capability: 'agents:read' },
 	'agents.dispatch': { capability: 'agents:dispatch' },
 	'agents.send': { capability: 'agents:dispatch' },
+	'agents.completeConversation': { capability: 'agents:dispatch' },
+	'agents.restoreConversation': { capability: 'agents:dispatch' },
 	'agents.generateTitle': { capability: 'agents:dispatch' },
 	'notifications.toast': { capability: 'notifications:toast' },
 	'settings.get': { capability: 'settings:read' },
@@ -259,6 +263,8 @@ export function extractTarget(method: HostMethod, params: unknown): string | und
 		case 'fs.write':
 		case 'fs.watch':
 			return typeof p.path === 'string' ? p.path : undefined;
+		case 'media.transcriptionStatus':
+		case 'media.transcribe':
 		case 'media.status':
 		case 'media.open':
 		case 'media.download':
@@ -287,7 +293,7 @@ export function extractTarget(method: HostMethod, params: unknown): string | und
 		case 'shell.openExternal': {
 			const url = typeof p.url === 'string' ? p.url : undefined;
 			if (!url) return undefined;
-			return hostnameOf(url);
+			return openExternalTargetOf(url);
 		}
 		case 'transcripts.read':
 		case 'transcripts.append':
@@ -298,6 +304,8 @@ export function extractTarget(method: HostMethod, params: unknown): string | und
 			return typeof p.projectPath === 'string' ? p.projectPath : undefined;
 		case 'agents.dispatch':
 		case 'agents.send':
+		case 'agents.completeConversation':
+		case 'agents.restoreConversation':
 		case 'agents.generateTitle':
 			// Allowlist scope target: the exact agent id the plugin wants to run.
 			// A missing/malformed id yields undefined, which an allowlist grant
@@ -320,4 +328,23 @@ function hostnameOf(url: string): string | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * Scope target of a URL a plugin asks the OS to open: the hostname, or for a
+ * `file:` URL the whole URL in canonical form (`file:///abs/path`). A local
+ * file has no hostname, so it used to give no target, and the broad
+ * (unscoped) grant then let a plugin open any file on disk, apps and scripts
+ * included. Only a grant that names a `file:` scope covers a `file:` target
+ * (`isPermitted`).
+ */
+function openExternalTargetOf(url: string): string | undefined {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return undefined;
+	}
+	if (parsed.protocol === 'file:') return parsed.href;
+	return parsed.hostname || undefined;
 }

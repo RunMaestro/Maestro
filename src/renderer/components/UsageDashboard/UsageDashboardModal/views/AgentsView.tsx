@@ -1,7 +1,6 @@
 import type { GroupLike } from '../../../../../shared/statsGroupRollup';
 import type { Session } from '../../../../types';
 import { AgentOverviewCards } from '../../AgentOverviewCards';
-import { ChartErrorBoundary } from '../../ChartErrorBoundary';
 import { DashboardSection } from '../components';
 import { DashboardTabPanel } from './DashboardTabPanel';
 import type { AgentsBaseViewProps } from './types';
@@ -23,36 +22,30 @@ export function AgentsView({
 	data,
 	theme,
 	sessions,
-	focusedSection,
-	setSectionRef,
-	handleSectionKeyDown,
 	onShowAgentDetails,
 	groups,
 	profileFilter,
 	onProfileFilterChange,
 }: AgentsViewProps) {
+	const hasAgents = sessions.some((session) => session.toolType !== 'terminal');
+
 	return (
 		<DashboardTabPanel viewMode="agents">
 			<DashboardSection
 				sectionId="agent-overview-cards"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName={hasAgents ? 'Agents' : undefined}
 				style={{ animationDelay: '0ms' }}
 			>
-				{sessions.some((session) => session.toolType !== 'terminal') ? (
-					<ChartErrorBoundary theme={theme} chartName="Agent Overview">
-						<AgentOverviewCards
-							sessions={sessions}
-							data={data}
-							theme={theme}
-							onShowAgentDetails={onShowAgentDetails}
-							groups={groups}
-							profileFilter={profileFilter}
-							onProfileFilterChange={onProfileFilterChange}
-						/>
-					</ChartErrorBoundary>
+				{hasAgents ? (
+					<AgentOverviewCards
+						sessions={sessions}
+						data={data}
+						theme={theme}
+						onShowAgentDetails={onShowAgentDetails}
+						groups={groups}
+						profileFilter={profileFilter}
+						onProfileFilterChange={onProfileFilterChange}
+					/>
 				) : (
 					<div
 						className="p-6 rounded-lg text-center text-sm"
@@ -61,7 +54,7 @@ export function AgentsView({
 							color: theme.colors.textDim,
 						}}
 					>
-						No active agents
+						No agents
 					</div>
 				)}
 			</DashboardSection>

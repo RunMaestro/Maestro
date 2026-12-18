@@ -77,7 +77,7 @@ describe.skipIf(!canLoadNodeSqlite())('s1_decisions', () => {
 		runMigrations(db);
 	});
 
-	describe('migrations v18 and v19', () => {
+	describe('migrations v20 and v21', () => {
 		it('creates the table with the ledger columns and brings the database to the target version', () => {
 			expect(columnNames(db, 's1_decisions')).toEqual([
 				'id',
@@ -98,9 +98,9 @@ describe.skipIf(!canLoadNodeSqlite())('s1_decisions', () => {
 				'tab_id',
 				'cached',
 			]);
-			expect(getCurrentVersion(db)).toBe(20);
-			expect(getTargetVersion()).toBe(20);
-			expect(STATS_DB_VERSION).toBe(20);
+			expect(getCurrentVersion(db)).toBe(24);
+			expect(getTargetVersion()).toBe(24);
+			expect(STATS_DB_VERSION).toBe(24);
 		});
 
 		it('indexes the two columns a read filters on', () => {
@@ -115,11 +115,11 @@ describe.skipIf(!canLoadNodeSqlite())('s1_decisions', () => {
 			);
 		});
 
-		it('adds the table to a database that stopped at version 17, and keeps its rows', () => {
+		it('adds the table to a database that stopped at version 18, and keeps its rows', () => {
 			const older = openDb();
 			runMigrations(older);
 			older.prepare('DROP TABLE s1_decisions').run();
-			older.pragma('user_version = 17');
+			older.pragma('user_version = 19');
 			older
 				.prepare(
 					`INSERT INTO local_model_runs
@@ -130,7 +130,7 @@ describe.skipIf(!canLoadNodeSqlite())('s1_decisions', () => {
 
 			runMigrations(older);
 
-			expect(getCurrentVersion(older)).toBe(20);
+			expect(getCurrentVersion(older)).toBe(24);
 			expect(columnNames(older, 's1_decisions')).toContain('outcome');
 			expect(older.prepare('SELECT COUNT(*) AS n FROM local_model_runs').get()).toEqual({ n: 1 });
 		});
@@ -297,6 +297,12 @@ describe.skipIf(!canLoadNodeSqlite())('s1_decisions', () => {
 
 			expect(entries).toHaveLength(2);
 			expect(total).toBe(5);
+		});
+
+		it('reads every match when no limit is given', () => {
+			for (let i = 0; i < 5; i++) insertSystemOneDecision(db, answered({ startedAt: NOW - i }));
+
+			expect(getSystemOneDecisions(db, { since: 0 }).entries).toHaveLength(5);
 		});
 
 		it('reads a JSON column that does not parse as absent, never as a throw', () => {

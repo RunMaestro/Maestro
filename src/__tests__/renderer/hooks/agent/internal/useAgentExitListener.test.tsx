@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resetStore } from '../../../../helpers/resetStores';
 import { renderHook, act } from '@testing-library/react';
 import { useAgentExitListener } from '../../../../../renderer/hooks/agent/internal/useAgentExitListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
@@ -6,7 +7,7 @@ import {
 	useRetryStore,
 	noteDispatch,
 	scheduleRetryForError,
-	cancelContextCompaction,
+	cancelTurnRepair,
 } from '../../../../../renderer/stores/retryStore';
 import { registerContextCompactionSpawner } from '../../../../../renderer/services/contextCompaction';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
@@ -74,18 +75,10 @@ beforeEach(() => {
 	handler = undefined;
 	mockIsWebDesktop = false;
 	useRetryStore.setState({ retries: {}, outages: {} } as any);
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-		initialLoadComplete: false,
-		removedWorktreePaths: new Set(),
-	});
+	resetStore(useSessionStore);
 	(window as any).maestro = {
-		...((window as any).maestro || {}),
+		...window.maestro,
 		process: mockProcess,
-		stats: { recordQuery: vi.fn().mockResolvedValue(undefined) },
-		logger: { log: vi.fn() },
 	};
 });
 
@@ -195,6 +188,23 @@ describe('useAgentExitListener', () => {
 
 			expect(mockAnnounceAgentFinished).not.toHaveBeenCalled();
 		});
+
+		it('is not reported for a quiet tab main opened hidden for a dispatch callback', async () => {
+			finishedTurn();
+			const session = useSessionStore.getState().sessions[0];
+			useSessionStore.setState({
+				sessions: [
+					{
+						...session,
+						aiTabs: session.aiTabs.map((t) => ({ ...t, hidden: true, quietCompletion: true })),
+					},
+				],
+				activeSessionId: 'sess-1',
+			} as any);
+			await exit();
+
+			expect(mockAnnounceAgentFinished).not.toHaveBeenCalled();
+		});
 	});
 
 	describe('the stats row of a finished turn', () => {
@@ -255,7 +265,7 @@ describe('useAgentExitListener', () => {
 			expect(row).not.toHaveProperty('routedTier');
 		});
 
-		it('names the Run on source the turn was sent on', async () => {
+		it('names the model source the turn was sent on', async () => {
 			const row = await recordedRow(
 				{ turnRunOn: 'qwen3:latest · Ollama', turnRunOnSource: OLLAMA_QWEN },
 				{ runOn: OLLAMA_QWEN }
@@ -616,9 +626,16 @@ describe('useAgentExitListener', () => {
 	// which sets up the synopsis and dispatches it via runExitSynopsis (reaching
 	// spawnBackgroundSynopsisRef), so the run-scoped model override must reach the
 	// synopsis spawn config here for parity with the CLI batch processor.
-	function setupSynopsisRun(opts: { sessionCustomModel?: string; runModelOverride?: string }) {
+	function setupSynopsisRun(opts: {
+		sessionCustomModel?: string;
+		runModelOverride?: string;
+		turnProvider?: string;
+		turnModel?: string;
+	}) {
 		const tab = createMockAITab({
 			id: 'tab-1',
+			turnProvider: opts.turnProvider,
+			turnModel: opts.turnModel,
 			state: 'busy',
 			thinkingStartTime: 0,
 			agentSessionId: 'asid-1',
@@ -637,6 +654,7 @@ describe('useAgentExitListener', () => {
 			aiTabs: [tab],
 			activeTabId: 'tab-1',
 			state: 'busy',
+			toolType: 'codex',
 			customModel: opts.sessionCustomModel,
 		});
 		useSessionStore.setState({ sessions: [session] } as any);
@@ -715,6 +733,68 @@ describe('useAgentExitListener', () => {
 		expect(spawn).toHaveBeenCalledTimes(1);
 		const sessionConfig = spawn.mock.calls[0][5];
 		expect(sessionConfig.customModel).toBe('session-sonnet');
+	});
+
+	async function synopsisModelFor(opts: Parameters<typeof setupSynopsisRun>[0]) {
+		const { deps, spawn } = setupSynopsisRun(opts);
+		renderHook(() => useAgentExitListener(deps));
+		await act(async () => {
+			await handler!('sess-1-ai-tab-1', 0);
+			await new Promise((r) => setTimeout(r, 0));
+		});
+		expect(spawn).toHaveBeenCalledTimes(1);
+		return spawn.mock.calls[0][5].customModel;
+	}
+
+	// The synopsis resumes the tab's own provider session. Resuming it on another
+	// model writes a model switch into that thread (Codex warns "This session was
+	// recorded with model X" on the next turn), so it runs on the model the turn
+	// was codified with at send.
+	it('resumes the synopsis on the tab turn model, not the agent default', async () => {
+		const model = await synopsisModelFor({
+			sessionCustomModel: 'gpt-6.1-sol',
+			turnProvider: 'codex',
+			turnModel: 'gpt-6-astra',
+		});
+		expect(model).toBe('gpt-6-astra');
+	});
+
+	it('passes an undefined turn model through so the provider default runs again', async () => {
+		const model = await synopsisModelFor({
+			sessionCustomModel: 'gpt-6.1-sol',
+			turnProvider: 'codex',
+			turnModel: undefined,
+		});
+		expect(model).toBeUndefined();
+	});
+
+	it('keeps the run model override ahead of the tab turn model', async () => {
+		const model = await synopsisModelFor({
+			runModelOverride: 'run-opus',
+			turnProvider: 'codex',
+			turnModel: 'gpt-6-astra',
+		});
+		expect(model).toBe('run-opus');
+	});
+
+	// Settings are codified at send: a turn stamped under another provider than
+	// the agent's default ran there, so the synopsis resumes that provider's
+	// session with the model it was codified with. Provider and model travel
+	// together, so a model is never sent to a provider it does not belong to.
+	it('resumes a turn stamped under another provider on that provider and its model', async () => {
+		const { deps, spawn } = setupSynopsisRun({
+			sessionCustomModel: 'gpt-6.1-sol',
+			turnProvider: 'claude-code',
+			turnModel: 'opus',
+		});
+		renderHook(() => useAgentExitListener(deps));
+		await act(async () => {
+			await handler!('sess-1-ai-tab-1', 0);
+			await new Promise((r) => setTimeout(r, 0));
+		});
+		expect(spawn).toHaveBeenCalledTimes(1);
+		expect(spawn.mock.calls[0]).toContain('claude-code');
+		expect(spawn.mock.calls[0][5].customModel).toBe('opus');
 	});
 
 	// Agent Resilience: the exiting turn failed and a resend is counting down.
@@ -923,7 +1003,7 @@ describe('useAgentExitListener', () => {
 		expect(spawnSynopsis).not.toHaveBeenCalled();
 		expect(useRetryStore.getState().retries['sess-1:tab-1']?.status).toBe('in-flight');
 
-		cancelContextCompaction('sess-1');
+		cancelTurnRepair('sess-1');
 		registerContextCompactionSpawner(null);
 	});
 
@@ -974,6 +1054,82 @@ describe('useAgentExitListener', () => {
 			expect(speak).toHaveBeenCalledTimes(1);
 		}
 	);
+
+	it.each([
+		['a hidden quiet tab (a callback main opened)', { hidden: true, quietCompletion: true }, 0, 0],
+		['a quiet tab the user revealed', { hidden: false, quietCompletion: true }, 1, 1],
+		['an ordinary hidden dispatch tab', { hidden: true }, 1, 1],
+	])(
+		'finishing in %s records the completion, with %i popups and %i cues',
+		async (_label, fields, popups, cues) => {
+			const tab = createMockAITab({
+				id: 'tab-1',
+				state: 'busy',
+				thinkingStartTime: Date.now() - 100,
+				logs: [],
+				...fields,
+			});
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1', state: 'busy' }),
+				],
+				activeSessionId: '',
+			});
+			const speak = vi.fn().mockResolvedValue(undefined);
+			window.maestro.notification.speak = speak;
+			useNotificationStore.getState().setAudioFeedback(true, 'say');
+			renderHook(() => useAgentExitListener(makeDeps()));
+			await act(async () => {
+				await handler!('sess-1-ai-tab-1', 0);
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			});
+			expect(useNotificationStore.getState().history).toHaveLength(1);
+			expect(useNotificationStore.getState().toasts).toHaveLength(popups);
+			expect(speak).toHaveBeenCalledTimes(cues);
+		}
+	);
+
+	// F-H6-2: a plain SSH turn whose local ssh was killed raised the Agent Error
+	// modal and an error entry, and ALSO a green "Completed in 20s" toast quoting
+	// the partial reply.
+	it.each([
+		['an error raised during this turn', 1_000, 0],
+		['an error left over from an earlier turn', -1_000, 1],
+	])('counts the success toasts of a turn with %s', async (_label, errorOffset, count) => {
+		const thinkingStartTime = Date.now() - 100;
+		const agentError = {
+			type: 'agent_crashed',
+			message: 'Claude Code was terminated by SIGKILL before it finished.',
+			recoverable: true,
+			agentId: 'claude-code',
+			timestamp: thinkingStartTime + errorOffset,
+		} as any;
+		const tab = createMockAITab({
+			id: 'tab-1',
+			state: 'busy',
+			thinkingStartTime,
+			agentError,
+			logs: [
+				{ id: 'u', timestamp: thinkingStartTime, source: 'user', text: 'go' },
+				{ id: 'a', timestamp: thinkingStartTime + 1, source: 'stdout', text: 'partial' },
+			],
+		});
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1', state: 'busy' }),
+			],
+			activeSessionId: '',
+		});
+		renderHook(() => useAgentExitListener(makeDeps()));
+		await act(async () => {
+			await handler!('sess-1-ai-tab-1', 0);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		const successes = useNotificationStore
+			.getState()
+			.history.filter((entry: any) => entry.type === 'success');
+		expect(successes).toHaveLength(count);
+	});
 
 	it.each([false, true])(
 		'records intermediate queued replies only when opted in (%s)',

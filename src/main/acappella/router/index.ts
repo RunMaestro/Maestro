@@ -40,8 +40,10 @@ export {
 	deriveTabTopic,
 	getRoutingContext,
 	invalidateRoutingContext,
+	readTabBriefing,
 	serializeRoutingContext,
 	MAX_CONTEXT_CHARS,
+	type FrontTabRef,
 	type RoutingContext,
 	type RoutingContextSources,
 } from './routing-context';

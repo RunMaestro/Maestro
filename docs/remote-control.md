@@ -198,8 +198,9 @@ The failed read leaves saved agents untouched and keeps persistence disabled
 until loading succeeds. An uncertain submission must be checked on the host
 before it is submitted again.
 A received save rejection is reported without permanently blocking later saves.
-A save with a lost acknowledgement remains held until the host view is reloaded;
-the rejected or uncertain write is never automatically resent.
+A save with a lost acknowledgement blocks further saves until the client finishes
+in-place authoritative recovery; the rejected or uncertain write is never
+automatically resent.
 
 A failed process start does not create a running capture. Host administration
 settings, including Encore feature controls, remain unavailable to browser/Lite
@@ -209,36 +210,40 @@ connection.
 Lite is a runtime mode in the existing Electron distribution. It is not a separate
 small installer and has no offline execution fallback.
 
-### Discovery-first Lite over Tailscale or LAN
+### Discovery-first Lite over Tailscale, LAN, or Cloudflare Tunnel
 
-The primary flow is **enable direct access once → discover → select → pair once by
+The primary flow is **enable access → discover or share invitation → select → pair once by
 code and host approval → connected**. There is no Maestro account, username or
 password, and no Tailscale Serve route, certificate provisioning or administrator
-step. Choose **Tailscale** for its encrypted private network, or **Local network
-(LAN)** when both computers share a trusted private network. Maestro's paired-device
-credential supplies application authorization in both modes.
+step. Choose **Tailscale** for its encrypted private network, **Local network
+(LAN)** when both computers share a trusted private network, or **Cloudflare Tunnel (HTTPS)**
+to connect from anywhere over `cloudflared` using an expiring invitation and QR code.
+Maestro's paired-device credential supplies application authorization across all three modes.
 
 The normal control server stays loopback-only unless LAN access is enabled separately.
 Lite opens its consented private listener on the selected LAN or assigned Tailscale interface; sharing
 TCP port 56036 with a loopback-only backend does not require broadening that backend's
-bind address.
+bind address. For **Cloudflare Tunnel (HTTPS)**, **Remote Desktop Access** can start the local `cloudflared`
+quick tunnel directly, generate the invitation and QR code in one step, and keep access active after
+you close the pairing window for as long as the tunnel remains running (revoking automatically if the
+tunnel stops, its URL changes, or you turn off Cloudflare access in **Manage access**).
 
 #### Enable the host once
 
-1. Keep full Maestro running on the other computer. Open
-   **Remote Control → Connect another device...**.
-2. Choose **Tailscale** or **Local network (LAN)**. For LAN, select the local network
-   interface. Read and select the access consent box, then choose **Turn on access**.
+1. Keep full Maestro running on the host computer. Open
+   **Remote Control → Remote Desktop Access (Pair)**.
+2. Choose **Tailscale**, **Local network (LAN)**, or **Cloudflare Tunnel (HTTPS)**. For LAN, select the local network
+   interface. For Cloudflare Tunnel, start the tunnel if it is off (or install `cloudflared`). Read and select the access consent box, then turn on access.
    LAN does not require Tailscale. For Tailscale, the app checks the existing local daemon and assigned
    interface; it does not run `tailscale up`, configure Serve, change firewall/ACL
    rules or request a certificate.
 3. If Tailscale is unavailable, **Open Tailscale** opens the installed provider app
    or official download page. Complete provider/OS steps yourself, then use
    **Check again**. An unavailable provider leaves access closed.
-4. On the laptop, [launch the installed Maestro in Lite mode](#launch-lite) with
+4. On the client computer, [launch the installed Maestro in Lite mode](#launch-lite) with
    `Maestro --lite`. Choose **Find over Tailscale** or **Find on local network** to
-   match the host's connection type, then select the host.
-   Lite opens directly to this step; saved connections and diagnostics are not shown alongside it.
+   match the host's connection type (or paste an invitation for Cloudflare Tunnel), then select the host.
+   The client opens directly to this step; saved connections and diagnostics are not shown alongside it.
 5. The desktop shows **“LAPTOP-NAME wants to connect to this computer”** with
    **Decline** and **Show code**, even when setup is closed. **Show code** opens the
    code step for that request. **Decline** rejects it without showing a code.
@@ -293,7 +298,7 @@ Application access additionally requires a valid, non-revoked device credential.
 
 Lite checks up to 32 eligible online peers from its existing Tailscale network map,
 not an address range or an advertising directory. It checks only the fixed Maestro
-port and manifest path. The local daemon's node identity—not remote manifest text—is
+port and manifest path. The local daemon's node identity, not remote manifest text, is
 bound to the remembered device credential. A changed node or host identity refuses
 credential reuse and requires explicit verification/new pairing.
 
@@ -385,11 +390,41 @@ The web interface is the full Maestro app, served by the desktop app to any brow
 
 Everything else is the desktop app: the same agents, tabs, transcripts (including pasted screenshots), Auto Run, and settings, live-synced with the desktop window.
 
+**Models:** the whole **Settings -> Models** tab works from a browser. Downloads, endpoints, the model server, System One (all but its keys), model sources, tiers and every housekeeping task (tab naming, AI command mode, PR drafts, tab cleanup, semantic search, dictation) run on the computer running Maestro, whichever screen you press the button on. A long download or model call is not cut off by the browser connection. See [Local Models](./local-models#models).
+
+**Links and files:** with **Use system browser for links** on (**Settings -> General -> Default Browser**, off by default), a link opens in a new tab of your own browser; otherwise it opens in a Maestro browser tab, which the computer running Maestro loads and your browser displays. A link to a `localhost` preview on that computer always opens in a Maestro browser tab, because your device cannot reach that address. With no agent selected it says "Select an agent to open a host preview", and a tab that cannot be created says "Could not create host browser tab". Folder and save pickers browse the files of the computer running Maestro, not your device's. Copy and paste use your device's clipboard.
+
+**Browser tab title:** when agents are waiting for your input, the browser tab title shows how many, for example `(2) Maestro`. The count covers every agent, in every desktop window, so a background tab tells you when to come back.
+
+**Theme:** by default the web interface shows the theme picked in **Settings > Themes**, the same one the desktop window shows. To have a phone follow its own light or dark setting, turn on **Follow System Appearance** in **Settings > Themes**, then pick a light theme and a dark theme. Each browser resolves that setting against its own device, so a phone in dark mode and a laptop in light mode each show the matching theme.
+
+### What stays in the desktop app
+
+A few things act on the computer running Maestro itself, or manage its secrets, so they work only in the desktop app. In the web interface they are missing or say so:
+
+| Feature                                                                                        | In the web interface                                                                                                                                                                                                                                                                                                                                         |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **A Cappella** setup (switching it on, voice setup, models, voices, wake word, paired devices) | Desktop app only. Voice **sessions** work in the browser: the microphone button uses your device's microphone and speaker while the session runs on the computer running Maestro. Needs HTTPS (Remote Control) and a direct network path for the audio. See [Voice in the web interface](./voice-mode#voice-in-the-web-interface).                           |
+| **System Log Viewer**                                                                          | Not available. Read the logs in the desktop app.                                                                                                                                                                                                                                                                                                             |
+| **Cue bundle import and export**                                                               | Not available. Import and export bundles in the desktop app.                                                                                                                                                                                                                                                                                                 |
+| **API keys** (System One engine keys, agent credentials)                                       | System One shows where the key in force comes from but has no field to paste one; set it in the desktop app or with `pbpaste \| maestro-cli s1 key set` on the computer running Maestro. Agent credentials and environment variables are never sent to the browser. The rest of System One (the engine, **Test**, budgets, the ledger) works in the browser. |
+| **Models -> Sources**: the model server key, VoiceStudio **Check connection**                  | The key shows masked and **Copy** is refused; read it in the desktop app or with `maestro-cli models server key` on that computer. **Check connection** fails. Everything else works, and **Detect local servers** and **Test** run on the computer running Maestro. See [Sources in the web interface](./local-models#sources-in-the-web-interface).        |
+| **Reveal in Finder**, **Open in Finder**                                                       | Not shown: there is no Finder on your device to show the host's folder in.                                                                                                                                                                                                                                                                                   |
+| **Open in Default App**                                                                        | Shown as **Download to This Client**: it downloads the file to your device and says `Downloaded "<name>" to this client`. A file that would open in another app asks `Download "<name>" to this client?` first. If the download fails, a **Download failed** toast says why.                                                                                 |
+| **Dictation**                                                                                  | Records on your device's microphone. Needs HTTPS (Remote Control) or localhost on the computer running Maestro; over a plain `http://` address the microphone stays dimmed and says why.                                                                                                                                                                     |
+| **Spoken notices**                                                                             | The setting and its **Test** button work, but the line plays on the computer running Maestro, not on your device. A browser tab in front does not count as Maestro being focused.                                                                                                                                                                            |
+| **Plugin install and permissions**, **DataviewJS trust**, **Computer History**                 | Desktop app only.                                                                                                                                                                                                                                                                                                                                            |
+| **Quit, updates, windows, the web server and Remote Control switches**                         | Desktop app only. Turning the web server off from a browser would disconnect that browser.                                                                                                                                                                                                                                                                   |
+| **Encore Features** (switching any Plugins tile on or off)                                     | Desktop app only. Switch them in **Settings -> Plugins** on the desktop, or with `maestro-cli encore enable <feature>` / `maestro-cli encore disable <feature>` on the computer running Maestro.                                                                                                                                                             |
+| **Quick Chat**                                                                                 | Not available: it is a window of the desktop app. Its menu item and command palette entry are hidden, and a request to open it from a browser says "Quick Chat is only available in the desktop app".                                                                                                                                                        |
+
 ## Local Access (Same Network)
 
 1. Click the **OFFLINE** button in the Left Bar header to enable the web interface
 2. The button changes to **LIVE** (pulsing) and a QR code overlay appears automatically
 3. Scan the QR code or copy the secure URL to access from your phone on the same network
+
+To have the web interface on every time Maestro starts, turn on **Turn on web interface at launch** in **Settings -> General -> Web Interface** (off by default; turning it on also starts the web interface now). From a terminal: `maestro-cli live on` now, and `maestro-cli settings set webInterfaceAutoStart true` for every launch. A browser cannot change this setting.
 
 <Note>
 The web interface uses your local IP address (e.g., `192.168.x.x`) for LAN accessibility. Both devices must be on the same network.
@@ -415,12 +450,84 @@ To access Maestro from outside your local network (e.g., on mobile data or from 
 4. A secure Cloudflare tunnel URL (e.g., `https://abc123.trycloudflare.com`) will be generated within ~30 seconds
 5. Use the **Local/Remote** pill selector to switch between QR codes
 6. The tunnel stays active as long as Maestro is running - no time limits, no Cloudflare account required
+7. If **Remote Control** was on when Maestro quit, the tunnel starts again when Maestro brings **LIVE** back at launch (with **Turn on web interface at launch** in Settings, or a **Persistent Web Link**). Turning **LIVE** on by hand, or with `maestro-cli live on`, never starts the tunnel. The tunnel URL is new each time, unless you turn on the [Stable Link](#a-stable-link-free-no-account) or use [your own domain](#a-fixed-remote-address-your-own-domain). This memory stays on the computer where you turned Remote Control on: a shared Storage Location does not carry it to another computer. Turning **Remote Control** or **LIVE** off first keeps it off.
 
 <Tip>
 The Remote tab automatically activates when the tunnel connects successfully.
 </Tip>
 
-You can also do all of this from a terminal: `maestro-cli live on --tunnel` starts the web interface and the tunnel, `maestro-cli live status` prints both URLs, and `maestro-cli live off` stops them. The LIVE panel follows whatever the CLI does. See [CLI: Live Mode](./cli#live-mode-live).
+You can also do all of this from a terminal: `maestro-cli live on --tunnel` starts the web interface and the tunnel, `maestro-cli live tunnel on` or `maestro-cli live tunnel off` starts or stops only the tunnel (it needs the web interface on), `maestro-cli live status` prints both URLs, and `maestro-cli live off` stops them. The LIVE panel follows whatever the CLI does. See [CLI: Live Mode](./cli#live-mode-live).
+
+## Persistent Web Link
+
+By default, the LAN URL changes every time the server starts: new token, new random port. Turn on **Persistent Web Link** in the Live overlay panel to keep one URL you can bookmark:
+
+- The token and the port stay the same across restarts and app updates.
+- If **LIVE** was on when Maestro quit, it comes back on at launch. If you turned **LIVE** off first, it stays off.
+- If another program took the port while Maestro was closed, Maestro starts on a new port and keeps that one from then on. The token does not change.
+- The Cloudflare quick tunnel URL (`*.trycloudflare.com`) is still new each time the tunnel starts. Quick tunnels cannot keep a hostname. To keep one remote URL too, turn on the [Stable Link](#a-stable-link-free-no-account) or use [your own domain](#a-fixed-remote-address-your-own-domain).
+
+## A Stable Link (Free, No Account)
+
+The **Stable Link** gives this Maestro one remote address that survives restarts and updates, with no Cloudflare account and no domain. It is the easiest way to put Maestro on the Home Screen of an iPad or iPhone.
+
+How it works: each time the quick tunnel connects, Maestro tells runmaestro.ai its new `*.trycloudflare.com` address. Your link, `https://runmaestro.ai/r/<id>#<token>`, opens a small page there that looks up the current address and forwards you to it. When Maestro is off, the page says so and waits for it to come back.
+
+Each time the tunnel starts, Cloudflare needs a few minutes (two to eight when we measured it) to make the new address work. Until then the LIVE panel says the link is starting and the page shows Maestro as offline. Leave the page open: it goes to Maestro when the address works, or shows **Open Maestro** in a normal browser tab.
+
+1. Turn on **LIVE**, **Persistent Web Link**, and **Remote Control**.
+2. In the LIVE panel, turn on **Stable Link**. The **Remote** QR code and the copy button now give the stable link.
+3. On the iPad or iPhone, scan the QR code (or open the link in Safari), then tap **Share** → **Add to Home Screen**. Add it from the runmaestro.ai page, not from the Maestro page it forwards to: the icon must point at the stable link.
+
+**New link** in the LIVE panel replaces the link: the old one stops working at once. Turning **Stable Link** off makes runmaestro.ai forget the link.
+
+From a terminal:
+
+```bash
+maestro-cli live stable-link on       # turn it on and print the link
+maestro-cli live stable-link          # show it, and where runmaestro.ai forwards
+maestro-cli live stable-link rotate   # new link; the old one stops working
+maestro-cli live stable-link off      # runmaestro.ai forgets it
+```
+
+<Note>
+runmaestro.ai stores only the tunnel address, a hash of a write key that only this computer holds, and the time of the last update. The access token travels after the `#` in the link, and browsers never send that part to a server, so runmaestro.ai never sees it. The link and its write key stay on this computer: a shared Storage Location does not copy them, so each computer gets its own link.
+</Note>
+
+<Warning>
+Anyone who has the whole link can control your agents. Share it like a password. To cut off someone who has it, click **New link** and turn **Persistent Web Link** off and on again, which also gives the web interface a new token.
+</Warning>
+
+## A Fixed Remote Address (Your Own Domain)
+
+A quick tunnel is free and needs no account, but Cloudflare gives it a new `*.trycloudflare.com` name every time it starts. To keep one remote URL (for a home-screen web app on a phone or tablet, or a bookmark), run your own Cloudflare tunnel on a domain you have in Cloudflare. Maestro then runs that tunnel instead of a quick one.
+
+**With a dashboard tunnel (recommended):**
+
+1. In the Cloudflare dashboard, open **Zero Trust** → **Networks** → **Tunnels** and create a tunnel (type **Cloudflared**). Copy its token (the long `eyJ...` value in the install command).
+2. Turn on **LIVE** and **Persistent Web Link**. With Persistent Web Link, Maestro keeps the same port, and the tunnel forwards to that port.
+3. In the LIVE panel, under **Remote Control**, click **Use your own domain**. Enter a hostname (for example `maestro.example.com`) and paste the token. Click **Save**.
+4. The panel shows **Cloudflare service: `http://127.0.0.1:<port>`**. In the tunnel's **Public Hostname** tab, add your hostname with that service URL.
+5. Turn on **Remote Control**. The remote URL is now `https://maestro.example.com/<token>`, and it stays the same across restarts and updates.
+
+**With a locally managed tunnel:** run `cloudflared tunnel login`, `cloudflared tunnel create maestro`, and `cloudflared tunnel route dns maestro maestro.example.com`. Then enter the hostname and the tunnel name (`maestro`) instead of a token. Maestro tells the tunnel which port to use, so you do not need to update anything if the port changes.
+
+From a terminal:
+
+```bash
+maestro-cli live tunnel-config --hostname maestro.example.com --token-file ~/maestro-tunnel.token
+maestro-cli live tunnel-config --hostname maestro.example.com --name maestro
+maestro-cli live tunnel-config            # show it (the token is never printed)
+maestro-cli live tunnel-config --clear    # back to quick tunnels
+```
+
+<Note>
+The tunnel setting stays on this computer only. A shared Storage Location does not copy it to another computer: the token is a secret, and two computers that run one tunnel would split its traffic between them. If you save a new setting while Remote Control is on, the tunnel restarts on it at once.
+</Note>
+
+<Warning>
+Your hostname is public. Anyone who has the full URL, token included, can control your agents, the same as with a quick tunnel. To also require a sign-in, put [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) in front of the hostname, or turn on [Requiring a Login](#requiring-a-login).
+</Warning>
 
 ## Custom Port Configuration
 
@@ -449,7 +556,7 @@ However, if you need a **fixed port** (e.g., for firewall rules, reverse proxies
 
 By default, anyone who has the URL is in: the token in the URL is the whole credential. When more than one person drives the same Maestro, or the URL travels further than you would like, turn on **Web Login**:
 
-1. Open **Settings**, then **Extensions**, and enable the **Web Login** tile
+1. Open **Settings**, then **Plugins**, and enable the **Web Login** tile (or run `maestro-cli encore enable webLogin` on the computer running Maestro)
 2. On the same tile, add an account for each person: a username, an optional display name, and a password
 3. The next time a browser opens the web interface it lands on a login page styled in your active theme. Each person signs in once per browser and stays signed in for 30 days
 
@@ -473,13 +580,11 @@ On your own network the web interface is served over plain HTTP, so a password t
 A reverse proxy must forward the original `Host` header (nginx: `proxy_set_header Host $host;`, Caddy does this by default). Maestro refuses browser requests whose `Origin` does not match the `Host` they were sent to.
 </Note>
 
-<Note>
-A reverse proxy must forward the original `Host` header (nginx: `proxy_set_header Host $host;`, Caddy does this by default). Maestro refuses browser requests whose `Origin` does not match the `Host` they were sent to.
-</Note>
-
 ## Connection Handling
 
-The browser talks to the host over a WebSocket. It reconnects with bounded event replay when possible and reloads current host state after a host restart or replay gap. Commands are never automatically resent merely because the connection dropped. If a submission's acknowledgement is lost, its outcome is shown as uncertain: check the host's chat, running work and History before deciding whether to submit again. Unsent drafts and navigation remain client-local. Native Lite does not register the browser PWA's offline service worker; the ordinary browser/PWA path is unchanged.
+The browser talks to the host over a WebSocket. It reconnects with bounded event replay when possible and reconciles current host state after a host restart or replay gap. Opening handshakes have deadlines, stale sockets are replaced on wake or network restoration, and sustained outages use capped jittered backoff. Authoritative reconciliation is bounded and retried without remounting the active workflow. Commands are never automatically resent merely because the connection dropped. If a submission's acknowledgement is lost, its outcome is shown as uncertain: check the host's chat, running work and History before deciding whether to submit again.
+
+Native Lite also supervises its transport and renderer. SSH exits, temporary connection failures and renderer crashes trigger automatic recovery. Reconnected SSH tunnels and paired relays reuse their validated loopback port so unsent drafts and navigation retain the same client origin. Lite remembers the last manual or paired LAN/Tailscale connection and restores it after launch; direct hosts are rediscovered and their instance, peer and credential bindings verified again. Explicit Disconnect, forgotten pairing, revoked credentials, changed identity, incompatibility and trust failures stop automatic recovery. A manual URL whose endpoint or token changed still requires updated connection details. Unsent drafts and navigation remain client-local. Native Lite does not register the browser PWA's offline service worker; the ordinary browser/PWA path is unchanged.
 
 ## Screenshots
 
@@ -489,5 +594,17 @@ The browser talks to the host over a WebSocket. It reconnects with bounded event
 
 ## Related
 
-- [Configuration](/configuration) - General settings including web interface options
+- [Configuration](/configuration) - the General tab, with **Turn on web interface at launch** and **Use system browser for links**
+- [Encore Features](/encore-features) - Web Login, and switching features on and off, which only the desktop app and `maestro-cli encore` can do
+- [CLI: Live Mode](/cli#live-mode-live) - `maestro-cli live status`, `live on`, `live off` and `live tunnel`
 - [SSH Remote Execution](/ssh-remote-execution) - Running Maestro on remote servers
+- [Voice Mode](/voice-mode) - A Cappella voice; in the browser, your device is its microphone and speaker ([Voice in the web interface](/voice-mode#voice-in-the-web-interface))
+- [Local Models](/local-models#models) - the Models settings tab, which works in the browser and downloads to the computer running Maestro
+- [Semantic search](/local-models#semantic-search) - the **Semantic** toggles and the **Semantic index** card, which work in the browser; the index and the model stay on the computer running Maestro
+- [Dictation](/local-models#dictation) - speech into any text box, which works in the browser over HTTPS
+- [Chatting with a document](/general-usage#chatting-with-a-document) - the file preview's chat panel, which works in the browser; [talking to a document](/voice-mode#talking-to-a-document) is A Cappella and works in the browser like any voice session
+- [System One](/local-models#system-one) - the engine, its **Test**, agent budgets and the **Decision ledger**, which work in the browser; engine keys are set only on the computer running Maestro
+- [Model source](/local-models#model-source), [Tiers](/local-models#tiers) and [Auto](/local-models#model-routing-and-auto) - the model behind an agent, its tier targets and the model router, which work in the browser; the model source **Test** and the router run on the computer running Maestro, and turn pills are hidden on a phone screen
+- [Spoken notices](/local-models#spoken-notices) - a line spoken when an agent finishes, which plays on the computer running Maestro
+- [Gateway](/local-models#gateway) and [the Maestro proxy](/local-models#the-maestro-proxy) - per-agent gateway URLs, proxy modes and the usage card, which work in the browser; the proxy listens on the loopback address of the computer running Maestro
+- [Sources in the web interface](/local-models#sources-in-the-web-interface) - endpoints, the model server and VoiceStudio from a browser, where the model server key stays on the host

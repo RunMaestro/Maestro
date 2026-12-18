@@ -29,6 +29,15 @@ export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureF
 	sketchBookCollaborate: 'sketchBook',
 	sketchBookAddLink: 'sketchBook',
 	sketchBookOpenFile: 'sketchBook',
+	openPromptLinks: 'promptLinks',
+	openCrew: 'crew',
+	openCrewDossiers: 'crew',
+	toggleCrewFloating: 'crew',
+	recall: 'recall',
+	ompBackgroundJobs: 'ompWorkbench',
+	ompStackSwitcher: 'ompWorkbench',
+	ompSessionTree: 'ompWorkbench',
+	newScratchpadThread: 'ompWorkbench',
 };
 
 type EncoreFlagsInput = Partial<EncoreFeatureFlags> | null | undefined;

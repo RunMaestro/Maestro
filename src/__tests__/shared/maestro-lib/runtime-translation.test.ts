@@ -68,6 +68,82 @@ describe('headless translate at send', () => {
 		expect(JSON.parse(await fs.readFile(paths.sessionsFile, 'utf8'))).toEqual(stored);
 	});
 
+	it('plans from a Codex account whose sessions folder links to a shared folder', async () => {
+		// The reported setup: CODEX_HOME=~/.codex-banaco with `sessions -> ../.codex/sessions`.
+		const root = await fs.realpath(
+			await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-shared-sessions-'))
+		);
+		roots.push(root);
+		const paths = resolveMaestroPaths({
+			env: { MAESTRO_USER_DATA: root },
+			productionDataPath: root,
+		});
+		const project = path.join(root, 'project');
+		const codexRoot = path.join(root, 'codex-second');
+		const shared = path.join(root, 'codex-main/sessions');
+		const claudeRoot = path.join(root, 'claude');
+		const nativeDir = path.join(shared, '2026/10/17');
+		await fs.mkdir(nativeDir, { recursive: true });
+		await fs.mkdir(codexRoot, { recursive: true });
+		await fs.mkdir(project, { recursive: true });
+		await fs.mkdir(claudeRoot, { recursive: true });
+		await fs.symlink('../codex-main/sessions', path.join(codexRoot, 'sessions'), 'dir');
+		await fs.writeFile(
+			path.join(nativeDir, 'source.jsonl'),
+			JSON.stringify({ type: 'session_meta', payload: { id: 'source', cwd: project } }) + '\n'
+		);
+		await fs.writeFile(
+			paths.agentConfigsFile,
+			JSON.stringify({
+				configs: {
+					codex: { customEnvVars: { CODEX_HOME: codexRoot } },
+					'claude-code': { customEnvVars: { CLAUDE_CONFIG_DIR: claudeRoot } },
+				},
+			})
+		);
+		await fs.writeFile(
+			paths.sessionsFile,
+			JSON.stringify({
+				sessions: [
+					{
+						id: 'agent',
+						name: 'Test',
+						toolType: 'claude-code',
+						cwd: project,
+						activeTabId: 'tab',
+						aiTabs: [
+							{
+								id: 'tab',
+								agentSessionId: null,
+								providerSessions: { codex: { agentSessionId: 'source' } },
+							},
+						],
+					},
+				],
+			})
+		);
+		const bus = createEventBus('test');
+		const registry = createProcessRegistry();
+		const repository = createAgentRepository({ paths, bus, processes: registry });
+		expect(await repository.load()).toEqual({ ok: true });
+		const service = createRuntimeTranslationService(paths, repository, registry);
+		const plan = () =>
+			service.run({ agentId: 'agent', tabId: 'tab', destination: 'claude-code', action: 'plan' });
+
+		const planned = await plan();
+		expect(planned.error).toBeUndefined();
+		expect(planned.plan?.tabs).toEqual([expect.objectContaining({ tabId: 'tab' })]);
+
+		// A rollout in the shared folder that links out of it is still refused.
+		await fs.rm(path.join(nativeDir, 'source.jsonl'));
+		await fs.writeFile(
+			path.join(root, 'elsewhere.jsonl'),
+			JSON.stringify({ type: 'session_meta', payload: { id: 'source', cwd: project } }) + '\n'
+		);
+		await fs.symlink(path.join(root, 'elsewhere.jsonl'), path.join(nativeDir, 'source.jsonl'));
+		expect((await plan()).error).toContain('symlink');
+	});
+
 	it('holds warnings, then uses the shared native transaction and resumes its output', async () => {
 		const root = await fs.realpath(
 			await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-translation-'))

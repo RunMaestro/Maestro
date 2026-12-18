@@ -28,6 +28,7 @@ vi.mock('../../../../../renderer/utils/flashCopiedToClipboard', () => ({
 }));
 
 import { safeClipboardWrite } from '../../../../../renderer/utils/clipboard';
+import { getModalActions, useModalStore } from '../../../../../renderer/stores/modalStore';
 
 const theme = {
 	colors: {
@@ -67,6 +68,7 @@ function report(overrides: Partial<ModelServerReport> = {}): ModelServerReport {
 			models: ['qwen3-1.7b-instruct-q4km'],
 			loadedModels: ['qwen3-1.7b-instruct-q4km'],
 			keyStorage: 'os',
+			startOnLaunch: true,
 			logPath: '/data/logs/model-server.log',
 		},
 		engine: {
@@ -107,6 +109,7 @@ function fakeServer(overrides: Partial<ModelServerHookState> = {}): ModelServerH
 		stop: vi.fn().mockResolvedValue(undefined),
 		setBind: vi.fn().mockResolvedValue(undefined),
 		setMaxModels: vi.fn().mockResolvedValue(undefined),
+		setStartOnLaunch: vi.fn().mockResolvedValue(undefined),
 		rotateKey: vi.fn().mockResolvedValue(undefined),
 		readKey: vi.fn().mockResolvedValue('sk-maestro-secret'),
 		installEngine: vi.fn().mockResolvedValue(undefined),
@@ -360,6 +363,29 @@ describe('LocalModelsServerCard', () => {
 		expect(server.setMaxModels).toHaveBeenCalledWith(3);
 	});
 
+	it('shows Start with Maestro and turns it off', () => {
+		const server = fakeServer();
+		render(<LocalModelsServerCard theme={theme} server={server} />);
+		const row = screen.getByTestId('model-server-start-on-launch');
+		expect(row).toHaveTextContent(/Starts when Maestro starts/);
+		fireEvent.click(screen.getByRole('switch', { name: 'Start with Maestro' }));
+		expect(server.setStartOnLaunch).toHaveBeenCalledWith(false);
+	});
+
+	it('says a server left stopped stays stopped at launch', () => {
+		render(
+			<LocalModelsServerCard
+				theme={theme}
+				server={fakeServer({
+					report: report({ status: { ...report().status, startOnLaunch: false } }),
+				})}
+			/>
+		);
+		expect(screen.getByTestId('model-server-start-on-launch')).toHaveTextContent(
+			/Stays stopped when Maestro starts/
+		);
+	});
+
 	it('reads the key only when Copy is pressed, and copies it', async () => {
 		const server = fakeServer();
 		render(<LocalModelsServerCard theme={theme} server={server} />);
@@ -381,10 +407,26 @@ describe('LocalModelsServerCard', () => {
 		expect(server.rotateKey).toHaveBeenCalledTimes(1);
 	});
 
-	it('opens the log', () => {
+	it('opens the log in the System Log Viewer, returning to this card on close', () => {
+		useModalStore.setState({ modals: new Map([['settings', { open: true, data: {} }]]) });
 		render(<LocalModelsServerCard theme={theme} server={fakeServer()} />);
 		fireEvent.click(screen.getByTestId('model-server-open-log'));
-		expect(window.maestro.shell.openPath).toHaveBeenCalledWith('/data/logs/model-server.log');
+
+		const state = useModalStore.getState();
+		expect(window.maestro.shell.openPath).not.toHaveBeenCalled();
+		expect(state.isOpen('settings')).toBe(false);
+		expect(state.getData('logViewer')).toEqual({
+			source: 'model-server',
+			returnTo: { tab: 'models', subTab: 'sources', settingId: 'local-models-model-server' },
+		});
+
+		getModalActions().closeLogViewer();
+		expect(useModalStore.getState().isOpen('logViewer')).toBe(false);
+		expect(useModalStore.getState().getData('settings')).toEqual({
+			tab: 'models',
+			subTab: 'sources',
+			settingId: 'local-models-model-server',
+		});
 	});
 
 	it('shows the last error and an action error', () => {

@@ -13,6 +13,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
 	collectNamingPrompt,
 	isWizardTabAutoNameable,
+	queuedItemNamingText,
 	requestTabAutoName,
 	requestTabAutoNameForMessage,
 	requestWizardTabAutoName,
@@ -20,9 +21,13 @@ import {
 	WIZARD_TAB_PLACEHOLDER_NAME,
 } from '../../../renderer/services/tabAutoNaming';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { renameHostedTab } from '../../../renderer/services/hostedTurns';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { createMockSession, createMockAITab } from '../../helpers';
-import type { Session } from '../../../renderer/types';
+import type { QueuedItem, Session } from '../../../renderer/types';
+
+// A hosted tab's name reaches its host through this; hostedTurns.test.ts covers the wire.
+vi.mock('../../../renderer/services/hostedTurns', () => ({ renameHostedTab: vi.fn() }));
 
 const generateTabName = vi.fn<(config: unknown) => Promise<string | null>>();
 
@@ -106,6 +111,12 @@ describe('requestTabAutoName', () => {
 		expect(generateTabName).toHaveBeenCalledTimes(1);
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].name).toBe('Ingest Pipeline');
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].isGeneratingName).toBe(false);
+		// The same name goes to a hosted tab's host (a no-op for any other agent).
+		expect(renameHostedTab).toHaveBeenCalledWith(
+			expect.objectContaining({ id: session.id }),
+			'tab-1',
+			'Ingest Pipeline'
+		);
 	});
 
 	it('skips a tab that already has a name', () => {
@@ -177,6 +188,38 @@ describe('requestTabAutoName', () => {
 		requestTabAutoName({ session, tabId: tab.id, prompt: 'wire up the ingest pipeline' });
 
 		expect(generateTabName).not.toHaveBeenCalled();
+	});
+});
+
+describe('requestTabAutoName model', () => {
+	it.each([
+		{
+			label: "the tab's model over the agent's",
+			tabModel: 'gpt-5.5-mini',
+			expected: 'gpt-5.5-mini',
+		},
+		{ label: "the agent's model when the tab has none", tabModel: undefined, expected: 'gpt-5.5' },
+	])('sends the model the chat runs on: $label', async ({ tabModel, expected }) => {
+		const tab = createMockAITab({ id: 'tab-1', name: null, customModel: tabModel });
+		const session = createMockSession({
+			toolType: 'codex',
+			customModel: 'gpt-5.5',
+			customArgs: '-c foo=1',
+			aiTabs: [tab],
+			activeTabId: tab.id,
+		});
+		seedStore(session);
+
+		requestTabAutoName({ session, tabId: tab.id, prompt: 'wire up the ingest pipeline' });
+		await flush();
+
+		expect(generateTabName).toHaveBeenCalledWith(
+			expect.objectContaining({
+				agentType: 'codex',
+				sessionCustomModel: expected,
+				sessionCustomArgs: '-c foo=1',
+			})
+		);
 	});
 });
 
@@ -354,5 +397,31 @@ describe('requestTabAutoNameForMessage', () => {
 			requestTabAutoNameForMessage(session, tab.id, 'rewrite the ingest pipeline')
 		).not.toThrow();
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].isGeneratingName).toBe(false);
+	});
+});
+
+describe('queuedItemNamingText', () => {
+	const item = (overrides: Partial<QueuedItem> = {}): QueuedItem => ({
+		id: 'q1',
+		timestamp: 1,
+		tabId: 't1',
+		type: 'message',
+		text: 'fix the login bug',
+		...overrides,
+	});
+
+	it("names from a message's text, the same rule for the local drain and a hosted hand-off", () => {
+		expect(queuedItemNamingText(item())).toBe('fix the login bug');
+	});
+
+	it('names nothing from a command, a consult note, a turn waiting on a consult, or blank text', () => {
+		expect(
+			queuedItemNamingText(item({ type: 'command', text: undefined, command: '/commit' }))
+		).toBeUndefined();
+		expect(queuedItemNamingText(item({ agentContext: 'Docs replied' }))).toBeUndefined();
+		expect(
+			queuedItemNamingText(item({ awaitingConsult: { pending: [], replies: [] } }))
+		).toBeUndefined();
+		expect(queuedItemNamingText(item({ text: '   ' }))).toBeUndefined();
 	});
 });

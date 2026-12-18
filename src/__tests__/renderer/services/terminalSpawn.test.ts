@@ -16,14 +16,21 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 const spawnTerminalTab = vi.fn();
 const write = vi.fn().mockResolvedValue(undefined);
+const getSshConfigs = vi.fn();
 
 vi.stubGlobal('window', {
-	maestro: { process: { spawnTerminalTab, write } },
+	maestro: { process: { spawnTerminalTab, write }, sshRemote: { getConfigs: getSshConfigs } },
 });
 
-import { spawnPtyForTab, isSpawnInFlight } from '../../../renderer/services/terminalSpawn';
+import {
+	openTerminalForCommand,
+	spawnPtyForTab,
+	isSpawnInFlight,
+} from '../../../renderer/services/terminalSpawn';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { Session, TerminalTab } from '../../../renderer/types';
+import { AGENT_MODES, agentModeFields } from '../../helpers';
 import {
 	updateTerminalTabPid,
 	restartTerminalTab,
@@ -38,7 +45,7 @@ function tab(overrides: Partial<TerminalTab> = {}): TerminalTab {
 }
 
 let onPid: (tabId: string, pid: number) => void;
-let onSpawnFailure: (tabId: string, isPersistent: boolean, message: string) => void;
+let onSpawnFailure: (tabId: string, message: string) => void;
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -106,6 +113,124 @@ describe('spawnPtyForTab', () => {
 		expect(onSpawnFailure).not.toHaveBeenCalled();
 	});
 
+	it("names the owning agent in the shell's env, on top of the user's shell env", async () => {
+		useSettingsStore.setState({ shellEnvVars: { FOO: 'bar' } });
+		await spawnPtyForTab({ session: session(), tab: tab(), onPid, onSpawnFailure });
+
+		// `maestro-cli open-file` typed in this tab reads it to default `--agent`.
+		expect(spawnTerminalTab.mock.calls[0][0].shellEnvVars).toEqual({
+			FOO: 'bar',
+			MAESTRO_TERMINAL_AGENT_ID: 'sess-1',
+		});
+	});
+
+	it('passes a code fence script to the PTY once and leaves restart as a plain shell', async () => {
+		const owner = session({ aiTabs: [], terminalTabs: [], unifiedTabOrder: [] });
+		useSessionStore.setState({ sessions: [owner] });
+		const command = "read -rs -p 'Fixture prompt: ' answer\nprintf 'complete\\n'";
+
+		openTerminalForCommand(owner, command);
+		const [updated] = useSessionStore.getState().sessions;
+		const [terminal] = updated.terminalTabs!;
+		expect(updated.activeTerminalTabId).toBe(terminal.id);
+		expect(updated.inputMode).toBe('terminal');
+		expect(terminal.keepOpenOnExit).toBe(true);
+		expect(JSON.stringify(updated)).not.toContain('Fixture prompt');
+
+		await spawnPtyForTab({ session: updated, tab: terminal, onPid, onSpawnFailure });
+		expect(spawnTerminalTab).toHaveBeenLastCalledWith(
+			expect.objectContaining({ oneShotCommand: command, cwd: '/repo' })
+		);
+		expect(write).not.toHaveBeenCalled();
+
+		const restarted = restartTerminalTab(updated, terminal.id);
+		expect(restarted.terminalTabs![0].keepOpenOnExit).toBeUndefined();
+		await spawnPtyForTab({
+			session: restarted,
+			tab: restarted.terminalTabs![0],
+			onPid,
+			onSpawnFailure,
+		});
+		expect(spawnTerminalTab.mock.lastCall?.[0]).not.toHaveProperty('oneShotCommand');
+	});
+
+	it('passes the approved SSH destination with a one-shot command', async () => {
+		getSshConfigs.mockResolvedValue({
+			success: true,
+			configs: [{ id: 'remote-1', host: 'dev.example.com', enabled: true }],
+		});
+		const owner = session({
+			aiTabs: [],
+			terminalTabs: [],
+			unifiedTabOrder: [],
+			sessionSshRemoteConfig: {
+				enabled: true,
+				remoteId: 'remote-1',
+				workingDirOverride: '/approved',
+			},
+		});
+		useSessionStore.setState({ sessions: [owner] });
+		openTerminalForCommand(owner, 'echo complete');
+		const [updated] = useSessionStore.getState().sessions;
+		const [terminal] = updated.terminalTabs!;
+
+		await spawnPtyForTab({ session: updated, tab: terminal, onPid, onSpawnFailure });
+
+		const [request] = spawnTerminalTab.mock.lastCall!;
+		expect(JSON.parse(request.oneShotSshBinding)).toEqual({
+			remote: { id: 'remote-1', host: 'dev.example.com', enabled: true },
+			cwd: '/approved',
+		});
+		expect(request.sessionSshRemoteConfig).toEqual(owner.sessionSshRemoteConfig);
+		expect(request.oneShotCommand).toBe('echo complete');
+	});
+
+	it.each([
+		{ remoteId: 'remote-2', workingDirOverride: '/approved' },
+		{ remoteId: 'remote-1', workingDirOverride: '/changed' },
+	])('refuses a pending command when its SSH target changes to %j', async (changed) => {
+		getSshConfigs.mockResolvedValue({
+			success: true,
+			configs: [{ id: 'remote-1', host: 'dev.example.com', enabled: true }],
+		});
+		const owner = session({
+			aiTabs: [],
+			terminalTabs: [],
+			unifiedTabOrder: [],
+			sessionSshRemoteConfig: {
+				enabled: true,
+				remoteId: 'remote-1',
+				workingDirOverride: '/approved',
+			},
+		});
+		useSessionStore.setState({ sessions: [owner] });
+		openTerminalForCommand(owner, 'echo complete');
+		const [approved] = useSessionStore.getState().sessions;
+		const [terminal] = approved.terminalTabs!;
+		const spawning = spawnPtyForTab({ session: approved, tab: terminal, onPid, onSpawnFailure });
+
+		useSessionStore.setState({
+			sessions: [{ ...approved, sessionSshRemoteConfig: { enabled: true, ...changed } }],
+		});
+		await spawning;
+
+		expect(spawnTerminalTab).not.toHaveBeenCalled();
+		expect(onSpawnFailure).toHaveBeenCalledWith(
+			terminal.id,
+			expect.stringContaining('destination changed')
+		);
+	});
+
+	it('reports a shell-specific refusal without writing any part of the command', async () => {
+		const error = 'Command Prompt cannot run a multiline code block.';
+		spawnTerminalTab.mockResolvedValueOnce({ success: false, pid: 0, error });
+		await spawnPtyForTab({ session: session(), tab: tab(), onPid, onSpawnFailure });
+
+		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', error);
+		expect(onPid).not.toHaveBeenCalled();
+		expect(write).not.toHaveBeenCalled();
+	});
+
 	it('runs a startup command once the shell is up', async () => {
 		await spawnPtyForTab({
 			session: session(),
@@ -162,16 +287,28 @@ describe('spawnPtyForTab', () => {
 		expect(ids).toEqual(['sess-1-terminal-tab-1', 'sess-2-terminal-tab-1']);
 	});
 
-	it('reports a failed spawn as non-persistent for a scratch tab', async () => {
-		spawnTerminalTab.mockResolvedValue({ success: false });
+	it.each(AGENT_MODES)(
+		'reports a failed spawn of a scratch tab the same way in a %s agent',
+		async (mode) => {
+			spawnTerminalTab.mockResolvedValue({ success: false });
 
-		await spawnPtyForTab({ session: session(), tab: tab(), onPid, onSpawnFailure });
+			await spawnPtyForTab({
+				session: session(agentModeFields(mode)),
+				tab: tab(),
+				onPid,
+				onSpawnFailure,
+			});
 
-		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', false, expect.stringContaining('shell'));
-		expect(onPid).not.toHaveBeenCalled();
-	});
+			// The caller keeps the tab for restart in every mode; only the message names the cause.
+			expect(onSpawnFailure).toHaveBeenCalledWith(
+				'tab-1',
+				mode === 'local' ? expect.stringContaining('shell') : expect.stringContaining('SSH')
+			);
+			expect(onPid).not.toHaveBeenCalled();
+		}
+	);
 
-	it('treats a startup-command tab as persistent so it is kept, not closed', async () => {
+	it('reports a failed startup-command tab the same way', async () => {
 		spawnTerminalTab.mockResolvedValue({ success: false });
 
 		await spawnPtyForTab({
@@ -181,20 +318,7 @@ describe('spawnPtyForTab', () => {
 			onSpawnFailure,
 		});
 
-		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', true, expect.any(String));
-	});
-
-	it('treats an SSH session tab as persistent and names SSH in the message', async () => {
-		spawnTerminalTab.mockResolvedValue({ success: false });
-
-		await spawnPtyForTab({
-			session: session({ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } as never }),
-			tab: tab(),
-			onPid,
-			onSpawnFailure,
-		});
-
-		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', true, expect.stringContaining('SSH'));
+		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', expect.any(String));
 	});
 
 	it('releases the in-flight guard when the spawn throws', async () => {
@@ -202,7 +326,7 @@ describe('spawnPtyForTab', () => {
 
 		await spawnPtyForTab({ session: session(), tab: tab(), onPid, onSpawnFailure });
 
-		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', false, 'boom');
+		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', 'boom');
 		// A stuck guard would make the tab unspawnable for the rest of the session.
 		expect(isSpawnInFlight('sess-1', 'tab-1')).toBe(false);
 	});

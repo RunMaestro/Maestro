@@ -30,6 +30,8 @@ import {
 	isLocalModelTaskId,
 	LOCAL_MODEL_TASK_IDS,
 	LOCAL_MODEL_TASKS,
+	modelMapRoleOf,
+	OFF_ASSIGNMENT,
 	resolveLocalModelAssignment,
 	taskAcceptsLocalKind,
 	taskLocalModelKinds,
@@ -67,7 +69,8 @@ import {
 import { runtimeSetupLocation } from './runtime/runtime-consumers';
 import { isServerEngineInstalled } from './server/engine-store';
 import { isServerModel } from './server/presets';
-import { readLocalModelAssignments } from './sources';
+import { readInheritsProviderWithoutAgentPath, readLocalModelAssignments } from './sources';
+import { MODEL_MAP_ROLE_LABELS, type ModelMapTaskRole } from '../../shared/local-models/model-map';
 import { getSystemOneReport } from './system-one/service';
 
 const NEED_LABELS: Record<LocalModelTaskDefinition['needs'], string> = {
@@ -91,6 +94,8 @@ function aLocalNeed(task: LocalModelTaskDefinition): string {
 }
 
 export interface ResolveTaskReadinessOptions {
+	/** Local-only consumers must never probe a saved endpoint, even for readiness. */
+	localOnly?: boolean;
 	/** The persisted assignments. Defaults to the `localModelAssignments` setting. */
 	assignments?: LocalModelAssignments;
 	/** Injected for tests. Defaults to the model store's cheap status check. */
@@ -105,6 +110,21 @@ export interface ResolveTaskReadinessOptions {
 	isServerEngineInstalled?: () => Promise<boolean>;
 	/** The System One engine in force, read from its settings. Defaults to the service's report. */
 	readSystemOne?: () => Promise<SystemOneEngineStanding>;
+	/**
+	 * The Model Map slot a task is off because of: it inherits a slot that is a
+	 * provider, and has no path for one. Defaults to the settings, unless
+	 * `assignments` is injected (a test), where it defaults to never.
+	 */
+	readInheritsProvider?: (taskId: LocalModelTaskId) => ModelMapTaskRole | null;
+}
+
+function inheritsProviderReader(
+	options: ResolveTaskReadinessOptions
+): ((taskId: LocalModelTaskId) => ModelMapTaskRole | null) | undefined {
+	return (
+		options.readInheritsProvider ??
+		(options.assignments ? undefined : readInheritsProviderWithoutAgentPath)
+	);
 }
 
 /** What readiness reads about System One: the engine, its name, and why it cannot answer. */
@@ -116,11 +136,21 @@ export async function resolveTaskReadiness(
 	options: ResolveTaskReadinessOptions = {}
 ): Promise<LocalModelTaskReadiness> {
 	const assignments = options.assignments ?? readLocalModelAssignments();
-	return resolveForAssignment(
-		LOCAL_MODEL_TASKS[taskId],
-		resolveLocalModelAssignment(assignments, taskId),
-		options
-	);
+	const task = LOCAL_MODEL_TASKS[taskId];
+	const providerRole = inheritsProviderReader(options)?.(taskId);
+	if (providerRole) {
+		const slot = MODEL_MAP_ROLE_LABELS[providerRole];
+		return {
+			taskId,
+			label: task.label,
+			needs: task.needs,
+			assignment: OFF_ASSIGNMENT,
+			state: 'off',
+			detail: `${task.label} uses the ${slot}, which is a provider agent. ${task.label} runs only on a model, so it is off.`,
+			suggestedAction: `Set the ${slot} to a local model or an endpoint in ${modelsSettingsLocation('system-two')}, or assign ${task.label} one in ${taskAssignmentLocation(task.id)}.`,
+		};
+	}
+	return resolveForAssignment(task, resolveLocalModelAssignment(assignments, taskId), options);
 }
 
 /**
@@ -138,6 +168,7 @@ export async function resolveAllTaskReadiness(
 	const shared: ResolveTaskReadinessOptions = {
 		...options,
 		assignments,
+		readInheritsProvider: inheritsProviderReader(options),
 		// One engine serves every task assigned to it, so it is read once.
 		readSystemOne: () => (systemOne ??= readSystemOne()),
 		listEndpointModels: (endpoint) => {
@@ -188,15 +219,38 @@ async function resolveForAssignment(
 					endpointServesNeed(task.needs) ? 'a local model or an endpoint' : 'a local model'
 				} in ${taskAssignmentLocation(task.id)}.`,
 			};
-		case 'utility-agent':
+		case 'agent-model':
+		case 'housekeeping-model':
 			return {
 				...base,
-				state: 'utility-agent',
-				detail: `${task.label} runs on the Utility Agent.`,
+				state: 'provider',
+				detail: `${task.label} runs on the ${MODEL_MAP_ROLE_LABELS[modelMapRoleOf(assignment) ?? 'housekeeping']}, a provider agent.`,
 			};
 		case 'local':
+			if (
+				assignment.language &&
+				!getLocalModel(assignment.modelId)?.speechToText?.languages.includes(assignment.language)
+			) {
+				return {
+					...base,
+					...unavailable(
+						'model-language-unsupported',
+						'The assigned model does not support this transcription language.',
+						`Choose a compatible language in ${taskAssignmentLocation(task.id)}.`
+					),
+				};
+			}
 			return { ...base, ...(await resolveLocal(task, assignment.modelId, options)) };
 		case 'endpoint':
+			if (options.localOnly)
+				return {
+					...base,
+					...unavailable(
+						'endpoint-unsupported',
+						'This consumer requires a local model assignment.',
+						`Choose a local model in ${taskAssignmentLocation(task.id)}.`
+					),
+				};
 			return {
 				...base,
 				...(await resolveEndpoint(task, assignment.endpointId, assignment.model, options)),
@@ -258,6 +312,12 @@ async function resolveLocal(
 		);
 	}
 
+	if (entry.pending)
+		return unavailable(
+			'model-pending',
+			entry.pending,
+			`Choose a qualified model in ${taskAssignmentLocation(task.id)}.`
+		);
 	const runtimeId = entry.runtime;
 	const readRuntimeFailure = options.readRuntimeFailure ?? knownNativeRuntimeUnavailability;
 	const runtimeFailure = await readRuntimeFailure(runtimeId);

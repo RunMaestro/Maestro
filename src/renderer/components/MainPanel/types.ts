@@ -2,6 +2,7 @@ import type { ToolType } from '../../types';
 import type { UseAgentSessionManagementReturn } from '../../hooks/agent/useAgentSessionManagement';
 import type React from 'react';
 import type { BrowserTab } from '../../../shared/browserPage';
+import type { BrowserViewportPreset } from '../../../shared/browserViewport';
 import type {
 	Theme,
 	BatchRunState,
@@ -9,6 +10,7 @@ import type {
 	FilePreviewTab,
 	AgentError,
 	QueuedItem,
+	ModalSaveOutcome,
 	QueuedItemEditPatch,
 } from '../../types';
 import type {
@@ -40,6 +42,10 @@ export interface MainPanelHandle {
 	focusBrowserAddressBar: () => void;
 	/** Open the in-page find bar in the active browser tab */
 	openBrowserFind: () => void;
+	/** Turn Design Mode on or off in the active browser tab */
+	toggleBrowserDesignMode: () => void;
+	/** Show the active browser tab's page at a viewport preset ('fit' fills the tab) */
+	setBrowserViewportPreset: (preset: BrowserViewportPreset) => void;
 	/** Navigate back in the active browser tab's history */
 	browserBack: () => void;
 	/** Navigate forward in the active browser tab's history */
@@ -95,7 +101,10 @@ export interface MainPanelProps {
 	selectedAtMentionIndex?: number;
 
 	// Setters
-	setGitDiffPreview: (preview: string | null) => void;
+	setGitDiffPreview: (
+		preview: string | null,
+		target?: import('../../stores/modalStore').GitDiffTarget
+	) => void;
 	setLogViewerOpen: (open: boolean) => void;
 	setAgentSessionsOpen: (open: boolean) => void;
 	setMemoryViewerOpen: (open: boolean) => void;
@@ -145,11 +154,11 @@ export interface MainPanelProps {
 	onUploadFiles?: (files: File[]) => void;
 	getContextColor: (usage: number, theme: Theme) => string;
 	setActiveSessionId: (id: string) => void;
-	onDeleteLog?: (logId: string) => number | null;
+	onDeleteLog?: (logId: string) => number | null | Promise<number | null>;
 	onRemoveQueuedItem?: (itemId: string) => void;
 	onTogglePauseQueuedItem?: (itemId: string) => void;
 	onMergeQueuedItem?: (itemId: string) => void;
-	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => void;
+	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
 	onReorderQueuedItem?: (fromIndex: number, toIndex: number, tabId?: string) => void;
 	onForceSendQueuedItem?: (itemId: string) => void;
 	forcedParallelEnabled?: boolean;

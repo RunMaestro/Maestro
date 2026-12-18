@@ -9,12 +9,15 @@ import { noteEffortRejection, resetEffortRejections } from '../../shared/effortR
 import {
 	TIER_LEVELS,
 	asTierLevel,
+	cheapResumeLadderEffort,
 	cheapResumeTurnSettings,
 	cheapTurnSettings,
 	CODEX_TIER_FAMILIES,
+	isModelOutsideTierFamilies,
 	modelIdInTierFamily,
 	parseHarnessTierDefaults,
 	parseTierTarget,
+	helperTurnChatModel,
 	isLadderEffortValue,
 	rejectedEffortForLevel,
 	resolveEffortLevel,
@@ -24,8 +27,10 @@ import {
 	supportsTierSelection,
 	tierLaunchKey,
 	tierPillLabel,
+	tierNeedsOfferedModels,
 	tierTargetLaunch,
 	type TierTarget,
+	unofferedTierModel,
 } from '../../shared/modelTiers';
 
 describe('tier vocabulary', () => {
@@ -148,6 +153,107 @@ describe('modelIdInTierFamily', () => {
 	});
 });
 
+describe('Grok effort candidates and refusal memory', () => {
+	afterEach(() => resetEffortRejections());
+
+	it.each([
+		{ level: 'low', value: 'minimal' },
+		{ level: 'medium', value: 'medium' },
+		{ level: 'high', value: 'max' },
+	] as const)('keeps $level at $value across model menu changes', ({ level, value }) => {
+		const menu = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+		expect(resolveEffortLevel('grok', level, menu)).toBe(value);
+		expect(resolveEffortLevel('grok', level, [...menu].reverse())).toBe(value);
+		expect(resolveEffortLevel('grok', level, ['future-rung', ...menu])).toBe(value);
+		// Another model's narrower menu must not turn the hint into a nearby rung.
+		expect(
+			resolveEffortLevel(
+				'grok',
+				level,
+				menu.filter((rung) => rung !== value)
+			)
+		).toBeUndefined();
+		expect(resolveEffortLevel('grok', level, [value])).toBe(value);
+		expect(resolveEffortLevel('grok', level)).toBeUndefined();
+		expect(resolveTierModel('grok', level)).toBeUndefined();
+		expect(supportsTierSelection('grok')).toBe(false);
+		expect(supportsEffortSelection('grok')).toBe(true);
+	});
+
+	it.each([
+		{ name: 'empty', menu: [], expected: [undefined, undefined, undefined] },
+		{
+			name: 'legacy',
+			menu: ['xhigh', 'high', 'medium', 'low'],
+			expected: [undefined, 'medium', undefined],
+		},
+		{
+			name: 'selector IDs',
+			menu: ['fast-choice', 'balanced-choice', 'deep-choice'],
+			expected: [undefined, undefined, undefined],
+		},
+		{
+			name: 'uppercase IDs',
+			menu: ['MINIMAL', 'MEDIUM', 'MAX'],
+			expected: [undefined, undefined, undefined],
+		},
+		{ name: 'none only', menu: ['none'], expected: [undefined, undefined, undefined] },
+	])('does not infer wire values from a $name menu', ({ menu, expected }) => {
+		expect(TIER_LEVELS.map((level) => resolveEffortLevel('grok', level, menu))).toEqual(expected);
+	});
+
+	it.each([
+		{ level: 'low', value: 'minimal', remaining: [undefined, 'medium', 'max'] },
+		{ level: 'medium', value: 'medium', remaining: ['minimal', undefined, 'max'] },
+		{ level: 'high', value: 'max', remaining: ['minimal', 'medium', undefined] },
+	] as const)(
+		'reports a refused $level candidate without replacing it',
+		({ level, value, remaining }) => {
+			const menu = ['minimal', 'medium', 'max'];
+			const rejection = {
+				value: value.toUpperCase(),
+				model: 'synthetic-refusing-model',
+				supported: ['fast-choice', 'deep-choice'],
+			};
+			noteEffortRejection('grok', rejection);
+			expect(rejectedEffortForLevel('grok', level)).toEqual(rejection);
+			expect(TIER_LEVELS.map((rung) => resolveEffortLevel('grok', rung, menu))).toEqual(remaining);
+			// Remembered refusal is provider-wide; a fresh menu cannot re-enable it.
+			expect(resolveEffortLevel('grok', level, [value])).toBeUndefined();
+			expect(isLadderEffortValue('grok', value)).toBe(true);
+			expect(supportsEffortSelection('grok')).toBe(true);
+			expect(resolveEffortLevel('claude-code', 'high')).toBe('max');
+			expect(resolveEffortLevel('codex', 'medium')).toBe('medium');
+			resetEffortRejections();
+			expect(rejectedEffortForLevel('grok', level)).toBeUndefined();
+			expect(resolveEffortLevel('grok', level, menu)).toBe(value);
+		}
+	);
+
+	it.each([
+		{ value: 'none', candidate: false },
+		{ value: 'minimal', candidate: true },
+		{ value: 'low', candidate: false },
+		{ value: 'medium', candidate: true },
+		{ value: 'high', candidate: false },
+		{ value: 'xhigh', candidate: false },
+		{ value: 'max', candidate: true },
+		{ value: 'deep-choice', candidate: false },
+	])('identifies whether $value belongs to the hint candidate set', ({ value, candidate }) => {
+		expect(isLadderEffortValue('grok', value)).toBe(candidate);
+		if (!candidate) {
+			noteEffortRejection('grok', { value, supported: [] });
+			const menu = ['minimal', 'medium', 'max'];
+			expect(TIER_LEVELS.map((level) => resolveEffortLevel('grok', level, menu))).toEqual(menu);
+			expect(TIER_LEVELS.map((level) => rejectedEffortForLevel('grok', level))).toEqual([
+				undefined,
+				undefined,
+				undefined,
+			]);
+		}
+	});
+});
+
 describe('cheap synopsis turn', () => {
 	it('pins to the bottom of both ladders', () => {
 		expect(cheapTurnSettings('claude-code')).toEqual({ model: 'haiku', effort: 'low' });
@@ -177,9 +283,9 @@ describe('cheap synopsis turn resumed on its session', () => {
 		});
 	});
 
-	it('drops a codex session to the luna tier (a resume across models keeps the context)', () => {
+	it('keeps a codex session model while lowering effort for a resume', () => {
 		expect(cheapResumeTurnSettings('codex', { model: 'gpt-6.1-sol', effort: 'high' })).toEqual({
-			model: 'gpt-6-luna',
+			model: 'gpt-6.1-sol',
 			effort: 'low',
 		});
 	});
@@ -191,9 +297,77 @@ describe('cheap synopsis turn resumed on its session', () => {
 		});
 	});
 
+	it('keeps the session model on Codex, whose resume writes into the tab thread', () => {
+		// A Codex synopsis is not a leaf: a cheap model would append model-switch
+		// instructions to the tab's own thread. This must hold even if Codex ever
+		// gains a cheap tier row, so only effort drops.
+		expect(cheapResumeTurnSettings('codex', { model: 'gpt-6.1-sol', effort: 'high' })).toEqual({
+			model: 'gpt-6.1-sol',
+			effort: 'low',
+		});
+		expect(cheapResumeTurnSettings('codex')).toEqual({ model: undefined, effort: 'low' });
+	});
+
+	it('keeps the session model on Antigravity, whose --conversation resume shares the tab thread', () => {
+		// Antigravity has a cheap tier (Hydrogen), but a synopsis must not switch
+		// the user's own conversation onto it; only effort drops.
+		expect(
+			cheapResumeTurnSettings('antigravity', { model: 'gemini-4-carbon', effort: 'high' })
+		).toEqual({ model: 'gemini-4-carbon', effort: 'low' });
+		expect(cheapResumeTurnSettings('antigravity')).toEqual({ model: undefined, effort: 'low' });
+	});
+
+	it('checks the resumed model, not the cheap tier, for an Antigravity refusal', () => {
+		try {
+			// Hydrogen refusing low must not stop a Carbon synopsis from dropping to low.
+			noteEffortRejection('antigravity', {
+				value: 'low',
+				model: 'gemini-4-hydrogen',
+				supported: ['high'],
+			});
+			expect(
+				cheapResumeTurnSettings('antigravity', { model: 'gemini-4-carbon', effort: 'high' })
+			).toEqual({ model: 'gemini-4-carbon', effort: 'low' });
+			// The session's own model refusing low keeps its configured effort.
+			noteEffortRejection('antigravity', {
+				value: 'low',
+				model: 'gemini-4-carbon',
+				supported: ['high'],
+			});
+			expect(
+				cheapResumeTurnSettings('antigravity', { model: 'gemini-4-carbon', effort: 'high' })
+			).toEqual({ model: 'gemini-4-carbon', effort: 'high' });
+		} finally {
+			resetEffortRejections();
+		}
+	});
+
 	it('works with nothing configured on the session', () => {
 		expect(cheapResumeTurnSettings('claude-code')).toEqual({ model: 'haiku', effort: 'low' });
 		expect(cheapResumeTurnSettings('opencode')).toEqual({ model: undefined, effort: undefined });
+	});
+
+	it('resolves cheapResumeLadderEffort against the session model for shared-thread providers', () => {
+		try {
+			expect(
+				cheapResumeLadderEffort('antigravity', { model: 'gpt-oss-120b', effort: 'medium' })
+			).toBe('low');
+			expect(cheapResumeLadderEffort('claude-code', { model: 'opus', effort: 'max' })).toBe('low');
+
+			noteEffortRejection('antigravity', {
+				value: 'low',
+				model: 'gpt-oss-120b',
+				supported: ['medium'],
+			});
+
+			expect(
+				cheapResumeLadderEffort('antigravity', { model: 'gpt-oss-120b', effort: 'medium' })
+			).toBeUndefined();
+			expect(cheapTurnSettings('antigravity').effort).toBe('low');
+			expect(cheapResumeLadderEffort('claude-code', { model: 'opus', effort: 'max' })).toBe('low');
+		} finally {
+			resetEffortRejections();
+		}
 	});
 });
 
@@ -219,7 +393,7 @@ describe('a stored tier target', () => {
 		});
 	});
 
-	it('reads a Run on target through the Run on parser, dropping unknown keys', () => {
+	it('reads a model source through the Run on parser, dropping unknown keys', () => {
 		expect(parseTierTarget({ type: 'provider', extra: 1 })).toEqual({
 			ok: true,
 			target: { type: 'provider' },
@@ -355,7 +529,7 @@ describe('resolveTierTarget', () => {
 		);
 	});
 
-	it('refuses a source on a harness with no Run on recipe', () => {
+	it('refuses a source on a harness with no model source recipe', () => {
 		const resolved = resolveTierTarget(
 			{ toolType: 'factory-droid', tierTargets: { low: LOCAL } },
 			'low'
@@ -388,11 +562,72 @@ describe('resolveTierTarget', () => {
 				'claude-code': { high: { type: 'provider-model', model: 'opus' } },
 			})
 		).toMatchObject({ kind: 'resolved', source: 'harness-default' });
-		// A stored Run on target that is malformed counts: its launch is refused,
+		// A stored model source that is malformed counts: its launch is refused,
 		// and it never runs on the provider.
 		expect(
 			resolveTierTarget({ toolType: 'claude-code', runOn: { type: 'source' } }, 'high')
 		).toMatchObject({ code: 'tier-agent-runs-on-source' });
+	});
+
+	it("does not apply the built-in table over a model outside the harness's tier families", () => {
+		// An access-program model is not a stock tier: swapping it for Sol drops
+		// the program, which is how a Daybreak Blue Auto Run got refused.
+		const agent = { toolType: 'codex' as const, customModel: 'gpt-daybreak-blue-latest' };
+		for (const tier of TIER_LEVELS) {
+			const resolved = resolveTierTarget(agent, tier);
+			expect(resolved).toMatchObject({
+				kind: 'refused',
+				code: 'tier-agent-model-pinned',
+				blocksLaunch: false,
+			});
+			expect(resolved.kind === 'refused' && resolved.message).toContain('gpt-daybreak-blue-latest');
+			expect(resolved.kind === 'refused' && resolved.message).toContain('Luna, Sol or Astra');
+		}
+		// A layer the user wrote still applies.
+		expect(
+			resolveTierTarget(agent, 'low', {
+				codex: { low: { type: 'provider-model', model: 'gpt-6-luna' } },
+			})
+		).toMatchObject({ kind: 'resolved', source: 'harness-default' });
+		expect(
+			resolveTierTarget(
+				{ ...agent, tierTargets: { high: { type: 'provider-model', model: 'gpt-6-astra' } } },
+				'high'
+			)
+		).toMatchObject({ kind: 'resolved', source: 'agent' });
+	});
+
+	it('applies the built-in table over a model in one of its families, Auto, or none', () => {
+		for (const customModel of [
+			'gpt-6.1-sol',
+			'gpt-5.6-luna',
+			'opus',
+			'claude-sonnet-4-5-20250929',
+			'auto',
+			'',
+			undefined,
+		]) {
+			const toolType = customModel && /opus|sonnet/.test(customModel) ? 'claude-code' : 'codex';
+			expect(resolveTierTarget({ toolType, customModel }, 'low')).toMatchObject({
+				kind: 'resolved',
+				source: 'built-in',
+			});
+		}
+	});
+});
+
+describe('isModelOutsideTierFamilies', () => {
+	it('is true only for a model no built-in tier or family names', () => {
+		expect(isModelOutsideTierFamilies('codex', 'gpt-daybreak-blue-latest')).toBe(true);
+		expect(isModelOutsideTierFamilies('claude-code', 'my-fine-tune')).toBe(true);
+		expect(isModelOutsideTierFamilies('codex', 'gpt-6-astra')).toBe(false);
+		expect(isModelOutsideTierFamilies('claude-code', 'claude-3-5-haiku-latest')).toBe(false);
+		expect(isModelOutsideTierFamilies('factory-droid', 'claude-opus-4-5-20251101')).toBe(false);
+	});
+
+	it('is false where there is no table to replace the model with', () => {
+		expect(isModelOutsideTierFamilies('opencode', 'anything')).toBe(false);
+		expect(isModelOutsideTierFamilies('codex', '  ')).toBe(false);
 	});
 });
 
@@ -476,6 +711,8 @@ describe('tierPillLabel', () => {
 		).toBeUndefined();
 		// Only the built-in table maps it, and the agent runs on a source.
 		expect(tierPillLabel('claude-code', 'high', 'sonnet', { runOn: ON_OLLAMA })).toBeUndefined();
+		// Only the built-in table maps it, and the agent runs a model outside its families.
+		expect(tierPillLabel('codex', 'medium', 'gpt-daybreak-blue-latest')).toBeUndefined();
 		// The provider, on a model nobody named.
 		expect(
 			tierPillLabel('claude-code', 'medium', undefined, {
@@ -495,6 +732,12 @@ describe('tierLaunchKey', () => {
 		);
 	});
 
+	it('does not split a document at a built-in tier the agent model is outside of', () => {
+		expect(tierLaunchKey('codex', 'medium', 'gpt-daybreak-blue-latest')).toBe(
+			tierLaunchKey('codex', undefined, 'gpt-daybreak-blue-latest')
+		);
+	});
+
 	it('differs when two tiers share a model name on different sources', () => {
 		const routing = {
 			tierTargets: { low: LOCAL, medium: { ...LOCAL, endpointId: 'ep-other' } },
@@ -510,6 +753,102 @@ describe('tierLaunchKey', () => {
 		expect(tierLaunchKey('claude-code', 'low', 'sonnet', refused)).not.toBe(
 			tierLaunchKey('claude-code', undefined, 'sonnet', refused)
 		);
+	});
+});
+
+describe('Grok cheap turns require advertised wire-value evidence', () => {
+	it.each([
+		{ name: 'absent', menu: undefined, floor: undefined },
+		{ name: 'empty', menu: [], floor: undefined },
+		{ name: 'legacy without minimal', menu: ['low', 'medium', 'high'], floor: undefined },
+		{ name: 'selector IDs only', menu: ['fast-choice', 'deep-choice'], floor: undefined },
+		{ name: 'none only', menu: ['none'], floor: undefined },
+		{ name: 'ordered', menu: ['minimal', 'medium', 'max'], floor: 'minimal' },
+		{ name: 'reordered', menu: ['max', 'minimal', 'medium'], floor: 'minimal' },
+		{
+			name: 'extended',
+			menu: ['none', 'ultra', 'max', 'high', 'medium', 'low', 'minimal'],
+			floor: 'minimal',
+		},
+	])('uses only the exact floor with a $name menu', ({ menu, floor }) => {
+		expect(cheapTurnSettings('grok', menu)).toEqual({ model: undefined, effort: floor });
+		const current = { model: 'synthetic-grok-model', effort: 'high' };
+		expect(cheapResumeTurnSettings('grok', current, menu)).toEqual({
+			model: 'synthetic-grok-model',
+			effort: floor ?? 'high',
+		});
+		expect(current).toEqual({ model: 'synthetic-grok-model', effort: 'high' });
+	});
+
+	it('keeps unspecified resume settings unspecified when the floor is unavailable', () => {
+		expect(cheapResumeTurnSettings('grok')).toEqual({ model: undefined, effort: undefined });
+		expect(cheapResumeTurnSettings('grok', {}, ['low', 'max'])).toEqual({
+			model: undefined,
+			effort: undefined,
+		});
+	});
+
+	describe('remembered floor refusal', () => {
+		afterEach(() => {
+			resetEffortRejections();
+		});
+
+		it('withholds a refused floor despite a new advertised menu, preserving explicit values', () => {
+			const menu = ['minimal', 'medium', 'max'];
+			expect(cheapTurnSettings('grok', menu).effort).toBe('minimal');
+			noteEffortRejection('grok', {
+				value: 'MINIMAL',
+				model: 'synthetic-grok-model',
+				supported: ['medium', 'max'],
+			});
+			expect(cheapTurnSettings('grok', menu)).toEqual({
+				model: undefined,
+				effort: undefined,
+			});
+			// A hint cannot rewrite the configured effort, including the refused value.
+			for (const effort of ['high', 'MINIMAL']) {
+				expect(
+					cheapResumeTurnSettings('grok', { model: 'another-grok-model', effort }, menu)
+				).toEqual({ model: 'another-grok-model', effort });
+			}
+			expect(resolveEffortLevel('grok', 'medium', menu)).toBe('medium');
+			expect(cheapTurnSettings('codex', menu)).toEqual({ model: 'gpt-6-luna', effort: 'low' });
+		});
+	});
+});
+
+describe('optional effort menus leave ordinary cheap turns unchanged', () => {
+	it.each([
+		{ provider: 'claude-code', model: 'haiku', effort: 'low' },
+		// acappella's built-in Codex tier table names the cheap model; a resumed
+		// Codex thread keeps its own model.
+		{ provider: 'codex', model: 'gpt-6-luna', effort: 'low', resumeModel: 'configured-model' },
+		{ provider: 'factory-droid', model: 'claude-haiku-4-5-20251001', effort: 'low' },
+		{ provider: 'opencode', model: undefined, effort: undefined },
+	] as const)(
+		'preserves $provider defaults with unrelated menus',
+		({ provider, model, effort, ...row }) => {
+			const resumeModel = 'resumeModel' in row ? row.resumeModel : undefined;
+			for (const menu of [[], ['none', 'minimal', 'max']]) {
+				expect(cheapTurnSettings(provider, menu)).toEqual({ model, effort });
+				expect(
+					cheapResumeTurnSettings(
+						provider,
+						{ model: 'configured-model', effort: 'configured-effort' },
+						menu
+					)
+				).toEqual({
+					model: resumeModel ?? model ?? 'configured-model',
+					effort: effort ?? 'configured-effort',
+				});
+			}
+		}
+	);
+
+	it('preserves the larger resumed context window even when an empty menu is passed', () => {
+		expect(
+			cheapResumeTurnSettings('claude-code', { model: 'opus[1m]', effort: 'max' }, [])
+		).toEqual({ model: 'opus[1m]', effort: 'low' });
 	});
 });
 
@@ -581,5 +920,125 @@ describe('isLadderEffortValue', () => {
 	it('is false for a provider with no ladder, or one it has never heard of', () => {
 		expect(isLadderEffortValue('opencode', 'low')).toBe(false);
 		expect(isLadderEffortValue('not-a-provider', 'low')).toBe(false);
+	});
+});
+
+describe('Antigravity tiers and effort', () => {
+	it('maps tiers to the Gemini 4 model Google positions for that use, by base name', () => {
+		// Hydrogen: fast everyday execution. Neon: depth and efficiency. Carbon:
+		// the hardest long-horizon work. Base names, so effort stays its own axis.
+		expect(resolveTierModel('antigravity', 'low')).toBe('gemini-4-hydrogen');
+		expect(resolveTierModel('antigravity', 'medium')).toBe('gemini-4-neon');
+		expect(resolveTierModel('antigravity', 'high')).toBe('gemini-4-carbon');
+		expect(supportsTierSelection('antigravity')).toBe(true);
+	});
+
+	// Captured agy 1.5.16 `agy models` on an account without Neon or Carbon; agy
+	// refused both as "not recognized as a known model".
+	const offered = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'claude-sonnet-4-6', 'gpt-oss-120b'];
+
+	it('withholds a tier model the account does not offer', () => {
+		expect(resolveTierModel('antigravity', 'low', offered)).toBe('gemini-4-hydrogen');
+		expect(resolveTierModel('antigravity', 'medium', offered)).toBeUndefined();
+		expect(unofferedTierModel('antigravity', 'high', offered)).toBe('gemini-4-carbon');
+		// Suffixed ids in the catalogue still count as the base model.
+		expect(resolveTierModel('antigravity', 'medium', ['gemini-4-neon-high'])).toBe('gemini-4-neon');
+	});
+
+	it('treats a missing catalogue, or a provider whose list is not exact, as no evidence', () => {
+		expect(resolveTierModel('antigravity', 'high', [])).toBe('gemini-4-carbon');
+		expect(resolveTierModel('antigravity', 'high', undefined)).toBe('gemini-4-carbon');
+		// Claude's discovered list holds aliases, not the pinned dated ids.
+		expect(resolveTierModel('claude-code', 'high', ['opus', 'sonnet'])).toBe(
+			resolveTierModel('claude-code', 'high')
+		);
+		expect(tierNeedsOfferedModels('antigravity', 'high')).toBe(true);
+		expect(tierNeedsOfferedModels('antigravity', 'default')).toBe(false);
+		expect(tierNeedsOfferedModels('claude-code', 'high')).toBe(false);
+	});
+
+	it('refuses the built-in layer without blocking the launch when the account lacks its model', () => {
+		expect(resolveTierTarget({ toolType: 'antigravity', offeredModels: offered }, 'high')).toEqual({
+			kind: 'refused',
+			code: 'tier-model-not-offered',
+			message: `tier="high" maps to gemini-4-carbon, which this account does not offer; using the agent's configured model.`,
+			blocksLaunch: false,
+		});
+		expect(resolveTierTarget({ toolType: 'antigravity', offeredModels: offered }, 'low')).toEqual({
+			kind: 'resolved',
+			target: { type: 'provider-model', model: 'gemini-4-hydrogen' },
+			source: 'built-in',
+		});
+		// No catalogue is no evidence: the table stands.
+		expect(resolveTierTarget({ toolType: 'antigravity' }, 'high')).toMatchObject({
+			kind: 'resolved',
+			source: 'built-in',
+		});
+	});
+
+	it('maps effort levels to rungs every tier model accepts', () => {
+		// Carbon stops at high, so the ladder does too; xhigh is Neon/Hydrogen only.
+		expect(resolveEffortLevel('antigravity', 'low')).toBe('low');
+		expect(resolveEffortLevel('antigravity', 'medium')).toBe('medium');
+		expect(resolveEffortLevel('antigravity', 'high')).toBe('high');
+		expect(supportsEffortSelection('antigravity')).toBe(true);
+	});
+
+	it('runs cheap turns on Hydrogen at low effort', () => {
+		expect(cheapTurnSettings('antigravity')).toEqual({ model: 'gemini-4-hydrogen', effort: 'low' });
+	});
+
+	it('keeps a ladder value available after another model refused it', () => {
+		// gpt-oss-120b accepts only medium. Its refusal of high must not withdraw
+		// high from the Gemini models that accept it.
+		noteEffortRejection('antigravity', {
+			value: 'high',
+			model: 'gpt-oss-120b',
+			supported: ['medium'],
+		});
+		expect(resolveEffortLevel('antigravity', 'high', undefined, 'gemini-4-neon')).toBe('high');
+		resetEffortRejections();
+	});
+
+	it('withdraws a level only for the model that refused it, suffixed or not', () => {
+		noteEffortRejection('antigravity', {
+			value: 'high',
+			model: 'gpt-oss-120b',
+			supported: ['medium'],
+		});
+		expect(resolveEffortLevel('antigravity', 'high', undefined, 'gpt-oss-120b')).toBeUndefined();
+		expect(
+			resolveEffortLevel('antigravity', 'high', undefined, 'gpt-oss-120b-medium')
+		).toBeUndefined();
+		expect(rejectedEffortForLevel('antigravity', 'high', 'gpt-oss-120b')?.supported).toEqual([
+			'medium',
+		]);
+		expect(rejectedEffortForLevel('antigravity', 'high', 'gemini-4-neon')).toBeUndefined();
+		resetEffortRejections();
+	});
+});
+
+describe('helperTurnChatModel', () => {
+	const own = { agentType: 'codex', effectiveAgentType: 'codex', utilityModelId: null };
+
+	it("inherits the chat model on the agent's own provider", () => {
+		expect(helperTurnChatModel({ ...own, chatModel: ' gpt-5.5 ' })).toBe('gpt-5.5');
+	});
+
+	it('inherits nothing when the agent has no chat model', () => {
+		expect(helperTurnChatModel({ ...own, chatModel: undefined })).toBeUndefined();
+		expect(helperTurnChatModel({ ...own, chatModel: '   ' })).toBeUndefined();
+	});
+
+	it('never hands the chat model to a utility agent of another provider', () => {
+		expect(
+			helperTurnChatModel({ ...own, effectiveAgentType: 'claude-code', chatModel: 'gpt-5.5' })
+		).toBeUndefined();
+	});
+
+	it('never overrides a utility model the user chose', () => {
+		expect(
+			helperTurnChatModel({ ...own, utilityModelId: 'gpt-5-mini', chatModel: 'gpt-5.5' })
+		).toBe(undefined);
 	});
 });

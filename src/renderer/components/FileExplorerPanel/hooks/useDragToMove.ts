@@ -16,6 +16,7 @@ import {
 	findNodeAtPath,
 	computeAutoRenameName,
 } from '../utils/pathHelpers';
+import { resolveFileTreeRoot } from '../../../../shared/fileTreeRoot';
 
 interface UseDragToMoveArgs {
 	session: Session;
@@ -83,6 +84,9 @@ export function useDragToMove({
 	onShowFlash,
 	setSelectedPaths,
 }: UseDragToMoveArgs): UseDragToMoveResult {
+	// Tree paths are relative to the directory the Files panel shows, which
+	// may be an additional directory rather than the working directory.
+	const treeRoot = resolveFileTreeRoot(session);
 	const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
 	const [isExternalDrag, setIsExternalDrag] = useState(false);
 	const [internalDragActive, setInternalDragActive] = useState(false);
@@ -204,8 +208,8 @@ export function useDragToMove({
 			if (osPaths.length === 0) return;
 
 			const destFolderAbsolute = destFolderRelative
-				? `${session.fullPath}/${destFolderRelative}`
-				: session.fullPath;
+				? `${treeRoot}/${destFolderRelative}`
+				: treeRoot;
 			const destChildren = destFolderRelative
 				? (findNodeAtPath(session.fileTree, destFolderRelative)?.children ?? [])
 				: (session.fileTree ?? []);
@@ -268,7 +272,7 @@ export function useDragToMove({
 				operation: 'copy',
 			});
 		},
-		[session.fullPath, session.fileTree, performMoves]
+		[treeRoot, session.fileTree, performMoves]
 	);
 
 	const handleFolderDrop = useCallback(
@@ -314,8 +318,8 @@ export function useDragToMove({
 			// destFolderRelative is '' for the tree root; join without a trailing
 			// slash so root paths stay `${fullPath}/${name}` rather than `//`.
 			const destFolderAbsolute = destFolderRelative
-				? `${session.fullPath}/${destFolderRelative}`
-				: session.fullPath;
+				? `${treeRoot}/${destFolderRelative}`
+				: treeRoot;
 			const destFolderNode = findNodeAtPath(session.fileTree, destFolderRelative);
 			const existingNames = new Set(destFolderNode?.children?.map((c: FileNode) => c.name) ?? []);
 			const noConflict: PendingMove[] = [];
@@ -326,7 +330,7 @@ export function useDragToMove({
 				if (parentDirOf(sourceRelative) === destFolderRelative) continue;
 
 				const sourceName = basenameOf(sourceRelative);
-				const sourceAbsolute = `${session.fullPath}/${sourceRelative}`;
+				const sourceAbsolute = `${treeRoot}/${sourceRelative}`;
 				// At root (destFolderRelative === '') the relative path is just the
 				// name; otherwise nest it under the folder. A leading slash here would
 				// make findNodeAtPath miss existing root files and skip conflict checks.
@@ -381,7 +385,7 @@ export function useDragToMove({
 				operation: 'move',
 			});
 		},
-		[session.fullPath, session.fileTree, performMoves, sshRemoteId, handleExternalImport]
+		[treeRoot, session.fileTree, performMoves, sshRemoteId, handleExternalImport]
 	);
 
 	const handleFolderDragOver = useCallback(

@@ -1,8 +1,8 @@
 /**
  * SendToAgentModal - Modal for sending session context to another Maestro session
  *
- * Allows users to transfer context from the current session/tab to a different
- * Maestro session. The context can be groomed to remove agent-specific artifacts
+ * Allows users to transfer context from the current session/tab into a new tab of
+ * any Maestro session, including the source agent itself. The context can be groomed to remove agent-specific artifacts
  * before transfer.
  *
  * Features:
@@ -16,30 +16,31 @@
  */
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Search, ArrowRight, X, Loader2, Circle, Hammer } from 'lucide-react';
-import { GhostIconButton } from './ui/GhostIconButton';
+import { ArrowRight, Circle, Hammer } from 'lucide-react';
+import { Modal } from './ui/Modal';
+import { FilterInput } from './ui/FilterInput';
 import { Spinner } from './ui/Spinner';
+import { MiniBadge } from './ui/MiniBadge';
+import { ContextTransferFooter } from './shared/ContextTransferFooter';
 import type { Theme, Session, ToolType } from '../types';
 import type { MergeResult } from '../types/contextMerge';
 import { fuzzyMatchWithScore } from '../utils/search';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
-import { useResizableModal } from '../hooks/ui/useResizableModal';
+import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { formatTokensCompact } from '../utils/formatters';
 import { estimateTokensFromLogs } from '../../shared/formatters';
 import { getAgentIcon } from '../constants/agentIcons';
 import { ScreenReaderAnnouncement, useAnnouncement } from './Wizard/ScreenReaderAnnouncement';
 import { getTabDisplayName } from '../utils/tabHelpers';
 import { logger } from '../utils/logger';
-import { ResizeHandles } from './ui/ResizeHandles';
 import { ShortcutHint } from './ui/ShortcutHint';
 import { useSettingsStore } from '../stores/settingsStore';
 import { eventMatchesShortcutKeys } from '../utils/shortcutMatch';
+import { isImeComposing } from '../utils/ime';
 
 /**
  * Session availability status for display in the selection list
  */
-export type SessionStatus = 'idle' | 'busy' | 'current';
+export type SessionStatus = 'idle' | 'busy';
 
 /**
  * Session option for display in the selection list
@@ -50,6 +51,8 @@ export interface SessionOption {
 	toolType: ToolType;
 	status: SessionStatus;
 	projectRoot: string;
+	/** The agent the context comes from; sending to it opens a new tab there */
+	isSource: boolean;
 }
 
 /**
@@ -76,7 +79,7 @@ export interface SendToAgentModalProps {
 	sourceSession: Session;
 	/** The specific tab ID within the source session */
 	sourceTabId: string;
-	/** All sessions available as targets (will exclude source session) */
+	/** All sessions available as targets (the source session included) */
 	allSessions: Session[];
 	/** Callback when modal is closed */
 	onClose: () => void;
@@ -93,8 +96,6 @@ function getStatusLabel(status: SessionStatus): string {
 			return 'Idle';
 		case 'busy':
 			return 'Busy';
-		case 'current':
-			return 'Source';
 		default:
 			return '';
 	}
@@ -109,8 +110,6 @@ function getStatusColor(status: SessionStatus, theme: Theme): string {
 			return theme.colors.success;
 		case 'busy':
 			return theme.colors.warning;
-		case 'current':
-			return theme.colors.textDim;
 		default:
 			return theme.colors.textDim;
 	}
@@ -122,8 +121,6 @@ function getStatusColor(status: SessionStatus, theme: Theme): string {
 function getSessionDisplayName(session: Session): string {
 	return session.name || session.projectRoot.split('/').pop() || 'Unnamed Session';
 }
-
-const estimateTokens = estimateTokensFromLogs;
 
 /**
  * SendToAgentModal Component
@@ -143,9 +140,6 @@ export function SendToAgentModal({
 	// Selected target session
 	const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
 
-	// Keyboard navigation index
-	const [selectedIndex, setSelectedIndex] = useState(0);
-
 	// Send options
 	const [groomContext, setGroomContext] = useState(true);
 
@@ -161,44 +155,7 @@ export function SendToAgentModal({
 
 	// Refs
 	const inputRef = useRef<HTMLInputElement>(null);
-	const onCloseRef = useRef(onClose);
 	const selectedItemRef = useRef<HTMLButtonElement>(null);
-
-	// Keep onClose ref up to date
-	useEffect(() => {
-		onCloseRef.current = onClose;
-	});
-
-	const handleSearchQueryChange = useCallback((value: string) => {
-		setSearchQuery(value);
-		setSelectedIndex(0);
-	}, []);
-
-	// Register layer on mount
-	useModalLayer(
-		MODAL_PRIORITIES.SEND_TO_AGENT,
-		'Send Context to Agent',
-		() => onCloseRef.current(),
-		{ enabled: isOpen }
-	);
-
-	// Focus input on mount
-	useEffect(() => {
-		if (isOpen) {
-			const timer = setTimeout(() => inputRef.current?.focus(), 50);
-			return () => clearTimeout(timer);
-		}
-	}, [isOpen]);
-
-	// Reset state when modal opens
-	useEffect(() => {
-		if (isOpen) {
-			setSearchQuery('');
-			setSelectedSessionId(null);
-			setSelectedIndex(0);
-			setIsSending(false);
-		}
-	}, [isOpen]);
 
 	// Get source tab info
 	const sourceTab = useMemo(() => {
@@ -207,38 +164,23 @@ export function SendToAgentModal({
 
 	const sourceTokens = useMemo(() => {
 		if (!sourceTab) return 0;
-		return estimateTokens(sourceTab.logs);
+		return estimateTokensFromLogs(sourceTab.logs);
 	}, [sourceTab]);
 
-	// Build list of sessions with status (excluding the source session and terminal-only sessions)
+	// Build list of sessions with status (excluding terminal-only sessions). The
+	// source agent stays in the list: sending to it opens the context in a new tab
+	// of the same agent, which is the only target an agent with no duplicate has.
 	const sessionOptions = useMemo((): SessionOption[] => {
 		return allSessions
-			.filter((session) => {
-				// Exclude the source session
-				if (session.id === sourceSession.id) return false;
-				// Exclude terminal-only sessions
-				if (session.toolType === 'terminal') return false;
-				return true;
-			})
-			.map((session) => {
-				let status: SessionStatus;
-
-				if (session.id === sourceSession.id) {
-					status = 'current';
-				} else if (session.state === 'busy') {
-					status = 'busy';
-				} else {
-					status = 'idle';
-				}
-
-				return {
-					id: session.id,
-					name: getSessionDisplayName(session),
-					toolType: session.toolType,
-					status,
-					projectRoot: session.projectRoot,
-				};
-			});
+			.filter((session) => session.toolType !== 'terminal')
+			.map((session) => ({
+				id: session.id,
+				name: getSessionDisplayName(session),
+				toolType: session.toolType,
+				status: session.state === 'busy' ? 'busy' : 'idle',
+				projectRoot: session.projectRoot,
+				isSource: session.id === sourceSession.id,
+			}));
 	}, [allSessions, sourceSession.id]);
 
 	// Filter sessions based on search query
@@ -260,6 +202,48 @@ export function SendToAgentModal({
 			.sort((a, b) => b.score - a.score)
 			.map((r) => r.session);
 	}, [sessionOptions, searchQuery]);
+
+	// Handle session selection
+	const handleSelectSession = useCallback(
+		(sessionId: string) => {
+			if (sessionOptions.some((s) => s.id === sessionId)) {
+				setSelectedSessionId(sessionId);
+			}
+		},
+		[sessionOptions]
+	);
+
+	// List navigation hook
+	const {
+		selectedIndex,
+		setSelectedIndex,
+		handleKeyDown: listKeyDown,
+	} = useListNavigation({
+		listLength: filteredSessions.length,
+		onSelect: (index) => {
+			const session = filteredSessions[index];
+			if (session) handleSelectSession(session.id);
+		},
+		enableNumberHotkeys: false,
+	});
+
+	const handleSearchQueryChange = useCallback(
+		(value: string) => {
+			setSearchQuery(value);
+			setSelectedIndex(0);
+		},
+		[setSelectedIndex]
+	);
+
+	// Reset state when modal opens
+	useEffect(() => {
+		if (isOpen) {
+			setSearchQuery('');
+			setSelectedSessionId(null);
+			setSelectedIndex(0);
+			setIsSending(false);
+		}
+	}, [isOpen, setSelectedIndex]);
 
 	// Scroll selected item into view
 	useEffect(() => {
@@ -299,17 +283,6 @@ export function SendToAgentModal({
 		}
 	}, [isSending, announce]);
 
-	// Handle session selection
-	const handleSelectSession = useCallback(
-		(sessionId: string) => {
-			const session = sessionOptions.find((s) => s.id === sessionId);
-			if (session && session.status !== 'current') {
-				setSelectedSessionId(sessionId);
-			}
-		},
-		[sessionOptions]
-	);
-
 	// Handle send action. `forceSend` spawns into a busy target instead of queueing.
 	const sendTo = useCallback(
 		async (targetSessionId: string, forceSend: boolean) => {
@@ -338,35 +311,14 @@ export function SendToAgentModal({
 		if (selectedSessionId) void sendTo(selectedSessionId, true);
 	}, [selectedSessionId, sendTo]);
 
-	// Handle key down - list navigation (up/down only)
+	// Handle key down - list navigation + quick-select numbers + Enter/Force Send
 	const handleKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
-			if (e.key === 'ArrowDown') {
-				e.preventDefault();
-				setSelectedIndex((prev) => {
-					const nextIndex = prev + 1;
-					return nextIndex < filteredSessions.length ? nextIndex : prev;
-				});
-				return;
-			}
-
-			if (e.key === 'ArrowUp') {
-				e.preventDefault();
-				setSelectedIndex((prev) => {
-					const nextIndex = prev - 1;
-					return nextIndex >= 0 ? nextIndex : prev;
-				});
-				return;
-			}
-
 			// Number keys for quick selection (1-9)
 			if (e.key >= '1' && e.key <= '9') {
 				const index = parseInt(e.key, 10) - 1;
 				if (index < filteredSessions.length) {
-					const session = filteredSessions[index];
-					if (session.status !== 'current') {
-						handleSelectSession(session.id);
-					}
+					handleSelectSession(filteredSessions[index].id);
 				}
 				return;
 			}
@@ -374,15 +326,13 @@ export function SendToAgentModal({
 			// Space to select highlighted session
 			if (e.key === ' ' && !e.shiftKey && filteredSessions[selectedIndex]) {
 				e.preventDefault();
-				const session = filteredSessions[selectedIndex];
-				if (session.status !== 'current') {
-					handleSelectSession(session.id);
-				}
+				handleSelectSession(filteredSessions[selectedIndex].id);
 				return;
 			}
 
 			// Enter to confirm send
 			if (e.key === 'Enter') {
+				if (isImeComposing(e)) return;
 				e.preventDefault();
 				e.stopPropagation();
 				// Forced Parallel Send chord: force-send to the chosen (or highlighted) busy agent
@@ -396,13 +346,12 @@ export function SendToAgentModal({
 				if (selectedSessionId) {
 					handleSend();
 				} else if (filteredSessions[selectedIndex]) {
-					const session = filteredSessions[selectedIndex];
-					if (session.status !== 'current') {
-						handleSelectSession(session.id);
-					}
+					handleSelectSession(filteredSessions[selectedIndex].id);
 				}
 				return;
 			}
+
+			listKeyDown(e);
 		},
 		[
 			filteredSessions,
@@ -415,6 +364,7 @@ export function SendToAgentModal({
 			sessionOptions,
 			isSending,
 			sendTo,
+			listKeyDown,
 		]
 	);
 
@@ -433,73 +383,32 @@ export function SendToAgentModal({
 	const canSend = useMemo(() => {
 		if (isSending) return false;
 		if (!selectedSessionId) return false;
-		const session = sessionOptions.find((s) => s.id === selectedSessionId);
-		return session && session.status !== 'current';
+		return sessionOptions.some((s) => s.id === selectedSessionId);
 	}, [selectedSessionId, sessionOptions, isSending]);
 
 	const targetIsBusy = selectedSession?.status === 'busy';
-	const resizableModal = useResizableModal({
-		resizeKey: 'send-to-agent',
-		defaultSize: { width: 640, height: 720 },
-		minSize: { width: 480, height: 360 },
-		enabled: isOpen,
-	});
 
 	if (!isOpen) return null;
 
 	return (
-		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center p-8 z-[9999] animate-in"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="send-to-agent-title"
-			aria-describedby="send-to-agent-description"
-			tabIndex={-1}
-			onKeyDown={handleKeyDown}
+		<Modal
+			theme={theme}
+			title="Send Context to Agent"
+			headerIcon={
+				<ArrowRight className="w-5 h-5" style={{ color: theme.colors.accent }} aria-hidden="true" />
+			}
+			priority={MODAL_PRIORITIES.SEND_TO_AGENT}
+			onClose={onClose}
+			resizeKey="send-to-agent"
+			defaultSize={{ width: 640, height: 720 }}
+			minSize={{ width: 480, height: 360 }}
+			initialFocusRef={inputRef}
+			ariaDescribedBy="send-to-agent-description"
+			contentClassName="flex-1 overflow-hidden flex flex-col min-h-0 select-none"
 		>
-			{/* Screen reader announcements */}
-			<ScreenReaderAnnouncement {...announcementProps} />
-
-			<div
-				ref={resizableModal.modalRef}
-				className="relative rounded-xl shadow-2xl border outline-none flex flex-col animate-slide-up select-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key="send-to-agent"
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
-				{/* Header */}
-				<div
-					className="p-4 border-b flex items-center justify-between shrink-0"
-					style={{ borderColor: theme.colors.border }}
-				>
-					<div className="flex items-center gap-2">
-						<ArrowRight
-							className="w-5 h-5"
-							style={{ color: theme.colors.accent }}
-							aria-hidden="true"
-						/>
-						<h2
-							id="send-to-agent-title"
-							className="text-sm font-bold"
-							style={{ color: theme.colors.textMain }}
-						>
-							Send Context to Agent
-						</h2>
-					</div>
-					<GhostIconButton onClick={onClose} ariaLabel="Close dialog" color={theme.colors.textDim}>
-						<X className="w-4 h-4" aria-hidden="true" />
-					</GhostIconButton>
-				</div>
+			<div className="flex-1 overflow-hidden flex flex-col min-h-0" onKeyDown={handleKeyDown}>
+				{/* Screen reader announcements */}
+				<ScreenReaderAnnouncement {...announcementProps} />
 
 				{/* Description for screen readers */}
 				<p id="send-to-agent-description" className="sr-only">
@@ -507,94 +416,73 @@ export function SendToAgentModal({
 					or Space to select.
 				</p>
 
-				{/* Content Area */}
-				<div className="flex-1 overflow-hidden flex flex-col min-h-0">
-					{/* Search Input */}
-					<div className="p-4 pb-2">
-						<div className="relative">
-							<Search
-								className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4"
-								style={{ color: theme.colors.textDim }}
-								aria-hidden="true"
-							/>
-							<label htmlFor="search-sessions-input" className="sr-only">
-								Search sessions
-							</label>
-							<input
-								id="search-sessions-input"
-								ref={inputRef}
-								type="text"
-								placeholder="Search sessions..."
-								value={searchQuery}
-								onChange={(e) => handleSearchQueryChange(e.target.value)}
-								aria-controls="session-list"
-								className="w-full pl-9 pr-3 py-2 rounded-lg border text-sm outline-none"
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-							/>
+				{/* Search Input */}
+				<div className="p-4 pb-2">
+					<FilterInput
+						ref={inputRef}
+						theme={theme}
+						value={searchQuery}
+						onChange={handleSearchQueryChange}
+						placeholder="Search sessions..."
+						ariaLabel="Search sessions"
+						width="100%"
+					/>
+				</div>
+
+				{/* Session List */}
+				<div
+					id="session-list"
+					className="flex-1 overflow-y-auto px-4 pb-4"
+					role="listbox"
+					aria-label="Available sessions"
+				>
+					{filteredSessions.length === 0 ? (
+						<div
+							className="p-4 text-center text-sm"
+							style={{ color: theme.colors.textDim }}
+							role="status"
+						>
+							{searchQuery ? 'No matching sessions found' : 'No other sessions available'}
 						</div>
-					</div>
+					) : (
+						<div className="space-y-1" role="presentation">
+							{filteredSessions.map((session, index) => {
+								const isHighlighted = index === selectedIndex;
+								const isSelected = selectedSessionId === session.id;
 
-					{/* Session List */}
-					<div
-						id="session-list"
-						className="flex-1 overflow-y-auto px-4 pb-4"
-						role="listbox"
-						aria-label="Available sessions"
-					>
-						{filteredSessions.length === 0 ? (
-							<div
-								className="p-4 text-center text-sm"
-								style={{ color: theme.colors.textDim }}
-								role="status"
-							>
-								{searchQuery ? 'No matching sessions found' : 'No other sessions available'}
-							</div>
-						) : (
-							<div className="space-y-1" role="presentation">
-								{filteredSessions.map((session, index) => {
-									const isHighlighted = index === selectedIndex;
-									const isSelected = selectedSessionId === session.id;
-									const isDisabled = session.status === 'current';
-
-									return (
-										<button
-											key={session.id}
-											ref={isHighlighted ? selectedItemRef : undefined}
-											onClick={() => !isDisabled && handleSelectSession(session.id)}
-											disabled={isDisabled}
-											role="option"
-											aria-selected={isSelected}
-											aria-disabled={isDisabled}
-											aria-label={`${session.name}, ${getStatusLabel(session.status)}${index < 9 ? `, press ${index + 1} to select` : ''}`}
-											className={`w-full p-3 rounded-lg border text-left transition-all duration-150 disabled:cursor-not-allowed flex items-center gap-3 ${isSelected ? 'animate-highlight-pulse' : ''}`}
-											style={
-												{
-													backgroundColor: isSelected
+								return (
+									<button
+										key={session.id}
+										ref={isHighlighted ? selectedItemRef : undefined}
+										onClick={() => handleSelectSession(session.id)}
+										role="option"
+										aria-selected={isSelected}
+										aria-label={`${session.name}${session.isSource ? ', this agent, opens a new tab here' : ''}, ${getStatusLabel(session.status)}${index < 9 ? `, press ${index + 1} to select` : ''}`}
+										className={`w-full p-3 rounded-lg border text-left transition-all duration-150 flex items-center gap-3 ${isSelected ? 'animate-highlight-pulse' : ''}`}
+										style={
+											{
+												backgroundColor: isSelected
+													? theme.colors.accent
+													: isHighlighted
+														? `${theme.colors.accent}20`
+														: theme.colors.bgMain,
+												borderColor: isSelected
+													? theme.colors.accent
+													: isHighlighted
 														? theme.colors.accent
-														: isHighlighted && !isDisabled
-															? `${theme.colors.accent}20`
-															: theme.colors.bgMain,
-													borderColor: isSelected
-														? theme.colors.accent
-														: isHighlighted && !isDisabled
-															? theme.colors.accent
-															: theme.colors.border,
-													opacity: isDisabled ? 0.5 : 1,
-												} as React.CSSProperties
-											}
-										>
-											{/* Agent Icon */}
-											<div className="text-xl shrink-0" aria-hidden="true">
-												{getAgentIcon(session.toolType)}
-											</div>
+														: theme.colors.border,
+											} as React.CSSProperties
+										}
+									>
+										{/* Agent Icon */}
+										<div className="text-xl shrink-0" aria-hidden="true">
+											{getAgentIcon(session.toolType)}
+										</div>
 
-											{/* Session Info */}
-											<div className="flex-1 min-w-0">
-												{/* Session Name */}
+										{/* Session Info */}
+										<div className="flex-1 min-w-0">
+											{/* Session Name */}
+											<div className="flex items-center gap-1.5 min-w-0">
 												<div
 													className="text-sm font-medium truncate"
 													style={{
@@ -605,190 +493,127 @@ export function SendToAgentModal({
 												>
 													{session.name}
 												</div>
-
-												{/* Project Path */}
-												<div
-													className="text-xs truncate"
-													style={{
-														color: isSelected
-															? theme.colors.accentForeground
-															: theme.colors.textDim,
-														opacity: isSelected ? 0.8 : 1,
-													}}
-												>
-													{session.projectRoot}
-												</div>
+												{session.isSource && (
+													<MiniBadge
+														label="This agent"
+														title="Opens the context in a new tab of this agent"
+														theme={theme}
+														color={isSelected ? theme.colors.accentForeground : undefined}
+													/>
+												)}
 											</div>
 
-											{/* Status Badge */}
+											{/* Project Path */}
 											<div
-												className="text-xs flex items-center gap-1 shrink-0"
+												className="text-xs truncate"
 												style={{
-													color: isSelected
-														? theme.colors.accentForeground
-														: getStatusColor(session.status, theme),
+													color: isSelected ? theme.colors.accentForeground : theme.colors.textDim,
+													opacity: isSelected ? 0.8 : 1,
+												}}
+											>
+												{session.projectRoot}
+											</div>
+										</div>
+
+										{/* Status Badge */}
+										<div
+											className="text-xs flex items-center gap-1 shrink-0"
+											style={{
+												color: isSelected
+													? theme.colors.accentForeground
+													: getStatusColor(session.status, theme),
+											}}
+											aria-hidden="true"
+										>
+											{session.status === 'idle' && <Circle className="w-2 h-2 fill-current" />}
+											{session.status === 'busy' && <Spinner size={12} />}
+											{getStatusLabel(session.status)}
+										</div>
+
+										{/* Quick Select Number */}
+										{index < 9 && (
+											<div
+												className="text-2xs opacity-50 shrink-0"
+												style={{
+													color: isSelected ? theme.colors.accentForeground : theme.colors.textDim,
 												}}
 												aria-hidden="true"
 											>
-												{session.status === 'idle' && <Circle className="w-2 h-2 fill-current" />}
-												{session.status === 'busy' && <Spinner size={12} />}
-												{getStatusLabel(session.status)}
+												{index + 1}
 											</div>
-
-											{/* Quick Select Number */}
-											{index < 9 && !isDisabled && (
-												<div
-													className="text-2xs opacity-50 shrink-0"
-													style={{
-														color: isSelected
-															? theme.colors.accentForeground
-															: theme.colors.textDim,
-													}}
-													aria-hidden="true"
-												>
-													{index + 1}
-												</div>
-											)}
-										</button>
-									);
-								})}
-							</div>
-						)}
-					</div>
-				</div>
-
-				{/* Transfer Preview & Options */}
-				<div
-					className="p-4 border-t space-y-3"
-					style={{ borderColor: theme.colors.border }}
-					role="region"
-					aria-label="Transfer preview and options"
-				>
-					{/* Token Preview */}
-					<div
-						className="p-3 rounded-lg text-xs space-y-1"
-						style={{ backgroundColor: theme.colors.bgMain }}
-						role="status"
-						aria-live="polite"
-						aria-label="Token estimate"
-					>
-						<div className="flex justify-between">
-							<span style={{ color: theme.colors.textDim }}>
-								Source: {sourceTab ? getTabDisplayName(sourceTab) : 'Unknown'}
-							</span>
-							<span style={{ color: theme.colors.textMain }}>
-								~{formatTokensCompact(sourceTokens)} tokens
-							</span>
+										)}
+									</button>
+								);
+							})}
 						</div>
-
-						{selectedSession && (
-							<div className="flex justify-between">
-								<span style={{ color: theme.colors.textDim }}>Target: {selectedSession.name}</span>
-								<span className="flex items-center gap-1" style={{ color: theme.colors.textMain }}>
-									<ArrowRight className="w-3 h-3" aria-hidden="true" />
-									{getAgentIcon(selectedSession.toolType)}
-								</span>
-							</div>
-						)}
-
-						{targetIsBusy && (
-							<div style={{ color: theme.colors.warning }}>
-								{forcedParallelEnabled
-									? 'Agent is busy. Queue to run after its current turn, or Force Send to run in parallel now.'
-									: 'Agent is busy. The context runs when its current turn finishes. Turn on Forced Parallel Execution in Settings to send now.'}
-							</div>
-						)}
-
-						{groomContext && (
-							<div className="flex justify-between">
-								<span style={{ color: theme.colors.success }}>After cleaning:</span>
-								<span style={{ color: theme.colors.success }}>
-									~{formatTokensCompact(estimatedGroomedTokens)} tokens (estimated)
-								</span>
-							</div>
-						)}
-					</div>
-
-					{/* Options */}
-					<fieldset className="space-y-2">
-						<legend className="sr-only">Transfer options</legend>
-						<label
-							className="flex items-center gap-2 cursor-pointer"
-							style={{ color: theme.colors.textMain }}
-						>
-							<input
-								type="checkbox"
-								checked={groomContext}
-								onChange={(e) => setGroomContext(e.target.checked)}
-								className="rounded"
-								aria-describedby="groom-context-send-desc"
-							/>
-							<span className="text-xs" id="groom-context-send-desc">
-								Clean context (remove duplicates, reduce size)
-							</span>
-						</label>
-					</fieldset>
-				</div>
-
-				{/* Footer */}
-				<div
-					className="p-4 border-t flex justify-end gap-2"
-					style={{ borderColor: theme.colors.border }}
-				>
-					<button
-						type="button"
-						onClick={onClose}
-						className="px-4 py-2 rounded text-sm border hover:bg-white/5 transition-colors"
-						style={{
-							borderColor: theme.colors.border,
-							color: theme.colors.textMain,
-						}}
-					>
-						Cancel
-					</button>
-					{targetIsBusy && forcedParallelEnabled && (
-						<button
-							type="button"
-							onClick={handleForceSend}
-							disabled={!canSend}
-							title="Send now, running in parallel with the agent's current turn"
-							className="px-4 py-2 rounded text-sm font-medium border transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 hover:bg-white/5"
-							style={{
-								borderColor: theme.colors.warning,
-								color: theme.colors.warning,
-							}}
-						>
-							<Hammer className="w-4 h-4" aria-hidden="true" />
-							Force Send to Agent
-							{forceSendKeys && <ShortcutHint theme={theme} keys={forceSendKeys} />}
-						</button>
 					)}
-					<button
-						type="button"
-						onClick={handleSend}
-						disabled={!canSend}
-						aria-busy={isSending}
-						className="px-4 py-2 rounded text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
-						style={{
-							backgroundColor: theme.colors.accent,
-							color: theme.colors.accentForeground,
-						}}
-					>
-						{isSending ? (
-							<>
-								<Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-								Sending...
-							</>
-						) : (
-							<>
-								<ArrowRight className="w-4 h-4" aria-hidden="true" />
-								{targetIsBusy ? 'Queue for Agent' : 'Send to Session'}
-							</>
-						)}
-					</button>
 				</div>
+
+				<ContextTransferFooter
+					theme={theme}
+					regionLabel="Transfer preview and options"
+					optionsLegend="Transfer options"
+					sourceLabel={sourceTab ? getTabDisplayName(sourceTab) : 'Unknown'}
+					sourceTokens={sourceTokens}
+					targetPreview={
+						<>
+							{selectedSession && (
+								<div className="flex justify-between">
+									<span style={{ color: theme.colors.textDim }}>
+										Target: {selectedSession.name}
+									</span>
+									<span
+										className="flex items-center gap-1"
+										style={{ color: theme.colors.textMain }}
+									>
+										<ArrowRight className="w-3 h-3" aria-hidden="true" />
+										{getAgentIcon(selectedSession.toolType)}
+									</span>
+								</div>
+							)}
+							{targetIsBusy && (
+								<div style={{ color: theme.colors.warning }}>
+									{forcedParallelEnabled
+										? 'Agent is busy. Queue to run after its current turn, or Force Send to run in parallel now.'
+										: 'Agent is busy. The context runs when its current turn finishes. Turn on Forced Parallel Execution in Settings to send now.'}
+								</div>
+							)}
+						</>
+					}
+					groomContext={groomContext}
+					onGroomContextChange={setGroomContext}
+					groomDescriptionId="groom-context-send-desc"
+					showGroomedEstimate={groomContext}
+					estimatedGroomedTokens={estimatedGroomedTokens}
+					onCancel={onClose}
+					extraActions={
+						targetIsBusy && forcedParallelEnabled ? (
+							<button
+								type="button"
+								onClick={handleForceSend}
+								disabled={!canSend}
+								title="Send now, running in parallel with the agent's current turn"
+								className="px-4 py-2 rounded text-sm font-medium border transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 hover:bg-white/5"
+								style={{
+									borderColor: theme.colors.warning,
+									color: theme.colors.warning,
+								}}
+							>
+								<Hammer className="w-4 h-4" aria-hidden="true" />
+								Force Send to Agent
+								{forceSendKeys && <ShortcutHint theme={theme} keys={forceSendKeys} />}
+							</button>
+						) : undefined
+					}
+					onConfirm={handleSend}
+					confirmDisabled={!canSend}
+					isSubmitting={isSending}
+					confirmLabel={targetIsBusy ? 'Queue for Agent' : 'Send to Session'}
+					submittingLabel="Sending..."
+					confirmIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}
+				/>
 			</div>
-		</div>
+		</Modal>
 	);
 }
 

@@ -64,9 +64,15 @@ import { notifyToast } from '../../../renderer/stores/notificationStore';
 import { createTabAtPosition } from '../../../renderer/utils/tabHelpers';
 import { useOperationStore } from '../../../renderer/stores/operationStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import {
+	createMirroredPeer,
+	replacePeerAgents,
+} from '../../../shared/maestro-lib/client/peer-mirror';
 import type { Session, AITab } from '../../../renderer/types';
 import { createMockAITab } from '../../helpers/mockTab';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 
 // ============================================================================
 // Helpers
@@ -88,15 +94,16 @@ function createMockTab(overrides: Partial<AITab> = {}): AITab {
 // Thin wrapper: pre-populates an AI tab and raises contextUsage above the
 // summarization threshold so the summarize handler will actually run.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		cwd: '/projects/test',
-		fullPath: '/projects/test',
-		projectRoot: '/projects/test',
-		contextUsage: 75,
-		aiTabs: [createMockTab()],
-		activeTabId: 'tab-1',
-		...overrides,
-	});
+	return createMockSessionWithTab(
+		{
+			cwd: '/projects/test',
+			fullPath: '/projects/test',
+			projectRoot: '/projects/test',
+			contextUsage: 75,
+			...overrides,
+		},
+		createMockTab()
+	);
 }
 
 function seedActiveSession(session: Session | null) {
@@ -223,6 +230,129 @@ describe('handleSummarizeAndContinue (Tier 3E)', () => {
 		);
 	});
 
+	it.each(['local', 'ssh', 'hosted'] as const)(
+		'a %s agent compacts into the same tab, in the same place, with the same toast',
+		async (mode) => {
+			const federationAct = vi.fn(async (_peer: string, _agent: string, action: any) =>
+				action.kind === 'new-tab'
+					? { ok: true, result: { kind: 'new-tab', tabId: 'new-tab-1' } }
+					: { ok: true, result: { kind: 'rename-tab', tabId: action.tabId } }
+			);
+			if (mode === 'hosted') {
+				useSettingsStore.setState({ federationHostedAgents: true });
+				const { peer } = replacePeerAgents(
+					createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+					[{ id: 'h1', name: 'Agent', toolType: 'claude-code', aiTabs: [{ id: 'tab-1' }] }],
+					[],
+					1
+				);
+				usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+				(window as any).maestro.federation = { act: federationAct };
+			}
+			try {
+				const session = createMockSession({
+					...(mode === 'local'
+						? {}
+						: { sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } }),
+					...(mode === 'hosted' ? { liftedTo: { peer: 'box', agentId: 'h1', at: 1 } } : {}),
+				});
+				seedActiveSession(session);
+				const { result } = renderHook(() => useSummarizeAndContinue());
+
+				let outcome;
+				await act(async () => {
+					outcome = await result.current.summarizeTab(session.id, 'tab-1');
+				});
+
+				expect(outcome).toEqual({
+					success: true,
+					sessionId: session.id,
+					tabId: 'tab-1',
+					newTabId: 'new-tab-1',
+					reductionPercent: 70,
+				});
+				// The same summary, over the same SSH remote for SSH and hosted (the record keeps it).
+				expect(contextSummarizationService.summarizeContext).toHaveBeenCalledWith(
+					expect.objectContaining({
+						sshRemoteConfig: mode === 'local' ? undefined : { enabled: true, remoteId: 'r1' },
+					}),
+					expect.any(Array),
+					expect.any(Function)
+				);
+				const updated = useSessionStore.getState().sessions[0];
+				expect(updated.aiTabs.map((t) => t.id)).toEqual(['tab-1', 'new-tab-1']);
+				expect(updated.activeTabId).toBe('new-tab-1');
+				const compacted = updated.aiTabs[1];
+				expect(compacted.name).toBe('Tab 1 Compacted');
+				expect(compacted.logs.map((log) => log.text)).toEqual(['compacted']);
+				// The new provider session gets the summary on its first turn, in every mode.
+				expect(compacted.pendingMergedContext).toBe(
+					'Summary of the earlier conversation this tab continues:\n\nUser: compacted'
+				);
+				expect(updated.aiTabs[0].logs.at(-1)?.text).toContain(
+					'Context summarized and continued in new tab "Tab 1 Compacted"'
+				);
+				expect(notifyToast).toHaveBeenCalledWith(
+					expect.objectContaining({ type: 'success', title: 'Context Compacted' })
+				);
+
+				// Only where the tab lives differs: here, or on the host.
+				if (mode === 'hosted') {
+					expect(createTabAtPosition).not.toHaveBeenCalled();
+					expect(federationAct.mock.calls.map((call) => call[2])).toEqual([
+						{ kind: 'new-tab' },
+						{
+							kind: 'update-tab',
+							tabId: 'new-tab-1',
+							patch: { saveToHistory: true, thinking: 'off' },
+						},
+						{ kind: 'rename-tab', tabId: 'new-tab-1', name: 'Tab 1 Compacted' },
+					]);
+				} else {
+					expect(createTabAtPosition).toHaveBeenCalledTimes(1);
+				}
+			} finally {
+				useSettingsStore.setState({ federationHostedAgents: false });
+				usePeerMirrorStore.setState(usePeerMirrorStore.getInitialState(), true);
+				delete (window as any).maestro.federation;
+			}
+		}
+	);
+
+	it('opens no compacted tab when the host refuses it', async () => {
+		useSettingsStore.setState({ federationHostedAgents: true });
+		const { peer } = replacePeerAgents(
+			createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+			[{ id: 'h1', name: 'Agent', toolType: 'claude-code', aiTabs: [{ id: 'tab-1' }] }],
+			[],
+			1
+		);
+		usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+		(window as any).maestro.federation = {
+			act: vi.fn().mockResolvedValue({ ok: false, error: 'host is down' }),
+		};
+		try {
+			const session = createMockSession({ liftedTo: { peer: 'box', agentId: 'h1', at: 1 } });
+			seedActiveSession(session);
+			const { result } = renderHook(() => useSummarizeAndContinue());
+
+			let outcome;
+			await act(async () => {
+				outcome = await result.current.summarizeTab(session.id, 'tab-1');
+			});
+
+			expect(outcome).toMatchObject({ success: false });
+			expect(useSessionStore.getState().sessions[0].aiTabs).toHaveLength(1);
+			expect(notifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({ type: 'error', title: 'Compaction Failed' })
+			);
+		} finally {
+			useSettingsStore.setState({ federationHostedAgents: false });
+			usePeerMirrorStore.setState(usePeerMirrorStore.getInitialState(), true);
+			delete (window as any).maestro.federation;
+		}
+	});
+
 	it('calls startSummarize with the active tab id', async () => {
 		const session = createMockSession();
 		useSessionStore.setState({
@@ -246,6 +376,33 @@ describe('handleSummarizeAndContinue (Tier 3E)', () => {
 				sourceSessionId: 'session-1',
 				sourceTabId: 'tab-1',
 			}),
+			expect.any(Array),
+			expect.any(Function)
+		);
+	});
+
+	it.each([
+		['the tab has one', 'gpt-tab', 'gpt-tab'],
+		['the tab has none', undefined, 'gpt-agent'],
+	])('summarizes on the model the tab chats on when %s', async (_label, tabModel, expected) => {
+		const base = createMockSession({ toolType: 'codex', customModel: 'gpt-agent' });
+		const session = {
+			...base,
+			aiTabs: [{ ...base.aiTabs[0], customModel: tabModel }],
+		};
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		seedActiveSession(session);
+		const { result } = renderHook(() => useSummarizeAndContinue());
+
+		await act(async () => {
+			result.current.handleSummarizeAndContinue();
+			await vi.waitFor(() => {
+				expect(contextSummarizationService.summarizeContext).toHaveBeenCalled();
+			});
+		});
+
+		expect(contextSummarizationService.summarizeContext).toHaveBeenCalledWith(
+			expect.objectContaining({ agentType: 'codex', customModel: expected }),
 			expect.any(Array),
 			expect.any(Function)
 		);

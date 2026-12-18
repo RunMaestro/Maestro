@@ -8,11 +8,12 @@
  * `useQuickChatVoice`; both have their own tests. This file covers what the
  * window does with them: no microphone with A Cappella off, room for a live
  * session before there is a conversation, what is being heard drawn where the
- * message will land, and a voice failure said inline.
+ * message will land, and a voice failure said inline. It also pins how the
+ * untouched-window Cmd+N toggle meets Daily tab mode, since both merged here.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { QuickChatVoice } from '../../../renderer/hooks/voice/useQuickChatVoice';
 import { EMPTY_QUICK_CHAT_SNAPSHOT, type QuickChatSnapshot } from '../../../shared/quickChat';
 import { useVoiceSessionStore } from '../../../renderer/stores/voiceSessionStore';
@@ -89,6 +90,34 @@ describe('the microphone', () => {
 			'aria-label',
 			'Talk to Pedsidian. Click to start, or hold to talk.'
 		);
+	});
+
+	it('Cmd+M toggles it, once per press, and the overlay names the chord', async () => {
+		await renderRoot();
+
+		const event = new KeyboardEvent('keydown', { key: 'm', metaKey: true, cancelable: true });
+		await act(async () => {
+			window.dispatchEvent(event);
+			fireEvent.keyDown(window, { key: 'm', metaKey: true, repeat: true });
+		});
+		expect(event.defaultPrevented).toBe(true);
+		expect(voice.toggle).toHaveBeenCalledTimes(1);
+
+		fireEvent.mouseEnter(screen.getByTestId('quick-chat-voice-button').parentElement!);
+		expect(screen.getByRole('tooltip')).toHaveTextContent('Talk to Pedsidian.');
+		expect(screen.getByRole('tooltip')).toHaveTextContent(/M$/);
+	});
+
+	it('leaves Cmd+M alone with A Cappella off', async () => {
+		voice = makeVoice({ enabled: false });
+		await renderRoot();
+
+		const event = new KeyboardEvent('keydown', { key: 'm', metaKey: true, cancelable: true });
+		await act(async () => {
+			window.dispatchEvent(event);
+		});
+		expect(event.defaultPrevented).toBe(false);
+		expect(voice.toggle).not.toHaveBeenCalled();
 	});
 });
 
@@ -179,5 +208,39 @@ describe('a live voice session', () => {
 		await renderRoot();
 
 		expect(screen.getByText('Speech-to-Text needs a model.')).toBeInTheDocument();
+	});
+});
+
+describe('Cmd+N before the first message', () => {
+	/** The first Cmd+N starts a fresh chat; the second is the one that toggles. */
+	async function pressNewChatTwice(chat: QuickChatSnapshot) {
+		vi.mocked(window.maestro.quickChat.command).mockResolvedValue({
+			ok: true,
+			snapshot: chat,
+		} as never);
+		await renderRoot(chat);
+		for (let press = 0; press < 2; press++) {
+			await act(async () => {
+				fireEvent.keyDown(window, { key: 'n', metaKey: true });
+			});
+		}
+	}
+
+	it('flips Choose tab to New tab', async () => {
+		await pressNewChatTwice(snapshot({ next: { kind: 'auto' } }));
+
+		expect(window.maestro.quickChat.command).toHaveBeenCalledWith({
+			type: 'setTab',
+			choice: { kind: 'new' },
+		});
+	});
+
+	it("keeps today's tab in Daily tab mode and only starts a fresh chat", async () => {
+		await pressNewChatTwice(snapshot({ next: { kind: 'daily', name: 'Dec 9' } }));
+
+		expect(window.maestro.quickChat.command).toHaveBeenCalledWith({ type: 'new' });
+		expect(window.maestro.quickChat.command).not.toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'setTab' })
+		);
 	});
 });

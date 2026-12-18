@@ -19,6 +19,15 @@
 
 import { DEFAULT_BACKGROUND_ANNOUNCEMENT_SETTING } from './announcements';
 import { DEFAULT_VOICE_LISTEN_MODE, VOICE_LISTEN_MODES } from './listen-mode';
+import {
+	DEFAULT_VOICE_UI_PREFS,
+	MAX_CAPTION_OPACITY,
+	MIN_CAPTION_OPACITY,
+	VOICE_CAPTION_FONTS,
+	VOICE_CAPTION_POSITIONS,
+	VOICE_CAPTION_SIZES,
+} from './ui-prefs';
+import { SWITCHABLE_VOICE_MODES } from './voice-mode';
 import { LOCAL_PROVIDER_IDS, voiceProvidersForRole } from './provider-catalog';
 import type { VoiceProviderRole } from './providers';
 import {
@@ -159,6 +168,12 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 		values: () => ['cascade', 'realtime'],
 		description: 'Three separate engines (cascade) or one speech-to-speech service (realtime).',
 	},
+	setupMode: {
+		kind: 'enum',
+		default: undefined,
+		values: () => ['local', 'cloud', 'custom'],
+		description: 'Voice setup preset. Unset is inferred from the pipeline and selected providers.',
+	},
 	'voice.voiceId': {
 		kind: 'string',
 		default: undefined,
@@ -224,6 +239,12 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 		default: [],
 		description:
 			'Per-agent wake phrases. Set one with "maestro-cli voice wake-phrase set", which rewrites one entry.',
+	},
+	'controls.defaultAgentSessionId': {
+		kind: 'string',
+		default: undefined,
+		description:
+			'The agent a Conductor request goes to when no agent is clearly meant. Unset falls back to the agent on screen. Set it with "maestro-cli voice default-agent set".',
 	},
 	'controls.stopPhrase': {
 		kind: 'string',
@@ -308,15 +329,52 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 	},
 	'ui.defaultMode': {
 		kind: 'enum',
-		default: 'agent',
-		values: () => ['tab', 'agent', 'conductor'],
+		default: DEFAULT_VOICE_UI_PREFS.defaultMode,
+		values: () => SWITCHABLE_VOICE_MODES,
 		description: 'Default mode for an agent composer microphone.',
+	},
+	'ui.captionsEnabled': {
+		kind: 'boolean',
+		default: DEFAULT_VOICE_UI_PREFS.captionsEnabled,
+		description: 'Whether live captions float over the workspace during a voice session.',
+	},
+	'ui.captionsShowYou': {
+		kind: 'boolean',
+		default: DEFAULT_VOICE_UI_PREFS.captionsShowYou,
+		description:
+			'Whether the captions also show what you say. Off: only replies caption, and the level halo shows you are heard.',
+	},
+	'ui.captionsPosition': {
+		kind: 'enum',
+		default: DEFAULT_VOICE_UI_PREFS.captionsPosition,
+		values: () => VOICE_CAPTION_POSITIONS,
+		description: 'Where live captions sit: top, center, or bottom of the window.',
+	},
+	'ui.captionsSize': {
+		kind: 'enum',
+		default: DEFAULT_VOICE_UI_PREFS.captionsSize,
+		values: () => VOICE_CAPTION_SIZES,
+		description: 'Live caption text size.',
+	},
+	'ui.captionsFont': {
+		kind: 'enum',
+		default: DEFAULT_VOICE_UI_PREFS.captionsFont,
+		values: () => VOICE_CAPTION_FONTS,
+		description: 'Live caption typeface: the interface font, monospace, or serif.',
+	},
+	'ui.captionsOpacity': {
+		kind: 'number',
+		default: DEFAULT_VOICE_UI_PREFS.captionsOpacity,
+		min: MIN_CAPTION_OPACITY,
+		max: MAX_CAPTION_OPACITY,
+		description: 'Live caption backdrop opacity, 0 (see-through) to 1 (solid).',
 	},
 	'ui.listenMode': {
 		kind: 'enum',
 		default: DEFAULT_VOICE_LISTEN_MODE,
 		values: () => VOICE_LISTEN_MODES,
-		description: 'Hands-free or push-to-talk.',
+		description:
+			'How the session listens: hands-free (open mic), wake-word (only speech that starts with the wake phrase), or push-to-talk.',
 	},
 	'ice.stunUrls': {
 		kind: 'string-list',
@@ -349,13 +407,6 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 		default: '',
 		allowEmpty: true,
 		description: 'The TURN relay user name.',
-	},
-	'ice.turn.credential': {
-		kind: 'string',
-		default: '',
-		allowEmpty: true,
-		sensitive: true,
-		description: 'The TURN relay credential.',
 	},
 });
 
@@ -400,6 +451,7 @@ export function voiceSettingDefault(path: string): unknown {
 
 /** Whether a path holds a secret, so a reader masks it. */
 export function isSensitiveVoiceSetting(path: string): boolean {
+	if (path === 'ice.turn.credential') return true;
 	const field = VOICE_SETTING_FIELDS[path];
 	return field?.kind === 'string' && field.sensitive === true;
 }
@@ -409,19 +461,19 @@ export const VOICE_SETTING_MASK = '***';
 
 /**
  * `value`, as read at `path` under `acappella`, with every secret inside it
- * masked. A read of the secret field itself is returned as it is: naming the
- * field is asking for it. An empty secret is not masked, so "not set" stays
- * visible.
+ * masked, including a direct read of the secret field itself (legacy
+ * plaintext TURN credentials live there and must never be printed). An empty
+ * secret is not masked, so "not set" stays visible.
  */
 export function redactVoiceSettings(path: string, value: unknown): unknown {
-	if (isSensitiveVoiceSetting(path) || !isRecord(value)) return value;
+	if (isSensitiveVoiceSetting(path)) {
+		return typeof value === 'string' && value ? VOICE_SETTING_MASK : value;
+	}
+	if (!isRecord(value)) return value;
 	const redacted: Record<string, unknown> = {};
 	for (const [key, entry] of Object.entries(value)) {
 		const childPath = path ? `${path}.${key}` : key;
-		redacted[key] =
-			isSensitiveVoiceSetting(childPath) && typeof entry === 'string' && entry
-				? VOICE_SETTING_MASK
-				: redactVoiceSettings(childPath, entry);
+		redacted[key] = redactVoiceSettings(childPath, entry);
 	}
 	return redacted;
 }
@@ -507,7 +559,12 @@ function fieldProblem(path: string, field: VoiceSettingField, value: unknown): s
  * does, because a stored field nothing reads is a setting that silently does
  * nothing.
  */
+/** What a caller is told when trying to write the TURN credential into settings.json. */
+export const TURN_CREDENTIAL_SETTINGS_REFUSAL =
+	'acappella.ice.turn.credential is stored in the OS keychain, not in settings.json. Use "maestro-cli voice devices turn-credential set" instead.';
+
 export function voiceSettingProblem(path: string, value: unknown): string | null {
+	if (path === 'ice.turn.credential') return TURN_CREDENTIAL_SETTINGS_REFUSAL;
 	const field = VOICE_SETTING_FIELDS[path];
 	if (field) {
 		const problem = fieldProblem(path, field, value);
@@ -533,6 +590,7 @@ export function voiceSettingProblem(path: string, value: unknown): string | null
 function objectProblem(path: string, value: Record<string, unknown>): string | null {
 	for (const [key, entry] of Object.entries(value)) {
 		const childPath = path ? `${path}.${key}` : key;
+		if (childPath === 'ice.turn.credential') return TURN_CREDENTIAL_SETTINGS_REFUSAL;
 		// The migration's bookkeeping rides in the blob; a whole-blob write keeps it.
 		if (VOICE_BOOKKEEPING_KEYS.includes(childPath)) continue;
 		const field = VOICE_SETTING_FIELDS[childPath];
@@ -582,4 +640,32 @@ export function readAgentWakePhrases(value: unknown): AgentWakePhrase[] {
 				typeof entry.phrase === 'string'
 		)
 		.map((entry) => ({ agentSessionId: entry.agentSessionId, phrase: entry.phrase }));
+}
+
+/**
+ * A stored `controls.defaultAgentSessionId`, or null when unset.
+ *
+ * Blank reads as unset, so the Settings panel can clear the choice by writing
+ * an empty string and every reader agrees that means "no default".
+ */
+export function readDefaultVoiceAgentId(value: unknown): string | null {
+	return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+/**
+ * The default agent, when one is set AND still running.
+ *
+ * The one rule for every layer that falls back to it (the router deciding not
+ * to ask, the executor picking a target, the prompt naming it): an agent the
+ * user deleted is not a default, and a request must never be addressed to an
+ * id nothing answers to.
+ */
+export function liveDefaultVoiceAgentId(
+	defaultAgentSessionId: string | null | undefined,
+	roster: readonly { sessionId: string }[]
+): string | null {
+	if (!defaultAgentSessionId) return null;
+	return roster.some((agent) => agent.sessionId === defaultAgentSessionId)
+		? defaultAgentSessionId
+		: null;
 }

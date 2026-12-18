@@ -5,7 +5,8 @@
  * fenced as untrusted in text output and flagged in JSON.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -21,6 +22,8 @@ vi.mock('../../../cli/services/storage', () => ({
 	readSettingValue: (key: string) => (key === 'encoreFeatures' ? h.flags : undefined),
 	resolveAgentId: (id: string) => id,
 	readActiveAgentId: () => null,
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
 	readLocalModelAssignments: () => h.assignments,
 	readLocalModelEndpoints: () => [{ id: 'ep-1', name: 'Ollama' }],
 }));
@@ -52,9 +55,6 @@ import {
 } from '../../../shared/computer-history/status';
 import { segmentRelativePath } from '../../../shared/computer-history/paths';
 
-let logSpy: MockInstance;
-let errSpy: MockInstance;
-
 function store(...parts: string[]) {
 	return path.join(h.configDir, 'computer-history', ...parts);
 }
@@ -67,23 +67,17 @@ function writeEvents(startMs: number, events: Record<string, unknown>[]) {
 }
 
 function output(): string {
-	return logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+	return spies.consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
 }
 
 function lastJson(): Record<string, unknown> {
-	return JSON.parse(String(logSpy.mock.calls[logSpy.mock.calls.length - 1][0]));
+	return JSON.parse(String(spies.consoleSpy.mock.calls[spies.consoleSpy.mock.calls.length - 1][0]));
 }
 
-beforeEach(() => {
-	vi.clearAllMocks();
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	h.configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-cli-'));
 	h.flags = { computerHistory: true };
 	h.assignments = {};
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 	const now = Date.now();
 	writeEvents(now - 60_000, [
 		{
@@ -166,6 +160,23 @@ describe('reads (from disk)', () => {
 		]);
 	});
 
+	it('apps --by-window lists each window with its apps, the read the Timeline draws', async () => {
+		await computerHistoryApps({ since: '1h', byWindow: true, json: true });
+		const windows = lastJson().windows as Array<{
+			start: string;
+			end: string;
+			events: number;
+			apps: Array<{ id: string; events: number }>;
+		}>;
+		expect(windows).toHaveLength(1);
+		expect(Date.parse(windows[0].end) - Date.parse(windows[0].start)).toBe(15 * 60_000);
+		expect(windows[0].apps.map((a) => a.id).sort()).toEqual([
+			'com.google.chrome',
+			'com.tinyspeck.slackmacgap',
+		]);
+		expect(windows[0].events).toBe(windows[0].apps.reduce((sum, a) => sum + a.events, 0));
+	});
+
 	it('status works with the app closed', async () => {
 		await computerHistoryStatus({ json: true });
 		const json = lastJson();
@@ -219,7 +230,7 @@ describe('reads (from disk)', () => {
 		h.assignments = {
 			'history-digests': { type: 'endpoint', endpointId: 'ep-1', model: 'qwen3:latest' },
 		};
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await computerHistoryConfig({});
 		expect(output()).toMatch(/Digests:\s+off \(local model qwen3:latest on Ollama\)/);
 		await computerHistoryConfig({ json: true });
@@ -234,7 +245,7 @@ describe('reads (from disk)', () => {
 		);
 		await computerHistoryConfig({});
 		expect(output()).toMatch(/Digests:\s+on \(agent agent-7\)/);
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await computerHistoryStatus({});
 		expect(output()).toMatch(/Digests:\s+on \(agent agent-7\), 6-hour roll-up on/);
 	});
@@ -468,7 +479,7 @@ describe('writes (over WS)', () => {
 		await computerHistoryRulesAdd({ app: 'NoSuchApp', json: true });
 		expect(lastJson()).toMatchObject({ matchesNothingSeen: true, matches: [] });
 		await computerHistoryRulesAdd({ app: 'NoSuchApp' });
-		expect(errSpy.mock.calls.map((c) => String(c[0])).join('\n')).toMatch(
+		expect(spies.consoleErrorSpy.mock.calls.map((c) => String(c[0])).join('\n')).toMatch(
 			/matches no app seen recently/
 		);
 	});
@@ -536,5 +547,18 @@ describe('digests (read from disk)', () => {
 		expect(d.path).toContain(`6h-0000Z.md`);
 		expect(Date.parse(d.windowEnd) - Date.parse(d.windowStart)).toBe(6 * 3_600_000);
 		await expect(computerHistoryDigests({ kind: '1h', json: true })).rejects.toThrow('__exit__');
+	});
+
+	it('--grep keeps digests whose summary matches, never matching the header', async () => {
+		const header =
+			'# 15-minute digest\n\nSegment: `s.jsonl` (2 events). Written by agent `writer`.\n\n';
+		writeDigestFile('0000Z.md', `${header}- Set up Gmail forwarding`);
+		writeDigestFile('0015Z.md', `${header}- Opened Obsidian`);
+		await computerHistoryDigests({ since: '2d', grep: 'GMAIL', json: true });
+		const json = lastJson();
+		expect(json).toMatchObject({ count: 1 });
+		expect((json.digests as Array<Record<string, string>>)[0].path).toContain('0000Z.md');
+		await computerHistoryDigests({ since: '2d', grep: 'writer', json: true });
+		expect(lastJson()).toMatchObject({ count: 0 });
 	});
 });

@@ -1,10 +1,10 @@
 ---
 title: Cue Event Types
-description: Detailed reference for all eleven Maestro Cue event types with configuration, payloads, and examples.
+description: Detailed reference for all thirteen Maestro Cue event types with configuration, payloads, and examples.
 icon: calendar-check
 ---
 
-Cue supports eleven event types. Each type watches for a different kind of activity and produces a payload that can be injected into prompts via [template variables](./maestro-cue-advanced#template-variables).
+Cue supports thirteen event types. Each type watches for a different kind of activity and produces a payload that can be injected into prompts via [template variables](./maestro-cue-advanced#template-variables).
 
 ## app.startup
 
@@ -252,6 +252,8 @@ Fires when files matching a glob pattern are created, modified, or deleted.
 - Debounces by 5 seconds per file - rapid saves to the same file produce a single event
 - The glob is evaluated relative to the project root
 - Standard glob syntax: `*` matches within a directory, `**` matches across directories
+- `node_modules`, `__pycache__`, `.git`, `.next` and any folder holding a `CACHEDIR.TAG` (a Cargo `target/` or registry, pip, pytest and mypy caches) are not watched, unless the glob names the folder, as in `node_modules/my-dep/**/*.js` or `target/doc/**/*.html`
+- If the OS file-watch limit is used up (`EMFILE` or `ENOSPC`, common on busy Linux and Docker hosts), the subscription switches to polling every second and logs a warning. To restore native watching, raise `fs.inotify.max_user_instances` (`EMFILE`) or `fs.inotify.max_user_watches` (`ENOSPC`) on the host
 
 **Example:**
 
@@ -295,8 +297,14 @@ Fires when another Maestro agent finishes a task. This is the foundation for age
 
 - **Single source** (string): Fires immediately when the named agent completes
 - **Multiple sources** (list): Waits for **all** named agents to complete before firing (fan-in). See [Fan-In](./maestro-cue-advanced#fan-in)
-- The source agent's output is captured and available via `{{CUE_SOURCE_OUTPUT}}` (truncated to 5,000 characters)
-- Matches agent names as shown in the Left Bar
+- Cue-owned runs provide the source agent's output via `{{CUE_SOURCE_OUTPUT}}` (truncated to 5,000 characters). External desktop turns, including `dispatch --new-tab`, report the process outcome without stdout or Cue subscription provenance.
+- Matches agent IDs or names as shown in the Left Bar. A desktop AI-tab process is matched to its base agent; a single-source event also carries `sourceProcessId` and `sourceTabId` for correlation and filters. Legacy desktop processes without an explicit tab do not invent a tab ID.
+
+A `source_sub` condition requires a completion from that Cue subscription. External Dispatch completions have no `triggeredBy`, so they do not satisfy `source_sub`. Cue's own run-completion path retains the subscription name, output and run lineage. The plugin bus event also named `agent.completed` is a separate channel.
+
+For a single-source subscription, `filter: { sourceTabId: '<worker-tab-id>' }` limits it to one explicit worker tab. Fan-in tracks one arrival per source agent; two tabs belonging to the same agent do not satisfy two sources. Complete and partial fan-in events retain known desktop identities in `perSourceCompletions`, keyed by base agent ID, with each entry carrying `sourceProcessId` and the explicit `sourceTabId` when available. If another tab of the same agent completes before the join fires, that agent's latest arrival replaces the earlier one.
+
+Desktop fan-in progress is held in memory and is lost on desktop restart. Only the standalone engine persists partial fan-in progress; its existing storage schema has no desktop process/tab fields, so restored sources have no invented desktop identities. This is a technical execution outcome, not acceptance of the worker's deliverable. Use an acceptance check before releasing dependent work. A Dispatch `--notify-on-complete` callback is a separate explicit return channel and currently does not survive a desktop restart.
 
 **Example - single source:**
 
@@ -362,9 +370,10 @@ Watches markdown files for unchecked task items (`- [ ]`) and fires when pending
 
 **Behavior:**
 
-- Scans files matching the glob pattern at the configured interval
-- Fires when unchecked tasks (`- [ ]`) are found
-- Only fires when the task list changes (new tasks appear or existing ones are modified)
+- Scans files matching the glob pattern at the configured interval, starting from the glob's fixed folder (`docs/` for `docs/**/*.md`). Negated patterns start at the project root
+- Skips the same folders as `file.changed`, including `.next`, unless the glob explicitly names them
+- Seeds existing files without firing during the first successful scan
+- After startup, new or returning files with unchecked tasks (`- [ ]`) trigger. Existing files trigger when their contents change and still contain unchecked tasks
 - The full task list is formatted and available via `{{CUE_TASK_LIST}}`
 - File content (truncated to 10K characters) is available via `{{CUE_TASK_CONTENT}}`
 
@@ -712,6 +721,49 @@ maestro-cli cue list
 | `{{CUE_TRIGGER_NAME}}` | Name of the subscription that was triggered | `deploy`            |
 | `{{CUE_EVENT_TYPE}}`   | Always `cli.trigger`                        | `cli.trigger`       |
 
+## presence.return and presence.leave
+
+Fire on **you**: `presence.return` when you come back to the machine Maestro runs on, `presence.leave` once you have stepped away from it. Use them for "catch me up when I sit down" routines, an away status when you leave your desk, or resuming work the moment you are back, instead of guessing a fixed clock time.
+
+**Fields:**
+
+| Field            | Type   | Required | Description                                                                                                                                                             |
+| ---------------- | ------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `away_minutes`   | number | No       | Minimum absence, in minutes (>= 1, default 10). A return from a shorter break does not fire; a leave fires once you have been gone this long.                           |
+| `settle_minutes` | number | No       | `presence.return` only. `0` (the default) fires on the very first sign of use. A positive value waits that long after you return and fires only if you are still there. |
+
+**How presence is detected:**
+
+- **Instantly, from the OS:** locking and unlocking the screen, putting the machine to sleep, and switching users. On macOS and Windows these arrive as system notifications, so a return by unlock fires the moment you are back.
+- **From idle time:** if you walk away without locking, a minute with no keyboard or mouse input counts as the start of an absence, and your first keystroke afterwards is the return (noticed within a couple of seconds).
+- An absence is measured from your **last input**, not from when it was noticed: locking the screen five minutes after you last typed is an absence that began five minutes earlier.
+- Waking the machine is not a return on its own: a locked screen still has to be unlocked, and an unlocked one needs a keystroke or mouse move.
+- Linux reports no lock or session events, so there presence rests on idle time alone (which some Wayland sessions do not expose).
+
+**Behavior:**
+
+- `presence.leave` is cancelled by a sleep that covers the `away_minutes` mark: the leave is not replayed on wake (you are back by then). A short sleep that starts and ends before the mark does not cancel it, and the leave still fires on time. Two sleeps do not change this: once any sleep has covered the mark, the leave stays cancelled.
+- Each absence fires a `presence.leave` at most once per subscription, including across a YAML reload while you are still away.
+- With `settle_minutes`, a return that is followed by a lock, sleep, or a minute of idleness inside the window is dropped. The absence carries over: two hours away broken by a ten-second glance still counts as two hours when you come back for real.
+- Presence is always measured on the machine running Maestro, even for agents that run on an SSH remote.
+
+**Example:**
+
+```yaml
+subscriptions:
+  - name: welcome-back
+    event: presence.return
+    away_minutes: 30
+    settle_minutes: 2
+    prompt: |
+      I was away for {{CUE_AWAY_MINUTES}} minutes (since {{CUE_AWAY_SINCE}}).
+      Summarize what changed in this project while I was gone.
+  - name: stepped-away
+    event: presence.leave
+    away_minutes: 15
+    prompt: I stepped away. Leave a status note on anything waiting for my review.
+```
+
 ---
 
 ## webhook.received
@@ -792,6 +844,16 @@ filter:
 ```
 
 **Payload fields:**
+
+| Variable                  | Description                                                                                                                       | Example                    |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `{{CUE_AWAY_MINUTES}}`    | Whole minutes you were away                                                                                                       | `45`                       |
+| `{{CUE_AWAY_SINCE}}`      | When the absence began (your last input), ISO-8601                                                                                | `2026-10-07T09:00:00.000Z` |
+| `{{CUE_PRESENCE_REASON}}` | What marked the transition: `unlock`, `input`, `session-active` (return) or `lock`, `idle`, `suspend`, `session-inactive` (leave) | `unlock`                   |
+
+The raw payload also carries `away_duration_ms` and, on a return, `returned_at`, so a `filter` can narrow a subscription further (for example `filter: { reason: unlock }` to fire only on an unlock, never on a keystroke).
+
+**Webhook payload fields:**
 
 | Field           | Type   | Description                                                     |
 | --------------- | ------ | --------------------------------------------------------------- |

@@ -8,9 +8,16 @@
 // save. Surface to the user via documentation; we don't gate here.
 
 import * as fs from 'fs';
-import { withMaestroClient, type MaestroClient } from '../services/maestro-client';
 import { ExitCode, exitWith } from '../exit-codes';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import {
+	renamePipelineOnDisk,
+	type RenamePipelineResult,
+} from '../../main/cue/cue-pipeline-rename';
+import { withMaestroClient, type MaestroClient } from '../services/maestro-client';
+import { diskFallbackPeer, exitIfMaestroNotRunning } from '../services/session-command';
+import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
+import { readSessions } from '../services/storage';
+import { callCueBridgeOrOffline, resolvePolicyDataDir } from '../services/cue-policy-cli';
 
 interface CommonOptions {
 	json?: boolean;
@@ -24,6 +31,9 @@ interface ReplaceOptions extends CommonOptions {
 }
 interface RemoveOptions extends CommonOptions {
 	force?: boolean;
+}
+export interface RenameOptions extends CommonOptions {
+	dataDir?: string;
 }
 
 interface PipelineEntry {
@@ -52,6 +62,24 @@ function reportError(message: string, options: CommonOptions): never {
 		console.error(`Error: ${message}`);
 	}
 	exitWith(ExitCode.GeneralError);
+}
+
+/**
+ * What a headless host says to every `cue pipeline` verb. The layout file is
+ * the desktop Pipeline Graph's own document (it carries node positions and
+ * colors the engine never reads), so a host does not serve it. What the engine
+ * runs is each agent's `.maestro/cue.yaml`, which other verbs change without
+ * the app.
+ */
+export const CUE_PIPELINE_HEADLESS_MESSAGE =
+	'`cue pipeline` edits the desktop Pipeline Graph layout (cue-pipeline-layout.json), which the headless host (`maestro-cli host`) does not serve. ' +
+	"Run it while the desktop app serves this data directory, or change what Cue runs in the agent's .maestro/cue.yaml (`cue schedule` and `cue model` edit it with no app running).";
+
+function reportBridgeError(error: unknown, options: CommonOptions): never {
+	exitIfMaestroNotRunning(error, { json: options.json, jsonExtra: { type: 'error' } });
+	if (diskFallbackPeer(error) === 'headless-host')
+		reportError(CUE_PIPELINE_HEADLESS_MESSAGE, options);
+	return reportError(error instanceof Error ? error.message : String(error), options);
 }
 
 async function listPipelines(client: MaestroClient): Promise<PipelineEntry[]> {
@@ -134,8 +162,7 @@ export async function cuePipelineList(options: CommonOptions): Promise<void> {
 		}
 		console.log(lines.join('\n'));
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json, jsonExtra: { type: 'error' } });
-		reportError(error instanceof Error ? error.message : String(error), options);
+		reportBridgeError(error, options);
 	}
 }
 
@@ -151,8 +178,7 @@ export async function cuePipelineGet(name: string, options: CommonOptions): Prom
 		// or piped into `add`/`replace --from -`.
 		console.log(JSON.stringify(pipeline, null, 2));
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json, jsonExtra: { type: 'error' } });
-		reportError(error instanceof Error ? error.message : String(error), options);
+		reportBridgeError(error, options);
 	}
 }
 
@@ -162,14 +188,16 @@ export async function cuePipelineExport(name: string, options: CommonOptions): P
 	return cuePipelineGet(name, options);
 }
 
-export async function cuePipelineAdd(name: string, options: AddOptions): Promise<void> {
+async function cuePipelineWrite(
+	name: string,
+	options: { from: string; json?: boolean },
+	policy: 'add' | 'replace'
+): Promise<void> {
 	try {
 		if (!options.from) {
 			reportError('--from <file> is required', options);
 		}
 		const pipeline = readPipelineFile(options.from);
-
-		const policy: 'add' | 'replace' = options.force ? 'replace' : 'add';
 		const result = await withMaestroClient((client) => setPipeline(client, name, pipeline, policy));
 
 		if (result.ok) {
@@ -182,34 +210,16 @@ export async function cuePipelineAdd(name: string, options: AddOptions): Promise
 		}
 		reportError(`${result.message} (${result.code})`, options);
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json, jsonExtra: { type: 'error' } });
-		reportError(error instanceof Error ? error.message : String(error), options);
+		reportBridgeError(error, options);
 	}
 }
 
-export async function cuePipelineReplace(name: string, options: ReplaceOptions): Promise<void> {
-	try {
-		if (!options.from) {
-			reportError('--from <file> is required', options);
-		}
-		const pipeline = readPipelineFile(options.from);
-		const result = await withMaestroClient((client) =>
-			setPipeline(client, name, pipeline, 'replace')
-		);
+export function cuePipelineAdd(name: string, options: AddOptions): Promise<void> {
+	return cuePipelineWrite(name, options, options.force ? 'replace' : 'add');
+}
 
-		if (result.ok) {
-			if (options.json) {
-				console.log(JSON.stringify({ ok: true, identifier: name, policy: 'replace' }));
-			} else {
-				console.log(`Pipeline "${name}" replaced.`);
-			}
-			return;
-		}
-		reportError(`${result.message} (${result.code})`, options);
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json, jsonExtra: { type: 'error' } });
-		reportError(error instanceof Error ? error.message : String(error), options);
-	}
+export function cuePipelineReplace(name: string, options: ReplaceOptions): Promise<void> {
+	return cuePipelineWrite(name, options, 'replace');
 }
 
 export async function cuePipelineRemove(name: string, options: RemoveOptions): Promise<void> {
@@ -225,7 +235,80 @@ export async function cuePipelineRemove(name: string, options: RemoveOptions): P
 		}
 		reportError(`${result.message} (${result.code})`, options);
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json, jsonExtra: { type: 'error' } });
+		reportBridgeError(error, options);
+	}
+}
+
+/**
+ * `maestro-cli cue pipeline rename <old> <new> [--data-dir <path>] [--json]`
+ *
+ * Renames a pipeline across every participating `.maestro/cue.yaml` file and
+ * re-keys its saved layout entry via `renamePipelineOnDisk()` (under
+ * `withCueYamlLock`). Routes through the running desktop app when available
+ * and no `--data-dir` is given; falls back to offline `renamePipelineOnDisk`
+ * using the data directory's stored sessions when the desktop app is closed.
+ */
+export async function cuePipelineRename(
+	oldName: string,
+	newName: string,
+	options: RenameOptions
+): Promise<void> {
+	if (options.dataDir !== undefined) {
+		applyDataDirOption(options.dataDir);
+		requireDataDirOrExit({ json: options.json });
+	}
+
+	const runOffline = async (): Promise<RenamePipelineResult> => {
+		const dataDir = resolvePolicyDataDir({
+			dataDir: options.dataDir,
+			createDataDir: false,
+			json: options.json,
+		});
+		const roots = Array.from(
+			new Set(
+				readSessions()
+					.map((s) => s.projectRoot || s.cwd)
+					.filter((root): root is string => typeof root === 'string' && root.length > 0)
+			)
+		);
+		return renamePipelineOnDisk(roots, oldName, newName, { dataDir });
+	};
+
+	let result: RenamePipelineResult;
+	let via: 'app' | 'offline';
+	try {
+		({ data: result, via } = await callCueBridgeOrOffline<RenamePipelineResult>(
+			'cue_pipeline_rename',
+			{ oldName, newName },
+			runOffline,
+			{ dataDir: options.dataDir, json: options.json, fallbackError: 'Failed to rename pipeline' }
+		));
+	} catch (error) {
 		reportError(error instanceof Error ? error.message : String(error), options);
+	}
+
+	const succeeded = result.renamed && !result.partialFailure;
+	if (options.json) {
+		console.log(JSON.stringify({ ok: succeeded, via, oldName, newName, ...result }, null, 2));
+		if (!succeeded) process.exit(1);
+		return;
+	}
+	if (!result.renamed) {
+		reportError(result.reason || `Could not rename pipeline "${oldName}"`, options);
+	}
+	if (result.partialFailure) {
+		console.error(
+			`Error: Partially renamed pipeline "${oldName}" to "${newName}" (${result.subscriptionsUpdated} subscription(s) across ${result.filesWritten.length} file(s)), but one or more project roots failed.`
+		);
+		for (const warning of result.warnings) {
+			console.error(`Warning: ${warning}`);
+		}
+		process.exit(1);
+	}
+	console.log(
+		`Renamed pipeline "${oldName}" to "${newName}" (${result.subscriptionsUpdated} subscription(s) across ${result.filesWritten.length} file(s)).`
+	);
+	for (const warning of result.warnings) {
+		console.error(`Warning: ${warning}`);
 	}
 }

@@ -1,4 +1,11 @@
-import { buildMaestroUrl } from '../../../utils/buildMaestroUrl';
+import {
+	buildMaestroUrl,
+	MAESTRO_DISCORD_URL,
+	MAESTRO_DOCS_URL,
+	MAESTRO_PRIVACY_URL,
+	MAESTRO_SWAG_URL,
+	MAESTRO_WEBSITE_URL,
+} from '../../../utils/buildMaestroUrl';
 import type { NotifyToastInput } from '../../../stores/notificationStore';
 import { captureException } from '../../../utils/sentry';
 import type { SettingsTab } from '../../../types';
@@ -15,6 +22,7 @@ interface BuildSupportCommandsArgs {
 	setSettingsTab: (tab: SettingsTab) => void;
 	setShortcutsHelpOpen: (open: boolean) => void;
 	setAboutModalOpen: (open: boolean) => void;
+	onOpenDidYouKnow: () => void;
 	onOpenLeaderboardRegistration: () => void;
 	isLeaderboardRegistered: boolean;
 	setFeedbackModalOpen: (open: boolean) => void;
@@ -40,6 +48,7 @@ interface BuildSupportCommandsArgs {
 		processMonitor?: QuickAction['shortcut'];
 		openThemeSettings?: QuickAction['shortcut'];
 		openLeaderboard?: QuickAction['shortcut'];
+		didYouKnow?: QuickAction['shortcut'];
 	};
 }
 
@@ -49,6 +58,7 @@ export function buildSupportCommands({
 	setSettingsTab,
 	setShortcutsHelpOpen,
 	setAboutModalOpen,
+	onOpenDidYouKnow,
 	onOpenLeaderboardRegistration,
 	isLeaderboardRegistered,
 	setFeedbackModalOpen,
@@ -147,6 +157,16 @@ export function buildSupportCommands({
 			},
 		},
 		{
+			id: 'didYouKnow',
+			label: 'Did You Know?',
+			subtext: 'Show a Maestro feature tip',
+			shortcut: shortcuts.didYouKnow,
+			action: () => {
+				onOpenDidYouKnow();
+				setQuickActionOpen(false);
+			},
+		},
+		{
 			id: 'leaderboard',
 			label: isLeaderboardRegistered ? 'Leaderboard Registration' : 'Join Leaderboard',
 			shortcut: shortcuts.openLeaderboard,
@@ -177,7 +197,7 @@ export function buildSupportCommands({
 			label: 'Maestro Website',
 			subtext: 'Open the Maestro website',
 			action: () => {
-				openUrl(buildMaestroUrl('https://runmaestro.ai/'));
+				openUrl(buildMaestroUrl(MAESTRO_WEBSITE_URL));
 				setQuickActionOpen(false);
 			},
 		},
@@ -186,7 +206,7 @@ export function buildSupportCommands({
 			label: 'Documentation and User Guide',
 			subtext: 'Open the Maestro documentation',
 			action: () => {
-				openUrl(buildMaestroUrl('https://docs.runmaestro.ai/'));
+				openUrl(buildMaestroUrl(MAESTRO_DOCS_URL));
 				setQuickActionOpen(false);
 			},
 		},
@@ -195,7 +215,25 @@ export function buildSupportCommands({
 			label: 'Join Discord',
 			subtext: 'Join the Maestro community',
 			action: () => {
-				openUrl(buildMaestroUrl('https://runmaestro.ai/discord'));
+				openUrl(buildMaestroUrl(MAESTRO_DISCORD_URL));
+				setQuickActionOpen(false);
+			},
+		},
+		{
+			id: 'swag',
+			label: 'Swag Shop',
+			subtext: 'Maestro gear, sold at cost',
+			action: () => {
+				openUrl(buildMaestroUrl(MAESTRO_SWAG_URL));
+				setQuickActionOpen(false);
+			},
+		},
+		{
+			id: 'privacy',
+			label: 'Privacy Policy',
+			subtext: 'What Maestro sends off your machine, and how to turn it off',
+			action: () => {
+				openUrl(buildMaestroUrl(MAESTRO_PRIVACY_URL));
 				setQuickActionOpen(false);
 			},
 		},
@@ -258,7 +296,8 @@ export function buildSupportCommands({
 	if (setUpdateCheckModalOpen) {
 		commands.push({
 			id: 'updateCheck',
-			label: 'Check for Updates',
+			label: 'Check for Updates or Rollback',
+			subtext: 'Install the latest version, or roll back to an earlier release',
 			action: () => {
 				setUpdateCheckModalOpen(true);
 				setQuickActionOpen(false);

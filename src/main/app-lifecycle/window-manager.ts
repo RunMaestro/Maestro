@@ -16,7 +16,8 @@ import type { SettingsStoreInterface, WindowState } from '../stores/types';
 import type { WindowState as SharedWindowState } from '../../shared/window-types';
 import { WINDOW_STATE_DEFAULTS } from '../stores/defaults';
 import { logger } from '../utils/logger';
-import { initAutoUpdater } from '../auto-updater';
+// `initAutoUpdater` is lazy-loaded inside setImmediate so electron-updater
+// (~100ms / 7.7MB heap) is kept off the critical BrowserWindow creation path.
 import { generateUUID } from '../../shared/uuid';
 import type { WindowRegistry } from '../window-registry';
 import { saveWindowState, WINDOW_STATE_SAVE_DEBOUNCE_MS } from '../window-state-persistence';
@@ -83,10 +84,39 @@ export interface WindowManagerDependencies {
 	 * skips registry cleanup since the registry is discarded with the process.
 	 */
 	getIsQuitting?: () => boolean;
+	/**
+	 * Show every window with `showInactive()` instead of the default
+	 * activating show. Only a demo instance sets it (`DEMO_SHOW_INACTIVE`).
+	 */
+	showInactive?: boolean;
+}
+
+/** Handle returned by `createWindowShell()` and consumed by `loadWindow()`. */
+export interface WindowShellHandle {
+	browserWindow: BrowserWindow;
+	windowId: string;
+	isMain: boolean;
 }
 
 /** Window manager instance */
 export interface WindowManager {
+	/**
+	 * Create and show the main (primary) window shell immediately with its dark
+	 * background, saved bounds, security/crash/lifecycle guards, and registry
+	 * entry, WITHOUT calling `loadURL()` or starting auto-updater/DevTools yet.
+	 * Pair with `loadWindow()` once critical IPC handlers are registered so the
+	 * native window paints immediately while main finishes service/IPC setup.
+	 */
+	createWindowShell: (options?: {
+		sessionIds?: string[];
+		bounds?: Partial<SharedWindowState>;
+	}) => WindowShellHandle;
+	/**
+	 * Begin loading the renderer URL into a previously created window shell and
+	 * wire post-load hooks (React DevTools in dev, auto-updater or dev stubs on
+	 * primary). Safe no-op if the window was already destroyed or loaded.
+	 */
+	loadWindow: (shell: WindowShellHandle) => void;
 	/**
 	 * Create and show the main (primary) window. With no options the window
 	 * restores from the legacy single-window store (backward compatible). On a
@@ -106,6 +136,11 @@ export interface WindowManager {
 		sessionIds: string[],
 		bounds?: Partial<SharedWindowState>
 	) => BrowserWindow;
+	/**
+	 * Focus the window a layout restore selected. Skipped when windows show
+	 * inactive, so a restored demo never takes the keyboard either.
+	 */
+	focusRestoredWindow: (browserWindow: BrowserWindow | undefined) => void;
 }
 
 /**
@@ -126,6 +161,7 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 		getConfirmQuit,
 		windowRegistry,
 		getIsQuitting,
+		showInactive = false,
 	} = deps;
 	const maestroCliPath = resolveBundledCliPathSync();
 	const preloadAdditionalArguments = maestroCliPath
@@ -144,19 +180,21 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 		return `${base}${separator}windowId=${encodeURIComponent(windowId)}`;
 	};
 
+	const loadedWindows = new WeakSet<BrowserWindow>();
+
 	/**
-	 * Shared factory that builds and fully hardens a BrowserWindow. EVERY window
-	 * (primary and secondary) goes through here so the security hardening,
-	 * navigation guards, permission handling, crash detection, and off-screen
-	 * placement guarding are identical. Registry registration and the
-	 * auto-updater (primary-only) are wired by the callers below.
+	 * Shared factory that builds and fully hardens a BrowserWindow shell
+	 * (visible dark frame, bounds/constraints, persistence, navigation/webview
+	 * security, spell-check menu, crash detection) WITHOUT calling `loadURL()`.
+	 * EVERY window (primary and secondary) goes through here so security
+	 * hardening and placement guarding are identical for all of them.
 	 */
-	const createBrowserWindow = (options: {
+	const createBrowserWindowShell = (options: {
 		windowId: string;
 		sessionIds: string[];
 		bounds?: WindowCreationBounds;
 		isMain: boolean;
-	}): BrowserWindow => {
+	}): WindowShellHandle => {
 		const { windowId, bounds, isMain } = options;
 
 		// Restore saved window state, discarding off-screen coordinates so the
@@ -190,6 +228,7 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 			...(linuxWindowIcon ? { icon: linuxWindowIcon } : {}),
 			...(useNativeTitleBar ? {} : { titleBarStyle: 'hiddenInset' as const }),
 			...(autoHideMenuBar ? { autoHideMenuBar: true } : {}),
+			...(showInactive ? { show: false } : {}),
 			webPreferences: {
 				preload: preloadPath,
 				additionalArguments: preloadAdditionalArguments,
@@ -201,6 +240,10 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 				webviewTag: true,
 			},
 		});
+
+		// Created hidden above; show it before any maximize, which would
+		// otherwise show (and activate) it.
+		if (showInactive) browserWindow.showInactive();
 
 		// Restore maximized/fullscreen state after window is created
 		if (bounds?.isFullScreen) {
@@ -278,14 +321,18 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 					// Only save bounds when the window is in its normal state. While
 					// minimized, Windows reports bounds of (-32000, -32000), which would
 					// otherwise persist and make the window spawn off-screen next launch.
+					// Persist all fields in a single object write instead of 6 sequential writes.
+					const stateUpdate: Partial<WindowState> = {
+						isMaximized,
+						isFullScreen,
+					};
 					if (!isMaximized && !isFullScreen && !isMinimized) {
-						windowStateStore.set('x', savedBounds.x);
-						windowStateStore.set('y', savedBounds.y);
-						windowStateStore.set('width', savedBounds.width);
-						windowStateStore.set('height', savedBounds.height);
+						stateUpdate.x = savedBounds.x;
+						stateUpdate.y = savedBounds.y;
+						stateUpdate.width = savedBounds.width;
+						stateUpdate.height = savedBounds.height;
 					}
-					windowStateStore.set('isMaximized', isMaximized);
-					windowStateStore.set('isFullScreen', isFullScreen);
+					windowStateStore.set(stateUpdate);
 				} catch {
 					// Ignore ENFILE/ENOSPC errors during window close - non-critical
 				}
@@ -328,7 +375,45 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 			browserWindow.on('closed', () => persistWindowState.cancel());
 		}
 
-		// Load the app
+		// ================================================================
+		// Navigation & Window Security Hardening
+		// ================================================================
+		// Attached before loadURL() runs so no navigation can race the guards.
+		const entryUrl = buildEntryUrl(windowId, isMain);
+		attachGuestWebviewSecurity(browserWindow, preloadPath);
+		attachMainWindowNavigationGuards(browserWindow, {
+			isDevelopment,
+			devServerUrl,
+			rendererProductionUrl,
+			entryUrl,
+		});
+		attachSpellCheckContextMenu(browserWindow);
+
+		browserWindow.on('closed', () => {
+			logger.info('Browser window closed', 'Window');
+		});
+
+		// ================================================================
+		// Renderer Process Crash Detection
+		// ================================================================
+		// These handlers capture crashes that Sentry in the renderer cannot
+		// report (because the renderer process is dead or broken).
+
+		attachWindowCrashHandlers(browserWindow, getIsQuitting);
+
+		return { browserWindow, windowId, isMain };
+	};
+
+	/**
+	 * Load the renderer URL into a previously created window shell and wire
+	 * primary-only post-load hooks (React DevTools in dev, auto-updater or dev
+	 * stubs). Idempotent and safe if the window was closed before load.
+	 */
+	const loadBrowserWindow = (shell: WindowShellHandle): void => {
+		const { browserWindow, windowId, isMain } = shell;
+		if (browserWindow.isDestroyed() || loadedWindows.has(browserWindow)) return;
+		loadedWindows.add(browserWindow);
+
 		const entryUrl = buildEntryUrl(windowId, isMain);
 		if (isDevelopment) {
 			// Install React DevTools extension in development mode. The extension
@@ -360,41 +445,27 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 			}
 		}
 
-		// ================================================================
-		// Navigation & Window Security Hardening
-		// ================================================================
-
-		attachGuestWebviewSecurity(browserWindow, preloadPath);
-		attachMainWindowNavigationGuards(browserWindow, {
-			isDevelopment,
-			devServerUrl,
-			rendererProductionUrl,
-			entryUrl,
-		});
-		attachSpellCheckContextMenu(browserWindow);
-
-		browserWindow.on('closed', () => {
-			logger.info('Browser window closed', 'Window');
-		});
-
-		// ================================================================
-		// Renderer Process Crash Detection
-		// ================================================================
-		// These handlers capture crashes that Sentry in the renderer cannot
-		// report (because the renderer process is dead or broken).
-
-		attachWindowCrashHandlers(browserWindow, getIsQuitting);
 		// Initialize auto-updater (only in production, and only for the primary
 		// window - update checks/installs are a single app-wide concern).
 		if (isMain) {
 			if (!isDevelopment) {
-				initAutoUpdater(browserWindow, {
-					onBeforeQuitAndInstall: () => {
-						const confirmQuit = getConfirmQuit?.();
-						confirmQuit?.();
-					},
+				setImmediate(() => {
+					if (browserWindow.isDestroyed() || getIsQuitting?.()) return;
+					void import('../auto-updater')
+						.then(({ initAutoUpdater }) => {
+							if (browserWindow.isDestroyed() || getIsQuitting?.()) return;
+							initAutoUpdater(browserWindow, {
+								onBeforeQuitAndInstall: () => {
+									const confirmQuit = getConfirmQuit?.();
+									confirmQuit?.();
+								},
+							});
+							logger.info('Auto-updater initialized', 'Window');
+						})
+						.catch((err) => {
+							logger.error(`Failed to initialize auto-updater: ${err}`, 'Window');
+						});
 				});
-				logger.info('Auto-updater initialized', 'Window');
 			} else {
 				// Register stub handlers in development mode so users get a helpful error
 				registerDevAutoUpdaterStubs();
@@ -404,51 +475,64 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 				);
 			}
 		}
+	};
 
-		return browserWindow;
+	const createWindowShell = (options?: {
+		sessionIds?: string[];
+		bounds?: Partial<SharedWindowState>;
+	}): WindowShellHandle => {
+		const sessionIds = options?.sessionIds ?? [];
+		// Restore from the saved multi-window primary bounds when restoring a
+		// layout; otherwise fall back to the legacy single-window store.
+		const bounds = options?.bounds ?? windowStateStore.store;
+		// Adopt the saved window id (multi-window restore) so ids stay STABLE
+		// across restart and id-keyed state (e.g. a custom window name) reconnects;
+		// mint a fresh one for a first-ever launch with no saved layout.
+		const windowId = options?.bounds?.id ?? generateUUID();
+		const shell = createBrowserWindowShell({
+			windowId,
+			sessionIds,
+			bounds,
+			isMain: true,
+		});
+
+		if (windowRegistry) {
+			windowRegistry.create({
+				windowId,
+				browserWindow: shell.browserWindow,
+				sessionIds,
+				isMain: true,
+				name: options?.bounds?.name,
+				// Restore the saved per-window panel-collapse state (undefined on a
+				// fresh launch -> registry defaults to expanded).
+				leftPanelCollapsed: options?.bounds?.leftPanelCollapsed,
+				rightPanelCollapsed: options?.bounds?.rightPanelCollapsed,
+			});
+			// Keep the registry consistent if the primary closes. On macOS the
+			// app stays alive after all windows close and a later `activate`
+			// rebuilds a fresh primary, so the stale entry must not linger.
+			shell.browserWindow.on('closed', () => {
+				windowRegistry.remove(windowId);
+			});
+		}
+
+		return shell;
 	};
 
 	return {
+		focusRestoredWindow: (browserWindow) => {
+			if (showInactive || !browserWindow || browserWindow.isDestroyed()) return;
+			browserWindow.focus();
+		},
+		createWindowShell,
+		loadWindow: loadBrowserWindow,
 		createWindow: (options?: {
 			sessionIds?: string[];
 			bounds?: Partial<SharedWindowState>;
 		}): BrowserWindow => {
-			const sessionIds = options?.sessionIds ?? [];
-			// Restore from the saved multi-window primary bounds when restoring a
-			// layout; otherwise fall back to the legacy single-window store.
-			const bounds = options?.bounds ?? windowStateStore.store;
-			// Adopt the saved window id (multi-window restore) so ids stay STABLE
-			// across restart and id-keyed state (e.g. a custom window name) reconnects;
-			// mint a fresh one for a first-ever launch with no saved layout.
-			const windowId = options?.bounds?.id ?? generateUUID();
-			const browserWindow = createBrowserWindow({
-				windowId,
-				sessionIds,
-				bounds,
-				isMain: true,
-			});
-
-			if (windowRegistry) {
-				windowRegistry.create({
-					windowId,
-					browserWindow,
-					sessionIds,
-					isMain: true,
-					name: options?.bounds?.name,
-					// Restore the saved per-window panel-collapse state (undefined on a
-					// fresh launch -> registry defaults to expanded).
-					leftPanelCollapsed: options?.bounds?.leftPanelCollapsed,
-					rightPanelCollapsed: options?.bounds?.rightPanelCollapsed,
-				});
-				// Keep the registry consistent if the primary closes. On macOS the
-				// app stays alive after all windows close and a later `activate`
-				// rebuilds a fresh primary, so the stale entry must not linger.
-				browserWindow.on('closed', () => {
-					windowRegistry.remove(windowId);
-				});
-			}
-
-			return browserWindow;
+			const shell = createWindowShell(options);
+			loadBrowserWindow(shell);
+			return shell.browserWindow;
 		},
 
 		createSecondaryWindow: (
@@ -458,12 +542,13 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 			// Adopt the saved id on restore so ids stay stable across restart and a
 			// custom window name (keyed by id) reconnects; mint fresh otherwise.
 			const windowId = bounds?.id ?? generateUUID();
-			const browserWindow = createBrowserWindow({
+			const shell = createBrowserWindowShell({
 				windowId,
 				sessionIds,
 				bounds,
 				isMain: false,
 			});
+			const { browserWindow } = shell;
 
 			windowRegistry?.create({
 				windowId,
@@ -493,6 +578,8 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 					notifySessionsReclaimedToPrimary(windowRegistry, reclaimed.movedSessionIds.length);
 				}
 			});
+
+			loadBrowserWindow(shell);
 
 			return browserWindow;
 		},

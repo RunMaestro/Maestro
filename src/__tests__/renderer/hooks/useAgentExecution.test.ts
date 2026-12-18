@@ -1,12 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import { useAgentExecution } from '../../../renderer/hooks';
+import { useAgentExecution } from '../../../renderer/hooks/agent/useAgentExecution';
 import type { Session, AITab, UsageStats, QueuedItem } from '../../../renderer/types';
 import { createMockAITab } from '../../helpers/mockTab';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
-import { observeEffortRejection } from '../../../renderer/services/effortRejection';
-import { resetEffortRejections } from '../../../shared/effortRejection';
+import {
+	isEffortFallbackArmed,
+	observeEffortRejection,
+} from '../../../renderer/services/effortRejection';
+import { getEffortRejection, resetEffortRejections } from '../../../shared/effortRejection';
+import { AUTO_RUN_TURN_ABORTED } from '../../../renderer/hooks/batch/internal/autoRunTurnAbort';
 
 const createMockTab = (overrides: Partial<AITab> = {}): AITab =>
 	createMockAITab({
@@ -17,15 +21,8 @@ const createMockTab = (overrides: Partial<AITab> = {}): AITab =>
 
 // Thin wrapper: pre-populates an AI tab so agent execution has a tab
 // target for spawned processes.
-const createMockSession = (overrides: Partial<Session> = {}): Session => {
-	const baseTab = createMockTab();
-	return baseCreateMockSession({
-		isGitRepo: true,
-		aiTabs: [baseTab],
-		activeTabId: baseTab.id,
-		...overrides,
-	});
-};
+const createMockSession = (overrides: Partial<Session> = {}): Session =>
+	createMockSessionWithTab({ isGitRepo: true, ...overrides });
 
 const baseUsage: UsageStats = {
 	inputTokens: 1,
@@ -46,6 +43,8 @@ describe('useAgentExecution', () => {
 		onUsage: vi.fn(),
 		onExit: vi.fn(),
 		onAgentError: vi.fn(),
+		onToolExecution: vi.fn(),
+		onThinkingChunk: vi.fn(),
 	};
 
 	let onDataHandler: ((sid: string, data: string) => void) | undefined;
@@ -53,6 +52,8 @@ describe('useAgentExecution', () => {
 	let onUsageHandler: ((sid: string, usage: UsageStats) => void) | undefined;
 	let onExitHandler: ((sid: string) => void) | undefined;
 	let onAgentErrorHandler: ((sid: string, error: { message: string }) => void) | undefined;
+	let onToolExecutionHandler: ((sid: string, toolEvent: unknown) => void) | undefined;
+	let onThinkingChunkHandler: ((sid: string, content: string) => void) | undefined;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -62,6 +63,8 @@ describe('useAgentExecution', () => {
 		onUsageHandler = undefined;
 		onExitHandler = undefined;
 		onAgentErrorHandler = undefined;
+		onToolExecutionHandler = undefined;
+		onThinkingChunkHandler = undefined;
 
 		mockProcess.spawn.mockResolvedValue(undefined);
 		mockProcess.onData.mockImplementation((handler: (sid: string, data: string) => void) => {
@@ -88,6 +91,18 @@ describe('useAgentExecution', () => {
 				return () => {};
 			}
 		);
+		mockProcess.onToolExecution.mockImplementation(
+			(handler: (sid: string, toolEvent: unknown) => void) => {
+				onToolExecutionHandler = handler;
+				return () => {};
+			}
+		);
+		mockProcess.onThinkingChunk.mockImplementation(
+			(handler: (sid: string, content: string) => void) => {
+				onThinkingChunkHandler = handler;
+				return () => {};
+			}
+		);
 
 		window.maestro = {
 			...window.maestro,
@@ -111,8 +126,89 @@ describe('useAgentExecution', () => {
 	});
 
 	afterEach(() => {
+		resetEffortRejections();
 		vi.useRealTimers();
 		Object.assign(window.maestro, originalMaestro);
+	});
+
+	it('lets go of an Auto Run turn when its run is force-ended, even one still waiting on the queue', async () => {
+		// The turn exits, but a queued message keeps the agent busy and never drains: before the
+		// abort signal, this spawn polled forever and its Auto Run stayed "stopping".
+		const queued: QueuedItem = {
+			id: 'queued-1',
+			timestamp: 1700000000100,
+			tabId: 'tab-1',
+			type: 'message',
+			text: 'Queued message',
+		};
+		const session = createMockSession({
+			state: 'busy',
+			executionQueue: [queued],
+			aiTabs: [createMockTab({ id: 'tab-1', state: 'busy' })],
+		});
+		const { result } = renderHook(() =>
+			useAgentExecution({
+				activeSessionId: session.id,
+				sessionsRef: { current: [session] },
+				setSessions: vi.fn(),
+				processQueuedItemRef: { current: vi.fn().mockResolvedValue(undefined) },
+				setFlashNotification: vi.fn(),
+				setSuccessFlashNotification: vi.fn(),
+			})
+		);
+		const controller = new AbortController();
+		let settled = false;
+		const spawnPromise = result.current
+			.spawnAgentForSession(session.id, 'Batch task', undefined, {
+				isAutoRun: true,
+				abortSignal: controller.signal,
+			})
+			.then((value) => {
+				settled = true;
+				return value;
+			});
+
+		await waitFor(() => expect(mockProcess.spawn).toHaveBeenCalledTimes(1));
+		const targetSessionId = mockProcess.spawn.mock.calls[0][0].sessionId as string;
+		act(() => {
+			onExitHandler?.(targetSessionId, 0);
+		});
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(settled).toBe(false);
+
+		controller.abort();
+
+		await expect(spawnPromise).resolves.toMatchObject({
+			success: false,
+			error: AUTO_RUN_TURN_ABORTED,
+		});
+		// The run's kill lists live processes only; the aborted turn ends its own by exact key.
+		expect(mockProcess.kill).toHaveBeenCalledWith(targetSessionId);
+	});
+
+	it('does not start a turn for an Auto Run already force-ended', async () => {
+		const session = createMockSession({ aiTabs: [createMockTab({ state: 'idle' })] });
+		const { result } = renderHook(() =>
+			useAgentExecution({
+				activeSessionId: session.id,
+				sessionsRef: { current: [session] },
+				setSessions: vi.fn(),
+				processQueuedItemRef: { current: null },
+				setFlashNotification: vi.fn(),
+				setSuccessFlashNotification: vi.fn(),
+			})
+		);
+		const controller = new AbortController();
+		controller.abort();
+
+		await expect(
+			result.current.spawnAgentForSession(session.id, 'Batch task', undefined, {
+				isAutoRun: true,
+				abortSignal: controller.signal,
+			})
+		).resolves.toMatchObject({ success: false, error: AUTO_RUN_TURN_ABORTED });
+		expect(mockProcess.spawn).not.toHaveBeenCalled();
+		expect(mockProcess.kill).not.toHaveBeenCalled();
 	});
 
 	it('spawns a batch agent and returns aggregated results', async () => {
@@ -556,6 +652,391 @@ describe('useAgentExecution', () => {
 		expect(resultData.error).toBe(reason);
 	});
 
+	it('retries a refused Antigravity synopsis once at the session effort without looping', async () => {
+		const session = createMockSession({ toolType: 'antigravity' });
+		const sessionsRef = { current: [session] };
+		vi.mocked(window.maestro.agents.get).mockResolvedValue({
+			id: 'antigravity',
+			command: 'agy',
+			args: [],
+		} as Awaited<ReturnType<typeof window.maestro.agents.get>>);
+
+		const { result } = renderHook(() =>
+			useAgentExecution({
+				activeSessionId: session.id,
+				sessionsRef,
+				setSessions: vi.fn(),
+				processQueuedItemRef: { current: null },
+				setFlashNotification: vi.fn(),
+				setSuccessFlashNotification: vi.fn(),
+			})
+		);
+
+		const spawnPromise = result.current.spawnBackgroundSynopsis(
+			session.id,
+			session.cwd,
+			'resume-agy',
+			'Summarize session',
+			'antigravity',
+			{ customModel: 'gpt-oss-120b', customEffort: 'medium' }
+		);
+
+		await waitFor(() => {
+			expect(mockProcess.spawn).toHaveBeenCalledTimes(1);
+		});
+		const firstSpawn = mockProcess.spawn.mock.calls[0][0];
+		expect(firstSpawn.sessionCustomModel).toBe('gpt-oss-120b');
+		expect(firstSpawn.sessionCustomEffort).toBe('low');
+
+		const rejectionError = {
+			agentId: 'antigravity',
+			message:
+				'error: invalid model selection (--model "gpt-oss-120b" --effort "low"): gpt-oss-120b has no "low" effort (available: medium)',
+		};
+		act(() => {
+			observeEffortRejection(firstSpawn.sessionId as string, rejectionError);
+			onAgentErrorHandler?.(firstSpawn.sessionId as string, rejectionError);
+			onExitHandler?.(firstSpawn.sessionId as string, 1);
+		});
+
+		await waitFor(() => {
+			expect(mockProcess.spawn).toHaveBeenCalledTimes(2);
+		});
+		const retrySpawn = mockProcess.spawn.mock.calls[1][0];
+		expect(retrySpawn.sessionCustomModel).toBe('gpt-oss-120b');
+		expect(retrySpawn.sessionCustomEffort).toBe('medium');
+
+		// A failure on the retry must not loop.
+		act(() => {
+			onAgentErrorHandler?.(retrySpawn.sessionId as string, { message: 'retry failed' });
+			onExitHandler?.(retrySpawn.sessionId as string, 1);
+		});
+
+		const resultData = await spawnPromise;
+		expect(resultData.success).toBe(false);
+		expect(mockProcess.spawn).toHaveBeenCalledTimes(2);
+	});
+
+	it('retries a refused Antigravity synopsis when the model comes from agent config', async () => {
+		const session = createMockSession({ toolType: 'antigravity' });
+		const sessionsRef = { current: [session] };
+		vi.mocked(window.maestro.agents.get).mockResolvedValue({
+			id: 'antigravity',
+			command: 'agy',
+			args: [],
+			// Real IPC (stripAgentFunctions) strips argBuilder from configOptions.
+			configOptions: [
+				{
+					key: 'model',
+					type: 'select',
+					label: 'Model',
+					default: '',
+				},
+			],
+		} as Awaited<ReturnType<typeof window.maestro.agents.get>>);
+		vi.mocked(window.maestro.agents.getConfig).mockResolvedValue({
+			model: 'gpt-oss-120b',
+		});
+
+		const { result } = renderHook(() =>
+			useAgentExecution({
+				activeSessionId: session.id,
+				sessionsRef,
+				setSessions: vi.fn(),
+				processQueuedItemRef: { current: null },
+				setFlashNotification: vi.fn(),
+				setSuccessFlashNotification: vi.fn(),
+			})
+		);
+
+		const spawnPromise = result.current.spawnBackgroundSynopsis(
+			session.id,
+			session.cwd,
+			'resume-agy-agent-cfg',
+			'Summarize session',
+			'antigravity'
+		);
+
+		await waitFor(() => {
+			expect(mockProcess.spawn).toHaveBeenCalledTimes(1);
+		});
+		const firstSpawn = mockProcess.spawn.mock.calls[0][0];
+		expect(firstSpawn.sessionCustomModel).toBe('gpt-oss-120b');
+		expect(firstSpawn.sessionCustomEffort).toBe('low');
+
+		const rejectionError = {
+			agentId: 'antigravity',
+			message:
+				'error: invalid model selection (--model "gpt-oss-120b" --effort "low"): gpt-oss-120b has no "low" effort (available: medium)',
+		};
+		act(() => {
+			observeEffortRejection(firstSpawn.sessionId as string, rejectionError);
+			onAgentErrorHandler?.(firstSpawn.sessionId as string, rejectionError);
+			onExitHandler?.(firstSpawn.sessionId as string, 1);
+		});
+
+		await waitFor(() => {
+			expect(mockProcess.spawn).toHaveBeenCalledTimes(2);
+		});
+		const retrySpawn = mockProcess.spawn.mock.calls[1][0];
+		expect(retrySpawn.sessionCustomModel).toBe('gpt-oss-120b');
+		expect(retrySpawn.sessionCustomEffort).toBeUndefined();
+
+		act(() => {
+			onDataHandler?.(retrySpawn.sessionId as string, '**Summary:** Done');
+			onExitHandler?.(retrySpawn.sessionId as string, 0);
+		});
+
+		const resultData = await spawnPromise;
+		expect(resultData.success).toBe(true);
+		expect(mockProcess.spawn).toHaveBeenCalledTimes(2);
+	});
+
+	it('retries a refused Antigravity synopsis when the model is set through customArgs', async () => {
+		const session = createMockSession({ toolType: 'antigravity' });
+		const sessionsRef = { current: [session] };
+		vi.mocked(window.maestro.agents.get).mockResolvedValue({
+			id: 'antigravity',
+			command: 'agy',
+			args: [],
+			configOptions: [
+				{
+					key: 'model',
+					type: 'select',
+					label: 'Model',
+					default: '',
+				},
+			],
+		} as Awaited<ReturnType<typeof window.maestro.agents.get>>);
+		vi.mocked(window.maestro.agents.getConfig).mockResolvedValue({
+			model: 'gemini-4-neon',
+		});
+
+		const { result } = renderHook(() =>
+			useAgentExecution({
+				activeSessionId: session.id,
+				sessionsRef,
+				setSessions: vi.fn(),
+				processQueuedItemRef: { current: null },
+				setFlashNotification: vi.fn(),
+				setSuccessFlashNotification: vi.fn(),
+			})
+		);
+
+		const spawnPromise = result.current.spawnBackgroundSynopsis(
+			session.id,
+			session.cwd,
+			'resume-agy-custom-args',
+			'Summarize session',
+			'antigravity',
+			{ customArgs: '--model gpt-oss-120b', customEffort: 'medium' }
+		);
+
+		await waitFor(() => {
+			expect(mockProcess.spawn).toHaveBeenCalledTimes(1);
+		});
+		const firstSpawn = mockProcess.spawn.mock.calls[0][0];
+		expect(firstSpawn.sessionCustomModel).toBe('gpt-oss-120b');
+		expect(firstSpawn.sessionCustomEffort).toBe('low');
+		expect(firstSpawn.sessionCustomArgs).toBe('--model gpt-oss-120b');
+
+		const rejectionError = {
+			agentId: 'antigravity',
+			message:
+				'error: invalid model selection (--model "gpt-oss-120b" --effort "low"): gpt-oss-120b has no "low" effort (available: medium)',
+		};
+		act(() => {
+			observeEffortRejection(firstSpawn.sessionId as string, rejectionError);
+			onAgentErrorHandler?.(firstSpawn.sessionId as string, rejectionError);
+			onExitHandler?.(firstSpawn.sessionId as string, 1);
+		});
+
+		await waitFor(() => {
+			expect(mockProcess.spawn).toHaveBeenCalledTimes(2);
+		});
+		const retrySpawn = mockProcess.spawn.mock.calls[1][0];
+		expect(retrySpawn.sessionCustomModel).toBe('gpt-oss-120b');
+		expect(retrySpawn.sessionCustomEffort).toBe('medium');
+
+		act(() => {
+			onDataHandler?.(retrySpawn.sessionId as string, '**Summary:** Done');
+			onExitHandler?.(retrySpawn.sessionId as string, 0);
+		});
+
+		const resultData = await spawnPromise;
+		expect(resultData.success).toBe(true);
+		expect(mockProcess.spawn).toHaveBeenCalledTimes(2);
+	});
+
+	it('still arms and retries a refused Codex synopsis once', async () => {
+		const session = createMockSession({ toolType: 'codex' });
+		const sessionsRef = { current: [session] };
+		vi.mocked(window.maestro.agents.get).mockResolvedValue({
+			id: 'codex',
+			command: 'codex',
+			args: [],
+		} as Awaited<ReturnType<typeof window.maestro.agents.get>>);
+
+		const { result } = renderHook(() =>
+			useAgentExecution({
+				activeSessionId: session.id,
+				sessionsRef,
+				setSessions: vi.fn(),
+				processQueuedItemRef: { current: null },
+				setFlashNotification: vi.fn(),
+				setSuccessFlashNotification: vi.fn(),
+			})
+		);
+
+		const spawnPromise = result.current.spawnBackgroundSynopsis(
+			session.id,
+			session.cwd,
+			'resume-codex',
+			'Summarize session',
+			'codex',
+			{ customModel: 'gpt-6-astra', customEffort: 'high' }
+		);
+
+		await waitFor(() => {
+			expect(mockProcess.spawn).toHaveBeenCalledTimes(1);
+		});
+		const firstSpawn = mockProcess.spawn.mock.calls[0][0];
+		expect(firstSpawn.sessionCustomModel).toBe('gpt-6-astra');
+		expect(firstSpawn.sessionCustomEffort).toBe('low');
+
+		const rejectionError = {
+			agentId: 'codex',
+			message:
+				"Unsupported value: 'low' is not supported with the 'gpt-6-astra' model. Supported values are: 'medium', 'high'. (\"param\":\"reasoning.effort\")",
+		};
+		act(() => {
+			observeEffortRejection(firstSpawn.sessionId as string, rejectionError);
+			onAgentErrorHandler?.(firstSpawn.sessionId as string, rejectionError);
+			onExitHandler?.(firstSpawn.sessionId as string, 1);
+		});
+
+		await waitFor(() => {
+			expect(mockProcess.spawn).toHaveBeenCalledTimes(2);
+		});
+		const retrySpawn = mockProcess.spawn.mock.calls[1][0];
+		expect(retrySpawn.sessionCustomModel).toBe('gpt-6-astra');
+		expect(retrySpawn.sessionCustomEffort).toBe('high');
+
+		act(() => {
+			onDataHandler?.(retrySpawn.sessionId as string, '**Summary:** Done');
+			onExitHandler?.(retrySpawn.sessionId as string, 0);
+		});
+
+		const resultData = await spawnPromise;
+		expect(resultData.success).toBe(true);
+		expect(mockProcess.spawn).toHaveBeenCalledTimes(2);
+	});
+
+	it('keeps non-shared provider synopsis settings unchanged when agent config sets a model', async () => {
+		const session = createMockSession({ toolType: 'claude-code' });
+		const sessionsRef = { current: [session] };
+		vi.mocked(window.maestro.agents.get).mockResolvedValue({
+			id: 'claude-code',
+			command: 'claude',
+			args: [],
+			configOptions: [
+				{
+					key: 'model',
+					type: 'select',
+					label: 'Model',
+					default: '',
+					argBuilder: (value: unknown) =>
+						typeof value === 'string' && value ? ['--model', value] : [],
+				},
+			],
+		} as Awaited<ReturnType<typeof window.maestro.agents.get>>);
+		vi.mocked(window.maestro.agents.getConfig).mockResolvedValue({
+			model: 'opus[1m]',
+		});
+
+		const { result } = renderHook(() =>
+			useAgentExecution({
+				activeSessionId: session.id,
+				sessionsRef,
+				setSessions: vi.fn(),
+				processQueuedItemRef: { current: null },
+				setFlashNotification: vi.fn(),
+				setSuccessFlashNotification: vi.fn(),
+			})
+		);
+
+		const spawnPromise = result.current.spawnBackgroundSynopsis(
+			session.id,
+			session.cwd,
+			'resume-claude-agent-cfg',
+			'Summarize session',
+			'claude-code'
+		);
+
+		await waitFor(() => {
+			expect(mockProcess.spawn).toHaveBeenCalledTimes(1);
+		});
+		const spawned = mockProcess.spawn.mock.calls[0][0];
+		expect(spawned.sessionCustomModel).toBe('haiku');
+		expect(spawned.sessionCustomEffort).toBe('low');
+
+		act(() => {
+			onDataHandler?.(spawned.sessionId as string, '**Summary:** Done');
+			onExitHandler?.(spawned.sessionId as string, 0);
+		});
+
+		expect((await spawnPromise).success).toBe(true);
+	});
+
+	it('does not spawn a synopsis if cancelPendingSynopsis is called while resolving agent config', async () => {
+		const session = createMockSession({ toolType: 'antigravity' });
+		const sessionsRef = { current: [session] };
+		let resolveConfig!: (value: Record<string, unknown>) => void;
+		vi.mocked(window.maestro.agents.get).mockResolvedValue({
+			id: 'antigravity',
+			command: 'agy',
+			args: [],
+		} as Awaited<ReturnType<typeof window.maestro.agents.get>>);
+		vi.mocked(window.maestro.agents.getConfig).mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolveConfig = resolve;
+				})
+		);
+
+		const { result } = renderHook(() =>
+			useAgentExecution({
+				activeSessionId: session.id,
+				sessionsRef,
+				setSessions: vi.fn(),
+				processQueuedItemRef: { current: null },
+				setFlashNotification: vi.fn(),
+				setSuccessFlashNotification: vi.fn(),
+			})
+		);
+
+		const spawnPromise = result.current.spawnBackgroundSynopsis(
+			session.id,
+			session.cwd,
+			'resume-cancelled-during-await',
+			'Summarize session',
+			'antigravity'
+		);
+
+		await waitFor(() => {
+			expect(window.maestro.agents.getConfig).toHaveBeenCalledTimes(1);
+		});
+
+		await act(async () => {
+			await result.current.cancelPendingSynopsis(session.id);
+		});
+		resolveConfig({ model: 'gpt-oss-120b' });
+
+		const resultData = await spawnPromise;
+		expect(resultData.success).toBe(false);
+		expect(mockProcess.spawn).not.toHaveBeenCalled();
+	});
+
 	it('includes appendSystemPrompt in batch spawns', async () => {
 		const session = createMockSession({
 			state: 'busy',
@@ -695,7 +1176,7 @@ describe('useAgentExecution', () => {
 			expect(session.customEffort).toBe('low');
 		});
 
-		it("sends a tier's Run on target with the spawn, and nothing when the task names none", async () => {
+		it("sends a tier's model source with the spawn, and nothing when the task names none", async () => {
 			const local = { type: 'source' as const, endpointId: 'maestro-server', model: 'qwen3.5-4b' };
 			const session = createMockSession({
 				state: 'busy',
@@ -783,7 +1264,7 @@ describe('useAgentExecution', () => {
 				expect(row).not.toHaveProperty('routedTier');
 			});
 
-			it("names the agent's own Run on source when the task names no place", async () => {
+			it("names the agent's own model source when the task names no place", async () => {
 				const row = await recordedRow(sessionWith({ runOn: ollama }), {});
 
 				expect(row).toMatchObject({ runOnEndpoint: 'ep-ollama', runOnModel: 'qwen3:latest' });
@@ -1252,6 +1733,61 @@ describe('useAgentExecution', () => {
 			expect(res.errorKind).toBe('watchdog-stalled');
 		});
 
+		// #1962: stream-json providers (Claude Code) emit `data` only for the final
+		// result, so mid-turn tool calls, thinking and usage must count as activity
+		// or the silence watchdog becomes a wall-clock limit on busy tasks.
+		it('treats tool executions, thinking chunks and usage as activity for the inactivity watchdog', async () => {
+			vi.useFakeTimers();
+			const mockKill = vi.fn().mockResolvedValue(true);
+			window.maestro.process.kill = mockKill;
+			useSettingsStore.setState({
+				autoRunInactivityTimeoutMin: 1,
+				autoRunMaxTaskDurationMin: 0,
+			} as any);
+
+			const session = createMockSession({ state: 'busy' });
+			const { result } = renderForWatchdog(session);
+
+			const spawnPromise = result.current.spawnAgentForSession(
+				session.id,
+				'Batch task',
+				undefined,
+				{
+					isAutoRun: true,
+				}
+			);
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			const targetSessionId = mockProcess.spawn.mock.calls[0][0].sessionId as string;
+
+			// No `data` at all, but a non-data event every 45s for 4.5 minutes,
+			// far past the 1-minute silence threshold measured from the start.
+			const pulses = [
+				() =>
+					onToolExecutionHandler?.(targetSessionId, { toolName: 'Bash', timestamp: Date.now() }),
+				() => onThinkingChunkHandler?.(targetSessionId, 'thinking...'),
+				() => onUsageHandler?.(targetSessionId, baseUsage),
+			];
+			for (let i = 0; i < 6; i++) {
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(45 * 1000);
+					pulses[i % pulses.length]();
+				});
+			}
+			expect(mockKill).not.toHaveBeenCalled();
+
+			// Events stop: silence now crosses the threshold and the watchdog fires.
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(75 * 1000);
+			});
+
+			const res = await spawnPromise;
+			expect(mockKill).toHaveBeenCalledWith(targetSessionId);
+			expect(res.errorKind).toBe('watchdog-stalled');
+		});
+
 		it('never starts a watchdog when both inactivity and max-duration are unlimited (0)', async () => {
 			vi.useFakeTimers();
 			const mockKill = vi.fn().mockResolvedValue(true);
@@ -1361,6 +1897,127 @@ describe('useAgentExecution', () => {
 			const outcome = await spawnPromise;
 			expect(outcome.success).toBe(true);
 			expect(outcome.response).toBe('done');
+		});
+
+		it.each([
+			['Auto Run override, equal inherited effort', true, 'LOW', 'low', 1],
+			['Auto Run override, distinct but unqualified fallback', true, 'LOW', 'high', 1],
+			['explicit override', false, 'LOW', 'high', 1],
+			['unknown override provenance', true, 'LOW', undefined, 1],
+			['explicit session effort and zero exit', false, undefined, 'LOW', 0],
+			['provider effort unknown to renderer', true, undefined, undefined, 1],
+		] as const)(
+			'preserves Grok refusal without retry for %s',
+			async (_name, isAutoRun, effortOverride, customEffort, exitCode) => {
+				vi.mocked(window.maestro.agents.get).mockResolvedValue({
+					id: 'grok',
+					command: 'grok',
+					args: [],
+				} as Awaited<ReturnType<typeof window.maestro.agents.get>>);
+				const session = createMockSession({
+					toolType: 'grok',
+					customModel: 'grok-test-model',
+					customEffort,
+					customEnvVars: { GROK_HOME: 'synthetic-account' },
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'synthetic-host' },
+				});
+				const unsubscribeError = vi.fn();
+				mockProcess.onAgentError.mockImplementationOnce((handler) => {
+					onAgentErrorHandler = handler;
+					return unsubscribeError;
+				});
+				const { result } = renderExecution(session);
+				const spawnPromise = result.current.spawnAgentForSession(
+					session.id,
+					'Do the task',
+					undefined,
+					{ isAutoRun, effortOverride }
+				);
+				await waitFor(() => expect(mockProcess.spawn).toHaveBeenCalledTimes(1));
+				const first = mockProcess.spawn.mock.calls[0][0];
+				expect(first).toMatchObject({
+					toolType: 'grok',
+					command: 'grok',
+					cwd: session.cwd,
+					sessionCustomModel: session.customModel,
+					sessionCustomEffort: effortOverride ?? customEffort,
+					sessionCustomEnvVars: session.customEnvVars,
+					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+					querySource: isAutoRun ? 'auto' : 'user',
+				});
+				// These origins share an API with no hint-provenance or validated-menu
+				// input. Even diagnostic supported values cannot authorize a retry.
+				const nativeError = {
+					agentId: 'grok',
+					message: "--effort/--reasoning-effort: unknown effort level 'LOW'; use one of: high",
+				};
+				expect(isEffortFallbackArmed(first.sessionId)).toBe(false);
+				expect(observeEffortRejection(first.sessionId, nativeError)?.value).toBe('LOW');
+				expect(getEffortRejection('grok', 'low')?.value).toBe('LOW');
+				await act(async () => {
+					onAgentErrorHandler?.('unrelated-process', { message: 'unrelated failure' });
+					onAgentErrorHandler?.(first.sessionId, nativeError);
+					onAgentErrorHandler?.(first.sessionId, { message: 'later generic exit error' });
+					(onExitHandler as (sid: string, code: number) => void)(first.sessionId, exitCode);
+				});
+				expect(await spawnPromise).toMatchObject({
+					success: false,
+					response: '',
+					error: nativeError.message,
+					errorKind: 'process-exit',
+				});
+				expect(mockProcess.spawn).toHaveBeenCalledTimes(1);
+				expect(unsubscribeError).toHaveBeenCalledOnce();
+				expect(isEffortFallbackArmed(first.sessionId)).toBe(false);
+			}
+		);
+
+		it('preserves a resumed Grok synopsis refusal without dropping inherited effort', async () => {
+			vi.mocked(window.maestro.agents.get).mockResolvedValue({
+				id: 'grok',
+				command: 'grok',
+				args: [],
+			} as Awaited<ReturnType<typeof window.maestro.agents.get>>);
+			const session = createMockSession({ toolType: 'grok' });
+			const config = {
+				customModel: 'grok-test-model',
+				customEffort: 'LOW',
+				customEnvVars: { GROK_HOME: 'synthetic-account' },
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'synthetic-host' },
+			};
+			const { result } = renderExecution(session);
+			const spawnPromise = result.current.spawnBackgroundSynopsis(
+				session.id,
+				session.cwd,
+				'resume-grok',
+				'Summarize session',
+				'grok',
+				config
+			);
+			await waitFor(() => expect(mockProcess.spawn).toHaveBeenCalledTimes(1));
+			const first = mockProcess.spawn.mock.calls[0][0];
+			expect(first).toMatchObject({
+				toolType: 'grok',
+				agentSessionId: 'resume-grok',
+				cwd: session.cwd,
+				sessionCustomModel: config.customModel,
+				sessionCustomEffort: 'LOW',
+				sessionCustomEnvVars: config.customEnvVars,
+				sessionSshRemoteConfig: config.sessionSshRemoteConfig,
+			});
+			expect(isEffortFallbackArmed(first.sessionId)).toBe(false);
+			const nativeError = {
+				agentId: 'grok',
+				message: "--effort/--reasoning-effort: unknown effort level 'LOW'; use one of: high",
+			};
+			observeEffortRejection(first.sessionId, nativeError);
+			await act(async () => {
+				onAgentErrorHandler?.(first.sessionId, nativeError);
+				(onExitHandler as (sid: string, code: number) => void)(first.sessionId, 1);
+			});
+			expect(await spawnPromise).toMatchObject({ success: false, error: nativeError.message });
+			expect(mockProcess.spawn).toHaveBeenCalledTimes(1);
+			expect(isEffortFallbackArmed(first.sessionId)).toBe(false);
 		});
 
 		it('does not retry a task that sent no effort override', async () => {

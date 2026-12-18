@@ -15,6 +15,9 @@ interface BuildSearchCommandsArgs {
 	/** Open cross-tab message search. Omitted when there are no AI tabs to search. */
 	openCrossTabSearch?: () => void;
 	searchAllTabsShortcut?: Shortcut;
+	/** Open Recall (all agents). Omitted while the Recall Encore Feature is off. */
+	openRecall?: () => void;
+	recallShortcut?: Shortcut;
 }
 
 export function buildSearchCommands({
@@ -29,6 +32,8 @@ export function buildSearchCommands({
 	setHistorySearchFilterOpen,
 	openCrossTabSearch,
 	searchAllTabsShortcut,
+	openRecall,
+	recallShortcut,
 }: BuildSearchCommandsArgs): QuickAction[] {
 	return [
 		{
@@ -61,13 +66,27 @@ export function buildSearchCommands({
 			? [
 					{
 						id: 'searchAllTabs',
-						label: 'Search: Messages (All Agent Tabs)',
+						label: "Search: Messages (This Agent's Tabs)",
 						subtext: 'Search every open tab in this agent and jump to the hit',
 						shortcut: searchAllTabsShortcut,
 						action: () => {
 							setQuickActionOpen(false);
 							setActiveFocus('main');
 							openCrossTabSearch();
+						},
+					} satisfies QuickAction,
+				]
+			: []),
+		...(openRecall
+			? [
+					{
+						id: 'recall',
+						label: 'Recall: Search All Agents',
+						subtext: "Search every agent's conversations and jump to the message",
+						shortcut: recallShortcut,
+						action: () => {
+							setQuickActionOpen(false);
+							openRecall();
 						},
 					} satisfies QuickAction,
 				]

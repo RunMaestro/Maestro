@@ -25,6 +25,8 @@ vi.mock('../../../cli/services/storage', async (importOriginal) => ({
 	readActiveAgentId: vi.fn(() => 'agent-active'),
 	readSettingValue: vi.fn(),
 	writeSettingValue: vi.fn(() => true),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
 	readLocalModelAssignments: vi.fn(() => ({})),
 }));
 
@@ -36,6 +38,7 @@ import {
 	voiceInputSet,
 	voiceLatency,
 	voiceListen,
+	voiceListenMode,
 	voiceMute,
 	voiceScope,
 	voiceSend,
@@ -70,6 +73,9 @@ function session(overrides: Partial<VoiceSessionView> = {}): VoiceSessionView {
 		origin: { kind: 'local' },
 		windowId: 'window-1',
 		listenPaused: false,
+		listenMode: 'hands-free',
+		awake: true,
+		wakePhrase: 'Hey Jarvis',
 		startedAt: 1,
 		providerIds: { stt: 'parakeet-local', tts: 'system-tts', brain: 'mock-brain' },
 		...overrides,
@@ -161,6 +167,25 @@ describe('voice commands', () => {
 			expect(text).toContain('or say: go maestro');
 			expect(text).toContain('Ready: a session can start');
 			expect(text).toContain('Hands-free: the wake word cannot run');
+		});
+
+		it('says which listen mode a live session is in, and what a sleeping one waits for', () => {
+			expect(describeVoiceSession(session())).toBe(
+				'listening, talking to the Conductor, microphone open, open mic'
+			);
+			expect(describeVoiceSession(session({ listenMode: 'wake-word', awake: false }))).toContain(
+				'wake word (waiting for "Hey Jarvis")'
+			);
+			expect(describeVoiceSession(session({ listenMode: 'wake-word', awake: true }))).toContain(
+				'wake word (awake)'
+			);
+		});
+
+		it('leaves the mode out for an app too old to report one', () => {
+			const older = session({ listenMode: undefined as never });
+			expect(describeVoiceSession(older)).toBe(
+				'listening, talking to the Conductor, microphone open'
+			);
 		});
 
 		it('reads an idle snapshot as no session', () => {
@@ -353,6 +378,37 @@ describe('voice commands', () => {
 				{ action: 'send' },
 				{ action: 'stop-reply' },
 			]);
+		});
+
+		it('switches the listen mode in the words people use for it', async () => {
+			const { sent } = mockBridge((request) =>
+				request.action === 'listen-mode'
+					? ok({ applied: true, mode: request.mode })
+					: ok({ session: session() })
+			);
+
+			await voiceListenMode('wake-word', {});
+			await voiceListenMode('open', {});
+			await voiceListenMode('PTT', {});
+
+			expect(sent.map((entry) => entry.request)).toEqual([
+				{ action: 'listen-mode', mode: 'wake-word' },
+				{ action: 'listen-mode', mode: 'hands-free' },
+				{ action: 'listen-mode', mode: 'push-to-talk' },
+			]);
+			expect(printed()).toContain('Listen mode: Wake word.');
+		});
+
+		it('says a mode picked with no session running is kept for the next one', async () => {
+			mockBridge(() => ok({ applied: false, mode: 'wake-word' }));
+			await voiceListenMode('wake', {});
+			expect(printed()).toContain('the next one opens in it');
+		});
+
+		it('refuses a listen mode it does not know, before asking the app', async () => {
+			const { sent } = mockBridge(() => ok({ applied: true, mode: 'hands-free' }));
+			await expect(voiceListenMode('loud', {})).rejects.toThrow(`exit:${ExitCode.InvalidUsage}`);
+			expect(sent).toEqual([]);
 		});
 
 		it('refuses a listen word that is not on or off, and --send with on', async () => {

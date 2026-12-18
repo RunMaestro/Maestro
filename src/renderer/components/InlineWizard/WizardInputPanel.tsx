@@ -30,27 +30,34 @@ import {
 	PenLine,
 	X,
 	Keyboard,
-	Brain,
 	Square,
+	Users,
 } from 'lucide-react';
-import type { Session, Theme } from '../../types';
+import type { Session, StagedDesignPick, Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { WizardPill } from './WizardPill';
-import { WizardConfidenceGauge } from './WizardConfidenceGauge';
-import { WizardExitConfirmDialog } from './WizardExitConfirmDialog';
+import { DesignPickChips } from '../InputArea/components/DesignPickChips';
+import { WizardConfidenceIndicator } from '../Wizard/shared/WizardConfidenceIndicator';
+import { WizardExitConfirmModal } from '../Wizard/shared/WizardExitConfirmModal';
+import {
+	WizardAutoResizeTextarea,
+	WizardThinkingToggle,
+} from '../Wizard/shared/WizardComposerControls';
 import {
 	formatShortcutKeys,
 	formatEnterToSend,
 	formatEnterToSendTooltip,
 } from '../../utils/shortcutFormatter';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { closeTab } from '../../utils/tabHelpers';
 import { displayImageSrc } from '../../utils/sessionImageSrc';
-import { useAutosizeTextarea } from '../../hooks/ui/useAutosizeTextarea';
+import { isImeComposing } from '../../utils/ime';
 
 /** Height cap for the wizard composer; past it the textarea scrolls. */
 const WIZARD_TEXTAREA_MAX_HEIGHT = 112;
 
-interface WizardInputPanelProps {
+export interface WizardInputPanelProps {
 	/** Current session with wizard state */
 	session: Session;
 	/** Theme for styling */
@@ -107,6 +114,18 @@ interface WizardInputPanelProps {
 	showThinking?: boolean;
 	/** Toggle show thinking mode */
 	onToggleShowThinking?: () => void;
+	/** Whether Crew-compatible Auto Run Playbook mode is enabled */
+	crewCompatible?: boolean;
+	/** Toggle Crew-compatible Auto Run Playbook mode */
+	onToggleCrewCompatible?: () => void;
+	/**
+	 * The Design Mode chips staged on this tab. A wizard message sends them as
+	 * the normal composer does, so the strip is shown here too, to read, edit
+	 * and remove them before they go.
+	 */
+	designPicks?: StagedDesignPick[];
+	onDesignPickNoteChange?: (pickId: string, note: string) => void;
+	onRemoveDesignPick?: (pickId: string) => void;
 }
 
 /**
@@ -147,17 +166,15 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 	setLightboxImage,
 	showThinking = false,
 	onToggleShowThinking,
+	crewCompatible = false,
+	onToggleCrewCompatible,
+	designPicks,
+	onDesignPickNoteChange,
+	onRemoveDesignPick,
 }: WizardInputPanelProps) {
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
 	// State for exit confirmation dialog
 	const [showExitConfirm, setShowExitConfirm] = useState(false);
-
-	// Auto-resize the textarea to fit its content, keeping the caret visible once
-	// the composer is tall enough to scroll.
-	useAutosizeTextarea({
-		textareaRef: inputRef,
-		value: inputValue,
-		maxHeight: WIZARD_TEXTAREA_MAX_HEIGHT,
-	});
 
 	// Auto-focus input on mount (this component only renders when wizard is active)
 	useEffect(() => {
@@ -184,7 +201,7 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 	// history still looks empty - silently threw the whole wizard away.
 	const handleEscapeKey = useCallback(
 		(e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-			if (e.key === 'Escape') {
+			if (e.key === 'Escape' && !isImeComposing(e)) {
 				e.preventDefault();
 				e.stopPropagation();
 				if (isBusy && onStopTurn) {
@@ -197,7 +214,7 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 			// Block Enter (any modifier combo) from triggering send while the wizard is
 			// busy - otherwise the message gets eaten by processInput's clear and the
 			// user's draft is lost. Shift+Enter is allowed so newlines still work.
-			if (isBusy && e.key === 'Enter' && !e.shiftKey) {
+			if (isBusy && e.key === 'Enter' && !e.shiftKey && !isImeComposing(e)) {
 				e.preventDefault();
 				return;
 			}
@@ -287,6 +304,16 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 				</div>
 			)}
 
+			{designPicks && onDesignPickNoteChange && onRemoveDesignPick && (
+				<DesignPickChips
+					isVisible={!isTerminalMode}
+					picks={designPicks}
+					theme={theme}
+					onNoteChange={onDesignPickNoteChange}
+					onRemove={onRemoveDesignPick}
+				/>
+			)}
+
 			<div className="flex gap-3">
 				<div className="flex-1 flex flex-col">
 					<div
@@ -307,31 +334,22 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 								isThinking={isBusy}
 								isInitializing={isInitializing}
 							/>
-							<WizardConfidenceGauge confidence={confidence} theme={theme} />
+							<WizardConfidenceIndicator confidence={confidence} theme={theme} variant="compact" />
 						</div>
 
 						<div className="flex items-start">
-							<textarea
-								ref={inputRef}
+							<WizardAutoResizeTextarea
+								textareaRef={inputRef}
 								className="flex-1 bg-transparent text-sm outline-none px-3 pt-3 pr-3 resize-none min-h-[2.5rem] scrollbar-thin"
-								style={{
-									color: theme.colors.textMain,
-									maxHeight: `${WIZARD_TEXTAREA_MAX_HEIGHT}px`,
-								}}
+								style={{ color: theme.colors.textMain }}
 								placeholder="Tell the wizard about your project..."
 								value={inputValue}
 								onFocus={onInputFocus}
 								onBlur={onInputBlur}
-								onChange={(e) => {
-									// Auto-grow is owned by useAutosizeTextarea above: it runs on the
-									// committed value, so dictation and other programmatic edits resize
-									// too, and it keeps the caret in view instead of scrolling back to
-									// the top on every keystroke.
-									setInputValue(e.target.value);
-								}}
+								onValueChange={setInputValue}
 								onKeyDown={handleEscapeKey}
 								onPaste={handlePaste}
-								rows={1}
+								maxHeight={WIZARD_TEXTAREA_MAX_HEIGHT}
 							/>
 						</div>
 
@@ -387,21 +405,40 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 							</div>
 
 							<div className="flex items-center gap-2">
-								{/* Show Thinking toggle - when on, shows raw AI thinking instead of filler phrases */}
-								{!isTerminalMode && onToggleShowThinking && (
+								{/* Crew-compatible Auto Run Playbook toggle (hidden unless Crew Encore feature is enabled) */}
+								{crewEnabled && !isTerminalMode && onToggleCrewCompatible && (
 									<button
-										onClick={onToggleShowThinking}
-										className={`flex items-center gap-1 text-2xs px-2 py-1 rounded hover:bg-white/5 transition-opacity ${
-											showThinking ? 'opacity-100' : 'opacity-50 hover:opacity-100'
+										type="button"
+										onClick={onToggleCrewCompatible}
+										aria-pressed={Boolean(crewCompatible)}
+										className={`flex items-center gap-1 text-2xs px-2 py-1 rounded border transition-all ${
+											crewCompatible ? 'opacity-100' : 'opacity-60 hover:opacity-100'
 										}`}
 										title={
-											showThinking ? 'Hide AI thinking (show filler messages)' : 'Show AI thinking'
+											crewCompatible
+												? 'Crew-compatible Auto Run Playbook enabled (click to disable)'
+												: 'Build a Crew-compatible Auto Run Playbook using Crew personas'
 										}
-										style={showThinking ? { color: theme.colors.accent } : undefined}
+										style={{
+											color: crewCompatible ? theme.colors.accent : theme.colors.textDim,
+											borderColor: crewCompatible ? `${theme.colors.accent}60` : 'transparent',
+											backgroundColor: crewCompatible ? `${theme.colors.accent}18` : 'transparent',
+										}}
+										data-testid="inline-wizard-crew-playbook-toggle"
 									>
-										<Brain className="w-3 h-3" />
-										<span>{showThinking ? 'Thinking' : 'Thinking'}</span>
+										<Users className="w-3 h-3" />
+										<span>Crew Playbook</span>
 									</button>
+								)}
+								{/* Show Thinking toggle - when on, shows raw AI thinking instead of filler phrases */}
+								{!isTerminalMode && onToggleShowThinking && (
+									<WizardThinkingToggle
+										theme={theme}
+										showThinking={showThinking}
+										onToggle={onToggleShowThinking}
+										className="text-2xs"
+										style={!showThinking ? { color: undefined } : undefined}
+									/>
 								)}
 								<button
 									onClick={() => setEnterToSend(!enterToSend)}
@@ -448,7 +485,10 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 							type="button"
 							onClick={handleStopTurn}
 							className="p-2 rounded-md shadow-sm transition-all hover:opacity-90 cursor-pointer"
-							style={{ backgroundColor: theme.colors.error, color: 'white' }}
+							style={{
+								backgroundColor: theme.colors.error,
+								color: getStatusForeground(theme.colors, 'error'),
+							}}
 							title="Stop this turn (Esc)"
 							aria-label="Stop this turn"
 							data-testid="wizard-stop-turn-button"
@@ -475,7 +515,8 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 
 			{/* Exit confirmation dialog */}
 			{showExitConfirm && (
-				<WizardExitConfirmDialog
+				<WizardExitConfirmModal
+					variant="inline"
 					theme={theme}
 					willCloseTab={exitWillCloseTab}
 					onConfirm={handleConfirmExit}

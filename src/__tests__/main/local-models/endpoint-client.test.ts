@@ -125,6 +125,52 @@ describe('endpoint-client', () => {
 			expect(mock.mock.calls[0][0]).toBe('http://127.0.0.1:11434/api/tags');
 		});
 
+		it('reads the context Ollama states for each model, and leaves it out where it states none', async () => {
+			routeFetch({
+				'/api/tags': jsonResponse(200, {
+					models: [
+						{
+							name: 'deepseek-v4.1-flash:cloud',
+							size: 293,
+							details: { context_length: 1_048_576 },
+						},
+						{ name: 'gemma4:latest', details: {} },
+						{ name: 'odd:1b', details: { context_length: 'lots' } },
+					],
+				}),
+			});
+
+			expect(await listEndpointModels(endpoint('ollama'))).toEqual([
+				{ id: 'deepseek-v4.1-flash:cloud', sizeBytes: 293, contextTokens: 1_048_576 },
+				{ id: 'gemma4:latest' },
+				{ id: 'odd:1b' },
+			]);
+		});
+
+		it('reads the context an OpenAI-compatible server states, under any field it uses', async () => {
+			routeFetch({
+				'/v1/models': jsonResponse(200, {
+					data: [
+						{ id: 'openrouter', context_length: 200_000 },
+						{ id: 'vllm', max_model_len: 131_072 },
+						{ id: 'lmstudio', max_context_length: 32_768 },
+						{ id: 'groq', context_window: 262_144 },
+						{ id: 'llama-server', meta: { n_ctx_train: 40_960 } },
+						{ id: 'silent' },
+					],
+				}),
+			});
+
+			expect(await listEndpointModels(endpoint('openai-compatible'))).toEqual([
+				{ id: 'openrouter', contextTokens: 200_000 },
+				{ id: 'vllm', contextTokens: 131_072 },
+				{ id: 'lmstudio', contextTokens: 32_768 },
+				{ id: 'groq', contextTokens: 262_144 },
+				{ id: 'llama-server', contextTokens: 40_960 },
+				{ id: 'silent' },
+			]);
+		});
+
 		it.each(['lmstudio', 'openai-compatible'] as const)(
 			'lists %s models from /v1/models',
 			async (kind) => {
@@ -394,6 +440,45 @@ describe('endpoint-client', () => {
 
 			expect(result.content).toBe('hello');
 			expect(mock).toHaveBeenCalledTimes(2);
+		});
+
+		it('sends Ollama a call that names its context on the native route, with num_ctx', async () => {
+			const mock = routeFetch({
+				'/api/chat': jsonResponse(200, { message: { content: 'digest' } }),
+			});
+
+			const result = await endpointChat(endpoint('ollama'), {
+				model: 'qwen3:30b',
+				messages: [{ role: 'user', content: 'summarize' }],
+				maxTokens: 1200,
+				contextTokens: 32_768,
+				disableThinking: true,
+			});
+
+			expect(result.content).toBe('digest');
+			// Straight to /api/chat: the compat route ignores num_ctx and runs at Ollama's default.
+			expect(mock).toHaveBeenCalledTimes(1);
+			expect(requestBody(mock, 0)).toMatchObject({
+				think: false,
+				options: { num_predict: 1200, num_ctx: 32_768 },
+			});
+		});
+
+		it('never sends a context to a server that is not Ollama', async () => {
+			const mock = routeFetch({
+				'/v1/chat/completions': jsonResponse(200, { choices: [{ message: { content: 'x' } }] }),
+			});
+
+			await endpointChat(endpoint('lmstudio'), {
+				model: 'qwen3-30b',
+				messages: [{ role: 'user', content: 'summarize' }],
+				contextTokens: 32_768,
+			});
+
+			expect(mock).toHaveBeenCalledTimes(1);
+			const body = requestBody(mock, 0);
+			expect(body).not.toHaveProperty('contextTokens');
+			expect(body).not.toHaveProperty('num_ctx');
 		});
 
 		it('does not fall back for a non-Ollama 404, and names the status', async () => {

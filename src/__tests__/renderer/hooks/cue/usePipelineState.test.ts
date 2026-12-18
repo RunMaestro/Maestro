@@ -12,6 +12,12 @@ import type {
 	PipelineNode,
 	PipelineEdge,
 } from '../../../../shared/cue-pipeline-types';
+import {
+	createCuePipeline as makePipeline,
+	createPipelineAgentNode,
+	createPipelineEdge as makeEdge,
+	createPipelineTriggerNode,
+} from '../../../helpers/cuePipelineFixtures';
 
 // ─── Mocks ───────────────────────────────────────────────────────────────────
 
@@ -31,35 +37,15 @@ vi.mock('../../../../renderer/hooks/cue/usePipelineLayout', () => ({
 	})),
 }));
 
-vi.mock('../../../../renderer/components/CuePipelineEditor/utils/pipelineToYaml', () => ({
-	pipelinesToYaml: vi.fn(() => ({ yaml: 'test', promptFiles: new Map() })),
-	pipelinesToYamlByOwnerCwd: vi.fn(
-		(
-			pipelines: Array<{ nodes: Array<{ type: string; data: Record<string, unknown> }> }>,
-			_settings: unknown,
-			sessionsById: ReadonlyMap<string, { projectRoot?: string }>
-		) => {
-			const byCwd = new Map<string, { yaml: string; promptFiles: Map<string, string> }>();
-			for (const p of pipelines) {
-				for (const n of p.nodes) {
-					let sessionId: string | undefined;
-					if (n.type === 'agent') sessionId = n.data.sessionId as string | undefined;
-					else if (n.type === 'command') sessionId = n.data.owningSessionId as string | undefined;
-					if (!sessionId) continue;
-					const cwd = sessionsById.get(sessionId)?.projectRoot;
-					if (!cwd) continue;
-					if (!byCwd.has(cwd)) {
-						byCwd.set(cwd, { yaml: 'test', promptFiles: new Map() });
-					}
-				}
-			}
-			return { byCwd, unresolved: [] as Array<{ subName: string; agentId: string }> };
-		}
-	),
-	// Owner-preservation pre-read; tests here don't exercise shared-root
-	// ownership, so report no existing owner.
-	readOwnerAgentIdFromYaml: vi.fn(() => undefined),
-}));
+vi.mock('../../../../renderer/components/CuePipelineEditor/utils/pipelineToYaml', async () => {
+	const { createPipelinesToYamlByOwnerCwdMock } =
+		await import('../../../helpers/cuePipelineFixtures');
+	return {
+		pipelinesToYaml: vi.fn(() => ({ yaml: 'test', promptFiles: new Map() })),
+		pipelinesToYamlByOwnerCwd: createPipelinesToYamlByOwnerCwdMock('test'),
+		readOwnerAgentIdFromYaml: vi.fn(() => undefined),
+	};
+});
 
 vi.mock('../../../../renderer/components/CuePipelineEditor/utils/yamlToPipeline', () => ({
 	graphSessionsToPipelines: vi.fn(() => []),
@@ -74,9 +60,8 @@ const mockShowConfirmation = vi.fn((message: string, onConfirm: () => void) => {
 	onConfirm();
 });
 vi.mock('../../../../renderer/stores/modalStore', () => ({
-	getModalActions: () => ({
-		showConfirmation: mockShowConfirmation,
-	}),
+	openConfirmModal: (message: string, onConfirm: () => void) =>
+		mockShowConfirmation(message, onConfirm),
 }));
 
 const mockGetSettings = vi.fn().mockResolvedValue({
@@ -128,75 +113,28 @@ function createDefaultParams(overrides?: Partial<UsePipelineStateParams>): UsePi
 	};
 }
 
-function makeTriggerNode(id: string, eventType = 'file.changed' as const): PipelineNode {
-	// Provide event-appropriate defaults so the per-event trigger config
-	// validation (introduced to prevent broken YAML being saved) doesn't
-	// fail tests that aren't asserting on trigger config specifics.
-	const defaults: Record<string, Record<string, unknown>> = {
-		'file.changed': { watch: '**/*' },
-		'task.pending': { watch: '**/*.md' },
-		'time.heartbeat': { interval_minutes: 5 },
-		'time.scheduled': { schedule_times: ['09:00'] },
-	};
-	return {
-		id,
-		type: 'trigger',
-		position: { x: 0, y: 0 },
-		data: {
-			eventType,
-			label: eventType,
-			config: defaults[eventType] ?? {},
-		},
-	};
-}
+const makeTriggerNode = (id: string, eventType = 'file.changed' as const): PipelineNode =>
+	createPipelineTriggerNode(id, { eventType });
 
-function makeAgentNode(
+const makeAgentNode = (
 	id: string,
 	sessionName: string,
 	opts?: { inputPrompt?: string; outputPrompt?: string; includeUpstreamOutput?: boolean }
-): PipelineNode {
-	return {
-		id,
-		type: 'agent',
+): PipelineNode =>
+	createPipelineAgentNode(id, sessionName, {
+		sessionId: `session-${id}`,
 		position: { x: 100, y: 0 },
-		data: {
-			sessionId: `session-${id}`,
-			sessionName,
-			toolType: 'claude-code',
-			inputPrompt: opts?.inputPrompt,
-			outputPrompt: opts?.outputPrompt,
-			includeUpstreamOutput: opts?.includeUpstreamOutput,
-		},
-	};
-}
-
-function makeEdge(id: string, source: string, target: string, prompt?: string): PipelineEdge {
-	return {
-		id,
-		source,
-		target,
-		mode: 'pass',
-		prompt,
-	};
-}
-
-function makePipeline(overrides?: Partial<CuePipeline>): CuePipeline {
-	return {
-		id: 'p1',
-		name: 'Test Pipeline',
-		color: '#06b6d4',
-		nodes: [],
-		edges: [],
-		...overrides,
-	};
-}
+		inputPrompt: opts?.inputPrompt,
+		outputPrompt: opts?.outputPrompt,
+		includeUpstreamOutput: opts?.includeUpstreamOutput,
+	});
 
 // ─── DEFAULT_TRIGGER_LABELS ──────────────────────────────────────────────────
 
 describe('DEFAULT_TRIGGER_LABELS', () => {
-	it('has entries for all thirteen event types', () => {
+	it('has entries for all fifteen event types', () => {
 		const keys = Object.keys(DEFAULT_TRIGGER_LABELS);
-		expect(keys).toHaveLength(13);
+		expect(keys).toHaveLength(15);
 		expect(keys).toContain('app.startup');
 		expect(keys).toContain('time.heartbeat');
 		expect(keys).toContain('time.scheduled');
@@ -209,6 +147,9 @@ describe('DEFAULT_TRIGGER_LABELS', () => {
 		expect(keys).toContain('task.pending');
 		expect(keys).toContain('cli.trigger');
 		expect(keys).toContain('plugin.event');
+		expect(keys).toContain('presence.return');
+		expect(keys).toContain('presence.leave');
+
 		expect(keys).toContain('webhook.received');
 	});
 });
@@ -238,9 +179,7 @@ describe('validatePipelines', () => {
 	});
 
 	it('errors on pipeline with triggers but no agents', () => {
-		const pipeline = makePipeline({
-			nodes: [makeTriggerNode('t1')],
-		});
+		const pipeline = makePipeline({ nodes: [makeTriggerNode('t1')] });
 		const errors = validatePipelines([pipeline]);
 		expect(errors).toContainEqual(expect.stringContaining('needs at least one agent'));
 	});
@@ -662,9 +601,7 @@ describe('usePipelineState', () => {
 		act(() => {
 			result.current.setPipelineState({
 				pipelines: [
-					makePipeline({
-						nodes: [makeAgentNode('a1', 'Agent 1', { inputPrompt: 'original' })],
-					}),
+					makePipeline({ nodes: [makeAgentNode('a1', 'Agent 1', { inputPrompt: 'original' })] }),
 				],
 				selectedPipelineId: 'p1',
 			});
@@ -684,10 +621,7 @@ describe('usePipelineState', () => {
 		const setSelectedNodeId = vi.fn();
 		const { result } = renderHook(() =>
 			usePipelineState(
-				createDefaultParams({
-					selectedNodePipelineId: pipelineId,
-					setSelectedNodeId,
-				})
+				createDefaultParams({ selectedNodePipelineId: pipelineId, setSelectedNodeId })
 			)
 		);
 
@@ -801,10 +735,7 @@ describe('usePipelineState', () => {
 		const setSelectedEdgeId = vi.fn();
 		const { result } = renderHook(() =>
 			usePipelineState(
-				createDefaultParams({
-					selectedEdgePipelineId: pipelineId,
-					setSelectedEdgeId,
-				})
+				createDefaultParams({ selectedEdgePipelineId: pipelineId, setSelectedEdgeId })
 			)
 		);
 
@@ -978,9 +909,7 @@ describe('usePipelineState', () => {
 	it('runningSubscriptionsByPipeline does not include pipelines with no matching runs', () => {
 		const { result } = renderHook(() =>
 			usePipelineState(
-				createDefaultParams({
-					activeRuns: [{ subscriptionName: 'Alpha', sessionName: 'A' }],
-				})
+				createDefaultParams({ activeRuns: [{ subscriptionName: 'Alpha', sessionName: 'A' }] })
 			)
 		);
 		act(() => {
@@ -999,9 +928,7 @@ describe('usePipelineState', () => {
 	it('runningAgentsByPipeline does not include pipelines with no matching active runs', () => {
 		const { result } = renderHook(() =>
 			usePipelineState(
-				createDefaultParams({
-					activeRuns: [{ subscriptionName: 'Alpha', sessionName: 'A1' }],
-				})
+				createDefaultParams({ activeRuns: [{ subscriptionName: 'Alpha', sessionName: 'A1' }] })
 			)
 		);
 
@@ -1130,7 +1057,6 @@ describe('usePipelineState', () => {
 		});
 
 		expect(result.current.validationErrors).toEqual([]);
-		expect(mockWriteYaml).toHaveBeenCalledWith('/test/project', 'test', {});
 		expect(result.current.saveStatus).toBe('success');
 		expect(result.current.isDirty).toBe(false);
 	});

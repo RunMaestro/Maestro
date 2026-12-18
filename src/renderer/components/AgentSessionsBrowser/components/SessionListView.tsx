@@ -2,6 +2,7 @@ import React, { type RefObject } from 'react';
 import { List } from 'lucide-react';
 import { Spinner } from '../../ui/Spinner';
 import { EmptyStatePlaceholder } from '../../ui/EmptyStatePlaceholder';
+import { PATRON_ART } from '../../../constants/patronArt';
 import { SessionListItem, type SearchResultInfo } from '../../SessionListItem';
 import type { Theme } from '../../../types';
 import type { AgentSession } from '../../../hooks/agent/useSessionViewer';
@@ -80,6 +81,7 @@ export const SessionListView = React.memo(function SessionListView({
 				<EmptyStatePlaceholder
 					theme={theme}
 					icon={<List className="w-12 h-12" />}
+					art={sessions.length === 0 ? PATRON_ART.sessions : undefined}
 					title={
 						sessions.length === 0
 							? `No ${agentId === 'claude-code' ? 'Claude' : 'agent'} sessions found for this project`

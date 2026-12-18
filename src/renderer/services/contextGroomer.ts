@@ -15,7 +15,12 @@
 import type { ToolType } from '../../shared/types';
 import { getAgentDisplayName as getDisplayName } from '../../shared/agentMetadata';
 import type { ContextSource, MergeRequest, GroomingProgress } from '../types/contextMerge';
-import type { LogEntry } from '../types';
+import type { AITab, LogEntry, Session } from '../types';
+import { codifyTurnSettings } from '../../shared/queuedTurnSettings';
+import {
+	getClaudeTokenSourceFields,
+	type ClaudeTokenSourceFields,
+} from '../../shared/claudeTokenMode';
 import { logger } from '../utils/logger';
 import {
 	formatLogsForGrooming,
@@ -23,41 +28,20 @@ import {
 	estimateTokenCount,
 	calculateTotalTokens,
 } from '../utils/contextExtractor';
-let cachedContextGroomingPrompt: string | null = null;
-let cachedContextTransferPrompt: string | null = null;
-let contextGroomerPromptsLoaded = false;
+import { getPrompt, loadPromptIds } from './promptCache';
+
+const CONTEXT_GROOMER_PROMPT_IDS = ['context-grooming', 'context-transfer'] as const;
 
 export async function loadContextGroomerPrompts(force = false): Promise<void> {
-	if (contextGroomerPromptsLoaded && !force) return;
-
-	const [groomingResult, transferResult] = await Promise.all([
-		window.maestro.prompts.get('context-grooming'),
-		window.maestro.prompts.get('context-transfer'),
-	]);
-
-	if (!groomingResult.success) {
-		throw new Error(`Failed to load context-grooming prompt: ${groomingResult.error}`);
-	}
-	if (!transferResult.success) {
-		throw new Error(`Failed to load context-transfer prompt: ${transferResult.error}`);
-	}
-	cachedContextGroomingPrompt = groomingResult.content!;
-	cachedContextTransferPrompt = transferResult.content!;
-	contextGroomerPromptsLoaded = true;
+	await loadPromptIds(CONTEXT_GROOMER_PROMPT_IDS, force);
 }
 
 function getContextGroomingPrompt(): string {
-	if (!contextGroomerPromptsLoaded || cachedContextGroomingPrompt === null) {
-		return '';
-	}
-	return cachedContextGroomingPrompt;
+	return getPrompt('context-grooming');
 }
 
 function getContextTransferPrompt(): string {
-	if (!contextGroomerPromptsLoaded || cachedContextTransferPrompt === null) {
-		return '';
-	}
-	return cachedContextTransferPrompt;
+	return getPrompt('context-transfer');
 }
 
 /**
@@ -110,6 +94,21 @@ export const AGENT_ARTIFACTS: Partial<Record<ToolType, string[]>> = {
 		'GPT',
 		'Gemini',
 	],
+	kilo: [
+		// Slash commands
+		'/help',
+		'/clear',
+		'/cost',
+		'/model',
+		// Brand references
+		'KiloCode',
+		'Kilo',
+		'kilo',
+		// Model references
+		'Claude',
+		'GPT',
+		'Gemini',
+	],
 	codex: [
 		// Slash commands
 		'/help',
@@ -137,6 +136,52 @@ export const AGENT_ARTIFACTS: Partial<Record<ToolType, string[]>> = {
 		'Opus',
 		'Sonnet',
 	],
+	grok: [
+		// Brand references (agentMetadata, provider capabilities)
+		'Grok',
+		'Grok CLI',
+		'xAI',
+		// Model references: the ids grok 1.0.70 lists in its account models_cache.json
+		// (readGrokModelsCache in src/main/agents/detector.ts). This list is static
+		// renderer data, so it cannot read discovery; refresh it with the cache.
+		'grok-4.7',
+		'grok-4.7-build-fast',
+		'grok-4.6',
+		'grok-4.5',
+		// Session and headless-turn terms (provider definition, GrokSessionStorage).
+		// No slash commands: supportsSlashCommands is false and the native catalog is
+		// discovered per session, so there is no fixed list to scrub.
+		'~/.grok',
+		'~/.grok/sessions',
+		'--resume',
+		'--prompt-file',
+		'--always-approve',
+		'--permission-mode plan',
+		'streaming-json',
+	],
+	antigravity: [
+		// Brand references (agentMetadata, provider definition)
+		'Antigravity',
+		'Antigravity CLI',
+		'agy',
+		'Gemini',
+		// Model families `agy models` lists (antigravityModels.ts splits the effort
+		// suffix off). Static renderer data; refresh it with the CLI catalogue.
+		'gemini-4-carbon',
+		'gemini-4-neon',
+		'gemini-4-hydrogen',
+		'gemini-4-argon',
+		'gpt-oss-120b',
+		// Session and headless-turn terms (definition, AntigravitySessionStorage).
+		// Skill names are discovered per folder (`agy -p /skills`), so there is no
+		// fixed list to scrub.
+		'~/.gemini/antigravity-cli',
+		'--conversation',
+		'--dangerously-skip-permissions',
+		'--effort',
+		'stream-json',
+		'GEMINI.md',
+	],
 	terminal: [
 		// Terminal has no agent-specific artifacts
 	],
@@ -158,6 +203,11 @@ export const AGENT_TARGET_NOTES: Partial<Record<ToolType, string>> = {
     It supports multiple AI providers and models.
     It can read and edit files, run commands, and search code.
   `,
+	kilo: `
+    Kilo (KiloCode) is a multi-model AI coding assistant, forked from OpenCode.
+    It supports multiple AI providers and models.
+    It can read and edit files, run commands, and search code.
+  `,
 	codex: `
     OpenAI Codex is an AI coding assistant by OpenAI.
     It uses reasoning models like o1, o3, and o4-mini.
@@ -169,6 +219,23 @@ export const AGENT_TARGET_NOTES: Partial<Record<ToolType, string>> = {
     It supports multiple model providers (Claude, GPT, Gemini).
     It can read and edit files, run commands, search code, and interact with git.
     It has tiered autonomy levels for controlling operation permissions.
+  `,
+	grok: `
+    Grok CLI is xAI's coding agent CLI.
+    Maestro drives it headless: one prompt per turn, chained by resuming the same session.
+    It can read and edit files, run terminal commands, and search code.
+    It accepts images referenced by file path and supports model selection.
+    It has no slash commands, project memory file, or appended system rules here,
+    so put every instruction and piece of context directly in the transferred message.
+  `,
+	antigravity: `
+    Antigravity CLI is Google's coding agent CLI (agy), running Gemini models.
+    Maestro drives it headless: one prompt per turn, chained by resuming the same conversation.
+    It can read and edit files, run terminal commands, and search code.
+    It accepts images referenced by file path and supports model and reasoning-effort selection.
+    Its slash commands here are only its skills; it has no session commands (/clear, /compact)
+    or appended system rules, so put every instruction and piece of context directly in the
+    transferred message.
   `,
 	terminal: `
     Terminal is a raw shell interface.
@@ -230,6 +297,67 @@ export interface GroomingConfig {
 	timeoutMs?: number;
 	/** Default agent type for grooming session */
 	defaultAgentType?: ToolType;
+}
+
+/**
+ * The grooming agent's own identity, read from the session whose provider
+ * runs the turn, for a {@link MergeRequest}. Without it the turn runs under
+ * the process-global account and locally, even for an agent on a remote.
+ */
+export function groomingIdentityOf(
+	session: Pick<
+		Session,
+		| 'sessionSshRemoteConfig'
+		| 'customPath'
+		| 'customArgs'
+		| 'customEnvVars'
+		| 'customModel'
+		| 'customEffort'
+		| 'toolType'
+	> &
+		ClaudeTokenSourceFields,
+	tab?: Pick<AITab, 'customModel' | 'customEffort'>
+): Pick<
+	MergeRequest,
+	| 'sshRemoteConfig'
+	| 'customPath'
+	| 'customArgs'
+	| 'customEnvVars'
+	| 'customModel'
+	| 'claudeTokenSource'
+> {
+	return {
+		sshRemoteConfig: session.sessionSshRemoteConfig,
+		customPath: session.customPath,
+		customArgs: session.customArgs,
+		customEnvVars: session.customEnvVars,
+		// The model the tab's chat turns run on (the agent's without a tab), so grooming runs
+		// on it rather than on a CLI default the account may refuse.
+		customModel: codifyTurnSettings(tab, session).turnModel,
+		claudeTokenSource: getClaudeTokenSourceFields(session),
+	};
+}
+
+/**
+ * Options for the grooming turn. Grooming only reads the prompt and answers,
+ * so it is always a read-only turn: the main process applies the provider's
+ * enforced read-only flags, and refuses a provider that cannot enforce them
+ * (Grok's prompt-file route) instead of running it unrestricted. Tools are not
+ * disabled here: Grok has no verified all-tools-off flag and the main process
+ * refuses `disableTools` for it. Not a cheap turn: the output BECOMES context.
+ */
+function groomingTurnOptions(
+	request: MergeRequest
+): NonNullable<Parameters<typeof window.maestro.context.groomContext>[3]> {
+	return {
+		readOnly: true,
+		sshRemoteConfig: request.sshRemoteConfig,
+		customPath: request.customPath,
+		customArgs: request.customArgs,
+		customEnvVars: request.customEnvVars,
+		customModel: request.customModel,
+		claudeTokenSource: request.claudeTokenSource,
+	};
 }
 
 /**
@@ -332,7 +460,8 @@ export class ContextGroomingService {
 				groomedText = await window.maestro.context.groomContext(
 					targetProjectRoot,
 					request.targetAgent,
-					prompt
+					prompt,
+					groomingTurnOptions(request)
 				);
 			} finally {
 				this.groomingInFlight--;

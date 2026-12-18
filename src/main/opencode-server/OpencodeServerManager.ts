@@ -22,17 +22,19 @@ import { loadOpencodeSdk } from './sdk-loader';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { buildChildProcessEnv } from '../process-manager/utils/envBuilder';
+import { withOpenCodeUserDenyRules } from '../agents/opencode-config';
+import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../shared/opencodePermissions';
+import { withoutCallerIdentityEnv } from '../../shared/agentDelegation';
+import { QUERY_USER_ENV_VAR } from '../../shared/webLogin';
 
 /**
- * Auto-approve every tool. This mirrors the CLI path's `OPENCODE_CONFIG_CONTENT`
- * so the SDK migration is behavior-preserving: no permission prompts today. When
- * the permission-bubbling feature lands, this becomes per-tool `ask` and the
- * `permission.updated` SSE events get surfaced to the renderer.
+ * Standard mode asks through OpenCode's native approval requests. Every other
+ * mode auto-approves, mirroring the CLI path's `OPENCODE_CONFIG_CONTENT`.
  */
-const AUTO_APPROVE_CONFIG = {
-	permission: { '*': 'allow', external_directory: 'allow', question: 'deny' },
+const STANDARD_PERMISSION_CONFIG_CONTENT = JSON.stringify({
+	permission: { '*': 'ask', external_directory: 'ask', question: 'deny' },
 	tools: { question: false },
-} as const;
+});
 
 // COWORKING FOLLOW-UP (gated behind encoreFeatures.opencodeServer): the shared
 // serve process gets no per-session coworking env, so its env-less MCP
@@ -72,6 +74,8 @@ export interface EnsureServerOptions {
 	shellEnvVars?: Record<string, string>;
 	/** Extra PATH dirs (ProcessConfig.extraPathDirs). */
 	extraPathDirs?: string[];
+	/** Standard uses native approval requests; other modes preserve auto-approval. */
+	permissionMode?: 'full' | 'standard' | 'readonly';
 	/** Working directory to spawn the server in (any workspace; requests are
 	 *  scoped per-call via `directory`). */
 	cwd: string;
@@ -85,12 +89,20 @@ class OpencodeServerManager {
 	/** Startup child processes not yet promoted to `servers`, so shutdown can kill
 	 *  a server still waiting on its readiness banner. */
 	private startupChildren = new Set<ChildProcess>();
+	/** Bumped by shutdown(), so a startup that was awaiting when it ran does not spawn. */
+	private shutdownGeneration = 0;
 
 	/**
 	 * Ensure a server for the given binary + environment is running and return its
 	 * client. Concurrent callers for the same key share a single startup.
 	 */
-	async ensureServer(opts: EnsureServerOptions): Promise<OpencodeServerHandle> {
+	async ensureServer(requested: EnsureServerOptions): Promise<OpencodeServerHandle> {
+		// Key and start the server on the agent's configuration only, never on who
+		// runs this turn (#2335). See serverCustomEnvVars.
+		const opts: EnsureServerOptions = {
+			...requested,
+			customEnvVars: serverCustomEnvVars(requested.customEnvVars),
+		};
 		const key = buildServerKey(opts);
 
 		const existing = this.servers.get(key);
@@ -116,13 +128,32 @@ class OpencodeServerManager {
 
 	private async startServer(opts: EnsureServerOptions, key: string): Promise<ServerInstance> {
 		const hostname = '127.0.0.1';
+		const generation = this.shutdownGeneration;
 		const env = buildChildProcessEnv(
 			opts.customEnvVars,
 			false,
 			opts.shellEnvVars,
 			opts.extraPathDirs
 		);
-		env.OPENCODE_CONFIG_CONTENT = JSON.stringify(AUTO_APPROVE_CONFIG);
+		// The user's own deny rules are appended after the auto-approve (#2265).
+		// The server is shared across working directories, so only the global
+		// config files are read: one project's opencode.json must not apply its
+		// rules to every project.
+		env.OPENCODE_CONFIG_CONTENT =
+			opts.permissionMode === 'standard'
+				? STANDARD_PERMISSION_CONFIG_CONTENT
+				: (
+						await withOpenCodeUserDenyRules({
+							...env,
+							OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+						})
+					).OPENCODE_CONFIG_CONTENT;
+
+		// The config read above is async: shutdown() may have run meanwhile and
+		// would not see a child that is not spawned yet. Stop before spawning.
+		if (generation !== this.shutdownGeneration) {
+			throw new Error('OpenCode server shut down while starting');
+		}
 
 		logger.info('[OpencodeServer] Starting shared server', 'OpencodeServer', {
 			binaryPath: opts.binaryPath,
@@ -262,6 +293,7 @@ class OpencodeServerManager {
 
 	/** Kill every running server and any still-starting child. Called on app shutdown. */
 	shutdown(): void {
+		this.shutdownGeneration++;
 		for (const [key, instance] of this.servers) {
 			try {
 				instance.process.kill();
@@ -285,6 +317,27 @@ class OpencodeServerManager {
 }
 
 /**
+ * The custom env vars a shared server is started with and keyed on: the agent's
+ * configuration, without the caller identity (agent, tab, and on branches that
+ * have them the Auto Run id and run proof) or the acting web user. Those name
+ * who runs ONE turn. Folded into the key, they gave every tab (and every turn,
+ * once a per-turn proof path joined them) its own `opencode serve` that lived
+ * until app quit (#2335). Baked into a shared server's env, they would hand one
+ * turn's identity to every later turn's tool shells, a stale identity once that
+ * turn ends (#2321). So the shared server carries none: a tool shell it spawns
+ * runs as an ordinary shell, the same limit the coworking note above describes.
+ */
+export function serverCustomEnvVars(
+	env: Record<string, string> | undefined
+): Record<string, string> | undefined {
+	const rest = withoutCallerIdentityEnv(env);
+	if (!rest || !(QUERY_USER_ENV_VAR in rest)) return rest;
+	const withoutUser = { ...rest };
+	delete withoutUser[QUERY_USER_ENV_VAR];
+	return Object.keys(withoutUser).length > 0 ? withoutUser : undefined;
+}
+
+/**
  * Build the cache key for a server instance. Keying on the binary path alone
  * would let agents/sessions with different environments (e.g. distinct API keys
  * or PATH) reuse a server started with someone else's env, leaking credentials
@@ -304,6 +357,7 @@ function buildServerKey(opts: EnsureServerOptions): string {
 		fingerprint(opts.customEnvVars),
 		fingerprint(opts.shellEnvVars),
 		(opts.extraPathDirs ?? []).join(':'),
+		opts.permissionMode ?? 'current',
 	].join('\u0001');
 }
 

@@ -36,6 +36,10 @@
  *     actually changed rather than to the whole file.
  *   - **Async, coalesced write.** Writes are batched behind a short timer and
  *     go out as an async atomic write (temp file + rename), off the UI thread.
+ *   - **No identical rewrites.** The file is still written whole, which is the
+ *     cost at scale (one user's store reached 141 MB across 400 agents). A
+ *     revision that serializes to the bytes already on disk is acknowledged
+ *     without writing, since peers echo saves the host already holds.
  *
  * Safe to cache because the main process is the sole writer of this file: the
  * app takes a single-instance lock, `maestro-sessions.json` is not watched, and
@@ -47,12 +51,15 @@
  * identically and anything reading it by hand sees what it saw before.
  */
 
+import crypto from 'crypto';
 import fs from 'fs';
 import fsp from 'fs/promises';
+import path from 'path';
 import type Store from 'electron-store';
 
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
+import { isPidAlive } from '../process-manager/utils/childProcessInfo';
 import {
 	encodeWithMemoizedArray,
 	serializeWithMemoizedArray,
@@ -109,6 +116,73 @@ async function writeFileAtomic(
 	}
 }
 
+/** A temp file younger than this may be another machine's write in flight. */
+const ORPHAN_TEMP_MIN_AGE_MS = 60 * 60 * 1000;
+
+/**
+ * Delete temp files that a killed process left between its write and its
+ * rename. Nothing else removes them, and each is a full copy of the store
+ * (457 MB of them on one machine). A live pid's file may still be in flight
+ * (this process, or a CLI write through `atomicWriteJson`), so only files whose
+ * writer is gone are removed.
+ *
+ * The pid only means something on this machine. The store can live in a synced
+ * folder another machine also writes, so a recent file is left alone too: a
+ * write still in flight is minutes old at most, while a crash leftover is not.
+ */
+export async function sweepOrphanTempFiles(filePath: string, now = Date.now()): Promise<number> {
+	const dir = path.dirname(filePath);
+	const prefix = `${path.basename(filePath)}.`;
+	let names: string[];
+	try {
+		names = await fsp.readdir(dir);
+	} catch {
+		return 0;
+	}
+	let removed = 0;
+	for (const name of names) {
+		if (!name.startsWith(prefix)) continue;
+		const pid = Number(/^(\d+)\.\d+\.tmp$/.exec(name.slice(prefix.length))?.[1]);
+		if (!pid || pid === process.pid || isPidAlive(pid)) continue;
+		const tempPath = path.join(dir, name);
+		try {
+			if (now - (await fsp.stat(tempPath)).mtimeMs < ORPHAN_TEMP_MIN_AGE_MS) continue;
+			await fsp.unlink(tempPath);
+			removed += 1;
+		} catch {
+			// Already gone, or not ours to remove. Either way the store is intact.
+		}
+	}
+	return removed;
+}
+
+/**
+ * Per-chunk SHA-256 cache for immutable serialized session buffers.
+ * `encodeWithMemoizedArray` reuses the exact Uint8Array instance for every
+ * unchanged session across saves, so caching each chunk's digest in a WeakMap
+ * avoids rehashing tens/hundreds of megabytes of unchanged session bytes on the
+ * main thread while letting GC reclaim chunks as soon as they are superseded.
+ */
+const chunkDigestCache = new WeakMap<Uint8Array, Buffer>();
+
+/** Compute a compact 32-byte SHA-256 digest of serialized chunks without pinning the bytes in RAM. */
+function digestChunks(chunks: Uint8Array[]): Buffer {
+	const hash = crypto.createHash('sha256');
+	const lenBuf = Buffer.allocUnsafe(4);
+	for (let i = 0; i < chunks.length; i++) {
+		const chunk = chunks[i];
+		let chunkDigest = chunkDigestCache.get(chunk);
+		if (!chunkDigest) {
+			chunkDigest = crypto.createHash('sha256').update(chunk).digest();
+			chunkDigestCache.set(chunk, chunkDigest);
+		}
+		lenBuf.writeUInt32BE(chunk.byteLength, 0);
+		hash.update(lenBuf);
+		hash.update(chunkDigest);
+	}
+	return hash.digest();
+}
+
 /** Synchronous counterpart of {@link writeFileAtomic}, for the quit path. */
 function writeFileAtomicSync(filePath: string, chunks: Uint8Array[]): void {
 	const tmpPath = tempPathFor(filePath);
@@ -151,6 +225,38 @@ export interface DeferredWriteStore<T extends Record<string, any>> {
 	flushAsync(): Promise<void>;
 }
 
+interface DeferredStoreTracker {
+	getRevision: () => number;
+	listeners: Set<() => void>;
+}
+
+const deferredStoreTrackers = new WeakMap<object, DeferredStoreTracker>();
+
+/**
+ * Current in-memory write revision for a store wrapped by {@link deferStoreWrites},
+ * or `null` when the store is not deferred. Increments synchronously on every
+ * patched `set`, `delete`, or `clear` call.
+ */
+export function getDeferredStoreWriteRevision(store: unknown): number | null {
+	if (!store || typeof store !== 'object') return null;
+	return deferredStoreTrackers.get(store)?.getRevision() ?? null;
+}
+
+/**
+ * Subscribe to synchronous write notifications on a store wrapped by
+ * {@link deferStoreWrites}. Returns an unsubscribe function, or `null` when
+ * `store` is not deferred.
+ */
+export function onDeferredStoreWrite(store: unknown, listener: () => void): (() => void) | null {
+	if (!store || typeof store !== 'object') return null;
+	const tracker = deferredStoreTrackers.get(store);
+	if (!tracker) return null;
+	tracker.listeners.add(listener);
+	return () => {
+		tracker.listeners.delete(listener);
+	};
+}
+
 /**
  * Patch `store` so reads are served from memory and writes are batched to disk
  * asynchronously.
@@ -166,14 +272,18 @@ export interface DeferredWriteStore<T extends Record<string, any>> {
  */
 export function deferStoreWrites<T extends Record<string, any>>(
 	store: Store<T>,
-	memoKey: string
+	memoKey: string,
+	initialDocument?: Record<string, unknown>
 ): DeferredWriteStore<T> {
 	const target = store as unknown as Record<string, unknown>;
 	const originalGet = store.get.bind(store);
 
-	// Seed from disk once. `store.store` is conf's full-document read; from here
-	// on it is never called again, so the file is parsed exactly once per boot.
-	let document: Record<string, unknown> = { ...(store.store as Record<string, unknown>) };
+	// Seed from the constructor's initial parse when provided, avoiding a second
+	// full-file readFileSync + JSON.parse of multi-MB maestro-sessions.json on boot.
+	// Falls back to `store.store` for standalone callers and tests.
+	let document: Record<string, unknown> = initialDocument
+		? { ...initialDocument }
+		: { ...(store.store as Record<string, unknown>) };
 
 	let writeTimer: NodeJS.Timeout | null = null;
 	let writeTimerDelayMs = 0;
@@ -182,6 +292,43 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	let documentRevision = 0;
 	let durableRevision = 0;
 	let writeInFlight: Promise<void> | null = null;
+	const writeListeners = new Set<() => void>();
+	deferredStoreTrackers.set(store, {
+		getRevision: () => documentRevision,
+		listeners: writeListeners,
+	});
+
+	function notifyWriteListeners(): void {
+		for (const listener of [...writeListeners]) {
+			try {
+				listener();
+			} catch (err) {
+				logger.error(
+					`Deferred store write listener failed: ${(err as Error)?.message}`,
+					'Sessions',
+					err
+				);
+			}
+		}
+	}
+	// Compact 32-byte SHA-256 digest of the last committed document. A revision
+	// that serializes to the same digest is already durable without pinning an
+	// entire multi-MB byte copy of maestro-sessions.json in RAM.
+	let committedDigest: Buffer | null = null;
+
+	// Best-effort cleanup; a failure leaves the leftovers for the next launch. A
+	// leftover too recent to judge at startup (a relaunch right after a crash) is
+	// looked at again once it is old enough, instead of at the next launch.
+	const sweep = () =>
+		void sweepOrphanTempFiles(store.path).then(
+			(removed) => {
+				if (removed > 0)
+					logger.info(`Removed ${removed} orphaned temp file(s) beside ${store.path}`, 'Sessions');
+			},
+			() => {}
+		);
+	sweep();
+	setTimeout(sweep, ORPHAN_TEMP_MIN_AGE_MS).unref?.();
 
 	/** Mark the current revision dirty and arrange a future ordered drain. */
 	function scheduleWrite(delayMs: number = WRITE_COALESCE_MS): void {
@@ -262,6 +409,11 @@ export function deferStoreWrites<T extends Record<string, any>>(
 					handleWriteError(err);
 					throw err;
 				}
+				const digest = digestChunks(data);
+				if (committedDigest && committedDigest.equals(digest)) {
+					durableRevision = snapshotRevision;
+					continue;
+				}
 
 				try {
 					const committed = await writeFileAtomic(
@@ -269,7 +421,10 @@ export function deferStoreWrites<T extends Record<string, any>>(
 						data,
 						() => snapshotRevision > durableRevision
 					);
-					if (committed) durableRevision = snapshotRevision;
+					if (committed) {
+						durableRevision = snapshotRevision;
+						committedDigest = digest;
+					}
 				} catch (err) {
 					handleWriteError(err);
 					throw err;
@@ -297,7 +452,14 @@ export function deferStoreWrites<T extends Record<string, any>>(
 		if (durableRevision >= documentRevision && !writeInFlight) return;
 		const snapshotRevision = documentRevision;
 		try {
-			writeFileAtomicSync(store.path, serialize());
+			const data = serialize();
+			const digest = digestChunks(data);
+			// Unchanged bytes are on disk unless an async write is mid-flight, and
+			// that one may be an older snapshot, so only skip when nothing is.
+			if (!(committedDigest && !writeInFlight && committedDigest.equals(digest))) {
+				writeFileAtomicSync(store.path, data);
+				committedDigest = digest;
+			}
 			// This also invalidates any older async snapshot whose temp-file write
 			// is still in flight; its guarded commit will discard that temp file.
 			durableRevision = snapshotRevision;
@@ -354,6 +516,7 @@ export function deferStoreWrites<T extends Record<string, any>>(
 		}
 		documentRevision += 1;
 		scheduleWrite();
+		notifyWriteListeners();
 	});
 
 	patch('delete', (key: string) => {
@@ -363,12 +526,14 @@ export function deferStoreWrites<T extends Record<string, any>>(
 		document = next;
 		documentRevision += 1;
 		scheduleWrite();
+		notifyWriteListeners();
 	});
 
 	patch('clear', () => {
 		document = {};
 		documentRevision += 1;
 		scheduleWrite();
+		notifyWriteListeners();
 	});
 
 	patch('has', (key: string) => key in document);

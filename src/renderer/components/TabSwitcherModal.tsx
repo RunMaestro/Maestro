@@ -1,21 +1,16 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Search, Star, FileText, Terminal, Globe, MessageSquare } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, type ReactNode } from 'react';
+import { Star, FileText, Terminal, Globe, MessageSquare } from 'lucide-react';
 import type { AITab, FilePreviewTab, TerminalTab, Theme, Shortcut, ToolType } from '../types';
 import type { BrowserTab } from '../../shared/browserPage';
 import { fuzzyMatchWithScore } from '../utils/search';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
+import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
-import { useResizableModal } from '../hooks/ui/useResizableModal';
-import { useListNavigation } from '../hooks';
+import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { getContextColor } from '../utils/theme';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { formatTokensCompact, formatRelativeTime, formatCost } from '../utils/formatters';
-import {
-	calculateContextDisplay,
-	calculateDisplayInputTokens,
-	resolveGaugeTokenStats,
-} from '../utils/contextUsage';
+import { calculateDisplayInputTokens, readTabContextUsage } from '../utils/contextUsage';
 import { getExtensionColor } from '../utils/extensionColors';
 import { getTabDisplayName, visibleAiTabs } from '../utils/tabHelpers';
 import { useWizardActiveTabs } from '../contexts/InlineWizardContext';
@@ -23,8 +18,7 @@ import { isWizardTab } from '../utils/wizardActivity';
 import { WizardIndicator } from './SessionList/WizardIndicator';
 import { getBrowserTabLabel } from '../utils/browserTabPersistence';
 import { logger } from '../utils/logger';
-import { ResizeHandles } from './ui/ResizeHandles';
-import { EscCloseButton } from './ui/EscCloseButton';
+import { SearchPaletteModal } from './ui/SearchPaletteModal';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { getTabKindColor } from './TabBar/tabBarUtils';
 import { projectTabProvider, resolveTabNativeProvider } from '../utils/providerTabSessions';
@@ -103,7 +97,7 @@ function getTabLastActivity(tab: AITab): number | undefined {
 
 /**
  * Get context usage percentage from usage stats.
- * Uses calculateContextDisplay() which handles accumulated multi-tool token overflow.
+ * Uses readTabContextUsage() (calculateContextDisplay underneath), which handles accumulated multi-tool token overflow.
  *
  * Returns `null` when no trustworthy reading is available (no usage yet, or
  * accumulated tokens overflow the window without a preserved fallback). Callers
@@ -111,15 +105,7 @@ function getTabLastActivity(tab: AITab): number | undefined {
  * 0% - see issue #762.
  */
 function getContextPercentage(tab: AITab, agentId?: ToolType): number | null {
-	if (!tab.usageStats) return null;
-	const { contextWindow } = tab.usageStats;
-	if (!contextWindow || contextWindow === 0) return null;
-	const result = calculateContextDisplay(
-		resolveGaugeTokenStats(tab.usageStats, agentId),
-		contextWindow,
-		agentId
-	);
-	return result.trustworthy ? result.percentage : null;
+	return readTabContextUsage(tab.usageStats, agentId)?.percent ?? null;
 }
 
 /**
@@ -380,7 +366,6 @@ export function TabSwitcherModal({
 	const inputRef = useRef<HTMLInputElement>(null);
 	const selectedItemRef = useRef<HTMLButtonElement>(null);
 	const scrollContainerRef = useRef<HTMLDivElement>(null);
-	const onCloseRef = useRef(onClose);
 
 	const handleSearchChange = useCallback((value: string) => {
 		setSearch(value);
@@ -393,13 +378,6 @@ export function TabSwitcherModal({
 		setSelectedIndex(0);
 		setFirstVisibleIndex(0);
 	}, []);
-
-	// Keep onClose ref up to date
-	useEffect(() => {
-		onCloseRef.current = onClose;
-	});
-
-	useModalLayer(MODAL_PRIORITIES.TAB_SWITCHER, 'Tab Switcher', () => onCloseRef.current());
 
 	// Focus input on mount - but not on a phone, where raising the keyboard
 	// covers the bottom half of the full-screen switcher and buries the tab list
@@ -727,6 +705,9 @@ export function TabSwitcherModal({
 		});
 	}, []);
 
+	// Cmd/Ctrl+Shift+[ / ] also cycles the view-mode pills, wherever focus is.
+	useBracketCycle((step) => toggleViewMode(step === -1), true);
+
 	// Keyboard handler: Tab for view mode, delegate rest to list navigation
 	const handleKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
@@ -734,21 +715,6 @@ export function TabSwitcherModal({
 				e.preventDefault();
 				toggleViewMode(e.shiftKey);
 				return;
-			}
-			// Cmd/Ctrl+Shift+[ / ] also cycles the view-mode pills (matches the
-			// app-wide prev/next-tab shortcut). Use e.code so it works regardless
-			// of the brace characters Shift produces on macOS.
-			if ((e.metaKey || e.ctrlKey) && e.shiftKey) {
-				if (e.code === 'BracketRight') {
-					e.preventDefault();
-					toggleViewMode(false);
-					return;
-				}
-				if (e.code === 'BracketLeft') {
-					e.preventDefault();
-					toggleViewMode(true);
-					return;
-				}
 			}
 			// Stop propagation on Enter to prevent parent handlers
 			if (e.key === 'Enter') {
@@ -758,111 +724,34 @@ export function TabSwitcherModal({
 		},
 		[listKeyDown, toggleViewMode]
 	);
-	const resizableModal = useResizableModal({
-		resizeKey: 'tab-switcher',
-		defaultSize: { width: 600, height: 700 },
-		minSize: { width: 420, height: 320 },
-	});
-
 	return (
-		<div
-			className={
-				phone
-					? 'fixed inset-0 z-[9999] animate-in fade-in duration-100'
-					: 'fixed inset-0 modal-overlay flex items-center justify-center p-8 z-[9999] animate-in fade-in duration-100'
+		<SearchPaletteModal
+			theme={theme}
+			title="Tab Switcher"
+			priority={MODAL_PRIORITIES.TAB_SWITCHER}
+			onClose={onClose}
+			closeOnBackdropClick
+			resizeKey="tab-switcher"
+			defaultSize={{ width: 600, height: 700 }}
+			minSize={{ width: 420, height: 320 }}
+			cardTestId={phone ? 'tab-switcher-phone' : undefined}
+			query={search}
+			onQueryChange={handleSearchChange}
+			onInputKeyDown={handleKeyDown}
+			placeholder={
+				viewMode === 'open'
+					? 'Search open tabs...'
+					: viewMode === 'starred'
+						? 'Search starred sessions...'
+						: 'Search named sessions...'
 			}
-			onClick={onClose}
-		>
-			<div
-				// The resizable-modal hook sizes its element imperatively through this
-				// ref (clamped to the viewport minus a margin), which on a phone shrank
-				// the sheet to a floating box with the app showing around it. The phone
-				// layout is full screen and never resizable, so it gets no ref.
-				ref={phone ? undefined : resizableModal.modalRef}
-				onClick={(e) => e.stopPropagation()}
-				role="dialog"
-				aria-modal="true"
-				aria-label="Tab Switcher"
-				tabIndex={-1}
-				className={
-					phone
-						? 'relative w-full flex flex-col outline-none select-none'
-						: 'relative rounded-xl shadow-2xl border overflow-hidden flex flex-col outline-none select-none'
-				}
-				style={
-					phone
-						? {
-								backgroundColor: theme.colors.bgActivity,
-								// `--maestro-top-inset`, not raw `env()`: an iOS home-screen
-								// web app can report that inset as 0 and shorten the viewport
-								// instead, which puts this header inside the system status bar
-								// layer where it is dimmed and swallows taps. The variable is
-								// the max() of `env()` and the measured shortfall.
-								paddingTop: 'var(--maestro-top-inset, 0px)',
-								paddingBottom: 'env(safe-area-inset-bottom)',
-								// Sized to the VISIBLE viewport rather than inheriting the
-								// overlay's full height: this surface autofocuses nothing on a
-								// phone now, but the user can still tap the filter field, and
-								// the keyboard slides OVER a layout-viewport-sized sheet
-								// instead of shrinking it - which buries the tab list.
-								height: 'var(--maestro-viewport-height, 100dvh)',
-							}
-						: {
-								...resizableModal.style,
-								backgroundColor: theme.colors.bgActivity,
-								borderColor: theme.colors.border,
-							}
-				}
-				data-modal-resize-key={phone ? undefined : 'tab-switcher'}
-				data-testid={phone ? 'tab-switcher-phone' : undefined}
-			>
-				{!phone && (
-					<ResizeHandles
-						onResizeStart={resizableModal.onResizeStart}
-						accentColor={theme.colors.accent}
-						onResetSize={resizableModal.onResetSize}
-						canReset={resizableModal.canReset}
-					/>
-				)}
-
-				{/* Search Header */}
-				<div
-					className="p-4 border-b flex items-center gap-3"
-					style={{ borderColor: theme.colors.border }}
-				>
-					<Search className="w-5 h-5" style={{ color: theme.colors.textDim }} />
-					<input
-						ref={inputRef}
-						className="flex-1 bg-transparent outline-none text-lg placeholder-opacity-50"
-						placeholder={
-							viewMode === 'open'
-								? 'Search open tabs...'
-								: viewMode === 'starred'
-									? 'Search starred sessions...'
-									: 'Search named sessions...'
-						}
-						style={{ color: theme.colors.textMain }}
-						value={search}
-						onChange={(e) => handleSearchChange(e.target.value)}
-						onKeyDown={handleKeyDown}
-					/>
-					<div className="flex items-center gap-2">
-						{shortcut && !phone && (
-							<span
-								className="text-xs font-mono opacity-60"
-								style={{ color: theme.colors.textDim }}
-							>
-								{formatShortcutKeys(shortcut.keys)}
-							</span>
-						)}
-						<EscCloseButton theme={theme} onClose={onClose} />
-					</div>
-				</div>
-
-				{/* Mode Toggle Pills */}
-				{!phone && (
+			inputRef={inputRef}
+			shortcut={shortcut}
+			hideShortcut={phone}
+			subHeader={
+				!phone && (
 					<div
-						className="px-4 py-2 flex items-center gap-2 border-b"
+						className="px-4 py-2 flex items-center gap-2 border-b shrink-0"
 						style={{ borderColor: theme.colors.border }}
 					>
 						<button
@@ -927,83 +816,86 @@ export function TabSwitcherModal({
 							Tab / ⇧Tab to switch
 						</span>
 					</div>
-				)}
+				)
+			}
+			paletteFooter={
+				!phone && (
+					<div
+						className="px-4 py-2 border-t text-xs flex items-center justify-between shrink-0"
+						style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+					>
+						<span>
+							{filteredItems.length}{' '}
+							{viewMode === 'open' ? 'tabs' : viewMode === 'starred' ? 'starred' : 'sessions'}
+						</span>
+						<span>{`↑↓ navigate • Enter select • ${formatShortcutKeys(['Meta'])}1-9 quick select`}</span>
+					</div>
+				)
+			}
+		>
+			{/* Item List */}
+			<div
+				ref={scrollContainerRef}
+				onScroll={handleScroll}
+				className="overflow-y-auto py-2 scrollbar-thin flex-1"
+			>
+				{phone &&
+					filteredItems.map((item, i) => {
+						const row = phoneRowFor(item, {
+							theme,
+							activeTabId,
+							activeFileTabId,
+							activeTerminalTabId,
+							activeBrowserTabId,
+						});
+						return (
+							<PhoneTabRow
+								key={row.key}
+								theme={theme}
+								icon={row.icon}
+								name={row.name}
+								isActive={row.isActive}
+								isBusy={row.isBusy}
+								starred={row.starred}
+								onSelect={() => handleSelectByIndex(i)}
+							/>
+						);
+					})}
+				{!phone &&
+					filteredItems.map((item, i) => {
+						const isSelected = i === selectedIndex;
+						const maxFirstIndex = Math.max(0, filteredItems.length - 10);
+						const effectiveFirstIndex = Math.min(firstVisibleIndex, maxFirstIndex);
+						const distanceFromFirstVisible = i - effectiveFirstIndex;
+						const numberBadge =
+							distanceFromFirstVisible >= 0 && distanceFromFirstVisible < 10
+								? distanceFromFirstVisible === 9
+									? 0
+									: distanceFromFirstVisible + 1
+								: null;
+						const pillStyle = {
+							backgroundColor: isSelected ? 'rgba(255,255,255,0.2)' : theme.colors.bgMain,
+							color: isSelected ? theme.colors.accentForeground : theme.colors.textDim,
+						};
 
-				{/* Item List */}
-				<div
-					ref={scrollContainerRef}
-					onScroll={handleScroll}
-					className="overflow-y-auto py-2 scrollbar-thin flex-1"
-				>
-					{phone &&
-						filteredItems.map((item, i) => {
-							const row = phoneRowFor(item, {
-								theme,
-								activeTabId,
-								activeFileTabId,
-								activeTerminalTabId,
-								activeBrowserTabId,
-							});
+						if (item.type === 'open') {
+							const { tab } = item;
+							const isActive = tab.id === activeTabId;
+							const uuidPill = getUuidPill(tab.agentSessionId);
+							const contextPct = getContextPercentage(tab, tab.tabProvider);
+							const cost = tab.usageStats?.totalCostUsd || 0;
+							const wizardActivity = wizardActiveTabs.get(tab.id);
+							const lastActivity = getTabLastActivity(tab);
+
 							return (
-								<PhoneTabRow
-									key={row.key}
+								<TabSwitcherRow
+									key={tab.id}
+									buttonRef={isSelected ? selectedItemRef : null}
 									theme={theme}
-									icon={row.icon}
-									name={row.name}
-									isActive={row.isActive}
-									isBusy={row.isBusy}
-									starred={row.starred}
+									isSelected={isSelected}
+									numberBadge={numberBadge}
 									onSelect={() => handleSelectByIndex(i)}
-								/>
-							);
-						})}
-					{!phone &&
-						filteredItems.map((item, i) => {
-							const isSelected = i === selectedIndex;
-
-							// Calculate dynamic number badge
-							const maxFirstIndex = Math.max(0, filteredItems.length - 10);
-							const effectiveFirstIndex = Math.min(firstVisibleIndex, maxFirstIndex);
-							const distanceFromFirstVisible = i - effectiveFirstIndex;
-							const showNumber = distanceFromFirstVisible >= 0 && distanceFromFirstVisible < 10;
-							const numberBadge = distanceFromFirstVisible === 9 ? 0 : distanceFromFirstVisible + 1;
-
-							if (item.type === 'open') {
-								const { tab } = item;
-								const isActive = tab.id === activeTabId;
-								const displayName = getTabDisplayName(tab);
-								const uuidPill = getUuidPill(tab.agentSessionId);
-								const contextPct = getContextPercentage(tab, tab.tabProvider);
-								const cost = tab.usageStats?.totalCostUsd || 0;
-								const wizardActivity = wizardActiveTabs.get(tab.id);
-
-								return (
-									<button
-										key={tab.id}
-										ref={isSelected ? selectedItemRef : null}
-										onClick={() => handleSelectByIndex(i)}
-										className="w-full text-left px-4 py-3 flex items-center gap-3 row-hover"
-										style={{
-											backgroundColor: isSelected ? theme.colors.accent : 'transparent',
-											color: isSelected ? theme.colors.accentForeground : theme.colors.textMain,
-										}}
-									>
-										{/* Number Badge */}
-										{showNumber ? (
-											<div
-												className="flex-shrink-0 w-5 h-5 rounded flex items-center justify-center text-xs font-bold"
-												style={{
-													backgroundColor: theme.colors.bgMain,
-													color: theme.colors.textDim,
-												}}
-											>
-												{numberBadge}
-											</div>
-										) : (
-											<div className="flex-shrink-0 w-5 h-5" />
-										)}
-
-										{/* Busy/Active Indicator */}
+									indicator={
 										<div className="flex-shrink-0 w-2 h-2">
 											{tab.state === 'busy' ? (
 												<div
@@ -1017,98 +909,67 @@ export function TabSwitcherModal({
 												/>
 											) : null}
 										</div>
-
-										{/* Tab Info */}
-										<div className="flex flex-col flex-1 min-w-0">
-											<div className="flex items-center gap-2">
-												<span className="font-medium truncate">{displayName}</span>
-												<WizardIndicator
-													active={wizardActivity !== undefined}
-													generatingDocs={!!wizardActivity?.isGeneratingDocs}
-												/>
-												{tab.name && uuidPill && (
-													<span
-														className="text-2xs px-1.5 py-0.5 rounded font-mono flex-shrink-0"
-														style={{
-															backgroundColor: isSelected
-																? 'rgba(255,255,255,0.2)'
-																: theme.colors.bgMain,
-															color: isSelected
-																? theme.colors.accentForeground
-																: theme.colors.textDim,
-														}}
-													>
-														{uuidPill}
+									}
+									title={getTabDisplayName(tab)}
+									titleBadges={
+										<>
+											<WizardIndicator
+												active={wizardActivity !== undefined}
+												generatingDocs={!!wizardActivity?.isGeneratingDocs}
+											/>
+											{tab.name && uuidPill && (
+												<span
+													className="text-2xs px-1.5 py-0.5 rounded font-mono flex-shrink-0"
+													style={pillStyle}
+												>
+													{uuidPill}
+												</span>
+											)}
+											{tab.starred && <span style={{ color: theme.colors.warning }}>★</span>}
+										</>
+									}
+									subtitle={
+										<>
+											{tab.usageStats && (
+												<>
+													<span>
+														{formatTokensCompact(
+															calculateDisplayInputTokens(tab.usageStats, tab.tabProvider) +
+																tab.usageStats.outputTokens
+														)}{' '}
+														tokens
 													</span>
-												)}
-												{tab.starred && <span style={{ color: theme.colors.warning }}>★</span>}
-											</div>
-											<div className="flex items-center gap-3 text-2xs opacity-60">
-												{tab.usageStats && (
-													<>
-														<span>
-															{formatTokensCompact(
-																calculateDisplayInputTokens(tab.usageStats, tab.tabProvider) +
-																	tab.usageStats.outputTokens
-															)}{' '}
-															tokens
-														</span>
-														<span>{formatCost(cost)}</span>
-													</>
-												)}
-												{(() => {
-													const lastActivity = getTabLastActivity(tab);
-													return lastActivity ? (
-														<span>{formatRelativeTime(lastActivity)}</span>
-													) : null;
-												})()}
-											</div>
-										</div>
-
-										{/* Context Gauge - hidden when no trustworthy reading is available
-									    (overflow without a preserved fallback) so we don't surface a
-									    misleading 0%. */}
-										{contextPct !== null && (
+													<span>{formatCost(cost)}</span>
+												</>
+											)}
+											{lastActivity && <span>{formatRelativeTime(lastActivity)}</span>}
+										</>
+									}
+									trailing={
+										contextPct !== null ? (
 											<div className="flex-shrink-0">
 												<ContextGauge percentage={contextPct} theme={theme} />
 											</div>
-										)}
-									</button>
-								);
-							} else if (item.type === 'file') {
-								// File preview tab
-								const { tab } = item;
-								const isActive = tab.id === activeFileTabId;
-								const extColors = getExtensionColor(tab.extension, theme, colorBlindMode);
-								const hasUnsavedEdits = !!tab.editContent;
+										) : undefined
+									}
+								/>
+							);
+						}
 
-								return (
-									<button
-										key={tab.id}
-										ref={isSelected ? selectedItemRef : null}
-										onClick={() => handleSelectByIndex(i)}
-										className="w-full text-left px-4 py-3 flex items-center gap-3 row-hover"
-										style={{
-											backgroundColor: isSelected ? theme.colors.accent : 'transparent',
-											color: isSelected ? theme.colors.accentForeground : theme.colors.textMain,
-										}}
-									>
-										{/* Number Badge */}
-										{showNumber ? (
-											<div
-												className="flex-shrink-0 w-5 h-5 rounded flex items-center justify-center text-xs font-bold"
-												style={{
-													backgroundColor: theme.colors.bgMain,
-													color: theme.colors.textDim,
-												}}
-											>
-												{numberBadge}
-											</div>
-										) : (
-											<div className="flex-shrink-0 w-5 h-5" />
-										)}
+						if (item.type === 'file') {
+							const { tab } = item;
+							const isActive = tab.id === activeFileTabId;
+							const extColors = getExtensionColor(tab.extension, theme, colorBlindMode);
 
-										{/* File Icon - shows active indicator or file icon */}
+							return (
+								<TabSwitcherRow
+									key={tab.id}
+									buttonRef={isSelected ? selectedItemRef : null}
+									theme={theme}
+									isSelected={isSelected}
+									numberBadge={numberBadge}
+									onSelect={() => handleSelectByIndex(i)}
+									indicator={
 										<div className="flex-shrink-0 w-4 h-4 flex items-center justify-center">
 											{isActive ? (
 												<div
@@ -1119,82 +980,48 @@ export function TabSwitcherModal({
 												<FileText className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 											)}
 										</div>
-
-										{/* File Info */}
-										<div className="flex flex-col flex-1 min-w-0">
-											<div className="flex items-center gap-2">
-												<span className="font-medium truncate">{tab.name}</span>
-												{/* Extension badge - uppercase without leading dot */}
-												<span
-													className="text-3xs px-1 py-0.5 rounded font-semibold uppercase flex-shrink-0"
-													style={{
-														backgroundColor: isSelected ? 'rgba(255,255,255,0.2)' : extColors.bg,
-														color: isSelected ? theme.colors.accentForeground : extColors.text,
-													}}
-												>
-													{tab.extension.replace(/^\./, '').toUpperCase()}
-												</span>
-												{/* Unsaved indicator */}
-												{hasUnsavedEdits && (
-													<span
-														className="text-2xs opacity-80"
-														style={{ color: theme.colors.warning }}
-													>
-														●
-													</span>
-												)}
-											</div>
-											{/* File path (truncated) */}
-											<div className="flex items-center gap-3 text-2xs opacity-60 truncate">
-												<span className="truncate">{tab.path}</span>
-											</div>
-										</div>
-
-										{/* File indicator instead of gauge */}
-										<div
-											className="flex-shrink-0 text-2xs px-2 py-1 rounded"
-											style={{
-												backgroundColor: isSelected ? 'rgba(255,255,255,0.2)' : theme.colors.bgMain,
-												color: isSelected ? theme.colors.accentForeground : theme.colors.textDim,
-											}}
-										>
-											File
-										</div>
-									</button>
-								);
-							} else if (item.type === 'terminal') {
-								// Terminal tab
-								const { tab } = item;
-								const isActive = tab.id === activeTerminalTabId;
-								const displayName = tab.name || 'Terminal';
-
-								return (
-									<button
-										key={tab.id}
-										ref={isSelected ? selectedItemRef : null}
-										onClick={() => handleSelectByIndex(i)}
-										className="w-full text-left px-4 py-3 flex items-center gap-3 row-hover"
-										style={{
-											backgroundColor: isSelected ? theme.colors.accent : 'transparent',
-											color: isSelected ? theme.colors.accentForeground : theme.colors.textMain,
-										}}
-									>
-										{/* Number Badge */}
-										{showNumber ? (
-											<div
-												className="flex-shrink-0 w-5 h-5 rounded flex items-center justify-center text-xs font-bold"
+									}
+									title={tab.name}
+									titleBadges={
+										<>
+											<span
+												className="text-3xs px-1 py-0.5 rounded font-semibold uppercase flex-shrink-0"
 												style={{
-													backgroundColor: theme.colors.bgMain,
-													color: theme.colors.textDim,
+													backgroundColor: isSelected ? 'rgba(255,255,255,0.2)' : extColors.bg,
+													color: isSelected ? theme.colors.accentForeground : extColors.text,
 												}}
 											>
-												{numberBadge}
-											</div>
-										) : (
-											<div className="flex-shrink-0 w-5 h-5" />
-										)}
+												{tab.extension.replace(/^\./, '').toUpperCase()}
+											</span>
+											{tab.editContent && (
+												<span
+													className="text-2xs opacity-80"
+													style={{ color: theme.colors.warning }}
+												>
+													●
+												</span>
+											)}
+										</>
+									}
+									subtitle={<span className="truncate">{tab.path}</span>}
+									trailingBadge="File"
+								/>
+							);
+						}
 
-										{/* Terminal Icon - shows active indicator or terminal icon */}
+						if (item.type === 'terminal') {
+							const { tab } = item;
+							const isActive = tab.id === activeTerminalTabId;
+
+							return (
+								<TabSwitcherRow
+									key={tab.id}
+									buttonRef={isSelected ? selectedItemRef : null}
+									theme={theme}
+									isSelected={isSelected}
+									numberBadge={numberBadge}
+									onSelect={() => handleSelectByIndex(i)}
+									indicator={
 										<div className="flex-shrink-0 w-4 h-4 flex items-center justify-center">
 											{isActive ? (
 												<div
@@ -1205,75 +1032,35 @@ export function TabSwitcherModal({
 												<Terminal className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 											)}
 										</div>
-
-										{/* Terminal Info */}
-										<div className="flex flex-col flex-1 min-w-0">
-											<div className="flex items-center gap-2">
-												<span className="font-medium truncate">{displayName}</span>
-												<span
-													className="text-3xs px-1 py-0.5 rounded font-semibold uppercase flex-shrink-0"
-													style={{
-														backgroundColor: isSelected
-															? 'rgba(255,255,255,0.2)'
-															: theme.colors.bgMain,
-														color: isSelected
-															? theme.colors.accentForeground
-															: theme.colors.textDim,
-													}}
-												>
-													{tab.shellType}
-												</span>
-											</div>
-											<div className="flex items-center gap-3 text-2xs opacity-60 truncate">
-												<span className="truncate">{tab.cwd}</span>
-											</div>
-										</div>
-
-										{/* Terminal indicator */}
-										<div
-											className="flex-shrink-0 text-2xs px-2 py-1 rounded"
-											style={{
-												backgroundColor: isSelected ? 'rgba(255,255,255,0.2)' : theme.colors.bgMain,
-												color: isSelected ? theme.colors.accentForeground : theme.colors.textDim,
-											}}
+									}
+									title={tab.name || 'Terminal'}
+									titleBadges={
+										<span
+											className="text-3xs px-1 py-0.5 rounded font-semibold uppercase flex-shrink-0"
+											style={pillStyle}
 										>
-											Terminal
-										</div>
-									</button>
-								);
-							} else if (item.type === 'browser') {
-								// Browser tab
-								const { tab } = item;
-								const isActive = tab.id === activeBrowserTabId;
-								const displayName = getBrowserTabLabel(tab);
+											{tab.shellType}
+										</span>
+									}
+									subtitle={<span className="truncate">{tab.cwd}</span>}
+									trailingBadge="Terminal"
+								/>
+							);
+						}
 
-								return (
-									<button
-										key={tab.id}
-										ref={isSelected ? selectedItemRef : null}
-										onClick={() => handleSelectByIndex(i)}
-										className="w-full text-left px-4 py-3 flex items-center gap-3 row-hover"
-										style={{
-											backgroundColor: isSelected ? theme.colors.accent : 'transparent',
-											color: isSelected ? theme.colors.accentForeground : theme.colors.textMain,
-										}}
-									>
-										{/* Number Badge */}
-										{showNumber ? (
-											<div
-												className="flex-shrink-0 w-5 h-5 rounded flex items-center justify-center text-xs font-bold"
-												style={{
-													backgroundColor: theme.colors.bgMain,
-													color: theme.colors.textDim,
-												}}
-											>
-												{numberBadge}
-											</div>
-										) : (
-											<div className="flex-shrink-0 w-5 h-5" />
-										)}
+						if (item.type === 'browser') {
+							const { tab } = item;
+							const isActive = tab.id === activeBrowserTabId;
 
-										{/* Globe Icon - shows active indicator or globe icon */}
+							return (
+								<TabSwitcherRow
+									key={tab.id}
+									buttonRef={isSelected ? selectedItemRef : null}
+									theme={theme}
+									isSelected={isSelected}
+									numberBadge={numberBadge}
+									onSelect={() => handleSelectByIndex(i)}
+									indicator={
 										<div className="flex-shrink-0 w-4 h-4 flex items-center justify-center">
 											{isActive ? (
 												<div
@@ -1284,135 +1071,140 @@ export function TabSwitcherModal({
 												<Globe className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 											)}
 										</div>
+									}
+									title={getBrowserTabLabel(tab)}
+									subtitle={<span className="truncate">{tab.url}</span>}
+									trailingBadge="Browser"
+								/>
+							);
+						}
 
-										{/* Browser Tab Info */}
-										<div className="flex flex-col flex-1 min-w-0">
-											<div className="flex items-center gap-2">
-												<span className="font-medium truncate">{displayName}</span>
-											</div>
-											{/* URL (truncated) */}
-											<div className="flex items-center gap-3 text-2xs opacity-60 truncate">
-												<span className="truncate">{tab.url}</span>
-											</div>
-										</div>
+						const { session } = item;
+						const uuidPill = getUuidPill(session.agentSessionId);
 
-										{/* Browser indicator */}
-										<div
-											className="flex-shrink-0 text-2xs px-2 py-1 rounded"
-											style={{
-												backgroundColor: isSelected ? 'rgba(255,255,255,0.2)' : theme.colors.bgMain,
-												color: isSelected ? theme.colors.accentForeground : theme.colors.textDim,
-											}}
-										>
-											Browser
-										</div>
-									</button>
-								);
-							} else {
-								// Named session (not open)
-								const { session } = item;
-								const uuidPill = getUuidPill(session.agentSessionId);
-
-								return (
-									<button
-										key={`${session.agentId}:${session.agentSessionId}`}
-										ref={isSelected ? selectedItemRef : null}
-										onClick={() => handleSelectByIndex(i)}
-										className="w-full text-left px-4 py-3 flex items-center gap-3 row-hover"
-										style={{
-											backgroundColor: isSelected ? theme.colors.accent : 'transparent',
-											color: isSelected ? theme.colors.accentForeground : theme.colors.textMain,
-										}}
-									>
-										{/* Number Badge */}
-										{showNumber ? (
-											<div
-												className="flex-shrink-0 w-5 h-5 rounded flex items-center justify-center text-xs font-bold"
-												style={{
-													backgroundColor: theme.colors.bgMain,
-													color: theme.colors.textDim,
-												}}
+						return (
+							<TabSwitcherRow
+								key={`${session.agentId}:${session.agentSessionId}`}
+								buttonRef={isSelected ? selectedItemRef : null}
+								theme={theme}
+								isSelected={isSelected}
+								numberBadge={numberBadge}
+								onSelect={() => handleSelectByIndex(i)}
+								indicator={<div className="flex-shrink-0 w-2 h-2" />}
+								title={session.sessionName}
+								titleBadges={
+									<>
+										{uuidPill && (
+											<span
+												className="text-2xs px-1.5 py-0.5 rounded font-mono flex-shrink-0"
+												style={pillStyle}
 											>
-												{numberBadge}
-											</div>
-										) : (
-											<div className="flex-shrink-0 w-5 h-5" />
+												{uuidPill}
+											</span>
 										)}
+										{session.starred && <span style={{ color: theme.colors.warning }}>★</span>}
+									</>
+								}
+								subtitle={
+									session.lastActivityAt ? (
+										<span>{formatRelativeTime(session.lastActivityAt)}</span>
+									) : undefined
+								}
+								trailingBadge="Closed"
+							/>
+						);
+					})}
 
-										{/* Empty indicator space (no active/busy state for closed sessions) */}
-										<div className="flex-shrink-0 w-2 h-2" />
-
-										{/* Session Info */}
-										<div className="flex flex-col flex-1 min-w-0">
-											<div className="flex items-center gap-2">
-												<span className="font-medium truncate">{session.sessionName}</span>
-												{uuidPill && (
-													<span
-														className="text-2xs px-1.5 py-0.5 rounded font-mono flex-shrink-0"
-														style={{
-															backgroundColor: isSelected
-																? 'rgba(255,255,255,0.2)'
-																: theme.colors.bgMain,
-															color: isSelected
-																? theme.colors.accentForeground
-																: theme.colors.textDim,
-														}}
-													>
-														{uuidPill}
-													</span>
-												)}
-												{session.starred && <span style={{ color: theme.colors.warning }}>★</span>}
-											</div>
-											<div className="flex items-center gap-3 text-2xs opacity-60">
-												{session.lastActivityAt && (
-													<span>{formatRelativeTime(session.lastActivityAt)}</span>
-												)}
-											</div>
-										</div>
-
-										{/* Closed indicator instead of gauge */}
-										<div
-											className="flex-shrink-0 text-2xs px-2 py-1 rounded"
-											style={{
-												backgroundColor: isSelected ? 'rgba(255,255,255,0.2)' : theme.colors.bgMain,
-												color: isSelected ? theme.colors.accentForeground : theme.colors.textDim,
-											}}
-										>
-											Closed
-										</div>
-									</button>
-								);
-							}
-						})}
-
-					{filteredItems.length === 0 && (
-						<div
-							className="px-4 py-4 text-center opacity-50 text-sm"
-							style={{ color: theme.colors.textDim }}
-						>
-							{viewMode === 'open'
-								? 'No open tabs'
-								: viewMode === 'starred'
-									? 'No starred sessions'
-									: 'No named sessions found'}
-						</div>
-					)}
-				</div>
-
-				{/* Footer with stats - keyboard legend, so it has nothing to say on a phone */}
-				{!phone && (
+				{filteredItems.length === 0 && (
 					<div
-						className="px-4 py-2 border-t text-xs flex items-center justify-between"
-						style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+						className="px-4 py-4 text-center opacity-50 text-sm"
+						style={{ color: theme.colors.textDim }}
 					>
-						<span>
-							{filteredItems.length}{' '}
-							{viewMode === 'open' ? 'tabs' : viewMode === 'starred' ? 'starred' : 'sessions'}
-						</span>
-						<span>{`↑↓ navigate • Enter select • ${formatShortcutKeys(['Meta'])}1-9 quick select`}</span>
+						{viewMode === 'open'
+							? 'No open tabs'
+							: viewMode === 'starred'
+								? 'No starred sessions'
+								: 'No named sessions found'}
 					</div>
 				)}
 			</div>
-		</div>
+		</SearchPaletteModal>
+	);
+}
+
+interface TabSwitcherRowProps {
+	buttonRef: React.Ref<HTMLButtonElement>;
+	theme: Theme;
+	isSelected: boolean;
+	numberBadge: number | null;
+	onSelect: () => void;
+	indicator: ReactNode;
+	title: string;
+	titleBadges?: ReactNode;
+	subtitle?: ReactNode;
+	trailing?: ReactNode;
+	trailingBadge?: string;
+}
+
+function TabSwitcherRow({
+	buttonRef,
+	theme,
+	isSelected,
+	numberBadge,
+	onSelect,
+	indicator,
+	title,
+	titleBadges,
+	subtitle,
+	trailing,
+	trailingBadge,
+}: TabSwitcherRowProps) {
+	return (
+		<button
+			ref={buttonRef}
+			onClick={onSelect}
+			className="w-full text-left px-4 py-3 flex items-center gap-3 row-hover"
+			style={{
+				backgroundColor: isSelected ? theme.colors.accent : 'transparent',
+				color: isSelected ? theme.colors.accentForeground : theme.colors.textMain,
+			}}
+		>
+			{numberBadge !== null ? (
+				<div
+					className="flex-shrink-0 w-5 h-5 rounded flex items-center justify-center text-xs font-bold"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						color: theme.colors.textDim,
+					}}
+				>
+					{numberBadge}
+				</div>
+			) : (
+				<div className="flex-shrink-0 w-5 h-5" />
+			)}
+
+			{indicator}
+
+			<div className="flex flex-col flex-1 min-w-0">
+				<div className="flex items-center gap-2">
+					<span className="font-medium truncate">{title}</span>
+					{titleBadges}
+				</div>
+				<div className="flex items-center gap-3 text-2xs opacity-60 truncate">{subtitle}</div>
+			</div>
+
+			{trailing ??
+				(trailingBadge && (
+					<div
+						className="flex-shrink-0 text-2xs px-2 py-1 rounded"
+						style={{
+							backgroundColor: isSelected ? 'rgba(255,255,255,0.2)' : theme.colors.bgMain,
+							color: isSelected ? theme.colors.accentForeground : theme.colors.textDim,
+						}}
+					>
+						{trailingBadge}
+					</div>
+				))}
+		</button>
 	);
 }

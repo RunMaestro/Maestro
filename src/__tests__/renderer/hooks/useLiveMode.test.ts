@@ -9,8 +9,6 @@ import type {
 } from '../../../shared/liveMode';
 
 describe('useLiveMode', () => {
-	const originalMaestro = (window as any).maestro;
-
 	/** Main's Live state, as `live:getState` / `live:set` see it. */
 	let mainState: LiveModeStatus;
 	/** URL the next successful `set(true)` answers with. */
@@ -19,12 +17,12 @@ describe('useLiveMode', () => {
 	const status = (): LiveModeStatus => ({ ...mainState });
 
 	const mockLive = {
-		getState: vi.fn(),
-		set: vi.fn(),
-		startServer: vi.fn(),
-		stopServer: vi.fn(),
-		onUrlChanged: vi.fn(),
-		onStateChanged: vi.fn(),
+		getState: vi.mocked(window.maestro.live.getState),
+		set: vi.mocked(window.maestro.live.set),
+		startServer: vi.mocked(window.maestro.live.startServer),
+		stopServer: vi.mocked(window.maestro.live.stopServer),
+		onUrlChanged: vi.mocked(window.maestro.live.onUrlChanged),
+		onStateChanged: vi.mocked(window.maestro.live.onStateChanged),
 	};
 
 	/** Captures the handler the hook registers so tests can fire a network change. */
@@ -70,15 +68,9 @@ describe('useLiveMode', () => {
 			emitStateChanged = handler;
 			return unsubscribeStateChanged;
 		});
-
-		(window as any).maestro = {
-			...originalMaestro,
-			live: mockLive,
-		};
 	});
 
 	afterEach(() => {
-		(window as any).maestro = originalMaestro;
 		vi.restoreAllMocks();
 	});
 
@@ -186,7 +178,7 @@ describe('useLiveMode', () => {
 		const { result } = renderHook(() => useLiveMode(true));
 
 		await waitFor(() => expect(result.current.isLiveMode).toBe(true));
-		expect(mockLive.set).toHaveBeenCalledWith(true);
+		expect(mockLive.set).toHaveBeenCalledWith(true, { restoreRemoteControl: true });
 		// Idempotent: nothing restarted, so the URL (and its token) is unchanged.
 		expect(mainState.revision).toBe(1);
 		expect(result.current.webInterfaceUrl).toBe('http://localhost:31999/secure');
@@ -198,8 +190,28 @@ describe('useLiveMode', () => {
 		await waitFor(() => expect(result.current.isLiveMode).toBe(true));
 
 		expect(mockLive.set).toHaveBeenCalledOnce();
-		expect(mockLive.set).toHaveBeenCalledWith(true);
+		// Start-at-launch is a launch path: it may bring Remote Control back.
+		expect(mockLive.set).toHaveBeenCalledWith(true, { restoreRemoteControl: true });
 		expect(result.current.webInterfaceUrl).toBe('http://localhost:3000');
+	});
+
+	it('shows Live Mode that main restored before this window mounted (persistent web link)', async () => {
+		// Main turned Live back on at launch and broadcast live:stateChanged
+		// before the renderer subscribed, so only the mount-time read sees it.
+		// On rc that read is `live:getState`.
+		mainState = {
+			...mainState,
+			live: true,
+			url: 'http://192.168.1.20:51234/persisted-token',
+			revision: 1,
+		};
+
+		const { result } = renderHook(() => useLiveMode(false));
+
+		await waitFor(() => expect(result.current.isLiveMode).toBe(true));
+		expect(result.current.webInterfaceUrl).toBe('http://192.168.1.20:51234/persisted-token');
+		expect(mockLive.set).not.toHaveBeenCalled();
+		expect(mockLive.startServer).not.toHaveBeenCalled();
 	});
 
 	it('stops a pending auto-start when the setting is disabled before startup completes', async () => {
@@ -282,6 +294,7 @@ describe('useLiveMode', () => {
 			await result.current.toggleGlobalLive();
 		});
 
+		// The LIVE pill never asks for Remote Control: no public tunnel as a side effect.
 		expect(mockLive.set).toHaveBeenCalledWith(true);
 		expect(mockLive.startServer).not.toHaveBeenCalled();
 		expect(result.current.isLiveMode).toBe(true);

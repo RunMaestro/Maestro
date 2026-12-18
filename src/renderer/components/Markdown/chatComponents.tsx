@@ -14,12 +14,13 @@ import React from 'react';
 import type { Components } from 'react-markdown';
 import type { ExtraProps } from 'react-markdown';
 import type { Theme } from '../../types';
-import { applyReadableTextTransforms } from '../../utils/markdownConfig';
+import { applyReadableTextTransforms, hastText } from '../../utils/markdownConfig';
 import { LocalImage } from './components/LocalImage';
 import { BlockedImage } from './components/BlockedImage';
 import { InlineCode } from './components/InlineCode';
 import { createMarkdownLink } from './components/MarkdownLink';
 import { createShikiCodeBlock } from './components/ShikiCodeBlock';
+import type { ChatLanguageRenderers } from './components/DataviewChatBlocks';
 import { AlertCallout } from './components/AlertCallout';
 import { FollowupChip } from './components/FollowupChip';
 import { CodexFileCitation } from './components/CodexFileCitation';
@@ -71,6 +72,10 @@ export interface ChatMarkdownComponentsOptions {
 	 * this computer's address, and a local path would read a file on their say-so.
 	 */
 	blockImages?: boolean;
+	/** Fence renderers by language, in place of the highlighted code (Dataview). */
+	languageRenderers?: ChatLanguageRenderers;
+	/** As in `createMarkdownComponents()`: what an inline code span renders, or null for the span itself. */
+	renderInlineCode?: (code: string, fallback: React.ReactElement) => React.ReactNode | null;
 }
 
 export function createChatMarkdownComponents(
@@ -90,6 +95,8 @@ export function createChatMarkdownComponents(
 		codexFollowup,
 		commandRun,
 		blockImages = false,
+		languageRenderers,
+		renderInlineCode,
 	} = options;
 
 	const withReadableTransforms = (children: React.ReactNode) =>
@@ -117,24 +124,28 @@ export function createChatMarkdownComponents(
 		onCopy,
 		commandRun
 			? (command, mode) => requestCodeFenceCommand({ ...commandRun, command, mode })
-			: undefined
+			: undefined,
+		languageRenderers
 	);
 
 	return {
 		a: ChatLink,
 		pre: ChatCodeBlock,
 		code: ({
-			node: _node,
+			node,
 			className,
 			children,
 			style,
 			...props
-		}: JSX.IntrinsicElements['code'] & ExtraProps) => (
+		}: JSX.IntrinsicElements['code'] & ExtraProps) => {
 			// Inline code only - block code is handled by the pre component above
-			<InlineCode className={className} style={style} passthrough={props}>
-				{children}
-			</InlineCode>
-		),
+			const span = (
+				<InlineCode className={className} style={style} passthrough={props}>
+					{children}
+				</InlineCode>
+			);
+			return renderInlineCode?.(hastText(node), span) ?? span;
+		},
 		p: ({ node: _node, children, ...props }: JSX.IntrinsicElements['p'] & ExtraProps) => (
 			<p {...props}>{withReadableTransforms(children)}</p>
 		),

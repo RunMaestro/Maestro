@@ -21,6 +21,7 @@ import { ipcMain, BrowserWindow } from 'electron';
 import { withIpcErrorLogging, CreateHandlerOptions } from '../../utils/ipcHandler';
 import { logger } from '../../utils/logger';
 import { createSafeSend, type SafeSendFn } from '../../utils/safe-send';
+import { waitForPromptsReady } from '../../prompt-manager';
 
 // Group chat storage imports
 import {
@@ -41,7 +42,11 @@ import {
 } from '../../group-chat/group-chat-storage';
 
 // Group chat history type
-import { mentionMatches, type GroupChatHistoryEntry } from '../../../shared/group-chat-types';
+import {
+	mentionMatches,
+	type GroupChatHistoryEntry,
+	type GroupChatState,
+} from '../../../shared/group-chat-types';
 
 // Group chat log imports
 import {
@@ -53,6 +58,7 @@ import {
 } from '../../group-chat/group-chat-log';
 import {
 	addToQueue,
+	editQueuedItem,
 	getQueue,
 	installGroupChatQueue,
 	onModeratorStateChanged,
@@ -60,10 +66,13 @@ import {
 	removeFromQueue,
 	reorderQueue,
 	resumeQueueFor,
+	steerNewMessage,
 	steerQueuedItem,
 	submitMessage,
 } from '../../group-chat/group-chat-queue';
 import type { GroupChatQueuedItem } from '../../../shared/group-chat-types';
+import type { GroupChatQueueItemPatch } from '../../../shared/groupChatQueueModel';
+import { moderatorImagesRefusal } from '../../../shared/maestro-lib/groupchat/image-gate';
 import type { SteeringResultFrame } from '../../../shared/chatSteering';
 
 // Group chat moderator imports
@@ -97,21 +106,29 @@ import {
 	settleGroupChatToIdle,
 	spawnModeratorSynthesis,
 	steerRunningRound,
+	forgetWorkflow,
+	noteWorkflowParticipantRemoved,
 } from '../../group-chat/group-chat-router';
+import { runDesktopGroupChatWorkflowAction } from '../../group-chat/group-chat-workflow';
+import {
+	isGroupChatWorkflowAction,
+	type GroupChatWorkflowActionResult,
+	type GroupChatWorkflowRun,
+} from '../../../shared/group-chat-workflow-types';
 
 // Agent detector import
 import { AgentDetector } from '../../agents';
-import { isAgentOwnWorkingDirectory } from '../../agents/claudeSpawnCore';
 import { groomContext, GroomingAgentError } from '../../utils/context-groomer';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { getSessionsStore, getSettingsStore, getAgentConfigsStore } from '../../stores';
-import { v4 as uuidv4 } from 'uuid';
+import { generateUUID as uuidv4 } from '../../../shared/uuid';
 import { captureException } from '../../utils/sentry';
 import { cheapTurnSettings } from '../../../shared/modelTiers';
 import type { AgentErrorType, ToolType } from '../../../shared/types';
 import { getPrompt } from '../../prompt-manager';
 import { runLocalTask } from '../../local-models/task-router';
-import { resolveUtilityProvider } from '../../../shared/local-models/tasks';
+import { resolveTaskProvider } from '../../../shared/local-models/model-map';
+import { settingsReader } from '../../local-models/sources';
 import { clearLocalTaskNotice, reportLocalTaskUnavailable } from '../../local-models/task-notices';
 import {
 	getClaudeTokenSourceFields,
@@ -163,11 +180,9 @@ const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 
  * spawning needs the full `{ enabled, remoteId }` config, so we read it off the
  * agent whose name matches the participant.
  *
- * The match deliberately uses the SAME predicate the router uses when it picks
- * the session for a participant's turn (`group-chat-router`, cwd / sshRemoteConfig
- * / tokenMode resolution). Name matching is the only association a participant
- * record carries, so grooming on a different rule than the turn dispatch would
- * be strictly worse: the summary would resume on a host the turns never ran on.
+ * A participant linked by `sourceSessionId` resolves by that GUID, as the
+ * router does. A participant from a chat saved before the link existed falls
+ * back to a name match.
  *
  * Persisted sessions store this as `sessionSshRemoteConfig`; the flat
  * `sshRemoteConfig` field only exists on the mapped view the router consumes
@@ -178,9 +193,9 @@ const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 
  * than failing the reset).
  */
 export function resolveParticipantSshRemoteConfig(
-	participantName: string
+	participant: ParticipantRef
 ): { enabled: boolean; remoteId: string | null; workingDirOverride?: string } | undefined {
-	return findParticipantSourceSession(participantName)?.sessionSshRemoteConfig;
+	return findParticipantSourceSession(participant)?.sessionSshRemoteConfig;
 }
 
 /**
@@ -190,34 +205,33 @@ export function resolveParticipantSshRemoteConfig(
  * turns do. Undefined when the source agent is gone (the summary runs as API).
  */
 export function resolveParticipantClaudeTokenSource(
-	participantName: string
+	participant: ParticipantRef
 ): ClaudeTokenSourceFields | undefined {
-	const match = findParticipantSourceSession(participantName);
+	const match = findParticipantSourceSession(participant);
 	// StoredSession keeps these fields behind its index signature.
 	return match ? getClaudeTokenSourceFields(match as ClaudeTokenSourceFields) : undefined;
 }
 
-/**
- * Whether a participant's context summary may accept claude's folder-trust
- * prompt: only when it runs in the source agent's own directory (#1872), the
- * same rule the router applies to the participant's turns. The summary can be
- * the first TUI spawn there, and the prompt defaults to "No, exit".
- */
-export function resolveParticipantWorkspaceTrust(participantName: string, cwd: string): boolean {
-	return isAgentOwnWorkingDirectory(cwd, findParticipantSourceSession(participantName));
-}
+/** A participant's name, or its record (which may carry the source agent's GUID). */
+type ParticipantRef = string | Pick<GroupChatParticipant, 'name' | 'sourceSessionId'>;
 
-function findParticipantSourceSession(participantName: string) {
+function findParticipantSourceSession(participant: ParticipantRef) {
 	const sessions = getSessionsStore().get('sessions', []);
+	// By GUID when the participant is linked, so a renamed agent is still found
+	// and a deleted one never resolves to a newer agent that took its name.
+	if (typeof participant !== 'string' && participant.sourceSessionId) {
+		return sessions.find((session) => session.id === participant.sourceSessionId);
+	}
+	const participantName = typeof participant === 'string' ? participant : participant.name;
 	return sessions.find(
 		(session) => mentionMatches(session.name, participantName) || session.name === participantName
 	);
 }
 
 /**
- * Group chat state type
+ * Group chat state type (canonical definition in shared/group-chat-types.ts)
  */
-export type GroupChatState = 'idle' | 'moderator-thinking' | 'agent-working';
+export type { GroupChatState };
 
 /**
  * Agent error categories that describe the user's account or connection, not
@@ -353,6 +367,11 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 					enableMaestroP?: boolean;
 					maestroPMode?: 'interactive' | 'dynamic';
 					maestroPPath?: string;
+					sshRemoteConfig?: {
+						enabled: boolean;
+						remoteId: string | null;
+						workingDirOverride?: string;
+					};
 				},
 				requireIdleParticipants?: boolean
 			): Promise<GroupChat> => {
@@ -372,6 +391,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				// This spawns the session ID prefix so the UI doesn't show "pending"
 				const processManager = getProcessManager();
 				if (processManager && !areGroupChatProviderProcessesDisabled()) {
+					await waitForPromptsReady();
 					logger.info(`Initializing moderator for group chat: ${chat.id}`, LOG_CONTEXT);
 					await spawnModerator(chat, processManager);
 					// Reload the chat to get the updated moderatorSessionId
@@ -419,6 +439,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 			await killModerator(id, processManager ?? undefined);
 			await clearAllParticipantSessions(id, processManager ?? undefined);
 			clearPendingParticipants(id);
+			await forgetWorkflow(id);
 
 			// Delete the group chat data
 			await deleteGroupChat(id);
@@ -440,11 +461,28 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 					const processManager = getProcessManager();
 					await killModerator(id, processManager ?? undefined);
 					await clearAllParticipantSessions(id, processManager ?? undefined);
+					await forgetWorkflow(id);
 				}
 
 				const updated = await updateGroupChat(id, { archived });
 				logger.info(`${archived ? 'Archived' : 'Unarchived'} group chat: ${id}`, LOG_CONTEXT);
 				return updated;
+			}
+		)
+	);
+
+	// A chat's staged workflow run: read it, approve its plan, or cancel it. The bridge's
+	// `group_chat_workflow` message (maestro-cli group-chat workflow) calls the same function.
+	ipcMain.handle(
+		'groupChat:workflowAction',
+		withIpcErrorLogging(
+			handlerOpts('workflowAction'),
+			async (id: string, action: unknown): Promise<GroupChatWorkflowActionResult> => {
+				if (!isGroupChatWorkflowAction(action)) {
+					throw new Error(`Unknown workflow action: ${String(action)}`);
+				}
+				await waitForPromptsReady();
+				return runDesktopGroupChatWorkflowAction(id, action);
 			}
 		)
 	);
@@ -517,6 +555,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				if (moderatorChanged && !areGroupChatProviderProcessesDisabled()) {
 					const processManager = getProcessManager();
 					if (processManager) {
+						await waitForPromptsReady();
 						logger.info(
 							`Restarting moderator for group chat: ${id} with new agent: ${updates.moderatorAgentId}`,
 							LOG_CONTEXT
@@ -629,6 +668,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				throw new Error('Process manager not initialized');
 			}
 
+			await waitForPromptsReady();
 			logger.info(`Starting moderator for group chat: ${id}`, LOG_CONTEXT);
 			const sessionId = await spawnModerator(chat, processManager);
 			logger.info(`Moderator started with session: ${sessionId}`, LOG_CONTEXT);
@@ -661,6 +701,18 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 		readOnly?: boolean
 	): Promise<void> => {
 		assertGroupChatProviderProcessesEnabled();
+		await waitForPromptsReady();
+
+		// A message queued under one moderator can drain after a switch to a
+		// provider that cannot read images. Decide from the room as it is at send
+		// time, before anything is logged or handed over.
+		let chatForSend: GroupChat | null | undefined;
+		if (images?.length) {
+			chatForSend = await loadGroupChat(id);
+			const refusal = moderatorImagesRefusal(chatForSend, images);
+			if (refusal) throw new Error(refusal);
+		}
+
 		logger.info(`[GroupChat:Debug] ========== USER MESSAGE RECEIVED ==========`);
 		logger.info(`[GroupChat:Debug] Group Chat ID: ${id}`);
 		logger.info(
@@ -678,7 +730,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 		// Auto-restart moderator if it exited (e.g., after completing a turn)
 		if (!isModeratorActive(id) && processManager) {
 			logger.info(`[GroupChat:Debug] Moderator not active, auto-restarting...`);
-			const chat = await loadGroupChat(id);
+			const chat = chatForSend ?? (await loadGroupChat(id));
 			if (!chat) {
 				throw new Error(`Group chat not found: ${id}`);
 			}
@@ -789,6 +841,27 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 		)
 	);
 
+	// Steer NEW text (the room composer's draft) into the running round. Nothing is
+	// queued here on any outcome; the composer decides what a refusal does with it.
+	ipcMain.handle(
+		'groupChat:steerNew',
+		withIpcErrorLogging(
+			handlerOpts('steerNew'),
+			async (id: string, text: string, readOnly?: boolean) =>
+				steerNewMessage(id, text, readOnly === true)
+		)
+	);
+
+	// Edit one queued message's text and images (the pencil on a queued card).
+	ipcMain.handle(
+		'groupChat:queueEdit',
+		withIpcErrorLogging(
+			handlerOpts('queueEdit'),
+			async (id: string, itemId: string, patch: GroupChatQueueItemPatch) =>
+				editQueuedItem(id, itemId, patch)
+		)
+	);
+
 	// Stop the moderator for a group chat
 	ipcMain.handle(
 		'groupChat:stopModerator',
@@ -844,6 +917,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 			handlerOpts('reportAutoRunComplete'),
 			async (groupChatId: string, participantName: string, summary: string): Promise<void> => {
 				assertGroupChatProviderProcessesEnabled();
+				await waitForPromptsReady();
 				logger.info(
 					`Auto Run complete for participant ${participantName} in ${groupChatId}`,
 					LOG_CONTEXT
@@ -931,6 +1005,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				cwd?: string
 			): Promise<GroupChatParticipant> => {
 				assertGroupChatProviderProcessesEnabled();
+				await waitForPromptsReady();
 				const processManager = getProcessManager();
 				if (!processManager) {
 					throw new Error('Process manager not initialized');
@@ -964,6 +1039,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 			handlerOpts('sendToParticipant'),
 			async (id: string, name: string, message: string, images?: string[]): Promise<void> => {
 				assertGroupChatProviderProcessesEnabled();
+				await waitForPromptsReady();
 				const processManager = getProcessManager();
 				await sendToParticipant(id, name, message, processManager ?? undefined);
 
@@ -986,6 +1062,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				if (removal) {
 					if (removal.removed) {
 						groupChatEmitters.emitParticipantsChanged?.(id, removal.chat.participants);
+						await noteWorkflowParticipantRemoved(id, name);
 					}
 					logger.info(
 						removal.removed
@@ -1067,9 +1144,9 @@ Respond with ONLY the summary text, no additional commentary.`;
 				// the same association the router uses when it dispatches a turn.
 				// Without this the summary would resume a remote agent session on the
 				// local machine, where that session does not exist (issue #1416).
-				const participantSshRemoteConfig = resolveParticipantSshRemoteConfig(participantName);
+				const participantSshRemoteConfig = resolveParticipantSshRemoteConfig(participant);
 
-				// Local Models assignment first. Only `use-utility-agent` (the
+				// Local Models assignment first. Only `use-provider` (the
 				// default) continues to the agent turn below, unchanged.
 				const assigned = await summarizeParticipantWithAssignedModel({
 					logPath: chat.logPath,
@@ -1078,13 +1155,9 @@ Respond with ONLY the summary text, no additional commentary.`;
 					safeSend,
 				});
 
-				const settings = getSettingsStore();
-				const utility = resolveUtilityProvider(
-					{
-						utilitySource: settings.get('utilitySource'),
-						utilityAgentId: settings.get('utilityAgentId', null),
-						utilityModelId: settings.get('utilityModelId', null),
-					},
+				const utility = resolveTaskProvider(
+					settingsReader(getSettingsStore()),
+					'tab-summary',
 					participant.agentId
 				);
 				const cheapSummary = cheapTurnSettings(utility.agentType as ToolType);
@@ -1098,14 +1171,12 @@ Respond with ONLY the summary text, no additional commentary.`;
 							{
 								projectRoot: effectiveCwd,
 								agentType: utility.agentType,
-								prompt: utility.usesUtilityProvider ? assigned.utilityPrompt : summaryPrompt,
-								// A utility provider gets the chat transcript in a fresh turn;
+								prompt: utility.usesMappedProvider ? assigned.providerPrompt : summaryPrompt,
+								// A mapped provider gets the chat transcript in a fresh turn;
 								// the participant's native session belongs to its own provider.
-								agentSessionId: utility.usesUtilityProvider
-									? undefined
-									: participant.agentSessionId,
+								agentSessionId: utility.usesMappedProvider ? undefined : participant.agentSessionId,
 								readOnlyMode: true, // Summary is read-only
-								disableTools: utility.usesUtilityProvider || undefined,
+								disableTools: utility.usesMappedProvider || undefined,
 								timeoutMs: 60000, // 60 second timeout for summary
 								// Pinned to the bottom of both ladders, same as a history
 								// synopsis. Safe because this is a LEAF turn: it resumes the
@@ -1113,21 +1184,17 @@ Respond with ONLY the summary text, no additional commentary.`;
 								// `response` and `durationMs`, discarding any session id - so
 								// the cheap model cannot follow the conversation forward into
 								// the participant's next real turn.
-								sessionCustomModel: utility.usesUtilityProvider
+								sessionCustomModel: utility.usesMappedProvider
 									? utility.modelId
 									: cheapSummary.model,
-								sessionCustomEffort: utility.usesUtilityProvider ? undefined : cheapSummary.effort,
-								agentConfigValues: utility.usesUtilityProvider
+								sessionCustomEffort: utility.usesMappedProvider ? undefined : cheapSummary.effort,
+								agentConfigValues: utility.usesMappedProvider
 									? (getAgentConfigsStore().get('configs', {})[utility.agentType] ?? {})
 									: undefined,
 								sessionSshRemoteConfig: participantSshRemoteConfig,
-								claudeTokenSource: utility.usesUtilityProvider
+								claudeTokenSource: utility.usesMappedProvider
 									? undefined
-									: resolveParticipantClaudeTokenSource(participantName),
-								acceptWorkspaceTrust: resolveParticipantWorkspaceTrust(
-									participantName,
-									effectiveCwd
-								),
+									: resolveParticipantClaudeTokenSource(participant),
 								sshStore: participantSshRemoteConfig?.enabled
 									? createSshRemoteStoreAdapter(getSettingsStore())
 									: undefined,
@@ -1423,9 +1490,10 @@ Respond with ONLY the summary text, no additional commentary.`;
 	groupChatEmitters.emitAutoRunTriggered = (
 		groupChatId: string,
 		participantName: string,
-		filename?: string
+		filename?: string,
+		agentId?: string
 	): void => {
-		safeSend('groupChat:autoRunTriggered', groupChatId, participantName, filename);
+		safeSend('groupChat:autoRunTriggered', groupChatId, participantName, filename, agentId);
 	};
 
 	/**
@@ -1453,18 +1521,26 @@ Respond with ONLY the summary text, no additional commentary.`;
 		safeSend('groupChat:participantLiveOutput', groupChatId, participantName, chunk);
 	};
 
+	/** Tell the renderer a chat's staged workflow run changed (null: it holds none now). */
+	groupChatEmitters.emitWorkflowRunChanged = (
+		groupChatId: string,
+		run: GroupChatWorkflowRun | null
+	): void => {
+		safeSend('groupChat:workflowRunChanged', groupChatId, run);
+	};
+
 	logger.info('Registered Group Chat IPC handlers', LOG_CONTEXT);
 }
 
 type AssignedParticipantSummary =
-	| { handled: false; utilityPrompt: string }
+	| { handled: false; providerPrompt: string }
 	| { handled: true; summary: string | null };
 
 /**
  * Summarize a participant with the `tab-summary` Local Models assignment, when
  * it is a local model or an endpoint.
  *
- * `use-utility-agent` (the default) is not handled here: the caller keeps its
+ * `use-provider` (the default) is not handled here: the caller keeps its
  * agent turn. Every other verdict is handled, and none falls back to an agent:
  *   - `off` skips the summary. The reset itself does not depend on it.
  *   - `unavailable` skips it and tells the user once why.
@@ -1508,8 +1584,8 @@ async function summarizeParticipantWithAssignedModel(options: {
 		return { handled: true, summary: null };
 	}
 	switch (verdict.status) {
-		case 'use-utility-agent':
-			return { handled: false, utilityPrompt: `${system}\n\n${prompt}` };
+		case 'use-provider':
+			return { handled: false, providerPrompt: `${system}\n\n${prompt}` };
 		case 'off':
 			return { handled: true, summary: null };
 		case 'cancelled':

@@ -1,5 +1,6 @@
 import { useHeadlessActivityStore } from '../../stores/headlessActivityStore';
-import { memo, useState } from 'react';
+import { memo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { Session, Theme } from '../../types';
 import { getStatusColor } from '../../utils/theme';
 import { hasNoClaudeProviderSession } from '../SessionItem';
@@ -8,6 +9,67 @@ import { CornerDot } from '../ui/CornerDot';
 import { hasUnreadVisibleTab } from '../../utils/tabHelpers';
 import { useConsultedSessionIds } from '../../stores/crossAgentInFlightStore';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
+
+function CollapsedPillTooltip({
+	anchor,
+	leftSidebarWidth,
+	session,
+	theme,
+	gitFileCount,
+	isInBatch,
+	contextWarningYellowThreshold,
+	contextWarningRedThreshold,
+}: {
+	anchor: HTMLElement;
+	leftSidebarWidth: number;
+	session: Session;
+	theme: Theme;
+	gitFileCount: number;
+	isInBatch: boolean;
+	contextWarningYellowThreshold: number;
+	contextWarningRedThreshold: number;
+}) {
+	const tooltipRef = useRef<HTMLDivElement>(null);
+	const anchorRef = useRef<HTMLElement | null>(anchor);
+	anchorRef.current = anchor;
+	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(tooltipRef, anchorRef, {
+		placement: 'right',
+		align: 'start',
+		gap: 10,
+		contentKey: session.id,
+	});
+	// Keep the tooltip clear of the sidebar edge while still respecting viewport clamping.
+	const clampedLeft = Math.min(
+		Math.max(left, leftSidebarWidth + 8),
+		Math.max(8, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 248)
+	);
+
+	return createPortal(
+		<div
+			ref={tooltipRef}
+			className="fixed rounded px-3 py-2 z-[100] pointer-events-none overflow-y-auto transition-opacity"
+			style={{
+				minWidth: '240px',
+				left: clampedLeft,
+				top,
+				maxHeight: Number.isFinite(maxHeight) ? maxHeight : undefined,
+				opacity: ready ? 1 : 0,
+				...elevatedSurfaceStyle(theme),
+			}}
+		>
+			<SessionTooltipContent
+				session={session}
+				theme={theme}
+				gitFileCount={gitFileCount}
+				isInBatch={isInBatch}
+				contextWarningYellowThreshold={contextWarningYellowThreshold}
+				contextWarningRedThreshold={contextWarningRedThreshold}
+			/>
+		</div>,
+		document.body
+	);
+}
 
 interface CollapsedSessionPillProps {
 	session: Session;
@@ -86,7 +148,7 @@ export const CollapsedSessionPill = memo(function CollapsedSessionPill({
 	getWorktreeChildren,
 	setActiveSessionId,
 }: CollapsedSessionPillProps) {
-	const [tooltipPosition, setTooltipPosition] = useState<{ x: number; y: number } | null>(null);
+	const [hovered, setHovered] = useState<{ sessionId: string; anchor: HTMLElement } | null>(null);
 	const consultedSessionIds = useConsultedSessionIds();
 	const headlessCounts = useHeadlessActivityStore((s) => s.counts);
 
@@ -131,15 +193,10 @@ export const CollapsedSessionPill = memo(function CollapsedSessionPill({
 								? `${isFirst ? '9999px' : '0'} ${isLast ? '9999px' : '0'} ${isLast ? '9999px' : '0'} ${isFirst ? '9999px' : '0'}`
 								: '9999px',
 						}}
-						onMouseEnter={(e) => setTooltipPosition({ x: e.clientX, y: e.clientY })}
-						onMouseLeave={() => setTooltipPosition(null)}
-						onFocus={(e) =>
-							setTooltipPosition({
-								x: e.currentTarget.getBoundingClientRect().x,
-								y: e.currentTarget.getBoundingClientRect().y,
-							})
-						}
-						onBlur={() => setTooltipPosition(null)}
+						onMouseEnter={(e) => setHovered({ sessionId: s.id, anchor: e.currentTarget })}
+						onMouseLeave={() => setHovered((prev) => (prev?.sessionId === s.id ? null : prev))}
+						onFocus={(e) => setHovered({ sessionId: s.id, anchor: e.currentTarget })}
+						onBlur={() => setHovered((prev) => (prev?.sessionId === s.id ? null : prev))}
 						onClick={(e) => {
 							e.stopPropagation();
 							setActiveSessionId(s.id);
@@ -153,16 +210,12 @@ export const CollapsedSessionPill = memo(function CollapsedSessionPill({
 						}}
 					>
 						{hasUnreadTabs && isLast && <CornerDot color={theme.colors.error} placement="right" />}
-						<div
-							className="fixed rounded px-3 py-2 z-[100] opacity-0 group-hover/segment:opacity-100 pointer-events-none transition-opacity"
-							style={{
-								minWidth: '240px',
-								left: `${leftSidebarWidth + 8}px`,
-								top: tooltipPosition ? `${tooltipPosition.y}px` : undefined,
-								...elevatedSurfaceStyle(theme),
-							}}
-						>
-							<SessionTooltipContent
+						{/* Mounted only while the pointer or focus is on this pill, and portaled
+						    through useAnchoredMenuPosition so tooltips never clip off the viewport. */}
+						{hovered?.sessionId === s.id && (
+							<CollapsedPillTooltip
+								anchor={hovered.anchor}
+								leftSidebarWidth={leftSidebarWidth}
 								session={s}
 								theme={theme}
 								gitFileCount={getFileCount(s.id)}
@@ -170,7 +223,7 @@ export const CollapsedSessionPill = memo(function CollapsedSessionPill({
 								contextWarningYellowThreshold={contextWarningYellowThreshold}
 								contextWarningRedThreshold={contextWarningRedThreshold}
 							/>
-						</div>
+						)}
 					</div>
 				);
 			})}

@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
+import { SerializeAddon } from '@xterm/addon-serialize';
 import type { ISearchOptions } from '@xterm/addon-search';
 import type { ILink } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
@@ -17,12 +18,30 @@ import { openUrl } from '../utils/openUrl';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { toControlChar } from '../utils/terminalKeys';
 import { isTapGesture, type TouchPoint } from '../utils/touch';
-import { readLogicalLine } from '../utils/terminalBuffer';
+import { findLogicalLineMatches, readLogicalLine } from '../utils/terminalBuffer';
 import { parseOsc52 } from '../utils/terminalClipboard';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { logger } from '../utils/logger';
 import { forwardKeyToMainHandler } from '../utils/keyForwarding';
+import { useEventListener } from '../hooks/utils/useEventListener';
+import {
+	TERMINAL_SCROLLBACK_MAX_SAVE_WAIT_MS,
+	TERMINAL_SCROLLBACK_SAVE_DELAY_MS,
+	serializeScrollbackWithinCap,
+} from '../../shared/terminalScrollback';
 import { URL_ROUTING_HINT_PREFIX_SOURCE, isWebUrl } from '../../shared/urlRoutingHint';
+import { eventMatchesShortcutKeys } from '../utils/shortcutMatch';
+import { DEFAULT_SHORTCUTS, TAB_SHORTCUTS } from '../constants/shortcuts';
+import {
+	SESSION_JUMP_SLOT_COUNT,
+	sessionJumpShortcut,
+	sessionJumpSlotDigit,
+} from '../utils/sessionJumpSlots';
+import { useSettingsStore } from '../stores/settingsStore';
+import { useSessionStore } from '../stores/sessionStore';
+import { parseTerminalSessionId } from '../utils/terminalTabHelpers';
+import type { Session } from '../types';
+import type { Shortcut } from '../../shared/shortcut-types';
 import {
 	createCanvasMeasureAdvance,
 	resolveTerminalFontFamily,
@@ -75,7 +94,29 @@ function getTerminalNavSequence(e: KeyboardEvent): string | null {
 	return null;
 }
 
-export function evaluateCustomKeyEvent(e: KeyboardEvent): XtermKeyAction {
+const SESSION_JUMP_SHORTCUTS: readonly Shortcut[] = Array.from(
+	{ length: SESSION_JUMP_SLOT_COUNT },
+	(_, index) => sessionJumpShortcut(sessionJumpSlotDigit(index)!)
+);
+
+const DEFAULT_BOUND_SHORTCUTS: readonly Shortcut[] = [
+	...Object.values(DEFAULT_SHORTCUTS),
+	...Object.values(TAB_SHORTCUTS),
+	...SESSION_JUMP_SHORTCUTS,
+];
+
+const OPTION_NAV_AND_SCROLL_KEYS = new Set([
+	'ArrowLeft',
+	'ArrowRight',
+	'ArrowUp',
+	'ArrowDown',
+	'Backspace',
+]);
+
+export function evaluateCustomKeyEvent(
+	e: KeyboardEvent,
+	boundShortcuts: readonly Shortcut[] = DEFAULT_BOUND_SHORTCUTS
+): XtermKeyAction {
 	// Terminal navigation shortcuts (word jump, line jump, word delete)
 	// must be checked before the blanket Alt/Meta passthrough rules.
 	const navSeq = getTerminalNavSequence(e);
@@ -93,7 +134,14 @@ export function evaluateCustomKeyEvent(e: KeyboardEvent): XtermKeyAction {
 			if (e.key === 'ArrowUp') return { action: 'scroll', amount: 'top' };
 			if (e.key === 'ArrowDown') return { action: 'scroll', amount: 'bottom' };
 		}
+	} else if (e.altKey && !e.metaKey && !e.ctrlKey && OPTION_NAV_AND_SCROLL_KEYS.has(e.key)) {
+		// Keep keydown/keyup paired for Option+Arrow/Backspace navigation and scroll
+		return 'passthrough';
 	}
+
+	// Let AltGr (Windows/Linux 3rd/4th-level compose, including AltGr+Shift)
+	// reach xterm instead of being treated as a Ctrl+Alt / Ctrl+Shift shortcut.
+	if (e.getModifierState?.('AltGraph')) return 'handle';
 
 	// Let Ctrl+Shift+` through for new-terminal-tab shortcut
 	if (e.ctrlKey && e.shiftKey && e.code === 'Backquote') return 'passthrough';
@@ -101,12 +149,15 @@ export function evaluateCustomKeyEvent(e: KeyboardEvent): XtermKeyAction {
 	if (e.metaKey) return 'passthrough';
 	// Let Ctrl+Shift combos through (cross-platform app shortcuts)
 	if (e.ctrlKey && e.shiftKey) return 'passthrough';
-	// Let Alt key combos through so Maestro shortcuts like Alt+Q (Cue),
-	// Alt+J (jump to terminal), Alt+U (filter unread agents) work.
-	// macOptionIsMeta is not enabled, so Alt doesn't send escape sequences
-	// by default - these events would just produce dead/special characters
-	// that aren't useful in the terminal context.
-	if (e.altKey) return 'passthrough';
+	// Only pass Alt/Option combos through when they match a bound Maestro shortcut
+	// by physical key (e.code), so Option-composed characters on non-US layouts
+	// (e.g. German Option+7 = |, Option+5 = [, Option+L = @) reach xterm.
+	if (e.altKey) {
+		const matchesBoundShortcut = boundShortcuts.some((shortcut) =>
+			eventMatchesShortcutKeys(e, shortcut.keys, { altByCodeOnly: true })
+		);
+		return matchesBoundShortcut ? 'passthrough' : 'handle';
+	}
 	// Let xterm.js handle Escape normally - it sends \x1b through the standard
 	// onData pipeline which writes to the PTY. Previous manual handling (writing
 	// \x1b directly and returning false on keydown) caused xterm's internal key
@@ -269,6 +320,14 @@ export interface XTerminalProps {
 	onCopySelection?: (text: string) => void;
 	/** Called when the user chooses "Send to Agent" on the selection right-click menu. */
 	onSendSelectionToAgent?: (text: string) => void;
+	/** Called once the terminal's `process:data` listener is registered for `sessionId`,
+	 *  so callers using a lazy-loaded XTerminal can safely spawn the PTY without dropping
+	 *  early prompt or command output bytes. */
+	onReady?: (sessionId: string) => void;
+	/** Save the scrollback to disk (keyed by `sessionId`) as output arrives, and
+	 *  write the saved copy back in on mount, so history survives an app restart.
+	 *  Read once at mount. Defaults to false. */
+	persistScrollback?: boolean;
 	/** Sticky-Ctrl bridge for the touch key bar. When `isActive()` returns true,
 	 *  the next single character typed into the terminal is converted to its
 	 *  control code (Ctrl-C, etc.) and `onConsume()` clears the armed state. Inert
@@ -277,6 +336,118 @@ export interface XTerminalProps {
 		isActive: () => boolean;
 		onConsume: () => void;
 	};
+}
+
+/** Drawn under restored history so it reads as the past, not as fresh output. */
+const RESTORED_SCROLLBACK_MARKER =
+	'\x1b[0m\r\n\x1b[2m--- restored from previous session ---\x1b[0m\r\n';
+
+/**
+ * Output held back by a terminal that unmounted (snooze or close) before its saved
+ * scrollback loaded. The next mount of the same tab writes it after the snapshot it loads.
+ * Kept lossless for any open, snoozed, or reopenable closed terminal tab; entries are
+ * pruned automatically once their tab or owning session is permanently removed from
+ * `useSessionStore`.
+ */
+const orphanedRestoreWrites = new Map<string, string[]>();
+let orphanedRestoreUnsubscribe: (() => void) | null = null;
+
+function isTerminalTabReopenable(terminalSessionId: string, sessions: Session[]): boolean {
+	if (sessions.length === 0) return true;
+	const parsed = parseTerminalSessionId(terminalSessionId);
+	if (!parsed) return true;
+	const session = sessions.find((s) => s.id === parsed.sessionId);
+	if (!session) return false;
+	if (session.terminalTabs?.some((tab) => tab.id === parsed.tabId)) return true;
+	if (
+		session.snoozedTabs?.some((entry) =>
+			entry.type === 'terminal'
+				? entry.tab.id === parsed.tabId
+				: entry.type === 'group'
+					? entry.members.some((m) => m.type === 'terminal' && m.tab.id === parsed.tabId)
+					: false
+		)
+	) {
+		return true;
+	}
+	if (
+		session.unifiedClosedTabHistory?.some(
+			(entry) => entry.type === 'terminal' && entry.tab.id === parsed.tabId
+		)
+	) {
+		return true;
+	}
+	return false;
+}
+
+function stopOrphanedRestoreSubscriptionIfEmpty(): void {
+	if (orphanedRestoreWrites.size === 0 && orphanedRestoreUnsubscribe) {
+		orphanedRestoreUnsubscribe();
+		orphanedRestoreUnsubscribe = null;
+	}
+}
+
+function ensureOrphanedRestoreSubscription(): void {
+	if (orphanedRestoreUnsubscribe || orphanedRestoreWrites.size === 0) return;
+	orphanedRestoreUnsubscribe = useSessionStore.subscribe((state, prevState) => {
+		if (state.sessions === prevState.sessions) return;
+		for (const key of Array.from(orphanedRestoreWrites.keys())) {
+			// When the last session is removed from a previously non-empty store,
+			// state.sessions becomes empty - treat every previously-tracked key as removed.
+			const reopenable =
+				state.sessions.length === 0 && prevState.sessions.length > 0
+					? false
+					: isTerminalTabReopenable(key, state.sessions);
+			if (!reopenable) {
+				orphanedRestoreWrites.delete(key);
+			}
+		}
+		stopOrphanedRestoreSubscriptionIfEmpty();
+	});
+}
+
+function deleteOrphanedRestoreWrites(sessionId: string): void {
+	orphanedRestoreWrites.delete(sessionId);
+	stopOrphanedRestoreSubscriptionIfEmpty();
+}
+
+function takeOrphanedRestoreWrites(sessionId: string): string[] {
+	const existing = orphanedRestoreWrites.get(sessionId);
+	if (!existing) return [];
+	orphanedRestoreWrites.delete(sessionId);
+	stopOrphanedRestoreSubscriptionIfEmpty();
+	return existing;
+}
+
+function setOrphanedRestoreWrites(sessionId: string, writes: string[]): void {
+	if (writes.length === 0) {
+		deleteOrphanedRestoreWrites(sessionId);
+		return;
+	}
+	const sessions = useSessionStore.getState().sessions;
+	if (sessions.length > 0 && !isTerminalTabReopenable(sessionId, sessions)) {
+		deleteOrphanedRestoreWrites(sessionId);
+		return;
+	}
+	const existing = orphanedRestoreWrites.get(sessionId);
+	orphanedRestoreWrites.set(sessionId, existing ? [...existing, ...writes] : [...writes]);
+	ensureOrphanedRestoreSubscription();
+}
+
+/** Test-only helpers to inspect and reset the orphanedRestoreWrites buffer. */
+export function __getOrphanedRestoreStatsForTests(): { entries: number; bytes: number } {
+	let bytes = 0;
+	for (const writes of orphanedRestoreWrites.values()) {
+		for (const chunk of writes) {
+			bytes += chunk.length * 2;
+		}
+	}
+	return { entries: orphanedRestoreWrites.size, bytes };
+}
+
+export function __resetOrphanedRestoreWritesForTests(): void {
+	orphanedRestoreWrites.clear();
+	stopOrphanedRestoreSubscriptionIfEmpty();
 }
 
 // ============================================================================
@@ -295,6 +466,8 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		isActive = true,
 		onCopySelection,
 		onSendSelectionToAgent,
+		onReady,
+		persistScrollback = false,
 		stickyCtrl,
 	},
 	ref
@@ -323,6 +496,9 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	const selectionCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const lastAutoCopiedSelectionRef = useRef<string>('');
 	const lastSearchQueryRef = useRef<string>('');
+	// Latest active-visibility state for async WebGL load and context-loss recovery callbacks.
+	const isActiveRef = useRef(isActive);
+	isActiveRef.current = isActive;
 	// Deferred WebGL load: resolved when the async import completes but the container was hidden.
 	// Applied on the next visible resize or explicit refresh() call.
 	const pendingWebglLoadRef = useRef<(() => void) | null>(null);
@@ -342,6 +518,20 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	// failures we stop re-initialising and let xterm's DOM renderer take over. Reset
 	// to 0 when the tab becomes active again so a healthy visit gets WebGL back.
 	const webglContextLossCountRef = useRef(0);
+	const serializeAddonRef = useRef<SerializeAddon | null>(null);
+	// Writes held back while the saved scrollback loads, so the restored history
+	// lands ABOVE the new shell's output and the "Starting terminal..." line
+	// rather than after them. null = not restoring (or not persisting at all).
+	const pendingWritesRef = useRef<string[] | null>(persistScrollback ? [] : null);
+	// Set when clear() ran during the restore: the snapshot is stale and must not be written.
+	const restoreClearedRef = useRef(false);
+	// Restored writes xterm has not parsed yet. xterm parses writes asynchronously, so the
+	// buffer holds them only after their callback runs; saving before that serializes a partial buffer.
+	const restoreParsingRef = useRef(0);
+	const scrollbackSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	// When the oldest unsaved output arrived, so streaming output that never goes
+	// quiet still gets saved every TERMINAL_SCROLLBACK_MAX_SAVE_WAIT_MS.
+	const scrollbackDirtySinceRef = useRef<number | null>(null);
 
 	// Link context menu state
 	const [linkMenu, setLinkMenu] = useState<LinkContextMenuState | null>(null);
@@ -362,18 +552,69 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	const stickyCtrlRef = useRef(stickyCtrl);
 	stickyCtrlRef.current = stickyCtrl;
 
+	const writeToTerminal = useCallback((data: string) => {
+		const pending = pendingWritesRef.current;
+		if (pending) {
+			pending.push(data);
+			return;
+		}
+		terminalRef.current?.write(data);
+	}, []);
+
+	const saveScrollbackNow = useCallback(() => {
+		if (scrollbackSaveTimerRef.current) clearTimeout(scrollbackSaveTimerRef.current);
+		scrollbackSaveTimerRef.current = null;
+		scrollbackDirtySinceRef.current = null;
+		const addon = serializeAddonRef.current;
+		// Saving mid-restore would overwrite the snapshot with a near-empty buffer.
+		if (!addon || pendingWritesRef.current || restoreParsingRef.current > 0) return;
+		const snapshot = serializeScrollbackWithinCap((rows) =>
+			addon.serialize({ scrollback: rows, excludeAltBuffer: true, excludeModes: true })
+		);
+		window.maestro.terminalScrollback.save(sessionId, snapshot).catch((err) => {
+			logger.warn('[XTerminal] Failed to save scrollback:', undefined, err);
+		});
+	}, [sessionId]);
+
+	// Debounced on output: written after a quiet period, or after the max wait
+	// when output never stops, never once per chunk.
+	const scheduleScrollbackSave = useCallback(() => {
+		if (!serializeAddonRef.current) return;
+		const now = Date.now();
+		const dirtySince = scrollbackDirtySinceRef.current ?? now;
+		scrollbackDirtySinceRef.current = dirtySince;
+		if (scrollbackSaveTimerRef.current) clearTimeout(scrollbackSaveTimerRef.current);
+		const delay = Math.max(
+			0,
+			Math.min(
+				TERMINAL_SCROLLBACK_SAVE_DELAY_MS,
+				dirtySince + TERMINAL_SCROLLBACK_MAX_SAVE_WAIT_MS - now
+			)
+		);
+		scrollbackSaveTimerRef.current = setTimeout(saveScrollbackNow, delay);
+	}, [saveScrollbackNow]);
+
 	// Expose handle to parent
 	useImperativeHandle(
 		ref,
 		(): XTerminalHandle => ({
 			write(data: string) {
-				terminalRef.current?.write(data);
+				writeToTerminal(data);
 			},
 			focus() {
 				terminalRef.current?.focus();
 			},
 			clear() {
 				terminalRef.current?.clear();
+				// A restore still loading would replay the pre-clear snapshot and the output
+				// queued before this clear. Drop both; output after the clear is kept.
+				if (pendingWritesRef.current) {
+					pendingWritesRef.current = [];
+					restoreClearedRef.current = true;
+					deleteOrphanedRestoreWrites(sessionId);
+				}
+				// Without a save here, the pre-clear snapshot on disk would come back on restart.
+				scheduleScrollbackSave();
 			},
 			scrollToBottom() {
 				terminalRef.current?.scrollToBottom();
@@ -450,7 +691,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				pushPtySizeRef.current();
 			},
 		}),
-		[]
+		[writeToTerminal, scheduleScrollbackSave]
 	);
 
 	// Tell the PTY what the visible grid is. Cheap to call as often as you like: a
@@ -528,6 +769,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	// renderer instead of looping dispose→re-init→loss.
 	const attachWebglRenderer = useCallback(
 		(WebglAddon: typeof import('@xterm/addon-webgl').WebglAddon, term: Terminal) => {
+			webglCtorRef.current = WebglAddon;
 			const addon = new WebglAddon();
 			// Capture the disposable so the cleanup path (and the inactive branch of the
 			// isActive effect) can drop the subscription before discarding the addon.
@@ -540,7 +782,17 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				webglAddonRef.current = null;
 				requestAnimationFrame(() => {
 					const c = containerRef.current;
-					if (!c || c.offsetWidth === 0 || c.offsetHeight === 0) return;
+					// Gate recovery on the current terminal instance, active visibility, and
+					// non-zero layout dimensions (a `visibility: hidden` tab keeps dimensions).
+					if (
+						terminalRef.current !== term ||
+						!isActiveRef.current ||
+						!c ||
+						c.offsetWidth === 0 ||
+						c.offsetHeight === 0
+					) {
+						return;
+					}
 					if (webglCtorRef.current && webglContextLossCountRef.current < 2) {
 						webglContextLossCountRef.current += 1;
 						attachWebglRenderer(webglCtorRef.current, term);
@@ -552,7 +804,6 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			term.loadAddon(addon);
 			webglAddonRef.current = addon;
 			webglCtxLossDisposableRef.current = ctxLossDisposable;
-			webglCtorRef.current = WebglAddon;
 		},
 		[]
 	);
@@ -603,6 +854,11 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		term.loadAddon(fitAddon);
 		term.loadAddon(searchAddon);
 		term.loadAddon(unicode11Addon);
+		if (persistScrollback) {
+			const serializeAddon = new SerializeAddon();
+			term.loadAddon(serializeAddon);
+			serializeAddonRef.current = serializeAddon;
+		}
 		term.unicode.activeVersion = '11';
 
 		// OSC 52: the program in the PTY asking the terminal to copy text for it.
@@ -618,38 +874,33 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			return true;
 		});
 
-		// Custom link provider: detects URLs, tracks hover for right-click context menu
+		// Custom link provider: detects URLs, tracks hover for right-click context menu.
+		// Scans the whole logical line, so a URL that soft-wraps across rows is one
+		// link from any of its rows instead of being cut at the right edge.
 		const linkProviderDisposable = term.registerLinkProvider({
 			provideLinks(lineNumber, callback) {
-				const line = term.buffer.active.getLine(lineNumber - 1);
-				if (!line) {
-					callback(undefined);
-					return;
-				}
-				const text = line.translateToString();
-				const links: ILink[] = [];
-				let match: RegExpExecArray | null;
-				const re = new RegExp(TERMINAL_URL_PATTERN.source, 'g');
-				while ((match = re.exec(text)) !== null) {
-					const url = match[0];
-					const startCol = match.index + 1; // 1-based
-					links.push({
-						range: {
-							start: { x: startCol, y: lineNumber },
-							end: { x: startCol + url.length - 1, y: lineNumber },
-						},
-						text: url,
-						activate(event, linkText) {
-							activateTerminalLink(event, linkText);
-						},
-						hover(_event, linkText) {
-							hoveredLinkRef.current = linkText;
-						},
-						leave() {
-							hoveredLinkRef.current = null;
-						},
-					});
-				}
+				const matches = findLogicalLineMatches(
+					term.buffer.active,
+					lineNumber - 1,
+					TERMINAL_URL_PATTERN
+				);
+				const links: ILink[] = matches.map(({ text: url, start, end }) => ({
+					// xterm link ranges are 1-based and inclusive
+					range: {
+						start: { x: start.col + 1, y: start.row + 1 },
+						end: { x: end.col + 1, y: end.row + 1 },
+					},
+					text: url,
+					activate(event, linkText) {
+						activateTerminalLink(event, linkText);
+					},
+					hover(_event, linkText) {
+						hoveredLinkRef.current = linkText;
+					},
+					leave() {
+						hoveredLinkRef.current = null;
+					},
+				}));
 				callback(links.length > 0 ? links : undefined);
 			},
 		});
@@ -662,6 +913,13 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		// fail, so we defer until the container is visible; pendingWebglLoadRef is applied on
 		// the next visible resize or explicit refresh() call.
 		const tryLoadWebgl = (WebglAddon: typeof import('@xterm/addon-webgl').WebglAddon) => {
+			// Always cache the constructor so the isActive effect can attach WebGL when
+			// this tab becomes active, without creating a GPU context while hidden.
+			webglCtorRef.current = WebglAddon;
+			if (terminalRef.current !== term || !isActiveRef.current) {
+				pendingWebglLoadRef.current = null;
+				return;
+			}
 			const container = containerRef.current;
 			if (!container || container.offsetWidth === 0 || container.offsetHeight === 0) {
 				// Container is hidden - defer until it becomes visible
@@ -703,7 +961,12 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				}
 			}
 
-			const action = evaluateCustomKeyEvent(e);
+			const { shortcuts, tabShortcuts } = useSettingsStore.getState();
+			const action = evaluateCustomKeyEvent(e, [
+				...Object.values(shortcuts),
+				...Object.values(tabShortcuts),
+				...SESSION_JUMP_SHORTCUTS,
+			]);
 			if (typeof action === 'object' && action.action === 'write') {
 				window.maestro.process.write(sessionId, action.data);
 				return false;
@@ -717,6 +980,16 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			if (action === 'passthrough' && e.type === 'keydown') {
 				e.stopPropagation();
 				forwardKeyToMainHandler(e);
+			}
+			if (
+				action === 'handle' &&
+				e.type === 'keydown' &&
+				(e.altKey || e.getModifierState?.('AltGraph'))
+			) {
+				// Prevent handled Option/AltGr compose events from bubbling to window's
+				// useMainKeyboardHandler, where key-first matching could double-fire
+				// (e.g. German Option+5 producing '[' matching a shortcut bound to Alt+[).
+				e.stopPropagation();
 			}
 			return action === 'handle';
 		});
@@ -854,6 +1127,11 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			resizeObserver.disconnect();
 			if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
 			if (selectionCopyTimerRef.current) clearTimeout(selectionCopyTimerRef.current);
+			// Flush rather than drop a pending save: closing or snoozing the tab
+			// unmounts this terminal, and its output must reach disk before the
+			// xterm instance goes away.
+			if (scrollbackSaveTimerRef.current) saveScrollbackNow();
+			serializeAddonRef.current = null;
 			webglCtxLossDisposableRef.current?.dispose();
 			webglCtxLossDisposableRef.current = null;
 			webglAddonRef.current?.dispose();
@@ -865,15 +1143,78 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		};
 	}, []); // Mount once - other effects handle dynamic prop changes
 
-	// IPC: receive data from PTY → write to terminal
+	// Restore saved scrollback once, then release whatever was written meanwhile.
+	// The history goes straight into xterm rather than through the PTY data path,
+	// so nothing that reacts to new output (activity, unread) sees it.
+	useEffect(() => {
+		if (!persistScrollback) return;
+		let cancelled = false;
+		const finish = (snapshot: string | null) => {
+			if (cancelled) {
+				// Unmounted mid-restore (snooze or close). A StrictMode remount still has a
+				// live terminal and finishes the restore itself, so only a real unmount hands off.
+				const held = pendingWritesRef.current ?? [];
+				if (!terminalRef.current && held.length > 0) {
+					setOrphanedRestoreWrites(sessionId, held);
+				}
+				return;
+			}
+			const carried = takeOrphanedRestoreWrites(sessionId);
+			const pending = [...carried, ...(pendingWritesRef.current ?? [])];
+			pendingWritesRef.current = null;
+			const term = terminalRef.current;
+			if (!term) return;
+			// Hold saves until xterm has parsed these writes, so an unmount in that window
+			// cannot replace the stored snapshot with a partial buffer.
+			const writeRestored = (data: string) => {
+				restoreParsingRef.current += 1;
+				term.write(data, () => {
+					restoreParsingRef.current -= 1;
+					if (restoreParsingRef.current === 0 && terminalRef.current) scheduleScrollbackSave();
+				});
+			};
+			if (snapshot && !restoreClearedRef.current) {
+				writeRestored(snapshot + RESTORED_SCROLLBACK_MARKER);
+			}
+			for (const data of pending) writeRestored(data);
+			// A save that came due mid-restore was skipped; cover what was held back. After a
+			// clear the save also records the cleared buffer, so the old snapshot cannot return.
+			if (pending.length > 0 || restoreClearedRef.current) scheduleScrollbackSave();
+		};
+		window.maestro.terminalScrollback.load(sessionId).then(finish, (err) => {
+			logger.warn('[XTerminal] Failed to load saved scrollback:', undefined, err);
+			finish(null);
+		});
+		return () => {
+			cancelled = true;
+		};
+		// Mount-only: the snapshot belongs to the tab this instance was created for.
+	}, []);
+
+	const onReadyRef = useRef(onReady);
+	onReadyRef.current = onReady;
+
+	// IPC: receive data from PTY -> write to terminal
 	useEffect(() => {
 		const cleanup = window.maestro.process.onData((sid: string, data: string) => {
-			if (sid === sessionId && terminalRef.current) {
-				terminalRef.current.write(data);
+			if (sid === sessionId) {
+				writeToTerminal(data);
+				scheduleScrollbackSave();
 			}
 		});
+		onReadyRef.current?.(sessionId);
 		return cleanup;
-	}, [sessionId]);
+	}, [sessionId, writeToTerminal, scheduleScrollbackSave]);
+
+	// Quitting skips React cleanup, so a save still waiting on its quiet period
+	// is written now (same last chance the session store takes).
+	useEventListener(
+		'beforeunload',
+		() => {
+			if (scrollbackSaveTimerRef.current) saveScrollbackNow();
+		},
+		{ enabled: persistScrollback }
+	);
 
 	// IPC: send terminal input → PTY
 	useEffect(() => {

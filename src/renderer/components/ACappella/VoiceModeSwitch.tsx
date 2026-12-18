@@ -49,16 +49,22 @@ const MODE_OPTIONS: ReadonlyArray<SegmentedOption<SwitchableVoiceMode>> = [
 export function VoiceModeSwitch({
 	theme,
 	onChange,
+	framed = true,
+	testId = 'voice-hud-mode',
 }: {
 	theme: Theme;
 	onChange?: (mode: SwitchableVoiceMode) => void;
+	/** The HUD's padded, ruled row. Off for a host that frames it itself (the dock). */
+	framed?: boolean;
+	testId?: string;
 }) {
 	const { mode, switchTo } = useVoiceModeSwitch();
 	const groupChat = useVoiceSessionStore((s) => s.scope?.kind === 'group-chat');
+	const frame = framed ? 'px-3 py-2 border-b' : '';
 	if (groupChat)
 		return (
 			<div
-				className="px-3 py-2 border-b text-xs"
+				className={`${frame} text-xs`}
 				style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 			>
 				Group Chat · Talking to the moderator
@@ -66,14 +72,14 @@ export function VoiceModeSwitch({
 		);
 
 	return (
-		<div className="px-3 py-2 border-b" style={{ borderColor: theme.colors.border }}>
+		<div className={frame} style={{ borderColor: theme.colors.border }}>
 			<SegmentedControl
 				value={mode}
 				onChange={onChange ?? switchTo}
 				options={MODE_OPTIONS}
 				theme={theme}
 				ariaLabel="Who you are talking to (Tab switches)"
-				testId="voice-hud-mode"
+				testId={testId}
 				appearance="pills"
 				stretch
 			/>

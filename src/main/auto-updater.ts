@@ -7,12 +7,17 @@
  * when the module is imported before app.whenReady().
  */
 
-import type { UpdateInfo, ProgressInfo, AppUpdater } from 'electron-updater';
-import { BrowserWindow, ipcMain } from 'electron';
+import type { UpdateInfo, ProgressInfo, AppUpdater, UpdateDownloadedEvent } from 'electron-updater';
+import { app, BrowserWindow, ipcMain } from 'electron';
+import { readFileSync } from 'fs';
+import path from 'path';
+import { isLinux } from '../shared/platformDetection';
 import { logger } from './utils/logger';
 import { captureException } from './utils/sentry';
 import { isWebContentsAvailable } from './utils/safe-send';
-import { getReleaseDownloadFeedUrl } from './update-checker';
+import { shellEscape } from './utils/shell-escape';
+import { getReleaseDownloadFeedUrl, rollbackTargetRefusal } from './update-checker';
+import { isRollbackTarget, normalizeReleaseTag } from '../shared/updateRollback';
 
 export interface UpdateStatus {
 	status:
@@ -32,6 +37,8 @@ let mainWindow: BrowserWindow | null = null;
 let currentStatus: UpdateStatus = { status: 'idle' };
 let ipcHandlersRegistered = false;
 let onBeforeQuitAndInstall: (() => void) | null = null;
+/** Where electron-updater put the last package it downloaded (kept after a failed install). */
+let downloadedFile: string | null = null;
 
 /** Number of attempts (1 initial + retries) for transient GitHub failures. */
 const UPDATE_MAX_ATTEMPTS = 3;
@@ -112,8 +119,121 @@ async function withUpdateRetry<T>(label: string, operation: () => Promise<T>): P
 	throw lastError;
 }
 
-// Lazy-loaded autoUpdater instance
+/**
+ * Which Linux package this build was installed from, as electron-updater
+ * decides it: an AppImage sets `APPIMAGE`, and the .deb/.rpm/pacman builds
+ * ship `resources/package-type`. Logged at install so a failed update says
+ * which installer path it took.
+ */
+function linuxPackageType(): string {
+	if (process.env.APPIMAGE) return 'AppImage';
+	try {
+		return readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim();
+	} catch {
+		return 'unknown';
+	}
+}
+
+const RELEASES_URL = 'https://github.com/RunMaestro/Maestro/releases';
+
+/**
+ * Whether a `/proc/<pid>/status` text has the `no_new_privs` flag set. With it
+ * set, setuid helpers (sudo, pkexec, and the gksudo/kdesudo/beesu wrappers
+ * around them) cannot gain root, so a .deb/.rpm/pacman install cannot elevate.
+ */
+export function statusHasNoNewPrivs(statusText: string): boolean {
+	return /^NoNewPrivs:\s*1\s*$/m.test(statusText);
+}
+
+function processHasNoNewPrivs(): boolean {
+	try {
+		return statusHasNoNewPrivs(readFileSync('/proc/self/status', 'utf8'));
+	} catch {
+		return false;
+	}
+}
+
+/** The command a person runs to install a downloaded Linux package by hand. */
+export function manualLinuxInstallCommand(packageType: string, file: string): string | null {
+	const quoted = shellEscape(file);
+	switch (packageType) {
+		case 'deb':
+			return `sudo apt install ${quoted}`;
+		case 'rpm':
+			return `sudo rpm -U ${quoted}`;
+		case 'pacman':
+			return `sudo pacman -U ${quoted}`;
+		default:
+			return null;
+	}
+}
+
+/**
+ * The error a person sees when a Linux package install could not run: why,
+ * where the downloaded package is, and how to install it by hand.
+ */
+export function describeLinuxInstallFailure(
+	reason: string,
+	packageType: string,
+	file: string | null
+): string {
+	const parts = [`Maestro could not install the update: ${reason}.`];
+	const command = file ? manualLinuxInstallCommand(packageType, file) : null;
+	if (file) parts.push(`The downloaded package is kept at ${file}.`);
+	if (command) {
+		parts.push(`To install it, run this in a terminal outside Maestro, then restart: ${command}`);
+	}
+	parts.push(`Or download the package from ${RELEASES_URL}`);
+	return parts.join(' ');
+}
+
+// Lazy-loaded autoUpdater instance and persisted prerelease preference.
+// Keeping `desiredAllowPrerelease` in memory lets the renderer sync the setting
+// at boot without pulling in `electron-updater` / `semver` / `builder-util-runtime`
+// (~89 modules) until an actual update check, download, or install needs it.
 let _autoUpdater: AppUpdater | null = null;
+let desiredAllowPrerelease = false;
+let listenersAttachedTo: AppUpdater | null = null;
+
+function attachUpdaterListeners(autoUpdater: AppUpdater): void {
+	if (listenersAttachedTo === autoUpdater) return;
+	listenersAttachedTo = autoUpdater;
+
+	autoUpdater.on('update-available', (info: UpdateInfo) => {
+		logger.info(`Update available: ${info.version}`, 'AutoUpdater');
+		currentStatus = { status: 'available', info };
+		sendStatusToRenderer();
+	});
+
+	autoUpdater.on('update-not-available', (info: UpdateInfo) => {
+		logger.info(
+			`No update available via electron-updater (current: ${info.version})`,
+			'AutoUpdater'
+		);
+		currentStatus = { status: 'not-available', info };
+		sendStatusToRenderer();
+	});
+
+	autoUpdater.on('download-progress', (progress: ProgressInfo) => {
+		currentStatus = { ...currentStatus, status: 'downloading', progress };
+		sendStatusToRenderer();
+	});
+
+	autoUpdater.on('update-downloaded', (info: UpdateDownloadedEvent) => {
+		downloadedFile = info.downloadedFile || null;
+		logger.info(`Update downloaded: ${info.version}`, 'AutoUpdater');
+		currentStatus = { status: 'downloaded', info };
+		sendStatusToRenderer();
+	});
+
+	autoUpdater.on('error', (err: Error) => {
+		logger.error(`Auto-update error: ${err.message}`, 'AutoUpdater', {
+			stack: err.stack,
+		});
+		currentStatus = { status: 'error', error: describeUpdateError(err) };
+		sendStatusToRenderer();
+	});
+}
 
 /**
  * Get the autoUpdater instance, initializing it lazily
@@ -127,13 +247,23 @@ function getAutoUpdater(): AppUpdater {
 		// Configure defaults
 		_autoUpdater!.autoDownload = false;
 		_autoUpdater!.autoInstallOnAppQuit = true;
-		_autoUpdater!.allowPrerelease = false;
+		_autoUpdater!.allowPrerelease = desiredAllowPrerelease;
+		// electron-updater logs to the console by default, which a packaged build
+		// never keeps. Route it to Maestro's log so an install that goes wrong
+		// (which package manager ran, what it printed) shows up in a debug package.
+		_autoUpdater!.logger = {
+			info: (message?: unknown) => logger.info(String(message), 'electron-updater'),
+			warn: (message?: unknown) => logger.warn(String(message), 'electron-updater'),
+			error: (message?: unknown) => logger.error(String(message), 'electron-updater'),
+			debug: (message: string) => logger.debug(message, 'electron-updater'),
+		};
 		logger.info('electron-updater initialized', 'AutoUpdater', {
 			autoDownload: false,
 			autoInstallOnAppQuit: true,
-			allowPrerelease: false,
+			allowPrerelease: desiredAllowPrerelease,
 		});
 	}
+	attachUpdaterListeners(_autoUpdater!);
 	return _autoUpdater!;
 }
 
@@ -149,6 +279,10 @@ function getAutoUpdater(): AppUpdater {
 export function __setAutoUpdaterForTesting(updater: AppUpdater | null): void {
 	if (process.env.NODE_ENV === 'production') return;
 	_autoUpdater = updater;
+	listenersAttachedTo = null;
+	if (!updater) {
+		desiredAllowPrerelease = false;
+	}
 }
 
 /**
@@ -171,48 +305,14 @@ export function initAutoUpdater(window: BrowserWindow, options?: InitAutoUpdater
 	mainWindow = window;
 	onBeforeQuitAndInstall = options?.onBeforeQuitAndInstall ?? null;
 
-	const autoUpdater = getAutoUpdater();
+	// If a test injected a mock updater before initAutoUpdater(), attach listeners
+	// immediately so existing test harnesses can emit updater events directly.
+	if (_autoUpdater) {
+		attachUpdaterListeners(_autoUpdater);
+	}
 
-	// Update available
-	autoUpdater.on('update-available', (info: UpdateInfo) => {
-		logger.info(`Update available: ${info.version}`, 'AutoUpdater');
-		currentStatus = { status: 'available', info };
-		sendStatusToRenderer();
-	});
-
-	// No update available
-	autoUpdater.on('update-not-available', (info: UpdateInfo) => {
-		logger.info(
-			`No update available via electron-updater (current: ${info.version})`,
-			'AutoUpdater'
-		);
-		currentStatus = { status: 'not-available', info };
-		sendStatusToRenderer();
-	});
-
-	// Download progress
-	autoUpdater.on('download-progress', (progress: ProgressInfo) => {
-		currentStatus = { ...currentStatus, status: 'downloading', progress };
-		sendStatusToRenderer();
-	});
-
-	// Update downloaded
-	autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
-		logger.info(`Update downloaded: ${info.version}`, 'AutoUpdater');
-		currentStatus = { status: 'downloaded', info };
-		sendStatusToRenderer();
-	});
-
-	// Error
-	autoUpdater.on('error', (err: Error) => {
-		logger.error(`Auto-update error: ${err.message}`, 'AutoUpdater', {
-			stack: err.stack,
-		});
-		currentStatus = { status: 'error', error: describeUpdateError(err) };
-		sendStatusToRenderer();
-	});
-
-	// Set up IPC handlers
+	// Set up IPC handlers immediately without loading electron-updater eagerly;
+	// electron-updater is loaded on demand inside getAutoUpdater() on first use.
 	setupIpcHandlers();
 }
 
@@ -234,11 +334,10 @@ function setupIpcHandlers(): void {
 	}
 	ipcHandlersRegistered = true;
 
-	const autoUpdater = getAutoUpdater();
-
 	// Check for updates using electron-updater (different from manual GitHub API check)
 	ipcMain.handle('updates:checkAutoUpdater', async () => {
 		try {
+			const autoUpdater = getAutoUpdater();
 			logger.info(
 				`Checking for updates via electron-updater (allowPrerelease: ${autoUpdater.allowPrerelease})`,
 				'AutoUpdater'
@@ -267,76 +366,53 @@ function setupIpcHandlers(): void {
 		}
 	});
 
-	// Download update
-	ipcMain.handle('updates:download', async (_event, targetTag?: string) => {
-		try {
-			// First, check for updates with electron-updater to tell it which version to download
-			// This is required because the UI uses the GitHub API check, not electron-updater's check.
-			//
-			// When the renderer hands us the exact release tag it's offering, point
-			// electron-updater at that release's CDN-served asset directory via a
-			// generic provider. This bypasses the default GitHub provider's
-			// `releases.atom` lookup, which intermittently (sometimes persistently)
-			// returns 504 Gateway Time-out. Falls back to the bundled GitHub provider
-			// when no tag is supplied (e.g. background auto-update paths).
-			if (targetTag) {
-				const feedUrl = getReleaseDownloadFeedUrl(targetTag);
-				autoUpdater.setFeedURL({ provider: 'generic', url: feedUrl });
-				logger.info(
-					`Pointing electron-updater at CDN release assets for ${targetTag} (bypasses releases.atom): ${feedUrl}`,
-					'AutoUpdater'
-				);
-			} else {
-				logger.info(
-					`Pre-download check via default GitHub provider (allowPrerelease: ${autoUpdater.allowPrerelease}) - no target tag supplied`,
-					'AutoUpdater'
-				);
-			}
-			const checkResult = await withUpdateRetry('pre-download check', () =>
-				autoUpdater.checkForUpdates()
-			);
+	// Download update. The UI uses the GitHub API check, not electron-updater's,
+	// so the renderer hands over the exact release tag it is offering.
+	ipcMain.handle('updates:download', async (_event, targetTag?: string) =>
+		downloadRelease(targetTag)
+	);
 
-			if (!checkResult || !checkResult.updateInfo) {
-				logger.error(
-					'No update found during pre-download check - electron-updater found nothing to download',
-					'AutoUpdater',
-					{ allowPrerelease: autoUpdater.allowPrerelease }
-				);
-				currentStatus = { status: 'error', error: 'No update available to download' };
-				sendStatusToRenderer();
-				return { success: false, error: 'No update available to download' };
-			}
-
-			logger.info(`Starting download of v${checkResult.updateInfo.version}`, 'AutoUpdater', {
-				version: checkResult.updateInfo.version,
-				releaseDate: checkResult.updateInfo.releaseDate,
-				files: checkResult.updateInfo.files?.map((f) => f.url),
-			});
-			currentStatus = {
-				status: 'downloading',
-				progress: { percent: 0, bytesPerSecond: 0, total: 0, transferred: 0, delta: 0 },
-			};
-			sendStatusToRenderer();
-			await withUpdateRetry('download', () => autoUpdater.downloadUpdate());
-			logger.info(
-				`Download of v${checkResult.updateInfo.version} completed successfully`,
-				'AutoUpdater'
-			);
-			return { success: true };
-		} catch (error) {
-			const errorMessage = describeUpdateError(error);
-			logger.error(`Download failed: ${errorMessage}`, 'AutoUpdater', {
-				stack: error instanceof Error ? error.stack : undefined,
-			});
-			currentStatus = { status: 'error', error: errorMessage };
-			sendStatusToRenderer();
-			return { success: false, error: errorMessage };
-		}
-	});
+	// Download an OLDER release so the next restart installs it (rollback).
+	ipcMain.handle('updates:rollback', async (_event, targetTag: string) =>
+		downloadRollback(targetTag)
+	);
 
 	// Install update (quit and install)
 	ipcMain.handle('updates:install', () => {
-		logger.info('Installing update - quitting and restarting app', 'AutoUpdater');
+		const autoUpdater = getAutoUpdater();
+		const appImage = isLinux() && Boolean(process.env.APPIMAGE);
+		const packageType = isLinux() ? linuxPackageType() : '';
+		// A .deb/.rpm/pacman install runs the package manager through sudo or
+		// pkexec unless Maestro already runs as root.
+		const systemPackage = isLinux() && !appImage;
+		// Only a non-root install runs the package manager through sudo or pkexec.
+		const elevates = systemPackage && process.getuid?.() !== 0;
+		// The fields go in the message, not the data argument: the debug package's
+		// log sanitizer drops `data`, and a support trace is often the only place
+		// these values reach us.
+		const linuxPackage = isLinux() ? ` (${packageType})` : '';
+		const version = currentStatus.info?.version ?? 'unknown';
+		// Under no_new_privs no elevation helper can gain root, so the install
+		// cannot succeed (#2349). Say so before arming the quit, and keep the
+		// downloaded package where the person can install it by hand.
+		if (elevates && processHasNoNewPrivs()) {
+			const error = describeLinuxInstallFailure(
+				'this process runs with the no_new_privs flag, which stops sudo and pkexec from getting administrator rights',
+				packageType,
+				downloadedFile
+			);
+			logger.warn(
+				`Not installing update ${version}${linuxPackage}: no_new_privs is set, elevation is impossible`,
+				'AutoUpdater'
+			);
+			currentStatus = { status: 'error', info: currentStatus.info, error };
+			sendStatusToRenderer();
+			return;
+		}
+		logger.info(
+			`Installing update ${version} - quitting and restarting app on ${process.platform}${linuxPackage}`,
+			'AutoUpdater'
+		);
 		// Bypass the busy-agent quit confirmation gate. The user already opted in
 		// via the update modal, and on Windows quitAndInstall spawns the NSIS
 		// installer bound to our PID - if before-quit preventDefaults the quit, the
@@ -354,7 +430,40 @@ function setupIpcHandlers(): void {
 				operation: 'updates:install',
 			});
 		}
-		autoUpdater.quitAndInstall(false, true);
+		// The AppImage updater spawns the new AppImage from inside quitAndInstall,
+		// while this process still holds the single-instance lock. The new process
+		// would find the lock taken, hand its argv to us, and exit, so Maestro
+		// closed without relaunching (#2223). Release the lock first, and take it
+		// back if the install failed and this process keeps running.
+		// An object, not a `let`: TypeScript does not see the listener assign it.
+		const install: { error: Error | null } = { error: null };
+		const noteInstallError = (err?: unknown) => {
+			install.error = err instanceof Error ? err : new Error(String(err ?? 'unknown error'));
+		};
+		const watchInstall = appImage || systemPackage;
+		if (appImage) app.releaseSingleInstanceLock();
+		if (watchInstall) autoUpdater.once('error', noteInstallError);
+		try {
+			autoUpdater.quitAndInstall(false, true);
+		} finally {
+			if (watchInstall) autoUpdater.removeListener('error', noteInstallError);
+			if (appImage && install.error) app.requestSingleInstanceLock();
+		}
+		// electron-updater reports a failed package manager run as a bare
+		// "Command sudo exited with code 1" and does not quit. Replace it with
+		// the steps that still get the update installed.
+		if (systemPackage && install.error) {
+			currentStatus = {
+				status: 'error',
+				info: currentStatus.info,
+				error: describeLinuxInstallFailure(
+					`the package manager did not finish (${install.error.message})`,
+					packageType,
+					downloadedFile
+				),
+			};
+			sendStatusToRenderer();
+		}
 	});
 
 	// Get current status
@@ -363,30 +472,127 @@ function setupIpcHandlers(): void {
 	});
 }
 
+export interface DownloadReleaseResult {
+	success: boolean;
+	/** The version electron-updater downloaded, when it succeeded. */
+	version?: string;
+	error?: string;
+}
+
 /**
- * Manually trigger update check (can be called from main process)
+ * Download a release so the next restart installs it. The one download path:
+ * the modal's Download button, its Roll Back button, and `maestro-cli
+ * rollback` all land here, and progress reaches every open modal through
+ * `updates:status`.
+ *
+ * When `targetTag` is given, electron-updater is pointed at that release's
+ * CDN-served asset directory via a generic provider. This bypasses the default
+ * GitHub provider's `releases.atom` lookup, which intermittently (sometimes
+ * persistently) returns 504 Gateway Time-out. Without a tag it falls back to the
+ * bundled GitHub provider (background auto-update paths).
+ *
+ * `allowDowngrade` lets the target be OLDER than the running version. It is
+ * switched on for this one check-and-download and always switched back off, so
+ * an ordinary update check afterwards can never offer a downgrade.
  */
-export async function checkForUpdatesManual(): Promise<UpdateInfo | null> {
+export async function downloadRelease(
+	targetTag?: string,
+	options: { allowDowngrade?: boolean } = {}
+): Promise<DownloadReleaseResult> {
+	const autoUpdater = getAutoUpdater();
+	const allowDowngrade = options.allowDowngrade === true;
 	try {
-		const autoUpdater = getAutoUpdater();
-		logger.info(
-			`Manual update check via electron-updater (allowPrerelease: ${autoUpdater.allowPrerelease})`,
-			'AutoUpdater'
-		);
-		const result = await autoUpdater.checkForUpdates();
-		if (result?.updateInfo) {
-			logger.info(`Manual check found update: v${result.updateInfo.version}`, 'AutoUpdater');
+		if (targetTag) {
+			const feedUrl = getReleaseDownloadFeedUrl(targetTag);
+			autoUpdater.setFeedURL({ provider: 'generic', url: feedUrl });
+			logger.info(
+				`Pointing electron-updater at CDN release assets for ${targetTag} (bypasses releases.atom): ${feedUrl}`,
+				'AutoUpdater'
+			);
 		} else {
-			logger.info('Manual check: no update available', 'AutoUpdater');
+			logger.info(
+				`Pre-download check via default GitHub provider (allowPrerelease: ${autoUpdater.allowPrerelease}) - no target tag supplied`,
+				'AutoUpdater'
+			);
 		}
-		return result?.updateInfo || null;
+		autoUpdater.allowDowngrade = allowDowngrade;
+		// electron-updater only downloads what its own check reported, so the
+		// check runs first even though the UI already knows the version.
+		const checkResult = await withUpdateRetry('pre-download check', () =>
+			autoUpdater.checkForUpdates()
+		);
+
+		// A check that found the running version (or, without allowDowngrade, an
+		// older one) reports `isUpdateAvailable: false` and leaves nothing to download.
+		if (!checkResult?.updateInfo || checkResult.isUpdateAvailable === false) {
+			const error = allowDowngrade
+				? `${targetTag ?? 'That release'} cannot be installed over this version`
+				: 'No update available to download';
+			logger.error(
+				`No update found during pre-download check - electron-updater found nothing to download`,
+				'AutoUpdater',
+				{ allowPrerelease: autoUpdater.allowPrerelease, allowDowngrade, targetTag }
+			);
+			currentStatus = { status: 'error', error };
+			sendStatusToRenderer();
+			return { success: false, error };
+		}
+
+		const version = checkResult.updateInfo.version;
+		logger.info(
+			`Starting download of v${version}${allowDowngrade ? ' (rollback)' : ''}`,
+			'AutoUpdater',
+			{
+				version,
+				releaseDate: checkResult.updateInfo.releaseDate,
+				files: checkResult.updateInfo.files?.map((f) => f.url),
+			}
+		);
+		currentStatus = {
+			status: 'downloading',
+			progress: { percent: 0, bytesPerSecond: 0, total: 0, transferred: 0, delta: 0 },
+		};
+		sendStatusToRenderer();
+		await withUpdateRetry('download', () => autoUpdater.downloadUpdate());
+		logger.info(`Download of v${version} completed successfully`, 'AutoUpdater');
+		return { success: true, version };
 	} catch (error) {
-		const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-		logger.error(`Manual update check failed: ${errorMessage}`, 'AutoUpdater', {
+		const errorMessage = describeUpdateError(error);
+		logger.error(`Download failed: ${errorMessage}`, 'AutoUpdater', {
 			stack: error instanceof Error ? error.stack : undefined,
 		});
-		return null;
+		currentStatus = { status: 'error', error: errorMessage };
+		sendStatusToRenderer();
+		return { success: false, error: errorMessage };
+	} finally {
+		autoUpdater.allowDowngrade = false;
 	}
+}
+
+/**
+ * Download an earlier release so the next restart rolls Maestro back to it.
+ * Accepts `1.0.3` or `v1.0.3`, and refuses anything that is not a release tag
+ * strictly older than the running version: a newer one is an update, not a
+ * rollback, and a malformed one must never reach the feed URL.
+ */
+export async function downloadRollback(version: string): Promise<DownloadReleaseResult> {
+	const currentVersion = app.getVersion();
+	const tag = normalizeReleaseTag(typeof version === 'string' ? version : '');
+	if (!isRollbackTarget(tag, currentVersion)) {
+		const error = `${tag} is not an earlier release than the running v${currentVersion}`;
+		logger.warn(`Rollback refused: ${error}`, 'AutoUpdater');
+		return { success: false, error };
+	}
+	// The cheap tag check above keeps a malformed tag off the network; this one
+	// applies the rollback list's rules (channel file, code signing) to a tag
+	// typed by hand, so a build the updater would reject is never downloaded.
+	const refusal = await rollbackTargetRefusal(tag, currentVersion);
+	if (refusal) {
+		logger.warn(`Rollback refused: ${refusal}`, 'AutoUpdater');
+		return { success: false, error: refusal };
+	}
+	logger.info(`Rolling back from v${currentVersion} to ${tag}`, 'AutoUpdater');
+	return downloadRelease(tag, { allowDowngrade: true });
 }
 
 /**
@@ -394,8 +600,10 @@ export async function checkForUpdatesManual(): Promise<UpdateInfo | null> {
  * This should be called when the user setting changes
  */
 export function setAllowPrerelease(allow: boolean): void {
-	const autoUpdater = getAutoUpdater();
-	autoUpdater.allowPrerelease = allow;
+	desiredAllowPrerelease = allow;
+	if (_autoUpdater) {
+		_autoUpdater.allowPrerelease = allow;
+	}
 	logger.info(`Auto-updater prerelease mode: ${allow ? 'enabled' : 'disabled'}`, 'AutoUpdater');
 }
 /** User-driven connection repair, shared by full host and the isolated Lite picker.

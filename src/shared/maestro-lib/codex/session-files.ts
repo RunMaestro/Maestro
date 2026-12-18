@@ -1,37 +1,52 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { readFirstJsonlLine, transcriptFileStem } from '../storage/jsonl-stream';
 import type { TranslationFs } from '../translation/fs-port';
 import { assertTranslationTarget } from '../translation/resource-projections';
 
 export function extractSessionIdFromFilename(filename: string): string | null {
-	// Match pattern: rollout-YYYYMMDD_HHMMSS_MMM-UUID.jsonl or similar
-	const match = filename.match(/rollout-[\d_]+-([a-f0-9-]+)\.jsonl$/i);
+	// Match pattern: rollout-YYYYMMDD_HHMMSS_MMM-UUID.jsonl, or .jsonl.zst once
+	// Codex compressed it (the same session, so the same ID).
+	const match = filename.match(/rollout-[\d_]+-([a-f0-9-]+)\.jsonl(?:\.zst)?$/i);
 	if (match) {
 		return match[1];
 	}
 	// Fallback: use filename without extension
-	return filename.replace('.jsonl', '');
+	return transcriptFileStem(filename) ?? filename;
 }
 
 export async function listCodexSessionFiles(
 	sessionsDir: string,
-	nativeFs?: TranslationFs
+	nativeFs?: TranslationFs,
+	/**
+	 * Counts the folders that are there but could not be listed, whose rollouts are
+	 * therefore missed. Local scans only: a `nativeFs` scan throws instead.
+	 */
+	unreadable?: { dirs: number }
 ): Promise<Array<{ filePath: string; filename: string }>> {
 	const paths = nativeFs?.paths ?? path;
 	const filesystem = nativeFs ?? fs;
 	const sessionFiles: Array<{ filePath: string; filename: string }> = [];
+	const missed = (error: unknown): void => {
+		if (unreadable && (error as NodeJS.ErrnoException)?.code !== 'ENOENT') unreadable.dirs++;
+	};
 
+	// A missing root is an account with no rollouts; one that is there but cannot be listed
+	// misses all of them, and says so.
+	let years: string[];
 	try {
 		if (nativeFs) {
 			if (!(await nativeFs.exists(sessionsDir))) return [];
 		} else await fs.access(sessionsDir);
+		years = await filesystem.readdir(sessionsDir);
 	} catch (error) {
 		if (nativeFs) throw error;
+		const code = (error as NodeJS.ErrnoException)?.code;
+		if (code !== 'ENOENT' && code !== 'ENOTDIR') missed(error);
 		return [];
 	}
 
 	// Scan YYYY directories
-	const years = await filesystem.readdir(sessionsDir);
 	for (const year of years) {
 		if (!/^\d{4}$/.test(year)) continue;
 
@@ -41,11 +56,19 @@ export async function listCodexSessionFiles(
 			if (!yearStat.isDirectory()) continue;
 		} catch (error) {
 			if (nativeFs) throw error;
+			missed(error);
 			continue;
 		}
 
-		// Scan MM directories
-		const months = await filesystem.readdir(yearDir);
+		// Scan MM directories; an unlisted year misses only its own rollouts.
+		let months: string[];
+		try {
+			months = await filesystem.readdir(yearDir);
+		} catch (error) {
+			if (nativeFs) throw error;
+			missed(error);
+			continue;
+		}
 		for (const month of months) {
 			if (!/^\d{2}$/.test(month)) continue;
 
@@ -55,11 +78,19 @@ export async function listCodexSessionFiles(
 				if (!monthStat.isDirectory()) continue;
 			} catch (error) {
 				if (nativeFs) throw error;
+				missed(error);
 				continue;
 			}
 
-			// Scan DD directories
-			const days = await filesystem.readdir(monthDir);
+			// Scan DD directories; an unlisted month misses only its own rollouts.
+			let days: string[];
+			try {
+				days = await filesystem.readdir(monthDir);
+			} catch (error) {
+				if (nativeFs) throw error;
+				missed(error);
+				continue;
+			}
 			for (const day of days) {
 				if (!/^\d{2}$/.test(day)) continue;
 
@@ -80,6 +111,7 @@ export async function listCodexSessionFiles(
 					}
 				} catch (error) {
 					if (nativeFs) throw error;
+					missed(error);
 					continue;
 				}
 			}
@@ -95,7 +127,9 @@ export async function findCodexSessionFile(
 	nativeFs?: TranslationFs
 ): Promise<string | null> {
 	const paths = nativeFs?.paths ?? path;
-	const allFiles = await listCodexSessionFiles(paths.join(accountRoot, 'sessions'), nativeFs);
+	// Confined to the sessions folder Codex reads, which a user may link to a shared folder.
+	const sessionsDir = paths.join(accountRoot, 'sessions');
+	const allFiles = await listCodexSessionFiles(sessionsDir, nativeFs);
 
 	for (const { filePath, filename } of allFiles) {
 		const fileSessionId = extractSessionIdFromFilename(filename);
@@ -105,11 +139,10 @@ export async function findCodexSessionFile(
 
 		// Also check by reading first line for session ID
 		try {
-			if (nativeFs) await assertTranslationTarget(filePath, accountRoot, nativeFs);
-			const content = nativeFs
-				? (await nativeFs.readFile(filePath)).toString('utf8')
-				: await fs.readFile(filePath, 'utf-8');
-			const firstLine = content.split('\n')[0];
+			if (nativeFs) await assertTranslationTarget(filePath, sessionsDir, nativeFs);
+			const firstLine = nativeFs
+				? (await nativeFs.readFile(filePath)).toString('utf8').split('\n')[0]
+				: await readFirstJsonlLine(filePath);
 			if (firstLine) {
 				const metadata = JSON.parse(firstLine) as { payload?: { id?: string }; id?: string };
 				const metadataId = metadata?.payload?.id || metadata.id;

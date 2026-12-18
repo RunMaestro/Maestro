@@ -6,12 +6,12 @@
  * what the launch will do with what is typed, from the same
  * `resolveAgentGateway` the launch plan runs:
  *
- * - a provider with no base-URL variable shows the field DISABLED with the
- *   reason (Copilot CLI ignores base-URL variables);
+ * - a provider Maestro cannot point at a gateway shows the field DISABLED with
+ *   the reason (Copilot CLI reads a base URL only for a BYOK provider);
  * - an agent that sets the variable itself is told the gateway is not applied;
  * - a loopback URL on an SSH-remote agent is flagged before the launch
  *   refuses it;
- * - an agent whose Run on target is a source shows the field DISABLED with the
+ * - an agent whose model source is a source shows the field DISABLED with the
  *   reason the host gives (`disabledReason`): the gateway is not applied.
  *
  * Controlled, and it stores nothing: the host decides when a value is saved
@@ -47,7 +47,7 @@ export interface GatewayUrlFieldProps {
 	/** A save error from the host, shown in place of the status line. */
 	error?: string;
 	/**
-	 * Why the gateway does not apply to this agent at all (its Run on target is a
+	 * Why the gateway does not apply to this agent at all (its model source is a
 	 * source). Disables the field and takes the status line's place. The stored
 	 * URL stays in the field: it applies again when the reason goes away.
 	 */
@@ -65,11 +65,19 @@ export function describeGatewayStatus(
 		case 'none':
 			return null;
 		case 'inject':
-			return { tone: 'dim', text: `Sets ${resolution.envVar} when this agent starts.` };
+			return {
+				tone: 'dim',
+				text:
+					Object.keys(resolution.envVarMerges).length > 0
+						? `Adds the gateway to ${resolution.envVar} when this agent starts.`
+						: `Sets ${resolution.envVar} when this agent starts.`,
+			};
 		case 'user-override':
 			return {
 				tone: 'warning',
-				text: `Not applied: ${resolution.envVar} is set in this agent's environment variables, and that value wins.`,
+				text: resolution.inDocument
+					? `Not applied: ${resolution.envVar} in this agent's environment variables names a base URL, and that value wins.`
+					: `Not applied: ${resolution.envVar} is set in this agent's environment variables, and that value wins.`,
 			};
 		case 'refused':
 			return {

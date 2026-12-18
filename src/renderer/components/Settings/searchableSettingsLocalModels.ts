@@ -2,7 +2,7 @@
  * Models tab searchable-settings entries.
  *
  * One entry per section of `ModelsSettingsTab` and per Library section, plus the
- * Utility Agent controls, the tier defaults table and the semantic index card
+ * Model Map card, the tier defaults table and the semantic index card
  * beside the task tables; each `id` matches a rendered `data-setting-id`, and
  * each `subTab` is the sub-tab path of the place that renders it.
  */
@@ -92,7 +92,7 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 		...inPanel('library', 'agents'),
 		label: 'Agent Models',
 		description:
-			'Local models strong enough to be the model behind an agent, set as its Run on target',
+			'Local models strong enough to be the model behind an agent, set as its model source',
 		keywords: [
 			'agent models',
 			'agent-ready',
@@ -280,6 +280,36 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'local-models-host-media',
+		...inPanel('sources'),
+		label: 'Whisper models',
+		description:
+			'The local Whisper model folder plugins such as Relay transcribe with, and its status',
+		keywords: [
+			'whisper',
+			'model directory',
+			'speech recognition',
+			'transcription',
+			'relay',
+			'discord',
+			'ffmpeg',
+			'ffprobe',
+			'whisper-cli',
+			'whisper.cpp',
+			'ggml',
+			'model-directory',
+			'MAESTRO_MEDIA_MODEL_DIR',
+			'host media tools',
+			'available profiles',
+			'available models',
+			'missing prerequisites',
+			'check status',
+			'save directory',
+			'base',
+			'small',
+		],
+	},
+	{
 		id: 'local-models-endpoints',
 		...inPanel('sources'),
 		label: 'Endpoints',
@@ -410,6 +440,11 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 			'secret screen',
 			'semantic search',
 			'dictation',
+			'transcription language',
+			'never translation',
+			'Deutsch',
+			'German',
+			'English',
 			'voice routing',
 			'tab cleanup',
 		],
@@ -429,7 +464,8 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 			'readiness',
 			'ready',
 			'generation',
-			'utility agent',
+			'agent model',
+			'housekeeping model',
 			'tab naming',
 			'tab summary',
 			'ai command',
@@ -439,12 +475,40 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
-		id: 'local-models-utility-agent',
+		id: 'local-models-refusal-side-step',
 		...inPanel('system-two'),
-		label: 'Utility source',
+		label: 'Side-step refusals automatically',
 		description:
-			'Choose a shared provider, local text model, or endpoint for tab naming, summaries and AI command mode, with per-task overrides',
+			'When a model refuses a chat message, delete it with the refusal, ask the Refusal model, then continue on your own model',
 		keywords: [
+			'refusal',
+			'refuse',
+			'refused',
+			'side-step',
+			'sidestep',
+			'fallback',
+			'safeguards',
+			'safety',
+			'blocked',
+			'declined',
+			'ask again',
+			'automatic',
+			'claude',
+		],
+	},
+	{
+		id: 'local-models-model-map',
+		...inPanel('system-two'),
+		label: 'Model Map',
+		description:
+			'Choose the Agent model and the Housekeeping model that tasks like tab naming, summaries and AI command mode point at, and the Refusal model: a provider, local text model, or endpoint',
+		keywords: [
+			'model map',
+			'agent model',
+			'housekeeping model',
+			'refusal model',
+			'housekeeping',
+			'map',
 			'utility',
 			'utility agent',
 			'utility source',
@@ -536,9 +600,14 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 		...inPanel('gateway'),
 		label: 'Gateway',
 		description:
-			"Send an agent's provider traffic through a proxy such as Headroom, LiteLLM, or Maestro's own, which can compress tool results; set per agent",
+			"Send agents through a proxy such as Headroom, LiteLLM, or Maestro's own; set a default for existing and future agents or override per agent",
 		keywords: [
 			'gateway',
+			'all agents',
+			'future agents',
+			'new agents',
+			'default proxy',
+			'blanket',
 			'proxy',
 			'base url',
 			'ANTHROPIC_BASE_URL',

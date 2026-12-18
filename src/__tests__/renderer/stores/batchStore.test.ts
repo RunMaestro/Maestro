@@ -10,6 +10,7 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import {
 	useBatchStore,
 	getBatchState,
@@ -57,14 +58,7 @@ function createStartBatchPayload(overrides: Partial<StartBatchPayload> = {}): St
 describe('batchStore', () => {
 	beforeEach(() => {
 		// Reset store to initial state
-		useBatchStore.setState({
-			documentList: [],
-			documentTree: [],
-			isLoadingDocuments: false,
-			documentTaskCounts: new Map(),
-			batchRunStates: {},
-			customPrompts: {},
-		});
+		resetStore(useBatchStore);
 	});
 
 	// ==========================================================================
@@ -140,6 +134,30 @@ describe('batchStore', () => {
 		});
 	});
 
+	describe('document list truncation', () => {
+		it('starts null and records an over-cap folder', () => {
+			expect(useBatchStore.getState().documentListTruncation).toBeNull();
+			useBatchStore.getState().setDocumentListTruncation({ totalFound: 6279, shown: 1000 });
+			expect(useBatchStore.getState().documentListTruncation).toEqual({
+				totalFound: 6279,
+				shown: 1000,
+			});
+		});
+
+		it('keeps the same reference for an unchanged value', () => {
+			useBatchStore.getState().setDocumentListTruncation({ totalFound: 5000, shown: 1000 });
+			const before = useBatchStore.getState().documentListTruncation;
+			useBatchStore.getState().setDocumentListTruncation({ totalFound: 5000, shown: 1000 });
+			expect(useBatchStore.getState().documentListTruncation).toBe(before);
+		});
+
+		it('is cleared with the document list', () => {
+			useBatchStore.getState().setDocumentListTruncation({ totalFound: 5000, shown: 1000 });
+			useBatchStore.getState().clearDocumentList();
+			expect(useBatchStore.getState().documentListTruncation).toBeNull();
+		});
+	});
+
 	describe('loading state', () => {
 		it('sets isLoadingDocuments to true', () => {
 			useBatchStore.getState().setIsLoadingDocuments(true);
@@ -187,6 +205,17 @@ describe('batchStore', () => {
 			// Update existing
 			useBatchStore.getState().updateTaskCount('doc1.md', 5, 8);
 			expect(useBatchStore.getState().documentTaskCounts.get('doc1.md')?.completed).toBe(5);
+		});
+
+		it('updateTaskCount removes a document that has no tasks left, as a full pass would', () => {
+			useBatchStore.getState().updateTaskCount('doc1.md', 2, 8);
+			useBatchStore.getState().updateTaskCount('doc1.md', 0, 0);
+			expect(useBatchStore.getState().documentTaskCounts.has('doc1.md')).toBe(false);
+
+			// Nothing to remove: the Map keeps its reference.
+			const before = useBatchStore.getState().documentTaskCounts;
+			useBatchStore.getState().updateTaskCount('doc2.md', 0, 0);
+			expect(useBatchStore.getState().documentTaskCounts).toBe(before);
 		});
 
 		it('updateTaskCount does not affect other documents', () => {

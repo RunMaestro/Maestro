@@ -1,0 +1,634 @@
+/**
+ * The Operator: A Cappella driving Maestro's own interface.
+ *
+ * Conductor mode routes requests to agents. The Operator is the other half of
+ * the same conversation: "go to the backend agent", "next unread", "open the
+ * usage dashboard". None of those is a request for an agent, so none of them
+ * may become a prompt, and none of them should wait on a model.
+ *
+ * Two ways in, one action shape out:
+ *
+ *   - {@link matchOperatorCommand} reads the short, unambiguous commands
+ *     deterministically, before any Brain runs. A navigation that has to wait
+ *     on a router is a navigation the user could have clicked faster.
+ *   - A Brain that reads an utterance as "take me there" rather than "send
+ *     this" answers with `intent: 'navigate'` on an ordinary route decision,
+ *     and {@link navigationAction} turns it into the same `go-to` action. So
+ *     "back to the tab about the auth bug" gets the Brain's tab recall without
+ *     a prompt reaching that tab.
+ *
+ * The actions mirror verbs `maestro-cli` already has (`focus-agent`,
+ * `tab select`, `open <surface>`) and the Next Unread shortcut, and the main
+ * process performs them over the same renderer channels those use. The Operator
+ * is a voice on top of the existing controls, never a second implementation.
+ *
+ * Pure and shared: the session service matches in main, and the matcher is
+ * worth testing without a microphone.
+ */
+
+import type { RosterAgent } from './protocol';
+import { isConductorTarget, type RouteDecision } from './route-decision';
+import { normalizeSpokenPhrase } from './speech-text';
+import { UI_SURFACES, type UiSurface } from '../uiSurfaces';
+import type {
+	NavigateDirection,
+	NavigateRequest,
+	PanelMode,
+	PanelSide,
+	RightPanelTabId,
+	UnreadFilterMode,
+	UnreadFilterScope,
+} from '../interfaceNavigation';
+
+/** Which way "unread" walks the Left Bar, matching the Next / Previous Unread shortcuts. */
+export type OperatorUnreadDirection = NavigateDirection;
+
+/** A tab the Operator can open on the agent in front. */
+export type OperatorTabKind = 'ai' | 'terminal' | 'browser';
+
+export type OperatorAction =
+	/** Land on an agent, optionally on one of its tabs or a fresh one. */
+	| {
+			kind: 'go-to';
+			sessionId: string;
+			/** An existing tab. Snoozed and closed tabs are woken or reopened. */
+			tabId?: string;
+			/** Open a fresh AI tab instead of landing on an existing one. */
+			newTab?: boolean;
+			/** Name for the fresh tab. */
+			tabName?: string;
+	  }
+	/**
+	 * A keyboard walk or filter, as `maestro-cli nav` runs it: Next / Previous
+	 * Unread, Agent, and Tab, the unread filters, and "where am I".
+	 */
+	| { kind: 'navigate'; request: NavigateRequest }
+	/** A modal or dashboard by its `maestro-cli open` name, optionally on one of its tabs. */
+	| { kind: 'open-surface'; surface: string; tab?: string }
+	/**
+	 * The Left Bar or the Right Bar opened, closed, or flipped, as `maestro-cli
+	 * nav panel` does it. A `tab` turns the Right Bar to Files, History or Auto Run.
+	 */
+	| { kind: 'panel'; side: PanelSide; mode: PanelMode; tab?: RightPanelTabId }
+	/**
+	 * One command palette row, run by id as `maestro-cli nav command` runs it.
+	 * This is what gives the voice everything Cmd+K lists. The label rides along
+	 * for the acknowledgement and the log; the id is what runs.
+	 */
+	| { kind: 'run-command'; id: string; label: string }
+	/** Escape: close the modal on top, as `maestro-cli nav dismiss` does. */
+	| { kind: 'dismiss' }
+	/** The file Fuzzy File Search ranks first for `query`, opened on the agent in front. */
+	| { kind: 'open-file'; query: string }
+	/**
+	 * Point the browser tab in front at an address (opening one when no browser
+	 * tab is in front). The address is whatever the user said: the renderer
+	 * resolves it the way the address bar resolves typing.
+	 */
+	| { kind: 'browse'; address: string }
+	/** A new tab on the agent in front. A browser tab carries its address. */
+	| { kind: 'open-tab'; tab: OperatorTabKind; url?: string }
+	/** Close the tab in front, as its close button does (reopen brings it back). */
+	| { kind: 'close-tab' }
+	/** Stage text in the current AI composer without sending it. */
+	| { kind: 'composer-input'; text: string }
+	/**
+	 * Type into the agent's terminal: `submit` presses Enter ("run ..."), and
+	 * without it the text waits at the prompt ("type ..."). The session only
+	 * passes `submit` through for push-to-talk; heard without a press, a run is
+	 * typed and confirmed first (see `matchTerminalRunAnswer`).
+	 */
+	| {
+			kind: 'terminal-input';
+			text: string;
+			submit: boolean;
+			/** A terminal already chosen (the one a confirmed run was typed into). */
+			target?: OperatorTerminalTarget;
+	  }
+	/** Say which agents are working right now. */
+	| { kind: 'report-working' };
+
+export type OperatorActionKind = OperatorAction['kind'];
+
+/** Where an action left the user, when it landed on a conversation. */
+export interface OperatorLanding {
+	agentSessionId: string;
+	agentName: string;
+	tabId: string;
+	tabName?: string;
+	/** How the tab was reached, in the dispatch vocabulary. */
+	action: 'focused' | 'created' | 'recalled';
+}
+
+/** The terminal tab a `terminal-input` wrote to. */
+export interface OperatorTerminalTarget {
+	agentSessionId: string;
+	tabId: string;
+	tabName?: string;
+}
+
+/** What performing an action did. `spoken` is the one line the Operator says back. */
+export interface OperatorResult {
+	ok: boolean;
+	spoken: string;
+	/**
+	 * The screen already shows what happened (a panel folded, a modal opened), so
+	 * the line was flashed on screen and is not said aloud. The Operator speaks
+	 * only what the screen does not show: a spoken "Opening Settings." holds the
+	 * floor for a second the user wanted for the next command.
+	 */
+	quiet?: boolean;
+	landing?: OperatorLanding;
+	/** Set by a `terminal-input`: the tab the text went to. */
+	terminal?: OperatorTerminalTarget;
+}
+
+// ---------------------------------------------------------------------------
+// Brain decisions
+// ---------------------------------------------------------------------------
+
+/**
+ * True when a Brain read the utterance as navigation to an agent.
+ *
+ * Requires a real agent target: "take me there" with nowhere to go is not a
+ * navigation, and `parseRouteDecision` turns it into a question before it ever
+ * reaches here.
+ */
+export function isNavigationDecision(decision: RouteDecision): boolean {
+	return decision.intent === 'navigate' && !isConductorTarget(decision.target);
+}
+
+/** The `go-to` action a navigation decision describes, or null when it is not one. */
+export function navigationAction(decision: RouteDecision): OperatorAction | null {
+	if (!isNavigationDecision(decision) || isConductorTarget(decision.target)) return null;
+	const { sessionId } = decision.target;
+	if (decision.tabAction === 'recall' && decision.tabId) {
+		return { kind: 'go-to', sessionId, tabId: decision.tabId };
+	}
+	if (decision.tabAction === 'new') {
+		return {
+			kind: 'go-to',
+			sessionId,
+			newTab: true,
+			...(decision.tabName ? { tabName: decision.tabName } : {}),
+		};
+	}
+	return { kind: 'go-to', sessionId };
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic commands
+// ---------------------------------------------------------------------------
+
+/** Courtesy words that change nothing about a command. */
+const LEADING_FILLER =
+	/^(?:(?:ok|okay|hey|so|um|uh|now|and|please|can you|could you|would you)\s+)+/;
+const TRAILING_FILLER = /(?:\s+(?:please|right now|now|thanks|thank you))+$/;
+
+const UNREAD =
+	/^(?:(?:go|jump|skip|move|take me|bring me|switch|show me|show|read me|read|give me|pull up|open)\s+(?:to\s+)?)?(?:the\s+|my\s+)?(?:(next|first|previous|prev|last)\s+)?unread(?:\s+(?:tab|tabs|agent|agents|one|message|messages|conversation|thing))?$/;
+const UNREAD_WHATS_NEXT = /^(?:whats|what is)\s+(?:next|waiting|unread)$/;
+
+// Interface commands. Every one is anchored to the whole utterance, so a longer
+// request that happens to contain one ("open a new tab and ask it ...") still
+// goes to the Brain.
+
+const DIRECTION = '(next|previous|prev|last)';
+const MOVE_VERB = '(?:(?:go|jump|switch|move|skip|flip)\\s+(?:to\\s+)?)?(?:the\\s+)?';
+const AGENT_CYCLE = new RegExp(`^${MOVE_VERB}${DIRECTION}\\s+agent$`);
+const TAB_CYCLE = new RegExp(`^${MOVE_VERB}${DIRECTION}\\s+(?:tab|conversation|chat)$`);
+
+const WHERE =
+	/^(?:where\s+(?:am\s+i|are\s+we)|(?:which|what)\s+(?:agent|tab)\s+(?:is\s+this|am\s+i\s+(?:on|in)|is\s+(?:open|active|this)))$/;
+
+/**
+ * A question about who is working, answered out loud. "Show running agents" is
+ * not one: asking to SEE them opens the agent switcher (Cmd+O), whose first
+ * section is the agents at work (see `VOICE_SURFACE_ALIASES` in
+ * `operator-intent.ts`).
+ */
+const WORKING =
+	/^(?:(?:what|which|who)(?:s|\s+is|\s+are)?\s+(?:agents?\s+)?(?:are\s+|is\s+)?(?:running|working|busy|thinking)|tell\s+me\s+(?:the\s+)?(?:running|working|busy)\s+agents|(?:is\s+)?any(?:one|thing|\s+agents?)\s+(?:running|working|busy))$/;
+
+/** Utterances that switch an unread filter on; group 1, when present, names its scope. */
+const UNREAD_FILTER_ON: readonly RegExp[] = [
+	/^(?:show|filter|display|list)\s+(?:me\s+)?(?:only\s+)?(?:the\s+)?unread(?:\s+(agents?|tabs?))?(?:\s+only)?$/,
+	/^(?:only\s+)?unread(?:\s+(agents?|tabs?))?\s+only$/,
+	/^only\s+unread(?:\s+(agents?|tabs?))?$/,
+	/^(?:filter|hide)\s+(?:by\s+|out\s+)?(?:the\s+)?read(?:\s+(agents?|tabs?))?$/,
+	/^(?:turn|switch)\s+on\s+(?:the\s+)?unread(?:\s+(agents?|tabs?))?(?:\s+filters?)?$/,
+	/^unread\s+(?:(agents?|tabs?)\s+)?filters?\s+on$/,
+];
+
+/** Utterances that switch an unread filter off; group 1, when present, names its scope. */
+const UNREAD_FILTER_OFF: readonly RegExp[] = [
+	/^show\s+(?:me\s+)?(?:all|everything)(?:\s+(?:the\s+)?(agents?|tabs?))?$/,
+	/^show\s+(?:all\s+)?(?:the\s+)?read(?:\s+(agents?|tabs?))?\s+too$/,
+	/^(?:clear|remove|reset|drop)\s+(?:the\s+|all\s+)?(?:unread\s+)?(?:(agents?|tabs?)\s+)?filters?$/,
+	/^(?:turn|switch)\s+off\s+(?:the\s+)?unread(?:\s+(agents?|tabs?))?(?:\s+(?:filters?|only))?$/,
+	/^stop\s+(?:filtering|showing\s+(?:only\s+)?unread)(?:\s+(agents?|tabs?))?$/,
+	/^unread\s+(?:(agents?|tabs?)\s+)?(?:filters?\s+)?off$/,
+];
+
+const OPEN_VERB = '(?:open|create|make|start|add|launch|give\\s+me|bring\\s+up|pull\\s+up)';
+const NEW_AI_TAB = new RegExp(
+	`^(?:${OPEN_VERB}\\s+)?(?:a\\s+)?new\\s+(?:(?:ai|chat|agent)\\s+)?(?:tab|chat|conversation)$`
+);
+/** "a new terminal", or a verb and a terminal: a bare "terminal" is too thin to act on. */
+const NEW_TERMINAL = new RegExp(
+	`^(?:${OPEN_VERB}\\s+(?:a\\s+|the\\s+)?(?:new\\s+)?|(?:a\\s+)?new\\s+)(?:terminal|shell)(?:\\s+tab)?$`
+);
+const NEW_BROWSER = new RegExp(
+	`^(?:${OPEN_VERB}\\s+(?:a\\s+|the\\s+)?(?:new\\s+)?|(?:a\\s+)?new\\s+)(?:web\\s+)?browser(?:\\s+tab)?$`
+);
+const CLOSE_TAB =
+	/^close\s+(?:this|the|current|that)?\s*(?:current\s+)?(?:tab|chat|conversation|browser(?:\s+tab)?)$/;
+
+/**
+ * "Run <command> in the terminal" / "type <command> in the terminal". Read from
+ * the RAW utterance: normalizing would strip the flags and punctuation a shell
+ * command is made of.
+ */
+const TERMINAL_INPUT =
+	/^\s*(?:(?:ok|okay|hey|please|now)[\s,]+)*(run|execute|type|enter)\s+(.+?)\s+(?:in|into|on)\s+(?:the\s+|a\s+|my\s+)?(?:terminal|shell)(?:\s+(?:tab|please|now))*[\s.!?]*$/i;
+/** A first word that makes the "command" a description: "run the tests" is a request for an agent. */
+const DESCRIPTIVE_COMMAND = /^(?:the|a|an|my|our|all|some|those|these|that|this|it)\b/i;
+
+/** Top-level domains a spoken address may end in. A short list keeps "go to backend" an agent. */
+const TLDS = 'com|org|net|io|dev|ai|app|co|sh|gov|edu|me|so|xyz|tv|us|uk|de|ca|fm|gg|run';
+const BROWSE_VERB =
+	/^\s*(?:(?:ok|okay|hey|please)[\s,]+)*(open|browse\s+to|browse|go\s+to|navigate\s+to|load|visit|pull\s+up)\s+(?:the\s+)?(?:website\s+|site\s+|page\s+)?(.+?)[\s.!?]*$/i;
+/** "... in a new tab": the address opens beside the page in front, never over it. */
+const IN_NEW_TAB = /\s+in\s+(?:a\s+)?new\s+(?:browser\s+)?tab$/i;
+const WRITTEN_HOST = new RegExp(`^((?:[a-z0-9-]+\\.)+(?:${TLDS}))(/\\S*)?$`, 'i');
+const SPOKEN_HOST = new RegExp(`^([a-z0-9][a-z0-9 -]*?)\\s+(?:dot\\s+)?(${TLDS})$`);
+
+function filterScope(word: string | undefined): UnreadFilterScope {
+	if (!word) return 'both';
+	return word.startsWith('agent') ? 'agents' : 'tabs';
+}
+
+function matchUnreadFilter(
+	text: string
+): { scope: UnreadFilterScope; mode: UnreadFilterMode } | null {
+	for (const pattern of UNREAD_FILTER_ON) {
+		const hit = pattern.exec(text);
+		if (hit) return { scope: filterScope(hit[1]), mode: 'on' };
+	}
+	for (const pattern of UNREAD_FILTER_OFF) {
+		const hit = pattern.exec(text);
+		if (hit) return { scope: filterScope(hit[1]), mode: 'off' };
+	}
+	return null;
+}
+
+function cycleDirection(word: string): NavigateDirection {
+	return word === 'next' ? 'next' : 'previous';
+}
+
+/**
+ * The address in "open github.com" or "go to github dot com", as a URL, or
+ * null. A written host ("github.com/maestro") wins; a spoken one ("github dot
+ * com", or "github com" once the recogniser drops the dot) is joined back up,
+ * its words run together: "run maestro dot ai" is `runmaestro.ai`.
+ */
+export function spokenAddress(utterance: string): string | null {
+	const target = BROWSE_VERB.exec(utterance)?.[2]?.trim().replace(IN_NEW_TAB, '');
+	if (!target) return null;
+	const written = WRITTEN_HOST.exec(target);
+	if (written) return `https://${written[1].toLowerCase()}${written[2] ?? ''}`;
+	const spoken = SPOKEN_HOST.exec(normalizeSpokenPhrase(target));
+	if (!spoken) return null;
+	const labels = spoken[1]
+		.split(/\s+dot\s+/)
+		.map((label) => label.replace(/\s+/g, ''))
+		.filter(Boolean);
+	return labels.length > 0 ? `https://${labels.join('.')}.${spoken[2]}` : null;
+}
+
+/** The terminal command in "run <command> in the terminal", or null. */
+function matchTerminalInput(utterance: string): { text: string; submit: boolean } | null {
+	const hit = TERMINAL_INPUT.exec(utterance);
+	if (!hit) return null;
+	const text = hit[2].trim();
+	if (!text || DESCRIPTIVE_COMMAND.test(text)) return null;
+	const verb = hit[1].toLowerCase();
+	return { text, submit: verb === 'run' || verb === 'execute' };
+}
+
+/** The interface command a whole (normalized) utterance is, or null. */
+function matchInterfaceCommand(text: string): OperatorAction | null {
+	const agent = AGENT_CYCLE.exec(text);
+	if (agent) {
+		return {
+			kind: 'navigate',
+			request: { action: 'agent', direction: cycleDirection(agent[1]) },
+		};
+	}
+	const tab = TAB_CYCLE.exec(text);
+	if (tab) {
+		return { kind: 'navigate', request: { action: 'tab', direction: cycleDirection(tab[1]) } };
+	}
+	const filter = matchUnreadFilter(text);
+	if (filter) return { kind: 'navigate', request: { action: 'unread-filter', ...filter } };
+	if (WHERE.test(text)) return { kind: 'navigate', request: { action: 'where' } };
+	if (WORKING.test(text)) return { kind: 'report-working' };
+	if (NEW_AI_TAB.test(text)) return { kind: 'open-tab', tab: 'ai' };
+	if (NEW_TERMINAL.test(text)) return { kind: 'open-tab', tab: 'terminal' };
+	if (NEW_BROWSER.test(text)) return { kind: 'open-tab', tab: 'browser' };
+	if (CLOSE_TAB.test(text)) return { kind: 'close-tab' };
+	return null;
+}
+
+const GO_TO =
+	/^(?:go|jump|switch|move|navigate|flip|head|hop|take me|bring me)\s+(?:over\s+|back\s+)?(?:to\s+)?(.+)$/;
+const OPEN = /^(?:open|show me|show|bring up|pull up|display|launch)\s+(.+)$/;
+
+/** Articles and type nouns a person wraps around a name. Stripped from both sides. */
+const NAME_NOISE =
+	/^(?:the|my|our)\s+|\s+(?:agent|agents|tab|tabs|conversation|chat|window|panel|modal|dashboard)$/g;
+
+/**
+ * A command spoken as part of a longer request is a request, not a command:
+ * "go to the backend agent and tell it to run the tests" belongs to the Brain,
+ * which can both navigate and send. Only a whole utterance that is nothing but
+ * the command is taken here.
+ */
+const COMPOUND = /\b(?:and|then|tell|ask|send|say|to run|so it)\b/;
+
+export function stripNameNoise(text: string): string {
+	let previous = '';
+	let current = text.trim();
+	while (current !== previous) {
+		previous = current;
+		current = current.replace(NAME_NOISE, '').trim();
+	}
+	return current;
+}
+
+/** The one roster agent whose name is exactly `name`, or null when none or several are. */
+function uniqueAgentNamed(name: string, roster: readonly RosterAgent[]): RosterAgent | null {
+	const matches = roster.filter(
+		(agent) => stripNameNoise(normalizeSpokenPhrase(agent.name)) === name
+	);
+	return matches.length === 1 ? matches[0] : null;
+}
+
+/** The one roster tab whose name is exactly `name`, with its agent, or null. */
+function uniqueTabNamed(
+	name: string,
+	roster: readonly RosterAgent[]
+): { agent: RosterAgent; tabId: string } | null {
+	const matches: Array<{ agent: RosterAgent; tabId: string }> = [];
+	for (const agent of roster) {
+		for (const tab of agent.tabs) {
+			if (tab.name && stripNameNoise(normalizeSpokenPhrase(tab.name)) === name) {
+				matches.push({ agent, tabId: tab.id });
+			}
+		}
+	}
+	return matches.length === 1 ? matches[0] : null;
+}
+
+/**
+ * Surfaces a voice can open on its own: not one bound to a single agent or a
+ * single group, which a spoken name cannot supply.
+ */
+function openableSurfaces(surfaces: readonly UiSurface[]): UiSurface[] {
+	return surfaces.filter((surface) => !surface.agentClick && !surface.groupRequired);
+}
+
+function surfaceNamed(name: string, surfaces: readonly UiSurface[]): UiSurface | null {
+	for (const surface of openableSurfaces(surfaces)) {
+		const names = [surface.label, surface.id, ...(surface.aliases ?? [])].map((candidate) =>
+			stripNameNoise(normalizeSpokenPhrase(candidate))
+		);
+		if (names.includes(name)) return surface;
+	}
+	return null;
+}
+
+/**
+ * An utterance as the command matchers read it: casing, punctuation and the
+ * courtesy words around a command removed. Shared with the fuzzy resolver
+ * (`operator-intent.ts`), so both tiers read the same sentence.
+ */
+export function normalizeCommandText(utterance: string): string {
+	return normalizeSpokenPhrase(utterance)
+		.replace(LEADING_FILLER, '')
+		.replace(TRAILING_FILLER, '')
+		.trim();
+}
+
+/**
+ * The command a whole utterance is, or null when it is anything else.
+ *
+ * Deliberately narrow. A false positive here is worse than a miss: a miss costs
+ * one Brain round trip, while a command matched out of a real request throws
+ * the request away. So only exact names count (no fuzzy agent matching), a name
+ * shared by two agents or two tabs is left to the Brain, and anything that
+ * reads as a compound request is never a command.
+ */
+export function matchOperatorCommand(
+	utterance: string,
+	roster: readonly RosterAgent[],
+	surfaces: readonly UiSurface[] = UI_SURFACES
+): OperatorAction | null {
+	const text = normalizeCommandText(utterance);
+	if (!text) return null;
+
+	const unread = UNREAD.exec(text);
+	if (unread) {
+		const word = unread[1];
+		return {
+			kind: 'navigate',
+			request: {
+				action: 'unread',
+				direction: word === 'previous' || word === 'prev' || word === 'last' ? 'previous' : 'next',
+			},
+		};
+	}
+	if (UNREAD_WHATS_NEXT.test(text)) {
+		return { kind: 'navigate', request: { action: 'unread', direction: 'next' } };
+	}
+
+	const composer =
+		/^\s*(?:please\s+)?(?:type|write|enter)\s+(.+?)\s+(?:in|into)\s+(?:the\s+)?(?:current\s+)?(?:input|message box|composer|tab input)\s*[.!?]?$/i.exec(
+			utterance
+		);
+	if (composer) return { kind: 'composer-input', text: composer[1] };
+
+	const terminal = matchTerminalInput(utterance);
+	if (terminal) return { kind: 'terminal-input', ...terminal };
+
+	const command = matchInterfaceCommand(text);
+	if (command) return command;
+
+	const goTo = GO_TO.exec(text);
+	const open = goTo ? null : OPEN.exec(text);
+	const rawName = goTo?.[1] ?? open?.[1];
+	if (!rawName) return addressAction(utterance);
+	if (COMPOUND.test(rawName)) return null;
+	const name = stripNameNoise(rawName);
+	if (!name) return null;
+
+	// "Open settings" means the surface even when an agent is called Settings;
+	// "go to settings" means the agent. The verb says which the user meant.
+	const surface = surfaceNamed(name, surfaces);
+	if (open && surface) return { kind: 'open-surface', surface: surface.id };
+
+	const agent = uniqueAgentNamed(name, roster);
+	if (agent) return { kind: 'go-to', sessionId: agent.sessionId };
+
+	const tab = uniqueTabNamed(name, roster);
+	if (tab) return { kind: 'go-to', sessionId: tab.agent.sessionId, tabId: tab.tabId };
+
+	if (surface) return { kind: 'open-surface', surface: surface.id };
+
+	// Last: an address. After the names, so an agent called "notes app" is
+	// still reached by "go to notes app".
+	return addressAction(utterance);
+}
+
+/**
+ * A spoken address, or null. The verb says where it loads: "open github.com"
+ * (and anything "in a new tab") is a new browser tab beside the work in front,
+ * while "go to", "navigate to", "browse to", "load" and "visit" point the
+ * browser tab in front at it, opening one only when none is in front.
+ */
+function addressAction(utterance: string): OperatorAction | null {
+	const url = spokenAddress(utterance);
+	if (!url) return null;
+	const hit = BROWSE_VERB.exec(utterance);
+	const verb = hit?.[1]?.toLowerCase() ?? 'open';
+	const newTab = verb === 'open' || verb.startsWith('pull') || IN_NEW_TAB.test(hit?.[2] ?? '');
+	return newTab ? { kind: 'open-tab', tab: 'browser', url } : { kind: 'browse', address: url };
+}
+
+// ---------------------------------------------------------------------------
+// What the Operator says back
+// ---------------------------------------------------------------------------
+
+/**
+ * The spoken acknowledgement for a landing: the agent, then the tab when it has
+ * a name. Short on purpose. The screen already moved; the voice only confirms
+ * where, so the user can keep talking without looking.
+ */
+export function operatorLandingLine(landing: OperatorLanding): string {
+	const tab = landing.tabName?.trim();
+	if (landing.action === 'created') return `New tab on ${landing.agentName}.`;
+	return tab ? `${landing.agentName}, ${tab}.` : `${landing.agentName}.`;
+}
+
+/** Said when Next Unread finds nothing to go to. */
+export const OPERATOR_NOTHING_UNREAD = 'Nothing unread.';
+
+/** Said when a cycle has nowhere to go (one agent, one tab). */
+export const OPERATOR_NOTHING_TO_MOVE_TO = 'Nothing to move to.';
+
+/** Said when "close that" finds no modal open. */
+export const OPERATOR_NOTHING_TO_CLOSE = 'Nothing is open to close.';
+
+/** Said when an action needs the agent in front and none is open. */
+export const OPERATOR_NO_AGENT = 'No agent is open.';
+
+/** "Nobody is working.", "Backend is working.", "Backend, Docs and Web are working." */
+export function operatorWorkingLine(names: readonly string[]): string {
+	if (names.length === 0) return 'Nobody is working.';
+	if (names.length === 1) return `${names[0]} is working.`;
+	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} are working.`;
+}
+
+/** What turning an unread filter on or off says back. */
+export function operatorUnreadFilterLine(filters: { agents: boolean; tabs: boolean }): string {
+	if (filters.agents && filters.tabs) return 'Unread only.';
+	if (filters.agents) return 'Unread agents only.';
+	if (filters.tabs) return 'Unread tabs only.';
+	return 'Showing everything.';
+}
+
+// ---------------------------------------------------------------------------
+// Confirming a spoken run
+// ---------------------------------------------------------------------------
+
+/**
+ * "Run X in the terminal" heard on an open microphone or after the wake word
+ * types X and waits: a room is not a press, and a command runs once. The user
+ * runs it by saying yes or by pressing Enter in the terminal themselves.
+ */
+const TERMINAL_RUN_PHRASES = [
+	'yes',
+	'yeah',
+	'yep',
+	'yup',
+	'sure',
+	'ok',
+	'okay',
+	'confirm',
+	'confirmed',
+	'go',
+	'go ahead',
+	'do it',
+	'run',
+	'run it',
+	'execute',
+	'execute it',
+	'send',
+	'send it',
+	'enter',
+	'press enter',
+	'hit enter',
+	'yes run it',
+];
+
+const TERMINAL_CANCEL_PHRASES = [
+	'no',
+	'nope',
+	'cancel',
+	'stop',
+	'dont',
+	'do not',
+	'dont run it',
+	'do not run it',
+	'never mind',
+	'nevermind',
+	'leave it',
+	'wait',
+	'hold on',
+];
+
+/** What a reply to "run it?" means: run, leave it typed, or not an answer at all. */
+export type TerminalRunAnswer = 'run' | 'cancel' | null;
+
+export function matchTerminalRunAnswer(utterance: string): TerminalRunAnswer {
+	const normalized = utterance
+		.toLowerCase()
+		.replace(/[\u2018\u2019']/g, '')
+		.replace(/[^a-z ]+/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/ please$/, '');
+	if (TERMINAL_RUN_PHRASES.includes(normalized)) return 'run';
+	if (TERMINAL_CANCEL_PHRASES.includes(normalized)) return 'cancel';
+	return null;
+}
+
+/**
+ * Actions that reach past the interface: they run a palette row, browse the
+ * open web, or open a file. A paired device may not trigger them, and a
+ * model's guess may not run them without a spoken "yes". Mirrors the bridge's
+ * `NAVIGATE_CLI_ONLY_ACTIONS` for the same actions.
+ */
+export const OPERATOR_REACHING_KINDS: ReadonlySet<OperatorAction['kind']> = new Set([
+	'run-command',
+	'browse',
+	'open-file',
+]);
+
+/** Said after typing a command heard without a press. */
+export function terminalRunQuestionLine(tabName: string | undefined): string {
+	return `Typed in ${tabName?.trim() || 'the terminal'}. Say yes to run it, or press Enter.`;
+}
+
+/** Said when the user declines: the command stays typed for them to edit or run. */
+export const TERMINAL_RUN_LEFT_TYPED = 'Left it typed.';

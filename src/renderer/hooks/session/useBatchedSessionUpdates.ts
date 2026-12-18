@@ -23,13 +23,13 @@ import type { Session, SessionState, UsageStats, LogEntry } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { canAppendToLogEntry } from '../../utils/logEntries';
 import { isAiTabHidden } from '../../utils/unifiedTabOrderUtils';
+import { generateId } from '../../utils/ids';
+import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
+import { drainThinkingForTab } from '../agent/internal/useAgentThinkingListener';
 
-// Default flush interval in milliseconds. 200ms is the sweet spot we landed on:
-// - 150ms collided with high-throughput streams (jitter from setInterval drift
-//   produced visible micro-stutters during peak agent output)
-// - 250ms is perceptibly laggy for users typing in the input area
-// - 200ms keeps streaming smooth without measurable input latency
-export const DEFAULT_BATCH_FLUSH_INTERVAL = 200;
+// Default flush interval in milliseconds: the one cadence every streaming reply is drawn at, a
+// hosted tab's too (see `STREAM_FLUSH_INTERVAL_MS` for why 200ms).
+export const DEFAULT_BATCH_FLUSH_INTERVAL = STREAM_FLUSH_INTERVAL_MS;
 
 /**
  * Merge the context-window half of a usage delta into the existing stats.
@@ -153,11 +153,6 @@ export interface UseBatchedSessionUpdatesReturn extends BatchedUpdater {
 }
 
 /**
- * Generate a unique ID for log entries
- */
-const generateId = (): string => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-
-/**
  * Hook that batches session updates to reduce React re-renders.
  *
  * Uses sessionStore.setSessions() directly instead of requiring a React setState
@@ -203,6 +198,17 @@ export function useBatchedSessionUpdates(
 		accumulatorRef.current = new Map();
 		hasPendingRef.current = false;
 
+		// Drain any pending 120ms-batched thinking chunks for AI tabs about to
+		// commit stdout so thinking always lands BEFORE stdout (preserving sticky
+		// thinking entries and keeping inline thinking-clear ordered).
+		for (const [sessionId, acc] of updates) {
+			for (const logAcc of acc.logAccumulators.values()) {
+				if (logAcc.isAi && logAcc.tabId && !logAcc.isStderr) {
+					drainThinkingForTab(sessionId, logAcc.tabId);
+				}
+			}
+		}
+
 		useSessionStore.getState().setSessions((prev: Session[]) => {
 			// PERF: Track whether any session was actually modified.
 			// If no session in prev matched an accumulator entry, return prev
@@ -228,7 +234,7 @@ export function useBatchedSessionUpdates(
 							isStderr: boolean;
 							timestamp: number;
 							turnSettings?: LogAccumulator['turnSettings'];
-						}
+						}[]
 					>();
 					let shellStdout = '';
 					let shellStderr = '';
@@ -240,18 +246,19 @@ export function useBatchedSessionUpdates(
 						if (!combinedData) continue;
 
 						if (logAcc.isAi && logAcc.tabId) {
-							// AI tab log
+							// Keep each channel separate in the order it first arrived. The
+							// accumulator already coalesced chunks within that channel.
 							const existing = aiTabLogs.get(logAcc.tabId);
+							const logData = {
+								data: combinedData,
+								isStderr: logAcc.isStderr,
+								timestamp: logAcc.timestamp,
+								turnSettings: logAcc.turnSettings,
+							};
 							if (existing) {
-								existing.data += combinedData;
-								existing.timestamp = Math.max(existing.timestamp, logAcc.timestamp);
+								existing.push(logData);
 							} else {
-								aiTabLogs.set(logAcc.tabId, {
-									data: combinedData,
-									isStderr: logAcc.isStderr,
-									timestamp: logAcc.timestamp,
-									turnSettings: logAcc.turnSettings,
-								});
+								aiTabLogs.set(logAcc.tabId, [logData]);
 							}
 						} else {
 							// Shell log
@@ -278,80 +285,82 @@ export function useBatchedSessionUpdates(
 							...updatedSession.aiTabs,
 							...(updatedSession.orphanedThinkingTabs ?? []),
 						].map((tab) => {
-							const logData = aiTabLogs.get(tab.id);
-							if (!logData) return tab;
+							const logChannels = aiTabLogs.get(tab.id);
+							if (!logChannels) return tab;
+							const hasStdout = logChannels.some((log) => !log.isStderr);
 
 							// ThinkingMode contract - inline clear point.
-							// When new assistant text arrives, drop transient thinking/tool entries
-							// from prior reasoning so the final answer replaces them. The matching
-							// exit-time clear lives in useAgentListeners → cleanupExitedTabLogs.
-							// Sticky mode opts out of BOTH clear points.
-							const existingLogs = tab.logs.filter((log) => {
-								if (log.source === 'thinking' || log.source === 'tool') {
-									return tab.showThinking === 'sticky';
+							// When new assistant text arrives, drop transient thinking entries
+							// from prior reasoning unless sticky mode is on. Tool entries stay
+							// retained independently so Show Tool Calls works regardless of
+							// ThinkingMode. The matching exit-time clear lives in
+							// useAgentListeners -> cleanupExitedTabLogs.
+							const shouldDropThinking =
+								hasStdout &&
+								tab.showThinking !== 'sticky' &&
+								tab.logs.some((log) => log.source === 'thinking');
+							const updatedLogs = shouldDropThinking
+								? tab.logs.filter((log) => log.source !== 'thinking')
+								: tab.logs.slice();
+							for (const logData of logChannels) {
+								const lastLog = updatedLogs[updatedLogs.length - 1];
+
+								// Determine the source based on stderr flag
+								const logSource = logData.isStderr ? 'stderr' : 'stdout';
+
+								// Time-based grouping for AI output (500ms window). canAppendToLogEntry
+								// answers both halves of "may this be appended to": same source, AND not
+								// a self-contained card. Source alone is not enough - a `!` command's
+								// output card is `source: 'stdout'` but owns its own text, so streamed
+								// agent output used to land inside it. See utils/logEntries.ts.
+								//
+								// (A `logger.warn` for "refusing to coalesce into a non-stream entry"
+								// used to sit here. It was unreachable: it required lastLog.source to
+								// equal logSource while NOT being stdout/stderr, but logSource is always
+								// one of those two. It never fired for the bug it was meant to catch.)
+								const shouldGroup =
+									canAppendToLogEntry(lastLog, logSource) &&
+									lastLog.turnProvider === logData.turnSettings?.turnProvider &&
+									logData.timestamp - lastLog.timestamp < 500;
+
+								const shouldTagInteractive =
+									isInteractive &&
+									logData.turnSettings?.turnProvider === 'claude-code' &&
+									!logData.isStderr;
+
+								// Stamp the turn's codified model/effort onto the entry so the
+								// transcript records which configuration produced this response
+								// (rendered as footer pills next to the token-source pill). Read
+								// from the tab's send-time stamp, never the live tab/agent values:
+								// a model change made while this turn streams applies to the NEXT
+								// message, not to the one already running.
+								const turnSettings = logData.turnSettings ?? {
+									turnProvider: resolveTurnProvider(tab, session),
+									...(tab.turnModel ? { turnModel: tab.turnModel } : {}),
+									...(tab.turnEffort ? { turnEffort: tab.turnEffort } : {}),
+									...(tab.turnRunOn ? { turnRunOn: tab.turnRunOn } : {}),
+									...(tab.turnAuto ? { turnAuto: tab.turnAuto } : {}),
+								};
+
+								if (shouldGroup) {
+									updatedLogs[updatedLogs.length - 1] = {
+										...lastLog,
+										text: lastLog.text + logData.data,
+										...(shouldTagInteractive ? { renderStyle: 'text-stream' } : {}),
+										...turnSettings,
+									};
+								} else {
+									const newLog: LogEntry = {
+										id: generateId(),
+										timestamp: logData.timestamp,
+										source: logSource,
+										text: logData.data,
+										...(shouldTagInteractive ? { renderStyle: 'text-stream' } : {}),
+										...turnSettings,
+									};
+									updatedLogs.push(newLog);
 								}
-								return true;
-							});
-							const lastLog = existingLogs[existingLogs.length - 1];
-
-							// Determine the source based on stderr flag
-							const logSource = logData.isStderr ? 'stderr' : 'stdout';
-
-							// Time-based grouping for AI output (500ms window). canAppendToLogEntry
-							// answers both halves of "may this be appended to": same source, AND not
-							// a self-contained card. Source alone is not enough - a `!` command's
-							// output card is `source: 'stdout'` but owns its own text, so streamed
-							// agent output used to land inside it. See utils/logEntries.ts.
-							//
-							// (A `logger.warn` for "refusing to coalesce into a non-stream entry"
-							// used to sit here. It was unreachable: it required lastLog.source to
-							// equal logSource while NOT being stdout/stderr, but logSource is always
-							// one of those two. It never fired for the bug it was meant to catch.)
-							const shouldGroup =
-								canAppendToLogEntry(lastLog, logSource) &&
-								lastLog.turnProvider === logData.turnSettings?.turnProvider &&
-								logData.timestamp - lastLog.timestamp < 500;
-
-							const shouldTagInteractive =
-								isInteractive &&
-								logData.turnSettings?.turnProvider === 'claude-code' &&
-								!logData.isStderr;
-
-							// Stamp the turn's codified model/effort onto the entry so the
-							// transcript records which configuration produced this response
-							// (rendered as footer pills next to the token-source pill). Read
-							// from the tab's send-time stamp, never the live tab/agent values:
-							// a model change made while this turn streams applies to the NEXT
-							// message, not to the one already running.
-							const turnSettings = logData.turnSettings ?? {
-								turnProvider: resolveTurnProvider(tab, session),
-								...(tab.turnModel ? { turnModel: tab.turnModel } : {}),
-								...(tab.turnEffort ? { turnEffort: tab.turnEffort } : {}),
-								...(tab.turnRunOn ? { turnRunOn: tab.turnRunOn } : {}),
-								...(tab.turnAuto ? { turnAuto: tab.turnAuto } : {}),
-							};
-
-							let updatedLogs: LogEntry[];
-							if (shouldGroup) {
-								updatedLogs = [...existingLogs];
-								updatedLogs[updatedLogs.length - 1] = {
-									...lastLog,
-									text: lastLog.text + logData.data,
-									...(shouldTagInteractive ? { renderStyle: 'text-stream' } : {}),
-									...turnSettings,
-								};
-							} else {
-								const newLog: LogEntry = {
-									id: generateId(),
-									timestamp: logData.timestamp,
-									source: logSource,
-									text: logData.data,
-									...(shouldTagInteractive ? { renderStyle: 'text-stream' } : {}),
-									...turnSettings,
-								};
-								updatedLogs = [...existingLogs, newLog];
 							}
-
 							return { ...tab, logs: updatedLogs };
 						});
 						updatedSession = {
@@ -569,18 +578,22 @@ export function useBatchedSessionUpdates(
 							if (!acc.deliveredTabs?.has(tab.id)) return tab;
 
 							// Find the last undelivered user message and mark it delivered
-							const lastUserIndex = tab.logs
-								.map((log, i) => ({ log, i }))
-								.filter(({ log }) => log.source === 'user' && !log.delivered)
-								.pop()?.i;
+							let lastUserIndex = -1;
+							for (let i = tab.logs.length - 1; i >= 0; i--) {
+								const log = tab.logs[i];
+								if (log.source === 'user' && !log.delivered) {
+									lastUserIndex = i;
+									break;
+								}
+							}
 
-							if (lastUserIndex === undefined) return tab;
+							if (lastUserIndex === -1) return tab;
 
+							const nextLogs = tab.logs.slice();
+							nextLogs[lastUserIndex] = { ...tab.logs[lastUserIndex], delivered: true };
 							return {
 								...tab,
-								logs: tab.logs.map((log, i) =>
-									i === lastUserIndex ? { ...log, delivered: true } : log
-								),
+								logs: nextLogs,
 							};
 						}),
 					};
@@ -626,24 +639,31 @@ export function useBatchedSessionUpdates(
 	}, []);
 
 	/**
-	 * Start the flush interval timer
+	 * Arm a single deferred flush timer when the first update arrives.
+	 * Idle sessions run zero timers.
 	 */
-	useEffect(() => {
-		timerRef.current = setInterval(() => {
-			if (hasPendingRef.current) {
-				flush();
-			}
-		}, flushInterval);
+	const markPending = useCallback(() => {
+		hasPendingRef.current = true;
+		if (!timerRef.current) {
+			timerRef.current = setTimeout(() => {
+				timerRef.current = null;
+				if (hasPendingRef.current) {
+					flush();
+				}
+			}, flushInterval);
+		}
+	}, [flushInterval, flush]);
 
+	useEffect(() => {
 		return () => {
 			if (timerRef.current) {
-				clearInterval(timerRef.current);
+				clearTimeout(timerRef.current);
 				timerRef.current = null;
 			}
 			// Flush any pending updates on unmount
 			flush();
 		};
-	}, [flushInterval, flush]);
+	}, [flush]);
 
 	/**
 	 * Queue methods (memoized for stability)
@@ -699,18 +719,18 @@ export function useBatchedSessionUpdates(
 
 			logAcc.chunks.push(data);
 			logAcc.timestamp = Date.now();
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator, flush]
+		[getAccumulator, flush, markPending]
 	);
 
 	const setStatus = useCallback(
 		(sessionId: string, status: SessionState) => {
 			const acc = getAccumulator(sessionId);
 			acc.status = status;
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const setTabStatus = useCallback(
@@ -720,9 +740,9 @@ export function useBatchedSessionUpdates(
 				acc.tabStatuses = new Map();
 			}
 			acc.tabStatuses.set(tabId, status);
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const updateUsage = useCallback(
@@ -769,7 +789,7 @@ export function useBatchedSessionUpdates(
 								contextWindowCorrectionOnly: true,
 							}
 				);
-				hasPendingRef.current = true;
+				markPending();
 				return;
 			}
 
@@ -802,18 +822,18 @@ export function useBatchedSessionUpdates(
 			} else {
 				acc.usageDeltas.set(usageKey, { ...usage });
 			}
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const updateContextUsage = useCallback(
 		(sessionId: string, percentage: number) => {
 			const acc = getAccumulator(sessionId);
 			acc.contextUsage = percentage;
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	// resetContextUsage now does the same as updateContextUsage since we removed high water mark
@@ -821,9 +841,9 @@ export function useBatchedSessionUpdates(
 		(sessionId: string, percentage: number) => {
 			const acc = getAccumulator(sessionId);
 			acc.contextUsage = percentage;
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const markDelivered = useCallback(
@@ -833,27 +853,27 @@ export function useBatchedSessionUpdates(
 				acc.deliveredTabs = new Set();
 			}
 			acc.deliveredTabs.add(tabId);
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const updateCycleBytes = useCallback(
 		(sessionId: string, bytes: number) => {
 			const acc = getAccumulator(sessionId);
 			acc.cycleBytesDelta = (acc.cycleBytesDelta || 0) + bytes;
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const updateCycleTokens = useCallback(
 		(sessionId: string, tokens: number) => {
 			const acc = getAccumulator(sessionId);
 			acc.cycleTokensDelta = (acc.cycleTokensDelta || 0) + tokens;
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const markUnread = useCallback(
@@ -863,12 +883,16 @@ export function useBatchedSessionUpdates(
 				acc.unreadTabs = new Map();
 			}
 			acc.unreadTabs.set(tabId, unread);
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const flushNow = useCallback(() => {
+		if (timerRef.current) {
+			clearTimeout(timerRef.current);
+			timerRef.current = null;
+		}
 		flush();
 	}, [flush]);
 

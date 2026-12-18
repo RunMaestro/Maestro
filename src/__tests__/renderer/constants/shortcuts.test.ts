@@ -311,6 +311,26 @@ describe('DEFAULT_SHORTCUTS / TAB_SHORTCUTS / FIXED_SHORTCUTS duplicate bindings
 			ids: ['clearTerminal', 'toggleShowThinking'],
 			why: 'Mutually exclusive by input mode: clearTerminal is gated on inputMode === "terminal" (useMainKeyboardHandler), toggleShowThinking is a tab shortcut reached only in AI mode.',
 		},
+		{
+			chord: '/+Meta',
+			ids: ['help', 'editorToggleComment'],
+			why: 'The File Preview code editor claims Cmd+/ only while it has focus (EDITOR_OWNED_CHORDS in markdownEditor/codeEditing.ts stops the keydown before the window handler sees it). Everywhere else it is Show Shortcuts.',
+		},
+		{
+			chord: 'Meta+Shift+d',
+			ids: ['viewGitDiff', 'editorSelectPreviousOccurrence'],
+			why: 'Select Previous Occurrence claims the key only while the focused text field or CodeMirror editor has a non-empty selection (services/textFieldMultiSelection.ts and markdownEditor/occurrenceKeymap.ts stop the keydown there). With no selection the keydown passes through and stays Git: View Diff.',
+		},
+		{
+			chord: 'Enter+Meta',
+			ids: ['historyJumpToSession', 'editorReplaceAll', 'gitDiffSaveComment'],
+			why: "Each answers only in its own field: the History tab's entry list, the replace field of the File Preview find bar, and the Git Diff viewer's comment box (which stops the keydown there). None of those fields can be focused while another has focus.",
+		},
+		{
+			chord: 'Enter+Meta+Shift',
+			ids: ['forcedParallelSend', 'gitDiffSendReview'],
+			why: "Force Send lives in the AI composer; Send Review only while the Git Diff viewer is open. The viewer is a modal layer over the whole window, so the composer cannot have focus while it is up, and the viewer's handler is unmounted once it closes.",
+		},
 	];
 
 	const normalize = (keys: string[]): string => [...keys].sort().join('+');
@@ -374,10 +394,13 @@ describe('every registered action has a handler', () => {
 		'mediaNext',
 		'mediaPrev',
 		'openLeaderboard',
+		'didYouKnow',
 		'clearAllNotifications',
 		'toggleInAppToasts',
 		'openThemeSettings',
 		'dictate',
+		'toggleChatRawText',
+		'curtains',
 	];
 
 	it('registers each unbound id with empty keys', () => {

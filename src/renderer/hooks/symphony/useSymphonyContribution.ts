@@ -19,7 +19,8 @@ import type { ToolType, Session, AITab, BatchRunConfig } from '../../types';
 import type { SymphonyContributionData } from '../../components/SymphonyModal';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { getModalActions } from '../../stores/modalStore';
+import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
+import { useModalStore } from '../../stores/modalStore';
 import { useUIStore } from '../../stores/uiStore';
 import { generateId } from '../../utils/ids';
 import { validateNewSession } from '../../utils/sessionValidation';
@@ -61,7 +62,6 @@ export function useSymphonyContribution(
 
 	// --- Store actions (stable via getState) ---
 	const { setSessions, setActiveSessionId } = useSessionStore.getState();
-	const { setSymphonyModalOpen } = getModalActions();
 	const { setActiveFocus, setActiveRightTab } = useUIStore.getState();
 
 	// --- Settings ---
@@ -69,7 +69,7 @@ export function useSymphonyContribution(
 
 	const handleStartContribution = useCallback(
 		async (data: SymphonyContributionData) => {
-			logger.info('[Symphony] Creating session for contribution:', undefined, data);
+			logger.info('[Symphony] Creating session for contribution');
 
 			// Get agent definition
 			const agent = await window.maestro.agents.get(data.agentType);
@@ -189,6 +189,8 @@ export function useSymphonyContribution(
 				customPath: data.customPath,
 				customArgs: data.customArgs,
 				customEnvVars: data.customEnvVars,
+				customModel: data.customModel,
+				customEffort: data.customEffort,
 				// Auto Run setup - use autoRunPath from contribution
 				autoRunFolderPath: data.autoRunPath,
 				// Symphony metadata for tracking
@@ -206,8 +208,9 @@ export function useSymphonyContribution(
 			};
 
 			setSessions((prev) => [...prev, newSession]);
+			await applyDefaultAgentTokenProxy(newId);
 			setActiveSessionId(newId);
-			setSymphonyModalOpen(false);
+			useModalStore.getState().closeModal('symphony');
 
 			// Register active contribution in Symphony persistent state
 			// This makes it show up in the Active tab of the Symphony modal

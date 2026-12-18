@@ -12,29 +12,28 @@
 
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerSshRemoteHandlers } from '../../../../main/ipc/handlers/ssh-remote';
 import { SshRemoteConfig } from '../../../../shared/types';
 import * as sshRemoteManagerModule from '../../../../main/ssh-remote-manager';
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-	},
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
+
+const mockCheckSshRemote = vi.fn();
+const mockGetUnreachable = vi.fn(() => [] as unknown[]);
+const mockNoteSshExit = vi.fn();
+vi.mock('../../../../main/ssh-reachability', () => ({
+	checkRemoteLink: (...args: unknown[]) => mockCheckSshRemote(...args),
+	getUnreachableSshRemotes: () => mockGetUnreachable(),
+	noteSshExit: (...args: unknown[]) => mockNoteSshExit(...args),
 }));
 
 // Capture registered handlers
-const registeredHandlers: Map<string, (...args: unknown[]) => Promise<unknown>> = new Map();
+const ipc = createIpcMainHarness(ipcMain);
+const registeredHandlers = ipc.handlers;
 
 describe('SSH Remote IPC Handlers', () => {
 	let mockSettingsStore: {
@@ -55,14 +54,7 @@ describe('SSH Remote IPC Handlers', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		registeredHandlers.clear();
-
-		// Capture handler registrations
-		(ipcMain.handle as Mock).mockImplementation(
-			(channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
-				registeredHandlers.set(channel, handler);
-			}
-		);
+		ipc.clear();
 
 		// Create mock settings store
 		mockSettingsStore = {
@@ -195,6 +187,42 @@ describe('SSH Remote IPC Handlers', () => {
 				ProxyCommand: 'tailcat tcABC 22',
 				ConnectTimeout: '45',
 			});
+		});
+
+		it('persists only the Federation opt-out: on (or absent) stores nothing', async () => {
+			const on = (await invokeHandler('ssh-remote:saveConfig', {
+				name: 'Host Box',
+				host: 'box',
+				port: 22,
+				federation: true,
+			})) as { success: boolean; config?: SshRemoteConfig };
+			expect(on.config?.federation).toBeUndefined();
+
+			const off = (await invokeHandler('ssh-remote:saveConfig', {
+				name: 'Plain Box',
+				host: 'box',
+				port: 22,
+				federation: false,
+			})) as { success: boolean; config?: SshRemoteConfig };
+			expect(off.config?.federation).toBe(false);
+		});
+
+		it('persists keep-turns only when on: off (or absent) stores nothing', async () => {
+			const on = (await invokeHandler('ssh-remote:saveConfig', {
+				name: 'Durable Box',
+				host: 'box',
+				port: 22,
+				keepTurnsOnDisconnect: true,
+			})) as { success: boolean; config?: SshRemoteConfig };
+			expect(on.config?.keepTurnsOnDisconnect).toBe(true);
+
+			const off = (await invokeHandler('ssh-remote:saveConfig', {
+				name: 'Plain Box',
+				host: 'box',
+				port: 22,
+				keepTurnsOnDisconnect: false,
+			})) as { success: boolean; config?: SshRemoteConfig };
+			expect(off.config?.keepTurnsOnDisconnect).toBeUndefined();
 		});
 
 		it('strips a reserved ssh option before it reaches disk', async () => {
@@ -354,6 +382,50 @@ describe('SSH Remote IPC Handlers', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error).toContain('SSH remote not found');
+		});
+	});
+
+	describe('ssh-remote reachability', () => {
+		const outage = {
+			remoteId: 'test-id',
+			remoteName: 'Test Remote',
+			reachable: false,
+			message: 'Unable to connect to "Test Remote" over SSH.',
+			since: 1,
+		};
+
+		it('getReachability returns the remotes the tracker holds as down', async () => {
+			mockGetUnreachable.mockReturnValue([outage]);
+			await expect(invokeHandler('ssh-remote:getReachability')).resolves.toEqual({
+				success: true,
+				unreachable: [outage],
+			});
+		});
+
+		it('checkReachability probes and returns the outage when still down', async () => {
+			mockCheckSshRemote.mockResolvedValue(false);
+			mockGetUnreachable.mockReturnValue([outage]);
+			await expect(invokeHandler('ssh-remote:checkReachability', 'test-id')).resolves.toEqual({
+				success: true,
+				reachable: false,
+				event: outage,
+			});
+			expect(mockCheckSshRemote).toHaveBeenCalledWith('test-id');
+		});
+
+		it("a passing Test Connection by id closes that remote's outage", async () => {
+			const config = createMockConfig();
+			mockSettingsStore.get.mockImplementation((key: string) =>
+				key === 'sshRemotes' ? [config] : null
+			);
+			vi.spyOn(sshRemoteManagerModule.sshRemoteManager, 'testConnection').mockResolvedValue({
+				success: true,
+				remoteInfo: { hostname: 'h' },
+			});
+
+			await invokeHandler('ssh-remote:test', config.id);
+
+			expect(mockNoteSshExit).toHaveBeenCalledWith(config.id, 0);
 		});
 	});
 

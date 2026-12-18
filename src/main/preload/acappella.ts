@@ -16,7 +16,7 @@ import { ipcRenderer } from 'electron';
 import type { TtsVoice } from '../../shared/acappella/providers';
 import type { RosterAgent, VoiceEvent, VoiceScope } from '../../shared/acappella/protocol';
 import type { VoiceReadiness } from '../../shared/acappella/readiness';
-import type { VoiceSendWait } from '../../shared/acappella/listen-mode';
+import type { VoiceListenMode, VoiceSendWait } from '../../shared/acappella/listen-mode';
 import type {
 	WakeEnrollmentEvent,
 	WakeEnrollmentReply,
@@ -24,7 +24,7 @@ import type {
 } from '../../shared/acappella/wake-enrollment';
 import type { VoiceSessionSnapshot } from '../acappella';
 import type {
-	VoiceStartSessionResult,
+	VoiceStartReply,
 	WakeTestEvent,
 	WakeTestStartResult,
 } from '../ipc/handlers/acappella';
@@ -40,7 +40,7 @@ import type { CredentialState, CredentialValidation } from '../acappella/provide
 import type { VoiceCredentialService } from '../../shared/acappella/provider-catalog';
 import type { TurnBreakdown } from '../acappella/telemetry/turn-metrics';
 import type { DeviceStatus, PairingPayload } from '../acappella/transport';
-import type { IceTransportSettings } from '../acappella/transport/ice-config';
+import type { IceTransportSettingsView } from '../acappella/transport/ice-config';
 import type { DiscoveryStatus } from '../acappella/pairing/discovery';
 import type { PairingRequest } from '../acappella/pairing/pairing-service';
 import type { IceProbeResult } from '../../shared/acappella/webrtc-host';
@@ -263,11 +263,25 @@ function createVoiceDevicesApi() {
 
 		/** ICE configuration, what it can reach, and the Cloudflare tunnel caveat. */
 		iceSettings: (): Promise<{
-			settings: IceTransportSettings;
+			settings: IceTransportSettingsView;
 			reach: string;
 			tunnelNote: string;
 			discovery: DiscoveryStatus | null;
 		}> => ipcRenderer.invoke('acappella:ice-settings'),
+
+		/** Update non-secret ICE settings, preserving any legacy fallback credential. */
+		updateIceSettings: (
+			patch: Partial<IceTransportSettingsView>
+		): Promise<IceTransportSettingsView> =>
+			ipcRenderer.invoke('acappella:update-ice-settings', patch),
+
+		/** Store the TURN relay credential in the OS keychain. */
+		setTurnCredential: (credential: string): Promise<{ ok: boolean; error?: string }> =>
+			ipcRenderer.invoke('acappella:set-turn-credential', credential),
+
+		/** Remove the TURN relay credential from the OS keychain and any legacy setting. */
+		clearTurnCredential: (): Promise<{ ok: boolean; error?: string }> =>
+			ipcRenderer.invoke('acappella:clear-turn-credential'),
 
 		/**
 		 * Gather ICE candidates against the configured servers and report which
@@ -455,8 +469,7 @@ export function createVoiceApi() {
 				 */
 				paused?: boolean;
 			}
-		): Promise<VoiceStartSessionResult> =>
-			ipcRenderer.invoke('acappella:start-session', scope, options),
+		): Promise<VoiceStartReply> => ipcRenderer.invoke('acappella:start-session', scope, options),
 
 		/** End the session and return to idle. Safe to call when already idle. */
 		stop: (): Promise<void> => ipcRenderer.invoke('acappella:stop-session'),
@@ -502,6 +515,16 @@ export function createVoiceApi() {
 			hold?: boolean;
 			send?: boolean;
 		}): Promise<boolean> => ipcRenderer.invoke('acappella:set-listening', payload),
+
+		/**
+		 * Switch Open mic, Wake word, or Push-to-talk. Stored either way, and
+		 * applied to a live session (the microphone follows, and Wake word mode
+		 * starts asleep).
+		 *
+		 * @returns false when no session is running to apply it to.
+		 */
+		setListenMode: (mode: VoiceListenMode): Promise<boolean> =>
+			ipcRenderer.invoke('acappella:set-listen-mode', mode),
 
 		/** Opt this voice session into Force Send, subject to the existing setting. */
 		setForceSend: (enabled: boolean): Promise<boolean> =>

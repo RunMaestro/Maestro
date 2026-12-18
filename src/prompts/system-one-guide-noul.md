@@ -38,7 +38,7 @@ Put `--band` after the question, so the question is not read as one of its two n
 | 0    | yes                                                                   |
 | 1    | no, or `uncertain` inside the band. Never a failure.                  |
 | 2    | the command line is wrong                                             |
-| 6    | refused: System One is off, or the budget is spent. Go on without it. |
+| 8    | refused: System One is off, or the budget is spent. Go on without it. |
 | 7    | the engine gave no answer                                             |
 
 In a shell `if`, every exit but 0 takes the `else` branch. When "no" and "no answer" must lead to different actions, read the code:

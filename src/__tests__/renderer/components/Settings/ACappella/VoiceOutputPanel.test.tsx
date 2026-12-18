@@ -36,6 +36,12 @@ describe('VoiceOutputPanel', () => {
 			holdWhileBusy: true,
 			defaultMode: 'agent',
 			listenMode: 'hands-free',
+			captionsEnabled: true,
+			captionsShowYou: false,
+			captionsPosition: 'center',
+			captionsSize: 'large',
+			captionsFont: 'interface',
+			captionsOpacity: 0.7,
 			minimized: false,
 			muted: false,
 			loaded: true,
@@ -50,6 +56,24 @@ describe('VoiceOutputPanel', () => {
 		render(<VoiceOutputPanel theme={mockTheme} enabled />);
 
 		expect(await screen.findByText(/ElevenLabs/)).toBeInTheDocument();
+	});
+
+	it('refreshes the selected voice provider when the guided setup changes', async () => {
+		vi.mocked(window.maestro.settings.get).mockResolvedValue({
+			providers: { tts: 'elevenlabs-tts' },
+		});
+		const { rerender } = render(
+			<VoiceOutputPanel theme={mockTheme} enabled selectionVersion={0} />
+		);
+		await screen.findByText(/Text is sent to ElevenLabs/);
+		vi.mocked(voice().listVoices).mockClear();
+		vi.mocked(window.maestro.settings.get).mockResolvedValue({
+			pipeline: 'realtime',
+			providers: { tts: 'elevenlabs-tts' },
+		});
+		rerender(<VoiceOutputPanel theme={mockTheme} enabled selectionVersion={1} />);
+		expect(await screen.findByText('Audio is sent to OpenAI.')).toBeInTheDocument();
+		await waitFor(() => expect(voice().listVoices).toHaveBeenCalled());
 	});
 
 	it('auditions a voice that has not been selected', async () => {
@@ -195,6 +219,56 @@ describe('VoiceOutputPanel', () => {
 		});
 	});
 
+	it('persists each caption option on its own', async () => {
+		render(<VoiceOutputPanel theme={mockTheme} enabled />);
+
+		fireEvent.click(await screen.findByRole('button', { name: 'Top', exact: true }));
+		await waitFor(() =>
+			expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
+				ui: { captionsPosition: 'top' },
+			})
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'Serif', exact: true }));
+		fireEvent.click(screen.getByRole('button', { name: 'Huge', exact: true }));
+		fireEvent.change(screen.getByLabelText('Backdrop'), { target: { value: '0.25' } });
+
+		await waitFor(() =>
+			expect(useVoiceUiStore.getState()).toMatchObject({
+				captionsPosition: 'top',
+				captionsFont: 'serif',
+				captionsSize: 'huge',
+				captionsOpacity: 0.25,
+			})
+		);
+		expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
+			ui: { captionsOpacity: 0.25 },
+		});
+	});
+
+	it('turns captions off, and greys their options out with them', async () => {
+		render(<VoiceOutputPanel theme={mockTheme} enabled />);
+
+		fireEvent.click(await screen.findByRole('switch', { name: 'Live captions' }));
+
+		await waitFor(() => expect(useVoiceUiStore.getState().captionsEnabled).toBe(false));
+		expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
+			ui: { captionsEnabled: false },
+		});
+		expect(screen.getByLabelText('Backdrop')).toBeDisabled();
+		expect(screen.getByRole('switch', { name: 'Show what I say' })).toBeDisabled();
+	});
+
+	it('captions your own words only when asked', async () => {
+		render(<VoiceOutputPanel theme={mockTheme} enabled />);
+
+		fireEvent.click(await screen.findByRole('switch', { name: 'Show what I say' }));
+
+		await waitFor(() => expect(useVoiceUiStore.getState().captionsShowYou).toBe(true));
+		expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
+			ui: { captionsShowYou: true },
+		});
+	});
+
 	it('persists the transcript toggle', async () => {
 		render(<VoiceOutputPanel theme={mockTheme} enabled />);
 
@@ -221,7 +295,9 @@ describe('VoiceOutputPanel', () => {
 	it('says plainly that minimize and close are different actions', async () => {
 		render(<VoiceOutputPanel theme={mockTheme} enabled />);
 		expect(
-			await screen.findByText(/Minimizing collapses the HUD .* Closing it ends the session\./)
+			await screen.findByText(
+				/Minimizing docks the HUD into the voice button .* Closing the HUD ends the session\./
+			)
 		).toBeInTheDocument();
 	});
 

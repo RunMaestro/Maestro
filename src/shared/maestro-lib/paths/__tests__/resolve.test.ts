@@ -56,7 +56,7 @@ describe('resolveMaestroPaths', () => {
 			isPackaged: true,
 			isDevelopment: false,
 		});
-		const expectedUserData = path.join(tempDir, '.config', 'Maestro');
+		const expectedUserData = path.join(tempDir, '.config', 'maestro');
 
 		expect(paths).toEqual({
 			userDataDir: expectedUserData,
@@ -210,6 +210,20 @@ describe('resolveMaestroPaths', () => {
 			expect(paths.agentConfigsFile).toBe(
 				path.join(tempDir, 'maestro', 'maestro-agent-configs.json')
 			);
+		});
+
+		it('reads maestro-bootstrap.json only once per resolveMaestroPaths call', () => {
+			present.add(syncDir);
+			writeBootstrap(JSON.stringify({ customSyncPath: syncDir }));
+			const readSpy = vi.spyOn(fs, 'readFileSync');
+
+			const paths = resolveMaestroPaths({ env: { MAESTRO_USER_DATA: userDataDir } });
+
+			expect(paths.syncDir).toBe(syncDir);
+			const bootstrapReads = readSpy.mock.calls.filter(([target]) =>
+				String(target).endsWith('maestro-bootstrap.json')
+			);
+			expect(bootstrapReads).toHaveLength(1);
 		});
 
 		it('honors an explicit productionDataPath', () => {

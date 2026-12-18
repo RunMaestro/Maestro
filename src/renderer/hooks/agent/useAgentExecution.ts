@@ -11,8 +11,16 @@ import {
 	getActiveTab,
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
+	isQueuedItemTargetBusy,
+	getBusyTabs,
 } from '../../utils/tabHelpers';
 import { filterYoloArgs } from '../../utils/agentArgs';
+import { parseCustomArgs } from '../../../shared/maestro-lib/launch/agent-args';
+import {
+	readAntigravityModelEffortArgs,
+	resolveAntigravitySelection,
+} from '../../../shared/antigravityModels';
+import { resolveModelEffort } from './useAgentModelEffortOptions';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
 import {
 	hasRunnableQueueItem,
@@ -21,11 +29,20 @@ import {
 } from '../../utils/executionQueue';
 import { estimateContextUsage } from '../../utils/contextUsage';
 import { usageStatsToTurnFields } from '../../../shared/turnUsageLedger';
-import { cheapResumeTurnSettings, cheapTurnSettings } from '../../../shared/modelTiers';
+import {
+	cheapResumeLadderEffort,
+	cheapResumeTurnSettings,
+	resumeSharesThread,
+} from '../../../shared/modelTiers';
 import { isFailedSynopsisResponse } from '../../../shared/synopsis';
 import { stripAnsiCodes } from '../../../shared/stringUtils';
 import { useSettingsStore } from '../../stores/settingsStore';
+import {
+	isAgentAwaitingConsult,
+	useCrossAgentInFlightStore,
+} from '../../stores/crossAgentInFlightStore';
 import { logger } from '../../utils/logger';
+import { AUTO_RUN_TURN_ABORTED } from '../batch/internal/autoRunTurnAbort';
 import { armEffortFallback, settleEffortFallback } from '../../services/effortRejection';
 
 /**
@@ -71,7 +88,7 @@ export interface SpawnAgentOptions {
 	/** Overrides session.customEffort for this spawn only */
 	effortOverride?: string;
 	/**
-	 * The Run on target this spawn launches on in place of the agent's own: the
+	 * The model source this spawn launches on in place of the agent's own: the
 	 * target of the tier an Auto Run task resolved (`ResolvedTurnSettings.runOn`).
 	 * Absent means the agent's stored target, which the spawn handler reads.
 	 */
@@ -82,13 +99,27 @@ export interface SpawnAgentOptions {
 	 * (`query_events.routed_tier`).
 	 */
 	autoStamp?: AutoTurnStamp;
+	/**
+	 * The Auto Run this spawn is a task of. Stamped into the agent's env so a
+	 * `maestro-cli dispatch` it runs reports back to the run (see
+	 * `src/shared/autoRunDelegation.ts`).
+	 */
+	autoRunId?: string;
+	/**
+	 * Aborted when the Auto Run is force-ended while this turn is awaited: the spawn settles as
+	 * failed and releases its listeners, its watchdog, and its queue-drain wait.
+	 */
+	abortSignal?: AbortSignal;
 }
 
 /**
  * The subset of spawn options the batch/goal runners forward from a
  * `BatchRunConfig`. `isAutoRun` is supplied by the wiring layer, not the runner.
  */
-export type SpawnAgentRunOverrides = Pick<SpawnAgentOptions, 'modelOverride' | 'effortOverride'>;
+export type SpawnAgentRunOverrides = Pick<
+	SpawnAgentOptions,
+	'modelOverride' | 'effortOverride' | 'runOnOverride'
+>;
 
 export type AgentSpawnErrorKind =
 	| 'watchdog-stalled'
@@ -212,6 +243,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 	// Track active synopsis session IDs for cancellation
 	// Map: maestroSessionId -> Set of active synopsis process session IDs
 	const activeSynopsisSessionsRef = useRef<Map<string, Set<string>>>(new Map());
+	const synopsisCancelGenerationRef = useRef<Map<string, number>>(new Map());
 	const accumulateUsageStats = useCallback(
 		(current: UsageStats | undefined, usageStats: UsageStats): UsageStats => ({
 			...usageStats,
@@ -291,6 +323,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 				return new Promise((resolve) => {
 					let agentSessionId: string | undefined;
 					let responseText = '';
+					let taskAgentError: string | undefined;
 					let taskUsageStats: UsageStats | undefined;
 					let lastUsageEvent: UsageStats | undefined; // Last (non-accumulated) event for context estimation
 					const queryStartTime = Date.now(); // Track start time for stats
@@ -318,8 +351,22 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 					// without notice. Arming tells the error listener to step aside for a
 					// refusal of it, and the exit handler below runs the task once more at
 					// the agent's own effort instead of parking the whole Auto Run.
-					if (options?.effortOverride) {
+					// Grok has no hint provenance or validated distinct fallback here.
+					// Leave its normal error path active, even for a familiar ladder value.
+					if (session.toolType !== 'grok' && options?.effortOverride) {
 						armEffortFallback(targetSessionId);
+					}
+
+					if (session.toolType === 'grok') {
+						// Keep the first provider failure in the task result as well as the
+						// global error listener, including refusals emitted only on stderr.
+						cleanupFns.push(
+							window.maestro.process.onAgentError((sid, error) => {
+								if (sid === targetSessionId && error?.message) {
+									taskAgentError ??= error.message;
+								}
+							})
+						);
 					}
 
 					const resolveOnce = (result: AgentSpawnResult) => {
@@ -328,6 +375,31 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 						cleanup();
 						resolve(result);
 					};
+
+					// A force-ended Auto Run stops waiting for this turn: whatever this
+					// promise still holds (its exit, its queue-drain wait) is let go, and the
+					// process is killed by its exact key. The run's kill lists live processes
+					// only, so a spawn still being registered would otherwise be missed.
+					const abortSignal = options?.abortSignal;
+					let spawnIssued = false;
+					if (abortSignal) {
+						const onAbort = () => {
+							if (spawnIssued) window.maestro.process.kill(targetSessionId).catch(() => {});
+							resolveOnce({
+								success: false,
+								error: AUTO_RUN_TURN_ABORTED,
+								response: responseText,
+								agentSessionId,
+								usageStats: taskUsageStats,
+							});
+						};
+						if (abortSignal.aborted) {
+							onAbort();
+							return;
+						}
+						abortSignal.addEventListener('abort', onAbort, { once: true });
+						cleanupFns.push(() => abortSignal.removeEventListener('abort', onAbort));
+					}
 
 					// Set up listeners for this specific agent run
 					cleanupFns.push(
@@ -342,8 +414,25 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 					cleanupFns.push(
 						window.maestro.process.onSessionId((sid: string, capturedId: string) => {
 							if (sid === targetSessionId) {
+								lastOutputAt = Date.now();
 								agentSessionId = capturedId;
 							}
+						})
+					);
+
+					// Any agent event is activity for the inactivity watchdog, not only
+					// `data`. Stream-json providers (Claude Code) emit `data` only for the
+					// final result; mid-turn work arrives as tool executions, thinking
+					// chunks and usage updates. Counting only `data` turned the silence
+					// watchdog into a wall-clock limit that killed busy tasks (#1962).
+					cleanupFns.push(
+						window.maestro.process.onToolExecution((sid: string) => {
+							if (sid === targetSessionId) lastOutputAt = Date.now();
+						})
+					);
+					cleanupFns.push(
+						window.maestro.process.onThinkingChunk((sid: string) => {
+							if (sid === targetSessionId) lastOutputAt = Date.now();
 						})
 					);
 
@@ -351,6 +440,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 					cleanupFns.push(
 						window.maestro.process.onUsage((sid: string, usageStats) => {
 							if (sid === targetSessionId) {
+								lastOutputAt = Date.now();
 								// Accumulate usage stats for this task (there may be multiple usage events per task)
 								taskUsageStats = accumulateUsageStats(taskUsageStats, usageStats);
 								// Keep the last event for context estimation (accumulated totals can exceed context window)
@@ -419,7 +509,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 										);
 									});
 
-								const didExitCleanly = code === 0;
+								const didExitCleanly = code === 0 && !taskAgentError;
 								const exitErrorKind = didExitCleanly
 									? undefined
 									: code == null
@@ -427,9 +517,10 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 										: ('process-exit' as const);
 								const exitError = didExitCleanly
 									? undefined
-									: code == null
-										? 'Agent task exited without a status code'
-										: `Agent task exited with code ${code}`;
+									: (taskAgentError ??
+										(code == null
+											? 'Agent task exited without a status code'
+											: `Agent task exited with code ${code}`));
 
 								// Estimate context usage from the last single-turn event (not accumulated totals)
 								const taskContextUsage = lastUsageEvent
@@ -438,19 +529,22 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 
 								// Check for queued items BEFORE updating state (using sessionsRef for latest state)
 								const currentSession = sessionsRef.current.find((s) => s.id === sessionId);
-								let queuedItemToProcess: { sessionId: string; item: QueuedItem } | null = null;
 								// Skip paused items: only a runnable (non-held) item triggers dispatch.
 								const nextRunnable = currentSession
 									? nextRunnableQueueItem(currentSession.executionQueue)
 									: undefined;
 								const hasQueuedItems = !!nextRunnable;
-
-								if (nextRunnable) {
-									queuedItemToProcess = {
-										sessionId: sessionId,
-										item: nextRunnable,
-									};
-								}
+								// This `-batch-` process exiting says nothing about the item's target
+								// tab, which can be mid-turn on a prompt the user sent in parallel.
+								// Dispatching there collides with that live process (MAESTRO-ZS), so
+								// the item stays queued and the busy tab's own exit drains it. The
+								// update below applies the same check, so it dequeues nothing either.
+								const queuedItemToProcess: { sessionId: string; item: QueuedItem } | null =
+									currentSession &&
+									nextRunnable &&
+									!isQueuedItemTargetBusy(currentSession, nextRunnable)
+										? { sessionId, item: nextRunnable }
+										: null;
 
 								// Update state - if there are queued items, keep busy and process next
 								setSessions((prev) =>
@@ -460,7 +554,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 										const { item: nextItem, remaining: remainingQueue } = takeNextRunnableQueueItem(
 											s.executionQueue
 										);
-										if (nextItem) {
+										if (nextItem && !isQueuedItemTargetBusy(s, nextItem)) {
 											const target = resolveQueuedItemTarget(s, nextItem);
 
 											if (!target) {
@@ -524,13 +618,17 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 											};
 										}
 
-										// No queued items. This spawn ran under its own `-batch-` process id
+										// Nothing to dispatch: the queue is empty, or its next item is held
+										// for a tab still mid-turn. This spawn ran under its own `-batch-` process id
 										// and deliberately never marked a tab busy (see the spawn site), so
 										// its exit must not clear tabs whose own `-ai-{tabId}` agents are
 										// still running in parallel - that drops the in-progress indicator
 										// from threads that are very much still working. Each of those tabs
-										// is cleared by its own onExit handler.
-										const anyTabStillBusy = s.aiTabs?.some((tab) => tab.state === 'busy') ?? false;
+										// is cleared by its own onExit handler. A closed tab still mid-turn
+										// (orphanedThinkingTabs) counts too: a held item can be waiting on
+										// one, and settling the agent idle would end the Auto Run queue wait
+										// below while that turn and its follow-up are still pending.
+										const anyTabStillBusy = getBusyTabs(s, { includeOrphans: true }).length > 0;
 
 										return {
 											...s,
@@ -545,10 +643,18 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 								// Process queued item AFTER state update
 								if (queuedItemToProcess && processQueuedItemRef.current) {
 									setTimeout(() => {
-										processQueuedItemRef.current!(
-											queuedItemToProcess!.sessionId,
-											queuedItemToProcess!.item
-										);
+										// `processQueuedItem` rejects on a dispatch failure after putting
+										// the prompt back in the queue; unowned, that rejection surfaced
+										// as an unhandled crash report instead of a logged failure.
+										processQueuedItemRef
+											.current?.(queuedItemToProcess.sessionId, queuedItemToProcess.item)
+											.catch((err) => {
+												logger.error(
+													'[useAgentExecution] Queued dispatch after batch task failed, item returned to queue',
+													undefined,
+													err
+												);
+											});
 									}, 0);
 								}
 
@@ -603,8 +709,9 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 
 					// Watchdog for hung Auto Run batch tasks. Two independent triggers,
 					// each with a 0 = "unlimited" sentinel that disables it:
-					//   1. Inactivity: force-kill after a stretch of NO output. Catches a
-					//      truly silent/hung agent.
+					//   1. Inactivity: force-kill after a stretch with NO agent event
+					//      (output, tool execution, thinking, usage, session id). Catches
+					//      a truly silent/hung agent.
 					//   2. Max duration: force-kill once total wall-clock runtime exceeds a
 					//      cap, regardless of output. Catches a stuck-but-chatty agent that
 					//      keeps emitting (resetting lastOutputAt) yet never finishes the
@@ -640,6 +747,14 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 									return;
 								}
 
+								// A task waiting on its own `maestro-cli ask` is silent but not
+								// stalled: the consult is the work. Count it as activity.
+								if (
+									isAgentAwaitingConsult(useCrossAgentInFlightStore.getState().requests, sessionId)
+								) {
+									lastOutputAt = now;
+								}
+
 								// Silence-based inactivity watchdog.
 								if (inactivityTimeoutMs > 0 && now - lastOutputAt > inactivityTimeoutMs) {
 									window.maestro.process.kill(targetSessionId).catch(() => {});
@@ -657,6 +772,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 					}
 
 					// Batch processing (Auto Run) should NOT use read-only mode - it needs to make changes
+					spawnIssued = true;
 					window.maestro.process
 						.spawn({
 							sessionId: targetSessionId,
@@ -693,9 +809,10 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 							// It also made the same playbook run at a different effort depending on
 							// whether it was launched from the app or maestro-cli, which passed it.
 							sessionCustomEffort: options?.effortOverride ?? session.customEffort,
+							sessionCyberAccessProgram: session.cyberAccessProgram,
 							sessionCustomContextWindow: session.customContextWindow,
 							// A tier that names a place (a local source for `low`, the provider
-							// for `high`) launches there, through the Run on path. Sent with
+							// for `high`) launches there, through the model source path. Sent with
 							// the model above: a source's model name means nothing to the
 							// provider, so one without the other would fail the task.
 							runOnOverride: options?.runOnOverride,
@@ -709,6 +826,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 							// this path without a human in the loop; everything else here is a
 							// slash command or another user action, so it stays 'user'.
 							querySource: isBatchProcess ? 'auto' : 'user',
+							...(isBatchProcess && options?.autoRunId ? { autoRunId: options.autoRunId } : {}),
 							// The agent's TUI setting resolves server-side from the
 							// `{sessionId}-batch-` process id. What main cannot know is the
 							// idle budget: maestro-p's own 300s default would kill a silent
@@ -785,6 +903,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 			},
 			options?: BackgroundTurnOptions
 		): Promise<AgentSpawnResult> => {
+			const cancelGeneration = synopsisCancelGenerationRef.current.get(sessionId) ?? 0;
 			try {
 				const agent = await window.maestro.agents.get(toolType);
 				if (!agent) {
@@ -802,18 +921,58 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 				// purpose: the synopsis RESUMES the agent's own provider session,
 				// which a local model cannot open, and it is what history and
 				// hand-offs record as the turn's outcome. It stays on the agent.
+
+				// For shared-thread providers (Codex, Antigravity), resolve the
+				// effective model the same way the spawn handler does (tab > agent
+				// config > provider default, without relying on stripped argBuilder),
+				// so per-model effort refusals are checked against the model that
+				// actually runs even when it comes from agent config or default.
+				// Non-shared providers keep their existing tab-only input.
+				let resolvedModel = sessionConfig?.customModel;
+				if (resumeSharesThread(toolType)) {
+					const agentConfigValues =
+						(await window.maestro.agents.getConfig?.(toolType).catch(() => undefined)) ?? undefined;
+					const configModel =
+						typeof agentConfigValues?.model === 'string' ? agentConfigValues.model : '';
+					const optionDefault = agent.configOptions?.find((opt) => opt.key === 'model')?.default;
+					const defaultModel =
+						configModel || (typeof optionDefault === 'string' ? optionDefault : '');
+					resolvedModel =
+						resolveModelEffort(sessionConfig, undefined, {
+							defaultModel,
+							defaultEffort: '',
+						}).model || undefined;
+					if (toolType === 'antigravity') {
+						const effectiveCustomArgs =
+							sessionConfig?.customArgs ??
+							(typeof agentConfigValues?.customArgs === 'string'
+								? agentConfigValues.customArgs
+								: undefined);
+						const flags = effectiveCustomArgs
+							? readAntigravityModelEffortArgs(parseCustomArgs(effectiveCustomArgs))
+							: {};
+						resolvedModel = resolveAntigravitySelection(
+							flags.model ?? resolvedModel,
+							flags.effort ?? sessionConfig?.customEffort
+						).model;
+					}
+				}
+				if ((synopsisCancelGenerationRef.current.get(sessionId) ?? 0) !== cancelGeneration) {
+					return { success: false };
+				}
+				const synopsisCurrent = {
+					model: resolvedModel,
+					effort: sessionConfig?.customEffort,
+				};
 				// Bottom of both ladders, except that the tab's model is kept when
 				// the cheap one has a smaller context window: resuming replays the
 				// whole transcript, which fit the tab's model and may not fit the
 				// cheap one. The rule lives in `cheapResumeTurnSettings` so the CLI's
 				// synopsis turn (`src/cli/services/synopsis.ts`) resolves the same way.
-				const synopsisTurn = cheapResumeTurnSettings(toolType, {
-					model: sessionConfig?.customModel,
-					effort: sessionConfig?.customEffort,
-				});
+				const synopsisTurn = cheapResumeTurnSettings(toolType, synopsisCurrent);
 				// The ladder's own effort, apart from the inherited fallback above:
 				// only a value Maestro picked arms the effort-refusal retry below.
-				const cheapEffort = cheapTurnSettings(toolType).effort;
+				const cheapEffort = cheapResumeLadderEffort(toolType, synopsisCurrent);
 
 				// Use a unique target ID for background synopsis
 				const targetSessionId = `${sessionId}-synopsis-${Date.now()}`;
@@ -850,7 +1009,9 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 					// the provider refuses it, the exit handler below runs the synopsis
 					// once more; by then the refusal is noted and `cheapTurnSettings`
 					// no longer hands the value out, so the retry inherits the tab's.
-					if (cheapEffort !== undefined) {
+					// Grok's inherited session/provider effort is not a validated
+					// different fallback, even when the first value was automatic.
+					if (toolType !== 'grok' && cheapEffort !== undefined) {
 						armEffortFallback(targetSessionId);
 					}
 
@@ -901,7 +1062,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 								if (
 									effortRejection &&
 									retry &&
-									cheapTurnSettings(toolType).effort !== cheapEffort
+									cheapResumeLadderEffort(toolType, synopsisCurrent) !== cheapEffort
 								) {
 									logger.warn(
 										'[spawnBackgroundSynopsis] Effort rejected by the provider; retrying at the agent default',
@@ -1036,6 +1197,10 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 	 * Called when user clicks Stop to prevent synopsis from running after interruption.
 	 */
 	const cancelPendingSynopsis = useCallback(async (maestroSessionId: string): Promise<void> => {
+		synopsisCancelGenerationRef.current.set(
+			maestroSessionId,
+			(synopsisCancelGenerationRef.current.get(maestroSessionId) ?? 0) + 1
+		);
 		const synopsisSessions = activeSynopsisSessionsRef.current.get(maestroSessionId);
 		if (!synopsisSessions || synopsisSessions.size === 0) {
 			return;

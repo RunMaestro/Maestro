@@ -1,12 +1,25 @@
+import { acquireProviderSessionWriter } from '../../../main/utils/provider-session-writer';
 import { describe, expect, it, vi } from 'vitest';
+import {
+	HEADLESS_RUN_TIMEOUT_MS,
+	HEADLESS_RUN_COMPLETION_TIMEOUT_MS,
+} from '../../../shared/plugins/headless-agent-timeouts';
 import * as fs from 'fs';
+import * as path from 'path';
+import {
+	classifyGrokMcpServer,
+	grokNativeTrustProblem,
+	MCP_CONFIG_BY_AGENT,
+	MCP_SERVER_NAME,
+	readGrokNativeTrust,
+	type GrokMcpServerObservation,
+} from '../../../shared/plugins/mcp-agent-config';
 import * as pathProber from '../../../main/agents/path-prober';
 import * as runIdentity from '../../../main/plugins/plugin-tool-run-identity';
 import { autoTurnReport } from '../../../shared/autoTurn';
 import { isAgentBusy } from '../../../main/utils/agent-busy';
 import { captureException } from '../../../main/utils/sentry';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 import type { SpawnAgentOptions } from '../../../cli/services/agent-spawner';
 import type { SessionInfo } from '../../../shared/types';
 import {
@@ -23,6 +36,211 @@ const agent = {
 } as SessionInfo;
 
 describe('plugin headless agent runner', () => {
+	it('refuses ordinary sends after preflight consumes the absolute deadline', async () => {
+		let now = 1_000;
+		const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+		const spawn = vi.fn<PluginHeadlessRunnerDeps['spawn']>(async () => ({
+			success: true,
+			response: 'done',
+		}));
+		const issueRunToken = vi.fn(() => 'fixture-token');
+		const proof = vi
+			.spyOn(runIdentity, 'createPluginRunProofFile')
+			.mockReturnValue('/fixture/proof');
+		const removeProof = vi
+			.spyOn(runIdentity, 'removePluginRunProofFile')
+			.mockImplementation(() => {});
+		try {
+			const run = createPluginHeadlessAgentRunner({
+				getAgent: () => agent,
+				detectAgent: async () => ({ available: true }),
+				hasPluginTools: () => true,
+				spawn,
+				prepareSystemPrompt: async () => {
+					now += HEADLESS_RUN_TIMEOUT_MS + 1;
+					return undefined;
+				},
+				issueRunToken,
+				revokeRunToken: vi.fn(),
+				cliScriptPath: () => '/cli.js',
+				audit: vi.fn(),
+			});
+			await expect(run(agent.id, 'hello')).resolves.toMatchObject({
+				success: false,
+				error: 'Agent run stopped: absolute runtime ceiling exceeded',
+			});
+			expect(spawn).not.toHaveBeenCalled();
+			expect(issueRunToken).not.toHaveBeenCalled();
+			expect(proof).not.toHaveBeenCalled();
+		} finally {
+			clock.mockRestore();
+			proof.mockRestore();
+			removeProof.mockRestore();
+		}
+	});
+	it('serializes CLI and legacy plugin resumes behind a Relay provider writer', async () => {
+		const spawn = vi.fn(async () => ({
+			success: true,
+			response: 'done',
+			agentSessionId: 'relay-provider',
+		}));
+		const run = createPluginHeadlessAgentRunner({
+			getAgent: () => agent,
+			detectAgent: async () => ({ available: true, path: '/usr/bin/codex' }),
+			hasPluginTools: () => false,
+			spawn,
+			prepareSystemPrompt: async () => undefined,
+			issueRunToken: vi.fn(),
+			revokeRunToken: vi.fn(),
+			cliScriptPath: () => '/cli.js',
+			audit: vi.fn(),
+		});
+		const release = await acquireProviderSessionWriter(
+			'codex',
+			'relay-tab-process',
+			'relay-provider'
+		);
+		const cli = run('agent-a', 'cli followup', 'relay-provider');
+		const legacy = run('agent-a', 'legacy followup', 'relay-provider');
+		await new Promise(setImmediate);
+		expect(spawn).not.toHaveBeenCalled();
+		release();
+		await Promise.all([cli, legacy]);
+		expect(spawn).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(['before', 'during'] as const)(
+		'returns a no-start cancellation when stopped %s the resumed writer wait',
+		async (when) => {
+			const controller = new AbortController();
+			const spawn = vi.fn(async () => ({ success: true, response: 'done' }));
+			const detectAgent = vi.fn(async () => ({ available: true }));
+			const run = createPluginHeadlessAgentRunner({
+				getAgent: () => agent,
+				detectAgent,
+				hasPluginTools: () => false,
+				spawn,
+				prepareSystemPrompt: async () => undefined,
+				issueRunToken: vi.fn(),
+				revokeRunToken: vi.fn(),
+				cliScriptPath: () => '/cli.js',
+				audit: vi.fn(),
+			});
+			const release = await acquireProviderSessionWriter(
+				'codex',
+				'desktop-writer',
+				'cancelled-provider'
+			);
+			try {
+				if (when === 'before') controller.abort();
+				const pending = run(agent.id, 'cancel me', 'cancelled-provider', controller.signal);
+				const cancelled = expect(pending).resolves.toEqual({
+					success: false,
+					executionStarted: false,
+					response: null,
+					sessionId: null,
+					error: 'Agent run cancelled',
+				});
+				if (when === 'during') {
+					await new Promise(setImmediate);
+					controller.abort();
+				}
+				await cancelled;
+				expect(detectAgent).not.toHaveBeenCalled();
+				expect(spawn).not.toHaveBeenCalled();
+				release();
+				await expect(run(agent.id, 'followup', 'cancelled-provider')).resolves.toMatchObject({
+					success: true,
+				});
+				expect(spawn).toHaveBeenCalledOnce();
+			} finally {
+				release();
+			}
+		}
+	);
+
+	it.each(['delay', 'expire', 'cancel'] as const)(
+		'counts original-audio staging against the absolute deadline on %s',
+		async (cause) => {
+			vi.useFakeTimers();
+			const controller = new AbortController();
+			const spawn = vi.fn<PluginHeadlessRunnerDeps['spawn']>(async () => ({
+				success: true,
+				response: 'done',
+			}));
+			const revokeRunToken = vi.fn();
+			const proof = vi
+				.spyOn(runIdentity, 'createPluginRunProofFile')
+				.mockReturnValue('/fixture/proof');
+			const removeProof = vi
+				.spyOn(runIdentity, 'removePluginRunProofFile')
+				.mockImplementation(() => {});
+			const run = createPluginHeadlessAgentRunner({
+				getAgent: () => agent,
+				detectAgent: async () => ({ available: true }),
+				hasPluginTools: () => true,
+				spawn,
+				prepareSystemPrompt: async () => undefined,
+				issueRunToken: () => 'staging-proof',
+				revokeRunToken,
+				cliScriptPath: () => '/cli.js',
+				audit: vi.fn(),
+			});
+			try {
+				const result = await run(
+					agent.id,
+					'read original',
+					undefined,
+					controller.signal,
+					'relay',
+					undefined,
+					undefined,
+					false,
+					undefined,
+					{
+						originalAttachment: {
+							signal: controller.signal,
+							check: () => {},
+							waitFor: async <T>(value: Promise<T>) => value,
+							prepare: async () => {
+								vi.advanceTimersByTime(cause === 'expire' ? HEADLESS_RUN_TIMEOUT_MS + 1 : 90_000);
+								if (cause === 'cancel') controller.abort();
+								return {
+									path: '/fixture/original.ogg',
+									receipt: { filename: 'original.ogg', bytes: 5, sha256: 'a'.repeat(64) },
+								};
+							},
+							handoff: () => {},
+						},
+					}
+				);
+				if (cause === 'delay') {
+					expect(result.success).toBe(true);
+					expect(spawn.mock.calls[0][4]).toMatchObject({
+						timeoutMs: HEADLESS_RUN_TIMEOUT_MS - 90_000,
+						requireProcessExit: true,
+					});
+				} else {
+					expect(result).toMatchObject({
+						success: false,
+						executionStarted: false,
+						error:
+							cause === 'cancel'
+								? 'Agent run cancelled'
+								: 'Agent run stopped: absolute runtime ceiling exceeded',
+					});
+					expect(spawn).not.toHaveBeenCalled();
+				}
+				expect(revokeRunToken).toHaveBeenCalledWith('staging-proof');
+				expect(removeProof).toHaveBeenCalledWith('/fixture/proof');
+				expect(vi.getTimerCount()).toBe(0);
+			} finally {
+				proof.mockRestore();
+				removeProof.mockRestore();
+				vi.useRealTimers();
+			}
+		}
+	);
 	it.each([true, false])(
 		'validates the selected agent binary before dispatch (valid: %s)',
 		async (valid) => {
@@ -57,7 +275,11 @@ describe('plugin headless agent runner', () => {
 						expect.objectContaining({ agentCommand: '/resolved/codex' })
 					);
 				} else {
-					expect(result).toMatchObject({ success: false, error: 'Agent CLI unavailable: codex' });
+					expect(result).toMatchObject({
+						success: false,
+						executionStarted: false,
+						error: 'Agent CLI unavailable: codex',
+					});
 					expect(spawn).not.toHaveBeenCalled();
 					expect(issueRunToken).not.toHaveBeenCalled();
 				}
@@ -377,7 +599,7 @@ describe('plugin headless agent runner', () => {
 		expect(fs.existsSync(secondProofFile)).toBe(false);
 	});
 
-	it('keeps authenticated tool delivery available through the full 60-minute run', async () => {
+	it('keeps authenticated tool delivery available through the full six-hour run', async () => {
 		vi.useFakeTimers();
 		const identity = new runIdentity.PluginToolRunIdentity();
 		const issueRunToken = vi.fn((id: string, ttl: number, toolId?: string) =>
@@ -389,17 +611,20 @@ describe('plugin headless agent runner', () => {
 			detectAgent: async () => ({ available: true }),
 			hasPluginTools: () => true,
 			spawn: async (_type, _cwd, _prompt, _session, options) => {
-				expect(options!.timeoutMs).toBe(60 * 60_000);
+				expect(options!.timeoutMs).toBe(358 * 60_000);
 				proofFile = options!.pluginRunProofFile!;
 				// Cross the old process/CLI deadlines and approach the new deadline.
-				vi.advanceTimersByTime(60 * 60_000 - 1);
+				vi.advanceTimersByTime(358 * 60_000 - 1);
 				expect(fs.existsSync(proofFile)).toBe(true);
 				const token = fs.readFileSync(proofFile, 'utf8');
 				expect(identity.resolve(token)).toEqual({ callerAgentId: 'agent-a' });
 				identity.recordReceipt(token, 'sh.maestro.relay/send', { messageIds: ['123'] });
 				return { success: true, response: 'delivered' };
 			},
-			prepareSystemPrompt: async () => undefined,
+			prepareSystemPrompt: async () => {
+				vi.advanceTimersByTime(120_000);
+				return undefined;
+			},
 			issueRunToken,
 			getRunReceipts: (token) => identity.getReceipts(token),
 			hasRunReceiptOverflow: (token) => identity.hasReceiptOverflowed(token),
@@ -422,7 +647,12 @@ describe('plugin headless agent runner', () => {
 				success: true,
 				toolReceipts: [{ agentId: 'agent-a', messageIds: ['123'] }],
 			});
-			expect(issueRunToken).toHaveBeenCalledWith('agent-a', 61 * 60_000, 'sh.maestro.relay/send');
+			expect(issueRunToken).toHaveBeenCalledWith(
+				'agent-a',
+				359 * 60_000,
+				'sh.maestro.relay/send',
+				true
+			);
 			expect(identity.resolve(issueRunToken.mock.results[0].value)).toEqual({
 				callerAgentId: null,
 			});
@@ -455,7 +685,8 @@ describe('plugin headless agent runner', () => {
 			usageStats: undefined,
 			error,
 		});
-		expect(spawn.mock.calls[0][4].timeoutMs).toBe(60 * 60_000);
+		expect(spawn.mock.calls[0][4].timeoutMs).toBeLessThanOrEqual(6 * 60 * 60_000);
+		expect(spawn.mock.calls[0][4].timeoutMs).toBeGreaterThan(359 * 60_000);
 		expect(revokeRunToken).toHaveBeenCalledWith('proof');
 	});
 
@@ -587,6 +818,7 @@ describe('plugin headless agent runner', () => {
 				undefined,
 				undefined,
 				false,
+				undefined,
 				{
 					consultChain,
 				}
@@ -608,9 +840,18 @@ describe('plugin headless agent runner', () => {
 			const { run, prepareSystemPrompt } = harness();
 			const consultChain = { chainId: 'chain-a', depth: 2 };
 
-			await run('agent-a', 'q', undefined, undefined, 'user', undefined, undefined, false, {
-				consultChain,
-			});
+			await run(
+				'agent-a',
+				'q',
+				undefined,
+				undefined,
+				'user',
+				undefined,
+				undefined,
+				false,
+				undefined,
+				{ consultChain }
+			);
 			expect(prepareSystemPrompt).toHaveBeenLastCalledWith(agent, consultChain);
 
 			await run('agent-a', 'q', undefined, undefined, 'user');
@@ -663,6 +904,24 @@ describe('plugin headless agent runner', () => {
 			return { run, spawn, resolveAutoTurn, noteAutoSessionLaunch };
 		}
 		const spawnOptions = (spawn: ReturnType<typeof vi.fn>) => spawn.mock.calls[0][4];
+
+		it('reports the model the provider served, not the one asked for', async () => {
+			const spawn = vi.fn(async () => ({
+				success: true,
+				response: 'done',
+				agentSessionId: 'sess-new',
+				servedModel: 'claude-haiku-4-5',
+			}));
+			const { run } = harness({ model: 'haiku' }, { spawn: spawn as never });
+
+			const reply = await run('agent-a', 'rename the helper');
+
+			expect(reply.auto).toMatchObject({
+				label: 'claude-haiku-4-5',
+				servedModel: 'claude-haiku-4-5',
+			});
+			expect(reply.auto?.detail).toContain('The provider ran it on claude-haiku-4-5.');
+		});
 
 		it('asks for the turn to be routed and launches on the model and effort it resolves to', async () => {
 			const { run, spawn, resolveAutoTurn } = harness({ model: 'haiku', effort: 'low' });
@@ -806,7 +1065,7 @@ describe('plugin headless agent runner', () => {
 
 			expect(reply.auto).toEqual(autoTurnReport({ model: 'haiku', stamp }));
 			expect(reply.auto).toEqual({
-				label: 'Auto → low · haiku',
+				label: 'haiku',
 				detail: expect.stringContaining('Embedding router chose tier low, effort low.'),
 			});
 		});
@@ -823,13 +1082,13 @@ describe('plugin headless agent runner', () => {
 			expect(reply.success).toBe(true);
 			expect(spawn).toHaveBeenCalledOnce();
 			expect(reply.auto).toEqual({
-				label: 'Auto (router off)',
+				label: 'Auto',
 				detail: expect.stringContaining('The model-routing task is off.'),
 			});
 		});
 
 		// `turn.model` is this one turn's model (`maestro-cli send --model`), in
-		// place of the agent's own. The ninth argument, after `requirePluginTools`.
+		// place of the agent's own, after the tool requirement and writer lease flags.
 		describe('with a model for this one turn', () => {
 			const named = { ...autoAgent, customModel: 'opus' };
 			const send = (run: ReturnType<typeof harness>['run'], turn?: { model?: string }) =>
@@ -842,6 +1101,7 @@ describe('plugin headless agent runner', () => {
 					undefined,
 					undefined,
 					false,
+					undefined,
 					turn
 				);
 
@@ -889,11 +1149,11 @@ describe('plugin headless agent runner', () => {
 					'sess-new',
 					expect.objectContaining({ model: 'haiku' })
 				);
+				// No served model reported: the label is the model the turn asked for.
 				expect(reply.auto).toEqual({
-					label: expect.stringMatching(/^Auto/),
+					label: 'haiku',
 					detail: expect.stringMatching(/^Auto/),
 				});
-				expect(reply.auto?.label).toContain('haiku');
 			});
 
 			it.each([[undefined], [{}]])(
@@ -1149,7 +1409,8 @@ it.each(['success', 'error', 'throw', 'cancel-before-spawn'] as const)(
 					success: false,
 					response: null,
 					sessionId: null,
-					error: 'Agent run timed out or was cancelled',
+					error: 'Agent run cancelled',
+					executionStarted: false,
 				});
 				expect(spawn).not.toHaveBeenCalled();
 			} else {
@@ -1163,12 +1424,17 @@ it.each(['success', 'error', 'throw', 'cancel-before-spawn'] as const)(
 			}
 			// Reporting is still pending: it must not hold the turn or its authority open.
 			expect(isAgentBusy(agent, undefined)).toBe(false);
-			expect(identity.resolve(issueRunToken.mock.results[0].value)).toEqual({
-				callerAgentId: null,
-			});
-			expect(removeProof).toHaveBeenCalledOnce();
-			proofFile = removeProof.mock.calls[0][0];
-			expect(fs.existsSync(proofFile)).toBe(false);
+			if (outcome === 'cancel-before-spawn') {
+				expect(issueRunToken).not.toHaveBeenCalled();
+				expect(removeProof).not.toHaveBeenCalled();
+			} else {
+				expect(identity.resolve(issueRunToken.mock.results[0].value)).toEqual({
+					callerAgentId: null,
+				});
+				expect(removeProof).toHaveBeenCalledOnce();
+				proofFile = removeProof.mock.calls[0][0];
+				expect(fs.existsSync(proofFile)).toBe(false);
+			}
 			expect(recordRelayOrigin).toHaveBeenCalledExactlyOnceWith(agent, 'conversation');
 			expect(reporter).toHaveBeenCalledExactlyOnceWith(provenanceError, {
 				operation: 'plugin-headless.recordRelayOrigin',
@@ -1182,3 +1448,448 @@ it.each(['success', 'error', 'throw', 'cancel-before-spawn'] as const)(
 		}
 	}
 );
+
+it.each([
+	['custom binary', 'cancel'],
+	['custom binary', 'deadline'],
+	['detection', 'cancel'],
+	['detection', 'deadline'],
+	['prompt', 'cancel'],
+	['prompt', 'deadline'],
+] as const)('bounds stalled %s preparation by %s without late authority', async (stage, stop) => {
+	vi.useFakeTimers();
+	const controller = new AbortController();
+	let finish!: () => void;
+	const stalled = new Promise<void>((resolve) => {
+		finish = resolve;
+	});
+	const customProbe =
+		stage === 'custom binary'
+			? vi.spyOn(pathProber, 'checkCustomPath').mockImplementationOnce(async () => {
+					await stalled;
+					return { exists: true, path: '/resolved/codex' };
+				})
+			: undefined;
+	const spawn = vi.fn();
+	const issueRunToken = vi.fn();
+	const prepareSystemPrompt = vi.fn(async () => {
+		if (stage === 'prompt') await stalled;
+		return undefined;
+	});
+	const run = createPluginHeadlessAgentRunner({
+		getAgent: () => (stage === 'custom binary' ? { ...agent, customPath: '~/codex' } : agent),
+		detectAgent: async () => {
+			if (stage === 'detection') await stalled;
+			return { available: true };
+		},
+		hasPluginTools: () => true,
+		spawn,
+		prepareSystemPrompt,
+		issueRunToken,
+		revokeRunToken: vi.fn(),
+		cliScriptPath: () => '/cli.js',
+		audit: vi.fn(),
+	});
+	try {
+		const pending = run(agent.id, 'hello', undefined, controller.signal);
+		await vi.advanceTimersByTimeAsync(0);
+		if (stop === 'cancel') controller.abort();
+		else await vi.advanceTimersByTimeAsync(6 * 60 * 60_000);
+		const result = await Promise.race([
+			pending,
+			Promise.resolve().then(() => Promise.resolve('still waiting')),
+		]);
+		expect(result).toMatchObject({
+			success: false,
+			executionStarted: false,
+			error:
+				stop === 'cancel'
+					? 'Agent run cancelled'
+					: 'Agent run stopped: absolute runtime ceiling exceeded',
+		});
+		finish();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(spawn).not.toHaveBeenCalled();
+		expect(issueRunToken).not.toHaveBeenCalled();
+		if (stage !== 'prompt') expect(prepareSystemPrompt).not.toHaveBeenCalled();
+		expect(vi.getTimerCount()).toBe(0);
+	} finally {
+		finish();
+		customProbe?.mockRestore();
+		vi.useRealTimers();
+	}
+});
+
+it.each(['user', 'auto', 'relay'] as const)(
+	'stamps %s provenance before exposing a headless proof',
+	async (origin) => {
+		const identity = new runIdentity.PluginToolRunIdentity();
+		const modes: boolean[] = [];
+		const run = createPluginHeadlessAgentRunner({
+			getAgent: () => agent,
+			detectAgent: async () => ({ available: true }),
+			hasPluginTools: () => true,
+			spawn: async () => ({ success: true, response: 'synthetic' }),
+			prepareSystemPrompt: async () => undefined,
+			issueRunToken: (id, ttl, receiptToolId, unattended) => {
+				const token = identity.issue(id, ttl, receiptToolId, unattended);
+				modes.push(identity.resolveVerified(token).unattended === true);
+				return token;
+			},
+			revokeRunToken: (token) => identity.revoke(token),
+			cliScriptPath: () => '/synthetic/cli.js',
+			audit: () => {},
+		});
+		try {
+			expect(
+				(await run('agent-a', 'synthetic request', undefined, undefined, origin)).success
+			).toBe(true);
+			expect(modes).toEqual([origin !== 'user']);
+		} finally {
+			identity.stop();
+		}
+	}
+);
+
+// A Grok required run is proven only by what the host observed of
+// its bridge (toolEvidence 'observed'). The provider's word, an advertisement
+// alone or a denied call can never make it succeed, and every proof it minted
+// is revoked and its owned file removed whatever the outcome.
+describe('Grok required plugin-tool runs', () => {
+	const TOOL = 'sh.maestro.relay/send';
+	const grokAgent = { ...agent, toolType: 'grok' } as SessionInfo;
+	type Bridge = (identity: runIdentity.PluginToolRunIdentity, token: string) => void;
+
+	/** Lift the production entry to a verified one for the duration of `fn`. */
+	async function withVerifiedGrok<T>(fn: () => Promise<T>): Promise<T> {
+		const original = MCP_CONFIG_BY_AGENT.grok;
+		MCP_CONFIG_BY_AGENT.grok = { ...original, verified: true, qualifiedVersions: ['0.1.200'] };
+		try {
+			return await fn();
+		} finally {
+			MCP_CONFIG_BY_AGENT.grok = original;
+		}
+	}
+
+	function grokRunner(
+		bridge: Bridge,
+		over: Partial<PluginHeadlessRunnerDeps> = {},
+		providerResult: { success: boolean; response?: string; error?: string } = {
+			success: true,
+			response: 'Delivered: {"messageIds":["777"]}',
+		}
+	) {
+		const identity = new runIdentity.PluginToolRunIdentity();
+		const seen = { proofFiles: [] as string[], tokens: [] as string[] };
+		const spawn = vi.fn(
+			async (
+				_type: SessionInfo['toolType'],
+				_cwd: string,
+				_prompt: string,
+				_session?: string,
+				options?: SpawnAgentOptions
+			) => {
+				const file = options!.pluginRunProofFile!;
+				const token = fs.readFileSync(file, 'utf8');
+				seen.proofFiles.push(file);
+				seen.tokens.push(token);
+				bridge(identity, token);
+				return providerResult;
+			}
+		);
+		const issueRunToken = vi.fn((id: string, ttl: number, toolId?: string) =>
+			identity.issue(id, ttl, toolId)
+		);
+		const deps: PluginHeadlessRunnerDeps = {
+			getAgent: () => grokAgent,
+			detectAgent: async () => ({ available: true, path: '/usr/local/bin/grok' }),
+			hasPluginTools: () => true,
+			spawn,
+			prepareSystemPrompt: async () => undefined,
+			issueRunToken,
+			getRunReceipts: (token) => identity.getReceipts(token),
+			hasRunReceiptOverflow: (token) => identity.hasReceiptOverflowed(token),
+			getRunEvidence: (token) => identity.getEvidence(token),
+			revokeRunToken: (token) => identity.revoke(token),
+			cliScriptPath: () => '/cli.js',
+			audit: vi.fn(),
+			...over,
+		};
+		return { run: createPluginHeadlessAgentRunner(deps), identity, spawn, issueRunToken, seen };
+	}
+
+	const sendWithReceipt = (run: ReturnType<typeof grokRunner>['run'], signal?: AbortSignal) =>
+		run('agent-a', 'send it', undefined, signal, 'user', undefined, TOOL);
+	const sendRequiringTools = (run: ReturnType<typeof grokRunner>['run']) =>
+		run('agent-a', 'use tools', undefined, undefined, 'user', undefined, undefined, true);
+
+	/** Every proof the run minted is revoked and its owned directory is gone. */
+	function expectNoLeftovers(h: ReturnType<typeof grokRunner>) {
+		for (const file of h.seen.proofFiles) {
+			expect(fs.existsSync(file)).toBe(false);
+			expect(fs.existsSync(path.dirname(file))).toBe(false);
+		}
+		for (const token of h.seen.tokens) {
+			expect(h.identity.resolve(token)).toEqual({ callerAgentId: null });
+		}
+	}
+
+	it('refuses a required run before spawn with the production (unverified) entry, whatever the provider would say', async () => {
+		const h = grokRunner(() => {});
+		for (const result of [await sendWithReceipt(h.run), await sendRequiringTools(h.run)]) {
+			expect(result).toMatchObject({ success: false, response: null });
+		}
+		expect(h.spawn).not.toHaveBeenCalled();
+		expect(h.issueRunToken).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['no host evidence reader', { getRunEvidence: undefined }],
+		['no plugin tool endpoint', { hasPluginTools: () => false }],
+		['no receipt reader', { getRunReceipts: undefined }],
+		[
+			'a remote target',
+			{
+				getAgent: () =>
+					({
+						...grokAgent,
+						sessionSshRemoteConfig: { enabled: true, remoteId: 'remote' },
+					}) as SessionInfo,
+			},
+		],
+	])('refuses before spawn and mints nothing with %s', async (_label, over) => {
+		await withVerifiedGrok(async () => {
+			const h = grokRunner(() => {}, over as Partial<PluginHeadlessRunnerDeps>);
+			expect(await sendWithReceipt(h.run)).toEqual({
+				success: false,
+				response: null,
+				sessionId: null,
+				executionStarted: false,
+				error: 'Authenticated plugin tool receipt unavailable',
+			});
+			expect(h.spawn).not.toHaveBeenCalled();
+			expect(h.issueRunToken).not.toHaveBeenCalled();
+		});
+	});
+
+	it('fails a run whose bridge never listed tools, though the provider reports success', async () => {
+		await withVerifiedGrok(async () => {
+			const h = grokRunner(() => {});
+			const result = await sendRequiringTools(h.run);
+			expect(result).toMatchObject({
+				success: false,
+				response: null,
+				error: 'The provider never listed Maestro plugin tools from its MCP bridge during this run',
+			});
+			expectNoLeftovers(h);
+		});
+	});
+
+	it('fails a listed but denied required tool as receipt-missing, with no receipts', async () => {
+		await withVerifiedGrok(async () => {
+			const h = grokRunner((identity, token) => {
+				identity.recordAdvertisement(token, [TOOL]);
+				identity.recordReceipt(token, TOOL, { error: 'denied by policy', messageIds: ['777'] });
+			});
+			expect(await sendWithReceipt(h.run)).toMatchObject({
+				success: false,
+				response: null,
+				toolReceipts: [],
+				error: 'Required plugin tool returned no delivery receipt',
+			});
+			expectNoLeftovers(h);
+		});
+	});
+
+	it('fails an executed tool the bridge never listed to this run', async () => {
+		await withVerifiedGrok(async () => {
+			const h = grokRunner((identity, token) => {
+				identity.recordAdvertisement(token, ['other/tool']);
+				identity.recordReceipt(token, TOOL, { messageIds: ['777'] });
+			});
+			const result = await sendWithReceipt(h.run);
+			expect(result).toMatchObject({ success: false, response: null });
+			expect(result.error).toBe(
+				`The provider never listed the required plugin tool "${TOOL}" during this run`
+			);
+			expectNoLeftovers(h);
+		});
+	});
+
+	it('keeps the provider error beside the evidence failure, and never echoes the proof', async () => {
+		await withVerifiedGrok(async () => {
+			const h = grokRunner(() => {}, {}, { success: false, error: 'stream closed' });
+			const result = await sendWithReceipt(h.run);
+			expect(result.error).toBe(
+				'The provider never listed Maestro plugin tools from its MCP bridge during this run; provider error: stream closed'
+			);
+			expect(JSON.stringify(result)).not.toContain(h.seen.tokens[0]);
+			expectNoLeftovers(h);
+		});
+	});
+
+	it('succeeds only on a host listing plus a host receipt, then revokes and removes the proof', async () => {
+		await withVerifiedGrok(async () => {
+			const h = grokRunner((identity, token) => {
+				identity.recordAdvertisement(token, [TOOL]);
+				identity.recordReceipt(token, TOOL, { messageIds: ['777'] });
+			});
+			const result = await sendWithReceipt(h.run);
+			expect(result).toMatchObject({
+				success: true,
+				response: 'Delivered: {"messageIds":["777"]}',
+				toolReceipts: [
+					expect.objectContaining({ agentId: 'agent-a', toolId: TOOL, messageIds: ['777'] }),
+				],
+			});
+			expect(JSON.stringify(result)).not.toContain(h.seen.tokens[0]);
+			expectNoLeftovers(h);
+		});
+	});
+
+	it('a cancelled run fails even with full evidence and leaves no proof behind', async () => {
+		await withVerifiedGrok(async () => {
+			const controller = new AbortController();
+			const h = grokRunner((identity, token) => {
+				identity.recordAdvertisement(token, [TOOL]);
+				identity.recordReceipt(token, TOOL, { messageIds: ['777'] });
+				controller.abort();
+			});
+			expect(await sendWithReceipt(h.run, controller.signal)).toMatchObject({
+				success: false,
+				response: null,
+			});
+			expect(h.spawn).toHaveBeenCalledOnce();
+			expectNoLeftovers(h);
+		});
+	});
+
+	it('removes the proof and revokes it when the provider spawn throws', async () => {
+		await withVerifiedGrok(async () => {
+			const h = grokRunner(() => {
+				throw new Error('spawn failed');
+			});
+			await expect(sendWithReceipt(h.run)).rejects.toThrow('spawn failed');
+			expect(h.seen.proofFiles).toHaveLength(1);
+			expectNoLeftovers(h);
+		});
+	});
+
+	// A synthetic native bridge applies its fixture effect (listing
+	// and executing the tool) only when its classified state is usable and the
+	// spawn environment's trust is stated. The provider always claims delivery.
+	describe('synthetic native MCP states', () => {
+		const ready: GrokMcpServerObservation = {
+			name: MCP_SERVER_NAME,
+			enabled: true,
+			auth: 'none',
+			handshake: 'ok',
+			advertised: true,
+		};
+		function nativeBridge(observation: GrokMcpServerObservation, env: Record<string, string> = {}) {
+			const effects: string[] = [];
+			const bridge: Bridge = (identity, token) => {
+				const outcome = classifyGrokMcpServer(observation);
+				expect(outcome.interactiveLogin).toBe(false);
+				if (!outcome.usable || grokNativeTrustProblem(readGrokNativeTrust(env))) return;
+				effects.push(TOOL);
+				identity.recordAdvertisement(token, [TOOL]);
+				identity.recordReceipt(token, TOOL, { messageIds: ['777'] });
+			};
+			return { bridge, effects };
+		}
+
+		it.each([
+			['a user-disabled bridge', { enabled: false }, {}],
+			['OAuth required', { auth: 'oauth' }, {}],
+			['OAuth pending', { auth: 'oauth', authState: 'pending' }, {}],
+			['OAuth denied', { auth: 'oauth', authState: 'denied' }, {}],
+			['OAuth expired', { auth: 'oauth', authState: 'expired' }, {}],
+			['an undrivable auth channel', { auth: 'device-code' }, {}],
+			['a handshake timeout', { handshake: 'timeout' }, {}],
+			['an ungated folder trust', {}, { GROK_FOLDER_TRUST: '0' }],
+			['an invalid scanner setting', {}, { GROK_CLAUDE_HOOKS_ENABLED: 'later' }],
+		] as const)(
+			'fails with %s: no fixture effect, no receipt, one spawn and no fallback',
+			async (_label, over, env) => {
+				await withVerifiedGrok(async () => {
+					const native = nativeBridge({ ...ready, ...over }, env);
+					const h = grokRunner(native.bridge);
+					const result = await sendWithReceipt(h.run);
+					expect(result).toMatchObject({ success: false, response: null });
+					expect(result.toolReceipts ?? []).toEqual([]);
+					expect(native.effects).toEqual([]);
+					// One Grok spawn: no retry, no other provider, no unrestricted relaunch.
+					expect(h.spawn).toHaveBeenCalledOnce();
+					expect(h.spawn.mock.calls[0][0]).toBe('grok');
+					expect(h.issueRunToken).toHaveBeenCalledOnce();
+					expectNoLeftovers(h);
+				});
+			}
+		);
+
+		it('keeps the handshake failure beside the evidence failure when the provider reports it', async () => {
+			await withVerifiedGrok(async () => {
+				const native = nativeBridge({ ...ready, handshake: 'timeout' });
+				const h = grokRunner(
+					native.bridge,
+					{},
+					{
+						success: false,
+						error: 'MCP server maestro handshake timed out',
+					}
+				);
+				const result = await sendRequiringTools(h.run);
+				expect(result.error).toBe(
+					'The provider never listed Maestro plugin tools from its MCP bridge during this run; provider error: MCP server maestro handshake timed out'
+				);
+				expect(h.spawn).toHaveBeenCalledOnce();
+				expectNoLeftovers(h);
+			});
+		});
+
+		it('cannot pass on an advertisement whose receipt is absent, however the provider words it', async () => {
+			await withVerifiedGrok(async () => {
+				const h = grokRunner(
+					(identity, token) => identity.recordAdvertisement(token, [TOOL]),
+					{},
+					{
+						success: true,
+						response: 'Executed sh.maestro.relay/send: {"messageIds":["777"]}',
+					}
+				);
+				expect(await sendWithReceipt(h.run)).toMatchObject({
+					success: false,
+					response: null,
+					toolReceipts: [],
+				});
+				expectNoLeftovers(h);
+			});
+		});
+
+		it('succeeds on a ready bridge with stated trust, and a stop mid-run still cleans up', async () => {
+			await withVerifiedGrok(async () => {
+				const native = nativeBridge(ready, {
+					GROK_FOLDER_TRUST: '1',
+					GROK_CODEX_MCPS_ENABLED: '0',
+				});
+				const h = grokRunner(native.bridge);
+				expect(await sendWithReceipt(h.run)).toMatchObject({ success: true });
+				expect(native.effects).toEqual([TOOL]);
+				expectNoLeftovers(h);
+
+				const controller = new AbortController();
+				const stopped = grokRunner((identity, token) => {
+					native.bridge(identity, token);
+					controller.abort();
+				});
+				expect(await sendWithReceipt(stopped.run, controller.signal)).toMatchObject({
+					success: false,
+					response: null,
+				});
+				expect(stopped.spawn).toHaveBeenCalledOnce();
+				expectNoLeftovers(stopped);
+			});
+		});
+	});
+});

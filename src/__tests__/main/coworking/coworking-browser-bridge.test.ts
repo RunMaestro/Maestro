@@ -14,10 +14,6 @@ vi.mock('electron', () => ({
 	app: { getPath: () => '/tmp/coworking-test-userdata' },
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../main/coworking/coworking-tools', () => ({
 	listTerminals: vi.fn(),
 	readTerminal: vi.fn(),
@@ -226,6 +222,20 @@ describe('coworking-bridge browser dispatch', () => {
 			id: 2,
 			method: 'browserInteract',
 			params: { id: 'browser:1', op: { kind: 'read', format: 'text' } },
+		});
+		expect(resp.error?.code).toBe(-32602);
+		expect(tools.browserInteract).not.toHaveBeenCalled();
+	});
+
+	it('browserInteract rejects the host-only pick op (agents cannot write the composer)', async () => {
+		const conn = newConn();
+		__testing.connections.set(conn, { sessionId: null });
+		await helloAs(conn, 'sess-A');
+		coworkingRegistry.syncSessionBrowsers('sess-A', [], true);
+		const resp = await __testing.dispatch(conn, {
+			id: 2,
+			method: 'browserInteract',
+			params: { id: 'browser:1', op: { kind: 'pick', selector: 'h1', note: 'hi' } },
 		});
 		expect(resp.error?.code).toBe(-32602);
 		expect(tools.browserInteract).not.toHaveBeenCalled();

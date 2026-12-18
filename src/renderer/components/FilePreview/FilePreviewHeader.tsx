@@ -18,23 +18,25 @@ import {
 	WrapText,
 	Trash2,
 	MoreHorizontal,
+	X,
 } from 'lucide-react';
 import type { FilePreviewToolbarVisibility } from '../../stores/settingsStore';
 import { Spinner } from '../ui/Spinner';
 import { HoverTooltip } from '../ui/HoverTooltip';
 import { captureException } from '../../utils/sentry';
-import { isWebDesktop } from '../../utils/runtimeContext';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { getRevealLabel } from '../../utils/platformUtils';
-import { formatFileSize, formatDateTime, countLines } from './filePreviewUtils';
-import { formatNumber } from '../../../shared/formatters';
+import { hostShellAvailable, openFileForUserLabel } from '../../services/hostShell';
+import { formatDateTime, countLines } from './filePreviewUtils';
+import { formatNumber, formatSize } from '../../../shared/formatters';
 import type { PreviewTier } from './filePreviewUtils';
 import { formatTokenCount } from '../../utils/tokenCounter';
 import { PreviewTierChip } from './PreviewTierChip';
 import { FilePreviewActionsSheet } from './FilePreviewActionsSheet';
 import type { FilePreviewHeaderAction, FilePreviewHeaderStat } from './FilePreviewActionsSheet';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { openFileInDefaultApp, revealInFileManager } from '../../services/fileActions';
 
 interface FilePreviewHeaderProps {
 	file: { name: string; content: string; path: string };
@@ -100,6 +102,106 @@ interface FilePreviewHeaderProps {
 	/** Open the delete confirmation for this file. Omitted when the preview is
 	 *  not backed by a deletable on-disk file. */
 	onDelete?: () => void;
+	/** Bring back the path + stats rows after scrolling hid them. Fired by a
+	 *  click on the header row (outside its buttons) while they are hidden. */
+	onRevealDetails?: () => void;
+	/** Close the file preview and return to the chat transcript. */
+	onClose?: () => void;
+}
+
+interface HistoryNavButtonProps {
+	direction: 'back' | 'forward';
+	enabled: boolean;
+	history?: { name: string; path: string }[];
+	currentHistoryIndex?: number;
+	onNavigate?: () => void;
+	onNavigateToIndex?: (index: number) => void;
+	theme: any;
+}
+
+function HistoryNavButton({
+	direction,
+	enabled,
+	history,
+	currentHistoryIndex,
+	onNavigate,
+	onNavigateToIndex,
+	theme,
+}: HistoryNavButtonProps) {
+	const [showPopup, setShowPopup] = useState(false);
+	const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	useEffect(
+		() => () => {
+			if (timeoutRef.current) clearTimeout(timeoutRef.current);
+		},
+		[]
+	);
+
+	const isBack = direction === 'back';
+	const Icon = isBack ? ChevronLeft : ChevronRight;
+	const entries =
+		showPopup && history && history.length > 0
+			? isBack
+				? history.slice().reverse()
+				: history
+			: [];
+
+	return (
+		<div
+			className="relative"
+			onMouseEnter={() => {
+				if (timeoutRef.current) {
+					clearTimeout(timeoutRef.current);
+					timeoutRef.current = null;
+				}
+				if (enabled) setShowPopup(true);
+			}}
+			onMouseLeave={() => {
+				timeoutRef.current = setTimeout(() => setShowPopup(false), 150);
+			}}
+		>
+			<button
+				onClick={onNavigate}
+				disabled={!enabled}
+				className="p-1 rounded hover:bg-white/10 transition-colors disabled:opacity-30 disabled:cursor-default"
+				style={{ color: enabled ? theme.colors.textMain : theme.colors.textDim }}
+				title={
+					isBack
+						? `Go back (${formatShortcutKeys(['Meta', 'ArrowLeft'])})`
+						: `Go forward (${formatShortcutKeys(['Meta', 'ArrowRight'])})`
+				}
+			>
+				<Icon className="w-4 h-4" />
+			</button>
+			{showPopup && entries.length > 0 && (
+				<div
+					className="absolute right-0 top-full py-1 rounded z-50 min-w-[200px] max-w-[300px] max-h-[300px] overflow-y-auto"
+					style={{ ...elevatedSurfaceStyle(theme) }}
+				>
+					{entries.map((item, idx) => {
+						const actualIndex = isBack
+							? entries.length - 1 - idx
+							: (currentHistoryIndex ?? 0) + 1 + idx;
+						return (
+							<button
+								key={`${direction}-${actualIndex}`}
+								className="w-full px-3 py-1.5 text-left text-xs hover:bg-white/10 truncate flex items-center gap-2"
+								style={{ color: theme.colors.textMain }}
+								onClick={() => {
+									onNavigateToIndex?.(actualIndex);
+									setShowPopup(false);
+								}}
+							>
+								<span className="opacity-50 shrink-0">{actualIndex + 1}.</span>
+								<span className="truncate">{item.name}</span>
+							</button>
+						);
+					})}
+				</div>
+			)}
+		</div>
+	);
 }
 
 export const FilePreviewHeader = React.memo(function FilePreviewHeader({
@@ -153,26 +255,15 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	setWordWrap,
 	toolbarVisibility,
 	onDelete,
+	onRevealDetails,
+	onClose,
 }: FilePreviewHeaderProps) {
-	const [showBackPopup, setShowBackPopup] = useState(false);
-	const [showForwardPopup, setShowForwardPopup] = useState(false);
-	const backPopupTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const forwardPopupTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
 	// Line count for plain-text files (not images/binaries). Cheap O(n) newline
 	// scan, memoized on content so it doesn't re-run on every header re-render.
 	const lineCount = useMemo(
 		() => (isEditableText ? countLines(file.content) : null),
 		[isEditableText, file.content]
 	);
-
-	// Clear pending popup timeouts on unmount
-	useEffect(() => {
-		return () => {
-			if (backPopupTimeoutRef.current) clearTimeout(backPopupTimeoutRef.current);
-			if (forwardPopupTimeoutRef.current) clearTimeout(forwardPopupTimeoutRef.current);
-		};
-	}, []);
 
 	/** A bound shortcut's keys, drawn as caps by the overlay; none when unbound. */
 	const shortcutKeysFor = (shortcutId: string): string[] | undefined => shortcuts[shortcutId]?.keys;
@@ -190,7 +281,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	// reader scrolls, which says nothing about a sheet the user opened by hand.
 	const stats: FilePreviewHeaderStat[] = [];
 	if (fileStats) {
-		stats.push({ key: 'size', label: 'Size', value: formatFileSize(fileStats.size) });
+		stats.push({ key: 'size', label: 'Size', value: formatSize(fileStats.size) });
 	}
 	if (lineCount !== null) {
 		stats.push({ key: 'lines', label: 'Lines', value: formatNumber(lineCount) });
@@ -268,12 +359,12 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 			testId: 'html-render-toggle',
 		});
 	}
-	// Open in Maestro Browser - HTML files only, not over SSH (file:// can't
-	// reach the remote host). Mirrors the file-tree right-click action so
-	// JS-heavy local HTML renders in the full webview instead of the sandboxed
-	// preview iframe. Sits next to the HTML render toggle since both are
-	// "view this in a browser" actions.
-	if (toolbarVisibility.openInBrowser && isHtml && !sshRemoteId && onOpenInBrowser) {
+	// Open in Maestro Browser - HTML files only. Mirrors the file-tree
+	// right-click action so JS-heavy HTML renders in the full webview instead of
+	// the sandboxed preview iframe; a remote file opens its fetched copy. Sits
+	// next to the HTML render toggle since both are "view this in a browser"
+	// actions.
+	if (toolbarVisibility.openInBrowser && isHtml && onOpenInBrowser) {
 		actions.push({
 			kind: 'button',
 			key: 'openInBrowser',
@@ -357,30 +448,31 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 			onClick: onOpenInGraph,
 		});
 	}
-	// "Open in Default App" hands the file to the HOST machine's OS opener via
-	// the shell bridge. In the web-desktop build the host is not the browser
-	// user's device, so hide it there (as we already do over SSH, where file://
-	// can't reach the remote host).
-	if (toolbarVisibility.openInDefault && hasDiskPath && !sshRemoteId && !isWebDesktop()) {
+	// "Open in Default App" hands the file to the host's OS opener on the
+	// desktop (a remote file is fetched to this machine first), and downloads
+	// it to this device from a browser, whose user is not at the host. See
+	// services/fileActions.ts and services/hostShell.ts.
+	if (toolbarVisibility.openInDefault && hasDiskPath) {
 		actions.push({
 			kind: 'button',
 			key: 'openInDefault',
 			icon: ExternalLink,
-			label: 'Open in Default App',
+			label: openFileForUserLabel(),
 			onClick: () => {
-				window.maestro?.shell?.openPath(file.path);
+				void openFileInDefaultApp({ path: file.path, sshRemoteId });
 			},
 		});
 	}
-	// Reveal in Finder / Explorer / File Manager - local files only.
-	if (toolbarVisibility.revealInFolder && hasDiskPath && !sshRemoteId) {
+	// Reveal in Finder / Explorer / File Manager. A remote file reveals its
+	// fetched copy. The host's file manager, so desktop only.
+	if (toolbarVisibility.revealInFolder && hasDiskPath && hostShellAvailable()) {
 		actions.push({
 			kind: 'button',
 			key: 'revealInFolder',
 			icon: FolderOpen,
 			label: getRevealLabel(window.maestro?.platform ?? ''),
 			onClick: () => {
-				window.maestro?.shell?.showItemInFolder(file.path);
+				void revealInFileManager({ path: file.path, sshRemoteId });
 			},
 			testId: 'reveal-in-folder-button',
 		});
@@ -411,13 +503,26 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	const hasSheetContent = actions.length > 0 || !!directoryPath || stats.length > 0;
 	// Desktop only: on a phone these move into the sheet, which is the whole point.
 	const showStatsGroup = stats.length > 0 && showStatsBar && !phone;
+	// Scrolling hid the details; a click on the header row brings them back.
+	// Desktop only: on a phone the details live in the actions sheet.
+	const canRevealDetails = !showStatsBar && !phone && !!onRevealDetails;
+	const handleHeaderClick = (e: React.MouseEvent<HTMLDivElement>) => {
+		if (!canRevealDetails) return;
+		// A toolbar button (or anything interactive) keeps its own meaning.
+		if ((e.target as Element).closest('button, a, input, select, textarea, [role="button"]'))
+			return;
+		onRevealDetails?.();
+	};
 
 	return (
 		<div className="shrink-0" style={{ backgroundColor: theme.colors.bgSidebar }}>
 			{/* Main header row */}
 			<div
-				className={`border-b ${phone ? 'px-3 py-2' : 'px-6 py-3'}`}
+				className={`border-b ${phone ? 'px-3 py-2' : 'px-6 py-3'}${canRevealDetails ? ' cursor-pointer' : ''}`}
 				style={{ borderColor: theme.colors.border }}
+				onClick={canRevealDetails ? handleHeaderClick : undefined}
+				title={canRevealDetails ? 'Show file details' : undefined}
+				data-testid="file-preview-header-row"
 			>
 				<div className="flex items-center justify-between">
 					<div className="flex items-center gap-3 min-w-0">
@@ -456,21 +561,39 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 									</button>
 								</HoverTooltip>
 							)}
-						{phone
-							? hasSheetContent && (
+						{phone ? (
+							<>
+								{hasSheetContent && (
 									<button
 										onClick={() => setActionsSheetOpen(true)}
-										className={headerBtnClass}
+										className={`${headerBtnClass} min-w-[36px] min-h-[36px] flex items-center justify-center`}
 										style={{ color: theme.colors.textDim }}
 										aria-haspopup="dialog"
 										aria-expanded={actionsSheetOpen}
 										aria-label="File actions"
+										title="File actions"
 										data-testid="file-preview-actions-button"
 									>
 										<MoreHorizontal className={headerIconClass} />
 									</button>
-								)
-							: actions.map((action) => {
+								)}
+								{onClose && (
+									<button
+										type="button"
+										onClick={onClose}
+										className={`${headerBtnClass} min-w-[36px] min-h-[36px] flex items-center justify-center`}
+										style={{ color: theme.colors.textDim }}
+										aria-label="Close file preview"
+										title="Close preview"
+										data-testid="file-preview-close-button"
+									>
+										<X className={headerIconClass} />
+									</button>
+								)}
+							</>
+						) : (
+							<>
+								{actions.map((action) => {
 									if (action.kind === 'tier') {
 										return (
 											<PreviewTierChip
@@ -486,6 +609,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 										);
 									}
 									const Icon = action.icon;
+									const isDelete = action.key === 'delete';
 									return (
 										<HoverTooltip
 											key={action.key}
@@ -495,11 +619,13 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 										>
 											<button
 												onClick={action.onClick}
-												className={headerBtnClass}
+												className={`${headerBtnClass}${isDelete ? ' hover:text-red-400' : ''}`}
 												style={{
 													color: action.active ? theme.colors.accent : theme.colors.textDim,
 												}}
 												aria-pressed={action.pressed}
+												aria-label={action.label}
+												title={action.label}
 												data-testid={action.testId}
 											>
 												<Icon className={headerIconClass} />
@@ -507,6 +633,30 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 										</HoverTooltip>
 									);
 								})}
+								{onClose && (
+									<>
+										<span
+											className="w-px h-4 mx-0.5 shrink-0 opacity-40"
+											style={{ backgroundColor: theme.colors.border }}
+											aria-hidden="true"
+										/>
+										<HoverTooltip theme={theme} label="Close preview" shortcut={['Escape']}>
+											<button
+												type="button"
+												onClick={onClose}
+												className={headerBtnClass}
+												style={{ color: theme.colors.textDim }}
+												aria-label="Close file preview"
+												title="Close preview (Esc)"
+												data-testid="file-preview-close-button"
+											>
+												<X className={headerIconClass} />
+											</button>
+										</HoverTooltip>
+									</>
+								)}
+							</>
+						)}
 					</div>
 				</div>
 				{showPath && !phone && (
@@ -541,115 +691,23 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 					{/* Navigation buttons - show when either direction is available, disabled in edit mode */}
 					{(canGoBack || canGoForward) && !markdownEditMode && (
 						<div className="flex items-center gap-1">
-							{/* Back button with popup */}
-							<div
-								className="relative"
-								onMouseEnter={() => {
-									if (backPopupTimeoutRef.current) {
-										clearTimeout(backPopupTimeoutRef.current);
-										backPopupTimeoutRef.current = null;
-									}
-									if (canGoBack) setShowBackPopup(true);
-								}}
-								onMouseLeave={() => {
-									backPopupTimeoutRef.current = setTimeout(() => {
-										setShowBackPopup(false);
-									}, 150);
-								}}
-							>
-								<button
-									onClick={onNavigateBack}
-									disabled={!canGoBack}
-									className="p-1 rounded hover:bg-white/10 transition-colors disabled:opacity-30 disabled:cursor-default"
-									style={{ color: canGoBack ? theme.colors.textMain : theme.colors.textDim }}
-									title={`Go back (${formatShortcutKeys(['Meta', 'ArrowLeft'])})`}
-								>
-									<ChevronLeft className="w-4 h-4" />
-								</button>
-								{/* Back history popup */}
-								{showBackPopup && backHistory && backHistory.length > 0 && (
-									<div
-										className="absolute right-0 top-full py-1 rounded z-50 min-w-[200px] max-w-[300px] max-h-[300px] overflow-y-auto"
-										style={{
-											...elevatedSurfaceStyle(theme),
-										}}
-									>
-										{backHistory
-											.slice()
-											.reverse()
-											.map((item, idx) => {
-												const actualIndex = backHistory.length - 1 - idx;
-												return (
-													<button
-														key={`back-${actualIndex}`}
-														className="w-full px-3 py-1.5 text-left text-xs hover:bg-white/10 truncate flex items-center gap-2"
-														style={{ color: theme.colors.textMain }}
-														onClick={() => {
-															onNavigateToIndex?.(actualIndex);
-															setShowBackPopup(false);
-														}}
-													>
-														<span className="opacity-50 shrink-0">{actualIndex + 1}.</span>
-														<span className="truncate">{item.name}</span>
-													</button>
-												);
-											})}
-									</div>
-								)}
-							</div>
-							{/* Forward button with popup */}
-							<div
-								className="relative"
-								onMouseEnter={() => {
-									if (forwardPopupTimeoutRef.current) {
-										clearTimeout(forwardPopupTimeoutRef.current);
-										forwardPopupTimeoutRef.current = null;
-									}
-									if (canGoForward) setShowForwardPopup(true);
-								}}
-								onMouseLeave={() => {
-									forwardPopupTimeoutRef.current = setTimeout(() => {
-										setShowForwardPopup(false);
-									}, 150);
-								}}
-							>
-								<button
-									onClick={onNavigateForward}
-									disabled={!canGoForward}
-									className="p-1 rounded hover:bg-white/10 transition-colors disabled:opacity-30 disabled:cursor-default"
-									style={{ color: canGoForward ? theme.colors.textMain : theme.colors.textDim }}
-									title={`Go forward (${formatShortcutKeys(['Meta', 'ArrowRight'])})`}
-								>
-									<ChevronRight className="w-4 h-4" />
-								</button>
-								{/* Forward history popup */}
-								{showForwardPopup && forwardHistory && forwardHistory.length > 0 && (
-									<div
-										className="absolute right-0 top-full py-1 rounded z-50 min-w-[200px] max-w-[300px] max-h-[300px] overflow-y-auto"
-										style={{
-											...elevatedSurfaceStyle(theme),
-										}}
-									>
-										{forwardHistory.map((item, idx) => {
-											const actualIndex = (currentHistoryIndex ?? 0) + 1 + idx;
-											return (
-												<button
-													key={`forward-${actualIndex}`}
-													className="w-full px-3 py-1.5 text-left text-xs hover:bg-white/10 truncate flex items-center gap-2"
-													style={{ color: theme.colors.textMain }}
-													onClick={() => {
-														onNavigateToIndex?.(actualIndex);
-														setShowForwardPopup(false);
-													}}
-												>
-													<span className="opacity-50 shrink-0">{actualIndex + 1}.</span>
-													<span className="truncate">{item.name}</span>
-												</button>
-											);
-										})}
-									</div>
-								)}
-							</div>
+							<HistoryNavButton
+								direction="back"
+								enabled={!!canGoBack}
+								history={backHistory}
+								onNavigate={onNavigateBack}
+								onNavigateToIndex={onNavigateToIndex}
+								theme={theme}
+							/>
+							<HistoryNavButton
+								direction="forward"
+								enabled={!!canGoForward}
+								history={forwardHistory}
+								currentHistoryIndex={currentHistoryIndex}
+								onNavigate={onNavigateForward}
+								onNavigateToIndex={onNavigateToIndex}
+								theme={theme}
+							/>
 						</div>
 					)}
 				</div>

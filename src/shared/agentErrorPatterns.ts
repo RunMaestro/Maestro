@@ -386,7 +386,22 @@ const OPENCODE_ERROR_PATTERNS: AgentErrorPatterns = {
 		},
 	],
 
+	// Plan-quota wording comes first, same reasoning as CODEX_ERROR_PATTERNS:
+	// a spent plan window is not a transient throttle. OpenCode Go reports
+	// "Go usage limit exceeded"; without these it parsed as `unknown`, so the
+	// retry paths ignored it and group chat grooming reported it to Sentry as
+	// a Maestro fault (MAESTRO-17W).
 	rate_limited: [
+		{
+			pattern: /usage.?limit|hit your.*limit/i,
+			message: 'Usage limit reached. Please wait or check your plan quota.',
+			recoverable: true,
+		},
+		{
+			pattern: /quota.*exceeded/i,
+			message: 'Your API quota has been exceeded. Resume when quota resets.',
+			recoverable: true,
+		},
 		{
 			pattern: /rate.*limit/i,
 			message: 'Rate limit exceeded. Please wait.',
@@ -500,6 +515,21 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 			recoverable: true,
 		},
 		{
+			// ChatGPT sign-in whose refresh token died. Codex says "log out and sign
+			// in again"; an API key has nothing to do with it.
+			pattern: /refresh token (?:has )?expired|could not be refreshed/i,
+			message: 'Codex sign-in expired. Run `codex login` again on the machine this agent runs on.',
+			recoverable: true,
+		},
+		{
+			// The request went out with no credentials at all: Codex is signed out
+			// (or the sign-in was cleared) on the machine that ran the turn. These
+			// precede the bare /unauthorized/ so the message names the real fix.
+			pattern: /missing bearer or basic authentication|workspace routing discovery unauthorized/i,
+			message: 'Codex is not signed in on the machine this agent runs on. Run `codex login` there.',
+			recoverable: true,
+		},
+		{
 			pattern: /unauthorized/i,
 			message: 'Unauthorized access. Please check your API key.',
 			recoverable: true,
@@ -508,7 +538,13 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 			// 403 from OpenAI means the key is valid but not permitted here (model
 			// not enabled for the org, unsupported region). Retrying cannot fix it,
 			// so it must not fall into the network_error bank's "please retry".
-			pattern: /\b403\b|forbidden/i,
+			//
+			// A Daybreak or Cyber access program refusal is also a 403 ("The
+			// requested Cyber access program is not authorized for this model"),
+			// but it is a MODEL choice, not a credential problem: filing it here
+			// sends the user to sign in again, and every Codex login revokes the
+			// other Codex clients' tokens. It falls through to agent_crashed.
+			pattern: /^(?![\s\S]*(?:daybreak|cyber access program))[\s\S]*?(?:\b403\b|forbidden)/i,
 			message:
 				'Access denied (HTTP 403). The key is valid but not permitted for this model, organization, or region.',
 			recoverable: true,
@@ -646,7 +682,10 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 			// carve-out a bad API key would be reported as a transient provider blip
 			// with "please retry" - advice that can never work - instead of falling
 			// through to the auth bank's "check your credentials".
-			pattern: /unexpected status (?!401\b|403\b)(\d{3})\b/i,
+			// A model the account cannot use is not transient either, so those
+			// lines skip this pattern and reach agent_crashed's model messages.
+			pattern:
+				/^(?![\s\S]*(?:daybreak|cyber access program|model is not supported when using codex))[\s\S]*?unexpected status (?!401\b|403\b)(\d{3})\b/i,
 			message: (match) =>
 				`Codex request failed upstream (HTTP ${match[1]}). This is a provider-side failure - please retry.`,
 			recoverable: true,
@@ -667,6 +706,38 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 	],
 
 	agent_crashed: [
+		{
+			// Daybreak (`--cyber-access-program`) on a model that does not accept
+			// it. Codex refuses locally ("Daybreak is unavailable for model X", also
+			// what `daybreak = true` in config.toml gives on such a model) or the
+			// server answers 403 ("The requested Cyber access program is not
+			// authorized for this model"). Ahead of the generic crash text so the
+			// user is told what to change.
+			pattern:
+				/daybreak\s+(?:is\s+unavailable|isn.t\s+available|is\s+not\s+available)\s+for|cyber access program is not authorized for this model/i,
+			message:
+				'This model does not support the Cyber Access Program this agent asks for. In Edit Agent, set Cyber Access to Standard or pick a model that supports it. Signing in again will not fix this.',
+			recoverable: true,
+		},
+		{
+			// A Daybreak program the ACCOUNT is not enrolled in. Observed as HTTP
+			// 400 `invalid_access_program`: "You do not have Daybreak access. If
+			// you're doing authorized security work, apply for Daybreak access ...".
+			pattern: /(?:do not|don.t) have daybreak access|invalid_access_program/i,
+			message:
+				'This account is not enrolled in Daybreak for the program this agent asks for. In Edit Agent, set Cyber Access to Standard, or have the account apply for Daybreak access. Signing in again will not fix this.',
+			recoverable: true,
+		},
+		{
+			// A retired or account-gated model, e.g. after OpenAI dropped the
+			// `gpt-daybreak-*-latest` aliases: "The 'X' model is not supported when
+			// using Codex with a ChatGPT account". Reads like an auth failure, but
+			// re-login cannot fix it (and revokes the other Codex clients' tokens).
+			pattern: /model is not supported when using codex with a chatgpt account/i,
+			message:
+				'This model is not available to this ChatGPT account (it may be retired). Pick another model in Edit Agent. Signing in again will not fix this.',
+			recoverable: true,
+		},
 		{
 			pattern: /\b(fatal|unexpected|internal|unhandled)\s+error\b/i,
 			message: 'An unexpected error occurred in the agent.',
@@ -991,6 +1062,51 @@ export const SSH_ERROR_PATTERNS: AgentErrorPatterns = {
 		},
 	],
 
+	// The agent's CLI is not on the remote (exit 127 from the remote shell). The
+	// same type a local missing CLI gets, so the error dialog offers the same
+	// Install action, which runs the install on the remote (parity B1.14).
+	agent_not_installed: [
+		{
+			// Agent command not found (shell reports command not found)
+			// bash/sh format: "bash: claude: command not found"
+			// zsh format: "zsh: command not found: claude"
+			pattern:
+				/bash:.*claude.*command not found|sh:.*claude.*command not found|zsh:.*command not found:.*claude/i,
+			message: 'Claude command not found. Ensure Claude Code is installed.',
+			recoverable: true,
+		},
+		{
+			// Agent command not found for other agents
+			pattern:
+				/bash:.*opencode.*command not found|sh:.*opencode.*command not found|zsh:.*command not found:.*opencode/i,
+			message: 'OpenCode command not found. Ensure OpenCode is installed.',
+			recoverable: true,
+		},
+		{
+			// Agent command not found for kilo
+			pattern:
+				/bash:.*kilo.*command not found|sh:.*kilo.*command not found|zsh:.*command not found:.*kilo/i,
+			message: 'Kilo command not found. Ensure Kilo is installed.',
+			recoverable: true,
+		},
+		{
+			// Agent command not found for codex
+			pattern:
+				/bash:.*codex.*command not found|sh:.*codex.*command not found|zsh:.*command not found:.*codex/i,
+			message: 'Codex command not found. Ensure Codex is installed.',
+			recoverable: true,
+		},
+		{
+			// Agent binary missing (executable file not found at path)
+			// More specific pattern: requires path-like structure before the binary name
+			// Matches: "/usr/local/bin/claude: No such file or directory"
+			// Does NOT match: "claude: error: File 'foo.txt': No such file or directory" (normal file errors)
+			pattern: /\/[^\s:]*\/(claude|opencode|kilo|codex):\s*No such file or directory/i,
+			message: 'Agent binary not found at the specified path. Ensure the agent is installed.',
+			recoverable: true,
+		},
+	],
+
 	agent_crashed: [
 		// Windows remote host detection (issue #995).
 		// Maestro builds the remote command for a POSIX shell. When the SSH
@@ -1014,38 +1130,6 @@ export const SSH_ERROR_PATTERNS: AgentErrorPatterns = {
 			// cmd.exe / Windows API: "The system cannot find the path specified"
 			pattern: /the system cannot find the path specified/i,
 			message: WINDOWS_REMOTE_SHELL_MESSAGE,
-			recoverable: false,
-		},
-		{
-			// Agent command not found (shell reports command not found)
-			// bash/sh format: "bash: claude: command not found"
-			// zsh format: "zsh: command not found: claude"
-			pattern:
-				/bash:.*claude.*command not found|sh:.*claude.*command not found|zsh:.*command not found:.*claude/i,
-			message: 'Claude command not found. Ensure Claude Code is installed.',
-			recoverable: false,
-		},
-		{
-			// Agent command not found for other agents
-			pattern:
-				/bash:.*opencode.*command not found|sh:.*opencode.*command not found|zsh:.*command not found:.*opencode/i,
-			message: 'OpenCode command not found. Ensure OpenCode is installed.',
-			recoverable: false,
-		},
-		{
-			// Agent command not found for codex
-			pattern:
-				/bash:.*codex.*command not found|sh:.*codex.*command not found|zsh:.*command not found:.*codex/i,
-			message: 'Codex command not found. Ensure Codex is installed.',
-			recoverable: false,
-		},
-		{
-			// Agent binary missing (executable file not found at path)
-			// More specific pattern: requires path-like structure before the binary name
-			// Matches: "/usr/local/bin/claude: No such file or directory"
-			// Does NOT match: "claude: error: File 'foo.txt': No such file or directory" (normal file errors)
-			pattern: /\/[^\s:]*\/(claude|opencode|codex):\s*No such file or directory/i,
-			message: 'Agent binary not found at the specified path. Ensure the agent is installed.',
 			recoverable: false,
 		},
 		{
@@ -1355,52 +1439,69 @@ const OMP_ERROR_PATTERNS: AgentErrorPatterns = {
 const GROK_ERROR_PATTERNS: AgentErrorPatterns = {
 	auth_expired: [
 		{
-			pattern: /not authenticated|authentication failed/i,
-			message: 'Not authenticated. Please run "grok login" to authenticate.',
+			pattern: /(?:gateway|proxy).*(?:authentication (?:failed|required)|unauthorized|\b401\b)/i,
+			message: 'Grok gateway authentication failed.',
+			recoverable: true,
+		},
+		{
+			pattern:
+				/(?:invalid|missing|expired)\s+api[-_ ]key|api[-_ ]key.*(?:invalid|expired)|set XAI_API_KEY/i,
+			message: 'Grok API key is missing, invalid or expired.',
+			recoverable: true,
+		},
+		{
+			pattern:
+				/(?:session|access token|refresh token|credentials?) (?:has |have )?expired|re-authentication required/i,
+			message: 'Grok credentials have expired.',
+			recoverable: true,
+		},
+		{
+			pattern: /not authenticated|authentication (?:failed|required)|auth required/i,
+			message: 'Grok authentication is required or failed.',
 			recoverable: true,
 		},
 		{
 			// Prefer multi-token auth phrases over bare "401" / lone "unauthorized"
 			// (those false-positive on non-auth failures and wrong recovery UX).
 			pattern:
-				/unauthorized.*(?:request|access)|(?:request|access).*unauthorized|http\s*401|status(?:\s+code)?\s*401/i,
-			message: 'Unauthorized. Please re-authenticate with "grok login".',
+				/unauthorized.*(?:request|access)|(?:request|access).*unauthorized|unauthorized\s*\(401\)|http\s*401|status(?:\s+code)?\s*401/i,
+			message: 'Grok rejected the configured credentials.',
 			recoverable: true,
 		},
 		{
 			pattern: /invalid.*credential|credential.*(invalid|expired)/i,
-			message: 'Invalid or expired credentials. Please run "grok login" to re-authenticate.',
+			message: 'Grok credentials are invalid or expired.',
 			recoverable: true,
 		},
 		{
 			pattern: /grok\s+login/i,
-			message: 'Login required. Please run "grok login" to authenticate.',
+			message: 'Grok authentication is required.',
 			recoverable: true,
 		},
 	],
 
 	rate_limited: [
 		{
-			pattern: /rate limit/i,
-			message: 'Rate limit exceeded. Please wait and try again.',
+			pattern: /rate[ _-]limit/i,
+			message: 'Grok rate limit exceeded. Reset time is unknown unless reported separately.',
 			recoverable: true,
 		},
 		{
 			// Multi-token only; bare \b429\b is too broad for exit/stderr banks.
 			pattern: /too many requests|http\s*429|status(?:\s+code)?\s*429/i,
-			message: 'Too many requests. Please wait and try again.',
+			message: 'Grok rejected too many requests. Reset time is unknown unless reported separately.',
 			recoverable: true,
 		},
 		{
-			pattern: /quota.*exceeded/i,
-			message: 'API quota exceeded. Resume when quota resets.',
+			pattern: /quota.*(?:exceeded|exhausted)|usage[ _-]limit.*(?:reached|exceeded)/i,
+			message: 'Grok quota exceeded. Reset time is unknown unless reported separately.',
 			recoverable: true,
 		},
 	],
 
 	token_exhaustion: [
 		{
-			pattern: /context window/i,
+			pattern: /context (?:window|length|limit).*(?:exceeded|exhausted|full|too (?:long|large))/i,
 			message: 'Context window exceeded. Please start a new session.',
 			recoverable: true,
 		},
@@ -1410,7 +1511,8 @@ const GROK_ERROR_PATTERNS: AgentErrorPatterns = {
 			recoverable: true,
 		},
 		{
-			pattern: /maximum context/i,
+			pattern:
+				/maximum context.*(?:reached|exceeded)|\bcontext_length_exceeded\b|^\s*context_length\s*$/i,
 			message: 'Maximum context reached. Start a new session to continue.',
 			recoverable: true,
 		},
@@ -1422,6 +1524,12 @@ const GROK_ERROR_PATTERNS: AgentErrorPatterns = {
 	],
 
 	network_error: [
+		{
+			pattern:
+				/(?:bad gateway|gateway timeout|service unavailable|http\s*50[234]|status(?:\s+code)?\s*50[234])/i,
+			message: 'Grok upstream service is unavailable. Turn completion may be uncertain.',
+			recoverable: true,
+		},
 		{
 			pattern: /ECONNREFUSED|ETIMEDOUT|ENOTFOUND|ECONNRESET/,
 			message: 'Network error. Please check your connection.',
@@ -1444,7 +1552,7 @@ const GROK_ERROR_PATTERNS: AgentErrorPatterns = {
 		},
 		{
 			pattern: /timed?\s?out/i,
-			message: 'Request timed out. Please try again.',
+			message: 'Grok request timed out. Turn completion may be uncertain.',
 			recoverable: true,
 		},
 	],
@@ -1458,6 +1566,36 @@ const GROK_ERROR_PATTERNS: AgentErrorPatterns = {
 			message:
 				'Invalid model. Run "grok models" to see available models and check the model setting in configuration.',
 			recoverable: true,
+		},
+	],
+
+	permission_denied: [
+		{
+			pattern:
+				/api[-_ ]key auth.*(?:disabled|not allowed)|model.*(?:not allowed|not permitted|denied|disabled|blocked)|(?:policy|administrator).*(?:denied|disabled|blocked)|http\s*403|status(?:\s+code)?\s*403/i,
+			message: 'Grok account or model policy denied this request.',
+			recoverable: false,
+		},
+		{
+			pattern:
+				/permission (?:denied|rejected|required)|PermissionRejected|HookDenied|tool.*not allowed|\brefusal\b/i,
+			message: 'Grok refused the request or a required tool permission.',
+			recoverable: false,
+		},
+	],
+
+	unknown: [
+		{
+			pattern:
+				/\b(?:turn|request|prompt) (?:was )?cancelled\b|\b(?:turn|request|prompt) (?:was )?canceled\b|PermissionCancelled|MidTurnAbort|removedFromQueue|stopReason:\s*cancelled/i,
+			message: 'Grok turn was cancelled. Work may be incomplete.',
+			recoverable: false,
+		},
+		{
+			pattern:
+				/Grok ACP transport:|Grok ACP session:|Grok.*(?:malformed|incomplete|without completing|without a successful terminal)/i,
+			message: 'Grok did not complete the turn. Its transport or response is incomplete.',
+			recoverable: false,
 		},
 	],
 
@@ -1608,12 +1746,24 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 			message: 'The Antigravity CLI crashed unexpectedly.',
 			recoverable: true,
 		},
+		{
+			// agy's whole answer to SIGINT or SIGTERM (verified 1.5.25): a result with
+			// `error: "interrupted"` and `error: interrupted` on stderr. A Stop the user
+			// pressed is never reported, so this is a kill from outside Maestro's Stop.
+			// Anchored to the whole line so prose that mentions an interruption is not it.
+			pattern: /^\s*(?:error:\s*)?interrupted\s*$/im,
+			message: 'Antigravity was interrupted before it finished. Please send your message again.',
+			recoverable: true,
+		},
 	],
 };
 
 const patternRegistry = new Map<ToolType, AgentErrorPatterns>([
 	['claude-code', CLAUDE_ERROR_PATTERNS],
 	['opencode', OPENCODE_ERROR_PATTERNS],
+	// Kilo is a fork of OpenCode and fails with the same strings. The messages
+	// are brand-neutral, so sharing the set is what keeps the two from drifting.
+	['kilo', OPENCODE_ERROR_PATTERNS],
 	['codex', CODEX_ERROR_PATTERNS],
 	['factory-droid', FACTORY_DROID_ERROR_PATTERNS],
 	['copilot-cli', COPILOT_ERROR_PATTERNS],
@@ -1688,6 +1838,7 @@ const ERROR_TYPES_BY_HIT_FREQUENCY: AgentErrorType[] = [
 	'agent_crashed',
 	'session_not_found',
 	'permission_denied',
+	'agent_not_installed',
 ];
 
 export interface MatchErrorPatternOptions {
@@ -1724,7 +1875,28 @@ export function matchErrorPattern(
 		return null;
 	}
 
-	for (const errorType of ERROR_TYPES_BY_HIT_FREQUENCY) {
+	if (patterns === GROK_ERROR_PATTERNS) {
+		// The native/ACP adapter owns structured envelopes. Never scan an answer,
+		// tool result or malformed JSON frame as if its contents were stderr.
+		line = stripJsonEventLines(line, { dropMalformed: true });
+	}
+
+	// Explicit Grok stops and permanent failures win over incidental throttle or
+	// timeout words. Other providers retain their established matching order.
+	const errorTypes: readonly AgentErrorType[] =
+		patterns === GROK_ERROR_PATTERNS
+			? [
+					'unknown',
+					'permission_denied',
+					'auth_expired',
+					'token_exhaustion',
+					'agent_crashed',
+					'session_not_found',
+					'rate_limited',
+					'network_error',
+				]
+			: ERROR_TYPES_BY_HIT_FREQUENCY;
+	for (const errorType of errorTypes) {
 		const typePatterns = patterns[errorType];
 		if (!typePatterns) continue;
 
@@ -1772,12 +1944,18 @@ export function matchErrorPattern(
  * after quoting the word "token" and later the word "limit" was reported as
  * "Context length exceeded" at 25% context.
  */
-export function stripJsonEventLines(text: string): string {
+export function stripJsonEventLines(
+	text: string,
+	options?: {
+		/** Also drop JSON-like array/object lines, including incomplete frames. */ dropMalformed?: boolean;
+	}
+): string {
 	if (!text) return '';
 	return text
 		.split('\n')
 		.filter((line) => {
 			const trimmed = line.trim();
+			if (options?.dropMalformed && /^[\[{]/.test(trimmed)) return false;
 			if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return true;
 			try {
 				JSON.parse(trimmed);

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { Copy, Check, PenLine, Trash2 } from 'lucide-react';
 import { useLayerStack } from '../contexts/LayerStackContext';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import { useSwipeNavigation } from '../hooks/ui/useSwipeNavigation';
 import { ConfirmModal } from './ConfirmModal';
 import { useImageAnnotatorStore } from './ImageAnnotator/imageAnnotatorStore';
 import type { Theme } from '../types';
@@ -9,6 +10,7 @@ import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { safeClipboardWriteImage } from '../utils/clipboard';
 import { logger } from '../utils/logger';
 import { displayImageSrc } from '../utils/sessionImageSrc';
+import { useEventListener } from '../hooks/utils/useEventListener';
 
 interface LightboxModalProps {
 	image: string;
@@ -117,16 +119,11 @@ export function LightboxModal({
 		setShowDeleteConfirm(true);
 	}, [onDelete]);
 
-	const goToPrevRef = useRef(goToPrev);
-	const goToNextRef = useRef(goToNext);
-	const promptDeleteRef = useRef(promptDelete);
-	const copyImageRef = useRef(copyImageToClipboard);
-	const openAnnotatorRef = useRef(openAnnotatorFromLightbox);
-	goToPrevRef.current = goToPrev;
-	goToNextRef.current = goToNext;
-	promptDeleteRef.current = promptDelete;
-	copyImageRef.current = copyImageToClipboard;
-	openAnnotatorRef.current = openAnnotatorFromLightbox;
+	const swipeNavigation = useSwipeNavigation({
+		onPrevious: goToPrev,
+		onNext: goToNext,
+		enabled: canNavigate && !showDeleteConfirm,
+	});
 
 	// Window-level keyboard handler. The div-level approach only fires when the
 	// lightbox div has focus, which is lost when the annotator (or any other
@@ -134,8 +131,10 @@ export function LightboxModal({
 	// behind. Capturing on `window` is focus-independent. Guarded by
 	// `getTopLayer` so the lightbox doesn't react while a higher-priority
 	// layer (annotator, etc.) is on top.
-	useEffect(() => {
-		const handler = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			if (showDeleteConfirm) return;
 			const top = getTopLayer();
 			if (!top || top.id !== layerIdRef.current) return;
@@ -143,22 +142,22 @@ export function LightboxModal({
 			let handled = false;
 			if (e.key === 'ArrowLeft') {
 				if (canNavigate) {
-					goToPrevRef.current();
+					goToPrev();
 					handled = true;
 				}
 			} else if (e.key === 'ArrowRight') {
 				if (canNavigate) {
-					goToNextRef.current();
+					goToNext();
 					handled = true;
 				}
 			} else if ((e.key === 'Delete' || e.key === 'Backspace') && canDelete) {
-				promptDeleteRef.current();
+				promptDelete();
 				handled = true;
 			} else if (e.key === 'c' && (e.metaKey || e.ctrlKey)) {
-				void copyImageRef.current();
+				void copyImageToClipboard();
 				handled = true;
 			} else if ((e.key === 'e' || e.key === 'E') && (e.metaKey || e.ctrlKey) && canAnnotate) {
-				openAnnotatorRef.current();
+				openAnnotatorFromLightbox();
 				handled = true;
 			}
 
@@ -166,11 +165,9 @@ export function LightboxModal({
 				e.preventDefault();
 				e.stopPropagation();
 			}
-		};
-
-		window.addEventListener('keydown', handler, { capture: true });
-		return () => window.removeEventListener('keydown', handler, { capture: true });
-	}, [canNavigate, canDelete, canAnnotate, showDeleteConfirm, getTopLayer]);
+		},
+		{ capture: true }
+	);
 
 	// Handle confirmed deletion
 	const handleDeleteConfirmed = useCallback(() => {
@@ -229,6 +226,7 @@ export function LightboxModal({
 			role="dialog"
 			aria-modal="true"
 			aria-label="Image Lightbox"
+			{...swipeNavigation}
 		>
 			{canNavigate && (
 				<button

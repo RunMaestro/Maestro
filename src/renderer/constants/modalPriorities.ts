@@ -14,6 +14,12 @@
  * - 1-99: Search and autocomplete
  */
 export const MODAL_PRIORITIES = {
+	/**
+	 * The Curtains: a visual screen over everything, toasts and celebrations
+	 * included. Enter, Escape, a click, or the hotkey raises them.
+	 */
+	CURTAINS: 1200,
+
 	/** Standing ovation achievement overlay - celebration! */
 	STANDING_OVATION: 1100,
 
@@ -42,8 +48,17 @@ export const MODAL_PRIORITIES = {
 	/** Quit confirmation modal - highest priority, blocks app quit */
 	QUIT_CONFIRM: 1020,
 
+	/** Provider CLI install terminal - above the agent error modal it replaces */
+	PROVIDER_INSTALL: 1016,
+
 	/** Provider re-authentication terminal - above the agent error modal it replaces */
 	REAUTH: 1015,
+
+	/**
+	 * An SSH remote stopped answering. Above the per-agent error modal, whose
+	 * failures on that remote it reports in one place.
+	 */
+	SSH_UNREACHABLE: 1012,
 
 	/** Agent error modal - critical, shows recovery options */
 	AGENT_ERROR: 1010,
@@ -58,8 +73,18 @@ export const MODAL_PRIORITIES = {
 	 */
 	SKETCH_CLOUD_SCREENING_CONSENT: 1003,
 
+	/** Maestro Cue Tier 3 critical typed-confirmation modal (above Tier 2 review, below PERMISSION_PROMPT) */
+	CUE_POLICY_CRITICAL_CONFIRM: 1007,
+
+	/** Maestro Cue Tier 2 high-risk policy consent modal (above AGENT_IMPORT 829 & CONFIRM 1000) */
+	CUE_POLICY_RISK_REVIEW: 1006,
+
 	/** Forced parallel execution warning - one-time acknowledgment */
 	FORCED_PARALLEL_WARNING: 1005,
+
+	/** A removal waiting on its group's Offboarding prompt. Above the delete
+	 * confirmation that started it, so it is what Escape closes first. */
+	OFFBOARDING_PROGRESS: 1002,
 
 	/** Confirmation dialogs - highest priority, always on top */
 	CONFIRM: 1000,
@@ -69,8 +94,16 @@ export const MODAL_PRIORITIES = {
 	 * above all of them and Escape closes it first. */
 	ZOOM_VIEWER: 990,
 
+	/** Folder or file picker for an agent whose paths live on a remote (`pickDirectory()`).
+	 * Opens from inside other modals (Edit Agent, Auto Run setup, worktree config), so it
+	 * sits above all of them and Escape closes it first. */
+	PATH_PICKER: 985,
+
 	/** Gist publish confirmation modal - high priority */
 	GIST_PUBLISH: 980,
+
+	/** Commit message entry sits above the diff and below destructive confirmation. */
+	GIT_COMMIT: 970,
 
 	/** Playbook delete confirmation - high priority, appears on top of BatchRunner */
 	PLAYBOOK_DELETE_CONFIRM: 950,
@@ -108,6 +141,13 @@ export const MODAL_PRIORITIES = {
 	 */
 	MODEL_EFFORT: 872,
 
+	/**
+	 * Read-only continuity preview of one AI tab (Context: Preview Continuity).
+	 * Another per-tab dialog. It sits just below MODEL_EFFORT: it opens from the
+	 * tab menu or the palette and nothing opens on top of it.
+	 */
+	CONTINUITY_PREVIEW: 871,
+
 	/** Director's Notes modal - unified history and AI overview */
 	DIRECTOR_NOTES: 848,
 
@@ -126,6 +166,15 @@ export const MODAL_PRIORITIES = {
 
 	/** Import Agent modal (Left Bar right-click on a group) */
 	AGENT_IMPORT: 829,
+
+	/** Move to Host modal (Federation lift: Left Bar right-click or palette on an SSH agent) */
+	MOVE_TO_HOST: 828,
+
+	/** Federation settings conflicts: fields a hosted agent's host and this machine both changed */
+	FEDERATION_SETTINGS_CONFLICTS: 827,
+
+	/** Link a Federation host as a station in the Left Bar. */
+	LINK_STATION: 825,
 
 	/** Create new group modal */
 	CREATE_GROUP: 800,
@@ -184,6 +233,9 @@ export const MODAL_PRIORITIES = {
 	/** Batch runner modal for scratchpad auto mode */
 	BATCH_RUNNER: 720,
 
+	/** Crew standalone Shift Handoff / Standup drawer when Director's Notes is not open */
+	CREW_STANDALONE_STANDUP: 723,
+
 	/** Document selector modal (opens from BatchRunner to add documents) */
 	DOCUMENT_SELECTOR: 725,
 
@@ -193,6 +245,27 @@ export const MODAL_PRIORITIES = {
 	/** Cross-tab message search modal (Opt+Cmd+F) */
 	CROSS_TAB_SEARCH: 709,
 
+	/** Recall, message search across every agent (Opt+Cmd+Shift+A) */
+	RECALL: 714,
+
+	/** Recall's actions menu (Cmd+Enter or right-click on a result) */
+	RECALL_ACTIONS: 716,
+
+	/** OMP Workbench Background Jobs & Workers drawer (Alt+Meta+Shift+J) */
+	OMP_BACKGROUND_JOBS: 717,
+
+	/** OMP Workbench Stack Switcher (model roles, thinking, specialist agents) */
+	OMP_STACK_SWITCHER: 718,
+
+	/** OMP Workbench Session Tree & Branch Switcher (/tree) */
+	OMP_SESSION_TREE: 719,
+
+	/** OMP Workbench Fuzzy Scratchpad Folder Launcher (Alt+Meta+N) */
+	OMP_SCRATCHPAD_LAUNCHER: 721,
+
+	/** OMP Workbench Import Recent External Sessions modal */
+	OMP_IMPORT_SESSIONS: 722,
+
 	/** Tab context menu (right-click on tab) */
 	TAB_CONTEXT_MENU: 708,
 
@@ -200,7 +273,7 @@ export const MODAL_PRIORITIES = {
 	SNOOZED_TABS: 703,
 
 	/** Tab Cleanup Suggestions (suggested closes, snoozes, and wakes across every agent) */
-	TAB_CLEANUP: 702,
+	TAB_CLEANUP: 701,
 
 	/** Sketch Books list (every sketch across every agent: open, rename, delete) */
 	SKETCH_BOOKS: 701,
@@ -212,8 +285,17 @@ export const MODAL_PRIORITIES = {
 	 */
 	SNOOZE_HISTORY: 704,
 
+	/** Prompt Links window (Opt+Cmd+Shift+L): create, copy, and revoke maestro://run links */
+	PROMPT_LINKS: 713,
+
+	/** Switch Account (pick the provider account an agent runs as) */
+	ACCOUNT_SWITCHER: 702,
+
 	/** Prompt composer modal for long prompts */
 	PROMPT_COMPOSER: 725,
+
+	/** Crew Squad Draft Picker popover inside PromptComposerModal (> PROMPT_COMPOSER so Escape closes popover first) */
+	CREW_PROMPT_DRAFT_POPOVER: 726,
 
 	/** Agent prompt composer modal (opens from batch runner) */
 	AGENT_PROMPT_COMPOSER: 730,
@@ -279,8 +361,18 @@ export const MODAL_PRIORITIES = {
 	/** Execution queue browser modal */
 	EXECUTION_QUEUE_BROWSER: 670,
 
+	/** Draft Messages review (Cmd+K -> Send All Draft Messages). Its Send/Delete confirm is CONFIRM. */
+	DRAFT_MESSAGES: 669,
+
 	/** Keyboard shortcuts help modal */
 	SHORTCUTS_HELP: 650,
+
+	/** Startup discovery notice: below group chat at 630, above registration at 620,
+	 * so it yields to deliberately opened higher-priority surfaces. */
+	DID_YOU_KNOW: 625,
+
+	/** Auto Run programme: opened deliberately, from a notice, History, or the palette. */
+	AUTO_RUN_PROGRAMME: 627,
 
 	/** Leaderboard registration modal */
 	LEADERBOARD_REGISTRATION: 620,
@@ -306,6 +398,9 @@ export const MODAL_PRIORITIES = {
 	/** About/info modal */
 	ABOUT: 600,
 
+	/** Achievement share card preview, hung over About (which opens it) */
+	ACHIEVEMENT_SHARE_PREVIEW: 601,
+
 	/** Update check modal */
 	UPDATE_CHECK: 610,
 
@@ -317,6 +412,15 @@ export const MODAL_PRIORITIES = {
 
 	/** Process monitor modal */
 	PROCESS_MONITOR: 550,
+
+	/** Crew Executive Impact Review & Yearbook modal */
+	CREW_YEARBOOK: 552,
+
+	/** Crew HQ persona dossier detail sub-modal (above CREW_HQ so Escape unwinds Dossier -> Crew HQ) */
+	CREW_DOSSIER_DETAIL: 549,
+
+	/** Crew HQ live stage, roster & watercooler modal */
+	CREW_HQ: 548,
 
 	/** Document Graph modal */
 	DOCUMENT_GRAPH: 545,
@@ -333,7 +437,7 @@ export const MODAL_PRIORITIES = {
 	 * graph, so Escape closes the editor first and leaves the graph open for a
 	 * second Escape.
 	 */
-	DELEGATION_GRAPH_EDGE_EDITOR: 548,
+	DELEGATION_GRAPH_EDGE_EDITOR: 551,
 
 	/** Computer History viewer (destination surface) */
 	COMPUTER_HISTORY: 547,
@@ -360,6 +464,9 @@ export const MODAL_PRIORITIES = {
 
 	/** System log viewer overlay */
 	LOG_VIEWER: 500,
+
+	/** Maestro Cue runtime escalation slide-over drawer (above all Cue tabs & sub-modals) */
+	CUE_ESCALATION_DRAWER: 471,
 
 	/** Maestro Cue backup diff viewer (above Cue modal + help) */
 	CUE_BACKUP_DIFF: 470,
@@ -392,6 +499,11 @@ export const MODAL_PRIORITIES = {
 	 *  Cue modal. No Cue sub-modal can be open while this menu is, so the free
 	 *  slot above them is safe. */
 	CUE_PIPELINE_SELECTOR: 467,
+
+	/** The Pipeline Graph's safety-check popover (the Risks / Guardrails chip),
+	 *  while it is open. Same reasoning as CUE_PIPELINE_SELECTOR: Escape closes
+	 *  the popover instead of the whole Cue modal. */
+	CUE_POLICY_DIAGNOSTICS: 468,
 
 	/** Maestro Cue dashboard modal */
 	CUE_MODAL: 460,
@@ -454,6 +566,10 @@ export const MODAL_PRIORITIES = {
 	 * Escape closes the popover before anything underneath it. */
 	NOTIFICATION_CENTER: 221,
 
+	/** Files panel directory switcher (the `⋯` beside the path) - a small
+	 * dropdown, so Escape closes it before anything underneath. */
+	FILE_TREE_ROOT_MENU: 222,
+
 	/** Branch switcher (fuzzy branch picker from the header git pill) - above the
 	 * git viewers so it layers on top when opened while one is showing. 205, not
 	 * 210: THOUGHT_STREAM already owns 210, and the uniqueness guard in
@@ -463,6 +579,9 @@ export const MODAL_PRIORITIES = {
 	/** Streaming git command console (pull / push) - above the branch switcher,
 	 * which is what launches a checkout that can spill into it. */
 	GIT_COMMAND_RUNNER: 215,
+
+	/** Crew diff-to-persona attribution popover inside GitDiffViewer (> GIT_DIFF: 200) */
+	CREW_DIFF_ATTRIBUTION_POPOVER: 201,
 
 	/** Git diff preview overlay */
 	GIT_DIFF: 200,
@@ -483,6 +602,9 @@ export const MODAL_PRIORITIES = {
 	/** Image lightbox overlay */
 	LIGHTBOX: 150,
 
+	/** Crew Squad Draft Picker popover in the main AI composer toolbar */
+	CREW_DRAFT_POPOVER: 146,
+
 	/** Edit-queued-item modal (below lightbox/annotator so those open on top of it
 	 * and Escape closes them first while editing a queued message's images). */
 	QUEUED_ITEM_EDIT: 145,
@@ -491,10 +613,15 @@ export const MODAL_PRIORITIES = {
 	 * lightbox and annotator, both of which open from inside it. */
 	STAGED_IMAGES_ORGANIZER: 143,
 
+	/** A Design Mode chip's popover in the composer (its block and note). Beside
+	 * the staged-images organizer, its neighbour above the composer; nothing
+	 * opens from inside it. */
+	DESIGN_PICK_POPOVER: 144,
+
 	/**
-	 * Record view for one row of a tabular preview - CSV/TSV and parquet both
-	 * open `<RecordDetailModal>` from the file preview beneath them. One
-	 * constant rather than one per format: they are the same surface at the
+	 * Record view for one row of a tabular preview - CSV/TSV, parquet, and
+	 * SQLite all open `<RecordDetailModal>` from the file preview beneath them.
+	 * One constant rather than one per format: they are the same surface at the
 	 * same tier, and two names at the same number is a distinction the layer
 	 * stack cannot act on.
 	 */

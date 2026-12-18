@@ -38,6 +38,8 @@ import { setLiveDraft } from '../../utils/liveDraftStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { uploadPathlessFile } from '../../utils/osFileDrop';
+import { readBlobAsDataUrl } from '../../utils/imageData';
+import { isMediaStreamUrl } from '../../../shared/mediaTypes';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { useDebouncedValue } from '../utils';
 import { useInputSync } from './useInputSync';
@@ -45,8 +47,12 @@ import { useTabCompletion } from './useTabCompletion';
 import type { TabCompletionSuggestion } from './useTabCompletion';
 import { useAtMentionCompletion } from './useAtMentionCompletion';
 import { useMentionPicker, type MentionPickerItem, type MentionCategory } from './useMentionPicker';
-import { useInputProcessing } from './useInputProcessing';
+import { useInputProcessing, type ProcessInputOptions } from './useInputProcessing';
 import { useInputKeyDown } from './useInputKeyDown';
+import {
+	canModeratorReadImages,
+	flashModeratorCannotReadImages,
+} from '../../components/ChatComposer';
 import {
 	useCrossAgentDispatch,
 	type SpawnBackgroundSynopsisFn,
@@ -60,6 +66,8 @@ import { formatFileMention, stripMentionQuotes } from '../../../shared/mentionPa
 import { IMAGE_EXTENSIONS } from '../../utils/fileExplorerIcons/shared';
 import { screenshotReferenceLabel } from '../../utils/stagedImageOrder';
 import { STAGED_IMAGE_MIME } from '../../components/InputArea/components/stagedImageDrag';
+import { clipboardHasImage } from '../../components/ChatComposer/pasteTrim';
+import { pasteTextWithoutBlankLineEdges } from '../../utils/pasteText';
 import {
 	normalizeComposerCommandMode,
 	type ComposerCommandMode,
@@ -84,7 +92,8 @@ const EMPTY_STAGED_IMAGES: string[] = [];
  * Convert an absolute filesystem path into the form used inside an `@` mention:
  * if it sits inside `projectRoot`, return the relative path; otherwise return
  * the absolute path unchanged. Forward-slash normalised so Windows drops still
- * produce a clean mention.
+ * produce a clean mention. Group chat rooms omit `projectRoot` on external
+ * drops so every dropped path remains absolute.
  */
 function toMentionPath(absolutePath: string, projectRoot?: string): string {
 	const norm = absolutePath.replace(/\\/g, '/');
@@ -173,17 +182,9 @@ export interface UseInputHandlersReturn {
 	/** Set staged images for the current message */
 	setStagedImages: (images: string[] | ((prev: string[]) => string[])) => void;
 	/** Process and send the current input */
-	processInput: (
-		text?: string,
-		options?: { forceParallel?: boolean; images?: string[]; sessionId?: string; tabId?: string }
-	) => void;
+	processInput: (text?: string, options?: ProcessInputOptions) => void;
 	/** Ref to latest processInput for use in memoized callbacks */
-	processInputRef: React.MutableRefObject<
-		(
-			text?: string,
-			options?: { forceParallel?: boolean; images?: string[]; sessionId?: string; tabId?: string }
-		) => void
-	>;
+	processInputRef: React.MutableRefObject<(text?: string, options?: ProcessInputOptions) => void>;
 	/** Keyboard event handler for the input textarea */
 	handleInputKeyDown: (e: React.KeyboardEvent) => void;
 	/** Capture the agent/tab that owns the composer when the input gains focus */
@@ -381,22 +382,12 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 	const setStagedImages = useCallback(
 		(imagesOrUpdater: string[] | ((prev: string[]) => string[])) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
-			if (!activeSession) return;
-			updateSessionWith(activeSession.id, (s) => {
-				const tabId = s.activeTabId;
-				if (!tabId) return s;
-				return {
-					...s,
-					aiTabs: s.aiTabs.map((tab) => {
-						if (tab.id !== tabId) return tab;
-						const currentImages = tab.stagedImages || [];
-						const newImages =
-							typeof imagesOrUpdater === 'function'
-								? imagesOrUpdater(currentImages)
-								: imagesOrUpdater;
-						return { ...tab, stagedImages: newImages };
-					}),
-				};
+			if (!activeSession?.activeTabId) return;
+			updateAiTab(activeSession.id, activeSession.activeTabId, (tab) => {
+				const currentImages = tab.stagedImages || [];
+				const newImages =
+					typeof imagesOrUpdater === 'function' ? imagesOrUpdater(currentImages) : imagesOrUpdater;
+				return { ...tab, stagedImages: newImages };
 			});
 		},
 		[]
@@ -722,12 +713,7 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 	});
 
 	// processInputRef - maintained for access in memoized callbacks without stale closures
-	const processInputRef = useRef<
-		(
-			text?: string,
-			options?: { forceParallel?: boolean; images?: string[]; sessionId?: string; tabId?: string }
-		) => void
-	>(() => {});
+	const processInputRef = useRef<(text?: string, options?: ProcessInputOptions) => void>(() => {});
 	useEffect(() => {
 		processInputRef.current = processInput;
 	}, [processInput]);
@@ -784,43 +770,18 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 		}
 	}, [syncAiInputToSession, syncTerminalInputToSession]);
 
-	const handleReplayMessage = useCallback(
-		(text: string, images?: string[]) => {
-			// Preserve draft input so replay doesn't clobber what the user was typing
-			const draftInput = useComposerInputStore.getState().aiValue;
-			const activeSession = selectActiveSession(useSessionStore.getState());
-			const activeTab = activeSession ? getActiveTab(activeSession) : null;
-			const draftImages = activeTab?.stagedImages ? [...activeTab.stagedImages] : [];
-			// The restore below runs a tick later - pin it to the tab that OWNS the
-			// draft so it can't be written onto whatever tab is active by then.
-			const draftTabId = useComposerInputStore.getState().aiValueTabId ?? activeTabIdRef.current;
-			const pin = activeSession
-				? { sessionId: activeSession.id, tabId: draftTabId ?? activeTab?.id }
-				: undefined;
-
-			if (images && images.length > 0) {
-				setStagedImages(images);
-			}
-			setTimeout(() => {
-				// Pin the agent/tab from click time so a focus change before the
-				// timeout cannot retarget the replay. Images were staged above.
-				processInputRef.current(text, pin);
-				// Restore draft input after processInput clears it
-				if (draftInput) {
-					setInputValue(draftInput);
-					if (pin) {
-						syncAiInputToSession(draftInput, pin);
-					} else {
-						syncAiInputToSession(draftInput);
-					}
-				}
-				if (draftImages.length > 0) {
-					setStagedImages(draftImages);
-				}
-			}, 0);
-		},
-		[setStagedImages, setInputValue, syncAiInputToSession]
-	);
+	const handleReplayMessage = useCallback((text: string, images?: string[]) => {
+		// The replayed text and images go straight to processInput, which leaves
+		// the composer alone for a send it did not read from it. The user's draft
+		// (text, staged images, command mode) survives the replay untouched.
+		const activeSession = selectActiveSession(useSessionStore.getState());
+		const activeTab = activeSession ? getActiveTab(activeSession) : null;
+		processInputRef.current(text, {
+			// Pin the agent/tab from click time so the send cannot be retargeted.
+			...(activeSession && { sessionId: activeSession.id, tabId: activeTab?.id }),
+			images: images ?? [],
+		});
+	}, []);
 
 	const handlePaste = useCallback(
 		(e: React.ClipboardEvent) => {
@@ -834,26 +795,13 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 			const isDirectAIMode = activeSession && activeSession.inputMode === 'ai';
 
 			const items = e.clipboardData.items;
-			const hasImage = Array.from(items).some((item) => item.type.startsWith('image/'));
+			const hasImage = clipboardHasImage(e.clipboardData);
 
-			// Handle text paste with whitespace trimming
-			if (!hasImage && !isGroupChatActive) {
-				const text = e.clipboardData.getData('text/plain');
-				if (text) {
-					const trimmedText = text.trim();
-					if (trimmedText !== text) {
-						e.preventDefault();
-						const target = e.target as HTMLTextAreaElement;
-						const start = target.selectionStart ?? 0;
-						const end = target.selectionEnd ?? 0;
-						const currentValue = target.value;
-						const newValue = currentValue.slice(0, start) + trimmedText + currentValue.slice(end);
-						setInputValue(newValue);
-						requestAnimationFrame(() => {
-							target.selectionStart = target.selectionEnd = start + trimmedText.length;
-						});
-					}
-				}
+			// Text paste: only the blank lines around it go (text copied from a chat
+			// message often trails line breaks). No full trim: dictation tools such
+			// as Scribe append a trailing space on purpose.
+			if (!hasImage) {
+				pasteTextWithoutBlankLineEdges(e);
 				return;
 			}
 
@@ -872,6 +820,15 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 					detail: 'Press Esc to step back toward the agent',
 				});
 				return;
+			}
+
+			if (isGroupChatActive) {
+				const chat = useGroupChatStore.getState().groupChats.find((c) => c.id === groupChatId);
+				if (!canModeratorReadImages(chat?.moderatorAgentId)) {
+					e.preventDefault();
+					flashModeratorCannotReadImages();
+					return;
+				}
 			}
 
 			for (let i = 0; i < items.length; i++) {
@@ -909,7 +866,7 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 				}
 			}
 		},
-		[setInputValue, setStagedImages, getCommandMode]
+		[setStagedImages, getCommandMode]
 	);
 
 	/**
@@ -984,19 +941,14 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 		[setInputValue]
 	);
 
-	const appendMentionsToGroupChatDraft = useCallback((paths: string[], pinnedChatId?: string) => {
-		if (paths.length === 0) return;
-		const joined = paths.map((p) => formatFileMention(p)).join(' ');
-		// Reading the store via getState() (instead of subscribing) is intentional:
-		// this callback only runs on user drop events, so we always want the latest
-		// chatId / setter at fire time and don't want stale-closure invalidation to
-		// re-create the callback (and bust handleDrop's useCallback deps) on every
-		// store update.
-		//
-		// `pinnedChatId` is the chat the drop happened in. An upload resolves
-		// asynchronously, so without the pin a mention would land in whichever chat
-		// is open when it finishes - or vanish entirely once the user has left
-		// group chat.
+	/**
+	 * Append free text to the room draft on screen, or to `pinnedChatId` when the
+	 * write can land after the user has moved rooms. Reads the store through
+	 * `getState()` so a user drop always sees the live chat and setter without
+	 * re-creating the callback (and busting `handleDrop`'s deps) on every update.
+	 */
+	const appendTextToGroupChatDraft = useCallback((text: string, pinnedChatId?: string) => {
+		if (!text) return;
 		const { activeGroupChatId, setGroupChats } = useGroupChatStore.getState();
 		const chatId = pinnedChatId ?? activeGroupChatId;
 		if (!chatId) return;
@@ -1005,11 +957,19 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 				if (c.id !== chatId) return c;
 				const current = c.draftMessage ?? '';
 				const sep = current && !/\s$/.test(current) ? ' ' : '';
-				const next = current ? current + sep + joined + ' ' : joined + ' ';
+				const next = current ? current + sep + text + ' ' : text + ' ';
 				return { ...c, draftMessage: next };
 			})
 		);
 	}, []);
+
+	const appendMentionsToGroupChatDraft = useCallback(
+		(paths: string[], pinnedChatId?: string) => {
+			if (paths.length === 0) return;
+			appendTextToGroupChatDraft(paths.map((p) => formatFileMention(p)).join(' '), pinnedChatId);
+		},
+		[appendTextToGroupChatDraft]
+	);
 
 	/**
 	 * Attach dropped files that carry no filesystem path (the web-desktop build
@@ -1122,10 +1082,20 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 			// somewhere else.
 			const stagedImageIndex = e.dataTransfer.getData(STAGED_IMAGE_MIME);
 			if (stagedImageIndex !== '') {
-				if (isGroupChatActive || !isDirectAIMode) return;
 				const index = Number(stagedImageIndex);
 				if (!Number.isInteger(index) || index < 0) return;
-				appendToAiInput(screenshotReferenceLabel(index));
+				const label = screenshotReferenceLabel(index);
+				if (isGroupChatActive) {
+					// A room gets the same end-of-draft append AI chat has. The
+					// top-level preventDefault keeps the browser from also inserting
+					// the drag's text/plain flavour at the pointer, so the reference
+					// lands once. This is text only: the image was already staged, and
+					// the room's send gate still decides whether it may be attached.
+					appendTextToGroupChatDraft(label, groupChatId);
+					return;
+				}
+				if (!isDirectAIMode) return;
+				appendToAiInput(label);
 				inputRef.current?.focus();
 				return;
 			}
@@ -1174,15 +1144,22 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 						const absolutePath = `${treeRoot}/${p}`;
 						void window.maestro.fs
 							.readFile(absolutePath, sshRemoteId)
-							.then((content) => {
-								if (typeof content !== 'string' || !content.startsWith('data:image/')) return;
+							.then(async (content) => {
+								if (typeof content !== 'string') return;
+								let dataUrl = content;
+								if (isMediaStreamUrl(content)) {
+									const response = await fetch(content);
+									if (!response.ok) return;
+									dataUrl = await readBlobAsDataUrl(await response.blob());
+								}
+								if (!dataUrl.startsWith('data:image/')) return;
 								setStagedImages((prev) => {
-									if (prev.includes(content)) {
+									if (prev.includes(dataUrl)) {
 										setSuccessFlashNotification('Duplicate image ignored');
 										setTimeout(() => setSuccessFlashNotification(null), 2000);
 										return prev;
 									}
-									return [...prev, content];
+									return [...prev, dataUrl];
 								});
 							})
 							.catch(() => {
@@ -1207,11 +1184,31 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 			const externalPaths: string[] = [];
 			// Files with no resolvable path (browser drops) get uploaded instead.
 			const pathlessFiles: File[] = [];
-			const projectRoot = activeSession?.projectRoot ?? activeSession?.fullPath;
+			// In a room, dropped paths must be absolute: a room has no single project
+			// root, and the moderator's working directory is arbitrary. Only an
+			// absolute path resolves for every participant.
+			const projectRoot = isGroupChatActive
+				? undefined
+				: (activeSession?.projectRoot ?? activeSession?.fullPath);
+
+			let roomModeratorRefusedImages = false;
+			if (isGroupChatActive) {
+				const chat = useGroupChatStore.getState().groupChats.find((c) => c.id === groupChatId);
+				if (!canModeratorReadImages(chat?.moderatorAgentId)) {
+					const hasAnyImage = Array.from(files).some((file) => file.type.startsWith('image/'));
+					if (hasAnyImage) {
+						roomModeratorRefusedImages = true;
+						flashModeratorCannotReadImages();
+					}
+				}
+			}
 
 			for (let i = 0; i < files.length; i++) {
 				const file = files[i];
 				if (file.type.startsWith('image/')) {
+					if (roomModeratorRefusedImages) {
+						continue;
+					}
 					const reader = new FileReader();
 					reader.onload = (event) => {
 						if (event.target?.result) {
@@ -1290,6 +1287,7 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 			setStagedImages,
 			appendToAiInput,
 			appendMentionsToAiInput,
+			appendTextToGroupChatDraft,
 			appendMentionsToGroupChatDraft,
 			uploadAndMentionPathlessFiles,
 			getCommandMode,

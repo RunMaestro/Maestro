@@ -1,13 +1,13 @@
 import React, {
 	useState,
 	useEffect,
+	useLayoutEffect,
 	useCallback,
 	useMemo,
 	useRef,
 	forwardRef,
 	useImperativeHandle,
 } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
 import { Search, X, ArrowUp } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import type { Theme, HistoryEntry, HistoryEntryType } from '../../types';
@@ -17,16 +17,17 @@ import {
 	HistoryEntryItem,
 	HistoryFilterToggle,
 	HistoryStatsBar,
-	ESTIMATED_ROW_HEIGHT,
-	estimateHistoryRowHeight,
+	HISTORY_FEED_PAGE_SIZE,
 	UNIFIED_HISTORY_FILTERS_KEY,
+	bucketCountForLookback,
+	useHistoryFeedView,
 	resolveInitialHistoryFilters,
 	savePersistedHistoryFilters,
 } from '../History';
 import type { PrecomputedGraphBucket } from '../History/ActivityGraph';
 import type { HistoryStats } from '../History';
 import { HistoryDetailModal } from '../HistoryDetailModal';
-import { useListNavigation, useThrottledCallback } from '../../hooks';
+import { useDebouncedValue } from '../../hooks/utils/useThrottle';
 import { useHistoryPagination } from '../../hooks/history/useHistoryPagination';
 import type { PaginatedPage } from '../../hooks/history/useHistoryPagination';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
@@ -34,27 +35,31 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import type { TabFocusHandle } from './OverviewTab';
-import { lookbackHoursToDays, bucketCountForLookback } from './lookback';
+import { lookbackHoursToDays } from './lookback';
 import { logger } from '../../utils/logger';
 import { trackShortcutUsage } from '../../utils/shortcutTracking';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
-import { visibleHistoryEntryTypes } from '../../../shared/history';
+import { createHistorySearchMatcher, visibleHistoryEntryTypes } from '../../../shared/history';
+import type { UnifiedHistoryEntry } from '../../../shared/directorNotesTypes';
+import type { ResumeSessionOptions } from '../../hooks/agent/useAgentSessionManagement';
 
-/** Page size for progressive loading */
-const PAGE_SIZE = 100;
+/** Typing pause before a search query goes to the main process. */
+const SEARCH_DEBOUNCE_MS = 250;
 
-/** Distance from bottom (in px) at which to trigger loading the next page */
-const SCROLL_LOAD_THRESHOLD = 500;
-
-interface UnifiedHistoryEntry extends HistoryEntry {
-	agentName?: string;
-	sourceSessionId: string;
-}
-
-interface UnifiedHistoryTabProps {
+export interface UnifiedHistoryTabProps {
 	theme: Theme;
-	/** Navigate to a session tab - receives (sourceSessionId, agentSessionId) */
-	onResumeSession?: (sourceSessionId: string, agentSessionId: string, sessionName?: string) => void;
+	/** Resume the selected record under its recorded owner; only true confirms success. */
+	onResumeSession?: (
+		sourceSessionId: string,
+		agentSessionId: string,
+		sessionName?: string,
+		projectPath?: string,
+		opts?: ResumeSessionOptions,
+		/** Recheck before navigation/closing after an asynchronous resume. */
+		isCurrent?: () => boolean
+	) => boolean | void | Promise<boolean | void>;
+	/** Director Notes parks inactive tabs without unmounting them. */
+	isActive?: boolean;
 	fileTree?: FileNode[];
 	cwd?: string;
 	projectRoot?: string;
@@ -69,6 +74,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		{
 			theme,
 			onResumeSession,
+			isActive = true,
 			fileTree,
 			cwd,
 			projectRoot,
@@ -101,7 +107,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		);
 		/** At least one entry type is switched off, so the list is narrowed. */
 		const hasNarrowingTypeFilter = activeFilterArray.length < visibleTypes.length;
-		const [detailModalEntry, setDetailModalEntry] = useState<HistoryEntry | null>(null);
+		const [detailModalEntry, setDetailModalEntry] = useState<UnifiedHistoryEntry | null>(null);
 		const [historyStats, setHistoryStats] = useState<HistoryStats | null>(null);
 		const [searchExpanded, setSearchExpanded] = useState(false);
 		// Phone: the activity graph gets its own row. Beside the search button and
@@ -109,6 +115,11 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		// ("Sep 5", "Now") printed on top of each other.
 		const phone = usePhoneLayout();
 		const [searchQuery, setSearchQuery] = useState('');
+		// The search runs in the main process over the whole lookback window,
+		// before pagination. Filtering the loaded page here only ever saw the
+		// newest 100 rows, so anything older came back "No entries matching".
+		const debouncedSearch = useDebouncedValue(searchQuery.trim(), SEARCH_DEBOUNCE_MS);
+		const searchMatcher = useMemo(() => createHistorySearchMatcher(searchQuery), [searchQuery]);
 
 		// Pre-computed graph buckets from backend (covers all entries in
 		// the lookback window - server-cached). Independent from the
@@ -119,17 +130,12 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		const [graphRange, setGraphRange] = useState<{ start: number; end: number } | undefined>(
 			undefined
 		);
-		// Viewport range for the red scroll indicator on the activity graph
-		const [graphViewportRange, setGraphViewportRange] = useState<
-			{ start: number; end: number } | undefined
-		>(undefined);
-		const graphRefreshScheduled = useRef(false);
 
 		const listRef = useRef<HTMLDivElement>(null);
 		const searchInputRef = useRef<HTMLInputElement>(null);
 
 		// Page loader for the shared pagination hook. Memoized on
-		// `lookbackHours` so changing the lookback resets the window
+		// `lookbackHours` and the search so changing either resets the window
 		// (the hook re-runs its initial load when this identity changes).
 		// Side effect: keeps `historyStats` in sync from the same IPC
 		// response so we don't fan out to a second call.
@@ -140,6 +146,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 					filter: activeFilterArray,
 					limit,
 					offset,
+					search: debouncedSearch || undefined,
 				});
 				if (result.stats) {
 					setHistoryStats(result.stats);
@@ -150,7 +157,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 					total: result.total,
 				};
 			},
-			[lookbackHours, activeFilterArray]
+			[lookbackHours, activeFilterArray, debouncedSearch]
 		);
 
 		const getEntryId = useCallback((entry: UnifiedHistoryEntry) => entry.id, []);
@@ -169,7 +176,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 			prependLiveEntry,
 			mutateEntries,
 		} = useHistoryPagination<UnifiedHistoryEntry>({
-			pageSize: PAGE_SIZE,
+			pageSize: HISTORY_FEED_PAGE_SIZE,
 			loadPage,
 			getEntryId,
 		});
@@ -203,99 +210,6 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 				sessionsRef.current = s.sessions;
 			});
 		}, []);
-
-		useEffect(() => {
-			const flushPending = () => {
-				rafIdRef.current = null;
-				const batch = pendingEntriesRef.current;
-				if (batch.length === 0) return;
-				pendingEntriesRef.current = [];
-
-				// Dedupe within the batch itself
-				const seen = new Set<string>();
-				const uniqueBatch: UnifiedHistoryEntry[] = [];
-				for (const entry of batch) {
-					if (!seen.has(entry.id)) {
-						seen.add(entry.id);
-						uniqueBatch.push(entry);
-					}
-				}
-
-				// Per-type tally of what we'll attempt to insert; needed
-				// for the stats bump regardless of whether the prepend
-				// actually lands (it only lands when the window is at top).
-				let newAuto = 0;
-				let newUser = 0;
-				let newCue = 0;
-				let newAgent = 0;
-				let prepended = 0;
-				for (const entry of uniqueBatch) {
-					if (entry.type === 'AUTO') newAuto++;
-					else if (entry.type === 'USER') newUser++;
-					else if (entry.type === 'CUE') newCue++;
-					else if (entry.type === 'AGENT') newAgent++;
-					if (prependLiveEntry(entry)) prepended++;
-				}
-
-				if (newAuto > 0 || newUser > 0 || newCue > 0 || newAgent > 0) {
-					setHistoryStats((prevStats) => {
-						if (!prevStats) return prevStats;
-						return {
-							...prevStats,
-							autoCount: prevStats.autoCount + newAuto,
-							userCount: prevStats.userCount + newUser,
-							cueCount: (prevStats.cueCount ?? 0) + newCue,
-							agentEntryCount: (prevStats.agentEntryCount ?? 0) + newAgent,
-							totalCount: prevStats.totalCount + newAuto + newUser + newCue + newAgent,
-						};
-					});
-				}
-
-				// Schedule a graph refetch when entries actually landed in
-				// the visible window. The server cache is keyed by file
-				// mtime+size so any append invalidates it; one coalesced
-				// refresh per animation frame keeps the graph fresh
-				// without per-entry IPC churn.
-				if (prepended > 0 && !graphRefreshScheduled.current) {
-					graphRefreshScheduled.current = true;
-					requestAnimationFrame(() => {
-						graphRefreshScheduled.current = false;
-						void refreshGraphData();
-					});
-				}
-			};
-
-			const cleanup = window.maestro.directorNotes.onHistoryEntryAdded(
-				(rawEntry, sourceSessionId) => {
-					// Check if entry is within lookback window
-					if (lookbackHours !== null) {
-						const cutoff = Date.now() - lookbackHours * 60 * 60 * 1000;
-						if (rawEntry.timestamp < cutoff) return;
-					}
-
-					const enriched = {
-						...rawEntry,
-						sourceSessionId,
-						agentName: sessionsRef.current.find((s) => s.id === sourceSessionId)?.name,
-					} as UnifiedHistoryEntry;
-
-					pendingEntriesRef.current.push(enriched);
-
-					// Coalesce into a single frame update
-					if (rafIdRef.current === null) {
-						rafIdRef.current = requestAnimationFrame(flushPending);
-					}
-				}
-			);
-
-			return () => {
-				cleanup();
-				if (rafIdRef.current !== null) {
-					cancelAnimationFrame(rafIdRef.current);
-				}
-				pendingEntriesRef.current = [];
-			};
-		}, [lookbackHours, prependLiveEntry]);
 
 		useImperativeHandle(
 			ref,
@@ -360,227 +274,192 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		const filteredEntries = useMemo(() => {
 			return entries.filter((entry) => {
 				if (!activeFilters.has(entry.type)) return false;
-				if (searchQuery) {
-					const search = searchQuery.toLowerCase();
-					if (
-						!entry.summary?.toLowerCase().includes(search) &&
-						!entry.agentName?.toLowerCase().includes(search)
-					) {
-						return false;
-					}
-				}
+				// The server already searched every page it returns. This pass
+				// covers live entries prepended while a search is open, and the
+				// debounce gap while a new query is in flight.
+				if (searchMatcher && !searchMatcher(entry)) return false;
 				return true;
 			});
-		}, [entries, activeFilters, searchQuery]);
-
-		// Sync activeFilters when the Cue Encore feature is toggled. Only a
-		// genuine off->on transition auto-enables the CUE filter (new feature
-		// just became available). We must NOT force CUE on at mount, otherwise
-		// a persisted "CUE deselected" choice would be clobbered on every open.
-		const prevCueEnabledRef = useRef(maestroCueEnabled);
-		useEffect(() => {
-			const wasEnabled = prevCueEnabledRef.current;
-			prevCueEnabledRef.current = maestroCueEnabled;
-			setActiveFilters((prev) => {
-				if (!maestroCueEnabled && prev.has('CUE')) {
-					const next = new Set(prev);
-					next.delete('CUE');
-					return next;
-				}
-				if (maestroCueEnabled && !wasEnabled && !prev.has('CUE')) {
-					return new Set([...prev, 'CUE']);
-				}
-				return prev;
-			});
-		}, [maestroCueEnabled]);
+		}, [entries, activeFilters, searchMatcher]);
 
 		// Persist the selection so it survives modal close and app restart.
 		useEffect(() => {
 			savePersistedHistoryFilters(UNIFIED_HISTORY_FILTERS_KEY, activeFilters);
 		}, [activeFilters]);
 
-		// Toggle filter
-		const toggleFilter = useCallback((type: HistoryEntryType) => {
-			setActiveFilters((prev) => {
-				const next = new Set(prev);
-				if (next.has(type)) next.delete(type);
-				else next.add(type);
-				return next;
-			});
-		}, []);
-
-		// Virtualization. Use the worst-case-aware estimate so the initial
-		// paint never positions a row higher than its content needs -
-		// adjacent rows would otherwise overlap until ResizeObserver caught up.
-		const estimateSize = useCallback(
-			(index: number) => {
-				const entry = filteredEntries[index];
-				if (!entry) return ESTIMATED_ROW_HEIGHT;
-				return estimateHistoryRowHeight(entry);
+		// Capture the selected record itself. Native IDs may collide across owners,
+		// accounts and hosts, and current agent settings cannot label old history.
+		const resumeRequestRef = useRef(0);
+		const handleResumeEntry = useCallback(
+			async (entry: UnifiedHistoryEntry): Promise<boolean> => {
+				const request = ++resumeRequestRef.current;
+				const isCurrent = () => resumeRequestRef.current === request;
+				if (!onResumeSession || !isActive || !entry.agentSessionId) return false;
+				if (!entry.sourceSessionId) {
+					notifyCenterFlash({
+						message: 'The recorded owner of this history entry is unavailable',
+						color: 'yellow',
+					});
+					return false;
+				}
+				const resumed = await onResumeSession(
+					entry.sourceSessionId,
+					entry.agentSessionId,
+					entry.sessionName,
+					entry.projectPath,
+					{
+						targetSessionId: entry.sourceSessionId,
+						nativeSessionBinding: entry.nativeSessionBinding
+							? structuredClone(entry.nativeSessionBinding)
+							: undefined,
+					},
+					isCurrent
+				);
+				return resumed === true && isCurrent();
 			},
-			[filteredEntries]
+			[onResumeSession, isActive]
 		);
 
-		const virtualizer = useVirtualizer({
-			count: filteredEntries.length,
-			getScrollElement: () => listRef.current,
-			estimateSize,
-			// Key measurements to the ENTRY, not its slot - see the identical note in
-			// HistoryPanel. Without this, filtering leaves each row wearing the
-			// measured height of whatever previously occupied its index, which shows
-			// up as uneven gaps between cards.
-			getItemKey: (index) => filteredEntries[index]?.id ?? index,
-			overscan: 5,
-			gap: 12,
-			initialRect: { width: 300, height: 600 },
-		});
+		const handleSelectAlternate = useCallback(
+			(entry: UnifiedHistoryEntry) => {
+				if (!entry.agentSessionId) {
+					notifyCenterFlash({
+						message: 'No session recorded for this entry',
+						color: 'yellow',
+					});
+					return;
+				}
+				trackShortcutUsage('historyJumpToSession');
+				void handleResumeEntry(entry);
+			},
+			[handleResumeEntry]
+		);
 
-		// List navigation
+		const getOffsetForTimestamp = useCallback(
+			(timestampMs: number) =>
+				window.maestro.directorNotes.getOffsetForTimestamp(timestampMs, {
+					lookbackDays: lookbackHoursToDays(lookbackHours),
+					filter: activeFilterArray,
+				}),
+			[lookbackHours, activeFilterArray]
+		);
+
 		const {
+			virtualizer,
 			selectedIndex,
 			setSelectedIndex,
-			handleKeyDown: listNavKeyDown,
-		} = useListNavigation({
-			listLength: filteredEntries.length,
-			onSelect: (index) => {
-				if (index >= 0 && index < filteredEntries.length) {
-					setDetailModalEntry(filteredEntries[index]);
-				}
-			},
-			// Cmd/Ctrl+Enter jumps to the agent and tab the entry came from,
-			// matching the entry's session pill.
-			onSelectAlternate: onResumeSession
-				? (index) => {
-						const entry = filteredEntries[index];
-						if (!entry?.agentSessionId) {
-							notifyCenterFlash({
-								message: 'No session recorded for this entry',
-								color: 'yellow',
-							});
-							return;
-						}
-						trackShortcutUsage('historyJumpToSession');
-						onResumeSession(entry.sourceSessionId, entry.agentSessionId, entry.sessionName);
-					}
-				: undefined,
-			initialIndex: -1,
+			listNavHandleKeyDown: listNavKeyDown,
+			graphViewportRange,
+			setGraphViewportRange,
+			handleScroll,
+			handleGraphBarClick,
+			toggleFilter,
+			scheduleGraphRefresh,
+		} = useHistoryFeedView<UnifiedHistoryEntry>({
+			entries: filteredEntries,
+			listRef,
+			isLoading,
+			loadMoreOlder,
+			jumpToOffset,
+			getOffsetForTimestamp,
+			onSelectEntry: setDetailModalEntry,
+			onSelectAlternate: onResumeSession ? handleSelectAlternate : undefined,
+			maestroCueEnabled,
+			setActiveFilters,
+			refreshGraphData,
 		});
 
-		// Scroll selected into view
-		useEffect(() => {
-			if (selectedIndex >= 0) {
-				virtualizer.scrollToIndex(selectedIndex, { align: 'auto' });
-			}
-		}, [selectedIndex, virtualizer]);
-
-		// Scroll handler: pagination + viewport indicator
-		const scrollTargetRef = useRef<HTMLDivElement | null>(null);
-
-		const handleScrollInner = useCallback(() => {
-			const el = scrollTargetRef.current || listRef.current;
-
-			// Pagination: load next older page when near bottom. The hook
-			// guards against concurrent calls and no-ops when there's
-			// nothing more to load.
-			if (el && !isLoading) {
-				const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < SCROLL_LOAD_THRESHOLD;
-				if (nearBottom) {
-					void loadMoreOlder();
-				}
-			}
-
-			// Viewport indicator: track which entries are visible
-			const visibleItems = virtualizer.getVirtualItems();
-			if (visibleItems.length === 0) {
-				setGraphViewportRange(undefined);
-				return;
-			}
-
-			if (
-				el &&
-				el.scrollTop < 10 &&
-				visibleItems[visibleItems.length - 1]?.index >= filteredEntries.length - 1
-			) {
-				setGraphViewportRange(undefined);
-			} else {
-				const firstIdx = visibleItems[0]?.index ?? 0;
-				const lastIdx = visibleItems[visibleItems.length - 1]?.index ?? 0;
-				const topEntry = filteredEntries[firstIdx];
-				const bottomEntry = filteredEntries[lastIdx];
-				if (topEntry && bottomEntry) {
-					setGraphViewportRange({
-						start: bottomEntry.timestamp,
-						end: topEntry.timestamp,
-					});
-				}
-			}
-		}, [isLoading, loadMoreOlder, virtualizer, filteredEntries]);
-
-		// Throttle to ~240fps for smooth indicator movement
-		const throttledScrollHandler = useThrottledCallback(handleScrollInner, 4);
-
-		const handleScroll = useCallback(
-			(e: React.UIEvent<HTMLDivElement>) => {
-				scrollTargetRef.current = e.currentTarget;
-				throttledScrollHandler();
-			},
-			[throttledScrollHandler]
-		);
+		useLayoutEffect(() => {
+			return () => {
+				// A late result must not close a newer selection or a parked history tab.
+				// Not keyed on the entry list: live entries stream in constantly (Cue writes
+				// most of them), and a list refresh must not refuse a jump already in flight.
+				resumeRequestRef.current++;
+			};
+		}, [detailModalEntry, selectedIndex, isActive]);
 
 		// Reset viewport indicator when filters or lookback change
 		useEffect(() => {
 			setGraphViewportRange(undefined);
-		}, [activeFilters, searchQuery, lookbackHours]);
+		}, [activeFilters, searchQuery, lookbackHours, setGraphViewportRange]);
 
-		/**
-		 * Click-to-jump on the activity graph.
-		 *
-		 * Fast path: target bucket is in the currently-loaded window →
-		 * scroll to it.
-		 *
-		 * Slow path: ask the server for the offset of the first entry at
-		 * (or just before) the bucket's end, then `jumpToOffset` to load
-		 * the single page anchored at that target. Memory stays bounded:
-		 * we never fill in every page in between.
-		 */
-		const handleGraphBarClick = useCallback(
-			async (bucketStart: number, bucketEnd: number) => {
-				const findIdx = (list: UnifiedHistoryEntry[]) =>
-					list.findIndex((e) => e.timestamp >= bucketStart && e.timestamp < bucketEnd);
+		useEffect(() => {
+			const flushPending = () => {
+				rafIdRef.current = null;
+				const batch = pendingEntriesRef.current;
+				if (batch.length === 0) return;
+				pendingEntriesRef.current = [];
 
-				const idx = findIdx(filteredEntries);
-				if (idx >= 0) {
-					setSelectedIndex(idx);
-					virtualizer.scrollToIndex(idx, { align: 'center', behavior: 'smooth' });
-					return;
+				const seen = new Set<string>();
+				const uniqueBatch: UnifiedHistoryEntry[] = [];
+				for (const entry of batch) {
+					if (!seen.has(entry.id)) {
+						seen.add(entry.id);
+						uniqueBatch.push(entry);
+					}
 				}
 
-				try {
-					const targetOffset = await window.maestro.directorNotes.getOffsetForTimestamp(
-						bucketEnd - 1,
-						{ lookbackDays: lookbackHoursToDays(lookbackHours), filter: activeFilterArray }
-					);
-					await jumpToOffset(targetOffset);
-					// After the window slides, the virtualizer's bookkeeping
-					// has new indices - let the next render flush before
-					// scrolling. Scroll-to-top is the right default; the
-					// target lives near it because we anchored the page.
-					requestAnimationFrame(() => {
-						virtualizer.scrollToIndex(0, { align: 'start', behavior: 'auto' });
+				let newAuto = 0;
+				let newUser = 0;
+				let newCue = 0;
+				let newAgent = 0;
+				let prepended = 0;
+				for (const entry of uniqueBatch) {
+					if (entry.type === 'AUTO') newAuto++;
+					else if (entry.type === 'USER') newUser++;
+					else if (entry.type === 'CUE') newCue++;
+					else if (entry.type === 'AGENT') newAgent++;
+					if (prependLiveEntry(entry)) prepended++;
+				}
+
+				if (newAuto > 0 || newUser > 0 || newCue > 0 || newAgent > 0) {
+					setHistoryStats((prevStats) => {
+						if (!prevStats) return prevStats;
+						return {
+							...prevStats,
+							autoCount: prevStats.autoCount + newAuto,
+							userCount: prevStats.userCount + newUser,
+							cueCount: (prevStats.cueCount ?? 0) + newCue,
+							agentEntryCount: (prevStats.agentEntryCount ?? 0) + newAgent,
+							totalCount: prevStats.totalCount + newAuto + newUser + newCue + newAgent,
+						};
 					});
-				} catch (error) {
-					logger.error('Failed to jump to graph bucket:', undefined, error);
 				}
-			},
-			[
-				filteredEntries,
-				lookbackHours,
-				activeFilterArray,
-				jumpToOffset,
-				setSelectedIndex,
-				virtualizer,
-			]
-		);
+
+				if (prepended > 0) {
+					scheduleGraphRefresh();
+				}
+			};
+
+			const cleanup = window.maestro.directorNotes.onHistoryEntryAdded(
+				(rawEntry, sourceSessionId) => {
+					if (lookbackHours !== null) {
+						const cutoff = Date.now() - lookbackHours * 60 * 60 * 1000;
+						if (rawEntry.timestamp < cutoff) return;
+					}
+
+					const enriched = {
+						...rawEntry,
+						sourceSessionId,
+						agentName: sessionsRef.current.find((s) => s.id === sourceSessionId)?.name,
+					} as UnifiedHistoryEntry;
+
+					pendingEntriesRef.current.push(enriched);
+
+					if (rafIdRef.current === null) {
+						rafIdRef.current = requestAnimationFrame(flushPending);
+					}
+				}
+			);
+
+			return () => {
+				cleanup();
+				if (rafIdRef.current !== null) {
+					cancelAnimationFrame(rafIdRef.current);
+				}
+				pendingEntriesRef.current = [];
+			};
+		}, [lookbackHours, prependLiveEntry, scheduleGraphRefresh]);
 
 		// Search toggle
 		const openSearch = useCallback(() => {
@@ -614,34 +493,10 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 			[listNavKeyDown, searchExpanded, openSearch]
 		);
 
-		// Navigate to a session tab - looks up sourceSessionId from the unified entry
-		const handleOpenSessionAsTab = useCallback(
-			(agentSessionId: string) => {
-				if (!onResumeSession) return;
-				const entry = entries.find((e) => e.agentSessionId === agentSessionId) as
-					| UnifiedHistoryEntry
-					| undefined;
-				if (entry) {
-					onResumeSession(entry.sourceSessionId, agentSessionId, entry.sessionName);
-				}
-			},
-			[onResumeSession, entries]
-		);
-
-		// Navigate to a session from the detail modal
-		const handleDetailResumeSession = useCallback(
-			(agentSessionId: string) => {
-				if (!onResumeSession || !detailModalEntry) return;
-				const entry = detailModalEntry as UnifiedHistoryEntry;
-				onResumeSession(entry.sourceSessionId, agentSessionId, entry.sessionName);
-			},
-			[onResumeSession, detailModalEntry]
-		);
-
 		const openDetailModal = useCallback(
 			(entry: HistoryEntry, index: number) => {
 				setSelectedIndex(index);
-				setDetailModalEntry(entry);
+				setDetailModalEntry(entry as UnifiedHistoryEntry);
 			},
 			[setSelectedIndex]
 		);
@@ -690,7 +545,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 							type="text"
 							value={searchQuery}
 							onChange={(e) => setSearchQuery(e.target.value)}
-							placeholder="Filter by summary or agent name..."
+							placeholder="Search summaries, responses, tab and agent names..."
 							className="flex-1 bg-transparent outline-none text-xs"
 							style={{ color: theme.colors.textMain }}
 							autoFocus
@@ -700,7 +555,8 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 								className="text-2xs font-mono whitespace-nowrap flex-shrink-0"
 								style={{ color: theme.colors.textDim }}
 							>
-								{filteredEntries.length}
+								{/* Matches across the whole window, not just the loaded page */}
+								{totalEntries}
 							</span>
 						)}
 						<button
@@ -790,7 +646,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 					) : filteredEntries.length === 0 ? (
 						<div className="text-center py-8 text-xs" style={{ color: theme.colors.textDim }}>
 							{searchQuery
-								? `No entries matching "${searchQuery}".`
+								? `No entries matching "${searchQuery}" in this lookback window.`
 								: activeFilters.size === 0
 									? 'No entry types selected. Enable a filter above.'
 									: // `filter` is sent to the main process, so `entries` is already
@@ -835,7 +691,9 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 											isSelected={virtualItem.index === selectedIndex}
 											theme={theme}
 											onOpenDetailModal={openDetailModal}
-											onOpenSessionAsTab={onResumeSession ? handleOpenSessionAsTab : undefined}
+											onOpenSessionAsTab={
+												onResumeSession ? () => handleResumeEntry(entry) : undefined
+											}
 											showAgentName
 										/>
 									</div>
@@ -861,13 +719,15 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 						theme={theme}
 						entry={detailModalEntry}
 						onClose={closeDetailModal}
-						onResumeSession={onResumeSession ? handleDetailResumeSession : undefined}
+						onResumeSession={
+							onResumeSession ? () => handleResumeEntry(detailModalEntry) : undefined
+						}
 						onUpdate={handleUpdateEntry}
 						filteredEntries={filteredEntries}
 						currentIndex={selectedIndex}
 						onNavigate={(entry, index) => {
 							setSelectedIndex(index);
-							setDetailModalEntry(entry);
+							setDetailModalEntry(entry as UnifiedHistoryEntry);
 							virtualizer.scrollToIndex(index, { align: 'center', behavior: 'smooth' });
 						}}
 						fileTree={fileTree}

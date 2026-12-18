@@ -11,11 +11,12 @@
  * Positioning is handled by useContextMenuPosition so it opens at the pointer.
  */
 
-import { useEffect, useRef, useCallback } from 'react';
+import { useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, Download, FolderOpen, Maximize2 } from 'lucide-react';
 import type { Theme } from '../types';
 import { useContextMenuPosition } from '../hooks/ui/useContextMenuPosition';
+import { useEventListener } from '../hooks/utils/useEventListener';
 import {
 	copyImageElementToClipboard,
 	saveImageElementToDisk,
@@ -28,6 +29,7 @@ import { notifyToast } from '../stores/notificationStore';
 import { getBasename } from '../../shared/formatters';
 import { openZoomViewer, ZOOM_VIEWER_ATTR } from './ZoomViewer/zoomViewerStore';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
+import { contextMenuIconStyle } from './ui/ContextMenuHeader';
 
 export interface ImageContextMenuState {
 	x: number;
@@ -50,29 +52,27 @@ export function ImageContextMenu({
 	onSaveToProject,
 }: ImageContextMenuProps) {
 	const menuRef = useRef<HTMLDivElement>(null);
-	const onDismissRef = useRef(onDismiss);
-	onDismissRef.current = onDismiss;
 
 	const { left, top, maxHeight, ready } = useContextMenuPosition(menuRef, menu.x, menu.y);
 
 	// Dismiss on click outside or Escape. The menu is portaled to document.body,
 	// so a click inside it doesn't reach this listener via the React tree - guard
 	// with an explicit contains() check instead of relying on stopPropagation.
-	useEffect(() => {
-		const handleMouseDown = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (menuRef.current?.contains(e.target as Node)) return;
-			onDismissRef.current();
-		};
-		const handleKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') onDismissRef.current();
-		};
-		document.addEventListener('mousedown', handleMouseDown);
-		document.addEventListener('keydown', handleKey);
-		return () => {
-			document.removeEventListener('mousedown', handleMouseDown);
-			document.removeEventListener('keydown', handleKey);
-		};
-	}, []);
+			onDismiss();
+		},
+		{ target: document }
+	);
+	useEventListener(
+		'keydown',
+		(e) => {
+			if ((e as KeyboardEvent).key === 'Escape') onDismiss();
+		},
+		{ target: document }
+	);
 
 	const handleCopy = useCallback(async () => {
 		onDismiss();
@@ -109,6 +109,10 @@ export function ImageContextMenu({
 		}
 	}, [menu.target, onDismiss]);
 
+	// Icons in the accent, labels in the main text color: the shared
+	// right-click menu look (see ContextMenuHeader).
+	const iconStyle = contextMenuIconStyle(theme);
+
 	return createPortal(
 		<div
 			ref={menuRef}
@@ -137,7 +141,7 @@ export function ImageContextMenu({
 					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
 					style={{ color: theme.colors.textMain }}
 				>
-					<Maximize2 className="w-3.5 h-3.5" />
+					<Maximize2 className="w-3.5 h-3.5" style={iconStyle} />
 					Expand (Pan and Zoom)
 				</button>
 			)}
@@ -146,7 +150,7 @@ export function ImageContextMenu({
 				className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
 				style={{ color: theme.colors.textMain }}
 			>
-				<Copy className="w-3.5 h-3.5" />
+				<Copy className="w-3.5 h-3.5" style={iconStyle} />
 				Copy Image
 			</button>
 			{onSaveToProject && (
@@ -158,7 +162,7 @@ export function ImageContextMenu({
 					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
 					style={{ color: theme.colors.textMain }}
 				>
-					<FolderOpen className="w-3.5 h-3.5" />
+					<FolderOpen className="w-3.5 h-3.5" style={iconStyle} />
 					Save to Project...
 				</button>
 			)}
@@ -167,7 +171,7 @@ export function ImageContextMenu({
 				className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
 				style={{ color: theme.colors.textMain }}
 			>
-				<Download className="w-3.5 h-3.5" />
+				<Download className="w-3.5 h-3.5" style={iconStyle} />
 				{isSvgElement(menu.target) ? 'Save As... (SVG or PNG)' : 'Save As...'}
 			</button>
 		</div>,

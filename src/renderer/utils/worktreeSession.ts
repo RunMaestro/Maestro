@@ -7,6 +7,10 @@
 
 import type { Session, AITab, ThinkingMode } from '../types';
 import { generateId } from './ids';
+import { resolveTabPermissionMode } from '../../shared/agentMetadata';
+import { buildNewAgentRecord } from '../../shared/newAgentRecord';
+import { recordAgentCreated } from './sessionHelpers';
+import { permissionModeFields } from './tabHelpers/focusFields';
 
 /**
  * Parameters for building a worktree Session object.
@@ -35,33 +39,49 @@ export interface BuildWorktreeSessionParams {
 
 export function buildWorktreeSession(params: BuildWorktreeSessionParams): Session {
 	const newId = generateId();
-	const initialTabId = generateId();
 	const isLegacy = !!params.worktreeParentPath;
+	const parentTab = params.parentSession.aiTabs?.find(
+		(tab) => tab.id === params.parentSession.activeTabId
+	);
+	// Runtime-only SSH state predates the session config. Preserve that target,
+	// but an explicit local config always wins over a previous remote spawn.
+	const parentSshConfig: Session['sessionSshRemoteConfig'] =
+		params.parentSession.sessionSshRemoteConfig ??
+		(params.parentSession.sshRemoteId
+			? { enabled: true, remoteId: params.parentSession.sshRemoteId }
+			: undefined);
+	const sessionSshRemoteConfig = parentSshConfig ? { ...parentSshConfig } : undefined;
+	if (sessionSshRemoteConfig?.enabled && sessionSshRemoteConfig.workingDirOverride) {
+		sessionSshRemoteConfig.workingDirOverride = params.path;
+	}
+
+	const baseRecord = buildNewAgentRecord(
+		{
+			id: newId,
+			name: params.name,
+			toolType: params.parentSession.toolType,
+			cwd: params.path,
+			groupId: params.parentSession.groupId,
+			saveToHistory: params.defaultSaveToHistory,
+			showThinking: params.defaultShowThinking,
+		},
+		{ generateId }
+	);
 
 	const initialTab: AITab = {
-		id: initialTabId,
-		agentSessionId: null,
-		name: null,
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
-		createdAt: Date.now(),
-		state: 'idle',
-		saveToHistory: params.defaultSaveToHistory,
-		showThinking: params.defaultShowThinking,
+		...baseRecord.aiTabs[0],
+		// Carry selections, never conversation IDs, bindings, logs or usage.
+		customModel: parentTab?.customModel,
+		customEffort: parentTab?.customEffort,
+		...permissionModeFields(resolveTabPermissionMode(parentTab)),
 	};
 
+	const shellLogs = isLegacy
+		? baseRecord.shellLogs
+		: [{ ...baseRecord.shellLogs[0], text: 'Worktree Session Ready.' }];
+
 	return {
-		id: newId,
-		name: params.name,
-		groupId: params.parentSession.groupId,
-		toolType: params.parentSession.toolType,
-		state: 'idle',
-		cwd: params.path,
-		fullPath: params.path,
-		projectRoot: params.path,
-		createdAt: Date.now(),
+		...baseRecord,
 		isGitRepo: true,
 		gitBranches: params.gitBranches,
 		gitTags: params.gitTags,
@@ -72,63 +92,28 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		worktreeBranch: isLegacy ? undefined : params.branch || undefined,
 		worktreeParentPath: params.worktreeParentPath,
 		// Inherit SSH configuration from parent session
-		sessionSshRemoteConfig: params.parentSession.sessionSshRemoteConfig,
-		aiLogs: [],
-		shellLogs: [
-			{
-				id: generateId(),
-				timestamp: Date.now(),
-				source: 'system',
-				text: isLegacy ? 'Shell Session Ready.' : 'Worktree Session Ready.',
-			},
-		],
-		workLog: [],
-		contextUsage: 0,
+		sessionSshRemoteConfig,
+		shellLogs,
 		// Legacy: inherits inputMode directly from parent
-		// New model: derives from toolType
-		inputMode: isLegacy
-			? params.parentSession.inputMode
-			: params.parentSession.toolType === 'terminal'
-				? 'terminal'
-				: 'ai',
-		aiPid: 0,
-		terminalPid: 0,
-		port: 3000 + Math.floor(Math.random() * 100),
-		isLive: false,
-		changedFiles: [],
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
-		fileTreeAutoRefreshInterval: 180,
-		shellCwd: params.path,
-		aiCommandHistory: [],
-		shellCommandHistory: [],
-		executionQueue: [],
-		activeTimeMs: 0,
+		// New model: derives from toolType (already computed by buildNewAgentRecord)
+		inputMode: isLegacy ? params.parentSession.inputMode : baseRecord.inputMode,
 		aiTabs: [initialTab],
-		activeTabId: initialTabId,
-		closedTabHistory: [],
-		filePreviewTabs: [],
-		activeFileTabId: null,
-		browserTabs: [],
-		activeBrowserTabId: null,
-		terminalTabs: [],
-		activeTerminalTabId: null,
-		unifiedTabOrder: [{ type: 'ai' as const, id: initialTabId }],
-		unifiedClosedTabHistory: [],
-		tabGroups: [],
-		activeGroupId: null,
 		customPath: params.parentSession.customPath,
 		customArgs: params.parentSession.customArgs,
-		customEnvVars: params.parentSession.customEnvVars,
+		customEnvVars: params.parentSession.customEnvVars
+			? { ...params.parentSession.customEnvVars }
+			: undefined,
 		// Parked vars come along too, or the worktree agent silently loses the
 		// switched-off entries the user is keeping for later.
-		customEnvVarsDisabled: params.parentSession.customEnvVarsDisabled,
+		customEnvVarsDisabled: params.parentSession.customEnvVarsDisabled
+			? { ...params.parentSession.customEnvVarsDisabled }
+			: undefined,
 		// Same provider, same environment, so the same gateway: a worktree agent
 		// that went direct while its parent was proxied would be a silent change.
 		gatewayUrl: params.parentSession.gatewayUrl,
 		tokenProxyMode: params.parentSession.tokenProxyMode,
-		// And the same Run on target: a worktree agent on the provider's cloud
+		tokenProxyRetrieval: params.parentSession.tokenProxyRetrieval,
+		// And the same model source: a worktree agent on the provider's cloud
 		// model while its parent runs on a local one would spend money the user
 		// chose not to spend.
 		runOn: params.parentSession.runOn,
@@ -142,6 +127,7 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		// start asking, and spending, from a worktree of the same project.
 		systemOneOptOut: params.parentSession.systemOneOptOut,
 		customModel: params.parentSession.customModel,
+		customEffort: params.parentSession.customEffort,
 		// New model inherits these; legacy does not
 		customContextWindow: isLegacy ? undefined : params.parentSession.customContextWindow,
 		// Provenance travels WITH the value it describes (finding AD1). Copying
@@ -154,4 +140,21 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		newSessionMessage: isLegacy ? undefined : params.parentSession.newSessionMessage,
 		autoRunFolderPath: isLegacy ? undefined : params.parentSession.autoRunFolderPath,
 	} as Session;
+}
+
+/**
+ * Record that worktree agents were just added to the Left Bar, in the stats
+ * `session_lifecycle` table. Call it once the agents are in the store, with the
+ * agents that were added.
+ *
+ * Every other creation path (new agent, wizard, CLI, Symphony) records its row;
+ * worktree agents never did, so the Usage Dashboard's "Agents Over Time" could
+ * not see a worktree agent once it was deleted, and undercounted every day it
+ * existed. A repeat row for one id is harmless: the timeline keeps one lifespan
+ * per agent.
+ */
+export function recordWorktreeAgentsCreated(sessions: readonly Session[]): void {
+	for (const session of sessions) {
+		recordAgentCreated(session, { isWorktree: true, projectPath: session.cwd });
+	}
 }

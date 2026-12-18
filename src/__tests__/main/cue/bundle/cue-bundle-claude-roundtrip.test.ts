@@ -202,6 +202,7 @@ describe('Claude Code assets in an agent bundle', () => {
 			workspaces: { app: dst.root },
 			runningVersion: '99.0.0',
 			claudeConfigDir: dst.claudeDir,
+			allowMcpCommands: true,
 			env: {},
 		});
 
@@ -248,6 +249,8 @@ describe('Claude Code assets in an agent bundle', () => {
 				workspaces: { app: dst.root },
 				runningVersion: '99.0.0',
 				claudeConfigDir: dst.claudeDir,
+				allowMcpCommands: true,
+				allowExecutables: true,
 			});
 			const imported = path.join(dst.root, '.claude/skills/triage/scripts/check.sh');
 			expect(fs.statSync(imported).mode & 0o111).not.toBe(0);
@@ -272,6 +275,8 @@ describe('Claude Code assets in an agent bundle', () => {
 					workspaces: { app: dst.root },
 					runningVersion: '99.0.0',
 					claudeConfigDir: dst.claudeDir,
+					allowMcpCommands: true,
+					allowExecutables: true,
 					force,
 				});
 			await importAgain(false);
@@ -310,6 +315,7 @@ describe('Claude Code assets in an agent bundle', () => {
 			workspaces: { app: dst.root },
 			runningVersion: '99.0.0',
 			claudeConfigDir: dst.claudeDir,
+			allowMcpCommands: true,
 		});
 		await expect(plan).rejects.toMatchObject({ code: 'CONFLICTS' });
 		await plan.catch((error: CueBundleImportError) => {
@@ -354,6 +360,7 @@ describe('import into a running app (host)', () => {
 			workspaces: { app: dst.root },
 			runningVersion: '99.0.0',
 			claudeConfigDir: dst.claudeDir,
+			allowMcpCommands: true,
 			host: h,
 		});
 
@@ -416,6 +423,7 @@ describe('import into a running app (host)', () => {
 				workspaces: { app: dst.root },
 				runningVersion: '99.0.0',
 				claudeConfigDir: dst.claudeDir,
+				allowMcpCommands: true,
 				host: h,
 			})
 		).rejects.toMatchObject({ code: 'WRITE_FAILED' });
@@ -542,6 +550,7 @@ describe('MCP secrets reach the Claude agents that load the config', () => {
 			workspaces: { app: dst.root },
 			runningVersion: '99.0.0',
 			claudeConfigDir: dst.claudeDir,
+			allowMcpCommands: true,
 			env: {},
 			runSecretsDir: null,
 		});
@@ -568,6 +577,7 @@ describe('MCP secrets reach the Claude agents that load the config', () => {
 				workspaces: { app: dst.root },
 				runningVersion: '99.0.0',
 				claudeConfigDir: dst.claudeDir,
+				allowMcpCommands: true,
 				env: {},
 				runSecretsDir: null,
 				force,
@@ -620,6 +630,7 @@ describe('MCP secrets reach the Claude agents that load the config', () => {
 			workspaces: { proj: dst.root },
 			runningVersion: '99.0.0',
 			claudeConfigDir: dst.claudeDir,
+			allowMcpCommands: true,
 			env: {},
 			runSecretsDir: null,
 		});

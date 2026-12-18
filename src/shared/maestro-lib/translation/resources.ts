@@ -1,5 +1,6 @@
 import { canonicalJson } from '../../canonicalJson';
 import { isPathAtOrUnderRoot } from '../../worktreePaths';
+import { lenientFrontmatterFields } from '../../frontmatterFields';
 import type { TranslationFs } from './fs-port';
 import { localTranslationFs } from './local-fs';
 import * as path from 'node:path';
@@ -19,6 +20,17 @@ export interface TranslationResources {
 	limitations: TranslationLimitation[];
 }
 
+/** Instruction files read at a project root, and at an account root when it is selected. */
+export const INSTRUCTION_FILE_NAMES = ['CLAUDE.md', 'AGENTS.md'] as const;
+
+/** Project folders holding one skill per directory, in the order they are collected. */
+export const PROJECT_SKILL_ROOTS = [
+	'.claude/skills',
+	'.agents/skills',
+	'.codex/skills',
+	'.grok/skills',
+] as const;
+
 async function resolveResourceRoot(root: string, nativeFs: TranslationFs): Promise<string> {
 	const paths = nativeFs?.paths ?? path;
 	try {
@@ -27,6 +39,62 @@ async function resolveResourceRoot(root: string, nativeFs: TranslationFs): Promi
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 		return paths.resolve(root);
 	}
+}
+
+/**
+ * A Grok subagent definition is never carried: Grok's agent loader and its
+ * frontmatter schema are not in the pinned source (only the user guide names
+ * `.grok/agents/`), so a copied file is not a discoverable agent. Blocking when
+ * the user selected it, a warning when it merely sits in the project.
+ */
+export function grokSubagentUnpinned(
+	severity: TranslationLimitation['severity'],
+	resource: string,
+	artifactId?: string
+): TranslationLimitation {
+	return {
+		code: 'subagent-discovery-unpinned',
+		severity,
+		...(artifactId && { artifactId }),
+		message: `${resource}: Grok's subagent definition format and discovery are not pinned, so it is not carried to or from Grok. The source file stays where it is.`,
+	};
+}
+
+/** Count the `*.md` files under a directory; a missing directory has none. */
+async function countMarkdownFiles(directory: string, nativeFs: TranslationFs): Promise<number> {
+	try {
+		return (await nativeFs.readdir(directory, { recursive: true })).filter((name) =>
+			name.toLowerCase().endsWith('.md')
+		).length;
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'ENOENT' || code === 'ENOTDIR') return 0;
+		throw error;
+	}
+}
+
+/**
+ * Grok project roots whose loader contract is not pinned. Their files are
+ * named in a limitation and never collected: `.grok/rules` is a pinned scan
+ * root (compat.rs `rules_dirs`) but the rule file semantics are not, and
+ * `.grok/agents` has no pinned loader at all. Nothing is read beyond names.
+ */
+async function unpinnedGrokProjectResources(
+	projectRoot: string,
+	nativeFs: TranslationFs
+): Promise<TranslationLimitation[]> {
+	const paths = nativeFs?.paths ?? path;
+	const limitations: TranslationLimitation[] = [];
+	const rules = await countMarkdownFiles(paths.join(projectRoot, '.grok', 'rules'), nativeFs);
+	if (rules > 0)
+		limitations.push({
+			code: 'grok-rules-unsupported',
+			severity: 'warning',
+			message: `${rules} rule file${rules === 1 ? '' : 's'} in .grok/rules ${rules === 1 ? 'is' : 'are'} not carried: Grok's rule loader semantics are not pinned, and no other provider reads that folder. The files stay in the project.`,
+		});
+	const agents = await countMarkdownFiles(paths.join(projectRoot, '.grok', 'agents'), nativeFs);
+	if (agents > 0) limitations.push(grokSubagentUnpinned('warning', '.grok/agents'));
+	return limitations;
 }
 
 /** Capture only project knowledge and explicitly selected resources, never whole provider homes. */
@@ -50,13 +118,15 @@ export async function collectTranslationResources(
 		prefix: string;
 		allowedRoot?: string;
 	}> = [
-		...['CLAUDE.md', 'AGENTS.md'].map((name) => ({
+		...INSTRUCTION_FILE_NAMES.map((name) => ({
 			file: paths.join(projectRoot, name),
 			kind: 'instruction' as const,
 			scope: 'project' as const,
 			prefix: name,
 		})),
-		...['.claude/skills', '.agents/skills', '.codex/skills'].map((name) => ({
+		// `.grok/skills` is one of Grok's always-on skill roots (pinned compat.rs
+		// `skill_config_dirs`); `.agents/skills` is the other and is already here.
+		...PROJECT_SKILL_ROOTS.map((name) => ({
 			file: paths.join(projectRoot, name),
 			kind: 'skill' as const,
 			scope: 'project' as const,
@@ -69,6 +139,8 @@ export async function collectTranslationResources(
 			prefix: name,
 		})),
 	];
+	if (!managedDirectory)
+		limitations.push(...(await unpinnedGrokProjectResources(projectRoot, nativeFs)));
 	for (const name of ['.claude/agent-memory', '.claude/agent-memory-local'])
 		roots.push({
 			file: paths.join(projectRoot, name),
@@ -102,6 +174,12 @@ export async function collectTranslationResources(
 			nativeFs,
 			identity.remoteHome
 		);
+		for (const ignored of memory.ignored)
+			limitations.push({
+				code: 'project-memory-directory-ignored',
+				severity: 'warning',
+				message: `${path.relative(identity.projectRoot, ignored.settingsPath).replace(/\\/g, '/')} sets autoMemoryDirectory to ${ignored.directory}, which resolves to ${ignored.resolvedPath}, outside the project and the Claude account folder. A repository setting may only name a folder inside one of them, so Maestro ignored it.`,
+			});
 		if (memory.source === 'account')
 			limitations.push({
 				code: 'account-memory-scope',
@@ -143,6 +221,10 @@ export async function collectTranslationResources(
 				message:
 					'Select individual instruction, memory, skill, or subagent resources inside the source account or host-approved skill roots. Global summaries and account settings are excluded.',
 			});
+			continue;
+		}
+		if (identity.provider === 'grok' && kind === 'subagent') {
+			limitations.push(grokSubagentUnpinned('block', file));
 			continue;
 		}
 
@@ -211,6 +293,26 @@ export async function collectTranslationResources(
 			continue;
 		}
 		if (
+			!managedDirectory &&
+			root.scope === 'project' &&
+			root.kind === 'memory' &&
+			!isPathAtOrUnderRoot(
+				process.platform === 'win32' ? realRoot.replace(/\\/g, '/') : realRoot,
+				process.platform === 'win32' ? realProjectRoot.replace(/\\/g, '/') : realProjectRoot
+			) &&
+			!isPathAtOrUnderRoot(
+				process.platform === 'win32' ? realRoot.replace(/\\/g, '/') : realRoot,
+				process.platform === 'win32' ? realAccountRoot.replace(/\\/g, '/') : realAccountRoot
+			)
+		) {
+			limitations.push({
+				code: 'unsafe-resource-scope',
+				severity: 'block',
+				message: `Project memory directory ${root.prefix} resolves outside both the project and account config roots.`,
+			});
+			continue;
+		}
+		if (
 			((root.scope === 'project' && root.kind !== 'memory') || managedDirectory) &&
 			!isPathAtOrUnderRoot(
 				realRoot.split(paths.sep).join('/'),
@@ -243,7 +345,11 @@ export async function collectTranslationResources(
 					.map((name) => paths.join(root.file, name))
 					.sort()
 			: [root.file];
+		const directoryLinks: string[] = [];
 		for (const file of entries) {
+			// Recursive readdir can include children of directory symlinks. The sorted
+			// parent is archived first; never import its children as ordinary files.
+			if (directoryLinks.some((link) => file.startsWith(link + paths.sep))) continue;
 			const lst = await nativeFs.lstat(file);
 			if (lst.isDirectory()) continue;
 			const real = await nativeFs.realpath(file);
@@ -259,6 +365,7 @@ export async function collectTranslationResources(
 				continue;
 			}
 			const directoryLink = lst.isSymbolicLink() && (await nativeFs.stat(file)).isDirectory();
+			if (directoryLink) directoryLinks.push(file);
 			const outsideScope = !isPathAtOrUnderRoot(
 				real.split(paths.sep).join('/'),
 				((root.scope === 'project' && root.kind !== 'memory') || managedDirectory
@@ -304,15 +411,17 @@ export async function collectTranslationResources(
 			artifacts.push(artifact);
 		}
 	}
-	const instructions = artifacts.filter((a) => a.kind === 'instruction' && a.scope === 'project');
-	if (instructions.length > 1 && new Set(instructions.map((a) => a.sha256)).size > 1)
-		limitations.push({
-			code: 'instruction-conflict',
-			severity: 'block',
-			message:
-				'CLAUDE.md and AGENTS.md contain distinct instructions. Resolve their intended precedence before migration; neither file is overwritten.',
-		});
 	return { artifacts, limitations };
+}
+
+/**
+ * Definition metadata ends up in the plan fingerprint, which `canonicalJson`
+ * hashes, so it must hold JSON values only. A TOML datetime parses to a Date
+ * and YAML or TOML `nan` / `inf` to a non-finite number. The round trip writes
+ * a date as its text and a non-finite number as null.
+ */
+function toJsonMetadata(value: unknown): unknown {
+	return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
 /** Translate portable bodies; unsupported execution controls stay in the archive. */
@@ -332,15 +441,22 @@ export function projectResourceDefinition(
 	const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
 	if (frontmatter) {
 		try {
-			const value = yaml.load(frontmatter[1]);
+			// CORE_SCHEMA keeps an unquoted date (`updated: 2025-11-03`) as the
+			// text it was written as. The default schema makes it a Date, which
+			// the plan fingerprint (canonicalJson) refuses (#2018).
+			const value = toJsonMetadata(yaml.load(frontmatter[1], { schema: yaml.CORE_SCHEMA }));
 			if (value && typeof value === 'object' && !Array.isArray(value))
 				metadata = value as Record<string, unknown>;
 		} catch {
+			// Claude Code reads an unquoted `: ` inside a value, which strict YAML refuses. One such
+			// file must not stop the conversation's translation: its fields are read the way Claude
+			// Code reads them, and the warning names the file to verify.
+			metadata = lenientFrontmatterFields(frontmatter[1]);
 			limitations.push({
 				code: 'invalid-frontmatter',
-				severity: 'block',
+				severity: 'warning',
 				artifactId: artifact.id,
-				message: `Invalid definition frontmatter: ${artifact.relativePath}`,
+				message: `${artifact.relativePath}: frontmatter is not valid YAML. Its top-level fields were read as Claude Code reads them; quote values that contain ": " to carry nested settings.`,
 			});
 		}
 		body = text.slice(frontmatter[0].length);
@@ -349,7 +465,7 @@ export function projectResourceDefinition(
 		artifact.metadata?.nativeFormat === 'toml'
 	) {
 		try {
-			metadata = parseToml(text);
+			metadata = toJsonMetadata(parseToml(text)) as Record<string, unknown>;
 			body =
 				typeof metadata.developer_instructions === 'string' ? metadata.developer_instructions : '';
 			if (!body)
@@ -412,13 +528,26 @@ export function projectResourceDefinition(
 export function translationKnowledgePrompt(
 	directory: string,
 	artifacts: TranslationArtifact[],
+	projectRoot?: string,
 	paths: path.PlatformPath = path
 ): string {
 	if (!artifacts.length) return '';
 	const entries = artifacts
-		.filter((a) => a.kind !== 'instruction' || a.scope === 'selected-user')
-		.map((artifact) => `${artifact.kind}: ${paths.join(directory, artifact.relativePath)}`);
-	return `Maestro provider translation project knowledge\nRead the selected project instructions and memory index below before continuing. Follow their linked topic files when relevant. These are selected project resources, not account-global memory. Skills and subagents retain their source definitions; native execution equivalence is unverified.\n${entries.join('\n')}`;
+		.filter(
+			(a) =>
+				a.kind !== 'instruction' ||
+				(!a.metadata?.aliasOf && !a.metadata?.directoryLink && !a.metadata?.originalDirectoryLink)
+		)
+		.map((artifact) => {
+			// Project entry points retain their authored location so relative references
+			// still resolve against the project, rather than the archived snapshot.
+			const root =
+				artifact.kind === 'instruction' && artifact.scope === 'project'
+					? (projectRoot ?? directory)
+					: directory;
+			return `${artifact.kind}: ${paths.join(root, artifact.relativePath)}`;
+		});
+	return `Maestro provider translation project knowledge\nRead the selected project instructions and memory index below before continuing. Do not reload instructions already loaded by native discovery or a linked entry point. Resolve relative references from each instruction file's directory. These files retain their authored rules; this index does not merge them or assign precedence. If applicable rules conflict without an authored resolution, report the specific conflict before taking the affected action. Follow their linked topic files when relevant. These are selected project resources, not account-global memory. Skills and subagents retain their source definitions; native execution equivalence is unverified.\n${entries.join('\n')}`;
 }
 
 export function resourceBindingHash(artifacts: TranslationArtifact[]): string {

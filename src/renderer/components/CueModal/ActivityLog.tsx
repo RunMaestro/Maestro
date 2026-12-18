@@ -4,19 +4,22 @@
  * toggle. Used as the body of the Activity Log tab.
  */
 
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import {
 	AlertTriangle,
 	ChevronDown,
 	ChevronRight,
 	Clock,
-	Search,
-	X,
+	PauseCircle,
+	ShieldAlert,
 	Zap,
 	ChevronsDownUp,
 	ChevronsUpDown,
 } from 'lucide-react';
 import type { Theme } from '../../types';
+import { FilterInput } from '../ui/FilterInput';
+import { useExpandableSet } from './shared';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { CueRunResult } from '../../hooks/useCue';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { readCueGateRecord } from '../../../shared/cue/gate';
@@ -38,6 +41,8 @@ interface ActivityLogProps {
 	searchQuery: string;
 	setSearchQuery: (q: string) => void;
 	searchInputRef: React.RefObject<HTMLInputElement>;
+	/** Optional callback to open the Safety tab focused on a policy receipt. */
+	onOpenPolicyReceipt?: (receiptId: string) => void;
 }
 
 function buildHaystack(
@@ -50,6 +55,10 @@ function buildHaystack(
 		entry.pipelineName ?? '',
 		entry.event.type,
 		entry.status,
+		entry.status === 'paused_policy' ? 'paused by guardrail' : '',
+		entry.status === 'blocked_policy' ? 'blocked by policy' : '',
+		entry.policyId ?? '',
+		entry.policyReceiptId ?? '',
 	];
 	const pipeline = subscriptionPipelineMap.get(entry.subscriptionName);
 	if (pipeline) parts.push(pipeline.name);
@@ -102,9 +111,15 @@ export function ActivityLog({
 	searchQuery,
 	setSearchQuery,
 	searchInputRef,
+	onOpenPolicyReceipt,
 }: ActivityLogProps) {
 	const [visibleCount, setVisibleCount] = useState(100);
-	const [expandedRunIds, setExpandedRunIds] = useState<Set<string>>(new Set());
+	const {
+		expanded: expandedRunIds,
+		toggle: toggleOne,
+		toggleMany,
+		areAllExpanded,
+	} = useExpandableSet();
 
 	// Retention is a global user setting, not modal state - the Cue engine
 	// prunes `cue_events` by it at startup. Read it from the store rather than
@@ -121,17 +136,14 @@ export function ActivityLog({
 	);
 
 	// Cmd/Ctrl+F focuses the search box.
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
-			if (e.key !== 'f' && e.key !== 'F') return;
-			e.preventDefault();
-			searchInputRef.current?.focus();
-			searchInputRef.current?.select();
-		};
-		window.addEventListener('keydown', handleKeyDown);
-		return () => window.removeEventListener('keydown', handleKeyDown);
-	}, [searchInputRef]);
+	useEventListener('keydown', (event) => {
+		const e = event as KeyboardEvent;
+		if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+		if (e.key !== 'f' && e.key !== 'F') return;
+		e.preventDefault();
+		searchInputRef.current?.focus();
+		searchInputRef.current?.select();
+	});
 
 	// Sort newest-first by startedAt; the engine's ring buffer hands us oldest→newest.
 	const sorted = useMemo(() => {
@@ -148,29 +160,9 @@ export function ActivityLog({
 
 	const visible = filtered.slice(0, visibleCount);
 
-	// Expand-all toggles only the currently visible rows so it remains
-	// predictable when "Load more" hasn't been pressed yet.
-	const allVisibleExpanded =
-		visible.length > 0 && visible.every((e) => expandedRunIds.has(e.runId));
-	const toggleAll = () => {
-		setExpandedRunIds((prev) => {
-			const next = new Set(prev);
-			if (allVisibleExpanded) {
-				for (const e of visible) next.delete(e.runId);
-			} else {
-				for (const e of visible) next.add(e.runId);
-			}
-			return next;
-		});
-	};
-	const toggleOne = (runId: string) => {
-		setExpandedRunIds((prev) => {
-			const next = new Set(prev);
-			if (next.has(runId)) next.delete(runId);
-			else next.add(runId);
-			return next;
-		});
-	};
+	const visibleIds = useMemo(() => visible.map((e) => e.runId), [visible]);
+	const allVisibleExpanded = areAllExpanded(visibleIds);
+	const toggleAll = () => toggleMany(visibleIds);
 
 	const now = new Date();
 
@@ -195,32 +187,15 @@ export function ActivityLog({
 					)}
 				</h3>
 				<div className="flex items-center gap-2">
-					<div
-						className="flex items-center gap-1.5 px-2 py-1 rounded"
-						style={{ backgroundColor: theme.colors.bgActivity, minWidth: 220 }}
-					>
-						<Search className="w-3 h-3 flex-shrink-0" style={{ color: theme.colors.textDim }} />
-						<input
-							ref={searchInputRef}
-							type="text"
-							value={searchQuery}
-							onChange={(e) => setSearchQuery(e.target.value)}
-							placeholder="Search activity..."
-							className="flex-1 bg-transparent outline-none text-xs"
-							style={{ color: theme.colors.textMain }}
-							disabled={log.length === 0}
-						/>
-						{searchQuery && (
-							<button
-								onClick={() => setSearchQuery('')}
-								className="flex-shrink-0 opacity-60 hover:opacity-100"
-								style={{ color: theme.colors.textDim }}
-								aria-label="Clear search"
-							>
-								<X className="w-3 h-3" />
-							</button>
-						)}
-					</div>
+					<FilterInput
+						ref={searchInputRef}
+						theme={theme}
+						value={searchQuery}
+						onChange={setSearchQuery}
+						disabled={log.length === 0}
+						placeholder="Search activity..."
+						width={220}
+					/>
 					<button
 						onClick={toggleAll}
 						disabled={visible.length === 0}
@@ -458,6 +433,46 @@ export function ActivityLog({
 														</span>
 													) : isFailed ? (
 														<span style={{ color: theme.colors.error }}>{entry.status} ✗</span>
+													) : entry.status === 'blocked_policy' ? (
+														<span
+															className="inline-flex items-center gap-1 font-medium"
+															style={{ color: theme.colors.error }}
+															data-testid="activity-status-blocked-policy"
+														>
+															<ShieldAlert className="w-3 h-3" />
+															Blocked by Policy
+															{entry.policyReceiptId && (
+																<span
+																	className="font-mono text-2xs px-1 py-0.5 rounded"
+																	style={{
+																		backgroundColor: `${theme.colors.error}15`,
+																		color: theme.colors.error,
+																	}}
+																>
+																	{entry.policyReceiptId.slice(0, 12)}
+																</span>
+															)}
+														</span>
+													) : entry.status === 'paused_policy' ? (
+														<span
+															className="inline-flex items-center gap-1 font-medium"
+															style={{ color: theme.colors.warning }}
+															data-testid="activity-status-paused-policy"
+														>
+															<PauseCircle className="w-3 h-3" />
+															Paused by Guardrail
+															{entry.policyReceiptId && (
+																<span
+																	className="font-mono text-2xs px-1 py-0.5 rounded"
+																	style={{
+																		backgroundColor: `${theme.colors.warning}15`,
+																		color: theme.colors.warning,
+																	}}
+																>
+																	{entry.policyReceiptId.slice(0, 12)}
+																</span>
+															)}
+														</span>
 													) : entry.status === 'stopped' ? (
 														<span style={{ color: theme.colors.warning }}>stopped</span>
 													) : (
@@ -471,7 +486,11 @@ export function ActivityLog({
 										{isExpanded && (
 											<tr>
 												<td colSpan={6} className="px-2 pb-2">
-													<ActivityLogDetail entry={entry} theme={theme} />
+													<ActivityLogDetail
+														entry={entry}
+														theme={theme}
+														onOpenPolicyReceipt={onOpenPolicyReceipt}
+													/>
 												</td>
 											</tr>
 										)}

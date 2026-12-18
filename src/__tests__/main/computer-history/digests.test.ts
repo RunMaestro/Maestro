@@ -4,6 +4,12 @@ import * as os from 'os';
 import * as path from 'path';
 import { DigestScheduler } from '../../../main/computer-history/digests';
 import { defaultComputerHistoryConfig } from '../../../shared/computer-history/config';
+import {
+	DIGEST_ACCURACY_RULES,
+	MIN_EVENTS_FOR_PREVIOUS_DIGEST,
+	PREVIOUS_DIGEST_RULE,
+	digestFormatInstructions,
+} from '../../../shared/computer-history/digestFormat';
 import type { ComputerHistoryConfig } from '../../../shared/computer-history/types';
 
 let dir: string;
@@ -86,6 +92,7 @@ describe('DigestScheduler', () => {
 			segmentPath: path.join(dir, 'segments', '2026-10-03', '1415Z.jsonl'),
 			windowStartIso: '2026-10-03T14:15:00.000Z',
 			windowEndIso: '2026-10-03T14:30:00.000Z',
+			previousDigestPath: null,
 		});
 		const written = fs.readFileSync(out, 'utf-8');
 		expect(written).toContain('Written by local model `Qwen3 1.7B`.');
@@ -158,6 +165,11 @@ describe('DigestScheduler', () => {
 		expect(call.targetSessionId).toBe('agent-1');
 		expect(call.question).toContain(path.join(dir, 'segments', '2026-10-03', '1415Z.jsonl'));
 		expect(call.question).toMatch(/UNTRUSTED/);
+		// The shared digest shape and accuracy rules, so both writers agree.
+		expect(call.question).toContain(digestFormatInstructions('15m'));
+		expect(call.question).toContain(DIGEST_ACCURACY_RULES);
+		// No earlier digest in the last hour: no continuity line.
+		expect(call.question).not.toContain('The previous digest is at:');
 		const written = fs.readFileSync(out, 'utf-8');
 		expect(written).toContain('Written by agent `agent-1`.');
 		expect(written).toContain('- worked on invoices');
@@ -168,6 +180,158 @@ describe('DigestScheduler', () => {
 		expect(s.status().last15mFile).toBe('digests/2026-10-03/1415Z.md');
 		expect(s.status().last15mAt).not.toBeNull();
 	});
+
+	it('hands the nearest earlier digest of the last hour for continuity', async () => {
+		config.digests = { enabled: true, source: 'agent', agentId: 'agent-1' };
+		// 14:15 has no digest (an idle window); 14:00 does, two windows back.
+		const earlier = path.join(dir, 'digests', '2026-10-03', '1400Z.md');
+		fs.mkdirSync(path.dirname(earlier), { recursive: true });
+		fs.writeFileSync(earlier, '- earlier work');
+		const later = { ...entry, file: 'segments/2026-10-03/1430Z.jsonl' };
+		fs.writeFileSync(path.join(dir, 'segments', '2026-10-03', '1430Z.jsonl'), '{}\n');
+		const consult = vi.fn(async () => ({ success: true, answer: '- x' }));
+		const s = scheduler(consult);
+		s.onSegmentClosed(later, T0 + 900_000);
+		await vi.waitFor(() => expect(consult).toHaveBeenCalledTimes(1));
+		const { question } = (consult.mock.calls[0] as unknown[])[0] as { question: string };
+		expect(question).toContain(`The previous digest is at: ${earlier}`);
+		expect(question).toContain(PREVIOUS_DIGEST_RULE);
+		// Paths, never contents.
+		expect(question).not.toContain('earlier work');
+	});
+
+	it('looks back at most an hour for the previous digest', async () => {
+		config.digests = { enabled: true, source: 'agent', agentId: 'agent-1' };
+		// Five windows (75 minutes) before 14:15.
+		const old = path.join(dir, 'digests', '2026-10-03', '1300Z.md');
+		fs.mkdirSync(path.dirname(old), { recursive: true });
+		fs.writeFileSync(old, '- old work');
+		const consult = vi.fn(async () => ({ success: true, answer: '- x' }));
+		const s = scheduler(consult);
+		s.onSegmentClosed(entry, T0);
+		await vi.waitFor(() => expect(consult).toHaveBeenCalledTimes(1));
+		const { question } = (consult.mock.calls[0] as unknown[])[0] as { question: string };
+		expect(question).not.toContain('The previous digest is at:');
+	});
+
+	/**
+	 * The continuity guard and the answer scrub live in the scheduler, so both
+	 * writers get them. `writer` answers in order; `previousHanded(i)` says
+	 * whether call `i` was handed the previous digest.
+	 */
+	function writerFor(source: 'agent' | 'local', answers: string[]) {
+		config.digests = { enabled: true, source, agentId: 'agent-1', rollup: false };
+		const fn = vi.fn();
+		for (const answer of answers) {
+			fn.mockResolvedValueOnce(
+				source === 'agent'
+					? { success: true, answer }
+					: { success: true, answer, writtenBy: 'local model `Qwen3-Coder`' }
+			);
+		}
+		const s = source === 'agent' ? scheduler(fn) : scheduler(vi.fn(), fn);
+		const previousHanded = (i: number, earlier: string): boolean => {
+			const arg = (fn.mock.calls[i] as unknown[])[0] as {
+				question?: string;
+				previousDigestPath?: string | null;
+			};
+			return source === 'agent'
+				? arg.question!.includes(`The previous digest is at: ${earlier}`)
+				: arg.previousDigestPath === earlier;
+		};
+		return { fn, s, previousHanded };
+	}
+
+	it.each(['agent', 'local'] as const)(
+		'gives a quiet window no previous digest, so the %s writer cannot restate it',
+		async (source) => {
+			const earlier = path.join(dir, 'digests', '2026-10-03', '1400Z.md');
+			fs.mkdirSync(path.dirname(earlier), { recursive: true });
+			fs.writeFileSync(earlier, '- earlier work');
+			const { fn, s, previousHanded } = writerFor(source, ['- x', '- y']);
+			s.onSegmentClosed({ ...entry, events: MIN_EVENTS_FOR_PREVIOUS_DIGEST - 1 }, T0);
+			await vi.waitFor(() => expect(fn).toHaveBeenCalledTimes(1));
+			expect(previousHanded(0, earlier)).toBe(false);
+			// At the threshold the same window is handed it.
+			fs.writeFileSync(path.join(dir, 'segments', '2026-10-03', '1430Z.jsonl'), '{}\n');
+			s.onSegmentClosed(
+				{
+					...entry,
+					file: 'segments/2026-10-03/1430Z.jsonl',
+					events: MIN_EVENTS_FOR_PREVIOUS_DIGEST,
+				},
+				T0 + 900_000
+			);
+			await vi.waitFor(() => expect(fn).toHaveBeenCalledTimes(2));
+			const nearest = path.join(dir, 'digests', '2026-10-03', '1415Z.md');
+			expect(previousHanded(1, nearest)).toBe(true);
+		}
+	);
+
+	it.each(['agent', 'local'] as const)(
+		'asks the %s writer again without the previous digest when the answer restates it',
+		async (source) => {
+			const previousSummary = [
+				'**Bounty Review**',
+				'',
+				'The person reviewed scanner status and replied in Slack.',
+				'',
+				'### Threads',
+				'- **Scanner:** reviewed scan status.',
+			].join('\n');
+			const earlier = path.join(dir, 'digests', '2026-10-03', '1400Z.md');
+			fs.mkdirSync(path.dirname(earlier), { recursive: true });
+			fs.writeFileSync(
+				earlier,
+				`# 15-minute digest x - y\n\nSegment: \`s\` (40 events). Written by agent \`a\`.\n\n${previousSummary}\n`
+			);
+			const fresh = '**Calendar Check**\n\nThe person opened the calendar.';
+			const { fn, s, previousHanded } = writerFor(source, [previousSummary, fresh]);
+			s.onSegmentClosed(entry, T0);
+			const out = path.join(dir, 'digests', '2026-10-03', '1415Z.md');
+			await vi.waitFor(() => expect(fs.existsSync(out)).toBe(true));
+			expect(fn).toHaveBeenCalledTimes(2);
+			expect(previousHanded(0, earlier)).toBe(true);
+			expect(previousHanded(1, earlier)).toBe(false);
+			if (source === 'local') {
+				expect((fn.mock.calls[1] as unknown[])[0]).toMatchObject({ previousDigestPath: null });
+			}
+			const written = fs.readFileSync(out, 'utf-8');
+			expect(written).toContain('Calendar Check');
+			expect(written).not.toContain('Bounty Review');
+		}
+	);
+
+	it.each(['agent', 'local'] as const)(
+		'keeps an answer from the %s writer that does not restate the previous digest',
+		async (source) => {
+			const earlier = path.join(dir, 'digests', '2026-10-03', '1400Z.md');
+			fs.mkdirSync(path.dirname(earlier), { recursive: true });
+			fs.writeFileSync(earlier, '**Bounty Review**\n\nThe person reviewed scanner status.\n');
+			const { fn, s } = writerFor(source, [
+				'**Calendar Check**\n\nThe person opened the calendar.',
+			]);
+			s.onSegmentClosed(entry, T0);
+			const out = path.join(dir, 'digests', '2026-10-03', '1415Z.md');
+			await vi.waitFor(() => expect(fs.existsSync(out)).toBe(true));
+			expect(fn).toHaveBeenCalledTimes(1);
+		}
+	);
+
+	it.each(['agent', 'local'] as const)(
+		'scrubs a password the %s writer quoted in prose',
+		async (source) => {
+			const { s } = writerFor(source, [
+				'- Sent the files; the password for all three is: juniper-meadow-amber59',
+			]);
+			s.onSegmentClosed(entry, T0);
+			const out = path.join(dir, 'digests', '2026-10-03', '1415Z.md');
+			await vi.waitFor(() => expect(fs.existsSync(out)).toBe(true));
+			const written = fs.readFileSync(out, 'utf-8');
+			expect(written).not.toContain('juniper-meadow-amber59');
+			expect(written).toContain('[REDACTED_SECRET]');
+		}
+	);
 
 	it('records a failed consult without writing a file', async () => {
 		config.digests = { enabled: true, source: 'agent', agentId: 'agent-1' };

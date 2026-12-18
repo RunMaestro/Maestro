@@ -17,28 +17,23 @@ import {
 	ProcessSessionIdHandler,
 } from '../../../renderer/services/process';
 
-// Mock the window.maestro.process object
 const mockProcess = {
-	spawn: vi.fn(),
-	write: vi.fn(),
-	interrupt: vi.fn(),
-	kill: vi.fn(),
-	resize: vi.fn(),
-	onData: vi.fn(),
-	onExit: vi.fn(),
-	onSessionId: vi.fn(),
-	getActiveProcesses: vi.fn(),
+	spawn: vi.mocked(window.maestro.process.spawn),
+	write: vi.mocked(window.maestro.process.write),
+	interrupt: vi.mocked(window.maestro.process.interrupt),
+	kill: vi.mocked(window.maestro.process.kill),
+	closeAgent: vi.mocked(window.maestro.process.closeAgent),
+	resize: vi.mocked(window.maestro.process.resize),
+	onData: vi.mocked(window.maestro.process.onData),
+	onExit: vi.mocked(window.maestro.process.onExit),
+	onSessionId: vi.mocked(window.maestro.process.onSessionId),
+	getActiveProcesses: vi.mocked(window.maestro.process.getActiveProcesses),
 };
 
 // Setup mock before each test
 beforeEach(() => {
 	vi.clearAllMocks();
-
-	// Ensure window.maestro.process is mocked
-	(window as any).maestro = {
-		...(window as any).maestro,
-		process: mockProcess,
-	};
+	Object.values(mockProcess).forEach((fn) => fn.mockReset());
 
 	// Mock console.error to prevent noise in test output
 	vi.spyOn(logger, 'error').mockImplementation(() => {});
@@ -696,6 +691,7 @@ describe('killAgentAiProcesses', () => {
 
 		const killed = mockProcess.kill.mock.calls.map(([id]) => id).sort();
 		expect(killed).toEqual(['agent-1-ai', 'agent-1-ai-tab-a', 'agent-1-ai-tab-b-fp-1700000000000']);
+		expect(mockProcess.closeAgent).toHaveBeenCalledWith('agent-1');
 	});
 
 	test('still kills the legacy id when the process table cannot be read', async () => {
@@ -706,5 +702,6 @@ describe('killAgentAiProcesses', () => {
 		await killAgentAiProcesses('agent-1');
 
 		expect(mockProcess.kill).toHaveBeenCalledWith('agent-1-ai');
+		expect(mockProcess.closeAgent).toHaveBeenCalledWith('agent-1');
 	});
 });

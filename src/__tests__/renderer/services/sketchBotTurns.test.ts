@@ -17,7 +17,7 @@ import {
 	type SketchBotTurns,
 } from '../../../renderer/services/sketchBotTurns';
 import type { SketchBotTurnRequest } from '../../../renderer/services/sketchBotRelay';
-import { TURN_CANCELED_NOTE } from '../../../renderer/services/turnInterrupt';
+import { TURN_CANCELED_NOTE } from '../../../shared/maestro-lib/store/transcript';
 import { useRetryStore } from '../../../renderer/stores/retryStore';
 import { updateSessionWith, useSessionStore } from '../../../renderer/stores/sessionStore';
 import {

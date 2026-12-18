@@ -1,14 +1,7 @@
 import { useCallback } from 'react';
 import type { MutableRefObject } from 'react';
-import type {
-	BatchRunState,
-	BatchRunConfig,
-	Session,
-	HistoryEntry,
-	UsageStats,
-	Group,
-} from '../../../types';
-import type { AgentSpawnErrorKind, SpawnAgentRunOverrides } from '../../agent/useAgentExecution';
+import type { BatchRunState, BatchRunConfig, Session, UsageStats, Group } from '../../../types';
+import type { SpawnAgentRunOverrides } from '../../agent/useAgentExecution';
 import type {
 	GoalIterationRecord,
 	GoalExitReason,
@@ -17,7 +10,11 @@ import type {
 import { GOAL_RUN_HARD_ITERATION_CAP } from '../../../../shared/goalDriven/types';
 import { isLimitError } from '../../../../shared/types';
 import { parseGoalMarkers, stripMaestroMarkers } from '../../../../shared/goalDriven/goalMarkers';
-import { evaluateGoalExit } from '../../../../shared/goalDriven/goalExitEvaluator';
+import {
+	evaluateGoalExit,
+	resolveGoalIterationProgress,
+	summarizeGoalLoops,
+} from '../../../../shared/goalDriven/goalExitEvaluator';
 import { formatGoalRunDocumentPath } from '../../../../shared/goalDriven/goalRunLabel';
 import {
 	GOAL_SYNOPSIS_REQUEST_PROMPT,
@@ -25,7 +22,13 @@ import {
 	sanitizeHandoffBlurb,
 } from '../../../../shared/goalDriven/goalHandoff';
 import { hasCapabilityCached } from '../../agent/useAgentCapabilities';
-import { formatElapsedTime, truncateCommand } from '../../../../shared/formatters';
+import {
+	formatElapsedTime,
+	truncateAtWordBoundary,
+	truncateCommand,
+} from '../../../../shared/formatters';
+import { createAutoRunProgrammeLedger } from '../../../../shared/autoRunProgramme';
+import { generateId } from '../../../utils/ids';
 import {
 	substituteTemplateVariables,
 	type TemplateContext,
@@ -36,13 +39,45 @@ import { logger } from '../../../utils/logger';
 import { notifyToast } from '../../../stores/notificationStore';
 import { useSessionStore, selectSessionById } from '../../../stores/sessionStore';
 import { useBatchStore } from '../../../stores/batchStore';
+import {
+	noteAutoRunStatsId,
+	trackAutoRunLaunch,
+	untrackAutoRunLaunch,
+} from '../../../services/autoRunRestartResume';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { extractGoalSynopsis } from '../../../../shared/maestro-lib/autorun/synopsis';
 import type { BatchAction } from '../batchReducer';
 import type { ErrorResolutionAction, ErrorResolutionEntry } from './useBatchControlActions';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import { getClientInstanceId } from '../../../utils/clientInstance';
-import type { BatchCompleteInfo } from '../useBatchProcessor';
+import type { BatchCompleteInfo, NewAutoRunHistoryEntry } from '../useBatchProcessor';
+import type { AutoRunSpawnAgentFn } from '../useDocumentProcessor';
+import { AUTO_RUN_TURN_ABORTED, untilAutoRunTurnAborted } from './autoRunTurnAbort';
+import {
+	awaitDelegationsBeforeTurn,
+	beginAutoRunDelegations,
+	countPendingAutoRunDelegations,
+	endAutoRunDelegations,
+	pendingDelegationsUpdater,
+	settleDelegationsAtRunEnd,
+	type WaitForDelegationsOptions,
+} from '../../../services/autoRunDelegations';
+import {
+	formatDelegationHistory,
+	formatDelegationResultsBlock,
+	type AutoRunDelegation,
+} from '../../../../shared/autoRunDelegation';
+import {
+	formatSteeringNotesBlock,
+	joinAutoRunPromptBlocks,
+	type AutoRunSteeringNote,
+} from '../../../../shared/autorunSteering';
+import {
+	clearPendingSteeringNotes,
+	clearSteeringNotes,
+	recordSteeringResponse,
+	takeSteeringNotesForDispatch,
+} from '../../../services/autoRunSteering';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
 
 type UpdateBatchStateFn = (
@@ -51,21 +86,8 @@ type UpdateBatchStateFn = (
 	immediate?: boolean
 ) => void;
 
-type SpawnAgentFn = (
-	sessionId: string,
-	prompt: string,
-	cwdOverride?: string,
-	/** Run-scoped model/effort override from the BatchRunConfig, when the run set one */
-	options?: SpawnAgentRunOverrides
-) => Promise<{
-	success: boolean;
-	response?: string;
-	agentSessionId?: string;
-	usageStats?: UsageStats;
-	contextUsage?: number;
-	error?: string;
-	errorKind?: AgentSpawnErrorKind;
-}>;
+/** The one Auto Run spawn signature, shared with the document runner. */
+type SpawnAgentFn = AutoRunSpawnAgentFn;
 
 /**
  * Resume an existing provider session and run a prompt against it (used to ask a
@@ -130,7 +152,7 @@ export interface UseGoalRunnerDeps {
 	 * exit synopsis; SSH + agent-config overrides are honored on the resume.
 	 */
 	spawnBackgroundSynopsis: SpawnBackgroundSynopsisFn;
-	onAddHistoryEntry: (entry: Omit<HistoryEntry, 'id'>) => void | Promise<void>;
+	onAddHistoryEntry: (entry: NewAutoRunHistoryEntry) => void | Promise<void>;
 	onComplete?: (info: BatchCompleteInfo) => void;
 	onProcessQueueAfterCompletion?: (sessionId: string) => void;
 }
@@ -212,10 +234,11 @@ export function useGoalRunner({
 			// spawn uses the session's configured model, then the agent default.
 			// Nothing here is written back to the session.
 			const runOverrides: SpawnAgentRunOverrides | undefined =
-				config.model || config.effort
+				config.model || config.effort || config.runOn
 					? {
 							...(config.model && { modelOverride: config.model }),
 							...(config.effort && { effortOverride: config.effort }),
+							...(config.runOn && { runOnOverride: config.runOn }),
 						}
 					: undefined;
 
@@ -227,6 +250,15 @@ export function useGoalRunner({
 				});
 				return;
 			}
+
+			// Normalize and validate the optional Crew draft prompt BEFORE claiming/publishing
+			// run state or requesting the power hold. Malformed persisted configs (e.g. non-string
+			// `prompt`) are treated as absent so the loop never throws after claiming resources.
+			const rawConfigPrompt: unknown = config.prompt;
+			const trimmedConfigPrompt = typeof rawConfigPrompt === 'string' ? rawConfigPrompt.trim() : '';
+			const crewDraftBlock = trimmedConfigPrompt.startsWith('[CREW-DRAFT ')
+				? trimmedConfigPrompt
+				: '';
 
 			// Prefer getSessions(), then the store for just-created sessions.
 			const session =
@@ -242,6 +274,9 @@ export function useGoalRunner({
 
 			const sessionName = session.name || session.cwd.split('/').pop() || 'Unknown';
 			const goalStartTime = Date.now();
+			// A goal run resumed after an app quit continues its clock from the active
+			// time it already spent; the downtime itself is never counted.
+			const carriedElapsedMs = Math.max(0, config.carryOver?.elapsedMs ?? 0);
 
 			// Load the goal-driven system prompt template up front. Failing here means
 			// we cannot build a meaningful per-iteration prompt, so bail before any
@@ -269,7 +304,7 @@ export function useGoalRunner({
 			}
 
 			// Initialize visibility-based time tracking and reset the stop flag.
-			timeTracking.startTracking(sessionId);
+			timeTracking.startTracking(sessionId, carriedElapsedMs);
 			stopRequestedRefs.current[sessionId] = false;
 
 			// Goal mode has no worktree - the agent runs in its own cwd. SSH remains
@@ -321,6 +356,13 @@ export function useGoalRunner({
 
 			let startPublished = false;
 			try {
+				// Report the launch so an update restart can save this run's place.
+				trackAutoRunLaunch(sessionId, config, folderPath);
+
+				// A steering note belongs to the run it was typed during. Anything left
+				// over from a previous run must not open this run's first iteration.
+				clearSteeringNotes(sessionId);
+
 				// Goal mode expresses progress as a percent, so we model it as 100 "tasks".
 				// Empty documents/lockedDocuments arrays mark this as a document-less run.
 				dispatch({
@@ -338,9 +380,9 @@ export function useGoalRunner({
 						worktreePath: undefined,
 						worktreeBranch: undefined,
 						customPrompt: undefined,
-						startTime: goalStartTime,
+						startTime: goalStartTime - carriedElapsedMs,
 						cumulativeTaskTimeMs: 0,
-						accumulatedElapsedMs: 0,
+						accumulatedElapsedMs: carriedElapsedMs,
 						lastActiveTimestamp: goalStartTime,
 					},
 				});
@@ -356,6 +398,7 @@ export function useGoalRunner({
 							goalMode: true,
 							goalProgress: 0,
 							goalIteration: 0,
+							goalLoops: summarizeGoalLoops([], goalConfig.maxIterations, 0),
 							goalRationale: undefined,
 							goalExitReason: undefined,
 						},
@@ -376,6 +419,7 @@ export function useGoalRunner({
 						);
 					}
 					timeTracking.stopTracking(sessionId);
+					untrackAutoRunLaunch(sessionId);
 				}
 			}
 
@@ -442,9 +486,11 @@ export function useGoalRunner({
 			// `Goal: ` prefix (trimmed to a readable length) so the run is
 			// recognizable - and distinguishable from document runs - in the Usage
 			// Dashboard; progress maps onto the 0-100 task scale.
-			let statsAutoRunId: string | null = null;
+			// A run resumed after an app quit keeps recording into the row it started
+			// before the quit, so the dashboard shows one run rather than two.
+			let statsAutoRunId: string | null = config.carryOver?.statsAutoRunId ?? null;
 			try {
-				statsAutoRunId = await window.maestro.stats.startAutoRun({
+				statsAutoRunId ??= await window.maestro.stats.startAutoRun({
 					sessionId,
 					agentType: session.toolType,
 					documentPath: formatGoalRunDocumentPath(goalConfig.goal),
@@ -456,6 +502,14 @@ export function useGoalRunner({
 			} catch (statsError) {
 				logger.warn('[GoalRunner] Failed to start stats tracking:', undefined, statsError);
 			}
+			noteAutoRunStatsId(sessionId, statsAutoRunId);
+
+			// One act per pass for the run's printed programme, titled by the goal.
+			const programmeLedger = createAutoRunProgrammeLedger({
+				kind: 'goal-driven',
+				title: truncateAtWordBoundary(goalConfig.goal.trim(), 120),
+				agentType: session.toolType,
+			});
 
 			// Register for emergency stats/history flush on force-kill. Getters read the
 			// live cumulative counters above so killBatchRun records accurate numbers.
@@ -463,14 +517,36 @@ export function useGoalRunner({
 				statsAutoRunId,
 				sessionName,
 				projectPath: session.cwd,
+				carriedElapsedMs,
 				getCompletedTasks: () => finalProgress,
 				getTotalTasks: () => 100,
 				getInputTokens: () => totalInputTokens,
 				getOutputTokens: () => totalOutputTokens,
 				getTotalCost: () => totalCost,
 				getDocumentsProcessed: () => 0,
+				getProgramme: () => programmeLedger.toRecord(),
 				kind: 'goal-driven',
 			};
+
+			// A manager-style goal hands work out with `maestro-cli dispatch`. No
+			// iteration starts while some of it is still running, and the next one
+			// gets what came back (services/autoRunDelegations).
+			const delegationRunId = beginAutoRunDelegations();
+			const delegationWait: WaitForDelegationsOptions = {
+				isStopRequested: () => stopRequestedRefs.current[sessionId] === true,
+				onPendingChange: (pending) =>
+					updateBatchStateAndBroadcastRef.current!(
+						sessionId,
+						pendingDelegationsUpdater(sessionId, pending),
+						true
+					),
+			};
+
+			// Results handed to an iteration that a limit pause then retries: the
+			// retry is the same iteration, so it gets them again.
+			let retryDelegationResults: AutoRunDelegation[] = [];
+			// The same for steering notes: a retried iteration still owes them a reply.
+			let retrySteeringNotes: AutoRunSteeringNote[] = [];
 
 			const history: GoalIterationRecord[] = [];
 			let exitReason: GoalExitReason = 'stopped-by-user';
@@ -497,6 +573,21 @@ export function useGoalRunner({
 					break;
 				}
 
+				// Work the previous iteration delegated must finish before this one:
+				// integrating it is usually what this iteration is for.
+				const delegated = await awaitDelegationsBeforeTurn(delegationRunId, delegationWait);
+				if (delegated.stopped) {
+					exitReason = 'stopped-by-user';
+					exitDetail = 'Stopped by user.';
+					break;
+				}
+				const delegationResults = [...retryDelegationResults, ...delegated.results];
+				retryDelegationResults = [];
+				// Taken once per iteration, as a document run takes them once per task:
+				// a note sent after this line opens the NEXT iteration.
+				const steeringNotes = [...retrySteeringNotes, ...takeSteeringNotesForDispatch(sessionId)];
+				retrySteeringNotes = [];
+
 				iteration++;
 
 				// Build the per-iteration prompt by substituting the goal template.
@@ -514,25 +605,59 @@ export function useGoalRunner({
 				};
 				// Each goal iteration spawns a fresh provider session, so prefix the
 				// agent's New Session Message onto every spawn (matches interactive behavior).
+				// Steering notes and delegated results ride in front, after substitution,
+				// so a `{{...}}` the operator or another agent wrote stays literal.
+				const steeringBlock = formatSteeringNotesBlock(steeringNotes, 'goal');
+				const delegationBlock = formatDelegationResultsBlock(delegationResults);
+				const substitutedPrompt = substituteTemplateVariables(goalPromptTemplate, templateContext);
 				const prompt = prependNewSessionMessage(
-					substituteTemplateVariables(goalPromptTemplate, templateContext),
+					joinAutoRunPromptBlocks([
+						crewDraftBlock,
+						steeringBlock,
+						delegationBlock,
+						substitutedPrompt,
+					]),
 					session.newSessionMessage
 				);
+				if (steeringBlock) {
+					logger.info(
+						`[GoalRunner] Delivering ${steeringNotes.length} steering note(s)`,
+						undefined,
+						{ iteration }
+					);
+				}
 
 				const iterationStart = Date.now();
+				// The programme's pass time comes off the run's own clock, as its running
+				// time does, so machine sleep in the pass never outgrows the run.
+				const passClockStartMs = timeTracking.getElapsedTime(sessionId);
 				let result: Awaited<ReturnType<SpawnAgentFn>>;
 				try {
 					result = await onSpawnAgent(
 						sessionId,
 						prompt,
 						effectiveCwd !== session.cwd ? effectiveCwd : undefined,
-						runOverrides
+						{ ...runOverrides, autoRunId: delegationRunId }
 					);
 				} catch (error) {
 					logger.error('[GoalRunner] Agent spawn threw:', undefined, error);
 					result = { success: false, error: String(error) };
 				}
 				const elapsedTimeMs = Date.now() - iterationStart;
+
+				// A turn that ended because the run was force-ended (Force Kill, or a second stop
+				// or abort on a stopping run) finished nothing: the run ends here, without
+				// recording the iteration or waiting on anything else.
+				if (result.error === AUTO_RUN_TURN_ABORTED) {
+					exitReason = 'stopped-by-user';
+					exitDetail = 'Stopped by user.';
+					recordSteeringResponse(sessionId, steeringNotes, {
+						summary: `Iteration ${iteration} stopped before it finished`,
+						text: result.error ?? 'Stopped by user.',
+						success: false,
+					});
+					break;
+				}
 
 				// Limit pause: if this iteration's spawn hit a token/API/credit or rate
 				// limit, do NOT consume the iteration. The agent-error listener has
@@ -587,12 +712,20 @@ export function useGoalRunner({
 						if (action === 'abort' || action === 'skip-document') {
 							exitReason = 'stopped-by-user';
 							exitDetail = 'Stopped by user.';
+							// The notes this iteration took get an answer, not "working on it".
+							recordSteeringResponse(sessionId, steeringNotes, {
+								summary: `Iteration ${iteration} stopped before it finished`,
+								text: pausedError.message,
+								success: false,
+							});
 							break;
 						}
 
 						// Resume: retry the SAME iteration. Revert the counter so the limited
 						// attempt is not counted, then loop back to re-spawn the same prompt.
 						iteration--;
+						retryDelegationResults = delegationResults;
+						retrySteeringNotes = steeringNotes;
 						continue;
 					}
 				}
@@ -612,20 +745,22 @@ export function useGoalRunner({
 					totalCost += result.usageStats.totalCostUsd || 0;
 				}
 
-				// Parse the agent's self-reported markers. A missing progress report
-				// carries the previous iteration's RAW value forward (0 on the first).
-				const markers = parseGoalMarkers(result.response ?? '');
-				const reportedProgress =
-					markers.progress ?? (history.length > 0 ? history[history.length - 1].progress : 0);
+				// A failed or cancelled Grok turn finished nothing: whatever it streamed
+				// before the failure is a preamble, not a report. Its markers must not
+				// complete, deadlock or advance the goal, so it is read as reporting
+				// nothing (progress carries forward below). The iteration still counts,
+				// so repeated failures stall the run rather than loop it.
+				const isFailedGrokTurn = session.toolType === 'grok' && !result.success;
 
-				// Monotonic high-water mark for everything the USER sees. The agent's
-				// self-assessment is noisy and routinely regresses between iterations
-				// (e.g. 55% then 35%); a progress bar that slides backward is confusing
-				// and wrong, so the displayed percent only ever climbs. Exit/stall
-				// detection below deliberately uses the RAW value instead, so a single
-				// overconfident spike can't freeze the bar or trigger a false stall while
-				// the agent is genuinely still moving underneath its earlier peak.
-				const displayProgress = Math.max(finalProgress, reportedProgress);
+				// Parse the agent's self-reported markers. The displayed percent is a
+				// whole-number, monotonic high-water mark (a noisy self-assessment that
+				// dips never slides the bar backward). Exit/stall detection below uses
+				// the RAW value at full precision instead, so a single overconfident
+				// spike can't trigger a false stall, and neither can sub-1% gains on a
+				// long goal (48.27 -> 48.33) that a rounded series would read as flat.
+				const markers = parseGoalMarkers(isFailedGrokTurn ? '' : (result.response ?? ''));
+				const { reported: reportedProgress, display: displayProgress } =
+					resolveGoalIterationProgress(markers, history, finalProgress);
 				finalProgress = displayProgress;
 
 				history.push({
@@ -639,6 +774,13 @@ export function useGoalRunner({
 					deadlockReason: markers.deadlockReason,
 				});
 
+				// Snapshot now: the updater may run after `history` grows.
+				const goalLoops = summarizeGoalLoops(
+					history,
+					goalConfig.maxIterations,
+					timeTracking.getElapsedTime(sessionId)
+				);
+
 				// Update batch state via the broadcast updater so desktop + web stay in sync.
 				// The legacy completedTasks fields mirror progress so existing progress UI
 				// (which reads completed/total) renders the percent without goal-specific code.
@@ -651,6 +793,7 @@ export function useGoalRunner({
 							goalProgress: displayProgress,
 							goalRationale: markers.rationale ?? undefined,
 							goalIteration: iteration,
+							goalLoops,
 							completedTasksAcrossAllDocs: displayProgress,
 							completedTasks: displayProgress,
 							loopIteration: iteration,
@@ -668,12 +811,28 @@ export function useGoalRunner({
 				const synopsis = result.success
 					? extractGoalSynopsis(result.response, iteration)
 					: `Iteration ${iteration} failed`;
+				// The programme notes quote a pass by its synopsis; a failed pass has none.
+				programmeLedger.recordGoalPass({
+					elapsedMs: Math.max(0, timeTracking.getElapsedTime(sessionId) - passClockStartMs),
+					progress: displayProgress,
+					...(result.success ? { highlight: synopsis } : {}),
+				});
 				const rawFullResponse = result.success
 					? result.response || synopsis
-					: result.error || result.response || synopsis;
+					: isFailedGrokTurn
+						? result.error || synopsis
+						: result.error || result.response || synopsis;
 				const fullResponse = stripMaestroMarkers(rawFullResponse);
 				const rationaleText = markers.rationale?.trim();
 				const iterationSummary = `Goal progress: ${displayProgress}% - ${rationaleText || synopsis}`;
+
+				// Bring the iteration's reply back to the notes it was steered by, as a
+				// document run does for a task. A failed iteration answers them too.
+				recordSteeringResponse(sessionId, steeringNotes, {
+					summary: iterationSummary,
+					text: fullResponse,
+					success: result.success,
+				});
 				onAddHistoryEntry({
 					type: 'AUTO',
 					timestamp: Date.now(),
@@ -738,8 +897,12 @@ export function useGoalRunner({
 					}
 				}
 
-				// Feed the running history into the pure exit evaluator.
-				const decision = evaluateGoalExit(history, goalConfig);
+				// Feed the running history into the pure exit evaluator. Work this
+				// iteration delegated keeps a self-reported "complete" from ending the
+				// run: the next iteration waits for it and judges the goal again.
+				const decision = evaluateGoalExit(history, goalConfig, {
+					pendingDelegations: countPendingAutoRunDelegations(delegationRunId),
+				});
 				if (decision.action === 'stop') {
 					exitReason = decision.reason;
 					exitDetail = decision.detail;
@@ -751,33 +914,48 @@ export function useGoalRunner({
 				// resume - without it the resumed "session" has no context and the note
 				// would be worthless, so we'd rather carry nothing forward. Mirrors the
 				// CLI runner (src/cli/services/goal-runner.ts) exactly.
+				// A run asked to stop ends at the top of the loop, so no next iteration reads a
+				// handoff: skip it rather than make the stop wait on one more turn.
 				if (
 					result.success &&
 					result.agentSessionId &&
+					!stopRequestedRefs.current[sessionId] &&
 					hasCapabilityCached(session.toolType, 'supportsResume')
 				) {
+					const handoffSessionId = result.agentSessionId;
 					try {
-						const handoff = await spawnBackgroundSynopsis(
+						// In the run's abort scope, so a force-end does not wait on the synopsis.
+						const handoff = await untilAutoRunTurnAborted(
 							sessionId,
-							effectiveCwd,
-							result.agentSessionId,
-							GOAL_SYNOPSIS_REQUEST_PROMPT,
-							session.toolType,
-							{
-								customPath: session.customPath,
-								customArgs: session.customArgs,
-								customEnvVars: session.customEnvVars,
-								// Mirror the primary iteration's effective config: the run-scoped
-								// model/effort override wins over the session default so the handoff
-								// synopsis spawns under the same configuration as the goal run itself.
-								customModel: config.model ?? session.customModel,
-								customEffort: config.effort ?? session.customEffort,
-								customContextWindow: session.customContextWindow,
-								enableMaestroP: session.enableMaestroP,
-								maestroPMode: session.maestroPMode,
-								maestroPPath: session.maestroPPath,
-								sessionSshRemoteConfig: session.sessionSshRemoteConfig,
-							}
+							() =>
+								spawnBackgroundSynopsis(
+									sessionId,
+									effectiveCwd,
+									handoffSessionId,
+									GOAL_SYNOPSIS_REQUEST_PROMPT,
+									session.toolType,
+									{
+										customPath: session.customPath,
+										customArgs: session.customArgs,
+										customEnvVars: session.customEnvVars,
+										// Mirror the primary iteration's effective config: the run-scoped
+										// model/effort override wins over the session default so the handoff
+										// synopsis spawns under the same configuration as the goal run itself.
+										// Same truthiness test as `runOverrides`, so an empty run value falls
+										// back to the session's model exactly as the iteration's spawn did.
+										customModel: config.model || session.customModel,
+										customEffort: config.effort || session.customEffort,
+										// Resume where the iteration ran: a session started on the run's
+										// model source lives on that source, not the agent's own.
+										...(config.runOn && { runOnOverride: config.runOn }),
+										customContextWindow: session.customContextWindow,
+										enableMaestroP: session.enableMaestroP,
+										maestroPMode: session.maestroPMode,
+										maestroPPath: session.maestroPPath,
+										sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+									}
+								),
+							() => ({ success: false, response: '' })
 						);
 						if (handoff.usageStats) {
 							totalInputTokens += handoff.usageStats.inputTokens || 0;
@@ -794,6 +972,23 @@ export function useGoalRunner({
 						logger.warn('[GoalRunner] Handoff synopsis request failed', undefined, err);
 					}
 				}
+			}
+
+			// Delegated work still running after the last iteration is waited for
+			// (unless the run was stopped), and what no iteration received goes into
+			// History so the run records what its delegates did.
+			const lateDelegations = await settleDelegationsAtRunEnd(delegationRunId, delegationWait);
+			endAutoRunDelegations(delegationRunId);
+			if (lateDelegations.length > 0) {
+				void onAddHistoryEntry({
+					type: 'AUTO',
+					timestamp: Date.now(),
+					summary: `${lateDelegations.length} delegated ${lateDelegations.length === 1 ? 'task' : 'tasks'} finished after the last iteration`,
+					fullResponse: formatDelegationHistory(lateDelegations),
+					projectPath: effectiveCwd,
+					sessionId,
+					success: lateDelegations.every((d) => d.status === 'completed'),
+				});
 			}
 
 			// Record the exit reason in state (broadcast to web before the COMPLETE_BATCH reset).
@@ -836,13 +1031,18 @@ export function useGoalRunner({
 			// stats writes here so we don't clobber the recorded duration with a stale value.
 			const alreadyFlushed = claimFlushState(autoRunFlushStateRefs, sessionId) === null;
 
+			// Minted here so the finished notice can open this run's programme by id.
+			const finalEntryId = generateId();
+			const autoRunProgramme = programmeLedger.toRecord();
 			if (!alreadyFlushed) {
 				try {
 					await onAddHistoryEntry({
+						id: finalEntryId,
 						type: 'AUTO',
 						timestamp: Date.now(),
 						summary: finalSummary,
 						fullResponse: finalDetails,
+						...(autoRunProgramme ? { autoRunProgramme } : {}),
 						projectPath: session.cwd,
 						sessionId,
 						success: isSuccess,
@@ -868,12 +1068,23 @@ export function useGoalRunner({
 
 				if (statsAutoRunId) {
 					try {
-						await window.maestro.stats.endAutoRun(statsAutoRunId, totalElapsedMs, finalProgress);
+						// Progress is on a 0-100 scale and the run row was started with
+						// tasksTotal 100, so the total stays 100.
+						await window.maestro.stats.endAutoRun(
+							statsAutoRunId,
+							totalElapsedMs,
+							finalProgress,
+							100
+						);
 					} catch (statsError) {
 						logger.warn('[GoalRunner] Failed to end stats tracking:', undefined, statsError);
 					}
 				}
 			}
+
+			// No iteration is left to take a note that is still waiting. The delivered
+			// notes stay until the next run: the last reply has only just landed.
+			clearPendingSteeringNotes(sessionId);
 
 			// Always flush debounced updates and dispatch COMPLETE_BATCH to clean up state.
 			flushDebouncedUpdate(sessionId);
@@ -890,11 +1101,14 @@ export function useGoalRunner({
 					totalTasks: 100,
 					wasStopped,
 					elapsedTimeMs: totalElapsedMs,
+					carriedElapsedMs,
 					inputTokens: totalInputTokens,
 					outputTokens: totalOutputTokens,
 					totalCostUsd: totalCost,
 					documentsProcessed: 0,
 					kind: 'goal-driven',
+					result: finalDetails,
+					...(autoRunProgramme ? { programmeEntryId: finalEntryId } : {}),
 				});
 			}
 
@@ -907,6 +1121,7 @@ export function useGoalRunner({
 			timeTracking.stopTracking(sessionId);
 			delete stopRequestedRefs.current[sessionId];
 			window.maestro.power.removeReason(`autorun:${sessionId}`);
+			untrackAutoRunLaunch(sessionId);
 		},
 		[
 			audioFeedbackCommandRef,

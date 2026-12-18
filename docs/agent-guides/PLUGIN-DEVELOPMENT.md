@@ -217,6 +217,14 @@ Every contributed `id` is the bare LOCAL id you author; the loader namespaces it
 }
 ```
 
+Each color value must be a plain CSS color: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`,
+`rgb()` / `rgba()` / `hsl()` / `hsla()` with numbers or percentages (`rgb(54, 249, 197)`,
+`rgb(54 249 197 / 80%)`, `hsl(165deg 94% 60%)`), a named color, `transparent`, or
+`currentColor`, with no spaces around it. The host writes theme colors into stylesheets, so it
+drops any other value (`var()`, `color-mix()`, `oklch()`, anything with `;`, `{`, `}`, quotes,
+a backslash, or a line break) with an error, and that key keeps the base palette's color. The
+rest of the theme still applies.
+
 ### iconPacks (tier 0)
 
 `{ id, label, icons?: [{ id, label, path, viewBox? }], colors?: [{ id, label, value }] }`
@@ -234,6 +242,34 @@ The host renders the path in its own SVG element. Every color `value` must be `#
 	"label": "Horizon",
 	"icons": [{ "id": "sunrise", "label": "Sunrise", "path": "M12 3V5M4.93 4.93L6.34 6.34" }],
 	"colors": [{ "id": "coral", "label": "Coral", "value": "#F97316" }]
+}
+```
+
+### crewPersonaPacks (tier 0, Host API 1.32.0+)
+
+`{ id, label, description?, personas: [{ id, displayName, handle?, squad?, roleSummary?, accentColor, badgeIcon: { path, viewBox? }, alterEgos?, banter? }] }`
+
+Data-only Tier-0 visual and banter flavor packs for Maestro Crew. Strict Floor #8 security and anti-impersonation rules apply:
+
+- **Explicit opt-in gate:** unsigned or untrusted Tier-0 plugins declaring `crewPersonaPacks` do NOT auto-enable on discovery (`PluginManager`) and never enter Crew Composer or banter until the user explicitly opts in via **Settings -> Encore -> Extensions** (`ExtensionDetails`) or `maestro-cli crew packs opt-in <pack-id>` (persisted in `crew-cache.sqlite` with `Community / Unverified` provenance).
+- **Built-in precedence & 15-slug reservation:** built-in Crew personas and `$CREW_CONFIG_DIR/registry` personas always win; all 15 built-in Crew slugs (`headhoncho`, `rainmaker`, `propellerhead`, `neckbeard`, `hipster`, `edgelord`, `infrasmith`, `userchamp`, `redline`, `storyteller`, `cloutchaser`, `measureup`, `dealmaker`, `pacemaker`, `tinfoil`) are permanently reserved and rejected on collision (no "Flavor Overlay on Built-In").
+- **Hard size & safety ceilings:** `<= 64 KB` serialized manifest, `<= 4` packs/plugin, `<= 24` personas/pack, `<= 16` banter templates/persona, `badgeIcon.path` `<= 2048` UTF-8 bytes matching `SVG_PATH_DATA_PATTERN` with `1..128` SVG commands and `<= 8` arcs, bounded positive 4-number `viewBox` (`width > 0 && height > 0 && max(|v|) <= 4096`), `#rrggbb` `accentColor` only, prototype-pollution keys (`__proto__`, `constructor`, `prototype`) rejected, plain-text banter `<= 280` chars (bidi/control stripped, zero HTML or Markdown URLs, placeholders restricted strictly to `{persona}`, `{count}`, `{streak}`), and hard rejection of ANY `prompt`, `systemPrompt`, `skill`, `command`, `vv`, `gate`, or forged official/verified badge fields.
+
+```json
+{
+	"id": "retro-arcade",
+	"label": "Retro Arcade Pack",
+	"personas": [
+		{
+			"id": "pixel_ranger",
+			"displayName": "Pixel Ranger",
+			"accentColor": "#3B82F6",
+			"badgeIcon": { "path": "M12 2L15 9L22 12L15 15L12 22Z", "viewBox": "0 0 24 24" },
+			"banter": {
+				"poke": ["{persona} spotted {count} frames on streak {streak}."]
+			}
+		}
+	]
 }
 ```
 
@@ -289,7 +325,7 @@ Only `action: 'notify'` runs on tier 0. `action: 'dispatch'` needs `agents:dispa
 
 ### panels (tier 1)
 
-`{ id, title, entry, placement, size?, hostSettings? }` where `entry` is a plugin-relative `.html` file and `placement` is `'modal' | 'left' | 'right' | 'main' | 'settings'` (defaults to `modal`). The `settings` placement renders in its own searchable Settings card, never inside plugin management, consent, uninstall, or grant/revoke UI. From Host API 1.23.0, `hostSettings: ["media"]` adds a host-owned navigation link without granting access to host settings. See [the settings-card contract](../plugin-settings-cards.md).
+`{ id, title, entry, placement, size?, hostSettings? }` where `entry` is a plugin-relative `.html` file and `placement` is `'modal' | 'left' | 'right' | 'main' | 'settings'` (defaults to `modal`). The `settings` placement renders in its own searchable Settings card, never inside plugin management, consent, uninstall, or grant/revoke UI. From Host API 1.23.0, `hostSettings: ["media"]` adds a host-owned navigation link without granting access to host settings. See [the settings-card contract](PLUGIN-SETTINGS-CARDS.md).
 
 `size` is `'default' | 'full'` and applies to `modal` panels only (defaults to `default`). As an explicit exception to the general contribution policy above (where a bad item is dropped), an unknown `size` reports a manifest error but keeps the panel, falling back to `default` rather than dropping the contribution. `default` renders the fixed modal chrome; `full` renders an edge-to-edge overlay inset a few pixels from the window edge, for mission-control-style surfaces you summon rather than browse. Requires `minHostApi: '1.16.0'`.
 
@@ -383,7 +419,7 @@ host controls the frame, icon mapping, tooltip, and non-suppressible plugin prov
 
 ### tools (tier 1)
 
-`{ id, name, description, inputSchema? }` - a named operation an agent can call. Register a handler with `maestro.tools.register(localId, fn)`; the host invokes it via a brokered request/response and returns the handler's result. The handler receives `(args, context)`, where `context.callerAgentId` is a host-verified agent ID or `null`. Never use `args.agentId` as caller identity. When the `plugins` feature is on, registered tools are also exposed to a spawned agent's model over MCP: the host points local Claude and Codex runs at `maestro-cli mcp serve`, and model-initiated calls are risk-gated except the exact declared `sh.maestro.relay/send` reply tool with a valid host-issued caller proof and live trusted Relay identity. See [Relay host contract](../relay-host-contract.md).
+`{ id, name, description, inputSchema? }` - a named operation an agent can call. Register a handler with `maestro.tools.register(localId, fn)`; the host invokes it via a brokered request/response and returns the handler's result. The handler receives `(args, context)`, where `context.callerAgentId` is a host-verified agent ID or `null`. Never use `args.agentId` as caller identity. When the `plugins` feature is on, registered tools are also exposed to a spawned agent's model over MCP: the host points local Claude and Codex runs at `maestro-cli mcp serve`, and model-initiated calls are risk-gated except the exact declared `sh.maestro.relay/send` reply tool with a valid host-issued caller proof and live trusted Relay identity. See [Relay host contract](RELAY-HOST-CONTRACT.md).
 
 ### keybindings (tier 1)
 
@@ -800,15 +836,22 @@ adding an adapter; it defines opaque jobs, ceilings, cancellation, errors and pr
 
 Host API 1.23.0 promotes existing `placement: "settings"` panels into independent
 Settings destinations. Use stable local IDs; request `ui:panel` and obtain trust
-and consent. See [plugin-settings-cards.md](../plugin-settings-cards.md) for search,
+and consent. See [PLUGIN-SETTINGS-CARDS.md](PLUGIN-SETTINGS-CARDS.md) for search,
 deep links, own-panel navigation and the closed `hostSettings: ["media"]` link.
 
 ## Host-mediated plugin services
 
 Host API 1.24.0 adds code-tier `provides`/`requires`, `services:provide` and
 `services:call` with exact scopes, and `maestro.services`. Read the concrete
-[service SDK/manifest contract](../plugin-services.md) before implementing a
+[service SDK/manifest contract](PLUGIN-SERVICES.md) before implementing a
 provider/consumer. The first example is
 [Local transcription](../../examples/plugins/transcription-service/README.md),
 using only opaque, call-bound delegated media handles. Reuse the host broker;
 do not add a peer IPC bridge, raw media transfer or generic settings writer.
+
+## Generic platform primitives
+
+Host API 1.29 adds verified invocations, bounded TLS bytes, native secret
+references, confirmed opaque records and authenticated durable Cue admission.
+The plugin owns protocol and permission decisions. Read
+[PLUGIN-PRIMITIVES.md](PLUGIN-PRIMITIVES.md) before using them.

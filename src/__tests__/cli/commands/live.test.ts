@@ -1,30 +1,36 @@
 /**
  * @file live.test.ts
- * @description Tests for `maestro-cli live status|on|off|tunnel`, the CLI half of the Left Bar LIVE pill.
+ * @description Tests for `maestro-cli live status|on|off|tunnel|tunnel-config|stable-link`, the CLI half of the Left Bar LIVE pill.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../cli/services/maestro-client')>()),
 	withMaestroClient: vi.fn(),
 }));
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import {
 	liveOff,
 	liveOn,
 	liveStatus,
 	liveTunnel,
+	liveTunnelConfig,
+	liveStableLink,
 	LIVE_POLL_INTERVAL_MS,
 	LIVE_SWITCH_TIMEOUT_MS,
 	REMOTE_CONTROL_TIMEOUT_MS,
 } from '../../../cli/commands/live';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
-import type { LiveCommandResult, LiveModeStatus } from '../../../shared/liveMode';
+import type {
+	LiveCommandResult,
+	LiveModeStatus,
+	NamedTunnelSummary,
+} from '../../../shared/liveMode';
 
 const URL = 'http://192.168.1.5:9000/token';
 const REMOTE_URL = 'https://abc.trycloudflare.com/token';
@@ -80,12 +86,8 @@ function mockDesktop(answers: Answer[]) {
 }
 
 describe('live command', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-	let exitSpy: MockInstance;
-
-	const lastJson = () => JSON.parse(logSpy.mock.calls.at(-1)![0] as string);
-	const printed = () => logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+	const lastJson = () => JSON.parse(spies.consoleSpy.mock.calls.at(-1)![0] as string);
+	const printed = () => spies.consoleSpy.mock.calls.map((call) => String(call[0])).join('\n');
 
 	/** Run a verb while the fake clock walks through its polling. */
 	async function run(verb: Promise<void>, ms = LIVE_POLL_INTERVAL_MS * 10): Promise<unknown> {
@@ -97,15 +99,16 @@ describe('live command', () => {
 		return settled;
 	}
 
-	beforeEach(() => {
-		vi.clearAllMocks();
-		vi.useFakeTimers();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
-			throw new Error(`__exit__${code}`);
-		});
-	});
+	const spies = useCliProcessSpies(
+		{
+			exitBehavior: (code) => {
+				throw new Error(`__exit__${code}`);
+			},
+		},
+		() => {
+			vi.useFakeTimers();
+		}
+	);
 
 	afterEach(() => {
 		vi.useRealTimers();
@@ -148,7 +151,7 @@ describe('live command', () => {
 			mockDesktop([{ success: false, error: 'Live mode is not available yet.' }]);
 
 			await expect(liveStatus({})).rejects.toThrow('__exit__1');
-			expect(errorSpy).toHaveBeenCalledWith('Error: Live mode is not available yet.');
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Live mode is not available yet.');
 		});
 	});
 
@@ -176,7 +179,7 @@ describe('live command', () => {
 			expect(sent.map((s) => s.payload.action)).toEqual(['on', 'status', 'status', 'status']);
 			expect(printed()).toContain('Success: Live mode is on');
 			expect(printed()).toContain(`URL: ${URL}`);
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('answers --json with the resulting status and changed', async () => {
@@ -211,7 +214,7 @@ describe('live command', () => {
 			const error = await run(liveOn({}), LIVE_SWITCH_TIMEOUT_MS + LIVE_POLL_INTERVAL_MS * 2);
 
 			expect(String(error)).toContain('__exit__');
-			expect(errorSpy.mock.calls.map((call) => String(call[0])).join('\n')).toContain(
+			expect(spies.consoleErrorSpy.mock.calls.map((call) => String(call[0])).join('\n')).toContain(
 				'did not finish switching'
 			);
 		});
@@ -309,6 +312,157 @@ describe('live command', () => {
 		it('rejects a state other than on or off before connecting', async () => {
 			await expect(liveTunnel('maybe', { json: true })).rejects.toThrow('__exit__1');
 			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('tunnel-config', () => {
+		const SUMMARY: NamedTunnelSummary = {
+			hostname: 'maestro.example.com',
+			kind: 'name',
+			name: 'maestro',
+			service: 'http://127.0.0.1:9000',
+		};
+
+		it('live status names the saved named tunnel', async () => {
+			mockDesktop([{ success: true, status: { ...ON, namedTunnel: SUMMARY } }]);
+
+			await liveStatus({});
+
+			expect(printed()).toContain('Named tunnel: https://maestro.example.com (tunnel "maestro")');
+		});
+
+		it('shows the saved tunnel when given no options', async () => {
+			const sent = mockDesktop([{ success: true, namedTunnel: SUMMARY, status: ON }]);
+
+			await liveTunnelConfig({ json: true });
+
+			expect(sent.map((s) => s.payload)).toEqual([
+				{ type: 'live_command', action: 'tunnel-config-get' },
+			]);
+			expect(lastJson()).toEqual({ success: true, namedTunnel: SUMMARY });
+		});
+
+		it('saves a hostname and tunnel name, with a long timeout', async () => {
+			const sent = mockDesktop([{ success: true, namedTunnel: SUMMARY, status: ON }]);
+
+			await liveTunnelConfig({ hostname: 'maestro.example.com', name: 'maestro', json: true });
+
+			expect(sent[0].payload).toEqual({
+				type: 'live_command',
+				action: 'tunnel-config-set',
+				namedTunnelConfig: { hostname: 'maestro.example.com', tunnel: 'maestro' },
+			});
+			// A running tunnel restarts on save, which can take as long as a start.
+			expect(sent[0].timeoutMs).toBe(REMOTE_CONTROL_TIMEOUT_MS);
+			expect(lastJson()).toMatchObject({ success: true, namedTunnel: SUMMARY });
+		});
+
+		it('clears the tunnel with --clear', async () => {
+			const sent = mockDesktop([{ success: true, namedTunnel: null, status: ON }]);
+
+			await liveTunnelConfig({ clear: true, json: true });
+
+			expect(sent[0].payload).toEqual({
+				type: 'live_command',
+				action: 'tunnel-config-set',
+				namedTunnelConfig: null,
+			});
+		});
+
+		it('needs a hostname and exactly one tunnel source before connecting', async () => {
+			await expect(liveTunnelConfig({ name: 'maestro', json: true })).rejects.toThrow('__exit__1');
+			await expect(
+				liveTunnelConfig({ hostname: 'maestro.example.com', json: true })
+			).rejects.toThrow('__exit__1');
+			await expect(
+				liveTunnelConfig({
+					hostname: 'maestro.example.com',
+					name: 'maestro',
+					token: 'eyJabc',
+					json: true,
+				})
+			).rejects.toThrow('__exit__1');
+			await expect(
+				liveTunnelConfig({ clear: true, hostname: 'maestro.example.com', json: true })
+			).rejects.toThrow('__exit__1');
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		it('relays the app refusing the input', async () => {
+			mockDesktop([
+				{ success: false, error: 'Enter the public hostname', namedTunnel: null, status: ON },
+			]);
+
+			await expect(
+				liveTunnelConfig({ hostname: 'x.trycloudflare.com', name: 'maestro', json: true })
+			).rejects.toThrow('__exit__1');
+			expect(String(lastJson().error)).toContain('public hostname');
+		});
+	});
+
+	describe('stable-link', () => {
+		const SUMMARY = {
+			url: 'https://runmaestro.ai/r/slug#tok',
+			slug: 'slug',
+			blocker: null,
+			lastPublish: { ok: true, origin: 'https://abc.trycloudflare.com', at: 1, error: null },
+			addressPending: false,
+		};
+
+		it('reads the stable link with no action', async () => {
+			const sent = mockDesktop([{ success: true, stableLink: SUMMARY, status: ON }]);
+			await liveStableLink(undefined, { json: true });
+			expect(sent[0].payload).toEqual({ type: 'live_command', action: 'stable-link-get' });
+			expect(lastJson()).toEqual({ success: true, stableLink: SUMMARY });
+		});
+
+		it.each(['on', 'off', 'rotate'])('sends "%s" to the app', async (word) => {
+			const sent = mockDesktop([{ success: true, stableLink: SUMMARY, status: ON }]);
+			await liveStableLink(word.toUpperCase(), { json: true });
+			expect(sent[0].payload).toEqual({
+				type: 'live_command',
+				action: 'stable-link-set',
+				stableLinkAction: word,
+			});
+			expect(lastJson()).toMatchObject({ success: true, stableLink: SUMMARY });
+		});
+
+		it('prints the link, where it forwards, and the password warning', async () => {
+			mockDesktop([{ success: true, stableLink: SUMMARY, status: ON }]);
+			await liveStableLink(undefined, {});
+			expect(printed()).toContain('https://runmaestro.ai/r/slug#tok');
+			expect(printed()).toContain('forwards to: https://abc.trycloudflare.com');
+			expect(printed()).toMatch(/like a password/);
+		});
+
+		it('says the new address is still starting', async () => {
+			mockDesktop([
+				{
+					success: true,
+					stableLink: {
+						...SUMMARY,
+						addressPending: true,
+						lastPublish: { ok: true, origin: null, at: 1, error: null },
+					},
+					status: ON,
+				},
+			]);
+			await liveStableLink(undefined, {});
+			expect(printed()).toMatch(/few minutes to make the new address work/);
+			expect(printed()).not.toContain('forwards to');
+		});
+
+		it('refuses an unknown action before connecting', async () => {
+			await expect(liveStableLink('delete', { json: true })).rejects.toThrow('__exit__1');
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		it('relays the app failing to remove the link', async () => {
+			mockDesktop([
+				{ success: false, error: 'Could not reach runmaestro.ai', stableLink: SUMMARY, status: ON },
+			]);
+			await expect(liveStableLink('off', { json: true })).rejects.toThrow('__exit__1');
+			expect(String(lastJson().error)).toContain('runmaestro.ai');
 		});
 	});
 });

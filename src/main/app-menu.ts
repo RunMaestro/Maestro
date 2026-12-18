@@ -45,12 +45,21 @@ import { isMacOS } from '../shared/platformDetection';
 import { formatShortcutKeysFor } from '../shared/shortcutKeys';
 import { resolveEncoreFeatures, type EncoreFeatureDefaults } from '../shared/encoreFeatureDefaults';
 import { logger } from './utils/logger';
+import type { WindowCycleDirection } from './window-cycle';
 
 /** Map of shortcut id -> key array, e.g. `{ toggleMode: ['Meta', 'j'] }`. */
 export type MenuShortcutKeys = Record<string, string[]>;
 
 /** IPC channel the renderer listens on for menu clicks. */
 export const MENU_COMMAND_CHANNEL = 'menu:command';
+
+/**
+ * IPC channel for menu items that open a registered UI surface (see
+ * `shared/uiSurfaces.ts`) rather than replay a keystroke. Used by surfaces with
+ * no shortcut to replay, such as About; the renderer opens them through
+ * `openUiSurface`, the same path `maestro-cli open` takes.
+ */
+export const MENU_OPEN_SURFACE_CHANNEL = 'menu:openSurface';
 
 interface MenuCommand {
 	label: string;
@@ -138,6 +147,8 @@ let shortcutKeysSignature = '';
  * the stored flags before the first install and again on every change.
  */
 let encoreFeatures: EncoreFeatureDefaults = resolveEncoreFeatures(undefined);
+/** What Cmd+` does; main wires it to the window registry before install. */
+let cycleWindowsHandler: ((direction: WindowCycleDirection) => void) | null = null;
 
 /**
  * Gap between an item's name and its keystroke in the menu label.
@@ -170,11 +181,19 @@ function labelWithShortcut(label: string, shortcutId: string): string {
  * focused window, which is what the app menu reports since it has no owning
  * window, and what a non-BrowserWindow BaseWindow would leave us with).
  */
-function sendMenuCommand(clickedWindow: Electron.BaseWindow | undefined, shortcutId: string): void {
+function sendToMenuTarget(
+	clickedWindow: Electron.BaseWindow | undefined,
+	channel: string,
+	payload: string
+): void {
 	const target =
 		clickedWindow instanceof BrowserWindow ? clickedWindow : BrowserWindow.getFocusedWindow();
 	if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
-	target.webContents.send(MENU_COMMAND_CHANNEL, shortcutId);
+	target.webContents.send(channel, payload);
+}
+
+function sendMenuCommand(clickedWindow: Electron.BaseWindow | undefined, shortcutId: string): void {
+	sendToMenuTarget(clickedWindow, MENU_COMMAND_CHANNEL, shortcutId);
 }
 
 function buildSubmenu(entries: MenuEntry[]): Electron.MenuItemConstructorOptions[] {
@@ -208,7 +227,13 @@ function buildTemplate(): Electron.MenuItemConstructorOptions[] {
 			// we can detect Option held and ignore the keystroke entirely.
 			role: 'appMenu',
 			submenu: [
-				{ role: 'about' },
+				{
+					// Not `role: 'about'`: that opens Electron's stock About panel.
+					// Maestro has its own About window (version, build, lifetime
+					// stats), opened as the 'about' UI surface.
+					label: 'About Maestro',
+					click: (_item, window) => sendToMenuTarget(window, MENU_OPEN_SURFACE_CHANNEL, 'about'),
+				},
 				{ type: 'separator' },
 				...buildSubmenu(APP_MENU_COMMANDS),
 				{ type: 'separator' },
@@ -277,7 +302,26 @@ function buildTemplate(): Electron.MenuItemConstructorOptions[] {
 			// terminal modes. Window closing is handled by the app lifecycle (Cmd+Q
 			// quits, red traffic light hides) so the native Close item is unnecessary.
 			label: 'Window',
-			submenu: [{ role: 'minimize' }, { role: 'zoom' }],
+			submenu: [
+				{ role: 'minimize' },
+				{ role: 'zoom' },
+				{ type: 'separator' },
+				// The one place besides Quit where a real accelerator is right
+				// (rule 1 in the module comment). macOS reserves Cmd+` as a
+				// system hotkey, so Chromium does not hand it to the renderer
+				// anyway, and AppKit's own cycle skips the Quick Chat panel.
+				// See src/main/window-cycle.ts.
+				{
+					label: 'Cycle Through Windows',
+					accelerator: 'Cmd+`',
+					click: () => cycleWindowsHandler?.('next'),
+				},
+				{
+					label: 'Cycle Through Windows Backwards',
+					accelerator: 'Cmd+Shift+`',
+					click: () => cycleWindowsHandler?.('previous'),
+				},
+			],
 		},
 	];
 }
@@ -324,6 +368,11 @@ export function setMenuEncoreFeatures(raw: unknown): void {
 	const changed = JSON.stringify(next) !== JSON.stringify(encoreFeatures);
 	encoreFeatures = next;
 	if (changed && isMacOS()) installApplicationMenu();
+}
+
+/** Set what the Window menu's Cmd+` items do (cycle Maestro's windows). */
+export function setMenuWindowCycler(handler: (direction: WindowCycleDirection) => void): void {
+	cycleWindowsHandler = handler;
 }
 
 /** Test seam: drop the cached bindings so the next push always rebuilds. */

@@ -18,7 +18,7 @@ maestro-cli s1 yes 'Is `commit` a fix for a security flaw?' -s @commit.txt \
 maestro-cli s1 yes 'Is this command safe to run without asking the user?' -s "$CMD" --band 0.3 0.7
 ```
 
-In a plain `if`, a refusal (exit 6) and a failed request (exit 7) take the `else` branch, the same as a no (exit 1). When the `else` branch does something that matters, read the code:
+In a plain `if`, a refusal (exit 8) and a failed request (exit 7) take the `else` branch, the same as a no (exit 1). When the `else` branch does something that matters, read the code:
 
 ```bash
 maestro-cli s1 yes 'Does `diff` remove a permission check?' --field diff=@change.diff --threshold 0.8

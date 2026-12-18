@@ -9,15 +9,8 @@
 // number the user can find in the app. See `overlayTabConversationStats` for how
 // the disk-based Claude path is reconciled with it.
 
-import os from 'os';
-import {
-	resolveAgentId,
-	getSessionById,
-	readSessions,
-	readAgentConfig,
-	readSettings,
-} from '../services/storage';
-import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
+import { resolveAgentId, getSessionById, readStoredAiTabs } from '../services/storage';
+import { resolveCliAgentAccountDir } from '../services/agent-account-dir';
 import { listClaudeSessions } from '../services/agent-sessions';
 import { formatSessions, formatError, SessionDisplay } from '../output/formatter';
 import { computeTabConversationStats } from '../../shared/tabConversationStats';
@@ -59,11 +52,6 @@ interface StoredAiTab {
 interface TabSessionStats {
 	messageCount: number;
 	durationSeconds: number;
-}
-
-function readAgentTabs(agentId: string): StoredAiTab[] {
-	const agent = readSessions().find((s) => s.id === agentId);
-	return ((agent as { aiTabs?: StoredAiTab[] } | undefined)?.aiTabs ?? []) as StoredAiTab[];
 }
 
 /**
@@ -240,7 +228,7 @@ export function listSessions(agentIdArg: string, options: ListSessionsOptions): 
 		// Both end up reporting the same conversation figures: the tab reader
 		// computes them, and the disk reader has them overlaid where a tab exists.
 		let result: { sessions: SessionDisplay[]; totalCount: number; filteredCount: number };
-		const tabs = readAgentTabs(agentId);
+		const tabs = readStoredAiTabs<StoredAiTab>(agentId);
 
 		if (DISK_SESSION_TYPES.includes(agent.toolType)) {
 			// List the account the agent runs under, as the desktop browser does:
@@ -249,21 +237,7 @@ export function listSessions(agentIdArg: string, options: ListSessionsOptions): 
 				limit,
 				skip,
 				search: options.search,
-				configDir: resolveAgentAccountDir(
-					{
-						toolType: agent.toolType,
-						customEnvVars: agent.customEnvVars,
-						sshRemote: !!agent.sessionSshRemoteConfig?.enabled,
-					},
-					{
-						agentLevelEnvVars: readAgentConfig(agent.toolType).customEnvVars as
-							| Record<string, string>
-							| undefined,
-						globalShellEnvVars: readSettings().shellEnvVars as Record<string, string> | undefined,
-						env: process.env,
-						homeDir: os.homedir(),
-					}
-				),
+				configDir: resolveCliAgentAccountDir(agent),
 			});
 			result = {
 				totalCount: claudeResult.totalCount,

@@ -4,15 +4,13 @@ import {
 } from '../../../../shared/maestro-lib/agents/providerSwap';
 import Store from 'electron-store';
 import type { AgentConfig } from '../../../agents/definitions';
-import {
-	isAgentOwnWorkingDirectory,
-	resolveClaudeSpawnMode,
-} from '../../../agents/resolveClaudeSpawnMode';
+import { resolveClaudeSpawnMode } from '../../../agents/resolveClaudeSpawnMode';
 import {
 	mergeClaudeSpawnEnvLayers,
 	type ClaudeSpawnEnvLayers,
 } from '../../../agents/claudeSpawnCore';
 import { ensureRemoteMaestroPProbed } from '../../../agents/probeRemoteMaestroP';
+import { getRemoteMaestroPCanSteer } from '../../../agents/remoteMaestroPCache';
 import { getClaudeTokenMode } from '../../../../shared/claudeTokenMode';
 import { runOnHarnessMode } from '../../../../shared/local-models/run-on';
 import { resolveConfigDirKey } from '../../../stores/claudeUsageStore';
@@ -43,18 +41,18 @@ export interface ClaudeSpawnContext {
 	claudeDecisionRealBinPath: string | undefined;
 	claudeResolvedRemote: boolean;
 	/**
-	 * The spawn runs in the owning agent's own working directory, so maestro-p
-	 * may accept claude's folder-trust prompt there (#1872).
+	 * For a TUI turn on an SSH remote: whether that remote's maestro-p serves the
+	 * steering relay (`undefined` when no probe has said, and for every other
+	 * turn). The SSH spawn opens a remote steering channel only on `true`, and the
+	 * `claudeInteractive` write-back names `false` so the Steer controls say why.
 	 */
-	acceptWorkspaceTrust: boolean;
+	remoteMaestroPCanSteer?: boolean;
 }
 
 type PersistedSessionRecord = {
 	id?: string;
 	toolType?: import('../../../../shared/types').ToolType;
 	providerOverrides?: ProviderSwitchAgent['providerOverrides'];
-	cwd?: string;
-	projectRoot?: string;
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
@@ -105,7 +103,7 @@ export async function resolveClaudeSpawnContext(
 		 */
 		envLayers: ClaudeSpawnEnvLayers;
 		/**
-		 * The agent's stored Run on target, as data. One that names a source
+		 * The agent's stored model source, as data. One that names a source
 		 * keeps the turn on `claude --print` (`runOnHarnessMode`).
 		 */
 		runOn?: unknown;
@@ -150,7 +148,7 @@ export async function resolveClaudeSpawnContext(
 	// Interactive resolved for an SSH remote spawn: maestro-p runs on the
 	// remote host (not a local script). Realized in the SSH block below.
 	let claudeResolvedRemote = false;
-	let acceptWorkspaceTrust = false;
+	let remoteMaestroPCanSteer: boolean | undefined;
 
 	// Resolve the Claude token source (maestro-p TUI vs `claude --print`)
 	// through the shared resolver. Token-mode fields are read from the
@@ -177,14 +175,6 @@ export async function resolveClaudeSpawnContext(
 					}
 				: owner;
 		if (persistedSession?.id) tokenSourceSessionId = persistedSession.id;
-		// The renderer persists agents on a debounce, so a just-created agent's
-		// first turn can spawn before its record lands. Token mode already falls
-		// back to the spawn payload in that window, so trust has to as well, or
-		// the turn resolves to TUI and exits 7 in the folder the user just picked.
-		// The only spawns with no persisted owner are a new agent's own turns.
-		acceptWorkspaceTrust = persistedSession
-			? isAgentOwnWorkingDirectory(config.cwd, persistedSession)
-			: !!config.cwd;
 
 		// Over SSH, warm the remote maestro-p probe BEFORE resolving so the
 		// resolver's TUI->API backstop fires on the very first spawn - the
@@ -193,12 +183,14 @@ export async function resolveClaudeSpawnContext(
 		// Without this an unconfigured/interactive SSH agent resolves to the
 		// remote TUI on a cold cache and exits 127 when maestro-p is absent.
 		let remoteMaestroPAvailable: boolean | undefined;
+		let probedRemoteId: string | undefined;
 		if (isSshEnabled) {
 			const sshRemote = getSshRemoteConfig(createSshRemoteStoreAdapter(deps.settingsStore), {
 				sessionSshConfig: config.sessionSshRemoteConfig,
 			}).config;
 			if (sshRemote) {
 				remoteMaestroPAvailable = await ensureRemoteMaestroPProbed(sshRemote);
+				probedRemoteId = sshRemote.id;
 			}
 		}
 
@@ -244,6 +236,10 @@ export async function resolveClaudeSpawnContext(
 		resolvedConfigDirKey = decision.configDirKey;
 		claudeDecisionRealBinPath = decision.claudeRealBinPath;
 		claudeResolvedRemote = !!decision.remote;
+		// Read after the probe above refreshed the cache, for the remote it probed.
+		if (claudeResolvedRemote && claudeResolvedMode === 'interactive') {
+			remoteMaestroPCanSteer = getRemoteMaestroPCanSteer(probedRemoteId);
+		}
 	}
 
 	// Resuming a Claude Code conversation under the API token source? Strip
@@ -258,7 +254,7 @@ export async function resolveClaudeSpawnContext(
 	if (claudeResolvedMode === 'api' && config.agentSessionId && isClaudeCode && !isSshEnabled) {
 		const configDirKey =
 			resolvedConfigDirKey ?? resolveConfigDirKey(mergeClaudeSpawnEnvLayers(deps.envLayers));
-		sanitizeClaudeTranscriptBeforeApiResume({
+		await sanitizeClaudeTranscriptBeforeApiResume({
 			configDirKey,
 			cwd: config.cwd,
 			agentSessionId: config.agentSessionId,
@@ -277,6 +273,6 @@ export async function resolveClaudeSpawnContext(
 		resolvedConfigDirKey,
 		claudeDecisionRealBinPath,
 		claudeResolvedRemote,
-		acceptWorkspaceTrust,
+		...(remoteMaestroPCanSteer === undefined ? {} : { remoteMaestroPCanSteer }),
 	};
 }

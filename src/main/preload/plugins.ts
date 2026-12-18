@@ -12,6 +12,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type {
 	PluginListSnapshot,
 	PluginGrantsSnapshot,
@@ -49,17 +50,18 @@ export function createPluginsApi() {
 		): Promise<FirstPartyBridgeState> =>
 			ipcRenderer.invoke('plugins:first-party-set-enabled', flag, enabled),
 
-		/** Install a plugin by copying a directory that contains a plugin.json. */
-		install: (sourceDir: string): Promise<InstallResult> =>
-			ipcRenderer.invoke('plugins:install', sourceDir),
+		/** Install a plugin from a directory or a packed .tgz/.tar.gz archive. */
+		install: (sourcePath: string): Promise<InstallResult> =>
+			ipcRenderer.invoke('plugins:install', sourcePath),
 
 		/**
 		 * Update an already-installed plugin to a newer version by copying a new
-		 * source directory over it. Rejects unless the id is already installed and
+		 * source directory or packed .tgz/.tar.gz archive over it. Rejects unless
+		 * its id matches expectedId (when supplied), the id is already installed and
 		 * the source version is strictly newer (semver). Returns the updated list.
 		 */
-		update: (sourceDir: string): Promise<PluginListSnapshot> =>
-			ipcRenderer.invoke('plugins:update', sourceDir),
+		update: (sourcePath: string, expectedId?: string): Promise<PluginListSnapshot> =>
+			ipcRenderer.invoke('plugins:update', sourcePath, expectedId),
 
 		/** Uninstall a plugin by id (removes its directory and forgets its toggle). */
 		uninstall: (id: string): Promise<{ success: boolean; error?: string }> =>
@@ -129,14 +131,10 @@ export function createPluginsApi() {
 		 * immediately while re-reading `list()` / `contributions()`. Returns an
 		 * unsubscribe function. Callbacks that ignore the payload remain supported.
 		 */
-		onChanged: (callback: (activePanelIds?: string[]) => void): (() => void) => {
-			const handler = (_event: unknown, _registry: unknown, activePanelIds?: string[]): void =>
-				callback(activePanelIds);
-			ipcRenderer.on('plugins:changed', handler);
-			return () => {
-				ipcRenderer.removeListener('plugins:changed', handler);
-			};
-		},
+		onChanged: (callback: (activePanelIds?: string[]) => void): (() => void) =>
+			subscribeIpc('plugins:changed', (_registry: unknown, activePanelIds?: string[]) =>
+				callback(activePanelIds)
+			),
 
 		/**
 		 * Subscribe to host-to-panel data pushes (`ui.panelPost`). The main process
@@ -146,16 +144,7 @@ export function createPluginsApi() {
 		 */
 		onPanelData: (
 			callback: (payload: { pluginId: string; panelId: string; data: unknown }) => void
-		): (() => void) => {
-			const handler = (
-				_event: unknown,
-				payload: { pluginId: string; panelId: string; data: unknown }
-			): void => callback(payload);
-			ipcRenderer.on('plugins:panel-data', handler);
-			return () => {
-				ipcRenderer.removeListener('plugins:panel-data', handler);
-			};
-		},
+		): (() => void) => subscribeIpc('plugins:panel-data', callback),
 
 		/**
 		 * Subscribe to plugin-requested modal-panel show/hide (`ui.openPanel` /
@@ -171,22 +160,10 @@ export function createPluginsApi() {
 				panelId: string;
 				action: 'open' | 'close' | 'toggle';
 			}) => void
-		): (() => void) => {
-			const handler = (
-				_event: unknown,
-				payload: { pluginId: string; panelId: string; action: 'open' | 'close' | 'toggle' }
-			): void => callback(payload);
-			ipcRenderer.on('plugins:panel-visibility', handler);
-			return () => {
-				ipcRenderer.removeListener('plugins:panel-visibility', handler);
-			};
-		},
+		): (() => void) => subscribeIpc('plugins:panel-visibility', callback),
 
-		onGroupingsChanged: (callback: () => void): (() => void) => {
-			const handler = (): void => callback();
-			ipcRenderer.on('plugins:groupings-changed', handler);
-			return () => ipcRenderer.removeListener('plugins:groupings-changed', handler);
-		},
+		onGroupingsChanged: (callback: () => void): (() => void) =>
+			subscribeIpc('plugins:groupings-changed', () => callback()),
 
 		/**
 		 * Subscribe to the host's `ui.runCommand` round-trip. When a plugin
@@ -200,25 +177,20 @@ export function createPluginsApi() {
 		 */
 		onRunUiCommand: (
 			callback: (commandId: string, args: unknown) => boolean | Promise<boolean>
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				commandId: string,
-				args: unknown,
-				responseChannel: string
-			): void => {
-				try {
-					Promise.resolve(callback(commandId, args)).then(
-						(ok) => ipcRenderer.send(responseChannel, ok === true),
-						() => ipcRenderer.send(responseChannel, false)
-					);
-				} catch {
-					ipcRenderer.send(responseChannel, false);
+		): (() => void) =>
+			subscribeIpc(
+				'plugins:run-ui-command',
+				(commandId: string, args: unknown, responseChannel: string) => {
+					try {
+						Promise.resolve(callback(commandId, args)).then(
+							(ok) => ipcRenderer.send(responseChannel, ok === true),
+							() => ipcRenderer.send(responseChannel, false)
+						);
+					} catch {
+						ipcRenderer.send(responseChannel, false);
+					}
 				}
-			};
-			ipcRenderer.on('plugins:run-ui-command', handler);
-			return () => ipcRenderer.removeListener('plugins:run-ui-command', handler);
-		},
+			),
 	};
 }
 

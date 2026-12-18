@@ -11,23 +11,13 @@
  */
 
 import { useCallback, useMemo, useRef, useState } from 'react';
-import {
-	AlarmClock,
-	CalendarClock,
-	Pause,
-	Pencil,
-	Play,
-	Plus,
-	Repeat,
-	Search,
-	Trash2,
-} from 'lucide-react';
+import { AlarmClock, CalendarClock, Pause, Pencil, Play, Plus, Repeat, Trash2 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { EmptyStatePlaceholder } from '../ui/EmptyStatePlaceholder';
-import { EscCloseButton } from '../ui/EscCloseButton';
+import { FilterInput } from '../ui/FilterInput';
 import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl';
 import { SortableTh } from '../ui/SortableTh';
-import { getModalActions } from '../../stores/modalStore';
+import { openConfirmModal } from '../../stores/modalStore';
 import { useScheduledTasks } from '../../hooks/cue/useScheduledTasks';
 import { useTableSort } from '../../hooks/ui/useTableSort';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
@@ -108,7 +98,10 @@ function taskTitle(task: ScheduledTask): string {
 function subtitleFor(task: ScheduledTask): string {
 	const parts = [task.name];
 	if (task.pipelineName && task.pipelineName !== task.agentName) parts.push(task.pipelineName);
-	if (task.action !== 'prompt') parts.push(task.action);
+	// A task scheduled into an existing tab is stored as a cli dispatch; say
+	// where it goes rather than the storage detail.
+	if (task.tabId) parts.push(`into tab ${task.tabId.slice(0, 8)}`);
+	else if (task.action !== 'prompt') parts.push(task.action);
 	// A gate decides whether a fire runs at all, so the row says it has one.
 	if (task.gate) parts.push('gated');
 	const model = formatCueTurnSettings(task);
@@ -251,7 +244,7 @@ export function ScheduledTasksTab({
 	}, [tasks, filterQuery, kindFilter, sortKey, isDescending]);
 
 	function confirmCancel(task: ScheduledTask) {
-		getModalActions().showConfirmation(
+		openConfirmModal(
 			`Cancel scheduled task "${task.name}"?\n\nIt will be removed from ${task.agentName}'s cue.yaml. This cannot be undone.`,
 			() => void cancelTask(task)
 		);
@@ -307,37 +300,18 @@ export function ScheduledTasksTab({
 				</div>
 
 				<div className="flex items-center gap-2 min-w-0 flex-1 justify-center flex-wrap">
-					<div className="relative flex items-center" style={{ width: 260, maxWidth: '100%' }}>
-						<Search
-							className="absolute left-2 w-3.5 h-3.5 pointer-events-none"
-							style={{ color: filterQuery ? theme.colors.accent : theme.colors.textDim }}
-							aria-hidden="true"
-						/>
-						<input
-							ref={filterInputRef}
-							type="text"
-							value={filterQuery}
-							onChange={(e) => setFilterQuery(e.target.value)}
-							placeholder="Filter tasks, agents, schedules..."
-							className="w-full rounded border bg-transparent outline-none text-xs py-1 pl-7"
-							style={{
-								borderColor: filterQuery ? theme.colors.accent : theme.colors.border,
-								color: theme.colors.textMain,
-								paddingRight: filterQuery ? 52 : 8,
-							}}
-							aria-label="Filter scheduled tasks"
-							data-testid="scheduled-tasks-filter-input"
-						/>
-						{filterQuery && (
-							<EscCloseButton
-								theme={theme}
-								variant="adornment"
-								label="Clear filter (Esc)"
-								onClose={clearFilter}
-								testId="scheduled-tasks-filter-clear"
-							/>
-						)}
-					</div>
+					<FilterInput
+						ref={filterInputRef}
+						theme={theme}
+						value={filterQuery}
+						onChange={setFilterQuery}
+						onClear={clearFilter}
+						placeholder="Filter tasks, agents, schedules..."
+						ariaLabel="Filter scheduled tasks"
+						resultLabel={isNarrowed ? `${visibleTasks.length} of ${tasks.length}` : undefined}
+						width={260}
+						className="max-w-full"
+					/>
 					<SegmentedControl
 						value={kindFilter}
 						onChange={setKindFilter}
@@ -346,15 +320,6 @@ export function ScheduledTasksTab({
 						ariaLabel="Filter by how the task repeats"
 						testId="scheduled-tasks-kind-filter"
 					/>
-					{isNarrowed && (
-						<span
-							className="text-xs tabular-nums whitespace-nowrap"
-							style={{ color: theme.colors.textDim }}
-							data-testid="scheduled-tasks-filter-count"
-						>
-							{visibleTasks.length} of {tasks.length}
-						</span>
-					)}
 				</div>
 
 				<button

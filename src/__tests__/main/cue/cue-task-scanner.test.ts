@@ -8,24 +8,47 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// Mock fs
+// Mock fs. The scanner prunes folders through watcher-ignore, which reads
+// fs as a default import and stats for CACHEDIR.TAG; nothing here is tagged.
+// The polling scanner uses async `fs.promises` while `scanTaskFilesNow` uses sync fs.
 const mockReadFileSync = vi.fn();
 const mockReaddirSync = vi.fn();
-vi.mock('fs', () => ({
-	readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
-	readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
-}));
+const mockStatSync = vi.fn((targetPath: unknown) => {
+	if (String(targetPath).includes('CACHEDIR.TAG')) {
+		throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+	}
+	return { size: 64 };
+});
+const mockPromisesReaddir = vi.fn((...args: unknown[]) =>
+	Promise.resolve(mockReaddirSync(...args))
+);
+const mockPromisesReadFile = vi.fn((...args: unknown[]) =>
+	Promise.resolve(mockReadFileSync(...args))
+);
+const mockPromisesStat = vi.fn((targetPath: unknown) => Promise.resolve(mockStatSync(targetPath)));
+vi.mock('fs', async () =>
+	(await import('../../helpers/mockFs')).createFdBackedFsMock({
+		readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
+		readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
+		statSync: (targetPath: unknown) => mockStatSync(targetPath),
+		promisesReaddir: (...args: unknown[]) => mockPromisesReaddir(...args),
+		promisesReadFile: (...args: unknown[]) => mockPromisesReadFile(...args),
+		promisesStat: (targetPath: unknown) => mockPromisesStat(targetPath),
+	})
+);
 
-// Mock picomatch
-vi.mock('picomatch', () => ({
-	default: (pattern: string) => {
+// Mock picomatch. `scan` (used to find a glob's static folder) stays real.
+vi.mock('picomatch', async () => {
+	const actual = await vi.importActual<{ default: { scan: unknown } }>('picomatch');
+	const matcher = (pattern: string) => {
 		// Simple mock: match files ending in .md for "**/*.md" pattern
 		if (pattern === '**/*.md' || pattern === 'tasks/**/*.md') {
 			return (file: string) => file.endsWith('.md');
 		}
 		return () => true;
-	},
-}));
+	};
+	return { default: Object.assign(matcher, { scan: actual.default.scan }) };
+});
 
 // Mock crypto
 vi.mock('crypto', () => ({
@@ -301,6 +324,42 @@ describe('cue-task-scanner', () => {
 			cleanup();
 		});
 
+		it.each([false, true])(
+			'retains hashes across a nested ENOENT (changed: %s)',
+			async (changed) => {
+				let missing = false;
+				mockReaddirSync.mockImplementation((dir: string) => {
+					if (String(dir).endsWith('sub')) {
+						if (missing) throw Object.assign(new Error('folder replaced'), { code: 'ENOENT' });
+						return [{ name: 'x.md', isDirectory: () => false, isFile: () => true }];
+					}
+					return [{ name: 'sub', isDirectory: () => true, isFile: () => false }];
+				});
+				mockReadFileSync.mockReturnValue('- [ ] initial\n');
+				const onEvent = vi.fn();
+				const stop = createCueTaskScanner({
+					watchGlob: 'tasks/**/*.md',
+					pollMinutes: 1,
+					projectRoot: '/project',
+					onEvent,
+					onLog: vi.fn(),
+					triggerName: 'transient',
+				});
+				try {
+					await vi.advanceTimersByTimeAsync(2_000);
+					missing = true;
+					await vi.advanceTimersByTimeAsync(60_000);
+					missing = false;
+					if (changed) mockReadFileSync.mockReturnValue('- [ ] initial\n- [ ] changed\n');
+					await vi.advanceTimersByTimeAsync(60_000);
+					expect(onEvent).toHaveBeenCalledTimes(changed ? 1 : 0);
+					if (changed) expect(onEvent.mock.calls[0][0].payload.filename).toBe('x.md');
+				} finally {
+					stop();
+				}
+			}
+		);
+
 		it('does not fire when content unchanged', async () => {
 			const onEvent = vi.fn();
 
@@ -463,7 +522,146 @@ describe('cue-task-scanner', () => {
 				});
 
 				await vi.advanceTimersByTimeAsync(3000);
-				expect(mockReaddirSync).toHaveBeenCalled();
+				expect(mockPromisesReaddir).toHaveBeenCalled();
+
+				cleanup();
+			});
+		});
+
+		describe('bounded async I/O caps', () => {
+			it('uses async fs.promises instead of blocking sync reads during polling', async () => {
+				const onEvent = vi.fn();
+				mockPromisesReaddir.mockResolvedValueOnce([
+					{ name: 'async.md', isDirectory: () => false, isFile: () => true },
+				]);
+				mockPromisesStat.mockResolvedValueOnce({ size: 32 });
+				mockPromisesReadFile.mockResolvedValueOnce('- [ ] Async task\n');
+
+				const cleanup = createCueTaskScanner({
+					watchGlob: '**/*.md',
+					pollMinutes: 1,
+					projectRoot: '/project',
+					onEvent,
+					onLog: vi.fn(),
+					triggerName: 'async-scanner',
+				});
+
+				await vi.advanceTimersByTimeAsync(3000);
+				expect(mockPromisesReaddir).toHaveBeenCalled();
+				expect(mockPromisesStat).toHaveBeenCalled();
+				expect(mockPromisesReadFile).toHaveBeenCalled();
+				expect(mockReaddirSync).not.toHaveBeenCalled();
+				expect(mockReadFileSync).not.toHaveBeenCalled();
+
+				cleanup();
+			});
+
+			it('skips files exceeding maxFileBytes without reading them', async () => {
+				const onEvent = vi.fn();
+				const onLog = vi.fn();
+				mockPromisesReaddir.mockResolvedValue([
+					{ name: 'huge.md', isDirectory: () => false, isFile: () => true },
+					{ name: 'small.md', isDirectory: () => false, isFile: () => true },
+				]);
+				mockPromisesStat.mockImplementation((targetPath: unknown) =>
+					Promise.resolve({ size: String(targetPath).endsWith('huge.md') ? 1024 * 1024 : 32 })
+				);
+				mockPromisesReadFile.mockResolvedValueOnce('- [ ] Seed\n');
+
+				const cleanup = createCueTaskScanner({
+					watchGlob: '**/*.md',
+					pollMinutes: 1,
+					projectRoot: '/project',
+					onEvent,
+					onLog,
+					triggerName: 'cap-scanner',
+					maxFileBytes: 1024,
+				});
+
+				await vi.advanceTimersByTimeAsync(3000);
+				expect(mockPromisesReadFile).toHaveBeenCalledTimes(1);
+				expect(String(mockPromisesReadFile.mock.calls[0][0])).toContain('small.md');
+				expect(onLog).toHaveBeenCalledWith(
+					'warn',
+					expect.stringContaining('skipped oversized task file')
+				);
+
+				cleanup();
+			});
+
+			it('enforces maxFiles cap and logs a warning', async () => {
+				const onLog = vi.fn();
+				mockPromisesReaddir.mockResolvedValue([
+					{ name: 'a.md', isDirectory: () => false, isFile: () => true },
+					{ name: 'b.md', isDirectory: () => false, isFile: () => true },
+					{ name: 'c.md', isDirectory: () => false, isFile: () => true },
+					{ name: 'd.md', isDirectory: () => false, isFile: () => true },
+				]);
+				mockPromisesStat.mockResolvedValue({ size: 20 });
+				mockPromisesReadFile.mockResolvedValue('- [ ] Task\n');
+
+				const cleanup = createCueTaskScanner({
+					watchGlob: '**/*.md',
+					pollMinutes: 1,
+					projectRoot: '/project',
+					onEvent: vi.fn(),
+					onLog,
+					triggerName: 'file-cap',
+					maxFiles: 2,
+				});
+
+				await vi.advanceTimersByTimeAsync(3000);
+				expect(mockPromisesReadFile).toHaveBeenCalledTimes(2);
+				expect(onLog).toHaveBeenCalledWith('warn', expect.stringContaining('hit max file cap (2)'));
+
+				cleanup();
+			});
+
+			it('skips files that grow past maxFileBytes during read in both manual and polling scans', async () => {
+				const oversizedContent = '- [ ] task\n' + 'x'.repeat(2048);
+
+				// Manual scan: fstat reports 32 bytes (under cap), but actual bytes exceed 256-byte cap
+				mockReaddirSync.mockReturnValueOnce([
+					{ name: 'growing.md', isDirectory: () => false, isFile: () => true },
+				]);
+				mockStatSync.mockImplementation((targetPath: unknown) => {
+					if (String(targetPath).includes('CACHEDIR.TAG')) {
+						throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+					}
+					return { size: 32 };
+				});
+				mockReadFileSync.mockReturnValueOnce(oversizedContent);
+
+				const manualResults = scanTaskFilesNow('/project', '**/*.md', { maxFileBytes: 256 });
+				expect(manualResults).toEqual([]);
+
+				// Polling scan: handle.stat reports 32 bytes, but actual bytes exceed 256-byte cap
+				const onEvent = vi.fn();
+				const onLog = vi.fn();
+				mockPromisesReaddir.mockResolvedValue([
+					{ name: 'growing.md', isDirectory: () => false, isFile: () => true },
+				]);
+				mockPromisesStat.mockResolvedValue({ size: 32 });
+				mockPromisesReadFile.mockResolvedValue(oversizedContent);
+
+				const cleanup = createCueTaskScanner({
+					watchGlob: '**/*.md',
+					pollMinutes: 1,
+					projectRoot: '/project',
+					onEvent,
+					onLog,
+					triggerName: 'growing-cap',
+					maxFileBytes: 256,
+				});
+
+				await vi.advanceTimersByTimeAsync(3000);
+				expect(onEvent).not.toHaveBeenCalled();
+				expect(onLog).toHaveBeenCalledWith(
+					'warn',
+					expect.stringContaining(
+						'skipped oversized task file growing.md (257 bytes > 256 byte cap)'
+					)
+				);
 
 				cleanup();
 			});

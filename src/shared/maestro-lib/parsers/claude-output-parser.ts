@@ -11,8 +11,12 @@
  * @see https://github.com/anthropics/claude-code
  */
 
+import { describeClaudeCyberRefusal, parseClaudeCyberRefusal } from '../../claudeCyberRefusal';
+import { createClaudeRefusalTracker, type ModelRefusal } from '../../modelRefusal';
 import type { ToolType, AgentError, CallUsage } from '../../types';
-import type { AgentOutputParser, ParsedEvent } from './agent-output-parser';
+import type { ParsedEvent } from './agent-output-parser';
+import type { CallTimingSignal } from '../../tokenSpeed';
+import { BaseOutputParser, extractNestedErrorMessage } from './base-output-parser';
 import { aggregateModelUsage, type ModelStats } from './usage-aggregator';
 import {
 	claudeTurnCost,
@@ -21,12 +25,8 @@ import {
 	rememberedClaudeSessionCost,
 	type ClaudeCostState,
 } from '../../claudeCostTracker';
-import {
-	getErrorPatterns,
-	isClaudeLimitNotice,
-	matchErrorPattern,
-	stripJsonEventLines,
-} from './error-patterns';
+import { formatFailureScreen } from '../../failureScreen';
+import { getErrorPatterns, isClaudeLimitNotice, matchErrorPattern } from './error-patterns';
 
 /**
  * Content block in Claude assistant messages
@@ -95,6 +95,8 @@ interface ClaudeRawMessage {
 		model?: string;
 	};
 	slash_commands?: string[];
+	/** The model the session runs on, as the CLI resolved it (`system`/`init` only). */
+	model?: string;
 	modelUsage?: Record<string, ModelStats>;
 	usage?: ClaudeCallUsage;
 	total_cost_usd?: number;
@@ -162,6 +164,65 @@ const STOP_HOOK_FEEDBACK_PREFIX = 'Stop hook feedback:';
 /** Between a reply a Stop hook held back and the text the hook made the model write next. */
 export const STOP_HOOK_ANSWER_SEPARATOR = '\n\n---\n\n';
 
+/**
+ * What each maestro-p failure code (the `error` of its failed result, see
+ * `finalize()` in src/maestro-p/index.ts) means to a person. Exit codes in
+ * parentheses. A code not listed here is shown raw beside the subtype text.
+ */
+const MAESTRO_P_FAILURE_TEXT: Record<string, string> = {
+	// 1
+	tui_exited: 'Claude Code quit before the turn finished.',
+	// 3
+	timeout: 'Claude Code stopped producing output for too long, so Maestro ended the turn.',
+	// 4
+	ready_timeout:
+		'Claude Code did not finish starting up in time, so the prompt was never sent. This usually means the machine was busy (many agents, slow MCP servers or plugins). Send the message again.',
+	// 5
+	first_byte_timeout:
+		'Claude Code started but never began the turn after the prompt was sent. A startup prompt may have swallowed it. Send the message again.',
+	// 6
+	prompt_truncated:
+		'The terminal dropped part of the prompt on its way into Claude Code, so Maestro stopped the turn before Claude acted on it. Send the message again.',
+	// 7 and 10: current maestro-p always answers a directory-trust prompt "Yes",
+	// so only an older maestro-p (typically on an SSH remote) still exits this way.
+	workspace_untrusted:
+		'Claude Code has not been trusted to work in this folder, and the maestro-p that ran this turn is too old to answer that prompt. Update maestro-p on that machine, or open claude in the folder once and choose "Yes, I trust this folder".',
+	add_dir_untrusted:
+		'Claude Code asked to add a directory and stopped, because the maestro-p that ran this turn is too old to answer that prompt. Update maestro-p on that machine, or open claude in the folder once with that directory and choose "Yes, add it".',
+	// 11
+	startup_dialog_blocked:
+		'Claude Code showed a startup prompt Maestro does not know how to answer, and its highlighted option would quit, so nothing was sent. Run claude once in this folder with the same settings and answer it.',
+};
+
+/**
+ * The screen maestro-p left behind (`last_screen` on its result), cleaned for
+ * the error's `failureScreen` field. Kept off the message: the message is what
+ * every inline surface shows, and classification runs on it before this.
+ */
+function lastScreenOf(obj: Record<string, unknown>): { failureScreen?: string } {
+	const screen = formatFailureScreen(
+		typeof obj.last_screen === 'string' ? obj.last_screen : undefined
+	);
+	return screen ? { failureScreen: screen } : {};
+}
+
+/**
+ * maestro-p failure codes that a plain resend fixes: the turn stalled on the
+ * wire (`timeout`) or never got going on a busy host (`ready_timeout`,
+ * `first_byte_timeout`). Typed `network_error`, which Agent Resilience resends
+ * on its availability backoff, so the user is not left to press Send again
+ * themselves. The resend resumes the same provider session, so work the stalled
+ * turn already finished is in the transcript the model reads.
+ *
+ * `prompt_truncated` is deliberately absent: it repeats for the same prompt on
+ * the same host, so a resend loop would never clear it.
+ */
+const MAESTRO_P_TRANSIENT_FAILURES: ReadonlySet<string> = new Set([
+	'timeout',
+	'ready_timeout',
+	'first_byte_timeout',
+]);
+
 /** True when a message came from a Task subagent rather than the main transcript. */
 function isSubagentMessage(msg: ClaudeRawMessage): boolean {
 	return normalizeParentToolUseId(msg) !== undefined;
@@ -172,7 +233,7 @@ function isSubagentMessage(msg: ClaudeRawMessage): boolean {
  *
  * Transforms Claude Code's stream-json format into normalized ParsedEvents.
  */
-export class ClaudeOutputParser implements AgentOutputParser {
+export class ClaudeOutputParser extends BaseOutputParser {
 	readonly agentId: ToolType = 'claude-code';
 
 	/**
@@ -236,6 +297,10 @@ export class ClaudeOutputParser implements AgentOutputParser {
 
 	/** The model the main thread's last call ran on; prices an estimate. */
 	private lastMainModel: string | undefined;
+	/** Cyber refusals already reported: Claude repeats one message per content block. */
+	private readonly reportedCyberRefusals = new Set<string>();
+	/** Whether the running turn's last word is a refusal. */
+	private readonly refusalTracker = createClaudeRefusalTracker();
 
 	/**
 	 * Replies the model finished before a Stop hook blocked the turn. The
@@ -254,33 +319,6 @@ export class ClaudeOutputParser implements AgentOutputParser {
 	private lastComposedResult: { raw: ClaudeRawMessage; text: string | undefined } | null = null;
 
 	/**
-	 * Parse a single JSON line from Claude Code output.
-	 * Delegates to parseJsonObject after JSON.parse.
-	 *
-	 * Claude Code message types:
-	 * - { type: 'system', subtype: 'init', session_id, slash_commands }
-	 * - { type: 'assistant', message: { role, content } }
-	 * - { type: 'result', result: string, session_id, modelUsage, usage, total_cost_usd }
-	 */
-	parseJsonLine(line: string): ParsedEvent | null {
-		if (!line.trim()) {
-			return null;
-		}
-
-		try {
-			return this.parseJsonObject(JSON.parse(line));
-		} catch {
-			// Not valid JSON - return as raw text event
-			// Note: This doesn't set isPartial, so it won't be emitted as thinking content
-			return {
-				type: 'text',
-				text: line,
-				raw: line,
-			};
-		}
-	}
-
-	/**
 	 * Parse a pre-parsed JSON object into a normalized event.
 	 * Core logic extracted from parseJsonLine to avoid redundant JSON.parse calls.
 	 */
@@ -291,12 +329,41 @@ export class ClaudeOutputParser implements AgentOutputParser {
 
 		const msg = parsed as ClaudeRawMessage;
 
-		return this.transformMessage(msg);
+		const event = this.transformMessage(msg);
+		const model =
+			msg.type === 'system' && msg.subtype === 'init'
+				? msg.model
+				: msg.type === 'assistant' && !isSubagentMessage(msg)
+					? msg.message?.model
+					: undefined;
+		if (typeof model === 'string' && model && model !== '<synthetic>') {
+			event.reportedModel = model;
+		}
+		return event;
 	}
 
 	/**
 	 * Transform a parsed Claude message into a normalized ParsedEvent
 	 */
+	/**
+	 * A turn that ends in a cyber-safeguard refusal is otherwise silent: the
+	 * assistant event still parses as (often empty) text. Word it, with the
+	 * account's Cyber Verification Program status as the API gave it.
+	 */
+	extractNotice(raw: unknown): string | null {
+		const refusal = parseClaudeCyberRefusal(raw);
+		if (!refusal) return null;
+		if (refusal.messageId) {
+			if (this.reportedCyberRefusals.has(refusal.messageId)) return null;
+			this.reportedCyberRefusals.add(refusal.messageId);
+		}
+		return describeClaudeCyberRefusal(refusal);
+	}
+
+	extractRefusal(raw: unknown): ModelRefusal | null {
+		return this.refusalTracker.observe(raw);
+	}
+
 	private transformMessage(msg: ClaudeRawMessage): ParsedEvent {
 		// Handle system/init messages
 		if (msg.type === 'system' && msg.subtype === 'init') {
@@ -304,6 +371,7 @@ export class ClaudeOutputParser implements AgentOutputParser {
 				type: 'init',
 				sessionId: msg.session_id,
 				slashCommands: msg.slash_commands,
+				...(typeof msg.model === 'string' && msg.model ? { servedModel: msg.model } : {}),
 				raw: msg,
 			};
 		}
@@ -352,6 +420,10 @@ export class ClaudeOutputParser implements AgentOutputParser {
 			// When thinking blocks are present, emit them as partial content for thinking-chunk events
 			const contentToEmit = thinkingText || text;
 			const callUsage = this.newCallUsage(msg);
+			const usage =
+				msg.modelUsage || msg.usage || msg.total_cost_usd !== undefined
+					? this.extractUsageFromRaw(msg)
+					: null;
 
 			return {
 				type: 'text',
@@ -361,6 +433,7 @@ export class ClaudeOutputParser implements AgentOutputParser {
 				isReasoning: thinkingText.length > 0 || undefined,
 				toolUseBlocks: toolUseBlocks.length > 0 ? toolUseBlocks : undefined,
 				parentToolUseId: normalizeParentToolUseId(msg),
+				...(usage ? { usage } : {}),
 				...(callUsage ? { callUsage } : {}),
 				raw: msg,
 			};
@@ -781,78 +854,56 @@ export class ClaudeOutputParser implements AgentOutputParser {
 	}
 
 	/**
-	 * Check if an event is a final result message
+	 * Per-call timing for token speed off the live stream (used when the agent
+	 * runs on an SSH host, whose transcript Maestro cannot read; qwen3-coder
+	 * inherits this). A call starts at session init or at the latest tool result
+	 * handed back (`user`), and ends at the `assistant` message carrying that
+	 * call's usage. stream-json repeats an assistant message per content block,
+	 * so the message id keys the end. Subagent messages are skipped: a Task
+	 * subagent's calls run alongside the main transcript's and would interleave
+	 * the clock.
 	 */
-	isResultMessage(event: ParsedEvent): boolean {
-		return event.type === 'result';
+	extractCallTiming(raw: unknown): CallTimingSignal | null {
+		if (!raw || typeof raw !== 'object') return null;
+		const msg = raw as ClaudeRawMessage;
+		if (normalizeParentToolUseId(msg)) return null;
+		if (msg.type === 'user') return { kind: 'start' };
+		if (msg.type === 'system' && (msg.subtype === 'init' || msg.subtype === 'session_start')) {
+			return { kind: 'start' };
+		}
+		if (msg.type !== 'assistant') return null;
+		const usage = msg.message?.usage;
+		const model = msg.message?.model;
+		if (!usage || model === '<synthetic>') return null;
+		return {
+			kind: 'end',
+			key: msg.message?.id || undefined,
+			model: model || undefined,
+			inputTokens:
+				(usage.input_tokens || 0) +
+				(usage.cache_creation_input_tokens || 0) +
+				(usage.cache_read_input_tokens || 0),
+			outputTokens: usage.output_tokens || 0,
+		};
 	}
 
 	/**
-	 * Extract session ID from an event
+	 * Extract embedded JSON error details from non-JSON stderr lines such as:
+	 * "Error streaming...: 400 {"type":"error","error":{"type":"invalid_request_error","message":"..."}}"
 	 */
-	extractSessionId(event: ParsedEvent): string | null {
-		return event.sessionId || null;
-	}
-
-	/**
-	 * Extract usage statistics from an event
-	 */
-	extractUsage(event: ParsedEvent): ParsedEvent['usage'] | null {
-		return event.usage || null;
-	}
-
-	/**
-	 * Extract slash commands from an event
-	 */
-	extractSlashCommands(event: ParsedEvent): string[] | null {
-		return event.slashCommands || null;
-	}
-
-	/**
-	 * Detect an error from a line of agent output.
-	 * Delegates to detectErrorFromParsed for valid JSON; falls back to
-	 * extractErrorFromMixedLine for non-JSON lines with embedded JSON.
-	 *
-	 * IMPORTANT: Only detect errors from structured JSON error events, not from
-	 * arbitrary text content. Pattern matching on conversational text leads to
-	 * false positives (e.g., AI discussing "timeout" triggers timeout error).
-	 */
-	detectErrorFromLine(line: string): AgentError | null {
-		// Skip empty lines
-		if (!line.trim()) {
+	protected override detectErrorFromNonJsonLine(line: string): AgentError | null {
+		const errorText = this.extractErrorFromMixedLine(line);
+		if (!errorText) {
 			return null;
 		}
 
-		try {
-			const parsed = JSON.parse(line);
-			const error = this.detectErrorFromParsed(parsed);
-			if (error) {
-				// Preserve original line in raw for backwards compatibility
-				error.raw = { ...(error.raw as Record<string, unknown>), errorLine: line };
-			}
-			return error;
-		} catch {
-			// Not pure JSON - try to extract embedded JSON from stderr messages
-			// Example: "Error streaming...: 400 {"type":"error","error":{"type":"invalid_request_error","message":"..."}}"
-			const errorText = this.extractErrorFromMixedLine(line);
-			if (!errorText) {
-				return null;
-			}
-
-			const patterns = getErrorPatterns(this.agentId);
-			const match = matchErrorPattern(patterns, errorText);
-			if (match) {
-				return {
-					type: match.type,
-					message: match.message,
-					recoverable: match.recoverable,
-					agentId: this.agentId,
-					timestamp: Date.now(),
-					raw: { errorLine: line },
-				};
-			}
-			return null;
+		const match = matchErrorPattern(getErrorPatterns(this.agentId), errorText);
+		if (match) {
+			return this.buildAgentError(match.type, match.message, match.recoverable, {
+				raw: { errorLine: line },
+			});
 		}
+		return null;
 	}
 
 	/**
@@ -875,63 +926,35 @@ export class ClaudeOutputParser implements AgentOutputParser {
 			return null;
 		}
 
-		// ── Plan-limit notice ───────────────────────────────────────────────────
-		// Claude Code does NOT report a hit plan limit as an error event. It emits
-		// a SYNTHETIC ASSISTANT MESSAGE whose text is the banner:
-		//
-		//   { type: 'assistant', error: 'rate_limit', isApiErrorMessage: true,
-		//     apiErrorStatus: 429, message: { model: '<synthetic>', content:
-		//       [{ type:'text', text: "You've hit your session limit · resets …" }] },
-		//     quotaLimits: { resetsAt: 1787416800, rateLimitType: 'five_hour', … } }
-		//
-		// Verified against a real captured transcript. Two consequences that cost
-		// us before: it is an `assistant` event (so it rendered as an ordinary
-		// reply and the turn looked successful), and the top-level `error` is the
-		// bare tag `"rate_limit"`, which matched no pattern and classified as
-		// `unknown` - so Agent Resilience never saw a retryable failure.
-		//
-		// The richer top-level fields are only present on some paths (the
-		// transcript carries them; plain `--output-format stream-json` stdout may
-		// forward just `message`), so recognizing the TEXT is what makes this work
-		// everywhere. `quotaLimits` is preserved on `parsedJson` when present so
-		// the retry lands on the exact reset second instead of an hourly poll.
+		// Plan-limit notice: Claude Code reports a hit plan limit as a synthetic
+		// assistant message whose text is the banner (not as an error event).
 		const limitError = this.detectPlanLimitNotice(obj, parsed);
 		if (limitError) return limitError;
 
-		// ── Failed terminal result ──────────────────────────────────────────────
-		// Claude Code ends a failed turn with an ordinary `result` envelope flagged
-		// `is_error: true` and then EXITS 0 (max turns, a budget cap, an API error
-		// it gave up on, an error during execution). Nothing else on the line says
-		// failure: there is no `error` field, and `subtype` can even read
-		// "success". Read as a plain result, the failure text rendered as the
-		// agent's answer and the turn settled as a success, on every surface.
+		// Failed terminal result: Claude Code ends a failed turn with a `result`
+		// envelope flagged `is_error: true` and then exits 0.
 		if (obj.type === 'result' && obj.is_error === true) {
 			const failureText = this.failedResultText(obj);
-			const match = matchErrorPattern(getErrorPatterns(this.agentId), failureText);
-			return {
-				type: match?.type ?? 'unknown',
-				message: match?.message ?? failureText,
-				recoverable: match?.recoverable ?? true,
-				agentId: this.agentId,
-				timestamp: Date.now(),
+			const transient =
+				typeof obj.error === 'string' && MAESTRO_P_TRANSIENT_FAILURES.has(obj.error.trim());
+			return this.classifyErrorText(failureText, {
+				fallbackType: transient ? 'network_error' : 'unknown',
+				fallbackMessage: failureText,
+				fallbackRecoverable: true,
 				parsedJson: parsed,
-			};
+				...lastScreenOf(obj),
+			});
 		}
 
 		let errorText: string | null = null;
-		let parsedJson: unknown = null;
-
 		if (obj.type === 'error' && obj.message) {
-			parsedJson = parsed;
 			errorText = obj.message as string;
 		} else if (
 			(obj.type === 'turn.failed' || obj.type === 'turn_failed') &&
 			(obj.error as Record<string, unknown>)?.message
 		) {
-			parsedJson = parsed;
 			errorText = (obj.error as Record<string, unknown>).message as string;
 		} else if (obj.error) {
-			parsedJson = parsed;
 			errorText = typeof obj.error === 'string' ? obj.error : JSON.stringify(obj.error);
 		}
 
@@ -943,14 +966,7 @@ export class ClaudeOutputParser implements AgentOutputParser {
 		// An in-turn API error notice puts only a bare category tag in `error`
 		// (`invalid_request`, `server_error`), and a tag matches no pattern. What
 		// actually failed is the notice's own text, so classify from that when the
-		// tag says nothing. Captured live: a full context window arrived as
-		//
-		//   { type: 'assistant', error: 'invalid_request', is_api_error_message: true,
-		//     message: { model: '<synthetic>', content: [{ type: 'text',
-		//       text: 'Prompt is too long' }] } }
-		//
-		// and surfaced as an `unknown` error reading "invalid_request". The result
-		// that follows does classify, but the held notice is settled first and wins.
+		// tag says nothing.
 		const match =
 			matchErrorPattern(patterns, errorText) ??
 			(this.isProvisionalErrorNotice(parsed)
@@ -961,30 +977,14 @@ export class ClaudeOutputParser implements AgentOutputParser {
 				: null);
 
 		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				parsedJson,
-			};
+			return this.buildAgentError(match.type, match.message, match.recoverable, {
+				parsedJson: parsed,
+			});
 		}
 
 		// Structured error event that didn't match a known pattern -
 		// still report it rather than silently dropping
-		if (parsedJson) {
-			return {
-				type: 'unknown',
-				message: errorText,
-				recoverable: true,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				parsedJson,
-			};
-		}
-
-		return null;
+		return this.buildAgentError('unknown', errorText, true, { parsedJson: parsed });
 	}
 
 	/**
@@ -993,12 +993,28 @@ export class ClaudeOutputParser implements AgentOutputParser {
 	 * `subtype` names the cause. The `errors` array is not used: it carries
 	 * internal diagnostics (`[ede_diagnostic] result_type=user ...`), not text
 	 * meant for a person.
+	 *
+	 * maestro-p (interactive mode) ends every failed run with a result that has
+	 * no `result` string and names its cause in `error` instead: a code
+	 * (`ready_timeout`, exit 4) or claude's own words ("No conversation found
+	 * with session ID: ...", exit 9). Without reading it, each of those surfaced
+	 * as the generic subtype text with no reason (#1860), and the exit-9 text
+	 * never reached the session_not_found pattern that recovers it.
 	 */
 	private failedResultText(obj: Record<string, unknown>): string {
 		if (typeof obj.result === 'string' && obj.result.trim()) {
 			return obj.result;
 		}
-		switch (obj.subtype) {
+		const error = typeof obj.error === 'string' ? obj.error.trim() : '';
+		if (error && MAESTRO_P_FAILURE_TEXT[error]) {
+			return MAESTRO_P_FAILURE_TEXT[error];
+		}
+		const subtypeText = this.failedSubtypeText(obj.subtype);
+		return error ? `${subtypeText} (${error})` : subtypeText;
+	}
+
+	private failedSubtypeText(subtype: unknown): string {
+		switch (subtype) {
 			case 'error_max_turns':
 				return 'Claude Code stopped after reaching its maximum number of turns.';
 			case 'error_max_budget_usd':
@@ -1081,23 +1097,12 @@ export class ClaudeOutputParser implements AgentOutputParser {
 		}
 
 		const match = matchErrorPattern(getErrorPatterns(this.agentId), text);
-		return {
-			// `rate_limited` rather than `token_exhaustion`: Maestro's
-			// `token_exhaustion` means the CONTEXT WINDOW is full, which is not
-			// retryable. Plan quota lives under `rate_limited`; the retry strategy is
-			// then chosen from the message text by `classifyRetryableError`.
-			type: match?.type ?? 'rate_limited',
-			// Keep Claude's own wording rather than the generic pattern message: it
-			// names which limit was hit and when it resets, which is both what the
-			// user wants to read and what `tokenExhaustionResetAt` falls back to
-			// parsing when no structured `quotaLimits` came through.
-			message: text.trim(),
-			recoverable: true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			// Carries `quotaLimits.resetsAt` through to the retry scheduler.
+		// `rate_limited` rather than `token_exhaustion`: plan quota is retryable.
+		// Keep Claude's own wording rather than the generic pattern message so the
+		// reset time remains visible and parseable; `parsedJson` carries `quotaLimits`.
+		return this.buildAgentError(match?.type ?? 'rate_limited', text.trim(), true, {
 			parsedJson: parsed,
-		};
+		});
 	}
 
 	/**
@@ -1114,16 +1119,8 @@ export class ClaudeOutputParser implements AgentOutputParser {
 
 		try {
 			const jsonPart = line.substring(jsonStart);
-			const parsed = JSON.parse(jsonPart);
-
-			// Handle nested error structure from API: { "type": "error", "error": { "message": "..." } }
-			if (parsed.error?.message) {
-				return parsed.error.message;
-			}
-			// Handle flat error structure: { "type": "error", "message": "..." }
-			if (parsed.message) {
-				return parsed.message;
-			}
+			const parsed = JSON.parse(jsonPart) as Record<string, unknown>;
+			return extractNestedErrorMessage(parsed?.error) ?? extractNestedErrorMessage(parsed?.message);
 		} catch {
 			// JSON parsing failed, ignore
 		}
@@ -1134,8 +1131,11 @@ export class ClaudeOutputParser implements AgentOutputParser {
 	/**
 	 * Detect an error from process exit information
 	 */
-	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null {
-		// Exit code 0 is success
+	override detectErrorFromExit(
+		exitCode: number,
+		stderr: string,
+		stdout: string
+	): AgentError | null {
 		if (exitCode === 0) {
 			return null;
 		}
@@ -1144,57 +1144,14 @@ export class ClaudeOutputParser implements AgentOutputParser {
 		// This handles messages like: "Error streaming...: 400 {"type":"error","error":{"message":"prompt is too long: 206491 tokens > 200000 maximum"}}"
 		const extractedError = this.extractErrorFromMixedLine(stderr);
 		if (extractedError) {
-			const patterns = getErrorPatterns(this.agentId);
-			const match = matchErrorPattern(patterns, extractedError);
+			const match = matchErrorPattern(getErrorPatterns(this.agentId), extractedError);
 			if (match) {
-				return {
-					type: match.type,
-					message: match.message,
-					recoverable: match.recoverable,
-					agentId: this.agentId,
-					timestamp: Date.now(),
-					raw: {
-						exitCode,
-						stderr,
-						stdout,
-					},
-				};
+				return this.buildAgentError(match.type, match.message, match.recoverable, {
+					raw: { exitCode, stderr, stdout },
+				});
 			}
 		}
 
-		// Check stderr and stdout for error patterns (fallback to raw text matching)
-		// JSON event lines were classified as they streamed; see stripJsonEventLines.
-		const combined = `${stderr}\n${stripJsonEventLines(stdout)}`;
-		const patterns = getErrorPatterns(this.agentId);
-		const match = matchErrorPattern(patterns, combined);
-
-		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				raw: {
-					exitCode,
-					stderr,
-					stdout,
-				},
-			};
-		}
-
-		// Non-zero exit with no recognized pattern - treat as crash
-		return {
-			type: 'agent_crashed',
-			message: `Agent exited with code ${exitCode}`,
-			recoverable: true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			raw: {
-				exitCode,
-				stderr,
-				stdout,
-			},
-		};
+		return super.detectErrorFromExit(exitCode, stderr, stdout);
 	}
 }

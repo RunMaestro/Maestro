@@ -129,16 +129,18 @@ export interface UsePersistedPanelWidthReturn {
 	setWidth: (next: number) => void;
 	/** Forget the stored width and snap back to the default. */
 	reset: () => void;
+	/** True when a user-picked width is stored (false means `width` is the default). */
+	isCustomized: boolean;
 }
 
 export function usePersistedPanelWidth(
 	storageKey: string,
 	{ defaultWidth, minWidth, maxWidth }: UsePersistedPanelWidthOptions
 ): UsePersistedPanelWidthReturn {
-	const { size, setSize, reset } = usePersistedPanelSize(storageKey, {
+	const { size, setSize, reset, isCustomized } = usePersistedPanelSize(storageKey, {
 		defaultSize: defaultWidth,
 		minSize: minWidth,
 		maxSize: maxWidth,
 	});
-	return { width: size, setWidth: setSize, reset };
+	return { width: size, setWidth: setSize, reset, isCustomized };
 }

@@ -13,7 +13,13 @@ import type {
  */
 
 import { ipcRenderer } from 'electron';
-import type { AgentCapabilities, AgentConfig } from '../../shared/types';
+import { subscribeIpc } from './ipc-helpers';
+import type {
+	AgentCapabilities,
+	AgentConfig,
+	AgentDiscoveryRequest,
+	AgentDiscoveryResult,
+} from '../../shared/types';
 import {
 	SNAPSHOT_UPDATED_CHANNEL,
 	type AgentCapabilitiesSnapshot,
@@ -21,13 +27,29 @@ import {
 	type SnapshotUpdatedPayload,
 } from '../../shared/agentCapabilities';
 import type { UsageSnapshot } from '../agents/claude-mode-selector';
+import type { GrokCommandDiscoveryResult } from '../agents/grok-skills';
 import type { CodexUsageSnapshot } from '../stores/codexUsageStore';
 import type {
 	CodexResetCreditConsumeResult,
 	CodexResetCreditsDetail,
 } from '../../shared/codexResetCredits';
+import type {
+	ClaudeResetGrantConsumeResult,
+	ClaudeResetGrantsDetail,
+} from '../../shared/claudeResetGrants';
 import type { KnownAuthDirs } from '../../shared/authPaths';
 import type { KnownEnvVarKeys } from '../../shared/envVarCatalog';
+import type { ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
+import type { CodexAccountAccess } from '../../shared/codexCyberAccess';
+import type {
+	CarryProviderSessionRequest,
+	CarryProviderSessionResult,
+	ProviderAccountIdentity,
+} from '../../shared/providerAccountSwitch';
+import {
+	MODELS_REFRESHED_CHANNEL,
+	type ModelsRefreshedPayload,
+} from '../../shared/agentModelsRefresh';
 
 // Re-export for consumers that import from preload. `AgentStatus` is
 // re-exported only (no local usage in this file); TypeScript's
@@ -49,13 +71,76 @@ export type { CodexUsageSnapshot } from '../stores/codexUsageStore';
  */
 export interface AgentRefreshResult {
 	agents: AgentConfig[];
-	debugInfo: unknown;
+	debugInfo: ProviderRefreshDebugInfo | null;
 }
 
 /**
  * Creates the agents API object for preload exposure
  */
 export function createAgentsApi() {
+	function getModels(request: AgentDiscoveryRequest): Promise<AgentDiscoveryResult>;
+	function getModels(
+		agentId: string,
+		forceRefresh?: boolean,
+		sshRemoteId?: string
+	): Promise<string[]>;
+	function getModels(
+		request: string | AgentDiscoveryRequest,
+		forceRefresh?: boolean,
+		sshRemoteId?: string
+	): Promise<string[] | AgentDiscoveryResult> {
+		return typeof request === 'string'
+			? ipcRenderer.invoke('agents:getModels', request, forceRefresh, sshRemoteId)
+			: ipcRenderer.invoke('agents:getModels', request);
+	}
+	function getConfigOptions(
+		request: AgentDiscoveryRequest,
+		optionKey: string
+	): Promise<AgentDiscoveryResult>;
+	function getConfigOptions(
+		agentId: string,
+		optionKey: string,
+		forceRefresh?: boolean
+	): Promise<string[]>;
+	function getConfigOptions(
+		request: string | AgentDiscoveryRequest,
+		optionKey: string,
+		forceRefresh?: boolean
+	): Promise<string[] | AgentDiscoveryResult> {
+		return typeof request === 'string'
+			? ipcRenderer.invoke('agents:getConfigOptions', request, optionKey, forceRefresh)
+			: ipcRenderer.invoke('agents:getConfigOptions', request, optionKey);
+	}
+	function discoverSlashCommands(
+		request: AgentDiscoveryRequest
+	): Promise<GrokCommandDiscoveryResult | null>;
+	function discoverSlashCommands(
+		agentId: string,
+		cwd: string,
+		customPath?: string,
+		sshRemoteId?: string,
+		customEnvVars?: Record<string, string>
+	): Promise<{ name: string; prompt?: string; description?: string }[] | null>;
+	function discoverSlashCommands(
+		request: string | AgentDiscoveryRequest,
+		cwd?: string,
+		customPath?: string,
+		sshRemoteId?: string,
+		customEnvVars?: Record<string, string>
+	): Promise<
+		GrokCommandDiscoveryResult | { name: string; prompt?: string; description?: string }[] | null
+	> {
+		return typeof request === 'string'
+			? ipcRenderer.invoke(
+					'agents:discoverSlashCommands',
+					request,
+					cwd,
+					customPath,
+					sshRemoteId,
+					...(customEnvVars === undefined ? [] : [customEnvVars])
+				)
+			: ipcRenderer.invoke('agents:discoverSlashCommands', request);
+	}
 	return {
 		translateProvider: (request: TranslationRequest): Promise<TranslationReport> =>
 			ipcRenderer.invoke('agents:translateProvider', request),
@@ -96,25 +181,25 @@ export function createAgentsApi() {
 		/**
 		 * Get an agent's full configuration
 		 */
-		getConfig: (agentId: string): Promise<Record<string, unknown>> =>
+		getConfig: (agentId: string): Promise<Record<string, any>> =>
 			ipcRenderer.invoke('agents:getConfig', agentId),
 
 		/**
 		 * Set an agent's configuration
 		 */
-		setConfig: (agentId: string, config: Record<string, unknown>): Promise<boolean> =>
+		setConfig: (agentId: string, config: Record<string, any>): Promise<boolean> =>
 			ipcRenderer.invoke('agents:setConfig', agentId, config),
 
 		/**
 		 * Get a specific configuration value for an agent
 		 */
-		getConfigValue: (agentId: string, key: string): Promise<unknown> =>
+		getConfigValue: (agentId: string, key: string): Promise<any> =>
 			ipcRenderer.invoke('agents:getConfigValue', agentId, key),
 
 		/**
 		 * Set a specific configuration value for an agent
 		 */
-		setConfigValue: (agentId: string, key: string, value: unknown): Promise<boolean> =>
+		setConfigValue: (agentId: string, key: string, value: any): Promise<boolean> =>
 			ipcRenderer.invoke('agents:setConfigValue', agentId, key, value),
 
 		/**
@@ -191,39 +276,51 @@ export function createAgentsApi() {
 		 * Discover available models for agents that support model selection
 		 * (e.g., OpenCode with Ollama)
 		 */
-		getModels: (agentId: string, forceRefresh?: boolean, sshRemoteId?: string): Promise<string[]> =>
-			ipcRenderer.invoke('agents:getModels', agentId, forceRefresh, sshRemoteId),
+		getModels,
+
+		/**
+		 * Subscribe to forced model discoveries from ANY surface (Settings, a
+		 * picker's refresh button, `maestro-cli models --refresh`). The payload
+		 * carries the fresh list. Returns an unsubscribe fn.
+		 */
+		onModelsRefreshed: (callback: (payload: ModelsRefreshedPayload) => void): (() => void) =>
+			subscribeIpc(MODELS_REFRESHED_CHANNEL, callback),
+
+		/**
+		 * One Codex account's per-model access data (which models accept Daybreak),
+		 * read from the agent's own CODEX_HOME. `null` when unknown (no cache yet,
+		 * or an SSH agent).
+		 */
+		getCodexModelAccess: (options?: {
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}): Promise<CodexAccountAccess | null> =>
+			ipcRenderer.invoke('agents:getCodexModelAccess', options),
+
+		/**
+		 * Whether one Codex account is signed in right now (the server is asked with
+		 * the token on disk). `null` when it cannot be told, e.g. an SSH agent.
+		 */
+		checkCodexSignIn: (options?: {
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}): Promise<Pick<CodexUsageSnapshot, 'authState' | 'email' | 'codexHomeKey'> | null> =>
+			ipcRenderer.invoke('agents:checkCodexSignIn', options),
 
 		/**
 		 * Discover available values for a dynamic select config option
 		 */
-		getConfigOptions: (
-			agentId: string,
-			optionKey: string,
-			forceRefresh?: boolean
-		): Promise<string[]> =>
-			ipcRenderer.invoke('agents:getConfigOptions', agentId, optionKey, forceRefresh),
+		getConfigOptions,
 
 		/**
 		 * Discover available slash commands for an agent.
-		 * Returns names, optional expanded prompts or skill invocations, and descriptions.
-		 * customEnvVars selects the Codex profile used by this session.
+		 * Object requests return Grok's native catalog with origin and route binding,
+		 * or null for other providers. Dispatch must revalidate the binding; CLI
+		 * subcommands and TUI-only actions are not ordinary chat commands.
+		 * Positional calls retain legacy prompts/descriptions (Grok returns null).
+		 * Positional customEnvVars selects the Codex profile used by this session.
 		 */
-		discoverSlashCommands: (
-			agentId: string,
-			cwd: string,
-			customPath?: string,
-			sshRemoteId?: string,
-			customEnvVars?: Record<string, string>
-		): Promise<{ name: string; prompt?: string; description?: string }[] | null> =>
-			ipcRenderer.invoke(
-				'agents:discoverSlashCommands',
-				agentId,
-				cwd,
-				customPath,
-				sshRemoteId,
-				...(customEnvVars === undefined ? [] : [customEnvVars])
-			),
+		discoverSlashCommands,
 
 		/**
 		 * Get the persisted capability snapshot for an agent in a given
@@ -253,11 +350,8 @@ export function createAgentsApi() {
 		 * The renderer mirror calls this once at startup and updates state
 		 * in place - no polling needed.
 		 */
-		onSnapshotUpdated: (callback: (payload: SnapshotUpdatedPayload) => void): (() => void) => {
-			const handler = (_: unknown, payload: SnapshotUpdatedPayload) => callback(payload);
-			ipcRenderer.on(SNAPSHOT_UPDATED_CHANNEL, handler);
-			return () => ipcRenderer.removeListener(SNAPSHOT_UPDATED_CHANNEL, handler);
-		},
+		onSnapshotUpdated: (callback: (payload: SnapshotUpdatedPayload) => void): (() => void) =>
+			subscribeIpc(SNAPSHOT_UPDATED_CHANNEL, callback),
 
 		/**
 		 * Resolve the auto-detected maestro-p binary path bundled with the app.
@@ -339,6 +433,30 @@ export function createAgentsApi() {
 			ipcRenderer.invoke('agents:consumeCodexResetCredit', codexHome, creditId, idempotencyKey),
 
 		/**
+		 * READ: every usage-limit reset grant one Claude account holds.
+		 *
+		 * The COUNT rides `getClaudeUsageSnapshots()` when the sample came from
+		 * the OAuth endpoint, so call this only when a surface renders the list.
+		 */
+		getClaudeResetGrants: (
+			configDir: string
+		): Promise<{ ok: boolean; detail?: ClaudeResetGrantsDetail; error?: string }> =>
+			ipcRenderer.invoke('agents:getClaudeResetGrants', configDir),
+
+		/**
+		 * WRITE: claim one Claude reset grant, clearing that account's usage limit.
+		 *
+		 * Irreversible and finite. Pass a stable `idempotencyKey` when the caller
+		 * may retry. Main re-samples Claude usage afterwards.
+		 */
+		consumeClaudeResetGrant: (
+			configDir: string,
+			grantId: string,
+			idempotencyKey?: string
+		): Promise<ClaudeResetGrantConsumeResult> =>
+			ipcRenderer.invoke('agents:consumeClaudeResetGrant', configDir, grantId, idempotencyKey),
+
+		/**
 		 * Trigger a fresh `runStartupUsageSampling()` pass on main so every known
 		 * `CLAUDE_CONFIG_DIR` account re-samples `maestro-p --status` and the
 		 * snapshot store is rewritten. The dashboard / settings refresh button
@@ -354,6 +472,28 @@ export function createAgentsApi() {
 		 */
 		refreshCodexUsageSnapshots: (): Promise<{ refreshed: number }> =>
 			ipcRenderer.invoke('codex:usage:refresh-all'),
+
+		/**
+		 * Every account dir for a provider with who is signed into it, for the
+		 * Switch Account modal. Empty for a provider with no account split.
+		 */
+		getProviderAccounts: (toolType: string): Promise<ProviderAccountIdentity[]> =>
+			ipcRenderer.invoke('agents:getProviderAccounts', toolType),
+
+		/** The account dir an agent's spawn runs under, read from the same layers the spawner uses. */
+		resolveAccountDir: (input: {
+			toolType: string;
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}): Promise<string | null> => ipcRenderer.invoke('agents:resolveAccountDir', input),
+
+		/**
+		 * Make a tab's provider session resumable from the account an agent is
+		 * switching to, copying the transcript when the two accounts do not share
+		 * a transcript folder.
+		 */
+		carryProviderSession: (req: CarryProviderSessionRequest): Promise<CarryProviderSessionResult> =>
+			ipcRenderer.invoke('agents:carryProviderSession', req),
 	};
 }
 

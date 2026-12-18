@@ -34,6 +34,7 @@ In this example, when `build-agent` finishes, Cue sends the same prompt to three
 - All targets receive the same prompt with the same template variable values
 - Fan-out targets must be agent names visible in the Left Bar
 - Fan-out respects `max_concurrent` - if slots are full, excess runs are queued
+- One subscription can fan out to 25 agents at most. More than 5 targets is a risk: Cue asks you to approve it when you save (see [Cue Safety and Limits](./maestro-cue-safety))
 
 ## Fan-In
 
@@ -63,6 +64,7 @@ settings:
 - Cue tracks completions from each source agent independently
 - The subscription fires only when **all** listed sources have completed
 - If `timeout_on_fail` is `'continue'`, the subscription fires with partial data after the timeout
+- `fan_in_timeout_minutes` on the subscription sets this fan-in's wait on its own (1-10080 minutes; above 1440 shows a warning when you save), and `fan_in_timeout_on_fail` its `break` or `continue`
 - If `timeout_on_fail` is `'break'` (default), the subscription is marked as timed out and does not fire
 - Completion tracking resets after the subscription fires
 
@@ -192,22 +194,22 @@ A "no" starts nothing. The event is recorded as **gated** in the Cue modal's Act
 
 The point is cost. Most events a busy subscription sees do not need an agent turn, and a small model on your own machine can tell which ones do.
 
-**Setup.** The gate runs on the **Cue gate** task in Settings > Models > System One. Assign it a local model or an endpoint (Ollama, LM Studio). The task is off by default.
+**Setup.** The gate runs on the **Cue gate** task in Settings > Models > System One. Assign it a local model, an endpoint (Ollama, LM Studio), or [System One](./local-models#system-one). The task is off by default. From the command line: `maestro-cli models assign cue-gate <source>`.
 
 **Where to set it.** You do not have to edit YAML:
 
 | Surface                           | How                                                                                               |
 | --------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Pipeline editor                   | Select the trigger node. The **Gate** field is under the trigger's own settings.                  |
-| Scheduled Tasks tab               | **New Task**, or the edit button on a task. The **Gate** field is at the bottom of the form.      |
+| Pipeline editor                   | Select the trigger node. The **Gate (optional)** field is under the trigger's own settings.       |
+| Scheduled Tasks tab               | **New Task**, or the edit button on a task. The **Gate (optional)** field is at the bottom.       |
 | `maestro-cli cue gate <sub>`      | `--set "<condition>"`, `--on-unavailable run\|skip`, `--clear`. With no flag, it prints the gate. |
 | `maestro-cli cue schedule --gate` | Sets the gate when the scheduled task is created.                                                 |
 
-Under the field, the editor tells you if the Cue gate task is ready. If it is not, it tells you what is missing and what happens to events until it is. `maestro-cli cue gate` prints the same note after a write.
+Under the field, **If no model can answer** sets `gate_on_unavailable`: **Start the run and warn me** or **Skip the event**. Below it the editor tells you if the Cue gate task is ready ("Checked by" and the model). If it is not, it tells you what is missing and what happens to events until it is. `maestro-cli cue gate` prints the same note after a write.
 
 A trigger that fans out to several agents or commands is several subscriptions in `cue.yaml`. The Gate field and `maestro-cli cue gate` both set the gate on all of them, so every branch is gated together. A CLI trigger has no Gate field, because it only fires from a manual run and manual runs are not gated.
 
-**When the model cannot answer** (the task is off, the model is not downloaded, the server is down, the reply is not a yes or no), the default is to start the run anyway and warn you with a sticky notice. A missing gate model must not silently stop your automation. To skip instead, set the policy on the subscription:
+When the model cannot answer (the task is off, the model is not downloaded, the server is down, the reply is not a yes or no), the default is to start the run anyway and warn you with a sticky notice, **Cue gate not checked** (or **Cue gate skipped a run** under `skip`), at most once per agent every 30 minutes. A missing gate model must not silently stop your automation. To skip instead, set the policy on the subscription:
 
 ```yaml
 gate: the change touches the public API
@@ -218,6 +220,8 @@ gate_on_unavailable: skip # default is run
 | --------------------- | ----------------------------------------------------- |
 | `run` (default)       | The run starts. You get a warning.                    |
 | `skip`                | No run. A gated event is recorded. You get a warning. |
+
+On [System One](./local-models#when-there-is-no-answer), a subscription without `gate_on_unavailable` follows the Cue gate task's fail policy instead (`open` by default, so the run starts).
 
 Things to know:
 
@@ -244,9 +248,9 @@ Some triggers carry text that other people wrote: a GitHub comment, an issue or 
   prompt: Reply to the new comments on issue {{CUE_GH_NUMBER}}. {{CUE_NEW_COMMENTS}}
 ```
 
-A score at or above the threshold starts nothing. The event is recorded as **blocked** in the Cue modal's Activity Log, with the variable and the score, and you get a red notice that stays until you dismiss it. A blocked run counts as a failure for the pipeline, appears in History, and does not fire downstream chain steps.
+A score at or above the threshold starts nothing. The event is recorded as **blocked** in the Cue modal's Activity Log, with the variable and the score, and you get a red notice, **Cue blocked a run**, that stays until you dismiss it. A blocked run counts as a failure for the pipeline, appears in History, and does not fire downstream chain steps.
 
-**Setup.** The screen runs on the **Prompt-injection screen** task in Settings > Models > System One. Assign it a classifier model from the catalog. The task is off by default.
+**Setup.** The screen runs on the **Prompt-injection screen** task in Settings > Models > System One. Assign it a classifier model from the catalog, or [System One](./local-models#system-one). The task is off by default. From the command line: `maestro-cli models assign injection-screen <source>`.
 
 **What is screened.** Only the untrusted variables your prompt or command uses, and only the ones the event filled:
 
@@ -268,20 +272,22 @@ The output of your own upstream agent (`{{CUE_SOURCE_OUTPUT}}`) is not screened.
 
 **Where to set it.**
 
-| Surface                        | How                                                                                                                      |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| Pipeline editor                | Select the trigger node. The **Prompt-injection screen** field is under the Gate, on triggers that carry untrusted text. |
-| `maestro-cli cue screen <sub>` | `--mode on\|off\|auto`, `--threshold <score>`. With no flag, it prints the screen.                                       |
+| Surface                        | How                                                                                                                                                                                                                                                                |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Pipeline editor                | Select the trigger node. The **Prompt-injection screen** field is under the Gate, on triggers that carry untrusted text: **Automatic: screen commands that use this text**, **Always screen**, or **Never screen**, and **Block at a score of** for the threshold. |
+| `maestro-cli cue screen <sub>` | `--mode on\|off\|auto`, `--threshold <score>`. With no flag, it prints the screen.                                                                                                                                                                                 |
 
 **When the classifier cannot run** (the task is off, the model is not downloaded, it takes too long), what happens depends on what the subscription does:
 
-| Subscription                                               | Classifier cannot run                                                  |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------- |
-| A command, and you asked for the screen                    | The run is **blocked**. A command does not start with unscreened text. |
-| A command, `screen_injection` not set, and the task is off | The run starts, marked as not screened in the Activity Log.            |
-| A prompt with `screen_injection: true`                     | The run starts. You get a warning.                                     |
+| Subscription                                               | Classifier cannot run                                                         |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| A command, and you asked for the screen                    | The run is **blocked**. A command does not start with unscreened text.        |
+| A command, `screen_injection` not set, and the task is off | The run starts, marked as not screened in the Activity Log.                   |
+| A prompt with `screen_injection: true`                     | The run starts. You get the **Cue ran without the injection screen** warning. |
 
 "You asked for the screen" means `screen_injection: true`, or a model assigned to the Prompt-injection screen task. If you assign a model and it stops working, every command that uses untrusted text is blocked until you fix it or set `screen_injection: false`.
+
+On [System One](./local-models#when-there-is-no-answer), the Prompt-injection screen task fails closed by default: when the engine gives no answer, every screened run is blocked, prompts included. Change it in the **If no answer** column or with `maestro-cli s1 set fail-policy injection-screen open`.
 
 Things to know:
 
@@ -385,6 +391,27 @@ An Agent message command completes when the message is delivered. A downstream s
 
 For a shell step, use `action: command` with `command: { mode: shell, shell: 'npm run lint' }`. Shell steps capture stdout for downstream prompts through `{{CUE_SOURCE_OUTPUT}}`.
 
+Template variables arrive in a shell command already quoted. Cue puts each value in an environment variable and writes a quoted reference to it where the placeholder was, so ordinary shell arguments and unquoted heredoc bodies read the value as literal data rather than shell syntax. This holds with or without your own quotes around the placeholder: `gh pr comment {{CUE_GH_NUMBER}} --body "Thanks for: {{CUE_GH_TITLE}}"` posts the title exactly as its author wrote it. The variables are named `MAESTRO_VAR_<NAME>`, so the command shown in the Process Monitor reads like `gh pr comment "${MAESTRO_VAR_CUE_GH_NUMBER}" ...`. The text you write yourself is not changed. `{{MAESTRO_CLI_PATH}}` is the one exception: it is inserted as the command it names, so `{{MAESTRO_CLI_PATH}} send ...` still runs maestro-cli.
+
+This is the default `shell_arg_mode: env-only`. Set `shell_arg_mode` on the subscription (or inside `command`) to change it:
+
+| Mode           | What it does                                                                                                                                                           |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `env-only`     | The default, described above                                                                                                                                           |
+| `posix-quoted` | Writes each value in POSIX single quotes. Refused on a local Windows shell, where single quotes do not protect the value                                               |
+| `raw-legacy`   | Writes each value straight into the command, as older versions did. It is a risk: it needs an approval (`cue.risk.shell-untrusted-payload`), or the run does not start |
+
+A shell command on an external trigger (`github.*`, `webhook.received`, `plugin.event`) is also a risk. Cue asks you to approve it when you save, and checks again before each run, so a `cue.yaml` edited outside Maestro does not skip the approval. See [Cue Safety and Limits](./maestro-cue-safety#what-cue-enforces-at-run-time).
+
+Do not interpolate untrusted variables into a script string evaluated by another interpreter or child shell (for example `sh -c 'echo {{CUE_GH_TITLE}}'` or `eval ...`). Keep the child script fixed and pass template variables as separate positional arguments instead: `sh -c 'printf "%s\n" "$1"' _ {{CUE_GH_TITLE}}`.
+
+Four cases are refused and do not run:
+
+- A placeholder inside a quoted heredoc (`<<'EOF'`). The shell expands nothing in that body, so the value cannot reach it. Use an unquoted delimiter (`<<EOF`).
+- A placeholder inside a heredoc delimiter (`cat <<{{VAR}}`). Write the delimiter as plain text.
+- A placeholder inside a shell arithmetic expression (`$((...))` or `((...))`). Shells evaluate arithmetic operands as expressions rather than literal strings.
+- On Windows, a local shell command that uses a variable carrying outside text, for example `{{CUE_GH_TITLE}}`, `{{CUE_GH_BODY}}`, `{{CUE_NEW_COMMENTS}}`, or `{{CUE_WEBHOOK_BODY}}`. The Windows shell cannot quote that text safely. Use a prompt instead, or run the command on an SSH remote.
+
 ## Template Variables
 
 All prompts support `{{VARIABLE}}` syntax. Variables are replaced with event payload data before the prompt is sent to the agent.
@@ -421,14 +448,14 @@ All prompts support `{{VARIABLE}}` syntax. Variables are replaced with event pay
 
 ### Agent Variables (`agent.completed`)
 
-| Variable                      | Description                                              |
-| ----------------------------- | -------------------------------------------------------- |
-| `{{CUE_SOURCE_SESSION}}`      | Source agent name(s)                                     |
-| `{{CUE_SOURCE_OUTPUT}}`       | Source agent output (truncated to 5K)                    |
-| `{{CUE_SOURCE_STATUS}}`       | Run status (`completed`, `failed`, `stopped`, `timeout`) |
-| `{{CUE_SOURCE_EXIT_CODE}}`    | Process exit code                                        |
-| `{{CUE_SOURCE_DURATION}}`     | Run duration in milliseconds                             |
-| `{{CUE_SOURCE_TRIGGERED_BY}}` | Subscription that triggered the source run               |
+| Variable                      | Description                                                          |
+| ----------------------------- | -------------------------------------------------------------------- |
+| `{{CUE_SOURCE_SESSION}}`      | Source agent name(s)                                                 |
+| `{{CUE_SOURCE_OUTPUT}}`       | Source agent output (truncated to 5K; `max_output_chars` changes it) |
+| `{{CUE_SOURCE_STATUS}}`       | Run status (`completed`, `failed`, `stopped`, `timeout`)             |
+| `{{CUE_SOURCE_EXIT_CODE}}`    | Process exit code                                                    |
+| `{{CUE_SOURCE_DURATION}}`     | Run duration in milliseconds                                         |
+| `{{CUE_SOURCE_TRIGGERED_BY}}` | Subscription that triggered the source run                           |
 
 ### GitHub Variables (`github.pull_request`, `github.issue`)
 
@@ -464,11 +491,35 @@ settings:
   max_concurrent: 3 # Up to 3 runs at once
 ```
 
-**Range:** 1-10. **Default:** 1 (serial execution).
+**Range:** 1-16. **Default:** 1 (serial execution). When you save, a value above your [safety preset](./maestro-cue-safety#presets) shows a warning. On Balanced, 3 or 4 is a warning and 5 or more needs your approval.
 
 With `max_concurrent: 1` (default), events are processed one at a time in order. This is the safest setting - it prevents agents from receiving overlapping prompts.
 
 Increase `max_concurrent` when your subscriptions are independent and don't conflict with each other (e.g., reviewing different PRs, scanning different files).
+
+### max_concurrent_commands
+
+Gives `action: command` subscriptions their own concurrency lane.
+
+```yaml
+settings:
+  max_concurrent: 1 # One agent prompt at a time
+  max_concurrent_commands: 6 # Up to 6 shell / CLI commands at once
+```
+
+**Range:** 1-10. **Default:** unset (commands share the `max_concurrent` slots). `0` also means unset.
+
+By default a command run and an agent prompt run compete for the same slots, so a shell job scheduled for 08:20 waits behind a 25-minute prompt that started at 08:15. With `max_concurrent_commands` set:
+
+- Command runs are counted only against `max_concurrent_commands`.
+- Agent prompt runs (and `notify` actions) are counted only against `max_concurrent`.
+- A full lane never blocks the other lane. A queued command starts as soon as a command slot is free, even when prompts are queued ahead of it.
+- Turning the lane on starts queued commands right away.
+- Both lanes share one queue (`queue_size`), and a subscription still never overlaps itself.
+
+Use it when command subscriptions must start on time and are cheap or quick to hand off. Keep it unset when commands and prompts touch the same files and must not run together.
+
+You can also set it in **Settings > Plugins > Maestro Cue > Max concurrent commands**. Like the other global Cue settings there, a value you enter is written to every project's `cue.yaml`, and clearing the field turns the lane off everywhere.
 
 ### queue_size
 
@@ -479,9 +530,9 @@ settings:
   queue_size: 20 # Buffer up to 20 events
 ```
 
-**Range:** 0-10000. **Default:** 512 (generous buffer; absorbs bursty triggers without overflow toasts).
+**Range:** 0-5000. **Default:** 512 (generous buffer; absorbs bursty triggers without overflow toasts). A save with more than 5000 is refused, and a value above 1000 or `0` shows a warning.
 
-- Events beyond the queue limit are **dropped** (and surfaced as a "Cue queue overflow" toast)
+- Events beyond the queue limit are **dropped** (and surfaced as a "Cue queue overflow" toast). The first drop shows a toast immediately and opens a 5-second window for that subscription and drop outcome. Further drops in that window produce one summary when it closes. The summary shows a count when it represents multiple drops; a single further drop gets an ordinary single-drop toast. The next drop after the window closes starts another window and shows a toast immediately, so that toast and the previous summary can appear close together
 - Set to `0` to disable queuing - events that can't run immediately are discarded
 - The current queue depth is visible in the Cue Modal's sessions table
 
@@ -495,10 +546,16 @@ settings:
   timeout_on_fail: continue # Let downstream subscriptions proceed anyway
 ```
 
+**Range:** 1-480 minutes. **Default:** 30. A save with more than 480 is refused, and a value above 120 shows a warning.
+
 **`timeout_on_fail` options:**
 
 - `break` (default) - Timed-out runs are marked as failed. Downstream `agent.completed` subscriptions see the failure.
 - `continue` - Timed-out runs are stopped, but downstream subscriptions still fire with whatever data is available. Useful for fan-in patterns where you'd rather proceed with partial results than block the entire pipeline.
+
+### Runaway limits
+
+Cue also limits failures in a row, runs per chain, chain depth, runs per hour, runs across all agents, and daily spend. See [What Cue enforces at run time](./maestro-cue-safety#what-cue-enforces-at-run-time).
 
 ## Sleep/Wake Reconciliation
 

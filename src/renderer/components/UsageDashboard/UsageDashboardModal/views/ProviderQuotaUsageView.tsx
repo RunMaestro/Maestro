@@ -1,14 +1,13 @@
 import { useMemo, type ComponentType } from 'react';
 import type { Theme } from '../../../../types';
-import { ChartErrorBoundary } from '../../ChartErrorBoundary';
 import { ClaudePlanUsage } from '../../ClaudePlanUsage';
 import { CodexPlanUsage } from '../../CodexPlanUsage';
+import type { PlanUsagePanelProps } from '../../quota/PlanUsagePanel';
 import { DashboardSection } from '../components';
 import type { SectionId } from '../sections';
-import type { SectionNavigationProps } from './types';
 import { DashboardTabPanel } from './DashboardTabPanel';
 
-interface ProviderQuotaUsageViewProps extends SectionNavigationProps {
+interface ProviderQuotaUsageViewProps {
 	provider: 'anthropic' | 'codex';
 	theme: Theme;
 	/**
@@ -18,14 +17,11 @@ interface ProviderQuotaUsageViewProps extends SectionNavigationProps {
 	onShowAccountAgents?: (toolType: string, accountKey: string) => void;
 }
 
-interface ProviderUsageComponentProps {
-	theme: Theme;
-	showAllAccounts?: boolean;
-	autoRefresh?: boolean;
-	refreshHotkey?: boolean;
-	onShowAccountAgents?: (accountKey: string) => void;
-}
-
+/**
+ * Only providers with a native plan-quota contract get a view. Grok (and every
+ * other provider) is deliberately absent: its quota is unavailable, which is
+ * shown by having no tab rather than a panel reading zero or unlimited.
+ */
 const PROVIDER_CONFIG: Record<
 	ProviderQuotaUsageViewProps['provider'],
 	{
@@ -34,7 +30,7 @@ const PROVIDER_CONFIG: Record<
 		chartName: string;
 		/** Agent `toolType` these quota rows describe, for the account filter. */
 		toolType: string;
-		Component: ComponentType<ProviderUsageComponentProps>;
+		Component: ComponentType<PlanUsagePanelProps>;
 	}
 > = {
 	anthropic: {
@@ -56,9 +52,6 @@ const PROVIDER_CONFIG: Record<
 export function ProviderQuotaUsageView({
 	provider,
 	theme,
-	focusedSection,
-	setSectionRef,
-	handleSectionKeyDown,
 	onShowAccountAgents,
 }: ProviderQuotaUsageViewProps) {
 	const { viewMode, sectionId, chartName, toolType, Component } = PROVIDER_CONFIG[provider];
@@ -72,28 +65,14 @@ export function ProviderQuotaUsageView({
 
 	return (
 		<DashboardTabPanel viewMode={viewMode}>
-			<DashboardSection
-				sectionId={sectionId}
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
-			>
-				<ChartErrorBoundary theme={theme} chartName={chartName}>
-					{/*
-					 * `refreshHotkey` claims Cmd/Ctrl+R for this panel's Refresh. It is
-					 * opt-in rather than automatic because only the panel the user is
-					 * LOOKING at may answer the chord, and this view renders exactly one
-					 * provider at a time - which is what makes the claim unambiguous here.
-					 */}
-					<Component
-						theme={theme}
-						showAllAccounts
-						autoRefresh={false}
-						refreshHotkey
-						onShowAccountAgents={showAccountAgents}
-					/>
-				</ChartErrorBoundary>
+			<DashboardSection sectionId={sectionId} chartName={chartName}>
+				{/*
+				 * `refreshHotkey` claims Cmd/Ctrl+R for this panel's Refresh. It is
+				 * opt-in rather than automatic because only the panel the user is
+				 * LOOKING at may answer the chord, and this view renders exactly one
+				 * provider at a time - which is what makes the claim unambiguous here.
+				 */}
+				<Component theme={theme} refreshHotkey onShowAccountAgents={showAccountAgents} />
 			</DashboardSection>
 		</DashboardTabPanel>
 	);

@@ -1,3 +1,4 @@
+import type { StreamCallTimer, TokenSpeedSample } from '../../shared/tokenSpeed';
 import type { ChildProcess } from 'child_process';
 import type { IPty } from 'node-pty';
 import type { OpencodeClient } from '@opencode-ai/sdk';
@@ -5,9 +6,61 @@ import type { AgentOutputParser, ParsedEvent } from '../parsers';
 import type { AgentError, CallUsage } from '../../shared/types';
 import type { UsageAccumulator } from '../../shared/maestro-lib/streaming/usage-accumulator';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
-import type { CodexTransport } from '../../shared/codexTransport';
 import type { CodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
+import type { CodexTransport } from '../../shared/codexTransport';
+import type { ModelRefusal } from '../../shared/modelRefusal';
+import type { RemoteSteeringChannel } from './steering-client';
 import type { CodexAppServerProcessHandle } from '../codex-app-server/protocol';
+import type { HarnessControlHandle } from '../../shared/harness-control/types';
+import type { NativeSessionBinding } from '../../shared/maestro-lib/agents/providerSwap';
+import type { LaunchPermissionMode } from '../../shared/maestro-lib/launch/env';
+import type { LaunchPermissionDecision } from '../../shared/maestro-lib/launch/launch-plan';
+import type { PromptDelivery } from '../../shared/maestro-lib/launch/prompt-delivery';
+import type { BaseProcessConfig } from '../../shared/processConfigTypes';
+import type { RingStringBuffer } from './utils/bufferUtils';
+
+export { grokLaunchArgsProblem } from '../../shared/maestro-lib/launch/agent-args';
+
+/**
+ * The three-way permission mode a spawn asks for, as the renderer sends it
+ * (`SpawnProcessConfig.permissionMode`) and the argument builder reads it.
+ */
+export type SpawnPermissionMode = LaunchPermissionMode;
+
+/**
+ * The mode a spawn request asks for, by the argument builder's own rules
+ * (`buildAgentArgs`): an explicit `permissionMode` wins; without one the
+ * legacy booleans are honored, full access first; a request that says
+ * nothing runs the provider's own prompting, which is `standard`.
+ */
+export function requestedPermissionMode(config: {
+	permissionMode?: SpawnPermissionMode;
+	readOnlyMode?: boolean;
+	yoloMode?: boolean;
+}): SpawnPermissionMode {
+	if (config.permissionMode) return config.permissionMode;
+	if (config.yoloMode === true) return 'full';
+	if (config.readOnlyMode === true) return 'readonly';
+	return 'standard';
+}
+
+/**
+ * Whether a desktop spawn runs on the Grok ACP stdio route: any spawn carrying
+ * a forwarded native command, or a Grok turn whose launch plan asked for the
+ * provider's own prompting. Read off
+ * the final config the sink receives, so the permission decision is the
+ * plan's (`config.permission`, stamped by the spawn handler after custom
+ * arguments were joined), never a flag the renderer sent. The one rule for
+ * which Grok turns take ACP; `wantsGrokAcp` in the spawner names the same.
+ */
+export function runsOnGrokAcpRoute(
+	config: Pick<ProcessConfig, 'toolType' | 'grokNativeCommand' | 'permission'>
+): boolean {
+	return (
+		config.grokNativeCommand !== undefined ||
+		(config.toolType === 'grok' && config.permission?.requested === 'standard')
+	);
+}
 
 /**
  * Kill/interrupt handle for server-backed processes, whose stop starts with a
@@ -27,33 +80,53 @@ export interface SdkProcessController {
 	kill: (options?: { sync?: boolean; shutdown?: boolean }) => void;
 }
 
+/** Observed launch ownership before a provider has allocated its native ID. */
+export type NativeSessionLaunchScope =
+	| Extract<NativeSessionBinding, { state: 'unknown' }>
+	| Omit<Extract<NativeSessionBinding, { state: 'bound' }>, 'nativeSessionId'>;
+
+/** Kept through stream drainage, including after kill removes the live process. */
+export interface NativeSessionLaunch {
+	readonly scope: NativeSessionLaunchScope;
+	readonly processGeneration: number;
+	readonly tabId?: string;
+	readonly requestedNativeSessionId?: string;
+	/**
+	 * Echo of the caller's per-spawn correlation token, when valid. Identifies
+	 * the renderer attempt before a native ID arrives; not native ownership.
+	 * Absent on legacy/headless callers, never synthesized.
+	 * Valid tokens contain 1-128 ASCII letters, digits, underscores or hyphens.
+	 */
+	readonly nativeSessionRequestId?: string;
+}
+
 /**
- * Configuration for spawning a new process
+ * Configuration for spawning a new process in ProcessManager.
+ * Extends the shared {@link BaseProcessConfig} with main-process internal fields.
  */
-export interface ProcessConfig {
-	sessionId: string;
-	toolType: string;
-	cwd: string;
-	command: string;
-	args: string[];
+export interface ProcessConfig extends BaseProcessConfig {
 	/** Attach to an existing terminal handle instead of replacing it. */
 	reuseTerminal?: boolean;
 	requiresPty?: boolean;
-	prompt?: string;
-	shell?: string;
+	/**
+	 * Private, host-planned prompt file, retained through request copies. Local
+	 * files belong to startTurn; remote files belong to the SSH script owner.
+	 * Never log, persist or expose this artifact in Process Details, renderer
+	 * responses or spawn capture events.
+	 */
+	promptArtifact?: Extract<PromptDelivery, { via: 'file' }>['artifact'];
 	shellArgs?: string;
+	oneShotCommand?: string;
 	shellEnvVars?: Record<string, string>;
-	images?: string[];
 	imageArgs?: (imagePath: string) => string[];
 	imagePromptBuilder?: (imagePaths: string[]) => string;
 	promptArgs?: (prompt: string) => string[];
+	promptFileArgs?: (promptFilePath: string) => string[];
 	contextWindow?: number;
 	customEnvVars?: Record<string, string>;
 	noPromptSeparator?: boolean;
 	sshRemoteId?: string;
 	sshRemoteHost?: string;
-	querySource?: 'user' | 'auto';
-	tabId?: string;
 	projectPath?: string;
 	/**
 	 * Identity key for the omp model->context-window catalog (see
@@ -64,10 +137,6 @@ export interface ProcessConfig {
 	ompModelCatalogKey?: string;
 	/** If true, always spawn in a shell (for PATH resolution on Windows) */
 	runInShell?: boolean;
-	/** If true, send the prompt via stdin as JSON instead of command line */
-	sendPromptViaStdin?: boolean;
-	/** If true, send the prompt via stdin as raw text instead of command line */
-	sendPromptViaStdinRaw?: boolean;
 	/** If true, the prompt is already embedded in `args` by the caller. The spawner
 	 *  must not append it again. Used by SSH tab naming for non-stream-json agents:
 	 *  the prompt has to live inside the `bash -c '<cmd>'` wrapper, otherwise it
@@ -75,6 +144,9 @@ export interface ProcessConfig {
 	promptAlreadyInArgs?: boolean;
 	/** Script to send via stdin for SSH execution (bypasses shell escaping) */
 	sshStdinScript?: string;
+	/** The remote's "Keep turns running when the connection drops" switch
+	 *  (`SshRemoteConfig.keepTurnsOnDisconnect`). See ssh-durable-turn.ts. */
+	sshKeepTurnsOnDisconnect?: boolean;
 	/** Human-readable remote command line (the actual agent invocation running on the
 	 *  remote host). Surfaced in Process Details above the local SSH command. */
 	sshRemoteCommand?: string;
@@ -88,25 +160,37 @@ export interface ProcessConfig {
 	 *  script's `#!/usr/bin/env node` shebang. Local spawn only - SSH builds
 	 *  its remote PATH separately. */
 	extraPathDirs?: string[];
-	/** Agent-reported session id when this spawn is resuming a prior session
-	 *  (e.g. Copilot's `--resume=<id>`, Claude's `--resume <id>`). The spawner
-	 *  uses it to seed `ManagedProcess.agentSessionId` so post-exit work that
-	 *  needs to inspect on-disk session state (Copilot's events.jsonl) can run
-	 *  even when the resumed stream never re-announces the sessionId - Copilot
-	 *  in particular emits `session.resume` (no sessionId) on resume rather
-	 *  than `session.start`, so without this seed the disk reconciliation
-	 *  never runs and the renderer falls back to streamed commentary instead
-	 *  of the authoritative final answer / context window snapshot. */
-	agentSessionId?: string;
-	/** Resolved Codex transport for this turn (`resolveCodexTransport`). Set by
-	 *  the desktop spawn handler from the persisted agent record; anything other
-	 *  than `'app-server'` (including absent) means `codex exec`. A preference:
-	 *  the spawner still runs exec for turns app-server cannot carry. */
-	codexTransport?: CodexTransport;
+	/** Caller correlation only; see NativeSessionLaunch.nativeSessionRequestId. */
+	nativeSessionRequestId?: NativeSessionLaunch['nativeSessionRequestId'];
+	/** Host-observed scope, never accepted from an IPC payload. */
+	nativeSessionScope?: NativeSessionLaunchScope;
+	/** Retained owner/tab binding that a Grok resume must match. */
+	nativeSessionBinding?: NativeSessionBinding;
+	/** The launch plan's permission decision for this spawn: the mode the turn
+	 *  asked for. Stamped by the spawn handler off `plan.permission` after
+	 *  custom arguments were joined (nothing the renderer sends names it), and
+	 *  read by `runsOnGrokAcpRoute` to send a standard-mode Grok turn to ACP.
+	 *  A terminal plans nothing and carries none. */
+	permission?: LaunchPermissionDecision;
+	/** Independently built ACP launch args for opt-in native protocol mode. */
+	nativeAcpArgs?: string[];
+	nativeRpcProtocol?: 'pi-rpc' | 'omp-rpc';
+	nativeRpcArgs?: string[];
+	/** Keep a warm persistent `omp --mode rpc-ui` process per tab across turns (OMP Workbench plugin). */
+	ompWorkbenchWarmRpc?: boolean;
+	effort?: string;
 	/** An app-server turn on an SSH remote: the launch the spawn handler built
 	 *  beside the exec wrapper, set only when the turn wants app-server. The
 	 *  app-server spawner runs it; exec ignores it. */
 	codexAppServerSsh?: CodexAppServerSshLaunch;
+	/** Steering channel of a Claude TUI turn on an SSH remote; see RemoteSteeringChannel. */
+	remoteSteering?: RemoteSteeringChannel;
+	/**
+	 * Why a steer cannot reach this turn, when the spawn knows (no transport that takes one
+	 * here). `steer()` refuses with it instead of the bare "no channel" answer. Only read when
+	 * the turn opened no channel.
+	 */
+	steeringUnavailable?: string;
 }
 
 /**
@@ -132,6 +216,13 @@ export interface ManagedProcess {
 	 *  Currently only populated for agents whose post-exit lifecycle we
 	 *  need to inspect on disk (Copilot CLI events.jsonl). */
 	agentSessionId?: string;
+	/**
+	 * The resumed claude session this turn's session is a copy of (maestro-p's
+	 * `copied_from_session_id`: claude carried the conversation to the signed-in
+	 * account under a new id). Forwarded with `process:session-id` so the tab
+	 * adopts the copy instead of keeping the resumed id.
+	 */
+	sessionCopiedFrom?: string;
 	resultEmitted?: boolean;
 	errorEmitted?: boolean;
 	/** Set by `ProcessManager.interrupt()` before it sends SIGINT (or writes
@@ -145,8 +236,12 @@ export interface ManagedProcess {
 	provisionalError?: AgentError;
 	startTime: number;
 	outputParser?: AgentOutputParser;
+	/** Times this process's model calls off its stream for token speed. Created
+	 *  on the first timing mark; absent for agents not measured from the stream. */
+	callTimer?: StreamCallTimer;
 	stderrBuffer?: string;
 	stdoutBuffer?: string;
+	stdoutRingBuffer?: RingStringBuffer;
 	streamedText?: string;
 	contextWindow?: number;
 	ompModelCatalogKey?: string;
@@ -185,6 +280,43 @@ export interface ManagedProcess {
 	 *  can signal the agent on its host rather than only the local ssh client.
 	 *  See utils/ssh-remote-signal.ts. Set only for stdin-script SSH spawns. */
 	sshRemotePidFile?: string;
+	/** Private remote prompt cleanup metadata, bound to sshRemotePidFile ownership.
+	 *  Never expose in Process Details, capture events or persisted diagnostics. */
+	sshRemotePromptArtifactPath?: string;
+	/**
+	 * Set on a durable SSH turn ("Keep turns running when the connection
+	 * drops"). Called when the app quits instead of the remote Stop: the turn
+	 * is recorded for the next launch and its remote agent keeps running.
+	 */
+	detachDurableTurn?: () => void;
+	/**
+	 * Set on a durable SSH turn. A kill registers its reap (agent and turn dir,
+	 * retried until the host answers) BEFORE the entry is released, so the
+	 * next launch on the tab carries it even while the old ssh still closes.
+	 */
+	reapDurableTurn?: () => void;
+	/**
+	 * A durable SSH turn owns this entry. Its agent lives on the remote, so a
+	 * local pid that is gone (between reattaches, or a turn restored at launch
+	 * that has no ssh yet) never makes the entry stale: only its settle frees
+	 * the session.
+	 */
+	durableSshTurn?: boolean;
+	/** A durable SSH turn's remote dir: a Stop finds the agent through the record in it. */
+	durableTurnDir?: string;
+	/**
+	 * Set on a durable SSH turn restored at launch until it reattaches (it has
+	 * no ssh process yet). Stop and close end it here: `interrupt` and `kill`
+	 * forget its record and reap its remote agent (a Stop also settles the
+	 * turn); `shutdown` (the app quitting) keeps the record and the remote turn
+	 * for the next launch.
+	 */
+	stopPendingDurableTurn?: (how: 'interrupt' | 'kill' | 'shutdown') => void;
+	/**
+	 * Steering channel of a Claude TUI turn on an SSH remote, copied from the spawn
+	 * config. `steer()` delivers through it instead of the local socket.
+	 */
+	remoteSteering?: RemoteSteeringChannel;
 	dataBuffer?: string;
 	dataBufferTimeout?: NodeJS.Timeout;
 	/** Env vars Maestro explicitly set on this process (global, then the session's own set or else the agent-level set),
@@ -202,11 +334,16 @@ export interface ManagedProcess {
 	opencodeClient?: OpencodeClient;
 	/** Codex app-server turn state (thread id, turn id, request channel) for steering. */
 	codexAppServer?: CodexAppServerProcessHandle;
+	/** Optional native control mode. Absent means the current transport owns control. */
+	harnessControl?: HarnessControlHandle;
+	/** Native SDK completion is authoritative; no CLI on-disk shutdown marker is expected. */
+	skipCopilotShutdownWait?: boolean;
 	/** Monotonic spawn number for this session id, claimed at registration.
 	 *  Lets a late event from a killed process recognize that a newer spawn owns
 	 *  the session even after that newer spawn has removed its own map entry.
 	 *  See `process-manager/generation.ts`. */
 	spawnGeneration?: number;
+	nativeSessionLaunch?: NativeSessionLaunch;
 }
 
 export interface UsageTotals {
@@ -236,6 +373,10 @@ export interface CommandResult {
 export interface TurnSettlement {
 	outcome: TurnOutcome;
 	answerCaptured: boolean;
+	/** Bounded, redacted final assistant text for consumers racing renderer persistence. */
+	answerTail?: string;
+	/** Native-only non-enumerable final output; never serialized to renderer or ledger. */
+	readonly nativeAnswer?: string;
 }
 
 /**
@@ -249,19 +390,37 @@ export interface ProcessManagerEvents {
 	 *  cannot distinguish a clean exit from a kill. */
 	exit: (sessionId: string, code: number, signal?: number, settlement?: TurnSettlement) => void;
 	spawn: (config: ProcessConfig) => void;
+	'codex-transport': (sessionId: string, transport: CodexTransport) => void;
 	'command-exit': (sessionId: string, code: number) => void;
+	/** Bytes written to a terminal tab's PTY (keystrokes, `send-terminal`, voice). */
+	'terminal-input': (sessionId: string, data: string) => void;
 	usage: (sessionId: string, stats: UsageStats) => void;
 	/** One API call's new spend, mid-turn (see `CallUsage`). claude-code only. */
 	'call-usage': (sessionId: string, usage: CallUsage) => void;
+	/** One model API call timed off the live stream (see `StreamCallTimer`). */
+	'token-speed': (sessionId: string, agentType: string, sample: TokenSpeedSample) => void;
 	'session-id': (sessionId: string, agentSessionId: string) => void;
 	'agent-error': (sessionId: string, error: AgentError) => void;
-	'thinking-chunk': (sessionId: string, text: string) => void;
+	/**
+	 * `answer`: the chunk is also answer text (Claude streams its reply as thinking).
+	 * `retryNotice`: the provider CLI says it is reconnecting; not model output.
+	 */
+	'thinking-chunk': (
+		sessionId: string,
+		text: string,
+		answer?: boolean,
+		retryNotice?: boolean
+	) => void;
 	/** One parsed output line, as the parser built it and before anything
 	 *  interprets it. Fires once per line, and only while something is
 	 *  subscribed (see `utils/parsedEvent.ts`). */
 	'parsed-event': (sessionId: string, event: ParsedEvent) => void;
 	'tool-execution': (sessionId: string, tool: ToolExecution) => void;
 	'slash-commands': (sessionId: string, commands: unknown[]) => void;
+	/** The model the provider reported the turn runs on (`ParsedEvent.servedModel`). */
+	'served-model': (sessionId: string, model: string) => void;
+	/** The turn ended with the model refusing it. Ahead of the turn's `agent-error` and `exit`. */
+	'model-refusal': (sessionId: string, refusal: ModelRefusal) => void;
 	'query-complete': (sessionId: string, data: QueryCompleteData) => void;
 }
 
@@ -273,9 +432,12 @@ export interface ToolExecution {
 	 *  merge `running` and `completed`/`failed` events into a single
 	 *  log entry keyed by this id instead of appending two bubbles. */
 	toolCallId?: string;
-	/** When this tool ran inside a subagent, the `toolCallId` of the parent tool
-	 *  call that spawned it (claude-code's Task tool). Renderers nest the badge
-	 *  under that parent entry; absent for main-transcript tool calls. */
+	/** When this tool ran inside a subagent, the `toolCallId` of the entry to nest
+	 *  under: the parent tool call that spawned it (claude-code's Task tool), or
+	 *  for a child reported by session lineage alone (Grok ACP) the display entry
+	 *  `subagentToolCallId(childSessionId)`, never a provider tool-call id.
+	 *  Renderers nest the badge under that parent entry; absent for
+	 *  main-transcript tool calls. */
 	parentToolUseId?: string;
 }
 

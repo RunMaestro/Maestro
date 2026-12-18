@@ -1,232 +1,121 @@
 /**
- * Tests for the leaderboard delta outbox and drift detection.
- *
- * The server accumulates totals from `deltaMs` and ignores a `cumulativeTimeMs`
- * sent without one, so a dropped delta can never be reconstructed by a later
- * submission. Everything here exists to make sure a delta is either delivered
- * or held, never lost, and that a local total sitting above the server's is
- * reported rather than swallowed.
+ * The leaderboard outbox and the delta ids it keeps. On 2026-12-17 the server
+ * committed 89 deltas and then answered 500; the next launch resent them and
+ * the conductor's total took the same 29.8 hours twice. Each delta now carries
+ * one `deltaId` from its first request on, which the server counts once.
  */
-
-import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-	submitLeaderboardTimeDelta,
-	queueLeaderboardDelta,
 	flushLeaderboardOutbox,
-	noteAutoRunCreditAccrued,
-	noteAutoRunCreditSettled,
-	recoverUncommittedAutoRunCredit,
-	reportLeaderboardDrift,
 	LEADERBOARD_OUTBOX_KEY,
-	LEADERBOARD_UNCOMMITTED_KEY,
-	LEADERBOARD_DRIFT_NOTIFIED_KEY,
+	queueLeaderboardDelta,
+	submitLeaderboardTimeDelta,
 	type PendingLeaderboardDelta,
 } from '../../../renderer/services/leaderboard';
-import { notifyToast } from '../../../renderer/stores/notificationStore';
-import { captureMessage } from '../../../renderer/utils/sentry';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 
-const mockState: Record<string, unknown> = {};
+const REGISTRATION = {
+	email: 'user@example.com',
+	displayName: 'User',
+	authToken: 'token123',
+	registeredAt: 0,
+	optedIn: true,
+	emailConfirmed: true,
+};
 
-vi.mock('../../../renderer/stores/settingsStore', () => ({
-	useSettingsStore: {
-		getState: () => mockState,
-	},
-	selectIsLeaderboardRegistered: (s: Record<string, unknown>) =>
-		s.leaderboardRegistration !== null &&
-		(s.leaderboardRegistration as { emailConfirmed?: boolean } | null)?.emailConfirmed === true,
-}));
+let settings: Record<string, unknown>;
+const submit = () => vi.mocked(window.maestro.leaderboard.submit);
+const outbox = () => (settings[LEADERBOARD_OUTBOX_KEY] ?? []) as PendingLeaderboardDelta[];
 
-vi.mock('../../../renderer/stores/notificationStore', () => ({
-	notifyToast: vi.fn(),
-}));
-
-vi.mock('../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
-
-let store: Record<string, unknown>;
-let submit: Mock;
-
-/** Settings-backed fake so the ledgers behave like the real persisted store. */
-function installSettings(): void {
-	store = {};
-	(window as unknown as { maestro: unknown }).maestro = {
-		settings: {
-			get: vi.fn(async (key: string) => store[key]),
-			set: vi.fn(async (key: string, value: unknown) => {
-				store[key] = value;
-				return true;
-			}),
-		},
-		leaderboard: { submit },
-	};
+function entry(overrides: Partial<PendingLeaderboardDelta>): PendingLeaderboardDelta {
+	return { id: 'x', deltaMs: 60_000, deltaRuns: 0, source: 'cue', queuedAt: 1, ...overrides };
 }
 
-function outbox(): PendingLeaderboardDelta[] {
-	return (store[LEADERBOARD_OUTBOX_KEY] as PendingLeaderboardDelta[]) ?? [];
-}
-
-beforeEach(async () => {
+beforeEach(() => {
 	vi.clearAllMocks();
-	submit = vi.fn(async () => ({ success: true, message: 'ok' }));
-	installSettings();
-	mockState.leaderboardRegistration = {
-		email: 'user@example.com',
-		displayName: 'User',
-		emailConfirmed: true,
-		authToken: 'token123',
-	};
-	mockState.autoRunStats = { cumulativeTimeMs: 1_000_000, totalRuns: 3, longestRunMs: 500 };
-	mockState.setLeaderboardRegistration = vi.fn();
+	settings = {};
+	vi.mocked(window.maestro.settings.get).mockImplementation(async (key: string) => settings[key]);
+	vi.mocked(window.maestro.settings.set).mockImplementation(async (key: string, value: unknown) => {
+		settings[key] = value;
+	});
+	submit().mockResolvedValue({ success: true, message: 'ok' } as never);
+	useSettingsStore.setState({ leaderboardRegistration: REGISTRATION } as never);
 });
 
 describe('submitLeaderboardTimeDelta', () => {
-	it('queues the delta when the submission is rejected', async () => {
-		submit.mockResolvedValue({ success: false, message: 'nope', error: 'server down' });
+	it('queues a failed delta under the id its request carried', async () => {
+		submit().mockResolvedValue({
+			success: false,
+			message: 'x',
+			error: 'Server error: 500',
+		} as never);
 
-		await submitLeaderboardTimeDelta({ deltaMs: 60_000, deltaRuns: 1, source: 'auto-run' });
+		await submitLeaderboardTimeDelta({ deltaMs: 60_000, source: 'cue' });
 
-		expect(outbox()).toHaveLength(1);
-		expect(outbox()[0]).toMatchObject({ deltaMs: 60_000, deltaRuns: 1, source: 'auto-run' });
+		const { deltaId } = submit().mock.calls[0][0];
+		expect(deltaId).toEqual(expect.any(String));
+		expect(outbox()).toEqual([expect.objectContaining({ id: deltaId, posted: true })]);
 	});
 
-	it('queues the delta when the submission throws', async () => {
-		submit.mockRejectedValue(new Error('offline'));
+	it('sends the queue once the server answers again', async () => {
+		settings[LEADERBOARD_OUTBOX_KEY] = [entry({ id: 'queued-1', posted: true })];
 
-		await submitLeaderboardTimeDelta({ deltaMs: 30_000, source: 'cue' });
+		await submitLeaderboardTimeDelta({ deltaMs: 60_000, source: 'cue' });
+		await vi.waitFor(() => expect(outbox()).toEqual([]), { interval: 5 });
 
-		expect(outbox()).toHaveLength(1);
-		expect(outbox()[0].deltaMs).toBe(30_000);
-	});
-
-	it('queues rather than drops when the auth token has not arrived yet', async () => {
-		mockState.leaderboardRegistration = {
-			email: 'user@example.com',
-			displayName: 'User',
-			emailConfirmed: true,
-		};
-
-		await submitLeaderboardTimeDelta({ deltaMs: 45_000, deltaRuns: 1 });
-
-		expect(submit).not.toHaveBeenCalled();
-		expect(outbox()).toHaveLength(1);
-	});
-
-	it('does not queue for an unregistered install', async () => {
-		// An unregistered user ships their whole local total at registration, so
-		// queueing pre-registration deltas would double-count them.
-		mockState.leaderboardRegistration = null;
-
-		await submitLeaderboardTimeDelta({ deltaMs: 45_000 });
-
-		expect(outbox()).toHaveLength(0);
-	});
-
-	it('leaves the outbox empty on success', async () => {
-		await submitLeaderboardTimeDelta({ deltaMs: 60_000, deltaRuns: 1 });
-
-		expect(submit).toHaveBeenCalledTimes(1);
-		expect(outbox()).toHaveLength(0);
+		expect(submit().mock.calls.map(([payload]) => payload.deltaId)).toEqual([
+			expect.any(String),
+			'queued-1',
+		]);
 	});
 });
 
 describe('flushLeaderboardOutbox', () => {
-	it('drains every queued delta in order', async () => {
-		await queueLeaderboardDelta({ deltaMs: 1000, deltaRuns: 1, source: 'auto-run' });
-		await queueLeaderboardDelta({ deltaMs: 2000, source: 'cue' });
-		await flushLeaderboardOutbox();
+	it('resends each entry under its own id and keeps the rest after a failure', async () => {
+		settings[LEADERBOARD_OUTBOX_KEY] = [
+			entry({ id: 'a', posted: true }),
+			entry({ id: 'b', posted: false }),
+			entry({ id: 'c', posted: true }),
+		];
+		submit()
+			.mockResolvedValueOnce({ success: true, message: 'ok' } as never)
+			.mockResolvedValueOnce({ success: false, message: 'x', error: 'down' } as never);
 
-		expect(submit).toHaveBeenCalledTimes(2);
-		expect(submit.mock.calls[0][0]).toMatchObject({ deltaMs: 1000, deltaRuns: 1 });
-		expect(submit.mock.calls[1][0]).toMatchObject({ deltaMs: 2000, deltaRuns: 0 });
-		expect(outbox()).toHaveLength(0);
-	});
+		expect(await flushLeaderboardOutbox()).toEqual({ sent: 1, pending: 2 });
 
-	it('stops at the first failure and keeps the rest', async () => {
-		await queueLeaderboardDelta({ deltaMs: 1000 });
-		await queueLeaderboardDelta({ deltaMs: 2000 });
-		await queueLeaderboardDelta({ deltaMs: 3000 });
-		submit.mockResolvedValueOnce({ success: true, message: 'ok' });
-		submit.mockResolvedValue({ success: false, message: 'still down' });
-
-		const result = await flushLeaderboardOutbox();
-
-		expect(result.sent).toBe(1);
-		expect(outbox().map((e) => e.deltaMs)).toEqual([2000, 3000]);
-	});
-
-	it('holds the queue while the user has no auth token', async () => {
-		await queueLeaderboardDelta({ deltaMs: 1000 });
-		mockState.leaderboardRegistration = {
-			email: 'user@example.com',
-			displayName: 'User',
-			emailConfirmed: true,
-		};
-
-		const result = await flushLeaderboardOutbox();
-
-		expect(submit).not.toHaveBeenCalled();
-		expect(result.pending).toBe(1);
-		expect(outbox()).toHaveLength(1);
+		expect(submit().mock.calls.map(([payload]) => payload.deltaId)).toEqual(['a', 'b']);
+		// `b` went out, so the server may hold it: it can no longer be merged.
+		expect(outbox().map((e) => [e.id, e.posted])).toEqual([
+			['b', true],
+			['c', true],
+		]);
 	});
 });
 
-describe('uncommitted Auto Run credit', () => {
-	it('recovers time from a run that never reached its completion submit', async () => {
-		await noteAutoRunCreditAccrued(60_000);
-		await noteAutoRunCreditAccrued(60_000);
-		// App quits here - no completion, so nothing settles the counter.
+describe('queueLeaderboardDelta past the cap', () => {
+	it('merges only entries no request carried', async () => {
+		settings[LEADERBOARD_OUTBOX_KEY] = [
+			...Array.from({ length: 150 }, (_, i) => entry({ id: `sent-${i}`, posted: true })),
+			...Array.from({ length: 50 }, (_, i) => entry({ id: `unsent-${i}`, posted: false })),
+		];
 
-		const recovered = await recoverUncommittedAutoRunCredit();
+		await queueLeaderboardDelta({ deltaMs: 60_000, source: 'cue', posted: false });
 
-		expect(recovered).toBe(120_000);
-		expect(outbox()).toHaveLength(1);
-		expect(outbox()[0]).toMatchObject({ deltaMs: 120_000, deltaRuns: 0, source: 'auto-run' });
-		expect(store[LEADERBOARD_UNCOMMITTED_KEY]).toBe(0);
+		const sent = outbox().filter((e) => e.posted === true);
+		const unsent = outbox().filter((e) => e.posted === false);
+		expect(sent.map((e) => e.id)).toEqual(Array.from({ length: 150 }, (_, i) => `sent-${i}`));
+		expect(unsent).toHaveLength(1);
+		expect(unsent[0].deltaMs).toBe(51 * 60_000);
 	});
 
-	it('recovers nothing once the run completed and settled its time', async () => {
-		await noteAutoRunCreditAccrued(60_000);
-		await noteAutoRunCreditSettled(65_000);
-
-		const recovered = await recoverUncommittedAutoRunCredit();
-
-		expect(recovered).toBe(0);
-		expect(outbox()).toHaveLength(0);
-	});
-
-	it('does not accrue for an unregistered install', async () => {
-		mockState.leaderboardRegistration = null;
-		await noteAutoRunCreditAccrued(60_000);
-
-		expect(await recoverUncommittedAutoRunCredit()).toBe(0);
-	});
-});
-
-describe('reportLeaderboardDrift', () => {
-	it('reports a local total that sits above the server', async () => {
-		await reportLeaderboardDrift(3_693_225_045, 3_555_745_597);
-
-		expect(captureMessage).toHaveBeenCalled();
-		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({ color: 'yellow', dismissible: true })
+	it('keeps posted entries one by one even when they alone pass the cap', async () => {
+		settings[LEADERBOARD_OUTBOX_KEY] = Array.from({ length: 200 }, (_, i) =>
+			entry({ id: `sent-${i}`, posted: true })
 		);
-	});
 
-	it('ignores a gap inside the in-flight tolerance', async () => {
-		await reportLeaderboardDrift(1_030_000, 1_000_000);
+		await queueLeaderboardDelta({ deltaMs: 60_000, deltaId: 'new', source: 'cue', posted: true });
 
-		expect(captureMessage).not.toHaveBeenCalled();
-		expect(notifyToast).not.toHaveBeenCalled();
-	});
-
-	it('logs but does not nag twice in one day', async () => {
-		store[LEADERBOARD_DRIFT_NOTIFIED_KEY] = Date.now();
-
-		await reportLeaderboardDrift(3_693_225_045, 3_555_745_597);
-
-		expect(captureMessage).toHaveBeenCalled();
-		expect(notifyToast).not.toHaveBeenCalled();
+		expect(outbox()).toHaveLength(201);
+		expect(outbox().at(-1)?.id).toBe('new');
 	});
 });

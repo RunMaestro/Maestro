@@ -47,7 +47,7 @@ export const DEFAULT_INTERFACE_FONT = `Inter, ${SANS_FALLBACK_STACK}`;
  */
 export const DEFAULT_CODE_FONT = 'JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace';
 
-export type TypographyPresetId = 'default' | 'hacker';
+export type TypographyPresetId = 'default' | 'hacker' | 'maesbro';
 
 /**
  * The six font settings a preset writes. Keys match the settings-store fields
@@ -92,6 +92,25 @@ export interface TypographyPreset {
 	fonts: TypographyPresetFonts;
 	sizes: TypographyPresetSizes;
 }
+
+/**
+ * The Maesbro preset's interface face. Avenir Next is a macOS system font, so
+ * the platform UI stack follows it and other systems get their native sans.
+ */
+export const MAESBRO_INTERFACE_FONT = `"Avenir Next", Avenir, ${SANS_FALLBACK_STACK}`;
+
+/**
+ * The Maesbro preset's reading face for documents. Charter ships with macOS;
+ * Georgia covers Windows and the generic anchors everything else.
+ */
+export const MAESBRO_READING_FONT = 'Charter, "Bitstream Charter", Georgia, serif';
+
+/**
+ * The Maesbro preset's code face. SF Mono resolves through `ui-monospace` on
+ * macOS; JetBrains Mono is bundled, so other platforms still get a real face.
+ */
+export const MAESBRO_CODE_FONT =
+	'ui-monospace, "SF Mono", SFMono-Regular, Menlo, "JetBrains Mono", monospace';
 
 export const TYPOGRAPHY_PRESETS: Record<TypographyPresetId, TypographyPreset> = {
 	default: {
@@ -167,9 +186,50 @@ export const TYPOGRAPHY_PRESETS: Record<TypographyPresetId, TypographyPreset> = 
 			fileEditorFontSize: 0,
 		},
 	},
+	maesbro: {
+		id: 'maesbro',
+		label: 'Maesbro',
+		tagline: 'Avenir to work, Charter to read, SF Mono to code.',
+		surfaces: [
+			{ label: 'Interface', kind: 'proportional' },
+			{ label: 'AI chat', kind: 'proportional' },
+			{ label: 'Terminal', kind: 'mono' },
+			{ label: 'File preview', kind: 'proportional' },
+			{ label: 'Document graph', kind: 'proportional' },
+			{ label: 'File editor', kind: 'mono' },
+		],
+		fonts: {
+			fontFamily: MAESBRO_INTERFACE_FONT,
+			// The chat inherits the interface face, as in Default.
+			chatFontFamily: '',
+			// Documents get a serif reading face rather than the interface sans.
+			filePreviewFontFamily: MAESBRO_READING_FONT,
+			documentGraphFontFamily: MAESBRO_READING_FONT,
+			terminalFontFamily: MAESBRO_CODE_FONT,
+			fileEditorFontFamily: MAESBRO_CODE_FONT,
+		},
+		sizes: {
+			// A compact interface with roomier reading surfaces: chat one step
+			// up, documents larger still. Code surfaces inherit the interface.
+			fontSize: 13,
+			chatFontSize: 14,
+			filePreviewFontSize: 16,
+			documentGraphFontSize: 0,
+			terminalFontSize: 0,
+			fileEditorFontSize: 0,
+		},
+	},
 };
 
-export const TYPOGRAPHY_PRESET_IDS: TypographyPresetId[] = ['default', 'hacker'];
+export const TYPOGRAPHY_PRESET_IDS: TypographyPresetId[] = ['default', 'hacker', 'maesbro'];
+
+/**
+ * The presets offered by the first-run typography choice. That modal is a
+ * deliberate two-way question (proportional or all-monospace) and its copy
+ * describes exactly these two, so additional presets appear only in Settings
+ * and the CLI.
+ */
+export const FIRST_RUN_TYPOGRAPHY_PRESET_IDS: TypographyPresetId[] = ['default', 'hacker'];
 
 /**
  * Which preset a set of font settings currently matches, or null when the user

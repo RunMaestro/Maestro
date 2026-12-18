@@ -17,7 +17,14 @@ import {
 	ensureSourceOutputVariable,
 } from '../../../../../renderer/components/CuePipelineEditor/utils/pipelineToYaml';
 import { subscriptionsToPipelines } from '../../../../../renderer/components/CuePipelineEditor/utils/yamlToPipeline';
-import type { CommandNodeData, CuePipeline } from '../../../../../shared/cue-pipeline-types';
+import type {
+	AgentNodeData,
+	CommandNodeData,
+	CuePipeline,
+	PipelineEdge,
+	PipelineNode,
+	TriggerNodeData,
+} from '../../../../../shared/cue-pipeline-types';
 import type { SessionInfo } from '../../../../../shared/types';
 
 function makePipeline(overrides: Partial<CuePipeline> = {}): CuePipeline {
@@ -31,6 +38,48 @@ function makePipeline(overrides: Partial<CuePipeline> = {}): CuePipeline {
 	};
 }
 
+function triggerNode(
+	id: string,
+	eventType: TriggerNodeData['eventType'],
+	config: Record<string, unknown> = {},
+	extra: Partial<Omit<TriggerNodeData, 'eventType' | 'config'>> = {},
+	position = { x: 0, y: 0 }
+): PipelineNode {
+	return {
+		id,
+		type: 'trigger',
+		position,
+		data: { eventType, label: 'Scheduled', config, ...extra },
+	};
+}
+
+function agentNode(
+	id: string,
+	sessionName: string,
+	extra: Partial<Omit<AgentNodeData, 'sessionName'>> = {},
+	position = { x: 300, y: 0 }
+): PipelineNode {
+	return {
+		id,
+		type: 'agent',
+		position,
+		data: { sessionId: 's1', sessionName, toolType: 'claude-code', ...extra },
+	};
+}
+
+function commandNode(id: string, data: CommandNodeData, position = { x: 300, y: 0 }): PipelineNode {
+	return { id, type: 'command', position, data };
+}
+
+function edge(
+	id: string,
+	source: string,
+	target: string,
+	extra: Partial<Omit<PipelineEdge, 'id' | 'source' | 'target'>> = {}
+): PipelineEdge {
+	return { id, source, target, mode: 'pass', ...extra };
+}
+
 describe('pipelineToYamlSubscriptions', () => {
 	it('returns empty array for pipeline with no nodes', () => {
 		const pipeline = makePipeline();
@@ -39,18 +88,7 @@ describe('pipelineToYamlSubscriptions', () => {
 
 	it('returns empty array for trigger with no outgoing edges', () => {
 		const pipeline = makePipeline({
-			nodes: [
-				{
-					id: 'trigger-1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Scheduled',
-						config: { interval_minutes: 5 },
-					},
-				},
-			],
+			nodes: [triggerNode('trigger-1', 'time.heartbeat', { interval_minutes: 5 })],
 		});
 		expect(pipelineToYamlSubscriptions(pipeline)).toEqual([]);
 	});
@@ -58,29 +96,10 @@ describe('pipelineToYamlSubscriptions', () => {
 	it('converts simple trigger -> agent chain', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 'trigger-1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Scheduled',
-						config: { interval_minutes: 10 },
-					},
-				},
-				{
-					id: 'agent-1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'Do the work',
-					},
-				},
+				triggerNode('trigger-1', 'time.heartbeat', { interval_minutes: 10 }),
+				agentNode('agent-1', 'worker', { inputPrompt: 'Do the work' }),
 			],
-			edges: [{ id: 'e1', source: 'trigger-1', target: 'agent-1', mode: 'pass' }],
+			edges: [edge('e1', 'trigger-1', 'agent-1')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -104,33 +123,10 @@ describe('pipelineToYamlSubscriptions', () => {
 						config: { watch: 'src/**/*.ts' },
 					},
 				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'builder',
-						toolType: 'claude-code',
-						inputPrompt: 'Build it',
-					},
-				},
-				{
-					id: 'a2',
-					type: 'agent',
-					position: { x: 600, y: 0 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'tester',
-						toolType: 'claude-code',
-						inputPrompt: 'Test it',
-					},
-				},
+				agentNode('a1', 'builder', { inputPrompt: 'Build it' }),
+				agentNode('a2', 'tester', { sessionId: 's2', inputPrompt: 'Test it' }, { x: 600, y: 0 }),
 			],
-			edges: [
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' },
-				{ id: 'e2', source: 'a1', target: 'a2', mode: 'pass' },
-			],
+			edges: [edge('e1', 't1', 'a1'), edge('e2', 'a1', 'a2')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -150,43 +146,11 @@ describe('pipelineToYamlSubscriptions', () => {
 	it('handles fan-out (trigger -> [agent1, agent2])', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Scheduled',
-						config: { interval_minutes: 30 },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: -100 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker-a',
-						toolType: 'claude-code',
-						inputPrompt: 'Task A',
-					},
-				},
-				{
-					id: 'a2',
-					type: 'agent',
-					position: { x: 300, y: 100 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'worker-b',
-						toolType: 'claude-code',
-						inputPrompt: 'Task B',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 30 }),
+				agentNode('a1', 'worker-a', { inputPrompt: 'Task A' }, { x: 300, y: -100 }),
+				agentNode('a2', 'worker-b', { sessionId: 's2', inputPrompt: 'Task B' }, { x: 300, y: 100 }),
 			],
-			edges: [
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' },
-				{ id: 'e2', source: 't1', target: 'a2', mode: 'pass' },
-			],
+			edges: [edge('e1', 't1', 'a1'), edge('e2', 't1', 'a2')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -198,55 +162,21 @@ describe('pipelineToYamlSubscriptions', () => {
 	it('handles fan-in ([agent1, agent2] -> agent3)', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Scheduled',
-						config: { interval_minutes: 5 },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: -100 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker-a',
-						toolType: 'claude-code',
-						inputPrompt: 'A',
-					},
-				},
-				{
-					id: 'a2',
-					type: 'agent',
-					position: { x: 300, y: 100 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'worker-b',
-						toolType: 'claude-code',
-						inputPrompt: 'B',
-					},
-				},
-				{
-					id: 'a3',
-					type: 'agent',
-					position: { x: 600, y: 0 },
-					data: {
-						sessionId: 's3',
-						sessionName: 'aggregator',
-						toolType: 'claude-code',
-						inputPrompt: 'Combine',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }),
+				agentNode('a1', 'worker-a', { inputPrompt: 'A' }, { x: 300, y: -100 }),
+				agentNode('a2', 'worker-b', { sessionId: 's2', inputPrompt: 'B' }, { x: 300, y: 100 }),
+				agentNode(
+					'a3',
+					'aggregator',
+					{ sessionId: 's3', inputPrompt: 'Combine' },
+					{ x: 600, y: 0 }
+				),
 			],
 			edges: [
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' },
-				{ id: 'e2', source: 't1', target: 'a2', mode: 'pass' },
-				{ id: 'e3', source: 'a1', target: 'a3', mode: 'pass' },
-				{ id: 'e4', source: 'a2', target: 'a3', mode: 'pass' },
+				edge('e1', 't1', 'a1'),
+				edge('e2', 't1', 'a2'),
+				edge('e3', 'a1', 'a3'),
+				edge('e4', 'a2', 'a3'),
 			],
 		});
 
@@ -263,29 +193,15 @@ describe('pipelineToYamlSubscriptions', () => {
 	it('maps github.pull_request trigger config', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'github.pull_request',
-						label: 'PR',
-						config: { repo: 'owner/repo', poll_minutes: 5 },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'reviewer',
-						toolType: 'claude-code',
-						inputPrompt: 'Review PR',
-					},
-				},
+				triggerNode(
+					't1',
+					'github.pull_request',
+					{ repo: 'owner/repo', poll_minutes: 5 },
+					{ label: 'PR' }
+				),
+				agentNode('a1', 'reviewer', { inputPrompt: 'Review PR' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -307,19 +223,9 @@ describe('pipelineToYamlSubscriptions', () => {
 						config: { watch: 'docs/**/*.md' },
 					},
 				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'tasker',
-						toolType: 'claude-code',
-						inputPrompt: 'Complete tasks',
-					},
-				},
+				agentNode('a1', 'tasker', { inputPrompt: 'Complete tasks' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -332,30 +238,10 @@ describe('pipelineToYamlSubscriptions - target_node_key emission', () => {
 	it('emits target_node_key on a single-target trigger sub when the agent has a nodeKey', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Heartbeat',
-						config: { interval_minutes: 5 },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'Do work',
-						nodeKey: 'agent-key-1',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Heartbeat' }),
+				agentNode('a1', 'worker', { inputPrompt: 'Do work', nodeKey: 'agent-key-1' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -366,29 +252,10 @@ describe('pipelineToYamlSubscriptions - target_node_key emission', () => {
 	it('omits target_node_key when the agent has no nodeKey (legacy in-memory state)', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Heartbeat',
-						config: { interval_minutes: 5 },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'Do work',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Heartbeat' }),
+				agentNode('a1', 'worker', { inputPrompt: 'Do work' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -398,45 +265,16 @@ describe('pipelineToYamlSubscriptions - target_node_key emission', () => {
 	it('emits fan_out_node_keys positionally when every fan-out target carries a key', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Heartbeat',
-						config: { interval_minutes: 5 },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'A',
-						nodeKey: 'k-A',
-					},
-				},
-				{
-					id: 'a2',
-					type: 'agent',
-					position: { x: 300, y: 200 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'worker-2',
-						toolType: 'claude-code',
-						inputPrompt: 'A',
-						nodeKey: 'k-B',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Heartbeat' }),
+				agentNode('a1', 'worker', { inputPrompt: 'A', nodeKey: 'k-A' }),
+				agentNode(
+					'a2',
+					'worker-2',
+					{ sessionId: 's2', inputPrompt: 'A', nodeKey: 'k-B' },
+					{ x: 300, y: 200 }
+				),
 			],
-			edges: [
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' },
-				{ id: 'e2', source: 't1', target: 'a2', mode: 'pass' },
-			],
+			edges: [edge('e1', 't1', 'a1'), edge('e2', 't1', 'a2')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -447,28 +285,8 @@ describe('pipelineToYamlSubscriptions - target_node_key emission', () => {
 	it('omits fan_out_node_keys when any fan-out position lacks a key (mixed = legacy fallback)', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Heartbeat',
-						config: { interval_minutes: 5 },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'A',
-						nodeKey: 'k-A',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Heartbeat' }),
+				agentNode('a1', 'worker', { inputPrompt: 'A', nodeKey: 'k-A' }),
 				{
 					id: 'a2',
 					type: 'agent',
@@ -485,10 +303,7 @@ describe('pipelineToYamlSubscriptions - target_node_key emission', () => {
 					},
 				},
 			],
-			edges: [
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' },
-				{ id: 'e2', source: 't1', target: 'a2', mode: 'pass' },
-			],
+			edges: [edge('e1', 't1', 'a1'), edge('e2', 't1', 'a2')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -498,45 +313,16 @@ describe('pipelineToYamlSubscriptions - target_node_key emission', () => {
 	it('emits target_node_key on chain subs (downstream agent in an A → B chain)', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Heartbeat',
-						config: { interval_minutes: 5 },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'A',
-						toolType: 'claude-code',
-						inputPrompt: 'do A',
-						nodeKey: 'a-key',
-					},
-				},
-				{
-					id: 'a2',
-					type: 'agent',
-					position: { x: 600, y: 0 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'B',
-						toolType: 'claude-code',
-						inputPrompt: 'do B',
-						nodeKey: 'b-key',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Heartbeat' }),
+				agentNode('a1', 'A', { inputPrompt: 'do A', nodeKey: 'a-key' }),
+				agentNode(
+					'a2',
+					'B',
+					{ sessionId: 's2', inputPrompt: 'do B', nodeKey: 'b-key' },
+					{ x: 600, y: 0 }
+				),
 			],
-			edges: [
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' },
-				{ id: 'e2', source: 'a1', target: 'a2', mode: 'pass' },
-			],
+			edges: [edge('e1', 't1', 'a1'), edge('e2', 'a1', 'a2')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -550,29 +336,10 @@ describe('pipelinesToYaml', () => {
 	it('produces valid YAML with prompt_file references', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Scheduled',
-						config: { interval_minutes: 15 },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'Do stuff',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 15 }),
+				agentNode('a1', 'worker', { inputPrompt: 'Do stuff' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 		const { yaml: yamlStr, promptFiles } = pipelinesToYaml([pipeline]);
@@ -603,29 +370,10 @@ describe('pipelinesToYaml', () => {
 		// proper "missing prompt" validation error on the next save attempt.
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Timer',
-						config: { interval_minutes: 5 },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: '',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Timer' }),
+				agentNode('a1', 'worker', { inputPrompt: '' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 		const { yaml: yamlStr, promptFiles } = pipelinesToYaml([pipeline]);
@@ -637,20 +385,10 @@ describe('pipelinesToYaml', () => {
 	it('includes settings block when provided', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: { eventType: 'time.heartbeat', label: 'Timer', config: { interval_minutes: 5 } },
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: { sessionId: 's1', sessionName: 'w', toolType: 'claude-code', inputPrompt: 'go' },
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Timer' }),
+				agentNode('a1', 'w', { inputPrompt: 'go' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 		const { yaml: yamlStr } = pipelinesToYaml([pipeline], {
@@ -665,32 +403,14 @@ describe('pipelinesToYaml', () => {
 	it('adds debate mode edge comment', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: { eventType: 'time.heartbeat', label: 'Timer', config: { interval_minutes: 5 } },
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'debater',
-						toolType: 'claude-code',
-						inputPrompt: 'argue',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Timer' }),
+				agentNode('a1', 'debater', { inputPrompt: 'argue' }),
 			],
 			edges: [
-				{
-					id: 'e1',
-					source: 't1',
-					target: 'a1',
+				edge('e1', 't1', 'a1', {
 					mode: 'debate' as const,
 					debateConfig: { maxRounds: 5, timeoutPerRound: 120 },
-				},
+				}),
 			],
 		});
 
@@ -704,25 +424,10 @@ describe('pipelinesToYaml', () => {
 			name: 'pipeline-a',
 			color: '#06b6d4',
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: { eventType: 'time.heartbeat', label: 'Timer', config: { interval_minutes: 5 } },
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'w1',
-						toolType: 'claude-code',
-						inputPrompt: 'go 1',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Timer' }),
+				agentNode('a1', 'w1', { inputPrompt: 'go 1' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 		const p2 = makePipeline({
@@ -736,19 +441,9 @@ describe('pipelinesToYaml', () => {
 					position: { x: 0, y: 0 },
 					data: { eventType: 'file.changed', label: 'Files', config: { watch: '**/*.md' } },
 				},
-				{
-					id: 'a2',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'w2',
-						toolType: 'claude-code',
-						inputPrompt: 'go 2',
-					},
-				},
+				agentNode('a2', 'w2', { sessionId: 's2', inputPrompt: 'go 2' }),
 			],
-			edges: [{ id: 'e2', source: 't2', target: 'a2', mode: 'pass' }],
+			edges: [edge('e2', 't2', 'a2')],
 		});
 
 		const { yaml: yamlStr } = pipelinesToYaml([p1, p2]);
@@ -766,25 +461,10 @@ describe('pipelinesToYaml', () => {
 	it('includes agent_id from agent node sessionId', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: { eventType: 'time.heartbeat', label: 'Timer', config: { interval_minutes: 5 } },
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 'uuid-abc-123',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'go',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Timer' }),
+				agentNode('a1', 'worker', { sessionId: 'uuid-abc-123', inputPrompt: 'go' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 		const { yaml: yamlStr } = pipelinesToYaml([pipeline]);
@@ -800,33 +480,15 @@ describe('pipelinesToYaml', () => {
 					position: { x: 0, y: 0 },
 					data: { eventType: 'file.changed', label: 'Files', config: { watch: '**/*' } },
 				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 'id-builder',
-						sessionName: 'builder',
-						toolType: 'claude-code',
-						inputPrompt: 'build',
-					},
-				},
-				{
-					id: 'a2',
-					type: 'agent',
-					position: { x: 600, y: 0 },
-					data: {
-						sessionId: 'id-tester',
-						sessionName: 'tester',
-						toolType: 'claude-code',
-						inputPrompt: 'test',
-					},
-				},
+				agentNode('a1', 'builder', { sessionId: 'id-builder', inputPrompt: 'build' }),
+				agentNode(
+					'a2',
+					'tester',
+					{ sessionId: 'id-tester', inputPrompt: 'test' },
+					{ x: 600, y: 0 }
+				),
 			],
-			edges: [
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' },
-				{ id: 'e2', source: 'a1', target: 'a2', mode: 'pass' },
-			],
+			edges: [edge('e1', 't1', 'a1'), edge('e2', 'a1', 'a2')],
 		});
 
 		const { yaml: yamlStr } = pipelinesToYaml([pipeline]);
@@ -837,26 +499,10 @@ describe('pipelinesToYaml', () => {
 	it('saves output_prompt to separate file with -output suffix', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: { eventType: 'time.heartbeat', label: 'Timer', config: { interval_minutes: 5 } },
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'Do work',
-						outputPrompt: 'Summarize output',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Timer' }),
+				agentNode('a1', 'worker', { inputPrompt: 'Do work', outputPrompt: 'Summarize output' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 		const { yaml: yamlStr, promptFiles } = pipelinesToYaml([pipeline]);
@@ -873,33 +519,10 @@ describe('pipelinesToYaml', () => {
 	it('uses edge prompt when available instead of agent node prompt', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: { eventType: 'time.heartbeat', label: 'Timer', config: { interval_minutes: 5 } },
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'node-level prompt',
-					},
-				},
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Timer' }),
+				agentNode('a1', 'worker', { inputPrompt: 'node-level prompt' }),
 			],
-			edges: [
-				{
-					id: 'e1',
-					source: 't1',
-					target: 'a1',
-					mode: 'pass' as const,
-					prompt: 'edge-level prompt',
-				},
-			],
+			edges: [edge('e1', 't1', 'a1', { prompt: 'edge-level prompt' })],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -910,30 +533,15 @@ describe('pipelinesToYaml', () => {
 	it('serializes trigger customLabel as subscription label', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.scheduled',
-						label: 'Scheduled',
-						customLabel: 'Morning Check',
-						config: { schedule_times: ['08:30'] },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'Check stuff',
-					},
-				},
+				triggerNode(
+					't1',
+					'time.scheduled',
+					{ schedule_times: ['08:30'] },
+					{ customLabel: 'Morning Check' }
+				),
+				agentNode('a1', 'worker', { inputPrompt: 'Check stuff' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' as const }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -961,19 +569,9 @@ describe('pipelinesToYaml', () => {
 						config: { schedule_times: ['6:30', '17:00'] },
 					},
 				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'Run',
-					},
-				},
+				agentNode('a1', 'worker', { inputPrompt: 'Run' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' as const }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -983,42 +581,25 @@ describe('pipelinesToYaml', () => {
 	it('creates separate subscriptions for multiple triggers targeting same agent with edge prompts', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: -100 },
-					data: {
-						eventType: 'time.scheduled',
-						label: 'Scheduled',
-						customLabel: 'Morning',
-						config: { schedule_times: ['08:30'] },
-					},
-				},
-				{
-					id: 't2',
-					type: 'trigger',
-					position: { x: 0, y: 100 },
-					data: {
-						eventType: 'time.scheduled',
-						label: 'Scheduled',
-						customLabel: 'Evening',
-						config: { schedule_times: ['17:30'] },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-					},
-				},
+				triggerNode(
+					't1',
+					'time.scheduled',
+					{ schedule_times: ['08:30'] },
+					{ customLabel: 'Morning' },
+					{ x: 0, y: -100 }
+				),
+				triggerNode(
+					't2',
+					'time.scheduled',
+					{ schedule_times: ['17:30'] },
+					{ customLabel: 'Evening' },
+					{ x: 0, y: 100 }
+				),
+				agentNode('a1', 'worker'),
 			],
 			edges: [
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' as const, prompt: 'Morning routine' },
-				{ id: 'e2', source: 't2', target: 'a1', mode: 'pass' as const, prompt: 'Evening wrap-up' },
+				edge('e1', 't1', 'a1', { prompt: 'Morning routine' }),
+				edge('e2', 't2', 'a1', { prompt: 'Evening wrap-up' }),
 			],
 		});
 
@@ -1035,40 +616,13 @@ describe('pipelinesToYaml', () => {
 	it('generates unique prompt file paths for multiple triggers targeting same agent', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: -100 },
-					data: {
-						eventType: 'time.scheduled',
-						label: 'Scheduled',
-						config: { schedule_times: ['08:30'] },
-					},
-				},
-				{
-					id: 't2',
-					type: 'trigger',
-					position: { x: 0, y: 100 },
-					data: {
-						eventType: 'time.scheduled',
-						label: 'Scheduled',
-						config: { schedule_times: ['17:30'] },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-					},
-				},
+				triggerNode('t1', 'time.scheduled', { schedule_times: ['08:30'] }, {}, { x: 0, y: -100 }),
+				triggerNode('t2', 'time.scheduled', { schedule_times: ['17:30'] }, {}, { x: 0, y: 100 }),
+				agentNode('a1', 'worker'),
 			],
 			edges: [
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' as const, prompt: 'Prompt A' },
-				{ id: 'e2', source: 't2', target: 'a1', mode: 'pass' as const, prompt: 'Prompt B' },
+				edge('e1', 't1', 'a1', { prompt: 'Prompt A' }),
+				edge('e2', 't2', 'a1', { prompt: 'Prompt B' }),
 			],
 		});
 
@@ -1092,34 +646,15 @@ describe('includeUpstreamOutput toggle', () => {
 					position: { x: 0, y: 0 },
 					data: { eventType: 'file.changed', label: 'Files', config: { watch: '**/*' } },
 				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'builder',
-						toolType: 'claude-code',
-						inputPrompt: 'Build',
-					},
-				},
-				{
-					id: 'a2',
-					type: 'agent',
-					position: { x: 600, y: 0 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'tester',
-						toolType: 'claude-code',
-						inputPrompt: 'Test only',
-						includeUpstreamOutput: false,
-					},
-				},
+				agentNode('a1', 'builder', { inputPrompt: 'Build' }),
+				agentNode(
+					'a2',
+					'tester',
+					{ sessionId: 's2', inputPrompt: 'Test only', includeUpstreamOutput: false },
+					{ x: 600, y: 0 }
+				),
 			],
-			edges: [
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' },
-				{ id: 'e2', source: 'a1', target: 'a2', mode: 'pass' },
-			],
+			edges: [edge('e1', 't1', 'a1'), edge('e2', 'a1', 'a2')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -1135,34 +670,15 @@ describe('includeUpstreamOutput toggle', () => {
 					position: { x: 0, y: 0 },
 					data: { eventType: 'file.changed', label: 'Files', config: { watch: '**/*' } },
 				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'builder',
-						toolType: 'claude-code',
-						inputPrompt: 'Build',
-					},
-				},
-				{
-					id: 'a2',
-					type: 'agent',
-					position: { x: 600, y: 0 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'tester',
-						toolType: 'claude-code',
-						inputPrompt: 'Test it',
-						includeUpstreamOutput: true,
-					},
-				},
+				agentNode('a1', 'builder', { inputPrompt: 'Build' }),
+				agentNode(
+					'a2',
+					'tester',
+					{ sessionId: 's2', inputPrompt: 'Test it', includeUpstreamOutput: true },
+					{ x: 600, y: 0 }
+				),
 			],
-			edges: [
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' },
-				{ id: 'e2', source: 'a1', target: 'a2', mode: 'pass' },
-			],
+			edges: [edge('e1', 't1', 'a1'), edge('e2', 'a1', 'a2')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -1206,33 +722,10 @@ describe('chain agent with empty prompt', () => {
 					position: { x: 0, y: 0 },
 					data: { eventType: 'file.changed', label: 'File Change', config: { watch: '**/*' } },
 				},
-				{
-					id: 'agent-1',
-					type: 'agent',
-					position: { x: 200, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'builder',
-						toolType: 'claude-code',
-						inputPrompt: 'Build the project',
-					},
-				},
-				{
-					id: 'agent-2',
-					type: 'agent',
-					position: { x: 400, y: 0 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'tester',
-						toolType: 'claude-code',
-						inputPrompt: '',
-					},
-				},
+				agentNode('agent-1', 'builder', { inputPrompt: 'Build the project' }, { x: 200, y: 0 }),
+				agentNode('agent-2', 'tester', { sessionId: 's2', inputPrompt: '' }, { x: 400, y: 0 }),
 			],
-			edges: [
-				{ id: 'e1', source: 'trigger-1', target: 'agent-1', mode: 'pass' },
-				{ id: 'e2', source: 'agent-1', target: 'agent-2', mode: 'pass' },
-			],
+			edges: [edge('e1', 'trigger-1', 'agent-1'), edge('e2', 'agent-1', 'agent-2')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -1251,17 +744,7 @@ describe('chain agent with empty prompt', () => {
 					position: { x: 0, y: 0 },
 					data: { eventType: 'file.changed', label: 'File Change', config: { watch: '**/*' } },
 				},
-				{
-					id: 'agent-1',
-					type: 'agent',
-					position: { x: 200, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'builder',
-						toolType: 'claude-code',
-						inputPrompt: 'Build',
-					},
-				},
+				agentNode('agent-1', 'builder', { inputPrompt: 'Build' }, { x: 200, y: 0 }),
 				{
 					id: 'agent-2',
 					type: 'agent',
@@ -1274,10 +757,7 @@ describe('chain agent with empty prompt', () => {
 					},
 				},
 			],
-			edges: [
-				{ id: 'e1', source: 'trigger-1', target: 'agent-1', mode: 'pass' },
-				{ id: 'e2', source: 'agent-1', target: 'agent-2', mode: 'pass' },
-			],
+			edges: [edge('e1', 'trigger-1', 'agent-1'), edge('e2', 'agent-1', 'agent-2')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -1297,32 +777,17 @@ describe('fan-out with per-edge prompts', () => {
 					position: { x: 0, y: 0 },
 					data: { eventType: 'file.changed', label: 'Files', config: { watch: 'src/**' } },
 				},
-				{
-					id: 'agent-1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker-1',
-						toolType: 'claude-code',
-						inputPrompt: 'default prompt 1',
-					},
-				},
-				{
-					id: 'agent-2',
-					type: 'agent',
-					position: { x: 300, y: 100 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'worker-2',
-						toolType: 'claude-code',
-						inputPrompt: 'default prompt 2',
-					},
-				},
+				agentNode('agent-1', 'worker-1', { inputPrompt: 'default prompt 1' }),
+				agentNode(
+					'agent-2',
+					'worker-2',
+					{ sessionId: 's2', inputPrompt: 'default prompt 2' },
+					{ x: 300, y: 100 }
+				),
 			],
 			edges: [
-				{ id: 'e1', source: 'trigger-1', target: 'agent-1', mode: 'pass', prompt: 'edge prompt 1' },
-				{ id: 'e2', source: 'trigger-1', target: 'agent-2', mode: 'pass', prompt: 'edge prompt 2' },
+				edge('e1', 'trigger-1', 'agent-1', { prompt: 'edge prompt 1' }),
+				edge('e2', 'trigger-1', 'agent-2', { prompt: 'edge prompt 2' }),
 			],
 		});
 
@@ -1343,33 +808,15 @@ describe('fan-out with per-edge prompts', () => {
 					position: { x: 0, y: 0 },
 					data: { eventType: 'file.changed', label: 'Files', config: { watch: 'src/**' } },
 				},
-				{
-					id: 'agent-1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker-1',
-						toolType: 'claude-code',
-						inputPrompt: 'same prompt',
-					},
-				},
-				{
-					id: 'agent-2',
-					type: 'agent',
-					position: { x: 300, y: 100 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'worker-2',
-						toolType: 'claude-code',
-						inputPrompt: 'same prompt',
-					},
-				},
+				agentNode('agent-1', 'worker-1', { inputPrompt: 'same prompt' }),
+				agentNode(
+					'agent-2',
+					'worker-2',
+					{ sessionId: 's2', inputPrompt: 'same prompt' },
+					{ x: 300, y: 100 }
+				),
 			],
-			edges: [
-				{ id: 'e1', source: 'trigger-1', target: 'agent-1', mode: 'pass' },
-				{ id: 'e2', source: 'trigger-1', target: 'agent-2', mode: 'pass' },
-			],
+			edges: [edge('e1', 'trigger-1', 'agent-1'), edge('e2', 'trigger-1', 'agent-2')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -1387,32 +834,17 @@ describe('fan-out with per-edge prompts', () => {
 					position: { x: 0, y: 0 },
 					data: { eventType: 'file.changed', label: 'Files', config: { watch: 'src/**' } },
 				},
-				{
-					id: 'agent-1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker-1',
-						toolType: 'claude-code',
-						inputPrompt: 'default prompt 1',
-					},
-				},
-				{
-					id: 'agent-2',
-					type: 'agent',
-					position: { x: 300, y: 100 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'worker-2',
-						toolType: 'claude-code',
-						inputPrompt: 'default prompt 2',
-					},
-				},
+				agentNode('agent-1', 'worker-1', { inputPrompt: 'default prompt 1' }),
+				agentNode(
+					'agent-2',
+					'worker-2',
+					{ sessionId: 's2', inputPrompt: 'default prompt 2' },
+					{ x: 300, y: 100 }
+				),
 			],
 			edges: [
-				{ id: 'e1', source: 'trigger-1', target: 'agent-1', mode: 'pass', prompt: 'edge prompt 1' },
-				{ id: 'e2', source: 'trigger-1', target: 'agent-2', mode: 'pass' },
+				edge('e1', 'trigger-1', 'agent-1', { prompt: 'edge prompt 1' }),
+				edge('e2', 'trigger-1', 'agent-2'),
 			],
 		});
 
@@ -1430,19 +862,9 @@ describe('fan-out with per-edge prompts', () => {
 					position: { x: 0, y: 0 },
 					data: { eventType: 'file.changed', label: 'Files', config: { watch: 'src/**' } },
 				},
-				{
-					id: 'agent-1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker-1',
-						toolType: 'claude-code',
-						inputPrompt: 'do work',
-					},
-				},
+				agentNode('agent-1', 'worker-1', { inputPrompt: 'do work' }),
 			],
-			edges: [{ id: 'e1', source: 'trigger-1', target: 'agent-1', mode: 'pass' }],
+			edges: [edge('e1', 'trigger-1', 'agent-1')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -1461,33 +883,15 @@ describe('fan-out with per-edge prompts', () => {
 					position: { x: 0, y: 0 },
 					data: { eventType: 'file.changed', label: 'Files', config: { watch: 'src/**' } },
 				},
-				{
-					id: 'agent-1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'task a',
-					},
-				},
-				{
-					id: 'agent-2',
-					type: 'agent',
-					position: { x: 300, y: 100 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'worker',
-						toolType: 'claude-code',
-						inputPrompt: 'task b',
-					},
-				},
+				agentNode('agent-1', 'worker', { inputPrompt: 'task a' }),
+				agentNode(
+					'agent-2',
+					'worker',
+					{ sessionId: 's2', inputPrompt: 'task b' },
+					{ x: 300, y: 100 }
+				),
 			],
-			edges: [
-				{ id: 'e1', source: 'trigger-1', target: 'agent-1', mode: 'pass' },
-				{ id: 'e2', source: 'trigger-1', target: 'agent-2', mode: 'pass' },
-			],
+			edges: [edge('e1', 'trigger-1', 'agent-1'), edge('e2', 'trigger-1', 'agent-2')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -1500,49 +904,25 @@ describe('fan-out to fan-in pipeline', () => {
 	function makeFanOutFanInPipeline(agentDOverrides: Record<string, unknown> = {}) {
 		return makePipeline({
 			nodes: [
-				{
-					id: 'trigger-1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.scheduled',
-						label: 'Morning',
-						config: { schedule_times: ['09:00'] },
-					},
-				},
-				{
-					id: 'agent-a',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 'sa',
-						sessionName: 'researcher-1',
-						toolType: 'claude-code',
-						inputPrompt: 'Research topic A',
-					},
-				},
-				{
-					id: 'agent-b',
-					type: 'agent',
-					position: { x: 300, y: 100 },
-					data: {
-						sessionId: 'sb',
-						sessionName: 'researcher-2',
-						toolType: 'claude-code',
-						inputPrompt: 'Research topic B',
-					},
-				},
-				{
-					id: 'agent-c',
-					type: 'agent',
-					position: { x: 300, y: 200 },
-					data: {
-						sessionId: 'sc',
-						sessionName: 'researcher-3',
-						toolType: 'claude-code',
-						inputPrompt: 'Research topic C',
-					},
-				},
+				triggerNode(
+					'trigger-1',
+					'time.scheduled',
+					{ schedule_times: ['09:00'] },
+					{ label: 'Morning' }
+				),
+				agentNode('agent-a', 'researcher-1', { sessionId: 'sa', inputPrompt: 'Research topic A' }),
+				agentNode(
+					'agent-b',
+					'researcher-2',
+					{ sessionId: 'sb', inputPrompt: 'Research topic B' },
+					{ x: 300, y: 100 }
+				),
+				agentNode(
+					'agent-c',
+					'researcher-3',
+					{ sessionId: 'sc', inputPrompt: 'Research topic C' },
+					{ x: 300, y: 200 }
+				),
 				{
 					id: 'agent-d',
 					type: 'agent',
@@ -1557,12 +937,12 @@ describe('fan-out to fan-in pipeline', () => {
 				},
 			],
 			edges: [
-				{ id: 'e1', source: 'trigger-1', target: 'agent-a', mode: 'pass' },
-				{ id: 'e2', source: 'trigger-1', target: 'agent-b', mode: 'pass' },
-				{ id: 'e3', source: 'trigger-1', target: 'agent-c', mode: 'pass' },
-				{ id: 'e4', source: 'agent-a', target: 'agent-d', mode: 'pass' },
-				{ id: 'e5', source: 'agent-b', target: 'agent-d', mode: 'pass' },
-				{ id: 'e6', source: 'agent-c', target: 'agent-d', mode: 'pass' },
+				edge('e1', 'trigger-1', 'agent-a'),
+				edge('e2', 'trigger-1', 'agent-b'),
+				edge('e3', 'trigger-1', 'agent-c'),
+				edge('e4', 'agent-a', 'agent-d'),
+				edge('e5', 'agent-b', 'agent-d'),
+				edge('e6', 'agent-c', 'agent-d'),
 			],
 		});
 	}
@@ -1614,33 +994,19 @@ describe('command node serialization', () => {
 			const pipeline = makePipeline({
 				name: 'issue-triage',
 				nodes: [
-					{
-						id: 't1',
-						type: 'trigger',
-						position: { x: 0, y: 0 },
-						data: {
-							eventType: 'time.heartbeat',
-							label: 'Scheduled',
-							config: { interval_minutes: 5 },
-						},
-					},
-					{
-						id: 'cmd1',
-						type: 'command',
-						position: { x: 300, y: 0 },
-						data: {
-							name: 'triage',
-							mode: 'cli',
-							cliCommand: 'send',
-							cliTarget: session.id,
-							cliMessage: '/triage',
-							...(newTab !== undefined ? { cliNewTab: newTab } : {}),
-							owningSessionId: session.id,
-							owningSessionName: session.name,
-						},
-					},
+					triggerNode('t1', 'time.heartbeat', { interval_minutes: 5 }),
+					commandNode('cmd1', {
+						name: 'triage',
+						mode: 'cli',
+						cliCommand: 'send',
+						cliTarget: session.id,
+						cliMessage: '/triage',
+						...(newTab !== undefined ? { cliNewTab: newTab } : {}),
+						owningSessionId: session.id,
+						owningSessionName: session.name,
+					}),
 				],
-				edges: [{ id: 'e1', source: 't1', target: 'cmd1', mode: 'pass' }],
+				edges: [edge('e1', 't1', 'cmd1')],
 			});
 			const cli = {
 				command: 'send',
@@ -1682,20 +1048,15 @@ describe('command node serialization', () => {
 						config: { watch: 'src/**/*.ts' },
 					},
 				},
-				{
-					id: 'cmd1',
-					type: 'command',
-					position: { x: 300, y: 0 },
-					data: {
-						name: 'lint-on-save',
-						mode: 'shell',
-						shell: 'npm run lint',
-						owningSessionId: 'sess-A',
-						owningSessionName: 'agent-A',
-					},
-				},
+				commandNode('cmd1', {
+					name: 'lint-on-save',
+					mode: 'shell',
+					shell: 'npm run lint',
+					owningSessionId: 'sess-A',
+					owningSessionName: 'agent-A',
+				}),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'cmd1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'cmd1')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -1710,28 +1071,18 @@ describe('command node serialization', () => {
 	it('emits action: command with cli mode for trigger -> command(cli)', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: { eventType: 'cli.trigger', label: 'CLI', config: {} },
-				},
-				{
-					id: 'cmd1',
-					type: 'command',
-					position: { x: 300, y: 0 },
-					data: {
-						name: 'forward-output',
-						mode: 'cli',
-						cliCommand: 'send',
-						cliTarget: '{{CUE_FROM_AGENT}}',
-						cliMessage: 'msg: {{CUE_SOURCE_OUTPUT}}',
-						owningSessionId: 'sess-deploy',
-						owningSessionName: 'deployer',
-					},
-				},
+				triggerNode('t1', 'cli.trigger', {}, { label: 'CLI' }),
+				commandNode('cmd1', {
+					name: 'forward-output',
+					mode: 'cli',
+					cliCommand: 'send',
+					cliTarget: '{{CUE_FROM_AGENT}}',
+					cliMessage: 'msg: {{CUE_SOURCE_OUTPUT}}',
+					owningSessionId: 'sess-deploy',
+					owningSessionName: 'deployer',
+				}),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'cmd1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'cmd1')],
 		});
 
 		const { yaml: out } = pipelinesToYaml([pipeline]);
@@ -1748,40 +1099,21 @@ describe('command node serialization', () => {
 	it('chains agent -> command with source_session = upstream agent name', () => {
 		const pipeline = makePipeline({
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: { eventType: 'time.heartbeat', label: 'Sched', config: { interval_minutes: 10 } },
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's-agent',
-						sessionName: 'researcher',
-						toolType: 'claude-code',
-						inputPrompt: 'go',
-					},
-				},
-				{
-					id: 'cmd1',
-					type: 'command',
-					position: { x: 600, y: 0 },
-					data: {
+				triggerNode('t1', 'time.heartbeat', { interval_minutes: 10 }, { label: 'Sched' }),
+				agentNode('a1', 'researcher', { sessionId: 's-agent', inputPrompt: 'go' }),
+				commandNode(
+					'cmd1',
+					{
 						name: 'persist',
 						mode: 'shell',
 						shell: 'echo done >> log.txt',
 						owningSessionId: 's-agent',
 						owningSessionName: 'researcher',
 					},
-				},
+					{ x: 600, y: 0 }
+				),
 			],
-			edges: [
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' },
-				{ id: 'e2', source: 'a1', target: 'cmd1', mode: 'pass' },
-			],
+			edges: [edge('e1', 't1', 'a1'), edge('e2', 'a1', 'cmd1')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -1802,30 +1134,16 @@ describe('command node serialization', () => {
 			// would reject the whole config on load.
 			const pipeline = makePipeline({
 				nodes: [
-					{
-						id: 't1',
-						type: 'trigger',
-						position: { x: 0, y: 0 },
-						data: {
-							eventType: 'time.heartbeat',
-							label: 'tick',
-							config: { interval_minutes: 1 },
-						},
-					},
-					{
-						id: 'cmd1',
-						type: 'command',
-						position: { x: 300, y: 0 },
-						data: {
-							name: 'unbound-lint',
-							mode: 'shell',
-							shell: 'npm run lint',
-							owningSessionId: '',
-							owningSessionName: '',
-						},
-					},
+					triggerNode('t1', 'time.heartbeat', { interval_minutes: 1 }, { label: 'tick' }),
+					commandNode('cmd1', {
+						name: 'unbound-lint',
+						mode: 'shell',
+						shell: 'npm run lint',
+						owningSessionId: '',
+						owningSessionName: '',
+					}),
 				],
-				edges: [{ id: 'e1', source: 't1', target: 'cmd1', mode: 'pass' }],
+				edges: [edge('e1', 't1', 'cmd1')],
 			});
 
 			const subs = pipelineToYamlSubscriptions(pipeline);
@@ -1837,30 +1155,16 @@ describe('command node serialization', () => {
 		it('serializes a bound command node normally', () => {
 			const pipeline = makePipeline({
 				nodes: [
-					{
-						id: 't1',
-						type: 'trigger',
-						position: { x: 0, y: 0 },
-						data: {
-							eventType: 'time.heartbeat',
-							label: 'tick',
-							config: { interval_minutes: 1 },
-						},
-					},
-					{
-						id: 'cmd1',
-						type: 'command',
-						position: { x: 300, y: 0 },
-						data: {
-							name: 'bound-lint',
-							mode: 'shell',
-							shell: 'npm run lint',
-							owningSessionId: 's-owner',
-							owningSessionName: 'Lint Owner',
-						},
-					},
+					triggerNode('t1', 'time.heartbeat', { interval_minutes: 1 }, { label: 'tick' }),
+					commandNode('cmd1', {
+						name: 'bound-lint',
+						mode: 'shell',
+						shell: 'npm run lint',
+						owningSessionId: 's-owner',
+						owningSessionName: 'Lint Owner',
+					}),
 				],
-				edges: [{ id: 'e1', source: 't1', target: 'cmd1', mode: 'pass' }],
+				edges: [edge('e1', 't1', 'cmd1')],
 			});
 
 			const subs = pipelineToYamlSubscriptions(pipeline);
@@ -1881,50 +1185,25 @@ describe('fan-out per-agent prompt externalization', () => {
 		return makePipeline({
 			name: 'Pipeline 1',
 			nodes: [
-				{
-					id: 'trigger-1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: { eventType: 'app.startup', label: 'Startup', config: {} },
-				},
-				{
-					id: 'agent-1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'Codex 1',
-						toolType: 'codex',
-						inputPrompt: prompts[0],
-					},
-				},
-				{
-					id: 'agent-2',
-					type: 'agent',
-					position: { x: 300, y: 100 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'OpenCode 1',
-						toolType: 'opencode',
-						inputPrompt: prompts[1],
-					},
-				},
-				{
-					id: 'agent-3',
-					type: 'agent',
-					position: { x: 300, y: 200 },
-					data: {
-						sessionId: 's3',
-						sessionName: 'Claude 1',
-						toolType: 'claude-code',
-						inputPrompt: prompts[2],
-					},
-				},
+				triggerNode('trigger-1', 'app.startup', {}, { label: 'Startup' }),
+				agentNode('agent-1', 'Codex 1', { toolType: 'codex', inputPrompt: prompts[0] }),
+				agentNode(
+					'agent-2',
+					'OpenCode 1',
+					{ sessionId: 's2', toolType: 'opencode', inputPrompt: prompts[1] },
+					{ x: 300, y: 100 }
+				),
+				agentNode(
+					'agent-3',
+					'Claude 1',
+					{ sessionId: 's3', inputPrompt: prompts[2] },
+					{ x: 300, y: 200 }
+				),
 			],
 			edges: [
-				{ id: 'e1', source: 'trigger-1', target: 'agent-1', mode: 'pass' },
-				{ id: 'e2', source: 'trigger-1', target: 'agent-2', mode: 'pass' },
-				{ id: 'e3', source: 'trigger-1', target: 'agent-3', mode: 'pass' },
+				edge('e1', 'trigger-1', 'agent-1'),
+				edge('e2', 'trigger-1', 'agent-2'),
+				edge('e3', 'trigger-1', 'agent-3'),
 			],
 		});
 	}
@@ -1992,81 +1271,51 @@ describe('fan-out with command targets (per-branch emission)', () => {
 		return makePipeline({
 			name: 'Pipeline 1',
 			nodes: [
-				{
-					id: 'trigger-1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.scheduled',
-						label: 'Scheduled',
-						config: { schedule_times: ['07:00'] },
-					},
-				},
-				{
-					id: 'cmd-1',
-					type: 'command',
-					position: { x: 300, y: 0 },
-					data: {
-						name: 'run-script-1',
-						mode: 'shell',
-						shell: './script1.sh',
-						owningSessionId: 's1',
-						owningSessionName: 'Cue Test 1',
-					},
-				},
-				{
-					id: 'cmd-2',
-					type: 'command',
-					position: { x: 300, y: 100 },
-					data: {
+				triggerNode('trigger-1', 'time.scheduled', { schedule_times: ['07:00'] }),
+				commandNode('cmd-1', {
+					name: 'run-script-1',
+					mode: 'shell',
+					shell: './script1.sh',
+					owningSessionId: 's1',
+					owningSessionName: 'Cue Test 1',
+				}),
+				commandNode(
+					'cmd-2',
+					{
 						name: 'run-script-2',
 						mode: 'shell',
 						shell: './script2.sh',
 						owningSessionId: 's2',
 						owningSessionName: 'Cue Test 2',
 					},
-				},
-				{
-					id: 'agent-1',
-					type: 'agent',
-					position: { x: 600, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'Cue Test 1',
-						toolType: 'claude-code',
-						inputPrompt: 'Report the script1 output',
-					},
-				},
-				{
-					id: 'agent-2',
-					type: 'agent',
-					position: { x: 600, y: 100 },
-					data: {
-						sessionId: 's2',
-						sessionName: 'Cue Test 2',
-						toolType: 'claude-code',
-						inputPrompt: 'Report the script2 output',
-					},
-				},
-				{
-					id: 'agent-main',
-					type: 'agent',
-					position: { x: 900, y: 50 },
-					data: {
-						sessionId: 's-main',
-						sessionName: 'Cue Test Main',
-						toolType: 'claude-code',
-						inputPrompt: 'Combine both reports',
-					},
-				},
+					{ x: 300, y: 100 }
+				),
+				agentNode(
+					'agent-1',
+					'Cue Test 1',
+					{ inputPrompt: 'Report the script1 output' },
+					{ x: 600, y: 0 }
+				),
+				agentNode(
+					'agent-2',
+					'Cue Test 2',
+					{ sessionId: 's2', inputPrompt: 'Report the script2 output' },
+					{ x: 600, y: 100 }
+				),
+				agentNode(
+					'agent-main',
+					'Cue Test Main',
+					{ sessionId: 's-main', inputPrompt: 'Combine both reports' },
+					{ x: 900, y: 50 }
+				),
 			],
 			edges: [
-				{ id: 'e1', source: 'trigger-1', target: 'cmd-1', mode: 'pass' },
-				{ id: 'e2', source: 'trigger-1', target: 'cmd-2', mode: 'pass' },
-				{ id: 'e3', source: 'cmd-1', target: 'agent-1', mode: 'pass' },
-				{ id: 'e4', source: 'cmd-2', target: 'agent-2', mode: 'pass' },
-				{ id: 'e5', source: 'agent-1', target: 'agent-main', mode: 'pass' },
-				{ id: 'e6', source: 'agent-2', target: 'agent-main', mode: 'pass' },
+				edge('e1', 'trigger-1', 'cmd-1'),
+				edge('e2', 'trigger-1', 'cmd-2'),
+				edge('e3', 'cmd-1', 'agent-1'),
+				edge('e4', 'cmd-2', 'agent-2'),
+				edge('e5', 'agent-1', 'agent-main'),
+				edge('e6', 'agent-2', 'agent-main'),
 			],
 		});
 	}
@@ -2167,49 +1416,31 @@ describe('source_sub emission on agent chain subs', () => {
 		const pipeline = makePipeline({
 			name: 'Pipeline 1',
 			nodes: [
-				{
-					id: 'trigger-startup',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: { eventType: 'app.startup', label: 'Startup', config: {} },
-				},
-				{
-					id: 'trigger-heartbeat',
-					type: 'trigger',
-					position: { x: 0, y: 100 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Heartbeat',
-						config: { interval_minutes: 30 },
-					},
-				},
-				{
-					id: 'agent-a',
-					type: 'agent',
-					position: { x: 300, y: 50 },
-					data: {
-						sessionId: 's-a',
-						sessionName: 'Agent A',
-						toolType: 'claude-code',
-						inputPrompt: 'do work',
-					},
-				},
-				{
-					id: 'agent-b',
-					type: 'agent',
-					position: { x: 600, y: 50 },
-					data: {
-						sessionId: 's-b',
-						sessionName: 'Agent B',
-						toolType: 'claude-code',
-						inputPrompt: 'follow-up',
-					},
-				},
+				triggerNode('trigger-startup', 'app.startup', {}, { label: 'Startup' }),
+				triggerNode(
+					'trigger-heartbeat',
+					'time.heartbeat',
+					{ interval_minutes: 30 },
+					{ label: 'Heartbeat' },
+					{ x: 0, y: 100 }
+				),
+				agentNode(
+					'agent-a',
+					'Agent A',
+					{ sessionId: 's-a', inputPrompt: 'do work' },
+					{ x: 300, y: 50 }
+				),
+				agentNode(
+					'agent-b',
+					'Agent B',
+					{ sessionId: 's-b', inputPrompt: 'follow-up' },
+					{ x: 600, y: 50 }
+				),
 			],
 			edges: [
-				{ id: 'e1', source: 'trigger-startup', target: 'agent-a', mode: 'pass' },
-				{ id: 'e2', source: 'trigger-heartbeat', target: 'agent-a', mode: 'pass' },
-				{ id: 'e3', source: 'agent-a', target: 'agent-b', mode: 'pass' },
+				edge('e1', 'trigger-startup', 'agent-a'),
+				edge('e2', 'trigger-heartbeat', 'agent-a'),
+				edge('e3', 'agent-a', 'agent-b'),
 			],
 		});
 
@@ -2237,43 +1468,11 @@ describe('source_sub emission on agent chain subs', () => {
 		const pipeline = makePipeline({
 			name: 'Pipeline 1',
 			nodes: [
-				{
-					id: 'trigger-1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.heartbeat',
-						label: 'Heartbeat',
-						config: { interval_minutes: 5 },
-					},
-				},
-				{
-					id: 'agent-a',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's-a',
-						sessionName: 'A',
-						toolType: 'claude-code',
-						inputPrompt: 'step A',
-					},
-				},
-				{
-					id: 'agent-b',
-					type: 'agent',
-					position: { x: 600, y: 0 },
-					data: {
-						sessionId: 's-b',
-						sessionName: 'B',
-						toolType: 'claude-code',
-						inputPrompt: 'step B',
-					},
-				},
+				triggerNode('trigger-1', 'time.heartbeat', { interval_minutes: 5 }, { label: 'Heartbeat' }),
+				agentNode('agent-a', 'A', { sessionId: 's-a', inputPrompt: 'step A' }),
+				agentNode('agent-b', 'B', { sessionId: 's-b', inputPrompt: 'step B' }, { x: 600, y: 0 }),
 			],
-			edges: [
-				{ id: 'e1', source: 'trigger-1', target: 'agent-a', mode: 'pass' },
-				{ id: 'e2', source: 'agent-a', target: 'agent-b', mode: 'pass' },
-			],
+			edges: [edge('e1', 'trigger-1', 'agent-a'), edge('e2', 'agent-a', 'agent-b')],
 		});
 
 		const subs = pipelineToYamlSubscriptions(pipeline);
@@ -2300,29 +1499,10 @@ describe('pipelinesToYamlByOwnerCwd - owner id resolution', () => {
 		makePipeline({
 			name: 'Pedsidian',
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: {
-						eventType: 'time.scheduled',
-						label: 'S',
-						config: { schedule_times: ['06:30'] },
-					},
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: '',
-						sessionName: 'Pedsidian',
-						toolType: 'claude-code',
-						inputPrompt: 'go',
-					},
-				},
+				triggerNode('t1', 'time.scheduled', { schedule_times: ['06:30'] }, { label: 'S' }),
+				agentNode('a1', 'Pedsidian', { sessionId: '', inputPrompt: 'go' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 	const sessionsById = new Map([['live-id-123', { projectRoot: '/Users/pedram' }]]);
@@ -2367,12 +1547,7 @@ describe('pipelinesToYamlByOwnerCwd - command-name / chain-name collision', () =
 		makePipeline({
 			name: 'P',
 			nodes: [
-				{
-					id: 't0',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: { eventType: 'time.scheduled', label: 'S0', config: { schedule_times: ['01:00'] } },
-				},
+				triggerNode('t0', 'time.scheduled', { schedule_times: ['01:00'] }, { label: 'S0' }),
 				{
 					// Command node named exactly like the auto-generated chain name.
 					id: 'cmd',
@@ -2386,46 +1561,24 @@ describe('pipelinesToYamlByOwnerCwd - command-name / chain-name collision', () =
 						owningSessionName: 'Worker',
 					},
 				},
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 150 },
-					data: { eventType: 'time.scheduled', label: 'S1', config: { schedule_times: ['02:00'] } },
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 150 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'Worker',
-						toolType: 'claude-code',
-						inputPrompt: 'a',
-					},
-				},
-				{
-					id: 't2',
-					type: 'trigger',
-					position: { x: 0, y: 300 },
-					data: { eventType: 'time.scheduled', label: 'S2', config: { schedule_times: ['03:00'] } },
-				},
-				{
-					id: 'a2',
-					type: 'agent',
-					position: { x: 300, y: 300 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'Worker',
-						toolType: 'claude-code',
-						inputPrompt: 'b',
-					},
-				},
+				triggerNode(
+					't1',
+					'time.scheduled',
+					{ schedule_times: ['02:00'] },
+					{ label: 'S1' },
+					{ x: 0, y: 150 }
+				),
+				agentNode('a1', 'Worker', { inputPrompt: 'a' }, { x: 300, y: 150 }),
+				triggerNode(
+					't2',
+					'time.scheduled',
+					{ schedule_times: ['03:00'] },
+					{ label: 'S2' },
+					{ x: 0, y: 300 }
+				),
+				agentNode('a2', 'Worker', { inputPrompt: 'b' }, { x: 300, y: 300 }),
 			],
-			edges: [
-				{ id: 'e0', source: 't0', target: 'cmd', mode: 'pass' },
-				{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' },
-				{ id: 'e2', source: 't2', target: 'a2', mode: 'pass' },
-			],
+			edges: [edge('e0', 't0', 'cmd'), edge('e1', 't1', 'a1'), edge('e2', 't2', 'a2')],
 		});
 
 	it('emits agent_id for every sub despite the colliding command name', () => {
@@ -2452,25 +1605,10 @@ describe('pipelinesToYamlByOwnerCwd - owner_agent_id preservation', () => {
 		makePipeline({
 			name: 'Shared',
 			nodes: [
-				{
-					id: 't1',
-					type: 'trigger',
-					position: { x: 0, y: 0 },
-					data: { eventType: 'time.scheduled', label: 'S', config: { schedule_times: ['09:00'] } },
-				},
-				{
-					id: 'a1',
-					type: 'agent',
-					position: { x: 300, y: 0 },
-					data: {
-						sessionId: 's1',
-						sessionName: 'Owner',
-						toolType: 'claude-code',
-						inputPrompt: 'go',
-					},
-				},
+				triggerNode('t1', 'time.scheduled', { schedule_times: ['09:00'] }, { label: 'S' }),
+				agentNode('a1', 'Owner', { inputPrompt: 'go' }),
 			],
-			edges: [{ id: 'e1', source: 't1', target: 'a1', mode: 'pass' }],
+			edges: [edge('e1', 't1', 'a1')],
 		});
 
 	const sessionsById = new Map([['s1', { projectRoot: '/shared' }]]);
@@ -2538,12 +1676,7 @@ describe('subscription name stability across node reorder', () => {
 				nodeKey: `key-${n}`,
 			},
 		}));
-		const edges = triggerOrder.map((n) => ({
-			id: `edge-${n}`,
-			source: `trigger-${n}`,
-			target: `agent-${n}`,
-			mode: 'pass' as const,
-		}));
+		const edges = triggerOrder.map((n) => edge(`edge-${n}`, `trigger-${n}`, `agent-${n}`));
 		return makePipeline({ name: 'multi', nodes: [...triggers, ...agents], edges });
 	}
 
@@ -2571,38 +1704,53 @@ describe('subscription name stability across node reorder', () => {
 		const pipeline = multiTriggerPipeline([0, 1]);
 		// A genuinely new trigger dropped on the canvas has no subscriptionName.
 		pipeline.nodes.push(
-			{
-				id: 'trigger-new',
-				type: 'trigger',
-				position: { x: 0, y: 999 },
-				data: {
-					eventType: 'time.scheduled',
-					label: 'Scheduled',
-					config: { schedule_times: ['12:00'] },
-				},
-			},
-			{
-				id: 'agent-new',
-				type: 'agent',
-				position: { x: 300, y: 999 },
-				data: {
-					sessionId: 'sess-new',
-					sessionName: 'Agent New',
-					toolType: 'claude-code',
-					nodeKey: 'key-new',
-				},
-			}
+			triggerNode(
+				'trigger-new',
+				'time.scheduled',
+				{ schedule_times: ['12:00'] },
+				{},
+				{ x: 0, y: 999 }
+			),
+			agentNode(
+				'agent-new',
+				'Agent New',
+				{ sessionId: 'sess-new', nodeKey: 'key-new' },
+				{ x: 300, y: 999 }
+			)
 		);
-		pipeline.edges.push({
-			id: 'edge-new',
-			source: 'trigger-new',
-			target: 'agent-new',
-			mode: 'pass',
-		});
+		pipeline.edges.push(edge('edge-new', 'trigger-new', 'agent-new'));
 		const names = pipelineToYamlSubscriptions(pipeline).map((s) => s.name);
 		// Preserved names survive; the new trigger gets a unique, non-colliding name.
 		expect(names).toContain('multi');
 		expect(names).toContain('multi-chain-1');
 		expect(new Set(names).size).toBe(names.length); // all unique
+	});
+
+	it('emits per-branch subscriptions instead of a single fan_out when targets have different permissionMode values', () => {
+		const pipeline = makePipeline({
+			name: 'fanout-perms',
+			nodes: [
+				triggerNode('trig-1', 'time.heartbeat', { interval_minutes: 30 }, { label: 'Heartbeat' }),
+				agentNode('agent-full', 'Builder', { sessionId: 'sess-full', permissionMode: 'full' }),
+				agentNode(
+					'agent-ro',
+					'Auditor',
+					{ sessionId: 'sess-ro', permissionMode: 'readonly' },
+					{ x: 300, y: 200 }
+				),
+			],
+			edges: [
+				edge('e-1', 'trig-1', 'agent-full', { prompt: 'Build release' }),
+				edge('e-2', 'trig-1', 'agent-ro', { prompt: 'Audit release' }),
+			],
+		});
+
+		const subs = pipelineToYamlSubscriptions(pipeline);
+		expect(subs).toHaveLength(2);
+		expect(subs.every((s) => !s.fan_out)).toBe(true);
+		const builderSub = subs.find((s) => s.prompt === 'Build release');
+		const auditorSub = subs.find((s) => s.prompt === 'Audit release');
+		expect(builderSub?.permission_mode).toBe('full');
+		expect(auditorSub?.permission_mode).toBe('readonly');
 	});
 });

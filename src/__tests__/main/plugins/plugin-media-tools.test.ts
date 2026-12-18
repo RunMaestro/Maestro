@@ -1,9 +1,13 @@
+import { createHash } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { PluginMediaTools, resolveMediaRuntime } from '../../../main/plugins/plugin-media-tools';
+import { encodeWav } from '../../../shared/audio/pcm';
 import { MEDIA_LIMITS } from '../../../shared/plugins/media-tools';
+import { createPluginHeadlessAgentRunner } from '../../../main/plugins/plugin-headless-agent-runner';
+import type { SessionInfo } from '../../../shared/types';
 import { PluginServiceHost } from '../../../main/plugins/plugin-service-host';
 import {
 	validatePluginManifest,
@@ -18,6 +22,11 @@ import {
 import type { PermissionGrant } from '../../../shared/plugins/permissions';
 import { logger } from '../../../main/utils/logger';
 
+const core = vi.hoisted(() => ({ resolve: vi.fn(), transcribe: vi.fn() }));
+vi.mock('../../../main/local-models/dictation', () => ({
+	resolveLocalClipTranscriber: core.resolve,
+}));
+
 const native = vi.hoisted(() => ({ execFile: vi.fn(), paths: vi.fn() }));
 vi.mock('node:child_process', () => ({ execFile: native.execFile }));
 vi.mock('../../../main/agents/path-prober', () => ({ findAllBinaryPaths: native.paths }));
@@ -29,6 +38,7 @@ const url = 'https://cdn.discordapp.com/attachments/123/456/voice.ogg?ex=SIGNED'
 let root: string;
 let tools: PluginMediaTools;
 let grant: boolean;
+let codecsAvailable: boolean;
 let children: { kill: ReturnType<typeof vi.fn> }[];
 let hold: boolean;
 let probeDuration: number;
@@ -39,8 +49,17 @@ let diagnostics: Error | null;
 let grants: PermissionGrant[];
 
 beforeEach(async () => {
+	core.transcribe.mockResolvedValue({ text: 'synthetic fixture', audioMs: 1000 });
+	core.resolve.mockResolvedValue({
+		modelId: 'whisper-base',
+		language: 'de',
+		languages: ['de', 'en'],
+		reason: null,
+		transcribe: core.transcribe,
+	});
 	root = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-media-test-'));
 	grant = true;
+	codecsAvailable = true;
 	hold = false;
 	probeDuration = 1;
 	decodedDuration = 1;
@@ -67,11 +86,13 @@ beforeEach(async () => {
 				throw new Error('denied secret');
 		},
 		resolveRuntime: async () => ({
-			binaries: {
-				ffprobe: '/approved/ffprobe',
-				ffmpeg: '/approved/ffmpeg',
-				'whisper-cli': '/approved/whisper-cli',
-			},
+			binaries: codecsAvailable
+				? {
+						ffprobe: '/approved/ffprobe',
+						ffmpeg: '/approved/ffmpeg',
+						'whisper-cli': '/approved/whisper-cli',
+					}
+				: {},
 			models: { base: '/approved/models/ggml-base.bin' },
 		}),
 	});
@@ -97,7 +118,8 @@ beforeEach(async () => {
 			if (hold) return child;
 			void (async () => {
 				await Promise.resolve();
-				if (binary.endsWith('ffmpeg')) await fs.writeFile(args.at(-1)!, Buffer.alloc(100));
+				if (binary.endsWith('ffmpeg'))
+					await fs.writeFile(args.at(-1)!, Buffer.from(encodeWav(new Int16Array(16000), 16000)));
 				if (binary.endsWith('whisper-cli'))
 					await fs.writeFile(args[args.indexOf('-of') + 1] + '.json', whisperJson);
 				const wav = args.includes('wav');
@@ -142,6 +164,443 @@ async function download(jobId: string): Promise<string> {
 }
 
 describe('media tools boundary', () => {
+	it('includes decoding tools in clip readiness without requiring legacy whisper-cli models', async () => {
+		codecsAvailable = false;
+		await expect(tools.call('p', 'media.transcriptionStatus', {})).resolves.toMatchObject({
+			state: 'unavailable',
+			reason: 'ffprobe-unavailable',
+			language: 'de',
+		});
+		expect(core.transcribe).not.toHaveBeenCalled();
+	});
+
+	it('uses the host Dictation language when omitted and never silently overrides it', async () => {
+		const jobId = await open();
+		const audioId = await download(jobId);
+		const decoded = (await tools.call('p', 'media.decode', { jobId, audioId })) as {
+			audioId: string;
+		};
+		await expect(
+			tools.call('p', 'media.transcribe', { jobId, audioId: decoded.audioId, options: {} })
+		).resolves.toMatchObject({ language: 'de' });
+		await tools.call('p', 'media.close', { jobId });
+		const second = await open();
+		const another = await download(second);
+		const pcm = (await tools.call('p', 'media.decode', { jobId: second, audioId: another })) as {
+			audioId: string;
+		};
+		await expect(
+			tools.call('p', 'media.transcribe', {
+				jobId: second,
+				audioId: pcm.audioId,
+				options: { language: 'en' },
+			})
+		).rejects.toMatchObject({ code: 'MediaLanguageUnsupported' });
+	});
+
+	it.each(['whisper-base', 'whisper-small'])(
+		'transcribes an owned decoded clip through the host core without running whisper-cli (%s)',
+		async (modelId) => {
+			core.resolve.mockResolvedValue({
+				modelId,
+				language: 'de',
+				languages: ['de', 'en'],
+				reason: null,
+				transcribe: core.transcribe,
+			});
+			const jobId = await open();
+			const audioId = await download(jobId);
+			const decoded = (await tools.call('p', 'media.decode', { jobId, audioId })) as {
+				audioId: string;
+			};
+			await expect(tools.call('p', 'media.transcriptionStatus', {})).resolves.toMatchObject({
+				state: 'ready',
+				taskId: 'dictation',
+				modelId,
+				languages: ['de', 'en'],
+				reason: null,
+			});
+			await expect(
+				tools.call('p', 'media.transcribe', {
+					jobId,
+					audioId: decoded.audioId,
+					options: { language: 'de' },
+				})
+			).resolves.toEqual({
+				text: 'synthetic fixture',
+				language: 'de',
+				durationSeconds: 1,
+				modelId,
+				translated: false,
+			});
+			expect(core.transcribe).toHaveBeenCalledWith(expect.any(Float32Array), 16000, {
+				language: 'de',
+				signal: expect.any(AbortSignal),
+			});
+			expect(native.execFile.mock.calls.some(([binary]) => binary.endsWith('whisper-cli'))).toBe(
+				false
+			);
+			await tools.call('p', 'media.close', { jobId });
+		}
+	);
+
+	it.each(['whisper-base', 'whisper-small'])(
+		'aborts and drains native core completion before close resolves, discarding late text (%s)',
+		async (modelId) => {
+			core.resolve.mockResolvedValue({
+				modelId,
+				language: 'de',
+				languages: ['de', 'en'],
+				reason: null,
+				transcribe: core.transcribe,
+			});
+			let finish!: (value: { text: string; audioMs: number }) => void;
+			core.transcribe.mockReturnValueOnce(
+				new Promise((resolve) => {
+					finish = resolve;
+				})
+			);
+			const jobId = await open();
+			const audioId = await download(jobId);
+			const decoded = (await tools.call('p', 'media.decode', { jobId, audioId })) as {
+				audioId: string;
+			};
+			const run = tools.call('p', 'media.transcribe', {
+				jobId,
+				audioId: decoded.audioId,
+				options: { language: 'de' },
+			});
+			const rejected = expect(run).rejects.toMatchObject({ code: 'MediaCancelled' });
+			await vi.waitFor(() => expect(core.transcribe).toHaveBeenCalled());
+			let closed = false;
+			const closing = tools.call('p', 'media.close', { jobId }).then(() => {
+				closed = true;
+			});
+			await Promise.resolve();
+			expect(core.transcribe.mock.calls[0][2].signal.aborted).toBe(true);
+			expect(closed).toBe(false);
+			finish({ text: 'late synthetic result', audioMs: 1000 });
+			await closing;
+			await rejected;
+			expect(await fs.readdir(root)).toEqual([]);
+		}
+	);
+
+	it.each([
+		'local',
+		'ssh',
+		'routed',
+		'auto',
+		'provider-auto',
+		'provider-auto-spaced',
+		'provider-model',
+		'custom',
+		'provider-custom',
+		'cached-custom',
+		'sandbox',
+		'antigravity',
+		'unproven-provider',
+	] as const)(
+		'prepares the final runner prompt only for an accessible destination: %s',
+		async (destination) => {
+			const jobId = await open();
+			const audioId = await download(jobId);
+			const spawn = vi.fn(async (_type, _cwd, prompt) => {
+				const metadata = JSON.parse(
+					prompt
+						.split('[Host original audio attachment - staging receipt only]\n')[1]
+						.split('\n')[0]
+				);
+				expect(await fs.readFile(metadata.path)).toEqual(Buffer.from([79, 103, 103, 83, 255]));
+				expect(path.dirname(path.dirname(metadata.path))).toBe(root);
+				expect(metadata.bytes).toBe(5);
+				expect(prompt).not.toContain('https://');
+				return {
+					success: true,
+					response: 'fixture provider answer',
+					agentSessionId: 'fixture-session',
+				};
+			});
+			const runner = createPluginHeadlessAgentRunner({
+				getAgent: () =>
+					({
+						id: 'a',
+						toolType:
+							destination === 'antigravity'
+								? 'antigravity'
+								: destination === 'unproven-provider'
+									? 'opencode'
+									: 'codex',
+						cwd: root,
+						...(destination === 'ssh' ? { sessionSshRemoteConfig: { enabled: true } } : {}),
+						...(destination === 'routed' ? { runOn: { source: 'remote', model: 'model' } } : {}),
+						...(destination === 'auto' ? { customModel: 'auto' } : {}),
+						...(destination === 'custom' ? { customPath: '/unproven/custom' } : {}),
+					}) as SessionInfo,
+				getAgentConfig: () =>
+					destination === 'provider-custom'
+						? { customPath: '/provider/wrapper' }
+						: destination === 'sandbox'
+							? { customArgs: '--sandbox' }
+							: destination === 'provider-auto'
+								? { model: 'auto' }
+								: destination === 'provider-auto-spaced'
+									? { model: ' Auto ' }
+									: destination === 'provider-model'
+										? { model: 'gpt-5.4' }
+										: {},
+				detectAgent: async () => ({
+					available: true,
+					path: '/fixture/codex',
+					...(destination === 'cached-custom' ? { customPath: '/cached/wrapper' } : {}),
+				}),
+				hasPluginTools: () => false,
+				spawn,
+				prepareSystemPrompt: async () => 'fixture system prompt',
+				issueRunToken: vi.fn(),
+				revokeRunToken: vi.fn(),
+				cliScriptPath: () => '/fixture/cli',
+				audit: vi.fn(),
+			});
+			const result = tools.forwardOriginal(
+				'p',
+				{ jobId, audioId },
+				() => {},
+				(lease) =>
+					runner(
+						'a',
+						'Analyze this recording.',
+						undefined,
+						lease.signal,
+						'relay',
+						undefined,
+						undefined,
+						false,
+						false,
+						{ originalAttachment: lease }
+					)
+			);
+			if (
+				destination === 'local' ||
+				destination === 'provider-model' ||
+				destination === 'antigravity'
+			) {
+				await expect(result).resolves.toMatchObject({
+					success: true,
+					originalAttachments: [
+						{
+							bytes: 5,
+							filename: expect.stringMatching(/\.ogg$/),
+							sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+						},
+					],
+				});
+				expect(spawn).toHaveBeenCalledOnce();
+			} else {
+				await expect(result).rejects.toMatchObject({ code: 'MediaUnavailable' });
+				expect(spawn).not.toHaveBeenCalled();
+			}
+			expect(await fs.readdir(root)).toEqual([]);
+		}
+	);
+
+	it('reports English-only capability and refuses German before decoding in core', async () => {
+		core.resolve.mockResolvedValue({
+			modelId: 'whisper-base-en',
+			language: 'en',
+			languages: ['en'],
+			reason: null,
+			transcribe: core.transcribe,
+		});
+		const jobId = await open();
+		const audioId = await download(jobId);
+		const decoded = (await tools.call('p', 'media.decode', { jobId, audioId })) as {
+			audioId: string;
+		};
+		await expect(
+			tools.call('p', 'media.transcribe', {
+				jobId,
+				audioId: decoded.audioId,
+				options: { language: 'de' },
+			})
+		).rejects.toMatchObject({ code: 'MediaLanguageUnsupported' });
+		expect(core.transcribe).not.toHaveBeenCalled();
+	});
+
+	it('keeps a staged original out of a normal git add while its provider lease is live', async () => {
+		const { execFileSync } =
+			await vi.importActual<typeof import('node:child_process')>('node:child_process');
+		const cwd = path.join(root, 'project');
+		await fs.mkdir(cwd);
+		execFileSync('git', ['init', '--quiet', cwd]);
+		await fs.writeFile(path.join(cwd, 'README.md'), 'synthetic project');
+		const jobId = await open(),
+			audioId = await download(jobId);
+		await tools.forwardOriginal(
+			'p',
+			{ jobId, audioId },
+			() => {},
+			async (lease) => {
+				const staged = await lease.prepare(cwd);
+				const relative = path.relative(cwd, staged.path).split(path.sep).join('/');
+				expect(
+					execFileSync('git', ['check-ignore', '--', relative], { cwd, encoding: 'utf8' }).trim()
+				).toBe(relative);
+				expect(await fs.readFile(path.join(path.dirname(staged.path), '.gitignore'), 'utf8')).toBe(
+					'*\n'
+				);
+				if (process.platform !== 'win32')
+					expect(
+						(await fs.stat(path.join(path.dirname(staged.path), '.gitignore'))).mode & 0o777
+					).toBe(0o600);
+				execFileSync('git', ['add', '-A'], { cwd });
+				expect(execFileSync('git', ['ls-files'], { cwd, encoding: 'utf8' }).trim()).toBe(
+					'README.md'
+				);
+				expect(await fs.readFile(staged.path)).toEqual(Buffer.from([79, 103, 103, 83, 255]));
+			}
+		);
+	});
+
+	it.each(['foreign', 'incomplete', 'decoded', 'alias'] as const)(
+		'rejects %s handles before staging',
+		async (mode) => {
+			const jobId = await open();
+			const audioId = mode === 'incomplete' ? 'not-downloaded' : await download(jobId);
+			const ref =
+				mode === 'decoded'
+					? ((await tools.call('p', 'media.decode', { jobId, audioId })) as { audioId: string })
+							.audioId
+					: mode === 'alias'
+						? 'opaque-service-alias'
+						: audioId;
+			const run = vi.fn();
+			await expect(
+				tools.forwardOriginal(
+					mode === 'foreign' ? 'other' : 'p',
+					{ jobId, audioId: ref },
+					() => {},
+					run
+				)
+			).rejects.toMatchObject({ code: 'MediaInvalid' });
+			expect(run).not.toHaveBeenCalled();
+		}
+	);
+
+	it.each(['close', 'revoke'] as const)(
+		'cancels a quiet run on %s, drains real work and suppresses late success',
+		async (mode) => {
+			const jobId = await open();
+			const audioId = await download(jobId);
+			let finish!: () => void;
+			let ready!: () => void;
+			const started = new Promise<void>((resolve) => {
+				ready = resolve;
+			});
+			const completion = new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+			let signal!: AbortSignal;
+			let staged = '';
+			const pending = tools.forwardOriginal(
+				'p',
+				{ jobId, audioId },
+				() => {},
+				async (lease) => {
+					staged = (await lease.prepare(root)).path;
+					lease.handoff();
+					signal = lease.signal;
+					ready();
+					await completion; // a runner that takes time to terminate after cancellation
+					return 'late text';
+				}
+			);
+			const rejection = expect(pending).rejects.toMatchObject({
+				code: mode === 'close' ? 'MediaCancelled' : 'MediaDenied',
+			});
+			await started;
+			let closed = false;
+			const closing =
+				mode === 'close'
+					? tools.call('p', 'media.close', { jobId }).then(() => {
+							closed = true;
+						})
+					: undefined;
+			if (mode === 'revoke') {
+				grant = false;
+				await vi.waitFor(() => expect(signal.aborted).toBe(true));
+			}
+			expect(signal.aborted).toBe(true);
+			expect(closed).toBe(false);
+			expect((await fs.stat(staged)).size).toBe(5);
+			finish();
+			await rejection;
+			await closing;
+			await expect(fs.stat(staged)).rejects.toMatchObject({ code: 'ENOENT' });
+			await tools.call('p', 'media.close', { jobId });
+		}
+	);
+
+	it('retains accounting and replaces the media deadline only after validated staging handoff', async () => {
+		vi.useFakeTimers();
+		const jobId = await open();
+		const audioId = await download(jobId);
+		await tools.forwardOriginal(
+			'p',
+			{ jobId, audioId },
+			() => {},
+			async (lease) => {
+				await lease.prepare(root);
+				lease.handoff();
+				vi.useFakeTimers();
+				// The original watchdog was disarmed; quiet-run revocation still polls.
+				await vi.advanceTimersByTimeAsync(MEDIA_LIMITS.jobTimeoutMs + 1);
+				expect(lease.signal.aborted).toBe(false);
+				expect(tools.ownsCloseRequest('p', { jobId })).toBe(true);
+				vi.useRealTimers();
+			}
+		);
+	});
+
+	it('stages only the byte-identical original under a generated name and drains before cleanup', async () => {
+		const jobId = await open();
+		const audioId = await download(jobId);
+		let staged = '';
+		const result = await tools.forwardOriginal(
+			'p',
+			{ jobId, audioId },
+			() => {},
+			async (lease) => {
+				const attachment = await lease.prepare(root);
+				staged = attachment.path;
+				expect(path.basename(staged)).toMatch(/^[a-f0-9-]+\.ogg$/);
+				expect(await fs.readFile(staged)).toEqual(Buffer.from([79, 103, 103, 83, 255]));
+				expect(attachment.receipt).toMatchObject({
+					bytes: 5,
+					sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+				});
+				lease.handoff();
+				await expect(
+					tools.forwardOriginal(
+						'p',
+						{ jobId, audioId },
+						() => {},
+						async () => {}
+					)
+				).rejects.toMatchObject({ code: 'MediaBusy' });
+				return attachment.receipt;
+			}
+		);
+		expect(result.bytes).toBe(5);
+		expect(result.sha256).toBe(
+			createHash('sha256')
+				.update(Buffer.from([79, 103, 103, 83, 255]))
+				.digest('hex')
+		);
+		await expect(fs.stat(staged)).rejects.toMatchObject({ code: 'ENOENT' });
+		await tools.call('p', 'media.close', { jobId });
+	});
+
 	it('requires an exact grant, rejects broad/network/spawn substitutes, and supports release after revoke', async () => {
 		for (const caps of [
 			[],
@@ -592,8 +1051,6 @@ describe('media tools boundary', () => {
 		const modelRoot = path.join(root, 'models');
 		await fs.mkdir(modelRoot);
 		await fs.writeFile(path.join(modelRoot, 'ggml-base.bin'), 'model');
-		await fs.writeFile(path.join(root, 'private'), 'secret');
-		await fs.symlink(path.join(root, 'private'), path.join(modelRoot, 'ggml-small.bin'));
 		vi.stubEnv('MAESTRO_MEDIA_MODEL_DIR', modelRoot);
 		vi.stubEnv('MAESTRO_MEDIA_FFMPEG', path.join(root, 'not-a-binary.cmd'));
 		native.paths.mockResolvedValue([]);
@@ -637,11 +1094,20 @@ describe('media tools boundary', () => {
 		const modelRoot = path.join(root, 'models');
 		const alias = path.join(root, 'alias');
 		await fs.mkdir(modelRoot);
-		await fs.symlink(modelRoot, alias, 'dir');
+		await fs.symlink(modelRoot, alias, process.platform === 'win32' ? 'junction' : 'dir');
 		await fs.writeFile(path.join(modelRoot, 'ggml-base.bin'), 'model');
 		await fs.writeFile(path.join(modelRoot, 'ggml-base.en.bin'), 'model');
 		await fs.writeFile(path.join(root, 'secret'), 'secret');
-		await fs.symlink(path.join(root, 'secret'), path.join(modelRoot, 'ggml-small.bin'));
+		const escapedModel = path.join(modelRoot, 'ggml-small.bin');
+		if (process.platform === 'win32') {
+			// File symlinks require elevation; supply only their resolved destination.
+			const realpath = fs.realpath;
+			vi.spyOn(fs, 'realpath').mockImplementation((input, options) =>
+				realpath(input === escapedModel ? path.join(root, 'secret') : input, options)
+			);
+		} else {
+			await fs.symlink(path.join(root, 'secret'), escapedModel);
+		}
 		await fs.mkdir(path.join(modelRoot, 'ggml-medium.bin'));
 		expect((await resolveMediaRuntime(alias)).models).toEqual({
 			base: await fs.realpath(path.join(modelRoot, 'ggml-base.bin')),

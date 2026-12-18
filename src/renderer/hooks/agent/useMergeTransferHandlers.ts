@@ -20,15 +20,28 @@ import type { MergeState } from '../../stores/operationStore';
 import type { MergeResult } from '../../types/contextMerge';
 import type { MergePlacement } from './useMergeSession';
 import type { TransferState } from '../../stores/operationStore';
-import { useSessionStore, selectActiveSession, selectSessionById } from '../../stores/sessionStore';
+import {
+	useSessionStore,
+	selectActiveSession,
+	selectSessionById,
+	mapSessionTab,
+	updateSessionWith,
+} from '../../stores/sessionStore';
 import { useTabStore } from '../../stores/tabStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { notifyToast, showOsNotification } from '../../stores/notificationStore';
 import { useMergeSessionWithSessions } from './useMergeSession';
 import { useSendToAgentWithSessions } from './useSendToAgent';
 import { captureException } from '../../utils/sentry';
-import { aiTabFocusFields, settleTabThinkingState } from '../../utils/tabHelpers';
+import {
+	aiTabFocusFields,
+	getActiveTab,
+	permissionModeFields,
+	settleTabThinkingState,
+} from '../../utils/tabHelpers';
+import { filterYoloArgs } from '../../utils/agentArgs';
+import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { generateId } from '../../utils/ids';
 import {
 	captureQueuedTurnSettings,
@@ -37,6 +50,7 @@ import {
 	resolveTabNativeProvider,
 } from '../../utils/providerTabSessions';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
+import { hostedTargetOf, startHostedConversation } from '../../services/hostedTurns';
 
 // ============================================================================
 // Dependencies interface
@@ -190,7 +204,7 @@ export function useMergeTransferHandlers(
 
 			// Navigate to the newly created merged session
 			setActiveSessionId(info.sessionId);
-			getModalActions().setMergeSessionModalOpen(false);
+			useModalStore.getState().closeModal('mergeSession');
 
 			// Build informative message with token info
 			const tokenInfo = info.estimatedTokens
@@ -295,7 +309,7 @@ export function useMergeTransferHandlers(
 		onSessionCreated: (sessionId, sessionName) => {
 			// Navigate to the newly created transferred session
 			setActiveSessionId(sessionId);
-			getModalActions().setSendToAgentModalOpen(false);
+			useModalStore.getState().closeModal('sendToAgent');
 
 			// Show toast notification in the UI
 			notifyToast({
@@ -330,7 +344,7 @@ export function useMergeTransferHandlers(
 
 	// MergeSessionModal handlers
 	const handleCloseMergeSession = useCallback(() => {
-		getModalActions().setMergeSessionModalOpen(false);
+		useModalStore.getState().closeModal('mergeSession');
 		resetMerge();
 	}, [resetMerge]);
 
@@ -376,7 +390,7 @@ export function useMergeTransferHandlers(
 	const handleMerge = useCallback(
 		async (targetSessionId: string, targetTabId: string | undefined, options: MergeOptions) => {
 			// Close the modal - merge will show in the input area overlay
-			getModalActions().setMergeSessionModalOpen(false);
+			useModalStore.getState().closeModal('mergeSession');
 
 			const activeSession = selectActiveSession(useSessionStore.getState());
 			if (!activeSession) {
@@ -504,6 +518,11 @@ You are taking over this conversation. Based on the context above, provide a bri
 			// Transfer context to the target session's active tab
 			// Create a new tab in the target session and immediately send context to agent
 			const newTabId = `tab-${Date.now()}`;
+			// The new tab takes the permission mode the person set on the target agent's
+			// active tab, resolved by the one rule the toolbar pill and the composer use,
+			// and is stamped with it so its pill, a queued dispatch and this first turn
+			// agree. Never left implicit: a spawn with no mode plans `standard`.
+			const transferPermissionMode = resolveTabPermissionMode(getActiveTab(targetSession));
 			const transferNotice: LogEntry = {
 				id: `transfer-notice-${Date.now()}`,
 				timestamp: Date.now(),
@@ -531,6 +550,37 @@ You are taking over this conversation. Based on the context above, provide a bri
 				if (pendingBuffer) useTabStore.getState().setPendingTerminalBufferSend(null);
 			};
 
+			// A hosted agent's tabs and turns are its host's. The transfer opens its tab there and
+			// the host runs the context as that tab's first turn, as a fork of a hosted tab starts
+			// (a busy host queues it behind the running turn, as this queue would). The notice is
+			// this record's own entry; the host's transcript brings the context message.
+			if (hostedTargetOf(targetSession)) {
+				const hostTabId = await startHostedConversation(targetSession, {
+					name: `From: ${sourceName}`,
+					prompt: contextMessage,
+					fields: { logs: [transferNotice], ...permissionModeFields(transferPermissionMode) },
+					...(background ? { background: true } : {}),
+				});
+				finishTransfer();
+				if (!hostTabId) {
+					return {
+						success: false,
+						error: `"${targetSession.name}" runs on its host, which did not take the context.`,
+					};
+				}
+				if (!background) {
+					setActiveSessionId(targetSessionId);
+					notifyToast({
+						type: 'success',
+						title: 'Context Sent',
+						message: `"${sourceName}" → "${targetSession.name}"${tokenInfo}`,
+						sessionId: targetSessionId,
+						tabId: hostTabId,
+					});
+				}
+				return { success: true, newSessionId: targetSessionId, newTabId: hostTabId };
+			}
+
 			// A busy target keeps the sequential-per-agent rule: the context waits in
 			// its execution queue behind the running turn. Only an explicit Force Send
 			// with Forced Parallel Execution on spawns alongside it - the same gate the
@@ -549,6 +599,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 					stagedImages: [],
 					createdAt: Date.now(),
 					state: 'idle',
+					...permissionModeFields(transferPermissionMode),
 				};
 				const queuedItem: QueuedItem = {
 					id: generateId(),
@@ -612,6 +663,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 				state: 'busy', // Start in busy state since we're spawning immediately
 				thinkingStartTime: Date.now(),
 				awaitingSessionId: true, // Mark as awaiting session ID
+				...permissionModeFields(transferPermissionMode),
 			};
 
 			Object.assign(newTab, codifyTurnSettings(newTab, targetSession));
@@ -661,6 +713,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 					const agent = await window.maestro.agents.get(launchSession.toolType);
 					if (!agent) throw new Error(`${launchSession.toolType} agent not found`);
 
+					const isReadOnly = transferPermissionMode === 'readonly';
 					const baseArgs = agent.args ?? [];
 					const commandToUse = agent.path || agent.command;
 					if (!commandToUse) {
@@ -681,9 +734,11 @@ You are taking over this conversation. Based on the context above, provide a bri
 						toolType: launchSession.toolType,
 						cwd: targetSession.cwd,
 						command: commandToUse,
-						args: [...baseArgs],
+						args: isReadOnly ? filterYoloArgs(baseArgs, agent) : [...baseArgs],
 						prompt: effectivePrompt,
 						appendSystemPrompt,
+						readOnlyMode: isReadOnly,
+						permissionMode: transferPermissionMode,
 						// Per-session config overrides (if set)
 						sessionCustomPath: launchSession.customPath,
 						sessionCustomArgs: launchSession.customArgs,
@@ -713,19 +768,17 @@ You are taking over this conversation. Based on the context above, provide a bri
 					};
 					// Settle only the transfer's tab: another tab mid-turn keeps the
 					// agent busy.
-					setSessions((prev) =>
-						prev.map((s) => {
-							if (s.id !== targetSessionId) return s;
-							return settleTabThinkingState(
-								{
-									...s,
-									aiTabs: s.aiTabs.map((tab) =>
-										tab.id === newTabId ? { ...tab, logs: [...tab.logs, errorLog] } : tab
-									),
-								},
-								newTabId
-							);
-						})
+					updateSessionWith(targetSessionId, (s) =>
+						settleTabThinkingState(
+							{
+								...s,
+								aiTabs: mapSessionTab(s.aiTabs, newTabId, (tab) => ({
+									...tab,
+									logs: [...tab.logs, errorLog],
+								})),
+							},
+							newTabId
+						)
 					);
 				}
 			})();
@@ -739,7 +792,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 		async (targetSessionId: string, options: SendToAgentOptions) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
 			if (!activeSession) {
-				getModalActions().setSendToAgentModalOpen(false);
+				useModalStore.getState().closeModal('sendToAgent');
 				useTabStore.getState().setPendingTerminalBufferSend(null);
 				return { success: false, error: 'No active session' };
 			}
@@ -749,7 +802,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 			}
 
 			// Close the selection modal - progress modal will take over
-			getModalActions().setSendToAgentModalOpen(false);
+			useModalStore.getState().closeModal('sendToAgent');
 
 			return transferTabContext(
 				activeSession.id,
@@ -771,7 +824,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 					prev.map((s) => (s.id === currentSession.id ? { ...s, ...aiTabFocusFields(tabId) } : s))
 				);
 			}
-			getModalActions().setMergeSessionModalOpen(true);
+			useModalStore.getState().openModal('mergeSession');
 		},
 		[sessionsRef, activeSessionIdRef, setSessions]
 	);
@@ -784,7 +837,7 @@ You are taking over this conversation. Based on the context above, provide a bri
 					prev.map((s) => (s.id === currentSession.id ? { ...s, ...aiTabFocusFields(tabId) } : s))
 				);
 			}
-			getModalActions().setSendToAgentModalOpen(true);
+			useModalStore.getState().openModal('sendToAgent');
 		},
 		[sessionsRef, activeSessionIdRef, setSessions]
 	);

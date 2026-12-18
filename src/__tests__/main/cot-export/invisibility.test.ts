@@ -77,13 +77,11 @@ vi.mock('../../../main/stores/getters', async (importOriginal) => ({
 	getLiveSessions: () => mocks.sessionsStore?.get('sessions', []) ?? [],
 }));
 vi.mock('node-pty', () => ({ spawn: vi.fn() }));
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	const overrides = { spawn: mocks.osSpawn };
-	// Some modules in the process manager's import graph reach `child_process`
-	// through its default export, and vitest throws if the mock leaves it out.
-	return { ...actual, ...overrides, default: { ...actual, ...overrides } };
-});
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
+		spawn: mocks.osSpawn,
+	})
+);
 vi.mock('../../../main/utils/logger', () => ({ logger: mocks.logger }));
 vi.mock('../../../main/utils/sentry', () => ({ ...mocks.sentry }));
 
@@ -322,7 +320,11 @@ const SYSTEM_PROMPT_TEMP_SUFFIX = /(maestro-sysprompt-[A-Za-z0-9_-]+-\d+-)[0-9a-
 
 /** `value` with what differs between any two spawns taken out, at any depth. */
 function withoutSpawnNoise(value: unknown): unknown {
-	if (typeof value === 'string') return value.replace(SYSTEM_PROMPT_TEMP_SUFFIX, '$1<random>$2');
+	// Each spawn also owns a fresh caller-proof directory, regardless of export state.
+	if (typeof value === 'string')
+		return value
+			.replace(SYSTEM_PROMPT_TEMP_SUFFIX, '$1<random>$2')
+			.replace(/([/\\]plugin-tool-run-proofs[/\\]run-)[A-Za-z0-9]{6}([/\\]proof)/g, '$1<random>$2');
 	if (Array.isArray(value)) return value.map(withoutSpawnNoise);
 	if (
 		value !== null &&
@@ -446,6 +448,9 @@ describe.each(SCENARIOS)('a turn of $label', (scenario) => {
 					cwd: workspace,
 					projectRoot: workspace,
 					aiTabs: [{ id: TAB }],
+					// This is the exec turn the fake child answers; the default app-server
+					// transport speaks JSON-RPC, which the fake does not.
+					...(scenario.toolType === 'codex' ? { codexTransport: 'exec' as const } : {}),
 				},
 			],
 		};
@@ -591,6 +596,7 @@ describe.each(SCENARIOS)('a turn of $label', (scenario) => {
 		mocks.userDataPath = userData;
 		previousUserData = process.env.MAESTRO_USER_DATA;
 		process.env.MAESTRO_USER_DATA = userData;
+		vi.stubEnv(COWORKING_SESSION_ID_ENV_VAR, undefined);
 
 		// One instant for all three runs. On Windows the handler names a temp
 		// file after the clock, and that name is one of the arguments.
@@ -621,6 +627,7 @@ describe.each(SCENARIOS)('a turn of $label', (scenario) => {
 		__resetCotConfigStoreForTests();
 		__resetCotWriterForTests();
 		vi.useRealTimers();
+		vi.unstubAllEnvs();
 		if (previousUserData === undefined) delete process.env.MAESTRO_USER_DATA;
 		else process.env.MAESTRO_USER_DATA = previousUserData;
 		fs.rmSync(root, { recursive: true, force: true });

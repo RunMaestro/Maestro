@@ -9,8 +9,8 @@
  *     a provider with `supportsSessionStorage`, an agent that is not SSH-remote):
  *     logs are dropped. Reopening reads the transcript back through
  *     `loadResumableSession()`.
- *   - Any other AI tab keeps its newest `MAX_PERSISTED_SESSION_LOGS` logs, as an
- *     open tab does, because nothing else holds them.
+ *   - Any other AI tab keeps up to `MAX_PERSISTED_SESSION_LOGS` logs through
+ *     `trimPersistedLogs()`, as an open tab does, because nothing else holds them.
  *   - File tab: content is dropped and re-read from disk on reopen.
  *   - Browser tab: page runtime is reset; an incognito tab is never stored.
  *   - Sketch tab: stored as is; it only points at a sketch in the sketch store.
@@ -31,9 +31,12 @@
  *   5. shape-preserving (untouched objects keep their reference and key order).
  */
 
-import { MAX_PERSISTED_SESSION_LOGS } from './deferredSessionContent';
+import { trimPersistedLogs } from './deferredSessionContent';
 import { isEphemeralBrowserTab } from './browserTabPartition';
 import { hasCapability } from './maestro-lib/providers/capabilities';
+import { isRecord } from './typeGuards';
+import { parseNativeSessionBinding } from './maestro-lib/agents/providerSwap';
+import type { ClosedTabSummary, ClosedTabType } from './closedTabCommands';
 
 /** Closed tabs kept per agent, in memory and on disk. */
 export const MAX_CLOSED_TAB_HISTORY = 25;
@@ -61,6 +64,7 @@ const AI_RUNTIME_KEYS = [
 ];
 const FILE_RUNTIME_KEYS = [
 	'editContent',
+	'editContentPath',
 	'isLoading',
 	'loadRequestId',
 	'navigationHistory',
@@ -69,10 +73,6 @@ const FILE_RUNTIME_KEYS = [
 ];
 const BROWSER_RUNTIME_KEYS = ['webContentsId', 'remotePage'];
 const TERMINAL_RUNTIME_KEYS = ['exitCode', 'ptyInitialized'];
-
-function isRecord(value: unknown): value is RecordData {
-	return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 /** `value` with `values` set and `keys` removed; the same reference when nothing changes. */
 function patch(value: RecordData, values: RecordData, keys: string[] = []): RecordData {
@@ -115,10 +115,8 @@ function projectAiTab(tab: RecordData, context: ClosedTabHistoryContext): Record
 	let storedLogs: unknown[];
 	if (isClosedAiTabReloadable(coerced, context)) {
 		storedLogs = logs.length === 0 && Array.isArray(coerced.logs) ? coerced.logs : [];
-	} else if (logs.length > MAX_PERSISTED_SESSION_LOGS) {
-		storedLogs = logs.slice(-MAX_PERSISTED_SESSION_LOGS);
 	} else {
-		storedLogs = logs;
+		storedLogs = trimPersistedLogs(logs as { source?: string }[]);
 	}
 	return patch(coerced, { logs: storedLogs, state: 'idle' }, AI_RUNTIME_KEYS);
 }
@@ -249,4 +247,48 @@ export function normalizeStoredClosedTabs<T>(record: T): T {
 	if (projected) next.unifiedClosedTabHistory = projected;
 	else delete next.unifiedClosedTabHistory;
 	return next as T;
+}
+
+/** The longest label a closed-tab summary keeps off the wire (it names a tab and a route). */
+export const MAX_WIRE_CLOSED_TAB_LABEL = 200;
+const WIRE_CLOSED_TAB_TYPES: readonly ClosedTabType[] = ['ai', 'file', 'terminal', 'browser'];
+
+/**
+ * Read another machine's closed-tab stack (`closed_tab_command` list, a Federation host's) off
+ * the wire: well-formed entries only, each bounded, at most {@link MAX_CLOSED_TAB_HISTORY} of
+ * them, as `projectClosedTabHistory()` bounds a stack here. Re-indexed in order, so `index` is a
+ * position in what was kept and nothing the host sent decides where a reopen points.
+ */
+export function parseWireClosedTabs(value: unknown): ClosedTabSummary[] {
+	if (!Array.isArray(value)) return [];
+	const kept: ClosedTabSummary[] = [];
+	for (const raw of value) {
+		if (kept.length >= MAX_CLOSED_TAB_HISTORY) break;
+		if (!raw || typeof raw !== 'object') continue;
+		const entry = raw as Record<string, unknown>;
+		const type = entry.type as ClosedTabType;
+		if (!WIRE_CLOSED_TAB_TYPES.includes(type)) continue;
+		if (typeof entry.tabId !== 'string' || !entry.tabId || entry.tabId.length > 200) continue;
+		const closedAt =
+			typeof entry.closedAt === 'number' && Number.isFinite(entry.closedAt) ? entry.closedAt : 0;
+		const binding =
+			type === 'ai' ? parseNativeSessionBinding(entry.nativeSessionBinding) : undefined;
+		kept.push({
+			index: kept.length,
+			type,
+			label: typeof entry.label === 'string' ? entry.label.slice(0, MAX_WIRE_CLOSED_TAB_LABEL) : '',
+			tabId: entry.tabId,
+			closedAt,
+			...(entry.tiled === true ? { tiled: true } : {}),
+			...(typeof entry.agentSessionId === 'string' &&
+			entry.agentSessionId &&
+			entry.agentSessionId.length <= 200
+				? { agentSessionId: entry.agentSessionId }
+				: {}),
+			...(binding?.state === 'bound' && binding.nativeSessionId === entry.agentSessionId
+				? { nativeSessionBinding: binding }
+				: {}),
+		});
+	}
+	return kept;
 }

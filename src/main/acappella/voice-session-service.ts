@@ -14,7 +14,6 @@
  *     Phase 05 can swap Whisper/Kokoro/OpenAI in without touching this file.
  */
 
-import { canonicalJson } from '../../shared/canonicalJson';
 import { buildSpeechVocabulary } from '../../shared/acappella/speech-vocabulary';
 import type {
 	VoiceSendState,
@@ -23,7 +22,6 @@ import type {
 	InterruptSource,
 	MicState,
 	RosterAgent,
-	SpeakEndReason,
 	VoiceEvent,
 	VoiceEventBase,
 	VoiceEventPayload,
@@ -41,6 +39,25 @@ import {
 	voiceScopeAgentId,
 } from '../../shared/acappella/document-scope';
 import type { RouteDecision } from '../../shared/acappella/route-decision';
+import {
+	matchOperatorChoice,
+	nearestOperatorCommands,
+	planOperatorIntent,
+	type OperatorChoice,
+	type OperatorPlan,
+} from '../../shared/acappella/operator-intent';
+import type { PaletteCommandInfo } from '../../shared/interfaceNavigation';
+import {
+	matchTerminalRunAnswer,
+	OPERATOR_REACHING_KINDS,
+	navigationAction,
+	TERMINAL_RUN_LEFT_TYPED,
+	terminalRunQuestionLine,
+	type OperatorAction,
+	type OperatorResult,
+	type OperatorTerminalTarget,
+} from '../../shared/acappella/operator';
+import { getTerminalSessionId } from '../../shared/terminalScrollback';
 import { isQuickChatScope, scopeRebindBlocker } from '../../shared/acappella/quick-chat-scope';
 import {
 	applyAgentScope,
@@ -56,6 +73,16 @@ import {
 	isConversationalReply,
 	routeTargetSessionId,
 } from '../../shared/acappella/route-decision';
+import { liveDefaultVoiceAgentId } from '../../shared/acappella/voice-settings-schema';
+import {
+	DEFAULT_VOICE_LISTEN_MODE,
+	listenModeSwitchLine,
+	matchListenModeCommand,
+	WAKE_LISTEN_WINDOW_MS,
+	type VoiceListenMode,
+} from '../../shared/acappella/listen-mode';
+import { DEFAULT_WAKE_PHRASE } from '../../shared/acappella/voice-controls';
+import { findWakeAddress } from '../../shared/acappella/wake-address';
 import { isCorrectionUtterance, planCorrection } from './router/conductor-router';
 import type {
 	SttCallbacks,
@@ -91,7 +118,10 @@ import { ConversationalTranslator } from './speech/conversational-translator';
 import { DetailBuffer, detectDrillDownIntent } from './speech/drill-down';
 import { UtteranceComposer, type UtteranceComposerConfig } from './speech/utterance-composer';
 import { ConversationBuffer } from './router/conversation-buffer';
-import { SpeechScheduler, type SpeechRunResult } from './speech/speech-scheduler';
+import type { FrontTabRef } from './router/routing-context';
+import type { TabBriefing } from '../../shared/acappella/tab-briefing';
+import { PendingSendQueue } from './session/pending-send-queue';
+import { SpeechOutputCoordinator } from './session/speech-output';
 
 const LOG_CONTEXT = 'ACappella';
 
@@ -100,6 +130,53 @@ const DEFAULT_MAX_SPOKEN_SENTENCES = 2;
 
 /** How many utterances the Brain gets as "back to the auth one" context. */
 const DEFAULT_UTTERANCE_HISTORY = 8;
+
+/**
+ * How long a landing waits for the tab's briefing to be rewritten for speech.
+ * Past it, the landing line is said alone: the screen already moved.
+ */
+const LANDING_BRIEFING_TIMEOUT_MS = 5_000;
+
+/** How long a command typed without a press waits for "yes" before the question lapses. */
+export const TERMINAL_RUN_CONFIRM_WINDOW_MS = 60_000;
+
+/** How long an Operator question ("say yes to confirm", "X, or Y?") waits for its answer. */
+export const OPERATOR_QUESTION_WINDOW_MS = 20_000;
+
+/** Said when the user answers an Operator question with "no". */
+export const OPERATOR_QUESTION_DROPPED = 'Okay, leaving it.';
+/** Said when a paired device asks for an action that only this computer may take. */
+export const OPERATOR_REMOTE_REFUSAL = 'Only this computer can do that.';
+/** Said when a model's guess names several reaching steps: each needs its own yes. */
+export const OPERATOR_MODEL_MULTI_REFUSAL = 'Say those one at a time, and I will confirm each.';
+
+/** How long the command palette's rows are planned against before they are read again. */
+const PALETTE_COMMANDS_FRESH_MS = 5_000;
+
+/** The longest a turn waits for the FIRST read of the command palette. */
+const PALETTE_COMMANDS_FIRST_READ_MS = 1_500;
+
+/** A question the Operator asked, as it waits for the answer. */
+interface OperatorQuestion {
+	options: OperatorChoice[];
+	/** A yes-or-no question: only "yes" answers it, never a name that resembles it. */
+	confirm: boolean;
+	/**
+	 * The sentence a guessed question was about. "No" to a guess means the
+	 * sentence was a request after all, so it goes on to the Brain as said.
+	 */
+	fallbackUtterance?: string;
+}
+
+interface PendingOperatorQuestion extends OperatorQuestion {
+	timer: ReturnType<typeof setTimeout>;
+}
+
+/** A plan as one log word: what it will do, never what was said. */
+function describeOperatorPlan(plan: OperatorPlan): string {
+	if (plan.kind === 'run') return plan.actions.map((action) => action.kind).join('+');
+	return plan.kind;
+}
 
 // ---------------------------------------------------------------------------
 // Public shapes
@@ -179,6 +256,18 @@ export type VoiceRouteExecutor = (
  * constructs the tap with `pushAgentOutput` as its sink and hands the two verbs
  * over. See `src/main/ipc/handlers/acappella.ts`.
  */
+/**
+ * Performs an Operator action: moves the interface, sends nothing.
+ *
+ * Injected like {@link VoiceRouteExecutor}, and for the same reason: the turn
+ * rules are worth testing without a window. Throws {@link VoiceDispatchError}
+ * for a failure the user should hear about; anything else is a bug.
+ */
+export type VoiceOperatorExecutor = (
+	action: OperatorAction,
+	context: { roster: RosterAgent[] }
+) => Promise<OperatorResult>;
+
 export interface AgentReplyStream {
 	watch(params: { agentSessionId: string; tabId: string }): void;
 	unwatch(params: { agentSessionId: string; tabId: string }): void;
@@ -213,6 +302,34 @@ export interface VoiceSessionServiceOptions {
 	) => Promise<string>;
 	/** Executes route decisions. Absent until the executor is wired. */
 	executeRoute?: VoiceRouteExecutor;
+	/**
+	 * The executor's busy rule, asked without sending anything. A pending send
+	 * checks it before each retry so a destination that is still working costs
+	 * no turn. Absent, every retry asks the executor itself.
+	 */
+	isDispatchTargetBusy?: (target: {
+		agentSessionId: string;
+		tabId: string;
+		force?: boolean;
+	}) => boolean;
+	/**
+	 * Drives the interface for the Operator: navigation, Next Unread, opening a
+	 * surface. Absent, a navigation is refused by name rather than sent as a
+	 * prompt.
+	 */
+	operate?: VoiceOperatorExecutor;
+	/**
+	 * The command palette's rows (`maestro-cli nav commands`), which is what lets
+	 * the Operator run anything Cmd+K lists. Null when the window cannot answer.
+	 * Absent, the Operator still drives agents, tabs, panels and surfaces.
+	 */
+	getPaletteCommands?: () => Promise<PaletteCommandInfo[] | null>;
+	/**
+	 * Every write to a terminal PTY, by process id (`{agentId}-terminal-{tabId}`).
+	 * Watched only while a typed command waits for "yes", so Enter pressed in
+	 * that terminal answers the question by hand. Returns the unsubscribe.
+	 */
+	watchTerminalInput?: (listener: (processId: string, data: string) => void) => () => void;
 	/** Read at every send, including retries, so revoking the setting takes effect. */
 	getForceSendAllowed?: () => boolean;
 	/** Spoken-form budget handed to the translator for one rewritten chunk. */
@@ -245,8 +362,37 @@ export interface VoiceSessionServiceOptions {
 	 * is routed, which is what A Cappella did before conversation existed.
 	 */
 	getConversationalMode?: () => boolean;
+	/**
+	 * The agent a request lands on when no agent is clearly meant.
+	 *
+	 * A getter, read per turn, so choosing one in Voice Controls applies to the
+	 * next thing said. Handed to the Brain in the route context; the executor
+	 * reads the same setting when it resolves a `conductor` target.
+	 */
+	getDefaultAgentSessionId?: () => string | null;
+	/**
+	 * Read the tab in front: what it was opened for and its latest messages.
+	 *
+	 * Read on every turn rather than once at the landing, so a question asked
+	 * after the agent answered is answered from the answer. Absent means the
+	 * Conductor knows tabs only by name.
+	 */
+	readTabBriefing?: (ref: FrontTabRef) => TabBriefing | null;
 	getHoldWhileBusy?: () => boolean;
 	isScopeBusy?: (scope: VoiceScope) => boolean;
+	/**
+	 * The listen mode in force (Open mic, Wake word, Push-to-talk). Read live, so
+	 * a switch from Settings, the HUD, the CLI or the voice applies to the next
+	 * thing heard. Absent reads as Open mic.
+	 */
+	getListenMode?: () => VoiceListenMode;
+	/**
+	 * Store a listen mode. Called by {@link VoiceSessionService.setListenMode},
+	 * which every switch goes through, so {@link getListenMode} returns it next.
+	 */
+	persistListenMode?: (mode: VoiceListenMode) => void;
+	/** The phrase that addresses the session in Wake word mode, read live. */
+	getWakePhrase?: () => string;
 	/**
 	 * The live tap on a dispatched agent's output.
 	 *
@@ -339,6 +485,12 @@ export interface VoiceSessionSnapshot {
 	 * joined after the event went out. False while idle.
 	 */
 	listenPaused: boolean;
+	/** The listen mode in force (`listen-mode`), for a client that joined late. */
+	listenMode: VoiceListenMode;
+	/** Wake word mode: whether the next request needs no phrase. True while idle. */
+	awake: boolean;
+	/** The phrase that wakes the session in Wake word mode. */
+	wakePhrase: string;
 	startedAt: number | null;
 	providerIds: { stt: string; tts: string; brain: string };
 	/**
@@ -353,7 +505,7 @@ export interface VoiceSessionSnapshot {
 }
 
 /** The body of an event before the service stamps `sessionId`, `seq`, and `ts`. */
-type VoiceEventBody<T extends VoiceEventType> = Omit<
+export type VoiceEventBody<T extends VoiceEventType> = Omit<
 	Extract<VoiceEvent, { type: T }>,
 	keyof VoiceEventBase | 'type'
 >;
@@ -364,14 +516,7 @@ type VoiceEventBody<T extends VoiceEventType> = Omit<
 
 export class VoiceSessionService {
 	private readonly getForceSendAllowed: () => boolean;
-	private forceSend = false;
-	private pendingSends: {
-		decision: RouteDecision;
-		scope: VoiceScope;
-		agentSessionId: string;
-		tabId: string;
-	}[] = [];
-	private pendingSendTimer: ReturnType<typeof setTimeout> | null = null;
+	private readonly pendingSendQueue: PendingSendQueue;
 	private partialInFlight = false;
 	private speechActive = false;
 	private dispatchReadyForInput = false;
@@ -380,8 +525,16 @@ export class VoiceSessionService {
 	private readonly getVocabulary?: VoiceSessionServiceOptions['getVocabulary'];
 	private readonly refineTranscript?: VoiceSessionServiceOptions['refineTranscript'];
 	private vocabulary: string[] = [];
+	/**
+	 * The roster as last published. Only for deciding whether a sentence is a
+	 * standalone command BEFORE a turn starts (the settle fast path); the turn
+	 * itself always matches against a fresh read.
+	 */
+	private knownRoster: RosterAgent[] = [];
 	private transcriptAbort: AbortController | null = null;
 	private readonly executeRoute?: VoiceRouteExecutor;
+	private readonly operate?: VoiceOperatorExecutor;
+	private readonly watchTerminalInput?: VoiceSessionServiceOptions['watchTerminalInput'];
 	private readonly maxSpokenSentences: number;
 	private readonly maxSentencesPerTurn?: number;
 	private readonly getSpeechOptions?: () => { voiceId?: string; rate?: number };
@@ -411,14 +564,27 @@ export class VoiceSessionService {
 	private readonly conversation = new ConversationBuffer();
 	/** Whether the Conductor may talk back rather than dispatch. Read per turn. */
 	private readonly conversationalMode: () => boolean;
+	private readonly getDefaultAgentSessionId: () => string | null;
+	private readonly readTabBriefing: (ref: FrontTabRef) => TabBriefing | null;
 	private readonly announcer: BackgroundAnnouncer;
 	private readonly bargeIn: BargeInController;
+	private readonly speechOutput: SpeechOutputCoordinator;
+	private readonly flushPlayback?: () => void;
 
 	private readonly listeners = new Set<VoiceEventListener>();
 
 	private state: VoiceSessionState = 'idle';
-	/** A teardown is in flight. Guards the await inside `stopSession`. */
-	private stopping = false;
+	/** An in-flight teardown, awaited by later `stopSession` / `startSession` callers. */
+	private stopPromise: Promise<void> | null = null;
+	/** Every in-flight `startSession`, awaited by `dispose` so no recognizer starts after shutdown. */
+	private readonly activeStarts = new Set<Promise<VoiceSessionSnapshot>>();
+	/** Monotonic counter incremented before each `stt.start()` so an overtaken start only stops its own attempt. */
+	private sttStartGeneration = 0;
+	private disposed = false;
+
+	private get stopping(): boolean {
+		return this.stopPromise !== null;
+	}
 	/**
 	 * The microphone is gated shut while the session stays alive. See
 	 * {@link setListening}. Announced as `listen-gate`, never inferred from state:
@@ -430,6 +596,18 @@ export class VoiceSessionService {
 	private routeAbort: AbortController | null = null;
 	private readonly getHoldWhileBusy: () => boolean;
 	private readonly isScopeBusy: (scope: VoiceScope) => boolean;
+	private readonly getListenMode: () => VoiceListenMode;
+	private readonly persistListenMode?: (mode: VoiceListenMode) => void;
+	private readonly getWakePhrase: () => string;
+	/**
+	 * Wake word mode: the next request needs no phrase. Set by the phrase, a
+	 * button press, a session start, and a question the session asked; cleared
+	 * by each request and by {@link WAKE_LISTEN_WINDOW_MS} of silence. Kept in
+	 * every mode, and only read in Wake word mode, so switching into it mid-turn
+	 * finds an honest value.
+	 */
+	private awake = true;
+	private awakeTimer: ReturnType<typeof setTimeout> | null = null;
 	private sessionId: string | null = null;
 	private scope: VoiceScope | null = null;
 	/**
@@ -456,6 +634,43 @@ export class VoiceSessionService {
 	 */
 	private pendingClarification: { question: string; utterance: string } | null = null;
 
+	/**
+	 * A command typed into a terminal from speech heard without a press, waiting
+	 * for "yes" (or for Enter pressed in that terminal, which drops the question).
+	 */
+	private pendingTerminalRun: {
+		target: OperatorTerminalTarget;
+		turn: number;
+		timer: ReturnType<typeof setTimeout>;
+		stopWatching: () => void;
+	} | null = null;
+
+	/**
+	 * A question the Operator asked about the interface, waiting for its answer:
+	 * "say yes to confirm" before a command that removes something, or "X, or Y?"
+	 * when two controls fit. Consumed by the next utterance, and lapsed after
+	 * {@link OPERATOR_QUESTION_WINDOW_MS}, so a stale "yes" confirms nothing.
+	 */
+	private pendingOperatorQuestion: PendingOperatorQuestion | null = null;
+
+	/**
+	 * The command palette's rows as last read. The array is replaced only when
+	 * its content changes: the planner caches its index on this identity.
+	 */
+	private paletteCommands: readonly PaletteCommandInfo[] = [];
+	private paletteCommandsKey = '';
+	private paletteCommandsAt = 0;
+	private paletteRefresh: Promise<void> | null = null;
+	private readonly getPaletteCommands?: () => Promise<PaletteCommandInfo[] | null>;
+
+	/**
+	 * The tab the Conductor last put in front of the user, by a landing or a
+	 * dispatch. Its transcript is read into every routing turn after it, so the
+	 * Conductor talks about what is on screen. Null until one happens; a bound
+	 * session falls back to the tab its scope names.
+	 */
+	private frontTabRef: FrontTabRef | null = null;
+
 	/** The last decision, for the HUD's "why did it go there" line. */
 	private lastDecision: RouteDecision | null = null;
 
@@ -468,38 +683,6 @@ export class VoiceSessionService {
 	 * dropped: async providers resolve after the user has already moved on.
 	 */
 	private turn = 0;
-	/** The speech run currently on the floor, or null when nothing is speaking. */
-	private activeUtteranceId: string | null = null;
-
-	/** The scheduler driving the run on the floor. One per run, never reused. */
-	private scheduler: SpeechScheduler | null = null;
-	/**
-	 * Suppresses the scheduler's end handling for a run being torn down.
-	 *
-	 * A stop word and a session teardown cancel speech on their way out and own
-	 * the events themselves; without this the scheduler would emit a `speak-end`
-	 * into a session that is already closing and try to hand the floor back.
-	 */
-	private speechTeardown = false;
-	/** A provider failure reported by the scheduler, read when the run ends. */
-	private speechError: Error | null = null;
-	/** Cancels the translator stream feeding the run. Barge-in's fourth step. */
-	private translationAbort: AbortController | null = null;
-
-	/** The agent turn the tap is following, or null when nothing is being streamed. */
-	private streamTarget: { agentSessionId: string; tabId: string; turn: number } | null = null;
-	/**
-	 * Translations run one at a time, chained.
-	 *
-	 * The tap emits chunks from a process event while the previous chunk's rewrite
-	 * is still in flight, and a spoken reply whose second thought overtakes its
-	 * first is worse than a slow one.
-	 */
-	private streamChain: Promise<void> = Promise.resolve();
-	/** The untranslated output of the turn being spoken, for `drill-down.ts`. */
-	private streamDetail = '';
-	/** The turn's first-token timing is marked once, on the first chunk, not per chunk. */
-	private streamMarked = false;
 
 	/**
 	 * Timings for the turn being spoken now.
@@ -512,6 +695,9 @@ export class VoiceSessionService {
 
 	constructor(options: VoiceSessionServiceOptions) {
 		this.getHoldWhileBusy = options.getHoldWhileBusy ?? (() => false);
+		this.getListenMode = options.getListenMode ?? (() => DEFAULT_VOICE_LISTEN_MODE);
+		this.persistListenMode = options.persistListenMode;
+		this.getWakePhrase = () => options.getWakePhrase?.()?.trim() || DEFAULT_WAKE_PHRASE;
 		this.isScopeBusy = options.isScopeBusy ?? (() => false);
 		this.getForceSendAllowed = options.getForceSendAllowed ?? (() => false);
 		this.providers = options.providers;
@@ -519,11 +705,15 @@ export class VoiceSessionService {
 		this.getVocabulary = options.getVocabulary;
 		this.refineTranscript = options.refineTranscript;
 		this.executeRoute = options.executeRoute;
+		this.operate = options.operate;
+		this.getPaletteCommands = options.getPaletteCommands;
+		this.watchTerminalInput = options.watchTerminalInput;
 		this.maxSpokenSentences = options.maxSpokenSentences ?? DEFAULT_MAX_SPOKEN_SENTENCES;
 		this.maxSentencesPerTurn = options.maxSentencesPerTurn;
 		this.getSpeechOptions = options.getSpeechOptions;
 		this.utteranceHistoryLimit = options.utteranceHistoryLimit ?? DEFAULT_UTTERANCE_HISTORY;
 		this.onSpeechChunk = options.onSpeechChunk;
+		this.flushPlayback = options.flushPlayback;
 		this.checkReadiness = options.checkReadiness;
 		this.getProviderState = options.getProviderState;
 		this.pipelineShape = options.pipelineShape ?? 'cascade';
@@ -537,9 +727,11 @@ export class VoiceSessionService {
 		this.announcer = new BackgroundAnnouncer({
 			getScope: () => this.scope ?? { kind: 'conductor' },
 			getSetting: () => options.getBackgroundAnnouncementSetting?.(),
-			getForegroundAgentSessionId: () => this.streamTarget?.agentSessionId ?? null,
+			getForegroundAgentSessionId: () => this.speechOutput.getForegroundAgentSessionId(),
 		});
 		this.conversationalMode = () => options.getConversationalMode?.() ?? false;
+		this.getDefaultAgentSessionId = () => options.getDefaultAgentSessionId?.() ?? null;
+		this.readTabBriefing = options.readTabBriefing ?? (() => null);
 		this.composer = new UtteranceComposer({
 			// Read through the getter so a settings change takes effect on the next
 			// thought rather than on the next session: a person who finds it too
@@ -560,6 +752,10 @@ export class VoiceSessionService {
 				);
 				void this.runTurn(text, confidence, durationMs);
 			},
+			// A command that is nothing but itself is sent the moment it is heard:
+			// "next unread" said five times in a row must not wait out the settle
+			// window five times.
+			completesThought: (pending) => this.isStandaloneCommand(pending),
 			// A growing partial, so the transcript does not blank between the halves
 			// of one sentence and make a composing session look like a stalled one.
 			// `held` tells the HUD this is a finished sentence waiting to be sent,
@@ -578,13 +774,82 @@ export class VoiceSessionService {
 			// with those in front of it has already done these two steps.
 			duck: (gain, rampMs) => options.duckPlayback?.(gain, rampMs),
 			flushPlayback: () => options.flushPlayback?.(),
-			cancelSpeech: () => this.scheduler?.cancel('interrupted') ?? null,
-			cancelTranslation: () => this.abortTranslation(),
+			cancelSpeech: () => this.speechOutput.cancelScheduler('interrupted'),
+			cancelTranslation: () => this.speechOutput.abortTranslation(),
 			// Deliberately no `rememberSpoken`: the scheduler's end handler is the one
 			// owner of the conversation memory, and a second writer here would record
 			// every interrupted turn twice.
 			toListening: () => this.finishBargeIn(),
 			guardMs: options.bargeInGuardMs,
+		});
+		this.speechOutput = new SpeechOutputCoordinator({
+			tts: this.providers.tts,
+			translator: this.translator,
+			detail: this.detail,
+			bargeIn: this.bargeIn,
+			agentReplyStream: this.agentReplyStream,
+			maxSentencesPerTurn: this.maxSentencesPerTurn,
+			getSpeechOptions: this.getSpeechOptions,
+			onSpeechChunk: this.onSpeechChunk,
+			getState: () => this.state,
+			getTurn: () => this.turn,
+			isCurrentTurn: (turn) => this.isCurrentTurn(turn),
+			transition: (to) => this.transition(to),
+			emitListenStart: () => this.emitListenStart(),
+			emitSpeakStart: (body) => this.emit('speak-start', body),
+			emitSpeakSentence: (body) => this.emit('speak-sentence', body),
+			emitSpeakEnd: (body) => this.emit('speak-end', body),
+			emitAgentReply: (body) => this.emit('agent-reply', body),
+			markTimer: (stage) => this.timer?.mark(stage),
+			closeTurnMetrics: () => this.closeTurnMetrics(),
+			onProviderError: (error, providerId) => this.failFromProvider(error, providerId),
+			onUnexpectedError: (error, context) => this.closeFloorOnUnexpectedError(error, context),
+			onFloorQuiet: () => this.deliverBackgroundAnnouncement(),
+		});
+		this.pendingSendQueue = new PendingSendQueue({
+			getForceSendAllowed: () => this.getForceSendAllowed(),
+			getSessionId: () => this.sessionId,
+			canSchedule: () => this.state !== 'idle' && this.state !== 'error' && !this.stopping,
+			canSetForceSend: (enabled) =>
+				Boolean(
+					this.sessionId &&
+					this.state !== 'idle' &&
+					this.state !== 'error' &&
+					(!enabled || this.getForceSendAllowed())
+				),
+			isSessionOpen: () => this.state !== 'idle' && this.state !== 'error',
+			isReadyToRetry: () =>
+				this.state === 'listening' &&
+				!this.composer.composing &&
+				!this.partialInFlight &&
+				!this.speechActive,
+			isTargetBusy: (item, force) =>
+				options.isDispatchTargetBusy?.({
+					agentSessionId: item.agentSessionId,
+					tabId: item.tabId,
+					force,
+				}) ?? false,
+			hasExecutor: () => Boolean(this.executeRoute),
+			getRoster: () => this.getRoster(),
+			executeRoute: (decision, context) => this.executeRoute!(decision, context),
+			beginRetryTurn: () => {
+				const turn = ++this.turn;
+				this.dispatchReadyForInput = false;
+				this.walkTo(['transcribing', 'routing', 'dispatching']);
+				return turn;
+			},
+			isCurrentTurn: (turn) => this.isCurrentTurn(turn),
+			finishDispatch: (decision, result, turn) => this.finishDispatch(decision, result, turn),
+			isBusyError: (error) => error instanceof VoiceDispatchBusyError,
+			onRetryBusy: () => {
+				this.transition('listening');
+				this.emitListenStart();
+			},
+			onRetryError: (error) => {
+				if (error instanceof VoiceDispatchError) this.fail('dispatch-failed', error.message);
+				else this.closeFloorOnUnexpectedError(error, 'acappella.pendingSend');
+			},
+			onSendStateChange: (sendState) => this.emit('send-state', sendState),
 		});
 	}
 
@@ -623,6 +888,9 @@ export class VoiceSessionService {
 			windowId: this.windowId,
 			seq: this.seq,
 			listenPaused: this.listenPaused,
+			listenMode: this.getListenMode(),
+			awake: this.getListenMode() !== 'wake-word' || this.awake,
+			wakePhrase: this.getWakePhrase(),
 			startedAt: this.startedAt,
 			providerIds: {
 				stt: this.providers.stt.id,
@@ -671,12 +939,38 @@ export class VoiceSessionService {
 		 * there is no moment of hot microphone before the first hold.
 		 */
 		paused?: boolean;
+		stillRequested?: () => boolean;
 	}): Promise<VoiceSessionSnapshot> {
-		if (this.state !== 'idle') {
+		if (this.disposed) return this.getSnapshot();
+		const promise = this.runStartSession(params).finally(() => {
+			this.activeStarts.delete(promise);
+		});
+		this.activeStarts.add(promise);
+		return promise;
+	}
+
+	private async runStartSession(params: {
+		scope: VoiceScope;
+		source?: WakeSource;
+		origin?: VoiceOrigin;
+		windowId?: VoiceWindowId;
+		paused?: boolean;
+		stillRequested?: () => boolean;
+	}): Promise<VoiceSessionSnapshot> {
+		if (params.stillRequested?.() === false) return this.getSnapshot();
+		while (!this.disposed && (this.stopPromise || this.state !== 'idle')) {
 			await this.stopSession('replaced');
 		}
+		if (this.disposed || params.stillRequested?.() === false) return this.getSnapshot();
 
-		this.sessionId = generateUUID();
+		const mySessionId = generateUUID();
+		this.sessionId = mySessionId;
+		const snapshotAfterCancellation = async () => {
+			// The wake detector may be handing off capture. Don't tell it the
+			// arming attempt is over while teardown still reports an active owner.
+			await this.stopPromise;
+			return this.getSnapshot();
+		};
 		this.scope = params.scope;
 		this.origin = params.origin ?? { kind: 'local' };
 		this.windowId = params.windowId ?? null;
@@ -686,11 +980,18 @@ export class VoiceSessionService {
 		// Anything half-said before this session began belongs to the last one.
 		this.composer.cancel();
 		this.conversation.clear();
-		this.activeUtteranceId = null;
+		this.speechOutput.cancel();
 		this.pendingClarification = null;
+		this.clearPendingTerminalRun();
+		this.clearPendingOperatorQuestion();
+		this.frontTabRef = null;
 		this.lastDecision = null;
 		this.lastDispatch = null;
 		this.turn += 1;
+		// Starting a session IS asking to talk, whatever started it: a press, a
+		// hotkey, or the wake word itself. The first request needs no phrase.
+		this.clearAwakeTimer();
+		this.awake = true;
 
 		this.transition('arming');
 		this.emit('wake', {
@@ -706,6 +1007,14 @@ export class VoiceSessionService {
 		// then discovered it has nowhere to send the audio has already cost the user
 		// a recording light and an OS permission prompt for nothing.
 		const readiness = await this.checkReadiness?.();
+		if (
+			this.disposed ||
+			this.stopping ||
+			this.sessionId !== mySessionId ||
+			this.state !== 'arming'
+		) {
+			return snapshotAfterCancellation();
+		}
 		if (readiness && !readiness.canStartSession) {
 			const blocked = readiness.blocking[0];
 			this.fail(
@@ -716,9 +1025,18 @@ export class VoiceSessionService {
 			return this.getSnapshot();
 		}
 
+		const mySttGen = ++this.sttStartGeneration;
 		try {
 			await this.providers.stt.start(this.sttCallbacks());
 		} catch (error) {
+			if (
+				this.disposed ||
+				this.stopping ||
+				this.sessionId !== mySessionId ||
+				this.state !== 'arming'
+			) {
+				return snapshotAfterCancellation();
+			}
 			if (isVoiceProviderError(error)) {
 				this.failFromProvider(error, this.providers.stt.id);
 			} else {
@@ -729,6 +1047,28 @@ export class VoiceSessionService {
 				);
 			}
 			return this.getSnapshot();
+		}
+
+		if (
+			this.disposed ||
+			this.stopping ||
+			this.sessionId !== mySessionId ||
+			this.state !== 'arming'
+		) {
+			// Teardown ran while stt.start() was in flight; stop the recognizer
+			// unless stopSession() is already tearing it down or a newer startSession
+			// is still holding or starting it.
+			if (!this.stopping && (this.sttStartGeneration === mySttGen || this.getState() === 'error')) {
+				try {
+					await this.providers.stt.stop();
+				} catch (error) {
+					void captureException(error as Error, {
+						context: 'acappella.abortedStart',
+						providerId: this.providers.stt.id,
+					});
+				}
+			}
+			return snapshotAfterCancellation();
 		}
 
 		// Ahead of the first `listen-start`, so nothing that follows the stream
@@ -750,7 +1090,16 @@ export class VoiceSessionService {
 		// Immediately after the floor opens, so a client that joined mid-session
 		// never has to guess which engines it is actually talking to.
 		this.publishProviderState();
+		// Which speech counts. In Wake word mode the first request is free, and
+		// silence after it puts the session to sleep like any other request.
+		this.emitListenMode();
+		if (this.getListenMode() === 'wake-word') this.armAwakeWindow();
 		await this.publishRoster();
+		// Read the command palette now, behind the open floor, so the first thing
+		// said can already be any command it lists.
+		if ((this.scope ?? { kind: 'conductor' }).kind === 'conductor' && this.operate) {
+			void this.refreshPaletteCommands();
+		}
 
 		return this.getSnapshot();
 	}
@@ -758,34 +1107,26 @@ export class VoiceSessionService {
 	/** End the session and release the floor. Safe to call when already idle. */
 	async stopSession(reason: VoiceStopReason): Promise<void> {
 		// Re-entrant by construction: this awaits the recogniser's own teardown, and
-		// a second caller arriving inside that window (two hotkeys, a stop word and a
-		// window close) would find the state still non-idle and tear the same session
-		// down twice.
-		if (this.state === 'idle' || this.stopping) return;
-		this.stopping = true;
-		try {
-			await this.runStopSession(reason);
-		} finally {
-			this.stopping = false;
+		// a second caller arriving inside that window (two hotkeys, a stop word, a
+		// window close, or a restart) waits for the in-flight teardown rather than
+		// starting a second teardown or overlapping a new session.
+		if (this.stopPromise) {
+			await this.stopPromise;
+			return;
 		}
+		if (this.state === 'idle') return;
+		const promise = this.runStopSession(reason).finally(() => {
+			if (this.stopPromise === promise) {
+				this.stopPromise = null;
+			}
+		});
+		this.stopPromise = promise;
+		await promise;
 	}
 
 	private async runStopSession(reason: VoiceStopReason): Promise<void> {
-		if (this.busyGateTimer) clearInterval(this.busyGateTimer);
-		this.busyGateTimer = null;
+		this.haltSessionActivity();
 		this.manualListenPaused = false;
-		this.routeAbort?.abort();
-		this.routeAbort = null;
-		this.turn += 1;
-		this.clearPendingSends();
-		this.forceSend = false;
-		this.partialInFlight = false;
-		this.speechActive = false;
-		this.dispatchReadyForInput = false;
-		this.cancelSpeech();
-		// A half-collected thought belongs to the session that is ending. Letting it
-		// settle afterwards would dispatch a fragment into a session nobody is in.
-		this.composer.cancel();
 		// So does an unfinished discussion: the next session starts a new one.
 		this.conversation.clear();
 
@@ -810,19 +1151,22 @@ export class VoiceSessionService {
 		// The gate belongs to the session it was closed in. Carried over, the next
 		// session would open deaf with nothing on screen having asked for that.
 		this.listenPaused = false;
+		this.clearAwakeTimer();
+		this.awake = true;
 		this.startedAt = null;
 		this.recentUtterances = [];
 		// A question nobody answered, and a dispatch nobody can correct any more:
 		// both belong to the session that just ended.
 		this.pendingClarification = null;
+		this.clearPendingTerminalRun();
+		this.clearPendingOperatorQuestion();
 		this.lastDispatch = null;
 		// So does the conversation: what was said out loud, the detail behind it,
 		// and a backlog of completions nobody is listening for any more.
 		this.translator.reset();
 		this.detail.clear();
 		this.announcer.clear();
-		this.streamDetail = '';
-		this.streamMarked = false;
+		this.speechOutput.resetStreamMetadata();
 	}
 
 	/**
@@ -844,6 +1188,9 @@ export class VoiceSessionService {
 	 *          no-op rather than an error.
 	 */
 	interrupt(source: InterruptSource = 'voice'): boolean {
+		// A Wake word session asleep is not being talked to: a conversation in the
+		// room must not cut its reply off. Saying the phrase wakes it first.
+		if (source === 'voice' && !this.acceptsVoiceBargeIn()) return false;
 		// Force Send keeps the microphone usable while an accepted request is
 		// still running. Never interrupt a renderer delivery that has no receipt.
 		if (
@@ -853,7 +1200,7 @@ export class VoiceSessionService {
 				(this.scope?.kind === 'group-chat' && !this.getHoldWhileBusy()))
 		) {
 			this.turn += 1;
-			this.stopStreaming();
+			this.speechOutput.stopStreaming();
 			this.transition('listening');
 			this.emitListenStart();
 			return true;
@@ -867,7 +1214,10 @@ export class VoiceSessionService {
 		// Announced BEFORE the teardown, because the teardown's own `speak-end` is
 		// the consequence: a client reading the stream should see what happened and
 		// then what it cost, in that order.
-		this.emit('barge-in', { source, cancelledUtteranceId: this.activeUtteranceId ?? undefined });
+		this.emit('barge-in', {
+			source,
+			cancelledUtteranceId: this.speechOutput.getActiveUtteranceId() ?? undefined,
+		});
 
 		// Duck, flush, cancel the synthesis, cancel the rewrite behind it, then
 		// reopen the floor. The order is the controller's, not this file's.
@@ -883,7 +1233,7 @@ export class VoiceSessionService {
 	 * has to hand the floor back.
 	 */
 	private finishBargeIn(): void {
-		this.stopStreaming();
+		this.speechOutput.stopStreaming();
 		if (this.state !== 'speaking') return;
 		this.transition('interrupted');
 		this.transition('listening');
@@ -946,68 +1296,7 @@ export class VoiceSessionService {
 		tabId: string;
 		text: string;
 	}): Promise<boolean> {
-		if (this.state !== 'dispatching') {
-			logger.warn(`Agent reply ignored in state '${this.state}'`, LOG_CONTEXT);
-			return false;
-		}
-
-		const turn = this.turn;
-		this.timer?.mark('agentFirstToken');
-		// Nothing is arriving on the tap for this turn: the whole reply is right
-		// here, so a tap still following the tab would only double-speak it.
-		this.stopStreaming();
-
-		const sentences: string[] = [];
-		try {
-			for await (const sentence of this.translator.translate({
-				agentSessionId: params.agentSessionId,
-				tabId: params.tabId,
-				text: params.text,
-				kind: 'final',
-			})) {
-				sentences.push(sentence);
-			}
-		} catch (error) {
-			if (!isVoiceProviderError(error)) throw error;
-			this.failFromProvider(error, error.providerId);
-			return true;
-		}
-		if (!this.isCurrentTurn(turn)) return false;
-
-		const spokenText = sentences.join(' ');
-		this.emit('agent-reply', {
-			agentSessionId: params.agentSessionId,
-			tabId: params.tabId,
-			text: params.text,
-			spokenText,
-		});
-		// The real output, retained so "tell me more" is instant and costs nothing.
-		this.detail.record({
-			agentSessionId: params.agentSessionId,
-			tabId: params.tabId,
-			detail: params.text,
-			spoken: [],
-		});
-
-		if (sentences.length === 0) {
-			// Nothing worth speaking. Take the floor back rather than opening a
-			// speech run with no sentences in it.
-			this.transition('listening');
-			this.emitListenStart();
-			return true;
-		}
-
-		this.transition('speaking');
-		try {
-			await this.speak(spokenText, turn);
-		} catch (error) {
-			// A streaming voice can throw mid-iteration. Without this the rejection
-			// leaves through the caller (an IPC handler) and the session sits in
-			// `speaking` holding a floor nothing will ever hand back.
-			if (isVoiceProviderError(error)) this.failFromProvider(error, error.providerId);
-			else this.closeFloorOnUnexpectedError(error as Error, 'acappella.speak');
-		}
-		return true;
+		return this.speechOutput.submitAgentReply(params);
 	}
 
 	/**
@@ -1022,26 +1311,7 @@ export class VoiceSessionService {
 	 * second thought overtakes its first is worse than a slow one.
 	 */
 	pushAgentOutput(chunk: AgentOutputChunk): void {
-		const target = this.streamTarget;
-		if (!target) return;
-		if (chunk.agentSessionId !== target.agentSessionId || chunk.tabId !== target.tabId) return;
-		if (!this.isCurrentTurn(target.turn)) {
-			// The user has moved on. Stop following the tab rather than speaking an
-			// answer to a question they have already replaced.
-			this.stopStreaming();
-			return;
-		}
-		if (this.state !== 'dispatching' && this.state !== 'speaking') return;
-
-		// Retained untranslated, which is what every follow-up is served from.
-		this.streamDetail += this.streamDetail ? ` ${chunk.text}` : chunk.text;
-
-		this.streamChain = this.streamChain
-			.then(() => this.speakChunk(chunk, target.turn))
-			.catch((error: Error) => {
-				if (isVoiceProviderError(error)) this.failFromProvider(error, error.providerId);
-				else this.closeFloorOnUnexpectedError(error, 'acappella.pushAgentOutput');
-			});
+		this.speechOutput.pushAgentOutput(chunk);
 	}
 
 	/**
@@ -1130,13 +1400,19 @@ export class VoiceSessionService {
 			voiceScopeAgentId(this.scope ?? { kind: 'conductor' })
 		);
 		this.providers.stt.setVocabulary?.(this.vocabulary);
+		this.knownRoster = roster;
 		this.emit('agent-roster', { agents: roster });
 		return roster;
 	}
 
 	/** Stop the session and drop every subscriber. Called on app shutdown. */
 	async dispose(): Promise<void> {
+		this.disposed = true;
+		this.clearAwakeTimer();
 		await this.stopSession('shutdown');
+		while (this.activeStarts.size > 0) {
+			await Promise.all([...this.activeStarts]);
+		}
 		this.listeners.clear();
 	}
 
@@ -1163,14 +1439,29 @@ export class VoiceSessionService {
 
 	private sttCallbacks(): SttCallbacks {
 		return {
-			onPartial: (text, stability) => {
+			onPartial: (rawText, stability) => {
+				// Asleep in Wake word mode, only speech that opens with the phrase is
+				// shown, and without the phrase. A partial never wakes the session: it
+				// is a guess the recogniser may still take back.
+				const admitted = this.admitSpeech(rawText, false);
+				if (!admitted) return;
+				const text = admitted.text;
 				if (this.state === 'dispatching') this.interrupt('voice');
 				if (this.state !== 'listening') return;
 				this.partialInFlight = text.trim().length > 0;
 				this.timer?.mark('firstPartial');
 				this.emit('partial-transcript', { text, stability });
 			},
-			onFinal: (text, confidence, durationMs) => {
+			onFinal: (rawText, confidence, durationMs) => {
+				const admitted = this.admitSpeech(rawText, true);
+				if (!admitted) {
+					this.partialInFlight = false;
+					return;
+				}
+				const text = admitted.text;
+				// The phrase said over a reply is talking over it, the same as speech
+				// is in Open mic.
+				if (admitted.woke && this.state === 'speaking') this.interrupt('voice');
 				if (this.state === 'dispatching') this.interrupt('voice');
 				this.partialInFlight = false;
 				if (this.state !== 'listening') {
@@ -1189,6 +1480,8 @@ export class VoiceSessionService {
 					void this.runTurn(text, confidence, durationMs);
 					return;
 				}
+				// The phrase on its own: awake, and waiting for the request.
+				if (admitted.woke && !text.trim()) return;
 				this.composer.add(text, confidence, durationMs);
 			},
 			onError: (error) => {
@@ -1208,16 +1501,22 @@ export class VoiceSessionService {
 	 */
 	private async runTurn(text: string, confidence: number, durationMs?: number): Promise<void> {
 		const turn = ++this.turn;
+		const turnStartedAt = Date.now();
 		this.transcriptAbort?.abort();
 		this.dispatchReadyForInput = false;
 
 		try {
 			this.timer?.mark('finalTranscript');
 			this.transition('transcribing');
+			// A sentence that is already a whole command needs no vocabulary pass:
+			// the pass exists to fix names a recogniser misheard, and these matched
+			// exactly. Skipping it keeps a model round trip (up to its timeout) out
+			// of the commands people fire fastest.
 			if (
 				this.refineTranscript &&
 				this.providers.stt.acceptsAudio &&
-				this.providers.stt.transcribesSpeech !== false
+				this.providers.stt.transcribesSpeech !== false &&
+				!this.isStandaloneCommand(text)
 			) {
 				const abort = new AbortController();
 				this.transcriptAbort = abort;
@@ -1230,24 +1529,40 @@ export class VoiceSessionService {
 			}
 			this.emit('final-transcript', { text, confidence, durationMs });
 
-			const utterance = text.trim();
+			let utterance = text.trim();
 			if (!utterance) {
 				this.transition('listening');
 				this.emitListenStart();
 				return;
 			}
 
+			// One phrase, one request: the next one needs the phrase again.
+			if (this.getListenMode() === 'wake-word') this.setAwake(false);
+
+			// "Wake word mode" is said to Maestro in every scope. In an agent's tab it
+			// would otherwise become a prompt that agent cannot do anything with.
+			if (
+				this.providers.stt.acceptsAudio &&
+				(await this.switchListenModeBySpeech(utterance, turn))
+			) {
+				return;
+			}
+			if (!this.isCurrentTurn(turn)) return;
+
 			// Keep adding to the collected request in this scope. Its target was
 			// resolved by the first delivery attempt and cannot drift with focus.
-			const pending = this.pendingSends.find(
-				(item) => canonicalJson(item.scope) === canonicalJson(this.scope)
-			);
-			if (pending && this.providers.stt.transcribesSpeech !== false) {
-				pending.decision = {
-					...pending.decision,
-					prompt: `${pending.decision.prompt}\n\n${utterance}`,
-				};
-				this.publishSendState();
+			// Never an Operator command: "next unread" is said to Maestro, and
+			// folding it into a prompt waiting on a busy agent swallowed every
+			// command said after the first send went pending.
+			if (
+				this.providers.stt.transcribesSpeech !== false &&
+				!this.isStandaloneCommand(utterance) &&
+				this.pendingSendQueue.appendIfPending(this.scope, utterance)
+			) {
+				logger.info(
+					`Voice utterance added to the pending send (${utterance.length} chars); its destination is still busy`,
+					LOG_CONTEXT
+				);
 				this.transition('listening');
 				this.emitListenStart();
 				return;
@@ -1265,6 +1580,58 @@ export class VoiceSessionService {
 				this.transition('listening');
 				this.emitListenStart();
 				return;
+			}
+
+			// The answer to "run it?". Anything else lets the question lapse: the
+			// command stays typed, and the words go on as usual.
+			const pendingRun = this.clearPendingTerminalRun();
+			const runAnswer = pendingRun ? matchTerminalRunAnswer(utterance) : null;
+			if (pendingRun && runAnswer) {
+				this.transition('routing');
+				if (runAnswer === 'run') {
+					await this.runOperatorAction(
+						{ kind: 'terminal-input', text: '', submit: true, target: pendingRun },
+						this.knownRoster,
+						turn
+					);
+					return;
+				}
+				await this.speakLine(TERMINAL_RUN_LEFT_TYPED, turn, 'acappella.terminalRunAnswer');
+				return;
+			}
+
+			// The answer to a question the Operator asked ("say yes to confirm",
+			// "Settings, or Agent Settings?"). Anything that is not an answer lets
+			// the question lapse and is heard as the new sentence it is.
+			let skipOperator = false;
+			const operatorQuestion = this.clearPendingOperatorQuestion();
+			if (operatorQuestion) {
+				const answer = matchTerminalRunAnswer(utterance);
+				const saidYes = answer === 'run';
+				const chosen = operatorQuestion.confirm
+					? saidYes
+						? 0
+						: null
+					: matchOperatorChoice(utterance, operatorQuestion.options, saidYes);
+				if (chosen !== null) {
+					this.transition('routing');
+					await this.runOperatorAction(
+						operatorQuestion.options[chosen].action,
+						this.knownRoster,
+						turn
+					);
+					return;
+				}
+				if (answer === 'cancel') {
+					if (!operatorQuestion.fallbackUtterance) {
+						this.transition('routing');
+						await this.speakLine(OPERATOR_QUESTION_DROPPED, turn, 'acappella.operatorAnswer');
+						return;
+					}
+					// "No" to a guess: the sentence was a request, so route it as one.
+					utterance = operatorQuestion.fallbackUtterance;
+					skipOperator = true;
+				}
 			}
 
 			this.rememberUtterance(utterance);
@@ -1302,8 +1669,45 @@ export class VoiceSessionService {
 				return;
 			}
 
+			// What the sentence asks of the interface itself ("next unread", "collapse
+			// the left panel", "show running agents", anything the command palette
+			// lists) is read before any Brain runs: moving the screen must not wait
+			// on a model. Conductor mode only, because it is the one that addresses
+			// Maestro itself; every other binding sends its words on. A session wired
+			// without an Operator leaves them to the Brain.
+			//
+			// A TENTATIVE plan is a partial fit. A model reads the sentence better
+			// than a partial fit does, so it gets the first say; the plan is what
+			// happens when there is no model, or the model has no better answer.
+			// Without that, the keyword router sends "open the right thing" to an
+			// agent as a prompt.
+			let tentativePlan: OperatorPlan | null = null;
+			const operates = scope.kind === 'conductor' && this.operate !== undefined && !skipOperator;
+			if (operates) {
+				await this.paletteCommandsReady();
+				if (!this.isCurrentTurn(turn)) return;
+				const plan = this.planOperator(utterance, roster);
+				if (plan && (!plan.tentative || this.providers.brain.tier === 'mock')) {
+					logger.info(
+						`Voice Operator plan '${describeOperatorPlan(plan)}' matched ${Date.now() - turnStartedAt} ms after the utterance was composed`,
+						LOG_CONTEXT
+					);
+					await this.runOperatorPlan(plan, roster, turn, utterance);
+					return;
+				}
+				tentativePlan = plan;
+			}
+
 			const startedAt = Date.now();
 			const context = this.routeContext(roster, scope);
+			if (operates) {
+				// The few controls nearest what was said, so "operate" can name one.
+				const nearest = nearestOperatorCommands(utterance, {
+					roster,
+					commands: this.paletteCommands,
+				});
+				if (nearest.length > 0) context.operatorCommands = nearest;
+			}
 			let decision: RouteDecision;
 			if (isTabScope(scope)) {
 				// Tab mode: the utterance IS the message, and the Conductor has nothing
@@ -1338,11 +1742,14 @@ export class VoiceSessionService {
 
 			this.timer?.mark('routeDecision');
 			this.lastDecision = decision;
-			this.emit('route-decision', {
-				decision,
-				brainProviderId: scopeRouter ?? this.providers.brain.id,
-				latencyMs: Date.now() - startedAt,
-			});
+			const brainProviderId = scopeRouter ?? this.providers.brain.id;
+			const latencyMs = Date.now() - startedAt;
+			logger.info(
+				`Voice turn routed by ${brainProviderId}: ${describeRouteOutcome(decision, roster)} ` +
+					`(routing ${latencyMs} ms, ${Date.now() - turnStartedAt} ms after the utterance was composed)`,
+				LOG_CONTEXT
+			);
+			this.emit('route-decision', { decision, brainProviderId, latencyMs });
 
 			if (isClarification(decision)) {
 				// The router is not sure enough to act. Ask, remember what the question
@@ -1352,10 +1759,49 @@ export class VoiceSessionService {
 				return;
 			}
 
+			if (decision.intent === 'operate') {
+				// The model names a control; the planner resolves the name. Its own
+				// certain reading wins, then the partial fit the sentence had before
+				// the model was asked, and only then the question.
+				const named =
+					scope.kind === 'conductor' && this.operate
+						? this.planOperator(decision.prompt, roster)
+						: null;
+				const plan = named && !named.tentative ? named : (tentativePlan ?? named);
+				if (plan) {
+					await this.runOperatorPlan(
+						plan === named ? this.confirmModelPlan(plan) : plan,
+						roster,
+						turn,
+						utterance
+					);
+				} else
+					await this.askForClarification(
+						{
+							...decision,
+							clarify:
+								'Which Maestro control do you want to use? I could not match that interface action.',
+						},
+						context,
+						utterance,
+						turn
+					);
+				return;
+			}
+
 			// Talking, not sending. The floor comes straight back, so the next thing
 			// said continues the same exchange rather than starting a new one.
 			if (isConversationalReply(decision)) {
 				await this.speakConversationalReply(decision.reply ?? '', turn);
+				return;
+			}
+
+			// Going, not sending: the Brain picked an agent and a tab for the user to
+			// land on. Checked after the two floor-holding outcomes and before
+			// dispatch, so a navigation can never deliver its (empty) prompt.
+			const navigation = navigationAction(decision);
+			if (navigation) {
+				await this.runOperatorAction(navigation, roster, turn);
 				return;
 			}
 
@@ -1418,6 +1864,8 @@ export class VoiceSessionService {
 		}
 
 		if (open) {
+			// A press is the user asking to talk: it wakes a Wake word session.
+			this.setAwake(true, { window: true });
 			if (this.state === 'speaking') this.interrupt('client-button');
 			if (options.hold) this.composer.holdOpen();
 			// A resume has nothing buffered to keep (the pause dropped it), and what it
@@ -1442,11 +1890,257 @@ export class VoiceSessionService {
 		return this.listenPaused;
 	}
 
+	// -- Listen mode ---------------------------------------------------------
+
+	/**
+	 * Switch between Open mic, Wake word and Push-to-talk, keeping the session.
+	 *
+	 * The one path every switch takes: the HUD's mode button, the Settings
+	 * picker, `maestro-cli voice listen-mode`, and saying "wake word mode". It
+	 * stores the mode (so the next session opens in it too) and makes a live
+	 * session agree: Push-to-talk shuts the microphone until a button is held,
+	 * leaving it opens it again, and entering Wake word mode starts asleep,
+	 * because whoever asked for it is about to talk to someone else.
+	 *
+	 * @returns false when there is no live session; the mode is stored anyway.
+	 */
+	setListenMode(mode: VoiceListenMode): boolean {
+		const previous = this.getListenMode();
+		this.persistListenMode?.(mode);
+		if (!this.sessionId || this.state === 'idle' || this.state === 'error' || this.stopping) {
+			return false;
+		}
+		if (mode === 'push-to-talk' && previous !== 'push-to-talk') this.setListening(false);
+		else if (mode !== 'push-to-talk' && previous === 'push-to-talk') this.setListening(true);
+		// After the gate: opening it counts as a press, which would wake.
+		this.clearAwakeTimer();
+		this.awake = mode !== 'wake-word';
+		this.emitListenMode();
+		return true;
+	}
+
+	/**
+	 * Whether speech over a reply may cut it off. False only while a Wake word
+	 * session is asleep. The audio pipeline asks before it flushes playback, so
+	 * a voice across the room never even ducks the reply.
+	 */
+	acceptsVoiceBargeIn(): boolean {
+		return !this.waitingForWake();
+	}
+
+	/** Asleep in Wake word mode: speech is heard, and only the phrase is acted on. */
+	private waitingForWake(): boolean {
+		return !this.awake && this.providers.stt.acceptsAudio && this.getListenMode() === 'wake-word';
+	}
+
+	/**
+	 * What a recogniser heard, as the session should take it.
+	 *
+	 * Null means ignore it: a Wake word session asleep, and speech that does not
+	 * open with the phrase. Otherwise the phrase is taken off the front in every
+	 * mode, so "hey jarvis, next unread" is "next unread" whether or not the
+	 * session needed waking (a session the wake word opened hears its own
+	 * phrase at the start of the first request).
+	 *
+	 * @param final Only a final transcript wakes the session; `woke` says it did.
+	 */
+	private admitSpeech(text: string, final: boolean): { text: string; woke: boolean } | null {
+		if (!this.providers.stt.acceptsAudio) return { text, woke: false };
+		const address = findWakeAddress(text, this.getWakePhrase());
+		if (!this.waitingForWake()) return { text: address ? address.rest : text, woke: false };
+		if (!address) {
+			if (final) {
+				logger.info(
+					`Wake word mode: speech without the phrase ignored (${text.length} chars)`,
+					LOG_CONTEXT
+				);
+			}
+			return null;
+		}
+		if (!final) return { text: address.rest, woke: false };
+		this.setAwake(true, { window: true });
+		return { text: address.rest, woke: true };
+	}
+
+	/**
+	 * "Wake word mode", "open mic", "push to talk": a switch, said out loud.
+	 *
+	 * @returns true when the utterance was a switch and the turn is over.
+	 */
+	private async switchListenModeBySpeech(utterance: string, turn: number): Promise<boolean> {
+		const mode = matchListenModeCommand(utterance, this.getListenMode());
+		if (!mode) return false;
+		logger.info(`Listen mode switched by voice to '${mode}'`, LOG_CONTEXT);
+		this.setListenMode(mode);
+		// Heard in `transcribing`, before any routing. The machine has no
+		// `transcribing -> speaking` edge (the follow-up path walks the same way).
+		this.walkTo(['routing']);
+		await this.speakLine(
+			listenModeSwitchLine(mode, this.getWakePhrase()),
+			turn,
+			'acappella.listenMode'
+		);
+		return true;
+	}
+
+	/**
+	 * Whether a sentence is a command Maestro carries out by itself, with no
+	 * Brain and no agent: a spoken listen-mode switch (any mode, on a recogniser
+	 * that hears a room, exactly as {@link switchListenModeBySpeech} applies it),
+	 * or an Operator command in Conductor mode.
+	 *
+	 * Matched against the roster as last published, because the composer asks
+	 * before any turn has read a fresh one. That only decides how soon the turn
+	 * starts and what it may skip: the turn re-matches against a fresh roster, so
+	 * a stale name costs the settle window, never a wrong action.
+	 */
+	private isStandaloneCommand(text: string): boolean {
+		if (this.pendingTerminalRun && matchTerminalRunAnswer(text) !== null) return true;
+		if (
+			this.providers.stt.acceptsAudio &&
+			matchListenModeCommand(text, this.getListenMode()) !== null
+		) {
+			return true;
+		}
+		const question = this.pendingOperatorQuestion;
+		if (question) {
+			if (matchTerminalRunAnswer(text) !== null) return true;
+			if (!question.confirm && matchOperatorChoice(text, question.options, false) !== null) {
+				return true;
+			}
+		}
+		const scope = this.scope ?? { kind: 'conductor' };
+		if (scope.kind !== 'conductor' || this.operate === undefined) return false;
+		// Only a certain plan ends the wait: a partial fit may be the first half
+		// of a request the user is still saying.
+		const plan = this.planOperator(text, this.knownRoster);
+		return plan !== null && !plan.tentative;
+	}
+
+	/** What a sentence asks of the interface, against the roster and the palette as last read. */
+	private planOperator(text: string, roster: readonly RosterAgent[]): OperatorPlan | null {
+		return planOperatorIntent(text, { roster, commands: this.paletteCommands });
+	}
+
+	/**
+	 * Read the command palette's rows again, in the background.
+	 *
+	 * The rows change with the agent in front ("View Agent Memories for X") and
+	 * with what is running, so every Conductor turn asks. A turn never waits on
+	 * the answer once one is held: a command is run by id against the window's
+	 * own live list, so a stale row costs a wrong label, never a wrong action.
+	 */
+	private refreshPaletteCommands(): Promise<void> {
+		if (!this.getPaletteCommands) return Promise.resolve();
+		this.paletteRefresh ??= this.getPaletteCommands()
+			.then((commands) => {
+				if (!commands) return;
+				const key = JSON.stringify(commands);
+				if (key !== this.paletteCommandsKey) {
+					this.paletteCommandsKey = key;
+					this.paletteCommands = commands;
+				}
+				this.paletteCommandsAt = Date.now();
+			})
+			.catch((error: unknown) => {
+				logger.warn(
+					`Could not read the command palette for the Operator: ${(error as Error).message}`,
+					LOG_CONTEXT
+				);
+			})
+			.finally(() => {
+				this.paletteRefresh = null;
+			});
+		return this.paletteRefresh;
+	}
+
+	/**
+	 * The palette's rows, good enough to plan with. The first read is waited for
+	 * (briefly: a window that does not answer must not hold a command hostage);
+	 * every later one refreshes behind the turn.
+	 */
+	private async paletteCommandsReady(): Promise<void> {
+		if (!this.getPaletteCommands) return;
+		if (Date.now() - this.paletteCommandsAt < PALETTE_COMMANDS_FRESH_MS) return;
+		const refresh = this.refreshPaletteCommands();
+		if (this.paletteCommandsAt > 0) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([
+			refresh,
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, PALETTE_COMMANDS_FIRST_READ_MS);
+			}),
+		]);
+		clearTimeout(timer);
+	}
+
+	/**
+	 * Wake (with the silence window, when asked) or put to sleep. Announced only
+	 * on a change, and only in Wake word mode, where it is something to show.
+	 */
+	private setAwake(awake: boolean, options: { window?: boolean } = {}): void {
+		this.clearAwakeTimer();
+		if (awake && options.window && this.getListenMode() === 'wake-word') this.armAwakeWindow();
+		if (this.awake === awake) return;
+		this.awake = awake;
+		if (this.getListenMode() === 'wake-word') this.emitListenMode();
+	}
+
+	private armAwakeWindow(): void {
+		this.clearAwakeTimer();
+		this.awakeTimer = setTimeout(() => this.onAwakeWindowEnd(), WAKE_LISTEN_WINDOW_MS);
+		this.awakeTimer.unref?.();
+	}
+
+	/**
+	 * The phrase was said and nothing followed it. Not while the user is still
+	 * talking, a thought is being composed, or a turn is running: the window is
+	 * for silence, and a request in progress puts the session to sleep itself.
+	 */
+	private onAwakeWindowEnd(): void {
+		this.awakeTimer = null;
+		if (!this.sessionId || this.getListenMode() !== 'wake-word' || !this.awake) return;
+		if (this.state !== 'listening' || this.partialInFlight || this.composer.composing) {
+			this.armAwakeWindow();
+			return;
+		}
+		this.setAwake(false);
+	}
+
+	private clearAwakeTimer(): void {
+		if (!this.awakeTimer) return;
+		clearTimeout(this.awakeTimer);
+		this.awakeTimer = null;
+	}
+
+	private emitListenMode(): void {
+		if (!this.sessionId) return;
+		const mode = this.getListenMode();
+		this.emit('listen-mode', {
+			mode,
+			awake: mode !== 'wake-word' || this.awake,
+			wakePhrase: this.getWakePhrase(),
+		});
+	}
+
+	/**
+	 * Shut the microphone while the addressed conversation is working, and open
+	 * it again when it stops (the busy hold, `holdWhileBusy`).
+	 *
+	 * "Working" is an agent with a delivered request in hand (`dispatching` after
+	 * the executor accepted it), or a scope its owner reports busy. NOT the
+	 * session's own sub-second steps: transcribing, routing, an Operator action,
+	 * a delivery still waiting on its receipt, or a pending send's retry. Each of
+	 * those used to close the device and reopen it moments later, and a reopen
+	 * costs the first ~120 ms of whatever is said next. The pipeline already
+	 * shelves audio heard outside `listening` in its pre-roll, so keeping the
+	 * device open through them loses nothing and keeps rapid speech whole.
+	 */
 	private refreshListeningGate(): void {
 		if (!this.scope || this.state === 'idle' || this.state === 'error' || this.stopping) return;
 		const busy =
 			this.getHoldWhileBusy() &&
-			(['transcribing', 'routing', 'dispatching'].includes(this.state) ||
+			((this.state === 'dispatching' && this.dispatchReadyForInput) ||
 				this.isScopeBusy(this.scope));
 		const paused = this.manualListenPaused || busy;
 		if (busy && !this.listenPaused) {
@@ -1489,6 +2183,8 @@ export class VoiceSessionService {
 		this.scope = scope;
 		this.refreshListeningGate();
 		this.pendingClarification = null;
+		this.clearPendingTerminalRun();
+		this.clearPendingOperatorQuestion();
 		this.conversation.clear();
 		logger.info(`Voice session switched to ${voiceScopeMode(scope)} mode`, LOG_CONTEXT);
 		this.emit('scope-change', { scope });
@@ -1505,8 +2201,23 @@ export class VoiceSessionService {
 	 */
 	private async speakConversationalReply(reply: string, turn: number): Promise<void> {
 		const line = reply.trim();
-		if (!line) {
-			// A reply with nothing in it would strand the session in `routing` with
+		// Recorded before it is spoken: speech can be interrupted, and what the
+		// Conductor MEANT to say is still what the user heard it start saying.
+		if (line) this.conversation.add('conductor', line);
+		await this.speakLine(line, turn, 'acappella.speakConversationalReply');
+	}
+
+	/**
+	 * Say one line in the Conductor's own voice and give the floor back.
+	 *
+	 * The one speak path for everything the Conductor says for itself (a reply, an
+	 * Operator acknowledgement), so the barge-in guard, the volume and the voice
+	 * cannot drift between them.
+	 */
+	private async speakLine(line: string, turn: number, context: string): Promise<void> {
+		const text = line.trim();
+		if (!text) {
+			// A line with nothing in it would strand the session in `routing` with
 			// the microphone shut. Treat it as a turn that produced nothing and give
 			// the floor back.
 			this.transition('listening');
@@ -1514,17 +2225,232 @@ export class VoiceSessionService {
 			return;
 		}
 
-		// Recorded before it is spoken: speech can be interrupted, and what the
-		// Conductor MEANT to say is still what the user heard it start saying.
-		this.conversation.add('conductor', line);
-
 		this.transition('speaking');
 		try {
-			await this.speak(line, turn);
+			await this.speechOutput.speak(text, turn);
 		} catch (error) {
 			if (isVoiceProviderError(error)) this.failFromProvider(error, error.providerId);
-			else this.closeFloorOnUnexpectedError(error as Error, 'acappella.speakConversationalReply');
+			else this.closeFloorOnUnexpectedError(error as Error, context);
 		}
+	}
+
+	/**
+	 * Hold a typed command for "yes". Enter or Ctrl+C pressed in that terminal
+	 * answers by hand: the question is dropped, and cut short if it is still
+	 * being spoken. Unanswered, it lapses after {@link TERMINAL_RUN_CONFIRM_WINDOW_MS}.
+	 */
+	private awaitTerminalRun(target: OperatorTerminalTarget, turn: number): void {
+		this.clearPendingTerminalRun();
+		const processId = getTerminalSessionId(target.agentSessionId, target.tabId);
+		const stopWatching =
+			this.watchTerminalInput?.((id, data) => {
+				if (id !== processId || !/[\r\n\x03]/.test(data)) return;
+				const pending = this.pendingTerminalRun;
+				if (!pending) return;
+				this.clearPendingTerminalRun();
+				if (this.state === 'speaking' && this.isCurrentTurn(pending.turn)) {
+					this.interrupt('client-button');
+				}
+				// The answer window was opened for this question alone.
+				if (this.getListenMode() === 'wake-word') this.setAwake(false);
+			}) ?? (() => {});
+		const timer = setTimeout(() => this.clearPendingTerminalRun(), TERMINAL_RUN_CONFIRM_WINDOW_MS);
+		this.pendingTerminalRun = { target, turn, timer, stopWatching };
+		// A question asked is a question the answer to needs no phrase.
+		this.setAwake(true, { window: true });
+	}
+
+	/** Drop the waiting run, returning the terminal it was typed into. */
+	private clearPendingTerminalRun(): OperatorTerminalTarget | null {
+		const pending = this.pendingTerminalRun;
+		if (!pending) return null;
+		this.pendingTerminalRun = null;
+		clearTimeout(pending.timer);
+		pending.stopWatching();
+		return pending.target;
+	}
+
+	/**
+	 * Ask the Operator's question out loud and hold its options for the answer.
+	 * A question asked needs no wake phrase to answer.
+	 */
+	private async askOperatorQuestion(
+		question: string,
+		asked: OperatorQuestion,
+		turn: number
+	): Promise<void> {
+		this.clearPendingOperatorQuestion();
+		const timer = setTimeout(
+			() => this.clearPendingOperatorQuestion(),
+			OPERATOR_QUESTION_WINDOW_MS
+		);
+		this.pendingOperatorQuestion = { ...asked, timer };
+		this.setAwake(true, { window: true });
+		await this.speakLine(question, turn, 'acappella.askOperatorQuestion');
+	}
+
+	/** Drop the waiting question, returning it for the turn that answers it. */
+	private clearPendingOperatorQuestion(): OperatorQuestion | null {
+		const pending = this.pendingOperatorQuestion;
+		if (!pending) return null;
+		this.pendingOperatorQuestion = null;
+		clearTimeout(pending.timer);
+		return pending;
+	}
+
+	/**
+	 * A plan a model named is a guess about the user's meaning, so it may not
+	 * reach past the interface unasked. One reaching step becomes a yes/no
+	 * question; several are refused, so each is said and confirmed on its own.
+	 */
+	private confirmModelPlan(plan: OperatorPlan): OperatorPlan {
+		if (
+			plan.kind !== 'run' ||
+			!plan.actions.some((action) => OPERATOR_REACHING_KINDS.has(action.kind))
+		) {
+			return plan;
+		}
+		if (plan.actions.length > 1)
+			return { kind: 'refuse', spoken: OPERATOR_MODEL_MULTI_REFUSAL, tentative: true };
+		return { kind: 'confirm', action: plan.actions[0], question: 'Run that? Say yes to confirm.' };
+	}
+
+	/**
+	 * Carry out what the planner read: run it, ask before it, or say there is no
+	 * such control. Several actions said in one breath run in order; the last one
+	 * speaks for all of them, and the first that fails ends the sequence.
+	 */
+	private async runOperatorPlan(
+		plan: OperatorPlan,
+		roster: RosterAgent[],
+		turn: number,
+		utterance: string
+	): Promise<void> {
+		switch (plan.kind) {
+			case 'run': {
+				for (const [index, action] of plan.actions.entries()) {
+					const more = index < plan.actions.length - 1;
+					if (!(await this.runOperatorAction(action, roster, turn, more))) return;
+				}
+				return;
+			}
+			case 'confirm':
+				await this.askOperatorQuestion(
+					plan.question,
+					{ options: [{ label: plan.question, action: plan.action }], confirm: true },
+					turn
+				);
+				return;
+			case 'ask':
+				await this.askOperatorQuestion(
+					plan.question,
+					{
+						options: plan.options,
+						confirm: plan.options.length === 1,
+						...(plan.tentative ? { fallbackUtterance: utterance } : {}),
+					},
+					turn
+				);
+				return;
+			case 'refuse':
+				await this.speakLine(plan.spoken, turn, 'acappella.operatorRefusal');
+				return;
+		}
+	}
+
+	/**
+	 * Perform an Operator action and say where it left the user.
+	 *
+	 * The turn does NOT stay open for a reply the way a dispatch does: nothing
+	 * was sent, so nothing will answer. A landing is announced as a `dispatch`
+	 * with `promptSent: false` - the event already means "the session is now
+	 * looking at this agent and tab", which is exactly what happened - so every
+	 * client shows the move without learning a second event. It is deliberately
+	 * NOT remembered as the last dispatch: "no, the other one" moves a prompt,
+	 * and a navigation has none.
+	 */
+	private async runOperatorAction(
+		action: OperatorAction,
+		roster: RosterAgent[],
+		turn: number,
+		/** More actions follow in the same breath: do not speak or give the floor back. */
+		more = false
+	): Promise<boolean> {
+		if (!this.operate) {
+			this.fail('dispatch-failed', 'Voice navigation is not available in this session');
+			return false;
+		}
+
+		// A paired device hears the same words the microphone does, so it may not
+		// reach past the interface on this computer.
+		if (this.origin.kind !== 'local' && OPERATOR_REACHING_KINDS.has(action.kind)) {
+			await this.speakLine(OPERATOR_REMOTE_REFUSAL, turn, 'acappella.operatorRefusal');
+			return false;
+		}
+
+		// "Run X in the terminal" runs on a press. Heard on an open microphone or
+		// after the wake word, X is typed and the run waits for "yes" or for Enter
+		// pressed in that terminal: a room is not a press, and a command runs once.
+		const performed: OperatorAction =
+			action.kind === 'terminal-input' &&
+			action.submit &&
+			!action.target &&
+			this.getListenMode() !== 'push-to-talk'
+				? { ...action, submit: false }
+				: action;
+
+		// A sequence's later steps arrive already `dispatching` from the step before.
+		if (this.state !== 'dispatching') this.transition('dispatching');
+		let result: OperatorResult;
+		try {
+			result = await this.operate(performed, { roster });
+		} catch (error) {
+			if (!this.isCurrentTurn(turn)) return false;
+			if (!(error instanceof VoiceDispatchError)) throw error;
+			this.fail('dispatch-failed', error.message);
+			return false;
+		}
+		if (!this.isCurrentTurn(turn)) return false;
+
+		let spoken = result.spoken;
+		// A run that now waits for "yes" is a question, and a question ends a
+		// sequence: the steps after it were said before the answer was.
+		let asked = false;
+		if (performed !== action && result.ok && result.terminal) {
+			this.awaitTerminalRun(result.terminal, turn);
+			spoken = terminalRunQuestionLine(result.terminal.tabName);
+			asked = true;
+		}
+		if (result.landing) {
+			this.emit('dispatch', {
+				agentSessionId: result.landing.agentSessionId,
+				agentName: result.landing.agentName,
+				tabId: result.landing.tabId,
+				...(result.landing.tabName ? { tabName: result.landing.tabName } : {}),
+				action: result.landing.action,
+				promptSent: false,
+			});
+			// Read the tab before saying anything about it, the way a person at the
+			// keyboard glances at the screen first. A new tab has nothing to read.
+			this.frontTabRef = {
+				agentSessionId: result.landing.agentSessionId,
+				tabId: result.landing.tabId,
+			};
+			// A step on the way somewhere else is not read out: the user asked for
+			// what comes after it.
+			if (result.landing.action !== 'created' && !(more && result.ok && !asked)) {
+				const briefing = this.readFrontTab(this.scope ?? { kind: 'conductor' });
+				spoken = await this.landingLine(spoken, briefing, turn);
+				if (!this.isCurrentTurn(turn)) return false;
+			}
+		}
+		// Mid-sequence and it worked: the next step speaks, or the last one does.
+		if (more && result.ok && !asked) return true;
+		// The screen already shows a quiet action, and its line was flashed there.
+		// Saying it too holds the floor for a second the next command wanted.
+		const quiet = result.quiet === true && result.ok && !asked;
+		await this.speakLine(quiet ? '' : spoken, turn, 'acappella.runOperatorAction');
+		return result.ok && !asked;
 	}
 
 	/**
@@ -1552,18 +2478,33 @@ export class VoiceSessionService {
 			result = await this.executeRoute(bound, {
 				signal: routeAbort.signal,
 				onAccepted: () => {
-					if (this.isCurrentTurn(turn)) this.dispatchReadyForInput = true;
+					if (!this.isCurrentTurn(turn)) return;
+					this.dispatchReadyForInput = true;
+					this.refreshListeningGate();
 				},
 				roster,
 				scope,
-				...(this.forceSend && this.getForceSendAllowed() ? { force: true } : {}),
+				...(this.pendingSendQueue.isForceSendRequested() && this.getForceSendAllowed()
+					? { force: true }
+					: {}),
 			});
 		} catch (error) {
 			if (!this.isCurrentTurn(turn) || routeAbort.signal.aborted) return;
 			// Only the executor's own classified failure is an event. Anything else
 			// is a bug and belongs in Sentry.
 			if (error instanceof VoiceDispatchBusyError) {
-				this.pendingSends.push({
+				// Not a failure, but from outside it looks exactly like one: nothing
+				// happens until the agent is free, and what is said meanwhile joins
+				// this send. Said in the log so "it did nothing" has an answer.
+				const agentName =
+					roster.find((agent) => agent.sessionId === error.agentSessionId)?.name ??
+					error.agentSessionId;
+				logger.info(
+					`Voice send pending: '${agentName}' is busy, so the request waits until it is free ` +
+						`and what is said meanwhile in this mode joins it`,
+					LOG_CONTEXT
+				);
+				this.pendingSendQueue.enqueue({
 					decision: {
 						...bound,
 						target: { sessionId: error.agentSessionId },
@@ -1574,10 +2515,9 @@ export class VoiceSessionService {
 					agentSessionId: error.agentSessionId,
 					tabId: error.tabId,
 				});
-				this.publishSendState();
 				this.transition('listening');
 				this.emitListenStart();
-				this.schedulePendingSend();
+				this.pendingSendQueue.schedule();
 				return;
 			}
 			if (!(error instanceof VoiceDispatchError)) throw error;
@@ -1598,6 +2538,11 @@ export class VoiceSessionService {
 	private finishDispatch(bound: RouteDecision, result: VoiceDispatchResult, turn: number): void {
 		if (!this.isCurrentTurn(turn)) return;
 		this.dispatchReadyForInput = true;
+		logger.info(
+			`Voice dispatch landed on '${result.agentName}' (${result.action}, ` +
+				`${result.promptSent ? 'prompt sent' : 'nothing sent'})`,
+			LOG_CONTEXT
+		);
 		// Remembered so "no, the other one" has something to move, and so the HUD
 		// can show where the last thing went. The BOUND decision, because that is
 		// the one that ran: a correction replays its prompt, and in a document
@@ -1607,113 +2552,28 @@ export class VoiceSessionService {
 		// the next one is how "now do the same for the other repo" arrives wearing
 		// the last job's context and becomes a second copy of it.
 		this.conversation.clear();
+		// The tab the request went to is the one in front now; the next turn reads it.
+		if (!result.groupChatId && result.tabId) {
+			this.frontTabRef = { agentSessionId: result.agentSessionId, tabId: result.tabId };
+		}
 		const { replyText: _replyText, ...dispatch } = result;
 		this.emit('dispatch', dispatch);
 		// Follow the tab from here, so the reply is spoken as it is written rather
 		// than after it is finished.
-		if (!result.groupChatId) this.beginStreaming(result, turn);
+		if (!result.groupChatId) this.speechOutput.beginStreaming(result, turn);
+		// The agent has the request now, so the busy hold applies from here. After
+		// the streaming starts, which may already have handed the floor back (a
+		// landing with no prompt): asked before, the microphone would shut and
+		// reopen at once.
+		this.refreshListeningGate();
 	}
 
 	getSendState(): VoiceSendState {
-		return {
-			forceSend: this.forceSend && this.getForceSendAllowed(),
-			pending: this.pendingSends.map(({ agentSessionId, tabId, decision }) => ({
-				agentSessionId,
-				tabId,
-				text: decision.prompt,
-			})),
-		};
+		return this.pendingSendQueue.getSendState();
 	}
 
 	setForceSend(enabled: boolean): boolean {
-		if (
-			!this.sessionId ||
-			this.state === 'idle' ||
-			this.state === 'error' ||
-			(enabled && !this.getForceSendAllowed())
-		)
-			return false;
-		this.forceSend = enabled;
-		this.publishSendState();
-		this.schedulePendingSend(0);
-		return true;
-	}
-
-	private publishSendState(): void {
-		this.emit('send-state', this.getSendState());
-	}
-
-	private clearPendingSends(): void {
-		if (this.pendingSendTimer !== null) clearTimeout(this.pendingSendTimer);
-		this.pendingSendTimer = null;
-		this.pendingSends = [];
-	}
-
-	private schedulePendingSend(delayMs = 750): void {
-		if (
-			!this.pendingSends.length ||
-			this.state === 'idle' ||
-			this.state === 'error' ||
-			this.stopping
-		)
-			return;
-		if (this.pendingSendTimer !== null) clearTimeout(this.pendingSendTimer);
-		this.pendingSendTimer = setTimeout(() => {
-			this.pendingSendTimer = null;
-			void this.retryPendingSend();
-		}, delayMs);
-	}
-
-	private async retryPendingSend(): Promise<void> {
-		const pending = this.pendingSends[0];
-		if (!pending || !this.executeRoute) return;
-		if (
-			this.state !== 'listening' ||
-			this.composer.composing ||
-			this.partialInFlight ||
-			this.speechActive
-		) {
-			this.schedulePendingSend();
-			return;
-		}
-		const sessionId = this.sessionId;
-		try {
-			const roster = await this.getRoster();
-			if (
-				this.sessionId !== sessionId ||
-				this.state !== 'listening' ||
-				this.composer.composing ||
-				this.partialInFlight ||
-				this.speechActive
-			)
-				return;
-			const turn = ++this.turn;
-			this.dispatchReadyForInput = false;
-			this.walkTo(['transcribing', 'routing', 'dispatching']);
-			try {
-				const result = await this.executeRoute(pending.decision, {
-					roster,
-					scope: pending.scope,
-					...(this.getSendState().forceSend ? { force: true } : {}),
-				});
-				if (!this.isCurrentTurn(turn)) return;
-				this.pendingSends.shift();
-				this.publishSendState();
-				this.finishDispatch(pending.decision, result, turn);
-			} catch (error) {
-				if (!this.isCurrentTurn(turn)) return;
-				if (!(error instanceof VoiceDispatchBusyError)) throw error;
-				this.transition('listening');
-				this.emitListenStart();
-			}
-		} catch (error) {
-			if (this.sessionId !== sessionId) return;
-			if (error instanceof VoiceDispatchError) this.fail('dispatch-failed', error.message);
-			else this.closeFloorOnUnexpectedError(error as Error, 'acappella.pendingSend');
-		} finally {
-			if (this.sessionId === sessionId && this.getState() !== 'idle' && this.getState() !== 'error')
-				this.schedulePendingSend();
-		}
+		return this.pendingSendQueue.setForceSend(enabled);
 	}
 
 	/**
@@ -1738,10 +2598,12 @@ export class VoiceSessionService {
 			// A clarification of a clarification is still about the ORIGINAL request.
 			utterance: context.clarification?.utterance ?? utterance,
 		};
+		// A question asked is a question the answer to needs no phrase.
+		this.setAwake(true, { window: true });
 
 		this.transition('speaking');
 		try {
-			await this.speak(question, turn);
+			await this.speechOutput.speak(question, turn);
 		} catch (error) {
 			if (isVoiceProviderError(error)) this.failFromProvider(error, error.providerId);
 			else this.closeFloorOnUnexpectedError(error as Error, 'acappella.askForClarification');
@@ -1872,237 +2734,6 @@ export class VoiceSessionService {
 	// -- Speech --------------------------------------------------------------
 
 	/**
-	 * Speak text that is already in its final spoken form, and wait for it.
-	 *
-	 * Used by every caller that has the whole thing in hand: a translated reply, a
-	 * clarifying question, a background announcement. It goes through the same
-	 * scheduler as a streamed reply, so the cap, the no-gap synthesis, and the
-	 * spoken-versus-queued bookkeeping are the same in both.
-	 */
-	private async speak(spokenText: string, turn: number): Promise<void> {
-		const scheduler = this.beginSpeechRun({ seed: spokenText, streaming: false, turn });
-		scheduler.close();
-		await scheduler.drained();
-	}
-
-	/**
-	 * Open a speech run.
-	 *
-	 * `streaming` says whether more sentences are still being written, and it is
-	 * the honest answer to a client asking "how many sentences is this": for a
-	 * streamed reply the announced count is a lower bound, because the alternative
-	 * is holding the first sentence back until the whole reply exists and losing
-	 * the entire point of the pipeline.
-	 */
-	private beginSpeechRun(params: {
-		seed?: string;
-		streaming: boolean;
-		turn: number;
-	}): SpeechScheduler {
-		const utteranceId = generateUUID();
-		this.activeUtteranceId = utteranceId;
-		this.speechTeardown = false;
-
-		const scheduler = new SpeechScheduler({
-			tts: this.providers.tts,
-			maxSentencesPerTurn: this.maxSentencesPerTurn,
-			speechOptions: this.getSpeechOptions,
-			onStart: (event) =>
-				this.emit('speak-start', {
-					utteranceId: event.utteranceId,
-					sentenceCount: event.sentenceCount,
-					ttsProviderId: event.ttsProviderId,
-					streaming: params.streaming,
-				}),
-			onSentence: (event) => {
-				this.timer?.mark('firstSpokenSentence');
-				// Before the audio reaches the sink, so the sentence is on screen by
-				// the time it is audible rather than after it.
-				this.emit('speak-sentence', event);
-			},
-			onChunk: (chunk) => this.onSpeechChunk?.(chunk),
-			onError: (error) => {
-				this.speechError = error;
-			},
-			onEnd: (result) => this.completeSpeechRun(result, params.turn),
-		});
-
-		// Assigned before `begin()`, which emits and pumps synchronously: a barge-in
-		// landing inside that first tick must find something to cancel.
-		this.scheduler = scheduler;
-		this.bargeIn.noteSpeechStarted();
-		scheduler.begin(utteranceId, params.seed);
-		return scheduler;
-	}
-
-	/**
-	 * A speech run ended, however it ended.
-	 *
-	 * The one place the conversation memory is written, and it is written from
-	 * `spoken` alone. A model told it already said something the user never heard
-	 * will refer back to it, and the user will have no idea what it means.
-	 */
-	private completeSpeechRun(result: SpeechRunResult, turn: number): void {
-		this.scheduler = null;
-		this.activeUtteranceId = null;
-		this.bargeIn.noteSpeechEnded();
-
-		this.translator.rememberSpoken(result.spoken);
-		this.detail.noteSpoken(result.spoken);
-
-		// A stop word or a session teardown owns its own events and has already
-		// decided where the session is going.
-		if (this.speechTeardown) return;
-
-		this.emit('speak-end', { utteranceId: result.utteranceId, reason: speakEndReason(result) });
-
-		// The barge-in owns the transitions on its own path (`interrupted` then
-		// `listening`), so this must not race it back to the floor.
-		if (result.reason === 'interrupted') return;
-
-		if (result.reason === 'error') {
-			const error = this.speechError;
-			this.speechError = null;
-			if (error && isVoiceProviderError(error)) this.failFromProvider(error, error.providerId);
-			else if (error) this.closeFloorOnUnexpectedError(error, 'acappella.speak');
-			return;
-		}
-
-		this.stopStreaming();
-		if (this.state !== 'speaking') return;
-		if (this.isCurrentTurn(turn)) this.closeTurnMetrics();
-		this.transition('listening');
-		this.emitListenStart();
-		// The floor is quiet now, which is the moment a queued completion from a
-		// different agent has been waiting for.
-		this.deliverBackgroundAnnouncement();
-	}
-
-	/**
-	 * Translate one tapped chunk and speak it.
-	 *
-	 * The speech run opens on the first SENTENCE rather than on the chunk: a chunk
-	 * the translator had nothing to say about (a status the user has already heard,
-	 * an empty rewrite) must not open a silent run and strand the session in
-	 * `speaking`.
-	 */
-	private async speakChunk(chunk: AgentOutputChunk, turn: number): Promise<void> {
-		if (!this.isCurrentTurn(turn)) return;
-		if (!this.streamMarked) {
-			this.streamMarked = true;
-			this.timer?.mark('agentFirstToken');
-		}
-
-		const abort = (this.translationAbort ??= new AbortController());
-		const spoken: string[] = [];
-
-		for await (const sentence of this.translator.translate({
-			agentSessionId: chunk.agentSessionId,
-			tabId: chunk.tabId,
-			text: chunk.text,
-			kind: chunk.kind,
-			signal: abort.signal,
-		})) {
-			if (abort.signal.aborted || !this.isCurrentTurn(turn)) return;
-			const scheduler = this.ensureSpeechRun(turn);
-			if (!scheduler) return;
-			spoken.push(sentence);
-			scheduler.pushSentence(sentence);
-		}
-
-		if (spoken.length > 0) {
-			// Per chunk rather than per reply, and after its sentences rather than
-			// before them: the sentences are what the user is already hearing, and
-			// holding the record back until the whole reply existed would put the
-			// transcript behind the audio.
-			this.emit('agent-reply', {
-				agentSessionId: chunk.agentSessionId,
-				tabId: chunk.tabId,
-				text: chunk.text,
-				spokenText: spoken.join(' '),
-			});
-		}
-
-		if (chunk.kind === 'final') this.closeStream();
-	}
-
-	/** The open run, or a new one. Null when the session cannot speak right now. */
-	private ensureSpeechRun(turn: number): SpeechScheduler | null {
-		if (this.scheduler) return this.scheduler;
-		if (this.state === 'dispatching') this.transition('speaking');
-		if (this.state !== 'speaking') return null;
-		return this.beginSpeechRun({ streaming: true, turn });
-	}
-
-	/**
-	 * Follow a dispatched tab's output. The turn stays open until the agent
-	 * finishes writing, which is what lets the reply be spoken as it arrives.
-	 */
-	private beginStreaming(result: VoiceDispatchResult, turn: number): void {
-		if (!this.agentReplyStream) return;
-		// A focus-only dispatch asked the agent nothing, so nothing is coming back
-		// and a tap on it would only pick up whatever it was already doing.
-		if (!result.promptSent) return;
-
-		this.stopStreaming();
-		this.streamDetail = '';
-		this.streamMarked = false;
-		this.translationAbort = new AbortController();
-		this.streamTarget = {
-			agentSessionId: result.agentSessionId,
-			tabId: result.tabId,
-			turn,
-		};
-		this.agentReplyStream.watch({
-			agentSessionId: result.agentSessionId,
-			tabId: result.tabId,
-		});
-	}
-
-	/** The agent finished writing. Retain what it said and let the run drain. */
-	private closeStream(): void {
-		const target = this.streamTarget;
-		this.stopStreaming();
-
-		if (target && this.streamDetail.trim()) {
-			this.detail.record({
-				agentSessionId: target.agentSessionId,
-				tabId: target.tabId,
-				detail: this.streamDetail,
-				spoken: [],
-			});
-		}
-
-		if (this.scheduler) {
-			this.scheduler.close();
-			return;
-		}
-		// The whole turn produced nothing speakable. Hand the floor back rather than
-		// sitting in `dispatching` waiting for a reply that has already happened.
-		if (this.state === 'dispatching') {
-			this.transition('listening');
-			this.emitListenStart();
-		}
-	}
-
-	/** Stop following the dispatched tab. Any run already on the floor is untouched. */
-	private stopStreaming(): void {
-		const target = this.streamTarget;
-		if (!target) return;
-		this.streamTarget = null;
-		this.agentReplyStream?.unwatch({
-			agentSessionId: target.agentSessionId,
-			tabId: target.tabId,
-		});
-	}
-
-	/** Barge-in's fourth step: the rewrite behind the synthesis. */
-	private abortTranslation(): void {
-		this.translationAbort?.abort();
-		this.translationAbort = null;
-	}
-
-	/**
 	 * Release one queued background announcement, if the floor is quiet.
 	 *
 	 * `listening` is the only quiet state: every other one has a turn in it, and
@@ -2117,7 +2748,7 @@ export class VoiceSessionService {
 		this.walkTo(['transcribing', 'routing', 'speaking']);
 		if (this.state !== 'speaking') return;
 
-		void this.speak(announcement.text, turn).catch((error: Error) => {
+		void this.speechOutput.speak(announcement.text, turn).catch((error: Error) => {
 			if (isVoiceProviderError(error)) this.failFromProvider(error, error.providerId);
 			else this.closeFloorOnUnexpectedError(error, 'acappella.backgroundAnnouncement');
 		});
@@ -2156,7 +2787,7 @@ export class VoiceSessionService {
 		this.walkTo(['routing', 'speaking']);
 		if (this.state !== 'speaking') return true;
 		try {
-			await this.speak(response.text, turn);
+			await this.speechOutput.speak(response.text, turn);
 		} catch (error) {
 			if (isVoiceProviderError(error)) this.failFromProvider(error, error.providerId);
 			else this.closeFloorOnUnexpectedError(error as Error, 'acappella.serveFollowUp');
@@ -2195,6 +2826,7 @@ export class VoiceSessionService {
 			roster,
 			scope,
 			activeAgentSessionId: voiceScopeAgentId(scope),
+			defaultAgentSessionId: liveDefaultVoiceAgentId(this.getDefaultAgentSessionId(), roster),
 			document: isDocumentScope(scope)
 				? { path: scope.path, name: documentScopeName(scope) }
 				: undefined,
@@ -2206,7 +2838,77 @@ export class VoiceSessionService {
 			// anyway would put a section in the prompt describing a conversation
 			// that is not happening.
 			conversation: conversational ? this.conversation.history : undefined,
+			frontTab: this.readFrontTab(scope) ?? undefined,
 		};
+	}
+
+	/**
+	 * The tab in front, read fresh. The one the Conductor last landed on or sent
+	 * to; before any, the tab a bound session names (its active tab when it names
+	 * none). A document session is pinned to its own conversation and gets none.
+	 */
+	private readFrontTab(scope: VoiceScope): TabBriefing | null {
+		if (isDocumentScope(scope)) return null;
+		const boundAgentId = voiceScopeAgentId(scope);
+		const ref =
+			this.frontTabRef ??
+			(boundAgentId
+				? {
+						agentSessionId: boundAgentId,
+						...(scope.kind === 'agent' && scope.tabId ? { tabId: scope.tabId } : {}),
+					}
+				: null);
+		if (!ref) return null;
+		try {
+			return this.readTabBriefing(ref);
+		} catch (error) {
+			// A briefing is context, never a precondition: a store that cannot be read
+			// leaves the Conductor knowing the tab by name, as it did before.
+			logger.warn(`Could not read the tab in front: ${(error as Error).message}`, LOG_CONTEXT);
+			return null;
+		}
+	}
+
+	/**
+	 * What to say after a landing: where, then what the tab says.
+	 *
+	 * The landing line goes first and alone when there is nothing to read or the
+	 * rewrite does not come back in time: the screen has already moved, and the
+	 * voice must not hold it hostage to a model call.
+	 */
+	private async landingLine(
+		spoken: string,
+		briefing: TabBriefing | null,
+		turn: number
+	): Promise<string> {
+		const source = briefing?.latestReply;
+		if (!briefing || !source) return spoken;
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), LANDING_BRIEFING_TIMEOUT_MS);
+		const sentences: string[] = [];
+		try {
+			for await (const sentence of this.translator.translate({
+				agentSessionId: briefing.agentSessionId,
+				tabId: briefing.tabId,
+				text: source,
+				kind: 'final',
+				signal: controller.signal,
+				offerDetail: false,
+			})) {
+				sentences.push(sentence);
+			}
+		} catch (error) {
+			if (!controller.signal.aborted) {
+				logger.warn(`Landing briefing failed: ${(error as Error).message}`, LOG_CONTEXT);
+			}
+		} finally {
+			clearTimeout(timer);
+		}
+		if (!this.isCurrentTurn(turn) || controller.signal.aborted || sentences.length === 0) {
+			return spoken;
+		}
+		const status = briefing.busy ? ' Still working.' : '';
+		return `${spoken} ${sentences.join(' ')}${status}`;
 	}
 
 	/**
@@ -2279,26 +2981,38 @@ export class VoiceSessionService {
 	private cancelSpeech(): void {
 		this.transcriptAbort?.abort();
 		this.transcriptAbort = null;
-		this.abortTranslation();
-		this.stopStreaming();
+		this.speechOutput.cancel();
+	}
 
-		const scheduler = this.scheduler;
-		if (!scheduler) {
-			this.activeUtteranceId = null;
-			return;
-		}
-		this.speechTeardown = true;
-		scheduler.cancel('interrupted');
-		this.speechTeardown = false;
+	/**
+	 * Cancel active turn work, timers, speech playback, composer fragments, and
+	 * queued sends. Shared by `transition('error')` and `runStopSession()` so
+	 * neither path can leave background work running.
+	 */
+	private haltSessionActivity(): void {
+		if (this.busyGateTimer) clearInterval(this.busyGateTimer);
+		this.busyGateTimer = null;
+		this.routeAbort?.abort();
+		this.routeAbort = null;
+		this.turn += 1;
+		this.timer = null;
+		this.pendingSendQueue.clear({ resetForceSend: true });
+		this.partialInFlight = false;
+		this.speechActive = false;
+		this.dispatchReadyForInput = false;
+		this.cancelSpeech();
+		if (this.state !== 'idle') this.flushPlayback?.();
+		// A half-collected thought belongs to the turn that is ending. Letting it
+		// settle afterwards would dispatch a fragment into a session that is no
+		// longer listening.
+		this.composer.cancel();
 	}
 
 	private transition(to: VoiceSessionState): void {
 		assertVoiceStateTransition(this.state, to);
 		this.state = to;
 		if (to === 'error' || to === 'idle') {
-			if (this.busyGateTimer) clearInterval(this.busyGateTimer);
-			this.busyGateTimer = null;
-			this.routeAbort?.abort();
+			this.haltSessionActivity();
 		} else this.refreshListeningGate();
 	}
 
@@ -2403,22 +3117,28 @@ export class VoiceSessionService {
 	}
 }
 
-/**
- * A speech run's end reason, in the protocol's words.
- *
- * `interrupted` and `completed` are kept apart all the way out to the client:
- * collapsing them makes a turn the user talked over indistinguishable from one
- * they listened to, and that difference is what the conversation memory is
- * built on. A capped run still COMPLETED - it wrapped up out loud rather than
- * being cut off.
- */
-function speakEndReason(result: SpeechRunResult): SpeakEndReason {
-	if (result.reason === 'interrupted') return 'cancelled';
-	return result.reason === 'error' ? 'error' : 'complete';
-}
-
 /** A meter value out of range is clamped rather than published: it is only a bar. */
 function clampLevel(value: number): number {
 	if (!Number.isFinite(value)) return 0;
 	return value < 0 ? 0 : value > 1 ? 1 : value;
+}
+
+/**
+ * One routed turn, as a log line reads it: what kind of outcome, where, and how
+ * sure. Never the prompt itself, which is what the user said and stays out of
+ * the log; its length is enough to tell an empty landing from a request.
+ */
+function describeRouteOutcome(decision: RouteDecision, roster: readonly RosterAgent[]): string {
+	const confidence = `confidence ${decision.confidence.toFixed(2)}`;
+	if (isClarification(decision)) return `clarification asked (${confidence})`;
+	if (isConversationalReply(decision)) return `conversational reply (${confidence})`;
+	const targetId = routeTargetSessionId(decision.target);
+	const target = targetId
+		? `'${roster.find((agent) => agent.sessionId === targetId)?.name ?? targetId}'`
+		: 'the conductor (default or on-screen agent)';
+	const kind = navigationAction(decision) ? 'navigate to' : 'send to';
+	return (
+		`${kind} ${target}, ${decision.tabAction} tab, ` +
+		`${decision.prompt.trim().length} chars (${confidence})`
+	);
 }

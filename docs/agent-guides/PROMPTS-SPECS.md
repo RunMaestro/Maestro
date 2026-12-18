@@ -16,7 +16,7 @@ Nothing type-checks a prompt and the damage is invisible in review - it just qui
 
 Prompt templates are stored as `.md` files in `src/prompts/` and stay `.md` all the way to the running app. There is no build-time compilation step: `package.json`'s `extraResources` copies `src/prompts/` to `Resources/prompts/core/`, and `src/main/prompt-manager.ts` reads them from disk once at startup.
 
-The source of truth for which prompts exist is `src/shared/promptDefinitions.ts` (`CORE_PROMPTS`, `PROMPT_IDS`); `src/prompts/index.ts` is a thin re-export of it, not a bundle of prompt text.
+The source of truth for which prompts exist is `src/shared/promptDefinitions.ts` (`CORE_PROMPTS`, `PROMPT_IDS`).
 
 Collaboration setup is discoverable from `maestro-system-prompt.md` even when an agent has no peers and `formatPeerAgentsForPrompt()` emits no roster. `_interface-primitives.md` routes natural language setup requests to the procedure in `_maestro-cli.md`. The roster formatter points existing peers to the same procedure. Keep these entry points consistent: a one-time consult does not authorize persistent grants, unresolved access and direction require user input, and authorized changes require live roster verification before use. Regression coverage lives in `src/__tests__/prompts/maestroCollaborationPrompt.test.ts`, `src/__tests__/prompts/maestroCliPrompt.test.ts`, and `src/__tests__/shared/peerAgents.test.ts`.
 
@@ -60,9 +60,18 @@ An earlier build step compiled these templates into `src/generated/prompts.ts`. 
 | File                                | Export                              | Purpose                                                                                                                             |
 | ----------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `group-chat-moderator-system.md`    | `groupChatModeratorSystemPrompt`    | Moderator system prompt. Instructs the moderator to assist directly for simple tasks and delegate via `@mentions` for complex work. |
+| `group-chat-workflow-planning.md`   | (runtime only)                      | Plan-mode fragment. Instructs the moderator to author a staged workflow and wait for explicit user approval before dispatch.        |
+| `group-chat-workflow-stage.md`      | (runtime only)                      | Execution-mode fragment. Keeps the moderator scoped to the active stage and defines completion and failure handoffs.                |
 | `group-chat-moderator-synthesis.md` | `groupChatModeratorSynthesisPrompt` | Synthesis prompt for reviewing agent responses. Moderator decides whether to continue delegating or summarize.                      |
 | `group-chat-participant.md`         | `groupChatParticipantPrompt`        | Participant system prompt. Sets response format (overview first, then details).                                                     |
 | `group-chat-participant-request.md` | `groupChatParticipantRequestPrompt` | Per-message request prompt with chat history and moderator's delegation.                                                            |
+
+The workflow fragments are registered in `src/shared/promptDefinitions.ts` as
+`group-chat-workflow-planning` and `group-chat-workflow-stage`. The group chat
+engine reads them through its `prompts` port
+(`src/shared/maestro-lib/groupchat/workflow/controller.ts`, `promptSection()`):
+the planning fragment on every moderator turn with no active run, the stage
+fragment while a stage runs.
 
 #### Context Management Prompts
 
@@ -384,7 +393,7 @@ Registered in `src/main/ipc/handlers/speckit.ts`:
 
 ### Renderer Component
 
-`src/renderer/components/SpecKitCommandsPanel.tsx` provides the UI for browsing, running, and customizing SpecKit commands.
+`src/renderer/components/SpecKitCommandsPanel.tsx` is a thin wrapper over the shared `SpecCommandsPanel` (`src/renderer/components/SpecCommandsPanel.tsx`) providing the UI for browsing, running, and customizing SpecKit commands.
 
 ## OpenSpec System
 
@@ -460,7 +469,7 @@ Registered in `src/main/ipc/handlers/openspec.ts`:
 
 ### Renderer Component
 
-`src/renderer/components/OpenSpecCommandsPanel.tsx` provides the UI for browsing, running, and customizing OpenSpec commands.
+`src/renderer/components/OpenSpecCommandsPanel.tsx` is a thin wrapper over the shared `SpecCommandsPanel` (`src/renderer/components/SpecCommandsPanel.tsx`) providing the UI for browsing, running, and customizing OpenSpec commands.
 
 ## Prompt Loading Flow
 
@@ -473,7 +482,7 @@ Registered in `src/main/ipc/handlers/openspec.ts`:
 ### At Runtime (Standard Prompts)
 
 1. `src/main/prompt-manager.ts` reads every `.md` under `Resources/prompts/core/` once at startup
-2. A user customization from `userData/core-prompts-customizations.json` wins over the bundled text when `isModified` is set
+2. A user customization from `userData/core-prompts-customizations.json` wins over the bundled text when `isModified` is set. A file that is not valid JSON is moved aside to `core-prompts-customizations.corrupt-<stamp>.json` and the app runs on the bundled text; only a missing BUNDLED prompt stops startup
 3. `{{INCLUDE:name}}` inlines another prompt (recursive, max depth 3, cycle-detected) and `{{REF:name}}` expands to the bundled file's absolute path
 4. Template variables (`{{...}}`) are replaced at call sites, and the fully resolved prompt is passed to the agent spawn configuration
 
@@ -497,7 +506,6 @@ Registered in `src/main/ipc/handlers/openspec.ts`:
 
 | File                                                | Purpose                                             |
 | --------------------------------------------------- | --------------------------------------------------- |
-| `src/prompts/index.ts`                              | Re-export of `promptDefinitions.ts`                 |
 | `src/prompts/*.md`                                  | Raw prompt templates                                |
 | `src/prompts/speckit/*.md`                          | Bundled SpecKit prompts                             |
 | `src/prompts/openspec/*.md`                         | Bundled OpenSpec prompts                            |
@@ -509,5 +517,6 @@ Registered in `src/main/ipc/handlers/openspec.ts`:
 | `src/main/openspec-manager.ts`                      | OpenSpec prompt loading, updates, and customization |
 | `src/main/ipc/handlers/speckit.ts`                  | SpecKit IPC handlers                                |
 | `src/main/ipc/handlers/openspec.ts`                 | OpenSpec IPC handlers                               |
-| `src/renderer/components/SpecKitCommandsPanel.tsx`  | SpecKit UI                                          |
-| `src/renderer/components/OpenSpecCommandsPanel.tsx` | OpenSpec UI                                         |
+| `src/renderer/components/SpecCommandsPanel.tsx`     | Shared SpecKit / OpenSpec UI                        |
+| `src/renderer/components/SpecKitCommandsPanel.tsx`  | SpecKit UI (thin wrapper over `SpecCommandsPanel`)  |
+| `src/renderer/components/OpenSpecCommandsPanel.tsx` | OpenSpec UI (thin wrapper over `SpecCommandsPanel`) |

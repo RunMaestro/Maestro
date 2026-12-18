@@ -98,6 +98,54 @@ Key responsibilities:
 - Handles stdin writing: SSH script, raw prompt, stream-json message, or close for batch
 - Windows-specific: auto-enables shell for `.exe` basenames and shell scripts, escapes args for cmd.exe or PowerShell
 
+### Shared turn cleanup and provider probes
+
+Use `startTurn()` in `src/shared/maestro-lib/run/start-turn.ts` for agent turns
+and `runProviderProbe()` in `src/main/agents/grok-probe.ts` for exec-style
+provider discovery. `startTurn` and bounded probe runs use the canonical
+`stopProcess()` ladder. Do not add a second probe runner.
+
+`startTurn` supports opt-in `trackDescendants: true`. The canonical
+`trackProcessTree(child)` observes owned POSIX descendants from spawn through
+pipe close, preserving recorded children after their parent exits. It verifies
+the root PID/start time before following new children and each recorded
+survivor before signaling. A reused PID must not become a new root; a legacy
+snapshot without root identity can follow only recorded descendants. Missing
+ownership and Windows provide no tracker. The tracker merges pending reads with
+the stop snapshot, avoids duplicate timers and joins the last observation/sweep
+before the turn settles. Normal trailing output still drains on `close`. A
+post-spawn signal error requests stopping while retaining ownership; it is not
+treated as a failed spawn.
+
+A probe that passes `limits` or `signal` runs through `startTurn` with that
+tracking: an absolute time budget, a combined UTF-8 stdout/stderr cap, and
+cancellation through the shared stop ladder. Failures discard partial output
+and use fixed diagnostics (`ETIMEDOUT`, `ENOBUFS`, `ECANCELED`). Invalid
+limits throw a `RangeError` and a pre-aborted request returns cancellation
+without starting anything. A probe without controls runs through
+`execFileNoThrow` exactly as discovery always did and does not opt into
+continuous tracking.
+
+Observation does **not** prove finite lifetime containment. A rapid fork/exit
+can occur between snapshots, tools can leave process groups, and Windows
+`taskkill /t` cannot recover an exited parent's orphan. The 5,000 ms taskkill
+and 2,000 ms asynchronous process-table helper timeouts bound those helpers,
+not every descendant's lifetime. Do not race completion against a timeout,
+destroy inherited pipes, claim group ownership, or add another runner.
+
+Grok exec discovery requires a guaranteed deadline. No proven host containment
+mechanism is available on this route, so `runProviderProbe` throws
+`ProviderProbeRefusedError` (state `unavailable`, code `runtime-unavailable`)
+for a Grok probe before anything starts. This also applies when a caller omits
+limits; invalid limits are rejected first and pre-aborted requests still
+return cancellation. No unbounded retry runs. Callers keep their fallback
+instead of treating the refusal as an empty catalog: `grok-inspect-probe.ts`
+reports `probe-refused`, and the detector's Grok discovery never probes at
+all (it reads an owned ACP observation or the account's `models_cache.json`,
+else returns `configured-fallback` with the selected model). Native
+containment and end-to-end deadline qualification remain open; the
+observation option is no substitute.
+
 ### Handler Classes
 
 **DataBufferManager** (`handlers/DataBufferManager.ts`):
@@ -389,7 +437,7 @@ The actual callback implementations live one directory down, in `web-server/call
 
 Two cross-domain details worth knowing before touching this code:
 
-- `createRemoteRequest(getMainWindow)` (`callbacks/remoteRequest.ts`) is a shared IPC round-trip helper used by both `autoRunControlCallbacks.ts` and `playbookCallbacks.ts`.
+- `callbacks/remoteRequest.ts` holds the shared main-to-renderer round trip: `requestFromRenderer()` for one request, and `createRendererBridge()` / `createBridgeCallbacks()`, which most callback modules (`autoRunControlCallbacks.ts`, `playbookCallbacks.ts`, `tabCallbacks.ts`, ...) build their requests on.
 - `cadenzaMovementCallbacks.ts` owns the only genuine cross-callback mutable state in the module: a `pendingMovementRendererOperation` promise chain that serializes movement updates against designer inspections so a renderer HTML update can't land mid-inspection. It's declared inside `registerCadenzaMovementCallbacks`'s function scope (one instance per `createWebServer()` call), not at module top level.
 
 All callback bodies still forward to the renderer via `mainWindow.webContents.send()` (or the request/reply variant, `requestFromRenderer()`) guarded by `isWebContentsAvailable()`, so forwarding stays safe even while the renderer window is closing.
@@ -403,3 +451,24 @@ Central type definitions for the entire web-server module:
 - Client types: `WebClient`, `WebClientMessage`
 - Callback type aliases for all web server operations (see `CallbackRegistry.ts` for the full list)
 - Usage and response types: `SessionUsageStats`, `LastResponsePreview`
+
+## Commonly-reimplemented functions: processes, ports, and logs
+
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Main process: stores, persistence, platform
+
+- **Memory and CPU of a process tree:** `readProcessTreeUsage(roots)`, `summarizeProcessTrees()` in `src/main/utils/process-usage.ts`, over `descendantsOf()` in `src/shared/maestro-lib/control/process-tree.ts`
+- **What Maestro costs this computer (Application Stats):** `collectAppStats()` in `src/main/app-stats.ts`, `collectLocalModelResources()` in `src/main/local-models/resource-report.ts`; `AppStatsSnapshot` in `src/shared/appStats.ts`
+- **Serializing a read-modify-write across PROCESSES:** `withDirectoryLock(lockDir, fn, opts?)`, `sleepSync(ms)` in `src/shared/directoryLock.ts` (for a file the app AND `maestro-cli` write; `createKeyedWriteQueue()` covers one process only)
+- **Choosing a port for a local server:** `pickFreePort(host)`, `probePort(port, host)`, `isTcpPort()` in `src/main/utils/tcp-port.ts` (choose once and persist; never move a persisted port)
+- **A size-capped log file for a supervised process:** `openCappedLogFile(path, { maxBytes?, onError? })`, `readCappedLogTail()` in `src/main/utils/capped-log-file.ts`
+- **Showing a process log in the System Log Viewer (a source pill):** `LOG_SOURCES`, `parseLogSourceEntries()` in `src/shared/logSources.ts`; `readLogSource()` in `src/main/log-sources.ts`; `useLogFileSources()` in `src/renderer/hooks/utils/useLogFileSources.ts`; `openLogViewer()` in `src/renderer/stores/modalStore.ts`
+
+#### Spawning and stopping agents (process, SSH, env, prompts)
+
+- **Reading one shell command, without running it:** `readLiteralCommand()`, `readCommandCall()`, `literalCommandTokens()` in `src/shared/literalCommand.ts` (null for a pipe, `;`, a redirect, an expansion or a comment)
+
+#### Markdown, text, and fonts
+
+- **The agent a spawned process belongs to:** `agentIdFromProcessId(processId)` in `src/main/utils/process-ids.ts` (strips `-ai-{tab}`, `-batch-{ts}`, `-synopsis-{ts}` and `-cue-...`; stripping only `-ai-` reads an Auto Run task as an agent that does not exist)

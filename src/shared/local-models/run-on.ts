@@ -1,5 +1,5 @@
 /**
- * Run on: the model an agent's harness talks to.
+ * Model source: the model an agent's harness talks to.
  *
  * An agent keeps its provider's CLI (Claude Code's tool loop, permissions and
  * transcripts, Maestro's parsers and session storage) and only the model behind
@@ -50,9 +50,11 @@
 import { isEnvVarSet, type EnvVarMerge } from '../agentEnvironment';
 import type { AgentId } from '../agentIds';
 import { getAgentDisplayName } from '../agentMetadata';
+import { formatContextWindow, formatCount } from '../formatters';
 import type { LocalModelEndpoint } from './endpoints';
 import { isLoopbackGatewayUrl } from './gateway';
 import { getLocalModel } from './model-catalog';
+import { OPENCODE_CONFIG_ENV_VAR, withOpenCodeProvider } from './opencode-config';
 import {
 	MODEL_SERVER_AGENT_MIN_CONTEXT,
 	MODEL_SERVER_ENDPOINT_ID,
@@ -93,10 +95,10 @@ export const RUN_ON_MIN_CONTEXT_TOKENS = MODEL_SERVER_AGENT_MIN_CONTEXT;
  */
 export function runOnContextProblem(contextTokens: unknown): string | null {
 	if (typeof contextTokens !== 'number' || !Number.isInteger(contextTokens) || contextTokens <= 0) {
-		return 'A Run on context size is a whole number of tokens above zero.';
+		return 'A model source context size is a whole number of tokens above zero.';
 	}
 	if (contextTokens < RUN_ON_MIN_CONTEXT_TOKENS) {
-		return `A Run on context size is at least ${RUN_ON_MIN_CONTEXT_TOKENS} tokens: an agent harness cannot hold its own first prompt in less.`;
+		return `A model source context size is at least ${RUN_ON_MIN_CONTEXT_TOKENS} tokens: an agent harness cannot hold its own first prompt in less.`;
 	}
 	return null;
 }
@@ -109,7 +111,7 @@ export function runOnContextProblem(contextTokens: unknown): string | null {
 export const RUN_ON_PLACEHOLDER_KEY = 'maestro-run-on';
 
 /**
- * The variable a harness reads its Run on key from, when the harness lets the
+ * The variable a harness reads its model source key from, when the harness lets the
  * launch name one: Codex's `env_key`, OpenCode's `{env:...}` reference.
  */
 export const RUN_ON_KEY_ENV_VAR = 'MAESTRO_RUN_ON_KEY';
@@ -132,8 +134,8 @@ const RUN_ON_PROVIDER_ID = 'maestro';
  */
 const COPILOT_NEUTRAL_MODEL_ID = 'maestro-run-on';
 
-/** The variable OpenCode reads an inline config document from. */
-export const OPENCODE_CONFIG_ENV_VAR = 'OPENCODE_CONFIG_CONTENT';
+/** Re-exported for the callers that name it beside the model source recipe. */
+export { OPENCODE_CONFIG_ENV_VAR };
 
 /**
  * Claude Code's own output reservation. It holds this many tokens back from the
@@ -163,6 +165,13 @@ export interface RunOnRecipeInput {
 	key: string;
 	model: string;
 	contextTokens: number;
+	/**
+	 * A file on the launching host that describes the model to the harness, for
+	 * a provider with a `modelCatalog`. Written by the main process
+	 * (`prepareAgentRunOn`); absent when it could not be, and the harness then
+	 * runs on its own fallback for an unknown model.
+	 */
+	modelCatalogPath?: string;
 }
 
 /** What a recipe hands back: everything that points one launch at the source. */
@@ -207,6 +216,13 @@ export type AgentRunOnSupport =
 			 * the source as well. Set blank for the launch (rule 5).
 			 */
 			providerKeyEnvVars?: readonly string[];
+			/**
+			 * The harness needs a file that describes the model, or it treats the
+			 * model as unknown. `codex`: Codex's model catalog
+			 * (`writeCodexModelCatalog` in the main process), without which Codex
+			 * warns on every turn and caps the window at its fallback's 272,000.
+			 */
+			modelCatalog?: 'codex';
 			/** The variables and arguments that point the harness at the source. */
 			recipe: (input: RunOnRecipeInput) => RunOnRecipe;
 	  }
@@ -260,10 +276,17 @@ const RUN_ON_SUPPORT: Record<AgentId, AgentRunOnSupport> = {
 	// a program an argument with its double quotes dropped and split at its
 	// spaces. Codex refuses that ("unexpected argument", measured 2026-10-13
 	// with Codex CLI 0.162.1, which takes this form on the same run).
+	//
+	// The model catalog names the model to Codex. Without it Codex warns "Model
+	// metadata for `<model>` not found" on every turn and builds a fallback
+	// entry whose `max_context_window` (272,000) caps `model_context_window`
+	// (measured 2026-11-12 with Codex CLI 0.167.2: a 1,000,000 window ran at
+	// 258,400). With it the warning is gone and the window is the target's.
 	codex: {
 		supported: true,
 		keyEnvVar: RUN_ON_KEY_ENV_VAR,
-		recipe: ({ baseUrl, key, contextTokens }) => ({
+		modelCatalog: 'codex',
+		recipe: ({ baseUrl, key, contextTokens, modelCatalogPath }) => ({
 			envVars: { [RUN_ON_KEY_ENV_VAR]: key },
 			args: [
 				'-c',
@@ -272,6 +295,7 @@ const RUN_ON_SUPPORT: Record<AgentId, AgentRunOnSupport> = {
 				`model_provider='${RUN_ON_PROVIDER_ID}'`,
 				'-c',
 				`model_context_window=${contextTokens}`,
+				...(modelCatalogPath ? ['-c', `model_catalog_json=${tomlLiteral(modelCatalogPath)}`] : []),
 			],
 		}),
 	},
@@ -341,7 +365,7 @@ const RUN_ON_SUPPORT: Record<AgentId, AgentRunOnSupport> = {
 			harnessModel: `${RUN_ON_PROVIDER_ID}/${model}`,
 			envVarMerges: {
 				[OPENCODE_CONFIG_ENV_VAR]: (current) =>
-					withOpenCodeProvider(current, {
+					withOpenCodeProvider(current, RUN_ON_PROVIDER_ID, {
 						npm: '@ai-sdk/openai-compatible',
 						name: 'Maestro',
 						options: { baseURL: `${baseUrl}/v1`, apiKey: `{env:${RUN_ON_KEY_ENV_VAR}}` },
@@ -373,6 +397,12 @@ const RUN_ON_SUPPORT: Record<AgentId, AgentRunOnSupport> = {
 		reason: `${getAgentDisplayName('pi')} takes another model server only from its models file or an extension file, and Maestro does not write one for a launch, so it runs on its provider's model only.`,
 	},
 	omp: documentedNotRun('omp', 'LM_STUDIO_BASE_URL'),
+	// An OpenCode fork, but OpenCode's provider document has not been run
+	// against the real `kilo` CLI, so it is not assumed to carry over.
+	kilo: {
+		supported: false,
+		reason: `Maestro has not checked how ${getAgentDisplayName('kilo')} takes another model server, so it runs on its provider's model only.`,
+	},
 	// `GROK_MODELS_BASE_URL` moves its requests, but a key for that address can
 	// only be set per model in its config file. Its documented credential order
 	// then falls to the signed-in session, which must not go to a source.
@@ -412,33 +442,24 @@ function tomlLiteral(url: string): string {
 }
 
 /**
- * OpenCode's inline config with Maestro's provider added to it. `current` is
- * the document the launch would otherwise carry (Maestro's permission block,
- * or the user's own); every other key of it is kept. A value that is not a
- * JSON object cannot be added to, and OpenCode could not have read it either,
- * so the provider is then the whole document.
+ * The characters a file path may hold to be handed to a harness inside a
+ * {@link tomlLiteral}: nothing a shell splits or strips (no space, no quote),
+ * and no single quote, which a literal string cannot hold and which `%27`
+ * would not name for a path. Drive letters and both separators are allowed,
+ * and so is `~` inside a name: a Windows short path (`C:\Users\RUNNER~1\...`,
+ * what `os.tmpdir()` answers on a GitHub runner) holds one, and no shell reads
+ * a tilde that does not start the argument.
  */
-function withOpenCodeProvider(current: string | undefined, provider: unknown): string {
-	const config = parseJsonObject(current);
-	const providers = isJsonObject(config.provider) ? config.provider : {};
-	return JSON.stringify({
-		...config,
-		provider: { ...providers, [RUN_ON_PROVIDER_ID]: provider },
-	});
-}
+const ARG_SAFE_PATH = /^[A-Za-z0-9_\-.:/\\][A-Za-z0-9_\-.:/\\~]*$/;
 
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function parseJsonObject(text: string | undefined): Record<string, unknown> {
-	if (!text) return {};
-	try {
-		const parsed: unknown = JSON.parse(text);
-		return isJsonObject(parsed) ? parsed : {};
-	} catch {
-		return {};
-	}
+/**
+ * Whether a file path can go on a harness's command line as a model source argument
+ * (`modelCatalogPath`). Null when it can; otherwise why not, for the log.
+ */
+export function runOnArgPathProblem(filePath: string): string | null {
+	return ARG_SAFE_PATH.test(filePath)
+		? null
+		: 'it holds a character a shell could split or strip (only letters, digits, and _ - . : / \\ ~ are passed)';
 }
 
 /** Whether (and by which recipe) a provider's harness can run on another model server. */
@@ -470,17 +491,17 @@ export type RunOnTargetParse = { ok: true; target: RunOnTarget } | { ok: false; 
 export function parseRunOnTarget(value: unknown): RunOnTargetParse {
 	if (value === undefined || value === null) return { ok: true, target: { type: 'provider' } };
 	if (typeof value !== 'object' || Array.isArray(value)) {
-		return { ok: false, error: 'A Run on target is an object with a type.' };
+		return { ok: false, error: 'A model source is an object with a type.' };
 	}
 	const record = value as Record<string, unknown>;
 	if (record.type === 'provider') return { ok: true, target: { type: 'provider' } };
 	if (record.type !== 'source') {
-		return { ok: false, error: 'A Run on target is "provider" or a source and a model.' };
+		return { ok: false, error: 'A model source is "provider" or a source and a model.' };
 	}
 	const endpointId = typeof record.endpointId === 'string' ? record.endpointId.trim() : '';
-	if (endpointId === '') return { ok: false, error: 'A Run on target names a source.' };
+	if (endpointId === '') return { ok: false, error: 'A model source names a source.' };
 	const model = typeof record.model === 'string' ? record.model.trim() : '';
-	if (model === '') return { ok: false, error: 'A Run on target names a model.' };
+	if (model === '') return { ok: false, error: 'A model source names a model.' };
 	if (record.contextTokens === undefined || record.contextTokens === null) {
 		return { ok: true, target: { type: 'source', endpointId, model } };
 	}
@@ -515,7 +536,7 @@ export function parseRunOnSpec(spec: string, contextTokens?: number): RunOnTarge
 	if (separator < 0) {
 		return {
 			ok: false,
-			error: `A Run on target is "${RUN_ON_PROVIDER_SPEC}" or <source id>:<model>.`,
+			error: `A model source is "${RUN_ON_PROVIDER_SPEC}" or <source id>:<model>.`,
 		};
 	}
 	return parseRunOnTarget({
@@ -529,19 +550,98 @@ export function parseRunOnSpec(spec: string, contextTokens?: number): RunOnTarge
 /**
  * The context a target starts at when its writer names none: the catalog's
  * context for a model on the Maestro model server (the server runs it at that
- * size), and the smallest agent context for a model on any other source, which
- * does not report one. Never under {@link RUN_ON_MIN_CONTEXT_TOKENS}. The
- * picker's field and the CLI's `--run-on` both start here.
+ * size), the most the source says the model holds (`reportedContextTokens`,
+ * from its model listing), and otherwise the smallest agent context. Never
+ * under {@link RUN_ON_MIN_CONTEXT_TOKENS}. The picker's field and the CLI's
+ * `--model-source` both start here.
  */
 export function runOnDefaultContextTokens(
-	target: Pick<RunOnSourceTarget, 'endpointId' | 'model'>
+	target: Pick<RunOnSourceTarget, 'endpointId' | 'model'>,
+	reportedContextTokens?: number
 ): number {
 	const entry =
 		target.endpointId === MODEL_SERVER_ENDPOINT_ID ? getLocalModel(target.model) : undefined;
 	return Math.max(
-		entry?.defaultContext ?? RUN_ON_DEFAULT_CONTEXT_TOKENS,
+		entry?.defaultContext ?? reportedContextTokens ?? RUN_ON_DEFAULT_CONTEXT_TOKENS,
 		RUN_ON_MIN_CONTEXT_TOKENS
 	);
+}
+
+/**
+ * The context a target someone just NAMED starts with: the size they gave,
+ * else the agent's own when it already runs on that source and model (naming
+ * the same target again keeps its context, as re-picking it in the dialog
+ * does), else where the picker's field starts (`runOnDefaultContextTokens`).
+ * One rule for `--model-source` on the CLI and a per-run pick in the Auto Run dialog.
+ */
+export function namedRunOnContextTokens(
+	named: Pick<RunOnSourceTarget, 'endpointId' | 'model'>,
+	agentRunOn: unknown,
+	reportedContextTokens?: number,
+	explicitContextTokens?: number
+): number {
+	if (explicitContextTokens !== undefined) return explicitContextTokens;
+	const stored = parseRunOnTarget(agentRunOn);
+	if (
+		stored.ok &&
+		stored.target.type === 'source' &&
+		stored.target.endpointId === named.endpointId &&
+		stored.target.model === named.model &&
+		stored.target.contextTokens !== undefined
+	) {
+		return stored.target.contextTokens;
+	}
+	return runOnDefaultContextTokens(named, reportedContextTokens);
+}
+
+/**
+ * The context sizes the picker offers before "Custom". Model cards state most
+ * windows in binary units, so "128K" is 131,072 and "1M" is 1,048,576; 200K is
+ * the one decimal window in common use.
+ */
+export const RUN_ON_CONTEXT_PRESETS: readonly number[] = [
+	RUN_ON_MIN_CONTEXT_TOKENS,
+	65_536,
+	131_072,
+	200_000,
+	262_144,
+	524_288,
+	1_048_576,
+];
+
+export interface RunOnContextChoice {
+	tokens: number;
+	/** `128K (131,072)`, with `minimum` or `model maximum` when it is one. */
+	label: string;
+}
+
+/**
+ * The sizes the context picker offers for a model that holds `maxTokens`
+ * (undefined when nothing says): every preset the model can hold, and the
+ * model's own maximum, so a 1,048,576-token model offers exactly that. A model
+ * that holds less than an agent harness needs still offers the minimum, which
+ * is the only size a target may store.
+ */
+export function runOnContextChoices(maxTokens?: number): RunOnContextChoice[] {
+	const known = maxTokens !== undefined && maxTokens >= RUN_ON_MIN_CONTEXT_TOKENS;
+	const ceiling =
+		maxTokens === undefined ? Infinity : Math.max(maxTokens, RUN_ON_MIN_CONTEXT_TOKENS);
+	const sizes = new Set(
+		RUN_ON_CONTEXT_PRESETS.filter(
+			(tokens) => tokens >= RUN_ON_MIN_CONTEXT_TOKENS && tokens <= ceiling
+		)
+	);
+	if (known) sizes.add(maxTokens);
+	return [...sizes]
+		.sort((a, b) => a - b)
+		.map((tokens) => {
+			const notes = [
+				...(tokens === RUN_ON_MIN_CONTEXT_TOKENS ? ['minimum'] : []),
+				...(known && tokens === maxTokens ? ['model maximum'] : []),
+			];
+			const base = `${formatContextWindow(tokens)} (${formatCount(tokens)})`;
+			return { tokens, label: notes.length > 0 ? `${base}, ${notes.join(', ')}` : base };
+		});
 }
 
 /**
@@ -554,7 +654,7 @@ export type RunOnEdit =
 
 /**
  * Check a target someone is about to store on an agent: the Edit Agent dialog,
- * `create-agent` / `update-agent --run-on`, and the bridge that applies them.
+ * `create-agent` / `update-agent --model-source`, and the bridge that applies them.
  * On top of {@link parseRunOnTarget} it refuses a source for a provider whose
  * harness has no recipe, with that provider's reason, so no writer can store a
  * target every launch would then refuse.
@@ -610,14 +710,14 @@ export function runOnTargetLabel(
 }
 
 /**
- * Why an agent's gateway and token proxy mode do not apply while its Run on
- * target is a source. Shown beside both controls, which are disabled for it.
+ * Why an agent's gateway and token proxy mode do not apply while its model
+ * source is a source. Shown beside both controls, which are disabled for it.
  */
 export const RUN_ON_GATEWAY_SKIPPED_REASON =
-	'Not applied while Run on is a source: the gateway routes requests to the provider, and this agent sends its requests to the source. Set Run on to Provider to use it.';
+	'Not applied while the model source is a Local Models source: the gateway routes requests to the provider, and this agent sends its requests to the source. Set the model source to Provider to use it.';
 
 /**
- * Why a gateway edit cannot be stored on an agent whose Run on target is
+ * Why a gateway edit cannot be stored on an agent whose model source is
  * `runOn`, or null when it can. The dialog disables both gateway controls for
  * such an agent; a writer that takes typed values (the CLI, the bridge) refuses
  * with the same reason, so nobody is told a gateway was set that no launch will
@@ -743,6 +843,8 @@ export interface RunOnLaunchInput {
 	userEnvVars?: Record<string, string>;
 	/** The SSH remote the agent runs on, when it runs on one. */
 	remote?: { name: string } | null;
+	/** See {@link RunOnRecipeInput.modelCatalogPath}. */
+	modelCatalogPath?: string;
 }
 
 /**
@@ -776,12 +878,15 @@ export function runOnHarnessMode<Mode extends string>(
  * Maestro model server, so a process that has them does it (`prepareAgentRunOn`
  * in the main process) and the plan stays pure.
  */
-export type ResolvedRunOn = Pick<RunOnLaunchInput, 'toolType' | 'target' | 'endpoint' | 'key'>;
+export type ResolvedRunOn = Pick<
+	RunOnLaunchInput,
+	'toolType' | 'target' | 'endpoint' | 'key' | 'modelCatalogPath'
+>;
 
-const RECOVERY = 'Fix the source, or set Run on to Provider.';
+const RECOVERY = 'Fix the source, or set the model source to Provider.';
 
 /**
- * Decide what an agent's Run on target does to one launch. The single answer
+ * Decide what an agent's model source does to one launch. The single answer
  * behind every spawn surface.
  */
 export function resolveRunOnLaunch(input: RunOnLaunchInput): RunOnLaunchResolution {
@@ -792,7 +897,7 @@ export function resolveRunOnLaunch(input: RunOnLaunchInput): RunOnLaunchResoluti
 		return {
 			kind: 'refused',
 			code: 'run-on-invalid-target',
-			message: `This agent's Run on target cannot be used: ${parsed.error} Pick a model again, or set Run on to Provider.`,
+			message: `This agent's model source cannot be used: ${parsed.error} Pick a model again, or set the model source to Provider.`,
 		};
 	}
 	if (parsed.target.type === 'provider') return { kind: 'none' };
@@ -805,7 +910,7 @@ export function resolveRunOnLaunch(input: RunOnLaunchInput): RunOnLaunchResoluti
 		return {
 			kind: 'refused',
 			code: 'run-on-unsupported-provider',
-			message: `This agent is set to run on ${label}, but ${lowerFirst(support.reason)} Set Run on to Provider to run the agent.`,
+			message: `This agent is set to run on ${label}, but ${lowerFirst(support.reason)} Set the model source to Provider to run the agent.`,
 		};
 	}
 
@@ -813,7 +918,7 @@ export function resolveRunOnLaunch(input: RunOnLaunchInput): RunOnLaunchResoluti
 		return {
 			kind: 'refused',
 			code: 'run-on-source-missing',
-			message: `This agent is set to run on ${label}, but its source (${target.endpointId}) is no longer configured. Pick a model again, or set Run on to Provider.`,
+			message: `This agent is set to run on ${label}, but its source (${target.endpointId}) is no longer configured. Pick a model again, or set the model source to Provider.`,
 		};
 	}
 
@@ -821,7 +926,7 @@ export function resolveRunOnLaunch(input: RunOnLaunchInput): RunOnLaunchResoluti
 		return {
 			kind: 'refused',
 			code: 'run-on-source-disabled',
-			message: `This agent is set to run on ${label}, but the source "${endpoint.name}" is disabled. Enable it, or set Run on to Provider.`,
+			message: `This agent is set to run on ${label}, but the source "${endpoint.name}" is disabled. Enable it, or set the model source to Provider.`,
 		};
 	}
 
@@ -834,7 +939,7 @@ export function resolveRunOnLaunch(input: RunOnLaunchInput): RunOnLaunchResoluti
 		return {
 			kind: 'refused',
 			code: 'run-on-loopback-on-remote',
-			message: `This agent is set to run on ${label} (${endpoint.baseUrl}), which is a loopback address on this machine that SSH remote "${input.remote.name}" cannot reach. Pick a source the remote host can reach, or set Run on to Provider.`,
+			message: `This agent is set to run on ${label} (${endpoint.baseUrl}), which is a loopback address on this machine that SSH remote "${input.remote.name}" cannot reach. Pick a source the remote host can reach, or set the model source to Provider.`,
 		};
 	}
 
@@ -844,6 +949,7 @@ export function resolveRunOnLaunch(input: RunOnLaunchInput): RunOnLaunchResoluti
 		key: input.key?.trim() || RUN_ON_PLACEHOLDER_KEY,
 		model: target.model,
 		contextTokens,
+		modelCatalogPath: input.modelCatalogPath,
 	});
 
 	const userOverrides = Object.keys(recipe.envVars).filter((name) =>
@@ -903,14 +1009,14 @@ function lowerFirst(text: string): string {
 	return /^(A|An|The) /.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
 }
 
-/** The prompt a Run on test sends: one word back proves the whole route. */
+/** The prompt a model source test sends: one word back proves the whole route. */
 export const RUN_ON_TEST_PROMPT = 'Reply with the single word: ready';
 
 /** How much of the model's reply a test result carries. */
 export const RUN_ON_TEST_REPLY_MAX_CHARS = 400;
 
 /**
- * The parts of an agent a Run on test launches with. The stored agent supplies
+ * The parts of an agent a model source test launches with. The stored agent supplies
  * them; a form that is not saved yet (New Agent, an Edit Agent with changes)
  * sends its own values on top.
  */

@@ -39,6 +39,7 @@ import { screenForSecrets } from '../local-models/secret-screen';
 import { secretScreenRefusal, type SecretScreenFields } from '../../shared/secretScan';
 import type { AutoRunSnapshotResult } from './autorun-snapshots';
 import { logger } from '../utils/logger';
+import { errorText } from '../../shared/serializeError';
 import { AgentDetector } from '../agents';
 import { ProcessManager } from '../process-manager';
 import { WebServer } from '../web-server';
@@ -105,187 +106,76 @@ export async function generateDebugPackage(
 
 	logger.info('Starting debug package generation', 'DebugPackage');
 
-	// Collect system info (always included)
-	try {
-		const systemInfo = collectSystemInfo();
-		contents['system-info.json'] = systemInfo;
-		filesIncluded.push('system-info.json');
-	} catch (error) {
-		const errMsg = error instanceof Error ? error.message : String(error);
-		errors.push(`system-info: ${errMsg}`);
-		logger.error('Failed to collect system info', 'DebugPackage', error);
-	}
+	const collectSection = async <K extends keyof PackageContents>(
+		fileName: K,
+		errorKey: string,
+		logLabel: string,
+		collect: () => PackageContents[K] | Promise<PackageContents[K]>
+	): Promise<void> => {
+		try {
+			contents[fileName] = await collect();
+			filesIncluded.push(fileName);
+		} catch (error) {
+			errors.push(`${errorKey}: ${errorText(error)}`);
+			logger.error(`Failed to collect ${logLabel}`, 'DebugPackage', error);
+		}
+	};
 
-	// Collect settings (always included)
-	try {
-		const settings = await collectSettings(deps.settingsStore, deps.bootstrapStore);
-		contents['settings.json'] = settings;
-		filesIncluded.push('settings.json');
-	} catch (error) {
-		const errMsg = error instanceof Error ? error.message : String(error);
-		errors.push(`settings: ${errMsg}`);
-		logger.error('Failed to collect settings', 'DebugPackage', error);
-	}
-
-	// Collect agent configurations (always included)
-	try {
-		const agentDetector = deps.getAgentDetector();
-		const agents = await collectAgents(agentDetector);
-		contents['agents.json'] = agents;
-		filesIncluded.push('agents.json');
-	} catch (error) {
-		const errMsg = error instanceof Error ? error.message : String(error);
-		errors.push(`agents: ${errMsg}`);
-		logger.error('Failed to collect agent info', 'DebugPackage', error);
-	}
-
-	// Collect external tools (always included)
-	try {
-		const externalTools = await collectExternalTools();
-		contents['external-tools.json'] = externalTools;
-		filesIncluded.push('external-tools.json');
-	} catch (error) {
-		const errMsg = error instanceof Error ? error.message : String(error);
-		errors.push(`external-tools: ${errMsg}`);
-		logger.error('Failed to collect external tools info', 'DebugPackage', error);
-	}
-
-	// Collect Windows-specific diagnostics (always included, minimal on non-Windows)
-	try {
-		const windowsDiagnostics = await collectWindowsDiagnostics();
-		contents['windows-diagnostics.json'] = windowsDiagnostics;
-		filesIncluded.push('windows-diagnostics.json');
-	} catch (error) {
-		const errMsg = error instanceof Error ? error.message : String(error);
-		errors.push(`windows-diagnostics: ${errMsg}`);
-		logger.error('Failed to collect Windows diagnostics', 'DebugPackage', error);
-	}
-
-	// Collect A Cappella voice runtime state (always included). The self-test runs
-	// only when the Encore Feature is on, so a package built with voice switched
-	// off loads no native runtime; the static runtime table is reported either
-	// way. No model and no audio device is touched in either case.
-	try {
-		const voiceRuntime = await collectVoiceRuntime(deps.settingsStore);
-		contents['voice-runtime.json'] = voiceRuntime;
-		filesIncluded.push('voice-runtime.json');
-	} catch (error) {
-		const errMsg = error instanceof Error ? error.message : String(error);
-		errors.push(`voice-runtime: ${errMsg}`);
-		logger.error('Failed to collect voice runtime info', 'DebugPackage', error);
-	}
-
-	// Collect groups (always included)
-	try {
-		const groupsData = collectGroups(deps.groupsStore);
-		contents['groups.json'] = groupsData;
-		filesIncluded.push('groups.json');
-	} catch (error) {
-		const errMsg = error instanceof Error ? error.message : String(error);
-		errors.push(`groups: ${errMsg}`);
-		logger.error('Failed to collect groups', 'DebugPackage', error);
-	}
-
-	// Collect sessions (optional)
+	await collectSection('system-info.json', 'system-info', 'system info', () => collectSystemInfo());
+	await collectSection('settings.json', 'settings', 'settings', () =>
+		collectSettings(deps.settingsStore, deps.bootstrapStore)
+	);
+	await collectSection('agents.json', 'agents', 'agent info', () =>
+		collectAgents(deps.getAgentDetector())
+	);
+	await collectSection('external-tools.json', 'external-tools', 'external tools info', () =>
+		collectExternalTools()
+	);
+	await collectSection(
+		'windows-diagnostics.json',
+		'windows-diagnostics',
+		'Windows diagnostics',
+		() => collectWindowsDiagnostics()
+	);
+	// A Cappella voice runtime state (always included). The self-test runs only
+	// when the Encore Feature is on, so a package built with voice switched off
+	// loads no native runtime; the static runtime table is reported either way.
+	// No model and no audio device is touched in either case.
+	await collectSection('voice-runtime.json', 'voice-runtime', 'voice runtime info', () =>
+		collectVoiceRuntime(deps.settingsStore)
+	);
+	await collectSection('groups.json', 'groups', 'groups', () => collectGroups(deps.groupsStore));
 	if (opts.includeSessions) {
-		try {
-			const sessions = await collectSessions(deps.sessionsStore);
-			contents['sessions.json'] = sessions;
-			filesIncluded.push('sessions.json');
-		} catch (error) {
-			const errMsg = error instanceof Error ? error.message : String(error);
-			errors.push(`sessions: ${errMsg}`);
-			logger.error('Failed to collect sessions', 'DebugPackage', error);
-		}
+		await collectSection('sessions.json', 'sessions', 'sessions', () =>
+			collectSessions(deps.sessionsStore)
+		);
 	}
-
-	// Collect processes (always included)
-	try {
-		const processManager = deps.getProcessManager();
-		const processes = await collectProcesses(processManager);
-		contents['processes.json'] = processes;
-		filesIncluded.push('processes.json');
-	} catch (error) {
-		const errMsg = error instanceof Error ? error.message : String(error);
-		errors.push(`processes: ${errMsg}`);
-		logger.error('Failed to collect processes', 'DebugPackage', error);
-	}
-
-	// Collect logs (optional)
+	await collectSection('processes.json', 'processes', 'processes', () =>
+		collectProcesses(deps.getProcessManager())
+	);
 	if (opts.includeLogs) {
-		try {
-			const logs = collectLogs(500);
-			contents['logs.json'] = logs;
-			filesIncluded.push('logs.json');
-		} catch (error) {
-			const errMsg = error instanceof Error ? error.message : String(error);
-			errors.push(`logs: ${errMsg}`);
-			logger.error('Failed to collect logs', 'DebugPackage', error);
-		}
+		await collectSection('logs.json', 'logs', 'logs', () => collectLogs(500));
 	}
-
-	// Collect errors (optional)
 	if (opts.includeErrors) {
-		try {
-			const errorsInfo = collectErrors(deps.sessionsStore);
-			contents['errors.json'] = errorsInfo;
-			filesIncluded.push('errors.json');
-		} catch (error) {
-			const errMsg = error instanceof Error ? error.message : String(error);
-			errors.push(`errors: ${errMsg}`);
-			logger.error('Failed to collect errors', 'DebugPackage', error);
-		}
+		await collectSection('errors.json', 'errors', 'errors', () =>
+			collectErrors(deps.sessionsStore)
+		);
 	}
-
-	// Collect web server info (always included)
-	try {
-		const webServer = deps.getWebServer();
-		const webServerInfo = await collectWebServer(webServer);
-		contents['web-server.json'] = webServerInfo;
-		filesIncluded.push('web-server.json');
-	} catch (error) {
-		const errMsg = error instanceof Error ? error.message : String(error);
-		errors.push(`web-server: ${errMsg}`);
-		logger.error('Failed to collect web server info', 'DebugPackage', error);
-	}
-
-	// Collect storage info (always included)
-	try {
-		const storageInfo = await collectStorage(deps.bootstrapStore);
-		contents['storage-info.json'] = storageInfo;
-		filesIncluded.push('storage-info.json');
-	} catch (error) {
-		const errMsg = error instanceof Error ? error.message : String(error);
-		errors.push(`storage-info: ${errMsg}`);
-		logger.error('Failed to collect storage info', 'DebugPackage', error);
-	}
-
-	// Collect group chats (optional)
+	await collectSection('web-server.json', 'web-server', 'web server info', () =>
+		collectWebServer(deps.getWebServer())
+	);
+	await collectSection('storage-info.json', 'storage-info', 'storage info', () =>
+		collectStorage(deps.bootstrapStore)
+	);
 	if (opts.includeGroupChats) {
-		try {
-			const groupChats = await collectGroupChats();
-			contents['group-chats.json'] = groupChats;
-			filesIncluded.push('group-chats.json');
-		} catch (error) {
-			const errMsg = error instanceof Error ? error.message : String(error);
-			errors.push(`group-chats: ${errMsg}`);
-			logger.error('Failed to collect group chats', 'DebugPackage', error);
-		}
+		await collectSection('group-chats.json', 'group-chats', 'group chats', () =>
+			collectGroupChats()
+		);
 	}
-
-	// Collect batch state (optional)
 	if (opts.includeBatchState) {
-		try {
-			const batchState = collectBatchState(
-				opts.autoRunSnapshots ?? (await deps.requestAutoRunSnapshots?.())
-			);
-			contents['batch-state.json'] = batchState;
-			filesIncluded.push('batch-state.json');
-		} catch (error) {
-			const errMsg = error instanceof Error ? error.message : String(error);
-			errors.push(`batch-state: ${errMsg}`);
-			logger.error('Failed to collect batch state', 'DebugPackage', error);
-		}
+		await collectSection('batch-state.json', 'batch-state', 'batch state', async () =>
+			collectBatchState(opts.autoRunSnapshots ?? (await deps.requestAutoRunSnapshots?.()))
+		);
 	}
 
 	// Add collection errors to the package if any occurred
@@ -338,7 +228,7 @@ export async function generateDebugPackage(
 			totalSizeBytes: result.sizeBytes,
 		};
 	} catch (error) {
-		const errMsg = error instanceof Error ? error.message : String(error);
+		const errMsg = errorText(error);
 		logger.error('Failed to create debug package', 'DebugPackage', error);
 
 		return {

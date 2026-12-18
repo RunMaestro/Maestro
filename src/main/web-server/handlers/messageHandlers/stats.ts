@@ -1,21 +1,41 @@
 /**
  * Stats domain WebSocket message handlers.
  *
- * Extracted from WebSocketMessageHandler.ts. Handles: get_usage_dashboard,
- * get_stats_aggregation, get_model_usage, get_token_usage, get_stats_indexing, stats_query, get_achievements,
- * generate_director_notes_synopsis.
+ * Extracted from WebSocketMessageHandler.ts. Handles:
+ * get_stats_aggregation, get_model_usage, get_token_usage, get_lifetime_usage,
+ * get_leaderboard_standing, get_project_token_usage, get_stats_indexing, stats_query,
+ * get_achievements, generate_director_notes_synopsis.
  */
 
+import { app } from 'electron';
 import { getStatsDB } from '../../../stats/singleton';
 import { runReadonlyStatsQuery } from '../../../stats/readonly-query';
 import { readModelUsage } from '../../../local-models/model-usage';
 import { isStatsTimeRange, STATS_TIME_RANGES } from '../../../../shared/stats-types';
 import { tokenUsageQueryForRange } from '../../../../shared/tokenUsage';
-import { getTokenUsageAggregate } from '../../../stats/token-usage/token-usage-accessor';
+import {
+	getProjectTokenUsage,
+	getTokenUsageAggregate,
+} from '../../../stats/token-usage/token-usage-accessor';
+import {
+	MAX_PROJECT_TOKEN_USAGE_PROJECTS,
+	PROJECT_TOKEN_USAGE_FAILED,
+	parseProjectTokenUsageRequest,
+	projectTokenUsageFailureFrame,
+	projectTokenUsageReplyFrame,
+} from '../../../../shared/projectTokenUsage';
+import { getLifetimeUsage } from '../../../stats/lifetime-usage/lifetime-usage-service';
+import { readLeaderboardStanding } from '../../../leaderboard/standing';
+import { leaderboardUserAgent } from '../../../leaderboard/sync';
 import { getSettingsStore } from '../../../stores';
 import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
 import { getStatsIndexingState } from '../../../stats/stats-indexing';
+import { logger } from '../../../utils/logger';
+import { captureException } from '../../../utils/sentry';
+import { invokeCallbackReply, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
+
+const LOG_CONTEXT = '[StatsHandlers]';
 
 /**
  * Refuse a stats read while Usage & Stats is off, the way the desktop never
@@ -33,42 +53,6 @@ function refuseWhenUsageStatsOff(
 		{ requestId: message.requestId }
 	);
 	return true;
-}
-
-/**
- * Handle get_usage_dashboard message - fetch usage analytics data
- */
-export function handleGetUsageDashboard(
-	ctx: MessageHandlerContext,
-	client: WebClient,
-	message: WebClientMessage
-): void {
-	const timeRange = (message.timeRange as string) || 'week';
-	const validRanges = new Set(['day', 'week', 'month', 'all']);
-
-	if (!validRanges.has(timeRange)) {
-		ctx.sendError(client, 'Invalid timeRange. Must be one of: day, week, month, all');
-		return;
-	}
-
-	if (!ctx.callbacks.getUsageDashboard) {
-		ctx.sendError(client, 'Usage dashboard not available');
-		return;
-	}
-
-	ctx.callbacks
-		.getUsageDashboard(timeRange as 'day' | 'week' | 'month' | 'all')
-		.then((data) => {
-			ctx.send(client, {
-				type: 'usage_dashboard',
-				data,
-				requestId: message.requestId,
-				timestamp: Date.now(),
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to get usage dashboard: ${error.message}`);
-		});
 }
 
 /**
@@ -150,7 +134,11 @@ export function handleGetTokenUsage(
 		return;
 	}
 
-	getTokenUsageAggregate(tokenUsageQueryForRange(range), message.force === true)
+	// A script asking (`maestro-cli stats-tokens`) wants the whole number, so this
+	// read waits for the agents on another computer to be counted.
+	getTokenUsageAggregate(tokenUsageQueryForRange(range), message.force === true, {
+		waitForRemote: true,
+	})
 		.then((data) => {
 			ctx.send(client, {
 				type: 'token_usage',
@@ -164,6 +152,105 @@ export function handleGetTokenUsage(
 				client,
 				`Failed to get token usage: ${error instanceof Error ? error.message : String(error)}`
 			);
+		});
+}
+
+/**
+ * Handle get_lifetime_usage - the lifetime totals About Maestro's Global
+ * Statistics shows (per provider, per source, the first-use date, and the
+ * agents not counted), from the lifetime usage service the About panel reads.
+ * A script asking wants the whole number, so this waits for the agents on other
+ * computers to be counted. Not gated on Usage & Stats, as the About panel is not.
+ */
+export function handleGetLifetimeUsage(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	getLifetimeUsage({ waitForRemote: true })
+		.then((data) => {
+			ctx.send(client, {
+				type: 'lifetime_usage',
+				data,
+				requestId: message.requestId,
+				timestamp: Date.now(),
+			});
+		})
+		.catch((error) => {
+			ctx.sendError(
+				client,
+				`Failed to get lifetime usage: ${error instanceof Error ? error.message : String(error)}`,
+				{ requestId: message.requestId }
+			);
+		});
+}
+
+/**
+ * Handle get_leaderboard_standing - the registered conductor's rank and the
+ * conductors directly ahead and behind (`maestro-cli leaderboard-standing`).
+ * The same read as About Maestro's standing strip. An install that is not
+ * registered gets a `success: false` reply and no request leaves the machine.
+ */
+export function handleGetLeaderboardStanding(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	readLeaderboardStanding({
+		registration: getSettingsStore().get('leaderboardRegistration'),
+		userAgent: leaderboardUserAgent(app.getVersion()),
+	})
+		.then((data) => {
+			ctx.send(client, {
+				type: 'leaderboard_standing',
+				data,
+				requestId: message.requestId,
+				timestamp: Date.now(),
+			});
+		})
+		.catch((error) => {
+			ctx.sendError(
+				client,
+				`Failed to get leaderboard standing: ${error instanceof Error ? error.message : String(error)}`,
+				{ requestId: message.requestId }
+			);
+		});
+}
+
+/**
+ * Handle get_project_token_usage - a Federation peer asking for the token usage
+ * of its agents' projects on this machine (`projectTokenUsage()` over this
+ * desktop's own session storages). Only numbers go back, never transcript text.
+ * Not gated on this machine's Usage & Stats: the peer's dashboard is the one
+ * reading, and the read touches no stats table.
+ */
+export function handleGetProjectTokenUsage(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const projects = parseProjectTokenUsageRequest(message as Record<string, unknown>);
+	const reply = (frame: Record<string, unknown>): void => {
+		ctx.send(client, { ...frame, requestId: message.requestId, timestamp: Date.now() });
+	};
+	if (!projects) {
+		reply(
+			projectTokenUsageFailureFrame(
+				`Name 1 to ${MAX_PROJECT_TOKEN_USAGE_PROJECTS} projects, each with a provider and a path.`
+			)
+		);
+		return;
+	}
+	getProjectTokenUsage(projects)
+		.then((usage) => reply(projectTokenUsageReplyFrame(usage)))
+		.catch((error) => {
+			// The message can name this machine's paths: it goes to this machine's log
+			// and Sentry, and the peer gets a generic error.
+			logger.error('Token usage read for a peer failed', LOG_CONTEXT, {
+				error: error instanceof Error ? error.message : String(error),
+			});
+			void captureException(error, { operation: 'tokenUsage:peerAnswer' });
+			reply(projectTokenUsageFailureFrame(PROJECT_TOKEN_USAGE_FAILED));
 		});
 }
 
@@ -232,24 +319,17 @@ export function handleGetAchievements(
 	client: WebClient,
 	message: WebClientMessage
 ): void {
-	if (!ctx.callbacks.getAchievements) {
-		ctx.sendError(client, 'Achievements not available');
-		return;
-	}
-
-	ctx.callbacks
-		.getAchievements()
-		.then((achievements) => {
-			ctx.send(client, {
-				type: 'achievements',
-				achievements,
-				requestId: message.requestId,
-				timestamp: Date.now(),
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to get achievements: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'getAchievements',
+		notConfigured: 'Achievements not available',
+		replyType: 'achievements',
+		invoke: (cb) => cb(),
+		formatReply: (achievements) => ({ achievements, timestamp: Date.now() }),
+		errorPrefix: 'Failed to get achievements',
+	});
 }
 
 /**
@@ -260,35 +340,31 @@ export function handleGenerateDirectorNotesSynopsis(
 	client: WebClient,
 	message: WebClientMessage
 ): void {
-	if (!ctx.callbacks.generateDirectorNotesSynopsis) {
-		ctx.send(client, {
-			type: 'generate_director_notes_synopsis_result',
-			success: false,
-			error: "Director's Notes synopsis generation not available",
-			requestId: message.requestId,
-		});
-		return;
-	}
-
 	const lookbackDays = (message.lookbackDays as number) || 7;
 	const provider = (message.provider as string) || 'claude-code';
-
-	ctx.callbacks
-		.generateDirectorNotesSynopsis(lookbackDays, provider)
-		.then((result) => {
-			ctx.send(client, {
-				type: 'generate_director_notes_synopsis_result',
-				...result,
-				requestId: message.requestId,
-				timestamp: Date.now(),
-			});
-		})
-		.catch((error) => {
-			ctx.send(client, {
-				type: 'generate_director_notes_synopsis_result',
-				success: false,
-				error: `Synopsis generation failed: ${error.message}`,
-				requestId: message.requestId,
-			});
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'generateDirectorNotesSynopsis',
+		notConfigured: "Director's Notes synopsis generation not available",
+		replyType: 'generate_director_notes_synopsis_result',
+		invoke: (cb) => cb(lookbackDays, provider),
+		formatReply: (result) => ({ ...result, timestamp: Date.now() }),
+		errorMode: 'typed',
+		errorPrefix: 'Synopsis generation failed',
+	});
 }
+
+export const STATS_HANDLERS: Record<string, MessageHandlerFn> = {
+	get_stats_aggregation: handleGetStatsAggregation,
+	get_model_usage: handleGetModelUsage,
+	get_token_usage: handleGetTokenUsage,
+	get_lifetime_usage: handleGetLifetimeUsage,
+	get_leaderboard_standing: handleGetLeaderboardStanding,
+	get_project_token_usage: handleGetProjectTokenUsage,
+	get_stats_indexing: handleGetStatsIndexing,
+	stats_query: handleStatsQuery,
+	get_achievements: handleGetAchievements,
+	generate_director_notes_synopsis: handleGenerateDirectorNotesSynopsis,
+};

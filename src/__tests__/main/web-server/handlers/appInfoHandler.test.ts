@@ -4,6 +4,7 @@
 // from. Mocks electron's `app` and the build-info reader so no real app/git is hit.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { WebSocket } from 'ws';
 
 vi.mock('electron', () => ({
 	app: {
@@ -16,10 +17,6 @@ vi.mock('../../../../main/utils/build-info', () => ({
 	getCommitHash: () => 'deadbeef',
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getPluginManager: () => null,
 }));
@@ -29,7 +26,7 @@ import type { WebClient } from '../../../../main/web-server/handlers/messageHand
 
 function createMockClient(): WebClient {
 	return {
-		socket: { send: vi.fn() } as unknown as WebClient['socket'],
+		socket: { readyState: WebSocket.OPEN, send: vi.fn() } as unknown as WebClient['socket'],
 		id: 'client-1',
 		connectedAt: 0,
 	};
@@ -44,7 +41,7 @@ describe('get_app_info handler', () => {
 		client = createMockClient();
 	});
 
-	it('reports version, commit hash, platform, and echoes the request id', () => {
+	it('reports version, commit hash, platform, architecture, and echoes the request id', () => {
 		handler.handleMessage(client, { type: 'get_app_info', requestId: 'req-42' });
 
 		expect(client.socket.send).toHaveBeenCalledTimes(1);
@@ -55,6 +52,9 @@ describe('get_app_info handler', () => {
 			version: '9.9.9',
 			commitHash: 'deadbeef',
 			platform: process.platform,
+			arch: process.arch,
 		});
+		// The OS version comes from the machine: present, whatever it is.
+		expect(response.osVersion).toEqual(expect.any(String));
 	});
 });

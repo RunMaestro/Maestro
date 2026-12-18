@@ -28,6 +28,7 @@ import {
 	type FeedbackConversationSubmitPayload,
 	type FeedbackGhLoginCommand,
 	type FeedbackIssueMatch,
+	type FeedbackSubmitResponse,
 } from '../../shared/feedback';
 import {
 	isSecretScreenRefusal,
@@ -43,6 +44,7 @@ import {
 	formatLiveDiagnosisForPrompt,
 	type FeedbackLiveDiagnosis,
 } from '../../shared/feedbackLiveState';
+import type { CliJsonOption as JsonOption } from '../types';
 
 /**
  * Filing uploads screenshots, may build and upload a support package, and runs
@@ -52,10 +54,6 @@ import {
 const SUBMIT_TIMEOUT_MS = 180_000;
 /** Search fans out several `gh search` calls in parallel. */
 const GH_TIMEOUT_MS = 60_000;
-
-interface JsonOption {
-	json?: boolean;
-}
 
 interface SubmitOptions extends JsonOption {
 	category: string;
@@ -76,11 +74,22 @@ interface SubscribeOptions extends JsonOption {
 }
 
 /** Print a failure in the caller's format and exit with `code`. */
-function fail(message: string, options: JsonOption, code: ExitCode, extra?: object): never {
+function fail(
+	message: string,
+	options: JsonOption,
+	code: ExitCode,
+	extra?: Pick<FeedbackSubmitResponse, 'warnings'>
+): never {
 	if (options.json) {
 		console.log(JSON.stringify({ success: false, error: message, ...extra }));
 	} else {
 		console.error(`Error: ${message}`);
+		const warnings = extra?.warnings;
+		if (Array.isArray(warnings)) {
+			for (const warning of warnings) {
+				console.error(`Warning: ${String(warning)}`);
+			}
+		}
 	}
 	return exitWith(code);
 }
@@ -116,6 +125,38 @@ function failFromError(error: unknown, options: JsonOption): never {
 	exitIfMaestroNotRunning(error, options);
 	const message = error instanceof Error ? error.message : String(error);
 	return fail(message, options, exitCodeForError(error));
+}
+
+async function sendFeedbackCommand<
+	T extends { success: boolean; error?: string; warnings?: string[] },
+>(
+	payload: Record<string, unknown>,
+	responseType: string,
+	options: JsonOption,
+	fallbackError: string,
+	timeoutMs?: number
+): Promise<T> {
+	let result: T;
+	try {
+		result = await withMaestroClient((client) =>
+			timeoutMs === undefined
+				? client.sendCommand<T>(payload, responseType)
+				: client.sendCommand<T>(payload, responseType, timeoutMs)
+		);
+	} catch (error) {
+		failFromError(error, options);
+	}
+	// A secret-screen refusal prints its findings; any other reply passes through.
+	failOnSecretFindings(result as SecretScreenFields & { error?: string }, options);
+	if (!result.success) {
+		fail(
+			result.error || fallbackError,
+			options,
+			ExitCode.GeneralError,
+			result.warnings !== undefined ? { warnings: result.warnings } : undefined
+		);
+	}
+	return result;
 }
 
 /**
@@ -186,13 +227,13 @@ interface AuthOptions extends JsonOption {
 
 /** `feedback auth` - can feedback be filed from this machine at all. */
 export async function feedbackAuth(options: AuthOptions): Promise<void> {
-	let result: AuthResult;
-	try {
-		result = await checkAuth(options.fresh === true);
-	} catch (error) {
-		failFromError(error, options);
-	}
-	if (!result.success) fail(result.error || 'Auth check failed', options, ExitCode.GeneralError);
+	const result = await sendFeedbackCommand<AuthResult>(
+		{ type: 'feedback_check_auth', ...(options.fresh === true ? { fresh: true } : {}) },
+		'feedback_check_auth_result',
+		options,
+		'Auth check failed',
+		GH_TIMEOUT_MS
+	);
 
 	const authenticated = result.authenticated === true;
 	if (options.json) {
@@ -293,19 +334,14 @@ export async function feedbackAccounts(options: AccountsOptions): Promise<void> 
 		fail('Pass --use or --clear, not both.', options, ExitCode.InvalidUsage);
 	}
 	const use = options.clear ? null : options.use;
-	let result: { success: boolean; error?: string } & Partial<FeedbackAccountsResponse>;
-	try {
-		result = await withMaestroClient((client) =>
-			client.sendCommand(
-				{ type: 'feedback_accounts', ...(use !== undefined ? { use } : {}) },
-				'feedback_accounts_result'
-			)
-		);
-	} catch (error) {
-		failFromError(error, options);
-	}
-	if (!result.success)
-		fail(result.error || 'Listing accounts failed', options, ExitCode.GeneralError);
+	const result = await sendFeedbackCommand<
+		{ success: boolean; error?: string } & Partial<FeedbackAccountsResponse>
+	>(
+		{ type: 'feedback_accounts', ...(use !== undefined ? { use } : {}) },
+		'feedback_accounts_result',
+		options,
+		'Listing accounts failed'
+	);
 
 	const accounts = result.accounts ?? [];
 	const lastWorkingKey = result.lastWorkingKey ?? null;
@@ -341,16 +377,19 @@ export async function feedbackAccounts(options: AccountsOptions): Promise<void> 
  * Run, plus recent warnings and errors (redacted). Read-only.
  */
 export async function feedbackDiagnose(options: JsonOption): Promise<void> {
-	let result: { success: boolean; error?: string; diagnosis?: FeedbackLiveDiagnosis };
-	try {
-		result = await withMaestroClient((client) =>
-			client.sendCommand({ type: 'feedback_diagnose' }, 'feedback_diagnose_result')
-		);
-	} catch (error) {
-		failFromError(error, options);
-	}
-	if (!result.success || !result.diagnosis)
+	const result = await sendFeedbackCommand<{
+		success: boolean;
+		error?: string;
+		diagnosis?: FeedbackLiveDiagnosis;
+	}>(
+		{ type: 'feedback_diagnose' },
+		'feedback_diagnose_result',
+		options,
+		'Reading the live app state failed'
+	);
+	if (!result.diagnosis) {
 		fail(result.error || 'Reading the live app state failed', options, ExitCode.GeneralError);
+	}
 	if (options.json) {
 		console.log(JSON.stringify({ success: true, diagnosis: result.diagnosis }));
 		return;
@@ -433,27 +472,22 @@ export async function feedbackSubmit(options: SubmitOptions): Promise<void> {
 		...(options.allowSecrets === true ? { allowSecrets: true } : {}),
 	};
 
-	let result: SecretScreenFields & { success: boolean; issueUrl?: string; error?: string };
-	try {
-		result = await withMaestroClient((client) =>
-			client.sendCommand(
-				{ type: 'feedback_submit', payload },
-				'feedback_submit_result',
-				SUBMIT_TIMEOUT_MS
-			)
-		);
-	} catch (error) {
-		failFromError(error, options);
-	}
-	failOnSecretFindings(result, options);
-	if (!result.success) {
-		fail(result.error || 'Failed to file feedback', options, ExitCode.GeneralError);
-	}
+	const result = await sendFeedbackCommand<FeedbackSubmitResponse>(
+		{ type: 'feedback_submit', payload },
+		'feedback_submit_result',
+		options,
+		'Failed to file feedback',
+		SUBMIT_TIMEOUT_MS
+	);
 
+	const warnings = result.warnings ?? [];
 	if (options.json) {
-		console.log(JSON.stringify({ success: true, issueUrl: result.issueUrl ?? null }));
+		console.log(JSON.stringify({ success: true, issueUrl: result.issueUrl ?? null, warnings }));
 	} else {
 		console.log(`Feedback filed: ${result.issueUrl ?? '(GitHub did not return a URL)'}`);
+		for (const warning of warnings) {
+			console.log(`Warning: ${warning}`);
+		}
 	}
 }
 
@@ -463,27 +497,18 @@ export async function feedbackSubscribe(issue: string, options: SubscribeOptions
 	if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
 		fail(`"${issue}" is not an issue number.`, options, ExitCode.InvalidUsage);
 	}
-	let result: SecretScreenFields & { success: boolean; error?: string };
-	try {
-		result = await withMaestroClient((client) =>
-			client.sendCommand(
-				{
-					type: 'feedback_subscribe',
-					issueNumber,
-					comment: options.comment,
-					...(options.allowSecrets === true ? { allowSecrets: true } : {}),
-				},
-				'feedback_subscribe_result',
-				GH_TIMEOUT_MS
-			)
-		);
-	} catch (error) {
-		failFromError(error, options);
-	}
-	failOnSecretFindings(result, options);
-	if (!result.success) {
-		fail(result.error || 'Failed to subscribe to issue', options, ExitCode.GeneralError);
-	}
+	await sendFeedbackCommand<SecretScreenFields & { success: boolean; error?: string }>(
+		{
+			type: 'feedback_subscribe',
+			issueNumber,
+			comment: options.comment,
+			...(options.allowSecrets === true ? { allowSecrets: true } : {}),
+		},
+		'feedback_subscribe_result',
+		options,
+		'Failed to subscribe to issue',
+		GH_TIMEOUT_MS
+	);
 	if (options.json) {
 		console.log(JSON.stringify({ success: true, issueNumber }));
 	} else {

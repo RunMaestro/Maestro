@@ -26,6 +26,10 @@ import {
 } from '../output/formatter';
 import { emitJsonl } from '../output/jsonl';
 import { failCommand } from '../services/session-command';
+import { withMaestroClient } from '../services/maestro-client';
+import { MaestroNotRunningError } from '../services/maestro-not-running';
+import { readCliServerInfo } from '../../shared/maestro-lib/client/discovery';
+import { parseCliCoercedValue } from '../utils/parse';
 
 // Known agent config keys with descriptions for --verbose mode
 const AGENT_CONFIG_METADATA: Record<string, { description: string; type: string }> = {
@@ -56,7 +60,7 @@ const AGENT_CONFIG_METADATA: Record<string, { description: string; type: string 
 	},
 	reasoningSummary: {
 		description:
-			'Codex reasoning summary mode (auto, concise, detailed, none); empty inherits the provider default.',
+			'Codex reasoning summary mode: auto (default), concise, detailed, none, or inherit (send no flag: exec turns use the Codex config, app-server turns still request auto). A stored empty value means auto.',
 		type: 'string',
 	},
 };
@@ -80,25 +84,9 @@ interface AgentResetOptions {
 	json?: boolean;
 }
 
-/**
- * Parse a CLI value string into the appropriate JS type.
- */
-function parseValue(input: string): unknown {
-	if (input === 'true') return true;
-	if (input === 'false') return false;
-	if (input === 'null') return null;
-	if (input !== '' && !/^0\d/.test(input)) {
-		const num = Number(input);
-		if (!isNaN(num) && isFinite(num)) return num;
-	}
-	if (input.startsWith('[') || input.startsWith('{')) {
-		try {
-			return JSON.parse(input);
-		} catch {
-			// Fall through to string
-		}
-	}
-	return input;
+function failSettingsAgent(error: unknown, json?: boolean, prefix?: string): never {
+	const message = error instanceof Error ? error.message : 'Unknown error';
+	return failCommand(prefix ? `${prefix}: ${message}` : message, json);
 }
 
 type SettingsTarget = { kind: 'provider'; id: string } | { kind: 'agent'; agent: SessionInfo };
@@ -253,8 +241,7 @@ export function settingsAgentList(agentId: string | undefined, options: AgentLis
 			}
 		}
 	} catch (error) {
-		const message = error instanceof Error ? error.message : 'Unknown error';
-		failCommand(`Failed to list agent configs: ${message}`, options.json);
+		failSettingsAgent(error, options.json, 'Failed to list agent configs');
 	}
 }
 
@@ -312,36 +299,67 @@ export function settingsAgentGet(agentId: string, key: string, options: AgentGet
 			}
 		}
 	} catch (error) {
-		const message = error instanceof Error ? error.message : 'Unknown error';
-		failCommand(message, options.json);
+		failSettingsAgent(error, options.json);
+	}
+}
+
+/**
+ * Apply a provider's custom binary path through the running desktop, with the
+ * handler the Settings UI calls (`agents:setCustomPath`): it writes the store
+ * and hands the new paths to the agent detector at once.
+ *
+ * Writing the file alone left the detector on its startup paths until the
+ * settings watcher noticed the write, which a busy Mac delivered seconds later:
+ * a group chat started right after `settings agent set ... customPath` ran the
+ * old binary. Returns false when the desktop is not running; the caller then
+ * writes the file, which the next launch reads.
+ */
+async function setCustomPathInDesktop(
+	agentId: string,
+	customPath: string | null
+): Promise<boolean> {
+	// Only this machine's desktop app owns the file this verb writes and the
+	// detector the path is for. With MAESTRO_CLI_HOST the bridge reaches another
+	// machine's store (while `get` reads this one), and a headless host
+	// (`maestro-cli host`) has no `agents:setCustomPath`: both keep the file write.
+	if (process.env.MAESTRO_CLI_HOST?.trim()) return false;
+	const server = readCliServerInfo();
+	if (!server || server.hostKind === 'headless') return false;
+	try {
+		await withMaestroClient(async (client) => {
+			const response = await client.sendCommand<{ ok: boolean; error?: string }>(
+				{ type: 'bridge.invoke', channel: 'agents:setCustomPath', args: [agentId, customPath] },
+				'bridge.response'
+			);
+			if (!response.ok) throw new Error(response.error ?? 'agents:setCustomPath failed');
+		});
+		return true;
+	} catch (error) {
+		if (error instanceof MaestroNotRunningError) return false;
+		throw error;
 	}
 }
 
 /**
  * Set a single agent config value.
  */
-export function settingsAgentSet(
+export async function settingsAgentSet(
 	agentId: string,
 	key: string,
 	value: string,
 	options: AgentSetOptions
-): void {
+): Promise<void> {
 	try {
 		assertProviderTarget(agentId);
 		const oldValue = readAgentConfigValue(agentId, key);
 
-		let parsedValue: unknown;
-		if (options.raw !== undefined) {
-			try {
-				parsedValue = JSON.parse(options.raw);
-			} catch (e) {
-				throw new Error(`Invalid JSON in --raw: ${e instanceof Error ? e.message : String(e)}`);
-			}
-		} else {
-			parsedValue = parseValue(value);
-		}
+		const parsedValue = parseCliCoercedValue(value, options.raw);
 
-		writeAgentConfigValue(agentId, key, parsedValue);
+		const appliedByDesktop =
+			key === 'customPath' &&
+			typeof parsedValue === 'string' &&
+			(await setCustomPathInDesktop(agentId, parsedValue));
+		if (!appliedByDesktop) writeAgentConfigValue(agentId, key, parsedValue);
 
 		if (options.json) {
 			emitJsonl({
@@ -355,19 +373,27 @@ export function settingsAgentSet(
 			console.log(formatSuccess(`${agentId}.${key} = ${JSON.stringify(parsedValue)}`));
 		}
 	} catch (error) {
-		const message = error instanceof Error ? error.message : 'Unknown error';
-		failCommand(`Failed to set "${agentId}.${key}": ${message}`, options.json);
+		failSettingsAgent(error, options.json, `Failed to set "${agentId}.${key}"`);
 	}
 }
 
 /**
  * Reset (delete) a single agent config key.
  */
-export function settingsAgentReset(agentId: string, key: string, options: AgentResetOptions): void {
+export async function settingsAgentReset(
+	agentId: string,
+	key: string,
+	options: AgentResetOptions
+): Promise<void> {
 	try {
 		assertProviderTarget(agentId);
 		const oldValue = readAgentConfigValue(agentId, key);
-		const removed = deleteAgentConfigValue(agentId, key);
+		const removed =
+			key === 'customPath' &&
+			oldValue !== undefined &&
+			(await setCustomPathInDesktop(agentId, null))
+				? true
+				: deleteAgentConfigValue(agentId, key);
 
 		if (!removed) {
 			throw new Error(`Key "${key}" not found in agent "${agentId}" config.`);
@@ -385,7 +411,6 @@ export function settingsAgentReset(agentId: string, key: string, options: AgentR
 			console.log(formatSuccess(`${agentId}.${key} removed`));
 		}
 	} catch (error) {
-		const message = error instanceof Error ? error.message : 'Unknown error';
-		failCommand(`Failed to reset "${agentId}.${key}": ${message}`, options.json);
+		failSettingsAgent(error, options.json, `Failed to reset "${agentId}.${key}"`);
 	}
 }

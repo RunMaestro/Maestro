@@ -12,6 +12,7 @@
 import { useMemo, useState, useCallback } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { Theme } from '../../types';
+import { useSwipeNavigation } from '../../hooks/ui/useSwipeNavigation';
 
 export interface CalendarPickerProps {
 	theme: Theme;
@@ -79,8 +80,13 @@ export function CalendarPicker({ theme, value, onChange, minDate }: CalendarPick
 		viewDate.getFullYear() > floor.getFullYear() ||
 		(viewDate.getFullYear() === floor.getFullYear() && viewDate.getMonth() > floor.getMonth());
 
+	const swipeNavigation = useSwipeNavigation({
+		onPrevious: canGoBack ? () => shiftMonth(-1) : undefined,
+		onNext: () => shiftMonth(1),
+	});
+
 	return (
-		<div className="select-none">
+		<div className="select-none" {...swipeNavigation}>
 			{/* Month header with navigation */}
 			<div className="flex items-center justify-between mb-2">
 				<button

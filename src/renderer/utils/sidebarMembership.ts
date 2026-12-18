@@ -19,6 +19,7 @@
  */
 
 import type { Group, Session } from '../types';
+import { collectHiddenGroupIds } from '../../shared/groupHierarchy';
 import { sessionOrChildrenNeedAttention, type AttentionContext } from './sessionAttention';
 // Imported from the leaf module rather than `tabHelpers` so a Left Bar predicate
 // doesn't drag the whole tab-management surface (and its import cycle) with it.
@@ -60,6 +61,20 @@ export interface UnreadFilterContext {
 	stuckOutageIds?: ReadonlySet<string>;
 }
 
+/**
+ * Does the Starred Sessions section survive the unread-agents filter?
+ *
+ * It follows the same "Show starred tabs when filtering by unread" setting as the
+ * tab strip. The render path, arrow-key navigation, and the Cmd+[ / Cmd+] fallback
+ * all ask here, so a row on screen is always a row the keyboard can reach.
+ */
+export function starredSectionPassesUnreadFilter(ctx: {
+	showUnreadAgentsOnly: boolean;
+	showStarredInUnreadFilter: boolean;
+}): boolean {
+	return !ctx.showUnreadAgentsOnly || ctx.showStarredInUnreadFilter;
+}
+
 const NO_IDS: ReadonlySet<string> = new Set<string>();
 
 /**
@@ -89,29 +104,23 @@ export function passesUnreadFilter(session: Session, ctx: UnreadFilterContext): 
 	return sessionOrChildrenNeedAttention(session, children, attentionCtx);
 }
 
+// The hidden-group rule lives in shared so `maestro-cli list agents` / `show agent`
+// report the same `groupHidden` the Left Bar acts on. Re-exported for the
+// renderer callers that already import it from here.
+export { collectHiddenGroupIds };
+
 /**
- * Which groups are parked out of the Left Bar right now.
- *
- * `hidden` is authored on ONE group, but suppression is inherited: the
- * hierarchy allows a single parent -> child edge and a child renders as its own
- * row indented under its parent, so hiding a parent without its children leaves
- * the children indented under nothing.
- *
- * Deliberately a set of group ids rather than a per-group predicate, because
- * both consumers - the render path and the Cmd+[ / Cmd+] cycle - ask the
- * question once per SESSION, and re-walking the parent chain for each agent
- * turns a one-off O(groups) pass into O(sessions x depth) on every keystroke.
+ * How many groups carry their own `hidden` flag: the number the "Show Hidden"
+ * toggle (Left Bar foot and command palette) announces. Counted off the flag,
+ * never off {@link resolveHiddenGroupIds}, which is EMPTY while "Show Hidden" is
+ * on and would make the toggle read "0" at the moment it offers the way back.
  */
-export function collectHiddenGroupIds(groups: Group[]): ReadonlySet<string> {
-	const hidden = new Set<string>();
+export function countHiddenGroups(groups: Group[]): number {
+	let count = 0;
 	for (const group of groups) {
-		if (group.hidden) hidden.add(group.id);
+		if (group.hidden) count++;
 	}
-	if (hidden.size === 0) return hidden;
-	for (const group of groups) {
-		if (group.parentGroupId && hidden.has(group.parentGroupId)) hidden.add(group.id);
-	}
-	return hidden;
+	return count;
 }
 
 export interface HiddenGroupContext {

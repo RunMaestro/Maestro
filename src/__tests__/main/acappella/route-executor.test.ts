@@ -24,13 +24,18 @@ vi.mock('../../../main/utils/safe-send', () => ({
 vi.mock('../../../main/web-server/callbacks/remoteRequest', () => ({
 	requestFromRenderer: vi.fn(),
 }));
+vi.mock('../../../main/web-server/callbacks/remoteCommandReceipt', () => ({
+	requestRemoteCommandReceipt: vi.fn(),
+}));
 vi.mock('../../../main/stores/getters', () => ({
 	getSessionsStore: vi.fn(),
 }));
 
 import { requestFromRenderer } from '../../../main/web-server/callbacks/remoteRequest';
+import { requestRemoteCommandReceipt } from '../../../main/web-server/callbacks/remoteCommandReceipt';
 import {
 	buildAgentRoster,
+	createDispatchTargetBusyProbe,
 	createRendererVoiceBridge,
 	createVoiceRouteExecutor,
 	type CommandReceipt,
@@ -142,6 +147,7 @@ function makeExecutor(options: {
 	bridge: VoiceRendererBridge;
 	sessions?: StoredSession[];
 	activeSessionId?: string | null;
+	defaultSessionId?: string | null;
 	getProcessManager?: () => { get: (id: string) => unknown };
 }) {
 	return createVoiceRouteExecutor({
@@ -149,6 +155,7 @@ function makeExecutor(options: {
 		getProcessManager: options.getProcessManager,
 		getSessions: () => options.sessions ?? makeSessions(),
 		getActiveSessionId: () => options.activeSessionId ?? null,
+		getDefaultAgentSessionId: () => options.defaultSessionId ?? null,
 	});
 }
 
@@ -329,6 +336,27 @@ describe('executeRouteDecision - busy and force', () => {
 		expect(bridge.executeCommand).not.toHaveBeenCalled();
 	});
 
+	it('answers the same busy rule as a probe, without touching the renderer', () => {
+		// A pending send asks this before each retry, so it must agree with the
+		// executor: a probe that said "free" where the executor says "busy" would
+		// bring back a turn walked (and a microphone cycled) on every retry.
+		const probe = createDispatchTargetBusyProbe({
+			getSessions: makeSessions,
+			getProcessManager: () => ({
+				get: (id) => (id === 'agent-backend-ai-tab-migrations' ? {} : undefined),
+			}),
+		});
+		// Another tab of the agent is working: busy, unless Force Send skips it.
+		expect(probe({ agentSessionId: 'agent-backend', tabId: 'tab-auth' })).toBe(true);
+		expect(probe({ agentSessionId: 'agent-backend', tabId: 'tab-auth', force: true })).toBe(false);
+		// The target tab itself is working: busy even with Force Send.
+		expect(probe({ agentSessionId: 'agent-backend', tabId: 'tab-migrations', force: true })).toBe(
+			true
+		);
+		// Nothing to ask about: the executor's own receipt decides.
+		expect(probe({ agentSessionId: 'agent-missing', tabId: 'tab-auth' })).toBe(false);
+	});
+
 	it('retains a process collision as pending when it races the main-side probe', async () => {
 		const bridge = makeBridge();
 		bridge.executeCommand.mockResolvedValue({
@@ -346,6 +374,20 @@ describe('executeRouteDecision - busy and force', () => {
 		await expect(
 			makeExecutor({ bridge })(makeDecision(), { roster: [], scope: CONDUCTOR_SCOPE })
 		).rejects.toThrow(VoiceDispatchError);
+	});
+
+	// The renderer claimed the prompt and is still starting the turn: it owns
+	// the prompt, so the session follows the tab for the reply.
+	it('treats a claimed prompt that is still starting as sent', async () => {
+		const bridge = makeBridge();
+		bridge.executeCommand.mockResolvedValue({ accepted: true, pending: true });
+
+		const result = await makeExecutor({ bridge })(makeDecision(), {
+			roster: [],
+			scope: CONDUCTOR_SCOPE,
+		});
+
+		expect(result.promptSent).toBe(true);
 	});
 });
 
@@ -974,6 +1016,71 @@ describe('executeRouteDecision - target resolution', () => {
 		expect(result.agentSessionId).toBe('agent-frontend');
 	});
 
+	it('prefers the default agent over the agent on screen for an unscoped conductor decision', async () => {
+		const bridge = makeBridge();
+		const execute = makeExecutor({
+			bridge,
+			activeSessionId: 'agent-frontend',
+			defaultSessionId: 'agent-backend',
+		});
+
+		const result = await execute(makeDecision({ target: 'conductor' }), {
+			roster: [],
+			scope: CONDUCTOR_SCOPE,
+		});
+
+		expect(result.agentSessionId).toBe('agent-backend');
+	});
+
+	it('uses the default agent when several are open and none is on screen', async () => {
+		const bridge = makeBridge();
+		const execute = makeExecutor({ bridge, defaultSessionId: 'agent-frontend' });
+
+		const result = await execute(makeDecision({ target: 'conductor' }), {
+			roster: [],
+			scope: CONDUCTOR_SCOPE,
+		});
+
+		expect(result.agentSessionId).toBe('agent-frontend');
+	});
+
+	it('keeps the bound scope agent ahead of the default agent', async () => {
+		const bridge = makeBridge();
+		const execute = makeExecutor({ bridge, defaultSessionId: 'agent-backend' });
+
+		const result = await execute(makeDecision({ target: 'conductor' }), {
+			roster: [],
+			scope: { kind: 'agent', sessionId: 'agent-frontend' },
+		});
+
+		expect(result.agentSessionId).toBe('agent-frontend');
+	});
+
+	it('never lets the default agent override an agent the Brain named', async () => {
+		const bridge = makeBridge();
+		const execute = makeExecutor({ bridge, defaultSessionId: 'agent-frontend' });
+
+		const result = await execute(makeDecision(), { roster: [], scope: CONDUCTOR_SCOPE });
+
+		expect(result.agentSessionId).toBe('agent-backend');
+	});
+
+	it('ignores a default agent that no longer exists and falls back to the agent on screen', async () => {
+		const bridge = makeBridge();
+		const execute = makeExecutor({
+			bridge,
+			activeSessionId: 'agent-frontend',
+			defaultSessionId: 'agent-deleted',
+		});
+
+		const result = await execute(makeDecision({ target: 'conductor' }), {
+			roster: [],
+			scope: CONDUCTOR_SCOPE,
+		});
+
+		expect(result.agentSessionId).toBe('agent-frontend');
+	});
+
 	it('uses the only agent there is', async () => {
 		const bridge = makeBridge();
 		const execute = makeExecutor({ bridge, sessions: [makeSessions()[1]] });
@@ -1023,6 +1130,7 @@ describe('createRendererVoiceBridge', () => {
 	beforeEach(() => {
 		send.mockClear();
 		vi.mocked(requestFromRenderer).mockReset();
+		vi.mocked(requestRemoteCommandReceipt).mockReset();
 	});
 
 	it('focuses and renames over the existing remote channels', () => {
@@ -1055,24 +1163,39 @@ describe('createRendererVoiceBridge', () => {
 		expect(options.args).toEqual(['agent-1', 'do the thing']);
 	});
 
-	it('keeps the absent consult chain slot before the prompt delivery receipt', async () => {
-		vi.mocked(requestFromRenderer).mockResolvedValue({ accepted: true });
+	// Named, never positional: a hand-counted slot list missed `mentionRouting`,
+	// so the receipt channel landed in it and every voice send that ran was
+	// reported as "not delivered (renderer-timeout)".
+	it('sends the prompt by name and leaves the slot order to the receipt module', async () => {
+		vi.mocked(requestRemoteCommandReceipt).mockResolvedValue({ accepted: true });
 		const bridge = createRendererVoiceBridge(() => win);
 
 		await bridge.executeCommand('agent-1', 'tab-1', 'do the thing');
 
-		const [, channel, options] = vi.mocked(requestFromRenderer).mock.calls[0];
-		expect(channel).toBe('remote:executeCommand');
-		expect(options.args).toEqual([
-			'agent-1',
-			'do the thing',
-			'ai',
-			'tab-1',
-			false,
-			undefined,
-			false,
-			undefined,
-		]);
+		const [target, request] = vi.mocked(requestRemoteCommandReceipt).mock.calls[0];
+		expect(target).toBe(win);
+		expect(request).toEqual({
+			sessionId: 'agent-1',
+			command: 'do the thing',
+			inputMode: 'ai',
+			tabId: 'tab-1',
+			force: false,
+			background: false,
+		});
+	});
+
+	// A voice session holds the turn open for the reply, so it waits for the
+	// real outcome of a claimed prompt instead of stopping at a handover. The
+	// 3s wait this replaced ended the session on a prompt that went on to run.
+	it('waits out a slow turn start for the real outcome', async () => {
+		vi.mocked(requestRemoteCommandReceipt).mockResolvedValue({ accepted: true });
+		const bridge = createRendererVoiceBridge(() => win);
+
+		await bridge.executeCommand('agent-1', 'tab-1', 'do the thing');
+
+		const [, , options] = vi.mocked(requestRemoteCommandReceipt).mock.calls[0];
+		// Longer than a spawn held behind a synopsis writer (60s wait + 5s kill).
+		expect(options.outcomeTimeoutMs).toBeGreaterThan(65_000);
 	});
 
 	it('reads the tab id out of a new-tab reply', async () => {

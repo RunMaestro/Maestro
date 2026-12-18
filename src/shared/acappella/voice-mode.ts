@@ -182,6 +182,8 @@ export function applyAgentScope(
 		...(tabAction === 'new' && decision.tabName ? { tabName: decision.tabName } : {}),
 		prompt,
 		confidence: decision.confidence,
+		// Navigating between this agent's own tabs is still this agent's business.
+		...(decision.intent === 'navigate' ? { intent: 'navigate' as const } : {}),
 	};
 }
 

@@ -4,6 +4,8 @@ import { agentRunOnSupport } from '../../local-models/run-on';
 import { OFF_TOKEN_PROXY_FIELDS } from '../../local-models/token-proxy';
 import type { ToolType } from '../../types';
 import { resolveTabProvider, type ProviderSwitchTab } from '../agents/providerSwap';
+import type { NativeSessionBinding } from '../agents/providerSwap';
+import { swapProviderOverrides, type ProviderOverridesHolder } from '../agents/providerOverrides';
 import type {
 	ProviderMigrationState,
 	TranslationTabMapping,
@@ -15,6 +17,38 @@ export interface TranslationTab extends ProviderSwitchTab {
 	id: string;
 	/** Preserve unknown entries from newer clients, as the runtime store does. */
 	logs?: unknown[];
+	pendingProviderHandoff?: {
+		fromProvider: ToolType;
+		toProvider: ToolType;
+		context: string;
+		previousParkedAtLogId?: string;
+		previousParkedAtTimestamp?: number;
+	};
+}
+
+/**
+ * Agent-level routing chosen for one provider, cleared when the agent runs as another: the
+ * gateway (its path is that provider's API), the Maestro token proxy fields that leave with it,
+ * and the tier targets (they name that provider's models). Every provider change spreads this,
+ * so no path can keep a route the incoming provider cannot use.
+ */
+export const PROVIDER_ROUTE_RESET = Object.freeze({
+	gatewayUrl: undefined,
+	...OFF_TOKEN_PROXY_FIELDS,
+	tierTargets: undefined,
+});
+
+/**
+ * {@link PROVIDER_ROUTE_RESET} for an agent that moves to `destination`. A model source names a
+ * server and a model, not a provider, so it survives when the destination has a recipe for it.
+ */
+export function providerRouteReset(
+	destination: ToolType
+): typeof PROVIDER_ROUTE_RESET & { runOn?: undefined } {
+	return {
+		...PROVIDER_ROUTE_RESET,
+		...(agentRunOnSupport(destination).supported ? {} : { runOn: undefined }),
+	};
 }
 
 /** Shared parking invariant: live ID belongs to the active provider; its slot is removed. */
@@ -27,21 +61,26 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id' | 'tabProv
 	const parked = { ...(tab.providerSessions ?? {}) };
 	parked[fromProvider] = {
 		agentSessionId: tab.agentSessionId,
+		nativeSessionBinding: tab.nativeSessionBinding,
 		usageStats: tab.usageStats,
 		customModel: tab.customModel,
 		customEffort: tab.customEffort,
 		runOn: tab.runOn,
+		lastReportedModel: tab.lastReportedModel,
 	};
 	const restored = parked[toProvider];
 	delete parked[toProvider];
 	return {
 		...tab,
 		agentSessionId: restored?.agentSessionId ?? null,
+		nativeSessionBinding: restored?.nativeSessionBinding,
 		usageStats: restored?.usageStats,
 		customModel: restored?.customModel,
 		customEffort: restored?.customEffort,
 		runOn: restored?.runOn,
+		lastReportedModel: restored?.lastReportedModel,
 		awaitingSessionId: false,
+		...(tab.pendingProviderHandoff ? { pendingProviderHandoff: undefined } : {}),
 		providerSessions: parked,
 	};
 }
@@ -248,6 +287,12 @@ export function commitTranslationSession<T extends TranslatableSession>(
 				pendingTranslation: pendingSource === destination ? undefined : pendingSource,
 			};
 		}
+		// A mapping supplies no observed account/host ownership, including when
+		// its ID equals a previous destination ID. Only a committed operation's
+		// replay may retain ownership observed after that same commit.
+		const destinationBinding: NativeSessionBinding | undefined = mapping.destinationSessionId
+			? { version: 1, state: 'unknown', reason: 'unobserved' }
+			: undefined;
 		if (tabId !== undefined) {
 			const sourceId =
 				sourceProvider === liveProvider
@@ -267,6 +312,8 @@ export function commitTranslationSession<T extends TranslatableSession>(
 			const translated = {
 				...switchTabProvider(sourceTab, sourceProvider, destination),
 				agentSessionId: mapping.destinationSessionId,
+				// The source binding stays parked; the mapped destination is unobserved.
+				nativeSessionBinding: destinationBinding,
 				turnSessionId: tab.turnSessionId ?? tab.agentSessionId ?? undefined,
 				pendingTranslation: undefined,
 			};
@@ -277,14 +324,21 @@ export function commitTranslationSession<T extends TranslatableSession>(
 			session.toolType === destination &&
 			tab.agentSessionId === mapping.destinationSessionId &&
 			tab.providerSessions?.[sourceProvider]?.agentSessionId === mapping.sourceSessionId
-		)
-			return tab;
+		) {
+			return session.providerMigration?.operationId === operationId &&
+				session.providerMigration.destination === destination &&
+				session.providerMigration.state === 'committed'
+				? tab
+				: { ...tab, nativeSessionBinding: destinationBinding };
+		}
 		if (tab.agentSessionId !== mapping.sourceSessionId)
 			throw new Error(`Native source identity changed before translation commit for tab ${tab.id}`);
 		const switched = switchTabProvider(tab, sourceProvider, destination);
 		return {
 			...switched,
 			agentSessionId: mapping.destinationSessionId,
+			// The source binding stays parked; the mapped destination is unobserved.
+			nativeSessionBinding: destinationBinding,
 			turnSessionId: tab.turnSessionId ?? tab.agentSessionId ?? undefined,
 			pendingTranslation: undefined,
 		};
@@ -364,29 +418,20 @@ export function commitTranslationSession<T extends TranslatableSession>(
 				id: tab.id,
 				tabProvider: tab.tabProvider,
 				agentSessionId: tab.agentSessionId,
+				nativeSessionBinding: tab.nativeSessionBinding,
 				providerSessions: tab.providerSessions,
 				pendingTranslation: tab.pendingTranslation,
 			})),
-		// Model names and API gateways belong to the source provider. A source
-		// target survives only when the destination has a recipe for it.
-		...(tabId === undefined && {
-			gatewayUrl: undefined,
-			...OFF_TOKEN_PROXY_FIELDS,
-			tierTargets: undefined,
-			...(agentRunOnSupport(destination).supported ? {} : { runOn: undefined }),
-			customPath: undefined,
-			customArgs: undefined,
-			customEnvVars: undefined,
-			customEnvVarsDisabled: undefined,
-			customModel: undefined,
-			customEffort: undefined,
-			customContextWindow: undefined,
-			contextWindowSource: undefined,
-			enableMaestroP: undefined,
-			maestroPPath: undefined,
-			maestroPMode: undefined,
-			codexTransport: undefined,
-		}),
+		// Park the source provider's overrides and restore the ones the agent last
+		// ran the destination with, exactly as a plain switch does. A one-tab
+		// migration leaves the agent's own provider fields alone, and a replay of a
+		// commit that already landed keeps the live fields: they are the destination's.
+		...(tabId === undefined &&
+			session.toolType !== destination && {
+				...providerRouteReset(destination),
+				...swapProviderOverrides(session as ProviderOverridesHolder, destination),
+				codexTransport: undefined,
+			}),
 	};
 }
 

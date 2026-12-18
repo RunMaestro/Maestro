@@ -1,7 +1,28 @@
+const hostPaths = vi.hoisted(() => ({ userData: '' }));
+vi.mock('electron', async () => ({
+	app: { getPath: () => hostPaths.userData },
+	// `handle` is where a renderer claims a remote command (remoteCommandReceipt.ts).
+	ipcMain: Object.assign(new (await import('node:events')).EventEmitter(), { handle: vi.fn() }),
+}));
+
+const bridgeRead = vi.hoisted(() => ({ invokeAsBridge: vi.fn() }));
+vi.mock('../../../../main/web-server/handlers/bridgeHandlers', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/web-server/handlers/bridgeHandlers')>()),
+	invokeAsBridge: bridgeRead.invokeAsBridge,
+}));
+
 vi.mock(
 	'../../../../main/plugins/plugin-scan',
 	async () => await import('../../../helpers/pluginScan')
 );
+import {
+	noteAiTabRetryPending,
+	resetAiTabRetryStateForTests,
+} from '../../../../main/utils/ai-tab-retry-state';
+import {
+	recordFramedQueue,
+	resetQueueChangeFrames,
+} from '../../../../main/web-server/queue-change-frames';
 import { MAESTRO_PUBLISHER_KEYS } from '../../../../shared/plugins/publisher-keys';
 import { RELAY_PUBLISHER_KEY } from '../../../../shared/plugins/relay-identity';
 /**
@@ -26,8 +47,12 @@ import { RELAY_PUBLISHER_KEY } from '../../../../shared/plugins/relay-identity';
  * - Select session with focus (window foregrounding)
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import { WebSocket } from 'ws';
+import { ipcMain } from 'electron';
+import { registerCommandCallbacks } from '../../../../main/web-server/callbacks/commandCallbacks';
+import { registerSessionCrudCallbacks } from '../../../../main/web-server/callbacks/sessionCrudCallbacks';
+import type { WebServer } from '../../../../main/web-server/WebServer';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -46,6 +71,7 @@ import {
 import { PluginManager } from '../../../../main/plugins/plugin-manager';
 import { PluginAuthorityError } from '../../../../main/plugins/plugin-authority';
 import { pluginToolRunIdentity } from '../../../../main/plugins/plugin-tool-run-identity';
+import { hostCallerRuns } from '../../../../main/agent-run/caller-identity';
 import {
 	initDispatchCallbacks,
 	getDispatchCallbackRegistry,
@@ -62,6 +88,10 @@ vi.mock('../../../../main/feedback', () => ({
 		issueUrl: 'https://github.com/RunMaestro/Maestro/issues/1',
 	}),
 	subscribeFeedbackIssue: vi.fn().mockResolvedValue({ success: true }),
+}));
+const cancelCrossAgentRequestsForSource = vi.hoisted(() => vi.fn(() => 2));
+vi.mock('../../../../main/cross-agent/cross-agent-router', () => ({
+	cancelCrossAgentRequestsForSource,
 }));
 vi.mock('../../../../main/debug-package', () => ({
 	generateDebugPackage: vi.fn().mockResolvedValue({
@@ -178,8 +208,10 @@ vi.mock('../../../../main/local-models/proxy/service', () => ({
 		original: 'long',
 		compressed: 'short',
 	})),
+	agentHasTokenProxyRetrieval: vi.fn(async () => false),
 }));
 import {
+	agentHasTokenProxyRetrieval,
 	getTokenProxyReport,
 	readTokenProxyBlock,
 } from '../../../../main/local-models/proxy/service';
@@ -188,6 +220,8 @@ vi.mock('../../../../main/local-models/server/supervisor', () => ({
 	startModelServer: vi.fn(async () => ({ state: 'running' })),
 	stopModelServer: vi.fn(async () => ({ state: 'stopped' })),
 	getModelServerKey: vi.fn(async () => 'sk-maestro-key'),
+	// Read at import by log-sources.ts (the System Log Viewer's model server source).
+	modelServerLogPath: vi.fn(() => '/tmp/model-server.log'),
 }));
 import {
 	getModelServerKey,
@@ -482,6 +516,17 @@ import {
 	removeUserLocalModel,
 } from '../../../../main/local-models/user-models';
 
+// The export reads a Codex install and writes a file; only the request that
+// reaches it and the reply matter here.
+vi.mock('../../../../main/codex-visualization', () => ({
+	exportCodexVisualization: vi.fn().mockResolvedValue({
+		ok: true,
+		path: '/tmp/page.html',
+		opened: true,
+	}),
+}));
+import { exportCodexVisualization } from '../../../../main/codex-visualization';
+
 // Mock the logger
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: {
@@ -578,6 +623,23 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		refreshFileTree: vi.fn().mockResolvedValue(true),
 		openBrowserTab: vi.fn().mockResolvedValue({ success: true, tabId: 'browser-tab-1' }),
 		closeBrowserTab: vi.fn().mockResolvedValue(true),
+		pickBrowserElement: vi.fn().mockResolvedValue({
+			success: true,
+			tabId: 'browser-tab-1',
+			browserId: 'browser:1',
+			text: 'Element `h1` ...',
+			screenshot: true,
+			aiTabId: 'ai-1',
+			pickId: 'pick-1',
+		}),
+		browserViewport: vi.fn().mockResolvedValue({
+			success: true,
+			tabId: 'browser-tab-1',
+			browserId: 'browser:1',
+			preset: 'phone',
+			previous: 'fit',
+		}),
+		designPickCommand: vi.fn().mockResolvedValue({ success: true, aiTabId: 'ai-1', picks: [] }),
 		openTerminalTab: vi.fn().mockResolvedValue({ success: true, tabId: 'terminal-tab-1' }),
 		writeTerminalTab: vi
 			.fn()
@@ -610,6 +672,9 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		mergeQueueItem: vi
 			.fn()
 			.mockResolvedValue({ success: true, merged: true, mergedIntoId: 'item-8' }),
+		editQueueItem: vi.fn().mockResolvedValue({ success: true, found: true }),
+		moveQueueItem: vi.fn().mockResolvedValue({ success: true, moved: true }),
+		sendQueueItemNow: vi.fn().mockResolvedValue({ success: true, sent: true }),
 		steerQueueItem: vi.fn().mockResolvedValue({
 			success: true,
 			result: { outcome: 'delivered', verdict: 'delivered' },
@@ -645,7 +710,7 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		createWorktreeSession: vi
 			.fn()
 			.mockResolvedValue({ success: true, sessionId: 'new-worktree-1' }),
-		deleteSession: vi.fn().mockResolvedValue(true),
+		deleteSession: vi.fn().mockResolvedValue({ success: true }),
 		renameSession: vi.fn().mockResolvedValue(true),
 		updateSessionCwd: vi.fn().mockResolvedValue({ success: true }),
 		updateSessionConfig: vi.fn().mockResolvedValue({ success: true }),
@@ -660,12 +725,18 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		getGroupChatState: vi.fn().mockResolvedValue(null),
 		stopGroupChat: vi.fn().mockResolvedValue(true),
 		archiveGroupChat: vi.fn().mockResolvedValue(true),
+		setGroupChatUnread: vi.fn().mockResolvedValue(true),
+		addGroupChatParticipant: vi
+			.fn()
+			.mockResolvedValue({ success: true, participantName: 'Isabelle', alreadyMember: false }),
 		sendGroupChatMessage: vi.fn().mockResolvedValue(true),
 		steerGroupChat: vi.fn().mockResolvedValue({
 			outcome: 'delivered',
 			verdict: 'delivered',
 			targets: ['Moderator'],
 		}),
+		editGroupChatQueuedItem: vi.fn().mockResolvedValue({ outcome: 'saved' }),
+		groupChatWorkflow: vi.fn().mockResolvedValue({ ok: true, run: null }),
 		tabContextOp: vi.fn().mockResolvedValue({ success: true }),
 		createGist: vi.fn().mockResolvedValue({ success: true, gistUrl: 'https://gist.example' }),
 		getCueSubscriptions: vi.fn().mockResolvedValue([]),
@@ -680,7 +751,6 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		removeCuePipeline: vi.fn().mockResolvedValue({ ok: true }),
 		exportCueBundle: vi.fn().mockResolvedValue({ ok: true, outputPath: '/tmp/b.zip' }),
 		importCueBundle: vi.fn().mockResolvedValue({ ok: true, applied: true, plan: {} }),
-		getUsageDashboard: vi.fn().mockResolvedValue({}),
 		getAchievements: vi.fn().mockResolvedValue([]),
 		writeToTerminal: vi.fn().mockReturnValue(true),
 		resizeTerminal: vi.fn().mockReturnValue(true),
@@ -739,6 +809,15 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 	};
 }
 
+beforeAll(() => {
+	hostPaths.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'message-handler-host-'));
+	vi.stubEnv('MAESTRO_USER_DATA', hostPaths.userData);
+});
+afterAll(() => {
+	vi.unstubAllEnvs();
+	fs.rmSync(hostPaths.userData, { recursive: true, force: true });
+});
+
 describe('WebSocketMessageHandler', () => {
 	let handler: WebSocketMessageHandler;
 	let client: WebClient;
@@ -749,6 +828,142 @@ describe('WebSocketMessageHandler', () => {
 		client = createMockClient();
 		callbacks = createMockCallbacks();
 		handler.setCallbacks(callbacks);
+	});
+
+	it.each(['station', 'hosted', 'local'] as const)(
+		'answers the bridge removal request for a %s row',
+		async (kind) => {
+			const send = vi.fn();
+			const webContents = { send, isDestroyed: () => false };
+			const session = {
+				id: 'row-1',
+				...(kind === 'local'
+					? {}
+					: {
+							liftedTo: {
+								peer: 'host',
+								agentId: 'host-row',
+								at: 1,
+								...(kind === 'station' ? { stationRemoteId: 'ssh-1' } : {}),
+							},
+						}),
+			};
+			const server = {
+				registerCallbacks: (partial: Partial<MessageHandlerCallbacks>) => {
+					Object.assign(callbacks, partial);
+				},
+			} as unknown as WebServer;
+			registerSessionCrudCallbacks(server, {
+				getMainWindow: () => ({ webContents, isDestroyed: () => false }) as never,
+				sessionsStore: { get: () => [session] } as never,
+			});
+			handler.setCallbacks(callbacks);
+			handler.handleMessage(client, {
+				type: 'delete_session',
+				sessionId: session.id,
+				requestId: 'remove-row',
+			});
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalled(), { interval: 5 });
+			const reply = JSON.parse(vi.mocked(client.socket.send).mock.lastCall![0] as string);
+			expect(reply).toMatchObject({
+				type: 'delete_session_result',
+				success: kind !== 'station',
+				sessionId: session.id,
+				requestId: 'remove-row',
+			});
+			if (kind === 'station') {
+				expect(reply.error).toContain('Unlink Station');
+				expect(send).not.toHaveBeenCalled();
+			} else {
+				expect(send).toHaveBeenCalledExactlyOnceWith('remote:deleteSession', session.id);
+			}
+		}
+	);
+
+	describe('agent dispatch without native admission', () => {
+		afterEach(() => vi.restoreAllMocks());
+
+		it.each([
+			['send_command', 'command_result', 'executeCommand'],
+			['enqueue_command', 'enqueue_command_result', 'enqueueCommand'],
+		] as const)('refuses %s for revoked bound runs before delivery', (type, result, callback) => {
+			vi.spyOn(hostCallerRuns, 'resolve').mockReturnValue(undefined);
+			vi.spyOn(hostCallerRuns, 'isRunClient').mockReturnValue(true);
+			handler.handleMessage(client, {
+				type,
+				sessionId: 'session-1',
+				command: 'do work',
+				inputMode: 'ai',
+				requestId: 'request-1',
+			});
+			expect(callbacks[callback]).not.toHaveBeenCalled();
+			expect(JSON.parse(vi.mocked(client.socket.send).mock.lastCall![0] as string)).toMatchObject({
+				type: result,
+				success: false,
+				error: 'CallerRunUnavailable',
+				requestId: 'request-1',
+			});
+		});
+
+		it('does not turn public caller attribution into authority for a human send', async () => {
+			handler.handleMessage(client, {
+				type: 'send_command',
+				sessionId: 'session-1',
+				command: 'hello',
+				inputMode: 'ai',
+				fromSessionId: 'forged-manager',
+				fromTabId: 'forged-tab',
+			});
+			await vi.waitFor(() => expect(callbacks.executeCommand).toHaveBeenCalledOnce());
+		});
+
+		it('cannot bypass queue admission by claiming terminal mode', () => {
+			vi.spyOn(hostCallerRuns, 'isRunClient').mockReturnValue(true);
+			handler.handleMessage(client, {
+				type: 'enqueue_command',
+				sessionId: 'session-1',
+				command: 'do work',
+				inputMode: 'terminal',
+			});
+			expect(callbacks.enqueueCommand).not.toHaveBeenCalled();
+			expect(JSON.parse(vi.mocked(client.socket.send).mock.lastCall![0] as string)).toMatchObject({
+				type: 'enqueue_command_result',
+				success: false,
+				error: 'CallerRunUnavailable',
+			});
+		});
+
+		it('does not trust an older terminal-mode snapshot for an unspecified send mode', () => {
+			vi.spyOn(hostCallerRuns, 'isRunClient').mockReturnValue(true);
+			vi.mocked(callbacks.getSessionDetail!).mockReturnValueOnce({
+				state: 'idle',
+				inputMode: 'terminal',
+			} as ReturnType<NonNullable<typeof callbacks.getSessionDetail>>);
+			handler.handleMessage(client, {
+				type: 'send_command',
+				sessionId: 'session-1',
+				command: 'do work',
+			});
+			expect(callbacks.executeCommand).not.toHaveBeenCalled();
+			expect(JSON.parse(vi.mocked(client.socket.send).mock.lastCall![0] as string)).toMatchObject({
+				type: 'command_result',
+				success: false,
+				error: 'CallerRunUnavailable',
+			});
+		});
+
+		it('keeps terminal sends separate from agent AI delegation', async () => {
+			vi.spyOn(hostCallerRuns, 'resolve').mockReturnValue(
+				{} as ReturnType<typeof hostCallerRuns.resolve>
+			);
+			handler.handleMessage(client, {
+				type: 'send_command',
+				sessionId: 'session-1',
+				command: 'pwd',
+				inputMode: 'terminal',
+			});
+			await vi.waitFor(() => expect(callbacks.executeCommand).toHaveBeenCalledOnce());
+		});
 	});
 
 	describe('External toast duration units', () => {
@@ -1008,6 +1223,43 @@ describe('WebSocketMessageHandler', () => {
 			expect(callbacks.noteAgentDelegation).not.toHaveBeenCalled();
 		});
 
+		it('forwards the context, name, and hand-off of an asker on another machine (Federation)', async () => {
+			handler.handleMessage(client, {
+				type: 'cross_agent_ask',
+				sessionId: 'session-1',
+				question: 'q',
+				transcript: [{ source: 'user', text: 'hi', timestamp: 1 }, 'junk'],
+				fromAgentName: ' Laptop Agent ',
+				askerKey: 'laptop/agent-a/tab-1',
+				handoffAnswer: 'the plan',
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.consultAgent).toHaveBeenCalledWith(
+					expect.objectContaining({
+						transcript: [{ source: 'user', text: 'hi', timestamp: 1 }],
+						fromAgentName: 'Laptop Agent',
+						askerKey: 'laptop/agent-a/tab-1',
+						handoffAnswer: 'the plan',
+					})
+				);
+			});
+		});
+
+		it('drops an asker key it cannot read, so the consult shares the stand-in tab (G2)', async () => {
+			handler.handleMessage(client, {
+				type: 'cross_agent_ask',
+				sessionId: 'session-1',
+				question: 'q',
+				askerKey: 'session-2',
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.consultAgent).toHaveBeenCalled();
+			});
+			expect((callbacks.consultAgent as any).mock.calls[0][0]).not.toHaveProperty('askerKey');
+		});
+
 		it('consults the target and returns the answer without touching its open tab', async () => {
 			handler.handleMessage(client, {
 				type: 'cross_agent_ask',
@@ -1077,6 +1329,79 @@ describe('WebSocketMessageHandler', () => {
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 			expect(response.success).toBe(false);
 			expect(response.error).toContain('not found');
+		});
+
+		// G4: a wire hand-off may run writable (`crossAgentHandoffsWritable`, default on), so it must
+		// never be open to a client that may not send a turn. Today no client kind is refused a send
+		// (Web Login accounts are equal operators, the CLI and a Federation peer present the CLI
+		// secret), so every kind may do both. Pinned per kind: a gate added to `send_command` for one
+		// kind fails here until the wire hand-off carries the same gate.
+		describe.each([
+			['a web-desktop or phone client (URL token only)', {}],
+			[
+				'a Web Login account',
+				{ user: { id: 'u1', username: 'ann', displayName: 'Ann' }, sessionId: 's1' },
+			],
+			['maestro-cli or a Federation peer (CLI secret)', { cli: true, cliAuthenticated: true }],
+		] as Array<[string, Partial<WebClient>]>)('as %s', (_kind, fields) => {
+			it('may hand off on the wire only as far as it may send a turn', async () => {
+				const kindClient = { ...createMockClient('kind-client'), ...fields };
+				handler.handleMessage(kindClient, {
+					type: 'send_command',
+					sessionId: 'session-1',
+					command: 'do it',
+					inputMode: 'ai',
+				});
+				handler.handleMessage(kindClient, {
+					type: 'cross_agent_ask',
+					sessionId: 'session-1',
+					question: 'then pass it on',
+					handoffAnswer: 'the plan',
+				});
+
+				await vi.waitFor(() => {
+					expect(callbacks.consultAgent).toHaveBeenCalled();
+				});
+				const handedOff = (callbacks.consultAgent as any).mock.calls.some(
+					([params]: [{ handoffAnswer?: string }]) => params.handoffAnswer === 'the plan'
+				);
+				const sent = (callbacks.executeCommand as any).mock.calls.length > 0;
+				expect(handedOff).toBe(true);
+				expect(sent).toBe(handedOff);
+			});
+		});
+
+		// G1: Stop on an asker on another machine ends its consults here, and only its own.
+		it('stops the consults one remote asker has running, keyed on its asker key', async () => {
+			cancelCrossAgentRequestsForSource.mockClear();
+			handler.handleMessage(client, {
+				type: 'cross_agent_cancel',
+				askerKey: 'laptop/agent-a/tab-1',
+				requestId: 'r-stop',
+			});
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			expect(cancelCrossAgentRequestsForSource).toHaveBeenCalledWith(
+				'remote-asker:laptop/agent-a/tab-1'
+			);
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response).toMatchObject({
+				type: 'cross_agent_cancel_result',
+				requestId: 'r-stop',
+				success: true,
+				canceled: 2,
+			});
+		});
+
+		it('stops nothing for a key it cannot read, never the shared stand-in tab', async () => {
+			cancelCrossAgentRequestsForSource.mockClear();
+			handler.handleMessage(client, { type: 'cross_agent_cancel', askerKey: 'cli-ask' });
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			expect(cancelCrossAgentRequestsForSource).not.toHaveBeenCalled();
+			expect(JSON.parse((client.socket.send as any).mock.calls[0][0]).success).toBe(false);
 		});
 
 		it('clamps an absurd timeout instead of holding a process for a day', async () => {
@@ -1158,8 +1483,10 @@ describe('WebSocketMessageHandler', () => {
 
 			expect(callbacks.executeCommand).not.toHaveBeenCalled();
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
-			expect(response.type).toBe('error');
-			expect(response.message).toContain('Unknown mention routing');
+			expect(response.type).toBe('command_result');
+			expect(response.success).toBe(false);
+			expect(response.code).toBe('INVALID_OPTIONS');
+			expect(response.error).toContain('Unknown mention routing');
 		});
 
 		it('marks a delivered CLI dispatch in the calling agent transcript', async () => {
@@ -1245,19 +1572,94 @@ describe('WebSocketMessageHandler', () => {
 			});
 		});
 
-		it('should reject command when session is busy', () => {
+		it('forwards to the renderer while the agent is busy - the busy guard is per tab', async () => {
+			// A busy agent only means some tab of it is working. An idle tab beside
+			// it takes its own turn in parallel, so main must not refuse here: only
+			// the renderer knows which tab is mid-turn.
 			(callbacks.getSessionDetail as any).mockReturnValue({ state: 'busy', inputMode: 'ai' });
 
 			handler.handleMessage(client, {
 				type: 'send_command',
 				sessionId: 'session-1',
-				command: 'test',
+				command: 'parallel turn',
+				inputMode: 'ai',
+				tabId: 'idle-tab',
 			});
 
+			await vi.waitFor(() => {
+				expect(callbacks.executeCommand).toHaveBeenCalledWith(
+					'session-1',
+					'parallel turn',
+					'ai',
+					'idle-tab',
+					false,
+					undefined,
+					false,
+					undefined,
+					undefined
+				);
+			});
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
-			expect(response.type).toBe('error');
-			expect(response.message).toContain('busy');
-			expect(callbacks.executeCommand).not.toHaveBeenCalled();
+			expect(response.type).toBe('command_result');
+			expect(response.success).toBe(true);
+		});
+
+		it('answers a renderer refusal as a command_result error the caller can match', async () => {
+			// The CLI waits for `command_result` by requestId. A bare `error` frame
+			// matched nothing and left `dispatch --tab` hanging until its timeout.
+			(callbacks.executeCommand as any).mockResolvedValue(false);
+
+			handler.handleMessage(client, {
+				type: 'send_command',
+				sessionId: 'session-1',
+				command: 'test',
+				inputMode: 'ai',
+				tabId: 'busy-tab',
+				requestId: 'req-1',
+			});
+
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalled());
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response).toMatchObject({
+				type: 'command_result',
+				success: false,
+				code: 'DISPATCH_REFUSED',
+				tabId: 'busy-tab',
+				requestId: 'req-1',
+			});
+			expect(response.error).toContain('mid-turn');
+		});
+
+		// M19: a hosted agent's host has no `--force`; the CLI must print queued, not delivered.
+		it('answers a command a hosted agent host queued as a queued command_result with its item', async () => {
+			(callbacks.executeCommand as any).mockResolvedValue({
+				queued: true,
+				itemId: 'q-7',
+				queuePosition: 2,
+			});
+
+			handler.handleMessage(client, {
+				type: 'send_command',
+				sessionId: 'session-1',
+				command: 'test',
+				inputMode: 'ai',
+				tabId: 'busy-tab',
+				force: true,
+				requestId: 'req-1',
+			});
+
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalled());
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response).toMatchObject({
+				type: 'command_result',
+				success: true,
+				queued: true,
+				itemId: 'q-7',
+				queuePosition: 2,
+				tabId: 'busy-tab',
+				requestId: 'req-1',
+			});
+			expect(response.error).toBeUndefined();
 		});
 
 		it('omits tabId from command_result on the no-tabId path so callers do not chain to a stale snapshot', async () => {
@@ -1358,7 +1760,7 @@ describe('WebSocketMessageHandler', () => {
 			});
 
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
-			expect(response.type).toBe('error');
+			expect(response).toMatchObject({ type: 'command_result', success: false });
 			expect(callbacks.executeCommand).not.toHaveBeenCalled();
 		});
 
@@ -1474,11 +1876,17 @@ describe('WebSocketMessageHandler', () => {
 				type: 'send_command',
 				sessionId: 'nonexistent',
 				command: 'test',
+				requestId: 'req-2',
 			});
 
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
-			expect(response.type).toBe('error');
-			expect(response.message).toContain('not found');
+			expect(response).toMatchObject({
+				type: 'command_result',
+				success: false,
+				code: 'SESSION_NOT_FOUND',
+				requestId: 'req-2',
+			});
+			expect(response.error).toContain('not found');
 		});
 
 		it('should reject command with missing sessionId', () => {
@@ -1488,8 +1896,8 @@ describe('WebSocketMessageHandler', () => {
 			});
 
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
-			expect(response.type).toBe('error');
-			expect(response.message).toContain('Missing');
+			expect(response).toMatchObject({ type: 'command_result', success: false });
+			expect(response.error).toContain('Missing');
 		});
 
 		it('should reject command with missing command', () => {
@@ -1499,7 +1907,7 @@ describe('WebSocketMessageHandler', () => {
 			});
 
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
-			expect(response.type).toBe('error');
+			expect(response).toMatchObject({ type: 'command_result', success: false });
 		});
 
 		it('should handle command execution failure', async () => {
@@ -1514,8 +1922,10 @@ describe('WebSocketMessageHandler', () => {
 			await vi.waitFor(() => {
 				const calls = (client.socket.send as any).mock.calls;
 				const lastResponse = JSON.parse(calls[calls.length - 1][0]);
-				expect(lastResponse.type).toBe('error');
-				expect(lastResponse.message).toContain('Execution failed');
+				// The caller gets a command_result it can match, not just the
+				// requestId-less error frame reportHandlerError sends.
+				expect(lastResponse).toMatchObject({ type: 'command_result', success: false });
+				expect(lastResponse.error).toContain('Execution failed');
 			});
 		});
 	});
@@ -1790,6 +2200,27 @@ describe('WebSocketMessageHandler', () => {
 			});
 		});
 
+		it('asks for the tab under the id a Federation client sent, and ignores one that is not an id (R15)', async () => {
+			handler.handleMessage(client, {
+				type: 'new_tab',
+				sessionId: 'session-1',
+				background: true,
+				tabId: 'drawn-here-1',
+			});
+			await vi.waitFor(() => {
+				expect(callbacks.newTab).toHaveBeenCalledWith('session-1', true, 'drawn-here-1');
+			});
+			(callbacks.newTab as any).mockClear();
+			handler.handleMessage(client, {
+				type: 'new_tab',
+				sessionId: 'session-1',
+				tabId: '../not an id',
+			});
+			await vi.waitFor(() => {
+				expect(callbacks.newTab).toHaveBeenCalledWith('session-1', false);
+			});
+		});
+
 		it('should reject new tab with missing sessionId', () => {
 			handler.handleMessage(client, {
 				type: 'new_tab',
@@ -1812,6 +2243,8 @@ describe('WebSocketMessageHandler', () => {
 				const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 				expect(response.type).toBe('new_tab_result');
 				expect(response.success).toBe(false);
+				// The caller shows why, not a bare refusal (a hosted agent's client, `maestro-cli tab`).
+				expect(response.error).toMatch(/window that holds this agent did not open the tab/);
 			});
 		});
 	});
@@ -1831,6 +2264,23 @@ describe('WebSocketMessageHandler', () => {
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 			expect(response.type).toBe('close_tab_result');
 			expect(response.success).toBe(true);
+			expect(response.error).toBeUndefined();
+		});
+
+		it('says why when the window did not close the tab', async () => {
+			(callbacks.closeTab as any).mockResolvedValue(false);
+
+			handler.handleMessage(client, {
+				type: 'close_tab',
+				sessionId: 'session-1',
+				tabId: 'tab-to-close',
+			});
+
+			await vi.waitFor(() => {
+				const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+				expect(response).toMatchObject({ type: 'close_tab_result', success: false });
+				expect(response.error).toMatch(/window that holds this agent did not close the tab/);
+			});
 		});
 
 		it('should reject close tab with missing sessionId', () => {
@@ -2390,6 +2840,540 @@ describe('WebSocketMessageHandler', () => {
 		});
 	});
 
+	describe('Pick Browser Element (Web → Desktop)', () => {
+		it('should forward the pick with selector, note, and placement', async () => {
+			handler.handleMessage(client, {
+				type: 'pick_browser_element',
+				sessionId: 'session-1',
+				tab: 'browser:1',
+				selector: ' h1 ',
+				note: 'bigger',
+				background: true,
+				requestId: 'r1',
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.pickBrowserElement).toHaveBeenCalledWith({
+					sessionId: 'session-1',
+					tab: 'browser:1',
+					selector: 'h1',
+					note: 'bigger',
+					background: true,
+				});
+			});
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response).toMatchObject({
+				type: 'pick_browser_element_result',
+				success: true,
+				tabId: 'browser-tab-1',
+				browserId: 'browser:1',
+				screenshot: true,
+				aiTabId: 'ai-1',
+				pickId: 'pick-1',
+				sessionId: 'session-1',
+				background: true,
+				requestId: 'r1',
+			});
+		});
+
+		it('should default to foreground when no placement is sent', async () => {
+			handler.handleMessage(client, {
+				type: 'pick_browser_element',
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+				selector: 'button',
+			});
+			await vi.waitFor(() => {
+				expect(callbacks.pickBrowserElement).toHaveBeenCalledWith({
+					sessionId: 'session-1',
+					tab: 'tab-uuid',
+					selector: 'button',
+					note: undefined,
+					background: false,
+				});
+			});
+		});
+
+		it('should forward a trimmed AI tab, and drop a blank or non-string one', async () => {
+			handler.handleMessage(client, {
+				type: 'pick_browser_element',
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+				selector: 'button',
+				aiTabId: ' ai-2 ',
+			});
+			await vi.waitFor(() => {
+				expect(callbacks.pickBrowserElement).toHaveBeenCalledWith({
+					sessionId: 'session-1',
+					tab: 'tab-uuid',
+					selector: 'button',
+					note: undefined,
+					background: false,
+					aiTabId: 'ai-2',
+				});
+			});
+
+			for (const aiTabId of ['   ', 42]) {
+				(callbacks.pickBrowserElement as any).mockClear();
+				handler.handleMessage(client, {
+					type: 'pick_browser_element',
+					sessionId: 'session-1',
+					tab: 'tab-uuid',
+					selector: 'button',
+					aiTabId,
+				});
+				await vi.waitFor(() => {
+					expect(callbacks.pickBrowserElement).toHaveBeenCalledTimes(1);
+				});
+				expect((callbacks.pickBrowserElement as any).mock.calls[0][0]).not.toHaveProperty(
+					'aiTabId'
+				);
+			}
+		});
+
+		it('should forward a queue request and answer with the queued message id', async () => {
+			(callbacks.pickBrowserElement as any).mockResolvedValueOnce({
+				success: true,
+				tabId: 'browser-tab-1',
+				text: 'Element `h1` ...',
+				screenshot: true,
+				aiTabId: 'ai-1',
+				queueItemId: 'queue-1',
+			});
+			handler.handleMessage(client, {
+				type: 'pick_browser_element',
+				sessionId: 'session-1',
+				tab: 'browser:1',
+				selector: 'h1',
+				queue: true,
+				requestId: 'r2',
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.pickBrowserElement).toHaveBeenCalledWith({
+					sessionId: 'session-1',
+					tab: 'browser:1',
+					selector: 'h1',
+					note: undefined,
+					background: false,
+					queue: true,
+				});
+			});
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response).toMatchObject({
+				type: 'pick_browser_element_result',
+				success: true,
+				aiTabId: 'ai-1',
+				queueItemId: 'queue-1',
+				requestId: 'r2',
+			});
+			// A queued pick stages no chip.
+			expect(response).not.toHaveProperty('pickId');
+		});
+
+		it('should treat only a literal true as a queue request', async () => {
+			// Same rule as `background`: a value that is not clearly an opt-in must
+			// leave the safe form, a staged chip that sends nothing, in force.
+			for (const queue of ['true', 'yes', 1, false, null]) {
+				(callbacks.pickBrowserElement as any).mockClear();
+				handler.handleMessage(client, {
+					type: 'pick_browser_element',
+					sessionId: 'session-1',
+					tab: 'tab-uuid',
+					selector: 'button',
+					queue,
+				});
+				await vi.waitFor(() => {
+					expect(callbacks.pickBrowserElement).toHaveBeenCalledTimes(1);
+				});
+				const request = (callbacks.pickBrowserElement as any).mock.calls[0][0];
+				expect(request, `queue: ${String(queue)}`).not.toHaveProperty('queue');
+			}
+		});
+
+		it('should reject a missing selector without calling the desktop', () => {
+			handler.handleMessage(client, {
+				type: 'pick_browser_element',
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+				selector: '   ',
+			});
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response.type).toBe('pick_browser_element_result');
+			expect(response.success).toBe(false);
+			expect(response.error).toBe('Missing selector or rect');
+			expect(response.screenshot).toBe(false);
+			expect(callbacks.pickBrowserElement).not.toHaveBeenCalled();
+		});
+
+		it('should forward a region (--rect) in place of a selector, queue included', async () => {
+			handler.handleMessage(client, {
+				type: 'pick_browser_element',
+				sessionId: 'session-1',
+				tab: 'browser:1',
+				// Only the four numbers travel on; anything else the client sent stays here.
+				rect: { x: 0, y: 120, width: 1280, height: 400, frame: { width: 1, height: 1 } },
+				note: 'tighten',
+				queue: true,
+				requestId: 'r3',
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.pickBrowserElement).toHaveBeenCalledTimes(1);
+			});
+			expect((callbacks.pickBrowserElement as any).mock.calls[0][0]).toStrictEqual({
+				sessionId: 'session-1',
+				tab: 'browser:1',
+				rect: { x: 0, y: 120, width: 1280, height: 400 },
+				note: 'tighten',
+				background: false,
+				queue: true,
+			});
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			expect(JSON.parse((client.socket.send as any).mock.calls[0][0])).toMatchObject({
+				type: 'pick_browser_element_result',
+				success: true,
+				requestId: 'r3',
+			});
+		});
+
+		it('should reject a selector and a rect together, or a malformed rect', () => {
+			for (const [fields, error] of [
+				[
+					{ selector: 'h1', rect: { x: 0, y: 0, width: 10, height: 10 } },
+					'Send a selector or a rect, not both',
+				],
+				[{ rect: { x: 0, y: 0, width: 0, height: 10 } }, 'Invalid rect'],
+				[{ rect: '0,0,10,10' }, 'Invalid rect'],
+				[{ rect: { x: 'a', y: 0, width: 10, height: 10 } }, 'Invalid rect'],
+			] as const) {
+				(client.socket.send as any).mockClear();
+				handler.handleMessage(client, {
+					type: 'pick_browser_element',
+					sessionId: 'session-1',
+					tab: 'tab-uuid',
+					...fields,
+				});
+				const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+				expect(response.type).toBe('pick_browser_element_result');
+				expect(response.success).toBe(false);
+				expect(response.error).toContain(error);
+			}
+			expect(callbacks.pickBrowserElement).not.toHaveBeenCalled();
+		});
+
+		it('should reject a missing tab', () => {
+			handler.handleMessage(client, {
+				type: 'pick_browser_element',
+				sessionId: 'session-1',
+				selector: 'h1',
+			});
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response.success).toBe(false);
+			expect(response.error).toContain('Missing sessionId or tab');
+		});
+
+		it('should handle callback failure', async () => {
+			(callbacks.pickBrowserElement as any).mockRejectedValue(new Error('boom'));
+			handler.handleMessage(client, {
+				type: 'pick_browser_element',
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+				selector: 'h1',
+			});
+			await vi.waitFor(() => {
+				const calls = (client.socket.send as any).mock.calls;
+				const lastResponse = JSON.parse(calls[calls.length - 1][0]);
+				expect(lastResponse.type).toBe('pick_browser_element_result');
+				expect(lastResponse.success).toBe(false);
+				expect(lastResponse.error).toContain('boom');
+			});
+		});
+	});
+
+	describe('Browser Viewport (Web → Desktop)', () => {
+		const lastResponse = () => {
+			const calls = (client.socket.send as any).mock.calls;
+			return JSON.parse(calls[calls.length - 1][0]);
+		};
+
+		it('forwards a set with the trimmed tab and a normalized preset, and answers with both presets', async () => {
+			handler.handleMessage(client, {
+				type: 'browser_viewport',
+				sessionId: 'session-1',
+				tab: ' browser:1 ',
+				preset: ' Phone ',
+				requestId: 'r1',
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.browserViewport).toHaveBeenCalledWith({
+					sessionId: 'session-1',
+					tab: 'browser:1',
+					preset: 'phone',
+				});
+			});
+			await vi.waitFor(() => {
+				expect((client.socket.send as any).mock.calls.length).toBeGreaterThan(0);
+			});
+			expect(lastResponse()).toEqual({
+				type: 'browser_viewport_result',
+				success: true,
+				tabId: 'browser-tab-1',
+				browserId: 'browser:1',
+				preset: 'phone',
+				previous: 'fit',
+				sessionId: 'session-1',
+				requestId: 'r1',
+				timestamp: expect.any(Number),
+			});
+		});
+
+		it('forwards a read with no preset key at all', async () => {
+			handler.handleMessage(client, {
+				type: 'browser_viewport',
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.browserViewport).toHaveBeenCalledTimes(1);
+			});
+			expect((callbacks.browserViewport as any).mock.calls[0][0]).toStrictEqual({
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+			});
+		});
+
+		it('treats a null preset as a read', async () => {
+			handler.handleMessage(client, {
+				type: 'browser_viewport',
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+				preset: null,
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.browserViewport).toHaveBeenCalledTimes(1);
+			});
+			expect((callbacks.browserViewport as any).mock.calls[0][0]).toStrictEqual({
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+			});
+		});
+
+		it.each([['wide'], [390], [''], [{ preset: 'phone' }]])(
+			'refuses the preset %j rather than reading the tab',
+			(preset) => {
+				handler.handleMessage(client, {
+					type: 'browser_viewport',
+					sessionId: 'session-1',
+					tab: 'tab-uuid',
+					preset,
+					requestId: 'r2',
+				});
+
+				expect(callbacks.browserViewport).not.toHaveBeenCalled();
+				expect(lastResponse()).toMatchObject({
+					type: 'browser_viewport_result',
+					success: false,
+					requestId: 'r2',
+				});
+				expect(lastResponse().error).toBe(
+					'Unknown viewport preset. Use one of: fit, desktop, laptop, tablet, phone'
+				);
+			}
+		);
+
+		it.each([
+			[{ tab: 'tab-uuid' }],
+			[{ sessionId: 'session-1' }],
+			[{ sessionId: 'session-1', tab: '   ' }],
+		])('refuses a request missing the agent or the tab: %j', (fields) => {
+			handler.handleMessage(client, { type: 'browser_viewport', preset: 'phone', ...fields });
+
+			expect(callbacks.browserViewport).not.toHaveBeenCalled();
+			expect(lastResponse().success).toBe(false);
+			expect(lastResponse().error).toBe('Missing sessionId or tab');
+		});
+
+		it('answers with the failure the callback reports', async () => {
+			(callbacks.browserViewport as any).mockResolvedValueOnce({
+				success: false,
+				error: 'Browser tab not found in your session (it may have been closed).',
+				tabId: 'tab-uuid',
+			});
+			handler.handleMessage(client, {
+				type: 'browser_viewport',
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+				preset: 'phone',
+			});
+
+			await vi.waitFor(() => {
+				expect(lastResponse()).toMatchObject({
+					type: 'browser_viewport_result',
+					success: false,
+					error: 'Browser tab not found in your session (it may have been closed).',
+					tabId: 'tab-uuid',
+				});
+			});
+		});
+
+		it('says the viewport is not configured when the callback is absent', () => {
+			const bare = new WebSocketMessageHandler();
+			bare.setCallbacks({});
+			bare.handleMessage(client, {
+				type: 'browser_viewport',
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+			});
+
+			expect(lastResponse()).toMatchObject({
+				type: 'browser_viewport_result',
+				success: false,
+				error: 'Browser viewport not configured',
+			});
+		});
+
+		it('names a set or a read in the failure when the callback rejects', async () => {
+			(callbacks.browserViewport as any).mockRejectedValueOnce(new Error('boom'));
+			handler.handleMessage(client, {
+				type: 'browser_viewport',
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+				preset: 'phone',
+			});
+			await vi.waitFor(() => {
+				expect(lastResponse().error).toBe('Failed to set the viewport: boom');
+			});
+
+			(callbacks.browserViewport as any).mockRejectedValueOnce(new Error('boom'));
+			handler.handleMessage(client, {
+				type: 'browser_viewport',
+				sessionId: 'session-1',
+				tab: 'tab-uuid',
+			});
+			await vi.waitFor(() => {
+				expect(lastResponse().error).toBe('Failed to read the viewport: boom');
+			});
+		});
+	});
+
+	describe('Design Mode chips (Web → Desktop)', () => {
+		// The chips are renderer state: this hop validates, refuses an unknown
+		// agent, and always answers with the request id, because the CLI blocks on it.
+		const lastResponse = () => {
+			const calls = (client.socket.send as any).mock.calls;
+			return JSON.parse(calls[calls.length - 1][0]);
+		};
+
+		it('forwards a list and answers with what the renderer found', async () => {
+			const chip = { id: 'pick-1', kind: 'element', label: 'h1', url: '', note: '', text: 'B' };
+			(callbacks.designPickCommand as any).mockResolvedValueOnce({
+				success: true,
+				aiTabId: 'ai-1',
+				picks: [chip],
+			});
+			handler.handleMessage(client, {
+				type: 'design_pick_command',
+				action: 'list',
+				sessionId: 'session-1',
+				requestId: 'r1',
+			});
+
+			await vi.waitFor(() => {
+				expect(lastResponse()).toEqual({
+					type: 'design_pick_command_result',
+					success: true,
+					aiTabId: 'ai-1',
+					picks: [chip],
+					requestId: 'r1',
+					timestamp: expect.any(Number),
+				});
+			});
+			expect(callbacks.designPickCommand).toHaveBeenCalledWith({
+				action: 'list',
+				sessionId: 'session-1',
+			});
+		});
+
+		it('forwards a remove with its trimmed chip id', async () => {
+			handler.handleMessage(client, {
+				type: 'design_pick_command',
+				action: 'remove',
+				sessionId: 'session-1',
+				pickId: ' pick-1 ',
+			});
+			await vi.waitFor(() => {
+				expect(callbacks.designPickCommand).toHaveBeenCalledWith({
+					action: 'remove',
+					sessionId: 'session-1',
+					pickId: 'pick-1',
+				});
+			});
+		});
+
+		it('refuses a malformed request before it reaches the renderer', () => {
+			handler.handleMessage(client, {
+				type: 'design_pick_command',
+				action: 'remove',
+				sessionId: 'session-1',
+				requestId: 'r2',
+			});
+			expect(lastResponse()).toEqual({
+				type: 'design_pick_command_result',
+				success: false,
+				error: 'browser-picks remove requires a chip id',
+				requestId: 'r2',
+				timestamp: expect.any(Number),
+			});
+			expect(callbacks.designPickCommand).not.toHaveBeenCalled();
+		});
+
+		it('refuses an unknown agent', () => {
+			(callbacks.getSessionDetail as any).mockReturnValueOnce(null);
+			handler.handleMessage(client, {
+				type: 'design_pick_command',
+				action: 'list',
+				sessionId: 'ghost',
+				requestId: 'r3',
+			});
+			expect(lastResponse()).toMatchObject({
+				success: false,
+				error: 'Session not found: ghost',
+				requestId: 'r3',
+			});
+			expect(callbacks.designPickCommand).not.toHaveBeenCalled();
+		});
+
+		it('answers a renderer failure instead of hanging', async () => {
+			(callbacks.designPickCommand as any).mockRejectedValueOnce(new Error('boom'));
+			handler.handleMessage(client, {
+				type: 'design_pick_command',
+				action: 'list',
+				sessionId: 'session-1',
+				requestId: 'r4',
+			});
+			await vi.waitFor(() => {
+				expect(lastResponse()).toMatchObject({
+					type: 'design_pick_command_result',
+					success: false,
+					error: 'Design Mode chip list failed: boom',
+					requestId: 'r4',
+				});
+			});
+		});
+	});
+
 	describe('Open Terminal Tab (Web → Desktop)', () => {
 		it('forwards an explicit human-input request to the terminal opener', async () => {
 			handler.handleMessage(client, {
@@ -2922,6 +3906,122 @@ describe('WebSocketMessageHandler', () => {
 			});
 		});
 
+		describe('group_chat_workflow', () => {
+			it('runs the action in main and answers with the run', async () => {
+				const run = { status: 'running' };
+				(callbacks.groupChatWorkflow as any).mockResolvedValue({ ok: true, run });
+				handler.handleMessage(client, {
+					type: 'group_chat_workflow',
+					chatId: 'chat-1',
+					action: 'approve',
+					requestId: 'req-w1',
+				});
+
+				await vi.waitFor(() => {
+					expect(lastResponse()).toMatchObject({
+						type: 'group_chat_workflow_result',
+						success: true,
+						chatId: 'chat-1',
+						action: 'approve',
+						run,
+						requestId: 'req-w1',
+					});
+				});
+				expect(callbacks.groupChatWorkflow).toHaveBeenCalledWith('chat-1', 'approve');
+			});
+
+			it('answers a refusal as a result with its reason', async () => {
+				(callbacks.groupChatWorkflow as any).mockResolvedValue({
+					ok: false,
+					error: 'Nothing to cancel.',
+					run: null,
+				});
+				handler.handleMessage(client, {
+					type: 'group_chat_workflow',
+					chatId: 'chat-1',
+					action: 'cancel',
+					requestId: 'req-w2',
+				});
+
+				await vi.waitFor(() => {
+					expect(lastResponse()).toMatchObject({
+						type: 'group_chat_workflow_result',
+						success: false,
+						error: 'Nothing to cancel.',
+						requestId: 'req-w2',
+					});
+				});
+			});
+
+			it('refuses an unknown action without calling main', () => {
+				handler.handleMessage(client, {
+					type: 'group_chat_workflow',
+					chatId: 'chat-1',
+					action: 'delete',
+					requestId: 'req-w3',
+				});
+
+				expect(lastResponse()).toMatchObject({ type: 'error', requestId: 'req-w3' });
+				expect(callbacks.groupChatWorkflow).not.toHaveBeenCalled();
+			});
+		});
+
+		describe('edit_group_chat_queued_item', () => {
+			it('edits the queued message and answers with the outcome', async () => {
+				const edit = callbacks.editGroupChatQueuedItem as any;
+				handler.handleMessage(client, {
+					type: 'edit_group_chat_queued_item',
+					chatId: 'chat-1',
+					itemId: 'item-1',
+					message: 'new text',
+					requestId: 'req-e1',
+				});
+
+				await vi.waitFor(() => {
+					expect(lastResponse()).toMatchObject({
+						type: 'edit_group_chat_queued_item_result',
+						success: true,
+						chatId: 'chat-1',
+						itemId: 'item-1',
+						outcome: 'saved',
+						requestId: 'req-e1',
+					});
+				});
+				expect(edit).toHaveBeenCalledWith('chat-1', 'item-1', 'new text');
+			});
+
+			it('answers a refusal as a result, not an error', async () => {
+				(callbacks.editGroupChatQueuedItem as any).mockResolvedValue({ outcome: 'sending' });
+				handler.handleMessage(client, {
+					type: 'edit_group_chat_queued_item',
+					chatId: 'chat-1',
+					itemId: 'item-1',
+					message: 'x',
+					requestId: 'req-e2',
+				});
+
+				await vi.waitFor(() => {
+					expect(lastResponse()).toMatchObject({
+						type: 'edit_group_chat_queued_item_result',
+						success: false,
+						outcome: 'sending',
+					});
+				});
+			});
+
+			it('refuses a request with no item id', () => {
+				handler.handleMessage(client, {
+					type: 'edit_group_chat_queued_item',
+					chatId: 'chat-1',
+					message: 'x',
+					requestId: 'req-e3',
+				});
+
+				expect(lastResponse()).toMatchObject({ type: 'error', requestId: 'req-e3' });
+				expect(callbacks.editGroupChatQueuedItem).not.toHaveBeenCalled();
+			});
+		});
+
 		describe('steer_group_chat', () => {
 			it('steers new text and answers with the result', async () => {
 				handler.handleMessage(client, {
@@ -3091,6 +4191,83 @@ describe('WebSocketMessageHandler', () => {
 				expect(lastResponse()).toMatchObject({ archived: false, requestId: 'req-6' });
 			});
 			expect(callbacks.archiveGroupChat).toHaveBeenLastCalledWith('chat-1', false);
+		});
+
+		it('marks a chat unread, and only a literal unread: false marks it read', async () => {
+			handler.handleMessage(client, {
+				type: 'set_group_chat_unread',
+				chatId: 'chat-1',
+				requestId: 'req-u1',
+			});
+			await vi.waitFor(() => {
+				expect(lastResponse()).toMatchObject({
+					type: 'set_group_chat_unread_result',
+					success: true,
+					chatId: 'chat-1',
+					unread: true,
+					requestId: 'req-u1',
+				});
+			});
+			expect(callbacks.setGroupChatUnread).toHaveBeenLastCalledWith('chat-1', true);
+
+			handler.handleMessage(client, {
+				type: 'set_group_chat_unread',
+				chatId: 'chat-1',
+				unread: false,
+				requestId: 'req-u2',
+			});
+			await vi.waitFor(() => {
+				expect(lastResponse()).toMatchObject({ unread: false, requestId: 'req-u2' });
+			});
+			expect(callbacks.setGroupChatUnread).toHaveBeenLastCalledWith('chat-1', false);
+		});
+
+		it('tags a missing chatId on set_group_chat_unread with the requestId', () => {
+			handler.handleMessage(client, { type: 'set_group_chat_unread', requestId: 'req-u3' });
+
+			expect(lastResponse()).toMatchObject({
+				type: 'error',
+				message: 'Missing chatId',
+				requestId: 'req-u3',
+			});
+			expect(callbacks.setGroupChatUnread).not.toHaveBeenCalled();
+		});
+
+		it('adds a participant by agent ID and answers with the result', async () => {
+			handler.handleMessage(client, {
+				type: 'add_group_chat_participant',
+				chatId: 'chat-1',
+				agentId: '8dac9050-cc32-4bfa-a0e3-33bd62d8a503',
+				requestId: 'req-7',
+			});
+			await vi.waitFor(() => {
+				expect(lastResponse()).toMatchObject({
+					type: 'add_group_chat_participant_result',
+					success: true,
+					participantName: 'Isabelle',
+					alreadyMember: false,
+					chatId: 'chat-1',
+					requestId: 'req-7',
+				});
+			});
+			expect(callbacks.addGroupChatParticipant).toHaveBeenCalledWith(
+				'chat-1',
+				'8dac9050-cc32-4bfa-a0e3-33bd62d8a503'
+			);
+		});
+
+		it('refuses an add with no agentId, tagged with the requestId', () => {
+			handler.handleMessage(client, {
+				type: 'add_group_chat_participant',
+				chatId: 'chat-1',
+				requestId: 'req-8',
+			});
+
+			expect(lastResponse()).toMatchObject({
+				type: 'error',
+				message: 'Missing agentId',
+				requestId: 'req-8',
+			});
 		});
 	});
 
@@ -3402,8 +4579,13 @@ describe('WebSocketMessageHandler', () => {
 			return JSON.parse(String(calls[calls.length - 1][0]));
 		};
 
+		const enqueueCallback = vi.fn().mockResolvedValue({ success: true });
 		beforeEach(() => {
-			initDispatchCallbacks({ enqueue: vi.fn().mockResolvedValue({ success: true }) });
+			enqueueCallback.mockClear();
+			initDispatchCallbacks({
+				enqueue: enqueueCallback,
+				openTab: vi.fn().mockResolvedValue({ success: true }),
+			});
 		});
 
 		afterEach(() => {
@@ -3455,8 +4637,8 @@ describe('WebSocketMessageHandler', () => {
 			});
 
 			const response = lastSend();
-			expect(response.type).toBe('error');
-			expect(String(response.message)).toContain('requires an explicit target tab');
+			expect(response).toMatchObject({ type: 'command_result', success: false });
+			expect(String(response.error)).toContain('requires an explicit target tab');
 			expect(callbacks.executeCommand).not.toHaveBeenCalled();
 		});
 
@@ -3481,6 +4663,68 @@ describe('WebSocketMessageHandler', () => {
 			expect(response.callbackId).toBeUndefined();
 		});
 
+		it('drops a timed-out callback before a late nonstart and a later independent turn', async () => {
+			vi.useFakeTimers();
+			try {
+				let responseChannel = '';
+				const webContents = {
+					isDestroyed: () => false,
+					send: (_channel: string, ...args: string[]) => {
+						responseChannel = args.at(-1)!;
+					},
+				};
+				const server = {
+					registerCallbacks: (partial: Partial<MessageHandlerCallbacks>) => {
+						Object.assign(callbacks, partial);
+					},
+				} as unknown as WebServer;
+				registerCommandCallbacks(server, {
+					getMainWindow: () => ({ isDestroyed: () => false, webContents }) as never,
+					getProcessManager: () => undefined,
+					sessionsStore: { get: (_name: string, fallback: unknown) => fallback } as never,
+				});
+				handler.setCallbacks(callbacks);
+				const registry = getDispatchCallbackRegistry()!;
+				handler.handleMessage(client, {
+					type: 'send_command',
+					sessionId: 'session-1',
+					command: 'late nonstart',
+					inputMode: 'ai',
+					tabId: 'tab-7',
+					notifyOnComplete: 'caller-1',
+				});
+				expect(registry.hasArmedFor('session-1', 'tab-7')).toBe(true);
+				// The send happens after the handler's own awaits, not in the same tick.
+				await vi.advanceTimersByTimeAsync(0);
+				expect(responseChannel).toContain('remote:executeCommand:response:');
+				await vi.advanceTimersByTimeAsync(3000);
+				expect(lastSend()).toMatchObject({
+					type: 'command_result',
+					success: false,
+					code: 'DISPATCH_REFUSED',
+				});
+				await vi.advanceTimersByTimeAsync(400);
+				expect(
+					ipcMain.emit(
+						responseChannel,
+						{ sender: webContents },
+						{
+							accepted: false,
+							reason: 'remote-spawn-error:Native refusal',
+						}
+					)
+				).toBe(false);
+				const processId = 'session-1-ai-tab-7';
+				registry.noteSpawn(processId);
+				registry.noteExit(processId, 0);
+				expect(enqueueCallback).not.toHaveBeenCalled();
+				expect(registry.hasArmedFor('session-1', 'tab-7')).toBe(false);
+				expect(lastSend().callbackId).toBeUndefined();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it('refuses a second callback on the same tab', async () => {
 			handler.handleMessage(client, {
 				type: 'send_command',
@@ -3500,7 +4744,7 @@ describe('WebSocketMessageHandler', () => {
 				tabId: 'tab-7',
 				notifyOnComplete: 'caller-1',
 			});
-			expect(String(lastSend().message)).toContain('CALLBACK_ALREADY_ARMED');
+			expect(String(lastSend().error)).toContain('CALLBACK_ALREADY_ARMED');
 		});
 
 		it('refuses a callback that would wake the dispatch target itself', () => {
@@ -3512,7 +4756,7 @@ describe('WebSocketMessageHandler', () => {
 				tabId: 'tab-7',
 				notifyOnComplete: 'session-1',
 			});
-			expect(String(lastSend().message)).toContain('cannot be the dispatch target itself');
+			expect(String(lastSend().error)).toContain('cannot be the dispatch target itself');
 		});
 
 		it('refuses an unknown callback agent', () => {
@@ -3527,7 +4771,7 @@ describe('WebSocketMessageHandler', () => {
 				tabId: 'tab-7',
 				notifyOnComplete: 'ghost',
 			});
-			expect(String(lastSend().message)).toContain('Callback agent not found');
+			expect(String(lastSend().error)).toContain('Callback agent not found');
 		});
 
 		it('arms a callback on enqueue_command for an explicit tab', async () => {
@@ -3618,6 +4862,394 @@ describe('WebSocketMessageHandler', () => {
 			return JSON.parse(String(calls[calls.length - 1][0]));
 		};
 
+		it("forwards a Federation sender's turnOverrides after the empty callback and admission slots", async () => {
+			handler.handleMessage(client, {
+				type: 'enqueue_command',
+				sessionId: 'session-1',
+				command: 'Mine',
+				inputMode: 'ai',
+				tabId: 'tab-1',
+				background: true,
+				turnOverrides: { model: ' opus ', readOnly: true, saveToHistory: false, junk: 1 },
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.enqueueCommand).toHaveBeenCalledWith(
+					'session-1',
+					'Mine',
+					'ai',
+					'tab-1',
+					undefined,
+					true,
+					false,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					{ model: 'opus', readOnly: true, saveToHistory: false }
+				);
+			});
+		});
+
+		it('forwards the hosted-turn mark after the agent-text slot, filling the empty slots', async () => {
+			handler.handleMessage(client, {
+				type: 'enqueue_command',
+				sessionId: 'session-1',
+				command: 'From a conductor',
+				inputMode: 'ai',
+				tabId: 'tab-1',
+				background: true,
+				hostedTurn: true,
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.enqueueCommand).toHaveBeenCalledWith(
+					'session-1',
+					'From a conductor',
+					'ai',
+					'tab-1',
+					undefined,
+					true,
+					false,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					true
+				);
+			});
+		});
+
+		it("forwards a Federation sender's agent-only text after the overrides slot, read as the headless host reads it (M16)", async () => {
+			handler.handleMessage(client, {
+				type: 'enqueue_command',
+				sessionId: 'session-1',
+				command: 'Mine',
+				inputMode: 'ai',
+				tabId: 'tab-1',
+				background: true,
+				agentContext: 'Replies:\nBackend: the cache is fine.',
+				agentNotes: '   ',
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.enqueueCommand).toHaveBeenCalledWith(
+					'session-1',
+					'Mine',
+					'ai',
+					'tab-1',
+					undefined,
+					true,
+					false,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					{ agentContext: 'Replies:\nBackend: the cache is fine.' }
+				);
+			});
+		});
+
+		// Parity R19: the resend of a message this tab already answered (the client lost track of
+		// the turn: a cut link, a restart) never runs again, as a headless host refuses it.
+		describe('the resend of a message the tab already answered (entryId, R19)', () => {
+			const QUESTION = { id: 'u1', timestamp: 1, source: 'user', text: 'Summarize the docs' };
+			const resend = (text = 'Summarize the docs') =>
+				handler.handleMessage(client, {
+					type: 'enqueue_command',
+					sessionId: 'session-1',
+					command: text,
+					inputMode: 'ai',
+					tabId: 'tab-1',
+					background: true,
+					entryId: 'u1',
+					requestId: 'r1',
+				});
+
+			afterEach(() => bridgeRead.invokeAsBridge.mockReset());
+
+			it('answers "already ran" and queues nothing when an answer follows the entry', async () => {
+				bridgeRead.invokeAsBridge.mockResolvedValue({
+					logs: [
+						QUESTION,
+						// This desktop stamps a turn's end when its process exits (R36).
+						{ id: 'a1', timestamp: 2, source: 'ai', text: 'The docs say...', turnEnded: true },
+					],
+				});
+				resend();
+				await vi.waitFor(() =>
+					expect(lastSend()).toMatchObject({
+						type: 'enqueue_command_result',
+						success: true,
+						queued: false,
+						answered: true,
+						tabId: 'tab-1',
+					})
+				);
+				expect(bridgeRead.invokeAsBridge).toHaveBeenCalledWith(
+					'sessions:getDeferredContent',
+					'session-1',
+					'tab-1',
+					false
+				);
+				expect(callbacks.enqueueCommand).not.toHaveBeenCalled();
+			});
+
+			// Parity R37: a turn that ended on the provider's own error is retried by that error's rule
+			// (the client's retry sends it): the resend runs. A turn the person stopped never runs again.
+			it("runs the resend when the entry's turn ended on a provider error", async () => {
+				bridgeRead.invokeAsBridge.mockResolvedValue({
+					logs: [
+						QUESTION,
+						{
+							id: 'e1',
+							timestamp: 2,
+							source: 'error',
+							text: 'API Error: 529 overloaded',
+							turnEnded: true,
+						},
+					],
+				});
+				resend();
+				await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+				expect(lastSend()).not.toHaveProperty('answered');
+			});
+
+			// Parity R38: a resend that arrives while this desktop still runs the message's turn (its
+			// sender lost the link and cannot see that) is the message running: never queued to run
+			// a second time, as a headless host refuses it.
+			it.each([
+				['runs it right now', 'busy', true],
+				['is idle (the turn died with the host)', 'idle', false],
+			])('answers "already ran" only when the tab %s (R38)', async (_how, state, answered) => {
+				bridgeRead.invokeAsBridge.mockResolvedValue({
+					logs: [QUESTION, { id: 'o1', timestamp: 2, source: 'stdout', text: 'The docs s' }],
+					transcriptSnapshots: [{ sessionId: 'session-1', tabId: 'tab-1', runtime: { state } }],
+				});
+				resend();
+				if (answered) {
+					await vi.waitFor(() => expect(lastSend()).toMatchObject({ answered: true }));
+					expect(callbacks.enqueueCommand).not.toHaveBeenCalled();
+				} else {
+					await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+					expect(lastSend()).not.toHaveProperty('answered');
+				}
+			});
+
+			// Parity R41: one side owns a retry. When this desktop's own Agent Resilience holds the
+			// tab's failed turn for a resend, a client's resend of that message would run it twice:
+			// it is refused as "the host retries it" (`answered` too, for an older client).
+			it.each([
+				['holds a retry of the turn', true, true],
+				['holds no retry', false, false],
+			])(
+				'answers "the host retries it" only when the tab %s (R41)',
+				async (_how, pending, retrying) => {
+					noteAiTabRetryPending('session-1', 'tab-1', pending);
+					bridgeRead.invokeAsBridge.mockResolvedValue({
+						logs: [
+							QUESTION,
+							{ id: 'e1', timestamp: 2, source: 'error', text: 'API Error: 529', turnEnded: true },
+						],
+					});
+					resend();
+					try {
+						if (retrying) {
+							await vi.waitFor(() =>
+								expect(lastSend()).toMatchObject({ answered: true, retrying: true, queued: false })
+							);
+							expect(callbacks.enqueueCommand).not.toHaveBeenCalled();
+						} else {
+							await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+							expect(lastSend()).not.toHaveProperty('retrying');
+						}
+					} finally {
+						resetAiTabRetryStateForTests();
+					}
+				}
+			);
+
+			it("runs a resend of an earlier message while the tab's retry holds a later one (R41)", async () => {
+				noteAiTabRetryPending('session-1', 'tab-1', true);
+				bridgeRead.invokeAsBridge.mockResolvedValue({
+					logs: [
+						QUESTION,
+						{ id: 'e1', timestamp: 2, source: 'error', text: 'API Error: 529', turnEnded: true },
+						{ id: 'u2', timestamp: 3, source: 'user', text: 'Next' },
+					],
+				});
+				resend();
+				try {
+					await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+					expect(lastSend()).not.toHaveProperty('retrying');
+				} finally {
+					resetAiTabRetryStateForTests();
+				}
+			});
+
+			// CodeRabbit on #2167: a busy tab whose turn began after the message (a command that writes
+			// no message of its own) is not running this message: the resend runs.
+			it('runs the resend when the tab is busy with a turn that began after the message', async () => {
+				bridgeRead.invokeAsBridge.mockResolvedValue({
+					logs: [QUESTION, { id: 'o1', timestamp: 2, source: 'stdout', text: 'The docs s' }],
+					transcriptSnapshots: [
+						{
+							sessionId: 'session-1',
+							tabId: 'tab-1',
+							runtime: { state: 'busy', thinkingStartTime: 600_000 },
+						},
+					],
+				});
+				resend();
+				await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+				expect(lastSend()).not.toHaveProperty('answered');
+			});
+
+			it('answers "already ran" when the entry\'s turn was stopped by the person', async () => {
+				bridgeRead.invokeAsBridge.mockResolvedValue({
+					logs: [
+						QUESTION,
+						{ id: 's1', timestamp: 2, source: 'system', text: 'Canceled by user', turnEnded: true },
+					],
+				});
+				resend();
+				await vi.waitFor(() => expect(lastSend()).toMatchObject({ answered: true }));
+				expect(callbacks.enqueueCommand).not.toHaveBeenCalled();
+			});
+
+			it.each([
+				['the turn died before an answer', { logs: [QUESTION] }, 'Summarize the docs'],
+				// Parity R36: this desktop writes streamed text as it arrives, so text with no end stamp
+				// is a turn that died with the host part way through, never an answer.
+				[
+					'the turn streamed some text and died with the host (no end stamp, R36)',
+					{
+						logs: [
+							{ id: 'u0', timestamp: 0, source: 'user', text: 'Hello' },
+							{ id: 'a0', timestamp: 0, source: 'ai', text: 'Hi', turnEnded: true },
+							QUESTION,
+							{ id: 'o1', timestamp: 2, source: 'stdout', text: 'The docs s' },
+						],
+					},
+					'Summarize the docs',
+				],
+				[
+					'the turn streamed some text and died, on a host too old to stamp (R36)',
+					{ logs: [QUESTION, { id: 'o1', timestamp: 2, source: 'stdout', text: 'The docs s' }] },
+					'Summarize the docs',
+				],
+				// Parity R23: a2 answers the later u2, never u1, whose own turn died.
+				[
+					'only a later message was answered',
+					{
+						logs: [
+							QUESTION,
+							{ id: 'u2', timestamp: 3, source: 'user', text: 'And the tests?' },
+							{ id: 'a2', timestamp: 4, source: 'ai', text: 'The tests...' },
+						],
+					},
+					'Summarize the docs',
+				],
+				[
+					'the message was edited while it was kept',
+					{ logs: [QUESTION, { id: 'a1', timestamp: 2, source: 'ai', text: 'ok' }] },
+					'Summarize the docs, briefly',
+				],
+			])('runs the message when %s', async (_why, read, text) => {
+				bridgeRead.invokeAsBridge.mockResolvedValue(read);
+				resend(text);
+				await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+				expect(lastSend()).not.toHaveProperty('answered');
+			});
+
+			it('runs the message when the tab cannot be read: the client read the host first', async () => {
+				bridgeRead.invokeAsBridge.mockRejectedValue(new Error('no owner'));
+				resend();
+				await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+			});
+
+			// Parity R26: the desktop host writes the message under the id the client named, as a
+			// headless host does, so the client's kept bubble is replaced by id, never by its words.
+			it('hands the entry id to the renderer after the agent-only text slot (R26)', async () => {
+				bridgeRead.invokeAsBridge.mockResolvedValue({ logs: [] });
+				resend();
+				await vi.waitFor(() =>
+					expect(callbacks.enqueueCommand).toHaveBeenCalledWith(
+						'session-1',
+						'Summarize the docs',
+						'ai',
+						'tab-1',
+						undefined,
+						true,
+						false,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						'u1'
+					)
+				);
+			});
+
+			it('sends no entry id slot for an id it cannot take (R26)', async () => {
+				handler.handleMessage(client, {
+					type: 'enqueue_command',
+					sessionId: 'session-1',
+					command: 'Mine',
+					inputMode: 'ai',
+					tabId: 'tab-1',
+					background: true,
+					entryId: 'not an id!',
+				});
+				await vi.waitFor(() => expect(callbacks.enqueueCommand).toHaveBeenCalled());
+				// The base slots plus acappella's consult chain slot; no entry id slot.
+				expect(vi.mocked(callbacks.enqueueCommand).mock.calls[0]).toHaveLength(9);
+			});
+		});
+
+		it.each([
+			[{ agentContext: 42 }, 'agentContext must be text.'],
+			[{ agentNotes: 'x'.repeat(1_000_001) }, 'agentNotes is longer than 1000000 characters.'],
+		])(
+			'refuses agent-only text it cannot take, and queues nothing (M16)',
+			async (fields, error) => {
+				handler.handleMessage(client, {
+					type: 'enqueue_command',
+					sessionId: 'session-1',
+					command: 'Mine',
+					inputMode: 'ai',
+					tabId: 'tab-1',
+					...fields,
+				});
+				await vi.waitFor(() =>
+					expect(lastSend()).toMatchObject({
+						type: 'enqueue_command_result',
+						success: false,
+						error,
+					})
+				);
+				expect(callbacks.enqueueCommand).not.toHaveBeenCalled();
+			}
+		);
+
+		it('names what it does beyond the base protocol, as the headless host does (M16)', async () => {
+			handler.handleMessage(client, { type: 'host_capabilities', requestId: 'r1' });
+			await vi.waitFor(() =>
+				expect(lastSend()).toMatchObject({
+					type: 'host_capabilities_result',
+					requestId: 'r1',
+					success: true,
+					capabilities: ['turn-agent-text', 'import-held', 'scoped-tab-reopen'],
+				})
+			);
+		});
+
 		it('forwards sessionId/command/tab/background to the callback and replies with queue info', async () => {
 			handler.handleMessage(client, {
 				type: 'enqueue_command',
@@ -3650,6 +5282,33 @@ describe('WebSocketMessageHandler', () => {
 				expect(response.queuePosition).toBe(1);
 				expect(response.itemId).toBe('item-1');
 				expect(response.tabId).toBe('tab-mock-123');
+			});
+		});
+
+		it('replies ran when the renderer ran one of its own commands, so no turn is awaited', async () => {
+			vi.mocked(callbacks.enqueueCommand).mockResolvedValueOnce({
+				success: true,
+				tabId: 'tab-1',
+				queued: false,
+				ran: true,
+			});
+			handler.handleMessage(client, {
+				type: 'enqueue_command',
+				sessionId: 'session-1',
+				command: '/history',
+				inputMode: 'ai',
+				tabId: 'tab-1',
+			});
+
+			await vi.waitFor(() => {
+				const response = lastSend();
+				expect(response).toMatchObject({
+					type: 'enqueue_command_result',
+					success: true,
+					queued: false,
+					ran: true,
+					tabId: 'tab-1',
+				});
 			});
 		});
 
@@ -3762,6 +5421,50 @@ describe('WebSocketMessageHandler', () => {
 				expect(response.success).toBe(true);
 				expect(Array.isArray(response.queues)).toBe(true);
 			});
+		});
+
+		// Parity M28: a client that reads queue changes applies the next one over this answer.
+		it('answers each queue with the seq of the last changes frame sent for it (M28)', async () => {
+			resetQueueChangeFrames();
+			recordFramedQueue('session-1', { seq: 4, items: new Map() });
+			vi.mocked(callbacks.listQueue).mockResolvedValue({
+				success: true,
+				queues: [
+					{ sessionId: 'session-1', name: 'A', state: 'idle', items: [] },
+					{ sessionId: 'session-2', name: 'B', state: 'idle', items: [] },
+				],
+			});
+			handler.handleMessage(client, { type: 'list_queue' });
+			await vi.waitFor(() => {
+				const response = lastSend();
+				expect(response.type).toBe('list_queue_result');
+				expect(response.queues).toMatchObject([
+					{ sessionId: 'session-1', queueSeq: 4 },
+					{ sessionId: 'session-2', queueSeq: 0 },
+				]);
+			});
+			resetQueueChangeFrames();
+		});
+
+		// Parity M29: a frame sent while the read was out labelled the older list with its newer seq.
+		it('names the seq taken before it read the queues, never one a frame sent meanwhile (M29)', async () => {
+			resetQueueChangeFrames();
+			recordFramedQueue('session-1', { seq: 4, items: new Map() });
+			vi.mocked(callbacks.listQueue).mockImplementation(async () => {
+				// A change lands while the renderer answers.
+				recordFramedQueue('session-1', { seq: 5, items: new Map() });
+				return {
+					success: true,
+					queues: [{ sessionId: 'session-1', name: 'A', state: 'idle', items: [] }],
+				};
+			});
+			handler.handleMessage(client, { type: 'list_queue', sessionId: 'session-1' });
+			await vi.waitFor(() => {
+				const response = lastSend();
+				expect(response.type).toBe('list_queue_result');
+				expect(response.queues).toMatchObject([{ sessionId: 'session-1', queueSeq: 4 }]);
+			});
+			resetQueueChangeFrames();
 		});
 
 		it('passes undefined when no sessionId is provided (all agents)', async () => {
@@ -3912,6 +5615,133 @@ describe('WebSocketMessageHandler', () => {
 			expect(response.type).toBe('merge_queue_item_result');
 			expect(response.success).toBe(false);
 			expect(callbacks.mergeQueueItem).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('Edit Queue Item (queue edit, a hosted queued card)', () => {
+		const lastSend = (): Record<string, unknown> => {
+			const calls = vi.mocked(client.socket.send).mock.calls;
+			return JSON.parse(String(calls[calls.length - 1][0]));
+		};
+
+		it('forwards the checked edit and answers whether the item was there', async () => {
+			handler.handleMessage(client, {
+				type: 'edit_queue_item',
+				sessionId: 'session-1',
+				itemId: 'item-9',
+				text: 'rewritten',
+				turnSettings: { model: 'm' },
+			} as never);
+
+			await vi.waitFor(() => {
+				expect(callbacks.editQueueItem).toHaveBeenCalledWith('session-1', 'item-9', {
+					text: 'rewritten',
+					turnSettings: { model: 'm' },
+				});
+			});
+			await vi.waitFor(() => {
+				const response = lastSend();
+				expect(response.type).toBe('edit_queue_item_result');
+				expect(response).toMatchObject({ success: true, found: true });
+			});
+		});
+
+		it('rejects a missing itemId or an empty text without calling the callback', () => {
+			handler.handleMessage(client, {
+				type: 'edit_queue_item',
+				sessionId: 'session-1',
+				text: 'x',
+			} as never);
+			expect(lastSend()).toMatchObject({ type: 'edit_queue_item_result', success: false });
+			handler.handleMessage(client, {
+				type: 'edit_queue_item',
+				sessionId: 'session-1',
+				itemId: 'item-9',
+				text: ' ',
+			} as never);
+			expect(lastSend()).toMatchObject({ success: false, error: 'Missing text' });
+			expect(callbacks.editQueueItem).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('Move Queue Item (queue move, a hosted queued card)', () => {
+		const lastSend = (): Record<string, unknown> => {
+			const calls = vi.mocked(client.socket.send).mock.calls;
+			return JSON.parse(String(calls[calls.length - 1][0]));
+		};
+
+		it('forwards the move and answers whether it took', async () => {
+			handler.handleMessage(client, {
+				type: 'move_queue_item',
+				sessionId: 'session-1',
+				itemId: 'item-9',
+				toIndex: 0,
+				tabId: 'tab-1',
+			} as never);
+			await vi.waitFor(() => {
+				expect(callbacks.moveQueueItem).toHaveBeenCalledWith('session-1', 'item-9', 0, 'tab-1');
+			});
+			await vi.waitFor(() => {
+				expect(lastSend()).toMatchObject({
+					type: 'move_queue_item_result',
+					success: true,
+					moved: true,
+				});
+			});
+		});
+
+		it('rejects a missing itemId or a bad place without calling the callback', () => {
+			handler.handleMessage(client, {
+				type: 'move_queue_item',
+				sessionId: 'session-1',
+				toIndex: 0,
+			} as never);
+			expect(lastSend()).toMatchObject({ type: 'move_queue_item_result', success: false });
+			handler.handleMessage(client, {
+				type: 'move_queue_item',
+				sessionId: 'session-1',
+				itemId: 'item-9',
+				toIndex: -1,
+			} as never);
+			expect(lastSend()).toMatchObject({
+				success: false,
+				error: 'toIndex must be a whole number, 0 or more',
+			});
+			expect(callbacks.moveQueueItem).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('Send Queue Item Now (queue send-now, a hosted queued card)', () => {
+		const lastSend = (): Record<string, unknown> => {
+			const calls = vi.mocked(client.socket.send).mock.calls;
+			return JSON.parse(String(calls[calls.length - 1][0]));
+		};
+
+		it('forwards the send and answers whether it started', async () => {
+			handler.handleMessage(client, {
+				type: 'send_queue_item_now',
+				sessionId: 'session-1',
+				itemId: 'item-9',
+			} as never);
+			await vi.waitFor(() => {
+				expect(callbacks.sendQueueItemNow).toHaveBeenCalledWith('session-1', 'item-9');
+			});
+			await vi.waitFor(() => {
+				expect(lastSend()).toMatchObject({
+					type: 'send_queue_item_now_result',
+					success: true,
+					sent: true,
+				});
+			});
+		});
+
+		it('rejects a missing itemId without calling the callback', () => {
+			handler.handleMessage(client, {
+				type: 'send_queue_item_now',
+				sessionId: 'session-1',
+			} as never);
+			expect(lastSend()).toMatchObject({ type: 'send_queue_item_now_result', success: false });
+			expect(callbacks.sendQueueItemNow).not.toHaveBeenCalled();
 		});
 	});
 
@@ -4328,6 +6158,128 @@ describe('WebSocketMessageHandler', () => {
 					expect.objectContaining({ model: 'opus', ignoreModelHints: true })
 				);
 			});
+		});
+
+		it('should forward the task selection mode and auto-resume fields when set', async () => {
+			(callbacks.configureAutoRun as any).mockResolvedValue({ success: true });
+			handler.handleMessage(client, {
+				type: 'configure_auto_run',
+				sessionId: 'session-1',
+				documents: [{ filename: 'doc1.md' }],
+				launch: true,
+				taskSelectionMode: 'document',
+				autoResumeOnError: false,
+				autoResumeAfterMin: 5,
+				maxAutoResumes: 2,
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.configureAutoRun).toHaveBeenCalledWith(
+					'session-1',
+					expect.objectContaining({
+						taskSelectionMode: 'document',
+						autoResumeOnError: false,
+						autoResumeAfterMin: 5,
+						maxAutoResumes: 2,
+					})
+				);
+			});
+		});
+
+		it.each([
+			[
+				'an unknown taskSelectionMode',
+				{ sessionId: 'session-1', documents: [{ filename: 'doc1.md' }], taskSelectionMode: 'all' },
+				'taskSelectionMode must be "task" or "document"',
+			],
+			[
+				'a non-boolean autoResumeOnError',
+				{ sessionId: 'session-1', documents: [{ filename: 'doc1.md' }], autoResumeOnError: 'no' },
+				'autoResumeOnError must be a boolean',
+			],
+			[
+				'a zero autoResumeAfterMin',
+				{ sessionId: 'session-1', documents: [{ filename: 'doc1.md' }], autoResumeAfterMin: 0 },
+				'autoResumeAfterMin must be a whole number of 1 or more',
+			],
+			[
+				'a fractional maxAutoResumes',
+				{ sessionId: 'session-1', documents: [{ filename: 'doc1.md' }], maxAutoResumes: 1.5 },
+				'maxAutoResumes must be a whole number of 1 or more',
+			],
+		])('should reject %s', (_label, payload, expectedMessage) => {
+			handler.handleMessage(client, { type: 'configure_auto_run', ...payload });
+
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response.type).toBe('error');
+			expect(response.message).toContain(expectedMessage);
+			expect(callbacks.configureAutoRun).not.toHaveBeenCalled();
+		});
+
+		it('should forward a valid runOn target', async () => {
+			(callbacks.configureAutoRun as any).mockResolvedValue({ success: true });
+			const runOn = { type: 'source', endpointId: 'ep-ollama', model: 'qwen3:latest' };
+
+			handler.handleMessage(client, {
+				type: 'configure_auto_run',
+				sessionId: 'session-1',
+				documents: [{ filename: 'doc1.md' }],
+				launch: true,
+				runOn,
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.configureAutoRun).toHaveBeenCalledWith(
+					'session-1',
+					expect.objectContaining({ runOn })
+				);
+			});
+		});
+
+		it('should forward a goal run runOn target, and refuse a malformed one', async () => {
+			const launchGoalRun = vi.fn().mockResolvedValue({ success: true, tabId: 't1' });
+			handler.setCallbacks({ launchGoalRun });
+			const runOn = { type: 'provider' };
+
+			handler.handleMessage(client, {
+				type: 'launch_goal_run',
+				sessionId: 'session-1',
+				goal: 'ship it',
+				runOn,
+			});
+			await vi.waitFor(() => {
+				expect(launchGoalRun).toHaveBeenCalledWith(
+					'session-1',
+					expect.objectContaining({ goal: 'ship it', runOn })
+				);
+			});
+
+			launchGoalRun.mockClear();
+			(client.socket.send as any).mockClear();
+			handler.handleMessage(client, {
+				type: 'launch_goal_run',
+				sessionId: 'session-1',
+				goal: 'ship it',
+				runOn: { type: 'source' },
+			});
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response.type).toBe('error');
+			expect(response.message).toContain('runOn:');
+			expect(launchGoalRun).not.toHaveBeenCalled();
+		});
+
+		it('should reject a malformed runOn target rather than drop it', () => {
+			handler.handleMessage(client, {
+				type: 'configure_auto_run',
+				sessionId: 'session-1',
+				documents: [{ filename: 'doc1.md' }],
+				runOn: { type: 'source' },
+			});
+
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response.type).toBe('error');
+			expect(response.message).toContain('runOn:');
+			expect(callbacks.configureAutoRun).not.toHaveBeenCalled();
 		});
 
 		it('should reject a non-boolean ignoreModelHints', () => {
@@ -4939,8 +6891,8 @@ describe('WebSocketMessageHandler', () => {
 			});
 
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
-			expect(response.type).toBe('error');
-			expect(response.message).toContain('not configured');
+			expect(response).toMatchObject({ type: 'command_result', success: false });
+			expect(response.error).toContain('not configured');
 		});
 
 		it('should handle missing switchMode callback', () => {
@@ -5734,11 +7686,31 @@ describe('WebSocketMessageHandler', () => {
 			expect(response.requestId).toBe('req-1');
 		});
 
-		it('returns an empty list when the callback is unconfigured rather than echoing', () => {
-			// Unknown-type echo would confuse the CLI's request/response pairing
-			// (`MaestroClient` matches by responseType). Returning the empty
-			// success shape keeps the wire contract intact even when the desktop
-			// hasn't wired up the callback yet - older builds on a newer CLI.
+		it('preserves the versioned native owner census and its original host capture time', () => {
+			const snapshot = {
+				supervisionVersion: 1,
+				complete: true,
+				capturedAt: 123,
+				owners: [
+					{
+						id: 'tabless',
+						cwd: '/project',
+						parentSessionId: null,
+						isPianola: false,
+						remote: false,
+					},
+				],
+				sessions: [],
+			};
+			(callbacks.listDesktopSessions as any).mockReturnValue(snapshot);
+			handler.handleMessage(client, { type: 'list_desktop_sessions', requestId: 'req-scope' });
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response).toMatchObject({ ...snapshot, success: true, requestId: 'req-scope' });
+		});
+
+		it('fails closed when the callback is unconfigured rather than retiring membership', () => {
+			// Preserve request/response pairing, but never treat missing metadata
+			// as evidence that every previously supervised tab has closed.
 			callbacks.listDesktopSessions = undefined;
 			handler.setCallbacks(callbacks);
 
@@ -5746,12 +7718,56 @@ describe('WebSocketMessageHandler', () => {
 
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 			expect(response.type).toBe('desktop_sessions_list');
-			expect(response.success).toBe(true);
+			expect(response.success).toBe(false);
+			expect(response.error).toBe('Desktop sessions not configured');
+			expect(response.requestId).toBe('req-1');
+			expect(response.sessions).toBeUndefined();
+			expect(response.capturedAt).toBeUndefined();
+		});
+
+		it('returns a timestamped empty snapshot when the configured callback has no tabs', () => {
+			callbacks.listDesktopSessions = vi.fn().mockReturnValue([]);
+			handler.setCallbacks(callbacks);
+			const before = Date.now();
+
+			handler.handleMessage(client, { type: 'list_desktop_sessions', requestId: 'req-empty' });
+
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+			expect(response).toMatchObject({
+				type: 'desktop_sessions_list',
+				success: true,
+				sessions: [],
+				requestId: 'req-empty',
+				capturedAt: expect.any(Number),
+			});
+			expect(response.capturedAt).toBeGreaterThanOrEqual(before);
+			expect(response.capturedAt).toBeLessThanOrEqual(Date.now());
+		});
+
+		it('spreads a listing so file, browser and terminal tabs reach the CLI', () => {
+			(callbacks.listDesktopSessions as any).mockReturnValue({
+				sessions: [],
+				tabs: [{ tabId: 'f1', tabType: 'file' }],
+			});
+			handler.setCallbacks(callbacks);
+
+			handler.handleMessage(client, { type: 'list_desktop_sessions', requestId: 'req-1' });
+
+			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 			expect(response.sessions).toEqual([]);
+			expect(response.tabs).toEqual([{ tabId: 'f1', tabType: 'file' }]);
 		});
 	});
 
 	describe('Get Session History (CLI → Desktop)', () => {
+		const sendAndAwaitReply = async (message: Record<string, unknown>) => {
+			const sent = vi.mocked(client.socket.send).mock.calls;
+			const before = sent.length;
+			handler.handleMessage(client, message as WebClientMessage);
+			await vi.waitFor(() => expect(sent.length).toBeGreaterThan(before), { interval: 5 });
+			return JSON.parse(sent[sent.length - 1][0] as string);
+		};
+
 		const mockHistory = {
 			tabId: 'tab-1',
 			sessionId: 'tab-1',
@@ -5818,6 +7834,44 @@ describe('WebSocketMessageHandler', () => {
 			expect(response.type).toBe('session_history_result');
 			expect(response.success).toBe(false);
 			expect(response.code).toBe('TAB_NOT_FOUND');
+		});
+
+		it("answers a hosted tab from its host's transcript, never the local record", async () => {
+			const getHostedSessionHistory = vi.fn().mockResolvedValue(mockHistory);
+			handler.setCallbacks({ ...callbacks, getHostedSessionHistory });
+			const response = await sendAndAwaitReply({
+				type: 'get_session_history',
+				tabId: 'tab-1',
+				tail: 5,
+				requestId: 'req-h',
+			});
+
+			expect(getHostedSessionHistory).toHaveBeenCalledWith('tab-1', {
+				sinceMs: undefined,
+				tail: 5,
+			});
+			expect(callbacks.getSessionHistory).not.toHaveBeenCalled();
+			expect(response).toMatchObject({ success: true, tabId: 'tab-1', requestId: 'req-h' });
+		});
+
+		it('emits HOST_UNREACHABLE with the reason when the host cannot be read', async () => {
+			const getHostedSessionHistory = vi
+				.fn()
+				.mockRejectedValue(new Error('Peer "pedtome" is not connected.'));
+			handler.setCallbacks({ ...callbacks, getHostedSessionHistory });
+			const response = await sendAndAwaitReply({
+				type: 'get_session_history',
+				tabId: 'tab-1',
+				requestId: 'req-u',
+			});
+
+			expect(response).toMatchObject({
+				type: 'session_history_result',
+				success: false,
+				code: 'HOST_UNREACHABLE',
+				error: 'Peer "pedtome" is not connected.',
+				requestId: 'req-u',
+			});
 		});
 
 		it('coerces a negative tail to undefined rather than passing it through', () => {
@@ -6525,8 +8579,9 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 		vi.mocked(getHeadlessAgentRunner).mockReturnValue(null);
 	});
 
-	it('lists declared tools with an MCP-safe name + the real toolId', () => {
+	it('lists declared tools with an MCP-safe name + the real toolId', async () => {
 		handler.handleMessage(client, { type: 'plugins_list_tools' });
+		await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalled());
 		const res = lastResult();
 		expect(res.type).toBe('plugins_list_tools_result');
 		expect(res.tools).toEqual([
@@ -6539,10 +8594,12 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 		]);
 	});
 
-	it('lists no tools when the plugins flag is off', () => {
+	it('lists no tools when the plugins flag is off', async () => {
 		vi.mocked(isPluginsFeatureEnabled).mockReturnValue(false);
 		handler.handleMessage(client, { type: 'plugins_list_tools' });
+		await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalled());
 		expect(lastResult().tools).toEqual([]);
+		expect(lastResult()).not.toHaveProperty('instructions');
 	});
 
 	it('rejects an unknown toolId and never invokes', async () => {
@@ -6920,7 +8977,7 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 		}
 	});
 
-	it('runs a local CLI request through the host runner and returns its provider session', async () => {
+	it('host-stamps a local CLI request as automatic and returns its provider session', async () => {
 		const run = vi.fn(async () => ({ success: true, response: 'hello', sessionId: 'provider-1' }));
 		vi.mocked(getHeadlessAgentRunner).mockReturnValue(run);
 		client.cliAuthenticated = true;
@@ -6931,6 +8988,7 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 			type: 'plugins_send_agent',
 			agentId: 'agent-a',
 			prompt: 'hello',
+			querySource: 'user',
 		});
 		await vi.waitFor(() => expect(run).toHaveBeenCalled());
 		expect(run).toHaveBeenCalledWith(
@@ -6938,7 +8996,7 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 			'hello',
 			undefined,
 			expect.any(AbortSignal),
-			'user',
+			'auto',
 			undefined,
 			// No `model` on the message: no turn settings are passed at all, so the
 			// agent's own model runs.
@@ -6981,11 +9039,12 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 				'hello',
 				undefined,
 				expect.any(AbortSignal),
-				'user',
+				'auto',
 				undefined,
 				undefined,
-				// `requirePluginTools`, which sits ahead of the turn settings.
+				// Tool requirements and the host-only writer lease precede turn settings.
 				false,
+				undefined,
 				{ model }
 			);
 			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalled());
@@ -7022,10 +9081,11 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 			'hello',
 			undefined,
 			expect.any(AbortSignal),
-			'user',
+			'auto',
 			undefined,
 			undefined,
 			false,
+			undefined,
 			{ model: 'sonnet', consultChain: { chainId: 'chain-a', depth: 2 } }
 		);
 	});
@@ -7148,7 +9208,7 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 			'report',
 			undefined,
 			expect.any(AbortSignal),
-			'user',
+			'auto',
 			undefined,
 			'acme/dostuff'
 		);
@@ -7286,6 +9346,10 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 		expect(run).not.toHaveBeenCalled();
 	});
 	describe('Local Models endpoints (maestro-cli models endpoints)', () => {
+		beforeEach(() => {
+			vi.mocked(readTokenProxyBlock).mockClear();
+		});
+
 		const lastResponse = () => {
 			const calls = (client.socket.send as any).mock.calls;
 			return JSON.parse(calls[calls.length - 1][0]);
@@ -7663,6 +9727,17 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 			expect(installModelServerEngine).toHaveBeenCalledWith('cpu');
 			expect(order).toEqual(['settings', 'build']);
 			expect(lastResponse()).toMatchObject({ success: true });
+		});
+
+		it('local_models_server_set passes start-on-launch through', async () => {
+			vi.mocked(updateModelServerConfigRequest).mockClear();
+			handler.handleMessage(client, {
+				type: 'local_models_server_set',
+				startOnLaunch: false,
+				requestId: 'ms-sol',
+			});
+			await vi.waitFor(() => expect(lastResponse().requestId).toBe('ms-sol'));
+			expect(updateModelServerConfigRequest).toHaveBeenCalledWith({ startOnLaunch: false });
 		});
 
 		it('local_models_server_set with only a build leaves the settings alone', async () => {
@@ -8197,12 +10272,133 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 			const hash = 'a'.repeat(64);
 			handler.handleMessage(client, { type: 'local_models_proxy_block', hash, requestId: 'pb-1' });
 			await vi.waitFor(() => expect(lastResponse().type).toBe('local_models_proxy_block_result'));
-			expect(readTokenProxyBlock).toHaveBeenCalledWith(hash);
+			expect(readTokenProxyBlock).toHaveBeenCalledWith(hash, undefined);
 			expect(lastResponse()).toMatchObject({
 				success: true,
 				requestId: 'pb-1',
 				block: { hash, original: 'long', compressed: 'short' },
 			});
+			expect(lastResponse().block).not.toHaveProperty('originalRange');
+		});
+
+		it('local_models_proxy_block preserves a clipped range and its completeness metadata', async () => {
+			const hash = 'a'.repeat(64);
+			const range = { startLine: 2, endLine: 4 };
+			const block = {
+				hash,
+				original: 'line two\r\nlast',
+				originalRange: {
+					hash,
+					source: 'original' as const,
+					requested: range,
+					returned: { startLine: 2, endLine: 3 },
+					complete: false,
+					hasMore: false,
+				},
+				compressed: 'full frozen replacement',
+				originalTokens: 100,
+				compressedTokens: 20,
+				compressors: ['logs'],
+				createdAt: 1,
+			};
+			vi.mocked(readTokenProxyBlock).mockResolvedValueOnce(block);
+			handler.handleMessage(client, {
+				type: 'local_models_proxy_block',
+				hash,
+				range,
+				requestId: 'pb-range',
+			});
+			await vi.waitFor(() => expect(lastResponse().requestId).toBe('pb-range'));
+			expect(readTokenProxyBlock).toHaveBeenCalledExactlyOnceWith(hash, range);
+			expect(lastResponse()).toEqual({
+				type: 'local_models_proxy_block_result',
+				timestamp: expect.any(Number),
+				success: true,
+				block,
+				requestId: 'pb-range',
+			});
+		});
+
+		it.each([
+			null,
+			[],
+			{},
+			'1:2',
+			{ startLine: '1', endLine: 2 },
+			{ startLine: 0, endLine: 2 },
+			{ startLine: 2, endLine: 1 },
+			{ startLine: 1, endLine: 1001 },
+			{ startLine: 1, endLine: Number.MAX_SAFE_INTEGER + 1 },
+			{ startLine: 1 },
+			{ startLine: 1, endLine: 2, path: '/another/archive' },
+		])('local_models_proxy_block refuses malformed ranges without reading: %j', async (range) => {
+			handler.handleMessage(client, {
+				type: 'local_models_proxy_block',
+				hash: 'a'.repeat(64),
+				range,
+				requestId: 'pb-invalid-range',
+			});
+			await vi.waitFor(() => expect(lastResponse().requestId).toBe('pb-invalid-range'));
+			expect(lastResponse()).toMatchObject({
+				type: 'local_models_proxy_block_result',
+				success: false,
+				error: expect.stringContaining('Original line range'),
+			});
+			expect(lastResponse()).not.toHaveProperty('block');
+			expect(readTokenProxyBlock).not.toHaveBeenCalled();
+		});
+
+		it('local_models_proxy_block distinguishes a missing original from an absent block with ranges', async () => {
+			const hash = 'a'.repeat(64);
+			const range = { startLine: 1, endLine: 2 };
+			const block = {
+				hash,
+				original: null,
+				originalRange: null,
+				compressed: 'short',
+				originalTokens: 100,
+				compressedTokens: 20,
+				compressors: ['logs'],
+				createdAt: 1,
+			};
+			vi.mocked(readTokenProxyBlock).mockResolvedValueOnce(block).mockResolvedValueOnce(null);
+			handler.handleMessage(client, {
+				type: 'local_models_proxy_block',
+				hash,
+				range,
+				requestId: 'pb-no-original',
+			});
+			await vi.waitFor(() => expect(lastResponse().requestId).toBe('pb-no-original'));
+			expect(lastResponse()).toMatchObject({ success: true, block });
+			handler.handleMessage(client, {
+				type: 'local_models_proxy_block',
+				hash,
+				range,
+				requestId: 'pb-no-block',
+			});
+			await vi.waitFor(() => expect(lastResponse().requestId).toBe('pb-no-block'));
+			expect(lastResponse()).toMatchObject({ success: true, block: null });
+			expect(readTokenProxyBlock).toHaveBeenNthCalledWith(1, hash, range);
+			expect(readTokenProxyBlock).toHaveBeenNthCalledWith(2, hash, range);
+		});
+
+		it('local_models_proxy_block reports archive failures as a failed correlated reply', async () => {
+			vi.mocked(readTokenProxyBlock).mockRejectedValueOnce(
+				new RangeError('Original line range exceeds the byte limit.')
+			);
+			handler.handleMessage(client, {
+				type: 'local_models_proxy_block',
+				hash: 'a'.repeat(64),
+				range: { startLine: 1, endLine: 2 },
+				requestId: 'pb-read-failed',
+			});
+			await vi.waitFor(() => expect(lastResponse().requestId).toBe('pb-read-failed'));
+			expect(lastResponse()).toMatchObject({
+				type: 'local_models_proxy_block_result',
+				success: false,
+				error: 'Original line range exceeds the byte limit.',
+			});
+			expect(lastResponse()).not.toHaveProperty('block');
 		});
 
 		it('local_models_proxy_block answers null for a block the cache does not hold, and an error for a value that is not a hash', async () => {
@@ -8590,6 +10786,47 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 			expect(lastResponse().success).toBe(false);
 		});
 
+		it('codex_visualization_open passes only the known fields and opens by default', async () => {
+			handler.handleMessage(client, {
+				type: 'codex_visualization_open',
+				requestId: 'cv-1',
+				path: '/abs/chart.html',
+				sessionId: 'agent-1',
+				outputPath: '/tmp/out.html',
+				evil: 'x',
+			});
+			await vi.waitFor(() => expect(lastResponse().type).toBe('codex_visualization_open_result'));
+			expect(vi.mocked(exportCodexVisualization).mock.lastCall?.[0]).toEqual({
+				sessionId: 'agent-1',
+				path: '/abs/chart.html',
+				title: undefined,
+				outputPath: '/tmp/out.html',
+				open: true,
+			});
+			expect(lastResponse()).toMatchObject({
+				ok: true,
+				path: '/tmp/page.html',
+				opened: true,
+				requestId: 'cv-1',
+			});
+		});
+
+		it('codex_visualization_open honors open: false and reports a thrown write', async () => {
+			vi.mocked(exportCodexVisualization).mockRejectedValueOnce(new Error('EACCES'));
+			handler.handleMessage(client, {
+				type: 'codex_visualization_open',
+				requestId: 'cv-2',
+				path: '/abs/chart.html',
+				open: false,
+			});
+			await vi.waitFor(() =>
+				expect(lastResponse()).toMatchObject({ requestId: 'cv-2', ok: false, message: 'EACCES' })
+			);
+			expect(vi.mocked(exportCodexVisualization).mock.lastCall?.[0]).toMatchObject({
+				open: false,
+			});
+		});
+
 		it('feedback_search passes the query through', async () => {
 			handler.handleMessage(client, { type: 'feedback_search', requestId: 'fs', query: 'tabs' });
 			await vi.waitFor(() => expect(lastResponse().type).toBe('feedback_search_result'));
@@ -8606,6 +10843,22 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 			await vi.waitFor(() => expect(lastResponse().type).toBe('feedback_submit_result'));
 			expect(vi.mocked(submitFeedbackConversation).mock.calls[0][1]).toEqual({ settingsStore: {} });
 			expect(lastResponse().issueUrl).toContain('/issues/1');
+		});
+
+		it('feedback_submit hands performanceTracePath to the shared service, which checks it', async () => {
+			// The bridge neither screens nor drops the path: the trace check lives in
+			// submitFeedbackConversation(), so this route and the IPC route share it.
+			const tracePath = '/Users/me/.ssh/id_rsa';
+			handler.handleMessage(client, {
+				type: 'feedback_submit',
+				requestId: 'sub-trace',
+				payload: { category: 'bug_report', performanceTracePath: tracePath },
+			});
+			await vi.waitFor(() => expect(lastResponse().requestId).toBe('sub-trace'));
+			expect(submitFeedbackConversation).toHaveBeenLastCalledWith(
+				expect.objectContaining({ performanceTracePath: tracePath }),
+				undefined
+			);
 		});
 
 		it('feedback_submit refuses more screenshots than the modal allows', async () => {
@@ -8681,5 +10934,444 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 				secretFindings,
 			});
 		});
+	});
+	describe('the core retrieve tool', () => {
+		const hash = 'c'.repeat(64);
+		const coreEntry = expect.objectContaining({
+			name: 'retrieve_compressed_original',
+			toolId: 'maestro:retrieve_compressed_original',
+		});
+		let runToken: string;
+
+		beforeEach(() => {
+			runToken = pluginToolRunIdentity.issue('agent-a');
+			vi.mocked(agentHasTokenProxyRetrieval).mockReset();
+			vi.mocked(agentHasTokenProxyRetrieval).mockImplementation(async (id) => id === 'agent-a');
+		});
+		afterEach(() => pluginToolRunIdentity.revoke(runToken));
+
+		async function list(message: Record<string, unknown>): Promise<Record<string, unknown>> {
+			handler.handleMessage(client, { type: 'plugins_list_tools', ...message });
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalled());
+			return lastResult();
+		}
+
+		async function call(message: Record<string, unknown>): Promise<Record<string, unknown>> {
+			handler.handleMessage(client, {
+				type: 'plugins_call_tool',
+				toolId: 'maestro:retrieve_compressed_original',
+				...message,
+			});
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalled());
+			return lastResult();
+		}
+
+		it('is listed first, with the instructions, for the agent the proof names', async () => {
+			const res = await list({ runToken });
+			expect(res.tools).toEqual([coreEntry, expect.objectContaining({ toolId: 'acme/dostuff' })]);
+			expect(String(res.instructions)).toContain('retrieve_compressed_original');
+			expect(agentHasTokenProxyRetrieval).toHaveBeenCalledWith('agent-a');
+		});
+
+		it('is the only tool listed when the plugins flag is off', async () => {
+			vi.mocked(isPluginsFeatureEnabled).mockReturnValue(false);
+			const res = await list({ runToken });
+			expect(res.tools).toEqual([coreEntry]);
+		});
+
+		it('is not listed for an agent without retrieval, nor without a valid proof', async () => {
+			vi.mocked(agentHasTokenProxyRetrieval).mockResolvedValue(false);
+			const off = await list({ runToken });
+			expect(off.tools).toEqual([expect.objectContaining({ toolId: 'acme/dostuff' })]);
+			expect(off).not.toHaveProperty('instructions');
+
+			vi.mocked(agentHasTokenProxyRetrieval).mockImplementation(async (id) => id === 'agent-a');
+			for (const proof of [{}, { runToken: 'f'.repeat(64) }, { runToken: 'nope' }]) {
+				vi.mocked(client.socket.send).mockClear();
+				const res = await list(proof);
+				expect(res.tools).toEqual([expect.objectContaining({ toolId: 'acme/dostuff' })]);
+			}
+		});
+
+		it('answers a verified ranged call with the header line and the exact text', async () => {
+			vi.mocked(isPluginsFeatureEnabled).mockReturnValue(false);
+			vi.mocked(readTokenProxyBlock).mockResolvedValueOnce({
+				hash,
+				original: 'two\nthree\n',
+				originalRange: {
+					hash,
+					source: 'original',
+					requested: { startLine: 2, endLine: 3 },
+					returned: { startLine: 2, endLine: 3 },
+					complete: true,
+					hasMore: false,
+				},
+				compressed: 'short',
+				originalTokens: 10,
+				compressedTokens: 2,
+				compressors: ['json'],
+				createdAt: 1,
+			});
+			const res = await call({ runToken, args: { hash, start_line: 2, end_line: 3 } });
+			expect(res).toMatchObject({
+				ok: true,
+				result: `[original sha256=${hash} lines 2-3; this is the end of the original]\ntwo\nthree\n`,
+			});
+			// The read made for a model's tool call names itself, so the recovery counters
+			// keep it apart from the CLI and inspection routes, which pass no caller.
+			expect(readTokenProxyBlock).toHaveBeenLastCalledWith(
+				hash,
+				{ startLine: 2, endLine: 3 },
+				{ caller: 'mcpRetrieveTool' }
+			);
+			expect(invokeTool).not.toHaveBeenCalled();
+		});
+
+		it('answers an unknown hash, a missing original and an invalid range with a tool error', async () => {
+			vi.mocked(readTokenProxyBlock).mockResolvedValueOnce(null);
+			expect(await call({ runToken, args: { hash } })).toMatchObject({
+				ok: false,
+				toolError: expect.stringContaining('No compressed block'),
+			});
+
+			vi.mocked(client.socket.send).mockClear();
+			vi.mocked(readTokenProxyBlock).mockResolvedValueOnce({
+				hash,
+				original: null,
+				originalRange: null,
+				compressed: 'short',
+				originalTokens: 10,
+				compressedTokens: 2,
+				compressors: [],
+				createdAt: 1,
+			});
+			expect(await call({ runToken, args: { hash } })).toMatchObject({
+				ok: false,
+				toolError: expect.stringContaining('no longer stored'),
+			});
+
+			vi.mocked(client.socket.send).mockClear();
+			expect(await call({ runToken, args: { hash, start_line: 3, end_line: 1 } })).toMatchObject({
+				ok: false,
+				toolError: expect.stringContaining('start_line'),
+			});
+		});
+
+		it('refuses a call with no valid proof or from an agent without retrieval', async () => {
+			vi.mocked(readTokenProxyBlock).mockClear();
+			expect(await call({ args: { hash } })).toMatchObject({
+				ok: false,
+				error: 'Unknown tool: maestro:retrieve_compressed_original',
+			});
+			vi.mocked(client.socket.send).mockClear();
+			expect(await call({ runToken: 'f'.repeat(64), args: { hash } })).toMatchObject({
+				ok: false,
+				error: 'PLUGIN_DENIED',
+			});
+			vi.mocked(client.socket.send).mockClear();
+			vi.mocked(agentHasTokenProxyRetrieval).mockResolvedValue(false);
+			expect(await call({ runToken, args: { hash } })).toMatchObject({
+				ok: false,
+				error: 'PLUGIN_DENIED',
+			});
+			expect(readTokenProxyBlock).not.toHaveBeenCalled();
+		});
+
+		it('leaves plugin tools listed and called as before', async () => {
+			invokeTool.mockResolvedValue({ done: true });
+			const res = await call({ toolId: 'acme/dostuff', args: { value: 1 } });
+			expect(res).toMatchObject({ ok: true, result: { done: true } });
+			expect(agentHasTokenProxyRetrieval).not.toHaveBeenCalled();
+		});
+	});
+});
+
+// Grok through the real web routes. The handler holds no process manager (no local
+// fallback); identity comes from the stored agent, the tab and the socket admission, never the message.
+describe('Grok through the web message routes', () => {
+	let handler: WebSocketMessageHandler;
+	let client: WebClient;
+	let callbacks: MessageHandlerCallbacks;
+	const alice = { id: 'u-alice', username: 'alice', displayName: 'Alice' };
+	const replies = (socketClient: WebClient = client) =>
+		vi
+			.mocked(socketClient.socket.send)
+			.mock.calls.map((call) => JSON.parse(call[0] as string) as Record<string, unknown>);
+	const grokDetail = (extra: Record<string, unknown> = {}) => ({
+		id: 'grok-agent',
+		toolType: 'grok',
+		state: 'idle',
+		inputMode: 'ai',
+		agentSessionId: 'grok-native-tab-a',
+		activeTabId: 'tab-a',
+		...extra,
+	});
+
+	beforeEach(() => {
+		handler = new WebSocketMessageHandler();
+		client = createMockClient('grok-socket');
+		callbacks = createMockCallbacks();
+		callbacks.getSessionDetail = vi.fn().mockReturnValue(grokDetail());
+		callbacks.getSessions = vi
+			.fn()
+			.mockReturnValue([
+				{ id: 'grok-agent', name: 'Grok', toolType: 'grok', state: 'idle', inputMode: 'ai' },
+			]);
+		handler.setCallbacks(callbacks);
+	});
+
+	it('creates a Grok agent under the stable id with model, effort, profile env, SSH and background intact', async () => {
+		const sessionSshRemoteConfig = {
+			enabled: true,
+			remoteId: 'remote-1',
+			workingDirOverride: '/srv/app',
+		};
+		handler.handleMessage(client, {
+			type: 'create_session',
+			name: 'Grok',
+			toolType: 'grok',
+			cwd: '/home/user/project',
+			customModel: 'grok-code-fast-1',
+			customEffort: 'high',
+			customEnvVars: { GROK_HOME: '/home/user/.grok-work' },
+			sessionSshRemoteConfig,
+			background: true,
+			requestId: 'req-create',
+		});
+		await vi.waitFor(() => expect(replies()).toHaveLength(1));
+		expect(callbacks.createSession).toHaveBeenCalledTimes(1);
+		expect(callbacks.createSession).toHaveBeenCalledWith(
+			'Grok',
+			'grok',
+			'/home/user/project',
+			undefined,
+			{
+				customModel: 'grok-code-fast-1',
+				customEffort: 'high',
+				customEnvVars: { GROK_HOME: '/home/user/.grok-work' },
+				sessionSshRemoteConfig,
+			},
+			true
+		);
+		expect(replies()[0]).toMatchObject({
+			type: 'create_session_result',
+			success: true,
+			sessionId: 'new-session-1',
+			requestId: 'req-create',
+		});
+	});
+
+	it.each(['grok-cli', 'Grok', 'xai', 'grok-build'])(
+		'refuses the alias spelling %s before the desktop is asked, never substituting a provider',
+		(toolType) => {
+			handler.handleMessage(client, {
+				type: 'create_session',
+				name: 'Grok',
+				toolType,
+				cwd: '/home/user/project',
+			});
+			expect(callbacks.createSession).not.toHaveBeenCalled();
+			const [reply] = replies();
+			expect(reply.type).toBe('error');
+			expect(reply.message).toContain('Invalid toolType');
+			expect(reply.message).toContain('grok');
+		}
+	);
+
+	it('has no local fallback: with no desktop session creator the request is refused, not run here', () => {
+		callbacks.createSession = undefined as never;
+		handler.setCallbacks(callbacks);
+		handler.handleMessage(client, {
+			type: 'create_session',
+			name: 'Grok',
+			toolType: 'grok',
+			cwd: '/home/user/project',
+		});
+		expect(replies()).toEqual([
+			expect.objectContaining({ type: 'error', message: 'Session creation not configured' }),
+		]);
+	});
+
+	it('forwards a Grok config patch verbatim, agent-level and tab-level, with no provider field injected', async () => {
+		const agentPatch = { customModel: 'grok-4', customEffort: null, nudgeMessage: 'be brief' };
+		handler.handleMessage(client, {
+			type: 'update_session_config',
+			sessionId: 'grok-agent',
+			configPatch: agentPatch,
+			requestId: 'req-config',
+		});
+		const tabPatch = { tabId: 'tab-a', customModel: 'grok-code-fast-1', customEffort: 'low' };
+		handler.handleMessage(client, {
+			type: 'update_session_config',
+			sessionId: 'grok-agent',
+			configPatch: tabPatch,
+		});
+		await vi.waitFor(() => expect(replies()).toHaveLength(2));
+		expect(vi.mocked(callbacks.updateSessionConfig!).mock.calls).toEqual([
+			['grok-agent', agentPatch],
+			['grok-agent', tabPatch],
+		]);
+		expect(replies()[0]).toMatchObject({
+			type: 'update_session_config_result',
+			success: true,
+			sessionId: 'grok-agent',
+			requestId: 'req-config',
+		});
+	});
+
+	it('sends to a Grok tab with its images, ignoring identity fields in the message', async () => {
+		const images = ['data:image/png;base64,Z3Jvaw=='];
+		handler.handleMessage({ ...client, user: alice }, {
+			type: 'send_command',
+			sessionId: 'grok-agent',
+			tabId: 'tab-a',
+			command: 'continue the refactor',
+			inputMode: 'ai',
+			images,
+			// None of these is read: identity comes from the socket and the stored agent.
+			toolType: 'claude-code',
+			agentSessionId: 'forged-native-id',
+			customModel: 'forged-model',
+			user: { id: 'u-mallory', username: 'mallory', displayName: 'Mallory' },
+			requestId: 'req-send',
+		} as WebClientMessage);
+		await vi.waitFor(() => expect(replies()).toHaveLength(1));
+
+		const call = vi.mocked(callbacks.executeCommand).mock.calls[0];
+		expect(call).toEqual([
+			'grok-agent',
+			'continue the refactor',
+			'ai',
+			'tab-a',
+			false,
+			images,
+			false,
+			// consultChain: a web send is the user's own message.
+			undefined,
+			undefined,
+		]);
+		expect(JSON.stringify(call)).not.toContain('forged');
+		expect(JSON.stringify(call)).not.toContain('claude-code');
+		// Resume is by tab id alone: the native id from end stays with the desktop.
+		expect(JSON.stringify(call)).not.toContain('grok-native-tab-a');
+		expect(replies()[0]).toEqual(
+			expect.objectContaining({
+				type: 'command_result',
+				success: true,
+				sessionId: 'grok-agent',
+				tabId: 'tab-a',
+				requestId: 'req-send',
+			})
+		);
+	});
+
+	it('reports a busy Grok tab refusal when a reconnecting socket repeats a send', async () => {
+		const message: WebClientMessage = {
+			type: 'send_command',
+			sessionId: 'grok-agent',
+			tabId: 'tab-a',
+			command: 'go',
+			inputMode: 'ai',
+			requestId: 'req-once',
+		};
+		handler.handleMessage(client, message);
+		await vi.waitFor(() => expect(replies()).toHaveLength(1));
+		// Main forwards to the renderer, which knows which tab owns the running turn.
+		vi.mocked(callbacks.getSessionDetail!).mockReturnValue(grokDetail({ state: 'busy' }));
+		vi.mocked(callbacks.executeCommand!).mockResolvedValueOnce(false);
+		const reconnected = createMockClient('grok-socket-reconnected');
+		handler.handleMessage(reconnected, message);
+
+		await vi.waitFor(() => expect(replies(reconnected)).toHaveLength(1));
+		expect(callbacks.executeCommand).toHaveBeenCalledTimes(2);
+		expect(replies(reconnected)).toEqual([
+			expect.objectContaining({
+				type: 'command_result',
+				success: false,
+				code: 'DISPATCH_REFUSED',
+				error: expect.stringContaining('mid-turn'),
+				sessionId: 'grok-agent',
+			}),
+		]);
+	});
+
+	it('queues to a Grok tab with its images, and reports a refused enqueue', async () => {
+		const images = ['data:image/png;base64,cXVldWU='];
+		handler.handleMessage({ ...client, user: alice }, {
+			type: 'enqueue_command',
+			sessionId: 'grok-agent',
+			tabId: 'tab-b',
+			command: 'after this one',
+			inputMode: 'ai',
+			images,
+			background: true,
+			toolType: 'codex',
+		} as WebClientMessage);
+		await vi.waitFor(() => expect(replies()).toHaveLength(1));
+		const call = vi.mocked(callbacks.enqueueCommand!).mock.calls[0];
+		expect(call).toEqual([
+			'grok-agent',
+			'after this one',
+			'ai',
+			'tab-b',
+			images,
+			true,
+			false,
+			// consultChain: a web send is the user's own message.
+			undefined,
+			undefined,
+		]);
+		expect(JSON.stringify(call)).not.toContain('codex');
+
+		vi.mocked(callbacks.enqueueCommand!).mockResolvedValueOnce({
+			success: false,
+			error: 'refused',
+		} as never);
+		handler.handleMessage(client, {
+			type: 'enqueue_command',
+			sessionId: 'grok-agent',
+			tabId: 'tab-b',
+			command: 'refused one',
+			inputMode: 'ai',
+		});
+		await vi.waitFor(() => expect(replies()).toHaveLength(2));
+		expect(replies()[1]).toMatchObject({
+			type: 'enqueue_command_result',
+			success: false,
+			error: 'refused',
+		});
+	});
+
+	it('returns version and unchanged: true on desktop get_sessions when ifNoneMatchVersion matches', () => {
+		const getSessions = vi.fn(() => [
+			{ id: 's1', name: 'Agent 1', toolType: 'claude-code', state: 'idle', cwd: '/tmp' },
+		]);
+		handler.setCallbacks({
+			...callbacks,
+			getSessions: getSessions as any,
+			getLiveSessionInfo: vi.fn(() => undefined),
+			isSessionLive: vi.fn(() => false),
+		});
+
+		handler.handleMessage(client, { type: 'get_sessions', requestId: 'gs-1' });
+		const first = replies().at(-1)!;
+		expect(first.type).toBe('sessions_list');
+		expect(first.requestId).toBe('gs-1');
+		expect(typeof first.version).toBe('string');
+		expect(Array.isArray(first.sessions)).toBe(true);
+
+		handler.handleMessage(client, {
+			type: 'get_sessions',
+			requestId: 'gs-2',
+			ifNoneMatchVersion: first.version,
+		});
+		const second = replies().at(-1)!;
+		expect(second).toMatchObject({
+			type: 'sessions_list',
+			unchanged: true,
+			version: first.version,
+			requestId: 'gs-2',
+		});
+		expect(second.sessions).toBeUndefined();
 	});
 });

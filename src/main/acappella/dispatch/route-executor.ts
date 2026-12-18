@@ -38,6 +38,12 @@ import { getSessionsStore } from '../../stores/getters';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import { logger } from '../../utils/logger';
 import { requestFromRenderer } from '../../web-server/callbacks/remoteRequest';
+import { requestRemoteCommandReceipt } from '../../web-server/callbacks/remoteCommandReceipt';
+import type { RemoteCommandReceipt } from '../../../shared/remoteCommandReceipt';
+import {
+	SYNOPSIS_WRITER_KILL_GRACE_MS,
+	SYNOPSIS_WRITER_WAIT_MS,
+} from '../../process-manager/utils/synopsisWriterGate';
 import { buildRoutingRoster } from '../router/routing-context';
 import { resolveRecall } from '../router/tab-recall';
 import { VoiceDispatchBusyError, VoiceDispatchError } from '../voice-session-service';
@@ -49,8 +55,16 @@ const LOG_CONTEXT = 'ACappella';
 /** Tab creation is a renderer round trip; 5s matches `tabCallbacks.ts`. */
 const NEW_TAB_TIMEOUT_MS = 5000;
 
-/** Delivery receipt window, matching `REMOTE_COMMAND_RECEIPT_TIMEOUT_MS`. */
-const COMMAND_RECEIPT_TIMEOUT_MS = 3000;
+/**
+ * How long a claimed prompt may take to start its turn before the session
+ * follows the tab anyway.
+ *
+ * A voice session holds the turn open for the reply, so unlike the CLI it has
+ * no reason to stop at a handover: it waits for the real outcome. The longest
+ * honest wait is a spawn held behind a synopsis writer, which `process:spawn`
+ * waits out and then kills; the margin covers the prompt build in front of it.
+ */
+const COMMAND_OUTCOME_TIMEOUT_MS = SYNOPSIS_WRITER_WAIT_MS + SYNOPSIS_WRITER_KILL_GRACE_MS + 25_000;
 
 // ---------------------------------------------------------------------------
 // Roster
@@ -92,10 +106,7 @@ export interface NewTabWithPromptResult {
 }
 
 /** The renderer's delivery receipt for `remote:executeCommand`. */
-export interface CommandReceipt {
-	accepted: boolean;
-	reason?: string;
-}
+export type CommandReceipt = RemoteCommandReceipt;
 
 /**
  * What the renderer did to land on a tab.
@@ -237,19 +248,18 @@ export function createRendererVoiceBridge(
 		},
 
 		async executeCommand(agentSessionId, tabId, prompt, force) {
-			return requestFromRenderer<CommandReceipt>(
+			return requestRemoteCommandReceipt(
 				requireWindow('send a prompt', agentSessionId),
-				'remote:executeCommand',
+				// Only the HUD's explicit opt-in bypasses the busy guard.
 				{
-					fallback: { accepted: false, reason: 'renderer-timeout' },
-					timeoutMs: COMMAND_RECEIPT_TIMEOUT_MS,
-					parse: parseCommandReceipt,
-					// Positional: (sessionId, command, inputMode, tabId, force, images,
-					// background, consultChain) before the receipt channel. The absent
-					// consult chain must keep its slot or the receipt becomes the chain.
-					// Only the HUD's explicit opt-in bypasses the busy guard.
-					args: [agentSessionId, prompt, 'ai', tabId, force === true, undefined, false, undefined],
-				}
+					sessionId: agentSessionId,
+					command: prompt,
+					inputMode: 'ai',
+					tabId,
+					force: force === true,
+					background: false,
+				},
+				{ outcomeTimeoutMs: COMMAND_OUTCOME_TIMEOUT_MS }
 			);
 		},
 	};
@@ -281,17 +291,6 @@ function parseFocusTabResult(raw: unknown): FocusTabResult {
 	};
 }
 
-function parseCommandReceipt(raw: unknown): CommandReceipt {
-	if (typeof raw === 'object' && raw !== null && 'accepted' in raw) {
-		const receipt = raw as { accepted?: unknown; reason?: unknown };
-		return {
-			accepted: receipt.accepted === true,
-			reason: typeof receipt.reason === 'string' ? receipt.reason : undefined,
-		};
-	}
-	return { accepted: false, reason: 'malformed-receipt' };
-}
-
 // ---------------------------------------------------------------------------
 // Execution
 // ---------------------------------------------------------------------------
@@ -302,6 +301,12 @@ export interface VoiceRouteExecutorOptions {
 	getSessions?: () => StoredSession[];
 	/** The agent the desktop is on, used when the Brain targets the conductor. */
 	getActiveSessionId?: () => string | null;
+	/**
+	 * The agent the user named for requests no agent is clearly meant for.
+	 * Preferred over the agent on screen. Absent, or returning null, keeps the
+	 * on-screen fallback.
+	 */
+	getDefaultAgentSessionId?: () => string | null;
 	/** How long an identical decision replays instead of executing again. */
 	replayWindowMs?: number;
 	/**
@@ -317,6 +322,7 @@ interface ResolvedExecutorDeps {
 	bridge: VoiceRendererBridge;
 	getSessions: () => StoredSession[];
 	getActiveSessionId: () => string | null;
+	getDefaultAgentSessionId: () => string | null;
 	recentDispatches?: DispatchReplayCache;
 	getQuickChat?: () => QuickChatVoiceHost | null;
 	getProcessManager?: () => ProcessLivenessProbe | null;
@@ -379,11 +385,44 @@ export function createVoiceRouteExecutor(options: VoiceRouteExecutorOptions): Vo
 		bridge: options.bridge,
 		getSessions: options.getSessions ?? readStoredSessions,
 		getActiveSessionId: options.getActiveSessionId ?? readActiveSessionId,
+		getDefaultAgentSessionId: options.getDefaultAgentSessionId ?? (() => null),
 		recentDispatches: createDispatchReplayCache(options.replayWindowMs),
 		getQuickChat: options.getQuickChat,
 		getProcessManager: options.getProcessManager,
 	};
 	return (decision, context) => executeRouteDecision(decision, context, deps);
+}
+
+/**
+ * Land on an agent and tab without sending anything: the Operator's `go-to`.
+ *
+ * The same executor as a dispatch, run with an empty prompt, because an empty
+ * prompt already means "focus, wake, reopen, or create the tab and stop there".
+ * A second navigation path would have to re-learn snoozed and closed tabs and
+ * the multi-window owner. Two differences, both on purpose:
+ *
+ *   - **No replay guard.** It exists so a retried dispatch cannot send a prompt
+ *     twice. A navigation sends none, and "go to backend" said again after the
+ *     user clicked away must move the screen again, not replay the last move.
+ *   - **Conductor scope.** A navigation is never delivered into a Quick Chat or
+ *     group chat conversation, whatever binding the session holds.
+ */
+export function createVoiceNavigator(
+	options: VoiceRouteExecutorOptions
+): (decision: RouteDecision, roster: RosterAgent[]) => Promise<VoiceDispatchResult> {
+	const deps: ResolvedExecutorDeps = {
+		bridge: options.bridge,
+		getSessions: options.getSessions ?? readStoredSessions,
+		getActiveSessionId: options.getActiveSessionId ?? readActiveSessionId,
+		getDefaultAgentSessionId: options.getDefaultAgentSessionId ?? (() => null),
+		getProcessManager: options.getProcessManager,
+	};
+	return (decision, roster) =>
+		executeRouteDecision(
+			{ ...decision, prompt: '' },
+			{ roster, scope: { kind: 'conductor' } },
+			deps
+		);
 }
 
 /**
@@ -436,7 +475,10 @@ export async function executeRouteDecision(
 	// the user can close a tab while a decision is in flight.
 	const sessions = deps.getSessions();
 	const roster = buildAgentRoster(sessions);
-	const agent = resolveAgent(decision, context, roster, deps.getActiveSessionId());
+	const agent = resolveAgent(decision, context, roster, {
+		defaultSessionId: deps.getDefaultAgentSessionId(),
+		activeSessionId: deps.getActiveSessionId(),
+	});
 	const prompt = decision.prompt.trim();
 
 	// Idempotency is checked AFTER the roster read so a retry that is no longer
@@ -462,22 +504,71 @@ export async function executeRouteDecision(
 	return result;
 }
 
-/** Force Send skips other tabs, never the target tab's live process. */
+/**
+ * Whether a send to this tab would be refused as busy right now. Force Send
+ * skips other tabs, never the target tab's live process.
+ *
+ * False without a main-side probe: the renderer's receipt is authoritative then.
+ */
+function isDispatchTargetBusy(
+	session: StoredSession | undefined,
+	tabId: string,
+	processManager: ProcessLivenessProbe | null | undefined,
+	force?: boolean
+): boolean {
+	if (!session || !processManager) return false;
+	return (
+		isAiTabProcessActive(processManager, session.id, tabId, session.activeTabId === tabId) ||
+		(!force && isAgentBusy(session, processManager))
+	);
+}
+
 function assertDispatchTargetFree(
 	session: StoredSession | undefined,
 	tabId: string,
 	deps: ResolvedExecutorDeps,
 	force?: boolean
 ): void {
-	const processManager = deps.getProcessManager?.();
-	// Without a main-side probe the renderer's receipt remains authoritative.
-	if (!session || !processManager) return;
-	if (
-		isAiTabProcessActive(processManager, session.id, tabId, session.activeTabId === tabId) ||
-		(!force && isAgentBusy(session, processManager))
-	) {
+	if (session && isDispatchTargetBusy(session, tabId, deps.getProcessManager?.(), force)) {
 		throw new VoiceDispatchBusyError(session.id, tabId);
 	}
+}
+
+/**
+ * The executor's own busy rule, as a question that changes nothing.
+ *
+ * For a pending send's retry: asking first lets the session leave its state
+ * (and the microphone) alone while the destination is still working, rather
+ * than walking a whole turn every retry only to be refused at the end of it.
+ * The executor still checks again when the send really goes, so a probe that is
+ * wrong in either direction costs one retry, never a lost or doubled prompt.
+ */
+/**
+ * Whether an agent is working right now: any of its tabs mid-turn, a CLI
+ * turn, or headless work. The Operator's "what is running" reads it, from the
+ * same process table a send is held by.
+ */
+export function createAgentWorkingProbe(
+	options: Pick<VoiceRouteExecutorOptions, 'getSessions' | 'getProcessManager'>
+): (sessionId: string) => boolean {
+	const getSessions = options.getSessions ?? readStoredSessions;
+	return (sessionId) => {
+		const session = getSessions().find((entry) => entry.id === sessionId);
+		return session ? isAgentBusy(session, options.getProcessManager?.()) : false;
+	};
+}
+
+export function createDispatchTargetBusyProbe(
+	options: Pick<VoiceRouteExecutorOptions, 'getSessions' | 'getProcessManager'>
+): (target: { agentSessionId: string; tabId: string; force?: boolean }) => boolean {
+	const getSessions = options.getSessions ?? readStoredSessions;
+	return ({ agentSessionId, tabId, force }) =>
+		isDispatchTargetBusy(
+			getSessions().find((session) => session.id === agentSessionId),
+			tabId,
+			options.getProcessManager?.(),
+			force
+		);
 }
 
 async function performDispatch(
@@ -609,15 +700,20 @@ function dispatchKey(decision: RouteDecision, agentSessionId: string): string {
 
 /**
  * A conductor-targeted decision still has to land somewhere. Preference order:
- * the session's bound agent, then the agent the desktop is showing, then the
- * only agent there is. With several agents and no signal, guessing would put a
- * spoken instruction in the wrong repository, so it fails instead.
+ * the session's bound agent, then the default agent the user named in Voice
+ * Controls, then the agent the desktop is showing, then the only agent there
+ * is. With several agents and no signal, guessing would put a spoken
+ * instruction in the wrong repository, so it fails instead.
+ *
+ * The default outranks the screen on purpose: the agent someone happens to be
+ * looking at when they speak to Maestro as a whole is an accident of where
+ * they last clicked, and the default is a choice they made for exactly this.
  */
 function resolveAgent(
 	decision: RouteDecision,
 	context: { roster: RosterAgent[]; scope: VoiceScope },
 	roster: RosterAgent[],
-	activeSessionId: string | null
+	fallbacks: { defaultSessionId: string | null; activeSessionId: string | null }
 ): RosterAgent {
 	const byId = (sessionId: string | null): RosterAgent | undefined =>
 		sessionId ? roster.find((agent) => agent.sessionId === sessionId) : undefined;
@@ -632,7 +728,11 @@ function resolveAgent(
 	}
 
 	const scoped = byId(voiceScopeAgentId(context.scope));
-	const fallback = scoped ?? byId(activeSessionId) ?? (roster.length === 1 ? roster[0] : undefined);
+	const fallback =
+		scoped ??
+		byId(fallbacks.defaultSessionId) ??
+		byId(fallbacks.activeSessionId) ??
+		(roster.length === 1 ? roster[0] : undefined);
 	if (!fallback) {
 		throw new VoiceDispatchError(
 			roster.length === 0

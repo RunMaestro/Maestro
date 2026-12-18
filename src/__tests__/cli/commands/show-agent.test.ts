@@ -11,6 +11,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { installCliProcessSpies, type CliProcessSpies } from '../helpers/cliCommandHarness';
 import type { SessionInfo, Group, HistoryEntry } from '../../../shared/types';
 
 // Mock the storage service
@@ -18,15 +19,20 @@ vi.mock('../../../cli/services/storage', () => ({
 	getSessionById: vi.fn(),
 	readHistory: vi.fn(),
 	readGroups: vi.fn(),
+	readPrimaryAgentId: vi.fn(() => null),
 	// The agent list a peer roster is resolved against.
 	readSessions: vi.fn(() => []),
 	// The harness tier defaults a tier is resolved against, below the agent's own.
-	readHarnessTierDefaults: vi.fn(() => ({})),
 	// The two layers under an agent's own environment variables: Settings >
 	// Environment, and the provider-level set.
 	readSettingValue: vi.fn(() => undefined),
 	readAgentConfigValue: vi.fn(() => undefined),
-	// The saved sources a Run on target is labeled from.
+	readAgentConfig: vi.fn(() => ({})),
+	readSettings: vi.fn(() => ({})),
+	// The saved sources a model source is labeled from.
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readHarnessTierDefaults: vi.fn(() => ({})),
 	readLocalModelEndpoints: vi.fn(() => [
 		{
 			id: 'ep-ollama',
@@ -36,6 +42,26 @@ vi.mock('../../../cli/services/storage', () => ({
 			enabled: true,
 		},
 	]),
+}));
+
+// Where each setting of a hosted agent lives: asked of the desktop, so stubbed here.
+vi.mock('../../../cli/services/federation-fields', () => ({
+	readAgentFederation: vi.fn(async (peerId: string, agentId: string) => ({
+		host: `${peerId}:${agentId}`,
+		stateKnown: true,
+		fields: {
+			model: { scope: 'shared', label: 'From host', why: 'w', pending: true, conflict: false },
+		},
+	})),
+}));
+
+// The Codex model cache read (`$CODEX_HOME/models_cache.json`).
+vi.mock('../../../main/agents/codex-model-access', () => ({
+	readCodexAccountAccess: vi.fn(() => ({
+		models: null,
+		daybreakDefault: false,
+		defaultModel: null,
+	})),
 }));
 
 // Mock the formatter
@@ -48,18 +74,22 @@ import { showAgent } from '../../../cli/commands/show-agent';
 import {
 	getSessionById,
 	readAgentConfigValue,
-	readHarnessTierDefaults,
 	readHistory,
 	readGroups,
 	readSessions,
 	readSettingValue,
 } from '../../../cli/services/storage';
+import { readHarnessTierDefaults } from '../../../cli/services/local-model-settings';
 import { formatAgentDetail, formatError } from '../../../cli/output/formatter';
+import { readAgentFederation } from '../../../cli/services/federation-fields';
+import { readCodexAccountAccess } from '../../../main/agents/codex-model-access';
+import { parseCodexModelAccess } from '../../../shared/codexCyberAccess';
 
 describe('show-agent command', () => {
-	let consoleSpy: ReturnType<typeof vi.spyOn>;
-	let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
-	let processExitSpy: ReturnType<typeof vi.spyOn>;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let consoleErrorSpy: CliProcessSpies['consoleErrorSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	const mockSession = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
 		id: 'agent-123',
@@ -93,22 +123,46 @@ describe('show-agent command', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi
-			.spyOn(process, 'exit')
-			.mockImplementation((code?: string | number | null | undefined) => {
-				throw new Error(`process.exit(${code})`);
-			});
+		spies = installCliProcessSpies();
+		({ consoleSpy, consoleErrorSpy, processExitSpy: processExitSpy } = spies);
 	});
 
 	afterEach(() => {
-		consoleSpy.mockRestore();
-		consoleErrorSpy.mockRestore();
-		processExitSpy.mockRestore();
+		spies.restore();
 	});
 
 	describe('basic display', () => {
+		it("adds a lifted agent's federation block, read for its host agent", async () => {
+			vi.mocked(getSessionById).mockReturnValue(
+				mockSession({ liftedTo: { peer: 'box', agentId: 'host-1', at: 1 } } as Partial<SessionInfo>)
+			);
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			await showAgent('agent-123', { json: true });
+
+			expect(readAgentFederation).toHaveBeenCalledWith('box', 'host-1');
+			const printed = JSON.parse(String(consoleSpy.mock.calls.at(-1)?.[0]));
+			expect(printed.federation).toMatchObject({
+				host: 'box:host-1',
+				fields: { model: { scope: 'shared', pending: true } },
+			});
+		});
+
+		it('adds no federation block for an agent that was never lifted', () => {
+			vi.mocked(readAgentFederation).mockClear();
+			vi.mocked(getSessionById).mockReturnValue(mockSession());
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			showAgent('agent-123', { json: true });
+
+			expect(readAgentFederation).not.toHaveBeenCalled();
+			expect(JSON.parse(String(consoleSpy.mock.calls.at(-1)?.[0]))).not.toHaveProperty(
+				'federation'
+			);
+		});
+
 		it('should display agent details in human-readable format', () => {
 			vi.mocked(getSessionById).mockReturnValue(mockSession());
 			vi.mocked(readGroups).mockReturnValue([]);
@@ -130,11 +184,29 @@ describe('show-agent command', () => {
 			showAgent('agent-123', {});
 
 			expect(formatAgentDetail).toHaveBeenCalledWith(
-				expect.objectContaining({
-					groupId: 'group-1',
-					groupName: 'Frontend',
-				})
+				expect.objectContaining({ groupId: 'group-1', groupName: 'Frontend' })
 			);
+		});
+
+		it('should report groupHidden, inherited from a hidden parent group', () => {
+			const groups: Group[] = [
+				{ id: 'parent', name: 'Retired', emoji: '', collapsed: false, hidden: true },
+				{ id: 'child', name: 'Old', emoji: '', collapsed: false, parentGroupId: 'parent' },
+				{ id: 'live', name: 'Live', emoji: '', collapsed: false },
+			];
+			vi.mocked(readGroups).mockReturnValue(groups);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			vi.mocked(getSessionById).mockReturnValue(mockSession({ groupId: 'child' }));
+			showAgent('agent-123', { json: true });
+			expect(spies.getJsonOutput()).toMatchObject({ groupName: 'Old', groupHidden: true });
+
+			vi.mocked(getSessionById).mockReturnValue(mockSession({ groupId: 'live' }));
+			showAgent('agent-123', { json: true });
+			expect(JSON.parse(consoleSpy.mock.calls[1][0])).toMatchObject({
+				groupName: 'Live',
+				groupHidden: false,
+			});
 		});
 
 		it('should handle agent without group', () => {
@@ -145,10 +217,7 @@ describe('show-agent command', () => {
 			showAgent('agent-123', {});
 
 			expect(formatAgentDetail).toHaveBeenCalledWith(
-				expect.objectContaining({
-					groupId: undefined,
-					groupName: undefined,
-				})
+				expect.objectContaining({ groupId: undefined, groupName: undefined })
 			);
 		});
 	});
@@ -182,8 +251,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.totalInputTokens).toBe(250);
 			expect(parsed.stats.totalOutputTokens).toBe(500);
@@ -205,8 +273,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.successCount).toBe(2);
 			expect(parsed.stats.failureCount).toBe(1);
@@ -225,8 +292,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.totalElapsedMs).toBe(6000);
 		});
@@ -251,8 +317,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.totalInputTokens).toBe(100);
 			expect(parsed.stats.totalOutputTokens).toBe(200);
@@ -270,8 +335,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.totalElapsedMs).toBe(1000);
 		});
@@ -288,8 +352,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.successCount).toBe(1);
 			expect(parsed.stats.failureCount).toBe(0);
@@ -308,8 +371,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.recentHistory).toHaveLength(10);
 			// Should be sorted by timestamp descending (most recent first)
@@ -328,8 +390,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.recentHistory[0].cost).toBe(0.05);
 		});
@@ -343,10 +404,41 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.recentHistory[0].cost).toBeUndefined();
+		});
+
+		it('names the machine of an entry that carries a hostname, and only then', () => {
+			const history: HistoryEntry[] = [
+				mockHistoryEntry({ id: 'remote', timestamp: 2000, hostname: 'laptop.local' }),
+				mockHistoryEntry({ id: 'local', timestamp: 1000 }),
+			];
+
+			vi.mocked(getSessionById).mockReturnValue(mockSession());
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue(history);
+
+			showAgent('agent-123', { json: true });
+
+			const parsed = spies.getJsonOutput();
+			expect(parsed.recentHistory[0]).toMatchObject({ id: 'remote', hostname: 'laptop.local' });
+			expect(parsed.recentHistory[1]).not.toHaveProperty('hostname');
+		});
+
+		it('does not reorder the history it was given', () => {
+			const history: HistoryEntry[] = [
+				mockHistoryEntry({ id: 'old', timestamp: 1000 }),
+				mockHistoryEntry({ id: 'new', timestamp: 2000 }),
+			];
+
+			vi.mocked(getSessionById).mockReturnValue(mockSession());
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue(history);
+
+			showAgent('agent-123', { json: true });
+
+			expect(history.map((entry) => entry.id)).toEqual(['old', 'new']);
 		});
 	});
 
@@ -361,8 +453,7 @@ describe('show-agent command', () => {
 			expect(formatAgentDetail).not.toHaveBeenCalled();
 			expect(consoleSpy).toHaveBeenCalledTimes(1);
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.id).toBe('agent-123');
 			expect(parsed.name).toBe('Test Agent');
@@ -389,8 +480,7 @@ describe('show-agent command', () => {
 
 			showAgent('full-agent', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.id).toBe('full-agent');
 			expect(parsed.name).toBe('Full Agent');
@@ -428,6 +518,9 @@ describe('show-agent command', () => {
 				rows: [],
 				groupGrant: { on: false, read: false, write: false, access: 'Off' },
 				worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
+				subLeadGrant: { on: false, read: false, write: false, access: 'Off' },
+				leadGrant: { on: false, read: false, write: false, access: 'Off' },
+				allGrant: { on: false, read: false, write: false, access: 'Off' },
 				roster: [],
 			});
 			expect(readSessions).not.toHaveBeenCalled();
@@ -516,7 +609,7 @@ describe('show-agent command', () => {
 			expect(JSON.parse(consoleSpy.mock.calls[0][0]).gatewayUrl).toBeNull();
 		});
 
-		it("reports the agent's Run on target, the read for update-agent --run-on", () => {
+		it("reports the agent's model source, the read for update-agent --model-source", () => {
 			const runOn = {
 				type: 'source' as const,
 				endpointId: 'ep-ollama',
@@ -531,7 +624,7 @@ describe('show-agent command', () => {
 
 			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
 				runOn,
-				// The spelling `--run-on` takes, so the read can be written back.
+				// The spelling `--model-source` takes, so the read can be written back.
 				runOnSpec: 'ep-ollama:qwen3:latest',
 				runOnLabel: 'qwen3:latest on Ollama',
 				runOnProblem: null,
@@ -565,7 +658,7 @@ describe('show-agent command', () => {
 				runOn: stored,
 				runOnSpec: null,
 				runOnLabel: null,
-				runOnProblem: 'A Run on target names a model.',
+				runOnProblem: 'A model source names a model.',
 			});
 		});
 
@@ -684,7 +777,7 @@ describe('show-agent command', () => {
 			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
 				backgroundRequests: stored,
 				backgroundRequestsSpec: null,
-				backgroundRequestsProblem: 'A Run on target names a model.',
+				backgroundRequestsProblem: 'A model source names a model.',
 			});
 		});
 
@@ -717,6 +810,26 @@ describe('show-agent command', () => {
 			expect(JSON.parse(consoleSpy.mock.calls[0][0]).tokenProxyMode).toBe('compress');
 		});
 
+		it("reports the agent's retrieval switch, the read for update-agent --proxy-retrieval", () => {
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			vi.mocked(getSessionById).mockReturnValue(
+				mockSession({
+					gatewayUrl: 'http://127.0.0.1:48123/anthropic',
+					tokenProxyMode: 'compress-early',
+					tokenProxyRetrieval: true,
+				})
+			);
+			showAgent('agent-123', { json: true });
+			expect(JSON.parse(consoleSpy.mock.calls[0][0]).tokenProxyRetrieval).toBe(true);
+
+			// An agent that never turned it on reads false: a value, not an unset field.
+			vi.mocked(getSessionById).mockReturnValue(mockSession());
+			showAgent('agent-123', { json: true });
+			expect(JSON.parse(consoleSpy.mock.calls[1][0]).tokenProxyRetrieval).toBe(false);
+		});
+
 		it('reports tokenProxyMode as null when none is stored (the default, passthrough)', () => {
 			vi.mocked(getSessionById).mockReturnValue(mockSession());
 			vi.mocked(readGroups).mockReturnValue([]);
@@ -736,20 +849,20 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.codexTransport).toBe('app-server');
 			expect(parsed.codexTransportStored).toBe('app-server');
 		});
 
-		it('should resolve an unset Codex transport to exec', () => {
+		it('should resolve an unset Codex transport to the app-server default', () => {
 			vi.mocked(getSessionById).mockReturnValue(mockSession({ toolType: 'codex' }));
 			vi.mocked(readGroups).mockReturnValue([]);
 			vi.mocked(readHistory).mockReturnValue([]);
 
 			showAgent('agent-123', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
-			expect(parsed.codexTransport).toBe('exec');
+			const parsed = spies.getJsonOutput();
+			expect(parsed.codexTransport).toBe('app-server');
 			expect(parsed.codexTransportStored).toBeNull();
 		});
 
@@ -760,8 +873,24 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.codexTransport).toBeNull();
+		});
+
+		it.each([
+			[{ toolType: 'hermes', harnessControlMode: 'native' }, 'native'],
+			[{ toolType: 'claude-code' }, 'current'],
+			// A provider without native control reads null, even with a stale stored value.
+			[{ toolType: 'codex', harnessControlMode: 'native' }, null],
+		])('should report the Control Mode %o as %s', (fields, expected) => {
+			vi.mocked(getSessionById).mockReturnValue(mockSession(fields as never));
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			showAgent('agent-123', { json: true });
+
+			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(parsed.harnessControlMode).toBe(expected);
 		});
 
 		it('should report worktreeBasePath as null when no worktree directory is configured', () => {
@@ -771,7 +900,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.worktreeBasePath).toBeNull();
 		});
 	});
@@ -831,8 +960,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.historyEntries).toBe(0);
 			expect(parsed.stats.successCount).toBe(0);
@@ -858,8 +986,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.groupId).toBe('missing-group');
 			expect(parsed.groupName).toBeUndefined();
@@ -873,6 +1000,102 @@ describe('show-agent command', () => {
 			showAgent('specific-agent', {});
 
 			expect(readHistory).toHaveBeenCalledWith(undefined, 'specific-agent');
+		});
+	});
+
+	describe('Codex cyber access program', () => {
+		const catalog = parseCodexModelAccess({
+			models: [
+				{
+					slug: 'gpt-6-sol',
+					visibility: 'list',
+					available_access_programs: { cyber: ['standard', 'daybreak_blue'] },
+				},
+				{
+					slug: 'gpt-6-astra',
+					visibility: 'list',
+					available_access_programs: {
+						cyber: ['standard'],
+						daybreak_availability: 'unavailable_for_model',
+					},
+				},
+			],
+		});
+		const access = (daybreakDefault = false, defaultModel: string | null = null) => ({
+			models: catalog,
+			daybreakDefault,
+			defaultModel,
+		});
+
+		const showJson = (overrides: Partial<SessionInfo>) => {
+			vi.mocked(getSessionById).mockReturnValue(mockSession({ toolType: 'codex', ...overrides }));
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+			showAgent('agent-123', { json: true });
+			return JSON.parse(consoleSpy.mock.calls[0][0]);
+		};
+
+		it('warns when config.toml turns Daybreak on and the model has no Daybreak program', () => {
+			// The banaco shape: `daybreak = true`, no flag, Codex refuses locally.
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access(true));
+			const parsed = showJson({ customModel: 'gpt-6-astra' });
+
+			expect(parsed.cyberAccessProgram).toBeNull();
+			expect(parsed.codexModelWarning).toContain('daybreak = true');
+			expect(parsed.codexModelWarning).toContain('Standard');
+		});
+
+		it("judges an unpinned agent on config.toml's default model", () => {
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access(true, 'gpt-6-astra'));
+			const parsed = showJson({});
+
+			expect(parsed.codexModelWarning).toContain("config.toml's default model gpt-6-astra");
+		});
+
+		it('has no warning for Standard, even with daybreak = true in config.toml', () => {
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access(true));
+			const parsed = showJson({ customModel: 'gpt-6-astra', cyberAccessProgram: 'standard' });
+
+			expect(parsed.cyberAccessProgram).toBe('standard');
+			expect(parsed.codexModelWarning).toBeNull();
+		});
+
+		it('reports unset as null with no warning when the model is fine', () => {
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access());
+			const parsed = showJson({ customModel: 'gpt-6-astra' });
+
+			expect(parsed.cyberAccessProgram).toBeNull();
+			expect(parsed.codexModelWarning).toBeNull();
+		});
+
+		it('warns when the saved model does not accept the program', () => {
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access());
+			const parsed = showJson({
+				customModel: 'gpt-6-astra',
+				cyberAccessProgram: 'daybreak_blue',
+			});
+
+			expect(parsed.cyberAccessProgram).toBe('daybreak_blue');
+			expect(parsed.codexModelWarning).toContain('gpt-6-astra');
+		});
+
+		it('warns when the saved model is missing from the cache (retired)', () => {
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access());
+			const parsed = showJson({ customModel: 'gpt-daybreak-blue-latest' });
+
+			expect(parsed.codexModelWarning).toContain('gpt-daybreak-blue-latest');
+		});
+
+		it('skips the cache for an SSH agent', () => {
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access());
+			const parsed = showJson({
+				customModel: 'gpt-6-astra',
+				cyberAccessProgram: 'daybreak_blue',
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+			});
+
+			expect(parsed.codexModelWarning).toBeNull();
+			expect(readCodexAccountAccess).not.toHaveBeenCalled();
 		});
 	});
 });

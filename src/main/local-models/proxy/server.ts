@@ -73,17 +73,26 @@ import {
 	TOKEN_PROXY_NAME,
 	tokenProxyErrorBody,
 	type TokenProxyErrorCode,
+	type TokenProxyProviderUsage,
 	type TokenProxyRequestKind,
 	type TokenProxyRequestMode,
+	type TokenProxySkipReason,
+	type TokenProxyTarget,
 	type TokenProxyUpstreams,
 } from '../../../shared/local-models/token-proxy';
+import { createProviderUsageReader, type ProviderUsageReader } from './response-usage';
 import {
 	planBackgroundRoute,
 	withRequestModel,
 	type BackgroundRoutePlan,
 	type BackgroundRouteSkip,
 } from './background-route';
-import type { CompressedBlock, CompressRequestResult, CompressRequestStats } from './compress';
+import type {
+	CompressedBlock,
+	CompressRequestResult,
+	CompressRequestStats,
+	LaunchCapability,
+} from './compress';
 
 /**
  * The largest request body `compress` mode reads into memory, encoded or
@@ -91,16 +100,17 @@ import type { CompressedBlock, CompressRequestResult, CompressRequestStats } fro
  */
 export const MAX_COMPRESS_BODY_BYTES = 64 * 1024 * 1024;
 
-/** Why a `compress` mode request was forwarded without being read. */
-export type TokenProxyCompressionSkip =
-	/** A `Content-Encoding` this module cannot decode. */
-	| 'encoding'
-	/** The decoded body is not UTF-8 text. */
-	| 'not-text'
-	/** The body is past {@link MAX_COMPRESS_BODY_BYTES}. */
-	| 'too-large'
-	/** Decoding or the compressor threw. */
-	| 'failed';
+/**
+ * Why a `compress` mode request was forwarded without being read. The reasons
+ * and their labels are the shared contract's (`TOKEN_PROXY_SKIP_REASONS`), the
+ * values the stats row stores:
+ *
+ * - `encoding`: a `Content-Encoding` this module cannot decode.
+ * - `not-text`: the decoded body is not UTF-8 text.
+ * - `too-large`: the body is past {@link MAX_COMPRESS_BODY_BYTES}.
+ * - `failed`: decoding or the compressor threw.
+ */
+export type TokenProxyCompressionSkip = TokenProxySkipReason;
 
 /** What `compress` mode did with one request. */
 export interface TokenProxyCompressionLog {
@@ -112,9 +122,18 @@ export interface TokenProxyCompressionLog {
 	changed: boolean;
 	/** How long the request was held to be read and shortened. */
 	addedLatencyMs: number;
-	/** Tokens (characters / 4) of the body as it arrived and as it was sent. */
+	/**
+	 * Tokens (characters / 4) of the body as it arrived and as it was sent. Both
+	 * are absent when the compressor never returned, and equal when it returned
+	 * and a failure then sent the body as it arrived.
+	 */
 	originalTokens?: number;
 	sentTokens?: number;
+	/**
+	 * What the compressor counted and the blocks it shortened. Absent for a
+	 * request forwarded as it arrived, even when the compressor had returned
+	 * before a failure: they would describe a body that did not go out.
+	 */
 	stats?: CompressRequestStats;
 	blocks?: CompressedBlock[];
 }
@@ -186,6 +205,8 @@ export type TokenProxyRequestOutcome =
 	| 'upstream-failed'
 	/** The request named no route; nothing was forwarded. */
 	| 'unknown-route'
+	/** The request carried a Host header other than this proxy's loopback address; answered 421. */
+	| 'host-rejected'
 	/**
 	 * The client asked to switch protocols (a WebSocket). The proxy carries HTTP
 	 * only, said so with a 426, and forwarded nothing. Not a failure: the client
@@ -225,6 +246,27 @@ export interface TokenProxyRequestLog {
 	 * background requests somewhere: where this one went, or why it stayed.
 	 */
 	background?: TokenProxyBackgroundLog;
+	/**
+	 * What the provider counted, read from its answer to a message request
+	 * (`response-usage.ts`). Absent when the answer named none, could not be
+	 * read, or came from a background target rather than the provider.
+	 */
+	providerUsage?: TokenProxyProviderUsage;
+}
+
+/**
+ * A request the proxy read in `compress` mode and has already sent on. It is
+ * what the observation hook is given, as two immutable strings.
+ */
+export interface TokenProxyObservedRequest {
+	kind: TokenProxyRequestKind;
+	route: string;
+	/** The agent the base URL named, or null when it named none. */
+	agentId: string | null;
+	/** The decoded request text exactly as the agent sent it. */
+	sent: string;
+	/** The text the proxy sent on: `sent` itself when nothing changed. */
+	forwarded: string;
 }
 
 export interface TokenProxyServerOptions {
@@ -233,10 +275,22 @@ export interface TokenProxyServerOptions {
 	/** Called once per request, when it has ended. */
 	onRequest?: (entry: TokenProxyRequestLog) => void;
 	/**
+	 * Called for a request whose body the proxy read and compressed (or left
+	 * whole), on a later turn of the event loop, after the body went upstream.
+	 * It is not awaited and cannot change, delay or fail the request: what was
+	 * sent and what comes back are decided before it is called. It must not
+	 * throw; a failure is its own to report. A request that was not read
+	 * (passthrough, too large, an encoding it cannot decode, a compressor that
+	 * failed) is never offered.
+	 */
+	observe?: (request: TokenProxyObservedRequest) => void;
+	/**
 	 * How one agent's requests are carried. Asked once per request, so a mode
 	 * the user changes applies to the next request. Defaults to `passthrough`.
 	 */
 	modeFor?: (agentId: string | null) => TokenProxyRequestMode;
+	/** Host registry lookup only. Request bodies/headers cannot supply evidence. */
+	recoveryFor?: (target: Extract<TokenProxyTarget, { ok: true }>) => LaunchCapability | undefined;
 	/**
 	 * Shortens a request body in `compress` mode (`compressRequestBody`). It
 	 * takes and returns text. Without it every request is a passthrough.
@@ -244,7 +298,7 @@ export interface TokenProxyServerOptions {
 	compress?: (
 		kind: TokenProxyRequestKind,
 		body: string,
-		options: { early: boolean }
+		options: { early: boolean; recovery?: LaunchCapability }
 	) => Promise<CompressRequestResult>;
 	/**
 	 * Where one agent's background requests go, or null when they go to the
@@ -428,6 +482,15 @@ async function readyBackgroundTarget(
 	}
 }
 
+function isAllowedProxyHost(
+	hostHeader: string | string[] | undefined,
+	boundPort: number | null
+): boolean {
+	if (typeof hostHeader !== 'string' || boundPort === null) return false;
+	const normalized = hostHeader.trim().toLowerCase();
+	return normalized === `127.0.0.1:${boundPort}` || normalized === `localhost:${boundPort}`;
+}
+
 export function createTokenProxyServer(options: TokenProxyServerOptions = {}): TokenProxyServer {
 	const upstreams = options.upstreams ?? defaultTokenProxyUpstreams();
 	// Keep-alive to the upstream, so a turn's requests do not each pay a TLS
@@ -435,6 +498,11 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 	// exactly its own upstream sockets.
 	const httpAgent = new http.Agent({ keepAlive: true });
 	const httpsAgent = new https.Agent({ keepAlive: true });
+
+	// The port this server bound, kept after a close. `server.address()` is null
+	// from the moment a graceful close starts, while a kept connection can still
+	// carry its client's next request, whose Host header is as right as before.
+	let boundPort: number | null = null;
 
 	const server = http.createServer((req, res) => handleRequest(req, res));
 	// Both agents die with the server: only after the last connection ended, so
@@ -478,6 +546,8 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 		// A cold model takes seconds to load, and a client that gives up in that
 		// time is still logged with how long it was held.
 		let waitingForTargetSince: number | null = null;
+		// The provider's answer to a message request, kept (bounded) for its usage.
+		let usageReader: ProviderUsageReader | null = null;
 
 		// 'close' is the one event every ending reaches: a finished response, a
 		// client that went away, and a response this module destroyed.
@@ -488,6 +558,13 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 			if (waitingForTargetSince !== null && entry.background) {
 				entry.background.addedLatencyMs = Date.now() - waitingForTargetSince;
 			}
+			// A routed request was answered by a Local Models target, not the
+			// provider, so what it counted is not the provider's usage.
+			if (usageReader && !entry.background?.routedTo) {
+				const usage = usageReader.finish();
+				if (usage) entry.providerUsage = usage;
+			}
+			usageReader = null;
 			if (failure) {
 				entry.outcome = failure.outcome;
 				entry.error = failure.error;
@@ -525,6 +602,19 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 			});
 			res.end(body);
 		};
+
+		// 421 Misdirected Request, never 403: Claude Code reports any 403 as a
+		// failed sign-in, and Maestro then asks for a login that fixes nothing.
+		if (!isAllowedProxyHost(req.headers.host, boundPort)) {
+			req.resume();
+			answerAsProxy(
+				421,
+				'forbidden-host',
+				'host-rejected',
+				`${TOKEN_PROXY_NAME} rejected a request with an unexpected Host header.`
+			);
+			return;
+		}
 
 		if (!target.ok) {
 			// Drain what the client is still sending so the 404 is delivered.
@@ -628,8 +718,20 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 				const eventStream =
 					/^text\/event-stream\b/i.test(contentType) ||
 					(contentType === '' && target.kind !== 'other');
+				// Only a successful answer to a message request names a usage.
+				const status = upstreamResponse.statusCode ?? 0;
+				usageReader =
+					target.kind !== 'other' && status >= 200 && status < 300
+						? createProviderUsageReader(
+								target.kind,
+								String(upstreamResponse.headers['content-encoding'] ?? '')
+									.trim()
+									.toLowerCase() || null
+							)
+						: null;
 				upstreamResponse.on('data', (chunk: Buffer) => {
 					entry.responseBytes += chunk.length;
+					usageReader?.push(chunk);
 					if (eventStream && !streamEnded) {
 						// The marker can straddle two chunks, so the end of the last one
 						// is kept and read together with this one.
@@ -767,13 +869,18 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 			const log: TokenProxyCompressionLog = { changed: false, addedLatencyMs: 0 };
 			let body = raw;
 			let headers = arrivedHeaders();
+			let observed: TokenProxyObservedRequest | null = null;
 			if ('skipped' in read) {
 				log.skipped = read.skipped;
 				if (read.error !== undefined) log.error = read.error;
 			} else {
 				try {
+					// Resolve after body buffering, so a binding revoked during upload is stale.
+					const recovery =
+						target.agentId && target.launchBinding ? options.recoveryFor?.(target) : undefined;
 					const result = await compress(kind, read.text, {
 						early: entry.mode === 'compress-early',
+						...(recovery ? { recovery } : {}),
 					});
 					log.originalTokens = estimateTokenCount(read.text);
 					log.sentTokens = log.originalTokens;
@@ -793,11 +900,26 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 						log.changed = true;
 						log.sentTokens = estimateTokenCount(result.body);
 					}
+					// Last, so a request that failed above is never offered.
+					if (options.observe) {
+						observed = {
+							kind,
+							route: target.route,
+							agentId,
+							sent: read.text,
+							forwarded: result.body,
+						};
+					}
 				} catch (error) {
-					// The request goes out as it arrived. Nothing else is safe to send.
+					// The request goes out as it arrived. Nothing else is safe to send, and
+					// nothing the compressor counted before the failure describes what goes
+					// out: the log keeps no blocks, and the sent estimate is the original.
 					log.skipped = 'failed';
 					log.error = errorText(error);
 					log.changed = false;
+					delete log.stats;
+					delete log.blocks;
+					log.sentTokens = log.originalTokens;
 					body = raw;
 					headers = arrivedHeaders();
 				}
@@ -808,6 +930,13 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 			if (closed) return;
 			if (log.changed) sentBytes = body.length;
 			forward(upstream, headers).end(body);
+			// After the body is queued, so the hook does not extend the hold before
+			// sending. The hook still shares this process's CPU and event loop.
+			if (observed && options.observe) {
+				const request = observed;
+				const observe = options.observe;
+				setImmediate(() => observe(request));
+			}
 		};
 
 		const onBodyEnd = (): void => void readAndSend(Buffer.concat(received));
@@ -839,7 +968,8 @@ export function createTokenProxyServer(options: TokenProxyServerOptions = {}): T
 				server.once('error', onError);
 				server.listen(port, TOKEN_PROXY_HOST, () => {
 					server.off('error', onError);
-					resolve((server.address() as AddressInfo).port);
+					boundPort = (server.address() as AddressInfo).port;
+					resolve(boundPort);
 				});
 			});
 		},

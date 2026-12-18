@@ -17,11 +17,14 @@
  * - searchSessions() - full-text search with configurable mode
  */
 
+import path from 'path';
 import type { ToolType, SshRemoteConfig } from '../../shared/types';
 import { logger } from '../utils/logger';
 import type {
 	AgentSessionStorage,
 	AgentSessionInfo,
+	AgentSessionOrigin,
+	DeleteMessagePairResult,
 	PaginatedSessionsResult,
 	SessionMessagesResult,
 	SessionSearchResult,
@@ -30,6 +33,127 @@ import type {
 	SessionReadOptions,
 	SessionMessage,
 } from '../agents/session-storage';
+
+const TRAILING_SEP_RE = new RegExp(`${path.sep.replace('\\', '\\\\')}+$`);
+
+/**
+ * Normalize a project or working-directory path for comparison.
+ * Local paths are resolved and stripped of trailing separators; remote POSIX
+ * paths are stripped of trailing forward slashes without touching local drives.
+ */
+export function normalizePathForProjectMatch(targetPath: string, isRemote = false): string {
+	if (isRemote) {
+		const stripped = targetPath.replace(/\/+$/, '');
+		return stripped || targetPath;
+	}
+	const resolved = path.resolve(targetPath);
+	const stripped = resolved.replace(TRAILING_SEP_RE, '');
+	return stripped || resolved;
+}
+
+/**
+ * Check whether `candidatePath` matches `projectPath` (exact or subdirectory).
+ * When `bidirectional` is true, also matches when `projectPath` is inside `candidatePath`.
+ */
+export function isPathUnderProject(
+	candidatePath: string | undefined,
+	projectPath: string,
+	options?: { isRemote?: boolean; bidirectional?: boolean }
+): boolean {
+	if (!candidatePath) return false;
+	const isRemote = options?.isRemote === true;
+	const sep = isRemote ? '/' : path.sep;
+	const normCandidate = normalizePathForProjectMatch(candidatePath, isRemote);
+	const normProject = normalizePathForProjectMatch(projectPath, isRemote);
+	if (normCandidate === normProject) return true;
+	const projectPrefix = normProject.endsWith(sep) ? normProject : `${normProject}${sep}`;
+	if (normCandidate.startsWith(projectPrefix)) return true;
+	if (options?.bidirectional) {
+		const candPrefix = normCandidate.endsWith(sep) ? normCandidate : `${normCandidate}${sep}`;
+		if (normProject.startsWith(candPrefix)) return true;
+	}
+	return false;
+}
+
+/** Shape of a persisted session origin entry in `claudeSessionOrigins` store. */
+export type StoredSessionOriginRecord =
+	| AgentSessionOrigin
+	| {
+			origin?: AgentSessionOrigin;
+			sessionName?: string;
+			starred?: boolean;
+	  };
+
+/**
+ * Builds the page `applyMessagePagination` would return while holding only the
+ * messages that page can contain.
+ *
+ * Pages are counted from the NEWEST message backwards, so the page is always
+ * inside the last `offset + limit` messages. A reader that streams a
+ * transcript pushes every message in file order; everything older than that
+ * window is dropped as it falls out, and only the count survives. Memory then
+ * tracks the page size instead of the transcript size, which is what keeps a
+ * resume or scroll-back of a multi-hundred-MB transcript from exhausting the
+ * main-process heap (#1862).
+ *
+ * Messages are addressed by their position in the whole transcript, so a
+ * reader can still patch an earlier message (Codex merges a tool's output into
+ * its call) when that message is inside the window.
+ */
+export class MessagePageCollector {
+	private readonly offset: number;
+	private readonly limit: number;
+	/** Messages that can still land in the page; the newest is last. */
+	private readonly keep: number;
+	private window: SessionMessage[] = [];
+	private total = 0;
+
+	constructor(options?: SessionReadOptions) {
+		this.offset = options?.offset ?? 0;
+		this.limit = options?.limit ?? 20;
+		this.keep = Math.max(0, this.offset) + Math.max(0, this.limit);
+	}
+
+	/** Append the next message in transcript order. Returns its position. */
+	push(message: SessionMessage): number {
+		this.window.push(message);
+		this.total += 1;
+		// Trim in batches, not per push: shifting the array on every message
+		// would make a long transcript quadratic.
+		if (this.window.length > this.keep * 2 + 64) {
+			this.window = this.window.slice(this.window.length - this.keep);
+		}
+		return this.total - 1;
+	}
+
+	/**
+	 * Replace the message at `position` when it is still held. A message that
+	 * already fell out of the window is older than any page this read can
+	 * return, so there is nothing to update.
+	 */
+	update(position: number, updater: (message: SessionMessage) => SessionMessage): void {
+		const index = position - (this.total - this.window.length);
+		if (index < 0 || index >= this.window.length) return;
+		this.window[index] = updater(this.window[index]);
+	}
+
+	result(): SessionMessagesResult {
+		// When offset >= total, there are no messages left to return
+		if (this.offset >= this.total) {
+			return { messages: [], total: this.total, hasMore: false };
+		}
+
+		const endIndex = this.total - this.offset;
+		const startIndex = Math.max(0, endIndex - this.limit);
+		const base = this.total - this.window.length;
+
+		return {
+			messages: this.window.slice(startIndex - base, endIndex - base),
+			total: this.total,
+			hasMore: startIndex > 0,
+		};
+	}
+}
 
 /**
  * A simplified message representation for search purposes.
@@ -70,23 +194,29 @@ export abstract class BaseSessionStorage implements AgentSessionStorage {
 		sessionId: string,
 		userMessageUuid: string,
 		fallbackContent?: string,
-		sshConfig?: SshRemoteConfig
-	): Promise<{ success: boolean; error?: string; linesRemoved?: number }>;
+		sshConfig?: SshRemoteConfig,
+		accountDir?: string
+	): Promise<DeleteMessagePairResult>;
 
 	/**
 	 * Load messages from a session in a simplified format for search.
-	 * Subclasses implement this to load and normalize agent-specific message formats.
-	 *
-	 * @param sessionId - The session identifier
-	 * @param projectPath - The project directory path
-	 * @param sshConfig - Optional SSH config for remote access
-	 * @returns Array of simplified messages with role and text content
+	 * Defaults to reading all messages via `readSessionMessages()` and filtering
+	 * user/assistant entries with non-empty text; subclasses may override for
+	 * faster or format-specific extraction.
 	 */
-	protected abstract getSearchableMessages(
+	protected async getSearchableMessages(
 		sessionId: string,
 		projectPath: string,
 		sshConfig?: SshRemoteConfig
-	): Promise<SearchableMessage[]>;
+	): Promise<SearchableMessage[]> {
+		const { messages } = await this.readSessionMessages(
+			projectPath,
+			sessionId,
+			{ offset: 0, limit: Number.MAX_SAFE_INTEGER },
+			sshConfig
+		);
+		return BaseSessionStorage.toSearchableMessages(messages);
+	}
 
 	/**
 	 * Cursor-based pagination over listSessions() results.
@@ -198,6 +328,60 @@ export abstract class BaseSessionStorage implements AgentSessionStorage {
 	// Static utility methods (shared logic, no instance state needed)
 	// ========================================================================
 
+	/** Convert `SessionMessage[]` into non-empty user/assistant `SearchableMessage[]`. */
+	static toSearchableMessages(messages: SessionMessage[]): SearchableMessage[] {
+		return messages
+			.filter((message) => message.role === 'user' || message.role === 'assistant')
+			.map((message) => ({
+				role: message.role as 'user' | 'assistant',
+				textContent: message.content,
+			}))
+			.filter((message) => message.textContent.trim().length > 0);
+	}
+
+	/** Sort sessions in place by `modifiedAt` descending (newest first). */
+	static sortSessionsByModifiedDesc<T extends { modifiedAt: string }>(sessions: T[]): T[] {
+		return sessions.sort(
+			(a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime()
+		);
+	}
+
+	/** Attach a single persisted origin/name/starred record to a session info object. */
+	static attachOriginInfo(
+		session: AgentSessionInfo,
+		originData: StoredSessionOriginRecord | undefined
+	): AgentSessionInfo {
+		if (!originData) return session;
+		const origin = typeof originData === 'string' ? originData : originData.origin;
+		const sessionName = typeof originData === 'object' ? originData.sessionName : undefined;
+		const starred = typeof originData === 'object' ? originData.starred : undefined;
+		return {
+			...session,
+			...(origin !== undefined ? { origin } : {}),
+			...(sessionName !== undefined ? { sessionName } : {}),
+			...(starred !== undefined ? { starred } : {}),
+		};
+	}
+
+	/** Attach persisted origin records across a batch of sessions using raw or normalized project keys. */
+	static attachOriginsToSessions(
+		sessions: AgentSessionInfo[],
+		originsByProject: Record<string, Record<string, StoredSessionOriginRecord>>,
+		projectPath: string
+	): AgentSessionInfo[] {
+		const normalizedProject = normalizePathForProjectMatch(projectPath);
+		return sessions.map((session) => {
+			const record =
+				originsByProject[projectPath]?.[session.sessionId] ??
+				originsByProject[normalizedProject]?.[session.sessionId] ??
+				originsByProject[session.projectPath]?.[session.sessionId] ??
+				(session.projectPath
+					? originsByProject[normalizePathForProjectMatch(session.projectPath)]?.[session.sessionId]
+					: undefined);
+			return BaseSessionStorage.attachOriginInfo(session, record);
+		});
+	}
+
 	/**
 	 * Paginate a pre-sorted list of sessions using cursor-based pagination.
 	 */
@@ -233,27 +417,9 @@ export abstract class BaseSessionStorage implements AgentSessionStorage {
 		allMessages: SessionMessage[],
 		options?: SessionReadOptions
 	): SessionMessagesResult {
-		const offset = options?.offset ?? 0;
-		const limit = options?.limit ?? 20;
-
-		// When offset >= total, there are no messages left to return
-		if (offset >= allMessages.length) {
-			return {
-				messages: [],
-				total: allMessages.length,
-				hasMore: false,
-			};
-		}
-
-		const endIndex = allMessages.length - offset;
-		const startIndex = Math.max(0, endIndex - limit);
-		const slice = allMessages.slice(startIndex, endIndex);
-
-		return {
-			messages: slice,
-			total: allMessages.length,
-			hasMore: startIndex > 0,
-		};
+		const page = new MessagePageCollector(options);
+		for (const message of allMessages) page.push(message);
+		return page.result();
 	}
 
 	/**

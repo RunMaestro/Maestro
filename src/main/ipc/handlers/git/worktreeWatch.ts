@@ -3,16 +3,21 @@ import fs from 'fs/promises';
 import path from 'path';
 import chokidar, { FSWatcher } from 'chokidar';
 import { execFileNoThrow } from '../../../utils/execFile';
-import { execGit } from '../../../utils/remote-git';
+import { execGit, scanWorktreeDirectoryRemote } from '../../../utils/remote-git';
 import { isNotAGitRepositoryError } from '../../../../shared/gitUtils';
 import { logger } from '../../../utils/logger';
 import { getSshRemoteById } from '../../../stores';
 import { createSafeSend } from '../../../utils/safe-send';
 import { createIpcHandler } from '../../../utils/ipcHandler';
-import { WINDOWS_LOCKED_SYSTEM_FILES, ignoreDotfilesUnder } from '../../../utils/watcher-ignore';
+import {
+	SHALLOW_WATCH_OPTIONS,
+	WINDOWS_LOCKED_SYSTEM_FILES,
+	ignoreDotfilesUnder,
+} from '../../../utils/watcher-ignore';
 import { readDirRemote } from '../../../utils/remote-fs';
 import { captureException } from '../../../utils/sentry';
 import { markStaleForDeletedWorktreeUsingStore } from '../../../agent-run/worktree-stale';
+import { mapWithConcurrency } from '../../../utils/concurrency';
 import { LOG_CONTEXT, handlerOpts, GitHandlerDependencies } from './shared';
 import { isWorktreeCreatedByMaestro } from './worktreeCreationMarks';
 
@@ -23,6 +28,16 @@ import { isWorktreeCreatedByMaestro } from './worktreeCreationMarks';
  * Documents and Desktop). The scan skips the directory and reports `scanFailed`;
  * none of these are worth a Sentry report.
  */
+
+/**
+ * Cap on subdirectories inspected in parallel by a worktree scan. Every
+ * inspection spawns git, and `spawn` does its process creation on the main
+ * thread: a basePath with 100+ siblings scanned through an unbounded
+ * `Promise.all` pinned the event loop for 30+ s per scan (the CLI WebSocket
+ * handshake timed out behind it). Eight keeps the loop responsive without
+ * making a normal `.worktrees/` scan noticeably slower.
+ */
+const WORKTREE_SCAN_CONCURRENCY = 8;
 const EXPECTED_SCAN_ERROR_CODES = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM']);
 
 function isExpectedScanError(code: string | undefined): boolean {
@@ -58,6 +73,12 @@ export function registerWorktreeWatchHandlers(deps: GitHandlerDependencies): voi
 			handlerOpts('scanWorktreeDirectory'),
 			async (parentPath: string, sshRemoteId?: string) => {
 				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
+
+				// Remote SSH scan: collapse 25-80+ per-subdir SSH calls into ONE
+				// batched POSIX shell script with NUL framing and unresolvedPaths parity.
+				if (sshRemote) {
+					return scanWorktreeDirectoryRemote(parentPath, sshRemote);
+				}
 
 				// Maximum recursion depth below the configured basePath. 1 covers the
 				// common case `<basePath>/<group>/<branch>` from slash-named branches.
@@ -160,6 +181,24 @@ export function registerWorktreeWatchHandlers(deps: GitHandlerDependencies): voi
 					return subdirs;
 				};
 
+				// A local repo or worktree root always carries a `.git` entry (directory
+				// for a repo, gitfile for a worktree or submodule); a subdirectory
+				// inside one never does. Checking that first keeps the scan from
+				// spawning git for every non-repo sibling under a broad basePath.
+				// Remote scans still go through git: a per-entry remote stat would
+				// cost the same SSH round trip the git call already does.
+				const hasGitEntry = async (dir: string): Promise<boolean> => {
+					if (sshRemote) return true;
+					try {
+						await fs.stat(path.join(dir, '.git'));
+						return true;
+					} catch (error) {
+						const code = (error as NodeJS.ErrnoException).code;
+						if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+						throw error;
+					}
+				};
+
 				// Inspect a single directory: returns the worktree entry if it IS a
 				// git repo/worktree root, or null otherwise. Caller decides whether
 				// to recurse into a null result.
@@ -168,38 +207,54 @@ export function registerWorktreeWatchHandlers(deps: GitHandlerDependencies): voi
 					name: string
 				): Promise<ScanEntry | null> => {
 					try {
-						const isInsideWorkTree = await execGit(
-							['rev-parse', '--is-inside-work-tree'],
+						if (!(await hasGitEntry(subdirPath))) return null;
+						// Single combined `rev-parse` invocation replaces 5 sequential/parallel
+						// spawns (--is-inside-work-tree, --show-toplevel, --git-dir,
+						// --git-common-dir, --abbrev-ref HEAD). On an unborn HEAD (no commits
+						// yet), git still prints the first 4 lines before exiting 128 on HEAD.
+						const probe = await execGit(
+							[
+								'rev-parse',
+								'--is-inside-work-tree',
+								'--show-toplevel',
+								'--git-dir',
+								'--git-common-dir',
+								'--abbrev-ref',
+								'HEAD',
+							],
 							subdirPath,
 							sshRemote,
 							subdirPath
 						);
-						if (isInsideWorkTree.exitCode !== 0) {
-							if (isNotAGitRepositoryError(isInsideWorkTree.stderr)) return null;
-							throw new Error(
-								isInsideWorkTree.stderr || 'Could not inspect candidate Git repository'
-							);
+						const rawLines = probe.stdout
+							.replace(/\r/g, '')
+							.split('\n')
+							.map((l) => l.trim())
+							.filter((l) => l.length > 0);
+						const isUnbornHeadOnly =
+							probe.exitCode !== 0 &&
+							rawLines.length >= 4 &&
+							rawLines[0] === 'true' &&
+							/ambiguous argument|unknown revision|HEAD/i.test(probe.stderr);
+
+						if (probe.exitCode !== 0 && !isUnbornHeadOnly) {
+							if (isNotAGitRepositoryError(probe.stderr)) return null;
+							throw new Error(probe.stderr || 'Could not inspect candidate Git repository');
 						}
-						if (isInsideWorkTree.stdout.trim() === 'false') return null;
-						if (isInsideWorkTree.stdout.trim() !== 'true') {
+
+						const isInside = rawLines[0];
+						if (isInside === 'false') return null;
+						if (isInside !== 'true') {
 							throw new Error('Invalid candidate Git repository response');
 						}
 
-						// Verify this directory IS a worktree/repo root, not just a subdirectory inside one.
-						// Without this check, subdirectories like "build/" or "src/" inside a worktree
-						// would pass --is-inside-work-tree and be incorrectly treated as separate worktrees.
-						const toplevelResult = await execGit(
-							['rev-parse', '--show-toplevel'],
-							subdirPath,
-							sshRemote,
-							subdirPath
-						);
-						if (toplevelResult.exitCode !== 0 || !toplevelResult.stdout.trim()) {
-							throw new Error(toplevelResult.stderr || 'Could not resolve candidate Git root');
+						const toplevel = rawLines[1];
+						if (!toplevel) {
+							throw new Error(probe.stderr || 'Could not resolve candidate Git root');
 						}
-						const toplevel = toplevelResult.stdout.trim();
+
 						// For local paths, canonicalize via realpath so that symlinked base
-						// paths (common on Linux: /home → /data/home; Windows junctions) match
+						// paths (common on Linux: /home -> /data/home; Windows junctions) match
 						// what git rev-parse --show-toplevel returns. path.resolve alone does
 						// NOT follow symlinks, which previously caused every subdir to be
 						// rejected and the entire worktree set to be marked stale.
@@ -209,29 +264,13 @@ export function registerWorktreeWatchHandlers(deps: GitHandlerDependencies): voi
 							return null; // Subdirectory inside a repo, not a repo/worktree root
 						}
 
-						// Run remaining git commands in parallel for each subdirectory (SSH-aware via execGit)
-						const [gitDirResult, gitCommonDirResult, branchResult] = await Promise.all([
-							execGit(['rev-parse', '--git-dir'], subdirPath, sshRemote, subdirPath),
-							execGit(['rev-parse', '--git-common-dir'], subdirPath, sshRemote, subdirPath),
-							execGit(['rev-parse', '--abbrev-ref', 'HEAD'], subdirPath, sshRemote, subdirPath),
-						]);
-
-						if (
-							gitDirResult.exitCode !== 0 ||
-							gitCommonDirResult.exitCode !== 0 ||
-							!gitDirResult.stdout.trim() ||
-							!gitCommonDirResult.stdout.trim()
-						) {
-							throw new Error(
-								gitDirResult.stderr ||
-									gitCommonDirResult.stderr ||
-									'Could not read candidate Git identity'
-							);
+						const gitDir = rawLines[2];
+						const gitCommonDir = rawLines[3];
+						if (!gitDir || !gitCommonDir) {
+							throw new Error(probe.stderr || 'Could not read candidate Git identity');
 						}
-						const gitDir = gitDirResult.stdout.trim();
-						const gitCommonDir = gitCommonDirResult.stdout.trim();
 						const isWorktree = gitDir !== gitCommonDir;
-						const branch = branchResult.exitCode === 0 ? branchResult.stdout.trim() : null;
+						const branch = !isUnbornHeadOnly && rawLines[4] ? rawLines[4] : null;
 
 						// Get repo root
 						let repoRoot: string | null = null;
@@ -279,8 +318,10 @@ export function registerWorktreeWatchHandlers(deps: GitHandlerDependencies): voi
 				const scanLevel = async (dir: string, depthRemaining: number): Promise<ScanEntry[]> => {
 					const subdirs = await readSubdirs(dir);
 
-					const results = await Promise.all(
-						subdirs.map(async (subdir) => {
+					const results = await mapWithConcurrency(
+						subdirs,
+						WORKTREE_SCAN_CONCURRENCY,
+						async (subdir) => {
 							let subdirPath = dir;
 							try {
 								subdirPath = joinPath(dir, subdir.name);
@@ -298,7 +339,7 @@ export function registerWorktreeWatchHandlers(deps: GitHandlerDependencies): voi
 								}
 							}
 							return [];
-						})
+						}
 					);
 
 					return results.flat();
@@ -391,6 +432,9 @@ export function registerWorktreeWatchHandlers(deps: GitHandlerDependencies): voi
 						persistent: true,
 						ignoreInitial: true,
 						depth: 1,
+						// Shallow by mechanism, not just by filter: the Worktree
+						// Directory holds every worktree's builds and node_modules.
+						...SHALLOW_WATCH_OPTIONS,
 					});
 
 					// Handler for directory additions
@@ -424,38 +468,43 @@ export function registerWorktreeWatchHandlers(deps: GitHandlerDependencies): voi
 									return;
 								}
 
-								// Check if this new directory is a git worktree
-								const isInsideWorkTree = await execFileNoThrow(
+								// Single combined `rev-parse` replaces 3 sequential git spawns
+								// (--is-inside-work-tree, --show-toplevel, --abbrev-ref HEAD).
+								const probe = await execFileNoThrow(
 									'git',
-									['rev-parse', '--is-inside-work-tree'],
+									['rev-parse', '--is-inside-work-tree', '--show-toplevel', '--abbrev-ref', 'HEAD'],
 									dirPath
 								);
-								if (isInsideWorkTree.exitCode !== 0) {
+								const probeLines = probe.stdout
+									.replace(/\r/g, '')
+									.split('\n')
+									.map((l) => l.trim())
+									.filter((l) => l.length > 0);
+								const unbornHeadOnly =
+									probe.exitCode !== 0 &&
+									probeLines.length >= 2 &&
+									probeLines[0] === 'true' &&
+									/ambiguous argument|unknown revision|HEAD/i.test(probe.stderr);
+								if ((probe.exitCode !== 0 && !unbornHeadOnly) || probeLines[0] !== 'true') {
 									logger.warn(
-										`[WT-DEBUG] REJECTED ${dirPath}: not inside work tree (exit=${isInsideWorkTree.exitCode} stderr=${isInsideWorkTree.stderr})`
+										`[WT-DEBUG] REJECTED ${dirPath}: not inside work tree (exit=${probe.exitCode} stderr=${probe.stderr})`
 									);
 									return;
 								}
-
-								// Verify this IS a worktree/repo root, not a subdirectory inside one
-								const toplevelResult = await execFileNoThrow(
-									'git',
-									['rev-parse', '--show-toplevel'],
-									dirPath
-								);
-								if (toplevelResult.exitCode !== 0) {
+								const toplevel = probeLines[1];
+								if (!toplevel) {
 									logger.warn(
-										`[WT-DEBUG] REJECTED ${dirPath}: show-toplevel failed (exit=${toplevelResult.exitCode})`
+										`[WT-DEBUG] REJECTED ${dirPath}: show-toplevel failed (exit=${probe.exitCode})`
 									);
 									return;
 								}
-								// Use realpath so symlinked base paths (e.g. /home/user/work →
+								// Use realpath so symlinked base paths (e.g. /home/user/work ->
 								// /data/work on Linux, NTFS junctions on Windows) match git's
 								// canonical toplevel output.
 								const resolvedDir = await fs.realpath(dirPath).catch(() => path.resolve(dirPath));
 								const resolvedToplevel = await fs
-									.realpath(toplevelResult.stdout.trim())
-									.catch(() => path.resolve(toplevelResult.stdout.trim()));
+									.realpath(toplevel)
+									.catch(() => path.resolve(toplevel));
 								if (resolvedDir !== resolvedToplevel) {
 									logger.warn(
 										`[WT-DEBUG] REJECTED ${dirPath}: not repo root (resolved=${resolvedDir} toplevel=${resolvedToplevel})`
@@ -472,13 +521,7 @@ export function registerWorktreeWatchHandlers(deps: GitHandlerDependencies): voi
 									return;
 								}
 
-								// Get branch name
-								const branchResult = await execFileNoThrow(
-									'git',
-									['rev-parse', '--abbrev-ref', 'HEAD'],
-									dirPath
-								);
-								const branch = branchResult.exitCode === 0 ? branchResult.stdout.trim() : null;
+								const branch = !unbornHeadOnly && probeLines[2] ? probeLines[2] : null;
 
 								// Skip main/master/HEAD branches
 								if (branch === 'main' || branch === 'master' || branch === 'HEAD') {

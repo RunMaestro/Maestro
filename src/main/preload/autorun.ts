@@ -8,7 +8,10 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type { PlaybookStatus } from '../../shared/types';
+import { AUTORUN_DELEGATION_CHANNEL } from '../../shared/autoRunDelegation';
+import type { AutoRunRestartEntry } from '../../shared/autorunRestartResume';
 
 /**
  * Playbook document configuration
@@ -48,6 +51,26 @@ export function createAutorunApi() {
 		listDocs: (folderPath: string, sshRemoteId?: string) =>
 			ipcRenderer.invoke('autorun:listDocs', folderPath, sshRemoteId),
 
+		countTasks: (
+			folderPath: string,
+			documents: string[],
+			sshRemoteId?: string,
+			captureContentFor?: string
+		): Promise<{
+			success: boolean;
+			counts?: Record<string, { completed: number; total: number }>;
+			unreadable?: string[];
+			capturedContent?: string;
+			error?: string;
+		}> =>
+			ipcRenderer.invoke(
+				'autorun:countTasks',
+				folderPath,
+				documents,
+				sshRemoteId,
+				captureContentFor
+			),
+
 		hasDocuments: (folderPath: string): Promise<{ hasDocuments: boolean }> =>
 			ipcRenderer.invoke('autorun:hasDocuments', folderPath),
 
@@ -63,7 +86,7 @@ export function createAutorunApi() {
 			base64Data: string,
 			extension: string,
 			sshRemoteId?: string
-		) =>
+		): Promise<{ success: boolean; relativePath?: string; error?: string }> =>
 			ipcRenderer.invoke(
 				'autorun:saveImage',
 				folderPath,
@@ -92,21 +115,14 @@ export function createAutorunApi() {
 		watchFolder: (
 			folderPath: string,
 			sshRemoteId?: string
-		): Promise<{ isRemote?: boolean; message?: string }> =>
+		): Promise<{ success: boolean; isRemote?: boolean; message?: string; error?: string }> =>
 			ipcRenderer.invoke('autorun:watchFolder', folderPath, sshRemoteId),
 
 		unwatchFolder: (folderPath: string) => ipcRenderer.invoke('autorun:unwatchFolder', folderPath),
 
 		onFileChanged: (
 			handler: (data: { folderPath: string; filename: string; eventType: string }) => void
-		) => {
-			const wrappedHandler = (
-				_event: Electron.IpcRendererEvent,
-				data: { folderPath: string; filename: string; eventType: string }
-			) => handler(data);
-			ipcRenderer.on('autorun:fileChanged', wrappedHandler);
-			return () => ipcRenderer.removeListener('autorun:fileChanged', wrappedHandler);
-		},
+		) => subscribeIpc('autorun:fileChanged', handler),
 
 		createBackup: (folderPath: string, filename: string, sshRemoteId?: string) =>
 			ipcRenderer.invoke('autorun:createBackup', folderPath, filename, sshRemoteId),
@@ -148,16 +164,26 @@ export function createAutorunApi() {
 		unwatchStatus: (projectPath: string, subscriberId: string): Promise<Record<string, never>> =>
 			ipcRenderer.invoke('autorun:unwatchStatus', projectPath, subscriberId),
 
+		// Auto Runs saved across an update restart (src/main/autorun-restart-resume.ts).
+		// Save merges by agent; take reads and deletes in one step.
+		saveRestartResume: (entries: AutoRunRestartEntry[]): Promise<number> =>
+			ipcRenderer.invoke('autorun:saveRestartResume', entries),
+
+		takeRestartResume: (): Promise<AutoRunRestartEntry[]> =>
+			ipcRenderer.invoke('autorun:takeRestartResume'),
+
 		onStatusChanged: (
 			handler: (data: { projectPath: string; status: PlaybookStatus | null }) => void
-		) => {
-			const wrappedHandler = (
-				_event: Electron.IpcRendererEvent,
-				data: { projectPath: string; status: PlaybookStatus | null }
-			) => handler(data);
-			ipcRenderer.on('autorun:statusChanged', wrappedHandler);
-			return () => ipcRenderer.removeListener('autorun:statusChanged', wrappedHandler);
-		},
+		) => subscribeIpc('autorun:statusChanged', handler),
+
+		/**
+		 * Lifecycle of work an Auto Run task handed to another agent with
+		 * `maestro-cli dispatch`. Broadcast to every client; the one whose run loop
+		 * owns the event's `autoRunId` acts on it. The payload is untrusted over
+		 * the bridge, so callers narrow it with `parseAutoRunDelegationEvent`.
+		 */
+		onDelegation: (handler: (event: unknown) => void) =>
+			subscribeIpc(AUTORUN_DELEGATION_CHANNEL, handler),
 	};
 }
 
@@ -220,11 +246,8 @@ export function createMarketplaceApi() {
 				sshRemoteId
 			),
 
-		onManifestChanged: (handler: () => void) => {
-			const wrappedHandler = () => handler();
-			ipcRenderer.on('marketplace:manifestChanged', wrappedHandler);
-			return () => ipcRenderer.removeListener('marketplace:manifestChanged', wrappedHandler);
-		},
+		onManifestChanged: (handler: () => void) =>
+			subscribeIpc('marketplace:manifestChanged', () => handler()),
 	};
 }
 

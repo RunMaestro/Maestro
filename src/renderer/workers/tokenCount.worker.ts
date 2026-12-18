@@ -9,7 +9,8 @@
  * only client.
  */
 
-import { getEncoding, type Tiktoken } from 'js-tiktoken';
+import { Tiktoken } from 'js-tiktoken/lite';
+import cl100kBase from 'js-tiktoken/ranks/cl100k_base';
 
 export interface TokenCountRequest {
 	id: number;
@@ -30,7 +31,7 @@ let encoder: Tiktoken | null = null;
 scope.onmessage = (event) => {
 	const { id, text } = event.data;
 	try {
-		encoder ??= getEncoding('cl100k_base');
+		encoder ??= new Tiktoken(cl100kBase);
 		scope.postMessage({ id, count: encoder.encode(text).length });
 	} catch (error) {
 		scope.postMessage({ id, error: error instanceof Error ? error.message : String(error) });

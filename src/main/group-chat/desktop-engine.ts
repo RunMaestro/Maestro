@@ -22,7 +22,7 @@
  * engine built here, so none of their callers change.
  */
 
-import { v4 as uuidv4 } from 'uuid';
+import { generateUUID as uuidv4 } from '../../shared/uuid';
 import type { AgentDetector } from '../agents';
 import { powerManager } from '../power-manager';
 import { getPrompt } from '../prompt-manager';
@@ -117,11 +117,12 @@ const desktopEvents: GroupChatEventSink = {
 	participantState: (id, name, state) => groupChatEmitters.emitParticipantState?.(id, name, state),
 	moderatorSessionIdChanged: (id, sessionId) =>
 		groupChatEmitters.emitModeratorSessionIdChanged?.(id, sessionId),
-	autoRunTriggered: (id, name, filename) =>
-		groupChatEmitters.emitAutoRunTriggered?.(id, name, filename),
+	autoRunTriggered: (id, name, filename, agentId) =>
+		groupChatEmitters.emitAutoRunTriggered?.(id, name, filename, agentId),
 	autoRunBatchComplete: (id, name) => groupChatEmitters.emitAutoRunBatchComplete?.(id, name),
 	participantLiveOutput: (id, name, chunk) =>
 		groupChatEmitters.emitParticipantLiveOutput?.(id, name, chunk),
+	workflowRun: (id, run) => groupChatEmitters.emitWorkflowRunChanged?.(id, run),
 };
 
 // ---------------------------------------------------------------------------
@@ -143,6 +144,10 @@ export const desktopGroupChatEngine = createGroupChatEngine({
 		getParticipant: (id, name) => storage.getParticipant(id, name),
 		addGroupChatHistoryEntry: (id, entry) => storage.addGroupChatHistoryEntry(id, entry),
 		getGroupChatDir: (id) => storage.getGroupChatDir(id),
+		loadWorkflowRun: (id) => storage.loadWorkflowRun(id),
+		saveWorkflowRun: (id, run) => storage.saveWorkflowRun(id, run),
+		writeWorkflowArtifact: (input) => storage.writeWorkflowArtifact(input),
+		clearWorkflowArtifacts: (id, options) => storage.clearWorkflowArtifacts(id, options),
 	},
 	events: desktopEvents,
 	agents: desktopAgentDirectory,

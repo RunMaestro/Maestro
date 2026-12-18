@@ -9,7 +9,8 @@
  * - Error handling when Maestro app is not running
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as path from 'path';
 
 // Mock fs
@@ -42,15 +43,35 @@ import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { existsSync } from 'fs';
 
 describe('open-file command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
+		vi.stubEnv('MAESTRO_CALLER_AGENT_ID', '');
+		vi.stubEnv('MAESTRO_TERMINAL_AGENT_ID', '');
+	});
 
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
+	it("defaults to the terminal tab's agent for a file outside every workspace", async () => {
+		vi.mocked(existsSync).mockReturnValue(true);
+		vi.stubEnv('MAESTRO_TERMINAL_AGENT_ID', 'session-123');
+		let captured: { sessionId?: string; filePath?: string } = {};
+		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
+			const mockClient = {
+				sendCommand: vi.fn().mockImplementation((msg) => {
+					captured = msg;
+					return Promise.resolve({ type: 'open_file_tab_result', success: true });
+				}),
+			};
+			return action(mockClient as never);
+		});
+
+		const filePath = path.resolve('/config/.bashrc');
+		await openFile(filePath, {});
+
+		expect(captured.sessionId).toBe('session-123');
+		expect(captured.filePath).toBe(filePath);
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('should open a valid file with explicit agent', async () => {
@@ -73,8 +94,10 @@ describe('open-file command', () => {
 		// additive, so an unflagged call must still switch and still focus.
 		expect(captured.background).toBe(false);
 		expect(captured.switchToAgent).toBe(true);
-		expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('Opened file.ts in Maestro'));
-		expect(processExitSpy).not.toHaveBeenCalled();
+		expect(spies.consoleSpy).toHaveBeenCalledWith(
+			expect.stringContaining('Opened file.ts in Maestro')
+		);
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	describe('http(s) URLs stream in the media player', () => {
@@ -101,8 +124,8 @@ describe('open-file command', () => {
 			expect(sent[0].filePath).toBe('https://cdn.example.com/media/clip.mp4?sig=1');
 			expect(sent[0].mediaMode).toBe('play');
 			expect(existsSync).not.toHaveBeenCalled();
-			expect(consoleSpy).toHaveBeenCalledWith('Streaming clip.mp4 in the media player');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.consoleSpy).toHaveBeenCalledWith('Streaming clip.mp4 in the media player');
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('accepts --queue for a URL with no media extension', async () => {
@@ -111,7 +134,7 @@ describe('open-file command', () => {
 			await openFile('https://example.com/stream?id=7', { agent: 'session-123', queue: true });
 
 			expect(sent[0].mediaMode).toBe('queue');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it("files the URL under the agent owning the shell's cwd when --agent is absent", async () => {
@@ -167,7 +190,7 @@ describe('open-file command', () => {
 			});
 			expect(msg.background).toBe(true);
 			expect(msg.switchToAgent).toBe(false);
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('--focus is the explicit spelling of the current default', async () => {
@@ -194,10 +217,10 @@ describe('open-file command', () => {
 			const sendCommand = captureMessage();
 			await openFile('/home/user/project/ep1.mp3', { agent: 'session-123', queue: true });
 			expect(sendCommand.mock.calls[0][0].mediaMode).toBe('queue');
-			expect(consoleSpy).toHaveBeenCalledWith(
+			expect(spies.consoleSpy).toHaveBeenCalledWith(
 				expect.stringContaining('Queued ep1.mp3 in the media player (not playing)')
 			);
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('sends mediaMode play when unflagged, so existing callers still autoplay', async () => {
@@ -208,13 +231,13 @@ describe('open-file command', () => {
 
 		it('rejects --queue for a file that is not audio or video', async () => {
 			const sendCommand = captureMessage();
-			processExitSpy.mockImplementation(() => {
+			spies.processExitSpy.mockImplementation(() => {
 				throw new Error('exit');
 			});
 			await expect(
 				openFile('/home/user/project/notes.md', { agent: 'session-123', queue: true })
 			).rejects.toThrow('exit');
-			expect(consoleErrorSpy).toHaveBeenCalledWith(
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 				expect.stringContaining('--queue only applies to audio and video files')
 			);
 			expect(sendCommand).not.toHaveBeenCalled();
@@ -239,7 +262,9 @@ describe('open-file command', () => {
 
 		await openFile('relative/file.ts', { agent: 'session-123' });
 
-		expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('Opened file.ts in Maestro'));
+		expect(spies.consoleSpy).toHaveBeenCalledWith(
+			expect.stringContaining('Opened file.ts in Maestro')
+		);
 	});
 
 	it('should error when file does not exist', async () => {
@@ -247,8 +272,8 @@ describe('open-file command', () => {
 
 		await openFile('/home/user/project/nonexistent.ts', { agent: 'session-123' });
 
-		expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('File not found'));
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('File not found'));
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('should error gracefully when Maestro app is not running', async () => {
@@ -257,10 +282,10 @@ describe('open-file command', () => {
 
 		await openFile('/home/user/project/file.ts', { agent: 'session-123' });
 
-		expect(consoleErrorSpy).toHaveBeenCalledWith(
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 			expect.stringContaining('Maestro desktop app is not running')
 		);
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('should error when server returns failure', async () => {
@@ -278,7 +303,9 @@ describe('open-file command', () => {
 
 		await openFile('/home/user/project/file.ts', { agent: 'session-123' });
 
-		expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Session not found'));
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('Session not found')
+		);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 });

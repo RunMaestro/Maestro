@@ -96,6 +96,13 @@ class FakeSession implements AudioPipelineSession {
 		return this.state;
 	}
 
+	/** False plays a Wake word session waiting for its phrase. */
+	bargeInAccepted = true;
+
+	acceptsVoiceBargeIn(): boolean {
+		return this.bargeInAccepted;
+	}
+
 	/** Mirrors the real service: barge-in only means something while speaking. */
 	interrupt(): boolean {
 		if (this.state !== 'speaking') return false;
@@ -473,6 +480,21 @@ describe('barge-in', () => {
 		expect(h.session.state).toBe('listening');
 		expect(h.bargeIns).toBe(1);
 		expect(h.pipeline.getStats().bargeIns).toBe(1);
+	});
+
+	it('neither ducks nor flushes a reply while a Wake word session waits for its phrase', () => {
+		const h = harness();
+		h.session.state = 'speaking';
+		h.session.bargeInAccepted = false;
+		h.pipeline.start();
+
+		h.push(tone(), 6);
+
+		// Someone talking to the room is not talking to Maestro.
+		expect(commandsOfKind(h.commands, 'flush')).toHaveLength(0);
+		expect(commandsOfKind(h.commands, 'duck')).toHaveLength(0);
+		expect(h.session.interrupts).toBe(0);
+		expect(h.session.state).toBe('speaking');
 	});
 
 	it('delivers the audio the user interrupted with', () => {

@@ -17,7 +17,7 @@ import type { Theme } from '../../types';
 import { FormInput } from '../ui/FormInput';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { CueGateField, type CueGateFieldValue } from '../CuePipelineEditor/panels/CueGateField';
-import { CUE_SCHEDULE_DAYS, type CueScheduleDay } from '../../../shared/cue/contracts';
+import type { CueScheduleDay } from '../../../shared/cue/contracts';
 import { DEFAULT_CUE_GATE_ON_UNAVAILABLE, cueGateConditionProblem } from '../../../shared/cue/gate';
 import {
 	DEFAULT_SCHEDULED_TASK_PIPELINE,
@@ -35,6 +35,7 @@ import {
 	type CueTurnSettings,
 } from '../../../shared/cue/turn-settings';
 import { AgentTurnSettings } from '../CuePipelineEditor/panels/AgentTurnSettings';
+import { WeekdayPicker } from './shared';
 
 export interface ScheduledTaskFormAgent {
 	id: string;
@@ -99,7 +100,9 @@ export function ScheduledTaskForm({
 	const [turnSettings, setTurnSettings] = useState<CueTurnSettings>(
 		() => (task ? cueTurnSettingsOf(task) : undefined) ?? {}
 	);
-	const runsPrompt = task ? task.action !== 'notify' : true;
+	// A task delivered into an existing tab runs on that tab's own model, so it
+	// has no model choice of its own to show.
+	const runsPrompt = task ? task.action !== 'notify' && !task.tabId : true;
 	const [notifyEnabled, setNotifyEnabled] = useState(() => task?.action === 'notify');
 	const [notifyMessage, setNotifyMessage] = useState(() => task?.notifyMessage ?? '');
 	const [notifySticky, setNotifySticky] = useState(() => task?.notifySticky === true);
@@ -159,14 +162,6 @@ export function ScheduledTaskForm({
 		const ms = parseScheduleDuration(duration);
 		if (ms === null) return;
 		setFireAtLocal(toLocalInputValue(new Date(Date.now() + ms)));
-	}
-
-	function toggleDay(day: CueScheduleDay) {
-		setDays((prev) =>
-			prev.includes(day)
-				? prev.filter((entry) => entry !== day)
-				: CUE_SCHEDULE_DAYS.filter((entry) => entry === day || prev.includes(entry))
-		);
 	}
 
 	async function handleSubmit() {
@@ -363,27 +358,7 @@ export function ScheduledTaskForm({
 						<span className="text-xs font-medium" style={{ color: theme.colors.textDim }}>
 							Days (none selected = every day)
 						</span>
-						<div className="flex gap-1">
-							{CUE_SCHEDULE_DAYS.map((day) => {
-								const isActive = days.includes(day);
-								return (
-									<button
-										key={day}
-										onClick={() => toggleDay(day)}
-										className="px-2 py-1 rounded text-xs uppercase"
-										style={{
-											backgroundColor: isActive
-												? `${theme.colors.accent}20`
-												: theme.colors.bgActivity,
-											color: isActive ? theme.colors.accent : theme.colors.textDim,
-											border: `1px solid ${isActive ? theme.colors.accent : theme.colors.border}`,
-										}}
-									>
-										{day}
-									</button>
-								);
-							})}
-						</div>
+						<WeekdayPicker value={days} onChange={setDays} theme={theme} variant="tinted" />
 					</div>
 				</div>
 			)}

@@ -24,13 +24,13 @@
  * is never handed to a caller.
  */
 
-import * as fs from 'fs/promises';
 import * as path from 'path';
 
 import { workingDirectoryChangeBlocker } from '../../agentWorkingDirectory';
 import { isValidAgentId } from '../../agentIds';
 import type {
 	AgentCreateInput,
+	AgentImportInput,
 	AgentPatch,
 	AgentPatchField,
 	AgentUpdateReceipt,
@@ -42,12 +42,16 @@ import type {
 	MaestroEvent,
 	TabPatch,
 } from '../client/types';
+import { readRequestedTabId } from '../client/types';
 import { valuesEqual } from '../client/mirror';
 import type { EventBus } from '../client/event-bus';
 import { listAutoRunDocuments } from '../autorun/documents';
 import { logger } from '../host';
 import { unusableCwdReason } from '../launch/cwd';
+import { planAgentImport } from './import-plan';
+import { removeAgentFiles } from './removal-files';
 import type { MaestroPaths } from '../paths/resolve';
+import { hasInlineSessionImages, type SessionImageStore } from '../store/session-images';
 import type { DataDirVerdict } from '../runtime/data-dir-lock';
 import {
 	GROUPS_REGISTRY,
@@ -67,8 +71,13 @@ import type {
 	SessionsDocument,
 } from '../store/records';
 import { agentsOf, groupsOf, optionalArrayShape, visibleAiTabsOf } from '../store/read-stores';
+import { getTabDisplayName } from '../store/tab-display';
 import type { LogEntryRecord } from '../store/transcript';
-import { archiveClosedTab, removeClosedTabArchive } from './closed-tabs';
+import type { SteerBubbleState } from '../../chatSteering';
+import { withDeletedEntryIds } from '../../messageDeletion';
+import { archiveClosedTab, closedTabsFile, readClosedTabs, takeClosedTab } from './closed-tabs';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
+import { matchesNativeSessionBinding } from './providerSwap';
 import {
 	activeAgentAfterRemoval,
 	addTabRecord,
@@ -85,11 +94,13 @@ import {
 	checkAgentCreateInput,
 	checkAgentName,
 	closeTabRecord,
+	reopenTabRecord,
 	DEFAULT_RULE_CONTEXT,
 	DEFAULT_TAB_DEFAULTS,
 	groupsWithout,
 	mergeSshPatch,
 	normalizeGroupName,
+	markTurnEnded,
 	recordTabSession,
 	relocateAgentPaths,
 	sshRecordOf,
@@ -143,6 +154,13 @@ export interface AgentRepositoryOptions {
 	readTabDefaults?: () => Promise<TabDefaults>;
 	/** Why a local working directory cannot be used, or null. Default: `unusableCwdReason`. */
 	checkCwd?: (cwd: string) => string | null;
+	/**
+	 * The data directory's session image store. When given, every sessions write first moves an
+	 * inline image (a transcript entry's, a draft's, a stored queue item's) into the store and keeps
+	 * its `maestro-image://` ref, as the desktop's persistence does, so the sessions file never
+	 * carries base64 and stays small enough to rewrite on each change.
+	 */
+	images?: Pick<SessionImageStore, 'relocateSessionImages'>;
 }
 
 /** Why the repository could not load its documents. The runtime unions these into `RuntimeRefusal`. */
@@ -151,6 +169,9 @@ export type RepositoryLoadFailure =
 	| { reason: 'store-too-new'; file: string; version: number; message: string };
 
 export type RepositoryLoadResult = { ok: true } | { ok: false; failure: RepositoryLoadFailure };
+
+/** A turn still owns the tab it originally observed. Checked inside the mutation queue. */
+export type TabWriteGuard = () => boolean;
 
 export interface AgentRepository {
 	/** Read the sessions and groups documents. Call once before anything else. */
@@ -163,12 +184,31 @@ export interface AgentRepository {
 	listTabs(agentId: string): AITabRecord[] | undefined;
 	/** One tab with its transcript, hidden consult tabs included. */
 	getTab(agentId: string, tabId: string): AITabRecord | undefined;
+	/** Survives edits and provider swaps, but never removal, same-ID recreation or reload. */
+	captureTabIncarnation(agentId: string, tabId: string): TabWriteGuard;
+	/**
+	 * Hold the mutation queue across an external write, including its internal awaits.
+	 * The callback must not call queued repository mutations, which would deadlock.
+	 */
+	withTabWriteGuard<T>(guard: TabWriteGuard, write: () => Promise<T>): Promise<ClientResult<T>>;
 	/** After this, every command answers `host-lost` with `reason`. Reads still work. */
 	fence(reason: string): void;
+	/**
+	 * Why this process may no longer write, or undefined while it may. The same verdict the write
+	 * path applies (`fence(reason)` and the data-dir fence), for work that must not START when its
+	 * records would be refused, such as a provider launch.
+	 */
+	writeRefusal(): string | undefined;
 	/** Resolves once every command accepted so far has finished, written or failed. Shutdown awaits it before releasing the lock. */
 	drain(): Promise<void>;
 
 	createAgent(input: AgentCreateInput): Promise<ClientResult<{ agentId: string }>>;
+	/**
+	 * Create an agent another Maestro handed over, with its tabs, transcripts, and provider
+	 * session ids (Federation lift). The working directory must be usable on this machine.
+	 * Queued messages are not stored: the runtime's queue is in memory, so its caller sends them.
+	 */
+	importAgent(input: AgentImportInput): Promise<ClientResult<{ agentId: string }>>;
 	updateAgent(agentId: string, patch: AgentPatch): Promise<ClientResult<AgentUpdateReceipt>>;
 	renameAgent(agentId: string, name: string): Promise<ClientResult<void>>;
 	removeAgent(agentId: string): Promise<ClientResult<void>>;
@@ -178,9 +218,16 @@ export interface AgentRepository {
 	removeGroup(groupId: string): Promise<ClientResult<void>>;
 	moveAgentToGroup(agentId: string, groupId: string | null): Promise<ClientResult<void>>;
 
-	createTab(agentId: string): Promise<ClientResult<{ tabId: string }>>;
+	createTab(agentId: string, requestedId?: string): Promise<ClientResult<{ tabId: string }>>;
 	renameTab(agentId: string, tabId: string, name: string): Promise<ClientResult<void>>;
 	closeTab(agentId: string, tabId: string): Promise<ClientResult<void>>;
+	/** The agent's closed-tab archive as summaries, newest first (`closed_tab_command` list). */
+	listClosedTabs(agentId: string): Promise<ClientResult<ClosedTabSummary[]>>;
+	/** Reopen one archived tab in the background: the newest, or the one closed as `tabId`. */
+	reopenClosedTab(
+		agentId: string,
+		target: ClosedTabTarget
+	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>>;
 	starTab(agentId: string, tabId: string, starred: boolean): Promise<ClientResult<void>>;
 	updateTab(agentId: string, tabId: string, patch: TabPatch): Promise<ClientResult<void>>;
 	/**
@@ -191,14 +238,64 @@ export interface AgentRepository {
 	appendTranscript(
 		agentId: string,
 		tabId: string,
-		entries: readonly LogEntryRecord[]
+		entries: readonly LogEntryRecord[],
+		guard?: TabWriteGuard
+	): Promise<ClientResult<void>>;
+	/**
+	 * Settle a progress line this host wrote itself (`/history`'s "Generating history synopsis..."):
+	 * the entry with `entry.id` takes `entry`'s place, as the desktop's handler replaces its line's
+	 * text. Appended when the tab no longer holds it. Never touches any other entry.
+	 */
+	replaceTranscriptEntry(
+		agentId: string,
+		tabId: string,
+		entry: LogEntryRecord,
+		guard?: TabWriteGuard
+	): Promise<ClientResult<void>>;
+	/**
+	 * Remove the entries `ids` from a tab's transcript (a deleted message and its reply), and name
+	 * them on the tab record (`deletedEntryIds`) so a client that drew them drops them too.
+	 */
+	deleteTranscriptEntries(
+		agentId: string,
+		tabId: string,
+		ids: readonly string[]
+	): Promise<ClientResult<void>>;
+	/**
+	 * Stamp a turn's end on the entry `entryId` (`markTurnEnded()`) as that entry is when the write
+	 * runs, so a change made to it since the turn began (the delivered tick) is kept. Nothing is
+	 * written when the tab no longer holds it.
+	 */
+	stampTurnEnded(
+		agentId: string,
+		tabId: string,
+		entryId: string,
+		endedAt: number,
+		guard?: TabWriteGuard
+	): Promise<ClientResult<void>>;
+	/**
+	 * Record what the agent did with a steered message (`steerState`) on its entry `entryId`, as
+	 * that entry is when the write runs. Nothing is written when the tab no longer holds it, or
+	 * the entry is not a steered message.
+	 */
+	stampSteerState(
+		agentId: string,
+		tabId: string,
+		entryId: string,
+		state: SteerBubbleState,
+		guard?: TabWriteGuard
 	): Promise<ClientResult<void>>;
 	/**
 	 * Start a turn on a tab in one write: the person's message joins the transcript, the tab
 	 * records which provider owns the turn, and a merged context the prompt carried is cleared.
 	 * One write, so a crash cannot leave a message sent but its merge still pending.
 	 */
-	beginTurn(agentId: string, tabId: string, begin: TurnBegin): Promise<ClientResult<void>>;
+	beginTurn(
+		agentId: string,
+		tabId: string,
+		begin: TurnBegin,
+		guard?: TabWriteGuard
+	): Promise<ClientResult<void>>;
 	/** Internal translation write, serialized and fenced against the full stored record. */
 	updateTranslation(
 		agentId: string,
@@ -213,7 +310,8 @@ export interface AgentRepository {
 		agentId: string,
 		tabId: string,
 		provider: string,
-		update: TabSessionUpdate
+		update: TabSessionUpdate,
+		guard?: TabWriteGuard
 	): Promise<ClientResult<void>>;
 	/**
 	 * Find or create the hidden consult tab an agent keeps for a (source agent, source tab) pairing
@@ -264,6 +362,13 @@ class FencedError extends Error {
 	}
 }
 
+class TabOwnerChangedError extends Error {
+	constructor() {
+		super('The original tab or turn owner changed before the record could be written.');
+		this.name = 'TabOwnerChangedError';
+	}
+}
+
 /** A tab the person can see: it exists and is not a hidden consult tab. */
 function visibleTab(agent: AgentRecord, tabId: string): AITabRecord | undefined {
 	return visibleAiTabsOf(agent).find((tab) => tab.id === tabId);
@@ -292,11 +397,6 @@ function isAgentEntry(entry: unknown): entry is AgentRecord {
 	);
 }
 
-/** An id that is safe to use as a file name under a folder: no separator can climb out of it. */
-function isSafeFileId(id: string): boolean {
-	return id.length > 0 && !/[\\/]/.test(id) && id !== '.' && id !== '..';
-}
-
 const DEFAULT_SESSIONS: SessionsDocument = { sessions: [] };
 const DEFAULT_GROUPS: GroupsDocument = { groups: [] };
 
@@ -310,6 +410,7 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 	let groupsDoc: GroupsDocument = DEFAULT_GROUPS;
 	let fencedReason: string | undefined;
 	let chain: Promise<unknown> = Promise.resolve();
+	const tabIncarnations = new Map<string, Map<string, symbol>>();
 
 	const readTabDefaults =
 		options.readTabDefaults ??
@@ -322,6 +423,14 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 	const groups = (): GroupRecord[] => groupsOf(groupsDoc);
 	const findAgent = (agentId: string): AgentRecord | undefined =>
 		agents().find((agent) => agent.id === agentId);
+	const captureTabIncarnation = (agentId: string, tabId: string): TabWriteGuard => {
+		if (!findAgent(agentId)?.aiTabs?.some((tab) => tab.id === tabId)) return () => false;
+		let tabs = tabIncarnations.get(agentId);
+		if (!tabs) tabIncarnations.set(agentId, (tabs = new Map()));
+		let token = tabs.get(tabId);
+		if (!token) tabs.set(tabId, (token = Symbol()));
+		return () => tabIncarnations.get(agentId)?.get(tabId) === token;
+	};
 
 	// -----------------------------------------------------------------------
 	// Failures
@@ -347,6 +456,7 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 	/** A thrown error mapped to the failure a caller can act on. */
 	function failFromThrown(method: ClientMethod, error: unknown): { ok: false; error: ClientError } {
 		if (error instanceof FencedError) return failure(method, 'host-lost', error.reason);
+		if (error instanceof TabOwnerChangedError) return failure(method, 'rejected', error.message);
 		if (error instanceof StoreWriteError) return failure(method, 'failed', error.message);
 		const message = error instanceof Error ? error.message : String(error);
 		logger.error(`${method} failed: ${message}`, LOG_CONTEXT);
@@ -358,40 +468,61 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 	// -----------------------------------------------------------------------
 
 	/** Throws when this process may no longer write. */
-	function guardWrite(): void {
+	function guardWrite(tabGuard?: TabWriteGuard): void {
 		if (fencedReason !== undefined) throw new FencedError(fencedReason);
 		const verdict = options.fence?.();
 		if (verdict && !verdict.ok) {
 			fencedReason = verdict.reason;
 			throw new FencedError(verdict.reason);
 		}
+		if (tabGuard && !tabGuard()) throw new TabOwnerChangedError();
+	}
+
+	/** The sessions document with every inline image moved into the image store (`options.images`). */
+	async function withStoredImages(doc: SessionsDocument): Promise<SessionsDocument> {
+		const entries = doc.sessions;
+		if (!options.images || !Array.isArray(entries) || !hasInlineSessionImages(entries)) return doc;
+		const { sessions } = await options.images.relocateSessionImages(entries);
+		return { ...doc, sessions };
 	}
 
 	async function run<T>(
 		method: ClientMethod,
-		planner: () => Promise<Planned<T>> | Planned<T>
+		planner: () => Promise<Planned<T>> | Planned<T>,
+		guard?: TabWriteGuard
 	): Promise<ClientResult<T>> {
 		const next = chain.then(async (): Promise<ClientResult<T>> => {
 			try {
 				if (fencedReason !== undefined) throw new FencedError(fencedReason);
+				if (guard) guardWrite(guard);
 				const planned = await planner();
 				if (!planned.ok) return planned;
 				const { plan } = planned;
 
-				if (plan.sessions || plan.groups || plan.before) guardWrite();
+				if (guard || plan.sessions || plan.groups || plan.before) guardWrite(guard);
 				await plan.before?.();
 
 				// Each file's in-memory copy is replaced as soon as ITS write lands, so a
 				// failure on the second file leaves memory describing what is on disk.
 				if (plan.sessions) {
-					guardWrite();
+					plan.sessions = await withStoredImages(plan.sessions);
+					guardWrite(guard);
 					await writeStoreDocument(paths.sessionsFile, plan.sessions, {
 						registry: SESSIONS_REGISTRY,
 					});
 					sessionsDoc = plan.sessions;
+					// Invalidate only after persistence succeeds. IDs may be reused immediately.
+					for (const event of plan.events) {
+						if (event.type === 'agent.removed') tabIncarnations.delete(event.agentId);
+						else if (event.type === 'agent.added') tabIncarnations.delete(event.agent.id);
+						else if (event.type === 'tab.removed')
+							tabIncarnations.get(event.agentId)?.delete(event.tabId);
+						else if (event.type === 'tab.added')
+							tabIncarnations.get(event.agentId)?.delete(event.tab.id);
+					}
 				}
 				if (plan.groups) {
-					guardWrite();
+					guardWrite(guard);
 					await writeStoreDocument(paths.groupsFile, plan.groups, { registry: GROUPS_REGISTRY });
 					groupsDoc = plan.groups;
 				}
@@ -492,7 +623,7 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 		};
 	}
 
-	async function load(): Promise<RepositoryLoadResult> {
+	async function loadDocuments(): Promise<RepositoryLoadResult> {
 		const sessions = await loadDocument<SessionsDocument>(
 			paths.sessionsFile,
 			'sessions',
@@ -507,8 +638,14 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 		if (!loadedGroups.ok) return loadedGroups;
 		sessionsDoc = sessions.doc;
 		groupsDoc = loadedGroups.doc;
+		tabIncarnations.clear();
 		return { ok: true };
 	}
+	const load = (): Promise<RepositoryLoadResult> => {
+		const next = chain.then(loadDocuments);
+		chain = next.catch(() => undefined);
+		return next;
+	};
 
 	// -----------------------------------------------------------------------
 	// Agents
@@ -550,6 +687,51 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 						sessions: [...(sessionsDoc.sessions ?? []), agent],
 					},
 					events: [{ type: 'agent.added', agent: project(agent) }],
+				},
+			};
+		});
+	}
+
+	function importAgent(input: AgentImportInput): Promise<ClientResult<{ agentId: string }>> {
+		const method: ClientMethod = 'agents.import';
+		return run(method, async () => {
+			// The one import rule every host applies (the desktop app runs it too).
+			const planned = planAgentImport(input, {
+				agents: agents(),
+				groupIds: groups().map((group) => group.id),
+				defaults: await readTabDefaults(),
+				ctx,
+				checkCwd,
+			});
+			if (!planned.ok) return failure(method, planned.code, planned.message);
+			const { agent, replaces } = planned;
+			if (replaces && processes.isBusy(replaces)) {
+				return failure(
+					method,
+					'rejected',
+					`The copy this import replaces (${replaces}) is running a turn. Wait for it to finish, or stop it, then move again.`
+				);
+			}
+			// The agent's earlier copy goes in the same write the new record lands in, cleaned up
+			// as a removal cleans it up (`removalSteps()`).
+			const entries = sessionsDoc.sessions ?? [];
+			const kept = replaces
+				? entries.filter((entry) => !(isAgentEntry(entry) && entry.id === replaces))
+				: entries;
+			const removal = replaces ? removalSteps(replaces) : undefined;
+			const next: SessionsDocument = { ...sessionsDoc, sessions: [...kept, agent] };
+			// The selection follows the agent onto its new record, as it would stay on it.
+			if (replaces && sessionsDoc.activeSessionId === replaces) next.activeSessionId = agent.id;
+			return {
+				ok: true,
+				plan: {
+					value: { agentId: agent.id },
+					sessions: next,
+					...(removal ? { before: removal.before, after: removal.after } : {}),
+					events: [
+						...(replaces ? [{ type: 'agent.removed' as const, agentId: replaces }] : []),
+						{ type: 'agent.added', agent: project(agent) },
+					],
 				},
 			};
 		});
@@ -754,21 +936,21 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 				plan: {
 					value: undefined,
 					sessions: next,
-					// Every process of the agent, every tab's, not only the legacy `-ai` id (G6).
-					before: () => processes.stopAgent(agentId),
-					// Kept: History, the provider's own session files, the working directory (AG-5).
-					after: async () => {
-						if (isSafeFileId(agentId)) {
-							await fs.rm(path.join(paths.userDataDir, 'playbooks', `${agentId}.json`), {
-								force: true,
-							});
-						}
-						await removeClosedTabArchive(paths.syncDir, agentId);
-					},
+					...removalSteps(agentId),
 					events: [{ type: 'agent.removed', agentId }],
 				},
 			};
 		});
+	}
+
+	/** What removing an agent does besides dropping its record: one rule for a remove and a replace. */
+	function removalSteps(agentId: string) {
+		return {
+			// Every process of the agent, every tab's, not only the legacy `-ai` id (G6).
+			before: () => processes.stopAgent(agentId),
+			// Its playbooks and closed-tab archive; History and the working directory stay (AG-5).
+			after: () => removeAgentFiles(paths, agentId),
+		};
 	}
 
 	// -----------------------------------------------------------------------
@@ -911,12 +1093,22 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 		});
 	}
 
-	function createTab(agentId: string): Promise<ClientResult<{ tabId: string }>> {
+	function createTab(
+		agentId: string,
+		requestedId?: string
+	): Promise<ClientResult<{ tabId: string }>> {
 		const method: ClientMethod = 'tabs.create';
 		return run(method, async () => {
 			const agent = findAgent(agentId);
 			if (!agent) return noAgent(method, agentId);
-			const { agent: next, tab } = addTabRecord(agent, ctx, await readTabDefaults());
+			const requested = readRequestedTabId(requestedId);
+			// A client draws the tab under a fresh id before it asks (R15), so a tab already under
+			// that id is the one this same request made (its answer was lost): answer it, make no
+			// second one (R25).
+			if (requested && (agent.aiTabs ?? []).some((existing) => existing.id === requested)) {
+				return { ok: true, plan: { value: { tabId: requested }, events: [] } };
+			}
+			const { agent: next, tab } = addTabRecord(agent, ctx, await readTabDefaults(), requested);
 			return {
 				ok: true,
 				plan: {
@@ -956,47 +1148,153 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 	function rewriteTab(
 		agentId: string,
 		tabId: string,
-		rewrite: (tab: AITabRecord, agent: AgentRecord) => AITabRecord
+		rewrite: (tab: AITabRecord, agent: AgentRecord) => AITabRecord,
+		guard?: TabWriteGuard
 	): Promise<ClientResult<void>> {
 		const method: ClientMethod = 'tabs.update';
-		return run(method, () => {
-			const agent = findAgent(agentId);
-			if (!agent) return noAgent(method, agentId);
-			const tab = agent.aiTabs?.find((candidate) => candidate.id === tabId);
-			if (!tab) return noTab(method, tabId);
-			const changed = rewrite(tab, agent);
-			if (changed === tab) return { ok: true, plan: { value: undefined, events: [] } };
-			const next: AgentRecord = {
-				...agent,
-				aiTabs: (agent.aiTabs ?? []).map((entry) => (entry.id === tabId ? changed : entry)),
-			};
-			const events: MaestroEvent[] = visibleTab(agent, tabId)
-				? [{ type: 'tab.updated', agentId, tab: projectTab(changed) }]
-				: [];
-			events.push({ type: 'agent.updated', agent: project(next) });
-			return {
-				ok: true,
-				plan: { value: undefined, sessions: withAgents(new Map([[agentId, next]])), events },
-			};
-		});
+		return run(
+			method,
+			() => {
+				const agent = findAgent(agentId);
+				if (!agent) return noAgent(method, agentId);
+				const tab = agent.aiTabs?.find((candidate) => candidate.id === tabId);
+				if (!tab) return noTab(method, tabId);
+				const changed = rewrite(tab, agent);
+				if (changed === tab) return { ok: true, plan: { value: undefined, events: [] } };
+				const next: AgentRecord = {
+					...agent,
+					aiTabs: (agent.aiTabs ?? []).map((entry) => (entry.id === tabId ? changed : entry)),
+				};
+				const events: MaestroEvent[] = visibleTab(agent, tabId)
+					? [{ type: 'tab.updated', agentId, tab: projectTab(changed) }]
+					: [];
+				events.push({ type: 'agent.updated', agent: project(next) });
+				return {
+					ok: true,
+					plan: { value: undefined, sessions: withAgents(new Map([[agentId, next]])), events },
+				};
+			},
+			guard
+		);
 	}
 
-	const appendTranscript = (agentId: string, tabId: string, entries: readonly LogEntryRecord[]) =>
-		rewriteTab(agentId, tabId, (tab) =>
-			entries.length === 0
-				? tab
-				: { ...tab, logs: [...(Array.isArray(tab.logs) ? tab.logs : []), ...entries] }
+	const appendTranscript = (
+		agentId: string,
+		tabId: string,
+		entries: readonly LogEntryRecord[],
+		guard?: TabWriteGuard
+	) =>
+		rewriteTab(
+			agentId,
+			tabId,
+			(tab) =>
+				entries.length === 0
+					? tab
+					: { ...tab, logs: [...(Array.isArray(tab.logs) ? tab.logs : []), ...entries] },
+			guard
 		);
 
-	const beginTurn = (agentId: string, tabId: string, begin: TurnBegin) =>
-		rewriteTab(agentId, tabId, (tab) => beginTurnRecord(tab, begin));
+	const replaceTranscriptEntry = (
+		agentId: string,
+		tabId: string,
+		entry: LogEntryRecord,
+		guard?: TabWriteGuard
+	) =>
+		rewriteTab(
+			agentId,
+			tabId,
+			(tab) => {
+				const logs = Array.isArray(tab.logs) ? tab.logs : [];
+				const at = logs.findIndex(
+					(existing) =>
+						!!existing &&
+						typeof existing === 'object' &&
+						(existing as { id?: unknown }).id === entry.id
+				);
+				return {
+					...tab,
+					logs:
+						at === -1 ? [...logs, entry] : logs.map((existing, i) => (i === at ? entry : existing)),
+				};
+			},
+			guard
+		);
+
+	const deleteTranscriptEntries = (agentId: string, tabId: string, ids: readonly string[]) =>
+		rewriteTab(agentId, tabId, (tab) => {
+			if (ids.length === 0) return tab;
+			const gone = new Set(ids);
+			const logs = Array.isArray(tab.logs) ? tab.logs : [];
+			return {
+				...tab,
+				logs: logs.filter(
+					(existing) =>
+						!(
+							!!existing &&
+							typeof existing === 'object' &&
+							gone.has((existing as { id?: unknown }).id as string)
+						)
+				),
+				deletedEntryIds: withDeletedEntryIds(tab.deletedEntryIds, ids),
+			};
+		});
+
+	const stampTurnEnded = (
+		agentId: string,
+		tabId: string,
+		entryId: string,
+		endedAt: number,
+		guard?: TabWriteGuard
+	) =>
+		rewriteTab(
+			agentId,
+			tabId,
+			(tab) => {
+				const logs = Array.isArray(tab.logs) ? (tab.logs as LogEntryRecord[]) : [];
+				const at = logs.findIndex((existing) => existing?.id === entryId);
+				if (at === -1) return tab;
+				const stamped = markTurnEnded([logs[at]], 0, endedAt)[0];
+				return { ...tab, logs: logs.map((existing, i) => (i === at ? stamped : existing)) };
+			},
+			guard
+		);
+
+	const stampSteerState = (
+		agentId: string,
+		tabId: string,
+		entryId: string,
+		state: SteerBubbleState,
+		guard?: TabWriteGuard
+	) =>
+		rewriteTab(
+			agentId,
+			tabId,
+			(tab) => {
+				const logs = Array.isArray(tab.logs) ? (tab.logs as LogEntryRecord[]) : [];
+				const at = logs.findIndex((existing) => existing?.id === entryId);
+				if (at === -1 || logs[at].steered !== true || logs[at].steerState === state) return tab;
+				const stamped = { ...logs[at], steerState: state };
+				return { ...tab, logs: logs.map((existing, i) => (i === at ? stamped : existing)) };
+			},
+			guard
+		);
+
+	const beginTurn = (agentId: string, tabId: string, begin: TurnBegin, guard?: TabWriteGuard) =>
+		rewriteTab(agentId, tabId, (tab) => beginTurnRecord(tab, begin), guard);
 
 	const recordSession = (
 		agentId: string,
 		tabId: string,
 		provider: string,
-		update: TabSessionUpdate
-	) => rewriteTab(agentId, tabId, (tab, agent) => recordTabSession(tab, agent, provider, update));
+		update: TabSessionUpdate,
+		guard?: TabWriteGuard
+	) =>
+		rewriteTab(
+			agentId,
+			tabId,
+			(tab, agent) => recordTabSession(tab, agent, provider, update),
+			guard
+		);
 
 	const updateTranslation = (agentId: string, update: (agent: AgentRecord) => AgentRecord) =>
 		run<void>('agents.update', () => {
@@ -1082,8 +1380,96 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 		});
 	}
 
+	async function listClosedTabs(agentId: string): Promise<ClientResult<ClosedTabSummary[]>> {
+		if (!findAgent(agentId)) return noAgent('tabs.closed', agentId);
+		const archive = await readClosedTabs(closedTabsFile(paths.syncDir, agentId));
+		return {
+			ok: true,
+			value: archive.map((entry, index) => ({
+				index,
+				type: 'ai' as const,
+				label: getTabDisplayName(entry.tab),
+				tabId: entry.tab.id,
+				closedAt: entry.closedAt,
+				...(entry.tab.agentSessionId ? { agentSessionId: entry.tab.agentSessionId } : {}),
+				...(entry.tab.nativeSessionBinding?.state === 'bound'
+					? { nativeSessionBinding: entry.tab.nativeSessionBinding }
+					: {}),
+			})),
+		};
+	}
+
+	/**
+	 * Reopen an archived tab: the archive loses the entry only once the tab is back in the record
+	 * (`after`, so a failed write leaves it archived, never lost), and a conversation
+	 * that already has a tab is answered with that tab, its entry dropped, as the desktop does.
+	 */
+	function reopenClosedTab(
+		agentId: string,
+		target: ClosedTabTarget
+	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>> {
+		const method: ClientMethod = 'tabs.reopen';
+		return run(method, async () => {
+			const agent = findAgent(agentId);
+			if (!agent) return noAgent(method, agentId);
+			const taken = await takeClosedTab(paths.syncDir, agentId, (archive) =>
+				target.tabId
+					? archive.findIndex((entry) => entry.tab.id === target.tabId)
+					: (target.index ?? 0)
+			);
+			if (!taken) {
+				return failure(method, 'not-found', 'There is no closed tab to reopen.');
+			}
+			const expected = target.expectedNativeSessionBinding;
+			if (
+				expected &&
+				(expected.state !== 'bound' ||
+					!target.tabId ||
+					agent.toolType !== expected.provider ||
+					(taken.closed.toolType !== undefined && taken.closed.toolType !== expected.provider) ||
+					taken.closed.tab.agentSessionId !== expected.nativeSessionId ||
+					!matchesNativeSessionBinding(taken.closed.tab.nativeSessionBinding, expected))
+			) {
+				return failure(
+					method,
+					'rejected',
+					'The retained conversation no longer matches its History entry.'
+				);
+			}
+			const outcome = reopenTabRecord(agent, taken.closed, ctx);
+			const value = {
+				tabId: outcome.tabId,
+				...(outcome.wasDuplicate ? { wasDuplicate: true } : {}),
+			};
+			if (outcome.wasDuplicate) {
+				// No record changes, so `before` carries the archive write: it is fenced like any write.
+				return { ok: true, plan: { value, before: taken.commit, events: [] } };
+			}
+			const tab = outcome.agent.aiTabs?.find((candidate) => candidate.id === outcome.tabId);
+			return {
+				ok: true,
+				plan: {
+					value,
+					// Fenced too: a process that lost the directory after its write must not take an
+					// entry a newer writer archived under the same tab id.
+					after: async () => {
+						guardWrite();
+						await taken.commit();
+					},
+					sessions: withAgents(new Map([[agentId, outcome.agent]])),
+					events: [
+						...(tab ? [{ type: 'tab.added' as const, agentId, tab: projectTab(tab) }] : []),
+						{ type: 'agent.updated', agent: project(outcome.agent) },
+					],
+				},
+			};
+		});
+	}
+
 	return {
 		load,
+		listClosedTabs,
+		reopenClosedTab,
 		listAgents: () => agents().map(project),
 		getAgent: (agentId) => {
 			const agent = findAgent(agentId);
@@ -1098,13 +1484,33 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 			const agent = findAgent(agentId);
 			return agent?.aiTabs?.find((tab) => tab.id === tabId);
 		},
+		captureTabIncarnation,
+		withTabWriteGuard: (guard, write) =>
+			run(
+				'tabs.update',
+				async () => ({
+					ok: true,
+					plan: { value: await write(), events: [] },
+				}),
+				guard
+			),
 		fence: (reason) => {
 			fencedReason ??= reason;
+		},
+		writeRefusal: () => {
+			try {
+				guardWrite();
+				return undefined;
+			} catch (error) {
+				if (error instanceof FencedError) return error.reason;
+				throw error;
+			}
 		},
 		drain: async () => {
 			await chain;
 		},
 		createAgent,
+		importAgent,
 		updateAgent,
 		renameAgent,
 		removeAgent,
@@ -1118,6 +1524,10 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 		starTab,
 		updateTab,
 		appendTranscript,
+		replaceTranscriptEntry,
+		deleteTranscriptEntries,
+		stampTurnEnded,
+		stampSteerState,
 		beginTurn,
 		recordTabSession: recordSession,
 		updateTranslation,

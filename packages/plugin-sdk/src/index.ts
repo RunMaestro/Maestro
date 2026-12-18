@@ -486,9 +486,16 @@ export function describeCapability(capability: PluginCapability): string {
 // --- Host API version (from shared/plugins/host-api.ts) ---------------------
 
 /**
- * The host API version this Maestro build implements. 1.29.0 adds generic verified
- * invocations, consented TLS, opaque secrets, confirmed records and durable plugin
- * Cue events and read-only parentSessionId agent metadata. 1.25.0 adds resumable
+ * The host API version this Maestro build implements. 1.32.0 adds the
+ * backward-compatible, data-only Tier-0 `crewPersonaPacks` contribution with
+ * strict SVG/banter sanitization, 15 built-in Crew slug reservations, and
+ * explicit opt-in gating for unsigned/untrusted community packs. 1.31.0 adds durable Relay
+ * conversation/message identity, replay receipts, and explicit task completion.
+ * 1.30.0 adds separately consented bounded original-audio staging for supported
+ * local agent sends. 1.29.0 adds generic verified invocations, consented TLS, opaque secrets,
+ * confirmed records, durable plugin Cue events and parentSessionId metadata.
+ * 1.27.0 adds local-only Dictation clip transcription on the authenticated media broker.
+ * 1.25.0 added resumable
  * agents.send with public progress, verified plugin-tool caller identity, and
  * isolated agents.generateTitle. 1.24.0 added host-mediated services.
  * 1.23.0 adds independent
@@ -524,7 +531,7 @@ export function describeCapability(capability: PluginCapability): string {
  * `ui:contribute` / `ui:panel` / `ui:render-unsafe`; 1.3.0 added `tools` +
  * `keybindings`; 1.2.0 added `transcripts:read`.
  */
-export const HOST_API_VERSION = '1.29.0';
+export const HOST_API_VERSION = '1.32.0';
 
 /** Result of checking a plugin's declared host-API requirement. */
 export interface HostApiCompatibility {
@@ -936,6 +943,107 @@ export interface IconPackContribution {
 	colors: IconPackColorContribution[];
 }
 
+/**
+ * Reserved built-in Crew persona slugs (all 15 public personas).
+ * Floor #8: Community Tier-0 `crewPersonaPacks` may NEVER shadow, overwrite,
+ * or overlay any reserved built-in slug.
+ */
+export const CREW_RESERVED_BUILTIN_PERSONA_SLUGS = [
+	'headhoncho',
+	'rainmaker',
+	'propellerhead',
+	'neckbeard',
+	'hipster',
+	'edgelord',
+	'infrasmith',
+	'userchamp',
+	'redline',
+	'storyteller',
+	'cloutchaser',
+	'measureup',
+	'dealmaker',
+	'pacemaker',
+	'tinfoil',
+] as const;
+
+/** Allowed banter buckets for Tier-0 `crewPersonaPacks`. */
+export const CREW_PERSONA_PACK_BANTER_KINDS = [
+	'poke',
+	'roast',
+	'hype',
+	'pip',
+	'watercooler',
+] as const;
+
+export type CrewPersonaPackBanterKind = (typeof CREW_PERSONA_PACK_BANTER_KINDS)[number];
+
+/** Strict placeholder allowlist for Tier-0 `crewPersonaPacks` banter templates. */
+export const CREW_PERSONA_PACK_ALLOWED_PLACEHOLDERS = ['{persona}', '{count}', '{streak}'] as const;
+
+/** Floor #8 hard ceilings for Tier-0 `crewPersonaPacks`. */
+export const CREW_PERSONA_PACK_LIMITS = {
+	maxPacksPerPlugin: 4,
+	maxManifestBytes: 64 * 1024,
+	maxPersonasPerPack: 24,
+	maxBanterTemplatesPerPersona: 16,
+	maxBanterChars: 280,
+	maxSvgPathBytes: 2048,
+	maxSvgCommands: 128,
+	maxSvgArcs: 8,
+	maxViewBoxAbs: 4096,
+	maxAlterEgosPerPersona: 4,
+	maxLabelChars: 64,
+	maxRoleSummaryChars: 240,
+} as const;
+
+/** Safe host-owned SVG icon data for a community persona flavor entry. */
+export interface CrewPersonaPackIconContribution {
+	/** Validated SVG path `d` data only (<= 2048 bytes, <= 128 cmds, <= 8 arcs). */
+	path: string;
+	/** Validated bounded positive 4-number SVG viewBox (`width > 0 && height > 0 && max(|v|) <= 4096`). */
+	viewBox: string;
+}
+
+/** Optional alter-ego label for a community persona flavor entry. */
+export interface CrewPersonaPackAlterEgoContribution {
+	id: string;
+	name: string;
+}
+
+/** One data-only community persona entry inside a Tier-0 `crewPersonaPacks` contribution. */
+export interface CrewPersonaPackPersonaContribution {
+	/** Namespaced id: `<pluginId>/<packLocalId>/<personaLocalId>`. */
+	id: string;
+	/** Local slug (strictly validated and never one of the 15 reserved built-in Crew slugs). */
+	localId: string;
+	displayName: string;
+	handle?: string;
+	squad?: string;
+	roleSummary?: string;
+	/** Validated `#rrggbb` color value. */
+	accentColor: string;
+	/** Host-owned safe SVG path + bounded positive viewBox. */
+	badgeIcon: CrewPersonaPackIconContribution;
+	alterEgos: CrewPersonaPackAlterEgoContribution[];
+	/** Plain-text banter templates keyed by banter kind (<= 16 total, <= 280 chars each). */
+	banter: Partial<Record<CrewPersonaPackBanterKind, string[]>>;
+}
+
+/**
+ * A Tier-0 data-only community Crew persona flavor pack (`contributes.crewPersonaPacks`).
+ * Pure visual + banter flavor: ZERO prompts, skills, commands, VV hooks, or code.
+ * Unsigned/untrusted packs require explicit user opt-in before entering Crew Composer or banter.
+ */
+export interface CrewPersonaPackContribution {
+	/** Namespaced id: `<pluginId>/<localId>`. */
+	id: string;
+	localId: string;
+	pluginId: string;
+	label: string;
+	description?: string;
+	personas: CrewPersonaPackPersonaContribution[];
+}
+
 /** A reusable prompt a plugin adds to the prompt catalog. */
 export interface PromptContribution {
 	id: string;
@@ -1012,7 +1120,7 @@ export interface PanelContribution {
 	entry: string;
 	placement: PanelPlacement;
 	size: PanelSize;
-	hostSettings?: 'media'[];
+	hostSettings?: ('media' | 'dictation')[];
 }
 
 /** A runtime agent a (tier-1) plugin registers - a Left Bar entry backed by a
@@ -1234,6 +1342,7 @@ export interface GroupingContribution {
 export interface PluginContributions {
 	themes: ThemeContribution[];
 	iconPacks: IconPackContribution[];
+	crewPersonaPacks: CrewPersonaPackContribution[];
 	prompts: PromptContribution[];
 	settings: SettingContribution[];
 	commandMacros: CommandMacroContribution[];
@@ -1253,6 +1362,7 @@ export interface PluginContributions {
 export interface AggregatedContributions {
 	themes: ThemeContribution[];
 	iconPacks: IconPackContribution[];
+	crewPersonaPacks: CrewPersonaPackContribution[];
 	prompts: PromptContribution[];
 	settings: SettingContribution[];
 	commandMacros: CommandMacroContribution[];
@@ -1433,6 +1543,8 @@ export const HOST_API = {
 	'services.media.decode': { capability: 'media:tools' },
 	'services.media.run': { capability: 'media:tools' },
 	'media.status': { capability: 'media:tools' },
+	'media.transcriptionStatus': { capability: 'media:tools' },
+	'media.transcribe': { capability: 'media:tools' },
 	'media.open': { capability: 'media:tools' },
 	'media.download': { capability: 'media:tools' },
 	'media.probe': { capability: 'media:tools' },
@@ -1447,6 +1559,8 @@ export const HOST_API = {
 	'agents.get': { capability: 'agents:read' },
 	'agents.dispatch': { capability: 'agents:dispatch' },
 	'agents.send': { capability: 'agents:dispatch' },
+	'agents.completeConversation': { capability: 'agents:dispatch' },
+	'agents.restoreConversation': { capability: 'agents:dispatch' },
 	'agents.generateTitle': { capability: 'agents:dispatch' },
 	'notifications.toast': { capability: 'notifications:toast' },
 	'settings.get': { capability: 'settings:read' },
@@ -1624,6 +1738,18 @@ export type AgentSendProgressEvent =
 			summary?: string;
 	  };
 
+/** One completed original from the authenticated plugin's own media job. */
+export interface OriginalAttachmentRef {
+	jobId: string;
+	audioId: string;
+}
+/** Staging evidence only; does not prove provider inspection of audio. */
+export interface OriginalAttachmentReceipt {
+	filename: string;
+	bytes: number;
+	sha256: string;
+}
+
 export interface MaestroAgentsApi {
 	list(): Promise<unknown>;
 	get(agentId: string): Promise<unknown>;
@@ -1634,13 +1760,36 @@ export interface MaestroAgentsApi {
 	send(
 		agentId: string,
 		prompt: string,
-		opts?: { sessionId?: string; onProgress?: (event: AgentSendProgressEvent) => void }
+		opts?: {
+			sessionId?: string;
+			conversationId?: string;
+			messageId?: string;
+			onProgress?: (event: AgentSendProgressEvent) => void;
+			originalAttachments?: readonly [OriginalAttachmentRef];
+		}
 	): Promise<{
 		success: boolean;
 		response: string | null;
 		sessionId: string | null;
+		conversationId?: string;
+		tabId?: string;
+		replayed?: boolean;
 		error?: string;
+		originalAttachments?: readonly [OriginalAttachmentReceipt];
 	}>;
+	restoreConversation(
+		agentId: string,
+		opts: { conversationId: string; sessionId: string }
+	): Promise<{
+		success: boolean;
+		sessionId: string | null;
+		tabId?: string;
+		conversationId?: string;
+	}>;
+	completeConversation(
+		agentId: string,
+		opts: { conversationId: string; messageId: string }
+	): Promise<{ success: boolean }>;
 }
 
 /** Read metadata-only history entries (`history:read`). */
@@ -1858,13 +2007,14 @@ export interface MaestroBackgroundApi {
 	list(): Promise<MaestroBackgroundHealth>;
 }
 
-/** Bounded media primitives. STT orchestration and result interpretation belong to plugins. */
+/** Bounded host media primitives and local-only Dictation clips. */
 export const MEDIA_LIMITS = {
 	maxDownloadBytes: 8 * 1024 * 1024,
 	maxDurationSeconds: 120,
 	jobTimeoutMs: 120_000,
 	maxProcessOutputBytes: 16 * 1024,
 	maxResultBytes: 128 * 1024,
+	maxTranscriptChars: 12000,
 	maxPcmBytes: 4 * 1024 * 1024,
 	maxJobsPerPlugin: 2,
 	maxJobs: 4,
@@ -1893,6 +2043,7 @@ export const MEDIA_ERROR_CODES = [
 	'MediaBusy',
 	'MediaProcessFailed',
 	'MediaOutputTooLarge',
+	'MediaLanguageUnsupported',
 ] as const;
 export type MediaErrorCode = (typeof MEDIA_ERROR_CODES)[number];
 
@@ -1917,8 +2068,33 @@ export interface MediaRunOptions {
 	/** Lowercase Whisper language code or auto (default). Translation is always off. */
 	language?: string;
 }
+export interface MediaTranscriptionStatus {
+	state: 'ready' | 'unavailable';
+	taskId: 'dictation';
+	/** Selected host Dictation language; null if no supported local assignment. */
+	language: 'de' | 'en' | null;
+	modelId: string | null;
+	languages: string[];
+	reason: string | null;
+}
+export interface MediaTranscriptionResult {
+	text: string;
+	language: 'de' | 'en';
+	durationSeconds: number;
+	modelId: string;
+	translated: false;
+}
+
 export interface MaestroMediaApi {
 	status(): Promise<MediaToolStatus>;
+	/** Local Dictation and ffprobe/ffmpeg readiness; never loads a model or probes cloud. */
+	transcriptionStatus(): Promise<MediaTranscriptionStatus>;
+	/** Decoded own PCM through the core pool. Omit language to use the host setting; an explicit value must match it. No live voice session. */
+	transcribe(
+		jobId: string,
+		audioId: string,
+		options: { language?: 'de' | 'en' }
+	): Promise<MediaTranscriptionResult>;
 	/** Reserves an opaque job without I/O. Fixed deadline starts here. */
 	open(): Promise<{ jobId: string }>;
 	download(jobId: string, url: string): Promise<{ audioId: string; bytes: number }>;

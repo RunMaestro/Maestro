@@ -15,6 +15,7 @@ import {
 } from '../../../shared/maestro-lib/translation/resource-projections';
 import { assertTranslationKnowledgeDirectory } from '../../../shared/maestro-lib/translation/knowledge-binding';
 import { translationHash } from '../../../shared/maestro-lib/translation/identity';
+import { encodeClaudeProjectPath } from '../../../shared/pathUtils';
 import { generateUUID } from '../../../shared/uuid';
 import {
 	NativeTranslationService,
@@ -112,7 +113,35 @@ describe('translation filesystem boundary', () => {
 			await expect(localTranslationFs.createExclusive(link, 'dangling link')).rejects.toMatchObject(
 				{ code: 'EEXIST' }
 			);
+			// The refusal must not have written through the dangling link either.
+			expect(await localTranslationFs.exists(file)).toBe(false);
 		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it('refuses a link at the exclusive target under the Windows rules, which follow it', async () => {
+		// Windows `wx` (CREATE_NEW) follows a dangling link and creates its target.
+		// The guard runs only there, so it is exercised here on every platform.
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-fs-windows-'));
+		const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+		Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+		try {
+			const outside = path.join(root, 'outside.json');
+			const link = path.join(root, 'link.json');
+			await fs.symlink(outside, link, 'file');
+			const onCreated = vi.fn(async () => undefined);
+			await expect(
+				localTranslationFs.createExclusive(link, 'escaped', { onCreated })
+			).rejects.toMatchObject({ code: 'EEXIST' });
+			expect(onCreated).not.toHaveBeenCalled();
+			await expect(fs.lstat(outside)).rejects.toMatchObject({ code: 'ENOENT' });
+			const file = path.join(root, 'plain.json');
+			await localTranslationFs.createExclusive(file, 'kept', { onCreated });
+			expect(onCreated).toHaveBeenCalledOnce();
+			expect(await fs.readFile(file, 'utf8')).toBe('kept');
+		} finally {
+			Object.defineProperty(process, 'platform', platform);
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
@@ -166,7 +195,7 @@ describe('translation filesystem boundary', () => {
 			};
 			expect(
 				await discoverClaudeMemoryRoot(projectRoot, accountRoot, projectRoot, nativeFs)
-			).toEqual({ path: path.join(projectRoot, 'memory'), source: 'project' });
+			).toEqual({ path: path.join(projectRoot, 'memory'), source: 'project', ignored: [] });
 			const { artifacts } = await collectTranslationResources(
 				identity,
 				{ projectKnowledge: true, selectedUserResources: [] },
@@ -240,9 +269,10 @@ describe('translation filesystem boundary', () => {
 			const claudeRoot = path.join(virtualRoot, 'claude');
 			const userDataDir = path.join(virtualRoot, 'data');
 			await nativeFs.mkdir(projectRoot, { recursive: true });
-			await nativeFs.mkdir(codexRoot, { recursive: true });
+			// Codex keeps its rollouts in `<CODEX_HOME>/sessions`, the folder a source is confined to.
+			await nativeFs.mkdir(path.join(codexRoot, 'sessions'), { recursive: true });
 			await nativeFs.mkdir(claudeRoot, { recursive: true });
-			const sourcePath = path.join(codexRoot, 'source.jsonl');
+			const sourcePath = path.join(codexRoot, 'sessions', 'source.jsonl');
 			const bytes = Buffer.from(
 				JSON.stringify({
 					type: 'response_item',
@@ -313,6 +343,158 @@ describe('translation filesystem boundary', () => {
 		}
 	});
 
+	it.each([
+		'backup',
+		'live',
+		'missing',
+		'permission',
+		'malformed',
+		'wrong-session',
+		'escape',
+		'changed',
+		'reappeared',
+	])('handles Claude transcript recovery safely: %s', async (scenario) => {
+		const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-backup-'));
+		try {
+			const root = await fs.realpath(temporary);
+			const virtualRoot = path.join(root, 'virtual');
+			const { nativeFs } = remapTranslationFs(virtualRoot, path.join(root, 'native'));
+			const projectRoot = path.join(virtualRoot, 'project');
+			const claudeRoot = path.join(virtualRoot, 'claude');
+			const codexRoot = path.join(virtualRoot, 'codex');
+			const userDataDir = path.join(root, 'data');
+			const sourcePath = path.join(
+				claudeRoot,
+				'projects',
+				encodeClaudeProjectPath(projectRoot),
+				'source.jsonl'
+			);
+			const backupPath = `${sourcePath}.maestro-presanitize.bak`;
+			await nativeFs.mkdir(path.dirname(sourcePath), { recursive: true });
+			await nativeFs.mkdir(projectRoot, { recursive: true });
+			await nativeFs.mkdir(codexRoot, { recursive: true });
+			const bytes = Buffer.from(
+				JSON.stringify({
+					type: 'user',
+					uuid: 'message',
+					sessionId: scenario === 'wrong-session' ? 'other' : 'source',
+					cwd: projectRoot,
+					message: { role: 'user', content: 'Keep this history.\r\n' },
+				}) + '\n'
+			);
+			if (scenario !== 'missing')
+				await nativeFs.createExclusive(backupPath, scenario === 'malformed' ? '{broken' : bytes);
+			if (scenario === 'live') await nativeFs.createExclusive(sourcePath, bytes);
+			if (scenario === 'permission') {
+				const stat = nativeFs.stat.getMockImplementation()!;
+				nativeFs.stat.mockImplementation(async (file) => {
+					if (file === sourcePath) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+					return stat(file);
+				});
+			}
+			if (scenario === 'escape') {
+				// Model a transport reporting a backup link outside the selected account.
+				const lstat = nativeFs.lstat.getMockImplementation()!;
+				const realpath = nativeFs.realpath.getMockImplementation()!;
+				nativeFs.lstat.mockImplementation(async (file) =>
+					file === backupPath ? { ...(await lstat(file)), isSymbolicLink: () => true } : lstat(file)
+				);
+				nativeFs.realpath.mockImplementation(async (file) =>
+					file === backupPath ? path.join(virtualRoot, 'outside.jsonl') : realpath(file)
+				);
+			}
+			const session: TranslationServiceSession = {
+				id: 'agent',
+				name: 'Synthetic',
+				cwd: projectRoot,
+				toolType: 'claude-code',
+				aiTabs: [{ id: 'tab', agentSessionId: 'source' }],
+			};
+			const service = new NativeTranslationService({
+				userDataDir,
+				nativeFs,
+				getSession: () => session,
+				persist: vi.fn(),
+				resolveIdentity: async (_session, provider) => ({
+					provider,
+					version: provider === 'codex' ? '0.162.1' : '2.1.296',
+					accountRoot: provider === 'codex' ? codexRoot : claudeRoot,
+					projectRoot,
+				}),
+				getProvider: vi.fn(),
+				providerConfig: () => ({}),
+				globalEnv: () => ({}),
+				isBusy: () => false,
+				findCodexSessionFile: vi.fn(),
+				history: async () => [],
+				execGit: async () => ({ exitCode: 128, stdout: '', stderr: 'not a git repository' }),
+				execFile: vi.fn(),
+				contextWindow: () => 200_000,
+			});
+			const report = await service.run({
+				agentId: session.id,
+				destination: 'codex',
+				action: 'plan',
+			});
+			if (['missing', 'permission', 'escape'].includes(scenario)) {
+				expect(report.success).toBe(false);
+				expect(report.error).toContain(
+					scenario === 'missing' ? 'ENOENT' : scenario === 'permission' ? 'denied' : 'escapes'
+				);
+				if (scenario === 'permission')
+					expect(nativeFs.readFile).not.toHaveBeenCalledWith(backupPath);
+				return;
+			}
+			if (['malformed', 'wrong-session'].includes(scenario)) {
+				expect(report.plan?.status).toBe('blocked');
+				expect(report.plan?.limitations).toContainEqual(
+					expect.objectContaining({
+						code: scenario === 'malformed' ? 'malformed-native-record' : 'native-session-mismatch',
+						severity: 'block',
+					})
+				);
+				return;
+			}
+			expect(report.error).toBeUndefined();
+			expect(report.plan?.status).toBe('ready');
+			const archive = new TranslationArchive(path.join(userDataDir, 'provider-translations'));
+			const journal = await archive.read(session.id, report.plan!.id);
+			const artifact = journal.conversations[0].artifacts[0];
+			expect(artifact.sourcePath).toBe(scenario === 'live' ? sourcePath : backupPath);
+			expect(Buffer.from(artifact.bytesBase64, 'base64')).toEqual(bytes);
+			expect(await nativeFs.readFile(backupPath)).toEqual(bytes);
+			if (scenario === 'live') {
+				expect(report.plan?.limitations.some((l) => l.code === 'native-backup-recovery')).toBe(
+					false
+				);
+				expect(nativeFs.readFile.mock.calls.filter(([file]) => file === backupPath)).toHaveLength(
+					1
+				);
+			} else {
+				expect(report.plan?.limitations).toContainEqual(
+					expect.objectContaining({ code: 'native-backup-recovery', severity: 'warning' })
+				);
+				await expect(nativeFs.stat(sourcePath)).rejects.toMatchObject({ code: 'ENOENT' });
+				const host = (service as any).host(journal);
+				await expect(host.assertSourceUnchanged(journal)).resolves.toBeUndefined();
+				if (scenario === 'changed') {
+					await nativeFs.atomicWrite(backupPath, Buffer.concat([bytes, Buffer.from('\n')]));
+					await expect(host.assertSourceUnchanged(journal)).rejects.toThrow(
+						'Native source changed since preflight'
+					);
+				}
+				if (scenario === 'reappeared') {
+					await nativeFs.createExclusive(sourcePath, bytes);
+					await expect(host.assertSourceUnchanged(journal)).rejects.toThrow(
+						'reappeared since backup preflight'
+					);
+				}
+			}
+		} finally {
+			await fs.rm(temporary, { recursive: true, force: true });
+		}
+	});
+
 	it('reads Codex RPC imports back through the native port', async () => {
 		const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-fs-codex-'));
 		try {
@@ -320,8 +502,8 @@ describe('translation filesystem boundary', () => {
 			const virtualRoot = path.join(root, 'virtual');
 			const { nativeFs } = remapTranslationFs(virtualRoot, path.join(root, 'native'));
 			const accountRoot = path.join(virtualRoot, 'codex');
-			await nativeFs.mkdir(accountRoot, { recursive: true });
-			const file = path.join(accountRoot, 'rollout.jsonl');
+			await nativeFs.mkdir(path.join(accountRoot, 'sessions'), { recursive: true });
+			const file = path.join(accountRoot, 'sessions', 'rollout.jsonl');
 			const source = {
 				provider: 'claude-code' as const,
 				version: '2.1.296',

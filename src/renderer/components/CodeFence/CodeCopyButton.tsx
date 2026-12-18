@@ -4,42 +4,52 @@
  * PrismCodeBlock, wizard bubbles, release notes) so each fence copies the same
  * way and looks the same. The parent must be `position: relative`.
  *
+ * The button swaps to a checkmark after a copy, so every caller gets visible
+ * feedback even when its `onCopy` only writes the clipboard or runs in a
+ * window with no center flash (Quick Chat).
+ *
  * CopyablePre wraps a plain `<pre>` (presets without a highlighter) with the
  * button, extracting the fence text from the rendered children.
  */
 
 import React from 'react';
-import { Clipboard } from 'lucide-react';
+import { Check, Clipboard } from 'lucide-react';
 import type { Theme } from '../../types';
 import { copyTextWithFlash, extractInlineCodeText } from '../../utils/inlineCodeCopy';
+import { useCopiedFeedback } from '../../hooks/ui/useCopiedFeedback';
+
+/** A fence copy handler. Returning (or resolving to) `false` means the copy failed. */
+export type CodeCopyHandler = (text: string) => unknown;
 
 interface CodeCopyButtonProps {
 	code: string;
 	theme: Theme;
 	/** Override the copy action. Defaults to clipboard write + center flash. */
-	onCopy?: (text: string) => void;
+	onCopy?: CodeCopyHandler;
 }
 
 export function CodeCopyButton({ code, theme, onCopy = copyTextWithFlash }: CodeCopyButtonProps) {
+	const { copied, runCopy } = useCopiedFeedback();
 	return (
 		<button
 			type="button"
 			onClick={(e) => {
 				// Fences can sit inside clickable containers (wizard bubbles, list rows).
 				e.stopPropagation();
-				onCopy(code);
+				void runCopy(() => onCopy(code));
 			}}
 			className="absolute top-2 right-2 p-1.5 rounded opacity-70 hover:opacity-100 transition-opacity z-10"
 			style={{
 				backgroundColor: theme.colors.bgActivity,
-				color: theme.colors.textDim,
-				border: `1px solid ${theme.colors.border}`,
+				color: copied ? theme.colors.success : theme.colors.textDim,
+				border: `1px solid ${copied ? theme.colors.success : theme.colors.border}`,
 			}}
-			title="Copy code"
-			aria-label="Copy code"
+			title={copied ? 'Copied' : 'Copy code'}
+			aria-label={copied ? 'Copied' : 'Copy code'}
 			data-testid="code-copy-button"
+			data-copied={copied || undefined}
 		>
-			<Clipboard className="w-3.5 h-3.5" />
+			{copied ? <Check className="w-3.5 h-3.5" /> : <Clipboard className="w-3.5 h-3.5" />}
 		</button>
 	);
 }

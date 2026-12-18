@@ -1,0 +1,277 @@
+---
+title: Cue Safety and Limits
+description: How Cue decides what an unattended run may do, what it does when a run crosses a limit, and how you approve, override, or revoke a decision.
+icon: shield
+---
+
+Cue runs agents and shell commands when you are not there. Its safety rules decide how much Cue may do on its own, and when it must stop and ask you. This page tells you how the rules work, why a run can pause or be blocked, and how to let it continue.
+
+The rules apply everywhere Cue runs: the desktop app, `maestro-cli`, a browser session, and a [headless server](./maestro-cue-server).
+
+## Open the Safety tab
+
+The **Safety** tab of the Cue modal is the one place to see and change Cue's safety state.
+
+| Way in          | How                                                                                   |
+| --------------- | ------------------------------------------------------------------------------------- |
+| Keyboard        | `Opt+Cmd+Shift+S` (macOS) or `Alt+Ctrl+Shift+S` (Windows/Linux)                       |
+| Command Palette | **Maestro Cue: Safety & Active Overrides**                                            |
+| Menu            | **Maestro Cue Safety** in the main menu                                               |
+| Cue modal       | The **Safety** tab, or the safety pill in the modal header                            |
+| CLI             | `maestro-cli open cue --tab safety` opens it; `maestro-cli cue policy` reads and acts |
+
+The header pill shows the state at a glance: the preset name when all is calm, an amber count with the shortest time left when overrides are active, and a red pill when a run waits for you or SusFactor runs fail-open. The Safety tab label carries a count of open items.
+
+The tab has four parts, in this order:
+
+1. **Needs a decision.** Every paused run, every quarantined delivery, and every warning about your settings. Each item says what happened, why, and what you can do.
+2. **Overrides in effect.** The rules you chose to waive, with the time left and a **Revoke** button. **Revert All** revokes them all.
+3. **Limits.** The preset picker and the numbers the preset sets.
+4. **History.** The audit trail of every decision, folded away. Search it by text or receipt ID.
+
+When something needs you, a banner also shows below the Cue modal header on every tab. Click its close button to hide it. The items stay on the Safety tab, and the tab count keeps them in view. When the Cue modal is closed, a toast tells you instead. Click the toast to open the Safety tab at the paused run. The toast also stays in the Notification Center.
+
+## Presets
+
+A preset sets the limits Cue keeps to without asking. It applies to the whole computer, not to one project. The default is **Balanced**.
+
+| Limit                                                         | Strict     | Balanced (default) | Power User |
+| ------------------------------------------------------------- | ---------- | ------------------ | ---------- |
+| Runs at once, per agent (`max_concurrent`)                    | 1          | 2                  | 4          |
+| Runs at once, all agents (`max_global_concurrent`)            | 3          | 6                  | 12         |
+| Chain depth (`max_chain_depth`)                               | 5          | 10                 | 12         |
+| Runs per chain (`max_chain_runs`)                             | 10         | 25                 | 60         |
+| Runs per hour, per subscription (`max_runs_per_hour`)         | 20         | 120                | 300        |
+| Spend per day (`max_cost_usd_per_day`)                        | $10        | none               | none       |
+| Tokens per day (`max_tokens_per_day`)                         | 500,000    | none               | none       |
+| Failures in a row before a pause (`circuit_breaker_failures`) | 3          | 5                  | 10         |
+| Permission for external events                                | `readonly` | `standard`         | `standard` |
+| SusFactor with no verdict, desktop                            | `closed`   | `escalate`         | `open`     |
+| SusFactor with no verdict, headless server                    | `closed`   | `closed`           | `open`     |
+
+Only Strict sets a daily spend or token cap. The cost Cue counts is an estimate at API list prices, and a subscription plan (Claude Max, ChatGPT) does not bill that amount, so a default cap would stop your automation for money you never spent. If you pay per token, set `settings.max_cost_usd_per_day`. On Balanced and Power User, any value you set lowers the limit, so Cue does not ask you to approve it.
+
+**Custom** uses the limits of the highest preset you may use (Power User, unless an organization policy sets a lower maximum). Set each limit yourself in `cue.yaml`.
+
+A preset is a threshold for approval. When you save a `cue.yaml` with a value above the preset, Cue asks you to approve it (see [When you save](#when-you-save)). A preset is also the run-time default: when a `cue.yaml` does not set a limit, Cue uses the preset's value. Runs at once per agent is the exception. It is `1` unless `cue.yaml` sets `max_concurrent`, and the preset only sets how high it may go without asking. See [What Cue enforces at run time](#what-cue-enforces-at-run-time).
+
+To change the preset:
+
+- In the Safety tab, pick it under **Limits**. When you switch to Strict while overrides are active, a banner offers to revoke them too.
+- From the CLI: `maestro-cli cue policy preset get` and `maestro-cli cue policy preset set <strict|balanced|power-user|custom>`.
+
+A browser session (web interface) cannot change the preset. It shows a **Copy CLI** button with the command to run on the computer.
+
+### Organization policy
+
+An organization can install a managed policy that sets the highest preset you may use. The Safety tab then shows a lock with the managed policy revision. A preset above the maximum is refused. A new policy revision ends every override granted before it.
+
+## The four rule tiers
+
+Each rule has a tier. The tier decides what Cue does when the rule applies.
+
+| Tier | Name       | What happens                                                   | Can you override it?                       |
+| ---- | ---------- | -------------------------------------------------------------- | ------------------------------------------ |
+| 0    | Hard floor | The save or the run is refused                                 | No                                         |
+| 1    | Guardrail  | A warning, or a pause when a run crosses a limit               | Yes, with one click ("Flex", "Allow once") |
+| 2    | Risk       | Cue asks before it saves or runs                               | Yes, with a scoped approval                |
+| 3    | Critical   | Cue asks, and you must type a reason and a confirmation phrase | Yes, for a short time only                 |
+
+Some examples of each tier:
+
+- **Hard floors:** files that leave the project, secret redaction, webhook authentication, a `:` in a subscription name, `shell_arg_mode: posix-quoted` on Windows, and a value outside its allowed range (for example `settings.timeout_minutes` above 480).
+- **Guardrails:** heartbeat intervals under 1 minute, poll intervals under 5 minutes, concurrency, queue size, chain depth, run timeout, and payload and debounce sizes.
+- **Risks:** a shell command on an external trigger (`github.*`, `webhook.received`), `shell_arg_mode: raw-legacy`, a webhook listener on a non-loopback address, an outbound webhook to a private address, a bundle import with shell commands, more than 5 fan-out targets, higher run or spend caps, `max_notifications: 0`, an Auto Run document outside the project, and broad file-watcher changes.
+- **Critical:** `permission_mode: full` on an external trigger, and turning off all rate and budget caps together. The list also names two rules, `cue.critical.destructive-action` and `cue.critical.raw-env-passthrough`, that no check enforces yet: do not rely on them.
+
+To list every rule with its ID, tier, and allowed scopes, run `maestro-cli cue policy list` (add `--tier <0-3>` to filter).
+
+## When you save
+
+When you save `cue.yaml` from the YAML editor or the Pipeline Graph, Cue checks it against the rules first.
+
+- **YAML editor.** A panel under the editor counts **Hard Floors (blocks save)**, **Risks (consent on save)**, and **Guardrails**. Each finding has **Jump** (to its line), a one-click safe fix when one exists, **Flex** for a guardrail, and **Review...** for a risk.
+- **Pipeline Graph.** A chip in the toolbar shows the same counts. Click it to list the findings, jump to the node, or apply a safe fix. A node with a finding shows a small badge (Floor, Critical, Risk, or Guardrail). Guardrails are advisory and do not block a save.
+- A **Hard Floor** blocks the save until you fix it.
+- A **Risk** or **Critical** opens one consent dialog for all of them when you click **Save**. It shows what the change can affect (agents, subscriptions, shell commands). Pick a scope for each approval. A critical rule also needs a reason of 8 characters or more and the exact confirmation phrase the dialog shows (for example `ALLOW FULL ACCESS <target>`).
+- If the check itself fails, **Save** stays off. The chip turns red with the error and a **Retry**.
+
+The same check runs on `maestro-cli cue config validate`, `cue settings set`, `cue trigger`, `cue schedule`, `bundle import`, and `cue engine start`. See [From the CLI](#from-the-cli).
+
+## What Cue enforces at run time
+
+These limits apply to each run. Where `cue.yaml` sets no value, the preset's value applies (the Balanced value is shown):
+
+| Limit                           | Default                          | Set it with                                                              |
+| ------------------------------- | -------------------------------- | ------------------------------------------------------------------------ |
+| Failures in a row               | Preset (5)                       | `settings.circuit_breaker_failures`                                      |
+| Pause after those failures      | 15 minutes                       | `settings.circuit_breaker_cooldown_minutes` (1-1440)                     |
+| Runs per chain                  | Preset (25 per triggering event) | `settings.max_chain_runs`                                                |
+| Chain depth                     | Preset (10 hops)                 | `settings.max_chain_depth`                                               |
+| Runs per hour, per subscription | Preset (120)                     | `settings.max_runs_per_hour`, or `max_runs_per_hour` on one subscription |
+| Runs at once, all agents        | Preset (6)                       | `settings.max_global_concurrent`                                         |
+| Runs at once, per agent         | 1                                | `settings.max_concurrent`                                                |
+| Spend per day (rolling 24 h)    | Preset (none)                    | `settings.max_cost_usd_per_day`                                          |
+| Tokens per day (rolling 24 h)   | Preset (none)                    | `settings.max_tokens_per_day`                                            |
+
+On Strict, the preset's token cap counts only runs whose provider reports no cost, since the spend cap already covers the rest. A `max_tokens_per_day` you set counts every token.
+
+When more than one `cue.yaml` sets `max_global_concurrent`, `max_cost_usd_per_day`, or `max_tokens_per_day`, the lowest value applies to all of Cue.
+
+A run that hits one of these limits does not start. On the desktop it is **paused** and waits for you (see [Paused runs](#paused-runs)):
+
+- **Failures in a row.** The subscription pauses after the set number of failed or timed-out runs, for 15 minutes unless `settings.circuit_breaker_cooldown_minutes` sets another length. A heartbeat tick that falls in the pause is skipped and the next tick tries again; a run from any other trigger waits for your approval. **Run Now** and `maestro-cli cue trigger` still run it, so you can test a fix. A successful run resets the count.
+- **Runs per chain.** The banner offers **Allow +25 Runs** and **Stop Chain**.
+- **Runs per hour.** A heartbeat tick past the limit is skipped, with a line in the log and no approval request: the next tick runs when the hour has room. A run from any other trigger, and a manual run, waits for your approval.
+- **Daily spend.** The run waits for your approval.
+- **Chain depth.** A chain step past the limit does not run, and the log shows an error. It does not pause.
+
+A shell command on an external trigger (`github.*`, `webhook.received`, `plugin.event`), and any shell command with `shell_arg_mode: raw-legacy`, is checked again just before it runs, not only when you save. A `cue.yaml` edited outside Maestro therefore cannot skip the approval: without an override for `cue.risk.shell-untrusted-payload` the run fails before it starts, and the log names the rule. An override with the **Just Once** scope covers one run.
+
+A `file.changed` subscription also ignores changes in its project while a Cue run is active there, and for 2 seconds after the run ends (`self_edit_cooldown_ms`). This stops a run that edits a watched file from starting itself again. `allow_self_retrigger: true` turns this off. Both `allow_self_retrigger: true` and a cooldown below the default are risks that need your approval.
+
+## Paused runs
+
+When a run crosses a guardrail or a risk at run time, the desktop app pauses it. The Activity Log shows it as **Paused by Guardrail**, and it holds no run slot while it waits.
+
+Open the paused run from the banner, the toast, or the Safety tab. The **Pending Escalations** drawer shows what the run would do and lets you:
+
+- **Allow Once** (or **Allow +25 Runs** for a chain cap). The run continues.
+- Approve with a wider scope (see [Scopes](#overrides-and-scopes)).
+- **Keep Blocked** (or **Stop** for a guardrail). The run does not happen.
+
+A paused run waits 15 minutes. After that it expires and does not run. Approval is single use: each paused run has its own token.
+
+A **headless server** never pauses a run, because nobody is there to approve it. It blocks the run at once, records it as blocked, and sends a `cue.policy_blocked` notice to `--notify-webhook` when you set one. To let such a run happen on a server, grant the override first with `maestro-cli cue policy waive --data-dir <dir>`.
+
+## Overrides and scopes
+
+When you approve a rule, Cue records an override (a waiver). The scope decides how far it reaches:
+
+| Scope          | Covers                                     |
+| -------------- | ------------------------------------------ |
+| `once`         | One run or one save                        |
+| `duration`     | Everything the rule covers, for a set time |
+| `subscription` | One subscription                           |
+| `pipeline`     | One pipeline                               |
+| `project`      | One project folder                         |
+| `global`       | Every project on this computer             |
+
+Not every rule allows every scope. Time limits:
+
+- A `duration` override for a guardrail or a risk lasts up to 7 days.
+- A critical override lasts up to 24 hours. A `subscription` override for full access on an external trigger lasts up to 7 days. Destructive actions allow `once` only.
+
+An override also ends when the thing it covers changes. If you edit the subscription's prompt, command, or permission mode, the old approval does not apply to the new version. A run queued before the edit cannot use an approval granted after it.
+
+Revoke an override on the Safety tab (**Revoke**, or **Revert All**), from the Command Palette (**Maestro Cue: Revert All Safety Overrides**), or with `maestro-cli cue policy revoke <waiver-id>` or `revoke --all`.
+
+## Who can approve
+
+- **Desktop app and `maestro-cli` on the same computer:** every action.
+- **Browser session (web interface):** can stop a paused run, flex a guardrail, and revoke one override. It cannot approve a risk or a critical rule, change the preset, revoke all, or allow or dismiss a SusFactor item. Those buttons show **Copy CLI** with the command to run on the computer.
+
+## Permission mode for external events
+
+Each prompt run has a permission mode, set with `permission_mode` on the subscription:
+
+| Mode       | What the agent may do                                         |
+| ---------- | ------------------------------------------------------------- |
+| `readonly` | Read only. The agent runs in its provider's read-only mode    |
+| `standard` | The provider's normal permissions, without skipping approvals |
+| `full`     | All tools, with approvals skipped                             |
+
+- **Internal triggers** (files, timers, schedules, tasks, agent completions, startup, presence, `cli.trigger`) use `permission_mode` when you set it, and `full` when you do not.
+- **External triggers** (`github.*`, `webhook.received`, plugin events) carry text that someone else wrote. They use the preset's mode when you do not set one: `readonly` on Strict, `standard` on Balanced and Power User. `full` on an external trigger needs a critical override for that subscription. Without one, the run pauses on the desktop and is blocked on a server.
+
+## SusFactor screening
+
+SusFactor, from 0DIN.ai, scores text from outside (GitHub issue and pull request bodies, comments and reviews, and `webhook.received` bodies) for prompt injection before an agent sees it.
+
+**Connect it.** Set `ODIN_API_TOKEN` in the environment. The desktop app also reads the token from the OS credential store (service `ODIN_API_TOKEN`, account = your OS user name). Screening sends the scored text, private repositories included, to `defense.0din.ai`.
+
+**What it does:**
+
+- A score at or above `settings.susfactor_threshold` (default `0.95`) blocks the item. The item goes to quarantine and you get a notice. This always applies, whatever the fail mode.
+- Text longer than `settings.susfactor_max_chars` (default 20,000) is cut before it is scored, and the agent gets only the scored part.
+- When SusFactor is not connected (no token, 0DIN refuses the token, or the service cannot be reached), the event runs unscreened. The log says so, and the run's event data carries `susfactorUnscreened` with the reason. A managed policy that requires the scan blocks the event instead.
+- When SusFactor is connected but gives no usable score, `settings.susfactor_fail_mode` decides: `closed` blocks the item, `escalate` pauses it for you (a server blocks it), and `open` lets it run with a loud warning. The default comes from the preset.
+
+When the fail mode is `open`, the Safety tab shows a warning with **Switch to Balanced** and an option to accept the risk. After you accept it, a **Warn me again** link stays under **Limits**.
+
+**Quarantined items.** The Safety tab lists each one with its score and the flagged text. **Allow once** runs it one time for that subscription and that exact text. **Dismiss** keeps it blocked. From the CLI:
+
+```bash
+maestro-cli cue susfactor list
+maestro-cli cue susfactor allow <subscription-id> <content-hash> --reason "Reviewed by hand" --dispatch
+maestro-cli cue susfactor dismiss <subscription-id> <content-hash>
+```
+
+Set `settings.susfactor_enabled: false` to turn screening off for a project. Lowering `susfactor_threshold` below about 0.9 starts to block ordinary security text.
+
+## Bundles
+
+A bundle import is safe by default: it refuses shell commands, MCP servers, and executable files, and imports every trigger paused. See [Before you import](./maestro-cue-bundles#before-you-import).
+
+## The audit trail
+
+Every override, revoke, preset change, approval, and block writes a receipt. Receipts are hash-chained, so a change to an old record shows. They live in `<data directory>/policy-receipts/policy-receipts.sqlite`. The receipt ID shows on each override in the Safety tab. In the Activity Log, a run that a rule paused or blocked shows **Paused by Guardrail** or **Blocked by Policy** with the rule ID. Click **View in Safety Audit** to find its receipt in the History.
+
+```bash
+maestro-cli cue policy audit --limit 20
+maestro-cli cue policy audit --policy cue.risk.shell-untrusted-payload --since 2026-12-01
+```
+
+A critical override needs a signing key. The desktop uses the OS credential store. A headless host with no credential store can use `--policy-key-file <path>`, a key file with mode `0400` or `0600`.
+
+## From the CLI
+
+```bash
+# Rules, preset, overrides
+maestro-cli cue policy list --tier 2
+maestro-cli cue policy preset get
+maestro-cli cue policy preset set strict
+maestro-cli cue policy waivers --all
+
+# Grant an override
+maestro-cli cue policy waive cue.guard.timeout-minutes --scope project --project ~/code/app --reason "Long builds"
+maestro-cli cue policy waive cue.critical.unattended-full-access --scope subscription \
+  --subscription pr-fixer --ttl 24h --reason "Trusted repo, reviewed" --confirm-phrase "ALLOW FULL ACCESS pr-fixer"
+
+# Paused runs
+maestro-cli cue policy escalations
+maestro-cli cue policy resolve <escalation-id> --token <token> --approve
+maestro-cli cue policy resolve <escalation-id> --token <token> --abort
+
+# Revoke
+maestro-cli cue policy revoke <waiver-id>
+maestro-cli cue policy revoke --all --tier 3
+```
+
+With the desktop app running, these commands go through the app. With the app closed, or with `--data-dir`, they work on the data directory directly. Add `--json` for scripts.
+
+**Exit code 6.** A CLI command that a safety rule refuses exits with code `6` (`PolicyBlocked`). The output names the rule, and for a critical rule it prints the exact confirmation phrase. To continue in one step, add these flags to `cue trigger`, `cue schedule`, `cue settings set`, `bundle import`, or `cue engine start`:
+
+| Flag                             | Use                                                                  |
+| -------------------------------- | -------------------------------------------------------------------- |
+| `--override <policy-id=value>`   | Override a guardrail or a risk with a value (repeatable)             |
+| `--acknowledge-risk <policy-id>` | Approve a risk or a critical rule (repeatable)                       |
+| `--scope <scope>`                | Scope of the override (default `once`)                               |
+| `--ttl <duration>`               | Time for `--scope duration`, for example `15m`, `1h`, `24h`, `7d`    |
+| `--reason <text>`                | Reason in the audit trail (8 characters or more for a critical rule) |
+| `--confirm-phrase <exact>`       | The exact confirmation phrase for a critical rule                    |
+
+`--force` never approves a safety rule. It only resolves bundle conflicts.
+
+## Troubleshooting
+
+| What you see                                      | Why                                                                                            | What to do                                                                                  |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Save is off, "Hard Floor (blocks save)"           | A value is out of range or a rule cannot be waived                                             | Use **Jump** and the safe fix, or change the value                                          |
+| A consent dialog opens on Save                    | The file has a risk or a critical rule                                                         | Approve with a scope, or apply the safe fix                                                 |
+| A run shows as paused                             | It crossed a limit at run time                                                                 | Approve or keep it blocked from the banner or the Safety tab within 15 minutes              |
+| A subscription stops running after failures       | The failure limit paused it for 15 minutes                                                     | Fix the cause, then use **Run Now**; a successful run resets it                             |
+| A GitHub or webhook event never reaches the agent | SusFactor quarantined it                                                                       | Check the Safety tab or `cue susfactor list`; allow once or dismiss                         |
+| A server run is blocked, never paused             | Headless hosts block instead of asking                                                         | Grant the override first with `cue policy waive --data-dir <dir>`                           |
+| A CLI command exits `6`                           | A safety rule refused it                                                                       | Read the rule in the output; add `--acknowledge-risk` or `--override`, or change the config |
+| An approval stopped working                       | The subscription changed, the override expired, or a new managed policy revision was installed | Approve the new version                                                                     |

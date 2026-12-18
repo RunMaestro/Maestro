@@ -57,23 +57,25 @@ Type `{{` in the prompt editor to trigger autocomplete. Use arrow keys to naviga
 
 Available in all prompts:
 
-| Variable                   | Description                                                    |
-| -------------------------- | -------------------------------------------------------------- |
-| `{{CONDUCTOR_PROFILE}}`    | Your About Me profile from Settings → General                  |
-| `{{AGENT_NAME}}`           | Agent name                                                     |
-| `{{AGENT_ID}}`             | Agent UUID (for CLI targeting)                                 |
-| `{{AGENT_PATH}}`           | Agent home directory path                                      |
-| `{{AGENT_GROUP}}`          | Agent's group name (if grouped)                                |
-| `{{AGENT_SESSION_ID}}`     | Agent session ID                                               |
-| `{{AGENT_HISTORY_PATH}}`   | Path to agent's history JSON file                              |
-| `{{COMPUTER_HISTORY_DIR}}` | Computer History store on this computer (empty for SSH agents) |
-| `{{TAB_ID}}`               | This conversation's AI tab ID (for CLI targeting)              |
-| `{{TAB_NAME}}`             | Custom tab name                                                |
-| `{{TOOL_TYPE}}`            | Agent type (claude-code, codex, opencode, factory-droid)       |
-| `{{CWD}}`                  | Working directory                                              |
-| `{{WORKTREE_BASE_PATH}}`   | Directory where git worktrees are created (empty if unset)     |
-| `{{CONTEXT_USAGE}}`        | Context window usage percentage                                |
-| `{{MAESTRO_CLI_PATH}}`     | Path to the maestro-cli binary                                 |
+| Variable                   | Description                                                                        |
+| -------------------------- | ---------------------------------------------------------------------------------- |
+| `{{CONDUCTOR_PROFILE}}`    | Your About Me profile from Settings → General                                      |
+| `{{AGENT_NAME}}`           | Agent name                                                                         |
+| `{{AGENT_ID}}`             | Agent UUID (for CLI targeting)                                                     |
+| `{{AGENT_PATH}}`           | Agent home directory path                                                          |
+| `{{AGENT_GROUP}}`          | Agent's group name (if grouped)                                                    |
+| `{{AGENT_SESSION_ID}}`     | Agent session ID                                                                   |
+| `{{AGENT_HISTORY_PATH}}`   | Path to agent's history JSON file                                                  |
+| `{{AGENT_JOURNEY_PATH}}`   | Path to agent's [User Journey](./history#user-journey) file (empty for SSH agents) |
+| `{{COMPUTER_HISTORY_DIR}}` | Computer History store on this computer (empty for SSH agents)                     |
+| `{{MAESTRO_RUN_PATH}}`     | The [MaestroRun](./maestro-run) launcher (empty until installed and granted)       |
+| `{{TAB_ID}}`               | This conversation's AI tab ID (for CLI targeting)                                  |
+| `{{TAB_NAME}}`             | Custom tab name                                                                    |
+| `{{TOOL_TYPE}}`            | Agent type (claude-code, codex, opencode, factory-droid)                           |
+| `{{CWD}}`                  | Working directory                                                                  |
+| `{{WORKTREE_BASE_PATH}}`   | Directory where git worktrees are created (empty if unset)                         |
+| `{{CONTEXT_USAGE}}`        | Context window usage percentage                                                    |
+| `{{MAESTRO_CLI_PATH}}`     | Path to the maestro-cli binary                                                     |
 
 ### System One Variables
 
@@ -125,6 +127,16 @@ Only available in Auto Run context:
 | `{{DOCUMENT_NAME}}`  | Current Auto Run document name (without .md)                |
 | `{{DOCUMENT_PATH}}`  | Full path to current Auto Run document                      |
 | `{{LOOP_NUMBER}}`    | Current loop iteration (5-digit padded: 00001, 00002, etc.) |
+
+### Group Lifecycle Variables
+
+Only available in a group's [Onboarding and Offboarding](./group-lifecycle) prompts. In those prompts every general variable above describes the agent that joins or leaves the group, even when another agent runs the prompt.
+
+| Variable                | Description                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| `{{LIFECYCLE_EVENT}}`   | What happened: `agent-created`, `worktree-created`, `agent-removed`, or `worktree-removed` |
+| `{{PARENT_AGENT_NAME}}` | A worktree agent's parent agent name (empty for a plain agent)                             |
+| `{{PARENT_PATH}}`       | A worktree agent's parent repository path (empty for a plain agent)                        |
 
 ### Cue Automation Variables
 
@@ -256,6 +268,8 @@ Custom fragment files in the prompts directory are not shown in the editor's cat
 Click **Reset to Default** on any prompt to restore the bundled version. This removes your customization and takes effect immediately.
 
 Customizations are stored in a separate file (`core-prompts-customizations.json` in your Maestro data directory) and survive app updates. Only prompts you've explicitly edited are stored - everything else uses the bundled defaults.
+
+If that file is damaged (for example, a crash cut a write short), Maestro still starts. It moves the file aside as `core-prompts-customizations.corrupt-<date>-<time>.json` in the same folder, writes a warning to the System Log Viewer, and uses the bundled defaults. Your edits are in the moved file: copy the prompt text back into **Settings → Maestro Prompts**.
 
 ## Tips
 

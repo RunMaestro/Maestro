@@ -8,10 +8,20 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import type { GroupChatQueueState } from '../../shared/group-chat-types';
-import type { Theme, GroupChat, GroupChatMessage, GroupChatState, Group, Shortcut } from '../types';
+import type {
+	Theme,
+	GroupChat,
+	GroupChatMessage,
+	GroupChatState,
+	Group,
+	Shortcut,
+	QueuedItemEditPatch,
+	ModalSaveOutcome,
+} from '../types';
 import { GroupChatHeader } from './GroupChatHeader';
 import { GroupChatMessages, type GroupChatMessagesHandle } from './GroupChatMessages';
 import { GroupChatInput } from './GroupChatInput';
+import { WorkflowStageStrip } from './GroupChat/WorkflowStageStrip';
 import { OutputSearchBar } from './TerminalOutput/components/OutputSearchBar';
 import { groupChatOutputSearchKey, groupChatSearchContentRevision } from '../utils/outputSearch';
 import { useOutputSearchSlot } from '../hooks/ui/useOutputSearchSlot';
@@ -50,6 +60,8 @@ interface GroupChatPanelProps {
 	handlePaste?: (e: React.ClipboardEvent) => void;
 	// Image drop handler from App
 	handleDrop?: (e: React.DragEvent) => void;
+	/** Upload local files to the host from the composer (web-desktop). */
+	onUploadFiles?: (files: File[]) => void;
 	// Image lightbox handler
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
 	// Execution queue props
@@ -58,6 +70,8 @@ interface GroupChatPanelProps {
 	onResumeQueue?: () => void;
 	/** Steer a queued message into the round that is running. */
 	onSteerQueuedItem?: (itemId: string) => void;
+	/** Edit a queued message's text and images. */
+	onEditQueuedItem?: (itemId: string, patch: QueuedItemEditPatch) => Promise<ModalSaveOutcome>;
 	onRemoveQueuedItem?: (itemId: string) => void;
 	onReorderQueuedItems?: (fromIndex: number, toIndex: number) => void;
 	// Markdown toggle (Cmd+E)
@@ -109,10 +123,12 @@ export function GroupChatPanel({
 	inputRef,
 	handlePaste,
 	handleDrop,
+	onUploadFiles,
 	onOpenLightbox,
 	queueState,
 	onResumeQueue,
 	onSteerQueuedItem,
+	onEditQueuedItem,
 	onRemoveQueuedItem,
 	onReorderQueuedItems,
 	markdownEditMode,
@@ -242,6 +258,8 @@ export function GroupChatPanel({
 				scrollContainerRef={messagesScrollRef}
 			/>
 
+			<WorkflowStageStrip theme={theme} groupChatId={groupChat.id} />
+
 			<GroupChatInput
 				theme={theme}
 				state={state}
@@ -250,6 +268,7 @@ export function GroupChatPanel({
 				groups={groups}
 				groupChatId={groupChat.id}
 				groupChatName={groupChat.name}
+				moderatorAgentId={groupChat.moderatorAgentId}
 				draftMessage={groupChat.draftMessage}
 				onDraftChange={onDraftChange}
 				onOpenPromptComposer={onOpenPromptComposer}
@@ -261,10 +280,12 @@ export function GroupChatPanel({
 				inputRef={inputRef}
 				handlePaste={handlePaste}
 				handleDrop={handleDrop}
+				onUploadFiles={onUploadFiles}
 				onOpenLightbox={onOpenLightbox}
 				queueState={queueState}
 				onResumeQueue={onResumeQueue}
 				onSteerQueuedItem={onSteerQueuedItem}
+				onEditQueuedItem={onEditQueuedItem}
 				onRemoveQueuedItem={onRemoveQueuedItem}
 				onReorderQueuedItems={onReorderQueuedItems}
 				enterToSendAI={enterToSendAI}

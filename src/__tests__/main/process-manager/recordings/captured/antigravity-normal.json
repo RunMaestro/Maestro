@@ -1,0 +1,29 @@
+{
+	"provider": "antigravity",
+	"providerVersion": "1.5.25",
+	"capturedOn": "2026-12-07",
+	"platform": "linux",
+	"command": [
+		"agy",
+		"--dangerously-skip-permissions",
+		"--output-format",
+		"stream-json",
+		"-p",
+		"<prompt>"
+	],
+	"prompt": "Reply with exactly this sentence and nothing else: The capital of France is Paris.",
+	"stop": null,
+	"chunks": [
+		"{\"event\":\"init\",\"conversation_id\":\"1bc4606c-eed8-403e-89aa-f814dc4c9a07\",\"init\":{\"cwd\":\"/project\",\"tools\":[\"ask_custom_permission\",\"ask_permission\",\"ask_question\",\"browser_click_element\",\"browser_drag_pixel_to_pixel\",\"browser_get_dom\",\"browser_get_network_request\",\"browser_input\",\"browser_list_network_requests\",\"browser_mouse_down\",\"browser_mouse_up\",\"browser_move_mouse\",\"browser_press_key\",\"browser_refresh_page\",\"browser_resize_window\",\"browser_scroll\",\"browser_scroll_dom\",\"browser_select_option\",\"browser_subagent\",\"call_mcp_tool\",\"capture_browser_console_logs\",\"capture_browser_screenshot\",\"click_browser_pixel\",\"command_status\",\"define_subagent\",\"delete_knowledge\",\"execute_browser_javascript\",\"find_by_name\",\"finish\",\"generate_image\",\"grep_search\",\"invoke_subagent\",\"list_browser_pages\",\"list_dir\",\"list_permissions\",\"list_plugin_accounts\",\"list_resources\",\"manage_inbox\",\"manage_subagents\",\"manage_task\",\"multi_replace_file_content\",\"notebook_edit\",\"notebook_execution\",\"open_browser_url\",\"read_browser_page\",\"read_resource\",\"read_url_content\",\"replace_file_content\",\"run_command\",\"run_workflow\",\"schedule\",\"search_marketplace\",\"search_web\",\"sed_file\",\"send_command_input\",\"send_message\",\"view_file\",\"wait\",\"wait_5_seconds\",\"write_to_file\"],\"permission_mode\":\"always-proceed\"}}\n",
+		"{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"1bc4606c-eed8-403e-89aa-f814dc4c9a07\",\"step_index\":0,\"state\":\"DONE\",\"step_type\":\"user_input\"}}\n",
+		"{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"1bc4606c-eed8-403e-89aa-f814dc4c9a07\",\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"The capital \"}}\n",
+		"{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"1bc4606c-eed8-403e-89aa-f814dc4c9a07\",\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"of France is Paris.\"}}\n",
+		"{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"1bc4606c-eed8-403e-89aa-f814dc4c9a07\",\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"\\n\",\"duration_seconds\":2.08463135,\"usage\":{\"input_tokens\":11697,\"output_tokens\":43,\"thinking_tokens\":35,\"cache_read_tokens\":0,\"total_tokens\":11740}}}\n",
+		"{\"event\":\"result\",\"result\":{\"conversation_id\":\"1bc4606c-eed8-403e-89aa-f814dc4c9a07\",\"status\":\"SUCCESS\",\"response\":\"The capital of France is Paris.\\n\",\"duration_seconds\":2.5809873899999998,\"num_turns\":1,\"usage\":{\"input_tokens\":11697,\"output_tokens\":43,\"thinking_tokens\":35,\"cache_read_tokens\":0,\"total_tokens\":11740}}}\n"
+	],
+	"stderr": "",
+	"close": {
+		"code": 0,
+		"signal": null
+	}
+}
