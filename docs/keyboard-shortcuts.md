@@ -641,7 +641,7 @@ The field list is focused on open, so these work without clicking first.
 
 | Action                   | macOS         | Windows/Linux  |
 | ------------------------ | ------------- | -------------- |
-| Open or Hide Collaborate | `Cmd+Shift+C` | `Ctrl+Shift+C` |
+| Open or Hide Collaborate | `Cmd+Shift+I` | `Ctrl+Shift+I` |
 | Add link                 | `Cmd+Opt+B`   | `Ctrl+Alt+B`   |
 | Open a file              | `Cmd+Opt+O`   | `Ctrl+Alt+O`   |
 | Reset zoom               | `Shift+0`     | `Shift+0`      |

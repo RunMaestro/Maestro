@@ -646,13 +646,13 @@ export const FIXED_SHORTCUTS: Record<string, Shortcut> = {
 		label: 'File Preview: Go Forward',
 		keys: ['Meta', 'ArrowRight'],
 	},
-	// Fires only while focus is inside a Sketch tab (`SketchTab.tsx`), so it
-	// cannot take Cmd+Shift+C from any other surface. Excalidraw binds no
-	// action to it (Copy as PNG is Shift+Opt+C, Copy styles is Cmd+Opt+C).
+	// I for Invite. Fires only while focus is inside a Sketch tab
+	// (`SketchTab.tsx`). Cmd+Shift+C is Browser Design Mode, and Excalidraw
+	// binds no action to Cmd+Shift+I (its eyedropper is a bare I).
 	sketchBookCollaborate: {
 		id: 'sketchBookCollaborate',
 		label: 'Sketch Book: Collaborate',
-		keys: ['Meta', 'Shift', 'c'],
+		keys: ['Meta', 'Shift', 'i'],
 	},
 	// Excalidraw's Add link (Cmd+K) and Open (Cmd+O) chords stay Quick Actions
 	// and Switch Agent on the canvas, so the two actions move here

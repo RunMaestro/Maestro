@@ -62,7 +62,14 @@ import type { WebClient } from '../../../../main/web-server/handlers/messageHand
 
 function createMockClient(cli = false): WebClient {
 	return {
-		socket: { send: vi.fn() } as unknown as WebClient['socket'],
+		// An open socket: replies go through sendBounded, which drops frames
+		// for a socket that is not OPEN (readyState 1).
+		socket: {
+			send: vi.fn(),
+			readyState: 1,
+			bufferedAmount: 0,
+			once: vi.fn(),
+		} as unknown as WebClient['socket'],
 		id: 'client-1',
 		connectedAt: 0,
 		...(cli ? { cli: true } : {}),

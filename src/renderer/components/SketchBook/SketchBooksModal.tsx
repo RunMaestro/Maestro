@@ -24,6 +24,7 @@ import { useListNavigation } from '../../hooks/keyboard/useListNavigation';
 import { useSessionStore } from '../../stores/sessionStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { isImeComposing } from '../../utils/ime';
 import { FilterInput, MiniBadge, Modal, Spinner } from '../ui';
 import { ConfirmModal } from '../ConfirmModal';
 import { getTabKindColor, getTabKindIcon } from '../TabBar/tabBarUtils';
@@ -288,7 +289,7 @@ export function SketchBooksModal({ theme, agentId, onClose }: SketchBooksModalPr
 																value={renaming.name}
 																onChange={(e) => setRenaming({ ...renaming, name: e.target.value })}
 																onKeyDown={(e) => {
-																	if (e.key === 'Enter') {
+																	if (e.key === 'Enter' && !isImeComposing(e)) {
 																		// Moving focus blurs the input, and the blur commits:
 																		// one commit path, so Enter never renames twice.
 																		e.preventDefault();

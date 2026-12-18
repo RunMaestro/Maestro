@@ -37,7 +37,7 @@ function agent(
 
 const ROSTER: RosterAgent[] = [
 	agent('a-voice', 'acappella+', [['t-review', 'Operator review']]),
-	agent('a-sketch', 'burn/2026-10-15-sketch-book'),
+	agent('a-lantern', 'burn/2026-10-15-paper-lantern'),
 	agent('a-main', 'Maestro', [['t-auth', 'auth migration']]),
 	agent('a-marketing', 'Maestro Marketing'),
 	agent('a-site', 'RunMaestro.ai'),
@@ -160,7 +160,7 @@ describe('planOperatorIntent: surfaces and the command palette', () => {
 
 describe('planOperatorIntent: agents and tabs by a name a recogniser can mangle', () => {
 	it.each([
-		['go to sketch book', goTo('a-sketch')],
+		['go to paper lantern', goTo('a-lantern')],
 		['switch to the marketing agent', goTo('a-marketing')],
 		['take me to acapella', goTo('a-voice')],
 		['go to run maestro', goTo('a-site')],
@@ -174,6 +174,11 @@ describe('planOperatorIntent: agents and tabs by a name a recogniser can mangle'
 	it('a control named whole beats an agent that only resembles what was said', () => {
 		// "back" is most of "Backend", and all of Navigate Back.
 		expect(actions('go back')).toEqual([run('navBack')]);
+		// The Sketch Books list, named whole, beats an agent called "...-sketch-book".
+		const sketchRoster = [...ROSTER, agent('a-sketch', 'burn/2026-10-15-sketch-book')];
+		expect(planOperatorIntent('go to sketch books', { roster: sketchRoster })?.actions).toEqual([
+			surface('sketch-books'),
+		]);
 	});
 
 	it('asks when two names fit equally, naming both', () => {
@@ -186,7 +191,7 @@ describe('planOperatorIntent: agents and tabs by a name a recogniser can mangle'
 
 	it('scores a spoken name by letters, by words, and by a long enough run', () => {
 		expect(spokenNameScore('run maestro', 'RunMaestro.ai')).toBeGreaterThan(0.5);
-		expect(spokenNameScore('sketch book', 'burn/2026-10-15-sketch-book')).toBeGreaterThan(0.5);
+		expect(spokenNameScore('paper lantern', 'burn/2026-10-15-paper-lantern')).toBeGreaterThan(0.5);
 		expect(spokenNameScore('maestro', 'Maestro')).toBe(1);
 		expect(spokenNameScore('database', 'Backend')).toBe(0);
 	});

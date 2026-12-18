@@ -50,6 +50,7 @@ import { PanelResizeHandle } from '../ui/PanelResizeHandle';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { Spinner } from '../ui/Spinner';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { isImeComposing } from '../../utils/ime';
 import { livePanelMaxWidth, usePersistedPanelWidth } from '../../hooks/ui/usePersistedPanelWidth';
 import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
 import { useSketchSessionStore } from '../../stores/sketchSessionStore';
@@ -512,7 +513,8 @@ export function SketchSharePanel({
 								}}
 								onChange={(event) => setEmail(event.target.value)}
 								onKeyDown={(event) => {
-									if (event.key === 'Enter' && email.trim() && !busy) void register();
+									if (event.key === 'Enter' && !isImeComposing(event) && email.trim() && !busy)
+										void register();
 								}}
 							/>
 							<HeaderActionButton

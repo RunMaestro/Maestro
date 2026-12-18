@@ -276,7 +276,7 @@ export const MODAL_PRIORITIES = {
 	TAB_CLEANUP: 701,
 
 	/** Sketch Books list (every sketch across every agent: open, rename, delete) */
-	SKETCH_BOOKS: 701,
+	SKETCH_BOOKS: 699,
 
 	/**
 	 * Snooze history log. Must rank ABOVE SNOOZED_TABS: it opens on top of that

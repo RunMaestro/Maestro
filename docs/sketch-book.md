@@ -69,7 +69,7 @@ An agent can create a sketch. It can never share one: sharing is always your act
 
 Sharing puts the sketch in a room on RunMaestro.ai and gives you a link. The board is encrypted on your computer with a key that only travels in the part of the link after `#`, so RunMaestro.ai stores and relays ciphertext it cannot read.
 
-Open the **Collaborate** panel with the **Collaborate** button at the top right of the canvas, **Collaborate...** in the canvas menu, or `Cmd+Shift+C` (`Ctrl+Shift+C` on Windows and Linux) while the Sketch tab has focus. The button turns green while the room is live, and a **Room** button appears beside it once the sketch has a room. Excalidraw's **Library** sits at the bottom right, beside **Help**.
+Open the **Collaborate** panel with the **Collaborate** button at the top right of the canvas, **Collaborate...** in the canvas menu, or `Cmd+Shift+I` (`Ctrl+Shift+I` on Windows and Linux) while the Sketch tab has focus. The button turns green while the room is live, and a **Room** button appears beside it once the sketch has a room. Excalidraw's **Library** sits at the bottom right, beside **Help**.
 
 The first time you share, the Collaborate panel asks for your email address and sends a confirmation link. Any address works. Click the link and the panel turns to **Share and copy link** on its own, also if you closed it and opened it again meanwhile. Confirming also subscribes the address to occasional Maestro news, with an unsubscribe link in every issue. After you confirm, this computer holds the sign-in. No browser can act as the room owner: the owner is this desktop.
 

@@ -19,6 +19,7 @@ import { CHAT_MAX_CHARS, payloadCharCount } from '../../../shared/sketch/payload
 import { ChatComposerSurface, ChatSendButton } from '../ui/ChatSurface';
 import { useAutosizeTextarea } from '../../hooks/ui/useAutosizeTextarea';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { isImeComposing } from '../../utils/ime';
 
 /** Tallest the draft grows before it scrolls. */
 const COMPOSER_MAX_HEIGHT = 120;
@@ -72,7 +73,7 @@ export function SketchChatComposer({ theme, shared, onSend }: SketchChatComposer
 					style={{ color: theme.colors.textMain }}
 					onChange={(event) => setDraft(event.target.value)}
 					onKeyDown={(event) => {
-						if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+						if (event.key !== 'Enter' || event.shiftKey || isImeComposing(event)) return;
 						event.preventDefault();
 						void send();
 					}}

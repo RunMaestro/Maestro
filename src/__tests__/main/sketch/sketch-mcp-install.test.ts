@@ -55,12 +55,15 @@ describe('sketch MCP install', () => {
 	beforeEach(() => {
 		tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-sketch-install-'));
 		paths.userData = path.join(tmp, 'userData');
-		for (const key of ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME']) saved[key] = process.env[key];
+		for (const key of ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'GROK_HOME'])
+			saved[key] = process.env[key];
+		// Grok reads $GROK_HOME before HOME; unset, it stays inside the scratch home.
+		delete process.env.GROK_HOME;
 		process.env.HOME = path.join(tmp, 'home');
 		process.env.USERPROFILE = process.env.HOME;
 		process.env.XDG_CONFIG_HOME = path.join(tmp, 'home', '.config');
-		// Claude Code's config lives in HOME itself; Codex is set up; OpenCode and
-		// Factory Droid are not.
+		// Claude Code's config lives in HOME itself; Codex is set up; OpenCode,
+		// Factory Droid and Grok are not.
 		fs.mkdirSync(path.join(tmp, 'home', '.codex'), { recursive: true });
 	});
 
@@ -80,6 +83,7 @@ describe('sketch MCP install', () => {
 			codex: 'installed',
 			opencode: 'skipped',
 			'factory-droid': 'skipped',
+			grok: 'skipped',
 		});
 
 		const scriptPath = path.join(paths.userData, SKETCH_SERVER_SCRIPT_FILENAME);
