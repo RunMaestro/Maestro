@@ -532,6 +532,19 @@ With **Hold while busy** off, the HUD can keep a request pending for the exact d
 - The **transcript** panel shows what was heard, what was sent, and which agent and tab each turn landed in, with each line marked **You**, **Agent**, or **Maestro**. Route chips (**new tab**, **back to tab**, **current tab**) jump you straight to that tab, reopening it if you had closed or snoozed it. **Live transcript** on the **Voice session** card (off by default) shows it from the start.
 - A session that hears nothing goes cold on its own. **Idle timeout** defaults to **60 seconds** and goes from 5 seconds to 30 minutes (`maestro-cli settings set acappella.controls.idleTimeoutMs 120000`).
 
+### Dictation mode
+
+Say "start dictating", "dictation mode", or "dictate" alone to type by voice. While dictating, the HUD shows **Dictating** and every sentence is typed into the box that has focus (or the composer of the tab in front when no box has focus), followed by one space. Nothing goes to an agent, and each sentence is typed after a short pause, since nothing is being sent. Only these words are commands while dictating:
+
+| Say                                                  | What happens                                                                                      |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| "new line" / "new paragraph"                         | Types a line break, or a blank line                                                               |
+| "scratch that"                                       | Removes the last sentence typed, one at a time, only if the box still ends with exactly that text |
+| "send it"                                            | Presses the box's Enter (the composer's Send) and keeps dictating                                 |
+| "stop dictating" / "dictation off" / "end dictation" | Stops dictating                                                                                   |
+
+Every other Operator command is typed as words, so you can dictate "next tab". Start a sentence with the escape word to type a command word itself: "literally stop dictating". Dictation stops when the session ends or you switch between Conductor, Agent and Tab. In **Wake word** mode the session stays awake while you dictate and goes back to sleep when you stop. A paired phone cannot dictate. From a script, `maestro-cli voice dictate on|off` does the same, and `maestro-cli voice status` says when a session is dictating.
+
 ### Live captions
 
 While a session runs, what A Cappella says back floats over Maestro in large type, sentence by sentence as it is spoken, so you can read along without opening the HUD. What you say is not captioned unless you turn on **Show what I say**: the moving rings around the microphone already show you are being heard. With it on, your words show while they are recognised and while the request is handled. A caption stays for a moment after the speech ends, then fades. Captions never take a click: everything under them keeps working.

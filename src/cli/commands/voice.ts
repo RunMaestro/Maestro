@@ -115,7 +115,8 @@ export function describeVoiceSession(session: VoiceSessionView | null): string {
 	const microphone = session.listenPaused ? 'microphone shut' : 'microphone open';
 	const held = session.origin.kind === 'remote' ? `, held by ${session.origin.deviceName}` : '';
 	const mode = describeListenMode(session);
-	return `${session.state}, talking to ${describeVoiceScope(session.scope)}, ${microphone}${mode ? `, ${mode}` : ''}${held}`;
+	const dictating = session.dictating ? ', dictating' : '';
+	return `${session.state}, talking to ${describeVoiceScope(session.scope)}, ${microphone}${mode ? `, ${mode}` : ''}${dictating}${held}`;
 }
 
 /** `voice status` as lines a person reads. */
@@ -314,6 +315,29 @@ export async function voiceListenMode(mode: string, options: JsonOption): Promis
 			)
 		);
 	}
+}
+
+/**
+ * `voice dictate <on|off>` - arm or disarm dictation mode, the same switch as
+ * saying "start dictating" or "stop dictating": while it is on, what is said
+ * is typed into the box that has focus and nothing is sent to an agent.
+ */
+export async function voiceDictate(state: string, options: JsonOption): Promise<void> {
+	const word = state.trim().toLowerCase();
+	if (word !== 'on' && word !== 'off') {
+		failCommand(`dictate expects on or off, got "${state}"`, options.json, ExitCode.InvalidUsage);
+	}
+	const result = await sendVoiceControl({ action: 'dictate', on: word === 'on' }, options.json);
+	if (!result.applied) failCommand(NO_SESSION, options.json);
+	if (options.json) printJson({ ...result });
+	else
+		console.log(
+			formatSuccess(
+				result.dictating
+					? 'Dictating: what is said is typed into the box that has focus.'
+					: 'Dictation is off.'
+			)
+		);
 }
 
 /** `voice send` - send what was said now, without waiting out the pause. */

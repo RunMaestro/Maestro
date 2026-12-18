@@ -462,6 +462,43 @@ describe('voiceSessionStore listen mode', () => {
 	});
 });
 
+describe('voiceSessionStore dictation', () => {
+	const mode = (dictating?: boolean) =>
+		event('listen-mode', {
+			mode: 'hands-free',
+			awake: true,
+			wakePhrase: 'Hey Jarvis',
+			...(dictating === undefined ? {} : { dictating }),
+		});
+
+	it('follows the dictating flag on the listen-mode event', () => {
+		apply(wake(), listenStart(), mode(true));
+		expect(useVoiceSessionStore.getState().dictating).toBe(true);
+		apply(mode(false));
+		expect(useVoiceSessionStore.getState().dictating).toBe(false);
+		// An app too old to send the flag is not dictating.
+		apply(mode(true), mode());
+		expect(useVoiceSessionStore.getState().dictating).toBe(false);
+	});
+
+	it('does not carry dictation past the session', () => {
+		apply(wake(), listenStart(), mode(true), event('listen-stop', { reason: 'stopped' }));
+		expect(useVoiceSessionStore.getState().dictating).toBe(false);
+	});
+
+	it('takes the flag from a snapshot, for a window that joined late', () => {
+		useVoiceSessionStore.getState().applySnapshot({
+			sessionId: SESSION,
+			state: 'listening',
+			scope: { kind: 'conductor' },
+			seq: 4,
+			providerIds: { stt: 'a', tts: 'b', brain: 'c' },
+			dictating: true,
+		});
+		expect(useVoiceSessionStore.getState().dictating).toBe(true);
+	});
+});
+
 describe('voiceSessionStore microphone gate', () => {
 	it('follows the gate without moving the session state', () => {
 		apply(wake(), listenStart(), event('listen-gate', { paused: true }));

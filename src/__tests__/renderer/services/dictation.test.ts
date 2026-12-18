@@ -57,7 +57,7 @@ const openMicSettings = vi.fn();
 
 function fakeTarget(element: HTMLElement | null = null, accepts = true) {
 	const insert = vi.fn(() => accepts);
-	const target: DictationTarget = { getElement: () => element, insert };
+	const target: DictationTarget = { getElement: () => element, insert, eraseEnd: () => false };
 	return { target, insert };
 }
 

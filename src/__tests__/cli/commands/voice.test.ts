@@ -39,6 +39,7 @@ import {
 	voiceInputSet,
 	voiceLatency,
 	voiceListen,
+	voiceDictate,
 	voiceListenMode,
 	voiceMute,
 	voiceSay,
@@ -182,6 +183,12 @@ describe('voice commands', () => {
 			);
 			expect(describeVoiceSession(session({ listenMode: 'wake-word', awake: true }))).toContain(
 				'wake word (awake)'
+			);
+		});
+
+		it('says when a session is dictating', () => {
+			expect(describeVoiceSession(session({ dictating: true }))).toBe(
+				'listening, talking to the Conductor, microphone open, open mic, dictating'
 			);
 		});
 
@@ -413,6 +420,33 @@ describe('voice commands', () => {
 			const { sent } = mockBridge(() => ok({ applied: true, mode: 'hands-free' }));
 			await expect(voiceListenMode('loud', {})).rejects.toThrow(`exit:${ExitCode.InvalidUsage}`);
 			expect(sent).toEqual([]);
+		});
+
+		it('arms and disarms dictation, saying which it did', async () => {
+			const { sent } = mockBridge((request) =>
+				request.action === 'dictate'
+					? ok({ applied: true, dictating: request.on })
+					: ok({ session: session() })
+			);
+
+			await voiceDictate('on', {});
+			await voiceDictate('OFF', {});
+
+			expect(sent.map((entry) => entry.request)).toEqual([
+				{ action: 'dictate', on: true },
+				{ action: 'dictate', on: false },
+			]);
+			expect(printed()).toContain('Dictating: what is said is typed into the box that has focus.');
+			expect(printed()).toContain('Dictation is off.');
+		});
+
+		it('refuses a dictate word that is not on or off, and fails with no session', async () => {
+			const { sent } = mockBridge(() => ok({ applied: false, dictating: false }));
+			await expect(voiceDictate('maybe', {})).rejects.toThrow(`exit:${ExitCode.InvalidUsage}`);
+			expect(sent).toEqual([]);
+
+			await expect(voiceDictate('on', {})).rejects.toThrow('exit:1');
+			expect(errors()).toContain('No voice session is live');
 		});
 
 		it('refuses a listen word that is not on or off, and --send with on', async () => {

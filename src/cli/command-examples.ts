@@ -260,7 +260,9 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'nav type': [
 		'maestro-cli nav type "fix the flaky login test"',
 		'maestro-cli nav type "release notes" --submit',
+		'maestro-cli nav type "first line " --exact',
 	],
+	'nav erase': ['maestro-cli nav erase "first line "'],
 	'window list': ['maestro-cli window list'],
 	'window move-agent': ['maestro-cli window move-agent <agent-id> --to new'],
 	'window move-group': ['maestro-cli window move-group <group-id> --to main'],
@@ -666,6 +668,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli voice listen-mode wake-word',
 		'maestro-cli voice listen-mode open',
 	],
+	'voice dictate': ['maestro-cli voice dictate on', 'maestro-cli voice dictate off --json'],
 	'voice send': ['maestro-cli voice send'],
 	'voice stop-reply': ['maestro-cli voice stop-reply'],
 	'voice scope': ['maestro-cli voice scope agent --agent <agent-id>'],

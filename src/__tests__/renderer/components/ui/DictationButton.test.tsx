@@ -28,8 +28,16 @@ import type { DictationTarget } from '../../../../renderer/utils/dictationTarget
 import { mockTheme } from '../../../helpers/mockTheme';
 
 const HOLD_MS = 250;
-const target: DictationTarget = { getElement: () => null, insert: () => true };
-const other: DictationTarget = { getElement: () => null, insert: () => true };
+const target: DictationTarget = {
+	getElement: () => null,
+	insert: () => true,
+	eraseEnd: () => false,
+};
+const other: DictationTarget = {
+	getElement: () => null,
+	insert: () => true,
+	eraseEnd: () => false,
+};
 
 function ready() {
 	useDictationStore.setState({ availability: { state: 'ready', source: 'Parakeet' } });

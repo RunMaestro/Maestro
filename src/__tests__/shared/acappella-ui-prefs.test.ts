@@ -21,8 +21,10 @@ import {
 	readVoiceUiPrefs,
 } from '../../shared/acappella/ui-prefs';
 import {
+	VOICE_DICTATING_LABEL,
 	VOICE_HUD_STATE_LABELS,
 	voiceHudIsHotMic,
+	voiceHudStateLabel,
 	voiceHudVisualState,
 } from '../../shared/acappella/hud-state';
 import {
@@ -222,6 +224,29 @@ describe('voiceHudVisualState', () => {
 		for (const label of Object.values(VOICE_HUD_STATE_LABELS)) {
 			expect(label.length).toBeGreaterThan(0);
 		}
+	});
+});
+
+describe('voiceHudStateLabel', () => {
+	it('says what a listening session takes speech for: dictation first, then the wake phrase', () => {
+		expect(voiceHudStateLabel('listening', { wakeWait: null, dictating: true })).toBe(
+			VOICE_DICTATING_LABEL
+		);
+		expect(voiceHudStateLabel('listening', { wakeWait: 'Hey Jarvis', dictating: true })).toBe(
+			'Dictating'
+		);
+		expect(voiceHudStateLabel('listening', { wakeWait: 'Hey Jarvis', dictating: false })).toBe(
+			'Say "Hey Jarvis"'
+		);
+		expect(voiceHudStateLabel('listening', { wakeWait: null, dictating: false })).toBe(
+			VOICE_HUD_STATE_LABELS.listening
+		);
+	});
+
+	it('names every other state by its own label, dictating or not', () => {
+		expect(voiceHudStateLabel('thinking', { wakeWait: null, dictating: true })).toBe(
+			VOICE_HUD_STATE_LABELS.thinking
+		);
 	});
 });
 

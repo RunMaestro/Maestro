@@ -221,6 +221,13 @@ export function registerVoiceControl(
 			listening,
 		}),
 		'listen-mode': async ({ mode }) => ({ applied: actions.setListenMode(mode), mode }),
+		// The same switch as saying "start dictating" or "stop dictating".
+		dictate: async ({ on }) => {
+			const service = getVoiceSessionService();
+			const outcome = service?.setDictating(on) ?? { applied: false };
+			if (outcome.refusal) throw new VoiceControlRefusal(outcome.refusal);
+			return { applied: outcome.applied, dictating: service?.isDictating() ?? false };
+		},
 		send: async () => {
 			actions.sendNow();
 			return { session: sessionView() };

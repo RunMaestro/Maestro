@@ -126,7 +126,11 @@ describe('runNavigateCommand: type into the focused box', () => {
 	it('refuses a submit the focused box does not have, before typing anything', async () => {
 		const box = mount<HTMLTextAreaElement>('<textarea></textarea>');
 		const insert = vi.fn(() => true);
-		const unregister = registerDictationTarget({ getElement: () => box, insert });
+		const unregister = registerDictationTarget({
+			getElement: () => box,
+			insert,
+			eraseEnd: () => false,
+		});
 		box.focus();
 		try {
 			const result = await runNavigateCommand({ action: 'type', text: 'x', submit: true });
@@ -139,7 +143,11 @@ describe('runNavigateCommand: type into the focused box', () => {
 
 	it('reports a box that would not take the text', async () => {
 		const box = mount<HTMLTextAreaElement>('<textarea></textarea>');
-		const unregister = registerDictationTarget({ getElement: () => box, insert: () => false });
+		const unregister = registerDictationTarget({
+			getElement: () => box,
+			insert: () => false,
+			eraseEnd: () => false,
+		});
 		box.focus();
 		try {
 			expect(await runNavigateCommand({ action: 'type', text: 'x' })).toMatchObject({
@@ -197,5 +205,59 @@ describe('runNavigateCommand: type into the composer', () => {
 			success: false,
 			error: 'No agent is open to type into',
 		});
+	});
+});
+
+describe('runNavigateCommand: exact typing and erase (voice dictation mode)', () => {
+	it('types exactly as given into the focused box, trailing space and line breaks kept', async () => {
+		const box = mount<HTMLTextAreaElement>('<textarea aria-label="Notes"></textarea>');
+		box.focus();
+		await runNavigateCommand({ action: 'type', text: 'one ', exact: true });
+		await runNavigateCommand({ action: 'type', text: '\n\n', exact: true });
+		await runNavigateCommand({ action: 'type', text: 'two ', exact: true });
+		expect(box.value).toBe('one \n\ntwo ');
+	});
+
+	it('erases from the focused box only when it still ends with that text', async () => {
+		const box = mount<HTMLInputElement>('<input aria-label="Search files" />');
+		box.focus();
+		await runNavigateCommand({ action: 'type', text: 'auth flow ', exact: true });
+
+		expect(runNavigateCommand({ action: 'erase', text: 'flow ' })).toMatchObject({
+			success: true,
+			typedInto: 'field',
+			typedLabel: 'Search files',
+		});
+		expect(box.value).toBe('auth ');
+
+		expect(runNavigateCommand({ action: 'erase', text: 'flow ' })).toMatchObject({
+			success: false,
+			error: expect.stringContaining('nothing was erased'),
+		});
+		expect(box.value).toBe('auth ');
+	});
+
+	it('types exactly into the composer draft and erases from its end', async () => {
+		await runNavigateCommand({ action: 'type', text: ' the test ', exact: true });
+		expect(getDraftText(liveTab())).toBe('Look at the test ');
+
+		expect(runNavigateCommand({ action: 'erase', text: 'test ' })).toMatchObject({
+			success: true,
+			typedInto: 'composer',
+		});
+		expect(getDraftText(liveTab())).toBe('Look at the ');
+
+		expect(runNavigateCommand({ action: 'erase', text: 'test ' })).toMatchObject({
+			success: false,
+		});
+		expect(getDraftText(liveTab())).toBe('Look at the ');
+	});
+
+	it('a bare submit sends the composer draft as it stands', async () => {
+		const result = await runNavigateCommand({ action: 'type', text: '', submit: true });
+		expect(result).toMatchObject({ typedInto: 'composer', submitted: true });
+		expect(useSessionStore.getState().sessions[0].executionQueue).toEqual([
+			expect.objectContaining({ type: 'message', tabId: 't-auth', text: 'Look at' }),
+		]);
 	});
 });

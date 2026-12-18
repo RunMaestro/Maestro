@@ -56,12 +56,20 @@ import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { flattenPreviewableFiles, rankFilesByQuery } from '../utils/fileSearch';
 import { resolveActiveTabRef, resolveTabRefTitle } from '../utils/panelLayout';
 import { getStripUnifiedTabOrder, getTabDisplayName } from '../utils/tabHelpers';
-import { isAiComposerElement, textFieldLabel } from '../utils/dictationTargets';
+import {
+	isAiComposerElement,
+	textFieldLabel,
+	type DictationTarget,
+} from '../utils/dictationTargets';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { focusedDictationTarget } from './dictation';
 import { sendDraftMessages } from './draftMessages';
 import { openAgentFile } from './openAgentFile';
-import { insertIntoAgentComposer, resolveComposerTargetTab } from './quoteIntoComposer';
+import {
+	eraseFromAgentComposer,
+	insertIntoAgentComposer,
+	resolveComposerTargetTab,
+} from './quoteIntoComposer';
 import { describePaletteCommands, requestPaletteCommands } from './paletteCommandRegistry';
 import { readUnreadFilters, setUnreadFilter } from './unreadFilters';
 import { goToUnread } from './unreadNavigation';
@@ -294,12 +302,16 @@ function browseTo(address: string): NavigateResult {
  * the draft send `maestro-cli drafts send` uses: queued as the composer's own
  * Send would queue it.
  */
-function typeIntoComposer(text: string, submit: boolean): NavigateResult {
+function typeIntoComposer(text: string, submit: boolean, exact: boolean): NavigateResult {
 	const session = selectActiveSession(useSessionStore.getState());
 	if (!session) return { success: false, error: 'No agent is open to type into' };
 	const target = resolveComposerTargetTab(session.id);
 	if (!target) return { success: false, error: `${session.name} has no AI tab to type into` };
-	const tabId = insertIntoAgentComposer(session.id, text, { format: 'text' });
+	// A bare submit sends the draft as it stands.
+	const tabId =
+		text === ''
+			? target.tab.id
+			: insertIntoAgentComposer(session.id, text, { format: exact ? 'exact' : 'text' });
 	if (!tabId) return { success: false, error: `${session.name} has no AI tab to type into` };
 	if (submit && sendDraftMessages([tabId], session.id).missing.length > 0) {
 		return {
@@ -327,14 +339,14 @@ const afterRender = (): Promise<void> => new Promise((resolve) => setTimeout(res
  * `submit` presses the box's own submit once the text is in. A box with none
  * (an editor, where Enter is a line break) is refused before anything is typed.
  */
-async function typeText(text: string, submit: boolean): Promise<NavigateResult> {
-	const focused = document.activeElement;
-	const target = isAiComposerElement(focused) ? null : focusedDictationTarget();
-	if (!target) return typeIntoComposer(text, submit);
+async function typeText(text: string, submit: boolean, exact: boolean): Promise<NavigateResult> {
+	const target = focusedTypingTarget();
+	if (!target) return typeIntoComposer(text, submit, exact);
 	if (submit && !target.submit) {
 		return { success: false, error: 'The focused box has nothing to submit. Type without submit.' };
 	}
-	if (!target.insert(text)) {
+	// A bare submit presses the box's submit over what it already holds.
+	if (text !== '' && !target.insert(text, { exact })) {
 		return { success: false, error: 'The focused box cannot take text right now' };
 	}
 	const element = target.getElement();
@@ -348,6 +360,44 @@ async function typeText(text: string, submit: boolean): Promise<NavigateResult> 
 		typedInto: 'field',
 		...(typedLabel ? { typedLabel } : {}),
 		submitted,
+	});
+}
+
+/**
+ * The box `type` and `erase` act on: the one that has focus, found the way
+ * the dictation shortcut finds it, or null for the composer of the tab in
+ * front (the AI composer itself counts as no box: its text is the tab's draft).
+ */
+function focusedTypingTarget(): DictationTarget | null {
+	return isAiComposerElement(document.activeElement) ? null : focusedDictationTarget();
+}
+
+/**
+ * Take `text` back off the end of the box `type` would type into, only when
+ * that box still ends with exactly it: the undo of an exact `type`. Anything
+ * else (the user edited it since, or typed past it) is refused and left as it
+ * is, because the only safe answer to "is this what I typed?" is the box's own.
+ */
+function eraseText(text: string): NavigateResult {
+	const notAtEnd = 'The box no longer ends with that text, so nothing was erased';
+	const target = focusedTypingTarget();
+	if (target) {
+		if (!target.eraseEnd(text)) return { success: false, error: notAtEnd };
+		const element = target.getElement();
+		const typedLabel = element ? textFieldLabel(element) : null;
+		return answer(false, { typedInto: 'field', ...(typedLabel ? { typedLabel } : {}) });
+	}
+	const session = selectActiveSession(useSessionStore.getState());
+	if (!session) return { success: false, error: 'No agent is open to erase from' };
+	const composer = resolveComposerTargetTab(session.id);
+	const erased = composer ? eraseFromAgentComposer(session.id, text) : null;
+	if (!composer || erased === null) {
+		return { success: false, error: `${session.name} has no AI tab to erase from` };
+	}
+	if (erased === false) return { success: false, error: notAtEnd };
+	return answer(false, {
+		typedInto: 'composer',
+		typedLabel: getTabDisplayName(composer.tab, session.agentSessionId),
 	});
 }
 
@@ -413,6 +463,8 @@ export function runNavigateCommand(
 			}
 			return dismissTopLayerHandler().then((closed) => answer(closed));
 		case 'type':
-			return typeText(request.text, request.submit === true);
+			return typeText(request.text, request.submit === true, request.exact === true);
+		case 'erase':
+			return eraseText(request.text);
 	}
 }

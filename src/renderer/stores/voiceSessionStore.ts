@@ -75,6 +75,8 @@ export interface VoiceSnapshotLike {
 	listenMode?: VoiceListenMode;
 	awake?: boolean;
 	wakePhrase?: string;
+	/** Whether dictation mode is armed. Optional for the same reason. */
+	dictating?: boolean;
 	sendState?: VoiceSendState;
 }
 
@@ -157,6 +159,7 @@ const EMPTY_STATE: VoiceSessionStoreState = {
 	dismissed: false,
 	listenPaused: false,
 	wakeWait: null,
+	dictating: false,
 	surfaced: false,
 };
 
@@ -187,6 +190,8 @@ function freshSessionFields(sessionId: string): Partial<VoiceSessionStoreState> 
 		listenPaused: false,
 		// And awake: the first request of a Wake word session needs no phrase.
 		wakeWait: null,
+		// Dictation belongs to the session that armed it.
+		dictating: false,
 	};
 }
 
@@ -270,6 +275,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					break;
 				case 'listen-mode':
 					patch.wakeWait = event.mode === 'wake-word' && !event.awake ? event.wakePhrase : null;
+					patch.dictating = event.dictating === true;
 					// The mode is a stored preference the session reads live, and it can
 					// be switched by voice or from the CLI. Mirrored here (not persisted:
 					// main stored it) so every picker shows what is really in force.
@@ -305,6 +311,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 						// The gate belongs to the session that just ended.
 						patch.listenPaused = false;
 						patch.wakeWait = null;
+						patch.dictating = false;
 						// An error describes the session that carried it. A refusal from a
 						// session the user has since ended is describing nothing, and the
 						// HUD renders whenever `error` is set - so keeping it here left a
@@ -482,6 +489,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					snapshot.listenMode === 'wake-word' && snapshot.awake === false
 						? (snapshot.wakePhrase ?? null)
 						: null,
+				dictating: snapshot.dictating === true,
 				sendState: snapshot.sendState ?? { forceSend: false, pending: [] },
 				surfaced: prev.surfaced || isVoiceSessionActive(snapshot.state),
 				windowId: snapshot.windowId ?? null,

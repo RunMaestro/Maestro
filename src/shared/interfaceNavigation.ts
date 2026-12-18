@@ -2,7 +2,7 @@
  * Wire shape for the `navigate_command` message: moving around the interface
  * the way the keyboard does, from outside the renderer.
  *
- * Twelve verbs, every one a keyboard action a person already has:
+ * Thirteen verbs, every one a keyboard action a person already has:
  *
  *   - `where`          a read: which agent and tab the window is on, which
  *                      unread filters are on, and which side panels are open.
@@ -28,6 +28,9 @@
  *   - `type`           type text into the box that has focus, as dictation does,
  *                      or into the composer of the tab in front when no box has
  *                      focus; `submit` then presses that box's own Enter or Send
+ *   - `erase`          take text back off the end of that same box, only when
+ *                      the box still ends with exactly that text (Backspace over
+ *                      it; voice dictation's "scratch that")
  *
  * Two callers share it: `maestro-cli nav` and the A Cappella Operator ("next
  * agent", "show unread only", "collapse the left panel"). Both reach the
@@ -57,6 +60,7 @@ export const NAVIGATE_ACTIONS = [
 	'browse',
 	'dismiss',
 	'type',
+	'erase',
 ] as const;
 export type NavigateAction = (typeof NAVIGATE_ACTIONS)[number];
 
@@ -117,8 +121,15 @@ export type NavigateRequest =
 	| { action: 'command'; id: string }
 	| { action: 'file'; query: string }
 	| { action: 'browse'; address: string }
-	/** Type into the focused box (or the composer); `submit` presses its Enter or Send. */
-	| { action: 'type'; text: string; submit?: boolean };
+	/**
+	 * Type into the focused box (or the composer); `submit` presses its Enter or
+	 * Send. `exact` writes the text as given, with no spaces added around it (the
+	 * caller already spaced it, as dictation mode does). With `submit`, the text
+	 * may be empty: the box is submitted as it stands.
+	 */
+	| { action: 'type'; text: string; submit?: boolean; exact?: boolean }
+	/** Take `text` off the end of the focused box (or the composer), only if it ends with it. */
+	| { action: 'erase'; text: string };
 
 /**
  * Where a `type` request put its text: a text box that had focus (a search
@@ -186,9 +197,9 @@ export interface NavigateResult {
 	candidates?: string[];
 	/** Answered by `browse`: the address the tab was pointed at. */
 	url?: string;
-	/** Answered by `type`: the kind of box the text went into. */
+	/** Answered by `type` and `erase`: the kind of box the text went into (or came out of). */
 	typedInto?: TypedInto;
-	/** Answered by `type`: a short name for that box ("Search files", "Auth bug"). */
+	/** Answered by `type` and `erase`: a short name for that box ("Search files", "Auth bug"). */
 	typedLabel?: string;
 	/** Answered by `type`: whether the box was submitted after the text went in. */
 	submitted?: boolean;
@@ -206,6 +217,7 @@ export const NAVIGATE_CLI_ONLY_ACTIONS: ReadonlySet<string> = new Set([
 	'browse',
 	'file',
 	'type',
+	'erase',
 ]);
 
 function oneOf<T extends string>(values: readonly T[], value: unknown): value is T {
@@ -261,6 +273,7 @@ export function parseNavigateRequest(
 		return { ok: true, request: { action, address } };
 	}
 	if (action === 'type') return parseTypeRequest(message);
+	if (action === 'erase') return parseEraseRequest(message);
 	if (message.index !== undefined) {
 		if (action === 'unread') return { ok: false, error: 'The unread walk takes a direction only' };
 		if (message.direction !== undefined) {
@@ -333,29 +346,71 @@ function boundedText(value: unknown, max: number): string | null {
 }
 
 /**
- * A `type` request. The text loses its control characters (an escape, a
- * carriage return, a bidirectional override) but keeps its line breaks and
- * tabs, and is measured after that, so what is typed is what was checked.
+ * A `type` request. The text is cleaned by {@link typedText}. Empty text is a
+ * bare submit, so it needs `submit`; text of only spaces or line breaks needs
+ * `exact`, since spaced as typed it would come out as nothing.
  */
 function parseTypeRequest(
 	message: Record<string, unknown>
 ): { ok: true; request: NavigateRequest } | { ok: false; error: string } {
-	if (typeof message.text !== 'string') return { ok: false, error: 'Text to type is required' };
-	const text = stripControlCharacters(message.text);
-	if (text.trim() === '') return { ok: false, error: 'Text to type is required' };
-	if (text.length > MAX_TYPE_TEXT_CHARS) {
-		return {
-			ok: false,
-			error: `Text to type is longer than ${MAX_TYPE_TEXT_CHARS.toLocaleString('en-US')} characters`,
-		};
-	}
 	if (message.submit !== undefined && typeof message.submit !== 'boolean') {
 		return { ok: false, error: 'submit must be true or false' };
 	}
+	if (message.exact !== undefined && typeof message.exact !== 'boolean') {
+		return { ok: false, error: 'exact must be true or false' };
+	}
+	const submit = message.submit === true;
+	const exact = message.exact === true;
+	const text = typedText(message.text, 'Text to type');
+	if (!text.ok) return text;
+	// Nothing to type is a bare submit. Only spaces or line breaks are text only
+	// when typed exactly: spaced as typed, they would come out as nothing.
+	if (text.text === '' ? !submit : !exact && text.text.trim() === '') {
+		return { ok: false, error: 'Text to type is required' };
+	}
 	return {
 		ok: true,
-		request: { action: 'type', text, ...(message.submit === true ? { submit: true } : {}) },
+		request: {
+			action: 'type',
+			text: text.text,
+			...(submit ? { submit: true } : {}),
+			...(exact ? { exact: true } : {}),
+		},
 	};
+}
+
+/**
+ * An `erase` request: the text to take off the end of the box, cleaned the way
+ * `type` cleans it, so what is erased is what a `type` request would have
+ * typed. A line break alone is text here: "new line" can be taken back.
+ */
+function parseEraseRequest(
+	message: Record<string, unknown>
+): { ok: true; request: NavigateRequest } | { ok: false; error: string } {
+	const text = typedText(message.text, 'Text to erase');
+	if (!text.ok) return text;
+	if (text.text === '') return { ok: false, error: 'Text to erase is required' };
+	return { ok: true, request: { action: 'erase', text: text.text } };
+}
+
+/**
+ * Text for `type` or `erase`, its control characters removed (an escape, a
+ * carriage return, a bidirectional override) but its line breaks and tabs kept,
+ * and measured after that, so what reaches the box is what was checked.
+ */
+function typedText(
+	raw: unknown,
+	noun: string
+): { ok: true; text: string } | { ok: false; error: string } {
+	if (typeof raw !== 'string') return { ok: false, error: `${noun} is required` };
+	const text = stripControlCharacters(raw);
+	if (text.length > MAX_TYPE_TEXT_CHARS) {
+		return {
+			ok: false,
+			error: `${noun} is longer than ${MAX_TYPE_TEXT_CHARS.toLocaleString('en-US')} characters`,
+		};
+	}
+	return { ok: true, text };
 }
 
 /**
@@ -533,15 +588,21 @@ export function describePanelChange(
 export function describeTyped(
 	result: Pick<NavigateResult, 'typedInto' | 'typedLabel' | 'submitted'>
 ): string {
-	const label = result.typedLabel?.trim();
-	const place =
-		result.typedInto === 'composer'
-			? label
-				? `the ${label} composer`
-				: 'the composer'
-			: label || 'the focused box';
+	const place = typedPlace(result);
 	if (!result.submitted) return `Typed into ${place}`;
 	return `Typed into ${place} and ${result.typedInto === 'composer' ? 'sent it' : 'submitted it'}`;
+}
+
+/** Where an `erase` request took its text from: "Erased from Search files". */
+export function describeErased(result: Pick<NavigateResult, 'typedInto' | 'typedLabel'>): string {
+	return `Erased from ${typedPlace(result)}`;
+}
+
+/** "the Auth bug composer", "Search files", "the focused box". */
+function typedPlace(result: Pick<NavigateResult, 'typedInto' | 'typedLabel'>): string {
+	const label = result.typedLabel?.trim();
+	if (result.typedInto === 'composer') return label ? `the ${label} composer` : 'the composer';
+	return label || 'the focused box';
 }
 
 /** "Unread filter on for agents and tabs" / "Unread filters off". */

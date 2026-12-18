@@ -36,7 +36,11 @@ import type { DictationTarget } from '../../../renderer/utils/dictationTargets';
 import { mockTheme } from '../../helpers/mockTheme';
 
 const HOLD_MS = 250;
-const target: DictationTarget = { getElement: () => null, insert: () => true };
+const target: DictationTarget = {
+	getElement: () => null,
+	insert: () => true,
+	eraseEnd: () => false,
+};
 
 function verdict(overrides: Partial<LocalModelTaskReadiness>): LocalModelTaskReadiness {
 	return {

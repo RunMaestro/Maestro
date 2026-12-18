@@ -3,7 +3,8 @@
 // (first, last, a number), the unread filters (the Left Bar
 // bell and the tab bar filter), the Left Bar and the Right Bar, every command
 // the command palette lists (read them, run one by id), a file by name, the
-// browser tab in front, typing into the box that has focus, and a read of
+// browser tab in front, typing into the box that has focus (and taking typed
+// text back off its end), and a read of
 // where the window is. Every verb rides
 // the one `navigate_command` message to the primary window, which runs the
 // same functions the shortcuts call, and every verb answers with where the
@@ -15,6 +16,7 @@ import {
 	describeNavigateLocation,
 	describePanelChange,
 	describePanels,
+	describeErased,
 	describeTyped,
 	describeUnreadFilters,
 	NAVIGATE_COMMAND,
@@ -38,6 +40,8 @@ export interface NavPanelOptions extends NavOptions {
 export interface NavTypeOptions extends NavOptions {
 	/** Press the box's own submit (Enter, or the composer's Send) after typing. */
 	submit?: boolean;
+	/** Type the text as given, with no spaces added around it. */
+	exact?: boolean;
 }
 
 export interface NavCommandsOptions extends NavOptions {
@@ -146,6 +150,9 @@ async function runNav(
 		case 'type':
 			console.log(describeTyped(result));
 			return;
+		case 'erase':
+			console.log(describeErased(result));
+			return;
 		case 'agent':
 		case 'tab':
 			if ('index' in request && !result.moved) {
@@ -210,12 +217,25 @@ export const navBrowse = (address: string[], options: NavOptions) =>
 export const navDismiss = (options: NavOptions) => runNav({ action: 'dismiss' }, options);
 
 /**
- * `maestro-cli nav type <text...> [--submit]` - type into the box that has
- * focus (or the composer of the tab in front), and with `--submit` press its
- * Enter or Send.
+ * `maestro-cli nav type <text...> [--submit] [--exact]` - type into the box
+ * that has focus (or the composer of the tab in front), and with `--submit`
+ * press its Enter or Send. `--exact` types the text as given, with no spaces
+ * added around it.
  */
 export const navType = (text: string[], options: NavTypeOptions) =>
 	runNav(
-		{ action: 'type', text: text.join(' '), ...(options.submit ? { submit: true } : {}) },
+		{
+			action: 'type',
+			text: text.join(' '),
+			...(options.submit ? { submit: true } : {}),
+			...(options.exact ? { exact: true } : {}),
+		},
 		options
 	);
+
+/**
+ * `maestro-cli nav erase <text...>` - take text back off the end of the box
+ * `nav type` types into, only when that box still ends with exactly it.
+ */
+export const navErase = (text: string[], options: NavOptions) =>
+	runNav({ action: 'erase', text: text.join(' ') }, options);

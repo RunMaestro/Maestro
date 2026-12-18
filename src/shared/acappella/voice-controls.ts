@@ -252,6 +252,47 @@ export const PENDING_WAIT_PHRASES = ['hold on', 'wait', 'one second'] as const;
 export const PENDING_DROPPED_LINE = 'Dropped';
 
 /**
+ * Dictation mode: every composed utterance is typed into the box that has focus
+ * and nothing is sent to an agent. Each phrase below acts only when it is the
+ * WHOLE utterance, matched by `matchDictationStart()` and
+ * `matchDictationCommand()` in `main/acappella/speech/send-phrase.ts`.
+ *
+ * Arms it. Only when dictation is off: while it is on, these are words.
+ */
+export const DICTATION_START_PHRASES = ['start dictating', 'dictation mode', 'dictate'] as const;
+
+/** While armed: disarm. Nothing else said while armed is a command but the lists below. */
+export const DICTATION_STOP_PHRASES = ['stop dictating', 'dictation off', 'end dictation'] as const;
+
+/** While armed: a line break in the focused box. */
+export const DICTATION_NEW_LINE_PHRASES = ['new line'] as const;
+
+/** While armed: a blank line in the focused box. */
+export const DICTATION_NEW_PARAGRAPH_PHRASES = ['new paragraph'] as const;
+
+/** While armed: take the last typed utterance back out, if the box still ends with it. */
+export const DICTATION_SCRATCH_PHRASES = ['scratch that'] as const;
+
+/** While armed: press the focused box's submit, and stay armed. */
+export const DICTATION_SEND_PHRASES = ['send it'] as const;
+
+/** What follows each dictated utterance, so the next one does not run into it. */
+export const DICTATION_SEPARATOR = ' ';
+
+/** What "new line" and "new paragraph" type. */
+export const DICTATION_LINE_BREAK = '\n';
+export const DICTATION_PARAGRAPH_BREAK = '\n\n';
+
+/** How many typed utterances "scratch that" can walk back, newest first. */
+export const DICTATION_UNDO_DEPTH = 50;
+
+/** What disarming flashes on screen. Arming flashes `VOICE_DICTATING_LABEL`, the HUD's own word. */
+export const DICTATION_OFF_LINE = 'Dictation off';
+
+/** Spoken when "scratch that" has nothing typed in this dictation to take back. */
+export const DICTATION_NOTHING_TO_SCRATCH = 'Nothing to scratch.';
+
+/**
  * The five-phrase list that shipped before "go maestro". Migrated away from on
  * upgrade, because the Voice Controls panel used to save every field whenever
  * any one of them changed, so this sits in settings verbatim for people who

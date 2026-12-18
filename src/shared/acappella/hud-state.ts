@@ -24,6 +24,7 @@ import type {
 	VoiceWindowId,
 	VoiceSendState,
 } from './protocol';
+import { wakeWaitLabel } from './listen-mode';
 import type { VoiceProviderSubstitution } from './providers';
 import type { RouteDecision } from './route-decision';
 import type { VoiceSessionState } from './session-state';
@@ -85,6 +86,25 @@ export const VOICE_HUD_STATE_LABELS: Record<VoiceHudVisualState, string> = {
 	speaking: 'Speaking',
 	error: 'Error',
 };
+
+/** What a listening session says while dictation mode is armed, in place of "Listening". */
+export const VOICE_DICTATING_LABEL = 'Dictating';
+
+/**
+ * The state label a surface shows: {@link VOICE_HUD_STATE_LABELS}, except that
+ * a listening session says what its speech is for. Dictating: "Dictating".
+ * Asleep in Wake word mode: the phrase to say, never "Listening", because the
+ * microphone is open and nothing said is taken down until the phrase.
+ */
+export function voiceHudStateLabel(
+	visual: VoiceHudVisualState,
+	listening: { wakeWait: string | null; dictating: boolean }
+): string {
+	if (visual !== 'listening') return VOICE_HUD_STATE_LABELS[visual];
+	if (listening.dictating) return VOICE_DICTATING_LABEL;
+	if (listening.wakeWait) return wakeWaitLabel(listening.wakeWait);
+	return VOICE_HUD_STATE_LABELS[visual];
+}
 
 /**
  * One sentence saying what is happening, for the live region and the tooltip.
@@ -261,6 +281,12 @@ export interface VoiceSessionProjection {
 	 * not "Paused", because a person who reads "Paused" stops talking to it.
 	 */
 	wakeWait: string | null;
+	/**
+	 * Dictation mode is armed (`dictating` on `listen-mode`): what is said is
+	 * typed into the focused box. The microphone is open; what a surface says
+	 * is {@link VOICE_DICTATING_LABEL}, so nobody expects a reply.
+	 */
+	dictating: boolean;
 	/**
 	 * A session has been live since the HUD was last closed.
 	 *

@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+	describeErased,
 	describeNavigateLocation,
 	describePanelChange,
 	describePanels,
@@ -203,8 +204,66 @@ describe('parseNavigateRequest: type', () => {
 		});
 	});
 
+	it('types spaces and line breaks only when exact, and keeps them', () => {
+		expect(parseNavigateRequest({ action: 'type', text: '\n\n', exact: true })).toEqual({
+			ok: true,
+			request: { action: 'type', text: '\n\n', exact: true },
+		});
+		expect(parseNavigateRequest({ action: 'type', text: 'word ', exact: true })).toEqual({
+			ok: true,
+			request: { action: 'type', text: 'word ', exact: true },
+		});
+		expect(parseNavigateRequest({ action: 'type', text: '\n', exact: false })).toEqual({
+			ok: false,
+			error: 'Text to type is required',
+		});
+		expect(parseNavigateRequest({ action: 'type', text: 'hi', exact: 1 })).toMatchObject({
+			ok: false,
+		});
+	});
+
+	it('reads empty text with submit as a bare submit, and refuses it without', () => {
+		expect(parseNavigateRequest({ action: 'type', text: '', submit: true })).toEqual({
+			ok: true,
+			request: { action: 'type', text: '', submit: true },
+		});
+		expect(parseNavigateRequest({ action: 'type', text: '' })).toEqual({
+			ok: false,
+			error: 'Text to type is required',
+		});
+	});
+
 	it('is a CLI-only action over the web bridge', () => {
 		expect(NAVIGATE_CLI_ONLY_ACTIONS.has('type')).toBe(true);
+	});
+});
+
+describe('parseNavigateRequest: erase', () => {
+	it('keeps the text exactly, line breaks and trailing space included', () => {
+		expect(parseNavigateRequest({ action: 'erase', text: 'one \u001b' })).toEqual({
+			ok: true,
+			request: { action: 'erase', text: 'one ' },
+		});
+		expect(parseNavigateRequest({ action: 'erase', text: '\n' })).toEqual({
+			ok: true,
+			request: { action: 'erase', text: '\n' },
+		});
+	});
+
+	it('refuses missing, empty, control-only and oversized text', () => {
+		for (const text of [undefined, 42, '', '\u0007']) {
+			expect(parseNavigateRequest({ action: 'erase', text })).toEqual({
+				ok: false,
+				error: 'Text to erase is required',
+			});
+		}
+		expect(
+			parseNavigateRequest({ action: 'erase', text: 'a'.repeat(MAX_TYPE_TEXT_CHARS + 1) })
+		).toMatchObject({ ok: false, error: expect.stringContaining('20,000') });
+	});
+
+	it('is a CLI-only action over the web bridge', () => {
+		expect(NAVIGATE_CLI_ONLY_ACTIONS.has('erase')).toBe(true);
 	});
 });
 
@@ -292,6 +351,17 @@ describe('describeTyped', () => {
 			'Typed into the Auth bug composer and sent it'
 		);
 		expect(describeTyped({ typedInto: 'composer' })).toBe('Typed into the composer');
+	});
+});
+
+describe('describeErased', () => {
+	it('names the box or the composer it erased from', () => {
+		expect(describeErased({ typedInto: 'field', typedLabel: 'Search files' })).toBe(
+			'Erased from Search files'
+		);
+		expect(describeErased({ typedInto: 'composer', typedLabel: 'Auth bug' })).toBe(
+			'Erased from the Auth bug composer'
+		);
 	});
 });
 

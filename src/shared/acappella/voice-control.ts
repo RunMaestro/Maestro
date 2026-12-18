@@ -47,6 +47,8 @@ export type VoiceControlRequest =
 	| { action: 'stop' }
 	| { action: 'listen'; listening: boolean; send?: boolean }
 	| { action: 'listen-mode'; mode: VoiceListenMode }
+	/** Arm or disarm dictation mode, as saying "start dictating" / "stop dictating" does. */
+	| { action: 'dictate'; on: boolean }
 	| { action: 'send' }
 	| { action: 'stop-reply' }
 	| { action: 'scope'; scope: VoiceScope }
@@ -94,6 +96,8 @@ export interface VoiceSessionView {
 	awake: boolean;
 	/** The phrase that wakes the session in Wake word mode. */
 	wakePhrase: string;
+	/** Dictation mode is armed: what is said is typed into the focused box. Absent from an older app. */
+	dictating?: boolean;
 	startedAt: number | null;
 	providerIds: { stt: string; tts: string; brain: string };
 }
@@ -220,6 +224,8 @@ export interface VoiceControlResults {
 	listen: { applied: boolean; listening: boolean };
 	/** `applied` is false when no session was live; the mode is stored either way. */
 	'listen-mode': { applied: boolean; mode: VoiceListenMode };
+	/** `applied` is false when no session was live to arm or disarm. */
+	dictate: { applied: boolean; dictating: boolean };
 	send: { session: VoiceSessionView | null };
 	/** `interrupted` is false when nothing was being spoken. */
 	'stop-reply': { interrupted: boolean };
@@ -384,6 +390,8 @@ export function parseVoiceControlRequest(raw: unknown): VoiceControlRequest | nu
 			return typeof raw.listening === 'boolean'
 				? { action: 'listen', listening: raw.listening, send: raw.send === true }
 				: null;
+		case 'dictate':
+			return typeof raw.on === 'boolean' ? { action: 'dictate', on: raw.on } : null;
 		case 'listen-mode':
 			return typeof raw.mode === 'string' &&
 				(VOICE_LISTEN_MODES as readonly string[]).includes(raw.mode)

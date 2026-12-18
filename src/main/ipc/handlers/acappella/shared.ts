@@ -218,6 +218,7 @@ export function toVoiceSessionView(snapshot: VoiceSessionSnapshot | null): Voice
 		listenMode: snapshot.listenMode,
 		awake: snapshot.awake,
 		wakePhrase: snapshot.wakePhrase,
+		dictating: snapshot.dictating,
 		startedAt: snapshot.startedAt,
 		providerIds: snapshot.providerIds,
 	};

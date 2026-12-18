@@ -100,6 +100,16 @@ describe('parseVoiceControlRequest', () => {
 		});
 		expect(parseVoiceControlRequest({ action: 'listen-mode', mode: 'loud' })).toBeNull();
 		expect(parseVoiceControlRequest({ action: 'listen-mode' })).toBeNull();
+		expect(parseVoiceControlRequest({ action: 'dictate', on: true })).toEqual({
+			action: 'dictate',
+			on: true,
+		});
+		expect(parseVoiceControlRequest({ action: 'dictate', on: false })).toEqual({
+			action: 'dictate',
+			on: false,
+		});
+		expect(parseVoiceControlRequest({ action: 'dictate', on: 'on' })).toBeNull();
+		expect(parseVoiceControlRequest({ action: 'dictate' })).toBeNull();
 		expect(parseVoiceControlRequest({ action: 'wait', waitMs: null })).toEqual({
 			action: 'wait',
 			waitMs: null,

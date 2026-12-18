@@ -384,6 +384,7 @@ const voiceInputSet = lazyFn('models', 'voiceInputSet');
 const voiceLatency = lazyFn('models', 'voiceLatency');
 const voiceListen = lazyFn('models', 'voiceListen');
 const voiceListenMode = lazyFn('models', 'voiceListenMode');
+const voiceDictate = lazyFn('models', 'voiceDictate');
 const voiceMute = lazyFn('models', 'voiceMute');
 const voiceScope = lazyFn('models', 'voiceScope');
 const voiceSay = lazyFn('models', 'voiceSay');
@@ -1132,8 +1133,15 @@ registerGroup(
 		dismiss: ['Close the modal on top, like Escape', navCmd.navDismiss],
 		'type <text...>': [
 			'Type into the box that has focus, or the composer of the tab in front when none has',
-			{ '--submit': "Then press that box's Enter (the composer's Send)" },
+			{
+				'--submit': "Then press that box's Enter (the composer's Send)",
+				'--exact': 'Type the text as given, with no spaces added around it',
+			},
 			navCmd.navType,
+		],
+		'erase <text...>': [
+			'Take text back off the end of the box `nav type` types into, only if it still ends with it',
+			navCmd.navErase,
 		],
 	},
 	{ json: 'Output where the window landed as JSON' }
@@ -4585,6 +4593,14 @@ voice
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceListenMode);
+
+voice
+	.command('dictate <state>')
+	.description(
+		'Arm (on) or disarm (off) dictation mode, as saying "start dictating" or "stop dictating" does: what is said is typed into the box that has focus and nothing is sent to an agent'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceDictate);
 
 voice
 	.command('send')

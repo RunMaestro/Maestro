@@ -60,7 +60,11 @@ import {
 	turnHistory,
 } from '../../../main/acappella/telemetry/turn-metrics';
 import { OPERATOR_NO_CONTROL } from '../../../shared/acappella/operator-intent';
-import type { PaletteCommandInfo } from '../../../shared/interfaceNavigation';
+import type {
+	NavigateRequest,
+	NavigateResult,
+	PaletteCommandInfo,
+} from '../../../shared/interfaceNavigation';
 import type { AgentOutputChunk } from '../../../main/acappella/speech';
 import type { BackgroundAnnouncementSetting } from '../../../shared/acappella/announcements';
 import type {
@@ -261,6 +265,7 @@ function makeHarness(
 		getCommandSounds?: () => boolean;
 		playCommandSound?: () => void;
 		flash?: (message: string) => void;
+		navigate?: (request: NavigateRequest) => Promise<NavigateResult>;
 		getConversationalMode?: () => boolean;
 		getHoldWhileBusy?: () => boolean;
 		isScopeBusy?: () => boolean;
@@ -329,6 +334,7 @@ function makeHarness(
 		getCommandSounds: overrides.getCommandSounds,
 		playCommandSound: overrides.playCommandSound,
 		flash: overrides.flash,
+		navigate: overrides.navigate,
 		// Off unless a test asks, which is the shipped default: every utterance is
 		// a command until someone turns conversation on.
 		getConversationalMode: overrides.getConversationalMode,
@@ -2511,6 +2517,306 @@ describe('VoiceSessionService closers and take-backs on a pending thought', () =
 		expect(flash).not.toHaveBeenCalled();
 		expect(finals(h)).toEqual([]);
 		await h.service.stopSession('user');
+	});
+});
+
+describe('VoiceSessionService dictation mode', () => {
+	/**
+	 * A session with a fake focused box: `navigate` types into and erases from
+	 * `box.value` the way the renderer does, so "scratch that" is checked
+	 * against what the box really holds.
+	 */
+	function dictationHarness(overrides: Parameters<typeof makeHarness>[0] = {}) {
+		const box = { value: '', submits: 0 };
+		const navigate = vi.fn(async (request: NavigateRequest): Promise<NavigateResult> => {
+			if (request.action === 'type') {
+				box.value += request.text;
+				if (request.submit) {
+					box.submits += 1;
+					box.value = '';
+				}
+				return { success: true, moved: false, typedInto: 'field', submitted: !!request.submit };
+			}
+			if (request.action === 'erase') {
+				if (!box.value.endsWith(request.text)) {
+					return { success: false, error: 'The box no longer ends with that text' };
+				}
+				box.value = box.value.slice(0, box.value.length - request.text.length);
+				return { success: true, moved: false, typedInto: 'field' };
+			}
+			return { success: false, error: `unexpected ${request.action}` };
+		});
+		const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+			ok: true,
+			spoken: 'Done',
+			quiet: true,
+		}));
+		const flash = vi.fn();
+		const playCommandSound = vi.fn();
+		const h = makeHarness({ navigate, operate, flash, playCommandSound, ...overrides });
+		return { h, box, navigate, operate, flash, playCommandSound };
+	}
+
+	/** Say one line and wait for the floor to come back. */
+	async function say(h: Harness, text: string): Promise<void> {
+		h.service.submitUtterance(text);
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+	}
+
+	function spokenLines(h: Harness): string {
+		return h.events
+			.filter(
+				(e): e is Extract<VoiceEvent, { type: 'speak-sentence' }> => e.type === 'speak-sentence'
+			)
+			.map((e) => e.text)
+			.join(' ');
+	}
+
+	function lastListenMode(h: Harness) {
+		const event = [...h.events].reverse().find((e) => e.type === 'listen-mode');
+		return event?.type === 'listen-mode' ? event : null;
+	}
+
+	it.each(['start dictating', 'Dictation mode.', 'dictate'])(
+		'%j arms it: shown on the HUD and in the snapshot, flashed, and ticked',
+		async (phrase) => {
+			const { h, operate, flash, playCommandSound, navigate } = dictationHarness();
+			await start(h);
+			await say(h, phrase);
+			expect(h.service.isDictating()).toBe(true);
+			expect(h.service.getSnapshot().dictating).toBe(true);
+			expect(lastListenMode(h)?.dictating).toBe(true);
+			expect(flash).toHaveBeenCalledWith('Dictating');
+			expect(playCommandSound).toHaveBeenCalledTimes(1);
+			expect(operate).not.toHaveBeenCalled();
+			expect(navigate).not.toHaveBeenCalled();
+			expect(h.executor).not.toHaveBeenCalled();
+		}
+	);
+
+	it('types each utterance into the focused box with one space after it, and routes nothing', async () => {
+		const { h, box, navigate, operate } = dictationHarness();
+		await start(h);
+		await say(h, 'start dictating');
+		await say(h, 'Dear team,');
+		await say(h, 'the build is green.');
+		expect(box.value).toBe('Dear team, the build is green. ');
+		expect(navigate).toHaveBeenCalledWith({ action: 'type', text: 'Dear team, ', exact: true });
+		expect(operate).not.toHaveBeenCalled();
+		expect(h.executor).not.toHaveBeenCalled();
+		expect(spokenLines(h)).toBe('');
+	});
+
+	it('types "next tab" instead of running it while armed', async () => {
+		const { h, box, operate } = dictationHarness();
+		await start(h);
+		await say(h, 'start dictating');
+		await say(h, 'next tab');
+		expect(box.value).toBe('next tab ');
+		expect(operate).not.toHaveBeenCalled();
+	});
+
+	it('types the other take-backs and closers as words: only its own commands act', async () => {
+		const { h, box } = dictationHarness();
+		await start(h);
+		await say(h, 'start dictating');
+		await say(h, 'hold on');
+		await say(h, 'never mind');
+		await say(h, 'dictate');
+		expect(box.value).toBe('hold on never mind dictate ');
+	});
+
+	it('"new line" and "new paragraph" insert breaks', async () => {
+		const { h, box, playCommandSound } = dictationHarness();
+		await start(h);
+		await say(h, 'start dictating');
+		await say(h, 'one');
+		await say(h, 'New line.');
+		await say(h, 'two');
+		await say(h, 'new paragraph');
+		await say(h, 'three');
+		expect(box.value).toBe('one \ntwo \n\nthree ');
+		// The arm, then each break.
+		expect(playCommandSound).toHaveBeenCalledTimes(3);
+	});
+
+	it('"scratch that" takes back the last utterance typed, one at a time', async () => {
+		const { h, box } = dictationHarness();
+		await start(h);
+		await say(h, 'start dictating');
+		await say(h, 'keep this');
+		await say(h, 'drop this');
+		await say(h, 'scratch that');
+		expect(box.value).toBe('keep this ');
+		await say(h, 'scratch that');
+		expect(box.value).toBe('');
+		await say(h, 'scratch that');
+		expect(spokenLines(h)).toContain('Nothing to scratch.');
+	});
+
+	it('"scratch that" leaves a box that no longer ends with what was typed, and says so', async () => {
+		const { h, box, navigate } = dictationHarness();
+		await start(h);
+		await say(h, 'start dictating');
+		await say(h, 'hello world');
+		// The user typed after it by hand.
+		box.value += 'and more';
+		await say(h, 'scratch that');
+		expect(navigate).toHaveBeenLastCalledWith({ action: 'erase', text: 'hello world ' });
+		expect(box.value).toBe('hello world and more');
+		expect(spokenLines(h)).toContain('The box no longer ends with that text');
+		expect(h.service.isDictating()).toBe(true);
+	});
+
+	it('"send it" submits the box and stays armed', async () => {
+		const { h, box, navigate } = dictationHarness();
+		await start(h);
+		await say(h, 'start dictating');
+		await say(h, 'ship it');
+		await say(h, 'send it');
+		expect(navigate).toHaveBeenLastCalledWith({ action: 'type', text: '', submit: true });
+		expect(box.submits).toBe(1);
+		expect(h.service.isDictating()).toBe(true);
+		// What was sent cannot be scratched.
+		await say(h, 'scratch that');
+		expect(spokenLines(h)).toContain('Nothing to scratch.');
+		await say(h, 'again');
+		expect(box.value).toBe('again ');
+	});
+
+	it.each(['stop dictating', 'Dictation off.', 'end dictation'])(
+		'%j disarms it, and the next line is a request again',
+		async (phrase) => {
+			const { h, box, operate, flash } = dictationHarness();
+			await start(h);
+			await say(h, 'start dictating');
+			await say(h, phrase);
+			expect(h.service.isDictating()).toBe(false);
+			expect(lastListenMode(h)?.dictating).toBe(false);
+			expect(flash).toHaveBeenLastCalledWith('Dictation off');
+			expect(box.value).toBe('');
+			await say(h, 'next tab');
+			expect(operate).toHaveBeenCalledTimes(1);
+			expect(box.value).toBe('');
+		}
+	);
+
+	it('is disarmed by a scope change, quietly', async () => {
+		const { h, flash } = dictationHarness();
+		await start(h);
+		await say(h, 'start dictating');
+		flash.mockClear();
+		expect(h.service.setScope({ kind: 'agent', sessionId: 'agent-backend' })).toBe(true);
+		expect(h.service.isDictating()).toBe(false);
+		expect(lastListenMode(h)?.dictating).toBe(false);
+		expect(flash).not.toHaveBeenCalled();
+	});
+
+	it('is cleared when the session ends, and a new session starts without it', async () => {
+		const { h } = dictationHarness();
+		await start(h);
+		await say(h, 'start dictating');
+		await h.service.stopSession('user');
+		expect(h.service.isDictating()).toBe(false);
+		expect(h.service.getSnapshot().dictating).toBe(false);
+		await start(h);
+		expect(h.service.isDictating()).toBe(false);
+	});
+
+	it('is the same switch from the CLI, and needs a live session', async () => {
+		const { h, box } = dictationHarness();
+		expect(h.service.setDictating(true)).toEqual({ applied: false });
+		await start(h);
+		expect(h.service.setDictating(true)).toEqual({ applied: true });
+		await say(h, 'from the command line');
+		expect(box.value).toBe('from the command line ');
+		expect(h.service.setDictating(false)).toEqual({ applied: true });
+		expect(h.service.isDictating()).toBe(false);
+	});
+
+	it('is refused for a paired device, spoken and from the CLI', async () => {
+		const { h, navigate } = dictationHarness();
+		await h.service.startSession({
+			scope: { kind: 'conductor' },
+			source: 'hotkey',
+			origin: { kind: 'remote', deviceId: 'phone-1', deviceName: 'Phone' },
+		});
+		h.events.length = 0;
+		takeEdges();
+		await say(h, 'start dictating');
+		expect(spokenLines(h)).toContain(OPERATOR_REMOTE_REFUSAL);
+		expect(h.service.isDictating()).toBe(false);
+		expect(h.service.setDictating(true)).toEqual({
+			applied: false,
+			refusal: OPERATOR_REMOTE_REFUSAL,
+		});
+		expect(navigate).not.toHaveBeenCalled();
+	});
+
+	it('types the words after the escape word, even a command', async () => {
+		const { h, box } = dictationHarness();
+		await start(h);
+		await say(h, 'start dictating');
+		await say(h, 'literally stop dictating');
+		expect(box.value).toBe('stop dictating ');
+		expect(h.service.isDictating()).toBe(true);
+	});
+
+	describe('with a recogniser that hears a room', () => {
+		function final(h: Harness, text: string) {
+			(h.stt.callbacks as { onFinal: (t: string, c: number) => void }).onFinal(text, 0.9);
+		}
+
+		function roomHarness() {
+			const harness = dictationHarness({
+				getUtteranceComposerConfig: () => ({ settleMs: 900 }),
+				getAdaptiveSendWait: () => true,
+				getHoldUntilSend: () => false,
+			});
+			(harness.h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+			return harness;
+		}
+
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it('waits the closed wait, since nothing is being sent', async () => {
+			const { h, box } = roomHarness();
+			await start(h);
+			h.service.setDictating(true);
+			vi.useFakeTimers();
+			final(h, 'and then the');
+			// An open sentence would stretch to 2250 ms; dictating it is 360 ms.
+			const held = h.events.filter((e) => e.type === 'partial-transcript').at(-1);
+			expect(held?.type === 'partial-transcript' ? held.held?.settlesInMs : null).toBe(360);
+			await vi.advanceTimersByTimeAsync(360);
+			await vi.waitFor(() => expect(box.value).toBe('and then the '));
+			await h.service.stopSession('user');
+		});
+
+		it('a command said while the line before it settles runs after that line is typed', async () => {
+			const { h, box } = roomHarness();
+			await start(h);
+			h.service.setDictating(true);
+			vi.useFakeTimers();
+			final(h, 'first line');
+			final(h, 'new line');
+			await vi.advanceTimersByTimeAsync(0);
+			await vi.waitFor(() => expect(box.value).toBe('first line \n'));
+			await h.service.stopSession('user');
+		});
+
+		it('settles a command said on its own at once', async () => {
+			const { h, box } = roomHarness();
+			await start(h);
+			h.service.setDictating(true);
+			vi.useFakeTimers();
+			final(h, 'new paragraph');
+			await vi.advanceTimersByTimeAsync(0);
+			await vi.waitFor(() => expect(box.value).toBe('\n\n'));
+			await h.service.stopSession('user');
+		});
 	});
 });
 

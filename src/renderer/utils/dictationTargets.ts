@@ -42,7 +42,16 @@ export interface DictationTarget {
 	 * @returns false when the surface is gone and nothing was written, so the
 	 *          caller can keep the words from being lost.
 	 */
-	insert(transcript: string): boolean;
+	insert(transcript: string, options?: DictationInsertOptions): boolean;
+	/**
+	 * Take `text` off the end of the box, only when the box's whole text still
+	 * ends with exactly it. Never a guess: a box edited since, or one that
+	 * never held it, is left alone.
+	 *
+	 * @returns false when nothing was removed (it does not end with `text`, or
+	 *          the box is gone or read-only).
+	 */
+	eraseEnd(text: string): boolean;
 	/**
 	 * Press the box's own submit, as Enter does there: the form it belongs to,
 	 * or an Enter keydown its owner listens for. Absent where Enter is not a
@@ -51,6 +60,25 @@ export interface DictationTarget {
 	 * @returns false when the box is gone.
 	 */
 	submit?(): boolean;
+}
+
+export interface DictationInsertOptions {
+	/**
+	 * Write the text as given, with no spaces added around it: the caller has
+	 * spaced it already (voice dictation mode types each utterance with its own
+	 * trailing space, and a line break as a line break).
+	 */
+	exact?: boolean;
+}
+
+/** The text an insert writes: as given when `exact`, otherwise spaced as typed. */
+function insertedText(
+	before: string,
+	transcript: string,
+	after: string,
+	options: DictationInsertOptions | undefined
+): string {
+	return options?.exact ? transcript : padDictatedText(before, transcript, after);
 }
 
 /**
@@ -144,18 +172,33 @@ export function controlledTextDictationTarget(options: {
 }): DictationTarget {
 	return {
 		getElement: options.getElement,
-		insert(transcript) {
+		insert(transcript, insertOptions) {
 			const element = options.getElement();
 			if (!element || !element.isConnected) return false;
 			const value = element.value;
 			const { start, end } = selectionOf(element);
-			const padded = padDictatedText(value.slice(0, start), transcript, value.slice(end));
+			const padded = insertedText(
+				value.slice(0, start),
+				transcript,
+				value.slice(end),
+				insertOptions
+			);
 			if (padded === '') return true;
 			const edit = insertTextAtSelection(value, start, end, padded);
 			options.setValue(edit.content);
 			// After the owner's re-render has put the new value in the element:
 			// setting the caret earlier is undone by the controlled value landing.
 			requestAnimationFrame(() => restoreCaret(element, edit.cursorPosition));
+			return true;
+		},
+		eraseEnd(text) {
+			const element = options.getElement();
+			if (!element || !element.isConnected || !text || !element.value.endsWith(text)) {
+				return false;
+			}
+			const kept = element.value.slice(0, element.value.length - text.length);
+			options.setValue(kept);
+			requestAnimationFrame(() => restoreCaret(element, kept.length));
 			return true;
 		},
 		submit() {
@@ -231,11 +274,11 @@ function setNativeValue(element: TextInputElement, value: string): void {
 export function nativeTextDictationTarget(element: TextInputElement): DictationTarget {
 	return {
 		getElement: () => element,
-		insert(transcript) {
+		insert(transcript, options) {
 			if (!element.isConnected || !isEditableTextInput(element)) return false;
 			const value = element.value;
 			const { start, end } = selectionOf(element);
-			const padded = padDictatedText(value.slice(0, start), transcript, value.slice(end));
+			const padded = insertedText(value.slice(0, start), transcript, value.slice(end), options);
 			if (padded === '') return true;
 
 			if (
@@ -252,6 +295,25 @@ export function nativeTextDictationTarget(element: TextInputElement): DictationT
 			element.dispatchEvent(new Event('input', { bubbles: true }));
 			return true;
 		},
+		eraseEnd(text) {
+			if (!element.isConnected || !isEditableTextInput(element)) return false;
+			const value = element.value;
+			if (!text || !value.endsWith(text)) return false;
+			const from = value.length - text.length;
+			// As Backspace over it would, so Cmd+Z puts it back.
+			element.setSelectionRange(from, value.length);
+			if (
+				document.activeElement === element &&
+				typeof document.execCommand === 'function' &&
+				document.execCommand('delete', false)
+			) {
+				return true;
+			}
+			setNativeValue(element, value.slice(0, from));
+			element.setSelectionRange(from, from);
+			element.dispatchEvent(new Event('input', { bubbles: true }));
+			return true;
+		},
 		submit: () => submitTextField(element),
 	};
 }
@@ -263,13 +325,18 @@ export function nativeTextDictationTarget(element: TextInputElement): DictationT
  *
  * @returns false when the view is read-only.
  */
-export function insertDictationIntoEditorView(view: EditorView, transcript: string): boolean {
+export function insertDictationIntoEditorView(
+	view: EditorView,
+	transcript: string,
+	options?: DictationInsertOptions
+): boolean {
 	if (view.state.readOnly) return false;
 	const { from, to } = view.state.selection.main;
-	const padded = padDictatedText(
+	const padded = insertedText(
 		view.state.sliceDoc(Math.max(0, from - 1), from),
 		transcript,
-		view.state.sliceDoc(to, Math.min(view.state.doc.length, to + 1))
+		view.state.sliceDoc(to, Math.min(view.state.doc.length, to + 1)),
+		options
 	);
 	if (padded === '') return true;
 	view.dispatch({
@@ -288,9 +355,23 @@ export function editorViewDictationTarget(options: {
 }): DictationTarget {
 	return {
 		getElement: options.getElement,
-		insert(transcript) {
+		insert(transcript, insertOptions) {
 			const view = options.getView();
-			return view ? insertDictationIntoEditorView(view, transcript) : false;
+			return view ? insertDictationIntoEditorView(view, transcript, insertOptions) : false;
+		},
+		eraseEnd(text) {
+			const view = options.getView();
+			if (!view || view.state.readOnly || !text) return false;
+			const length = view.state.doc.length;
+			const from = length - text.length;
+			if (from < 0 || view.state.sliceDoc(from, length) !== text) return false;
+			// One transaction, so it is one undo step.
+			view.dispatch({
+				changes: { from, to: length },
+				selection: EditorSelection.single(from),
+				userEvent: 'delete.dictate',
+			});
+			return true;
 		},
 	};
 }

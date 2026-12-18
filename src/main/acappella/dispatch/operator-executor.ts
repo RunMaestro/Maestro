@@ -55,6 +55,7 @@ import type { RouteDecision } from '../../../shared/acappella/route-decision';
 import {
 	describeNavigateLocation,
 	describePanelChange,
+	describeErased,
 	describeTyped,
 	type NavigateLocation,
 	type NavigateRequest,
@@ -280,6 +281,8 @@ export function createVoiceOperatorExecutor(
 				return result.moved ? quiet('Closed') : { ok: false, spoken: OPERATOR_NOTHING_TO_CLOSE };
 			case 'type':
 				return { ok: true, spoken: `${describeTyped(result)}.` };
+			case 'erase':
+				return { ok: true, spoken: `${describeErased(result)}.` };
 			case 'unread-filter':
 				return {
 					ok: true,

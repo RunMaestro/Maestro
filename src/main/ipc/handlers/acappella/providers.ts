@@ -41,7 +41,11 @@ import {
 	type VoiceSayOptions,
 	type VoiceSessionService,
 } from '../../../acappella';
-import type { PaletteCommandInfo } from '../../../../shared/interfaceNavigation';
+import type {
+	NavigateRequest,
+	NavigateResult,
+	PaletteCommandInfo,
+} from '../../../../shared/interfaceNavigation';
 import type { VoiceSayResult } from '../../../../shared/acappella/voice-control';
 import { createAgentOutputTap, type AgentOutputTap } from '../../../acappella/speech';
 import {
@@ -200,10 +204,13 @@ function buildOperatorWiring(
 	getPaletteCommands: () => Promise<PaletteCommandInfo[] | null>;
 	/** The bridge's on-screen acknowledgement, for a session action with nothing else to show. */
 	flash: (message: string) => void;
+	/** The bridge's `maestro-cli nav` request, for dictation mode's typing and erasing. */
+	navigate: (request: NavigateRequest) => Promise<NavigateResult>;
 } {
 	const bridge = createRendererOperatorBridge(deps.getMainWindow);
 	return {
 		flash: (message) => bridge.flash(message),
+		navigate: (request) => bridge.navigate(request),
 		operate: createVoiceOperatorExecutor({
 			navigate: createVoiceNavigator(routeExecutorOptions),
 			bridge,
@@ -368,6 +375,8 @@ async function buildService(
 		getPaletteCommands: operator.getPaletteCommands,
 		// "scratch that" flashes "Dropped" where quiet Operator actions flash.
 		flash: operator.flash,
+		// Dictation mode types and erases through the same request as `nav type`.
+		navigate: operator.navigate,
 		// Read through the module variable rather than captured: the bridge cannot
 		// exist yet (it takes the service), and the two are replaced together.
 		onSpeechChunk: (chunk) => sharedState.audioBridge?.handleSpeechChunk(chunk),

@@ -607,6 +607,13 @@ export interface ListenModeEvent extends VoiceEventBase {
 	awake: boolean;
 	/** The phrase that wakes the session, as the user wrote it. */
 	wakePhrase: string;
+	/**
+	 * Dictation mode is armed: everything said is typed into the box that has
+	 * focus and nothing is sent to an agent. Carried here because it is the same
+	 * kind of fact as the mode (which speech counts, and for what), and sent
+	 * again each time it is armed or disarmed. Absent from an older app: off.
+	 */
+	dictating?: boolean;
 }
 
 /** Roster snapshot, sent on subscribe and on change. */

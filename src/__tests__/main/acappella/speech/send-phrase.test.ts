@@ -10,6 +10,8 @@
 import { describe, it, expect } from 'vitest';
 import {
 	DEFAULT_SEND_PHRASES,
+	matchDictationCommand,
+	matchDictationStart,
 	matchPendingControl,
 	matchSendPhrase,
 	normalisePhrase,
@@ -131,6 +133,43 @@ describe('matchPendingControl', () => {
 		expect(matchPendingControl('wait for the build')).toBeNull();
 		expect(matchPendingControl('')).toBeNull();
 		expect(matchPendingControl('...')).toBeNull();
+	});
+});
+
+describe('matchDictationStart', () => {
+	it.each(['start dictating', 'Dictation mode.', 'Dictate!'])('arms on %j said alone', (text) => {
+		expect(matchDictationStart(text)).toBe(true);
+	});
+
+	it('never arms on a longer fragment or on ordinary words', () => {
+		expect(matchDictationStart('dictate the email to Sam')).toBe(false);
+		expect(matchDictationStart('please start dictating now')).toBe(false);
+		expect(matchDictationStart('')).toBe(false);
+	});
+});
+
+describe('matchDictationCommand', () => {
+	it.each([
+		['new line', 'new-line', 'new line'],
+		['New paragraph.', 'new-paragraph', 'new paragraph'],
+		['Scratch that.', 'scratch', 'scratch that'],
+		['send it', 'send', 'send it'],
+		['Stop dictating.', 'stop', 'stop dictating'],
+		['dictation off', 'stop', 'dictation off'],
+		['end dictation', 'stop', 'end dictation'],
+	])('reads %j said alone as %s', (text, command, phrase) => {
+		expect(matchDictationCommand(text)).toEqual({ command, phrase });
+	});
+
+	it('reads everything else as words to type', () => {
+		// Only the armed commands are commands: Operator verbs and the other
+		// take-backs are dictated text.
+		expect(matchDictationCommand('next tab')).toBeNull();
+		expect(matchDictationCommand('never mind')).toBeNull();
+		expect(matchDictationCommand('hold on')).toBeNull();
+		expect(matchDictationCommand('write a new line of code')).toBeNull();
+		expect(matchDictationCommand('then send it')).toBeNull();
+		expect(matchDictationCommand('')).toBeNull();
 	});
 });
 

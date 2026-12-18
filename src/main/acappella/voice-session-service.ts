@@ -48,7 +48,12 @@ import {
 	type OperatorChoice,
 	type OperatorPlan,
 } from '../../shared/acappella/operator-intent';
-import type { PaletteCommandInfo } from '../../shared/interfaceNavigation';
+import type {
+	NavigateRequest,
+	NavigateResult,
+	PaletteCommandInfo,
+} from '../../shared/interfaceNavigation';
+import { VOICE_DICTATING_LABEL } from '../../shared/acappella/hud-state';
 import {
 	matchTerminalRunAnswer,
 	OPERATOR_REACHING_KINDS,
@@ -92,6 +97,12 @@ import {
 	DEFAULT_COMMAND_SOUNDS,
 	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_WAKE_PHRASE,
+	DICTATION_LINE_BREAK,
+	DICTATION_NOTHING_TO_SCRATCH,
+	DICTATION_OFF_LINE,
+	DICTATION_PARAGRAPH_BREAK,
+	DICTATION_SEPARATOR,
+	DICTATION_UNDO_DEPTH,
 	PENDING_DROPPED_LINE,
 	THOUGHT_JUDGE_TIMEOUT_MS,
 } from '../../shared/acappella/voice-controls';
@@ -140,7 +151,14 @@ import {
 	UtteranceComposer,
 	type UtteranceComposerConfig,
 } from './speech/utterance-composer';
-import { matchPendingControl, type PendingControlMatch } from './speech/send-phrase';
+import {
+	matchDictationCommand,
+	matchDictationStart,
+	matchPendingControl,
+	type DictationCommand,
+	type DictationCommandMatch,
+	type PendingControlMatch,
+} from './speech/send-phrase';
 import { ConversationBuffer } from './router/conversation-buffer';
 import type { FrontTabRef } from './router/routing-context';
 import type { TabBriefing } from '../../shared/acappella/tab-briefing';
@@ -349,6 +367,13 @@ export interface VoiceSessionServiceOptions {
 	 * "scratch that" flashes "Dropped". Best effort; absent, nothing flashes.
 	 */
 	flash?: (message: string) => void;
+	/**
+	 * The Operator bridge's `navigate` (`maestro-cli nav`), for dictation mode:
+	 * each utterance is a `type` into the focused box, "scratch that" an
+	 * `erase`, "send it" a bare submit. Absent, dictation types nothing and says
+	 * so.
+	 */
+	navigate?: (request: NavigateRequest) => Promise<NavigateResult>;
 	/**
 	 * The command palette's rows (`maestro-cli nav commands`), which is what lets
 	 * the Operator run anything Cmd+K lists. Null when the window cannot answer.
@@ -580,6 +605,8 @@ export interface VoiceSessionSnapshot {
 	awake: boolean;
 	/** The phrase that wakes the session in Wake word mode. */
 	wakePhrase: string;
+	/** Dictation mode is armed (`dictating` on `listen-mode`). False while idle. */
+	dictating: boolean;
 	startedAt: number | null;
 	providerIds: { stt: string; tts: string; brain: string };
 	/**
@@ -655,6 +682,7 @@ export class VoiceSessionService {
 	private thoughtJudgeCall: AbortController | null = null;
 	/** See {@link VoiceSessionServiceOptions.flash}. */
 	private readonly flash?: (message: string) => void;
+	private readonly navigate?: (request: NavigateRequest) => Promise<NavigateResult>;
 	/** See {@link VoiceSessionServiceOptions.getUtteranceComposerConfig}. */
 	private readonly getComposerConfig?: () => Partial<UtteranceComposerConfig>;
 	/** What has been said while a task takes shape. See `router/conversation-buffer.ts`. */
@@ -708,6 +736,24 @@ export class VoiceSessionService {
 	 * finds an honest value.
 	 */
 	private awake = true;
+	/**
+	 * Dictation mode: every composed utterance is typed into the focused box and
+	 * nothing is routed. Owned here, in the session, and cleared when the session
+	 * ends or its scope changes.
+	 */
+	private dictating = false;
+	/**
+	 * What this dictation typed, newest last, exactly as typed: what "scratch
+	 * that" asks the renderer to take back. Capped at {@link DICTATION_UNDO_DEPTH}.
+	 */
+	private dictatedText: string[] = [];
+	/**
+	 * A command said while the line before it was still settling ("... new
+	 * line"). The line is sent at once and this runs after it is typed, in the
+	 * same turn. Taken by that turn before its first await, so it never outlives
+	 * it.
+	 */
+	private queuedDictationCommand: DictationCommandMatch | null = null;
 	private awakeTimer: ReturnType<typeof setTimeout> | null = null;
 	private sessionId: string | null = null;
 	private scope: VoiceScope | null = null;
@@ -838,6 +884,7 @@ export class VoiceSessionService {
 		this.executeRoute = options.executeRoute;
 		this.operate = options.operate;
 		this.flash = options.flash;
+		this.navigate = options.navigate;
 		this.getComposerConfig = options.getUtteranceComposerConfig;
 		this.palette = new OperatorPaletteCache(options.getPaletteCommands);
 		this.watchTerminalInput = options.watchTerminalInput;
@@ -897,6 +944,12 @@ export class VoiceSessionService {
 			// send word, and a "thanks" must not cut the backstop short.
 			settleMsFor: (pending) => {
 				const baseMs = this.baseSettleMs();
+				// Dictating, nothing is being sent: each line is typed as soon as it
+				// plainly ends, and the next one simply follows it.
+				if (this.dictating) {
+					this.abortThoughtJudge();
+					return settleMsForThought('closed', baseMs);
+				}
 				const adaptive =
 					options.getAdaptiveSendWait?.() === true && options.getHoldUntilSend?.() !== true;
 				// A new fragment voids any opinion still coming on the text before it.
@@ -1040,6 +1093,7 @@ export class VoiceSessionService {
 			listenMode: this.getListenMode(),
 			awake: this.getListenMode() !== 'wake-word' || this.awake,
 			wakePhrase: this.getWakePhrase(),
+			dictating: this.dictating,
 			startedAt: this.startedAt,
 			providerIds: {
 				stt: this.providers.stt.id,
@@ -1135,6 +1189,7 @@ export class VoiceSessionService {
 		this.clearPendingTerminalRun();
 		this.clearPendingOperatorQuestion();
 		this.clearCountTopUp();
+		this.resetDictation();
 		this.frontTabRef = null;
 		this.lastDecision = null;
 		this.lastDispatch = null;
@@ -1305,6 +1360,7 @@ export class VoiceSessionService {
 		this.listenPaused = false;
 		this.clearAwakeTimer();
 		this.awake = true;
+		this.resetDictation();
 		this.startedAt = null;
 		this.recentUtterances = [];
 		// A question nobody answered, and a dispatch nobody can correct any more:
@@ -1729,9 +1785,23 @@ export class VoiceSessionService {
 				}
 				// The phrase on its own: awake, and waiting for the request.
 				if (admitted.woke && !text.trim()) return;
-				// "send it", "scratch that", "hold on" said on their own steer the
-				// thought being collected. With nothing collected they are speech.
-				if (this.composer.composing) {
+				if (this.dictating) {
+					// A command said while the line before it is still settling sends
+					// that line now and runs after it is typed: "new line" lands after
+					// the words it follows, not instead of them. Every other phrase
+					// ("hold on", "never mind") is words, and is typed.
+					const command = this.composer.composing ? matchDictationCommand(text) : null;
+					if (command) {
+						this.queuedDictationCommand = command;
+						this.composer.flush(command.phrase);
+						// The flush starts the turn that takes it, synchronously. Still
+						// here means the line was dropped, and the command goes with it.
+						this.queuedDictationCommand = null;
+						return;
+					}
+				} else if (this.composer.composing) {
+					// "send it", "scratch that", "hold on" said on their own steer the
+					// thought being collected. With nothing collected they are speech.
 					const control = matchPendingControl(text);
 					if (control) {
 						this.runPendingControl(control);
@@ -1766,6 +1836,9 @@ export class VoiceSessionService {
 		const endedEarly = this.utteranceEnding === 'early';
 		this.utteranceEnding = null;
 		const topUp = this.takeCountTopUp(text);
+		// Before the first await: a command queued behind this line belongs to it.
+		const queuedDictation = this.queuedDictationCommand;
+		this.queuedDictationCommand = null;
 
 		try {
 			this.timer?.mark('finalTranscript');
@@ -1774,8 +1847,10 @@ export class VoiceSessionService {
 			// the pass exists to fix names a recogniser misheard, and these matched
 			// exactly. Skipping it keeps a model round trip (up to its timeout) out
 			// of the commands people fire fastest.
+			// Nor does dictation: it types words, and names are only a few of them.
 			if (
 				this.refineTranscript &&
+				!this.dictating &&
 				this.providers.stt.acceptsAudio &&
 				this.providers.stt.transcribesSpeech !== false &&
 				!topUp &&
@@ -1796,6 +1871,14 @@ export class VoiceSessionService {
 			if (!utterance) {
 				this.transition('listening');
 				this.emitListenStart();
+				return;
+			}
+
+			// Dictating, every utterance is typed and nothing else runs: "next tab"
+			// is two words for the focused box, not a walk. Only the dictation
+			// commands act, and the session stays awake for the next line.
+			if (this.dictating && this.providers.stt.transcribesSpeech !== false) {
+				await this.runDictationTurn(utterance, queuedDictation, turn);
 				return;
 			}
 
@@ -1825,6 +1908,18 @@ export class VoiceSessionService {
 				return;
 			}
 			if (!this.isCurrentTurn(turn)) return;
+
+			// "Start dictating", "dictation mode", "dictate": said to Maestro wherever
+			// its commands reach, like "dictate <text>" is.
+			if (
+				verbatim === null &&
+				this.providers.stt.transcribesSpeech !== false &&
+				matchDictationStart(utterance) &&
+				this.operatorReachIn(this.scope ?? { kind: 'conductor' }) !== 'none'
+			) {
+				await this.armDictationBySpeech(turn);
+				return;
+			}
 
 			// Keep adding to the collected request in this scope. Its target was
 			// resolved by the first delivery attempt and cannot drift with focus.
@@ -2236,7 +2331,13 @@ export class VoiceSessionService {
 
 	/** Asleep in Wake word mode: speech is heard, and only the phrase is acted on. */
 	private waitingForWake(): boolean {
-		return !this.awake && this.providers.stt.acceptsAudio && this.getListenMode() === 'wake-word';
+		// Dictating is one long request: each line needs no phrase until it is disarmed.
+		return (
+			!this.dictating &&
+			!this.awake &&
+			this.providers.stt.acceptsAudio &&
+			this.getListenMode() === 'wake-word'
+		);
 	}
 
 	/**
@@ -2287,6 +2388,182 @@ export class VoiceSessionService {
 			'acappella.listenMode'
 		);
 		return true;
+	}
+
+	// -- Dictation mode ------------------------------------------------------
+
+	/**
+	 * Arm or disarm dictation mode: the one path for `maestro-cli voice dictate`
+	 * and for saying "start dictating" or "stop dictating". A paired device may
+	 * not arm it: dictation types into the boxes of this computer.
+	 *
+	 * @returns `applied: false` when no session is live; `refusal` when it may not be armed.
+	 */
+	setDictating(on: boolean): { applied: boolean; refusal?: string } {
+		if (!this.sessionId || this.state === 'idle' || this.state === 'error' || this.stopping) {
+			return { applied: false };
+		}
+		if (!on) {
+			this.disarmDictation();
+			return { applied: true };
+		}
+		if (this.origin.kind !== 'local') return { applied: false, refusal: OPERATOR_REMOTE_REFUSAL };
+		this.armDictation();
+		return { applied: true };
+	}
+
+	/** Whether dictation mode is armed. */
+	isDictating(): boolean {
+		return this.dictating;
+	}
+
+	/**
+	 * Start typing what is said. Whatever was waiting on an answer (a question,
+	 * a command waiting for "yes", a count) is dropped: its answer would now be
+	 * typed, so it can never come.
+	 */
+	private armDictation(): void {
+		if (this.dictating) return;
+		this.dictating = true;
+		this.dictatedText = [];
+		this.pendingClarification = null;
+		this.clearPendingTerminalRun();
+		this.clearPendingOperatorQuestion();
+		this.clearCountTopUp();
+		logger.info('Dictation mode armed', LOG_CONTEXT);
+		this.emitListenMode();
+		if (this.origin.kind === 'local') this.flash?.(VOICE_DICTATING_LABEL);
+		this.playQuietTick();
+	}
+
+	/**
+	 * Stop typing what is said. In Wake word mode the next request needs the
+	 * phrase again, as after any request. `quiet` is for a disarm nobody asked
+	 * for (a scope change): no flash and no tick, and the wake state is left as
+	 * it is.
+	 */
+	private disarmDictation(options: { quiet?: boolean } = {}): void {
+		this.queuedDictationCommand = null;
+		if (!this.dictating) return;
+		this.dictating = false;
+		this.dictatedText = [];
+		logger.info('Dictation mode disarmed', LOG_CONTEXT);
+		if (!options.quiet && this.getListenMode() === 'wake-word') {
+			this.clearAwakeTimer();
+			this.awake = false;
+		}
+		this.emitListenMode();
+		if (options.quiet) return;
+		if (this.origin.kind === 'local') this.flash?.(DICTATION_OFF_LINE);
+		this.playQuietTick();
+	}
+
+	/** Forget dictation with the session it belonged to: nothing is announced. */
+	private resetDictation(): void {
+		this.dictating = false;
+		this.dictatedText = [];
+		this.queuedDictationCommand = null;
+	}
+
+	/** "Start dictating", heard in a turn: armed, or refused for a paired device. */
+	private async armDictationBySpeech(turn: number): Promise<void> {
+		// Heard in `transcribing`; the machine has no edge from there to `speaking`.
+		this.walkTo(['routing', 'dispatching']);
+		if (this.origin.kind !== 'local') {
+			await this.speakLine(OPERATOR_REMOTE_REFUSAL, turn, 'acappella.dictationRefusal');
+			return;
+		}
+		this.armDictation();
+		await this.speakLine('', turn, 'acappella.dictation');
+	}
+
+	/**
+	 * One utterance while dictating. A dictation command acts; anything else
+	 * (escaped words included) is typed into the focused box with one space
+	 * after it, so the next line follows it. A command queued behind the line
+	 * runs once the line is in. Quiet when it worked: the words on screen are
+	 * the answer. A failure is said.
+	 */
+	private async runDictationTurn(
+		utterance: string,
+		queued: DictationCommandMatch | null,
+		turn: number
+	): Promise<void> {
+		this.walkTo(['routing', 'dispatching']);
+		const verbatim = stripVerbatimEscape(utterance);
+		const command = verbatim === null ? matchDictationCommand(utterance) : null;
+		let line: string;
+		if (command) {
+			logger.info(`Dictation command '${command.phrase}' (${command.command})`, LOG_CONTEXT);
+			line = await this.runDictationCommand(command.command);
+		} else {
+			line = await this.typeDictated(`${verbatim ?? utterance}${DICTATION_SEPARATOR}`);
+			if (!line && queued && this.isCurrentTurn(turn)) {
+				logger.info(`Dictation command '${queued.phrase}' (${queued.command})`, LOG_CONTEXT);
+				line = await this.runDictationCommand(queued.command);
+			}
+		}
+		if (!this.isCurrentTurn(turn)) return;
+		await this.speakLine(line, turn, 'acappella.dictation');
+	}
+
+	/**
+	 * Carry out one dictation command. Returns the line to say: empty when it
+	 * worked (a tick says so), or the reason it did not.
+	 */
+	private async runDictationCommand(command: DictationCommand): Promise<string> {
+		switch (command) {
+			case 'stop':
+				this.disarmDictation();
+				return '';
+			case 'new-line':
+				return this.quietOnSuccess(await this.typeDictated(DICTATION_LINE_BREAK));
+			case 'new-paragraph':
+				return this.quietOnSuccess(await this.typeDictated(DICTATION_PARAGRAPH_BREAK));
+			case 'send': {
+				const failure = await this.navigateForDictation({ action: 'type', text: '', submit: true });
+				// The text left the box with the submit: there is nothing to take back.
+				if (!failure) this.dictatedText = [];
+				return this.quietOnSuccess(failure);
+			}
+			case 'scratch': {
+				const last = this.dictatedText.pop();
+				if (last === undefined) return DICTATION_NOTHING_TO_SCRATCH;
+				// Refused when the box no longer ends with it. The entry is not put
+				// back: the box has moved on from it, so asking again would be a guess.
+				return this.quietOnSuccess(
+					await this.navigateForDictation({ action: 'erase', text: last })
+				);
+			}
+		}
+	}
+
+	/** Type `text` exactly as given and remember it for "scratch that". Returns the failure, or ''. */
+	private async typeDictated(text: string): Promise<string> {
+		const failure = await this.navigateForDictation({ action: 'type', text, exact: true });
+		if (!failure) {
+			this.dictatedText.push(text);
+			if (this.dictatedText.length > DICTATION_UNDO_DEPTH) this.dictatedText.shift();
+		}
+		return failure;
+	}
+
+	/**
+	 * One request to the focused box. Returns the reason it failed, or '' when it
+	 * worked. Refused for a paired device here as well as at arming: dictation
+	 * types into this computer's boxes.
+	 */
+	private async navigateForDictation(request: NavigateRequest): Promise<string> {
+		if (this.origin.kind !== 'local') return OPERATOR_REMOTE_REFUSAL;
+		if (!this.navigate) return 'Typing by voice is not available in this session.';
+		const result = await this.navigate(request);
+		return result.success ? '' : (result.error ?? 'The focused box did not take it.');
+	}
+
+	/** A command that worked ticks instead of speaking. */
+	private quietOnSuccess(failure: string): string {
+		if (!failure) this.playQuietTick();
+		return failure;
 	}
 
 	/** Stop the thought judge's call in flight, if any: its text is no longer the pending one. */
@@ -2408,6 +2685,8 @@ export class VoiceSessionService {
 		// command: the turn sends them on, so nothing may skip the vocabulary pass
 		// or the pending-send fold for them.
 		if (stripVerbatimEscape(text) !== null) return false;
+		// Dictating, the only commands are dictation's own: everything else is typed.
+		if (this.dictating) return matchDictationCommand(text) !== null;
 		if (this.pendingTerminalRun && matchTerminalRunAnswer(text) !== null) return true;
 		if (
 			this.providers.stt.acceptsAudio &&
@@ -2424,6 +2703,7 @@ export class VoiceSessionService {
 		}
 		const reach = this.operatorReachIn(this.scope ?? { kind: 'conductor' });
 		if (reach === 'none') return false;
+		if (matchDictationStart(text)) return true;
 		// The count a walk cut short at its pause is waiting for. Read the way the
 		// turn will read it, so "twice" settles at once exactly when it will run.
 		if (this.countTopUp && planCountTopUp(text, this.countTopUp.walk)) return true;
@@ -2486,6 +2766,7 @@ export class VoiceSessionService {
 			mode,
 			awake: mode !== 'wake-word' || this.awake,
 			wakePhrase: this.getWakePhrase(),
+			dictating: this.dictating,
 		});
 	}
 
@@ -2554,6 +2835,8 @@ export class VoiceSessionService {
 		this.clearPendingOperatorQuestion();
 		this.clearCountTopUp();
 		this.conversation.clear();
+		// Dictation was armed for the box the old binding had in front of it.
+		this.disarmDictation({ quiet: true });
 		logger.info(`Voice session switched to ${voiceScopeMode(scope)} mode`, LOG_CONTEXT);
 		this.emit('scope-change', { scope });
 		return true;

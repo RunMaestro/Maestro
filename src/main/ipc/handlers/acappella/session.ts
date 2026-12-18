@@ -85,6 +85,7 @@ function idleVoiceSessionSnapshot(
 			listenMode: readVoiceListenMode(settingsStore),
 			awake: true,
 			wakePhrase: readVoiceWakePhrase(settingsStore),
+			dictating: false,
 			startedAt: null,
 			providerIds: { stt: '', tts: '', brain: '' },
 			lastDecision: null,

@@ -35,6 +35,12 @@
 export { DEFAULT_SEND_PHRASES } from '../../../shared/acappella/voice-controls';
 import {
 	DEFAULT_SEND_PHRASES,
+	DICTATION_NEW_LINE_PHRASES,
+	DICTATION_NEW_PARAGRAPH_PHRASES,
+	DICTATION_SCRATCH_PHRASES,
+	DICTATION_SEND_PHRASES,
+	DICTATION_START_PHRASES,
+	DICTATION_STOP_PHRASES,
 	PENDING_DROP_PHRASES,
 	PENDING_SEND_PHRASES,
 	PENDING_WAIT_PHRASES,
@@ -114,7 +120,51 @@ const PENDING_CONTROLS: ReadonlyArray<readonly [PendingControl, readonly string[
  * these words are ordinary speech.
  */
 export function matchPendingControl(text: string): PendingControlMatch | null {
-	for (const [control, phrases] of PENDING_CONTROLS) {
+	return matchWholePhrase(text, PENDING_CONTROLS);
+}
+
+/** What a phrase said while dictation is armed does instead of being typed. */
+export type DictationCommand = 'new-line' | 'new-paragraph' | 'scratch' | 'send' | 'stop';
+
+export interface DictationCommandMatch {
+	command: DictationCommand;
+	/** The phrase that matched, as listed. */
+	phrase: string;
+}
+
+const DICTATION_COMMANDS: ReadonlyArray<readonly [DictationCommand, readonly string[]]> = [
+	['new-line', DICTATION_NEW_LINE_PHRASES],
+	['new-paragraph', DICTATION_NEW_PARAGRAPH_PHRASES],
+	['scratch', DICTATION_SCRATCH_PHRASES],
+	['send', DICTATION_SEND_PHRASES],
+	['stop', DICTATION_STOP_PHRASES],
+];
+
+/**
+ * Whether an utterance is EXACTLY a phrase that arms dictation ("start
+ * dictating", "dictation mode", "dictate"). "dictate the order" is not: that is
+ * one dictated line (`matchDictation()` in `shared/acappella/operator.ts`).
+ */
+export function matchDictationStart(text: string): boolean {
+	return matchWholePhrase(text, [['start', DICTATION_START_PHRASES]]) !== null;
+}
+
+/**
+ * Read an utterance said while dictation is armed that is EXACTLY one of its
+ * commands ("new line", "scratch that", "send it", "stop dictating"), and
+ * nothing else. "write it on a new line" is words, and is typed.
+ */
+export function matchDictationCommand(text: string): DictationCommandMatch | null {
+	const match = matchWholePhrase(text, DICTATION_COMMANDS);
+	return match ? { command: match.control, phrase: match.phrase } : null;
+}
+
+/** The first list one of whose phrases is the whole of `text`. */
+function matchWholePhrase<T extends string>(
+	text: string,
+	lists: ReadonlyArray<readonly [T, readonly string[]]>
+): { control: T; phrase: string } | null {
+	for (const [control, phrases] of lists) {
 		const match = matchSendPhrase(text, phrases);
 		if (match && match.text === '') return { control, phrase: match.phrase };
 	}

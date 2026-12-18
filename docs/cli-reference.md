@@ -1364,14 +1364,28 @@ maestro-cli nav dismiss
 
 Type into the box that has focus, or the composer of the tab in front when none has
 
-| Option     | Description                                       | Default |
-| ---------- | ------------------------------------------------- | ------- |
-| `--submit` | Then press that box's Enter (the composer's Send) | -       |
-| `--json`   | Output where the window landed as JSON            | -       |
+| Option     | Description                                            | Default |
+| ---------- | ------------------------------------------------------ | ------- |
+| `--submit` | Then press that box's Enter (the composer's Send)      | -       |
+| `--exact`  | Type the text as given, with no spaces added around it | -       |
+| `--json`   | Output where the window landed as JSON                 | -       |
 
 ```bash
 maestro-cli nav type "fix the flaky login test"
 maestro-cli nav type "release notes" --submit
+maestro-cli nav type "first line " --exact
+```
+
+## `maestro-cli nav erase <text...>`
+
+Take text back off the end of the box `nav type` types into, only if it still ends with it
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav erase "first line "
 ```
 
 ## `maestro-cli session`
@@ -6600,6 +6614,19 @@ Open mic (open), wake word (wake-word), or push-to-talk: the HUD mode button. St
 ```bash
 maestro-cli voice listen-mode wake-word
 maestro-cli voice listen-mode open
+```
+
+## `maestro-cli voice dictate <state>`
+
+Arm (on) or disarm (off) dictation mode, as saying "start dictating" or "stop dictating" does: what is said is typed into the box that has focus and nothing is sent to an agent
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli voice dictate on
+maestro-cli voice dictate off --json
 ```
 
 ## `maestro-cli voice send`
