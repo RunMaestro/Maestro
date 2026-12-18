@@ -1245,6 +1245,7 @@ Nothing is written until you press Enter, so browsing costs nothing.
 **Without a keyboard.** Click a model row or an effort stop to select it, and double-click to apply and close. Clicking outside the console cancels, the same as Escape.
 
 - Which models and effort levels appear depends on the agent. The caption under the wheel names the vendor of whichever model you are on, which is what tells Claude, OpenAI and Gemini entries apart on a multi-provider CLI like Copilot-CLI.
+- After the provider's own models, the wheel lists every model your [Local Models](./local-models) sources serve (Ollama, LM Studio, the Maestro model server), the same ones the model pill's dropdown lists. The caption names the source of the one you are on, and typing a source's name (`olla`) jumps to its models. Applying a source model runs this tab on that source; applying a provider model runs the tab on its provider again. Sources are offered only where the pill offers them: not for an agent on an SSH remote or a hosted agent.
 - `(default)` clears the tab's override and falls back to the agent's own setting.
 - Not every model honors effort. Agents that expose the knob pass it through, and a model that has no reasoning budget ignores it.
 - The effort bars under the stops rise with the level, so you can read where you are on the scale without reading the labels. `(default)` sits apart from the scale and has no bar - it means "let the agent decide" rather than naming a level.

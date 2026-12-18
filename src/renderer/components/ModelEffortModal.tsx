@@ -43,6 +43,13 @@
  * second tap on the row that is ALREADY picked is the apply. All three are the
  * same handlers Escape and Enter run, so the input methods cannot drift.
  *
+ * The wheel lists the provider's models, then every model a Local Models
+ * source serves (Ollama, LM Studio, the Maestro server), the same rows the
+ * composer's model menu lists under the provider's. Picking a source model
+ * runs the tab on that source; picking a provider model runs it on its
+ * provider again. A row's source is named in the caption under the wheel, and
+ * typing a source's name ('olla') jumps to its models.
+ *
  * Options and the tab > session > agent-default ladder come from the same hook
  * and resolver the composer pills use, so the two surfaces can't disagree about
  * what this agent offers or what the tab is currently running. Grok discovery
@@ -78,6 +85,20 @@ import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
 import { useTabStore } from '../stores/tabStore';
 import { projectTabProvider } from '../utils/providerTabSessions';
 import { getSessionSshRemoteId } from '../utils/sessionHelpers';
+import { useTabModelSourceBinding } from '../hooks/agent/useTabModelSourceBinding';
+import {
+	useModelSourceMenu,
+	type ModelSourceMenu,
+	type ModelSourceMenuBinding,
+} from './shared/ModelSourceDetails';
+import {
+	buildModelWheelEntries,
+	findModelWheelTypeahead,
+	parseModelWheelEntryId,
+	providerWheelEntryId,
+	sourceWheelEntryId,
+	type ModelWheelEntry,
+} from '../utils/modelWheelEntries';
 
 export interface ModelEffortModalProps {
 	theme: Theme;
@@ -138,42 +159,51 @@ function isTypeaheadKey(e: React.KeyboardEvent): boolean {
 	return e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey && e.key !== ' ';
 }
 
-/**
- * The text a model is matched against. '' is the inherit-the-default row,
- * which the wheel labels '(default)' - matching it on 'default' means typing
- * 'd' reaches it, while the parentheses stay a display detail.
- */
-function typeaheadText(model: string): string {
-	return (model ? modelChoiceLabel(model) : 'default').toLowerCase();
+/** The tab's model sources, while it can run on one: the binding and what it lists. */
+interface ConsoleSources {
+	binding: ModelSourceMenuBinding;
+	menu: ModelSourceMenu;
+}
+
+const NO_SOURCE_GROUPS: ModelSourceMenu['groups'] = [];
+
+function providerRowLabel(model: string): string {
+	return model ? modelChoiceLabel(model) : DEFAULT_LABEL;
+}
+
+export function ModelEffortModal(props: ModelEffortModalProps) {
+	const activeSession = useSessionStore(selectActiveSession);
+	const tab = activeSession?.aiTabs.find((t) => t.id === props.tabId);
+	const agent = activeSession ? projectTabProvider(activeSession, tab).agent : undefined;
+	const sourceBinding = useTabModelSourceBinding(agent, {
+		session: activeSession ?? undefined,
+		tabId: tab?.id,
+	});
+	return sourceBinding ? (
+		<ModelEffortConsoleWithSources {...props} binding={sourceBinding} />
+	) : (
+		<ModelEffortConsole {...props} />
+	);
 }
 
 /**
- * Index of the first model matching `query`, searching forward from `from`
- * and wrapping.
- *
- * The search starts at `from` rather than at 0 so that repeating a letter
- * walks through every model beginning with it instead of pinning to the first
- * one - which is what makes 'o', 'o' step opus -> opus[1m] on a catalog where
- * several ids share an initial. Falls back to a substring match so a
- * provider-qualified id ('github-copilot/claude-sonnet-4.5') is still
- * reachable by typing the model's own name.
+ * The console with the tab's source models on its wheel. Its own component so
+ * the sources are asked for their models only for a tab that can run on one.
  */
-function findTypeaheadMatch(models: string[], query: string, from: number): number {
-	if (!query) return -1;
-	const count = models.length;
-	for (const test of [
-		(text: string) => text.startsWith(query),
-		(text: string) => text.includes(query),
-	]) {
-		for (let step = 0; step < count; step++) {
-			const index = (from + step) % count;
-			if (test(typeaheadText(models[index]))) return index;
-		}
-	}
-	return -1;
+function ModelEffortConsoleWithSources({
+	binding,
+	...props
+}: ModelEffortModalProps & { binding: ModelSourceMenuBinding }) {
+	const menu = useModelSourceMenu(binding, '');
+	return <ModelEffortConsole {...props} sources={{ binding, menu }} />;
 }
 
-export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProps) {
+function ModelEffortConsole({
+	theme,
+	tabId,
+	onClose,
+	sources,
+}: ModelEffortModalProps & { sources?: ConsoleSources }) {
 	const activeSession = useSessionStore(selectActiveSession);
 	const tab = activeSession?.aiTabs.find((t) => t.id === tabId);
 	const provider = activeSession ? projectTabProvider(activeSession, tab) : undefined;
@@ -184,19 +214,28 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	// made for another target (the tab switched provider, the agent moved) is
 	// dropped rather than committed somewhere it was never chosen.
 	const selectionKey = JSON.stringify([activeSession?.id, tabId, agentId, sshRemoteId]);
-	const [picks, setPicks] = useState<{ key: string; model?: string; effort?: string }>({
+	// The model pick is a wheel row id, so a provider model and a source model
+	// with the same name stay two different picks.
+	const [picks, setPicks] = useState<{ key: string; entryId?: string; effort?: string }>({
 		key: selectionKey,
 	});
-	const pickedModel = picks.key === selectionKey ? picks.model : undefined;
+	const pickedEntryId = picks.key === selectionKey ? picks.entryId : undefined;
+	const pickedTarget =
+		pickedEntryId === undefined ? undefined : parseModelWheelEntryId(pickedEntryId);
+	const pickedModel = pickedTarget?.kind === 'model' ? pickedTarget.model : undefined;
 	const pickedEffort = picks.key === selectionKey ? picks.effort : undefined;
-	const setPickedModel = useCallback(
-		(model: string) =>
+	const setPickedEntry = useCallback(
+		(entryId: string) =>
 			setPicks((prev) => ({
 				...(prev.key === selectionKey ? prev : {}),
 				key: selectionKey,
-				model,
+				entryId,
 			})),
 		[selectionKey]
+	);
+	const setPickedModel = useCallback(
+		(model: string) => setPickedEntry(providerWheelEntryId(model)),
+		[setPickedEntry]
 	);
 	const setPickedEffort = useCallback(
 		(effort: string) =>
@@ -286,13 +325,31 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	// leave a window right after open where the highlight sits on '(default)'
 	// because the option lists hadn't landed yet - and an Enter inside that
 	// window would clear the override the user came here to nudge.
-	const selectedModel = pickedModel ?? currentModel;
+	// The source models follow the provider's. The source in force is always
+	// among them, listed or not (`modelSourceGroups`), so a tab on a source opens
+	// with its row picked before any source has answered.
+	const sourceGroups = sources?.menu.groups ?? NO_SOURCE_GROUPS;
+	const currentSpec = sources?.menu.selectedSpec ?? null;
+	const wheelEntries = useMemo(
+		() => buildModelWheelEntries(modelOptions, sourceGroups, providerRowLabel),
+		[modelOptions, sourceGroups]
+	);
+	const currentEntryId =
+		currentSpec !== null ? sourceWheelEntryId(currentSpec) : providerWheelEntryId(currentModel);
+	const selectedEntryId = pickedEntryId ?? currentEntryId;
+	const selectedEntry = wheelEntries.find((entry) => entry.id === selectedEntryId);
+	const selectedTarget = useMemo(() => parseModelWheelEntryId(selectedEntryId), [selectedEntryId]);
+	// The provider model the selection names (the Grok form edits it as text).
+	const selectedModel = selectedTarget.kind === 'model' ? selectedTarget.model : currentModel;
 	const selectedEffort = pickedEffort ?? currentEffort;
 
 	// Where the selection sits in each list. -1 (a value the agent no longer
 	// offers, or a list that hasn't loaded) falls back to the first row so the
 	// highlight is always somewhere visible.
-	const modelIndex = Math.max(0, modelOptions.indexOf(selectedModel));
+	const modelIndex = Math.max(
+		0,
+		wheelEntries.findIndex((entry) => entry.id === selectedEntryId)
+	);
 	const effortIndex = Math.max(0, effortOptions.indexOf(selectedEffort));
 
 	const containerRef = useRef<HTMLDivElement>(null);
@@ -310,7 +367,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 
 	const jumpToTyped = useCallback(
 		(char: string) => {
-			if (modelOptions.length === 0) return;
+			if (wheelEntries.length === 0) return;
 
 			const repeated = typedRef.current === char.toLowerCase();
 			typedRef.current = repeated ? char.toLowerCase() : typedRef.current + char.toLowerCase();
@@ -323,20 +380,20 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 			// user is already on can win; repeating one letter starts at the NEXT
 			// row so it advances instead of matching the row it is already on.
 			const from = repeated ? modelIndex + 1 : modelIndex;
-			const match = findTypeaheadMatch(modelOptions, typedRef.current, from);
-			if (match >= 0) setPickedModel(modelOptions[match]);
+			const match = findModelWheelTypeahead(wheelEntries, typedRef.current, from);
+			if (match >= 0) setPickedEntry(wheelEntries[match].id);
 		},
-		[modelOptions, modelIndex, setPickedModel]
+		[wheelEntries, modelIndex, setPickedEntry]
 	);
 
 	const stepModel = useCallback(
 		(delta: number) => {
-			if (modelOptions.length === 0) return;
-			setPickedModel(
-				modelOptions[(modelIndex + delta + modelOptions.length) % modelOptions.length]
+			if (wheelEntries.length === 0) return;
+			setPickedEntry(
+				wheelEntries[(modelIndex + delta + wheelEntries.length) % wheelEntries.length].id
 			);
 		},
-		[modelOptions, modelIndex, setPickedModel]
+		[wheelEntries, modelIndex, setPickedEntry]
 	);
 
 	const stepEffort = useCallback(
@@ -358,18 +415,40 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	 * the selection from state would commit whatever was selected BEFORE the
 	 * user pointed at the row they wanted. Passing the row's own value makes the
 	 * commit independent of that ordering.
+	 *
+	 * A source row runs the tab on that source and leaves its named model alone,
+	 * as the composer's menu does. A provider row runs the tab on its provider
+	 * again, so a source left in force cannot hide the model just picked.
 	 */
 	const handleConfirm = useCallback(
-		(overrides?: { model?: string; effort?: string }) => {
+		(overrides?: { entryId?: string; effort?: string }) => {
 			if (!tab) return;
 			const { setTabModel, setTabEffort } = useTabStore.getState();
-			setTabModel(tabId, (overrides?.model ?? selectedModel) || undefined);
+			const target = overrides?.entryId
+				? parseModelWheelEntryId(overrides.entryId)
+				: selectedTarget;
+			if (target.kind === 'source') {
+				if (target.spec !== currentSpec) sources?.menu.onSelect(target.spec);
+			} else {
+				setTabModel(tabId, target.model || undefined);
+				if (currentSpec !== null) sources?.binding.onChange({ type: 'provider' });
+			}
 			if (manualGrokOptions || effortOptions.length > 0) {
 				setTabEffort(tabId, (overrides?.effort ?? selectedEffort) || undefined);
 			}
 			onClose();
 		},
-		[tab, tabId, selectedModel, selectedEffort, manualGrokOptions, effortOptions.length, onClose]
+		[
+			tab,
+			tabId,
+			selectedTarget,
+			currentSpec,
+			sources,
+			selectedEffort,
+			manualGrokOptions,
+			effortOptions.length,
+			onClose,
+		]
 	);
 
 	const handleKeyDown = useCallback(
@@ -383,7 +462,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 			// Arrows wrap at both ends: on a short effort scale, running off the end
 			// and coming back around is faster than reversing direction.
 			if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-				if (modelOptions.length === 0) return;
+				if (wheelEntries.length === 0) return;
 				e.preventDefault();
 				stepModel(e.key === 'ArrowDown' ? 1 : -1);
 			} else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
@@ -412,7 +491,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 		},
 		[
 			manualGrokOptions,
-			modelOptions.length,
+			wheelEntries.length,
 			effortOptions.length,
 			stepModel,
 			stepEffort,
@@ -428,7 +507,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	const scrollAccumulatorRef = useRef(0);
 	const handleWheelScroll = useCallback(
 		(e: React.WheelEvent) => {
-			if (modelOptions.length === 0) return;
+			if (wheelEntries.length === 0) return;
 			scrollAccumulatorRef.current += e.deltaY;
 			while (Math.abs(scrollAccumulatorRef.current) >= WHEEL_STEP_DELTA) {
 				const direction = scrollAccumulatorRef.current > 0 ? 1 : -1;
@@ -436,24 +515,24 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 				stepModel(direction);
 			}
 		},
-		[modelOptions.length, stepModel]
+		[wheelEntries.length, stepModel]
 	);
 
 	// The slots currently on the wheel. The radius is capped at half the catalog
 	// so a short list can wrap without the same model appearing in two slots.
 	const wheelSlots = useMemo(() => {
-		const count = modelOptions.length;
+		const count = wheelEntries.length;
 		if (count === 0) return [];
 		const radius = Math.max(0, Math.min(MAX_WHEEL_RADIUS, Math.floor((count - 1) / 2)));
-		const slots: Array<{ offset: number; model: string }> = [];
+		const slots: Array<{ offset: number; entry: ModelWheelEntry }> = [];
 		for (let offset = -radius; offset <= radius; offset++) {
 			slots.push({
 				offset,
-				model: modelOptions[(((modelIndex + offset) % count) + count) % count],
+				entry: wheelEntries[(((modelIndex + offset) % count) + count) % count],
 			});
 		}
 		return slots;
-	}, [modelOptions, modelIndex]);
+	}, [wheelEntries, modelIndex]);
 
 	const wheelHeight = wheelSlots.length * ROW_HEIGHT;
 
@@ -464,7 +543,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	const hasDefaultEffort = effortOptions.includes('');
 
 	const effortFillText = readableTextOn(theme.colors.bgMain, [theme.colors.warning]);
-	const hasModels = modelOptions.length > 1;
+	const hasModels = wheelEntries.length > 1;
 	const hasEfforts = effortOptions.length > 0;
 	// An empty list before the lookups settle is "not here yet", not "not
 	// offered" - claiming the latter early would flash a wrong answer.
@@ -473,6 +552,12 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	// The caption under the wheel. It names the vendor for a real model id and
 	// spells out what '(default)' resolves to, which the row itself can't say.
 	const wheelCaption = useMemo(() => {
+		// A source model: name the source it runs on.
+		if (selectedTarget.kind === 'source') {
+			const source = selectedEntry?.sourceLabel ?? '';
+			if (selectedTarget.spec !== currentSpec) return source;
+			return source ? `${source} \u00b7 current` : 'current';
+		}
 		if (!selectedModel) {
 			return defaultModel ? `Agent default - ${modelChoiceLabel(defaultModel)}` : 'Agent default';
 		}
@@ -483,17 +568,26 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 		// adds no information - show the current marker alone, or nothing.
 		const family = getModelFamily(selectedModel);
 		const vendor = family === 'Other' ? '' : family;
-		if (selectedModel !== currentModel) return vendor;
+		if (selectedEntryId !== currentEntryId) return vendor;
 		return vendor ? `${vendor} \u00b7 current` : 'current';
-	}, [selectedModel, defaultModel, currentModel, autoModel]);
+	}, [
+		selectedTarget,
+		selectedEntry,
+		selectedEntryId,
+		currentEntryId,
+		currentSpec,
+		selectedModel,
+		defaultModel,
+		autoModel,
+	]);
 
-	const renderWheelRow = ({ offset, model }: { offset: number; model: string }) => {
+	const renderWheelRow = ({ offset, entry }: { offset: number; entry: ModelWheelEntry }) => {
 		const depth = WHEEL_DEPTH[Math.min(Math.abs(offset), WHEEL_DEPTH.length - 1)];
 		const isSelected = offset === 0;
-		const isCurrent = model === currentModel;
+		const isCurrent = entry.id === currentEntryId;
 		return (
 			<button
-				key={model || '__default__'}
+				key={entry.id}
 				type="button"
 				onClick={() => {
 					// Touch has no reliable double-tap (iOS reserves it, and the PWA
@@ -501,12 +595,13 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 					// on the row that is already picked is the apply. Same handler
 					// the double-click and Enter run, so the inputs cannot drift.
 					if (isSelected && isCoarsePointer()) {
-						handleConfirm({ model });
+						handleConfirm({ entryId: entry.id });
 						return;
 					}
-					setPickedModel(model);
+					setPickedEntry(entry.id);
 				}}
-				onDoubleClick={() => handleConfirm({ model })}
+				onDoubleClick={() => handleConfirm({ entryId: entry.id })}
+				title={entry.sourceLabel ? `${entry.label} \u00b7 ${entry.sourceLabel}` : undefined}
 				tabIndex={-1}
 				aria-current={isSelected || undefined}
 				className="maestro-wheel-row absolute left-0 right-0 top-1/2 flex items-center justify-center gap-2 px-6 font-mono cursor-pointer"
@@ -524,7 +619,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 						'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, font-size 220ms ease, color 220ms ease',
 				}}
 			>
-				<span className="truncate">{model ? modelChoiceLabel(model) : DEFAULT_LABEL}</span>
+				<span className="truncate">{entry.label}</span>
 				{isCurrent && !isSelected && (
 					<span
 						className="w-1 h-1 rounded-full shrink-0"
@@ -812,7 +907,11 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 								<div
 									className="h-4 text-2xs uppercase tracking-[0.14em] truncate max-w-full"
 									style={{ color: theme.colors.textDim }}
-									title={isAutoModel(selectedModel) ? autoModel?.title : undefined}
+									title={
+										selectedTarget.kind === 'model' && isAutoModel(selectedModel)
+											? autoModel?.title
+											: undefined
+									}
 								>
 									{wheelCaption}
 								</div>
