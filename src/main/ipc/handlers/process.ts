@@ -293,17 +293,22 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 	 * that cannot be told: the remote is gone or disabled, the shell never
 	 * reported its pid, or the remote did not answer. Fail-closed callers read
 	 * `null` as busy, as they do for a local scan that fails.
+	 *
+	 * The question goes to the host the terminal connected to (`connectedWith`),
+	 * not the remote's current settings: after an edit to its host, port or
+	 * user, the saved pid would be looked up on another machine, which could
+	 * report nothing and let a restart cut the running command.
 	 */
 	const getSshTerminalChildProcesses = async (
-		remoteId: string,
+		connectedWith: SshRemoteConfig,
 		remoteShellPid: number | undefined
 	): Promise<ChildProcessInfo[] | null> => {
 		if (!remoteShellPid) return null;
-		const remote = getSshRemoteConfig(createSshRemoteStoreAdapter(settingsStore), {
-			sessionSshConfig: { enabled: true, remoteId },
+		const stillConfigured = getSshRemoteConfig(createSshRemoteStoreAdapter(settingsStore), {
+			sessionSshConfig: { enabled: true, remoteId: connectedWith.id },
 		}).config;
-		if (!remote) return null;
-		return getRemoteChildProcesses(remote, remoteShellPid);
+		if (!stillConfigured) return null;
+		return getRemoteChildProcesses(connectedWith, remoteShellPid);
 	};
 
 	// The launches that skip process:spawn (group chat, consults, Cue, groomed one-shots) check a
@@ -783,8 +788,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						}
 						if (includeChildProcesses && p.isTerminal && p.pid) {
 							const children =
-								includeRemoteTerminalWork && p.terminalSshRemoteId
-									? await getSshTerminalChildProcesses(p.terminalSshRemoteId, p.remoteShellPid)
+								includeRemoteTerminalWork && p.terminalSshRemote
+									? await getSshTerminalChildProcesses(p.terminalSshRemote, p.remoteShellPid)
 									: await getChildProcesses(p.pid, { reportUnknown: true });
 							if (children === null) {
 								entry.childProcessesUnknown = true;
@@ -1115,7 +1120,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 								cwd: os.homedir(),
 								command,
 								args: sshArgs,
-								terminalSshRemoteId: remoteId,
+								terminalSshRemote: { ...sshResult.config },
 								...(oneShotCommand && { oneShotCommand }),
 								shellEnvVars: mergedEnvVars,
 								cols: config.cols || 80,

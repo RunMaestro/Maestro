@@ -3,7 +3,7 @@ import type { ChildProcess } from 'child_process';
 import type { IPty } from 'node-pty';
 import type { OpencodeClient } from '@opencode-ai/sdk';
 import type { AgentOutputParser, ParsedEvent } from '../parsers';
-import type { AgentError, CallUsage } from '../../shared/types';
+import type { AgentError, CallUsage, SshRemoteConfig } from '../../shared/types';
 import type { UsageAccumulator } from '../../shared/maestro-lib/streaming/usage-accumulator';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import type { CodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
@@ -116,12 +116,14 @@ export interface ProcessConfig extends BaseProcessConfig {
 	shellArgs?: string;
 	oneShotCommand?: string;
 	/**
-	 * For an SSH terminal tab: the remote it connects to. The PTY reads the
-	 * remote shell's pid from its output (process-manager/utils/remoteShellPid.ts)
-	 * so a quit or restart check can ask that remote what the shell is running.
-	 * Kept apart from `sshRemoteId`, which marks an SSH agent spawn.
+	 * For an SSH terminal tab: the remote it connects to, as it was configured
+	 * when the terminal connected. The PTY reads the remote shell's pid from its
+	 * output (process-manager/utils/remoteShellPid.ts) so a quit or restart check
+	 * can ask that same host what the shell is running, even after the remote's
+	 * settings are edited. Kept apart from `sshRemoteId`, which marks an SSH
+	 * agent spawn. Main-process only: never copy it into anything sent out.
 	 */
-	terminalSshRemoteId?: string;
+	terminalSshRemote?: SshRemoteConfig;
 	shellEnvVars?: Record<string, string>;
 	imageArgs?: (imagePath: string) => string[];
 	imagePromptBuilder?: (imagePaths: string[]) => string;
@@ -285,8 +287,8 @@ export interface ManagedProcess {
 	 *  can signal the agent on its host rather than only the local ssh client.
 	 *  See utils/ssh-remote-signal.ts. Set only for stdin-script SSH spawns. */
 	sshRemotePidFile?: string;
-	/** For an SSH terminal tab: the remote it connects to (see ProcessConfig). */
-	terminalSshRemoteId?: string;
+	/** For an SSH terminal tab: the remote it connected to (see ProcessConfig). */
+	terminalSshRemote?: SshRemoteConfig;
 	/** For an SSH terminal tab: the pid of its shell on the remote, once reported. */
 	remoteShellPid?: number;
 	/** Private remote prompt cleanup metadata, bound to sshRemotePidFile ownership.

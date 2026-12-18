@@ -274,7 +274,15 @@ describe('PtySpawner', () => {
 					shell: undefined,
 					command: 'ssh',
 					args: ['-t', 'dev@host', 'exec "$SHELL" -l'],
-					terminalSshRemoteId: 'remote-1',
+					terminalSshRemote: {
+						id: 'remote-1',
+						name: 'Dev',
+						host: 'host',
+						port: 22,
+						username: 'dev',
+						privateKeyPath: '',
+						enabled: true,
+					},
 				})
 			);
 			const onPtyData = mockPtyProcess.onData.mock.calls.at(-1)![0] as (data: string) => void;
@@ -286,7 +294,7 @@ describe('PtySpawner', () => {
 				'Last login: today\r\ndev@host:~$ '
 			);
 			const managed = processes.get('sess-1-terminal-ssh');
-			expect(managed?.terminalSshRemoteId).toBe('remote-1');
+			expect(managed?.terminalSshRemote?.id).toBe('remote-1');
 			expect(managed?.remoteShellPid).toBe(4242);
 		});
 

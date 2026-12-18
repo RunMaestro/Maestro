@@ -2704,7 +2704,7 @@ describe('process IPC handlers', () => {
 				toolType: 'terminal',
 				pid: 88,
 				isTerminal: true,
-				terminalSshRemoteId: 'remote-1',
+				terminalSshRemote: remote,
 				remoteShellPid: 4242,
 				...extra,
 			});
@@ -2729,6 +2729,21 @@ describe('process IPC handlers', () => {
 				expect(getChildProcesses).not.toHaveBeenCalled();
 				expect(result[0].childProcesses).toEqual([{ pid: 5100, command: 'make' }]);
 				expect(result[0].childProcessesUnknown).toBeUndefined();
+			});
+
+			it('asks the host the terminal connected to after the remote was pointed elsewhere', async () => {
+				// The terminal connected to dev.example.com; the remote now names another host.
+				setSettings({ sshRemotes: [{ ...remote, host: 'other.example.com', port: 2222 }] });
+				mockProcessManager.getAll.mockReturnValue([sshTerminal()]);
+				vi.mocked(getRemoteChildProcesses).mockResolvedValueOnce([{ pid: 5100, command: 'make' }]);
+
+				const result = await ask({ includeRemoteTerminalWork: true });
+
+				expect(getRemoteChildProcesses).toHaveBeenCalledWith(
+					expect.objectContaining({ host: 'dev.example.com', port: 22 }),
+					4242
+				);
+				expect(result[0].childProcesses).toEqual([{ pid: 5100, command: 'make' }]);
 			});
 
 			it('reports an idle SSH terminal with no children when the remote shell runs nothing', async () => {
@@ -3488,7 +3503,11 @@ describe('process IPC handlers', () => {
 				},
 			});
 
-			expect(spawnCall.terminalSshRemoteId).toBe('remote-1');
+			// The connection as it was configured now, so a later edit to the remote
+			// cannot send the restart check to another host.
+			expect(spawnCall.terminalSshRemote).toEqual(
+				expect.objectContaining({ id: 'remote-1', host: 'dev.example.com' })
+			);
 			expect(spawnCall.args.at(-1)).toBe(
 				`cd '/remote/project' && ${REMOTE_SHELL_PID_REPORT} && exec "$SHELL" -l`
 			);

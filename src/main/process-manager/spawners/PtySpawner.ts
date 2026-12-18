@@ -68,7 +68,7 @@ export class PtySpawner {
 			oneShotCommand,
 			shellEnvVars,
 			customEnvVars,
-			terminalSshRemoteId,
+			terminalSshRemote,
 		} = config;
 
 		const isTerminal = toolType === 'terminal';
@@ -202,7 +202,7 @@ export class PtySpawner {
 				startTime: Date.now(),
 				command: ptyCommand,
 				...(!oneShotCommand && { args: ptyArgs }),
-				...(terminalSshRemoteId && { terminalSshRemoteId }),
+				...(terminalSshRemote && { terminalSshRemote }),
 				// Terminal PTY env only honors shellEnvVars; agents-in-PTY also honor customEnvVars.
 				maestroEnvVars: collectMaestroEnvVars(
 					shellEnvVars,
@@ -236,7 +236,7 @@ export class PtySpawner {
 				!!oneShotCommand || sessionId.includes('-terminal-') || sessionId.endsWith('-terminal');
 			// An SSH terminal reports its remote shell's pid in its first output;
 			// take it out before the output reaches xterm.js.
-			const readRemoteShellPid = terminalSshRemoteId
+			const readRemoteShellPid = terminalSshRemote
 				? createRemoteShellPidReader((pid) => {
 						managedProcess.remoteShellPid = pid;
 					})
