@@ -255,6 +255,8 @@ function makeHarness(
 		};
 		getEarlyCommands?: () => boolean;
 		getCommandsInEveryMode?: () => boolean;
+		getCommandSounds?: () => boolean;
+		playCommandSound?: () => void;
 		getConversationalMode?: () => boolean;
 		getHoldWhileBusy?: () => boolean;
 		isScopeBusy?: () => boolean;
@@ -314,6 +316,9 @@ function makeHarness(
 		// Absent reads as the shipped default: certain commands run in Tab and
 		// Agent mode too.
 		getCommandsInEveryMode: overrides.getCommandsInEveryMode,
+		// Absent reads as on; absent player means no speakers, so nothing plays.
+		getCommandSounds: overrides.getCommandSounds,
+		playCommandSound: overrides.playCommandSound,
 		// Off unless a test asks, which is the shipped default: every utterance is
 		// a command until someone turns conversation on.
 		getConversationalMode: overrides.getConversationalMode,
@@ -827,6 +832,169 @@ describe('VoiceSessionService commands in every mode', () => {
 		expect(operate).not.toHaveBeenCalled();
 		// The palette is only ever read for the planner.
 		expect(getPaletteCommands).not.toHaveBeenCalled();
+	});
+});
+
+describe('VoiceSessionService command sound', () => {
+	/** A session whose commands land quietly, with a player to count ticks. */
+	function soundHarness(
+		result: Awaited<ReturnType<VoiceOperatorExecutor>> = { ok: true, spoken: 'Done', quiet: true },
+		overrides: Parameters<typeof makeHarness>[0] = {}
+	) {
+		const operate = vi.fn<VoiceOperatorExecutor>(async () => result);
+		const playCommandSound = vi.fn();
+		const h = makeHarness({
+			operate,
+			playCommandSound,
+			getPaletteCommands: async () => [
+				{ id: 'gitDiff', label: 'Git: View Diff' },
+				{ id: 'closeAllTabs', label: 'Close All Tabs' },
+			],
+			...overrides,
+		});
+		return { h, operate, playCommandSound };
+	}
+
+	async function settle(h: Harness, operate: ReturnType<typeof vi.fn>, calls = 1) {
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(calls));
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+	}
+
+	it('ticks once for a quiet command that landed, and speaks nothing', async () => {
+		const { h, operate, playCommandSound } = soundHarness();
+		await start(h);
+
+		h.service.submitUtterance('collapse the left panel');
+		await settle(h, operate);
+
+		expect(playCommandSound).toHaveBeenCalledTimes(1);
+		// Not speech: no speaking state, no speak events, nothing for barge-in.
+		expect(h.types()).not.toContain('speak-start');
+		expect(h.types()).not.toContain('speak-end');
+		expect(takeEdges().some((edge) => edge.endsWith('-> speaking'))).toBe(false);
+	});
+
+	it('ticks for each command said back to back, holding none of them', async () => {
+		const { h, operate, playCommandSound } = soundHarness();
+		await start(h);
+
+		h.service.submitUtterance('next tab');
+		await settle(h, operate);
+		h.service.submitUtterance('next tab');
+		await settle(h, operate, 2);
+
+		expect(playCommandSound).toHaveBeenCalledTimes(2);
+	});
+
+	it('ticks for a command run in Tab mode too', async () => {
+		const { h, operate, playCommandSound } = soundHarness();
+		await h.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-backend', tabId: 'tab-1' },
+			source: 'hotkey',
+		});
+
+		h.service.submitUtterance('next tab');
+		await settle(h, operate);
+
+		expect(playCommandSound).toHaveBeenCalledTimes(1);
+		expect(h.executor).not.toHaveBeenCalled();
+	});
+
+	it('does not tick for a command whose result is spoken', async () => {
+		const { h, operate, playCommandSound } = soundHarness({ ok: true, spoken: 'Backend.' });
+		await start(h);
+
+		h.service.submitUtterance('collapse the left panel');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
+		await settle(h, operate);
+
+		expect(playCommandSound).not.toHaveBeenCalled();
+	});
+
+	it('does not tick for a failed action', async () => {
+		const { h, operate, playCommandSound } = soundHarness({
+			ok: false,
+			spoken: 'Nothing unread.',
+			quiet: true,
+		});
+		await start(h);
+
+		h.service.submitUtterance('next unread');
+		await settle(h, operate);
+
+		expect(playCommandSound).not.toHaveBeenCalled();
+	});
+
+	it('does not tick for a terminal run left waiting for "yes"', async () => {
+		const { h, operate, playCommandSound } = soundHarness(
+			{
+				ok: true,
+				spoken: 'Typed.',
+				quiet: true,
+				terminal: { agentSessionId: 'agent-backend', tabId: 'term-1', tabName: 'Terminal 1' },
+			},
+			{ getListenMode: () => 'hands-free', watchTerminalInput: () => () => undefined }
+		);
+		await start(h);
+
+		h.service.submitUtterance('run npm test in the terminal');
+		await settle(h, operate);
+
+		expect(h.types()).toContain('speak-start');
+		expect(playCommandSound).not.toHaveBeenCalled();
+	});
+
+	it('does not tick for a confirmation question, only for the command it confirms', async () => {
+		const { h, operate, playCommandSound } = soundHarness();
+		await start(h);
+
+		h.service.submitUtterance('close all tabs');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+		expect(operate).not.toHaveBeenCalled();
+		expect(playCommandSound).not.toHaveBeenCalled();
+
+		h.service.submitUtterance('Yes.');
+		await settle(h, operate);
+		expect(playCommandSound).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not tick for a refusal or for any turn of a paired device', async () => {
+		const { h, operate, playCommandSound } = soundHarness();
+		await h.service.startSession({
+			scope: { kind: 'conductor' },
+			source: 'hotkey',
+			origin: { kind: 'remote', deviceId: 'phone-1', deviceName: 'Phone' },
+		});
+
+		// Refused: the palette is past a paired device's reach.
+		h.service.submitUtterance('Git: View Diff');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+		expect(operate).not.toHaveBeenCalled();
+
+		// Allowed, and quiet, but the tick belongs to this computer's speakers.
+		h.service.submitUtterance('open the right panel');
+		await settle(h, operate);
+
+		expect(playCommandSound).not.toHaveBeenCalled();
+	});
+
+	it('plays nothing with the setting off, and reads it at every command', async () => {
+		let on = false;
+		const { h, operate, playCommandSound } = soundHarness(undefined, {
+			getCommandSounds: () => on,
+		});
+		await start(h);
+
+		h.service.submitUtterance('next tab');
+		await settle(h, operate);
+		expect(playCommandSound).not.toHaveBeenCalled();
+
+		on = true;
+		h.service.submitUtterance('next tab');
+		await settle(h, operate, 2);
+		expect(playCommandSound).toHaveBeenCalledTimes(1);
 	});
 });
 

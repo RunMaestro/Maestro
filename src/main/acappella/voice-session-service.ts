@@ -88,6 +88,7 @@ import {
 	type VoiceListenMode,
 } from '../../shared/acappella/listen-mode';
 import {
+	DEFAULT_COMMAND_SOUNDS,
 	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_WAKE_PHRASE,
 } from '../../shared/acappella/voice-controls';
@@ -378,6 +379,21 @@ export interface VoiceSessionServiceOptions {
 	 */
 	getCommandsInEveryMode?: () => boolean;
 	/**
+	 * Whether a quiet interface command that landed plays the command sound
+	 * (`controls.commandSounds`). Read at every command, so switching it applies
+	 * to the next one. Absent reads as the shipped default, on.
+	 */
+	getCommandSounds?: () => boolean;
+	/**
+	 * Play the short tick that says a quiet interface command landed.
+	 *
+	 * Fire and forget, on the output the spoken replies use. It is NOT speech: the
+	 * session does not enter `speaking`, publishes no `speak-start` or `speak-end`,
+	 * and arms no barge-in, so the next command is never held behind it. Absent
+	 * means a session with no speakers (the mock tier, the dev harness): silence.
+	 */
+	playCommandSound?: () => void;
+	/**
 	 * Whether the Conductor may talk with the user instead of dispatching.
 	 *
 	 * A getter, read per turn, so switching it applies to the next thing said
@@ -621,6 +637,8 @@ export class VoiceSessionService {
 	private readonly isScopeBusy: (scope: VoiceScope) => boolean;
 	private readonly getEarlyCommands: () => boolean;
 	private readonly getCommandsInEveryMode: () => boolean;
+	private readonly getCommandSounds: () => boolean;
+	private readonly playCommandSound?: () => void;
 	private readonly getListenMode: () => VoiceListenMode;
 	private readonly persistListenMode?: (mode: VoiceListenMode) => void;
 	private readonly getWakePhrase: () => string;
@@ -748,6 +766,8 @@ export class VoiceSessionService {
 		this.getEarlyCommands = options.getEarlyCommands ?? (() => true);
 		this.getCommandsInEveryMode =
 			options.getCommandsInEveryMode ?? (() => DEFAULT_COMMANDS_IN_EVERY_MODE);
+		this.getCommandSounds = options.getCommandSounds ?? (() => DEFAULT_COMMAND_SOUNDS);
+		this.playCommandSound = options.playCommandSound;
 		this.getListenMode = options.getListenMode ?? (() => DEFAULT_VOICE_LISTEN_MODE);
 		this.persistListenMode = options.persistListenMode;
 		this.getWakePhrase = () => options.getWakePhrase?.()?.trim() || DEFAULT_WAKE_PHRASE;
@@ -2642,6 +2662,11 @@ export class VoiceSessionService {
 		// The screen already shows a quiet action, and its line was flashed there.
 		// Saying it too holds the floor for a second the next command wanted.
 		const quiet = result.quiet === true && result.ok && !asked;
+		// Heard instead: a tick, so a user who is not looking knows it ran. Only
+		// on this computer's own turn: a paired device has its own speaker.
+		if (quiet && this.origin.kind === 'local' && this.getCommandSounds()) {
+			this.playCommandSound?.();
+		}
 		await this.speakLine(quiet ? '' : spoken, turn, 'acappella.runOperatorAction');
 		return result.ok && !asked;
 	}

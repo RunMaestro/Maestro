@@ -42,6 +42,7 @@ import type { VoiceSessionState } from '../../../shared/acappella/session-state'
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { AudioPipeline, type AudioPipelineStats, type SpeechEnding } from './audio-pipeline';
+import { commandSoundPcm } from './command-sound';
 import { AudioLevelMeter, type AudioLevelMeterConfig } from './level-meter';
 import { MicStateTracker } from './mic-state';
 import type { VadConfig } from './vad';
@@ -108,6 +109,8 @@ export class VoiceAudioBridge {
 	 */
 	private paused = false;
 	private disposed = false;
+	/** Names each tick's utterance, so the host never mistakes one for a sentence. */
+	private commandSoundSequence = 0;
 
 	constructor(options: VoiceAudioBridgeOptions) {
 		this.options = options;
@@ -199,6 +202,31 @@ export class VoiceAudioBridge {
 		if (this.disposed) return;
 		const command = speechChunkToPlayCommand(chunk);
 		if (command) this.send(command);
+	}
+
+	/**
+	 * Play the tick that says a quiet command landed ({@link commandSoundPcm}).
+	 *
+	 * The same host and the same volume the spoken replies use, but none of a
+	 * spoken turn: no session event is published, so the session never enters
+	 * `speaking`, no `speak-start` or `speak-end` goes out, and barge-in is not
+	 * armed. A muted session (volume zero) sends nothing at all. Returns whether
+	 * the tick was sent.
+	 */
+	playCommandSound(): boolean {
+		if (this.disposed || !this.hostReady || this.playbackVolume === 0) return false;
+		const tick = commandSoundPcm();
+		const utteranceId = `command-sound-${++this.commandSoundSequence}`;
+		this.send({
+			kind: 'play',
+			utteranceId,
+			format: 'pcm16',
+			sampleRate: tick.sampleRate,
+			data: tick.data,
+		});
+		// The whole tick is in one chunk: let the host forget it once it drains.
+		this.send({ kind: 'end-utterance', utteranceId });
+		return true;
 	}
 
 	/**

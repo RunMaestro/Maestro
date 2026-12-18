@@ -26,6 +26,10 @@ import {
 	createVoiceAudioBridge,
 } from '../../../../main/acappella/audio/audio-bridge';
 import type { AudioBridgeSession } from '../../../../main/acappella/audio/audio-bridge';
+import {
+	COMMAND_SOUND_SAMPLE_RATE,
+	commandSoundPcm,
+} from '../../../../main/acappella/audio/command-sound';
 import type { SpeechEnding } from '../../../../main/acappella/audio/audio-pipeline';
 import {
 	DEFAULT_EARLY_LOOK_SILENCE_MS,
@@ -637,6 +641,69 @@ describe('VoiceAudioBridge playback', () => {
 
 		h.bridge.handleSpeechChunk(chunk());
 
+		expect(h.commands).toEqual([]);
+	});
+});
+
+describe('VoiceAudioBridge command sound', () => {
+	it('plays the tick as one chunk on the speech output, then lets it drain', () => {
+		const h = harness();
+		ready(h);
+		h.bridge.setPlaybackVolume(0.6);
+		h.commands.length = 0;
+
+		expect(h.bridge.playCommandSound()).toBe(true);
+
+		expect(h.commands).toHaveLength(2);
+		const [play, end] = h.commands;
+		expect(play).toMatchObject({
+			kind: 'play',
+			format: 'pcm16',
+			sampleRate: COMMAND_SOUND_SAMPLE_RATE,
+		});
+		const playCommand = play as Extract<AudioHostCommand, { kind: 'play' }>;
+		expect(playCommand.data.byteLength).toBe(commandSoundPcm().data.byteLength);
+		expect(end).toEqual({ kind: 'end-utterance', utteranceId: playCommand.utteranceId });
+		// Not speech: the session was not touched, so it never enters `speaking`.
+		expect(h.session.state).toBe('listening');
+		expect(h.session.interrupts).toBe(0);
+	});
+
+	it('names each tick apart, so one never ends another', () => {
+		const h = harness({ hostAlreadyReady: true });
+		h.bridge.playCommandSound();
+		h.bridge.playCommandSound();
+
+		const ids = h.commands
+			.filter((command) => command.kind === 'play')
+			.map((command) => (command as Extract<AudioHostCommand, { kind: 'play' }>).utteranceId);
+		expect(new Set(ids).size).toBe(2);
+	});
+
+	it('plays nothing while the session is muted', () => {
+		const h = harness();
+		ready(h);
+		h.bridge.setPlaybackVolume(0);
+		h.commands.length = 0;
+
+		expect(h.bridge.playCommandSound()).toBe(false);
+		expect(h.commands).toEqual([]);
+
+		h.bridge.setPlaybackVolume(0.5);
+		h.commands.length = 0;
+		expect(h.bridge.playCommandSound()).toBe(true);
+		expect(h.kinds()).toEqual(['play', 'end-utterance']);
+	});
+
+	it('plays nothing into a host that has not booted, or after dispose', () => {
+		const h = harness();
+		expect(h.bridge.playCommandSound()).toBe(false);
+		expect(h.commands).toEqual([]);
+
+		ready(h);
+		h.bridge.dispose();
+		h.commands.length = 0;
+		expect(h.bridge.playCommandSound()).toBe(false);
 		expect(h.commands).toEqual([]);
 	});
 });

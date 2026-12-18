@@ -652,6 +652,29 @@ export function VoiceControlsPanel({ theme, enabled }: VoiceControlsPanelProps) 
 
 					<div
 						className="flex items-start justify-between gap-3"
+						data-setting-id="encore-a-cappella-command-sounds"
+					>
+						<div className="min-w-0">
+							<div className="font-medium text-sm" style={{ color: theme.colors.textMain }}>
+								Play a sound when a command runs
+							</div>
+							<p className="text-xs opacity-70 mt-0.5">
+								A short tick when a command such as &ldquo;next tab&rdquo; lands without a spoken
+								reply, so you need not look at the screen. Played at the voice volume, and never
+								while muted.
+							</p>
+						</div>
+						<ToggleSwitch
+							theme={theme}
+							checked={controls.commandSounds}
+							disabled={!enabled}
+							ariaLabel="Play a sound when a command runs"
+							onChange={(checked) => void controls.update({ commandSounds: checked })}
+						/>
+					</div>
+
+					<div
+						className="flex items-start justify-between gap-3"
 						data-setting-id="encore-a-cappella-conversational-mode"
 					>
 						<div className="min-w-0">

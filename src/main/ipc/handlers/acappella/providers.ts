@@ -317,6 +317,12 @@ async function buildService(
 		// write of `controls.commandsInEveryMode`) from the next thing said.
 		getCommandsInEveryMode: () =>
 			readVoiceProviderSettings(deps.settingsStore).commandsInEveryMode !== false,
+		// Read at every command, so the toggle (or a CLI write of
+		// `controls.commandSounds`) applies to the next one.
+		getCommandSounds: () => readVoiceProviderSettings(deps.settingsStore).commandSounds !== false,
+		// The bridge, read at the moment of the tick: it is rebuilt when the
+		// providers change, and its volume is the session's (zero when muted).
+		playCommandSound: () => void sharedState.audioBridge?.playCommandSound(),
 		// The same reader for both halves: the router decides not to ask because a
 		// default exists, and the executor must then land on that same agent.
 		getDefaultAgentSessionId: readDefaultAgentSessionId,

@@ -134,6 +134,14 @@ export const DEFAULT_EARLY_COMMANDS = true;
 export const DEFAULT_COMMANDS_IN_EVERY_MODE = true;
 
 /**
+ * Whether a quiet interface command that landed plays a short tick
+ * (`controls.commandSounds`), so the user need not look at the screen to know it
+ * ran. Never for a failed action, a question, a refusal, a paired device's turn
+ * or `maestro-cli voice say`.
+ */
+export const DEFAULT_COMMAND_SOUNDS = true;
+
+/**
  * How an utterance ended: `silence` on the detector's endpoint silence, `early`
  * at a pause, because the early look read it as a finished command. Recorded per
  * turn by the latency telemetry, so it is shared with the surfaces that show it.

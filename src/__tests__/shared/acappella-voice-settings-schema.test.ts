@@ -31,6 +31,7 @@ import {
 	QWEN3_BRAIN_PROVIDER_ID,
 } from '../../shared/acappella/provider-catalog';
 import {
+	DEFAULT_COMMAND_SOUNDS,
 	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_EARLY_COMMANDS,
 	DEFAULT_TURN_SETTLE_MS,
@@ -136,6 +137,14 @@ describe('voiceSettingProblem', () => {
 			DEFAULT_COMMANDS_IN_EVERY_MODE
 		);
 		expect(DEFAULT_COMMANDS_IN_EVERY_MODE).toBe(true);
+	});
+
+	it('takes the command-sounds switch as a boolean only, defaulting on', () => {
+		expect(voiceSettingProblem('controls.commandSounds', false)).toBeNull();
+		expect(voiceSettingProblem('controls.commandSounds', true)).toBeNull();
+		expect(voiceSettingProblem('controls.commandSounds', 'loud')).not.toBeNull();
+		expect(voiceSettingDefault('controls.commandSounds')).toBe(DEFAULT_COMMAND_SOUNDS);
+		expect(DEFAULT_COMMAND_SOUNDS).toBe(true);
 	});
 
 	it('accepts only a provider the slot can store', () => {

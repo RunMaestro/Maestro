@@ -549,6 +549,28 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-a-cappella-command-sounds',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Play a sound when a command runs',
+		description:
+			'A short tick when a command such as "next tab" lands without a spoken reply, so you need not look at the screen',
+		keywords: [
+			'play a sound when a command runs',
+			'command sounds',
+			'command sound',
+			'tick',
+			'click',
+			'beep',
+			'earcon',
+			'feedback',
+			'next tab',
+			'a cappella',
+			'voice',
+			'operator',
+		],
+	},
+	{
 		id: 'encore-a-cappella-conversational-mode',
 		tab: 'encore',
 		tabLabel: 'Plugins',

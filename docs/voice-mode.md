@@ -321,6 +321,8 @@ You do not need the exact words. "Collapse the left panel", "hide the sidebar", 
 
 **It answers on screen, not out loud, when the screen already shows the result.** A panel that folds, a modal that opens, or a new tab gets a short flash in the middle of the window and no speech, so you can give the next command at once. It speaks when the answer is information (where you landed, what is unread, who is working) and when something failed.
 
+**A tick says a silent command ran.** When a command lands with only that flash, Maestro plays a short, soft tick through the voice output at the voice volume, so you know it ran without looking. It plays nothing while the session is muted, and never for a command that failed, a question (_Say yes to confirm._), a refusal, a paired device's request, or `maestro-cli voice say`. The tick is shorter than the microphone needs to hear speech, so it cannot start a request. To turn it off, switch off **Play a sound when a command runs** in **Settings -> Plugins -> A Cappella -> Voice Controls**, or run `maestro-cli settings set acappella.controls.commandSounds false`.
+
 **It asks before it removes something.** A command that closes several tabs, removes an agent, deletes, clears, or quits is repeated back with _Say yes to confirm._ Only "yes" confirms it. Any other answer drops it.
 
 **It asks before a guess reaches past the interface.** When Maestro has to work out what you meant, a palette row, a web address, or a file is repeated back for a _yes_ first, and several such steps in one guess are refused so each can be confirmed alone. A paired device cannot run those actions at all: it gets _Only this computer can do that._
@@ -476,6 +478,7 @@ Three settings under **Timing** in **Voice Controls** shape when a request is se
 - **Talk it through first** (off by default) makes the Conductor answer you instead of sending every sentence to an agent, and hand work over only once you have described something doable. Off, each sentence is a command.
 - **Run commands the moment they end** (on by default) lets a short command run at a brief pause. See [How fast a command runs](#how-fast-a-command-runs).
 - **Interface commands work in every voice mode** (on by default) runs a whole interface command in Tab and Agent mode too. See [Commands in every mode](#commands-in-every-mode).
+- **Play a sound when a command runs** (on by default) plays a short tick when a command lands without a spoken reply.
 
 ### How fast a command runs
 
@@ -652,6 +655,7 @@ All of these are in **Settings -> Plugins -> A Cappella -> Settings**. Any of th
 | **Voice Controls**  | **Tap vs hold**                                                        | 300 ms                           |
 | **Voice Controls**  | **Run commands the moment they end**                                   | On                               |
 | **Voice Controls**  | **Interface commands work in every voice mode**                        | On                               |
+| **Voice Controls**  | **Play a sound when a command runs**                                   | On                               |
 | **Voice Controls**  | **Talk it through first**                                              | Off                              |
 | **Voice Controls**  | **Wait for me to say send** / **Send after**                           | Off / 30 s                       |
 | **Voice Controls**  | **Send phrases**                                                       | go maestro                       |
