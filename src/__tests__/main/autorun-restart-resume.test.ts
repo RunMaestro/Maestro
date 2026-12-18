@@ -115,6 +115,28 @@ describe('createAutoRunRestartResumeStore', () => {
 		expect(nextLaunch.map((e) => e.sessionId)).toEqual(['a']);
 	});
 
+	it('keeps a committed attempt protected in this process when discarding it fails', async () => {
+		let failResumeRemove = false;
+		const store = createAutoRunRestartResumeStore(dir, {
+			remove: async (targetPath) => {
+				if (failResumeRemove && targetPath.endsWith(AUTO_RUN_RESTART_RESUME_FILE)) {
+					throw new Error('EIO removing resume file');
+				}
+				await fs.promises.rm(targetPath, { force: true });
+			},
+		});
+		await store.save([{ ...entry('a'), attemptId: 'att-1', runId: 'run-a', committed: false }]);
+		await store.commitAttempt('att-1', ['run-a']);
+
+		failResumeRemove = true;
+		await expect(store.discardAttempt('att-1')).rejects.toThrow('EIO removing resume file');
+		failResumeRemove = false;
+
+		// The checkpoint is still on disk. A later take() in this same process (a
+		// reload after a renderer crash) must not resume it as a prior launch's run.
+		expect(await store.take()).toEqual([]);
+	});
+
 	it('discards only the canceled attempt and leaves a later attempt intact', async () => {
 		const store = createAutoRunRestartResumeStore(dir);
 		await store.save([{ ...entry('a'), attemptId: 'att-1', runId: 'run-a', committed: false }]);

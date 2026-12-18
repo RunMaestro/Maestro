@@ -411,6 +411,35 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		second.unmount();
 	});
 
+	it('clears an earlier download failure when a download started elsewhere succeeds', async () => {
+		let statusCallback: ((status: any) => void) | null = null;
+		(window.maestro.updates.onStatus as any).mockImplementation((cb: any) => {
+			statusCallback = cb;
+			return vi.fn();
+		});
+		render(<UpdateCheckModal theme={createMockTheme()} onClose={vi.fn()} />);
+		await waitFor(() => expect(statusCallback).not.toBeNull());
+
+		act(() => {
+			statusCallback!({ status: 'error', error: 'Connection reset' });
+		});
+		await waitFor(() => expect(screen.getByText('Download failed')).toBeInTheDocument());
+
+		// Another window (or the CLI) retries; this dialog only sees the broadcasts.
+		act(() => {
+			statusCallback!({
+				status: 'downloading',
+				progress: { percent: 10, bytesPerSecond: 1000, total: 1000, transferred: 100 },
+			});
+		});
+		act(() => {
+			statusCallback!({ status: 'downloaded', info: { version: '1.1.0' } });
+		});
+		await waitFor(() => expect(screen.getByText('Restart to Update')).toBeInTheDocument());
+		expect(screen.queryByText('Download failed')).not.toBeInTheDocument();
+		expect(screen.queryByText('Connection reset')).not.toBeInTheDocument();
+	});
+
 	it('updates a secondary window dialog out of Downloading when updates:status delivers downloaded', async () => {
 		mockIsLifecycleOwner = false;
 		let statusCallback: ((status: any) => void) | null = null;
@@ -1008,6 +1037,13 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		});
 		expect(screen.getByText('Maestro is busy')).toBeInTheDocument();
 		expect(screen.getByText('Restart Now Anyway')).toBeInTheDocument();
+		// No Auto Run, agent or shell command is running here, so the warning
+		// names the work it cannot see instead of blaming Auto Runs.
+		expect(screen.queryByText(/Auto Runs are in progress/)).not.toBeInTheDocument();
+		expect(
+			screen.getByText(/Work that cannot resume after a restart is running/)
+		).toBeInTheDocument();
+		expect(screen.getByText(/Restarting now will interrupt it\./)).toBeInTheDocument();
 	});
 
 	it('restarts via Restart and Resume Auto Run even when the Auto Run is warming up', async () => {

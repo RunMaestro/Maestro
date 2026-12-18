@@ -151,6 +151,11 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	// resume path and offers the forced one instead.
 	const [resumeRefused, setResumeRefused] = useState(false);
 	const offerResume = onlyResumableWork && !resumeRefused;
+	// The warning can open on a refusal this window has no indicator for (a
+	// terminal command, a Cue run, a queued message, a group chat). Naming Auto
+	// Runs or agents then would blame work that is not running.
+	const unseenWorkBlocks =
+		resumeRefused || (!anySessionBusy && !anyBatchRunning && !shellCommandsActive);
 	const autoRunNoun = resumableCount === 1 ? 'Auto Run' : 'Auto Runs';
 	const [savingAutoRuns, setSavingAutoRuns] = useState(false);
 	// Check for updates on mount
@@ -201,6 +206,10 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 				if (status.error) {
 					setDownloadError(status.error);
 				}
+			} else if (status.status === 'downloading') {
+				// A new download replaces whatever failed before, including one another
+				// window, the CLI or the auto-install started.
+				setDownloadError(null);
 			}
 		};
 		const unsubscribe = window.maestro.updates.onStatus((status) => {
@@ -603,7 +612,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							) : (
 								<>
 									{(() => {
-										if (resumeRefused) {
+										if (unseenWorkBlocks) {
 											return 'Work that cannot resume after a restart is running, such as an agent turn, a terminal command, a Cue run, a queued message, or a group chat.';
 										}
 										if (anySessionBusy && anyBatchRunning && shellCommandsActive) {
@@ -623,8 +632,10 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 										return 'One or more Auto Runs are in progress.';
 									})()}{' '}
 									{resumableCount > 0
-										? `Restarting now interrupts ${resumeRefused ? 'that work' : 'agent work in progress'}. ${autoRunNoun} resume${resumableCount === 1 ? 's' : ''} after the restart.`
-										: 'Restarting now will interrupt them.'}
+										? `Restarting now interrupts ${unseenWorkBlocks ? 'that work' : 'agent work in progress'}. ${autoRunNoun} resume${resumableCount === 1 ? 's' : ''} after the restart.`
+										: unseenWorkBlocks
+											? 'Restarting now will interrupt it.'
+											: 'Restarting now will interrupt them.'}
 								</>
 							)}
 						</div>

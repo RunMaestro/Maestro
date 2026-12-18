@@ -197,12 +197,16 @@ export function createAutoRunRestartResumeStore(
 			}),
 		discardAttempt: (attemptId) =>
 			queue.enqueue(QUEUE_KEY, async () => {
-				committedByThisProcess.delete(attemptId);
 				const existingResume = await read(resumeFilePath);
 				const nextResume = existingResume.filter((entry) => entry.attemptId !== attemptId);
 				if (nextResume.length !== existingResume.length) {
 					await writeOrRemove(resumeFilePath, nextResume);
 				}
+				// Only now is the attempt gone from the resume file. Dropping the marker
+				// before a write that then failed would let a later take() in this
+				// process (a reload after a renderer crash) hand the checkpoint back
+				// as if a previous launch had left it.
+				committedByThisProcess.delete(attemptId);
 				const existingStaged = await read(stagingFilePath);
 				const nextStaged = existingStaged.filter((entry) => entry.attemptId !== attemptId);
 				if (nextStaged.length !== existingStaged.length) {
