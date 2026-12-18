@@ -411,8 +411,9 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     `pendingGraphTarget`.
 13. **File editor selection and find-bar actions** (right-click a selection
     in the File Preview editor: Quote in Message, Send to Agent, Copy; the find
-    bar's Replace / Replace All). Each acts on a live text selection or match in
-    the user's editor, which the CLI has no handle on. The capabilities are
+    bar's Replace / Replace All; a click on a find hit's scrollbar tick, in any
+    find bar). Each acts on a live text selection or match in the user's view,
+    which the CLI has no handle on. The capabilities are
     reachable without it: an agent reads the file, quotes `path:lines` itself,
     and hands the text over with `dispatch` / `send`; replacing text is an edit
     to the file on disk, which an agent makes directly and `open-file` shows.

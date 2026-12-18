@@ -32,6 +32,7 @@ import {
 	MessageSquarePlus,
 } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
+import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
 import { captureException } from '../../utils/sentry';
 import { safeClipboardWrite, safeClipboardWriteImage } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
@@ -607,18 +608,24 @@ export const FilePreview = React.memo(
 				return {
 					findHits: (q) => markdownFastRef.current?.findInContent(q) ?? [],
 					scrollToMatch: (hit) => markdownFastRef.current?.scrollToMatch(hit),
+					getScrollElement: () => markdownFastRef.current?.getScrollElement() ?? null,
+					hitScrollFractions: (hits) => markdownFastRef.current?.hitScrollFractions(hits) ?? [],
 				};
 			}
 			if (previewTier === 'fast' && !markdownEditMode && !isImage && !isBinary) {
 				return {
 					findHits: (q) => textFastRef.current?.findInContent(q) ?? [],
 					scrollToMatch: (hit) => textFastRef.current?.scrollToMatch(hit),
+					getScrollElement: () => textFastRef.current?.getScrollElement() ?? null,
+					hitScrollFractions: (hits) => textFastRef.current?.hitScrollFractions(hits) ?? [],
 				};
 			}
 			if (previewTier === 'giant' && !markdownEditMode && !isImage && !isBinary) {
 				return {
 					findHits: (q) => giantRef.current?.findInContent(q) ?? [],
 					scrollToMatch: (hit) => giantRef.current?.scrollToMatch(hit),
+					getScrollElement: () => giantRef.current?.getScrollElement() ?? null,
+					hitScrollFractions: (hits) => giantRef.current?.hitScrollFractions(hits) ?? [],
 				};
 			}
 			return undefined;
@@ -701,6 +708,10 @@ export const FilePreview = React.memo(
 			canReplace,
 			replaceCurrent,
 			replaceAll,
+			goToMatch,
+			matchesRevision,
+			markerScrollRef,
+			measureMatchPositions,
 		} = useFilePreviewSearch({
 			codeContainerRef,
 			markdownContainerRef,
@@ -2252,6 +2263,20 @@ export const FilePreview = React.memo(
 							</button>
 						</div>
 					</div>
+				)}
+
+				{/* Find hits as ticks on whichever scrollbar the active view uses */}
+				{searchOpen && totalMatches > 0 && (
+					<SearchScrollMarkers
+						scrollRef={markerScrollRef}
+						matchCount={totalMatches}
+						currentIndex={currentMatchIndex}
+						revision={matchesRevision}
+						measure={measureMatchPositions}
+						onSelect={goToMatch}
+						matchColor={theme.colors.warning}
+						currentColor={theme.colors.accent}
+					/>
 				)}
 
 				{/* Content - isolated scroll to prevent scroll chaining.

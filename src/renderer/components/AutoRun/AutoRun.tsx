@@ -49,6 +49,7 @@ import {
 } from './AutoRunDocumentSelector';
 import { AutoRunLightbox } from './AutoRunLightbox';
 import { AutoRunSearchBar } from './AutoRunSearchBar';
+import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
 import { AutoRunToolbar } from './AutoRunToolbar';
 import { AutoRunErrorBanner } from './AutoRunErrorBanner';
 import { AutoRunFolderSizeBanner } from './AutoRunFolderSizeBanner';
@@ -229,6 +230,8 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 	const [resetTasksModalOpen, setResetTasksModalOpen] = useState(false);
 	const editorRef = useRef<MarkdownEditorHandle>(null);
 	const previewRef = useRef<HTMLDivElement>(null);
+	// The pane that scrolls the preview (and so carries its scrollbar).
+	const contentScrollRef = useRef<HTMLDivElement>(null);
 	const documentSelectorRef = useRef<AutoRunDocumentSelectorHandle>(null);
 
 	// Move the editor caret to a 0-indexed document line, switching to edit
@@ -267,11 +270,16 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 		goToNextMatchWithFlag,
 		goToPrevMatchWithFlag,
 		handleMatchRendered,
+		goToMatch,
+		matchesRevision,
+		markerScrollRef,
+		measureMatchPositions,
 	} = useAutoRunSearch({
 		localContent,
 		mode,
 		editorRef,
 		previewRef,
+		previewScrollRef: contentScrollRef,
 	});
 
 	// Refresh animation state for empty state button
@@ -803,6 +811,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 			{/* Content Area - only shown when folder is selected */}
 			{folderPath && (
 				<div
+					ref={contentScrollRef}
 					className="flex-1 min-h-0 overflow-y-auto mx-2 rounded-lg transition-colors"
 					style={{
 						backgroundColor: isDirty && !isLocked ? `${theme.colors.warning}08` : 'transparent',
@@ -946,6 +955,20 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 						</div>
 					)}
 				</div>
+			)}
+
+			{/* Find hits as ticks on the document's scrollbar */}
+			{searchOpen && totalMatches > 0 && (
+				<SearchScrollMarkers
+					scrollRef={markerScrollRef}
+					matchCount={totalMatches}
+					currentIndex={currentMatchIndex}
+					revision={`${matchesRevision}:${mode}`}
+					measure={measureMatchPositions}
+					onSelect={goToMatch}
+					matchColor={theme.colors.warning}
+					currentColor={theme.colors.accent}
+				/>
 			)}
 
 			{/* Search Bar - between content and button bar */}

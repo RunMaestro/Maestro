@@ -27,6 +27,8 @@ import { DualPaneFileEditor, type DualPaneFileEditorItem } from './shared/DualPa
 import { Modal, ModalFooter } from './ui/Modal';
 import { FormInput } from './ui/FormInput';
 import { FilterInput } from './ui/FilterInput';
+import { SearchScrollMarkers } from './ui/SearchScrollMarkers';
+import { useFilterScrollMarkers } from '../hooks/ui/useFilterScrollMarkers';
 import { HeaderActionButton } from './ui/HeaderActionButton';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { Markdown } from './Markdown';
@@ -770,7 +772,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		editorRef.current?.setSearchMatches(searchMatchRanges(editedContent, filterQueryTrimmed), -1);
 	}, [viewMode, editedContent, filterQueryTrimmed]);
 
-	const renderEditorBody = useCallback(() => {
+	const renderEditorContent = useCallback(() => {
 		if (viewMode === 'preview') {
 			return (
 				<div
@@ -836,6 +838,30 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 			</div>
 		);
 	}, [viewMode, editedContent, originalContent, theme, filterQueryTrimmed, selectedName]);
+
+	// The filter's hits as ticks on the scrollbar of whichever surface is shown.
+	const filterMarkers = useFilterScrollMarkers({
+		query: filterQueryTrimmed,
+		content: editedContent,
+		mode: viewMode,
+		editorRef,
+		previewScrollRef,
+	});
+	const renderEditorBody = useCallback(
+		() => (
+			<>
+				{renderEditorContent()}
+				{filterMarkers && (
+					<SearchScrollMarkers
+						{...filterMarkers}
+						matchColor={theme.colors.warning}
+						currentColor={theme.colors.accent}
+					/>
+				)}
+			</>
+		),
+		[renderEditorContent, filterMarkers, theme]
+	);
 
 	// Cheap estimate: ~4 bytes/token for English text (matches estimateTokenCount from shared/formatters).
 	const estimatedTokens = useMemo(() => Math.ceil(stats.totalBytes / 4), [stats.totalBytes]);

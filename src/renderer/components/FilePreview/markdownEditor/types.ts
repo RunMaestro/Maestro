@@ -82,6 +82,14 @@ export interface MarkdownEditorHandle {
 	/** The CM6 `.cm-content` element - needed by the deep-link tooling that
 	 *  walks the rendered DOM. May be `null` before mount. */
 	getContentEl(): HTMLElement | null;
+	/** The CM6 scroller (`.cm-scroller`), for chrome drawn over its scrollbar. `null` before mount. */
+	getScrollEl(): HTMLElement | null;
+	/**
+	 * Each document offset's place along the scroller, as a fraction (0-1) of its
+	 * content height, for `<SearchScrollMarkers>`. Works for offsets outside the
+	 * rendered viewport. Empty before mount.
+	 */
+	getScrollFractions(positions: readonly number[]): number[];
 }
 
 export interface MarkdownEditorProps {

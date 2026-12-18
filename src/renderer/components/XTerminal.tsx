@@ -5,9 +5,13 @@ import { SearchAddon } from '@xterm/addon-search';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import type { ISearchOptions } from '@xterm/addon-search';
+
+/** The addon does not export the decoration options type by name. */
+type ISearchDecorationOptions = NonNullable<ISearchOptions['decorations']>;
 import type { ILink } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import type { Theme } from '../../shared/theme-types';
+import { cssColorToHex } from '../../shared/colorContrast';
 import type { ITheme } from '@xterm/xterm';
 import { LinkContextMenu, type LinkContextMenuState } from './LinkContextMenu';
 import {
@@ -238,6 +242,36 @@ export function mapThemeToXterm(theme: Theme): ITheme {
 		brightMagenta: colors.ansiBrightMagenta ?? defaults.brightMagenta,
 		brightCyan: colors.ansiBrightCyan ?? defaults.brightCyan,
 		brightWhite: colors.ansiBrightWhite ?? defaults.brightWhite,
+		// The overview ruler (find hits on the scrollbar) draws a 1px left border
+		// in this color at all times; the scrollbar has no border of its own.
+		overviewRulerBorder: 'transparent',
+	};
+}
+
+/**
+ * Width of xterm's overview ruler, which IS its vertical scrollbar's width once
+ * set. 14 is xterm's own scrollbar default, so turning the ruler on changes no
+ * layout: it only lets decorations paint ticks on the existing scrollbar.
+ */
+export const XTERM_OVERVIEW_RULER_WIDTH = 14;
+
+/**
+ * How find hits are painted in a terminal tab: every hit washed in the
+ * warning color with the current one in the accent color, and both drawn as
+ * ticks on the scrollbar (the overview ruler), the same scheme as every other
+ * find in the app. Match backgrounds must be `#RRGGBB` for xterm, so they are
+ * left out when a theme color cannot be expressed that way; the ruler ticks
+ * take any CSS color.
+ */
+export function buildTerminalSearchDecorations(theme: Theme): ISearchDecorationOptions {
+	const { warning, accent } = theme.colors;
+	const matchBackground = cssColorToHex(warning) ?? undefined;
+	const activeMatchBackground = cssColorToHex(accent) ?? undefined;
+	return {
+		matchBackground,
+		activeMatchBackground,
+		matchOverviewRuler: warning,
+		activeMatchColorOverviewRuler: accent,
 	};
 }
 
@@ -286,6 +320,8 @@ export interface XTerminalHandle {
 	search(query: string, options?: ISearchOptions): boolean;
 	searchNext(): boolean;
 	searchPrevious(): boolean;
+	/** Drop the find highlights and their scrollbar ticks (the find bar closed). */
+	clearSearch(): void;
 	getSelection(): string;
 	/** Read the full scrollback + visible buffer as a newline-joined string (right-trimmed). */
 	getBuffer(): string;
@@ -385,6 +421,10 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	const selectionCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const lastAutoCopiedSelectionRef = useRef<string>('');
 	const lastSearchQueryRef = useRef<string>('');
+	const searchDecorationsRef = useRef<ISearchDecorationOptions>(
+		buildTerminalSearchDecorations(theme)
+	);
+	searchDecorationsRef.current = buildTerminalSearchDecorations(theme);
 	// Deferred WebGL load: resolved when the async import completes but the container was hidden.
 	// Applied on the next visible resize or explicit refresh() call.
 	const pendingWebglLoadRef = useRef<(() => void) | null>(null);
@@ -508,15 +548,29 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			search(query: string, options?: ISearchOptions): boolean {
 				if (!searchAddonRef.current) return false;
 				lastSearchQueryRef.current = query;
-				return searchAddonRef.current.findNext(query, { incremental: true, ...options });
+				// Decorations on every call: the addon repaints (or, for an empty
+				// query, clears) the highlights and scrollbar ticks only when asked to.
+				return searchAddonRef.current.findNext(query, {
+					incremental: true,
+					decorations: searchDecorationsRef.current,
+					...options,
+				});
 			},
 			searchNext(): boolean {
 				if (!searchAddonRef.current || !lastSearchQueryRef.current) return false;
-				return searchAddonRef.current.findNext(lastSearchQueryRef.current);
+				return searchAddonRef.current.findNext(lastSearchQueryRef.current, {
+					decorations: searchDecorationsRef.current,
+				});
 			},
 			searchPrevious(): boolean {
 				if (!searchAddonRef.current || !lastSearchQueryRef.current) return false;
-				return searchAddonRef.current.findPrevious(lastSearchQueryRef.current);
+				return searchAddonRef.current.findPrevious(lastSearchQueryRef.current, {
+					decorations: searchDecorationsRef.current,
+				});
+			},
+			clearSearch(): void {
+				lastSearchQueryRef.current = '';
+				searchAddonRef.current?.clearDecorations();
 			},
 			getSelection(): string {
 				return terminalRef.current?.getSelection() ?? '';
@@ -699,6 +753,9 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			// (macOS) / Shift+drag (win/linux) force a local selection so copy works
 			// regardless of what's running. Matches iTerm2 / Terminal.app muscle memory.
 			macOptionClickForcesSelection: true,
+			// Lets find decorations paint ticks on the scrollbar. Only read at
+			// construction: a terminal built without it never gets the ruler.
+			overviewRuler: { width: XTERM_OVERVIEW_RULER_WIDTH },
 			fontFamily: resolveTerminalFontFamily(fontFamily, fontSize, measureAdvanceRef.current),
 			fontSize,
 			theme: mapThemeToXterm(theme),

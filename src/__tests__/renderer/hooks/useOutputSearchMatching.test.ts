@@ -231,3 +231,43 @@ describe('useOutputSearchMatching', () => {
 		container.remove();
 	});
 });
+
+describe('useOutputSearchMatching scrollbar markers', () => {
+	it('goToMatch makes any hit current, and the hits report one position each', async () => {
+		const container = mountContainer('<p>alpha beta alpha gamma alpha</p>');
+		Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 1000 });
+		const { result, unmount } = renderHook(() => {
+			const containerRef = useRef<HTMLElement | null>(container);
+			return useOutputSearchMatching({
+				containerRef,
+				outputSearchOpen: true,
+				outputSearchRegex: false,
+				debouncedSearchQuery: 'alpha',
+				contentRevision: 1,
+			});
+		});
+
+		await waitFor(() => {
+			expect(result.current.totalMatches).toBe(3);
+		});
+		const revisionAfterScan = result.current.matchesRevision;
+		expect(revisionAfterScan).toBeGreaterThan(0);
+		expect(result.current.measureMatchPositions(container)).toHaveLength(3);
+
+		act(() => {
+			result.current.goToMatch(2);
+		});
+		expect(result.current.currentMatchIndex).toBe(2);
+
+		// Picking the current hit again is allowed (it re-reveals it) and keeps the index.
+		act(() => {
+			result.current.goToMatch(2);
+		});
+		expect(result.current.currentMatchIndex).toBe(2);
+		// Navigation moves no hit, so the markers are not re-measured.
+		expect(result.current.matchesRevision).toBe(revisionAfterScan);
+
+		unmount();
+		container.remove();
+	});
+});

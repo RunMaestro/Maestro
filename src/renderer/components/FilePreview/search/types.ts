@@ -43,8 +43,20 @@ export interface SearchHitOptions {
  * viewport. `scrollToLine` (optional) jumps the viewport to a 1-based source
  * line for the bar's line-number search mode.
  */
-export interface FilePreviewSearchAdapter {
+export interface FilePreviewSearchAdapter extends Partial<SearchScrollSource> {
 	findHits(query: string, options?: SearchHitOptions): SearchHit[];
 	scrollToMatch(hit: SearchHit): void;
 	scrollToLine?(line: number): void;
+}
+
+/**
+ * What a virtualized tier exposes so the find bar can draw every hit on the
+ * tier's own scrollbar (`<SearchScrollMarkers>`), including hits in blocks or
+ * pages that are not mounted.
+ */
+export interface SearchScrollSource {
+	/** The element that scrolls (and so carries the scrollbar). */
+	getScrollElement(): HTMLElement | null;
+	/** Each hit's place along that scroller, as a fraction (0-1) of its content height. */
+	hitScrollFractions(hits: readonly SearchHit[]): number[];
 }

@@ -64,6 +64,7 @@ vi.mock('../../../renderer/components/XTerminal', () => {
 				search: vi.fn().mockReturnValue(false),
 				searchNext: vi.fn().mockReturnValue(false),
 				searchPrevious: vi.fn().mockReturnValue(false),
+				clearSearch: vi.fn(),
 				getSelection: vi.fn().mockReturnValue(''),
 				resize: vi.fn(),
 				getSize: mockGetSize,

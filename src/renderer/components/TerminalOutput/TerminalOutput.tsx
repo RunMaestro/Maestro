@@ -45,6 +45,7 @@ import { OutputSearchBar } from './components/OutputSearchBar';
 import { ScrollToBottomButton } from './components/ScrollToBottomButton';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
+import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
 import { useTerminalOutputScroll } from './hooks/useTerminalOutputScroll';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 
@@ -340,6 +341,9 @@ export const TerminalOutput = memo(
 			regexError,
 			goToNextMatch,
 			goToPrevMatch,
+			goToMatch,
+			matchesRevision,
+			measureMatchPositions,
 			closeSearch,
 		} = useTerminalOutputSearch({
 			scrollContainerRef,
@@ -605,6 +609,19 @@ export const TerminalOutput = memo(
 						goToNextMatch={goToNextMatch}
 						goToPrevMatch={goToPrevMatch}
 						onClose={closeSearch}
+					/>
+				)}
+				{/* Find hits as ticks on the transcript's scrollbar */}
+				{outputSearchOpen && totalMatches > 0 && (
+					<SearchScrollMarkers
+						scrollRef={scrollContainerRef}
+						matchCount={totalMatches}
+						currentIndex={currentMatchIndex}
+						revision={matchesRevision}
+						measure={measureMatchPositions}
+						onSelect={goToMatch}
+						matchColor={theme.colors.warning}
+						currentColor={theme.colors.accent}
 					/>
 				)}
 				{/* Prose styles for markdown rendering - injected once at container level for performance */}

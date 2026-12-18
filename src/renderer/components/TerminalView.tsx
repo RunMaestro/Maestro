@@ -471,9 +471,11 @@ export const TerminalView = memo(
 
 		const handleSearchClose = () => {
 			onSearchClose?.();
-			// Return focus to the active terminal
+			// Drop the hit highlights and scrollbar ticks, then return focus to the active terminal
 			if (activeTab) {
-				terminalRefs.current.get(activeTab.id)?.focus();
+				const term = terminalRefs.current.get(activeTab.id);
+				term?.clearSearch();
+				term?.focus();
 			}
 		};
 

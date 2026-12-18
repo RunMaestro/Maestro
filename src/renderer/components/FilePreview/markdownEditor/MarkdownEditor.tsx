@@ -7,6 +7,7 @@ import { buildEditorExtensions, mainSelectionDetails } from './extensions';
 import { searchHighlightExtension, setSearchMatchesEffect } from './searchHighlight';
 import { commentSlotsExtension, setCommentSlots } from './commentSlots';
 import type { MarkdownEditorHandle, MarkdownEditorProps } from './types';
+import { editorScrollFractions } from '../../../utils/searchScrollMarkers';
 
 /**
  * Writable CodeMirror 6 editor for the markdown / text edit mode in
@@ -464,6 +465,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 					const host = hostRef.current;
 					if (!host) return null;
 					return host.querySelector('.cm-content') as HTMLElement | null;
+				},
+				getScrollEl() {
+					return viewRef.current?.scrollDOM ?? null;
+				},
+				getScrollFractions(positions) {
+					const view = viewRef.current;
+					return view ? editorScrollFractions(view, positions) : [];
 				},
 			}),
 			[]

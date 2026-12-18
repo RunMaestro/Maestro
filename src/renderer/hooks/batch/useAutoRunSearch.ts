@@ -1,12 +1,15 @@
-import { useState, useCallback, useRef, useEffect, type RefObject } from 'react';
+import { useState, useCallback, useRef, useEffect, useMemo, type RefObject } from 'react';
 import type { MarkdownEditorHandle } from '../../components/FilePreview/markdownEditor';
 import { searchMatchRanges, type MatchRange } from '../../utils/highlightMatches';
+import { markScrollFractions, searchMatchMarkSelector } from '../../utils/searchScrollMarkers';
 
 export interface UseAutoRunSearchParams {
 	localContent: string;
 	mode: 'edit' | 'preview';
 	editorRef: RefObject<MarkdownEditorHandle | null>;
 	previewRef?: RefObject<HTMLDivElement | null>;
+	/** The element that scrolls the preview (it wraps `previewRef`). */
+	previewScrollRef?: RefObject<HTMLElement | null>;
 }
 
 export interface UseAutoRunSearchReturn {
@@ -20,6 +23,14 @@ export interface UseAutoRunSearchReturn {
 	goToNextMatchWithFlag: () => void;
 	goToPrevMatchWithFlag: () => void;
 	handleMatchRendered: (index: number, element: HTMLElement) => void;
+	/** Make the hit at `index` current and reveal it (a scrollbar tick click). */
+	goToMatch: (index: number) => void;
+	/** Changes whenever the hits are recomputed; `<SearchScrollMarkers revision>`. */
+	matchesRevision: number;
+	/** The scroller the hits sit on: the CM6 editor in edit mode, the preview pane otherwise. */
+	markerScrollRef: RefObject<HTMLElement | null>;
+	/** Each hit's place along `markerScrollRef`, for `<SearchScrollMarkers measure>`. */
+	measureMatchPositions: (scroller: HTMLElement) => readonly number[];
 }
 
 export function useAutoRunSearch({
@@ -27,6 +38,7 @@ export function useAutoRunSearch({
 	mode,
 	editorRef,
 	previewRef,
+	previewScrollRef,
 }: UseAutoRunSearchParams): UseAutoRunSearchReturn {
 	// Search state
 	const [searchOpen, setSearchOpen] = useState(false);
@@ -39,6 +51,10 @@ export function useAutoRunSearch({
 	// Offsets of every hit in the source, recomputed with the debounced count so
 	// the editor's painted decorations and the counter can never disagree.
 	const matchRangesRef = useRef<MatchRange[]>([]);
+	// Bumped on every recount, so the scrollbar markers re-measure.
+	const [matchesRevision, setMatchesRevision] = useState(0);
+	// Bumped by goToMatch so the edit-mode reveal re-runs for the same index.
+	const [navNonce, setNavNonce] = useState(0);
 
 	// Open search function
 	const openSearch = useCallback(() => {
@@ -76,6 +92,7 @@ export function useAutoRunSearch({
 			searchCountTimeoutRef.current = setTimeout(() => {
 				const ranges = searchMatchRanges(localContent, searchQuery);
 				matchRangesRef.current = ranges;
+				setMatchesRevision((r) => r + 1);
 				const count = ranges.length;
 				setTotalMatches(count);
 				// Use functional updater to avoid stale currentMatchIndex from closure
@@ -148,7 +165,7 @@ export function useAutoRunSearch({
 		editorRef.current.setSelection(range.from, range.to, true);
 		editorRef.current.focus();
 		userNavigatedToMatchRef.current = false;
-	}, [currentMatchIndex, searchOpen, searchQuery, totalMatches, mode, editorRef]);
+	}, [currentMatchIndex, searchOpen, searchQuery, totalMatches, mode, editorRef, navNonce]);
 
 	// Callback for when a search match is rendered (used for scrolling to current match in preview)
 	const handleMatchRendered = useCallback(
@@ -158,6 +175,50 @@ export function useAutoRunSearch({
 			}
 		},
 		[currentMatchIndex]
+	);
+
+	const goToMatch = useCallback(
+		(index: number) => {
+			if (index < 0 || index >= totalMatches) return;
+			userNavigatedToMatchRef.current = true;
+			setCurrentMatchIndex(index);
+			setNavNonce((n) => n + 1);
+			// Preview: the mark for every hit is already rendered, so reveal it now.
+			// Picking the current hit again would otherwise not move (its ref
+			// callback only fires when the current index changes).
+			if (mode === 'preview') {
+				previewRef?.current
+					?.querySelector<HTMLElement>(searchMatchMarkSelector(index))
+					?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+			}
+		},
+		[totalMatches, mode, previewRef]
+	);
+
+	const [markerScroller, setMarkerScroller] = useState<HTMLElement | null>(null);
+	useEffect(() => {
+		if (!searchOpen) return;
+		setMarkerScroller(
+			mode === 'edit'
+				? (editorRef.current?.getScrollEl() ?? null)
+				: (previewScrollRef?.current ?? null)
+		);
+	}, [searchOpen, mode, matchesRevision, editorRef, previewScrollRef]);
+	const markerScrollRef = useMemo(() => ({ current: markerScroller }), [markerScroller]);
+
+	const measureMatchPositions = useCallback(
+		(scroller: HTMLElement): readonly number[] => {
+			if (mode === 'edit') {
+				return (
+					editorRef.current?.getScrollFractions(
+						matchRangesRef.current.map((range) => range.from)
+					) ?? []
+				);
+			}
+			const root = previewRef?.current;
+			return root ? markScrollFractions(root, scroller) : [];
+		},
+		[mode, editorRef, previewRef]
 	);
 
 	return {
@@ -171,5 +232,9 @@ export function useAutoRunSearch({
 		goToNextMatchWithFlag,
 		goToPrevMatchWithFlag,
 		handleMatchRendered,
+		goToMatch,
+		matchesRevision,
+		markerScrollRef,
+		measureMatchPositions,
 	};
 }

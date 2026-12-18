@@ -14,6 +14,7 @@ import {
 	parseLineQuery,
 } from '../../components/FilePreview/search/queryMatch';
 import { domScrollToLine } from '../../components/FilePreview/lineSync';
+import { offsetLineFractions, rectScrollFractions } from '../../utils/searchScrollMarkers';
 
 /** Maximum search query length to prevent expensive regex operations */
 const MAX_SEARCH_QUERY_LENGTH = 200;
@@ -195,6 +196,14 @@ export interface UseFilePreviewSearchReturn {
 	replaceCurrent: (replacement: string) => boolean;
 	/** Replace every match in one undoable edit. Returns how many it replaced. */
 	replaceAll: (replacement: string) => number;
+	/** Make the hit at `index` current and reveal it (a scrollbar tick click). */
+	goToMatch: (index: number) => void;
+	/** Changes whenever the hits are recomputed; `<SearchScrollMarkers revision>`. */
+	matchesRevision: number;
+	/** The element whose scrollbar the active view's hits sit on (it differs per tier). */
+	markerScrollRef: RefObject<HTMLElement | null>;
+	/** Each hit's place along `markerScrollRef`, for `<SearchScrollMarkers measure>`. */
+	measureMatchPositions: (scroller: HTMLElement) => readonly number[];
 }
 
 export function useFilePreviewSearch({
@@ -297,6 +306,17 @@ export function useFilePreviewSearch({
 	const revealAfterReplaceRef = useRef(false);
 	const prevSearchQueryRef = useRef<string>('');
 	const prevMatchIndexRef = useRef<number>(0);
+	// Set by goToMatch so the edit-mode effect reveals the chosen hit even when
+	// it is already the current one (the user scrolled away and clicked its tick).
+	const revealRequestedRef = useRef(false);
+	// Bumped by goToMatch so the effects that scroll re-run for the same index.
+	const [navNonce, setNavNonce] = useState(0);
+	// Bumped wherever a tier recomputes its hits, so the scrollbar markers
+	// re-measure after the refs below hold the new hits.
+	const [matchesRevision, setMatchesRevision] = useState(0);
+	const bumpMatchesRevision = useCallback(() => setMatchesRevision((r) => r + 1), []);
+	// CM6 edit-mode hits, kept for the scrollbar markers.
+	const editMatchesRef = useRef<{ from: number; to: number }[]>([]);
 
 	// Keep search input focused when search is open
 	useEffect(() => {
@@ -346,6 +366,7 @@ export function useFilePreviewSearch({
 		const ranges = walkContainerForRanges(container, searchPattern);
 
 		codeRangesRef.current = ranges;
+		bumpMatchesRevision();
 		setTotalMatches(ranges.length);
 		setCurrentMatchIndex(ranges.length > 0 ? 0 : -1);
 
@@ -377,6 +398,7 @@ export function useFilePreviewSearch({
 		// tier's own search; include it in deps so flipping the tier chip
 		// re-runs the effect with the fresh adapter state.
 		searchAdapter,
+		bumpMatchesRevision,
 	]);
 
 	// Search matches in markdown / readable-text / Fast-tier preview.
@@ -434,6 +456,7 @@ export function useFilePreviewSearch({
 		const ranges = walkContainerForRanges(container, searchPattern);
 		hitsRef.current = adapterHits;
 		rangesRef.current = ranges;
+		bumpMatchesRevision();
 
 		const totalCount = adapterHits ? adapterHits.length : ranges.length;
 		setTotalMatches(totalCount);
@@ -459,6 +482,7 @@ export function useFilePreviewSearch({
 		markdownEditMode,
 		searchAdapter,
 		markdownContainerRef,
+		bumpMatchesRevision,
 	]);
 
 	// Navigate effect: react to currentMatchIndex / totalMatches changes
@@ -564,6 +588,7 @@ export function useFilePreviewSearch({
 		searchPattern,
 		markdownContainerRef,
 		contentRef,
+		navNonce,
 	]);
 
 	// Handle search in edit mode - count matches, push CM6 decorations, and
@@ -593,6 +618,8 @@ export function useFilePreviewSearch({
 		}
 
 		const matches = findMatchRanges(editContent, searchPattern);
+		editMatchesRef.current = matches;
+		bumpMatchesRevision();
 
 		setTotalMatches(matches.length);
 		if (matches.length === 0) {
@@ -626,8 +653,10 @@ export function useFilePreviewSearch({
 		// reveal it the same way Enter would.
 		const revealAfterReplace = revealAfterReplaceRef.current;
 		revealAfterReplaceRef.current = false;
+		const revealRequested = revealRequestedRef.current;
+		revealRequestedRef.current = false;
 
-		if (isNavigating || revealAfterReplace) {
+		if (isNavigating || revealAfterReplace || revealRequested) {
 			const currentMatch = matches[validIndex];
 			if (currentMatch) {
 				editor.setSelection(currentMatch.from, currentMatch.to, true);
@@ -650,6 +679,8 @@ export function useFilePreviewSearch({
 		markdownEditMode,
 		editContent,
 		editorRef,
+		navNonce,
+		bumpMatchesRevision,
 	]);
 
 	// Line-number search: parse the query as a 1-based line and jump the active
@@ -701,44 +732,42 @@ export function useFilePreviewSearch({
 		fileContent,
 	]);
 
-	// Navigate to next search match
+	// Make one hit current and reveal it. Every way of moving between hits
+	// (Enter, Shift+Enter, the arrows, a scrollbar tick) ends here.
+	const goToMatch = useCallback(
+		(index: number) => {
+			if (totalMatches === 0 || index < 0 || index >= totalMatches) return;
+			setCurrentMatchIndex(index);
+			// Re-runs the scrolling effects even when `index` is already current.
+			revealRequestedRef.current = true;
+			setNavNonce((n) => n + 1);
+
+			// Code tier: move the current-match highlight. No "reset the previous
+			// one" step is needed - `search-results` still covers every match
+			// underneath, so replacing `search-current` is the whole swap.
+			const ranges = codeRangesRef.current;
+			if (ranges.length > 0) {
+				const target = ranges[index] ?? null;
+				applyCurrentHighlight(target);
+				scrollRangeIntoView(target, contentRef.current);
+			}
+			// The other tiers reveal from their effects (navigate / edit mode).
+		},
+		[totalMatches, contentRef]
+	);
+
+	// Navigate to next search match (wrap around)
 	const goToNextMatch = useCallback(() => {
 		if (totalMatches === 0) return;
+		goToMatch((currentMatchIndex + 1) % totalMatches);
+	}, [totalMatches, currentMatchIndex, goToMatch]);
 
-		// Move to next match (wrap around)
-		const nextIndex = (currentMatchIndex + 1) % totalMatches;
-		setCurrentMatchIndex(nextIndex);
-
-		// Code tier: move the current-match highlight. No "reset the previous one"
-		// step is needed - `search-results` still covers every match underneath,
-		// so replacing `search-current` is the whole swap.
-		const ranges = codeRangesRef.current;
-		if (ranges.length > 0) {
-			const target = ranges[nextIndex] ?? null;
-			applyCurrentHighlight(target);
-			scrollRangeIntoView(target, contentRef.current);
-		}
-		// For markdown edit mode, the effect will handle selecting text
-	}, [totalMatches, currentMatchIndex, contentRef]);
-
-	// Navigate to previous search match
+	// Navigate to previous search match; treat -1 as "before first" → go to last
 	const goToPrevMatch = useCallback(() => {
 		if (totalMatches === 0) return;
-
-		// Move to previous match (wrap around); treat -1 as "before first" → go to last
 		const base = currentMatchIndex < 0 ? totalMatches : currentMatchIndex;
-		const prevIndex = (base - 1 + totalMatches) % totalMatches;
-		setCurrentMatchIndex(prevIndex);
-
-		// Code tier: see the note in `goToNextMatch`.
-		const ranges = codeRangesRef.current;
-		if (ranges.length > 0) {
-			const target = ranges[prevIndex] ?? null;
-			applyCurrentHighlight(target);
-			scrollRangeIntoView(target, contentRef.current);
-		}
-		// For markdown edit mode, the effect will handle selecting text
-	}, [totalMatches, currentMatchIndex, contentRef]);
+		goToMatch((base - 1 + totalMatches) % totalMatches);
+	}, [totalMatches, currentMatchIndex, goToMatch]);
 
 	const setMatchCount = useCallback((count: number) => {
 		setTotalMatches(count);
@@ -779,6 +808,56 @@ export function useFilePreviewSearch({
 		[canReplace, searchPattern, editorRef, editContent, useRegex]
 	);
 
+	// The scroller differs per view: the CM6 editor in edit mode, the tier's own
+	// virtualizer for Fast/Giant, the preview column otherwise. Resolved after
+	// each recount, since a tier mounts its scroller before it reports hits.
+	const [markerScroller, setMarkerScroller] = useState<HTMLElement | null>(null);
+	useEffect(() => {
+		if (!searchOpen) return;
+		const next =
+			isEditableText && markdownEditMode
+				? (editorRef.current?.getScrollEl() ?? null)
+				: searchAdapter
+					? (searchAdapter.getScrollElement?.() ?? contentRef.current)
+					: contentRef.current;
+		setMarkerScroller(next);
+	}, [
+		searchOpen,
+		matchesRevision,
+		isEditableText,
+		markdownEditMode,
+		searchAdapter,
+		editorRef,
+		contentRef,
+	]);
+	const markerScrollRef = useMemo(() => ({ current: markerScroller }), [markerScroller]);
+
+	const measureMatchPositions = useCallback(
+		(scroller: HTMLElement): readonly number[] => {
+			if (isEditableText && markdownEditMode) {
+				const editor = editorRef.current;
+				return editor
+					? editor.getScrollFractions(editMatchesRef.current.map((match) => match.from))
+					: [];
+			}
+			if (codeRangesRef.current.length > 0) {
+				return rectScrollFractions(codeRangesRef.current, scroller);
+			}
+			const hits = hitsRef.current;
+			if (hits && searchAdapter) {
+				return (
+					searchAdapter.hitScrollFractions?.(hits) ??
+					offsetLineFractions(
+						fileContent ?? '',
+						hits.map((hit) => hit.sourceOffset)
+					)
+				);
+			}
+			return rectScrollFractions(rangesRef.current, scroller);
+		},
+		[isEditableText, markdownEditMode, editorRef, searchAdapter, fileContent]
+	);
+
 	return {
 		searchQuery,
 		setSearchQuery,
@@ -797,5 +876,9 @@ export function useFilePreviewSearch({
 		canReplace,
 		replaceCurrent,
 		replaceAll,
+		goToMatch,
+		matchesRevision,
+		markerScrollRef,
+		measureMatchPositions,
 	};
 }

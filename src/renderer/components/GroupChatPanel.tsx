@@ -17,6 +17,7 @@ import { groupChatOutputSearchKey, groupChatSearchContentRevision } from '../uti
 import { useOutputSearchSlot } from '../hooks/ui/useOutputSearchSlot';
 import { useOutputSearchLayer } from '../hooks/ui/useOutputSearchLayer';
 import { useOutputSearchMatching } from '../hooks/ui/useOutputSearchMatching';
+import { SearchScrollMarkers } from './ui/SearchScrollMarkers';
 import { useDebouncedValue } from '../hooks/utils/useThrottle';
 
 interface GroupChatPanelProps {
@@ -149,18 +150,26 @@ export function GroupChatPanel({
 		ariaLabel: 'Group Chat Search',
 	});
 
-	const { currentMatchIndex, totalMatches, regexError, goToNextMatch, goToPrevMatch } =
-		useOutputSearchMatching({
-			containerRef: messagesScrollRef,
-			outputSearchOpen,
-			outputSearchRegex,
+	const {
+		currentMatchIndex,
+		totalMatches,
+		regexError,
+		goToNextMatch,
+		goToPrevMatch,
+		goToMatch,
+		matchesRevision,
+		measureMatchPositions,
+	} = useOutputSearchMatching({
+		containerRef: messagesScrollRef,
+		outputSearchOpen,
+		outputSearchRegex,
+		debouncedSearchQuery,
+		contentRevision: groupChatSearchContentRevision(
+			messages,
 			debouncedSearchQuery,
-			contentRevision: groupChatSearchContentRevision(
-				messages,
-				debouncedSearchQuery,
-				outputSearchOpen
-			),
-		});
+			outputSearchOpen
+		),
+	});
 
 	// Leaving this group chat (unmount or switch to another id) must clear the
 	// slot so re-entry does not restore a stale open bar + query.
@@ -238,6 +247,19 @@ export function GroupChatPanel({
 				searchActive={outputSearchOpen}
 				scrollContainerRef={messagesScrollRef}
 			/>
+
+			{outputSearchOpen && totalMatches > 0 && (
+				<SearchScrollMarkers
+					scrollRef={messagesScrollRef}
+					matchCount={totalMatches}
+					currentIndex={currentMatchIndex}
+					revision={matchesRevision}
+					measure={measureMatchPositions}
+					onSelect={goToMatch}
+					matchColor={theme.colors.warning}
+					currentColor={theme.colors.accent}
+				/>
+			)}
 
 			<GroupChatInput
 				theme={theme}
