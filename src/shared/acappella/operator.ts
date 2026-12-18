@@ -186,17 +186,82 @@ const LEADING_FILLER =
 const TRAILING_FILLER = /(?:\s+(?:please|right now|now|thanks|thank you))+$/;
 
 const UNREAD =
-	/^(?:(?:go|jump|skip|move|take me|bring me|switch|show me|show|read me|read|give me|pull up|open)\s+(?:to\s+)?)?(?:the\s+|my\s+)?(?:(next|first|previous|prev|last)\s+)?unread(?:\s+(?:tab|tabs|agent|agents|one|message|messages|conversation|thing))?$/;
+	/^(?:(?:go|jump|skip|move|take me|bring me|switch|show me|show|read me|read|give me|pull up|open|whats|what is)\s+(?:to\s+)?)?(?:the\s+|my\s+)?(?:(next|first|previous|prev|last)\s+)?unread(?:\s+(tab|tabs|agent|agents|one|message|messages|conversation|thing))?$/;
+/** "Unread tabs", "show unread agents": a plural with no direction names the filtered list. */
+const UNREAD_LIST = /^(?:tabs|agents)$/;
 const UNREAD_WHATS_NEXT = /^(?:whats|what is)\s+(?:next|waiting|unread)$/;
 
 // Interface commands. Every one is anchored to the whole utterance, so a longer
 // request that happens to contain one ("open a new tab and ask it ...") still
 // goes to the Brain.
 
-const DIRECTION = '(next|previous|prev|last)';
-const MOVE_VERB = '(?:(?:go|jump|switch|move|skip|flip)\\s+(?:to\\s+)?)?(?:the\\s+)?';
-const AGENT_CYCLE = new RegExp(`^${MOVE_VERB}${DIRECTION}\\s+agent$`);
-const TAB_CYCLE = new RegExp(`^${MOVE_VERB}${DIRECTION}\\s+(?:tab|conversation|chat)$`);
+/**
+ * The words of a walk to the next or previous agent or tab. A walk is read by
+ * vocabulary, not by sentence shape, because people say it every way round:
+ * "next tab", "go back a tab", "one tab back", "move one tab to the right",
+ * "tab over", "agent up". Every word must be one of these, so "the tab to the
+ * right has it" is not a walk.
+ */
+type StepNoun = 'agent' | 'tab';
+
+const STEP_NOUNS: Record<string, StepNoun> = {
+	agent: 'agent',
+	tab: 'tab',
+	conversation: 'tab',
+	chat: 'tab',
+};
+
+/**
+ * Which way each word walks. The Left Bar is a column, so up and down walk
+ * agents; the tab strip is a row, so left and right walk tabs.
+ */
+const STEP_DIRECTIONS: Record<string, { direction: NavigateDirection; only?: StepNoun }> = {
+	next: { direction: 'next' },
+	forward: { direction: 'next' },
+	over: { direction: 'next' },
+	right: { direction: 'next', only: 'tab' },
+	down: { direction: 'next', only: 'agent' },
+	previous: { direction: 'previous' },
+	prev: { direction: 'previous' },
+	last: { direction: 'previous' },
+	back: { direction: 'previous' },
+	left: { direction: 'previous', only: 'tab' },
+	up: { direction: 'previous', only: 'agent' },
+};
+
+/** The words a walk may be wrapped in: the motion verb, "one", "a", "to the". */
+const STEP_FILLER = new Set('go jump switch move skip flip take me to the a one'.split(' '));
+
+/** A direction said alone walks the tab strip: "next", "previous". */
+const BARE_STEP = new Set(['next', 'previous', 'prev']);
+
+/** The walk a whole (normalized) utterance is, or null. */
+function matchStep(text: string): { noun: StepNoun; direction: NavigateDirection } | null {
+	let noun: StepNoun | null = null;
+	let direction: NavigateDirection | null = null;
+	let bare = false;
+	for (const word of text.split(' ')) {
+		if (STEP_FILLER.has(word)) continue;
+		const named = STEP_NOUNS[word];
+		if (named) {
+			if (noun) return null;
+			noun = named;
+			continue;
+		}
+		const step = STEP_DIRECTIONS[word];
+		if (!step || (direction && direction !== step.direction)) return null;
+		direction = step.direction;
+		bare ||= BARE_STEP.has(word);
+	}
+	if (!direction) return null;
+	if (!noun) return bare ? { noun: 'tab', direction } : null;
+	// "Agent left" and "tab up" name a direction the noun does not walk in.
+	for (const word of text.split(' ')) {
+		const only = STEP_DIRECTIONS[word]?.only;
+		if (only && only !== noun) return null;
+	}
+	return { noun, direction };
+}
 
 const WHERE =
 	/^(?:where\s+(?:am\s+i|are\s+we)|(?:which|what)\s+(?:agent|tab)\s+(?:is\s+this|am\s+i\s+(?:on|in)|is\s+(?:open|active|this)))$/;
@@ -218,6 +283,7 @@ const UNREAD_FILTER_ON: readonly RegExp[] = [
 	/^(?:filter|hide)\s+(?:by\s+|out\s+)?(?:the\s+)?read(?:\s+(agents?|tabs?))?$/,
 	/^(?:turn|switch)\s+on\s+(?:the\s+)?unread(?:\s+(agents?|tabs?))?(?:\s+filters?)?$/,
 	/^unread\s+(?:(agents?|tabs?)\s+)?filters?\s+on$/,
+	/^unread\s+(agents|tabs)$/,
 ];
 
 /** Utterances that switch an unread filter off; group 1, when present, names its scope. */
@@ -231,18 +297,20 @@ const UNREAD_FILTER_OFF: readonly RegExp[] = [
 ];
 
 const OPEN_VERB = '(?:open|create|make|start|add|launch|give\\s+me|bring\\s+up|pull\\s+up)';
+/** What a person calls a tab that has not been used yet. */
+const NEW_WORD = '(?:new|fresh|blank)';
 const NEW_AI_TAB = new RegExp(
-	`^(?:${OPEN_VERB}\\s+)?(?:a\\s+)?new\\s+(?:(?:ai|chat|agent)\\s+)?(?:tab|chat|conversation)$`
+	`^(?:${OPEN_VERB}\\s+)?(?:a\\s+)?${NEW_WORD}\\s+(?:(?:ai|chat|agent)\\s+)?(?:tab|chat|conversation)$`
 );
 /** "a new terminal", or a verb and a terminal: a bare "terminal" is too thin to act on. */
 const NEW_TERMINAL = new RegExp(
-	`^(?:${OPEN_VERB}\\s+(?:a\\s+|the\\s+)?(?:new\\s+)?|(?:a\\s+)?new\\s+)(?:terminal|shell)(?:\\s+tab)?$`
+	`^(?:${OPEN_VERB}\\s+(?:a\\s+|the\\s+)?(?:${NEW_WORD}\\s+)?|(?:a\\s+)?${NEW_WORD}\\s+)(?:terminal|shell)(?:\\s+tab)?$`
 );
 const NEW_BROWSER = new RegExp(
-	`^(?:${OPEN_VERB}\\s+(?:a\\s+|the\\s+)?(?:new\\s+)?|(?:a\\s+)?new\\s+)(?:web\\s+)?browser(?:\\s+tab)?$`
+	`^(?:${OPEN_VERB}\\s+(?:a\\s+|the\\s+)?(?:${NEW_WORD}\\s+)?|(?:a\\s+)?${NEW_WORD}\\s+)(?:web\\s+)?browser(?:\\s+tab)?$`
 );
 const CLOSE_TAB =
-	/^close\s+(?:this|the|current|that)?\s*(?:current\s+)?(?:tab|chat|conversation|browser(?:\s+tab)?)$/;
+	/^(?:close|kill)\s+(?:this|the|current|that)?\s*(?:current\s+)?(?:tab|chat|conversation|browser(?:\s+tab)?)$/;
 
 /**
  * "Run <command> in the terminal" / "type <command> in the terminal". Read from
@@ -253,6 +321,21 @@ const TERMINAL_INPUT =
 	/^\s*(?:(?:ok|okay|hey|please|now)[\s,]+)*(run|execute|type|enter)\s+(.+?)\s+(?:in|into|on)\s+(?:the\s+|a\s+|my\s+)?(?:terminal|shell)(?:\s+(?:tab|please|now))*[\s.!?]*$/i;
 /** A first word that makes the "command" a description: "run the tests" is a request for an agent. */
 const DESCRIPTIVE_COMMAND = /^(?:the|a|an|my|our|all|some|those|these|that|this|it)\b/i;
+/**
+ * Programs that only run in a shell, so "run npm test" needs no "in the
+ * terminal". Common English words ("make", "go") are left out: "type make sure"
+ * is not a command line.
+ */
+const SHELL_PROGRAMS =
+	'npm|npx|pnpm|yarn|bun|git|gh|cargo|pip|pip3|python|python3|pytest|docker|brew|ls|pwd|tsc';
+/** A shell program and up to three arguments, said with no place: "run npm test", "type git status". */
+const BARE_TERMINAL_INPUT = new RegExp(
+	`^\\s*(?:(?:ok|okay|hey|please|now)[\\s,]+)*(run|execute|type|enter)\\s+((?:${SHELL_PROGRAMS})(?:\\s+\\S+){0,3})$`,
+	'i'
+);
+/** Prose in the arguments makes the line a sentence about the program: "run git bisect to find it". */
+const PROSE_ARGUMENT =
+	/\b(?:the|a|an|to|for|and|then|that|it|so|with|until|when|if|again|my|our)\b/i;
 
 /** Top-level domains a spoken address may end in. A short list keeps "go to backend" an agent. */
 const TLDS = 'com|org|net|io|dev|ai|app|co|sh|gov|edu|me|so|xyz|tv|us|uk|de|ca|fm|gg|run';
@@ -282,10 +365,6 @@ function matchUnreadFilter(
 	return null;
 }
 
-function cycleDirection(word: string): NavigateDirection {
-	return word === 'next' ? 'next' : 'previous';
-}
-
 /**
  * The address in "open github.com" or "go to github dot com", as a URL, or
  * null. A written host ("github.com/maestro") wins; a spoken one ("github dot
@@ -308,26 +387,22 @@ export function spokenAddress(utterance: string): string | null {
 
 /** The terminal command in "run <command> in the terminal", or null. */
 function matchTerminalInput(utterance: string): { text: string; submit: boolean } | null {
-	const hit = TERMINAL_INPUT.exec(utterance);
+	const placed = TERMINAL_INPUT.exec(utterance);
+	const bare = placed ? null : BARE_TERMINAL_INPUT.exec(utterance.replace(/[\s.!?]+$/, ''));
+	const hit = placed ?? bare;
 	if (!hit) return null;
 	const text = hit[2].trim();
 	if (!text || DESCRIPTIVE_COMMAND.test(text)) return null;
+	if (bare && PROSE_ARGUMENT.test(text)) return null;
 	const verb = hit[1].toLowerCase();
 	return { text, submit: verb === 'run' || verb === 'execute' };
 }
 
 /** The interface command a whole (normalized) utterance is, or null. */
 function matchInterfaceCommand(text: string): OperatorAction | null {
-	const agent = AGENT_CYCLE.exec(text);
-	if (agent) {
-		return {
-			kind: 'navigate',
-			request: { action: 'agent', direction: cycleDirection(agent[1]) },
-		};
-	}
-	const tab = TAB_CYCLE.exec(text);
-	if (tab) {
-		return { kind: 'navigate', request: { action: 'tab', direction: cycleDirection(tab[1]) } };
+	const step = matchStep(text);
+	if (step) {
+		return { kind: 'navigate', request: { action: step.noun, direction: step.direction } };
 	}
 	const filter = matchUnreadFilter(text);
 	if (filter) return { kind: 'navigate', request: { action: 'unread-filter', ...filter } };
@@ -409,15 +484,26 @@ function surfaceNamed(name: string, surfaces: readonly UiSurface[]): UiSurface |
 }
 
 /**
+ * What a recogniser writes for Maestro's own words, as seen in real
+ * transcripts, and the word that was said. Each is narrow on purpose: "on read"
+ * is "unread" only after "next" or "previous", so "left me on read" stays prose.
+ */
+const MISHEARD: ReadonlyArray<[RegExp, string]> = [
+	[/\bnexon red\b/g, 'next unread'],
+	[/\b(next|previous) on read\b/g, '$1 unread'],
+	[/\bautoron\b/g, 'autorun'],
+];
+
+/**
  * An utterance as the command matchers read it: casing, punctuation and the
- * courtesy words around a command removed. Shared with the fuzzy resolver
- * (`operator-intent.ts`), so both tiers read the same sentence.
+ * courtesy words around a command removed, and the misheard Maestro words in
+ * `MISHEARD` put back. Shared with the fuzzy resolver (`operator-intent.ts`),
+ * so both tiers read the same sentence.
  */
 export function normalizeCommandText(utterance: string): string {
-	return normalizeSpokenPhrase(utterance)
-		.replace(LEADING_FILLER, '')
-		.replace(TRAILING_FILLER, '')
-		.trim();
+	let text = normalizeSpokenPhrase(utterance);
+	for (const [heard, meant] of MISHEARD) text = text.replace(heard, meant);
+	return text.replace(LEADING_FILLER, '').replace(TRAILING_FILLER, '').trim();
 }
 
 /**
@@ -438,7 +524,8 @@ export function matchOperatorCommand(
 	if (!text) return null;
 
 	const unread = UNREAD.exec(text);
-	if (unread) {
+	const unreadList = unread && !unread[1] && UNREAD_LIST.test(unread[2] ?? '');
+	if (unread && !(unreadList && matchUnreadFilter(text))) {
 		const word = unread[1];
 		return {
 			kind: 'navigate',

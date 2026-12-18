@@ -13,6 +13,7 @@ import {
 	matchOperatorCommand,
 	matchTerminalRunAnswer,
 	navigationAction,
+	normalizeCommandText,
 	operatorLandingLine,
 	operatorUnreadFilterLine,
 	operatorWorkingLine,
@@ -85,11 +86,20 @@ describe('matchOperatorCommand: unread', () => {
 		['previous unread', 'previous'],
 		['last unread one', 'previous'],
 		['okay so prev unread', 'previous'],
+		["What's next unread?", 'next'],
+		// What a recogniser writes for "next unread".
+		['Next on read.', 'next'],
+		['Nexon red tab.', 'next'],
 	])('reads %s as %s unread', (utterance, direction) => {
 		expect(match(utterance)).toEqual({
 			kind: 'navigate',
 			request: { action: 'unread', direction },
 		});
+	});
+
+	it('puts a misheard Maestro word back only where it was meant', () => {
+		expect(normalizeCommandText('Autoron docs.')).toBe('autorun docs');
+		expect(normalizeCommandText('She left me on read.')).toBe('she left me on read');
 	});
 });
 
@@ -103,8 +113,37 @@ describe('matchOperatorCommand: walking agents and tabs', () => {
 		['next tab', 'tab', 'next'],
 		['switch to the previous conversation', 'tab', 'previous'],
 		['prev chat', 'tab', 'previous'],
+		// Any order, any count word, and the strip's own directions.
+		['Go back a tab.', 'tab', 'previous'],
+		['One tab back.', 'tab', 'previous'],
+		['Go left a tab.', 'tab', 'previous'],
+		['Move one tab to the right.', 'tab', 'next'],
+		['Tab over.', 'tab', 'next'],
+		['Take me to the previous tab.', 'tab', 'previous'],
+		// The Left Bar is a column.
+		['Agent down.', 'agent', 'next'],
+		['Agent up.', 'agent', 'previous'],
+		// A direction said alone walks the tab strip.
+		['Next.', 'tab', 'next'],
+		['Previous.', 'tab', 'previous'],
 	])('reads %s as %s %s', (utterance, action, direction) => {
 		expect(match(utterance)).toEqual(nav({ action, direction }));
+	});
+
+	it.each([
+		// "Back" alone is Navigate Back, a palette row; the walk needs its noun.
+		'go back',
+		'left',
+		// Up and down walk agents, left and right walk tabs.
+		'agent left',
+		'tab up',
+		// Every word must belong to the walk.
+		'one tab is enough',
+		'the tab to the right has it',
+		'next time',
+		'next tab next tab',
+	])('leaves %s alone', (utterance) => {
+		expect(match(utterance)).toBeNull();
 	});
 });
 
@@ -124,12 +163,17 @@ describe('matchOperatorCommand: unread filters', () => {
 		['turn off unread tabs', 'tabs', 'off'],
 		['stop filtering', 'both', 'off'],
 		['unread off', 'both', 'off'],
+		// A plural with no direction names the filtered list.
+		['Unread tabs.', 'tabs', 'on'],
+		['unread agents', 'agents', 'on'],
+		['Show unread agents.', 'agents', 'on'],
 	])('reads %s as %s %s', (utterance, scope, mode) => {
 		expect(match(utterance)).toEqual(nav({ action: 'unread-filter', scope, mode }));
 	});
 
-	it('keeps "unread agents" the walk, not the filter', () => {
-		expect(match('unread agents')).toEqual(nav({ action: 'unread', direction: 'next' }));
+	it('keeps a plural the walk when it has a direction or a going verb', () => {
+		expect(match('next unread agents')).toEqual(nav({ action: 'unread', direction: 'next' }));
+		expect(match('jump to unread tabs')).toEqual(nav({ action: 'unread', direction: 'next' }));
 	});
 });
 
@@ -177,6 +221,8 @@ describe('matchOperatorCommand: tabs, terminals, and browsers', () => {
 		['open the browser', 'browser'],
 		['open a new browser tab', 'browser'],
 		['launch a web browser', 'browser'],
+		['Fresh tab.', 'ai'],
+		['open a blank terminal', 'terminal'],
 	])('reads %s as a new %s tab', (utterance, tab) => {
 		expect(match(utterance)).toEqual({ kind: 'open-tab', tab });
 	});
@@ -185,12 +231,15 @@ describe('matchOperatorCommand: tabs, terminals, and browsers', () => {
 		expect(match('terminal')).toBeNull();
 	});
 
-	it.each(['close tab', 'close this tab', 'close the current tab', 'Close the browser tab.'])(
-		'reads %s as closing the tab in front',
-		(utterance) => {
-			expect(match(utterance)).toEqual({ kind: 'close-tab' });
-		}
-	);
+	it.each([
+		'close tab',
+		'close this tab',
+		'close the current tab',
+		'Close the browser tab.',
+		'Kill this tab.',
+	])('reads %s as closing the tab in front', (utterance) => {
+		expect(match(utterance)).toEqual({ kind: 'close-tab' });
+	});
 
 	it('opens an address said or written, after agent and tab names', () => {
 		expect(match('open github.com')).toEqual({
@@ -245,6 +294,31 @@ describe('matchOperatorCommand: terminal input', () => {
 	it('leaves a description of work to the Brain: it is a request, not a command', () => {
 		expect(match('run the tests in the terminal')).toBeNull();
 		expect(match('run all of it in the terminal')).toBeNull();
+	});
+
+	it('needs no place when the line starts with a program that only runs in a shell', () => {
+		expect(match('Run npm test.')).toEqual({
+			kind: 'terminal-input',
+			text: 'npm test',
+			submit: true,
+		});
+		expect(match('Type git status.')).toEqual({
+			kind: 'terminal-input',
+			text: 'git status',
+			submit: false,
+		});
+	});
+
+	it.each([
+		// Prose after the program: a sentence about it, for an agent.
+		'run git bisect to find the regression',
+		// "type" and "make" are English before they are commands.
+		'type check the repo',
+		'type make sure it builds',
+		// A long line with no place is more likely dictation than a command.
+		'run npm install lodash express react',
+	])('leaves %s to the Brain', (utterance) => {
+		expect(match(utterance)).toBeNull();
 	});
 });
 

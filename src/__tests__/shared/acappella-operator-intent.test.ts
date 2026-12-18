@@ -58,8 +58,26 @@ describe('planOperatorIntent: the side panels', () => {
 		['show me the files', [{ kind: 'panel', side: 'right', mode: 'open', tab: 'files' }]],
 		['go to the auto run tab', [{ kind: 'panel', side: 'right', mode: 'open', tab: 'autorun' }]],
 		['close the history panel', [{ kind: 'panel', side: 'right', mode: 'close' }]],
+		['Put away the sidebar.', [{ kind: 'panel', side: 'left', mode: 'close' }]],
+		['Pop open the right panel.', [{ kind: 'panel', side: 'right', mode: 'open' }]],
+		// A misheard "auto run" is still the Auto Run tab.
+		['Autoron docs.', [{ kind: 'panel', side: 'right', mode: 'open', tab: 'autorun' }]],
 	])('reads %s', (utterance, expected) => {
 		expect(actions(utterance)).toEqual(expected);
+	});
+
+	it.each([
+		// A panel noun in the plural is both panels.
+		['Collapse the panels.', 'close'],
+		// Zen mode is both panels folded away; leaving it brings them back.
+		['Zen mode.', 'close'],
+		['Enter zen mode.', 'close'],
+		['Exit zen mode.', 'open'],
+	])('reads %s as both panels %s', (utterance, mode) => {
+		expect(actions(utterance)).toEqual([
+			{ kind: 'panel', side: 'left', mode },
+			{ kind: 'panel', side: 'right', mode },
+		]);
 	});
 
 	it('leaves a bare "history" alone: it may be the start of a sentence', () => {
@@ -80,6 +98,15 @@ describe('planOperatorIntent: surfaces and the command palette', () => {
 		['view the git log', [run('gitLog')]],
 		['change the theme', [run('theme')]],
 		['make a new agent', [run('newAgent')]],
+		['Open the command menu.', [surface('quick-actions')]],
+		['Open automations.', [surface('cue')]],
+		['Hot keys.', [surface('shortcuts')]],
+		// A row that names the session is said by what is in front.
+		['Restore the tab.', [run('reopenClosedTab')]],
+		['Star this tab.', [run('toggleStarTab')]],
+		['Unstar this tab.', [run('toggleStarTab')]],
+		['Mark this tab as unread.', [run('markTabUnread')]],
+		['Bookmark this agent.', [run('toggleBookmark')]],
 		// A keyword alone is the palette's own search aid, never a spoken command.
 		['start voice', null],
 	])('reads %s', (utterance, expected) => {
@@ -89,6 +116,17 @@ describe('planOperatorIntent: surfaces and the command palette', () => {
 	it('prefers the words said to the letter over a near miss', () => {
 		// "Snoozed Tabs" is a surface and one letter away; the command is what was said.
 		expect(actions('snooze this tab')).toEqual([run('snooze')]);
+	});
+
+	it('keeps "snoozes" the list and "snooze" the order', () => {
+		expect(actions('Snooze it.')).toEqual([run('snooze')]);
+		expect(actions('Show my snoozes.')).toEqual([surface('snoozed-tabs')]);
+	});
+
+	it('does not ask between a surface and its tab when the tab label is only a verb', () => {
+		// The Settings tab "Display" reads as the verb "display": it adds no word.
+		expect(actions('Settings.')).toEqual([surface('settings')]);
+		expect(actions('Open preferences.')).toEqual([surface('settings')]);
 	});
 
 	it('opens a surface on a tab it names', () => {
@@ -157,8 +195,14 @@ describe('planOperatorIntent: files, the browser, and closing what is open', () 
 			'google rust lifetimes',
 			[{ kind: 'browse', address: 'https://www.google.com/search?q=rust%20lifetimes' }],
 		],
+		['Open the readme.', [{ kind: 'open-file', query: 'readme' }]],
 		['close that', [{ kind: 'dismiss' }]],
 		['escape', [{ kind: 'dismiss' }]],
+		['Never mind.', [{ kind: 'dismiss' }]],
+		['Forget it.', [{ kind: 'dismiss' }]],
+		['Cancel that.', [{ kind: 'dismiss' }]],
+		// "Back out" leaves what is on top; "back" alone is Navigate Back.
+		['Back out.', [{ kind: 'dismiss' }]],
 		// A surface has no close command of its own: closing the one named is Escape.
 		['close settings', [{ kind: 'dismiss' }]],
 		// The strict grammar still owns the tab.
@@ -214,6 +258,25 @@ describe('planOperatorIntent: several commands in one breath', () => {
 		'open the logs and find the error',
 	])('leaves %s to the Brain: one step is a request', (utterance) => {
 		expect(plan(utterance)).toBeNull();
+	});
+
+	it('reads sentences said one after another as steps when each is a command', () => {
+		const next = { kind: 'navigate', request: { action: 'tab', direction: 'next' } };
+		expect(actions('Next tab, next tab.')).toEqual([next, next]);
+		expect(actions('Next tab. Next tab.')).toEqual([next, next]);
+		expect(actions('Close this tab. Open a new terminal.')).toEqual([
+			{ kind: 'close-tab' },
+			{ kind: 'open-tab', tab: 'terminal' },
+		]);
+	});
+
+	it.each([
+		"Never mind, I'll do it myself later tonight.",
+		"Forget it, you're useless.",
+		'next, tab through the form fields and check focus',
+	])('reads %s whole when one sentence is not a command', (utterance) => {
+		const result = plan(utterance);
+		expect(result?.kind === 'run' && !result.tentative).toBe(false);
 	});
 
 	it('keeps a command with "and" in it whole when the strict grammar reads it', () => {

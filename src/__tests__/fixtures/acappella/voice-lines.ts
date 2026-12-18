@@ -341,6 +341,52 @@ export const COMMAND_LINES: CommandLine[] = [
 	{ line: 'Clear all notifications.', expect: 'confirm command:clear-all-notifications' },
 	{ line: 'Git push.', expect: 'confirm command:gitPush' },
 	{ line: 'Create a pull request.', expect: 'confirm command:createPR' },
+	// Closed by widening the vocabulary (Rapid Voice phase 02).
+	{ line: 'Next tab, next tab.', expect: 'nav:tab:next + nav:tab:next' },
+	{ line: 'Next tab. Next tab.', expect: 'nav:tab:next + nav:tab:next' },
+	{ line: 'Go back a tab.', expect: 'nav:tab:previous' },
+	{ line: 'Back one tab.', expect: 'nav:tab:previous' },
+	{ line: 'One tab back.', expect: 'nav:tab:previous' },
+	{ line: 'Go left a tab.', expect: 'nav:tab:previous' },
+	{ line: 'Go right one tab.', expect: 'nav:tab:next' },
+	{ line: 'Move one tab to the right.', expect: 'nav:tab:next' },
+	{ line: 'Tab over.', expect: 'nav:tab:next' },
+	{ line: 'Take me to the previous tab.', expect: 'nav:tab:previous' },
+	{ line: 'Next.', expect: 'nav:tab:next' },
+	{ line: 'Previous.', expect: 'nav:tab:previous' },
+	{ line: "What's next unread?", expect: 'nav:unread:next' },
+	{ line: 'Next on read.', expect: 'nav:unread:next' },
+	{ line: 'Nexon red tab.', expect: 'nav:unread:next' },
+	{ line: 'Agent down.', expect: 'nav:agent:next' },
+	{ line: 'Agent up.', expect: 'nav:agent:previous' },
+	{ line: 'Zen mode.', expect: 'panel:left:close + panel:right:close' },
+	{ line: 'Collapse the panels.', expect: 'panel:left:close + panel:right:close' },
+	{ line: 'Put away the sidebar.', expect: 'panel:left:close' },
+	{ line: 'Pop open the right panel.', expect: 'panel:right:open' },
+	{ line: 'Autoron docs.', expect: 'panel:right:open/autorun' },
+	{ line: 'Settings.', expect: 'surface:settings' },
+	{ line: 'Open preferences.', expect: 'surface:settings' },
+	{ line: 'Open the command menu.', expect: 'surface:quick-actions' },
+	{ line: 'Open automations.', expect: 'surface:cue' },
+	{ line: 'Hot keys.', expect: 'surface:shortcuts' },
+	{ line: 'Fresh tab.', expect: 'open-tab:ai' },
+	{ line: 'Kill this tab.', expect: 'close-tab' },
+	{ line: 'Restore the tab.', expect: 'command:reopenClosedTab' },
+	{ line: 'Star this tab.', expect: 'command:toggleStarTab' },
+	{ line: 'Unstar this tab.', expect: 'command:toggleStarTab' },
+	{ line: 'Mark this tab as unread.', expect: 'command:markTabUnread' },
+	{ line: 'Snooze it.', expect: 'command:snooze' },
+	{ line: 'Bookmark this agent.', expect: 'command:toggleBookmark' },
+	{ line: 'Never mind.', expect: 'dismiss' },
+	{ line: 'Forget it.', expect: 'dismiss' },
+	{ line: 'Cancel that.', expect: 'dismiss' },
+	{ line: 'Escape that.', expect: 'dismiss' },
+	{ line: 'Back out.', expect: 'dismiss' },
+	{ line: 'Open the readme.', expect: 'file:readme' },
+	{ line: 'Show unread agents.', expect: 'nav:unread-filter:agents:on' },
+	{ line: 'Unread tabs.', expect: 'nav:unread-filter:tabs:on' },
+	{ line: 'Run npm test.', expect: 'terminal:run:npm test' },
+	{ line: 'Type git status.', expect: 'terminal:type:git status' },
 ];
 
 /**
@@ -442,86 +488,24 @@ export const REQUEST_LINES: string[] = [
 	'Show me how the git log parser handles merges.',
 	'Make the new agent dialog wider.',
 	'Remove the dead code in the settings module.',
+	// Room talk that shares a word with the phase 02 vocabulary.
+	'She left me on read.',
+	'Put away the dishes.',
+	'Kill the process on port 3000.',
+	'Run git bisect to find the regression.',
+	'Restore the backup from yesterday.',
+	'Star the repo on GitHub.',
+	'Cancel my subscription.',
 ];
 
 /**
  * Not asserted yet: command phrasings the planner should read and does not.
- * The next phase closes these by widening the planner's vocabulary and moves
- * each into `COMMAND_LINES`. Commands that need an action the Operator does
- * not have yet (a tab by number, a repeat count, sending or clearing the
- * composer, dictation) are added by the phase that adds the action.
+ * A line is closed by widening the planner's vocabulary and moved into
+ * `COMMAND_LINES`. Commands that need an action the Operator does not have yet
+ * (a tab by number, a repeat count, sending or clearing the composer,
+ * dictation) are added by the phase that adds the action.
  */
-export const PENDING_COMMAND_LINES: PendingCommandLine[] = [
-	{
-		line: 'Next tab, next tab.',
-		want: 'nav:tab:next + nav:tab:next',
-		today: 'command:nextUnreadTab',
-	},
-	{
-		line: 'Next tab. Next tab.',
-		want: 'nav:tab:next + nav:tab:next',
-		today: 'command:nextUnreadTab',
-	},
-	{ line: 'Go back a tab.', want: 'nav:tab:previous', today: 'tentative refuse' },
-	{ line: 'Back one tab.', want: 'nav:tab:previous' },
-	{ line: 'One tab back.', want: 'nav:tab:previous' },
-	{ line: 'Go left a tab.', want: 'nav:tab:previous', today: 'tentative refuse' },
-	{ line: 'Go right one tab.', want: 'nav:tab:next', today: 'tentative refuse' },
-	{ line: 'Move one tab to the right.', want: 'nav:tab:next', today: 'tentative refuse' },
-	{ line: 'Tab over.', want: 'nav:tab:next', today: 'command:tabSwitcher' },
-	{
-		line: 'Take me to the previous tab.',
-		want: 'nav:tab:previous',
-		today: 'command:previousUnreadTab',
-	},
-	{ line: 'Next.', want: 'nav:tab:next' },
-	{ line: 'Previous.', want: 'nav:tab:previous' },
-	{ line: "What's next unread?", want: 'nav:unread:next' },
-	{ line: 'Next on read.', want: 'nav:unread:next' },
-	{ line: 'Nexon red tab.', want: 'nav:unread:next' },
-	{ line: 'Agent down.', want: 'nav:agent:next' },
-	{ line: 'Agent up.', want: 'nav:agent:previous', today: 'surface:agent-switcher' },
-	{ line: 'Zen mode.', want: 'panel:left:close + panel:right:close' },
-	{
-		line: 'Collapse the panels.',
-		want: 'panel:left:close + panel:right:close',
-		today: 'command:toggleSidebar',
-	},
-	{ line: 'Put away the sidebar.', want: 'panel:left:close' },
-	{ line: 'Pop open the right panel.', want: 'panel:right:open', today: 'command:toggleRight' },
-	{ line: 'Autoron docs.', want: 'panel:right:open/autorun' },
-	{
-		line: 'Settings.',
-		want: 'surface:settings',
-		today: 'ask surface:settings | surface:settings/display',
-	},
-	{
-		line: 'Open preferences.',
-		want: 'surface:settings',
-		today: 'ask surface:settings | surface:settings/display',
-	},
-	{ line: 'Open the command menu.', want: 'surface:quick-actions', today: 'tentative refuse' },
-	{ line: 'Open automations.', want: 'surface:cue' },
-	{ line: 'Hot keys.', want: 'surface:shortcuts' },
-	{ line: 'Fresh tab.', want: 'open-tab:ai' },
-	{ line: 'Kill this tab.', want: 'close-tab' },
-	{ line: 'Restore the tab.', want: 'command:reopenClosedTab' },
-	{ line: 'Star this tab.', want: 'command:toggleStarTab' },
-	{ line: 'Unstar this tab.', want: 'command:toggleStarTab' },
-	{ line: 'Mark this tab as unread.', want: 'command:markTabUnread' },
-	{ line: 'Snooze it.', want: 'command:snooze', today: 'surface:snoozed-tabs' },
-	{ line: 'Bookmark this agent.', want: 'command:toggleBookmark' },
-	{ line: 'Never mind.', want: 'dismiss' },
-	{ line: 'Forget it.', want: 'dismiss' },
-	{ line: 'Cancel that.', want: 'dismiss' },
-	{ line: 'Escape that.', want: 'dismiss' },
-	{ line: 'Back out.', want: 'dismiss', today: 'command:navBack' },
-	{ line: 'Open the readme.', want: 'file:readme' },
-	{ line: 'Show unread agents.', want: 'nav:unread-filter:agents:on', today: 'nav:unread:next' },
-	{ line: 'Unread tabs.', want: 'nav:unread-filter:tabs:on', today: 'nav:unread:next' },
-	{ line: 'Run npm test.', want: 'terminal:run:npm test' },
-	{ line: 'Type git status.', want: 'terminal:type:git status' },
-];
+export const PENDING_COMMAND_LINES: PendingCommandLine[] = [];
 
 /**
  * Not asserted yet: room talk the planner runs as a certain command today. Each

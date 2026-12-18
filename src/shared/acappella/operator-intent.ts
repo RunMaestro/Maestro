@@ -261,6 +261,15 @@ const SYNONYMS: Record<string, string> = {
 	acapella: 'acappella',
 };
 
+/**
+ * Plural nouns whose stem is a verb the catalog also uses, keyed by the word as
+ * said. "Snoozes" (the Snoozed Tabs list) must not stem to "snooze" (Snooze
+ * Tab), or "snooze it" opens the list instead of snoozing the tab.
+ */
+const NOUN_FORMS: Record<string, string> = {
+	snoozes: 'snoozed',
+};
+
 /** Words too common across the catalog to prove a partial fit on their own. */
 const GENERIC_TOKENS = new Set(
 	'tab agent file new all bar mode group chat window session other usage setting'.split(' ')
@@ -297,12 +306,13 @@ export const VOICE_SURFACE_ALIASES: Record<string, readonly string[]> = {
 		'switch agent',
 		'switch agents',
 	],
-	'quick-actions': ['command palette', 'commands', 'actions'],
+	'quick-actions': ['command palette', 'command menu', 'commands', 'actions'],
+	cue: ['automations', 'automation'],
 	'memory-viewer': ['memory', 'memories', 'memory view', 'agent memory'],
 	'process-monitor': ['processes', 'system processes', 'running processes'],
 	'usage-dashboard': ['usage', 'usage stats', 'costs', 'token usage'],
 	logs: ['logs', 'system logs', 'system log', 'log viewer', 'session log', 'session logs'],
-	shortcuts: ['shortcuts', 'keyboard shortcuts'],
+	shortcuts: ['shortcuts', 'keyboard shortcuts', 'hot keys'],
 	'queue-browser': ['queue', 'message queue'],
 	'notification-center': ['notifications'],
 	'snoozed-tabs': ['snoozed tabs', 'snoozes'],
@@ -327,7 +337,20 @@ const VOICE_COMMAND_ALIASES: ReadonlyArray<{ label: RegExp; phrases: readonly st
 	{ label: /^Tab Switcher$/i, phrases: ['tabs', 'all tabs', 'tab list', 'switch tab'] },
 	{ label: /^Git: View Diff$/i, phrases: ['diff', 'git diff', 'changes'] },
 	{ label: /^Git: View Log$/i, phrases: ['git log', 'commit history', 'commit log'] },
-	{ label: /^Reopen Closed Tab$/i, phrases: ['reopen tab', 'reopen last tab', 'undo close tab'] },
+	{
+		label: /^Reopen Closed Tab$/i,
+		phrases: [
+			'reopen tab',
+			'reopen last tab',
+			'undo close tab',
+			'restore tab',
+			'restore closed tab',
+		],
+	},
+	// The row names the session; a person stars, bookmarks and marks what is in front.
+	{ label: /^(?:Un)?star Session$/i, phrases: ['star tab', 'unstar tab'] },
+	{ label: /^Mark as Unread$/i, phrases: ['mark tab unread'] },
+	{ label: /^(?:Un)?bookmark: /i, phrases: ['bookmark agent', 'unbookmark agent'] },
 	{ label: /^Navigate Back$/i, phrases: ['back'] },
 	{ label: /^Navigate Forward$/i, phrases: ['forward'] },
 	{ label: /^Switch AI\/Shell Mode$/i, phrases: ['terminal mode', 'shell mode', 'ai mode'] },
@@ -350,7 +373,7 @@ function stem(word: string): string {
 }
 
 function canonical(word: string): string {
-	const base = stem(word);
+	const base = NOUN_FORMS[word] ?? stem(word);
 	return SYNONYMS[base] ?? base;
 }
 
@@ -445,7 +468,9 @@ function surfaceCandidates(surfaces: readonly UiSurface[]): Candidate[] {
 					{ kind: 'open-surface', surface: surface.id, tab: tab.id },
 					0
 				);
-				if (deep) out.push(deep);
+				// A tab label that is only a verb ("Display") adds no word, and would
+				// tie with the surface itself on every bare "settings".
+				if (deep && (!entry || deep.content.length > entry.content.length)) out.push(deep);
 			}
 		}
 	}
@@ -700,17 +725,26 @@ function planNamed(
 // First-class controls: panels, files, the browser
 // ---------------------------------------------------------------------------
 
-const SHOW_WORDS = 'open|show|expand|reveal|unhide|display|bring up|pull up|bring back';
-const HIDE_WORDS = 'close|hide|collapse|dismiss|shut|fold|minimize|get rid of';
+const SHOW_WORDS = 'open|show|expand|reveal|unhide|display|bring up|pull up|bring back|pop open';
+const HIDE_WORDS = 'close|hide|collapse|dismiss|shut|fold|minimize|get rid of|put away';
 const TOGGLE_WORDS = 'toggle|flip';
 const PANEL_NOUN = '(?:bar|panel|sidebar|side bar|pane|side|drawer)';
 const LEFT_PANEL = `(?:left ${PANEL_NOUN}|sidebar|side bar|agents? (?:list|panel|bar))`;
 const RIGHT_PANEL = `right ${PANEL_NOUN}`;
-const BOTH_PANELS = `(?:both|all|the two) (?:the )?(?:${PANEL_NOUN}s|bars|panels|sidebars|side bars|panes|sides)`;
+/** A panel noun in the plural means both of them: "collapse the panels". */
+const PANELS = '(?:panels|sidebars|side bars|panes|drawers)';
+const BOTH_PANELS = `(?:(?:both|all|the two) (?:the )?(?:${PANEL_NOUN}s|bars|sides|${PANELS})|${PANELS})`;
 
 const PANEL_COMMAND = new RegExp(
 	`^(?:(show me|${SHOW_WORDS})|(${HIDE_WORDS})|(${TOGGLE_WORDS}))? ?(?:the |my )?(?:(${LEFT_PANEL})|(${RIGHT_PANEL})|(${BOTH_PANELS}))$`
 );
+
+/**
+ * Zen mode is both panels folded away, which is all the screen given to the
+ * work. Entering it (or naming it alone) closes both; leaving it opens both.
+ */
+const ZEN_MODE =
+	/^(?:(enter|go into|turn on|switch to|start)|(exit|leave|turn off|stop|end|get out of))? ?zen mode$/;
 
 /** What a person calls each Right Bar tab. */
 const RIGHT_TAB_WORDS: ReadonlyArray<[RegExp, RightPanelTabId]> = [
@@ -730,6 +764,14 @@ function rightTabNamed(words: string): RightPanelTabId | null {
 
 /** "Collapse the left panel", "open the right panel", "show history", "hide both panels". */
 function matchPanels(text: string): OperatorAction[] | null {
+	const zen = ZEN_MODE.exec(text);
+	if (zen) {
+		const mode: PanelMode = zen[2] ? 'open' : 'close';
+		return [
+			{ kind: 'panel', side: 'left', mode },
+			{ kind: 'panel', side: 'right', mode },
+		];
+	}
 	const panel = PANEL_COMMAND.exec(text);
 	if (panel) {
 		const mode: PanelMode = panel[1] ? 'open' : panel[2] ? 'close' : 'toggle';
@@ -755,6 +797,12 @@ const FILE_BY_NAME =
 	/^\s*(?:(?:ok|okay|hey|please)[\s,]+)*(?:open|show|show me|view|pull up|bring up|find|go to|edit)\s+(?:the\s+|a\s+)?file\s+(called\s+|named\s+)?(.+?)[\s.!?]*$/i;
 const FILE_BY_EXTENSION =
 	/^\s*(?:(?:ok|okay|hey|please)[\s,]+)*(?:open|show|show me|view|pull up|bring up|edit)\s+(?:the\s+)?((?:[\w-]+\s+)*?[\w-]+(?:\s+dot\s+|\.)[a-z0-9]{1,5})[\s.!?]*$/i;
+/** Files a project names with no extension, so "open the readme" is a file and not a request. */
+const KNOWN_FILES = 'readme|changelog|license|licence|contributing|makefile|dockerfile';
+const FILE_KNOWN = new RegExp(
+	`^\\s*(?:(?:ok|okay|hey|please)[\\s,]+)*(?:open|show|show me|view|pull up|bring up|edit)\\s+(?:the\\s+)?(${KNOWN_FILES})(?:\\s+file)?[\\s.!?]*$`,
+	'i'
+);
 /**
  * What follows "the file" never starts a clause unless it is called that:
  * "find the file where we register shortcuts" describes a file for an agent to
@@ -768,7 +816,10 @@ function matchFile(utterance: string): OperatorAction | null {
 	if (spokenAddress(utterance)) return null;
 	const byName = FILE_BY_NAME.exec(utterance);
 	if (byName && !byName[1] && FILE_CLAUSE.test(byName[2])) return null;
-	const named = byName?.[2] ?? FILE_BY_EXTENSION.exec(utterance)?.[1];
+	const named =
+		byName?.[2] ??
+		FILE_BY_EXTENSION.exec(utterance)?.[1] ??
+		FILE_KNOWN.exec(utterance)?.[1]?.toLowerCase();
 	if (!named) return null;
 	const query = named
 		.replace(/\s+dot\s+/gi, '.')
@@ -802,8 +853,11 @@ function matchBrowser(utterance: string): OperatorAction | null {
  * "Close that", "dismiss", "escape", "close the dialog": Escape on the modal on
  * top. "Close this tab" is not one (the strict grammar reads it first).
  */
-const DISMISS =
-	/^(?:(?:close|dismiss|hide|exit|leave|get rid of|get out of|back out of)(?: (?:it|that|this|here|(?:the |this |that )?(?:modal|dialog|popup|pop up|window|overlay|palette|menu|dashboard|viewer|screen|view)))?|escape|press escape|hit escape)$/;
+const DISMISS_OBJECT =
+	'(?:it|that|this|here|(?:the |this |that )?(?:modal|dialog|popup|pop up|window|overlay|palette|menu|dashboard|viewer|screen|view))';
+const DISMISS = new RegExp(
+	`^(?:(?:close|dismiss|hide|exit|leave|cancel|escape|get rid of|get out of|back out(?: of)?)(?: ${DISMISS_OBJECT})?|forget (?:it|that|about it)|never ?mind|press escape|hit escape)$`
+);
 
 // ---------------------------------------------------------------------------
 // Planning
@@ -1021,26 +1075,65 @@ const MAX_COMPOUND_STEPS = 4;
  * command with a certain answer: "go to backend and tell it to run the tests"
  * has a step that is a request, so the whole sentence goes to the Brain, which
  * can both navigate and send.
+ *
+ * Before all that, a line of several sentences ("Next tab. Next tab.") is
+ * steps when every sentence is a certain command on its own. A line with a
+ * sentence that is not ("Never mind, I'll do it myself") is read whole.
  */
 export function planOperatorIntent(
 	utterance: string,
 	context: OperatorIntentContext
 ): OperatorPlan | null {
+	// Rapid commands arrive as sentences, not joined by "and": "Next tab. Next
+	// tab." Each sentence must be a certain command, or the line is read whole.
+	const sentences = splitSentences(utterance);
+	if (sentences.length >= 2) {
+		const actions = certainSteps(sentences, (sentence) => planBreath(sentence, context));
+		if (actions) return { kind: 'run', actions };
+	}
+	return planBreath(utterance, context);
+}
+
+/**
+ * The actions of steps said in one line, or null when there are too many or
+ * any step is not a certain command. A step that is not makes the line a
+ * request with a command in it, and that is the Brain's: it can both move and
+ * send.
+ */
+function certainSteps(
+	steps: readonly string[],
+	planStep: (step: string) => OperatorPlan | null
+): OperatorAction[] | null {
+	if (steps.length > MAX_COMPOUND_STEPS) return null;
+	const actions: OperatorAction[] = [];
+	for (const step of steps) {
+		const plan = planStep(step);
+		if (plan?.kind !== 'run' || plan.tentative) return null;
+		actions.push(...plan.actions);
+	}
+	return actions;
+}
+
+/** Sentence and clause breaks a recogniser writes between commands said one after another. */
+const SENTENCE_BREAK = /[.,;!?]+\s+/;
+
+/** The sentences of a line. A dot inside a word ("package.json") is not a break. */
+function splitSentences(utterance: string): string[] {
+	return utterance
+		.split(SENTENCE_BREAK)
+		.map((part) => part.trim())
+		.filter((part) => normalizeCommandText(part).length > 0);
+}
+
+/** One breath: one command, or steps joined by "and" / "then". */
+function planBreath(utterance: string, context: OperatorIntentContext): OperatorPlan | null {
 	const single = planSingle(utterance, context);
 	if (single && !single.tentative) return single;
 
 	const steps = splitCompound(utterance);
 	if (steps.length < 2) return single;
-	if (steps.length > MAX_COMPOUND_STEPS) return null;
-	const actions: OperatorAction[] = [];
-	for (const step of steps) {
-		const plan = planSingle(step, context);
-		// A step that is not a certain command makes the sentence a request with
-		// a command in it, and that is the Brain's: it can both move and send.
-		if (plan?.kind !== 'run' || plan.tentative) return null;
-		actions.push(...plan.actions);
-	}
-	return { kind: 'run', actions };
+	const actions = certainSteps(steps, (step) => planSingle(step, context));
+	return actions ? { kind: 'run', actions } : null;
 }
 
 // ---------------------------------------------------------------------------
