@@ -37,11 +37,17 @@ const MIN_TEXT_CAP: usize = 16;
 const MAX_SNAPSHOT_HASHES: usize = 1024;
 
 /// Case-insensitive title markers of private / incognito browser windows.
-const PRIVATE_TITLE_MARKERS: [&str; 4] = [
+/// Brave titles its private and Tor windows "... - Brave (Private)" and
+/// "... - Brave (Tor)". The parentheses keep ordinary titles that merely use
+/// the words ("Private Equity", "Tutorial (Torch)") recorded; a window its
+/// owner titled "(Private)" is skipped, which errs toward privacy.
+const PRIVATE_TITLE_MARKERS: [&str; 6] = [
     "incognito",
     "private browsing",
     "inprivate",
     "private window",
+    "(private)",
+    "(tor)",
 ];
 
 // ---------------------------------------------------------------------------
@@ -1516,7 +1522,13 @@ mod tests {
         assert!(is_private_title("Mozilla Firefox Private Browsing"));
         assert!(is_private_title("Bing - InPrivate - Microsoft Edge"));
         assert!(is_private_title("Start Page - private window"));
+        assert!(is_private_title("Example Domain - Brave (Private)"));
+        assert!(is_private_title("Example Domain - Brave (Tor)"));
+        assert!(is_private_title("example domain - brave (PRIVATE)"));
         assert!(!is_private_title("Inbox - Gmail"));
+        assert!(!is_private_title("Private Equity Notes - Notion"));
+        assert!(!is_private_title("Tutorial (Torch) - YouTube - Brave"));
+        assert!(!is_private_title("Inventor - Wikipedia - Brave"));
     }
 
     // -- commands --

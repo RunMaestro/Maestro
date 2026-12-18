@@ -21,7 +21,12 @@ import {
 	type CueWaiverRecord,
 	type CueWaiverScope,
 } from '../../shared/cue/policy-contracts';
-import { formatCueConfirmPhrase, getCuePolicyRule } from '../../shared/cue/policy-registry';
+import {
+	formatCueConfirmPhrase,
+	formatCueDailyTokenCap,
+	formatCueDailyUsdCap,
+	getCuePolicyRule,
+} from '../../shared/cue/policy-registry';
 import type { ComposedCuePolicyRule } from '../../main/enterprise/cue-policy';
 import type {
 	CueAuditQueryOptions,
@@ -235,8 +240,12 @@ export async function cuePolicyPreset(
 					console.log(`  max_chain_depth:       ${state.config.max_chain_depth}`);
 					console.log(`  max_chain_runs:        ${state.config.max_chain_runs}`);
 					console.log(`  max_runs_per_hour:     ${state.config.max_runs_per_hour}`);
-					console.log(`  max_cost_usd_per_day:  $${state.config.max_cost_usd_per_day}`);
-					console.log(`  max_tokens_per_day:    ${state.config.max_tokens_per_day}`);
+					console.log(
+						`  max_cost_usd_per_day:  ${formatCueDailyUsdCap(state.config.max_cost_usd_per_day)}`
+					);
+					console.log(
+						`  max_tokens_per_day:    ${formatCueDailyTokenCap(state.config.max_tokens_per_day)}`
+					);
 					console.log(
 						`  susfactor_fail_mode:   desktop=${state.config.susfactor_fail_mode_desktop}, headless=${state.config.susfactor_fail_mode_headless}`
 					);

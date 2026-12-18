@@ -117,6 +117,7 @@ describe('LiveOverlayPanel', () => {
 			slug: 'slug',
 			blocker: null,
 			lastPublish: null,
+			addressPending: false,
 		};
 		const NAMED: NamedTunnelSummary = {
 			hostname: 'maestro.example.com',
@@ -355,6 +356,7 @@ describe('useLiveOverlay stable link', () => {
 		slug: 'slug',
 		blocker: null,
 		lastPublish: null,
+		addressPending: false,
 	};
 	let emit: ((state: any) => void) | null = null;
 	const getStableLink = vi.fn();

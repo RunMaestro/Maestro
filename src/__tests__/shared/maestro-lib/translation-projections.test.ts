@@ -17,6 +17,7 @@ import {
 	TRANSLATION_KNOWLEDGE_ENV_VAR,
 } from '../../../shared/maestro-lib/translation/knowledge-binding';
 import { buildAgentLaunchPlan } from '../../../shared/maestro-lib/launch/launch-plan';
+import { translationKnowledgePrompt } from '../../../shared/maestro-lib/translation/resources';
 
 describe('native project discovery and shared launch binding', () => {
 	it('reports native resources without staging them by default, even when a native file conflicts', async () => {
@@ -65,6 +66,59 @@ describe('native project discovery and shared launch binding', () => {
 			expect(await fs.readFile(path.join(root, 'AGENTS.md'), 'utf8')).toBe(
 				'User-owned instructions'
 			);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('retains contradictory bodies as separate files and discloses the semantic limit', async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-distinct-instructions-'));
+		try {
+			const resources = [
+				translationArtifact(
+					'instruction',
+					'/source/CLAUDE.md',
+					'CLAUDE.md',
+					Buffer.from('Always run tests.')
+				),
+				translationArtifact(
+					'instruction',
+					'/source/AGENTS.md',
+					'AGENTS.md',
+					Buffer.from('Never run tests.')
+				),
+			];
+			const destination = {
+				provider: 'codex' as const,
+				version: '0.163.0',
+				accountRoot: root,
+				projectRoot: root,
+			};
+			// Installing into the project is opt-in on this branch; the routing is what is under test.
+			const planned = await planResourceProjections(resources, destination, undefined, true);
+			expect(planned.projections.map((p) => path.basename(p.path))).toEqual([
+				'CLAUDE.md',
+				'AGENTS.md',
+			]);
+			expect(planned.projections.map((p) => p.bytesBase64)).toEqual(
+				resources.map((a) => a.bytesBase64)
+			);
+			expect(planned.projections.every((p) => !p.symlinkTarget)).toBe(true);
+			expect(planned.limitations).toContainEqual(
+				expect.objectContaining({
+					code: 'instruction-semantics-unverified',
+					severity: 'warning',
+					message: expect.stringContaining('resolve contradictory instructions'),
+				})
+			);
+			// A later authored change at the same path still blocks.
+			// The warning cannot authorize overwrite.
+			await fs.writeFile(path.join(root, 'AGENTS.md'), 'Later authored rules.');
+			const conflict = await planResourceProjections(resources, destination, undefined, true);
+			expect(conflict.limitations).toContainEqual(
+				expect.objectContaining({ code: 'instruction-conflict', severity: 'block' })
+			);
+			expect(conflict.projections.some((p) => p.path === path.join(root, 'AGENTS.md'))).toBe(false);
+			expect(await fs.readFile(path.join(root, 'AGENTS.md'), 'utf8')).toBe('Later authored rules.');
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
 		}
@@ -354,7 +408,30 @@ describe('native project discovery and shared launch binding', () => {
 				await fs.mkdir(directory, { recursive: true });
 				await fs.writeFile(
 					path.join(directory, 'knowledge-index.md'),
-					'Read memory/MEMORY.md and its linked topics.'
+					translationKnowledgePrompt(
+						directory,
+						[
+							translationArtifact(
+								'instruction',
+								path.join(root, 'CLAUDE.md'),
+								'CLAUDE.md',
+								Buffer.from('Claude rules.')
+							),
+							translationArtifact(
+								'instruction',
+								path.join(root, 'AGENTS.md'),
+								'AGENTS.md',
+								Buffer.from('Codex rules.')
+							),
+							translationArtifact(
+								'memory',
+								'/source/MEMORY.md',
+								'memory/MEMORY.md',
+								Buffer.from('Fact.')
+							),
+						],
+						root
+					)
 				);
 				const result = buildAgentLaunchPlan({
 					surface: 'cli',
@@ -380,7 +457,13 @@ describe('native project discovery and shared launch binding', () => {
 					);
 				} else expect(result.plan.args).not.toContain('--add-dir');
 				expect(result.plan.args.join(' ')).toContain('# User Request');
-				expect(result.plan.args.join(' ')).toContain('Read memory/MEMORY.md');
+				expect(result.plan.args.join(' ')).toContain(path.join(directory, 'memory/MEMORY.md'));
+				expect(result.plan.args.join(' ')).toContain(
+					`instruction: ${path.join(root, 'AGENTS.md')}`
+				);
+				expect(result.plan.args.join(' ')).toContain(
+					`instruction: ${path.join(root, 'CLAUDE.md')}`
+				);
 				expect(() =>
 					bindTranslationKnowledge('prompt', '/unmanaged', path.join(root, 'provider-knowledge'))
 				).toThrow('Unsafe');

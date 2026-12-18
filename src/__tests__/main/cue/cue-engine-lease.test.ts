@@ -446,19 +446,24 @@ describe('cue-engine-lease', () => {
 			expect(readRecord(lockPath).instanceId).toBe(before.instanceId);
 		});
 
-		it('keeps the lease when the file is present but unparseable', () => {
+		it.each([
+			['empty', ''],
+			['partial', '{"pid":'],
+			['not a record', '[]'],
+		])('writes its record back over a held lease file that is %s (#2346)', (_label, contents) => {
 			const lease = createCueEngineLease({ lockPath });
 			lease.acquire();
 			const before = readRecord(lockPath);
-			// A peer between its O_EXCL create and its write looks exactly like this.
-			fs.writeFileSync(lockPath, '{"pid":');
+			// What a crash leaves behind. Every writer publishes under the guard
+			// renew holds, so no peer can be part way through writing this.
+			fs.writeFileSync(lockPath, contents);
 
-			expect(() => lease.renew()).toThrow(/unreadable/);
-			// Nothing was written over the half-written file.
-			expect(fs.readFileSync(lockPath, 'utf-8')).toBe('{"pid":');
+			expect(lease.renew()).toBe(true);
+			const after = readRecord(lockPath);
+			expect(after.instanceId).toBe(before.instanceId);
+			expect(after.heartbeatAt).toBeGreaterThanOrEqual(before.heartbeatAt);
 
-			// Still ours once the bytes settle.
-			fs.writeFileSync(lockPath, JSON.stringify(before));
+			// Healed for good: the next heartbeat is an ordinary renew.
 			expect(lease.renew()).toBe(true);
 		});
 	});

@@ -19,7 +19,12 @@ import {
 } from '../../shared/messageDeletion';
 import { resolveSessionProjectPath } from '../components/AgentSessionsBrowser/utils/sessionProjectPath';
 import { deleteShellCommandLog } from '../hooks/tabs/internal/deleteShellCommandLog';
-import { selectSessionById, useSessionStore } from '../stores/sessionStore';
+import {
+	mapSessionTab,
+	selectSessionById,
+	updateSessionWith,
+	useSessionStore,
+} from '../stores/sessionStore';
 import type { AITab, LogEntry, Session, ToolType } from '../types';
 import { logger } from '../utils/logger';
 import {
@@ -114,30 +119,18 @@ function removeFromTab(
 	const commandText = recallText?.trim();
 	// By id against the CURRENT tab: output may have streamed in while the delete was awaited, and
 	// a snapshot would drop it.
-	useSessionStore.getState().setSessions((prev: Session[]) =>
-		prev.map((s) =>
-			s.id !== sessionId
-				? s
-				: {
-						...s,
-						aiCommandHistory:
-							commandText === undefined
-								? s.aiCommandHistory
-								: (s.aiCommandHistory || []).filter((cmd) => cmd !== commandText),
-						aiTabs: s.aiTabs.map((tab) =>
-							tab.id === tabId
-								? {
-										...(emptied
-											? updateProviderSlot(tab, s, emptied, { agentSessionId: null })
-											: tab),
-										logs: tab.logs.filter((entry) => !gone.has(entry.id)),
-										deletedEntryIds: withDeletedEntryIds(tab.deletedEntryIds, ids),
-									}
-								: tab
-						),
-					}
-		)
-	);
+	updateSessionWith(sessionId, (s) => ({
+		...s,
+		aiCommandHistory:
+			commandText === undefined
+				? s.aiCommandHistory
+				: (s.aiCommandHistory || []).filter((cmd) => cmd !== commandText),
+		aiTabs: mapSessionTab(s.aiTabs, tabId, (tab) => ({
+			...(emptied ? updateProviderSlot(tab, s, emptied, { agentSessionId: null }) : tab),
+			logs: tab.logs.filter((entry) => !gone.has(entry.id)),
+			deletedEntryIds: withDeletedEntryIds(tab.deletedEntryIds, ids),
+		})),
+	}));
 }
 
 export interface DeleteTabMessageOptions {

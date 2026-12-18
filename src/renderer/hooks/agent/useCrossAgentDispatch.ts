@@ -20,7 +20,12 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import type { AITab, LogEntry, Session, ToolType } from '../../types';
-import { mapSessionTab, updateSessionWith, useSessionStore } from '../../stores/sessionStore';
+import {
+	mapSessionTab,
+	updateAiTab,
+	updateSessionWith,
+	useSessionStore,
+} from '../../stores/sessionStore';
 import { useCrossAgentInFlightStore } from '../../stores/crossAgentInFlightStore';
 import { createTab } from '../../utils/tabHelpers';
 import { consultTabToReplace } from '../../../shared/maestro-lib/agents/rules';
@@ -593,10 +598,7 @@ export function applyCrossAgentChunk(
 	const sourceTabId = tracked.sourceTabId;
 
 	// 1. The attribution bubble on the SOURCE tab (what the user reads inline).
-	updateSessionWith(tracked.sourceSessionId, (session) => {
-		const tab = session.aiTabs.find((t) => t.id === sourceTabId);
-		if (!tab) return session; // Source tab was closed; nothing to update.
-
+	updateAiTab(tracked.sourceSessionId, sourceTabId, (tab) => {
 		const existingIndex = tab.logs.findIndex((l) => l.id === entryId);
 		const timestamp = existingIndex >= 0 ? tab.logs[existingIndex].timestamp : Date.now();
 		const entry = buildCrossAgentLogEntry(entryId, timestamp, displayText, chunk);
@@ -606,10 +608,7 @@ export function applyCrossAgentChunk(
 				? tab.logs.map((l, i) => (i === existingIndex ? entry : l))
 				: [...tab.logs, entry];
 
-		return {
-			...session,
-			aiTabs: session.aiTabs.map((t) => (t.id === tab.id ? { ...t, logs: nextLogs } : t)),
-		};
+		return { ...tab, logs: nextLogs };
 	});
 
 	// 2. The persisted copy on the TARGET's consult tab (what the jump arrow

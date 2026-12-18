@@ -16,12 +16,18 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 const spawnTerminalTab = vi.fn();
 const write = vi.fn().mockResolvedValue(undefined);
+const getSshConfigs = vi.fn();
 
 vi.stubGlobal('window', {
-	maestro: { process: { spawnTerminalTab, write } },
+	maestro: { process: { spawnTerminalTab, write }, sshRemote: { getConfigs: getSshConfigs } },
 });
 
-import { spawnPtyForTab, isSpawnInFlight } from '../../../renderer/services/terminalSpawn';
+import {
+	openTerminalForCommand,
+	spawnPtyForTab,
+	isSpawnInFlight,
+} from '../../../renderer/services/terminalSpawn';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { Session, TerminalTab } from '../../../renderer/types';
 import { AGENT_MODES, agentModeFields } from '../../helpers';
@@ -116,6 +122,113 @@ describe('spawnPtyForTab', () => {
 			FOO: 'bar',
 			MAESTRO_TERMINAL_AGENT_ID: 'sess-1',
 		});
+	});
+
+	it('passes a code fence script to the PTY once and leaves restart as a plain shell', async () => {
+		const owner = session({ aiTabs: [], terminalTabs: [], unifiedTabOrder: [] });
+		useSessionStore.setState({ sessions: [owner] });
+		const command = "read -rs -p 'Fixture prompt: ' answer\nprintf 'complete\\n'";
+
+		openTerminalForCommand(owner, command);
+		const [updated] = useSessionStore.getState().sessions;
+		const [terminal] = updated.terminalTabs!;
+		expect(updated.activeTerminalTabId).toBe(terminal.id);
+		expect(updated.inputMode).toBe('terminal');
+		expect(terminal.keepOpenOnExit).toBe(true);
+		expect(JSON.stringify(updated)).not.toContain('Fixture prompt');
+
+		await spawnPtyForTab({ session: updated, tab: terminal, onPid, onSpawnFailure });
+		expect(spawnTerminalTab).toHaveBeenLastCalledWith(
+			expect.objectContaining({ oneShotCommand: command, cwd: '/repo' })
+		);
+		expect(write).not.toHaveBeenCalled();
+
+		const restarted = restartTerminalTab(updated, terminal.id);
+		expect(restarted.terminalTabs![0].keepOpenOnExit).toBeUndefined();
+		await spawnPtyForTab({
+			session: restarted,
+			tab: restarted.terminalTabs![0],
+			onPid,
+			onSpawnFailure,
+		});
+		expect(spawnTerminalTab.mock.lastCall?.[0]).not.toHaveProperty('oneShotCommand');
+	});
+
+	it('passes the approved SSH destination with a one-shot command', async () => {
+		getSshConfigs.mockResolvedValue({
+			success: true,
+			configs: [{ id: 'remote-1', host: 'dev.example.com', enabled: true }],
+		});
+		const owner = session({
+			aiTabs: [],
+			terminalTabs: [],
+			unifiedTabOrder: [],
+			sessionSshRemoteConfig: {
+				enabled: true,
+				remoteId: 'remote-1',
+				workingDirOverride: '/approved',
+			},
+		});
+		useSessionStore.setState({ sessions: [owner] });
+		openTerminalForCommand(owner, 'echo complete');
+		const [updated] = useSessionStore.getState().sessions;
+		const [terminal] = updated.terminalTabs!;
+
+		await spawnPtyForTab({ session: updated, tab: terminal, onPid, onSpawnFailure });
+
+		const [request] = spawnTerminalTab.mock.lastCall!;
+		expect(JSON.parse(request.oneShotSshBinding)).toEqual({
+			remote: { id: 'remote-1', host: 'dev.example.com', enabled: true },
+			cwd: '/approved',
+		});
+		expect(request.sessionSshRemoteConfig).toEqual(owner.sessionSshRemoteConfig);
+		expect(request.oneShotCommand).toBe('echo complete');
+	});
+
+	it.each([
+		{ remoteId: 'remote-2', workingDirOverride: '/approved' },
+		{ remoteId: 'remote-1', workingDirOverride: '/changed' },
+	])('refuses a pending command when its SSH target changes to %j', async (changed) => {
+		getSshConfigs.mockResolvedValue({
+			success: true,
+			configs: [{ id: 'remote-1', host: 'dev.example.com', enabled: true }],
+		});
+		const owner = session({
+			aiTabs: [],
+			terminalTabs: [],
+			unifiedTabOrder: [],
+			sessionSshRemoteConfig: {
+				enabled: true,
+				remoteId: 'remote-1',
+				workingDirOverride: '/approved',
+			},
+		});
+		useSessionStore.setState({ sessions: [owner] });
+		openTerminalForCommand(owner, 'echo complete');
+		const [approved] = useSessionStore.getState().sessions;
+		const [terminal] = approved.terminalTabs!;
+		const spawning = spawnPtyForTab({ session: approved, tab: terminal, onPid, onSpawnFailure });
+
+		useSessionStore.setState({
+			sessions: [{ ...approved, sessionSshRemoteConfig: { enabled: true, ...changed } }],
+		});
+		await spawning;
+
+		expect(spawnTerminalTab).not.toHaveBeenCalled();
+		expect(onSpawnFailure).toHaveBeenCalledWith(
+			terminal.id,
+			expect.stringContaining('destination changed')
+		);
+	});
+
+	it('reports a shell-specific refusal without writing any part of the command', async () => {
+		const error = 'Command Prompt cannot run a multiline code block.';
+		spawnTerminalTab.mockResolvedValueOnce({ success: false, pid: 0, error });
+		await spawnPtyForTab({ session: session(), tab: tab(), onPid, onSpawnFailure });
+
+		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', error);
+		expect(onPid).not.toHaveBeenCalled();
+		expect(write).not.toHaveBeenCalled();
 	});
 
 	it('runs a startup command once the shell is up', async () => {

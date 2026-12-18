@@ -2243,6 +2243,8 @@ describe('WebSocketMessageHandler', () => {
 				const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 				expect(response.type).toBe('new_tab_result');
 				expect(response.success).toBe(false);
+				// The caller shows why, not a bare refusal (a hosted agent's client, `maestro-cli tab`).
+				expect(response.error).toMatch(/window that holds this agent did not open the tab/);
 			});
 		});
 	});
@@ -2262,6 +2264,23 @@ describe('WebSocketMessageHandler', () => {
 			const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
 			expect(response.type).toBe('close_tab_result');
 			expect(response.success).toBe(true);
+			expect(response.error).toBeUndefined();
+		});
+
+		it('says why when the window did not close the tab', async () => {
+			(callbacks.closeTab as any).mockResolvedValue(false);
+
+			handler.handleMessage(client, {
+				type: 'close_tab',
+				sessionId: 'session-1',
+				tabId: 'tab-to-close',
+			});
+
+			await vi.waitFor(() => {
+				const response = JSON.parse((client.socket.send as any).mock.calls[0][0]);
+				expect(response).toMatchObject({ type: 'close_tab_result', success: false });
+				expect(response.error).toMatch(/window that holds this agent did not close the tab/);
+			});
 		});
 
 		it('should reject close tab with missing sessionId', () => {

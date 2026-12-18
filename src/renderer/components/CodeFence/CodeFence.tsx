@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
+import type { CodeFenceCommandRequest } from '../../services/codeFenceCommand';
 import type { Theme } from '../../types';
 import { captureException } from '../../utils/sentry';
 import {
@@ -27,7 +28,7 @@ interface CodeFenceProps {
 	 * resolved language is a shell get a Run button beside the copy button.
 	 * Omitted wherever the fence is not an agent's own reply in a live tab.
 	 */
-	onRun?: (command: string, mode: 'run' | 'prefill') => void;
+	onRun?: (command: string, mode: CodeFenceCommandRequest['mode']) => void;
 }
 
 const FALLBACK_LANG = 'text';

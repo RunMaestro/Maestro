@@ -49,6 +49,7 @@ import {
 	useSessionStore,
 	getSessionById,
 	getSessionAiTab,
+	mapSessionTab,
 	updateAiTab,
 	updateSessionWith,
 } from '../stores/sessionStore';
@@ -84,6 +85,7 @@ import {
 import { reopenClosedConversation, routeQuickChatMessage } from './quickChatRouter';
 import {
 	describeSelectionChange,
+	liveTabBinding,
 	matchesNativeSessionBinding,
 	requiresNativeOwnership,
 	resumeSelectionKey,
@@ -562,16 +564,16 @@ function turnView(
 			requiresNativeOwnership(session.toolType, turn.nativeSessionBinding) &&
 			resumeSelectionKey(session) !== turn.selectionKey) ||
 			(turn.nativeSessionBinding !== undefined &&
-				!matchesNativeSessionBinding(turn.nativeSessionBinding, tab.nativeSessionBinding)) ||
+				!matchesNativeSessionBinding(turn.nativeSessionBinding, liveTabBinding(session, tab))) ||
 			(turn.agentSessionId && turn.agentSessionId !== tab.agentSessionId) ||
 			(session.toolType === 'grok' && !turn.selectionKey && !turn.nativeSessionBinding))
 	)
 		tab = undefined;
-	if (tab) {
+	if (session && tab) {
 		turn.tabName = pillName(tab, turn.origin);
 		turn.agentSessionId = tab.agentSessionId ?? turn.agentSessionId;
-		if (tab.nativeSessionBinding)
-			turn.nativeSessionBinding = structuredClone(tab.nativeSessionBinding);
+		const binding = liveTabBinding(session, tab);
+		if (binding) turn.nativeSessionBinding = structuredClone(binding);
 	}
 	const waitsForHost = !!turn.queuedItemId && !!queuedItemHostSend(turn.queuedItemId);
 	const waits = !!session?.executionQueue?.some((item) => item.id === turn.queuedItemId);
@@ -776,9 +778,7 @@ function applyPersistence(session: Session, tab: AITab, persistent: boolean): st
 			const revealed = revealAiTab(s, tab.id);
 			return {
 				...revealed,
-				aiTabs: revealed.aiTabs.map((t) =>
-					t.id === tab.id ? { ...t, saveToHistory: saveToHistoryFor(true) } : t
-				),
+				aiTabs: mapSessionTab(revealed.aiTabs, tab.id, { saveToHistory: saveToHistoryFor(true) }),
 			};
 		});
 		return null;
@@ -790,9 +790,10 @@ function applyPersistence(session: Session, tab: AITab, persistent: boolean): st
 	updateSessionWith(session.id, (s) => ({
 		...s,
 		...(s.activeTabId === tab.id && fallback ? aiTabFocusFields(fallback.id) : {}),
-		aiTabs: s.aiTabs.map((t) =>
-			t.id === tab.id ? { ...t, hidden: true, saveToHistory: saveToHistoryFor(false) } : t
-		),
+		aiTabs: mapSessionTab(s.aiTabs, tab.id, {
+			hidden: true,
+			saveToHistory: saveToHistoryFor(false),
+		}),
 	}));
 	return null;
 }
@@ -895,10 +896,11 @@ function deliverToTab(
 	const session = findSession(sessionId);
 	const tab = session?.aiTabs.find((t) => t.id === tabId);
 	if (!session || !tab) return fail(turn, 'The selected conversation is no longer open');
+	const binding = liveTabBinding(session, tab);
 	if (
 		(turn.selectionKey && turn.selectionKey !== resumeSelectionKey(session)) ||
 		(turn.nativeSessionBinding &&
-			!matchesNativeSessionBinding(turn.nativeSessionBinding, tab.nativeSessionBinding)) ||
+			!matchesNativeSessionBinding(turn.nativeSessionBinding, binding)) ||
 		(turn.agentSessionId && turn.agentSessionId !== tab.agentSessionId)
 	) {
 		c.resumeRefusal = 'The selected conversation changed before delivery.';
@@ -906,7 +908,7 @@ function deliverToTab(
 	}
 	turn.selectionKey = resumeSelectionKey(session);
 	turn.agentSessionId = tab.agentSessionId;
-	turn.nativeSessionBinding = tab.nativeSessionBinding && structuredClone(tab.nativeSessionBinding);
+	turn.nativeSessionBinding = binding && structuredClone(binding);
 	c.homeSelectionKey = turn.selectionKey;
 	c.recalledHome = undefined;
 	// Before it runs, so its reasoning is recorded from the first chunk.
@@ -1061,7 +1063,7 @@ async function routeAndDeliver(
 				(previous?.nativeSessionBinding &&
 				!matchesNativeSessionBinding(
 					previous.nativeSessionBinding,
-					findTab(live, homeTabId)?.nativeSessionBinding
+					liveTabBinding(live, findTab(live, homeTabId))
 				)
 					? 'conversation owner'
 					: null);
@@ -1201,8 +1203,8 @@ async function resolveDailyTab(
 	const { open, closed } = findDailyTab(session, name);
 	if (open) {
 		turn.agentSessionId = open.agentSessionId ?? null;
-		turn.nativeSessionBinding =
-			open.nativeSessionBinding && structuredClone(open.nativeSessionBinding);
+		const binding = liveTabBinding(session, open);
+		turn.nativeSessionBinding = binding && structuredClone(binding);
 		return { tabId: open.id, origin: 'open' };
 	}
 	if (closed) {
@@ -1214,9 +1216,9 @@ async function resolveDailyTab(
 		});
 		if (result.success && result.tabId && result.tabType === 'ai') {
 			const tab = findTab(findSession(sessionId), result.tabId);
+			const binding = liveTabBinding(session, tab);
 			turn.agentSessionId = tab?.agentSessionId ?? null;
-			turn.nativeSessionBinding =
-				tab?.nativeSessionBinding && structuredClone(tab.nativeSessionBinding);
+			turn.nativeSessionBinding = binding && structuredClone(binding);
 			return { tabId: result.tabId, origin: 'reopened' };
 		}
 		// A tab that cannot come back is no reason to drop the message: start the day's tab fresh.
@@ -1259,20 +1261,20 @@ async function routeToTab(
 	if (target.kind === 'open') {
 		const before = findTab(session, target.tabId);
 		const after = findTab(current, target.tabId);
-		if (!after && session.toolType !== 'grok' && !before?.nativeSessionBinding) return null;
+		const beforeBinding = liveTabBinding(session, before);
+		const afterBinding = liveTabBinding(current, after);
+		if (!after && session.toolType !== 'grok' && !beforeBinding) return null;
 		if (
 			!after ||
 			before?.agentSessionId !== after.agentSessionId ||
-			((before?.nativeSessionBinding || after?.nativeSessionBinding) &&
-				!matchesNativeSessionBinding(before?.nativeSessionBinding, after?.nativeSessionBinding))
+			((beforeBinding || afterBinding) && !matchesNativeSessionBinding(beforeBinding, afterBinding))
 		) {
 			throw new SessionResumeRefusedError(
 				'The selected tab changed while finding this conversation.'
 			);
 		}
 		turn.agentSessionId = before?.agentSessionId ?? null;
-		turn.nativeSessionBinding =
-			before?.nativeSessionBinding && structuredClone(before.nativeSessionBinding);
+		turn.nativeSessionBinding = beforeBinding && structuredClone(beforeBinding);
 		return { tabId: target.tabId, origin: 'open' };
 	}
 	if (target.kind === 'closed') {

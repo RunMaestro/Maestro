@@ -345,7 +345,11 @@ export async function collectTranslationResources(
 					.map((name) => paths.join(root.file, name))
 					.sort()
 			: [root.file];
+		const directoryLinks: string[] = [];
 		for (const file of entries) {
+			// Recursive readdir can include children of directory symlinks. The sorted
+			// parent is archived first; never import its children as ordinary files.
+			if (directoryLinks.some((link) => file.startsWith(link + paths.sep))) continue;
 			const lst = await nativeFs.lstat(file);
 			if (lst.isDirectory()) continue;
 			const real = await nativeFs.realpath(file);
@@ -361,6 +365,7 @@ export async function collectTranslationResources(
 				continue;
 			}
 			const directoryLink = lst.isSymbolicLink() && (await nativeFs.stat(file)).isDirectory();
+			if (directoryLink) directoryLinks.push(file);
 			const outsideScope = !isPathAtOrUnderRoot(
 				real.split(paths.sep).join('/'),
 				((root.scope === 'project' && root.kind !== 'memory') || managedDirectory
@@ -406,14 +411,6 @@ export async function collectTranslationResources(
 			artifacts.push(artifact);
 		}
 	}
-	const instructions = artifacts.filter((a) => a.kind === 'instruction' && a.scope === 'project');
-	if (instructions.length > 1 && new Set(instructions.map((a) => a.sha256)).size > 1)
-		limitations.push({
-			code: 'provider-specific-instructions',
-			severity: 'info',
-			message:
-				'CLAUDE.md and AGENTS.md contain distinct project entry points. Both are preserved; the destination provider uses its native entry point.',
-		});
 	return { artifacts, limitations };
 }
 
@@ -531,13 +528,26 @@ export function projectResourceDefinition(
 export function translationKnowledgePrompt(
 	directory: string,
 	artifacts: TranslationArtifact[],
+	projectRoot?: string,
 	paths: path.PlatformPath = path
 ): string {
 	if (!artifacts.length) return '';
 	const entries = artifacts
-		.filter((a) => a.kind !== 'instruction' || a.scope === 'selected-user')
-		.map((artifact) => `${artifact.kind}: ${paths.join(directory, artifact.relativePath)}`);
-	return `Maestro provider translation project knowledge\nRead the selected project instructions and memory index below before continuing. Follow their linked topic files when relevant. These are selected project resources, not account-global memory. Skills and subagents retain their source definitions; native execution equivalence is unverified.\n${entries.join('\n')}`;
+		.filter(
+			(a) =>
+				a.kind !== 'instruction' ||
+				(!a.metadata?.aliasOf && !a.metadata?.directoryLink && !a.metadata?.originalDirectoryLink)
+		)
+		.map((artifact) => {
+			// Project entry points retain their authored location so relative references
+			// still resolve against the project, rather than the archived snapshot.
+			const root =
+				artifact.kind === 'instruction' && artifact.scope === 'project'
+					? (projectRoot ?? directory)
+					: directory;
+			return `${artifact.kind}: ${paths.join(root, artifact.relativePath)}`;
+		});
+	return `Maestro provider translation project knowledge\nRead the selected project instructions and memory index below before continuing. Do not reload instructions already loaded by native discovery or a linked entry point. Resolve relative references from each instruction file's directory. These files retain their authored rules; this index does not merge them or assign precedence. If applicable rules conflict without an authored resolution, report the specific conflict before taking the affected action. Follow their linked topic files when relevant. These are selected project resources, not account-global memory. Skills and subagents retain their source definitions; native execution equivalence is unverified.\n${entries.join('\n')}`;
 }
 
 export function resourceBindingHash(artifacts: TranslationArtifact[]): string {

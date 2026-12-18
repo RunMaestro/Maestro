@@ -414,6 +414,13 @@ export interface CueRunManagerDeps {
 	 * spliced out of the queue and tracked by the escalation gate instead of stranding.
 	 */
 	parkQueuedGuardHit?: (hit: CueRuntimeGuardHit) => void;
+	/**
+	 * Fired when `drainQueue` holds a queued entry on a timed `cost_cap` or
+	 * `rate_limit` guard, and when a heartbeat tick is skipped on `rate_limit`.
+	 * The engine looks for a timed waiver that lifts the guard and drains the
+	 * queues again when it finds one. Non-blocking.
+	 */
+	onQueuedGuardHold?: (hit: CueRuntimeGuardHit) => void;
 }
 
 export interface CueRunManager {
@@ -640,6 +647,25 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			: 'prompt';
 	}
 
+	/**
+	 * Whether a refused event is a scheduled heartbeat tick stopped by a guard
+	 * that reopens by itself (the hourly window slides, the breaker cools down).
+	 * The next tick replaces it, so there is nothing for a person to approve:
+	 * one parked approval per tick per subscription is what buried the Safety
+	 * tab in issue #2381. A manual run is a person asking and keeps the approval
+	 * path, and so does the daily cap, which only its owner can raise.
+	 */
+	function isSkippableHeartbeatTick(
+		event: CueEvent,
+		guardKind: CueRuntimeGuardHit['guardKind']
+	): boolean {
+		return (
+			event.type === 'time.heartbeat' &&
+			event.payload?.manual !== true &&
+			(guardKind === 'rate_limit' || guardKind === 'circuit_breaker')
+		);
+	}
+
 	function laneCounter(lane: RunLane): Map<string, number> {
 		return lane === 'command' ? activeCommandRunCount : activeRunCount;
 	}
@@ -851,7 +877,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		subscriptionName: string,
 		event: CueEvent,
 		settings?: CueSettings,
-		dispatchPolicy?: CueDispatchPolicyContext
+		dispatchPolicy?: CueDispatchPolicyContext,
+		action?: CueSubscription['action'],
+		command?: CueCommand,
+		pipelineName?: string
 	): {
 		guardKind: 'circuit_breaker' | 'cost_cap' | 'rate_limit';
 		reason: string;
@@ -891,16 +920,24 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			}
 		}
 
-		const budgetLimits = getEffectiveDailyBudgetLimits(settings);
-		if (budgetLimits && approvedGuard !== 'cost_cap') {
+		// A shell command spawns no model and records no usage, so the rolling 24h
+		// USD/token cap cannot apply to it. `mode: cli` stays gated: it can hand
+		// work to an agent.
+		const spendsNoBudget = action === 'command' && command?.mode === 'shell';
+		const policySessionId = dispatchPolicy?.sourceSessionId ?? sessionId;
+		const rateSubKey = subscriptionGuardKey(policySessionId, subscriptionName);
+		const budgetLimits = spendsNoBudget ? undefined : getEffectiveDailyBudgetLimits(settings);
+		if (
+			budgetLimits &&
+			approvedGuard !== 'cost_cap' &&
+			!guards.isGuardLifted('cost_cap', rateSubKey, pipelineName)
+		) {
 			const budgetDecision = guards.checkDailyBudget(budgetLimits);
 			if (!budgetDecision.allowed) {
 				return denyGuard('cost_cap', budgetDecision, 'Daily Cue budget cap reached');
 			}
 		}
 
-		const policySessionId = dispatchPolicy?.sourceSessionId ?? sessionId;
-		const rateSubKey = subscriptionGuardKey(policySessionId, subscriptionName);
 		const liveSub = deps.getSubscription?.(policySessionId, subscriptionName);
 		const policySettings =
 			policySessionId === sessionId ? settings : deps.getSessionSettings(policySessionId);
@@ -914,7 +951,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					asPositiveFinite(dispatchPolicy?.maxRunsPerHour) ??
 					asPositiveFinite(deps.getBoundaryPresetConfig?.().max_runs_per_hour) ??
 					DEFAULT_MAX_RUNS_PER_HOUR);
-		if (approvedGuard !== 'rate_limit') {
+		if (
+			approvedGuard !== 'rate_limit' &&
+			!guards.isGuardLifted('rate_limit', rateSubKey, pipelineName)
+		) {
 			const rateDecision = guards.checkRateLimit(rateSubKey, maxRunsPerHour);
 			if (!rateDecision.allowed) {
 				return denyGuard(
@@ -1100,7 +1140,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				entry.subscriptionName,
 				entry.event,
 				settings,
-				entry.dispatchPolicy
+				entry.dispatchPolicy,
+				entry.action,
+				entry.command,
+				entry.pipelineName
 			);
 			if (guardHit) {
 				if (
@@ -1110,6 +1153,13 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				) {
 					if (earliestRetryAfterMs === undefined || guardHit.retryAfterMs < earliestRetryAfterMs) {
 						earliestRetryAfterMs = guardHit.retryAfterMs;
+					}
+					// A waiver granted after this entry queued can lift the guard; let
+					// the engine look for one instead of holding until the window ends.
+					if (guardHit.guardKind === 'cost_cap' || guardHit.guardKind === 'rate_limit') {
+						deps.onQueuedGuardHold?.(
+							toGuardHit(sessionId, entry, guardHit.guardKind, guardHit.reason)
+						);
 					}
 					i++;
 					continue;
@@ -2179,7 +2229,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					subscriptionName,
 					event,
 					settings,
-					dispatchPolicy
+					dispatchPolicy,
+					action,
+					command,
+					pipelineName
 				);
 				if (guardHit) {
 					const hasTimedRetry =
@@ -2188,6 +2241,15 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						guardHit.retryAfterMs > 0;
 					if (exemptFromQueueCap === true && hasTimedRetry) {
 						deferredGuardRetryAfterMs = guardHit.retryAfterMs;
+					} else if (hasTimedRetry && isSkippableHeartbeatTick(event, guardHit.guardKind)) {
+						// Skipped, already logged by the guard check. A waiver granted for
+						// the rate cap still lifts it for the ticks that follow.
+						if (guardHit.guardKind === 'rate_limit') {
+							deps.onQueuedGuardHold?.(
+								toGuardHit(sessionId, dispatchEntry, guardHit.guardKind, guardHit.reason)
+							);
+						}
+						return false;
 					} else {
 						return reportGuardDenial(guardHit.guardKind, guardHit.reason);
 					}

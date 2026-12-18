@@ -3340,7 +3340,7 @@ The desktop app runs the same lift. Right-click the agent in the Left Bar and ch
 | A turn is running on the host         | `RETURN_BUSY`           |
 | The local agent could not be restored | `RETURN_RESTORE_FAILED` |
 
-When the host cannot be reached, `--offline` moves the agent back with only what this machine kept. Conversations started on the host stay there, and its copy is not removed: remove it on the host when it is back (`maestro-cli remove-agent <id>`).
+When the host cannot be reached, when it reports a turn running, or when it cannot hand its tabs over, `--offline` moves the agent back with only what this machine kept, and the error names it. A busy refusal names the tab and how long the host says its turn has run: a turn started days ago is often a stale report from a host that needs a restart. Conversations started on the host stay there, and its copy is not removed: remove it on the host when it is back (`maestro-cli remove-agent <id>`).
 
 `maestro-cli unlift --all` moves every agent that is on a host back, one at a time, and reports each one. An agent whose host does not answer stays on its host and is reported; the others still come back. With `--offline`, every agent comes back from this machine's copy without reaching any host.
 
@@ -3350,7 +3350,7 @@ maestro-cli unlift docs --offline --json
 maestro-cli unlift --all --json
 ```
 
-The desktop app runs the same steps: right-click a hosted agent and choose **Move Back from Host**, or run it from the command palette. It is offered for every agent on a host, whether hosted agents are on or off. When the host cannot be reached, it offers to move the agent back offline.
+The desktop app runs the same steps: right-click a hosted agent and choose **Move Back from Host**, or run it from the command palette. It is offered for every agent on a host, whether hosted agents are on or off. When the host cannot be reached, when it reports a turn running, or when it cannot hand its tabs over, it offers to move the agent back offline.
 
 ### One Host Per Data Directory
 

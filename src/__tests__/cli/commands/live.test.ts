@@ -406,6 +406,7 @@ describe('live command', () => {
 			slug: 'slug',
 			blocker: null,
 			lastPublish: { ok: true, origin: 'https://abc.trycloudflare.com', at: 1, error: null },
+			addressPending: false,
 		};
 
 		it('reads the stable link with no action', async () => {
@@ -432,6 +433,23 @@ describe('live command', () => {
 			expect(printed()).toContain('https://runmaestro.ai/r/slug#tok');
 			expect(printed()).toContain('forwards to: https://abc.trycloudflare.com');
 			expect(printed()).toMatch(/like a password/);
+		});
+
+		it('says the new address is still starting', async () => {
+			mockDesktop([
+				{
+					success: true,
+					stableLink: {
+						...SUMMARY,
+						addressPending: true,
+						lastPublish: { ok: true, origin: null, at: 1, error: null },
+					},
+					status: ON,
+				},
+			]);
+			await liveStableLink(undefined, {});
+			expect(printed()).toMatch(/few minutes to make the new address work/);
+			expect(printed()).not.toContain('forwards to');
 		});
 
 		it('refuses an unknown action before connecting', async () => {

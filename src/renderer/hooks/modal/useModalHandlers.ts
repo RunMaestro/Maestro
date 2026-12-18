@@ -21,6 +21,7 @@ import {
 	useSessionStore,
 	selectActiveSession,
 	selectSessionById,
+	updateAiTab,
 	updateSessionWith,
 } from '../../stores/sessionStore';
 import { useTabStore } from '../../stores/tabStore';
@@ -133,14 +134,10 @@ function mutateLightboxImages(transform: (images: string[]) => string[]): void {
 	} else {
 		const { sessions, activeSessionId } = useSessionStore.getState();
 		const session = sessions.find((s) => s.id === activeSessionId);
-		if (session) {
-			updateSessionWith(session.id, (s) => ({
-				...s,
-				aiTabs: s.aiTabs.map((tab) =>
-					tab.id === s.activeTabId
-						? { ...tab, stagedImages: transform(tab.stagedImages || []) }
-						: tab
-				),
+		if (session?.activeTabId) {
+			updateAiTab(session.id, session.activeTabId, (tab) => ({
+				...tab,
+				stagedImages: transform(tab.stagedImages || []),
 			}));
 		}
 	}

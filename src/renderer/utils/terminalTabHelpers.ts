@@ -471,7 +471,13 @@ export function restartTerminalTab(session: Session, tabId: string): Session {
 	return patchTerminalTab(
 		session,
 		tabId,
-		{ pid: 0, ptyInitialized: false, state: 'idle', exitCode: undefined },
+		{
+			pid: 0,
+			ptyInitialized: false,
+			state: 'idle',
+			exitCode: undefined,
+			keepOpenOnExit: undefined,
+		},
 		{
 			requireMatch: true,
 			sessionPatch: { activeTerminalTabId: tabId, activeFileTabId: null, activeBrowserTabId: null },

@@ -1,13 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, waitFor, cleanup } from '@testing-library/react';
+import { act, render, waitFor, cleanup } from '@testing-library/react';
 import { forwardRef, useEffect, useImperativeHandle } from 'react';
 import type { PaneRect, TerminalTab } from '../../../renderer/types';
 import { THEMES } from '../../../renderer/constants/themes';
 import { createMockSession } from '../../helpers/mockSession';
 
-const { spawnPtyMock, xtermMountMock } = vi.hoisted(() => ({
+const { spawnPtyMock, xtermMountMock, writeTerminal, notifyToast } = vi.hoisted(() => ({
 	spawnPtyMock: vi.fn(async () => {}),
 	xtermMountMock: vi.fn(),
+	writeTerminal: vi.fn(),
+	notifyToast: vi.fn(),
+}));
+
+vi.mock('../../../renderer/stores/notificationStore', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/stores/notificationStore')>()),
+	notifyToast,
 }));
 
 vi.mock('../../../renderer/services/terminalSpawn', () => ({
@@ -20,7 +27,7 @@ vi.mock('../../../renderer/components/XTerminal', () => ({
 		ref
 	) {
 		useImperativeHandle(ref, () => ({
-			write: vi.fn(),
+			write: writeTerminal,
 			clear: vi.fn(),
 			focus: vi.fn(),
 			refresh: vi.fn(),
@@ -191,6 +198,36 @@ describe('TerminalView desktop AI-mode XTerminal & PTY deferral', () => {
 				expect.objectContaining({ tab: expect.objectContaining({ id: 'tab-1' }) })
 			);
 		});
+	});
+
+	it('keeps a completed one-shot terminal readable without reporting a startup failure', () => {
+		vi.useFakeTimers();
+		try {
+			const tab = makeTab({ keepOpenOnExit: true, ptyInitialized: true, createdAt: Date.now() });
+			const props = {
+				theme,
+				fontFamily: 'monospace',
+				isVisible: true,
+				onTabStateChange: vi.fn(),
+				onTabPidChange: vi.fn(),
+			};
+			const view = (value: TerminalTab) => (
+				<LayerStackProvider>
+					<TerminalView {...props} session={makeSlice([value])} />
+				</LayerStackProvider>
+			);
+			const { rerender } = render(view(tab));
+
+			rerender(view({ ...tab, state: 'exited', exitCode: 0 }));
+			act(() => vi.advanceTimersByTime(250));
+
+			expect(writeTerminal).toHaveBeenCalledWith(
+				expect.stringContaining('process exited (code 0)')
+			);
+			expect(notifyToast).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('keeps XTerminal mounted when hidden if ptyInitialized is already true', async () => {

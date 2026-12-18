@@ -41,20 +41,25 @@ const { setTabThinkingMode, selectTabProvider } = vi.hoisted(() => ({
 vi.mock('../../../../renderer/services/providerTranslation', () => ({
 	requestProviderTranslation: vi.fn(),
 }));
-vi.mock('../../../../renderer/stores/sessionStore', () => ({
-	useSessionStore: Object.assign(vi.fn(), {
-		getState: vi.fn(() => storeState),
-		setState: (next: Partial<typeof storeState>) => Object.assign(storeState, next),
-	}),
-	selectSessionById: vi.fn((id: string) => mockSelectSessionByIdImpl(id)),
-	updateSessionWith: (sessionId: string, updater: (session: Session) => Session) => {
-		const mapUpdater = (prev: Session[]) => prev.map((s) => (s.id === sessionId ? updater(s) : s));
-		activeSetSessions?.(mapUpdater);
-		if (activeSessionsRef) {
-			activeSessionsRef.current = mapUpdater(activeSessionsRef.current);
-		}
-	},
-}));
+vi.mock('../../../../renderer/stores/sessionStore', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../../renderer/stores/sessionStore')>();
+	return {
+		useSessionStore: Object.assign(vi.fn(), {
+			getState: vi.fn(() => storeState),
+			setState: (next: Partial<typeof storeState>) => Object.assign(storeState, next),
+		}),
+		selectSessionById: vi.fn((id: string) => mockSelectSessionByIdImpl(id)),
+		mapSessionTab: actual.mapSessionTab,
+		updateSessionWith: (sessionId: string, updater: (session: Session) => Session) => {
+			const mapUpdater = (prev: Session[]) =>
+				prev.map((s) => (s.id === sessionId ? updater(s) : s));
+			activeSetSessions?.(mapUpdater);
+			if (activeSessionsRef) {
+				activeSessionsRef.current = mapUpdater(activeSessionsRef.current);
+			}
+		},
+	};
+});
 vi.mock('../../../../renderer/stores/tabStore', () => ({
 	useTabStore: {
 		getState: vi.fn(() => ({ setTabSettings: selectTabProvider })),

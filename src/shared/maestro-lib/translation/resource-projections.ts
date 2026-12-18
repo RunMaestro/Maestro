@@ -120,6 +120,13 @@ export async function planResourceProjections(
 	const limitations: TranslationLimitation[] = [];
 	const omitted = new Set<string>();
 	const grok = destination.provider === 'grok';
+	const instructions = resources.filter((a) => a.kind === 'instruction' && a.scope === 'project');
+	if (new Set(instructions.map((a) => a.sha256)).size > 1)
+		limitations.push({
+			code: 'instruction-semantics-unverified',
+			severity: 'warning',
+			message: `Distinct project instructions are retained at their authored paths: ${instructions.map((a) => paths.join(destination.projectRoot, a.relativePath)).join(', ')}. The destination receives these paths through the launch knowledge binding. Translation reconciles bytes, not natural-language rules: it cannot prove compatibility, interpret conditional references or resolve contradictory instructions. Review the applicable rules before accepting this limitation. No instruction body is merged and no precedence is assigned.`,
+		});
 	/**
 	 * A destination inside a folder the user linked in from outside the project is not written:
 	 * the projection is skipped with an advisory note, and the migration goes on. Any other
@@ -166,26 +173,16 @@ export async function planResourceProjections(
 		let bytes = Buffer.from(artifact.bytesBase64, 'base64');
 		let format: ResourceProjection['format'] = 'binary';
 		let symlinkTarget: string | undefined;
-		if (artifact.kind === 'instruction' && artifact.scope === 'project' && grok) {
-			// Grok always reads CLAUDE.md and AGENTS.md (pinned compat.rs
-			// INSTRUCTION_FILENAMES), so the instruction keeps its own name and no
-			// alias is made; an equal file already there is left untouched.
+		if (
+			artifact.kind === 'instruction' &&
+			artifact.scope === 'project' &&
+			(grok || instructions.length > 1)
+		) {
+			// Authored entry points are separate resources. Never collapse two
+			// bodies onto one native filename; the launch binding names both.
 			file = paths.join(destination.projectRoot, artifact.relativePath);
 			format = 'markdown';
 		} else if (artifact.kind === 'instruction' && artifact.scope === 'project') {
-			const nativeName = destination.provider === 'codex' ? 'AGENTS.md' : 'CLAUDE.md';
-			// Repositories can author a separate entry point for each provider. Only alias a
-			// foreign entry point when the selected resources have no native one of their own.
-			if (
-				artifact.relativePath !== nativeName &&
-				resources.some(
-					(resource) =>
-						resource.kind === 'instruction' &&
-						resource.scope === 'project' &&
-						resource.relativePath === nativeName
-				)
-			)
-				continue;
 			file = paths.join(
 				destination.projectRoot,
 				destination.provider === 'codex' ? 'AGENTS.md' : 'CLAUDE.md'

@@ -370,6 +370,14 @@ export async function applyTranslation(
 					destination: plan.destination,
 					scope: plan.scope,
 					binding: resourceBindingHash(journal.resources),
+					// A reused import is verified against a freshly rendered index, so a
+					// changed index template must start a new import, never reuse the old one.
+					index: translationKnowledgePrompt(
+						'',
+						journal.resources,
+						plan.destination.projectRoot,
+						paths
+					),
 					resources: journal.resources.map((resource) => ({
 						path: resource.relativePath,
 						kind: resource.kind,
@@ -415,7 +423,12 @@ export async function applyTranslation(
 					);
 				}
 				const indexPath = paths.join(directory, 'knowledge-index.md');
-				const index = translationKnowledgePrompt(directory, journal.resources, paths);
+				const index = translationKnowledgePrompt(
+					directory,
+					journal.resources,
+					plan.destination.projectRoot,
+					paths
+				);
 				await stageResourceWrite(
 					archive,
 					journal,
@@ -571,7 +584,12 @@ export async function verifyTranslationWrites(
 		await assertTranslationTarget(index, directory, nativeFs);
 		if (
 			(await nativeFs.readFile(index)).toString('utf8') !==
-			translationKnowledgePrompt(directory, journal.resources, paths)
+			translationKnowledgePrompt(
+				directory,
+				journal.resources,
+				journal.plan.destination.projectRoot,
+				paths
+			)
 		)
 			throw new Error('Previously imported knowledge index changed since preflight');
 	}

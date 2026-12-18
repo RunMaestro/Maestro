@@ -165,7 +165,7 @@ export class NativeTranslationService {
 		const detected = await this.deps.getProvider(provider);
 		const providerConfig = this.deps.providerConfig(provider);
 		const overrides = providerOverridesFor(
-			{ ...session, aiTabs: undefined, toolType: session.toolType as ToolType },
+			{ ...session, toolType: session.toolType as ToolType },
 			provider
 		);
 		const env = buildAgentEnvironment({
@@ -711,10 +711,7 @@ export class NativeTranslationService {
 					'Rollback retains staged Codex threads and provider-owned indexes for inspection; deleting a rollout alone cannot undo the native thread metadata.',
 			});
 		const destinationConfig = this.deps.providerConfig(destination.provider);
-		const destinationOverrides = providerOverridesFor(
-			{ ...session, aiTabs: undefined },
-			destination.provider
-		);
+		const destinationOverrides = providerOverridesFor(session, destination.provider);
 		const capacity =
 			getContextWindowValue(undefined, {}, destinationOverrides.customContextWindow) ||
 			getModelContextWindowOverride(destinationOverrides.customModel ?? destinationConfig.model) ||
@@ -834,7 +831,7 @@ export class NativeTranslationService {
 		tabId: string
 	): string | undefined {
 		const tab = translationSessionTabs(session).find((t) => t.id === tabId);
-		const overrides = providerOverridesFor({ ...session, aiTabs: undefined }, provider);
+		const overrides = providerOverridesFor(session, provider);
 		return [
 			tab?.providerSessions?.[provider]?.customModel,
 			overrides.customModel,
@@ -1060,6 +1057,11 @@ export class NativeTranslationService {
 							| undefined) ?? {}),
 					};
 					if (operation.plan.destination.provider === 'grok') delete inheritedEnv.GROK_AUTH;
+					// An all-tabs commit restored the env vars the agent last ran the
+					// destination with. A knowledge binding among them is from an earlier move.
+					const restoredEnv: Record<string, string> = { ...result.customEnvVars };
+					delete restoredEnv[TRANSLATION_KNOWLEDGE_ENV_VAR];
+					delete restoredEnv[TRANSLATION_KNOWLEDGE_REMOTE_ENV_VAR];
 					return {
 						...result,
 						// A captured turn can target a provider that is still parked.
@@ -1090,6 +1092,7 @@ export class NativeTranslationService {
 								? session.customEnvVars
 								: {
 										...inheritedEnv,
+										...restoredEnv,
 										[envKey]: operation.plan.destination.accountRoot,
 									}),
 							...(operation.plan.tabId !== undefined &&

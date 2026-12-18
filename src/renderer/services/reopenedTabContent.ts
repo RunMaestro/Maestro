@@ -27,6 +27,7 @@ import { readFilePreviewContent } from '../hooks/tabs/internal/filePreviewTabHel
 import { collectLeafTabRefs, resolveActiveTabRef } from '../utils/panelLayout';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
+import { hostedTargetOf } from './hostedTurns';
 import {
 	loadResumableSession,
 	matchesNativeSessionBinding,
@@ -49,6 +50,11 @@ const keyOf = (sessionId: string, ref: UnifiedTabRef): string =>
 /** True when this tab is a reopened pointer still waiting for its content. */
 export function needsReopenedTabContent(session: Session, ref: UnifiedTabRef): boolean {
 	if (ref.type === 'ai') {
+		// A hosted agent's conversations live on its host, and the host's transcript fills its tabs
+		// (`hostedAgentSync`). An empty tab there is a host read not done yet (or failed), never a
+		// reopened pointer: a local resume finds nothing and would write a false "no longer has this
+		// conversation" note into the tab.
+		if (hostedTargetOf(session)) return false;
 		const tab = session.aiTabs?.find((item) => item.id === ref.id);
 		return !!tab && (tab.logs?.length ?? 0) === 0 && !!tab.agentSessionId;
 	}

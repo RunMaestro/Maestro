@@ -4,6 +4,7 @@ export {
 	JSONL_TRANSCRIPT_SUFFIX,
 	readFirstJsonlLine,
 	readTranscriptText,
+	splitFileLines,
 	supportsZstdTranscripts,
 	transcriptFileStem,
 	uniqueTranscriptFiles,

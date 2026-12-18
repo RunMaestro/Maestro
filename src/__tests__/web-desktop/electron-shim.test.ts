@@ -965,6 +965,7 @@ describe('web-desktop electron-shim bridge reconnect', () => {
 			ipcRenderer.invoke('stats:record-shortcut-usage', 'newTab'),
 			ipcRenderer.invoke('tabNaming:generateTabName', { userMessage: 'hi' }),
 			ipcRenderer.invoke('settings:set', 'totalActiveTimeMs', 1234),
+			ipcRenderer.invoke('settings:addTotalActiveTimeMs', 1234),
 		].map((call) => call.catch((error: unknown) => error));
 		await Promise.resolve();
 		const next = reconnect(socket);

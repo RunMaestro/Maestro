@@ -5,6 +5,7 @@ import { OFF_TOKEN_PROXY_FIELDS } from '../../local-models/token-proxy';
 import type { ToolType } from '../../types';
 import { resolveTabProvider, type ProviderSwitchTab } from '../agents/providerSwap';
 import type { NativeSessionBinding } from '../agents/providerSwap';
+import { swapProviderOverrides, type ProviderOverridesHolder } from '../agents/providerOverrides';
 import type {
 	ProviderMigrationState,
 	TranslationTabMapping,
@@ -421,22 +422,16 @@ export function commitTranslationSession<T extends TranslatableSession>(
 				providerSessions: tab.providerSessions,
 				pendingTranslation: tab.pendingTranslation,
 			})),
-		...(tabId === undefined && {
-			...providerRouteReset(destination),
-			customPath: undefined,
-			customArgs: undefined,
-			customEnvVars: undefined,
-			customEnvVarsDisabled: undefined,
-			customModel: undefined,
-			customEffort: undefined,
-			customContextWindow: undefined,
-			contextWindowSource: undefined,
-			enableMaestroP: undefined,
-			maestroPPath: undefined,
-			maestroPMode: undefined,
-			codexTransport: undefined,
-			harnessControlMode: undefined,
-		}),
+		// Park the source provider's overrides and restore the ones the agent last
+		// ran the destination with, exactly as a plain switch does. A one-tab
+		// migration leaves the agent's own provider fields alone, and a replay of a
+		// commit that already landed keeps the live fields: they are the destination's.
+		...(tabId === undefined &&
+			session.toolType !== destination && {
+				...providerRouteReset(destination),
+				...swapProviderOverrides(session as ProviderOverridesHolder, destination),
+				codexTransport: undefined,
+			}),
 	};
 }
 

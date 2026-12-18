@@ -54,6 +54,7 @@ import {
 	CUE_TIMEOUT_MINUTES_BOUNDS,
 	CUE_TIER3_MIN_REASON_LENGTH,
 	DEFAULT_CUE_BOUNDARY_PRESET,
+	cueDailyCapRaisesPreset,
 	formatCueConfirmPhrase,
 	getCueBoundaryPresetConfig,
 	getCuePolicyRule,
@@ -153,6 +154,8 @@ export interface CueActionEvaluationRequest {
 	safeFix?: CuePolicySafeFix;
 	/** When true and a matching `'once'` waiver authorizes this action, atomically consume it (`remainingUses: 1 -> 0`). */
 	consumeOnceWaiver?: boolean;
+	/** Match only waivers that expire and are not `'once'` (a lookup that backs a timed lift and must not spend a waiver). */
+	timedWaiversOnly?: boolean;
 	runId?: string;
 }
 
@@ -1604,6 +1607,9 @@ export class CuePolicyService {
 			affectedSubscriptions: allSubNames,
 		});
 		const maxConcurrent = settingsNum('max_concurrent');
+		// Null on presets that ship no daily cap: then any configured cap tightens.
+		const presetTokenCap = presetConfig.max_tokens_per_day;
+		const presetUsdCap = presetConfig.max_cost_usd_per_day;
 
 		const settingsBoundedNumericRules: BoundedNumericRuleSpec[] = [
 			settingsRule('max_concurrent', {
@@ -1704,13 +1710,6 @@ export class CuePolicyService {
 						safeFix: settingsSafeFix('max_chain_depth', presetConfig.max_chain_depth),
 						remediationSummary: `Lower settings.max_chain_depth to ${presetConfig.max_chain_depth} or grant a Tier 1 waiver.`,
 					},
-					{
-						when: (v) => v > 4,
-						severity: 'warn',
-						message: (v) => `settings.max_chain_depth (${v}) exceeds soft recommendation (4).`,
-						limitValue: 4,
-						remediationSummary: 'Keep max_chain_depth <= 4 for low amplification risk.',
-					},
 				],
 			}),
 			settingsRule('max_chain_runs', {
@@ -1771,18 +1770,21 @@ export class CuePolicyService {
 			settingsRule('max_tokens_per_day', {
 				policyId: 'cue.risk.cost-or-rate-cap-bypass',
 				blastRadiusExtra: (v) => ({ estimatedMaxDailyTokens: v }),
-				softBranches: [
-					{
-						when: (v) => v > presetConfig.max_tokens_per_day,
-						severity: 'escalate',
-						message: (v) =>
-							`settings.max_tokens_per_day (${v}) exceeds ${presetState.preset} preset cap (${presetConfig.max_tokens_per_day}).`,
-						limitValue: presetConfig.max_tokens_per_day,
-						safeFix: settingsSafeFix('max_tokens_per_day', presetConfig.max_tokens_per_day),
-						blastRadiusSummary: (v) => `Raises rolling 24h token cap to ${v}.`,
-						remediationSummary: `Keep max_tokens_per_day <= ${presetConfig.max_tokens_per_day} or grant a Tier 2 waiver.`,
-					},
-				],
+				softBranches:
+					presetTokenCap === null
+						? []
+						: [
+								{
+									when: (v) => cueDailyCapRaisesPreset(v, presetTokenCap),
+									severity: 'escalate',
+									message: (v) =>
+										`settings.max_tokens_per_day (${v}) exceeds ${presetState.preset} preset cap (${presetTokenCap}).`,
+									limitValue: presetTokenCap,
+									safeFix: settingsSafeFix('max_tokens_per_day', presetTokenCap),
+									blastRadiusSummary: (v) => `Raises rolling 24h token cap to ${v}.`,
+									remediationSummary: `Keep max_tokens_per_day <= ${presetTokenCap} or grant a Tier 2 waiver.`,
+								},
+							],
 			}),
 			settingsRule('circuit_breaker_failures', {
 				policyId: 'cue.risk.cost-or-rate-cap-bypass',
@@ -1812,16 +1814,13 @@ export class CuePolicyService {
 		const rateOrBudgetRaised =
 			(typeof settings.max_runs_per_hour === 'number' &&
 				settings.max_runs_per_hour > presetConfig.max_runs_per_hour) ||
-			settings.max_cost_usd_per_day === null ||
-			(typeof settings.max_cost_usd_per_day === 'number' &&
-				settings.max_cost_usd_per_day > presetConfig.max_cost_usd_per_day) ||
+			cueDailyCapRaisesPreset(settings.max_cost_usd_per_day, presetUsdCap) ||
 			(typeof settings.max_tokens_per_day === 'number' &&
-				settings.max_tokens_per_day > presetConfig.max_tokens_per_day);
+				cueDailyCapRaisesPreset(settings.max_tokens_per_day, presetTokenCap));
 
 		if (
-			settings.max_cost_usd_per_day === null ||
-			(typeof settings.max_cost_usd_per_day === 'number' &&
-				settings.max_cost_usd_per_day > presetConfig.max_cost_usd_per_day)
+			presetUsdCap !== null &&
+			cueDailyCapRaisesPreset(settings.max_cost_usd_per_day, presetUsdCap)
 		) {
 			await evaluateCandidate({
 				policyId: 'cue.risk.cost-or-rate-cap-bypass',
@@ -1829,13 +1828,13 @@ export class CuePolicyService {
 				message:
 					settings.max_cost_usd_per_day === null
 						? 'settings.max_cost_usd_per_day is null (unlimited daily USD spend).'
-						: `settings.max_cost_usd_per_day ($${settings.max_cost_usd_per_day}) exceeds ${presetState.preset} preset cap ($${presetConfig.max_cost_usd_per_day}).`,
+						: `settings.max_cost_usd_per_day ($${settings.max_cost_usd_per_day}) exceeds ${presetState.preset} preset cap ($${presetUsdCap}).`,
 				currentValue: settings.max_cost_usd_per_day,
-				limitValue: presetConfig.max_cost_usd_per_day,
+				limitValue: presetUsdCap,
 				line: lineIndex.settingsLines.get('max_cost_usd_per_day'),
 				safeFix: {
-					label: `Set max_cost_usd_per_day to $${presetConfig.max_cost_usd_per_day}`,
-					patch: { settings: { max_cost_usd_per_day: presetConfig.max_cost_usd_per_day } },
+					label: `Set max_cost_usd_per_day to $${presetUsdCap}`,
+					patch: { settings: { max_cost_usd_per_day: presetUsdCap } },
 				},
 				blastRadius: {
 					summary:
@@ -1848,7 +1847,7 @@ export class CuePolicyService {
 						? { estimatedMaxDailyUsd: settings.max_cost_usd_per_day }
 						: {}),
 				},
-				remediationSummary: `Keep max_cost_usd_per_day <= $${presetConfig.max_cost_usd_per_day} or grant a Tier 2 waiver.`,
+				remediationSummary: `Keep max_cost_usd_per_day <= $${presetUsdCap} or grant a Tier 2 waiver.`,
 			});
 		}
 
@@ -2158,19 +2157,7 @@ export class CuePolicyService {
 							safeFix: { label: 'Set interval_minutes to 1', patch: { interval_minutes: 1 } },
 							blastRadiusSummary: (v) =>
 								`High-frequency heartbeat (${v}m) can generate rapid recurring runs.`,
-							remediationSummary:
-								'Use integer interval_minutes >= 1 (recommended >= 5) or grant a Tier 1 waiver.',
-						},
-						{
-							when: (v) => v < 5,
-							severity: 'warn',
-							message: (v) =>
-								`Subscription "${subName}" interval_minutes (${v}m) is below the 5m recommendation.`,
-							limitValue: 5,
-							safeFix: { label: 'Set interval_minutes to 5', patch: { interval_minutes: 5 } },
-							blastRadiusSummary: (v) => `Fires ${Math.round(60 / v)} times per hour.`,
-							remediationSummary:
-								'Consider interval_minutes >= 5 or waive cue.guard.heartbeat-interval.',
+							remediationSummary: 'Use integer interval_minutes >= 1 or grant a Tier 1 waiver.',
 						},
 					],
 				});
@@ -2219,10 +2206,12 @@ export class CuePolicyService {
 				],
 				['webhook_body_max_chars', sub.webhook_body_max_chars, 'webhook_body_max_chars'],
 				['cli_send_timeout_ms', sub.cli_send_timeout_ms, 'cli_send_timeout_ms'],
+				// Same precedence as the file watcher, so the value checked is the
+				// value that runs.
 				[
 					'file_debounce_ms',
-					sub.file_debounce_ms ?? sub.debounce_ms,
-					sub.file_debounce_ms !== undefined ? 'file_debounce_ms' : 'debounce_ms',
+					sub.debounce_ms ?? sub.file_debounce_ms,
+					sub.debounce_ms !== undefined ? 'debounce_ms' : 'file_debounce_ms',
 				],
 				['fan_in_timeout_minutes', sub.fan_in_timeout_minutes, 'fan_in_timeout_minutes'],
 			];
@@ -2240,17 +2229,22 @@ export class CuePolicyService {
 						patch: { [yamlKey]: bounds.defaultValue },
 					}),
 					hardBlastRadiusSummary: (v) => `${yamlKey} set to ${v} ${bounds.unit}.`,
-					softBranches: [
-						{
-							when: (v) => v > bounds.defaultValue,
-							severity: 'warn',
-							message: (v) =>
-								`Subscription "${subName}" ${yamlKey} (${v}) exceeds default (${bounds.defaultValue}).`,
-							limitValue: bounds.defaultValue,
-							blastRadiusSummary: (v) => `${yamlKey} raised to ${v} ${bounds.unit}.`,
-							remediationSummary: `Use default ${yamlKey}=${bounds.defaultValue} or waive cue.guard.payload-and-debounce-limits.`,
-						},
-					],
+					// A longer debounce fires less often, so only its hard range is
+					// checked. Every other field here grows a run when it is raised.
+					softBranches:
+						field === 'file_debounce_ms'
+							? []
+							: [
+									{
+										when: (v) => v > bounds.defaultValue,
+										severity: 'warn',
+										message: (v) =>
+											`Subscription "${subName}" ${yamlKey} (${v}) exceeds default (${bounds.defaultValue}).`,
+										limitValue: bounds.defaultValue,
+										blastRadiusSummary: (v) => `${yamlKey} raised to ${v} ${bounds.unit}.`,
+										remediationSummary: `Use default ${yamlKey}=${bounds.defaultValue} or waive cue.guard.payload-and-debounce-limits.`,
+									},
+								],
 				});
 			}
 
@@ -2629,6 +2623,9 @@ export class CuePolicyService {
 				now: evaluatedAt,
 			});
 			for (const waiver of waivers) {
+				if (request.timedWaiversOnly && (waiver.scope === 'once' || waiver.expiresAt === null)) {
+					continue;
+				}
 				const check = checkWaiverAgainstContext(waiver, {
 					policyId: composed.policyId,
 					projectRoot: request.projectRoot,

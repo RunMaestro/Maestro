@@ -20,7 +20,13 @@ import type { MergeState } from '../../stores/operationStore';
 import type { MergeResult } from '../../types/contextMerge';
 import type { MergePlacement } from './useMergeSession';
 import type { TransferState } from '../../stores/operationStore';
-import { useSessionStore, selectActiveSession, selectSessionById } from '../../stores/sessionStore';
+import {
+	useSessionStore,
+	selectActiveSession,
+	selectSessionById,
+	mapSessionTab,
+	updateSessionWith,
+} from '../../stores/sessionStore';
 import { useTabStore } from '../../stores/tabStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useModalStore } from '../../stores/modalStore';
@@ -762,19 +768,17 @@ You are taking over this conversation. Based on the context above, provide a bri
 					};
 					// Settle only the transfer's tab: another tab mid-turn keeps the
 					// agent busy.
-					setSessions((prev) =>
-						prev.map((s) => {
-							if (s.id !== targetSessionId) return s;
-							return settleTabThinkingState(
-								{
-									...s,
-									aiTabs: s.aiTabs.map((tab) =>
-										tab.id === newTabId ? { ...tab, logs: [...tab.logs, errorLog] } : tab
-									),
-								},
-								newTabId
-							);
-						})
+					updateSessionWith(targetSessionId, (s) =>
+						settleTabThinkingState(
+							{
+								...s,
+								aiTabs: mapSessionTab(s.aiTabs, newTabId, (tab) => ({
+									...tab,
+									logs: [...tab.logs, errorLog],
+								})),
+							},
+							newTabId
+						)
 					);
 				}
 			})();

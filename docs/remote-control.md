@@ -473,6 +473,8 @@ The **Stable Link** gives this Maestro one remote address that survives restarts
 
 How it works: each time the quick tunnel connects, Maestro tells runmaestro.ai its new `*.trycloudflare.com` address. Your link, `https://runmaestro.ai/r/<id>#<token>`, opens a small page there that looks up the current address and forwards you to it. When Maestro is off, the page says so and waits for it to come back.
 
+Each time the tunnel starts, Cloudflare needs a few minutes (two to eight when we measured it) to make the new address work. Until then the LIVE panel says the link is starting and the page shows Maestro as offline. Leave the page open: it goes to Maestro when the address works, or shows **Open Maestro** in a normal browser tab.
+
 1. Turn on **LIVE**, **Persistent Web Link**, and **Remote Control**.
 2. In the LIVE panel, turn on **Stable Link**. The **Remote** QR code and the copy button now give the stable link.
 3. On the iPad or iPhone, scan the QR code (or open the link in Safari), then tap **Share** → **Add to Home Screen**. Add it from the runmaestro.ai page, not from the Maestro page it forwards to: the icon must point at the stable link.

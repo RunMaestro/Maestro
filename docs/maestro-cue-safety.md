@@ -41,13 +41,15 @@ A preset sets the limits Cue keeps to without asking. It applies to the whole co
 | Runs at once, all agents (`max_global_concurrent`)            | 3          | 6                  | 12         |
 | Chain depth (`max_chain_depth`)                               | 5          | 10                 | 12         |
 | Runs per chain (`max_chain_runs`)                             | 10         | 25                 | 60         |
-| Runs per hour, per subscription (`max_runs_per_hour`)         | 20         | 60                 | 180        |
-| Spend per day (`max_cost_usd_per_day`)                        | $10        | $25                | $100       |
-| Tokens per day (`max_tokens_per_day`)                         | 500,000    | 2,000,000          | 10,000,000 |
+| Runs per hour, per subscription (`max_runs_per_hour`)         | 20         | 120                | 300        |
+| Spend per day (`max_cost_usd_per_day`)                        | $10        | none               | none       |
+| Tokens per day (`max_tokens_per_day`)                         | 500,000    | none               | none       |
 | Failures in a row before a pause (`circuit_breaker_failures`) | 3          | 5                  | 10         |
 | Permission for external events                                | `readonly` | `standard`         | `standard` |
 | SusFactor with no verdict, desktop                            | `closed`   | `escalate`         | `open`     |
 | SusFactor with no verdict, headless server                    | `closed`   | `closed`           | `open`     |
+
+Only Strict sets a daily spend or token cap. The cost Cue counts is an estimate at API list prices, and a subscription plan (Claude Max, ChatGPT) does not bill that amount, so a default cap would stop your automation for money you never spent. If you pay per token, set `settings.max_cost_usd_per_day`. On Balanced and Power User, any value you set lowers the limit, so Cue does not ask you to approve it.
 
 **Custom** uses the limits of the highest preset you may use (Power User, unless an organization policy sets a lower maximum). Set each limit yourself in `cue.yaml`.
 
@@ -78,9 +80,9 @@ Each rule has a tier. The tier decides what Cue does when the rule applies.
 Some examples of each tier:
 
 - **Hard floors:** files that leave the project, secret redaction, webhook authentication, a `:` in a subscription name, `shell_arg_mode: posix-quoted` on Windows, and a value outside its allowed range (for example `settings.timeout_minutes` above 480).
-- **Guardrails:** heartbeat and poll intervals under 5 minutes, concurrency, queue size, chain depth, run timeout, and payload and debounce sizes.
+- **Guardrails:** heartbeat intervals under 1 minute, poll intervals under 5 minutes, concurrency, queue size, chain depth, run timeout, and payload and debounce sizes.
 - **Risks:** a shell command on an external trigger (`github.*`, `webhook.received`), `shell_arg_mode: raw-legacy`, a webhook listener on a non-loopback address, an outbound webhook to a private address, a bundle import with shell commands, more than 5 fan-out targets, higher run or spend caps, `max_notifications: 0`, an Auto Run document outside the project, and broad file-watcher changes.
-- **Critical:** `permission_mode: full` on an external trigger, destructive actions on an unattended trigger, raw environment passthrough, and turning off all rate and budget caps together.
+- **Critical:** `permission_mode: full` on an external trigger, and turning off all rate and budget caps together. The list also names two rules, `cue.critical.destructive-action` and `cue.critical.raw-env-passthrough`, that no check enforces yet: do not rely on them.
 
 To list every rule with its ID, tier, and allowed scopes, run `maestro-cli cue policy list` (add `--tier <0-3>` to filter).
 
@@ -106,21 +108,22 @@ These limits apply to each run. Where `cue.yaml` sets no value, the preset's val
 | Pause after those failures      | 15 minutes                       | `settings.circuit_breaker_cooldown_minutes` (1-1440)                     |
 | Runs per chain                  | Preset (25 per triggering event) | `settings.max_chain_runs`                                                |
 | Chain depth                     | Preset (10 hops)                 | `settings.max_chain_depth`                                               |
-| Runs per hour, per subscription | Preset (60)                      | `settings.max_runs_per_hour`, or `max_runs_per_hour` on one subscription |
+| Runs per hour, per subscription | Preset (120)                     | `settings.max_runs_per_hour`, or `max_runs_per_hour` on one subscription |
 | Runs at once, all agents        | Preset (6)                       | `settings.max_global_concurrent`                                         |
 | Runs at once, per agent         | 1                                | `settings.max_concurrent`                                                |
-| Spend per day (rolling 24 h)    | Preset ($25)                     | `settings.max_cost_usd_per_day`                                          |
-| Tokens per day (rolling 24 h)   | Preset (2,000,000)               | `settings.max_tokens_per_day`                                            |
+| Spend per day (rolling 24 h)    | Preset (none)                    | `settings.max_cost_usd_per_day`                                          |
+| Tokens per day (rolling 24 h)   | Preset (none)                    | `settings.max_tokens_per_day`                                            |
 
-The preset's token cap counts only runs whose provider reports no cost, since the spend cap already covers the rest. A `max_tokens_per_day` you set counts every token.
+On Strict, the preset's token cap counts only runs whose provider reports no cost, since the spend cap already covers the rest. A `max_tokens_per_day` you set counts every token.
 
 When more than one `cue.yaml` sets `max_global_concurrent`, `max_cost_usd_per_day`, or `max_tokens_per_day`, the lowest value applies to all of Cue.
 
 A run that hits one of these limits does not start. On the desktop it is **paused** and waits for you (see [Paused runs](#paused-runs)):
 
-- **Failures in a row.** The subscription pauses after the set number of failed or timed-out runs, for 15 minutes unless `settings.circuit_breaker_cooldown_minutes` sets another length. **Run Now** and `maestro-cli cue trigger` still run it, so you can test a fix. A successful run resets the count.
+- **Failures in a row.** The subscription pauses after the set number of failed or timed-out runs, for 15 minutes unless `settings.circuit_breaker_cooldown_minutes` sets another length. A heartbeat tick that falls in the pause is skipped and the next tick tries again; a run from any other trigger waits for your approval. **Run Now** and `maestro-cli cue trigger` still run it, so you can test a fix. A successful run resets the count.
 - **Runs per chain.** The banner offers **Allow +25 Runs** and **Stop Chain**.
-- **Runs per hour and daily spend.** The run waits for your approval.
+- **Runs per hour.** A heartbeat tick past the limit is skipped, with a line in the log and no approval request: the next tick runs when the hour has room. A run from any other trigger, and a manual run, waits for your approval.
+- **Daily spend.** The run waits for your approval.
 - **Chain depth.** A chain step past the limit does not run, and the log shows an error. It does not pause.
 
 A shell command on an external trigger (`github.*`, `webhook.received`, `plugin.event`), and any shell command with `shell_arg_mode: raw-legacy`, is checked again just before it runs, not only when you save. A `cue.yaml` edited outside Maestro therefore cannot skip the approval: without an override for `cue.risk.shell-untrusted-payload` the run fails before it starts, and the log names the rule. An override with the **Just Once** scope covers one run.

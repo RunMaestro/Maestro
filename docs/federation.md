@@ -354,7 +354,7 @@ Right-click a hosted agent and choose **Move Back from Host**, or run it from th
 - The host's copy is removed, so the agent has one owner again.
 - Automatic moves leave the agent an SSH agent from then on. **Move to Host** hosts it again.
 
-It refuses while a turn runs on the host or messages wait in its queue there. When the host cannot be reached, it offers to move the agent back with only this machine's copy; conversations started on the host then stay there, and its copy there is not removed. From the CLI: `maestro-cli unlift <agent>` (see [Move a Hosted Agent Back](./cli#move-a-hosted-agent-back)).
+It refuses while a turn runs on the host or messages wait in its queue there, and names the busy tab and how long its turn has run. When the host cannot be reached, when it reports a turn running (a host that needs a restart can keep reporting a turn that ended), or when it cannot hand its tabs over, it offers to move the agent back with only this machine's copy; conversations started on the host then stay there, and its copy there is not removed. From the CLI: `maestro-cli unlift <agent>` (see [Move a Hosted Agent Back](./cli#move-a-hosted-agent-back)).
 
 ## Durability
 

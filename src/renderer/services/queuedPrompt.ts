@@ -1008,7 +1008,23 @@ export async function sendQueuedItemNowSettled(
 			sendMirrorQueuedItemNow(hosted.address ?? hosted.peerId, hosted.agentId, itemId)
 		);
 	}
-	return sendQueuedItemNow(sessionId, itemId);
+	if (!getDispatchDeps()) return false;
+	let completion: Promise<unknown> | undefined;
+	const started = sendQueuedItemNow(sessionId, itemId, (id, queued) => {
+		completion = dispatchThroughStore(id, queued);
+		return completion;
+	});
+	if (!started) return false;
+	// A dispatch can return the item to the queue for translation review or a
+	// failed spawn. Acknowledging removal before it settles reported a send
+	// that never reached the provider.
+	try {
+		if ((await completion) === false) return false;
+	} catch {
+		return false;
+	}
+	const current = selectSessionById(sessionId)(useSessionStore.getState());
+	return !!current && !current.executionQueue?.some((queued) => queued.id === itemId);
 }
 
 /**

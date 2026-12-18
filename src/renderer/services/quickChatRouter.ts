@@ -51,6 +51,7 @@ import { reopenHostedClosedEntry } from './closedTabCommands';
 import { readMirrorClosedTabs } from './peerMirror';
 import { isAiTabHidden } from '../utils/unifiedTabOrderUtils';
 import {
+	liveTabBinding,
 	loadResumableSession,
 	matchesNativeSessionBinding,
 	requiresNativeOwnership,
@@ -396,7 +397,7 @@ export async function routeQuickChatMessage(
 								slot.nativeSessionBinding,
 								conversation.nativeSessionBinding
 							)
-						: !slot.nativeSessionBinding &&
+						: !liveTabBinding({ toolType: conversation.provider }, slot) &&
 							(!conversation.ownerAgentId || conversation.ownerAgentId === session.id))
 				);
 			})

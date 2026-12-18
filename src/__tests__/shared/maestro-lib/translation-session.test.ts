@@ -601,6 +601,91 @@ describe('one provider mapping commit', () => {
 			)
 		).toThrow('Missing native translation mapping');
 	});
+	it('parks the source overrides and restores the destination ones across a round trip', () => {
+		const mapping = (from: string, to: string) => [
+			{ tabId: 'tab', sourceSessionId: from, destinationSessionId: to, artifacts: [], lineage: {} },
+		];
+		const claude = {
+			id: 'agent',
+			toolType: 'claude-code' as const,
+			aiTabs: [{ id: 'tab', agentSessionId: 'claude-one' }],
+			customModel: 'opus',
+			customEnvVars: { CLAUDE_CONFIG_DIR: '/fixture/own-claude', OWN: 'claude' },
+			providerOverrides: {
+				codex: { customModel: 'gpt', customEnvVars: { CODEX_HOME: '/fixture/codex' } },
+			},
+		};
+		const onCodex = commitTranslationSession(
+			claude,
+			'codex',
+			'there',
+			mapping('claude-one', 'codex-one')
+		);
+		expect(onCodex).toMatchObject({
+			toolType: 'codex',
+			customModel: 'gpt',
+			customEnvVars: { CODEX_HOME: '/fixture/codex' },
+			providerOverrides: {
+				'claude-code': {
+					customModel: 'opus',
+					customEnvVars: { CLAUDE_CONFIG_DIR: '/fixture/own-claude', OWN: 'claude' },
+				},
+			},
+		});
+		expect(onCodex.providerOverrides.codex).toBeUndefined();
+
+		const back = commitTranslationSession(
+			onCodex,
+			'claude-code',
+			'back',
+			mapping('codex-one', 'claude-two')
+		);
+		expect(back.toolType).toBe('claude-code');
+		expect(back.customModel).toBe('opus');
+		expect(back.customEnvVars).toEqual({ CLAUDE_CONFIG_DIR: '/fixture/own-claude', OWN: 'claude' });
+		expect(back.providerOverrides).toEqual({
+			codex: { customModel: 'gpt', customEnvVars: { CODEX_HOME: '/fixture/codex' } },
+		});
+	});
+
+	it('keeps the live overrides when it replays a commit that already landed', () => {
+		const landed = {
+			id: 'agent',
+			toolType: 'codex' as const,
+			aiTabs: [
+				{
+					id: 'tab',
+					agentSessionId: 'codex-one',
+					providerSessions: { 'claude-code': { agentSessionId: 'claude-one' } },
+				},
+			],
+			customModel: 'gpt',
+			customEnvVars: { CODEX_HOME: '/fixture/codex' },
+			providerOverrides: { 'claude-code': { customModel: 'opus' } },
+		};
+		const replayed = commitTranslationSession(
+			landed as TranslatableSession,
+			'codex',
+			'there',
+			[
+				{
+					tabId: 'tab',
+					sourceSessionId: 'claude-one',
+					destinationSessionId: 'codex-one',
+					artifacts: [],
+					lineage: {},
+				},
+			],
+			undefined,
+			'claude-code'
+		);
+		expect(replayed).toMatchObject({
+			customModel: 'gpt',
+			customEnvVars: { CODEX_HOME: '/fixture/codex' },
+			providerOverrides: { 'claude-code': { customModel: 'opus' } },
+		});
+	});
+
 	it('holds next turns until deferred/staged migrations settle', () => {
 		const base = {
 			operationId: 'operation',

@@ -181,6 +181,20 @@ function failureOf(error: unknown): { code: string; exitCode: number; message: s
 	return { code, exitCode, message };
 }
 
+/**
+ * Refusals `--offline` gets around, the CLI half of the desktop's second confirm
+ * (`offlineMoveBackPrompt()`): the host cannot be reached, reports a turn running (a host that kept
+ * a finished turn's `busy`, which no Stop can clear), or answered but could not hand its tabs over.
+ */
+const OFFLINE_FALLBACK_CODES: ReadonlySet<string> = new Set([
+	'RETURN_BUSY',
+	'PEER_HOST_DOWN',
+	'PEER_FORWARD_FAILED',
+	'PEER_CONNECT_FAILED',
+	'PEER_CONNECTION_LOST',
+	'PEER_HOST_FAILED',
+]);
+
 /** `maestro-cli unlift <agent>`. */
 export async function unlift(
 	agentRef: string,
@@ -204,7 +218,14 @@ export async function unlift(
 		const { code, exitCode, message } = failureOf(error);
 		if (options.json)
 			console.log(JSON.stringify({ success: false, error: message, code }, null, 2));
-		else console.error(formatError(message));
+		else {
+			console.error(formatError(message));
+			if (!options.offline && OFFLINE_FALLBACK_CODES.has(code)) {
+				console.error(
+					`To move it back now with only this machine's copy (nothing on the host is stopped or removed; Maestro finishes the return at a later launch, once the host answers), run: maestro-cli unlift ${JSON.stringify(agentRef)} --offline`
+				);
+			}
+		}
 		process.exitCode = exitCode;
 	}
 }

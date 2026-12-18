@@ -2295,6 +2295,10 @@ describe('provider translation Grok host', () => {
 			GROK_HOME: '/isolated/grok-selected',
 			GROK_LOG: 'synthetic',
 		});
+		// The Claude account it left is parked, so a move back returns to it.
+		expect(agent.providerOverrides).toEqual({
+			'claude-code': { customEnvVars: { CLAUDE_CONFIG_DIR: '/isolated/claude-source' } },
+		});
 		expect(agent.providerMigration).toMatchObject({
 			operationId: 'operation',
 			state: 'committing',
@@ -2645,5 +2649,101 @@ describe('provider translation Grok boundary', () => {
 		} finally {
 			await fixture.cleanup();
 		}
+	});
+});
+
+describe('provider translation round trip', () => {
+	it('resolves the destination account the agent parked, not the global default', async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-round-trip-'));
+		try {
+			const own = path.join(root, 'own-claude');
+			const global = path.join(root, 'global-claude');
+			const projectRoot = path.join(root, 'project');
+			await Promise.all([own, global, projectRoot].map((dir) => fs.mkdir(dir)));
+			vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode: 0, stdout: '2.1.302', stderr: '' });
+			vi.mocked(execGitReadOnly).mockResolvedValue({ exitCode: 1, stdout: '', stderr: '' });
+			const session = createMockSession({
+				toolType: 'codex',
+				cwd: projectRoot,
+				projectRoot,
+				customEnvVars: { CODEX_HOME: path.join(root, 'codex') },
+				providerOverrides: { 'claude-code': { customEnvVars: { CLAUDE_CONFIG_DIR: own } } },
+			});
+			const service = new ProviderTranslationService({
+				sessionsStore: { get: vi.fn(() => [session]) },
+				settingsStore: { get: vi.fn(() => ({})) },
+				agentConfigsStore: {
+					get: vi.fn(() => ({ 'claude-code': { customEnvVars: { CLAUDE_CONFIG_DIR: global } } })),
+				},
+				getAgentDetector: () => ({ getAgent: async () => ({ path: '/mock/claude' }) }),
+				getProcessManager: () => ({ get: () => undefined }),
+			} as unknown as ProviderTranslationDependencies);
+			const destination = await (service as any).identity(session, 'claude-code', false);
+			expect(destination.accountRoot).toBe(await fs.realpath(own));
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it('lands back on the agent own settings and parks the ones it leaves', async () => {
+		const tab = createMockAITab({ id: 'one', agentSessionId: 'codex-one' } as any);
+		let stored = [
+			createMockSession({
+				id: 'agent',
+				toolType: 'codex',
+				aiTabs: [tab],
+				customModel: 'gpt-synthetic',
+				customEnvVars: { CODEX_HOME: '/isolated/codex', RITTO: 'IS A GOOD DOG' },
+				providerOverrides: {
+					'claude-code': {
+						customModel: 'opus-synthetic',
+						customEnvVars: {
+							CLAUDE_CONFIG_DIR: '/isolated/own-claude',
+							OWN: 'kept',
+							MAESTRO_TRANSLATION_KNOWLEDGE: '/isolated/stale-knowledge',
+						},
+					},
+				},
+			}),
+		];
+		const sessionsStore = {
+			get: vi.fn(() => stored),
+			set: vi.fn((_key: string, next: typeof stored) => {
+				stored = next;
+			}),
+		};
+		const journal = {
+			plan: {
+				id: 'back',
+				agentId: 'agent',
+				source: { provider: 'codex', accountRoot: '/isolated/codex' },
+				destination: { provider: 'claude-code', accountRoot: '/isolated/own-claude' },
+			},
+			mappings: [
+				{
+					tabId: 'one',
+					sourceSessionId: 'codex-one',
+					destinationSessionId: 'claude-one',
+					artifacts: [],
+					lineage: {},
+				},
+			],
+		} as unknown as TranslationJournal;
+		const service = new ProviderTranslationService({
+			sessionsStore,
+			agentConfigsStore: { get: vi.fn(() => ({})) },
+		} as unknown as ProviderTranslationDependencies);
+		await (service as any).host(journal).commit(journal);
+		const agent = stored[0];
+		expect(agent.toolType).toBe('claude-code');
+		expect(agent.customModel).toBe('opus-synthetic');
+		expect(agent.customEnvVars).toEqual({ CLAUDE_CONFIG_DIR: '/isolated/own-claude', OWN: 'kept' });
+		expect(agent.providerOverrides).toEqual({
+			codex: {
+				customModel: 'gpt-synthetic',
+				customEnvVars: { CODEX_HOME: '/isolated/codex', RITTO: 'IS A GOOD DOG' },
+			},
+		});
+		expect(agent.aiTabs[0].agentSessionId).toBe('claude-one');
 	});
 });

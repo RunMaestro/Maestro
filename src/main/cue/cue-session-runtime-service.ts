@@ -118,6 +118,12 @@ export interface CueSessionRuntimeServiceDeps {
 	) => number;
 	clearFanInState: (sessionId: string) => void;
 	/**
+	 * A session's config was just registered and none of its trigger sources
+	 * has started yet. State granted against the previous config (a waiver-backed
+	 * guard lift) must go here, not after the load: a source can fire on start.
+	 */
+	onSessionConfigRegistered?: (sessionId: string) => void;
+	/**
 	 * Remove a subscription from cue.yaml on behalf of a trigger source's
 	 * `requestSelfDestruct` (missed-grace / filtered `time.once`). The engine
 	 * injects a version serialised against its per-root YAML write chain so the
@@ -509,6 +515,7 @@ export function createCueSessionRuntimeService(
 		// app.startup so that other components (e.g. CueRunManager via registry.get)
 		// see a fully-initialised session from the moment execution begins.
 		registry.register(session.id, state);
+		deps.onSessionConfigRegistered?.(session.id);
 
 		// The subscriptions this session will run, and which of them a reload
 		// carries over with their schedule.

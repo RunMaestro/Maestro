@@ -247,7 +247,7 @@ export async function resolveClaudeSpawnContext(
 	if (claudeResolvedMode === 'api' && config.agentSessionId && isClaudeCode && !isSshEnabled) {
 		const configDirKey =
 			resolvedConfigDirKey ?? resolveConfigDirKey(mergeClaudeSpawnEnvLayers(deps.envLayers));
-		sanitizeClaudeTranscriptBeforeApiResume({
+		await sanitizeClaudeTranscriptBeforeApiResume({
 			configDirKey,
 			cwd: config.cwd,
 			agentSessionId: config.agentSessionId,

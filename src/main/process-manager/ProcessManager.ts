@@ -700,7 +700,7 @@ export class ProcessManager extends EventEmitter {
 					this.processes.get(config.sessionId)?.codexAppServer ? 'app-server' : 'exec'
 				);
 			}
-			if (config.promptArtifact) {
+			if (config.promptArtifact || config.oneShotCommand) {
 				// Project lifecycle metadata only. Args, stdin scripts, images and
 				// prompt callbacks can carry private file content or destinations.
 				// Keep the spawned request intact; this copy is observational.
@@ -1356,6 +1356,7 @@ export class ProcessManager extends EventEmitter {
 	spawnTerminalTab(config: {
 		sessionId: string;
 		cwd: string;
+		oneShotCommand?: string;
 		shell?: string;
 		shellArgs?: string;
 		shellEnvVars?: Record<string, string>;
@@ -1379,6 +1380,7 @@ export class ProcessManager extends EventEmitter {
 			args: [],
 			shell,
 			shellArgs: config.shellArgs,
+			...(config.oneShotCommand && { oneShotCommand: config.oneShotCommand }),
 			shellEnvVars: config.shellEnvVars,
 			cols: config.cols || 80,
 			rows: config.rows || 24,

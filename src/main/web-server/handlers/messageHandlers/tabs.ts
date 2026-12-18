@@ -195,6 +195,15 @@ export function handleSelectTab(
 	});
 }
 
+/**
+ * Why a tab request the owning window turned down failed, for the caller to show (a hosted
+ * agent's client, `maestro-cli tab`). The window answers no reason: the target may be gone, or the
+ * window's renderer stopped responding (it then answers nothing at all), so name both.
+ */
+function windowDidNotAnswer(action: string, target: string): string {
+	return `The Maestro window that holds this agent did not ${action} (${target} may be gone, or the window stopped responding).`;
+}
+
 export function handleNewTab(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -220,7 +229,13 @@ export function handleNewTab(
 		replyType: 'new_tab_result',
 		invoke: (cb) =>
 			requestedTabId ? cb(sessionId, background, requestedTabId) : cb(sessionId, background),
-		formatReply: (result) => ({ success: !!result, sessionId, tabId: result?.tabId, background }),
+		formatReply: (result) => ({
+			success: !!result,
+			sessionId,
+			tabId: result?.tabId,
+			background,
+			...(result ? {} : { error: windowDidNotAnswer('open the tab', 'the agent') }),
+		}),
 		errorPrefix: 'Failed to create tab',
 	});
 }
@@ -245,7 +260,12 @@ export function handleCloseTab(
 		notConfigured: 'Tab closing not configured',
 		replyType: 'close_tab_result',
 		invoke: (cb) => cb(sessionId, tabId),
-		formatReply: (success) => ({ success, sessionId, tabId }),
+		formatReply: (success) => ({
+			success,
+			sessionId,
+			tabId,
+			...(success ? {} : { error: windowDidNotAnswer('close the tab', 'the tab') }),
+		}),
 		errorPrefix: 'Failed to close tab',
 	});
 }

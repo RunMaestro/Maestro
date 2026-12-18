@@ -5335,6 +5335,85 @@ describe('persistence IPC handlers', () => {
 		});
 	});
 
+	// Every client (desktop window, web-desktop) runs its own hands-on tracker.
+	// Summing here, against the value on disk, is what stops one client's stale
+	// total from erasing another's time (#2346).
+	describe('settings:addTotalActiveTimeMs', () => {
+		it('adds the delta to the value on disk and returns the new total', async () => {
+			mockSettingsStore.get.mockReturnValue(120000);
+
+			const handler = handlers.get('settings:addTotalActiveTimeMs');
+			const result = await handler!({} as any, 30000);
+
+			expect(mockSettingsStore.get).toHaveBeenCalledWith('totalActiveTimeMs');
+			expect(mockSettingsStore.set).toHaveBeenCalledWith('totalActiveTimeMs', 150000);
+			expect(result).toBe(150000);
+		});
+
+		it('starts from zero when nothing is stored yet', async () => {
+			mockSettingsStore.get.mockReturnValue(undefined);
+
+			const handler = handlers.get('settings:addTotalActiveTimeMs');
+			const result = await handler!({} as any, 1000);
+
+			expect(mockSettingsStore.set).toHaveBeenCalledWith('totalActiveTimeMs', 1000);
+			expect(result).toBe(1000);
+		});
+
+		it.each([0, -5000, Number.NaN, '30000'])(
+			'ignores a delta of %s and returns the stored total',
+			async (delta) => {
+				mockSettingsStore.get.mockReturnValue(120000);
+
+				const handler = handlers.get('settings:addTotalActiveTimeMs');
+				const result = await handler!({} as any, delta);
+
+				expect(mockSettingsStore.set).not.toHaveBeenCalled();
+				expect(result).toBe(120000);
+			}
+		);
+
+		it('does not make other windows reload their settings', async () => {
+			const { BrowserWindow } = await import('electron');
+			const peer = {
+				isDestroyed: () => false,
+				webContents: { id: 2, send: vi.fn(), isDestroyed: () => false },
+			};
+			(BrowserWindow.getAllWindows as unknown as ReturnType<typeof vi.fn>).mockReturnValue([peer]);
+			mockSettingsStore.get.mockReturnValue(0);
+
+			// A web-desktop call arrives with no sender at all.
+			const handler = handlers.get('settings:addTotalActiveTimeMs');
+			await handler!({} as any, 30000);
+
+			expect(peer.webContents.send).not.toHaveBeenCalled();
+		});
+
+		it('keeps time a full disk refused and adds it to the next write', async () => {
+			mockSettingsStore.get.mockReturnValue(120000);
+			mockSettingsStore.set.mockImplementationOnce(() => {
+				throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+			});
+
+			const handler = handlers.get('settings:addTotalActiveTimeMs');
+			// The tracker has already cleared this interval, so main must keep it.
+			expect(await handler!({} as any, 30000)).toBe(150000);
+
+			expect(await handler!({} as any, 10000)).toBe(160000);
+			expect(mockSettingsStore.set).toHaveBeenLastCalledWith('totalActiveTimeMs', 160000);
+		});
+
+		it('rethrows an unexpected write error so it reaches Sentry', async () => {
+			mockSettingsStore.get.mockReturnValue(120000);
+			mockSettingsStore.set.mockImplementationOnce(() => {
+				throw new Error('store corrupted');
+			});
+
+			const handler = handlers.get('settings:addTotalActiveTimeMs');
+			await expect(handler!({} as any, 30000)).rejects.toThrow('store corrupted');
+		});
+	});
+
 	describe('settings:getAll', () => {
 		it.each([
 			{
