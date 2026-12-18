@@ -1681,6 +1681,79 @@ describe('createCueRunManager', () => {
 		});
 	});
 
+	describe('an accepted action: autorun launch', () => {
+		type Request = { runId: string; subscriptionName: string };
+		const launchAutoRun = (
+			manager: ReturnType<typeof makeManager>['manager'],
+			action: 'autorun' | 'prompt' = 'autorun'
+		) =>
+			manager.execute(
+				'session-1',
+				'phase.md',
+				createEvent(),
+				'test-sub',
+				'output-prompt-body',
+				3, // chainDepth
+				undefined,
+				action,
+				undefined,
+				undefined,
+				undefined,
+				'root-1', // chainRootId
+				'parent-1',
+				undefined,
+				{ documents: ['/proj/phase.md'] }
+			);
+
+		it('is announced with the run and its place in the chain, before an output prompt runs', async () => {
+			const order: string[] = [];
+			const onCueRun = vi.fn(async (request: Request) => {
+				order.push(request.subscriptionName);
+				return makeResult({ status: 'completed', stdout: 'Auto Run launched: phase.md' });
+			});
+			const onAutoRunLaunched = vi.fn(() => {
+				order.push('launched');
+			});
+			const { manager } = makeManager({ onCueRun: onCueRun as never, onAutoRunLaunched });
+
+			launchAutoRun(manager);
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(onAutoRunLaunched).toHaveBeenCalledTimes(1);
+			expect(onAutoRunLaunched).toHaveBeenCalledWith({
+				runId: onCueRun.mock.calls[0][0].runId,
+				chainDepth: 3,
+				chainRootId: 'root-1',
+			});
+			// The Auto Run is already going while the output prompt runs, and a short
+			// one can end inside it: its launch has to be on record by then.
+			expect(order).toEqual(['test-sub', 'launched', 'test-sub:output']);
+		});
+
+		it('is not announced when the renderer did not accept the launch', async () => {
+			const onAutoRunLaunched = vi.fn();
+			const { manager } = makeManager({
+				onCueRun: vi.fn(async () => makeResult({ status: 'failed', exitCode: 1 })),
+				onAutoRunLaunched,
+			});
+
+			launchAutoRun(manager);
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(onAutoRunLaunched).not.toHaveBeenCalled();
+		});
+
+		it('is not announced for a run that launched no Auto Run', async () => {
+			const onAutoRunLaunched = vi.fn();
+			const { manager } = makeManager({ onAutoRunLaunched });
+
+			launchAutoRun(manager, 'prompt');
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(onAutoRunLaunched).not.toHaveBeenCalled();
+		});
+	});
+
 	// ─── Phase 15A additions ────────────────────────────────────────────────
 	// Output-prompt second-phase scenarios that live in the run-manager (the
 	// executor is a single-phase spawner; the chained "main task → output

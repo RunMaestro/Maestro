@@ -31,6 +31,7 @@ import type { CueLogPayload } from '../../shared/cue-log-types';
 
 type QueueOverflowReport = Omit<Extract<CueLogPayload, { type: 'queueOverflow' }>, 'type'>;
 import type { SessionInfo } from '../../shared/types';
+import type { CueAutoRunCompletion } from '../../shared/cue/contracts';
 import {
 	createCueEvent,
 	type AgentCompletionData,
@@ -758,6 +759,7 @@ export class CueEngine {
 					payload: info,
 				});
 			},
+			onAutoRunLaunched: (launch) => this.completionService.noteAutoRunLaunched(launch),
 			onRunCompleted: (sessionId, result, subscriptionName, chainDepth, chainRootId) => {
 				this.finalizeRunLifecycle(result, { recordFailureStreak: true });
 				this.maybeSelfDestructOnce(sessionId, result, subscriptionName);
@@ -922,7 +924,7 @@ export class CueEngine {
 				chainDepth,
 				chainRootId,
 				parentEventId
-			) => {
+			) =>
 				this.dispatchService.dispatchSubscription(
 					ownerSessionId,
 					sub,
@@ -932,8 +934,7 @@ export class CueEngine {
 					undefined, // no prompt override on chained completions
 					chainRootId,
 					parentEventId
-				);
-			},
+				),
 			onLog: meteredOnLog,
 			maxChainDepth: MAX_CHAIN_DEPTH,
 			getBoundaryPresetConfig,
@@ -1554,6 +1555,10 @@ export class CueEngine {
 			this.activeRunRoots.clear();
 			this.failureStreaks.clear();
 		}
+		// Whichever way the engine goes down, it forgets the Auto Runs it started
+		// with the rest of its in-memory chain state: one still going ends as a
+		// new chain root.
+		this.completionService.forgetAutoRunLaunches();
 		this.heartbeat.stop();
 		this.recoveryService.shutdown();
 		if (mode === 'stop') {
@@ -2912,6 +2917,15 @@ export class CueEngine {
 	/** Notify the engine that an agent session has completed (for agent.completed triggers) */
 	notifyAgentCompleted(sessionId: string, completionData?: AgentCompletionData): void {
 		this.completionService.notifyAgentCompleted(sessionId, completionData);
+	}
+
+	/**
+	 * Notify the engine that an agent's Auto Run ended (for autorun.completed
+	 * triggers). Called once per run, whatever way it ended; returns how many
+	 * subscriptions it fired.
+	 */
+	notifyAutoRunCompleted(completion: CueAutoRunCompletion): number {
+		return this.completionService.notifyAutoRunCompleted(completion);
 	}
 
 	/** Clear all fan-in state for a session (when Cue is disabled or session removed) */

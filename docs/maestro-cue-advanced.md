@@ -336,6 +336,18 @@ All prompts support `{{VARIABLE}}` syntax. Variables are replaced with event pay
 | `{{CUE_SOURCE_DURATION}}`     | Run duration in milliseconds                                         |
 | `{{CUE_SOURCE_TRIGGERED_BY}}` | Subscription that triggered the source run                           |
 
+### Auto Run Variables (`autorun.completed`)
+
+| Variable                          | Description                                                                               |
+| --------------------------------- | ----------------------------------------------------------------------------------------- |
+| `{{CUE_SOURCE_SESSION}}`          | Name of the agent that ran the Auto Run                                                   |
+| `{{CUE_SOURCE_AGENT_ID}}`         | Id of that agent                                                                          |
+| `{{CUE_AUTORUN_STATUS}}`          | How the run ended: `completed`, `stopped`, `failed`                                       |
+| `{{CUE_AUTORUN_COMPLETED_TASKS}}` | Tasks this run completed. For a goal run: its reported progress, 0 to 100                 |
+| `{{CUE_AUTORUN_TOTAL_TASKS}}`     | Tasks in the documents, counting those checked before the run. For a goal run: always 100 |
+| `{{CUE_AUTORUN_DOCS}}`            | Comma-separated document names (empty for a goal run)                                     |
+| `{{CUE_SOURCE_DURATION}}`         | Run duration in milliseconds                                                              |
+
 ### GitHub Variables (`github.pull_request`, `github.issue`)
 
 | Variable                 | Description                 | PR  | Issue |

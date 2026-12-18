@@ -425,6 +425,36 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 					</div>
 					<div>
 						<p>
+							<strong style={{ color: theme.colors.textMain }}>Auto Run Completed</strong>{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								autorun.completed
+							</code>
+						</p>
+						<p className="mt-1">
+							Fires once when an agent&apos;s Auto Run ends, whether it completed, was stopped, or
+							failed. Requires{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								source_session
+							</code>{' '}
+							or{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								source_session_ids
+							</code>{' '}
+							(the agent whose Auto Run to wait for, by name or by id). Use it to have another agent
+							review a playbook&apos;s work.
+						</p>
+					</div>
+					<div>
+						<p>
 							<strong style={{ color: theme.colors.textMain }}>Task Pending</strong>{' '}
 							<code
 								className="px-1 rounded text-xs"
@@ -872,7 +902,7 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_SOURCE_SESSION}}'}</code> -
-							Source session name (agent.completed)
+							Source session name (agent.completed, autorun.completed)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_SOURCE_OUTPUT}}'}</code> - Source
@@ -888,7 +918,7 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_SOURCE_DURATION}}'}</code> -
-							Source run duration in ms (agent.completed)
+							Source run duration in ms (agent.completed, autorun.completed)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_SOURCE_TRIGGERED_BY}}'}</code> -
@@ -896,8 +926,24 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_FROM_AGENT}}'}</code> -
-							Triggering upstream agent ID - sourceSessionId (agent.completed) or sourceAgentId
-							(cli.trigger)
+							Triggering upstream agent ID - sourceSessionId (agent.completed, autorun.completed) or
+							sourceAgentId (cli.trigger)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_AUTORUN_STATUS}}'}</code> - How
+							the Auto Run ended: completed, stopped, or failed (autorun.completed)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>{'{{CUE_AUTORUN_DOCS}}'}</code> -
+							Documents the Auto Run was given, comma-separated (autorun.completed)
+						</div>
+						<div>
+							<code style={{ color: theme.colors.accent }}>
+								{'{{CUE_AUTORUN_COMPLETED_TASKS}}'}
+							</code>{' '}
+							/ <code style={{ color: theme.colors.accent }}>{'{{CUE_AUTORUN_TOTAL_TASKS}}'}</code>{' '}
+							- Tasks the Auto Run completed, and the tasks in its documents (those checked before
+							the run included). For a goal run: its progress out of 100 (autorun.completed)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_TASK_FILE}}'}</code> - File path
@@ -1123,7 +1169,21 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 							>
 								source_session
 							</code>{' '}
-							to an array of session names.
+							to an array of session names. This is for{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								agent.completed
+							</code>
+							: on an{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								autorun.completed
+							</code>{' '}
+							trigger a list fires as soon as any one of the agents ends its Auto Run.
 						</p>
 						<div
 							className="font-mono text-xs p-2 rounded border mt-1"

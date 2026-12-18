@@ -57,6 +57,12 @@ export interface CueAutoRunLaunchParams {
 	maxAutoResumes?: number;
 	/** Where the run executes when it is not the owning agent's own checkout. */
 	worktreeTarget?: WorktreeRunTarget;
+	/**
+	 * The Cue run making this launch. The Auto Run carries it and reports it
+	 * back when it ends (`CueAutoRunCompletion.cueRunId`), which is how its
+	 * `autorun.completed` event is tied to the run that started it.
+	 */
+	cueRunId?: string;
 }
 
 export interface CueAutoRunLaunchResult {
@@ -124,6 +130,7 @@ export async function executeCueAutoRun(config: CueAutoRunExecutionConfig): Prom
 		autoResumeAfterMin: autoRun.auto_resume_after_min,
 		maxAutoResumes: autoRun.max_auto_resumes,
 		worktreeTarget: autoRun.worktree ? runTargetFromCueWorktree(autoRun.worktree) : undefined,
+		cueRunId: runId,
 	});
 
 	const endedAt = new Date().toISOString();

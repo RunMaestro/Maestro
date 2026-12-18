@@ -66,6 +66,12 @@ export interface TriggerNodeData {
 		schedule_times?: string[];
 		schedule_days?: string[];
 		watch?: string;
+		/** `autorun.completed` only: the agent(s) whose Auto Run fires the trigger,
+		 *  by name or id. See `CueSubscription.source_session`. */
+		source_session?: string | string[];
+		/** `autorun.completed` only: stable ids for `source_session`. Round-tripped;
+		 *  dropped when the name is retyped, since the ids would no longer match it. */
+		source_session_ids?: string | string[];
 		repo?: string;
 		poll_minutes?: number;
 		filter?: Record<string, string | number | boolean>;

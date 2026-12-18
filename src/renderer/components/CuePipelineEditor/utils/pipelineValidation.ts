@@ -25,6 +25,7 @@ export const DEFAULT_TRIGGER_LABELS: Record<CueEventType, string> = {
 	'time.once': 'One-Time',
 	'file.changed': 'File Change',
 	'agent.completed': 'Agent Done',
+	'autorun.completed': 'Auto Run Done',
 	'github.pull_request': 'Pull Request',
 	'github.issue': 'Issue',
 	'github.label': 'Label Added',
@@ -112,6 +113,16 @@ function validateTriggerConfig(
 				errors.push(`"${pipelineName}": ${label} trigger has a negative settle time`);
 			}
 			break;
+		case 'autorun.completed': {
+			// Mirrors the YAML validator: with no source the loader rejects the file.
+			const sources = [cfg.source_session, cfg.source_session_ids].flat();
+			if (!sources.some((source) => typeof source === 'string' && source.trim().length > 0)) {
+				errors.push(
+					`"${pipelineName}": ${label} trigger needs the agent whose Auto Run it waits for`
+				);
+			}
+			break;
+		}
 		case 'github.pull_request':
 		case 'github.issue':
 		case 'github.label':

@@ -56,6 +56,7 @@ export function createTriggerSource(
 		case 'webhook.received':
 			return createCueWebhookTriggerSource(ctx);
 		case 'agent.completed':
+		case 'autorun.completed':
 		case 'app.startup':
 		case 'cli.trigger':
 			// These are not timer/watcher-driven - the runtime handles them
