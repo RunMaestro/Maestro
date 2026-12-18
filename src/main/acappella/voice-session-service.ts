@@ -40,8 +40,16 @@ import {
 } from '../../shared/acappella/document-scope';
 import type { RouteDecision } from '../../shared/acappella/route-decision';
 import {
-	matchOperatorCommand,
+	matchOperatorChoice,
+	nearestOperatorCommands,
+	planOperatorIntent,
+	type OperatorChoice,
+	type OperatorPlan,
+} from '../../shared/acappella/operator-intent';
+import type { PaletteCommandInfo } from '../../shared/interfaceNavigation';
+import {
 	matchTerminalRunAnswer,
+	OPERATOR_REACHING_KINDS,
 	navigationAction,
 	TERMINAL_RUN_LEFT_TYPED,
 	terminalRunQuestionLine,
@@ -131,6 +139,44 @@ const LANDING_BRIEFING_TIMEOUT_MS = 5_000;
 
 /** How long a command typed without a press waits for "yes" before the question lapses. */
 export const TERMINAL_RUN_CONFIRM_WINDOW_MS = 60_000;
+
+/** How long an Operator question ("say yes to confirm", "X, or Y?") waits for its answer. */
+export const OPERATOR_QUESTION_WINDOW_MS = 20_000;
+
+/** Said when the user answers an Operator question with "no". */
+export const OPERATOR_QUESTION_DROPPED = 'Okay, leaving it.';
+/** Said when a paired device asks for an action that only this computer may take. */
+export const OPERATOR_REMOTE_REFUSAL = 'Only this computer can do that.';
+/** Said when a model's guess names several reaching steps: each needs its own yes. */
+export const OPERATOR_MODEL_MULTI_REFUSAL = 'Say those one at a time, and I will confirm each.';
+
+/** How long the command palette's rows are planned against before they are read again. */
+const PALETTE_COMMANDS_FRESH_MS = 5_000;
+
+/** The longest a turn waits for the FIRST read of the command palette. */
+const PALETTE_COMMANDS_FIRST_READ_MS = 1_500;
+
+/** A question the Operator asked, as it waits for the answer. */
+interface OperatorQuestion {
+	options: OperatorChoice[];
+	/** A yes-or-no question: only "yes" answers it, never a name that resembles it. */
+	confirm: boolean;
+	/**
+	 * The sentence a guessed question was about. "No" to a guess means the
+	 * sentence was a request after all, so it goes on to the Brain as said.
+	 */
+	fallbackUtterance?: string;
+}
+
+interface PendingOperatorQuestion extends OperatorQuestion {
+	timer: ReturnType<typeof setTimeout>;
+}
+
+/** A plan as one log word: what it will do, never what was said. */
+function describeOperatorPlan(plan: OperatorPlan): string {
+	if (plan.kind === 'run') return plan.actions.map((action) => action.kind).join('+');
+	return plan.kind;
+}
 
 // ---------------------------------------------------------------------------
 // Public shapes
@@ -272,6 +318,12 @@ export interface VoiceSessionServiceOptions {
 	 * prompt.
 	 */
 	operate?: VoiceOperatorExecutor;
+	/**
+	 * The command palette's rows (`maestro-cli nav commands`), which is what lets
+	 * the Operator run anything Cmd+K lists. Null when the window cannot answer.
+	 * Absent, the Operator still drives agents, tabs, panels and surfaces.
+	 */
+	getPaletteCommands?: () => Promise<PaletteCommandInfo[] | null>;
 	/**
 	 * Every write to a terminal PTY, by process id (`{agentId}-terminal-{tabId}`).
 	 * Watched only while a typed command waits for "yes", so Enter pressed in
@@ -594,6 +646,24 @@ export class VoiceSessionService {
 	} | null = null;
 
 	/**
+	 * A question the Operator asked about the interface, waiting for its answer:
+	 * "say yes to confirm" before a command that removes something, or "X, or Y?"
+	 * when two controls fit. Consumed by the next utterance, and lapsed after
+	 * {@link OPERATOR_QUESTION_WINDOW_MS}, so a stale "yes" confirms nothing.
+	 */
+	private pendingOperatorQuestion: PendingOperatorQuestion | null = null;
+
+	/**
+	 * The command palette's rows as last read. The array is replaced only when
+	 * its content changes: the planner caches its index on this identity.
+	 */
+	private paletteCommands: readonly PaletteCommandInfo[] = [];
+	private paletteCommandsKey = '';
+	private paletteCommandsAt = 0;
+	private paletteRefresh: Promise<void> | null = null;
+	private readonly getPaletteCommands?: () => Promise<PaletteCommandInfo[] | null>;
+
+	/**
 	 * The tab the Conductor last put in front of the user, by a landing or a
 	 * dispatch. Its transcript is read into every routing turn after it, so the
 	 * Conductor talks about what is on screen. Null until one happens; a bound
@@ -636,6 +706,7 @@ export class VoiceSessionService {
 		this.refineTranscript = options.refineTranscript;
 		this.executeRoute = options.executeRoute;
 		this.operate = options.operate;
+		this.getPaletteCommands = options.getPaletteCommands;
 		this.watchTerminalInput = options.watchTerminalInput;
 		this.maxSpokenSentences = options.maxSpokenSentences ?? DEFAULT_MAX_SPOKEN_SENTENCES;
 		this.maxSentencesPerTurn = options.maxSentencesPerTurn;
@@ -912,6 +983,7 @@ export class VoiceSessionService {
 		this.speechOutput.cancel();
 		this.pendingClarification = null;
 		this.clearPendingTerminalRun();
+		this.clearPendingOperatorQuestion();
 		this.frontTabRef = null;
 		this.lastDecision = null;
 		this.lastDispatch = null;
@@ -1023,6 +1095,11 @@ export class VoiceSessionService {
 		this.emitListenMode();
 		if (this.getListenMode() === 'wake-word') this.armAwakeWindow();
 		await this.publishRoster();
+		// Read the command palette now, behind the open floor, so the first thing
+		// said can already be any command it lists.
+		if ((this.scope ?? { kind: 'conductor' }).kind === 'conductor' && this.operate) {
+			void this.refreshPaletteCommands();
+		}
 
 		return this.getSnapshot();
 	}
@@ -1082,6 +1159,7 @@ export class VoiceSessionService {
 		// both belong to the session that just ended.
 		this.pendingClarification = null;
 		this.clearPendingTerminalRun();
+		this.clearPendingOperatorQuestion();
 		this.lastDispatch = null;
 		// So does the conversation: what was said out loud, the detail behind it,
 		// and a backlog of completions nobody is listening for any more.
@@ -1451,7 +1529,7 @@ export class VoiceSessionService {
 			}
 			this.emit('final-transcript', { text, confidence, durationMs });
 
-			const utterance = text.trim();
+			let utterance = text.trim();
 			if (!utterance) {
 				this.transition('listening');
 				this.emitListenStart();
@@ -1522,6 +1600,40 @@ export class VoiceSessionService {
 				return;
 			}
 
+			// The answer to a question the Operator asked ("say yes to confirm",
+			// "Settings, or Agent Settings?"). Anything that is not an answer lets
+			// the question lapse and is heard as the new sentence it is.
+			let skipOperator = false;
+			const operatorQuestion = this.clearPendingOperatorQuestion();
+			if (operatorQuestion) {
+				const answer = matchTerminalRunAnswer(utterance);
+				const saidYes = answer === 'run';
+				const chosen = operatorQuestion.confirm
+					? saidYes
+						? 0
+						: null
+					: matchOperatorChoice(utterance, operatorQuestion.options, saidYes);
+				if (chosen !== null) {
+					this.transition('routing');
+					await this.runOperatorAction(
+						operatorQuestion.options[chosen].action,
+						this.knownRoster,
+						turn
+					);
+					return;
+				}
+				if (answer === 'cancel') {
+					if (!operatorQuestion.fallbackUtterance) {
+						this.transition('routing');
+						await this.speakLine(OPERATOR_QUESTION_DROPPED, turn, 'acappella.operatorAnswer');
+						return;
+					}
+					// "No" to a guess: the sentence was a request, so route it as one.
+					utterance = operatorQuestion.fallbackUtterance;
+					skipOperator = true;
+				}
+			}
+
 			this.rememberUtterance(utterance);
 			// Before routing, so the Brain sees this turn as part of the exchange
 			// rather than as a sentence with the exchange sitting behind it.
@@ -1557,25 +1669,45 @@ export class VoiceSessionService {
 				return;
 			}
 
-			// The Operator's short commands ("next unread", "go to backend", "open
-			// settings") are read before any Brain runs: moving the screen must not
-			// wait on a model. Conductor mode only, because it is the one that
-			// addresses Maestro itself; every other binding sends its words on. A
-			// session wired without an Operator leaves them to the Brain.
-			if (scope.kind === 'conductor' && this.operate) {
-				const command = matchOperatorCommand(utterance, roster);
-				if (command) {
+			// What the sentence asks of the interface itself ("next unread", "collapse
+			// the left panel", "show running agents", anything the command palette
+			// lists) is read before any Brain runs: moving the screen must not wait
+			// on a model. Conductor mode only, because it is the one that addresses
+			// Maestro itself; every other binding sends its words on. A session wired
+			// without an Operator leaves them to the Brain.
+			//
+			// A TENTATIVE plan is a partial fit. A model reads the sentence better
+			// than a partial fit does, so it gets the first say; the plan is what
+			// happens when there is no model, or the model has no better answer.
+			// Without that, the keyword router sends "open the right thing" to an
+			// agent as a prompt.
+			let tentativePlan: OperatorPlan | null = null;
+			const operates = scope.kind === 'conductor' && this.operate !== undefined && !skipOperator;
+			if (operates) {
+				await this.paletteCommandsReady();
+				if (!this.isCurrentTurn(turn)) return;
+				const plan = this.planOperator(utterance, roster);
+				if (plan && (!plan.tentative || this.providers.brain.tier === 'mock')) {
 					logger.info(
-						`Voice Operator command '${command.kind}' matched ${Date.now() - turnStartedAt} ms after the utterance was composed`,
+						`Voice Operator plan '${describeOperatorPlan(plan)}' matched ${Date.now() - turnStartedAt} ms after the utterance was composed`,
 						LOG_CONTEXT
 					);
-					await this.runOperatorAction(command, roster, turn);
+					await this.runOperatorPlan(plan, roster, turn, utterance);
 					return;
 				}
+				tentativePlan = plan;
 			}
 
 			const startedAt = Date.now();
 			const context = this.routeContext(roster, scope);
+			if (operates) {
+				// The few controls nearest what was said, so "operate" can name one.
+				const nearest = nearestOperatorCommands(utterance, {
+					roster,
+					commands: this.paletteCommands,
+				});
+				if (nearest.length > 0) context.operatorCommands = nearest;
+			}
 			let decision: RouteDecision;
 			if (isTabScope(scope)) {
 				// Tab mode: the utterance IS the message, and the Conductor has nothing
@@ -1628,12 +1760,22 @@ export class VoiceSessionService {
 			}
 
 			if (decision.intent === 'operate') {
-				const command =
+				// The model names a control; the planner resolves the name. Its own
+				// certain reading wins, then the partial fit the sentence had before
+				// the model was asked, and only then the question.
+				const named =
 					scope.kind === 'conductor' && this.operate
-						? matchOperatorCommand(decision.prompt, roster)
+						? this.planOperator(decision.prompt, roster)
 						: null;
-				if (command) await this.runOperatorAction(command, roster, turn);
-				else
+				const plan = named && !named.tentative ? named : (tentativePlan ?? named);
+				if (plan) {
+					await this.runOperatorPlan(
+						plan === named ? this.confirmModelPlan(plan) : plan,
+						roster,
+						turn,
+						utterance
+					);
+				} else
 					await this.askForClarification(
 						{
 							...decision,
@@ -1860,12 +2002,76 @@ export class VoiceSessionService {
 		) {
 			return true;
 		}
+		const question = this.pendingOperatorQuestion;
+		if (question) {
+			if (matchTerminalRunAnswer(text) !== null) return true;
+			if (!question.confirm && matchOperatorChoice(text, question.options, false) !== null) {
+				return true;
+			}
+		}
 		const scope = this.scope ?? { kind: 'conductor' };
-		return (
-			scope.kind === 'conductor' &&
-			this.operate !== undefined &&
-			matchOperatorCommand(text, this.knownRoster) !== null
-		);
+		if (scope.kind !== 'conductor' || this.operate === undefined) return false;
+		// Only a certain plan ends the wait: a partial fit may be the first half
+		// of a request the user is still saying.
+		const plan = this.planOperator(text, this.knownRoster);
+		return plan !== null && !plan.tentative;
+	}
+
+	/** What a sentence asks of the interface, against the roster and the palette as last read. */
+	private planOperator(text: string, roster: readonly RosterAgent[]): OperatorPlan | null {
+		return planOperatorIntent(text, { roster, commands: this.paletteCommands });
+	}
+
+	/**
+	 * Read the command palette's rows again, in the background.
+	 *
+	 * The rows change with the agent in front ("View Agent Memories for X") and
+	 * with what is running, so every Conductor turn asks. A turn never waits on
+	 * the answer once one is held: a command is run by id against the window's
+	 * own live list, so a stale row costs a wrong label, never a wrong action.
+	 */
+	private refreshPaletteCommands(): Promise<void> {
+		if (!this.getPaletteCommands) return Promise.resolve();
+		this.paletteRefresh ??= this.getPaletteCommands()
+			.then((commands) => {
+				if (!commands) return;
+				const key = JSON.stringify(commands);
+				if (key !== this.paletteCommandsKey) {
+					this.paletteCommandsKey = key;
+					this.paletteCommands = commands;
+				}
+				this.paletteCommandsAt = Date.now();
+			})
+			.catch((error: unknown) => {
+				logger.warn(
+					`Could not read the command palette for the Operator: ${(error as Error).message}`,
+					LOG_CONTEXT
+				);
+			})
+			.finally(() => {
+				this.paletteRefresh = null;
+			});
+		return this.paletteRefresh;
+	}
+
+	/**
+	 * The palette's rows, good enough to plan with. The first read is waited for
+	 * (briefly: a window that does not answer must not hold a command hostage);
+	 * every later one refreshes behind the turn.
+	 */
+	private async paletteCommandsReady(): Promise<void> {
+		if (!this.getPaletteCommands) return;
+		if (Date.now() - this.paletteCommandsAt < PALETTE_COMMANDS_FRESH_MS) return;
+		const refresh = this.refreshPaletteCommands();
+		if (this.paletteCommandsAt > 0) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([
+			refresh,
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, PALETTE_COMMANDS_FIRST_READ_MS);
+			}),
+		]);
+		clearTimeout(timer);
 	}
 
 	/**
@@ -1978,6 +2184,7 @@ export class VoiceSessionService {
 		this.refreshListeningGate();
 		this.pendingClarification = null;
 		this.clearPendingTerminalRun();
+		this.clearPendingOperatorQuestion();
 		this.conversation.clear();
 		logger.info(`Voice session switched to ${voiceScopeMode(scope)} mode`, LOG_CONTEXT);
 		this.emit('scope-change', { scope });
@@ -2064,6 +2271,94 @@ export class VoiceSessionService {
 	}
 
 	/**
+	 * Ask the Operator's question out loud and hold its options for the answer.
+	 * A question asked needs no wake phrase to answer.
+	 */
+	private async askOperatorQuestion(
+		question: string,
+		asked: OperatorQuestion,
+		turn: number
+	): Promise<void> {
+		this.clearPendingOperatorQuestion();
+		const timer = setTimeout(
+			() => this.clearPendingOperatorQuestion(),
+			OPERATOR_QUESTION_WINDOW_MS
+		);
+		this.pendingOperatorQuestion = { ...asked, timer };
+		this.setAwake(true, { window: true });
+		await this.speakLine(question, turn, 'acappella.askOperatorQuestion');
+	}
+
+	/** Drop the waiting question, returning it for the turn that answers it. */
+	private clearPendingOperatorQuestion(): OperatorQuestion | null {
+		const pending = this.pendingOperatorQuestion;
+		if (!pending) return null;
+		this.pendingOperatorQuestion = null;
+		clearTimeout(pending.timer);
+		return pending;
+	}
+
+	/**
+	 * A plan a model named is a guess about the user's meaning, so it may not
+	 * reach past the interface unasked. One reaching step becomes a yes/no
+	 * question; several are refused, so each is said and confirmed on its own.
+	 */
+	private confirmModelPlan(plan: OperatorPlan): OperatorPlan {
+		if (
+			plan.kind !== 'run' ||
+			!plan.actions.some((action) => OPERATOR_REACHING_KINDS.has(action.kind))
+		) {
+			return plan;
+		}
+		if (plan.actions.length > 1)
+			return { kind: 'refuse', spoken: OPERATOR_MODEL_MULTI_REFUSAL, tentative: true };
+		return { kind: 'confirm', action: plan.actions[0], question: 'Run that? Say yes to confirm.' };
+	}
+
+	/**
+	 * Carry out what the planner read: run it, ask before it, or say there is no
+	 * such control. Several actions said in one breath run in order; the last one
+	 * speaks for all of them, and the first that fails ends the sequence.
+	 */
+	private async runOperatorPlan(
+		plan: OperatorPlan,
+		roster: RosterAgent[],
+		turn: number,
+		utterance: string
+	): Promise<void> {
+		switch (plan.kind) {
+			case 'run': {
+				for (const [index, action] of plan.actions.entries()) {
+					const more = index < plan.actions.length - 1;
+					if (!(await this.runOperatorAction(action, roster, turn, more))) return;
+				}
+				return;
+			}
+			case 'confirm':
+				await this.askOperatorQuestion(
+					plan.question,
+					{ options: [{ label: plan.question, action: plan.action }], confirm: true },
+					turn
+				);
+				return;
+			case 'ask':
+				await this.askOperatorQuestion(
+					plan.question,
+					{
+						options: plan.options,
+						confirm: plan.options.length === 1,
+						...(plan.tentative ? { fallbackUtterance: utterance } : {}),
+					},
+					turn
+				);
+				return;
+			case 'refuse':
+				await this.speakLine(plan.spoken, turn, 'acappella.operatorRefusal');
+				return;
+		}
+	}
+
+	/**
 	 * Perform an Operator action and say where it left the user.
 	 *
 	 * The turn does NOT stay open for a reply the way a dispatch does: nothing
@@ -2077,11 +2372,20 @@ export class VoiceSessionService {
 	private async runOperatorAction(
 		action: OperatorAction,
 		roster: RosterAgent[],
-		turn: number
-	): Promise<void> {
+		turn: number,
+		/** More actions follow in the same breath: do not speak or give the floor back. */
+		more = false
+	): Promise<boolean> {
 		if (!this.operate) {
 			this.fail('dispatch-failed', 'Voice navigation is not available in this session');
-			return;
+			return false;
+		}
+
+		// A paired device hears the same words the microphone does, so it may not
+		// reach past the interface on this computer.
+		if (this.origin.kind !== 'local' && OPERATOR_REACHING_KINDS.has(action.kind)) {
+			await this.speakLine(OPERATOR_REMOTE_REFUSAL, turn, 'acappella.operatorRefusal');
+			return false;
 		}
 
 		// "Run X in the terminal" runs on a press. Heard on an open microphone or
@@ -2095,22 +2399,27 @@ export class VoiceSessionService {
 				? { ...action, submit: false }
 				: action;
 
-		this.transition('dispatching');
+		// A sequence's later steps arrive already `dispatching` from the step before.
+		if (this.state !== 'dispatching') this.transition('dispatching');
 		let result: OperatorResult;
 		try {
 			result = await this.operate(performed, { roster });
 		} catch (error) {
-			if (!this.isCurrentTurn(turn)) return;
+			if (!this.isCurrentTurn(turn)) return false;
 			if (!(error instanceof VoiceDispatchError)) throw error;
 			this.fail('dispatch-failed', error.message);
-			return;
+			return false;
 		}
-		if (!this.isCurrentTurn(turn)) return;
+		if (!this.isCurrentTurn(turn)) return false;
 
 		let spoken = result.spoken;
+		// A run that now waits for "yes" is a question, and a question ends a
+		// sequence: the steps after it were said before the answer was.
+		let asked = false;
 		if (performed !== action && result.ok && result.terminal) {
 			this.awaitTerminalRun(result.terminal, turn);
 			spoken = terminalRunQuestionLine(result.terminal.tabName);
+			asked = true;
 		}
 		if (result.landing) {
 			this.emit('dispatch', {
@@ -2127,13 +2436,21 @@ export class VoiceSessionService {
 				agentSessionId: result.landing.agentSessionId,
 				tabId: result.landing.tabId,
 			};
-			if (result.landing.action !== 'created') {
+			// A step on the way somewhere else is not read out: the user asked for
+			// what comes after it.
+			if (result.landing.action !== 'created' && !(more && result.ok && !asked)) {
 				const briefing = this.readFrontTab(this.scope ?? { kind: 'conductor' });
 				spoken = await this.landingLine(spoken, briefing, turn);
-				if (!this.isCurrentTurn(turn)) return;
+				if (!this.isCurrentTurn(turn)) return false;
 			}
 		}
-		await this.speakLine(spoken, turn, 'acappella.runOperatorAction');
+		// Mid-sequence and it worked: the next step speaks, or the last one does.
+		if (more && result.ok && !asked) return true;
+		// The screen already shows a quiet action, and its line was flashed there.
+		// Saying it too holds the floor for a second the next command wanted.
+		const quiet = result.quiet === true && result.ok && !asked;
+		await this.speakLine(quiet ? '' : spoken, turn, 'acappella.runOperatorAction');
+		return result.ok && !asked;
 	}
 
 	/**

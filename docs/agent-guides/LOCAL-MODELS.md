@@ -35,7 +35,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Notifications, modals, and surfaces
 
-- **Voice commands that drive the interface (the Operator):** `matchOperatorCommand()`, `navigationAction()`, `OperatorAction` in `src/shared/acappella/operator.ts`; `createVoiceOperatorExecutor()` in `src/main/acappella/dispatch/operator-executor.ts`; `goToUnread()` in `src/renderer/services/unreadNavigation.ts`
+- **Voice commands that drive the interface (the Operator):** `planOperatorIntent()`, `matchOperatorChoice()` in `src/shared/acappella/operator-intent.ts`; `OperatorAction` in `src/shared/acappella/operator.ts`; `createVoiceOperatorExecutor()` in `src/main/acappella/dispatch/operator-executor.ts`
 - **Opening and shutting the voice microphone without ending the session:** `openVoiceMic({ hold?, scope? })`, `closeVoiceMic({ send?, scope?, endSession? })`, `setVoiceListenMode()`, `toggleVoiceListenMode()`, `notifyVoiceStartFailed()` in `src/renderer/services/voiceListening.ts`
 - **Switching the voice mode (Tab / Agent / Conductor):** `useVoiceModeSwitch()` (`mode`, `switchTo()`, `cycle()`) in `src/renderer/components/ACappella/useVoiceModeSwitch.ts`, over `SWITCHABLE_VOICE_MODES`, `stepSwitchableVoiceMode()`, `switchableVoiceMode()`, `scopeForMode()` in `src/shared/acappella/voice-mode.ts`
 - **Marking what holds the voice floor (agent, tab, Conductor):** `<VoiceFloorMark>` in `src/renderer/components/ACappella/VoiceFloorMark.tsx`; `<VoiceDock>`, `<VoiceDockButton>` in `src/renderer/components/ACappella/VoiceDock.tsx`; `<VoiceLevelHalo>` in `src/renderer/components/ACappella/VoiceLevelHalo.tsx`
@@ -46,7 +46,9 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **The wake word's front end (audio to classifier windows):** `WakeFrontEnd`, `loadWakeFrontEndModels()`, `createWakeFeaturizer()` in `src/main/acappella/wake/wake-front-end.ts`; shape constants in `src/main/acappella/wake/wake-features.ts`
 - **Cutting a microphone stream into bursts of speech:** `SpeechBurstSegmenter` in `src/main/acappella/audio/speech-burst.ts` (lead-in, cap, one hand-over per burst; do not hand-roll another burst buffer beside a `VoiceActivityDetector`)
 - **Tap-vs-hold on a microphone button:** `usePressAndHold()` in `src/renderer/hooks/utils/usePressAndHold.ts`
-- **Moving around the interface from outside the renderer:** `runNavigateCommand()`, `registerCycleAgent()` in `src/renderer/services/interfaceNavigation.ts`; `parseNavigateRequest()` in `src/shared/interfaceNavigation.ts`; `createNavigateRequester()` in `src/main/web-server/callbacks/navigateCallbacks.ts`
+- **Moving around the interface from outside the renderer:** `runNavigateCommand()`, `registerCycleAgent()`, `registerDismissTopLayer()` in `src/renderer/services/interfaceNavigation.ts`; `parseNavigateRequest()` in `src/shared/interfaceNavigation.ts`
+- **Running a command palette row from outside the palette:** `requestPaletteCommands()`, `publishPaletteCommands()`, `usePaletteCommandsWanted()` in `src/renderer/services/paletteCommandRegistry.ts`
+- **Ranking files against a typed or spoken query:** `rankFilesByQuery()`, `flattenPreviewableFiles()` in `src/renderer/utils/fileSearch.ts`
 - **Opening a terminal or browser tab, writing to a terminal, or closing a tab from main:** `createTabSurfaceRequests()`, `requestCloseAiTab()` in `src/main/web-server/callbacks/tabSurfaceRequests.ts`
 - **Reading a WAV file a caller named by path:** `readPcmWavFile()` in `src/main/utils/wav-file.ts` (validated, bounded, 16-bit PCM only; the CLI route for audio that normally comes from a microphone)
 

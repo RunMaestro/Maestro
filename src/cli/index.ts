@@ -1075,17 +1075,17 @@ registerGroup(
 	{ json: 'Output the curtain state as JSON' }
 );
 
-// Navigation: the keyboard's walks and filters, for scripts and the voice Operator
+// Navigation: the keyboard's walks, panels and palette, for scripts and the voice Operator
 registerGroup(
 	program,
 	'nav',
-	'Move around the interface like the keyboard: unread, agents, tabs, and the unread filters',
+	'Drive the interface like the keyboard: unread, agents, tabs, panels, files, and every command palette command',
 	{
 		where: [
-			'Read the agent and tab in front, and which unread filters are on',
+			'Read the agent and tab in front, the unread filters, and which side panels are open',
 			undefined,
 			navCmd.navWhere,
-			{ json: 'Output as JSON (moved, location, filters)' },
+			{ json: 'Output as JSON (moved, location, filters, panels)' },
 		],
 		'unread [direction]': [
 			'Go to the next (or previous) unread tab, like Next Unread Tab',
@@ -1097,6 +1097,32 @@ registerGroup(
 			'Show only unread agents, tabs, or both: scope agents | tabs | both, mode on | off | toggle',
 			navCmd.navUnreadFilter,
 		],
+		'panel <side> [mode]': [
+			'Open, close or toggle a side panel: side left | right, mode open | close | toggle (default toggle)',
+			{
+				'-t, --tab <tab>': 'Turn the right panel to a tab and open it: files | history | autorun',
+			},
+			navCmd.navPanel,
+		],
+		commands: [
+			'List every command the command palette (Cmd+K) offers right now, by id and label',
+			{ '-s, --search <text>': 'Keep commands whose id, label or keywords contain this text' },
+			navCmd.navCommands,
+			{ json: 'Output as JSON (commands: id, label, keywords, shortcut)' },
+		],
+		'run <command-id>': [
+			'Run one command palette command by id (list ids with `nav commands`)',
+			navCmd.navRun,
+		],
+		'file <query...>': [
+			'Open the file Fuzzy File Search ranks first for a name, on the agent in front',
+			navCmd.navFile,
+		],
+		'browse <address...>': [
+			'Point the browser tab in front at a URL or a search (opens a browser tab when none is in front)',
+			navCmd.navBrowse,
+		],
+		dismiss: ['Close the modal on top, like Escape', navCmd.navDismiss],
 	},
 	{ json: 'Output where the window landed as JSON' }
 );

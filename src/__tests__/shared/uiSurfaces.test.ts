@@ -414,6 +414,15 @@ describe('a surface that exists only for one group', () => {
 	});
 });
 
+describe('the agent switcher', () => {
+	it('is its own surface, so Cmd+O is reachable by name and not only by key', () => {
+		const switcher = resolveUiSurface('agent-switcher')!;
+		expect(switcher.modal).toBe('quickAction');
+		expect(resolveUiSurface('switch-agent')?.id).toBe('agent-switcher');
+		expect(DEFAULT_SHORTCUTS[switcher.shortcutId!].keys.length).toBeGreaterThan(0);
+	});
+});
+
 describe("a surface that is one agent's", () => {
 	const editAgent = resolveUiSurface('agent-settings')!;
 

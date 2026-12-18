@@ -27,6 +27,7 @@ import { parseThroughputGaugeCommandRequest } from '../../../../shared/throughpu
 import { parseWindowCommandRequest } from '../../../../shared/windowCommands';
 import {
 	NAVIGATE_COMMAND,
+	NAVIGATE_CLI_ONLY_ACTIONS,
 	NAVIGATE_COMMAND_RESULT,
 	parseNavigateRequest,
 } from '../../../../shared/interfaceNavigation';
@@ -183,6 +184,7 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 	[NAVIGATE_COMMAND]: createDomainCommandHandler({
 		resultType: NAVIGATE_COMMAND_RESULT,
 		parse: parseNavigateRequest,
+		cliOnlyActions: NAVIGATE_CLI_ONLY_ACTIONS,
 		callbackKey: 'navigateCommand',
 		notConfiguredError: 'Navigation is not configured',
 		errorLabel: 'Navigate',

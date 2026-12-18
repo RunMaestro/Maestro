@@ -189,6 +189,10 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 		case 'quick-actions':
 			openModal('quickAction', { initialMode: 'main' });
 			return { ok: true };
+		case 'agent-switcher':
+			// Cmd+O: the palette's modal, opened on its agent list.
+			openModal('quickAction', { initialMode: 'agents' });
+			return { ok: true };
 		case 'feedback': {
 			// Same as the Feedback button: a parked draft is restored, not replaced
 			// by a fresh modal that would throw the conversation away.

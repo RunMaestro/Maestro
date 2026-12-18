@@ -1,0 +1,331 @@
+/**
+ * The Operator's ear: a loosely spoken sentence read against everything the
+ * interface can do.
+ *
+ * The contract has two halves and both are pinned. It must say YES to the way
+ * people actually talk ("collapse the left panel", a mangled agent name, two
+ * commands in one breath), and it must still say NO to a request that merely
+ * contains a control's words, because a false match throws a real request away.
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+	OPERATOR_NO_CONTROL,
+	matchOperatorChoice,
+	nearestOperatorCommands,
+	planOperatorIntent,
+	spokenNameScore,
+	type OperatorPlan,
+} from '../../shared/acappella/operator-intent';
+import type { OperatorAction } from '../../shared/acappella/operator';
+import type { RosterAgent } from '../../shared/acappella/protocol';
+import type { PaletteCommandInfo } from '../../shared/interfaceNavigation';
+
+function agent(
+	sessionId: string,
+	name: string,
+	tabs: Array<[string, string | null]> = []
+): RosterAgent {
+	return {
+		sessionId,
+		name,
+		agentType: 'claude-code',
+		cwd: '/repo',
+		tabs: tabs.map(([id, tabName]) => ({ id, name: tabName, lastActiveAt: null })),
+	};
+}
+
+const ROSTER: RosterAgent[] = [
+	agent('a-voice', 'acappella+', [['t-review', 'Operator review']]),
+	agent('a-sketch', 'burn/2026-10-15-sketch-book'),
+	agent('a-main', 'Maestro', [['t-auth', 'auth migration']]),
+	agent('a-marketing', 'Maestro Marketing'),
+	agent('a-site', 'RunMaestro.ai'),
+	agent('a-backend', 'Backend'),
+];
+
+const command = (id: string, label: string, keywords?: string[]): PaletteCommandInfo => ({
+	id,
+	label,
+	...(keywords ? { keywords } : {}),
+});
+
+const COMMANDS: PaletteCommandInfo[] = [
+	command('toggleSidebar', 'Toggle Sidebar'),
+	command('toggleRight', 'Toggle Right Panel'),
+	command('graph', 'View in Document Graph'),
+	command('lastGraph', 'Open Last Document Graph'),
+	command('fileSearch', 'Fuzzy File Search'),
+	command('gitDiff', 'Git: View Diff'),
+	command('gitLog', 'Git: View Log'),
+	command('theme', 'Change Theme'),
+	command('snooze', 'Snooze Tab'),
+	command('navBack', 'Navigate Back'),
+	command('closeAll', 'Close All Tabs'),
+	command('removeAgent', 'Remove Agent: acappella+'),
+	command('newAgent', 'Create New Agent'),
+	command('voice', 'Talk to Backend', ['voice']),
+	// A jump row: the roster owns these, so the planner must not offer it.
+	command('jump-a-backend', 'Jump to Backend'),
+];
+
+const context = { roster: ROSTER, commands: COMMANDS };
+const plan = (utterance: string): OperatorPlan | null => planOperatorIntent(utterance, context);
+
+/** The actions a certain plan runs, or the plan itself when it is anything else. */
+function actions(utterance: string): OperatorAction[] | OperatorPlan | null {
+	const result = plan(utterance);
+	return result?.kind === 'run' ? result.actions : result;
+}
+
+const run = (id: string) => {
+	const row = COMMANDS.find((entry) => entry.id === id)!;
+	return { kind: 'run-command', id: row.id, label: row.label };
+};
+const surface = (id: string) => ({ kind: 'open-surface', surface: id });
+const goTo = (sessionId: string, tabId?: string) => ({
+	kind: 'go-to',
+	sessionId,
+	...(tabId ? { tabId } : {}),
+});
+
+describe('planOperatorIntent: the side panels', () => {
+	it.each([
+		['collapse the left panel', [{ kind: 'panel', side: 'left', mode: 'close' }]],
+		['Open the right panel.', [{ kind: 'panel', side: 'right', mode: 'open' }]],
+		['toggle the sidebar', [{ kind: 'panel', side: 'left', mode: 'toggle' }]],
+		['hide the agent list', [{ kind: 'panel', side: 'left', mode: 'close' }]],
+		[
+			'hide both panels',
+			[
+				{ kind: 'panel', side: 'left', mode: 'close' },
+				{ kind: 'panel', side: 'right', mode: 'close' },
+			],
+		],
+		['show history', [{ kind: 'panel', side: 'right', mode: 'open', tab: 'history' }]],
+		['show me the files', [{ kind: 'panel', side: 'right', mode: 'open', tab: 'files' }]],
+		['go to the auto run tab', [{ kind: 'panel', side: 'right', mode: 'open', tab: 'autorun' }]],
+		['close the history panel', [{ kind: 'panel', side: 'right', mode: 'close' }]],
+	])('reads %s', (utterance, expected) => {
+		expect(actions(utterance)).toEqual(expected);
+	});
+
+	it('leaves a bare "history" alone: it may be the start of a sentence', () => {
+		expect(plan('history')).toBeNull();
+	});
+});
+
+describe('planOperatorIntent: surfaces and the command palette', () => {
+	it.each([
+		['show running agents', [surface('agent-switcher')]],
+		['switch agents', [surface('agent-switcher')]],
+		['go to the memory view', [surface('memory-viewer')]],
+		['show the session log', [surface('logs')]],
+		['open the command palette', [surface('quick-actions')]],
+		['go to graph view', [run('graph')]],
+		['open a file', [run('fileSearch')]],
+		['show me the git diff', [run('gitDiff')]],
+		['view the git log', [run('gitLog')]],
+		['change the theme', [run('theme')]],
+		['make a new agent', [run('newAgent')]],
+		// A keyword alone is the palette's own search aid, never a spoken command.
+		['start voice', null],
+	])('reads %s', (utterance, expected) => {
+		expect(actions(utterance)).toEqual(expected);
+	});
+
+	it('prefers the words said to the letter over a near miss', () => {
+		// "Snoozed Tabs" is a surface and one letter away; the command is what was said.
+		expect(actions('snooze this tab')).toEqual([run('snooze')]);
+	});
+
+	it('opens a surface on a tab it names', () => {
+		expect(actions('open settings shortcuts')).toEqual([
+			{ kind: 'open-surface', surface: 'settings', tab: 'shortcuts' },
+		]);
+	});
+
+	it('never offers a palette jump row: going to an agent is the roster', () => {
+		expect(actions('jump to backend')).toEqual([goTo('a-backend')]);
+	});
+
+	it('works with no palette at all, on surfaces and panels alone', () => {
+		expect(planOperatorIntent('show running agents', { roster: ROSTER })).toEqual({
+			kind: 'run',
+			actions: [surface('agent-switcher')],
+		});
+		expect(planOperatorIntent('show me the git diff', { roster: ROSTER })).toBeNull();
+	});
+});
+
+describe('planOperatorIntent: agents and tabs by a name a recogniser can mangle', () => {
+	it.each([
+		['go to sketch book', goTo('a-sketch')],
+		['switch to the marketing agent', goTo('a-marketing')],
+		['take me to acapella', goTo('a-voice')],
+		['go to run maestro', goTo('a-site')],
+		['go to the auth migration tab', goTo('a-main', 't-auth')],
+		// The whole name beats the longer name it is half of.
+		['go to maestro', goTo('a-main')],
+	])('reads %s', (utterance, expected) => {
+		expect(actions(utterance)).toEqual([expected]);
+	});
+
+	it('a control named whole beats an agent that only resembles what was said', () => {
+		// "back" is most of "Backend", and all of Navigate Back.
+		expect(actions('go back')).toEqual([run('navBack')]);
+	});
+
+	it('asks when two names fit equally, naming both', () => {
+		const tied = planOperatorIntent('go to the api', {
+			roster: [agent('a-1', 'API Server'), agent('a-2', 'API Client')],
+		});
+		expect(tied).toMatchObject({ kind: 'ask', question: 'API Server, or API Client?' });
+		expect(tied?.tentative).toBeUndefined();
+	});
+
+	it('scores a spoken name by letters, by words, and by a long enough run', () => {
+		expect(spokenNameScore('run maestro', 'RunMaestro.ai')).toBeGreaterThan(0.5);
+		expect(spokenNameScore('sketch book', 'burn/2026-10-15-sketch-book')).toBeGreaterThan(0.5);
+		expect(spokenNameScore('maestro', 'Maestro')).toBe(1);
+		expect(spokenNameScore('database', 'Backend')).toBe(0);
+	});
+});
+
+describe('planOperatorIntent: files, the browser, and closing what is open', () => {
+	it.each([
+		['open the file read me dot md', [{ kind: 'open-file', query: 'read me.md' }]],
+		['open package.json', [{ kind: 'open-file', query: 'package.json' }]],
+		[
+			'navigate that browser tab to hacker news dot com',
+			[{ kind: 'browse', address: 'https://hackernews.com' }],
+		],
+		['go to github.com', [{ kind: 'browse', address: 'https://github.com' }]],
+		[
+			'google rust lifetimes',
+			[{ kind: 'browse', address: 'https://www.google.com/search?q=rust%20lifetimes' }],
+		],
+		['close that', [{ kind: 'dismiss' }]],
+		['escape', [{ kind: 'dismiss' }]],
+		// A surface has no close command of its own: closing the one named is Escape.
+		['close settings', [{ kind: 'dismiss' }]],
+		// The strict grammar still owns the tab.
+		['close this tab', [{ kind: 'close-tab' }]],
+	])('reads %s', (utterance, expected) => {
+		expect(actions(utterance)).toEqual(expected);
+	});
+
+	it('an address is a browser tab, whatever verb opened it', () => {
+		expect(actions('open github dot com')).toEqual([
+			{ kind: 'open-tab', tab: 'browser', url: 'https://github.com' },
+		]);
+	});
+});
+
+describe('planOperatorIntent: several commands in one breath', () => {
+	it('runs every step in order when every step is a command', () => {
+		expect(actions('collapse the left panel and then open the right panel')).toEqual([
+			{ kind: 'panel', side: 'left', mode: 'close' },
+			{ kind: 'panel', side: 'right', mode: 'open' },
+		]);
+		expect(actions('go to backend and open a new terminal')).toEqual([
+			goTo('a-backend'),
+			{ kind: 'open-tab', tab: 'terminal' },
+		]);
+	});
+
+	it('does not read a joined sentence as one loose command', () => {
+		// Every word of Toggle Right Panel is in here; it is two steps.
+		expect(actions('close that and open the right panel')).toEqual([
+			{ kind: 'dismiss' },
+			{ kind: 'panel', side: 'right', mode: 'open' },
+		]);
+	});
+
+	it.each([
+		'go to backend and tell it to run the tests',
+		'open a new tab and tell it to fix the bug',
+		'open the logs and find the error',
+	])('leaves %s to the Brain: one step is a request', (utterance) => {
+		expect(plan(utterance)).toBeNull();
+	});
+
+	it('keeps a command with "and" in it whole when the strict grammar reads it', () => {
+		expect(actions('run git add and git commit in the terminal')).toEqual([
+			expect.objectContaining({ kind: 'terminal-input', submit: true }),
+		]);
+	});
+});
+
+describe('planOperatorIntent: commands that remove something', () => {
+	it.each([
+		['close all tabs', 'closeAll', 'Close All Tabs. Say yes to confirm.'],
+		['remove this agent', 'removeAgent', 'Remove Agent: acappella+. Say yes to confirm.'],
+	])('asks before %s', (utterance, id, question) => {
+		expect(plan(utterance)).toEqual({ kind: 'confirm', action: run(id), question });
+	});
+});
+
+describe('planOperatorIntent: saying no', () => {
+	it.each([
+		'fix the left panel collapse bug',
+		'show me the failing tests in the auth module',
+		'what are you working on',
+		'tell backend to deploy',
+		'create a new agent that handles billing',
+		'close the deal with the client',
+		'open the right thing',
+		'what did I touch since this morning',
+	])('leaves %s alone', (utterance) => {
+		expect(plan(utterance)).toBeNull();
+	});
+
+	it('marks an order about the interface that nothing fits as a tentative refusal', () => {
+		expect(plan('collapse the foo panel')).toEqual({
+			kind: 'refuse',
+			spoken: OPERATOR_NO_CONTROL,
+			tentative: true,
+		});
+	});
+
+	it('leaves a sentence too long to be a command to the Brain', () => {
+		expect(
+			plan('open the settings because I want to change how the theme looks in the left panel today')
+		).toBeNull();
+	});
+});
+
+describe('matchOperatorChoice', () => {
+	const options = [
+		{ label: 'API Server', action: goTo('a-1') as OperatorAction },
+		{ label: 'API Client', action: goTo('a-2') as OperatorAction },
+	];
+
+	it('picks by position or by the distinguishing word', () => {
+		expect(matchOperatorChoice('the first one', options, false)).toBe(0);
+		expect(matchOperatorChoice('the second', options, false)).toBe(1);
+		expect(matchOperatorChoice('client', options, false)).toBe(1);
+	});
+
+	it('takes "yes" for a single option and never between two', () => {
+		expect(matchOperatorChoice('yes', options.slice(0, 1), true)).toBe(0);
+		expect(matchOperatorChoice('yes', options, true)).toBeNull();
+	});
+
+	it('is null for an answer about something else, or one that fits both', () => {
+		expect(matchOperatorChoice('run the tests', options, false)).toBeNull();
+		expect(matchOperatorChoice('api', options, false)).toBeNull();
+	});
+});
+
+describe('nearestOperatorCommands', () => {
+	it('names the controls that share a word with what was said, whatever the verb', () => {
+		const nearest = nearestOperatorCommands('what does git say changed', context);
+		expect(nearest).toEqual(expect.arrayContaining(['Git: View Diff', 'Git: View Log']));
+		expect(nearest.length).toBeLessThanOrEqual(12);
+	});
+
+	it('is empty for a sentence with nothing to match', () => {
+		expect(nearestOperatorCommands('um', context)).toEqual([]);
+	});
+});

@@ -160,6 +160,13 @@ export interface VoiceRouteContext {
 	/** Most recent utterances this session, oldest first, for "back to" style references. */
 	recentUtterances?: string[];
 	/**
+	 * Interface controls near what was said, by the name the app gives them (a
+	 * surface, a command palette row). Present only in Conductor mode. A Brain
+	 * that answers `intent: 'operate'` puts one of these names in `prompt`, and
+	 * the Operator's planner resolves it (`shared/acappella/operator-intent.ts`).
+	 */
+	operatorCommands?: string[];
+	/**
 	 * The turn the user is answering.
 	 *
 	 * Set on the turn AFTER the router asked a disambiguation out loud, so the

@@ -116,6 +116,13 @@ export interface QuickActionsModalProps {
 	setGroups: React.Dispatch<React.SetStateAction<Group[]>>;
 	shortcuts: Record<ShortcutId, Shortcut>;
 	initialMode?: QuickActionMode;
+	/**
+	 * Render nothing and publish the main command list to
+	 * `paletteCommandRegistry`, so `maestro-cli nav run` and the voice Operator
+	 * run the palette's own commands without the palette on screen. A headless
+	 * instance never focuses, never registers a layer, and stays in main mode.
+	 */
+	headless?: boolean;
 	setQuickActionOpen: (open: boolean) => void;
 	setActiveSessionId: (id: string) => void;
 	setRenameInstanceModalOpen: (open: boolean) => void;

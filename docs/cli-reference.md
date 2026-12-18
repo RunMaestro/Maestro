@@ -1214,15 +1214,15 @@ maestro-cli curtains status --json
 
 ## `maestro-cli nav`
 
-Move around the interface like the keyboard: unread, agents, tabs, and the unread filters
+Drive the interface like the keyboard: unread, agents, tabs, panels, files, and every command palette command
 
 ## `maestro-cli nav where`
 
-Read the agent and tab in front, and which unread filters are on
+Read the agent and tab in front, the unread filters, and which side panels are open
 
-| Option   | Description                               | Default |
-| -------- | ----------------------------------------- | ------- |
-| `--json` | Output as JSON (moved, location, filters) | -       |
+| Option   | Description                                       | Default |
+| -------- | ------------------------------------------------- | ------- |
+| `--json` | Output as JSON (moved, location, filters, panels) | -       |
 
 ```bash
 maestro-cli nav where --json
@@ -1275,6 +1275,81 @@ Show only unread agents, tabs, or both: scope agents | tabs | both, mode on | of
 
 ```bash
 maestro-cli nav unread-filter both on
+```
+
+## `maestro-cli nav panel <side> [mode]`
+
+Open, close or toggle a side panel: side left | right, mode open | close | toggle (default toggle)
+
+| Option            | Description                                                            | Default |
+| ----------------- | ---------------------------------------------------------------------- | ------- |
+| `-t, --tab <tab>` | Turn the right panel to a tab and open it: files \| history \| autorun | -       |
+| `--json`          | Output where the window landed as JSON                                 | -       |
+
+```bash
+maestro-cli nav panel left close
+maestro-cli nav panel right open --tab history
+```
+
+## `maestro-cli nav commands`
+
+List every command the command palette (Cmd+K) offers right now, by id and label
+
+| Option                | Description                                                 | Default |
+| --------------------- | ----------------------------------------------------------- | ------- |
+| `-s, --search <text>` | Keep commands whose id, label or keywords contain this text | -       |
+| `--json`              | Output as JSON (commands: id, label, keywords, shortcut)    | -       |
+
+```bash
+maestro-cli nav commands --search graph --json
+```
+
+## `maestro-cli nav run <command-id>`
+
+Run one command palette command by id (list ids with `nav commands`)
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav run <command-id>
+```
+
+## `maestro-cli nav file <query...>`
+
+Open the file Fuzzy File Search ranks first for a name, on the agent in front
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav file README.md
+```
+
+## `maestro-cli nav browse <address...>`
+
+Point the browser tab in front at a URL or a search (opens a browser tab when none is in front)
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav browse github.com
+```
+
+## `maestro-cli nav dismiss`
+
+Close the modal on top, like Escape
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav dismiss
 ```
 
 ## `maestro-cli session`

@@ -126,6 +126,8 @@ import {
 	useMoveBackTarget,
 } from '../../hooks/federation/useAgentLift';
 import { buildSupportCommands } from './commands/supportCommands';
+import { publishPaletteCommands } from '../../services/paletteCommandRegistry';
+import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { buildNewTabCommands, buildTabCommands } from './commands/tabCommands';
 import { buildTabGroupCommands } from './commands/tabGroupCommands';
 import { buildTileCommands } from './commands/tileCommands';
@@ -153,6 +155,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		setGroups,
 		shortcuts,
 		initialMode = 'main',
+		headless = false,
 		setQuickActionOpen,
 		setActiveSessionId,
 		setRenameInstanceModalOpen,
@@ -609,7 +612,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// already typing, and there the keyboard costs nothing.
 	// Only re-focus on subsequent mode/rename transitions to avoid duplicating
 	// the initial mount focus already scheduled by useFocusOnMount + Modal.
-	useFocusOnMount(inputRef, 0, !phone);
+	useFocusOnMount(inputRef, 0, !phone && !headless);
 	const didMountFocusRef = useRef(false);
 	useEffect(() => {
 		if (!didMountFocusRef.current) {
@@ -1776,6 +1779,28 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		},
 		[mode, setQuickActionOpen]
 	);
+
+	// The headless instance exists for its command list alone (see
+	// `paletteCommandRegistry`). Published on every change, so a command run by
+	// id always closes over this render's props and never a stale agent.
+	useEffect(() => {
+		if (!headless) return;
+		publishPaletteCommands(
+			mainActionsWithPlugins.map((action) => ({
+				id: action.id,
+				label: action.label,
+				keywords: action.keywords,
+				shortcut: action.shortcut ? formatShortcutKeys(action.shortcut.keys) : undefined,
+				run: action.action,
+			}))
+		);
+	}, [headless, mainActionsWithPlugins]);
+	useEffect(() => {
+		if (!headless) return;
+		return () => publishPaletteCommands(null);
+	}, [headless]);
+
+	if (headless) return null;
 
 	return (
 		<SearchPaletteModal

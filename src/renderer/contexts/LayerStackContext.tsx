@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, ReactNode } from 'react';
 import { useLayerStack as useLayerStackHook, type LayerStackAPI } from '../hooks/ui/useLayerStack';
 import { useLayerSwipeDismiss } from '../hooks/ui/useLayerSwipeDismiss';
+import { registerDismissTopLayer } from '../services/interfaceNavigation';
 import type { Layer } from '../types/layer';
 import { isImeComposing } from '../utils/ime';
 
@@ -69,6 +70,13 @@ export function LayerStackProvider({ children }: LayerStackProviderProps) {
 		[]
 	);
 	useLayerSwipeDismiss(swipeDismissApi);
+
+	// `maestro-cli nav dismiss` and a spoken "close that" press Escape on the top
+	// modal through the same path, from outside the React tree.
+	useEffect(() => {
+		registerDismissTopLayer(() => layerStackRef.current.closeTopLayer({ skipPassive: true }));
+		return () => registerDismissTopLayer(null);
+	}, []);
 
 	const {
 		registerLayer,

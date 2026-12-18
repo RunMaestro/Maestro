@@ -796,6 +796,12 @@ No real host dialog is exercised by the fixture composition tests.
 | Cue dashboard: engine status and lease-blocked notice | `cue status [--json]` (also shown in `cue list` text output) |
 | Next / Previous Agent, Next / Previous Tab, Next / Previous Unread Tab (shortcuts, palette, voice Operator) | `nav agent next`/`previous`, `nav tab next`/`previous`, `nav unread next`/`previous` (each answers where it landed; read: `nav where`) |
 | Unread-only filters: Left Bar agents, tab strip, both | `nav unread-filter <scope> <mode>` (scope `agents`, `tabs`, `both`; mode `on`, `off`, `toggle`) (answers the filter state; read: `nav where --json`) |
+| Left Bar and Right Bar: open, close, toggle; Right Bar tab (Files, History, Auto Run) (shortcuts, palette, panel buttons, voice Operator) | `nav panel <left\|right> [open\|close\|toggle] [--tab <files\|history\|autorun>]` (answers the panel state; read: `nav where --json`) |
+| Any command palette (Cmd+K) entry, by the id the palette gives it | `nav run <command-id>` (answers the id and label that ran; read: `nav commands [--search <text>] [--json]`, which lists the entries the palette has right now) |
+| Fuzzy File Search: open the first hit for a query | `nav file <query>` (answers the path it opened; a miss answers the nearest candidates) |
+| Browser tab address bar: go to an address or search in the browser tab in front | `nav browse <address>` (answers the resolved URL; opens a browser tab when none is in front. A new tab every time is `open-browser`) |
+| Escape: close the modal or dashboard on top | `nav dismiss` (answers whether one closed; never closes a passive layer such as the Voice HUD) |
+| Agent switcher (Cmd+O) | `open agent-switcher` |
 | Codex Cyber Access Program (Daybreak), New / Edit Agent | `create-agent`, `update-agent --cyber-access-program`; read: `show agent` |
 | Confirm before quitting while agents are working (Settings -> General -> Quit Confirmation; a setting, no new verb) | `settings set confirmQuitWhileBusy true\|false`; read: `settings get confirmQuitWhileBusy` |
 
@@ -916,7 +922,14 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
 
 Voice Operator typing uses `maestro-cli drafts edit` through the same
 `remote:draftCommand` service. Natural interface requests use the existing
-`nav`, `open`, and tab commands rather than agent chat.
+`nav`, `open`, and tab commands rather than agent chat. Every Operator action
+is one of those commands: the planner (`planOperatorIntent()`) only chooses
+which, so a control voice can reach is a control `maestro-cli` can reach.
+
+`nav run` reaches every palette row except the three that only work inside the
+open palette (`PALETTE_ONLY_COMMAND_IDS`: Move to Group, the group list's Back
+row, and Rename Current Window, which each change the palette's own mode).
+Their actions have their own verbs (`update-agent --group`, `tab rename`).
 
 - **A Cappella: what `maestro-cli voice` leaves out.** The session, the
   HUD controls, providers, voices, keys, paired devices and the wake word

@@ -2,21 +2,33 @@
  * Wire shape for the `navigate_command` message: moving around the interface
  * the way the keyboard does, from outside the renderer.
  *
- * Five verbs, every one a keyboard action a person already has:
+ * Eleven verbs, every one a keyboard action a person already has:
  *
- *   - `where`          a read: which agent and tab the window is on, and which
- *                      unread filters are on. Every write below answers with it
- *                      too, so a script (or a voice) can say where it landed.
+ *   - `where`          a read: which agent and tab the window is on, which
+ *                      unread filters are on, and which side panels are open.
+ *                      Every write below answers with it too, so a script (or a
+ *                      voice) can say where it landed.
  *   - `unread`         Next / Previous Unread Tab
  *   - `agent`          Next / Previous Agent (Cmd+] / Cmd+[)
  *   - `tab`            Next / Previous Tab (Cmd+Shift+] / Cmd+Shift+[)
  *   - `unread-filter`  the Left Bar bell (agents), the tab bar filter (tabs), or
  *                      both together, switched on, off, or flipped
+ *   - `panel`          the Left Bar or the Right Bar opened, closed, or flipped,
+ *                      and the Right Bar turned to Files, History, or Auto Run
+ *   - `commands`       a read: every command the command palette (Cmd+K) lists
+ *                      right now, by id and label
+ *   - `command`        run one of them by id, exactly as picking its row does
+ *   - `file`           open the file Fuzzy File Search ranks first for a query
+ *   - `browse`         point the browser tab in front at an address (or open
+ *                      one), resolved the way its address bar resolves typing
+ *   - `dismiss`        Escape: close the modal on top. `moved` says whether one
+ *                      closed (false when nothing was open, or it refused)
  *
  * Two callers share it: `maestro-cli nav` and the A Cappella Operator ("next
- * agent", "show unread only"). Both reach the renderer over the one
- * `remote:navigateCommand` channel and the same functions the shortcuts call,
- * so a voice, a script, and a keystroke cannot walk the Left Bar differently.
+ * agent", "show unread only", "collapse the left panel"). Both reach the
+ * renderer over the one `remote:navigateCommand` channel and the same functions
+ * the shortcuts call, so a voice, a script, and a keystroke cannot drive the
+ * interface differently.
  *
  * Lives in `shared/` because all three processes need it: the CLI builds the
  * request, main validates it on the way through, and the renderer answers it.
@@ -25,7 +37,19 @@
 export const NAVIGATE_COMMAND = 'navigate_command';
 export const NAVIGATE_COMMAND_RESULT = 'navigate_command_result';
 
-export const NAVIGATE_ACTIONS = ['where', 'unread', 'agent', 'tab', 'unread-filter'] as const;
+export const NAVIGATE_ACTIONS = [
+	'where',
+	'unread',
+	'agent',
+	'tab',
+	'unread-filter',
+	'panel',
+	'commands',
+	'command',
+	'file',
+	'browse',
+	'dismiss',
+] as const;
 export type NavigateAction = (typeof NAVIGATE_ACTIONS)[number];
 
 export type NavigateDirection = 'next' | 'previous';
@@ -37,11 +61,40 @@ export type UnreadFilterScope = (typeof UNREAD_FILTER_SCOPES)[number];
 export const UNREAD_FILTER_MODES = ['on', 'off', 'toggle'] as const;
 export type UnreadFilterMode = (typeof UNREAD_FILTER_MODES)[number];
 
+/** Which side panel: the Left Bar (agents) or the Right Bar (Files, History, Auto Run). */
+export const PANEL_SIDES = ['left', 'right'] as const;
+export type PanelSide = (typeof PANEL_SIDES)[number];
+
+export const PANEL_MODES = ['open', 'close', 'toggle'] as const;
+export type PanelMode = (typeof PANEL_MODES)[number];
+
+/** The Right Bar's tabs, by the ids the renderer's `RightPanelTab` uses. */
+export const RIGHT_PANEL_TABS = ['files', 'history', 'autorun'] as const;
+export type RightPanelTabId = (typeof RIGHT_PANEL_TABS)[number];
+
+export const RIGHT_PANEL_TAB_LABELS: Record<RightPanelTabId, string> = {
+	files: 'Files',
+	history: 'History',
+	autorun: 'Auto Run',
+};
+
+/** Longest command id, file query, and address a request may carry. */
+const MAX_COMMAND_ID_CHARS = 200;
+const MAX_FILE_QUERY_CHARS = 300;
+const MAX_BROWSE_ADDRESS_CHARS = 2000;
+
 /** One navigation command, already validated. */
 export type NavigateRequest =
 	| { action: 'where' }
 	| { action: 'unread' | 'agent' | 'tab'; direction: NavigateDirection }
-	| { action: 'unread-filter'; scope: UnreadFilterScope; mode: UnreadFilterMode };
+	| { action: 'unread-filter'; scope: UnreadFilterScope; mode: UnreadFilterMode }
+	/** `tab` belongs to the Right Bar: it turns the bar to that tab and opens it. */
+	| { action: 'panel'; side: PanelSide; mode: PanelMode; tab?: RightPanelTabId }
+	| { action: 'commands' }
+	| { action: 'dismiss' }
+	| { action: 'command'; id: string }
+	| { action: 'file'; query: string }
+	| { action: 'browse'; address: string };
 
 /** What kind of tab is in front. */
 export type NavigateTabKind = 'ai' | 'terminal' | 'browser' | 'file';
@@ -61,6 +114,26 @@ export interface UnreadFilterState {
 	tabs: boolean;
 }
 
+/** Which side panels are open, and the tab the Right Bar is turned to. */
+export interface PanelState {
+	left: boolean;
+	right: boolean;
+	rightTab: RightPanelTabId;
+}
+
+/**
+ * One command palette row, as `commands` lists it. The id is what `command`
+ * runs; the label is what the palette draws, and what a voice matches against.
+ */
+export interface PaletteCommandInfo {
+	id: string;
+	label: string;
+	/** Extra words the palette's own search matches the command by. */
+	keywords?: string[];
+	/** The command's hotkey, formatted for this platform, when it has one. */
+	shortcut?: string;
+}
+
 /** What the renderer answers every navigation command with. */
 export interface NavigateResult {
 	success: boolean;
@@ -72,7 +145,30 @@ export interface NavigateResult {
 	moved?: boolean;
 	location?: NavigateLocation;
 	filters?: UnreadFilterState;
+	panels?: PanelState;
+	/** Answered by `commands`: the palette's rows. */
+	commands?: PaletteCommandInfo[];
+	/** Answered by `command`: the row that ran. */
+	ran?: { id: string; label: string };
+	/** Answered by `file`: the file that opened, relative to the agent's Files root. */
+	file?: { path: string; name: string };
+	/** Answered by `file`: the next-best matches, for a caller that wants to offer them. */
+	candidates?: string[];
+	/** Answered by `browse`: the address the tab was pointed at. */
+	url?: string;
 }
+
+/**
+ * Actions a web-desktop browser may not send. They run a palette row, browse
+ * the open web, or open a file, so only the CLI (the user's own shell) gets
+ * them over the bridge. A remote browser session can still move panels and agents.
+ */
+export const NAVIGATE_CLI_ONLY_ACTIONS: ReadonlySet<string> = new Set([
+	'commands',
+	'command',
+	'browse',
+	'file',
+]);
 
 function oneOf<T extends string>(values: readonly T[], value: unknown): value is T {
 	return typeof value === 'string' && (values as readonly string[]).includes(value);
@@ -109,11 +205,65 @@ export function parseNavigateRequest(
 		}
 		return { ok: true, request: { action, scope, mode } };
 	}
+	if (action === 'panel') return parsePanelRequest(message);
+	if (action === 'commands' || action === 'dismiss') return { ok: true, request: { action } };
+	if (action === 'command') {
+		const id = boundedText(message.id, MAX_COMMAND_ID_CHARS);
+		if (!id) return { ok: false, error: 'A command id is required (list them with `commands`)' };
+		return { ok: true, request: { action, id } };
+	}
+	if (action === 'file') {
+		const query = boundedText(message.query, MAX_FILE_QUERY_CHARS);
+		if (!query) return { ok: false, error: 'A file name or part of one is required' };
+		return { ok: true, request: { action, query } };
+	}
+	if (action === 'browse') {
+		const address = boundedText(message.address, MAX_BROWSE_ADDRESS_CHARS);
+		if (!address) return { ok: false, error: 'An address is required' };
+		return { ok: true, request: { action, address } };
+	}
 	const direction = message.direction ?? 'next';
 	if (direction !== 'next' && direction !== 'previous') {
 		return { ok: false, error: 'Direction must be next or previous' };
 	}
 	return { ok: true, request: { action, direction } };
+}
+
+/** A trimmed, non-empty string no longer than `max`, or null. */
+function boundedText(value: unknown, max: number): string | null {
+	if (typeof value !== 'string') return null;
+	const text = value.trim();
+	return text.length > 0 && text.length <= max ? text : null;
+}
+
+/**
+ * A `panel` request. The mode defaults to `toggle`, the keyboard's own verb;
+ * with a `tab` it defaults to `open`, since naming a tab is asking to see it.
+ */
+function parsePanelRequest(
+	message: Record<string, unknown>
+): { ok: true; request: NavigateRequest } | { ok: false; error: string } {
+	const { side, tab } = message;
+	if (!oneOf(PANEL_SIDES, side)) {
+		return { ok: false, error: `Panel side must be one of: ${PANEL_SIDES.join(', ')}` };
+	}
+	if (tab !== undefined && !oneOf(RIGHT_PANEL_TABS, tab)) {
+		return { ok: false, error: `Panel tab must be one of: ${RIGHT_PANEL_TABS.join(', ')}` };
+	}
+	if (tab !== undefined && side !== 'right') {
+		return { ok: false, error: 'Only the right panel has tabs' };
+	}
+	const mode = message.mode ?? (tab !== undefined ? 'open' : 'toggle');
+	if (!oneOf(PANEL_MODES, mode)) {
+		return { ok: false, error: `Panel mode must be one of: ${PANEL_MODES.join(', ')}` };
+	}
+	if (tab !== undefined && mode === 'close') {
+		return { ok: false, error: 'A panel tab cannot be shown by closing the panel' };
+	}
+	return {
+		ok: true,
+		request: { action: 'panel', side, mode, ...(tab !== undefined ? { tab } : {}) },
+	};
 }
 
 function stringOrNull(value: unknown): string | null {
@@ -158,12 +308,69 @@ export function normalizeNavigateResult(raw: unknown): NavigateResult {
 				}
 			: undefined;
 	const location = normalizeLocation(r.location);
+	const panels = normalizePanels(r.panels);
+	const commands = normalizeCommands(r.commands);
+	const ran = normalizeNamed(r.ran, 'id', 'label');
+	const file = normalizeNamed(r.file, 'path', 'name');
+	const candidates = Array.isArray(r.candidates)
+		? r.candidates.filter((entry): entry is string => typeof entry === 'string')
+		: undefined;
 	return {
 		success: true,
 		moved: r.moved === true,
 		...(location ? { location } : {}),
 		...(filters ? { filters } : {}),
+		...(panels ? { panels } : {}),
+		...(commands ? { commands } : {}),
+		...(ran ? { ran } : {}),
+		...(file ? { file } : {}),
+		...(candidates && candidates.length > 0 ? { candidates } : {}),
+		...(typeof r.url === 'string' ? { url: r.url } : {}),
 	};
+}
+
+function normalizePanels(raw: unknown): PanelState | undefined {
+	if (!raw || typeof raw !== 'object') return undefined;
+	const r = raw as Record<string, unknown>;
+	return {
+		left: r.left === true,
+		right: r.right === true,
+		rightTab: oneOf(RIGHT_PANEL_TABS, r.rightTab) ? r.rightTab : 'files',
+	};
+}
+
+function normalizeCommands(raw: unknown): PaletteCommandInfo[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const commands: PaletteCommandInfo[] = [];
+	for (const entry of raw) {
+		if (!entry || typeof entry !== 'object') continue;
+		const r = entry as Record<string, unknown>;
+		if (typeof r.id !== 'string' || typeof r.label !== 'string') continue;
+		const keywords = Array.isArray(r.keywords)
+			? r.keywords.filter((word): word is string => typeof word === 'string')
+			: [];
+		commands.push({
+			id: r.id,
+			label: r.label,
+			...(keywords.length > 0 ? { keywords } : {}),
+			...(typeof r.shortcut === 'string' && r.shortcut ? { shortcut: r.shortcut } : {}),
+		});
+	}
+	return commands;
+}
+
+/** An object of two named strings (`{ id, label }`, `{ path, name }`), or undefined. */
+function normalizeNamed<A extends string, B extends string>(
+	raw: unknown,
+	first: A,
+	second: B
+): ({ [K in A]: string } & { [K in B]: string }) | undefined {
+	if (!raw || typeof raw !== 'object') return undefined;
+	const r = raw as Record<string, unknown>;
+	const a = r[first];
+	const b = r[second];
+	if (typeof a !== 'string' || typeof b !== 'string') return undefined;
+	return { [first]: a, [second]: b } as { [K in A]: string } & { [K in B]: string };
 }
 
 /** "Backend, Auth bug" or "Backend": the agent, then the tab when it has a name. */
@@ -171,6 +378,27 @@ export function describeNavigateLocation(location: NavigateLocation | undefined)
 	if (!location?.agentName) return 'No agent';
 	const tab = location.tabName?.trim();
 	return tab ? `${location.agentName}, ${tab}` : location.agentName;
+}
+
+/** "Left Bar open, Right Bar open on History" / "Left Bar closed, Right Bar closed". */
+export function describePanels(panels: PanelState): string {
+	const left = `Left Bar ${panels.left ? 'open' : 'closed'}`;
+	const right = panels.right
+		? `Right Bar open on ${RIGHT_PANEL_TAB_LABELS[panels.rightTab]}`
+		: 'Right Bar closed';
+	return `${left}, ${right}`;
+}
+
+/** What one panel command left on screen: "Left Bar hidden", "Right Bar: History". */
+export function describePanelChange(
+	request: { side: PanelSide },
+	panels: PanelState | undefined
+): string {
+	if (!panels) return request.side === 'left' ? 'Left Bar' : 'Right Bar';
+	if (request.side === 'left') return panels.left ? 'Left Bar shown' : 'Left Bar hidden';
+	return panels.right
+		? `Right Bar: ${RIGHT_PANEL_TAB_LABELS[panels.rightTab]}`
+		: 'Right Bar hidden';
 }
 
 /** "Unread filter on for agents and tabs" / "Unread filters off". */

@@ -12,7 +12,19 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
 }));
 
-import { navAgent, navTab, navUnread, navUnreadFilter, navWhere } from '../../../cli/commands/nav';
+import {
+	navAgent,
+	navBrowse,
+	navCommands,
+	navDismiss,
+	navFile,
+	navPanel,
+	navRun,
+	navTab,
+	navUnread,
+	navUnreadFilter,
+	navWhere,
+} from '../../../cli/commands/nav';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 
 const LANDED = {
@@ -97,6 +109,67 @@ describe('maestro-cli nav', () => {
 		await navWhere({});
 		expect(sent[0]).toMatchObject({ action: 'where' });
 		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Backend, Auth bug. Unread only: agents.');
+	});
+
+	it('where adds the panels when the desktop reports them', async () => {
+		stubDesktop({ ...LANDED, panels: { left: true, right: false, rightTab: 'files' } });
+		await navWhere({});
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith(
+			'Backend, Auth bug. Unread only: agents. Left Bar open, Right Bar closed.'
+		);
+	});
+
+	it('panel sends side, mode and tab, and prints what it left on screen', async () => {
+		stubDesktop({ ...LANDED, panels: { left: true, right: true, rightTab: 'history' } });
+		await navPanel('right', undefined, { tab: 'history' });
+		expect(sent[0]).toMatchObject({ action: 'panel', side: 'right', mode: 'open', tab: 'history' });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Right Bar: History');
+
+		await expect(navPanel('left', 'open', { tab: 'files' })).rejects.toThrow('process.exit');
+		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain('Only the right panel has tabs');
+		expect(sent).toHaveLength(1);
+	});
+
+	it('commands lists id, label and shortcut, narrowed by --search', async () => {
+		stubDesktop({
+			...LANDED,
+			commands: [
+				{ id: 'gitDiff', label: 'Git: View Diff', shortcut: 'Cmd+Shift+D' },
+				{ id: 'theme', label: 'Change Theme', keywords: ['dark mode'] },
+			],
+		});
+		await navCommands({});
+		expect(spies.consoleSpy.mock.calls.map(([line]) => line)).toEqual([
+			'gitDiff\tGit: View Diff\tCmd+Shift+D',
+			'theme\tChange Theme',
+		]);
+
+		await navCommands({ search: 'dark', json: true });
+		expect(spies.getJsonOutput(2)).toEqual({
+			commands: [{ id: 'theme', label: 'Change Theme', keywords: ['dark mode'] }],
+		});
+	});
+
+	it('run, file, browse and dismiss each send one request and print what happened', async () => {
+		stubDesktop({ ...LANDED, ran: { id: 'gitDiff', label: 'Git: View Diff' } });
+		await navRun('gitDiff', {});
+		expect(sent[0]).toMatchObject({ action: 'command', id: 'gitDiff' });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Ran Git: View Diff');
+
+		stubDesktop({ ...LANDED, file: { path: 'docs/README.md', name: 'README.md' } });
+		await navFile(['read', 'me'], {});
+		expect(sent[1]).toMatchObject({ action: 'file', query: 'read me' });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Opened docs/README.md');
+
+		stubDesktop({ ...LANDED, url: 'https://github.com/' });
+		await navBrowse(['github.com'], {});
+		expect(sent[2]).toMatchObject({ action: 'browse', address: 'github.com' });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Browsing https://github.com/');
+
+		stubDesktop({ ...LANDED, moved: false });
+		await navDismiss({});
+		expect(sent[3]).toMatchObject({ action: 'dismiss' });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Nothing was open to close');
 	});
 
 	it('unread-filter sends scope and mode and prints the resulting filters', async () => {

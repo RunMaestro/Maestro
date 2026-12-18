@@ -20,6 +20,7 @@ import { createConductorRouter } from '../../../acappella/router/conductor-route
 import {
 	createAgentWorkingProbe,
 	createDispatchTargetBusyProbe,
+	createPaletteCommandReader,
 	createRendererOperatorBridge,
 	createRendererVoiceBridge,
 	createVoiceNavigator,
@@ -269,6 +270,8 @@ async function buildService(
 				return typeof url === 'string' && url.trim() ? url : 'about:blank';
 			},
 		}),
+		// Everything Cmd+K lists, so the Operator can run any of it by name.
+		getPaletteCommands: createPaletteCommandReader(deps.getMainWindow),
 		// Read through the module variable rather than captured: the bridge cannot
 		// exist yet (it takes the service), and the two are replaced together.
 		onSpeechChunk: (chunk) => sharedState.audioBridge?.handleSpeechChunk(chunk),

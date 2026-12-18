@@ -12,6 +12,11 @@
  *                       keyboard's unread, agent, and tab walks, the unread
  *                       filters, and "where am I"
  *   - `open-surface`    `remote:openModal`, the channel `maestro-cli open` uses
+ *   - `panel`           `maestro-cli nav panel`: the Left Bar and the Right Bar
+ *   - `run-command`     `maestro-cli nav run`: one command palette row, by id
+ *   - `open-file`       `maestro-cli nav file`: Fuzzy File Search's first hit
+ *   - `browse`          `maestro-cli nav browse`: the browser tab in front
+ *   - `dismiss`         `maestro-cli nav dismiss`: Escape on the modal on top
  *   - `open-tab`        a new AI tab through the navigator; a terminal or a
  *                       browser through `open-terminal` / `open-browser`
  *   - `close-tab`       `tab close` for a chat, `close-browser` for a page
@@ -21,6 +26,12 @@
  *
  * The result carries the one line the Operator says back. Failures the user
  * should hear are `VoiceDispatchError`s, which the session service announces.
+ *
+ * An action whose result is on screen the moment it lands (a panel, a modal, a
+ * palette command, a file, a page) is QUIET: its line is flashed on screen and
+ * not spoken, so the floor is back before a voice could have said "Opening
+ * Settings". Speech is kept for what the screen does not show: where a walk
+ * landed, who is working, that there is nothing unread, and every failure.
  */
 
 import type { BrowserWindow } from 'electron';
@@ -31,10 +42,10 @@ import {
 } from '../../../shared/draftCommands';
 import {
 	OPERATOR_NO_AGENT,
+	OPERATOR_NOTHING_TO_CLOSE,
 	OPERATOR_NOTHING_TO_MOVE_TO,
 	OPERATOR_NOTHING_UNREAD,
 	operatorLandingLine,
-	operatorSurfaceLine,
 	operatorUnreadFilterLine,
 	operatorWorkingLine,
 	type OperatorAction,
@@ -46,9 +57,11 @@ import type { RosterAgent } from '../../../shared/acappella/protocol';
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
 import {
 	describeNavigateLocation,
+	describePanelChange,
 	type NavigateLocation,
 	type NavigateRequest,
 	type NavigateResult,
+	type PaletteCommandInfo,
 } from '../../../shared/interfaceNavigation';
 import {
 	resolveUiSurface,
@@ -78,6 +91,8 @@ export interface VoiceOperatorBridge {
 	editDraft(request: DraftCommandRequest): Promise<DraftCommandResult>;
 	/** `remote:openModal` - open a surface, already validated. */
 	openSurface(request: OpenUiSurfaceRequest): void;
+	/** `remote:notifyCenterFlash` - the on-screen acknowledgement of a quiet action. */
+	flash(message: string): void;
 	/** `maestro-cli open-terminal`. */
 	openTerminalTab(sessionId: string, config: OpenTerminalTabConfig): Promise<OpenTabReply>;
 	/** `maestro-cli open-browser`. */
@@ -130,11 +145,41 @@ export function createRendererOperatorBridge(
 			if (!win) throw new VoiceDispatchError('No renderer is available to open a surface');
 			win.webContents.send('remote:openModal', request);
 		},
+		flash(message) {
+			// Best effort, and never raising: the action already happened, and an
+			// acknowledgement is not worth a window the user did not ask to see.
+			const win = getWindow();
+			if (!isWebContentsAvailable(win)) return;
+			win.webContents.send('remote:notifyCenterFlash', {
+				message,
+				color: 'theme',
+				duration: QUIET_FLASH_MS,
+			});
+		},
 		openTerminalTab: (sessionId, config) => tabs.openTerminalTab(sessionId, config),
 		openBrowserTab: (sessionId, url) => tabs.openBrowserTab(sessionId, url),
 		writeTerminalTab: tabs.writeTerminalTab,
 		closeAiTab: (sessionId, tabId) => requestCloseAiTab(bridge, sessionId, tabId),
 		closeBrowserTab: tabs.closeBrowserTab,
+	};
+}
+
+/** How long a quiet action's acknowledgement stays on screen. */
+const QUIET_FLASH_MS = 1100;
+
+/**
+ * Reads the command palette's rows for the Operator's planner, over the same
+ * `maestro-cli nav commands` request. Unlike the bridge above it never raises
+ * the window: this is a read behind the open floor, not a move the user asked
+ * to see. Null when the window cannot answer.
+ */
+export function createPaletteCommandReader(
+	getWindow: () => BrowserWindow | null
+): () => Promise<PaletteCommandInfo[] | null> {
+	const navigate = createNavigateRequester(getWindow);
+	return async () => {
+		const result = await navigate({ action: 'commands' });
+		return result.success ? (result.commands ?? null) : null;
 	};
 }
 
@@ -186,6 +231,15 @@ function goToDecision(action: Extract<OperatorAction, { kind: 'go-to' }>): Route
 	return { target, tabAction: 'current', prompt: '', confidence: 1 };
 }
 
+/** The host of an address, for an acknowledgement; the address itself when it has none. */
+function hostOf(address: string): string {
+	try {
+		return new URL(address).host || address;
+	} catch {
+		return address;
+	}
+}
+
 /** A navigate result that failed becomes the error the user hears. */
 function requireNavigated(result: NavigateResult): NavigateResult {
 	if (!result.success) throw new VoiceDispatchError(result.error ?? 'Navigation failed');
@@ -216,9 +270,27 @@ export function createVoiceOperatorExecutor(
 		return where.location as NavigateLocation & { agentId: string };
 	};
 
+	/** A result the screen already shows: flashed, not spoken. */
+	const quiet = (line: string): OperatorResult => {
+		bridge.flash(line);
+		return { ok: true, spoken: line, quiet: true };
+	};
+
 	const navigate = async (request: NavigateRequest): Promise<OperatorResult> => {
 		const result = requireNavigated(await bridge.navigate(request));
 		switch (request.action) {
+			case 'panel':
+				return quiet(describePanelChange(request, result.panels));
+			case 'command':
+				return quiet(result.ran?.label ?? 'Done');
+			case 'file':
+				return quiet(`Opened ${result.file?.name ?? request.query}`);
+			case 'browse':
+				return quiet(hostOf(result.url ?? request.address));
+			case 'commands':
+				return { ok: true, spoken: `${result.commands?.length ?? 0} commands.` };
+			case 'dismiss':
+				return result.moved ? quiet('Closed') : { ok: false, spoken: OPERATOR_NOTHING_TO_CLOSE };
 			case 'unread-filter':
 				return {
 					ok: true,
@@ -277,9 +349,39 @@ export function createVoiceOperatorExecutor(
 				const refusal = surfaceEncoreRefusal(surface, options.getEncoreFeatures());
 				// Spoken, so the menu arrow becomes a pause.
 				if (refusal) return { ok: false, spoken: refusal.replace(/\s*→\s*/g, ', ') };
-				bridge.openSurface({ surface: surface.id });
-				return { ok: true, spoken: operatorSurfaceLine(surface.label) };
+				const tab = action.tab
+					? surface.tabs?.find((candidate) => candidate.id === action.tab)
+					: undefined;
+				// A surface that is one agent's ("agent settings") opens on the agent
+				// in front, which is the agent its hotkey would act on.
+				const agent = surface.agentClick ? (await agentInFront()).agentId : undefined;
+				bridge.openSurface({
+					surface: surface.id,
+					...(tab ? { tab: tab.id } : {}),
+					...(agent ? { agent } : {}),
+				});
+				return quiet(tab ? `${surface.label}: ${tab.label}` : surface.label);
 			}
+
+			case 'panel':
+				return navigate({
+					action: 'panel',
+					side: action.side,
+					mode: action.mode,
+					...(action.tab ? { tab: action.tab } : {}),
+				});
+
+			case 'run-command':
+				return navigate({ action: 'command', id: action.id });
+
+			case 'open-file':
+				return navigate({ action: 'file', query: action.query });
+
+			case 'browse':
+				return navigate({ action: 'browse', address: action.address });
+
+			case 'dismiss':
+				return navigate({ action: 'dismiss' });
 
 			case 'open-tab': {
 				const front = await agentInFront();
@@ -299,14 +401,8 @@ export function createVoiceOperatorExecutor(
 				if (!opened.success) {
 					throw new VoiceDispatchError(`Could not open a ${action.tab} on ${front.agentName}`);
 				}
-				if (action.tab === 'terminal')
-					return { ok: true, spoken: `New terminal on ${front.agentName}.` };
-				return {
-					ok: true,
-					spoken: action.url
-						? `Opening ${new URL(action.url).host}.`
-						: `New browser on ${front.agentName}.`,
-				};
+				if (action.tab === 'terminal') return quiet(`New terminal on ${front.agentName}`);
+				return quiet(action.url ? hostOf(action.url) : `New browser on ${front.agentName}`);
 			}
 
 			case 'close-tab': {
@@ -324,7 +420,7 @@ export function createVoiceOperatorExecutor(
 				} else {
 					return { ok: false, spoken: 'I can close chat and browser tabs only.' };
 				}
-				return { ok: true, spoken: `Closed ${label}.` };
+				return quiet(`Closed ${label}`);
 			}
 
 			case 'terminal-input': {

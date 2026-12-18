@@ -5,18 +5,36 @@
  * Pinned here: `where` reads the tab really in front (by kind and name), the
  * filter verbs drive the two stores to the asked state rather than flipping
  * them blindly, a walk reports `moved` from what actually changed, and a window
- * without App's agent walk says so instead of claiming a move.
+ * without App's agent walk says so instead of claiming a move. The panels are
+ * driven to the asked state, a palette row runs by id through the registry the
+ * headless palette publishes to, a file opens as Fuzzy File Search's first hit,
+ * and an address goes to the browser tab in front.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const openAgentFile = vi.hoisted(() => vi.fn());
+vi.mock('../../../renderer/services/openAgentFile', () => ({ openAgentFile }));
+
 import { resetAllStores } from '../../helpers/resetStores';
 import { createMockSession } from '../../helpers/mockSession';
-import { createMockAITab, createMockTerminalTab } from '../../helpers/mockTab';
+import {
+	createMockAITab,
+	createMockBrowserTab,
+	createMockTerminalTab,
+} from '../../helpers/mockTab';
 import {
 	readNavigateLocation,
+	readPanelState,
 	registerCycleAgent,
+	registerDismissTopLayer,
 	runNavigateCommand,
 } from '../../../renderer/services/interfaceNavigation';
+import {
+	publishPaletteCommands,
+	requestPaletteCommands,
+	resetPaletteCommandRegistry,
+} from '../../../renderer/services/paletteCommandRegistry';
 import { registerGoToUnread } from '../../../renderer/services/unreadNavigation';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
@@ -43,6 +61,9 @@ beforeEach(() => {
 afterEach(() => {
 	registerCycleAgent(null);
 	registerGoToUnread(null);
+	registerDismissTopLayer(null);
+	resetPaletteCommandRegistry();
+	openAgentFile.mockClear();
 });
 
 describe('readNavigateLocation', () => {
@@ -126,5 +147,169 @@ describe('runNavigateCommand: walks', () => {
 			moved: false,
 			filters: { agents: false, tabs: false },
 		});
+	});
+});
+
+describe('runNavigateCommand: panels', () => {
+	it('closes and opens the Left Bar, bringing it back from hidden', () => {
+		expect(runNavigateCommand({ action: 'panel', side: 'left', mode: 'close' })).toMatchObject({
+			moved: true,
+			panels: { left: false },
+		});
+		// Already closed: asked for, and nothing changed.
+		expect(runNavigateCommand({ action: 'panel', side: 'left', mode: 'close' }).moved).toBe(false);
+
+		useUIStore.setState({ leftSidebarHidden: true });
+		runNavigateCommand({ action: 'panel', side: 'left', mode: 'open' });
+		expect(useUIStore.getState()).toMatchObject({
+			leftSidebarOpen: true,
+			leftSidebarHidden: false,
+		});
+	});
+
+	it('turns the Right Bar to a tab and opens it', () => {
+		useUIStore.setState({ rightPanelOpen: false, activeRightTab: 'files' });
+		const result = runNavigateCommand({
+			action: 'panel',
+			side: 'right',
+			mode: 'open',
+			tab: 'history',
+		});
+		expect(result.panels).toEqual({ ...readPanelState(), right: true, rightTab: 'history' });
+	});
+
+	it('toggling to a tab that is not showing turns the open bar to it instead of closing it', () => {
+		useUIStore.setState({ rightPanelOpen: true, activeRightTab: 'files' });
+		runNavigateCommand({ action: 'panel', side: 'right', mode: 'toggle', tab: 'autorun' });
+		expect(readPanelState()).toMatchObject({ right: true, rightTab: 'autorun' });
+
+		// The same tab again is a plain toggle.
+		runNavigateCommand({ action: 'panel', side: 'right', mode: 'toggle', tab: 'autorun' });
+		expect(readPanelState().right).toBe(false);
+	});
+});
+
+describe('runNavigateCommand: the command palette', () => {
+	it('lists the published rows without the ones that only work inside the open palette', async () => {
+		publishPaletteCommands([
+			{ id: 'gitDiff', label: 'Git: View Diff', keywords: ['changes'], run: () => {} },
+			{ id: 'moveToGroup', label: 'Move to Group...', run: () => {} },
+		]);
+		const result = await runNavigateCommand({ action: 'commands' });
+		expect(result.commands).toEqual([
+			{ id: 'gitDiff', label: 'Git: View Diff', keywords: ['changes'] },
+		]);
+	});
+
+	it('runs a row by id and answers which one ran', async () => {
+		const run = vi.fn();
+		publishPaletteCommands([{ id: 'gitDiff', label: 'Git: View Diff', run }]);
+		const result = await runNavigateCommand({ action: 'command', id: 'gitDiff' });
+		expect(run).toHaveBeenCalledTimes(1);
+		expect(result).toMatchObject({
+			success: true,
+			ran: { id: 'gitDiff', label: 'Git: View Diff' },
+		});
+	});
+
+	it('refuses an id the palette does not list right now', async () => {
+		publishPaletteCommands([{ id: 'gitDiff', label: 'Git: View Diff', run: () => {} }]);
+		expect(await runNavigateCommand({ action: 'command', id: 'gone' })).toMatchObject({
+			success: false,
+		});
+	});
+
+	it('raises demand and waits for the headless palette to publish', async () => {
+		const pending = requestPaletteCommands(1000);
+		publishPaletteCommands([{ id: 'a', label: 'A', run: () => {} }]);
+		expect((await pending)?.map((command) => command.id)).toEqual(['a']);
+	});
+
+	it('answers null, never a hang, when no palette ever publishes', async () => {
+		vi.useFakeTimers();
+		try {
+			const pending = requestPaletteCommands(50);
+			await vi.advanceTimersByTimeAsync(60);
+			expect(await pending).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe('runNavigateCommand: files, the browser, and dismiss', () => {
+	const tree = [
+		{
+			name: 'docs',
+			type: 'folder',
+			children: [{ name: 'README.md', type: 'file' }],
+		},
+		{ name: 'package.json', type: 'file' },
+	];
+
+	it("opens Fuzzy File Search's first hit under the agent's Files root", () => {
+		useSessionStore.setState({
+			// projectRoot is the working directory the Files panel roots at; cwd alone is the fallback.
+			sessions: [{ ...BACKEND, cwd: '/repo', projectRoot: '/repo', fileTree: tree }, DOCS],
+		});
+		const result = runNavigateCommand({ action: 'file', query: 'readme' });
+		expect(result).toMatchObject({ success: true, file: { path: 'docs/README.md' } });
+		expect(openAgentFile).toHaveBeenCalledWith('a-backend', '/repo/docs/README.md');
+	});
+
+	it('says no file matches, and that a file list has not loaded, without opening anything', () => {
+		expect(runNavigateCommand({ action: 'file', query: 'readme' })).toMatchObject({
+			success: false,
+		});
+		useSessionStore.setState({ sessions: [{ ...BACKEND, fileTree: tree }, DOCS] });
+		expect(runNavigateCommand({ action: 'file', query: 'zzzqqq' })).toMatchObject({
+			success: false,
+			error: 'No file matches "zzzqqq"',
+		});
+		expect(openAgentFile).not.toHaveBeenCalled();
+	});
+
+	it('points the browser tab in front at an address through its explicit-navigation field', () => {
+		useSessionStore.setState({
+			sessions: [
+				{
+					...BACKEND,
+					browserTabs: [createMockBrowserTab({ id: 'web-1' })],
+					activeBrowserTabId: 'web-1',
+				},
+				DOCS,
+			],
+		});
+		const result = runNavigateCommand({ action: 'browse', address: 'github.com' });
+		expect(result).toMatchObject({ success: true, url: 'https://github.com/' });
+		const tab = useSessionStore.getState().sessions[0].browserTabs?.[0];
+		expect(tab).toMatchObject({ url: 'https://github.com/', requestedUrl: 'https://github.com/' });
+	});
+
+	it('refuses a file: address to the browser, which opens local files only through nav file', () => {
+		useSessionStore.setState({
+			sessions: [
+				{
+					...BACKEND,
+					browserTabs: [createMockBrowserTab({ id: 'web-1' })],
+					activeBrowserTabId: 'web-1',
+				},
+				DOCS,
+			],
+		});
+		const result = runNavigateCommand({ action: 'browse', address: 'file:///etc/passwd' });
+		expect(result).toMatchObject({ success: false });
+		const untouched = createMockBrowserTab({ id: 'web-1' });
+		expect(useSessionStore.getState().sessions[0].browserTabs?.[0]).toMatchObject({
+			url: untouched.url,
+		});
+	});
+
+	it('closes the top modal through the layer stack and reports whether one closed', async () => {
+		expect(await runNavigateCommand({ action: 'dismiss' })).toMatchObject({ success: false });
+		registerDismissTopLayer(async () => true);
+		expect(await runNavigateCommand({ action: 'dismiss' })).toMatchObject({ moved: true });
+		registerDismissTopLayer(async () => false);
+		expect(await runNavigateCommand({ action: 'dismiss' })).toMatchObject({ moved: false });
 	});
 });

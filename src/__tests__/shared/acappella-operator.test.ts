@@ -14,7 +14,6 @@ import {
 	matchTerminalRunAnswer,
 	navigationAction,
 	operatorLandingLine,
-	operatorSurfaceLine,
 	operatorUnreadFilterLine,
 	operatorWorkingLine,
 	spokenAddress,
@@ -146,11 +145,24 @@ describe('matchOperatorCommand: where and who is working', () => {
 		"what's running",
 		'which agents are working',
 		'who is busy',
-		'list running agents',
-		'show me the busy agents',
+		'tell me the running agents',
 		'is anything running',
 	])('reads %s as the working report', (utterance) => {
 		expect(match(utterance)).toEqual({ kind: 'report-working' });
+	});
+
+	it('leaves "show running agents" to the agent switcher: asking to see is not asking to hear', () => {
+		expect(match('show running agents')).toBeNull();
+		expect(match('show me the busy agents')).toBeNull();
+	});
+
+	it.each([
+		['show me the next unread message', 'next'],
+		['show me the first unread', 'next'],
+		['read my unread messages', 'next'],
+		['open the previous unread tab', 'previous'],
+	])('reads %s as the %s unread walk', (utterance, direction) => {
+		expect(match(utterance)).toEqual(nav({ action: 'unread', direction }));
 	});
 });
 
@@ -186,10 +198,23 @@ describe('matchOperatorCommand: tabs, terminals, and browsers', () => {
 			tab: 'browser',
 			url: 'https://github.com',
 		});
-		expect(match('go to github dot com')).toMatchObject({ url: 'https://github.com' });
-		expect(match('browse to docs.github.com/en')).toMatchObject({
-			url: 'https://docs.github.com/en',
+		expect(match('open github dot com in a new tab')).toMatchObject({
+			kind: 'open-tab',
+			url: 'https://github.com',
 		});
+	});
+
+	it('points the browser tab in front at an address said with a going verb', () => {
+		expect(match('go to github dot com')).toEqual({
+			kind: 'browse',
+			address: 'https://github.com',
+		});
+		expect(match('browse to docs.github.com/en')).toEqual({
+			kind: 'browse',
+			address: 'https://docs.github.com/en',
+		});
+		// "In a new tab" overrides the verb: the page in front stays.
+		expect(match('go to github.com in a new tab')).toMatchObject({ kind: 'open-tab' });
 	});
 
 	it('does not read a name as an address', () => {
@@ -380,7 +405,6 @@ describe('what the Operator says back', () => {
 
 	it('has short lines for the other outcomes', () => {
 		expect(OPERATOR_NOTHING_UNREAD).toBe('Nothing unread.');
-		expect(operatorSurfaceLine('Usage Dashboard')).toBe('Opening Usage Dashboard.');
 	});
 });
 

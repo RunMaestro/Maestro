@@ -32,6 +32,7 @@ import {
 	type RenameInstanceModalData,
 } from '../../stores/modalStore';
 import { useUIStore } from '../../stores/uiStore';
+import { usePaletteCommandsWanted } from '../../services/paletteCommandRegistry';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { VoiceSetupModal } from '../Settings/ACappella/VoiceSetupModal';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
@@ -853,6 +854,19 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		};
 	}, [shouldPrefetchModals, prefetchQuickActions]);
 
+	// The palette the user sees, and a second one that renders nothing and only
+	// publishes its command list while a script or a voice is driving the app
+	// (`paletteCommandRegistry`). Two instances of one component, so the commands
+	// `maestro-cli nav run` reaches are built by the code that draws Cmd+K.
+	const paletteCommandsWanted = usePaletteCommandsWanted();
+	const quickActionInstances = useMemo(
+		() => [
+			...(quickActionOpen ? (['palette'] as const) : []),
+			...(paletteCommandsWanted ? (['headless'] as const) : []),
+		],
+		[quickActionOpen, paletteCommandsWanted]
+	);
+
 	return (
 		<>
 			{/* --- QUICK ACTIONS MODAL (Cmd+K) --- */}
@@ -863,8 +877,10 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						: null
 				}
 			>
-				{quickActionOpen && (
+				{quickActionInstances.map((instance) => (
 					<QuickActionsModal
+						key={instance}
+						headless={instance === 'headless'}
 						theme={theme}
 						sessions={sessions}
 						visibleSessions={visibleSessions}
@@ -873,7 +889,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						groups={groups}
 						setGroups={setGroups}
 						shortcuts={shortcuts}
-						initialMode={quickActionInitialMode}
+						initialMode={instance === 'headless' ? 'main' : quickActionInitialMode}
 						setQuickActionOpen={setQuickActionOpen}
 						setActiveSessionId={setActiveSessionId}
 						addNewSession={addNewSession}
@@ -979,7 +995,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onNavBack={onNavBack}
 						onNavForward={onNavForward}
 					/>
-				)}
+				))}
 			</LazyBoundary>
 
 			{/* --- LIGHTBOX MODAL --- */}

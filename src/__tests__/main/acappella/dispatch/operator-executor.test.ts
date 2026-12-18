@@ -4,8 +4,9 @@
  *
  * What is pinned here: a go-to is a navigation (empty prompt, so nothing is
  * ever sent), a walk says so honestly when there is nothing to move to, a
- * surface whose Encore Feature is off is refused by name instead of opened, and
- * every tab action lands on the agent the WINDOW has in front.
+ * surface whose Encore Feature is off is refused by name instead of opened,
+ * every tab action lands on the agent the WINDOW has in front, and an action
+ * the screen already shows is flashed there instead of spoken.
  */
 
 import { describe, expect, it, vi } from 'vitest';
@@ -94,6 +95,7 @@ function setup(
 		),
 		editDraft: vi.fn(async () => ({ success: true })),
 		openSurface: vi.fn(),
+		flash: vi.fn(),
 		openTerminalTab: vi.fn(async () => ({ success: true, tabId: 'term-1' })),
 		openBrowserTab: vi.fn(async () => ({ success: true, tabId: 'web-1' })),
 		writeTerminalTab: vi.fn(async () => options.wrote ?? { success: true, tabName: 'Terminal 1' }),
@@ -211,9 +213,11 @@ describe('createVoiceOperatorExecutor: tabs and terminals', () => {
 
 	it('opens a terminal, a blank browser, and an address on the agent in front', async () => {
 		const { operate, bridge } = setup();
-		expect((await operate({ kind: 'open-tab', tab: 'terminal' }, { roster: ROSTER })).spoken).toBe(
-			'New terminal on Backend.'
-		);
+		expect(await operate({ kind: 'open-tab', tab: 'terminal' }, { roster: ROSTER })).toEqual({
+			ok: true,
+			spoken: 'New terminal on Backend',
+			quiet: true,
+		});
 		expect(bridge.openTerminalTab).toHaveBeenCalledWith('a-backend', {});
 
 		await operate({ kind: 'open-tab', tab: 'browser' }, { roster: ROSTER });
@@ -224,7 +228,8 @@ describe('createVoiceOperatorExecutor: tabs and terminals', () => {
 			{ roster: ROSTER }
 		);
 		expect(bridge.openBrowserTab).toHaveBeenLastCalledWith('a-backend', 'https://github.com');
-		expect(site.spoken).toBe('Opening github.com.');
+		expect(site).toEqual({ ok: true, spoken: 'github.com', quiet: true });
+		expect(bridge.flash).toHaveBeenLastCalledWith('github.com');
 	});
 
 	it('refuses a tab action when no agent is open', async () => {
@@ -241,7 +246,7 @@ describe('createVoiceOperatorExecutor: tabs and terminals', () => {
 	it('closes the chat tab in front, and a browser tab by its own verb', async () => {
 		const chat = setup();
 		expect((await chat.operate({ kind: 'close-tab' }, { roster: ROSTER })).spoken).toBe(
-			'Closed Auth bug.'
+			'Closed Auth bug'
 		);
 		expect(chat.bridge.closeAiTab).toHaveBeenCalledWith('a-backend', 't-auth');
 
@@ -357,7 +362,28 @@ describe('createVoiceOperatorExecutor: open-surface', () => {
 		const { operate, bridge } = setup();
 		const result = await operate({ kind: 'open-surface', surface: 'settings' }, { roster: ROSTER });
 		expect(bridge.openSurface).toHaveBeenCalledWith({ surface: 'settings' });
-		expect(result).toEqual({ ok: true, spoken: 'Opening Settings.' });
+		// On screen the moment it opens, so it is flashed and not spoken.
+		expect(result).toEqual({ ok: true, spoken: 'Settings', quiet: true });
+		expect(bridge.flash).toHaveBeenCalledWith('Settings');
+	});
+
+	it('opens a surface on one of its tabs', async () => {
+		const { operate, bridge } = setup();
+		const result = await operate(
+			{ kind: 'open-surface', surface: 'settings', tab: 'shortcuts' },
+			{ roster: ROSTER }
+		);
+		expect(bridge.openSurface).toHaveBeenCalledWith({ surface: 'settings', tab: 'shortcuts' });
+		expect(result.spoken).toBe('Settings: Shortcuts');
+	});
+
+	it("opens one agent's surface on the agent in front", async () => {
+		const { operate, bridge } = setup();
+		await operate({ kind: 'open-surface', surface: 'agent-settings' }, { roster: ROSTER });
+		expect(bridge.openSurface).toHaveBeenCalledWith({
+			surface: 'agent-settings',
+			agent: 'a-backend',
+		});
 	});
 
 	it('refuses a surface whose Encore Feature is off, and says how to turn it on', async () => {
@@ -380,6 +406,86 @@ describe('createVoiceOperatorExecutor: open-surface', () => {
 		await expect(
 			operate({ kind: 'open-surface', surface: 'nowhere' }, { roster: ROSTER })
 		).rejects.toBeInstanceOf(VoiceDispatchError);
+	});
+});
+
+describe('createVoiceOperatorExecutor: panels, the palette, files, and the browser', () => {
+	it('sends a panel command as maestro-cli nav panel does, and flashes what it left', async () => {
+		const { operate, bridge } = setup({
+			navigated: { moved: true, panels: { left: false, right: true, rightTab: 'history' } },
+		});
+		const left = await operate({ kind: 'panel', side: 'left', mode: 'close' }, { roster: ROSTER });
+		expect(bridge.navigate).toHaveBeenLastCalledWith({
+			action: 'panel',
+			side: 'left',
+			mode: 'close',
+		});
+		expect(left).toEqual({ ok: true, spoken: 'Left Bar hidden', quiet: true });
+
+		const right = await operate(
+			{ kind: 'panel', side: 'right', mode: 'open', tab: 'history' },
+			{ roster: ROSTER }
+		);
+		expect(bridge.navigate).toHaveBeenLastCalledWith({
+			action: 'panel',
+			side: 'right',
+			mode: 'open',
+			tab: 'history',
+		});
+		expect(right.spoken).toBe('Right Bar: History');
+	});
+
+	it('runs a palette command by id and acknowledges it by the label the window ran', async () => {
+		const { operate, bridge } = setup({
+			navigated: { moved: true, ran: { id: 'gitDiff', label: 'Git: View Diff' } },
+		});
+		const result = await operate(
+			{ kind: 'run-command', id: 'gitDiff', label: 'a stale label' },
+			{ roster: ROSTER }
+		);
+		expect(bridge.navigate).toHaveBeenLastCalledWith({ action: 'command', id: 'gitDiff' });
+		expect(result).toEqual({ ok: true, spoken: 'Git: View Diff', quiet: true });
+	});
+
+	it('says out loud that a palette command is gone', async () => {
+		const { operate } = setup({ navigated: { success: false, error: 'No command "x" right now' } });
+		await expect(
+			operate({ kind: 'run-command', id: 'x', label: 'X' }, { roster: ROSTER })
+		).rejects.toThrow('No command "x" right now');
+	});
+
+	it('opens a file by query and a page by address', async () => {
+		const file = setup({
+			navigated: { moved: true, file: { path: 'docs/README.md', name: 'README.md' } },
+		});
+		expect(
+			await file.operate({ kind: 'open-file', query: 'read me.md' }, { roster: ROSTER })
+		).toEqual({ ok: true, spoken: 'Opened README.md', quiet: true });
+		expect(file.bridge.navigate).toHaveBeenLastCalledWith({ action: 'file', query: 'read me.md' });
+
+		const page = setup({ navigated: { moved: true, url: 'https://news.ycombinator.com/' } });
+		expect(
+			await page.operate({ kind: 'browse', address: 'hacker news' }, { roster: ROSTER })
+		).toEqual({ ok: true, spoken: 'news.ycombinator.com', quiet: true });
+		expect(page.bridge.navigate).toHaveBeenLastCalledWith({
+			action: 'browse',
+			address: 'hacker news',
+		});
+	});
+
+	it('closes the modal on top, and says so when nothing was open', async () => {
+		const open = setup({ navigated: { moved: true } });
+		expect(await open.operate({ kind: 'dismiss' }, { roster: ROSTER })).toEqual({
+			ok: true,
+			spoken: 'Closed',
+			quiet: true,
+		});
+		const none = setup({ navigated: { moved: false } });
+		expect(await none.operate({ kind: 'dismiss' }, { roster: ROSTER })).toEqual({
+			ok: false,
+			spoken: 'Nothing is open to close.',
+		});
+		expect(none.bridge.flash).not.toHaveBeenCalled();
 	});
 });
 

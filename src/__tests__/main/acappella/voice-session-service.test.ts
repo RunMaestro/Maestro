@@ -48,7 +48,12 @@ import {
 	type VoiceFocusTarget,
 	type VoiceOperatorExecutor,
 	type VoiceRouteExecutor,
+	OPERATOR_MODEL_MULTI_REFUSAL,
+	OPERATOR_QUESTION_DROPPED,
+	OPERATOR_REMOTE_REFUSAL,
 } from '../../../main/acappella/voice-session-service';
+import { OPERATOR_NO_CONTROL } from '../../../shared/acappella/operator-intent';
+import type { PaletteCommandInfo } from '../../../shared/interfaceNavigation';
 import type { AgentOutputChunk } from '../../../main/acappella/speech';
 import type { BackgroundAnnouncementSetting } from '../../../shared/acappella/announcements';
 import type { RosterAgent, VoiceEvent, VoiceEventType } from '../../../shared/acappella/protocol';
@@ -217,6 +222,8 @@ function makeHarness(
 		executeRoute?: VoiceRouteExecutor;
 		/** The Operator's executor; absent means a session wired without one. */
 		operate?: VoiceOperatorExecutor;
+		/** The command palette's rows, as `maestro-cli nav commands` answers them. */
+		getPaletteCommands?: () => Promise<PaletteCommandInfo[] | null>;
 		watchTerminalInput?: (listener: (processId: string, data: string) => void) => () => void;
 		getForceSendAllowed?: () => boolean;
 		onSpeechChunk?: (chunk: TtsChunk) => void;
@@ -267,6 +274,7 @@ function makeHarness(
 		refineTranscript: overrides.refineTranscript,
 		executeRoute: overrides.executeRoute ?? (executor as unknown as VoiceRouteExecutor),
 		operate: overrides.operate,
+		getPaletteCommands: overrides.getPaletteCommands,
 		watchTerminalInput: overrides.watchTerminalInput,
 		onSpeechChunk: overrides.onSpeechChunk,
 		flushPlayback: overrides.flushPlayback,
@@ -1014,6 +1022,208 @@ describe('VoiceSessionService Operator', () => {
 		expect(h.events.find((e) => e.type === 'session-error')).toMatchObject({
 			code: 'dispatch-failed',
 			message: 'The tab is gone',
+		});
+	});
+
+	describe('everything the interface can do, said loosely', () => {
+		const PALETTE: PaletteCommandInfo[] = [
+			{ id: 'gitDiff', label: 'Git: View Diff' },
+			{ id: 'closeAllTabs', label: 'Close All Tabs' },
+		];
+		/** An executor whose result is on screen: flashed, never spoken. */
+		function quietHarness() {
+			const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+				ok: true,
+				spoken: 'Done',
+				quiet: true,
+			}));
+			const h = makeHarness({ operate, getPaletteCommands: async () => PALETTE });
+			return { h, operate };
+		}
+		function spoken(h: Harness): string {
+			return h.events
+				.filter(
+					(e): e is Extract<VoiceEvent, { type: 'speak-sentence' }> => e.type === 'speak-sentence'
+				)
+				.map((e) => e.text)
+				.join(' ');
+		}
+
+		it('runs a loosely worded command with no Brain, and gives the floor back without speaking', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('Collapse the left panel.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			expect(operate.mock.calls[0][0]).toEqual({ kind: 'panel', side: 'left', mode: 'close' });
+			expect(h.brain.contexts).toHaveLength(0);
+			expect(h.executor).not.toHaveBeenCalled();
+			// The screen showed it. Saying it too would hold the next command off.
+			expect(h.types()).not.toContain('speak-start');
+		});
+
+		it('runs a command palette row by the name a person calls it', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('show me the git diff');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+
+			expect(operate.mock.calls[0][0]).toEqual({
+				kind: 'run-command',
+				id: 'gitDiff',
+				label: 'Git: View Diff',
+			});
+			expect(h.brain.contexts).toHaveLength(0);
+		});
+
+		it('runs several commands said in one breath, in order', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('collapse the left panel and then open the right panel');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(2));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			expect(operate.mock.calls.map(([action]) => action)).toEqual([
+				{ kind: 'panel', side: 'left', mode: 'close' },
+				{ kind: 'panel', side: 'right', mode: 'open' },
+			]);
+		});
+
+		it('ends a sequence at the first step that fails', async () => {
+			const { h, operate } = quietHarness();
+			operate.mockResolvedValueOnce({ ok: false, spoken: 'Nothing is open to close.' });
+			await start(h);
+
+			h.service.submitUtterance('close that and open the right panel');
+			await vi.waitFor(() => expect(spoken(h)).toContain('Nothing is open to close.'));
+
+			expect(operate).toHaveBeenCalledTimes(1);
+		});
+
+		it('asks before a command that removes something, and runs it only on "yes"', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('close all tabs');
+			await vi.waitFor(() => expect(spoken(h)).toContain('Close All Tabs. Say yes to confirm.'));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+			expect(operate).not.toHaveBeenCalled();
+
+			h.service.submitUtterance('Yes.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+			expect(operate.mock.calls[0][0]).toMatchObject({ kind: 'run-command', id: 'closeAllTabs' });
+		});
+
+		it('does not take the command said again as the confirmation', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('close all tabs');
+			await vi.waitFor(() => expect(spoken(h)).toContain('Say yes to confirm.'));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			// A recogniser that misheard once can mishear twice: only "yes" confirms.
+			h.service.submitUtterance('close all tabs');
+			await vi.waitFor(() => expect(h.types().filter((t) => t === 'speak-end')).toHaveLength(2));
+			expect(operate).not.toHaveBeenCalled();
+		});
+
+		it('drops the command on "no"', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('close all tabs');
+			await vi.waitFor(() => expect(spoken(h)).toContain('Say yes to confirm.'));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			h.service.submitUtterance('no');
+			await vi.waitFor(() => expect(spoken(h)).toContain(OPERATOR_QUESTION_DROPPED));
+			expect(operate).not.toHaveBeenCalled();
+			expect(h.executor).not.toHaveBeenCalled();
+		});
+
+		it('says there is no such control instead of sending an interface order to an agent', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('collapse the foo panel');
+			await vi.waitFor(() => expect(spoken(h)).toContain(OPERATOR_NO_CONTROL));
+
+			expect(operate).not.toHaveBeenCalled();
+			expect(h.executor).not.toHaveBeenCalled();
+		});
+
+		it('resolves the control a Brain names against the palette', async () => {
+			const { h, operate } = quietHarness();
+			h.brain.decision = {
+				target: 'conductor',
+				tabAction: 'current',
+				prompt: 'Git: View Diff',
+				confidence: 0.9,
+				intent: 'operate',
+			};
+			await start(h);
+
+			h.service.submitUtterance('what did I touch since this morning');
+			await vi.waitFor(() => expect(spoken(h)).toContain('Say yes to confirm.'));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+			// A model's guess at a palette row runs only after the user says yes.
+			expect(operate).not.toHaveBeenCalled();
+
+			h.service.submitUtterance('Yes.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+
+			expect(operate.mock.calls[0][0]).toMatchObject({ kind: 'run-command', id: 'gitDiff' });
+			expect(h.executor).not.toHaveBeenCalled();
+		});
+
+		it('refuses a model guess that names several palette steps at once', async () => {
+			const { h, operate } = quietHarness();
+			h.brain.decision = {
+				target: 'conductor',
+				tabAction: 'current',
+				prompt: 'collapse the left panel and then Git: View Diff',
+				confidence: 0.9,
+				intent: 'operate',
+			};
+			await start(h);
+
+			h.service.submitUtterance('sort out my screen');
+			await vi.waitFor(() => expect(spoken(h)).toContain(OPERATOR_MODEL_MULTI_REFUSAL));
+			expect(operate).not.toHaveBeenCalled();
+		});
+
+		it('refuses a paired device the palette, browse and file actions the microphone may take', async () => {
+			const { h, operate } = quietHarness();
+			await h.service.startSession({
+				scope: { kind: 'conductor' },
+				source: 'hotkey',
+				origin: { kind: 'remote', deviceId: 'phone-1', deviceName: 'Phone' },
+			});
+			h.events.length = 0;
+			takeEdges();
+
+			h.service.submitUtterance('Git: View Diff');
+			await vi.waitFor(() => expect(spoken(h)).toContain(OPERATOR_REMOTE_REFUSAL));
+			expect(operate).not.toHaveBeenCalled();
+		});
+
+		it('still drives agents, tabs and panels when the window never answers with its palette', async () => {
+			const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+				ok: true,
+				spoken: 'Done',
+				quiet: true,
+			}));
+			const h = makeHarness({ operate, getPaletteCommands: async () => null });
+			await start(h);
+
+			h.service.submitUtterance('open the right panel');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+			expect(operate.mock.calls[0][0]).toEqual({ kind: 'panel', side: 'right', mode: 'open' });
 		});
 	});
 

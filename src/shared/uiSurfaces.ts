@@ -547,6 +547,16 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'quickAction',
 	},
 	{
+		// The same modal in its agents mode: every agent, with the ones at work
+		// listed first. "Show running agents" by voice lands here.
+		id: 'agent-switcher',
+		label: 'Agent Switcher',
+		aliases: ['switch-agent', 'agents'],
+		modal: 'quickAction',
+		description: 'Jump to any agent, with the agents at work listed first.',
+		shortcutId: 'agentSwitcher',
+	},
+	{
 		// Not a modal: Quick Chat is its own floating window, opened through the
 		// main process (see openUiSurface). Its hotkey is system-wide and lives in
 		// the Quick Chat settings rather than DEFAULT_SHORTCUTS, so no shortcutId.

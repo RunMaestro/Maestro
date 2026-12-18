@@ -61,7 +61,7 @@ export const ROUTE_SYSTEM_PROMPT = [
 	'You route spoken instructions inside Maestro, a desktop app that runs several AI coding agents at once.',
 	'Given one utterance and the list of running agents, decide which agent it is for, what to do with tabs, and what prompt to actually send.',
 	'',
-	'- For interface control, set "intent": "operate" and "prompt" to one supported command: next/previous unread, next/previous agent, next/previous tab, show all tabs, show unread tabs, where am I, who is working, open <surface name>, open a new tab, open a terminal, open a browser, open <URL>, close this tab, or type <text> into the current input. These actions control Maestro and must never be sent as agent chat. For an unsupported interface action, ask with "clarify" instead of sending it to an agent.',
+	'- For interface control, set "intent": "operate" and "prompt" to ONE command, in plain words: next/previous unread, next/previous agent, next/previous tab, show all tabs, show unread tabs, where am I, who is working, go to <agent or tab name>, open/close the left panel, open/close the right panel, show files, show history, show auto run, open <surface name>, open a new tab, open a terminal, open a browser, open <URL>, navigate the browser tab to <URL>, open the file <name>, close this tab, type <text> into the current input, or the exact name of a listed Maestro control. These actions control Maestro and must never be sent as agent chat. For an interface action none of these covers, ask with "clarify" instead of sending it to an agent.',
 	'Rules:',
 	'- Answer with ONE JSON object and nothing else. No prose, no code fence.',
 	'- "target" is either the string "conductor" or {"sessionId": "<an id from the roster>"}. Never invent an id.',
@@ -182,6 +182,15 @@ export function buildRouteUserPrompt(input: string, context: VoiceRouteContext):
 	}
 
 	if (context.frontTab) lines.push('', ...serializeTabBriefing(context.frontTab));
+
+	const controls = context.operatorCommands ?? [];
+	if (controls.length > 0) {
+		lines.push(
+			'',
+			'Maestro controls that may be what the user means. To use one, set "intent": "operate" and "prompt" to its name exactly:'
+		);
+		for (const control of controls) lines.push(`- ${control}`);
+	}
 
 	const recent = context.recentUtterances ?? [];
 	if (recent.length > 0) {

@@ -205,6 +205,16 @@ describe('buildRouteUserPrompt', () => {
 		expect(prompt).toContain('Utterance: open auth');
 	});
 
+	it('lists the Maestro controls nearest the utterance, and nothing when there are none', () => {
+		const prompt = buildRouteUserPrompt('what changed', {
+			...CONTEXT,
+			operatorCommands: ['Git: View Diff', 'Git: View Log'],
+		});
+		expect(prompt).toContain('"intent": "operate"');
+		expect(prompt).toContain('- Git: View Diff\n- Git: View Log');
+		expect(buildRouteUserPrompt('what changed', CONTEXT)).not.toContain('Maestro controls');
+	});
+
 	it('shows the tab in front as already read, with its latest messages', () => {
 		const prompt = buildRouteUserPrompt("what's going on here", {
 			...CONTEXT,
