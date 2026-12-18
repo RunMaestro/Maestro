@@ -23,7 +23,12 @@ import { AgentDetector } from '../../agents';
 import type { InteractiveReplayController } from '../../agents/claude-interactive-replay';
 import type { ProcessConfig as ProcessSpawnConfig, SpawnResult } from '../../process-manager/types';
 import { logger } from '../../utils/logger';
-import { getChildProcesses } from '../../process-manager/utils/childProcessInfo';
+import {
+	getChildProcesses,
+	type ChildProcessInfo,
+} from '../../process-manager/utils/childProcessInfo';
+import { REMOTE_SHELL_PID_REPORT } from '../../process-manager/utils/remoteShellPid';
+import { getRemoteChildProcesses } from '../../utils/remote-process-info';
 import { addBreadcrumb } from '../../utils/sentry';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import {
@@ -175,6 +180,13 @@ interface ProcessQuery {
 	includeUnsentAnswer?: boolean;
 	/** Skip the 1s TTL cache and perform a fresh scan (used by Process Monitor manual Refresh). */
 	bypassCache?: boolean;
+	/**
+	 * For SSH terminal tabs, ask the remote what the shell is running instead of
+	 * scanning the local `ssh` client (which never has children). One ssh round
+	 * trip per SSH terminal, so only fail-closed quit and restart checks ask for
+	 * it, and the result is never cached.
+	 */
+	includeRemoteTerminalWork?: boolean;
 }
 
 export interface ProcessHandlerDependencies {
@@ -275,6 +287,29 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		getMainWindow,
 		safeSend,
 	} = deps;
+
+	/**
+	 * What an SSH terminal tab's shell is running on its remote, or `null` when
+	 * that cannot be told: the remote is gone or disabled, the shell never
+	 * reported its pid, or the remote did not answer. Fail-closed callers read
+	 * `null` as busy, as they do for a local scan that fails.
+	 *
+	 * The question goes to the host the terminal connected to (`connectedWith`),
+	 * not the remote's current settings: after an edit to its host, port or
+	 * user, the saved pid would be looked up on another machine, which could
+	 * report nothing and let a restart cut the running command.
+	 */
+	const getSshTerminalChildProcesses = async (
+		connectedWith: SshRemoteConfig,
+		remoteShellPid: number | undefined
+	): Promise<ChildProcessInfo[] | null> => {
+		if (!remoteShellPid) return null;
+		const stillConfigured = getSshRemoteConfig(createSshRemoteStoreAdapter(settingsStore), {
+			sessionSshConfig: { enabled: true, remoteId: connectedWith.id },
+		}).config;
+		if (!stillConfigured) return null;
+		return getRemoteChildProcesses(connectedWith, remoteShellPid);
+	};
 
 	// The launches that skip process:spawn (group chat, consults, Cue, groomed one-shots) check a
 	// hosted agent against the same records this handler's backstop reads.
@@ -717,6 +752,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			watchProcessManagerForCacheInvalidation(processManager);
 			const includeChildProcesses = options?.includeChildProcesses !== false;
 			const includeUnsentAnswer = options?.includeUnsentAnswer === true;
+			const includeRemoteTerminalWork = options?.includeRemoteTerminalWork === true;
 			const bypassCache = options?.bypassCache === true;
 			const processes = processManager.getAll();
 			const relayTurns = getLiveRelayConversationTurns();
@@ -754,9 +790,12 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 							// A Windows ConPTY terminal has pid 0 until settleTerminalPid fills it
 							// in. Its children cannot be scanned yet, so report them unknown and let
 							// a fail-closed caller hold the restart instead of reading it as idle.
-							const children = p.pid
-								? await getChildProcesses(p.pid, { reportUnknown: true })
-								: null;
+							const children =
+								includeRemoteTerminalWork && p.terminalSshRemote
+									? await getSshTerminalChildProcesses(p.terminalSshRemote, p.remoteShellPid)
+									: p.pid
+										? await getChildProcesses(p.pid, { reportUnknown: true })
+										: null;
 							if (children === null) {
 								entry.childProcessesUnknown = true;
 							} else if (children.length > 0) {
@@ -798,8 +837,9 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			};
 
 			let result: Array<Record<string, unknown>>;
-			if (includeUnsentAnswer) {
-				// Quit-time unsent answer snapshots must always reflect live streamedText state.
+			if (includeUnsentAnswer || includeRemoteTerminalWork) {
+				// Quit-time unsent answer snapshots must always reflect live streamedText state,
+				// and a remote terminal check answers a fail-closed check that must be fresh.
 				result = await buildResult();
 			} else {
 				const cacheKey: ActiveProcessCacheKey = includeChildProcesses
@@ -1044,6 +1084,9 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 							remoteParts.push(envExports.join(' && '));
 						}
 
+						// Report the remote shell's pid (the shell `exec` keeps it) so a quit
+						// or restart check can ask the remote what the terminal is running.
+						remoteParts.push(REMOTE_SHELL_PID_REPORT);
 						// `-l` makes the remote shell a LOGIN shell, matching what the user gets from
 						// a plain `ssh host`. Because we pass a remote command, sshd runs it under a
 						// non-login shell, so without `-l` the login profiles never run. On macOS that
@@ -1082,6 +1125,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 								cwd: os.homedir(),
 								command,
 								args: sshArgs,
+								terminalSshRemote: { ...sshResult.config },
 								...(oneShotCommand && { oneShotCommand }),
 								shellEnvVars: mergedEnvVars,
 								cols: config.cols || 80,
