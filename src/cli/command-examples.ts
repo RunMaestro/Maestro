@@ -642,6 +642,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 
 	// A Cappella voice
 	'voice status': ['maestro-cli voice status --json'],
+	'voice say': [
+		'maestro-cli voice say "collapse the left panel"',
+		'maestro-cli voice say "open the usage dashboard" --dry-run --json',
+		'maestro-cli voice say "run npm test in the terminal" --yes',
+	],
 	'voice start': [
 		'maestro-cli voice start --conductor',
 		'maestro-cli voice start --agent <agent-id> --paused',

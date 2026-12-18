@@ -40,9 +40,9 @@ import {
 } from '../../shared/acappella/document-scope';
 import type { RouteDecision } from '../../shared/acappella/route-decision';
 import {
+	describeOperatorPlan,
 	matchOperatorChoice,
 	nearestOperatorCommands,
-	planOperatorIntent,
 	type OperatorChoice,
 	type OperatorPlan,
 } from '../../shared/acappella/operator-intent';
@@ -122,6 +122,7 @@ import type { FrontTabRef } from './router/routing-context';
 import type { TabBriefing } from '../../shared/acappella/tab-briefing';
 import { PendingSendQueue } from './session/pending-send-queue';
 import { SpeechOutputCoordinator } from './session/speech-output';
+import { carryOutOperatorPlan, OperatorPaletteCache, planOperatorLine } from './operator-line';
 
 const LOG_CONTEXT = 'ACappella';
 
@@ -150,12 +151,6 @@ export const OPERATOR_REMOTE_REFUSAL = 'Only this computer can do that.';
 /** Said when a model's guess names several reaching steps: each needs its own yes. */
 export const OPERATOR_MODEL_MULTI_REFUSAL = 'Say those one at a time, and I will confirm each.';
 
-/** How long the command palette's rows are planned against before they are read again. */
-const PALETTE_COMMANDS_FRESH_MS = 5_000;
-
-/** The longest a turn waits for the FIRST read of the command palette. */
-const PALETTE_COMMANDS_FIRST_READ_MS = 1_500;
-
 /** A question the Operator asked, as it waits for the answer. */
 interface OperatorQuestion {
 	options: OperatorChoice[];
@@ -170,12 +165,6 @@ interface OperatorQuestion {
 
 interface PendingOperatorQuestion extends OperatorQuestion {
 	timer: ReturnType<typeof setTimeout>;
-}
-
-/** A plan as one log word: what it will do, never what was said. */
-function describeOperatorPlan(plan: OperatorPlan): string {
-	if (plan.kind === 'run') return plan.actions.map((action) => action.kind).join('+');
-	return plan.kind;
 }
 
 // ---------------------------------------------------------------------------
@@ -653,15 +642,8 @@ export class VoiceSessionService {
 	 */
 	private pendingOperatorQuestion: PendingOperatorQuestion | null = null;
 
-	/**
-	 * The command palette's rows as last read. The array is replaced only when
-	 * its content changes: the planner caches its index on this identity.
-	 */
-	private paletteCommands: readonly PaletteCommandInfo[] = [];
-	private paletteCommandsKey = '';
-	private paletteCommandsAt = 0;
-	private paletteRefresh: Promise<void> | null = null;
-	private readonly getPaletteCommands?: () => Promise<PaletteCommandInfo[] | null>;
+	/** The command palette's rows as last read, the same cache `voice say` plans with. */
+	private readonly palette: OperatorPaletteCache;
 
 	/**
 	 * The tab the Conductor last put in front of the user, by a landing or a
@@ -706,7 +688,7 @@ export class VoiceSessionService {
 		this.refineTranscript = options.refineTranscript;
 		this.executeRoute = options.executeRoute;
 		this.operate = options.operate;
-		this.getPaletteCommands = options.getPaletteCommands;
+		this.palette = new OperatorPaletteCache(options.getPaletteCommands);
 		this.watchTerminalInput = options.watchTerminalInput;
 		this.maxSpokenSentences = options.maxSpokenSentences ?? DEFAULT_MAX_SPOKEN_SENTENCES;
 		this.maxSentencesPerTurn = options.maxSentencesPerTurn;
@@ -1098,7 +1080,7 @@ export class VoiceSessionService {
 		// Read the command palette now, behind the open floor, so the first thing
 		// said can already be any command it lists.
 		if ((this.scope ?? { kind: 'conductor' }).kind === 'conductor' && this.operate) {
-			void this.refreshPaletteCommands();
+			void this.palette.refresh();
 		}
 
 		return this.getSnapshot();
@@ -1684,7 +1666,7 @@ export class VoiceSessionService {
 			let tentativePlan: OperatorPlan | null = null;
 			const operates = scope.kind === 'conductor' && this.operate !== undefined && !skipOperator;
 			if (operates) {
-				await this.paletteCommandsReady();
+				await this.palette.ready();
 				if (!this.isCurrentTurn(turn)) return;
 				const plan = this.planOperator(utterance, roster);
 				if (plan && (!plan.tentative || this.providers.brain.tier === 'mock')) {
@@ -1704,7 +1686,7 @@ export class VoiceSessionService {
 				// The few controls nearest what was said, so "operate" can name one.
 				const nearest = nearestOperatorCommands(utterance, {
 					roster,
-					commands: this.paletteCommands,
+					commands: this.palette.commands,
 				});
 				if (nearest.length > 0) context.operatorCommands = nearest;
 			}
@@ -2019,59 +2001,7 @@ export class VoiceSessionService {
 
 	/** What a sentence asks of the interface, against the roster and the palette as last read. */
 	private planOperator(text: string, roster: readonly RosterAgent[]): OperatorPlan | null {
-		return planOperatorIntent(text, { roster, commands: this.paletteCommands });
-	}
-
-	/**
-	 * Read the command palette's rows again, in the background.
-	 *
-	 * The rows change with the agent in front ("View Agent Memories for X") and
-	 * with what is running, so every Conductor turn asks. A turn never waits on
-	 * the answer once one is held: a command is run by id against the window's
-	 * own live list, so a stale row costs a wrong label, never a wrong action.
-	 */
-	private refreshPaletteCommands(): Promise<void> {
-		if (!this.getPaletteCommands) return Promise.resolve();
-		this.paletteRefresh ??= this.getPaletteCommands()
-			.then((commands) => {
-				if (!commands) return;
-				const key = JSON.stringify(commands);
-				if (key !== this.paletteCommandsKey) {
-					this.paletteCommandsKey = key;
-					this.paletteCommands = commands;
-				}
-				this.paletteCommandsAt = Date.now();
-			})
-			.catch((error: unknown) => {
-				logger.warn(
-					`Could not read the command palette for the Operator: ${(error as Error).message}`,
-					LOG_CONTEXT
-				);
-			})
-			.finally(() => {
-				this.paletteRefresh = null;
-			});
-		return this.paletteRefresh;
-	}
-
-	/**
-	 * The palette's rows, good enough to plan with. The first read is waited for
-	 * (briefly: a window that does not answer must not hold a command hostage);
-	 * every later one refreshes behind the turn.
-	 */
-	private async paletteCommandsReady(): Promise<void> {
-		if (!this.getPaletteCommands) return;
-		if (Date.now() - this.paletteCommandsAt < PALETTE_COMMANDS_FRESH_MS) return;
-		const refresh = this.refreshPaletteCommands();
-		if (this.paletteCommandsAt > 0) return;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		await Promise.race([
-			refresh,
-			new Promise<void>((resolve) => {
-				timer = setTimeout(resolve, PALETTE_COMMANDS_FIRST_READ_MS);
-			}),
-		]);
-		clearTimeout(timer);
+		return planOperatorLine(text, roster, this.palette);
 	}
 
 	/**
@@ -2326,36 +2256,26 @@ export class VoiceSessionService {
 		turn: number,
 		utterance: string
 	): Promise<void> {
-		switch (plan.kind) {
-			case 'run': {
-				for (const [index, action] of plan.actions.entries()) {
-					const more = index < plan.actions.length - 1;
-					if (!(await this.runOperatorAction(action, roster, turn, more))) return;
-				}
-				return;
-			}
-			case 'confirm':
-				await this.askOperatorQuestion(
-					plan.question,
-					{ options: [{ label: plan.question, action: plan.action }], confirm: true },
+		await carryOutOperatorPlan(plan, {
+			step: (action, more) => this.runOperatorAction(action, roster, turn, more),
+			confirm: (confirm) =>
+				this.askOperatorQuestion(
+					confirm.question,
+					{ options: [{ label: confirm.question, action: confirm.action }], confirm: true },
 					turn
-				);
-				return;
-			case 'ask':
-				await this.askOperatorQuestion(
-					plan.question,
+				),
+			ask: (ask) =>
+				this.askOperatorQuestion(
+					ask.question,
 					{
-						options: plan.options,
-						confirm: plan.options.length === 1,
-						...(plan.tentative ? { fallbackUtterance: utterance } : {}),
+						options: ask.options,
+						confirm: ask.options.length === 1,
+						...(ask.tentative ? { fallbackUtterance: utterance } : {}),
 					},
 					turn
-				);
-				return;
-			case 'refuse':
-				await this.speakLine(plan.spoken, turn, 'acappella.operatorRefusal');
-				return;
-		}
+				),
+			refuse: (refuse) => this.speakLine(refuse.spoken, turn, 'acappella.operatorRefusal'),
+		});
 	}
 
 	/**

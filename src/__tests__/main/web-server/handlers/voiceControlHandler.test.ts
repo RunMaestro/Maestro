@@ -101,6 +101,36 @@ describe('voice_control handler', () => {
 		expect(send.mock.calls[0][1].error).toContain('maestro-cli');
 	});
 
+	it('refuses `voice say` to a web client, so a browser cannot drive the Operator', async () => {
+		const { ctx, send } = createContext();
+
+		await handleVoiceControl(ctx, client(false), {
+			type: 'voice_control',
+			requestId: 'req-5',
+			request: { action: 'say', text: 'open settings', dryRun: false, yes: true },
+		} as never);
+
+		expect(runVoiceControlRequest).not.toHaveBeenCalled();
+		expect(send.mock.calls[0][1]).toMatchObject({ success: false, requestId: 'req-5' });
+		expect(send.mock.calls[0][1].error).toContain('maestro-cli');
+	});
+
+	it('passes `voice say` from maestro-cli to the voice entry point', async () => {
+		const { ctx, send } = createContext();
+		const reply = { ok: true, result: { plan: null, summary: null, outcome: 'not-a-command' } };
+		vi.mocked(runVoiceControlRequest).mockResolvedValue(reply as never);
+		const request = { action: 'say', text: 'open settings', dryRun: true, yes: false };
+
+		await handleVoiceControl(ctx, client(true), {
+			type: 'voice_control',
+			requestId: 'req-6',
+			request,
+		} as never);
+
+		expect(runVoiceControlRequest).toHaveBeenCalledWith(request);
+		expect(send.mock.calls[0][1]).toMatchObject({ success: true, reply });
+	});
+
 	it('reports a thrown error as a failed round trip', async () => {
 		const { ctx, send } = createContext();
 		vi.mocked(runVoiceControlRequest).mockRejectedValue(new Error('boom'));

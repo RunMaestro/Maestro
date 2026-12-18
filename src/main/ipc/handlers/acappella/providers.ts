@@ -31,8 +31,15 @@ import {
 	initVoiceSessionService,
 	readAgentRoster,
 	readTabBriefing,
+	OperatorPaletteCache,
+	sayOperatorLine,
+	type VoiceOperatorExecutor,
+	type VoiceRouteExecutorOptions,
+	type VoiceSayOptions,
 	type VoiceSessionService,
 } from '../../../acappella';
+import type { PaletteCommandInfo } from '../../../../shared/interfaceNavigation';
+import type { VoiceSayResult } from '../../../../shared/acappella/voice-control';
 import { createAgentOutputTap, type AgentOutputTap } from '../../../acappella/speech';
 import {
 	buildProviderState,
@@ -72,6 +79,13 @@ import { readVoiceListenMode, readVoiceWakePhrase, writeVoiceListenMode } from '
 let activeSubstitutions: VoiceProviderSubstitution[] = [];
 let agentOutputTap: AgentOutputTap | null = null;
 
+/**
+ * The `voice say` door, built on first use. It needs no session and loads no
+ * model, so it is kept apart from the service: a line typed while voice has
+ * never started still plans against the palette and moves the screen.
+ */
+let sayDoor: { operate: VoiceOperatorExecutor; palette: OperatorPaletteCache } | null = null;
+
 /** Why a notice may not be spoken over a live voice session. */
 export const VOICE_SESSION_NOTICE_REFUSAL = Object.freeze({
 	code: 'voice-session-active' as const,
@@ -84,6 +98,7 @@ export function clearActiveSubstitutions(): void {
 
 export function resetProvidersState(): void {
 	activeSubstitutions = [];
+	sayDoor = null;
 	agentOutputTap?.dispose();
 	agentOutputTap = null;
 }
@@ -149,6 +164,74 @@ function buildAgentOutputTap(deps: ACappellaHandlerDependencies): AgentOutputTap
 	return agentOutputTap;
 }
 
+/**
+ * One set of options for dispatch and navigation, so the Operator lands on
+ * agents through exactly the window, default and liveness rules a send does.
+ */
+function buildRouteExecutorOptions(deps: ACappellaHandlerDependencies): VoiceRouteExecutorOptions {
+	return {
+		bridge: createRendererVoiceBridge(deps.getMainWindow, deps.getWindowForSession),
+		// Read per call, so a default chosen in Voice Controls applies to the next turn.
+		getDefaultAgentSessionId: () =>
+			readVoiceProviderSettings(deps.settingsStore).defaultAgentSessionId ?? null,
+		getQuickChat: deps.getQuickChat,
+		getProcessManager: () => {
+			const manager = deps.getProcessManager?.();
+			return manager?.get ? { get: manager.get.bind(manager) } : null;
+		},
+	};
+}
+
+/**
+ * The Operator's hands: Conductor mode driving the interface. Navigation is the
+ * dispatch executor with nothing to send; unread and surfaces go over the
+ * channels the shortcut and `maestro-cli open` already use. Built one way for a
+ * live session and for `voice say`, so a line said and a line typed reach the
+ * screen through the same code.
+ */
+function buildOperatorWiring(
+	deps: ACappellaHandlerDependencies,
+	routeExecutorOptions: VoiceRouteExecutorOptions
+): {
+	operate: VoiceOperatorExecutor;
+	getPaletteCommands: () => Promise<PaletteCommandInfo[] | null>;
+} {
+	return {
+		operate: createVoiceOperatorExecutor({
+			navigate: createVoiceNavigator(routeExecutorOptions),
+			bridge: createRendererOperatorBridge(deps.getMainWindow),
+			getEncoreFeatures: () => deps.settingsStore.get('encoreFeatures'),
+			isAgentWorking: createAgentWorkingProbe(routeExecutorOptions),
+			getBrowserHomeUrl: () => {
+				const url = deps.settingsStore.get('browserHomeUrl');
+				return typeof url === 'string' && url.trim() ? url : 'about:blank';
+			},
+		}),
+		// Everything Cmd+K lists, so the Operator can run any of it by name.
+		getPaletteCommands: createPaletteCommandReader(deps.getMainWindow),
+	};
+}
+
+/** Run one typed line through the Operator, as a spoken one in Conductor mode is run. */
+export function sayVoiceLine(
+	deps: ACappellaHandlerDependencies,
+	text: string,
+	options: VoiceSayOptions
+): Promise<VoiceSayResult> {
+	if (!sayDoor) {
+		const wiring = buildOperatorWiring(deps, buildRouteExecutorOptions(deps));
+		sayDoor = {
+			operate: wiring.operate,
+			palette: new OperatorPaletteCache(wiring.getPaletteCommands),
+		};
+	}
+	return sayOperatorLine(
+		text,
+		{ getRoster: readAgentRoster, palette: sayDoor.palette, operate: sayDoor.operate },
+		options
+	);
+}
+
 /** Construct the session service around a resolved pipeline and wire its fan-out. */
 async function buildService(
 	resolution: VoiceProviderResolution,
@@ -156,20 +239,9 @@ async function buildService(
 	callbacks: ProviderServiceCallbacks
 ): Promise<VoiceSessionService> {
 	const tap = buildAgentOutputTap(deps);
-	// Read per call, so a default chosen in Voice Controls applies to the next turn.
-	const readDefaultAgentSessionId = () =>
-		readVoiceProviderSettings(deps.settingsStore).defaultAgentSessionId ?? null;
-	// One set of options for dispatch and navigation, so the Operator lands on
-	// agents through exactly the window, default and liveness rules a send does.
-	const routeExecutorOptions = {
-		bridge: createRendererVoiceBridge(deps.getMainWindow, deps.getWindowForSession),
-		getDefaultAgentSessionId: readDefaultAgentSessionId,
-		getQuickChat: deps.getQuickChat,
-		getProcessManager: () => {
-			const manager = deps.getProcessManager?.();
-			return manager?.get ? { get: manager.get.bind(manager) } : null;
-		},
-	};
+	const routeExecutorOptions = buildRouteExecutorOptions(deps);
+	const readDefaultAgentSessionId = routeExecutorOptions.getDefaultAgentSessionId;
+	const operator = buildOperatorWiring(deps, routeExecutorOptions);
 	const service = await initVoiceSessionService({
 		providers: {
 			...resolution.providers,
@@ -245,9 +317,6 @@ async function buildService(
 		// The executor's busy rule, asked before a pending send is retried, so a
 		// destination that is still working costs no turn and no microphone.
 		isDispatchTargetBusy: createDispatchTargetBusyProbe(routeExecutorOptions),
-		// The Operator: Conductor mode driving the interface. Navigation is the
-		// dispatch executor with nothing to send; unread and surfaces go over the
-		// channels the shortcut and `maestro-cli open` already use.
 		// Enter pressed in a terminal answers a spoken "run it?" by hand.
 		watchTerminalInput: (listener) => {
 			const manager = deps.getProcessManager?.();
@@ -260,18 +329,9 @@ async function buildService(
 				manager.off('terminal-input', handler);
 			};
 		},
-		operate: createVoiceOperatorExecutor({
-			navigate: createVoiceNavigator(routeExecutorOptions),
-			bridge: createRendererOperatorBridge(deps.getMainWindow),
-			getEncoreFeatures: () => deps.settingsStore.get('encoreFeatures'),
-			isAgentWorking: createAgentWorkingProbe(routeExecutorOptions),
-			getBrowserHomeUrl: () => {
-				const url = deps.settingsStore.get('browserHomeUrl');
-				return typeof url === 'string' && url.trim() ? url : 'about:blank';
-			},
-		}),
-		// Everything Cmd+K lists, so the Operator can run any of it by name.
-		getPaletteCommands: createPaletteCommandReader(deps.getMainWindow),
+		// The Operator, built by the same function `voice say` uses.
+		operate: operator.operate,
+		getPaletteCommands: operator.getPaletteCommands,
 		// Read through the module variable rather than captured: the bridge cannot
 		// exist yet (it takes the service), and the two are replaced together.
 		onSpeechChunk: (chunk) => sharedState.audioBridge?.handleSpeechChunk(chunk),

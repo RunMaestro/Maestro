@@ -60,6 +60,7 @@ import {
 	applyACappellaProvidersWithCallbacks,
 	listVoiceOptions,
 	previewVoiceLine,
+	sayVoiceLine,
 } from './providers';
 import { cancelPendingVoiceStart, readSendWait } from './session';
 import {
@@ -340,6 +341,9 @@ export function registerVoiceControl(
 				hits,
 			};
 		},
+		// The planner and executor a spoken line in Conductor mode uses, with no
+		// session: nothing is spoken and no live session changes state.
+		say: async ({ text, dryRun, yes }) => sayVoiceLine(deps, text, { dryRun, yes }),
 	};
 	releaseVoiceControl?.();
 	releaseVoiceControl = registerVoiceControlService(controlHandlers, () =>

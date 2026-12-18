@@ -54,6 +54,13 @@ export type {
 	VoiceRendererBridge,
 	VoiceRouteExecutorOptions,
 } from './dispatch/route-executor';
+export {
+	carryOutOperatorPlan,
+	OperatorPaletteCache,
+	planOperatorLine,
+	type OperatorPlanSteps,
+} from './operator-line';
+export { sayOperatorLine, type VoiceSayDeps, type VoiceSayOptions } from './voice-say';
 export * from './router';
 export * from './speech';
 export type {

@@ -386,6 +386,7 @@ const voiceListen = lazyFn('models', 'voiceListen');
 const voiceListenMode = lazyFn('models', 'voiceListenMode');
 const voiceMute = lazyFn('models', 'voiceMute');
 const voiceScope = lazyFn('models', 'voiceScope');
+const voiceSay = lazyFn('models', 'voiceSay');
 const voiceSelfTest = lazyFn('models', 'voiceSelfTest');
 const voiceSend = lazyFn('models', 'voiceSend');
 const voiceSetup = lazyFn('models', 'voiceSetup');
@@ -4520,6 +4521,16 @@ voice
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceStatus);
+
+voice
+	.command('say <line>')
+	.description(
+		'Run one line through the voice Operator as if it were said in Conductor mode: plan it, then move the interface. No microphone or session needed, nothing is spoken, and no prompt is sent (requires the desktop app and A Cappella)'
+	)
+	.option('--dry-run', 'Show the plan and run nothing')
+	.option('-y, --yes', 'Answer yes: run a plan that asks first, and submit a terminal run')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceSay);
 
 voice
 	.command('start')

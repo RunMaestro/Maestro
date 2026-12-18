@@ -33,6 +33,7 @@ vi.mock('../../../cli/services/local-model-settings', () => ({
 import {
 	describeVoiceScope,
 	describeVoiceSession,
+	formatVoiceSay,
 	formatVoiceStatus,
 	voiceInputList,
 	voiceInputSet,
@@ -40,6 +41,7 @@ import {
 	voiceListen,
 	voiceListenMode,
 	voiceMute,
+	voiceSay,
 	voiceScope,
 	voiceSend,
 	voiceSetup,
@@ -57,9 +59,11 @@ import { readSettingValue, writeSettingValue } from '../../../cli/services/stora
 import { ExitCode } from '../../../cli/exit-codes';
 import { ACAPPELLA_SYSTEM_DEFAULT_INPUT } from '../../../shared/acappella/audio-host';
 import { MODEL_SETS } from '../../../shared/acappella/voice-models';
+import { VOICE_SAY_NOT_A_COMMAND } from '../../../shared/acappella/voice-control';
 import type {
 	VoiceControlReply,
 	VoiceControlRequest,
+	VoiceSayResult,
 	VoiceSessionView,
 } from '../../../shared/acappella/voice-control';
 
@@ -736,6 +740,103 @@ describe('voice commands', () => {
 				`exit:${ExitCode.InvalidUsage}`
 			);
 			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+	});
+	describe('say', () => {
+		const run: VoiceSayResult = {
+			plan: { kind: 'run', actions: [{ kind: 'panel', side: 'left', mode: 'close' }] },
+			summary: 'panel',
+			outcome: 'ran',
+			steps: [{ action: 'panel', ok: true, line: 'Left panel closed.' }],
+		};
+
+		beforeEach(() => {
+			vi.mocked(readSettingValue).mockImplementation(((key: string) =>
+				key === 'encoreFeatures' ? { aCappella: true } : undefined) as never);
+		});
+
+		it('sends the line trimmed, with the dry-run and yes flags as the app reads them', async () => {
+			const { sent } = mockBridge(() => ok(run));
+			await voiceSay('  collapse the left panel  ', { dryRun: true });
+
+			expect(sent.map((entry) => entry.request)).toEqual([
+				{ action: 'say', text: 'collapse the left panel', dryRun: true, yes: false },
+			]);
+		});
+
+		it('prints the plan in one line, then one line per step', async () => {
+			mockBridge(() => ok(run));
+			await voiceSay('collapse the left panel', {});
+
+			expect(printed()).toBe('Plan: panel\n  panel ok: Left panel closed.');
+			expect(exitSpy).not.toHaveBeenCalled();
+		});
+
+		it('says a line is not a command and exits 0', async () => {
+			mockBridge(() =>
+				ok({
+					plan: null,
+					summary: null,
+					outcome: 'not-a-command',
+					steps: [],
+					line: VOICE_SAY_NOT_A_COMMAND,
+				})
+			);
+			await voiceSay('why is the history panel slow', {});
+
+			expect(printed()).toBe(VOICE_SAY_NOT_A_COMMAND);
+			expect(exitSpy).not.toHaveBeenCalled();
+		});
+
+		it('prints the question of a plan that needs a yes, and how to give it', async () => {
+			mockBridge(() =>
+				ok({
+					plan: { kind: 'confirm', action: { kind: 'dismiss' }, question: 'Close it?' },
+					summary: 'confirm',
+					outcome: 'question',
+					steps: [],
+					line: 'Close it?',
+				})
+			);
+			await voiceSay('close all tabs', {});
+
+			expect(printed()).toBe('Plan: confirm\nClose it?\nPass --yes to run it.');
+			expect(exitSpy).not.toHaveBeenCalled();
+		});
+
+		it('exits non-zero when a step failed, and keeps the result whole under --json', async () => {
+			const failed: VoiceSayResult = {
+				...run,
+				outcome: 'failed',
+				steps: [{ action: 'panel', ok: false, line: 'Maestro window is not available' }],
+			};
+			mockBridge(() => ok(failed));
+
+			await expect(voiceSay('collapse the left panel', { json: true })).rejects.toThrow(
+				`exit:${ExitCode.GeneralError}`
+			);
+			expect(json()).toEqual({ success: false, ...failed });
+		});
+
+		it('refuses with voice switched off before asking the app', async () => {
+			vi.mocked(readSettingValue).mockReturnValue(undefined);
+			mockBridge(() => ok(run));
+
+			await expect(voiceSay('collapse the left panel', {})).rejects.toThrow('exit:1');
+			expect(withMaestroClient).not.toHaveBeenCalled();
+		});
+
+		it('pins the human output of a run through formatVoiceSay', () => {
+			expect(
+				formatVoiceSay({
+					...run,
+					steps: [{ action: 'terminal-input', ok: true, line: 'Typed in Shell.', held: true }],
+					outcome: 'question',
+					line: 'Typed, not run. Pass --yes to run it.',
+				})
+			).toBe(
+				'Plan: panel\n  terminal-input typed: Typed in Shell.\nTyped, not run. Pass --yes to run it.'
+			);
 		});
 	});
 });

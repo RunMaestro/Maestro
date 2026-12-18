@@ -10,6 +10,7 @@ import { describe, it, expect } from 'vitest';
 
 import {
 	DEFAULT_WAKE_TEST_SECONDS,
+	MAX_VOICE_SAY_CHARS,
 	MAX_WAKE_TEST_SECONDS,
 	MIN_WAKE_TEST_SECONDS,
 	parseVoiceControlRequest,
@@ -190,6 +191,26 @@ describe('parseVoiceControlRequest', () => {
 			parseVoiceControlRequest({ action: 'preview', text: 'Hello.', voiceId: 'af_heart' })
 		).toEqual({ action: 'preview', text: 'Hello.', voiceId: 'af_heart' });
 	});
+
+	it('reads a `voice say` line, trimmed, and only a literal true dry-runs or says yes', () => {
+		expect(parseVoiceControlRequest({ action: 'say', text: '  open settings  ' })).toEqual({
+			action: 'say',
+			text: 'open settings',
+			dryRun: false,
+			yes: false,
+		});
+		expect(
+			parseVoiceControlRequest({ action: 'say', text: 'next tab', dryRun: true, yes: 'yes' })
+		).toEqual({ action: 'say', text: 'next tab', dryRun: true, yes: false });
+	});
+
+	it('refuses a `voice say` with no line or one too long to be a command', () => {
+		expect(parseVoiceControlRequest({ action: 'say' })).toBeNull();
+		expect(parseVoiceControlRequest({ action: 'say', text: '   ' })).toBeNull();
+		expect(
+			parseVoiceControlRequest({ action: 'say', text: 'a'.repeat(MAX_VOICE_SAY_CHARS + 1) })
+		).toBeNull();
+	});
 });
 
 describe('voiceControlActionNeedsVoice', () => {
@@ -231,6 +252,7 @@ describe('voiceControlActionNeedsVoice', () => {
 			'test-connection',
 			'latency',
 			'wake-test',
+			'say',
 		];
 		for (const action of gated) expect(voiceControlActionNeedsVoice(action), action).toBe(true);
 	});

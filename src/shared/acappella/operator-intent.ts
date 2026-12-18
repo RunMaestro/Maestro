@@ -84,6 +84,15 @@ export type OperatorPlan =
 /** Said when a sentence is about the interface and nothing in it can be done. */
 export const OPERATOR_NO_CONTROL = 'I do not have a control for that.';
 
+/**
+ * A plan as one word: what it will do, never what was said. The session's log
+ * line and `maestro-cli voice say` both print it, so the two agree.
+ */
+export function describeOperatorPlan(plan: OperatorPlan): string {
+	if (plan.kind === 'run') return plan.actions.map((action) => action.kind).join('+');
+	return plan.kind;
+}
+
 /** A sentence longer than this is a request, however it starts. */
 const MAX_COMMAND_WORDS = 12;
 

@@ -18,6 +18,7 @@
  */
 
 import type { AudioDeviceInfo } from './audio-host';
+import type { OperatorPlan } from './operator-intent';
 import { VOICE_LISTEN_MODES, type VoiceListenMode, type VoiceSendWait } from './listen-mode';
 import type { VoiceOrigin, VoiceScope } from './protocol';
 import { QUICK_CHAT_VOICE_SCOPE } from './quick-chat-scope';
@@ -73,7 +74,9 @@ export type VoiceControlRequest =
 	| { action: 'clear-turn-credential' }
 	| { action: 'latency' }
 	| { action: 'self-test' }
-	| { action: 'wake-test'; phrase?: string; sensitivity?: number; seconds: number };
+	| { action: 'wake-test'; phrase?: string; sensitivity?: number; seconds: number }
+	/** One line through the Operator, as if said in Conductor mode. Nothing is spoken. */
+	| { action: 'say'; text: string; dryRun: boolean; yes: boolean };
 
 export type VoiceControlAction = VoiceControlRequest['action'];
 
@@ -153,6 +156,61 @@ export interface VoiceWakeHit {
 	at: number;
 }
 
+/** The longest line `voice say` takes. The planner reads anything past a dozen words as a request. */
+export const MAX_VOICE_SAY_CHARS = 2000;
+
+/** What `voice say` answers for a line the Operator does not read as a command. */
+export const VOICE_SAY_NOT_A_COMMAND = 'Not a command. Spoken, this would be sent as a request.';
+
+/** What `voice say` answers for a terminal run it typed but did not submit. */
+export const VOICE_SAY_RUN_HELD = 'Typed, not run. Pass --yes to run it.';
+
+/**
+ * How a `voice say` line ended:
+ *
+ *   - `not-a-command` the planner read no command (`plan` is null).
+ *   - `planned`       a dry run: the plan, and nothing ran.
+ *   - `ran`           every step ran and succeeded.
+ *   - `failed`        a step failed, and the steps after it did not run.
+ *   - `question`      a yes is needed first (`--yes` gives it). Nothing ran, or
+ *                     a terminal run was typed and not submitted.
+ *   - `options`       two or more things fit. Nothing ran.
+ *   - `refused`       about the interface, but no control does it.
+ */
+export type VoiceSayOutcome =
+	| 'not-a-command'
+	| 'planned'
+	| 'ran'
+	| 'failed'
+	| 'question'
+	| 'options'
+	| 'refused';
+
+/** One step `voice say` ran. */
+export interface VoiceSayStep {
+	/** The action's kind, as the plan's summary names it (`panel`, `go-to`). */
+	action: string;
+	ok: boolean;
+	/** The line the Operator would say or flash for this step. */
+	line: string;
+	/** A terminal run that was typed and left waiting for `--yes`. */
+	held?: boolean;
+}
+
+export interface VoiceSayResult {
+	/** The plan the Operator read, or null when the line is not a command. */
+	plan: OperatorPlan | null;
+	/** The plan as one word (`panel+go-to`, `confirm`), the word the session logs. Null with no plan. */
+	summary: string | null;
+	outcome: VoiceSayOutcome;
+	/** One entry per step that ran, in order. Empty when nothing ran. */
+	steps: VoiceSayStep[];
+	/** The question, the refusal, or the not-a-command sentence, when there is one. */
+	line?: string;
+	/** For `options`: the labels to pick from. */
+	options?: string[];
+}
+
 /** What each action answers with. */
 export interface VoiceControlResults {
 	status: VoiceStatusResult;
@@ -200,6 +258,7 @@ export interface VoiceControlResults {
 	/** `text` is the report as lines, the form a bug report pastes. */
 	'self-test': { report: Record<string, unknown>; text: string };
 	'wake-test': { phrase: string | null; seconds: number; hits: VoiceWakeHit[] };
+	say: VoiceSayResult;
 }
 
 export type VoiceControlReply<A extends VoiceControlAction = VoiceControlAction> =
@@ -383,6 +442,12 @@ export function parseVoiceControlRequest(raw: unknown): VoiceControlRequest | nu
 		case 'set-turn-credential': {
 			const credential = nonEmptyString(raw.credential);
 			return credential ? { action: 'set-turn-credential', credential } : null;
+		}
+		case 'say': {
+			const text = nonEmptyString(raw.text)?.trim();
+			return text && text.length <= MAX_VOICE_SAY_CHARS
+				? { action: 'say', text, dryRun: raw.dryRun === true, yes: raw.yes === true }
+				: null;
 		}
 		case 'wake-test': {
 			const seconds =

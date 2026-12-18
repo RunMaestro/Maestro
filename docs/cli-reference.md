@@ -6495,6 +6495,32 @@ Show whether voice is on, the live session, the send wait, and what blocks a ses
 maestro-cli voice status --json
 ```
 
+## `maestro-cli voice say <line>`
+
+Run one line through the voice Operator as if it were said in Conductor mode: plan it, then move the interface. No microphone or session needed, nothing is spoken, and no prompt is sent (requires the desktop app and A Cappella)
+
+| Option      | Description                                                       | Default |
+| ----------- | ----------------------------------------------------------------- | ------- |
+| `--dry-run` | Show the plan and run nothing                                     | -       |
+| `-y, --yes` | Answer yes: run a plan that asks first, and submit a terminal run | -       |
+| `--json`    | Output as JSON (for scripting)                                    | -       |
+
+The line goes through the same planner and the same executor a spoken sentence uses, so it is the way to test a phrasing without a microphone. The first output line is the plan as one word (`panel`, `go-to`, `panel+go-to`, `confirm`, `ask`, `refuse`), the word the session logs. Each step that ran follows on its own line.
+
+- A line that is not a command prints `Not a command. Spoken, this would be sent as a request.` and exits 0. Nothing is sent.
+- A plan that asks first (`confirm`) runs only with `--yes`. Without it, the question is printed and nothing runs.
+- A terminal run ("run npm test in the terminal") is typed and not submitted unless `--yes` is given, as a spoken one waits for "yes".
+- Two or more matches (`ask`) print the question and the options. Nothing runs.
+- A refusal or a failed step exits 1.
+
+`--json` prints `{ success, plan, summary, outcome, steps, line?, options? }`. `outcome` is one of `not-a-command`, `planned`, `ran`, `failed`, `question`, `options`, `refused`. Only `maestro-cli` may send this request: a browser on the web bridge is refused.
+
+```bash
+maestro-cli voice say "collapse the left panel"
+maestro-cli voice say "open the usage dashboard" --dry-run --json
+maestro-cli voice say "run npm test in the terminal" --yes
+```
+
 ## `maestro-cli voice start`
 
 Start a voice session on the Conductor (the default), an agent, one tab, a document, or Quick Chat. Its HUD opens in the window you are looking at

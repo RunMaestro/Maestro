@@ -79,6 +79,7 @@ export {
 	voiceListenMode,
 	voiceMute,
 	voiceScope,
+	voiceSay,
 	voiceSelfTest,
 	voiceSend,
 	voiceSetup,

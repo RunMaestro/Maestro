@@ -29,8 +29,12 @@ import {
 import { readinessErrorMessage } from '../../shared/acappella/readiness';
 import {
 	DEFAULT_WAKE_TEST_SECONDS,
+	MAX_VOICE_SAY_CHARS,
 	MAX_WAKE_TEST_SECONDS,
 	MIN_WAKE_TEST_SECONDS,
+	VOICE_SAY_NOT_A_COMMAND,
+	type VoiceSayOutcome,
+	type VoiceSayResult,
 	type VoiceSessionView,
 	type VoiceStatusResult,
 } from '../../shared/acappella/voice-control';
@@ -53,6 +57,7 @@ import {
 	writeSettingValue,
 } from '../services/storage';
 import { sendVoiceControl } from '../services/voice-control';
+import { requireEncore } from '../utils/encore-gate';
 import { resolveCliPath } from '../utils/parse';
 import { downloadModelOverBridge, listModelsOverBridge } from './models-manage';
 
@@ -656,4 +661,63 @@ export async function voiceWakeTest(
 			`${heard} fired ${result.hits.length} time${result.hits.length === 1 ? '' : 's'} in ${result.seconds} s (best score ${best.toFixed(2)}).`
 		)
 	);
+}
+
+/** A `voice say` outcome that means the line did not do what it asked. */
+const SAY_FAILURES: ReadonlySet<VoiceSayOutcome> = new Set(['failed', 'refused']);
+
+/**
+ * `voice say` as lines a person reads: the plan in one line (the word the
+ * session logs), then one line per step, then the question, options, refusal,
+ * or not-a-command sentence.
+ */
+export function formatVoiceSay(result: VoiceSayResult): string {
+	if (!result.plan) return result.line ?? VOICE_SAY_NOT_A_COMMAND;
+	const tentative = result.plan.tentative ? ' (a guess)' : '';
+	const lines = [
+		`Plan: ${result.summary}${tentative}${result.outcome === 'planned' ? ', not run' : ''}`,
+	];
+	for (const step of result.steps) {
+		const mark = !step.ok ? 'failed' : step.held ? 'typed' : 'ok';
+		lines.push(`  ${step.action} ${mark}: ${step.line}`);
+	}
+	if (result.line) lines.push(result.line);
+	for (const option of result.options ?? []) lines.push(`  - ${option}`);
+	if (result.outcome === 'question' && result.steps.length === 0) {
+		lines.push('Pass --yes to run it.');
+	}
+	return lines.join('\n');
+}
+
+/**
+ * `voice say <line>` - one line through the voice Operator, as if said in
+ * Conductor mode. No microphone and no session; nothing is spoken.
+ */
+export async function voiceSay(
+	line: string,
+	options: JsonOption & { dryRun?: boolean; yes?: boolean }
+): Promise<void> {
+	requireEncore('aCappella', options.json);
+	const text = line.trim();
+	if (!text) failCommand('voice say needs a line to run.', options.json, ExitCode.InvalidUsage);
+	if (text.length > MAX_VOICE_SAY_CHARS) {
+		failCommand(
+			`The line is longer than ${MAX_VOICE_SAY_CHARS} characters.`,
+			options.json,
+			ExitCode.InvalidUsage
+		);
+	}
+	const result = await sendVoiceControl(
+		{ action: 'say', text, dryRun: options.dryRun === true, yes: options.yes === true },
+		options.json
+	);
+	const failed = SAY_FAILURES.has(result.outcome);
+	if (options.json) {
+		console.log(JSON.stringify({ success: !failed, ...result }));
+	} else if (failed) {
+		console.error(formatVoiceSay(result));
+	} else {
+		console.log(formatVoiceSay(result));
+	}
+	if (failed) exitWith(ExitCode.GeneralError);
 }
