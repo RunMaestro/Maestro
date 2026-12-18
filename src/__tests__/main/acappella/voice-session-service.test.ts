@@ -54,6 +54,11 @@ import {
 	OPERATOR_QUESTION_DROPPED,
 	OPERATOR_REMOTE_REFUSAL,
 } from '../../../main/acappella/voice-session-service';
+import {
+	lastTurn,
+	resetTurnMetrics,
+	turnHistory,
+} from '../../../main/acappella/telemetry/turn-metrics';
 import { OPERATOR_NO_CONTROL } from '../../../shared/acappella/operator-intent';
 import type { PaletteCommandInfo } from '../../../shared/interfaceNavigation';
 import type { AgentOutputChunk } from '../../../main/acappella/speech';
@@ -4388,6 +4393,74 @@ describe('VoiceSessionService early look', () => {
 		await expect(h.service.endsAtPause(peek)).resolves.toBe(false);
 		expect(peek).toHaveBeenCalledTimes(1);
 		await h.service.stopSession('user');
+	});
+
+	describe('the turn telemetry', () => {
+		beforeEach(() => resetTurnMetrics());
+
+		/** A peek that takes `ms` to decode and reads `text`. */
+		const slowRead = (text: string | null, ms: number) =>
+			vi.fn(async () => {
+				await new Promise((resolve) => setTimeout(resolve, ms));
+				return text;
+			});
+
+		it('files a quiet command that ended at its pause, with the peek decode time', async () => {
+			vi.useFakeTimers();
+			const { h } = earlyHarness();
+			await start(h);
+			const answer = h.service.endsAtPause(slowRead('next tab', 40));
+			await vi.advanceTimersByTimeAsync(40);
+			await expect(answer).resolves.toBe(true);
+
+			h.service.noteSpeechEnd('early');
+			h.stt.callbacks?.onFinal('next tab', 0.9);
+			await settleTurn();
+
+			expect(lastTurn()).toMatchObject({ ending: 'early', peekMs: 40 });
+			expect(lastTurn()?.endingRow?.formatted).toBe('at a pause (peek 40.00ms)');
+			await h.service.stopSession('user');
+		});
+
+		it('keeps the peek of a look that said no on a turn that ended on silence', async () => {
+			vi.useFakeTimers();
+			const { h } = earlyHarness();
+			await start(h);
+			const answer = h.service.endsAtPause(slowRead('next', 30));
+			await vi.advanceTimersByTimeAsync(30);
+			await expect(answer).resolves.toBe(false);
+
+			h.service.noteSpeechEnd('silence');
+			h.stt.callbacks?.onFinal('next tab', 0.9);
+			await settleTurn();
+
+			expect(lastTurn()).toMatchObject({ ending: 'silence', peekMs: 30 });
+			await h.service.stopSession('user');
+		});
+
+		it('does not credit a peek that resolved after its utterance ended to the next one', async () => {
+			vi.useFakeTimers();
+			const { h } = earlyHarness();
+			await start(h);
+			// The look starts, then the utterance ends on silence before it answers.
+			const late = h.service.endsAtPause(slowRead('next tab', 50));
+			h.service.noteSpeechEnd('silence');
+			h.stt.callbacks?.onFinal('next tab', 0.9);
+			await vi.advanceTimersByTimeAsync(50);
+			await late;
+			await settleTurn();
+			expect(lastTurn()?.ending).toBe('silence');
+			expect(lastTurn()?.peekMs).toBeUndefined();
+
+			// The next utterance had no look of its own.
+			h.service.noteSpeechEnd('silence');
+			h.stt.callbacks?.onFinal('previous tab', 0.9);
+			await settleTurn();
+			expect(turnHistory()).toHaveLength(2);
+			expect(lastTurn()?.ending).toBe('silence');
+			expect(lastTurn()?.peekMs).toBeUndefined();
+			await h.service.stopSession('user');
+		});
 	});
 
 	describe('a count said after the pause', () => {

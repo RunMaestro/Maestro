@@ -558,6 +558,15 @@ describe('provider registry', () => {
 		expect(readVoiceProviderSettings(store).vocabulary).toEqual(['Pedro Sidián', 'Maestro']);
 	});
 
+	it('reads the early-commands switch off only when stored as false', () => {
+		const read = (earlyCommands: unknown) =>
+			readVoiceProviderSettings({ get: () => ({ controls: { earlyCommands } }) }).earlyCommands;
+		expect(read(false)).toBe(false);
+		expect(read(true)).toBe(true);
+		expect(read('off')).toBe(true);
+		expect(read(undefined)).toBe(true);
+	});
+
 	it('reads provider ids out of settings and ignores malformed values', () => {
 		const store = {
 			get: () => ({
@@ -592,6 +601,9 @@ describe('provider registry', () => {
 			// Absent takes the built-in phrases; a stored empty string is a
 			// deliberate "no spoken send", so the two stay distinguishable.
 			sendPhrases: undefined,
+			// On unless stored as a literal false: it only changes how soon a
+			// command runs, never what a sentence means.
+			earlyCommands: true,
 			wakePhrase: undefined,
 			wakeWordEnabled: false,
 			wakeSensitivity: undefined,
@@ -621,6 +633,9 @@ describe('provider registry', () => {
 			// Absent takes the built-in phrases; a stored empty string is a
 			// deliberate "no spoken send", so the two stay distinguishable.
 			sendPhrases: undefined,
+			// On unless stored as a literal false: it only changes how soon a
+			// command runs, never what a sentence means.
+			earlyCommands: true,
 			wakePhrase: undefined,
 			wakeWordEnabled: false,
 			wakeSensitivity: undefined,

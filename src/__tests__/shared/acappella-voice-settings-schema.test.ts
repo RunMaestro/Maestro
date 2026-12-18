@@ -31,6 +31,7 @@ import {
 	QWEN3_BRAIN_PROVIDER_ID,
 } from '../../shared/acappella/provider-catalog';
 import {
+	DEFAULT_EARLY_COMMANDS,
 	DEFAULT_TURN_SETTLE_MS,
 	DEFAULT_WAKE_PHRASE,
 	MAX_TURN_SETTLE_MS,
@@ -115,6 +116,15 @@ describe('voiceSettingProblem', () => {
 		// a real setting: it turns the spoken send off.
 		expect(voiceSettingProblem('controls.wakePhrase', '  ')).not.toBeNull();
 		expect(voiceSettingProblem('controls.sendPhrases', '')).toBeNull();
+	});
+
+	it('takes the early-commands switch as a boolean only, defaulting on', () => {
+		expect(voiceSettingProblem('controls.earlyCommands', false)).toBeNull();
+		expect(voiceSettingProblem('controls.earlyCommands', true)).toBeNull();
+		expect(voiceSettingProblem('controls.earlyCommands', 'off')).not.toBeNull();
+		expect(voiceSettingProblem('controls.earlyCommands', 0)).not.toBeNull();
+		expect(voiceSettingDefault('controls.earlyCommands')).toBe(DEFAULT_EARLY_COMMANDS);
+		expect(DEFAULT_EARLY_COMMANDS).toBe(true);
 	});
 
 	it('accepts only a provider the slot can store', () => {

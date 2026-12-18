@@ -116,6 +116,22 @@ export const MAX_TURN_SETTLE_MS = 3000;
 export const DEFAULT_EARLY_LOOK_SILENCE_MS = 250;
 
 /**
+ * Whether the early look may end an utterance at a pause (`controls.earlyCommands`).
+ *
+ * On by default: it is the difference between "next tab" running when you stop
+ * and running most of a second later. Off, every utterance waits out the full
+ * endpoint silence, as it did before the early look existed.
+ */
+export const DEFAULT_EARLY_COMMANDS = true;
+
+/**
+ * How an utterance ended: `silence` on the detector's endpoint silence, `early`
+ * at a pause, because the early look read it as a finished command. Recorded per
+ * turn by the latency telemetry, so it is shared with the surfaces that show it.
+ */
+export type SpeechEnding = 'early' | 'silence';
+
+/**
  * Phrases that mean "I am finished, send it", matched at the END of a turn.
  *
  * Here rather than beside the matcher in `main/acappella/speech/send-phrase.ts`

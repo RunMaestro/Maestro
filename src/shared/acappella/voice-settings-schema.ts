@@ -32,6 +32,7 @@ import { LOCAL_PROVIDER_IDS, voiceProvidersForRole } from './provider-catalog';
 import type { VoiceProviderRole } from './providers';
 import {
 	DEFAULT_CONVERSATIONAL_MODE,
+	DEFAULT_EARLY_COMMANDS,
 	DEFAULT_HOLD_THRESHOLD_MS,
 	DEFAULT_HOLD_UNTIL_SEND,
 	DEFAULT_IDLE_TIMEOUT_MS,
@@ -292,6 +293,12 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 		default: formatSendPhrases(DEFAULT_SEND_PHRASES),
 		allowEmpty: true,
 		description: 'Comma-separated phrases that mean "send it". Empty turns the spoken send off.',
+	},
+	'controls.earlyCommands': {
+		kind: 'boolean',
+		default: DEFAULT_EARLY_COMMANDS,
+		description:
+			'Whether a short command ("next tab") runs at a brief pause instead of waiting out the full silence.',
 	},
 	'providers.vocabulary': {
 		kind: 'string-list',

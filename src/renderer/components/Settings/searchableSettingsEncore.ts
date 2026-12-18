@@ -505,6 +505,28 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-a-cappella-early-commands',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Run commands the moment they end',
+		description:
+			'A short command such as "next tab" runs at a brief pause instead of waiting out the full silence; off, every sentence waits',
+		keywords: [
+			'run commands the moment they end',
+			'early commands',
+			'instant commands',
+			'next tab',
+			'brief pause',
+			'full silence',
+			'every sentence waits',
+			'a cappella',
+			'voice',
+			'faster',
+			'speed',
+			'latency',
+		],
+	},
+	{
 		id: 'encore-a-cappella-conversational-mode',
 		tab: 'encore',
 		tabLabel: 'Plugins',

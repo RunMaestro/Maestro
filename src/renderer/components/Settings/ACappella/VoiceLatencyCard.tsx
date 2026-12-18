@@ -89,6 +89,14 @@ export function VoiceLatencyCard({ theme }: VoiceLatencyCardProps) {
 							{breakdown.configuration.providerIds.brain} /{' '}
 							{breakdown.configuration.providerIds.tts}
 						</div>
+						{/* How the utterance ended (at a pause, or on silence) and the early
+						    look's peek time, the row `voice latency` prints first. */}
+						{breakdown.endingRow && (
+							<div className="text-xs-plus flex justify-between gap-3">
+								<span>{breakdown.endingRow.label}</span>
+								<span className="tabular-nums opacity-70">{breakdown.endingRow.formatted}</span>
+							</div>
+						)}
 						{breakdown.deltas.map((delta) => (
 							<div key={delta.span} className="text-xs-plus flex justify-between gap-3">
 								<span>{delta.label}</span>

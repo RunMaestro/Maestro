@@ -37,6 +37,7 @@ import {
 } from '../../../cli/services/storage';
 import { SETTINGS_METADATA } from '../../../shared/settingsMetadata';
 import {
+	DEFAULT_EARLY_COMMANDS,
 	DEFAULT_TURN_SETTLE_MS,
 	DEFAULT_WAKE_PHRASE,
 } from '../../../shared/acappella/voice-controls';
@@ -145,6 +146,25 @@ describe('settings commands on the A Cappella blob', () => {
 	it('refuses to read a path nothing stores', () => {
 		expect(() => settingsGet('acappella.controls.wakeFrase', {})).toThrow('exit:1');
 		expect(errors()).toContain('is not an A Cappella setting');
+	});
+
+	it('reads and writes the early-commands switch the way it does the send phrases', async () => {
+		// Unset reads as the default the session runs on: on.
+		settingsGet('acappella.controls.earlyCommands', { json: true });
+		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toMatchObject({
+			key: 'acappella.controls.earlyCommands',
+			value: DEFAULT_EARLY_COMMANDS,
+			isDefault: true,
+		});
+
+		await settingsSet('acappella.controls.earlyCommands', 'false', {});
+		expect(writeSettingValue).toHaveBeenCalledWith('acappella.controls.earlyCommands', false);
+
+		vi.mocked(writeSettingValue).mockClear();
+		await expect(settingsSet('acappella.controls.earlyCommands', 'sometimes', {})).rejects.toThrow(
+			'exit:1'
+		);
+		expect(writeSettingValue).not.toHaveBeenCalled();
 	});
 
 	it('masks a legacy TURN credential in a read of the object around it', () => {

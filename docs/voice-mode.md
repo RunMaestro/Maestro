@@ -466,6 +466,28 @@ Three settings under **Timing** in **Voice Controls** shape when a request is se
 - **Wait for me to say send** (off by default) holds every request until you say a send phrase. **Send after** (30 seconds, 5 to 120) is the backstop that sends it anyway.
 - **Finish my thought** (900 ms, 0 to 3000, 0 is off) waits that much longer after you stop talking, so a short pause mid-thought does not send half a sentence. By default a request goes about 1.6 seconds after you stop.
 - **Talk it through first** (off by default) makes the Conductor answer you instead of sending every sentence to an agent, and hand work over only once you have described something doable. Off, each sentence is a command.
+- **Run commands the moment they end** (on by default) lets a short command run at a brief pause. See [How fast a command runs](#how-fast-a-command-runs).
+
+### How fast a command runs
+
+Normally Maestro decides you have finished speaking after 0.7 seconds of silence, then reads the whole sentence. With **Run commands the moment they end** on, it takes an early look after a 0.25 second pause: if the words so far are a complete Operator command that is safe to run at once and cannot turn into a longer one, the sentence ends there and the command runs. You do not say "go" or wait out the silence.
+
+These run at the pause, in Conductor mode on this computer's microphone:
+
+- Moving between agents and tabs: "next tab", "previous tab", "tab two", "next agent", "next unread", "unread tabs", "go to backend" (when no other agent's name starts with those words).
+- Showing and hiding panels: "collapse the left panel".
+- "Where am I", "who is working", and "never mind".
+
+Everything else waits for the normal silence:
+
+- Anything that could still grow. "Next" could become "next tab", "go to backend" could become "go to backend API", and "open settings" could become "open settings shortcuts".
+- Anything that changes your work or sends words somewhere: running a command, opening or closing a tab, typing into a composer or a terminal, and every request that goes to an agent.
+- A command the session would ask you to confirm.
+- Speech while a fragment is already waiting to be joined, while push-to-talk is held, from a paired phone, or before the wake phrase in **Wake word** mode.
+
+The cost is that a pause of about a quarter second right after a command runs that command: "next tab ... is slow to render" switches tabs, then sends "is slow to render" as its own request. Turn the setting off if you pause like that often (`maestro-cli settings set acappella.controls.earlyCommands false`). A count said after the pause still counts: "next tab ... twice" moves one more tab when "twice" comes within 3 seconds.
+
+`maestro-cli voice latency` and **Turn latency** show how the last turn's sentence ended (**at a pause** or **on silence**) and how long the early look took to read it.
 
 The same panel has the **send phrase** field. "go maestro" is the only phrase that ships, because it is not something you say by accident; everyday phrases such as "send it" or "go ahead" end ordinary sentences and would send a request early. Type your own phrase, or several separated by commas, and press `Enter`. Unlike the wait this is the stored setting, the same list as **Send phrases** in **Voice Controls**, so it stays after the HUD closes. A phrase is heard only at the end of a sentence and is removed before the request is sent. Empty the field to send on the pause alone.
 
@@ -619,6 +641,7 @@ All of these are in **Settings -> Plugins -> A Cappella -> Settings**. Any of th
 | **Voice Controls**  | **Stop word** / **Stop phrase**                                        | On / maestro stop                |
 | **Voice Controls**  | **Talk to Maestro** / **Talk to Current Agent** hotkeys                | `Opt+Cmd+V` / `Opt+Cmd+A`        |
 | **Voice Controls**  | **Tap vs hold**                                                        | 300 ms                           |
+| **Voice Controls**  | **Run commands the moment they end**                                   | On                               |
 | **Voice Controls**  | **Talk it through first**                                              | Off                              |
 | **Voice Controls**  | **Wait for me to say send** / **Send after**                           | Off / 30 s                       |
 | **Voice Controls**  | **Send phrases**                                                       | go maestro                       |

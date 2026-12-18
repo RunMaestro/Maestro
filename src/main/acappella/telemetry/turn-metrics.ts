@@ -20,6 +20,7 @@
 
 import { formatDuration } from '../../../shared/performance-metrics';
 import type { VoicePipelineShape, VoiceProviderRole } from '../../../shared/acappella/providers';
+import type { SpeechEnding } from '../../../shared/acappella/voice-controls';
 
 /** How many turns are kept. Enough to see a pattern, small enough to be free. */
 const HISTORY_LIMIT = 20;
@@ -68,13 +69,37 @@ export interface TurnMetrics {
 	 * decision and no spoken sentence failed somewhere specific.
 	 */
 	spans: Partial<Record<TurnSpan, number>>;
+	/**
+	 * How the utterance ended: `early` when the early look ended it at a pause,
+	 * `silence` on the detector's full endpoint silence. Absent on a turn that was
+	 * not started by the detector.
+	 */
+	ending?: SpeechEnding;
+	/**
+	 * How long the last early look's peek decode took in that utterance, in ms.
+	 * Absent when no peek returned words (the setting is off, the recogniser
+	 * cannot peek, or the utterance had no pause long enough).
+	 */
+	peekMs?: number;
 }
 
 /** One finished turn, with the per-hop deltas a person actually reads. */
 export interface TurnBreakdown extends TurnMetrics {
 	/** Time spent IN each hop, rather than time since the turn began. */
 	deltas: Array<{ span: TurnSpan; label: string; ms: number; formatted: string }>;
+	/**
+	 * How the utterance ended and the peek's decode time, as one readable row
+	 * ("at a pause (peek 140ms)"). Null when the turn recorded no ending.
+	 */
+	endingRow: { label: string; formatted: string } | null;
 }
+
+export const UTTERANCE_ENDING_LABEL = 'Utterance ended';
+
+const ENDING_TEXT: Record<SpeechEnding, string> = {
+	early: 'at a pause',
+	silence: 'on silence',
+};
 
 /**
  * Records one turn.
@@ -86,6 +111,8 @@ export interface TurnBreakdown extends TurnMetrics {
  */
 export class TurnTimer {
 	private readonly spans: Partial<Record<TurnSpan, number>> = {};
+	private ending: SpeechEnding | undefined;
+	private peekMs: number | undefined;
 
 	constructor(
 		readonly turnId: string,
@@ -104,6 +131,15 @@ export class TurnTimer {
 		this.spans[span] = this.now() - this.startedAt;
 	}
 
+	/**
+	 * Record how the utterance that started this turn ended, and the decode time
+	 * of the early look's peek when one returned words.
+	 */
+	noteEnding(ending: SpeechEnding, peekMs: number | null): void {
+		this.ending = ending;
+		this.peekMs = peekMs ?? undefined;
+	}
+
 	/** Close the turn and produce its record. */
 	finish(): TurnMetrics {
 		this.mark('total');
@@ -112,6 +148,8 @@ export class TurnTimer {
 			startedAt: this.startedAt,
 			configuration: this.configuration,
 			spans: { ...this.spans },
+			...(this.ending ? { ending: this.ending } : {}),
+			...(this.peekMs !== undefined ? { peekMs: this.peekMs } : {}),
 		};
 	}
 }
@@ -172,12 +210,23 @@ export function describeTurn(metrics: TurnMetrics): TurnBreakdown {
 		});
 	}
 
-	return { ...metrics, deltas };
+	return { ...metrics, deltas, endingRow: describeEnding(metrics) };
+}
+
+/**
+ * The utterance's ending as a person reads it: "at a pause (peek 140ms)",
+ * "on silence (peek 210ms)" when a look ran and said no, or "on silence".
+ */
+function describeEnding(metrics: TurnMetrics): TurnBreakdown['endingRow'] {
+	if (!metrics.ending) return null;
+	const peek = metrics.peekMs === undefined ? '' : ` (peek ${formatDuration(metrics.peekMs)})`;
+	return { label: UTTERANCE_ENDING_LABEL, formatted: `${ENDING_TEXT[metrics.ending]}${peek}` };
 }
 
 /** One line per hop, for a log or a support bundle. */
 export function formatTurnBreakdown(breakdown: TurnBreakdown): string {
 	const config = `${breakdown.configuration.pipeline}: ${breakdown.configuration.providerIds.stt} / ${breakdown.configuration.providerIds.brain} / ${breakdown.configuration.providerIds.tts}`;
-	const lines = breakdown.deltas.map((delta) => `  ${delta.label}: ${delta.formatted}`);
+	const rows = breakdown.endingRow ? [breakdown.endingRow, ...breakdown.deltas] : breakdown.deltas;
+	const lines = rows.map((row) => `  ${row.label}: ${row.formatted}`);
 	return [config, ...lines].join('\n');
 }

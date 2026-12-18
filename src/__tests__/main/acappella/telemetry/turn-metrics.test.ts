@@ -89,6 +89,66 @@ describe('TurnTimer', () => {
 		// and the gap is the evidence.
 		expect(metrics.spans.firstSpokenSentence).toBeUndefined();
 	});
+
+	it('records how the utterance ended and the peek decode time', () => {
+		const timer = new TurnTimer('turn-1', CONFIG, clock().now);
+		timer.noteEnding('early', 140);
+		expect(timer.finish()).toMatchObject({ ending: 'early', peekMs: 140 });
+	});
+
+	it('leaves the peek time out when no peek returned words', () => {
+		const timer = new TurnTimer('turn-1', CONFIG, clock().now);
+		timer.noteEnding('silence', null);
+		const metrics = timer.finish();
+		expect(metrics.ending).toBe('silence');
+		expect('peekMs' in metrics).toBe(false);
+	});
+
+	it('records no ending for a turn the detector did not start', () => {
+		const metrics = new TurnTimer('turn-1', CONFIG, clock().now).finish();
+		expect('ending' in metrics).toBe(false);
+	});
+});
+
+describe('the utterance ending row', () => {
+	const base = { turnId: 't', startedAt: 0, configuration: CONFIG, spans: { total: 300 } };
+
+	it('reads an early ending with its peek time', () => {
+		expect(describeTurn({ ...base, ending: 'early', peekMs: 140 }).endingRow).toEqual({
+			label: 'Utterance ended',
+			formatted: 'at a pause (peek 140.00ms)',
+		});
+	});
+
+	it('reads a silence ending, with the peek of a look that said no', () => {
+		expect(describeTurn({ ...base, ending: 'silence', peekMs: 210 }).endingRow?.formatted).toBe(
+			'on silence (peek 210.00ms)'
+		);
+		expect(describeTurn({ ...base, ending: 'silence' }).endingRow?.formatted).toBe('on silence');
+	});
+
+	it('is null for a turn with no ending, and the text then has no such line', () => {
+		const breakdown = describeTurn(base);
+		expect(breakdown.endingRow).toBeNull();
+		expect(formatTurnBreakdown(breakdown)).not.toContain('Utterance ended');
+	});
+
+	it('leads the text breakdown `voice latency` prints', () => {
+		const text = formatTurnBreakdown(
+			describeTurn({
+				...base,
+				ending: 'early',
+				peekMs: 95,
+				spans: { firstPartial: 300, total: 300 },
+			})
+		);
+		expect(text.split('\n')).toEqual([
+			'cascade: whisper-local / qwen3-local / kokoro-local',
+			'  Utterance ended: at a pause (peek 95.00ms)',
+			'  Speech end to first partial: 300.00ms',
+			'  Total turn: 300.00ms',
+		]);
+	});
 });
 
 describe('describeTurn', () => {

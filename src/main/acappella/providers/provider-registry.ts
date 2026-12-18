@@ -52,6 +52,7 @@ import {
 	type VoiceBrainSource,
 } from '../../../shared/acappella/voice-routing';
 import {
+	DEFAULT_EARLY_COMMANDS,
 	LEGACY_DEFAULT_WAKE_PHRASE,
 	asWakeEngine,
 	clampSendHoldMs,
@@ -196,6 +197,11 @@ export interface VoiceProviderSettings {
 	sendHoldMs?: number;
 	/** Phrases that mean "send it". Undefined takes the built-in set. */
 	sendPhrases?: string[];
+	/**
+	 * Whether a command may end at a short pause instead of waiting out the full
+	 * endpoint silence (the early look). On unless stored as a literal `false`.
+	 */
+	earlyCommands?: boolean;
 	/**
 	 * The agent a Conductor request lands on when no agent is clearly meant.
 	 *
@@ -896,6 +902,8 @@ export function readVoiceProviderSettings(store: {
 		holdUntilSend: controls.holdUntilSend === true,
 		sendHoldMs: clampSendHoldMs(controls.sendHoldMs),
 		sendPhrases: parseSendPhrases(controls.sendPhrases),
+		earlyCommands:
+			typeof controls.earlyCommands === 'boolean' ? controls.earlyCommands : DEFAULT_EARLY_COMMANDS,
 		defaultAgentSessionId: readDefaultVoiceAgentId(controls.defaultAgentSessionId) ?? undefined,
 		inputDeviceId: asProviderId(audio.inputDeviceId),
 		wakePhrase: asProviderId(controls.wakePhrase),

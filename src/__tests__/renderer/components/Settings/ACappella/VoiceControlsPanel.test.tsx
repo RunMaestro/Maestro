@@ -415,6 +415,26 @@ describe('VoiceControlsPanel send phrases', () => {
 		});
 	});
 
+	it('reads "Run commands the moment they end" as on until stored off, and stores the switch', async () => {
+		const toggle = () => screen.getByRole('switch', { name: 'Run commands the moment they end' });
+		const { unmount } = render(<VoiceControlsPanel theme={mockTheme} enabled />);
+		await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'));
+		unmount();
+
+		vi.mocked(window.maestro.settings.get).mockResolvedValue({
+			controls: { earlyCommands: false },
+		});
+		render(<VoiceControlsPanel theme={mockTheme} enabled />);
+		await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('false'));
+
+		fireEvent.click(toggle());
+		await waitFor(() => {
+			expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
+				controls: { earlyCommands: true },
+			});
+		});
+	});
+
 	it('stores an edit as that one field, not as the whole form', async () => {
 		vi.mocked(window.maestro.settings.get).mockResolvedValue({
 			providers: { stt: 'parakeet-local' },

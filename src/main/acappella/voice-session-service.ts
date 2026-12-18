@@ -676,6 +676,19 @@ export class VoiceSessionService {
 	private utteranceEnding: SpeechEnding | null = null;
 
 	/**
+	 * The decode time of the last early look's peek that returned words in the
+	 * utterance still open, for the turn telemetry. Taken (and cleared) by
+	 * {@link noteSpeechEnd}.
+	 */
+	private utterancePeekMs: number | null = null;
+
+	/**
+	 * Moves on at every speech end and teardown, so a peek that resolves after its
+	 * utterance ended is not credited to the next one.
+	 */
+	private utteranceSerial = 0;
+
+	/**
 	 * A walk that ended at its pause and ran, waiting for a count said after it
 	 * ("next tab ... twice"). Any other sentence ends the wait, and it lapses
 	 * after {@link COUNT_TOP_UP_WINDOW_MS}.
@@ -1456,6 +1469,7 @@ export class VoiceSessionService {
 	 *   pause, `silence` when the detector heard the full endpoint silence.
 	 */
 	noteSpeechEnd(ending: SpeechEnding): void {
+		const peekMs = this.takeUtterancePeek();
 		if (this.state !== 'listening') return;
 		this.utteranceEnding = ending;
 		this.timer = new TurnTimer(generateUUID(), {
@@ -1466,6 +1480,15 @@ export class VoiceSessionService {
 				brain: this.providers.brain.id,
 			},
 		});
+		this.timer.noteEnding(ending, peekMs);
+	}
+
+	/** The open utterance's peek time, and close the utterance for any late peek. */
+	private takeUtterancePeek(): number | null {
+		const peekMs = this.utterancePeekMs;
+		this.utterancePeekMs = null;
+		this.utteranceSerial += 1;
+		return peekMs;
 	}
 
 	/**
@@ -1486,9 +1509,11 @@ export class VoiceSessionService {
 	 */
 	async endsAtPause(peek: () => Promise<string | null>): Promise<boolean> {
 		if (!this.mayEndAtPause()) return false;
+		const utterance = this.utteranceSerial;
 		const startedAt = Date.now();
 		const heard = await peek();
 		const peekMs = Date.now() - startedAt;
+		if (heard !== null && utterance === this.utteranceSerial) this.utterancePeekMs = peekMs;
 		if (heard === null || !this.mayEndAtPause()) return false;
 		// Read as a final transcript is read: the wake phrase off the front, then
 		// a send phrase off the end, the way the composer would take the fragment.
@@ -2292,7 +2317,10 @@ export class VoiceSessionService {
 		if (!text) {
 			// A line with nothing in it would strand the session in `routing` with
 			// the microphone shut. Treat it as a turn that produced nothing and give
-			// the floor back.
+			// the floor back. It still ran to its end, so its timings are filed: a
+			// quiet Operator command ("next tab") is exactly the turn the early look
+			// speeds up, and `voice latency` must be able to show it.
+			if (this.isCurrentTurn(turn)) this.closeTurnMetrics();
 			this.transition('listening');
 			this.emitListenStart();
 			return;
@@ -2901,7 +2929,8 @@ export class VoiceSessionService {
 	/**
 	 * Close the current turn's timings and file them.
 	 *
-	 * Only a turn that reached spoken audio is recorded: a turn abandoned by a
+	 * Only a turn that reached spoken audio, or ran to an end with nothing to say
+	 * (a quiet Operator command), is recorded: a turn abandoned by a
 	 * barge-in has a "total" that measures how long the user waited before giving
 	 * up, and averaging that into the latency history would make an impatient user
 	 * look like a slow provider.
@@ -3100,6 +3129,7 @@ export class VoiceSessionService {
 		this.turn += 1;
 		this.timer = null;
 		this.utteranceEnding = null;
+		this.takeUtterancePeek();
 		this.pendingSendQueue.clear({ resetForceSend: true });
 		this.partialInFlight = false;
 		this.speechActive = false;

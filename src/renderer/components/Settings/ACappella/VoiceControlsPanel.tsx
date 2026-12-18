@@ -606,6 +606,28 @@ export function VoiceControlsPanel({ theme, enabled }: VoiceControlsPanelProps) 
 
 					<div
 						className="flex items-start justify-between gap-3"
+						data-setting-id="encore-a-cappella-early-commands"
+					>
+						<div className="min-w-0">
+							<div className="font-medium text-sm" style={{ color: theme.colors.textMain }}>
+								Run commands the moment they end
+							</div>
+							<p className="text-xs opacity-70 mt-0.5">
+								A short command such as &ldquo;next tab&rdquo; runs at a brief pause instead of
+								waiting out the full silence; off, every sentence waits.
+							</p>
+						</div>
+						<ToggleSwitch
+							theme={theme}
+							checked={controls.earlyCommands}
+							disabled={!enabled}
+							ariaLabel="Run commands the moment they end"
+							onChange={(checked) => void controls.update({ earlyCommands: checked })}
+						/>
+					</div>
+
+					<div
+						className="flex items-start justify-between gap-3"
 						data-setting-id="encore-a-cappella-conversational-mode"
 					>
 						<div className="min-w-0">

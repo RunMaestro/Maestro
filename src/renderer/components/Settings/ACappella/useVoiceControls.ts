@@ -19,6 +19,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
 	DEFAULT_HOLD_THRESHOLD_MS,
 	DEFAULT_CONVERSATIONAL_MODE,
+	DEFAULT_EARLY_COMMANDS,
 	DEFAULT_SEND_PHRASES,
 	formatSendPhrases,
 	isLegacyDefaultSendPhrases,
@@ -87,6 +88,8 @@ export interface VoiceControlSettings {
 	sendHoldMs: number;
 	/** Comma-separated phrases that mean "send it". Blank turns the spoken send off. */
 	sendPhrases: string;
+	/** Whether a short command runs at a brief pause instead of the full silence. */
+	earlyCommands: boolean;
 	/** Listening silence that closes the session. Seconds in the UI, ms on disk. */
 	idleTimeoutSeconds: number;
 }
@@ -107,6 +110,7 @@ export const DEFAULT_VOICE_CONTROLS: VoiceControlSettings = {
 	holdUntilSend: DEFAULT_HOLD_UNTIL_SEND,
 	sendHoldMs: DEFAULT_SEND_HOLD_MS,
 	sendPhrases: formatSendPhrases(DEFAULT_SEND_PHRASES),
+	earlyCommands: DEFAULT_EARLY_COMMANDS,
 	idleTimeoutSeconds: DEFAULT_IDLE_TIMEOUT_SECONDS,
 };
 
@@ -155,6 +159,9 @@ export function readVoiceControls(
 			typeof raw.sendPhrases === 'string' && !isLegacyDefaultSendPhrases(raw.sendPhrases)
 				? raw.sendPhrases
 				: DEFAULT_VOICE_CONTROLS.sendPhrases,
+		// On unless stored as a literal false, the same rule the session reads by.
+		earlyCommands:
+			typeof raw.earlyCommands === 'boolean' ? raw.earlyCommands : DEFAULT_EARLY_COMMANDS,
 		// Stored in milliseconds because that is what `FloorControlConfig` speaks;
 		// shown in seconds because that is what people speak.
 		idleTimeoutSeconds: Math.round(asNumber(raw.idleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS) / 1000),

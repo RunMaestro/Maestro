@@ -52,6 +52,7 @@ import {
 import type { InterruptSource } from '../../../shared/acappella/protocol';
 import type { SttProvider } from '../../../shared/acappella/providers';
 import type { VoiceSessionState } from '../../../shared/acappella/session-state';
+import type { SpeechEnding } from '../../../shared/acappella/voice-controls';
 import { errorText } from '../../../shared/serializeError';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
@@ -87,11 +88,9 @@ const DROP_LOG_INTERVAL = 500;
 // Seams
 // ---------------------------------------------------------------------------
 
-/**
- * How an utterance ended: `silence` on the detector's endpoint silence, `early`
- * at a pause, because the early look read it as a finished command.
- */
-export type SpeechEnding = 'early' | 'silence';
+// How an utterance ended. Shared, because the turn telemetry carries it to the
+// CLI and the latency card; re-exported for the pipeline's own callers.
+export type { SpeechEnding };
 
 /**
  * The slice of `VoiceSessionService` the pipeline needs. Narrow on purpose: the

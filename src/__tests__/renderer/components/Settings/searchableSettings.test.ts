@@ -108,6 +108,8 @@ describe('searchableSettings', () => {
 			['voice setup preset', 'encore-a-cappella-pipeline'],
 			['custom', 'encore-a-cappella-voice-providers'],
 			['voicestudio', 'encore-a-cappella-voice-providers'],
+			['run commands the moment they end', 'encore-a-cappella-early-commands'],
+			['instant commands', 'encore-a-cappella-early-commands'],
 		])('finds voice controls for %s', (query, id) => {
 			expect(searchSettings(query).some((setting) => setting.id === id)).toBe(true);
 		});

@@ -622,6 +622,23 @@ describe('voice commands', () => {
 			expect(printed()).toContain('Total turn: 2s');
 		});
 
+		it('shows how the utterance ended and the peek time, in text and in JSON', async () => {
+			const turn = {
+				turnId: 't1',
+				ending: 'early',
+				peekMs: 95,
+				endingRow: { label: 'Utterance ended', formatted: 'at a pause (peek 95.00ms)' },
+			};
+			const text = 'cascade: a / b / c\n  Utterance ended: at a pause (peek 95.00ms)';
+			mockBridge(() => ok({ turn, text }));
+			await voiceLatency({});
+			expect(printed()).toContain('Utterance ended: at a pause (peek 95.00ms)');
+
+			logSpy.mockClear();
+			await voiceLatency({ json: true });
+			expect(JSON.parse(printed())).toEqual({ success: true, turn });
+		});
+
 		it('says so when no turn has finished yet', async () => {
 			mockBridge(() => ok({ turn: null, text: null }));
 			await voiceLatency({});
