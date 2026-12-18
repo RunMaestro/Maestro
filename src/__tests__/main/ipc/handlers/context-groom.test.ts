@@ -161,8 +161,56 @@ describe('context:groomContext', () => {
 				'groom',
 				{ customModel: 'gpt-6-luna' }
 			);
-			expect(groomContext.mock.calls[0][0]).toMatchObject({ modelId: 'gpt-5.5-mini' });
-			expect(modelOf()).toBeUndefined();
+			// Sent once, as the session model: `modelId` would add a second model flag.
+			expect(groomContext.mock.calls[0][0].modelId).toBeUndefined();
+			expect(modelOf()).toBe('gpt-5.5-mini');
 		});
+	});
+
+	describe('the cheap tier of a summary', () => {
+		const optionsOf = () => groomContext.mock.calls[0][0];
+
+		it('comes from the utility agent that runs it, not the calling agent', async () => {
+			await register({ utilityAgentId: 'opencode' })({}, '/project', 'claude-code', 'summarize', {
+				cheapTurn: true,
+			});
+			expect(optionsOf()).toMatchObject({ agentType: 'opencode' });
+			// Claude's `haiku` and `low` mean nothing to OpenCode, which has no cheap tier.
+			expect(optionsOf().sessionCustomModel).toBeUndefined();
+			expect(optionsOf().sessionCustomEffort).toBeUndefined();
+		});
+
+		it('gives a Claude Code utility agent its own cheap model when the agent runs Codex', async () => {
+			await register({ utilityAgentId: 'claude-code' })({}, '/project', 'codex', 'summarize', {
+				cheapTurn: true,
+				customModel: 'gpt-6-luna',
+			});
+			expect(optionsOf()).toMatchObject({
+				agentType: 'claude-code',
+				sessionCustomModel: 'haiku',
+				sessionCustomEffort: 'low',
+			});
+		});
+
+		it.each([
+			['another provider', 'codex'],
+			['the same provider', 'claude-code'],
+		])(
+			'never replaces a utility model the user chose, for an agent on %s',
+			async (_label, agentType) => {
+				await register({ utilityAgentId: 'claude-code', utilityModelId: 'sonnet' })(
+					{},
+					'/project',
+					agentType,
+					'summarize',
+					{ cheapTurn: true, customModel: 'gpt-6-luna' }
+				);
+				expect(optionsOf()).toMatchObject({
+					agentType: 'claude-code',
+					sessionCustomModel: 'sonnet',
+				});
+				expect(optionsOf().modelId).toBeUndefined();
+			}
+		);
 	});
 });
