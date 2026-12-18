@@ -12,6 +12,8 @@ import {
 	isExpectedSessionReadError,
 } from '../../../../main/ipc/handlers/agentSessions';
 import * as agentSessionStorage from '../../../../main/agents';
+import * as stores from '../../../../main/stores';
+import type { SshRemoteConfig } from '../../../../shared/types';
 import {
 	GLOBAL_STATS_CACHE_MIN_UPGRADABLE_VERSION,
 	GLOBAL_STATS_CACHE_VERSION,
@@ -314,6 +316,71 @@ describe('agentSessions IPC handlers', () => {
 				undefined
 			);
 			expect(result).toEqual(mockResult);
+		});
+
+		describe('SSH agent whose remote has no copy of the session', () => {
+			// `enabled` matters: the handler's getSshRemoteById drops disabled remotes.
+			const sshRemote = {
+				id: 'ssh-remote-1',
+				host: 'remote',
+				enabled: true,
+			} as unknown as SshRemoteConfig;
+			const empty = { messages: [], total: 0, hasMore: false };
+			const local = {
+				messages: [{ type: 'user', content: 'Before the move' }],
+				total: 1,
+				hasMore: false,
+			};
+
+			const readWith = async (readSessionMessages: ReturnType<typeof vi.fn>) => {
+				vi.mocked(stores.getSshRemoteById).mockReturnValue(sshRemote);
+				vi.mocked(agentSessionStorage.getSessionStorage).mockReturnValue({
+					agentId: 'claude-code',
+					readSessionMessages,
+				} as unknown as agentSessionStorage.AgentSessionStorage);
+				return handlers.get('agentSessions:read')!(
+					{} as any,
+					'claude-code',
+					'/test',
+					'session-1',
+					{ offset: 0, limit: 20 },
+					'ssh-remote-1'
+				);
+			};
+
+			afterEach(() => {
+				vi.mocked(stores.getSshRemoteById).mockReturnValue(undefined);
+			});
+
+			it('reads the transcript from the local disk', async () => {
+				const read = vi.fn().mockResolvedValueOnce(empty).mockResolvedValueOnce(local);
+
+				const result = await readWith(read);
+
+				expect(read).toHaveBeenNthCalledWith(
+					1,
+					'/test',
+					'session-1',
+					{ offset: 0, limit: 20 },
+					sshRemote
+				);
+				expect(read).toHaveBeenNthCalledWith(2, '/test', 'session-1', { offset: 0, limit: 20 });
+				expect(result).toEqual(local);
+			});
+
+			it('keeps the empty result when the local disk has none either', async () => {
+				const missing = Object.assign(new Error('no file'), { code: 'ENOENT' });
+				const read = vi.fn().mockResolvedValueOnce(empty).mockRejectedValueOnce(missing);
+
+				expect(await readWith(read)).toEqual(empty);
+			});
+
+			it('never reads locally when the remote has the session', async () => {
+				const read = vi.fn().mockResolvedValue(local);
+
+				expect(await readWith(read)).toEqual(local);
+				expect(read).toHaveBeenCalledTimes(1);
+			});
 		});
 	});
 

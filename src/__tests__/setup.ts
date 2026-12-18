@@ -495,6 +495,7 @@ const mockMaestro = {
 		setSessionName: vi.fn().mockResolvedValue(undefined),
 		updateSessionName: vi.fn().mockResolvedValue(undefined),
 		updateSessionStarred: vi.fn().mockResolvedValue(undefined),
+		setSessionStarred: vi.fn().mockResolvedValue(undefined),
 		registerSessionOrigin: vi.fn().mockResolvedValue(undefined),
 		// Transcript mirror (starred + snoozed retention)
 		snapshotStarredTranscript: vi.fn().mockResolvedValue(undefined),

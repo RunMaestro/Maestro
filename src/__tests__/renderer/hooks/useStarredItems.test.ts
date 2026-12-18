@@ -372,6 +372,21 @@ describe('useStarredItems', () => {
 			expect.stringContaining('no longer available'),
 			expect.any(Function)
 		);
+
+		// Confirming clears the star in Claude's own store, which is the one the
+		// list is read from. Writing the generic store left the star set, so the
+		// row vanished and came back on the next reload.
+		mockNamedSessions([]);
+		await act(async () => {
+			await showConfirmation.mock.calls[0][1]();
+		});
+		expect(window.maestro.claude.updateSessionStarred).toHaveBeenCalledWith(
+			'/proj',
+			'asid-closed',
+			false
+		);
+		expect(window.maestro.agentSessions.setSessionStarred).not.toHaveBeenCalled();
+		expect(result.current.starredItems).toEqual([]);
 	});
 
 	// Multi-window: the Starred section is scoped to the agents THIS window owns,
