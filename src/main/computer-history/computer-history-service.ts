@@ -114,7 +114,11 @@ export interface ComputerHistoryServiceDeps {
 	resolveBinary: () => string | null;
 	platform?: NodeJS.Platform;
 	now?: () => number;
-	/** macOS: `systemPreferences.isTrustedAccessibilityClient(prompt)`. */
+	/**
+	 * macOS: `systemPreferences.isTrustedAccessibilityClient(prompt)`. True on
+	 * macOS 27.3+ when only some apps were allowed; the helper's status is the
+	 * every-app answer.
+	 */
 	isMacAccessibilityTrusted?: (prompt: boolean) => boolean;
 	/** macOS: open System Settings > Privacy & Security > Accessibility. */
 	openMacAccessibilitySettings?: () => Promise<void>;
@@ -732,7 +736,10 @@ export class ComputerHistoryService {
 		}
 		if (this.platform === 'macos') {
 			const check = this.deps.isMacAccessibilityTrusted;
-			if (check?.(false)) {
+			// On macOS 27.3+ Electron's check is true when only SOME apps were
+			// allowed. The helper checks for every app, so its denial wins.
+			const helperDenied = this.helperStatus?.permission === 'denied';
+			if (!helperDenied && check?.(false)) {
 				return {
 					platform: 'macos',
 					outcome: 'granted',
@@ -742,7 +749,14 @@ export class ComputerHistoryService {
 			// macOS shows its own dialog only the first time an app asks; after the
 			// user dismisses it, or when a stale entry exists, asking again does
 			// nothing. Opening the pane gives a visible next step either way.
-			check?.(true);
+			// A running helper asks for every app (macOS 27.3+); a user's click
+			// also re-arms the grant recheck if earlier restarts ran out.
+			if (helperDenied && this.supervisor.send({ cmd: 'enable-accessibility' })) {
+				this.accessRestarts = 0;
+				this.syncAccessRecheck();
+			} else {
+				check?.(true);
+			}
 			try {
 				await this.deps.openMacAccessibilitySettings?.();
 			} catch (err) {
@@ -756,7 +770,7 @@ export class ComputerHistoryService {
 				platform: 'macos',
 				outcome: 'prompted',
 				detail:
-					'Turn Maestro on in System Settings > Privacy & Security > Accessibility. If Maestro is listed but already on, remove it with the minus button and add it again. Recording starts on its own within a few seconds.',
+					'Turn Maestro on in System Settings > Privacy & Security > Accessibility (on macOS 27: System & App Protection Override, the (i) next to Maestro, then Control Your Entire Mac and All Apps). If Maestro is listed but already on, remove it with the minus button and add it again. Recording starts on its own within a few seconds.',
 			};
 		}
 		if (!this.supervisor.send({ cmd: 'enable-accessibility' })) {

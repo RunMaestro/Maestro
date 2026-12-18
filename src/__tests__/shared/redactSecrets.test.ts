@@ -97,6 +97,13 @@ describe('redactSecrets - typed placeholders', () => {
 		expect(redactSecrets('482913 is your Instagram code', otp).text).toBe(
 			'[REDACTED_CODE] is your Instagram code'
 		);
+		// Hyphenated words between "your" and "code" (real captures).
+		expect(
+			redactSecrets('123456 is your one-time code to use your Amex card online', otp).text
+		).toBe('[REDACTED_CODE] is your one-time code to use your Amex card online');
+		expect(redactSecrets('123456 is your Luma sign-in code', otp).text).toBe(
+			'[REDACTED_CODE] is your Luma sign-in code'
+		);
 		expect(redactSecrets('Use G-482913 to verify', otp).text).toBe('Use [REDACTED_CODE] to verify');
 		expect(redactSecrets('Security code 482-913', otp).text).toBe('Security code [REDACTED_CODE]');
 		expect(redactSecrets('Your one-time password is 482913', otp).text).toBe(
@@ -116,6 +123,10 @@ describe('redactSecrets - typed placeholders', () => {
 			'4040 is your status code',
 			'Your zip code is 94110',
 			'your code is well-known',
+			// A hyphenated word still passes the not-a-credential guard.
+			'94110 is your new zip code',
+			'4040 is your follow-up status code',
+			'5023 is your error-page code',
 		]) {
 			expect(redactSecrets(clean, otp).text).toBe(clean);
 		}

@@ -8,7 +8,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void, CStr};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::thread;
@@ -69,8 +69,73 @@ const NOTIFICATIONS: [&str; 6] = [
     "AXMainWindowChanged",
 ];
 
-const DENIED_DETAIL: &str = "Accessibility permission is not granted. Enable Maestro in System \
-Settings > Privacy & Security > Accessibility.";
+const DENIED_DETAIL: &str = "Accessibility permission is not granted for every app. Allow Maestro \
+in System Settings > Privacy & Security > Accessibility (on macOS 27: System & App Protection \
+Override, the (i) next to Maestro, then Control Your Entire Mac and All Apps).";
+
+// ---------------------------------------------------------------------------
+// Accessibility trust
+// ---------------------------------------------------------------------------
+//
+// macOS 27.3 lets a person allow an app to control only SOME apps, and
+// `AXIsProcessTrusted` then answers true, so on its own it no longer means the
+// recorder can read every app. 27.3 adds the option
+// `kAXTrustedCheckOptionTargetBundleIdentifier`; with the value
+// `kAXTrustedCheckTargetAllApplications`, `AXIsProcessTrustedWithOptions`
+// checks (and with the prompt option asks for) every app. Both symbols are
+// looked up at run time, so the helper still loads on older macOS, where they
+// are absent and `AXIsProcessTrusted` keeps its old meaning.
+
+extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+
+/// `RTLD_DEFAULT` on macOS.
+const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+
+/// A `CFStringRef const` the running system may not export.
+fn weak_cf_string(name: &CStr) -> Option<CFString> {
+    let address = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) } as *const CFStringRef;
+    if address.is_null() {
+        return None;
+    }
+    let value = unsafe { *address };
+    (!value.is_null()).then(|| unsafe { CFString::wrap_under_get_rule(value) })
+}
+
+/// The 27.3 target option and its every-app value, when this system has them.
+fn all_apps_target() -> Option<(CFString, CFString)> {
+    Some((
+        weak_cf_string(c"kAXTrustedCheckOptionTargetBundleIdentifier")?,
+        weak_cf_string(c"kAXTrustedCheckTargetAllApplications")?,
+    ))
+}
+
+/// Whether the recorder may read every app, from trust for any app
+/// (`AXIsProcessTrusted`) and, where the system can say (27.3+), trust for
+/// every app. Before 27.3 there is no every-app answer and the first is all.
+fn trusted_for_all_apps(any: bool, all: Option<bool>) -> bool {
+    all.unwrap_or(any)
+}
+
+/// Checks trust for every app; with `prompt`, asks for it (the system shows
+/// its dialog only while Maestro has no entry in the pane).
+fn ax_trusted(prompt: bool) -> bool {
+    let target = all_apps_target();
+    let all = if target.is_some() || prompt {
+        let prompt_key = unsafe { CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt) };
+        let mut pairs = vec![(prompt_key.as_CFType(), CFBoolean::from(prompt).as_CFType())];
+        if let Some((key, every_app)) = &target {
+            pairs.push((key.as_CFType(), every_app.as_CFType()));
+        }
+        let options = CFDictionary::from_CFType_pairs(&pairs);
+        Some(unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) })
+    } else {
+        None
+    };
+    let any = unsafe { AXIsProcessTrusted() };
+    trusted_for_all_apps(any, if target.is_some() { all } else { None })
+}
 
 // ---------------------------------------------------------------------------
 // CF / AX ownership helpers
@@ -799,7 +864,7 @@ impl Observer for MacObserver {
     }
 
     fn access(&mut self) -> Access {
-        let trusted = unsafe { AXIsProcessTrusted() };
+        let trusted = ax_trusted(false);
         Access {
             permission: if trusted {
                 Permission::Granted
@@ -814,15 +879,10 @@ impl Observer for MacObserver {
     }
 
     fn request_access(&mut self) -> Result<(), String> {
-        let key = unsafe { CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt) };
-        let options = CFDictionary::from_CFType_pairs(&[(
-            key.as_CFType(),
-            CFBoolean::true_value().as_CFType(),
-        )]);
-        // Opens the system dialog that deep-links to the Accessibility pane.
-        // The return value is the current trust state, which is re-read by
-        // the engine right after.
-        unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
+        // Opens the system dialog that deep-links to the Accessibility pane,
+        // asking for every app on 27.3+. The trust state is re-read by the
+        // engine right after.
+        ax_trusted(true);
         Ok(())
     }
 
@@ -942,5 +1002,27 @@ impl Observer for MacObserver {
             }
         }
         Snapshot::Lines(lines)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trust_needs_every_app_where_the_system_can_say() {
+        assert!(trusted_for_all_apps(true, Some(true)));
+        assert!(!trusted_for_all_apps(true, Some(false)));
+        assert!(!trusted_for_all_apps(false, Some(false)));
+        // Before 27.3: AXIsProcessTrusted is the whole answer.
+        assert!(trusted_for_all_apps(true, None));
+        assert!(!trusted_for_all_apps(false, None));
+    }
+
+    #[test]
+    fn weak_symbols_resolve_only_when_exported() {
+        // Present on every supported macOS.
+        assert!(weak_cf_string(c"kAXTrustedCheckOptionPrompt").is_some());
+        assert!(weak_cf_string(c"kAXNoSuchSymbolForMaestroTests").is_none());
     }
 }
