@@ -10,7 +10,10 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useOptionalLabelFits } from '../../../renderer/hooks/ui/useOptionalLabelFits';
+import {
+	useOptionalContentFits,
+	useOptionalLabelFits,
+} from '../../../renderer/hooks/ui/useOptionalLabelFits';
 
 /** Live observers, so a test can drive a re-measure. */
 let observers: Array<() => void> = [];
@@ -156,6 +159,36 @@ describe('useOptionalLabelFits', () => {
 		const ref = { current: makeRow(0, 0) };
 		const { result } = renderHook(() => useOptionalLabelFits(ref));
 
+		expect(result.current).toBe(true);
+	});
+});
+
+describe('useOptionalContentFits', () => {
+	it('measures height when asked for the vertical axis', () => {
+		const column = document.createElement('div');
+		Object.defineProperty(column, 'scrollHeight', { value: 500, writable: true });
+		Object.defineProperty(column, 'clientHeight', { value: 300, writable: true });
+		// Wide enough horizontally: only the height may decide.
+		setWidths(column, 100, 200);
+		const ref = { current: column };
+		const { result } = renderHook(() => useOptionalContentFits(ref, { axis: 'height' }));
+
+		expect(result.current).toBe(false);
+	});
+
+	it('shows the content again and re-measures when contentKey changes', () => {
+		const row = makeRow(320, 260);
+		const ref = { current: row };
+		const { result, rerender } = renderHook(
+			({ contentKey }) => useOptionalContentFits(ref, { contentKey }),
+			{ initialProps: { contentKey: 'a' } }
+		);
+		expect(result.current).toBe(false);
+
+		// The caller swapped in shorter content: the stale 320 requirement must
+		// not keep it hidden at 260.
+		setWidths(row, 200, 260);
+		rerender({ contentKey: 'b' });
 		expect(result.current).toBe(true);
 	});
 });

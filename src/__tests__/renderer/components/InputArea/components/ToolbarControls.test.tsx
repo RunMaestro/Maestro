@@ -72,14 +72,58 @@ describe('ToolbarControls', () => {
 		expect(screen.getByText('~/project/src')).toBeInTheDocument();
 	});
 
-	it('keeps the AI controls from shrinking so the toggles wrap instead of overlapping', () => {
+	it('keeps the AI controls from shrinking so the toggles cannot paint over them', () => {
 		// As `flex-1 min-w-0` this group collapsed in a ~490px main panel and the
 		// model and effort pills painted under History and Full Access.
 		renderToolbar();
 		const group = screen.getByTestId('toolbar-primary-group');
-		expect(group).toHaveClass('shrink-0', 'grow');
+		expect(group).toHaveClass('shrink-0');
 		expect(group).not.toHaveClass('min-w-0');
 		expect(group.parentElement).toHaveClass('flex-wrap');
+		// The toggle group takes what is left and clips, holding at least the
+		// icon row: three pills at 1.75rem plus two 0.25rem gaps.
+		const toggles = screen.getByTestId('toolbar-toggle-group');
+		expect(toggles).toHaveClass('min-w-0', 'flex-1', 'overflow-hidden');
+		expect(toggles).toHaveStyle({ minWidth: '5.75rem' });
+	});
+
+	it('shows the toggle labels when the toggle group has room', () => {
+		renderToolbar({ tabSaveToHistory: true, tabShowThinking: 'on' });
+		expect(screen.getByText('History')).toBeInTheDocument();
+		expect(screen.getByText('Full Access')).toBeInTheDocument();
+		expect(screen.getByText('Thinking')).toBeInTheDocument();
+	});
+
+	it('drops the toggle labels to icons when the toggle group overflows', () => {
+		// jsdom has no layout: make the toggle group want more than it has.
+		vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockImplementation(function (this: Element) {
+			return (this as HTMLElement).dataset?.testid === 'toolbar-toggle-group' ? 400 : 0;
+		});
+		vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+			return (this as HTMLElement).dataset?.testid === 'toolbar-toggle-group' ? 120 : 0;
+		});
+		const onToggleTabSaveToHistory = vi.fn();
+		renderToolbar({ tabSaveToHistory: true, tabShowThinking: 'sticky', onToggleTabSaveToHistory });
+
+		expect(screen.queryByText('History')).not.toBeInTheDocument();
+		expect(screen.queryByText('Full Access')).not.toBeInTheDocument();
+		expect(screen.queryByText('Thinking')).not.toBeInTheDocument();
+
+		// Icon-only pills stay square, named, and clickable.
+		const history = screen.getByRole('button', { name: 'Save to History: on' });
+		expect(history).toHaveClass('w-7');
+		expect(history).not.toHaveClass('px-2');
+		expect(screen.getByRole('button', { name: 'Full Access' })).toHaveClass('w-7');
+		expect(screen.getByRole('button', { name: 'Thinking: sticky' })).toHaveAttribute(
+			'aria-pressed',
+			'true'
+		);
+		fireEvent.click(history);
+		expect(onToggleTabSaveToHistory).toHaveBeenCalled();
+
+		// The Enter toggle has no icon-only form and sits outside the clipping group.
+		const enter = screen.getByTitle(/Enter/);
+		expect(screen.getByTestId('toolbar-toggle-group')).not.toContainElement(enter);
 	});
 
 	it('lets the terminal path keep shrinking so it can truncate', () => {

@@ -156,7 +156,8 @@ export { useToastAvoidZone, useToastAvoidZoneStore, toastBottomInset } from './u
 export type { ToastAvoidRect } from './useToastAvoidZone';
 
 // Whether an optional inline label still fits, so it can be dropped not clipped
-export { useOptionalLabelFits } from './useOptionalLabelFits';
+export { useOptionalLabelFits, useOptionalContentFits } from './useOptionalLabelFits';
+export type { OptionalContentFitsOptions } from './useOptionalLabelFits';
 
 // App-level handlers (drag, file, folder operations)
 export { useAppHandlers } from './useAppHandlers';
