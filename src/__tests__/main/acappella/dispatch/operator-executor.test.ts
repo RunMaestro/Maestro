@@ -93,7 +93,6 @@ function setup(
 				...options.navigated,
 			})
 		),
-		editDraft: vi.fn(async () => ({ success: true })),
 		openSurface: vi.fn(),
 		flash: vi.fn(),
 		openTerminalTab: vi.fn(async () => ({ success: true, tabId: 'term-1' })),
@@ -506,31 +505,32 @@ describe('createVoiceOperatorExecutor: panels, the palette, files, and the brows
 });
 
 describe('Operator composer input', () => {
-	it('refuses typing when the visible tab is not an AI composer', async () => {
-		const { operate, bridge } = setup({
-			navigated: { location: { ...AT_AUTH, tabKind: 'browser' } },
+	it('types through the same navigate request as maestro-cli nav type', async () => {
+		const { operate, bridge, navigate } = setup({
+			navigated: { typedInto: 'composer', typedLabel: 'Auth bug', submitted: false },
 		});
 		const result = await operate(
 			{ kind: 'composer-input', text: 'Review this change' },
 			{ roster: ROSTER }
 		);
-		expect(result.ok).toBe(false);
-		expect(bridge.editDraft).not.toHaveBeenCalled();
+		expect(bridge.navigate).toHaveBeenCalledWith({ action: 'type', text: 'Review this change' });
+		expect(result).toEqual({ ok: true, spoken: 'Typed into the Auth bug composer.' });
+		expect(navigate).not.toHaveBeenCalled();
 	});
 
-	it('edits the current draft without dispatching', async () => {
-		const { operate, bridge, navigate } = setup();
-		const result = await operate(
-			{ kind: 'composer-input', text: 'Review this change' },
-			{ roster: ROSTER }
-		);
-		expect(result.ok).toBe(true);
-		expect(bridge.editDraft).toHaveBeenCalledWith({
-			action: 'edit',
-			sessionId: AT_AUTH.agentId,
-			tabIds: [AT_AUTH.tabId],
-			text: 'Review this change',
+	it('says which box took the text when one had focus', async () => {
+		const { operate } = setup({ navigated: { typedInto: 'field', typedLabel: 'Search files' } });
+		expect(
+			await operate({ kind: 'composer-input', text: 'auth' }, { roster: ROSTER })
+		).toMatchObject({ ok: true, spoken: 'Typed into Search files.' });
+	});
+
+	it('speaks the refusal when nothing can take the text', async () => {
+		const { operate } = setup({
+			navigated: { success: false, error: 'No agent is open to type into' },
 		});
-		expect(navigate).not.toHaveBeenCalled();
+		await expect(
+			operate({ kind: 'composer-input', text: 'hello' }, { roster: ROSTER })
+		).rejects.toThrow('No agent is open to type into');
 	});
 });

@@ -43,6 +43,27 @@ export interface DictationTarget {
 	 *          caller can keep the words from being lost.
 	 */
 	insert(transcript: string): boolean;
+	/**
+	 * Press the box's own submit, as Enter does there: the form it belongs to,
+	 * or an Enter keydown its owner listens for. Absent where Enter is not a
+	 * submit at all (an editor, where it starts a new line).
+	 *
+	 * @returns false when the box is gone.
+	 */
+	submit?(): boolean;
+}
+
+/**
+ * Marks the AI composer's textarea. Text typed there from outside (`maestro-cli
+ * nav type`, the voice Operator) goes through the composer's draft instead, so
+ * a send reads exactly what was typed and none of the composer's typing rules
+ * run over it.
+ */
+export const AI_COMPOSER_ATTRIBUTE = 'data-ai-composer';
+
+/** Whether `element` is (or sits inside) the AI composer's textarea. */
+export function isAiComposerElement(element: Element | null): boolean {
+	return !!element?.closest(`[${AI_COMPOSER_ATTRIBUTE}]`);
 }
 
 /** A character a dictated word should not be glued to with a space. */
@@ -137,7 +158,59 @@ export function controlledTextDictationTarget(options: {
 			requestAnimationFrame(() => restoreCaret(element, edit.cursorPosition));
 			return true;
 		},
+		submit() {
+			const element = options.getElement();
+			return element ? submitTextField(element) : false;
+		},
 	};
+}
+
+/**
+ * Submit a text box the way pressing Enter in it would: an input inside a form
+ * submits it through `requestSubmit()` (its validation and submit handler run);
+ * any other box gets an Enter keydown, which is what its owner's `onKeyDown`
+ * listens for (a search box's "open the first hit", a rename's "save").
+ */
+export function submitTextField(element: HTMLElement): boolean {
+	if (!element.isConnected) return false;
+	// Only a one-line input submits its form on Enter; in a textarea Enter is a line break.
+	if (element instanceof HTMLInputElement && element.form) {
+		element.form.requestSubmit();
+		return true;
+	}
+	element.dispatchEvent(
+		new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })
+	);
+	return true;
+}
+
+/** How long a field's name may be in an answer, before it is cut. */
+const FIELD_LABEL_MAX_CHARS = 60;
+
+/**
+ * A short name for a text box, for saying where typed text went: its
+ * `aria-label`, its `<label>`, its placeholder, its title, then its `name`.
+ * Null when it has none of them.
+ */
+export function textFieldLabel(element: HTMLElement): string | null {
+	const labelled = element.closest<HTMLElement>('[aria-label]')?.getAttribute('aria-label');
+	const field = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement;
+	const candidates = [
+		labelled,
+		field ? element.labels?.[0]?.textContent : null,
+		element.getAttribute('placeholder'),
+		element.getAttribute('title'),
+		element.getAttribute('name'),
+	];
+	for (const candidate of candidates) {
+		const text = candidate?.replace(/\s+/g, ' ').trim();
+		if (text) {
+			return text.length > FIELD_LABEL_MAX_CHARS
+				? `${text.slice(0, FIELD_LABEL_MAX_CHARS - 1).trimEnd()}…`
+				: text;
+		}
+	}
+	return null;
 }
 
 /** Write a value past React's own setter, so the `input` event reports a change. */
@@ -179,6 +252,7 @@ export function nativeTextDictationTarget(element: TextInputElement): DictationT
 			element.dispatchEvent(new Event('input', { bubbles: true }));
 			return true;
 		},
+		submit: () => submitTextField(element),
 	};
 }
 

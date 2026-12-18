@@ -1130,6 +1130,11 @@ registerGroup(
 			navCmd.navBrowse,
 		],
 		dismiss: ['Close the modal on top, like Escape', navCmd.navDismiss],
+		'type <text...>': [
+			'Type into the box that has focus, or the composer of the tab in front when none has',
+			{ '--submit': "Then press that box's Enter (the composer's Send)" },
+			navCmd.navType,
+		],
 	},
 	{ json: 'Output where the window landed as JSON' }
 );

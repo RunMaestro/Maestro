@@ -1360,6 +1360,20 @@ Close the modal on top, like Escape
 maestro-cli nav dismiss
 ```
 
+## `maestro-cli nav type <text...>`
+
+Type into the box that has focus, or the composer of the tab in front when none has
+
+| Option     | Description                                       | Default |
+| ---------- | ------------------------------------------------- | ------- |
+| `--submit` | Then press that box's Enter (the composer's Send) | -       |
+| `--json`   | Output where the window landed as JSON            | -       |
+
+```bash
+maestro-cli nav type "fix the flaky login test"
+maestro-cli nav type "release notes" --submit
+```
+
 ## `maestro-cli session`
 
 Inspect open desktop tabs and their conversation history

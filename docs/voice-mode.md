@@ -333,7 +333,7 @@ When it lands you on a tab that already has a conversation, it reads the tab fir
 
 A sentence is run as a command only when a control explains every word that carries meaning in it. "Show me the git diff" is a command. "Show me the failing tests in the auth module" is not: it goes to the Conductor, which decides whether you meant "take me there", "do this in the window", or "send this". "Open settings" means the Settings modal even when an agent is called Settings; "go to settings" means the agent.
 
-A command line does the same moves: `maestro-cli nav where`, `nav agent next`, `nav tab previous`, `nav agent 3`, `nav tab last`, `nav unread next`, `nav unread-filter <agents|tabs|both> <on|off|toggle>`, `nav panel <left|right> [open|close|toggle] [--tab <files|history|autorun>]`, `nav commands` (list the command palette), `nav run <command-id>`, `nav file <query>`, `nav browse <address>`, and `nav dismiss`. Tabs, terminals, and browsers open with `maestro-cli tab new`, `open-terminal`, and `open-browser`.
+A command line does the same moves: `maestro-cli nav where`, `nav agent next`, `nav tab previous`, `nav agent 3`, `nav tab last`, `nav unread next`, `nav unread-filter <agents|tabs|both> <on|off|toggle>`, `nav panel <left|right> [open|close|toggle] [--tab <files|history|autorun>]`, `nav commands` (list the command palette), `nav run <command-id>`, `nav file <query>`, `nav browse <address>`, `nav dismiss`, and `nav type <text> [--submit]` (type into the box that has focus, or the composer of the tab in front). Tabs, terminals, and browsers open with `maestro-cli tab new`, `open-terminal`, and `open-browser`.
 
 #### Commands in every mode
 

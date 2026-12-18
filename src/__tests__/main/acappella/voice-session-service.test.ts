@@ -1604,6 +1604,30 @@ describe('VoiceSessionService Operator', () => {
 			expect(operate).not.toHaveBeenCalled();
 		});
 
+		it('refuses a paired device typing into a box on this computer', async () => {
+			const { h, operate } = quietHarness();
+			await h.service.startSession({
+				scope: { kind: 'conductor' },
+				source: 'hotkey',
+				origin: { kind: 'remote', deviceId: 'phone-1', deviceName: 'Phone' },
+			});
+			h.events.length = 0;
+			takeEdges();
+
+			h.service.submitUtterance('type hello there into the input');
+			await vi.waitFor(() => expect(spoken(h)).toContain(OPERATOR_REMOTE_REFUSAL));
+			expect(operate).not.toHaveBeenCalled();
+		});
+
+		it('types into a box when the microphone is this computer', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('type hello there into the input');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+			expect(operate.mock.calls[0][0]).toEqual({ kind: 'composer-input', text: 'hello there' });
+		});
+
 		it('still drives agents, tabs and panels when the window never answers with its palette', async () => {
 			const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
 				ok: true,

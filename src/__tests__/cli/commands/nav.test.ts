@@ -21,6 +21,7 @@ import {
 	navPanel,
 	navRun,
 	navTab,
+	navType,
 	navUnread,
 	navUnreadFilter,
 	navWhere,
@@ -194,6 +195,53 @@ describe('maestro-cli nav', () => {
 		await navDismiss({});
 		expect(sent[3]).toMatchObject({ action: 'dismiss' });
 		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Nothing was open to close');
+	});
+
+	it('type joins the words, sends submit only with --submit, and prints where the text went', async () => {
+		stubDesktop({ ...LANDED, moved: false, typedInto: 'field', typedLabel: 'Search files' });
+		await navType(['find', 'the', 'bug'], {});
+		expect(sent[0]).toEqual({
+			type: 'navigate_command',
+			action: 'type',
+			text: 'find the bug',
+			responseType: 'navigate_command_result',
+		});
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Typed into Search files');
+
+		stubDesktop({
+			...LANDED,
+			moved: false,
+			typedInto: 'composer',
+			typedLabel: 'Auth bug',
+			submitted: true,
+		});
+		await navType(['ship', 'it'], { submit: true });
+		expect(sent[1]).toMatchObject({ action: 'type', text: 'ship it', submit: true });
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith(
+			'Typed into the Auth bug composer and sent it'
+		);
+	});
+
+	it('type --json carries where the text went', async () => {
+		stubDesktop({
+			...LANDED,
+			moved: false,
+			typedInto: 'composer',
+			typedLabel: 'Auth bug',
+			submitted: false,
+		});
+		await navType(['hello'], { json: true });
+		expect(spies.getJsonOutput()).toMatchObject({
+			typedInto: 'composer',
+			typedLabel: 'Auth bug',
+			submitted: false,
+		});
+	});
+
+	it('type refuses blank text without dialling the desktop', async () => {
+		await expect(navType(['   '], {})).rejects.toThrow('process.exit');
+		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain('Text to type is required');
+		expect(withMaestroClient).not.toHaveBeenCalled();
 	});
 
 	it('unread-filter sends scope and mode and prints the resulting filters', async () => {

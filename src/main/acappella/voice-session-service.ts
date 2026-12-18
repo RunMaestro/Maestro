@@ -52,6 +52,7 @@ import type { PaletteCommandInfo } from '../../shared/interfaceNavigation';
 import {
 	matchTerminalRunAnswer,
 	OPERATOR_REACHING_KINDS,
+	OPERATOR_TYPING_KINDS,
 	navigationAction,
 	TERMINAL_RUN_LEFT_TYPED,
 	terminalRunQuestionLine,
@@ -2782,8 +2783,11 @@ export class VoiceSessionService {
 		}
 
 		// A paired device hears the same words the microphone does, so it may not
-		// reach past the interface on this computer.
-		if (this.origin.kind !== 'local' && OPERATOR_REACHING_KINDS.has(action.kind)) {
+		// reach past the interface on this computer, nor type into its boxes.
+		if (
+			this.origin.kind !== 'local' &&
+			(OPERATOR_REACHING_KINDS.has(action.kind) || OPERATOR_TYPING_KINDS.has(action.kind))
+		) {
 			await this.speakLine(OPERATOR_REMOTE_REFUSAL, turn, 'acappella.operatorRefusal');
 			return false;
 		}

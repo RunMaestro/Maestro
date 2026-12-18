@@ -17,6 +17,8 @@
  *   - `open-file`       `maestro-cli nav file`: Fuzzy File Search's first hit
  *   - `browse`          `maestro-cli nav browse`: the browser tab in front
  *   - `dismiss`         `maestro-cli nav dismiss`: Escape on the modal on top
+ *   - `composer-input`  `maestro-cli nav type`: the box that has focus, or the
+ *                       composer of the tab in front
  *   - `open-tab`        a new AI tab through the navigator; a terminal or a
  *                       browser through `open-terminal` / `open-browser`
  *   - `close-tab`       `tab close` for a chat, `close-browser` for a page
@@ -36,11 +38,6 @@
 
 import type { BrowserWindow } from 'electron';
 import {
-	normalizeDraftCommandResult,
-	type DraftCommandRequest,
-	type DraftCommandResult,
-} from '../../../shared/draftCommands';
-import {
 	OPERATOR_NO_AGENT,
 	OPERATOR_NOTHING_TO_CLOSE,
 	OPERATOR_NOTHING_TO_MOVE_TO,
@@ -58,6 +55,7 @@ import type { RouteDecision } from '../../../shared/acappella/route-decision';
 import {
 	describeNavigateLocation,
 	describePanelChange,
+	describeTyped,
 	type NavigateLocation,
 	type NavigateRequest,
 	type NavigateResult,
@@ -88,7 +86,6 @@ import {
 export interface VoiceOperatorBridge {
 	/** `remote:navigateCommand` - `maestro-cli nav`. */
 	navigate(request: NavigateRequest): Promise<NavigateResult>;
-	editDraft(request: DraftCommandRequest): Promise<DraftCommandResult>;
 	/** `remote:openModal` - open a surface, already validated. */
 	openSurface(request: OpenUiSurfaceRequest): void;
 	/** `remote:notifyCenterFlash` - the on-screen acknowledgement of a quiet action. */
@@ -130,16 +127,6 @@ export function createRendererOperatorBridge(
 
 	return {
 		navigate,
-		editDraft: (request) =>
-			bridge.request<DraftCommandResult>('draftCommand', 'remote:draftCommand', {
-				args: [request],
-				fallback: {
-					success: false,
-					error: 'Maestro did not confirm the draft edit. Check the input before retrying.',
-				},
-				parse: normalizeDraftCommandResult,
-				timeoutMs: 3000,
-			}),
 		openSurface(request) {
 			const win = raisedWindow();
 			if (!win) throw new VoiceDispatchError('No renderer is available to open a surface');
@@ -291,6 +278,8 @@ export function createVoiceOperatorExecutor(
 				return { ok: true, spoken: `${result.commands?.length ?? 0} commands.` };
 			case 'dismiss':
 				return result.moved ? quiet('Closed') : { ok: false, spoken: OPERATOR_NOTHING_TO_CLOSE };
+			case 'type':
+				return { ok: true, spoken: `${describeTyped(result)}.` };
 			case 'unread-filter':
 				return {
 					ok: true,
@@ -331,21 +320,9 @@ export function createVoiceOperatorExecutor(
 
 			case 'navigate':
 				return navigate(action.request);
-			case 'composer-input': {
-				const front = await agentInFront();
-				if (front.tabKind !== 'ai' || !front.tabId) {
-					return { ok: false, spoken: 'Open an AI tab to type a message.' };
-				}
-				const result = await bridge.editDraft({
-					action: 'edit',
-					sessionId: front.agentId,
-					tabIds: [front.tabId],
-					text: action.text,
-				});
-				if (!result.success)
-					throw new VoiceDispatchError(result.error ?? 'Could not edit the input.');
-				return { ok: true, spoken: 'Typed into the current input. The message has not been sent.' };
-			}
+			case 'composer-input':
+				// `maestro-cli nav type`: the focused box, else the composer in front.
+				return navigate({ action: 'type', text: action.text });
 
 			case 'open-surface': {
 				const surface = resolveUiSurface(action.surface);

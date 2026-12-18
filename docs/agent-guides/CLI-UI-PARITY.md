@@ -803,6 +803,7 @@ No real host dialog is exercised by the fixture composition tests.
 | Fuzzy File Search: open the first hit for a query | `nav file <query>` (answers the path it opened; a miss answers the nearest candidates) |
 | Browser tab address bar: go to an address or search in the browser tab in front | `nav browse <address>` (answers the resolved URL; opens a browser tab when none is in front. A new tab every time is `open-browser`) |
 | Escape: close the modal or dashboard on top | `nav dismiss` (answers whether one closed; never closes a passive layer such as the Voice HUD) |
+| Typing into the focused field (a search box, a rename box, an editor), or into the composer of the tab in front when no box has focus; Enter or Send after it | `nav type <text> [--submit]` (answers `typedInto: field \| composer`, the box's label, and whether it submitted; the same path dictation's shortcut resolves and the voice Operator's "type ... into the input" uses; refused to a remote web client) |
 | Agent switcher (Cmd+O) | `open agent-switcher` |
 | Codex Cyber Access Program (Daybreak), New / Edit Agent | `create-agent`, `update-agent --cyber-access-program`; read: `show agent` |
 | Confirm before quitting while agents are working (Settings -> General -> Quit Confirmation; a setting, no new verb) | `settings set confirmQuitWhileBusy true\|false`; read: `settings get confirmQuitWhileBusy` |

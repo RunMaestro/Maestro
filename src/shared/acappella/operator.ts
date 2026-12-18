@@ -761,6 +761,15 @@ export const OPERATOR_REACHING_KINDS: ReadonlySet<OperatorAction['kind']> = new 
 	'open-file',
 ]);
 
+/**
+ * Actions that type into a box on this computer (`maestro-cli nav type`). A
+ * paired device can never type by voice, so the session refuses them from one
+ * by name; unlike {@link OPERATOR_REACHING_KINDS} they need no spoken "yes".
+ */
+export const OPERATOR_TYPING_KINDS: ReadonlySet<OperatorAction['kind']> = new Set([
+	'composer-input',
+]);
+
 /** Said after typing a command heard without a press. */
 export function terminalRunQuestionLine(tabName: string | undefined): string {
 	return `Typed in ${tabName?.trim() || 'the terminal'}. Say yes to run it, or press Enter.`;

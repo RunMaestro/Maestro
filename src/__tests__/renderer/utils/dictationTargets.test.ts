@@ -18,12 +18,16 @@ import { EditorSelection, EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 
 import {
+	AI_COMPOSER_ATTRIBUTE,
 	controlledTextDictationTarget,
 	dictationTargetForElement,
 	insertDictationIntoEditorView,
+	isAiComposerElement,
 	nativeTextDictationTarget,
 	padDictatedText,
+	textFieldLabel,
 } from '../../../renderer/utils/dictationTargets';
+import { appendTextToDraft } from '../../../renderer/utils/quoteSelection';
 
 function textarea(value: string, start: number, end = start): HTMLTextAreaElement {
 	const element = document.createElement('textarea');
@@ -60,6 +64,60 @@ describe('padDictatedText', () => {
 	it('trims the transcript and answers empty for silence', () => {
 		expect(padDictatedText('a', '  hi there \n', '')).toBe(' hi there');
 		expect(padDictatedText('a', '   ', 'b')).toBe('');
+	});
+});
+
+describe('appendTextToDraft', () => {
+	it('continues the last line, spaced as dictation spaces it', () => {
+		expect(appendTextToDraft('Look at', 'the test')).toBe('Look at the test');
+		expect(appendTextToDraft('Look at\n', 'the test')).toBe('Look at\nthe test');
+		expect(appendTextToDraft('', 'hello')).toBe('hello');
+		expect(appendTextToDraft('Done', '. Thanks')).toBe('Done. Thanks');
+		expect(appendTextToDraft('keep', '   ')).toBe('keep');
+	});
+});
+
+describe('textFieldLabel', () => {
+	afterEach(() => {
+		document.body.innerHTML = '';
+	});
+
+	it('prefers aria-label, then the label element, the placeholder, the title, and the name', () => {
+		const field = document.createElement('input');
+		field.id = 'f';
+		field.name = 'query';
+		document.body.appendChild(field);
+		expect(textFieldLabel(field)).toBe('query');
+		field.title = 'Filter';
+		expect(textFieldLabel(field)).toBe('Filter');
+		field.placeholder = 'Search files';
+		expect(textFieldLabel(field)).toBe('Search files');
+		const label = document.createElement('label');
+		label.htmlFor = 'f';
+		label.textContent = '  Commit   message ';
+		document.body.appendChild(label);
+		expect(textFieldLabel(field)).toBe('Commit message');
+		field.setAttribute('aria-label', 'Rename tab');
+		expect(textFieldLabel(field)).toBe('Rename tab');
+	});
+
+	it('cuts a long name and answers null for an unnamed box', () => {
+		const field = document.createElement('textarea');
+		document.body.appendChild(field);
+		expect(textFieldLabel(field)).toBeNull();
+		field.placeholder = 'x'.repeat(80);
+		expect(textFieldLabel(field)).toHaveLength(60);
+		expect(textFieldLabel(field)!.endsWith('…')).toBe(true);
+	});
+});
+
+describe('isAiComposerElement', () => {
+	it('is true only for the marked composer textarea', () => {
+		const composer = document.createElement('textarea');
+		composer.setAttribute(AI_COMPOSER_ATTRIBUTE, '');
+		expect(isAiComposerElement(composer)).toBe(true);
+		expect(isAiComposerElement(document.createElement('textarea'))).toBe(false);
+		expect(isAiComposerElement(null)).toBe(false);
 	});
 });
 

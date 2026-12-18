@@ -3,7 +3,8 @@
 // (first, last, a number), the unread filters (the Left Bar
 // bell and the tab bar filter), the Left Bar and the Right Bar, every command
 // the command palette lists (read them, run one by id), a file by name, the
-// browser tab in front, and a read of where the window is. Every verb rides
+// browser tab in front, typing into the box that has focus, and a read of
+// where the window is. Every verb rides
 // the one `navigate_command` message to the primary window, which runs the
 // same functions the shortcuts call, and every verb answers with where the
 // window landed so a script can verify it.
@@ -14,6 +15,7 @@ import {
 	describeNavigateLocation,
 	describePanelChange,
 	describePanels,
+	describeTyped,
 	describeUnreadFilters,
 	NAVIGATE_COMMAND,
 	NAVIGATE_COMMAND_RESULT,
@@ -31,6 +33,11 @@ export interface NavOptions {
 export interface NavPanelOptions extends NavOptions {
 	/** The Right Bar tab to turn to: files, history, or autorun. */
 	tab?: string;
+}
+
+export interface NavTypeOptions extends NavOptions {
+	/** Press the box's own submit (Enter, or the composer's Send) after typing. */
+	submit?: boolean;
 }
 
 export interface NavCommandsOptions extends NavOptions {
@@ -86,8 +93,25 @@ async function runNav(
 
 	if (options.json) {
 		const { moved, location, filters, panels, ran, file, candidates, url } = result;
+		const { typedInto, typedLabel, submitted } = result;
 		console.log(
-			JSON.stringify({ moved, location, filters, panels, ran, file, candidates, url }, null, 2)
+			JSON.stringify(
+				{
+					moved,
+					location,
+					filters,
+					panels,
+					ran,
+					file,
+					candidates,
+					url,
+					typedInto,
+					typedLabel,
+					submitted,
+				},
+				null,
+				2
+			)
 		);
 		return;
 	}
@@ -118,6 +142,9 @@ async function runNav(
 			return;
 		case 'dismiss':
 			console.log(result.moved ? 'Closed the top modal' : 'Nothing was open to close');
+			return;
+		case 'type':
+			console.log(describeTyped(result));
 			return;
 		case 'agent':
 		case 'tab':
@@ -181,3 +208,14 @@ export const navBrowse = (address: string[], options: NavOptions) =>
 
 /** `maestro-cli nav dismiss` - Escape: close the modal on top. */
 export const navDismiss = (options: NavOptions) => runNav({ action: 'dismiss' }, options);
+
+/**
+ * `maestro-cli nav type <text...> [--submit]` - type into the box that has
+ * focus (or the composer of the tab in front), and with `--submit` press its
+ * Enter or Send.
+ */
+export const navType = (text: string[], options: NavTypeOptions) =>
+	runNav(
+		{ action: 'type', text: text.join(' '), ...(options.submit ? { submit: true } : {}) },
+		options
+	);

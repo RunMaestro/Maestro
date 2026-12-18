@@ -9,7 +9,10 @@ import {
 	describeNavigateLocation,
 	describePanelChange,
 	describePanels,
+	describeTyped,
 	describeUnreadFilters,
+	MAX_TYPE_TEXT_CHARS,
+	NAVIGATE_CLI_ONLY_ACTIONS,
 	navigateIndexOutOfRange,
 	navigateTargetFields,
 	normalizeNavigateResult,
@@ -154,6 +157,57 @@ describe('parseNavigateRequest: panels, the palette, files, and the browser', ()
 	});
 });
 
+describe('parseNavigateRequest: type', () => {
+	it('keeps line breaks and tabs and drops every other control character', () => {
+		expect(
+			parseNavigateRequest({ action: 'type', text: 'line one\r\nline\ttwo\u001b[2J\u202e end' })
+		).toEqual({
+			ok: true,
+			request: { action: 'type', text: 'line one\nline\ttwo[2J end' },
+		});
+	});
+
+	it('carries submit only when it is true', () => {
+		expect(parseNavigateRequest({ action: 'type', text: 'hi', submit: true })).toEqual({
+			ok: true,
+			request: { action: 'type', text: 'hi', submit: true },
+		});
+		expect(parseNavigateRequest({ action: 'type', text: 'hi', submit: false })).toEqual({
+			ok: true,
+			request: { action: 'type', text: 'hi' },
+		});
+		expect(parseNavigateRequest({ action: 'type', text: 'hi', submit: 'yes' })).toMatchObject({
+			ok: false,
+		});
+	});
+
+	it('refuses missing, blank, and control-only text', () => {
+		for (const text of [undefined, 42, '', '   \n ', '\u001b\u0007']) {
+			expect(parseNavigateRequest({ action: 'type', text })).toEqual({
+				ok: false,
+				error: 'Text to type is required',
+			});
+		}
+	});
+
+	it('takes 20 000 characters and refuses one more, counted after stripping', () => {
+		const max = 'a'.repeat(MAX_TYPE_TEXT_CHARS);
+		expect(parseNavigateRequest({ action: 'type', text: max })).toMatchObject({ ok: true });
+		expect(parseNavigateRequest({ action: 'type', text: `${max}b` })).toMatchObject({
+			ok: false,
+			error: expect.stringContaining('20,000'),
+		});
+		// Control characters do not count against the limit: they are never typed.
+		expect(parseNavigateRequest({ action: 'type', text: `${max}\u0007` })).toMatchObject({
+			ok: true,
+		});
+	});
+
+	it('is a CLI-only action over the web bridge', () => {
+		expect(NAVIGATE_CLI_ONLY_ACTIONS.has('type')).toBe(true);
+	});
+});
+
 describe('normalizeNavigateResult', () => {
 	it('keeps the palette rows, the panels and what ran, dropping rows it cannot trust', () => {
 		expect(
@@ -206,6 +260,38 @@ describe('normalizeNavigateResult', () => {
 			location: { agentId: 'a', agentName: 'Backend', tabId: null, tabName: null, tabKind: null },
 			filters: { agents: true, tabs: false },
 		});
+	});
+});
+
+describe('normalizeNavigateResult: type', () => {
+	it('keeps where the text went and drops a destination it does not know', () => {
+		expect(
+			normalizeNavigateResult({
+				success: true,
+				typedInto: 'composer',
+				typedLabel: 'Auth bug',
+				submitted: true,
+			})
+		).toMatchObject({ typedInto: 'composer', typedLabel: 'Auth bug', submitted: true });
+		const odd = normalizeNavigateResult({ success: true, typedInto: 'terminal', submitted: 'yes' });
+		expect(odd).not.toHaveProperty('typedInto');
+		expect(odd).not.toHaveProperty('submitted');
+	});
+});
+
+describe('describeTyped', () => {
+	it('names the box, the composer, and a submit', () => {
+		expect(describeTyped({ typedInto: 'field', typedLabel: 'Search files' })).toBe(
+			'Typed into Search files'
+		);
+		expect(describeTyped({ typedInto: 'field' })).toBe('Typed into the focused box');
+		expect(describeTyped({ typedInto: 'field', typedLabel: 'Rename', submitted: true })).toBe(
+			'Typed into Rename and submitted it'
+		);
+		expect(describeTyped({ typedInto: 'composer', typedLabel: 'Auth bug', submitted: true })).toBe(
+			'Typed into the Auth bug composer and sent it'
+		);
+		expect(describeTyped({ typedInto: 'composer' })).toBe('Typed into the composer');
 	});
 });
 

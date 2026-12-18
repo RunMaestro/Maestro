@@ -39,6 +39,7 @@ describe('navigate_command over the web bridge', () => {
 		['command', { action: 'command', id: 'closeAllTabs' }],
 		['browse', { action: 'browse', address: 'https://example.com' }],
 		['file', { action: 'file', query: 'readme' }],
+		['type', { action: 'type', text: 'hello', submit: true }],
 	])('refuses %s from a remote web client without reaching the renderer', async (_name, fields) => {
 		handleNavigate(ctx(), webClient, message(fields));
 		await vi.waitFor(() => expect(send).toHaveBeenCalled());
@@ -59,6 +60,13 @@ describe('navigate_command over the web bridge', () => {
 		handleNavigate(ctx(), cliClient, message({ action: 'command', id: 'gitDiff' }));
 		await vi.waitFor(() => expect(navigateCommand).toHaveBeenCalled());
 		expect(navigateCommand).toHaveBeenCalledWith({ action: 'command', id: 'gitDiff' });
+	});
+
+	it('forwards type from the CLI socket, already stripped of control characters', async () => {
+		navigateCommand.mockResolvedValue({ success: true });
+		handleNavigate(ctx(), cliClient, message({ action: 'type', text: 'hi\u001b there' }));
+		await vi.waitFor(() => expect(navigateCommand).toHaveBeenCalled());
+		expect(navigateCommand).toHaveBeenCalledWith({ action: 'type', text: 'hi there' });
 	});
 
 	it('still forwards an action a remote web client may send', async () => {

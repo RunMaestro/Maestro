@@ -16,6 +16,9 @@
  *   - `browse`         the browser tab in front pointed at an address, the way
  *                      its address bar resolves typing
  *   - `dismiss`        Escape on the top modal, through the layer stack
+ *   - `type`           the focused box, found by dictation's own resolver
+ *                      (`focusedDictationTarget`), or the composer of the tab
+ *                      in front through `insertIntoAgentComposer`
  *
  * Next Agent lives in App's hook tree (it needs the Left Bar order, the nav
  * history, and group chats), so App registers it here, the arrangement
@@ -52,9 +55,13 @@ import {
 import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { flattenPreviewableFiles, rankFilesByQuery } from '../utils/fileSearch';
 import { resolveActiveTabRef, resolveTabRefTitle } from '../utils/panelLayout';
-import { getStripUnifiedTabOrder } from '../utils/tabHelpers';
+import { getStripUnifiedTabOrder, getTabDisplayName } from '../utils/tabHelpers';
+import { isAiComposerElement, textFieldLabel } from '../utils/dictationTargets';
 import { isWebDesktop } from '../utils/runtimeContext';
+import { focusedDictationTarget } from './dictation';
+import { sendDraftMessages } from './draftMessages';
 import { openAgentFile } from './openAgentFile';
+import { insertIntoAgentComposer, resolveComposerTargetTab } from './quoteIntoComposer';
 import { describePaletteCommands, requestPaletteCommands } from './paletteCommandRegistry';
 import { readUnreadFilters, setUnreadFilter } from './unreadFilters';
 import { goToUnread } from './unreadNavigation';
@@ -281,13 +288,76 @@ function browseTo(address: string): NavigateResult {
 	return answer(true, { url });
 }
 
-/** The verbs that wait on something: the palette to publish, a modal to agree to close. */
-type AsyncNavigateAction = 'commands' | 'command' | 'dismiss';
+/**
+ * Type into the composer of the tab in front, through the path a quote takes
+ * (`insertIntoAgentComposer`, which also brings that tab up), and send it with
+ * the draft send `maestro-cli drafts send` uses: queued as the composer's own
+ * Send would queue it.
+ */
+function typeIntoComposer(text: string, submit: boolean): NavigateResult {
+	const session = selectActiveSession(useSessionStore.getState());
+	if (!session) return { success: false, error: 'No agent is open to type into' };
+	const target = resolveComposerTargetTab(session.id);
+	if (!target) return { success: false, error: `${session.name} has no AI tab to type into` };
+	const tabId = insertIntoAgentComposer(session.id, text, { format: 'text' });
+	if (!tabId) return { success: false, error: `${session.name} has no AI tab to type into` };
+	if (submit && sendDraftMessages([tabId], session.id).missing.length > 0) {
+		return {
+			success: false,
+			error:
+				'Typed into the composer, but this draft cannot be sent from here. Send it from the composer.',
+		};
+	}
+	return answer(false, {
+		typedInto: 'composer',
+		typedLabel: getTabDisplayName(target.tab, session.agentSessionId),
+		submitted: submit,
+	});
+}
+
+/** One turn of the event loop: a controlled box re-renders with the typed text before its submit reads it. */
+const afterRender = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * Type into the box that has focus, found the way the dictation shortcut finds
+ * it, so a typed and a dictated sentence cannot land in different boxes. The
+ * AI composer, or no box at all, means the composer of the tab in front: its
+ * text goes through the tab's draft, where a send reads it.
+ *
+ * `submit` presses the box's own submit once the text is in. A box with none
+ * (an editor, where Enter is a line break) is refused before anything is typed.
+ */
+async function typeText(text: string, submit: boolean): Promise<NavigateResult> {
+	const focused = document.activeElement;
+	const target = isAiComposerElement(focused) ? null : focusedDictationTarget();
+	if (!target) return typeIntoComposer(text, submit);
+	if (submit && !target.submit) {
+		return { success: false, error: 'The focused box has nothing to submit. Type without submit.' };
+	}
+	if (!target.insert(text)) {
+		return { success: false, error: 'The focused box cannot take text right now' };
+	}
+	const element = target.getElement();
+	const typedLabel = element ? textFieldLabel(element) : null;
+	let submitted = false;
+	if (submit && target.submit) {
+		await afterRender();
+		submitted = target.submit();
+	}
+	return answer(false, {
+		typedInto: 'field',
+		...(typedLabel ? { typedLabel } : {}),
+		submitted,
+	});
+}
+
+/** The verbs that wait on something: the palette to publish, a modal to agree to close, a box to render. */
+type AsyncNavigateAction = 'commands' | 'command' | 'dismiss' | 'type';
 
 /**
  * Run one validated navigation command and report where the window landed.
  * Synchronous for every verb that is a store write, so a caller that moves and
- * then reads does not have to wait a tick; the three that wait say so by type.
+ * then reads does not have to wait a tick; the ones that wait say so by type.
  */
 export function runNavigateCommand(
 	request: Extract<NavigateRequest, { action: AsyncNavigateAction }>
@@ -342,5 +412,7 @@ export function runNavigateCommand(
 				});
 			}
 			return dismissTopLayerHandler().then((closed) => answer(closed));
+		case 'type':
+			return typeText(request.text, request.submit === true);
 	}
 }

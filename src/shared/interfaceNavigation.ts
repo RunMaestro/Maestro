@@ -2,7 +2,7 @@
  * Wire shape for the `navigate_command` message: moving around the interface
  * the way the keyboard does, from outside the renderer.
  *
- * Eleven verbs, every one a keyboard action a person already has:
+ * Twelve verbs, every one a keyboard action a person already has:
  *
  *   - `where`          a read: which agent and tab the window is on, which
  *                      unread filters are on, and which side panels are open.
@@ -25,6 +25,9 @@
  *                      one), resolved the way its address bar resolves typing
  *   - `dismiss`        Escape: close the modal on top. `moved` says whether one
  *                      closed (false when nothing was open, or it refused)
+ *   - `type`           type text into the box that has focus, as dictation does,
+ *                      or into the composer of the tab in front when no box has
+ *                      focus; `submit` then presses that box's own Enter or Send
  *
  * Two callers share it: `maestro-cli nav` and the A Cappella Operator ("next
  * agent", "show unread only", "collapse the left panel"). Both reach the
@@ -35,6 +38,8 @@
  * Lives in `shared/` because all three processes need it: the CLI builds the
  * request, main validates it on the way through, and the renderer answers it.
  */
+
+import { stripControlCharacters } from './stringUtils';
 
 export const NAVIGATE_COMMAND = 'navigate_command';
 export const NAVIGATE_COMMAND_RESULT = 'navigate_command_result';
@@ -51,6 +56,7 @@ export const NAVIGATE_ACTIONS = [
 	'file',
 	'browse',
 	'dismiss',
+	'type',
 ] as const;
 export type NavigateAction = (typeof NAVIGATE_ACTIONS)[number];
 
@@ -94,6 +100,9 @@ const MAX_COMMAND_ID_CHARS = 200;
 const MAX_FILE_QUERY_CHARS = 300;
 const MAX_BROWSE_ADDRESS_CHARS = 2000;
 
+/** Longest text one `type` request may carry. */
+export const MAX_TYPE_TEXT_CHARS = 20_000;
+
 /** One navigation command, already validated. */
 export type NavigateRequest =
 	| { action: 'where' }
@@ -107,7 +116,15 @@ export type NavigateRequest =
 	| { action: 'dismiss' }
 	| { action: 'command'; id: string }
 	| { action: 'file'; query: string }
-	| { action: 'browse'; address: string };
+	| { action: 'browse'; address: string }
+	/** Type into the focused box (or the composer); `submit` presses its Enter or Send. */
+	| { action: 'type'; text: string; submit?: boolean };
+
+/**
+ * Where a `type` request put its text: a text box that had focus (a search
+ * field, a rename box, an editor), or the composer of the AI tab in front.
+ */
+export type TypedInto = 'field' | 'composer';
 
 /** What kind of tab is in front. */
 export type NavigateTabKind = 'ai' | 'terminal' | 'browser' | 'file';
@@ -169,11 +186,18 @@ export interface NavigateResult {
 	candidates?: string[];
 	/** Answered by `browse`: the address the tab was pointed at. */
 	url?: string;
+	/** Answered by `type`: the kind of box the text went into. */
+	typedInto?: TypedInto;
+	/** Answered by `type`: a short name for that box ("Search files", "Auth bug"). */
+	typedLabel?: string;
+	/** Answered by `type`: whether the box was submitted after the text went in. */
+	submitted?: boolean;
 }
 
 /**
  * Actions a web-desktop browser may not send. They run a palette row, browse
- * the open web, or open a file, so only the CLI (the user's own shell) gets
+ * the open web, open a file, or type into whatever box has focus on this
+ * computer, so only the CLI (the user's own shell) gets
  * them over the bridge. A remote browser session can still move panels and agents.
  */
 export const NAVIGATE_CLI_ONLY_ACTIONS: ReadonlySet<string> = new Set([
@@ -181,6 +205,7 @@ export const NAVIGATE_CLI_ONLY_ACTIONS: ReadonlySet<string> = new Set([
 	'command',
 	'browse',
 	'file',
+	'type',
 ]);
 
 function oneOf<T extends string>(values: readonly T[], value: unknown): value is T {
@@ -235,6 +260,7 @@ export function parseNavigateRequest(
 		if (!address) return { ok: false, error: 'An address is required' };
 		return { ok: true, request: { action, address } };
 	}
+	if (action === 'type') return parseTypeRequest(message);
 	if (message.index !== undefined) {
 		if (action === 'unread') return { ok: false, error: 'The unread walk takes a direction only' };
 		if (message.direction !== undefined) {
@@ -304,6 +330,32 @@ function boundedText(value: unknown, max: number): string | null {
 	if (typeof value !== 'string') return null;
 	const text = value.trim();
 	return text.length > 0 && text.length <= max ? text : null;
+}
+
+/**
+ * A `type` request. The text loses its control characters (an escape, a
+ * carriage return, a bidirectional override) but keeps its line breaks and
+ * tabs, and is measured after that, so what is typed is what was checked.
+ */
+function parseTypeRequest(
+	message: Record<string, unknown>
+): { ok: true; request: NavigateRequest } | { ok: false; error: string } {
+	if (typeof message.text !== 'string') return { ok: false, error: 'Text to type is required' };
+	const text = stripControlCharacters(message.text);
+	if (text.trim() === '') return { ok: false, error: 'Text to type is required' };
+	if (text.length > MAX_TYPE_TEXT_CHARS) {
+		return {
+			ok: false,
+			error: `Text to type is longer than ${MAX_TYPE_TEXT_CHARS.toLocaleString('en-US')} characters`,
+		};
+	}
+	if (message.submit !== undefined && typeof message.submit !== 'boolean') {
+		return { ok: false, error: 'submit must be true or false' };
+	}
+	return {
+		ok: true,
+		request: { action: 'type', text, ...(message.submit === true ? { submit: true } : {}) },
+	};
 }
 
 /**
@@ -396,6 +448,9 @@ export function normalizeNavigateResult(raw: unknown): NavigateResult {
 		...(file ? { file } : {}),
 		...(candidates && candidates.length > 0 ? { candidates } : {}),
 		...(typeof r.url === 'string' ? { url: r.url } : {}),
+		...(r.typedInto === 'field' || r.typedInto === 'composer' ? { typedInto: r.typedInto } : {}),
+		...(typeof r.typedLabel === 'string' ? { typedLabel: r.typedLabel } : {}),
+		...(typeof r.submitted === 'boolean' ? { submitted: r.submitted } : {}),
 	};
 }
 
@@ -469,6 +524,24 @@ export function describePanelChange(
 	return panels.right
 		? `Right Bar: ${RIGHT_PANEL_TAB_LABELS[panels.rightTab]}`
 		: 'Right Bar hidden';
+}
+
+/**
+ * Where a `type` request's text went: "Typed into Search files", "Typed into
+ * the Auth bug composer and sent it", "Typed into Search files and submitted it".
+ */
+export function describeTyped(
+	result: Pick<NavigateResult, 'typedInto' | 'typedLabel' | 'submitted'>
+): string {
+	const label = result.typedLabel?.trim();
+	const place =
+		result.typedInto === 'composer'
+			? label
+				? `the ${label} composer`
+				: 'the composer'
+			: label || 'the focused box';
+	if (!result.submitted) return `Typed into ${place}`;
+	return `Typed into ${place} and ${result.typedInto === 'composer' ? 'sent it' : 'submitted it'}`;
 }
 
 /** "Unread filter on for agents and tabs" / "Unread filters off". */

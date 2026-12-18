@@ -257,6 +257,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'nav file': ['maestro-cli nav file README.md'],
 	'nav browse': ['maestro-cli nav browse github.com'],
 	'nav dismiss': ['maestro-cli nav dismiss'],
+	'nav type': [
+		'maestro-cli nav type "fix the flaky login test"',
+		'maestro-cli nav type "release notes" --submit',
+	],
 	'window list': ['maestro-cli window list'],
 	'window move-agent': ['maestro-cli window move-agent <agent-id> --to new'],
 	'window move-group': ['maestro-cli window move-group <group-id> --to main'],

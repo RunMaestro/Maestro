@@ -185,6 +185,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/services/hostedPendingTab.test.ts',
 	'src/__tests__/renderer/services/hostedTabEditParity.test.ts',
 	'src/__tests__/renderer/services/hostedTurns.test.ts',
+	'src/__tests__/renderer/services/interfaceNavigationType.test.ts',
 	'src/__tests__/renderer/services/inlineWizardDocumentGeneration.test.ts',
 	'src/__tests__/renderer/services/tabOrderModeParity.test.ts',
 	'src/__tests__/renderer/services/tabThinkingMode.test.ts',

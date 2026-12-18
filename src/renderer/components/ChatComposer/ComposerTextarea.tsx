@@ -27,6 +27,7 @@ import {
 	MentionChipOverlay,
 	useMentionChipOverlay,
 } from '../MentionChipOverlay';
+import { AI_COMPOSER_ATTRIBUTE } from '../../utils/dictationTargets';
 
 /**
  * The two composer heights in use. The padding classes and the overlay
@@ -66,6 +67,12 @@ export interface ComposerTextareaProps {
 	fontFamily?: string;
 	/** Read-only keeps focus (disabled would not), so keys still reach onKeyDown. */
 	readOnly?: boolean;
+	/**
+	 * This is the AI tab's message box. Marks the textarea so text typed into it
+	 * from outside (`maestro-cli nav type`, the voice Operator) goes through the
+	 * tab's draft rather than the textarea's typing rules.
+	 */
+	aiComposer?: boolean;
 	onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void;
 	onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
 	onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
@@ -86,6 +93,7 @@ export const ComposerTextarea = memo(function ComposerTextarea({
 	prefix,
 	fontFamily,
 	readOnly,
+	aiComposer,
 	onChange,
 	onKeyDown,
 	onPaste,
@@ -112,6 +120,7 @@ export const ComposerTextarea = memo(function ComposerTextarea({
 			/>
 			<textarea
 				ref={inputRef}
+				{...(aiComposer ? { [AI_COMPOSER_ATTRIBUTE]: '' } : {})}
 				className={`relative flex-1 bg-transparent text-sm outline-none ${prefix ? 'pl-1.5' : 'pl-3'} ${geometry.className} resize-none scrollbar-thin`}
 				style={{
 					...MENTION_OVERLAY_TYPOGRAPHY,

@@ -9,7 +9,8 @@
  * goes to the same tab the same way, as a chip staged on it rather than text.
  */
 
-import { appendBlockToDraft, appendQuoteToDraft } from '../utils/quoteSelection';
+import { appendBlockToDraft, appendQuoteToDraft, appendTextToDraft } from '../utils/quoteSelection';
+import { clearLiveDraft, setLiveDraft } from '../utils/liveDraftStore';
 import { useComposerInputStore } from '../stores/composerInputStore';
 import { useSessionStore, updateAiTab, updateSessionWith } from '../stores/sessionStore';
 import { useUIStore } from '../stores/uiStore';
@@ -18,6 +19,7 @@ import { notifyToast } from '../stores/notificationStore';
 import { collectLeafTabRefs, findLeafByTabRef, focusPaneInSession } from '../utils/panelLayout';
 import { jumpToAgent } from './agentNavigation';
 import { visibleAiTabs } from '../utils/unifiedTabOrderUtils';
+import { getDraftText } from '../utils/tabHelpers';
 import type { AITab, Session, StagedDesignPick } from '../types';
 
 /**
@@ -138,8 +140,11 @@ function revealComposerTab(sessionId: string, tabId: string, inGroup: boolean): 
 
 /** How {@link insertIntoAgentComposer} adds its text and where it leaves the user. */
 export interface ComposerInsertOptions {
-	/** `quote` prefixes every line with `> `; `block` appends the text as-is. */
-	format: 'quote' | 'block';
+	/**
+	 * `quote` prefixes every line with `> `; `block` appends the text as-is on
+	 * its own lines; `text` continues the draft's last line, spaced as typed.
+	 */
+	format: 'quote' | 'block' | 'text';
 	/** Images (data URLs) to stage on the same tab, deduped against what is staged. */
 	images?: string[];
 	/** False leaves the visible tab alone (CLI `--background`). Default true. */
@@ -169,7 +174,12 @@ export function insertIntoAgentComposer(
 	if (!target) return null;
 	const { tab, inGroup } = target;
 	const tabId = tab.id;
-	const append = options.format === 'quote' ? appendQuoteToDraft : appendBlockToDraft;
+	const append =
+		options.format === 'quote'
+			? appendQuoteToDraft
+			: options.format === 'text'
+				? appendTextToDraft
+				: appendBlockToDraft;
 	const reveal = options.reveal !== false;
 
 	const composer = useComposerInputStore.getState();
@@ -178,14 +188,21 @@ export function insertIntoAgentComposer(
 		// append to what is on screen, which may be newer than tab.inputValue.
 		// A quote is prose for the agent, never a shell command line.
 		if (composer.aiCommandMode !== 'off') composer.setAiCommandMode('off');
-		composer.setAiValue((prev) => append(prev, text));
+		const next = append(useComposerInputStore.getState().aiValue, text);
+		composer.setAiValue(next);
 		composer.adoptAiDraft(tabId);
+		// The live draft is what a send reads (`getDraftText`), so it is written
+		// in the same step rather than left to the composer's own subscription.
+		setLiveDraft(tabId, next);
 	} else {
 		// The live slot belongs to another tab; its text is flushed to that tab
 		// on its own timer. Build from this tab's saved draft and, when this
 		// agent is on screen, load the result into the composer stamped with
 		// this tab as owner.
-		const next = append(tab.inputValue ?? '', text);
+		// Its newest text is a live-draft entry not yet flushed, else the saved draft.
+		const next = append(getDraftText(tab), text);
+		// The entry would now shadow the saved draft written here.
+		clearLiveDraft(tabId);
 		updateAiTab(sessionId, tabId, { inputValue: next, commandMode: 'off' });
 		if (isActiveAgent(sessionId) && reveal) composer.loadAiDraft(tabId, next, 'off');
 	}
