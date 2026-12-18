@@ -809,6 +809,8 @@ describe('BrowserTabView', () => {
 			const stopFindInPage = vi.fn();
 			webview.findInPage = findInPage;
 			webview.stopFindInPage = stopFindInPage;
+			// The find bar reads the hits' scrollbar positions from the guest.
+			webview.executeJavaScript = vi.fn().mockResolvedValue(undefined);
 
 			// Bar is hidden by default
 			expect(screen.queryByTestId('browser-tab-find-bar')).toBeNull();
@@ -928,6 +930,7 @@ describe('BrowserTabView', () => {
 			let nextRequestId = 100;
 			webview.findInPage = vi.fn(() => ++nextRequestId);
 			webview.stopFindInPage = vi.fn();
+			webview.executeJavaScript = vi.fn().mockResolvedValue(undefined);
 
 			act(() => {
 				ref.current!.openFind();

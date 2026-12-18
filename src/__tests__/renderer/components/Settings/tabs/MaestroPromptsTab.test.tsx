@@ -25,13 +25,18 @@ import type { Theme } from '../../../../../renderer/types';
  */
 vi.mock('../../../../../renderer/components/FilePreview/markdownEditor', () => ({
 	MarkdownEditor: React.forwardRef<
-		{ focus(): void; setSearchMatches(m: unknown[], i: number): void },
+		{
+			focus(): void;
+			setSearchMatches(m: unknown[], i: number): void;
+			getScrollEl(): HTMLElement | null;
+		},
 		{ value: string; onChange: (v: string) => void; readOnly?: boolean }
 	>(({ value, onChange, readOnly }, ref) => {
 		const areaRef = React.useRef<HTMLTextAreaElement>(null);
 		React.useImperativeHandle(ref, () => ({
 			focus: () => areaRef.current?.focus(),
 			setSearchMatches: () => {},
+			getScrollEl: () => areaRef.current,
 		}));
 		return (
 			<textarea

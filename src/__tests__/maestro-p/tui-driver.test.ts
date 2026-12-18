@@ -157,6 +157,25 @@ async function makeDriver(): Promise<TuiDriver> {
 	return driver;
 }
 
+function writes(): unknown[] {
+	return mockPtyProcess.write.mock.calls.map((call) => call[0]);
+}
+
+function onEvent(driver: TuiDriver, event: string) {
+	const handler = vi.fn();
+	driver.on(event as never, handler);
+	return handler;
+}
+
+function useFakeTimersLifecycle(): void {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+}
+
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 // claude (Ink) repaints a frame by moving the cursor up to its top and erasing

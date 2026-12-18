@@ -252,7 +252,14 @@ describe('useOutputSearchMatching scrollbar markers', () => {
 		});
 		const revisionAfterScan = result.current.matchesRevision;
 		expect(revisionAfterScan).toBeGreaterThan(0);
-		expect(result.current.measureMatchPositions(container)).toHaveLength(3);
+		// jsdom has no layout and no Range.getBoundingClientRect: give every range a box.
+		const original = Range.prototype.getBoundingClientRect;
+		Range.prototype.getBoundingClientRect = () => ({ top: 100, height: 10 }) as DOMRect;
+		try {
+			expect(result.current.measureMatchPositions(container)).toHaveLength(3);
+		} finally {
+			Range.prototype.getBoundingClientRect = original;
+		}
 
 		act(() => {
 			result.current.goToMatch(2);
