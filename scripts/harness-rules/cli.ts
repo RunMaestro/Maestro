@@ -548,6 +548,8 @@ interface CrossAccountVerdict {
 	/** What carrying the conversation to the second account did. */
 	carried?: string;
 	turn?: TurnVerdict;
+	/** Config dirs passed over because their account was at its usage limit. */
+	limited?: string[];
 }
 
 function realpathOrSelf(dir: string): string {
@@ -568,11 +570,13 @@ function claudeLoginStored(configDir: string): boolean {
 }
 
 /**
- * A `~/.claude-*` config dir signed in to a DIFFERENT account than `primary`,
+ * The `~/.claude-*` config dirs signed in to a DIFFERENT account than `primary`,
  * which is what makes Claude ask whose conversation a resume continues. Emails
  * stay in memory: only directory names are printed.
  */
-async function secondClaudeAccount(primary: string): Promise<{ dir: string } | { skip: string }> {
+async function otherClaudeAccounts(
+	primary: string
+): Promise<{ dirs: string[] } | { skip: string }> {
 	const home = os.homedir();
 	const primaryReal = realpathOrSelf(primary);
 	const primaryIdentity = await readClaudeAccountIdentity(primary);
@@ -587,11 +591,13 @@ async function secondClaudeAccount(primary: string): Promise<{ dir: string } | {
 		.map((e) => path.join(home, e.name))
 		.filter((dir) => realpathOrSelf(dir) !== primaryReal)
 		.sort();
+	const dirs: string[] = [];
 	for (const dir of candidates) {
 		const identity = await readClaudeAccountIdentity(dir);
 		if (!identity || (!identity.email && !identity.accountUuid) || sameAccount(identity)) continue;
-		if (claudeLoginStored(dir)) return { dir };
+		if (claudeLoginStored(dir)) dirs.push(dir);
 	}
+	if (dirs.length > 0) return { dirs };
 	return {
 		skip: `no second signed-in Claude config dir with another account (checked ${candidates.length} ~/.claude-* dirs besides ${primary})`,
 	};
@@ -613,29 +619,39 @@ async function runCrossAccountResume(
 ): Promise<CrossAccountVerdict> {
 	const verdict: CrossAccountVerdict = { ok: false, fromConfigDir: from };
 	if (!sessionId) return { ...verdict, skipped: 'the canary turn reported no session to resume' };
-	const second = o.secondConfigDir ? { dir: o.secondConfigDir } : await secondClaudeAccount(from);
-	if ('skip' in second) return { ...verdict, ok: true, skipped: second.skip };
-	verdict.toConfigDir = second.dir;
-	const carried = await carryProviderSession({
-		toolType: 'claude-code',
-		sessionId,
-		fromAccountKey: from,
-		toAccountKey: second.dir,
-		cwd,
-	});
-	verdict.carried = carried;
-	// 'shared': both dirs keep transcripts in one folder (a symlinked
-	// projects/), so the conversation is already there to resume.
-	if (carried === 'missing') return verdict;
-	touched.add(second.dir);
-	verdict.turn = run({
-		label: 'cross-account-resume',
-		configDir: second.dir,
-		cwd,
-		extraDir,
-		resumeSessionId: sessionId,
-	});
-	verdict.ok = verdict.turn.ok;
+	const others = o.secondConfigDir
+		? { dirs: [o.secondConfigDir] }
+		: await otherClaudeAccounts(from);
+	if ('skip' in others) return { ...verdict, ok: true, skipped: others.skip };
+	// An account at its usage limit says nothing about the dialogs: try the
+	// next one. Only when every account is at its limit does `limit` stand.
+	const limited: string[] = [];
+	for (const dir of others.dirs) {
+		verdict.toConfigDir = dir;
+		const carried = await carryProviderSession({
+			toolType: 'claude-code',
+			sessionId,
+			fromAccountKey: from,
+			toAccountKey: dir,
+			cwd,
+		});
+		verdict.carried = carried;
+		// 'shared': both dirs keep transcripts in one folder (a symlinked
+		// projects/), so the conversation is already there to resume.
+		if (carried === 'missing') return verdict;
+		touched.add(dir);
+		verdict.turn = run({
+			label: 'cross-account-resume',
+			configDir: dir,
+			cwd,
+			extraDir,
+			resumeSessionId: sessionId,
+		});
+		verdict.ok = verdict.turn.ok;
+		if (verdict.turn.error !== 'limit') break;
+		limited.push(dir);
+	}
+	if (limited.length > 0) verdict.limited = limited;
 	return verdict;
 }
 
@@ -982,7 +998,7 @@ async function cycle(o: Options): Promise<number> {
 			crossAccount.skipped
 				? `skipped, ${crossAccount.skipped}`
 				: crossAccount.ok
-					? `pass (${crossAccount.fromConfigDir} -> ${crossAccount.toConfigDir})`
+					? `pass (${crossAccount.fromConfigDir} -> ${crossAccount.toConfigDir}${crossAccount.limited ? `; at usage limit: ${crossAccount.limited.join(', ')}` : ''})`
 					: `fail (${crossAccount.turn?.error ?? `conversation ${crossAccount.carried ?? 'not carried'}`})`
 		}`,
 		`dialog suite: ${suite.ok ? 'pass' : `fail (${suite.failed.join(', ')})`}`,
