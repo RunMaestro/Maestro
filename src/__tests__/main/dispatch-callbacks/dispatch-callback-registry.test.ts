@@ -11,6 +11,7 @@ import {
 	buildProcessSessionId,
 	MAX_ARMED_CALLBACKS,
 	CAPTURED_OUTPUT_MAX_CHARS,
+	CLOSE_SPAWN_GRACE_MS,
 } from '../../../main/dispatch-callbacks/dispatch-callback-registry';
 import type {
 	DispatchCallbackFire,
@@ -30,13 +31,15 @@ interface Harness {
 	/** Mark Auto Run as having started at an explicit timestamp. */
 	setAutoRunSince: (since: number | undefined) => void;
 	runTimers: () => void;
+	/** Delays (ms) of the timers queued and not yet run, in queue order. */
+	pendingDelays: () => number[];
 }
 
 function makeHarness(opts: { graceMs?: number } = {}): Harness {
 	let now = 1_000_000;
 	let autoRunSince: number | undefined;
 	const fires: DispatchCallbackFire[] = [];
-	const pending: Array<{ id: number; fn: () => void }> = [];
+	const pending: Array<{ id: number; fn: () => void; delayMs: number }> = [];
 	let timerId = 0;
 
 	const registry = new DispatchCallbackRegistry({
@@ -48,9 +51,9 @@ function makeHarness(opts: { graceMs?: number } = {}): Harness {
 		autoRunRunningSince: () => autoRunSince,
 		onFire: (fire) => fires.push(fire),
 		graceMs: opts.graceMs ?? 3000,
-		setTimeoutFn: ((fn: () => void) => {
+		setTimeoutFn: ((fn: () => void, delayMs: number) => {
 			const id = ++timerId;
-			pending.push({ id, fn });
+			pending.push({ id, fn, delayMs });
 			return id as unknown as ReturnType<typeof setTimeout>;
 		}) as never,
 		clearTimeoutFn: ((handle: number) => {
@@ -75,6 +78,7 @@ function makeHarness(opts: { graceMs?: number } = {}): Harness {
 			const queued = pending.splice(0, pending.length);
 			for (const p of queued) p.fn();
 		},
+		pendingDelays: () => pending.map((p) => p.delayMs),
 	};
 }
 
@@ -412,7 +416,10 @@ describe('DispatchCallbackRegistry', () => {
 		it('cancelForTab() keeps a --new-tab callback whose spawn lands after the close notice', () => {
 			register(h.registry, { armFromRecentSpawn: true });
 			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(1);
+			expect(h.pendingDelays()).toEqual([CLOSE_SPAWN_GRACE_MS]);
 			h.registry.noteSpawn(KEY);
+			// The spawn clears the close timer before it can fire.
+			expect(h.pendingDelays()).not.toContain(CLOSE_SPAWN_GRACE_MS);
 			h.runTimers();
 			expect(h.fires).toHaveLength(0);
 			expect(h.registry.hasArmedFor(TARGET, TAB)).toBe(true);
@@ -429,6 +436,9 @@ describe('DispatchCallbackRegistry', () => {
 			// A repeated notice does not schedule a second cancel.
 			expect(h.registry.cancelForTab(TARGET, TAB)).toBe(0);
 			expect(h.fires).toHaveLength(0);
+			// The cancel waits the full spawn grace window, not the next tick.
+			expect(h.pendingDelays()).toEqual([CLOSE_SPAWN_GRACE_MS]);
+			expect(CLOSE_SPAWN_GRACE_MS).toBe(10_000);
 			h.runTimers();
 			expect(h.fires).toHaveLength(1);
 			expect(h.fires[0].status).toBe('cancelled');
