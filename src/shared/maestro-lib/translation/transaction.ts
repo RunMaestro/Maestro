@@ -228,7 +228,11 @@ export async function applyTranslation(
 					);
 				}
 				const indexPath = path.join(directory, 'knowledge-index.md');
-				const index = translationKnowledgePrompt(directory, journal.resources);
+				const index = translationKnowledgePrompt(
+					directory,
+					journal.resources,
+					plan.destination.projectRoot
+				);
 				await stageResourceWrite(
 					archive,
 					journal,

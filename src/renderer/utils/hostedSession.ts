@@ -48,6 +48,51 @@ export interface HostedTranscript {
 	entries: LogEntryRecord[];
 	loaded: boolean;
 	carryover?: LogEntryRecord[];
+	/** Why the last read failed (`failTranscriptRead()`): drawn as a note until a read succeeds. */
+	error?: string;
+}
+
+/**
+ * The id of the note a tab shows while its host could not give its transcript back. One per tab,
+ * so a second failed read rewords it instead of adding another, and a read that lands removes it.
+ */
+export function hostTranscriptNoteId(tabId: string): string {
+	return `host-transcript-${tabId}`;
+}
+
+/** The words of that note: what failed, then the host's own reason. */
+export function hostTranscriptNoteText(error: string): string {
+	return `Could not load this conversation from its host. ${error}`;
+}
+
+/**
+ * `logs` with the tab's transcript note in step with `slot`: present (last) while the host's read
+ * failed and nothing it read is here, gone otherwise. `prior` back when that draws the same, so
+ * the projection settles. A note already drawn keeps its timestamp.
+ */
+function withHostTranscriptNote(
+	logs: LogEntry[],
+	prior: readonly LogEntry[],
+	tabId: string,
+	slot: HostedTranscript | undefined,
+	now: number
+): LogEntry[] {
+	const id = hostTranscriptNoteId(tabId);
+	const without = logs.some((entry) => entry.id === id)
+		? logs.filter((entry) => entry.id !== id)
+		: logs;
+	if (!slot?.error || slot.loaded) return without;
+	const drawn = prior.find((entry) => entry.id === id);
+	const next = [
+		...without,
+		{
+			id,
+			timestamp: drawn?.timestamp ?? now,
+			source: 'system' as const,
+			text: hostTranscriptNoteText(slot.error),
+		},
+	];
+	return sameEntries(next, prior) ? (prior as LogEntry[]) : next;
 }
 
 /** A tab's name or star changed here and sent to its host, which has not reported it yet. */
@@ -928,6 +973,39 @@ export function hostQueueHandOver(
 	return now - seen < limitMs ? { tabId: next.tabId, since: says ? since : seen } : undefined;
 }
 
+/**
+ * A hosted agent's closed-but-thinking tabs (`closeTab()` parks a busy tab there), settled. A local
+ * orphan leaves when its process exits; a hosted one has no process here (its turn runs on the
+ * host), so nothing would ever take it out, and the Thinking pill listed it for ever, once per
+ * close. One the host still lists is that same tab, drawn again (a close the host refused): gone.
+ * One the host no longer lists stays only as the target of a message still queued here, idle,
+ * because no turn of it runs here. The same array back when nothing changes.
+ */
+function hostedOrphans(
+	orphans: AITab[] | undefined,
+	hostListed: ReadonlySet<string>,
+	ownQueue: readonly QueuedItem[]
+): AITab[] | undefined {
+	if (!orphans?.length) return orphans;
+	const queuedTabs = new Set(ownQueue.map((item) => item.tabId));
+	const seen = new Set<string>();
+	let changed = false;
+	const kept: AITab[] = [];
+	for (const tab of orphans) {
+		if (hostListed.has(tab.id) || !queuedTabs.has(tab.id) || seen.has(tab.id)) {
+			changed = true;
+			continue;
+		}
+		seen.add(tab.id);
+		if (tab.state === 'busy') {
+			changed = true;
+			kept.push({ ...tab, state: 'idle', thinkingStartTime: undefined });
+		} else kept.push(tab);
+	}
+	if (!changed) return orphans;
+	return kept.length > 0 ? kept : undefined;
+}
+
 /** `session` with the host's tabs, transcripts, busy state, and queue folded in. */
 export function projectHostedSession(incoming: Session, input: HostedProjectionInput): Session {
 	const { agent } = input;
@@ -968,14 +1046,25 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 		const key = liveTurnKey(agent.id, tabId);
 		const slot = input.transcripts?.[key];
 		const live = input.liveTurns?.[key];
-		const local = withoutDeletedEntries(ownLogs, deleted);
+		// The transcript note is this projection's own row, kept last: never merged in time order.
+		const noteId = hostTranscriptNoteId(tabId);
+		const own = ownLogs.some((entry) => entry.id === noteId)
+			? ownLogs.filter((entry) => entry.id !== noteId)
+			: ownLogs;
+		const local = withoutDeletedEntries(own, deleted);
 		const persisted = slot?.loaded ? withoutDeletedPersisted(slot.entries, deleted) : undefined;
+		const noted = (logs: LogEntry[]) =>
+			withHostTranscriptNote(logs, ownLogs, tabId, slot, input.now ?? Date.now());
 		if (cut && live) {
 			// Nothing of it is a live tail any more: its rows are this machine's.
-			return mergeHostedLogs(cutTurnLogs(tabId, local, live, thinking), persisted, undefined);
+			return noted(
+				mergeHostedLogs(cutTurnLogs(tabId, local, live, thinking), persisted, undefined)
+			);
 		}
 		const tail = live?.entries ?? slot?.carryover;
-		return mergeHostedLogs(local, persisted, tail ? logsShownMidTurn(tail, thinking) : undefined);
+		return noted(
+			mergeHostedLogs(local, persisted, tail ? logsShownMidTurn(tail, thinking) : undefined)
+		);
 	};
 
 	let changed = session !== incoming;
@@ -1147,6 +1236,9 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 	const busySource = terminalBusy ? session.busySource : anyBusy ? 'ai' : undefined;
 	if (state !== session.state || busySource !== session.busySource) changed = true;
 
+	const orphanedThinkingTabs = hostedOrphans(session.orphanedThinkingTabs, hostListed, ownQueue);
+	if (orphanedThinkingTabs !== session.orphanedThinkingTabs) changed = true;
+
 	if (!changed) return session;
 	const projected: Session = {
 		...session,
@@ -1158,6 +1250,7 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 		busySource,
 		agentError,
 		agentErrorTabId,
+		orphanedThinkingTabs,
 	};
 	// A tab left the strip: its pane leaves its tile group, as after a local close.
 	return session !== incoming || dropped.size > 0 ? normalizeTabGroups(projected) : projected;

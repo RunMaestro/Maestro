@@ -833,7 +833,7 @@ describe('useSettings', () => {
 			});
 
 			expect(result.current.totalActiveTimeMs).toBe(30000);
-			expect(window.maestro.settings.set).toHaveBeenCalledWith('totalActiveTimeMs', 30000);
+			expect(window.maestro.settings.addTotalActiveTimeMs).toHaveBeenCalledWith(30000);
 
 			// Second increment
 			act(() => {
@@ -841,7 +841,7 @@ describe('useSettings', () => {
 			});
 
 			expect(result.current.totalActiveTimeMs).toBe(45000);
-			expect(window.maestro.settings.set).toHaveBeenCalledWith('totalActiveTimeMs', 45000);
+			expect(window.maestro.settings.addTotalActiveTimeMs).toHaveBeenCalledWith(15000);
 		});
 
 		it('should persist totalActiveTimeMs after set', async () => {

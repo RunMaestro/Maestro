@@ -30,6 +30,15 @@ export const ROLLUP_FILE_PREFIX = `${ROLLUP_HOURS}h-`;
 export const SCHEMA_FILE = 'SCHEMA.md';
 export const CONFIG_FILE = 'config.json';
 export const INDEX_FILE = 'index.jsonl';
+/**
+ * The store holds the user's screen and typing history: owner-only. Modes
+ * apply when a directory or file is CREATED (and are ignored on Windows,
+ * where the per-user profile ACL is what protects it).
+ */
+export const STORE_DIR_MODE = 0o700;
+export const STORE_FILE_MODE = 0o600;
+/** Which screen-rules version stored text was last re-redacted with. */
+export const REDACTION_MARKER_FILE = 'redaction.json';
 export const SEGMENTS_DIR = 'segments';
 export const DIGESTS_DIR = 'digests';
 

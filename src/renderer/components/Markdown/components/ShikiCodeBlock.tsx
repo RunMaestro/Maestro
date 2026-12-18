@@ -9,6 +9,7 @@
 
 import React from 'react';
 import type { ExtraProps } from 'react-markdown';
+import type { CodeFenceCommandRequest } from '../../../services/codeFenceCommand';
 import type { Theme } from '../../../types';
 import { CodeFence } from '../../CodeFence/CodeFence';
 import { isOpenFence } from '../remarkOpenDataviewFence';
@@ -18,7 +19,7 @@ import { MermaidCodeBlock } from './MermaidCodeBlock';
 export function createShikiCodeBlock(
 	theme: Theme,
 	onCopy: (text: string) => void,
-	onRun?: (command: string, mode: 'run' | 'prefill') => void,
+	onRun?: (command: string, mode: CodeFenceCommandRequest['mode']) => void,
 	languageRenderers: ChatLanguageRenderers = {}
 ) {
 	return function ShikiCodeBlock({ children }: JSX.IntrinsicElements['pre'] & ExtraProps) {

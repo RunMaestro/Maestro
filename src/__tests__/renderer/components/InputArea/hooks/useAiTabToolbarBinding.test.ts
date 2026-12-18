@@ -5,9 +5,9 @@ import { createInputAreaSession } from '../_fixtures';
 import type { AITab } from '../../../../../renderer/types';
 import { AGENT_MODES, agentModeFields } from '../../../../helpers/mockSession';
 
-const mockUpdateSessionWith = vi.fn();
+const mockUpdateAiTab = vi.fn();
 vi.mock('../../../../../renderer/stores/sessionStore', () => ({
-	updateSessionWith: (...args: unknown[]) => mockUpdateSessionWith(...args),
+	updateAiTab: (...args: unknown[]) => mockUpdateAiTab(...args),
 }));
 // The thinking write (and its hand-off to a hosted agent's host) is the shared service, covered in
 // tabThinkingMode.test; this binding only routes the pick there.
@@ -18,7 +18,7 @@ vi.mock('../../../../../renderer/services/tabThinkingMode', () => ({
 
 describe('useAiTabToolbarBinding', () => {
 	afterEach(() => {
-		mockUpdateSessionWith.mockClear();
+		mockUpdateAiTab.mockClear();
 		mockSetTabThinkingMode.mockClear();
 	});
 
@@ -36,9 +36,11 @@ describe('useAiTabToolbarBinding', () => {
 	}
 
 	function lastUpdatedTab(session: ReturnType<typeof bind>['session']) {
-		const [sessionId, updater] = mockUpdateSessionWith.mock.calls.at(-1)!;
+		const [sessionId, tabId, updater] = mockUpdateAiTab.mock.calls.at(-1)!;
 		expect(sessionId).toBe(session.id);
-		return updater(session).aiTabs.find((t: AITab) => t.id === 'tab-1');
+		expect(tabId).toBe('tab-1');
+		const tab = session.aiTabs.find((t: AITab) => t.id === tabId)!;
+		return typeof updater === 'function' ? updater(tab) : { ...tab, ...updater };
 	}
 
 	it("reads the active tab's permission mode", () => {
@@ -75,7 +77,7 @@ describe('useAiTabToolbarBinding', () => {
 		// docs/parity/agent-ux-parity.md, Composer: one binding for every mode. The host
 		// hand-off lives in the shared thinking write, a no-op for a local or SSH agent.
 		const outcomes = AGENT_MODES.map((mode) => {
-			mockUpdateSessionWith.mockClear();
+			mockUpdateAiTab.mockClear();
 			mockSetTabThinkingMode.mockClear();
 			const { session, result } = bind({}, mode);
 			result.current.onThinkingModeChange('sticky');
@@ -102,7 +104,7 @@ describe('useAiTabToolbarBinding', () => {
 		result.current.onPermissionModeChange('readonly');
 		result.current.onThinkingModeChange('on');
 
-		expect(mockUpdateSessionWith).not.toHaveBeenCalled();
+		expect(mockUpdateAiTab).not.toHaveBeenCalled();
 		expect(mockSetTabThinkingMode).not.toHaveBeenCalled();
 	});
 

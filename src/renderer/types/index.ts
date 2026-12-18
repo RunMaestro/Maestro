@@ -1223,6 +1223,8 @@ export interface TerminalTab {
 	// Working directory for the startup command. When set, the PTY is spawned in
 	// this directory. Falls back to tab.cwd / session.cwd when unset.
 	startupCommandCwd?: string;
+	/** Retain a completed one-shot terminal so its output can be read. */
+	keepOpenOnExit?: boolean;
 }
 
 /**

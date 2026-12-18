@@ -17,12 +17,12 @@ const LOG_CONTEXT = '[ProcessManager]';
  * switch. Best-effort: a failure here just means the resume might still hit the
  * 400, so it must never abort the spawn.
  */
-export function sanitizeClaudeTranscriptBeforeApiResume(args: {
+export async function sanitizeClaudeTranscriptBeforeApiResume(args: {
 	configDirKey: string;
 	cwd: string;
 	agentSessionId: string;
 	sessionId: string;
-}): void {
+}): Promise<void> {
 	const { configDirKey, cwd, agentSessionId, sessionId } = args;
 	try {
 		const transcriptPath = path.join(
@@ -31,7 +31,7 @@ export function sanitizeClaudeTranscriptBeforeApiResume(args: {
 			encodeClaudeProjectPath(cwd),
 			`${agentSessionId}.jsonl`
 		);
-		const result = stripThinkingFromTranscript(transcriptPath);
+		const result = await stripThinkingFromTranscript(transcriptPath);
 		if (result.sanitized) {
 			logger.info('Sanitized transcript thinking blocks before API resume', LOG_CONTEXT, {
 				sessionId,

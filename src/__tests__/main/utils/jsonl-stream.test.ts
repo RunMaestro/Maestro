@@ -10,6 +10,7 @@ import {
 	forEachJsonlLine,
 	readFirstJsonlLine,
 	readTranscriptText,
+	splitFileLines,
 	supportsZstdTranscripts,
 	transcriptFileStem,
 	uniqueTranscriptFiles,
@@ -242,5 +243,70 @@ describe('transcript file names', () => {
 		expect(uniqueTranscriptFiles(names).sort()).toEqual(
 			supportsZstdTranscripts() ? ['a.jsonl', 'b.jsonl.zst'] : ['a.jsonl']
 		);
+	});
+});
+
+describe('splitFileLines', () => {
+	let dir: string;
+
+	beforeEach(async () => {
+		dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jsonl-split-'));
+	});
+
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		await fs.rm(dir, { recursive: true, force: true });
+	});
+
+	async function segmentsOf(content: string): Promise<string[]> {
+		const file = path.join(dir, 'transcript.jsonl');
+		await fs.writeFile(file, content, 'utf-8');
+		const segments: string[] = [];
+		for await (const segment of splitFileLines(file)) segments.push(segment);
+		return segments;
+	}
+
+	it.each([
+		['a trailing newline', '{"a":1}\n{"b":2}\n'],
+		['no trailing newline', '{"a":1}\n{"b":2}'],
+		['blank and whitespace lines', '{"a":1}\n\n   \n{"b":2}\n'],
+		['CRLF line endings', '{"a":1}\r\n{"b":2}\r\n'],
+		['an empty file', ''],
+		['multi-byte characters', '{"t":"café \u{1F600}"}\n{"t":"中文"}\n'],
+	])('returns the same segments as split on %s', async (_label, content) => {
+		const segments = await segmentsOf(content);
+		expect(segments).toEqual(content.split('\n'));
+		expect(segments.join('\n')).toBe(content);
+	});
+
+	it('keeps a line that spans many read chunks whole', async () => {
+		const long = JSON.stringify({ blob: 'x'.repeat(300_000) });
+		const content = `{"a":1}\n${long}\n{"b":2}\n`;
+		expect(await segmentsOf(content)).toEqual(['{"a":1}', long, '{"b":2}', '']);
+	});
+
+	it('closes the file when the consumer stops early', async () => {
+		let handle: FileHandle | undefined;
+		const realOpen = fsp.open.bind(fsp);
+		vi.spyOn(fsp, 'open').mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
+			handle = await realOpen(...args);
+			return handle;
+		});
+		const file = path.join(dir, 'early.jsonl');
+		await fs.writeFile(file, '{"a":1}\n{"b":2}\n', 'utf-8');
+		for await (const segment of splitFileLines(file)) {
+			expect(segment).toBe('{"a":1}');
+			break;
+		}
+		expect(handle?.fd).toBe(-1);
+	});
+
+	it('rejects for a missing file', async () => {
+		const iterate = async () => {
+			for await (const _ of splitFileLines(path.join(dir, 'missing.jsonl'))) {
+				// unreachable
+			}
+		};
+		await expect(iterate()).rejects.toMatchObject({ code: 'ENOENT' });
 	});
 });

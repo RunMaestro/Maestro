@@ -29,7 +29,11 @@ import {
 	type LiveModeStatus,
 	type NamedTunnelSummary,
 } from '../../shared/liveMode';
-import { describeStableLinkBlocker, isStableLinkAction } from '../../shared/stableLink';
+import {
+	describeStableLinkBlocker,
+	isStableLinkAction,
+	STABLE_LINK_ADDRESS_PENDING_TEXT,
+} from '../../shared/stableLink';
 
 export interface LiveOptions {
 	json?: boolean;
@@ -364,7 +368,9 @@ function printStableLink(reply: LiveCommandResult, json: boolean | undefined, he
 	const blocker = describeStableLinkBlocker(summary.blocker);
 	if (blocker) console.log(`  ${blocker}`);
 	const last = summary.lastPublish;
-	if (last) {
+	if (summary.addressPending) {
+		console.log(`  ${STABLE_LINK_ADDRESS_PENDING_TEXT}`);
+	} else if (last) {
 		console.log(
 			last.ok
 				? `  runmaestro.ai forwards to: ${last.origin ?? 'offline'}`

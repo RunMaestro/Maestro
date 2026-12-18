@@ -22,6 +22,9 @@ describe('remote method inventory', () => {
 	it('allows remote clients to record seen discovery tips', () => {
 		expect(isRemoteMethodAllowed('settings:markDidYouKnowTipSeen')).toBe(true);
 	});
+	it('lets a browser client add its hands-on time to the shared counter', () => {
+		expect(isRemoteMethodAllowed('settings:addTotalActiveTimeMs')).toBe(true);
+	});
 	it('lets a browser client read the leaderboard standing but not sync with credentials', () => {
 		expect(isRemoteMethodAllowed('leaderboard:getStanding')).toBe(true);
 		expect(isRemoteMethodAllowed('leaderboard:sync')).toBe(false);

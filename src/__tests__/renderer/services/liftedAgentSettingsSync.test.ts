@@ -2,7 +2,8 @@
  * Tests for services/liftedAgentSettingsSync, the driver of the Federation settings sync: a change
  * made on a lifted agent's pointer or in a mirrored agent's editor reaches its host, a host change
  * comes back onto the pointer, a field both sides changed waits for the person, a refusal brings
- * the host's value back with a toast, and a peer that is down is left alone until it is back.
+ * the host's value back with a toast, a peer that is down is left alone until it is back, and a
+ * host that does not answer is asked again only after a growing wait.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -227,7 +228,7 @@ describe('services/liftedAgentSettingsSync', () => {
 			});
 		});
 
-		it('sends again after a call the peer could not take', async () => {
+		it('sends again after a call the peer could not take, once its hold ends', async () => {
 			act$.mockResolvedValueOnce({ ok: false, error: 'Not connected', code: 'host-unavailable' });
 			showPeer(hostAgent());
 			showPointer();
@@ -239,7 +240,52 @@ describe('services/liftedAgentSettingsSync', () => {
 			expect(pointer().nudgeMessage).toBe('retry me');
 			showPeer(hostAgent());
 			await pass();
+			expect(act$).toHaveBeenCalledTimes(1);
+			// The hold is 30 s, and the pass that sends again runs a little after it ends.
+			await vi.advanceTimersByTimeAsync(31_000);
 			expect(act$).toHaveBeenCalledTimes(2);
+			expect(act$).toHaveBeenLastCalledWith('box', 'host-1', {
+				kind: 'update-agent',
+				patch: { nudgeMessage: 'retry me' },
+			});
+		});
+
+		it('does not ask a stuck host again on every refresh: the wait doubles, a new change or a new link goes at once', async () => {
+			act$.mockResolvedValue({ ok: false, error: 'Peer "box": timed out', code: 'timeout' });
+			showPeer(hostAgent());
+			showPointer();
+			stop = startLiftedAgentSettingsSync();
+			await pass();
+			editPointer({ nudgeMessage: 'stuck' });
+			await pass();
+			expect(act$).toHaveBeenCalledTimes(1);
+			// The mirror refreshes every few seconds; none of those refreshes resends.
+			for (let refresh = 0; refresh < 5; refresh++) {
+				showPeer(hostAgent());
+				await vi.advanceTimersByTimeAsync(5_000);
+			}
+			expect(act$).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(6_000);
+			expect(act$).toHaveBeenCalledTimes(2);
+			// Unanswered again: the next wait is twice as long.
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(act$).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(31_000);
+			expect(act$).toHaveBeenCalledTimes(3);
+			editPointer({ nudgeMessage: 'newer' });
+			await pass();
+			expect(act$).toHaveBeenCalledTimes(4);
+			expect(act$).toHaveBeenLastCalledWith('box', 'host-1', {
+				kind: 'update-agent',
+				patch: { nudgeMessage: 'newer' },
+			});
+			showPeer(hostAgent(), 'reconnecting');
+			await pass();
+			showPeer(hostAgent());
+			await pass();
+			expect(act$).toHaveBeenCalledTimes(5);
+			expect(notifyToast).not.toHaveBeenCalled();
+			expect(pointer().nudgeMessage).toBe('newer');
 		});
 
 		it('leaves agents that were never lifted alone', async () => {

@@ -174,6 +174,7 @@ maestro-cli computer-history list --since 2h
 maestro-cli computer-history pause --for 1h
 maestro-cli computer-history resume
 maestro-cli computer-history clear --since 1h
+maestro-cli computer-history redact --dry-run   # count stored text the current rules would scrub
 maestro-cli computer-history config --retention-days 30 --max-gb 10 --snapshots off
 maestro-cli computer-history config --skip-private-windows off   # record private windows too
 maestro-cli computer-history config --digests on --digest-agent <agent-id>
@@ -181,6 +182,8 @@ maestro-cli computer-history config --digest-rollup off
 maestro-cli computer-history digests --since 1d --kind 6h
 maestro-cli computer-history enable-accessibility
 ```
+
+`redact` rewrites stored history through the current redaction rules, so a rule added later also scrubs what was recorded before it. Maestro does this by itself once each time the rules change, at start. It prints counts only, never captured text, and `--dry-run` writes nothing.
 
 `apps` lists the apps used in the range, by foreground time and event count. With `--by-window`, it lists one entry per 15-minute window instead, newest first, each with its apps.
 

@@ -13,6 +13,7 @@ const LINK: StableLinkSummary = {
 	slug: '3f2a-slug',
 	blocker: null,
 	lastPublish: null,
+	addressPending: false,
 };
 
 function renderSection(overrides: Partial<Parameters<typeof StableLinkSection>[0]> = {}) {
@@ -79,6 +80,18 @@ describe('StableLinkSection', () => {
 	])('reports the relay state %#', (lastPublish, text) => {
 		renderSection({ stableLink: { ...LINK, lastPublish } });
 		expect(screen.getByText(text)).toBeInTheDocument();
+	});
+
+	it('says the address is still starting instead of "offline"', () => {
+		renderSection({
+			stableLink: {
+				...LINK,
+				addressPending: true,
+				lastPublish: { ok: true, origin: null, at: 1, error: null },
+			},
+		});
+		expect(screen.getByText(/few minutes to make the new address work/)).toBeInTheDocument();
+		expect(screen.queryByText(/shows "offline"/)).not.toBeInTheDocument();
 	});
 
 	it('warns when the link will not survive a restart', () => {

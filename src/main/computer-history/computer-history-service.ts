@@ -93,6 +93,11 @@ import { atomicWriteFile, createKeyedWriteQueue } from '../utils/atomic-json-sto
 import { captureException } from '../utils/sentry';
 import { SegmentWriter, INDEX_QUEUE_KEY, STORE_DIR_MODE, STORE_FILE_MODE } from './segment-writer';
 import { deleteSegments, listSegmentFiles, runRetention } from './retention';
+import {
+	isStoredRedactionDue,
+	redactStoredSegments,
+	type StoredRedactionCounts,
+} from '../../shared/computer-history/reredact';
 import { DigestScheduler, type DigestConsult, type DigestStatus } from './digests';
 import type { ObserverSupervisorDeps } from './observer-supervisor';
 
@@ -114,7 +119,11 @@ export interface ComputerHistoryServiceDeps {
 	resolveBinary: () => string | null;
 	platform?: NodeJS.Platform;
 	now?: () => number;
-	/** macOS: `systemPreferences.isTrustedAccessibilityClient(prompt)`. */
+	/**
+	 * macOS: `systemPreferences.isTrustedAccessibilityClient(prompt)`. True on
+	 * macOS 27.3+ when only some apps were allowed; the helper's status is the
+	 * every-app answer.
+	 */
 	isMacAccessibilityTrusted?: (prompt: boolean) => boolean;
 	/** macOS: open System Settings > Privacy & Security > Accessibility. */
 	openMacAccessibilitySettings?: () => Promise<void>;
@@ -145,6 +154,11 @@ const MAX_TIMER_MS = 2_147_000_000;
 /** UI recent-activity queries are capped so one IPC call stays small. */
 const MAX_QUERY_LIMIT = 2000;
 const CONFIG_QUEUE_KEY = 'computer-history:config';
+/**
+ * Whole-store passes (retention, re-redaction) run one at a time, so a
+ * re-redaction rename can never bring back a file retention just deleted.
+ */
+const MAINTENANCE_QUEUE_KEY = 'computer-history:maintenance';
 const MAX_SEEN_APPS = 500;
 const RULE_PREVIEW_DAYS = 14;
 /** How far back the capture app list looks for apps to offer. */
@@ -245,6 +259,9 @@ export class ComputerHistoryService {
 		await this.runRetentionSafely();
 		// A stop() that raced the awaits above wins: arm nothing.
 		if (!this.running) return;
+		// Text stored under older rules is re-redacted once per rules version.
+		// Started before the helper, so the newest file goes first (see reredact.ts).
+		void this.redactStoredIfDue().catch((err) => this.logError('redactStored', err));
 		// Queue digests a previous run missed (bounded; no-op when digests are off).
 		void this.digests.catchUp().catch((err) => this.logError('digestCatchUp', err));
 		this.rolloverTimer = setInterval(() => {
@@ -732,7 +749,10 @@ export class ComputerHistoryService {
 		}
 		if (this.platform === 'macos') {
 			const check = this.deps.isMacAccessibilityTrusted;
-			if (check?.(false)) {
+			// On macOS 27.3+ Electron's check is true when only SOME apps were
+			// allowed. The helper checks for every app, so its denial wins.
+			const helperDenied = this.helperStatus?.permission === 'denied';
+			if (!helperDenied && check?.(false)) {
 				return {
 					platform: 'macos',
 					outcome: 'granted',
@@ -742,7 +762,14 @@ export class ComputerHistoryService {
 			// macOS shows its own dialog only the first time an app asks; after the
 			// user dismisses it, or when a stale entry exists, asking again does
 			// nothing. Opening the pane gives a visible next step either way.
-			check?.(true);
+			// A running helper asks for every app (macOS 27.3+); a user's click
+			// also re-arms the grant recheck if earlier restarts ran out.
+			if (helperDenied && this.supervisor.send({ cmd: 'enable-accessibility' })) {
+				this.accessRestarts = 0;
+				this.syncAccessRecheck();
+			} else {
+				check?.(true);
+			}
 			try {
 				await this.deps.openMacAccessibilitySettings?.();
 			} catch (err) {
@@ -756,7 +783,7 @@ export class ComputerHistoryService {
 				platform: 'macos',
 				outcome: 'prompted',
 				detail:
-					'Turn Maestro on in System Settings > Privacy & Security > Accessibility. If Maestro is listed but already on, remove it with the minus button and add it again. Recording starts on its own within a few seconds.',
+					'Turn Maestro on in System Settings > Privacy & Security > Accessibility (on macOS 27: System & App Protection Override, the (i) next to Maestro, then Control Your Entire Mac and All Apps). If Maestro is listed but already on, remove it with the minus button and add it again. Recording starts on its own within a few seconds.',
 			};
 		}
 		if (!this.supervisor.send({ cmd: 'enable-accessibility' })) {
@@ -850,7 +877,38 @@ export class ComputerHistoryService {
 		if (isPausedAt(config.pausedUntil, this.now())) this.supervisor.send({ cmd: 'pause' });
 	}
 
-	private async runRetentionSafely(): Promise<void> {
+	/**
+	 * Rewrite stored segments through the current redaction (the CLI's
+	 * `computer-history redact`). Skips the open segment; never logs text.
+	 */
+	redactStored(options: { dryRun?: boolean } = {}): Promise<StoredRedactionCounts> {
+		return this.queue.enqueue(MAINTENANCE_QUEUE_KEY, async () => {
+			const counts = await redactStoredSegments({
+				storeDir: this.storeDir,
+				dryRun: options.dryRun,
+				exclusive: (fn) => this.writer.exclusive(fn),
+				openFile: () => this.writer.currentInfo()?.file ?? null,
+				now: this.now,
+			});
+			if (!counts.dryRun) {
+				this.deps.log?.(
+					'info',
+					`Computer History re-redaction (rules v${counts.version}): ${counts.changedEvents} event(s) in ${counts.changedSegments} of ${counts.segments} segment(s), ${counts.skippedOpen} open segment(s) skipped`
+				);
+			}
+			return counts;
+		});
+	}
+
+	private async redactStoredIfDue(): Promise<void> {
+		if (await isStoredRedactionDue(this.storeDir)) await this.redactStored();
+	}
+
+	private runRetentionSafely(): Promise<void> {
+		return this.queue.enqueue(MAINTENANCE_QUEUE_KEY, () => this.runRetentionNow());
+	}
+
+	private async runRetentionNow(): Promise<void> {
 		const config = this.getConfig();
 		try {
 			const result = await runRetention({

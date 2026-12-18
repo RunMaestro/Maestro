@@ -29,6 +29,9 @@ export function createSettingsApi() {
 		get: (key: string) => ipcRenderer.invoke('settings:get', key),
 		set: (key: string, value: unknown) => ipcRenderer.invoke('settings:set', key, value),
 		getAll: () => ipcRenderer.invoke('settings:getAll'),
+		/** Add to the hands-on time counter on disk; resolves to the new total. */
+		addTotalActiveTimeMs: (deltaMs: number): Promise<number> =>
+			ipcRenderer.invoke('settings:addTotalActiveTimeMs', deltaMs),
 		markDidYouKnowTipSeen: (id: string): Promise<string[]> =>
 			ipcRenderer.invoke('settings:markDidYouKnowTipSeen', id),
 		/** Read-only host diagnostic; does not execute media tools or require a plugin grant. */

@@ -103,6 +103,20 @@ describe('LiveOverlayPanel', () => {
 		);
 	});
 
+	it('keeps Open in Browser and Turn Off adjacent, with Remote Desktop Access last', () => {
+		renderPanel();
+
+		const buttons = screen.getAllByRole('button');
+		const openIdx = buttons.findIndex((b) => b.textContent === 'Open in Browser');
+		const offIdx = buttons.findIndex((b) => b.textContent === 'Turn Off Web Interface');
+		const pairIdx = buttons.indexOf(
+			screen.getByRole('button', { name: 'Pair for Remote Desktop Access' })
+		);
+
+		expect(offIdx).toBe(openIdx + 1);
+		expect(pairIdx).toBe(buttons.length - 1);
+	});
+
 	it('hides the Remote Desktop Access section in web-desktop mode', () => {
 		webDesktopMode = true;
 		renderPanel();
@@ -117,6 +131,7 @@ describe('LiveOverlayPanel', () => {
 			slug: 'slug',
 			blocker: null,
 			lastPublish: null,
+			addressPending: false,
 		};
 		const NAMED: NamedTunnelSummary = {
 			hostname: 'maestro.example.com',
@@ -355,6 +370,7 @@ describe('useLiveOverlay stable link', () => {
 		slug: 'slug',
 		blocker: null,
 		lastPublish: null,
+		addressPending: false,
 	};
 	let emit: ((state: any) => void) | null = null;
 	const getStableLink = vi.fn();

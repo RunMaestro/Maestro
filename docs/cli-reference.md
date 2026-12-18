@@ -3788,6 +3788,15 @@ Delete recorded history: everything since a time, or all of it
 | `--all`          | Delete all recorded history (settings and rules stay)     | -       |
 | `--json`         | Output as JSON (for scripting)                            | -       |
 
+## `maestro-cli computer-history redact`
+
+Re-redact stored history with the current rules (one-time codes, secrets). Counts only, never text
+
+| Option      | Description                                                                  | Default |
+| ----------- | ---------------------------------------------------------------------------- | ------- |
+| `--dry-run` | Count what would change without writing (reads the store; app may be closed) | -       |
+| `--json`    | Output as JSON (for scripting)                                               | -       |
+
 ## `maestro-cli computer-history enable-accessibility`
 
 macOS: show the Accessibility prompt. Linux: turn on the desktop accessibility bus. Windows: not needed
@@ -5415,7 +5424,7 @@ Send a message in the current Quick Chat (starts a chat if none is open); --imag
 
 ## `maestro-cli quick-chat new`
 
-Start a new chat (the previous one finishes any reply in progress; an ephemeral one is then deleted)
+Start a new chat (the previous one finishes any reply in progress; an ephemeral one is then deleted). In Daily tab mode it alternates between today's chat and a new tab
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -5815,11 +5824,13 @@ Show your leaderboard standing (About's standing strip): your rank, and the cond
 
 Copy or save your achievement share card (About's Share Your Card): the same PNG the preview shows
 
-| Option               | Description                                     | Default |
-| -------------------- | ----------------------------------------------- | ------- |
-| `-o, --output <png>` | Write the PNG here (no save dialog; ~ expanded) | -       |
-| `--copy`             | Put the card on the clipboard                   | -       |
-| `--json`             | Output the result as JSON                       | -       |
+| Option                   | Description                                                                              | Default |
+| ------------------------ | ---------------------------------------------------------------------------------------- | ------- |
+| `-o, --output <png>`     | Write the PNG here (no save dialog; ~ expanded)                                          | -       |
+| `--copy`                 | Put the card on the clipboard                                                            | -       |
+| `--background <n\|name>` | The painting to draw on, by number or name (default: the one last chosen in the preview) | -       |
+| `--list-backgrounds`     | List the paintings and exit                                                              | -       |
+| `--json`                 | Output the result as JSON                                                                | -       |
 
 ## `maestro-cli stats-project-tokens`
 

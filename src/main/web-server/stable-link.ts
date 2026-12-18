@@ -20,6 +20,7 @@ import {
 	type StableLinkConfig,
 	type StableLinkPublishResult,
 } from '../../shared/stableLink';
+import { waitForTunnelAddress } from './tunnel-address';
 
 /** Machine-local key: the slug and write key are this install's, never synced. */
 export const REMOTE_CONTROL_STABLE_LINK_KEY = 'remoteControlStableLink';
@@ -152,27 +153,71 @@ export async function deleteStableLinkFromRelay(
 let wanted: { config: StableLinkConfig; origin: string | null } | null = null;
 let wantedVersion = 0;
 let pumping: Promise<void> | null = null;
+/** The `wantedVersion` whose tunnel address is not in DNS yet, or null. */
+let pendingAddressVersion: number | null = null;
+
+/** Whether the newest state is held back until its tunnel address works. */
+export function isStableLinkAddressPending(): boolean {
+	return wanted !== null && pendingAddressVersion === wantedVersion;
+}
 
 function delay(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function recordPublish(
+	config: StableLinkConfig,
+	origin: string | null,
+	result: { ok: boolean; error: string | null }
+): void {
+	lastPublish = { ok: result.ok, origin, at: Date.now(), error: result.error };
+	lastPublishSlug = config.slug;
+	if (!result.ok) {
+		logger.warn(`Stable link update failed: ${result.error}`, 'Live');
+	}
+}
+
+/**
+ * The new tunnel has no working address yet. Make sure the relay shows
+ * "offline" meanwhile: after a reconnect or a crash it still has the last,
+ * dead origin, and its page would forward there.
+ */
+async function holdRelayOffline(config: StableLinkConfig, version: number): Promise<void> {
+	pendingAddressVersion = version;
+	changeListener?.();
+	const last = getLastStableLinkPublish(config.slug);
+	if (last?.ok && last.origin === null) return;
+	const result = await relayRequest(config, 'PUT', { origin: null });
+	if (version !== wantedVersion) return;
+	recordPublish(config, null, result);
+	changeListener?.();
+}
+
 async function pump(): Promise<void> {
 	let attempt = 0;
+	let reachableOrigin: string | null = null;
 	while (wanted) {
 		const version = wantedVersion;
 		const { config, origin } = wanted;
+		if (origin && origin !== reachableOrigin) {
+			await waitForTunnelAddress(origin, {
+				onPending: () => holdRelayOffline(config, version),
+				isCancelled: () => version !== wantedVersion,
+			});
+			if (version !== wantedVersion) {
+				attempt = 0;
+				continue;
+			}
+			pendingAddressVersion = null;
+			reachableOrigin = origin;
+		}
 		const result = await relayRequest(config, 'PUT', { origin });
 		// A newer state arrived while this one was in flight: send that instead.
 		if (version !== wantedVersion) {
 			attempt = 0;
 			continue;
 		}
-		lastPublish = { ok: result.ok, origin, at: Date.now(), error: result.error };
-		lastPublishSlug = config.slug;
-		if (!result.ok) {
-			logger.warn(`Stable link update failed: ${result.error}`, 'Live');
-		}
+		recordPublish(config, origin, result);
 		changeListener?.();
 		if (result.ok || result.permanent || attempt >= RETRY_DELAYS_MS.length) {
 			wanted = null;
@@ -185,7 +230,8 @@ async function pump(): Promise<void> {
 /**
  * Tell the relay this Maestro is at `origin` (a quick tunnel origin), or
  * offline (null). Does nothing while the stable link is off, or when the relay
- * already has exactly this state. Resolves once the pump settles.
+ * already has exactly this state. A new origin is held back until its address
+ * works (`waitForTunnelAddress`). Resolves once the pump settles.
  */
 export function publishStableLink(
 	store: StableLinkStore | undefined,
@@ -218,6 +264,7 @@ export function cancelStableLinkPublish(): void {
 export function resetStableLinkForTests(): void {
 	cancelStableLinkPublish();
 	pumping = null;
+	pendingAddressVersion = null;
 	lastPublish = null;
 	lastPublishSlug = null;
 	changeListener = null;

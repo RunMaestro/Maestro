@@ -10,6 +10,7 @@ import { queuedItemRunsReadOnly } from '../../../queuedTurnSettings';
 import { LiftRunError } from '../lift-run';
 import type { SshRemoteConfig } from '../../../types';
 import {
+	busyTabsText,
 	hostDraftsNotKept,
 	readReturnedFromHost,
 	RestoreUnsettledError,
@@ -540,6 +541,42 @@ describe('runReturnFromHost', () => {
 		});
 		expect(d.restore).not.toHaveBeenCalled();
 		expect(client.agents.remove).not.toHaveBeenCalled();
+	});
+
+	it('names the busy tab and how long the host says its turn has run, so a stale report shows', async () => {
+		const now = 10 * 86_400_000;
+		const client = hostClient({
+			agent: ok({
+				id: 'host-1',
+				aiTabs: [
+					{ id: 'tab-1', name: 'Docs work', state: 'idle' },
+					{
+						id: 'tab-2',
+						name: 'Cue Model',
+						state: 'busy',
+						thinkingStartTime: now - 2 * 86_400_000,
+					},
+				],
+			}),
+		});
+		const d = deps(hostedAgent(), client);
+		d.value.now = () => now;
+		await expect(runReturnFromHost('agent-1', {}, d.value)).rejects.toMatchObject({
+			code: 'RETURN_BUSY',
+			message: expect.stringContaining('(tab "Cue Model", started 2 days ago)'),
+		});
+	});
+
+	it('busyTabsText leaves the age out when the host sent no usable turn start', () => {
+		expect(
+			busyTabsText(
+				[
+					{ id: 't1', agentSessionId: 'abcd1234-0000-0000-0000-000000000000' },
+					{ id: 't2', name: 'Later', thinkingStartTime: 9_000 },
+				] as AITabRecord[],
+				5_000
+			)
+		).toBe('tab "ABCD1234"; tab "Later"');
 	});
 
 	describe("the host's queue", () => {

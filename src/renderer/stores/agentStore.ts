@@ -56,6 +56,7 @@ import {
 	restorePendingProviderHandoff,
 	takePendingMergedContext,
 	takePendingProviderHandoff,
+	mapSessionTab,
 	updateSessionWith,
 } from './sessionStore';
 import { probeSessionAiProcesses } from '../services/process';
@@ -860,8 +861,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						if (!current || current.pendingAdmissionId !== item.pendingAdmissionId) return s;
 						return {
 							...s,
-							aiTabs: s.aiTabs.map((tab) =>
-								tab.id !== targetTab.id ||
+							aiTabs: mapSessionTab(s.aiTabs, targetTab.id, (tab) =>
 								tab.logs.some((log) => log.queuedItemId === item.id && log.source === 'user')
 									? tab
 									: { ...tab, logs: markTabRunningQueuedItem(tab, current, s).logs }

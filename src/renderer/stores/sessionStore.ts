@@ -14,6 +14,7 @@
  */
 
 import { create } from 'zustand';
+import { resolve } from './utils';
 import type { Session, Group, LogEntry, AITab, FilePreviewTab } from '../types';
 import type { BrowserTab } from '../../shared/browserPage';
 import { generateId } from '../utils/ids';
@@ -199,13 +200,6 @@ export type SessionStore = SessionStoreState & SessionStoreActions;
 // ============================================================================
 // Helpers
 // ============================================================================
-
-/**
- * Helper to resolve a value-or-updater argument, matching React's setState signature.
- */
-function resolve<T>(valOrFn: T | ((prev: T) => T), prev: T): T {
-	return typeof valOrFn === 'function' ? (valOrFn as (prev: T) => T)(prev) : valOrFn;
-}
 
 function applyPatch<T>(item: T, updater: Partial<T> | ((item: T) => T)): T {
 	return typeof updater === 'function' ? updater(item) : { ...item, ...updater };

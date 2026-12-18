@@ -12,7 +12,7 @@ import {
 } from '../utils/envBuilder';
 import { DEFAULT_QUERY_SOURCE } from '../../../shared/querySource';
 import { resolveShellPath } from '../utils/pathResolver';
-import { escapeArgsForShell } from '../utils/shellEscape';
+import { escapeArgsForShell, isPowerShellShell } from '../utils/shellEscape';
 import { isWindows } from '../../../shared/platformDetection';
 import { nextSpawnGeneration, isSupersededGeneration } from '../generation';
 
@@ -64,6 +64,7 @@ export class PtySpawner {
 			args,
 			shell,
 			shellArgs,
+			oneShotCommand,
 			shellEnvVars,
 			customEnvVars,
 		} = config;
@@ -73,6 +74,7 @@ export class PtySpawner {
 		try {
 			let ptyCommand: string;
 			let ptyArgs: string[];
+			let windowsCommandLine: string | undefined;
 
 			if (isTerminal) {
 				if (!shell) {
@@ -102,6 +104,34 @@ export class PtySpawner {
 								shellArgs: cleanedArgs,
 							});
 							ptyArgs = [...ptyArgs, ...cleanedArgs];
+						}
+					}
+					if (oneShotCommand) {
+						// Pass the whole script as an argument so a later line can never be
+						// consumed by a prompt raised by an earlier line.
+						if (isWindows() && isPowerShellShell(ptyCommand)) {
+							ptyArgs.push(
+								'-EncodedCommand',
+								Buffer.from(oneShotCommand, 'utf16le').toString('base64')
+							);
+						} else if (isWindows() && /(?:^|[/\\])cmd(?:\.exe)?$/i.test(ptyCommand)) {
+							if (/[\r\n]/.test(oneShotCommand)) {
+								return {
+									success: false,
+									pid: 0,
+									error:
+										'Command Prompt cannot run a multiline code block. Select PowerShell or another shell and try again.',
+								};
+							}
+							// cmd strips the outer quotes with /s. Passing a string to
+							// node-pty preserves the script's inner quotes verbatim.
+							const flags = shellArgs?.trim();
+							windowsCommandLine = `${flags ? `${flags} ` : ''}/d /s /c "${oneShotCommand}"`;
+							ptyArgs.push('/d', '/s', '/c', oneShotCommand);
+						} else if (isWindows() && /(?:^|[/\\])wsl(?:\.exe)?$/i.test(ptyCommand)) {
+							ptyArgs.push('--exec', 'bash', '-l', '-i', '-c', oneShotCommand);
+						} else {
+							ptyArgs.push('-c', oneShotCommand);
 						}
 					}
 				}
@@ -152,7 +182,7 @@ export class PtySpawner {
 				);
 			}
 
-			const ptyProcess = getNodePty().spawn(ptyCommand, ptyArgs, {
+			const ptyProcess = getNodePty().spawn(ptyCommand, windowsCommandLine ?? ptyArgs, {
 				name: 'xterm-256color',
 				cols: config.cols || 100,
 				rows: config.rows || 30,
@@ -169,7 +199,7 @@ export class PtySpawner {
 				isTerminal,
 				startTime: Date.now(),
 				command: ptyCommand,
-				args: ptyArgs,
+				...(!oneShotCommand && { args: ptyArgs }),
 				// Terminal PTY env only honors shellEnvVars; agents-in-PTY also honor customEnvVars.
 				maestroEnvVars: collectMaestroEnvVars(
 					shellEnvVars,
@@ -199,7 +229,8 @@ export class PtySpawner {
 			// or {sessionId}-terminal (web). xterm.js renders escape sequences itself,
 			// so raw PTY data must be forwarded without any stripping.
 			// All other sessions go through stripControlSequences.
-			const isTerminalTab = sessionId.includes('-terminal-') || sessionId.endsWith('-terminal');
+			const isTerminalTab =
+				!!oneShotCommand || sessionId.includes('-terminal-') || sessionId.endsWith('-terminal');
 
 			// Handle output: emit directly to ProcessManager so data-listener.ts's
 			// single 16ms / 64 KB coalescing window owns batching without adding a
@@ -285,18 +316,17 @@ export class PtySpawner {
 				requiresPty: config.requiresPty || false,
 				pid: ptyProcess.pid,
 				command: ptyCommand,
-				args: ptyArgs,
+				...(!oneShotCommand && { args: ptyArgs }),
 				cwd,
 			});
 
 			return { pid: ptyProcess.pid, success: true };
 		} catch (error) {
 			logger.error('[ProcessManager] Failed to spawn PTY process', 'ProcessManager', {
-				error: String(error),
+				...(!oneShotCommand && { error: String(error), args }),
 				sessionId,
 				toolType,
 				command,
-				args,
 				cwd,
 				shell: shell ?? '(none)',
 				isTerminal,

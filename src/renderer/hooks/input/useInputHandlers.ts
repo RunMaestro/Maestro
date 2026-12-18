@@ -382,22 +382,12 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 	const setStagedImages = useCallback(
 		(imagesOrUpdater: string[] | ((prev: string[]) => string[])) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
-			if (!activeSession) return;
-			updateSessionWith(activeSession.id, (s) => {
-				const tabId = s.activeTabId;
-				if (!tabId) return s;
-				return {
-					...s,
-					aiTabs: s.aiTabs.map((tab) => {
-						if (tab.id !== tabId) return tab;
-						const currentImages = tab.stagedImages || [];
-						const newImages =
-							typeof imagesOrUpdater === 'function'
-								? imagesOrUpdater(currentImages)
-								: imagesOrUpdater;
-						return { ...tab, stagedImages: newImages };
-					}),
-				};
+			if (!activeSession?.activeTabId) return;
+			updateAiTab(activeSession.id, activeSession.activeTabId, (tab) => {
+				const currentImages = tab.stagedImages || [];
+				const newImages =
+					typeof imagesOrUpdater === 'function' ? imagesOrUpdater(currentImages) : imagesOrUpdater;
+				return { ...tab, stagedImages: newImages };
 			});
 		},
 		[]

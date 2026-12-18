@@ -59,7 +59,7 @@ import {
 	type CueSubscription,
 } from '../../../main/cue/cue-types';
 import { CueEngine } from '../../../main/cue/cue-engine';
-import { createMockSession, createMockDeps } from './cue-test-helpers';
+import { createMockSession, createMockDeps, createMockConfig, makeSub } from './cue-test-helpers';
 import * as yamlLoader from '../../../main/cue/cue-yaml-loader';
 
 function makeRunResult(overrides: Partial<CueRunResult> = {}): CueRunResult {
@@ -469,6 +469,404 @@ describe('CB-03-02: CueRuntimeGuards & CueRunManager enforcement (F-05, PM-08)',
 		expect(ctx.webhookBody?.length).toBeGreaterThan(25_000);
 		expect(ctx.webhookBody?.length).toBeLessThanOrEqual(30_020);
 		expect(ctx.webhookBody).toContain('(truncated)');
+	});
+});
+
+describe('Issue #2381: daily spend cap vs zero-cost shell runs and granted waivers', () => {
+	function makeCappedManager(guards: CueRuntimeGuards, hits: string[]) {
+		const started: string[] = [];
+		const manager = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'Session 1' }],
+			getSessionSettings: () => ({ max_concurrent: 5, queue_size: 5, max_cost_usd_per_day: 1 }),
+			runtimeGuards: guards,
+			onRuntimeGuardHit: (hit) => hits.push(`${hit.guardKind}:${hit.subscriptionName}`),
+			onCueRun: vi.fn(async (req) => {
+				started.push(req.subscriptionName);
+				return makeRunResult({ runId: req.runId, sessionId: req.sessionId });
+			}),
+			onLog: vi.fn(),
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		return { manager, started };
+	}
+
+	it('admits a shell command run past the USD cap but still blocks prompt and cli runs', async () => {
+		const guards = new CueRuntimeGuards();
+		guards.recordUsage({ costUsd: 5, totalTokens: 1000 });
+		const hits: string[] = [];
+		const { manager, started } = makeCappedManager(guards, hits);
+		const ev = () => createCueEvent('time.heartbeat', 'poll', {});
+
+		manager.execute('s1', '', ev(), 'shell-poll', undefined, 0, undefined, 'command', {
+			mode: 'shell',
+			shell: 'echo hi',
+		});
+		manager.execute('s1', 'summarize', ev(), 'agent-prompt');
+		manager.execute('s1', '', ev(), 'cli-send', undefined, 0, undefined, 'command', {
+			mode: 'cli',
+			cli: { command: 'send', target: 'other', message: 'hi' },
+		});
+
+		await manager.whenIdle();
+		expect(started).toEqual(['shell-poll']);
+		expect(hits).toEqual(['cost_cap:agent-prompt', 'cost_cap:cli-send']);
+	});
+
+	it('skips a heartbeat tick the rate limit or the breaker refuses, and still asks for a manual run or another trigger', async () => {
+		const guards = new CueRuntimeGuards();
+		const hits: string[] = [];
+		const holds: string[] = [];
+		const started: string[] = [];
+		const manager = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'Session 1' }],
+			getSessionSettings: () => ({ max_concurrent: 5, queue_size: 5, max_runs_per_hour: 1 }),
+			runtimeGuards: guards,
+			onRuntimeGuardHit: (hit) => hits.push(`${hit.guardKind}:${hit.subscriptionName}`),
+			onQueuedGuardHold: (hit) => holds.push(`${hit.guardKind}:${hit.subscriptionName}`),
+			onCueRun: vi.fn(async (req) => {
+				started.push(req.subscriptionName);
+				return makeRunResult({ runId: req.runId, sessionId: req.sessionId });
+			}),
+			onLog: vi.fn(),
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		const tick = (payload: Record<string, unknown> = {}) =>
+			createCueEvent('time.heartbeat', 'poll', payload);
+
+		// The first tick uses the hour's one run; the second is past the cap.
+		expect(manager.execute('s1', 'p', tick(), 'poll')).toBe(true);
+		await manager.whenIdle();
+		expect(manager.execute('s1', 'p', tick(), 'poll')).toBe(false);
+		expect(hits).toEqual([]);
+		// The engine is still told, so a waiver granted for the cap lifts it.
+		expect(holds).toEqual(['rate_limit:poll']);
+
+		// A person asking for a run gets the approval, not a silent skip.
+		expect(manager.execute('s1', 'p', tick({ manual: true }), 'poll')).toBe(false);
+		expect(hits).toEqual(['rate_limit:poll']);
+
+		// A file change is not replaced by a later tick, so it keeps the approval too.
+		const change = () => createCueEvent('file.changed', 'watch', {});
+		expect(manager.execute('s1', 'p', change(), 'watch')).toBe(true);
+		await manager.whenIdle();
+		expect(manager.execute('s1', 'p', change(), 'watch')).toBe(false);
+		expect(hits).toEqual(['rate_limit:poll', 'rate_limit:watch']);
+
+		// An open breaker skips the tick the same way, with nothing to look up.
+		guards.recordRunOutcome('s1\u0000flaky', 'failed', { failureThreshold: 1 });
+		expect(manager.execute('s1', 'p', createCueEvent('time.heartbeat', 'flaky', {}), 'flaky')).toBe(
+			false
+		);
+		expect(hits).toEqual(['rate_limit:poll', 'rate_limit:watch']);
+		expect(holds).toEqual(['rate_limit:poll']);
+		expect(started).toEqual(['poll', 'watch']);
+	});
+
+	it('a waiver lift admits the lifted subscription only, and revoking the waiver ends it', async () => {
+		let waiverActive = true;
+		const guards = new CueRuntimeGuards({ isWaiverActive: () => waiverActive });
+		guards.recordUsage({ costUsd: 5, totalTokens: 1000 });
+		guards.liftGuard('cost_cap', 's1\u0000lifted', {
+			waiverId: 'w-1',
+			expiresAt: Date.now() + 60_000,
+		});
+		const hits: string[] = [];
+		const { manager, started } = makeCappedManager(guards, hits);
+		const ev = () => createCueEvent('time.heartbeat', 'poll', {});
+
+		manager.execute('s1', 'go', ev(), 'lifted');
+		manager.execute('s1', 'go', ev(), 'other');
+		await manager.whenIdle();
+		expect(started).toEqual(['lifted']);
+		expect(hits).toEqual(['cost_cap:other']);
+
+		waiverActive = false;
+		manager.execute('s1', 'go', ev(), 'lifted');
+		await manager.whenIdle();
+		expect(started).toEqual(['lifted']);
+		expect(hits).toEqual(['cost_cap:other', 'cost_cap:lifted']);
+	});
+
+	it('a queued entry held on the cap reports the hold, and a lift admits it on the next drain', async () => {
+		const guards = new CueRuntimeGuards();
+		const holds: string[] = [];
+		const started: string[] = [];
+		let finishFirst!: () => void;
+		const manager = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'Session 1' }],
+			getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5, max_cost_usd_per_day: 1 }),
+			runtimeGuards: guards,
+			onQueuedGuardHold: (hit) => holds.push(`${hit.guardKind}:${hit.subscriptionName}`),
+			onCueRun: vi.fn(async (req) => {
+				started.push(req.prompt);
+				if (req.prompt === 'first') {
+					await new Promise<void>((resolve) => {
+						finishFirst = resolve;
+					});
+				}
+				return makeRunResult({ runId: req.runId, sessionId: req.sessionId });
+			}),
+			onLog: vi.fn(),
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		const ev = () => createCueEvent('time.heartbeat', 'poll', {});
+		manager.execute('s1', 'first', ev(), 'poll');
+		manager.execute('s1', 'second', ev(), 'poll');
+		expect(started).toEqual(['first']);
+
+		guards.recordUsage({ costUsd: 5, totalTokens: 1000 });
+		finishFirst();
+		await vi.waitFor(() => expect(holds).toEqual(['cost_cap:poll']), { interval: 5 });
+		expect(started).toEqual(['first']);
+
+		guards.liftGuard('cost_cap', 's1\u0000poll', { waiverId: 'w', expiresAt: Date.now() + 60_000 });
+		manager.drainAllQueues();
+		await manager.whenIdle();
+		expect(started).toEqual(['first', 'second']);
+	});
+
+	describe('engine waiver lookups for queued holds', () => {
+		type HoldEngine = {
+			enabled: boolean;
+			runManager: { drainAllQueues: () => void; stopAll: () => void };
+			liftQueuedGuardHold: (hit: unknown) => void;
+			stopAll: () => void;
+		};
+		const hit = {
+			guardKind: 'cost_cap',
+			reason: 'cap',
+			sessionId: 's1',
+			subscriptionName: 'poll',
+			event: createCueEvent('time.heartbeat', 'poll', {}),
+			prompt: 'go',
+		};
+		function makeEngine(findGuardWaiver: () => Promise<unknown>) {
+			const engine = new CueEngine(
+				createMockDeps({
+					getSessions: () => [createMockSession({ id: 's1' })],
+					escalationGate: { findGuardWaiver, isGuardBypassActive: () => true } as never,
+				})
+			) as unknown as HoldEngine;
+			engine.enabled = true;
+			const drains = vi.spyOn(engine.runManager, 'drainAllQueues').mockImplementation(() => {});
+			vi.spyOn(engine.runManager, 'stopAll').mockImplementation(() => {});
+			return { engine, drains };
+		}
+
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it('a config reload ends a lift, so an edited subscription is matched against the waiver again', async () => {
+			const findGuardWaiver = vi.fn(async () => ({
+				waiverId: 'w',
+				expiresAt: Date.now() + 60_000,
+			}));
+			const { engine } = makeEngine(findGuardWaiver);
+			const internals = engine as unknown as {
+				runtimeGuards: CueRuntimeGuards;
+				sessionRuntimeService: { refreshSession: (...args: unknown[]) => Promise<unknown> };
+				refreshSession: (id: string, root: string) => Promise<void>;
+			};
+			engine.liftQueuedGuardHold(hit);
+			await vi.waitFor(() => expect(findGuardWaiver).toHaveBeenCalledTimes(1), { interval: 5 });
+			await vi.waitFor(
+				() =>
+					expect(internals.runtimeGuards.isGuardLifted('cost_cap', 's1\u0000poll', undefined)).toBe(
+						true
+					),
+				{ interval: 5 }
+			);
+
+			vi.spyOn(internals.sessionRuntimeService, 'refreshSession').mockResolvedValue({
+				reloaded: true,
+				configRemoved: false,
+				sessionName: 'Agent',
+				activeCount: 1,
+			});
+			await internals.refreshSession('s1', '/p');
+
+			expect(internals.runtimeGuards.isGuardLifted('cost_cap', 's1\u0000poll', undefined)).toBe(
+				false
+			);
+		});
+
+		it('a waiver lookup that a config reload overtakes installs no lift', async () => {
+			let answer!: (waiver: { waiverId: string; expiresAt: number }) => void;
+			const findGuardWaiver = vi.fn(
+				() =>
+					new Promise<{ waiverId: string; expiresAt: number }>((resolve) => {
+						answer = resolve;
+					})
+			);
+			vi.useFakeTimers();
+			const { engine, drains } = makeEngine(findGuardWaiver);
+			const guards = (engine as unknown as { runtimeGuards: CueRuntimeGuards }).runtimeGuards;
+			engine.liftQueuedGuardHold(hit);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(1);
+
+			// The reload lands while the lookup is still matching the old config.
+			guards.clearGuardLiftsForSession('s1');
+			answer({ waiverId: 'w', expiresAt: Date.now() + 60_000 });
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(guards.isGuardLifted('cost_cap', 's1\u0000poll', undefined)).toBe(false);
+			expect(drains).not.toHaveBeenCalled();
+		});
+
+		it('drains again when a "no waiver" answer expires, so a later grant admits held work', async () => {
+			vi.useFakeTimers();
+			const findGuardWaiver = vi.fn(async () => null);
+			const { engine, drains } = makeEngine(findGuardWaiver);
+			engine.liftQueuedGuardHold(hit);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(1);
+			expect(drains).not.toHaveBeenCalled();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(drains).toHaveBeenCalledTimes(1);
+			// The drain reports the hold again, and the expired answer lets it look again.
+			engine.liftQueuedGuardHold(hit);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(2);
+		});
+
+		it('a later hold keeps its own retry when the earlier hold leaves the queue first', async () => {
+			vi.useFakeTimers();
+			const findGuardWaiver = vi.fn(async () => null);
+			const { engine, drains } = makeEngine(findGuardWaiver);
+			const later = { ...hit, subscriptionName: 'poll-b' };
+			// Only the later subscription is still held when the queues drain.
+			drains.mockImplementation(() => engine.liftQueuedGuardHold(later));
+			engine.liftQueuedGuardHold(hit);
+			await vi.advanceTimersByTimeAsync(10_000);
+			engine.liftQueuedGuardHold(later);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(2);
+
+			// The first answer expires: the drain finds the later hold still cached.
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(drains).toHaveBeenCalledTimes(1);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(2);
+
+			// The later answer expires: a second drain looks for its waiver again.
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(drains).toHaveBeenCalledTimes(2);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(3);
+		});
+
+		it('a waiver replay runs only while its subscription is loaded and enabled', () => {
+			const { engine } = makeEngine(async () => null);
+			const live = engine as unknown as {
+				registry: ReturnType<typeof createCueSessionRegistry>;
+				isGuardHitSubscriptionLive: (hit: unknown) => boolean;
+			};
+			expect(live.isGuardHitSubscriptionLive(hit)).toBe(false);
+			const sub = makeSub({ name: 'poll', event: 'time.heartbeat' });
+			live.registry.register('s1', {
+				config: createMockConfig({ subscriptions: [sub] }),
+				triggerSources: [],
+			});
+			expect(live.isGuardHitSubscriptionLive(hit)).toBe(true);
+			expect(live.isGuardHitSubscriptionLive({ ...hit, subscriptionName: 'poll:output' })).toBe(
+				true
+			);
+			sub.enabled = false;
+			expect(live.isGuardHitSubscriptionLive(hit)).toBe(false);
+			expect(live.isGuardHitSubscriptionLive({ ...hit, subscriptionName: 'poll:output' })).toBe(
+				false
+			);
+		});
+
+		it('Stop All during a lookup does not block later lookups for that subscription', async () => {
+			let answer!: (value: null) => void;
+			const findGuardWaiver = vi
+				.fn<() => Promise<unknown>>()
+				.mockImplementationOnce(
+					() =>
+						new Promise((resolve) => {
+							answer = resolve;
+						})
+				)
+				.mockResolvedValue(null);
+			const { engine } = makeEngine(findGuardWaiver);
+			engine.liftQueuedGuardHold(hit);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(1);
+			engine.stopAll();
+			answer(null);
+			await Promise.resolve();
+			await Promise.resolve();
+
+			engine.liftQueuedGuardHold(hit);
+			expect(findGuardWaiver).toHaveBeenCalledTimes(2);
+		});
+	});
+
+	it('a lift ends at its expiry', () => {
+		const guards = new CueRuntimeGuards();
+		const now = 1_000_000;
+		guards.liftGuard('rate_limit', 'k', { waiverId: 'w', expiresAt: now + 1000 }, now);
+		expect(guards.isGuardLifted('rate_limit', 'k', undefined, now + 999)).toBe(true);
+		expect(guards.isGuardLifted('cost_cap', 'k', undefined, now + 999)).toBe(false);
+		expect(guards.isGuardLifted('rate_limit', 'k', undefined, now + 1000)).toBe(false);
+	});
+
+	it('a lift stays in the pipeline its waiver matched', () => {
+		const guards = new CueRuntimeGuards();
+		const now = 1_000_000;
+		guards.liftGuard(
+			'cost_cap',
+			'k',
+			{ waiverId: 'w', expiresAt: now + 1000, pipelineName: 'p' },
+			now
+		);
+		expect(guards.isGuardLifted('cost_cap', 'k', 'p', now)).toBe(true);
+		expect(guards.isGuardLifted('cost_cap', 'k', 'q', now)).toBe(false);
+		expect(guards.isGuardLifted('cost_cap', 'k', undefined, now)).toBe(false);
+	});
+
+	it('a config reload drops the session lifts so an edited subscription is matched again', () => {
+		const guards = new CueRuntimeGuards();
+		const now = 1_000_000;
+		const lift = { waiverId: 'w', expiresAt: now + 60_000, pipelineName: 'p' };
+		guards.liftGuard('cost_cap', 's1\u0000sub', lift, now);
+		guards.liftGuard('rate_limit', 's1\u0000sub', lift, now);
+		guards.liftGuard('cost_cap', 's2\u0000sub', lift, now);
+
+		guards.clearGuardLiftsForSession('s1');
+
+		expect(guards.isGuardLifted('cost_cap', 's1\u0000sub', 'p', now)).toBe(false);
+		expect(guards.isGuardLifted('rate_limit', 's1\u0000sub', 'p', now)).toBe(false);
+		expect(guards.isGuardLifted('cost_cap', 's2\u0000sub', 'p', now)).toBe(true);
+	});
+
+	it('refuses a lift whose epoch predates a clear or a reset, and takes a current one', () => {
+		const guards = new CueRuntimeGuards();
+		const now = 1_000_000;
+		const lift = { waiverId: 'w', expiresAt: now + 60_000 };
+
+		const beforeClear = guards.guardLiftEpoch('s1');
+		guards.clearGuardLiftsForSession('s1');
+		expect(guards.liftGuard('cost_cap', 's1\u0000sub', { ...lift, epoch: beforeClear }, now)).toBe(
+			false
+		);
+		expect(guards.isGuardLifted('cost_cap', 's1\u0000sub', undefined, now)).toBe(false);
+
+		const beforeReset = guards.guardLiftEpoch('s1');
+		guards.reset();
+		expect(guards.liftGuard('cost_cap', 's1\u0000sub', { ...lift, epoch: beforeReset }, now)).toBe(
+			false
+		);
+
+		const current = guards.guardLiftEpoch('s1');
+		expect(guards.liftGuard('cost_cap', 's1\u0000sub', { ...lift, epoch: current }, now)).toBe(
+			true
+		);
+		expect(guards.isGuardLifted('cost_cap', 's1\u0000sub', undefined, now)).toBe(true);
 	});
 });
 
@@ -1312,7 +1710,7 @@ describe('CueRuntimeGuards: independent per-grant expiry for rate limit & daily 
 describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, and validator cap', () => {
 	it('falls back to host boundary preset for daily USD/token budgets when unset while honoring explicit overrides', async () => {
 		const strictPreset = getCueBoundaryPresetConfig('strict'); // $10/day, 500_000 tokens/day
-		const balancedPreset = getCueBoundaryPresetConfig('balanced'); // $25/day, 2_000_000 tokens/day
+		const balancedPreset = getCueBoundaryPresetConfig('balanced'); // no daily USD or token cap
 
 		// 1. Strict preset fallback on unset settings enforces $10 USD cap
 		const strictUsdGuards = new CueRuntimeGuards();
@@ -1341,7 +1739,7 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 			expect.stringContaining('Daily Cue spend cap reached ($10.50 / $10.00)')
 		);
 
-		// 2. Balanced preset fallback allows $10.50 and blocks at $25
+		// 2. Balanced ships no daily cap: estimated cost past the old $25 default never blocks
 		const balancedUsdGuards = new CueRuntimeGuards();
 		const balancedUsdMgr = createCueRunManager({
 			getSessions: () => [{ id: 's1', name: 'S1' }],
@@ -1360,12 +1758,13 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 		});
 		expect(balancedUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(true);
 		await balancedUsdMgr.whenIdle();
-		// $15 < $25 -> second run allowed; total reaches $30 >= $25 -> third blocked
+		// $30 and then $45 of estimated cost: every run still starts
 		expect(balancedUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(true);
 		await balancedUsdMgr.whenIdle();
-		expect(balancedUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(false);
+		expect(balancedUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(true);
+		await balancedUsdMgr.whenIdle();
 
-		// 3. Explicit max_cost_usd_per_day: 50 is NOT clamped to Balanced ($25) or Strict ($10),
+		// 3. Explicit max_cost_usd_per_day: 50 is NOT clamped to Strict ($10),
 		//    while unset max_tokens_per_day independently falls back to Strict (500,000 tokens).
 		const overrideGuards = new CueRuntimeGuards();
 		const overrideLog = vi.fn();
@@ -1844,10 +2243,10 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 	});
 
 	it('enforces live power-user -> strict preset downgrade and cleared max_runs_per_hour on queued runs at drain time', async () => {
-		const powerUserPreset = getCueBoundaryPresetConfig('power-user'); // 180/hr
+		const powerUserPreset = getCueBoundaryPresetConfig('power-user'); // 300/hr
 		const strictPreset = getCueBoundaryPresetConfig('strict'); // 20/hr
 
-		// Case 1: unset max_runs_per_hour queued under power-user (180/hr), then downgraded to strict (20/hr) before drain
+		// Case 1: unset max_runs_per_hour queued under power-user (300/hr), then downgraded to strict (20/hr) before drain
 		const guards1 = new CueRuntimeGuards();
 		const log1 = vi.fn();
 		let activePreset = powerUserPreset;
@@ -1874,7 +2273,7 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 		});
 
 		const ev1 = createCueEvent('time.heartbeat', 'queued-rate-sub', {});
-		// Pre-record 19 prior starts in the current hour, start #20 (occupies sole slot), queue #21 under power-user (180/hr).
+		// Pre-record 19 prior starts in the current hour, start #20 (occupies sole slot), queue #21 under power-user (300/hr).
 		for (let i = 0; i < 19; i++) {
 			guards1.recordSubscriptionRunStart('s1\u0000queued-rate-sub');
 		}
@@ -1882,7 +2281,7 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 		expect(mgr1.execute('s1', 'run-21', ev1, 'queued-rate-sub')).toBe(true);
 		expect(mgr1.getQueueStatus().get('s1')).toBe(1);
 
-		// Downgrade live host preset from power-user (180/hr) -> strict (20/hr) before run-20 completes.
+		// Downgrade live host preset from power-user (300/hr) -> strict (20/hr) before run-20 completes.
 		activePreset = strictPreset;
 		finishFirstRun();
 		await mgr1.whenIdle();

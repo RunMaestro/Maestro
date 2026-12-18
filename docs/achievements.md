@@ -70,7 +70,10 @@ Generate a shareable image of your achievements to celebrate milestones or compa
 
 1. Open [About Maestro](#about-maestro)
 2. Click the share icon in the top-right corner of the achievement card
-3. Choose **Copy to Clipboard** or **Save as Image**
+3. Pick a background: click the dots under the card, or press the left and right arrow keys. Each background is a theatre painting, and the card is hung in the gilt frame. The preview is the exact image you share, frame included. Maestro remembers your choice for the next share.
+4. Choose **Copy to Clipboard** or **Save as Image**
+
+From a script, `maestro-cli achievement-card --output card.png` saves the same image. Add `--background <number or name>` to pick the painting (`--list-backgrounds` lists them), or `--copy` to put the card on the clipboard.
 
 ### Stats Captured in Share Images
 
