@@ -5,6 +5,7 @@ import { useConversationAttachments } from '../../../../../../renderer/component
 import { useConversationAutoContinue } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useConversationAutoContinue';
 import { useConversationBootstrap } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useConversationBootstrap';
 import { useWizardConversationSend } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useWizardConversationSend';
+import { clearCapabilitiesCache } from '../../../../../../renderer/hooks/agent/useAgentCapabilities';
 import { AUTO_CONTINUE_MESSAGE } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/utils/deferredResponse';
 import type {
 	ConversationRefs,
@@ -195,7 +196,7 @@ describe('ConversationScreen hooks', () => {
 			const setInputValue = vi.fn();
 			const handleSend = vi.fn();
 			const isSendingRef = { current: false };
-			const handleSendMessageRef = { current: handleSend };
+			const sendAutoContinueRef = { current: handleSend };
 
 			const { result, rerender } = renderHook(
 				({ inputValue }) =>
@@ -204,7 +205,7 @@ describe('ConversationScreen hooks', () => {
 						isConversationLoading: false,
 						isSendingRef,
 						setInputValue,
-						handleSendMessageRef,
+						sendAutoContinueRef,
 					}),
 				{ initialProps: { inputValue: '' } }
 			);
@@ -229,7 +230,7 @@ describe('ConversationScreen hooks', () => {
 					isConversationLoading: false,
 					isSendingRef: { current: true },
 					setInputValue: vi.fn(),
-					handleSendMessageRef: { current: handleSend },
+					sendAutoContinueRef: { current: handleSend },
 				})
 			);
 
@@ -245,7 +246,7 @@ describe('ConversationScreen hooks', () => {
 					isConversationLoading: true,
 					isSendingRef: { current: false },
 					setInputValue,
-					handleSendMessageRef: { current: vi.fn() },
+					sendAutoContinueRef: { current: vi.fn() },
 				})
 			);
 
@@ -360,22 +361,48 @@ describe('ConversationScreen hooks', () => {
 			);
 			expect(result.current.isReadingAttachments).toBe(false);
 
-			let pending: Promise<void> = Promise.resolve();
 			act(() => {
-				pending = result.current.addFiles([
-					new File(['# Spec'], 'spec.md', { type: 'text/markdown' }),
-				]);
+				void result.current.addFiles([new File(['# Spec'], 'spec.md', { type: 'text/markdown' })]);
 			});
 			expect(result.current.isReadingAttachments).toBe(true);
 			expect(result.current.attachments).toHaveLength(0);
 
-			await act(async () => {
-				await pending;
-			});
-			expect(result.current.isReadingAttachments).toBe(false);
+			// waitFor, not an awaited act: jsdom's FileReader settles on
+			// setImmediate, which does not run while an async act holds the loop.
+			await waitFor(() => expect(result.current.isReadingAttachments).toBe(false));
 			expect(result.current.attachments).toMatchObject([
 				{ kind: 'text', name: 'spec.md', content: '# Spec' },
 			]);
+		});
+
+		it('classifies an image only once the provider capabilities are in', async () => {
+			clearCapabilitiesCache();
+			let resolveCapabilities: (caps: { supportsImageInput: boolean }) => void = () => {};
+			vi.mocked(window.maestro.agents.getCapabilities).mockReturnValueOnce(
+				new Promise((resolve) => {
+					resolveCapabilities = resolve as typeof resolveCapabilities;
+				}) as never
+			);
+			const { result } = renderHook(() =>
+				useConversationAttachments({
+					selectedAgent: 'claude-code',
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				})
+			);
+			expect(result.current.canAttachImages).toBe(false);
+
+			act(() => {
+				void result.current.addFiles([
+					new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' }),
+				]);
+			});
+			expect(result.current.isReadingAttachments).toBe(true);
+
+			act(() => resolveCapabilities({ supportsImageInput: true }));
+			await waitFor(() => expect(result.current.isReadingAttachments).toBe(false));
+			// Read against the placeholder, an SSH agent would have refused it.
+			expect(result.current.notice).toBeNull();
+			expect(result.current.attachments).toMatchObject([{ kind: 'image', name: 'shot.png' }]);
 		});
 
 		it('clears the reading state when every file is refused', async () => {
@@ -386,12 +413,12 @@ describe('ConversationScreen hooks', () => {
 				})
 			);
 
-			await act(async () => {
-				await result.current.addFiles([
+			act(() => {
+				void result.current.addFiles([
 					new File([new Uint8Array([0, 1, 2])], 'blob.bin', { type: 'application/octet-stream' }),
 				]);
 			});
-			expect(result.current.isReadingAttachments).toBe(false);
+			await waitFor(() => expect(result.current.isReadingAttachments).toBe(false));
 			expect(result.current.attachments).toHaveLength(0);
 			expect(result.current.notice).toContain('blob.bin was not attached');
 		});
@@ -487,6 +514,31 @@ describe('ConversationScreen hooks', () => {
 
 			expect(conversationMocks.sendMessage).not.toHaveBeenCalled();
 			expect(hook.setters.setInputValue).not.toHaveBeenCalled();
+			expect(hook.clearStagedAttachments).not.toHaveBeenCalled();
+		});
+
+		it('leaves staged and still-reading files alone on an automatic continuation', async () => {
+			conversationMocks.isConversationActive.mockReturnValue(true);
+			conversationMocks.sendMessage.mockResolvedValue({ success: true });
+			const hook = renderSendHook({
+				inputValue: AUTO_CONTINUE_MESSAGE,
+				showInitialQuestion: false,
+				isReadingAttachments: true,
+				stagedAttachments: [{ id: '1', kind: 'text', name: 'spec.md', size: 4, content: '# Hi' }],
+			});
+
+			await act(async () => {
+				await hook.result.current.sendAutoContinue();
+			});
+
+			// The continuation goes out on time, without the user's files...
+			expect(conversationMocks.sendMessage).toHaveBeenCalledWith(
+				AUTO_CONTINUE_MESSAGE,
+				[],
+				expect.any(Object),
+				{ attachments: [], images: [] }
+			);
+			// ...which stay staged for the message the user sends next.
 			expect(hook.clearStagedAttachments).not.toHaveBeenCalled();
 		});
 

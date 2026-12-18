@@ -164,6 +164,19 @@ describe('PlannerModelBar', () => {
 			expect(screen.queryByRole('button', { name: 'b' })).not.toBeInTheDocument();
 		});
 
+		it('hands focus back to where it was when the dropdown closes', async () => {
+			renderWithPicker({ models: ['a', 'b'], effectiveModel: 'a', onSelectModel: vi.fn() });
+			const pill = screen.getByRole('button', { name: 'a' });
+			pill.focus();
+
+			fireEvent.click(pill);
+			const current = screen.getAllByRole('button', { name: 'a' })[1];
+			await vi.waitFor(() => expect(current).toHaveFocus());
+			fireEvent.keyDown(window, { key: 'Escape' });
+
+			await vi.waitFor(() => expect(pill).toHaveFocus());
+		});
+
 		it('walks the list with the arrow keys', async () => {
 			renderWithPicker({ models: ['a', 'b', 'c'], effectiveModel: 'b', onSelectModel: vi.fn() });
 

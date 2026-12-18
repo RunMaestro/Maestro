@@ -30,6 +30,18 @@ import { markdownFenceFor } from './quoteSelection';
 /** Largest text file inlined into a prompt. Every later turn replays it. */
 export const MAX_INLINE_ATTACHMENT_BYTES = 100 * 1024;
 
+/**
+ * The image formats a provider takes natively (the Messages API's
+ * `media_type` set). Any other image would fail the whole send with a 400, so
+ * it is handled like any other file instead.
+ */
+const NATIVE_IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set([
+	'image/jpeg',
+	'image/png',
+	'image/gif',
+	'image/webp',
+]);
+
 /** What a sent message remembers about one attachment. */
 export type PromptAttachment =
 	| { kind: 'text'; name: string; content: string }
@@ -102,9 +114,10 @@ export async function readPromptAttachment(
 ): Promise<ReadPromptAttachmentResult> {
 	const name = file.name || 'attachment';
 	const size = file.size;
-	const isImage = file.type.startsWith('image/');
+	// An SVG is XML text: it is inlined like any other text file.
+	const isImage = file.type.startsWith('image/') && file.type !== 'image/svg+xml';
 
-	if (isImage && canAttachImages) {
+	if (isImage && canAttachImages && NATIVE_IMAGE_MEDIA_TYPES.has(file.type)) {
 		const dataUrl = await readWithFileReader<string>(file, 'dataUrl');
 		return { ok: true, attachment: { kind: 'image', name, size, dataUrl } };
 	}
@@ -117,7 +130,9 @@ export async function readPromptAttachment(
 	}
 
 	const why = isImage
-		? 'this provider does not take images'
+		? canAttachImages
+			? 'only PNG, JPEG, GIF and WebP images go to the provider as images'
+			: 'this provider does not take images'
 		: size > MAX_INLINE_ATTACHMENT_BYTES
 			? `it is larger than ${formatSize(MAX_INLINE_ATTACHMENT_BYTES)}`
 			: 'it is not a text file';

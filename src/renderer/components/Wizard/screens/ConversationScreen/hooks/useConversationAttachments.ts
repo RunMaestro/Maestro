@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ToolType } from '../../../../../types';
 import { useAgentCapabilities } from '../../../../../hooks/agent/useAgentCapabilities';
 import { generateId } from '../../../../../utils/ids';
@@ -47,22 +47,49 @@ export function useConversationAttachments({
 	const [attachments, setAttachments] = useState<StagedPromptAttachment[]>([]);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [pendingReads, setPendingReads] = useState(0);
-	const { hasCapability } = useAgentCapabilities(selectedAgent);
+	const { hasCapability, loading: capabilitiesLoading } = useAgentCapabilities(selectedAgent);
 	// The wizard always starts a fresh provider session per message, so the
 	// new-session capability is the one that applies (never the resume one).
 	const canAttachImages = hasCapability('supportsImageInput');
 	const remote = !!sessionSshRemoteConfig?.enabled;
+
+	// A file is classified once, when it is read, so it must not be read
+	// against the "no images" placeholder the capabilities start from: a PNG
+	// would become a path (or, for an SSH agent, a refusal) for a provider that
+	// takes images. Reads wait here until the real capabilities are in.
+	const capabilitiesRef = useRef({ loading: capabilitiesLoading, canAttachImages });
+	const capabilityWaitersRef = useRef<Array<() => void>>([]);
+	useEffect(() => {
+		capabilitiesRef.current = { loading: capabilitiesLoading, canAttachImages };
+		if (capabilitiesLoading) return;
+		const waiters = capabilityWaitersRef.current;
+		capabilityWaitersRef.current = [];
+		for (const resolve of waiters) resolve();
+	}, [capabilitiesLoading, canAttachImages]);
+	const capabilitiesSettled = useCallback(
+		(): Promise<{ canAttachImages: boolean }> =>
+			capabilitiesRef.current.loading
+				? new Promise((resolve) => {
+						capabilityWaitersRef.current.push(() => resolve(capabilitiesRef.current));
+					})
+				: Promise.resolve(capabilitiesRef.current),
+		[]
+	);
 
 	const addFiles = useCallback(
 		async (files: readonly File[]) => {
 			if (files.length === 0) return;
 			setPendingReads((n) => n + 1);
 			try {
+				const capabilities = await capabilitiesSettled();
 				const refusals: string[] = [];
 				const read: StagedPromptAttachment[] = [];
 				for (const file of files) {
 					try {
-						const result = await readPromptAttachment(file, { remote, canAttachImages });
+						const result = await readPromptAttachment(file, {
+							remote,
+							canAttachImages: capabilities.canAttachImages,
+						});
 						if (result.ok) read.push({ ...result.attachment, id: generateId() });
 						else refusals.push(result.reason);
 					} catch (error) {
@@ -85,7 +112,7 @@ export function useConversationAttachments({
 				setPendingReads((n) => n - 1);
 			}
 		},
-		[remote, canAttachImages]
+		[remote, capabilitiesSettled]
 	);
 
 	const removeAttachment = useCallback((id: string) => {

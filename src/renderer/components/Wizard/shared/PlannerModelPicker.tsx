@@ -44,11 +44,14 @@ export function PlannerModelPicker({
 }: PlannerModelPickerProps): JSX.Element {
 	const { modelMenuOpen, setModelMenuOpen, modelMenuRef } = menus;
 
+	// The layer remembers what had focus when the dropdown opened (the pill, or
+	// the composer when the chord opened it) and hands it back on close, since
+	// the option that held focus unmounts with the menu.
 	useModalLayer(
 		MODAL_PRIORITIES.WIZARD_PLANNER_MODEL_MENU,
 		'Planner model',
 		() => setModelMenuOpen(false),
-		{ enabled: modelMenuOpen, focusTrap: 'none', blocksLowerLayers: false, capturesFocus: false }
+		{ enabled: modelMenuOpen, focusTrap: 'none', blocksLowerLayers: false, capturesFocus: true }
 	);
 
 	useEffect(() => {

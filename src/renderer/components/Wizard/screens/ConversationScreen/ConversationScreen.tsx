@@ -77,7 +77,7 @@ export function ConversationScreen({
 	const initialQuestionAddedRef = useRef(false);
 	const autoSentOpeningRef = useRef(false);
 	const showThinkingRef = useRef(showThinking);
-	const handleSendMessageRef = useRef<(() => void) | null>(null);
+	const sendAutoContinueRef = useRef<(() => void) | null>(null);
 
 	useEffect(() => {
 		showThinkingRef.current = showThinking;
@@ -161,10 +161,10 @@ export function ConversationScreen({
 		isConversationLoading: state.isConversationLoading,
 		isSendingRef,
 		setInputValue,
-		handleSendMessageRef,
+		sendAutoContinueRef,
 	});
 
-	const { handleSendMessage, sendOpeningMessage } = useWizardConversationSend({
+	const { handleSendMessage, sendAutoContinue, sendOpeningMessage } = useWizardConversationSend({
 		state,
 		inputValue,
 		stagedAttachments: conversationAttachments.attachments,
@@ -184,8 +184,8 @@ export function ConversationScreen({
 	});
 
 	useEffect(() => {
-		handleSendMessageRef.current = handleSendMessage;
-	}, [handleSendMessage]);
+		sendAutoContinueRef.current = sendAutoContinue;
+	}, [sendAutoContinue]);
 
 	// The agent opens the conversation whenever there is something for it to
 	// read: playbooks the user chose to build on, or an existing project in the

@@ -55,6 +55,29 @@ describe('promptAttachments', () => {
 			expect(result.attachment.dataUrl).toMatch(/^data:image\/png;base64,/);
 		});
 
+		it('inlines an SVG as text rather than sending it as an image the API refuses', async () => {
+			const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>';
+			const result = await readPromptAttachment(
+				fileWithPath([svg], 'logo.svg', 'image/svg+xml'),
+				remote
+			);
+			expect(result).toEqual({
+				ok: true,
+				attachment: { kind: 'text', name: 'logo.svg', size: svg.length, content: svg },
+			});
+		});
+
+		it('never sends an image format the provider cannot take as an image', async () => {
+			const bmp = fileWithPath([new Uint8Array([66, 77, 0, 0])], 'shot.bmp', 'image/bmp', '/s.bmp');
+			const asLocal = await readPromptAttachment(bmp, local);
+			expect(asLocal.ok && asLocal.attachment.kind).toBe('path');
+
+			const asRemote = await readPromptAttachment(bmp, remote);
+			expect(asRemote.ok).toBe(false);
+			if (asRemote.ok) return;
+			expect(asRemote.reason).toContain('only PNG, JPEG, GIF and WebP');
+		});
+
 		it('passes a binary file as a path for a local agent', async () => {
 			const result = await readPromptAttachment(
 				fileWithPath(

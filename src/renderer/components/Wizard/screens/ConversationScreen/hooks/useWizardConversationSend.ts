@@ -252,129 +252,141 @@ export function useWizardConversationSend({
 	announce,
 	scheduleAutoContinue,
 }: WizardConversationSendParams): {
+	/** The user pressed Send: the typed text goes, with every staged file. */
 	handleSendMessage: () => Promise<void>;
+	/**
+	 * The automatic "please proceed" after a deferred reply. It never takes the
+	 * composer's files: those are the user's, staged (or still being read) for
+	 * the message THEY send next, so they stay put and do not hold this up.
+	 */
+	sendAutoContinue: () => Promise<void>;
 	sendOpeningMessage: (kind: WizardOpeningKind) => Promise<void>;
 } {
-	const handleSendMessage = useCallback(async () => {
-		const trimmedInput = inputValue.trim();
-		// Attachments alone are a message too ("here is the spec").
-		if (
-			(!trimmedInput && stagedAttachments.length === 0) ||
-			isReadingAttachments ||
-			state.isConversationLoading ||
-			refs.isSendingRef.current
-		) {
-			return;
-		}
-
-		const attachments = stagedAttachments.map(toPromptAttachment);
-		const images = stagedAttachments.flatMap((a) =>
-			a.kind === 'image' && a.dataUrl ? [a.dataUrl] : []
-		);
-
-		refs.isSendingRef.current = true;
-
-		if (trimmedInput !== AUTO_CONTINUE_MESSAGE) {
-			refs.autoContinueTriggeredRef.current = false;
-		}
-
-		setters.setInputValue('');
-		clearStagedAttachments();
-		if (refs.inputRef.current) {
-			refs.inputRef.current.style.height = 'auto';
-		}
-		setConversationError(null);
-		resetTransientState(setters);
-
-		if (showInitialQuestion && !refs.initialQuestionAddedRef.current) {
-			refs.initialQuestionAddedRef.current = true;
-			addMessage({
-				role: 'assistant',
-				content: initialQuestion,
-			});
-			setters.setShowInitialQuestion(false);
-		}
-
-		addMessage(createUserMessage(trimmedInput, attachments));
-		setConversationLoading(true);
-		announce('Message sent. AI assistant is thinking...');
-
-		try {
-			if (!conversationManager.isConversationActive()) {
-				if (!state.selectedAgent) {
-					setConversationError('No agent selected. Please go back and select an agent.');
-					setConversationLoading(false);
-					return;
-				}
-				await conversationManager.startConversation({
-					agentType: state.selectedAgent,
-					directoryPath: state.directoryPath,
-					projectName: projectNameFromPath(state.directoryPath),
-					model: state.plannerModel,
-					sshRemoteConfig: state.sessionSshRemoteConfig,
-					additionalDirectories: state.additionalDirectories,
-					claudeTokenSource: getClaudeTokenSourceFields(state),
-				});
+	const sendComposerMessage = useCallback(
+		async (automatic: boolean) => {
+			const trimmedInput = inputValue.trim();
+			const staged = automatic ? [] : stagedAttachments;
+			// Attachments alone are a message too ("here is the spec").
+			if (
+				(!trimmedInput && staged.length === 0) ||
+				(!automatic && isReadingAttachments) ||
+				state.isConversationLoading ||
+				refs.isSendingRef.current
+			) {
+				return;
 			}
 
-			// The model picked in the Planner bar applies from the very next
-			// message, including one picked after the conversation started.
-			conversationManager.setModel(state.plannerModel);
+			const attachments = staged.map(toPromptAttachment);
+			const images = staged.flatMap((a) => (a.kind === 'image' && a.dataUrl ? [a.dataUrl] : []));
 
-			let handledByOnError = false;
-			const result = await conversationManager.sendMessage(
-				trimmedInput,
-				state.conversationHistory,
-				createSendCallbacks({
-					mode: 'message',
-					setters,
-					refs,
-					addMessage,
-					setConfidenceLevel,
-					setIsReadyToProceed,
-					setConversationError,
-					announce,
-					scheduleAutoContinue,
-					markErrorHandled: () => {
-						handledByOnError = true;
-					},
-				}),
-				{ attachments, images }
-			);
+			refs.isSendingRef.current = true;
 
-			applySendFailure(result, setConversationError, setters, handledByOnError);
-		} catch (error) {
-			const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-			setConversationError(errorMessage);
-			setters.setErrorRetryCount((prev) => prev + 1);
-		} finally {
-			setConversationLoading(false);
-			refs.isSendingRef.current = false;
-			refs.inputRef.current?.focus();
-		}
-	}, [
-		inputValue,
-		stagedAttachments,
-		clearStagedAttachments,
-		isReadingAttachments,
-		state.plannerModel,
-		showInitialQuestion,
-		state.isConversationLoading,
-		state.conversationHistory,
-		state.selectedAgent,
-		state.directoryPath,
-		state.sessionSshRemoteConfig,
-		refs,
-		setters,
-		addMessage,
-		initialQuestion,
-		setConversationLoading,
-		setConversationError,
-		setConfidenceLevel,
-		setIsReadyToProceed,
-		announce,
-		scheduleAutoContinue,
-	]);
+			if (trimmedInput !== AUTO_CONTINUE_MESSAGE) {
+				refs.autoContinueTriggeredRef.current = false;
+			}
+
+			setters.setInputValue('');
+			if (!automatic) clearStagedAttachments();
+			if (refs.inputRef.current) {
+				refs.inputRef.current.style.height = 'auto';
+			}
+			setConversationError(null);
+			resetTransientState(setters);
+
+			if (showInitialQuestion && !refs.initialQuestionAddedRef.current) {
+				refs.initialQuestionAddedRef.current = true;
+				addMessage({
+					role: 'assistant',
+					content: initialQuestion,
+				});
+				setters.setShowInitialQuestion(false);
+			}
+
+			addMessage(createUserMessage(trimmedInput, attachments));
+			setConversationLoading(true);
+			announce('Message sent. AI assistant is thinking...');
+
+			try {
+				if (!conversationManager.isConversationActive()) {
+					if (!state.selectedAgent) {
+						setConversationError('No agent selected. Please go back and select an agent.');
+						setConversationLoading(false);
+						return;
+					}
+					await conversationManager.startConversation({
+						agentType: state.selectedAgent,
+						directoryPath: state.directoryPath,
+						projectName: projectNameFromPath(state.directoryPath),
+						model: state.plannerModel,
+						sshRemoteConfig: state.sessionSshRemoteConfig,
+						additionalDirectories: state.additionalDirectories,
+						claudeTokenSource: getClaudeTokenSourceFields(state),
+					});
+				}
+
+				// The model picked in the Planner bar applies from the very next
+				// message, including one picked after the conversation started.
+				conversationManager.setModel(state.plannerModel);
+
+				let handledByOnError = false;
+				const result = await conversationManager.sendMessage(
+					trimmedInput,
+					state.conversationHistory,
+					createSendCallbacks({
+						mode: 'message',
+						setters,
+						refs,
+						addMessage,
+						setConfidenceLevel,
+						setIsReadyToProceed,
+						setConversationError,
+						announce,
+						scheduleAutoContinue,
+						markErrorHandled: () => {
+							handledByOnError = true;
+						},
+					}),
+					{ attachments, images }
+				);
+
+				applySendFailure(result, setConversationError, setters, handledByOnError);
+			} catch (error) {
+				const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
+				setConversationError(errorMessage);
+				setters.setErrorRetryCount((prev) => prev + 1);
+			} finally {
+				setConversationLoading(false);
+				refs.isSendingRef.current = false;
+				refs.inputRef.current?.focus();
+			}
+		},
+		[
+			inputValue,
+			stagedAttachments,
+			clearStagedAttachments,
+			isReadingAttachments,
+			state.plannerModel,
+			showInitialQuestion,
+			state.isConversationLoading,
+			state.conversationHistory,
+			state.selectedAgent,
+			state.directoryPath,
+			state.sessionSshRemoteConfig,
+			refs,
+			setters,
+			addMessage,
+			initialQuestion,
+			setConversationLoading,
+			setConversationError,
+			setConfidenceLevel,
+			setIsReadyToProceed,
+			announce,
+			scheduleAutoContinue,
+		]
+	);
+
+	const handleSendMessage = useCallback(() => sendComposerMessage(false), [sendComposerMessage]);
+	const sendAutoContinue = useCallback(() => sendComposerMessage(true), [sendComposerMessage]);
 
 	const sendOpeningMessage = useCallback(
 		async (kind: WizardOpeningKind) => {
@@ -473,5 +485,5 @@ export function useWizardConversationSend({
 		]
 	);
 
-	return { handleSendMessage, sendOpeningMessage };
+	return { handleSendMessage, sendAutoContinue, sendOpeningMessage };
 }
