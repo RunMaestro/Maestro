@@ -1773,7 +1773,7 @@ Open a Maestro modal or dashboard (use --list to see every surface)
 | `-t, --tab <tab>`     | Deep-link to a tab within the surface                                  | -       |
 | `--sub-tab <sub-tab>` | Deep-link to a tab inside that tab (needs --tab)                       | -       |
 | `-g, --group <id>`    | Open the surface on one agent group (Delegation Graph, Group Settings) | -       |
-| `-a, --agent <id>`    | Open one agent's surface for this agent (Edit Agent)                   | -       |
+| `-a, --agent <id>`    | Open one agent's surface for this agent (Edit Agent, Sketch Books)     | -       |
 | `--persona <id>`      | Deep-link to a persona dossier (crew surface only)                     | -       |
 | `--list`              | List every openable surface, its tabs, and its shortcut                | -       |
 | `--json`              | Output as JSON (for scripting)                                         | -       |
@@ -1783,6 +1783,7 @@ maestro-cli open --list
 maestro-cli open settings --tab models --sub-tab library
 maestro-cli open delegation-graph --group <group-id>
 maestro-cli open agent-settings --agent <agent-id> --tab peers
+maestro-cli open sketch-books --agent <agent-id>
 maestro-cli open group-settings --group <group-id> --tab lifecycle
 ```
 
@@ -8354,6 +8355,123 @@ List the vault roots whose DataviewJS blocks run without asking
 
 ```bash
 maestro-cli dataview trusted --json
+```
+
+## `maestro-cli sketch`
+
+Sketch Book: create, list, open, read and export Excalidraw whiteboards owned by an agent, and manage cloud screening consent
+
+## `maestro-cli sketch new`
+
+Create a sketch owned by a local agent and open it in a background tab there
+
+| Option          | Description                                        | Default |
+| --------------- | -------------------------------------------------- | ------- |
+| `--agent <id>`  | Agent that owns the sketch (local agents only)     | -       |
+| `--name <name>` | Sketch name (default: "Untitled Sketch")           | -       |
+| `--background`  | Open the tab without moving the view (the default) | -       |
+| `--focus`       | Show the new sketch: switch to its agent and tab   | -       |
+| `--json`        | Output as JSON (for scripting)                     | -       |
+
+```bash
+maestro-cli sketch new --agent <agent-id> --name "Architecture" --json
+```
+
+## `maestro-cli sketch list`
+
+List every sketch, or the sketches one agent owns
+
+| Option         | Description                       | Default |
+| -------------- | --------------------------------- | ------- |
+| `--agent <id>` | Only the sketches this agent owns | -       |
+| `--json`       | Output as JSON (for scripting)    | -       |
+
+```bash
+maestro-cli sketch list --agent <agent-id> --json
+```
+
+## `maestro-cli sketch open <sketchId>`
+
+Show a sketch in a tab on the agent that owns it
+
+| Option         | Description                               | Default |
+| -------------- | ----------------------------------------- | ------- |
+| `--background` | Add the tab without moving the view       | -       |
+| `--focus`      | Switch to the agent and tab (the default) | -       |
+| `--json`       | Output as JSON (for scripting)            | -       |
+
+```bash
+maestro-cli sketch open <sketch-id> --background
+```
+
+## `maestro-cli sketch rename <sketchId> <name>`
+
+Rename a sketch (its tabs keep their own labels)
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli sketch rename <sketch-id> "Release plan"
+```
+
+## `maestro-cli sketch delete <sketchId>`
+
+Delete a sketch and close its tabs. Refused while it is shared. An agent caller gets a desktop confirmation
+
+| Option   | Description                        | Default |
+| -------- | ---------------------------------- | ------- |
+| `--yes`  | Delete without the terminal prompt | -       |
+| `--json` | Output as JSON (for scripting)     | -       |
+
+```bash
+maestro-cli sketch delete <sketch-id>
+maestro-cli sketch delete <sketch-id> --yes --json
+```
+
+## `maestro-cli sketch read <sketchId>`
+
+Print the saved board: a summary of shapes and connections, or its elements
+
+| Option              | Description                    | Default     |
+| ------------------- | ------------------------------ | ----------- |
+| `--format <format>` | summary or elements            | `"summary"` |
+| `--json`            | Output as JSON (for scripting) | -           |
+
+```bash
+maestro-cli sketch read <sketch-id>
+maestro-cli sketch read <sketch-id> --format elements --json
+```
+
+## `maestro-cli sketch export <sketchId>`
+
+Write the saved board to a file as PNG, SVG or Excalidraw JSON
+
+| Option              | Description                                            | Default |
+| ------------------- | ------------------------------------------------------ | ------- |
+| `--format <format>` | png, svg or json                                       | -       |
+| `--output <path>`   | File to write (relative paths resolve against the cwd) | -       |
+| `--json`            | Output as JSON (for scripting)                         | -       |
+
+```bash
+maestro-cli sketch export <sketch-id> --format png --output board.png
+```
+
+## `maestro-cli sketch screening-consent <op>`
+
+grant, revoke or show your consent to screen guest text on a cloud engine (Jev, OpenJev). An agent caller gets a desktop confirmation
+
+| Option              | Description                                                     | Default |
+| ------------------- | --------------------------------------------------------------- | ------- |
+| `--engine <engine>` | jev or openjev (grant and revoke)                               | -       |
+| `--yes`             | Grant without the terminal prompt (you have read what it sends) | -       |
+| `--json`            | Output as JSON (for scripting)                                  | -       |
+
+```bash
+maestro-cli sketch screening-consent status
+maestro-cli sketch screening-consent grant --engine jev
+maestro-cli sketch screening-consent revoke --engine openjev --json
 ```
 
 ## `maestro-cli crew`

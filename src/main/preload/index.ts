@@ -24,6 +24,7 @@ import { createFederationApi } from './federation';
 import { createMaestroRunApi } from './maestroRun';
 import { createHarnessRulesApi } from './harnessRules';
 import { createDataviewApi } from './dataview';
+import { createSketchApi } from './sketch';
 import { createCrewApi } from './crew';
 import { createPromptLinksApi } from './promptLinks';
 import { createCurtainsApi } from './curtains';
@@ -162,6 +163,9 @@ export function createMaestroApi() {
 
 		// Dataview API (DQL queries, index status and rebuild, change push)
 		dataview: createDataviewApi(),
+
+		// Sketch Book API (sketch store; desktop-only, gated on the sketchBook Encore Feature)
+		sketch: createSketchApi(),
 
 		// Maestro Crew API (first-party Encore plugin: live UML, dossiers, highlights, banter, setup)
 		crew: createCrewApi(),
@@ -390,6 +394,8 @@ export {
 	createHarnessRulesApi,
 	// Dataview
 	createDataviewApi,
+	// Sketch Book
+	createSketchApi,
 	// Maestro Crew
 	createCrewApi,
 	// Prompt Links

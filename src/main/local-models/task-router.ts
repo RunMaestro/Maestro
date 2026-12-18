@@ -65,6 +65,7 @@ import {
 	LOCAL_MODEL_TASKS,
 	resolveLocalModelAssignment,
 	taskAcceptsLocalKind,
+	type LocalModelAssignment,
 	type LocalModelTaskDefinition,
 	type LocalModelTaskId,
 	type SystemOneTaskId,
@@ -89,7 +90,11 @@ import { getEmbeddingRouter, type EmbeddingRouteDecision } from './model-router'
 import { readLocalModelAssignments, sourceForAssignment, type LocalModelSource } from './sources';
 import { transcribeSpeech } from './speech-to-text';
 import { keepSystemOneDecision, type SystemOneDecision } from './system-one/decisions';
-import { askResolvedSystemOne, resolveSystemOneForTask } from './system-one/service';
+import {
+	askResolvedSystemOne,
+	resolveSystemOneForTask,
+	type ResolvedSystemOneEngine,
+} from './system-one/service';
 import { generateText } from './text-gen';
 
 /** Token budget when a caller names none. Housekeeping output is short. */
@@ -194,6 +199,12 @@ export interface ClassifierTaskInput extends LocalTaskAttribution {
 	/** The untrusted text to score. Read in full, however long (see `classifyText`). */
 	text: string;
 	signal?: AbortSignal;
+	/**
+	 * In-process callers only: run on this installed catalog classifier instead
+	 * of the task's assignment. Sketch Book screens text written before a switch
+	 * to a cloud engine this way, so it never reaches that engine (spec H1).
+	 */
+	localModelId?: string;
 }
 
 /**
@@ -334,7 +345,12 @@ export async function runClassifierTask(
 	const verdict = await runThroughAssignment(
 		taskId,
 		(source) => classifyText(source, input.text, input.signal ? { signal: input.signal } : {}),
-		{ agentId: input.agentId }
+		{
+			agentId: input.agentId,
+			...(input.localModelId
+				? { assignment: { type: 'local' as const, modelId: input.localModelId } }
+				: {}),
+		}
 	);
 	if (verdict.status === 'use-provider') {
 		// The registry refuses this assignment for every classifier task.
@@ -467,6 +483,25 @@ export interface SystemOneTaskOptions {
 	agentId?: string;
 	/** The AI tab of that agent whose turn this run is for, when there is one. */
 	tabId?: string;
+	/**
+	 * Called with the engine in force once it is resolved and BEFORE anything is
+	 * sent, so the check and the send see the same engine. A reason refuses the
+	 * run: nothing is asked, and the task's no-answer path applies with code
+	 * `unavailable` and that reason. Sketch Book uses it to keep guest text off a
+	 * cloud engine the conductor has not consented to.
+	 */
+	allowEngine?: (
+		engine: Exclude<ResolvedSystemOneEngine, { id: 'off' }>,
+		engineLabel: string
+	) => string | null;
+}
+
+/**
+ * Why a task assigned to System One gets no answer while no engine is chosen.
+ * One sentence for the run and for a caller that resolves the engine ahead of it.
+ */
+export function systemOneOffReason(taskId: LocalModelTaskId): string {
+	return `${LOCAL_MODEL_TASKS[taskId].label} is assigned to System One, and System One is off. Choose an engine in ${modelsSettingsLocation('system-one')}.`;
 }
 
 /** A run the engine did not answer. It names the engine that was asked, never another. */
@@ -588,12 +623,9 @@ async function askSystemOneForTask(
 		return { status, engine: resolved.id, engineLabel, code, reason };
 	};
 
-	if (resolved.id === 'off') {
-		return noAnswer(
-			'off',
-			`${LOCAL_MODEL_TASKS[taskId].label} is assigned to System One, and System One is off. Choose an engine in ${modelsSettingsLocation('system-one')}.`
-		);
-	}
+	if (resolved.id === 'off') return noAnswer('off', systemOneOffReason(taskId));
+	const refused = options.allowEngine?.(resolved, engineLabel) ?? null;
+	if (refused !== null) return noAnswer('unavailable', refused);
 	try {
 		const result = await askResolvedSystemOne(resolved, request.state, request.questions, {
 			...(options.signal ? { signal: options.signal } : {}),
@@ -650,6 +682,8 @@ interface AssignedRunOptions<T> extends LocalTaskAttribution {
 	metrics?: (value: T) => RunMetrics;
 	/** Keeps the call out of the interactive count. */
 	background?: boolean;
+	/** Run on this source instead of the task's assignment (a pinned local model). */
+	assignment?: LocalModelAssignment;
 }
 
 type AssignedVerdict<T> =
@@ -699,7 +733,8 @@ async function runThroughAssignment<T>(
 	options: AssignedRunOptions<T> = {}
 ): Promise<AssignedVerdict<T>> {
 	const { metrics, background = false, agentId } = options;
-	const assignment = resolveLocalModelAssignment(readLocalModelAssignments(), taskId);
+	const assignment =
+		options.assignment ?? resolveLocalModelAssignment(readLocalModelAssignments(), taskId);
 	if (assignment.type === 'system-one') {
 		// A caller bug, or a prompt sent by hand (`maestro-cli models run`): an
 		// engine answers the task's typed questions, and no model stands in for it.

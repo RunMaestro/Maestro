@@ -138,6 +138,7 @@ import {
 	noteSentryAgentInventory,
 	noteSentryWorkReasons,
 } from './utils/sentry';
+import { createSketchPresence } from './sketch/sketch-presence';
 import {
 	resolveToFilePath,
 	configureImageStore,
@@ -693,6 +694,13 @@ let floatingWidgetRelay: FloatingWidgetRelay | null = null;
 // MULTI-WINDOW INVARIANT in safe-send.ts. Renderers filter agent-scoped
 // process:* events to the agents they own.
 const safeSend = createSafeSend(() => BrowserWindow.getAllWindows());
+
+// Sketch Book bot presence: sleep and quit take every shared sketch's bot
+// offline before its room socket closes, wake reconnects (spec section 5).
+const sketchPresence = createSketchPresence({
+	publish: safeSend,
+	isEnabled: () => isEncoreFeatureEnabled(store, 'sketchBook'),
+});
 
 /**
  * Whether an agent on this machine runs on the Maestro host behind `peerId` (a hosted agent, with
@@ -1274,6 +1282,7 @@ app
 				// Only tear down plugin authority if the plugin subsystem was actually initialized.
 				pluginRuntime?.stopToolAuthority();
 			},
+			notifySketchRoomsQuitting: () => sketchPresence.quit(),
 			getMainWindow: () => mainWindow,
 			getProcessManager: () => processManager,
 			getWebServer: () => webServer,
@@ -1363,6 +1372,10 @@ app
 						logger.warn(`Failed to stop coworking bridge: ${String(error)}`, 'Shutdown');
 					});
 				}
+				// Stop the Sketch Book bridge socket too (stopSketchMcpBridge never throws).
+				void getLoadedMainModule<typeof import('./sketch/sketch-mcp-bridge')>(
+					'./sketch/sketch-mcp-bridge'
+				)?.stopSketchMcpBridge();
 				// Tear down the background quota refresh timers.
 				usageRefreshScheduler?.stop();
 				claudeTuiCanary?.stop();
@@ -1547,12 +1560,14 @@ app
 			require('./process-manager') as typeof import('./process-manager');
 		const { AgentDetector: AgentDetectorCtor } = require('./agents') as typeof import('./agents');
 		// Gate the OpenCode SDK-serve path behind the default-off
-		// `encoreFeatures.opencodeServer` plugin, and the coworking env vars behind
-		// `encoreFeatures.coworking`. Read live on every spawn so a toggle (UI or
+		// `encoreFeatures.opencodeServer` plugin, the coworking env vars behind
+		// `encoreFeatures.coworking`, and the sketch env vars behind
+		// `encoreFeatures.sketchBook`. Read live on every spawn so a toggle (UI or
 		// `maestro-cli encore`) takes effect without an app restart.
 		processManager = new ProcessManagerCtor(() => isEncoreFeatureEnabled(store, 'opencodeServer'), {
 			appVersion: app.getVersion(),
 			isCoworkingEnabled: () => isEncoreFeatureEnabled(store, 'coworking'),
+			isSketchBookEnabled: () => isEncoreFeatureEnabled(store, 'sketchBook'),
 		});
 		// Durable SSH turns the last run left running at quit: their tabs are busy
 		// from the first look, and they reattach only when a renderer asks for
@@ -2847,6 +2862,35 @@ app
 					void stopCoworkingService();
 				},
 			},
+			// Sketch Book: the `maestro-sketch` bridge socket the agents' MCP
+			// subprocesses dial for the sketch tools, and the server's entry in each
+			// provider's MCP config. Off drops live connections and removes the entry.
+			// Lazy-loaded so no sketch module loads at startup while disabled.
+			sketchBook: {
+				reconcile: () => {
+					const bridge =
+						require('./sketch/sketch-mcp-bridge') as typeof import('./sketch/sketch-mcp-bridge');
+					const { getSketchToolService } =
+						require('./sketch/sketch-tools') as typeof import('./sketch/sketch-tools');
+					const { syncSketchMcpServerOn } =
+						require('./sketch/sketch-mcp-install') as typeof import('./sketch/sketch-mcp-install');
+					void bridge.startSketchMcpBridge({
+						getProcessManager: () => processManager,
+						tools: getSketchToolService(),
+						// Every window shows the agent working on the sketch it calls on.
+						onToolCall: (activity) => safeSend(bridge.SKETCH_AGENT_ACTIVITY_CHANNEL, activity),
+					});
+					void syncSketchMcpServerOn();
+				},
+				stopAll: () => {
+					void getLoadedMainModule<typeof import('./sketch/sketch-mcp-bridge')>(
+						'./sketch/sketch-mcp-bridge'
+					)?.stopSketchMcpBridge();
+					const { syncSketchMcpServerOff } =
+						require('./sketch/sketch-mcp-install') as typeof import('./sketch/sketch-mcp-install');
+					void syncSketchMcpServerOff();
+				},
+			},
 			// OpenCode serve: shared server spawns lazily on first OpenCode turn.
 			opencodeServer: {
 				reconcile: () => {},
@@ -3500,6 +3544,8 @@ app
 			encoreLifecycle.startIfEnabled('pianola', currentEncoreFeatures);
 			encoreLifecycle.startIfEnabled('plugins', currentEncoreFeatures);
 			encoreLifecycle.startIfEnabled('crew', currentEncoreFeatures);
+			// The Sketch Book MCP bridge socket, only while its flag is on.
+			encoreLifecycle.startIfEnabled('sketchBook', currentEncoreFeatures);
 
 			// Start CLI web server + discovery watchdog in the background after the
 			// window has loaded so Fastify/WebServer init is off the critical path.
@@ -3805,6 +3851,17 @@ app
 				getLoadedMainModule<typeof import('./ipc/handlers/acappella')>(
 					'./ipc/handlers/acappella'
 				)?.syncACappellaAfterExternalSettingsChange();
+				// `maestro-cli models assign injection-screen ...` moves the Sketch Book
+				// screen's source (a switch to a cloud engine re-asks the conductor while
+				// a room is live), and a hand edit can change the stored consent. Only
+				// if Sketch Book loaded them this run.
+				getLoadedMainModule<typeof import('./sketch/sketch-cloud-consent')>(
+					'./sketch/sketch-cloud-consent'
+				)?.refreshSketchCloudScreening();
+				// The same writes can take B2 away from a room on `writers`.
+				getLoadedMainModule<typeof import('./sketch/sketch-bot-policy')>(
+					'./sketch/sketch-bot-policy'
+				)?.refreshSketchBotPolicies();
 				settleHostingAfterExternalChange();
 			},
 			onAgentConfigsChangedExternally: () => {
@@ -3995,6 +4052,7 @@ app
 		powerMonitor.on('suspend', () => {
 			logger.info('System suspending', 'PowerMonitor');
 			noteSystemSuspend();
+			sketchPresence.suspend();
 			gpuWakeRecovery.onSuspend();
 			wakeStallGuard?.noteSuspend();
 			webServer?.onSystemSuspend();
@@ -4031,6 +4089,8 @@ app
 			// transports immediately on wake so paired Lite clients do not get
 			// evicted by a stale snapshot before the 15s poll fires.
 			void webServer?.onSystemResume();
+			// Shared sketches reconnect; each room's welcome announces the bot again.
+			sketchPresence.resume();
 
 			// Apply any timezone change BEFORE reconciling: a laptop that flew
 			// across zones while asleep must measure the sleep gap and its missed

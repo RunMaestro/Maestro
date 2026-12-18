@@ -19,7 +19,7 @@ export interface CommentJsonMcpInstallerConfig {
 	configPath: () => string;
 	/** Top-level property holding the map of MCP servers (e.g. 'mcpServers' or 'mcp'). */
 	serversKey: string;
-	/** Build the server entry stored under `[serversKey][COWORKING_MCP_SERVER_NAME]`. */
+	/** Build the server entry stored under `[serversKey][serverName]`. */
 	buildEntry: (spec: CoworkingMcpServerSpec) => Record<string, unknown>;
 }
 
@@ -51,28 +51,28 @@ export function createCommentJsonMcpInstaller(
 		agentId,
 		configPath,
 
-		async isInstalled() {
+		async isInstalled(serverName = COWORKING_MCP_SERVER_NAME) {
 			const cfg = await readConfig();
 			const servers = cfg?.[serversKey] as Record<string, unknown> | undefined;
-			return !!servers && Object.prototype.hasOwnProperty.call(servers, COWORKING_MCP_SERVER_NAME);
+			return !!servers && Object.prototype.hasOwnProperty.call(servers, serverName);
 		},
 
-		async install(spec: CoworkingMcpServerSpec) {
+		async install(spec: CoworkingMcpServerSpec, serverName = COWORKING_MCP_SERVER_NAME) {
 			const cfg = await readConfig();
 			if (!cfg[serversKey] || typeof cfg[serversKey] !== 'object') {
 				cfg[serversKey] = commentJson.parse('{}');
 			}
 			const servers = cfg[serversKey] as Record<string, unknown>;
-			servers[COWORKING_MCP_SERVER_NAME] = buildEntry(spec);
+			servers[serverName] = buildEntry(spec);
 			await writeConfig(cfg);
 		},
 
-		async uninstall() {
+		async uninstall(serverName = COWORKING_MCP_SERVER_NAME) {
 			const cfg = await readConfig();
 			const servers = cfg?.[serversKey] as Record<string, unknown> | undefined;
 			if (!servers) return;
-			if (!Object.prototype.hasOwnProperty.call(servers, COWORKING_MCP_SERVER_NAME)) return;
-			delete servers[COWORKING_MCP_SERVER_NAME];
+			if (!Object.prototype.hasOwnProperty.call(servers, serverName)) return;
+			delete servers[serverName];
 			if (Object.keys(servers).length === 0) {
 				delete cfg[serversKey];
 			}

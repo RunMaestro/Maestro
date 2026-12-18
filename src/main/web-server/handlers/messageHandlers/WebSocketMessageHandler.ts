@@ -109,6 +109,7 @@ import { QUEUE_HANDLERS } from './queue';
 import { handleQuickChat } from './quickChat';
 import { SESSIONS_HANDLERS } from './sessions';
 import { SETTINGS_HANDLERS } from './settings';
+import { handleSketchCommand } from './sketch';
 import { SQLITE_HANDLERS } from './sqlite';
 import { SSH_REACHABILITY_HANDLERS } from './sshReachability';
 import { STATS_HANDLERS } from './stats';
@@ -233,6 +234,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	crew_command: handleCrewCommand,
 	[CREW_MIRROR_REQUEST_TYPE]: handleCrewMirrorRequest,
 	prompt_link_command: handlePromptLinkCommand,
+	sketch_command: handleSketchCommand,
 
 	// A Cappella voice, Local Models, System One and the model router.
 	app_stats: handleAppStats,

@@ -1,6 +1,9 @@
 /**
  * Codex installer: splice only Maestro's sentinel-delimited TOML block, preserving
  * user comments and formatting. Parse for validation, never rewrite the whole file.
+ *
+ * Each server (default `maestro-coworking`; Sketch Book passes `maestro-sketch`)
+ * owns its own block with markers named after it, so two blocks coexist.
  */
 
 import * as fs from 'fs';
@@ -13,10 +16,19 @@ import { COWORKING_MCP_SERVER_NAME } from '../coworking-types';
 import type { CoworkingMcpServerSpec } from '../coworking-types';
 import type { AgentMcpInstaller } from './types';
 
-const SENTINEL_BEGIN = '# >>> maestro-coworking BEGIN - managed by Maestro, do not edit';
-const LEGACY_SENTINEL_BEGIN =
-	'# >>> maestro-coworking BEGIN \u2014 managed by Maestro, do not edit';
-const SENTINEL_END = '# <<< maestro-coworking END';
+/** The markers around one server's block. Named per server so two blocks coexist. */
+function sentinels(serverName: string): { begin: string; legacyBegin: string; end: string } {
+	return {
+		begin: `# >>> ${serverName} BEGIN - managed by Maestro, do not edit`,
+		// Blocks written before the dash cleanup used U+2014 here.
+		legacyBegin: `# >>> ${serverName} BEGIN \u2014 managed by Maestro, do not edit`,
+		end: `# <<< ${serverName} END`,
+	};
+}
+
+function escapeRegExp(value: string): string {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 function configPath(): string {
 	return path.join(os.homedir(), '.codex', 'config.toml');
@@ -44,25 +56,36 @@ async function writeConfig(content: string): Promise<void> {
 	await atomicWriteFile(configPath(), content);
 }
 
-function buildBlock(spec: CoworkingMcpServerSpec): string {
-	const body = stringifyToml({ mcp_servers: { [COWORKING_MCP_SERVER_NAME]: spec } }).trimEnd();
-	return `${SENTINEL_BEGIN}\n${body}\n${SENTINEL_END}`;
+function buildBlock(spec: CoworkingMcpServerSpec, serverName: string): string {
+	const { begin, end } = sentinels(serverName);
+	const { autoApproveTools, ...server } = spec;
+	const entry: Record<string, unknown> = { ...server };
+	// Codex's read-only sandbox fails every MCP call that needs approval
+	// (Sketch Book risk K1), so a server that asks for it runs its tools unasked.
+	if (autoApproveTools) entry.default_tools_approval_mode = 'approve';
+	const body = stringifyToml({ mcp_servers: { [serverName]: entry } }).trimEnd();
+	return `${begin}\n${body}\n${end}`;
 }
 
-function findBlock(content: string): { start: number; end: number } | null {
+function findBlock(content: string, serverName: string): { start: number; end: number } | null {
+	const { begin, legacyBegin, end } = sentinels(serverName);
 	// Match reserved marker lines, including malformed ones. Never guess which of
 	// multiple/partial blocks to replace, or use a marker embedded in a value.
-	const markers = [...content.matchAll(/^.*# (?:>>>|<<<) maestro-coworking[^\r\n]*/gm)];
+	const markers = [
+		...content.matchAll(
+			new RegExp(`^.*# (?:>>>|<<<) ${escapeRegExp(serverName)}(?![\\w-])[^\\r\\n]*`, 'gm')
+		),
+	];
 	let found: { start: number; end: number } | null = null;
 	if (markers.length > 0) {
 		if (
 			markers.length !== 2 ||
-			![SENTINEL_BEGIN, LEGACY_SENTINEL_BEGIN].includes(markers[0][0]) ||
-			markers[1][0] !== SENTINEL_END
+			![begin, legacyBegin].includes(markers[0][0]) ||
+			markers[1][0] !== end
 		) {
 			throw new Error('Codex coworking: ambiguous or damaged managed markers; no changes written.');
 		}
-		found = { start: markers[0].index!, end: markers[1].index! + SENTINEL_END.length };
+		found = { start: markers[0].index!, end: markers[1].index! + end.length };
 	}
 
 	try {
@@ -76,7 +99,7 @@ function findBlock(content: string): { start: number; end: number } | null {
 				servers === null ||
 				Array.isArray(servers) ||
 				servers instanceof Date ||
-				Object.hasOwn(servers, COWORKING_MCP_SERVER_NAME))
+				Object.hasOwn(servers, serverName))
 		) {
 			throw new Error('unmanaged server or invalid mcp_servers');
 		}
@@ -89,7 +112,7 @@ function findBlock(content: string): { start: number; end: number } | null {
 				ownedServers === null ||
 				Array.isArray(ownedServers) ||
 				Object.keys(ownedServers).length !== 1 ||
-				!Object.hasOwn(ownedServers, COWORKING_MCP_SERVER_NAME) ||
+				!Object.hasOwn(ownedServers, serverName) ||
 				!isDeepStrictEqual(
 					config,
 					Object.assign(userConfig, {
@@ -102,7 +125,7 @@ function findBlock(content: string): { start: number; end: number } | null {
 		}
 	} catch {
 		throw new Error(
-			'Codex coworking: invalid TOML, unmanaged maestro-coworking entry, or unsafe managed block; no changes written.'
+			`Codex coworking: invalid TOML, unmanaged ${serverName} entry, or unsafe managed block; no changes written.`
 		);
 	}
 	return found;
@@ -112,20 +135,20 @@ export const codexInstaller: AgentMcpInstaller = {
 	agentId: 'codex',
 	configPath,
 
-	async isInstalled() {
+	async isInstalled(serverName = COWORKING_MCP_SERVER_NAME) {
 		const content = await readConfig();
 		if (!content) return false;
 		try {
-			return findBlock(content) !== null;
+			return findBlock(content, serverName) !== null;
 		} catch {
 			return false;
 		}
 	},
 
-	async install(spec: CoworkingMcpServerSpec) {
-		const block = buildBlock(spec);
+	async install(spec: CoworkingMcpServerSpec, serverName = COWORKING_MCP_SERVER_NAME) {
+		const block = buildBlock(spec, serverName);
 		const existing = (await readConfig()) ?? '';
-		const found = findBlock(existing);
+		const found = findBlock(existing, serverName);
 		if (found) {
 			const newline = existing.includes('\r\n') ? '\r\n' : '\n';
 			await writeConfig(
@@ -138,10 +161,10 @@ export const codexInstaller: AgentMcpInstaller = {
 		await writeConfig(existing + sep + block + '\n');
 	},
 
-	async uninstall() {
+	async uninstall(serverName = COWORKING_MCP_SERVER_NAME) {
 		const existing = await readConfig();
 		if (!existing) return;
-		const found = findBlock(existing);
+		const found = findBlock(existing, serverName);
 		if (!found) return;
 		let endTrim = found.end;
 		if (existing.slice(endTrim, endTrim + 2) === '\r\n') endTrim += 2;

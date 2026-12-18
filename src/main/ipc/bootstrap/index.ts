@@ -191,6 +191,21 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/dataview') as typeof import('../handlers/dataview');
 	registerDataviewHandlers({ safeSend: deps.safeSend });
 
+	// Sketch Book - the sketch store behind the Sketch tab and `maestro-cli sketch`,
+	// gated on the `sketchBook` Encore Feature. Desktop-only: no `sketch:*`
+	// channel is on the web bridge allowlist. See src/main/ipc/handlers/sketch.ts.
+	const { registerSketchHandlers } =
+		require('../handlers/sketch') as typeof import('../handlers/sketch');
+	registerSketchHandlers({
+		safeSend: deps.safeSend,
+		// The CLI opens a sketch tab where its agent lives, like a voice dispatch.
+		resolveWindow: (agentId) => {
+			const windowId = agentId ? deps.windowRegistry.getWindowForSession(agentId) : null;
+			const owner = windowId ? deps.windowRegistry.get(windowId) : deps.windowRegistry.getPrimary();
+			return owner?.browserWindow ?? deps.getMainWindow();
+		},
+	});
+
 	// Maestro Crew - Encore-gated first-party plugin IPC (`crew:*`) and throttled
 	// state/setup progress pushes. See src/main/ipc/handlers/crew.ts.
 	const { registerCrewHandlers } = require('../handlers/crew') as typeof import('../handlers/crew');

@@ -523,6 +523,8 @@
 		"@emoji-mart/data": "^1.2.1",
 		"@emoji-mart/react": "^1.1.1",
 		"@eslint/js": "^9.39.2",
+		"@excalidraw/excalidraw": "0.18.1",
+		"@excalidraw/mermaid-to-excalidraw": "2.2.2",
 		"@gitgraph/core": "^1.5.0",
 		"@gitgraph/react": "^1.6.0",
 		"@lezer/highlight": "^1.2.3",

@@ -57,7 +57,9 @@ export function PanelResizeHandle({
 			title={onReset ? 'Drag to resize. Double-click to reset.' : 'Drag to resize.'}
 			data-testid={testId}
 			// touch-none: without it a touch drag is taken by the browser as a pan.
-			className={`absolute top-0 h-full w-3 cursor-col-resize touch-none z-20 ${
+			// `.resize-handle` (index.css) widens the hit area under a coarse pointer
+			// and hides a side panel's handle where that panel is a drawer.
+			className={`resize-handle absolute top-0 h-full w-3 cursor-col-resize touch-none z-20 ${
 				edge === 'left' ? 'left-0 border-l-4' : 'right-0 border-r-4'
 			} ${isResizing ? '' : 'transition-colors'}`}
 			style={{ borderColor: lineColor }}

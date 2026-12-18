@@ -5,6 +5,7 @@ import type {
 	ContextTranslationRecord,
 } from '../../shared/maestro-lib/translation/types';
 import type { BrowserTab } from '../../shared/browserPage';
+import type { SketchTab } from '../../shared/sketch/types';
 import type { SymphonySessionMetadata } from '../../shared/symphony-types';
 import type { LogEntrySource } from '../../shared/maestro-lib/store/transcript';
 import type {
@@ -694,6 +695,8 @@ export interface QueuedItem {
 	tabName?: string;
 	// Read-only mode tracking (for parallel execution bypass)
 	readOnlyMode?: boolean; // True if queued from a read-only tab
+	/** A Sketch Book restricted turn: runs read-only with the provider's sketch recipe (restricted-posture.ts). */
+	sketchRestricted?: boolean;
 	// A sender's own chips for this one message (Federation `TurnOverrides`): when set, they
 	// replace the tab's read-only and save to History settings. See `withQueuedTurnOverrides`.
 	turnReadOnly?: boolean;
@@ -1130,6 +1133,15 @@ export interface AITab {
 		archived?: boolean;
 	};
 	/**
+	 * When set, this tab is the "Sketch: <name>" tab a Sketch Book's `@bot`
+	 * turns run in (spec section 5). It is the continuity key, like
+	 * `documentOrigin`: one tab per sketch, found again after a restart, on the
+	 * sketch's own provider session (Q3), never the tab that created the sketch.
+	 */
+	sketchOrigin?: {
+		sketchId: string;
+	};
+	/**
 	 * When true, the tab exists as a data container but is NOT surfaced in the tab
 	 * strip or reachable by tab-cycling shortcuts. Set on consult tabs created by an
 	 * inbound `@mention`: the consulted agent's workspace belongs to the user, and a
@@ -1405,7 +1417,10 @@ export interface TerminalTab {
  * `Session.tabGroups`; the group's own layout still references the underlying
  * tabs by leaf. See PanelLayoutNode below.
  */
-export type UnifiedTabRef = { type: 'ai' | 'file' | 'terminal' | 'browser' | 'group'; id: string };
+export type UnifiedTabRef = {
+	type: 'ai' | 'file' | 'terminal' | 'browser' | 'sketch' | 'group';
+	id: string;
+};
 
 /**
  * Unified tab entry for rendering in TabBar.
@@ -1417,6 +1432,7 @@ export type UnifiedTab =
 	| { type: 'file'; id: string; data: FilePreviewTab }
 	| { type: 'terminal'; id: string; data: TerminalTab }
 	| { type: 'browser'; id: string; data: BrowserTab }
+	| { type: 'sketch'; id: string; data: SketchTab }
 	| { type: 'group'; id: string; data: TabGroup };
 
 /**
@@ -1522,7 +1538,8 @@ export type ClosedTabEntry =
 	| ({ type: 'ai'; tab: AITab } & ClosedTabEntryBase)
 	| ({ type: 'file'; tab: FilePreviewTab } & ClosedTabEntryBase)
 	| ({ type: 'terminal'; tab: TerminalTab } & ClosedTabEntryBase)
-	| ({ type: 'browser'; tab: BrowserTab } & ClosedTabEntryBase);
+	| ({ type: 'browser'; tab: BrowserTab } & ClosedTabEntryBase)
+	| ({ type: 'sketch'; tab: SketchTab } & ClosedTabEntryBase);
 
 /**
  * A snoozed AI tab, held out of the tab bar until `wakeAt`.
@@ -1621,6 +1638,7 @@ export type SnoozedTabEntry =
 	| ({ type: 'file'; tab: FilePreviewTab } & SnoozedTabEntryBase)
 	| ({ type: 'terminal'; tab: TerminalTab } & SnoozedTabEntryBase)
 	| ({ type: 'browser'; tab: BrowserTab } & SnoozedTabEntryBase)
+	| ({ type: 'sketch'; tab: SketchTab } & SnoozedTabEntryBase)
 	| (SnoozedGroupPayload & SnoozedTabEntryBase);
 
 /**
@@ -1632,7 +1650,8 @@ export type SnoozedGroupMember =
 	| { type: 'ai'; tab: AITab }
 	| { type: 'file'; tab: FilePreviewTab }
 	| { type: 'terminal'; tab: TerminalTab }
-	| { type: 'browser'; tab: BrowserTab };
+	| { type: 'browser'; tab: BrowserTab }
+	| { type: 'sketch'; tab: SketchTab };
 
 /**
  * A parked tiled group.
@@ -1900,6 +1919,13 @@ export interface Session {
 	browserTabs: BrowserTab[];
 	// Currently active browser tab ID (null if an AI, file, or terminal tab is active)
 	activeBrowserTabId: string | null;
+
+	// Sketch Book tabs (Encore `sketchBook`). Each points at a sketch in the main
+	// store; the drawing itself is never held here. Absent on agents that never
+	// opened one, so a switched-off feature leaves no trace on the record.
+	sketchTabs?: SketchTab[];
+	// Currently active sketch tab ID (null or absent when another tab type is active)
+	activeSketchTabId?: string | null;
 
 	// Terminal tab management - each tab has its own PTY session with xterm.js rendering
 	terminalTabs: TerminalTab[];

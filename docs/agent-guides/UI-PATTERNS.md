@@ -2774,7 +2774,7 @@ Column widths are explicit state seeded from each column's type, not measured. M
 | Record view       | `src/renderer/components/ui/RecordDetailModal.tsx`                                                          |
 | Parquet viewer    | `src/renderer/components/ParquetViewer/`                                                                    |
 
-## Commonly-reimplemented functions: UI components, theatre surfaces and settings forms
+## Commonly-reimplemented functions: UI components, theatre surfaces, settings forms and Sketch Book
 
 These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
 
@@ -2825,3 +2825,25 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Markdown, text, and fonts
 
 - **A unified diff of two texts already in memory:** `<TextDiff theme before after>` in `src/renderer/components/ui/TextDiff.tsx`, over `buildSyntheticGitDiff()` / `parseGitDiff()` in `src/renderer/utils/gitDiffParser.ts`
+
+#### Keyboard and shortcuts
+
+- **Handing a swallowed keystroke to the main keyboard handler:** `forwardKeyToMainHandler()` in `src/renderer/utils/keyForwarding.ts`
+
+#### Sketch Book
+
+- **Which keys the Sketch Book canvas gives to Maestro:** `isMaestroSketchKey()`, `sketchKeyRemaps()`, `relabelExcalidrawShortcuts()` in `src/renderer/components/SketchBook/sketchKeyboard.ts`, wired by `useSketchKeyboard()`
+- **Loading Excalidraw (Sketch Book):** `loadExcalidraw()`, `loadMermaidToExcalidraw()`, `installExcalidrawAssetPath()` in `src/renderer/components/SketchBook/excalidrawAssets.ts`; fonts copied by `excalidrawAssetsPlugin()` in `scripts/vite-excalidraw-assets.ts`
+- **Sketch Book wire frames and payloads:** `parseServerFrame()`, `buildGuardrailRejected()`, `roomPath()`, `isSketchRoomId()` in `src/shared/sketch/protocol.ts`; `encodePayload()`, `decodePayload()` in `src/shared/sketch/payloads.ts`
+- **Sketch Book end-to-end crypto (room key, AAD, frames, blobs):** `generateRoomKey()`, `importRoomKey()`, `encryptPayload()`, `decryptPayload()`, `encryptPayloadBlob()`, `decryptPayloadBlob()`, `toBase64url()` in `src/shared/sketch/crypto.ts`
+- **Screening what an agent writes to a shared surface (secrets out):** `screenOutbound()`, `OutboundPurpose` in `src/main/sketch/sketch-outbound.ts`, over `redactSecrets()` and `screenForSecrets()`
+- **Sketch Book attribution and the author map:** `stampLocalEdits()`, `nextElementAuthorship()`, `sketchTextHash()`, `describeSketchActor()` in `src/shared/sketch/attribution.ts`; live sessions in `useSketchSessionStore` (`src/renderer/stores/sketchSessionStore.ts`)
+- **Sketch Book from the CLI and the window hop:** `newSketch()`, `openSketch()`, `readSketch()`, `exportSketch()` in `src/main/sketch/sketch-service.ts`; `requestSketchRenderer()` in `src/main/sketch/sketch-renderer-bridge.ts`; `summarizeSketchScene()` in `src/shared/sketch/commands.ts`
+- **Sketch Book bot turns (the Sketch tab, prompt, reply cap):** `createSketchBotTurns()`, `runSketchBotTurn` in `src/renderer/services/sketchBotTurns.ts`; `buildSketchBotPrompt()`, `capSketchBotReply()` in `src/shared/sketch/bot-turn.ts`; `createSketchBotTurnService()` in `src/main/sketch/sketch-bot-turns.ts`
+- **Sketch Book `@bot` decisions (approval chip, escalation, CLI):** `visibleSketchApprovals()` in `src/shared/sketch/bot-requests.ts`; `approveSketchBotRequest()`, `sendSketchConductorChat()` in `src/renderer/services/sketchBotRelay.ts`; `canEscalateSketchMessage()` in `src/renderer/stores/sketchSessionStore.ts`
+- **Sketch Book B2 policy (who may ask the bot):** `reduceSketchBotPolicyToggle()`, `sketchB2TrustWarning()`, `sketchBotPolicyDemotion()` in `src/shared/sketch/bot-policy.ts`; `getSketchBotPolicy()` in `src/main/sketch/sketch-bot-policy.ts`; `applySketchBotPolicy()` in `src/renderer/services/sketchBotPolicy.ts`
+- **Sketch Book restricted turn posture:** `sketchRestrictedPostureBlocker()`, `sketchRestrictedReadOnlyArgs()`, `SKETCH_RESTRICTED_RECIPES` in `src/shared/sketch/restricted-posture.ts`; `resolveSketchRestrictedLaunch()` in `src/main/sketch/sketch-restricted-launch.ts`
+- **Sketch Book cloud screening consent (G2, G3):** `sketchCloudScreeningDisclosure()`, `sketchCloudEngineWhere()` in `src/shared/sketch/cloud-consent.ts`; `getSketchCloudConsent()` in `src/main/sketch/sketch-cloud-consent.ts`; `<CloudScreeningConsentHost>` in `src/renderer/components/SketchBook/`
+- **Sketch Book room screening badge and Y4 banner:** `sketchScreeningBadgeLabel()`, `sketchScreenOutageBanner()` in `src/shared/sketch/room-stats.ts`; `<SketchScreeningBadge>`, `<SketchScreenOutageBanner>` in `src/renderer/components/SketchBook/SketchRoomScreening.tsx`
+- **Sketch Book Collaborate panel (stats, kick, unlock, unsuspend, audit):** `sketchRoomAdminFrame()`, `flaggedSketchElements()` in `src/shared/sketch/room-admin.ts`; `getSketchRoomAdmin()` in `src/main/sketch/sketch-room-admin.ts`; `runSketchRoomAction()` in `src/renderer/services/sketchRoomAdmin.ts`
+- **Sketch Book sharing and the A1 desktop confirmation:** `shareSketch()` in `src/main/sketch/sketch-service.ts`; `createSketchRoomApi()` in `src/main/sketch/sketch-room-api.ts`; `confirmSketchActionOnDesktop()` in `src/main/sketch/sketch-desktop-confirm.ts`

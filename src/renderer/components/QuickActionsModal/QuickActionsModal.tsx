@@ -129,6 +129,9 @@ import { buildSupportCommands } from './commands/supportCommands';
 import { publishPaletteCommands } from '../../services/paletteCommandRegistry';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { buildNewTabCommands, buildTabCommands } from './commands/tabCommands';
+import { buildSketchBookCommands } from './commands/sketchBookCommands';
+import { createSketchInSession } from '../../services/sketchTabs';
+import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { buildTabGroupCommands } from './commands/tabGroupCommands';
 import { buildTileCommands } from './commands/tileCommands';
 import { buildWindowCommands } from './commands/windowCommands';
@@ -391,6 +394,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		canOpenComputerHistory(s.encoreFeatures)
 	);
 	const openComputerHistory = modalOpener('computerHistory');
+	const sketchBookAvailable = useSettingsStore((s) => canUseSketchBook(s.encoreFeatures));
 	const toggleConcertoStageFloating = useCallback(
 		() => setConcertoStageFloating(!concertoStageFloating),
 		[concertoStageFloating, setConcertoStageFloating]
@@ -1087,6 +1091,15 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				newBrowserTabShortcut: tabShortcuts?.newBrowserTab,
 				newTerminalTabShortcut: shortcuts.toggleMode,
 			}),
+			...buildSketchBookCommands({
+				sketchBookAvailable,
+				activeSession,
+				newSketchBook: (sessionId) => void createSketchInSession(sessionId),
+				showSketchBooks: () => useModalStore.getState().openModal('sketchBooks'),
+				setQuickActionOpen,
+				newSketchBookShortcut: shortcuts.newSketchBook,
+				showSketchBooksShortcut: shortcuts.showSketchBooks,
+			}),
 			...buildSessionManagementCommands({
 				activeSession,
 				activeSessionId,
@@ -1454,6 +1467,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		onNewFileTab,
 		onNewBrowserTab,
 		onNewTerminalTab,
+		sketchBookAvailable,
 		setRenameInstanceModalOpen,
 		setRenameInstanceValue,
 		onEditAgent,

@@ -22,6 +22,7 @@ import { findLogicalLineMatches, readLogicalLine } from '../utils/terminalBuffer
 import { parseOsc52 } from '../utils/terminalClipboard';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { logger } from '../utils/logger';
+import { forwardKeyToMainHandler } from '../utils/keyForwarding';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import {
 	TERMINAL_SCROLLBACK_MAX_SAVE_WAIT_MS,
@@ -978,18 +979,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			}
 			if (action === 'passthrough' && e.type === 'keydown') {
 				e.stopPropagation();
-				window.dispatchEvent(
-					new KeyboardEvent('keydown', {
-						key: e.key,
-						code: e.code,
-						metaKey: e.metaKey,
-						ctrlKey: e.ctrlKey,
-						altKey: e.altKey,
-						shiftKey: e.shiftKey,
-						bubbles: true,
-						cancelable: true,
-					})
-				);
+				forwardKeyToMainHandler(e);
 			}
 			if (
 				action === 'handle' &&

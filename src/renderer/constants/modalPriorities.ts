@@ -66,6 +66,13 @@ export const MODAL_PRIORITIES = {
 	/** Claude Code standard-mode permission prompt - blocks until the user decides */
 	PERMISSION_PROMPT: 1008,
 
+	/**
+	 * Sketch Book cloud screening confirmation (spec section 8.10): raised
+	 * unasked when a live room's screen would run on a cloud engine, so it sits
+	 * above every ordinary confirmation.
+	 */
+	SKETCH_CLOUD_SCREENING_CONSENT: 1003,
+
 	/** Maestro Cue Tier 3 critical typed-confirmation modal (above Tier 2 review, below PERMISSION_PROMPT) */
 	CUE_POLICY_CRITICAL_CONFIRM: 1007,
 
@@ -267,6 +274,9 @@ export const MODAL_PRIORITIES = {
 
 	/** Tab Cleanup Suggestions (suggested closes, snoozes, and wakes across every agent) */
 	TAB_CLEANUP: 701,
+
+	/** Sketch Books list (every sketch across every agent: open, rename, delete) */
+	SKETCH_BOOKS: 699,
 
 	/**
 	 * Snooze history log. Must rank ABOVE SNOOZED_TABS: it opens on top of that

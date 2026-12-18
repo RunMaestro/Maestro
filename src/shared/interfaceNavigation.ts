@@ -138,7 +138,7 @@ export type NavigateRequest =
 export type TypedInto = 'field' | 'composer';
 
 /** What kind of tab is in front. */
-export type NavigateTabKind = 'ai' | 'terminal' | 'browser' | 'file';
+export type NavigateTabKind = 'ai' | 'terminal' | 'browser' | 'file' | 'sketch';
 
 /** Where the window is: the agent in front and the tab in front of it. */
 export interface NavigateLocation {
@@ -457,7 +457,13 @@ function normalizeLocation(raw: unknown): NavigateLocation | undefined {
 		tabId: stringOrNull(r.tabId),
 		tabName: stringOrNull(r.tabName),
 		tabKind:
-			kind === 'ai' || kind === 'terminal' || kind === 'browser' || kind === 'file' ? kind : null,
+			kind === 'ai' ||
+			kind === 'terminal' ||
+			kind === 'browser' ||
+			kind === 'file' ||
+			kind === 'sketch'
+				? kind
+				: null,
 	};
 }
 

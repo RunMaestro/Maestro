@@ -67,6 +67,7 @@ import type {
 	UnifiedTabRef,
 } from '../../types';
 import { ContextMenu, ContextMenuDivider, ContextMenuItem } from '../ui/ContextMenu';
+import { SketchTabView } from '../SketchBook/SketchTab';
 
 /**
  * Action handlers a tiled pane's dropdown can invoke, bundled into one prop so a
@@ -599,6 +600,14 @@ function PaneContent({
 				actions={file}
 			/>
 		);
+	}
+
+	if (tab.type === 'sketch') {
+		// The live drawing sits in sketchSessionStore, not in the view, so a
+		// tiled sketch renders inline like a file pane: remounting loses nothing.
+		const sketchTab = session.sketchTabs?.find((t) => t.id === tab.id);
+		if (!sketchTab) return <PaneMissingTab theme={theme} />;
+		return <SketchTabView key={sketchTab.sketchId} sketchId={sketchTab.sketchId} theme={theme} />;
 	}
 
 	// Terminal and browser tabs are kept-alive overlays mounted at the panel level

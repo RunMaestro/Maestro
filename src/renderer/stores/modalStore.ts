@@ -206,6 +206,14 @@ export interface ModelEffortModalData {
 }
 
 /**
+ * Sketch Books list scope. `agentId` lists only that agent's sketches (the
+ * tab bar search menu); absent lists every agent's (palette, menus, hotkey).
+ */
+export interface SketchBooksModalData {
+	agentId?: string;
+}
+
+/**
  * Continuity preview modal data: which tab to preview, and nothing else. The
  * preview itself is never stored here. The modal reads it when it opens and
  * keeps it in its own state, so closing the modal leaves nothing behind.
@@ -523,6 +531,7 @@ export type ModalId =
 	| 'continuityPreview'
 	| 'snoozedTabs'
 	| 'tabCleanup'
+	| 'sketchBooks'
 	| 'promptLinks'
 	// Group Management
 	| 'renameGroup'
@@ -725,6 +734,7 @@ export interface ModalDataMap {
 	snoozeTab: SnoozeTabModalData;
 	promptLinks: PromptLinksModalData;
 	modelEffort: ModelEffortModalData;
+	sketchBooks: SketchBooksModalData;
 	continuityPreview: ContinuityPreviewModalData;
 	terminalStartupCommand: TerminalStartupCommandModalData;
 	renameGroup: RenameGroupModalData;

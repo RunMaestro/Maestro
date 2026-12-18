@@ -1020,6 +1020,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					activeFileTabId: null,
 					browserTabs: [],
 					activeBrowserTabId: null,
+					activeSketchTabId: null,
 					unifiedTabOrder: [{ type: 'ai' as const, id: defaultTabId }],
 					// Keep the stored closed tabs so Cmd+Shift+T can bring back what the
 					// corrupted record lost.

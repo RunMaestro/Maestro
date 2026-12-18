@@ -64,6 +64,10 @@ const OmpImportSessionsModal = createRetryableLazy(async () => ({
 }));
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { promptLinksAvailable } from '../../services/promptLinks';
+const SketchBooksModal = createRetryableLazy(async () => ({
+	default: (await import('../SketchBook/SketchBooksModal')).SketchBooksModal,
+}));
+import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { snoozeTabWithMirror } from '../../services/snoozeActions';
 import { canReceiveReview } from '../../services/reviewDelivery';
 import { pathPickerRemoteId } from '../../services/pathPicker';
@@ -702,6 +706,15 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	// Tab Cleanup Suggestions asks main for its list itself; it needs the theme.
 	const tabCleanupOpen = useModalStore(selectModalOpen('tabCleanup'));
 	const closeTabCleanup = useCallback(() => useModalStore.getState().closeModal('tabCleanup'), []);
+	// Sketch Books reads the sketch store itself; switching the Encore Feature
+	// off unmounts it, since every `sketch:*` call would be refused.
+	const sketchBooksOpen = useModalStore(selectModalOpen('sketchBooks'));
+	const sketchBooksData = useModalStore(selectModalData('sketchBooks'));
+	const sketchBookAvailable = useSettingsStore((state) => canUseSketchBook(state.encoreFeatures));
+	const closeSketchBooks = useCallback(
+		() => useModalStore.getState().closeModal('sketchBooks'),
+		[]
+	);
 	const accountSwitcherOpen = useModalStore(selectModalOpen('accountSwitcher'));
 	const accountSwitcherData = useModalStore(selectModalData('accountSwitcher'));
 	// Named agent when the opener passed one (a quota outage card names the agent
@@ -1441,6 +1454,16 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 			{tabCleanupOpen && (
 				<LazyBoundary>
 					<TabCleanupModal theme={theme} onClose={closeTabCleanup} />
+				</LazyBoundary>
+			)}
+			{/* --- SKETCH BOOKS (every sketch across all agents) --- */}
+			{sketchBooksOpen && sketchBookAvailable && (
+				<LazyBoundary>
+					<SketchBooksModal
+						theme={theme}
+						agentId={sketchBooksData?.agentId}
+						onClose={closeSketchBooks}
+					/>
 				</LazyBoundary>
 			)}
 			{voiceSetupOpen && (

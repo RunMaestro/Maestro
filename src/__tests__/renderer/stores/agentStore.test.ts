@@ -1889,6 +1889,23 @@ describe('agentStore', () => {
 			expect(spawnCall.permissionMode).toBe(expectedPermission);
 		});
 
+		it('passes the Sketch Book restricted mark only on a read-only spawn', async () => {
+			seedTabSession({ agentSessionId: 'conv-1', permissionMode: 'full' });
+
+			await processItem({
+				tabId: 'tab-1',
+				text: 'Guest asks',
+				readOnlyMode: true,
+				sketchRestricted: true,
+			});
+			expect(mockSpawn.mock.calls[0][0].sketchRestricted).toBe(true);
+			expect(mockSpawn.mock.calls[0][0].permissionMode).toBe('readonly');
+
+			// A stray mark on a full-access turn never reaches main.
+			await processItem({ tabId: 'tab-1', text: 'Conductor', sketchRestricted: true });
+			expect(mockSpawn.mock.calls[1][0].sketchRestricted).toBeUndefined();
+		});
+
 		it('preserves Standard for queued Codex app-server image turns', async () => {
 			seedTabSession(
 				{ agentSessionId: 'conv-1', permissionMode: 'standard' },

@@ -370,6 +370,7 @@ export function selectTerminalTab(session: Session, tabId: string): Session {
 		activeTerminalTabId: tabId,
 		activeFileTabId: null,
 		activeBrowserTabId: null,
+		activeSketchTabId: null,
 		// Selecting a standalone terminal tab leaves any active tiled group.
 		activeGroupId: null,
 	};
@@ -480,7 +481,12 @@ export function restartTerminalTab(session: Session, tabId: string): Session {
 		},
 		{
 			requireMatch: true,
-			sessionPatch: { activeTerminalTabId: tabId, activeFileTabId: null, activeBrowserTabId: null },
+			sessionPatch: {
+				activeTerminalTabId: tabId,
+				activeFileTabId: null,
+				activeBrowserTabId: null,
+				activeSketchTabId: null,
+			},
 		}
 	);
 }

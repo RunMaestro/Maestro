@@ -21,6 +21,7 @@ import {
 	OmpWorkbenchSection,
 	PianolaSection,
 	QuickChatSection,
+	SketchBookSection,
 	SymphonyRegistrySection,
 	ThroughputGaugeSection,
 	UsageStatsSection,
@@ -113,6 +114,7 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 		Coworking
 	),
 	encoreSection('computerHistory', ['encore-computer-history'], ComputerHistorySection),
+	encoreSection('sketchBook', ['encore-sketch-book'], SketchBookSection),
 	encoreSection('maestroRun', ['encore-maestro-run'], MaestroRunSection),
 	encoreSection(
 		'quickChat',
