@@ -68,7 +68,6 @@
 .dyk-overlay[data-reading='false'] .dyk-dismiss {
 	order: -1;
 	margin-right: auto;
-	color: var(--dyk-ink-dim);
 }
 
 .dyk-overlay[data-reading='false'] .dyk-action {
@@ -130,6 +129,12 @@
 
 .dyk-overlay[data-reading='true'] .dyk-next {
 	grid-column: 3;
+}
+
+.dyk-overlay[data-reading='true'] .dyk-dismiss {
+	grid-column: 1 / -1;
+	grid-row: 2;
+	justify-self: start;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -233,6 +238,9 @@
 /* The counter and the controls can land on the bright side of a painting, so each
    sits on its own frosted chip of the veil. */
 .dyk-pane .dyk-count,
+.dyk-pane .dyk-esc-hint,
+.dyk-pane .dyk-close,
+.dyk-pane .dyk-dismiss,
 .dyk-pane .dyk-show-me,
 .dyk-pane .dyk-docs,
 .dyk-pane .dyk-back,
@@ -241,11 +249,27 @@
 	backdrop-filter: blur(6px);
 }
 
+.dyk-pane .dyk-close:hover,
+.dyk-pane .dyk-dismiss:hover,
 .dyk-pane .dyk-show-me:hover,
 .dyk-pane .dyk-docs:hover,
 .dyk-pane .dyk-back:hover:not(:disabled),
 .dyk-pane .dyk-next:hover {
 	background-color: rgb(var(--dyk-veil) / 90%);
+}
+
+/* The way out and the way to stop are outlined in the ink, so they read as
+   buttons on any painting and in either tone. */
+.dyk-pane .dyk-close,
+.dyk-pane .dyk-dismiss {
+	border: 1px solid color-mix(in srgb, var(--dyk-ink) 55%, transparent);
+	color: var(--dyk-ink);
+}
+
+.dyk-pane .dyk-esc-hint {
+	border-radius: 0.25rem;
+	padding: 0.125rem 0.5rem;
+	color: var(--dyk-ink);
 }
 
 .dyk-pane {
@@ -358,5 +382,12 @@
 @container dyk-pane (max-width: 34rem) {
 	.dyk-pane .dyk-copy-stack {
 		max-width: 100%;
+	}
+}
+
+/* A very narrow frame keeps the X and drops its "esc to close" hint. */
+@container dyk-pane (max-width: 24rem) {
+	.dyk-pane .dyk-esc-hint {
+		display: none;
 	}
 }
