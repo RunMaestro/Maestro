@@ -47,6 +47,16 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Cutting a microphone stream into bursts of speech:** `SpeechBurstSegmenter` in `src/main/acappella/audio/speech-burst.ts` (lead-in, cap, one hand-over per burst; do not hand-roll another burst buffer beside a `VoiceActivityDetector`)
 - **Tap-vs-hold on a microphone button:** `usePressAndHold()` in `src/renderer/hooks/utils/usePressAndHold.ts`
 - **Moving around the interface from outside the renderer:** `runNavigateCommand()`, `registerCycleAgent()`, `registerDismissTopLayer()` in `src/renderer/services/interfaceNavigation.ts`; `parseNavigateRequest()` in `src/shared/interfaceNavigation.ts`
+- **Naming a voice Operator plan in a log line or CLI output:** `describeOperatorPlan()`, `operatorPlanKey()` in `src/shared/acappella/operator-intent.ts`
+- **Whether a voice command may run at a pause (the early look):** `isInstantPlan()`, `commandCouldGrow()`, `instantCommandPlan()` in `src/shared/acappella/operator-intent.ts`; `instantOperatorLine()` in `src/main/acappella/operator-line.ts`
+- **Whether a sentence is a command in this voice scope:** `operatorReach()`, `operatorPlanActs()`, `stripVerbatimEscape()` in `src/shared/acappella/voice-mode.ts`
+- **Whether a spoken thought is finished (the adaptive send wait):** `thoughtEnd()`, `settleMsForThought()`, `wantsThoughtJudge()`, `thoughtEndFromProbability()` in `src/shared/acappella/thought-end.ts`
+- **Reading a spoken number, count, or repeat:** `spokenNumber()` in `src/shared/acappella/speech-text.ts`; `spokenCount()`, `planCountTopUp()`, `isRepeatSafeAction()` in `src/shared/acappella/operator-intent.ts`
+- **An agent or tab by its place (`nav agent 3`, "tab two"):** `resolveNavigateIndex()`, `navigateIndexOutOfRange()`, `navigateTargetFields()` in `src/shared/interfaceNavigation.ts`
+- **Typing into the box that has focus (`nav type`, voice dictation):** `type` / `erase` on `NavigateRequest`, `describeTyped()` in `src/shared/interfaceNavigation.ts`; `dictationTargetForElement()` in `src/renderer/utils/dictationTargets.ts`; `eraseFromAgentComposer()` in `src/renderer/services/quoteIntoComposer.ts`
+- **Running one Operator line from voice and from `voice say`:** `planOperatorLine()`, `carryOutOperatorPlan()`, `OperatorPaletteCache` in `src/main/acappella/operator-line.ts`; `sayOperatorLine()` in `src/main/acappella/voice-say.ts`
+- **Spoken controls on a pending thought and in dictation:** `matchPendingControl()`, `matchDictationStart()`, `matchDictationCommand()` in `src/main/acappella/speech/send-phrase.ts`
+- **The tick a quiet voice command plays:** `commandSoundPcm()` in `src/main/acappella/audio/command-sound.ts`
 - **Running a command palette row from outside the palette:** `requestPaletteCommands()`, `publishPaletteCommands()`, `usePaletteCommandsWanted()` in `src/renderer/services/paletteCommandRegistry.ts`
 - **Ranking files against a typed or spoken query:** `rankFilesByQuery()`, `flattenPreviewableFiles()` in `src/renderer/utils/fileSearch.ts`
 - **Opening a terminal or browser tab, writing to a terminal, or closing a tab from main:** `createTabSurfaceRequests()`, `requestCloseAiTab()` in `src/main/web-server/callbacks/tabSurfaceRequests.ts`
