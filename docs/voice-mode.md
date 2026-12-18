@@ -471,10 +471,11 @@ Every command in the table is a `maestro-cli` verb. `maestro-cli voice volume <0
 
 **Open mic** keeps the microphone open. A request is sent when you end it with a send phrase ("go maestro" by default) or when you pause for the **send wait**. The wait's default comes from **Voice Controls** (the settle window, or the long backstop when requests are held for a send phrase). The timer chip opens a slider that changes it for the conversation you are in without touching that default: drag from 1s to 2m, and drag back onto the default stop, or click **Default**, to return to it. The wait you picked is dropped when you close the HUD. While a request is held you see _Say "go maestro" to send, or it sends in_ a countdown, and a **Send now** button (`maestro-cli voice send`). A sentence that is a whole command by itself skips the wait and runs as soon as it is heard: an Operator command ("next unread", "open settings", "collapse the left panel", "go to backend") in Conductor mode, or in Tab and Agent mode while [commands run in every mode](#commands-in-every-mode), and a spoken listen-mode switch ("wake word mode"). A sentence that opens with the escape word ("literally") always waits.
 
-Three settings under **Timing** in **Voice Controls** shape when a request is sent:
+The settings under **Timing** in **Voice Controls** shape when a request is sent:
 
 - **Wait for me to say send** (off by default) holds every request until you say a send phrase. **Send after** (30 seconds, 5 to 120) is the backstop that sends it anyway.
 - **Finish my thought** (900 ms, 0 to 3000, 0 is off) waits that much longer after you stop talking, so a short pause mid-thought does not send half a sentence. By default a request goes about 1.6 seconds after you stop.
+- **Wait longer when a sentence is unfinished** (on by default) moves that wait with your words. A sentence that ends on a word like "and", "to", "the" or "um", or that the recogniser ends with a comma, waits 2.5 times as long (at least 600 ms more, at most 4 seconds). One you close with "that's it", "thanks" or "please" waits 0.4 times as long (at least 250 ms). It never sends by itself, and it leaves **Wait for me to say send** alone.
 - **Talk it through first** (off by default) makes the Conductor answer you instead of sending every sentence to an agent, and hand work over only once you have described something doable. Off, each sentence is a command.
 - **Run commands the moment they end** (on by default) lets a short command run at a brief pause. See [How fast a command runs](#how-fast-a-command-runs).
 - **Interface commands work in every voice mode** (on by default) runs a whole interface command in Tab and Agent mode too. See [Commands in every mode](#commands-in-every-mode).
@@ -660,6 +661,7 @@ All of these are in **Settings -> Plugins -> A Cappella -> Settings**. Any of th
 | **Voice Controls**  | **Wait for me to say send** / **Send after**                           | Off / 30 s                       |
 | **Voice Controls**  | **Send phrases**                                                       | go maestro                       |
 | **Voice Controls**  | **Finish my thought**                                                  | 900 ms                           |
+| **Voice Controls**  | **Wait longer when a sentence is unfinished**                          | On                               |
 | **Voice and Speed** | **Voice**                                                              | The engine's default voice       |
 | **Voice and Speed** | **Speed** / **Volume**                                                 | 1.00x / 100%                     |
 | **Voice and Speed** | **Background completions**                                             | Auto                             |

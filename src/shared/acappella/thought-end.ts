@@ -1,0 +1,147 @@
+/**
+ * Thought end - whether the words so far finish a sentence.
+ *
+ * The composer (`main/acappella/speech/utterance-composer.ts`) waits a fixed
+ * silence after each fragment before it sends the thought. A fixed wait is wrong
+ * at both ends: "look at the auth module and" plainly is not finished, and
+ * "that's it" plainly is. This reader looks at the words alone and says which.
+ *
+ * It only moves the wait. It never sends anything by itself and never holds a
+ * thought forever: the composer's cap still ends every thought, and a verdict
+ * of `unsure` keeps the wait the user chose.
+ *
+ * Pure and shared, so the reader, its word lists and the wait it produces are
+ * the same on every surface that shows or tests them.
+ */
+
+import {
+	CLOSED_THOUGHT_MIN_WAIT_MS,
+	CLOSED_THOUGHT_WAIT_FACTOR,
+	OPEN_THOUGHT_MAX_WAIT_MS,
+	OPEN_THOUGHT_MIN_EXTRA_MS,
+	OPEN_THOUGHT_WAIT_FACTOR,
+} from './voice-controls';
+import { normalizeSpokenPhrase } from './speech-text';
+
+/**
+ * How the words so far end.
+ *
+ * - `open`: the last word leaves the sentence hanging, so wait longer.
+ * - `closed`: an explicit closing phrase ends it, so wait less.
+ * - `unsure`: nothing in the words says either way; keep the wait.
+ */
+export type ThoughtEnd = 'open' | 'unsure' | 'closed';
+
+/**
+ * Words that cannot end a sentence, as {@link normalizeSpokenPhrase} spells them.
+ *
+ * Grouped by why. A wrong `open` costs only a longer pause before a send that
+ * would have happened anyway, so the list leans inclusive. The filler spellings
+ * beyond "um" and "uh" are what recognisers actually write for the same sound.
+ */
+const OPEN_ENDING_WORDS: ReadonlySet<string> = new Set([
+	// Conjunctions
+	'and',
+	'but',
+	'or',
+	'so',
+	'because',
+	'then',
+	// Prepositions
+	'to',
+	'with',
+	'for',
+	'in',
+	'on',
+	'of',
+	'from',
+	'about',
+	// Articles and determiners
+	'the',
+	'a',
+	'an',
+	'this',
+	'that',
+	'my',
+	// Relative and conditional words
+	'which',
+	'who',
+	'if',
+	'when',
+	'while',
+	// Auxiliaries
+	'is',
+	'are',
+	'was',
+	'will',
+	'can',
+	'should',
+	// Fillers
+	'um',
+	'umm',
+	'uh',
+	'uhh',
+	'uhm',
+	'er',
+	'erm',
+	'like',
+]);
+
+/**
+ * Phrases that close a thought when they END it, normalized.
+ *
+ * A full stop is deliberately not one of these: recognisers put one on every
+ * chunk, so it says nothing about whether the speaker is done.
+ */
+const CLOSING_PHRASES: readonly string[] = [
+	'thats it',
+	'thats all',
+	'thanks',
+	'thank you',
+	'please',
+];
+
+/** A comma or an ellipsis at the end of the raw text: the recogniser heard the voice carry on. */
+const TRAILING_CONTINUATION = /(?:,|\.{2,}|\u2026)["'\u201d\u2019)]*\s*$/;
+
+/** Read how the words so far end. See {@link ThoughtEnd}. */
+export function thoughtEnd(text: string): ThoughtEnd {
+	const normalized = normalizeSpokenPhrase(text);
+	if (!normalized) return 'unsure';
+	// Punctuation is read from the RAW text: normalizing removes it.
+	if (TRAILING_CONTINUATION.test(text)) return 'open';
+
+	const words = normalized.split(' ');
+	if (OPEN_ENDING_WORDS.has(words[words.length - 1])) return 'open';
+
+	for (const phrase of CLOSING_PHRASES) {
+		if (normalized === phrase || normalized.endsWith(` ${phrase}`)) return 'closed';
+	}
+	return 'unsure';
+}
+
+/**
+ * The settle wait for a verdict, from the wait in force.
+ *
+ * `unsure` keeps `baseMs`. `open` stretches it to `baseMs` times
+ * {@link OPEN_THOUGHT_WAIT_FACTOR}, at least {@link OPEN_THOUGHT_MIN_EXTRA_MS}
+ * more than `baseMs` and at most {@link OPEN_THOUGHT_MAX_WAIT_MS}. `closed`
+ * shortens it to `baseMs` times {@link CLOSED_THOUGHT_WAIT_FACTOR}, at least
+ * {@link CLOSED_THOUGHT_MIN_WAIT_MS}.
+ *
+ * The two bounds never turn a stretch into a cut or a cut into a stretch: an
+ * `open` wait is never below `baseMs`, and a `closed` one never above it. A HUD
+ * override of ten seconds is a choice, and "and..." must not shorten it.
+ */
+export function settleMsForThought(verdict: ThoughtEnd, baseMs: number): number {
+	const base = Math.max(0, Math.round(baseMs));
+	if (verdict === 'open') {
+		const stretched = Math.max(base * OPEN_THOUGHT_WAIT_FACTOR, base + OPEN_THOUGHT_MIN_EXTRA_MS);
+		return Math.max(base, Math.round(Math.min(OPEN_THOUGHT_MAX_WAIT_MS, stretched)));
+	}
+	if (verdict === 'closed') {
+		const shortened = Math.max(base * CLOSED_THOUGHT_WAIT_FACTOR, CLOSED_THOUGHT_MIN_WAIT_MS);
+		return Math.min(base, Math.round(shortened));
+	}
+	return base;
+}

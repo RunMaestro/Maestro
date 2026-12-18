@@ -31,6 +31,7 @@ import { SWITCHABLE_VOICE_MODES } from './voice-mode';
 import { LOCAL_PROVIDER_IDS, voiceProvidersForRole } from './provider-catalog';
 import type { VoiceProviderRole } from './providers';
 import {
+	DEFAULT_ADAPTIVE_SEND_WAIT,
 	DEFAULT_COMMAND_SOUNDS,
 	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_CONVERSATIONAL_MODE,
@@ -313,6 +314,12 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 		default: DEFAULT_COMMAND_SOUNDS,
 		description:
 			'Whether a short tick plays when an interface command runs without a spoken reply ("next tab").',
+	},
+	'controls.adaptiveSendWait': {
+		kind: 'boolean',
+		default: DEFAULT_ADAPTIVE_SEND_WAIT,
+		description:
+			'Whether the send wait follows the sentence: longer when it ends on a word like "and", shorter after "that\'s it". Off while hold until send is on.',
 	},
 	'providers.vocabulary': {
 		kind: 'string-list',

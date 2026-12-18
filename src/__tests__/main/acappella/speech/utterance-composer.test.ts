@@ -638,4 +638,116 @@ describe('UtteranceComposer', () => {
 			expect(settled.map((u) => u.sentBy)).toEqual(['release']);
 		});
 	});
+
+	describe('a wait that follows the sentence', () => {
+		// The caller's answer for the pending text decides the wait. A table of
+		// waits by the words they end on, so each test reads as "this text, this wait".
+		function makeAdaptive(
+			waits: Record<string, number>,
+			overrides: { maxHoldMs?: number; completesThought?: (pending: string) => boolean } = {}
+		) {
+			const settled: ComposedUtterance[] = [];
+			const holds: number[] = [];
+			const asked: string[] = [];
+			const composer = new UtteranceComposer({
+				settleMs: SETTLE,
+				maxHoldMs: overrides.maxHoldMs ?? 30_000,
+				sendPhrases: ['go maestro'],
+				onSettled: (utterance) => settled.push(utterance),
+				onComposing: (_text, hold) => {
+					if (hold) holds.push(hold.settlesInMs);
+				},
+				completesThought: overrides.completesThought,
+				settleMsFor: (pending) => {
+					asked.push(pending);
+					return waits[pending] ?? SETTLE;
+				},
+			});
+			return { composer, settled, holds, asked };
+		}
+
+		it('asks for the wait of the whole buffer at every fragment and runs it', () => {
+			const { composer, settled, holds, asked } = makeAdaptive({
+				'look at the auth module and': 2250,
+				'look at the auth module and tell me why': 900,
+			});
+
+			composer.add('look at the auth module and', 0.9);
+			// Past the base wait: an unfinished sentence is still being held.
+			vi.advanceTimersByTime(SETTLE + 500);
+			expect(settled).toHaveLength(0);
+
+			composer.add('tell me why', 0.9);
+			expect(asked).toEqual([
+				'look at the auth module and',
+				'look at the auth module and tell me why',
+			]);
+			vi.advanceTimersByTime(SETTLE - 1);
+			expect(settled).toHaveLength(0);
+			vi.advanceTimersByTime(1);
+			expect(settled.map((u) => u.text)).toEqual(['look at the auth module and tell me why']);
+			// The HUD counts down to the wait the timer runs, not the base one.
+			expect(holds).toEqual([2250, 900]);
+		});
+
+		it('settles sooner when the answer is shorter than the base wait', () => {
+			const { composer, settled } = makeAdaptive({ "fix the build that's it": 360 });
+
+			composer.add("fix the build that's it", 0.9);
+			vi.advanceTimersByTime(360);
+			expect(settled.map((u) => u.text)).toEqual(["fix the build that's it"]);
+		});
+
+		it('uses the configured wait when the answer is not a usable number', () => {
+			const { composer, settled } = makeAdaptive({ 'fix the build': Number.NaN });
+
+			composer.add('fix the build', 0.9);
+			vi.advanceTimersByTime(SETTLE - 1);
+			expect(settled).toHaveLength(0);
+			vi.advanceTimersByTime(1);
+			expect(settled).toHaveLength(1);
+		});
+
+		it('lets a send phrase send at once, without asking for a wait', () => {
+			const { composer, settled, asked } = makeAdaptive({});
+
+			composer.add('fix the build and go maestro', 0.9);
+			expect(asked).toEqual([]);
+			expect(settled.map((u) => [u.text, u.sentBy])).toEqual([['fix the build and', 'go maestro']]);
+		});
+
+		it('lets a whole command settle at once, without asking for a wait', () => {
+			const { composer, settled, asked } = makeAdaptive(
+				{},
+				{ completesThought: (pending) => pending === 'next tab' }
+			);
+
+			composer.add('next tab', 0.9);
+			expect(asked).toEqual([]);
+			expect(settled.map((u) => u.sentBy)).toEqual(['command']);
+		});
+
+		it('still ends the thought at the hold cap, however long the answer', () => {
+			const { composer, settled } = makeAdaptive(
+				{ and: 10_000, 'and and': 10_000 },
+				{ maxHoldMs: 4000 }
+			);
+
+			composer.add('and', 0.9);
+			vi.advanceTimersByTime(3000);
+			composer.add('and', 0.9);
+			vi.advanceTimersByTime(999);
+			expect(settled).toHaveLength(0);
+			vi.advanceTimersByTime(1);
+			expect(settled.map((u) => u.text)).toEqual(['and and']);
+		});
+
+		it('never asks while a push-to-talk control is down', () => {
+			const { composer, asked } = makeAdaptive({});
+
+			composer.holdOpen();
+			composer.add('look at the auth module and', 0.9);
+			expect(asked).toEqual([]);
+		});
+	});
 });

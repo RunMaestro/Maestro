@@ -31,6 +31,7 @@ import {
 	QWEN3_BRAIN_PROVIDER_ID,
 } from '../../shared/acappella/provider-catalog';
 import {
+	DEFAULT_ADAPTIVE_SEND_WAIT,
 	DEFAULT_COMMAND_SOUNDS,
 	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_EARLY_COMMANDS,
@@ -145,6 +146,14 @@ describe('voiceSettingProblem', () => {
 		expect(voiceSettingProblem('controls.commandSounds', 'loud')).not.toBeNull();
 		expect(voiceSettingDefault('controls.commandSounds')).toBe(DEFAULT_COMMAND_SOUNDS);
 		expect(DEFAULT_COMMAND_SOUNDS).toBe(true);
+	});
+
+	it('takes the adaptive send wait as a boolean only, defaulting on', () => {
+		expect(voiceSettingProblem('controls.adaptiveSendWait', false)).toBeNull();
+		expect(voiceSettingProblem('controls.adaptiveSendWait', true)).toBeNull();
+		expect(voiceSettingProblem('controls.adaptiveSendWait', 'sometimes')).not.toBeNull();
+		expect(voiceSettingDefault('controls.adaptiveSendWait')).toBe(DEFAULT_ADAPTIVE_SEND_WAIT);
+		expect(DEFAULT_ADAPTIVE_SEND_WAIT).toBe(true);
 	});
 
 	it('accepts only a provider the slot can store', () => {

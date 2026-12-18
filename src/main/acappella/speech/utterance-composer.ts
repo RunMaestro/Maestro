@@ -130,6 +130,17 @@ export interface UtteranceComposerOptions extends Partial<UtteranceComposerConfi
 	 * of the thought, by the user's own gesture.
 	 */
 	completesThought?: (pending: string) => boolean;
+	/**
+	 * The settle wait for what is collected so far, asked each time a fragment
+	 * joins the buffer. Absent, every fragment waits {@link UtteranceComposerConfig.settleMs}.
+	 *
+	 * For a wait that follows the sentence: longer when the words plainly are not
+	 * finished, shorter when they plainly are (see `shared/acappella/thought-end.ts`).
+	 * Asked of the WHOLE buffer, after the send phrase and {@link completesThought},
+	 * which keep priority. A settle of zero still dispatches on arrival without
+	 * asking, and `maxHoldMs` still caps the thought whatever this returns.
+	 */
+	settleMsFor?: (pending: string) => number;
 }
 
 /**
@@ -168,6 +179,7 @@ export class UtteranceComposer {
 	private readonly onSettled: (utterance: ComposedUtterance) => void;
 	private readonly onComposing?: (text: string, hold: ComposerHold | null) => void;
 	private readonly completesThought?: (pending: string) => boolean;
+	private readonly settleMsFor?: (pending: string) => number;
 
 	private buffer: Buffered | null = null;
 	/** Set by {@link armImmediateSettle}: the next fragment ends the thought. */
@@ -189,6 +201,7 @@ export class UtteranceComposer {
 		this.onSettled = options.onSettled;
 		this.onComposing = options.onComposing;
 		this.completesThought = options.completesThought;
+		this.settleMsFor = options.settleMsFor;
 	}
 
 	/** True while a thought is being assembled. */
@@ -270,11 +283,14 @@ export class UtteranceComposer {
 			return;
 		}
 
+		// The wait for THIS text. The HUD counts down to the same number the timer
+		// runs, so a stretched wait is never shown as the base one.
+		const settleMs = this.readSettleMs();
 		this.onComposing?.(this.pending, {
-			settlesInMs: this.config.settleMs,
+			settlesInMs: settleMs,
 			sendPhrases: [...this.config.sendPhrases],
 		});
-		this.restartSettleTimer();
+		this.restartSettleTimer(settleMs);
 		this.startHoldTimer();
 	}
 
@@ -401,12 +417,23 @@ export class UtteranceComposer {
 		});
 	}
 
-	private restartSettleTimer(): void {
+	/**
+	 * The settle wait for what is buffered: the caller's answer when it gives one,
+	 * the configured wait otherwise. A malformed answer reads as the configured
+	 * wait, because this number is a timer in front of a dispatch.
+	 */
+	private readSettleMs(): number {
+		if (!this.settleMsFor) return this.config.settleMs;
+		const ms = this.settleMsFor(this.pending);
+		return Number.isFinite(ms) && ms >= 0 ? Math.round(ms) : this.config.settleMs;
+	}
+
+	private restartSettleTimer(settleMs: number): void {
 		if (this.settleTimer !== null) clearTimeout(this.settleTimer);
 		this.settleTimer = setTimeout(() => {
 			this.settleTimer = null;
 			this.settle();
-		}, this.config.settleMs);
+		}, settleMs);
 	}
 
 	/** Started once per thought, and deliberately NOT restarted by a fragment. */

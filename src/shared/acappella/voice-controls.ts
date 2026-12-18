@@ -104,6 +104,38 @@ export const MIN_TURN_SETTLE_MS = 0;
 export const MAX_TURN_SETTLE_MS = 3000;
 
 /**
+ * Whether the settle wait follows the sentence (`controls.adaptiveSendWait`).
+ *
+ * On by default. The words alone decide: a sentence left hanging ("... and
+ * then") waits longer, one closed by "that's it" or "thanks" waits less, and
+ * anything else keeps the wait in force. It never sends by itself. Hold until
+ * send is the user's explicit choice of a send word, and switches it off. See
+ * `thought-end.ts`.
+ */
+export const DEFAULT_ADAPTIVE_SEND_WAIT = true;
+
+/** An unfinished sentence waits this multiple of the base wait... */
+export const OPEN_THOUGHT_WAIT_FACTOR = 2.5;
+
+/** ...and never less than the base plus this much... */
+export const OPEN_THOUGHT_MIN_EXTRA_MS = 600;
+
+/**
+ * ...and never more than this, unless the base wait itself is longer: an
+ * unfinished sentence is never sent SOONER than the wait the user chose.
+ */
+export const OPEN_THOUGHT_MAX_WAIT_MS = 4000;
+
+/** A sentence closed by an explicit phrase waits this multiple of the base wait... */
+export const CLOSED_THOUGHT_WAIT_FACTOR = 0.4;
+
+/**
+ * ...and never less than this, unless the base wait itself is shorter: a closed
+ * sentence is never held LONGER than the wait the user chose.
+ */
+export const CLOSED_THOUGHT_MIN_WAIT_MS = 250;
+
+/**
  * Silence inside an utterance after which the session takes an early look.
  *
  * The detector raises `speech-pause` here, well before its full endpoint

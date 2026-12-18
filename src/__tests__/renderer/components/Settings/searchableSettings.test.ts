@@ -114,6 +114,8 @@ describe('searchableSettings', () => {
 			['literally', 'encore-a-cappella-commands-in-every-mode'],
 			['command sounds', 'encore-a-cappella-command-sounds'],
 			['tick', 'encore-a-cappella-command-sounds'],
+			['unfinished sentence', 'encore-a-cappella-adaptive-send-wait'],
+			['adaptive wait', 'encore-a-cappella-adaptive-send-wait'],
 		])('finds voice controls for %s', (query, id) => {
 			expect(searchSettings(query).some((setting) => setting.id === id)).toBe(true);
 		});

@@ -478,6 +478,27 @@ describe('VoiceControlsPanel send phrases', () => {
 		});
 	});
 
+	it('reads "Wait longer when a sentence is unfinished" as on until stored off, and stores the switch', async () => {
+		const toggle = () =>
+			screen.getByRole('switch', { name: 'Wait longer when a sentence is unfinished' });
+		const { unmount } = render(<VoiceControlsPanel theme={mockTheme} enabled />);
+		await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'));
+		unmount();
+
+		vi.mocked(window.maestro.settings.get).mockResolvedValue({
+			controls: { adaptiveSendWait: false },
+		});
+		render(<VoiceControlsPanel theme={mockTheme} enabled />);
+		await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('false'));
+
+		fireEvent.click(toggle());
+		await waitFor(() => {
+			expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
+				controls: { adaptiveSendWait: true },
+			});
+		});
+	});
+
 	it('stores an edit as that one field, not as the whole form', async () => {
 		vi.mocked(window.maestro.settings.get).mockResolvedValue({
 			providers: { stt: 'parakeet-local' },

@@ -52,6 +52,7 @@ import {
 	type VoiceBrainSource,
 } from '../../../shared/acappella/voice-routing';
 import {
+	DEFAULT_ADAPTIVE_SEND_WAIT,
 	DEFAULT_COMMAND_SOUNDS,
 	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_EARLY_COMMANDS,
@@ -214,6 +215,11 @@ export interface VoiceProviderSettings {
 	 * stored as a literal `false`.
 	 */
 	commandSounds?: boolean;
+	/**
+	 * Whether the settle wait follows the sentence: longer when it is plainly
+	 * unfinished, shorter after "that's it". On unless stored as a literal `false`.
+	 */
+	adaptiveSendWait?: boolean;
 	/**
 	 * The agent a Conductor request lands on when no agent is clearly meant.
 	 *
@@ -922,6 +928,10 @@ export function readVoiceProviderSettings(store: {
 				: DEFAULT_COMMANDS_IN_EVERY_MODE,
 		commandSounds:
 			typeof controls.commandSounds === 'boolean' ? controls.commandSounds : DEFAULT_COMMAND_SOUNDS,
+		adaptiveSendWait:
+			typeof controls.adaptiveSendWait === 'boolean'
+				? controls.adaptiveSendWait
+				: DEFAULT_ADAPTIVE_SEND_WAIT,
 		defaultAgentSessionId: readDefaultVoiceAgentId(controls.defaultAgentSessionId) ?? undefined,
 		inputDeviceId: asProviderId(audio.inputDeviceId),
 		wakePhrase: asProviderId(controls.wakePhrase),

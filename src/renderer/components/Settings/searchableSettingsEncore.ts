@@ -571,6 +571,26 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-a-cappella-adaptive-send-wait',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Wait longer when a sentence is unfinished',
+		description:
+			'A sentence ending on a word like "and" waits longer before it is sent, and one closed with "that\'s it" waits less',
+		keywords: [
+			'wait longer when a sentence is unfinished',
+			'adaptive send wait',
+			'adaptive wait',
+			'send wait',
+			'settle',
+			'unfinished sentence',
+			'cut off',
+			'thought end',
+			'a cappella',
+			'voice',
+		],
+	},
+	{
 		id: 'encore-a-cappella-conversational-mode',
 		tab: 'encore',
 		tabLabel: 'Plugins',

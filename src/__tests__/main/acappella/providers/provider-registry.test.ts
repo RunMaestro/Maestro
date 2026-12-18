@@ -586,6 +586,16 @@ describe('provider registry', () => {
 		expect(read(undefined)).toBe(true);
 	});
 
+	it('reads the adaptive send wait off only when stored as false', () => {
+		const read = (adaptiveSendWait: unknown) =>
+			readVoiceProviderSettings({ get: () => ({ controls: { adaptiveSendWait } }) })
+				.adaptiveSendWait;
+		expect(read(false)).toBe(false);
+		expect(read(true)).toBe(true);
+		expect(read('off')).toBe(true);
+		expect(read(undefined)).toBe(true);
+	});
+
 	it('reads provider ids out of settings and ignores malformed values', () => {
 		const store = {
 			get: () => ({
@@ -627,6 +637,8 @@ describe('provider registry', () => {
 			commandsInEveryMode: true,
 			// On unless stored as a literal false.
 			commandSounds: true,
+			// On unless stored as a literal false.
+			adaptiveSendWait: true,
 			wakePhrase: undefined,
 			wakeWordEnabled: false,
 			wakeSensitivity: undefined,
@@ -663,6 +675,8 @@ describe('provider registry', () => {
 			commandsInEveryMode: true,
 			// On unless stored as a literal false.
 			commandSounds: true,
+			// On unless stored as a literal false.
+			adaptiveSendWait: true,
 			wakePhrase: undefined,
 			wakeWordEnabled: false,
 			wakeSensitivity: undefined,

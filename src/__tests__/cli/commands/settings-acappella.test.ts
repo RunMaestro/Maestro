@@ -37,6 +37,7 @@ import {
 } from '../../../cli/services/storage';
 import { SETTINGS_METADATA } from '../../../shared/settingsMetadata';
 import {
+	DEFAULT_ADAPTIVE_SEND_WAIT,
 	DEFAULT_COMMAND_SOUNDS,
 	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_EARLY_COMMANDS,
@@ -202,6 +203,24 @@ describe('settings commands on the A Cappella blob', () => {
 		await expect(settingsSet('acappella.controls.commandSounds', 'loud', {})).rejects.toThrow(
 			'exit:1'
 		);
+		expect(writeSettingValue).not.toHaveBeenCalled();
+	});
+
+	it('reads and writes the adaptive send wait through the schema', async () => {
+		settingsGet('acappella.controls.adaptiveSendWait', { json: true });
+		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toMatchObject({
+			key: 'acappella.controls.adaptiveSendWait',
+			value: DEFAULT_ADAPTIVE_SEND_WAIT,
+			isDefault: true,
+		});
+
+		await settingsSet('acappella.controls.adaptiveSendWait', 'false', {});
+		expect(writeSettingValue).toHaveBeenCalledWith('acappella.controls.adaptiveSendWait', false);
+
+		vi.mocked(writeSettingValue).mockClear();
+		await expect(
+			settingsSet('acappella.controls.adaptiveSendWait', 'sometimes', {})
+		).rejects.toThrow('exit:1');
 		expect(writeSettingValue).not.toHaveBeenCalled();
 	});
 

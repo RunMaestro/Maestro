@@ -306,6 +306,13 @@ async function buildService(
 				sendPhrases: settings.sendPhrases,
 			};
 		},
+		// Read at every fragment, so the toggle (or a CLI write of
+		// `controls.adaptiveSendWait`) applies to the next thing said. Hold until
+		// send is read beside it: there the user chose a send word, and the service
+		// leaves that long backstop alone.
+		getAdaptiveSendWait: () =>
+			readVoiceProviderSettings(deps.settingsStore).adaptiveSendWait !== false,
+		getHoldUntilSend: () => readVoiceProviderSettings(deps.settingsStore).holdUntilSend === true,
 		// Read per turn, so switching modes applies to the next thing said rather
 		// than to the next session.
 		getConversationalMode: () =>

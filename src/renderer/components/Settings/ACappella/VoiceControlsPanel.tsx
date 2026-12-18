@@ -796,6 +796,29 @@ export function VoiceControlsPanel({ theme, enabled }: VoiceControlsPanelProps) 
 						about 1.6 seconds after you stop talking. Set it to off to send each sentence the moment
 						it lands.
 					</p>
+
+					<div
+						className="flex items-start justify-between gap-3"
+						data-setting-id="encore-a-cappella-adaptive-send-wait"
+					>
+						<div className="min-w-0">
+							<div className="font-medium text-sm" style={{ color: theme.colors.textMain }}>
+								Wait longer when a sentence is unfinished
+							</div>
+							<p className="text-xs opacity-70 mt-0.5">
+								A sentence that ends on a word like &ldquo;and&rdquo; or &ldquo;the&rdquo; waits
+								longer before it is sent, and one you close with &ldquo;that&apos;s it&rdquo; or
+								&ldquo;thanks&rdquo; waits less. Hold until send keeps its own wait.
+							</p>
+						</div>
+						<ToggleSwitch
+							theme={theme}
+							checked={controls.adaptiveSendWait}
+							disabled={!enabled}
+							ariaLabel="Wait longer when a sentence is unfinished"
+							onChange={(checked) => void controls.update({ adaptiveSendWait: checked })}
+						/>
+					</div>
 				</SectionCard>
 			</div>
 		</>

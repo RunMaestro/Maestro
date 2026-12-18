@@ -18,6 +18,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import {
 	DEFAULT_HOLD_THRESHOLD_MS,
+	DEFAULT_ADAPTIVE_SEND_WAIT,
 	DEFAULT_COMMAND_SOUNDS,
 	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_CONVERSATIONAL_MODE,
@@ -96,6 +97,8 @@ export interface VoiceControlSettings {
 	commandsInEveryMode: boolean;
 	/** Whether a quiet interface command that landed plays a short tick. */
 	commandSounds: boolean;
+	/** Whether the settle wait follows the sentence (off in effect while hold until send is on). */
+	adaptiveSendWait: boolean;
 	/** Listening silence that closes the session. Seconds in the UI, ms on disk. */
 	idleTimeoutSeconds: number;
 }
@@ -119,6 +122,7 @@ export const DEFAULT_VOICE_CONTROLS: VoiceControlSettings = {
 	earlyCommands: DEFAULT_EARLY_COMMANDS,
 	commandsInEveryMode: DEFAULT_COMMANDS_IN_EVERY_MODE,
 	commandSounds: DEFAULT_COMMAND_SOUNDS,
+	adaptiveSendWait: DEFAULT_ADAPTIVE_SEND_WAIT,
 	idleTimeoutSeconds: DEFAULT_IDLE_TIMEOUT_SECONDS,
 };
 
@@ -176,6 +180,8 @@ export function readVoiceControls(
 				: DEFAULT_COMMANDS_IN_EVERY_MODE,
 		commandSounds:
 			typeof raw.commandSounds === 'boolean' ? raw.commandSounds : DEFAULT_COMMAND_SOUNDS,
+		adaptiveSendWait:
+			typeof raw.adaptiveSendWait === 'boolean' ? raw.adaptiveSendWait : DEFAULT_ADAPTIVE_SEND_WAIT,
 		// Stored in milliseconds because that is what `FloorControlConfig` speaks;
 		// shown in seconds because that is what people speak.
 		idleTimeoutSeconds: Math.round(asNumber(raw.idleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS) / 1000),

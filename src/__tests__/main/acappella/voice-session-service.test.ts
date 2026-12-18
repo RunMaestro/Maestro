@@ -253,6 +253,8 @@ function makeHarness(
 			maxHoldMs?: number;
 			sendPhrases?: readonly string[];
 		};
+		getAdaptiveSendWait?: () => boolean;
+		getHoldUntilSend?: () => boolean;
 		getEarlyCommands?: () => boolean;
 		getCommandsInEveryMode?: () => boolean;
 		getCommandSounds?: () => boolean;
@@ -312,6 +314,9 @@ function makeHarness(
 		// Off unless a test asks: `FakeStt` is text-in, so the composer is bypassed
 		// for every existing test here, which is the production rule too.
 		getUtteranceComposerConfig: overrides.getUtteranceComposerConfig,
+		// Absent reads as off, so every existing test runs the configured wait.
+		getAdaptiveSendWait: overrides.getAdaptiveSendWait,
+		getHoldUntilSend: overrides.getHoldUntilSend,
 		getEarlyCommands: overrides.getEarlyCommands,
 		// Absent reads as the shipped default: certain commands run in Tab and
 		// Agent mode too.
@@ -2289,6 +2294,79 @@ describe('VoiceSessionService speech', () => {
 			text: 'late',
 		});
 		expect(accepted).toBe(false);
+	});
+});
+
+describe('VoiceSessionService adaptive send wait', () => {
+	/**
+	 * A recogniser that listens to a room, so finals go through the composer. The
+	 * wait is read off the held partial the HUD counts down to: the same number
+	 * the composer's timer runs, observed without waiting it out.
+	 */
+	function adaptiveHarness(options: {
+		settleMs: number;
+		adaptive?: boolean;
+		holdUntilSend?: boolean;
+	}): Harness {
+		const h = makeHarness({
+			getUtteranceComposerConfig: () => ({ settleMs: options.settleMs }),
+			getAdaptiveSendWait: () => options.adaptive ?? true,
+			getHoldUntilSend: () => options.holdUntilSend ?? false,
+		});
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+		return h;
+	}
+
+	async function heldWaitFor(h: Harness, text: string): Promise<number | undefined> {
+		(h.stt.callbacks as { onFinal: (t: string, c: number) => void }).onFinal(text, 0.9);
+		const partial = h.events.filter((e) => e.type === 'partial-transcript').at(-1);
+		const wait = partial?.type === 'partial-transcript' ? partial.held?.settlesInMs : undefined;
+		// Cancel the held thought so no settle timer outlives the test.
+		await h.service.stopSession('user');
+		return wait;
+	}
+
+	it('waits longer when the sentence ends on a hanging word', async () => {
+		const h = adaptiveHarness({ settleMs: 900 });
+		await start(h);
+		expect(await heldWaitFor(h, 'look at the auth module and')).toBe(2250);
+	});
+
+	it('waits less after an explicit closing phrase', async () => {
+		const h = adaptiveHarness({ settleMs: 900 });
+		await start(h);
+		expect(await heldWaitFor(h, "fix the flaky test that's it")).toBe(360);
+	});
+
+	it('keeps the wait in force, an override included, when the words say nothing', async () => {
+		// 1200 stands for a HUD override: the base is whatever wait is in force.
+		const h = adaptiveHarness({ settleMs: 1200 });
+		await start(h);
+		expect(await heldWaitFor(h, 'run the tests')).toBe(1200);
+	});
+
+	it('stretches from the wait in force, an override included', async () => {
+		const h = adaptiveHarness({ settleMs: 1200 });
+		await start(h);
+		expect(await heldWaitFor(h, 'send the summary to')).toBe(3000);
+	});
+
+	it('keeps the configured wait when the switch is off', async () => {
+		const h = adaptiveHarness({ settleMs: 900, adaptive: false });
+		await start(h);
+		expect(await heldWaitFor(h, 'look at the auth module and')).toBe(900);
+	});
+
+	it('leaves hold until send alone: a closing word never cuts its backstop short', async () => {
+		const h = adaptiveHarness({ settleMs: 30_000, holdUntilSend: true });
+		await start(h);
+		expect(await heldWaitFor(h, 'run the whole suite thanks')).toBe(30_000);
+	});
+
+	it('leaves hold until send alone for a hanging word too', async () => {
+		const h = adaptiveHarness({ settleMs: 3000, holdUntilSend: true });
+		await start(h);
+		expect(await heldWaitFor(h, 'look at the auth module and')).toBe(3000);
 	});
 });
 

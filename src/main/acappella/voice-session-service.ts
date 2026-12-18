@@ -92,6 +92,7 @@ import {
 	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_WAKE_PHRASE,
 } from '../../shared/acappella/voice-controls';
+import { settleMsForThought, thoughtEnd } from '../../shared/acappella/thought-end';
 import { findWakeAddress } from '../../shared/acappella/wake-address';
 import { isCorrectionUtterance, planCorrection } from './router/conductor-router';
 import type {
@@ -126,7 +127,11 @@ import { BackgroundAnnouncer, type BackgroundCompletion } from './speech/backgro
 import { BargeInController } from './speech/barge-in';
 import { ConversationalTranslator } from './speech/conversational-translator';
 import { DetailBuffer, detectDrillDownIntent } from './speech/drill-down';
-import { UtteranceComposer, type UtteranceComposerConfig } from './speech/utterance-composer';
+import {
+	resolveUtteranceComposerConfig,
+	UtteranceComposer,
+	type UtteranceComposerConfig,
+} from './speech/utterance-composer';
 import { ConversationBuffer } from './router/conversation-buffer';
 import type { FrontTabRef } from './router/routing-context';
 import type { TabBriefing } from '../../shared/acappella/tab-briefing';
@@ -365,6 +370,23 @@ export interface VoiceSessionServiceOptions {
 	 * See `speech/utterance-composer.ts` for the trade it makes.
 	 */
 	getUtteranceComposerConfig?: () => Partial<UtteranceComposerConfig>;
+	/**
+	 * Whether the settle wait follows the sentence (`controls.adaptiveSendWait`):
+	 * longer when the words are plainly unfinished, shorter after "that's it". See
+	 * `shared/acappella/thought-end.ts`. Read at every fragment, so switching it
+	 * applies to the next thing said.
+	 *
+	 * Absent reads as OFF, unlike the other toggles: without it the composer runs
+	 * exactly the wait {@link getUtteranceComposerConfig} gives, which is the only
+	 * safe reading for a caller that has not said whether hold-until-send is on.
+	 */
+	getAdaptiveSendWait?: () => boolean;
+	/**
+	 * Whether hold-until-send is on (`controls.holdUntilSend`). The user chose a
+	 * send word, so the wait is a long backstop and the words never shorten it.
+	 * Absent reads as off.
+	 */
+	getHoldUntilSend?: () => boolean;
 	/**
 	 * Whether a command may end the moment it is said: the early look at a pause
 	 * inside an utterance ({@link VoiceSessionService.endsAtPause}). Read at every
@@ -829,6 +851,19 @@ export class VoiceSessionService {
 			// "next unread" said five times in a row must not wait out the settle
 			// window five times.
 			completesThought: (pending) => this.isStandaloneCommand(pending),
+			// The wait follows the sentence: "... and then" waits longer, "that's it"
+			// less. The base is the wait in force right now, HUD override included,
+			// so the adaptive wait moves the user's choice rather than replacing it.
+			// Hold until send keeps its long backstop untouched: the user chose a
+			// send word, and a "thanks" must not cut the backstop short.
+			settleMsFor: (pending) => {
+				const baseMs = resolveUtteranceComposerConfig(
+					options.getUtteranceComposerConfig?.()
+				).settleMs;
+				const adaptive =
+					options.getAdaptiveSendWait?.() === true && options.getHoldUntilSend?.() !== true;
+				return adaptive ? settleMsForThought(thoughtEnd(pending), baseMs) : baseMs;
+			},
 			// A growing partial, so the transcript does not blank between the halves
 			// of one sentence and make a composing session look like a stalled one.
 			// `held` tells the HUD this is a finished sentence waiting to be sent,
