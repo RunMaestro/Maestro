@@ -17,7 +17,12 @@ import {
 	recoverDirectorNotesNarrative,
 	narrativeToMarkdown,
 } from '../../shared/directorNotesNarrative';
-import { AUTO_SYNOPSIS_PROVIDER, synopsisProviderChoice } from '../../shared/directorNotesProvider';
+import {
+	AUTO_SYNOPSIS_PROVIDER,
+	LOCAL_SYNOPSIS_PROVIDER,
+	synopsisProviderChoice,
+	type DirectorNotesSynopsisSource,
+} from '../../shared/directorNotesProvider';
 import type { ToolType } from '../../shared/types';
 
 interface DirectorNotesSynopsisOptions {
@@ -40,22 +45,31 @@ interface SynopsisResult {
 	requestId?: string;
 	/** The provider that actually ran (resolved by the desktop under auto). */
 	provider?: string;
+	/** Who wrote it, as a person calls it (a local model's name on its server). */
+	writtenBy?: string;
 }
 
 /**
  * The `provider` value to send to the desktop. Auto-selection is the default, so
  * unless the conductor turned it off this returns the `'auto'` sentinel and the
- * desktop picks the first installed supported provider at generation time.
+ * desktop picks the first installed supported provider at generation time. A
+ * local writer sends the `'local-model'` sentinel; the desktop reads which
+ * model from the `directors-notes` Local Models assignment.
  */
 function getDefaultProvider(): string {
 	const settings = readSettings();
 	const dnSettings = settings.directorNotesSettings as
-		| { provider?: ToolType; autoSelectProvider?: boolean }
+		| {
+				provider?: ToolType;
+				autoSelectProvider?: boolean;
+				source?: DirectorNotesSynopsisSource;
+		  }
 		| undefined;
-	// Same auto-vs-manual rule the desktop uses, so the CLI cannot drift from it.
+	// Same rule the desktop uses, so the CLI cannot drift from it.
 	return synopsisProviderChoice({
 		provider: dnSettings?.provider ?? 'claude-code',
 		autoSelectProvider: dnSettings?.autoSelectProvider,
+		source: dnSettings?.source,
 	});
 }
 
@@ -120,7 +134,11 @@ export async function directorNotesSynopsis(options: DirectorNotesSynopsisOption
 			const period =
 				lookbackDays > 0 ? `last ${lookbackDays} day${lookbackDays !== 1 ? 's' : ''}` : 'all time';
 			const providerLabel =
-				provider === AUTO_SYNOPSIS_PROVIDER ? 'auto (first available)' : provider;
+				provider === AUTO_SYNOPSIS_PROVIDER
+					? 'auto (first available)'
+					: provider === LOCAL_SYNOPSIS_PROVIDER
+						? 'the local model assigned to directors-notes'
+						: provider;
 			process.stderr.write(
 				`Generating Director's Notes synopsis (${period}, provider: ${providerLabel})...\n`
 			);
@@ -156,6 +174,7 @@ export async function directorNotesSynopsis(options: DirectorNotesSynopsisOption
 						// Report the provider that actually ran when the desktop tells us;
 						// under auto-selection `provider` here is only the sentinel.
 						provider: result.provider ?? provider,
+						...(result.writtenBy ? { writtenBy: result.writtenBy } : {}),
 						stats: result.stats,
 					},
 					null,

@@ -3841,6 +3841,8 @@ maestro-cli director-notes synopsis --json
 
 The provider follows the app's Director's Notes setting. By default that is "use the first available provider", so the desktop picks an installed agent when the run starts and `--json` reports which one actually ran. Pin it with `maestro-cli settings set directorNotesSettings.autoSelectProvider false`.
 
+To have a local model write it instead, run `maestro-cli settings set directorNotesSettings.source local` and choose the model with `maestro-cli models assign directors-notes <source>` (a downloaded model, the Maestro model server, Ollama, LM Studio, or another endpoint). Then `--json` reports `provider: "local-model"` and `writtenBy` names the model that wrote it. `directorNotesSettings.source agent` switches back.
+
 ## Maestro Crew
 
 When the [Maestro Crew](./crew) Encore Feature is on, `maestro-cli crew` reaches everything in Crew HQ: setup and validation, the Live Stage and its UML diagrams, persona dossiers and spotlights, the Watercooler, pushbacks, Rigor and Autonomy, the token meter, analytics, exports, Model Efficacy, and community persona packs. When the feature is off, `crew` is hidden from `--help` and refuses to run. Enable it with `maestro-cli encore enable crew`.

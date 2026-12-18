@@ -27,6 +27,7 @@ import type {
 import type { AgentDelegationKind } from '../../shared/agentDelegation';
 import type { MentionRouting } from '../../shared/crossAgentContext';
 import type { CodexTransport } from '../../shared/codexTransport';
+import type { DirectorNotesSynopsisSource } from '../../shared/directorNotesProvider';
 import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import type { LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
@@ -2240,6 +2241,15 @@ export interface EncoreFeatureFlags
 
 // Director's Notes settings for synopsis generation
 export interface DirectorNotesSettings {
+	/**
+	 * Who writes the synopsis. `agent` (the default; undefined counts as agent):
+	 * a provider agent, picked by `autoSelectProvider` / `provider`, that reads
+	 * the history files with its own tools. `local`: the model assigned to the
+	 * `directors-notes` Local Models task (a catalog model, Maestro's model
+	 * server, Ollama, LM Studio or another OpenAI-compatible server), handed the
+	 * history inline.
+	 */
+	source?: DirectorNotesSynopsisSource;
 	/**
 	 * Agent type to use for synopsis generation when `autoSelectProvider` is off.
 	 * Kept even while auto is on so toggling auto off restores the conductor's

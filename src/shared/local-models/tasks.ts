@@ -158,6 +158,7 @@ export const LOCAL_MODEL_TASK_IDS = [
 	'model-routing',
 	'token-proxy',
 	'history-digests',
+	'directors-notes',
 	'local-judge',
 ] as const;
 
@@ -308,8 +309,8 @@ function defineTask(task: LocalModelTaskDefinition): LocalModelTaskDefinition {
 
 /**
  * Every task, keyed by id. Every System Two task follows a Model Map slot by
- * default: Summaries and Git drafts, whose text a person reads closely, the
- * Agent model; the rest the Housekeeping model (which is where the old shared
+ * default: Summaries, Git drafts and Director's Notes, whose text a person
+ * reads closely, the Agent model; the rest the Housekeeping model (which is where the old shared
  * Utility source went). Tasks that already ran through an agent
  * (tab naming, summaries, AI command mode) keep that agent path, so nothing
  * changes until the user maps a model. The System Two tasks new with Local
@@ -545,6 +546,22 @@ export const LOCAL_MODEL_TASKS: Readonly<Record<LocalModelTaskId, LocalModelTask
 			allowsModelMap: true,
 			hasAgentPath: false,
 			defaultAssignment: HOUSEKEEPING_MODEL_ASSIGNMENT,
+		}),
+		'directors-notes': defineTask({
+			id: 'directors-notes',
+			system: 'two',
+			label: "Director's Notes",
+			description:
+				"Writes the Director's Notes synopsis from the history of every agent. Used while the synopsis in the Director's Notes settings is written by a local model.",
+			needs: 'text-gen',
+			// The other writer is the provider AGENT chosen in the Director's Notes
+			// settings (`directorNotesSettings.source`), which reads the history
+			// files with its own tools. The Model Map here only supplies the model
+			// the local writer runs on, and it is the Agent model because the
+			// synopsis is text a person reads as the record of their work.
+			allowsModelMap: true,
+			hasAgentPath: false,
+			defaultAssignment: AGENT_MODEL_ASSIGNMENT,
 		}),
 		'local-judge': defineTask({
 			id: 'local-judge',

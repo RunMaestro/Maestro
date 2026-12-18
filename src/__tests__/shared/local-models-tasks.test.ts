@@ -74,9 +74,14 @@ const MODEL_ONLY_MAP_TASKS: LocalModelTaskId[] = [
 	'spoken-notices',
 	'token-proxy',
 	'history-digests',
+	'directors-notes',
 ];
 /** System Two tasks whose text a person reads closely: they default to the Agent model. */
-const AGENT_MODEL_DEFAULT_TASKS: LocalModelTaskId[] = ['tab-summary', 'git-drafts'];
+const AGENT_MODEL_DEFAULT_TASKS: LocalModelTaskId[] = [
+	'tab-summary',
+	'git-drafts',
+	'directors-notes',
+];
 
 /** The slot a System Two task follows until the user picks. */
 function systemTwoDefault(id: LocalModelTaskId) {
@@ -113,6 +118,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 			'model-routing',
 			'token-proxy',
 			'history-digests',
+			'directors-notes',
 			'local-judge',
 		]);
 	});
@@ -145,6 +151,7 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 			'model-routing',
 			'token-proxy',
 			'history-digests',
+			'directors-notes',
 			'local-judge',
 		] as const) {
 			expect(LOCAL_MODEL_TASKS[id].needs).toBe('text-gen');
@@ -192,13 +199,13 @@ describe('LOCAL_MODEL_TASKS registry', () => {
 		}
 	});
 
-	it('defaults Summaries and Git drafts to the Agent model and the rest of System Two to the Housekeeping model', () => {
+	it("defaults Summaries, Git drafts and Director's Notes to the Agent model and the rest of System Two to the Housekeeping model", () => {
 		const systemTwo = LOCAL_MODEL_TASK_IDS.filter((id) => LOCAL_MODEL_TASKS[id].system === 'two');
 		const byDefault = (type: string) =>
 			systemTwo.filter((id) => LOCAL_MODEL_TASKS[id].defaultAssignment.type === type);
-		expect(byDefault('agent-model')).toEqual(['tab-summary', 'git-drafts']);
+		expect(byDefault('agent-model')).toEqual(AGENT_MODEL_DEFAULT_TASKS);
 		expect(byDefault('housekeeping-model')).toEqual(
-			systemTwo.filter((id) => id !== 'tab-summary' && id !== 'git-drafts')
+			systemTwo.filter((id) => !AGENT_MODEL_DEFAULT_TASKS.includes(id))
 		);
 		expect(byDefault('housekeeping-model')).toEqual([
 			'tab-naming',
@@ -655,6 +662,7 @@ describe('Model Map inheritance', () => {
 			'spoken-notices',
 			'token-proxy',
 			'history-digests',
+			'directors-notes',
 		]);
 		expect(
 			tasksUsingEndpoint({ 'ai-command': local }, endpoint.endpointId, {
@@ -669,9 +677,10 @@ describe('Model Map inheritance', () => {
 			'spoken-notices',
 			'token-proxy',
 			'history-digests',
+			'directors-notes',
 		]);
 		// Only the slot a task follows counts: a model on the Housekeeping slot
-		// alone is not used by Summaries or Git drafts.
+		// alone is not used by Summaries, Git drafts or Director's Notes.
 		expect(
 			tasksUsingLocalModel(undefined, local.modelId, housekeepingOn(local)).map((task) => task.id)
 		).toEqual(['tab-naming', 'ai-command', 'spoken-notices', 'token-proxy', 'history-digests']);
@@ -728,7 +737,24 @@ describe('tasksForSystem', () => {
 			'spoken-notices',
 			'token-proxy',
 			'history-digests',
+			'directors-notes',
 		]);
+	});
+
+	it("Director's Notes is a text task that inherits the Agent model, with no agent path", () => {
+		const task = LOCAL_MODEL_TASKS['directors-notes'];
+		expect(task.needs).toBe('text-gen');
+		expect(task.allowsModelMap).toBe(true);
+		// The provider agent is the other writer, chosen in the Director's Notes
+		// settings, so a provider slot leaves this task off rather than spawning.
+		expect(task.hasAgentPath).toBe(false);
+		expect(task.defaultAssignment).toEqual({ type: 'agent-model' });
+		expect(resolveLocalModelAssignment(undefined, 'directors-notes', DEFAULT_MODEL_MAP)).toEqual({
+			type: 'off',
+		});
+		expect(localModelAssignmentProblem('directors-notes', { type: 'system-one' })).toMatch(
+			/writes text/
+		);
 	});
 
 	it('Computer History digests is a text task that inherits the Housekeeping model, with no agent path', () => {

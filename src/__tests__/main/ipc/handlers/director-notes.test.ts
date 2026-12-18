@@ -86,6 +86,11 @@ vi.mock('../../../../main/utils/context-groomer', () => ({
 	groomContext: vi.fn(),
 }));
 
+// The local-model writer: its own suite covers the prompt and the router
+// verdicts; here only the routing to it and the shared finish are pinned.
+const localWriter = vi.hoisted(() => ({ writeSynopsisWithLocalModel: vi.fn() }));
+vi.mock('../../../../main/utils/director-notes-local-synopsis', () => localWriter);
+
 // Mock prompt-manager so getPrompt() returns mock content without needing disk I/O
 vi.mock('../../../../main/prompt-manager', () => ({
 	getPrompt: vi.fn((id: string) => {
@@ -1484,6 +1489,9 @@ describe('director-notes IPC handlers', () => {
 			expect(result.synopsis).toBe('# Synopsis\n\nWork was done.');
 			expect(result.generatedAt).toBeTypeOf('number');
 			expect(result.generatedAt).toBeLessThanOrEqual(Date.now());
+			expect(result.provider).toBe('claude-code');
+			expect(result.writtenBy).toBe('Claude Code');
+			expect(localWriter.writeSynopsisWithLocalModel).not.toHaveBeenCalled();
 
 			// Verify groomContext was called with file path in prompt (not inline JSON data)
 			const groomCall = vi.mocked(groomContext).mock.calls[0][0];
@@ -1493,6 +1501,61 @@ describe('director-notes IPC handlers', () => {
 			expect(groomCall.prompt).toContain('session-1');
 			// Verify no inline entry data (the prompt describes the schema but doesn't embed actual entries)
 			expect(groomCall.prompt).not.toContain('"Fixed a bug"');
+		});
+
+		it('writes with the assigned local model for the local-model sentinel, spawning no agent', async () => {
+			const { groomContext } = await import('../../../../main/utils/context-groomer');
+			const narrative = {
+				version: 1,
+				sections: [
+					{
+						kind: 'accomplishments',
+						title: 'Accomplishments',
+						items: [{ text: 'Shipped it', agent: 'Maestro' }],
+					},
+				],
+			};
+			localWriter.writeSynopsisWithLocalModel.mockResolvedValue({
+				status: 'written',
+				text: JSON.stringify(narrative),
+				durationMs: 42,
+				writtenBy: 'qwen3:latest on Ollama',
+				agentCount: 1,
+				entryCount: 3,
+				omittedCount: 0,
+			});
+
+			const handler = handlers.get('director-notes:generateSynopsis');
+			const result = await handler!({} as any, { lookbackDays: 7, provider: 'local-model' });
+
+			expect(groomContext).not.toHaveBeenCalled();
+			expect(mockAgentDetector.getAgent).not.toHaveBeenCalled();
+			expect(localWriter.writeSynopsisWithLocalModel).toHaveBeenCalledWith(
+				expect.objectContaining({ lookbackDays: 7 })
+			);
+			expect(result.success).toBe(true);
+			expect(result.narrative).toEqual(narrative);
+			expect(result.writtenBy).toBe('qwen3:latest on Ollama');
+			expect(result.provider).toBeUndefined();
+			expect(result.stats).toEqual({ agentCount: 1, entryCount: 3, durationMs: 42 });
+		});
+
+		it('returns the local writer refusal as the error, with no agent fallback', async () => {
+			const { groomContext } = await import('../../../../main/utils/context-groomer');
+			localWriter.writeSynopsisWithLocalModel.mockResolvedValue({
+				status: 'failed',
+				error: "Director's Notes has no local model.",
+			});
+
+			const handler = handlers.get('director-notes:generateSynopsis');
+			const result = await handler!({} as any, { lookbackDays: 7, provider: 'local-model' });
+
+			expect(result).toEqual({
+				success: false,
+				synopsis: '',
+				error: "Director's Notes has no local model.",
+			});
+			expect(groomContext).not.toHaveBeenCalled();
 		});
 
 		// The Ideal End State is read from settings at generation time rather than

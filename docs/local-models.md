@@ -34,9 +34,9 @@ The five panels are listed under **Models** in the sidebar; click one to open it
 
 One rule sorts every task. If its output is a **judgment** (a decision, label, score, vector, or transcript), it is **System One**: fast, small, and cheap to run often. If its output is **text written for someone to read or run**, it is **System Two**.
 
-| System One                                                                                                                          | System Two                                                                                                |
-| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Cue gate, Prompt-injection screen, Secret screen, Voice routing, Model routing, Tab cleanup suggestions, Semantic search, Dictation | Tab naming, Summaries, AI command mode, Git drafts, Spoken notices, Token proxy, Computer History digests |
+| System One                                                                                                                          | System Two                                                                                                                  |
+| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Cue gate, Prompt-injection screen, Secret screen, Voice routing, Model routing, Tab cleanup suggestions, Semantic search, Dictation | Tab naming, Summaries, AI command mode, Git drafts, Spoken notices, Token proxy, Computer History digests, Director's Notes |
 
 A task's assignment row sits on the panel of its system. Every message in Maestro that says where to pick a model for a task names that panel, for example "Settings > Models > System One".
 
@@ -352,6 +352,7 @@ What to know:
 | Model routing                   | One    | Embeddings or text generation      | Off                | Decides how much model and effort a turn needs, for an agent on Auto. See [Model routing and Auto](#model-routing-and-auto).                            |
 | Token proxy                     | Two    | Text generation                    | Housekeeping model | Summarizes large tool output for the token-conservation proxy.                                                                                          |
 | Computer History digests        | Two    | Text generation                    | Housekeeping model | Writes the 15-minute digests and 6-hour roll-ups of [Computer History](./computer-history#digests-optional) while its digest source is the local model. |
+| Director's Notes                | Two    | Text generation                    | Agent model        | Writes the [Director's Notes](./director-notes#ai-overview) AI Overview synopsis while its **Written by** setting is the local model.                   |
 | Local judge                     | One    | Text generation                    | Off                | The text model the System One local judge answers on: yes or no, pick one, or rate on a rubric. Its answers are not calibrated.                         |
 
 **Off** keeps the behavior a feature had before it could use a model. For Summaries that means Summarize & Continue still runs through an agent, as it did before; only the group chat participant summary is not written.

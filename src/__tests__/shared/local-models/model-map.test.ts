@@ -432,7 +432,11 @@ describe('tasksInheritingModelMapRole', () => {
 			'token-proxy',
 			'history-digests',
 		]);
-		expect(tasksInheritingModelMapRole(undefined, 'agent')).toEqual(['tab-summary', 'git-drafts']);
+		expect(tasksInheritingModelMapRole(undefined, 'agent')).toEqual([
+			'tab-summary',
+			'git-drafts',
+			'directors-notes',
+		]);
 		expect(tasksInheritingModelMapRole(undefined, 'refusal')).toEqual([]);
 	});
 
@@ -442,7 +446,11 @@ describe('tasksInheritingModelMapRole', () => {
 			'ai-command': AGENT_MODEL_ASSIGNMENT,
 			'tab-naming': { type: 'local' as const, modelId: QWEN3_1_7B_ID },
 		};
-		expect(tasksInheritingModelMapRole(assignments, 'agent')).toEqual(['ai-command', 'git-drafts']);
+		expect(tasksInheritingModelMapRole(assignments, 'agent')).toEqual([
+			'ai-command',
+			'git-drafts',
+			'directors-notes',
+		]);
 		expect(tasksInheritingModelMapRole(assignments, 'housekeeping')).toEqual([
 			'tab-summary',
 			'spoken-notices',

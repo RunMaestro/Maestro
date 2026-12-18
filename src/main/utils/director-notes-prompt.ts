@@ -22,6 +22,10 @@ import {
 	buildIdealEndStateBlock,
 	normalizeIdealEndState,
 } from '../../shared/directorNotesEndState';
+import { truncateAtWordBoundary } from '../../shared/formatters';
+import { toLocalYmd } from '../../shared/localDay';
+import { collapseWhitespace } from '../../shared/stringUtils';
+import type { HistoryEntry } from '../../shared/types';
 
 /** lookbackDays <= 0 means "all time" (no timestamp cutoff). */
 const LOOKBACK_ALL_TIME = 0;
@@ -73,6 +77,53 @@ export function sanitizeDisplayName(name: string): string {
 	);
 }
 
+/** The lookback window: its timestamp cutoff (0 for all time) and how a person reads it. */
+function synopsisWindow(lookbackDays: number): { cutoffTime: number; windowLabel: string } {
+	const cutoffTime =
+		lookbackDays > LOOKBACK_ALL_TIME ? Date.now() - lookbackDays * 24 * 60 * 60 * 1000 : 0;
+	const nowDate = new Date().toLocaleDateString('en-US', {
+		month: 'short',
+		day: 'numeric',
+		year: 'numeric',
+	});
+	const windowLabel =
+		cutoffTime === 0
+			? 'all time'
+			: `${lookbackDays} days (${new Date(cutoffTime).toLocaleDateString('en-US', {
+					month: 'short',
+					day: 'numeric',
+					year: 'numeric',
+				})} - ${nowDate})`;
+	return { cutoffTime, windowLabel };
+}
+
+/**
+ * The Ideal End State block that goes before the history, and the reminder
+ * that goes after it. Both are empty arrays when no end state is set.
+ */
+function endStateSections(endState: string): {
+	endStateBlock: string[];
+	endStateContractReminder: string[];
+} {
+	if (!endState) return { endStateBlock: [], endStateContractReminder: [] };
+	return {
+		endStateBlock: ['---', '', buildIdealEndStateBlock(endState), ''],
+		// The base prompt's output contract is its closing section, and the
+		// history (plus the end-state block) sits after it. Restate it last so the
+		// JSON rule is still the final thing read - free-form user prose landing
+		// between the contract and the response is exactly how a model talks
+		// itself into a preamble.
+		endStateContractReminder: [
+			'',
+			'---',
+			'',
+			'Reminder: the Ideal End State above is reference material. Your final',
+			'message is still a single JSON object and nothing else, now carrying four',
+			'sections: accomplishments, challenges, nextSteps, progress.',
+		],
+	};
+}
+
 /**
  * Build the batch-grooming prompt for a Director's Notes synopsis.
  *
@@ -106,8 +157,7 @@ export async function buildDirectorNotesSynopsisPrompt(params: {
 	const sharedHistoryFile = params.sharedHistoryFile ?? null;
 	const endState = normalizeIdealEndState(params.idealEndState);
 
-	const cutoffTime =
-		lookbackDays > LOOKBACK_ALL_TIME ? Date.now() - lookbackDays * 24 * 60 * 60 * 1000 : 0;
+	const { cutoffTime, windowLabel } = synopsisWindow(lookbackDays);
 
 	const sessionIds = await historyManager.listSessionsWithHistory();
 
@@ -152,39 +202,10 @@ export async function buildDirectorNotesSynopsisPrompt(params: {
 		)
 		.join('\n');
 
-	const nowDate = new Date().toLocaleDateString('en-US', {
-		month: 'short',
-		day: 'numeric',
-		year: 'numeric',
-	});
-	const windowLabel =
-		cutoffTime === 0
-			? 'all time'
-			: `${lookbackDays} days (${new Date(cutoffTime).toLocaleDateString('en-US', {
-					month: 'short',
-					day: 'numeric',
-					year: 'numeric',
-				})} - ${nowDate})`;
-
 	// Every `''` below is a blank line in the assembled prompt; the end-state
 	// sections collapse to nothing when no end state is configured, so the
 	// prompt for an unset end state is byte-for-byte the pre-feature prompt.
-	const endStateBlock = endState ? ['---', '', buildIdealEndStateBlock(endState), ''] : [];
-	// The base prompt's output contract is its closing section, and the manifest
-	// (plus any end-state block) now sits after it. Restate it last so the JSON
-	// rule is still the final thing read - free-form user prose landing between
-	// the contract and the response is exactly how a model talks itself into a
-	// preamble.
-	const endStateContractReminder = endState
-		? [
-				'',
-				'---',
-				'',
-				'Reminder: the Ideal End State above is reference material. Your final',
-				'message is still a single JSON object and nothing else, now carrying four',
-				'sections: accomplishments, challenges, nextSteps, progress.',
-			]
-		: [];
+	const { endStateBlock, endStateContractReminder } = endStateSections(endState);
 
 	// Runs performed by another Maestro instance against the same project (an
 	// agent living on the remote box, rather than one this machine drives over
@@ -225,4 +246,135 @@ export async function buildDirectorNotesSynopsisPrompt(params: {
 		agentCount,
 		entryCount: entryCount + (sharedHistoryFile?.entryCount ?? 0),
 	};
+}
+
+/** What the local builder reads of one history entry. */
+export type DirectorNotesInlineEntry = Pick<HistoryEntry, 'timestamp' | 'summary'> &
+	Partial<Pick<HistoryEntry, 'type' | 'success'>>;
+
+/** The history source the local builder reads entries from. */
+export interface DirectorNotesInlineHistorySource {
+	listSessionsWithHistory(): Promise<string[]>;
+	getEntries(sessionId: string): Promise<DirectorNotesInlineEntry[]>;
+}
+
+/** Entries run on other Maestro hosts, each already named for a person. */
+export interface DirectorNotesInlineSharedEntries {
+	hosts: string[];
+	entries: Array<DirectorNotesInlineEntry & { agentName: string }>;
+}
+
+/**
+ * The most of one summary a local synopsis reads. A summary is a line or two;
+ * a longer one is an agent's whole reply copied in, and the rest of the window
+ * matters more than its tail.
+ */
+export const INLINE_SUMMARY_MAX_CHARS = 400;
+
+export interface DirectorNotesLocalSynopsisPromptResult {
+	/** The history and the window facts, or '' when nothing is in the window. */
+	prompt: string;
+	agentCount: number;
+	entryCount: number;
+	/** In-window entries left out to fit `historyChars`, oldest first. */
+	omittedCount: number;
+}
+
+/**
+ * Build the user message for a synopsis written by a local model.
+ *
+ * A local model has no file tools, so the history is handed over inline
+ * instead of as a manifest of paths: one line per in-window entry, grouped
+ * under its agent, busiest agent first. The newest entries win when the window
+ * holds more than `historyChars`; the count left out is stated, so the model
+ * never reads a cut history as the whole one. The instructions are the system
+ * prompt (`director-notes-local`), so they are not repeated here.
+ */
+export async function buildDirectorNotesLocalSynopsisPrompt(params: {
+	historyManager: DirectorNotesInlineHistorySource;
+	sessionNameMap: Map<string, string>;
+	lookbackDays: number;
+	/** The most characters of history lines the prompt may carry. */
+	historyChars: number;
+	idealEndState?: string;
+	sharedEntries?: DirectorNotesInlineSharedEntries | null;
+	excludeSessionIds?: ReadonlySet<string>;
+}): Promise<DirectorNotesLocalSynopsisPromptResult> {
+	const { historyManager, sessionNameMap, lookbackDays } = params;
+	const endState = normalizeIdealEndState(params.idealEndState);
+	const { cutoffTime, windowLabel } = synopsisWindow(lookbackDays);
+
+	const inWindow: Array<{ agentName: string; entry: DirectorNotesInlineEntry }> = [];
+	for (const sessionId of await historyManager.listSessionsWithHistory()) {
+		if (params.excludeSessionIds?.has(sessionId)) continue;
+		const agentName = sanitizeDisplayName(sessionNameMap.get(sessionId) || sessionId);
+		for (const entry of await historyManager.getEntries(sessionId)) {
+			if (entry.timestamp >= cutoffTime) inWindow.push({ agentName, entry });
+		}
+	}
+	for (const entry of params.sharedEntries?.entries ?? []) {
+		if (entry.timestamp >= cutoffTime) {
+			inWindow.push({ agentName: sanitizeDisplayName(entry.agentName), entry });
+		}
+	}
+	if (inWindow.length === 0) {
+		return { prompt: '', agentCount: 0, entryCount: 0, omittedCount: 0 };
+	}
+
+	// Newest first, so the budget keeps the most recent work.
+	inWindow.sort((a, b) => b.entry.timestamp - a.entry.timestamp);
+	const kept = new Map<string, string[]>();
+	let used = 0;
+	let keptCount = 0;
+	for (const { agentName, entry } of inWindow) {
+		const line = inlineEntryLine(entry);
+		if (used + line.length + 1 > params.historyChars) break;
+		used += line.length + 1;
+		keptCount++;
+		const lines = kept.get(agentName);
+		if (lines) lines.push(line);
+		else kept.set(agentName, [line]);
+	}
+
+	const agentCount = new Set(inWindow.map((item) => item.agentName)).size;
+	const omittedCount = inWindow.length - keptCount;
+	// Busiest agent first: the order the output contract asks the items in.
+	const agentBlocks = [...kept.entries()]
+		.sort((a, b) => b[1].length - a[1].length)
+		.flatMap(([agentName, lines]) => ['', `### Session "${agentName}"`, '', ...lines]);
+	const { endStateBlock, endStateContractReminder } = endStateSections(endState);
+	const otherHosts = params.sharedEntries?.hosts.length
+		? [`Entries from other hosts (${params.sharedEntries.hosts.join(', ')}) are included.`]
+		: [];
+	const omitted =
+		omittedCount > 0
+			? [
+					`The ${omittedCount} oldest entries are left out to fit; the entries below are the newest.`,
+				]
+			: [];
+
+	const prompt = [
+		...endStateBlock,
+		'## Session History',
+		'',
+		`Lookback period: ${windowLabel}`,
+		`${agentCount} agents had ${inWindow.length} entries in the period.`,
+		...otherHosts,
+		...omitted,
+		'Each line is: date | entry type | outcome | summary.',
+		...agentBlocks,
+		...endStateContractReminder,
+	].join('\n');
+
+	return { prompt, agentCount, entryCount: inWindow.length, omittedCount };
+}
+
+/** One entry as one line: date, type, outcome, and the summary on a single line. */
+function inlineEntryLine(entry: DirectorNotesInlineEntry): string {
+	const outcome = entry.success === false ? 'failed' : entry.success === true ? 'ok' : '-';
+	const summary = truncateAtWordBoundary(
+		collapseWhitespace(entry.summary || '(no summary)'),
+		INLINE_SUMMARY_MAX_CHARS
+	);
+	return `- ${toLocalYmd(entry.timestamp)} | ${entry.type ?? '-'} | ${outcome} | ${summary}`;
 }

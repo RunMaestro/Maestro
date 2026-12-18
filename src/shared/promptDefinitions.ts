@@ -422,6 +422,14 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		encoreFlag: 'directorNotes',
 	},
 	{
+		id: 'director-notes-local',
+		filename: 'director-notes-local.md',
+		description:
+			"Director's Notes prompt for a local model or endpoint: the history arrives inline, no file tools",
+		category: 'system',
+		encoreFlag: 'directorNotes',
+	},
+	{
 		id: 'acappella-router',
 		filename: 'acappella-router.md',
 		description:
@@ -564,6 +572,14 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'includes',
 	},
 	{
+		id: '_director-notes-output',
+		filename: '_director-notes-output.md',
+		description:
+			"Director's Notes output contract: the JSON narrative shape, its sections and the final-message rules",
+		category: 'includes',
+		encoreFlag: 'directorNotes',
+	},
+	{
 		id: '_wizard-rich-replies',
 		filename: '_wizard-rich-replies.md',
 		description: 'Tells a wizard to draw mockups and diagrams inside its JSON `message`',
@@ -652,6 +668,7 @@ export const PROMPT_IDS = {
 	GROUP_CHAT_PARTICIPANT_SUMMARY_LOCAL: 'group-chat-participant-summary-local',
 	QUICK_CHAT_ROUTE: 'quick-chat-route',
 	DIRECTOR_NOTES: 'director-notes',
+	DIRECTOR_NOTES_LOCAL: 'director-notes-local',
 	ACAPPELLA_ROUTER: 'acappella-router',
 	ACAPPELLA_TRANSLATOR: 'acappella-translator',
 	FEEDBACK: 'feedback',
