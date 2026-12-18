@@ -4577,6 +4577,9 @@ registerSubcommands(program, {
 		{
 			'-o, --output <png>': 'Write the PNG here (no save dialog; ~ expanded)',
 			'--copy': 'Put the card on the clipboard',
+			'--background <n|name>':
+				'The painting to draw on, by number or name (default: the one last chosen in the preview)',
+			'--list-backgrounds': 'List the paintings and exit',
 		},
 		achievementCard,
 		{ json: 'Output the result as JSON' },

@@ -5,7 +5,8 @@
  * Pinned: copy and save act on the data URL they are handed (the one the
  * preview shows), a rejected clipboard or a failed save is reported rather
  * than passed off as success, and the CLI draw uses this renderer's own
- * figures with the cross-provider stats it waited for.
+ * figures with the cross-provider stats it waited for, on the painting it was
+ * asked for or else the one last chosen in the preview, and names it.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,9 +40,11 @@ vi.mock('../../../renderer/stores/notificationStore', () => ({
 }));
 
 const renderAchievementShareImage = vi.fn();
+const remembered = vi.hoisted(() => ({ background: 'constellation' }));
 vi.mock('../../../renderer/utils/achievementShareImage', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../renderer/utils/achievementShareImage')>()),
 	renderAchievementShareImage: (...args: unknown[]) => renderAchievementShareImage(...args),
+	readRememberedAchievementCardBackground: () => remembered.background,
 }));
 
 import {
@@ -133,13 +136,24 @@ describe('runRemoteAchievementCardCommand', () => {
 			success: true,
 			dataUrl: DATA_URL,
 			fileName: 'maestro-achievement-level-8.png',
+			background: 'constellation',
 		});
 		expect(renderAchievementShareImage.mock.calls[0][0]).toMatchObject({
 			autoRunStats,
 			handsOnTimeMs: 4_200_000,
+			background: 'constellation',
 		});
 		expect(resolvedStats).toEqual({ totalSessions: 42, isComplete: true });
 		expect(safeClipboardWriteImage).not.toHaveBeenCalled();
+	});
+
+	it('draws on the painting the request names over the remembered one', async () => {
+		const result = await runRemoteAchievementCardCommand({
+			action: 'render',
+			background: 'art-deco',
+		});
+		expect(result).toMatchObject({ success: true, background: 'art-deco' });
+		expect(renderAchievementShareImage.mock.calls[0][0]).toMatchObject({ background: 'art-deco' });
 	});
 
 	it('copies the same drawing for the copy action, and fails when the clipboard refuses', async () => {

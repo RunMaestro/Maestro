@@ -5824,11 +5824,13 @@ Show your leaderboard standing (About's standing strip): your rank, and the cond
 
 Copy or save your achievement share card (About's Share Your Card): the same PNG the preview shows
 
-| Option               | Description                                     | Default |
-| -------------------- | ----------------------------------------------- | ------- |
-| `-o, --output <png>` | Write the PNG here (no save dialog; ~ expanded) | -       |
-| `--copy`             | Put the card on the clipboard                   | -       |
-| `--json`             | Output the result as JSON                       | -       |
+| Option                   | Description                                                                              | Default |
+| ------------------------ | ---------------------------------------------------------------------------------------- | ------- |
+| `-o, --output <png>`     | Write the PNG here (no save dialog; ~ expanded)                                          | -       |
+| `--copy`                 | Put the card on the clipboard                                                            | -       |
+| `--background <n\|name>` | The painting to draw on, by number or name (default: the one last chosen in the preview) | -       |
+| `--list-backgrounds`     | List the paintings and exit                                                              | -       |
+| `--json`                 | Output the result as JSON                                                                | -       |
 
 ## `maestro-cli stats-project-tokens`
 

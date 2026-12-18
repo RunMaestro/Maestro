@@ -9,7 +9,8 @@
  * (the frame laid out at a 48px top rail) times --gilt-s. The pieces are cut
  * at 2 device pixels per unit, so at --gilt-fr: 48px each image is drawn 1:1
  * on a 2x screen and every piece lands on whole CSS pixels. Keep those counts
- * in step with the script.
+ * in step with the script, and with `src/renderer/utils/giltFrameCanvas.ts`,
+ * which paints the same frame on a canvas (the achievement share card).
  */
 
 .gilt,
