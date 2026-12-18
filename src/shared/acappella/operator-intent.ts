@@ -93,6 +93,76 @@ export function describeOperatorPlan(plan: OperatorPlan): string {
 	return plan.kind;
 }
 
+/** One action as a short key that names its target: `panel:left:close`, `command:gitLog`. */
+function operatorActionKey(action: OperatorAction): string {
+	switch (action.kind) {
+		case 'go-to': {
+			const tab = action.tabId ? `/${action.tabId}` : '';
+			const fresh = action.newTab ? `/new${action.tabName ? `:${action.tabName}` : ''}` : '';
+			return `go-to:${action.sessionId}${tab}${fresh}`;
+		}
+		case 'navigate': {
+			const request = action.request;
+			switch (request.action) {
+				case 'unread':
+				case 'agent':
+				case 'tab':
+					return `nav:${request.action}:${request.direction}`;
+				case 'unread-filter':
+					return `nav:unread-filter:${request.scope}:${request.mode}`;
+				case 'panel':
+					return `nav:panel:${request.side}:${request.mode}${request.tab ? `/${request.tab}` : ''}`;
+				case 'command':
+					return `nav:command:${request.id}`;
+				case 'file':
+					return `nav:file:${request.query}`;
+				case 'browse':
+					return `nav:browse:${request.address}`;
+				default:
+					return `nav:${request.action}`;
+			}
+		}
+		case 'open-surface':
+			return `surface:${action.surface}${action.tab ? `/${action.tab}` : ''}`;
+		case 'panel':
+			return `panel:${action.side}:${action.mode}${action.tab ? `/${action.tab}` : ''}`;
+		case 'run-command':
+			return `command:${action.id}`;
+		case 'open-file':
+			return `file:${action.query}`;
+		case 'browse':
+			return `browse:${action.address}`;
+		case 'open-tab':
+			return `open-tab:${action.tab}${action.url ? `:${action.url}` : ''}`;
+		case 'composer-input':
+			return `composer:${action.text}`;
+		case 'terminal-input':
+			return `terminal:${action.submit ? 'run' : 'type'}:${action.text}`;
+		default:
+			return action.kind;
+	}
+}
+
+/**
+ * A plan as a short stable key that names what it acts on, where
+ * {@link describeOperatorPlan} names only the kind of each step. A phrase corpus
+ * pins a spoken line to this key, so a planner change that sends the line
+ * somewhere else fails by name: `panel:left:close`, `go-to:a-main/t-auth`,
+ * `command:gitLog + open-tab:terminal`, `confirm command:closeAll`,
+ * `ask go-to:a-1 | go-to:a-2`. A guess from a partial fit is prefixed `tentative`.
+ */
+export function operatorPlanKey(plan: OperatorPlan): string {
+	const body =
+		plan.kind === 'run'
+			? plan.actions.map(operatorActionKey).join(' + ')
+			: plan.kind === 'confirm'
+				? `confirm ${operatorActionKey(plan.action)}`
+				: plan.kind === 'ask'
+					? `ask ${plan.options.map((option) => operatorActionKey(option.action)).join(' | ')}`
+					: 'refuse';
+	return plan.tentative ? `tentative ${body}` : body;
+}
+
 /** A sentence longer than this is a request, however it starts. */
 const MAX_COMMAND_WORDS = 12;
 
@@ -682,15 +752,23 @@ function matchPanels(text: string): OperatorAction[] | null {
 const BARE_PANEL_TAB = /^(?:files?|history|explorer|playbooks?)$/;
 
 const FILE_BY_NAME =
-	/^\s*(?:(?:ok|okay|hey|please)[\s,]+)*(?:open|show|show me|view|pull up|bring up|find|go to|edit)\s+(?:the\s+|a\s+)?file\s+(?:called\s+|named\s+)?(.+?)[\s.!?]*$/i;
+	/^\s*(?:(?:ok|okay|hey|please)[\s,]+)*(?:open|show|show me|view|pull up|bring up|find|go to|edit)\s+(?:the\s+|a\s+)?file\s+(called\s+|named\s+)?(.+?)[\s.!?]*$/i;
 const FILE_BY_EXTENSION =
 	/^\s*(?:(?:ok|okay|hey|please)[\s,]+)*(?:open|show|show me|view|pull up|bring up|edit)\s+(?:the\s+)?((?:[\w-]+\s+)*?[\w-]+(?:\s+dot\s+|\.)[a-z0-9]{1,5})[\s.!?]*$/i;
+/**
+ * What follows "the file" never starts a clause unless it is called that:
+ * "find the file where we register shortcuts" describes a file for an agent to
+ * find, while "open the file called what is new dot md" names one.
+ */
+const FILE_CLAUSE = /^(?:where|which|that|who|whose|when|how|why|what|with)\b/i;
 
 /** "Open the file read me dot md" / "open package.json": the query Fuzzy File Search takes. */
 function matchFile(utterance: string): OperatorAction | null {
 	// An address is a browser's, whatever verb opened it: "open github dot com".
 	if (spokenAddress(utterance)) return null;
-	const named = FILE_BY_NAME.exec(utterance)?.[1] ?? FILE_BY_EXTENSION.exec(utterance)?.[1];
+	const byName = FILE_BY_NAME.exec(utterance);
+	if (byName && !byName[1] && FILE_CLAUSE.test(byName[2])) return null;
+	const named = byName?.[2] ?? FILE_BY_EXTENSION.exec(utterance)?.[1];
 	if (!named) return null;
 	const query = named
 		.replace(/\s+dot\s+/gi, '.')

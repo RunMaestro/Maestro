@@ -13,61 +13,13 @@ import {
 	OPERATOR_NO_CONTROL,
 	matchOperatorChoice,
 	nearestOperatorCommands,
+	operatorPlanKey,
 	planOperatorIntent,
 	spokenNameScore,
 	type OperatorPlan,
 } from '../../shared/acappella/operator-intent';
 import type { OperatorAction } from '../../shared/acappella/operator';
-import type { RosterAgent } from '../../shared/acappella/protocol';
-import type { PaletteCommandInfo } from '../../shared/interfaceNavigation';
-
-function agent(
-	sessionId: string,
-	name: string,
-	tabs: Array<[string, string | null]> = []
-): RosterAgent {
-	return {
-		sessionId,
-		name,
-		agentType: 'claude-code',
-		cwd: '/repo',
-		tabs: tabs.map(([id, tabName]) => ({ id, name: tabName, lastActiveAt: null })),
-	};
-}
-
-const ROSTER: RosterAgent[] = [
-	agent('a-voice', 'acappella+', [['t-review', 'Operator review']]),
-	agent('a-sketch', 'burn/2026-10-15-sketch-book'),
-	agent('a-main', 'Maestro', [['t-auth', 'auth migration']]),
-	agent('a-marketing', 'Maestro Marketing'),
-	agent('a-site', 'RunMaestro.ai'),
-	agent('a-backend', 'Backend'),
-];
-
-const command = (id: string, label: string, keywords?: string[]): PaletteCommandInfo => ({
-	id,
-	label,
-	...(keywords ? { keywords } : {}),
-});
-
-const COMMANDS: PaletteCommandInfo[] = [
-	command('toggleSidebar', 'Toggle Sidebar'),
-	command('toggleRight', 'Toggle Right Panel'),
-	command('graph', 'View in Document Graph'),
-	command('lastGraph', 'Open Last Document Graph'),
-	command('fileSearch', 'Fuzzy File Search'),
-	command('gitDiff', 'Git: View Diff'),
-	command('gitLog', 'Git: View Log'),
-	command('theme', 'Change Theme'),
-	command('snooze', 'Snooze Tab'),
-	command('navBack', 'Navigate Back'),
-	command('closeAll', 'Close All Tabs'),
-	command('removeAgent', 'Remove Agent: acappella+'),
-	command('newAgent', 'Create New Agent'),
-	command('voice', 'Talk to Backend', ['voice']),
-	// A jump row: the roster owns these, so the planner must not offer it.
-	command('jump-a-backend', 'Jump to Backend'),
-];
+import { agent, COMMANDS, ROSTER } from '../fixtures/acappella/voice-lines';
 
 const context = { roster: ROSTER, commands: COMMANDS };
 const plan = (utterance: string): OperatorPlan | null => planOperatorIntent(utterance, context);
@@ -215,6 +167,20 @@ describe('planOperatorIntent: files, the browser, and closing what is open', () 
 		expect(actions(utterance)).toEqual(expected);
 	});
 
+	it.each([
+		'find the file where we register shortcuts and add one',
+		'open the file that handles routing',
+		'find the file with the bug',
+	])('reads "%s" as a file described for an agent, not one named', (utterance) => {
+		expect(plan(utterance)).toBeNull();
+	});
+
+	it('takes a name that reads like a clause when the file is called that', () => {
+		expect(actions('open the file called what is new dot md')).toEqual([
+			{ kind: 'open-file', query: 'what is new.md' },
+		]);
+	});
+
 	it('an address is a browser tab, whatever verb opened it', () => {
 		expect(actions('open github dot com')).toEqual([
 			{ kind: 'open-tab', tab: 'browser', url: 'https://github.com' },
@@ -292,6 +258,28 @@ describe('planOperatorIntent: saying no', () => {
 		expect(
 			plan('open the settings because I want to change how the theme looks in the left panel today')
 		).toBeNull();
+	});
+});
+
+describe('operatorPlanKey', () => {
+	it('names what each step acts on, in order', () => {
+		expect(operatorPlanKey(plan('go to the auth migration tab')!)).toBe('go-to:a-main/t-auth');
+		expect(operatorPlanKey(plan('go to backend and open a new terminal')!)).toBe(
+			'go-to:a-backend + open-tab:terminal'
+		);
+		expect(operatorPlanKey(plan('next unread')!)).toBe('nav:unread:next');
+		expect(operatorPlanKey(plan('run git status in the terminal')!)).toBe(
+			'terminal:run:git status'
+		);
+	});
+
+	it('marks a confirmation, a question and a tentative refusal', () => {
+		expect(operatorPlanKey(plan('close all tabs')!)).toBe('confirm command:closeAll');
+		const tied = planOperatorIntent('go to the api', {
+			roster: [agent('a-1', 'API Server'), agent('a-2', 'API Client')],
+		});
+		expect(operatorPlanKey(tied!)).toBe('ask go-to:a-1 | go-to:a-2');
+		expect(operatorPlanKey(plan('collapse the foo panel')!)).toBe('tentative refuse');
 	});
 });
 
