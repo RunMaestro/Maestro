@@ -2314,6 +2314,83 @@ describe('useBatchProcessor hook', () => {
 			);
 		});
 
+		it('reports failed when the run is stopped from an agent error pause with its task still in flight', async () => {
+			mockSingleTaskDoc(2, '- [ ] Task 1\n- [ ] Task 2', '- [x] Task 1\n- [ ] Task 2');
+
+			let finishTask: () => void = () => {};
+			let pauseHandler:
+				| ((sessionId: string, error: AgentError, documentIndex: number) => void)
+				| null = null;
+			// The agent error pauses the run while the task that raised it is still running.
+			mockOnSpawnAgent.mockImplementation(async () => {
+				pauseHandler?.(
+					'test-session-id',
+					{
+						type: 'agent_crashed',
+						message: 'boom',
+						recoverable: true,
+						timestamp: Date.now(),
+					},
+					0
+				);
+				await new Promise<void>((resolve) => {
+					finishTask = resolve;
+				});
+				return makeSpawnResult({});
+			});
+
+			const { result } = setupProcessor();
+			pauseHandler = result.current.pauseBatchOnError;
+
+			let startPromise: Promise<void> = Promise.resolve();
+			act(() => {
+				startPromise = result.current.startBatchRun(
+					'test-session-id',
+					{
+						documents: [{ filename: 'tasks', resetOnCompletion: false }],
+						prompt: 'Test',
+						loopEnabled: false,
+					},
+					'/test/folder'
+				);
+			});
+			await waitFor(() =>
+				expect(result.current.getBatchState('test-session-id').errorPaused).toBe(true)
+			);
+
+			// Stop clears the pause now; the runner only gets to look once the task settles.
+			act(() => {
+				result.current.stopBatchRun('test-session-id');
+			});
+			expect(result.current.getBatchState('test-session-id').errorPaused).toBe(false);
+			await act(async () => {
+				finishTask();
+				await startPromise;
+			});
+
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+			expect(mockOnComplete).toHaveBeenCalledWith(
+				expect.objectContaining({ wasStopped: true, failed: true })
+			);
+		});
+
+		it("reports the agent's halt marker as halted, not as stopped or failed", async () => {
+			mockSingleTaskDoc(
+				2,
+				'- [ ] Task 1\n- [ ] Task 2',
+				'- [x] Task 1\n- [ ] Task 2\n\n<!-- maestro:halt: nothing left to do -->'
+			);
+
+			await runBatch({
+				config: { documents: [{ filename: 'tasks', resetOnCompletion: false }] },
+			});
+
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+			expect(mockOnComplete).toHaveBeenCalledWith(
+				expect.objectContaining({ halted: true, wasStopped: false, failed: false })
+			);
+		});
+
 		it('should await error resolution when processTask throws on last task and resume re-reads document', async () => {
 			const sessions = [createMockSession()];
 

@@ -4,7 +4,11 @@ import { useBatchKillAction } from '../../../../renderer/hooks/batch/internal/us
 import type { AutoRunFlushState } from '../../../../renderer/hooks/batch/internal/batchFlushState';
 import type { ErrorResolutionEntry } from '../../../../renderer/hooks/batch/internal/useBatchControlActions';
 import { DEFAULT_BATCH_STATE } from '../../../../renderer/hooks/batch/batchReducer';
-import { useBatchStore } from '../../../../renderer/stores/batchStore';
+import {
+	noteAutoRunEndingOnAgentError,
+	takeAutoRunEndedOnAgentError,
+	useBatchStore,
+} from '../../../../renderer/stores/batchStore';
 import type { AgentError } from '../../../../renderer/types';
 
 const endAutoRun = vi.fn(async () => undefined);
@@ -301,6 +305,83 @@ describe('useBatchKillAction', () => {
 				totalCostUsd: 3.75,
 			})
 		);
+	});
+
+	it('reports a run stopped from an agent error pause, then killed, as failed', async () => {
+		const { hook, onComplete } = setupHook();
+		useBatchStore.setState({
+			batchRunStates: {
+				sess: {
+					...DEFAULT_BATCH_STATE,
+					isRunning: true,
+					errorPaused: true,
+					error: { type: 'agent_crashed', message: 'boom' } as AgentError,
+				},
+			},
+		});
+		// Stop records the pause and clears the error; the kill comes after.
+		noteAutoRunEndingOnAgentError('sess');
+		useBatchStore.setState({
+			batchRunStates: { sess: { ...DEFAULT_BATCH_STATE, isRunning: true, isStopping: true } },
+		});
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ failed: true }));
+		// Spent: nothing is left over for the agent's next run.
+		expect(takeAutoRunEndedOnAgentError('sess')).toBe(false);
+	});
+
+	it('reports the completion only after the run processes have been killed', async () => {
+		getActiveProcesses.mockResolvedValue([{ sessionId: 'sess-batch-1' }]);
+		const order: string[] = [];
+		let finishKill: () => void = () => {};
+		killProcess.mockImplementation(
+			() =>
+				new Promise<undefined>((resolve) => {
+					finishKill = () => {
+						order.push('killed');
+						resolve(undefined);
+					};
+				})
+		);
+		const { hook, onComplete } = setupHook();
+		onComplete.mockImplementation(() => order.push('completed'));
+
+		let killing: Promise<void> = Promise.resolve();
+		await act(async () => {
+			killing = hook.result.current.killBatchRun('sess');
+			await vi.waitFor(() => expect(killProcess).toHaveBeenCalledWith('sess-batch-1'));
+		});
+		// The worker is still alive: a subscriber must not have been told the run ended.
+		expect(onComplete).not.toHaveBeenCalled();
+
+		await act(async () => {
+			finishKill();
+			await killing;
+		});
+		expect(order).toEqual(['killed', 'completed']);
+		// The totals are the ones captured before the kill.
+		expect(onComplete).toHaveBeenCalledWith(
+			expect.objectContaining({ completedTasks: 3, totalTasks: 5, elapsedTimeMs: 12_345 })
+		);
+	});
+
+	it('broadcasts the run as stopping before it clears it, so a mirror reads the kill as stopped', async () => {
+		const running = { ...DEFAULT_BATCH_STATE, isRunning: true };
+		useBatchStore.setState({ batchRunStates: { sess: running } });
+		const { hook, broadcastAutoRunState } = setupHook();
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		expect(broadcastAutoRunState.mock.calls).toEqual([
+			['sess', { ...running, isStopping: true }],
+			['sess', null],
+		]);
 	});
 
 	it('kills processes filtered by the session prefix', async () => {

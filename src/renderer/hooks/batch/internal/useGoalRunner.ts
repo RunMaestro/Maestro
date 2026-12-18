@@ -38,7 +38,7 @@ import { gitService } from '../../../services/git';
 import { logger } from '../../../utils/logger';
 import { notifyToast } from '../../../stores/notificationStore';
 import { useSessionStore, selectSessionById } from '../../../stores/sessionStore';
-import { useBatchStore } from '../../../stores/batchStore';
+import { takeAutoRunEndedOnAgentError, useBatchStore } from '../../../stores/batchStore';
 import {
 	noteAutoRunStatsId,
 	trackAutoRunLaunch,
@@ -305,6 +305,8 @@ export function useGoalRunner({
 			// Initialize visibility-based time tracking and reset the stop flag.
 			timeTracking.startTracking(sessionId, carriedElapsedMs);
 			stopRequestedRefs.current[sessionId] = false;
+			// Nothing an earlier run left behind decides how this one ended.
+			takeAutoRunEndedOnAgentError(sessionId);
 
 			// Goal mode has no worktree - the agent runs in its own cwd. SSH remains
 			// honored inside onSpawnAgent regardless of the cwd override.
@@ -1086,6 +1088,12 @@ export function useGoalRunner({
 			// notes stay until the next run: the last reply has only just landed.
 			clearPendingSteeringNotes(sessionId);
 
+			// Before COMPLETE_BATCH drops the error: the run was ended from an agent
+			// error pause, or ran out (its last iteration, a deadlock) with an agent
+			// error still standing. A limit error is awaited above; any other agent
+			// error parks the batch without stopping the loop.
+			const failed = takeAutoRunEndedOnAgentError(sessionId) || endedOnAgentError;
+
 			// Always flush debounced updates and dispatch COMPLETE_BATCH to clean up state.
 			flushDebouncedUpdate(sessionId);
 			dispatch({ type: 'COMPLETE_BATCH', sessionId, finalSessionIds: agentSessionIds });
@@ -1107,7 +1115,7 @@ export function useGoalRunner({
 					totalCostUsd: totalCost,
 					documentsProcessed: 0,
 					documents: [],
-					failed: endedOnAgentError,
+					failed,
 					kind: 'goal-driven',
 					result: finalDetails,
 					...(autoRunProgramme ? { programmeEntryId: finalEntryId } : {}),

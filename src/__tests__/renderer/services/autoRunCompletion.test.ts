@@ -35,6 +35,13 @@ describe('autoRunEndStatus', () => {
 		expect(autoRunEndStatus({ wasStopped: true })).toBe('stopped');
 		// Ending a run from an agent error pause also stops it: failed wins.
 		expect(autoRunEndStatus({ wasStopped: true, failed: true })).toBe('failed');
+		// A run that ran out with an agent error unresolved was never stopped.
+		expect(autoRunEndStatus({ wasStopped: false, failed: true })).toBe('failed');
+	});
+
+	it("reads the agent's halt marker as stopped, though the run does not count as stopped", () => {
+		expect(autoRunEndStatus({ wasStopped: false, halted: true })).toBe('stopped');
+		expect(autoRunEndStatus({ wasStopped: false, halted: true, failed: true })).toBe('failed');
 	});
 });
 

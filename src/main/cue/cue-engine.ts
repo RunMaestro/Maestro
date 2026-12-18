@@ -760,6 +760,7 @@ export class CueEngine {
 				});
 			},
 			onRunCompleted: (sessionId, result, subscriptionName, chainDepth, chainRootId) => {
+				this.noteAutoRunLaunch(sessionId, result, subscriptionName, chainDepth, chainRootId);
 				this.finalizeRunLifecycle(result, { recordFailureStreak: true });
 				this.maybeSelfDestructOnce(sessionId, result, subscriptionName);
 				recordTelemetryRunCompleted({
@@ -923,7 +924,7 @@ export class CueEngine {
 				chainDepth,
 				chainRootId,
 				parentEventId
-			) => {
+			) =>
 				this.dispatchService.dispatchSubscription(
 					ownerSessionId,
 					sub,
@@ -933,8 +934,7 @@ export class CueEngine {
 					undefined, // no prompt override on chained completions
 					chainRootId,
 					parentEventId
-				);
-			},
+				),
 			onLog: meteredOnLog,
 			maxChainDepth: MAX_CHAIN_DEPTH,
 			getBoundaryPresetConfig,
@@ -2922,6 +2922,40 @@ export class CueEngine {
 	 */
 	notifyAutoRunCompleted(completion: CueAutoRunCompletion): number {
 		return this.completionService.notifyAutoRunCompleted(completion);
+	}
+
+	/**
+	 * A finished run whose action was `autorun` started an Auto Run. Record which
+	 * run started it, under the agent it runs in, so the run's `autorun.completed`
+	 * event continues this chain (see `noteAutoRunLaunched()`). A worktree target
+	 * other than an open worktree agent names no agent yet, so nothing is recorded
+	 * and that run ends as a new root.
+	 */
+	private noteAutoRunLaunch(
+		sessionId: string,
+		result: CueRunResult,
+		subscriptionName: string,
+		chainDepth?: number,
+		chainRootId?: string
+	): void {
+		if (result.status !== 'completed') return;
+		const sub = this.registry
+			.snapshot()
+			.get(sessionId)
+			?.config.subscriptions.find((candidate) => candidate.name === subscriptionName);
+		if (sub?.action !== 'autorun') return;
+		const worktree = sub.auto_run?.worktree;
+		const runsIn = !worktree
+			? sessionId
+			: worktree.mode === 'existing-open'
+				? worktree.agent_id
+				: undefined;
+		if (!runsIn) return;
+		this.completionService.noteAutoRunLaunched(runsIn, {
+			runId: result.runId,
+			chainDepth: chainDepth ?? 0,
+			chainRootId,
+		});
 	}
 
 	/** Clear all fan-in state for a session (when Cue is disabled or session removed) */

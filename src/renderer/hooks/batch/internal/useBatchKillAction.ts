@@ -4,7 +4,12 @@ import type { BatchRunState } from '../../../types';
 import { formatElapsedTime } from '../../../../shared/formatters';
 import { logger } from '../../../utils/logger';
 import { generateId } from '../../../utils/ids';
-import { isAutoRunPausedOnAgentError, isMirroredBatchRun } from '../../../stores/batchStore';
+import {
+	isMirroredBatchRun,
+	noteAutoRunEndingOnAgentError,
+	takeAutoRunEndedOnAgentError,
+	useBatchStore,
+} from '../../../stores/batchStore';
 import type { BatchAction } from '../batchReducer';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
@@ -90,9 +95,22 @@ export function useBatchKillAction({
 			// the comment on the trailing power.removeReason call.
 			stopRequestedRefs.current[sessionId] = true;
 
-			// Read before anything below clears the pause: a run killed while an
+			// Recorded before anything below clears the pause: a run killed while an
 			// agent error stands ended on that error (Cue reports it as `failed`).
-			const endedOnAgentError = isAutoRunPausedOnAgentError(sessionId);
+			noteAutoRunEndingOnAgentError(sessionId);
+
+			// A client mirroring this run reads how it ended off the last frame it
+			// drew, and the frame sent at the end of a kill is no run at all. Say the
+			// run is being stopped first, as Stop does, so a kill does not mirror as
+			// a run that reached its end.
+			const runningState = useBatchStore.getState().batchRunStates[sessionId];
+			if (runningState?.isRunning && !runningState.isStopping) {
+				broadcastAutoRunState(sessionId, { ...runningState, isStopping: true });
+			}
+
+			// The run's completion, built while its totals can still be read and
+			// reported after its processes are gone (step 1c).
+			let completion: BatchCompleteInfo | undefined;
 
 			// 0. Flush Auto Run stats + history BEFORE we tear down timeTracking below.
 			//    stopTracking() deletes the tracker, so elapsed time must be captured now.
@@ -187,42 +205,31 @@ export function useBatchKillAction({
 					);
 				}
 
-				// Fire onComplete here so the kill path records local stats and submits to
-				// the leaderboard. The natural-loop cleanup is unreliable for this: it calls
-				// timeTracking.stopTracking before reading getElapsedTime, so it would invoke
-				// onComplete with elapsedTimeMs:0, which the handler gates out.
-				// Wrapped in try/catch so a callback failure can't block process kill or
-				// the COMPLETE_BATCH/broadcast/stopTracking cleanup that follows.
-				if (isMountedRef.current && onComplete) {
-					try {
-						onComplete({
-							sessionId,
-							sessionName: flushState.sessionName,
-							completedTasks: finalTotals.totalCompletedTasks,
-							totalTasks: Math.max(flushState.getTotalTasks(), finalTotals.totalCompletedTasks),
-							wasStopped: true,
-							elapsedTimeMs: finalTotals.totalElapsedMs,
-							carriedElapsedMs: flushState.carriedElapsedMs,
-							inputTokens: finalTotals.totalInputTokens,
-							outputTokens: finalTotals.totalOutputTokens,
-							totalCostUsd: finalTotals.totalCost,
-							documentsProcessed: flushState.getDocumentsProcessed(),
-							documents: flushState.getDocuments?.() ?? [],
-							failed: endedOnAgentError,
-							// Left undefined when a registration predates the field; the
-							// handler counts a missing kind as spec-driven.
-							kind: flushState.kind,
-							result: `Auto Run stopped: completed ${finalTotals.totalCompletedTasks} of ${Math.max(flushState.getTotalTasks(), finalTotals.totalCompletedTasks)} tasks across ${flushState.getDocumentsProcessed()} document(s).`,
-							...(programmeEntryId ? { programmeEntryId } : {}),
-						});
-					} catch (completeError) {
-						logger.error(
-							'[BatchProcessor:killBatchRun] onComplete callback threw:',
-							undefined,
-							completeError
-						);
-					}
-				}
+				// The kill path owns onComplete (local stats, the leaderboard, the toast,
+				// Cue's `autorun.completed`). The natural-loop cleanup is unreliable for
+				// this: it calls timeTracking.stopTracking before reading getElapsedTime,
+				// so it would invoke onComplete with elapsedTimeMs:0, which the handler
+				// gates out. Built here, from the totals just captured; sent below.
+				completion = {
+					sessionId,
+					sessionName: flushState.sessionName,
+					completedTasks: finalTotals.totalCompletedTasks,
+					totalTasks: Math.max(flushState.getTotalTasks(), finalTotals.totalCompletedTasks),
+					wasStopped: true,
+					elapsedTimeMs: finalTotals.totalElapsedMs,
+					carriedElapsedMs: flushState.carriedElapsedMs,
+					inputTokens: finalTotals.totalInputTokens,
+					outputTokens: finalTotals.totalOutputTokens,
+					totalCostUsd: finalTotals.totalCost,
+					documentsProcessed: flushState.getDocumentsProcessed(),
+					documents: flushState.getDocuments?.() ?? [],
+					failed: takeAutoRunEndedOnAgentError(sessionId),
+					// Left undefined when a registration predates the field; the
+					// handler counts a missing kind as spec-driven.
+					kind: flushState.kind,
+					result: `Auto Run stopped: completed ${finalTotals.totalCompletedTasks} of ${Math.max(flushState.getTotalTasks(), finalTotals.totalCompletedTasks)} tasks across ${flushState.getDocumentsProcessed()} document(s).`,
+					...(programmeEntryId ? { programmeEntryId } : {}),
+				};
 			}
 
 			// 1. Kill all active batch processes for this session and wait for termination before cleanup.
@@ -253,6 +260,23 @@ export function useBatchKillAction({
 			// never runs while the run's process is still alive. An aborted spawn also kills its
 			// own process by its exact key, which covers one that started after the list above.
 			abortAutoRunTurns(sessionId);
+
+			// 1c. Report the run's end, now that the processes doing its work are gone:
+			// an `autorun.completed` subscriber (a reviewer, the next run) must not
+			// start while the worker can still write files. Wrapped in try/catch so a
+			// callback failure can't block the COMPLETE_BATCH/broadcast/stopTracking
+			// cleanup that follows.
+			if (completion && isMountedRef.current && onComplete) {
+				try {
+					onComplete(completion);
+				} catch (completeError) {
+					logger.error(
+						'[BatchProcessor:killBatchRun] onComplete callback threw:',
+						undefined,
+						completeError
+					);
+				}
+			}
 
 			// 2. (Stop flag was set synchronously at the top of this function, before any await.)
 

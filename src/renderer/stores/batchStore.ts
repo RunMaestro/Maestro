@@ -146,6 +146,32 @@ export function isAutoRunPausedOnAgentError(sessionId: string): boolean {
 	);
 }
 
+/** Agents whose Auto Run was ended (Stop, Abort, Kill) while paused on an agent error. */
+const runsEndedOnAgentError = new Set<string>();
+
+/**
+ * Call when a run is being ended, BEFORE the pause is cleared (`SET_STOPPING`
+ * and `COMPLETE_BATCH` both drop the error): records that the run ended on an
+ * agent error, so its end still reads as `failed` once the runner finishes the
+ * task in flight. Returns whether it did.
+ */
+export function noteAutoRunEndingOnAgentError(sessionId: string): boolean {
+	const paused = isAutoRunPausedOnAgentError(sessionId);
+	if (paused) runsEndedOnAgentError.add(sessionId);
+	return paused;
+}
+
+/**
+ * Whether the run that is finishing ended on an agent error: it was ended from
+ * the pause (`noteAutoRunEndingOnAgentError()`), or it ran out with the error
+ * still standing. Read once, at the run's end, before `COMPLETE_BATCH`; the
+ * record is dropped with the read.
+ */
+export function takeAutoRunEndedOnAgentError(sessionId: string): boolean {
+	const ended = runsEndedOnAgentError.delete(sessionId);
+	return ended || isAutoRunPausedOnAgentError(sessionId);
+}
+
 /** List of session IDs with active batches */
 export function selectActiveBatchSessionIds(s: BatchStoreState): string[] {
 	return Object.entries(s.batchRunStates)

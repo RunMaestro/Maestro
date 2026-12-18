@@ -17,7 +17,11 @@ import {
 import { ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import { pluginJson } from '../../../../../shared/plugins/plugin-json';
 import type { Theme } from '../../../../types';
-import type { PipelineNode, TriggerNodeData } from '../../../../../shared/cue-pipeline-types';
+import type {
+	CuePipelineSessionInfo,
+	PipelineNode,
+	TriggerNodeData,
+} from '../../../../../shared/cue-pipeline-types';
 import { CUE_COLOR } from '../../../../../shared/cue-pipeline-types';
 import { DEFAULT_PRESENCE_AWAY_MINUTES } from '../../../../../shared/cue/contracts';
 import { normalizeWebhookPath } from '../../../../../shared/cue';
@@ -71,10 +75,12 @@ type TriggerFieldSchema =
 interface TriggerConfigProps {
 	node: PipelineNode;
 	theme: Theme;
+	/** The agents on the canvas: names an `autorun.completed` source that YAML gave only by id. */
+	sessions?: CuePipelineSessionInfo[];
 	onUpdateNode: (nodeId: string, data: Partial<TriggerNodeData>) => void;
 }
 
-export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps) {
+export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerConfigProps) {
 	const data = node.data as TriggerNodeData;
 	const [pluginConfigError, setPluginConfigError] = useState('');
 	const pluginDraftValid = useRef(true);
@@ -103,13 +109,26 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 	// The `autorun.completed` source box, as typed. Kept as text so a comma or a
 	// space the user is still typing survives the parse into names.
 	const [autoRunSourceText, setAutoRunSourceText] = useState(() =>
-		agentListText(data.config.source_session)
+		autoRunSourceDisplay(data.config, sessions)
 	);
 
 	useEffect(() => {
 		setGithubWebhookOpen(hasWebhookTriggerConfig(data.config));
-		setAutoRunSourceText(agentListText(data.config.source_session));
+		setAutoRunSourceText(autoRunSourceDisplay(data.config, sessions));
 	}, [node.id]);
+
+	// The source changed underneath the box: Discard restores the saved config
+	// under the same node id. Typing changes it too, and then the box already
+	// names the same agents, so that text stays as typed (a trailing comma or
+	// space included).
+	const configuredAutoRunSource = autoRunSourceDisplay(localConfig, sessions);
+	useEffect(() => {
+		setAutoRunSourceText((typed) =>
+			parseAgentList(typed).join('\n') === parseAgentList(configuredAutoRunSource).join('\n')
+				? typed
+				: configuredAutoRunSource
+		);
+	}, [configuredAutoRunSource]);
 
 	const themedInputStyle = getInputStyle(theme);
 	const themedLabelStyle = getLabelStyle(theme);
@@ -148,14 +167,7 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 	const updateAutoRunSource = useCallback(
 		(raw: string) => {
 			setAutoRunSourceText(raw);
-			const names = Array.from(
-				new Set(
-					raw
-						.split(',')
-						.map((entry) => entry.trim())
-						.filter(Boolean)
-				)
-			);
+			const names = parseAgentList(raw);
 			const next = { ...localConfig };
 			delete next.source_session_ids;
 			if (names.length === 0) {
@@ -790,9 +802,34 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 	}
 }
 
-/** A `source_session` value as the text box shows it. */
-function agentListText(value: string | string[] | undefined): string {
-	return Array.isArray(value) ? value.join(', ') : (value ?? '');
+/** The agent names typed into a comma-separated box, each once, in order. */
+function parseAgentList(raw: string): string[] {
+	return Array.from(
+		new Set(
+			raw
+				.split(',')
+				.map((entry) => entry.trim())
+				.filter(Boolean)
+		)
+	);
+}
+
+/**
+ * An `autorun.completed` source as the text box shows it: the names in
+ * `source_session`, or, for a subscription that names its source only by
+ * `source_session_ids`, each id's agent name (the id itself when no agent on
+ * the canvas has it; the runtime matches a `source_session` entry by name or id).
+ */
+function autoRunSourceDisplay(
+	config: TriggerNodeData['config'],
+	sessions: CuePipelineSessionInfo[] | undefined
+): string {
+	const names = [config.source_session ?? []].flat();
+	if (names.length > 0) return names.join(', ');
+	return [config.source_session_ids ?? []]
+		.flat()
+		.map((id) => sessions?.find((session) => session.id === id)?.name ?? id)
+		.join(', ');
 }
 
 interface MaxNotificationsControlProps {

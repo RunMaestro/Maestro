@@ -442,8 +442,15 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 							>
 								source_session
 							</code>{' '}
-							(the agent whose Auto Run to wait for). Use it to have another agent review a
-							playbook&apos;s work.
+							or{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								source_session_ids
+							</code>{' '}
+							(the agent whose Auto Run to wait for, by name or by id). Use it to have another agent
+							review a playbook&apos;s work.
 						</p>
 					</div>
 					<div>
@@ -935,7 +942,8 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 								{'{{CUE_AUTORUN_COMPLETED_TASKS}}'}
 							</code>{' '}
 							/ <code style={{ color: theme.colors.accent }}>{'{{CUE_AUTORUN_TOTAL_TASKS}}'}</code>{' '}
-							- Tasks the Auto Run completed, and its total (autorun.completed)
+							- Tasks the Auto Run completed, and the tasks in its documents (those checked before
+							the run included). For a goal run: its progress out of 100 (autorun.completed)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_TASK_FILE}}'}</code> - File path
@@ -1161,7 +1169,21 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 							>
 								source_session
 							</code>{' '}
-							to an array of session names.
+							to an array of session names. This is for{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								agent.completed
+							</code>
+							: on an{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								autorun.completed
+							</code>{' '}
+							trigger a list fires as soon as any one of the agents ends its Auto Run.
 						</p>
 						<div
 							className="font-mono text-xs p-2 rounded border mt-1"

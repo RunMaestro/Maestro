@@ -15,6 +15,7 @@ import {
 	useBatchStore,
 	isAutoRunPausedOnAgentError,
 	isMirroredBatchRun,
+	takeAutoRunEndedOnAgentError,
 } from '../../../stores/batchStore';
 import { useSessionStore, selectSessionById } from '../../../stores/sessionStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
@@ -349,6 +350,8 @@ export function useBatchRunner({
 				// Reset stop flag for this session
 				stopRequestedRefs.current[sessionId] = false;
 				delete errorResolutionRefs.current[sessionId];
+				// Nothing an earlier run left behind decides how this one ended.
+				takeAutoRunEndedOnAgentError(sessionId);
 
 				// Set up worktree if enabled using extracted hook.
 				// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
@@ -1994,6 +1997,11 @@ export function useBatchRunner({
 			// one has only just landed, and it is the one the operator is waiting on.
 			clearPendingSteeringNotes(sessionId);
 
+			// Before COMPLETE_BATCH drops the error: the run was ended from an agent
+			// error pause (Stop or Abort, even with a task still in flight), or ran
+			// out with the error still standing.
+			const failed = takeAutoRunEndedOnAgentError(sessionId) || endedOnAgentError;
+
 			// Reset state for this session using COMPLETE_BATCH action
 			// (not updateBatchStateAndBroadcast which only supports UPDATE_PROGRESS)
 			dispatch({
@@ -2022,7 +2030,8 @@ export function useBatchRunner({
 					totalCostUsd: finalTotals.totalCost,
 					documentsProcessed: documents.length,
 					documents: documents.map((d) => d.filename),
-					failed: endedOnAgentError,
+					failed,
+					halted: haltRequest !== null,
 					kind: 'spec-driven',
 					result: finalDetails,
 					...(autoRunProgramme ? { programmeEntryId: finalEntryId } : {}),

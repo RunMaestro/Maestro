@@ -65,6 +65,12 @@ function buildHaystack(
 		if (typeof p.filename === 'string') parts.push(p.filename);
 		if (typeof p.title === 'string') parts.push(p.title);
 		if (p.number !== undefined && p.number !== null) parts.push(`#${String(p.number)}`);
+		// What an `agent.completed` / `autorun.completed` row shows: the agent the
+		// event came from, and how its Auto Run ended.
+		if (typeof p.sourceSession === 'string') parts.push(p.sourceSession);
+		if (entry.event.type === 'autorun.completed' && typeof p.status === 'string') {
+			parts.push(p.status);
+		}
 	}
 	// Include the OUTPUT body so users can search by anything the run printed
 	// (PR URLs, file paths, error messages). Trim each stream to a sensible

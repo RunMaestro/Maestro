@@ -358,27 +358,31 @@ Fires once when an agent's Auto Run ends: after the last task of the last docume
 
 `agent.completed` does not cover this. Auto Run tasks are batch processes that `agent.completed` never matches, and it would fire once per task if it did. `autorun.completed` is one event per run.
 
-**Required fields:**
+**Required fields (at least one of the two):**
 
-| Field            | Type           | Description                                                           |
-| ---------------- | -------------- | --------------------------------------------------------------------- |
-| `source_session` | string or list | Name(s) or id(s) of the agent(s) whose Auto Run to wait for (any one) |
+| Field                | Type           | Description                                                           |
+| -------------------- | -------------- | --------------------------------------------------------------------- |
+| `source_session`     | string or list | Name(s) or id(s) of the agent(s) whose Auto Run to wait for (any one) |
+| `source_session_ids` | string or list | Stable agent id(s) of the same agents                                 |
+
+Either field alone identifies the source. Give both and an agent that matches either one fires the subscription, so a rename does not break it.
 
 **Optional fields:**
 
-| Field                | Type           | Description                                                                                          |
-| -------------------- | -------------- | ---------------------------------------------------------------------------------------------------- |
-| `source_session_ids` | string or list | Stable agent id(s). Matched as well as `source_session`, so a rename does not break it               |
-| `filter`             | object         | Narrow by `status`, `completedTasks`, `totalTasks` (see [filters](./maestro-cue-advanced#filtering)) |
+| Field    | Type   | Description                                                                                          |
+| -------- | ------ | ---------------------------------------------------------------------------------------------------- |
+| `filter` | object | Narrow by `status`, `completedTasks`, `totalTasks` (see [filters](./maestro-cue-advanced#filtering)) |
 
 **Behavior:**
 
 - Fires once per Auto Run, for spec-driven (document) runs and goal-driven runs alike
 - Fires however the run ended. Read `{{CUE_AUTORUN_STATUS}}`, or add `filter: { status: completed }`, to ignore stopped and failed runs
-- `completed` means the run reached its natural end. Tasks can still be unchecked (a stalled document, a goal that ran out of iterations): compare the two task counts
+- `completed` means the run reached its natural end. It does not mean every task is checked: a document can stall, and a goal can run out of iterations. The two task counts do not settle that either (see the payload fields), so have the subscriber read the documents when it matters
 - `stopped` means the run was ended early on purpose: Stop, Kill, or the agent's own halt marker
-- `failed` means the run was ended while paused on an agent error
-- With several agents in `source_session`, any one of them fires the subscription. There is no fan-in wait
+- `failed` means the run ended on an agent error: it was stopped or killed while paused on one, or it ran out with one still unresolved
+- With several agents in `source_session`, any one of them fires the subscription. There is no fan-in wait: unlike `agent.completed`, a list here never waits for all of them
+- A Killed run fires the event after its agent processes have exited, so the subscriber does not start while the worker can still write files
+- An Auto Run that Cue itself started (`action: autorun`) continues that chain: its `autorun.completed` event is one hop deeper than the run that started it, so `max_chain_depth` stops a pipeline whose trigger starts the next run. A run the user started is a new chain
 - A run on a hosted (Federation) agent fires it too, from the desktop that shows the run end. Such a run reports `completed` or `stopped` only
 - The Auto Run must be driven by the Maestro desktop app (or a browser connected to it). A headless `maestro-cli cue engine` has no Auto Run to observe
 
@@ -403,17 +407,19 @@ The reviewer's `dispatch` is an ordinary turn on the worker, not an Auto Run, so
 
 **Payload fields:**
 
-| Variable                          | Description                                           | Example            |
-| --------------------------------- | ----------------------------------------------------- | ------------------ |
-| `{{CUE_SOURCE_SESSION}}`          | Name of the agent that ran the Auto Run               | `Worker`           |
-| `{{CUE_SOURCE_AGENT_ID}}`         | Id of that agent (also `{{CUE_FROM_AGENT}}`)          | `3f6c1f0e-...`     |
-| `{{CUE_AUTORUN_STATUS}}`          | How the run ended (`completed`, `stopped`, `failed`)  | `completed`        |
-| `{{CUE_AUTORUN_COMPLETED_TASKS}}` | Tasks the run completed (0 to 100 for a goal run)     | `7`                |
-| `{{CUE_AUTORUN_TOTAL_TASKS}}`     | Tasks the run had in total (100 for a goal run)       | `9`                |
-| `{{CUE_AUTORUN_DOCS}}`            | Comma-separated document names (empty for a goal run) | `phase-1, phase-2` |
-| `{{CUE_SOURCE_DURATION}}`         | Run duration in milliseconds                          | `610000`           |
+| Variable                          | Description                                                                                       | Example            |
+| --------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------ |
+| `{{CUE_SOURCE_SESSION}}`          | Name of the agent that ran the Auto Run                                                           | `Worker`           |
+| `{{CUE_SOURCE_AGENT_ID}}`         | Id of that agent (also `{{CUE_FROM_AGENT}}`)                                                      | `3f6c1f0e-...`     |
+| `{{CUE_AUTORUN_STATUS}}`          | How the run ended (`completed`, `stopped`, `failed`)                                              | `completed`        |
+| `{{CUE_AUTORUN_COMPLETED_TASKS}}` | Tasks this run completed. For a goal run: the progress it reported, 0 to 100                      | `7`                |
+| `{{CUE_AUTORUN_TOTAL_TASKS}}`     | Tasks in the documents, counting those already checked before the run. For a goal run: always 100 | `9`                |
+| `{{CUE_AUTORUN_DOCS}}`            | Comma-separated document names (empty for a goal run)                                             | `phase-1, phase-2` |
+| `{{CUE_SOURCE_DURATION}}`         | Run duration in milliseconds                                                                      | `610000`           |
 
 `{{CUE_SOURCE_STATUS}}` carries the same value as `{{CUE_AUTORUN_STATUS}}`. There is no `{{CUE_SOURCE_OUTPUT}}` for this event: it reports what the run did, not what its tasks printed.
+
+The two counts measure different things, so their difference is not the number of unchecked tasks. A document with two tasks, one checked before the run, reports `1/2` once the run checks the other. For a goal run they are not task counts at all: `40/100` is 40 percent progress. A Command action reads the same values from its environment (`$CUE_AUTORUN_STATUS`, `$CUE_AUTORUN_DOCS`, `$CUE_AUTORUN_COMPLETED_TASKS`, `$CUE_AUTORUN_TOTAL_TASKS`).
 
 ---
 

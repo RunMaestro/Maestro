@@ -24,7 +24,7 @@ Each subscription has a unique `name`, an `event` type, an `enabled` flag, a `pr
 | `time.once`           | At a specific wall-clock moment, exactly once (self-destructs after)                          | `fire_at`, optional `grace_minutes`, `self_destruct_on_failure`                                                |
 | `file.changed`        | Files matching a glob are added/changed/removed                                               | `watch` (glob)                                                                                                 |
 | `agent.completed`     | An upstream agent finishes a run                                                              | `source_session` (name or names)                                                                               |
-| `autorun.completed`   | An agent's Auto Run (playbook) ends, once per run                                             | `source_session` (name or names), optional `source_session_ids`                                                |
+| `autorun.completed`   | An agent's Auto Run (playbook) ends, once per run                                             | `source_session` (name or names) and/or `source_session_ids`                                                   |
 | `github.pull_request` | A PR matches a filter (polled, optionally also by webhook)                                    | `repo`, `gh_state`, `label`, `poll_minutes`, `filter`, `retrigger_on_comments`, `max_notifications`, `webhook` |
 | `github.issue`        | An issue matches a filter (polled, optionally also by webhook)                                | `repo`, `gh_state`, `label`, `poll_minutes`, `filter`, `retrigger_on_comments`, `max_notifications`, `webhook` |
 | `github.label`        | A label is added to a PR or issue (polled, optionally also by webhook)                        | `repo`, `gh_label_target` (`pr`/`issue`/`both`), `gh_labels`, `poll_minutes`, `filter`, `webhook`              |
@@ -382,7 +382,7 @@ A subscription never overlaps itself in either lane.
 `{{CUE_SOURCE_SESSION}}`, `{{CUE_SOURCE_OUTPUT}}`, `{{CUE_SOURCE_STATUS}}` (`completed` | `failed` | `timeout`), `{{CUE_SOURCE_EXIT_CODE}}`, `{{CUE_SOURCE_DURATION}}`, `{{CUE_SOURCE_TRIGGERED_BY}}`
 
 **`autorun.completed`:**
-`{{CUE_SOURCE_SESSION}}` (name of the agent that ran the Auto Run), `{{CUE_SOURCE_AGENT_ID}}` (its id, the thing to hand `maestro-cli dispatch`), `{{CUE_AUTORUN_STATUS}}` (`completed` | `stopped` | `failed`), `{{CUE_AUTORUN_COMPLETED_TASKS}}`, `{{CUE_AUTORUN_TOTAL_TASKS}}`, `{{CUE_AUTORUN_DOCS}}` (comma-separated document names, empty for a goal run), `{{CUE_SOURCE_DURATION}}` (ms). There is no `{{CUE_SOURCE_OUTPUT}}`: the event carries what the run did, not what its tasks printed.
+`{{CUE_SOURCE_SESSION}}` (name of the agent that ran the Auto Run), `{{CUE_SOURCE_AGENT_ID}}` (its id, the thing to hand `maestro-cli dispatch`), `{{CUE_AUTORUN_STATUS}}` (`completed` | `stopped` | `failed`), `{{CUE_AUTORUN_COMPLETED_TASKS}}` (tasks this run completed; for a goal run, its reported progress from 0 to 100), `{{CUE_AUTORUN_TOTAL_TASKS}}` (tasks in the documents, counting those already checked before the run; always 100 for a goal run), `{{CUE_AUTORUN_DOCS}}` (comma-separated document names, empty for a goal run), `{{CUE_SOURCE_DURATION}}` (ms). A Command action reads the same values as `$CUE_AUTORUN_*` environment variables. There is no `{{CUE_SOURCE_OUTPUT}}`: the event carries what the run did, not what its tasks printed.
 
 **`github.*`:**
 `{{CUE_GH_TYPE}}`, `{{CUE_GH_NUMBER}}`, `{{CUE_GH_TITLE}}`, `{{CUE_GH_AUTHOR}}`, `{{CUE_GH_URL}}`, `{{CUE_GH_BODY}}`, `{{CUE_GH_LABELS}}`, `{{CUE_GH_STATE}}`, `{{CUE_GH_REPO}}`, `{{CUE_GH_BRANCH}}`, `{{CUE_GH_BASE_BRANCH}}`, `{{CUE_GH_ASSIGNEES}}`, `{{CUE_GH_MERGED_AT}}`, `{{CUE_GH_LABEL}}` / `{{CUE_GH_LABEL_ACTOR}}` / `{{CUE_GH_LABELED_AT}}` (github.label: the label that landed, who applied it, when), `{{CUE_NEW_COMMENTS}}` (comments posted since the last fire - only populated when `retrigger_on_comments: true`), `{{CUE_GH_IS_RETRIGGER}}` (`"true"` / `"false"`), `{{CUE_GH_RETRIGGER_COUNT}}` (re-fire counter, `0` on initial discovery)
@@ -562,7 +562,7 @@ subscriptions:
 
 **"After the worker's playbook finishes, have a reviewer check it" → `autorun.completed`**
 
-`agent.completed` never sees an Auto Run: its tasks run as batch processes, and it would fire once per task if it did. `autorun.completed` fires exactly once when the whole run ends, and it fires however the run ended, so read `{{CUE_AUTORUN_STATUS}}` (or add `filter: { status: completed }` to skip stopped and failed runs). `source_session` is required and names the agent whose Auto Run to wait for; list several and any one of them fires it (there is no fan-in wait). Add `source_session_ids` so a rename does not break it.
+`agent.completed` never sees an Auto Run: its tasks run as batch processes, and it would fire once per task if it did. `autorun.completed` fires exactly once when the whole run ends, and it fires however the run ended, so read `{{CUE_AUTORUN_STATUS}}` (or add `filter: { status: completed }` to skip stopped and failed runs). The source is required: `source_session` (the name of the agent whose Auto Run to wait for), `source_session_ids` (its id), or both, so a rename does not break it. Either one alone is valid. List several agents and any one of them fires it: unlike `agent.completed`, a list here is never a fan-in wait.
 
 ```yaml
 - name: review-after-run
@@ -579,7 +579,7 @@ subscriptions:
     Stop after 2 review rounds.
 ```
 
-The reviewer's `dispatch` is an ordinary turn on the worker, not an Auto Run, so it does not fire this subscription again. `status` meanings: `completed` = ran to its natural end (tasks can still be unchecked, compare the two counts); `stopped` = ended early on purpose (Stop, Kill, or the agent's own halt marker); `failed` = ended while paused on an agent error.
+The reviewer's `dispatch` is an ordinary turn on the worker, not an Auto Run, so it does not fire this subscription again. `status` meanings: `completed` = ran to its natural end (tasks can still be unchecked, and the two counts do not say whether they are: the total includes tasks checked before the run, so have the reviewer read the documents); `stopped` = ended early on purpose (Stop, Kill, or the agent's own halt marker); `failed` = ended on an agent error (stopped while paused on one, or ran out with one unresolved). An Auto Run that a Cue `action: autorun` started continues that chain, so `max_chain_depth` stops a pipeline whose `autorun.completed` trigger starts the next run.
 
 **"When all of A, B, and C complete, summarize" → `agent.completed` (fan-in)**
 

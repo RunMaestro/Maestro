@@ -30,15 +30,19 @@ export type AutoRunCompleteToastInfo = Pick<
 	| 'elapsedTimeMs'
 	| 'documents'
 	| 'failed'
+	| 'halted'
 > &
 	Partial<Pick<BatchCompleteInfo, 'programmeEntryId'>>;
 
-/** How a finished run reads to Cue: ended on an agent error, ended early on purpose, or ran out. */
+/**
+ * How a finished run reads to Cue: ended on an agent error, ended early (Stop, Kill, or the
+ * agent's own halt marker), or ran out.
+ */
 export function autoRunEndStatus(
-	info: Pick<BatchCompleteInfo, 'wasStopped' | 'failed'>
+	info: Pick<BatchCompleteInfo, 'wasStopped' | 'failed' | 'halted'>
 ): CueAutoRunEndStatus {
 	if (info.failed) return 'failed';
-	return info.wasStopped ? 'stopped' : 'completed';
+	return info.wasStopped || info.halted ? 'stopped' : 'completed';
 }
 
 /**

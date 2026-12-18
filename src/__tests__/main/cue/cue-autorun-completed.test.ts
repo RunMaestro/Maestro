@@ -45,28 +45,36 @@ function completion(overrides: Partial<CueAutoRunCompletion> = {}): CueAutoRunCo
 }
 
 function setup(
-	views: Record<string, { subs: CueSubscription[]; ownershipWarning?: string }>,
+	views: Record<
+		string,
+		{ subs: CueSubscription[]; ownershipWarning?: string; maxChainDepth?: number }
+	>,
 	enabled = true
 ) {
 	const configs = new Map<string, CueCompletionSessionView>();
 	for (const [ownerId, view] of Object.entries(views)) {
 		configs.set(ownerId, {
-			config: { subscriptions: view.subs, settings: {} } as unknown as CueConfig,
+			config: {
+				subscriptions: view.subs,
+				settings: view.maxChainDepth ? { max_chain_depth: view.maxChainDepth } : {},
+			} as unknown as CueConfig,
 			ownershipWarning: view.ownershipWarning,
 		});
 	}
-	const onDispatch = vi.fn<CueCompletionServiceDeps['onDispatch']>();
+	// One accepted run per dispatch, as the dispatch service answers for a live target.
+	const onDispatch = vi.fn<CueCompletionServiceDeps['onDispatch']>(() => 1);
 	const handleCompletion = vi.fn();
+	const onLog = vi.fn();
 	const service = createCueCompletionService({
 		enabled: () => enabled,
 		getSessions: () => [WORKER, REVIEWER],
 		getSessionConfigs: () => configs,
 		fanInTracker: { handleCompletion } as unknown as CueFanInTracker,
 		onDispatch,
-		onLog: vi.fn(),
+		onLog,
 		maxChainDepth: 10,
 	});
-	return { service, onDispatch, handleCompletion };
+	return { service, onDispatch, handleCompletion, onLog };
 }
 
 describe('autorun.completed routing', () => {
@@ -80,8 +88,8 @@ describe('autorun.completed routing', () => {
 		expect(ownerId).toBe(REVIEWER.id);
 		expect(firedSub.name).toBe('review-after-run');
 		expect(sourceName).toBe('Worker');
-		// A new chain root: no depth, root or parent carried over.
-		expect(lineage).toEqual([]);
+		// A run the user started is a new chain root: depth 0, no root or parent.
+		expect(lineage).toEqual([0, undefined, undefined]);
 		expect(event.type).toBe('autorun.completed');
 		expect(event.payload).toEqual({
 			sourceSession: 'Worker',
@@ -156,6 +164,95 @@ describe('autorun.completed routing', () => {
 		onDispatch.mockClear();
 		service.notifyAgentCompleted(WORKER.id, { status: 'completed' });
 		expect(onDispatch.mock.calls.map((call) => call[1].name)).toEqual(['chain']);
+	});
+});
+
+describe('autorun.completed dispatch count', () => {
+	it('counts a subscription only when a run was accepted', () => {
+		const { service, onDispatch } = setup({
+			[REVIEWER.id]: { subs: [sub(), sub({ name: 'second' })] },
+		});
+		// The first subscription's targets are all gone: the dispatcher takes no run.
+		onDispatch.mockReturnValueOnce(0);
+
+		expect(service.notifyAutoRunCompleted(completion())).toBe(1);
+		expect(onDispatch).toHaveBeenCalledTimes(2);
+	});
+
+	it('counts a fan-out subscription once, however many runs it accepted', () => {
+		const { service, onDispatch } = setup({ [REVIEWER.id]: { subs: [sub()] } });
+		onDispatch.mockReturnValueOnce(3);
+
+		expect(service.notifyAutoRunCompleted(completion())).toBe(1);
+	});
+});
+
+describe('autorun.completed chain lineage', () => {
+	it('continues the chain of the Cue run that started the Auto Run, once', () => {
+		const { service, onDispatch } = setup({ [REVIEWER.id]: { subs: [sub()] } });
+		service.noteAutoRunLaunched(WORKER.id, {
+			runId: 'run-2',
+			chainDepth: 2,
+			chainRootId: 'run-0',
+		});
+
+		service.notifyAutoRunCompleted(completion());
+		// One hop past the run that started it, under the same root, with that run as parent.
+		expect(onDispatch.mock.calls[0].slice(4)).toEqual([3, 'run-0', 'run-2']);
+
+		// The record is spent: the agent's next run is the user's own, a new root.
+		service.notifyAutoRunCompleted(completion());
+		expect(onDispatch.mock.calls[1].slice(4)).toEqual([0, undefined, undefined]);
+	});
+
+	it('roots the chain at the launching run when that run was itself a root', () => {
+		const { service, onDispatch } = setup({ [REVIEWER.id]: { subs: [sub()] } });
+		service.noteAutoRunLaunched(WORKER.id, { runId: 'run-0', chainDepth: 0 });
+
+		service.notifyAutoRunCompleted(completion());
+		expect(onDispatch.mock.calls[0].slice(4)).toEqual([1, 'run-0', 'run-0']);
+	});
+
+	it('stops at the chain depth limit, so a trigger that starts the next run cannot loop', () => {
+		const { service, onDispatch, onLog } = setup({ [REVIEWER.id]: { subs: [sub()] } });
+		service.noteAutoRunLaunched(WORKER.id, { runId: 'run-9', chainDepth: 9, chainRootId: 'r' });
+
+		expect(service.notifyAutoRunCompleted(completion())).toBe(0);
+		expect(onDispatch).not.toHaveBeenCalled();
+		expect(onLog).toHaveBeenCalledWith('error', expect.stringContaining('Max chain depth (10)'));
+	});
+
+	it("honors the owner's own max_chain_depth", () => {
+		const { service, onDispatch } = setup({
+			[REVIEWER.id]: { subs: [sub()], maxChainDepth: 2 },
+		});
+		service.noteAutoRunLaunched(WORKER.id, { runId: 'run-1', chainDepth: 1 });
+
+		expect(service.notifyAutoRunCompleted(completion())).toBe(0);
+		expect(onDispatch).not.toHaveBeenCalled();
+	});
+
+	it('spends the record even while Cue is off', () => {
+		let enabled = false;
+		const configs = new Map<string, CueCompletionSessionView>([
+			[REVIEWER.id, { config: { subscriptions: [sub()], settings: {} } as unknown as CueConfig }],
+		]);
+		const onDispatch = vi.fn<CueCompletionServiceDeps['onDispatch']>(() => 1);
+		const service = createCueCompletionService({
+			enabled: () => enabled,
+			getSessions: () => [WORKER, REVIEWER],
+			getSessionConfigs: () => configs,
+			fanInTracker: { handleCompletion: vi.fn() } as unknown as CueFanInTracker,
+			onDispatch,
+			onLog: vi.fn(),
+			maxChainDepth: 10,
+		});
+		service.noteAutoRunLaunched(WORKER.id, { runId: 'run-4', chainDepth: 4 });
+
+		expect(service.notifyAutoRunCompleted(completion())).toBe(0);
+		enabled = true;
+		service.notifyAutoRunCompleted(completion());
+		expect(onDispatch.mock.calls[0].slice(4)).toEqual([0, undefined, undefined]);
 	});
 });
 

@@ -84,8 +84,8 @@ import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatu
  *
  *   {{CUE_AUTORUN_STATUS}}          - How the Auto Run ended: completed, stopped, or failed (autorun.completed events)
  *   {{CUE_AUTORUN_DOCS}}            - Comma-separated documents the Auto Run was given (autorun.completed events)
- *   {{CUE_AUTORUN_COMPLETED_TASKS}} - Tasks the Auto Run completed (autorun.completed events)
- *   {{CUE_AUTORUN_TOTAL_TASKS}}     - Tasks the Auto Run had in total (autorun.completed events)
+ *   {{CUE_AUTORUN_COMPLETED_TASKS}} - Tasks the Auto Run completed, or a goal run's progress from 0 to 100 (autorun.completed events)
+ *   {{CUE_AUTORUN_TOTAL_TASKS}}     - Tasks in the Auto Run's documents, already-checked ones included; 100 for a goal run (autorun.completed events)
  *
  *   {{CUE_TASK_FILE}}        - File path with pending tasks (task.pending events)
  *   {{CUE_TASK_FILE_NAME}}   - File name with pending tasks (task.pending events)
@@ -387,7 +387,8 @@ export const TEMPLATE_VARIABLES = [
 	{ variable: '{{CONTEXT_USAGE}}', description: 'Context usage %' },
 	{
 		variable: '{{CUE_AUTORUN_COMPLETED_TASKS}}',
-		description: 'Tasks the Auto Run completed (autorun.completed events)',
+		description:
+			"Tasks the Auto Run completed, or a goal run's progress from 0 to 100 (autorun.completed events)",
 		cueOnly: true,
 	},
 	{
@@ -402,7 +403,8 @@ export const TEMPLATE_VARIABLES = [
 	},
 	{
 		variable: '{{CUE_AUTORUN_TOTAL_TASKS}}',
-		description: 'Tasks the Auto Run had in total (autorun.completed events)',
+		description:
+			"Tasks in the Auto Run's documents, already-checked ones included; 100 for a goal run (autorun.completed events)",
 		cueOnly: true,
 	},
 	{

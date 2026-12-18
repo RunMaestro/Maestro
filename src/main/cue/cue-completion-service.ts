@@ -43,7 +43,7 @@ export interface CueCompletionServiceDeps {
 		chainDepth?: number,
 		chainRootId?: string,
 		parentEventId?: string
-	) => void;
+	) => number;
 	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
 	maxChainDepth: number;
 	getBoundaryPresetConfig?: () => CueBoundaryPresetConfig;
@@ -54,9 +54,22 @@ export interface CueCompletionService {
 	notifyAgentCompleted(sessionId: string, completionData?: AgentCompletionData): void;
 	/**
 	 * An agent's Auto Run ended. Fires every enabled `autorun.completed`
-	 * subscription that names the agent; returns how many it dispatched.
+	 * subscription that names the agent; returns how many had a run accepted.
 	 */
 	notifyAutoRunCompleted(completion: CueAutoRunCompletion): number;
+	/**
+	 * A Cue run (`action: autorun`) started an Auto Run in this agent. The run's
+	 * end is then a hop of that chain, not a new root, so `max_chain_depth`
+	 * bounds a pipeline whose `autorun.completed` trigger starts the next run.
+	 */
+	noteAutoRunLaunched(sessionId: string, lineage: CueAutoRunLineage): void;
+}
+
+/** The Cue run that started an Auto Run: what its `autorun.completed` event inherits. */
+export interface CueAutoRunLineage {
+	runId: string;
+	chainDepth: number;
+	chainRootId?: string;
 }
 
 /** The sources an `agent.completed` subscription waits on; more than one makes it a fan-in. */
@@ -124,6 +137,29 @@ function allowsSourceSub(sub: CueSubscription, triggeredBy: string | undefined):
 }
 
 export function createCueCompletionService(deps: CueCompletionServiceDeps): CueCompletionService {
+	/** The chain depth limit for one config: its own setting, else the boundary preset, else the default. */
+	const resolveMaxChainDepth = (config: CueConfig): number => {
+		const presetMaxChainDepth = deps.getBoundaryPresetConfig?.().max_chain_depth;
+		const fallbackMaxChainDepth =
+			typeof presetMaxChainDepth === 'number' &&
+			Number.isFinite(presetMaxChainDepth) &&
+			presetMaxChainDepth >= 1
+				? Math.floor(presetMaxChainDepth)
+				: deps.maxChainDepth;
+		return typeof config.settings?.max_chain_depth === 'number' &&
+			Number.isFinite(config.settings.max_chain_depth) &&
+			config.settings.max_chain_depth >= 1
+			? Math.floor(config.settings.max_chain_depth)
+			: fallbackMaxChainDepth;
+	};
+
+	/**
+	 * Auto Runs a Cue run started, by the agent they run in, until each one's end
+	 * is reported. In memory only: a run carried across a restart ends as a new
+	 * chain root.
+	 */
+	const launchedAutoRuns = new Map<string, CueAutoRunLineage>();
+
 	return {
 		hasCompletionSubscribers(sessionId: string): boolean {
 			if (!deps.enabled()) return false;
@@ -162,19 +198,7 @@ export function createCueCompletionService(deps: CueCompletionServiceDeps): CueC
 
 			for (const [ownerSessionId, view] of deps.getSessionConfigs()) {
 				const config = view.config;
-				const presetMaxChainDepth = deps.getBoundaryPresetConfig?.().max_chain_depth;
-				const fallbackMaxChainDepth =
-					typeof presetMaxChainDepth === 'number' &&
-					Number.isFinite(presetMaxChainDepth) &&
-					presetMaxChainDepth >= 1
-						? Math.floor(presetMaxChainDepth)
-						: deps.maxChainDepth;
-				const effectiveMaxChainDepth =
-					typeof config.settings?.max_chain_depth === 'number' &&
-					Number.isFinite(config.settings.max_chain_depth) &&
-					config.settings.max_chain_depth >= 1
-						? Math.floor(config.settings.max_chain_depth)
-						: fallbackMaxChainDepth;
+				const effectiveMaxChainDepth = resolveMaxChainDepth(config);
 				if (chainDepth >= effectiveMaxChainDepth) {
 					deps.onLog(
 						'error',
@@ -293,15 +317,37 @@ export function createCueCompletionService(deps: CueCompletionServiceDeps): CueC
 			}
 		},
 
+		noteAutoRunLaunched(sessionId: string, lineage: CueAutoRunLineage): void {
+			launchedAutoRuns.set(sessionId, lineage);
+		},
+
 		notifyAutoRunCompleted(completion: CueAutoRunCompletion): number {
+			const { sessionId } = completion;
+			// Taken whether or not Cue is on: the run it names has ended either way.
+			const lineage = launchedAutoRuns.get(sessionId);
+			launchedAutoRuns.delete(sessionId);
 			if (!deps.enabled()) return 0;
 
-			const { sessionId } = completion;
 			const sessionName =
 				deps.getSessions().find((session) => session.id === sessionId)?.name ?? sessionId;
+			// A run the user started is a new chain root. A run Cue started is one hop
+			// past the run that started it, so a pipeline whose `autorun.completed`
+			// trigger starts the next Auto Run stops at the depth limit.
+			const chainDepth = lineage ? lineage.chainDepth + 1 : 0;
+			const chainRootId = lineage ? (lineage.chainRootId ?? lineage.runId) : undefined;
 
 			let dispatched = 0;
 			for (const [ownerSessionId, view] of deps.getSessionConfigs()) {
+				const maxChainDepth = resolveMaxChainDepth(view.config);
+				if (chainDepth >= maxChainDepth) {
+					if (view.config.subscriptions.some((sub) => sub.event === 'autorun.completed')) {
+						deps.onLog(
+							'error',
+							`[CUE] Max chain depth (${maxChainDepth}) exceeded - aborting to prevent infinite loop`
+						);
+					}
+					continue;
+				}
 				for (const sub of view.config.subscriptions) {
 					if (sub.event !== 'autorun.completed' || sub.enabled === false) continue;
 					if (sub.agent_id && sub.agent_id !== ownerSessionId) continue;
@@ -335,10 +381,18 @@ export function createCueCompletionService(deps: CueCompletionServiceDeps): CueC
 						'cue',
 						`[CUE] "${sub.name}" triggered (autorun.completed: ${sessionName} ${completion.status}, ${completion.completedTasks}/${completion.totalTasks} tasks)`
 					);
-					// A new chain root: an Auto Run is the user's (or a playbook's) own
-					// work, not a hop of a Cue chain, so it carries no depth or lineage.
-					deps.onDispatch(ownerSessionId, sub, event, sessionName);
-					dispatched++;
+					// Counted per subscription, and only when a run was accepted: a
+					// subscription whose every target is gone dispatches nothing.
+					const accepted = deps.onDispatch(
+						ownerSessionId,
+						sub,
+						event,
+						sessionName,
+						chainDepth,
+						chainRootId,
+						lineage?.runId
+					);
+					if (accepted > 0) dispatched++;
 				}
 			}
 			return dispatched;
