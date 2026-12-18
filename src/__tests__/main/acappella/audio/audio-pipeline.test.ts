@@ -35,6 +35,10 @@ import {
 	type AudioFrame,
 	type AudioHostCommand,
 } from '../../../../shared/acappella/audio-host';
+import {
+	DEFAULT_EARLY_LOOK_SILENCE_MS,
+	DEFAULT_VAD_CONFIG,
+} from '../../../../main/acappella/audio/vad';
 import type { SttCallbacks, SttProvider } from '../../../../shared/acappella/providers';
 import type { VoiceSessionState } from '../../../../shared/acappella/session-state';
 
@@ -72,6 +76,9 @@ class FakeStt implements SttProvider {
 	flushes = 0;
 	feedError: Error | null = null;
 	flushError: Error | null = null;
+	/** Unset: this recogniser cannot peek, like every provider but the local ones. */
+	peek?: () => Promise<string | null>;
+	peeks = 0;
 
 	async start(_callbacks: SttCallbacks): Promise<void> {}
 
@@ -605,6 +612,222 @@ describe('barge-in', () => {
 		expect(commandsOfKind(h.commands, 'flush')).toHaveLength(1);
 		expect(h.pipeline.getStats().bargeIns).toBe(0);
 		expect(h.bargeIns).toBe(0);
+	});
+});
+
+describe('early look', () => {
+	type SpeechPauseHandler = NonNullable<AudioPipelineOptions['onSpeechPause']>;
+
+	/** Silent frames until the detector's default early look raises `speech-pause`. */
+	const PAUSE_FRAMES = Math.ceil(DEFAULT_EARLY_LOOK_SILENCE_MS / ACAPPELLA_AUDIO_FRAME_MS);
+	/** Silent frames until the detector's own endpoint. */
+	const ENDPOINT_FRAMES = Math.ceil(
+		DEFAULT_VAD_CONFIG.endpointSilenceMs / ACAPPELLA_AUDIO_FRAME_MS
+	);
+
+	/** Lets a recogniser peek. A method, so a pipeline that forgot to bind it fails here. */
+	function canPeek(stt: FakeStt): void {
+		stt.peek = async function (this: FakeStt) {
+			this.peeks += 1;
+			return 'next tab';
+		};
+	}
+
+	/** An answer the test gives by hand, frames after the pause that asked for it. */
+	function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+		let resolve!: (value: T) => void;
+		const promise = new Promise<T>((settle) => {
+			resolve = settle;
+		});
+		return { promise, resolve };
+	}
+
+	/** Let the pipeline act on an answer that has settled. Microtasks only, no timers. */
+	async function settle(): Promise<void> {
+		for (let i = 0; i < 10; i++) await Promise.resolve();
+	}
+
+	function looking(
+		onSpeechPause: SpeechPauseHandler,
+		overrides: Partial<AudioPipelineOptions> = {}
+	) {
+		const onSpeechEnd = vi.fn();
+		const h = harness({
+			vad: { adaptiveNoiseFloor: false },
+			onSpeechPause,
+			onSpeechEnd,
+			...overrides,
+		});
+		h.session.state = 'listening';
+		canPeek(h.stt);
+		h.pipeline.start();
+		return { h, onSpeechEnd };
+	}
+
+	it('ends a finished command at its pause, once, through the natural endpoint', async () => {
+		const onSpeechPause = vi.fn<SpeechPauseHandler>(async (peek) => (await peek()) === 'next tab');
+		const { h, onSpeechEnd } = looking(onSpeechPause);
+
+		h.push(tone(), 6);
+		h.push(silence(), PAUSE_FRAMES - 1);
+		expect(onSpeechPause).not.toHaveBeenCalled();
+		h.push(silence());
+		expect(onSpeechPause).toHaveBeenCalledTimes(1);
+
+		await settle();
+		expect(h.stt.peeks).toBe(1);
+		expect(h.stt.flushes).toBe(1);
+		expect(onSpeechEnd).toHaveBeenCalledTimes(1);
+		expect(h.pipeline.getStats()).toMatchObject({ speechEnds: 1, earlyEndpoints: 1 });
+
+		// The detector closed with the utterance, so its own endpoint never comes.
+		h.push(silence(), ENDPOINT_FRAMES);
+		await settle();
+		expect(h.stt.flushes).toBe(1);
+		expect(onSpeechEnd).toHaveBeenCalledTimes(1);
+		expect(h.pipeline.getStats()).toMatchObject({ speechEnds: 1, earlyEndpoints: 1 });
+	});
+
+	it('leaves the utterance to its own silence when the answer is no', async () => {
+		const { h } = looking(vi.fn<SpeechPauseHandler>(async () => false));
+
+		h.push(tone(), 6);
+		h.push(silence(), PAUSE_FRAMES);
+		await settle();
+		expect(h.stt.flushes).toBe(0);
+
+		h.push(silence(), ENDPOINT_FRAMES - PAUSE_FRAMES);
+		expect(h.stt.flushes).toBe(1);
+		expect(h.pipeline.getStats()).toMatchObject({ speechEnds: 1, earlyEndpoints: 0 });
+	});
+
+	it('drops a yes that arrives after the speaker went on', async () => {
+		const answer = deferred<boolean>();
+		const onSpeechPause = vi
+			.fn<SpeechPauseHandler>()
+			.mockReturnValueOnce(answer.promise)
+			.mockResolvedValue(false);
+		const { h } = looking(onSpeechPause);
+
+		h.push(tone(), 6);
+		h.push(silence(), PAUSE_FRAMES);
+		// "next tab ... is slow to render": speech resumes before the answer lands.
+		h.push(tone());
+		answer.resolve(true);
+		await settle();
+
+		expect(h.stt.flushes).toBe(0);
+		expect(h.pipeline.getStats().earlyEndpoints).toBe(0);
+		// The resumed speech re-arms the look for its own pause.
+		h.push(silence(), PAUSE_FRAMES);
+		expect(onSpeechPause).toHaveBeenCalledTimes(2);
+	});
+
+	it('drops a yes from a capture run that has since restarted', async () => {
+		const answer = deferred<boolean>();
+		const { h } = looking(vi.fn<SpeechPauseHandler>(() => answer.promise));
+
+		h.push(tone(), 6);
+		h.push(silence(), PAUSE_FRAMES);
+		// Same session object, same recogniser object, and a new utterance open.
+		h.pipeline.stop();
+		h.pipeline.start();
+		h.push(tone(), 6);
+		answer.resolve(true);
+		await settle();
+
+		expect(h.stt.flushes).toBe(0);
+	});
+
+	it('drops a yes once the session has left listening between two frames', async () => {
+		const answer = deferred<boolean>();
+		const { h } = looking(vi.fn<SpeechPauseHandler>(() => answer.promise));
+
+		h.push(tone(), 6);
+		h.push(silence(), PAUSE_FRAMES);
+		h.session.state = 'transcribing';
+		answer.resolve(true);
+		await settle();
+
+		expect(h.stt.flushes).toBe(0);
+	});
+
+	it('drops a yes once the session has been through a turn and back', async () => {
+		const answer = deferred<boolean>();
+		const { h } = looking(vi.fn<SpeechPauseHandler>(() => answer.promise));
+
+		h.push(tone(), 6);
+		h.push(silence(), PAUSE_FRAMES);
+		// A quiet turn ran inside the same pause and gave the floor straight back.
+		h.session.state = 'dispatching';
+		h.push(silence());
+		h.session.state = 'listening';
+		h.push(silence());
+		answer.resolve(true);
+		await settle();
+
+		expect(h.stt.flushes).toBe(0);
+	});
+
+	it('drops a yes once another recogniser has taken over', async () => {
+		const answer = deferred<boolean>();
+		const [first, next] = [new FakeStt(), new FakeStt()];
+		canPeek(first);
+		canPeek(next);
+		let active = first;
+		const { h } = looking(
+			vi.fn<SpeechPauseHandler>(() => answer.promise),
+			{ getStt: () => active }
+		);
+
+		h.push(tone(), 6);
+		h.push(silence(), PAUSE_FRAMES);
+		active = next;
+		answer.resolve(true);
+		await settle();
+
+		expect(first.flushes + next.flushes).toBe(0);
+	});
+
+	it('never asks about a recogniser that cannot peek', () => {
+		const onSpeechPause = vi.fn<SpeechPauseHandler>(async () => true);
+		const h = harness({ vad: { adaptiveNoiseFloor: false }, onSpeechPause });
+		h.session.state = 'listening';
+		h.pipeline.start();
+
+		h.push(tone(), 6);
+		h.push(silence(), ENDPOINT_FRAMES);
+
+		expect(onSpeechPause).not.toHaveBeenCalled();
+		// Today's timing, unchanged: the utterance ends on the detector's silence.
+		expect(h.stt.flushes).toBe(1);
+		expect(h.pipeline.getStats().earlyEndpoints).toBe(0);
+	});
+
+	it.each([
+		[
+			'rejects',
+			async () => {
+				throw new Error('planner bug');
+			},
+		],
+		[
+			'throws',
+			() => {
+				throw new Error('planner bug');
+			},
+		],
+	])('swallows a look that %s, and the utterance still ends on its silence', async (_, fail) => {
+		const { h } = looking(vi.fn<SpeechPauseHandler>(fail as SpeechPauseHandler));
+
+		h.push(tone(), 6);
+		expect(() => h.push(silence(), PAUSE_FRAMES)).not.toThrow();
+		await settle();
+
+		expect(h.stt.flushes).toBe(0);
+		expect(captureException).toHaveBeenCalledTimes(1);
+		h.push(silence(), ENDPOINT_FRAMES - PAUSE_FRAMES);
+		expect(h.stt.flushes).toBe(1);
 	});
 });
 

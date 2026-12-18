@@ -33,6 +33,7 @@ import {
 	WhisperSttProvider,
 	sanitizeTranscript,
 } from '../../../../main/acappella/providers/local/whisper-stt';
+import type { LocalSttEngine } from '../../../../main/acappella/providers/local/chunked-stt';
 import { DictationSttProvider } from '../../../../main/acappella/providers/local/dictation-stt';
 import { ParakeetSttProvider } from '../../../../main/acappella/providers/local/parakeet-stt';
 import {
@@ -340,6 +341,159 @@ describe('WhisperSttProvider', () => {
 		provider.feed(frame());
 		await provider.flush();
 		expect(engine.transcribe).not.toHaveBeenCalled();
+	});
+
+	describe('peek', () => {
+		/**
+		 * An engine whose passes the test finishes by hand, so a peek, a timed
+		 * partial and a final can be made to overlap in a chosen order. Each pass
+		 * records how much audio it was given.
+		 */
+		function gatedEngine() {
+			const passes: { samples: number; finish: (text: string) => void }[] = [];
+			const arrivals: (() => void)[] = [];
+			const transcribe = vi.fn(
+				(audio: Float32Array) =>
+					new Promise<string>((finish) => {
+						passes.push({ samples: audio.length, finish });
+						for (const arrived of arrivals.splice(0)) arrived();
+					})
+			);
+			return {
+				passes,
+				transcribe,
+				engine: { load: vi.fn(async () => {}), unload: vi.fn(async () => {}), transcribe },
+				/** The `index`-th pass (from 0), once the provider has started it. */
+				async pass(index: number) {
+					while (passes.length <= index) {
+						await new Promise<void>((arrived) => arrivals.push(arrived));
+					}
+					return passes[index];
+				},
+			};
+		}
+
+		async function started(engine: LocalSttEngine, partialIntervalMs = 0) {
+			const provider = new WhisperSttProvider({
+				engine,
+				loadRuntime: async () => ({}) as never,
+				partialIntervalMs,
+			});
+			const recorded = recorder();
+			await provider.start(recorded.callbacks);
+			return { provider, ...recorded };
+		}
+
+		it('reads the utterance so far without ending it', async () => {
+			const harness = whisperEngine('next tab');
+			const { provider, partials, finals } = await started(harness.engine);
+			provider.feed(frame());
+			provider.feed(frame());
+
+			await expect(provider.peek()).resolves.toBe('next tab');
+			// A partial pass on demand: shown like one, and nothing is final yet.
+			expect(partials).toEqual(['next tab']);
+			expect(finals).toEqual([]);
+
+			// The utterance is still whole: its final is one decode of all of it.
+			await provider.flush();
+			expect(finals).toEqual(['next tab']);
+			expect(harness.transcribe).toHaveBeenCalledTimes(2);
+		});
+
+		it('has nothing to give before enough speech, or before the session', async () => {
+			const harness = whisperEngine('next tab');
+			const idle = new WhisperSttProvider({
+				engine: harness.engine,
+				loadRuntime: async () => ({}) as never,
+			});
+			await expect(idle.peek()).resolves.toBeNull();
+
+			const { provider } = await started(harness.engine);
+			// 100 ms the detector called speech, under the 200 ms a pass needs.
+			for (let i = 0; i < 5; i++) provider.feed(frame(), { speech: true });
+			await expect(provider.peek()).resolves.toBeNull();
+			expect(harness.transcribe).not.toHaveBeenCalled();
+		});
+
+		it('shares a timed partial already running instead of starting a second decode', async () => {
+			const gate = gatedEngine();
+			const { provider, partials } = await started(gate.engine, 40);
+			// Two frames is the 40 ms interval: the timed partial starts.
+			provider.feed(frame());
+			provider.feed(frame());
+			const partial = await gate.pass(0);
+
+			const peeking = provider.peek();
+			expect(gate.transcribe).toHaveBeenCalledTimes(1);
+
+			partial.finish('open the');
+			await expect(peeking).resolves.toBe('open the');
+			expect(gate.transcribe).toHaveBeenCalledTimes(1);
+			expect(partials).toEqual(['open the']);
+		});
+
+		it('still gives one final of the whole utterance when a flush arrives mid-peek', async () => {
+			const gate = gatedEngine();
+			const { provider, finals } = await started(gate.engine);
+			provider.feed(frame());
+			provider.feed(frame());
+			const peeking = provider.peek();
+			const look = await gate.pass(0);
+
+			// Speech went on, then the utterance ended while the peek was decoding.
+			provider.feed(frame());
+			const flushing = provider.flush();
+			// The final waits for the decoder rather than racing the peek's pass.
+			expect(gate.transcribe).toHaveBeenCalledTimes(1);
+
+			look.finish('open the');
+			await expect(peeking).resolves.toBe('open the');
+			const final = await gate.pass(1);
+			expect(final.samples).toBe(3 * frame().length);
+
+			// A final being decoded cannot be shared: the utterance is already ending.
+			await expect(provider.peek()).resolves.toBeNull();
+
+			final.finish('open the auth tab');
+			await flushing;
+			expect(finals).toEqual(['open the auth tab']);
+			expect(gate.transcribe).toHaveBeenCalledTimes(2);
+		});
+
+		it('publishes one final when two endpoints arrive during a pass', async () => {
+			const gate = gatedEngine();
+			const { provider, finals } = await started(gate.engine);
+			provider.feed(frame());
+			const peeking = provider.peek();
+			const look = await gate.pass(0);
+
+			// The detector's endpoint and a push-to-talk release, both behind the peek.
+			const first = provider.flush();
+			const second = provider.flush();
+			look.finish('open the');
+			await peeking;
+			(await gate.pass(1)).finish('open the auth tab');
+			await Promise.all([first, second]);
+
+			expect(finals).toEqual(['open the auth tab']);
+			expect(gate.transcribe).toHaveBeenCalledTimes(2);
+		});
+
+		it('gives nothing when the session ends during the pass', async () => {
+			const gate = gatedEngine();
+			const { provider, partials } = await started(gate.engine);
+			provider.feed(frame());
+			const peeking = provider.peek();
+			const look = await gate.pass(0);
+
+			const stopping = provider.stop();
+			look.finish('too late');
+			await stopping;
+
+			await expect(peeking).resolves.toBeNull();
+			expect(partials).toEqual([]);
+		});
 	});
 });
 

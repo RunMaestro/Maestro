@@ -30,6 +30,11 @@
  * The pool holds the same rule across consumers: every decode on a model runs
  * through one queue, whoever asked for it.
  *
+ * **A peek is a partial someone is waiting for.** The session's early look asks
+ * for the utterance so far at a short pause. It runs as a partial pass, or
+ * shares the partial already running, and it never touches the buffer: the
+ * final is still one decode of the whole utterance, after every pass ahead of it.
+ *
  * **Silence is not decoded.** The capture path feeds every frame while the floor
  * is open and marks each one with its voice-activity verdict. Until the detector
  * has heard speech, the provider keeps only a second of context and runs no pass
@@ -132,6 +137,15 @@ interface HeldRecogniser {
 	release(): Promise<void>;
 }
 
+type DecodeKind = 'partial' | 'final';
+
+/** One decode on the held recogniser. There is never more than one. */
+interface DecodePass {
+	kind: DecodeKind;
+	/** The sanitised text the pass published, or null when it published nothing. */
+	done: Promise<string | null>;
+}
+
 export abstract class ChunkedLocalSttProvider implements SttProvider {
 	abstract readonly id: string;
 	abstract readonly label: string;
@@ -166,8 +180,11 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 	/** Audio duration at the last partial pass, so the cadence is in AUDIO time. */
 	private lastPartialAtMs = 0;
 	private partialsInUtterance = 0;
-	/** The pass in flight, so a final can wait for a partial rather than race it. */
-	private inFlight: Promise<void> | null = null;
+	/**
+	 * The pass in flight, so a final can wait for a partial rather than race it,
+	 * and a peek can share a partial rather than start a second one.
+	 */
+	private inFlight: DecodePass | null = null;
 	/**
 	 * Whether any caller has ever passed a voice-activity verdict. Once one has,
 	 * silence is left undecoded; until then every frame is trusted as speech.
@@ -220,7 +237,7 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 		}
 
 		if (this.partialIntervalMs <= 0 || this.inFlight) return;
-		if (this.hinted && this.speechMs < MIN_SPEECH_MS_FOR_DECODE) return;
+		if (!this.heardEnoughSpeech()) return;
 		if (this.buffer.durationMs - this.lastPartialAtMs < this.partialIntervalMs) return;
 
 		this.lastPartialAtMs = this.buffer.durationMs;
@@ -232,13 +249,15 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 	/** Endpoint: decode everything buffered and publish it as the transcript. */
 	async flush(): Promise<void> {
 		if (!this.callbacks) return;
-		// A partial still running holds the decoder's state. Wait for it rather
-		// than starting a second loop over the same session.
-		await this.inFlight?.catch(() => undefined);
+		// A pass still running holds the decoder's state. Wait for it rather than
+		// starting a second loop over the same session. A loop, because a peek or
+		// a second flush can start a pass while this one waits: the final starts
+		// only on a free decoder, so two endpoints never publish one utterance twice.
+		while (this.inFlight) await this.inFlight.done.catch(() => undefined);
 		if (!this.callbacks) return;
 		if (this.buffer.length === 0) return;
 
-		if (this.hinted && this.speechMs < MIN_SPEECH_MS_FOR_DECODE) {
+		if (!this.heardEnoughSpeech()) {
 			// The detector endpointed on something it never called speech for long
 			// enough to matter. Decoding it would publish a hallucination as a final.
 			this.buffer.clear();
@@ -246,6 +265,23 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 			return;
 		}
 		await this.decode('final');
+	}
+
+	/**
+	 * The utterance so far, without ending it: a partial pass on demand.
+	 *
+	 * A partial already running is shared, not doubled: its text is the answer.
+	 * The pass publishes as a partial like any other and restarts the cadence,
+	 * since a timed partial straight after it would decode the same words again.
+	 * Null when too little speech has been heard, when the final is already being
+	 * decoded, and when the session ends during the pass.
+	 */
+	async peek(): Promise<string | null> {
+		if (!this.callbacks) return null;
+		if (this.inFlight) return this.inFlight.kind === 'partial' ? this.inFlight.done : null;
+		if (this.buffer.length === 0 || !this.heardEnoughSpeech()) return null;
+		this.lastPartialAtMs = this.buffer.durationMs;
+		return this.decode('partial');
 	}
 
 	async stop(): Promise<void> {
@@ -258,7 +294,7 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 		this.engine = null;
 		// The session may still be inside a pass. Let it finish before the graphs
 		// go away underneath it; its result is dropped because `callbacks` is gone.
-		await this.inFlight?.catch(() => undefined);
+		await this.inFlight?.done.catch(() => undefined);
 		await engine?.release();
 	}
 
@@ -312,22 +348,23 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 		};
 	}
 
-	private decode(kind: 'partial' | 'final'): Promise<void> {
-		const pass = this.runDecode(kind).finally(() => {
-			if (this.inFlight === pass) this.inFlight = null;
+	private decode(kind: DecodeKind): Promise<string | null> {
+		const done = this.runDecode(kind).finally(() => {
+			if (this.inFlight?.done === done) this.inFlight = null;
 		});
-		this.inFlight = pass;
-		return pass;
+		this.inFlight = { kind, done };
+		return done;
 	}
 
-	private async runDecode(kind: 'partial' | 'final'): Promise<void> {
+	/** The pass itself. Resolves with the text it published, or null for none. */
+	private async runDecode(kind: DecodeKind): Promise<string | null> {
 		const engine = this.engine;
 		const callbacks = this.callbacks;
-		if (!engine || !callbacks) return;
+		if (!engine || !callbacks) return null;
 
 		const samples = this.buffer.toFloat32();
 		const durationMs = this.buffer.durationMs;
-		if (samples.length === 0) return;
+		if (samples.length === 0) return null;
 
 		try {
 			const maxSamples = this.sharedMaxSamples ?? this.maxSamples;
@@ -354,19 +391,20 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 						LOG_CONTEXT
 					);
 				}
-				return;
+				return null;
 			}
 
 			if (kind === 'final') {
 				this.buffer.clear();
 				this.resetUtterance();
 				if (text) callbacks.onFinal(text, LOCAL_FINAL_CONFIDENCE, durationMs);
-				return;
+				return text || null;
 			}
 
-			if (!text) return;
+			if (!text) return null;
 			this.partialsInUtterance += 1;
 			callbacks.onPartial(text, this.partialStability());
+			return text;
 		} catch (error) {
 			if (kind === 'partial') {
 				// A partial is a preview. Losing one costs nothing the next pass will not
@@ -376,7 +414,7 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 					`${this.engineName} dropped a partial pass: ${(error as Error).message}`,
 					LOG_CONTEXT
 				);
-				return;
+				return null;
 			}
 			// A final failure is classified rather than thrown: it arrives from a
 			// frame callback with no caller, and the session has a path for a named
@@ -389,7 +427,16 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 							{ kind: 'unavailable', providerId: this.id, cause: error }
 						)
 			);
+			return null;
 		}
+	}
+
+	/**
+	 * Whether a pass is worth running: the detector confirmed enough speech, or
+	 * no caller gives verdicts and every frame is trusted as speech.
+	 */
+	private heardEnoughSpeech(): boolean {
+		return !this.hinted || this.speechMs >= MIN_SPEECH_MS_FOR_DECODE;
 	}
 
 	private partialStability(): number {

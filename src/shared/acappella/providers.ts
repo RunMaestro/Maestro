@@ -117,6 +117,17 @@ export interface SttProvider extends VoiceProviderInfo {
 	feed(pcm: Int16Array, hint?: SttFeedHint): void;
 	/** Force endpointing of the current utterance. */
 	flush(): Promise<void>;
+	/**
+	 * The best transcript of the current utterance's audio so far, for a caller
+	 * deciding whether the utterance is already finished.
+	 *
+	 * It never ends the utterance and never calls `onFinal`: the transcript that
+	 * counts still comes from `flush()`. It resolves `null` when there is nothing
+	 * useful to give: too little speech, a decode already running that cannot be
+	 * shared, or the provider closing. A provider that cannot look before the
+	 * endpoint omits it, and its utterances end on the detector's silence alone.
+	 */
+	peek?(): Promise<string | null>;
 	stop(): Promise<void>;
 	/**
 	 * Text-in seam for providers with no audio path: the dev harness, and a

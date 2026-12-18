@@ -28,6 +28,15 @@
  * covers barge-in: the syllables spoken over the assistant are in the ring before
  * the interrupt lands, so they survive the transition into `listening`.
  *
+ * **The early look ends a finished command at its first pause.** The detector
+ * raises `speech-pause` after a short silence inside an utterance. When the
+ * recogniser can `peek`, the session is asked whether the words so far are a
+ * finished command, and a yes ends the utterance there through the same endpoint
+ * a natural silence takes. The answer arrives frames later, so it counts only if
+ * nothing moved on meanwhile: speech that resumed, an endpoint, a new session
+ * state or capture run, another recogniser. Otherwise the utterance ends on the
+ * detector's own silence, as it always did.
+ *
  * Deliberately free of Electron and of the concrete session service: frames,
  * commands, and the session come in as injected seams. That keeps the whole thing
  * unit-testable with generated PCM, and lets Phase 10's phone drive the identical
@@ -43,6 +52,7 @@ import {
 import type { InterruptSource } from '../../../shared/acappella/protocol';
 import type { SttProvider } from '../../../shared/acappella/providers';
 import type { VoiceSessionState } from '../../../shared/acappella/session-state';
+import { errorText } from '../../../shared/serializeError';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { VoiceActivityDetector } from './vad';
@@ -131,6 +141,17 @@ export interface AudioPipelineOptions {
 	 * every span in `telemetry/turn-metrics.ts`.
 	 */
 	onSpeechEnd?: () => void;
+	/**
+	 * The early look at a pause inside an utterance.
+	 *
+	 * Called on `speech-pause`, only when the recogniser can `peek`, with that peek
+	 * bound to it. Resolving `true` ends the utterance now rather than after the
+	 * endpoint silence. The answer only moves the endpoint: what runs still comes
+	 * from the final decode. An answer that arrives after the utterance moved on
+	 * (speech resumed, it ended, the session or recogniser changed), and a
+	 * rejection, do nothing.
+	 */
+	onSpeechPause?: (peek: () => Promise<string | null>) => Promise<boolean>;
 }
 
 export interface AudioPipelineFrameInfo {
@@ -167,6 +188,11 @@ export interface AudioPipelineStats {
 	 * one, so starts without ends means the room never went quiet enough.
 	 */
 	speechEnds: number;
+	/**
+	 * Endpoints an early look forced before the endpoint silence ran out. Also
+	 * counted in `speechEnds`: each is the same endpoint, only sooner.
+	 */
+	earlyEndpoints: number;
 	/** Loudest frame this run, RMS 0 to 1. */
 	peakRms: number;
 }
@@ -229,6 +255,14 @@ export class AudioPipeline {
 	private dropsSinceLog = 0;
 	/** One Sentry report per run: a broken `feed()` breaks on every one of 50 frames a second. */
 	private reportedFeedError = false;
+	/**
+	 * Moves on at anything that makes an early look's answer stale: a voiced
+	 * frame, any detector event, a session state change, a new capture run. A look
+	 * keeps the value it was taken at and is honoured only while that still holds.
+	 * A counter, not object identity: the session and the recogniser are the same
+	 * objects across every utterance of a run, and across runs.
+	 */
+	private lookGeneration = 0;
 	private stats = emptyStats();
 
 	constructor(options: AudioPipelineOptions) {
@@ -322,6 +356,8 @@ export class AudioPipeline {
 		const samples = new Int16Array(frame.pcm);
 		const result = this.vad.process(samples);
 		if (result.rms > this.stats.peakRms) this.stats.peakRms = result.rms;
+		// Speech, or any turn of the detector, leaves a pending early look stale.
+		if (result.candidate || result.event) this.lookGeneration += 1;
 
 		this.handleDuplex(result);
 
@@ -386,6 +422,7 @@ export class AudioPipeline {
 		if (state === this.lastState) return;
 		if (state === 'speaking') this.vad.reset();
 		this.lastState = state;
+		this.lookGeneration += 1;
 	}
 
 	/**
@@ -499,11 +536,8 @@ export class AudioPipeline {
 			this.stats.speechStarts += 1;
 			logger.debug('Speech started', LOG_CONTEXT);
 		}
-		if (result.event?.type === 'speech-end') {
-			this.stats.speechEnds += 1;
-			logger.debug('Speech ended; asking the recogniser for a final transcript', LOG_CONTEXT);
-			this.endpoint(stt);
-		}
+		if (result.event?.type === 'speech-pause') this.lookEarly(stt);
+		if (result.event?.type === 'speech-end') this.endpoint(stt);
 		return true;
 	}
 
@@ -541,7 +575,13 @@ export class AudioPipeline {
 		}
 	}
 
+	/**
+	 * The utterance is over. One path for the detector's own endpoint and for one
+	 * an early look forced, so both are counted, timed and flushed alike.
+	 */
 	private endpoint(stt: SttProvider): void {
+		this.stats.speechEnds += 1;
+		logger.debug('Speech ended; asking the recogniser for a final transcript', LOG_CONTEXT);
 		// Before the flush, not after: the flush is what starts the decode being
 		// measured, so stamping afterwards would exclude a synchronous recogniser's
 		// entire first pass.
@@ -553,6 +593,60 @@ export class AudioPipeline {
 				context: 'acappella.audioPipeline.endpoint',
 				providerId: stt.id,
 			});
+		});
+	}
+
+	/**
+	 * Ask, at a pause, whether the utterance is already a finished command.
+	 *
+	 * Only about a recogniser that can `peek`. The answer is not awaited here:
+	 * this runs on the frame path, and the frames that arrive while it is pending
+	 * are exactly what decides whether it still counts.
+	 */
+	private lookEarly(stt: SttProvider): void {
+		const ask = this.options.onSpeechPause;
+		if (!ask || !stt.peek) return;
+		const generation = this.lookGeneration;
+		let answer: Promise<boolean>;
+		try {
+			answer = ask(stt.peek.bind(stt));
+		} catch (error) {
+			this.reportLookFailure(stt, error);
+			return;
+		}
+		void Promise.resolve(answer)
+			.then((end) => {
+				if (end === true) this.endEarly(stt, generation);
+			})
+			.catch((error: unknown) => this.reportLookFailure(stt, error));
+	}
+
+	/**
+	 * End the utterance on the early look's word, if that word is still current.
+	 *
+	 * The state is read live rather than from the last frame: a turn can move the
+	 * session on between two frames, and a final flushed outside `listening` is
+	 * one the session no longer takes.
+	 */
+	private endEarly(stt: SttProvider, generation: number): void {
+		if (generation !== this.lookGeneration) return;
+		if (this.options.getStt() !== stt) return;
+		if (this.options.session.getState() !== 'listening') return;
+		if (!this.vad.forceEndpoint()) return;
+		this.lookGeneration += 1;
+		this.stats.earlyEndpoints += 1;
+		this.endpoint(stt);
+	}
+
+	/**
+	 * A look that failed is reported, never raised: it runs off the frame path,
+	 * and without it the utterance still ends on the detector's own silence.
+	 */
+	private reportLookFailure(stt: SttProvider, error: unknown): void {
+		logger.warn(`Early look failed: ${errorText(error)}`, LOG_CONTEXT);
+		void captureException(error, {
+			context: 'acappella.audioPipeline.speechPause',
+			providerId: stt.id,
 		});
 	}
 
@@ -580,7 +674,8 @@ export class AudioPipeline {
 		const message =
 			`Audio run: ${framesReceived} frames, ${framesDelivered} delivered, ` +
 			`${framesDropped} dropped, ${sequenceGaps} lost in transit, ${feedErrors} feed errors, ` +
-			`${this.stats.speechStarts} speech starts, ${this.stats.speechEnds} endpoints, ` +
+			`${this.stats.speechStarts} speech starts, ${this.stats.speechEnds} endpoints ` +
+			`(${this.stats.earlyEndpoints} early), ` +
 			`peak level ${this.stats.peakRms.toFixed(3)}`;
 		if (sequenceGaps > 0 || feedErrors > 0) logger.warn(message, LOG_CONTEXT);
 		else logger.info(message, LOG_CONTEXT);
@@ -594,6 +689,7 @@ export class AudioPipeline {
 		this.dropsSinceLog = 0;
 		this.reportedFeedError = false;
 		this.lastState = this.options.session.getState();
+		this.lookGeneration += 1;
 		this.stats = emptyStats();
 	}
 }
@@ -615,6 +711,7 @@ function emptyStats(): AudioPipelineStats {
 		feedErrors: 0,
 		speechStarts: 0,
 		speechEnds: 0,
+		earlyEndpoints: 0,
 		peakRms: 0,
 	};
 }
