@@ -93,6 +93,11 @@ import { atomicWriteFile, createKeyedWriteQueue } from '../utils/atomic-json-sto
 import { captureException } from '../utils/sentry';
 import { SegmentWriter, INDEX_QUEUE_KEY, STORE_DIR_MODE, STORE_FILE_MODE } from './segment-writer';
 import { deleteSegments, listSegmentFiles, runRetention } from './retention';
+import {
+	isStoredRedactionDue,
+	redactStoredSegments,
+	type StoredRedactionCounts,
+} from '../../shared/computer-history/reredact';
 import { DigestScheduler, type DigestConsult, type DigestStatus } from './digests';
 import type { ObserverSupervisorDeps } from './observer-supervisor';
 
@@ -149,6 +154,11 @@ const MAX_TIMER_MS = 2_147_000_000;
 /** UI recent-activity queries are capped so one IPC call stays small. */
 const MAX_QUERY_LIMIT = 2000;
 const CONFIG_QUEUE_KEY = 'computer-history:config';
+/**
+ * Whole-store passes (retention, re-redaction) run one at a time, so a
+ * re-redaction rename can never bring back a file retention just deleted.
+ */
+const MAINTENANCE_QUEUE_KEY = 'computer-history:maintenance';
 const MAX_SEEN_APPS = 500;
 const RULE_PREVIEW_DAYS = 14;
 /** How far back the capture app list looks for apps to offer. */
@@ -249,6 +259,9 @@ export class ComputerHistoryService {
 		await this.runRetentionSafely();
 		// A stop() that raced the awaits above wins: arm nothing.
 		if (!this.running) return;
+		// Text stored under older rules is re-redacted once per rules version.
+		// Started before the helper, so the newest file goes first (see reredact.ts).
+		void this.redactStoredIfDue().catch((err) => this.logError('redactStored', err));
 		// Queue digests a previous run missed (bounded; no-op when digests are off).
 		void this.digests.catchUp().catch((err) => this.logError('digestCatchUp', err));
 		this.rolloverTimer = setInterval(() => {
@@ -864,7 +877,38 @@ export class ComputerHistoryService {
 		if (isPausedAt(config.pausedUntil, this.now())) this.supervisor.send({ cmd: 'pause' });
 	}
 
-	private async runRetentionSafely(): Promise<void> {
+	/**
+	 * Rewrite stored segments through the current redaction (the CLI's
+	 * `computer-history redact`). Skips the open segment; never logs text.
+	 */
+	redactStored(options: { dryRun?: boolean } = {}): Promise<StoredRedactionCounts> {
+		return this.queue.enqueue(MAINTENANCE_QUEUE_KEY, async () => {
+			const counts = await redactStoredSegments({
+				storeDir: this.storeDir,
+				dryRun: options.dryRun,
+				exclusive: (fn) => this.writer.exclusive(fn),
+				openFile: () => this.writer.currentInfo()?.file ?? null,
+				now: this.now,
+			});
+			if (!counts.dryRun) {
+				this.deps.log?.(
+					'info',
+					`Computer History re-redaction (rules v${counts.version}): ${counts.changedEvents} event(s) in ${counts.changedSegments} of ${counts.segments} segment(s), ${counts.skippedOpen} open segment(s) skipped`
+				);
+			}
+			return counts;
+		});
+	}
+
+	private async redactStoredIfDue(): Promise<void> {
+		if (await isStoredRedactionDue(this.storeDir)) await this.redactStored();
+	}
+
+	private runRetentionSafely(): Promise<void> {
+		return this.queue.enqueue(MAINTENANCE_QUEUE_KEY, () => this.runRetentionNow());
+	}
+
+	private async runRetentionNow(): Promise<void> {
 		const config = this.getConfig();
 		try {
 			const result = await runRetention({

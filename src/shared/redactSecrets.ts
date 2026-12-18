@@ -204,20 +204,22 @@ const DEVICE_CODE = /[A-Z0-9]{3,6}-[A-Z0-9]{3,6}$/;
 const ONE_TIME_CODE_RULES: readonly Rule[] = [
 	// "verification code: 123-456", "Your Uber code is 1234", "passcode 1234".
 	// A bare "code" needs a qualifier, so "exit code 1234" and "status code
-	// 4040" in a terminal or log stay readable.
+	// 4040" in a terminal or log stay readable. The gap never crosses a
+	// sentence end, so "sign-in code. Your zip code is 78701" keeps the zip,
+	// and that bound lets it reach "one-time code to use your Amex is 123456".
 	{
 		kind: 'one_time_code',
 		pattern: new RegExp(
-			`\\b(${CODE_KEYWORD}\\b[^\\d\\n]{0,20}?)\\b(\\d{3}[- ]?\\d{3}|\\d{4,8})\\b`,
+			`\\b(${CODE_KEYWORD}\\b[^\\d\\n.!?]{0,30}?)\\b(\\d{3}[- ]?\\d{3}|\\d{4,8})\\b`,
 			'gi'
 		),
 		keepGroup: 1,
 	},
-	// "Your device code is WDJB-MJHT".
+	// "Your device code is WDJB-MJHT". Same sentence-bounded gap.
 	{
 		kind: 'one_time_code',
 		pattern: new RegExp(
-			`\\b(${CODE_KEYWORD}\\b[^\\n]{0,20}?)\\b([A-Z0-9]{3,6}-[A-Z0-9]{3,6})\\b`,
+			`\\b(${CODE_KEYWORD}\\b[^\\n.!?]{0,20}?)\\b([A-Z0-9]{3,6}-[A-Z0-9]{3,6})\\b`,
 			'gi'
 		),
 		keepGroup: 1,
@@ -273,6 +275,13 @@ export const SCREEN_REDACTION_OPTIONS: Readonly<RedactSecretsOptions> = {
 	oneTimeCodes: true,
 	prosePasswords: true,
 };
+
+/**
+ * Version of the screen rules. Bump it when a rule change should reach text
+ * Computer History already stored: the store is re-redacted once per version
+ * (`redactStoredSegments` in `src/shared/computer-history/reredact.ts`).
+ */
+export const SCREEN_REDACTION_VERSION = 1;
 
 // ReDoS audit (every rule is exercised on 64 KB adversarial inputs in
 // redactSecrets.test.ts): the remaining unbounded quantifiers either start at

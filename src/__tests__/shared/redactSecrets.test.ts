@@ -135,6 +135,30 @@ describe('redactSecrets - typed placeholders', () => {
 		);
 	});
 
+	it('never lets the one-time-code gap cross a sentence end', () => {
+		const otp = { oneTimeCodes: true };
+		for (const clean of [
+			'sign-in code. Your zip code is 78701',
+			'verification code! Area 51 is at 78701',
+			'Need a login code? Call 5551234',
+		]) {
+			expect(redactSecrets(clean, otp).text).toBe(clean);
+		}
+		expect(redactSecrets('Your code is 123456', otp).text).toBe('Your code is [REDACTED_CODE]');
+		expect(redactSecrets('verification code: 123456', otp).text).toBe(
+			'verification code: [REDACTED_CODE]'
+		);
+		expect(redactSecrets('your one-time code to use your Amex is 123456', otp).text).toBe(
+			'your one-time code to use your Amex is [REDACTED_CODE]'
+		);
+		expect(redactSecrets('Your code is 123456. Thanks', otp).text).toBe(
+			'Your code is [REDACTED_CODE]. Thanks'
+		);
+		expect(redactSecrets('device code. Enter WDJB-MJHT', otp).text).toBe(
+			'device code. Enter WDJB-MJHT'
+		);
+	});
+
 	it('leaves ordinary text untouched', () => {
 		const clean = 'Refactor the auth module; the sk-abcd label and token count are fine.';
 		expect(redactSecrets(clean)).toEqual({ text: clean, redacted: false });

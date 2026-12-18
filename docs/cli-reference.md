@@ -3788,6 +3788,15 @@ Delete recorded history: everything since a time, or all of it
 | `--all`          | Delete all recorded history (settings and rules stay)     | -       |
 | `--json`         | Output as JSON (for scripting)                            | -       |
 
+## `maestro-cli computer-history redact`
+
+Re-redact stored history with the current rules (one-time codes, secrets). Counts only, never text
+
+| Option      | Description                                                                  | Default |
+| ----------- | ---------------------------------------------------------------------------- | ------- |
+| `--dry-run` | Count what would change without writing (reads the store; app may be closed) | -       |
+| `--json`    | Output as JSON (for scripting)                                               | -       |
+
 ## `maestro-cli computer-history enable-accessibility`
 
 macOS: show the Accessibility prompt. Linux: turn on the desktop accessibility bus. Windows: not needed

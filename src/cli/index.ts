@@ -3471,6 +3471,15 @@ registerSubcommands(
 			(options) => chCmd.computerHistoryClear(options),
 			{ wrap: allowWhileEncoreOff },
 		],
+		redact: [
+			// Scrubbing a recording only takes a footprint away, so it runs with the feature switched off.
+			'Re-redact stored history with the current rules (one-time codes, secrets). Counts only, never text',
+			{
+				'--dry-run': 'Count what would change without writing (reads the store; app may be closed)',
+			},
+			(options) => chCmd.computerHistoryRedact(options),
+			{ wrap: allowWhileEncoreOff },
+		],
 		'enable-accessibility': [
 			'macOS: show the Accessibility prompt. Linux: turn on the desktop accessibility bus. Windows: not needed',
 			(options) => chCmd.computerHistoryEnableAccessibility(options),
