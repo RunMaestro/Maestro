@@ -750,4 +750,90 @@ describe('UtteranceComposer', () => {
 			expect(asked).toEqual([]);
 		});
 	});
+
+	describe('a wait moved after the fragment landed', () => {
+		function makeRetimable(overrides: { maxHoldMs?: number } = {}) {
+			const settled: ComposedUtterance[] = [];
+			const holds: number[] = [];
+			const composer = new UtteranceComposer({
+				settleMs: SETTLE,
+				maxHoldMs: overrides.maxHoldMs ?? 30_000,
+				onSettled: (utterance) => settled.push(utterance),
+				onComposing: (_text, hold) => {
+					if (hold) holds.push(hold.settlesInMs);
+				},
+			});
+			return { composer, settled, holds };
+		}
+
+		it('moves the settle moment, measured from the fragment, and tells the HUD', () => {
+			const { composer, settled, holds } = makeRetimable();
+
+			composer.add('run the whole test suite', 0.9);
+			vi.advanceTimersByTime(200);
+			expect(composer.retime(360, 'run the whole test suite')).toBe(true);
+			expect(holds).toEqual([SETTLE, 160]);
+			vi.advanceTimersByTime(159);
+			expect(settled).toHaveLength(0);
+			vi.advanceTimersByTime(1);
+			expect(settled.map((u) => u.text)).toEqual(['run the whole test suite']);
+		});
+
+		it('stretches the wait too', () => {
+			const { composer, settled } = makeRetimable();
+
+			composer.add('open the file called notes', 0.9);
+			composer.retime(2250, 'open the file called notes');
+			vi.advanceTimersByTime(2249);
+			expect(settled).toHaveLength(0);
+			vi.advanceTimersByTime(1);
+			expect(settled).toHaveLength(1);
+		});
+
+		it('settles at once when the moved moment has already passed', () => {
+			const { composer, settled } = makeRetimable();
+
+			composer.add('run the whole test suite', 0.9);
+			vi.advanceTimersByTime(500);
+			expect(composer.retime(360, 'run the whole test suite')).toBe(true);
+			expect(settled.map((u) => u.text)).toEqual(['run the whole test suite']);
+		});
+
+		it('is void once another fragment has arrived', () => {
+			const { composer, settled } = makeRetimable();
+
+			composer.add('run the whole test suite', 0.9);
+			composer.add('on staging', 0.9);
+			expect(composer.retime(0, 'run the whole test suite')).toBe(false);
+			vi.advanceTimersByTime(SETTLE - 1);
+			expect(settled).toHaveLength(0);
+			vi.advanceTimersByTime(1);
+			expect(settled.map((u) => u.text)).toEqual(['run the whole test suite on staging']);
+		});
+
+		it('is void once the thought has settled, and while a push-to-talk control is down', () => {
+			const { composer, settled } = makeRetimable();
+
+			composer.add('run the whole test suite', 0.9);
+			vi.advanceTimersByTime(SETTLE);
+			expect(composer.retime(100, 'run the whole test suite')).toBe(false);
+
+			composer.holdOpen();
+			composer.add('run the whole test suite', 0.9);
+			expect(composer.retime(0, 'run the whole test suite')).toBe(false);
+			expect(settled).toHaveLength(1);
+		});
+
+		it('still ends the thought at the hold cap', () => {
+			// The cap is floored at four settle waits, so 4000 is the lowest it goes here.
+			const { composer, settled } = makeRetimable({ maxHoldMs: 4000 });
+
+			composer.add('run the whole test suite', 0.9);
+			composer.retime(10_000, 'run the whole test suite');
+			vi.advanceTimersByTime(3999);
+			expect(settled).toHaveLength(0);
+			vi.advanceTimersByTime(1);
+			expect(settled).toHaveLength(1);
+		});
+	});
 });

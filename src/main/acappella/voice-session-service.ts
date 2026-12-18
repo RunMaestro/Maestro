@@ -91,8 +91,14 @@ import {
 	DEFAULT_COMMAND_SOUNDS,
 	DEFAULT_COMMANDS_IN_EVERY_MODE,
 	DEFAULT_WAKE_PHRASE,
+	THOUGHT_JUDGE_TIMEOUT_MS,
 } from '../../shared/acappella/voice-controls';
-import { settleMsForThought, thoughtEnd } from '../../shared/acappella/thought-end';
+import {
+	settleMsForThought,
+	thoughtEnd,
+	thoughtEndFromProbability,
+	wantsThoughtJudge,
+} from '../../shared/acappella/thought-end';
 import { findWakeAddress } from '../../shared/acappella/wake-address';
 import { isCorrectionUtterance, planCorrection } from './router/conductor-router';
 import type {
@@ -388,6 +394,19 @@ export interface VoiceSessionServiceOptions {
 	 */
 	getHoldUntilSend?: () => boolean;
 	/**
+	 * A model's second opinion on an `unsure` thought: the calibrated probability
+	 * that `text` is a complete request, or `null` for no answer. Asked only while
+	 * the adaptive wait is on, once per fragment that leaves the pending text
+	 * `unsure` and at least four words long, with the earlier call aborted. It can
+	 * shorten the wait to the `closed` one or stretch it to the `open` one; no
+	 * answer within {@link THOUGHT_JUDGE_TIMEOUT_MS}, a `null` and an error all
+	 * change nothing.
+	 *
+	 * Present only when System One is the engine that routes
+	 * (`createSystemOneThoughtJudge()`): absent, nothing is asked of anyone.
+	 */
+	judgeThoughtEnd?: (text: string, signal: AbortSignal) => Promise<number | null>;
+	/**
 	 * Whether a command may end the moment it is said: the early look at a pause
 	 * inside an utterance ({@link VoiceSessionService.endsAtPause}). Read at every
 	 * pause, so switching it applies to the next one. Absent reads as on.
@@ -621,6 +640,10 @@ export class VoiceSessionService {
 	private readonly detail = new DetailBuffer();
 	/** Assembles the fragments of one thought. See `speech/utterance-composer.ts`. */
 	private readonly composer: UtteranceComposer;
+	/** See {@link VoiceSessionServiceOptions.judgeThoughtEnd}. */
+	private readonly judgeThoughtEnd?: (text: string, signal: AbortSignal) => Promise<number | null>;
+	/** The judge's call in flight, aborted when another fragment arrives. */
+	private thoughtJudgeCall: AbortController | null = null;
 	/** What has been said while a task takes shape. See `router/conversation-buffer.ts`. */
 	private readonly conversation = new ConversationBuffer();
 	/** Whether the Conductor may talk back rather than dispatch. Read per turn. */
@@ -827,6 +850,7 @@ export class VoiceSessionService {
 		this.conversationalMode = () => options.getConversationalMode?.() ?? false;
 		this.getDefaultAgentSessionId = () => options.getDefaultAgentSessionId?.() ?? null;
 		this.readTabBriefing = options.readTabBriefing ?? (() => null);
+		this.judgeThoughtEnd = options.judgeThoughtEnd;
 		this.composer = new UtteranceComposer({
 			// Read through the getter so a settings change takes effect on the next
 			// thought rather than on the next session: a person who finds it too
@@ -862,7 +886,11 @@ export class VoiceSessionService {
 				).settleMs;
 				const adaptive =
 					options.getAdaptiveSendWait?.() === true && options.getHoldUntilSend?.() !== true;
-				return adaptive ? settleMsForThought(thoughtEnd(pending), baseMs) : baseMs;
+				// A new fragment voids any opinion still coming on the text before it.
+				this.abortThoughtJudge();
+				if (!adaptive) return baseMs;
+				if (wantsThoughtJudge(pending)) this.askThoughtJudge(pending, baseMs);
+				return settleMsForThought(thoughtEnd(pending), baseMs);
 			},
 			// A growing partial, so the transcript does not blank between the halves
 			// of one sentence and make a composing session look like a stalled one.
@@ -1521,6 +1549,7 @@ export class VoiceSessionService {
 	async dispose(): Promise<void> {
 		this.disposed = true;
 		this.clearAwakeTimer();
+		this.abortThoughtJudge();
 		await this.stopSession('shutdown');
 		while (this.activeStarts.size > 0) {
 			await Promise.all([...this.activeStarts]);
@@ -2250,6 +2279,64 @@ export class VoiceSessionService {
 	 * starts and what it may skip: the turn re-matches against a fresh roster, so
 	 * a stale name costs the settle window, never a wrong action.
 	 */
+	/** Stop the thought judge's call in flight, if any: its text is no longer the pending one. */
+	private abortThoughtJudge(): void {
+		this.thoughtJudgeCall?.abort();
+		this.thoughtJudgeCall = null;
+	}
+
+	/**
+	 * Ask the model whether `pending` is a finished request, and move the wait
+	 * when it is sure either way. See
+	 * {@link VoiceSessionServiceOptions.judgeThoughtEnd}.
+	 *
+	 * Its answer is measured against `baseMs`, the wait in force when the fragment
+	 * landed, and timed from that fragment's arrival (`composer.retime`). A later
+	 * fragment aborts the call and voids the retime. Every way of not answering is
+	 * logged at debug and changes nothing: the words already set a wait.
+	 */
+	private askThoughtJudge(pending: string, baseMs: number): void {
+		const judge = this.judgeThoughtEnd;
+		if (!judge) return;
+		const call = new AbortController();
+		this.thoughtJudgeCall = call;
+		const deadline = setTimeout(() => call.abort(), THOUGHT_JUDGE_TIMEOUT_MS);
+		const done = (note: string | null, probability: number | null = null): void => {
+			clearTimeout(deadline);
+			if (this.thoughtJudgeCall === call) this.thoughtJudgeCall = null;
+			if (note) {
+				logger.debug(`Thought judge changed nothing: ${note}`, LOG_CONTEXT);
+				return;
+			}
+			const verdict = thoughtEndFromProbability(probability);
+			if (!verdict) {
+				logger.debug(`Thought judge changed nothing: undecided (${probability})`, LOG_CONTEXT);
+				return;
+			}
+			this.composer.retime(settleMsForThought(verdict, baseMs), pending);
+		};
+		let asked: Promise<number | null>;
+		try {
+			asked = judge(pending, call.signal);
+		} catch (error) {
+			done(`error (${(error as Error).message})`);
+			return;
+		}
+		asked.then(
+			(probability) => {
+				if (call.signal.aborted) done('no answer in time, or a newer fragment');
+				else if (probability === null) done('no answer');
+				else done(null, probability);
+			},
+			(error: unknown) =>
+				done(
+					call.signal.aborted
+						? 'no answer in time, or a newer fragment'
+						: `error (${error instanceof Error ? error.message : String(error)})`
+				)
+		);
+	}
+
 	private isStandaloneCommand(text: string): boolean {
 		// "Literally next tab" is words in every scope, never an answer or a
 		// command: the turn sends them on, so nothing may skip the vocabulary pass

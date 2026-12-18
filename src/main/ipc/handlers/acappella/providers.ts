@@ -15,7 +15,10 @@ import {
 import { withIpcErrorLogging } from '../../../utils/ipcHandler';
 import { getSessionsStore } from '../../../stores/getters';
 import { correctSpeechVocabulary } from '../../../local-models/speech-vocabulary';
-import { withSystemOneRouting } from '../../../acappella/providers/system-one-brain';
+import {
+	createSystemOneThoughtJudge,
+	withSystemOneRouting,
+} from '../../../acappella/providers/system-one-brain';
 import { createConductorRouter } from '../../../acappella/router/conductor-router';
 import {
 	createAgentWorkingProbe,
@@ -313,6 +316,13 @@ async function buildService(
 		getAdaptiveSendWait: () =>
 			readVoiceProviderSettings(deps.settingsStore).adaptiveSendWait !== false,
 		getHoldUntilSend: () => readVoiceProviderSettings(deps.settingsStore).holdUntilSend === true,
+		// The model's second opinion on an unfinished-or-not sentence, ONLY when
+		// System One is the engine that routes (the `voice-routing` assignment): it
+		// asks that same engine, under that task's budget and ledger. Any other Brain
+		// leaves it undefined, so no provider the user did not choose hears the words.
+		// The judge also re-reads the assignment on every call, so switching away
+		// mid-session asks nothing.
+		judgeThoughtEnd: createSystemOneThoughtJudge(),
 		// Read per turn, so switching modes applies to the next thing said rather
 		// than to the next session.
 		getConversationalMode: () =>

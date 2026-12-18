@@ -20,6 +20,9 @@ import {
 	OPEN_THOUGHT_MAX_WAIT_MS,
 	OPEN_THOUGHT_MIN_EXTRA_MS,
 	OPEN_THOUGHT_WAIT_FACTOR,
+	THOUGHT_JUDGE_CLOSED_PROBABILITY,
+	THOUGHT_JUDGE_MIN_WORDS,
+	THOUGHT_JUDGE_OPEN_PROBABILITY,
 } from './voice-controls';
 import { normalizeSpokenPhrase } from './speech-text';
 
@@ -144,4 +147,29 @@ export function settleMsForThought(verdict: ThoughtEnd, baseMs: number): number 
 		return Math.min(base, Math.round(shortened));
 	}
 	return base;
+}
+
+/**
+ * Whether a model's second opinion is worth asking for these words: only an
+ * `unsure` verdict, on at least {@link THOUGHT_JUDGE_MIN_WORDS} words. The words
+ * already decide `open` and `closed`, and a model never overrides them.
+ */
+export function wantsThoughtJudge(text: string): boolean {
+	if (thoughtEnd(text) !== 'unsure') return false;
+	const normalized = normalizeSpokenPhrase(text);
+	return normalized !== '' && normalized.split(' ').length >= THOUGHT_JUDGE_MIN_WORDS;
+}
+
+/**
+ * The verdict a model's probability that the words are a complete request
+ * stands for: `closed` at or above {@link THOUGHT_JUDGE_CLOSED_PROBABILITY},
+ * `open` at or below {@link THOUGHT_JUDGE_OPEN_PROBABILITY}, and `null` (change
+ * nothing) between them or for anything that is not a probability.
+ */
+export function thoughtEndFromProbability(probability: number | null): ThoughtEnd | null {
+	if (typeof probability !== 'number' || !Number.isFinite(probability)) return null;
+	if (probability < 0 || probability > 1) return null;
+	if (probability >= THOUGHT_JUDGE_CLOSED_PROBABILITY) return 'closed';
+	if (probability <= THOUGHT_JUDGE_OPEN_PROBABILITY) return 'open';
+	return null;
 }

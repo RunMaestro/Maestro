@@ -56,6 +56,7 @@ import type {
 	SystemOneErrorCode,
 	SystemOneFailPolicy,
 	SystemOneResult,
+	SystemOneTaskRequest,
 } from '../../shared/local-models/system-one';
 import type { SystemOneEngineChoice } from '../../shared/local-models/system-one-settings';
 import {
@@ -516,10 +517,39 @@ export async function runSystemOneTask<T extends SystemOneTaskId>(
 	input: SystemOneTaskInputs[T],
 	options: SystemOneTaskOptions = {}
 ): Promise<SystemOneTaskResult> {
-	const assignment = resolveLocalModelAssignment(readLocalModelAssignments(), taskId);
-	if (assignment.type !== 'system-one') return { status: 'not-assigned' };
+	if (!isAssignedToSystemOne(taskId)) return { status: 'not-assigned' };
+	return askSystemOneForTask(taskId, buildSystemOneTaskRequest(taskId, input), options);
+}
 
-	const request = buildSystemOneTaskRequest(taskId, input);
+/** Whether a task's assignment is System One right now. Read live, never cached. */
+export function isAssignedToSystemOne(taskId: SystemOneTaskId): boolean {
+	return resolveLocalModelAssignment(readLocalModelAssignments(), taskId).type === 'system-one';
+}
+
+/**
+ * Ask a question the caller built itself, under a task's assignment: the same
+ * engine, budget, fail policy and decision ledger {@link runSystemOneTask} uses,
+ * and `not-assigned` (nothing asked, nothing recorded) on any other assignment.
+ *
+ * For a small question that belongs to a task without being its main judgment:
+ * the voice thought-end judge asks "is this a complete request?" on the engine
+ * the user chose for `voice-routing`, and on no other.
+ */
+export async function runSystemOneTaskQuestion(
+	taskId: SystemOneTaskId,
+	request: SystemOneTaskRequest,
+	options: SystemOneTaskOptions = {}
+): Promise<SystemOneTaskResult> {
+	if (!isAssignedToSystemOne(taskId)) return { status: 'not-assigned' };
+	return askSystemOneForTask(taskId, request, options);
+}
+
+/** The engine half of a System One task: the assignment is already checked. */
+async function askSystemOneForTask(
+	taskId: SystemOneTaskId,
+	request: SystemOneTaskRequest,
+	options: SystemOneTaskOptions
+): Promise<SystemOneTaskResult> {
 	const startedAt = Date.now();
 	const span = beginSleepAwareSpan();
 	const {

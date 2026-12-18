@@ -10,6 +10,8 @@ import { describe, it, expect } from 'vitest';
 import {
 	settleMsForThought,
 	thoughtEnd,
+	thoughtEndFromProbability,
+	wantsThoughtJudge,
 	type ThoughtEnd,
 } from '../../shared/acappella/thought-end';
 import {
@@ -144,5 +146,36 @@ describe('settleMsForThought', () => {
 	it('reads a negative or fractional base as a whole, non-negative wait', () => {
 		expect(settleMsForThought('unsure', -50)).toBe(0);
 		expect(settleMsForThought('unsure', 900.4)).toBe(900);
+	});
+});
+
+describe('wantsThoughtJudge', () => {
+	it.each([
+		['run the whole test suite', true],
+		['open the file called notes', true],
+		['run the tests', false],
+		['look at the auth module and', false],
+		['fix the flaky test thanks', false],
+		['', false],
+	])('"%s" -> %s', (text, expected) => {
+		expect(wantsThoughtJudge(text)).toBe(expected);
+	});
+});
+
+describe('thoughtEndFromProbability', () => {
+	it.each([
+		[1, 'closed'],
+		[0.85, 'closed'],
+		[0.84, null],
+		[0.5, null],
+		[0.31, null],
+		[0.3, 'open'],
+		[0, 'open'],
+		[null, null],
+		[Number.NaN, null],
+		[1.5, null],
+		[-0.1, null],
+	] as const)('%s -> %s', (probability, expected) => {
+		expect(thoughtEndFromProbability(probability)).toBe(expected);
 	});
 });

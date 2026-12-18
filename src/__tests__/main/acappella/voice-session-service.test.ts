@@ -13,7 +13,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 /**
@@ -255,6 +255,7 @@ function makeHarness(
 		};
 		getAdaptiveSendWait?: () => boolean;
 		getHoldUntilSend?: () => boolean;
+		judgeThoughtEnd?: (text: string, signal: AbortSignal) => Promise<number | null>;
 		getEarlyCommands?: () => boolean;
 		getCommandsInEveryMode?: () => boolean;
 		getCommandSounds?: () => boolean;
@@ -317,6 +318,8 @@ function makeHarness(
 		// Absent reads as off, so every existing test runs the configured wait.
 		getAdaptiveSendWait: overrides.getAdaptiveSendWait,
 		getHoldUntilSend: overrides.getHoldUntilSend,
+		// Absent unless a test asks: only a System One Brain is handed one.
+		judgeThoughtEnd: overrides.judgeThoughtEnd,
 		getEarlyCommands: overrides.getEarlyCommands,
 		// Absent reads as the shipped default: certain commands run in Tab and
 		// Agent mode too.
@@ -2367,6 +2370,180 @@ describe('VoiceSessionService adaptive send wait', () => {
 		const h = adaptiveHarness({ settleMs: 3000, holdUntilSend: true });
 		await start(h);
 		expect(await heldWaitFor(h, 'look at the auth module and')).toBe(3000);
+	});
+});
+
+describe('VoiceSessionService thought judge', () => {
+	/** One judge call the test answers by hand. */
+	interface JudgeCall {
+		text: string;
+		signal: AbortSignal;
+		answer: (probability: number | null) => void;
+		fail: (error: Error) => void;
+	}
+
+	function judgeHarness(
+		options: { settleMs?: number; holdUntilSend?: boolean; judge?: boolean } = {}
+	) {
+		const calls: JudgeCall[] = [];
+		const judge = vi.fn(
+			(text: string, signal: AbortSignal) =>
+				new Promise<number | null>((resolve, reject) => {
+					calls.push({ text, signal, answer: resolve, fail: reject });
+				})
+		);
+		const h = makeHarness({
+			getUtteranceComposerConfig: () => ({ settleMs: options.settleMs ?? 900 }),
+			getAdaptiveSendWait: () => true,
+			getHoldUntilSend: () => options.holdUntilSend ?? false,
+			...(options.judge === false ? {} : { judgeThoughtEnd: judge }),
+		});
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+		return { h, judge, calls };
+	}
+
+	function final(h: Harness, text: string) {
+		(h.stt.callbacks as { onFinal: (t: string, c: number) => void }).onFinal(text, 0.9);
+	}
+
+	/** The wait the HUD was last told, which is the wait the composer runs. */
+	function heldWait(h: Harness): number | undefined {
+		const partial = h.events.filter((e) => e.type === 'partial-transcript').at(-1);
+		return partial?.type === 'partial-transcript' ? partial.held?.settlesInMs : undefined;
+	}
+
+	/** True once the composer let go of the thought and a turn began. */
+	const settled = (h: Harness) => h.service.getState() !== 'listening';
+
+	/** Let an answered judge promise run its continuation. */
+	const flush = () => Promise.resolve().then(() => undefined);
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('shortens the wait to the closed one, measured from the fragment, when the model is sure it is whole', async () => {
+		const { h, calls } = judgeHarness();
+		await start(h);
+		vi.useFakeTimers();
+		final(h, 'run the whole test suite');
+		expect(calls.map((c) => c.text)).toEqual(['run the whole test suite']);
+		expect(heldWait(h)).toBe(900);
+
+		vi.advanceTimersByTime(100);
+		calls[0].answer(0.9);
+		await flush();
+		// Closed is 360 ms from arrival; 100 have passed.
+		expect(heldWait(h)).toBe(260);
+		vi.advanceTimersByTime(259);
+		expect(settled(h)).toBe(false);
+		vi.advanceTimersByTime(1);
+		expect(settled(h)).toBe(true);
+	});
+
+	it('settles at once when the closed moment has already passed', async () => {
+		const { h, calls } = judgeHarness();
+		await start(h);
+		vi.useFakeTimers();
+		final(h, 'run the whole test suite');
+		vi.advanceTimersByTime(400);
+		calls[0].answer(0.95);
+		await flush();
+		expect(settled(h)).toBe(true);
+	});
+
+	it('stretches the wait to the open one when the model hears more coming', async () => {
+		const { h, calls } = judgeHarness();
+		await start(h);
+		vi.useFakeTimers();
+		final(h, 'open the file called notes');
+		calls[0].answer(0.2);
+		await flush();
+		expect(heldWait(h)).toBe(2250);
+		vi.advanceTimersByTime(900);
+		expect(settled(h)).toBe(false);
+		vi.advanceTimersByTime(1350);
+		expect(settled(h)).toBe(true);
+	});
+
+	it.each([
+		['an undecided answer', (c: JudgeCall) => c.answer(0.5)],
+		['no answer', (c: JudgeCall) => c.answer(null)],
+		['an error', (c: JudgeCall) => c.fail(new Error('budget spent'))],
+	])('changes nothing on %s', async (_label, respond) => {
+		const { h, calls } = judgeHarness();
+		await start(h);
+		vi.useFakeTimers();
+		final(h, 'run the whole test suite');
+		respond(calls[0]);
+		await flush();
+		await flush();
+		expect(heldWait(h)).toBe(900);
+		vi.advanceTimersByTime(899);
+		expect(settled(h)).toBe(false);
+		vi.advanceTimersByTime(1);
+		expect(settled(h)).toBe(true);
+	});
+
+	it('changes nothing when the answer comes after 600 ms', async () => {
+		const { h, calls } = judgeHarness({ settleMs: 2000 });
+		await start(h);
+		vi.useFakeTimers();
+		final(h, 'run the whole test suite');
+		vi.advanceTimersByTime(600);
+		expect(calls[0].signal.aborted).toBe(true);
+		calls[0].answer(0.99);
+		await flush();
+		expect(heldWait(h)).toBe(2000);
+		expect(settled(h)).toBe(false);
+		vi.advanceTimersByTime(1400);
+		expect(settled(h)).toBe(true);
+	});
+
+	it('aborts the earlier call on a new fragment, and its late answer moves nothing', async () => {
+		const { h, calls } = judgeHarness();
+		await start(h);
+		vi.useFakeTimers();
+		final(h, 'run the whole test suite');
+		vi.advanceTimersByTime(100);
+		final(h, 'on the staging branch');
+		expect(calls[0].signal.aborted).toBe(true);
+		expect(calls[1].text).toBe('run the whole test suite on the staging branch');
+
+		calls[0].answer(0.99);
+		await flush();
+		expect(heldWait(h)).toBe(900);
+		expect(settled(h)).toBe(false);
+	});
+
+	it.each(['look at the auth module and', 'fix the flaky one thanks', 'run the tests'])(
+		'is not asked about "%s": the words decide, or there are fewer than four',
+		async (text) => {
+			const { h, judge } = judgeHarness();
+			await start(h);
+			vi.useFakeTimers();
+			final(h, text);
+			expect(judge).not.toHaveBeenCalled();
+		}
+	);
+
+	it('is not asked under hold until send', async () => {
+		const { h, judge } = judgeHarness({ settleMs: 30_000, holdUntilSend: true });
+		await start(h);
+		vi.useFakeTimers();
+		final(h, 'run the whole test suite');
+		expect(judge).not.toHaveBeenCalled();
+		expect(heldWait(h)).toBe(30_000);
+	});
+
+	it('runs the words-only wait when there is no judge', async () => {
+		const { h } = judgeHarness({ judge: false });
+		await start(h);
+		vi.useFakeTimers();
+		final(h, 'run the whole test suite');
+		expect(heldWait(h)).toBe(900);
+		vi.advanceTimersByTime(900);
+		expect(settled(h)).toBe(true);
 	});
 });
 

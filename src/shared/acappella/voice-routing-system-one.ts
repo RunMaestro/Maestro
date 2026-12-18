@@ -269,3 +269,35 @@ export function routeDecisionFromSystemOne(
 		confidence,
 	};
 }
+
+/** The one question the thought-end judge asks. */
+export const VOICE_THOUGHT_COMPLETE_QUESTION_ID = 'complete';
+
+/**
+ * The model's second opinion on when a spoken thought ends
+ * (`shared/acappella/thought-end.ts`): one yes or no, asked on the same engine
+ * and under the same `voice-routing` assignment that routes the request, so no
+ * engine the user did not choose ever hears the words.
+ */
+export function voiceThoughtEndSystemOneRequest(text: string): SystemOneTaskRequest {
+	return {
+		state: { utterance: text.trim() },
+		questions: {
+			[VOICE_THOUGHT_COMPLETE_QUESTION_ID]: noul(
+				'Is this a complete request, with nothing left unsaid?',
+				{
+					true: 'The `utterance` asks for something whole: it could be sent as it stands.',
+					false: 'The `utterance` stops partway: the speaker is still saying what they want.',
+				}
+			),
+		},
+	};
+}
+
+/** P(complete) from the judge's answers, or `null` when the question has no usable answer. */
+export function thoughtCompleteProbability(answers: SystemOneAnswers): number | null {
+	const answer = answers[VOICE_THOUGHT_COMPLETE_QUESTION_ID];
+	// Unrounded: the thresholds are read against the engine's own number.
+	if (answer?.type !== 'noul' || !Number.isFinite(answer.probability)) return null;
+	return Math.min(1, Math.max(0, answer.probability));
+}

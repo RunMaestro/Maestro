@@ -136,6 +136,26 @@ export const CLOSED_THOUGHT_WAIT_FACTOR = 0.4;
 export const CLOSED_THOUGHT_MIN_WAIT_MS = 250;
 
 /**
+ * The model's second opinion on an `unsure` thought (`thought-end.ts`), asked
+ * only when System One is already the Brain that routes. Fewer words than this
+ * are not worth a question: a short fragment is the start of a sentence far
+ * more often than a whole one.
+ */
+export const THOUGHT_JUDGE_MIN_WORDS = 4;
+
+/** A probability of completeness at or above this shortens the wait to the `closed` one... */
+export const THOUGHT_JUDGE_CLOSED_PROBABILITY = 0.85;
+
+/** ...at or below this stretches it to the `open` one, and anything between changes nothing. */
+export const THOUGHT_JUDGE_OPEN_PROBABILITY = 0.3;
+
+/**
+ * An answer later than this changes nothing. The base wait is under a second,
+ * so a slower opinion would land after the thought it judged was already sent.
+ */
+export const THOUGHT_JUDGE_TIMEOUT_MS = 600;
+
+/**
  * Silence inside an utterance after which the session takes an early look.
  *
  * The detector raises `speech-pause` here, well before its full endpoint

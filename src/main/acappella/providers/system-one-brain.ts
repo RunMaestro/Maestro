@@ -39,10 +39,22 @@ import type {
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
 import {
 	routeDecisionFromSystemOne,
+	thoughtCompleteProbability,
+	voiceThoughtEndSystemOneRequest,
 	type VoiceRoutingSystemOneInput,
 } from '../../../shared/acappella/voice-routing-system-one';
-import type { SystemOneErrorCode } from '../../../shared/local-models/system-one';
-import { runSystemOneTask, type SystemOneTaskResult } from '../../local-models/task-router';
+import { THOUGHT_JUDGE_TIMEOUT_MS } from '../../../shared/acappella/voice-controls';
+import type {
+	SystemOneErrorCode,
+	SystemOneTaskRequest,
+} from '../../../shared/local-models/system-one';
+import {
+	isAssignedToSystemOne,
+	runSystemOneTask,
+	runSystemOneTaskQuestion,
+	type SystemOneTaskOptions,
+	type SystemOneTaskResult,
+} from '../../local-models/task-router';
 
 /**
  * The task, spelled here because `VOICE_ROUTING_TASK_ID` is typed as any task
@@ -118,4 +130,50 @@ function failureKindFor(
 	if (code === 'rate-limited') return 'quota';
 	if (code === 'timeout') return 'timeout';
 	return 'unavailable';
+}
+
+/**
+ * The calibrated probability that spoken words are a complete request, or
+ * `null` when there is no answer. Handed to the voice session as
+ * `judgeThoughtEnd`; see `shared/acappella/thought-end.ts`.
+ */
+export type ThoughtEndJudge = (text: string, signal: AbortSignal) => Promise<number | null>;
+
+export interface SystemOneThoughtJudgeOptions {
+	/** Injected in tests; production goes through the task router. */
+	runQuestion?: (
+		request: SystemOneTaskRequest,
+		options: SystemOneTaskOptions
+	) => Promise<SystemOneTaskResult>;
+	/** Injected in tests; production reads the live `voice-routing` assignment. */
+	isRoutingOnSystemOne?: () => boolean;
+}
+
+/**
+ * The thought-end judge, when System One is the engine that routes, and
+ * `undefined` otherwise: the words are never handed to a provider the user did
+ * not choose for voice.
+ *
+ * It asks one yes or no on the `voice-routing` assignment's engine, so its
+ * budget, ledger and refusals are that task's. Every way of not answering (a
+ * switched assignment, a refused budget, a stop, a slow engine) is `null`, which
+ * changes nothing: the words alone already set the wait.
+ */
+export function createSystemOneThoughtJudge(
+	options: SystemOneThoughtJudgeOptions = {}
+): ThoughtEndJudge | undefined {
+	const isRoutingOnSystemOne =
+		options.isRoutingOnSystemOne ?? (() => isAssignedToSystemOne(TASK_ID));
+	if (!isRoutingOnSystemOne()) return undefined;
+	const runQuestion =
+		options.runQuestion ??
+		((request, taskOptions) => runSystemOneTaskQuestion(TASK_ID, request, taskOptions));
+
+	return async (text, signal) => {
+		const judged = await runQuestion(voiceThoughtEndSystemOneRequest(text), {
+			signal,
+			timeoutMs: THOUGHT_JUDGE_TIMEOUT_MS,
+		});
+		return judged.status === 'ok' ? thoughtCompleteProbability(judged.answers) : null;
+	};
 }

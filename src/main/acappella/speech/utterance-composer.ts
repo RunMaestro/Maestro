@@ -186,6 +186,8 @@ export class UtteranceComposer {
 	private immediateSettle = false;
 	/** Set by {@link holdOpen}: only a release (or a send phrase) ends the thought. */
 	private heldOpen = false;
+	/** When the last fragment arrived: a {@link retime} is measured from it. */
+	private lastFragmentAt = 0;
 	private settleTimer: ReturnType<typeof setTimeout> | null = null;
 	private holdTimer: ReturnType<typeof setTimeout> | null = null;
 	private disposed = false;
@@ -353,6 +355,35 @@ export class UtteranceComposer {
 		this.settle();
 	}
 
+	/**
+	 * Move the settle moment of the pending thought to `ms` after its last
+	 * fragment arrived, and settle now when that moment has already passed.
+	 *
+	 * For a wait worked out after the fragment landed (a model's opinion of
+	 * whether the words are finished). It applies only to the text it was worked
+	 * out for: `forPending` must still be the whole pending text, so once another
+	 * fragment arrives (or the thought settles) the call does nothing. It only
+	 * moves a running settle clock, so a held push-to-talk thought is untouched,
+	 * and the hold cap still ends every thought. The HUD is told the new time.
+	 *
+	 * Returns whether the wait was moved.
+	 */
+	retime(ms: number, forPending: string): boolean {
+		if (this.disposed || !this.buffer || this.settleTimer === null) return false;
+		if (forPending !== this.pending || !Number.isFinite(ms) || ms < 0) return false;
+		const remaining = Math.round(this.lastFragmentAt + ms - Date.now());
+		if (remaining <= 0) {
+			this.settle();
+			return true;
+		}
+		this.onComposing?.(this.pending, {
+			settlesInMs: remaining,
+			sendPhrases: [...this.config.sendPhrases],
+		});
+		this.restartSettleTimer(remaining);
+		return true;
+	}
+
 	/** Drop everything buffered. A barge-in or a new session, not an endpoint. */
 	cancel(): void {
 		this.clearTimers();
@@ -394,6 +425,7 @@ export class UtteranceComposer {
 			this.buffer = { parts: [], confidence, durationMs: 0, sawDuration: false };
 		}
 		this.buffer.parts.push(fragment);
+		this.lastFragmentAt = Date.now();
 		this.buffer.confidence = Math.min(this.buffer.confidence, confidence);
 		if (typeof durationMs === 'number') {
 			this.buffer.durationMs += durationMs;

@@ -16,11 +16,20 @@ vi.mock('electron', () => ({ app: { getPath: () => '/tmp/maestro-test' } }));
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
-vi.mock('../../../../main/local-models/task-router', () => ({ runSystemOneTask: vi.fn() }));
+vi.mock('../../../../main/local-models/task-router', () => ({
+	runSystemOneTask: vi.fn(),
+	runSystemOneTaskQuestion: vi.fn(),
+	isAssignedToSystemOne: vi.fn(),
+}));
 
-import { withSystemOneRouting } from '../../../../main/acappella/providers/system-one-brain';
 import {
+	createSystemOneThoughtJudge,
+	withSystemOneRouting,
+} from '../../../../main/acappella/providers/system-one-brain';
+import {
+	isAssignedToSystemOne,
 	runSystemOneTask,
+	runSystemOneTaskQuestion,
 	type SystemOneTaskResult,
 } from '../../../../main/local-models/task-router';
 import { isVoiceProviderError } from '../../../../shared/acappella/provider-errors';
@@ -30,7 +39,9 @@ import type { RouteDecision } from '../../../../shared/acappella/route-decision'
 import {
 	VOICE_ROUTE_TAB_QUESTION_ID,
 	VOICE_ROUTE_TARGET_QUESTION_ID,
+	VOICE_THOUGHT_COMPLETE_QUESTION_ID,
 } from '../../../../shared/acappella/voice-routing-system-one';
+import { THOUGHT_JUDGE_TIMEOUT_MS } from '../../../../shared/acappella/voice-controls';
 
 const JEV = 'Jev (TypeSafe cloud)';
 
@@ -246,5 +257,54 @@ describe('withSystemOneRouting', () => {
 			chunks.push(chunk);
 		}
 		expect(chunks).toEqual(['spoken ', 'in pieces']);
+	});
+});
+
+describe('createSystemOneThoughtJudge', () => {
+	const ask = vi.mocked(runSystemOneTaskQuestion);
+	const assigned = vi.mocked(isAssignedToSystemOne);
+
+	it('is absent unless System One is the engine that routes, and asks nothing', () => {
+		assigned.mockReset().mockReturnValue(false);
+		ask.mockReset();
+
+		expect(createSystemOneThoughtJudge()).toBeUndefined();
+		expect(assigned).toHaveBeenCalledWith('voice-routing');
+		expect(ask).not.toHaveBeenCalled();
+	});
+
+	it("asks one yes or no on the routing task's engine and returns its probability", async () => {
+		assigned.mockReset().mockReturnValue(true);
+		ask.mockReset().mockResolvedValue({
+			status: 'ok',
+			engineLabel: JEV,
+			answers: { [VOICE_THOUGHT_COMPLETE_QUESTION_ID]: { type: 'noul', probability: 0.91 } },
+		} as unknown as SystemOneTaskResult);
+		const judge = createSystemOneThoughtJudge();
+		const signal = new AbortController().signal;
+
+		expect(await judge?.('  run the whole test suite ', signal)).toBe(0.91);
+		const [taskId, request, options] = ask.mock.calls[0];
+		expect(taskId).toBe('voice-routing');
+		expect(request.state).toEqual({ utterance: 'run the whole test suite' });
+		expect(Object.keys(request.questions)).toEqual([VOICE_THOUGHT_COMPLETE_QUESTION_ID]);
+		expect(request.questions[VOICE_THOUGHT_COMPLETE_QUESTION_ID]).toMatchObject({
+			type: 'noul',
+			instructions: 'Is this a complete request, with nothing left unsaid?',
+		});
+		expect(options).toEqual({ signal, timeoutMs: THOUGHT_JUDGE_TIMEOUT_MS });
+	});
+
+	it.each([
+		['a switched assignment', { status: 'not-assigned' }],
+		['a refused budget', { status: 'unavailable', code: 'budget', reason: 'spent' }],
+		['a stop', { status: 'cancelled' }],
+		['an answer with no probability', { status: 'ok', engineLabel: JEV, answers: {} }],
+	])('reads %s as no answer', async (_label, result) => {
+		assigned.mockReset().mockReturnValue(true);
+		ask.mockReset().mockResolvedValue(result as unknown as SystemOneTaskResult);
+		const judge = createSystemOneThoughtJudge();
+
+		expect(await judge?.('run the whole test suite', new AbortController().signal)).toBeNull();
 	});
 });

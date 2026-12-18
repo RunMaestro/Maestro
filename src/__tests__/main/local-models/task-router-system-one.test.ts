@@ -68,7 +68,11 @@ import {
 	resetSystemOneServiceForTests,
 	updateSystemOneSettingsRequest,
 } from '../../../main/local-models/system-one/service';
-import { runLocalTask, runSystemOneTask } from '../../../main/local-models/task-router';
+import {
+	runLocalTask,
+	runSystemOneTask,
+	runSystemOneTaskQuestion,
+} from '../../../main/local-models/task-router';
 import type { SealProvider } from '../../../main/utils/safe-storage-seal';
 import { captureException } from '../../../main/utils/sentry';
 import { CUE_GATE_QUESTION_ID } from '../../../shared/cue/gate';
@@ -77,6 +81,7 @@ import {
 	TYPESAFE_API_KEY_ENV_VAR,
 	TYPESAFE_BASE_URL_ENV_VAR,
 } from '../../../shared/local-models/system-one-settings';
+import { noul } from '../../../shared/local-models/system-one';
 import { LOCAL_JUDGE_TASK_ID } from '../../../shared/local-models/tasks';
 import {
 	MOCK_JEV_VERSION,
@@ -151,6 +156,40 @@ function recorded(): Record<string, unknown> {
 	expect(decisions.recordSystemOneDecision).toHaveBeenCalledTimes(1);
 	return decisions.recordSystemOneDecision.mock.calls[0][0] as Record<string, unknown>;
 }
+
+describe('runSystemOneTaskQuestion', () => {
+	const REQUEST = {
+		state: { utterance: 'run the whole test suite' },
+		questions: { complete: noul('Is this a complete request, with nothing left unsaid?') },
+	};
+
+	it("asks the caller's own question on the task's engine, and records it under the task", async () => {
+		const jev = await gateOnJev();
+		assign('voice-routing', SYSTEM_ONE);
+
+		const result = await runSystemOneTaskQuestion('voice-routing', REQUEST);
+
+		expect(result).toMatchObject({
+			status: 'ok',
+			answers: { complete: { type: 'noul', probability: 0.91 } },
+		});
+		expect(jev.requests).toHaveLength(1);
+		const body = jev.requests[0].body as { questions: Record<string, unknown> };
+		expect(Object.keys(body.questions)).toEqual(['complete']);
+		expect(recorded()).toMatchObject({ taskId: 'voice-routing', questionIds: ['complete'] });
+	});
+
+	it('asks nothing and records nothing when the task is not on System One', async () => {
+		const jev = await gateOnJev();
+		assign('voice-routing', { type: 'off' });
+
+		await expect(runSystemOneTaskQuestion('voice-routing', REQUEST)).resolves.toEqual({
+			status: 'not-assigned',
+		});
+		expect(jev.requests).toHaveLength(0);
+		expect(decisions.recordSystemOneDecision).not.toHaveBeenCalled();
+	});
+});
 
 describe('runSystemOneTask', () => {
 	it('is not assigned on the default, on a model and on an endpoint: nothing is asked or recorded', async () => {
