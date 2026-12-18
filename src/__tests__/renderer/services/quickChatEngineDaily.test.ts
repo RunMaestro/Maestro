@@ -21,7 +21,13 @@ import {
 	resetQuickChatEngineForTests,
 	runQuickChatCommand,
 } from '../../../renderer/services/quickChatEngine';
-import { DEFAULT_QUICK_CHAT_SETTINGS, type QuickChatMessage } from '../../../shared/quickChat';
+import {
+	DEFAULT_QUICK_CHAT_SETTINGS,
+	summarizeQuickChatRecent,
+	upsertQuickChatRecent,
+	type QuickChatMessage,
+	type QuickChatRecent,
+} from '../../../shared/quickChat';
 import { quickChatDailyTabName } from '../../../shared/quickChatDaily';
 import type { AITab, ClosedTabEntry, Session } from '../../../renderer/types';
 
@@ -324,5 +330,94 @@ describe('when the day changes', () => {
 		vi.setSystemTime(at(2026, 12, 10, 0, 1));
 		expect(buildQuickChatSnapshot().dailyRollover).toBeNull();
 		expect((await send('still here')).route.tabId).toBe('d9');
+	});
+});
+
+describe('new chat in Daily tab mode', () => {
+	const TODAY = 'Quick Chat 2026-12-09';
+
+	beforeEach(() => {
+		// The recent chats list as main keeps it: every saved chat, newest first.
+		let recents: QuickChatRecent[] = [];
+		vi.mocked(window.maestro.quickChat.saveRecent).mockImplementation((recent) => {
+			recents = upsertQuickChatRecent(recents, recent);
+		});
+		vi.mocked(window.maestro.quickChat.getRecents).mockImplementation(async () =>
+			recents.map(summarizeQuickChatRecent)
+		);
+		vi.mocked(window.maestro.quickChat.getRecent).mockImplementation(
+			async (id) => recents.find((r) => r.id === id) ?? null
+		);
+	});
+
+	afterEach(() => {
+		vi.mocked(window.maestro.quickChat.saveRecent).mockReset();
+		vi.mocked(window.maestro.quickChat.getRecents).mockReset().mockResolvedValue([]);
+		vi.mocked(window.maestro.quickChat.getRecent).mockReset().mockResolvedValue(null);
+	});
+
+	const newChat = () => runQuickChatCommand({ type: 'new' });
+	const shown = () => sent().map((m) => m.text);
+
+	it("alternates today's chat and a new tab, starting from a blank window", async () => {
+		const { route } = await send('morning notes');
+		await reply(route.tabId!);
+		const todaysTabId = route.tabId;
+
+		// Leaving today's chat: the next chat starts in a new tab.
+		await newChat();
+		expect(shown()).toEqual([]);
+		expect(buildQuickChatSnapshot().next).toEqual({ kind: 'new' });
+
+		// From the new-tab chat: today's chat comes back.
+		await newChat();
+		expect(shown()).toEqual(['morning notes']);
+		expect(buildQuickChatSnapshot().next).toMatchObject({ kind: 'tab', tabId: todaysTabId });
+
+		// And on to a new tab again.
+		await newChat();
+		expect(buildQuickChatSnapshot().next).toEqual({ kind: 'new' });
+	});
+
+	it("opens today's chat from a blank window headed to today's tab", async () => {
+		const { route } = await send('morning notes');
+		await reply(route.tabId!);
+		// Leaving the chat saves it to the recent chats list; the window then starts blank,
+		// headed to today's tab.
+		await newChat();
+		resetQuickChatEngineForTests();
+		expect(shown()).toEqual([]);
+		expect(buildQuickChatSnapshot().next).toEqual({ kind: 'daily', name: TODAY });
+		await newChat();
+		expect(shown()).toEqual(['morning notes']);
+	});
+
+	it('goes back to today from a chat that went to a new tab', async () => {
+		const { route } = await send('morning notes');
+		await reply(route.tabId!);
+		await newChat();
+		const { route: other } = await send('a side question');
+		await reply(other.tabId!);
+		expect(other.tabId).not.toBe(route.tabId);
+		await newChat();
+		expect(shown()).toEqual(['morning notes']);
+	});
+
+	it("alternates a blank today's chat and a new tab when today's tab has no chat", async () => {
+		expect(buildQuickChatSnapshot().next).toEqual({ kind: 'daily', name: TODAY });
+		await newChat();
+		expect(buildQuickChatSnapshot().next).toEqual({ kind: 'new' });
+		await newChat();
+		expect(buildQuickChatSnapshot().next).toEqual({ kind: 'daily', name: TODAY });
+	});
+
+	it('only starts a new chat outside Daily tab mode', async () => {
+		useSettingsStore.setState({
+			quickChatSettings: { ...DEFAULT_QUICK_CHAT_SETTINGS, defaultTab: 'auto' },
+		});
+		vi.mocked(window.maestro.quickChat.getRecents).mockClear();
+		await newChat();
+		expect(buildQuickChatSnapshot().next).toEqual({ kind: 'auto' });
+		expect(window.maestro.quickChat.getRecents).not.toHaveBeenCalled();
 	});
 });

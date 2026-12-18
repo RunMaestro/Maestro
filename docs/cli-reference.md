@@ -5424,7 +5424,7 @@ Send a message in the current Quick Chat (starts a chat if none is open); --imag
 
 ## `maestro-cli quick-chat new`
 
-Start a new chat (the previous one finishes any reply in progress; an ephemeral one is then deleted)
+Start a new chat (the previous one finishes any reply in progress; an ephemeral one is then deleted). In Daily tab mode it alternates between today's chat and a new tab
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

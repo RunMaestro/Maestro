@@ -973,6 +973,39 @@ export function hostQueueHandOver(
 	return now - seen < limitMs ? { tabId: next.tabId, since: says ? since : seen } : undefined;
 }
 
+/**
+ * A hosted agent's closed-but-thinking tabs (`closeTab()` parks a busy tab there), settled. A local
+ * orphan leaves when its process exits; a hosted one has no process here (its turn runs on the
+ * host), so nothing would ever take it out, and the Thinking pill listed it for ever, once per
+ * close. One the host still lists is that same tab, drawn again (a close the host refused): gone.
+ * One the host no longer lists stays only as the target of a message still queued here, idle,
+ * because no turn of it runs here. The same array back when nothing changes.
+ */
+function hostedOrphans(
+	orphans: AITab[] | undefined,
+	hostListed: ReadonlySet<string>,
+	ownQueue: readonly QueuedItem[]
+): AITab[] | undefined {
+	if (!orphans?.length) return orphans;
+	const queuedTabs = new Set(ownQueue.map((item) => item.tabId));
+	const seen = new Set<string>();
+	let changed = false;
+	const kept: AITab[] = [];
+	for (const tab of orphans) {
+		if (hostListed.has(tab.id) || !queuedTabs.has(tab.id) || seen.has(tab.id)) {
+			changed = true;
+			continue;
+		}
+		seen.add(tab.id);
+		if (tab.state === 'busy') {
+			changed = true;
+			kept.push({ ...tab, state: 'idle', thinkingStartTime: undefined });
+		} else kept.push(tab);
+	}
+	if (!changed) return orphans;
+	return kept.length > 0 ? kept : undefined;
+}
+
 /** `session` with the host's tabs, transcripts, busy state, and queue folded in. */
 export function projectHostedSession(incoming: Session, input: HostedProjectionInput): Session {
 	const { agent } = input;
@@ -1203,6 +1236,9 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 	const busySource = terminalBusy ? session.busySource : anyBusy ? 'ai' : undefined;
 	if (state !== session.state || busySource !== session.busySource) changed = true;
 
+	const orphanedThinkingTabs = hostedOrphans(session.orphanedThinkingTabs, hostListed, ownQueue);
+	if (orphanedThinkingTabs !== session.orphanedThinkingTabs) changed = true;
+
 	if (!changed) return session;
 	const projected: Session = {
 		...session,
@@ -1214,6 +1250,7 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 		busySource,
 		agentError,
 		agentErrorTabId,
+		orphanedThinkingTabs,
 	};
 	// A tab left the strip: its pane leaves its tile group, as after a local close.
 	return session !== incoming || dropped.size > 0 ? normalizeTabGroups(projected) : projected;

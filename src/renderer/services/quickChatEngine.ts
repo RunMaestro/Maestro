@@ -828,6 +828,55 @@ function endChat(): void {
 	settleEndedChats();
 }
 
+/** End the chat in the window, and send the next chat's first message to a new tab. */
+function startNewTabChat(): null {
+	endChat();
+	chat.choice = { kind: 'new' };
+	return null;
+}
+
+/**
+ * The newest chat in the recent chats list that lives in the agent's daily tab
+ * named `dailyTabName`, other than the chat in the window. Null when none does.
+ */
+async function dailyTabChatId(agentId: string, dailyTabName: string): Promise<string | null> {
+	const recents = await window.maestro.quickChat.getRecents();
+	const found = recents.find(
+		(r) => r.agentId === agentId && r.tabName === dailyTabName && r.id !== chat.id
+	);
+	return found?.id ?? null;
+}
+
+/**
+ * New chat (`Cmd+N`, the pencil, `maestro-cli quick-chat new`). Outside Daily tab
+ * mode it ends the chat. In Daily tab mode it steps between today's tab and a new
+ * tab, so pressing it again and again goes: today's chat, a new tab, today's chat.
+ *
+ * - The chat is in today's tab: end it, and send the next chat to a new tab.
+ * - Anything else: bring back the newest chat in today's tab. With none to bring
+ *   back, a blank chat already headed to today's tab moves on to a new tab, and
+ *   any other chat ends, so the next chat goes to today's tab.
+ */
+async function startNextChat(): Promise<string | null> {
+	if (!isDailyMode()) {
+		endChat();
+		return null;
+	}
+	const session = resolveAgent();
+	const today = quickChatDailyTabName(Date.now());
+	const next = nextTarget(session);
+	const headedToday = (next.kind === 'daily' || next.kind === 'tab') && next.name === today;
+	if (headedToday && chat.turns.length > 0) return startNewTabChat();
+	const current = chat;
+	const todaysChatId = session ? await dailyTabChatId(session.id, today) : null;
+	// Another command replaced the chat while the list was read: it wins.
+	if (chat !== current) return null;
+	if (todaysChatId) return recall(todaysChatId);
+	if (headedToday) return startNewTabChat();
+	endChat();
+	return null;
+}
+
 /** Whether any of a chat's work is still going: a message routed, queued, or answered. */
 function isInMotion(session: Session, c: Chat): boolean {
 	return (
@@ -1820,7 +1869,7 @@ export async function runQuickChatCommand(
 			break;
 		}
 		case 'new':
-			endChat();
+			error = await startNextChat();
 			break;
 		case 'setPersistent':
 			error = setChatPersistence(command.persistent);

@@ -4267,7 +4267,7 @@ registerSubcommands(
 		],
 		new: qcSimple(
 			'new',
-			'Start a new chat (the previous one finishes any reply in progress; an ephemeral one is then deleted)'
+			"Start a new chat (the previous one finishes any reply in progress; an ephemeral one is then deleted). In Daily tab mode it alternates between today's chat and a new tab"
 		),
 		'keep [state]': qcState(
 			'keep',
