@@ -65,12 +65,10 @@ The agent resolves names to agent IDs, checks existing grants, applies the autho
 
 ## Where Peers Come From
 
-Open **Edit Agent** (right-click an agent in the Left Bar, or `Cmd+K` then "Edit Agent") and go to the **Peers** tab. The same tab is in the New Agent dialog. Six sources feed a roster, and the tab has one control for each:
+Open **Edit Agent** (right-click an agent in the Left Bar, or `Cmd+K` then "Edit Agent") and go to the **Peers** tab. The same tab is in the New Agent dialog. Five sources feed a roster, and the tab has one control for each. A sixth, the [Group Lead rule](#group-leads), has no control: naming a lead is its whole configuration.
 
 - **Add Peer** adds an **explicit row**. Pick the agent, light R and/or W, and optionally write a note.
 - **All agents** is the **all-agents grant**: it covers every other agent, in any group or none, including agents you create later. Use it for an agent that coordinates the whole fleet.
-- **Group leads** is the **group leads grant**: it covers the [Group Lead](#group-leads) of every group.
-- **Sub-group leads** is the **sub-group leads grant**: it covers the leads of the groups nested directly in this agent's own group.
 - **Peers in my group** is one checkbox with its own R and W squares. It is the **group grant**: it covers every other agent in the same group.
 - **Worktree family** is the **worktree grant**, the same idea for worktrees: the worktree parent, the sibling worktrees, and this agent's own worktree children.
 
@@ -104,11 +102,16 @@ When more than one grant covers one peer, the peer gets the union of them, so an
 
 A group can name one of its members its **Group Lead**: the group's gateway in your org structure. Set it in **Group Settings** (right-click a group, then "Group Settings...") on the **Peers** tab, under **Group Lead**. The lead carries a medal mark beside its name in the Left Bar, and it is drawn as a hub on the Delegation Graph.
 
-A lead changes who can reach whom only through the grants that name leads:
+Naming a lead is the whole configuration. There is no grant to turn on, and the **Group Lead rule** wires the lead in:
 
-- An agent with **Group leads** reaches the lead of every group. With that one grant, a coordinator reaches each team through its lead instead of through every member.
-- An agent with **Sub-group leads** reaches the leads of the groups nested directly in its own group. Give it to a parent group's lead, and nested groups become a chain of command.
-- The lead reaches its own team through its own **Peers in my group** grant, like any member. When the lead you pick has that grant off, Group Settings says so and offers to turn it on.
+| Who                   | Reaches                                            | Access             |
+| --------------------- | -------------------------------------------------- | ------------------ |
+| A member of the group | Its group's lead                                   | Consult            |
+| The lead              | Every member of its group                          | Consult + Delegate |
+| The lead              | The lead of every group nested directly in its own | Consult + Delegate |
+| The lead              | Every other group's lead                           | Consult            |
+
+Up and across is consult only: a member or another lead asks, and the lead decides what the request deserves, including whether to hand work to anyone. Down is both: a lead hands work to its own team. Nested groups become a chain of command, and work crosses from one team to another through the leads, so no agent needs the whole fleet on its roster. The Peers tab of an agent in a led group says what the rule gives it.
 
 Work handed to a lead goes on from there: the lead's turn runs with the lead's own peers, so it decides which member of its team takes the work. A peer that leads a group is marked "lead of" that group in the agent's peer table, and the lead itself is told that it leads.
 
@@ -120,14 +123,13 @@ A lead counts only while it is a member of its group. Move it out or delete it, 
 
 The sources are applied in this order:
 
-1. The **group grant** adds every other agent in the agent's group.
-2. The **worktree grant** adds the worktree family.
-3. The **sub-group leads grant** adds the leads of the groups nested in the agent's group.
-4. The **group leads grant** adds the lead of every group.
-5. The **all-agents grant** adds every other agent.
-6. An **explicit row** then **replaces** whatever the grants gave that peer. It does not add to them.
+1. The **Group Lead rule** adds the lead's peers described in [Group Leads](#group-leads).
+2. The **group grant** adds every other agent in the agent's group.
+3. The **worktree grant** adds the worktree family.
+4. The **all-agents grant** adds every other agent.
+5. An **explicit row** then **replaces** whatever the sources above gave that peer. It does not add to them.
 
-Grants 2 to 5 merge with the grants above them by union.
+Sources 2 to 4 merge with the sources above them by union. An exclusion row works on the Group Lead rule too: a row with neither square lit keeps that one agent out.
 
 Because a row replaces rather than adds, one row can both raise and lower access:
 
@@ -366,10 +368,8 @@ maestro-cli update-agent Backend --group-peers r --worktree-peers rw
 # Every other agent, now and later
 maestro-cli update-agent Coordinator --all-peers r
 
-# Group Leads: name a lead, then reach every lead (or the nested groups' leads)
+# Group Leads: naming the lead wires it to its team and the other leads
 maestro-cli update-group-settings <group-id> --lead "Isabelle Quinn"
-maestro-cli update-agent Coordinator --lead-peers rw
-maestro-cli update-agent "Isabelle Quinn" --sub-lead-peers rw
 ```
 
 | Flag                               | Does                                                                                     |
@@ -380,13 +380,11 @@ maestro-cli update-agent "Isabelle Quinn" --sub-lead-peers rw
 | `--group-peers <r\|w\|rw\|off>`    | Sets the group grant. `off` clears it.                                                   |
 | `--worktree-peers <r\|w\|rw\|off>` | Sets the worktree grant. `off` clears it.                                                |
 | `--all-peers <r\|w\|rw\|off>`      | Sets the all-agents grant. `off` clears it.                                              |
-| `--lead-peers <r\|w\|rw\|off>`     | Sets the group leads grant. `off` clears it.                                             |
-| `--sub-lead-peers <r\|w\|rw\|off>` | Sets the sub-group leads grant. `off` clears it.                                         |
 | `--peer-description <text>`        | Sets this agent's own [specialty](#how-peers-see-this-agent). An empty string clears it. |
 
 These flags are a **patch**: naming one peer leaves the other rows alone. The roster flags (all but `--peer-description`) work on `update-group-settings` too, so a [group's defaults](#a-roster-for-new-agents) can be set the same way.
 
-`create-agent` takes `--peer`, `--peer-note`, `--group-peers`, `--worktree-peers`, `--all-peers`, `--lead-peers`, and `--sub-lead-peers` for the roster a new agent starts with. With `--group <group-id>`, the new agent starts from that group's defaults, its peers included, and the flags you pass override them. Add `--no-group-defaults` to create a bare agent in the group instead. `create-agent` has no `--peer-description`; set the specialty with `update-agent` after the agent exists.
+`create-agent` takes `--peer`, `--peer-note`, `--group-peers`, `--worktree-peers`, and `--all-peers` for the roster a new agent starts with. With `--group <group-id>`, the new agent starts from that group's defaults, its peers included, and the flags you pass override them. Add `--no-group-defaults` to create a bare agent in the group instead. `create-agent` has no `--peer-description`; set the specialty with `update-agent` after the agent exists.
 
 An edit that cannot be applied is refused, and nothing is written. The refusal is one of these:
 

@@ -35,13 +35,13 @@
 import {
 	applyPeerAgentEdits,
 	hasAnyPeerAccess,
-	PEER_GRANT_LABELS,
+	derivedPeerSourcePhrase,
 	peerAgentEditsProblem,
 	resolveGrantedPeer,
 	resolvePeerRoster,
 	type PeerAgentEdits,
 	type PeerAgentEditsResult,
-	type PeerGrantSource,
+	type DerivedPeerSource,
 } from '../../shared/peerAgents';
 import type { PeerAccess } from '../../shared/types';
 import type { ToastColor } from '../stores/notificationStore';
@@ -73,8 +73,8 @@ const AGENT_NOT_FOUND = 'Agent not found';
  *     then waits for one.
  */
 export type DelegationEdgeRemoved =
-	| { outcome: 'removed'; restoredBy?: PeerGrantSource }
-	| { outcome: 'excluded'; overrides?: PeerGrantSource };
+	| { outcome: 'removed'; restoredBy?: DerivedPeerSource }
+	| { outcome: 'excluded'; overrides?: DerivedPeerSource };
 
 export type DelegationEdgeRemoval =
 	| ({ ok: true } & DelegationEdgeRemoved)
@@ -222,14 +222,14 @@ export function describeDelegationEdgeRemoval(
 		return {
 			color: 'yellow',
 			title: 'Row deleted, edge still drawn',
-			message: `The row for ${targetName} was removed from the Peers of ${sourceName}. The "${PEER_GRANT_LABELS[removed.restoredBy]}" grant of ${sourceName} still reaches ${targetName}, so the edge stays and is drawn fainter. Delete it again to exclude ${targetName} from that grant.`,
+			message: `The row for ${targetName} was removed from the Peers of ${sourceName}. The ${derivedPeerSourcePhrase(removed.restoredBy, sourceName)} still reaches ${targetName}, so the edge stays and is drawn fainter. Delete it again to exclude ${targetName} from it.`,
 		};
 	}
 	return {
 		color: 'yellow',
 		title: 'Peer excluded, not removed',
 		message: removed.overrides
-			? `The "${PEER_GRANT_LABELS[removed.overrides]}" grant of ${sourceName} is still in force, so there was no row to delete. A row with no access was written for ${targetName} in the Peers of ${sourceName}, and it overrides the grant for this one agent. To let the grant reach ${targetName} again, delete that row on the Peers tab.`
-			: `The row for ${targetName} stays in the Peers of ${sourceName}, with no access. No group, worktree or all-agents grant of ${sourceName} will reach ${targetName} while the row is there. To remove the row, delete it on the Peers tab.`,
+			? `The ${derivedPeerSourcePhrase(removed.overrides, sourceName)} is still in force, so there was no row to delete. A row with no access was written for ${targetName} in the Peers of ${sourceName}, and it overrides that for this one agent. To let ${targetName} be reached that way again, delete that row on the Peers tab.`
+			: `The row for ${targetName} stays in the Peers of ${sourceName}, with no access. No group, worktree or all-agents grant of ${sourceName}, nor the Group Lead rule, will reach ${targetName} while the row is there. To remove the row, delete it on the Peers tab.`,
 	};
 }

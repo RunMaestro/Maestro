@@ -95,8 +95,6 @@ export interface GroupDefaultsForm {
 	peerAgents: PeerAgent[];
 	groupPeerAccess: PeerAccess | undefined;
 	worktreePeerAccess: PeerAccess | undefined;
-	subLeadPeerAccess: PeerAccess | undefined;
-	leadPeerAccess: PeerAccess | undefined;
 	allPeerAccess: PeerAccess | undefined;
 
 	// SSH

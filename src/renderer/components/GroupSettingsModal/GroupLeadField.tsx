@@ -7,16 +7,14 @@
  * picker offers the group's own members only, because a lead that is not a
  * member is honored by nothing.
  *
- * A lead reaches its team through its own "Peers in my group" grant. When the
- * picked lead has none, the field says so and offers to switch it on. That
- * writes the AGENT at once (the same write `update-agent --group-peers rw`
- * makes); it never happens as a side effect of picking.
+ * Picking a lead is the whole configuration: the Group Lead rule
+ * (`GROUP_LEAD_REACH` in `src/shared/peerAgents.ts`) wires the lead to its team
+ * and to the other leads, with no grant to switch on.
  */
 
 import { useMemo } from 'react';
 import { Award } from 'lucide-react';
-import { hasAnyPeerAccess, PEER_GRANT_LABELS } from '../../../shared/peerAgents';
-import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
+import { useSessionStore } from '../../stores/sessionStore';
 import type { Theme } from '../../types';
 import { FormFieldLabel } from '../ui/FormFieldLabel';
 import { ThemedSelect, type ThemedSelectOption } from '../shared/ThemedSelect';
@@ -56,8 +54,6 @@ export function GroupLeadField({
 		...members.map((agent) => ({ value: agent.id, label: agent.name })),
 	];
 
-	const leadReachesTeam = !!lead?.groupPeerAccess && hasAnyPeerAccess(lead.groupPeerAccess);
-
 	return (
 		<div data-testid="group-settings-lead">
 			<FormFieldLabel theme={theme} htmlFor="group-settings-lead-select">
@@ -76,9 +72,9 @@ export function GroupLeadField({
 				onChange={(next) => onChange(next || undefined)}
 			/>
 			<p className="mt-1 text-xs" style={{ color: theme.colors.textDim }}>
-				The gateway of {groupName}. Agents with the "{PEER_GRANT_LABELS.lead}" grant reach the lead
-				of every group, and a parent group's lead reaches it through "{PEER_GRANT_LABELS.subLead}".
-				An @mention of the group still reaches every member.
+				The gateway of {groupName}. Its members can consult the lead, and the lead can consult and
+				delegate to them and to the leads of groups nested in {groupName}. Leads can consult one
+				another. An @mention of the group still reaches every member.
 			</p>
 			{value && !lead && (
 				<p
@@ -88,28 +84,6 @@ export function GroupLeadField({
 				>
 					That agent is no longer in {groupName}, so the group has no lead. Pick another member or
 					No lead.
-				</p>
-			)}
-			{lead && !leadReachesTeam && (
-				<p
-					className="mt-1 text-xs"
-					style={{ color: theme.colors.warning }}
-					data-testid="group-settings-lead-no-team"
-				>
-					{lead.name} cannot reach its team: its "{PEER_GRANT_LABELS.group}" grant is off.{' '}
-					<button
-						type="button"
-						className="underline hover:opacity-80"
-						style={{ color: theme.colors.accent }}
-						onClick={() =>
-							updateSessionWith(lead.id, (agent) => ({
-								...agent,
-								groupPeerAccess: { read: true, write: true },
-							}))
-						}
-					>
-						Let {lead.name} consult and delegate to {groupName}
-					</button>
 				</p>
 			)}
 		</div>

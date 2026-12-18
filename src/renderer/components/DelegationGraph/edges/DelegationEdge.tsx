@@ -45,7 +45,7 @@ import {
 } from 'reactflow';
 import type { Theme } from '../../../types';
 import type { DelegationGraphEdge } from '../../../../shared/delegationGraph';
-import { PEER_GRANT_LABELS } from '../../../../shared/peerAgents';
+import { derivedPeerSourcePhrase } from '../../../../shared/peerAgents';
 import { selectSessionById, useSessionStore } from '../../../stores/sessionStore';
 import { HoverTooltip } from '../../ui/HoverTooltip';
 import { removedAgentLabel } from '../nodes/AgentDelegationNode';
@@ -192,7 +192,7 @@ export function describeDelegationEdge(
 		delegationAccessSentence(kind, sourceName, targetName),
 		edge.source === 'explicit'
 			? `Named in the peer list of ${sourceName}`
-			: `From the "${PEER_GRANT_LABELS[edge.source]}" grant of ${sourceName}`,
+			: `From the ${derivedPeerSourcePhrase(edge.source, sourceName)}`,
 	];
 	if (edge.description) lines.push(edge.description);
 	return lines;

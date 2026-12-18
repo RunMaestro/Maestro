@@ -60,8 +60,11 @@ import {
 	type LocalTaskResult,
 } from './task-router';
 import { chunkText } from './text-chunker';
-import { getLocalModel } from '../../shared/local-models/model-catalog';
-import { MODEL_SERVER_ENDPOINT_ID } from '../../shared/local-models/model-server';
+import {
+	LARGE_CONTEXT_TOKENS,
+	SMALL_CONTEXT_TOKENS,
+	sourceHoldsLargeContext,
+} from '../../shared/local-models/source-context';
 import type { LocalModelEndpoint } from '../../shared/local-models/endpoints';
 
 const TASK_ID = 'history-digests';
@@ -96,7 +99,7 @@ export interface DigestBudget {
  * busy 15-minute window fits in one call at this size, so the model reads the
  * window itself instead of notes on pieces of it.
  */
-export const DIGEST_CONTEXT_TOKENS = 32_768;
+export const DIGEST_CONTEXT_TOKENS = LARGE_CONTEXT_TOKENS;
 
 /**
  * For a source that runs at {@link DIGEST_CONTEXT_TOKENS} or more. A full piece
@@ -118,7 +121,7 @@ export const LARGE_DIGEST_BUDGET: DigestBudget = {
  * trained for less. Sized for a 4,096-token context.
  */
 export const SMALL_DIGEST_BUDGET: DigestBudget = {
-	contextTokens: 4096,
+	contextTokens: SMALL_CONTEXT_TOKENS,
 	pieceTokens: 1100,
 	maxPieces: 6,
 	notesMaxTokens: 200,
@@ -132,23 +135,14 @@ export function digestMaxInputChars(budget: DigestBudget): number {
 }
 
 /**
- * The budget for the task's assignment. Large when the context is one
- * Maestro sets or knows: an in-process model trained for it (the engine opens
- * the context each call asks for), Maestro's model server (its catalog models
- * run at 40,960), or Ollama (sent `num_ctx` per call). Small otherwise.
+ * The budget for the task's assignment: large when the source runs at a
+ * context Maestro sets or knows (`sourceHoldsLargeContext`), small otherwise.
  */
 export function digestBudgetFor(
 	source: LocalModelAssignment,
 	endpoints: readonly LocalModelEndpoint[]
 ): DigestBudget {
-	if (source.type !== 'local' && source.type !== 'endpoint') return SMALL_DIGEST_BUDGET;
-	if (source.type === 'local') {
-		const trained = getLocalModel(source.modelId)?.contextLength ?? 0;
-		return trained >= DIGEST_CONTEXT_TOKENS ? LARGE_DIGEST_BUDGET : SMALL_DIGEST_BUDGET;
-	}
-	if (source.endpointId === MODEL_SERVER_ENDPOINT_ID) return LARGE_DIGEST_BUDGET;
-	const endpoint = endpoints.find((e) => e.id === source.endpointId);
-	return endpoint?.kind === 'ollama' ? LARGE_DIGEST_BUDGET : SMALL_DIGEST_BUDGET;
+	return sourceHoldsLargeContext(source, endpoints) ? LARGE_DIGEST_BUDGET : SMALL_DIGEST_BUDGET;
 }
 
 /**

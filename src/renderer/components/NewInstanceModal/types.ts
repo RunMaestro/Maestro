@@ -66,8 +66,6 @@ export type AgentSeed = Partial<
 		| 'peerDescription'
 		| 'groupPeerAccess'
 		| 'worktreePeerAccess'
-		| 'subLeadPeerAccess'
-		| 'leadPeerAccess'
 		| 'allPeerAccess'
 		| 'nudgeMessage'
 		| 'newSessionMessage'

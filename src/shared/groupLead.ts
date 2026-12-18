@@ -1,12 +1,11 @@
 /**
  * Group Lead - the one agent a group names as its lead (`Group.leadAgentId`).
  *
- * The lead is the group's gateway in the org structure. Agents outside the
- * group reach it through the "Group leads" grant, and a parent group's lead
- * reaches the leads of its nested groups through the "Sub-group leads" grant
- * (`src/shared/peerAgents.ts`). The lead reaches its own team through its own
- * "Peers in my group" grant, like any member. Nothing here grants access by
- * itself: a lead only matters to an agent whose grants say so.
+ * The lead is the group's gateway in the org structure. Naming one is the
+ * whole configuration: the Group Lead rule in `resolvePeerRoster`
+ * (`src/shared/peerAgents.ts`, `GROUP_LEAD_REACH`) lets every member consult
+ * its lead, the lead consult and delegate to its team and to the leads of its
+ * nested groups, and the leads consult one another. No agent switches it on.
  *
  * A lead is honored only while it is a member of the group. Moving the agent
  * out of the group, or deleting it, leaves the stored id resolving to nobody,

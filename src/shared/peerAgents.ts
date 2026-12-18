@@ -19,8 +19,9 @@
  *      and the bit arithmetic for one access pair, shared by explicit rows and
  *      by the derived grants (`PEER_GRANT_FIELDS`).
  *   3. `resolvePeerRoster` - who an agent's peers are right now. The one place
- *      the precedence between explicit rows and the derived grants (group,
- *      worktree, sub-group leads, group leads, all agents) lives. `hasPeerGrant` is its cheap pre-check, and
+ *      the precedence between explicit rows, the Group Lead rule and the
+ *      derived grants (group, worktree, all agents) lives. `hasPeerGrant` is
+ *      its cheap pre-check, and
  *      `resolvePeerRosterForPrompt` is the one call every system prompt
  *      builder makes, so the builders cannot disagree either.
  *   4. `formatPeerAgentsForPrompt` - the markdown block substituted into
@@ -30,8 +31,9 @@
  *      (`./consultBudget`) when the builder knows it.
  *
  * Unlike an Additional Directory, an explicit row with NEITHER bit set is not
- * inert. It is an exclusion: it overrides a group, worktree or all-agents grant
- * that would otherwise cover that peer. Nothing here may drop such a row.
+ * inert. It is an exclusion: it overrides a group, worktree or all-agents grant,
+ * or the Group Lead rule, that would otherwise cover that peer. Nothing here
+ * may drop such a row.
  *
  * This module is bundled into the renderer, so it imports nothing that reaches
  * `fs`, `os`, or Electron.
@@ -420,7 +422,7 @@ export interface ResolvedPeer extends PeerAccess {
 	/** The peer's own advertised specialty, separate from the caller's note. */
 	peerDescription?: string;
 	/** Which grant produced this peer, for UI provenance and logging. */
-	source: 'explicit' | 'group' | 'worktree' | 'subLead' | 'lead' | 'all';
+	source: 'explicit' | DerivedPeerSource;
 	/** The name of the group this peer leads, when it is a Group Lead (`./groupLead`). */
 	leadOf?: string;
 }
@@ -433,16 +435,39 @@ export interface ResolvedPeer extends PeerAccess {
 export const PEER_GRANT_LABELS: Record<PeerGrantSource, string> = {
 	group: 'Peers in my group',
 	worktree: 'Worktree family',
-	subLead: 'Sub-group leads',
-	lead: 'Group leads',
 	all: 'All agents',
 };
 
-/** A derived grant: a source of peers that has no row behind it. */
-export type PeerGrantSource = Exclude<ResolvedPeer['source'], 'explicit'>;
+/** A stored derived grant: a source of peers the Peers tab switches on, with no row behind it. */
+export type PeerGrantSource = 'group' | 'worktree' | 'all';
 
-/** A peer as a derived grant gives it, with no explicit row in the way. */
-export type GrantedPeer = ResolvedPeer & { source: PeerGrantSource };
+/**
+ * Every source of peers that has no row behind it: the stored grants, plus
+ * `lead`, the Group Lead rule, which nobody switches on. It follows from the
+ * groups' leads alone (see `resolvePeerRoster`).
+ */
+export type DerivedPeerSource = PeerGrantSource | 'lead';
+
+/** What a surface calls each derived source, for a label under a peer's name. */
+export const DERIVED_PEER_SOURCE_LABELS: Record<DerivedPeerSource, string> = {
+	...PEER_GRANT_LABELS,
+	lead: 'Group Lead rule',
+};
+
+/**
+ * A derived source named inside a sentence, without its article: `"Peers in my
+ * group" grant of Backend` for a stored grant, which belongs to `sourceName`,
+ * and `Group Lead rule` for the rule, which belongs to nobody. A caller writes
+ * "the" or "The" before it.
+ */
+export function derivedPeerSourcePhrase(source: DerivedPeerSource, sourceName: string): string {
+	return source === 'lead'
+		? DERIVED_PEER_SOURCE_LABELS.lead
+		: `"${PEER_GRANT_LABELS[source]}" grant of ${sourceName}`;
+}
+
+/** A peer as a derived source gives it, with no explicit row in the way. */
+export type GrantedPeer = ResolvedPeer & { source: DerivedPeerSource };
 
 /**
  * The fields of an agent that roster resolution reads. A minimal shape, so the
@@ -457,8 +482,6 @@ export interface PeerRosterInput {
 	peerAgents?: PeerAgent[];
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
-	subLeadPeerAccess?: PeerAccess;
-	leadPeerAccess?: PeerAccess;
 	allPeerAccess?: PeerAccess;
 }
 
@@ -470,8 +493,6 @@ export interface PeerRosterInput {
 export const PEER_GRANT_FIELDS = [
 	'groupPeerAccess',
 	'worktreePeerAccess',
-	'subLeadPeerAccess',
-	'leadPeerAccess',
 	'allPeerAccess',
 ] as const;
 
@@ -482,8 +503,6 @@ export type PeerGrantField = (typeof PEER_GRANT_FIELDS)[number];
 export const PEER_GRANT_SOURCE_OF_FIELD: Record<PeerGrantField, PeerGrantSource> = {
 	groupPeerAccess: 'group',
 	worktreePeerAccess: 'worktree',
-	subLeadPeerAccess: 'subLead',
-	leadPeerAccess: 'lead',
 	allPeerAccess: 'all',
 };
 
@@ -546,10 +565,11 @@ export type PeerGrants = Pick<PeerRosterInput, 'peerAgents' | 'peerDescription' 
 export type PeerRosterSubject = Omit<PeerRosterInput, 'name'>;
 
 /**
- * Whether any of an agent's sources could put a peer in its roster: an
+ * Whether any of an agent's STORED sources could put a peer in its roster: an
  * explicit row with access, or a derived grant with access. A row
  * with neither bit set does not count by itself, because an exclusion with no
- * grant to exclude from yields nobody.
+ * grant to exclude from yields nobody. The Group Lead rule is not stored; ask
+ * `hasPeerSource`, which also reads the group list, when it matters.
  *
  * The prompt builders ask this BEFORE they fetch the agent list, so an agent
  * with no peer configuration (most of them) costs one check per spawn and not
@@ -566,28 +586,77 @@ export function hasPeerGrant(session: PeerRosterSubject): boolean {
 }
 
 /**
+ * Whether the agent sits in a group that names a lead, so the Group Lead rule
+ * may give it peers: its lead, or, when it is the lead, its team and the other
+ * leads. Reads the group list only, never the fleet, so a prompt builder can
+ * ask it per spawn. It does not check that the lead is still a member; the
+ * roster does, and comes back empty when it is not.
+ */
+export function inLedGroup(
+	session: Pick<PeerRosterSubject, 'groupId'>,
+	groups: readonly PeerRosterGroup[]
+): boolean {
+	return (
+		!!session.groupId && groups.some((group) => group.id === session.groupId && !!group.leadAgentId)
+	);
+}
+
+/**
+ * Whether anything could put a peer in the agent's roster: a stored source
+ * (`hasPeerGrant`) or the Group Lead rule (`inLedGroup`). The cheap pre-check
+ * before a fleet read.
+ */
+export function hasPeerSource(
+	session: PeerRosterSubject,
+	groups: readonly PeerRosterGroup[]
+): boolean {
+	return hasPeerGrant(session) || inLedGroup(session, groups);
+}
+
+/**
+ * The access the Group Lead rule gives, by direction. Up and across is consult
+ * only: a member or another lead may ask, and the lead decides what to do with
+ * it. Down is consult and delegate: a lead hands work to its own team.
+ */
+export const GROUP_LEAD_REACH = {
+	/** A member to its own group's lead. */
+	ownLead: { read: true, write: false },
+	/** A lead to its group's members and to the leads of its nested groups. */
+	team: { read: true, write: true },
+	/** A lead to every other group's lead. */
+	otherLeads: { read: true, write: false },
+} as const satisfies Record<string, PeerAccess>;
+
+/**
  * Resolve the peers an agent may reach right now, from its stored sources, the
  * live agent list and the group list (for Group Leads, `./groupLead`). Nothing
  * here is persisted: the roster is rebuilt each time, so moving an agent into a
  * group, renaming it, picking a new lead, or deleting it reshapes the roster
  * with no further configuration.
  *
- * Precedence, in this order. The derived grants are applied narrowest first;
- * a peer a narrower grant already covers gets the UNION of the access pairs and
- * keeps the narrower source, so provenance names the specific grant:
+ * Precedence, in this order. The derived sources are applied narrowest first;
+ * a peer a narrower source already covers gets the UNION of the access pairs
+ * and keeps the narrower source, so provenance names the specific one:
  *
- *   1. The group grant adds every other agent in the agent's own group.
- *   2. The worktree grant adds the worktree family: the agent's worktree
+ *   1. The Group Lead rule (`GROUP_LEAD_REACH`). It has no switch: naming a
+ *      lead in Group Settings is the whole configuration.
+ *        - A member consults its group's lead. The lead decides what to do with
+ *          the question, including whether to delegate anything.
+ *        - A lead consults and delegates to every member of its group, and to
+ *          the lead of every group nested directly in its own
+ *          (`Group.parentGroupId`), so a chain of nested groups is a chain of
+ *          command.
+ *        - A lead consults every other lead, which is how work crosses from
+ *          one team to another without any agent seeing the whole fleet.
+ *   2. The group grant adds every other agent in the agent's own group.
+ *   3. The worktree grant adds the worktree family: the agent's worktree
  *      parent, its sibling worktree children, and its own worktree children.
- *   3. The sub-group leads grant adds the lead of every group nested directly
- *      in the agent's own group (`Group.parentGroupId`).
- *   4. The group leads grant adds the lead of every group.
- *   5. The all-agents grant adds every other agent, including agents created
+ *   4. The all-agents grant adds every other agent, including agents created
  *      after it was set.
- *   6. An explicit row REPLACES whatever the grants gave that peer. It does
+ *   5. An explicit row REPLACES whatever the sources gave that peer. It does
  *      not union with them. That is what lets a row lower a peer's access, and
  *      what makes a row with neither bit set an exclusion.
- *   7. A peer left with no access is dropped, and so is the agent itself.
+ *   6. A peer left with no access is dropped, and so is the agent itself.
  *
  * A row whose session id matches no live agent is dropped instead of rendered
  * as a dead name. The result is sorted by name so the prompt table is stable.
@@ -596,25 +665,27 @@ export function hasPeerGrant(session: PeerRosterSubject): boolean {
  * The group grant covers the agent's OWN `groupId` only. A group can sit
  * inside another (`Group.parentGroupId`), and this deliberately reaches
  * neither the parent group nor a child group: "peers in my group" means the
- * agents listed beside this one, and a nested group is a separate team. Its
- * lead is what the sub-group leads grant reaches.
+ * agents listed beside this one, and a nested group is a separate team, reached
+ * through its lead.
  */
 export function resolvePeerRoster(
 	session: PeerRosterSubject,
 	allSessions: readonly PeerRosterInput[],
 	groups: readonly PeerRosterGroup[] = []
 ): ResolvedPeer[] {
-	if (!hasPeerGrant(session)) return [];
+	if (!hasPeerSource(session, groups)) return [];
 
 	const roster = new Map<string, ResolvedPeer>();
 	const others = allSessions.filter((other) => other.id !== session.id);
 	const leads = resolveGroupLeads(groups, allSessions);
 
 	const { groupId, parentSessionId } = session;
+	const ownGroupLeadId = [...leads].find(([, group]) => group.id === groupId)?.[0];
+	const ledGroup = leads.get(session.id);
 
 	const grant = (
 		access: PeerAccess | undefined,
-		source: PeerGrantSource,
+		source: DerivedPeerSource,
 		covers: (other: PeerRosterInput) => boolean
 	): void => {
 		if (!access) return;
@@ -636,6 +707,18 @@ export function resolvePeerRoster(
 		}
 	};
 
+	// The Group Lead rule: a lead's team, the other leads, then a member's own
+	// lead. Overlaps union, so a nested group's lead, which is both on this
+	// lead's team and one of the other leads, keeps Consult + Delegate.
+	if (ledGroup) {
+		grant(
+			GROUP_LEAD_REACH.team,
+			'lead',
+			(o) => o.groupId === ledGroup.id || leads.get(o.id)?.parentGroupId === ledGroup.id
+		);
+		grant(GROUP_LEAD_REACH.otherLeads, 'lead', (o) => leads.has(o.id));
+	}
+	grant(GROUP_LEAD_REACH.ownLead, 'lead', (o) => o.id === ownGroupLeadId);
 	grant(groupId ? session.groupPeerAccess : undefined, 'group', (o) => o.groupId === groupId);
 	// The parent, then the siblings (guarded: two agents with no parent at all
 	// are not siblings), then this agent's own worktree children.
@@ -646,12 +729,6 @@ export function resolvePeerRoster(
 			(!!parentSessionId && (o.id === parentSessionId || o.parentSessionId === parentSessionId)) ||
 			o.parentSessionId === session.id
 	);
-	grant(
-		groupId ? session.subLeadPeerAccess : undefined,
-		'subLead',
-		(o) => leads.get(o.id)?.parentGroupId === groupId
-	);
-	grant(session.leadPeerAccess, 'lead', (o) => leads.has(o.id));
 	grant(session.allPeerAccess, 'all', () => true);
 
 	// Explicit rows go last and replace the whole entry. Normalized first, so a
@@ -717,17 +794,21 @@ export function resolveGrantedPeer(
  * Every builder of the Maestro system prompt calls this and nothing else, each
  * with its own way to read the agent list (the renderer's store, the main
  * process's store, the CLI's sessions file). The grants come from `session`,
- * the record of the agent being spawned. `readAgents` and `readGroups` run only
- * past the `hasPeerGrant` guard, so an agent with no peers costs one check per
- * spawn and not a read of every agent.
+ * the record of the agent being spawned. `readGroups` runs only for an agent
+ * in a group with no stored grant (`inLedGroup`), and `readAgents` only past
+ * `hasPeerSource`, so an agent with no peers costs at most a read of the group
+ * list per spawn and never a read of every agent.
  */
 export function resolvePeerRosterForPrompt(
 	session: PeerRosterSubject,
 	readAgents: () => readonly PeerRosterInput[],
 	readGroups: () => readonly PeerRosterGroup[]
 ): ResolvedPeer[] | undefined {
-	if (!hasPeerGrant(session)) return undefined;
-	return resolvePeerRoster(session, readAgents(), readGroups());
+	const stored = hasPeerGrant(session);
+	if (!stored && !session.groupId) return undefined;
+	const groups = readGroups();
+	if (!stored && !inLedGroup(session, groups)) return undefined;
+	return resolvePeerRoster(session, readAgents(), groups);
 }
 
 /** One stored explicit row, with the live name of the agent it points at. */
@@ -765,8 +846,6 @@ export interface PeerConfigurationReport {
 	rows: PeerConfigurationRow[];
 	groupGrant: PeerGrantReport;
 	worktreeGrant: PeerGrantReport;
-	subLeadGrant: PeerGrantReport;
-	leadGrant: PeerGrantReport;
 	allGrant: PeerGrantReport;
 	roster: ResolvedPeerReport[];
 }
@@ -810,8 +889,6 @@ export function describePeerConfiguration(
 		rows,
 		groupGrant: describePeerGrant(session.groupPeerAccess),
 		worktreeGrant: describePeerGrant(session.worktreePeerAccess),
-		subLeadGrant: describePeerGrant(session.subLeadPeerAccess),
-		leadGrant: describePeerGrant(session.leadPeerAccess),
 		allGrant: describePeerGrant(session.allPeerAccess),
 		roster,
 	};
@@ -936,7 +1013,7 @@ export function formatPeerAgentsForPrompt(
 		...(budgetLine ? [budgetLine] : []),
 		...(leadsGroup
 			? [
-					`- **You lead ${sanitizeDescriptionCell(leadsGroup)}.** Agents outside the group bring its work to you. Decide which member of your team is the right one for it, delegate or consult accordingly, and report back to whoever asked; do the work yourself only when no member fits.`,
+					`- **You lead ${sanitizeDescriptionCell(leadsGroup)}.** Your members and the other groups' leads bring its work and their questions to you. Decide what each request deserves: answer it, route it to the member of your team who fits, or decline it, and report back to whoever asked; do the work yourself only when no member fits.`,
 				]
 			: []),
 		...(hasLeads

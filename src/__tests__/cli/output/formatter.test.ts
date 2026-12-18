@@ -1326,8 +1326,6 @@ describe('formatter', () => {
 					],
 					groupGrant: { on: true, read: true, write: true, access: 'Consult + Delegate' },
 					worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
-					subLeadGrant: { on: false, read: false, write: false, access: 'Off' },
-					leadGrant: { on: false, read: false, write: false, access: 'Off' },
 					allGrant: { on: false, read: false, write: false, access: 'Off' },
 					roster: [
 						{
@@ -1356,8 +1354,7 @@ describe('formatter', () => {
 			expect(result).toContain('PEERS');
 			expect(result).toMatch(/Group peers:\s+Consult \+ Delegate/);
 			expect(result).toMatch(/Worktree peers:\s+off/);
-			expect(result).toMatch(/Group leads:\s+off/);
-			expect(result).toMatch(/Sub-group leads:\s+off/);
+			expect(result).not.toMatch(/Group leads:/);
 			expect(result).toContain('lead of Backend');
 			expect(result).toContain('Knows the auth module');
 			expect(result).toContain('(no live agent)');
@@ -1374,8 +1371,6 @@ describe('formatter', () => {
 					rows: [],
 					groupGrant: { on: true, read: true, write: false, access: 'Consult only' },
 					worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
-					subLeadGrant: { on: false, read: false, write: false, access: 'Off' },
-					leadGrant: { on: false, read: false, write: false, access: 'Off' },
 					allGrant: { on: false, read: false, write: false, access: 'Off' },
 					roster: [],
 				},
@@ -1390,8 +1385,6 @@ describe('formatter', () => {
 				rows: [],
 				groupGrant: { on: false, read: false, write: false, access: 'Off' },
 				worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
-				subLeadGrant: { on: false, read: false, write: false, access: 'Off' },
-				leadGrant: { on: false, read: false, write: false, access: 'Off' },
 				allGrant: { on: false, read: false, write: false, access: 'Off' },
 				roster: [],
 			};

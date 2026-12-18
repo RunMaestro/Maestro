@@ -2952,9 +2952,6 @@ registerSubcommands(
 					"Grant access to the agent's worktree family, resolved live",
 				'--all-peers <r|w|rw|off>':
 					'Grant access to every other agent, including agents created later, resolved live',
-				'--lead-peers <r|w|rw|off>': 'Grant access to the Group Lead of every group, resolved live',
-				'--sub-lead-peers <r|w|rw|off>':
-					"Grant access to the leads of the groups nested in this agent's group, resolved live",
 				...focusOpts(
 					'Create the agent without selecting it (Left Bar selection stays put)',
 					'Select the new agent after creating it (default)'
@@ -3106,10 +3103,6 @@ registerSubcommands(
 					"Grant access to the agent's worktree family: parent, sibling and child worktrees, resolved live (off clears)",
 				'--all-peers <r|w|rw|off>':
 					'Grant access to every other agent, including agents created later, resolved live (off clears)',
-				'--lead-peers <r|w|rw|off>':
-					'Grant access to the Group Lead of every group, resolved live (off clears)',
-				'--sub-lead-peers <r|w|rw|off>':
-					"Grant access to the leads of the groups nested in this agent's group, resolved live (off clears)",
 				'--model <model>':
 					'Model override (e.g. sonnet, opus; "auto" lets the model router pick per turn; empty string clears)',
 				'--effort <level>': 'Effort/reasoning level override (empty string clears)',
@@ -3262,9 +3255,6 @@ registerSubcommands(
 				'--group-peers <r|w|rw|off>': 'Grant access to every other agent in the same group',
 				'--worktree-peers <r|w|rw|off>': "Grant access to the agent's worktree family",
 				'--all-peers <r|w|rw|off>': 'Grant access to every other agent',
-				'--lead-peers <r|w|rw|off>': 'Grant access to the Group Lead of every group',
-				'--sub-lead-peers <r|w|rw|off>':
-					"Grant access to the leads of the groups nested in the agent's group",
 				'--model <model>': 'Default model ("auto" lets the model router pick; empty string clears)',
 				'--effort <level>': 'Default effort/reasoning level (empty string clears)',
 				'--context-window <size>': 'Default context window in tokens (0 or "none" clears)',

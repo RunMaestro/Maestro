@@ -478,6 +478,17 @@ describe('describeDelegationEdgeRemoval', () => {
 		}
 	);
 
+	it('says a peer under the Group Lead rule was excluded, naming the rule and no grant', () => {
+		const notice = describeDelegationEdgeRemoval(
+			{ outcome: 'excluded', overrides: 'lead' },
+			'Beta',
+			'Alpha'
+		);
+
+		expect(notice.message).toContain('The Group Lead rule is still in force');
+		expect(notice.message).not.toContain('grant of Beta');
+	});
+
 	it('says an exclusion with no grant under it keeps a row, and where to remove it', () => {
 		const notice = describeDelegationEdgeRemoval({ outcome: 'excluded' }, 'Alpha', 'Gamma');
 

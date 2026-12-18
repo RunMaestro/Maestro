@@ -339,8 +339,6 @@ export type GroupAgentDefaults = Partial<
 		| 'peerAgents'
 		| 'groupPeerAccess'
 		| 'worktreePeerAccess'
-		| 'subLeadPeerAccess'
-		| 'leadPeerAccess'
 		| 'allPeerAccess'
 		// SSH
 		| 'sessionSshRemoteConfig'
@@ -436,8 +434,6 @@ export interface SessionInfo {
 	peerDescription?: string;
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
-	subLeadPeerAccess?: PeerAccess;
-	leadPeerAccess?: PeerAccess;
 	allPeerAccess?: PeerAccess;
 	/** Set on a worktree child: the id of the parent agent. Read by the worktree family grant. */
 	parentSessionId?: string;

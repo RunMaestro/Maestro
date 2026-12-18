@@ -8,10 +8,8 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-	CHOOSE_MODEL_LABEL,
-	DigestWriterField,
-} from '../../../../../../renderer/components/Settings/tabs/EncoreTab/components/DigestWriterField';
+import { DigestWriterField } from '../../../../../../renderer/components/Settings/tabs/EncoreTab/components/DigestWriterField';
+import { CHOOSE_MODEL_LABEL } from '../../../../../../renderer/components/Settings/tabs/LocalModelsTab/TaskModelPicker';
 import { useSettingsStore } from '../../../../../../renderer/stores/settingsStore';
 import { defaultComputerHistoryConfig } from '../../../../../../shared/computer-history/config';
 import type { ComputerHistoryConfig } from '../../../../../../shared/computer-history/types';

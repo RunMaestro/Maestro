@@ -28,6 +28,7 @@ import type {
 import type { AgentDelegationKind } from '../../shared/agentDelegation';
 import type { MentionRouting } from '../../shared/crossAgentContext';
 import type { CodexTransport } from '../../shared/codexTransport';
+import type { DirectorNotesSynopsisSource } from '../../shared/directorNotesProvider';
 import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import type { LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
@@ -1752,11 +1753,6 @@ export interface Session {
 	// "All agents": every other agent in the fleet is a peer at this access,
 	// including agents created later. Absent means the checkbox is off.
 	allPeerAccess?: PeerAccess;
-	// "Group leads": the lead of every group (`Group.leadAgentId`) is a peer.
-	leadPeerAccess?: PeerAccess;
-	// "Sub-group leads": the lead of every group nested directly in this
-	// agent's own group is a peer.
-	subLeadPeerAccess?: PeerAccess;
 	/**
 	 * The Additional Directory the Files panel is browsing, or undefined for the
 	 * working directory. View state only: the agent still runs in `cwd`. Honored
@@ -2266,6 +2262,15 @@ export interface EncoreFeatureFlags
 
 // Director's Notes settings for synopsis generation
 export interface DirectorNotesSettings {
+	/**
+	 * Who writes the synopsis. `agent` (the default; undefined counts as agent):
+	 * a provider agent, picked by `autoSelectProvider` / `provider`, that reads
+	 * the history files with its own tools. `local`: the model assigned to the
+	 * `directors-notes` Local Models task (a catalog model, Maestro's model
+	 * server, Ollama, LM Studio or another OpenAI-compatible server), handed the
+	 * history inline.
+	 */
+	source?: DirectorNotesSynopsisSource;
 	/**
 	 * Agent type to use for synopsis generation when `autoSelectProvider` is off.
 	 * Kept even while auto is on so toggling auto off restores the conductor's

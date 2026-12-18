@@ -27,6 +27,8 @@ describe('isPromptAvailable', () => {
 				'concerto-system',
 				'maestro-run-system',
 				'director-notes',
+				'director-notes-local',
+				'_director-notes-output',
 				'_maestro-cue',
 				'cue-system',
 				'_concerto',

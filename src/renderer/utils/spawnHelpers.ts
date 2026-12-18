@@ -241,8 +241,8 @@ export async function prepareMaestroSystemPrompt(opts: {
 
 	// {{PEER_AGENTS}}. The grants come from the session being spawned; the
 	// agent list comes from the store, because a group grant needs every
-	// agent and the session carries only itself. The store is read only
-	// when the agent has a grant.
+	// agent and the session carries only itself. The agent list is read only
+	// when the agent has a grant or sits in a group that names a lead.
 	const readGroups = () => useSessionStore.getState().groups;
 	const peerRoster = resolvePeerRosterForPrompt(
 		opts.session,

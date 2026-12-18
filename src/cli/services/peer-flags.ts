@@ -8,8 +8,6 @@
  *   --group-peers <r|w|rw|off>     the "peers in my group" grant
  *   --worktree-peers <r|w|rw|off>  the "worktree family" grant
  *   --all-peers <r|w|rw|off>       the "all agents" grant
- *   --lead-peers <r|w|rw|off>      the "group leads" grant
- *   --sub-lead-peers <r|w|rw|off>  the "sub-group leads" grant
  *
  * An agent is named by id, a unique id prefix, or its display name
  * (`resolveAgentId`). The meaning of the words lives in `shared/peerAgents.ts`,
@@ -32,8 +30,6 @@ export interface PeerFlagOptions {
 	removePeer?: string[];
 	groupPeers?: string;
 	worktreePeers?: string;
-	subLeadPeers?: string;
-	leadPeers?: string;
 	allPeers?: string;
 }
 
@@ -44,14 +40,12 @@ export interface PeerFlagOptions {
 export const PEER_GRANT_FLAGS: Record<
 	PeerGrantField,
 	{
-		option: 'groupPeers' | 'worktreePeers' | 'subLeadPeers' | 'leadPeers' | 'allPeers';
+		option: 'groupPeers' | 'worktreePeers' | 'allPeers';
 		flag: string;
 	}
 > = {
 	groupPeerAccess: { option: 'groupPeers', flag: '--group-peers' },
 	worktreePeerAccess: { option: 'worktreePeers', flag: '--worktree-peers' },
-	subLeadPeerAccess: { option: 'subLeadPeers', flag: '--sub-lead-peers' },
-	leadPeerAccess: { option: 'leadPeers', flag: '--lead-peers' },
 	allPeerAccess: { option: 'allPeers', flag: '--all-peers' },
 };
 

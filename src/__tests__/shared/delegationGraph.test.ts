@@ -291,19 +291,29 @@ describe('buildDelegationGraph with Group Leads', () => {
 		{ id: 'g2', name: 'Frontend', leadAgentId: 'lead-2' },
 	];
 	const sessions = [
-		agent('me', 'Me', { groupId: 'g1', leadPeerAccess: R }),
+		agent('me', 'Me', { groupId: 'g1' }),
 		agent('lead-1', 'Bea', { groupId: 'g1' }),
 		agent('lead-2', 'Fay', { groupId: 'g2' }),
 		agent('member', 'Bob', { groupId: 'g2' }),
 	];
 
-	it('draws the lead grant edges and marks each lead node with its group', () => {
+	it('draws the Group Lead rule with no grant set, and marks each lead node with its group', () => {
 		const model = buildDelegationGraph(ALL, sessions, { groups: GROUPS });
+		const byId = (a: unknown[], b: unknown[]) => String(a[0]).localeCompare(String(b[0]));
 
-		expect(model.edges.map((edge) => [edge.id, edge.source])).toEqual([
-			[delegationEdgeId('me', 'lead-1'), 'lead'],
-			[delegationEdgeId('me', 'lead-2'), 'lead'],
-		]);
+		// Up and across is consult only; down to a lead's own team is both.
+		expect(
+			model.edges.map((edge) => [edge.id, edge.source, edge.read, edge.write]).sort(byId)
+		).toEqual(
+			[
+				[delegationEdgeId('me', 'lead-1'), 'lead', true, false],
+				[delegationEdgeId('lead-1', 'me'), 'lead', true, true],
+				[delegationEdgeId('lead-1', 'lead-2'), 'lead', true, false],
+				[delegationEdgeId('lead-2', 'lead-1'), 'lead', true, false],
+				[delegationEdgeId('lead-2', 'member'), 'lead', true, true],
+				[delegationEdgeId('member', 'lead-2'), 'lead', true, false],
+			].sort(byId)
+		);
 		expect(model.nodes.map((node) => [node.sessionId, node.leadOf ?? null])).toEqual([
 			['lead-1', 'Backend'],
 			['member', null],

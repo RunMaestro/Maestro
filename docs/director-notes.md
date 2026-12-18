@@ -135,7 +135,12 @@ Inside each section the bullets are bucketed under a subheading so you are not r
 The grouping comes from Maestro's own session and group state, not from the AI, so it always matches what the Left Bar shows. It applies to Rich Mode, Plain Mode, Copy, and Save alike.
 
 **Provider Configuration:**
-Configure which AI provider generates the synopsis in **Settings > Plugins**. Any installed agent (Claude Code, Codex, OpenCode) can be used. The default lookback window is also configurable there.
+Choose who writes the synopsis in **Settings > Plugins** under Director's Notes, with **Written by**:
+
+- **Agent** (the default): an installed provider agent (Claude Code, Codex, OpenCode, and others) reads each agent's history file with its own tools.
+- **Local model**: any text model [Local Models](./local-models) can reach writes it: a model you downloaded, the Maestro model server, Ollama, LM Studio, or another OpenAI-compatible server. A local model has no file tools, so Maestro reads the history on this computer and hands it the summary line of each entry, newest first, as much as the model's context holds. When it cannot hold the whole window, the synopsis covers the newest entries and the model is told how many older ones were left out. Nothing leaves your computer unless the model you choose runs on a server somewhere else.
+
+The default lookback window is also configurable there.
 
 #### Ideal End State
 
@@ -190,6 +195,8 @@ Access Director's Notes settings via **Settings > Plugins**:
 
 | Setting                              | Description                                                                                         |
 | ------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| **Written by**                       | **Agent** (the default) or **Local model**. The settings below the toggle follow the choice         |
+| **Synopsis model**                   | With **Local model**: which local model or model server writes the synopsis                         |
 | **Use the first available provider** | On by default. Picks an installed provider each time the synopsis runs, so you never have to choose |
 | **AI Provider**                      | Which agent generates the AI Overview synopsis. Only used when the setting above is off             |
 | **Default Lookback**                 | Default number of days for the AI Overview lookback slider                                          |
@@ -199,6 +206,8 @@ Access Director's Notes settings via **Settings > Plugins**:
 | **Ideal End State**                  | Optional goal description that prioritizes named projects and adds a Progress section to the notes  |
 
 Auto-selection resolves at generation time against the providers actually installed, in this order: Claude Code, Codex, OpenCode, Factory Droid, Copilot-CLI. Turn it off to pin the synopsis to one agent - the picker, Custom Path, and Custom Args only apply to a pinned provider.
+
+The **Synopsis model** is the **Director's Notes** row in **Settings > Models > System Two**, so changing it in either place changes both. From the CLI, `maestro-cli models assign directors-notes <source>` sets it (for example `local:<model-id>` or `endpoint:<endpoint-id>:<model>`). Until you choose a model it follows the **Agent model** of the [Model Map](./local-models#model-map), and only when that is a local model or a model server.
 
 ## Tips
 

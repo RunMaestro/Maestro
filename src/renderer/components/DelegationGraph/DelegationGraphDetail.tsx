@@ -15,7 +15,7 @@ import { memo, useMemo } from 'react';
 import { Users, X } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { DelegationGraphEdge, DelegationGraphModel } from '../../../shared/delegationGraph';
-import { PEER_GRANT_LABELS } from '../../../shared/peerAgents';
+import { DERIVED_PEER_SOURCE_LABELS } from '../../../shared/peerAgents';
 import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { DelegationEdgeBadge, delegationEdgeKind } from './edges/DelegationEdge';
 import { removedAgentLabel } from './nodes/AgentDelegationNode';
@@ -74,7 +74,7 @@ function RelationList({
 									</span>
 									{edge.source !== 'explicit' && (
 										<span className="block" style={{ color: colors.textDim }}>
-											{PEER_GRANT_LABELS[edge.source]}
+											{DERIVED_PEER_SOURCE_LABELS[edge.source]}
 										</span>
 									)}
 									{edge.description && (

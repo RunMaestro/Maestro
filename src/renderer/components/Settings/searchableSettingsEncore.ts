@@ -305,7 +305,7 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'Plugins',
 		label: "Synopsis Provider (Director's Notes)",
 		description:
-			'Use the first available provider, or pin the synopsis to one agent and customize it',
+			'Write the synopsis with an agent (the first available provider, or one pinned and customized) or with a local model (Ollama, LM Studio, the Maestro model server, or a downloaded model)',
 		keywords: [
 			'director',
 			'notes',
@@ -319,6 +319,13 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 			'codex',
 			'opencode',
 			'grok',
+			'local',
+			'local model',
+			'ollama',
+			'lm studio',
+			'model server',
+			'endpoint',
+			'offline',
 		],
 	},
 	{

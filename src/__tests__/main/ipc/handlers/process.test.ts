@@ -2772,6 +2772,29 @@ describe('process IPC handlers', () => {
 				expect(isConsultChainId(env[CONSULT_CHAIN_ENV_VAR])).toBe(true);
 			});
 
+			it('mints a chain for an agent in a group that names a lead, with no grant set', async () => {
+				storeAgent({ id: 'agent-chain', groupId: 'g1' });
+				ipc.clear();
+				registerProcessHandlers({
+					...deps,
+					groupsStore: {
+						get: vi.fn((key: string, defaultValue: unknown) =>
+							key === 'groups' ? [{ id: 'g1', name: 'Team', leadAgentId: 'lead-1' }] : defaultValue
+						),
+					} as any,
+				});
+
+				const env = await spawnedEnv();
+
+				expect(isConsultChainId(env[CONSULT_CHAIN_ENV_VAR])).toBe(true);
+			});
+
+			it('adds nothing for an agent in a group with no lead and no grant', async () => {
+				storeAgent({ id: 'agent-chain', groupId: 'g1' });
+
+				expect(await spawnedEnv()).not.toHaveProperty(CONSULT_CHAIN_ENV_VAR);
+			});
+
 			it('adds nothing for an agent with no roster', async () => {
 				storeAgent({ id: 'agent-chain' });
 

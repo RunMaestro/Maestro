@@ -562,6 +562,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				getMainWindow,
 				safeSend,
 				sessionsStore: deps.sessionsStore,
+				groupsStore: deps.groupsStore,
 				interactiveReplayController: deps.interactiveReplayController,
 				assertQueueOwner: config.pianolaQueueItemId ? assertOwner : undefined,
 			});

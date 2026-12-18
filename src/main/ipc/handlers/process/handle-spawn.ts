@@ -48,7 +48,7 @@ import type {
 	NativeSessionLaunchScope,
 	ProcessConfig as ProcessSpawnConfig,
 } from '../../../process-manager/types';
-import type { AgentConfigsData, StoredSession } from '../../../stores/types';
+import type { AgentConfigsData, GroupsData, StoredSession } from '../../../stores/types';
 import { logger } from '../../../utils/logger';
 import { errorText } from '../../../../shared/serializeError';
 import { isRecord } from '../../../../shared/typeGuards';
@@ -68,7 +68,7 @@ import {
 	parseConsultChain,
 	withoutConsultChainEnv,
 } from '../../../../shared/consultBudget';
-import { hasPeerGrant, type PeerGrantAccessMap } from '../../../../shared/peerAgents';
+import { hasPeerSource, type PeerGrantAccessMap } from '../../../../shared/peerAgents';
 import { hostedTurnEnv } from '../../../../shared/maestro-lib/agents/lift-pointer';
 import { newConsultChainId } from '../../../peer-consults/consult-budget';
 import { grokLaunchArgsProblem, requestedPermissionMode } from '../../../process-manager/types';
@@ -218,6 +218,8 @@ export interface SpawnHandlerDependencies {
 	getMainWindow: () => BrowserWindow | null;
 	safeSend?: (channel: string, ...args: unknown[]) => void;
 	sessionsStore: Store<{ sessions: unknown[] }>;
+	/** Read for the Group Lead rule, which can give an agent peers it never granted. */
+	groupsStore?: Store<GroupsData>;
 	interactiveReplayController?: InteractiveReplayController<ProcessSpawnConfig>;
 }
 
@@ -609,6 +611,7 @@ async function handleProcessSpawnImpl(
 				runOn?: unknown;
 				// The sources of its peer roster (see the consult chain below).
 				peerAgents?: PeerAgent[];
+				groupId?: string;
 			} & PeerGrantAccessMap
 		>
 	).find((s) => s?.id === launchAgentId);
@@ -1116,15 +1119,20 @@ async function handleProcessSpawnImpl(
 	// descendant and keeps it whatever its own peer configuration: an agent
 	// with no roster in the middle of a chain must not hand what it starts a
 	// fresh budget. A spawn that carries none is the root of a user message. It
-	// mints a chain at depth 0, and only when the agent has a peer grant, so an
-	// agent with no roster carries no new environment. Injected into
+	// mints a chain at depth 0, and only when the agent has a peer source (a
+	// grant, or a group lead to reach), so an agent with no roster carries no
+	// new environment. Injected into
 	// effectiveCustomEnvVars so it flows through both the local and SSH
 	// env-merge paths below. A terminal is a shell the user drives, not an
 	// agent turn, so it never carries a chain.
 	if (config.toolType !== 'terminal') {
 		const consultChain =
 			parseConsultChain(config.consultChain) ??
-			(launchAgent && hasPeerGrant({ ...launchAgent, id: launchAgentId })
+			(launchAgent &&
+			hasPeerSource(
+				{ ...launchAgent, id: launchAgentId },
+				deps.groupsStore?.get('groups', []) ?? []
+			)
 				? { chainId: newConsultChainId(), depth: 0 }
 				: undefined);
 		if (consultChain) {

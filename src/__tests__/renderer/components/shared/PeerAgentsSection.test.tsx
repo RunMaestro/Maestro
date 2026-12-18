@@ -61,8 +61,6 @@ function grantCalls(onGrantChange: unknown, field: string): unknown[][] {
 const groupCheckbox = () => screen.getByRole('checkbox', { name: /Peers in my group/ });
 const worktreeCheckbox = () => screen.getByRole('checkbox', { name: /Worktree family/ });
 const allCheckbox = () => screen.getByRole('checkbox', { name: /All agents/ });
-const leadsCheckbox = () => screen.getByRole('checkbox', { name: /^Group leads/ });
-const subLeadsCheckbox = () => screen.getByRole('checkbox', { name: /Sub-group leads/ });
 const square = (name: string) => screen.getByRole('switch', { name });
 const pickers = () => screen.getAllByRole('button', { name: 'Peer agent' });
 
@@ -92,8 +90,6 @@ describe('PeerAgentsSection', () => {
 
 			const order = [
 				allCheckbox(),
-				leadsCheckbox(),
-				subLeadsCheckbox(),
 				groupCheckbox(),
 				worktreeCheckbox(),
 				pickers()[0],
@@ -484,69 +480,37 @@ describe('PeerAgentsSection', () => {
 		});
 	});
 
-	describe('group leads grant', () => {
-		// Backend leads by Infra; Frontend by Web; a nested Platform group under
-		// Backend leads by Solo (an agent in no group is no lead: ignored).
+	describe('the Group Lead rule', () => {
+		// Backend led by Infra; Frontend by Web. Nothing here is a grant.
 		const GROUPS = [
 			{ id: 'g-backend', name: 'Backend', leadAgentId: 'peer-infra' },
 			{ id: 'g-frontend', name: 'Frontend', leadAgentId: 'peer-web' },
-			{ id: 'g-platform', name: 'Platform', parentGroupId: 'g-backend', leadAgentId: 'peer-solo' },
 		];
+		const leadLine = () => screen.queryByTestId('peer-agents-group-lead-line');
 
-		it('counts the live leads of every group, not a lead that is not a member', () => {
+		it('offers no control for it', () => {
 			renderSection({ groups: GROUPS });
 
-			expect(leadsCheckbox()).toBeEnabled();
-			expect(
-				screen.getByText('The lead of every group, 2 today. A new lead is covered.')
-			).toBeInTheDocument();
+			expect(screen.queryByRole('checkbox', { name: /lead/i })).toBeNull();
 		});
 
-		it('says when no group has a lead yet', () => {
-			renderSection({ groups: [] });
+		it("tells a member that it can consult its group's lead", () => {
+			renderSection({ groups: GROUPS });
 
-			expect(screen.getByText(/No group has a lead yet/)).toBeInTheDocument();
+			expect(leadLine()).toHaveTextContent('Infra leads Backend: this agent can consult it.');
 		});
 
-		it('emits its own field, and no other grant', () => {
-			const { onGrantChange } = renderSection({ groups: GROUPS });
+		it('tells a lead what it reaches', () => {
+			renderSection({ groups: GROUPS, selfSessionId: 'peer-infra' });
 
-			fireEvent.click(leadsCheckbox());
-
-			expect(onGrantChange).toHaveBeenCalledTimes(1);
-			expect(onGrantChange).toHaveBeenCalledWith('leadPeerAccess', { read: true, write: false });
-		});
-	});
-
-	describe('sub-group leads grant', () => {
-		it('names the nested groups and how many of them have a lead', () => {
-			renderSection({
-				groups: [
-					{ id: 'g-backend', name: 'Backend' },
-					{ id: 'g-api', name: 'API', parentGroupId: 'g-backend', leadAgentId: 'peer-web' },
-					{ id: 'g-db', name: 'DB', parentGroupId: 'g-backend' },
-				],
-				availableAgents: [...FLEET.slice(0, 3), { id: 'peer-web', name: 'Web', groupId: 'g-api' }],
-			});
-
-			expect(subLeadsCheckbox()).toBeEnabled();
-			expect(
-				screen.getByText('The leads of the groups nested in Backend: 1 of 2 have one today.')
-			).toBeInTheDocument();
+			expect(leadLine()).toHaveTextContent(
+				'This agent leads Backend: it consults and delegates to its members'
+			);
 		});
 
-		it('is disabled when the agent is in no group', () => {
-			renderSection({ groupId: undefined, groupName: undefined });
-
-			expect(subLeadsCheckbox()).toBeDisabled();
-		});
-
-		it('emits its own field when checked', () => {
-			const { onGrantChange } = renderSection();
-
-			fireEvent.click(subLeadsCheckbox());
-
-			expect(onGrantChange).toHaveBeenCalledWith('subLeadPeerAccess', { read: true, write: false });
+		it('says nothing in a group with no lead, or with no group', () => {
+			renderSection({ groups: [{ id: 'g-backend', name: 'Backend' }] });
+			expect(leadLine()).toBeNull();
 		});
 	});
 

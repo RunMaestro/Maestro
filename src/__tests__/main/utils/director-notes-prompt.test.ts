@@ -12,8 +12,11 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+	buildDirectorNotesLocalSynopsisPrompt,
 	buildDirectorNotesSynopsisPrompt,
 	type DirectorNotesHistorySource,
+	type DirectorNotesInlineEntry,
+	type DirectorNotesInlineHistorySource,
 } from '../../../main/utils/director-notes-prompt';
 import {
 	IDEAL_END_STATE_FENCE,
@@ -183,5 +186,113 @@ describe('normalizeIdealEndState', () => {
 
 		// Still exactly one open + one close fence, so the block stays intact.
 		expect(prompt.split(IDEAL_END_STATE_FENCE)).toHaveLength(3);
+	});
+});
+
+describe('buildDirectorNotesLocalSynopsisPrompt', () => {
+	const DAY = 24 * 60 * 60 * 1000;
+	const now = FROZEN_NOW.getTime();
+
+	function inlineSource(
+		entries: Record<string, DirectorNotesInlineEntry[]>
+	): DirectorNotesInlineHistorySource {
+		return {
+			listSessionsWithHistory: async () => Object.keys(entries),
+			getEntries: async (sessionId) => entries[sessionId] ?? [],
+		};
+	}
+
+	const build = (
+		entries: Record<string, DirectorNotesInlineEntry[]>,
+		overrides: Partial<Parameters<typeof buildDirectorNotesLocalSynopsisPrompt>[0]> = {}
+	) =>
+		buildDirectorNotesLocalSynopsisPrompt({
+			historyManager: inlineSource(entries),
+			sessionNameMap: new Map([
+				['s1', 'Maestro'],
+				['s2', 'Docs'],
+			]),
+			lookbackDays: 7,
+			historyChars: 100_000,
+			...overrides,
+		});
+
+	it('hands the history over inline, busiest agent first, with each entry on one line', async () => {
+		const result = await build({
+			s1: [
+				{ timestamp: now - DAY, summary: 'Fixed the\nqueue drain', type: 'USER', success: true },
+			],
+			s2: [
+				{ timestamp: now - DAY, summary: 'Wrote the guide', type: 'AUTO', success: true },
+				{ timestamp: now - 2 * DAY, summary: 'Build broke', type: 'AUTO', success: false },
+			],
+		});
+		expect(result.agentCount).toBe(2);
+		expect(result.entryCount).toBe(3);
+		expect(result.omittedCount).toBe(0);
+		expect(result.prompt.indexOf('### Session "Docs"')).toBeLessThan(
+			result.prompt.indexOf('### Session "Maestro"')
+		);
+		expect(result.prompt).toContain('| USER | ok | Fixed the queue drain');
+		expect(result.prompt).toContain('| AUTO | failed | Build broke');
+		// No file paths: a local model has nothing to open them with.
+		expect(result.prompt).not.toContain('Session History Files');
+	});
+
+	it('leaves out entries before the lookback window', async () => {
+		const result = await build({
+			s1: [
+				{ timestamp: now - DAY, summary: 'Recent work' },
+				{ timestamp: now - 30 * DAY, summary: 'Ancient work' },
+			],
+		});
+		expect(result.entryCount).toBe(1);
+		expect(result.prompt).toContain('Recent work');
+		expect(result.prompt).not.toContain('Ancient work');
+	});
+
+	it('returns an empty prompt when nothing is in the window', async () => {
+		const result = await build({ s1: [{ timestamp: now - 30 * DAY, summary: 'Ancient' }] });
+		expect(result).toEqual({ prompt: '', agentCount: 0, entryCount: 0, omittedCount: 0 });
+	});
+
+	it('keeps the newest entries when the history is over budget, and says how many it left out', async () => {
+		const entries = Array.from({ length: 50 }, (_, i) => ({
+			timestamp: now - (i + 1) * 60_000,
+			summary: `Entry number ${i}`,
+		}));
+		const result = await build({ s1: entries }, { historyChars: 400 });
+		expect(result.omittedCount).toBeGreaterThan(0);
+		expect(result.entryCount).toBe(50);
+		expect(result.prompt).toContain('Entry number 0');
+		expect(result.prompt).not.toContain('Entry number 49');
+		expect(result.prompt).toContain(`The ${result.omittedCount} oldest entries are left out`);
+	});
+
+	it('skips excluded agents and adds entries from other hosts under their own names', async () => {
+		const result = await build(
+			{ s1: [{ timestamp: now - DAY, summary: 'Local work' }] },
+			{
+				excludeSessionIds: new Set(['s1']),
+				sharedEntries: {
+					hosts: ['studio'],
+					entries: [{ timestamp: now - DAY, summary: 'Remote work', agentName: 'Build (studio)' }],
+				},
+			}
+		);
+		expect(result.prompt).not.toContain('Local work');
+		expect(result.prompt).toContain('### Session "Build (studio)"');
+		expect(result.prompt).toContain('other hosts (studio)');
+	});
+
+	it('wraps the history in the Ideal End State block and its reminder when one is set', async () => {
+		const result = await build(
+			{ s1: [{ timestamp: now - DAY, summary: 'Work' }] },
+			{ idealEndState: 'Ship voice' }
+		);
+		expect(result.prompt.indexOf('Ship voice')).toBeLessThan(
+			result.prompt.indexOf('## Session History')
+		);
+		expect(result.prompt).toMatch(/Reminder: the Ideal End State above is reference material/);
 	});
 });
