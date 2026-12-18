@@ -18,7 +18,11 @@ import {
 	ExternalLink,
 } from 'lucide-react';
 import { formatCount, formatNumber, formatSize, getBasename } from '../../../shared/formatters';
-import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import {
+	selectACappellaEnabled,
+	selectStudioEnabled,
+	useSettingsStore,
+} from '../../stores/settingsStore';
 import { useGitDetail } from '../../contexts/GitStatusContext';
 import { buildChangedAncestors, buildFileChangeMap } from '../../utils/gitChangeMap';
 import { RIGHT_PANEL_COMPACT_THRESHOLD } from '../../constants/rightPanel';
@@ -71,6 +75,8 @@ import { useOsFileDragOut } from './hooks/useOsFileDragOut';
 import { useFileContextMenu } from './hooks/useFileContextMenu';
 import { openFolderInFileManager } from '../../services/fileActions';
 
+// Utils
+import { hostShellAvailable } from '../../services/hostShell';
 /** localStorage key remembering that the user dismissed the "not all files loaded" banner. */
 export const TRUNCATION_BANNER_DISMISSED_KEY = 'fileExplorer.truncationBanner.dismissed';
 
@@ -112,6 +118,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	const rightPanelWidth = useSettingsStore((s) => s.rightPanelWidth);
 	const dotfilesToggleHidden = useSettingsStore((s) => s.dotfilesToggleHidden);
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
+	const voiceEnabled = useSettingsStore(selectACappellaEnabled);
 	const htmlDoubleClickOpensInBrowser = useSettingsStore((s) => s.htmlDoubleClickOpensInBrowser);
 	// Two ways to fit the toolbar in a narrow panel, by what is scarce: a narrow
 	// DESKTOP panel (`compact`) drops the icons and keeps the words for a mouse
@@ -471,6 +478,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 		handleOpenNewFile,
 		handleOpenNewFolder,
 		handleNewAgentHere,
+		handleTalkWithDocument,
 		handleOpenRename,
 		handleOpenDelete,
 		handleFocusInGraph,
@@ -678,8 +686,9 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						{!compact && <Search className="w-3 h-3" />}
 						{!iconOnly && 'Find'}
 					</button>
-					{/* Open in file manager. Hidden on phone Studio (no desktop file manager). */}
-					{!(phone && studio) && (
+					{/* Open in file manager. Hidden on phone Studio (no desktop file manager)
+					    and where no host shell can open it. */}
+					{!(phone && studio) && hostShellAvailable() && (
 						<button
 							onClick={() =>
 								void openFolderInFileManager(
@@ -1180,6 +1189,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					contextMenu={contextMenu}
 					contextMenuRef={contextMenuRef}
 					contextMenuPos={contextMenuPos}
+					rootPath={session.projectRoot}
 					onFocusFileInGraph={onFocusFileInGraph}
 					onGraphFolder={handleGraphFolder}
 					onGraphSelection={handleGraphSelection}
@@ -1197,6 +1207,8 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					onOpenNewFile={handleOpenNewFile}
 					onOpenNewFolder={handleOpenNewFolder}
 					onNewAgentHere={handleNewAgentHere}
+					voiceEnabled={voiceEnabled}
+					onTalkWithDocument={handleTalkWithDocument}
 					onPreviewFile={handlePreviewFile}
 					onPreviewAllInFolder={handlePreviewAllInFolder}
 					autoRunStagedCount={autoRunStagedDocs.length}

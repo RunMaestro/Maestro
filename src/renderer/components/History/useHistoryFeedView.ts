@@ -59,6 +59,17 @@ export interface UseHistoryFeedViewOptions<T extends HistoryEntry> {
 	setActiveFilters: React.Dispatch<React.SetStateAction<Set<HistoryEntryType>>>;
 	/** Async graph data fetcher invoked by `scheduleGraphRefresh`. */
 	refreshGraphData: () => Promise<void> | void;
+	/**
+	 * Optional height a row adds beyond its own estimate (e.g. a semantic match
+	 * line drawn above it). Must be an upper bound, like the estimate itself.
+	 */
+	extraRowHeight?: (entry: T) => number;
+	/**
+	 * Stop paging older entries on scroll. Set while the list shows a short,
+	 * self-contained set (semantic hits), where every scroll reads as "near
+	 * the bottom" and would page through history nobody is looking at.
+	 */
+	pauseOlderPageLoads?: boolean;
 }
 
 export function useHistoryFeedView<T extends HistoryEntry>({
@@ -74,6 +85,8 @@ export function useHistoryFeedView<T extends HistoryEntry>({
 	maestroCueEnabled,
 	setActiveFilters,
 	refreshGraphData,
+	extraRowHeight,
+	pauseOlderPageLoads = false,
 }: UseHistoryFeedViewOptions<T>) {
 	const [graphViewportRange, setGraphViewportRange] = useState<
 		{ start: number; end: number } | undefined
@@ -129,9 +142,9 @@ export function useHistoryFeedView<T extends HistoryEntry>({
 		(index: number) => {
 			const entry = entries[index];
 			if (!entry) return ESTIMATED_ROW_HEIGHT;
-			return estimateHistoryRowHeight(entry);
+			return estimateHistoryRowHeight(entry) + (extraRowHeight?.(entry) ?? 0);
 		},
-		[entries]
+		[entries, extraRowHeight]
 	);
 
 	const virtualizer = useVirtualizer({
@@ -188,7 +201,7 @@ export function useHistoryFeedView<T extends HistoryEntry>({
 
 		onScrollTopChange?.(el.scrollTop);
 
-		if (!isLoading) {
+		if (!isLoading && !pauseOlderPageLoads) {
 			const nearBottom =
 				el.scrollHeight - el.scrollTop - el.clientHeight < HISTORY_SCROLL_LOAD_THRESHOLD;
 			if (nearBottom) {
@@ -216,7 +229,15 @@ export function useHistoryFeedView<T extends HistoryEntry>({
 				});
 			}
 		}
-	}, [listRef, onScrollTopChange, isLoading, loadMoreOlder, virtualizer, entries]);
+	}, [
+		listRef,
+		onScrollTopChange,
+		isLoading,
+		pauseOlderPageLoads,
+		loadMoreOlder,
+		virtualizer,
+		entries,
+	]);
 
 	const throttledScrollHandler = useThrottledCallback(handleScrollInner, 4);
 

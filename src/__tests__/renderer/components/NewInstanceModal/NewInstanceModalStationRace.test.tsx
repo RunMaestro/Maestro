@@ -264,4 +264,84 @@ describe('NewInstanceModal station target race guards', () => {
 		expect(listModels).toHaveBeenCalledTimes(1);
 		expect(listModels).toHaveBeenCalledWith({ remoteId: 'station-a' }, 'codex', false);
 	});
+
+	it('opens Add Hosted Agent on a paired station without writing it to the SSH config', async () => {
+		const station = makeConnectedStation('paired:office', 'Office Mac');
+		usePeerMirrorStore.getState().hydrate([
+			{
+				...station,
+				agents: [
+					{
+						id: 'host-agent',
+						name: 'Kensho',
+						toolType: 'codex',
+						cwd: '/srv/kensho',
+						aiTabs: [],
+					},
+				],
+			},
+		]);
+		useModalStore
+			.getState()
+			.openModal('newInstance', { duplicatingSessionId: null, presetSource: 'host' });
+		const listProviders = vi.fn().mockResolvedValue({
+			ok: true,
+			providers: [{ id: 'codex', name: 'Codex', available: true }],
+		});
+		const detectMock = vi.fn().mockResolvedValue([]);
+		window.maestro.agents.detect = detectMock as typeof window.maestro.agents.detect;
+		window.maestro.federation = {
+			...previousFederation,
+			listProviders,
+			listModels: vi.fn().mockResolvedValue({ ok: true, models: [] }),
+		} as typeof window.maestro.federation;
+
+		renderModal();
+
+		const row = await screen.findByTestId('host-agent-row');
+		expect(row).toHaveTextContent('Kensho');
+
+		// "New agent on Office Mac" leads to the station form, never to an SSH draft.
+		fireEvent.click(screen.getByTestId('host-agent-create-new'));
+		expect(screen.getByTestId('new-agent-station-form')).toBeInTheDocument();
+		expect(screen.getByLabelText('Working Directory on Office Mac')).toBeInTheDocument();
+		expect(detectMock).not.toHaveBeenCalledWith('paired:office');
+	});
+
+	it('creates the agent on the station, and keeps the form open with the reason when refused', async () => {
+		const createAgent = vi
+			.fn()
+			.mockResolvedValueOnce({ ok: false, error: 'No such directory' })
+			.mockResolvedValueOnce({ ok: true, agent: { id: 'new-agent' } });
+		window.maestro.federation = {
+			...previousFederation,
+			createAgent,
+			listProviders: vi.fn().mockResolvedValue({
+				ok: true,
+				providers: [{ id: 'codex', name: 'Codex', available: true }],
+			}),
+			listModels: vi.fn().mockResolvedValue({ ok: true, models: [] }),
+		} as typeof window.maestro.federation;
+
+		renderModal('station-a');
+		await screen.findByText('Codex');
+		fireEvent.change(screen.getByLabelText('Agent Name'), { target: { value: 'Builder' } });
+		fireEvent.change(screen.getByLabelText('Working Directory on Station Alpha'), {
+			target: { value: '/srv/app' },
+		});
+		await act(async () => {
+			fireEvent.click(screen.getByRole('button', { name: 'Create Agent' }));
+		});
+		expect(createAgent).toHaveBeenCalledWith(
+			{ remoteId: 'station-a' },
+			{ name: 'Builder', provider: 'codex', cwd: '/srv/app' }
+		);
+		expect(screen.getByText('No such directory')).toBeInTheDocument();
+		expect(screen.getByLabelText('Agent Name')).toHaveValue('Builder');
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole('button', { name: 'Create Agent' }));
+		});
+		expect(screen.getByLabelText('Agent Name')).toHaveValue('');
+	});
 });

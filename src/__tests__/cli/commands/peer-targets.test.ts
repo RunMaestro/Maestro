@@ -775,6 +775,7 @@ describe('peer:agent targets', () => {
 			[{ sshCwd: '/x' }, '--ssh-cwd'],
 			[{ syncHistoryToRemote: 'true' }, '--sync-history-to-remote'],
 			[{ maestroPPath: '/bin/maestro-p' }, '--maestro-p-path'],
+			[{ cyberAccessProgram: 'daybreak_blue' }, '--cyber-access-program'],
 			[{ provider: 'codex', convert: true }, '--convert'],
 			[{ provider: 'codex', dryRun: true }, '--dry-run'],
 			[{ migration: 'status' as const }, '--migration'],

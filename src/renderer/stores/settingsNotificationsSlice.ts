@@ -30,6 +30,12 @@ import {
 	type PersistedActions,
 	type PersistedState,
 } from './persistedSettings';
+import {
+	DEFAULT_SPOKEN_NOTICE_MODE,
+	SPOKEN_NOTICES_SETTING_KEY,
+	asSpokenNoticeMode,
+	type SpokenNoticeMode,
+} from '../../shared/spokenNotices';
 
 /** How long a toast-setting preview stays up. Long enough to read, short enough not to linger. */
 const TOAST_PREVIEW_DURATION_MS = 5000;
@@ -72,6 +78,14 @@ const simpleNotificationSettings = createPersistedSettings({
 	notificationHistoryAutoRunTasks: persistedSetting(false, { hydrate: asBoolean }),
 	idleNotificationEnabled: false,
 	idleNotificationCommand: 'say Maestro is idle',
+	/**
+	 * When a finished turn is spoken about. `off` until the user opts in. Speaking aloud is
+	 * consent: anything that is not one of the three modes reads as off.
+	 */
+	spokenNotices: persistedSetting<SpokenNoticeMode>(DEFAULT_SPOKEN_NOTICE_MODE, {
+		key: SPOKEN_NOTICES_SETTING_KEY,
+		hydrate: asSpokenNoticeMode,
+	}),
 });
 
 export interface NotificationsState extends PersistedState<

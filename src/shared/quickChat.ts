@@ -255,6 +255,24 @@ export function parseQuickChatTabChoice(
 	return { kind: 'tab', tabId: value };
 }
 
+/**
+ * The first-message route a new chat press (`Cmd+N`) flips to on an untouched chat
+ * (no draft, images, messages or work in flight): `new` and `auto` swap. Null when
+ * the press should start a new chat instead. Daily tab mode never flips here: there
+ * the press steps between today's tab and a new tab (see `startNextChat` in the
+ * engine), and a flip would steal the step back to today's chat.
+ */
+export function newChatFirstRouteFlip(
+	next: QuickChatNextTarget,
+	untouched: boolean,
+	dailyMode: boolean
+): 'new' | 'auto' | null {
+	if (!untouched || dailyMode) return null;
+	if (next.kind === 'new') return 'auto';
+	if (next.kind === 'auto') return 'new';
+	return null;
+}
+
 /** What the quick window renders. Produced by the engine, relayed by main. */
 export interface QuickChatSnapshot {
 	/** The chat's id in the recent chats list; null before its first message. */
@@ -741,7 +759,7 @@ export interface QuickChatLogLike {
  */
 export function logsToQuickChatMessages(
 	logs: readonly QuickChatLogLike[],
-	options: { thinking?: ThinkingMode; running?: boolean } = {}
+	options: { thinking?: ThinkingMode; running?: boolean; maxMessages?: number } = {}
 ): QuickChatMessage[] {
 	const thinking = options.thinking ?? 'off';
 	let messages: QuickChatMessage[] = [];
@@ -769,7 +787,6 @@ export function logsToQuickChatMessages(
 			(m, i) => m.role !== 'thinking' || (options.running === true && i > lastAnswer)
 		);
 	}
-	return messages.length > QUICK_CHAT_MAX_MESSAGES
-		? messages.slice(-QUICK_CHAT_MAX_MESSAGES)
-		: messages;
+	const limit = options.maxMessages ?? QUICK_CHAT_MAX_MESSAGES;
+	return messages.length > limit ? messages.slice(-limit) : messages;
 }

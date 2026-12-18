@@ -25,6 +25,12 @@ import { parseRecallCommandRequest } from '../../../../shared/recallCommands';
 import { parseSnoozeCommandRequest } from '../../../../shared/snoozeCommands';
 import { parseThroughputGaugeCommandRequest } from '../../../../shared/throughputGaugeCommands';
 import { parseWindowCommandRequest } from '../../../../shared/windowCommands';
+import {
+	NAVIGATE_COMMAND,
+	NAVIGATE_CLI_ONLY_ACTIONS,
+	NAVIGATE_COMMAND_RESULT,
+	parseNavigateRequest,
+} from '../../../../shared/interfaceNavigation';
 import { createDomainCommandHandler, type MessageHandlerFn } from './shared';
 
 export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
@@ -173,6 +179,16 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		errorLabel: 'Window',
 		logLine: (request) =>
 			`[Web] Received window_command: action=${request.action}, target=${request.targetId ?? '-'}, to=${request.to ?? '-'}`,
+	}),
+
+	[NAVIGATE_COMMAND]: createDomainCommandHandler({
+		resultType: NAVIGATE_COMMAND_RESULT,
+		parse: parseNavigateRequest,
+		cliOnlyActions: NAVIGATE_CLI_ONLY_ACTIONS,
+		callbackKey: 'navigateCommand',
+		notConfiguredError: 'Navigation is not configured',
+		errorLabel: 'Navigate',
+		logLine: (request) => `[Web] Received ${NAVIGATE_COMMAND}: action=${request.action}`,
 	}),
 
 	throughput_gauge_command: createDomainCommandHandler({

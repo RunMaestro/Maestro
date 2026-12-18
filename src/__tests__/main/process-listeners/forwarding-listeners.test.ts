@@ -41,6 +41,55 @@ describe('thinking-chunk forwarding', () => {
 			['process:thinking-chunk', 's1', ' Hmm.'],
 		]);
 	});
+
+	it('flags a retry notice and never joins it to the thought that follows', () => {
+		processManager.emit('thinking-chunk', 's1', 'Reconnecting... 2/5', false, true);
+		processManager.emit('thinking-chunk', 's1', 'Let me look.');
+		vi.advanceTimersByTime(100);
+		expect(chunks()).toEqual([
+			['process:thinking-chunk', 's1', 'Reconnecting... 2/5', false, true],
+			['process:thinking-chunk', 's1', 'Let me look.'],
+		]);
+	});
+});
+
+describe('served-model forwarding', () => {
+	it('sends the model the provider reported to the window as it is', () => {
+		const processManager = new EventEmitter();
+		const safeSend = vi.fn();
+		setupForwardingListeners(
+			processManager as never,
+			{
+				safeSend,
+				getWebServer: () => null,
+				patterns: { REGEX_AI_SUFFIX: /-ai$/, REGEX_AI_TAB_ID: /-ai-(.+)$/ },
+			} as never
+		);
+		processManager.emit('served-model', 'agent-1-ai-tab-1', 'gpt-6.1-sol');
+		expect(safeSend).toHaveBeenCalledWith(
+			'process:served-model',
+			'agent-1-ai-tab-1',
+			'gpt-6.1-sol'
+		);
+	});
+});
+
+describe('model-refusal forwarding', () => {
+	it('sends the refusal to the window as it is', () => {
+		const processManager = new EventEmitter();
+		const safeSend = vi.fn();
+		setupForwardingListeners(
+			processManager as never,
+			{
+				safeSend,
+				getWebServer: () => null,
+				patterns: { REGEX_AI_SUFFIX: /-ai$/, REGEX_AI_TAB_ID: /-ai-(.+)$/ },
+			} as never
+		);
+		const refusal = { model: 'claude-opus-5-5', category: 'cyber' };
+		processManager.emit('model-refusal', 'agent-1-ai-tab-1', refusal);
+		expect(safeSend).toHaveBeenCalledWith('process:model-refusal', 'agent-1-ai-tab-1', refusal);
+	});
 });
 
 describe('stderr coalescing', () => {

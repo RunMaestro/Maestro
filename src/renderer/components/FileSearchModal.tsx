@@ -13,7 +13,7 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Theme, Shortcut } from '../types';
 import type { FileNode } from '../types/fileTree';
-import { fuzzyMatchWithScore } from '../utils/search';
+import { flattenPreviewableFiles, rankFilesByQuery, type FlatFileItem } from '../utils/fileSearch';
 import { useBracketCycle } from '../hooks/utils/useBracketTabCycle';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import { useDebouncedValue } from '../hooks/utils/useThrottle';
@@ -24,7 +24,6 @@ import {
 	FILE_CATEGORIES,
 	FILE_CATEGORY_LABELS,
 	getFileCategory,
-	isPreviewableFile,
 	type FileCategory,
 	type FileCategoryFilter,
 } from '../../shared/fileCategories';
@@ -32,13 +31,8 @@ import { getMediaKind } from '../../shared/mediaTypes';
 import { SearchPaletteModal } from './ui/SearchPaletteModal';
 import { isImeComposing } from '../utils/ime';
 
-/** Flattened file item for the search list */
-export interface FlatFileItem {
-	name: string;
-	fullPath: string;
-	isFolder: boolean;
-	depth: number;
-}
+// Re-exported for the callers that name the modal's row type and list builder.
+export { flattenPreviewableFiles, type FlatFileItem };
 
 interface FileSearchModalProps {
 	theme: Theme;
@@ -64,42 +58,6 @@ function getFileIcon(filename: string): typeof File {
 	if (category === 'docs') return FileText;
 	if (category === 'data') return FileJson;
 	return File;
-}
-
-/**
- * Recursively flatten the whole file tree down to previewable files.
- *
- * The search always spans the entire tree. It used to offer a second
- * "Visible Files" scope that mirrored which folders were expanded in the file
- * explorer, which meant the same query returned different results depending on
- * state the user could not see from inside this modal. Extension-based
- * category pills replaced it: they narrow the list by something the query
- * itself can be reasoned about.
- */
-export function flattenPreviewableFiles(
-	nodes: FileNode[],
-	currentPath = '',
-	depth = 0
-): FlatFileItem[] {
-	const result: FlatFileItem[] = [];
-
-	for (const node of nodes) {
-		const fullPath = currentPath ? `${currentPath}/${node.name}` : node.name;
-
-		if (node.type === 'folder' && node.children) {
-			result.push(...flattenPreviewableFiles(node.children, fullPath, depth + 1));
-		} else if (node.type === 'file' && isPreviewableFile(node.name)) {
-			// Only add files that can be previewed/opened
-			result.push({
-				name: node.name,
-				fullPath,
-				isFolder: false,
-				depth,
-			});
-		}
-	}
-
-	return result;
 }
 
 /**
@@ -236,19 +194,7 @@ export function FileSearchModal({
 		}
 
 		// Fuzzy search on both name and full path
-		const results = files.map((file) => {
-			const nameResult = fuzzyMatchWithScore(file.name, search);
-			const pathResult = fuzzyMatchWithScore(file.fullPath, search);
-			const bestScore = Math.max(nameResult.score, pathResult.score);
-			const matches = nameResult.matches || pathResult.matches;
-
-			return { file, score: bestScore, matches };
-		});
-
-		return results
-			.filter((r) => r.matches)
-			.sort((a, b) => b.score - a.score)
-			.map((r) => r.file);
+		return rankFilesByQuery(files, search);
 	}, [allFiles, filesByCategory, search, category]);
 
 	// Virtualizer for efficient rendering

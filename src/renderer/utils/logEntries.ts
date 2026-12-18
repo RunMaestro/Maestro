@@ -51,6 +51,10 @@ export function isSelfContainedCard(entry: LogEntry): boolean {
 		entry.delegation ||
 		// Automatic context compaction pill - owned by services/contextCompaction.ts
 		entry.contextCompaction ||
+		// Refused message asked again on another model - owned by services/refusalSideStep.ts
+		entry.refusalSideStep ||
+		// Committed provider translation marker - never a stream or assistant response.
+		entry.contextTranslation ||
 		// Tool call card / hidden-progress placeholder
 		entry.metadata?.hiddenProgress ||
 		entry.metadata?.toolState ||

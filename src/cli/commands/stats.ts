@@ -1,6 +1,7 @@
 // Stats commands - introspect the Usage Dashboard.
 //
 //   maestro-cli stats [--range <r>] [--json]            -> aggregated dashboard metrics
+//   maestro-cli stats models [--range <r>] [--json]     -> the dashboard's Models tab
 //   maestro-cli stats-query "<sql>" [--json]             -> arbitrary read-only SQL
 //   maestro-cli stats-tokens [--range <r>] [--json]      -> Tokens tab: totals + speed
 //   maestro-cli stats-lifetime [--json]                  -> About's Global Statistics
@@ -17,8 +18,15 @@
 // read-only enforced in the main process.
 
 import { withMaestroClient } from '../services/maestro-client';
-import { errorFrameMessage, exitIfMaestroNotRunning } from '../services/session-command';
-import { formatError } from '../output/formatter';
+import { ExitCode, exitCodeForError } from '../exit-codes';
+import { formatModelUsage } from '../output/formatter';
+import type { ModelUsage } from '../../shared/local-models/model-usage';
+import { isStatsTimeRange, STATS_TIME_RANGES, type StatsTimeRange } from '../../shared/stats-types';
+import {
+	errorFrameMessage,
+	exitIfMaestroNotRunning,
+	failCommand,
+} from '../services/session-command';
 import { resolveCliPath } from '../utils/parse';
 import {
 	formatCalendarDay,
@@ -61,9 +69,6 @@ import type {
 	PlanUsageReport,
 	UsageActivityStats,
 } from '../../shared/usageDashboardReads';
-
-const VALID_RANGES = ['day', 'week', 'month', 'quarter', 'year', 'all'] as const;
-type StatsRange = (typeof VALID_RANGES)[number];
 
 interface StatsOptions {
 	range?: string;
@@ -113,6 +118,49 @@ export async function stats(options: StatsOptions): Promise<void> {
 		checkErrorFrame: false,
 		render: printAggregationSummary,
 	});
+}
+
+interface ModelUsageResponse {
+	type: string;
+	success: boolean;
+	data?: ModelUsage;
+	error?: string;
+}
+
+/**
+ * `maestro-cli stats models` - what every model other than a provider's own
+ * did in a time range: the sources, the tasks, the agents on a model source,
+ * System One's decisions and the token proxy. The record the Usage Dashboard's
+ * Models tab draws, from the same main-process read.
+ *
+ * Exit codes, for scripts: 2 for a range that is not one of the six, and the
+ * bridge's own codes when the app is not running, is an older build, or does
+ * not answer in time. A range in which nothing ran is not a failure.
+ */
+export async function statsModels(options: StatsOptions): Promise<void> {
+	const range = options.range || 'week';
+	const fail = (message: string, code: ExitCode): never => failCommand(message, options.json, code);
+
+	if (!isStatsTimeRange(range)) {
+		return fail(
+			`Invalid range "${options.range}". Must be one of: ${STATS_TIME_RANGES.join(', ')}`,
+			ExitCode.InvalidUsage
+		);
+	}
+
+	let reply: ModelUsageResponse;
+	try {
+		reply = await withMaestroClient((client) =>
+			client.sendCommand<ModelUsageResponse>({ type: 'get_model_usage', range }, 'model_usage')
+		);
+	} catch (error) {
+		return fail(error instanceof Error ? error.message : String(error), exitCodeForError(error));
+	}
+	if (!reply.success || !reply.data) {
+		return fail(reply.error || 'Model usage could not be read', ExitCode.GeneralError);
+	}
+
+	console.log(options.json ? JSON.stringify(reply.data, null, 2) : formatModelUsage(reply.data));
 }
 
 /**
@@ -651,12 +699,7 @@ function formatCell(value: unknown): string {
 
 function handleCommandError(error: unknown, json?: boolean): never {
 	const message = error instanceof Error ? error.message : String(error);
-	if (json) {
-		console.error(JSON.stringify({ error: message }));
-	} else {
-		console.error(formatError(message));
-	}
-	process.exit(1);
+	failCommand(message, json);
 }
 
 // ============================================================================
@@ -679,15 +722,17 @@ const SLOW_READ_TIMEOUT_MS = 120_000;
 const EXPORT_TIMEOUT_MS = 600_000;
 
 /** The validated `--range` (default week). Exits on an invalid one. */
-function readRange(options: RangeOptions): StatsRange {
-	const range = (options.range || 'week') as StatsRange;
-	if (!VALID_RANGES.includes(range)) {
+function readRange(options: RangeOptions): StatsTimeRange {
+	const range = options.range || 'week';
+	if (!isStatsTimeRange(range)) {
 		handleCommandError(
-			new Error(`Invalid range "${options.range}". Must be one of: ${VALID_RANGES.join(', ')}`),
+			new Error(
+				`Invalid range "${options.range}". Must be one of: ${STATS_TIME_RANGES.join(', ')}`
+			),
 			options.json
 		);
 	}
-	return range;
+	return range as StatsTimeRange;
 }
 
 /** Send one bridge read and unwrap `data`, failing on an error frame. */
@@ -713,13 +758,13 @@ async function readFromApp<T>(
  */
 async function runStatsRangeCommand<T extends object>(spec: {
 	options: RangeOptions;
-	buildPayload: (range: StatsRange) => Record<string, unknown>;
+	buildPayload: (range: StatsTimeRange) => Record<string, unknown>;
 	responseType: string;
 	timeoutMs?: number;
 	includeRangeInJson?: boolean;
 	checkNotRunning?: boolean;
 	checkErrorFrame?: boolean;
-	render: (range: StatsRange, data: T) => void;
+	render: (range: StatsTimeRange, data: T) => void;
 }): Promise<void> {
 	const range = readRange(spec.options);
 	try {

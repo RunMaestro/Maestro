@@ -65,7 +65,7 @@ export function prepareQueueRouting(
 	const source = agents.find((a) => a.id === sourceAgentId);
 	if (!source) throw new Error('DispatchRoutingSourceUnavailable');
 	const routing = item.mentionRouting ?? plan.routing;
-	const peers = resolvePeerRoster(source, agents);
+	const peers = resolvePeerRoster(source, agents, groups);
 	const suggestions = buildAgentMentionSuggestions(agents, groups, sourceAgentId).filter(
 		(s) => s.kind === 'agent'
 	);

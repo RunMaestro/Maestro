@@ -138,6 +138,7 @@ import {
 	noteSentryAgentInventory,
 	noteSentryWorkReasons,
 } from './utils/sentry';
+import { createSketchPresence } from './sketch/sketch-presence';
 import {
 	resolveToFilePath,
 	configureImageStore,
@@ -171,7 +172,7 @@ import { WindowRegistry } from './window-registry';
 import type { QuickChatController } from './quick-chat';
 import type { FloatingWidgetController } from './floating-widgets/floating-widget-window';
 import type { FloatingWidgetRelay } from './floating-widgets/floating-widget-relay';
-import type { FloatingWidgetId } from '../shared/floatingWidgets';
+import type { FloatingWidgetId, VoiceWidgetState } from '../shared/floatingWidgets';
 // Multi-window startup restore: turn the persisted MultiWindowState back into
 // window-creation specs (pruning agents that no longer exist).
 import { planWindowRestore, pickFocusWindowSpec } from './window-state-persistence';
@@ -694,6 +695,13 @@ let floatingWidgetRelay: FloatingWidgetRelay | null = null;
 // process:* events to the agents they own.
 const safeSend = createSafeSend(() => BrowserWindow.getAllWindows());
 
+// Sketch Book bot presence: sleep and quit take every shared sketch's bot
+// offline before its room socket closes, wake reconnects (spec section 5).
+const sketchPresence = createSketchPresence({
+	publish: safeSend,
+	isEnabled: () => isEncoreFeatureEnabled(store, 'sketchBook'),
+});
+
 /**
  * Whether an agent on this machine runs on the Maestro host behind `peerId` (a hosted agent, with
  * hosted agents on). The one predicate the host outage and the mirror's redial pace both read.
@@ -789,6 +797,17 @@ const cadenzaHudDeps = {
 	windowRegistry,
 };
 
+// Same shape, different boot query: A Cappella's hidden audio host loads the
+// renderer bundle with `?acappellaAudio`. Nothing is created here - the window
+// is built on the first voice session start.
+const acappellaAudioHostDeps = {
+	isDevelopment,
+	preloadPath,
+	rendererProductionUrl,
+	devServerUrl,
+	windowRegistry,
+};
+
 function closeCadenzaHudWindowIfLoaded(): void {
 	getLoadedMainModule<typeof import('./app-lifecycle/cadenza-hud-window')>(
 		'./app-lifecycle/cadenza-hud-window'
@@ -869,6 +888,14 @@ const webServerFactoryDeps: WebServerFactoryDependencies = {
 		requireEncoreFeature(store, 'maestroCue', CUE_DISABLED_MESSAGE);
 		if (!cueEngine) return false;
 		return cueEngine.setSubscriptionEnabled(subscriptionId, enabled);
+	},
+	setCueSubscriptionGate: async (subscriptionId, gate) => {
+		if (!cueEngine) return { ok: false, error: 'The Cue engine is not running.' };
+		return cueEngine.setSubscriptionGate(subscriptionId, gate);
+	},
+	setCueSubscriptionInjectionScreen: async (subscriptionId, setting) => {
+		if (!cueEngine) return { ok: false, error: 'The Cue engine is not running.' };
+		return cueEngine.setSubscriptionInjectionScreen(subscriptionId, setting);
 	},
 	getCueActivityLog: () => {
 		if (!cueEngine) return [];
@@ -1255,6 +1282,7 @@ app
 				// Only tear down plugin authority if the plugin subsystem was actually initialized.
 				pluginRuntime?.stopToolAuthority();
 			},
+			notifySketchRoomsQuitting: () => sketchPresence.quit(),
 			getMainWindow: () => mainWindow,
 			getProcessManager: () => processManager,
 			getWebServer: () => webServer,
@@ -1265,6 +1293,22 @@ app
 				getLoadedMainModule<typeof import('./stats/singleton')>(
 					'./stats/singleton'
 				)?.closeStatsDB();
+			},
+			// Both only when this session loaded them: a model server that never ran
+			// and an index never opened have nothing to stop.
+			stopModelServer: () => {
+				getLoadedMainModule<typeof import('./local-models/server/supervisor')>(
+					'./local-models/server/supervisor'
+				)?.stopModelServerNow();
+			},
+			// The indexer first, so no batch is mid-write when the file is released.
+			closeEmbeddingStore: () => {
+				getLoadedMainModule<typeof import('./local-models/semantic-indexer')>(
+					'./local-models/semantic-indexer'
+				)?.stopSemanticIndexer();
+				getLoadedMainModule<typeof import('./local-models/embedding-store')>(
+					'./local-models/embedding-store'
+				)?.closeEmbeddingStore();
 			},
 			flushPendingRemoteWrites: () =>
 				getLoadedMainModule<typeof import('./ipc/handlers/filesystem')>(
@@ -1328,6 +1372,10 @@ app
 						logger.warn(`Failed to stop coworking bridge: ${String(error)}`, 'Shutdown');
 					});
 				}
+				// Stop the Sketch Book bridge socket too (stopSketchMcpBridge never throws).
+				void getLoadedMainModule<typeof import('./sketch/sketch-mcp-bridge')>(
+					'./sketch/sketch-mcp-bridge'
+				)?.stopSketchMcpBridge();
 				// Tear down the background quota refresh timers.
 				usageRefreshScheduler?.stop();
 				claudeTuiCanary?.stop();
@@ -1436,6 +1484,31 @@ app
 			}
 			pianolaMemoryHost?.reconcile();
 			if (!resolvedEncore.concerto) closeCadenzaHudWindowIfLoaded();
+			// Switching A Cappella off releases the microphone immediately rather than at
+			// quit: a hidden window holding an open capture device is exactly the thing a
+			// user turning the feature off is asking to be rid of. Only modules a voice
+			// session already loaded are touched; a feature never used loads nothing here.
+			if (resolvedEncore.aCappella) {
+				getLoadedMainModule<typeof import('./acappella')>('./acappella')
+					?.getACappellaTransport()
+					?.syncFeatureEnabled();
+			} else {
+				floatingWidgetControllers?.['acappella-voice'].close();
+				// The full stand-down: session, audio bridge, inference pipeline, Bonjour
+				// advert, and every connected device. Awaited only for its own ordering -
+				// the window is closed after it, because the bridge stops capture through
+				// the window it is about to lose, and closing first would leave the pipeline
+				// counting frames from a device nobody owns any more.
+				const closeAudioHost = () =>
+					getLoadedMainModule<typeof import('./acappella/audio-host-window')>(
+						'./acappella/audio-host-window'
+					)?.closeAcappellaAudioHostWindow();
+				const voiceHandlers = getLoadedMainModule<typeof import('./ipc/handlers/acappella')>(
+					'./ipc/handlers/acappella'
+				);
+				if (voiceHandlers) void voiceHandlers.shutdownACappellaForDisable().finally(closeAudioHost);
+				else closeAudioHost();
+			}
 			// A switched-off Throughput Gauge leaves no widget window behind.
 			if (!resolvedEncore.throughputGauge) {
 				floatingWidgetControllers?.['throughput-gauge'].close();
@@ -1487,12 +1560,14 @@ app
 			require('./process-manager') as typeof import('./process-manager');
 		const { AgentDetector: AgentDetectorCtor } = require('./agents') as typeof import('./agents');
 		// Gate the OpenCode SDK-serve path behind the default-off
-		// `encoreFeatures.opencodeServer` plugin, and the coworking env vars behind
-		// `encoreFeatures.coworking`. Read live on every spawn so a toggle (UI or
+		// `encoreFeatures.opencodeServer` plugin, the coworking env vars behind
+		// `encoreFeatures.coworking`, and the sketch env vars behind
+		// `encoreFeatures.sketchBook`. Read live on every spawn so a toggle (UI or
 		// `maestro-cli encore`) takes effect without an app restart.
 		processManager = new ProcessManagerCtor(() => isEncoreFeatureEnabled(store, 'opencodeServer'), {
 			appVersion: app.getVersion(),
 			isCoworkingEnabled: () => isEncoreFeatureEnabled(store, 'coworking'),
+			isSketchBookEnabled: () => isEncoreFeatureEnabled(store, 'sketchBook'),
 		});
 		// Durable SSH turns the last run left running at quit: their tabs are busy
 		// from the first look, and they reattach only when a renderer asks for
@@ -1837,9 +1912,38 @@ app
 		// All process-global Cue hooks wire once on first `getOrCreateCueEngine()`.
 		let cueRuntimeWired = false;
 		const cueHealthToastAt = new Map<string, number>();
+		const cueGateToastAt = new Map<string, number>();
+		const cueScreenToastAt = new Map<string, number>();
+		const cueBlockToastAt = new Map<string, number>();
+		/**
+		 * Whether a coalesced Cue notice for `key` is due. Every event is still
+		 * logged; this only keeps one stuck subscription from stacking a sticky
+		 * notice per event. Entries older than the interval are dropped first,
+		 * so the map stays bounded over a session that runs for days.
+		 */
+		const cueNoticeDue = (seen: Map<string, number>, key: string, intervalMs: number): boolean => {
+			const now = Date.now();
+			for (const [id, at] of seen) {
+				if (now - at >= intervalMs) seen.delete(id);
+			}
+			return !seen.has(key);
+		};
 
 		ensureCueEngineFactory = () => {
 			const { DURATION_MS } = require('../shared/duration') as typeof import('../shared/duration');
+			const CUE_HEALTH_NOTICE_INTERVAL_MS = 5 * DURATION_MS.minute;
+			const CUE_GATE_NOTICE_INTERVAL_MS = 30 * DURATION_MS.minute;
+			const CUE_BLOCK_NOTICE_INTERVAL_MS = 5 * DURATION_MS.minute;
+			// The Local Models hooks Cue is handed (tier defaults, Auto turns, the
+			// gate, the injection screen). Loaded with the engine, never at startup.
+			const { parseHarnessTierDefaults } =
+				require('../shared/modelTiers') as typeof import('../shared/modelTiers');
+			const { resolveAgentAutoTurn } =
+				require('./local-models/auto-turn') as typeof import('./local-models/auto-turn');
+			const { evaluateCueGate } =
+				require('./local-models/cue-gate') as typeof import('./local-models/cue-gate');
+			const { scoreCueInjectionText } =
+				require('./local-models/cue-injection-screen') as typeof import('./local-models/cue-injection-screen');
 			const { hostVisibleProjectRoot } =
 				require('../shared/hostVisibleProjectRoot') as typeof import('../shared/hostVisibleProjectRoot');
 			const { DEFAULT_CUE_HISTORY_RETENTION_DAYS } =
@@ -1981,6 +2085,8 @@ app
 					),
 				getAgentConfigValues: (toolType) => getAgentConfigForAgent(toolType),
 				onLog: cueRunLog,
+				getHarnessTierDefaults: () => parseHarnessTierDefaults(store.get('harnessTierDefaults')),
+				resolveAutoTurn: resolveAgentAutoTurn,
 				getConductorProfile: () => (store.get('conductorProfile', '') as string) || undefined,
 				onNotify: (params) => executeCueNotify({ ...params, mainWindow }),
 				onCliTabFallback: ({ subscriptionName, agentId, newTabId }) => {
@@ -2074,11 +2180,7 @@ app
 					logger.cue(message, 'Cue', data);
 					const payload = data as import('../shared/cue-log-types').CueLogPayload | undefined;
 					if (payload?.type === 'triggerHealthWarning') {
-						const now = Date.now();
-						for (const [id, at] of cueHealthToastAt) {
-							if (now - at >= 5 * DURATION_MS.minute) cueHealthToastAt.delete(id);
-						}
-						if (!cueHealthToastAt.has(payload.sessionId)) {
+						if (cueNoticeDue(cueHealthToastAt, payload.sessionId, CUE_HEALTH_NOTICE_INTERVAL_MS)) {
 							const delivered = emitCueNotifyToast(mainWindow, {
 								agentId: payload.sessionId,
 								title: 'Cue trigger health',
@@ -2086,7 +2188,62 @@ app
 								sticky: true,
 								color: 'orange',
 							});
-							if (delivered) cueHealthToastAt.set(payload.sessionId, now);
+							if (delivered) cueHealthToastAt.set(payload.sessionId, Date.now());
+						}
+					}
+					if (payload?.type === 'gateUnavailable') {
+						// A gate that could not be checked fails open by default, so
+						// this notice is the only thing that tells the user their gate
+						// is not saving the turns it was written to save (or, with
+						// `gate_on_unavailable: skip`, that events are being dropped).
+						// Every one is logged; the sticky notice is coalesced per
+						// agent, on a longer window than trigger health because a
+						// gate with no model fires on every event until it is fixed.
+						if (cueNoticeDue(cueGateToastAt, payload.sessionId, CUE_GATE_NOTICE_INTERVAL_MS)) {
+							const delivered = emitCueNotifyToast(mainWindow, {
+								agentId: payload.sessionId,
+								title: payload.ran ? 'Cue gate not checked' : 'Cue gate skipped a run',
+								message: payload.message,
+								sticky: true,
+								color: 'orange',
+							});
+							if (delivered) cueGateToastAt.set(payload.sessionId, Date.now());
+						}
+					}
+					if (payload?.type === 'injectionScreenUnavailable') {
+						// The subscription asked for the prompt-injection screen, it
+						// could not run, and the agent turn started anyway (a prompt
+						// fails open). Without this notice, text the user wanted
+						// screened reaches an agent with nothing saying so. Coalesced
+						// like the gate: it repeats on every event until it is fixed.
+						if (cueNoticeDue(cueScreenToastAt, payload.sessionId, CUE_GATE_NOTICE_INTERVAL_MS)) {
+							const delivered = emitCueNotifyToast(mainWindow, {
+								agentId: payload.sessionId,
+								title: 'Cue ran without the injection screen',
+								message: payload.message,
+								sticky: true,
+								color: 'orange',
+							});
+							if (delivered) cueScreenToastAt.set(payload.sessionId, Date.now());
+						}
+					}
+					if (payload?.type === 'injectionBlocked') {
+						// A refused run is a security decision the user has to
+						// acknowledge, so the notice is red and sticky. Every block
+						// is a row in the activity log; the notice is coalesced per
+						// subscription so a burst of hostile comments cannot bury
+						// the screen under one notice each.
+						const key = `${payload.sessionId}\u0000${payload.subscriptionName}`;
+						if (cueNoticeDue(cueBlockToastAt, key, CUE_BLOCK_NOTICE_INTERVAL_MS)) {
+							const delivered = emitCueNotifyToast(mainWindow, {
+								agentId: payload.sessionId,
+								sourceAgent: payload.sessionName,
+								title: 'Cue blocked a run',
+								message: `"${payload.subscriptionName}" was NOT started. ${payload.reason} Review the event in the Cue activity log.`,
+								sticky: true,
+								color: 'red',
+							});
+							if (delivered) cueBlockToastAt.set(key, Date.now());
 						}
 					}
 					const streakToast = failureStreakToast(payload);
@@ -2105,6 +2262,13 @@ app
 					}),
 				emitPluginEvent: (event) => pluginEventBus?.emit(event),
 				getUsageStatsEnabled: () => isEncoreFeatureEnabled(readOnlyStore, 'usageStats'),
+				// A subscription's `gate` is answered by the `cue-gate` Local Models
+				// task. Passed in rather than imported by the engine, so the
+				// standalone runner never loads the model stack.
+				evaluateGate: evaluateCueGate,
+				// Untrusted text a subscription substitutes is scored by the
+				// `injection-screen` Local Models task, injected the same way.
+				scoreInjection: scoreCueInjectionText,
 				getCueHistoryRetentionDays: () =>
 					store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
 				engineLease: createCueEngineLease({
@@ -2698,6 +2862,35 @@ app
 					void stopCoworkingService();
 				},
 			},
+			// Sketch Book: the `maestro-sketch` bridge socket the agents' MCP
+			// subprocesses dial for the sketch tools, and the server's entry in each
+			// provider's MCP config. Off drops live connections and removes the entry.
+			// Lazy-loaded so no sketch module loads at startup while disabled.
+			sketchBook: {
+				reconcile: () => {
+					const bridge =
+						require('./sketch/sketch-mcp-bridge') as typeof import('./sketch/sketch-mcp-bridge');
+					const { getSketchToolService } =
+						require('./sketch/sketch-tools') as typeof import('./sketch/sketch-tools');
+					const { syncSketchMcpServerOn } =
+						require('./sketch/sketch-mcp-install') as typeof import('./sketch/sketch-mcp-install');
+					void bridge.startSketchMcpBridge({
+						getProcessManager: () => processManager,
+						tools: getSketchToolService(),
+						// Every window shows the agent working on the sketch it calls on.
+						onToolCall: (activity) => safeSend(bridge.SKETCH_AGENT_ACTIVITY_CHANNEL, activity),
+					});
+					void syncSketchMcpServerOn();
+				},
+				stopAll: () => {
+					void getLoadedMainModule<typeof import('./sketch/sketch-mcp-bridge')>(
+						'./sketch/sketch-mcp-bridge'
+					)?.stopSketchMcpBridge();
+					const { syncSketchMcpServerOff } =
+						require('./sketch/sketch-mcp-install') as typeof import('./sketch/sketch-mcp-install');
+					void syncSketchMcpServerOff();
+				},
+			},
 			// OpenCode serve: shared server spawns lazily on first OpenCode turn.
 			opencodeServer: {
 				reconcile: () => {},
@@ -2952,6 +3145,32 @@ app
 		};
 		statsDb.armDeferredInitialize(handleStatsInitError);
 
+		// Move model and runtime installs out of the legacy A Cappella roots before
+		// any IPC handler can read the stores. Runs whether or not voice is enabled:
+		// the stores belong to the core Local Models service. A failure leaves the
+		// installs where they were (nothing is deleted), so startup continues. Both
+		// steps are a few stats and one small file read.
+		try {
+			const { migrateLegacyLocalModelStorage } =
+				require('./local-models/storage-migration') as typeof import('./local-models/storage-migration');
+			await migrateLegacyLocalModelStorage();
+		} catch (error) {
+			void captureException(error);
+			logger.error(`Local model storage migration failed: ${error}`, 'Migration');
+		}
+
+		// Put the models the user added from Hugging Face into the catalog before
+		// any handler lists, serves or loads one: every catalog lookup is
+		// synchronous. A file that cannot be read leaves the curated catalog alone.
+		try {
+			const { hydrateUserLocalModels } =
+				require('./local-models/user-models') as typeof import('./local-models/user-models');
+			hydrateUserLocalModels();
+		} catch (error) {
+			void captureException(error);
+			logger.error(`Could not read the user's added models: ${error}`, 'Startup');
+		}
+
 		// Register boot-critical IPC handlers BEFORE `loadWindow()` calls `loadURL()`
 		// so the renderer's very first IPC calls never fail with "No handler registered".
 		logger.debug('Setting up critical IPC handlers', 'Startup');
@@ -2995,6 +3214,7 @@ app
 			bootstrapStore,
 			safeSend,
 			windowRegistry,
+			acappellaAudioHostDeps,
 			windowManager,
 			createWebServer,
 			wakatimeManager,
@@ -3324,6 +3544,8 @@ app
 			encoreLifecycle.startIfEnabled('pianola', currentEncoreFeatures);
 			encoreLifecycle.startIfEnabled('plugins', currentEncoreFeatures);
 			encoreLifecycle.startIfEnabled('crew', currentEncoreFeatures);
+			// The Sketch Book MCP bridge socket, only while its flag is on.
+			encoreLifecycle.startIfEnabled('sketchBook', currentEncoreFeatures);
 
 			// Start CLI web server + discovery watchdog in the background after the
 			// window has loaded so Fastify/WebServer init is off the critical path.
@@ -3413,24 +3635,27 @@ app
 		// Wire the global "summon Maestro" hotkey. Register the saved binding (if
 		// any) and re-register live when the setting changes from any source
 		// (settings UI, CLI, external file edit).
-		const { initGlobalHotkey, setGlobalShowHotkey, disposeGlobalHotkey } =
-			require('./global-hotkey-manager') as typeof import('./global-hotkey-manager');
+		const {
+			disposeAllGlobalHotkeys,
+			getGlobalHotkeyRegistry,
+			initGlobalHotkey,
+			setGlobalShowHotkey,
+		} = require('./global-hotkey-manager') as typeof import('./global-hotkey-manager');
 		initGlobalHotkey(() => mainWindow);
+		// One failure path for every id, so a voice hotkey the OS refused reports
+		// itself the same way the "show Maestro" one always has.
+		getGlobalHotkeyRegistry().onFailure((status) => {
+			// intentionally not bridged: window-specific
+			if (mainWindow && isWebContentsAvailable(mainWindow)) {
+				mainWindow.webContents.send('globalHotkey:registrationFailed', status);
+			}
+		});
 		const initialHotkey = store.get('globalShowHotkey', []) as string[];
 		if (Array.isArray(initialHotkey) && initialHotkey.length > 0) {
-			const ok = setGlobalShowHotkey(initialHotkey);
-			// intentionally not bridged: window-specific
-			if (!ok && mainWindow && isWebContentsAvailable(mainWindow)) {
-				mainWindow.webContents.send('globalHotkey:registrationFailed', initialHotkey);
-			}
+			setGlobalShowHotkey(initialHotkey);
 		}
 		store.onDidChange('globalShowHotkey', (value) => {
-			const keys = Array.isArray(value) ? (value as string[]) : [];
-			const ok = setGlobalShowHotkey(keys);
-			// intentionally not bridged: window-specific
-			if (!ok && mainWindow && isWebContentsAvailable(mainWindow)) {
-				mainWindow.webContents.send('globalHotkey:registrationFailed', keys);
-			}
+			setGlobalShowHotkey(Array.isArray(value) ? (value as string[]) : []);
 		});
 
 		// Lazy-construct Quick Chat and Floating Widgets off the critical path.
@@ -3457,6 +3682,12 @@ app
 					get: () => windowStateStore.get('quickChat'),
 					set: (bounds) => windowStateStore.set('quickChat', bounds),
 				},
+				// A voice session bound to Quick Chat has this window as its only surface,
+				// so putting the window away ends it. No voice module loaded, no session.
+				onHidden: (windowId) =>
+					void getLoadedMainModule<typeof import('./ipc/handlers/acappella')>(
+						'./ipc/handlers/acappella'
+					)?.stopVoiceSessionForWindow(windowId, 'hidden'),
 			},
 			getMainWindow: () => mainWindow,
 			getWindowForSession,
@@ -3483,20 +3714,57 @@ app
 					isEnabled:
 						id === 'throughput-gauge'
 							? () => isEncoreFeatureEnabled(store, 'throughputGauge')
-							: undefined,
+							: id === 'acappella-voice'
+								? () => isEncoreFeatureEnabled(store, 'aCappella')
+								: undefined,
 				}),
 			])
 		) as Record<FloatingWidgetId, FloatingWidgetController>;
 		const widgetControllers = floatingWidgetControllers;
-		floatingWidgetRelay = createFloatingWidgetRelay({
-			controllers: widgetControllers,
+		const relayAuthority = (id: FloatingWidgetId): BrowserWindow | null => {
+			if (id === 'acappella-voice') {
+				// The protocol lives in main; HUD preferences and focus belong to the
+				// originating app window. Retain that owner after the service goes idle.
+				const published = relay.getState(id) as VoiceWidgetState | null;
+				const ownerId =
+					getLoadedMainModule<typeof import('./acappella')>('./acappella')
+						?.getVoiceSessionService()
+						?.getSnapshot().windowId ?? published?.session.windowId;
+				return (
+					(ownerId ? windowRegistry.get(ownerId)?.browserWindow : null) ??
+					windowRegistry.getPrimary()?.browserWindow ??
+					mainWindow
+				);
+			}
 			// The gauge's rate engine runs in the primary app window; the media player
 			// owns its media element in its own window.
-			getAuthorityWindow: (id) =>
-				id === 'throughput-gauge'
-					? (windowRegistry.getPrimary()?.browserWindow ?? mainWindow)
-					: widgetControllers[id].getWindow(),
+			return id === 'throughput-gauge'
+				? (windowRegistry.getPrimary()?.browserWindow ?? mainWindow)
+				: widgetControllers[id].getWindow();
+		};
+		const relay: FloatingWidgetRelay = createFloatingWidgetRelay({
+			controllers: widgetControllers,
+			getAuthorityWindow: relayAuthority,
+			canPublishState: (id, senderId) =>
+				id !== 'acappella-voice' || relayAuthority(id)?.webContents.id === senderId,
+			canControlVisibility: (id, senderId) => {
+				if (id !== 'acappella-voice') return true;
+				const published = relay.getState(id) as VoiceWidgetState | null;
+				const ownerId = published?.session.windowId;
+				const owner = (ownerId ? windowRegistry.get(ownerId) : null) ?? windowRegistry.getPrimary();
+				return owner?.browserWindow.webContents.id === senderId;
+			},
 			getAllWindows: () => BrowserWindow.getAllWindows(),
+		});
+		floatingWidgetRelay = relay;
+		// Closing the originating app window also retires its HUD. The existing
+		// registry bootstrap stops the voice session and releases its microphone.
+		windowRegistry.onChange((change) => {
+			if (change.type !== 'removed') return;
+			const published = relay.getState('acappella-voice') as VoiceWidgetState | null;
+			if (published?.session.windowId === change.windowId) {
+				widgetControllers['acappella-voice'].close();
+			}
 		});
 
 		// Quick Chat registers its own hotkey through the same manager.
@@ -3507,7 +3775,7 @@ app
 		restoreMediaWindowAtLaunch(store.get('mediaPlayerQueue'), widgetControllers['media-player']);
 		// Electron auto-unregisters globalShortcuts on quit, but be explicit so the
 		// behavior survives any future change to that policy.
-		app.on('will-quit', disposeGlobalHotkey);
+		app.on('will-quit', disposeAllGlobalHotkeys);
 		app.on('will-quit', () => {
 			try {
 				getLoadedMainModule<typeof import('./agent-run/caller-identity')>(
@@ -3565,6 +3833,35 @@ app
 				const { clearGhCache } =
 					require('./utils/cliDetection') as typeof import('./utils/cliDetection');
 				clearGhCache();
+				// `maestro-cli models assign semantic-search ...` and `settings set
+				// semanticIndexCue ...` edit the file directly. A no-op unless one of
+				// those two actually moved. Only if the indexer was started this run.
+				getLoadedMainModule<typeof import('./local-models/semantic-indexer')>(
+					'./local-models/semantic-indexer'
+				)?.refreshSemanticIndexer();
+				// `maestro-cli models assign model-routing ...` moves the embedding router
+				// to another model, or off. A no-op unless that assignment moved.
+				getLoadedMainModule<typeof import('./local-models/route-turn')>(
+					'./local-models/route-turn'
+				)?.refreshModelRouting();
+				// `maestro-cli settings set acappella...` and `voice wake-phrase` edit the
+				// A Cappella blob in the file. The always-on wake word and the voice
+				// hotkeys follow the store's change event, which an outside write never
+				// fires, so they are re-read here.
+				getLoadedMainModule<typeof import('./ipc/handlers/acappella')>(
+					'./ipc/handlers/acappella'
+				)?.syncACappellaAfterExternalSettingsChange();
+				// `maestro-cli models assign injection-screen ...` moves the Sketch Book
+				// screen's source (a switch to a cloud engine re-asks the conductor while
+				// a room is live), and a hand edit can change the stored consent. Only
+				// if Sketch Book loaded them this run.
+				getLoadedMainModule<typeof import('./sketch/sketch-cloud-consent')>(
+					'./sketch/sketch-cloud-consent'
+				)?.refreshSketchCloudScreening();
+				// The same writes can take B2 away from a room on `writers`.
+				getLoadedMainModule<typeof import('./sketch/sketch-bot-policy')>(
+					'./sketch/sketch-bot-policy'
+				)?.refreshSketchBotPolicies();
 				settleHostingAfterExternalChange();
 			},
 			onAgentConfigsChangedExternally: () => {
@@ -3599,6 +3896,112 @@ app
 		cliWatcher.start();
 		settingsWatcher.start();
 		timeZoneWatcher.start();
+
+		// Local Models wiring. Each step below reads at most one small file and
+		// starts nothing a user did not choose, so it runs here, after the window
+		// is loading, rather than on the path to it.
+		const liveSessionRecords = () =>
+			(sessionsStore.get('sessions', []) as unknown as Array<Record<string, unknown>>).filter(
+				(record) => typeof record === 'object' && record !== null
+			);
+
+		// The semantic index's background indexer. Free to start: it arms its
+		// first pass for a minute from now, and only when Semantic search is
+		// assigned a source.
+		const { startSemanticIndex } =
+			require('./local-models/semantic-index-startup') as typeof import('./local-models/semantic-index-startup');
+		startSemanticIndex({
+			settingsStore: store,
+			sessionsStore,
+			historyManager: historyManager,
+		});
+
+		// Model routing notes which router is assigned and follows the setting.
+		// It loads nothing here: the embedding router is warmed on a change of
+		// assignment, never at a start.
+		const { startModelRouting } =
+			require('./local-models/route-turn') as typeof import('./local-models/route-turn');
+		startModelRouting(store);
+
+		// Tab cleanup suggestions read the tabs from the sessions store and ask
+		// the process manager which of them are running a turn. Wiring it reads
+		// nothing: the task is off until it is assigned a source.
+		const { configureTabCleanup } =
+			require('./local-models/tab-cleanup') as typeof import('./local-models/tab-cleanup');
+		configureTabCleanup({
+			sessions: liveSessionRecords,
+			processManager: () => processManager,
+		});
+
+		// The token proxy listens only while a local agent's gateway points at
+		// it. Wiring it reads one small file at most, and nothing at all for a
+		// user who has never asked for the proxy's address. After this first
+		// pass it is kept in step by every write of the sessions store.
+		const { configureTokenProxy, syncTokenProxy } =
+			require('./local-models/proxy/service') as typeof import('./local-models/proxy/service');
+		configureTokenProxy({ sessions: liveSessionRecords, safeSend });
+		void syncTokenProxy();
+
+		// The model server starts only because the user chose it: Start, a feature
+		// they turned on that needs it, or having left it on when Maestro last ran
+		// (Start records that, Stop clears it). App quit stops it.
+		const { configureModelServer, resumeModelServerAtLaunch } =
+			require('./local-models/server/supervisor') as typeof import('./local-models/server/supervisor');
+		configureModelServer({ safeSend });
+		void resumeModelServerAtLaunch();
+
+		// System One is off until the user chooses an engine. Wiring it reads no
+		// key and sends nothing: only a task assigned to it, or Test, asks.
+		const { configureSystemOne } =
+			require('./local-models/system-one/service') as typeof import('./local-models/system-one/service');
+		configureSystemOne({ safeSend });
+
+		// An agent's own System One requests (`maestro-cli s1`) read one thing
+		// from the stores: whether that agent is switched off in its settings.
+		// Wiring it asks nothing; a request is answered only when one arrives.
+		const { configureAgentSystemOne } =
+			require('./local-models/system-one/agent-service') as typeof import('./local-models/system-one/agent-service');
+		configureAgentSystemOne({ sessions: liveSessionRecords });
+
+		// An agent's Run on target is resolved at each launch from these stores.
+		// Wiring it reads nothing and starts nothing: the model server starts
+		// only for a launch whose agent the user pointed at it.
+		const { configureAgentRunOn } =
+			require('./local-models/run-on') as typeof import('./local-models/run-on');
+		const { getConfiguredLocalModelEndpoints } =
+			require('./local-models/endpoint-service') as typeof import('./local-models/endpoint-service');
+		const { modelServerForHarness } =
+			require('./local-models/server/server-endpoint') as typeof import('./local-models/server/server-endpoint');
+		configureAgentRunOn({
+			sessions: liveSessionRecords,
+			endpoints: getConfiguredLocalModelEndpoints,
+			shellEnvVars: () => store.get('shellEnvVars', {}) as Record<string, string>,
+			modelServer: modelServerForHarness,
+		});
+		// The Run on Test button and `maestro-cli agent test-run-on`. Wiring it
+		// spawns nothing: a test runs only when a person asks for one.
+		const { configureRunOnTest } =
+			require('./local-models/run-on-test') as typeof import('./local-models/run-on-test');
+		const { createSshRemoteStoreAdapter: sshStoreAdapter } =
+			require('./utils/ssh-remote-resolver') as typeof import('./utils/ssh-remote-resolver');
+		configureRunOnTest({
+			agentConfig: getAgentConfigForAgent,
+			detectedAgentPath: async (toolType) => {
+				const detected = await agentDetector?.getAgent(toolType);
+				return detected?.available ? detected.path : undefined;
+			},
+			sshStore: () => sshStoreAdapter(store),
+			shellEnvVars: () => store.get('shellEnvVars', {}) as Record<string, string>,
+		});
+		// The Tier defaults table and `maestro-cli models tiers`. Wiring it asks
+		// no harness and no source: a listing runs only when one of them asks.
+		const { configureHarnessTierOptions } =
+			require('./local-models/tier-options') as typeof import('./local-models/tier-options');
+		configureHarnessTierOptions({
+			installed: async (harness) => (await agentDetector?.getAgent(harness))?.available === true,
+			catalog: async (harness, forceRefresh) =>
+				(await agentDetector?.discoverModelCatalog(harness, forceRefresh)) ?? [],
+		});
 
 		app.on('activate', () => {
 			// A floating widget left on screen is not an app window: the dock click
@@ -3649,6 +4052,7 @@ app
 		powerMonitor.on('suspend', () => {
 			logger.info('System suspending', 'PowerMonitor');
 			noteSystemSuspend();
+			sketchPresence.suspend();
 			gpuWakeRecovery.onSuspend();
 			wakeStallGuard?.noteSuspend();
 			webServer?.onSystemSuspend();
@@ -3685,6 +4089,8 @@ app
 			// transports immediately on wake so paired Lite clients do not get
 			// evicted by a stale snapshot before the 15s poll fires.
 			void webServer?.onSystemResume();
+			// Shared sketches reconnect; each room's welcome announces the bot again.
+			sketchPresence.resume();
 
 			// Apply any timezone change BEFORE reconciling: a laptop that flew
 			// across zones while asleep must measure the sleep gap and its missed

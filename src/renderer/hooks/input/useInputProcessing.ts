@@ -1,3 +1,11 @@
+import { getAgentCommands } from '../../utils/agentCommands';
+import {
+	prepareProviderTranslationForSend,
+	translationHoldOf,
+} from '../../services/providerTranslation';
+import { TranslationSendHeldError } from '../../../shared/maestro-lib/translation/send';
+import { applyQueuedItemDispatchFailure } from '../../utils/executionQueue';
+import { pendingTranslationSource } from '../../../shared/maestro-lib/translation/send';
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import type {
 	Session,
@@ -7,6 +15,7 @@ import type {
 	CustomAICommand,
 	BatchRunState,
 	AITab,
+	QueuedTurnSettings,
 	StagedDesignPick,
 } from '../../types';
 import {
@@ -20,8 +29,16 @@ import {
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
 import { generateId } from '../../utils/ids';
 import { broadcastUserInput } from '../../services/userInputBroadcast';
-import { captureQueuedTurnSettings, codifyTurnSettings } from '../../utils/providerTabSessions';
-import { buildQueuedMessageItem } from '../../services/queuedPrompt';
+import {
+	captureQueuedTurnSettings,
+	codifyQueuedTurnSettings,
+	projectTabProvider,
+	resolveTabProvider,
+	withCommandTurnLevels,
+} from '../../utils/providerTabSessions';
+import { routeQueuedAutoItem, settleAutoTurn, turnSpawnSettings } from '../../services/autoTurn';
+import type { AutoRouteStamp } from '../../../shared/autoTurn';
+import { buildQueuedMessageItem, sendQueuedItemNow } from '../../services/queuedPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import {
 	deriveConversationTitle,
@@ -182,7 +199,7 @@ function findPromptCommand(
 	baseCommand: string,
 	customAICommands: readonly CustomAICommand[],
 	session: Pick<Session, 'toolType' | 'agentCommands'>
-): Pick<CustomAICommand, 'command' | 'description' | 'prompt'> | undefined {
+): Pick<CustomAICommand, 'command' | 'description' | 'prompt' | 'tier' | 'effort'> | undefined {
 	const custom = customAICommands.find((cmd) => cmd.command === baseCommand);
 	if (custom) return custom;
 	if (session.toolType === 'grok') return undefined;
@@ -569,6 +586,8 @@ export type ProcessInputOptions = {
 	sessionId?: string;
 	/** Prefer this AI tab over the session's current activeTabId. */
 	tabId?: string;
+	/** Frozen ownership for a deferred recovery send. */
+	turnSettings?: QueuedTurnSettings;
 	/** Explicit Crew directive supplied by non-composer callers (e.g. recovery or replay). */
 	crewContext?: string | null;
 };
@@ -674,6 +693,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				return;
 			}
 
+			if (options?.tabId && !activeSession?.aiTabs.some((tab) => tab.id === options.tabId)) return;
+
 			// Pin the target tab before any async work. The user can switch tabs while
 			// process reconciliation or agent configuration is in flight, but this send
 			// must keep using the tab that owned the submitted input.
@@ -682,6 +703,13 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				: undefined;
 			const resolveTargetTab = (session: Session) =>
 				targetTabId ? session.aiTabs.find((tab) => tab.id === targetTabId) : getActiveTab(session);
+
+			const submittedSettings =
+				options?.turnSettings ??
+				(activeSession
+					? captureQueuedTurnSettings(resolveTargetTab(activeSession), activeSession)
+					: undefined);
+			const submittedProvider = submittedSettings?.provider;
 
 			const syncTarget = activeSession
 				? {
@@ -1071,11 +1099,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					return;
 				}
 
-				if (
-					commandText === '/skills' &&
-					onSkillsCommand &&
-					activeSession.toolType === 'claude-code'
-				) {
+				if (commandText === '/skills' && onSkillsCommand && submittedProvider! === 'claude-code') {
 					clearComposerText();
 					onSkillsCommand().catch((error) => {
 						logger.error('[processInput] /skills command failed:', undefined, error);
@@ -1100,11 +1124,15 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						? commandText
 						: commandText.substring(0, firstWhitespaceIndex);
 
-				const matchingCustomCommand = findPromptCommand(
-					baseCommand,
-					customAICommands,
-					activeSession
-				);
+				// The agent's advertised commands count only for the provider this send runs on.
+				const matchingCustomCommand = findPromptCommand(baseCommand, customAICommands, {
+					toolType: activeSession.toolType,
+					agentCommands: getAgentCommands(
+						activeSession,
+						resolveTargetTab(activeSession),
+						submittedProvider
+					),
+				});
 				if (!matchingCustomCommand && activeSession.toolType === 'grok') {
 					const admission = await admitGrokNativeCommand(
 						activeSession,
@@ -1137,6 +1165,32 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						return;
 					}
 
+					// The command's own tier and effort, frozen with the rest of the send.
+					const commandTurn = submittedSettings
+						? withCommandTurnLevels(
+								submittedSettings,
+								activeSession.toolType,
+								matchingCustomCommand
+							)
+						: undefined;
+					if (commandTurn && 'refusal' in commandTurn) {
+						useSessionStore
+							.getState()
+							.addLogToTab(
+								activeSession.id,
+								{ source: 'error', text: `${baseCommand}: ${commandTurn.refusal}` },
+								activeTab.id
+							);
+						return;
+					}
+					const commandSettings = commandTurn?.settings ?? submittedSettings;
+					for (const note of commandTurn?.notes ?? []) {
+						logger.info(`[processInput] ${baseCommand} ${note}`);
+					}
+					for (const warning of commandTurn?.warnings ?? []) {
+						logger.warn(`[processInput] ${baseCommand}: ${warning}`);
+					}
+
 					clearComposerText();
 
 					const isAutoRunActive = getBatchState(activeSession.id).isRunning;
@@ -1158,6 +1212,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							text: commandText,
 							images: effectiveImages,
 							slashCommand: true,
+							// Frozen at submit: the queue may drain after the user switched
+							// model or provider, and this command runs under what was picked.
+							turnSettings: commandSettings,
 						}),
 						querySource,
 						commandDescription: queuedCommand.description,
@@ -1182,7 +1239,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 									...tab,
 									state: 'busy' as const,
 									thinkingStartTime: now,
-									...codifyTurnSettings(tab, s),
+									...codifyQueuedTurnSettings({ turnSettings: commandSettings }, tab, s),
 								})),
 								aiCommandHistory: appendUniqueHistory(s.aiCommandHistory, commandText),
 							};
@@ -1488,7 +1545,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const consultHoldsTab = hasConsultHoldForTab(liveSession.executionQueue, liveTabIdForHolds);
 				const hostedTurn = !!hostedTargetOf(liveSession);
 
-				const shouldQueue =
+				// A tab whose context must be translated first sends through the queue, whose
+				// dispatch runs the translation gate and holds the message on a review.
+				const translationPending =
+					!!liveTab &&
+					Boolean(
+						pendingTranslationSource(
+							liveSession,
+							liveTab.id,
+							resolveTabProvider(liveTab, liveSession)
+						)
+					);
+				const mustWait =
 					hostedTurn ||
 					options?.hold ||
 					comingHome ||
@@ -1502,6 +1570,11 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						: isReadOnlyMode
 							? liveTab?.state === 'busy'
 							: (liveSession.state === 'busy' && !canWriteBypassQueue()) || isAutoRunActive);
+				const shouldQueue = mustWait || translationPending;
+				// Queued for the translation gate alone, it would otherwise run now: the queue
+				// dispatches it at once. Left to wait, a Force Send sat behind the head of the
+				// queue as a card with no Force Send of its own.
+				const sendThroughQueueNow = translationPending && !mustWait;
 
 				logger.info('[processInput] Queue decision:', undefined, {
 					sessionId: activeSession.id.substring(0, 8),
@@ -1518,7 +1591,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					queuedWorkAhead,
 					retryHoldsTab,
 					consultHoldsTab,
+					translationPending,
 					shouldQueue,
+					sendThroughQueueNow,
 					queueLength: liveSession.executionQueue.length,
 				});
 
@@ -1534,7 +1609,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						...((processState.probeFailed || connectionHold) && {
 							waitingForConnection: true,
 						}),
-						turnSettings: captureQueuedTurnSettings(liveTab, liveSession),
+						turnSettings: submittedSettings,
 						...(verifiedQueuedCrewPreamble ? { agentContext: verifiedQueuedCrewPreamble } : {}),
 					});
 
@@ -1562,8 +1637,14 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					if (liveSession.state === 'error' && !isLimitPausedSession(liveSession)) {
 						useAgentStore.getState().clearAgentError(resolvedSessionId);
 					}
+					// A message queued on the Auto model is routed NOW, while it waits,
+					// and the answer is written onto the item: what the router said is
+					// part of what was frozen at send. A no-op on a named model.
+					routeQueuedAutoItem(resolvedSessionId, queuedItem);
 					if (options?.steer) {
 						void steerQueuedItemOrExplain(resolvedSessionId, queuedItem.id);
+					} else if (sendThroughQueueNow) {
+						sendQueuedItemNow(resolvedSessionId, queuedItem.id);
 					}
 
 					clearComposerUnlessTaken();
@@ -1650,7 +1731,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					logs: [...tab.logs, newEntry],
 					state: 'busy' as const,
 					thinkingStartTime: now,
-					...codifyTurnSettings(tab, s),
+					...codifyQueuedTurnSettings({ turnSettings: submittedSettings }, tab, s),
 					awaitingSessionId: isNewSession ? true : tab.awaitingSessionId,
 					agentError: undefined,
 				}));
@@ -1749,42 +1830,67 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					? `${activeSession.id}-ai-${targetTabId || 'default'}`
 					: `${activeSession.id}-terminal`;
 			const isBatchModeAgent =
-				currentMode === 'ai' && hasCapabilityCached(activeSession.toolType, 'supportsBatchMode');
+				currentMode === 'ai' && hasCapabilityCached(submittedProvider!, 'supportsBatchMode');
 
 			if (isForceParallel) {
 				logger.info('[ForcedParallel] Reached spawn path:', undefined, {
 					targetSessionId,
 					isBatchModeAgent,
-					toolType: activeSession.toolType,
+					toolType: submittedProvider!,
 				});
 			}
 
+			// `route` is what the model router answered for this send, once a turn
+			// on the Auto model has been settled: a resend or a re-queue of the same
+			// message carries the answer instead of asking again.
 			const buildComposerQueuedItem = (
 				tabId: string,
 				tab: AITab | undefined,
-				session: Session
+				route?: AutoRouteStamp
 			): QueuedItem =>
 				buildBaseQueuedItem(tabId, {
 					tabName: tab ? getTabDisplayName(tab) : undefined,
 					readOnlyMode: isReadOnlyEntry,
 					...(isForceParallel && { forceParallel: true }),
-					turnSettings: captureQueuedTurnSettings(tab, session),
+					turnSettings: { ...submittedSettings, ...(route ? { route } : {}) },
 					...(crewDraftPreamble ? { agentContext: crewDraftPreamble } : {}),
 				});
+
+			const directQueuedItem = buildComposerQueuedItem(
+				targetTabId || activeSession.activeTabId,
+				activeTabForEntry ?? undefined
+			);
 
 			if (isBatchModeAgent) {
 				(async () => {
 					let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
+					// What the model router answered for this send, when it went out on
+					// the Auto model. Outside the `try` so a collision re-queue keeps it.
+					let sentRoute: AutoRouteStamp | undefined;
 					try {
-						const freshSession =
+						const agent = await window.maestro.agents.get(submittedProvider!);
+						if (!agent) throw new Error(`${submittedProvider!} agent not found`);
+
+						// Read mutable session fields from the store, but keep the submitted tab
+						// pinned and project it onto the provider this send runs on.
+						await prepareProviderTranslationForSend(
+							resolvedSessionId,
+							directQueuedItem.tabId!,
+							directQueuedItem.turnSettings!.provider!
+						);
+						const currentSession =
 							getSessionById(resolvedSessionId) ??
 							sessionsRef.current.find((s) => s.id === resolvedSessionId);
+						const projected = currentSession
+							? projectTabProvider(
+									currentSession,
+									resolveTargetTab(currentSession),
+									directQueuedItem.turnSettings!.provider!
+								)
+							: undefined;
+						const freshSession = projected?.agent;
 						if (!freshSession) throw new Error('Session not found');
-
-						const agent = await window.maestro.agents.get(freshSession.toolType);
-						if (!agent) throw new Error(`${freshSession.toolType} agent not found`);
-
-						const freshActiveTab = resolveTargetTab(freshSession);
+						const freshActiveTab = projected?.tab;
 						if (!freshActiveTab) throw new Error('Target tab not found');
 
 						const tabAgentSessionId = freshActiveTab.agentSessionId;
@@ -1817,7 +1923,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 						const commandToUse = agent.path || agent.command;
 						if (!commandToUse) {
-							throw new Error(`${freshSession.toolType} agent has no command configured`);
+							throw new Error(`${submittedProvider!} agent has no command configured`);
 						}
 
 						// If user sends only an image without text, inject the default image-only prompt.
@@ -1870,15 +1976,29 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						effectivePrompt = withMentionTurnNotes(handoffResult.prompt, mentionDispatch);
 						claimedProviderHandoff = handoffResult.claimed;
 
-						const appendSystemPrompt = await prepareMaestroSystemPrompt({
-							session: freshSession,
-							activeTabId: targetTabId,
-						});
+						// A turn on the Auto model is settled here, beside the system
+						// prompt: the tab took the turn with a pending stamp, and the
+						// router's answer decides the model, effort and place this spawn
+						// launches with. The router judges what the user sent, without the
+						// notes added around it above. Null for a turn on a named model. A
+						// tier target that cannot be used throws, into the catch below.
+						const [appendSystemPrompt, autoLaunch] = await Promise.all([
+							prepareMaestroSystemPrompt({
+								session: freshSession,
+								activeTabId: targetTabId,
+							}),
+							settleAutoTurn({
+								sessionId: resolvedSessionId,
+								tabId: freshActiveTab.id,
+								prompt: hasImages && hasNoText ? DEFAULT_IMAGE_ONLY_PROMPT : effectiveInputValue,
+							}),
+						]);
+						sentRoute = autoLaunch?.route;
 
 						// Snapshot BEFORE spawn so Agent Resilience can resend if this turn fails.
 						noteDirectDispatch(
 							resolvedSessionId,
-							buildComposerQueuedItem(freshActiveTab.id, freshActiveTab, freshSession)
+							buildComposerQueuedItem(freshActiveTab.id, freshActiveTab, sentRoute)
 						);
 
 						const spawnResult = await window.maestro.process.spawn({
@@ -1899,8 +2019,11 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							sessionCustomArgs: freshSession.customArgs,
 							sessionAdditionalDirectories: freshSession.additionalDirectories,
 							sessionCustomEnvVars: freshSession.customEnvVars,
-							sessionCustomModel: freshActiveTab.customModel ?? freshSession.customModel,
-							sessionCustomEffort: freshActiveTab.customEffort ?? freshSession.customEffort,
+							...turnSpawnSettings(autoLaunch, {
+								model: directQueuedItem.turnSettings?.model,
+								effort: directQueuedItem.turnSettings?.effort,
+								runOn: directQueuedItem.turnSettings?.runOn,
+							}),
 							sessionCyberAccessProgram: freshSession.cyberAccessProgram,
 							sessionCustomContextWindow: freshSession.customContextWindow,
 							sessionSshRemoteConfig: freshSession.sessionSshRemoteConfig,
@@ -1913,6 +2036,40 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						if (targetTabId) {
 							restorePendingProviderHandoff(resolvedSessionId, targetTabId, claimedProviderHandoff);
 						}
+						if (error instanceof TranslationSendHeldError) {
+							const targetRunning =
+								error.deferred &&
+								(await probeSessionAiProcesses(resolvedSessionId, directQueuedItem.tabId))
+									.targetTabActive;
+							updateSessionWith(resolvedSessionId, (s) => {
+								const recovered = applyQueuedItemDispatchFailure(
+									{
+										...s,
+										aiTabs: mapSessionTab(s.aiTabs, directQueuedItem.tabId, (tab) => ({
+											...tab,
+											logs: tab.logs.filter((log) => log.id !== newEntry.id),
+										})),
+									},
+									directQueuedItem,
+									{
+										collision: targetRunning,
+										translationHold: translationHoldOf(
+											error,
+											directQueuedItem.turnSettings!.provider!
+										),
+									}
+								);
+								return error.deferred
+									? {
+											...recovered,
+											executionQueue: recovered.executionQueue.map((item) =>
+												item.id === directQueuedItem.id ? { ...item, paused: false } : item
+											),
+										}
+									: recovered;
+							});
+							return;
+						}
 						if (isBridgeNotSentError(error)) {
 							logger.info(
 								'[processInput] Send not submitted while the bridge reconnects; queued until reconnected'
@@ -1921,7 +2078,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								const heldTabId = targetTabId ?? s.activeTabId;
 								const heldTab = s.aiTabs?.find((tab) => tab.id === heldTabId);
 								const held: QueuedItem = {
-									...buildComposerQueuedItem(heldTabId, heldTab, s),
+									...buildComposerQueuedItem(heldTabId, heldTab, sentRoute),
 									waitingForConnection: true,
 								};
 								return settleTabThinkingState(
@@ -1947,7 +2104,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							const errorTab = s.aiTabs?.find((tab) => tab.id === errorTabId);
 							const executionQueue = dropConsultHold(s.executionQueue, errorTabId);
 							if (isSpawnCollision) {
-								const requeued = buildComposerQueuedItem(errorTabId, errorTab, s);
+								const requeued = buildComposerQueuedItem(errorTabId, errorTab, sentRoute);
 								return { ...s, executionQueue: [...executionQueue, requeued] };
 							}
 							return settleTabThinkingState(

@@ -497,25 +497,25 @@ export function CrewModal({
 										value: 'stage',
 										label: 'Live Stage',
 										shortLabel: 'Stage',
-										icon: <Activity className="w-3.5 h-3.5" aria-hidden="true" />,
+										icon: Activity,
 									},
 									{
 										value: 'roster',
 										label: 'Team Roster',
 										shortLabel: 'Roster',
-										icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
+										icon: Users,
 									},
 									{
 										value: 'models',
 										label: 'Model Efficacy',
 										shortLabel: 'Models',
-										icon: <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />,
+										icon: BarChart3,
 									},
 									{
 										value: 'watercooler',
 										label: 'Watercooler',
 										shortLabel: 'Team',
-										icon: <Coffee className="w-3.5 h-3.5" aria-hidden="true" />,
+										icon: Coffee,
 									},
 								]}
 							/>
@@ -532,13 +532,13 @@ export function CrewModal({
 									value: 'current',
 									label: 'Current Workspace',
 									shortLabel: 'Current',
-									icon: <Shield className="w-3 h-3" aria-hidden="true" />,
+									icon: Shield,
 								},
 								{
 									value: 'all',
 									label: 'All Workspaces',
 									shortLabel: 'All',
-									icon: <Globe className="w-3 h-3" aria-hidden="true" />,
+									icon: Globe,
 								},
 							]}
 						/>

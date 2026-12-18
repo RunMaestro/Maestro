@@ -618,6 +618,8 @@ describe('group-chat commands', () => {
 				'process.exit'
 			);
 			expect(withMaestroClient).not.toHaveBeenCalled();
+			// Two flags that cannot go together are a usage error, not a failure.
+			expect(spies.processExitSpy).toHaveBeenCalledWith(2);
 		});
 
 		it('dismisses a finished run with --dismiss', async () => {
@@ -696,6 +698,13 @@ describe('group-chat commands', () => {
 
 			await expect(groupChatArchive('Release', {})).rejects.toThrow('process.exit');
 			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Failed to archive group chat');
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('reports bridge failures through the shared command error handler', async () => {
+			vi.mocked(withMaestroClient).mockRejectedValue(new Error('Desktop unavailable'));
+			await expect(groupChatArchive('Release', {})).rejects.toThrow('process.exit');
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Desktop unavailable');
 			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});

@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'path';
 import { readFileSync } from 'fs';
 import { execSync } from 'child_process';
+import { excalidrawAssetsPlugin } from './scripts/vite-excalidraw-assets';
 
 const packageJson = JSON.parse(readFileSync(path.join(__dirname, 'package.json'), 'utf-8'));
 const appVersion = process.env.VITE_APP_VERSION || packageJson.version;
@@ -86,7 +87,7 @@ function bundledFontsPlugin(): PluginOption {
 }
 
 export default defineConfig(({ mode }) => ({
-	plugins: [react(), bundledFontsPlugin()],
+	plugins: [react(), bundledFontsPlugin(), excalidrawAssetsPlugin(__dirname)],
 
 	root: path.join(__dirname, 'src/web-desktop'),
 	// Copy the PWA assets (manifest.json, service worker, icons/) from the shared
@@ -133,6 +134,11 @@ export default defineConfig(({ mode }) => ({
 		rolldownOptions: {
 			input: {
 				main: path.join(__dirname, 'src/web-desktop/index.html'),
+				// The A Cappella reference client: a second, self-contained page in the
+				// same bundle. It shares nothing with the renderer beyond the shared
+				// protocol modules, which is the point - it is the independent endpoint
+				// the desktop's WebRTC transport is tested against.
+				'acappella-client': path.join(__dirname, 'src/web-desktop/acappella-client/index.html'),
 			},
 			// Mirror vite.config.mts's skip-xterm-minify guard so xterm's pre-minified CSI
 			// parser is never double-minified in web-desktop / Maestro Lite either.

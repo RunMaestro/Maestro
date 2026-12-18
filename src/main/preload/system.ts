@@ -6,6 +6,7 @@
 
 import { ipcRenderer } from 'electron';
 import { subscribeIpc } from './ipc-helpers';
+import type { GlobalHotkeyStatus } from '../../shared/global-hotkeys';
 import type { ParsedDeepLink, ShellInfo, UpdateStatus } from '../../shared/types';
 import type { RollbackTargetsResult } from '../../shared/updateRollback';
 import type { AppDiagnostics } from '../../shared/appDiagnostics';
@@ -273,10 +274,12 @@ export function createAppApi() {
 		/**
 		 * Listen for global hotkey registration failures (e.g. another app already
 		 * owns the combo). Renderer should surface this to the user so they pick a
-		 * different key.
+		 * different key. The payload names the failing hotkey id, because Maestro
+		 * registers several and "a global hotkey failed" is not actionable.
 		 */
-		onGlobalHotkeyRegistrationFailed: (callback: (keys: string[]) => void): (() => void) =>
-			subscribeIpc('globalHotkey:registrationFailed', callback),
+		onGlobalHotkeyRegistrationFailed: (
+			callback: (status: GlobalHotkeyStatus) => void
+		): (() => void) => subscribeIpc('globalHotkey:registrationFailed', callback),
 		/**
 		 * Publish the renderer's merged shortcut bindings (bundled defaults plus
 		 * the user's remaps) so the native application menu can display accurate

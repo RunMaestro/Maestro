@@ -25,8 +25,10 @@ import { errorText } from '../../shared/serializeError';
 import type {
 	DesktopTabEntry as DesktopSessionEntry,
 	DesktopStripTabEntry,
+	TabProviderInspection,
 } from '../../shared/desktopTabs';
 import type { TabStripVisibility } from '../../shared/tabStripMembership';
+import { exitCodeForError } from '../exit-codes';
 
 export interface SessionListOptions {
 	json?: boolean;
@@ -54,7 +56,7 @@ interface SessionMessage {
 	timestamp: string;
 }
 
-interface SessionShowResult {
+interface SessionShowResult extends TabProviderInspection {
 	success: true;
 	tabId: string;
 	sessionId: string;
@@ -207,7 +209,9 @@ export async function sessionList(options: SessionListOptions): Promise<void> {
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
 		exitIfCallerRunUnavailable(error, { json: true, indent: 2 });
-		return emitCodedError(`Failed to list sessions: ${errorText(error)}`, 'COMMAND_FAILED');
+		return emitCodedError(`Failed to list sessions: ${errorText(error)}`, 'COMMAND_FAILED', {
+			exitCode: exitCodeForError(error),
+		});
 	}
 }
 
@@ -242,16 +246,18 @@ export async function sessionShow(tabId: string, options: SessionShowOptions): P
 
 	try {
 		const result = await withMaestroClient(async (client) => {
-			return client.sendCommand<{
-				success?: boolean;
-				error?: string;
-				code?: string;
-				tabId?: string;
-				sessionId?: string;
-				agentId?: string;
-				agentSessionId?: string | null;
-				messages?: SessionMessage[];
-			}>(
+			return client.sendCommand<
+				{
+					success?: boolean;
+					error?: string;
+					code?: string;
+					tabId?: string;
+					sessionId?: string;
+					agentId?: string;
+					agentSessionId?: string | null;
+					messages?: SessionMessage[];
+				} & TabProviderInspection
+			>(
 				{
 					type: 'get_session_history',
 					tabId,
@@ -273,6 +279,14 @@ export async function sessionShow(tabId: string, options: SessionShowOptions): P
 			agentId: result.agentId ?? '',
 			agentSessionId: result.agentSessionId ?? null,
 			messages: result.messages ?? [],
+			provider: result.provider,
+			agentProvider: result.agentProvider,
+			tabProvider: result.tabProvider,
+			turnProvider: result.turnProvider,
+			pendingTranslation: result.pendingTranslation,
+			effectiveModel: result.effectiveModel,
+			effectiveEffort: result.effectiveEffort,
+			runOn: result.runOn,
 		};
 
 		if (options.json) {
@@ -285,6 +299,7 @@ export async function sessionShow(tabId: string, options: SessionShowOptions): P
 		// follow-up `session show --since "<timestamp>"` call without having to
 		// re-parse a localized datetime.
 		const headerParts = [`Tab: ${payload.tabId}`, `Agent: ${payload.agentId || '(unknown)'}`];
+		if (payload.provider) headerParts.push(`Provider: ${payload.provider}`);
 		if (payload.agentSessionId) headerParts.push(`Session: ${payload.agentSessionId}`);
 		headerParts.push(`Messages: ${payload.messages.length}`);
 		console.log(headerParts.join('  '));
@@ -303,6 +318,8 @@ export async function sessionShow(tabId: string, options: SessionShowOptions): P
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
 		exitIfCallerRunUnavailable(error, { json: true, indent: 2 });
-		return emitCodedError(`Failed to show session: ${errorText(error)}`, 'COMMAND_FAILED');
+		return emitCodedError(`Failed to show session: ${errorText(error)}`, 'COMMAND_FAILED', {
+			exitCode: exitCodeForError(error),
+		});
 	}
 }

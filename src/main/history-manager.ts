@@ -26,7 +26,7 @@ import { atomicWriteFile, createKeyedWriteQueue } from './utils/atomic-json-stor
 import { mapWithConcurrency } from './utils/concurrency';
 import { parseJsonWithBom, stripJsonBom } from '../shared/jsonUtils';
 import { corruptStorePath, parseStoreJson } from '../shared/maestro-lib/store/corrupt-store';
-import { HistoryEntry } from '../shared/types';
+import { HistoryEntry, type ToolType } from '../shared/types';
 import {
 	HISTORY_VERSION,
 	HISTORY_JSONL_EXT,
@@ -188,6 +188,13 @@ export class HistoryManager {
 	 * rotation check, and persisting it would reintroduce a per-append write.
 	 */
 	private appendsSinceRotationCheck = new Map<string, number>();
+	/**
+	 * Called after an entry reaches disk through {@link addEntry}. The one
+	 * in-process choke point for a new entry, so a consumer that must stay
+	 * current (the semantic indexer) hooks here instead of at each writer.
+	 * Entries appended by another process (`maestro-cli`) do not pass through.
+	 */
+	private entryAddedListeners = new Set<(sessionId: string, entry: HistoryEntry) => void>();
 	/** Stat-validated bounded LRU cache of normalized newest-first entries per session. */
 	private sessionCache = new Map<string, CachedSessionHistory>();
 	private sessionCacheBytes = 0;
@@ -209,6 +216,18 @@ export class HistoryManager {
 	 */
 	setMaxEntriesResolver(resolver: () => number): void {
 		this.maxEntriesResolver = resolver;
+	}
+
+	/**
+	 * Listen for entries written through {@link addEntry}. Returns the
+	 * unsubscribe. A listener runs after the append succeeded and must not throw
+	 * work back at the writer: a failure in one is logged and the write stands.
+	 */
+	onEntryAdded(listener: (sessionId: string, entry: HistoryEntry) => void): () => void {
+		this.entryAddedListeners.add(listener);
+		return () => {
+			this.entryAddedListeners.delete(listener);
+		};
 	}
 
 	/**
@@ -742,19 +761,6 @@ export class HistoryManager {
 		return normalized;
 	}
 
-	private entryAddedListeners = new Set<(sessionId: string, entry: HistoryEntry) => void>();
-
-	/**
-	 * Register a read-only observer invoked after a history entry is appended.
-	 * Returns an unsubscribe function so features like Crew detach cleanly when disabled.
-	 */
-	onEntryAdded(listener: (sessionId: string, entry: HistoryEntry) => void): () => void {
-		this.entryAddedListeners.add(listener);
-		return () => {
-			this.entryAddedListeners.delete(listener);
-		};
-	}
-
 	/**
 	 * Add an entry to a session's history
 	 * @param maxEntries - Maximum entries to retain. Omit to use the user's
@@ -795,21 +801,19 @@ export class HistoryManager {
 				await fsp.appendFile(filePath, serializeHistoryEntryLine(record), 'utf-8');
 				this.invalidateSessionCache(sessionId);
 				logger.debug(`Added history entry for session ${sessionId}`, LOG_CONTEXT);
-				if (this.entryAddedListeners.size > 0) {
-					for (const listener of this.entryAddedListeners) {
-						try {
-							listener(sessionId, record);
-						} catch {
-							// Isolate observer faults so history writes are never disrupted
-						}
-					}
-				}
 			} catch (error) {
 				logger.error(`Failed to write history for session ${sessionId}: ${error}`, LOG_CONTEXT);
 				captureException(error, { operation: 'history:write', sessionId });
 				return;
 			}
 
+			for (const listener of this.entryAddedListeners) {
+				try {
+					listener(sessionId, record);
+				} catch (error) {
+					logger.warn(`History entry listener failed: ${error}`, LOG_CONTEXT);
+				}
+			}
 			beforeWrite?.();
 
 			await this.maybeRotate(sessionId, limit);
@@ -1145,9 +1149,11 @@ export class HistoryManager {
 	 */
 	async updateSessionNameByClaudeSessionId(
 		agentSessionId: string,
-		sessionName: string
+		sessionName: string,
+		provider?: ToolType,
+		ownerSessionId?: string
 	): Promise<number> {
-		const sessions = await this.listSessionsWithHistory();
+		const sessions = ownerSessionId ? [ownerSessionId] : await this.listSessionsWithHistory();
 		let updatedCount = 0;
 
 		// Per session, run the read-modify-write through the per-session write
@@ -1161,7 +1167,13 @@ export class HistoryManager {
 					let perSessionUpdates = 0;
 
 					for (const entry of entries) {
-						if (entry.agentSessionId === agentSessionId && entry.sessionName !== sessionName) {
+						if (
+							entry.agentSessionId === agentSessionId &&
+							entry.sessionName !== sessionName &&
+							(provider === undefined ||
+								entry.provider === provider ||
+								(entry.provider === undefined && ownerSessionId !== undefined))
+						) {
 							entry.sessionName = sessionName;
 							perSessionUpdates++;
 						}

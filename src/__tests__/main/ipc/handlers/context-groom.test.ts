@@ -20,9 +20,20 @@ vi.mock('../../../../main/utils/context-groomer', () => ({
 
 vi.mock('../../../../main/stores', () => ({ getSettingsStore: vi.fn() }));
 vi.mock('../../../../main/agents', () => ({ getSessionStorage: vi.fn() }));
+vi.mock('../../../../main/context-footprint-service', () => ({
+	auditStoredAgentContextFootprint: vi.fn(),
+}));
+// A summary asks the `tab-summary` Local Models task first; `use-provider`
+// hands it back to the agent spawn these tests inspect.
+vi.mock('../../../../main/local-models/task-router', () => ({
+	MAX_TASK_MAX_TOKENS: 8192,
+	runLocalTask: vi.fn(async () => ({ status: 'use-provider' })),
+}));
 
 import { registerContextHandlers } from '../../../../main/ipc/handlers/context';
 import { getSessionStorage } from '../../../../main/agents';
+import { auditStoredAgentContextFootprint } from '../../../../main/context-footprint-service';
+import { auditContextFootprint } from '../../../../shared/contextFootprint';
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 
@@ -49,6 +60,31 @@ beforeEach(() => {
 	groomContext
 		.mockReset()
 		.mockResolvedValue({ response: '2', durationMs: 1, completionReason: '' });
+});
+
+describe('context:getFootprint', () => {
+	it('forwards only the selected stored identity, ignoring path and environment extras', async () => {
+		const audit = auditContextFootprint({
+			subject: { agentId: 'selected', toolType: 'codex', projectRoot: '/fixture' },
+			components: [],
+			configured: [],
+			notes: [],
+		});
+		vi.mocked(auditStoredAgentContextFootprint).mockResolvedValueOnce(audit);
+		const handler = register({}, 'context:getFootprint');
+		await expect(handler({}, 'selected', { projectRoot: '/elsewhere', env: {} })).resolves.toBe(
+			audit
+		);
+		expect(auditStoredAgentContextFootprint).toHaveBeenLastCalledWith('selected');
+		expect(groomContext).not.toHaveBeenCalled();
+	});
+	it('preserves service errors for the caller', async () => {
+		vi.mocked(auditStoredAgentContextFootprint).mockRejectedValueOnce(
+			new Error('agent unavailable')
+		);
+		const handler = register({}, 'context:getFootprint');
+		await expect(handler({}, 'missing')).rejects.toThrow('agent unavailable');
+	});
 });
 
 describe('context:getStoredSession', () => {
@@ -120,7 +156,7 @@ describe('context:groomContext', () => {
 		const modelOf = () => groomContext.mock.calls[0][0].sessionCustomModel;
 
 		it('summarizes on it when the provider has no cheap model', async () => {
-			await register()({}, '/project', 'codex', 'summarize', {
+			await register()({}, '/project', 'opencode', 'summarize', {
 				cheapTurn: true,
 				customModel: 'gpt-6-luna',
 			});
@@ -153,16 +189,14 @@ describe('context:groomContext', () => {
 			expect(modelOf()).toBeUndefined();
 		});
 
-		it('leaves a chosen utility model in charge', async () => {
-			await register({ utilityAgentId: 'codex', utilityModelId: 'gpt-5.5-mini' })(
-				{},
-				'/project',
-				'codex',
-				'groom',
-				{ customModel: 'gpt-6-luna' }
-			);
+		it('leaves the Model Map model in charge', async () => {
+			await register({
+				modelMap: {
+					housekeeping: { type: 'provider', agentId: 'codex', modelId: 'gpt-5.5-mini' },
+				},
+			})({}, '/project', 'codex', 'groom', { customModel: 'gpt-6-luna' });
 			expect(groomContext.mock.calls[0][0]).toMatchObject({ modelId: 'gpt-5.5-mini' });
-			expect(modelOf()).toBeUndefined();
+			expect(modelOf()).toBe('gpt-5.5-mini');
 		});
 	});
 });

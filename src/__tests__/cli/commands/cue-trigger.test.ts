@@ -384,7 +384,9 @@ describe('cueTrigger command', () => {
 
 			expect(submitCueTrigger).not.toHaveBeenCalled();
 			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(`Error: ${sendError.message}`);
-			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(
+				sendError instanceof CommandTimeoutError ? 5 : 1
+			);
 		});
 	});
 });

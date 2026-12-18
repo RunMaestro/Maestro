@@ -43,10 +43,18 @@ describe('eventMatchesShortcutKeys', () => {
 
 	// The event shapes are what Electron reports on macOS for the real keys: Option
 	// rewrites the character, so only `code` still names the key.
-	it('matches Recall (Opt+Cmd+A) apart from cross-tab search (Opt+Cmd+F)', () => {
+	it('matches Recall (Opt+Cmd+Shift+A) apart from cross-tab search (Opt+Cmd+F)', () => {
 		const recall = DEFAULT_SHORTCUTS.recall.keys;
 		const searchAllTabs = DEFAULT_SHORTCUTS.searchAllTabs.keys;
-		const recallPress = keyEvent('\u00e5', { code: 'KeyA', metaKey: true, altKey: true });
+		const recallPress = keyEvent('\u00c5', {
+			code: 'KeyA',
+			metaKey: true,
+			altKey: true,
+			shiftKey: true,
+		});
+		// Opt+Cmd+A without Shift is the A Cappella Talk to Current Agent hotkey.
+		const voicePress = keyEvent('\u00e5', { code: 'KeyA', metaKey: true, altKey: true });
+		expect(eventMatchesShortcutKeys(voicePress, recall)).toBe(false);
 		const crossTabPress = keyEvent('\u0192', { code: 'KeyF', metaKey: true, altKey: true });
 		expect(eventMatchesShortcutKeys(recallPress, recall)).toBe(true);
 		expect(eventMatchesShortcutKeys(recallPress, searchAllTabs)).toBe(false);

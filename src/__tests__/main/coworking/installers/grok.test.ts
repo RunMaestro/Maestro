@@ -133,6 +133,26 @@ describe('grokInstaller', () => {
 			expect(await grokInstaller.isInstalled()).toBe(false);
 		});
 
+		it('keeps a second server (the Sketch Book) in its own block beside maestro-coworking', async () => {
+			await grokInstaller.install(SPEC);
+			await grokInstaller.install(SPEC, 'maestro-sketch');
+			expect(await grokInstaller.isInstalled()).toBe(true);
+			expect(await grokInstaller.isInstalled('maestro-sketch')).toBe(true);
+			const content = fs.readFileSync(defaultConfig(), 'utf8');
+			expect(content).toContain('# >>> maestro-sketch BEGIN');
+			expect(content).toContain('# <<< maestro-sketch END');
+			const parsed = parseToml(content) as { mcp_servers: Record<string, unknown> };
+			expect(Object.keys(parsed.mcp_servers).sort()).toEqual([
+				'maestro-coworking',
+				'maestro-sketch',
+			]);
+
+			await grokInstaller.uninstall('maestro-sketch');
+			expect(await grokInstaller.isInstalled('maestro-sketch')).toBe(false);
+			expect(await grokInstaller.isInstalled()).toBe(true);
+			expect(fs.readFileSync(defaultConfig(), 'utf8')).not.toContain('maestro-sketch');
+		});
+
 		it('uninstall with no file or no block is a no-op', async () => {
 			await grokInstaller.uninstall();
 			expect(fs.existsSync(defaultConfig())).toBe(false);

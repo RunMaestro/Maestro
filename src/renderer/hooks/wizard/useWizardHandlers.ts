@@ -16,6 +16,8 @@
  * Contexts: useInlineWizardContext, useWizard, useInputContext
  */
 
+import { agentCommandScope, getAgentCommands } from '../../utils/agentCommands';
+import { projectTabProvider, resolveTabProvider } from '../../utils/providerTabSessions';
 import {
 	isBridgeTransportReady,
 	isExpectedBridgeError,
@@ -52,6 +54,7 @@ import {
 	updateActiveAiTab,
 } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
 import { useUIStore } from '../../stores/uiStore';
 import { useModalStore } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
@@ -76,6 +79,7 @@ import {
 	recordAgentCreated,
 } from '../../utils/sessionHelpers';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
+import { resolveAgentAccountKey } from '../../../shared/providerProfiles';
 import { parseSynopsis } from '../../../shared/synopsis';
 import { supportsNativeControl } from '../../../shared/maestro-lib/providers/native-control';
 
@@ -104,18 +108,22 @@ import type { BuiltinCommandTarget } from '../../services/maestroBuiltinCommands
 
 /**
  * The agent and tab a built-in slash command runs for: the named tab, or the active one when the
- * composer typed it. A named tab that is gone resolves to no tab, never to the active one.
+ * composer typed it. A named tab that is gone resolves to no tab, never to the active one. The
+ * agent is projected onto that tab's provider, so the command reads the provider the tab runs on.
  */
 function resolveBuiltinCommandTarget(target: BuiltinCommandTarget | undefined): {
 	session: Session | undefined;
 	tab: AITab | undefined;
 } {
-	if (!target) {
-		const session = getActiveSession() ?? undefined;
-		return { session, tab: session ? (getActiveTab(session) ?? undefined) : undefined };
-	}
-	const session = getSessionById(target.sessionId);
-	return { session, tab: session?.aiTabs.find((tab) => tab.id === target.tabId) };
+	const saved = target ? getSessionById(target.sessionId) : (getActiveSession() ?? undefined);
+	if (!saved) return { session: undefined, tab: undefined };
+	const tab = target
+		? saved.aiTabs.find((candidate) => candidate.id === target.tabId)
+		: (getActiveTab(saved) ?? undefined);
+	if (!tab) return { session: projectTabProvider(saved, undefined).agent, tab: undefined };
+	// The tab as its provider sees it too: its session id is that provider's slot.
+	const projected = projectTabProvider(saved, tab);
+	return { session: projected.agent, tab: projected.tab ?? tab };
 }
 import {
 	formatClaudeSkillsMessage,
@@ -127,6 +135,7 @@ import {
 import { gitService } from '../../services/git';
 import { isAdaptiveModeDefaultOn } from '../../../shared/agentConstants';
 import { normalizeAdditionalDirectories } from '../../../shared/additionalDirectories';
+import { normalizePeerAgents, peerGrantAccessMap } from '../../../shared/peerAgents';
 import { getHomeDir } from '../../utils/homeDir';
 import { DEFAULT_BATCH_PROMPT } from '../../components/BatchRunnerModal';
 import type { PreviousUIState, UseInlineWizardReturn } from '../batch/useInlineWizard';
@@ -277,26 +286,38 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 	// wake App via this hook. Effects use narrow fields; callbacks resolve via getState().
 	const activeSessionId = useSessionStore((s) => selectActiveSession(s)?.id);
 	const activeTabId = useSessionStore((s) => selectActiveSession(s)?.activeTabId);
-	const activeToolType = useSessionStore((s) => selectActiveSession(s)?.toolType);
+	const activeToolType = useSessionStore((s) => {
+		const session = selectActiveSession(s);
+		return session ? resolveTabProvider(getActiveTab(session), session) : undefined;
+	});
+	const activeCommandScope = useSessionStore((s) => {
+		const session = selectActiveSession(s);
+		return session ? agentCommandScope(session, getActiveTab(session)) : undefined;
+	});
 	const activeCwd = useSessionStore((s) => selectActiveSession(s)?.cwd);
 	const activeCustomPath = useSessionStore((s) => selectActiveSession(s)?.customPath);
 	// Codex, and Claude on an SSH remote, refresh their persisted command lists on
-	// focus; their own write must not retrigger discovery.
+	// focus; their own write must not retrigger discovery. The list read is the one
+	// kept for the active tab's provider.
 	const activeAgentCommands = useSessionStore((s) => {
 		const session = selectActiveSession(s);
-		return session && refreshesStoredCommands(session) ? undefined : session?.agentCommands;
+		if (!session) return undefined;
+		const tab = getActiveTab(session);
+		return refreshesStoredCommands(projectTabProvider(session, tab).agent)
+			? undefined
+			: getAgentCommands(session, tab);
 	});
 	// The agent's own vars pick its account (CODEX_HOME, CLAUDE_CONFIG_DIR, or
 	// agy's config), so discovery runs with them, on this machine or on the remote.
 	const activeDiscoveryEnv = useSessionStore((s) => {
 		const session = selectActiveSession(s);
-		return session && discoversWithAgentEnv(session.toolType) ? session.customEnvVars : undefined;
+		return session && activeToolType && discoversWithAgentEnv(activeToolType)
+			? projectTabProvider(session, getActiveTab(session)).agent.customEnvVars
+			: undefined;
 	});
 	// The global shell vars go to a local probe too (main builds its env with them),
-	// so they can pick the account as well.
-	const discoveryShellEnv = useSettingsStore((s) =>
-		activeToolType === 'codex' || activeToolType === 'antigravity' ? s.shellEnvVars : undefined
-	);
+	// so they can pick the account as well (a Claude account's custom commands too).
+	const discoveryShellEnv = useSettingsStore((s) => s.shellEnvVars);
 	const activeSshRemoteId = useSessionStore((s) => {
 		const session = selectActiveSession(s);
 		return isSessionRemote(session) ? getSessionSshRemoteId(session) : undefined;
@@ -463,8 +484,11 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 	const customCommandsFetchedOnRef = useRef(new Map<string, string>());
 	const agentProbeCompletedOnRef = useRef(new Map<string, string>());
 	useEffect(() => {
-		const currentSession = getActiveSession();
-		if (!currentSession) return;
+		const savedSession = getActiveSession();
+		if (!savedSession) return;
+		const tab = getActiveTab(savedSession);
+		const { agent: currentSession } = projectTabProvider(savedSession, tab);
+		const scope = agentCommandScope(savedSession, tab);
 		if (
 			currentSession.toolType !== 'claude-code' &&
 			currentSession.toolType !== 'opencode' &&
@@ -514,7 +538,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			if (
 				storedFoundOn !== undefined &&
 				storedFoundOn !== foundOn &&
-				currentSession.agentCommands?.length
+				getAgentCommands(savedSession, tab)?.length
 			) {
 				commandsFoundOnRef.current.set(sessionId, foundOn);
 				updateSessionWith(sessionId, (s) => ({ ...s, agentCommands: [] }));
@@ -525,17 +549,21 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			if (
 				storedFoundOn === undefined &&
 				activeSshRemoteId === undefined &&
-				currentSession.agentCommands?.length
+				getAgentCommands(savedSession, tab)?.length
 			) {
 				commandsFoundOnRef.current.set(sessionId, foundOn);
 			}
 		}
-		const agentProbeDone = agentProbeCompletedOnRef.current.get(sessionId) === foundOn;
-		if (!replacesStored && currentSession.agentCommands?.length) {
+		// The list is kept per tab provider scope, so a probe or a custom-command
+		// load counts only for the scope it ran in: switching a tab to another
+		// provider (or account) and back must probe again, not skip as done.
+		const probedOn = `${foundOn}\0${scope}`;
+		const agentProbeDone = agentProbeCompletedOnRef.current.get(sessionId) === probedOn;
+		if (!replacesStored && getAgentCommands(savedSession, tab)?.length) {
 			if (storedFoundOn === undefined) {
 				commandsFoundOnRef.current.set(sessionId, foundOn);
 				if (!isLocalClaude || currentSession.agentCommandsProbed !== false) {
-					agentProbeCompletedOnRef.current.set(sessionId, foundOn);
+					agentProbeCompletedOnRef.current.set(sessionId, probedOn);
 					return;
 				}
 			} else if (storedFoundOn === foundOn) {
@@ -556,7 +584,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		}
 
 		const projectRoot = currentSession.projectRoot;
-		const customCommandsKey = `${foundOn}\0${projectRoot}`;
+		const customCommandsKey = `${probedOn}\0${projectRoot}`;
 		let cancelled = false;
 
 		const mergeCommands = (
@@ -574,7 +602,15 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 
 		const fetchCustomCommands = async () => {
 			try {
-				const customClaudeCommands = await (window as any).maestro.claude.getCommands(projectRoot);
+				const account = resolveAgentAccountKey(
+					currentSession.toolType,
+					{ ...discoveryShellEnv, ...currentSession.customEnvVars },
+					getHomeDir()
+				);
+				const customClaudeCommands = await window.maestro.claude.getCommands(
+					projectRoot,
+					account ?? undefined
+				);
 				if (cancelled) return;
 
 				const customCommandObjects = (customClaudeCommands || []).map(
@@ -588,14 +624,19 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 					commandsFoundOnRef.current.set(sessionId, foundOn);
 					customCommandsFetchedOnRef.current.set(sessionId, customCommandsKey);
 					updateSessionWith(sessionId, (s) => {
-						const existingCommands = s.agentCommands || [];
+						const liveTab = s.aiTabs.find((candidate) => candidate.id === tab?.id);
+						if (!liveTab || agentCommandScope(s, liveTab) !== scope) return s;
+						const existingCommands = getAgentCommands(s, liveTab) || [];
 						return {
 							...s,
+							agentCommandsScope: scope,
 							agentCommands: mergeCommands(existingCommands, customCommandObjects),
 							// Keep probe-completed false unless the full CLI probe has already
 							// run so quitting before the 15s deferred probe never skips built-in
 							// slash commands on the next launch.
-							agentCommandsProbed: s.agentCommandsProbed ?? false,
+							// A flag set for another scope's list says nothing about this one.
+							agentCommandsProbed:
+								s.agentCommandsScope === scope ? (s.agentCommandsProbed ?? false) : false,
 						};
 					});
 				} else {
@@ -619,10 +660,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 					currentSession.cwd,
 					currentSession.customPath,
 					activeSshRemoteId,
-					...(discoversWithAgentEnv(currentSession.toolType) &&
-					currentSession.customEnvVars !== undefined
-						? [currentSession.customEnvVars]
-						: [])
+					...(currentSession.customEnvVars !== undefined ? [currentSession.customEnvVars] : [])
 				);
 				if (cancelled) return;
 
@@ -638,11 +676,14 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 					(replacesStored && (agentSlashCommands !== null || activeSshRemoteId !== undefined))
 				) {
 					commandsFoundOnRef.current.set(sessionId, foundOn);
-					agentProbeCompletedOnRef.current.set(sessionId, foundOn);
+					agentProbeCompletedOnRef.current.set(sessionId, probedOn);
 					updateSessionWith(sessionId, (s) => {
-						const existingCommands = s.agentCommands || [];
+						const liveTab = s.aiTabs.find((candidate) => candidate.id === tab?.id);
+						if (!liveTab || agentCommandScope(s, liveTab) !== scope) return s;
+						const existingCommands = getAgentCommands(s, liveTab) || [];
 						return {
 							...s,
+							agentCommandsScope: scope,
 							agentCommands: replacesStored
 								? agentCommandObjects
 								: mergeCommands(existingCommands, agentCommandObjects),
@@ -650,9 +691,11 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 						};
 					});
 				} else if (agentSlashCommands !== null) {
-					agentProbeCompletedOnRef.current.set(sessionId, foundOn);
+					agentProbeCompletedOnRef.current.set(sessionId, probedOn);
 					updateSessionWith(sessionId, (s) =>
-						s.agentCommandsProbed === true ? s : { ...s, agentCommandsProbed: true }
+						s.agentCommandsProbed === true || s.agentCommandsScope !== scope
+							? s
+							: { ...s, agentCommandsProbed: true }
 					);
 				}
 			} catch (error) {
@@ -688,7 +731,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				if (customCommandsFetchedOnRef.current.get(sessionId) !== customCommandsKey) {
 					void fetchCustomCommands();
 				}
-				if (agentProbeCompletedOnRef.current.get(sessionId) === foundOn) {
+				if (agentProbeCompletedOnRef.current.get(sessionId) === probedOn) {
 					return;
 				}
 				// Local Claude slash command probing spawns a full `claude --print`
@@ -717,6 +760,8 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		};
 	}, [
 		activeSessionId,
+		activeTabId,
+		activeCommandScope,
 		activeToolType,
 		activeCwd,
 		activeCustomPath,
@@ -1130,7 +1175,10 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 	// ========================================================================
 	const handleWizardCommand = useCallback(
 		(args: string) => {
-			const currentSession = getActiveSession();
+			const savedSession = getActiveSession();
+			const currentSession = savedSession
+				? projectTabProvider(savedSession, getActiveTab(savedSession)).agent
+				: undefined;
 			if (!currentSession) {
 				logger.warn('[handleWizardCommand] No active session');
 				return;
@@ -1513,6 +1561,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				selectedAgent,
 				directoryPath,
 				additionalDirectories,
+				peerAgents,
 				agentName,
 				generatedDocuments,
 				customPath,
@@ -1602,6 +1651,10 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				// getHomeDir() reads the module cache the app warmed at startup, so `~`
 				// paths typed in the wizard expand the same way they do in the modals.
 				additionalDirectories: normalizeAdditionalDirectories(additionalDirectories, getHomeDir()),
+				// The same save rule as the agent forms: an empty list is stored as
+				// absent, and a row with neither square lit is kept (it excludes).
+				peerAgents: normalizePeerAgents(peerAgents),
+				...peerGrantAccessMap(wizardState),
 				isGitRepo,
 				gitBranches,
 				gitTags,
@@ -1625,6 +1678,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			};
 
 			setSessions((prev) => [...prev, newSession]);
+			await applyDefaultAgentTokenProxy(newId);
 			setActiveSessionId(newId);
 			recordAgentCreated(newSession);
 

@@ -23,6 +23,8 @@ import { notifyToast, type Toast } from '../stores/notificationStore';
 import { resolveTerminalTab } from '../utils/terminalTabHelpers';
 import { browserTabFocusFields, terminalTabFocusFields } from '../utils/tabFocusFields';
 import { openUrl } from '../utils/openUrl';
+import { undoGroupDefaultsPublish } from './groupDefaultsPublish';
+import { openSketchInSession } from './sketchTabs';
 import { logger } from '../utils/logger';
 import { openAutoRunProgramme } from './autoRunProgramme';
 
@@ -68,6 +70,20 @@ export function dispatchToastClickAction(
 	handlers: ToastClickActionHandlers = {}
 ): boolean {
 	switch (action.kind) {
+		case 'review-translation': {
+			const session = useSessionStore.getState().sessions.find((s) => s.id === action.sessionId);
+			if (!session) {
+				reportMiss('Agent not found', 'The agent this notification points at is gone.');
+				return false;
+			}
+			switchToSession(session.id);
+			useModalStore.getState().openModal('editAgent', {
+				session,
+				initialTab: 'provider',
+				translationReview: { tabId: action.tabId, provider: action.provider },
+			});
+			return true;
+		}
 		case 'jump-session': {
 			if (!handlers.onSessionClick) return false;
 			const jumped = handlers.onSessionClick(action.sessionId, action.tabId);
@@ -162,6 +178,26 @@ export function dispatchToastClickAction(
 
 		case 'open-url':
 			openUrl(action.url);
+			return true;
+
+		case 'open-sketch': {
+			if (!useSessionStore.getState().sessions.some((s) => s.id === action.sessionId)) {
+				reportMiss('Agent not found', 'The agent this notification points at is gone.');
+				return false;
+			}
+			// A click is the user asking to be taken there: switches agent and tab.
+			switchToSession(action.sessionId);
+			openSketchInSession(action.sessionId, {
+				sketchId: action.sketchId,
+				name: action.name ?? 'Sketch Book',
+			});
+			return true;
+		}
+
+		case 'undo-group-publish':
+			// The service says what it restored, or that there is nothing left to
+			// undo, so this click never ends in silence either.
+			void undoGroupDefaultsPublish(action.publishId);
 			return true;
 
 		case 'open-surface': {

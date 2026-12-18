@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import type { ConsultChain } from '../../../shared/consultBudget';
 import { subscribeIpc, subscribeIpcSyncFallback } from '../ipc-helpers';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 
@@ -189,6 +190,7 @@ export function createBrowserTabRemoteApi() {
 				responseChannel: string,
 				background?: boolean,
 				hidden?: boolean,
+				consultChain?: ConsultChain,
 				mentionRouting?: MentionRouting,
 				control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
 				quietCompletion?: boolean
@@ -202,6 +204,7 @@ export function createBrowserTabRemoteApi() {
 					responseChannel,
 					background,
 					hidden,
+					consultChain,
 					mentionRouting,
 					control,
 					quietCompletion
@@ -213,6 +216,7 @@ export function createBrowserTabRemoteApi() {
 							responseChannel,
 							background,
 							hidden,
+							consultChain,
 							mentionRouting,
 							control,
 							quietCompletion

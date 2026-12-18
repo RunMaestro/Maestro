@@ -23,6 +23,11 @@ export interface QueuedItemSnapshot {
 	commandArgs?: string;
 	tabName?: string;
 	paused?: boolean;
+	/**
+	 * Held until the tab's context translation to `provider` is reviewed: `reason` is why. Review
+	 * it with `maestro-cli tab translate <tab-id>` (or the card's Review Translation button).
+	 */
+	translationHold?: { provider: string; reason: string };
 	/** Whether the item runs read-only when it is dispatched (`queuedItemRunsReadOnly()`). */
 	readOnly?: boolean;
 	/** `'sender'`: `readOnly` is the sender's own choice (`turnReadOnly`), not the tab's. */
@@ -64,6 +69,14 @@ export function toQueuedItemSnapshot(item: QueuedItemSource): QueuedItemSnapshot
 		...(item.commandArgs !== undefined ? { commandArgs: item.commandArgs } : {}),
 		...(item.tabName !== undefined ? { tabName: item.tabName } : {}),
 		...(item.paused !== undefined ? { paused: item.paused } : {}),
+		...(item.translationHold
+			? {
+					translationHold: {
+						provider: item.translationHold.provider,
+						reason: item.translationHold.reason,
+					},
+				}
+			: {}),
 		// The sender's own choice, either way: it stands over the tab's read-only after a Move Back.
 		...(typeof item.turnReadOnly === 'boolean'
 			? { readOnly: item.turnReadOnly, readOnlyChoice: 'sender' as const }

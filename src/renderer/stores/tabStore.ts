@@ -25,7 +25,7 @@
  */
 
 import { create } from 'zustand';
-import type { LogEntry, SnoozeContent, SnoozedTabEntry } from '../types';
+import type { AITab, LogEntry, SnoozeContent, SnoozedTabEntry } from '../types';
 import type { GistInfo } from '../components/GistPublishModal';
 import {
 	createTab as createTabHelper,
@@ -64,6 +64,17 @@ import {
 	updateAiTab as updateSessionAiTab,
 	updateFileTab as updateSessionFileTab,
 } from './sessionStore';
+import { useSettingsStore } from './settingsStore';
+import {
+	resolveTabProvider,
+	PROVIDER_OVERRIDE_KEYS,
+} from '../../shared/maestro-lib/agents/providerSwap';
+import { migrationHoldsTab } from '../../shared/maestro-lib/translation/send';
+import { projectTabProvider } from '../utils/providerTabSessions';
+import { autoModelProblem } from '../../shared/autoTurn';
+import { isAutoModel, AUTO_MODEL } from '../../shared/autoModel';
+import { parseRunOnEdit } from '../../shared/local-models/run-on';
+import { getAgentPickerMeta } from '../../shared/agentMetadata';
 import {
 	renameGroup as renameGroupHelper,
 	setGroupEmoji as setGroupEmojiHelper,
@@ -291,6 +302,16 @@ export interface TabStoreActions {
 	 * Set per-tab model override. Pass undefined to clear and fall back to session/agent default.
 	 */
 	setTabModel: (tabId: string, model: string | undefined) => void;
+	/** Validate model, effort and model source without changing the tab's native ownership. */
+	setTabSettings: (
+		sessionId: string,
+		tabId: string,
+		settings?: {
+			model?: string | null;
+			effort?: string | null;
+			runOn?: unknown;
+		}
+	) => Promise<void>;
 
 	/**
 	 * Set per-tab effort/reasoning override. Pass undefined to clear and fall back to session/agent default.
@@ -517,6 +538,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 			...session,
 			activeFileTabId: tabId,
 			activeBrowserTabId: null,
+			activeSketchTabId: null,
 			activeTerminalTabId: null,
 			inputMode: 'ai',
 		}));
@@ -658,6 +680,94 @@ export const useTabStore = create<TabStore>()((set) => ({
 			...tab,
 			customModel: model || undefined,
 		}));
+	},
+
+	setTabSettings: async (sessionId, tabId, settings = {}) => {
+		const snapshot = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+		const snapshotTab = snapshot?.aiTabs.find((t) => t.id === tabId);
+		if (!snapshot || !snapshotTab) throw new Error('Tab not found');
+		const destination = resolveTabProvider(snapshotTab, snapshot);
+		if (!getAgentPickerMeta(destination))
+			throw new Error(`Provider cannot run an AI tab: ${destination}`);
+		if (migrationHoldsTab(snapshot, tabId))
+			throw new Error('Finish the current provider translation before changing providers.');
+		const projected = projectTabProvider(snapshot, snapshotTab, destination);
+		const patch: Partial<AITab> = {};
+		if (settings.model !== undefined) {
+			if (settings.model !== null && (typeof settings.model !== 'string' || !settings.model.trim()))
+				throw new Error('Invalid tab model');
+			if (isAutoModel(settings.model)) {
+				const problem = autoModelProblem(
+					projected.agent,
+					useSettingsStore.getState().harnessTierDefaults
+				);
+				if (problem) throw new Error(problem);
+			}
+			patch.customModel =
+				settings.model === null
+					? undefined
+					: isAutoModel(settings.model)
+						? AUTO_MODEL
+						: settings.model;
+		}
+		if (settings.effort !== undefined) {
+			if (settings.effort !== null) {
+				const [effort, reasoning] = await Promise.all([
+					window.maestro.agents.getConfigOptions(destination, 'effort'),
+					window.maestro.agents.getConfigOptions(destination, 'reasoningEffort'),
+				]);
+				if (!(effort.length ? effort : reasoning).includes(settings.effort))
+					throw new Error(`Invalid effort for ${destination}: ${settings.effort}`);
+			}
+			patch.customEffort = settings.effort ?? undefined;
+		}
+		if ('runOn' in settings) {
+			if (settings.runOn === null) patch.runOn = undefined;
+			else {
+				const edit = parseRunOnEdit(
+					destination,
+					settings.runOn,
+					useSettingsStore.getState().localModelEndpoints ?? []
+				);
+				if (!edit.ok) throw new Error(edit.error);
+				patch.runOn = edit.target ?? { type: 'provider' };
+				if (
+					(snapshot.sessionSshRemoteConfig?.enabled || snapshot.sshRemoteId) &&
+					patch.runOn.type === 'source'
+				)
+					throw new Error('Model sources are not available for SSH tabs.');
+			}
+		}
+		if (
+			!useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === sessionId)
+				?.aiTabs.some((t) => t.id === tabId)
+		)
+			throw new Error('Tab changed while validating provider settings; retry the operation.');
+		updateSessionAiTab(sessionId, tabId, (tab) => {
+			const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+			if (
+				!session ||
+				session.toolType !== snapshot.toolType ||
+				session.providerOverrides !== snapshot.providerOverrides ||
+				PROVIDER_OVERRIDE_KEYS.some((key) => session[key] !== snapshot[key]) ||
+				session.sessionSshRemoteConfig !== snapshot.sessionSshRemoteConfig ||
+				session.sshRemoteId !== snapshot.sshRemoteId ||
+				tab.tabProvider !== snapshotTab.tabProvider ||
+				tab.pendingTranslation !== snapshotTab.pendingTranslation ||
+				tab.customModel !== snapshotTab.customModel ||
+				tab.customEffort !== snapshotTab.customEffort ||
+				tab.runOn !== snapshotTab.runOn
+			)
+				throw new Error('Tab changed while validating provider settings; retry the operation.');
+			if (migrationHoldsTab(session, tabId))
+				throw new Error('Finish the current provider translation before changing providers.');
+			return {
+				...tab,
+				...patch,
+			};
+		});
 	},
 
 	setTabEffort: (tabId, effort) => {

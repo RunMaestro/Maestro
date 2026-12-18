@@ -4,7 +4,7 @@ Status: APPROVED DESIGN 2026-10-19. Built by the `2026-10-19-Floating-Widgets` p
 
 ## Goal
 
-The Throughput Gauge and the media player float over the Main Window today, so they cannot leave the app's rectangle. Make each one its own desktop-level window, like Quick Chat: it floats over any app, on every Space, across monitors, and survives the Maestro window being minimized or behind something else. A Cappella's voice widget adopts the same pattern afterwards on the `acappella` branch.
+The Throughput Gauge and the media player float over the Main Window today, so they cannot leave the app's rectangle. Make each one its own desktop-level window, like Quick Chat: it floats over any app, on every desktop (a full-screen app's space only when shown there), across monitors, and survives the Maestro window being minimized or behind something else. A Cappella's voice widget adopts the same pattern afterwards on the `acappella` branch.
 
 ## What must not change
 
@@ -21,7 +21,7 @@ The Throughput Gauge and the media player float over the Main Window today, so t
 - `floating-widget-window.ts`: `createFloatingWidgetWindow(spec, deps)` returns a controller for one widget: `show()`, `hide()`, `toggle()`, `isVisible()`, `getBounds()`, `setBounds(partial)`, `close()`, `getWindow()`, `webContents ready` tracking.
   - `spec`: `{ id: FloatingWidgetId; defaultSize; minSize; defaultPosition(workArea, size) }`.
   - The window is created lazily on first `show()` or first command and is only hidden after that, never closed, except by `close()` (feature off, app quit).
-  - Window options are Quick Chat's: macOS `type: 'panel'`, `frame: false`, `transparent: true`, `backgroundColor: '#00000000'`, `hasShadow: true`, `resizable: true`, no minimize, maximize or fullscreen, `skipTaskbar: true`, `show: false`, `sandbox: true`, `contextIsolation: true`. `setAlwaysOnTop(true, 'floating')` and `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })`. Deny `window.open` and navigation away. Load the renderer URL with `?floatingWidget=<id>`.
+  - Window options are Quick Chat's: macOS `type: 'panel'`, `frame: false`, `transparent: true`, `backgroundColor: '#00000000'`, `hasShadow: true`, `resizable: true`, no minimize, maximize or fullscreen, `skipTaskbar: true`, `show: false`, `sandbox: true`, `contextIsolation: true`. `setAlwaysOnTop(true, 'floating')` and `followSpacesWhenSummoned(win)` (`src/main/utils/summoned-spaces.ts`), with `summon()` before each show (superseded the original `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })`, which made a widget left open follow the user into every full-screen app). Deny `window.open` and navigation away. Load the renderer URL with `?floatingWidget=<id>`.
   - Show with `showInactive()`, never `focus()`. Reveal a fresh window on `ready-to-show` OR `did-finish-load` + 150ms, whichever comes first. A transparent panel may never emit `ready-to-show` (memory "Transparent panel skips ready-to-show").
   - Bounds persist per widget in the window-state store under a new key `floatingWidgets: Partial<Record<FloatingWidgetId, { x?: number; y?: number; width?: number; height?: number }>>` (type in `src/main/stores/types.ts`, next to `quickChat`). Save debounced with `WINDOW_STATE_SAVE_DEBOUNCE_MS`, flushed on hide and close, ignored while closing. Never save a size below the spec's minimum (Quick Chat's `recordBounds` explains why).
   - Register in the window registry with a new `WindowKind` value `'floating-widget'` (`src/main/window-registry.ts`). Remove it on `closed`.
@@ -81,3 +81,20 @@ The Throughput Gauge and the media player float over the Main Window today, so t
 ## Verification without a person
 
 Unit tests cover the controller (with mocked `BrowserWindow`), the relay (ordering, queue until ready, id validation), the mirror helper, the hosts in both modes, the replica forwarding, and the CLI status field. Do not run the test suite by hand: the `rc` pre-push hook runs the whole suite on push, and that is the gate. Run type-check and lint after every task.
+
+## A Cappella adoption (acappella)
+
+The `acappella-voice` spec uses an app authority: the originating voice-session window, with
+primary-window fallback when no window is named. Main still owns the voice protocol; the hidden
+A Cappella audio host still owns capture and playback. `VoiceHud` publishes its shared
+`VoiceSessionProjection`, UI preferences, device list and Force Send availability with
+`publishStoreState`. `VoiceWidget` uses `mirrorStoreState` and the existing HUD drawing inside
+`FloatingWidgetFrame`, without another voice event subscription or microphone enumeration.
+
+Every HUD control returns as a validated widget command, including mode cycling, microphone
+selection, send wait, send phrases, transcript navigation, mute and Force Send. Minimize hides
+the window without ending the session; X and Escape end it. The controller gates creation on
+`aCappella`, closes on disable and quit, and owns persisted desktop bounds. App dialogs do not
+hide the desktop widget. The relay rejects stale visibility changes and old-owner snapshots during an authority handoff;
+Quick Chat keeps its existing voice controls. Browser builds retain the draggable in-app HUD,
+and the explicit developer harness remains in-app.

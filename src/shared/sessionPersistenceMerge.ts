@@ -347,6 +347,7 @@ const clientFields: Record<string, true> = {
 	activeTabId: true,
 	activeFileTabId: true,
 	activeBrowserTabId: true,
+	activeSketchTabId: true,
 	activeTerminalTabId: true,
 	activeGroupId: true,
 	inputMode: true,
@@ -386,6 +387,7 @@ const rows: Record<string, true> = {
 	executionQueue: true,
 	filePreviewTabs: true,
 	browserTabs: true,
+	sketchTabs: true,
 	terminalTabs: true,
 	snoozedTabs: true,
 	members: true,
@@ -402,17 +404,33 @@ const rows: Record<string, true> = {
  */
 const tabRows = new Set(['aiTabs', 'filePreviewTabs', 'browserTabs', 'terminalTabs']);
 
-/**
- * Merge collection edits against their common baseline while preserving concurrent stored
- * changes. Queue IDs survive type edits, newer recovery rows survive stale removals, and
- * reordering cannot cross a held item on the same tab.
- */
+// These fields describe one native slot. A provider switch must never merge a
+// pin from one client with another client's native ID or parked selections.
+const tabProviderFields = [
+	'tabProvider',
+	'agentSessionId',
+	'providerSessions',
+	'pendingTranslation',
+	'usageStats',
+	'customModel',
+	'customEffort',
+	'runOn',
+	'awaitingSessionId',
+] as const;
+const tabIdentityFields = [
+	'tabProvider',
+	'agentSessionId',
+	'providerSessions',
+	'pendingTranslation',
+] as const;
+
 function mergeRows(
 	incoming: RecordData[],
 	stored: RecordData[],
 	baseline: RecordData[],
 	preserveClient: boolean,
 	preserveLive: boolean,
+	aiTabs = false,
 	queueRows = false,
 	removalWins = false
 ): RecordData[] {
@@ -437,7 +455,14 @@ function mergeRows(
 		const change = next.get(id);
 		const base = before.get(id);
 		if (change) {
-			const merged = mergeRecord(change, current, base ?? current, preserveClient, preserveLive);
+			const merged = mergeRecord(
+				change,
+				current,
+				base ?? current,
+				preserveClient,
+				preserveLive,
+				aiTabs
+			);
 			if (queueRows && current.pendingAdmissionId) {
 				// Reordering checks below must see the saved target and hold, even
 				// when a stale client tried changing or removing them in this save.
@@ -543,13 +568,38 @@ function mergeRecord(
 	stored: RecordData,
 	baseline: RecordData,
 	preserveClient: boolean,
-	preserveLive: boolean
+	preserveLive: boolean,
+	aiTab = false
 ): RecordData {
 	let result: RecordData | undefined;
 	const ensureResult = () => (result ??= { ...stored });
+	// A sparse row carries only the fields that changed: a slot field absent from
+	// both sides was not touched by this client, so it reads as the stored value
+	// (not as a value another client changed, nor as one this client cleared).
+	const sparse = aiTab && incoming[SPARSE_ROW_MARKER] === true;
+	const untouched = (field: string) => sparse && !(field in incoming) && !(field in baseline);
+	const incomingOf = (field: string) => (untouched(field) ? stored[field] : incoming[field]);
+	const baselineOf = (field: string) => (untouched(field) ? stored[field] : baseline[field]);
+	const slotChanged =
+		aiTab &&
+		tabIdentityFields.some(
+			(field) =>
+				!same(incomingOf(field), baselineOf(field)) || !same(stored[field], baselineOf(field))
+		);
+	if (slotChanged && tabProviderFields.every((field) => same(stored[field], baselineOf(field)))) {
+		for (const field of tabProviderFields) {
+			const change = incomingOf(field);
+			if (change === undefined) {
+				if (field in stored) delete ensureResult()[field];
+			} else if (change !== stored[field]) {
+				ensureResult()[field] = change;
+			}
+		}
+	}
 	for (const field of new Set([...Object.keys(incoming), ...Object.keys(baseline)])) {
 		if (
 			field === 'deferredContent' ||
+			(slotChanged && (tabProviderFields as readonly string[]).includes(field)) ||
 			field === 'admissionRelease' ||
 			field === SPARSE_ROW_MARKER ||
 			(preserveClient && clientFields[field]) ||
@@ -567,12 +617,20 @@ function mergeRecord(
 				Array.isArray(before) ? before : [],
 				preserveClient,
 				preserveLive,
+				field === 'aiTabs',
 				field === 'executionQueue',
 				tabRows.has(field)
 			);
 			if (mergedField !== current) ensureResult()[field] = mergedField;
 		} else if (field === 'tab' && change && current && before) {
-			const mergedTab = mergeRecord(change, current, before, preserveClient, preserveLive);
+			const mergedTab = mergeRecord(
+				change,
+				current,
+				before,
+				preserveClient,
+				preserveLive,
+				incoming.type === 'ai'
+			);
 			if (mergedTab !== current) ensureResult()[field] = mergedTab;
 		} else if (same(current, before)) {
 			if (change === undefined) {

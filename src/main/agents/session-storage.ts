@@ -367,6 +367,7 @@ export interface AgentSessionStorage {
 	 * @param fallbackContent - Optional content to match if UUID not found
 	 * @param sshConfig - Optional SSH config for remote access
 	 * @param accountDir - Optional account config/home root, as in listSessions
+	 * @param options - See {@link DeleteMessagePairOptions}
 	 * @returns Success status and number of lines removed
 	 */
 	deleteMessagePair(
@@ -375,8 +376,15 @@ export interface AgentSessionStorage {
 		userMessageUuid: string,
 		fallbackContent?: string,
 		sshConfig?: SshRemoteConfig,
-		accountDir?: string
+		accountDir?: string,
+		options?: DeleteMessagePairOptions
 	): Promise<DeleteMessagePairResult>;
+}
+
+/** How a message pair is looked up. A storage that does not read it matches exactly. */
+export interface DeleteMessagePairOptions {
+	/** The message is the session's newest one; see `RemoveClaudeMessagePairOptions.newest`. */
+	newest?: boolean;
 }
 
 /**
@@ -392,6 +400,8 @@ export interface DeleteMessagePairResult {
 	error?: string;
 	linesRemoved?: number;
 	notInTranscript?: boolean;
+	/** The session holds no message any more, so the provider has nothing to resume. */
+	emptied?: boolean;
 }
 
 /** The result for a user message absent from the transcript (see {@link DeleteMessagePairResult}). */

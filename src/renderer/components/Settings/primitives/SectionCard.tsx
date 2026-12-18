@@ -6,6 +6,7 @@ export interface SectionCardProps {
 	children: ReactNode;
 	className?: string;
 	'data-setting-id'?: string;
+	testId?: string;
 }
 
 export function SectionCard({
@@ -13,10 +14,12 @@ export function SectionCard({
 	children,
 	className = 'space-y-3',
 	'data-setting-id': dataSettingId,
+	testId,
 }: SectionCardProps) {
 	return (
 		<div
 			data-setting-id={dataSettingId}
+			data-testid={testId}
 			className={`p-3 rounded border ${className}`}
 			style={{
 				borderColor: theme.colors.border,

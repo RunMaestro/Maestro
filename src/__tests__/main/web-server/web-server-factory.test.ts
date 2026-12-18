@@ -8,10 +8,23 @@ import { ipcMain, type BrowserWindow, type WebContents } from 'electron';
 import { AGENT_CREATION_REPLY_MS } from '../../../shared/agentConstants';
 import { nativeCurrentTurns } from '../../../main/pianola/current-turn';
 import { AgentRunCaptureService } from '../../../main/agent-run/capture-service';
+import { REMOTE_COMMAND_CLAIM_CHANNEL } from '../../../shared/remoteCommandReceipt';
+
+// `ipcMain.handle` handlers by channel. Kept outside the mock's call log
+// because the remote command claim handler registers once per module, and
+// `clearAllMocks` would forget it after the first test.
+const ipcHandlers = vi.hoisted(
+	() => new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
+);
 
 // Mock electron
 vi.mock('electron', async () =>
 	(await import('../../helpers/mockElectron')).createMockElectron({
+		ipcMain: {
+			handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+				ipcHandlers.set(channel, handler);
+			},
+		},
 		app: {
 			getPath: vi.fn().mockReturnValue('/tmp/userData'),
 			getVersion: vi.fn().mockReturnValue('0.16.17'),
@@ -116,6 +129,7 @@ import {
 import { tunnelManager } from '../../../main/tunnel-manager';
 import { buildWebSettingsSnapshot } from '../../../main/web-server/web-settings-snapshot';
 import { getThemeById } from '../../../main/themes';
+import { parseConsultAgentResult } from '../../../main/web-server/callbacks/commandCallbacks';
 import { getHistoryManager } from '../../../main/history-manager';
 import { logger } from '../../../main/utils/logger';
 import { importMarketplacePlaybook } from '../../../main/services/marketplace-service';
@@ -141,6 +155,19 @@ import {
 } from '../../../shared/pianola/pianola-scope-cycle';
 
 describe('web-server/web-server-factory', () => {
+	it('retains the captured consult provider in the renderer reply', () => {
+		expect(
+			parseConsultAgentResult({
+				success: true,
+				answer: 'reply',
+				targetToolType: 'codex',
+				targetTabId: 'consult',
+			})
+		).toMatchObject({ success: true, targetToolType: 'codex', targetTabId: 'consult' });
+		expect(
+			parseConsultAgentResult({ success: true, targetToolType: 5 }).targetToolType
+		).toBeUndefined();
+	});
 	let mockSettingsStore: WebServerFactoryDependencies['settingsStore'];
 	let mockSessionsStore: WebServerFactoryDependencies['sessionsStore'];
 	let mockGroupsStore: WebServerFactoryDependencies['groupsStore'];
@@ -988,11 +1015,17 @@ describe('web-server/web-server-factory', () => {
 	});
 
 	describe('executeCommandCallback behavior', () => {
-		const answerReceipt = (accepted: boolean, reason?: string, queued?: unknown): void => {
-			answerRemoteRequest(
+		/**
+		 * Answer the delivery-receipt channel the factory minted for the most
+		 * recent `remote:executeCommand` send, standing in for the renderer, and
+		 * return what the renderer was sent, without the receipt channel.
+		 */
+		const answerReceipt = (accepted: boolean, reason?: string, queued?: unknown): unknown[] => {
+			const call = answerRemoteRequest(
 				'remote:executeCommand',
 				queued === undefined ? { accepted, reason } : { accepted, reason, queued }
 			);
+			return call.slice(0, -1);
 		};
 
 		// M19: a hosted agent's host queued a forced message behind its running turn.
@@ -1023,6 +1056,7 @@ describe('web-server/web-server-factory', () => {
 				false,
 				undefined,
 				true,
+				{ chainId: 'chain', depth: 1 },
 				undefined,
 				true,
 				'dispatch-id'
@@ -1036,6 +1070,7 @@ describe('web-server/web-server-factory', () => {
 				false,
 				undefined,
 				true,
+				{ chainId: 'chain', depth: 1 },
 				undefined,
 				'dispatch-id',
 				expect.any(String)
@@ -1049,6 +1084,92 @@ describe('web-server/web-server-factory', () => {
 
 			await expect(callbackOf('executeCommand')('session-1', 'test command')).resolves.toBe(false);
 			expect(logger.warn).toHaveBeenCalled();
+		});
+
+		it('should send command to renderer (omitting tabId routes to active tab)', async () => {
+			const resultPromise = callbackOf('executeCommand')('session-1', 'test command', 'ai');
+
+			expect(answerReceipt(true)).toEqual([
+				'remote:executeCommand',
+				'session-1',
+				'test command',
+				'ai',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+			]);
+			await expect(resultPromise).resolves.toBe(true);
+		});
+
+		it('forwards tabId to the renderer so `dispatch --session <tabId>` writes into the requested tab', async () => {
+			const resultPromise = callbackOf('executeCommand')('session-1', 'follow up', 'ai', 'tab-7');
+
+			expect(answerReceipt(true)).toEqual([
+				'remote:executeCommand',
+				'session-1',
+				'follow up',
+				'ai',
+				'tab-7',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+			]);
+			await expect(resultPromise).resolves.toBe(true);
+		});
+
+		it('forwards force=true to the renderer so `dispatch --force` bypasses the renderer busy guard', async () => {
+			const resultPromise = callbackOf('executeCommand')(
+				'session-1',
+				'concurrent write',
+				'ai',
+				undefined,
+				true
+			);
+
+			expect(answerReceipt(true)).toEqual([
+				'remote:executeCommand',
+				'session-1',
+				'concurrent write',
+				'ai',
+				undefined,
+				true,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+			]);
+			await expect(resultPromise).resolves.toBe(true);
+		});
+
+		it('forwards images so pasted attachments reach the renderer alongside the prompt', async () => {
+			const images = ['data:image/png;base64,abc', 'data:image/png;base64,def'];
+			const resultPromise = callbackOf('executeCommand')(
+				'session-1',
+				'look at this',
+				'ai',
+				undefined,
+				undefined,
+				images
+			);
+
+			expect(answerReceipt(true)).toEqual([
+				'remote:executeCommand',
+				'session-1',
+				'look at this',
+				'ai',
+				undefined,
+				undefined,
+				images,
+				undefined,
+				undefined,
+				undefined,
+			]);
+			await expect(resultPromise).resolves.toBe(true);
 		});
 
 		// V1 secondary defect: `success` now means the renderer accepted the command.
@@ -1087,6 +1208,7 @@ describe('web-server/web-server-factory', () => {
 						undefined,
 						true,
 						undefined,
+						undefined,
 						true
 					).then(receipt);
 					await vi.advanceTimersByTimeAsync(2200);
@@ -1098,14 +1220,43 @@ describe('web-server/web-server-factory', () => {
 			}
 		);
 
-		it('resolves false when no receipt arrives within the window', async () => {
+		it('resolves false when no renderer claims the command within the window', async () => {
 			await withFakeTimers(async () => {
 				const resultPromise = callbackOf('executeCommand')('session-1', 'test command', 'ai');
+				// No renderer claim at all - a wedged renderer. Must not hang the
+				// CLI, must not lie: an unclaimed command is never run.
 				await vi.advanceTimersByTimeAsync(3000);
 
 				await expect(resultPromise).resolves.toBe(false);
 				expect(logger.warn).toHaveBeenCalledWith(
-					expect.stringContaining('No delivery receipt'),
+					expect.stringContaining('No renderer claimed the command'),
+					'WebServer'
+				);
+			});
+		});
+
+		// The renderer has the command and is still starting the turn (a slow
+		// `git status`, a spawn held behind a synopsis writer). The CLI has its
+		// own 10s reply deadline, so main reports the handover instead of the
+		// failure a single reply timer used to report for a prompt that ran.
+		it('reports a claimed command that is slow to start as delivered', async () => {
+			await withFakeTimers(async () => {
+				const resultPromise = callbackOf('executeCommand')('session-1', 'test command', 'ai');
+				const call = findSentCall('remote:executeCommand');
+				const receiptChannel = call?.[call.length - 1] as string;
+				expect(
+					ipcHandlers.get(REMOTE_COMMAND_CLAIM_CHANNEL)?.(
+						{ sender: mockWebContents },
+						receiptChannel
+					)
+				).toBe(true);
+
+				// Past the claim window, and past the outcome window after it.
+				await vi.advanceTimersByTimeAsync(3000 + 4000);
+
+				await expect(resultPromise).resolves.toBe(true);
+				expect(logger.warn).not.toHaveBeenCalledWith(
+					expect.stringContaining('No renderer claimed the command'),
 					'WebServer'
 				);
 			});
@@ -1118,9 +1269,10 @@ describe('web-server/web-server-factory', () => {
 			await expect(resultPromise).resolves.toBe(false);
 		});
 
-		it('preserves mention routing while strict native delivery requires a receipt', async () => {
+		it('preserves consult chains and mention routing while strict native delivery requires a receipt', async () => {
 			await withFakeTimers(async () => {
 				const routing = 'consult-first' as const;
+				const consultChain = { chainId: 'chain-native', depth: 2 };
 				const result = callbackOf('executeCommand')(
 					'session-1',
 					'test command',
@@ -1129,6 +1281,7 @@ describe('web-server/web-server-factory', () => {
 					false,
 					undefined,
 					true,
+					consultChain,
 					routing,
 					true
 				);
@@ -1142,6 +1295,7 @@ describe('web-server/web-server-factory', () => {
 					false,
 					undefined,
 					true,
+					consultChain,
 					routing,
 					expect.any(String)
 				);
@@ -1718,6 +1872,137 @@ describe('web-server/web-server-factory', () => {
 		});
 	});
 
+	describe('Cue gate callback', () => {
+		it('delegates to setCueSubscriptionGate, for a set and for a removal', async () => {
+			const setCueSubscriptionGate = vi.fn().mockResolvedValue({ ok: true, updated: ['Triage'] });
+			const callback = callbackOf('setCueSubscriptionGate', { setCueSubscriptionGate });
+			expect(callback).toBeTypeOf('function');
+
+			const gate = { condition: 'the issue reports a bug', onUnavailable: 'skip' };
+			expect(await callback('agent-1::Triage::Triage', gate)).toEqual({
+				ok: true,
+				updated: ['Triage'],
+			});
+			expect(setCueSubscriptionGate).toHaveBeenCalledWith('agent-1::Triage::Triage', gate);
+
+			await callback('agent-1::Triage::Triage', null);
+			expect(setCueSubscriptionGate).toHaveBeenLastCalledWith('agent-1::Triage::Triage', null);
+		});
+
+		it('answers with a printable refusal when the dep is missing', async () => {
+			const callback = callbackOf('setCueSubscriptionGate', {
+				setCueSubscriptionGate: undefined,
+			});
+
+			expect(await callback('agent-1::P::Triage', null)).toEqual({
+				ok: false,
+				error: 'Cue gate editing is not available.',
+			});
+		});
+
+		it('lists a gate back on the subscription, and leaves an ungated one without the keys', async () => {
+			const getCueGraphData = vi.fn().mockReturnValue([
+				{
+					sessionId: 'agent-1',
+					sessionName: 'Worker',
+					toolType: 'claude-code',
+					subscriptions: [
+						{
+							name: 'Triage',
+							event: 'github.issue',
+							enabled: true,
+							prompt: 'triage it',
+							pipeline_name: 'Triage',
+							gate: 'the issue reports a bug',
+							gate_on_unavailable: 'skip',
+						},
+						{
+							name: 'Plain',
+							event: 'github.issue',
+							enabled: true,
+							prompt: 'x',
+							pipeline_name: 'Plain',
+						},
+					],
+				},
+			]);
+			const callback = callbackOf('getCueSubscriptions', { getCueGraphData });
+			const [gated, plain] = await callback();
+
+			expect(gated).toMatchObject({ gate: 'the issue reports a bug', gateOnUnavailable: 'skip' });
+			expect(plain).not.toHaveProperty('gate');
+			expect(plain).not.toHaveProperty('gateOnUnavailable');
+		});
+	});
+
+	describe('Cue injection screen callback', () => {
+		it('delegates to setCueSubscriptionInjectionScreen', async () => {
+			const setCueSubscriptionInjectionScreen = vi
+				.fn()
+				.mockResolvedValue({ ok: true, updated: ['Triage'] });
+			const callback = callbackOf('setCueSubscriptionInjectionScreen', {
+				setCueSubscriptionInjectionScreen,
+			});
+			expect(callback).toBeTypeOf('function');
+
+			const setting = { mode: 'on', threshold: 0.6 };
+			expect(await callback('agent-1::Triage::Triage', setting)).toEqual({
+				ok: true,
+				updated: ['Triage'],
+			});
+			expect(setCueSubscriptionInjectionScreen).toHaveBeenCalledWith(
+				'agent-1::Triage::Triage',
+				setting
+			);
+		});
+
+		it('answers with a printable refusal when the dep is missing', async () => {
+			const callback = callbackOf('setCueSubscriptionInjectionScreen', {
+				setCueSubscriptionInjectionScreen: undefined,
+			});
+
+			expect(await callback('agent-1::P::Triage', { mode: 'on' })).toEqual({
+				ok: false,
+				error: 'Cue injection screen editing is not available.',
+			});
+		});
+
+		it('lists the screen back as written, and leaves a default one without the keys', async () => {
+			const getCueGraphData = vi.fn().mockReturnValue([
+				{
+					sessionId: 'agent-1',
+					sessionName: 'Worker',
+					toolType: 'claude-code',
+					subscriptions: [
+						{
+							name: 'Screened',
+							event: 'github.issue',
+							enabled: true,
+							prompt: 'triage it',
+							pipeline_name: 'Screened',
+							screen_injection: false,
+							injection_threshold: 0.6,
+						},
+						{
+							name: 'Plain',
+							event: 'github.issue',
+							enabled: true,
+							prompt: 'x',
+							pipeline_name: 'Plain',
+						},
+					],
+				},
+			]);
+			const callback = callbackOf('getCueSubscriptions', { getCueGraphData });
+			const [screened, plain] = await callback();
+
+			// `false` is a setting the caller has to be able to read back.
+			expect(screened).toMatchObject({ screenInjection: false, injectionThreshold: 0.6 });
+			expect(plain).not.toHaveProperty('screenInjection');
+			expect(plain).not.toHaveProperty('injectionThreshold');
+		});
+	});
+
 	describe('Cue activity callback', () => {
 		const sampleRun = {
 			runId: 'run-1',
@@ -1811,7 +2096,16 @@ describe('web-server/web-server-factory', () => {
 			[
 				'setEnqueueCommandCallback forwards to the renderer',
 				'enqueueCommand',
-				['session-1', 'do the thing', 'ai', 'tab-1'],
+				[
+					'session-1',
+					'do the thing',
+					'ai',
+					'tab-1',
+					undefined,
+					true,
+					true,
+					{ chainId: 'chain-queued', depth: 2 },
+				],
 				[
 					'remote:enqueueCommand',
 					'session-1',
@@ -1820,8 +2114,9 @@ describe('web-server/web-server-factory', () => {
 					'ai',
 					'tab-1',
 					undefined,
-					undefined,
-					undefined,
+					true,
+					true,
+					{ chainId: 'chain-queued', depth: 2 },
 					undefined,
 					undefined,
 				],
@@ -1840,6 +2135,7 @@ describe('web-server/web-server-factory', () => {
 					undefined,
 					undefined,
 					undefined,
+					undefined,
 					{ model: 'opus', readOnly: true },
 				],
 				[
@@ -1855,13 +2151,14 @@ describe('web-server/web-server-factory', () => {
 					undefined,
 					undefined,
 					undefined,
+					undefined,
 					{ model: 'opus', readOnly: true },
 				],
 			],
 			[
 				'setEnqueueCommandCallback forwards a dispatch --routing to the renderer',
 				'enqueueCommand',
-				['session-1', 'tell @Backend', 'ai', 'tab-1', undefined, true, false, 'handoff'],
+				['session-1', 'tell @Backend', 'ai', 'tab-1', undefined, true, false, undefined, 'handoff'],
 				[
 					'remote:enqueueCommand',
 					'session-1',
@@ -1872,6 +2169,7 @@ describe('web-server/web-server-factory', () => {
 					undefined,
 					true,
 					false,
+					undefined,
 					'handoff',
 					undefined,
 				],
@@ -1887,6 +2185,7 @@ describe('web-server/web-server-factory', () => {
 					undefined,
 					true,
 					undefined,
+					{ chainId: 'chain', depth: 1 },
 					undefined,
 					true,
 				],
@@ -1900,6 +2199,7 @@ describe('web-server/web-server-factory', () => {
 					undefined,
 					true,
 					undefined,
+					{ chainId: 'chain', depth: 1 },
 					undefined,
 					true,
 				],
@@ -1979,6 +2279,23 @@ describe('web-server/web-server-factory', () => {
 				'a description',
 				true,
 				undefined,
+				false,
+				expect.any(String)
+			);
+		});
+
+		// `--allow-secrets` is the only thing that publishes past the secret
+		// screen, so it has to survive the hop to the renderer as a boolean.
+		it('carries allowSecrets to the renderer ahead of the response channel', () => {
+			void callbackOf('createGist')('session-1', '', false, 'provider-session-9', true);
+
+			expect(mockWebContents.send).toHaveBeenCalledWith(
+				'remote:createGist',
+				'session-1',
+				'',
+				false,
+				'provider-session-9',
+				true,
 				expect.any(String)
 			);
 		});
@@ -2261,6 +2578,17 @@ describe('web-server/web-server-factory', () => {
 				'updateGroup',
 				['group-1', { icon: 'rocket', clear: ['color'] }],
 				['remote:updateGroup', 'group-1', { icon: 'rocket', clear: ['color'] }, expect.any(String)],
+			],
+			[
+				'setUpdateGroupSettingsCallback forwards the request to the renderer',
+				'updateGroupSettings',
+				['group-1', { configPatch: { nudgeMessage: 'N' }, publish: true }],
+				[
+					'remote:updateGroupSettings',
+					'group-1',
+					{ configPatch: { nudgeMessage: 'N' }, publish: true },
+					expect.any(String),
+				],
 			],
 			[
 				'setMoveSessionToGroupCallback forwards to the renderer',
@@ -2548,17 +2876,9 @@ describe('web-server/web-server-factory', () => {
 				'tab-1'
 			);
 
-			expect(mockWebContents.send).not.toHaveBeenCalledWith(
-				'remote:executeCommand',
-				expect.anything(),
-				expect.anything(),
-				expect.anything(),
-				expect.anything(),
-				expect.anything(),
-				expect.anything(),
-				expect.anything(),
-				expect.anything()
-			);
+			expect(
+				mockWebContents.send.mock.calls.some((call) => call[0] === 'remote:executeCommand')
+			).toBe(false);
 			const request = answerRemoteRequest(
 				'remote:executeCommand',
 				{ accepted: true },
@@ -2571,6 +2891,7 @@ describe('web-server/web-server-factory', () => {
 				'hello owner',
 				'ai',
 				'tab-1',
+				undefined,
 				undefined,
 				undefined,
 				undefined,

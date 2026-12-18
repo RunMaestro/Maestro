@@ -285,7 +285,14 @@ export function useFlyoutSubmenu() {
 		}, FLYOUT_CLOSE_DELAY_MS);
 	};
 
-	const close = () => setShow(false);
+	// A pending close timer is dropped too, so it cannot fire after a reopen.
+	const close = () => {
+		if (timeoutRef.current) {
+			clearTimeout(timeoutRef.current);
+			timeoutRef.current = null;
+		}
+		setShow(false);
+	};
 
 	return { anchorRef, flyoutRef, show, open, scheduleClose, close };
 }

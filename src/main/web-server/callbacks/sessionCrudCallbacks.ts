@@ -1,4 +1,4 @@
-import type { TranslationReport } from '../../../shared/maestro-lib/translation/types';
+import type { TabConfigResult } from '../../../shared/desktopTabs';
 import { randomUUID } from 'crypto';
 import { AGENT_CREATION_REPLY_MS } from '../../../shared/agentConstants';
 import {
@@ -142,34 +142,31 @@ export function registerSessionCrudCallbacks(
 		updateSessionConfig: (sessionId: string, configPatch: Record<string, unknown>) => {
 			const migration =
 				typeof configPatch.toolType === 'string' || typeof configPatch.migrationAction === 'string';
-			return bridge.request<TranslationReport>(
-				'updateSessionConfig',
-				'remote:updateSessionConfig',
-				{
-					args: [sessionId, configPatch],
-					fallback: { success: false },
-					unavailableFallback: { success: false, error: 'Desktop window unavailable' },
-					webContentsUnavailableFallback: { success: false, error: 'Desktop renderer unavailable' },
-					timeoutFallback: {
-						success: false,
-						error: migration
-							? 'Provider migration response timed out. The operation may still be running; query --migration status before retrying.'
-							: 'Renderer did not respond in time',
-					},
-					parse: (raw) => {
-						const result = raw as TranslationReport | undefined;
-						return {
-							success: Boolean(result?.success),
-							error: result?.error,
-							plan: result?.plan,
-							result: result?.result,
-						};
-					},
-					// Leave time for this report to reach the CLI before its migration deadline.
-					timeoutMs: migration ? 110000 : 5000,
-					timeoutLogDetail: `for session ${sessionId}`,
-				}
-			);
+			return bridge.request<TabConfigResult>('updateSessionConfig', 'remote:updateSessionConfig', {
+				args: [sessionId, configPatch],
+				fallback: { success: false },
+				unavailableFallback: { success: false, error: 'Desktop window unavailable' },
+				webContentsUnavailableFallback: { success: false, error: 'Desktop renderer unavailable' },
+				timeoutFallback: {
+					success: false,
+					error: migration
+						? 'Provider migration response timed out. The operation may still be running; query --migration status before retrying.'
+						: 'Renderer did not respond in time',
+				},
+				parse: (raw) => {
+					const result = raw as TabConfigResult | undefined;
+					return {
+						success: Boolean(result?.success),
+						error: result?.error,
+						plan: result?.plan,
+						result: result?.result,
+						tab: result?.tab,
+					};
+				},
+				// Leave time for this report to reach the CLI before its migration deadline.
+				timeoutMs: migration ? 110000 : 5000,
+				timeoutLogDetail: `for session ${sessionId}`,
+			});
 		},
 	});
 }

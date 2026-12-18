@@ -17,7 +17,7 @@ import { TURN_CANCELED_NOTE } from '../../../shared/maestro-lib/store/transcript
 vi.mock('../../../renderer/stores/retryStore', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../renderer/stores/retryStore')>()),
 	stopRetriesForAgent: vi.fn(() => 0),
-	cancelContextCompaction: vi.fn(() => 0),
+	cancelTurnRepair: vi.fn(() => 0),
 }));
 vi.mock('../../../renderer/services/crossAgentHandoff', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../renderer/services/crossAgentHandoff')>()),
@@ -57,7 +57,7 @@ import {
 } from '../../../renderer/services/sessionPersistenceFlush';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { runningQueuedItemIds } from '../../../renderer/utils/tabHelpers';
-import { cancelContextCompaction, stopRetriesForAgent } from '../../../renderer/stores/retryStore';
+import { cancelTurnRepair, stopRetriesForAgent } from '../../../renderer/stores/retryStore';
 import { dropMentionHandoffs } from '../../../renderer/services/crossAgentHandoff';
 import { interruptMirroredAgent } from '../../../renderer/services/peerMirror';
 import {
@@ -191,7 +191,7 @@ describe('interruptTurn: one tab', () => {
 		await interruptTurn('agent-1', { tabId: 'tab-b' });
 
 		expect(stopRetriesForAgent).toHaveBeenCalledWith('agent-1', 'tab-b');
-		expect(cancelContextCompaction).toHaveBeenCalledWith('agent-1', 'tab-b');
+		expect(cancelTurnRepair).toHaveBeenCalledWith('agent-1', 'tab-b');
 		expect(dropMentionHandoffs).toHaveBeenCalledWith('agent-1', 'tab-b');
 		expect(crossAgentApi.cancel).toHaveBeenCalledWith('agent-1', 'tab-b');
 		// A synopsis carries no tab id, so only an agent-level stop ends it.

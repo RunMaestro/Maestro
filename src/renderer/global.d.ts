@@ -69,6 +69,7 @@ type MaestroAPI = Omit<PreloadMaestroApi, 'sessions'> & {
 			logs?: LogEntry[];
 			shellLogs?: LogEntry[];
 			agentCommands?: NonNullable<Session['agentCommands']>;
+			agentCommandsScope?: string;
 			aiCommandHistory?: string[];
 			transcriptSnapshots?: SessionRuntimeSnapshot[];
 		}>;

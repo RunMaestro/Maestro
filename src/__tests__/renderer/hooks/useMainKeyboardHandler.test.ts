@@ -34,6 +34,15 @@ const { mockTileNewTabInSession } = vi.hoisted(() => ({ mockTileNewTabInSession:
 vi.mock('../../../renderer/services/tileNewTabAction', () => ({
 	tileNewTabInSession: (...args: unknown[]) => mockTileNewTabInSession(...args),
 }));
+// Opt+Cmd+K creates a sketch through the shared service. Mocked so the test
+// asserts the gating and wiring; the create path is covered in sketchTabs.test.
+const { mockCreateSketchInSession } = vi.hoisted(() => ({
+	mockCreateSketchInSession: vi.fn(),
+}));
+vi.mock('../../../renderer/services/sketchTabs', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/sketchTabs')>()),
+	createSketchInSession: (...args: unknown[]) => mockCreateSketchInSession(...args),
+}));
 // Cmd+Shift+K cycles thinking through the shared write (covered in tabThinkingMode.test), which
 // also tells a hosted agent's host. Mocked so the test asserts the wiring.
 const { mockCycleTabThinkingMode } = vi.hoisted(() => ({ mockCycleTabThinkingMode: vi.fn() }));
@@ -294,6 +303,77 @@ describe('useMainKeyboardHandler', () => {
 
 			expect(flushGroupChatDraft).toHaveBeenCalledOnce();
 			expect(useModalStore.getState().isOpen('promptComposer')).toBe(true);
+		});
+	});
+
+	describe('Tab Cleanup Suggestions shortcut', () => {
+		// The id ships unbound, so nothing fires it by default. This pins that a
+		// chord a user binds to it opens the modal, the same one the palette and
+		// the menu open.
+		it('opens the modal once a chord is bound to it', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				isShortcut: (_e: KeyboardEvent, actionId: string) => actionId === 'tabCleanupSuggestions',
+			});
+
+			try {
+				act(() => {
+					window.dispatchEvent(
+						new KeyboardEvent('keydown', { key: 'k', altKey: true, metaKey: true, bubbles: true })
+					);
+				});
+
+				expect(useModalStore.getState().isOpen('tabCleanup')).toBe(true);
+			} finally {
+				useModalStore.getState().closeModal('tabCleanup');
+			}
+		});
+	});
+
+	describe('Delegation Graph shortcut', () => {
+		// The id ships unbound: which chord the graph gets is not decided. This
+		// pins that a chord a user binds to it opens the graph, the same modal the
+		// palette and the menu open.
+		it('opens the graph once a chord is bound to it', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				isShortcut: (_e: KeyboardEvent, actionId: string) => actionId === 'openDelegationGraph',
+			});
+
+			try {
+				act(() => {
+					window.dispatchEvent(
+						new KeyboardEvent('keydown', { key: 'y', altKey: true, metaKey: true, bubbles: true })
+					);
+				});
+
+				expect(useModalStore.getState().isOpen('delegationGraph')).toBe(true);
+			} finally {
+				useModalStore.getState().closeModal('delegationGraph');
+			}
+		});
+
+		it('still opens the graph while another full-window surface is up', () => {
+			// The window handler blocks most shortcuts under a modal. A destination
+			// shortcut is let through, so two surfaces switch in both directions.
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				hasOpenLayers: () => true,
+				hasOpenModal: () => true,
+				isShortcut: (_e: KeyboardEvent, actionId: string) => actionId === 'openDelegationGraph',
+			});
+
+			try {
+				act(() => {
+					window.dispatchEvent(
+						new KeyboardEvent('keydown', { key: 'y', altKey: true, metaKey: true, bubbles: true })
+					);
+				});
+
+				expect(useModalStore.getState().isOpen('delegationGraph')).toBe(true);
+			} finally {
+				useModalStore.getState().closeModal('delegationGraph');
+			}
 		});
 	});
 
@@ -2132,15 +2212,20 @@ describe('useMainKeyboardHandler', () => {
 				},
 				1,
 			],
+			// With nothing focused, the Auto Run panel's own Cmd+E handler (on its
+			// container) cannot fire, so a last-selected Auto Run tab must not make the
+			// window handler stand down too: that left the chord answering to nobody.
 			[
-				'does NOT toggle when in AutoRun panel',
+				'toggles when nothing is focused even if the right panel was last on Auto Run',
 				{ activeFocus: 'right', activeRightTab: 'autorun' },
-				0,
+				1,
 			],
+			// The Auto Run lock guards the Auto Run DOCUMENT editor. The chat transcript
+			// has nothing to do with it, so a running playbook must not kill Cmd+E there.
 			[
-				'does NOT toggle when Auto Run is locked (running without worktree)',
+				'toggles while Auto Run is running without a worktree',
 				{ activeBatchRunState: { isRunning: true, worktreeActive: false } },
-				0,
+				1,
 			],
 			[
 				'toggles even when a modal layer is open (Cmd+E passes through modals)',
@@ -2424,6 +2509,107 @@ describe('useMainKeyboardHandler', () => {
 
 			pressGaugeChord();
 			expect(useThroughputGaugeStore.getState().visible).toBe(false);
+		});
+	});
+
+	describe('newSketchBook shortcut', () => {
+		const pressSketchChord = () =>
+			act(() => {
+				window.dispatchEvent(
+					new KeyboardEvent('keydown', {
+						key: 'k',
+						code: 'KeyK',
+						altKey: true,
+						metaKey: true,
+						bubbles: true,
+					})
+				);
+			});
+
+		beforeEach(() => {
+			mockCreateSketchInSession.mockReset();
+		});
+
+		it('creates a sketch for the active agent while Sketch Book is on', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				encoreFeatures: { sketchBook: true },
+				activeSession: { id: 'agent-1', name: 'Planner' },
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'newSketchBook',
+				recordShortcutUsage: vi.fn().mockReturnValue({ newLevel: null }),
+			});
+
+			pressSketchChord();
+			expect(mockCreateSketchInSession).toHaveBeenCalledWith('agent-1');
+		});
+
+		it('does nothing while the Encore Feature is off', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				encoreFeatures: { sketchBook: false },
+				activeSession: { id: 'agent-1', name: 'Planner' },
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'newSketchBook',
+			});
+
+			pressSketchChord();
+			expect(mockCreateSketchInSession).not.toHaveBeenCalled();
+		});
+
+		it('does nothing while a group chat owns the main panel', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				encoreFeatures: { sketchBook: true },
+				activeSession: { id: 'agent-1', name: 'Planner' },
+				activeGroupChatId: 'room-1',
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'newSketchBook',
+			});
+
+			pressSketchChord();
+			expect(mockCreateSketchInSession).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('showSketchBooks shortcut', () => {
+		const pressListChord = () =>
+			act(() => {
+				window.dispatchEvent(
+					new KeyboardEvent('keydown', {
+						key: 'K',
+						code: 'KeyK',
+						altKey: true,
+						metaKey: true,
+						shiftKey: true,
+						bubbles: true,
+					})
+				);
+			});
+
+		beforeEach(() => {
+			useModalStore.getState().closeModal('sketchBooks');
+		});
+
+		it('opens the Sketch Books list while Sketch Book is on, with no agent needed', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				encoreFeatures: { sketchBook: true },
+				activeSession: null,
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'showSketchBooks',
+				recordShortcutUsage: vi.fn().mockReturnValue({ newLevel: null }),
+			});
+
+			pressListChord();
+			expect(useModalStore.getState().isOpen('sketchBooks')).toBe(true);
+		});
+
+		it('does nothing while the Encore Feature is off', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				encoreFeatures: { sketchBook: false },
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'showSketchBooks',
+			});
+
+			pressListChord();
+			expect(useModalStore.getState().isOpen('sketchBooks')).toBe(false);
 		});
 	});
 

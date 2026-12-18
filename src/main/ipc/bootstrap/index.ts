@@ -191,6 +191,21 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/dataview') as typeof import('../handlers/dataview');
 	registerDataviewHandlers({ safeSend: deps.safeSend });
 
+	// Sketch Book - the sketch store behind the Sketch tab and `maestro-cli sketch`,
+	// gated on the `sketchBook` Encore Feature. Desktop-only: no `sketch:*`
+	// channel is on the web bridge allowlist. See src/main/ipc/handlers/sketch.ts.
+	const { registerSketchHandlers } =
+		require('../handlers/sketch') as typeof import('../handlers/sketch');
+	registerSketchHandlers({
+		safeSend: deps.safeSend,
+		// The CLI opens a sketch tab where its agent lives, like a voice dispatch.
+		resolveWindow: (agentId) => {
+			const windowId = agentId ? deps.windowRegistry.getWindowForSession(agentId) : null;
+			const owner = windowId ? deps.windowRegistry.get(windowId) : deps.windowRegistry.getPrimary();
+			return owner?.browserWindow ?? deps.getMainWindow();
+		},
+	});
+
 	// Maestro Crew - Encore-gated first-party plugin IPC (`crew:*`) and throttled
 	// state/setup progress pushes. See src/main/ipc/handlers/crew.ts.
 	const { registerCrewHandlers } = require('../handlers/crew') as typeof import('../handlers/crew');
@@ -343,10 +358,12 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		// block the UI thread. Await it here so the handlers' boolean
 		// acknowledgement keeps meaning "this revision reached disk".
 		flushSessionWrites: flushPendingSessionWrites,
-		onSessionsPersisted: withHostedAgentsNote(
-			pianolaPersistenceConsumer(deps.getPianolaSupervisor),
-			noteHostedAgentsChanged
-		),
+		onSessionsPersisted: withHostedAgentsNote(async (added, current, removedIds) => {
+			await pianolaPersistenceConsumer(deps.getPianolaSupervisor)(added, current, removedIds);
+			void (
+				require('../../local-models/proxy/service') as typeof import('../../local-models/proxy/service')
+			).syncTokenProxy();
+		}, noteHostedAgentsChanged),
 	});
 	// Wire the plugin focus verbs into the persistence layer's session.activated
 	// dedupe so the two emit paths share one last-emitted id.
@@ -445,6 +462,80 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		});
 	}
 
+	// Register A Cappella handlers (voice sessions). Registration is free: the
+	// session service, its providers, and the dispatch executor are all built
+	// lazily on the first start-session, so an app with the Encore Feature off
+	// pays nothing for these channels being present.
+	const { registerACappellaHandlers } =
+		require('../handlers/acappella') as typeof import('../handlers/acappella');
+	registerACappellaHandlers({
+		settingsStore: deps.settingsStore,
+		getMainWindow: deps.getMainWindow,
+		// Multi-window dispatch: a spoken instruction has to land in the window that
+		// owns the agent. Sending it to whichever window is "main" would activate an
+		// agent that window does not own, which is how a window ends up showing
+		// "No agents".
+		getWindowForSession: (agentSessionId: string) => {
+			const windowId = deps.windowRegistry.getWindowForSession(agentSessionId);
+			return windowId ? (deps.windowRegistry.get(windowId)?.browserWindow ?? null) : null;
+		},
+		// Which window's HUD a voice session belongs to. Voice events are broadcast
+		// to every window like every other main -> renderer push, so this is what
+		// keeps a session the user opened in one window from drawing a HUD in all of
+		// them. A trigger with no window behind it (global hotkey, wake word, paired
+		// phone) lands on the focused window.
+		resolveVoiceWindowId: (sender) =>
+			(sender
+				? deps.windowRegistry.findBySender(sender)
+				: deps.windowRegistry.getFocusedAppWindow()
+			)?.id ?? null,
+		// A session bound to Quick Chat is shown by its window and delivered by
+		// its `send`. The controller is created after these handlers, so it is
+		// read when a session asks for it.
+		getQuickChat: () =>
+			(require('../../quick-chat') as typeof import('../../quick-chat')).getQuickChatController(),
+		safeSend: deps.safeSend,
+		audioHostDeps: deps.acappellaAudioHostDeps,
+		// The paired-device transport rides the web server's authenticated socket,
+		// so the QR code cannot be produced without its token and port.
+		getWebServer: deps.getWebServer,
+		// What the `voiceCurrentAgent` hotkey binds to. The renderer is the only
+		// thing that knows which agent is on screen, and it persists that here on
+		// every switch, so main can answer without a round trip - which matters,
+		// because a global hotkey handler cannot await one.
+		getFocusedAgentSessionId: () =>
+			(deps.sessionsStore.get('activeSessionId') as string | undefined) || null,
+		// The event source for the agent-output tap. It is the SAME emitter the
+		// desktop transcript listens to, which is what keeps what is spoken and what
+		// is on screen from drifting apart.
+		getProcessManager: () => deps.getProcessManager(),
+		getAgentType: (agentSessionId: string) => {
+			const sessions = (deps.sessionsStore.get('sessions', []) ?? []) as Array<{
+				id?: string;
+				agentType?: string;
+			}>;
+			return sessions.find((session) => session.id === agentSessionId)?.agentType;
+		},
+	});
+
+	// Register A Cappella model handlers (catalog, download, verify, disk). Also
+	// free: the catalog is a frozen constant and the downloader is built lazily, so
+	// nothing here reaches the network until the user presses Download.
+	const { registerACappellaModelsHandlers } =
+		require('../handlers/acappella-models') as typeof import('../handlers/acappella-models');
+	registerACappellaModelsHandlers({
+		settingsStore: deps.settingsStore,
+		safeSend: deps.safeSend,
+	});
+
+	// Register the core Local Models handlers (`localModels:*`). Ungated, because
+	// Local Models is a core service voice is only one consumer of; the A Cappella
+	// channels above delegate to the same service. Equally free: nothing reaches
+	// the network until the user presses Download or Install.
+	const { registerLocalModelsHandlers } =
+		require('../handlers/local-models') as typeof import('../handlers/local-models');
+	registerLocalModelsHandlers({ safeSend: deps.safeSend });
+
 	// Register Plugins handlers (community plugin subsystem, list-only in Phase 0).
 	// Guard to avoid loading when lazy plugin bootstrap handles IPC.
 	const pluginManager = deps.getPluginManager();
@@ -521,6 +612,13 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 	deps.windowRegistry.onChange((change) => {
 		if ((change.type === 'name-changed' || change.type === 'panel-changed') && change.windowId) {
 			saveWindowState(deps.windowStateStore, deps.windowRegistry, change.windowId);
+		}
+		// A voice session is shown by exactly one window, so closing that window
+		// would otherwise leave an open microphone with no surface anywhere.
+		if (change.type === 'removed' && change.windowId) {
+			void (
+				require('../handlers/acappella') as typeof import('../handlers/acappella')
+			).stopVoiceSessionForWindow(change.windowId);
 		}
 	});
 
@@ -743,7 +841,7 @@ export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getProcessManager: deps.getProcessManager,
 		getAgentDetector: deps.getAgentDetector,
 		agentConfigsStore: deps.agentConfigsStore,
-		// Grooming reads the utility-agent selection at spawn time.
+		// Grooming reads the Model Map at spawn time.
 		settingsStore: deps.settingsStore,
 	});
 
@@ -807,6 +905,7 @@ export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getAgentDetector: deps.getAgentDetector,
 		agentConfigsStore: deps.agentConfigsStore,
 		settingsStore: deps.settingsStore,
+		safeSend: deps.safeSend,
 	});
 
 	// AI Command handlers (plain-English request -> one shell command line).

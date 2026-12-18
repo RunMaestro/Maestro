@@ -100,7 +100,11 @@ describe('ReauthModal PTY lifecycle and SSH routing safety', () => {
 		await flushSpawn();
 
 		const ptySessionId: string = mockSpawnTerminalTab.mock.calls[0][0].sessionId;
-		expect(ptySessionId.startsWith('reauth-sess-1-terminal-')).toBe(true);
+		// Keyed per agent AND provider account, so a second outage on another
+		// provider opens its own login shell.
+		expect(
+			ptySessionId.startsWith(`reauth-sess-1-${providerAuthKey('claude-code')}-terminal-`)
+		).toBe(true);
 		expect(screen.getByTestId('xterm-mock').getAttribute('data-session-id')).toBe(ptySessionId);
 		expect(mockWrite).not.toHaveBeenCalled();
 

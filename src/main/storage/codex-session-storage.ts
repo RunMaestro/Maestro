@@ -1,3 +1,7 @@
+import {
+	listCodexSessionFiles,
+	extractSessionIdFromFilename,
+} from '../../shared/maestro-lib/codex/session-files';
 import { parseNativeLines } from '../../shared/maestro-lib/translation/native-records';
 /**
  * Codex CLI Session Storage Implementation
@@ -52,7 +56,6 @@ import {
 	isZstdTranscript,
 	readFirstJsonlLine,
 	readTranscriptText,
-	transcriptFileStem,
 	uniqueTranscriptFiles,
 } from '../utils/jsonl-stream';
 import {
@@ -119,21 +122,6 @@ interface CodexToolUseEntry {
 		input?: unknown;
 		output?: string;
 	};
-}
-
-/**
- * Extract the session ID (UUID) from a Codex session filename
- * Format: rollout-TIMESTAMP-UUID.jsonl, or rollout-TIMESTAMP-UUID.jsonl.zst once
- * Codex compressed it (the same session, so the same ID).
- */
-function extractSessionIdFromFilename(filename: string): string | null {
-	// Match pattern: rollout-YYYYMMDD_HHMMSS_MMM-UUID.jsonl or similar
-	const match = filename.match(/rollout-[\d_]+-([a-f0-9-]+)\.jsonl(?:\.zst)?$/i);
-	if (match) {
-		return match[1];
-	}
-	// Fallback: use filename without extension
-	return transcriptFileStem(filename) ?? filename;
 }
 
 /**
@@ -378,24 +366,16 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		unreadable?: { dirs: number },
 		sshConfig?: SshRemoteConfig
 	): Promise<Array<{ filePath: string; filename: string }>> {
+		// A local account walks its rollouts through the shared lister.
+		if (!sshConfig) {
+			return listCodexSessionFiles(this.getSessionsDir(accountDir), undefined, unreadable);
+		}
 		const storageFs = createStorageFs(sshConfig);
-		const sessionsDir = storageFs.isRemote
-			? this.getRemoteSessionsDir(accountDir)
-			: this.getSessionsDir(accountDir);
+		const sessionsDir = this.getRemoteSessionsDir(accountDir);
 		const sessionFiles: Array<{ filePath: string; filename: string }> = [];
 		const missed = (error: unknown): void => {
 			if (unreadable && (error as NodeJS.ErrnoException)?.code !== 'ENOENT') unreadable.dirs++;
 		};
-
-		if (!storageFs.isRemote) {
-			try {
-				await fs.access(sessionsDir);
-			} catch (error) {
-				const code = (error as NodeJS.ErrnoException)?.code;
-				if (code !== 'ENOENT' && code !== 'ENOTDIR') missed(error);
-				return [];
-			}
-		}
 
 		const years = await storageFs.listDir(sessionsDir, missed);
 		if (!years) return [];

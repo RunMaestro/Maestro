@@ -55,6 +55,18 @@ describe('usageReportingFor', () => {
 	});
 });
 
+describe('TurnCapture served model', () => {
+	it('keeps the latest model the provider reported, and none when it reported none', () => {
+		expect(capture('codex', [{ type: 'init', sessionId: 's' }]).servedModel).toBeUndefined();
+		const turn = capture('codex', [
+			{ type: 'init', sessionId: 's', servedModel: 'gpt-6' },
+			{ type: 'system' },
+			{ type: 'system', servedModel: 'gpt-6.1-sol' },
+		]);
+		expect(turn.servedModel).toBe('gpt-6.1-sol');
+	});
+});
+
 describe('TurnCapture session id', () => {
 	it('keeps the first id announced', () => {
 		const turn = capture('opencode', [

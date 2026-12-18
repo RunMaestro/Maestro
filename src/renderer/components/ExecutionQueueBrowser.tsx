@@ -36,6 +36,7 @@ import { QueuedMergeConfirmModal } from './QueuedMergeConfirmModal';
 import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
 import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
+import { queuedTurnPills } from '../utils/providerTabSessions';
 import { MiniBadge } from './ui/MiniBadge';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
 import { useIsHeldRetryItem } from '../stores/retryStore';
@@ -907,8 +908,8 @@ function QueueItemRow({
 						<FittingPillRow>
 							<TurnSettingPills
 								theme={theme}
-								model={item.turnSettings?.model}
-								effort={item.turnSettings?.effort}
+								providerLast
+								{...queuedTurnPills(item.turnSettings)}
 							/>
 						</FittingPillRow>
 						<div className="flex items-center justify-end gap-1">

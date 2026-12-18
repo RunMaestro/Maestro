@@ -2,6 +2,7 @@ import { ipcRenderer } from 'electron';
 import { subscribeIpc } from '../ipc-helpers';
 import type { AITabData } from '../../web-server/types';
 import type { MediaOpenMode } from '../../../shared/mediaTypes';
+import type { OpenUiSurfaceRequest } from '../../../shared/uiSurfaces';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../../shared/snoozeCommands';
 import type { DraftCommandRequest, DraftCommandResult } from '../../../shared/draftCommands';
 import type {
@@ -14,6 +15,7 @@ import type {
 	MessagePinCommandResult,
 } from '../../../shared/messagePinCommands';
 import type { MessageDeleteRequest, MessageDeleteResult } from '../../../shared/messageDeletion';
+import type { NavigateRequest, NavigateResult } from '../../../shared/interfaceNavigation';
 import type {
 	ThroughputGaugeCommandRequest,
 	ThroughputGaugeCommandResult,
@@ -59,6 +61,53 @@ export function createTabRemoteApi() {
 		 * Send response for remote new tab
 		 */
 		sendRemoteNewTabResponse: (responseChannel: string, result: { tabId: string } | null): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
+		 * Subscribe to a request to land on one specific AI tab.
+		 *
+		 * Separate from `onRemoteSelectTab` because this one ANSWERS: the caller
+		 * (A Cappella's dispatch executor) has to know whether the tab was simply
+		 * focused, woken out of a snooze, or reopened from the closed-tab history,
+		 * and only the renderer can tell it apart.
+		 */
+		onRemoteFocusAiTab: (
+			callback: (sessionId: string, tabId: string, responseChannel: string) => void
+		): (() => void) => {
+			const handler = (_: unknown, sessionId: string, tabId: string, responseChannel: string) =>
+				callback(sessionId, tabId, responseChannel);
+			ipcRenderer.on('remote:focusAiTab', handler);
+			return () => ipcRenderer.removeListener('remote:focusAiTab', handler);
+		},
+
+		/**
+		 * Subscribe to `navigate_command` (`maestro-cli nav` and the voice
+		 * Operator): the keyboard's own Next / Previous Unread, Agent, and Tab
+		 * walks, the unread filters, and a read of where the window is. A round
+		 * trip: every verb answers with where the window landed.
+		 */
+		onRemoteNavigateCommand: (
+			callback: (request: NavigateRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:navigateCommand', callback),
+
+		/** Send the answer for `remote:navigateCommand`. */
+		sendRemoteNavigateCommandResponse: (responseChannel: string, result: NavigateResult): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
+		 * Send response for a remote AI tab focus
+		 */
+		sendRemoteFocusAiTabResponse: (
+			responseChannel: string,
+			result: {
+				ok: boolean;
+				tabId?: string;
+				action?: 'focused' | 'woke' | 'reopened';
+				reason?: string;
+			}
+		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},
 
@@ -315,12 +364,7 @@ export function createTabRemoteApi() {
 		 * and `tab` (when present) has already been validated against it in
 		 * the main process.
 		 */
-		onRemoteOpenModal: (
-			callback: (payload: {
-				surface: string;
-				tab?: string;
-				params?: Record<string, string>;
-			}) => void
-		): (() => void) => subscribeIpc('remote:openModal', callback),
+		onRemoteOpenModal: (callback: (params: OpenUiSurfaceRequest) => void): (() => void) =>
+			subscribeIpc('remote:openModal', callback),
 	};
 }

@@ -25,6 +25,7 @@ import type {
 	UsageExportFormat,
 	UsageExportResult,
 } from '../../shared/stats-types';
+import type { ModelUsage } from '../../shared/local-models/model-usage';
 export type {
 	QueryEvent,
 	AutoRunSession,
@@ -82,6 +83,10 @@ export function createStatsApi() {
 			'get-autorun-turns-by-hour'
 		),
 		getAggregation: invoke<[range: StatsTimeRange], StatsAggregation>('get-aggregation'),
+		// What every model other than a provider's own did in a range, per source,
+		// task and agent (the Models tab). Names are resolved in the main process.
+		getModelUsage: (range: StatsTimeRange = 'week'): Promise<ModelUsage> =>
+			ipcRenderer.invoke('stats:get-model-usage', range),
 		getDelegationTotals: (range: StatsTimeRange = 'all'): Promise<DelegationTotals> =>
 			ipcRenderer.invoke('stats:get-delegation-totals', range),
 		getDelegationByDay: (range: StatsTimeRange = 'all'): Promise<DelegationDay[]> =>

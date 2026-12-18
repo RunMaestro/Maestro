@@ -39,6 +39,8 @@ import { AgentDelegationCard } from '../../AgentDelegationCard';
 import { DispatchCallbackCard } from '../../DispatchCallbackCard';
 import { parseDispatchCallbackPrompt } from '../../../../shared/dispatchCallbackCard';
 import { ContextCompactionCard } from '../../ContextCompactionCard';
+import { RefusalSideStepCard } from '../../RefusalSideStepCard';
+import { ContextTranslationCard } from '../../ContextTranslationCard';
 import { ShellCommandCard } from '../../ShellCommandCard';
 import { getTokenSourcePill } from '../../../../shared/claudeTokenModeLabel';
 import { stripBlankLineEdges } from '../../../../shared/stringUtils';
@@ -117,7 +119,7 @@ function LogTimestamp({ timestamp }: { timestamp: number }): React.ReactElement 
 
 /**
  * Shared row shell for non-bubble transcript cards (shell commands, snooze
- * returns, delegations, dispatch callbacks, context compactions, retry status)
+ * returns, delegations, dispatch callbacks, context compactions, side-stepped refusals, retry status)
  * so every card aligns with the message gutter and carries the same
  * `data-log-*` attributes and content-visibility hint.
  */
@@ -256,6 +258,7 @@ const LogItemInner = memo(
 		bionifyAlgorithm,
 		userMessageAlignment,
 		responseDurationMs,
+		showTurnProvider,
 		steerRunContinues,
 		codexDirectives,
 		codexFollowupTabId,
@@ -622,9 +625,8 @@ const LogItemInner = memo(
 			);
 		}
 
-		// Maestro compacted the conversation to get a refused turn through. Same
-		// clean pill row as a hand-off: it marks where it happened and asks nothing.
-		if (log.contextCompaction) {
+		// Context changes share the compact hand-off row, outside response grouping.
+		if (log.contextCompaction || log.contextTranslation || log.refusalSideStep) {
 			return (
 				<LogCardRow
 					rowRef={logItemRef}
@@ -633,7 +635,13 @@ const LogItemInner = memo(
 					compact
 					contentVisibility={LOG_ROW_CV_36}
 				>
-					<ContextCompactionCard log={log} theme={theme} />
+					{log.contextTranslation ? (
+						<ContextTranslationCard translation={log.contextTranslation} theme={theme} />
+					) : log.refusalSideStep ? (
+						<RefusalSideStepCard log={log} theme={theme} />
+					) : (
+						<ContextCompactionCard log={log} theme={theme} />
+					)}
 				</LogCardRow>
 			);
 		}
@@ -1265,7 +1273,12 @@ const LogItemInner = memo(
 					    measures and sets `data-collides`. On a wide bubble it stays put. */}
 					{!crossAgent &&
 						log.source !== 'user' &&
-						((isClaudeCode && showProviderModePill) || log.turnModel || log.turnEffort) && (
+						((isClaudeCode && showProviderModePill) ||
+							showTurnProvider ||
+							log.turnModel ||
+							log.turnEffort ||
+							log.turnRunOn ||
+							log.turnAuto) && (
 							<div
 								ref={turnPillsRef}
 								className="absolute bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1 max-w-[60%] pointer-events-none select-none transition-opacity duration-150 group-hover:data-[collides]:opacity-0"
@@ -1292,7 +1305,14 @@ const LogItemInner = memo(
 											</span>
 										);
 									})()}
-								<TurnSettingPills theme={theme} model={log.turnModel} effort={log.turnEffort} />
+								<TurnSettingPills
+									theme={theme}
+									provider={showTurnProvider ? log.turnProvider : undefined}
+									model={log.turnModel}
+									effort={log.turnEffort}
+									runOn={log.turnRunOn}
+									auto={log.turnAuto}
+								/>
 							</div>
 						)}
 					{/* Jump to top of this message - bottom left corner */}
@@ -1515,6 +1535,12 @@ const LogItemInner = memo(
 			prevProps.log.steerState === nextProps.log.steerState &&
 			prevProps.steerRunContinues === nextProps.steerRunContinues &&
 			prevProps.log.renderStyle === nextProps.log.renderStyle &&
+			prevProps.log.turnProvider === nextProps.log.turnProvider &&
+			prevProps.log.contextTranslation === nextProps.log.contextTranslation &&
+			prevProps.log.turnModel === nextProps.log.turnModel &&
+			prevProps.log.turnEffort === nextProps.log.turnEffort &&
+			prevProps.log.turnRunOn === nextProps.log.turnRunOn &&
+			prevProps.log.turnAuto === nextProps.log.turnAuto &&
 			prevProps.log.metadata?.hiddenProgress === nextProps.log.metadata?.hiddenProgress &&
 			prevProps.log.metadata?.toolState?.status === nextProps.log.metadata?.toolState?.status &&
 			prevProps.log.metadata?.toolState?.input === nextProps.log.metadata?.toolState?.input &&
@@ -1568,10 +1594,10 @@ const LogItemInner = memo(
 			prevProps.onTogglePin === nextProps.onTogglePin &&
 			prevProps.onShowPins === nextProps.onShowPins &&
 			prevProps.publishedGistUrl === nextProps.publishedGistUrl &&
-			// Unlike isClaudeCode/isAdaptiveMode, which are fixed for the life of an
-			// agent, this one is a toggle the user flips while looking at the
-			// transcript - leave it out and every message already on screen keeps its
-			// pill until something unrelated re-renders it.
+			// Captured attribution can arrive without changing the message text.
+			prevProps.showTurnProvider === nextProps.showTurnProvider &&
+			prevProps.isClaudeCode === nextProps.isClaudeCode &&
+			prevProps.isAdaptiveMode === nextProps.isAdaptiveMode &&
 			prevProps.responseDurationMs === nextProps.responseDurationMs &&
 			prevProps.showProviderModePill === nextProps.showProviderModePill &&
 			prevProps.chatRawTextKeys === nextProps.chatRawTextKeys

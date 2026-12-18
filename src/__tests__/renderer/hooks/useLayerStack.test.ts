@@ -728,6 +728,47 @@ describe('useLayerStack', () => {
 			expect(closed!).toBe(false);
 		});
 
+		it('skips a passive layer when asked, so a floating HUD is never what closes', async () => {
+			const { result } = renderHook(() => useLayerStack());
+			const modal = vi.fn();
+			const hud = vi.fn();
+
+			act(() => {
+				result.current.registerLayer(createModalLayer({ priority: 100, onEscape: modal }));
+				result.current.registerLayer(
+					createOverlayLayer({ priority: 900, blocksAppShortcuts: false, onEscape: hud })
+				);
+			});
+
+			let closed: boolean;
+			await act(async () => {
+				closed = await result.current.closeTopLayer({ skipPassive: true });
+			});
+
+			expect(closed!).toBe(true);
+			expect(modal).toHaveBeenCalledTimes(1);
+			expect(hud).not.toHaveBeenCalled();
+		});
+
+		it('reports nothing closed when only passive layers are open', async () => {
+			const { result } = renderHook(() => useLayerStack());
+			const hud = vi.fn();
+
+			act(() => {
+				result.current.registerLayer(
+					createOverlayLayer({ blocksAppShortcuts: false, onEscape: hud })
+				);
+			});
+
+			let closed: boolean;
+			await act(async () => {
+				closed = await result.current.closeTopLayer({ skipPassive: true });
+			});
+
+			expect(closed!).toBe(false);
+			expect(hud).not.toHaveBeenCalled();
+		});
+
 		it('should call the escape handler of the top layer', async () => {
 			const { result } = renderHook(() => useLayerStack());
 			const handler = vi.fn();

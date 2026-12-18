@@ -13,6 +13,7 @@
  *   surface   A `UI_SURFACES` id, opened the same way `maestro-cli open` does.
  *             Omit it for a shot of the main window with nothing open.
  *   tab       Optional tab id within that surface (deep-link).
+ *   group     Group id, for a surface that opens on one group (`--group`).
  *   settleMs  Extra wait before the shutter, for a surface that loads async
  *             (a chart, a file tree, a graph). Defaults to SETTLE_MS.
  *   note      Why this shot exists. Read by the next person deciding whether
@@ -22,7 +23,7 @@
 /** Default pause between opening a surface and capturing it. */
 const SETTLE_MS = 900;
 
-/** @type {{name: string, surface?: string, tab?: string, settleMs?: number, note?: string}[]} */
+/** @type {{name: string, surface?: string, tab?: string, group?: string, settleMs?: number, note?: string}[]} */
 const SHOTS = [
 	{
 		name: 'main-screen',
@@ -74,6 +75,15 @@ const SHOTS = [
 	{ name: 'snoozed-tabs', surface: 'snoozed-tabs' },
 	{ name: 'quick-actions', surface: 'quick-actions', note: 'Cmd+K palette.' },
 	{ name: 'about', surface: 'about' },
+
+	// Group Settings, on the seeded PROJECTS group.
+	{
+		name: 'group-settings-lifecycle',
+		surface: 'group-settings',
+		group: '00000000-0000-4000-a000-000000000002',
+		tab: 'lifecycle',
+		note: 'Onboarding and Offboarding prompts. The seed gives PROJECTS both.',
+	},
 ];
 
 module.exports = { SHOTS, SETTLE_MS };

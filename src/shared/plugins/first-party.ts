@@ -40,6 +40,7 @@ export type FirstPartyEncoreFlag =
 	| 'opencodeServer'
 	| 'concerto'
 	| 'groupsPlus'
+	| 'aCappella'
 	| 'webLogin'
 	| 'computerHistory'
 	| 'quickChat'
@@ -50,7 +51,8 @@ export type FirstPartyEncoreFlag =
 	| 'crew'
 	| 'recall'
 	| 'studio'
-	| 'ompWorkbench';
+	| 'ompWorkbench'
+	| 'sketchBook';
 
 /** A supervised background service a first-party plugin runs. */
 export interface FirstPartyBackgroundService {
@@ -1048,6 +1050,97 @@ export const GROUPS_PLUS_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	backgroundServices: [],
 };
 
+/** A Cappella: the voice interface. The session lives headless in the main
+ * process (see `docs/architecture/acappella/system-overview.md`), so the
+ * disclosure below covers what the SESSION touches, not what a renderer HUD
+ * happens to render. Enabling the flag only makes the Voice Setup surface
+ * reachable: no device is opened, no model downloaded, no socket dialled until
+ * the user explicitly starts a session. */
+export const A_CAPPELLA_FIRST_PARTY_PLUGIN_ID = 'com.maestro.acappella';
+
+export const A_CAPPELLA_FIRST_PARTY_PLUGIN_PERMISSIONS: readonly PermissionRequest[] = [
+	{
+		capability: 'settings:read',
+		reason:
+			'Re-read the A Cappella Encore flag and the configured speech provider tier before starting a voice session.',
+	},
+	{
+		capability: 'sessions:read',
+		reason:
+			'Build the agent roster (names, agent types, working directories, tabs) the router matches a spoken request against.',
+	},
+	// NOTE: `agents:dispatch` is deliberately ABSENT, for the same reason it is
+	// absent from Pianola and Concerto: a spoken request resolves to an agent and
+	// tab at runtime, which a static manifest allowlist scope cannot name. Voice
+	// dispatch is HOST-OWNED - the route executor drives the existing tab bridge
+	// and IPC handlers, gated by the Encore flag and by the user having started a
+	// session out loud.
+] as const;
+
+export const A_CAPPELLA_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: A_CAPPELLA_FIRST_PARTY_PLUGIN_ID,
+	name: 'A Cappella',
+	description:
+		'Talk to Maestro. Speak a request, have it routed to the right agent and tab, and hear the reply read back.',
+	firstParty: true,
+	category: 'ui',
+	permissions: A_CAPPELLA_FIRST_PARTY_PLUGIN_PERMISSIONS,
+	settingsNamespace: 'aCappella',
+	encoreFlag: 'aCappella',
+	releaseDate: '2026-08-28',
+	// No supervised background service yet: the voice session service is inert
+	// until `startSession()` is called and returns to idle on stop, so disabling
+	// the flag leaves nothing running. Wake-word listening (a later phase) is the
+	// first thing here that would need a supervised entry.
+	backgroundServices: [],
+	usage: {
+		overview: [
+			'Say a request out loud. Maestro transcribes it, works out which agent and tab you meant, sends it there, and reads the reply back to you.',
+			'A session has a mode. Conductor routes each request to the agent and tab it is about. Agent sends everything to the agent in front. Tab sends every sentence, word for word, to the tab in front. Switch between them in the Voice HUD.',
+			'By default speech recognition, the wake word and the voice all run on models on this computer. Nothing is downloaded until you press Download in Voice Setup, and the microphone opens only when you start a session.',
+		],
+		steps: [
+			{
+				title: 'Download the models',
+				body: 'Open Voice Setup below and press Download. It lists each model, its size and its license first. Later leaves voice on and unconfigured.',
+			},
+			{
+				title: 'Start a session',
+				body: 'Press a hotkey, or click the microphone under Send in the composer. macOS asks for the microphone the first time.',
+			},
+			{
+				title: 'Talk',
+				body: 'The Voice HUD shows what was heard, where it went, and the reply as it is spoken. Minimize keeps the session; close ends it.',
+			},
+		],
+		access: [
+			{ label: 'Talk to Maestro (Conductor), from any app', shortcutId: 'voiceConductor' },
+			{ label: 'Talk to the agent in front', shortcutId: 'voiceCurrentAgent' },
+			{ label: 'Talk to the agent in front', menu: 'the microphone under Send in the composer' },
+			{ label: 'Talk to one agent', menu: 'right-click the agent in the Left Bar' },
+			{ label: 'Talk to the Conductor', commandPalette: 'Talk to the Conductor' },
+			{ label: 'Download or check the models', commandPalette: 'Set Up Voice Models' },
+			{ label: 'End the session', commandPalette: 'End Voice Session' },
+		],
+		agentCommands: [
+			{ label: 'Read the session (--json for scripting)', command: 'maestro-cli voice status' },
+			{ label: 'Start a Conductor session', command: 'maestro-cli voice start --conductor' },
+			{
+				label: 'Start a session on one agent',
+				command: 'maestro-cli voice start --agent <agent-id>',
+			},
+			{ label: 'End the session', command: 'maestro-cli voice stop' },
+		],
+		notes: [
+			'Nothing starts itself. Turning A Cappella on opens no microphone, downloads nothing, and starts no session.',
+			'A model that is missing is named, with how to get it. Maestro never swaps a local provider for a cloud one on its own.',
+			'There is one microphone and one session. Starting a second session replaces the first.',
+			'Turning A Cappella off ends the session, releases both hotkeys, and stops the wake word. Downloaded models stay until you remove them.',
+		],
+		docsSlug: 'voice-mode',
+	},
+};
+
 /** Web Login gates the web interface host-side: the login routes, the cookie
  * check on every token route and the WebSocket upgrade all live in the web
  * server, and the accounts file is reachable only through `webLogin:*` IPC
@@ -1922,6 +2015,63 @@ export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 };
 
 /**
+ * Sketch Book is a collaborative Excalidraw whiteboard an agent spawns in a
+ * native `sketch` tab. The conductor can share it through RunMaestro.ai, and
+ * the spawning agent reads and writes the canvas through the `maestro-sketch`
+ * MCP server. Everything a guest writes passes the guardrail gate before the
+ * agent sees it.
+ */
+export const SKETCH_BOOK_FIRST_PARTY_PLUGIN_ID = 'com.maestro.sketch-book';
+
+export const SKETCH_BOOK_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: SKETCH_BOOK_FIRST_PARTY_PLUGIN_ID,
+	name: 'Sketch Book',
+	description:
+		'A collaborative Excalidraw whiteboard an agent can draw on, shareable with guests through RunMaestro.ai.',
+	firstParty: true,
+	category: 'agents',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason:
+				'Re-read the Sketch Book Encore flag and its guardrail screening setting before serving any bridge request or room frame.',
+		},
+		{
+			capability: 'agents:read',
+			reason:
+				'Resolve the owning Maestro agent at the MCP bridge handshake, so an agent sees only the sketches it spawned.',
+		},
+		// NOTE: canvas reads and writes happen over the HOST-OWNED socket bridge
+		// to the agent's own `maestro-sketch` MCP subprocess, and sharing runs
+		// over a host-owned room socket to RunMaestro.ai. No broker verb models
+		// "expose a whiteboard to an agent's MCP tool" or "relay an end-to-end
+		// encrypted room", so that authority stays host-owned - the same
+		// precedent as Coworking's terminal/browser bridge. Sketch files live in
+		// the host userData (`sketches/<agentId>/`), not plugin storage.
+	],
+	settingsNamespace: 'sketchBook',
+	encoreFlag: 'sketchBook',
+	releaseDate: '2026-10-26',
+	// No supervised background service: the `maestro-sketch` MCP bridge socket
+	// is host-owned and follows the flag through the Encore lifecycle
+	// (main/index.ts), and a sketch's room lives with its open session.
+	backgroundServices: [],
+	usage: {
+		overview: [
+			'Sketch Book gives an agent a whiteboard. The agent can open a sketch in a background tab, then read and draw on the canvas with its own tools, including Mermaid diagrams converted to shapes.',
+			'You can share a sketch through RunMaestro.ai so guests read and edit it live from a web link, and ask the agent for help with @bot in the room chat. The room is end-to-end encrypted.',
+		],
+		notes: [
+			'Only you can share a sketch. An agent can create one, but sharing is always a human action.',
+			'Everything a guest writes passes a guardrail screen on this computer before the agent sees it, and it fails closed. Flagged content is withheld, not deleted.',
+			'Once a guest has edited a sketch, your own @bot requests run restricted unless you choose to run one with full access.',
+			'Local agents only: an SSH-remote agent cannot open a Sketch Book.',
+		],
+		docsSlug: 'sketch-book',
+	},
+};
+
+/**
  * Every first-party plugin definition, in marketplace display order (matches
  * the pre-lift BUILTIN_FEATURES tile order).
  */
@@ -1935,12 +2085,14 @@ export const FIRST_PARTY_PLUGIN_DEFINITIONS: readonly FirstPartyPluginDefinition
 	OPENCODE_SERVER_FIRST_PARTY_PLUGIN,
 	CONCERTO_FIRST_PARTY_PLUGIN,
 	GROUPS_PLUS_FIRST_PARTY_PLUGIN,
+	A_CAPPELLA_FIRST_PARTY_PLUGIN,
 	WEB_LOGIN_FIRST_PARTY_PLUGIN,
 	COMPUTER_HISTORY_FIRST_PARTY_PLUGIN,
 	QUICK_CHAT_FIRST_PARTY_PLUGIN,
 	MAESTRO_RUN_FIRST_PARTY_PLUGIN,
 	THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN,
 	DATAVIEW_FIRST_PARTY_PLUGIN,
+	SKETCH_BOOK_FIRST_PARTY_PLUGIN,
 	PROMPT_LINKS_FIRST_PARTY_PLUGIN,
 	CREW_FIRST_PARTY_PLUGIN,
 	RECALL_FIRST_PARTY_PLUGIN,
@@ -1966,12 +2118,14 @@ export const FIRST_PARTY_PLUGINS: Readonly<
 	opencodeServer: OPENCODE_SERVER_FIRST_PARTY_PLUGIN,
 	concerto: CONCERTO_FIRST_PARTY_PLUGIN,
 	groupsPlus: GROUPS_PLUS_FIRST_PARTY_PLUGIN,
+	aCappella: A_CAPPELLA_FIRST_PARTY_PLUGIN,
 	webLogin: WEB_LOGIN_FIRST_PARTY_PLUGIN,
 	computerHistory: COMPUTER_HISTORY_FIRST_PARTY_PLUGIN,
 	quickChat: QUICK_CHAT_FIRST_PARTY_PLUGIN,
 	maestroRun: MAESTRO_RUN_FIRST_PARTY_PLUGIN,
 	throughputGauge: THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN,
 	dataview: DATAVIEW_FIRST_PARTY_PLUGIN,
+	sketchBook: SKETCH_BOOK_FIRST_PARTY_PLUGIN,
 	promptLinks: PROMPT_LINKS_FIRST_PARTY_PLUGIN,
 	crew: CREW_FIRST_PARTY_PLUGIN,
 	recall: RECALL_FIRST_PARTY_PLUGIN,

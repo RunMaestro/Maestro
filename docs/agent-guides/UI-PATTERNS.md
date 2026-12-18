@@ -227,6 +227,7 @@ Dialog-style modals can offer persisted, center-anchored drag-to-resize via `use
 The shared `<Modal>` component wires this up automatically via `resizable`/`resizeKey`/`defaultSize`/`minSize`/`maxSize` props, but **resizing only activates when the caller passes an explicit, stable `resizeKey`.** Omitting it (the default for most `<Modal>` callers - simple confirms, help dialogs) falls back to the legacy fixed `width`/`maxHeight`/`scaleWidthWithFont` sizing instead of a title-derived key: a title/priority-derived fallback isn't stable across unrelated dialogs (every default-titled `ConfirmModal` would otherwise collide on one persisted size). Bespoke modal shells that don't use `<Modal>` (e.g. `QuitConfirmModal.tsx`) should stay off `useResizableModal` entirely if they're simple, non-resizable confirms.
 
 - `useResizableModal` (`src/renderer/hooks/ui/useResizableModal.ts`) owns the drag. Like `useResizablePanel` it writes to the DOM during the drag and commits React state once on mouseup. Deltas are doubled because the card is centered: growing the width by W moves the right edge by only W/2, so doubling keeps the grip under the pointer.
+- Pass `autoHeight: true` for a surface that grows with its contents until the user resizes it. The first drag starts from its rendered height, saves both dimensions, and switches to a fixed size. Double-clicking a handle restores automatic height. Viewport changes alone do not create a saved size. Document Chat uses this with a `bottom-left` anchor and only `n`, `e`, and `ne` handles; its transcript fills a manually sized frame and otherwise grows up to `min(64vh, 640px)` within the preview's bounds.
 - **A surface that is NOT centered passes `anchor="top-left"`**, which drops that doubling and tracks the cursor 1:1. That is the case for anything pinned to a corner rather than to the viewport - a dropdown hanging off its trigger, a popover (`PipelineSelector` is the reference caller). Such a surface must expose only the `s`, `e` and `se` handles, or just `ModalResizeGrip`: dragging `n` or `w` would have to move the anchor, which the hook does not do. Give it a `minSize` of its own too, or the 320 x 240 default floor makes a small menu unresizable.
 - Sizes persist in one `modalSizes` map in `uiStore`, keyed by `resizeKey`, written through to settings and hydrated by `loadAllSettings` on startup.
 - `defaultSize` is the size before any drag: its width falls back to the `width` prop and its height to 320, so a modal that opts in without declaring one opens far shorter than its old `maxHeight` let it grow. Declare both.
@@ -1368,7 +1369,7 @@ Do NOT add a new hard-coded five-digit z-index. If a surface needs to sit above 
 
 ## Floating Widget Windows
 
-A floating widget is a small piece of Maestro in its own frameless, always-on-top desktop window, like Quick Chat. It floats over every app, on every desktop and monitor (a full-screen app's space only when shown there, via `followSpacesWhenSummoned()`), and stays up while the Maestro window is minimized or behind something else. The Throughput Gauge and the media player are the two today; A Cappella's voice widget is next. Design and history: `Plans/floating-widgets.md`.
+A floating widget is a small piece of Maestro in its own frameless, always-on-top desktop window, like Quick Chat. It floats over every app, on every desktop and monitor (a full-screen app's space only when shown there, via `followSpacesWhenSummoned()`), and stays up while the Maestro window is minimized or behind something else. The Throughput Gauge, media player, and A Cappella voice HUD use this pattern. Design and history: `Plans/floating-widgets.md`.
 
 ### When to use it
 
@@ -1378,7 +1379,7 @@ Use a floating widget for a glanceable readout or a small control set the user w
 
 1. **Id and spec** in `src/shared/floatingWidgets.ts`: add the id to `FLOATING_WIDGET_IDS`, an entry in `FLOATING_WIDGET_SPECS` (`defaultSize`, `minSize`, `authority`), and the widget's state and command types with an `is...Command()` guard. Every relay handler validates the id with `isFloatingWidgetId()` and every authority validates a command with its guard, so a new widget needs both.
 2. **Pick the authority**, the ONE window that owns the live state and takes the commands:
-   - `app`: the primary app window, when the state is produced there (the gauge's rate engine).
+   - `app`: the app window that produces the state. The gauge uses the primary window; A Cappella uses the originating voice-session window, retaining its focus and UI preferences.
    - `widget`: the widget's own window, when it owns something that cannot be copied (the media player's media element). A command to a `widget` authority creates its window hidden and is held until the window reports ready.
 
    Add the matching branch to `getAuthorityWindow` in `src/main/index.ts`. The controller itself comes from the `FLOATING_WIDGET_IDS.map(...)` there (`createFloatingWidgetWindow()` in `src/main/floating-widgets/floating-widget-window.ts`); pass `isEnabled` when the widget belongs to an Encore Feature.
@@ -1386,10 +1387,19 @@ Use a floating widget for a glanceable readout or a small control set the user w
 3. **Sync the state** with the helpers in `src/renderer/utils/windowStoreMirror.ts`:
    - Authority: `publishStoreState(id, store, select)` publishes a plain-JSON selection now and on every change (shallow-compared, at most one publish per 100ms), and `onWidgetCommand(id, handler)` answers commands.
    - Replica: `mirrorStoreState(id, store, apply)` seeds from the latest published state and applies each snapshot. It never publishes back.
-   - Either side acts through `sendWidgetCommand(id, command)`. When a replica's callers already use store actions (the media player), forward them through ONE wrapper over the action list (`installMediaPlaybackReplica()` in `src/renderer/stores/mediaPlaybackReplica.ts`), never per-action code. IDs and timestamps are made by the authority only, and only the authority writes persisted state.
-4. **The body** goes in `src/renderer/floatingWidget/`: a component that draws inside `<FloatingWidgetFrame>` (title strip as the OS drag region, X control, Escape closes), registered in `WIDGET_BODIES` in `FloatingWidgetRoot.tsx`. Share the drawing with the in-app card (the gauge's `ThroughputGaugeBody`) rather than forking it. A replica body's X sends a command (the gauge's `hide`), so the authority's latch and the window never disagree.
+   - Either side acts through `sendWidgetCommand(id, command)`. When a replica's callers already use store actions (the media player), forward them through ONE wrapper over the action list (`installMediaPlaybackReplica()` in `src/renderer/stores/mediaPlaybackReplica.ts`), never per-action code. Call forwarded actions from event handlers explicitly (`onClick={() => requestToggle()}`): passing the action directly forwards the React event, which IPC cannot serialize. IDs and timestamps are made by the authority only, and only the authority writes persisted state.
+4. **The body** goes in `src/renderer/floatingWidget/`: a component that draws inside `<FloatingWidgetFrame>` (title strip as the OS drag region, X control, Escape calls `onClose` unless `onEscape` is supplied), registered in `WIDGET_BODIES` in `FloatingWidgetRoot.tsx`. The media player uses `onEscape` to minimize while X stops playback; its Minus button also minimizes. Share the drawing with the in-app card (the gauge's `ThroughputGaugeBody`) rather than forking it. A replica body's X sends a command (the gauge's `hide`), so the authority's latch and the window never disagree.
 5. **Branch the host on `floatingWidgetsAvailable()`** (`src/renderer/utils/floatingWidgetMode.ts`): true drives the window (`window.maestro.floatingWidgets.show/hide` from the authority's visible state) and renders no in-app card; false renders the in-app card exactly as before. The browser build (`isWebDesktop()`) cannot open windows, so the in-app card is the fallback and must keep working. `ThroughputGaugeHost` and `MediaPlaybackHost` are the two references.
 6. **CLI parity:** the existing verbs must still reach the widget through the store (the window follows the store, not the other way round). A status read reports the window bounds through `floatingWidgets.getBounds(id)` (`throughput-gauge status` does).
+
+A Cappella registers `acappella-voice` with an app authority. `VoiceHud` publishes the shared
+`VoiceSessionProjection` and voice UI preferences; `VoiceWidget` mirrors them and draws the same
+HUD body inside `FloatingWidgetFrame`. Controls, including mode changes and transcript route
+chips, return as validated `VoiceWidgetCommand` messages. The main-process session and hidden
+audio host stay in place. Minimize hides the window and keeps the session; X or Escape ends the
+session. Ownership changes hide the previous HUD, and `canControlVisibility` refuses a previous
+owner's late hide after the next owner publishes. `canPublishState` drops trailing snapshots from the old owner. Quick Chat keeps its own voice controls.
+The explicit developer harness remains an in-app debugging surface.
 
 ### Rules
 
@@ -2409,6 +2419,8 @@ The Left Bar header is a single row that neither wraps nor scrolls, and the user
 
 **The row is three zones: identity, indicators, menu.** The wand and the wordmark sit in a `shrink-0` zone on the left, the hamburger in a `shrink-0` zone on the right, and every status control goes in the `flex-1 justify-center min-w-0` band between them (`data-testid="sidebar-header-indicators"`). `flex-1` is what centers the band: it takes whatever the two fixed zones leave and centers its contents in that, so the indicators read as their own group rather than as a tail on the wordmark. A new status control belongs in the band, not beside the wordmark.
 
+Voice has no header control. A Cappella lives at the foot of the Left Bar: in the expanded Left Bar, `VoiceDockButton` is the on/off microphone in the footer beside New Agent (shaped like the unread bell), and `VoiceDock` is a small voice panel above the footer only while a session runs (a centred microphone in a `VoiceLevelHalo` that also shuts and reopens the floor, the state and scope, the Tab / Agent / Conductor switch, and two corner controls: voice settings and expand to the full HUD); on the collapsed rail, `VoiceDock collapsed` is the glyph toggle above the expand button.
+
 **The MAESTRO wordmark is drawn in full or not at all.** It used to carry `truncate`, which rendered the brand as "MAE..." on a narrow sidebar. A clipped brand reads as a rendering bug, not as a deliberate space saving, so `SessionList` gates it on a width instead:
 
 ```ts
@@ -2761,3 +2773,77 @@ Column widths are explicit state seeded from each column's type, not measured. M
 | Settings store    | `src/renderer/stores/settingsStore.ts`                                                                      |
 | Record view       | `src/renderer/components/ui/RecordDetailModal.tsx`                                                          |
 | Parquet viewer    | `src/renderer/components/ParquetViewer/`                                                                    |
+
+## Commonly-reimplemented functions: UI components, theatre surfaces, settings forms and Sketch Book
+
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Formatting, IDs, and pricing
+
+- **The text of a group's pill:** `groupBadgeLabel(group)`, `GROUP_SHORT_LABEL_MAX_LENGTH` in `src/shared/formatters.ts`; `<GroupPill>` in `src/renderer/components/ui/GroupPill.tsx`; `withGroupShortLabel()` in `src/shared/groupAgentDefaults.ts` (never `abbreviateGroupName(group.name)` directly)
+
+#### Composer, queue, and transcript
+
+- **The label above a form field:** `<FormFieldLabel theme htmlFor?>` in `src/renderer/components/ui/FormFieldLabel.tsx`
+
+#### Notifications, modals, and surfaces
+
+- **The achievement share card image:** `renderAchievementShareImage()` in `src/renderer/utils/achievementShareImage.ts`; `resolveAchievementCardBackground()` in `src/shared/achievementCardBackgrounds.ts`; `copyAchievementShareImage()`, `saveAchievementShareImage()` in `src/renderer/services/achievementShare.ts`
+- **Chatting with a document:** `sendDocumentChatMessage()` / `resetDocumentChat()` / `popOutDocumentChat()` / `readDocumentChatView()` in `src/renderer/services/documentChat.ts`, bound to the panel by `useDocumentChat()` and drawn by `components/DocumentChat/`
+- **Open in Default App / Reveal in Finder from any client:** `openFileForUser()`, `openFileForUserLabel()`, `canRevealOnHost()`, `hostShellAvailable()` in `src/renderer/services/hostShell.ts` (never `shell.openPath` / `showItemInFolder` directly)
+
+#### UI components and widgets
+
+- **A painting on an empty state:** `art` on `<EmptyStatePlaceholder>`, `<EmptyStateArt>` in `src/renderer/components/ui/EmptyStatePlaceholder.tsx`; `PATRON_ART` in `src/renderer/constants/patronArt.ts`
+- **The gold ornate frame at any size:** `<GiltFrame>`, `<GiltFrameBorder>` in `src/renderer/components/ui/GiltFrame.tsx`; on a modal, `<Modal frame>`; on a canvas, `paintGiltFrame()`, `giltFrameLayout()` in `src/renderer/utils/giltFrameCanvas.ts`
+- **A modal hung in the gilt frame under the velvet bar (a theatre surface):** `<TheatreModal>`, `<TheatreModalBar>` in `src/renderer/components/ui/TheatreModal.tsx`; `theatreModalDefaultSize()` in `src/renderer/components/ui/theatreModalSize.ts`
+- **The house's cream admission ticket (stub, rows, a rule at the foot):** `<TheatreTicket>`, `<TheatreTicketRow>`, `<TheatreTicketHeading>`, `<TheatreTicketLine>` in `src/renderer/components/ui/TheatreTicket.tsx`
+- **The house's velvet and gilt buttons:** `<TheatreButton tone>` in `src/renderer/components/ui/TheatreButton.tsx`
+- **A celebration dressed as an Opening Night playbill:** `playbill` on `<CelebrationOverlay>`, `<PlaybillProgramme>`, `<PlaybillActions>` in `src/renderer/components/ui/CelebrationPlaybill.tsx`
+- **The runmaestro.ai bulb marquee (chasing bulbs, crest, sway):** `<MarqueeSign>`, `layoutMarqueeBulbs()` in `src/renderer/components/ui/MarqueeSign.tsx`
+- **Theatre colours (velvet, gold, ticket stock):** `THEATRE_COLORS`, `theatreGoldOn(bg)` in `src/renderer/utils/theatrePalette.ts`
+- **A conductor level's portrait (painting, or the silhouette fallback):** `<ConductorPortrait>` in `src/renderer/components/ConductorPortrait.tsx`, `getConductorPortraitSrc()` in `src/renderer/utils/conductorPortraits.ts`
+- **The title band at the top of a right-click menu:** `<ContextMenuHeader>`, `contextMenuHeaderForeground()`, `contextMenuIconStyle()` in `src/renderer/components/ui/ContextMenuHeader.tsx`
+- **Tabs across the top of a modal:** `<ModalTabStrip>`, `useModalTabs()`, `useModalTabCycling()`, `tabPanelProps()` in `src/renderer/components/ui/ModalTabStrip.tsx`
+- **Compact chat presentation:** `<ChatComposerSurface>`, `<ChatSendButton>`, `<ChatUserMessage>`, `<ChatTooltip>`, `<ChatIconButton>`, `<ChatThinkingButton>` in `src/renderer/components/ui/ChatSurface.tsx`
+- **Live chat progress:** `<ChatWorkingLine>` in `src/renderer/components/ui/ChatWorkingLine.tsx`
+- **Compact chat image drafts:** `useChatImageDraft()` in `src/renderer/hooks/input/useChatImageDraft.ts`
+- **The agent settings form (tabs and panels):** `buildAgentSettingsTabs()`, `firstTabWithError()`, `AGENT_SETTINGS_FIELD_TAB`, `isModelConfigOption()`, `<AgentProviderSelect>`, `<GeneralTab>` / `<ProviderTab>` / `<ModelsTab>` / `<PeersTab>` / `<SshTab>` in `src/renderer/components/AgentSettings/`
+- **The tabs of the agent settings form (ids and labels):** `AGENT_SETTINGS_TAB_IDS`, `AGENT_SETTINGS_TAB_LABELS`, `AgentSettingsTabId` in `src/shared/agentSettingsTabs.ts`; `AGENT_SETTINGS_SURFACE_TABS` in `src/shared/uiSurfaces.ts`
+- **A group's defaults for new agents:** `withGroupDefaults()` in `src/shared/groupAgentDefaults.ts`; `buildGroupDefaults()`, `groupDefaultsToForm()` in `src/renderer/components/GroupSettingsModal/groupDefaultsForm.ts` (copy-at-create; never read at spawn)
+- **Publishing a group's defaults to its existing agents:** `diffGroupDefaults()`, `applyGroupDefaultsToSession()`, `PUBLISHABLE_KEYS`, `directGroupMembers()` in `src/shared/groupAgentDefaults.ts`; `publishGroupDefaults()`, `undoGroupDefaultsPublish()` in `src/renderer/services/groupDefaultsPublish.ts`
+- **Seeding a new agent from its group's defaults:** `resolveGroupDefaultsSeed()`, `groupDefaultsCreateExtras()` in `src/shared/groupAgentDefaults.ts`; `applySeededTokenProxy()` in `src/renderer/services/groupDefaultsPublish.ts`; `<GroupSeedBanner>` in `src/renderer/components/NewInstanceModal/GroupSeedBanner.tsx`
+- **Seeding a create from outside the dialog (CLI):** `seedRemoteCreate()`, `seedableGroup()` in `src/renderer/services/groupSeededCreate.ts`; `groupDefaultsCreateFields()`, `GroupSeededCreateReport` in `src/shared/groupAgentDefaults.ts`
+- **Reading and describing a group's Group Settings in a CLI verb:** `readGroupSettingsFlags()`, `groupSettingsBlocker()`, `describeGroupSettings()`, `verifyPersistedGroupSettings()` in `src/cli/services/group-settings.ts`
+- **Writing a group's Group Settings from outside the dialog (CLI):** `applyRemoteGroupSettings()` in `src/renderer/services/groupSettingsRemote.ts`; `applyGroupDefaultsPatch()` in `src/renderer/components/GroupSettingsModal/groupDefaultsPatch.ts`; `src/shared/groupSettingsUpdate.ts`
+- **Writing the group list to disk and waiting for it (before answering a remote caller):** `flushGroupsToDisk(groups)` in `src/renderer/services/groupPersistence.ts`
+- **A group's Onboarding and Offboarding prompts (lifecycle hooks):** `firingLifecycleHook()`, `groupLifecycleProblem()`, `applyGroupLifecyclePatch()` in `src/shared/groupLifecycle.ts`; `startGroupOnboarding()`, `offboardBeforeRemoval()`, `runGroupLifecycleNow()` in `src/renderer/services/groupLifecycle.ts`
+- **Agent settings the dialog and `update-agent` both write (resilience, auto reset, extra directories, parked env):** `applyAgentConfigExtras()`, `parseAdditionalDirFlag()`, `AGENT_SWITCH_KEYS`, `AGENT_CONFIG_EXTRA_KEYS` in `src/shared/agentConfigExtras.ts`
+- **Editing an agent's env vars:** `<AgentEnvVarsSection>` in `src/renderer/components/shared/AgentEnvVarsSection.tsx`; `hideEnvVars` on `<AgentConfigPanel>` when it is mounted elsewhere; `agentEnvVarHandlers()` beside it
+- **Editing an agent's peer grants:** `<PeerAgentsSection>` in `src/renderer/components/shared/PeerAgentsSection.tsx`, fed by `usePeerFleet(groupId)` in `src/renderer/hooks/agent/usePeerFleet.ts`; `PeerGrants`, `PEER_GRANT_FIELDS`, `peerGrantAccessMap()`, `withPeerGrant()` in `src/shared/peerAgents.ts`
+
+#### Markdown, text, and fonts
+
+- **A unified diff of two texts already in memory:** `<TextDiff theme before after>` in `src/renderer/components/ui/TextDiff.tsx`, over `buildSyntheticGitDiff()` / `parseGitDiff()` in `src/renderer/utils/gitDiffParser.ts`
+
+#### Keyboard and shortcuts
+
+- **Handing a swallowed keystroke to the main keyboard handler:** `forwardKeyToMainHandler()` in `src/renderer/utils/keyForwarding.ts`
+
+#### Sketch Book
+
+- **Which keys the Sketch Book canvas gives to Maestro:** `isMaestroSketchKey()`, `sketchKeyRemaps()`, `relabelExcalidrawShortcuts()` in `src/renderer/components/SketchBook/sketchKeyboard.ts`, wired by `useSketchKeyboard()`
+- **Loading Excalidraw (Sketch Book):** `loadExcalidraw()`, `loadMermaidToExcalidraw()`, `installExcalidrawAssetPath()` in `src/renderer/components/SketchBook/excalidrawAssets.ts`; fonts copied by `excalidrawAssetsPlugin()` in `scripts/vite-excalidraw-assets.ts`
+- **Sketch Book wire frames and payloads:** `parseServerFrame()`, `buildGuardrailRejected()`, `roomPath()`, `isSketchRoomId()` in `src/shared/sketch/protocol.ts`; `encodePayload()`, `decodePayload()` in `src/shared/sketch/payloads.ts`
+- **Sketch Book end-to-end crypto (room key, AAD, frames, blobs):** `generateRoomKey()`, `importRoomKey()`, `encryptPayload()`, `decryptPayload()`, `encryptPayloadBlob()`, `decryptPayloadBlob()`, `toBase64url()` in `src/shared/sketch/crypto.ts`
+- **Screening what an agent writes to a shared surface (secrets out):** `screenOutbound()`, `OutboundPurpose` in `src/main/sketch/sketch-outbound.ts`, over `redactSecrets()` and `screenForSecrets()`
+- **Sketch Book attribution and the author map:** `stampLocalEdits()`, `nextElementAuthorship()`, `sketchTextHash()`, `describeSketchActor()` in `src/shared/sketch/attribution.ts`; live sessions in `useSketchSessionStore` (`src/renderer/stores/sketchSessionStore.ts`)
+- **Sketch Book from the CLI and the window hop:** `newSketch()`, `openSketch()`, `readSketch()`, `exportSketch()` in `src/main/sketch/sketch-service.ts`; `requestSketchRenderer()` in `src/main/sketch/sketch-renderer-bridge.ts`; `summarizeSketchScene()` in `src/shared/sketch/commands.ts`
+- **Sketch Book bot turns (the Sketch tab, prompt, reply cap):** `createSketchBotTurns()`, `runSketchBotTurn` in `src/renderer/services/sketchBotTurns.ts`; `buildSketchBotPrompt()`, `capSketchBotReply()` in `src/shared/sketch/bot-turn.ts`; `createSketchBotTurnService()` in `src/main/sketch/sketch-bot-turns.ts`
+- **Sketch Book `@bot` decisions (approval chip, escalation, CLI):** `visibleSketchApprovals()` in `src/shared/sketch/bot-requests.ts`; `approveSketchBotRequest()`, `sendSketchConductorChat()` in `src/renderer/services/sketchBotRelay.ts`; `canEscalateSketchMessage()` in `src/renderer/stores/sketchSessionStore.ts`
+- **Sketch Book B2 policy (who may ask the bot):** `reduceSketchBotPolicyToggle()`, `sketchB2TrustWarning()`, `sketchBotPolicyDemotion()` in `src/shared/sketch/bot-policy.ts`; `getSketchBotPolicy()` in `src/main/sketch/sketch-bot-policy.ts`; `applySketchBotPolicy()` in `src/renderer/services/sketchBotPolicy.ts`
+- **Sketch Book restricted turn posture:** `sketchRestrictedPostureBlocker()`, `sketchRestrictedReadOnlyArgs()`, `SKETCH_RESTRICTED_RECIPES` in `src/shared/sketch/restricted-posture.ts`; `resolveSketchRestrictedLaunch()` in `src/main/sketch/sketch-restricted-launch.ts`
+- **Sketch Book cloud screening consent (G2, G3):** `sketchCloudScreeningDisclosure()`, `sketchCloudEngineWhere()` in `src/shared/sketch/cloud-consent.ts`; `getSketchCloudConsent()` in `src/main/sketch/sketch-cloud-consent.ts`; `<CloudScreeningConsentHost>` in `src/renderer/components/SketchBook/`
+- **Sketch Book room screening badge and Y4 banner:** `sketchScreeningBadgeLabel()`, `sketchScreenOutageBanner()` in `src/shared/sketch/room-stats.ts`; `<SketchScreeningBadge>`, `<SketchScreenOutageBanner>` in `src/renderer/components/SketchBook/SketchRoomScreening.tsx`
+- **Sketch Book Collaborate panel (stats, kick, unlock, unsuspend, audit):** `sketchRoomAdminFrame()`, `flaggedSketchElements()` in `src/shared/sketch/room-admin.ts`; `getSketchRoomAdmin()` in `src/main/sketch/sketch-room-admin.ts`; `runSketchRoomAction()` in `src/renderer/services/sketchRoomAdmin.ts`
+- **Sketch Book sharing and the A1 desktop confirmation:** `shareSketch()` in `src/main/sketch/sketch-service.ts`; `createSketchRoomApi()` in `src/main/sketch/sketch-room-api.ts`; `confirmSketchActionOnDesktop()` in `src/main/sketch/sketch-desktop-confirm.ts`

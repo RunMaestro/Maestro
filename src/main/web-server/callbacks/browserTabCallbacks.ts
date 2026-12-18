@@ -1,5 +1,6 @@
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
+import type { ConsultChain } from '../../../shared/consultBudget';
 import type {
 	TerminalTabInfo,
 	ReadTerminalTabResult,
@@ -13,6 +14,7 @@ import { coworkingRegistry, type CoworkingRegistry } from '../../coworking/cowor
 import { runHostBrowserOp } from '../../coworking/coworking-tools';
 import { requestNewAITabWithPrompt } from '../../utils/new-ai-tab-request';
 import { createRendererBridge } from './remoteRequest';
+import { createTabSurfaceRequests } from './tabSurfaceRequests';
 import {
 	readBrowserPickTarget,
 	type BrowserOp,
@@ -158,18 +160,6 @@ export async function browserViewport(
 	return { success: true, tabId, ...(browserId ? { browserId } : {}), preset, previous };
 }
 
-/** Renderer acks with `{ success, tabId? }`; older bare booleans stay supported. */
-function parseOpenTabReply(result: unknown): { success: boolean; tabId?: string } {
-	if (typeof result === 'object' && result !== null) {
-		const r = result as { success?: unknown; tabId?: unknown };
-		return {
-			success: r.success === true,
-			tabId: typeof r.tabId === 'string' ? r.tabId : undefined,
-		};
-	}
-	return { success: result === true };
-}
-
 export function registerBrowserTabCallbacks(
 	server: WebServer,
 	deps: Pick<WebServerFactoryDependencies, 'getMainWindow' | 'getWindowForSession'>
@@ -177,31 +167,12 @@ export function registerBrowserTabCallbacks(
 	const { getMainWindow, getWindowForSession } = deps;
 	const mainBridge = createRendererBridge(getMainWindow);
 
-	server.registerCallbacks({
-		openBrowserTab: (sessionId: string, url: string, options?: { background?: boolean }) =>
-			mainBridge.request<{ success: boolean; tabId?: string }>(
-				'openBrowserTab',
-				'remote:openBrowserTab',
-				{
-					fallback: { success: false },
-					parse: parseOpenTabReply,
-					timeoutMs: 5000,
-					timeoutLogDetail: `for session ${sessionId}`,
-					send: (win, responseChannel) =>
-						win.webContents.send('remote:openBrowserTab', sessionId, url, responseChannel, {
-							background: options?.background === true,
-						}),
-				}
-			),
+	const tabs = createTabSurfaceRequests(mainBridge);
 
-		closeBrowserTab: (tabId: string) =>
-			mainBridge.request<boolean>('closeBrowserTab', 'remote:closeBrowserTab', {
-				args: [tabId],
-				fallback: false,
-				parse: (r) => r === true,
-				timeoutMs: 5000,
-				timeoutLogDetail: `for tab ${tabId}`,
-			}),
+	server.registerCallbacks({
+		openBrowserTab: tabs.openBrowserTab,
+
+		closeBrowserTab: tabs.closeBrowserTab,
 
 		pickBrowserElement: (request) => pickBrowserElement(request),
 
@@ -219,65 +190,9 @@ export function registerBrowserTabCallbacks(
 				timeoutMs: 3000,
 			}),
 
-		openTerminalTab: (
-			sessionId: string,
-			config: {
-				cwd?: string;
-				shell?: string;
-				name?: string | null;
-				command?: string;
-				inputRequired?: boolean;
-			},
-			options?: { background?: boolean }
-		) =>
-			mainBridge.request<{ success: boolean; tabId?: string }>(
-				'openTerminalTab',
-				'remote:openTerminalTab',
-				{
-					fallback: { success: false },
-					parse: parseOpenTabReply,
-					timeoutMs: 5000,
-					timeoutLogDetail: `for session ${sessionId}`,
-					send: (win, responseChannel) =>
-						win.webContents.send('remote:openTerminalTab', sessionId, config, responseChannel, {
-							background: options?.background === true,
-						}),
-				}
-			),
+		openTerminalTab: tabs.openTerminalTab,
 
-		writeTerminalTab: (sessionId: string, payload: { tabRef?: string; data: string }) =>
-			mainBridge.request<{
-				success: boolean;
-				error?: string;
-				tabId?: string;
-				tabName?: string;
-			}>('writeTerminalTab', 'remote:writeTerminalTab', {
-				args: [sessionId, payload],
-				fallback: { success: false },
-				unavailableFallback: { success: false, error: 'Desktop window not available' },
-				timeoutFallback: { success: false, error: 'Timed out waiting for the desktop app' },
-				// Longer than the other remote channels: the renderer may spend up
-				// to 4s waiting for a lazily-spawned PTY before it can write.
-				timeoutMs: 8000,
-				timeoutLogDetail: `for session ${sessionId}`,
-				parse: (result) => {
-					if (typeof result === 'object' && result !== null) {
-						const r = result as {
-							success?: unknown;
-							error?: unknown;
-							tabId?: unknown;
-							tabName?: unknown;
-						};
-						return {
-							success: r.success === true,
-							error: typeof r.error === 'string' ? r.error : undefined,
-							tabId: typeof r.tabId === 'string' ? r.tabId : undefined,
-							tabName: typeof r.tabName === 'string' ? r.tabName : undefined,
-						};
-					}
-					return { success: result === true };
-				},
-			}),
+		writeTerminalTab: tabs.writeTerminalTab,
 
 		readTerminalTab: (sessionId: string, payload: { tabRef?: string; tail?: number }) =>
 			mainBridge.request<ReadTerminalTabResult>('readTerminalTab', 'remote:readTerminalTab', {
@@ -320,12 +235,14 @@ export function registerBrowserTabCallbacks(
 			prompt: string,
 			background?: boolean,
 			hidden?: boolean,
+			consultChain?: ConsultChain,
 			mentionRouting?: MentionRouting,
 			control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
 			quietCompletion?: boolean
 		) =>
 			requestNewAITabWithPrompt(getMainWindow, sessionId, prompt, background, {
 				hidden,
+				consultChain,
 				mentionRouting,
 				control,
 				quietCompletion,

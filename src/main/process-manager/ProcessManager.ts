@@ -54,6 +54,12 @@ import {
 import { resolveOwningMaestroSessionId } from '../coworking/coworking-session-id';
 import { getBridgeSocketPath } from '../coworking/coworking-socket-path';
 import {
+	SKETCH_AGENT_ID_ENV_VAR,
+	SKETCH_SOCKET_OVERRIDE_ENV_VAR,
+	getSketchBridgeSocketPath,
+} from '../sketch/sketch-mcp-types';
+import { agentIdFromProcessId } from '../utils/process-ids';
+import {
 	stopProcess,
 	INTERACTIVE_STOP_GRACE_MS,
 } from '../../shared/maestro-lib/control/termination';
@@ -73,6 +79,12 @@ export interface ProcessManagerOptions {
 	 * is what a bare `new ProcessManager()` in a test expects.
 	 */
 	isCoworkingEnabled?: () => boolean;
+	/**
+	 * Live read of the `encoreFeatures.sketchBook` gate. While it is off, no spawn
+	 * carries the `maestro-sketch` agent/socket env vars. Omitted means off, so a
+	 * bare `new ProcessManager()` injects nothing for Sketch Book.
+	 */
+	isSketchBookEnabled?: () => boolean;
 }
 
 /**
@@ -106,6 +118,7 @@ export class ProcessManager extends EventEmitter {
 	/** Why a running turn takes no steer, by session id, when its spawn knew (see `steer`). */
 	private readonly steeringUnavailable = new Map<string, string>();
 	private readonly isCoworkingEnabled: () => boolean;
+	private readonly isSketchBookEnabled: () => boolean;
 
 	constructor(
 		/**
@@ -133,6 +146,7 @@ export class ProcessManager extends EventEmitter {
 		});
 		this.appVersion = options.appVersion;
 		this.isCoworkingEnabled = options.isCoworkingEnabled ?? (() => true);
+		this.isSketchBookEnabled = options.isSketchBookEnabled ?? (() => false);
 		this.bufferManager = new DataBufferManager(this.processes, this);
 	}
 
@@ -574,14 +588,29 @@ export class ProcessManager extends EventEmitter {
 		// OpenCode) bind to the window that spawned them and self-heal when the
 		// config socket is stale. Codex does not propagate env and falls back to the
 		// config socket (single-window).
+		//
+		// Sketch Book's `maestro-sketch` server binds the same way, from its own
+		// pair: the owning agent's bare id (agentIdFromProcessId, which also maps
+		// Auto Run, synopsis and Cue spawns to their agent) and this window's
+		// sketch socket. Injected only while the sketchBook flag is on.
+		const injectedEnv: Record<string, string> = {};
+		if (config.toolType !== 'terminal') {
+			if (this.isCoworkingEnabled()) {
+				injectedEnv[COWORKING_SESSION_ID_ENV_VAR] = resolveOwningMaestroSessionId(config.sessionId);
+				injectedEnv[COWORKING_SOCKET_OVERRIDE_ENV_VAR] = getBridgeSocketPath();
+			}
+			if (this.isSketchBookEnabled()) {
+				injectedEnv[SKETCH_AGENT_ID_ENV_VAR] = agentIdFromProcessId(config.sessionId);
+				injectedEnv[SKETCH_SOCKET_OVERRIDE_ENV_VAR] = getSketchBridgeSocketPath();
+			}
+		}
 		const configWithCoworkingSession =
-			config.toolType === 'terminal' || !this.isCoworkingEnabled()
+			Object.keys(injectedEnv).length === 0
 				? config
 				: {
 						...config,
 						customEnvVars: {
-							[COWORKING_SESSION_ID_ENV_VAR]: resolveOwningMaestroSessionId(config.sessionId),
-							[COWORKING_SOCKET_OVERRIDE_ENV_VAR]: getBridgeSocketPath(),
+							...injectedEnv,
 							...(config.customEnvVars ?? {}),
 						},
 					};
@@ -693,6 +722,13 @@ export class ProcessManager extends EventEmitter {
 	 */
 	private emitSpawn(config: ProcessConfig): void {
 		try {
+			if (config.toolType === 'codex') {
+				this.emit(
+					'codex-transport',
+					config.sessionId,
+					this.processes.get(config.sessionId)?.codexAppServer ? 'app-server' : 'exec'
+				);
+			}
 			if (config.promptArtifact || config.oneShotCommand) {
 				// Project lifecycle metadata only. Args, stdin scripts, images and
 				// prompt callbacks can carry private file content or destinations.
@@ -733,7 +769,10 @@ export class ProcessManager extends EventEmitter {
 				'its native control transport could not start, so it runs on the CLI, which takes no steer'
 			);
 		}
-		return this.childProcessSpawner.spawn(config);
+		const result = this.childProcessSpawner.spawn(config);
+		if (result.success && config.toolType === 'codex')
+			this.emit('codex-transport', config.sessionId, 'exec');
+		return result;
 	}
 
 	private registerHarnessControl(config: ProcessConfig): void {
@@ -839,6 +878,15 @@ export class ProcessManager extends EventEmitter {
 				this.emit('steering-verdict', sessionId, verdict)
 			);
 		}
+		if (process.toolType === 'codex') {
+			return {
+				type: 'steering',
+				id,
+				verdict: 'refused',
+				refusal: 'unsupported-transport',
+				detail: 'This turn is running on Codex exec, which cannot accept steering.',
+			};
+		}
 		// A Claude TUI turn on an SSH remote listens on a socket on that host; the
 		// spawn recorded how to reach it. Without that record an SSH turn has no
 		// channel, and the local dial below finds none and refuses, as for any
@@ -884,6 +932,7 @@ export class ProcessManager extends EventEmitter {
 					process.lastCommand = command.trim();
 				}
 				process.ptyProcess.write(data);
+				this.emit('terminal-input', sessionId, data);
 				return true;
 			} else if (process.childProcess?.stdin) {
 				process.childProcess.stdin.write(data);

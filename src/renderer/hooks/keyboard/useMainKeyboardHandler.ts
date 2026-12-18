@@ -10,6 +10,7 @@ import {
 import { DESTINATION_SHORTCUT_IDS, useModalStore } from '../../stores/modalStore';
 import { toggleAllCadenzas } from '../../stores/cadenzaStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
+import { createSketchInSession } from '../../services/sketchTabs';
 import { useCrewStore } from '../../stores/crewStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { reopenDesktopTabIfNeeded } from '../../services/desktopTabClose';
@@ -41,6 +42,7 @@ import { groupChatOutputSearchKey, isActiveOutputSearchOpen } from '../../utils/
 import { toggleGroupChatRightTab } from '../../utils/groupChatRightTab';
 import { OUTPUT_SEARCH_INPUT_SELECTOR } from '../ui/useOutputSearchLayer';
 import { tileNewTabInSession } from '../../services/tileNewTabAction';
+import { requestDictationShortcutPress } from '../../services/dictation';
 import type { TileableTabKind } from '../tabs/tileNewTab';
 import { isMacOSKeyboard } from '../../utils/platformUtils';
 import { isEditingTextTarget } from '../../utils/editableTarget';
@@ -49,7 +51,9 @@ import { FORCED_PARALLEL_SEND_EVENT } from '../input/useInputKeyDown';
 import { requestSteerSend } from '../../services/chatSteering';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
+import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { noteDesktopAiTabSelection } from '../../utils/desktopTabSelectionSync';
+import { forwardKeyToMainHandler } from '../../utils/keyForwarding';
 import { toggleChatRawTextMode } from '../../services/chatRawTextMode';
 import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
 
@@ -516,6 +520,11 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					!e.shiftKey &&
 					keyLower === 'f';
 
+				// Dictation writes into the focused text box, and a modal's text box
+				// is as much a text box as the composer, so the chord stays live
+				// behind both guards below.
+				const isDictateShortcut = ctx.isShortcut(e, 'dictate');
+
 				if (ctx.hasOpenModal()) {
 					// TRUE MODAL is open - block most shortcuts from App.tsx
 					// The modal's own handler will handle Cmd+Shift+[] if it supports it
@@ -534,6 +543,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						!isConcertoToggleShortcut &&
 						!isCrewToggleShortcut &&
 						!isPromptComposerCycleShortcut &&
+						!isDictateShortcut &&
 						!isCurtainsShortcut
 					) {
 						return;
@@ -569,6 +579,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						!isConcertoToggleShortcut &&
 						!isCrewToggleShortcut &&
 						!isFontSizeShortcut &&
+						!isDictateShortcut &&
 						!isCurtainsShortcut
 					) {
 						return;
@@ -833,6 +844,14 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('snoozedTabs');
 				trackShortcut('showSnoozeList');
+			} else if (ctx.isShortcut(e, 'tabCleanupSuggestions')) {
+				e.preventDefault();
+				useModalStore.getState().openModal('tabCleanup');
+				trackShortcut('tabCleanupSuggestions');
+			} else if (ctx.isShortcut(e, 'openDelegationGraph')) {
+				e.preventDefault();
+				useModalStore.getState().openModal('delegationGraph');
+				trackShortcut('openDelegationGraph');
 			} else if (ctx.isShortcut(e, 'sendAllDrafts')) {
 				e.preventDefault();
 				useModalStore.getState().openModal('draftMessages');
@@ -879,6 +898,15 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				openMediaPlayerFromShortcut();
 				trackShortcut('openMediaPlayer');
+			} else if (ctx.isShortcut(e, 'dictate')) {
+				// The press is classified elsewhere (DictationHost): a tap toggles
+				// and a hold records while held, so only the FIRST keydown of a held
+				// chord counts. The repeats are swallowed so they do not type.
+				e.preventDefault();
+				if (!e.repeat) {
+					requestDictationShortcutPress();
+					trackShortcut('dictate');
+				}
 			} else if (ctx.isShortcut(e, 'mediaPlayPause')) {
 				e.preventDefault();
 				useMediaPlaybackStore.getState().requestToggle();
@@ -1236,6 +1264,19 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useThroughputGaugeStore.getState().toggle();
 				trackShortcut('toggleThroughputGauge');
+			} else if (ctx.isShortcut(e, 'newSketchBook') && canUseSketchBook(ctx.encoreFeatures)) {
+				// A sketch belongs to an agent, so it needs one on screen; a group
+				// chat owns the main panel and has no tab strip to open it in.
+				e.preventDefault();
+				if (activeSession && !ctx.activeGroupChatId) {
+					void createSketchInSession(activeSession.id);
+					trackShortcut('newSketchBook');
+				}
+			} else if (ctx.isShortcut(e, 'showSketchBooks') && canUseSketchBook(ctx.encoreFeatures)) {
+				// Every agent's sketches, so unlike New Sketch Book it needs no agent on screen.
+				e.preventDefault();
+				useModalStore.getState().openModal('sketchBooks');
+				trackShortcut('showSketchBooks');
 			} else if (ctx.isShortcut(e, 'recall') && ctx.encoreFeatures?.recall) {
 				e.preventDefault();
 				useModalStore.getState().openModal('recall');
@@ -1327,33 +1368,26 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				// Toggle markdown raw mode for AI message history. Ships unbound
 				// (see DEFAULT_SHORTCUTS); the guards below matter when a user binds
 				// it back onto Cmd+E, the chord toggleMarkdownMode still owns.
-				// Skip when in AutoRun panel (it has its own Cmd+E handler for edit/preview toggle)
-				// Skip when Auto Run is running (editing is locked)
-				// Note: FilePreview handles its own Cmd+E with stopPropagation when focused,
-				// so if the event reaches here, the user isn't interacting with a file tab.
-				// Check both state-based detection AND DOM-based detection for robustness
-				// Who actually holds focus decides this, not the panel-selection state.
 				//
-				// Two defects lived in these three lines. `?.closest(...) !== null`
-				// evaluated to `undefined !== null`, i.e. TRUE, whenever nothing was
-				// focused - so a moment with no `document.activeElement` silently
-				// claimed the caret was in Auto Run and swallowed the toggle. And
-				// `activeFocus`/`activeRightTab` are a proxy: they describe which
-				// panel was last selected, not where the caret is, so they can still
-				// read 'right'/'autorun' while the user is reading the chat.
+				// The Auto Run panel and FilePreview answer Cmd+E themselves and stop
+				// it while focus is inside them, so an event that gets here belongs to
+				// the chat. The one check left is DOM containment, as a guard for an
+				// Auto Run surface that does not stop the event: only the element
+				// that holds focus can say the user is in Auto Run.
 				//
-				// DOM containment answers the real question, so it wins whenever
-				// there is a genuine focus target. The state pair is consulted only
-				// when nothing meaningful is focused and it is the sole signal left.
+				// Two guards used to sit here and both killed the chord in plain chat:
+				// - A running Auto Run (no worktree) skipped the toggle. That lock is
+				//   for the Auto Run DOCUMENT editor; the chat transcript has nothing
+				//   to do with it, so Cmd+E went dead for the length of every run.
+				// - With nothing focused, `activeFocus`/`activeRightTab` stood in for
+				//   focus and read 'right'/'autorun' from a selection the user had
+				//   long left. The Auto Run panel's own handler needs focus inside the
+				//   panel, so in that state nobody answered the key at all.
 				const activeElement = document.activeElement;
-				const hasRealFocus = activeElement instanceof Element && activeElement !== document.body;
-				const isInAutoRunPanel = hasRealFocus
-					? activeElement.closest('[data-tour="autorun-panel"]') !== null
-					: ctx.activeFocus === 'right' && ctx.activeRightTab === 'autorun';
-				// Check if Auto Run is running and editing is locked (running without worktree)
-				const isAutoRunLocked =
-					ctx.activeBatchRunState?.isRunning && !ctx.activeBatchRunState?.worktreeActive;
-				if (!isInAutoRunPanel && !isAutoRunLocked) {
+				const isInAutoRunPanel =
+					activeElement instanceof Element &&
+					activeElement.closest('[data-tour="autorun-panel"]') !== null;
+				if (!isInAutoRunPanel) {
 					e.preventDefault();
 					// Toggle chat raw text mode (not file preview edit mode)
 					toggleChatRawTextMode();
@@ -1598,14 +1632,14 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					ctx.mainPanelRef?.current?.reloadBrowserTab();
 					return;
 				}
-				// Cmd+W: Close the active tab (AI, file, browser, or terminal) via unified handler
+				// Cmd+W: Close the active tab (AI, file, browser, sketch, or terminal) via unified handler
 				if (ctx.isTabShortcut(e, 'closeTab')) {
 					e.preventDefault();
 					const closeResult = ctx.handleCloseCurrentTab();
 
 					if (closeResult.type === 'file') {
 						trackShortcut('closeTab');
-					} else if (closeResult.type === 'browser') {
+					} else if (closeResult.type === 'browser' || closeResult.type === 'sketch') {
 						trackShortcut('closeTab');
 					} else if (closeResult.type === 'terminal' && closeResult.tabId) {
 						ctx.handleCloseTerminalTab(closeResult.tabId);
@@ -1757,7 +1791,8 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				const isAiChatTabActive =
 					activeSession.inputMode === 'ai' &&
 					!activeSession.activeFileTabId &&
-					!activeSession.activeBrowserTabId;
+					!activeSession.activeBrowserTabId &&
+					!activeSession.activeSketchTabId;
 				if (isAiChatTabActive) {
 					if (ctx.isTabShortcut(e, 'toggleReadOnlyMode')) {
 						e.preventDefault();
@@ -2014,18 +2049,14 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				}
 			}
 
-			window.dispatchEvent(
-				new KeyboardEvent('keydown', {
-					key: input.key,
-					code: input.code,
-					metaKey: input.meta,
-					ctrlKey: input.control,
-					altKey: input.alt,
-					shiftKey: input.shift,
-					bubbles: true,
-					cancelable: true,
-				})
-			);
+			forwardKeyToMainHandler({
+				key: input.key,
+				code: input.code,
+				metaKey: input.meta,
+				ctrlKey: input.control,
+				altKey: input.alt,
+				shiftKey: input.shift,
+			});
 		});
 	}, []);
 

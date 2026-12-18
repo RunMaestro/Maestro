@@ -1,5 +1,5 @@
 /**
- * Recall - the pure core behind the all-agents message search (Opt+Cmd+A).
+ * Recall - the pure core behind the all-agents message search (Opt+Cmd+Shift+A).
  *
  * Recall widens cross-tab search (`crossTabSearch.ts`, one agent) to every live
  * agent. It does not match text itself: each agent's tabs go through

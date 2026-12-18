@@ -45,6 +45,7 @@ import {
 	takeLeftBarPointerInput,
 } from '../../utils/sidebarReveal';
 import { useMediaPlaybackStore, selectNowPlayingVisible } from '../../stores/mediaPlaybackStore';
+import { VoiceDock } from '../ACappella/VoiceDock';
 import type { Session, Group, Theme } from '../../types';
 import { isWorktreeGroup } from '../../../shared/types';
 import { canSetGroupParent, removeGroupAndPromoteChildren } from '../../../shared/groupHierarchy';
@@ -78,7 +79,7 @@ import { buildSessionJumpSlotMap } from '../../utils/sessionJumpSlots';
 import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
-import { modalOpener, useModalStore } from '../../stores/modalStore';
+import { getModalActions, modalOpener, useModalStore } from '../../stores/modalStore';
 import { SessionContextMenu } from './SessionContextMenu';
 import {
 	buildGroupWindowMoveTargets,
@@ -2241,7 +2242,8 @@ function SessionListInner(props: SessionListProps) {
 				) : (
 					// The collapsed rail carries no media pill. The rail is an icon strip
 					// for agents, and a minimized player is restored by expanding the Left
-					// Bar, where the full pill lives.
+					// Bar, where the full pill lives. The voice glyph is not here either:
+					// it is the `VoiceDock` at the foot of the rail, which never hides.
 					<div className="w-full flex flex-col items-center gap-2 relative z-30" ref={menuRef}>
 						<GhostIconButton onClick={() => setMenuOpen(!menuOpen)} padding="p-2" title="Menu">
 							<BusyWand
@@ -3195,6 +3197,10 @@ function SessionListInner(props: SessionListProps) {
 			)}
 
 			<div data-sidebar-bottom className="contents">
+				{/* A Cappella's status row (expanded, live sessions only) and the rail's
+				    voice toggle. Its on/off switch in the expanded Left Bar is the
+				    footer microphone in `SidebarActions`. */}
+				<VoiceDock theme={theme} collapsed={!leftSidebarOpen} shortcuts={shortcuts} />
 				{studio && ompWorkbenchEnabled && !isSecondaryWindow && leftSidebarOpen && (
 					<Suspense fallback={null}>
 						<OmpStudioSidebarDock theme={theme} />
@@ -3362,6 +3368,10 @@ function SessionListInner(props: SessionListProps) {
 							color: groupContextMenuGroup.color,
 						});
 					}}
+					onGroupSettings={() => getModalActions().openGroupSettings(groupContextMenuGroup.id)}
+					onOpenDelegationGraph={() =>
+						getModalActions().openDelegationGraph(groupContextMenuGroup.id)
+					}
 					onNewAgent={() => {
 						// Expand the group so the new agent is visible when it lands here.
 						if (groupContextMenuGroup.collapsed) {

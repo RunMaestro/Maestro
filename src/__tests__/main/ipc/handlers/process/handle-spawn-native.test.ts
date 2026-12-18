@@ -14,6 +14,7 @@ import { getAgentCapabilities } from '../../../../../shared/maestro-lib/provider
 import { getAgentDefinition } from '../../../../../shared/maestro-lib/providers/definitions';
 import type { ToolType } from '../../../../../shared/types';
 import type * as ProviderSessionWriter from '../../../../../main/utils/provider-session-writer';
+import { CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV } from '../../../../../shared/refusalSideStep';
 import { resolveConfigDirKey } from '../../../../../main/stores/claudeUsageStore';
 
 vi.mock('electron', async () =>
@@ -36,6 +37,7 @@ async function spawnNativeWithResult(
 		nativeCapabilities?: Record<string, unknown> | null;
 		opencodeServer?: boolean;
 		shellEnvVars?: Record<string, string>;
+		settings?: Record<string, unknown>;
 		storedAgent?: boolean;
 		spawnError?: boolean;
 		spawnRefused?: boolean;
@@ -113,6 +115,7 @@ async function spawnNativeWithResult(
 			get: (key: string, fallback: unknown) => {
 				if (key === 'encoreFeatures') return { opencodeServer: options.opencodeServer === true };
 				if (key === 'shellEnvVars') return options.shellEnvVars ?? fallback;
+				if (options.settings && key in options.settings) return options.settings[key];
 				return fallback;
 			},
 		} as never,
@@ -484,5 +487,41 @@ describe('native spawn configuration', () => {
 			'agent-1-ai-tab-1',
 			expect.objectContaining({ mode: 'api' })
 		);
+	});
+});
+
+describe("Claude Code's own refusal fallback", () => {
+	const sideStepOn = {
+		refusalSideStepEnabled: true,
+		modelMap: { refusal: { type: 'provider', agentId: 'claude-code', modelId: 'sonnet' } },
+	};
+	const fallbackEnv = async (
+		settings: Record<string, unknown>,
+		overrides: Partial<SpawnProcessConfig> = {}
+	) => {
+		const { config } = await spawnNativeWithResult(
+			'claude-code',
+			{ sessionCustomModel: 'opus', ...overrides },
+			{},
+			{ settings }
+		);
+		return config?.customEnvVars?.[CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV];
+	};
+
+	it('is turned off for a turn Maestro would side-step, so the refusal reaches Maestro', async () => {
+		expect(await fallbackEnv(sideStepOn)).toBe('1');
+	});
+
+	it('stays on when Maestro would not: the switch is off, or this is the turn asking again', async () => {
+		expect(await fallbackEnv({ ...sideStepOn, refusalSideStepEnabled: false })).toBeUndefined();
+		expect(await fallbackEnv(sideStepOn, { sessionCustomModel: 'sonnet' })).toBeUndefined();
+	});
+
+	it("keeps the user's own value", async () => {
+		expect(
+			await fallbackEnv(sideStepOn, {
+				sessionCustomEnvVars: { [CLAUDE_DISABLE_REFUSAL_FALLBACK_ENV]: '0' },
+			})
+		).toBe('0');
 	});
 });

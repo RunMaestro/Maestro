@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useLayoutEffect, memo } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, Clock, Layers, ScanSearch } from 'lucide-react';
+import { Search, Clock, Layers, ScanSearch, BookOpen } from 'lucide-react';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import type { Theme } from '../../types';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -22,7 +22,7 @@ interface SearchPopoverProps {
 	searchAllTabsKeys?: string[];
 	/** Open Recall, the search across every agent. Omitted while Recall is off. */
 	onSearchAllAgents?: () => void;
-	/** Shortcut keys for Recall (Opt+Cmd+A) */
+	/** Shortcut keys for Recall (Opt+Cmd+Shift+A) */
 	searchAllAgentsKeys?: string[];
 	/** Number of open tabs in the current session, shown as a pill next to "Search Tabs" */
 	openTabCount?: number;
@@ -30,6 +30,11 @@ interface SearchPopoverProps {
 	onShowSnoozedTabs: () => void;
 	/** Total snoozed tabs across all agents, shown as a pill. Omitted/0 hides it. */
 	snoozedTabCount?: number;
+	/**
+	 * Open this agent's Sketch Books list (open and closed sketches). Omitted
+	 * while Sketch Book is unavailable, which hides the row.
+	 */
+	onShowSketchBooks?: () => void;
 }
 
 /**
@@ -81,6 +86,7 @@ export const SearchPopover = memo(function SearchPopover({
 	openTabCount,
 	onShowSnoozedTabs,
 	snoozedTabCount,
+	onShowSketchBooks,
 }: SearchPopoverProps) {
 	// Where the open-tab count lives. On (the default) it rides the magnifier in
 	// the tab bar, so the number is visible without opening anything; off, it
@@ -257,6 +263,16 @@ export const SearchPopover = memo(function SearchPopover({
 								/>
 							)}
 						</button>
+						{onShowSketchBooks && (
+							<button
+								className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
+								style={{ color: theme.colors.textMain }}
+								onClick={() => closeAndDo(onShowSketchBooks)}
+							>
+								<BookOpen className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+								See All Sketch Books
+							</button>
+						)}
 					</div>,
 					document.body
 				)}

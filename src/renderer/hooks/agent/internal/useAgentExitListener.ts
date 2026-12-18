@@ -1,3 +1,4 @@
+import { projectTabProvider, resolveTurnProvider } from '../../../utils/providerTabSessions';
 /**
  * useAgentExitListener - registers `window.maestro.process.onExit`
  *
@@ -35,6 +36,7 @@ import {
 } from '../../../stores/retryStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { notifyToast, triggerCustomNotification } from '../../../stores/notificationStore';
+import { announceAgentFinished } from '../../../services/spokenNotices';
 import { REGEX_AI_TAB } from '../../../utils/sessionIdParser';
 import { isQuickChatTab } from '../../../services/quickChatEngine';
 import { isQuietCompletionTab } from '../../../utils/unifiedTabOrderUtils';
@@ -61,6 +63,7 @@ import {
 } from './helpers/exitSynopsis';
 import { thinkingLogsRecorded } from './helpers/thinkingLogs';
 import { drainTurnUsage, turnUsageStatsFields } from '../../../../shared/turnUsageLedger';
+import { turnModelStatsFields, type TurnModelStatsFields } from '../../../../shared/autoTurn';
 import { getPrompt } from '../../../services/promptCache';
 import { releaseMentionHandoff } from '../../../services/crossAgentHandoff';
 import { useOwnedSessionGate, useOwnedSideEffectGate } from './useOwnedSessionGate';
@@ -255,6 +258,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				projectPath?: string;
 				startTime?: number;
 				isRemote?: boolean;
+				/** Where the turn ran and what Auto chose, as frozen on the tab at send. */
+				modelStats?: TurnModelStatsFields;
 				/** The turn ended in an agent error (raised before this exit): it did not complete. */
 				endedOnError?: boolean;
 			} | null = null;
@@ -295,6 +300,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						? currentSession.aiTabs?.find((tab) => tab.id === tabIdFromSession) ||
 							currentSession.orphanedThinkingTabs?.find((tab) => tab.id === tabIdFromSession)
 						: getActiveTab(currentSession);
+					const completedProvider = resolveTurnProvider(completedTab, currentSession);
+					const completed = projectTabProvider(currentSession, completedTab, completedProvider);
 					const logs = completedTab?.logs || [];
 					let lastUserLog: LogEntry | undefined;
 					let lastAiLog: LogEntry | undefined;
@@ -339,7 +346,11 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 					const summary = summarizeAnswer(lastAiLog?.text) || 'Completed successfully';
 
-					const agentSessionId = completedTab?.agentSessionId || currentSession.agentSessionId;
+					const agentSessionId =
+						completed.tab?.agentSessionId ||
+						(completedProvider === currentSession.toolType
+							? currentSession.agentSessionId
+							: undefined);
 					// Same label the tab strip draws, via the one formatter. A hand-rolled
 					// `substring(0, 8)` agrees with it on a UUID and disagrees on a Codex
 					// thread id (`THREAD_A` vs the strip's `THR_ABC1`), so the history
@@ -355,18 +366,25 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						duration,
 						agentSessionId: agentSessionId || undefined,
 						tabName,
-						usageStats: currentSession.usageStats,
+						usageStats: completed.tab?.usageStats ?? currentSession.usageStats,
 						prompt: lastUserLog?.text,
 						response: lastAiLog?.text,
 						sessionSizeKB,
 						sessionId: actualSessionId,
 						tabId: completedTab?.id,
-						agentType: currentSession.toolType,
+						agentType: completedProvider,
 						projectPath: currentSession.cwd,
 						startTime: completedTabData?.thinkingStartTime || currentSession.thinkingStartTime,
 						isRemote: !!(
 							currentSession.sshRemoteId || currentSession.sessionSshRemoteConfig?.enabled
 						),
+						// Read from the tab's send-time stamps, never the live agent record:
+						// a model source edited mid-turn must not refile the turn that is
+						// already running somewhere else.
+						modelStats: turnModelStatsFields({
+							runOn: completedTab?.turnRunOnSource,
+							auto: completedTab?.turnAuto,
+						}),
 						// onAgentError lands before the exit and stamps the tab. An error from
 						// before this turn began (a stale stamp a queued send did not clear) is
 						// not this turn's outcome.
@@ -401,16 +419,20 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						// X but is resuming with Y" on the next real turn, and both turns
 						// read the whole transcript cold. An undefined `turnModel` means the
 						// provider default ran, so it is passed through as-is. A turn from a
-						// provider the agent has since left keeps the agent's model.
+						// provider the tab has since left keeps that provider's model.
 						const turnModel =
-							completedTab?.turnProvider === currentSession.toolType
+							completedTab?.turnProvider === completed.agent.toolType
 								? completedTab.turnModel
-								: currentSession.customModel;
+								: completed.agent.customModel;
 						synopsisData = {
 							sessionId: actualSessionId,
 							cwd: currentSession.cwd,
 							projectRoot: currentSession.projectRoot,
-							agentSessionId: completedTab?.agentSessionId || currentSession.agentSessionId!,
+							agentSessionId:
+								completed.tab?.agentSessionId ||
+								(completedProvider === currentSession.toolType
+									? currentSession.agentSessionId
+									: undefined)!,
 							command: currentSession.pendingAICommandForSynopsis || 'Save to History',
 							groupName,
 							projectName,
@@ -418,18 +440,20 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							tabId: completedTab?.id,
 							lastSynopsisTime: completedTab?.lastSynopsisTime,
 							taskDuration: duration,
-							toolType: currentSession.toolType,
+							toolType: completedProvider,
 							sessionConfig: {
-								customPath: currentSession.customPath,
-								customArgs: currentSession.customArgs,
-								customEnvVars: currentSession.customEnvVars,
+								customPath: completed.agent.customPath,
+								customArgs: completed.agent.customArgs,
+								customEnvVars: completed.agent.customEnvVars,
 								customModel: runModelOverride ?? turnModel,
-								customContextWindow: currentSession.customContextWindow,
+								customContextWindow: completed.agent.customContextWindow,
+								runOnOverride: completedTab?.turnRunOnTarget ??
+									completed.agent.runOn ?? { type: 'provider' },
 								// Carry the agent's Claude token source into the synopsis spawn so
 								// it resolves the same TUI/Dynamic/API mode as a normal turn.
 								// Shared extractor guarantees the SAME complete triple - no
 								// partial/drifting forward possible.
-								...getClaudeTokenSourceFields(currentSession),
+								...getClaudeTokenSourceFields(completed.agent),
 							},
 						};
 					}
@@ -811,6 +835,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						isRemote: toastData.isRemote,
 						isWorktree: !!sessionForStats?.parentSessionId,
 						...turnUsageStatsFields(turnUsage),
+						...toastData.modelStats,
 					})
 					.catch((err) => {
 						logger.warn('[onProcessExit] Failed to record query stats:', undefined, err);
@@ -828,10 +853,10 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				releaseMentionHandoff(actualSessionId, tabIdFromSession, { failed: code !== 0 });
 			}
 
-			// A turn refused on the context limit is recovered by compacting its
-			// session and resending, and that waits for exactly this: the failed
-			// process is gone and the tab is settled. After the state update above
-			// on purpose - the compaction marks the tab busy again, and the update
+			// A turn refused on the context limit or by the model itself is recovered
+			// by editing its session and resending, and that waits for exactly this:
+			// the failed process is gone and the tab is settled. After the state update
+			// above on purpose - the repair marks the tab busy again, and the update
 			// would have idled it.
 			if (isFromAi && tabIdFromSession) {
 				noteFailedTurnExited(actualSessionId, tabIdFromSession);
@@ -935,6 +960,19 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 								task: toastData!.title,
 							});
 						}
+					}
+
+					// The spoken notice (Settings > Notifications, off by default). Main
+					// decides whether to say anything: it knows whether Maestro is focused
+					// and whether a voice session is live. Spoken on the HOST, so only the
+					// side-effect owner reports the turn, whichever tab is on screen.
+					// A quiet tab (unwatched work main opened hidden) is not announced.
+					if (ownsSideEffects && !isQuietReply) {
+						announceAgentFinished({
+							agentName: toastData!.projectName,
+							prompt: toastData!.prompt,
+							response: toastData!.response,
+						});
 					}
 				}, 0);
 			}

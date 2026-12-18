@@ -1,3 +1,4 @@
+import { getAgentCommands } from '../utils/agentCommands';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 /**
  * queuedPrompt - put a prompt into an agent's execution queue from outside the
@@ -21,7 +22,15 @@ import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
  * an IPC listener) run outside React.
  */
 
-import type { AITab, ModalSaveOutcome, QueuedItem, QueuedItemEditPatch, Session } from '../types';
+import type {
+	AITab,
+	LogEntry,
+	ModalSaveOutcome,
+	QueuedItem,
+	QueuedItemEditPatch,
+	QueuedTurnSettings,
+	Session,
+} from '../types';
 import { selectSessionById, useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { hostedTargetOf, type HostedTarget } from './hostedTurns';
 import { notifyToast } from '../stores/notificationStore';
@@ -39,7 +48,7 @@ import {
 	setMirrorQueuedItemPaused,
 } from './peerMirror';
 import { useAgentStore } from '../stores/agentStore';
-import { getDispatchDeps } from '../stores/retryStore';
+import { getDispatchDeps, hasPendingRetry, isHeldByRecovery } from '../stores/retryStore';
 import type { QueuedSlashCommand } from '../utils/executionQueue';
 import { getActiveTab, getTabDisplayName, isAwaitingComeHome } from '../utils/tabHelpers';
 import {
@@ -55,8 +64,10 @@ import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
 import { planCrossAgentMentions, queuedMentionFields } from './crossAgentMentions';
 import type { QueuedTurnEdit } from '../../shared/maestro-lib/client/types';
 import type { MentionRouting } from '../../shared/crossAgentContext';
+import { routeQueuedAutoItem } from './autoTurn';
 import { withoutDesignPickPageText } from '../utils/designModePicker';
 import { generateId } from '../utils/ids';
+import type { ConsultChain } from '../../shared/consultBudget';
 import { logger } from '../utils/logger';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { resolveTabPermissionMode } from '../../shared/agentMetadata';
@@ -209,14 +220,34 @@ export interface QueuedPromptOptions {
 	text: string;
 	/** Base64 data URLs, forwarded to the spawn. */
 	images?: string[];
+	/**
+	 * The place in a consult chain the queued turn takes, when another agent's
+	 * `maestro-cli dispatch` is what queued it. See `QueuedItem.consultChain`.
+	 */
+	consultChain?: ConsultChain;
 	/** Resolve a slash command through the command queue when this item drains. */
 	slashCommand?: boolean;
+	/** Existing send snapshot, when queueing follows an asynchronous preflight. */
+	turnSettings?: QueuedTurnSettings;
 	/**
 	 * A routing picked for the message's `@mentions` (`dispatch --routing`), the
 	 * way the composer's routing strip picks one. Stamped on the item, because the
 	 * drain re-plans from the text and the text alone would route it by wording.
 	 */
 	mentionRouting?: MentionRouting;
+	/**
+	 * Run this one turn read-only whatever the tab's own mode (a Sketch Book
+	 * restricted turn). The spawn then applies the provider's `readOnlyArgs`.
+	 * Never lifts a tab that is read-only itself.
+	 */
+	readOnlyMode?: boolean;
+	/**
+	 * Mark the turn a Sketch Book restricted turn. Main then runs it with the
+	 * provider's restricted recipe instead of its `readOnlyArgs` where it has
+	 * one (Claude Code). Only with `readOnlyMode`: a lost mark runs plain
+	 * read-only, which does less, never more.
+	 */
+	sketchRestricted?: boolean;
 	/**
 	 * Whether to read `text` for `@mentions`. Default true. Pass false when the
 	 * text is not the user's own words (a Design Mode pick holds the page's text
@@ -254,8 +285,12 @@ export function buildQueuedMessageItem({
 	tab,
 	text,
 	images,
+	consultChain,
 	slashCommand,
+	turnSettings,
 	mentionRouting,
+	readOnlyMode,
+	sketchRestricted,
 	planMentions = true,
 	designPickPageText,
 }: QueuedPromptOptions): QueuedItem {
@@ -284,10 +319,13 @@ export function buildQueuedMessageItem({
 		...(images && images.length > 0 ? { images: [...images] } : {}),
 		...(pageText ? { designPickPageText: [...pageText] } : {}),
 		tabName: getTabDisplayName(tab, session.agentSessionId),
-		readOnlyMode: tab.readOnlyMode === true || tab.permissionMode === 'readonly',
-		turnSettings: captureQueuedTurnSettings(tab, session),
+		readOnlyMode:
+			readOnlyMode === true || tab.readOnlyMode === true || tab.permissionMode === 'readonly',
+		...(sketchRestricted === true && readOnlyMode === true ? { sketchRestricted: true } : {}),
+		turnSettings: turnSettings ?? captureQueuedTurnSettings(tab, session),
 		...queuedMentionFields(mentionPlan),
 		...(mentionPlan && { crossAgentOnly: mentionPlan.suppressLocal }),
+		...(consultChain ? { consultChain } : {}),
 		// Kept on the item so an edit cannot re-plan what this opted out of.
 		...(!planMentions && { mentionsDisabled: true }),
 	};
@@ -310,7 +348,8 @@ export function buildQueuedMessageItem({
  */
 function matchSlashCommand(
 	session: Session,
-	text: string
+	text: string,
+	tab: AITab
 ): { command: string; description?: string } | null {
 	const commandText = text.trim();
 	if (!commandText.startsWith('/')) return null;
@@ -321,7 +360,7 @@ function matchSlashCommand(
 		deps?.openspecCommands.find((cmd) => cmd.command === commandText) ??
 		deps?.bmadCommands?.find((cmd) => cmd.command === commandText) ??
 		(session.toolType !== 'grok'
-			? session.agentCommands?.find((cmd) => cmd.command === commandText && cmd.prompt)
+			? getAgentCommands(session, tab)?.find((cmd) => cmd.command === commandText && cmd.prompt)
 			: undefined) ??
 		null
 	);
@@ -349,7 +388,15 @@ function matchSlashCommand(
 export function enqueuePromptForTab(
 	options: Pick<
 		QueuedPromptOptions,
-		'text' | 'images' | 'slashCommand' | 'mentionRouting' | 'planMentions'
+		| 'text'
+		| 'images'
+		| 'consultChain'
+		| 'slashCommand'
+		| 'turnSettings'
+		| 'mentionRouting'
+		| 'planMentions'
+		| 'readOnlyMode'
+		| 'sketchRestricted'
 	> & {
 		sessionId: string;
 		tabId: string;
@@ -361,6 +408,7 @@ export function enqueuePromptForTab(
 		tabId,
 		text,
 		images,
+		consultChain,
 		slashCommand,
 		expandCommands,
 		mentionRouting,
@@ -374,14 +422,18 @@ export function enqueuePromptForTab(
 		(session.toolType === 'grok' ? undefined : getActiveTab(session));
 	if (!tab) return null;
 
-	const command = expandCommands && !slashCommand ? matchSlashCommand(session, text) : null;
+	const command = expandCommands && !slashCommand ? matchSlashCommand(session, text, tab) : null;
 	const message = buildQueuedMessageItem({
 		session,
 		tab,
 		text,
 		images,
+		consultChain,
 		slashCommand: slashCommand || !!command,
 		mentionRouting,
+		turnSettings: options.turnSettings,
+		readOnlyMode: options.readOnlyMode,
+		sketchRestricted: options.sketchRestricted,
 		planMentions,
 	});
 	const item: QueuedItem = command
@@ -391,6 +443,9 @@ export function enqueuePromptForTab(
 		...s,
 		executionQueue: [...(s.executionQueue || []), item],
 	}));
+	// On an agent set to the Auto model the prompt is routed as it is queued,
+	// like one the composer queues. A no-op on a named model.
+	routeQueuedAutoItem(sessionId, item);
 	// A hosted agent's host runs its turns: the item leaves this queue at once and goes there, as
 	// the composer's send does. Nothing waits here for a drain that would spawn on this machine.
 	handQueuedItemToHost(sessionId, item.id);
@@ -426,6 +481,52 @@ async function settledHostAnswer<T extends HostQueueAnswer | HostMergeAnswer>(
 	const result = await answer;
 	if (result === null) throw new Error(HOST_NO_ANSWER_REASON);
 	return result as Exclude<T, null>;
+}
+
+/**
+ * Where a queued prompt's turn stands, read from the store as it is now.
+ *
+ * - `queued`: still waiting in the agent's queue.
+ * - `held`: in the queue again because it ran, the provider refused it, and an
+ *   automatic recovery parked it for the resend. Still the agent's turn.
+ * - `starting`: out of the queue, no card in the tab yet, the tab busy (a
+ *   slash command is in this state until its prompt is expanded).
+ * - `unseen`: out of the queue with no card and the tab idle: someone took it
+ *   out of the queue, or its card scrolled out of the tab's log buffer.
+ * - `running` / `done`: the card is in the tab. `logs` is everything the turn
+ *   wrote after it. `running` holds while nothing was sent to the tab after it
+ *   and the tab is busy, or an Agent Resilience retry is counting down (which
+ *   reads idle, but the turn will run again).
+ * - `gone`: the agent, or the tab (open or closed while still replying), is gone.
+ */
+export type QueuedTurnState =
+	| { phase: 'queued' | 'held' }
+	| { phase: 'starting' | 'unseen'; tab: AITab }
+	| { phase: 'running' | 'done'; tab: AITab; logs: LogEntry[] }
+	| { phase: 'gone' };
+
+/** Read the turn a queued item started on `tabId` (see {@link QueuedTurnState}). */
+export function readQueuedTurn(
+	session: Session | null | undefined,
+	tabId: string,
+	itemId: string
+): QueuedTurnState {
+	if (session?.executionQueue?.some((item) => item.id === itemId)) {
+		return { phase: isHeldByRecovery(itemId) ? 'held' : 'queued' };
+	}
+	const tab =
+		session?.aiTabs.find((t) => t.id === tabId) ??
+		session?.orphanedThinkingTabs?.find((t) => t.id === tabId);
+	if (!session || !tab) return { phase: 'gone' };
+	const card = tab.logs.findIndex((log) => log.queuedItemId === itemId);
+	if (card === -1) return { phase: tab.state === 'busy' ? 'starting' : 'unseen', tab };
+	const next = tab.logs.findIndex((log, index) => index > card && log.source === 'user');
+	const running = next === -1 && (tab.state === 'busy' || hasPendingRetry(session.id, tab.id));
+	return {
+		phase: running ? 'running' : 'done',
+		tab,
+		logs: tab.logs.slice(card + 1, next === -1 ? undefined : next),
+	};
 }
 
 /**
@@ -902,6 +1003,9 @@ export function sendQueuedItemNow(
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	const item = session?.executionQueue?.find((i) => i.id === itemId);
 	if (!session || !item || item.pendingAdmissionId) return false;
+	// Its send would meet the same translation gate and be held again, saying nothing.
+	if (item.translationHold)
+		return refuseTranslationHeldSend(sessionId, item.tabId, item.translationHold);
 
 	const { targetTabBusy, otherBusyTabs } = getQueueBusyContext(session, item);
 	if (targetTabBusy) return false;
@@ -924,6 +1028,27 @@ export function sendQueuedItemNow(
 		logger.error('[ForceSend] Dispatch failed, item returned to queue', undefined, err);
 	});
 	return true;
+}
+
+/**
+ * Say why a message held for a translation review did not send, and point at the review. A
+ * Force Send cannot skip the translation (see `getForceSendEligibility`); the toast's click
+ * opens the same review the card's Review Translation button does.
+ */
+function refuseTranslationHeldSend(
+	sessionId: string,
+	tabId: string,
+	hold: NonNullable<QueuedItem['translationHold']>
+): false {
+	notifyToast({
+		color: 'yellow',
+		title: 'Review the context translation first',
+		message: `This message waits on a context translation review, and Force Send cannot skip it. ${hold.reason}`,
+		sessionId,
+		tabId,
+		clickAction: { kind: 'review-translation', sessionId, tabId, provider: hold.provider },
+	});
+	return false;
 }
 
 /**

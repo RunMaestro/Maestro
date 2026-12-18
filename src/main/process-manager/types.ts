@@ -7,6 +7,8 @@ import type { AgentError, CallUsage } from '../../shared/types';
 import type { UsageAccumulator } from '../../shared/maestro-lib/streaming/usage-accumulator';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import type { CodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
+import type { CodexTransport } from '../../shared/codexTransport';
+import type { ModelRefusal } from '../../shared/modelRefusal';
 import type { RemoteSteeringChannel } from './steering-client';
 import type { CodexAppServerProcessHandle } from '../codex-app-server/protocol';
 import type { HarnessControlHandle } from '../../shared/harness-control/types';
@@ -388,7 +390,10 @@ export interface ProcessManagerEvents {
 	 *  cannot distinguish a clean exit from a kill. */
 	exit: (sessionId: string, code: number, signal?: number, settlement?: TurnSettlement) => void;
 	spawn: (config: ProcessConfig) => void;
+	'codex-transport': (sessionId: string, transport: CodexTransport) => void;
 	'command-exit': (sessionId: string, code: number) => void;
+	/** Bytes written to a terminal tab's PTY (keystrokes, `send-terminal`, voice). */
+	'terminal-input': (sessionId: string, data: string) => void;
 	usage: (sessionId: string, stats: UsageStats) => void;
 	/** One API call's new spend, mid-turn (see `CallUsage`). claude-code only. */
 	'call-usage': (sessionId: string, usage: CallUsage) => void;
@@ -396,14 +401,26 @@ export interface ProcessManagerEvents {
 	'token-speed': (sessionId: string, agentType: string, sample: TokenSpeedSample) => void;
 	'session-id': (sessionId: string, agentSessionId: string) => void;
 	'agent-error': (sessionId: string, error: AgentError) => void;
-	/** `answer`: the chunk is also answer text (Claude streams its reply as thinking). */
-	'thinking-chunk': (sessionId: string, text: string, answer?: boolean) => void;
+	/**
+	 * `answer`: the chunk is also answer text (Claude streams its reply as thinking).
+	 * `retryNotice`: the provider CLI says it is reconnecting; not model output.
+	 */
+	'thinking-chunk': (
+		sessionId: string,
+		text: string,
+		answer?: boolean,
+		retryNotice?: boolean
+	) => void;
 	/** One parsed output line, as the parser built it and before anything
 	 *  interprets it. Fires once per line, and only while something is
 	 *  subscribed (see `utils/parsedEvent.ts`). */
 	'parsed-event': (sessionId: string, event: ParsedEvent) => void;
 	'tool-execution': (sessionId: string, tool: ToolExecution) => void;
 	'slash-commands': (sessionId: string, commands: unknown[]) => void;
+	/** The model the provider reported the turn runs on (`ParsedEvent.servedModel`). */
+	'served-model': (sessionId: string, model: string) => void;
+	/** The turn ended with the model refusing it. Ahead of the turn's `agent-error` and `exit`. */
+	'model-refusal': (sessionId: string, refusal: ModelRefusal) => void;
 	'query-complete': (sessionId: string, data: QueryCompleteData) => void;
 }
 

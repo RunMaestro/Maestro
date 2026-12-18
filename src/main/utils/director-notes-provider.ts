@@ -13,7 +13,7 @@ import {
 	isAutoSynopsisProvider,
 	pickFirstAvailableProvider,
 	SYNOPSIS_PROVIDER_PREFERENCE,
-	type SynopsisProviderChoice,
+	type AgentSynopsisProviderChoice,
 } from '../../shared/directorNotesProvider';
 
 export interface ResolvedSynopsisProvider {
@@ -40,6 +40,8 @@ function explicitProviderUnavailable(requested: ToolType): string {
 
 /**
  * Turn a requested provider (or the `'auto'` sentinel) into a concrete agent.
+ * The local-model sentinel never reaches here: a local synopsis spawns no
+ * agent (`generateDirectorNotesSynopsis` routes it to the task router).
  *
  * Returns an `error` string instead of throwing because both callers hand it
  * straight back to the user as `SynopsisResult.error`. An explicit pick is
@@ -47,7 +49,7 @@ function explicitProviderUnavailable(requested: ToolType): string {
  * failure or a provider refusal surfaces from the run itself, on that provider.
  */
 export async function resolveSynopsisProvider(
-	requested: SynopsisProviderChoice,
+	requested: AgentSynopsisProviderChoice,
 	agentDetector: AgentDetector
 ): Promise<ResolvedSynopsisProvider | { error: string }> {
 	if (isAutoSynopsisProvider(requested)) {

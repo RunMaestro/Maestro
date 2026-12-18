@@ -63,6 +63,8 @@ export interface ComposerSendColumnProps {
 	onInterrupt?: () => void;
 	/** Extra classes for the column, e.g. its alignment in the surface's row. */
 	className?: string;
+	/** Drawn under Send, e.g. the A Cappella microphone (ComposerVoiceSessionButton). */
+	belowSend?: ReactNode;
 }
 
 export const ComposerSendColumn = memo(function ComposerSendColumn({
@@ -77,6 +79,7 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 	sendVisible = true,
 	onInterrupt,
 	className,
+	belowSend,
 }: ComposerSendColumnProps) {
 	const [notificationPopoverOpen, setNotificationPopoverOpen] = useState(false);
 	const [sendMenuOpen, setSendMenuOpen] = useState(false);
@@ -212,6 +215,7 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 				</button>
 			)}
 			{sendMenuOpen && sendMenu?.render(sendBtnRef, () => setSendMenuOpen(false))}
+			{belowSend}
 		</div>
 	);
 });

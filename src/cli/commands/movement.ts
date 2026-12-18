@@ -27,6 +27,7 @@ import type {
 } from '../../shared/concerto-html';
 import { exitIfMaestroNotRunning, failPlain, runDesktopCommand } from '../services/session-command';
 import { resolveInlineOrFileBody } from '../utils/parse';
+import { ExitCode, exitWith } from '../exit-codes';
 import { parseBase64DataUrl } from '../../shared/dataUrl';
 import { errorText } from '../../shared/serializeError';
 
@@ -444,7 +445,7 @@ export async function movementInteract(
 				const error = result?.message || response.error || 'Designer interaction failed';
 				if (options.json) console.log(JSON.stringify({ success: false, error, result }));
 				else console.error(`Error: ${error}`);
-				process.exit(1);
+				exitWith(ExitCode.GeneralError);
 			}
 			if (options.json) console.log(JSON.stringify({ success: true, result }));
 			else console.log(`${result.message}: ${result.selector}`);

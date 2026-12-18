@@ -10,6 +10,20 @@ import { describe, it, expect } from 'vitest';
 import { parseToastClickAction, TOAST_CLICK_ACTION_KINDS } from '../../shared/toastClickAction';
 
 describe('parseToastClickAction', () => {
+	it('validates a tab translation review destination', () => {
+		const action = {
+			kind: 'review-translation',
+			sessionId: 'agent',
+			tabId: 'tab',
+			provider: 'codex',
+		};
+		expect(parseToastClickAction(action)).toEqual({ action });
+		for (const patch of [{ sessionId: '' }, { tabId: '' }, { provider: 'unknown' }]) {
+			expect(parseToastClickAction({ ...action, ...patch }).error).toContain(
+				'requires sessionId, tabId and a valid provider'
+			);
+		}
+	});
 	it('returns nothing for an absent action', () => {
 		expect(parseToastClickAction(undefined)).toEqual({});
 		expect(parseToastClickAction(null)).toEqual({});
@@ -121,6 +135,45 @@ describe('parseToastClickAction', () => {
 
 		it('requires url', () => {
 			expect(parseToastClickAction({ kind: 'open-url' }).error).toContain('requires url');
+		});
+	});
+
+	describe('open-sketch', () => {
+		it('accepts a sessionId and a sketchId, with an optional name', () => {
+			expect(
+				parseToastClickAction({ kind: 'open-sketch', sessionId: 's1', sketchId: 'k1' }).action
+			).toEqual({ kind: 'open-sketch', sessionId: 's1', sketchId: 'k1' });
+			expect(
+				parseToastClickAction({
+					kind: 'open-sketch',
+					sessionId: 's1',
+					sketchId: 'k1',
+					name: 'Board',
+				}).action
+			).toEqual({ kind: 'open-sketch', sessionId: 's1', sketchId: 'k1', name: 'Board' });
+		});
+
+		it('requires sessionId and sketchId', () => {
+			for (const raw of [
+				{ kind: 'open-sketch', sketchId: 'k1' },
+				{ kind: 'open-sketch', sessionId: 's1' },
+			]) {
+				expect(parseToastClickAction(raw).error).toContain('requires sessionId and sketchId');
+			}
+		});
+	});
+
+	describe('undo-group-publish', () => {
+		it('accepts a publishId', () => {
+			expect(
+				parseToastClickAction({ kind: 'undo-group-publish', publishId: 'publish-1' }).action
+			).toEqual({ kind: 'undo-group-publish', publishId: 'publish-1' });
+		});
+
+		it('requires publishId', () => {
+			expect(parseToastClickAction({ kind: 'undo-group-publish' }).error).toContain(
+				'requires publishId'
+			);
 		});
 	});
 

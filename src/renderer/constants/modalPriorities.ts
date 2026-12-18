@@ -66,6 +66,13 @@ export const MODAL_PRIORITIES = {
 	/** Claude Code standard-mode permission prompt - blocks until the user decides */
 	PERMISSION_PROMPT: 1008,
 
+	/**
+	 * Sketch Book cloud screening confirmation (spec section 8.10): raised
+	 * unasked when a live room's screen would run on a cloud engine, so it sits
+	 * above every ordinary confirmation.
+	 */
+	SKETCH_CLOUD_SCREENING_CONSENT: 1003,
+
 	/** Maestro Cue Tier 3 critical typed-confirmation modal (above Tier 2 review, below PERMISSION_PROMPT) */
 	CUE_POLICY_CRITICAL_CONFIRM: 1007,
 
@@ -74,6 +81,10 @@ export const MODAL_PRIORITIES = {
 
 	/** Forced parallel execution warning - one-time acknowledgment */
 	FORCED_PARALLEL_WARNING: 1005,
+
+	/** A removal waiting on its group's Offboarding prompt. Above the delete
+	 * confirmation that started it, so it is what Escape closes first. */
+	OFFBOARDING_PROGRESS: 1002,
 
 	/** Confirmation dialogs - highest priority, always on top */
 	CONFIRM: 1000,
@@ -130,11 +141,25 @@ export const MODAL_PRIORITIES = {
 	 */
 	MODEL_EFFORT: 872,
 
+	/**
+	 * Read-only continuity preview of one AI tab (Context: Preview Continuity).
+	 * Another per-tab dialog. It sits just below MODEL_EFFORT: it opens from the
+	 * tab menu or the palette and nothing opens on top of it.
+	 */
+	CONTINUITY_PREVIEW: 871,
+
 	/** Director's Notes modal - unified history and AI overview */
 	DIRECTOR_NOTES: 848,
 
 	/** Rename group modal */
 	RENAME_GROUP: 850,
+
+	/**
+	 * Group Settings modal: the defaults a new agent in one group starts with.
+	 * Sits with Rename Group, the other per-group dialog. Its publish and clear
+	 * confirmations use CONFIRM, which is above it.
+	 */
+	GROUP_SETTINGS: 849,
 
 	/** Export Agent modal (Left Bar right-click on an agent) */
 	AGENT_EXPORT: 830,
@@ -148,9 +173,6 @@ export const MODAL_PRIORITIES = {
 	/** Federation settings conflicts: fields a hosted agent's host and this machine both changed */
 	FEDERATION_SETTINGS_CONFLICTS: 827,
 
-	/** Add Hosted Agent: show an agent a Federation host runs in the Left Bar */
-	ADD_HOSTED_AGENT: 826,
-
 	/** Link a Federation host as a station in the Left Bar. */
 	LINK_STATION: 825,
 
@@ -159,6 +181,9 @@ export const MODAL_PRIORITIES = {
 
 	/** Delete group chat confirmation */
 	DELETE_GROUP_CHAT: 660,
+
+	/** Moderator settings, opened by Customize in the group chat form. */
+	GROUP_CHAT_MODERATOR_SETTINGS: 655,
 
 	/** New group chat creation modal */
 	NEW_GROUP_CHAT: 650,
@@ -220,7 +245,7 @@ export const MODAL_PRIORITIES = {
 	/** Cross-tab message search modal (Opt+Cmd+F) */
 	CROSS_TAB_SEARCH: 709,
 
-	/** Recall, message search across every agent (Opt+Cmd+A) */
+	/** Recall, message search across every agent (Opt+Cmd+Shift+A) */
 	RECALL: 714,
 
 	/** Recall's actions menu (Cmd+Enter or right-click on a result) */
@@ -246,6 +271,12 @@ export const MODAL_PRIORITIES = {
 
 	/** Snoozed tabs list modal (shows every agent's snoozed tabs) */
 	SNOOZED_TABS: 703,
+
+	/** Tab Cleanup Suggestions (suggested closes, snoozes, and wakes across every agent) */
+	TAB_CLEANUP: 701,
+
+	/** Sketch Books list (every sketch across every agent: open, rename, delete) */
+	SKETCH_BOOKS: 699,
 
 	/**
 	 * Snooze history log. Must rank ABOVE SNOOZED_TABS: it opens on top of that
@@ -394,6 +425,20 @@ export const MODAL_PRIORITIES = {
 	/** Document Graph modal */
 	DOCUMENT_GRAPH: 545,
 
+	/**
+	 * Delegation Graph (the fleet's peer relationships, drawn). Must rank BELOW
+	 * NEW_INSTANCE: its Peers link opens the Edit Agent modal on top of it, and
+	 * Escape closes the highest-priority layer.
+	 */
+	DELEGATION_GRAPH: 546,
+
+	/**
+	 * The Delegation Graph's edge editor, a popover over its canvas. Above the
+	 * graph, so Escape closes the editor first and leaves the graph open for a
+	 * second Escape.
+	 */
+	DELEGATION_GRAPH_EDGE_EDITOR: 551,
+
 	/** Computer History viewer (destination surface) */
 	COMPUTER_HISTORY: 547,
 
@@ -492,8 +537,19 @@ export const MODAL_PRIORITIES = {
 	 * goes back to the extensions grid instead of closing the whole modal). */
 	EXTENSION_DETAILS: 452,
 
+	/** Wake phrase training dialog, opened from Voice Controls inside Settings.
+	 * Above Settings so Escape closes the dialog (and its microphone) and leaves
+	 * Settings open; below CONFIRM so "delete these recordings?" layers on top. */
+	WAKE_PHRASE_TRAINING: 453,
+
 	/** Settings modal */
 	SETTINGS: 450,
+
+	/** A Cappella Voice HUD - floating, non-blocking. Above the other floating
+	 * panels because it is the surface of a live conversation: Escape has to end
+	 * the voice session before it touches a git overlay or the thought stream.
+	 * Still below real modals, which keep Escape when one is open. */
+	VOICE_HUD: 230,
 
 	/** Thought Stream introspection panel - floating, non-blocking; sits below
 	 * real modals so they take Escape/focus first, above git overlays. */
@@ -502,6 +558,10 @@ export const MODAL_PRIORITIES = {
 	 * the menu first. */
 	GIT_PILL_MENU: 220,
 
+	/** Header voice pill dropdown. Above the HUD, so Escape closes the menu the
+	 * user just opened rather than ending the conversation underneath it - the
+	 * one Escape in this feature that must NOT reach for the microphone. */
+	VOICE_PILL_MENU: 232,
 	/** Header notification center popover - same tier as the git pill menu:
 	 * Escape closes the popover before anything underneath it. */
 	NOTIFICATION_CENTER: 221,

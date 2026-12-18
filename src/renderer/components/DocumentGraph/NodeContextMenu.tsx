@@ -8,11 +8,12 @@
  */
 
 import { useCallback } from 'react';
-import { FileText, ExternalLink, Copy, Focus } from 'lucide-react';
+import { File, FileText, ExternalLink, Copy, Focus, Globe } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { GraphNodeData } from './graphDataBuilder';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { ContextMenu, ContextMenuDivider, ContextMenuItem } from '../ui/ContextMenu';
+import { ContextMenuHeader, contextMenuIconStyle } from '../ui/ContextMenuHeader';
 
 export interface NodeContextMenuProps {
 	/** X position for the menu */
@@ -73,15 +74,31 @@ export function NodeContextMenu({
 		onDismiss();
 	}, [nodeId, onFocus, onDismiss]);
 
+	// Icons in the accent, labels in the main text color: the shared
+	// right-click menu look (see ContextMenuHeader).
+	const iconStyle = contextMenuIconStyle(theme);
+
 	return (
-		<ContextMenu x={x} y={y} theme={theme} onDismiss={onDismiss}>
+		<ContextMenu
+			x={x}
+			y={y}
+			theme={theme}
+			onDismiss={onDismiss}
+			className="pb-1 rounded-md whitespace-nowrap"
+		>
+			<ContextMenuHeader
+				theme={theme}
+				label={isDocument ? nodeData.title : nodeData.domain}
+				icon={isDocument ? File : Globe}
+				title={isDocument ? nodeData.filePath : nodeData.urls.join('\n')}
+			/>
 			<ContextMenuItem
 				theme={theme}
 				icon={
 					isDocument ? (
-						<FileText className="w-3.5 h-3.5" />
+						<FileText className="w-3.5 h-3.5" style={iconStyle} />
 					) : (
-						<ExternalLink className="w-3.5 h-3.5" />
+						<ExternalLink className="w-3.5 h-3.5" style={iconStyle} />
 					)
 				}
 				label="Open"
@@ -89,7 +106,7 @@ export function NodeContextMenu({
 			/>
 			<ContextMenuItem
 				theme={theme}
-				icon={<Copy className="w-3.5 h-3.5" />}
+				icon={<Copy className="w-3.5 h-3.5" style={iconStyle} />}
 				label={
 					isDocument
 						? 'Copy Path'
@@ -102,7 +119,7 @@ export function NodeContextMenu({
 			<ContextMenuDivider theme={theme} />
 			<ContextMenuItem
 				theme={theme}
-				icon={<Focus className="w-3.5 h-3.5" />}
+				icon={<Focus className="w-3.5 h-3.5" style={iconStyle} />}
 				label="Focus"
 				onClick={handleFocus}
 			/>

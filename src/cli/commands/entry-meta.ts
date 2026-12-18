@@ -5,7 +5,7 @@
 // execute without loading `maestro-cli-commands.cjs`.
 
 import { readFile } from 'fs/promises';
-import type { Command, Option } from 'commander';
+import type { Command } from 'commander';
 import { AGENT_IDS } from '../../shared/agentIds';
 import type { LiteControlAction } from '../../shared/lite-control';
 import {
@@ -15,25 +15,30 @@ import {
 import {
 	allowWhileEncoreOff,
 	encoreCommand,
-	listedSubcommands,
 	readEncoreFlagsForHelp,
 	requireEncoreForOptions,
 	type EncoreFlag,
 } from '../utils/encore-gate';
 import { resolveCliPath } from '../utils/parse';
+import { LOG_SOURCE_IDS, MAIN_LOG_LEVELS } from '../../shared/logSources';
 
 export {
 	allowWhileEncoreOff,
 	encoreCommand,
-	listedSubcommands,
 	readEncoreFlagsForHelp,
 	requireEncoreForOptions,
 	type EncoreFlag,
 };
 
+export { reference as runReference } from './reference';
+
 export const CREATE_AGENT_TYPES: readonly string[] = AGENT_IDS.filter((id) => id !== 'terminal');
 
 export const DEFAULT_TAIL_LINES = 200;
+
+/** The source ids and levels `maestro-cli logs --source` / `--level` accept, for their help. */
+export const LOGS_SOURCE_HELP = LOG_SOURCE_IDS.join(', ');
+export const LOGS_LEVEL_HELP = MAIN_LOG_LEVELS.join(', ');
 
 export function throughputGaugeFlagChoices(field: keyof ThroughputGaugeSettings): string[] {
 	const control = THROUGHPUT_GAUGE_SETTING_CONTROLS.find((c) => c.field === field);
@@ -78,127 +83,6 @@ export function addInlinePolicyOptions(command: Command): Command {
 			'--policy-key-file <path>',
 			'Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable'
 		);
-}
-
-// ============================================================================
-// Lightweight `reference` command (kept synchronous & zero-heavy-dep so
-// `maestro-cli reference` and `command-tree.test.ts` never load command chunks)
-// ============================================================================
-
-interface OptionInfo {
-	flags: string;
-	description: string;
-	defaultValue?: unknown;
-}
-
-interface CommandInfo {
-	path: string;
-	description: string;
-	args: string;
-	options: OptionInfo[];
-	subcommands: CommandInfo[];
-}
-
-type CommandArgument = { name(): string; required: boolean; variadic?: boolean };
-
-function argSignature(cmd: Command): string {
-	const current = cmd as unknown as { registeredArguments?: CommandArgument[] };
-	const legacy = cmd as unknown as { _args?: CommandArgument[] };
-	const args = current.registeredArguments ?? legacy._args ?? [];
-	return args
-		.map((a) => {
-			const name = a.name() + (a.variadic ? '...' : '');
-			return a.required ? `<${name}>` : `[${name}]`;
-		})
-		.join(' ');
-}
-
-function optionInfo(cmd: Command, includeHidden: boolean): OptionInfo[] {
-	const options = cmd.options as readonly Option[];
-	return options
-		.filter((opt) => includeHidden || !opt.hidden)
-		.map((opt) => ({
-			flags: opt.flags,
-			description: opt.description ?? '',
-			defaultValue: opt.defaultValue,
-		}));
-}
-
-function buildInfo(cmd: Command, parentPath: string, includeHidden: boolean): CommandInfo {
-	const name = cmd.name();
-	const cmdPath = parentPath ? `${parentPath} ${name}` : name;
-	return {
-		path: cmdPath,
-		description: cmd.description() ?? '',
-		args: argSignature(cmd),
-		options: optionInfo(cmd, includeHidden),
-		subcommands: listedSubcommands(cmd, includeHidden).map((c) =>
-			buildInfo(c, cmdPath, includeHidden)
-		),
-	};
-}
-
-function flatten(info: CommandInfo, out: CommandInfo[]): void {
-	out.push(info);
-	for (const sub of info.subcommands) flatten(sub, out);
-}
-
-function escapeMdxProse(text: string): string {
-	return text
-		.split(/(`[^`]*`)/)
-		.map((part, i) =>
-			i % 2 === 1 ? part : part.replace(/</g, '&lt;').replace(/[{}]/g, (c) => `\\${c}`)
-		)
-		.join('');
-}
-
-function toMarkdown(root: CommandInfo): string {
-	const lines: string[] = [];
-	lines.push('# maestro-cli Command Reference');
-	lines.push('');
-	lines.push(
-		'> Generated from the CLI command tree by `maestro-cli reference`. Do not edit by hand - run `npm run gen:cli-reference` to refresh.'
-	);
-	lines.push('');
-
-	const all: CommandInfo[] = [];
-	for (const sub of root.subcommands) flatten(sub, all);
-
-	for (const cmd of all) {
-		const sig = [cmd.path, cmd.args].filter(Boolean).join(' ');
-		lines.push(`## \`${sig}\``);
-		lines.push('');
-		if (cmd.description) {
-			lines.push(escapeMdxProse(cmd.description));
-			lines.push('');
-		}
-		const realOptions = cmd.options.filter((o) => o.flags !== '-h, --help');
-		if (realOptions.length > 0) {
-			lines.push('| Option | Description | Default |');
-			lines.push('| ------ | ----------- | ------- |');
-			for (const opt of realOptions) {
-				const def =
-					opt.defaultValue !== undefined && opt.defaultValue !== false
-						? `\`${JSON.stringify(opt.defaultValue)}\``
-						: '-';
-				const desc = escapeMdxProse(opt.description || '-').replace(/\|/g, '\\|');
-				const flags = opt.flags.replace(/\|/g, '\\|');
-				lines.push(`| \`${flags}\` | ${desc} | ${def} |`);
-			}
-			lines.push('');
-		}
-	}
-	return lines.join('\n');
-}
-
-export function runReference(program: Command, options: { format?: string; all?: boolean }): void {
-	const root = buildInfo(program, '', options.all === true);
-	const format = (options.format ?? 'md').trim().toLowerCase();
-	if (format === 'json') {
-		console.log(JSON.stringify(root.subcommands, null, 2));
-	} else {
-		console.log(toMarkdown(root));
-	}
 }
 
 // ============================================================================
@@ -275,13 +159,23 @@ export function registerLiteCommandsLazy(program: Command, run: LiteRunner): voi
 	const discovery = lite
 		.command('discovery')
 		.description('Local-network and consented Tailscale peer or advertised Service discovery');
-	discovery.command('show').action((_options, command: Command) => run('discover', command));
+	discovery
+		.command('show')
+		.description('Show the native discovery view in the Lite client')
+		.action((_options, command: Command) => run('discover', command));
 	discovery
 		.command('status')
+		.description(
+			'Read the discovered hosts, each with its key and generation, and any pairing state'
+		)
 		.action((_options, command: Command) => run('discovery-status', command));
-	discovery.command('stop').action((_options, command: Command) => run('discovery-stop', command));
+	discovery
+		.command('stop')
+		.description('Stop browsing for hosts; saved profiles and connections are not changed')
+		.action((_options, command: Command) => run('discovery-stop', command));
 	discovery
 		.command('start')
+		.description('Start browsing for hosts on the local network and through Tailscale')
 		.option(
 			'--interface <ipv4>',
 			'Advanced override: use one approved LAN interface instead of automatic selection'
@@ -318,6 +212,9 @@ export function registerLiteCommandsLazy(program: Command, run: LiteRunner): voi
 		.description('Attended metadata-only PIN proof; never creates a full Maestro login');
 	pairing
 		.command('request <key>')
+		.description(
+			'Ask a discovered host to pair with this client; the host shows a six-digit PIN to the person there'
+		)
 		.requiredOption('--generation <n>', 'Generation from discovery status')
 		.requiredOption('--name <label>', 'Self-asserted client label')
 		.action((key: string, options, command: Command) =>
@@ -329,6 +226,7 @@ export function registerLiteCommandsLazy(program: Command, run: LiteRunner): voi
 		);
 	pairing
 		.command('submit')
+		.description('Answer the active pairing request with the PIN the host showed')
 		.requiredOption('--pin-stdin', 'Read six-digit PIN from stdin, not process arguments')
 		.action((_options, command: Command) =>
 			run('pair-submit', command, async () => {
@@ -342,8 +240,14 @@ export function registerLiteCommandsLazy(program: Command, run: LiteRunner): voi
 				return pin;
 			})
 		);
-	pairing.command('read').action((_options, command: Command) => run('pair-read', command));
-	pairing.command('cancel').action((_options, command: Command) => run('pair-cancel', command));
+	pairing
+		.command('read')
+		.description('Read the connection details the host released to the completed pairing')
+		.action((_options, command: Command) => run('pair-read', command));
+	pairing
+		.command('cancel')
+		.description('Cancel the active pairing request; nothing is saved')
+		.action((_options, command: Command) => run('pair-cancel', command));
 	const controls: [LiteControlAction, string][] = [
 		['status', 'Read connection status, errors, selected profile, and local presentation state'],
 		['reconnect', 'Reconnect the selected profile without replaying host commands'],

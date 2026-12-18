@@ -145,6 +145,18 @@ export function createHeadlessHarness(options: HeadlessHarnessOptions) {
 		return started.runtime;
 	}
 
+	/** Start a runtime on the data directory as the last one left it, without reseeding sessions. */
+	async function reopenRuntime(): Promise<MaestroRuntime> {
+		const started = await createMaestroRuntime({
+			dataDir: dir,
+			mode: 'tui',
+			deps: deps(),
+			turns: { bundledPromptsDir },
+		});
+		if (!started.ok) throw new Error(`refused: ${started.refusal.message}`);
+		return started.runtime;
+	}
+
 	function readStoredSessions(): { sessions: any[]; activeSessionId?: string } {
 		return JSON.parse(fs.readFileSync(path.join(dir, 'maestro-sessions.json'), 'utf8'));
 	}
@@ -164,6 +176,7 @@ export function createHeadlessHarness(options: HeadlessHarnessOptions) {
 		deps,
 		seedAgent,
 		startRuntime,
+		reopenRuntime,
 		readStoredSessions,
 	};
 }

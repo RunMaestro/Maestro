@@ -671,19 +671,19 @@ export function CrewRosterView({
 							value: 'roster',
 							label: 'Roster',
 							shortLabel: 'List',
-							icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
+							icon: Users,
 						},
 						{
 							value: 'quadrant',
 							label: 'Quadrant',
 							shortLabel: 'Quad',
-							icon: <ScatterChart className="w-3.5 h-3.5" aria-hidden="true" />,
+							icon: ScatterChart,
 						},
 						{
 							value: 'chemistry',
 							label: 'Chemistry',
 							shortLabel: 'Matrix',
-							icon: <Grid3X3 className="w-3.5 h-3.5" aria-hidden="true" />,
+							icon: Grid3X3,
 						},
 					]}
 				/>
@@ -863,12 +863,12 @@ export function CrewRosterView({
 									{
 										value: 'cards',
 										label: 'Card Grid',
-										icon: <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />,
+										icon: LayoutGrid,
 									},
 									{
 										value: 'table',
 										label: 'Comparison Table',
-										icon: <Table2 className="w-3.5 h-3.5" aria-hidden="true" />,
+										icon: Table2,
 									},
 								]}
 							/>

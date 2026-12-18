@@ -93,7 +93,8 @@ export function providerOverridesFor(
 	agent: ProviderOverridesHolder,
 	provider: ToolType
 ): ProviderAgentOverrides {
-	if (provider === agent.toolType) return liveProviderOverrides(agent);
+	// A legacy agent stored no provider and runs as the default one.
+	if (provider === (agent.toolType ?? 'claude-code')) return liveProviderOverrides(agent);
 	return { ...agent.providerOverrides?.[provider] };
 }
 

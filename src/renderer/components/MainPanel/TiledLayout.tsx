@@ -11,6 +11,7 @@ import {
 	Download,
 	Clipboard,
 	Minimize2,
+	Eye,
 	GitMerge,
 	ArrowRightCircle,
 	Share2,
@@ -66,6 +67,7 @@ import type {
 	UnifiedTabRef,
 } from '../../types';
 import { ContextMenu, ContextMenuDivider, ContextMenuItem } from '../ui/ContextMenu';
+import { SketchTabView } from '../SketchBook/SketchTab';
 
 /**
  * Action handlers a tiled pane's dropdown can invoke, bundled into one prop so a
@@ -82,6 +84,7 @@ export interface PaneTabActions {
 	onCopyContext?: (tabId: string) => void;
 	onExportHtml?: (tabId: string) => void;
 	onPublishGist?: (tabId: string) => void;
+	onPreviewContinuity?: (tabId: string) => void;
 	onMergeWith?: (tabId: string) => void;
 	onSendToAgent?: (tabId: string) => void;
 	onSummarizeAndContinue?: (tabId: string) => void;
@@ -599,6 +602,14 @@ function PaneContent({
 		);
 	}
 
+	if (tab.type === 'sketch') {
+		// The live drawing sits in sketchSessionStore, not in the view, so a
+		// tiled sketch renders inline like a file pane: remounting loses nothing.
+		const sketchTab = session.sketchTabs?.find((t) => t.id === tab.id);
+		if (!sketchTab) return <PaneMissingTab theme={theme} />;
+		return <SketchTabView key={sketchTab.sketchId} sketchId={sketchTab.sketchId} theme={theme} />;
+	}
+
 	// Terminal and browser tabs are kept-alive overlays mounted at the panel level
 	// (their PTY scrollback / <webview> DOM must survive tab switches), so a tiled
 	// pane can't host their React tree inline. Instead we render a transparent slot
@@ -855,6 +866,7 @@ function PaneActionsMenu({
 						{kind === 'ai' &&
 							(actions?.onCopyContext ||
 								actions?.onSummarizeAndContinue ||
+								actions?.onPreviewContinuity ||
 								actions?.onMergeWith ||
 								actions?.onSendToAgent ||
 								actions?.onPublishGist) && <ContextMenuDivider theme={theme} />}
@@ -871,6 +883,14 @@ function PaneActionsMenu({
 								icon={Minimize2}
 								label="Context: Compact"
 								onClick={wrap(actions.onSummarizeAndContinue)!}
+								theme={theme}
+							/>
+						)}
+						{kind === 'ai' && actions?.onPreviewContinuity && (
+							<PaneMenuItem
+								icon={Eye}
+								label="Context: Preview Continuity"
+								onClick={wrap(actions.onPreviewContinuity)!}
 								theme={theme}
 							/>
 						)}

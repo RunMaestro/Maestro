@@ -1,3 +1,5 @@
+import { getAgentCommands } from './utils/agentCommands';
+import { resolveTabProvider } from './utils/providerTabSessions';
 import React, {
 	useState,
 	useEffect,
@@ -120,10 +122,13 @@ import { useStudioLayout } from './hooks/ui/useStudioLayout';
 import { SidebarNavSync } from './hooks/session/SidebarNavSync';
 import { usePluginFocusRequestListener } from './hooks/session/usePluginFocusRequestListener';
 import { useSidebarNavStore } from './stores/sidebarNavStore';
+import { registerGoToUnread, type UnreadJump } from './services/unreadNavigation';
+import { registerCycleAgent } from './services/interfaceNavigation';
 import { useChatFileDropZone } from './hooks/ui/useChatFileDropZone';
 import { useMainPanelProps, useSessionListProps, useRightPanelProps } from './hooks/props';
 import { useAgentListeners } from './hooks/agent/useAgentListeners';
 import { useSshReachability } from './hooks/remote/useSshReachability';
+import { useTokenProxyDefaultSync } from './hooks/localModels/useTokenProxyDefaultSync';
 import { installFeedbackLiveStateHook } from './services/feedbackLiveState';
 import { installAutoRunSnapshotResponder } from './services/debugPackage';
 import { useSessionRecovery } from './hooks/agent/useSessionRecovery';
@@ -278,6 +283,7 @@ import {
 	type SettingsStore,
 } from './stores/settingsStore';
 import { filterLiveAgents } from '../shared/agentVisibility';
+import { withBuiltInCommandLevels } from '../shared/customCommandLevels';
 import { useTabStore } from './stores/tabStore';
 import { useFileExplorerStore } from './stores/fileExplorerStore';
 import { usePeerMirrorBridge } from './hooks/federation/usePeerMirrorBridge';
@@ -288,13 +294,15 @@ function toBuiltInCommands(
 	prefix: string,
 	commands: ReadonlyArray<{ id: string; command: string; description: string; prompt: string }>
 ): CustomAICommand[] {
-	return commands.map((cmd) => ({
-		id: `${prefix}-${cmd.id}`,
-		command: cmd.command,
-		description: cmd.description,
-		prompt: cmd.prompt,
-		isBuiltIn: true,
-	}));
+	return commands.map((cmd) =>
+		withBuiltInCommandLevels({
+			id: `${prefix}-${cmd.id}`,
+			command: cmd.command,
+			description: cmd.description,
+			prompt: cmd.prompt,
+			isBuiltIn: true,
+		})
+	);
 }
 
 const EMPTY_STRING_ARRAY: string[] = [];
@@ -1610,9 +1618,12 @@ function MaestroConsoleInner() {
 	// Studio folds the Right Bar (on enable, and in a narrow window); off = no-op.
 	useStudioLayout(encoreFeatures.studio === true);
 
-	// Get capabilities for the active session's agent type
+	// Commands and capabilities follow the selected tab's provider.
+	const commandTab = activeSession ? getActiveTab(activeSession) : undefined;
+	const commandProvider = activeSession ? resolveTabProvider(commandTab, activeSession) : undefined;
+	const scopedAgentCommands = getAgentCommands(activeSession, commandTab);
 	const { hasCapability: hasActiveSessionCapability } = useAgentCapabilities(
-		activeSession?.toolType,
+		commandProvider,
 		activeSession?.providerTranslationKnowledgeDirectory
 	);
 
@@ -1657,6 +1668,7 @@ function MaestroConsoleInner() {
 		canSummarize,
 		handleSummarizeAndContinue,
 		summarizeTab,
+		previewContinuity,
 	} = useSummarizeAndContinue();
 
 	// Fresh store snapshot - chrome equality ignores contextUsage / logs.
@@ -1797,6 +1809,9 @@ function MaestroConsoleInner() {
 
 	// One dialog per unreachable SSH remote (SshUnreachableModal reads the store).
 	useSshReachability();
+
+	// Agents that follow the Maestro proxy default move with it, wherever it changed.
+	useTokenProxyDefaultSync();
 
 	// --- AGENT IPC LISTENERS ---
 	// Extracted hook for all window.maestro.process.onXxx listeners
@@ -1992,7 +2007,9 @@ function MaestroConsoleInner() {
 	const allSlashCommands = useMemo(
 		() =>
 			assembleSlashCommandCompletions({
-				toolType: activeSession?.toolType,
+				// The active tab's provider: a tab pinned to another provider lists
+				// that provider's commands, not the agent default's.
+				toolType: commandProvider,
 				supportsProviderCommands: hasActiveSessionCapability('supportsSlashCommands'),
 				customCommands: [
 					...customAICommands,
@@ -2000,7 +2017,7 @@ function MaestroConsoleInner() {
 					...openspecCommands,
 					...bmadCommands,
 				],
-				agentCommands: activeSession?.agentCommands,
+				agentCommands: scopedAgentCommands,
 				grokDiscovery: grokCommandDiscovery,
 				ompWorkbenchCommands: activeOmpSlashCommands,
 			}),
@@ -2010,8 +2027,8 @@ function MaestroConsoleInner() {
 			speckitCommands,
 			openspecCommands,
 			bmadCommands,
-			activeSession?.agentCommands,
-			activeSession?.toolType,
+			scopedAgentCommands,
+			commandProvider,
 			hasActiveSessionCapability,
 			activeOmpSlashCommands,
 		]
@@ -2346,7 +2363,7 @@ function MaestroConsoleInner() {
 
 	// --- ACTIONS ---
 	// cycleSession - event-time getState() via useCycleSession (nav/starred from sidebarNavStore)
-	const { cycleSession } = useCycleSession({
+	const { cycleSession, jumpToCycleRow } = useCycleSession({
 		handleOpenGroupChat,
 		ownsSession,
 	});
@@ -2406,7 +2423,7 @@ function MaestroConsoleInner() {
 	// chord (Opt+Cmd+Down) and the backward one (second press of Opt+Cmd+Up)
 	// cannot drift on ordering or clear semantics.
 	const goToUnreadTab = useCallback(
-		(direction: UnreadNavDirection) => {
+		(direction: UnreadNavDirection): UnreadJump => {
 			const currentActiveId = useSessionStore.getState().activeSessionId;
 			// Read the order at EVENT time rather than closing over it: the Left Bar
 			// re-sorts as agents go busy, and a captured list walks to whatever was
@@ -2436,12 +2453,30 @@ function MaestroConsoleInner() {
 				if (targetTabId) {
 					updateSessionWith(result.targetSessionId, (s) => ({ ...s, activeTabId: targetTabId }));
 				}
-			} else {
-				showSuccessFlash('No unread or draft tabs');
+				return {
+					jumped: true,
+					agentSessionId: result.targetSessionId,
+					...(targetTabId ? { tabId: targetTabId } : {}),
+				};
 			}
+			showSuccessFlash('No unread or draft tabs');
+			return { jumped: false };
 		},
 		[setActiveSessionId, showSuccessFlash, isWizardActiveForTab]
 	);
+
+	// The voice Operator's "next unread" walks the same way as the shortcut.
+	useEffect(() => {
+		registerGoToUnread(goToUnreadTab);
+		return () => registerGoToUnread(null);
+	}, [goToUnreadTab]);
+
+	// `maestro-cli nav agent` and the voice Operator's "next agent" cycle the same way as Cmd+],
+	// and "agent three" counts the same rows.
+	useEffect(() => {
+		registerCycleAgent({ cycle: cycleSession, jumpTo: jumpToCycleRow });
+		return () => registerCycleAgent(null);
+	}, [cycleSession, jumpToCycleRow]);
 
 	const goToNextUnreadTab = useCallback(() => goToUnreadTab('next'), [goToUnreadTab]);
 	const goToPreviousUnreadTab = useCallback(() => goToUnreadTab('previous'), [goToUnreadTab]);
@@ -2559,7 +2594,7 @@ function MaestroConsoleInner() {
 		resumeAfterError: resumeAutoRunAfterError,
 		skipCurrentDocument: skipCurrentAutoRunDocument,
 		abortBatchOnError: abortAutoRunBatchOnError,
-		tabContextOps: { summarizeTab, mergeTabContext, transferTabContext },
+		tabContextOps: { summarizeTab, previewContinuity, mergeTabContext, transferTabContext },
 	});
 
 	/*
@@ -2989,9 +3024,6 @@ function MaestroConsoleInner() {
 		// Execution queue browser (Cmd+Shift+X)
 		handleOpenQueueBrowser: modalOpener('queueBrowser'),
 
-		// Auto Run state for keyboard handler
-		activeBatchRunState,
-
 		// Bulk tab close handlers
 		handleCloseAllTabs,
 		handleCloseOtherTabs,
@@ -3362,6 +3394,7 @@ function MaestroConsoleInner() {
 				useNativeTitleBar={useNativeTitleBar}
 				isMdDownViewport={isMdDownViewport}
 				concertoEnabled={encoreFeatures.concerto === true}
+				aCappellaEnabled={encoreFeatures.aCappella === true}
 				activeGroupChatId={activeGroupChatId}
 				groupChats={groupChats}
 				groups={groups}

@@ -61,6 +61,7 @@ import { registerMaestroRunHandlers } from './maestroRun';
 import { registerHarnessRulesHandlers } from './harnessRules';
 import { registerCurtainsHandlers } from './curtains';
 import { registerDataviewHandlers, DataviewHandlerDependencies } from './dataview';
+import { registerSketchHandlers } from './sketch';
 import { registerCrewHandlers, CrewHandlerDependencies } from './crew';
 import { registerPromptLinkHandlers } from './promptLinks';
 import { registerLeaderboardHandlers, LeaderboardHandlerDependencies } from './leaderboard';
@@ -78,6 +79,16 @@ import { registerCuePolicyHandlers, CuePolicyHandlerDependencies } from './cue-p
 import { registerCueBackupHandlers } from './cue-backup';
 import { registerCueBundleHandlers } from './cue-bundle';
 import { registerPianolaHandlers, PianolaHandlerDependencies } from './pianola';
+import {
+	registerACappellaHandlers,
+	stopVoiceSessionForWindow,
+	ACappellaHandlerDependencies,
+} from './acappella';
+import {
+	registerACappellaModelsHandlers,
+	ACappellaModelsHandlerDependencies,
+} from './acappella-models';
+import { registerLocalModelsHandlers, LocalModelsHandlerDependencies } from './local-models';
 import { registerPluginsHandlers, PluginsHandlerDependencies } from './plugins';
 import { registerWakatimeHandlers } from './wakatime';
 import { registerCoworkingHandlers } from './coworking';
@@ -146,6 +157,7 @@ export { registerHarnessRulesHandlers };
 export { registerCurtainsHandlers };
 export { registerDataviewHandlers };
 export type { DataviewHandlerDependencies };
+export { registerSketchHandlers };
 export { registerCrewHandlers };
 export type { CrewHandlerDependencies };
 export { registerPromptLinkHandlers };
@@ -168,6 +180,12 @@ export { registerCueBackupHandlers };
 export { registerCueBundleHandlers };
 export { registerPianolaHandlers };
 export type { PianolaHandlerDependencies };
+export { registerACappellaHandlers, stopVoiceSessionForWindow };
+export type { ACappellaHandlerDependencies };
+export { registerACappellaModelsHandlers };
+export type { ACappellaModelsHandlerDependencies };
+export { registerLocalModelsHandlers };
+export type { LocalModelsHandlerDependencies };
 export { registerPluginsHandlers };
 export type { PluginsHandlerDependencies };
 export { registerWakatimeHandlers };

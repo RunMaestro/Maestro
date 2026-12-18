@@ -21,6 +21,7 @@ import { isSameDirectory, rebasePathOntoRoot } from '../../agentWorkingDirectory
 import { canonicalJson } from '../../canonicalJson';
 import { isCodexTransport } from '../../codexTransport';
 import { isHarnessControlMode, supportsNativeControl } from '../providers/native-control';
+import { PEER_GRANT_FIELDS, parsePeerAgentRows, parsePeerGrantValue } from '../../peerAgents';
 import { validateGroupAppearance } from '../../groupAppearance';
 import { canCreateGroupInside, removeGroupAndPromoteChildren } from '../../groupHierarchy';
 import { PLAYBOOKS_DIR } from '../../maestro-paths';
@@ -328,6 +329,7 @@ function activeOrderIndex(agent: AgentRecord, order: readonly TabRefRecord[]): n
 	if (agent.activeTerminalTabId) return find('terminal', agent.activeTerminalTabId);
 	if (agent.activeFileTabId) return find('file', agent.activeFileTabId);
 	if (agent.activeBrowserTabId) return find('browser', agent.activeBrowserTabId);
+	if (agent.activeSketchTabId) return find('sketch', agent.activeSketchTabId);
 	return find('ai', agent.activeTabId);
 }
 
@@ -570,8 +572,8 @@ export interface CloseTabOutcome {
  * - When the closed tab was the active one, `activeTabId` moves to the AI tab to
  *   its left in strip order, or the one that was to its right when it led the strip.
  * - A fresh tab is created only when no tab of ANY kind survives. When only
- *   file, terminal, or browser tabs survive, `activeTabId` becomes `''`.
- * - The file, terminal, and browser active ids and `inputMode` are never touched
+ *   file, terminal, browser, or sketch tabs survive, `activeTabId` becomes `''`.
+ * - The file, terminal, browser, and sketch active ids and `inputMode` are never touched
  *   (CO-4): the desktop helper may switch the view to a neighbouring terminal
  *   tab, and a script closing a tab must not do that.
  */
@@ -594,7 +596,10 @@ export function closeTabRecord(
 	let aiTabs = tabs.filter((tab) => tab.id !== tabId);
 	const visible = aiTabs.filter((tab) => tab.hidden !== true);
 	const otherTabs =
-		countOf(agent.filePreviewTabs) + countOf(agent.terminalTabs) + countOf(agent.browserTabs);
+		countOf(agent.filePreviewTabs) +
+		countOf(agent.terminalTabs) +
+		countOf(agent.browserTabs) +
+		countOf(agent.sketchTabs);
 
 	let order = (Array.isArray(agent.unifiedTabOrder) ? agent.unifiedTabOrder : []).filter(
 		(ref) => !(ref.type === 'ai' && ref.id === tabId)
@@ -1267,6 +1272,7 @@ export function beginTurnRecord(tab: AITabRecord, begin: TurnBegin): AITabRecord
 	return {
 		...base,
 		turnProvider: begin.provider,
+		turnSessionId: tab.agentSessionId || undefined,
 		runtimeTurnId: begin.turnId,
 		logs: withUserEntry(Array.isArray(tab.logs) ? tab.logs : [], begin.userEntry),
 	};
@@ -1298,8 +1304,10 @@ export function recordTabSession(
 	owningProvider: string,
 	update: TabSessionUpdate
 ): AITabRecord {
+	// The live fields belong to the tab's own provider (a tab may run on a
+	// provider other than the agent's default); every other provider is parked.
 	const slot = (
-		owningProvider === agent.toolType
+		owningProvider === (tab.tabProvider ?? agent.toolType)
 			? tab
 			: (tab.providerSessions as Record<string, unknown>)?.[owningProvider]
 	) as ProviderSwitchTab | undefined;
@@ -1367,6 +1375,8 @@ export function applyTabPatch(
 	tab: AITabRecord,
 	patch: Record<string, unknown>
 ): RuleResult<AITabRecord> {
+	if ('tabProvider' in patch || 'providerSessions' in patch || 'pendingTranslation' in patch)
+		return invalid('Use tab provider to select a provider through the parking operation.');
 	const next: AITabRecord = { ...tab };
 	let touched = 0;
 	for (const key of Object.keys(patch)) {
@@ -1620,6 +1630,10 @@ export const AGENT_EDITABLE_KEYS: ReadonlySet<string> = new Set([
 	'codexTransport',
 	'harnessControlMode',
 	'bookmarked',
+	// Peer Agents. Validated in `applyAgentConfigPatch`: a malformed row must never reach a roster.
+	'peerAgents',
+	...PEER_GRANT_FIELDS,
+	'peerDescription',
 	'sessionKind',
 ]);
 
@@ -1665,6 +1679,13 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
 	}
 	if (patch.harnessControlMode !== undefined)
 		put('harnessControlMode', 'harnessControlMode', patch.harnessControlMode);
+	if (patch.peerAgents !== undefined) put('peerAgents', 'peerAgents', patch.peerAgents);
+	for (const key of PEER_GRANT_FIELDS) {
+		if (patch[key] !== undefined) put(key, key, patch[key]);
+	}
+	if (patch.peerDescription !== undefined) {
+		put('peerDescription', 'peerDescription', patch.peerDescription);
+	}
 	if (patch.sessionKind !== undefined) put('sessionKind', 'sessionKind', patch.sessionKind);
 	return { fields, patch: out };
 }
@@ -1676,9 +1697,11 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
  * window set without provenance inherits a precedence nobody asked for. A blank
  * `customEffort` clears, since an effort of whitespace names no effort.
  *
- * `codexTransport` is the one validated key: only a known transport is written,
- * and `exec`, the default, is stored the way the Edit Agent form stores it, as
- * an unset field. Anything else fails the whole patch, before any key is applied.
+ * `codexTransport` is validated: only a known transport is written, and `exec`,
+ * the default, is stored the way the Edit Agent form stores it, as an unset
+ * field. The peer rows and the peer grants are read the way the Peers tab
+ * saves them (`parsePeerAgentRows()`, `parsePeerGrantValue()`). Anything else
+ * fails the whole patch, before any key is applied.
  */
 export function applyAgentConfigPatch(
 	agent: AgentRecord,
@@ -1691,6 +1714,26 @@ export function applyAgentConfigPatch(
 	const controlMode = patch.harnessControlMode;
 	if (controlMode !== undefined && controlMode !== null && !isHarnessControlMode(controlMode)) {
 		return invalid("Invalid value for field 'harnessControlMode'");
+	}
+	// Peer rows and grants are read the way a form save writes them, or the whole patch fails.
+	const peerValues: Record<string, unknown> = {};
+	if (patch.peerAgents !== undefined) {
+		const rows = parsePeerAgentRows(patch.peerAgents);
+		if (!rows.ok) return invalid(rows.error);
+		peerValues.peerAgents = rows.peerAgents;
+	}
+	for (const key of PEER_GRANT_FIELDS) {
+		if (patch[key] === undefined) continue;
+		const grant = parsePeerGrantValue(patch[key]);
+		if (!grant.ok) return invalid(`${key}: ${grant.error}`);
+		peerValues[key] = grant.access;
+	}
+	if (
+		patch.peerDescription !== undefined &&
+		patch.peerDescription !== null &&
+		typeof patch.peerDescription !== 'string'
+	) {
+		return invalid("Invalid value for field 'peerDescription'");
 	}
 	const sessionKind = patch.sessionKind;
 	if (
@@ -1706,7 +1749,8 @@ export function applyAgentConfigPatch(
 	for (const key of Object.keys(patch)) {
 		if (!AGENT_EDITABLE_KEYS.has(key)) continue;
 		touched += 1;
-		let value = patch[key];
+		let value = key in peerValues ? peerValues[key] : patch[key];
+		if (key === 'peerDescription' && typeof value === 'string') value = value.trim() || null;
 		if (key === 'customEffort' && typeof value === 'string') value = value.trim() || null;
 		if (key === 'harnessControlMode' && value === 'current') value = null;
 		if (key === 'sessionKind' && value === 'agent') value = null;

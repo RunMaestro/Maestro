@@ -35,6 +35,7 @@ import {
 } from '../utils/studioThreads';
 import { captureException } from '../utils/sentry';
 import type { AITab, QueuedItem, Session } from '../types';
+import { projectTabProvider } from '../utils/providerTabSessions';
 
 /**
  * Ceiling on the text handed to the namer. Richer context produces names that
@@ -155,6 +156,7 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 	// A second namer over a running one just races the first for the same tab.
 	if (tab.isGeneratingName) return;
 	if (!canApply(tab)) return;
+	const providerSession = projectTabProvider(session, tab).agent;
 
 	const applyName = (generatedName: string, how: string) => {
 		const liveTab = getSessionAiTab(sessionId, tabId);
@@ -209,7 +211,7 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 		tabId,
 		sessionId,
 		label,
-		agentType: session.toolType,
+		agentType: providerSession.toolType,
 		promptLength: prompt.length,
 	});
 
@@ -217,22 +219,24 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 		.generateTabName({
 			userMessage: prompt,
 			ownerAgentId: sessionId,
-			agentType: session.toolType,
+			agentType: providerSession.toolType,
 			cwd: session.cwd,
+			// Lets main show a "local model unavailable" notice once per agent.
+			sessionId,
 			sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 			// Forward session env so naming uses the same provider auth as the chat.
-			sessionCustomEnvVars: session.customEnvVars,
+			sessionCustomEnvVars: providerSession.customEnvVars,
 			// And the agent's own binary, so naming runs the program the chat runs.
-			sessionCustomPath: session.customPath,
+			sessionCustomPath: providerSession.customPath,
 			// And the model the chat runs on (tab, then agent), which the main
 			// process uses when the provider has no cheap model of its own.
 			sessionCustomModel: codifyTurnSettings(tab, session).turnModel,
 			// And its own arguments, which go with that model.
-			sessionCustomArgs: session.customArgs,
+			sessionCustomArgs: providerSession.customArgs,
 			// Honor the agent's Claude token source for the naming spawn. Shared
 			// extractor guarantees the SAME complete triple the chat spawn forwards -
 			// no partial/drifting forward possible.
-			...getClaudeTokenSourceFields(session),
+			...getClaudeTokenSourceFields(providerSession),
 		})
 		.then((generatedName) => {
 			if (!generatedName) {

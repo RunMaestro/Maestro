@@ -179,6 +179,7 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 			<span data-setting-id="encore-pianola" aria-hidden="true" />
 			<span data-setting-id="encore-concerto" aria-hidden="true" />
 			<span data-setting-id="encore-groups-plus" aria-hidden="true" />
+			<span data-setting-id="encore-a-cappella" aria-hidden="true" />
 			<span data-setting-id="encore-web-login" aria-hidden="true" />
 			<span data-setting-id="encore-studio" aria-hidden="true" />
 			<span data-setting-id="encore-omp-workbench" aria-hidden="true" />

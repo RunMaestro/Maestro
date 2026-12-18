@@ -36,6 +36,7 @@ import type {
 import type { DelegationDay, DelegationTotals } from '../../../shared/delegation';
 import type { TokenUsageQuery } from '../../../shared/tokenUsage';
 import { getTokenUsageAggregate } from '../../stats/token-usage/token-usage-accessor';
+import { readModelUsage } from '../../local-models/model-usage';
 import {
 	STATS_INDEXING_CHANNEL,
 	getStatsIndexingState,
@@ -314,6 +315,11 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	);
 	registerStatsRead('stats:get-aggregation', 'getAggregation', (range: StatsTimeRange) =>
 		getStatsDB().getAggregatedStats(range)
+	);
+	// What every model other than a provider's own did in a range: the Models
+	// tab's one read, and the same record `maestro-cli stats models` prints.
+	registerStatsRead('stats:get-model-usage', 'getModelUsage', (range?: StatsTimeRange) =>
+		readModelUsage(range)
 	);
 	registerStatsRead(
 		'stats:get-delegation-totals',

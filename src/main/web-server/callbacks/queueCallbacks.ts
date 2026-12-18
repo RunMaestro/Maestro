@@ -1,6 +1,7 @@
 import type { PianolaQueueControl } from '../../../shared/pianola/pianola-dispatch';
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
+import type { ConsultChain } from '../../../shared/consultBudget';
 import { createRendererBridge } from './remoteRequest';
 import {
 	parseQueueSteerResult,
@@ -70,12 +71,14 @@ export function registerQueueCallbacks(
 			images?: string[],
 			background?: boolean,
 			held?: boolean,
+			consultChain?: ConsultChain,
 			mentionRouting?: MentionRouting,
 			dispatchCallback?: boolean,
 			control?: PianolaQueueControl,
 			turnOverrides?: TurnOverrides,
 			agentText?: TurnAgentText,
-			entryId?: string
+			entryId?: string,
+			hostedTurn?: boolean
 		) =>
 			sessionBridge(sessionId).request<EnqueueCommandResult>(
 				'enqueueCommand',
@@ -112,15 +115,17 @@ export function registerQueueCallbacks(
 							images,
 							background,
 							held,
+							consultChain,
 							mentionRouting,
 							dispatchCallback,
 							// Positional: overrides follow `control`, agent-only text follows
-							// overrides, and entry id follows agent-only text; a slot before a
-							// sent one is sent as undefined.
-							...(control || turnOverrides || agentText || entryId ? [control] : []),
-							...(turnOverrides || agentText || entryId ? [turnOverrides] : []),
-							...(agentText || entryId ? [agentText] : []),
-							...(entryId ? [entryId] : [])
+							// overrides, entry id follows agent-only text, and the hosted-turn
+							// mark follows entry id; a slot before a sent one is sent as undefined.
+							...(control || turnOverrides || agentText || entryId || hostedTurn ? [control] : []),
+							...(turnOverrides || agentText || entryId || hostedTurn ? [turnOverrides] : []),
+							...(agentText || entryId || hostedTurn ? [agentText] : []),
+							...(entryId || hostedTurn ? [entryId] : []),
+							...(hostedTurn ? [true] : [])
 						),
 				}
 			),

@@ -51,6 +51,8 @@ export interface TurnCaptureOptions {
 export class TurnCapture {
 	/** The first session id the provider announced. */
 	sessionId: string | undefined;
+	/** The latest model the provider reported the turn runs on (`ParsedEvent.servedModel`). */
+	servedModel: string | undefined;
 	/** The provider sent its terminal result event, whether or not it carried text. */
 	resultMessageSeen = false;
 	usage: UsageStats | undefined;
@@ -102,6 +104,7 @@ export class TurnCapture {
 			const extracted = this.parser.extractSessionId(event);
 			if (extracted) this.sessionId = extracted;
 		}
+		if (event.servedModel) this.servedModel = event.servedModel;
 
 		// An in-turn API error notice is skipped: the provider may retry past
 		// it, and when it does not, the failed result that ends the turn is

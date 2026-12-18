@@ -10,6 +10,7 @@ import {
 	AlertCircle,
 	FolderTree,
 	ChevronRight,
+	Award,
 	Crown,
 	Pin,
 	Terminal,
@@ -17,15 +18,19 @@ import {
 import { GhostIconButton } from './ui/GhostIconButton';
 import { revealActiveProps } from '../hooks/ui/useRevealActiveItem';
 import { LongPressable, longPressMouseEvent } from './shared/LongPressable';
+import { GroupPill } from './ui/GroupPill';
 import { WorktreePill } from './ui/WorktreePill';
 import { CueIndicator } from './SessionList/CueIndicator';
 import { StartupCommandIndicator } from './SessionList/StartupCommandIndicator';
 import { WizardIndicator } from './SessionList/WizardIndicator';
+import { AgentVoiceIndicator } from './SessionList/AgentVoiceIndicator';
 import { WindowBadge } from './SessionList/WindowBadge';
 import { AgentModePill } from './SessionList/AgentModePill';
 import { AutoRunErrorBadge } from './SessionList/AutoRunErrorBadge';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { useSessionStore } from '../stores/sessionStore';
+import { groupLedBy } from '../../shared/groupLead';
 import { useSessionHasActiveOutage } from '../stores/retryStore';
 import { useBatchStore } from '../stores/batchStore';
 import { useAutoResumeEntry } from '../stores/autoRunResumeStore';
@@ -35,7 +40,6 @@ import { COLORBLIND_STATUS_COLORS } from '../constants/colorblindPalettes';
 import { activeStatusHalo, getConnectingColor } from '../utils/theme';
 import { isImeComposing } from '../utils/ime';
 import { getTabDisplayName, hasUnreadVisibleTab } from '../utils/tabHelpers';
-import { abbreviateGroupName } from '../../shared/formatters';
 import { studioActivityAge } from '../utils/studioThreads';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { inlineErrorText } from '../../shared/failureScreen';
@@ -338,6 +342,10 @@ const SessionItemInner = memo(function SessionItemInner({
 		studio,
 	} = displayPrefs;
 	const isPrimaryAgent = primaryAgentId === session.id;
+	// The Group Lead mark: the group names this agent and it is still a member.
+	const leadOfGroup = useSessionStore((s) =>
+		session.groupId ? groupLedBy(session, s.groups)?.name : undefined
+	);
 	// Phone: the row is the name and the status dot. The provider line, location
 	// pills, git count, bookmark toggle, and the Cue / startup-command glyphs all
 	// come off - on a 390px drawer they crowded the name down to a few characters,
@@ -559,6 +567,18 @@ const SessionItemInner = memo(function SessionItemInner({
 								<Crown size={11} style={{ color: theme.colors.accent }} />
 							</span>
 						)}
+						{/* Group Lead marker: this agent is its group's gateway
+						    (Group Settings > General > Group Lead). */}
+						{leadOfGroup && (
+							<span
+								className="shrink-0 inline-flex"
+								title={`Group Lead of ${leadOfGroup}`}
+								aria-label={`Group Lead of ${leadOfGroup}`}
+								data-testid="session-group-lead"
+							>
+								<Award size={11} style={{ color: theme.colors.warning }} />
+							</span>
+						)}
 						{/* Studio agent glyph: visually distinguishes long-lasting Agents from
 						    lightweight project Threads at a glance. */}
 						{studio && variant !== 'worktree' && !session.isPianola && !isPrimaryAgent && (
@@ -598,6 +618,10 @@ const SessionItemInner = memo(function SessionItemInner({
 						/>
 						{/* Inline wizard indicator: shown while /wizard is in dialog or doc-gen phase. */}
 						<WizardIndicator active={wizardActive} generatingDocs={wizardGeneratingDocs} />
+						{/* A Cappella: holds the voice floor, is being spoken, or has a wake
+						    phrase. Reads the voice stores itself and renders null when the
+						    Encore Feature is off, so nothing needs threading through here. */}
+						<AgentVoiceIndicator sessionId={session.id} theme={theme} />
 						{/* Auto Run parked on an error: amber while an automatic resume is
 						    still coming, red once only a person can continue it. */}
 						<AutoRunErrorBadge
@@ -675,18 +699,12 @@ const SessionItemInner = memo(function SessionItemInner({
 				{!phone && <WindowBadge windowNumber={otherWindowNumber} />}
 				{/* Group badge (only in bookmark variant when session belongs to a group).
 				    Hidden entirely when showGroupLabelInBookmarks is off. Abbreviated by
-				    default; the showFullGroupLabelInBookmarks setting swaps in the full group
-				    name, truncated with the complete value available on hover. */}
+				    default, or the group's own shortLabel when the user set one
+				    (groupBadgeLabel, inside GroupPill); the showFullGroupLabelInBookmarks
+				    setting swaps in the full group name, truncated with the complete value
+				    available on hover. */}
 				{variant === 'bookmark' && group && showGroupLabelInBookmarks && !phone && (
-					<span
-						className={`row-group-chip text-3xs px-1 py-0.5 rounded${
-							showFullGroupLabelInBookmarks ? ' max-w-[140px] truncate' : ''
-						}`}
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						title={group.name}
-					>
-						{showFullGroupLabelInBookmarks ? group.name : abbreviateGroupName(group.name)}
-					</span>
+					<GroupPill theme={theme} group={group} full={showFullGroupLabelInBookmarks} />
 				)}
 				{/* Git Dirty Indicator (only in wide mode) - placed before GIT for vertical alignment */}
 				{showLeftPanelGitIndicator &&

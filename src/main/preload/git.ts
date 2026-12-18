@@ -11,6 +11,7 @@
 
 import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
+	CreateGistResult,
 	GitCommandOutputChunk,
 	GitRunCommandResult,
 	GitStreamingOperation,
@@ -335,8 +336,15 @@ export function createGitApi() {
 			{ installed: boolean; authenticated: boolean }
 		>('checkGhCli'),
 		createGist: invoke<
-			[filename: string, content: string, description: string, isPublic: boolean, ghPath?: string],
-			{ success: boolean; gistUrl?: string; error?: string }
+			[
+				filename: string,
+				content: string,
+				description: string,
+				isPublic: boolean,
+				ghPath?: string,
+				options?: { allowSecrets?: boolean },
+			],
+			CreateGistResult
 		>('createGist'),
 		listWorktrees: invoke<
 			[cwd: string, sshRemoteId?: string, basePath?: string, sessionPaths?: string[]],

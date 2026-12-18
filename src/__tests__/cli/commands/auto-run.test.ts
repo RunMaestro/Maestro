@@ -25,9 +25,35 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 	resolveTargetSessionId: vi.fn(),
 }));
 
-// Mock the agent store: a local agent unless a test says otherwise
+// The stores `--model-source` is read against: the agent, and the saved sources.
+// `getSessionById` is a local agent unless a test says otherwise.
 vi.mock('../../../cli/services/storage', () => ({
 	getSessionById: vi.fn(),
+	readSessions: vi.fn(() => [
+		{
+			id: 'agent-123',
+			toolType: 'codex',
+			runOn: {
+				type: 'source',
+				endpointId: 'ep-ollama',
+				model: 'qwen3:latest',
+				contextTokens: 524288,
+			},
+		},
+	]),
+	readSettingValue: vi.fn(),
+	readSshRemotes: vi.fn(() => []),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readLocalModelEndpoints: vi.fn(() => [
+		{
+			id: 'ep-ollama',
+			name: 'Ollama',
+			kind: 'ollama',
+			baseUrl: 'http://127.0.0.1:11434',
+			enabled: true,
+		},
+	]),
 }));
 
 import { autoRun } from '../../../cli/commands/auto-run';
@@ -566,6 +592,70 @@ describe('auto-run command', () => {
 			});
 
 			expect(getSent()!.ignoreModelHints).toBe(true);
+		});
+
+		it("should send the run's model source from --model-source", async () => {
+			const getSent = captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], {
+				agent: 'agent-123',
+				launch: true,
+				modelSource: 'ep-ollama:deepseek-v4.1-flash:cloud',
+				modelSourceContext: '1000000',
+			});
+
+			expect(getSent()!.runOn).toEqual({
+				type: 'source',
+				endpointId: 'ep-ollama',
+				model: 'deepseek-v4.1-flash:cloud',
+				contextTokens: 1000000,
+			});
+		});
+
+		it("should keep the agent's own context when --model-source names its own source and model", async () => {
+			const getSent = captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], {
+				agent: 'agent-123',
+				launch: true,
+				modelSource: 'ep-ollama:qwen3:latest',
+			});
+
+			expect(getSent()!.runOn).toMatchObject({ model: 'qwen3:latest', contextTokens: 524288 });
+		});
+
+		it('should send the provider for --model-source provider', async () => {
+			const getSent = captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], {
+				agent: 'agent-123',
+				launch: true,
+				modelSource: 'provider',
+				model: 'o3',
+			});
+
+			expect(getSent()).toMatchObject({ model: 'o3', runOn: { type: 'provider' } });
+		});
+
+		it('should refuse a --model-source source that is not configured', async () => {
+			captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], {
+				agent: 'agent-123',
+				launch: true,
+				modelSource: 'ep-gone:qwen3:latest',
+			});
+
+			expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('--model-source'));
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('should omit runOn entirely when --model-source is not given', async () => {
+			const getSent = captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], { agent: 'agent-123', launch: true });
+
+			expect('runOn' in getSent()!).toBe(false);
 		});
 
 		it('should omit ignoreModelHints entirely when the flag is not given', async () => {

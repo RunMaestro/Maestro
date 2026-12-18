@@ -3,8 +3,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { withMaestroClient, resolveTargetSessionId } from '../services/maestro-client';
-import { exitIfMaestroNotRunning } from '../services/session-command';
-import { getSessionById } from '../services/storage';
+import { failCommand, failFromError } from '../services/session-command';
+import { readRunOnFlags, reportedRunOnFlagContext } from '../services/run-on';
+import { getSessionById, readSessions } from '../services/storage';
+import type { RunOnTarget } from '../../shared/local-models/run-on';
 import type { SessionInfo } from '../../shared/types';
 
 interface AutoRunOptions {
@@ -27,12 +29,16 @@ interface AutoRunOptions {
 	effort?: string;
 	/** Skip the documents' MAESTRO:MODEL markers for this run (--ignore-model-hints). */
 	ignoreModelHints?: boolean;
+	/** This run's model source (`<source id>:<model>` or `provider`), and its context. */
+	modelSource?: string;
+	modelSourceContext?: string;
 	/** One agent turn per document instead of one per task (--per-document). */
 	perDocument?: boolean;
 	/** Commander's `--no-auto-resume`: true unless the flag was passed. */
 	autoResume?: boolean;
 	autoResumeAfter?: string;
 	maxAutoResumes?: string;
+	json?: boolean;
 }
 
 /** A whole-number flag of 1 or more, or exit naming the flag that was wrong. */
@@ -44,6 +50,26 @@ function positiveCountFlag(raw: string | undefined, flag: string): number | unde
 		process.exit(1);
 	}
 	return n;
+}
+
+/**
+ * The run's model source from `--model-source` / `--model-source-context`, read by the
+ * rules `update-agent` uses (`readRunOnFlags`), against the agent the run
+ * belongs to. `provider` sends a source-backed agent's run to its provider.
+ */
+async function readRunOnOverride(
+	options: AutoRunOptions,
+	sessionId: string
+): Promise<RunOnTarget | undefined> {
+	if (options.modelSource === undefined && options.modelSourceContext === undefined)
+		return undefined;
+	const agent = readSessions().find((session) => session.id === sessionId);
+	if (!agent) failCommand(`Agent not found: ${sessionId}`, options.json);
+	const reported = await reportedRunOnFlagContext(options);
+	const edit = readRunOnFlags(options, agent!, reported);
+	if (edit.kind === 'refused') failCommand(edit.error, options.json);
+	if (edit.kind !== 'set') return undefined;
+	return edit.target ?? { type: 'provider' };
 }
 
 /** Whether the agent's files live on an SSH remote rather than this computer. */
@@ -58,15 +84,12 @@ function isSshAgent(session: SessionInfo | undefined): boolean {
  * remote: a path is passed as typed (absolute on the remote, or relative to the
  * agent's Auto Run folder) and the desktop, which reads them over SSH, resolves it.
  */
-function resolveDocumentPaths(docs: string[], onRemote: boolean): string[] {
+function resolveDocumentPaths(docs: string[], onRemote: boolean, json?: boolean): string[] {
 	const resolved: string[] = [];
 	for (const doc of docs) {
 		if (onRemote) {
 			const name = doc.trim();
-			if (!name) {
-				console.error('Error: Document path is empty');
-				process.exit(1);
-			}
+			if (!name) failCommand('Document path is empty', json);
 			resolved.push(name);
 			continue;
 		}
@@ -74,13 +97,11 @@ function resolveDocumentPaths(docs: string[], onRemote: boolean): string[] {
 		const absolutePath = path.resolve(doc);
 
 		if (!fs.existsSync(absolutePath)) {
-			console.error(`Error: File not found: ${absolutePath}`);
-			process.exit(1);
+			failCommand(`File not found: ${absolutePath}`, json);
 		}
 
 		if (path.extname(absolutePath).toLowerCase() !== '.md') {
-			console.error(`Error: File must be a .md file: ${absolutePath}`);
-			process.exit(1);
+			failCommand(`File must be a .md file: ${absolutePath}`, json);
 		}
 
 		resolved.push(absolutePath);
@@ -90,12 +111,15 @@ function resolveDocumentPaths(docs: string[], onRemote: boolean): string[] {
 
 export async function autoRun(docs: string[], options: AutoRunOptions): Promise<void> {
 	if (!docs || docs.length === 0) {
-		console.error('Error: At least one document path is required');
-		process.exit(1);
+		failCommand('At least one document path is required', options.json);
 	}
 
 	const sessionId = resolveTargetSessionId(options.agent);
-	const resolvedPaths = resolveDocumentPaths(docs, isSshAgent(getSessionById(sessionId)));
+	const resolvedPaths = resolveDocumentPaths(
+		docs,
+		isSshAgent(getSessionById(sessionId)),
+		options.json
+	);
 
 	const documents = resolvedPaths.map((d) => ({
 		filename: d,
@@ -111,8 +135,7 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 			: undefined;
 
 	if (maxLoops !== undefined && (isNaN(maxLoops) || maxLoops < 1)) {
-		console.error('Error: --max-loops must be a positive integer');
-		process.exit(1);
+		failCommand('--max-loops must be a positive integer', options.json);
 	}
 
 	// Worktree configuration: requires --launch and --branch.
@@ -130,14 +153,11 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 		| undefined;
 	if (options.worktree) {
 		if (!options.launch) {
-			console.error('Error: --worktree requires --launch');
-			process.exit(1);
+			failCommand('--worktree requires --launch', options.json);
 		} else if (!options.branch || options.branch.trim() === '') {
-			console.error('Error: --worktree requires --branch <name>');
-			process.exit(1);
+			failCommand('--worktree requires --branch <name>', options.json);
 		} else if (!options.worktreePath || options.worktreePath.trim() === '') {
-			console.error('Error: --worktree requires --worktree-path <path>');
-			process.exit(1);
+			failCommand('--worktree requires --worktree-path <path>', options.json);
 		} else {
 			worktree = {
 				enabled: true,
@@ -155,10 +175,10 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 		options.createPr ||
 		options.prTargetBranch
 	) {
-		console.error(
-			'Error: --branch, --base-branch, --worktree-path, --create-pr, and --pr-target-branch require --worktree'
+		failCommand(
+			'--branch, --base-branch, --worktree-path, --create-pr, and --pr-target-branch require --worktree',
+			options.json
 		);
-		process.exit(1);
 	}
 
 	// Auto-resume after an error, this run only, as the Auto Run panel sets it. Absent fields keep
@@ -170,6 +190,7 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 	// leaves the agent's configured default untouched.
 	const runModel = options.model?.trim() || undefined;
 	const runEffort = options.effort?.trim() || undefined;
+	const runOn = await readRunOnOverride(options, sessionId);
 
 	try {
 		const result = await withMaestroClient(async (client) => {
@@ -191,6 +212,7 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 					worktree,
 					...(runModel && { model: runModel }),
 					...(runEffort && { effort: runEffort }),
+					...(runOn && { runOn }),
 					...(options.ignoreModelHints && { ignoreModelHints: true }),
 					...(options.perDocument && { taskSelectionMode: 'document' }),
 					...(options.autoResume === false && { autoResumeOnError: false }),
@@ -202,7 +224,17 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 		});
 
 		if (result.success) {
-			if (options.saveAs) {
+			if (options.json) {
+				console.log(
+					JSON.stringify({
+						success: true,
+						documents: documents.length,
+						launched: Boolean(options.launch),
+						...(result.playbookId ? { playbookId: result.playbookId } : {}),
+						...(options.saveAs ? { savedAs: options.saveAs } : {}),
+					})
+				);
+			} else if (options.saveAs) {
 				console.log(
 					`Playbook '${options.saveAs}' saved${result.playbookId ? ` (ID: ${result.playbookId})` : ''}`
 				);
@@ -216,12 +248,9 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 				);
 			}
 		} else {
-			console.error(`Error: ${result.error || 'Failed to configure auto-run'}`);
-			process.exit(1);
+			failCommand(result.error || 'Failed to configure auto-run', options.json);
 		}
 	} catch (error) {
-		exitIfMaestroNotRunning(error, {});
-		console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
-		process.exit(1);
+		failFromError(error, options.json);
 	}
 }

@@ -126,8 +126,18 @@ export interface QuitHandlerDependencies {
 	tunnelManager: typeof tunnelManagerInstance;
 	/** Function to close the stats database */
 	closeStatsDB: () => void;
+	/** Function to close the semantic index's embedding store */
+	closeEmbeddingStore: () => void;
+	/** Function to stop the Maestro model server, the whole process tree, at once */
+	stopModelServer?: () => void;
 	/** Synchronous permanent authority fence, only after quit is confirmed. */
 	stopPluginToolAuthority?: () => void;
+	/**
+	 * Tells every window to send `bot.presence {online:false}` for its shared
+	 * sketches and close their room sockets. Runs first in cleanup, so the
+	 * windows have the whole exit grace window to get the frame out.
+	 */
+	notifySketchRoomsQuitting?: () => void;
 	/** Function to stop CLI watcher (optional, may not be started yet) */
 	stopCliWatcher?: () => void;
 	/** Function to stop settings file watcher (optional, may not be started yet) */
@@ -258,7 +268,10 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		getHistoryManager,
 		tunnelManager,
 		closeStatsDB,
+		closeEmbeddingStore,
+		stopModelServer,
 		stopPluginToolAuthority,
+		notifySketchRoomsQuitting,
 		stopCliWatcher,
 		stopSettingsWatcher,
 		releaseDataDirLock,
@@ -632,6 +645,15 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		}
 		logger.info('Application shutting down', 'Shutdown');
 
+		// Sketch Book rooms first: the windows send the bot offline frame and close
+		// their sockets while the rest of cleanup runs (wire contract obligation 5).
+		try {
+			notifySketchRoomsQuitting?.();
+		} catch (err) {
+			logger.error(`Error taking sketch rooms offline on quit: ${err}`, 'Shutdown');
+			void captureException(err, { operation: 'shutdown:sketchPresence' });
+		}
+
 		// Land the last sessions write before anything else. Session persistence is
 		// normally deferred behind a short coalescing timer so it can't block the
 		// UI thread (see stores/deferred-writes.ts), but this path force-exits the
@@ -769,6 +791,16 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		logger.info('Killing all running processes', 'Shutdown');
 		getProcessManager()?.killAll({ shutdown: true });
 
+		// The model server and each model's process under it. It holds no state
+		// to write, so the whole tree goes at once.
+		if (stopModelServer) {
+			try {
+				stopModelServer();
+			} catch (err) {
+				logger.error(`Error stopping the model server on quit: ${err}`, 'Shutdown');
+			}
+		}
+
 		// Once more, now that nothing is running: a line a process printed on its
 		// way out can have moved that store after the save near the top.
 		try {
@@ -803,6 +835,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		logger.info('Closing stats database', 'Shutdown');
 		closeStatsDB();
 
+		// Close the embedding store (a no-op when semantic search never opened it)
+		closeEmbeddingStore();
 		// Last: the stores are flushed, so a TUI waiting to host may now take the directory.
 		releaseDataDirLock?.();
 

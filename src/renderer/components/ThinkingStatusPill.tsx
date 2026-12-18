@@ -1,3 +1,5 @@
+import { projectTabProvider, resolveTurnProvider } from '../utils/providerTabSessions';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
 /**
  * ThinkingStatusPill - Displays status when AI is actively processing/thinking.
  * Shows session name, bytes received, elapsed time, and Claude session ID.
@@ -167,14 +169,18 @@ ElapsedTimeDisplay.displayName = 'ElapsedTimeDisplay';
  * to the primary session's `currentCycleTokens` so token ticks during streaming
  * re-render only this tiny leaf, not `useThinkingItems` or `ThinkingStatusPill`.
  * Falls back to `fallbackTokens` for standalone tests without sessionStore.
+ * `connecting` (the tab is translating its context to another provider) shows
+ * in place of the count.
  */
 const PrimaryCycleTokens = memo(function PrimaryCycleTokens({
 	sessionId,
 	fallbackTokens,
+	connecting,
 	theme,
 }: {
 	sessionId: string;
 	fallbackTokens: number | undefined;
+	connecting?: boolean;
 	theme: Theme;
 }) {
 	const liveTokens = useSessionStore(
@@ -191,7 +197,9 @@ const PrimaryCycleTokens = memo(function PrimaryCycleTokens({
 			style={{ color: theme.colors.textDim }}
 		>
 			<div className="w-px h-4" style={{ backgroundColor: theme.colors.border }} />
-			{tokens > 0 ? (
+			{connecting ? (
+				<span>Connecting...</span>
+			) : tokens > 0 ? (
 				<div className="flex items-center gap-1">
 					<span>Tokens:</span>
 					<span className="font-medium" style={{ color: theme.colors.textMain }}>
@@ -215,7 +223,12 @@ function getItemDisplayName(
 	namedSessions?: Record<string, string>
 ): string {
 	// Use tab's agentSessionId if available, fallback to session's (legacy)
-	const agentSessionId = tab?.agentSessionId || session.agentSessionId;
+	const runningTab = tab
+		? projectTabProvider(session, tab, resolveTurnProvider(tab, session)).tab
+		: undefined;
+	const agentSessionId = tab
+		? tab.turnSessionId || runningTab?.agentSessionId
+		: session.agentSessionId;
 
 	// Priority 1: Named session from namedSessions lookup
 	if (agentSessionId) {
@@ -908,7 +921,13 @@ function ThinkingStatusPillInner({
 	const maestroSessionName = primarySession.name;
 
 	// Use tab's agentSessionId if available, fallback to session's (legacy)
-	const agentSessionId = primaryTab?.agentSessionId || primarySession.agentSessionId;
+	const runningProvider = resolveTurnProvider(primaryTab ?? undefined, primarySession);
+	const runningTab = primaryTab
+		? projectTabProvider(primarySession, primaryTab, runningProvider).tab
+		: undefined;
+	const agentSessionId = primaryTab
+		? primaryTab.turnSessionId || runningTab?.agentSessionId
+		: primarySession.agentSessionId;
 
 	// Priority: 1. namedSessions lookup, 2. tab's name, 3. UUID octet
 	const customName = agentSessionId ? namedSessions?.[agentSessionId] : undefined;
@@ -925,7 +944,8 @@ function ThinkingStatusPillInner({
 
 	// For tooltip, show all available info
 	const tooltipParts = [maestroSessionName];
-	if (agentSessionId) tooltipParts.push(`Claude: ${agentSessionId}`);
+	if (agentSessionId)
+		tooltipParts.push(`${getAgentDisplayName(runningProvider)}: ${agentSessionId}`);
 	if (tabName) tooltipParts.push(`Tab: ${tabName}`);
 	if (customName) tooltipParts.push(`Named: ${customName}`);
 	const fullTooltip = tooltipParts.join(' | ');
@@ -1019,7 +1039,9 @@ function ThinkingStatusPillInner({
 							style={{ color: theme.colors.textMain }}
 							title={`Jump to this tab · ${fullTooltip}`}
 						>
-							{maestroSessionName}
+							{primaryTab?.translatingFrom
+								? `Translating context from ${getAgentDisplayName(primaryTab.translatingFrom)}`
+								: maestroSessionName}
 						</button>
 
 						{/* Token info / Thinking placeholder - carries its own divider so hiding the
@@ -1027,6 +1049,7 @@ function ThinkingStatusPillInner({
 						<PrimaryCycleTokens
 							sessionId={primarySession.id}
 							fallbackTokens={primarySession.currentCycleTokens}
+							connecting={!!primaryTab?.translatingFrom}
 							theme={theme}
 						/>
 
@@ -1113,7 +1136,7 @@ function ThinkingStatusPillInner({
 					))}
 
 				{/* Stop/Interrupt button */}
-				{stopPrimary && (
+				{stopPrimary && !primaryTab?.translatingFrom && (
 					<>
 						<div className="w-px h-4 shrink-0" style={{ backgroundColor: theme.colors.border }} />
 						<StopTurnButton
@@ -1242,8 +1265,14 @@ export const ThinkingStatusPill = memo(ThinkingStatusPillInner, (prevProps, next
 				prev.session.id !== next.session.id ||
 				prev.session.name !== next.session.name ||
 				prev.session.currentCycleTokens !== next.session.currentCycleTokens ||
+				resolveTurnProvider(prev.tab ?? undefined, prev.session) !==
+					resolveTurnProvider(next.tab ?? undefined, next.session) ||
+				prev.tab?.turnSessionId !== next.tab?.turnSessionId ||
+				prev.tab?.providerSessions !== next.tab?.providerSessions ||
+				prev.tab?.tabProvider !== next.tab?.tabProvider ||
 				prev.tab?.id !== next.tab?.id ||
 				prev.tab?.name !== next.tab?.name ||
+				prev.tab?.translatingFrom !== next.tab?.translatingFrom ||
 				prev.tab?.thinkingStartTime !== next.tab?.thinkingStartTime
 			) {
 				return false;
@@ -1281,9 +1310,15 @@ export const ThinkingStatusPill = memo(ThinkingStatusPillInner, (prevProps, next
 		}
 		// Compare tab-level properties
 		if (
+			resolveTurnProvider(prev.tab ?? undefined, prev.session) !==
+				resolveTurnProvider(next.tab ?? undefined, next.session) ||
+			prev.tab?.turnSessionId !== next.tab?.turnSessionId ||
+			prev.tab?.providerSessions !== next.tab?.providerSessions ||
+			prev.tab?.tabProvider !== next.tab?.tabProvider ||
 			prev.tab?.id !== next.tab?.id ||
 			prev.tab?.name !== next.tab?.name ||
 			prev.tab?.agentSessionId !== next.tab?.agentSessionId ||
+			prev.tab?.translatingFrom !== next.tab?.translatingFrom ||
 			prev.tab?.thinkingStartTime !== next.tab?.thinkingStartTime
 		) {
 			return false;

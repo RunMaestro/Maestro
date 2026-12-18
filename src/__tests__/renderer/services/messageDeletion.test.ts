@@ -84,6 +84,34 @@ describe('deleteTabMessage', () => {
 		expect(useSessionStore.getState().sessions[0].aiCommandHistory).toEqual(['second']);
 	});
 
+	it('looks for the newest message by its provider id, and keeps it in recall, when asked to', async () => {
+		await deleteTabMessage('a1', 't1', 'm1', {
+			providerMessageId: 'provider-uuid',
+			newest: true,
+			keepRecall: true,
+		});
+		expect(window.maestro.agentSessions.deleteMessagePair).toHaveBeenCalledWith(
+			'claude-code',
+			'/project',
+			'sess-1',
+			'provider-uuid',
+			'first',
+			undefined,
+			'a1',
+			{ newest: true }
+		);
+		expect(useSessionStore.getState().sessions[0].aiCommandHistory).toEqual(['first', 'second']);
+	});
+
+	it('lets go of a provider session the delete emptied, which could not be resumed', async () => {
+		vi.mocked(window.maestro.agentSessions.deleteMessagePair).mockResolvedValue({
+			success: true,
+			emptied: true,
+		});
+		await deleteTabMessage('a1', 't1', 'm1');
+		expect(tabOf().agentSessionId).toBeNull();
+	});
+
 	it('keeps the message when the provider refuses, and says it is still in the context', async () => {
 		vi.mocked(window.maestro.agentSessions.deleteMessagePair).mockResolvedValue({
 			success: false,

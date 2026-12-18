@@ -33,10 +33,16 @@ import {
 	type SettingsSectionSpec,
 } from '../../primitives';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
+import {
+	MODELS_SETTINGS_PANEL_LABELS,
+	taskAssignmentPanel,
+} from '../../../../../shared/local-models/settings-location';
+import { getModalActions } from '../../../../stores/modalStore';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
 import {
 	BrowserSection,
 	ConductorProfileSection,
+	ConsultationBudgetSection,
 	GitHubCliSection,
 	GlobalHotkeySection,
 	HistorySection,
@@ -48,7 +54,6 @@ import {
 	ShellSettingsSection,
 	StorageLocationSection,
 	UpdatesSection,
-	UtilityAgentSection,
 } from './components';
 
 const LOG_LEVEL_SPEC: SettingsSectionSpec = {
@@ -269,6 +274,17 @@ function Privacy({ theme }: SettingsSectionProps) {
 	);
 }
 
+function ConsultationBudget({ theme }: SettingsSectionProps) {
+	const settings = useSettingsValues();
+	return (
+		<ConsultationBudgetSection
+			theme={theme}
+			maxConsultationsPerTurn={settings.maxConsultationsPerTurn}
+			setMaxConsultationsPerTurn={settings.setMaxConsultationsPerTurn}
+		/>
+	);
+}
+
 function AutoRunInactivity({ theme }: SettingsSectionProps) {
 	return (
 		<>
@@ -456,6 +472,9 @@ function ThinkingMode({ theme }: SettingsSectionProps) {
 	);
 }
 
+/** The inner tab of Models that holds the `tab-naming` assignment. */
+const NAMING_PANEL = taskAssignmentPanel('tab-naming');
+
 function TabBehavior({ theme }: SettingsSectionProps) {
 	const s = useSettingsValues();
 	const placements = [
@@ -503,6 +522,18 @@ function TabBehavior({ theme }: SettingsSectionProps) {
 					ariaLabel="Automatically name tabs based on first message"
 					clickableRow
 				/>
+				<div className="text-xs opacity-70">
+					Which model names them is chosen in{' '}
+					<button
+						type="button"
+						className="underline"
+						style={{ color: theme.colors.accent }}
+						onClick={() => getModalActions().openSettings('models', undefined, NAMING_PANEL)}
+					>
+						Models &gt; {MODELS_SETTINGS_PANEL_LABELS[NAMING_PANEL]}
+					</button>
+					.
+				</div>
 				<ToggleSettingRow
 					data-setting-id="general-shorten-tab-names"
 					theme={theme}
@@ -626,6 +657,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		Component: CrossAgentMentions,
 	},
 	{
+		key: 'consultationBudget',
+		settingIds: ['general-consultation-budget'],
+		Component: ConsultationBudget,
+	},
+	{
 		key: 'autoRunInactivity',
 		settingIds: ['general-autorun-inactivity-timeout', 'general-autorun-max-task-duration'],
 		Component: AutoRunInactivity,
@@ -659,11 +695,6 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		key: 'primaryAgent',
 		settingIds: ['general-primary-agent'],
 		Component: PrimaryAgentSection,
-	},
-	{
-		key: 'utilityAgent',
-		settingIds: ['general-utility-agent'],
-		Component: UtilityAgentSection,
 	},
 	{ key: 'spellCheck', settingIds: ['general-spell-check'], Component: SpellCheck },
 	{

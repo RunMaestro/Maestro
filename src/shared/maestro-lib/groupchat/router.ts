@@ -59,7 +59,7 @@ import { resolveAgentBinary } from '../launch/agent-binary';
 import type { AgentConfig } from '../providers/definitions';
 import { calculateContextTokens } from '../parsers/usage-aggregator';
 import { logger, captureException } from '../host';
-import { appendToLog, readLog, saveImage } from './log';
+import { appendToLog, formatChatHistoryForPrompt, readLog, saveImage } from './log';
 import { createGroupChatWorkflows } from './workflow/controller';
 import type { GroupChatWorkflowRun } from '../../group-chat-workflow-types';
 import { createGroupChatModerators, type GroupChatProcessControl } from './moderator';
@@ -1236,12 +1236,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 
 	/** Format the last 15 chat log entries for participant prompts. */
 	function formatParticipantHistoryContext(chatHistory: readonly GroupChatRoomMessage[]): string {
-		return chatHistory
-			.slice(-15)
-			.map(
-				(m) => `[${m.from}]: ${m.content.substring(0, 500)}${m.content.length > 500 ? '...' : ''}`
-			)
-			.join('\n');
+		return formatChatHistoryForPrompt(chatHistory, { last: 15, maxContentChars: 500 });
 	}
 
 	/** Substitute shared placeholders into a participant prompt template. */
@@ -1509,6 +1504,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 				configResolution.effectiveCustomEnvVars ?? agents.providerEnvVars(participant.agentId),
 			agentConfigValues,
 			sshRemoteConfig: matchingSession?.sshRemoteConfig,
+			maestroAgentId: matchingSession?.id,
 			tokenMode: getClaudeTokenMode(matchingSession, {
 				sshEnabled: !!matchingSession?.sshRemoteConfig?.enabled,
 			}),
@@ -1693,10 +1689,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 				const workflowRun = await workflows.get(groupChatId);
 				const historyContext =
 					workflows.projectHistory(workflowRun, chatHistory, 20) ??
-					chatHistory
-						.slice(-20)
-						.map((m) => `[${m.from}]: ${m.content}`)
-						.join('\n');
+					formatChatHistoryForPrompt(chatHistory, { last: 20 });
 
 				let imageContext = '';
 				if (savedImageFilenames && savedImageFilenames.length > 0) {
@@ -2860,10 +2853,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 		const workflowRun = await workflows.get(groupChatId);
 		const historyContext =
 			workflows.projectHistory(workflowRun, chatHistory, 30) ??
-			chatHistory
-				.slice(-30)
-				.map((m) => `[${m.from}]: ${m.content}`)
-				.join('\n');
+			formatChatHistoryForPrompt(chatHistory, { last: 30 });
 
 		const synthesisPrompt = `${renderModeratorBasePrompt()}
 

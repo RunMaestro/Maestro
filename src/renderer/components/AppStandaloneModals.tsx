@@ -1,3 +1,4 @@
+import { OffboardingProgressHost } from './GroupLifecycle/OffboardingProgressHost';
 import { useSettingsStore } from '../stores/settingsStore';
 import { memo, useMemo, useSyncExternalStore } from 'react';
 import { createRetryableLazy, LazyBoundary } from './LazyBoundary';
@@ -102,9 +103,6 @@ const AgentBundleModals = createRetryableLazy(async () => ({
 }));
 const MoveToHostModalHost = createRetryableLazy(async () => ({
 	default: (await import('./MoveToHostModal')).MoveToHostModalHost,
-}));
-const AddHostedAgentModalHost = createRetryableLazy(async () => ({
-	default: (await import('./AddHostedAgentModal')).AddHostedAgentModalHost,
 }));
 
 import type {
@@ -441,7 +439,6 @@ function AppStandaloneModalsInner({
 	const agentExportOpen = useModalStore(selectModalOpen('agentExport'));
 	const agentImportOpen = useModalStore(selectModalOpen('agentImport'));
 	const moveToHostOpen = useModalStore(selectModalOpen('moveToHost'));
-	const addHostedAgentOpen = useModalStore(selectModalOpen('addHostedAgent'));
 	const linkStationOpen = useModalStore(selectModalOpen('linkStation'));
 	const gitRunnerOpen = useModalStore(selectModalOpen('gitCommandRunner'));
 	const gitRunnerData = useModalStore(selectModalData('gitCommandRunner'));
@@ -527,19 +524,7 @@ function AppStandaloneModalsInner({
 			>
 				{moveToHostOpen && <MoveToHostModalHost theme={theme} />}
 			</LazyBoundary>
-			<LazyBoundary
-				errorFallback={
-					addHostedAgentOpen
-						? renderLazyModalErrorFallback(
-								theme,
-								'Add Hosted Agent dialog',
-								modalCloser('addHostedAgent')
-							)
-						: null
-				}
-			>
-				{addHostedAgentOpen && <AddHostedAgentModalHost theme={theme} />}
-			</LazyBoundary>
+			<OffboardingProgressHost theme={theme} />
 			{linkStationOpen && <LinkStationModalHost theme={theme} />}
 			{notificationCenterEnabled && notificationCenterOpen && (
 				<NotificationCenterHost theme={theme} />

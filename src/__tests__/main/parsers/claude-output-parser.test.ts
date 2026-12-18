@@ -32,6 +32,19 @@ describe('ClaudeOutputParser', () => {
 			expect(event?.type).toBe('init');
 			expect(event?.sessionId).toBe('sess-abc123');
 			expect(event?.slashCommands).toEqual(['/help', '/compact', '/clear']);
+			expect(event?.servedModel).toBeUndefined();
+		});
+
+		it('reports the model a system init names as the served model', () => {
+			const event = parser.parseJsonLine(
+				JSON.stringify({
+					type: 'system',
+					subtype: 'init',
+					session_id: 'sess-abc123',
+					model: 'claude-opus-4-5-20251101',
+				})
+			);
+			expect(event?.servedModel).toBe('claude-opus-4-5-20251101');
 		});
 
 		it('should parse result messages', () => {

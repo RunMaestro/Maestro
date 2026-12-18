@@ -4,6 +4,8 @@
 
 import type { AdditionalDirectory } from './types';
 import type { CodexTransport } from './codexTransport';
+import type { ConsultChain } from './consultBudget';
+import type { RunOnTarget } from './local-models/run-on';
 import type { CodexCyberAccessProgram } from './codexCyberAccess';
 import type { GrokSpawnSelectionFingerprint } from './grokSpawnSelection';
 import type { GrokAcpNativeCommandIntent } from './maestro-lib/grok/acp-turn';
@@ -68,6 +70,8 @@ export interface IpcProcessConfig extends BaseProcessConfig {
 	/** Ephemeral enqueue configuration check, never a native binding or admission. */
 	expectedGrokSpawnSelection?: GrokSpawnSelectionFingerprint | null;
 	readOnlyMode?: boolean;
+	/** A Sketch Book restricted turn: read-only with the provider's sketch recipe (restricted-posture.ts). */
+	sketchRestricted?: boolean;
 	yoloMode?: boolean;
 	// Per-session overrides (take precedence over agent-level config)
 	sessionCustomPath?: string;
@@ -78,6 +82,18 @@ export interface IpcProcessConfig extends BaseProcessConfig {
 	/** Codex Cyber access program (Daybreak); appended as --cyber-access-program. */
 	sessionCyberAccessProgram?: CodexCyberAccessProgram;
 	sessionCustomContextWindow?: number;
+	// The model source this turn launches on in place of the agent's stored
+	// one: a tier's target, set only by a spawn that resolved a tier.
+	runOnOverride?: RunOnTarget;
+	// The consult chain this turn runs IN, already at its own depth, when
+	// another agent's delegation started it (`maestro-cli dispatch`). The spawn
+	// handler states it in the agent's environment so what the agent asks and
+	// delegates spends that chain's budget (shared/consultBudget.ts). Absent on
+	// every other turn: the handler then decides whether the turn roots a chain.
+	consultChain?: ConsultChain;
+	// A Federation hosted agent's turn: its message arrived over the client protocol, so the
+	// spawn handler stamps `MAESTRO_HOSTED_TURN` (`hostedTurnEnv()`).
+	hostedTurn?: boolean;
 	// Per-session SSH remote config (takes precedence over agent-level SSH config)
 	sessionSshRemoteConfig?: SessionSshRemoteConfig;
 	/** The Auto Run this spawn is a task of (MAESTRO_CALLER_AUTORUN_ID). */

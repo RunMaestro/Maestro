@@ -455,6 +455,29 @@ describe('WebServer origin policy', () => {
 	});
 });
 
+describe('WebServer.newAITabWithPromptFromMain', () => {
+	it('hands hidden and quietCompletion to the callback in their own slots', async () => {
+		const newAITabWithPrompt = vi.fn().mockResolvedValue({ success: true });
+		const server = new WebServer(0);
+		server.registerCallbacks({ newAITabWithPrompt });
+		await server.newAITabWithPromptFromMain('agent-1', 'result', {
+			hidden: true,
+			quietCompletion: true,
+		});
+		// sessionId, prompt, background, hidden, consultChain, mentionRouting, control, quietCompletion
+		expect(newAITabWithPrompt).toHaveBeenCalledWith(
+			'agent-1',
+			'result',
+			true,
+			true,
+			undefined,
+			undefined,
+			undefined,
+			true
+		);
+	});
+});
+
 describe('WebServer Perf Round 4: compression, fast ETag 304, and cache cleanup (UF-6/UF-7/UF-8)', () => {
 	let tempRoot: string;
 

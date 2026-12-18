@@ -1048,7 +1048,7 @@ describe('persistence IPC handlers', () => {
 			let loseAck = false;
 			let skipSave = false;
 			const enqueue = vi.fn(async (...args: unknown[]) => {
-				const control = args[9] as { item: QueuedItem };
+				const control = args[10] as { item: QueuedItem };
 				rendererQueue.push(control.item);
 				if (!skipSave) await save([{ ...current[0], executionQueue: rendererQueue }]);
 				if (loseAck) throw new Error('Lost renderer ack');
@@ -6724,12 +6724,22 @@ describe('persistence IPC handlers', () => {
 		// Pedsidian: a raw save of the live agent mid-turn wrote a tab busy, every tracked save after
 		// it read the field as unchanged, and the finished tab stayed busy on disk for good.
 		it('never stores an AI tab mid-turn, and heals a busy tab an earlier save left', async () => {
-			const busyTab = { id: 'tab', state: 'busy', thinkingStartTime: 1_797_489_415_873 };
-			const stored = makeSession({ aiTabs: [busyTab, { id: 'idle-tab', state: 'idle' }] });
+			const busyTab = {
+				id: 'tab',
+				state: 'busy',
+				thinkingStartTime: 1_797_489_415_873,
+				translatingFrom: 'codex',
+			};
+			// A tab with no `state` field is already at rest and must stay byte-for-byte the same,
+			// or every save ships a tab delta to every client.
+			const stored = makeSession({
+				aiTabs: [busyTab, { id: 'idle-tab', state: 'idle' }, { id: 'plain-tab' }],
+			});
 			const baseline = makeSession({
 				aiTabs: [
 					{ id: 'tab', state: 'idle' },
 					{ id: 'idle-tab', state: 'idle' },
+					{ id: 'plain-tab' },
 				],
 			});
 			mockSessionsStore.get.mockReturnValue([stored]);
@@ -6739,9 +6749,11 @@ describe('persistence IPC handlers', () => {
 			const [saved] = lastSavedSessions();
 			expect(saved.name).toBe('Renamed');
 			expect(saved.aiTabs).toEqual([
-				{ id: 'tab', state: 'idle', thinkingStartTime: undefined },
+				{ id: 'tab', state: 'idle', thinkingStartTime: undefined, translatingFrom: undefined },
 				{ id: 'idle-tab', state: 'idle' },
+				{ id: 'plain-tab' },
 			]);
+			expect(Object.keys(saved.aiTabs[2])).toEqual(['id']);
 
 			mockSessionsStore.get.mockReturnValue([BASE_SESSION]);
 			await invoke('sessions:setMany', [makeSession({ aiTabs: [busyTab] })], []);
@@ -7115,6 +7127,7 @@ describe('persistence IPC handlers', () => {
 									_autorun,
 									_workflow,
 									_background,
+									_consultChain,
 									_logSource,
 									_suppress,
 									dispatchId

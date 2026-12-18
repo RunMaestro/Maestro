@@ -61,6 +61,9 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 	onCodexAutoResetChange,
 	codexTransportByAgent,
 	onCodexTransportChange,
+	hideEnvVars = false,
+	hideModelOptions = false,
+	autoModelFor,
 	harnessControlModeByAgent,
 	onHarnessControlModeChange,
 	cyberAccessProgramByAgent,
@@ -249,6 +252,9 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 										<AgentConfigPanel
 											theme={theme}
 											agent={agent}
+											hideEnvVars={hideEnvVars}
+											hideModelOptions={hideModelOptions}
+											autoModelFor={autoModelFor}
 											customPath={customAgentPaths[agent.id] || ''}
 											onCustomPathChange={(value) => {
 												onCustomPathChange(agent.id, value);

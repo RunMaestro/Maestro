@@ -55,6 +55,18 @@ describe('Process Core Preload API', () => {
 	});
 
 	describe('spawn', () => {
+		it('forwards actual Codex transport updates and removes the listener', () => {
+			const callback = vi.fn();
+			const off = api.onCodexTransport(callback);
+			const handler = mockOn.mock.calls.find(
+				([channel]) => channel === 'process:codex-transport'
+			)![1];
+			handler({}, 'agent-ai-tab', 'exec');
+			expect(callback).toHaveBeenCalledWith('agent-ai-tab', 'exec');
+			off();
+			expect(mockRemoveListener).toHaveBeenCalledWith('process:codex-transport', handler);
+		});
+
 		it('should invoke process:spawn with config', async () => {
 			const config: ProcessConfig = {
 				sessionId: 'session-123',
@@ -373,6 +385,19 @@ describe('Process Core Preload API', () => {
 		});
 	});
 
+	describe('onModelRefusal', () => {
+		it('hands over the refusal and removes the listener', () => {
+			const callback = vi.fn();
+			const off = api.onModelRefusal(callback);
+			const [channel, handler] = mockOn.mock.calls[0];
+			expect(channel).toBe('process:model-refusal');
+			handler({}, 'agent-ai-tab-a', { category: 'cyber' });
+			expect(callback).toHaveBeenCalledWith('agent-ai-tab-a', { category: 'cyber' });
+			off();
+			expect(mockRemoveListener).toHaveBeenCalledWith('process:model-refusal', handler);
+		});
+	});
+
 	describe('write', () => {
 		it('should invoke process:write with sessionId and data', async () => {
 			mockInvoke.mockResolvedValue(true);
@@ -639,6 +664,26 @@ describe('Process Core Preload API', () => {
 			expect(callback).toHaveBeenCalledWith('session-123', usage);
 			cleanup();
 			expect(mockRemoveListener).toHaveBeenCalledWith('process:call-usage', registeredHandler!);
+		});
+	});
+
+	describe('onServedModel', () => {
+		it('should register event listener for process:served-model and unsubscribe it', () => {
+			const callback = vi.fn();
+			let registeredHandler: (event: unknown, sessionId: string, model: string) => void;
+
+			mockOn.mockImplementation((channel: string, handler: typeof registeredHandler) => {
+				if (channel === 'process:served-model') {
+					registeredHandler = handler;
+				}
+			});
+
+			const cleanup = api.onServedModel(callback);
+			registeredHandler!({}, 'session-123-ai-tab-1', 'claude-sonnet-4-5');
+
+			expect(callback).toHaveBeenCalledWith('session-123-ai-tab-1', 'claude-sonnet-4-5');
+			cleanup();
+			expect(mockRemoveListener).toHaveBeenCalledWith('process:served-model', registeredHandler!);
 		});
 	});
 

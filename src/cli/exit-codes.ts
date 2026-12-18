@@ -5,8 +5,12 @@
 // failure, not a specific message. New code should prefer these over a bare
 // `process.exit(1)`; existing call sites are migrated opportunistically.
 
-import { CommandTimeoutError, UnsupportedCommandError } from './services/maestro-client';
-import { MaestroNotRunningError } from './services/maestro-not-running';
+import {
+	CommandTimeoutError,
+	MaestroNotRunningError,
+	UnsupportedCommandError,
+} from './services/maestro-bridge-errors';
+import { ExitCode } from './exit-status';
 import type {
 	CuePolicyBlockedCliPayload,
 	CuePolicyErrorCode,
@@ -14,22 +18,9 @@ import type {
 	CuePolicyViolation,
 } from '../shared/cue/policy-contracts';
 
-export enum ExitCode {
-	/** Command succeeded. */
-	Success = 0,
-	/** Generic / uncategorized failure (the historical `process.exit(1)`). */
-	GeneralError = 1,
-	/** Bad invocation: unknown flag, missing/invalid argument, nothing to do. */
-	InvalidUsage = 2,
-	/** The Maestro desktop app is not running or not reachable. */
-	NotRunning = 3,
-	/** The running app does not support the requested command (older build). */
-	Unsupported = 4,
-	/** The app was reachable but did not respond in time. */
-	Timeout = 5,
-	/** Blocked by a Maestro Cue boundary policy rule or safety floor. */
-	PolicyBlocked = 6,
-}
+// The codes themselves live in a leaf module (`exit-status.ts`), so the CLI
+// entry can use them without loading the bridge error classes this module maps.
+export { ExitCode, NEGATIVE_ANSWER_EXIT_CODE, exitWith } from './exit-status';
 
 const POLICY_BLOCKED_ERROR_CODES: ReadonlySet<string> = new Set<CuePolicyErrorCode>([
 	'CUE_POLICY_BLOCKED',
@@ -75,11 +66,6 @@ export function isPolicyBlockedError(error: unknown): boolean {
 		}
 	}
 	return false;
-}
-
-/** Exit the process with a typed code. Never returns. */
-export function exitWith(code: ExitCode): never {
-	return process.exit(code);
 }
 
 /**

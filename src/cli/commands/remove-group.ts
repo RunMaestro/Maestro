@@ -7,8 +7,7 @@
 
 import { resolveGroupId, getSessionsByGroup, readGroups } from '../services/storage';
 import { formatSuccess } from '../output/formatter';
-import { failCommand, runDesktopCommand } from '../services/session-command';
-import { errorText } from '../../shared/serializeError';
+import { failCommand, failFromError, runDesktopCommand } from '../services/session-command';
 
 interface RemoveGroupOptions {
 	force?: boolean;
@@ -21,7 +20,7 @@ export async function removeGroup(groupId: string, options: RemoveGroupOptions):
 	try {
 		resolvedGroupId = resolveGroupId(groupId);
 	} catch (error) {
-		return failCommand(errorText(error), options.json);
+		return failFromError(error, options.json);
 	}
 
 	// Capture the name before deletion so we can report it afterward.

@@ -1,3 +1,9 @@
+import { agentCommandScope } from '../utils/agentCommands';
+import {
+	projectTabProvider,
+	resolveTabProvider,
+	resolveTurnProvider,
+} from '../utils/providerTabSessions';
 /**
  * retryStore - Agent Resilience auto-retry engine (renderer).
  *
@@ -12,6 +18,10 @@
  * conversation no longer fits the model's context window is not waited out, it
  * is fixed. The provider session is compacted and the prompt resent, with a
  * small pill in the transcript as the only trace (see `scheduleContextCompaction`).
+ *
+ * A fourth works the same way: a message the model refused, with automatic refusal
+ * side-stepping on, is taken out of the conversation with its refusal and sent
+ * again on the Refusal model (see `scheduleRefusalSideStep`).
  *
  * Design notes:
  *   - Keyed per `${sessionId}:${tabId}` so parallel tabs retry independently.
@@ -64,6 +74,13 @@ import {
 	settleContextCompaction,
 	type ContextCompactionRef,
 } from '../services/contextCompaction';
+import {
+	decideRefusalSideStep,
+	removeRefusedExchange,
+	restoreRefusedMessage,
+	type RefusalSideStep,
+} from '../services/refusalSideStep';
+import type { ModelRefusal } from '../../shared/modelRefusal';
 import { registerStuckTabReader } from '../utils/stuckTabs';
 import { dropRecoveredOutageNotices } from '../utils/logEntries';
 import { logger } from '../utils/logger';
@@ -77,7 +94,7 @@ import {
 } from './sessionStore';
 import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
-import type { AgentError, LogEntry, QueuedItem } from '../types';
+import type { AgentError, LogEntry, QueuedItem, ToolType } from '../types';
 import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/agents/rules';
 import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { isSshTransportError } from './sshOutageStore';
@@ -101,10 +118,11 @@ export type RetryStatus = 'scheduled' | 'in-flight';
 export type RetryMode = 'resend' | 'batch-resume';
 
 /**
- * What drives an entry: one of the backoff strategies, or `context-compaction`,
- * which waits for nothing but the failed turn's own process to exit.
+ * What drives an entry: one of the backoff strategies, or a repair
+ * (`context-compaction`, `refusal-side-step`), which waits for nothing but the
+ * failed turn's own process to exit.
  */
-export type RetryEntryStrategy = RetryStrategy | 'context-compaction';
+export type RetryEntryStrategy = RetryStrategy | 'context-compaction' | 'refusal-side-step';
 
 /** The state a `context-compaction` entry carries. */
 export interface ContextCompactionRecovery {
@@ -119,15 +137,25 @@ export interface ContextCompactionRecovery {
 	compacted: boolean;
 }
 
+/** The state a `refusal-side-step` entry carries. */
+export interface RefusalRecovery {
+	step: RefusalSideStep;
+	/** True once the refused exchange is out and the message is back in the tab. */
+	removed: boolean;
+	/** The error the refused turn also ended on, masked while the recovery runs. */
+	error?: AgentError;
+}
+
 export interface RetryEntry {
+	provider?: ToolType;
 	sessionId: string;
 	tabId: string;
 	/** `${sessionId}:${tabId}` */
 	key: string;
 	/**
 	 * Links this active retry to its persistent `OutageRecord` (transcript card).
-	 * A `context-compaction` entry has an id but writes no record under it: an
-	 * outage card describes a wait, and that recovery has none.
+	 * A repair entry (`compaction`, `refusal`) has an id but writes no record
+	 * under it: an outage card describes a wait, and a repair has none.
 	 */
 	outageId: string;
 	strategy: RetryEntryStrategy;
@@ -149,6 +177,8 @@ export interface RetryEntry {
 	heldItemId?: string;
 	/** Present on a `context-compaction` entry. */
 	compaction?: ContextCompactionRecovery;
+	/** Present on a `refusal-side-step` entry. */
+	refusal?: RefusalRecovery;
 	/**
 	 * The turn was cut off by machine sleep (`AgentError.interruption`), so the
 	 * provider session already holds part of its work. Every resend of this
@@ -190,6 +220,7 @@ export type OutageStatus = 'active' | 'recovered' | 'stopped' | 'failed';
  * keep their own card. Kept in the reactive store so the card ticks live.
  */
 export interface OutageRecord {
+	provider?: ToolType;
 	outageId: string;
 	sessionId: string;
 	tabId: string;
@@ -605,16 +636,21 @@ function finishRetryEntry(
 const providerWatchers = new Map<string, () => void>();
 
 /** Configuration signature deciding which provider/model/effort answers the next turn. */
-function providerSignature(sessionId: string): string {
+function providerSignature(sessionId: string, tabId: string): string {
 	const session = getSessionById(sessionId);
 	if (!session) return '';
+	const tab = session.aiTabs.find((candidate) => candidate.id === tabId);
+	const provider =
+		snapshots.get(keyFor(sessionId, tabId))?.item.turnSettings?.provider ??
+		resolveTurnProvider(tab, session);
+	const projected = projectTabProvider(session, tab, provider);
 	return [
-		session.toolType,
-		session.customModel ?? '',
-		session.customEffort ?? '',
-		session.enableMaestroP ? '1' : '0',
-		session.maestroPMode ?? '',
-		session.customPath ?? '',
+		agentCommandScope(session, tab, provider),
+		projected.tab?.customModel ?? projected.agent.customModel ?? '',
+		projected.tab?.customEffort ?? projected.agent.customEffort ?? '',
+		projected.agent.enableMaestroP ? '1' : '0',
+		projected.agent.maestroPMode ?? '',
+		projected.agent.customPath ?? '',
 	].join('|');
 }
 
@@ -630,11 +666,11 @@ function stopProviderWatch(key: string): void {
  * Watch for provider/model/effort changes while a retry is `'scheduled'` and fire
  * immediately when the user re-points the agent. Self-terminates once the entry ends.
  */
-function startProviderWatch(key: string, sessionId: string): void {
+function startProviderWatch(key: string, sessionId: string, tabId: string): void {
 	stopProviderWatch(key);
 	if (typeof useSessionStore.subscribe !== 'function') return;
 
-	let baseline = providerSignature(sessionId);
+	let baseline = providerSignature(sessionId, tabId);
 	const unsubscribe = useSessionStore.subscribe(() => {
 		const entry = getRetry(key);
 		if (!entry) {
@@ -642,7 +678,7 @@ function startProviderWatch(key: string, sessionId: string): void {
 			return;
 		}
 		if (entry.status !== 'scheduled') return;
-		const current = providerSignature(sessionId);
+		const current = providerSignature(sessionId, tabId);
 		if (current === baseline) return;
 		baseline = current;
 		logger.info('[retry] Provider changed during outage; retrying now', undefined, { key });
@@ -686,10 +722,10 @@ export function hasPendingRetry(sessionId: string, tabId: string): boolean {
 
 /**
  * How far a pending retry holds the execution queue: provider walls and link outages
- * hold the whole agent; startup failures and context compactions hold only that tab.
+ * hold the whole agent; startup failures and turn repairs hold only that tab.
  */
 function retryHoldScope(entry: RetryEntry, state: RetryStoreState): RetryHoldScope {
-	if (entry.strategy === 'context-compaction') return 'tab';
+	if (entry.compaction || entry.refusal) return 'tab';
 	return state.outages[entry.outageId]?.cause === 'startup' ? 'tab' : 'agent';
 }
 
@@ -822,10 +858,11 @@ function armRetry(
 		return false;
 	}
 
-	// A compaction entry has no outage record, so a subsequent error starts a new outage.
+	// A repair entry has no outage record, so a subsequent error starts a new outage.
 	const prior = getRetry(key);
-	if (prior && !prior.compaction && opts?.freshOutage) endReplacedOutage(prior, opts.freshOutage);
-	const existing = prior?.compaction || opts?.freshOutage ? undefined : prior;
+	const priorRepair = !!(prior?.compaction || prior?.refusal);
+	if (prior && !priorRepair && opts?.freshOutage) endReplacedOutage(prior, opts.freshOutage);
+	const existing = priorRepair || opts?.freshOutage ? undefined : prior;
 	const attempt = existing ? existing.attempt + 1 : 0;
 
 	const now = Date.now();
@@ -836,7 +873,13 @@ function armRetry(
 
 	clearTimer(key);
 	const heldSnapshot = mode === 'resend' ? snapshots.get(key) : undefined;
+	const ownerSession = getSessionById(sessionId);
+	const ownerTab = ownerSession?.aiTabs.find((tab) => tab.id === tabId);
+	const provider =
+		heldSnapshot?.item.turnSettings?.provider ??
+		(ownerSession ? resolveTurnProvider(ownerTab, ownerSession) : undefined);
 	const entry: RetryEntry = {
+		provider,
 		sessionId,
 		tabId,
 		key,
@@ -854,9 +897,10 @@ function armRetry(
 	setRetry(key, entry);
 
 	if (heldSnapshot) holdFailedItemInQueue(sessionId, tabId, heldSnapshot.item);
-	startProviderWatch(key, sessionId);
+	startProviderWatch(key, sessionId, tabId);
 
 	patchOutageRecord(outageId, {
+		provider,
 		outageId,
 		sessionId,
 		tabId,
@@ -906,14 +950,40 @@ export function scheduleHarnessRulesRetry(
 /**
  * Re-codify the snapshotted item against the agent's current model and effort
  * (so mid-outage config changes take effect on resend), and attach the sleep
- * continuation note when the turn was cut off by machine sleep.
+ * continuation note when the turn was cut off by machine sleep. A captured
+ * provider remains authoritative; only legacy items without a provider capture
+ * follow the effective tab. Model and effort are refreshed inside that
+ * provider's own slot.
+ *
+ * What the model router answered for the prompt is not one of those knobs. A
+ * turn that went out on the Auto model and is resent on it keeps its answer:
+ * the words are the same, so they are not routed twice. It is dropped by the
+ * capture when the agent is on a named model now.
+ *
+ * A message asked again after a refusal is the exception: it runs on the Refusal
+ * model, and an outage on that model resends it there, not on the agent's own.
  */
 function replayItem(entry: RetryEntry, item: QueuedItem): QueuedItem {
+	if (entry.refusal) {
+		return { ...item, refusalReask: true, turnSettings: entry.refusal.step.settings };
+	}
 	const resumed = entry.continueAfterSleep ? withSleepContinuation(item) : item;
 	const session = getSessionById(entry.sessionId);
-	if (!session) return resumed;
+	if (!session || item.refusalReask) return resumed;
 	const tab = session.aiTabs?.find((t) => t.id === entry.tabId);
-	return { ...resumed, turnSettings: captureQueuedTurnSettings(tab, session) };
+	const projected = projectTabProvider(
+		session,
+		tab,
+		item.turnSettings?.provider ?? resolveTabProvider(tab, session)
+	);
+	return {
+		...resumed,
+		turnSettings: captureQueuedTurnSettings(
+			projected.tab,
+			projected.agent,
+			item.turnSettings?.route
+		),
+	};
 }
 
 /**
@@ -947,6 +1017,11 @@ function holdFailedItemInQueue(sessionId: string, tabId: string, item: QueuedIte
 			executionQueue: [...queue.slice(0, insertAt), held, ...queue.slice(insertAt)],
 		};
 	});
+}
+
+/** Whether the item waits in the agent's queue. */
+function isItemQueued(sessionId: string, itemId: string): boolean {
+	return !!getSessionById(sessionId)?.executionQueue?.some((queued) => queued.id === itemId);
 }
 
 /** Remove the held turn from the queue at dispatch time and return its recovery incarnation. */
@@ -1058,9 +1133,11 @@ async function fireRetry(key: string): Promise<void> {
 			else removeEntry(key);
 			return;
 		}
-		if (entry.compaction && !entry.compaction.compacted) {
-			const compacted = await compactBeforeResend(key, entry);
-			if (!compacted) return;
+		if (needsRepair(entry)) {
+			const repaired = entry.refusal
+				? await removeRefusalBeforeReask(key, entry, entry.refusal.step)
+				: await compactBeforeResend(key, entry);
+			if (!repaired) return;
 		}
 		const snapshot = snapshots.get(key);
 		if (!snapshot) {
@@ -1073,7 +1150,8 @@ async function fireRetry(key: string): Promise<void> {
 		// Mark the tab busy before spawn so no queue drain overtakes the resend and no ghost turn occurs.
 		const item = replayItem(entry, snapshot.item);
 		let blocked = undefined as ReplayBlockedReason | undefined;
-		const targetBusyIsOurs = !!getRetry(key)?.compaction?.compacted;
+		const repaired = getRetry(key);
+		const targetBusyIsOurs = !!(repaired?.compaction?.compacted || repaired?.refusal?.removed);
 		updateSessionWith(entry.sessionId, (session) => {
 			const result = applyReplayDispatch(session, item, undefined, { targetBusyIsOurs });
 			blocked = result.blocked;
@@ -1090,7 +1168,10 @@ async function fireRetry(key: string): Promise<void> {
 			.processQueuedItem(entry.sessionId, item, { ...snapshot.deps, isCancelled: stopped });
 		if (dispatched) return;
 		if (!stopped()) {
-			reportUndeliverableRetry(entry, snapshot.item);
+			// Another provider's model can need the tab's context translated first. The message
+			// then waits in the queue, where its card says so, and nothing was lost.
+			if (entry.refusal && isItemQueued(entry.sessionId, item.id)) removeEntry(key);
+			else reportUndeliverableRetry(entry, snapshot.item);
 		} else if (getOutageRecord(entry.outageId)?.status === 'stopped') {
 			// Stop landed after we released the held copy: park it paused so the user can Force Send.
 			holdFailedItemInQueue(entry.sessionId, entry.tabId, { ...snapshot.item, paused: true });
@@ -1104,10 +1185,225 @@ async function fireRetry(key: string): Promise<void> {
 }
 
 // ============================================================================
-// Context compaction (a full context window is fixed, not waited out)
+// Turn repairs: fix what ended the turn, then send the prompt again
 // ============================================================================
 
-const COMPACTION_EXIT_WAIT_MS = 30 * 1000;
+const REPAIR_EXIT_WAIT_MS = 30 * 1000;
+
+/** Whether this entry has work to do on the provider session before its prompt is sent again. */
+function needsRepair(entry: RetryEntry): boolean {
+	return (
+		(!!entry.compaction && !entry.compaction.compacted) ||
+		(!!entry.refusal && !entry.refusal.removed)
+	);
+}
+
+/** Whether this entry is a repair still waiting for the failed turn to exit. */
+function isWaitingToRepair(entry: RetryEntry | undefined): entry is RetryEntry {
+	return !!entry && needsRepair(entry) && entry.status === 'scheduled';
+}
+
+function armRepairExitTimer(key: string): void {
+	scheduleTimer(key, REPAIR_EXIT_WAIT_MS, () => {
+		void fireRepairAfterMissedExit(key);
+	});
+}
+
+/** Start a waiting repair once the failed turn's process exits. */
+export function noteFailedTurnExited(sessionId: string, tabId: string): void {
+	const key = keyFor(sessionId, tabId);
+	if (!isWaitingToRepair(getRetry(key))) return;
+	clearTimer(key);
+	void fireRetry(key);
+}
+
+/** Fallback check if the failed turn's exit event never arrived. */
+async function fireRepairAfterMissedExit(key: string): Promise<void> {
+	const entry = getRetry(key);
+	if (!isWaitingToRepair(entry)) return;
+
+	const processSessionId = `${entry.sessionId}-ai-${entry.tabId}`;
+	let stillRunning = true;
+	try {
+		const active = await window.maestro.process.getActiveProcesses();
+		stillRunning = active.some((p) => p.sessionId === processSessionId);
+	} catch (error) {
+		logger.warn('[retry] Could not check for the failed turn; still waiting', undefined, error);
+	}
+
+	if (!isWaitingToRepair(getRetry(key))) return;
+	if (stillRunning) {
+		armRepairExitTimer(key);
+		return;
+	}
+	void fireRetry(key);
+}
+
+/** Show the tab working while its session is repaired: no process holds it, and it is not idle. */
+function markTabRepairing(sessionId: string, tabId: string): void {
+	const startedAt = Date.now();
+	updateSessionWith(sessionId, (s) => ({
+		...s,
+		state: 'busy' as const,
+		busySource: 'ai' as const,
+		thinkingStartTime: startedAt,
+		aiTabs: mapSessionTab(s.aiTabs, tabId, {
+			state: 'busy' as const,
+			thinkingStartTime: startedAt,
+		}),
+	}));
+}
+
+/**
+ * End the unfinished repairs on `sessionId` (optionally one tab's), for a Stop:
+ * the repair is part of the turn being stopped. Returns how many it ended.
+ */
+export function cancelTurnRepair(sessionId: string, tabId?: string): number {
+	let ended = 0;
+	for (const entry of Object.values(useRetryStore.getState().retries)) {
+		if (entry.sessionId !== sessionId || !needsRepair(entry)) continue;
+		if (tabId && entry.tabId !== tabId) continue;
+		logger.info('[retry] Stop pressed; cancelling the turn repair', undefined, {
+			key: entry.key,
+			strategy: entry.strategy,
+		});
+		if (entry.compaction?.pill) {
+			settleContextCompaction(entry.compaction.pill, { status: 'canceled' });
+		}
+		if (entry.heldItemId) releaseHeldItemFromQueue(sessionId, entry.heldItemId);
+		removeEntry(entry.key);
+		ended++;
+	}
+	return ended;
+}
+
+// ============================================================================
+// Refusal side-step (a refused message is asked again on the Refusal model)
+// ============================================================================
+
+const REFUSAL_NOT_SIDE_STEPPED = 'Refusal not side-stepped';
+
+function toastRefusalNotSideStepped(sessionId: string, tabId: string, message: string): void {
+	notifyToast({
+		color: 'yellow',
+		title: REFUSAL_NOT_SIDE_STEPPED,
+		message,
+		sessionId,
+		tabId,
+	});
+}
+
+/**
+ * Take over a turn the model refused: once it exits, its message and the refusal
+ * leave the conversation and the message is sent again on the Refusal model.
+ * Returns true when scheduled.
+ */
+export function scheduleRefusalSideStep(
+	sessionId: string,
+	tabId: string,
+	refusal: ModelRefusal
+): boolean {
+	const key = keyFor(sessionId, tabId);
+	const snapshot = snapshots.get(key);
+	const prior = getRetry(key);
+	if (!snapshot || prior?.status === 'scheduled') return false;
+
+	const decision = decideRefusalSideStep(sessionId, tabId, snapshot.item, refusal);
+	if (decision.kind === 'ignore') return false;
+	if (decision.kind === 'blocked') {
+		toastRefusalNotSideStepped(sessionId, tabId, decision.message);
+		return false;
+	}
+
+	// A resend that came back refused did reach the provider: that outage is over.
+	if (prior) finishRetryEntry(prior, 'recovered');
+	const session = getSessionById(sessionId);
+	const now = Date.now();
+	setRetry(key, {
+		provider: session ? resolveTurnProvider(getSessionAiTab(sessionId, tabId), session) : undefined,
+		sessionId,
+		tabId,
+		key,
+		outageId: generateId(),
+		strategy: 'refusal-side-step',
+		mode: 'resend',
+		status: 'scheduled',
+		attempt: 0,
+		startedAt: now,
+		nextRetryAt: now,
+		lastMessage: refusal.explanation ?? 'The model refused this message.',
+		heldItemId: snapshot.item.id,
+		refusal: { step: decision.step, removed: false },
+	});
+	holdFailedItemInQueue(sessionId, tabId, snapshot.item);
+
+	logger.info('[retry] Message refused; asking the Refusal model', undefined, {
+		key,
+		category: refusal.category,
+	});
+	armRepairExitTimer(key);
+	return true;
+}
+
+/**
+ * Keep the error a refused turn also ended on. True when it is masked: the
+ * caller shows nothing, and the error comes back if the side-step cannot land.
+ */
+export function noteRefusedTurnError(sessionId: string, tabId: string, error: AgentError): boolean {
+	const key = keyFor(sessionId, tabId);
+	const entry = getRetry(key);
+	if (!isWaitingToRepair(entry) || !entry.refusal) return false;
+	setRetry(key, { ...entry, refusal: { ...entry.refusal, error } });
+	return true;
+}
+
+/** Swap the refused exchange for the message alone. Returns true when it can be sent again. */
+async function removeRefusalBeforeReask(
+	key: string,
+	entry: RetryEntry,
+	step: RefusalSideStep
+): Promise<boolean> {
+	const { sessionId, tabId } = entry;
+	markTabRepairing(sessionId, tabId);
+	const removal = await removeRefusedExchange(sessionId, tabId, step);
+
+	const current = getRetry(key);
+	if (!current?.refusal || current.outageId !== entry.outageId) {
+		// Stop landed during the delete. The message is the person's: it stays in the tab.
+		if (removal.ok) restoreRefusedMessage(sessionId, tabId, removal.message);
+		return false;
+	}
+	if (!removal.ok) {
+		abandonRefusalSideStep(current, removal.error);
+		return false;
+	}
+
+	const itemId = current.heldItemId ?? snapshots.get(key)?.item.id;
+	restoreRefusedMessage(
+		sessionId,
+		tabId,
+		removal.message,
+		itemId ? { itemId, pill: step.pill } : undefined
+	);
+	setRetry(key, { ...current, refusal: { ...current.refusal, removed: true } });
+	return true;
+}
+
+/** Leave the refusal standing, with the error it masked and the reason it stands. */
+function abandonRefusalSideStep(entry: RetryEntry, reason: string): void {
+	const { sessionId, tabId } = entry;
+	logger.warn('[retry] Refusal could not be side-stepped', undefined, { key: entry.key, reason });
+	settleTab(sessionId, tabId);
+	if (entry.heldItemId) releaseHeldItemFromQueue(sessionId, entry.heldItemId);
+	// Gone before the error is raised, or `noteRefusedTurnError` would mask it again.
+	removeEntry(entry.key);
+	if (entry.refusal?.error) raiseAgentError(`${sessionId}-ai-${tabId}`, entry.refusal.error);
+	toastRefusalNotSideStepped(sessionId, tabId, reason);
+}
+
+// ============================================================================
+// Context compaction (a full context window is fixed, not waited out)
+// ============================================================================
 
 /**
  * Take over a context-limit failure: compact the provider session once the failed
@@ -1126,15 +1422,21 @@ function scheduleContextCompaction(
 	const prior = getRetry(key);
 	const snapshot = snapshots.get(key);
 	if (!snapshot) return false;
-	if (!compactionWouldTake(sessionId, tabId, error, replacing, { logBlocker: true })) return false;
+	const session = getSessionById(sessionId);
+	const tab = session?.aiTabs.find((candidate) => candidate.id === tabId);
+	const provider =
+		snapshot.item.turnSettings?.provider ??
+		(session ? resolveTurnProvider(tab, session) : undefined);
+	if (!compactionWouldTake(sessionId, tabId, error, replacing, { logBlocker: true, provider }))
+		return false;
 
 	// Do not loop when the turn that failed WAS a user-requested compaction.
-	const session = getSessionById(sessionId);
 	const sent = getItemPromptText(snapshot.item);
-	if (sent?.trim() === getContextCompactCommand(session?.toolType)) return false;
+	if (sent?.trim() === getContextCompactCommand(provider)) return false;
 
 	const now = Date.now();
 	const entry: RetryEntry = {
+		provider,
 		sessionId,
 		tabId,
 		key,
@@ -1149,12 +1451,13 @@ function scheduleContextCompaction(
 		heldItemId: snapshot.item.id,
 		compaction: { pill: recordContextCompaction(sessionId, tabId), error, compacted: false },
 	};
-	if (prior && replacing && !prior.compaction) endReplacedOutage(prior, replacing);
+	if (prior && replacing && !prior.compaction && !prior.refusal)
+		endReplacedOutage(prior, replacing);
 	setRetry(key, entry);
 	holdFailedItemInQueue(sessionId, tabId, snapshot.item);
 
 	logger.info('[retry] Context limit hit; compacting before resend', undefined, { key });
-	armCompactionExitTimer(key);
+	armRepairExitTimer(key);
 	return true;
 }
 
@@ -1167,7 +1470,14 @@ function compactionWouldTake(
 	tabId: string,
 	error: AgentError,
 	replacing: Partial<OutageRecord> | null,
-	{ logBlocker = false }: { logBlocker?: boolean } = {}
+	{
+		logBlocker = false,
+		provider,
+	}: {
+		logBlocker?: boolean;
+		/** The provider the failed turn ran on (its frozen settings); else the tab's own. */
+		provider?: ToolType;
+	} = {}
 ): boolean {
 	if (error.type !== 'token_exhaustion') return false;
 	const key = keyFor(sessionId, tabId);
@@ -1188,7 +1498,10 @@ function compactionWouldTake(
 		}
 		return false;
 	}
-	return canCompactTabContext(sessionId, tabId);
+	const session = getSessionById(sessionId);
+	const tab = session?.aiTabs.find((candidate) => candidate.id === tabId);
+	const turnProvider = provider ?? (session ? resolveTurnProvider(tab, session) : undefined);
+	return canCompactTabContext(sessionId, tabId, turnProvider);
 }
 
 /** End a prior retry's outage when replaced by a new error (`freshOutage`). */
@@ -1197,17 +1510,6 @@ function endReplacedOutage(prior: RetryEntry, patch: Partial<OutageRecord>): voi
 	resolveOutage(prior.outageId, 'recovered');
 	stopProviderWatch(prior.key);
 	clearTabAgentError(prior.sessionId, prior.tabId, prior.lastMessage);
-}
-
-function armCompactionExitTimer(key: string): void {
-	scheduleTimer(key, COMPACTION_EXIT_WAIT_MS, () => {
-		void fireCompactionAfterMissedExit(key);
-	});
-}
-
-/** Whether this entry is a compaction still waiting for the failed turn to exit. */
-function isWaitingToCompact(entry: RetryEntry | undefined): entry is RetryEntry {
-	return !!entry?.compaction && !entry.compaction.compacted && entry.status === 'scheduled';
 }
 
 /**
@@ -1226,39 +1528,10 @@ export function noteOutageCutReply(outageId: string, logs: readonly LogEntry[] |
 	if (streamed) patchOutageRecord(outageId, { cutReply: true });
 }
 
-/** Start a waiting context compaction once the failed turn's process exits. */
-export function noteFailedTurnExited(sessionId: string, tabId: string): void {
-	const key = keyFor(sessionId, tabId);
-	if (!isWaitingToCompact(getRetry(key))) return;
-	clearTimer(key);
-	void fireRetry(key);
-}
-
-/** Fallback check if the failed turn's exit event never arrived. */
-async function fireCompactionAfterMissedExit(key: string): Promise<void> {
-	const entry = getRetry(key);
-	if (!isWaitingToCompact(entry)) return;
-
-	const processSessionId = `${entry.sessionId}-ai-${entry.tabId}`;
-	let stillRunning = true;
-	try {
-		const active = await window.maestro.process.getActiveProcesses();
-		stillRunning = active.some((p) => p.sessionId === processSessionId);
-	} catch (error) {
-		logger.warn('[retry] Could not check for the failed turn; still waiting', undefined, error);
-	}
-
-	if (!isWaitingToCompact(getRetry(key))) return;
-	if (stillRunning) {
-		armCompactionExitTimer(key);
-		return;
-	}
-	void fireRetry(key);
-}
-
 /** Whether output on this tab belongs to a failed context-limit turn awaiting compaction. */
 export function isAwaitingContextCompaction(sessionId: string, tabId: string): boolean {
-	return isWaitingToCompact(getRetry(keyFor(sessionId, tabId)));
+	const entry = getRetry(keyFor(sessionId, tabId));
+	return isWaitingToRepair(entry) && !!entry.compaction;
 }
 
 /** Reactive: whether a compaction pill is driven by a live recovery. */
@@ -1270,19 +1543,8 @@ export function useIsContextCompactionLive(entryId: string): boolean {
 
 /** Compact the provider session ahead of a resend. Returns true when resend should proceed. */
 async function compactBeforeResend(key: string, entry: RetryEntry): Promise<boolean> {
-	const startedAt = Date.now();
-	updateSessionWith(entry.sessionId, (s) => ({
-		...s,
-		state: 'busy' as const,
-		busySource: 'ai' as const,
-		thinkingStartTime: startedAt,
-		aiTabs: mapSessionTab(s.aiTabs, entry.tabId, {
-			state: 'busy' as const,
-			thinkingStartTime: startedAt,
-		}),
-	}));
-
-	const result = await compactTabContext(entry.sessionId, entry.tabId);
+	markTabRepairing(entry.sessionId, entry.tabId);
+	const result = await compactTabContext(entry.sessionId, entry.tabId, entry.provider);
 
 	const current = getRetry(key);
 	if (!current?.compaction || current.outageId !== entry.outageId) return false;
@@ -1314,25 +1576,6 @@ function abandonContextCompaction(key: string, reason?: string): void {
 	// Surface while entry still exists so scheduleContextCompaction declines to loop.
 	agentErrorSurfacer?.(`${entry.sessionId}-ai-${entry.tabId}`, error);
 	removeEntry(key);
-}
-
-/** Cancel any unfinished context compactions on `sessionId` (optionally narrowed to `tabId`). */
-export function cancelContextCompaction(sessionId: string, tabId?: string): number {
-	let ended = 0;
-	for (const entry of Object.values(useRetryStore.getState().retries)) {
-		if (entry.sessionId !== sessionId || !entry.compaction || entry.compaction.compacted) continue;
-		if (tabId && entry.tabId !== tabId) continue;
-		logger.info('[retry] Stop pressed; cancelling context compaction', undefined, {
-			key: entry.key,
-		});
-		if (entry.compaction.pill) {
-			settleContextCompaction(entry.compaction.pill, { status: 'canceled' });
-		}
-		if (entry.heldItemId) releaseHeldItemFromQueue(sessionId, entry.heldItemId);
-		removeEntry(entry.key);
-		ended++;
-	}
-	return ended;
 }
 
 /** Fire a `'scheduled'` retry immediately (ignores `'in-flight'` entries). */
@@ -1516,12 +1759,12 @@ export function replayAfterAuth(
 	}
 }
 
-/** End whatever automatic recovery one tab has pending (compaction or outage retry). */
+/** End whatever automatic recovery one tab has pending (turn repair or outage retry). */
 export function cancelRecoveryForTab(sessionId: string, tabId: string): void {
 	const entry = getRetry(keyFor(sessionId, tabId));
 	if (!entry) return;
-	if (entry.compaction && !entry.compaction.compacted) {
-		cancelContextCompaction(sessionId, tabId);
+	if (needsRepair(entry)) {
+		cancelTurnRepair(sessionId, tabId);
 	} else {
 		cancelRetry(sessionId, tabId);
 	}
@@ -1618,7 +1861,14 @@ function resolveOutage(
 		?.recordResilience({
 			id: record.outageId,
 			sessionId: record.sessionId,
-			agentType: session?.toolType ?? 'unknown',
+			agentType:
+				record.provider ??
+				(session
+					? resolveTurnProvider(
+							session.aiTabs.find((tab) => tab.id === record.tabId),
+							session
+						)
+					: 'unknown'),
 			strategy: record.strategy,
 			outcome: status === 'recovered' ? 'recovered' : 'stopped',
 			startedAt: record.startedAt,

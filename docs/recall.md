@@ -12,13 +12,13 @@ It is an Encore Feature and starts **off**. Turn it on from **Settings > Plugins
 
 ## Open it
 
-| Way in          | How                                                         |
-| --------------- | ----------------------------------------------------------- |
-| Shortcut        | `Opt+Cmd+A` (macOS) or `Alt+Ctrl+A` (Windows and Linux)     |
-| Command palette | `Cmd+K`, then **Recall: Search All Agents**                 |
-| Menu            | The hamburger menu, then **Recall**                         |
-| Tab bar         | The magnifying glass, then **Search Messages (all agents)** |
-| CLI             | `maestro-cli open recall`                                   |
+| Way in          | How                                                                 |
+| --------------- | ------------------------------------------------------------------- |
+| Shortcut        | `Opt+Cmd+Shift+A` (macOS) or `Alt+Ctrl+Shift+A` (Windows and Linux) |
+| Command palette | `Cmd+K`, then **Recall: Search All Agents**                         |
+| Menu            | The hamburger menu, then **Recall**                                 |
+| Tab bar         | The magnifying glass, then **Search Messages (all agents)**         |
+| CLI             | `maestro-cli open recall`                                           |
 
 `Esc` clears the search box, and a second `Esc` closes Recall. The window remembers its size. Drag the inner edge of the filter column or the preview to resize it; each remembers its width, and a double-click on the edge restores the default.
 

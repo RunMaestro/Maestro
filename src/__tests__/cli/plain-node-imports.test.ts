@@ -73,6 +73,7 @@ describe('maestro-cli under plain Node', () => {
 			'dataview',
 			'pianola',
 			'runners',
+			'models',
 		];
 		const chunkGraphs = chunkNames.map((name) =>
 			cliGraph(path.join(SRC, `cli/commands/chunks/${name}.ts`))
@@ -84,6 +85,13 @@ describe('maestro-cli under plain Node', () => {
 				)
 				.map(([, chain]) => formatChain(chain, SRC));
 			expect(offenders, 'move the SQLite consumer behind a dynamic import()').toEqual([]);
+		}
+	});
+
+	it('loads media settings validation without pulling in the Dictation runtime', () => {
+		expect(runtimeGraph.has(path.join(SRC, 'main/plugins/plugin-media-tools.ts'))).toBe(true);
+		for (const graph of [entryGraph, runtimeGraph]) {
+			expect(graph.has(path.join(SRC, 'main/local-models/dictation.ts'))).toBe(false);
 		}
 	});
 

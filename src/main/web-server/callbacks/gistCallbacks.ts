@@ -1,5 +1,6 @@
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
+import type { CreateGistResult } from '../../../shared/gitUtils';
 import { createBridgeCallbacks, createRendererBridge } from './remoteRequest';
 
 export function registerGistCallbacks(
@@ -13,11 +14,12 @@ export function registerGistCallbacks(
 	server.registerCallbacks(
 		createBridgeCallbacks(bridge, {
 			createGist: {
-				mapArgs: (sessionId, description, isPublic, agentSessionId) => [
+				mapArgs: (sessionId, description, isPublic, agentSessionId, allowSecrets) => [
 					sessionId,
 					description,
 					isPublic,
 					agentSessionId,
+					allowSecrets === true,
 				],
 				fallback: { success: false, error: 'Empty response' },
 				unavailableFallback: { success: false, error: 'Desktop app window is not available' },
@@ -26,12 +28,7 @@ export function registerGistCallbacks(
 					error: 'Desktop webContents not available',
 				},
 				timeoutFallback: { success: false, error: 'Timed out waiting for gist creation' },
-				parse: (r) =>
-					(r ?? { success: false, error: 'Empty response' }) as {
-						success: boolean;
-						gistUrl?: string;
-						error?: string;
-					},
+				parse: (r) => (r ?? { success: false, error: 'Empty response' }) as CreateGistResult,
 				timeoutMs: 60000,
 				timeoutLogDetail: (sessionId) => `for session ${sessionId}`,
 			},

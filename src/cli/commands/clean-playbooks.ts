@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getConfigDirectory, readSessionsWithSyncResolution } from '../services/storage';
 import { formatError, formatSuccess } from '../output/formatter';
+import { ExitCode, exitWith } from '../exit-codes';
 
 interface CleanPlaybooksOptions {
 	json?: boolean;
@@ -183,6 +184,7 @@ export function cleanPlaybooks(options: CleanPlaybooksOptions): void {
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'Unknown error';
 		if (options.json) {
+			// On stderr, so a refusal never reads as a clean-up result on stdout.
 			console.error(JSON.stringify({ error: message }));
 		} else {
 			// A refusal is the answer, not a failure, so it keeps its own words.
@@ -192,6 +194,6 @@ export function cleanPlaybooks(options: CleanPlaybooksOptions): void {
 				)
 			);
 		}
-		process.exit(1);
+		exitWith(ExitCode.GeneralError);
 	}
 }

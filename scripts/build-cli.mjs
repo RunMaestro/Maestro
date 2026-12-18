@@ -14,8 +14,9 @@
  *   `tab`, `interrupt`, `show-agent`, `update-agent`, `remove-agent`) and the
  *   single shared copy of `peer-resolver` (`ws-client.ts`).
  * - `maestro-cli-extra.cjs`, `maestro-cli-cue.cjs`, `maestro-cli-host.cjs`,
- *   `maestro-cli-dataview.cjs`, `maestro-cli-pianola.cjs`, `maestro-cli-runners.cjs`:
- *   lazy domain chunks loaded only when a verb in that domain runs.
+ *   `maestro-cli-dataview.cjs`, `maestro-cli-pianola.cjs`, `maestro-cli-runners.cjs`,
+ *   `maestro-cli-models.cjs` (Local Models, System One, A Cappella voice): lazy
+ *   domain chunks loaded only when a verb in that domain runs.
  */
 
 import * as esbuild from 'esbuild';
@@ -40,6 +41,7 @@ export const CHUNK_NAMES = [
 	'dataview',
 	'pianola',
 	'runners',
+	'models',
 ];
 
 const pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
