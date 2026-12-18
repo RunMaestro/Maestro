@@ -814,7 +814,7 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 		}
 		if (!resolvedTab) {
 			errorOut(
-				`agent ${agent.name || agent.id} has no AI tab "${tabId}" (list them with: maestro-cli session list --agent ${agent.id})`,
+				`agent ${agent.name || agent.id} has no AI tab "${tabId}" (list them with: maestro-cli session list)`,
 				options,
 				'TAB_NOT_FOUND'
 			);
