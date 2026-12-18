@@ -286,6 +286,42 @@ describe('planOperatorIntent: several commands in one breath', () => {
 	});
 });
 
+describe('planOperatorIntent: an agent or tab by place', () => {
+	const place = (action: string, index: number | 'last') => ({
+		kind: 'navigate',
+		request: { action, index },
+	});
+
+	it('runs a place as a certain command', () => {
+		const certain = plan('agent three');
+		expect(certain?.kind === 'run' && !certain.tentative).toBe(true);
+		expect(actions('agent three')).toEqual([place('agent', 3)]);
+		expect(actions('last tab')).toEqual([place('tab', 'last')]);
+		expect(actions('Tab to.')).toEqual([place('tab', 2)]);
+	});
+
+	it('runs places and walks said together as steps', () => {
+		expect(actions('First agent, second tab.')).toEqual([place('agent', 1), place('tab', 2)]);
+		expect(actions('go to agent two and then next tab')).toEqual([
+			place('agent', 2),
+			{ kind: 'navigate', request: { action: 'tab', direction: 'next' } },
+		]);
+	});
+
+	it.each(['tab two is broken', 'agent three never replies', 'the first tab should be pinned'])(
+		'never runs %s as a command',
+		(utterance) => {
+			const result = plan(utterance);
+			expect(result?.kind === 'run' && !result.tentative).toBe(false);
+		}
+	);
+
+	it('keys a place by its number or last', () => {
+		expect(operatorPlanKey(plan('third agent')!)).toBe('nav:agent:3');
+		expect(operatorPlanKey(plan('the last tab')!)).toBe('nav:tab:last');
+	});
+});
+
 describe('planOperatorIntent: commands that remove something', () => {
 	it.each([
 		['close all tabs', 'closeAll', 'Close All Tabs. Say yes to confirm.'],

@@ -47,3 +47,57 @@ export function normalizeSpokenPhrase(text: string): string {
 		.replace(/[^a-z0-9]+/g, ' ')
 		.trim();
 }
+
+const SPOKEN_CARDINALS = [
+	'one',
+	'two',
+	'three',
+	'four',
+	'five',
+	'six',
+	'seven',
+	'eight',
+	'nine',
+	'ten',
+	'eleven',
+	'twelve',
+];
+
+const SPOKEN_ORDINALS = [
+	'first',
+	'second',
+	'third',
+	'fourth',
+	'fifth',
+	'sixth',
+	'seventh',
+	'eighth',
+	'ninth',
+	'tenth',
+	'eleventh',
+	'twelfth',
+];
+
+/** A spoken count or place: its value, and whether it was said as a place ("third", "3rd"). */
+export interface SpokenNumber {
+	value: number;
+	ordinal: boolean;
+}
+
+/**
+ * One normalized word (see {@link normalizeSpokenPhrase}) read as a number:
+ * "one" to "twelve", "first" to "twelfth", digits ("3"), and digits with an
+ * ordinal suffix ("3rd"). Null for anything else, including zero. Homophones
+ * ("to", "for") are not numbers here: only a grammar that has ruled out the
+ * preposition may read them as one.
+ */
+export function spokenNumber(word: string): SpokenNumber | null {
+	const cardinal = SPOKEN_CARDINALS.indexOf(word);
+	if (cardinal !== -1) return { value: cardinal + 1, ordinal: false };
+	const ordinal = SPOKEN_ORDINALS.indexOf(word);
+	if (ordinal !== -1) return { value: ordinal + 1, ordinal: true };
+	const digits = /^(\d{1,3})(st|nd|rd|th)?$/.exec(word);
+	if (!digits) return null;
+	const value = Number(digits[1]);
+	return value > 0 ? { value, ordinal: digits[2] !== undefined } : null;
+}

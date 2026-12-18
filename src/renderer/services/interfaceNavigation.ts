@@ -3,8 +3,10 @@
  * same functions the keyboard calls:
  *
  *   - `unread`         the Next / Previous Unread walk (`goToUnread`)
- *   - `agent`          Next / Previous Agent, App's `cycleSession`
- *   - `tab`            Next / Previous Tab, the tab store's unified-order walk
+ *   - `agent`          Next / Previous Agent, App's `cycleSession`, or one agent
+ *                      by its place in that same order (`jumpToCycleRow`)
+ *   - `tab`            Next / Previous Tab, the tab store's unified-order walk,
+ *                      or one tab by its place, the way Cmd+1 to Cmd+9 resolve it
  *   - `unread-filter`  `setUnreadFilter`, the bell's and the tab bar's filters
  *   - `where`          a read of where the window is
  *   - `panel`          the Left Bar and Right Bar, through the UI store's own setters
@@ -26,15 +28,18 @@
 
 import { resolveFileTreeRoot } from '../../shared/fileTreeRoot';
 import { isWebUrl } from '../../shared/urlRoutingHint';
-import type {
-	NavigateDirection,
-	NavigateLocation,
-	NavigateRequest,
-	NavigateResult,
-	NavigateTabKind,
-	PanelMode,
-	PanelState,
-	RightPanelTabId,
+import {
+	navigateIndexOutOfRange,
+	resolveNavigateIndex,
+	type NavigateDirection,
+	type NavigateIndex,
+	type NavigateLocation,
+	type NavigateRequest,
+	type NavigateResult,
+	type NavigateTabKind,
+	type PanelMode,
+	type PanelState,
+	type RightPanelTabId,
 } from '../../shared/interfaceNavigation';
 import { selectActiveSession, updateBrowserTab, useSessionStore } from '../stores/sessionStore';
 import { useTabStore } from '../stores/tabStore';
@@ -47,19 +52,28 @@ import {
 import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { flattenPreviewableFiles, rankFilesByQuery } from '../utils/fileSearch';
 import { resolveActiveTabRef, resolveTabRefTitle } from '../utils/panelLayout';
+import { getStripUnifiedTabOrder } from '../utils/tabHelpers';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { openAgentFile } from './openAgentFile';
 import { describePaletteCommands, requestPaletteCommands } from './paletteCommandRegistry';
 import { readUnreadFilters, setUnreadFilter } from './unreadFilters';
 import { goToUnread } from './unreadNavigation';
 
-export type CycleAgentHandler = (direction: 'next' | 'prev') => void;
+/**
+ * The agent walk App owns: a step (Cmd+] / Cmd+[) and a jump to one row of the
+ * same order by 0-based position. One registration, so a position cannot be
+ * counted on a different list than the step walks.
+ */
+export interface AgentCycleHandlers {
+	cycle: (direction: 'next' | 'prev') => void;
+	jumpTo: (position: number | 'last') => { count: number; landed: boolean };
+}
 
-let cycleAgentHandler: CycleAgentHandler | null = null;
+let agentCycle: AgentCycleHandlers | null = null;
 
-/** Wire Next / Previous Agent. Called by App with its `cycleSession`, and with `null` on teardown. */
-export function registerCycleAgent(fn: CycleAgentHandler | null): void {
-	cycleAgentHandler = fn;
+/** Wire the agent walk. Called by App with `useCycleSession`'s pair, and with `null` on teardown. */
+export function registerCycleAgent(handlers: AgentCycleHandlers | null): void {
+	agentCycle = handlers;
 }
 
 export type DismissTopLayerHandler = () => Promise<boolean>;
@@ -103,11 +117,48 @@ export function cycleActiveTab(direction: NavigateDirection): boolean {
 	return true;
 }
 
-function cycleAgent(direction: NavigateDirection): boolean {
-	if (!cycleAgentHandler) return false;
+function cycleAgent(cycle: AgentCycleHandlers, direction: NavigateDirection): boolean {
 	const before = useSessionStore.getState().activeSessionId;
-	cycleAgentHandler(direction === 'next' ? 'next' : 'prev');
+	cycle.cycle(direction === 'next' ? 'next' : 'prev');
 	return useSessionStore.getState().activeSessionId !== before;
+}
+
+/** Land on the agent at a 1-based place in the walk, or refuse with how many there are. */
+function jumpToAgent(cycle: AgentCycleHandlers, index: NavigateIndex): NavigateResult {
+	const before = readNavigateLocation();
+	const jump = cycle.jumpTo(index === 'last' ? 'last' : index - 1);
+	if (!jump.landed) return { success: false, error: navigateIndexOutOfRange('agent', jump.count) };
+	return answer(movedFrom(before));
+}
+
+/**
+ * Land on the tab at a 1-based place in the tab strip, through the resolver
+ * Cmd+1 to Cmd+9 and Cmd+0 use, so "tab three" and Cmd+3 cannot disagree.
+ */
+function jumpToTab(index: NavigateIndex): NavigateResult {
+	const session = selectActiveSession(useSessionStore.getState());
+	if (!session) return { success: false, error: 'No agent is open' };
+	const { showUnreadOnly } = useUIStore.getState();
+	const count = getStripUnifiedTabOrder(session, showUnreadOnly).length;
+	const slot = resolveNavigateIndex(index, count);
+	if (slot === null) return { success: false, error: navigateIndexOutOfRange('tab', count) };
+	const before = readNavigateLocation();
+	const store = useTabStore.getState();
+	const result =
+		index === 'last'
+			? store.navigateToLast(showUnreadOnly)
+			: store.navigateToIndex(slot, showUnreadOnly);
+	if (!result) return { success: false, error: `Tab ${slot + 1} cannot be opened right now` };
+	if (result.type === 'ai' && result.id && !isWebDesktop()) {
+		noteDesktopAiTabSelection(result.session.id, result.id);
+	}
+	return answer(movedFrom(before));
+}
+
+/** Whether the agent or the tab in front changed since `before`. */
+function movedFrom(before: NavigateLocation): boolean {
+	const after = readNavigateLocation();
+	return after.agentId !== before.agentId || after.tabId !== before.tabId;
 }
 
 /** Which side panels are open. A hidden Left Bar is a closed one. */
@@ -256,12 +307,16 @@ export function runNavigateCommand(
 		case 'unread':
 			return answer(goToUnread(request.direction).jumped);
 		case 'agent':
-			if (!cycleAgentHandler) {
+			if (!agentCycle) {
 				return { success: false, error: 'Agent navigation is not available in this window' };
 			}
-			return answer(cycleAgent(request.direction));
+			return 'index' in request
+				? jumpToAgent(agentCycle, request.index)
+				: answer(cycleAgent(agentCycle, request.direction));
 		case 'tab':
-			return answer(cycleActiveTab(request.direction));
+			return 'index' in request
+				? jumpToTab(request.index)
+				: answer(cycleActiveTab(request.direction));
 		case 'unread-filter':
 			setUnreadFilter(request.scope, request.mode);
 			return answer(false);

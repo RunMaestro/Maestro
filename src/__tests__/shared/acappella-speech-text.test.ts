@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeSpokenPhrase, prepareSpeechText } from '../../shared/acappella/speech-text';
+import {
+	normalizeSpokenPhrase,
+	prepareSpeechText,
+	spokenNumber,
+} from '../../shared/acappella/speech-text';
 import {
 	buildSpeechVocabulary,
 	normalizeSpeechVocabulary,
@@ -67,4 +71,27 @@ describe('normalizeSpokenPhrase', () => {
 	it('reads text with nothing speakable as empty', () => {
 		expect(normalizeSpokenPhrase(' ... ')).toBe('');
 	});
+});
+
+describe('spokenNumber', () => {
+	it.each([
+		['one', 1, false],
+		['twelve', 12, false],
+		['first', 1, true],
+		['third', 3, true],
+		['twelfth', 12, true],
+		['3', 3, false],
+		['42', 42, false],
+		['3rd', 3, true],
+		['21st', 21, true],
+	])('reads %s as %i', (word, value, ordinal) => {
+		expect(spokenNumber(word)).toEqual({ value, ordinal });
+	});
+
+	it.each(['zero', '0', 'thirteen', 'to', 'for', 'too', 'tab', '', '1234', 'last'])(
+		'reads %p as no number',
+		(word) => {
+			expect(spokenNumber(word)).toBeNull();
+		}
+	);
 });

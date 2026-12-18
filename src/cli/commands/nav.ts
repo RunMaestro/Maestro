@@ -1,5 +1,6 @@
 // Navigation commands - drive the interface the way the keyboard does:
-// Next / Previous Unread, Agent, and Tab, the unread filters (the Left Bar
+// Next / Previous Unread, Agent, and Tab, an agent or tab by its place
+// (first, last, a number), the unread filters (the Left Bar
 // bell and the tab bar filter), the Left Bar and the Right Bar, every command
 // the command palette lists (read them, run one by id), a file by name, the
 // browser tab in front, and a read of where the window is. Every verb rides
@@ -16,6 +17,7 @@ import {
 	describeUnreadFilters,
 	NAVIGATE_COMMAND,
 	NAVIGATE_COMMAND_RESULT,
+	navigateTargetFields,
 	parseNavigateRequest,
 	type NavigateRequest,
 	type NavigateResult,
@@ -117,6 +119,14 @@ async function runNav(
 		case 'dismiss':
 			console.log(result.moved ? 'Closed the top modal' : 'Nothing was open to close');
 			return;
+		case 'agent':
+		case 'tab':
+			if ('index' in request && !result.moved) {
+				console.log(`Already on ${where}`);
+				return;
+			}
+			console.log(result.moved ? where : `Nothing to move to. Still on ${where}`);
+			return;
 		default:
 			console.log(result.moved ? where : `Nothing to move to. Still on ${where}`);
 	}
@@ -129,13 +139,19 @@ export const navWhere = (options: NavOptions) => runNav({ action: 'where' }, opt
 export const navUnread = (direction: string | undefined, options: NavOptions) =>
 	runNav({ action: 'unread', direction }, options);
 
-/** `maestro-cli nav agent [next|previous]` - Next / Previous Agent (Cmd+] / Cmd+[). */
-export const navAgent = (direction: string | undefined, options: NavOptions) =>
-	runNav({ action: 'agent', direction }, options);
+/**
+ * `maestro-cli nav agent [next|previous|first|last|N]` - Next / Previous Agent
+ * (Cmd+] / Cmd+[), or the agent at a place in that same walk.
+ */
+export const navAgent = (target: string | undefined, options: NavOptions) =>
+	runNav({ action: 'agent', ...navigateTargetFields(target) }, options);
 
-/** `maestro-cli nav tab [next|previous]` - Next / Previous Tab (Cmd+Shift+] / Cmd+Shift+[). */
-export const navTab = (direction: string | undefined, options: NavOptions) =>
-	runNav({ action: 'tab', direction }, options);
+/**
+ * `maestro-cli nav tab [next|previous|first|last|N]` - Next / Previous Tab
+ * (Cmd+Shift+] / Cmd+Shift+[), or the tab at a place in the strip (Cmd+1 to Cmd+9, Cmd+0).
+ */
+export const navTab = (target: string | undefined, options: NavOptions) =>
+	runNav({ action: 'tab', ...navigateTargetFields(target) }, options);
 
 /** `maestro-cli nav unread-filter <agents|tabs|both> <on|off|toggle>` - the unread filters. */
 export const navUnreadFilter = (scope: string, mode: string, options: NavOptions) =>

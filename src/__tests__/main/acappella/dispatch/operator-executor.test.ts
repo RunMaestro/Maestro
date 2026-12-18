@@ -197,6 +197,22 @@ describe('createVoiceOperatorExecutor: navigate', () => {
 		const { operate } = setup({ navigated: { success: false, error: 'No window' } });
 		await expect(operate(walk('agent'), { roster: ROSTER })).rejects.toThrow('No window');
 	});
+
+	it('says a place already in front is where the user is, not nothing to move to', async () => {
+		const { operate } = setup({ navigated: { moved: false } });
+		const place = { kind: 'navigate', request: { action: 'tab', index: 2 } } as const;
+		const result = await operate(place, { roster: ROSTER });
+		expect(result).toMatchObject({ ok: true });
+		expect(result.spoken).toMatch(/^Already on /);
+	});
+
+	it('speaks a place past the end as the count the window refused it with', async () => {
+		const { operate } = setup({
+			navigated: { success: false, error: 'There are only 4 agents.' },
+		});
+		const place = { kind: 'navigate', request: { action: 'agent', index: 9 } } as const;
+		await expect(operate(place, { roster: ROSTER })).rejects.toThrow('There are only 4 agents.');
+	});
 });
 
 describe('createVoiceOperatorExecutor: tabs and terminals', () => {

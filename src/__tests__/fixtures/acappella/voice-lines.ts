@@ -387,6 +387,26 @@ export const COMMAND_LINES: CommandLine[] = [
 	{ line: 'Unread tabs.', expect: 'nav:unread-filter:tabs:on' },
 	{ line: 'Run npm test.', expect: 'terminal:run:npm test' },
 	{ line: 'Type git status.', expect: 'terminal:type:git status' },
+	// An agent or tab by its place (phase 02, numbers).
+	{ line: 'Agent three.', expect: 'nav:agent:3' },
+	{ line: 'Third agent.', expect: 'nav:agent:3' },
+	{ line: 'Agent number three.', expect: 'nav:agent:3' },
+	{ line: 'First agent.', expect: 'nav:agent:1' },
+	{ line: 'Last agent.', expect: 'nav:agent:last' },
+	{ line: 'Go to the first agent.', expect: 'nav:agent:1' },
+	{ line: 'Switch to agent 5.', expect: 'nav:agent:5' },
+	{ line: 'Agent for.', expect: 'nav:agent:4' },
+	{ line: 'Tab two.', expect: 'nav:tab:2' },
+	{ line: 'Second tab.', expect: 'nav:tab:2' },
+	{ line: 'First tab.', expect: 'nav:tab:1' },
+	{ line: 'Last tab.', expect: 'nav:tab:last' },
+	{ line: 'Go to tab 3.', expect: 'nav:tab:3' },
+	{ line: 'Go back to the first tab.', expect: 'nav:tab:1' },
+	{ line: 'Tab to.', expect: 'nav:tab:2' },
+	{ line: 'Tab too.', expect: 'nav:tab:2' },
+	{ line: 'Tab for.', expect: 'nav:tab:4' },
+	{ line: 'Third conversation.', expect: 'nav:tab:3' },
+	{ line: 'Agent two, tab three.', expect: 'nav:agent:2 + nav:tab:3' },
 ];
 
 /**
@@ -496,13 +516,17 @@ export const REQUEST_LINES: string[] = [
 	'Restore the backup from yesterday.',
 	'Star the repo on GitHub.',
 	'Cancel my subscription.',
+	// A place said in a sentence is about the tab or agent, not a move to it.
+	'tab two is broken',
+	'agent three never replies',
+	'the first tab should be pinned',
 ];
 
 /**
  * Not asserted yet: command phrasings the planner should read and does not.
  * A line is closed by widening the planner's vocabulary and moved into
  * `COMMAND_LINES`. Commands that need an action the Operator does not have yet
- * (a tab by number, a repeat count, sending or clearing the composer,
+ * (a repeat count, sending or clearing the composer,
  * dictation) are added by the phase that adds the action.
  */
 export const PENDING_COMMAND_LINES: PendingCommandLine[] = [];

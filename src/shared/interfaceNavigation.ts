@@ -9,8 +9,10 @@
  *                      Every write below answers with it too, so a script (or a
  *                      voice) can say where it landed.
  *   - `unread`         Next / Previous Unread Tab
- *   - `agent`          Next / Previous Agent (Cmd+] / Cmd+[)
- *   - `tab`            Next / Previous Tab (Cmd+Shift+] / Cmd+Shift+[)
+ *   - `agent`          Next / Previous Agent (Cmd+] / Cmd+[), or one by its
+ *                      place in that same walk ("agent three", "last agent")
+ *   - `tab`            Next / Previous Tab (Cmd+Shift+] / Cmd+Shift+[), or one
+ *                      by its place in the tab strip (Cmd+1 to Cmd+9, Cmd+0)
  *   - `unread-filter`  the Left Bar bell (agents), the tab bar filter (tabs), or
  *                      both together, switched on, off, or flipped
  *   - `panel`          the Left Bar or the Right Bar opened, closed, or flipped,
@@ -54,6 +56,15 @@ export type NavigateAction = (typeof NAVIGATE_ACTIONS)[number];
 
 export type NavigateDirection = 'next' | 'previous';
 
+/**
+ * A place in a list by position: 1-based (the first agent is 1), or `'last'`.
+ * Counted on the list the keyboard walks, so "tab three" lands where Cmd+3 does.
+ */
+export type NavigateIndex = number | 'last';
+
+/** The highest position an `agent` or `tab` index may name. */
+export const MAX_NAVIGATE_INDEX = 99;
+
 /** Which unread filter: the Left Bar's agent filter, the tab bar's, or both. */
 export const UNREAD_FILTER_SCOPES = ['agents', 'tabs', 'both'] as const;
 export type UnreadFilterScope = (typeof UNREAD_FILTER_SCOPES)[number];
@@ -87,6 +98,8 @@ const MAX_BROWSE_ADDRESS_CHARS = 2000;
 export type NavigateRequest =
 	| { action: 'where' }
 	| { action: 'unread' | 'agent' | 'tab'; direction: NavigateDirection }
+	/** An agent or a tab by position: "agent three", "last tab", Cmd+3. */
+	| { action: 'agent' | 'tab'; index: NavigateIndex }
 	| { action: 'unread-filter'; scope: UnreadFilterScope; mode: UnreadFilterMode }
 	/** `tab` belongs to the Right Bar: it turns the bar to that tab and opens it. */
 	| { action: 'panel'; side: PanelSide; mode: PanelMode; tab?: RightPanelTabId }
@@ -222,11 +235,68 @@ export function parseNavigateRequest(
 		if (!address) return { ok: false, error: 'An address is required' };
 		return { ok: true, request: { action, address } };
 	}
+	if (message.index !== undefined) {
+		if (action === 'unread') return { ok: false, error: 'The unread walk takes a direction only' };
+		if (message.direction !== undefined) {
+			return { ok: false, error: 'Give a direction or an index, not both' };
+		}
+		const index = parseNavigateIndex(message.index);
+		if (index === null) {
+			return {
+				ok: false,
+				error: `Index must be a whole number from 1 to ${MAX_NAVIGATE_INDEX}, or last`,
+			};
+		}
+		return { ok: true, request: { action, index } };
+	}
 	const direction = message.direction ?? 'next';
 	if (direction !== 'next' && direction !== 'previous') {
-		return { ok: false, error: 'Direction must be next or previous' };
+		return {
+			ok: false,
+			error:
+				action === 'unread'
+					? 'Direction must be next or previous'
+					: 'Direction must be next or previous (or give an index: first, last, or a number)',
+		};
 	}
 	return { ok: true, request: { action, direction } };
+}
+
+/** A whole number from 1 to {@link MAX_NAVIGATE_INDEX}, or `'last'`; null for anything else. */
+function parseNavigateIndex(value: unknown): NavigateIndex | null {
+	if (value === 'last') return 'last';
+	if (typeof value !== 'number' || !Number.isInteger(value)) return null;
+	return value >= 1 && value <= MAX_NAVIGATE_INDEX ? value : null;
+}
+
+/**
+ * The fields one CLI target word asks for: `next` and `previous` are a walk,
+ * `first`, `last` and a number are a place. Unknown words pass through as a
+ * direction, so {@link parseNavigateRequest} names what it accepts.
+ */
+export function navigateTargetFields(word: string | undefined): {
+	direction?: string;
+	index?: NavigateIndex;
+} {
+	const target = word?.trim().toLowerCase();
+	if (target === 'first') return { index: 1 };
+	if (target === 'last') return { index: 'last' };
+	if (target && /^-?\d+(?:\.\d+)?$/.test(target)) return { index: Number(target) };
+	return target === undefined ? {} : { direction: target };
+}
+
+/** "There are only 4 agents." / "There is only 1 tab." / "There are no tabs." */
+export function navigateIndexOutOfRange(noun: 'agent' | 'tab', count: number): string {
+	if (count <= 0) return `There are no ${noun}s.`;
+	if (count === 1) return `There is only 1 ${noun}.`;
+	return `There are only ${count} ${noun}s.`;
+}
+
+/** The 0-based slot an index names in a list of `count`, or null when it is past the end. */
+export function resolveNavigateIndex(index: NavigateIndex, count: number): number | null {
+	if (count <= 0) return null;
+	if (index === 'last') return count - 1;
+	return index <= count ? index - 1 : null;
 }
 
 /** A trimmed, non-empty string no longer than `max`, or null. */

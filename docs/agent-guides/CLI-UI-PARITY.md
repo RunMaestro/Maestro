@@ -796,6 +796,7 @@ No real host dialog is exercised by the fixture composition tests.
 | Codex visualization frame: Open in browser | `open-visualization <path> [--agent] [-o <file>] [--no-open] [--json]` (read: the written path) |
 | Cue dashboard: engine status and lease-blocked notice | `cue status [--json]` (also shown in `cue list` text output) |
 | Next / Previous Agent, Next / Previous Tab, Next / Previous Unread Tab (shortcuts, palette, voice Operator) | `nav agent next`/`previous`, `nav tab next`/`previous`, `nav unread next`/`previous` (each answers where it landed; read: `nav where`) |
+| Go to tab 1 to 9 / last tab (Cmd+1 to Cmd+9, Cmd+0), an agent by its place in the Left Bar walk (voice Operator: "tab two", "third agent", "last agent") | `nav tab <first\|last\|N>`, `nav agent <first\|last\|N>` (out of range fails with the count; read: `nav where`) |
 | Unread-only filters: Left Bar agents, tab strip, both | `nav unread-filter <scope> <mode>` (scope `agents`, `tabs`, `both`; mode `on`, `off`, `toggle`) (answers the filter state; read: `nav where --json`) |
 | Left Bar and Right Bar: open, close, toggle; Right Bar tab (Files, History, Auto Run) (shortcuts, palette, panel buttons, voice Operator) | `nav panel <left\|right> [open\|close\|toggle] [--tab <files\|history\|autorun>]` (answers the panel state; read: `nav where --json`) |
 | Any command palette (Cmd+K) entry, by the id the palette gives it | `nav run <command-id>` (answers the id and label that ran; read: `nav commands [--search <text>] [--json]`, which lists the entries the palette has right now) |

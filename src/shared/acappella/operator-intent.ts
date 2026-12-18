@@ -107,7 +107,7 @@ function operatorActionKey(action: OperatorAction): string {
 				case 'unread':
 				case 'agent':
 				case 'tab':
-					return `nav:${request.action}:${request.direction}`;
+					return `nav:${request.action}:${'index' in request ? request.index : request.direction}`;
 				case 'unread-filter':
 					return `nav:unread-filter:${request.scope}:${request.mode}`;
 				case 'panel':

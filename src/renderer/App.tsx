@@ -2363,7 +2363,7 @@ function MaestroConsoleInner() {
 
 	// --- ACTIONS ---
 	// cycleSession - event-time getState() via useCycleSession (nav/starred from sidebarNavStore)
-	const { cycleSession } = useCycleSession({
+	const { cycleSession, jumpToCycleRow } = useCycleSession({
 		handleOpenGroupChat,
 		ownsSession,
 	});
@@ -2471,11 +2471,12 @@ function MaestroConsoleInner() {
 		return () => registerGoToUnread(null);
 	}, [goToUnreadTab]);
 
-	// `maestro-cli nav agent` and the voice Operator's "next agent" cycle the same way as Cmd+].
+	// `maestro-cli nav agent` and the voice Operator's "next agent" cycle the same way as Cmd+],
+	// and "agent three" counts the same rows.
 	useEffect(() => {
-		registerCycleAgent(cycleSession);
+		registerCycleAgent({ cycle: cycleSession, jumpTo: jumpToCycleRow });
 		return () => registerCycleAgent(null);
-	}, [cycleSession]);
+	}, [cycleSession, jumpToCycleRow]);
 
 	const goToNextUnreadTab = useCallback(() => goToUnreadTab('next'), [goToUnreadTab]);
 	const goToPreviousUnreadTab = useCallback(() => goToUnreadTab('previous'), [goToUnreadTab]);

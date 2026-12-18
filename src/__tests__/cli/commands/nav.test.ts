@@ -86,6 +86,30 @@ describe('maestro-cli nav', () => {
 		]);
 	});
 
+	it('sends first, last and a number as a place, keeping next and previous as walks', async () => {
+		await navAgent('3', {});
+		await navAgent('first', {});
+		await navTab('last', {});
+		expect(sent.map(({ action, index, direction }) => ({ action, index, direction }))).toEqual([
+			{ action: 'agent', index: 3, direction: undefined },
+			{ action: 'agent', index: 1, direction: undefined },
+			{ action: 'tab', index: 'last', direction: undefined },
+		]);
+	});
+
+	it('refuses a place out of range without dialling the desktop', async () => {
+		await expect(navTab('0', {})).rejects.toThrow('process.exit');
+		await expect(navAgent('100', {})).rejects.toThrow('process.exit');
+		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain('1 to 99');
+		expect(sent).toEqual([]);
+	});
+
+	it('says a place already in front is where the window already is', async () => {
+		stubDesktop({ ...LANDED, moved: false });
+		await navTab('2', {});
+		expect(spies.consoleSpy).toHaveBeenLastCalledWith('Already on Backend, Auth bug');
+	});
+
 	it('refuses a bad direction or filter argument without dialling the desktop', async () => {
 		await expect(navAgent('sideways', {})).rejects.toThrow('process.exit');
 		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain('Direction must be next or previous');

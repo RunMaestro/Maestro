@@ -2911,18 +2911,24 @@ function isUnifiedTabRefFocused(session: Session, ref: UnifiedTabRef): boolean {
 	}
 }
 
+/**
+ * The tab strip as drawn, left to right: the refs Cmd+1 to Cmd+9 and Cmd+0 count
+ * along, narrowed to the unread filter's tabs when it is on. Its length is how
+ * many tabs a position ("tab three") can name.
+ */
+export function getStripUnifiedTabOrder(session: Session, showUnreadOnly = false): UnifiedTabRef[] {
+	const navigableOrder = getNavigableUnifiedTabOrder(session, getRepairedUnifiedTabOrder(session));
+	return showUnreadOnly ? filterUnifiedTabOrderForUnread(session, navigableOrder) : navigableOrder;
+}
+
 export function navigateToUnifiedTabByIndex(
 	session: Session,
 	index: number,
 	showUnreadOnly = false
 ): NavigateToUnifiedTabResult | null {
+	if (!session) return null;
 	const repairedOrder = getRepairedUnifiedTabOrder(session);
-	const navigableOrder = getNavigableUnifiedTabOrder(session, repairedOrder);
-	if (!session || navigableOrder.length === 0) return null;
-
-	const effectiveOrder = showUnreadOnly
-		? filterUnifiedTabOrderForUnread(session, navigableOrder)
-		: navigableOrder;
+	const effectiveOrder = getStripUnifiedTabOrder(session, showUnreadOnly);
 	if (index < 0 || index >= effectiveOrder.length) return null;
 
 	const targetTabRef = effectiveOrder[index];
@@ -3001,17 +3007,11 @@ export function navigateToLastUnifiedTab(
 	session: Session,
 	showUnreadOnly = false
 ): NavigateToUnifiedTabResult | null {
-	// Use repaired order so orphaned tabs are reachable via Cmd+0, minus the refs
-	// the strip doesn't render (a hidden tab must never be "the last tab").
-	const navigableOrder = getNavigableUnifiedTabOrder(session, getRepairedUnifiedTabOrder(session));
-	if (!session || navigableOrder.length === 0) {
-		return null;
-	}
-
-	// When unread filter is active, "last" means the last tab currently shown in the tab bar.
-	const effectiveOrder = showUnreadOnly
-		? filterUnifiedTabOrderForUnread(session, navigableOrder)
-		: navigableOrder;
+	if (!session) return null;
+	// Repaired order so orphaned tabs are reachable via Cmd+0, minus the refs the
+	// strip doesn't render (a hidden tab must never be "the last tab"). With the
+	// unread filter on, "last" means the last tab currently shown in the tab bar.
+	const effectiveOrder = getStripUnifiedTabOrder(session, showUnreadOnly);
 
 	// Find the last valid tab, skipping orphaned entries
 	for (let i = effectiveOrder.length - 1; i >= 0; i--) {

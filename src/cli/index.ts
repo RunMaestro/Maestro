@@ -1092,8 +1092,14 @@ registerGroup(
 			'Go to the next (or previous) unread tab, like Next Unread Tab',
 			navCmd.navUnread,
 		],
-		'agent [direction]': ['Go to the next (or previous) agent, like Cmd+]', navCmd.navAgent],
-		'tab [direction]': ['Go to the next (or previous) tab, like Cmd+Shift+]', navCmd.navTab],
+		'agent [target]': [
+			'Go to the next (or previous) agent, like Cmd+], or one by place: first | last | a number',
+			navCmd.navAgent,
+		],
+		'tab [target]': [
+			'Go to the next (or previous) tab, like Cmd+Shift+], or one by place: first | last | a number (like Cmd+1)',
+			navCmd.navTab,
+		],
 		'unread-filter <scope> <mode>': [
 			'Show only unread agents, tabs, or both: scope agents | tabs | both, mode on | off | toggle',
 			navCmd.navUnreadFilter,

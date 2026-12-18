@@ -109,7 +109,6 @@ describe('matchOperatorCommand: walking agents and tabs', () => {
 	it.each([
 		['next agent', 'agent', 'next'],
 		['Go to the previous agent.', 'agent', 'previous'],
-		['last agent', 'agent', 'previous'],
 		['next tab', 'tab', 'next'],
 		['switch to the previous conversation', 'tab', 'previous'],
 		['prev chat', 'tab', 'previous'],
@@ -142,6 +141,51 @@ describe('matchOperatorCommand: walking agents and tabs', () => {
 		'the tab to the right has it',
 		'next time',
 		'next tab next tab',
+	])('leaves %s alone', (utterance) => {
+		expect(match(utterance)).toBeNull();
+	});
+});
+
+describe('matchOperatorCommand: an agent or tab by place', () => {
+	it.each([
+		['agent three', 'agent', 3],
+		['Agent number three.', 'agent', 3],
+		['third agent', 'agent', 3],
+		['Go to the first agent.', 'agent', 1],
+		['last agent', 'agent', 'last'],
+		['Switch back to the last tab.', 'tab', 'last'],
+		['tab two', 'tab', 2],
+		['Tab 2.', 'tab', 2],
+		['the second tab', 'tab', 2],
+		['5th tab', 'tab', 5],
+		['first conversation', 'tab', 1],
+		['tab twelve', 'tab', 12],
+		['tab 99', 'tab', 99],
+		// What a recogniser writes for "two" and "four", as the whole utterance only.
+		['Tab to.', 'tab', 2],
+		['tab too', 'tab', 2],
+		['tab for', 'tab', 4],
+		['Agent for.', 'agent', 4],
+	])('reads %s as %s %s', (utterance, action, index) => {
+		expect(match(utterance)).toEqual(nav({ action, index }));
+	});
+
+	it.each([
+		// A place said in a sentence is about the tab, not a move to it.
+		'tab two is broken',
+		'agent three never replies',
+		'the first tab should be pinned',
+		// The homophones only as the two-word shape, and never for agents' "two".
+		'go to tab to',
+		'agent to',
+		'tab for the logs',
+		// The count after the noun, the place before it.
+		'tab second',
+		'three tab',
+		'tab one two',
+		'agents three',
+		'tab 100',
+		'tab zero',
 	])('leaves %s alone', (utterance) => {
 		expect(match(utterance)).toBeNull();
 	});

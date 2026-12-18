@@ -301,6 +301,10 @@ export function createVoiceOperatorExecutor(
 			case 'unread':
 			case 'agent':
 			case 'tab': {
+				// A place already in front is where the user asked to be, not a failed walk.
+				if (!result.moved && 'index' in request) {
+					return { ok: true, spoken: `Already on ${describeNavigateLocation(result.location)}.` };
+				}
 				if (!result.moved) {
 					return {
 						ok: false,

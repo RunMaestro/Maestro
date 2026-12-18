@@ -241,8 +241,12 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	// Windows, snoozes, sessions
 	'nav where': ['maestro-cli nav where --json'],
 	'nav unread': ['maestro-cli nav unread', 'maestro-cli nav unread previous'],
-	'nav agent': ['maestro-cli nav agent next'],
-	'nav tab': ['maestro-cli nav tab previous'],
+	'nav agent': [
+		'maestro-cli nav agent next',
+		'maestro-cli nav agent 3',
+		'maestro-cli nav agent last',
+	],
+	'nav tab': ['maestro-cli nav tab previous', 'maestro-cli nav tab 2', 'maestro-cli nav tab first'],
 	'nav unread-filter': ['maestro-cli nav unread-filter both on'],
 	'nav panel': [
 		'maestro-cli nav panel left close',

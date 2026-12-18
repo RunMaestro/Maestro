@@ -28,16 +28,18 @@
 
 import type { RosterAgent } from './protocol';
 import { isConductorTarget, type RouteDecision } from './route-decision';
-import { normalizeSpokenPhrase } from './speech-text';
+import { normalizeSpokenPhrase, spokenNumber } from './speech-text';
 import { UI_SURFACES, type UiSurface } from '../uiSurfaces';
-import type {
-	NavigateDirection,
-	NavigateRequest,
-	PanelMode,
-	PanelSide,
-	RightPanelTabId,
-	UnreadFilterMode,
-	UnreadFilterScope,
+import {
+	MAX_NAVIGATE_INDEX,
+	type NavigateDirection,
+	type NavigateIndex,
+	type NavigateRequest,
+	type PanelMode,
+	type PanelSide,
+	type RightPanelTabId,
+	type UnreadFilterMode,
+	type UnreadFilterScope,
 } from '../interfaceNavigation';
 
 /** Which way "unread" walks the Left Bar, matching the Next / Previous Unread shortcuts. */
@@ -223,7 +225,6 @@ const STEP_DIRECTIONS: Record<string, { direction: NavigateDirection; only?: Ste
 	down: { direction: 'next', only: 'agent' },
 	previous: { direction: 'previous' },
 	prev: { direction: 'previous' },
-	last: { direction: 'previous' },
 	back: { direction: 'previous' },
 	left: { direction: 'previous', only: 'tab' },
 	up: { direction: 'previous', only: 'agent' },
@@ -261,6 +262,52 @@ function matchStep(text: string): { noun: StepNoun; direction: NavigateDirection
 		if (only && only !== noun) return null;
 	}
 	return { noun, direction };
+}
+
+/** The words a place may be wrapped in: "go to", "switch back to the", "my". */
+const PLACE_LEAD =
+	/^(?:(?:go|jump|switch|move|skip|flip|head|hop|take me|bring me)\s+)?(?:back\s+)?(?:to\s+)?(?:the\s+|my\s+)?/;
+
+/**
+ * What a recogniser writes for "two" and "four" after a noun. Read only as these
+ * whole two-word utterances, where "to" and "for" cannot be the preposition.
+ */
+const PLACE_HOMOPHONES: Record<string, { noun: StepNoun; index: number }> = {
+	'tab to': { noun: 'tab', index: 2 },
+	'tab too': { noun: 'tab', index: 2 },
+	'tab for': { noun: 'tab', index: 4 },
+	'agent for': { noun: 'agent', index: 4 },
+};
+
+/**
+ * An agent or tab named by its place, as a whole (normalized) utterance: the
+ * noun then a count ("tab two", "agent number three", "tab 3"), or a place
+ * then the noun ("third agent", "the first tab", "last tab"). Every word must
+ * be one of those, so "tab two is broken" is not a place.
+ */
+function matchPlace(text: string): { noun: StepNoun; index: NavigateIndex } | null {
+	const homophone = PLACE_HOMOPHONES[text];
+	if (homophone) return homophone;
+	const words = text.replace(PLACE_LEAD, '').split(' ');
+	let noun: StepNoun | undefined;
+	let index: NavigateIndex;
+	if (STEP_NOUNS[words[0]]) {
+		noun = STEP_NOUNS[words[0]];
+		const count = words[1] === 'number' ? words.slice(2) : words.slice(1);
+		const said = count.length === 1 ? spokenNumber(count[0]) : null;
+		if (!said || said.ordinal) return null;
+		index = said.value;
+	} else if (words.length === 2 && STEP_NOUNS[words[1]]) {
+		noun = STEP_NOUNS[words[1]];
+		if (words[0] === 'last') index = 'last';
+		else {
+			const said = spokenNumber(words[0]);
+			if (!said?.ordinal) return null;
+			index = said.value;
+		}
+	} else return null;
+	if (index !== 'last' && index > MAX_NAVIGATE_INDEX) return null;
+	return { noun, index };
 }
 
 const WHERE =
@@ -400,6 +447,8 @@ function matchTerminalInput(utterance: string): { text: string; submit: boolean 
 
 /** The interface command a whole (normalized) utterance is, or null. */
 function matchInterfaceCommand(text: string): OperatorAction | null {
+	const place = matchPlace(text);
+	if (place) return { kind: 'navigate', request: { action: place.noun, index: place.index } };
 	const step = matchStep(text);
 	if (step) {
 		return { kind: 'navigate', request: { action: step.noun, direction: step.direction } };

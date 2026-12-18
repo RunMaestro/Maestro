@@ -1241,9 +1241,11 @@ maestro-cli nav unread
 maestro-cli nav unread previous
 ```
 
-## `maestro-cli nav agent [direction]`
+## `maestro-cli nav agent [target]`
 
-Go to the next (or previous) agent, like Cmd+]
+Go to the next (or previous) agent, like Cmd+], or one by place: first | last | a number
+
+The target is `next` (the default), `previous`, `first`, `last`, or a number from 1 to 99. A place counts the same rows Cmd+] walks, so the Left Bar's filters apply to both. A place past the end fails with the count ("There are only 4 agents.").
 
 | Option   | Description                            | Default |
 | -------- | -------------------------------------- | ------- |
@@ -1251,11 +1253,15 @@ Go to the next (or previous) agent, like Cmd+]
 
 ```bash
 maestro-cli nav agent next
+maestro-cli nav agent 3
+maestro-cli nav agent last
 ```
 
-## `maestro-cli nav tab [direction]`
+## `maestro-cli nav tab [target]`
 
-Go to the next (or previous) tab, like Cmd+Shift+]
+Go to the next (or previous) tab, like Cmd+Shift+], or one by place: first | last | a number (like Cmd+1)
+
+The target is `next` (the default), `previous`, `first`, `last`, or a number from 1 to 99. A place counts the tab strip as drawn, the way Cmd+1 to Cmd+9 and Cmd+0 do, so with the unread filter on it counts only the tabs shown. A place past the end fails with the count ("There are only 2 tabs.").
 
 | Option   | Description                            | Default |
 | -------- | -------------------------------------- | ------- |
@@ -1263,6 +1269,8 @@ Go to the next (or previous) tab, like Cmd+Shift+]
 
 ```bash
 maestro-cli nav tab previous
+maestro-cli nav tab 2
+maestro-cli nav tab first
 ```
 
 ## `maestro-cli nav unread-filter <scope> <mode>`

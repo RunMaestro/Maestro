@@ -38,6 +38,7 @@ import {
 import { registerGoToUnread } from '../../../renderer/services/unreadNavigation';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
+import { cycleSession, jumpToCycleRow } from '../../../renderer/hooks/session/useCycleSession';
 
 const BACKEND = createMockSession({
 	id: 'a-backend',
@@ -120,12 +121,15 @@ describe('runNavigateCommand: unread filters', () => {
 
 describe('runNavigateCommand: walks', () => {
 	it('reports an agent walk as moved only when the agent changed', () => {
-		registerCycleAgent(() => useSessionStore.setState({ activeSessionId: 'a-docs' }));
+		registerCycleAgent({
+			cycle: () => useSessionStore.setState({ activeSessionId: 'a-docs' }),
+			jumpTo: () => ({ count: 0, landed: false }),
+		});
 		const moved = runNavigateCommand({ action: 'agent', direction: 'next' });
 		expect(moved).toMatchObject({ success: true, moved: true });
 		expect(moved.location).toMatchObject({ agentName: 'Docs', tabName: 'Readme' });
 
-		registerCycleAgent(() => {});
+		registerCycleAgent({ cycle: () => {}, jumpTo: () => ({ count: 0, landed: false }) });
 		expect(runNavigateCommand({ action: 'agent', direction: 'previous' }).moved).toBe(false);
 	});
 
@@ -147,6 +151,99 @@ describe('runNavigateCommand: walks', () => {
 			moved: false,
 			filters: { agents: false, tabs: false },
 		});
+	});
+});
+
+describe('runNavigateCommand: an agent by place', () => {
+	const OPS = createMockSession({
+		id: 'a-ops',
+		name: 'Ops',
+		aiTabs: [createMockAITab({ id: 't-deploy', name: 'Deploy' })],
+		activeTabId: 't-deploy',
+	});
+
+	beforeEach(() => {
+		useSessionStore.setState({ sessions: [BACKEND, DOCS, OPS], activeSessionId: 'a-backend' });
+		// The real walk, on the collapsed Left Bar's order, so a place and a step
+		// are counted on one list.
+		const deps = { sortedSessions: [BACKEND, DOCS, OPS], handleOpenGroupChat: vi.fn() };
+		useUIStore.setState({ leftSidebarOpen: false });
+		registerCycleAgent({
+			cycle: (direction) => cycleSession(direction, deps),
+			jumpTo: (position) => jumpToCycleRow(position, deps),
+		});
+	});
+
+	it('lands on the agent a step would reach from the one before it', () => {
+		const third = runNavigateCommand({ action: 'agent', index: 3 });
+		expect(third).toMatchObject({ success: true, moved: true });
+		expect(third.location?.agentName).toBe('Ops');
+
+		useSessionStore.setState({ activeSessionId: 'a-docs' });
+		expect(runNavigateCommand({ action: 'agent', direction: 'next' }).location?.agentName).toBe(
+			'Ops'
+		);
+	});
+
+	it('reads last as the end of the walk, and a place already in front as no move', () => {
+		expect(runNavigateCommand({ action: 'agent', index: 'last' }).location?.agentName).toBe('Ops');
+		expect(runNavigateCommand({ action: 'agent', index: 3 })).toMatchObject({
+			success: true,
+			moved: false,
+		});
+	});
+
+	it('refuses a place past the end with the count, and stays put', () => {
+		expect(runNavigateCommand({ action: 'agent', index: 4 })).toEqual({
+			success: false,
+			error: 'There are only 3 agents.',
+		});
+		expect(useSessionStore.getState().activeSessionId).toBe('a-backend');
+	});
+
+	it('counts only the agents the Left Bar filter leaves', () => {
+		useUIStore.setState({ sessionFilter: 'docs' });
+		expect(runNavigateCommand({ action: 'agent', index: 1 }).location?.agentName).toBe('Docs');
+		expect(runNavigateCommand({ action: 'agent', index: 2 })).toMatchObject({
+			success: false,
+			error: 'There is only 1 agent.',
+		});
+	});
+});
+
+describe('runNavigateCommand: a tab by place', () => {
+	const tabs = ['t-1', 't-2', 't-3'].map((id, i) =>
+		createMockAITab({ id, name: `Tab ${i + 1}`, hasUnread: id === 't-3' })
+	);
+	const WORK = createMockSession({ id: 'a-work', name: 'Work', aiTabs: tabs, activeTabId: 't-1' });
+
+	beforeEach(() => {
+		useSessionStore.setState({ sessions: [WORK], activeSessionId: 'a-work' });
+	});
+
+	it('lands on the tab at that place in the strip, and on the last one', () => {
+		const second = runNavigateCommand({ action: 'tab', index: 2 });
+		expect(second).toMatchObject({ success: true, moved: true });
+		expect(second.location?.tabName).toBe('Tab 2');
+		expect(runNavigateCommand({ action: 'tab', index: 'last' }).location?.tabName).toBe('Tab 3');
+		expect(runNavigateCommand({ action: 'tab', index: 3 }).moved).toBe(false);
+	});
+
+	it('refuses a place past the end with the count', () => {
+		expect(runNavigateCommand({ action: 'tab', index: 5 })).toEqual({
+			success: false,
+			error: 'There are only 3 tabs.',
+		});
+	});
+
+	it('counts the strip the unread filter draws, as Cmd+2 does', () => {
+		useUIStore.setState({ showUnreadOnly: true });
+		// The tab in front and the unread one are drawn; Tab 2 is not.
+		expect(runNavigateCommand({ action: 'tab', index: 3 })).toMatchObject({
+			success: false,
+			error: 'There are only 2 tabs.',
+		});
+		expect(runNavigateCommand({ action: 'tab', index: 2 }).location?.tabName).toBe('Tab 3');
 	});
 });
 

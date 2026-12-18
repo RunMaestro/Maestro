@@ -10,8 +10,11 @@ import {
 	describePanelChange,
 	describePanels,
 	describeUnreadFilters,
+	navigateIndexOutOfRange,
+	navigateTargetFields,
 	normalizeNavigateResult,
 	parseNavigateRequest,
+	resolveNavigateIndex,
 } from '../../shared/interfaceNavigation';
 
 describe('parseNavigateRequest', () => {
@@ -42,6 +45,55 @@ describe('parseNavigateRequest', () => {
 		expect(
 			parseNavigateRequest({ action: 'unread-filter', scope: 'both', mode: 'maybe' })
 		).toMatchObject({ ok: false });
+	});
+});
+
+describe('parseNavigateRequest: an agent or tab by place', () => {
+	it('takes a whole number from 1 to 99, or last, for an agent or a tab', () => {
+		expect(parseNavigateRequest({ action: 'agent', index: 3 })).toEqual({
+			ok: true,
+			request: { action: 'agent', index: 3 },
+		});
+		expect(parseNavigateRequest({ action: 'tab', index: 'last' })).toEqual({
+			ok: true,
+			request: { action: 'tab', index: 'last' },
+		});
+		expect(parseNavigateRequest({ action: 'tab', index: 99 })).toMatchObject({ ok: true });
+	});
+
+	it.each([0, -2, 2.5, 100, '3', 'first', null])('refuses index %p', (index) => {
+		const parsed = parseNavigateRequest({ action: 'tab', index });
+		expect(parsed.ok ? '' : parsed.error).toContain('1 to 99');
+	});
+
+	it('refuses a place on the unread walk, and a place given with a direction', () => {
+		expect(parseNavigateRequest({ action: 'unread', index: 2 })).toMatchObject({ ok: false });
+		expect(parseNavigateRequest({ action: 'agent', index: 2, direction: 'next' })).toMatchObject({
+			ok: false,
+		});
+	});
+
+	it('reads a CLI target word as a walk or a place', () => {
+		expect(navigateTargetFields(undefined)).toEqual({});
+		expect(navigateTargetFields('previous')).toEqual({ direction: 'previous' });
+		expect(navigateTargetFields('first')).toEqual({ index: 1 });
+		expect(navigateTargetFields('LAST')).toEqual({ index: 'last' });
+		expect(navigateTargetFields('3')).toEqual({ index: 3 });
+		// A bad number still becomes an index, so the parser names the range.
+		const zero = parseNavigateRequest({ action: 'agent', ...navigateTargetFields('0') });
+		expect(zero.ok ? '' : zero.error).toContain('1 to 99');
+		const word = parseNavigateRequest({ action: 'agent', ...navigateTargetFields('third') });
+		expect(word.ok ? '' : word.error).toContain('first, last, or a number');
+	});
+
+	it('resolves a place against a count, and words the refusal with the count', () => {
+		expect(resolveNavigateIndex(2, 3)).toBe(1);
+		expect(resolveNavigateIndex('last', 3)).toBe(2);
+		expect(resolveNavigateIndex(4, 3)).toBeNull();
+		expect(resolveNavigateIndex('last', 0)).toBeNull();
+		expect(navigateIndexOutOfRange('agent', 4)).toBe('There are only 4 agents.');
+		expect(navigateIndexOutOfRange('tab', 1)).toBe('There is only 1 tab.');
+		expect(navigateIndexOutOfRange('tab', 0)).toBe('There are no tabs.');
 	});
 });
 
