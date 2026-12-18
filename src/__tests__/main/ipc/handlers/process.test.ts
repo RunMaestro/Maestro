@@ -3031,6 +3031,30 @@ describe('process IPC handlers', () => {
 			expect(getChildProcesses).not.toHaveBeenCalled();
 		});
 
+		it('reports a terminal whose pid has not settled as unknown, not idle', async () => {
+			// Windows ConPTY: pid stays 0 until settleTerminalPid fills it in.
+			mockProcessManager.getAll.mockReturnValue([
+				{
+					sessionId: 'session-1-terminal',
+					toolType: 'terminal',
+					pid: 0,
+					cwd: 'C:\\project',
+					isTerminal: true,
+					isBatchMode: false,
+					startTime: 1700000000000,
+					command: 'pwsh.exe',
+					args: [],
+				},
+			]);
+
+			const handler = handlers.get('process:getActiveProcesses');
+			const result = await handler!({} as any, { bypassCache: true });
+
+			expect(result[0].childProcessesUnknown).toBe(true);
+			expect(result[0].childProcesses).toBeUndefined();
+			expect(getChildProcesses).not.toHaveBeenCalled();
+		});
+
 		it('should strip non-serializable properties from process objects', async () => {
 			const mockProcesses = [
 				{

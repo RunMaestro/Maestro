@@ -83,6 +83,12 @@ interface FeedbackDraftState {
 // saves reuse the minted id instead of each creating a duplicate draft row.
 let pendingNewDraftSave: Promise<string | null> | null = null;
 
+// Bumped by reset(), which runs whenever the editor closes or is replaced. A save
+// that started for one editor must not stamp its id onto the next: that editor's
+// next save would then overwrite the earlier draft's row. A Restart When Idle
+// watcher can start such a save with no one at the keyboard.
+let editorGeneration = 0;
+
 /**
  * Whether two live snapshots hold the same user content. The editor rebuilds
  * the snapshot whenever its saved id changes, with fresh timestamps, so `id`,
@@ -142,18 +148,16 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 		// mints a fresh UUID per call and creates a DUPLICATE row. Serialize
 		// new-draft saves: the first mints the id; a concurrent save reuses it
 		// to upsert the same row instead of creating another.
-		const isNewDraft = !draft.id;
-		if (isNewDraft && pendingNewDraftSave) {
-			const mintedId = await pendingNewDraftSave;
-			if (mintedId) {
-				return get().saveDraft({ ...draft, id: mintedId });
-			}
-			// The in-flight first save failed; fall through and retry as new.
-		}
-		const run = async (): Promise<string | null> => {
+		// Read once, before any await: a reuse of the minted id below must still
+		// count as a save for the editor that was open when this call began.
+		const generation = editorGeneration;
+		const run = async (target: FeedbackDraft): Promise<string | null> => {
 			try {
-				const { draft: saved } = await window.maestro.feedback.drafts.save(draft);
+				const { draft: saved } = await window.maestro.feedback.drafts.save(target);
 				await get().loadDrafts();
+				// The editor this save belonged to is gone: the draft is on disk, but
+				// the editor open now is a different one.
+				if (generation !== editorGeneration) return saved.id;
 				set((state) => ({
 					activeDraftId: saved.id,
 					// Patch the live snapshot's id too, so a later save/minimize without
@@ -167,14 +171,24 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 			} catch {
 				// Surface the failure so callers do NOT report success or close the
 				// modal while the draft only lives in memory.
-				set({ saveError: 'Could not save your draft. Your changes are still here; try again.' });
+				if (generation === editorGeneration) {
+					set({ saveError: 'Could not save your draft. Your changes are still here; try again.' });
+				}
 				return null;
 			}
 		};
-		if (!isNewDraft) {
-			return run();
+		const isNewDraft = !draft.id;
+		if (isNewDraft && pendingNewDraftSave) {
+			const mintedId = await pendingNewDraftSave;
+			if (mintedId) {
+				return run({ ...draft, id: mintedId });
+			}
+			// The in-flight first save failed; fall through and retry as new.
 		}
-		const pending = run();
+		if (!isNewDraft) {
+			return run(draft);
+		}
+		const pending = run(draft);
 		pendingNewDraftSave = pending;
 		try {
 			return await pending;
@@ -200,7 +214,11 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 	},
 	requestResume: (id) => set({ resumeDraftId: id }),
 	clearResume: () => set({ resumeDraftId: null }),
-	reset: () =>
+	reset: () => {
+		editorGeneration += 1;
+		// A first save still in flight belongs to the closed editor; a new draft
+		// must mint its own id instead of reusing that one.
+		pendingNewDraftSave = null;
 		set((state) => ({
 			isMinimized: false,
 			hasDraft: false,
@@ -209,5 +227,6 @@ export const useFeedbackDraftStore = create<FeedbackDraftState>((set, get) => ({
 			activeDraftId: null,
 			resumeDraftId: null,
 			saveError: null,
-		})),
+		}));
+	},
 }));

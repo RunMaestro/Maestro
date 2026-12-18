@@ -354,6 +354,89 @@ describe('main/auto-updater', () => {
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
 		});
 
+		it('keeps a downloaded package approved and installable after a Connection check', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting, connectionUpdateAction } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+			listeners.get('update-downloaded')?.({ version: '1.2.0' });
+
+			// The check reports a newer release through electron-updater's events,
+			// as a real check does; the 1.2.0 package is still on disk.
+			mockAutoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+				listeners.get('update-available')?.({ version: '1.3.0' });
+				return { updateInfo: { version: '1.3.0' } };
+			});
+			await connectionUpdateAction('check');
+
+			const status = (await ipcHandlers.get('updates:getStatus')!()) as {
+				status: string;
+				info?: { version: string };
+			};
+			expect(status.status).toBe('downloaded');
+			expect(status.info?.version).toBe('1.2.0');
+			const result = ipcHandlers.get('updates:install')!({}, { expectedVersion: '1.2.0' });
+			expect(result).toEqual({ accepted: true });
+		});
+
+		it("clears Squirrel's staged-package mark before every download so a stale package never installs", async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting, connectionUpdateAction } =
+				await import('../../main/auto-updater');
+			// MacUpdater keeps this set once Squirrel.Mac staged any package.
+			const macUpdater = { ...mockAutoUpdater, squirrelDownloadedUpdate: true };
+			const markAtDownload: boolean[] = [];
+			mockAutoUpdater.downloadUpdate.mockImplementation(async () => {
+				markAtDownload.push(macUpdater.squirrelDownloadedUpdate);
+				macUpdater.squirrelDownloadedUpdate = true; // Squirrel staged it
+			});
+			mockAutoUpdater.checkForUpdates.mockResolvedValue({ updateInfo: { version: '1.3.0' } });
+			__setAutoUpdaterForTesting(
+				macUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			await ipcHandlers.get('updates:download')!({}, 'v1.3.0');
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+
+			expect(markAtDownload).toEqual([false, false]);
+		});
+
+		it('records a late Connection install failure in the Connection status, and only that one', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting, connectionUpdateAction } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+			mockAutoUpdater.checkForUpdates.mockResolvedValue({ updateInfo: { version: '9.9.9' } });
+			mockAutoUpdater.downloadUpdate.mockResolvedValue(undefined);
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+
+			// A desktop install that fails late leaves Connection's status alone.
+			expect(ipcHandlers.get('updates:install')!({}, {})).toEqual({ accepted: true });
+			listeners.get('error')?.(new Error('desktop install failed'));
+			expect((await connectionUpdateAction('status')).status).toBe('downloaded');
+
+			// A Connection install that fails after the handoff says so in Connection.
+			expect((await connectionUpdateAction('install')).status).toBe('downloaded');
+			listeners.get('error')?.(new Error('Squirrel could not apply the update'));
+			const after = await connectionUpdateAction('status');
+			expect(after.status).toBe('error');
+			expect(after.message).toContain('Squirrel could not apply the update');
+		});
+
 		it('resets install confirmation when a late asynchronous updater error arrives after quitAndInstall returns', async () => {
 			const { initAutoUpdater, __setAutoUpdaterForTesting } =
 				await import('../../main/auto-updater');

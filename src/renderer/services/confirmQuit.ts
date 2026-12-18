@@ -27,13 +27,23 @@ export type FlushSessionsResult = { ok: true } | { ok: false; error: unknown };
  * Returns whether the save succeeded so a deferred restart can abort on
  * failure; `saveSessionsAndConfirmQuit` ignores the result so an explicit user
  * quit stays fail-open.
+ *
+ * `armQuitDeadline: false` saves without telling main a quit is pending. An
+ * update install uses it: main quits through its own install path, so there is
+ * no confirmation timer to extend, and arming one would leave a forced quit
+ * pending if the install is then refused.
  */
 export async function flushSessionsBeforeQuit(options?: {
 	restartPrep?: boolean;
+	armQuitDeadline?: boolean;
 }): Promise<FlushSessionsResult> {
 	// Ask main to switch its 5 s safety timer to the longer save deadline so a slow save can
 	// finish, while a renderer crash during the save still lets main complete the quit.
-	window.maestro.app.quitSavePending?.(options);
+	if (options?.armQuitDeadline !== false) {
+		window.maestro.app.quitSavePending?.(
+			options?.restartPrep === undefined ? undefined : { restartPrep: options.restartPrep }
+		);
+	}
 	let giveUp: ReturnType<typeof setTimeout> | undefined;
 	try {
 		// Output still in the batch is not in the store yet, so it has to land before the save.

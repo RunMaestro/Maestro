@@ -446,16 +446,22 @@ async function performDeferredRestartExclusive(
 		}
 	}
 
+	// Both modes save the debounced sessions before the point of no return. An
+	// update install quits through main's install path, which never asks this
+	// window to save, so without this a change from the last couple of seconds
+	// was lost; Restart When Idle reaches that path with no one watching.
+	const flush = await flushSessionsBeforeQuit(
+		mode === 'relaunch' ? { restartPrep: true } : { armQuitDeadline: false }
+	);
+	if (!flush.ok) {
+		disarmQuitSave();
+		await discardAttemptCheckpoints(attemptId, savedAutoRuns);
+		logger.warn(`${LOG_CONTEXT} Could not flush sessions; ${mode} restart postponed`, undefined, {
+			error: String(flush.error),
+		});
+		return { ok: false, stage: 'flush', error: flush.error };
+	}
 	if (mode === 'relaunch') {
-		const flush = await flushSessionsBeforeQuit({ restartPrep: true });
-		if (!flush.ok) {
-			disarmQuitSave();
-			await discardAttemptCheckpoints(attemptId, savedAutoRuns);
-			logger.warn(`${LOG_CONTEXT} Could not flush sessions; ${mode} restart postponed`, undefined, {
-				error: String(flush.error),
-			});
-			return { ok: false, stage: 'flush', error: flush.error };
-		}
 		// Switch main from the forced-quit save timeout to an abort-only prep
 		// deadline so slow post-flush Cue/terminal checks cannot close Maestro
 		// without relaunching.

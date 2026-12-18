@@ -786,11 +786,16 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						if (includeUnsentAnswer && p.detachDurableTurn && p.interrupted !== true) {
 							entry.outlivesQuit = true;
 						}
-						if (includeChildProcesses && p.isTerminal && p.pid) {
+						if (includeChildProcesses && p.isTerminal) {
+							// A Windows ConPTY terminal has pid 0 until settleTerminalPid fills it
+							// in. Its children cannot be scanned yet, so report them unknown and let
+							// a fail-closed caller hold the restart instead of reading it as idle.
 							const children =
 								includeRemoteTerminalWork && p.terminalSshRemote
 									? await getSshTerminalChildProcesses(p.terminalSshRemote, p.remoteShellPid)
-									: await getChildProcesses(p.pid, { reportUnknown: true });
+									: p.pid
+										? await getChildProcesses(p.pid, { reportUnknown: true })
+										: null;
 							if (children === null) {
 								entry.childProcessesUnknown = true;
 							} else if (children.length > 0) {

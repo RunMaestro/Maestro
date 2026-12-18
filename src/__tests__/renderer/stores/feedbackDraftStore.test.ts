@@ -168,6 +168,51 @@ describe('feedbackDraftStore', () => {
 		expect(state.saveError).toBeNull();
 	});
 
+	it('does not stamp a save that finishes after the editor closed onto the next editor', async () => {
+		let finishSave!: (value: { draft: FeedbackDraft }) => void;
+		window.maestro.feedback.drafts.save.mockImplementationOnce(
+			() => new Promise((resolve) => (finishSave = resolve))
+		);
+		useFeedbackDraftStore.setState({ activeDraft: makeDraft({ id: 'A', inputDraft: 'first' }) });
+
+		// A restart watcher saves the open draft; the user closes the editor and
+		// starts a new one before that save returns.
+		const saving = useFeedbackDraftStore.getState().saveActiveDraft();
+		useFeedbackDraftStore.getState().reset();
+		useFeedbackDraftStore
+			.getState()
+			.setActiveDraft(makeDraft({ id: '', inputDraft: 'second', suggestedName: 'New' }));
+		finishSave({ draft: makeDraft({ id: 'A', inputDraft: 'first' }) });
+
+		expect(await saving).toBe('A');
+		const state = useFeedbackDraftStore.getState();
+		expect(state.activeDraftId).toBeNull();
+		expect(state.activeDraft?.id).toBe('');
+	});
+
+	it('gives a new editor its own draft row instead of reusing a closed editor in-flight id', async () => {
+		let finishFirst!: (value: { draft: FeedbackDraft }) => void;
+		window.maestro.feedback.drafts.save
+			.mockImplementationOnce(() => new Promise((resolve) => (finishFirst = resolve)))
+			.mockImplementationOnce(async (incoming: FeedbackDraft) => ({
+				draft: { ...incoming, id: incoming.id || 'minted-new' },
+			}));
+
+		const oldSave = useFeedbackDraftStore.getState().saveDraft(makeDraft({ id: '' }));
+		useFeedbackDraftStore.getState().reset();
+		const newSave = useFeedbackDraftStore
+			.getState()
+			.saveDraft(makeDraft({ id: '', inputDraft: 'new editor' }));
+		finishFirst({ draft: makeDraft({ id: 'minted-old' }) });
+
+		expect(await newSave).toBe('minted-new');
+		expect(await oldSave).toBe('minted-old');
+		expect(window.maestro.feedback.drafts.save).toHaveBeenLastCalledWith(
+			expect.objectContaining({ id: '', inputDraft: 'new editor' })
+		);
+		expect(useFeedbackDraftStore.getState().activeDraftId).toBe('minted-new');
+	});
+
 	it('dedupes concurrent first-saves of a new draft into a single draft row', async () => {
 		// Mirror the main-process handler: an empty id mints a fresh UUID per
 		// call, while an existing id upserts the matching row in place.

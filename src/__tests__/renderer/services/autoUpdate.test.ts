@@ -592,6 +592,48 @@ describe('performDeferredRestart (relaunch)', () => {
 		expect(updates.install).not.toHaveBeenCalled();
 	});
 
+	it('saves sessions before installing an update, without arming the quit deadline', async () => {
+		const order: string[] = [];
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementation(async () => {
+			order.push('save-autorun');
+			return 1;
+		});
+		registerSessionPersistenceFlush(async () => {
+			order.push('flush-sessions');
+		});
+		updates.install.mockImplementation(async () => {
+			order.push('install');
+			return { accepted: true };
+		});
+
+		const result = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toEqual({ ok: true });
+		expect(order).toEqual(['save-autorun', 'flush-sessions', 'install']);
+		// main quits through its install path, so no quit-save timer is armed
+		expect(quitSavePending).not.toHaveBeenCalled();
+	});
+
+	it('installs nothing and discards the checkpoints when the session save fails before an update', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		registerSessionPersistenceFlush(async () => false);
+
+		const result = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'flush' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
 	it('discards attempt checkpoints and reports install failure when updates.install refuses', async () => {
 		trackAutoRunLaunch('agent-a', docConfig, '/f');
 		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });

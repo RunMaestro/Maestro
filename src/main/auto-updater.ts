@@ -77,6 +77,13 @@ export interface InstallUpdateResult {
 }
 /** Where electron-updater put the last package it downloaded (kept after a failed install). */
 let downloadedFile: string | null = null;
+/**
+ * The package on disk that the next install applies. A check only changes what
+ * the status shows; this changes when a download finishes or a new one starts.
+ */
+let downloadedInfo: UpdateInfo | null = null;
+/** Whether the pending install was started from Connection (`connectionUpdateAction('install')`). */
+let pendingInstallFromConnection = false;
 
 /** Number of attempts (1 initial + retries) for transient GitHub failures. */
 const UPDATE_MAX_ATTEMPTS = 3;
@@ -252,6 +259,9 @@ function attachUpdaterListeners(autoUpdater: AppUpdater): void {
 
 	autoUpdater.on('update-available', (info: UpdateInfo) => {
 		logger.info(`Update available: ${info.version}`, 'AutoUpdater');
+		// A downloaded package still installs on the next restart, so a check
+		// (Connection's, say) must not turn the status back to "available".
+		if (downloadedInfo) return;
 		currentStatus = { status: 'available', info };
 		sendStatusToRenderer();
 	});
@@ -261,6 +271,7 @@ function attachUpdaterListeners(autoUpdater: AppUpdater): void {
 			`No update available via electron-updater (current: ${info.version})`,
 			'AutoUpdater'
 		);
+		if (downloadedInfo) return;
 		currentStatus = { status: 'not-available', info };
 		sendStatusToRenderer();
 	});
@@ -272,6 +283,7 @@ function attachUpdaterListeners(autoUpdater: AppUpdater): void {
 
 	autoUpdater.on('update-downloaded', (info: UpdateDownloadedEvent) => {
 		downloadedFile = info.downloadedFile || null;
+		downloadedInfo = info;
 		logger.info(`Update downloaded: ${info.version}`, 'AutoUpdater');
 		currentStatus = { status: 'downloaded', info };
 		sendStatusToRenderer();
@@ -283,9 +295,14 @@ function attachUpdaterListeners(autoUpdater: AppUpdater): void {
 		});
 		if (pendingInstallActive) {
 			const failedAttemptId = pendingInstallAttemptId;
+			const fromConnection = pendingInstallFromConnection;
 			pendingInstallActive = false;
 			pendingInstallAttemptId = null;
+			pendingInstallFromConnection = false;
 			onInstallFailed?.();
+			// Connection keeps its own status; without this it would still say the
+			// update is downloaded and ready to install, with no word of the failure.
+			if (fromConnection) recordConnectionUpdateFailure(err);
 			if (!isExpectedLateInstallError(err)) {
 				void captureException(err instanceof Error ? err : new Error(String(err)), {
 					module: 'AutoUpdater',
@@ -470,6 +487,7 @@ function runQuitAndInstall(
 		// install attempt from either updates:install or connectionUpdateAction is refused.
 		pendingInstallActive = true;
 		pendingInstallAttemptId = context.attemptId ?? null;
+		pendingInstallFromConnection = context.operation === 'connection:install';
 	}
 	return install.error;
 }
@@ -495,8 +513,10 @@ function setupIpcHandlers(): void {
 				`Checking for updates via electron-updater (allowPrerelease: ${autoUpdater.allowPrerelease})`,
 				'AutoUpdater'
 			);
-			currentStatus = { status: 'checking' };
-			sendStatusToRenderer();
+			if (!downloadedInfo) {
+				currentStatus = { status: 'checking' };
+				sendStatusToRenderer();
+			}
 			const result = await withUpdateRetry('electron-updater check', () =>
 				autoUpdater.checkForUpdates()
 			);
@@ -558,12 +578,9 @@ function setupIpcHandlers(): void {
 				};
 			}
 			if (options?.expectedVersion) {
-				if (
-					currentStatus.status !== 'downloaded' ||
-					currentStatus.info?.version !== options.expectedVersion
-				) {
+				if (downloadedInfo?.version !== options.expectedVersion) {
 					logger.info(
-						`Refusing updates:install: expected downloaded version ${options.expectedVersion}, got ${currentStatus.status} (${currentStatus.info?.version ?? 'none'})`,
+						`Refusing updates:install: expected downloaded version ${options.expectedVersion}, got ${downloadedInfo?.version ?? 'none'} (status ${currentStatus.status})`,
 						'AutoUpdater'
 					);
 					return {
@@ -675,6 +692,24 @@ function setupIpcHandlers(): void {
 	});
 }
 
+/**
+ * Called right before electron-updater starts a download, which replaces the
+ * package on disk.
+ *
+ * electron-updater's MacUpdater also marks Squirrel.Mac's staged package as ready
+ * (`squirrelDownloadedUpdate`) and never clears the mark (6.8.x). After a second
+ * download in one session (a newer release or a rollback), an install before
+ * Squirrel had staged the new package relaunched into the one it staged first.
+ * Clearing the mark makes quitAndInstall wait for Squirrel to stage this one.
+ */
+function beginPackageDownload(updater: AppUpdater): void {
+	downloadedInfo = null;
+	if ('squirrelDownloadedUpdate' in updater) {
+		(updater as AppUpdater & { squirrelDownloadedUpdate: boolean }).squirrelDownloadedUpdate =
+			false;
+	}
+}
+
 export interface DownloadReleaseResult {
 	success: boolean;
 	/** The version electron-updater downloaded, when it succeeded. */
@@ -757,6 +792,7 @@ export async function downloadRelease(
 				files: checkResult.updateInfo.files?.map((f) => f.url),
 			}
 		);
+		beginPackageDownload(updater);
 		currentStatus = {
 			status: 'downloading',
 			progress: { percent: 0, bytesPerSecond: 0, total: 0, transferred: 0, delta: 0 },
@@ -828,6 +864,15 @@ let connectionUpdate: { status: string; message: string; version?: string } = {
 	message: '',
 };
 let connectionUpdateBusy = false;
+function recordConnectionUpdateFailure(error: unknown): void {
+	connectionUpdate = {
+		status: 'error',
+		message:
+			'Update could not complete: ' +
+			describeUpdateError(error) +
+			' Retry the check; no remote host was changed.',
+	};
+}
 export async function connectionUpdateAction(action: string): Promise<typeof connectionUpdate> {
 	if (action === 'status') return { ...connectionUpdate };
 	if (!['check', 'download', 'install'].includes(action)) throw new Error('Unknown update action.');
@@ -870,6 +915,7 @@ export async function connectionUpdateAction(action: string): Promise<typeof con
 				status: 'downloading',
 				message: 'Downloading the official update. This app will not restart automatically.',
 			};
+			beginPackageDownload(updater);
 			await withUpdateRetry('connection update download', () => updater.downloadUpdate());
 			connectionUpdate = {
 				...connectionUpdate,
@@ -890,13 +936,7 @@ export async function connectionUpdateAction(action: string): Promise<typeof con
 			}
 		}
 	} catch (error) {
-		connectionUpdate = {
-			status: 'error',
-			message:
-				'Update could not complete: ' +
-				describeUpdateError(error) +
-				' Retry the check; no remote host was changed.',
-		};
+		recordConnectionUpdateFailure(error);
 	} finally {
 		if (tracksInFlight) inFlightUpdaterOps--;
 		connectionUpdateBusy = false;
