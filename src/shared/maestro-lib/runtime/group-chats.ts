@@ -51,7 +51,11 @@ import {
 	groupChatSteerBlockedReason,
 } from '../../groupChatSteering';
 import { createGroupChatEngine, findSessionForParticipantName } from '../groupchat/router';
-import { toGroupChatSessionInfo, type MentionableSession } from '../groupchat/session-info';
+import {
+	groupChatGroupLookup,
+	toGroupChatSessionInfo,
+	type MentionableSession,
+} from '../groupchat/session-info';
 import { filterLiveAgents } from '../../agentVisibility';
 import { parseModeratorSessionId, parseParticipantSessionId } from '../groupchat/session-ids';
 import { createGroupChatStore, type GroupChat, type GroupChatStore } from '../groupchat/storage';
@@ -203,8 +207,13 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 		list: () => {
 			const settings = readSettingsStore(paths.settingsFile);
 			const encoreFeatures = settings.status === 'ok' ? settings.data.encoreFeatures : undefined;
-			return filterLiveAgents(repository.listAgents(), encoreFeatures).map((agent) =>
+			const agents = filterLiveAgents(repository.listAgents(), encoreFeatures);
+			// The org structure, so the moderator's roster shows each agent's group and lead and
+			// leaves out agents parked in a hidden group.
+			const groupOf = groupChatGroupLookup(repository.listGroups(), agents);
+			return agents.map((agent) =>
 				toGroupChatSessionInfo(agent as unknown as MentionableSession, {
+					group: groupOf(agent),
 					sshRemoteName: (remoteId) =>
 						background.sshStore.getSshRemotes().find((remote) => remote.id === remoteId)?.name,
 					// Live liveness: a chat turn on any of the agent's tabs, or an Auto Run holding its tree.

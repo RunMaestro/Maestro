@@ -3,7 +3,11 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { toGroupChatSessionInfo, type MentionableSession } from '../session-info';
+import {
+	groupChatGroupLookup,
+	toGroupChatSessionInfo,
+	type MentionableSession,
+} from '../session-info';
 
 const session = (overrides: Partial<MentionableSession> = {}): MentionableSession => ({
 	id: 'a1',
@@ -28,6 +32,7 @@ describe('toGroupChatSessionInfo', () => {
 				customArgs: '--foo',
 				customEnvVars: { A: '1' },
 				customModel: 'opus',
+				customEffort: 'high',
 				enableMaestroP: true,
 				maestroPMode: 'dynamic',
 				maestroPPath: '/p.js',
@@ -45,6 +50,7 @@ describe('toGroupChatSessionInfo', () => {
 			customArgs: '--foo',
 			customEnvVars: { A: '1' },
 			customModel: 'opus',
+			customEffort: 'high',
 			enableMaestroP: true,
 			maestroPMode: 'dynamic',
 			maestroPPath: '/p.js',
@@ -78,5 +84,48 @@ describe('toGroupChatSessionInfo', () => {
 		expect(
 			toGroupChatSessionInfo(session({ sessionSshRemoteConfig: gone }), context()).sshRemoteName
 		).toBeUndefined();
+	});
+});
+
+describe('groupChatGroupLookup', () => {
+	const groups = [
+		{ id: 'g1', name: 'Platform', leadAgentId: 'lead' },
+		{ id: 'g2', name: 'Parked', hidden: true },
+		{ id: 'g3', name: 'Parked Child', parentGroupId: 'g2' },
+		{ id: 'g4', name: 'Stale Lead', leadAgentId: 'moved' },
+	];
+	const agents = [
+		{ id: 'lead', groupId: 'g1' },
+		{ id: 'member', groupId: 'g1' },
+		{ id: 'parked', groupId: 'g3' },
+		{ id: 'moved', groupId: 'g1' },
+		{ id: 'loose' },
+	];
+	const groupOf = groupChatGroupLookup(groups, agents);
+
+	it('names the group and marks its lead', () => {
+		expect(groupOf(agents[0])).toEqual({ groupName: 'Platform', isGroupLead: true });
+		expect(groupOf(agents[1])).toEqual({ groupName: 'Platform' });
+	});
+
+	it('marks an agent hidden when its group inherits the hidden flag from a parent', () => {
+		expect(groupOf(agents[2])).toEqual({ groupName: 'Parked Child', groupHidden: true });
+	});
+
+	it('honors a lead only while it is a member of the group it leads', () => {
+		expect(groupOf(agents[3])).toEqual({ groupName: 'Platform' });
+	});
+
+	it('adds nothing for an agent with no group', () => {
+		expect(groupOf(agents[4])).toEqual({});
+	});
+
+	it('carries the placement onto the session info', () => {
+		const info = toGroupChatSessionInfo(
+			session({ id: 'lead', groupId: 'g1' }),
+			context({ group: groupOf({ id: 'lead', groupId: 'g1' }) })
+		);
+		expect(info).toMatchObject({ groupName: 'Platform', isGroupLead: true });
+		expect(info.groupHidden).toBeUndefined();
 	});
 });

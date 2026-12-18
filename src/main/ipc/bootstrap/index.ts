@@ -677,7 +677,8 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 			{
 				hostingEnabled: () => readHostingSwitches(deps.settingsStore).federationHostedAgents,
 				peers: () => getPeerMirrorService()?.snapshot().peers ?? [],
-			}
+			},
+			deps.groupsStore.get('groups', [])
 		)
 	);
 	setGetCustomEnvVarsCallback(deps.getCustomEnvVarsForAgent);

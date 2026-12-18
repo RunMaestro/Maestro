@@ -10,7 +10,11 @@
 
 import type { getSshRemoteById } from '../../stores';
 import { isAgentBusy, type ProcessLivenessProbe } from '../../utils/agent-busy';
-import { toGroupChatSessionInfo } from '../../../shared/maestro-lib/groupchat/session-info';
+import {
+	groupChatGroupLookup,
+	toGroupChatSessionInfo,
+} from '../../../shared/maestro-lib/groupchat/session-info';
+import type { Group } from '../../../shared/types';
 import { liftBusyReason, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import type { MirroredPeer } from '../../../shared/maestro-lib/client/peer-mirror';
 
@@ -44,10 +48,15 @@ export function mapSessionsForMentions(
 	sessions: any[],
 	getSshRemoteByIdFn: typeof getSshRemoteById,
 	processManager?: ProcessLivenessProbe | null,
-	hostedBusy?: HostedBusySource
+	hostedBusy?: HostedBusySource,
+	groups: readonly Group[] = []
 ) {
+	// The org structure, so the moderator's roster shows each agent's group and lead and leaves
+	// out agents parked in a hidden group.
+	const groupOf = groupChatGroupLookup(groups, sessions);
 	return sessions.map((s: any) => ({
 		...toGroupChatSessionInfo(s, {
+			group: groupOf(s),
 			sshRemoteName: (remoteId) => getSshRemoteByIdFn(remoteId)?.name,
 			// Live liveness, not the persisted state: persistence rewrites every
 			// session and tab to 'idle' on the way to disk, so the stored record

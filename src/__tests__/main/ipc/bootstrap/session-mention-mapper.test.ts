@@ -27,6 +27,7 @@ describe('mapSessionsForMentions', () => {
 					cwd: '/work',
 					customArgs: '--x',
 					customModel: 'opus',
+					customEffort: 'high',
 					enableMaestroP: true,
 					sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
 					autoRunFolderPath: '/runs',
@@ -44,6 +45,7 @@ describe('mapSessionsForMentions', () => {
 			cwd: '/work',
 			customArgs: '--x',
 			customModel: 'opus',
+			customEffort: 'high',
 			enableMaestroP: true,
 			sshRemoteName: 'Box',
 			sshRemoteConfig: { enabled: true, remoteId: 'r1' },
@@ -51,6 +53,29 @@ describe('mapSessionsForMentions', () => {
 			worktreeBasePath: '/wt',
 			isBusy: false,
 		});
+	});
+
+	it('places each agent in its group, so the moderator sees leads and hidden groups', () => {
+		const groups = [
+			{ id: 'g1', name: 'Platform', emoji: '', collapsed: false, leadAgentId: 'lead' },
+			{ id: 'g2', name: 'Parked', emoji: '', collapsed: false, hidden: true },
+		];
+		const [lead, parked, loose] = mapSessionsForMentions(
+			[
+				{ id: 'lead', name: 'Lead', toolType: 'codex', cwd: '/a', groupId: 'g1' },
+				{ id: 'parked', name: 'Parked', toolType: 'codex', cwd: '/b', groupId: 'g2' },
+				{ id: 'loose', name: 'Loose', toolType: 'codex', cwd: '/c' },
+			],
+			remote as never,
+			{} as never,
+			undefined,
+			groups
+		);
+
+		expect(lead).toMatchObject({ groupName: 'Platform', isGroupLead: true });
+		expect(parked).toMatchObject({ groupName: 'Parked', groupHidden: true });
+		expect(loose.groupName).toBeUndefined();
+		expect(loose.groupHidden).toBeUndefined();
 	});
 
 	it('asks live liveness whether an agent is busy: the stored record always reads idle', () => {

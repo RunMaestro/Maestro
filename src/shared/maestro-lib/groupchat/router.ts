@@ -209,6 +209,24 @@ interface ModeratorRoutingRetry {
 }
 
 /**
+ * One line of the moderator's "Available Maestro Sessions" roster: the mention, the provider, and
+ * where the agent sits in the org structure (its group, and whether it leads it), so the moderator
+ * can pick the agent that owns the work rather than any agent with a matching name.
+ */
+export function formatAvailableSessionLine(
+	session: Pick<GroupChatSessionInfo, 'toolType' | 'groupName' | 'isGroupLead'>,
+	mentionName: string
+): string {
+	const details = [session.toolType];
+	if (session.groupName) {
+		details.push(
+			session.isGroupLead ? `lead of group "${session.groupName}"` : `group "${session.groupName}"`
+		);
+	}
+	return `- @${mentionName} (${details.join(', ')})`;
+}
+
+/**
  * Extracts @mentions from text that match known participants.
  * Supports hyphenated names matching participants with spaces.
  * Handles markdown-formatted mentions (e.g. **@name**, _@name_).
@@ -1474,6 +1492,7 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 		const configOverrides = {
 			agentConfigValues,
 			sessionCustomModel: matchingSession?.customModel,
+			sessionCustomEffort: matchingSession?.customEffort,
 			sessionCustomArgs: matchingSession?.customArgs,
 			sessionCustomEnvVars: matchingSession?.customEnvVars,
 			sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
@@ -1674,15 +1693,21 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 				const sessions = agents.list();
 				const participantNames = new Set(participantNamesForMentions);
 				const linkedIds = new Set(chat.participants.map((p) => p.sourceSessionId));
+				// An agent in a hidden group is parked, not barred: it stays off the roster, and the
+				// user (or the moderator) can still add it by name.
 				const availableSessions = sessions.filter(
-					(s) => s.toolType !== 'terminal' && !participantNames.has(s.name) && !linkedIds.has(s.id)
+					(s) =>
+						s.toolType !== 'terminal' &&
+						!s.groupHidden &&
+						!participantNames.has(s.name) &&
+						!linkedIds.has(s.id)
 				);
 				if (availableSessions.length > 0) {
 					const availableSessionNamesForMentions = [
 						...participantNamesForMentions,
 						...availableSessions.map((s) => s.name),
 					];
-					availableSessionsContext = `\n\n## Available Maestro Sessions (can be added via @mention):\n${availableSessions.map((s) => `- @${getMentionNameForContext(s.name, availableSessionNamesForMentions)} (${s.toolType})`).join('\n')}`;
+					availableSessionsContext = `\n\n## Available Maestro Sessions (can be added via @mention):\n${availableSessions.map((s) => formatAvailableSessionLine(s, getMentionNameForContext(s.name, availableSessionNamesForMentions))).join('\n')}`;
 				}
 
 				const chatHistory = await readLog(chat.logPath);
