@@ -101,7 +101,7 @@ describe('vibe mode CSS', () => {
 			.filter((theme) => theme.mode === 'vibe')
 			.map((theme) => theme.id);
 		expect(vibeThemes.sort()).toEqual(
-			['dre-synth', 'maestros-choice', 'pedurple', 'winamp'].sort()
+			['dre-synth', 'maesbro', 'maestros-choice', 'pedurple', 'winamp'].sort()
 		);
 	});
 });
