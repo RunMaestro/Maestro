@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../../renderer/types';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { createMockAITab, createMockFileTab, createMockSession, resetStore } from '../../helpers';
 
 const loadResumableSession = vi.fn();
@@ -199,6 +200,23 @@ describe('reopenedTabContent', () => {
 		expect(current().aiTabs[0].logs).toHaveLength(1);
 		expect(current().aiTabs[0].logs[0].text).toBe(REOPENED_TRANSCRIPT_UNAVAILABLE_TEXT);
 		expect(current().aiTabs[0].agentSessionId).toBe('provider-1');
+	});
+
+	it("never reads a hosted agent's tab: its transcript comes from the host", async () => {
+		useSettingsStore.setState({ federationHostedAgents: true });
+		try {
+			seed({ ...strippedAiSession(), liftedTo: { peer: 'box', agentId: 'h1', at: 1 } } as Session);
+			expect(needsReopenedTabContent(current(), { type: 'ai', id: 'ai-1' })).toBe(false);
+
+			await expect(loadReopenedTabContent('session-1', { type: 'ai', id: 'ai-1' })).resolves.toBe(
+				'skipped'
+			);
+			expect(loadResumableSession).not.toHaveBeenCalled();
+			// A failed host read leaves the tab empty, never a false "provider lost it" note.
+			expect(current().aiTabs[0].logs).toEqual([]);
+		} finally {
+			useSettingsStore.setState({ federationHostedAgents: false });
+		}
 	});
 
 	it('reports a failed read once and does not retry it this run', async () => {

@@ -18,7 +18,9 @@ vi.mock('../../../renderer/services/sessionPersistenceFlush', () => ({
 import {
 	moveAgentToHost,
 	notifyMovedToHost,
+	offlineMoveBackPrompt,
 	planMoveToHost,
+	requestMoveBackFromHost,
 	requestMoveToHost,
 	setupRemoteHostFromWindow,
 	startPeerHost,
@@ -36,6 +38,7 @@ import { resetStores } from '../../helpers';
 
 const lift = vi.fn();
 const setupHost = vi.fn();
+const unlift = vi.fn();
 
 const okAnswer = {
 	ok: true,
@@ -54,9 +57,10 @@ beforeEach(() => {
 	flush.mockClear();
 	lift.mockReset();
 	setupHost.mockReset();
+	unlift.mockReset();
 	(window as unknown as { maestro: Record<string, unknown> }).maestro = {
 		...(window as unknown as { maestro?: Record<string, unknown> }).maestro,
-		federation: { lift, setupHost },
+		federation: { lift, setupHost, unlift },
 	};
 });
 
@@ -111,6 +115,48 @@ describe('planMoveToHost / moveAgentToHost', () => {
 		lift.mockRejectedValueOnce(new Error('ipc down'));
 		expect(await moveAgentToHost('s1', false)).toMatchObject({ ok: false, code: 'LIFT_FAILED' });
 		expect(notifyToast).not.toHaveBeenCalled();
+	});
+});
+
+describe('requestMoveBackFromHost', () => {
+	const confirmModal = () =>
+		useModalStore.getState().modals.get('confirm')?.data as
+			| { message: string; onConfirm: () => void }
+			| undefined;
+
+	it("offers this machine's copy when the host reports a turn no Stop here can end", async () => {
+		unlift
+			.mockResolvedValueOnce({
+				ok: false,
+				code: 'RETURN_BUSY',
+				error: '"Archer" is running a turn on its host (tab "Cue Model", started 2 days ago).',
+			})
+			.mockResolvedValueOnce({
+				ok: true,
+				result: { agent: { name: 'Archer' }, from: 'box:h1', tabs: 0, newTabs: 0 },
+			});
+		requestMoveBackFromHost('s1', 'Archer', 'box');
+		confirmModal()!.onConfirm();
+		await vi.waitFor(() => expect(confirmModal()?.message).toContain('started 2 days ago'), {
+			interval: 5,
+		});
+		expect(unlift).toHaveBeenLastCalledWith('s1', { offline: false });
+		confirmModal()!.onConfirm();
+		await vi.waitFor(() => expect(unlift).toHaveBeenLastCalledWith('s1', { offline: true }), {
+			interval: 5,
+		});
+	});
+
+	it('offers no fallback for a refusal an offline return cannot help', () => {
+		expect(offlineMoveBackPrompt({ code: 'RETURN_NOT_HOSTED', error: 'no' }, 'A', 'box')).toBe(
+			undefined
+		);
+		expect(
+			offlineMoveBackPrompt({ code: 'LIFT_HOST_FAILED', error: 'window gone.' }, 'A', 'box')
+		).toContain('box could not hand "A" over: window gone.');
+		expect(offlineMoveBackPrompt({ code: 'PEER_NOT_CONNECTED', error: 'x' }, 'A', 'box')).toContain(
+			'box cannot be reached.'
+		);
 	});
 });
 

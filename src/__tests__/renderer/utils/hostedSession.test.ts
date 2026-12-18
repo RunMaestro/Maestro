@@ -12,6 +12,8 @@ import type {
 	LogEntryToolState,
 } from '../../../shared/maestro-lib/store/transcript';
 import {
+	hostTranscriptNoteId,
+	hostTranscriptNoteText,
 	mergeHostedLogs,
 	projectHostedSession,
 	releaseHostedSession,
@@ -568,6 +570,34 @@ describe('projectHostedSession', () => {
 		});
 		expect(next.aiTabs[0].logs.map((entry) => entry.id)).toEqual(['old', 'new', 'streaming']);
 		expect(next.aiTabs[0].logs[2].hostLive).toBe(true);
+	});
+
+	it("draws the host's failed transcript read as one note, stable across passes, gone once a read lands", () => {
+		const key = liveTurnKey('h1', 't1');
+		const noteId = hostTranscriptNoteId('t1');
+		const failing: HostedProjectionInput = {
+			agent: host(),
+			transcripts: { [key]: { entries: [], loaded: false, error: 'Peer "box": no window' } },
+			now: 50,
+		};
+		const failed = projectHostedSession(hostedRow([createMockAITab({ id: 't1' })]), failing);
+		expect(failed.aiTabs[0].logs).toEqual([
+			{
+				id: noteId,
+				timestamp: 50,
+				source: 'system',
+				text: hostTranscriptNoteText('Peer "box": no window'),
+			},
+		]);
+
+		// The next pass draws the same: the store write is skipped.
+		expect(projectHostedSession(failed, { ...failing, now: 99 })).toBe(failed);
+
+		const loaded = projectHostedSession(failed, {
+			agent: host(),
+			transcripts: { [key]: { entries: [record('a')], loaded: true } },
+		});
+		expect(loaded.aiTabs[0].logs.map((entry) => entry.id)).toEqual(['a']);
 	});
 
 	it('appends a host tab this record lacks and keeps a local tab the host does not have', () => {

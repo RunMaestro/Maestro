@@ -34,12 +34,18 @@
 import { isValidAgentId } from '../../agentIds';
 import { getAgentDisplayName } from '../../agentMetadata';
 import { canonicalJson } from '../../canonicalJson';
-import type { HarnessControlMode } from '../providers/native-control';
 import type { ToolType, UsageStats } from '../../types';
 import { mapAgentAiTabs, switchTabProvider } from '../translation/session';
 import type { AiTabContainers } from '../translation/session';
+import { swapProviderOverrides, type ProviderAgentOverrides } from './providerOverrides';
 
 export { switchTabProvider } from '../translation/session';
+export {
+	PROVIDER_OVERRIDE_KEYS,
+	providerOverridesFor,
+	swapProviderOverrides,
+	type ProviderAgentOverrides,
+} from './providerOverrides';
 
 /**
  * Durable native-session provenance, shared by live/parked tabs and History.
@@ -182,59 +188,6 @@ export interface ProviderSwitchTab {
 	turnProvider?: ToolType;
 }
 
-/**
- * The agent-level overrides that belong to one provider. They are parked under
- * `providerOverrides` while the agent runs on another provider: a Claude binary
- * path, a Codex model, or an OpenCode environment means nothing to the others.
- *
- * Settings that are not provider-specific (name, working directory, SSH remote,
- * nudge and new-session messages, Agent Resilience, the Codex auto-reset flag,
- * directory grants) are not here, and a switch never touches them.
- */
-export interface ProviderAgentOverrides {
-	customPath?: string;
-	customArgs?: string;
-	customEnvVars?: Record<string, string>;
-	/** Env vars switched off in the editor: kept, never spawned with. */
-	customEnvVarsDisabled?: Record<string, string>;
-	customModel?: string;
-	customEffort?: string;
-	customProviderPath?: string;
-	customContextWindow?: number;
-	/** Provenance of `customContextWindow` (finding AD1); travels with it. */
-	contextWindowSource?: 'user-edited';
-	/** The Claude token-source setting: `enableMaestroP`, `maestroPMode`, `maestroPPath`. */
-	enableMaestroP?: boolean;
-	maestroPMode?: 'interactive' | 'dynamic';
-	maestroPPath?: string;
-	/** Native vs current transport mode is provider-specific and must never leak across swaps (e.g. OMP -> Claude). */
-	harnessControlMode?: HarnessControlMode;
-}
-
-// Keyed by every field of ProviderAgentOverrides, so a field added there fails
-// to compile until it is listed here too. A field missing from this list would
-// silently stay live across a switch and leak into the next provider's spawn.
-const OVERRIDE_KEY_SET: Record<keyof ProviderAgentOverrides, true> = {
-	customPath: true,
-	customArgs: true,
-	customEnvVars: true,
-	customEnvVarsDisabled: true,
-	customModel: true,
-	customEffort: true,
-	customProviderPath: true,
-	customContextWindow: true,
-	contextWindowSource: true,
-	enableMaestroP: true,
-	maestroPMode: true,
-	maestroPPath: true,
-	harnessControlMode: true,
-};
-
-/** Every agent-level field a provider switch parks and restores. */
-export const PROVIDER_OVERRIDE_KEYS = Object.keys(OVERRIDE_KEY_SET) as ReadonlyArray<
-	keyof ProviderAgentOverrides
->;
-
 /** A queued message's settings snapshot, as a provider switch sees it. */
 export interface ProviderSwitchQueuedItem {
 	id: string;
@@ -360,33 +313,6 @@ export function updateProviderSlot<T extends ProviderSwitchTab>(
 	};
 }
 
-/** The overrides the agent has set right now, leaving out the ones it does not. */
-function liveProviderOverrides(agent: ProviderSwitchAgent): ProviderAgentOverrides {
-	const live: Record<string, unknown> = {};
-	for (const key of PROVIDER_OVERRIDE_KEYS) {
-		if (agent[key] !== undefined) live[key] = agent[key];
-	}
-	return live as ProviderAgentOverrides;
-}
-
-/**
- * The agent-level overrides `agent` runs with on `provider`: its live fields
- * when `provider` is the current one, otherwise whatever `provider` parked
- * when the agent last switched away from it (empty if it never ran there).
- *
- * This is exactly what {@link switchAgentProvider} restores, so a surface that
- * previews or edits a switch reads it rather than the live fields. An edit form
- * that showed blanks for the incoming provider would save those blanks over the
- * restored values and clear them. Overrides that are unset are left out.
- */
-export function providerOverridesFor(
-	agent: ProviderSwitchAgent,
-	provider: ToolType
-): ProviderAgentOverrides {
-	if (provider === agent.toolType) return liveProviderOverrides(agent);
-	return { ...agent.providerOverrides?.[provider] };
-}
-
 function describeClearedQueuedSettings(
 	model: string | undefined,
 	effort: string | undefined,
@@ -433,27 +359,6 @@ export function switchAgentProvider<A extends ProviderSwitchAgent>(
 	const fromProvider = agent.toolType;
 	if (fromProvider === newProvider) return { agent, unparked: [] };
 
-	// Park the outgoing provider's overrides and lift the incoming provider's
-	// out of the map. The live values win over any entry the map holds for the
-	// outgoing provider: by the invariant there should be none, and the live
-	// fields are what that provider actually ran with.
-	const parked: Partial<Record<ToolType, ProviderAgentOverrides>> = {
-		...(agent.providerOverrides ?? {}),
-	};
-	const outgoing = liveProviderOverrides(agent);
-	if (Object.keys(outgoing).length > 0) {
-		parked[fromProvider] = outgoing;
-	} else {
-		delete parked[fromProvider];
-	}
-	const incoming: ProviderAgentOverrides = parked[newProvider] ?? {};
-	delete parked[newProvider];
-
-	const restoredOverrides: Record<string, unknown> = {};
-	for (const key of PROVIDER_OVERRIDE_KEYS) {
-		restoredOverrides[key] = incoming[key];
-	}
-
 	const unparked: UnparkedProviderState[] = [];
 	const executionQueue = agent.executionQueue?.map((item) => {
 		if (!item.turnSettings) return item;
@@ -477,8 +382,7 @@ export function switchAgentProvider<A extends ProviderSwitchAgent>(
 	const switched = {
 		...agent,
 		toolType: newProvider,
-		...restoredOverrides,
-		providerOverrides: Object.keys(parked).length > 0 ? parked : undefined,
+		...swapProviderOverrides(agent, newProvider),
 		// Closed, snoozed, and orphaned tabs too: reopening one must not resume
 		// the old provider's session ID under the new provider.
 		...mapAgentAiTabs(agent, (tab) => switchTabProvider(tab, fromProvider, newProvider)),

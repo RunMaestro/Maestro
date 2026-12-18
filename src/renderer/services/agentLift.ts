@@ -239,9 +239,35 @@ function reportUnlift(answer: DesktopReturnAnswer): void {
 }
 
 /**
+ * The second confirm a refused Move Back offers, to move the agent back with only this machine's
+ * copy, or undefined when the refusal is one an offline return cannot help. Offered when the host
+ * cannot be reached, reports a turn running (a host that kept a finished turn's `busy`, which no
+ * Stop from here can clear), or answered but could not hand its tabs over (a host window that
+ * stopped answering). The come-home job offers the same fallback (`come-home.ts`); in each case
+ * the host copy is kept and finished at a later launch, once the host answers.
+ */
+export function offlineMoveBackPrompt(
+	answer: { code: string; error: string },
+	agentName: string,
+	peerName: string
+): string | undefined {
+	const kept = `Conversations started on ${peerName} after the move stay there, and its copy there is not removed: Maestro brings home what it wrote at a later launch, once ${peerName} answers.`;
+	switch (answer.code) {
+		case 'PEER_NOT_CONNECTED':
+			return `${peerName} cannot be reached. Move "${agentName}" back anyway, with only this machine's copy? ${kept}`;
+		case 'RETURN_BUSY':
+			return `${answer.error} If that turn already ended and ${peerName} still reports it, move "${agentName}" back now, with only this machine's copy? Nothing on ${peerName} is stopped. ${kept}`;
+		case 'LIFT_HOST_FAILED':
+			return `${peerName} could not hand "${agentName}" over: ${answer.error} Move it back anyway, with only this machine's copy? ${kept}`;
+		default:
+			return undefined;
+	}
+}
+
+/**
  * Move Back from Host (Left Bar right-click, command palette): confirm, then make the hosted
- * agent an SSH agent again. When its host cannot be reached, a second confirm offers to move it
- * back with only this machine's copy.
+ * agent an SSH agent again. When its host cannot hand it over (`offlineMoveBackPrompt()`), a
+ * second confirm offers to move it back with only this machine's copy.
  */
 export function requestMoveBackFromHost(
 	sessionId: string,
@@ -253,13 +279,11 @@ export function requestMoveBackFromHost(
 		() => {
 			void (async () => {
 				const answer = await callUnlift(sessionId, { offline: false });
-				if (!answer.ok && answer.code === 'PEER_NOT_CONNECTED') {
-					openConfirmModal(
-						`${peerName} cannot be reached. Move "${agentName}" back anyway, with only this machine's copy? Conversations started on ${peerName} after the move stay there, and its copy there is not removed.`,
-						() => {
-							void callUnlift(sessionId, { offline: true }).then(reportUnlift);
-						}
-					);
+				const fallback = answer.ok ? undefined : offlineMoveBackPrompt(answer, agentName, peerName);
+				if (fallback) {
+					openConfirmModal(fallback, () => {
+						void callUnlift(sessionId, { offline: true }).then(reportUnlift);
+					});
 					return;
 				}
 				reportUnlift(answer);
