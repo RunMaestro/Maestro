@@ -20,6 +20,7 @@ import {
 } from '../../../../shared/acappella/audio-host';
 import type { AudioFrame } from '../../../../shared/acappella/audio-host';
 import {
+	DEFAULT_EARLY_LOOK_SILENCE_MS,
 	DEFAULT_VAD_CONFIG,
 	VoiceActivityDetector,
 	createVoiceActivityDetector,
@@ -260,6 +261,8 @@ describe('VoiceActivityDetector - endpointing', () => {
 
 		const emitted = events(quiet);
 		expect(emitted).toEqual([
+			// The early look fires on the way, 250 ms in, and leaves the utterance open.
+			{ type: 'speech-pause', atMs: 200, startedAtMs: 0, silenceMs: 260 },
 			{
 				type: 'speech-end',
 				atMs: 200,
@@ -269,7 +272,7 @@ describe('VoiceActivityDetector - endpointing', () => {
 			},
 		]);
 		// 700 ms is 35 frames, so the decision lands on the 35th silent frame.
-		expect(quiet.findIndex((r) => r.event !== null)).toBe(34);
+		expect(quiet.findIndex((r) => r.event?.type === 'speech-end')).toBe(34);
 		expect(vad.state).toBe('silence');
 	});
 
@@ -282,8 +285,11 @@ describe('VoiceActivityDetector - endpointing', () => {
 		feed(vad, tone(0.3), 5);
 		const quiet = feed(vad, silence(), 20);
 
-		expect(quiet.findIndex((r) => r.event !== null)).toBe(14); // 15 frames = 300 ms
-		expect(events(quiet)[0]).toMatchObject({ type: 'speech-end', trailingSilenceMs: 300 });
+		expect(quiet.findIndex((r) => r.event?.type === 'speech-end')).toBe(14); // 15 frames = 300 ms
+		expect(events(quiet).find((e) => e.type === 'speech-end')).toMatchObject({
+			type: 'speech-end',
+			trailingSilenceMs: 300,
+		});
 	});
 
 	it('does not split an utterance on a pause shorter than the endpoint', () => {
@@ -292,7 +298,8 @@ describe('VoiceActivityDetector - endpointing', () => {
 		const pause = feed(vad, silence(), 20); // 400 ms: a person thinking
 		const second = feed(vad, tone(0.3), 5);
 
-		expect(events(pause)).toEqual([]);
+		// The pause is long enough for the early look, which never ends anything.
+		expect(events(pause).map((e) => e.type)).toEqual(['speech-pause']);
 		expect(events(second)).toEqual([]);
 		expect(vad.state).toBe('speech');
 	});
@@ -316,6 +323,116 @@ describe('VoiceActivityDetector - endpointing', () => {
 		];
 
 		expect(events(all).map((e) => e.type)).toEqual(['speech-start', 'speech-end', 'speech-start']);
+	});
+});
+
+describe('VoiceActivityDetector - early look', () => {
+	const pauses = (results: VadFrameResult[]): VadEvent[] =>
+		events(results).filter((e) => e.type === 'speech-pause');
+
+	it('defaults the early look to 250 ms', () => {
+		expect(DEFAULT_VAD_CONFIG.earlyLookSilenceMs).toBe(DEFAULT_EARLY_LOOK_SILENCE_MS);
+		expect(DEFAULT_EARLY_LOOK_SILENCE_MS).toBe(250);
+	});
+
+	it('raises one speech-pause per run of silence, and keeps the utterance open', () => {
+		const vad = fixed({ enterFrames: 2, endpointSilenceMs: 700, earlyLookSilenceMs: 300 });
+		feed(vad, tone(0.3), 5);
+		const quiet = feed(vad, silence(), 30); // 600 ms: past the look, short of the endpoint
+
+		expect(pauses(quiet)).toEqual([
+			{ type: 'speech-pause', atMs: 100, startedAtMs: 0, silenceMs: 300 },
+		]);
+		// 300 ms is 15 frames, so the look lands on the 15th silent frame.
+		expect(quiet.findIndex((r) => r.event !== null)).toBe(14);
+		expect(vad.state).toBe('speech');
+	});
+
+	it('raises nothing when the look is off', () => {
+		const vad = fixed({ enterFrames: 2, endpointSilenceMs: 700, earlyLookSilenceMs: 0 });
+		feed(vad, tone(0.3), 5);
+		expect(events(feed(vad, silence(), 40)).map((e) => e.type)).toEqual(['speech-end']);
+	});
+
+	it('raises nothing when no value fits between the hangover and the endpoint', () => {
+		// A 200 ms hangover and a 240 ms endpoint leave no frame that is both longer
+		// than the hangover and two frames short of the endpoint.
+		const config = { enterFrames: 2, hangoverFrames: 10, endpointSilenceMs: 240 };
+		expect(resolveVadConfig({ ...config, earlyLookSilenceMs: 250 }).earlyLookSilenceMs).toBe(0);
+
+		const vad = fixed({ ...config, earlyLookSilenceMs: 250 });
+		feed(vad, tone(0.3), 5);
+		expect(events(feed(vad, silence(), 20)).map((e) => e.type)).toEqual(['speech-end']);
+	});
+
+	it('clamps a non-zero look between the hangover and the endpoint', () => {
+		const base = { frameMs: 20, hangoverFrames: 10, endpointSilenceMs: 700 };
+		// Longer than the 200 ms hangover...
+		expect(resolveVadConfig({ ...base, earlyLookSilenceMs: 40 }).earlyLookSilenceMs).toBe(220);
+		// ...and at least two frames shorter than the endpoint.
+		expect(resolveVadConfig({ ...base, earlyLookSilenceMs: 690 }).earlyLookSilenceMs).toBe(660);
+		expect(resolveVadConfig({ ...base, earlyLookSilenceMs: 300 }).earlyLookSilenceMs).toBe(300);
+		// Negative reads as off, a non-finite value as the default.
+		expect(resolveVadConfig({ ...base, earlyLookSilenceMs: -5 }).earlyLookSilenceMs).toBe(0);
+		expect(resolveVadConfig({ ...base, earlyLookSilenceMs: Number.NaN }).earlyLookSilenceMs).toBe(
+			DEFAULT_EARLY_LOOK_SILENCE_MS
+		);
+	});
+
+	it('re-arms when speech resumes and a new silence begins', () => {
+		const vad = fixed({ enterFrames: 2, endpointSilenceMs: 700, earlyLookSilenceMs: 300 });
+		const all = [
+			...feed(vad, tone(0.3), 5),
+			...feed(vad, silence(), 20), // look one
+			...feed(vad, tone(0.3), 5),
+			...feed(vad, silence(), 20), // look two
+		];
+
+		expect(pauses(all)).toHaveLength(2);
+		expect(pauses(all)[1]).toMatchObject({ atMs: 600, startedAtMs: 0 });
+		expect(vad.state).toBe('speech');
+	});
+});
+
+describe('VoiceActivityDetector - forceEndpoint', () => {
+	it('ends the utterance with the same speech-end a natural endpoint emits', () => {
+		const forced = fixed({ enterFrames: 2, endpointSilenceMs: 700 });
+		feed(forced, tone(0.3), 10);
+		feed(forced, silence(), 13);
+
+		expect(forced.forceEndpoint()).toEqual({
+			type: 'speech-end',
+			atMs: 200,
+			startedAtMs: 0,
+			durationMs: 200,
+			trailingSilenceMs: 260,
+		});
+		expect(forced.state).toBe('silence');
+	});
+
+	it('cannot be followed by a second speech-end from the next frames', () => {
+		const vad = fixed({ enterFrames: 2, endpointSilenceMs: 700 });
+		feed(vad, tone(0.3), 10);
+		feed(vad, silence(), 13);
+		expect(vad.forceEndpoint()?.type).toBe('speech-end');
+
+		const after = feed(vad, silence(), 60);
+		expect(events(after)).toEqual([]);
+		expect(after.every((r) => !r.active)).toBe(true);
+		// A second force with nothing open is a no-op.
+		expect(vad.forceEndpoint()).toBeNull();
+	});
+
+	it('does nothing when no utterance is open', () => {
+		const vad = fixed({ enterFrames: 2, endpointSilenceMs: 700 });
+		feed(vad, silence(), 5);
+		const elapsed = vad.elapsedMs;
+
+		expect(vad.forceEndpoint()).toBeNull();
+		expect(vad.state).toBe('silence');
+		expect(vad.elapsedMs).toBe(elapsed);
+		// The next utterance opens exactly as it would have.
+		expect(events(feed(vad, tone(0.3), 2))).toEqual([{ type: 'speech-start', atMs: 100 }]);
 	});
 });
 

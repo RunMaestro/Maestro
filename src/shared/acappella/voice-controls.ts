@@ -104,6 +104,18 @@ export const MIN_TURN_SETTLE_MS = 0;
 export const MAX_TURN_SETTLE_MS = 3000;
 
 /**
+ * Silence inside an utterance after which the session takes an early look.
+ *
+ * The detector raises `speech-pause` here, well before its full endpoint
+ * silence, and the session peeks at the transcript so far. A short command it is
+ * certain of ("next tab") ends the utterance at once instead of waiting out the
+ * endpoint. The look never runs anything itself, so a wrong guess costs a
+ * sentence split at a pause, which the composer already repairs. Zero turns the
+ * look off.
+ */
+export const DEFAULT_EARLY_LOOK_SILENCE_MS = 250;
+
+/**
  * Phrases that mean "I am finished, send it", matched at the END of a turn.
  *
  * Here rather than beside the matcher in `main/acappella/speech/send-phrase.ts`

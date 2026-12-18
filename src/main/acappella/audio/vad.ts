@@ -41,6 +41,9 @@
 
 import { ACAPPELLA_AUDIO_FRAME_MS } from '../../../shared/acappella/audio-host';
 import type { AudioFrame } from '../../../shared/acappella/audio-host';
+import { DEFAULT_EARLY_LOOK_SILENCE_MS } from '../../../shared/acappella/voice-controls';
+
+export { DEFAULT_EARLY_LOOK_SILENCE_MS } from '../../../shared/acappella/voice-controls';
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -67,6 +70,15 @@ export interface VadConfig {
 	 * who thinks mid-sentence, too long makes the assistant feel deaf.
 	 */
 	endpointSilenceMs: number;
+	/**
+	 * Silence inside an open utterance that raises `speech-pause`, the cue for the
+	 * session's early look at the transcript so far. The utterance stays open.
+	 * Zero switches the event off. The resolver holds a non-zero value longer than
+	 * the hangover (so every frame the recogniser will get is already fed) and at
+	 * least two frames shorter than {@link endpointSilenceMs} (so the look has time
+	 * to matter); a config with no room between those bounds reads as off.
+	 */
+	earlyLookSilenceMs: number;
 	/** Crossings per sample below which a frame is rumble, not voice. */
 	minZeroCrossingRate: number;
 	/** Crossings per sample above which a frame is hiss or a transient, not voice. */
@@ -112,6 +124,7 @@ export const DEFAULT_VAD_CONFIG: VadConfig = {
 	enterFrames: 4,
 	hangoverFrames: 10,
 	endpointSilenceMs: 700,
+	earlyLookSilenceMs: DEFAULT_EARLY_LOOK_SILENCE_MS,
 	minZeroCrossingRate: 0.01,
 	maxZeroCrossingRate: 0.3,
 	adaptiveNoiseFloor: true,
@@ -144,6 +157,16 @@ export function resolveVadConfig(overrides: Partial<VadConfig> = {}): VadConfig 
 	const frameMs = Math.max(1, finite(merged.frameMs, DEFAULT_VAD_CONFIG.frameMs));
 	const enterRms = clamp(finite(merged.enterRms, DEFAULT_VAD_CONFIG.enterRms), 0, 1);
 	const maxNoiseFloor = clamp(finite(merged.maxNoiseFloor, DEFAULT_VAD_CONFIG.maxNoiseFloor), 0, 1);
+	const hangoverFrames = Math.max(
+		0,
+		Math.round(finite(merged.hangoverFrames, DEFAULT_VAD_CONFIG.hangoverFrames))
+	);
+	// One frame of silence is the shortest endpoint that can exist; anything
+	// less would fire `speech-end` on the same frame as `speech-start`.
+	const endpointSilenceMs = Math.max(
+		frameMs,
+		finite(merged.endpointSilenceMs, DEFAULT_VAD_CONFIG.endpointSilenceMs)
+	);
 	return {
 		frameMs,
 		enterRms,
@@ -154,15 +177,13 @@ export function resolveVadConfig(overrides: Partial<VadConfig> = {}): VadConfig 
 			1,
 			Math.round(finite(merged.enterFrames, DEFAULT_VAD_CONFIG.enterFrames))
 		),
-		hangoverFrames: Math.max(
-			0,
-			Math.round(finite(merged.hangoverFrames, DEFAULT_VAD_CONFIG.hangoverFrames))
-		),
-		// One frame of silence is the shortest endpoint that can exist; anything
-		// less would fire `speech-end` on the same frame as `speech-start`.
-		endpointSilenceMs: Math.max(
+		hangoverFrames,
+		endpointSilenceMs,
+		earlyLookSilenceMs: resolveEarlyLookSilenceMs(
+			finite(merged.earlyLookSilenceMs, DEFAULT_VAD_CONFIG.earlyLookSilenceMs),
 			frameMs,
-			finite(merged.endpointSilenceMs, DEFAULT_VAD_CONFIG.endpointSilenceMs)
+			hangoverFrames,
+			endpointSilenceMs
 		),
 		minZeroCrossingRate: clamp(
 			finite(merged.minZeroCrossingRate, DEFAULT_VAD_CONFIG.minZeroCrossingRate),
@@ -191,6 +212,29 @@ export function resolveVadConfig(overrides: Partial<VadConfig> = {}): VadConfig 
 	};
 }
 
+/**
+ * Hold the early-look silence between its two bounds, in whole frames.
+ *
+ * Longer than the hangover, because until the hangover runs out the frames are
+ * still being fed to the recogniser and a look taken then would miss the tail of
+ * the last word. At least two frames shorter than the endpoint, because a look
+ * that lands on the endpoint frame decides nothing the endpoint was not about to
+ * decide anyway. When no value fits between the two (a hangover as long as the
+ * endpoint), the look is off rather than wrong.
+ */
+function resolveEarlyLookSilenceMs(
+	value: number,
+	frameMs: number,
+	hangoverFrames: number,
+	endpointSilenceMs: number
+): number {
+	if (value <= 0) return 0;
+	const minMs = (hangoverFrames + 1) * frameMs;
+	const maxMs = endpointSilenceMs - 2 * frameMs;
+	if (minMs > maxMs) return 0;
+	return clamp(value, minMs, maxMs);
+}
+
 // ---------------------------------------------------------------------------
 // Results
 // ---------------------------------------------------------------------------
@@ -202,6 +246,20 @@ export type VadEvent =
 			type: 'speech-start';
 			/** Detector time at the START of the first qualifying frame, not at the decision. */
 			atMs: number;
+	  }
+	| {
+			/**
+			 * The silence inside an open utterance reached `earlyLookSilenceMs`. The
+			 * utterance is still open: this is a cue to look, never an endpoint.
+			 * Raised once per run of silence.
+			 */
+			type: 'speech-pause';
+			/** Detector time at the END of the last frame that counted as speech. */
+			atMs: number;
+			/** The open utterance's `speech-start.atMs`. */
+			startedAtMs: number;
+			/** Silence measured so far, a whole number of frames. */
+			silenceMs: number;
 	  }
 	| {
 			type: 'speech-end';
@@ -281,6 +339,8 @@ export class VoiceActivityDetector {
 	/** Frame index just past the last frame that counted as speech. */
 	private lastVoicedFrame = 0;
 	private readonly endpointFrames: number;
+	/** Silent frames that raise `speech-pause`. Zero when the early look is off. */
+	private readonly pauseFrames: number;
 
 	constructor(overrides: Partial<VadConfig> = {}) {
 		this.config = resolveVadConfig(overrides);
@@ -288,6 +348,7 @@ export class VoiceActivityDetector {
 			1,
 			Math.ceil(this.config.endpointSilenceMs / this.config.frameMs)
 		);
+		this.pauseFrames = Math.ceil(this.config.earlyLookSilenceMs / this.config.frameMs);
 	}
 
 	get state(): VadState {
@@ -317,6 +378,20 @@ export class VoiceActivityDetector {
 		this.noiseFloorValue = 0;
 		this.speechStartedAtMs = 0;
 		this.lastVoicedFrame = 0;
+	}
+
+	/**
+	 * End the open utterance now, as if its endpoint silence had just run out.
+	 *
+	 * The session calls this when its early look is certain the utterance is a
+	 * finished command. It returns the SAME `speech-end` a natural endpoint emits
+	 * and leaves the detector in the same state, so everything downstream runs the
+	 * one endpoint path it already has. With no utterance open there is nothing to
+	 * end: it returns `null` and changes nothing.
+	 */
+	forceEndpoint(): Extract<VadEvent, { type: 'speech-end' }> | null {
+		if (this.currentState !== 'speech') return null;
+		return this.endpoint();
 	}
 
 	/** Convenience over the wire type. Uses the samples, not `frame.rms`, so there is one measure. */
@@ -387,17 +462,17 @@ export class VoiceActivityDetector {
 			}
 
 			if (this.silenceFrames >= this.endpointFrames) {
-				const atMs = this.lastVoicedFrame * this.config.frameMs;
+				event = this.endpoint();
+			} else if (this.pauseFrames > 0 && this.silenceFrames === this.pauseFrames) {
+				// Equality, not `>=`: the count only climbs through the threshold once
+				// per run of silence, and speech resets it to zero, which is what re-arms
+				// the event for the next pause.
 				event = {
-					type: 'speech-end',
-					atMs,
+					type: 'speech-pause',
+					atMs: this.lastVoicedFrame * this.config.frameMs,
 					startedAtMs: this.speechStartedAtMs,
-					durationMs: atMs - this.speechStartedAtMs,
-					trailingSilenceMs: this.silenceFrames * this.config.frameMs,
+					silenceMs: this.silenceFrames * this.config.frameMs,
 				};
-				this.currentState = 'silence';
-				this.candidateFrames = 0;
-				this.silenceFrames = 0;
 			}
 		}
 
@@ -412,6 +487,22 @@ export class VoiceActivityDetector {
 			elapsedMs: this.elapsedMs,
 			silenceMs: this.silenceFrames * this.config.frameMs,
 		};
+	}
+
+	/** Close the open utterance: build its `speech-end` and reset to silence. */
+	private endpoint(): Extract<VadEvent, { type: 'speech-end' }> {
+		const atMs = this.lastVoicedFrame * this.config.frameMs;
+		const event = {
+			type: 'speech-end' as const,
+			atMs,
+			startedAtMs: this.speechStartedAtMs,
+			durationMs: atMs - this.speechStartedAtMs,
+			trailingSilenceMs: this.silenceFrames * this.config.frameMs,
+		};
+		this.currentState = 'silence';
+		this.candidateFrames = 0;
+		this.silenceFrames = 0;
+		return event;
 	}
 
 	private enterThreshold(): number {
