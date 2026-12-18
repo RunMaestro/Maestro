@@ -264,6 +264,46 @@ describe('PtySpawner', () => {
 			);
 		});
 
+		it("removes an SSH terminal's remote shell pid report from its output and keeps the pid", () => {
+			const { emitter, processes, spawner } = createTestContext();
+			const onData = vi.fn();
+			emitter.on('data', onData);
+			spawner.spawn(
+				createBaseConfig({
+					sessionId: 'sess-1-terminal-ssh',
+					shell: undefined,
+					command: 'ssh',
+					args: ['-t', 'dev@host', 'exec "$SHELL" -l'],
+					terminalSshRemoteId: 'remote-1',
+				})
+			);
+			const onPtyData = mockPtyProcess.onData.mock.calls.at(-1)![0] as (data: string) => void;
+
+			onPtyData('Last login: today\r\n\x1b]7737;maestro-shell-');
+			onPtyData('pid=4242\x07dev@host:~$ ');
+
+			expect(onData.mock.calls.map((call) => call[1]).join('')).toBe(
+				'Last login: today\r\ndev@host:~$ '
+			);
+			const managed = processes.get('sess-1-terminal-ssh');
+			expect(managed?.terminalSshRemoteId).toBe('remote-1');
+			expect(managed?.remoteShellPid).toBe(4242);
+		});
+
+		it('passes a pid-report-shaped sequence through untouched for a terminal with no remote', () => {
+			const { emitter, processes, spawner } = createTestContext();
+			const onData = vi.fn();
+			emitter.on('data', onData);
+			spawner.spawn(createBaseConfig({ sessionId: 'sess-1-terminal-local', shell: 'zsh' }));
+			const onPtyData = mockPtyProcess.onData.mock.calls.at(-1)![0] as (data: string) => void;
+			const sequence = '\x1b]7737;maestro-shell-pid=4242\x07';
+
+			onPtyData(sequence);
+
+			expect(onData).toHaveBeenCalledWith('sess-1-terminal-local', sequence);
+			expect(processes.get('sess-1-terminal-local')?.remoteShellPid).toBeUndefined();
+		});
+
 		it('passes through ssh args with -i and -p flags', () => {
 			const { spawner } = createTestContext();
 			const sshArgs = ['-i', '/home/user/.ssh/id_rsa', '-p', '2222', 'pedram@pedtome.example.com'];

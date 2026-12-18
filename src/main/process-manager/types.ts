@@ -115,6 +115,13 @@ export interface ProcessConfig extends BaseProcessConfig {
 	promptArtifact?: Extract<PromptDelivery, { via: 'file' }>['artifact'];
 	shellArgs?: string;
 	oneShotCommand?: string;
+	/**
+	 * For an SSH terminal tab: the remote it connects to. The PTY reads the
+	 * remote shell's pid from its output (process-manager/utils/remoteShellPid.ts)
+	 * so a quit or restart check can ask that remote what the shell is running.
+	 * Kept apart from `sshRemoteId`, which marks an SSH agent spawn.
+	 */
+	terminalSshRemoteId?: string;
 	shellEnvVars?: Record<string, string>;
 	imageArgs?: (imagePath: string) => string[];
 	imagePromptBuilder?: (imagePaths: string[]) => string;
@@ -278,6 +285,10 @@ export interface ManagedProcess {
 	 *  can signal the agent on its host rather than only the local ssh client.
 	 *  See utils/ssh-remote-signal.ts. Set only for stdin-script SSH spawns. */
 	sshRemotePidFile?: string;
+	/** For an SSH terminal tab: the remote it connects to (see ProcessConfig). */
+	terminalSshRemoteId?: string;
+	/** For an SSH terminal tab: the pid of its shell on the remote, once reported. */
+	remoteShellPid?: number;
 	/** Private remote prompt cleanup metadata, bound to sshRemotePidFile ownership.
 	 *  Never expose in Process Details, capture events or persisted diagnostics. */
 	sshRemotePromptArtifactPath?: string;

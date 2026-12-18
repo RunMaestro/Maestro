@@ -184,7 +184,7 @@ describe('collectActiveOperations', () => {
 		expect(ops.hasActiveOperations).toBe(false);
 	});
 
-	it('bypasses process cache and fails closed on childProcessesUnknown when failClosed is true', async () => {
+	it('bypasses process cache, asks SSH remotes, and fails closed on childProcessesUnknown when failClosed is true', async () => {
 		mockGetActiveProcesses.mockResolvedValue([
 			{ sessionId: 'sess-term', isTerminal: true, childProcessesUnknown: true },
 		]);
@@ -195,12 +195,16 @@ describe('collectActiveOperations', () => {
 		expect(ops.activeTerminalTasks).toEqual([]);
 		expect(ops.hasActiveOperations).toBe(false);
 
-		// failClosed caller bypasses cache and throws when terminal children are unknown.
+		// failClosed caller bypasses cache, asks each SSH terminal's remote, and throws
+		// when terminal children are unknown.
 		mockGetActiveProcesses.mockClear();
 		await expect(
 			getActiveTerminalTasks(useSessionStore.getState().sessions, { failClosed: true })
 		).rejects.toThrow('Could not inspect terminal child processes');
-		expect(mockGetActiveProcesses).toHaveBeenCalledWith({ bypassCache: true });
+		expect(mockGetActiveProcesses).toHaveBeenCalledWith({
+			bypassCache: true,
+			includeRemoteTerminalWork: true,
+		});
 	});
 
 	// The mirror-image bug: the old loop read only the moderator state, so a
