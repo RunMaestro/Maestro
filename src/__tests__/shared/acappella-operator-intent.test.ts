@@ -322,6 +322,108 @@ describe('planOperatorIntent: an agent or tab by place', () => {
 	});
 });
 
+describe('planOperatorIntent: repeats', () => {
+	const walk = (action: string, direction: string) => ({
+		kind: 'navigate',
+		request: { action, direction },
+	});
+	const times = (action: object, count: number) => Array.from({ length: count }, () => action);
+
+	it.each([
+		['next tab twice', walk('tab', 'next'), 2],
+		['Next agent two times.', walk('agent', 'next'), 2],
+		['previous tab three times', walk('tab', 'previous'), 3],
+		['next unread twice', walk('unread', 'next'), 2],
+		['next tab once', walk('tab', 'next'), 1],
+		['next tab 4 times', walk('tab', 'next'), 4],
+		['go to the previous agent one time', walk('agent', 'previous'), 1],
+	])('runs "%s" as the walk repeated', (utterance, action, count) => {
+		expect(actions(utterance)).toEqual(times(action, count));
+	});
+
+	it('clamps a count above five to five', () => {
+		expect(actions('next tab ten times')).toEqual(times(walk('tab', 'next'), 5));
+		expect(actions('next tab 40 times')).toEqual(times(walk('tab', 'next'), 5));
+	});
+
+	it('reads a count on any other command as an unexplained word', () => {
+		for (const utterance of [
+			'close this tab twice',
+			'open settings twice',
+			'collapse the left panel twice',
+			'run npm test twice',
+			'next tab third times',
+		]) {
+			const result = plan(utterance);
+			expect(result?.kind === 'run' && !result.tentative, utterance).toBe(false);
+		}
+	});
+
+	it('reads one walk said more times than a breath carries as a clamped count', () => {
+		expect(actions('Next tab. Next tab. Next tab. Next tab. Next tab. Next tab.')).toEqual(
+			times(walk('tab', 'next'), 5)
+		);
+	});
+
+	describe('again', () => {
+		const PHRASES = [
+			'again',
+			'Do that again.',
+			'once more',
+			'Same again.',
+			'repeat that',
+			'One more time.',
+		];
+		const withLast = (utterance: string, lastActions: OperatorAction[]) =>
+			planOperatorIntent(utterance, { ...context, lastActions });
+
+		it.each(PHRASES)('runs the last walk again on "%s"', (utterance) => {
+			const last: OperatorAction[] = [
+				{ kind: 'navigate', request: { action: 'tab', direction: 'next' } },
+			];
+			expect(withLast(utterance, last)).toEqual({ kind: 'run', actions: last });
+		});
+
+		it('repeats every action of the last plan when each is safe to repeat', () => {
+			const last: OperatorAction[] = [
+				{ kind: 'panel', side: 'left', mode: 'toggle' },
+				{ kind: 'navigate', request: { action: 'agent', index: 2 } },
+				{ kind: 'navigate', request: { action: 'unread', direction: 'next' } },
+			];
+			expect(withLast('again', last)).toEqual({ kind: 'run', actions: last });
+		});
+
+		it('is no command at all when there is no last plan', () => {
+			for (const utterance of PHRASES) {
+				expect(plan(utterance), utterance).toBeNull();
+				expect(withLast(utterance, []), utterance).toBeNull();
+			}
+		});
+
+		it('is no command at all when any of the last plan is unsafe to repeat', () => {
+			for (const last of [
+				[{ kind: 'close-tab' }],
+				[{ kind: 'panel', side: 'left', mode: 'close' }],
+				[{ kind: 'open-tab', tab: 'ai' }],
+				[{ kind: 'navigate', request: { action: 'tab', direction: 'next' } }, { kind: 'dismiss' }],
+			] as OperatorAction[][]) {
+				expect(withLast('again', last), JSON.stringify(last)).toBeNull();
+			}
+		});
+
+		it.each(['say that again', 'run the tests again', 'try that again with the other account'])(
+			'never runs "%s" as a repeat',
+			(utterance) => {
+				const last: OperatorAction[] = [
+					{ kind: 'navigate', request: { action: 'tab', direction: 'next' } },
+				];
+				const result = withLast(utterance, last);
+				expect(result?.kind === 'run' && !result.tentative).toBe(false);
+			}
+		);
+	});
+});
+
 describe('planOperatorIntent: commands that remove something', () => {
 	it.each([
 		['close all tabs', 'closeAll', 'Close All Tabs. Say yes to confirm.'],

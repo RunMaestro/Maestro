@@ -78,6 +78,17 @@ describe('sayOperatorLine', () => {
 		expect(operate).not.toHaveBeenCalled();
 	});
 
+	it('reads "again" as no command: a typed line has no last plan to repeat', async () => {
+		const { operate } = recordingExecutor();
+
+		const first = await sayOperatorLine('next tab', door(operate));
+		const again = await sayOperatorLine('again', door(operate));
+
+		expect(first.outcome).toBe('ran');
+		expect(again.outcome).toBe('not-a-command');
+		expect(operate).toHaveBeenCalledTimes(1);
+	});
+
 	it('returns the plan of a dry run and never calls the executor', async () => {
 		const { operate } = recordingExecutor();
 
@@ -190,7 +201,7 @@ describe('carryOutOperatorPlan', () => {
 		const step = vi.fn(async () => false);
 		const steps = { step, confirm: vi.fn(), ask: vi.fn(), refuse: vi.fn() };
 
-		await carryOutOperatorPlan(
+		const ran = await carryOutOperatorPlan(
 			{
 				kind: 'run',
 				actions: [{ kind: 'dismiss' }, { kind: 'close-tab' }],
@@ -198,16 +209,31 @@ describe('carryOutOperatorPlan', () => {
 			steps
 		);
 
+		expect(ran).toBe(false);
 		expect(step).toHaveBeenCalledTimes(1);
 		expect(step).toHaveBeenCalledWith({ kind: 'dismiss' }, true);
 	});
 
-	it('hands each other plan kind to its own handler', async () => {
+	it('reports a run that finished every step, which is what "again" repeats', async () => {
+		const step = vi.fn(async () => true);
+		const steps = { step, confirm: vi.fn(), ask: vi.fn(), refuse: vi.fn() };
+
+		const ran = await carryOutOperatorPlan(
+			{ kind: 'run', actions: [{ kind: 'dismiss' }, { kind: 'close-tab' }] },
+			steps
+		);
+
+		expect(ran).toBe(true);
+		expect(step).toHaveBeenCalledTimes(2);
+	});
+
+	it('hands each other plan kind to its own handler, and none of them counts as run', async () => {
 		const steps = { step: vi.fn(), confirm: vi.fn(), ask: vi.fn(), refuse: vi.fn() };
 		const refuse = { kind: 'refuse', spoken: 'No.', tentative: true } as const;
 
-		await carryOutOperatorPlan(refuse, steps);
+		const ran = await carryOutOperatorPlan(refuse, steps);
 
+		expect(ran).toBe(false);
 		expect(steps.refuse).toHaveBeenCalledWith(refuse);
 		expect(steps.step).not.toHaveBeenCalled();
 	});

@@ -1093,6 +1093,53 @@ describe('VoiceSessionService Operator', () => {
 			]);
 		});
 
+		it('repeats the last walk on "again"', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('Next tab.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			h.service.submitUtterance('Again.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(2));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			const walk = { kind: 'navigate', request: { action: 'tab', direction: 'next' } };
+			expect(operate.mock.calls.map(([action]) => action)).toEqual([walk, walk]);
+			expect(h.brain.contexts).toHaveLength(0);
+		});
+
+		it('repeats nothing on "again" after a command that is not safe to repeat', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('Close this tab.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			// Not a command: the words go on to the Brain as ordinary speech.
+			h.service.submitUtterance('Again.');
+			await vi.waitFor(() => expect(h.brain.contexts).toHaveLength(1));
+
+			expect(operate).toHaveBeenCalledTimes(1);
+			expect(operate.mock.calls[0][0]).toEqual({ kind: 'close-tab' });
+		});
+
+		it('forgets the last walk when the scope changes', async () => {
+			const { h, operate } = quietHarness();
+			await start(h);
+
+			h.service.submitUtterance('Next tab.');
+			await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+			expect(h.service.setScope({ kind: 'conductor' })).toBe(true);
+
+			h.service.submitUtterance('Again.');
+			await vi.waitFor(() => expect(h.brain.contexts).toHaveLength(1));
+			expect(operate).toHaveBeenCalledTimes(1);
+		});
+
 		it('ends a sequence at the first step that fails', async () => {
 			const { h, operate } = quietHarness();
 			operate.mockResolvedValueOnce({ ok: false, spoken: 'Nothing is open to close.' });

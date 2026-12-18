@@ -97,13 +97,22 @@ export class OperatorPaletteCache {
 	}
 }
 
-/** What a sentence asks of the interface, against the roster and the palette as last read. */
+/**
+ * What a sentence asks of the interface, against the roster and the palette as
+ * last read. `lastActions` is what "again" repeats: a voice session passes the
+ * last plan it ran, `maestro-cli voice say` has none.
+ */
 export function planOperatorLine(
 	text: string,
 	roster: readonly RosterAgent[],
-	palette: OperatorPaletteCache
+	palette: OperatorPaletteCache,
+	lastActions?: readonly OperatorAction[]
 ): OperatorPlan | null {
-	return planOperatorIntent(text, { roster, commands: palette.commands });
+	return planOperatorIntent(text, {
+		roster,
+		commands: palette.commands,
+		...(lastActions?.length ? { lastActions } : {}),
+	});
 }
 
 /** What a door does with each kind of plan. */
@@ -125,22 +134,28 @@ export interface OperatorPlanSteps {
  * Carry out what the planner read: run it, ask before it, or say there is no
  * such control. Several actions said in one breath run in order, and the first
  * step that resolves false ends the sequence.
+ *
+ * @returns true when a `run` plan ran every one of its steps. A question, a
+ *          refusal, or a sequence cut short is false.
  */
 export async function carryOutOperatorPlan(
 	plan: OperatorPlan,
 	steps: OperatorPlanSteps
-): Promise<void> {
+): Promise<boolean> {
 	switch (plan.kind) {
 		case 'run':
 			for (const [index, action] of plan.actions.entries()) {
-				if (!(await steps.step(action, index < plan.actions.length - 1))) return;
+				if (!(await steps.step(action, index < plan.actions.length - 1))) return false;
 			}
-			return;
+			return true;
 		case 'confirm':
-			return steps.confirm(plan);
+			await steps.confirm(plan);
+			return false;
 		case 'ask':
-			return steps.ask(plan);
+			await steps.ask(plan);
+			return false;
 		case 'refuse':
-			return steps.refuse(plan);
+			await steps.refuse(plan);
+			return false;
 	}
 }

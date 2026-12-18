@@ -406,7 +406,21 @@ export const COMMAND_LINES: CommandLine[] = [
 	{ line: 'Tab too.', expect: 'nav:tab:2' },
 	{ line: 'Tab for.', expect: 'nav:tab:4' },
 	{ line: 'Third conversation.', expect: 'nav:tab:3' },
-	{ line: 'Agent two, tab three.', expect: 'nav:agent:2 + nav:tab:3' },
+	{ line: 'Agent two, tab three.', expect: 'nav:agent:2 + nav:tab:3' }, // A count on a walk repeats it, up to five.
+	{ line: 'Next tab twice.', expect: 'nav:tab:next + nav:tab:next' },
+	{ line: 'Next agent two times.', expect: 'nav:agent:next + nav:agent:next' },
+	{
+		line: 'Previous tab three times.',
+		expect: 'nav:tab:previous + nav:tab:previous + nav:tab:previous',
+	},
+	{ line: 'Next unread twice.', expect: 'nav:unread:next + nav:unread:next' },
+	{ line: 'Next tab once.', expect: 'nav:tab:next' },
+	{ line: 'Go back a tab twice.', expect: 'nav:tab:previous + nav:tab:previous' },
+	{ line: 'Agent down 2 times.', expect: 'nav:agent:next + nav:agent:next' },
+	{
+		line: 'Next tab. Next tab. Next tab. Next tab. Next tab.',
+		expect: 'nav:tab:next + nav:tab:next + nav:tab:next + nav:tab:next + nav:tab:next',
+	},
 ];
 
 /**
@@ -520,14 +534,17 @@ export const REQUEST_LINES: string[] = [
 	'tab two is broken',
 	'agent three never replies',
 	'the first tab should be pinned',
+	// "Again" inside a request is about the request, not a repeat of a command.
+	'try that again with the other account',
+	'run the tests again',
+	'say that again',
 ];
 
 /**
  * Not asserted yet: command phrasings the planner should read and does not.
  * A line is closed by widening the planner's vocabulary and moved into
  * `COMMAND_LINES`. Commands that need an action the Operator does not have yet
- * (a repeat count, sending or clearing the composer,
- * dictation) are added by the phase that adds the action.
+ * (sending or clearing the composer, dictation) are added by the phase that adds the action.
  */
 export const PENDING_COMMAND_LINES: PendingCommandLine[] = [];
 

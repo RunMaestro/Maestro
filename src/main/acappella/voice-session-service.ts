@@ -642,6 +642,12 @@ export class VoiceSessionService {
 	 */
 	private pendingOperatorQuestion: PendingOperatorQuestion | null = null;
 
+	/**
+	 * The actions of the last Operator plan that ran to the end in this session:
+	 * what "again" repeats. Cleared when the session ends or its scope changes.
+	 */
+	private lastOperatorActions: readonly OperatorAction[] = [];
+
 	/** The command palette's rows as last read, the same cache `voice say` plans with. */
 	private readonly palette: OperatorPaletteCache;
 
@@ -954,6 +960,7 @@ export class VoiceSessionService {
 			return this.getSnapshot();
 		};
 		this.scope = params.scope;
+		this.lastOperatorActions = [];
 		this.origin = params.origin ?? { kind: 'local' };
 		this.windowId = params.windowId ?? null;
 		this.seq = 0;
@@ -1128,6 +1135,7 @@ export class VoiceSessionService {
 
 		this.sessionId = null;
 		this.scope = null;
+		this.lastOperatorActions = [];
 		this.origin = { kind: 'local' };
 		this.windowId = null;
 		// The gate belongs to the session it was closed in. Carried over, the next
@@ -1571,10 +1579,14 @@ export class VoiceSessionService {
 			if (pendingRun && runAnswer) {
 				this.transition('routing');
 				if (runAnswer === 'run') {
-					await this.runOperatorAction(
-						{ kind: 'terminal-input', text: '', submit: true, target: pendingRun },
+					await this.runOperatorPlan(
+						{
+							kind: 'run',
+							actions: [{ kind: 'terminal-input', text: '', submit: true, target: pendingRun }],
+						},
 						this.knownRoster,
-						turn
+						turn,
+						utterance
 					);
 					return;
 				}
@@ -1597,10 +1609,11 @@ export class VoiceSessionService {
 					: matchOperatorChoice(utterance, operatorQuestion.options, saidYes);
 				if (chosen !== null) {
 					this.transition('routing');
-					await this.runOperatorAction(
-						operatorQuestion.options[chosen].action,
+					await this.runOperatorPlan(
+						{ kind: 'run', actions: [operatorQuestion.options[chosen].action] },
 						this.knownRoster,
-						turn
+						turn,
+						utterance
 					);
 					return;
 				}
@@ -1994,14 +2007,16 @@ export class VoiceSessionService {
 		const scope = this.scope ?? { kind: 'conductor' };
 		if (scope.kind !== 'conductor' || this.operate === undefined) return false;
 		// Only a certain plan ends the wait: a partial fit may be the first half
-		// of a request the user is still saying.
+		// of a request the user is still saying. The same planner and the same
+		// last plan the turn will read, so "again" settles at once exactly when
+		// the turn will run it.
 		const plan = this.planOperator(text, this.knownRoster);
 		return plan !== null && !plan.tentative;
 	}
 
 	/** What a sentence asks of the interface, against the roster and the palette as last read. */
 	private planOperator(text: string, roster: readonly RosterAgent[]): OperatorPlan | null {
-		return planOperatorLine(text, roster, this.palette);
+		return planOperatorLine(text, roster, this.palette, this.lastOperatorActions);
 	}
 
 	/**
@@ -2111,6 +2126,7 @@ export class VoiceSessionService {
 			return false;
 		}
 		this.scope = scope;
+		this.lastOperatorActions = [];
 		this.refreshListeningGate();
 		this.pendingClarification = null;
 		this.clearPendingTerminalRun();
@@ -2256,7 +2272,7 @@ export class VoiceSessionService {
 		turn: number,
 		utterance: string
 	): Promise<void> {
-		await carryOutOperatorPlan(plan, {
+		const ran = await carryOutOperatorPlan(plan, {
 			step: (action, more) => this.runOperatorAction(action, roster, turn, more),
 			confirm: (confirm) =>
 				this.askOperatorQuestion(
@@ -2276,6 +2292,7 @@ export class VoiceSessionService {
 				),
 			refuse: (refuse) => this.speakLine(refuse.spoken, turn, 'acappella.operatorRefusal'),
 		});
+		if (ran && plan.kind === 'run') this.lastOperatorActions = plan.actions;
 	}
 
 	/**

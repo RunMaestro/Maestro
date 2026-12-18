@@ -59,7 +59,7 @@ import {
 	type OperatorAction,
 } from './operator';
 import type { RosterAgent } from './protocol';
-import { normalizeSpokenPhrase } from './speech-text';
+import { normalizeSpokenPhrase, spokenNumber } from './speech-text';
 
 /** Everything a sentence can be matched against, as of now. */
 export interface OperatorIntentContext {
@@ -67,6 +67,11 @@ export interface OperatorIntentContext {
 	/** The command palette's rows. Empty until the window has answered once. */
 	commands?: readonly PaletteCommandInfo[];
 	surfaces?: readonly UiSurface[];
+	/**
+	 * The actions of the last Operator plan that ran to the end in this voice
+	 * session, for "again". Absent or empty, "again" is not a command.
+	 */
+	lastActions?: readonly OperatorAction[];
 }
 
 /** One thing the user can pick when two entries fit. */
@@ -1000,6 +1005,11 @@ function planTentative(
 
 /** One sentence that is one command, or null. */
 function planSingle(utterance: string, context: OperatorIntentContext): OperatorPlan | null {
+	// "Next tab twice": a count is explained only by a walk, so it is read first,
+	// and a count on anything else leaves the sentence unexplained.
+	const counted = splitCount(normalizeCommandText(utterance));
+	if (counted) return planRepeated(counted.command, counted.times, context);
+
 	const exact = matchOperatorCommand(utterance, context.roster, context.surfaces ?? UI_SURFACES);
 	if (exact) return { kind: 'run', actions: [exact] };
 
@@ -1084,14 +1094,95 @@ export function planOperatorIntent(
 	utterance: string,
 	context: OperatorIntentContext
 ): OperatorPlan | null {
+	// "Again" is a command only when what it repeats is known and safe to repeat.
+	if (AGAIN.test(normalizeCommandText(utterance))) return planAgain(context.lastActions);
+
 	// Rapid commands arrive as sentences, not joined by "and": "Next tab. Next
 	// tab." Each sentence must be a certain command, or the line is read whole.
 	const sentences = splitSentences(utterance);
 	if (sentences.length >= 2) {
 		const actions = certainSteps(sentences, (sentence) => planBreath(sentence, context));
 		if (actions) return { kind: 'run', actions };
+		// One walk said more times than a breath carries steps is a count, not a
+		// script. Read whole, its repeated words collapse into a different command.
+		const said = sentences.map(normalizeCommandText);
+		if (said.every((sentence) => sentence === said[0])) {
+			return planRepeated(said[0], sentences.length, context);
+		}
 	}
 	return planBreath(utterance, context);
+}
+
+// ---------------------------------------------------------------------------
+// Repeats: "next tab twice", "again"
+// ---------------------------------------------------------------------------
+
+/** The most times one count repeats a walk. "Next tab ten times" walks five. */
+export const MAX_OPERATOR_REPEAT = 5;
+
+/** A count said after a command: "once", "twice", "three times", "5 times". */
+const COUNT_SUFFIX = /^(.+?)\s+(?:(once)|(twice)|(\S+)\s+times?)$/;
+
+/**
+ * A sentence split into its command and the count after it, or null when it
+ * ends in no count. The number is a cardinal: "three times", never "third times".
+ */
+function splitCount(text: string): { command: string; times: number } | null {
+	const hit = COUNT_SUFFIX.exec(text);
+	if (!hit) return null;
+	let times: number;
+	if (hit[2]) times = 1;
+	else if (hit[3]) times = 2;
+	else {
+		const said = spokenNumber(hit[4]);
+		if (!said || said.ordinal) return null;
+		times = said.value;
+	}
+	return { command: hit[1], times };
+}
+
+/**
+ * Whether an action means the same thing said twice in a row: a walk moves on
+ * again, a place is landed on again, a toggle flips back. Anything that
+ * creates, closes, sends or types does something new each time, so it is never
+ * repeated on a word.
+ */
+export function isRepeatSafeAction(action: OperatorAction): boolean {
+	if (action.kind === 'panel') return action.mode === 'toggle';
+	if (action.kind !== 'navigate') return false;
+	const kind = action.request.action;
+	return kind === 'agent' || kind === 'tab' || kind === 'unread';
+}
+
+/** Whether an action walks the agents, the tabs or the unread list: the only actions a count fits. */
+function isWalkAction(action: OperatorAction): boolean {
+	return action.kind === 'navigate' && isRepeatSafeAction(action);
+}
+
+/** `command` run `times` times, when it is one certain walk; null otherwise. */
+function planRepeated(
+	command: string,
+	times: number,
+	context: OperatorIntentContext
+): OperatorPlan | null {
+	const plan = planSingle(command, context);
+	if (plan?.kind !== 'run' || plan.tentative || plan.actions.length !== 1) return null;
+	const [action] = plan.actions;
+	if (!isWalkAction(action)) return null;
+	return {
+		kind: 'run',
+		actions: Array.from({ length: Math.min(times, MAX_OPERATOR_REPEAT) }, () => action),
+	};
+}
+
+/** "Again" and the ways it is said. "Say that again" is not one: it asks for speech. */
+const AGAIN =
+	/^(?:again|(?:do|run)\s+(?:that|it)\s+again|(?:that|it)\s+again|once\s+more|same\s+again|repeat\s+(?:that|it)|one\s+more\s+time)$/;
+
+/** The last plan's actions again, or null when there is none or any of it is unsafe to repeat. */
+function planAgain(lastActions: readonly OperatorAction[] | undefined): OperatorPlan | null {
+	if (!lastActions?.length || !lastActions.every(isRepeatSafeAction)) return null;
+	return { kind: 'run', actions: [...lastActions] };
 }
 
 /**
