@@ -185,6 +185,7 @@ export type DeferredRestartResult =
 			stage: 'busy';
 			decision: AutoUpdateRestartDecision;
 			reason?: string;
+			/** True when running work caused the refusal, which a forced restart can override. */
 			work?: boolean;
 	  }
 	| { ok: false; stage: 'draft'; message: string }
@@ -495,7 +496,12 @@ async function performDeferredRestartExclusive(
 			logger.info(`${LOG_CONTEXT} New work started during save; returning to waiting`, undefined, {
 				latestDecision,
 			});
-			return { ok: false, stage: 'busy', decision: latestDecision };
+			return {
+				ok: false,
+				stage: 'busy',
+				decision: latestDecision,
+				...(latestDecision.action === 'wait' && { work: true }),
+			};
 		}
 	} else if (!savedRunsStillMatchLive(savedRuns) || autoRunStartedSince(runningAtStart)) {
 		disarmQuitSave();
@@ -573,7 +579,7 @@ async function performDeferredRestartExclusive(
 			sessionIds: [],
 		};
 		logger.info(`${LOG_CONTEXT} Terminal or Cue work started before commit; returning to waiting`);
-		return { ok: false, stage: 'busy', decision: waitDecision };
+		return { ok: false, stage: 'busy', decision: waitDecision, work: true };
 	}
 
 	// Final synchronous check with zero awaits between decision and IPC call.
@@ -617,7 +623,12 @@ async function performDeferredRestartExclusive(
 					syncDecision,
 				}
 			);
-			return { ok: false, stage: 'busy', decision: syncDecision };
+			return {
+				ok: false,
+				stage: 'busy',
+				decision: syncDecision,
+				...(syncDecision.action === 'wait' && { work: true }),
+			};
 		}
 	} else if (!savedRunsStillMatchLive(committedRuns) || autoRunStartedSince(runningAtStart)) {
 		disarmQuitSave();

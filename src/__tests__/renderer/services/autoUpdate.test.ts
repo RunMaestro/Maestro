@@ -451,6 +451,7 @@ describe('performDeferredRestart (relaunch)', () => {
 			ok: false,
 			stage: 'busy',
 			decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+			work: true,
 		});
 		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
 		expect(discardRestartResume).toHaveBeenCalledTimes(1);

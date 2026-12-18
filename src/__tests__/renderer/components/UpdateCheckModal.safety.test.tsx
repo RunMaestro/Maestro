@@ -88,6 +88,17 @@ const updateAvailableResult = {
 };
 
 describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
+	const initialEncoreFeatures = useSettingsStore.getState().encoreFeatures;
+
+	// A Cue run is work the dialog cannot see before a restart tries: only the
+	// restart's own check reads it from main.
+	const startCueRun = () => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
+		});
+		vi.mocked(window.maestro.cue.getActiveRuns).mockResolvedValue([{} as never]);
+	};
+
 	const startResumableRun = () => {
 		trackAutoRunLaunch(
 			'agent-a',
@@ -128,9 +139,11 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		(window.maestro as any).updates.check = vi.fn().mockResolvedValue(updateAvailableResult);
 		(window.maestro.updates.install as any).mockReset();
 		vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
+		vi.mocked(window.maestro.cue.getActiveRuns).mockReset().mockResolvedValue([]);
 	});
 
 	afterEach(() => {
+		useSettingsStore.setState({ encoreFeatures: initialEncoreFeatures });
 		resetAutoRunRestartTrackingForTests();
 		useBatchStore.setState({ batchRunStates: {} });
 		useRestartPendingStore.getState().clear();
@@ -1154,6 +1167,74 @@ describe('UpdateCheckModal Auto Run save-before-restart safety', () => {
 		await waitFor(() => {
 			expect(screen.getByText('Auto Run will resume')).toBeInTheDocument();
 		});
+		expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
+	});
+
+	it('forces the install from the pending banner Restart Now Anyway when only Auto Runs are visible', async () => {
+		startResumableRun();
+		startCueRun();
+		(window.maestro.autorun as any).discardRestartResume = vi.fn().mockResolvedValue(undefined);
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		fireEvent.click(screen.getByText('Restart When Idle'));
+		await waitFor(() => {
+			expect(screen.getByText('Restart pending')).toBeInTheDocument();
+		});
+		fireEvent.click(screen.getByText('Restart Now Anyway'));
+
+		await waitFor(() => {
+			expect(window.maestro.updates.install).toHaveBeenCalledWith(
+				expect.objectContaining({ requireCueIdle: false, expectedVersion: '1.1.0' })
+			);
+		});
+		const [entries] = vi.mocked(window.maestro.autorun.saveRestartResume).mock.calls[0];
+		expect(entries.map((e) => e.sessionId)).toEqual(['agent-a']);
+	});
+
+	it('offers Restart Now Anyway after Restart and Resume is refused for work the dialog cannot see', async () => {
+		startResumableRun();
+		startCueRun();
+		(window.maestro.autorun as any).discardRestartResume = vi.fn().mockResolvedValue(undefined);
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+
+		await waitFor(() => {
+			expect(screen.getByText('Maestro is busy')).toBeInTheDocument();
+		});
+		expect(screen.queryByText('Restart and Resume Auto Run')).not.toBeInTheDocument();
+		expect(screen.getByText(/cannot resume after a restart/)).toBeInTheDocument();
+		expect(window.maestro.updates.install).not.toHaveBeenCalled();
+
+		fireEvent.click(screen.getByText('Restart Now Anyway'));
+
+		await waitFor(() => {
+			expect(window.maestro.updates.install).toHaveBeenCalledWith(
+				expect.objectContaining({ requireCueIdle: false, expectedVersion: '1.1.0' })
+			);
+		});
+		const saves = vi.mocked(window.maestro.autorun.saveRestartResume).mock.calls;
+		expect(saves[saves.length - 1][0].map((e) => e.sessionId)).toEqual(['agent-a']);
+	});
+
+	it('offers Restart and Resume again after the user cancels a refused resume', async () => {
+		startResumableRun();
+		startCueRun();
+		(window.maestro.autorun as any).discardRestartResume = vi.fn().mockResolvedValue(undefined);
+		await renderDownloaded();
+
+		fireEvent.click(screen.getByText('Restart to Update'));
+		fireEvent.click(screen.getByText('Restart and Resume Auto Run'));
+		await waitFor(() => {
+			expect(screen.getByText('Maestro is busy')).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByText('Cancel'));
+		vi.mocked(window.maestro.cue.getActiveRuns).mockResolvedValue([]);
+		fireEvent.click(screen.getByText('Restart to Update'));
+
 		expect(screen.getByText('Restart and Resume Auto Run')).toBeInTheDocument();
 	});
 });

@@ -347,6 +347,7 @@ You do not have to wait for an Auto Run to finish before you update. When you cl
 - A reset-on-completion document continues in the working copy it was using, so the tasks it already checked off in that pass stay done.
 - A run you already asked to stop does not resume.
 - Other agents that are mid-reply when you restart are still interrupted. Only Auto Runs resume.
+- If Restart and Resume finds other work running that cannot resume, such as a terminal command, a Cue run, a queued message or a group chat, the dialog offers **Restart Now Anyway** instead. That restart interrupts the other work and still resumes your Auto Runs.
 - If you would rather wait, choose **Restart When Idle** and Maestro restarts once interactive work ends and any short Auto Runs finish (longer ones are saved and resumed).
 
 The same applies when you quit Maestro with an Auto Run going. Confirm the quit, and the next time you open Maestro each run continues where it stopped. A run saved by a quit stays resumable for 7 days; one saved by an update restart, for 1 hour.

@@ -145,6 +145,12 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		!otherAgentsBusy &&
 		!shellCommandsActive &&
 		runningBatchIds.length === resumableCount;
+	// Set when Restart and Resume came back busy for work this dialog cannot
+	// see (a terminal command, a Cue run, a queued message, a group chat). The
+	// restart's own check is the authority, so the dialog stops offering the
+	// resume path and offers the forced one instead.
+	const [resumeRefused, setResumeRefused] = useState(false);
+	const offerResume = onlyResumableWork && !resumeRefused;
 	const autoRunNoun = resumableCount === 1 ? 'Auto Run' : 'Auto Runs';
 	const [savingAutoRuns, setSavingAutoRuns] = useState(false);
 	// Check for updates on mount
@@ -352,6 +358,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 
 	const handleInstallUpdate = async () => {
 		if (!isLifecycleOwner) return;
+		setResumeRefused(false);
 		if (isAppActive || hasActiveShellCommands()) {
 			setShowBusyWarning(true);
 			return;
@@ -370,7 +377,10 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 		handleRestartResult(result);
 	};
 
-	const handleRestartNow = async () => {
+	// `force` is the user's explicit Restart Now Anyway: it skips the busy
+	// checks (still saving drafts and resumable Auto Runs). Restart and Resume
+	// is not forced, so work that starts or is found during the save holds it.
+	const restartNow = async (force: boolean) => {
 		if (!isLifecycleOwner) return;
 		const expectedVersion = requireDownloadedVersion();
 		if (!expectedVersion) return;
@@ -389,12 +399,17 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 			{
 				allowAutoRunResume,
 				expectedVersion,
-				force: !onlyResumableWork,
-				skipAutoRunWait: onlyResumableWork,
+				force,
+				skipAutoRunWait: !force,
 			}
 		);
+		if (!force && !result.ok && result.stage === 'busy' && result.work) {
+			setResumeRefused(true);
+		}
 		handleRestartResult(result);
 	};
+	const handleRestartAndResume = () => restartNow(false);
+	const handleRestartNowAnyway = () => restartNow(true);
 
 	const handleRestartWhenIdle = () => {
 		if (!isLifecycleOwner || restartCommitted) return;
@@ -550,7 +565,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 						Cancel
 					</button>
 					<button
-						onClick={handleRestartNow}
+						onClick={handleRestartNowAnyway}
 						className="flex-1 p-2 rounded text-xs font-bold transition-colors hover:opacity-90"
 						style={{
 							backgroundColor: theme.colors.warning,
@@ -576,10 +591,10 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 					/>
 					<div className="flex-1">
 						<div className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
-							{onlyResumableWork ? `${autoRunNoun} will resume` : 'Maestro is busy'}
+							{offerResume ? `${autoRunNoun} will resume` : 'Maestro is busy'}
 						</div>
 						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							{onlyResumableWork ? (
+							{offerResume ? (
 								<>
 									Maestro saves {resumableCount === 1 ? 'its' : 'each run’s'} place, restarts into
 									the new version, and continues at the task it was on. That task starts over from
@@ -588,6 +603,9 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 							) : (
 								<>
 									{(() => {
+										if (resumeRefused) {
+											return 'Work that cannot resume after a restart is running, such as an agent turn, a terminal command, a Cue run, a queued message, or a group chat.';
+										}
 										if (anySessionBusy && anyBatchRunning && shellCommandsActive) {
 											return 'Agents are working, Auto Runs are in progress, and shell commands are running.';
 										}
@@ -605,17 +623,17 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 										return 'One or more Auto Runs are in progress.';
 									})()}{' '}
 									{resumableCount > 0
-										? `Restarting now interrupts agent work in progress. ${autoRunNoun} resume${resumableCount === 1 ? 's' : ''} after the restart.`
+										? `Restarting now interrupts ${resumeRefused ? 'that work' : 'agent work in progress'}. ${autoRunNoun} resume${resumableCount === 1 ? 's' : ''} after the restart.`
 										: 'Restarting now will interrupt them.'}
 								</>
 							)}
 						</div>
 					</div>
 				</div>
-				{onlyResumableWork ? (
+				{offerResume ? (
 					<div className="flex flex-col gap-2">
 						<button
-							onClick={handleRestartNow}
+							onClick={handleRestartAndResume}
 							disabled={savingAutoRuns}
 							className="w-full flex items-center justify-center gap-2 p-2 rounded text-sm font-bold transition-colors hover:opacity-90 disabled:opacity-50"
 							style={{
@@ -685,7 +703,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 								Cancel
 							</button>
 							<button
-								onClick={handleRestartNow}
+								onClick={handleRestartNowAnyway}
 								className="flex-1 p-2 rounded text-xs font-bold transition-colors hover:opacity-90"
 								style={{
 									backgroundColor: theme.colors.warning,
