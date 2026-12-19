@@ -30,7 +30,16 @@ export function useProfilingAutoStop(): void {
 		const unsubscribe = window.maestro?.debug?.onProfilingAutoStopped?.((event) => {
 			useUIStore.getState().setProfilingBufferPercent(event.bufferPercent ?? 0);
 
+			// Nobody asked for this stop, so nobody is waiting on a modal: run the
+			// ordinary stop-and-save flow straight into the background. A later
+			// toast reports the saved path.
+			startProfilingCapture();
+			runProfilingCaptureInBackground();
+
 			const seconds = Math.round((event.elapsedMs ?? 0) / 1000);
+			// Announced after the background start on purpose: with in-app toasts
+			// off both fall back to the single-slot Center Flash, and the reason
+			// for an unrequested stop is the one the user needs to see.
 			notifyToast({
 				color: 'yellow',
 				title: 'Profiling',
@@ -39,13 +48,8 @@ export function useProfilingAutoStop(): void {
 				// by how busy the app is, not by how long the user waits.
 				message: `Trace buffer full after ${seconds}s. Capture ended early to keep it complete - saving to your Desktop.`,
 				dismissible: true,
+				flashWhenToastsOff: true,
 			});
-
-			// Nobody asked for this stop, so nobody is waiting on a modal: run the
-			// ordinary stop-and-save flow straight into the background. The toast
-			// above says it is happening and a second one reports the saved path.
-			startProfilingCapture();
-			runProfilingCaptureInBackground();
 		});
 
 		return () => {

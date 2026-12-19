@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }));
 
@@ -9,6 +9,7 @@ import {
 	useProfilingCaptureStore,
 } from '../../../renderer/services/profilingCapture';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { dismissCenterFlash, useCenterFlashStore } from '../../../renderer/stores/centerFlashStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 
 describe('profilingCapture service', () => {
@@ -26,6 +27,7 @@ describe('profilingCapture service', () => {
 		useUIStore.getState().setProfilingActive(true);
 		debug.stopProfiling.mockReturnValue(new Promise((r) => (resolveStop = r)));
 		(window as any).maestro = { debug, logger: {} };
+		dismissCenterFlash();
 	});
 
 	it('is idempotent while a run is in flight', () => {
@@ -65,5 +67,48 @@ describe('profilingCapture service', () => {
 		expect(useNotificationStore.getState().toasts).toHaveLength(0);
 		resetProfilingCapture();
 		expect(useProfilingCaptureStore.getState().phase).toBe('idle');
+	});
+
+	describe('with in-app toasts off', () => {
+		let savedDuration: number;
+
+		beforeEach(() => {
+			savedDuration = useNotificationStore.getState().config.defaultDuration;
+			useNotificationStore.getState().setDefaultDuration(-1);
+		});
+
+		afterEach(() => {
+			useNotificationStore.getState().setDefaultDuration(savedDuration);
+		});
+
+		it('flashes the full saved path instead of a toast nobody sees', async () => {
+			startProfilingCapture();
+			runProfilingCaptureInBackground();
+			expect(useCenterFlashStore.getState().active?.message).toBe('Performance profiling');
+			resolveStop({
+				success: true,
+				cancelled: false,
+				path: '/Users/me/Desktop/maestro-profile-2026-12-19T21-50-35.zip',
+				bundleSizeBytes: 5,
+			});
+			await vi.waitFor(() => expect(useProfilingCaptureStore.getState().phase).toBe('done'));
+			expect(useNotificationStore.getState().toasts).toHaveLength(0);
+			expect(useCenterFlashStore.getState().active).toMatchObject({
+				message: 'Performance profile saved',
+				detail: 'Saved to /Users/me/Desktop/maestro-profile-2026-12-19T21-50-35.zip',
+			});
+		});
+
+		it('flashes a failure too', async () => {
+			startProfilingCapture();
+			runProfilingCaptureInBackground();
+			resolveStop({ success: false, error: 'Disk full' });
+			await vi.waitFor(() => expect(useProfilingCaptureStore.getState().phase).toBe('error'));
+			expect(useCenterFlashStore.getState().active).toMatchObject({
+				message: 'Performance profile failed',
+				detail: 'Disk full',
+				color: 'red',
+			});
+		});
 	});
 });

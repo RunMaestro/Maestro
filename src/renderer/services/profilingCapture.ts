@@ -81,9 +81,10 @@ function announceBackgroundResult(): void {
 		notifyToast({
 			color: s.bufferExhausted ? 'yellow' : 'green',
 			title: 'Performance profile saved',
-			message: s.savedPath ? `${s.savedPath}\nClick for the file path.` : 'Click for details.',
+			message: s.savedPath ? `Saved to ${s.savedPath}` : 'Click for details.',
 			dismissible: true,
 			onClick: reopenModal,
+			flashWhenToastsOff: true,
 		});
 	} else if (s.phase === 'error') {
 		notifyToast({
@@ -92,6 +93,7 @@ function announceBackgroundResult(): void {
 			message: s.errorMessage || 'Failed to save profile',
 			dismissible: true,
 			onClick: reopenModal,
+			flashWhenToastsOff: true,
 		});
 	}
 }
@@ -181,6 +183,7 @@ export function runProfilingCaptureInBackground(): void {
 		message: 'Finishing the capture in the background. It saves to your Desktop when done.',
 		dismissible: true,
 		onClick: reopenModal,
+		flashWhenToastsOff: true,
 	});
 }
 
