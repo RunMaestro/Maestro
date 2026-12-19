@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+	ExpectedIpcError,
 	createHandler,
 	createDataHandler,
 	createIpcHandler,
@@ -19,7 +20,12 @@ import {
 	type IpcCustomResponse,
 } from '../../../main/utils/ipcHandler';
 
+vi.mock('../../../main/utils/sentry', () => ({
+	captureException: vi.fn(),
+}));
+
 import { logger } from '../../../main/utils/logger';
+import { captureException } from '../../../main/utils/sentry';
 
 describe('ipcHandler.ts', () => {
 	beforeEach(() => {
@@ -852,6 +858,151 @@ describe('ipcHandler.ts', () => {
 
 			expect(nullResult).toEqual({ success: true, data: null });
 			expect(undefinedResult).toEqual({ success: true, data: undefined });
+		});
+	});
+
+	describe('Sentry reporting', () => {
+		it('reports unexpected errors from createIpcHandler with context and operation', async () => {
+			const error = new Error('Unexpected IPC failure');
+			const handler = createIpcHandler(
+				{ context: '[AutoRun]', operation: 'writeDoc' },
+				async () => {
+					throw error;
+				}
+			);
+
+			const result = await handler({});
+
+			expect(result).toEqual({ success: false, error: 'Error: Unexpected IPC failure' });
+			expect(logger.error).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledWith(error, {
+				context: '[AutoRun]',
+				operation: 'writeDoc',
+			});
+		});
+
+		it('reports unexpected errors from createIpcDataHandler with context and operation', async () => {
+			const error = new Error('Unexpected data failure');
+			const handler = createIpcDataHandler(
+				{ context: '[Settings]', operation: 'load' },
+				async () => {
+					throw error;
+				}
+			);
+
+			const result = await handler({});
+
+			expect(result).toEqual({ success: false, error: 'Error: Unexpected data failure' });
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(captureException).toHaveBeenCalledWith(error, {
+				context: '[Settings]',
+				operation: 'load',
+			});
+		});
+
+		it('reports unexpected non-Error thrown values from createHandler and createDataHandler', async () => {
+			const h1 = createHandler({ context: '[Test]', operation: 'rawThrow' }, async () => {
+				throw 'boom';
+			});
+			const h2 = createDataHandler({ context: '[Test]', operation: 'rawDataThrow' }, async () => {
+				throw 'data boom';
+			});
+
+			await h1();
+			await h2();
+
+			expect(captureException).toHaveBeenNthCalledWith(1, 'boom', {
+				context: '[Test]',
+				operation: 'rawThrow',
+			});
+			expect(captureException).toHaveBeenNthCalledWith(2, 'data boom', {
+				context: '[Test]',
+				operation: 'rawDataThrow',
+			});
+		});
+
+		it('skips captureException for ExpectedIpcError while still logging and returning failure', async () => {
+			const error = new ExpectedIpcError('Folder not found');
+			const handler = createIpcHandler({ context: '[Files]', operation: 'open' }, async () => {
+				throw error;
+			});
+
+			const result = await handler({});
+
+			expect(result).toEqual({ success: false, error: 'ExpectedIpcError: Folder not found' });
+			expect(logger.error).toHaveBeenCalledTimes(1);
+			expect(captureException).not.toHaveBeenCalled();
+		});
+
+		it('uses isExpectedError predicate to keep expected domain errors out of Sentry', async () => {
+			class ExpectedDomainError extends Error {}
+			const isExpectedError = (err: unknown): boolean => err instanceof ExpectedDomainError;
+			const expected = new ExpectedDomainError('Stale config');
+			const unexpected = new Error('Crash');
+
+			const expectedHandler = createIpcHandler(
+				{ context: '[Cue]', operation: 'save', isExpectedError },
+				async () => {
+					throw expected;
+				}
+			);
+			const unexpectedHandler = createIpcHandler(
+				{ context: '[Cue]', operation: 'save', isExpectedError },
+				async () => {
+					throw unexpected;
+				}
+			);
+
+			expect(await expectedHandler({})).toEqual({
+				success: false,
+				error: 'Error: Stale config',
+			});
+			expect(captureException).not.toHaveBeenCalled();
+
+			expect(await unexpectedHandler({})).toEqual({
+				success: false,
+				error: 'Error: Crash',
+			});
+			expect(captureException).toHaveBeenCalledWith(unexpected, {
+				context: '[Cue]',
+				operation: 'save',
+			});
+		});
+
+		it('skips captureException when precondition throws ExpectedIpcError, reports otherwise', async () => {
+			const expectedPre = createIpcHandler(
+				{
+					context: '[Symphony]',
+					operation: 'list',
+					precondition: () => {
+						throw new ExpectedIpcError('SymphonyDisabled');
+					},
+				},
+				async () => ({ items: [] })
+			);
+			const unexpectedPre = createIpcHandler(
+				{
+					context: '[Symphony]',
+					operation: 'list',
+					precondition: () => {
+						throw new Error('Unexpected guard bug');
+					},
+				},
+				async () => ({ items: [] })
+			);
+
+			expect(await expectedPre({})).toEqual({
+				success: false,
+				error: 'ExpectedIpcError: SymphonyDisabled',
+			});
+			expect(captureException).not.toHaveBeenCalled();
+
+			expect(await unexpectedPre({})).toEqual({
+				success: false,
+				error: 'Error: Unexpected guard bug',
+			});
+			expect(captureException).toHaveBeenCalledTimes(1);
 		});
 	});
 
