@@ -502,9 +502,12 @@ export function getQueueBusyContext(
 	const targetTab = tabs.find((t) => t.id === item.tabId);
 	const queue = session.executionQueue ?? [];
 	const position = queue.findIndex((queued) => queued.id === item.id);
+	// A consult hold only blocks items queued behind it (firstRunnableQueueIndex), so
+	// an item ahead of its tab's hold is not held by it.
+	const holdScope = position >= 0 ? queue.slice(0, position) : queue;
 	return {
 		targetTabBusy: targetTab?.state === 'busy',
-		targetTabConsultHeld: hasConsultHoldForTab(queue, item.tabId),
+		targetTabConsultHeld: hasConsultHoldForTab(holdScope, item.tabId),
 		precedingConnectionHold:
 			position > 0 && queue.slice(0, position).some((queued) => queued.waitingForConnection),
 		otherBusyTabs: tabs

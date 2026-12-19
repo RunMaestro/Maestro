@@ -410,6 +410,19 @@ describe('getWaitingForOtherTabTitle', () => {
 		).toBeNull();
 	});
 
+	it('still names the other tab for an item ahead of its own tab consult hold', () => {
+		// The hold sits behind this item, so it cannot block it: the queue runs this item first.
+		const followUp = tabItem('q1', 'tab-1');
+		const held: QueuedItem = { ...tabItem('held', 'tab-1'), awaitingConsult: CONSULT_HOLD };
+		const sessionAhead = {
+			aiTabs: [tab('tab-1', 'idle'), tab('tab-2', 'busy', 'Refactor')],
+			executionQueue: [followUp, held],
+		} as unknown as Session;
+		expect(
+			getWaitingForOtherTabTitle(followUp, getQueueBusyContext(sessionAhead, followUp))
+		).toContain('"Refactor" is working');
+	});
+
 	it('still names the other tab when the consult hold sits on a different tab', () => {
 		const heldElsewhere: QueuedItem = {
 			...tabItem('held', 'tab-9'),
