@@ -562,7 +562,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		// The prompt is in, so send()'s remaining submit taps have nothing left to
 		// submit - and this is also the moment the steer gate opens, after which a
 		// stray tap would land inside a half-typed steer.
-		driver.cancelSubmitRetries();
+		driver.noteTurnStarted();
 		if (firstByteTimer) {
 			clearTimeout(firstByteTimer);
 			firstByteTimer = null;

@@ -251,6 +251,7 @@ describe('system IPC handlers', () => {
 				'power:addReason',
 				'power:removeReason',
 				// Clipboard handlers
+				'app:getStartedAt',
 				'clipboard:writeText',
 				'clipboard:writeImage',
 				'clipboard:readImage',

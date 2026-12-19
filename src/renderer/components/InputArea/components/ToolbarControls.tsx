@@ -31,9 +31,8 @@ import { DictationButton } from '../../ui/DictationButton';
 import type { DictationTarget } from '../../../utils/dictationTargets';
 import { SkeletonBox } from '../../ui/SkeletonBox';
 import { isCoarsePointer } from '../../../utils/touch';
-import { useViewportBreakpoint } from '../../../hooks/ui';
+import { useOptionalContentFits, useViewportBreakpoint } from '../../../hooks/ui';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
-import { useOptionalContentFits } from '../../../hooks/ui/useOptionalLabelFits';
 import { nextPermissionMode } from '../../../utils/tabHelpers';
 import { ImageAttachInput, type ComposerCapabilities } from '../../ChatComposer';
 import {
@@ -295,16 +294,18 @@ export const ToolbarControls = memo(function ToolbarControls({
 		rawPermissionMode === 'standard' && !hasStandardCapability ? 'full' : rawPermissionMode;
 
 	// The toggle pills drop their labels to icons when the row is too narrow for
-	// them, instead of wrapping onto a second line. `toggleCount` reserves the
-	// icon row so wrapping never clips an action.
+	// them, instead of wrapping or painting over the model and effort pills.
+	// `toggleCount` reserves the icon row so the group never clips an action.
 	const toggleGroupRef = useRef<HTMLDivElement>(null);
 	const showSaveToHistoryToggle = capabilities.saveToHistory && !!onToggleTabSaveToHistory;
+	const showPermissionToggle = capabilities.permission;
 	const showThinkingToggle = capabilities.thinking && !!onToggleTabShowThinking;
 	const toggleCount =
-		Number(showSaveToHistoryToggle) + Number(capabilities.permission) + Number(showThinkingToggle);
+		Number(showSaveToHistoryToggle) + Number(showPermissionToggle) + Number(showThinkingToggle);
 	const toggleLabelsFit = useOptionalContentFits(toggleGroupRef, {
-		contentKey: `${showToggleGroup}:${showSaveToHistoryToggle}:${capabilities.permission}:${showThinkingToggle}:${agentId}:${currentPermissionMode}:${tabShowThinking}`,
+		contentKey: `${showToggleGroup}:${showSaveToHistoryToggle}:${showPermissionToggle}:${showThinkingToggle}:${agentId}:${currentPermissionMode}:${tabShowThinking}`,
 	});
+	const togglePillClass = `inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap text-2xs rounded-full cursor-pointer transition-all ${toggleLabelsFit ? 'px-2' : 'w-7'}`;
 
 	// Advertise the full-screen model/effort switcher from inside the dropdowns
 	// the user already opened, which is where they are thinking about the
@@ -659,8 +660,16 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// stretches to match it - without this the pills float in the middle with
 	// dead space under them.
 	return (
-		<div className="mt-auto flex min-w-0 flex-wrap items-center gap-2 px-2 pb-2 pt-1">
-			<div className="flex min-w-0 flex-wrap items-center gap-1">
+		<div className="mt-auto flex min-w-0 flex-wrap items-center gap-1 px-2 pb-2 pt-1">
+			{/* The pills must not shrink below their labels: with `min-w-0` here they
+			    overflowed under the toggle group, which painted "default" through
+			    "History" on a narrow main panel. The toggle group beside it takes
+			    what is left and drops its labels to icons instead. Terminal mode
+			    keeps `min-w-0 flex-1` so a long cwd truncates. */}
+			<div
+				className={`flex gap-1 items-center ${isTerminalMode ? 'min-w-0 flex-1' : 'shrink-0'}`}
+				data-testid="toolbar-primary-group"
+			>
 				{isTerminalMode && (
 					<div
 						className="text-xs font-mono opacity-60 px-2 truncate"
@@ -814,15 +823,16 @@ export const ToolbarControls = memo(function ToolbarControls({
 				// of the available space decides whether the full labels fit.
 				style={{ minWidth: `${toggleCount * 1.75 + Math.max(0, toggleCount - 1) * 0.25}rem` }}
 				data-tour="toolbar-toggles"
+				data-testid="toolbar-toggle-group"
 			>
 				<div className="ml-auto flex w-max items-center gap-1">
 					{showSaveToHistoryToggle && (
 						<button
 							onClick={onToggleTabSaveToHistory}
 							data-composer-toggle="history"
-							className={`inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap text-2xs rounded-full cursor-pointer transition-all ${toggleLabelsFit ? 'px-2' : 'w-7'} ${
-								tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'
-							}`}
+							aria-label={`Save to History: ${tabSaveToHistory ? 'on' : 'off'}`}
+							aria-pressed={tabSaveToHistory}
+							className={`${togglePillClass} ${tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'}`}
 							style={{
 								backgroundColor: tabSaveToHistory ? `${theme.colors.accent}25` : 'transparent',
 								color: tabSaveToHistory ? theme.colors.accent : theme.colors.textDim,
@@ -831,14 +841,12 @@ export const ToolbarControls = memo(function ToolbarControls({
 									: '1px solid transparent',
 							}}
 							title={`Save to History${shortcutSuffix(tabShortcuts.toggleSaveToHistory?.keys)} - Synopsis added after each completion`}
-							aria-label={`Save to History: ${tabSaveToHistory ? 'on' : 'off'}`}
-							aria-pressed={tabSaveToHistory}
 						>
 							<History className="w-3.5 h-3.5" />
 							{toggleLabelsFit && <span>History</span>}
 						</button>
 					)}
-					{capabilities.permission && (
+					{showPermissionToggle && (
 						<button
 							onClick={() =>
 								onPermissionModeChange(
@@ -846,7 +854,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 								)
 							}
 							data-permission-mode={currentPermissionMode}
-							className={`inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap text-2xs rounded-full cursor-pointer transition-all ${toggleLabelsFit ? 'px-2' : 'w-7'} ${
+							aria-label={getPermissionModeLabel(currentPermissionMode, agentId)}
+							className={`${togglePillClass} ${
 								currentPermissionMode === 'standard' ? 'opacity-40 hover:opacity-70' : ''
 							}`}
 							style={{
@@ -873,7 +882,6 @@ export const ToolbarControls = memo(function ToolbarControls({
 								currentPermissionMode,
 								agentId
 							)}${shortcutSuffix(tabShortcuts.toggleReadOnlyMode?.keys)}`}
-							aria-label={getPermissionModeLabel(currentPermissionMode, agentId)}
 						>
 							<Eye className="w-3.5 h-3.5" />
 							{toggleLabelsFit && (
@@ -885,9 +893,11 @@ export const ToolbarControls = memo(function ToolbarControls({
 						<button
 							onClick={onToggleTabShowThinking}
 							data-composer-toggle="thinking"
+							aria-label={`Thinking: ${tabShowThinking === 'on' ? 'temporary' : tabShowThinking}`}
 							data-thinking-active={tabShowThinking !== 'off' ? 'true' : undefined}
 							data-thinking-mode={tabShowThinking}
-							className={`relative inline-flex h-7 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap text-2xs rounded-full cursor-pointer transition-all ${toggleLabelsFit ? 'px-2' : 'w-7'} ${
+							aria-pressed={tabShowThinking !== 'off'}
+							className={`relative ${togglePillClass} ${
 								tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'
 							}`}
 							style={{
@@ -917,8 +927,6 @@ export const ToolbarControls = memo(function ToolbarControls({
 										? 'Thinking (temporary) - Click for sticky mode'
 										: 'Thinking (sticky) - Click to turn off'
 							}${shortcutSuffix(tabShortcuts.toggleShowThinking?.keys)}`}
-							aria-label={`Thinking: ${tabShowThinking === 'on' ? 'temporary' : tabShowThinking}`}
-							aria-pressed={tabShowThinking !== 'off'}
 						>
 							<Brain className="w-3.5 h-3.5" />
 							{toggleLabelsFit && <span>Thinking</span>}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Users } from 'lucide-react';
 import { useWizard } from '../../WizardContext';
 import { useSettingsStore } from '../../../../stores/settingsStore';
@@ -16,6 +16,9 @@ import { WizardMessageBubble } from '../../shared/WizardMessageBubble';
 import { ReadyToProceedPanel } from '../../shared/ReadyToProceedPanel';
 import { StreamingResponseBubble } from '../../shared/StreamingResponseBubble';
 import { ThinkingDisplay } from '../../shared/ThinkingDisplay';
+import { useAgentModelEffortOptions } from '../../../../hooks/agent/useAgentModelEffortOptions';
+import { useModelEffortMenus } from '../../../InputArea/hooks/useModelEffortMenus';
+import { eventMatchesShortcutKeys } from '../../../../utils/shortcutMatch';
 import {
 	ConversationErrorPanel,
 	ConversationInputPanel,
@@ -23,6 +26,7 @@ import {
 } from './components';
 import {
 	useConversationAnnouncements,
+	useConversationAttachments,
 	useConversationAutoContinue,
 	useConversationBootstrap,
 	useConversationScrollFocus,
@@ -77,7 +81,7 @@ export function ConversationScreen({
 	const initialQuestionAddedRef = useRef(false);
 	const autoSentOpeningRef = useRef(false);
 	const showThinkingRef = useRef(showThinking);
-	const handleSendMessageRef = useRef<(() => void) | null>(null);
+	const sendAutoContinueRef = useRef<(() => void) | null>(null);
 
 	useEffect(() => {
 		showThinkingRef.current = showThinking;
@@ -114,6 +118,27 @@ export function ConversationScreen({
 		setPlannerModel,
 	});
 
+	// Any model the provider offers, for the rest of this run (issue #2346).
+	// Discovery is the same one the composer's model pill reads.
+	const modelOptions = useAgentModelEffortOptions(state.selectedAgent ?? undefined);
+	const modelMenus = useModelEffortMenus();
+	const modelShortcutKeys = useSettingsStore((s) => s.shortcuts.openModelEffort?.keys);
+	const { setModelMenuOpen } = modelMenus;
+
+	const { selectModel: selectPlannerModel } = plannerModel;
+	const handleSelectPlannerModel = useCallback(
+		(model: string) => {
+			selectPlannerModel(model);
+			setModelMenuOpen(false);
+		},
+		[selectPlannerModel, setModelMenuOpen]
+	);
+
+	const conversationAttachments = useConversationAttachments({
+		selectedAgent: state.selectedAgent,
+		sessionSshRemoteConfig: state.sessionSshRemoteConfig,
+	});
+
 	const { announcement, announcementKey, announce } = useConversationAnnouncements({
 		isReadyToProceed: state.isReadyToProceed,
 		confidenceLevel: state.confidenceLevel,
@@ -140,12 +165,16 @@ export function ConversationScreen({
 		isConversationLoading: state.isConversationLoading,
 		isSendingRef,
 		setInputValue,
-		handleSendMessageRef,
+		sendAutoContinueRef,
 	});
 
-	const { handleSendMessage, sendOpeningMessage } = useWizardConversationSend({
+	const { handleSendMessage, sendAutoContinue, sendOpeningMessage } = useWizardConversationSend({
 		state,
 		inputValue,
+		stagedAttachments: conversationAttachments.attachments,
+		clearStagedAttachments: conversationAttachments.clearAttachments,
+		restoreStagedAttachments: conversationAttachments.restoreAttachments,
+		isReadingAttachments: conversationAttachments.isReadingAttachments,
 		showInitialQuestion,
 		initialQuestion,
 		refs: conversationRefs,
@@ -159,9 +188,15 @@ export function ConversationScreen({
 		scheduleAutoContinue,
 	});
 
-	useEffect(() => {
-		handleSendMessageRef.current = handleSendMessage;
-	}, [handleSendMessage]);
+	// A layout effect, so the ref holds this render's sender before ANY passive
+	// effect runs. The auto-continue effect (declared earlier, in
+	// useConversationAutoContinue) fires in the same commit that puts the
+	// continuation text in the composer; a passive update here would land after
+	// it, hand it the previous render's sender (which still sees an empty
+	// composer), and the continuation would sit unsent.
+	useLayoutEffect(() => {
+		sendAutoContinueRef.current = sendAutoContinue;
+	}, [sendAutoContinue]);
 
 	// The agent opens the conversation whenever there is something for it to
 	// read: playbooks the user chose to build on, or an existing project in the
@@ -210,9 +245,17 @@ export function ConversationScreen({
 			if (e.key === 'Escape' && !isImeComposing(e)) {
 				e.preventDefault();
 				previousStep();
+				return;
+			}
+			// The chord that retunes a tab's model and effort elsewhere opens the
+			// planner's model dropdown here: the same question, asked of this run.
+			if (eventMatchesShortcutKeys(e.nativeEvent, modelShortcutKeys)) {
+				e.preventDefault();
+				e.stopPropagation();
+				setModelMenuOpen((open) => !open);
 			}
 		},
-		[previousStep]
+		[previousStep, modelShortcutKeys, setModelMenuOpen]
 	);
 
 	const handleLetsGo = useCallback(() => {
@@ -255,6 +298,14 @@ export function ConversationScreen({
 						isOverridden={plannerModel.isOverridden}
 						onUseTopTier={plannerModel.useTopTier}
 						onUseAgentDefault={plannerModel.useAgentDefault}
+						modelPicker={{
+							availableModels: modelOptions.models,
+							onSelectModel: handleSelectPlannerModel,
+							onRefreshModels: modelOptions.refreshModels,
+							refreshingModels: modelOptions.refreshingModels,
+							menus: modelMenus,
+							shortcutKeys: modelShortcutKeys,
+						}}
 					/>
 					{crewEnabled && (
 						<button
@@ -360,6 +411,12 @@ export function ConversationScreen({
 				showThinking={showThinking}
 				setShowThinking={setShowThinking}
 				onSendMessage={handleSendMessage}
+				attachments={conversationAttachments.attachments}
+				attachmentNotice={conversationAttachments.notice}
+				isReadingAttachments={conversationAttachments.isReadingAttachments}
+				canAttachImages={conversationAttachments.canAttachImages}
+				onAddFiles={conversationAttachments.addFiles}
+				onRemoveAttachment={conversationAttachments.removeAttachment}
 			/>
 
 			<style>{`

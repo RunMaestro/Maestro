@@ -249,6 +249,8 @@ export function createAppApi() {
 		quitConfirmationPending: () => {
 			ipcRenderer.send('app:quitConfirmationPending');
 		},
+		/** When the app started (ms since epoch). Format with `describeAppUptime()`. */
+		getStartedAt: (): Promise<number> => ipcRenderer.invoke('app:getStartedAt'),
 		/**
 		 * Tell the main process the renderer is saving sessions before confirming quit.
 		 * Re-arms the safety timeout to a longer save deadline so slow writes can finish

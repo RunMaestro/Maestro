@@ -2,6 +2,14 @@
 
 Guide to the code an agent touches when it works on Local Models (the catalog, runtimes, the model server, the token proxy, System One, semantic search, the housekeeping tasks) or on A Cappella, the voice interface. Architecture lives in [docs/architecture/local-models.md](../architecture/local-models.md) and [docs/architecture/acappella/](../architecture/acappella/); user docs in [docs/local-models.md](../local-models.md) and [docs/voice-mode.md](../voice-mode.md).
 
+## Voice owns no model stack
+
+Local Models is the core service for every model, and A Cappella consumes it like any other feature. Voice words for a model (slot, capability, setup bundle) live in `src/shared/acappella/voice-models.ts`, keyed by core model id, and a local voice provider leases or loads its model through the core. Never add a catalog, a download path, or a runtime under `src/main/acappella/`.
+
+## Voice Setup is consent, not a session
+
+Enabling A Cappella opens no device, downloads nothing, and registers no hotkey. A session begins only from an explicit trigger (composer microphone, global hotkey, command palette, Left Bar menu, wake word, paired phone). The one surface that appears on its own is **Voice Setup** (`Settings/ACappella/VoiceSetupModal.tsx`), offered when the Encore flag is switched on: it is a consent prompt, not a session, it fetches nothing until the user presses Download, and **Later** leaves voice enabled and unconfigured. That is deliberate: the default provider trio is the LOCAL one (`DEFAULT_PROVIDER_IDS` in `providers/provider-registry.ts`), so without models a session refuses by name instead of transcribing nothing while looking healthy.
+
 ## Commonly-reimplemented functions: Local Models and voice
 
 These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.

@@ -76,6 +76,7 @@ import {
 	ADD_DIR_SETTLE_MS,
 	chunkPromptForPty,
 	DIALOG_ANSWER_TAP_QUIET_MS,
+	INJECT_ECHO_SETTLE_MS,
 	CLAUDE_PASTE_THRESHOLD_CHARS,
 	expandPromptTabs,
 	normalizeInjectedText,
@@ -193,6 +194,25 @@ function inkRepaint(rowsUp: number, rows: string[]): string {
 // only at 40+ cells, so a short rule is not an editor).
 const EDITOR_RULE = '─'.repeat(80);
 const EDITOR = `\r\n${EDITOR_RULE}\r\n❯ \r\n${EDITOR_RULE}\r\n`;
+
+// claude 2.1.351's LSP plugin recommendation as it draws it, heading to options.
+const LSP_DIALOG_ROWS = [
+	'  LSP plugin recommendation',
+	'',
+	'  LSP provides code intelligence like go-to-definition and error checking',
+	'',
+	'  Plugin: typescript-lsp',
+	'  Marketplace: claude-plugins-official',
+	'  Triggered by: .mjs files',
+	'  Description: TypeScript/JavaScript language server for enhanced code intelligence',
+	'',
+	'  Plugins can run code on your computer, with access to your files and shell.',
+	'  Install this LSP plugin?',
+	'  ❯ 1. Not now',
+	'    2. Yes, install',
+	'    3. Never for this plugin',
+	'    4. Disable all LSP recommendations',
+];
 
 describe('TuiDriver', () => {
 	beforeEach(() => {
@@ -825,6 +845,52 @@ describe('TuiDriver', () => {
 			expect(writes()).toEqual(['\x1b[B', '\r']);
 			expect(accepted).toHaveBeenCalledTimes(1);
 			expect(readyTimeout).not.toHaveBeenCalled();
+		});
+
+		it('answers the next dialog when claude repaints it over the last without its heading (2.1.353)', async () => {
+			// claude 2.1.353 repaints only the cells that change. The next directory's
+			// dialog keeps the heading row of the one just answered, so the heading is
+			// never written again: only the path and option rows are.
+			const driver = await makeAddDirDriver(['--add-dir', '/work/a', '--add-dir', '/work/b']);
+			const accepted = onEvent(driver, 'add-dir-accepted');
+			const blocked = onEvent(driver, 'startup-dialog-blocked');
+			const footer = 'enter to confirm · esc to exit';
+			const body =
+				"This session hasn't worked here before. Is this a directory you created or one you trust?";
+
+			feed(
+				inkFrame([
+					'─'.repeat(80),
+					'Adding a new directory:',
+					'',
+					'/work/a',
+					'',
+					body,
+					'',
+					'❯ No, start without it',
+					'  Yes, add it',
+					'',
+					footer,
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			feed(inkRepaint(4, ['  No, start without it', '❯ Yes, add it', '', footer]));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(1);
+
+			// The second dialog: path row, then the options back on their default.
+			feed(
+				`\x1b[8A\r\x1b[2K/work/b\r\n\x1b[3B\r${inkFrame(['❯ No, start without it', '  Yes, add it', '', footer])}`
+			);
+			expect(blocked).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r', '\x1b[B']);
+			feed(inkRepaint(4, ['  No, start without it', '❯ Yes, add it', '', footer]));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r', '\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(2);
+			expect(blocked).not.toHaveBeenCalled();
 		});
 
 		it('also answers "Yes, add it" for a directory not passed with --add-dir', async () => {
@@ -1471,21 +1537,7 @@ describe('TuiDriver', () => {
 					'∷ Copied to me@example.com. The original stays with the account that started it.',
 					'',
 					'─'.repeat(mainWidth),
-					'  LSP plugin recommendation',
-					'',
-					'  LSP provides code intelligence like go-to-definition and error checking',
-					'',
-					'  Plugin: typescript-lsp',
-					'  Marketplace: claude-plugins-official',
-					'  Triggered by: .mjs files',
-					'  Description: TypeScript/JavaScript language server for enhanced code intelligence',
-					'',
-					'  Plugins can run code on your computer, with access to your files and shell.',
-					'  Install this LSP plugin?',
-					'  ❯ 1. Not now',
-					'    2. Yes, install',
-					'    3. Never for this plugin',
-					'    4. Disable all LSP recommendations',
+					...LSP_DIALOG_ROWS,
 					`${''.padEnd(mainWidth)}${pane}`,
 					'  enter to confirm · esc to cancel',
 				])
@@ -2185,6 +2237,102 @@ describe('TuiDriver', () => {
 			vi.advanceTimersByTime(SEND_ENTER_DELAY_MS);
 			// No second write - we'd otherwise be writing to a dead PTY.
 			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	describe('send(): a dialog that takes the keyboard after ready', () => {
+		// 2026-12-17, claude 2.1.351: the LSP plugin recommendation popped over a
+		// resumed conversation's editor a moment after `ready`. It swallowed the
+		// first chunks of the prompt and closed itself 30s later, and claude
+		// received the rest: three turns failed as prompt_truncated.
+		useFakeTimersLifecycle();
+
+		const FOOTER = '  enter to confirm · esc to cancel';
+		const DIALOG = [EDITOR_RULE, ...LSP_DIALOG_ROWS, '', FOOTER];
+		// Ink repaints the dialog over the editor box, and the box over the dialog.
+		const dialogOverEditor = inkRepaint(3, DIALOG);
+		const editorOverDialog = `\x1b[${DIALOG.length}A\r\x1b[J${inkFrame([EDITOR_RULE, '❯ ', EDITOR_RULE])}`;
+
+		async function readyResumedDriver(): Promise<TuiDriver> {
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: ['--resume', 'abc'],
+				cwd: '/work',
+				env: {},
+			});
+			await driver.start();
+			const readyHandler = onEvent(driver, 'ready');
+			feed(EDITOR);
+			await vi.advanceTimersByTimeAsync(RESUME_READY_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			mockPtyProcess.write.mockClear();
+			return driver;
+		}
+
+		it('answers the dialog, empties the composer and types the whole prompt again', async () => {
+			const driver = await readyResumedDriver();
+			const answered = onEvent(driver, 'dialog-answered');
+			const first = 'a'.repeat(PROMPT_CHUNK_MAX_BYTES);
+			const prompt = `${first}${'b'.repeat(PROMPT_CHUNK_MAX_BYTES)}${'c'.repeat(10)}`;
+			const sending = driver.send(prompt);
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			expect(writes()).toEqual([first]);
+
+			// The dialog took the first chunk. Nothing more is typed into it, and its
+			// rule puts it off with "Not now".
+			feed(dialogOverEditor);
+			await vi.advanceTimersByTimeAsync(ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual([first, '\r']);
+			expect(answered).toHaveBeenCalledWith('lsp-recommendation');
+
+			// The editor is back. Once the screen settles the composer is emptied
+			// and the prompt typed from its first byte.
+			feed(editorOverDialog);
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			expect(writes().slice(2)).toEqual(['\u0015\u0015']);
+			await vi.advanceTimersByTimeAsync(PROMPT_CHUNK_DRAIN_TIMEOUT_MS + INJECT_ECHO_SETTLE_MS);
+			expect(writes().slice(3)).toEqual([first]);
+			while (writes().slice(3).join('') !== prompt) {
+				feed('redraw');
+				await vi.advanceTimersByTimeAsync(PROMPT_CHUNK_INTERVAL_MS);
+			}
+			await sending;
+
+			await vi.advanceTimersByTimeAsync(SEND_ENTER_DELAY_MS);
+			expect(writes().at(-1)).toBe('\r');
+			expect(writes().filter((w) => w === '\r')).toHaveLength(2);
+		});
+
+		it('never submits while a dialog owns the keyboard: its Enter would confirm an option', async () => {
+			const driver = await readyResumedDriver();
+			feed(dialogOverEditor);
+			driver.resubmit();
+			expect(writes()).toEqual([]);
+		});
+
+		it('reads a heading inside the drawn editor box as text, not a dialog', async () => {
+			const driver = await readyResumedDriver();
+			feed(
+				inkRepaint(3, [
+					EDITOR_RULE,
+					'❯ the next line quotes it',
+					'  LSP plugin recommendation',
+					EDITOR_RULE,
+				])
+			);
+			const sending = driver.send('hello');
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			await sending;
+			await vi.advanceTimersByTimeAsync(SEND_ENTER_DELAY_MS);
+			expect(writes()).toEqual(['hello', '\r']);
+		});
+
+		it('leaves dialogs alone once the turn has started', async () => {
+			const driver = await readyResumedDriver();
+			driver.noteTurnStarted();
+			feed(dialogOverEditor);
+			await vi.advanceTimersByTimeAsync(ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual([]);
 		});
 	});
 

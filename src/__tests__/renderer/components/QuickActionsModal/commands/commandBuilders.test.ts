@@ -950,11 +950,14 @@ describe('QuickActions command builders', () => {
 			getFeedbackDraft: () => ({ isMinimized: false, setMinimized: vi.fn() }),
 			createDebugPackage: vi.fn(),
 			notifyToast: vi.fn(),
+			notifyCenterFlash: vi.fn(),
 			openUrl: vi.fn(),
 			toggleDevtools: vi.fn(),
 			shortcuts: {},
 		}).map((a) => a.id);
 		expect(supportIds).toContain('createDebugPackage');
+		// No start time yet: no uptime row to show a blank answer in.
+		expect(supportIds).not.toContain('appUptime');
 		expect(supportIds).toContain('leaderboard');
 		expect(supportIds).toContain('privacy');
 		expect(supportIds[supportIds.indexOf('about') + 1]).toBe('didYouKnow');
@@ -980,6 +983,43 @@ describe('QuickActions command builders', () => {
 		}).map((a) => a.id);
 		expect(debugCommandIds).toContain('debugReleaseQueued');
 		expect(debugCommandIds).toContain('debugAgentProbe');
+	});
+
+	it('shows the app uptime in the palette row and flashes it on Enter', () => {
+		const notifyCenterFlash = vi.fn();
+		const setQuickActionOpen = vi.fn();
+		const now = Date.now();
+		const commands = buildSupportCommands({
+			setQuickActionOpen,
+			setSettingsModalOpen: vi.fn(),
+			setSettingsTab: vi.fn(),
+			setShortcutsHelpOpen: vi.fn(),
+			setAboutModalOpen: vi.fn(),
+			onOpenLeaderboardRegistration: vi.fn(),
+			isLeaderboardRegistered: false,
+			setFeedbackModalOpen: vi.fn(),
+			setLogViewerOpen: vi.fn(),
+			setProcessMonitorOpen: vi.fn(),
+			getFeedbackDraft: () => ({ isMinimized: false, setMinimized: vi.fn() }),
+			createDebugPackage: vi.fn(),
+			notifyToast: vi.fn(),
+			notifyCenterFlash,
+			appStartedAt: now - (6 * 24 + 7) * 60 * 60 * 1000,
+			openUrl: vi.fn(),
+			toggleDevtools: vi.fn(),
+			shortcuts: {},
+		});
+		const uptime = commands.find((a) => a.id === 'appUptime');
+		expect(uptime?.label).toBe('Show Maestro Uptime');
+		// The label is what the palette searches, so "uptime" must be in it.
+		expect(uptime?.label.toLowerCase()).toContain('uptime');
+		expect(uptime?.subtext).toMatch(/^Up 6d 7h, since /);
+
+		uptime?.action();
+		expect(notifyCenterFlash).toHaveBeenCalledWith(
+			expect.objectContaining({ message: 'Maestro up 6d 7h' })
+		);
+		expect(setQuickActionOpen).toHaveBeenCalledWith(false);
 	});
 
 	it('offers one Check for Updates or Rollback command', () => {

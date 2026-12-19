@@ -6,8 +6,8 @@
  * Why a bus: the Left Bar loads closed/named starred sessions from disk into a
  * local cache. Without a signal, that cache only refreshed when the agent count
  * changed, so starring/unstarring an open tab left a stale closed twin behind.
- * Every place that toggles a star calls persistTabStarred (or, for closed
- * sessions, notifyStarredSessionsChanged directly) so the cache stays in sync.
+ * Every place that toggles a star calls persistTabStarred (open tabs) or
+ * persistSessionStarred (closed sessions) so the cache stays in sync.
  */
 
 import type { Session, AITab } from '../types';
@@ -33,38 +33,58 @@ export function onStarredSessionsChanged(handler: () => void): () => void {
 	return () => window.removeEventListener(STARRED_CHANGED_EVENT, listener);
 }
 
+/** Identifies one provider session for a star write. */
+export interface StarredSessionRef {
+	agentId: string;
+	projectPath: string;
+	agentSessionId: string;
+}
+
 /**
- * Persist a tab's starred state to its provider's session storage and notify
- * listeners once the write resolves. Centralizes the claude-vs-generic branch
- * that was duplicated across the desktop toggle, the tab context menu, and the
- * remote (web) handler. No-op when the tab has no agentSessionId.
+ * Write one session's star to the store its provider reads from, then notify
+ * listeners. Claude keeps stars in its own origins store and every other
+ * provider uses the generic one, so a Claude star written to the generic store
+ * succeeds silently and changes nothing. Every star write goes through here so
+ * no caller has to know that. Rejects when the write fails.
+ */
+export async function persistSessionStarred(
+	{ agentId, projectPath, agentSessionId }: StarredSessionRef,
+	starred: boolean
+): Promise<void> {
+	if (agentId === 'claude-code') {
+		await window.maestro.claude.updateSessionStarred(projectPath, agentSessionId, starred);
+	} else {
+		await window.maestro.agentSessions.setSessionStarred(
+			agentId,
+			projectPath,
+			agentSessionId,
+			starred
+		);
+	}
+	notifyStarredSessionsChanged();
+}
+
+/**
+ * Persist an open tab's starred state, reporting a failed write to Sentry.
+ * No-op when the tab has no agentSessionId.
  */
 export function persistTabStarred(session: Session, tab: AITab, starred: boolean): void {
 	const agentId = resolveTabNativeProvider(tab, session);
 	tab = projectTabProvider(session, tab, agentId).tab!;
 	if (!tab.agentSessionId) return;
-	const persist =
-		agentId === 'claude-code'
-			? window.maestro.claude.updateSessionStarred(session.projectRoot, tab.agentSessionId, starred)
-			: window.maestro.agentSessions.setSessionStarred(
-					agentId,
-					session.projectRoot,
-					tab.agentSessionId,
-					starred
-				);
-
-	persist
-		.then(() => notifyStarredSessionsChanged())
-		.catch((err) => {
-			captureException(err, {
-				extra: {
-					sessionId: session.id,
-					agentSessionId: tab.agentSessionId,
-					agentType: agentId,
-					operation: 'persist-tab-starred',
-				},
-			});
+	persistSessionStarred(
+		{ agentId, projectPath: session.projectRoot, agentSessionId: tab.agentSessionId },
+		starred
+	).catch((err) => {
+		captureException(err, {
+			extra: {
+				sessionId: session.id,
+				agentSessionId: tab.agentSessionId,
+				agentType: agentId,
+				operation: 'persist-tab-starred',
+			},
 		});
+	});
 }
 
 /** Mirror starred transcripts at a confirmed close boundary before the provider can delete them. */

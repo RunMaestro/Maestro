@@ -112,5 +112,44 @@ describe('sidebarNavStore', () => {
 			expect(onJumpToStarredSession).toHaveBeenCalled();
 			expect(useUIStore.getState().leftSidebarOpen).toBe(false);
 		});
+
+		it.each(['claude-code', 'codex'])(
+			'confirming removal clears a %s star in the store that provider reads',
+			async (agentId) => {
+				vi.mocked(window.maestro.claude.updateSessionStarred).mockClear();
+				vi.mocked(window.maestro.agentSessions.setSessionStarred).mockClear();
+				const closedItem: StarredItem = {
+					kind: 'closed',
+					key: 'closed-1',
+					displayName: 'Aged out thread',
+					agentName: 'Maestro',
+					parentSessionId: SESSION_ID,
+					agentId,
+					agentSessionId: 'abc-123',
+					projectPath: '/tmp/project',
+					sessionName: 'Aged out thread',
+				};
+				const showConfirmation = vi.fn();
+				useSidebarNavStore.getState().registerStarredHandlers({
+					onJumpToStarredSession: vi.fn().mockResolvedValue(false),
+					showConfirmation,
+				});
+				useSidebarNavStore.getState().setStarredItems([closedItem]);
+
+				await useSidebarNavStore.getState().activateStarredItem(closedItem);
+				await showConfirmation.mock.calls[0][1]();
+
+				const claudeWrite = window.maestro.claude.updateSessionStarred;
+				const genericWrite = window.maestro.agentSessions.setSessionStarred;
+				if (agentId === 'claude-code') {
+					expect(claudeWrite).toHaveBeenCalledWith('/tmp/project', 'abc-123', false);
+					expect(genericWrite).not.toHaveBeenCalled();
+				} else {
+					expect(genericWrite).toHaveBeenCalledWith(agentId, '/tmp/project', 'abc-123', false);
+					expect(claudeWrite).not.toHaveBeenCalled();
+				}
+				expect(useSidebarNavStore.getState().starredItems).toEqual([]);
+			}
+		);
 	});
 });

@@ -32,6 +32,7 @@ import {
 	HARNESS_RULES_CHECK_JITTER_MS,
 	HARNESS_RULES_FIRST_CHECK_DELAY_MS,
 	HARNESS_RULES_FORCED_CHECK_MIN_INTERVAL_MS,
+	HARNESS_RULES_UNCURED_REPORT_MIN_INTERVAL_MS,
 	HarnessRulesService,
 	type HarnessRulesServiceDeps,
 } from '../../../main/harness-rules/harness-rules-service';
@@ -398,6 +399,39 @@ describe('recoverFromTuiFailure()', () => {
 		const service = makeService();
 
 		expect(await service.recoverFromTuiFailure(null)).toEqual({ newer: false, serial: null });
+	});
+
+	it('reports a failure no newer pack cures, at most once per 15 minutes', async () => {
+		const onUncuredFailure = vi.fn();
+		const service = makeService({ onUncuredFailure });
+
+		await service.recoverFromTuiFailure(null);
+		expect(onUncuredFailure).not.toHaveBeenCalled();
+
+		await service.recoverFromTuiFailure(5);
+		expect(onUncuredFailure).toHaveBeenCalledTimes(1);
+
+		clock += HARNESS_RULES_UNCURED_REPORT_MIN_INTERVAL_MS - 1;
+		await service.recoverFromTuiFailure(5);
+		expect(onUncuredFailure).toHaveBeenCalledTimes(1);
+
+		clock += 1;
+		await service.recoverFromTuiFailure(5);
+		expect(onUncuredFailure).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('recoverFromCanaryFailure()', () => {
+	it('reports the failure only when its check brings no newer pack', async () => {
+		const onUncuredFailure = vi.fn();
+		const service = makeService({ onUncuredFailure });
+
+		await service.recoverFromCanaryFailure();
+		expect(onUncuredFailure).not.toHaveBeenCalled();
+
+		clock += HARNESS_RULES_FORCED_CHECK_MIN_INTERVAL_MS;
+		await service.recoverFromCanaryFailure();
+		expect(onUncuredFailure).toHaveBeenCalledTimes(1);
 	});
 });
 

@@ -1198,6 +1198,7 @@ export function createMockMaestro() {
 			onQuitConfirmationRequest: vi.fn().mockReturnValue(() => {}),
 			confirmQuit: vi.fn(),
 			cancelQuit: vi.fn(),
+			getStartedAt: vi.fn().mockResolvedValue(Date.now() - 90 * 60 * 1000),
 			onSystemResume: vi.fn().mockReturnValue(() => {}),
 			onBrowserTabShortcutKey: vi.fn().mockReturnValue(() => {}),
 		},

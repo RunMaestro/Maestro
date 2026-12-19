@@ -21,6 +21,7 @@ import {
 	sanitizeFilename,
 } from '../../../../../renderer/components/Wizard/services/phaseGenerator';
 import { GROK_WIZARD_GENERATION_ARGS } from '../../../../../renderer/utils/grokWizard';
+import { loadPromptIds } from '../../../../../renderer/services/promptCache';
 
 describe('Grok onboarding generation lifecycle', () => {
 	const config: GenerationConfig = {
@@ -933,6 +934,42 @@ This phase establishes the project foundation and delivers a working prototype.
 			expect(crewPrompt).toContain('Crew-Compatible Auto Run Playbook Requirements');
 			expect(crewPrompt).toContain('CrewFlashMob v0.8.10');
 			expect(crewPrompt).toContain('crew-flashmob board audit');
+		});
+	});
+
+	describe('generateDocumentGenerationPrompt attachments', () => {
+		it('passes attached file contents through verbatim, outside template expansion', async () => {
+			vi.mocked(window.maestro.prompts.get).mockResolvedValueOnce({
+				success: true,
+				content: 'Project at {{AGENT_PATH}}\n\n{{CONVERSATION_SUMMARY}}',
+			});
+			await loadPromptIds(['wizard-document-generation'], true);
+
+			const prompt = generateDocumentGenerationPrompt({
+				agentType: 'claude-code',
+				directoryPath: '/repo/app',
+				projectName: 'App',
+				conversationHistory: [
+					{
+						id: 'm1',
+						role: 'user',
+						content: 'Use the attached template',
+						timestamp: 1,
+						attachments: [
+							{
+								kind: 'text',
+								name: 'template.md',
+								content: 'Install to {{AGENT_PATH}} or $& here',
+							},
+						],
+					},
+				],
+			});
+
+			// The template's own variable is expanded...
+			expect(prompt).toContain('Project at /repo/app');
+			// ...the attachment's is not, and `$&` is not a replacement pattern.
+			expect(prompt).toContain('Install to {{AGENT_PATH}} or $& here');
 		});
 	});
 });

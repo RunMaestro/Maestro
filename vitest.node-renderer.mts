@@ -237,4 +237,9 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/web-desktop/localModelTaskReadiness.test.ts',
 	'src/renderer/utils/__tests__/imageExport.test.ts',
 	'src/renderer/utils/__tests__/paneFocus.test.ts',
+	'src/__tests__/renderer/hooks/agent/useAgentModelEffortOptions.test.ts',
+	'src/__tests__/renderer/hooks/ui/useFilterScrollMarkers.test.ts',
+	'src/__tests__/renderer/utils/guestFindMarkers.test.ts',
+	'src/__tests__/renderer/utils/promptAttachments.test.ts',
+	'src/__tests__/renderer/utils/searchScrollMarkers.test.ts',
 ];

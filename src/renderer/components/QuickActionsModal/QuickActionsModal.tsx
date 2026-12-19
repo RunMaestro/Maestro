@@ -12,6 +12,7 @@ import {
 	useNotificationStore,
 } from '../../stores/notificationStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
+import { useAppStartedAt } from '../../hooks/ui/useAppStartedAt';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { captureException } from '../../utils/sentry';
 import { openUiSurface } from '../../utils/openUiSurface';
@@ -474,6 +475,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			allGroupChatParticipantStates,
 		]
 	);
+
+	const appStartedAt = useAppStartedAt();
 
 	const [search, setSearch] = useState('');
 	const [mode, setMode] = useState<'main' | 'move-to-group' | 'agents'>(initialMode);
@@ -953,6 +956,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				getFeedbackDraft: () => useFeedbackDraftStore.getState(),
 				createDebugPackage: () => createDebugPackage(),
 				notifyToast,
+				notifyCenterFlash,
+				appStartedAt,
 				openUrl,
 				toggleDevtools: () => window.maestro.devtools.toggle(),
 				shortcuts: {
@@ -1041,6 +1046,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		restartMode,
 		restartCommitted,
 		isLifecycleOwner,
+		appStartedAt,
 	]);
 
 	// Session/agent/tab-dependent command groups. Memoized separately from

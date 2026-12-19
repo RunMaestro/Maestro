@@ -16,6 +16,10 @@ import { isStructuredThinkingResponse } from '../utils/thinkingFilters';
 import type { SendStateSetters, ToolExecutionEvent, WizardConversationState } from '../types';
 import { projectNameFromPath } from '../../../shared/projectIdentity';
 import { getClaudeTokenSourceFields } from '../../../../../../shared/claudeTokenMode';
+import {
+	toPromptAttachment,
+	type StagedPromptAttachment,
+} from '../../../../../utils/promptAttachments';
 
 /**
  * Which opening turn the wizard sends on the user's behalf.
@@ -38,6 +42,17 @@ const OPENING_MESSAGES: Record<WizardOpeningKind, string> = {
 interface WizardConversationSendParams {
 	state: WizardConversationState;
 	inputValue: string;
+	/** Files staged in the composer; they go with the next typed message. */
+	stagedAttachments: StagedPromptAttachment[];
+	clearStagedAttachments: () => void;
+	/**
+	 * Puts a message's files back in the composer when it never reached the
+	 * agent (the spawn failed), so Retry can send them again. They are the
+	 * staged copies, image bytes included: the history keeps only their names.
+	 */
+	restoreStagedAttachments?: (attachments: StagedPromptAttachment[]) => void;
+	/** Files are still being read: hold the send so they go with this message. */
+	isReadingAttachments?: boolean;
 	showInitialQuestion: boolean;
 	initialQuestion: string;
 	refs: {
@@ -245,6 +260,10 @@ function resetTransientState(setters: SendStateSetters): void {
 export function useWizardConversationSend({
 	state,
 	inputValue,
+	stagedAttachments,
+	clearStagedAttachments,
+	restoreStagedAttachments,
+	isReadingAttachments = false,
 	showInitialQuestion,
 	initialQuestion,
 	refs,
@@ -257,7 +276,14 @@ export function useWizardConversationSend({
 	announce,
 	scheduleAutoContinue,
 }: WizardConversationSendParams): {
+	/** The user pressed Send: the typed text goes, with every staged file. */
 	handleSendMessage: () => Promise<void>;
+	/**
+	 * The automatic "please proceed" after a deferred reply. It never takes the
+	 * composer's files: those are the user's, staged (or still being read) for
+	 * the message THEY send next, so they stay put and do not hold this up.
+	 */
+	sendAutoContinue: () => Promise<void>;
 	sendOpeningMessage: (kind: WizardOpeningKind) => Promise<void>;
 } {
 	const requestIdRef = useRef(0);
@@ -303,136 +329,166 @@ export function useWizardConversationSend({
 		setConversationError,
 	]);
 
-	const handleSendMessage = useCallback(async () => {
-		const trimmedInput = inputValue.trim();
-		if (!trimmedInput || state.isConversationLoading || refs.isSendingRef.current) {
-			return;
-		}
-
-		const requestId = ++requestIdRef.current;
-		const isCurrentRequest = () => requestIdRef.current === requestId;
-		refs.isSendingRef.current = true;
-
-		if (trimmedInput !== AUTO_CONTINUE_MESSAGE) {
-			refs.autoContinueTriggeredRef.current = false;
-		}
-
-		setters.setInputValue('');
-		if (refs.inputRef.current) {
-			refs.inputRef.current.style.height = 'auto';
-		}
-		setConversationError(null);
-		resetTransientState(setters);
-
-		if (showInitialQuestion && !refs.initialQuestionAddedRef.current) {
-			refs.initialQuestionAddedRef.current = true;
-			addMessage({
-				role: 'assistant',
-				content: initialQuestion,
-			});
-			setters.setShowInitialQuestion(false);
-		}
-
-		addMessage(createUserMessage(trimmedInput));
-		setConversationLoading(true);
-		announce('Message sent. AI assistant is thinking...');
-
-		try {
-			if (!state.selectedAgent) {
-				setConversationError('No agent selected. Please go back and select an agent.');
+	const sendComposerMessage = useCallback(
+		async (automatic: boolean) => {
+			const trimmedInput = inputValue.trim();
+			const staged = automatic ? [] : stagedAttachments;
+			// Attachments alone are a message too ("here is the spec").
+			if (
+				(!trimmedInput && staged.length === 0) ||
+				(!automatic && isReadingAttachments) ||
+				state.isConversationLoading ||
+				refs.isSendingRef.current
+			) {
 				return;
 			}
 
-			const existingDocs = await fetchExistingDocsForWizard(
-				state.directoryPath,
-				state.existingDocsChoice
-			);
-			if (!isCurrentRequest()) return;
+			const attachments = staged.map(toPromptAttachment);
+			const images = staged.flatMap((a) => (a.kind === 'image' && a.dataUrl ? [a.dataUrl] : []));
 
-			// Each turn replays full history, so refresh even an active manager's
-			// launch configuration without claiming native provider continuation.
-			await conversationManager.startConversation({
-				agentType: state.selectedAgent,
-				directoryPath: state.directoryPath,
-				projectName: projectNameFromPath(state.directoryPath),
-				model: state.plannerModel,
-				sessionCustomPath: state.customPath,
-				sessionCustomArgs: state.customArgs,
-				sessionCustomEnvVars: state.customEnvVars,
-				existingDocs: existingDocs.length > 0 ? existingDocs : undefined,
-				sshRemoteConfig: state.sessionSshRemoteConfig,
-				additionalDirectories: state.additionalDirectories,
-				claudeTokenSource: getClaudeTokenSourceFields(state),
-				crewCompatible: Boolean(state.crewCompatible),
-			});
-			if (!isCurrentRequest()) return;
+			const requestId = ++requestIdRef.current;
+			const isCurrentRequest = () => requestIdRef.current === requestId;
+			refs.isSendingRef.current = true;
 
-			let handledByOnError = false;
-			const result = await conversationManager.sendMessage(
-				trimmedInput,
-				state.conversationHistory,
-				createSendCallbacks({
-					mode: 'message',
+			if (trimmedInput !== AUTO_CONTINUE_MESSAGE) {
+				refs.autoContinueTriggeredRef.current = false;
+			}
+
+			setters.setInputValue('');
+			if (!automatic) clearStagedAttachments();
+			if (refs.inputRef.current) {
+				refs.inputRef.current.style.height = 'auto';
+			}
+			setConversationError(null);
+			resetTransientState(setters);
+
+			if (showInitialQuestion && !refs.initialQuestionAddedRef.current) {
+				refs.initialQuestionAddedRef.current = true;
+				addMessage({
+					role: 'assistant',
+					content: initialQuestion,
+				});
+				setters.setShowInitialQuestion(false);
+			}
+
+			addMessage(createUserMessage(trimmedInput, attachments));
+			setConversationLoading(true);
+			announce('Message sent. AI assistant is thinking...');
+
+			let delivered = false;
+			try {
+				if (!state.selectedAgent) {
+					setConversationError('No agent selected. Please go back and select an agent.');
+					return;
+				}
+
+				const existingDocs = await fetchExistingDocsForWizard(
+					state.directoryPath,
+					state.existingDocsChoice
+				);
+				if (!isCurrentRequest()) return;
+
+				// Each turn replays full history, so refresh even an active manager's
+				// launch configuration without claiming native provider continuation.
+				// That includes the model picked in the Planner bar, so a pick made
+				// after the conversation started applies from this message on.
+				await conversationManager.startConversation({
 					agentType: state.selectedAgent,
-					isCurrentRequest,
-					setters,
-					refs,
-					addMessage,
-					setConfidenceLevel,
-					setIsReadyToProceed,
-					setConversationError,
-					announce,
-					scheduleAutoContinue,
-					markErrorHandled: () => {
-						handledByOnError = true;
-					},
-				})
-			);
+					directoryPath: state.directoryPath,
+					projectName: projectNameFromPath(state.directoryPath),
+					model: state.plannerModel,
+					sessionCustomPath: state.customPath,
+					sessionCustomArgs: state.customArgs,
+					sessionCustomEnvVars: state.customEnvVars,
+					existingDocs: existingDocs.length > 0 ? existingDocs : undefined,
+					sshRemoteConfig: state.sessionSshRemoteConfig,
+					additionalDirectories: state.additionalDirectories,
+					claudeTokenSource: getClaudeTokenSourceFields(state),
+					crewCompatible: Boolean(state.crewCompatible),
+				});
+				if (!isCurrentRequest()) return;
 
-			if (isCurrentRequest()) {
-				applySendFailure(result, setConversationError, setters, handledByOnError);
+				let handledByOnError = false;
+				const result = await conversationManager.sendMessage(
+					trimmedInput,
+					state.conversationHistory,
+					createSendCallbacks({
+						mode: 'message',
+						agentType: state.selectedAgent,
+						isCurrentRequest,
+						setters,
+						refs,
+						addMessage,
+						setConfidenceLevel,
+						setIsReadyToProceed,
+						setConversationError,
+						announce,
+						scheduleAutoContinue,
+						markErrorHandled: () => {
+							handledByOnError = true;
+						},
+					}),
+					{ attachments, images }
+				);
+
+				delivered = result.success;
+				if (isCurrentRequest()) {
+					applySendFailure(result, setConversationError, setters, handledByOnError);
+				}
+			} catch (error) {
+				if (!isCurrentRequest()) return;
+				const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
+				setConversationError(errorMessage);
+				setters.setErrorRetryCount((prev) => prev + 1);
+			} finally {
+				// The staged copies are the only place a pasted screenshot's bytes
+				// live, so a send that failed (or was cut off by a settings change)
+				// hands them back rather than losing them.
+				if (!delivered && staged.length > 0) restoreStagedAttachments?.(staged);
+				if (isCurrentRequest()) {
+					requestIdRef.current += 1;
+					setConversationLoading(false);
+					refs.isSendingRef.current = false;
+					refs.inputRef.current?.focus();
+				}
 			}
-		} catch (error) {
-			if (!isCurrentRequest()) return;
-			const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-			setConversationError(errorMessage);
-			setters.setErrorRetryCount((prev) => prev + 1);
-		} finally {
-			if (isCurrentRequest()) {
-				requestIdRef.current += 1;
-				setConversationLoading(false);
-				refs.isSendingRef.current = false;
-				refs.inputRef.current?.focus();
-			}
-		}
-	}, [
-		inputValue,
-		showInitialQuestion,
-		state.isConversationLoading,
-		state.conversationHistory,
-		state.selectedAgent,
-		state.directoryPath,
-		state.plannerModel,
-		state.customPath,
-		state.customArgs,
-		state.customEnvVars,
-		state.existingDocsChoice,
-		state.enableMaestroP,
-		state.maestroPMode,
-		state.maestroPPath,
-		state.sessionSshRemoteConfig,
-		state.crewCompatible,
-		refs,
-		setters,
-		addMessage,
-		initialQuestion,
-		setConversationLoading,
-		setConversationError,
-		setConfidenceLevel,
-		setIsReadyToProceed,
-		announce,
-		scheduleAutoContinue,
-	]);
+		},
+		[
+			inputValue,
+			stagedAttachments,
+			clearStagedAttachments,
+			restoreStagedAttachments,
+			isReadingAttachments,
+			showInitialQuestion,
+			state.isConversationLoading,
+			state.conversationHistory,
+			state.selectedAgent,
+			state.directoryPath,
+			state.plannerModel,
+			state.customPath,
+			state.customArgs,
+			state.customEnvVars,
+			state.existingDocsChoice,
+			state.enableMaestroP,
+			state.maestroPMode,
+			state.maestroPPath,
+			state.sessionSshRemoteConfig,
+			state.crewCompatible,
+			refs,
+			setters,
+			addMessage,
+			initialQuestion,
+			setConversationLoading,
+			setConversationError,
+			setConfidenceLevel,
+			setIsReadyToProceed,
+			announce,
+			scheduleAutoContinue,
+		]
+	);
+
+	const handleSendMessage = useCallback(() => sendComposerMessage(false), [sendComposerMessage]);
+	const sendAutoContinue = useCallback(() => sendComposerMessage(true), [sendComposerMessage]);
 
 	const sendOpeningMessage = useCallback(
 		async (kind: WizardOpeningKind) => {
@@ -551,5 +607,5 @@ export function useWizardConversationSend({
 		]
 	);
 
-	return { handleSendMessage, sendOpeningMessage };
+	return { handleSendMessage, sendAutoContinue, sendOpeningMessage };
 }

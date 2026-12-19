@@ -10,7 +10,11 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { mapThemeToXterm, evaluateCustomKeyEvent } from '../../../renderer/components/XTerminal';
+import {
+	mapThemeToXterm,
+	evaluateCustomKeyEvent,
+	buildTerminalSearchDecorations,
+} from '../../../renderer/components/XTerminal';
 import type { Theme } from '../../../shared/theme-types';
 import { createMockTheme } from '../../helpers/mockTheme';
 
@@ -128,6 +132,42 @@ function makeKeyEvent(overrides: Partial<KeyboardEvent> = {}): KeyboardEvent {
 		...overrides,
 	} as KeyboardEvent;
 }
+
+describe('mapThemeToXterm overview ruler', () => {
+	it('hides the ruler border so the scrollbar looks unchanged when nothing is found', () => {
+		expect(mapThemeToXterm(makeTheme()).overviewRulerBorder).toBe('transparent');
+	});
+});
+
+describe('buildTerminalSearchDecorations', () => {
+	it('paints hits in warning and the current hit in accent, on the text and the ruler', () => {
+		const decorations = buildTerminalSearchDecorations(
+			makeTheme({ warning: '#f1fa8c', accent: '#bd93f9' } as Partial<Theme['colors']>)
+		);
+		expect(decorations).toEqual({
+			matchBackground: '#f1fa8c',
+			activeMatchBackground: '#bd93f9',
+			matchOverviewRuler: '#f1fa8c',
+			activeMatchColorOverviewRuler: '#bd93f9',
+		});
+	});
+
+	it('normalizes colors xterm needs as #RRGGBB', () => {
+		const decorations = buildTerminalSearchDecorations(
+			makeTheme({ warning: '#fa0', accent: 'rgb(255, 0, 128)' } as Partial<Theme['colors']>)
+		);
+		expect(decorations.matchBackground).toBe('#ffaa00');
+		expect(decorations.activeMatchBackground).toBe('#ff0080');
+	});
+
+	it('drops a background it cannot express as hex but keeps the ruler tick', () => {
+		const decorations = buildTerminalSearchDecorations(
+			makeTheme({ warning: 'not-a-color', accent: '#bd93f9' } as Partial<Theme['colors']>)
+		);
+		expect(decorations.matchBackground).toBeUndefined();
+		expect(decorations.matchOverviewRuler).toBe('not-a-color');
+	});
+});
 
 describe('evaluateCustomKeyEvent', () => {
 	it('returns "handle" for Escape keydown (xterm sends \\x1b via onData)', () => {

@@ -1,5 +1,6 @@
 import type { Theme, ToolType } from '../../../types';
 import { getConversationProviderName } from '../screens/ConversationScreen/utils/providerName';
+import { PlannerModelPicker, type PlannerModelPickerProps } from './PlannerModelPicker';
 
 interface PlannerModelBarProps {
 	theme: Theme;
@@ -13,6 +14,12 @@ interface PlannerModelBarProps {
 	/** Omit both handlers to render the line read-only (mid-generation). */
 	onUseTopTier?: () => void;
 	onUseAgentDefault?: () => void;
+	/**
+	 * Pick any model for the rest of this run. Omit for a read-only line. An
+	 * empty model list still shows the picker: its default row, Refresh, and
+	 * typed model ID are exactly what a failed or remote-only discovery needs.
+	 */
+	modelPicker?: Omit<PlannerModelPickerProps, 'theme' | 'currentModel'>;
 }
 
 /**
@@ -22,7 +29,9 @@ interface PlannerModelBarProps {
  * the user never saw named, which is how someone ends up paying for a plan
  * written by a model they would not have chosen (issue #1225). This says it out
  * loud, and where Maestro can name the provider's top tier, offers it in one
- * click for this run only.
+ * click for this run only. With a `modelPicker` the model name itself is a
+ * dropdown of every model the provider offers (issue #2346), also for this run
+ * only.
  */
 export function PlannerModelBar({
 	theme,
@@ -32,15 +41,19 @@ export function PlannerModelBar({
 	isOverridden,
 	onUseTopTier,
 	onUseAgentDefault,
+	modelPicker,
 }: PlannerModelBarProps): JSX.Element {
 	const providerName = getConversationProviderName(selectedAgent) || 'Your agent';
 	const canOfferTopTier = !!onUseTopTier && !!topTierModel && topTierModel !== effectiveModel;
+	const showPicker = !!modelPicker;
 
 	return (
 		<div className="flex items-center gap-2 text-xs" style={{ color: theme.colors.textDim }}>
 			<span>
 				Planning with <strong style={{ color: theme.colors.textMain }}>{providerName}</strong>
-				{effectiveModel ? (
+				{showPicker ? (
+					<> on</>
+				) : effectiveModel ? (
 					<>
 						{' '}
 						on{' '}
@@ -55,6 +68,10 @@ export function PlannerModelBar({
 					<> on its configured model</>
 				)}
 			</span>
+
+			{showPicker && modelPicker && (
+				<PlannerModelPicker theme={theme} currentModel={effectiveModel ?? ''} {...modelPicker} />
+			)}
 
 			{canOfferTopTier && (
 				<button

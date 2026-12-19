@@ -3522,7 +3522,7 @@ maestro-cli director-notes synopsis --days 7 --format markdown
 
 ## `maestro-cli status`
 
-Check if the Maestro desktop app is running and reachable
+Check if the Maestro desktop app is running and reachable, and how long it has been up
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -3534,7 +3534,7 @@ maestro-cli status --json
 
 ## `maestro-cli version`
 
-Show the running Maestro app's version and build commit hash
+Show the running Maestro app's version, build commit hash, and uptime
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

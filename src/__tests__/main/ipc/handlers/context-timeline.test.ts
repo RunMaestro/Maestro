@@ -64,6 +64,30 @@ describe('Context Timeline IPC Handlers', () => {
 		expect(result.captures.map((c) => c.usageStats.inputTokens)).toEqual([1, 2]);
 	});
 
+	it('keeps no captures for runs the timeline never shows', () => {
+		const seqs = [
+			appendUsageCapture('agent-1-batch-1797000000001', usage()),
+			appendUsageCapture('agent-1-synopsis-1797000000002', usage()),
+			appendUsageCapture('group-chat-chat-1-moderator-1797000000003', usage()),
+		];
+
+		// Every event still gets its own seq for the live dedup key.
+		expect(new Set(seqs).size).toBe(3);
+		expect(getUsageCaptures('agent-1').captures).toEqual([]);
+		expect(getUsageCaptures('group-chat-chat-1').captures).toEqual([]);
+	});
+
+	it('keeps interactive turns after a long looping Auto Run (one batch id per task)', () => {
+		appendUsageCapture('agent-1-ai-tab1', usage({ inputTokens: 7 }));
+		for (let task = 0; task < 2500; task++) {
+			appendUsageCapture(`agent-1-batch-${1797000000000 + task}`, usage());
+		}
+
+		const { captures, trimmed } = getUsageCaptures('agent-1');
+		expect(trimmed).toBe(false);
+		expect(captures.map((c) => c.usageStats.inputTokens)).toEqual([7]);
+	});
+
 	it('returns an empty result for a null session id', async () => {
 		const result = (await handlers.get('contextTimeline:getCaptures')!(null, null)) as {
 			success: boolean;

@@ -13,6 +13,7 @@ import {
 } from '../services/maestro-not-running';
 import { ExitCode } from '../exit-codes';
 import { failCommand } from '../services/session-command';
+import { describeAppUptime } from '../../shared/appUptime';
 
 /**
  * Said when no host is reachable: the one message every app-dependent verb
@@ -60,13 +61,31 @@ export async function status(options: StatusOptions = {}): Promise<void> {
 			);
 
 			const sessionCount = sessionsResult.sessions?.length ?? 0;
+			// Only the desktop app answers `get_app_info`; the headless host does not.
+			const appInfo =
+				info.hostKind === 'headless'
+					? null
+					: await client.sendCommand<{ type: string; startedAt?: number }>(
+							{ type: 'get_app_info' },
+							'app_info'
+						);
+			const uptime =
+				typeof appInfo?.startedAt === 'number' ? describeAppUptime(appInfo.startedAt) : null;
 			if (options.json) {
 				console.log(
-					JSON.stringify({ success: true, running: true, port: info.port, agents: sessionCount })
+					JSON.stringify({
+						success: true,
+						running: true,
+						port: info.port,
+						agents: sessionCount,
+						startedAt: appInfo?.startedAt,
+						uptimeSeconds: uptime ? Math.floor(uptime.uptimeMs / 1000) : undefined,
+					})
 				);
 			} else {
 				console.log(
-					`${describeHost(info)} is running on port ${info.port} with ${sessionCount} agent${sessionCount !== 1 ? 's' : ''}`
+					`${describeHost(info)} is running on port ${info.port} with ${sessionCount} agent${sessionCount !== 1 ? 's' : ''}` +
+						(uptime ? `, up ${uptime.duration} (since ${uptime.since})` : '')
 				);
 			}
 		});

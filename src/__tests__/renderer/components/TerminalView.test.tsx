@@ -36,6 +36,7 @@ vi.mock('../../../renderer/components/XTerminal', () => ({
 			search: () => false,
 			searchNext: () => false,
 			searchPrevious: () => false,
+			clearSearch: vi.fn(),
 			getBuffer: () => '',
 		}));
 		useEffect(() => {

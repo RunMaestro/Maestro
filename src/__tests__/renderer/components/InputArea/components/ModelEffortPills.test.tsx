@@ -49,7 +49,7 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-function renderModelMenu(menuAlign: 'start' | 'end') {
+function renderModelMenu(menuAlign: 'start' | 'end', menuPlacement?: 'above' | 'below') {
 	render(
 		<ModelEffortPills
 			isVisible
@@ -65,6 +65,7 @@ function renderModelMenu(menuAlign: 'start' | 'end') {
 			setEffortMenuOpen={vi.fn()}
 			effortMenuRef={createRef<HTMLDivElement>()}
 			menuAlign={menuAlign}
+			menuPlacement={menuPlacement}
 		/>
 	);
 	return screen.getByRole('menu', { name: 'Choose model' });
@@ -85,6 +86,13 @@ describe('ModelEffortPills model menu resize', () => {
 		const menu = renderModelMenu('start');
 		expect(menu.style.width).toBe('300px');
 		expect(menu.style.height).toBe('250px');
+	});
+
+	it('a menu that opens below its pill is not resizable (the drag pins the edge above)', () => {
+		const menu = renderModelMenu('start', 'below');
+		expect(screen.queryByTestId('model-menu-resize-n')).toBeNull();
+		expect(screen.queryByTestId('model-menu-resize-e')).toBeNull();
+		expect(menu.className).toContain('w-[min(340px,calc(100vw-24px))]');
 	});
 
 	it('menuAlign start: grows up and right from the pill, bottom and left fixed', () => {

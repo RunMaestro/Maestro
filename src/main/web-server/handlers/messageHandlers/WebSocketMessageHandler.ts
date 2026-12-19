@@ -10,6 +10,7 @@ import { HOST_CAPABILITIES } from '../../../../shared/maestro-lib/client/types';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
 import { getAppDiagnostics } from '../../../utils/app-diagnostics';
+import { getAppStartedAt } from '../../../utils/app-uptime';
 import {
 	handleBridgeInvoke as dispatchBridgeInvoke,
 	handleBridgeSend as dispatchBridgeSend,
@@ -164,6 +165,8 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 			type: 'app_info',
 			requestId: message.requestId,
 			...getAppDiagnostics(),
+			// When this app started, for the uptime `maestro-cli version` / `status` report.
+			startedAt: getAppStartedAt(),
 		});
 	},
 	host_capabilities: (ctx, client, message) => {

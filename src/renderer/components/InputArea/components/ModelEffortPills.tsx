@@ -50,6 +50,7 @@ function AnchoredDropdownPortal({
 	contentKey,
 	ariaLabel,
 	portalAttr,
+	placement = 'above',
 	className,
 	alignOverride,
 	resizableDefaultSize,
@@ -60,6 +61,8 @@ function AnchoredDropdownPortal({
 	contentKey: number;
 	ariaLabel: string;
 	portalAttr: 'model' | 'effort';
+	/** Which side of the pill the menu opens on (see `menuPlacement`). */
+	placement?: 'above' | 'below';
 	className?: string;
 	/** Fixed edge to line the menu up with; omit to pick the side with more room. */
 	alignOverride?: 'start' | 'end';
@@ -76,7 +79,7 @@ function AnchoredDropdownPortal({
 	const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
 	const align = alignOverride ?? (anchorLeft < viewportW * 0.45 ? 'start' : 'end');
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, {
-		placement: 'above',
+		placement,
 		align,
 		gap: MENU_GAP,
 		contentKey,
@@ -127,7 +130,7 @@ function AnchoredDropdownPortal({
 		);
 	}, [resizable, ready, left, top, align]);
 
-	const placement: CSSProperties =
+	const position: CSSProperties =
 		resizable && pinned
 			? { ...resize.style, ...pinned }
 			: { left, top, maxHeight: Number.isFinite(maxHeight) ? maxHeight : undefined };
@@ -142,7 +145,7 @@ function AnchoredDropdownPortal({
 			className={`fixed rounded-lg z-[100] flex flex-col overflow-hidden ${className ?? ''}`}
 			style={{
 				...(resizable && !pinned ? resize.style : null),
-				...placement,
+				...position,
 				opacity: ready && (!resizable || pinned) ? 1 : 0,
 				...elevatedSurfaceStyle(theme),
 			}}
@@ -216,6 +219,21 @@ interface ModelEffortPillsProps {
 	onRefreshModels?: () => void;
 	/** Spins the Refresh icon and blocks a second click while one is running. */
 	refreshingModels?: boolean;
+	/**
+	 * Which side of the pill the dropdowns open on. The composer sits at the
+	 * bottom of its pane, so `above` is the default; a pill near the top of a
+	 * surface (the wizard's planner line) opens `below`.
+	 */
+	menuPlacement?: 'above' | 'below';
+	/** Tooltip for the model pill, where "Change model" undersells what it changes. */
+	modelPillTitle?: string;
+	/**
+	 * Show the model pill even when discovery listed nothing (it failed, or the
+	 * agent lives only on an SSH host). The dropdown then still offers the
+	 * default row, Refresh, and the typed model ID. The composer hides it, since
+	 * an agent with no model list there usually has no model selection at all.
+	 */
+	showModelPillWhenEmpty?: boolean;
 	modelMenuOpen: boolean;
 	setModelMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
 	modelMenuRef: React.RefObject<HTMLDivElement>;
@@ -249,6 +267,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	onEffortChange,
 	onRefreshModels,
 	refreshingModels = false,
+	menuPlacement = 'above',
+	modelPillTitle = 'Change model',
+	showModelPillWhenEmpty = false,
 	modelMenuOpen,
 	setModelMenuOpen,
 	modelMenuRef,
@@ -388,11 +409,13 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 			? `Model source: ${runOn}. Click to change${shortcutSuffix(shortcutKeys)}`
 			: isAutoModel(currentModel) && autoModelTitle
 				? `${autoModelTitle} Click to change${shortcutSuffix(shortcutKeys)}`
-				: `Change model${studio && displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`;
+				: `${modelPillTitle}${studio && displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`;
 
 	return (
 		<>
-			{(runOn || (onModelChange && (availableModels.length > 0 || modelSources))) && (
+			{(runOn ||
+				(onModelChange &&
+					(availableModels.length > 0 || modelSources || showModelPillWhenEmpty))) && (
 				<div className="relative min-w-0 max-w-full" ref={modelMenuRef} data-tour="model-selector">
 					<button
 						ref={modelTriggerRef}
@@ -430,7 +453,19 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							contentKey={displayedModels.length}
 							ariaLabel="Choose model"
 							portalAttr="model"
-							resizableDefaultSize={{ width: studio ? 404 : 340, height: 320 }}
+							placement={menuPlacement}
+							// A resize grows the menu away from its pill and pins the edge
+							// beside it, which only works for a menu that opens above.
+							resizableDefaultSize={
+								menuPlacement === 'above' ? { width: studio ? 404 : 340, height: 320 } : undefined
+							}
+							className={
+								menuPlacement === 'above'
+									? undefined
+									: studio
+										? 'w-[min(404px,calc(100vw-24px))]'
+										: 'w-[min(340px,calc(100vw-24px))]'
+							}
 						>
 							<ShortcutHint
 								theme={theme}
@@ -573,6 +608,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							ariaLabel="Choose effort level"
 							portalAttr="effort"
 							alignOverride={menuAlign}
+							placement={menuPlacement}
 							className={studio ? 'w-[244px]' : 'w-[196px]'}
 						>
 							<ShortcutHint

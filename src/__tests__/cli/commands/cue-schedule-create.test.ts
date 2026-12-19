@@ -857,6 +857,8 @@ describe('cue schedule (create)', () => {
 			expect(JSON.parse(consoleSpy.mock.calls[0][0] as string)).toMatchObject({
 				ok: false,
 				code: 'TAB_NOT_FOUND',
+				// `session list` lists every open tab with its agent; it takes no --agent.
+				error: 'agent Alpha has no AI tab "nope" (list them with: maestro-cli session list)',
 			});
 			expect(fs.existsSync(path.join(projectRoot, '.maestro', 'cue.yaml'))).toBe(false);
 		});

@@ -106,6 +106,28 @@ describe('status and version', () => {
 			expect(logs).toEqual(['Maestro is running on port 4321 with 2 agents']);
 		});
 
+		it('status adds how long the app has been up, in text and in --json', async () => {
+			const startedAt = Date.now() - 90 * 60 * 1000;
+			sendCommand.mockImplementation(async (message: { type: string }) =>
+				message.type === 'ping'
+					? { type: 'pong' }
+					: message.type === 'get_sessions'
+						? { type: 'sessions_list', sessions: [{}, {}] }
+						: { type: 'app_info', startedAt }
+			);
+			expect(await run(status)).toBeUndefined();
+			expect(logs[0]).toMatch(/^Maestro is running on port 4321 with 2 agents, up 1h 30m \(since /);
+
+			logs.length = 0;
+			expect(await run(() => status({ json: true }))).toBeUndefined();
+			expect(JSON.parse(logs[0])).toMatchObject({
+				running: true,
+				agents: 2,
+				startedAt,
+				uptimeSeconds: 5400,
+			});
+		});
+
 		it('version asks the app', async () => {
 			expect(await run(() => version('2.0.0'))).toBeUndefined();
 			expect(logs).toEqual(['maestro-cli   2.0.0', 'Maestro app   1.2.3 (abc123)']);
@@ -141,6 +163,8 @@ describe('status and version', () => {
 			expect(logs).toEqual([
 				'The headless Maestro host (`maestro-cli host`, pid 812) is running on port 4321 with 2 agents',
 			]);
+			// Only the desktop app answers `get_app_info`; the headless host is never asked.
+			expect(sendCommand).not.toHaveBeenCalledWith({ type: 'get_app_info' }, 'app_info');
 		});
 
 		it('status calls a dead headless host a crashed host, not a crashed app', async () => {

@@ -10,6 +10,7 @@ import type { ToolType, LogEntry, ProcessConfig } from '../../../types';
 import type { AdditionalDirectory } from '../../../../shared/types';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
 import type { WizardMessage } from '../WizardContext';
+import { messageWithAttachments, type PromptAttachment } from '../../../utils/promptAttachments';
 import {
 	generateSystemPrompt,
 	resolveWizardReadableDirectories,
@@ -76,6 +77,14 @@ export interface ConversationConfig extends Pick<
 /**
  * Result of sending a message
  */
+/** What travels with one message besides its text. */
+export interface SendMessageOptions {
+	/** Files attached to this message, written into the prompt after the text. */
+	attachments?: PromptAttachment[];
+	/** Image data URLs for this message, delivered natively to the provider. */
+	images?: string[];
+}
+
 export interface SendMessageResult {
 	/** Whether the message was sent and response received successfully */
 	success: boolean;
@@ -278,7 +287,8 @@ class ConversationManager {
 	async sendMessage(
 		userMessage: string,
 		conversationHistory: WizardMessage[],
-		callbacks?: ConversationCallbacks
+		callbacks?: ConversationCallbacks,
+		options?: SendMessageOptions
 	): Promise<SendMessageResult> {
 		const session = this.session;
 		if (!session?.isActive) {
@@ -304,6 +314,9 @@ class ConversationManager {
 			sessionId: session.sessionId,
 			messageLength: userMessage.length,
 			historyLength: conversationHistory.length,
+			attachmentCount: options?.attachments?.length ?? 0,
+			imageCount: options?.images?.length ?? 0,
+			model: session.model ?? null,
 		});
 
 		try {
@@ -370,11 +383,14 @@ class ConversationManager {
 			}
 
 			// Build the full prompt with conversation context
-			const fullPrompt = this.buildPromptWithContext(userMessage, conversationHistory);
+			const fullPrompt = this.buildPromptWithContext(
+				messageWithAttachments(userMessage, options?.attachments),
+				conversationHistory
+			);
 
 			// Spawn the agent process and wait for completion
 			// spawnAgentForMessage returns when the agent exits with parsed response
-			const result = await this.spawnAgentForMessage(agent, fullPrompt);
+			const result = await this.spawnAgentForMessage(agent, fullPrompt, options?.images);
 			if (this.session !== session || !session.isActive) return result;
 
 			if (!result.success) {
@@ -418,6 +434,17 @@ class ConversationManager {
 	}
 
 	/**
+	 * Switch the planning model for the rest of this run. Each message spawns a
+	 * fresh process, so the very next send uses it. Undefined hands the choice
+	 * back to the agent's configured model.
+	 */
+	setModel(model: string | undefined): void {
+		if (this.session) {
+			this.session.model = model;
+		}
+	}
+
+	/**
 	 * Build the full prompt including conversation context
 	 */
 	private buildPromptWithContext(
@@ -436,7 +463,7 @@ class ConversationManager {
 			prompt += '## Previous Conversation\n\n';
 			for (const msg of conversationHistory) {
 				if (msg.role === 'user') {
-					prompt += `User: ${msg.content}\n\n`;
+					prompt += `User: ${messageWithAttachments(msg.content, msg.attachments)}\n\n`;
 				} else if (msg.role === 'assistant') {
 					prompt += `Assistant: ${msg.content}\n\n`;
 				}
@@ -453,7 +480,11 @@ class ConversationManager {
 	/**
 	 * Spawn the agent process for a single message exchange
 	 */
-	private async spawnAgentForMessage(agent: any, prompt: string): Promise<SendMessageResult> {
+	private async spawnAgentForMessage(
+		agent: any,
+		prompt: string,
+		images?: string[]
+	): Promise<SendMessageResult> {
 		const session = this.session;
 		if (!session?.isActive) {
 			return { success: false, error: 'No active session' };
@@ -820,6 +851,9 @@ class ConversationManager {
 					command: commandToUse,
 					args: argsForSpawn,
 					prompt: prompt,
+					// Images attached to this message. The main process delivers them
+					// per provider (stream-json, -i temp files) locally and over SSH.
+					...(images && images.length > 0 ? { images } : {}),
 					// Planning model for this run. Undefined leaves the agent's own
 					// configured model in charge (see applyAgentConfigOverrides).
 					sessionCustomModel: session.model,
@@ -847,6 +881,26 @@ class ConversationManager {
 					if (settled || this.session !== session) return;
 					if (session.agentType === 'grok' && spawnResult?.success !== true) {
 						resolve({ success: false, error: providerError || 'Grok wizard launch was refused.' });
+						return;
+					}
+					// The main process can refuse a spawn without throwing (an unusable
+					// local cwd, for one). No exit event follows, so without settling here
+					// the send would wait out the 20-minute inactivity timeout.
+					if (spawnResult && spawnResult.success === false) {
+						wizardDebugLogger.log('error', 'Agent process was refused', {
+							sessionId: session.sessionId,
+							cwd: session.directoryPath,
+						});
+						const directory = session.directoryPath;
+						// The main process returns this same result for an unusable folder
+						// and for a spawn that threw inside it, so name the folder as a
+						// thing to check, not as the cause.
+						resolve({
+							success: false,
+							error: directory
+								? `Failed to spawn agent: the agent process did not start in ${directory}. If that folder is missing or not readable, fix it and try again.`
+								: 'Failed to spawn agent: the agent process did not start.',
+						});
 						return;
 					}
 					spawnAccepted = true;
@@ -1226,10 +1280,14 @@ export const conversationManager = new ConversationManager();
 /**
  * Helper function to create a user message for the conversation history
  */
-export function createUserMessage(content: string): Omit<WizardMessage, 'id' | 'timestamp'> {
+export function createUserMessage(
+	content: string,
+	attachments?: PromptAttachment[]
+): Omit<WizardMessage, 'id' | 'timestamp'> {
 	return {
 		role: 'user',
 		content,
+		...(attachments && attachments.length > 0 ? { attachments } : {}),
 	};
 }
 
