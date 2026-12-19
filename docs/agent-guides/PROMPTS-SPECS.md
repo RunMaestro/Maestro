@@ -196,6 +196,7 @@ Variables populated only when a prompt is rendered as part of a Maestro Cue run.
 - **Event metadata:** `{{CUE_EVENT_TYPE}}`, `{{CUE_EVENT_TIMESTAMP}}`, `{{CUE_TRIGGER_NAME}}`, `{{CUE_RUN_ID}}`
 - **File change events:** `{{CUE_FILE_PATH}}`, `{{CUE_FILE_NAME}}`, `{{CUE_FILE_DIR}}`, `{{CUE_FILE_EXT}}`, `{{CUE_FILE_CHANGE_TYPE}}`
 - **Agent-completion / chained-run events:** `{{CUE_SOURCE_SESSION}}`, `{{CUE_SOURCE_OUTPUT}}`, `{{CUE_SOURCE_STATUS}}`, `{{CUE_SOURCE_EXIT_CODE}}`, `{{CUE_SOURCE_DURATION}}`, `{{CUE_SOURCE_TRIGGERED_BY}}`
+- **Auto Run end events (`autorun.completed`):** `{{CUE_AUTORUN_STATUS}}`, `{{CUE_AUTORUN_DOCS}}`, `{{CUE_AUTORUN_COMPLETED_TASKS}}`, `{{CUE_AUTORUN_TOTAL_TASKS}}`, plus `{{CUE_SOURCE_SESSION}}`, `{{CUE_SOURCE_AGENT_ID}}`, `{{CUE_SOURCE_DURATION}}`
 - **Task pending events (`task.pending`):** `{{CUE_TASK_FILE}}`, `{{CUE_TASK_FILE_NAME}}`, `{{CUE_TASK_FILE_DIR}}`, `{{CUE_TASK_COUNT}}`, `{{CUE_TASK_LIST}}`, `{{CUE_TASK_CONTENT}}`
 - **GitHub events (`github.pull_request`, `github.issue`, `github.label`):** `{{CUE_GH_TYPE}}`, `{{CUE_GH_NUMBER}}`, `{{CUE_GH_TITLE}}`, `{{CUE_GH_AUTHOR}}`, `{{CUE_GH_URL}}`, `{{CUE_GH_BODY}}`, `{{CUE_GH_LABELS}}`, `{{CUE_GH_STATE}}`, `{{CUE_GH_REPO}}`, `{{CUE_GH_BRANCH}}`, `{{CUE_GH_BASE_BRANCH}}`, `{{CUE_GH_ASSIGNEES}}`, `{{CUE_GH_MERGED_AT}}`, and for `github.label` only: `{{CUE_GH_LABEL}}`, `{{CUE_GH_LABEL_ACTOR}}`, `{{CUE_GH_LABELED_AT}}`
 

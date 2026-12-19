@@ -7,6 +7,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+	buildCueEnvVars,
 	buildCueTemplateContext,
 	projectCueEventPaths,
 } from '../../../main/cue/cue-template-context-builder';
@@ -37,6 +38,90 @@ function createSubscription(overrides: Partial<CueSubscription> = {}): CueSubscr
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
+describe('autorun.completed templates', () => {
+	const session = { id: 'rev', name: 'Reviewer', toolType: 'claude-code' as const, cwd: '/repo' };
+
+	it('fills the Auto Run variables and the shared source variables', () => {
+		const event = createEvent({
+			type: 'autorun.completed',
+			payload: {
+				sourceSession: 'Worker',
+				sourceSessionId: 'worker-id',
+				sourceAgentId: 'worker-id',
+				status: 'stopped',
+				durationMs: 61000,
+				documents: ['phase-1', 'sub/phase-2'],
+				completedTasks: 0,
+				totalTasks: 9,
+			},
+		});
+		const cue = buildCueTemplateContext(
+			event,
+			createSubscription({ event: 'autorun.completed' }),
+			'run'
+		);
+		const template = [
+			'{{CUE_EVENT_TYPE}}',
+			'{{CUE_SOURCE_SESSION}}',
+			'{{CUE_SOURCE_AGENT_ID}}',
+			'{{CUE_FROM_AGENT}}',
+			'{{CUE_AUTORUN_STATUS}}',
+			'{{CUE_SOURCE_STATUS}}',
+			'{{CUE_AUTORUN_COMPLETED_TASKS}}/{{CUE_AUTORUN_TOTAL_TASKS}}',
+			'{{CUE_AUTORUN_DOCS}}',
+			'{{CUE_SOURCE_DURATION}}',
+		].join('|');
+
+		expect(substituteTemplateVariables(template, { session, cue })).toBe(
+			'autorun.completed|Worker|worker-id|worker-id|stopped|stopped|0/9|phase-1, sub/phase-2|61000'
+		);
+	});
+
+	it('exports the Auto Run variables to a Command action environment', () => {
+		const event = createEvent({
+			type: 'autorun.completed',
+			payload: {
+				sourceSession: 'Worker',
+				sourceAgentId: 'worker-id',
+				status: 'failed',
+				durationMs: 610_000,
+				documents: ['phase-1', 'sub/phase-2'],
+				completedTasks: 3,
+				totalTasks: 9,
+			},
+		});
+		const cue = buildCueTemplateContext(
+			event,
+			createSubscription({ event: 'autorun.completed' }),
+			'run'
+		);
+
+		// Every variable the docs list for this event, under the name they give.
+		expect(buildCueEnvVars(cue)).toMatchObject({
+			CUE_SOURCE_SESSION: 'Worker',
+			CUE_SOURCE_AGENT_ID: 'worker-id',
+			CUE_SOURCE_DURATION: '610000',
+			CUE_AUTORUN_STATUS: 'failed',
+			CUE_AUTORUN_DOCS: 'phase-1, sub/phase-2',
+			CUE_AUTORUN_COMPLETED_TASKS: '3',
+			CUE_AUTORUN_TOTAL_TASKS: '9',
+		});
+	});
+
+	it('leaves the document list empty for a goal run', () => {
+		const event = createEvent({
+			type: 'autorun.completed',
+			payload: { sourceSession: 'Worker', status: 'completed', documents: [] },
+		});
+		const cue = buildCueTemplateContext(
+			event,
+			createSubscription({ event: 'autorun.completed' }),
+			'run'
+		);
+		expect(substituteTemplateVariables('[{{CUE_AUTORUN_DOCS}}]', { session, cue })).toBe('[]');
+	});
+});
+
 describe('host-mounted file and task execution templates', () => {
 	it.each(['file.changed', 'task.pending'] as const)('projects all path fields for %s', (type) => {
 		const event = createEvent({

@@ -14,6 +14,7 @@ import { ipcRenderer } from 'electron';
 import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
 	ClearableCueSettingKey,
+	CueAutoRunCompletion,
 	CueGraphSession,
 	CueRunResult,
 	CueSaveSettingsResult,
@@ -120,6 +121,12 @@ export function createCueApi() {
 			sourceAgentId?: string
 		): Promise<boolean> =>
 			ipcRenderer.invoke('cue:triggerSubscription', { subscriptionName, prompt, sourceAgentId }),
+
+		// Report that an agent's Auto Run ended (fires `autorun.completed`
+		// subscriptions). Resolves to how many fired; 0 while Cue is off.
+		notifyAutoRunCompleted: invoke<[completion: CueAutoRunCompletion], number>(
+			'notifyAutoRunCompleted'
+		),
 
 		// Get queue status per session
 		getQueueStatus: invoke<[], Record<string, number>>('getQueueStatus'),

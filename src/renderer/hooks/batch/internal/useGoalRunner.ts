@@ -38,7 +38,7 @@ import { gitService } from '../../../services/git';
 import { logger } from '../../../utils/logger';
 import { notifyToast } from '../../../stores/notificationStore';
 import { useSessionStore, selectSessionById } from '../../../stores/sessionStore';
-import { useBatchStore } from '../../../stores/batchStore';
+import { takeAutoRunEndedOnAgentError, useBatchStore } from '../../../stores/batchStore';
 import {
 	noteAutoRunStatsId,
 	trackAutoRunLaunch,
@@ -305,6 +305,8 @@ export function useGoalRunner({
 			// Initialize visibility-based time tracking and reset the stop flag.
 			timeTracking.startTracking(sessionId, carriedElapsedMs);
 			stopRequestedRefs.current[sessionId] = false;
+			// Nothing an earlier run left behind decides how this one ended.
+			takeAutoRunEndedOnAgentError(sessionId);
 
 			// Goal mode has no worktree - the agent runs in its own cwd. SSH remains
 			// honored inside onSpawnAgent regardless of the cwd override.
@@ -550,6 +552,9 @@ export function useGoalRunner({
 			const history: GoalIterationRecord[] = [];
 			let exitReason: GoalExitReason = 'stopped-by-user';
 			let exitDetail = 'Stopped by user.';
+			// Set when the run is ended from a pause on a limit error. Cue's
+			// `autorun.completed` reports such a run as `failed`, not `stopped`.
+			let endedOnAgentError = false;
 
 			// Main goal loop. A finite maxIterations is enforced by the evaluator; an
 			// infinite (null) run relies on completion/deadlock/stall to stop, with the
@@ -711,6 +716,7 @@ export function useGoalRunner({
 						if (action === 'abort' || action === 'skip-document') {
 							exitReason = 'stopped-by-user';
 							exitDetail = 'Stopped by user.';
+							endedOnAgentError = true;
 							// The notes this iteration took get an answer, not "working on it".
 							recordSteeringResponse(sessionId, steeringNotes, {
 								summary: `Iteration ${iteration} stopped before it finished`,
@@ -1082,6 +1088,15 @@ export function useGoalRunner({
 			// notes stay until the next run: the last reply has only just landed.
 			clearPendingSteeringNotes(sessionId);
 
+			// Before COMPLETE_BATCH drops the error: the run was ended from an agent
+			// error pause, or ran out (its last iteration, a deadlock) with an agent
+			// error still standing. A limit error is awaited above; any other agent
+			// error parks the batch without stopping the loop. Only the owner of the
+			// run's end reads it: when killBatchRun claimed the end, it read this with
+			// its claim and is the one that reports it.
+			const failed =
+				!alreadyFlushed && (takeAutoRunEndedOnAgentError(sessionId) || endedOnAgentError);
+
 			// Always flush debounced updates and dispatch COMPLETE_BATCH to clean up state.
 			flushDebouncedUpdate(sessionId);
 			dispatch({ type: 'COMPLETE_BATCH', sessionId, finalSessionIds: agentSessionIds });
@@ -1102,6 +1117,8 @@ export function useGoalRunner({
 					outputTokens: totalOutputTokens,
 					totalCostUsd: totalCost,
 					documentsProcessed: 0,
+					documents: [],
+					failed,
 					kind: 'goal-driven',
 					result: finalDetails,
 					...(autoRunProgramme ? { programmeEntryId: finalEntryId } : {}),

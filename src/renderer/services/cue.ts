@@ -8,6 +8,7 @@
 
 import type {
 	ClearableCueSettingKey,
+	CueAutoRunCompletion,
 	CueSaveSettingsResult,
 	CueSettings,
 	CueSessionStatus,
@@ -83,6 +84,15 @@ export const cueService = {
 	): Promise<boolean> =>
 		cueWrite('triggerSubscription', () =>
 			window.maestro.cue.triggerSubscription(subscriptionName, prompt, sourceAgentId)
+		),
+	// Report that an agent's Auto Run ended, so `autorun.completed` subscriptions
+	// fire. Resolves to how many fired. A failed report is logged and answers 0:
+	// it must never break the end of the run that raised it.
+	notifyAutoRunCompleted: (completion: CueAutoRunCompletion): Promise<number> =>
+		cueRead(
+			'notifyAutoRunCompleted',
+			() => window.maestro.cue.notifyAutoRunCompleted(completion),
+			0
 		),
 	refreshSession: (sessionId: string, projectRoot: string): Promise<void> =>
 		cueWrite('refreshSession', () => window.maestro.cue.refreshSession(sessionId, projectRoot)),

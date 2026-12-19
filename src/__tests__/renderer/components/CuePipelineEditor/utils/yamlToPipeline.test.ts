@@ -947,6 +947,77 @@ describe('subscriptionsToPipelines - full round-trip via pipelineToYamlSubscript
 	});
 });
 
+describe('autorun.completed trigger round-trip', () => {
+	const subs: CueSubscription[] = [
+		{
+			name: 'review-after-run',
+			event: 'autorun.completed',
+			enabled: true,
+			prompt: 'Review the run',
+			source_session: 'Worker',
+			source_session_ids: ['session-0'],
+			filter: { status: '!stopped' },
+			agent_id: 'session-1',
+		},
+	];
+	const sessions = makeSessions('Worker', 'Reviewer');
+
+	it('loads as a trigger node that carries its source agent, not as a chain edge', () => {
+		const pipelines = subscriptionsToPipelines(subs, sessions);
+
+		expect(pipelines).toHaveLength(1);
+		const triggers = pipelines[0].nodes.filter((n) => n.type === 'trigger');
+		const agents = pipelines[0].nodes.filter((n) => n.type === 'agent');
+		expect(triggers).toHaveLength(1);
+		expect(triggers[0].data).toMatchObject({
+			eventType: 'autorun.completed',
+			config: {
+				source_session: 'Worker',
+				source_session_ids: ['session-0'],
+				filter: { status: '!stopped' },
+			},
+		});
+		// Only the reviewer is drawn: the worker is trigger config, not a node.
+		expect(agents.map((a) => (a.data as AgentNodeData).sessionName)).toEqual(['Reviewer']);
+	});
+
+	it('saves back to the same event, source and filter', async () => {
+		const { pipelineToYamlSubscriptions } =
+			await import('../../../../../renderer/components/CuePipelineEditor/utils/pipelineToYaml');
+		const [pipeline] = subscriptionsToPipelines(subs, sessions);
+
+		const saved = pipelineToYamlSubscriptions(pipeline);
+
+		expect(saved).toHaveLength(1);
+		expect(saved[0]).toMatchObject({
+			event: 'autorun.completed',
+			source_session: 'Worker',
+			source_session_ids: ['session-0'],
+			filter: { status: '!stopped' },
+			prompt: 'Review the run',
+		});
+	});
+
+	it('keeps two triggers that wait on different agents apart', () => {
+		const two: CueSubscription[] = [
+			{ ...subs[0], name: 'reviews', pipeline_name: 'reviews' },
+			{
+				...subs[0],
+				name: 'reviews-2',
+				pipeline_name: 'reviews',
+				source_session: 'Other',
+				source_session_ids: ['session-9'],
+			},
+		];
+		const [pipeline] = subscriptionsToPipelines(two, sessions);
+
+		const sources = pipeline.nodes
+			.filter((n) => n.type === 'trigger')
+			.map((n) => (n.data as { config: { source_session?: string } }).config.source_session);
+		expect(sources.sort()).toEqual(['Other', 'Worker']);
+	});
+});
+
 describe('graphSessionsToPipelines', () => {
 	it('extracts subscriptions from graph sessions and converts', () => {
 		const graphSessions: CueGraphSession[] = [

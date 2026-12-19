@@ -1,7 +1,11 @@
 import { useCallback } from 'react';
 import type { MutableRefObject } from 'react';
 import type { AgentError, BatchRunState } from '../../../types';
-import { isMirroredBatchRun, useBatchStore } from '../../../stores/batchStore';
+import {
+	isMirroredBatchRun,
+	noteAutoRunEndingOnAgentError,
+	useBatchStore,
+} from '../../../stores/batchStore';
 import { cancelPendingAutoResume, clearAutoResume } from '../../../stores/autoRunResumeStore';
 import type { BatchAction } from '../batchReducer';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
@@ -75,6 +79,9 @@ export function useBatchControlActions({
 			// the attempt count has served its purpose.
 			clearAutoResume(sessionId);
 			stopRequestedRefs.current[sessionId] = true;
+			// Before SET_STOPPING clears the error: a task still in flight ends the
+			// run later, after the pause it was stopped from is gone.
+			noteAutoRunEndingOnAgentError(sessionId);
 			const errorResolution = errorResolutionRefs.current[sessionId];
 			if (errorResolution) {
 				errorResolution.resolve('abort');
@@ -243,6 +250,7 @@ export function useBatchControlActions({
 
 			clearAutoResume(sessionId);
 			stopRequestedRefs.current[sessionId] = true;
+			noteAutoRunEndingOnAgentError(sessionId);
 			const errorResolution = errorResolutionRefs.current[sessionId];
 			if (errorResolution) {
 				errorResolution.resolve('abort');

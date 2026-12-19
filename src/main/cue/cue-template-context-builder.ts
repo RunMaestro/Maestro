@@ -132,6 +132,21 @@ enricherRegistry.set('task.pending', (event) => ({
 	taskContent: String(event.payload.content ?? ''),
 }));
 
+/**
+ * autorun.completed enricher - how the Auto Run ended and what it ran. The
+ * agent's name, the status and the duration also ride the base fields
+ * ({{CUE_SOURCE_SESSION}}, {{CUE_SOURCE_STATUS}}, {{CUE_SOURCE_DURATION}}).
+ */
+enricherRegistry.set('autorun.completed', (event) => ({
+	sourceAgentId: String(event.payload.sourceAgentId ?? ''),
+	autoRunStatus: String(event.payload.status ?? ''),
+	autoRunDocs: Array.isArray(event.payload.documents)
+		? event.payload.documents.map(String).join(', ')
+		: '',
+	autoRunCompletedTasks: String(event.payload.completedTasks ?? '0'),
+	autoRunTotalTasks: String(event.payload.totalTasks ?? '0'),
+}));
+
 /** Shared GitHub enricher for pull_request, issue, and label events. */
 function buildGitHubContext(
 	event: CueEvent,
@@ -355,6 +370,10 @@ const CUE_CONTEXT_TO_ENV_NAME: ReadonlyArray<readonly [keyof CueTemplateContext,
 	['ghRetriggerCount', 'CUE_GH_RETRIGGER_COUNT'],
 	['cliPrompt', 'CUE_CLI_PROMPT'],
 	['sourceAgentId', 'CUE_SOURCE_AGENT_ID'],
+	['autoRunStatus', 'CUE_AUTORUN_STATUS'],
+	['autoRunDocs', 'CUE_AUTORUN_DOCS'],
+	['autoRunCompletedTasks', 'CUE_AUTORUN_COMPLETED_TASKS'],
+	['autoRunTotalTasks', 'CUE_AUTORUN_TOTAL_TASKS'],
 	['fromAgent', 'CUE_FROM_AGENT'],
 	['fireAt', 'CUE_FIRE_AT'],
 	['webhookPath', 'CUE_WEBHOOK_PATH'],
