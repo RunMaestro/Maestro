@@ -174,8 +174,10 @@ export function LocalModelsServerCard({ theme, server }: LocalModelsServerCardPr
 					/>
 				</div>
 				<p className="text-xs opacity-70">
-					Serves your downloaded text models to agent harnesses (Claude Code, Codex, OpenCode) over
-					HTTP. It starts when you press Start or when a task assigned to it needs it, and it stops
+					Lets other apps use the text models in your Library over HTTP: agent harnesses such as
+					Claude Code, Codex and OpenCode, or any tool that speaks the OpenAI or Anthropic API.
+					Maestro's own tasks run models in its built-in engine and do not need this server. It
+					starts when you press Start or when an agent or task set to use it needs it, and it stops
 					when Maestro quits. A server you started runs again when Maestro starts, until you press
 					Stop.
 				</p>
@@ -501,7 +503,7 @@ export function LocalModelsServerSection({ theme }: LocalModelsServerSectionProp
 		<div data-setting-id="local-models-model-server">
 			<SettingsSectionHeading
 				icon={Server}
-				description="Maestro's own model server, for pointing an agent harness at a downloaded model."
+				description="Shares your downloaded models with other apps, such as an agent harness. Maestro's own tasks do not need it."
 			>
 				Model server
 			</SettingsSectionHeading>

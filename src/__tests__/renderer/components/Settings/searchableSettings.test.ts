@@ -595,6 +595,8 @@ describe('searchableSettings', () => {
 			['local models', 'local-models-models'],
 			['future agents', 'local-models-gateway'],
 			['default proxy', 'local-models-gateway'],
+			['getting started', 'local-models-start-here'],
+			['ask an agent', 'local-models-start-here'],
 			['models overview', 'local-models-overview'],
 			['active tasks', 'local-models-overview'],
 			['download model', 'local-models-models'],
@@ -676,6 +678,7 @@ describe('searchableSettings', () => {
 		it('files each Models entry under the place that renders it', () => {
 			const panelOf = Object.fromEntries(modelsEntries.map((s) => [s.id, s.subTab]));
 			expect(panelOf).toEqual({
+				'local-models-start-here': 'overview',
 				'local-models-overview': 'overview',
 				'local-models-models': 'library',
 				'local-models-agents': 'library/agents',

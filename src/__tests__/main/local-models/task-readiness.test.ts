@@ -246,7 +246,8 @@ describe('resolveTaskReadiness', () => {
 		settings.set('localModelAssignments', { 'semantic-search': local(BGE_SMALL_EN_ID) });
 		const verdict = await resolveTaskReadiness('semantic-search', healthy());
 		expect(verdict).toMatchObject({ state: 'ready', runtimeId: 'onnx' });
-		expect(verdict.detail).toMatch(/on this machine/);
+		// Names the built-in engine, so a Ready task beside a stopped model server reads as expected.
+		expect(verdict.detail).toMatch(/in Maestro's built-in engine on this machine/);
 	});
 
 	it('answers ready for an installed local model whose runtime loads', async () => {

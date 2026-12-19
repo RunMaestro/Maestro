@@ -2,11 +2,13 @@
  * ModelsOverview - the landing page of Settings > Models, shown when the Models
  * row itself is selected in the sidebar.
  *
- * Top to bottom: a row of stat tiles (disk in use, models installed, engines
- * ready, active tasks, endpoints, and the memory every fit label is judged
- * against); a warning that jumps to a model that failed verification, only when
- * one did; what Local Models is for, with what "active task" means; and a guide
- * to the five panels, each card a jump to its panel.
+ * Top to bottom: a Start here card that tells a new user none of the tab is
+ * required, to turn on one task at a time, and that an agent can do all of it
+ * through `maestro-cli`; a row of stat tiles (disk in use, models installed,
+ * engines ready, active tasks, endpoints, and the memory every fit label is
+ * judged against); a warning that jumps to a model that failed verification,
+ * only when one did; what Local Models is for, with what "active task" means;
+ * and a guide to the five panels, each card a jump to its panel.
  *
  * The page's own width (`useElementWidth`) sets the stat tiles to three or two
  * columns. Panel cards use thirds for Library, Sources, and Gateway, then halves
@@ -17,20 +19,24 @@
  * so the overview cannot disagree with them.
  */
 
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, type ReactNode } from 'react';
 import {
 	AlertTriangle,
 	ArrowRight,
+	Bot,
 	Brain,
 	CheckCircle2,
 	Compass,
 	Cpu,
 	HardDrive,
+	Lightbulb,
 	ListChecks,
 	MemoryStick,
+	PowerOff,
 	Router,
 	Server,
 	Sparkles,
+	Target,
 	type LucideIcon,
 } from 'lucide-react';
 
@@ -66,6 +72,34 @@ const TWO_COLUMN_BELOW_PX = 560;
 
 /** Infrastructure first, then the two systems that use it. */
 const OVERVIEW_PANEL_ORDER = ['library', 'sources', 'gateway', 'system-one', 'system-two'] as const;
+
+/**
+ * The Start here card: the three things a new user needs before the stats and
+ * panels, so a tab full of options does not read as a list of chores.
+ */
+const START_HERE_POINTS: ReadonlyArray<{ icon: LucideIcon; title: string; body: ReactNode }> = [
+	{
+		icon: PowerOff,
+		title: 'Off until you ask',
+		body: 'Every task stays off and keeps its old behavior until you give it a source. Nothing downloads, starts, or calls a server on its own.',
+	},
+	{
+		icon: Target,
+		title: 'One thing at a time',
+		body: 'Pick one task you want, such as tab names or the Cue gate, give it a source, and leave the rest off. You can turn it back off at any time.',
+	},
+	{
+		icon: Bot,
+		title: 'Or ask an agent',
+		body: (
+			<>
+				Every control here has a <code className="font-mono">maestro-cli</code> command, so any
+				agent can set it up, check it, or undo it for you. Ask in plain words: &ldquo;name my tabs
+				with a local model.&rdquo;
+			</>
+		),
+	},
+];
 
 /** The icon each panel carries, here and in the Settings sidebar. */
 export const MODELS_SETTINGS_PANEL_ICONS: Readonly<Record<ModelsSettingsPanel, LucideIcon>> =
@@ -179,6 +213,45 @@ export function ModelsOverview({
 	return (
 		<div ref={rootRef} className="space-y-5 select-none" data-testid="models-overview">
 			<div
+				className="rounded border p-3"
+				style={{
+					borderColor: theme.colors.border,
+					borderLeftColor: theme.colors.accent,
+					borderLeftWidth: 3,
+					backgroundColor: theme.colors.bgMain,
+				}}
+				data-setting-id="local-models-start-here"
+				data-testid="models-overview-start-here"
+			>
+				<SettingsSectionHeading
+					icon={Lightbulb}
+					description="You do not need anything on this tab. Maestro and your agents work the same if you leave all of it alone."
+				>
+					Start here
+				</SettingsSectionHeading>
+				<div
+					className="grid gap-3"
+					// Three short columns side by side; stacked when the page is narrow.
+					style={{ gridTemplateColumns: columns === 3 ? gridColumns : 'minmax(0, 1fr)' }}
+				>
+					{START_HERE_POINTS.map(({ icon: Icon, title, body }) => (
+						<div key={title} className="flex items-start gap-2">
+							<Icon
+								className="w-4 h-4 flex-shrink-0 mt-0.5"
+								style={{ color: theme.colors.accent }}
+							/>
+							<div>
+								<div className="text-sm" style={{ color: theme.colors.textMain }}>
+									{title}
+								</div>
+								<div className="text-xs opacity-70 mt-0.5">{body}</div>
+							</div>
+						</div>
+					))}
+				</div>
+			</div>
+
+			<div
 				className="grid gap-3"
 				style={{ gridTemplateColumns: gridColumns }}
 				data-testid="models-overview-stats"
@@ -228,8 +301,7 @@ export function ModelsOverview({
 							turns a request into a shell command, screens untrusted text, and more. Each of those
 							is a <b>task</b>, and each task can run on a model on this computer, on a model server
 							you run, on System One, or on a provider agent through the Model Map. An{' '}
-							<b>active task</b> is one you have given a source; the rest are off and keep their old
-							behavior. Nothing downloads, starts, or calls a server until you ask.
+							<b>active task</b> is one you have given a source.
 						</>
 					}
 				>

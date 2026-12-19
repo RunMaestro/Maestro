@@ -35,6 +35,26 @@ function inPanel(
 
 export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 	{
+		id: 'local-models-start-here',
+		...inPanel('overview'),
+		label: 'Start here',
+		description:
+			'Nothing on the Models tab is required: every task is off until you give it a source, and an agent can set any of it up through maestro-cli',
+		keywords: [
+			'start here',
+			'getting started',
+			'onboarding',
+			'optional',
+			'required',
+			'off',
+			'first step',
+			'maestro-cli',
+			'cli',
+			'agent',
+			'ask an agent',
+		],
+	},
+	{
 		id: 'local-models-overview',
 		...inPanel('overview'),
 		label: 'Models overview',
@@ -217,7 +237,7 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 		...inPanel('sources'),
 		label: 'Model server',
 		description:
-			"Maestro's own model server (llama-server): serve downloaded models to agent harnesses over HTTP",
+			'Share downloaded models with other apps (agent harnesses, OpenAI or Anthropic API clients) over HTTP, using llama-server',
 		keywords: [
 			'model server',
 			'maestro model server',
@@ -225,6 +245,11 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 			'llama.cpp',
 			'serve',
 			'server',
+			'share',
+			'host',
+			'other apps',
+			'openai api',
+			'anthropic api',
 			'start',
 			'stop',
 			'engine',

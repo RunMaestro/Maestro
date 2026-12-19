@@ -335,7 +335,11 @@ async function resolveLocal(
 	const status = await (options.readModelStatus ?? getStatus)(modelId);
 	const location = runtimeSetupLocation(runtimeId);
 	if (status.status === 'installed') {
-		return { state: 'ready', detail: `Runs ${entry.displayName} on this machine.`, runtimeId };
+		return {
+			state: 'ready',
+			detail: `Runs ${entry.displayName} in Maestro's built-in engine on this machine.`,
+			runtimeId,
+		};
 	}
 	if (status.status === 'corrupt') {
 		return unavailable(

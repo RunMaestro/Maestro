@@ -108,6 +108,22 @@ describe('ModelsSettingsTab', () => {
 		expect(screen.queryAllByRole('tab')).toEqual([]);
 	});
 
+	it('opens with a Start here card that says the tab is optional and agent-driven', () => {
+		render(<Harness />);
+		const startHere = screen.getByTestId('models-overview-start-here');
+		// Search lands on it, and it is the first thing on the page, above the stats.
+		expect(startHere).toHaveAttribute('data-setting-id', 'local-models-start-here');
+		const stats = screen.getByTestId('models-overview-stats');
+		expect(
+			startHere.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+		expect(startHere).toHaveTextContent('You do not need anything on this tab');
+		expect(startHere).toHaveTextContent('Off until you ask');
+		expect(startHere).toHaveTextContent('maestro-cli');
+		// Reading it changes nothing.
+		expect(window.maestro.localModels.download).not.toHaveBeenCalled();
+	});
+
 	it('shows six stat tiles above the text, and a card per panel', async () => {
 		render(<Harness />);
 		const stats = screen.getByTestId('models-overview-stats');
