@@ -2638,7 +2638,7 @@ registerSubcommands(
 			createAgent,
 		],
 		'duplicate-agent <agent>': [
-			'Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show-agent)',
+			'Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show agent <id>)',
 			{
 				'-n, --name <name>': 'Name for the copy (default: "<source name> (Copy)")',
 				'-g, --group <id>': "Group ID or prefix for the copy (default: the source agent's group)",

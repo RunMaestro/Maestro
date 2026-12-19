@@ -2818,7 +2818,7 @@ Create a new agent in the Maestro desktop app
 
 ## `maestro-cli duplicate-agent <agent>`
 
-Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show-agent)
+Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show agent &lt;id>)
 
 | Option              | Description                                                                                  | Default |
 | ------------------- | -------------------------------------------------------------------------------------------- | ------- |
