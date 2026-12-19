@@ -954,6 +954,44 @@ describe('TuiDriver', () => {
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
+		it('sends no extra Down on a repaint that leaves the selector where it was', async () => {
+			// 2026-12-19, claude 2.1.353 under load: the dialog repainted unchanged
+			// while a Down waited in its input queue. Each such repaint drew a `❯`
+			// and read as the Down's repaint, so the driver sent another; the list
+			// wraps, and four Downs from "Exit Claude Code" park on "Change login".
+			const driver = await makeResumeDriver();
+			const accepted = onEvent(driver, 'account-switch-accepted');
+			const options = [
+				'Exit Claude Code',
+				'Change login',
+				'Copy to someone@example.com and continue',
+			];
+			const frame = (selected: number) => [
+				...options.map((option, i) => `${i === selected ? '❯' : ' '} ${option}`),
+				'',
+				'Enter to confirm · Esc to exit',
+			];
+			const downs = () => writes().filter((key) => key === '\x1b[B').length;
+			// Where claude's selector sits once it has read every Down sent so far.
+			const claudeSelection = () => downs() % options.length;
+
+			feed(dialog('someone@example.com'));
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(downs()).toBe(1);
+			// Two repaints before claude reads the key: the selector has not moved.
+			feed(inkRepaint(5, frame(0)));
+			feed(inkRepaint(5, frame(0)));
+			// Then claude reads its queued keys and repaints until the driver stops.
+			for (let i = 0; i < 6 && !writes().includes('\r'); i += 1) {
+				feed(inkRepaint(5, frame(claudeSelection())));
+				vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			}
+
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
+			expect(options[claudeSelection()]).toBe('Copy to someone@example.com and continue');
+			expect(accepted).toHaveBeenCalledTimes(1);
+		});
+
 		it('holds the blind taps while the options are still painting', async () => {
 			await makeResumeDriver();
 			feed('This session belongs to another account\r\n\r\nStarted as    another account\r\n');

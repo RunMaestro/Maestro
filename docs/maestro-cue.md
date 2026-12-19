@@ -338,24 +338,25 @@ Cue is configured via a `.maestro/cue.yaml` file placed inside the `.maestro/` d
 
 ## Event Types
 
-Cue supports fourteen event types that trigger subscriptions:
+Cue supports fifteen event types that trigger subscriptions:
 
-| Event Type            | Trigger                                  | Key Fields                        |
-| --------------------- | ---------------------------------------- | --------------------------------- |
-| `app.startup`         | Maestro launches                         | -                                 |
-| `time.heartbeat`      | Periodic timer ("every N minutes")       | `interval_minutes`                |
-| `time.scheduled`      | Specific times and days of the week      | `schedule_times`, `schedule_days` |
-| `time.once`           | One moment, then the task deletes itself | `fire_at`                         |
-| `file.changed`        | File created, modified, or deleted       | `watch` (glob pattern)            |
-| `agent.completed`     | Another agent finishes a task            | `source_session`                  |
-| `task.pending`        | Unchecked markdown tasks found           | `watch` (glob pattern)            |
-| `github.pull_request` | New PR opened on GitHub                  | `repo` (optional)                 |
-| `github.issue`        | New issue opened on GitHub               | `repo` (optional)                 |
-| `github.label`        | A label lands on a PR or issue           | `gh_label_target`, `gh_labels`    |
-| `cli.trigger`         | Manual trigger via `maestro-cli`         | -                                 |
-| `presence.return`     | You come back to the machine             | `away_minutes`, `settle_minutes`  |
-| `presence.leave`      | You step away from the machine           | `away_minutes`                    |
-| `webhook.received`    | An HTTP POST reaches Cue's listener      | `webhook`                         |
+| Event Type            | Trigger                                  | Key Fields                               |
+| --------------------- | ---------------------------------------- | ---------------------------------------- |
+| `app.startup`         | Maestro launches                         | -                                        |
+| `time.heartbeat`      | Periodic timer ("every N minutes")       | `interval_minutes`                       |
+| `time.scheduled`      | Specific times and days of the week      | `schedule_times`, `schedule_days`        |
+| `time.once`           | One moment, then the task deletes itself | `fire_at`                                |
+| `file.changed`        | File created, modified, or deleted       | `watch` (glob pattern)                   |
+| `agent.completed`     | Another agent finishes a task            | `source_session`                         |
+| `autorun.completed`   | An agent's Auto Run ends                 | `source_session` or `source_session_ids` |
+| `task.pending`        | Unchecked markdown tasks found           | `watch` (glob pattern)                   |
+| `github.pull_request` | New PR opened on GitHub                  | `repo` (optional)                        |
+| `github.issue`        | New issue opened on GitHub               | `repo` (optional)                        |
+| `github.label`        | A label lands on a PR or issue           | `gh_label_target`, `gh_labels`           |
+| `cli.trigger`         | Manual trigger via `maestro-cli`         | -                                        |
+| `presence.return`     | You come back to the machine             | `away_minutes`, `settle_minutes`         |
+| `presence.leave`      | You step away from the machine           | `away_minutes`                           |
+| `webhook.received`    | An HTTP POST reaches Cue's listener      | `webhook`                                |
 
 See [Event Types](./maestro-cue-events) for detailed documentation and examples for each type.
 

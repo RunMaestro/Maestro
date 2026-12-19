@@ -17,6 +17,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useBatchStore, selectActiveBatchSessionIds } from '../stores/batchStore';
 import { useGroupChatStore } from '../stores/groupChatStore';
 import { getBusyGroupChatIds } from './groupChatStatus';
+import { getActiveShellCommandCount } from '../services/shellCommand';
 
 export interface ActiveOperationsSnapshot {
 	/** Number of AI agents currently thinking (busySource 'ai', non-terminal). */
@@ -29,6 +30,8 @@ export interface ActiveOperationsSnapshot {
 	activeCueRunCount: number;
 	/** Count of group chats that aren't idle (moderator thinking or agents working). */
 	activeGroupChatCount: number;
+	/** Count of in-flight command-card shell runs (`!` commands). */
+	activeShellCommandCount: number;
 	/**
 	 * True when at least one real operation is in flight. This is the gate the
 	 * idle-quit watcher waits to clear.
@@ -44,6 +47,46 @@ export interface CollectActiveOperationsOptions {
 	 * waits only for the rest.
 	 */
 	ignoreAutoRunSessionIds?: readonly string[];
+}
+
+/**
+ * Query the main process for running child processes inside terminal tabs.
+ *
+ * When `failClosed` is false (the default, used by quit confirmation and Quit
+ * when idle), an IPC failure degrades to `[]`. When `failClosed` is true (used
+ * by unattended update/relaunch checks), the error is rethrown so the caller
+ * holds the restart instead of guessing that nothing is running.
+ */
+export async function getActiveTerminalTasks(
+	sessions: ReturnType<typeof useSessionStore.getState>['sessions'],
+	options?: { failClosed?: boolean }
+): Promise<string[]> {
+	const failClosed = options?.failClosed === true;
+	try {
+		const activeProcesses = failClosed
+			? await window.maestro.process.getActiveProcesses({ bypassCache: true })
+			: await window.maestro.process.getActiveProcesses();
+		if (
+			failClosed &&
+			activeProcesses.some((p) => p.isTerminal && p.childProcessesUnknown === true)
+		) {
+			throw new Error('Could not inspect terminal child processes');
+		}
+		return activeProcesses
+			.filter((p) => p.isTerminal && p.childProcesses && p.childProcesses.length > 0)
+			.flatMap((p) => {
+				const session = sessions.find((s) => p.sessionId.startsWith(s.id));
+				const agentName = session?.name ?? 'Terminal';
+				return p.childProcesses!.map((child) => {
+					const cmdBasename = child.command.split('/').pop() || child.command;
+					return `${agentName}: ${cmdBasename}`;
+				});
+			});
+	} catch (error) {
+		if (failClosed) throw error;
+		// If we can't fetch processes, treat as no terminal tasks.
+		return [];
+	}
 }
 
 /**
@@ -70,22 +113,7 @@ export async function collectActiveOperations(
 	);
 
 	// Running terminal child processes (long builds, test runs, etc.).
-	let activeTerminalTasks: string[] = [];
-	try {
-		const activeProcesses = await window.maestro.process.getActiveProcesses();
-		activeTerminalTasks = activeProcesses
-			.filter((p) => p.isTerminal && p.childProcesses && p.childProcesses.length > 0)
-			.flatMap((p) => {
-				const session = sessions.find((s) => p.sessionId.startsWith(s.id));
-				const agentName = session?.name ?? 'Terminal';
-				return p.childProcesses!.map((child) => {
-					const cmdBasename = child.command.split('/').pop() || child.command;
-					return `${agentName}: ${cmdBasename}`;
-				});
-			});
-	} catch {
-		// If we can't fetch processes, treat as no terminal tasks.
-	}
+	const activeTerminalTasks = await getActiveTerminalTasks(sessions);
 
 	// In-flight Maestro Cue runs across all executors.
 	let activeCueRunCount = 0;
@@ -105,13 +133,15 @@ export async function collectActiveOperations(
 	// state pair for the active room versus the rest.
 	const gcStore = useGroupChatStore.getState();
 	const activeGroupChatCount = getBusyGroupChatIds(gcStore.groupChats, gcStore).length;
+	const activeShellCommandCount = getActiveShellCommandCount();
 
 	const hasActiveOperations =
 		busyAgents.length > 0 ||
 		activeBatchSessionIds.length > 0 ||
 		activeTerminalTasks.length > 0 ||
 		activeCueRunCount > 0 ||
-		activeGroupChatCount > 0;
+		activeGroupChatCount > 0 ||
+		activeShellCommandCount > 0;
 
 	return {
 		busyAgentCount: busyAgents.length,
@@ -119,6 +149,7 @@ export async function collectActiveOperations(
 		activeTerminalTasks,
 		activeCueRunCount,
 		activeGroupChatCount,
+		activeShellCommandCount,
 		hasActiveOperations,
 	};
 }

@@ -132,16 +132,20 @@ describe('getChildProcesses', () => {
 		expect(result).toEqual([{ pid: 999, command: 'node server.js' }]);
 	});
 
-	it('returns empty array on error', async () => {
+	it('returns an empty array when wmic and the PowerShell fallback both fail', async () => {
 		mockIsWindows.mockReturnValue(true);
 
-		mockExecFile.mockImplementationOnce((_cmd, _args, _opts, cb: any) => {
-			cb(new Error('failed'), '', '');
-			return {} as any;
-		});
+		// wmic, then the PowerShell CIM fallback.
+		for (let i = 0; i < 2; i++) {
+			mockExecFile.mockImplementationOnce((_cmd, _args, _opts, cb: any) => {
+				cb(new Error('failed'), '', '');
+				return {} as any;
+			});
+		}
 
 		const result = await getChildProcesses(12345);
 		expect(result).toEqual([]);
+		expect(mockExecFile).toHaveBeenCalledTimes(2);
 	});
 });
 

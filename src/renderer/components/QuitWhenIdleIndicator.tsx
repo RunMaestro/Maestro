@@ -1,37 +1,66 @@
 /**
  * QuitWhenIdleIndicator.tsx
  *
- * Small pill shown while a "Quit when idle" is armed. Reassures the user the app
- * will quit once all operations finish (or, with "Resume Auto Runs" chosen,
- * once everything but the Auto Runs finishes), and gives them a Cancel button to back
- * out. Renders in normal flow at the top of the input area, above the thinking
- * pill, so the two stack without overlap. Renders nothing when not armed.
+ * Small pill shown while "Quit when idle" or "Restart when idle" is armed.
+ * Reassures the user what Maestro will do once allowed (including whether
+ * Auto Runs will be saved and resumed), and gives them a Cancel button to
+ * back out. Renders in normal flow at the top of the input area, above the
+ * thinking pill, so the two stack without overlap. Renders nothing when
+ * neither is armed.
  */
 
 import { Hourglass, X } from 'lucide-react';
 import type { Theme } from '../types';
 import { useQuitWhenIdleStore } from '../stores/quitWhenIdleStore';
+import { useRestartPendingStore } from '../stores/restartPendingStore';
 
 interface QuitWhenIdleIndicatorProps {
 	theme: Theme;
 }
 
 export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JSX.Element | null {
-	const armed = useQuitWhenIdleStore((s) => s.armed);
-	const cancel = useQuitWhenIdleStore((s) => s.cancel);
+	const quitArmed = useQuitWhenIdleStore((s) => s.armed);
+	const cancelQuit = useQuitWhenIdleStore((s) => s.cancel);
 	const resumeAutoRuns = useQuitWhenIdleStore((s) => s.resumeAutoRuns);
+	const restartMode = useRestartPendingStore((s) => s.mode);
+	const restartDownloadKind = useRestartPendingStore((s) => s.downloadKind);
+	const restartCommitted = useRestartPendingStore((s) => s.committed);
+	const cancelRestart = useRestartPendingStore((s) => s.cancel);
 
-	if (!armed) {
+	let label: string;
+	let hint: string;
+	let cancelTitle: string;
+	let onCancel: () => void;
+	let cancelDisabled = false;
+
+	if (quitArmed) {
+		// With "Resume Auto Runs" chosen, the quit waits only for the other work.
+		label = resumeAutoRuns
+			? 'Quitting When Interactive Work Finishes'
+			: 'Quitting When All Operations Finish';
+		hint = resumeAutoRuns
+			? `${label}. Auto Runs are saved and resume on the next launch.`
+			: `${label}, Auto Runs included.`;
+		cancelTitle = 'Cancel quit';
+		onCancel = cancelQuit;
+	} else if (restartMode === 'update') {
+		label =
+			restartDownloadKind === 'rollback'
+				? 'Restarting When All Operations Finish'
+				: 'Restarting When Idle to Update';
+		hint = label;
+		cancelTitle = 'Cancel restart';
+		onCancel = cancelRestart;
+		cancelDisabled = restartCommitted;
+	} else if (restartMode === 'relaunch') {
+		label = 'Restarting Maestro When Idle';
+		hint = label;
+		cancelTitle = 'Cancel restart';
+		onCancel = cancelRestart;
+		cancelDisabled = restartCommitted;
+	} else {
 		return null;
 	}
-
-	// With "Resume Auto Runs" chosen, the quit waits only for the other work.
-	const label = resumeAutoRuns
-		? 'Quitting When Interactive Work Finishes'
-		: 'Quitting When All Operations Finish';
-	const hint = resumeAutoRuns
-		? `${label}. Auto Runs are saved and resume on the next launch.`
-		: `${label}, Auto Runs included.`;
 
 	return (
 		// Centered container with negative top margin to offset parent padding
@@ -59,13 +88,14 @@ export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JS
 					{label}
 				</span>
 				<button
-					onClick={cancel}
-					className="flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium outline-none transition-colors hover:opacity-90 shrink-0"
+					onClick={onCancel}
+					disabled={cancelDisabled}
+					className="flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium outline-none transition-colors hover:opacity-90 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
 					style={{
 						backgroundColor: theme.colors.accent,
 						color: theme.colors.accentForeground,
 					}}
-					title="Cancel quit"
+					title={cancelTitle}
 				>
 					<X className="w-3 h-3" />
 					Cancel

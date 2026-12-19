@@ -625,7 +625,7 @@ export const SummaryCards = memo(function SummaryCards({
 
 	const statusBreakdown = statusCounts ? (
 		<div
-			className="flex items-center gap-2 mt-1.5 text-2xs"
+			className="flex items-center gap-2 mt-1.5 text-2xs whitespace-nowrap"
 			style={{ color: theme.colors.textDim }}
 			data-testid="agent-status-breakdown"
 			aria-label={`${statusCounts.busy} busy, ${statusCounts.idle} idle, ${statusCounts.error} errors${
@@ -636,7 +636,10 @@ export const SummaryCards = memo(function SummaryCards({
 					: ''
 			}`}
 		>
-			<span className="flex items-center gap-1" title={`${statusCounts.busy} busy`}>
+			<span
+				className="flex items-center gap-1 whitespace-nowrap"
+				title={`${statusCounts.busy} busy`}
+			>
 				<span
 					className="w-1.5 h-1.5 rounded-full"
 					style={{ backgroundColor: theme.colors.warning }}
@@ -644,7 +647,10 @@ export const SummaryCards = memo(function SummaryCards({
 				/>
 				{statusCounts.busy}
 			</span>
-			<span className="flex items-center gap-1" title={`${statusCounts.idle} idle`}>
+			<span
+				className="flex items-center gap-1 whitespace-nowrap"
+				title={`${statusCounts.idle} idle`}
+			>
 				<span
 					className="w-1.5 h-1.5 rounded-full"
 					style={{ backgroundColor: theme.colors.success }}
@@ -652,7 +658,10 @@ export const SummaryCards = memo(function SummaryCards({
 				/>
 				{statusCounts.idle}
 			</span>
-			<span className="flex items-center gap-1" title={`${statusCounts.error} errors`}>
+			<span
+				className="flex items-center gap-1 whitespace-nowrap"
+				title={`${statusCounts.error} errors`}
+			>
 				<span
 					className="w-1.5 h-1.5 rounded-full"
 					style={{ backgroundColor: theme.colors.error }}
@@ -666,26 +675,25 @@ export const SummaryCards = memo(function SummaryCards({
 						|
 					</span>
 					<span
-						className="tabular-nums"
+						className="tabular-nums whitespace-nowrap"
 						title={`${activeAgentCount} of ${agentCount} agents ran a query in this time range`}
 						data-testid="agent-active-count"
 					>
-						{formatNumber(activeAgentCount)} active in range
+						{formatNumber(activeAgentCount)} active
 					</span>
 				</>
 			)}
-			{visibilityCounts && (
+			{visibilityCounts && visibilityCounts.hidden > 0 && (
 				<>
 					<span style={{ opacity: 0.4 }} aria-hidden="true">
 						|
 					</span>
 					<span
-						className="tabular-nums"
+						className="tabular-nums whitespace-nowrap"
 						title={`${visibilityCounts.shown} shown in the Left Bar, ${visibilityCounts.hidden} in hidden groups`}
 						data-testid="agent-visibility-count"
 					>
-						{formatNumber(visibilityCounts.shown)} shown · {formatNumber(visibilityCounts.hidden)}{' '}
-						hidden
+						{formatNumber(visibilityCounts.hidden)} hidden
 					</span>
 				</>
 			)}

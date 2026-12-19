@@ -95,4 +95,18 @@ describe('useAutoInstallUpdates', () => {
 		act(() => statusListener?.({ status: 'downloaded', info: { version: '1.1.0' } }));
 		await waitFor(() => expect(updates.install).toHaveBeenCalledTimes(1));
 	});
+
+	it('resets restartingRef after a late install error so a later downloaded update installs', async () => {
+		updates.getStatus.mockResolvedValue({ status: 'downloaded', info: { version: '1.1.0' } });
+		renderHook(() => useAutoInstallUpdates());
+		await waitFor(() => expect(updates.install).toHaveBeenCalledTimes(1));
+
+		// Late asynchronous installer error arrives after updates.install() returned accepted: true.
+		act(() => statusListener?.({ status: 'error' }));
+		await act(async () => {});
+
+		// A later downloaded update must be able to install instead of staying stuck.
+		act(() => statusListener?.({ status: 'downloaded', info: { version: '1.2.0' } }));
+		await waitFor(() => expect(updates.install).toHaveBeenCalledTimes(2));
+	});
 });

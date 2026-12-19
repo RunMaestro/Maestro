@@ -1,28 +1,58 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useBatchKillAction } from '../../../../renderer/hooks/batch/internal/useBatchKillAction';
+import { KILLED_PROCESS_EXIT_WAIT_MS } from '../../../../renderer/hooks/batch/internal/processExitWatch';
 import type { AutoRunFlushState } from '../../../../renderer/hooks/batch/internal/batchFlushState';
 import type { ErrorResolutionEntry } from '../../../../renderer/hooks/batch/internal/useBatchControlActions';
+import { DEFAULT_BATCH_STATE } from '../../../../renderer/hooks/batch/batchReducer';
+import {
+	noteAutoRunEndingOnAgentError,
+	takeAutoRunEndedOnAgentError,
+	useBatchStore,
+} from '../../../../renderer/stores/batchStore';
+import type { AgentError } from '../../../../renderer/types';
+import { logger } from '../../../../renderer/utils/logger';
 
 const endAutoRun = vi.fn(async () => undefined);
 const getActiveProcesses = vi.fn(async () => [] as Array<{ sessionId: string }>);
-const killProcess = vi.fn(async () => undefined);
+const killProcess = vi.fn(async (_processId: string) => true);
 const removeReason = vi.fn();
 const getHistory = vi.fn(async () => [] as unknown[]);
+
+// `process:exit`, as main announces it once a process is really gone.
+const exitListeners = new Set<(processId: string, code: number) => void>();
+const onExit = vi.fn((listener: (processId: string, code: number) => void) => {
+	exitListeners.add(listener);
+	return () => {
+		exitListeners.delete(listener);
+	};
+});
+const emitExit = (processId: string) => {
+	for (const listener of [...exitListeners]) listener(processId, 0);
+};
+/** A kill that starts termination and answers, with the process still alive. */
+const killWithoutExit = async () => true;
 
 beforeEach(() => {
 	endAutoRun.mockReset();
 	endAutoRun.mockResolvedValue(undefined);
 	getActiveProcesses.mockReset();
 	getActiveProcesses.mockResolvedValue([]);
+	// By default a killed process dies at once, as one does on SIGTERM.
 	killProcess.mockReset();
-	killProcess.mockResolvedValue(undefined);
+	killProcess.mockImplementation(async (processId: string) => {
+		emitExit(processId);
+		return true;
+	});
+	exitListeners.clear();
+	onExit.mockClear();
 	removeReason.mockReset();
 	getHistory.mockReset();
 	getHistory.mockResolvedValue([]);
+	useBatchStore.setState({ batchRunStates: {} });
 	(window as unknown as { maestro: unknown }).maestro = {
 		stats: { endAutoRun },
-		process: { getActiveProcesses, kill: killProcess },
+		process: { getActiveProcesses, kill: killProcess, onExit },
 		power: { addReason: vi.fn(), removeReason },
 		logger: { autorun: vi.fn(), log: vi.fn() },
 		history: { getAll: getHistory },
@@ -164,8 +194,38 @@ describe('useBatchKillAction', () => {
 			outputTokens: 50,
 			totalCostUsd: 0.01,
 			documentsProcessed: 1,
+			documents: [],
+			failed: false,
 			result: 'Auto Run stopped: completed 3 of 5 tasks across 1 document(s).',
 		});
+	});
+
+	it("reports the run's documents, and a kill during an agent error pause as failed", async () => {
+		const { hook, onComplete } = setupHook({
+			flushAtStart: mkFlush({ getDocuments: () => ['phase-1', 'phase-2'] }),
+		});
+		useBatchStore.setState({
+			batchRunStates: {
+				sess: {
+					...DEFAULT_BATCH_STATE,
+					isRunning: true,
+					errorPaused: true,
+					error: { type: 'agent_crashed', message: 'boom' } as AgentError,
+				},
+			},
+		});
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		expect(onComplete).toHaveBeenCalledWith(
+			expect.objectContaining({
+				documents: ['phase-1', 'phase-2'],
+				wasStopped: true,
+				failed: true,
+			})
+		);
 	});
 
 	it('carries the kind the runner registered in its flush state', async () => {
@@ -176,6 +236,26 @@ describe('useBatchKillAction', () => {
 		});
 
 		expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ kind: 'goal-driven' }));
+	});
+
+	it('carries the Cue run that launched the run, so a killed run still ends in its chain', async () => {
+		const { hook, onComplete } = setupHook({ flushAtStart: mkFlush({ cueRunId: 'cue-run-7' }) });
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ cueRunId: 'cue-run-7' }));
+	});
+
+	it('names no Cue run for a run the user started', async () => {
+		const { hook, onComplete } = setupHook();
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		expect(onComplete.mock.calls[0][0]).not.toHaveProperty('cueRunId');
 	});
 
 	it('leaves kind undefined when the flush state has none', async () => {
@@ -267,6 +347,337 @@ describe('useBatchKillAction', () => {
 				totalCostUsd: 3.75,
 			})
 		);
+	});
+
+	it('reports a run stopped from an agent error pause, then killed, as failed', async () => {
+		const { hook, onComplete } = setupHook();
+		useBatchStore.setState({
+			batchRunStates: {
+				sess: {
+					...DEFAULT_BATCH_STATE,
+					isRunning: true,
+					errorPaused: true,
+					error: { type: 'agent_crashed', message: 'boom' } as AgentError,
+				},
+			},
+		});
+		// Stop records the pause and clears the error; the kill comes after.
+		noteAutoRunEndingOnAgentError('sess');
+		useBatchStore.setState({
+			batchRunStates: { sess: { ...DEFAULT_BATCH_STATE, isRunning: true, isStopping: true } },
+		});
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ failed: true }));
+		// Spent: nothing is left over for the agent's next run.
+		expect(takeAutoRunEndedOnAgentError('sess')).toBe(false);
+	});
+
+	it('reads how the run ended with its claim, so nothing that runs during its awaits can lose it', async () => {
+		const { hook, onComplete } = setupHook();
+		// Stop from an agent error pause recorded the pause and cleared the error.
+		useBatchStore.setState({
+			batchRunStates: {
+				sess: {
+					...DEFAULT_BATCH_STATE,
+					isRunning: true,
+					errorPaused: true,
+					error: { type: 'agent_crashed', message: 'boom' } as AgentError,
+				},
+			},
+		});
+		noteAutoRunEndingOnAgentError('sess');
+		useBatchStore.setState({
+			batchRunStates: { sess: { ...DEFAULT_BATCH_STATE, isRunning: true, isStopping: true } },
+		});
+		// The task in flight settles while the kill awaits history: the loop's own
+		// cleanup runs, and whatever it does to the record must not reach the report.
+		getHistory.mockImplementation(async () => {
+			takeAutoRunEndedOnAgentError('sess');
+			useBatchStore.setState({ batchRunStates: { sess: DEFAULT_BATCH_STATE } });
+			return [];
+		});
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		expect(onComplete).toHaveBeenCalledTimes(1);
+		expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ failed: true }));
+	});
+
+	describe('reporting the run once its killed processes have exited', () => {
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
+			vi.restoreAllMocks();
+		});
+
+		/**
+		 * Start a kill and let it run until it has nothing left to do but wait for
+		 * exits. The kill's promise comes back inside an object: an async function
+		 * that returned it bare would wait for the whole kill.
+		 */
+		const killUntilWaiting = async (hook: ReturnType<typeof setupHook>['hook']) => {
+			let killing: Promise<void> = Promise.resolve();
+			await act(async () => {
+				killing = hook.result.current.killBatchRun('sess');
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			return { killing };
+		};
+
+		it('clears the run at once and reports it only when the killed process has exited', async () => {
+			getActiveProcesses.mockResolvedValue([{ sessionId: 'sess-batch-1' }]);
+			killProcess.mockImplementation(killWithoutExit);
+			const { hook, onComplete, dispatch, broadcastAutoRunState, timeTracking } = setupHook();
+
+			const { killing } = await killUntilWaiting(hook);
+			// The kill has answered and the run is cleared, as a kill always did...
+			expect(killProcess).toHaveBeenCalledWith('sess-batch-1');
+			expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'COMPLETE_BATCH' }));
+			expect(broadcastAutoRunState).toHaveBeenLastCalledWith('sess', null);
+			expect(timeTracking.stopTracking).toHaveBeenCalledWith('sess');
+			// ...but the worker can still write files: no subscriber is told yet.
+			expect(onComplete).not.toHaveBeenCalled();
+
+			await act(async () => {
+				emitExit('sess-batch-1');
+				await killing;
+			});
+			// The totals are the ones captured before the kill.
+			expect(onComplete).toHaveBeenCalledWith(
+				expect.objectContaining({ completedTasks: 3, totalTasks: 5, elapsedTimeMs: 12_345 })
+			);
+			// Neither the exit listener nor the timer outlives the wait.
+			expect(exitListeners.size).toBe(0);
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it('touches no run state after the wait, so a run started meanwhile is left alone', async () => {
+			getActiveProcesses.mockResolvedValue([{ sessionId: 'sess-batch-1' }]);
+			killProcess.mockImplementation(killWithoutExit);
+			const mocks = setupHook();
+			const { hook, onComplete, dispatch, broadcastAutoRunState, flushDebouncedUpdate } = mocks;
+
+			const { killing } = await killUntilWaiting(hook);
+			// A new run starts in the agent while the old one's process is dying.
+			mocks.autoRunFlushStateRefs.current.sess = mkFlush();
+			mocks.stopRequestedRefs.current.sess = false;
+			const before = {
+				dispatch: dispatch.mock.calls.length,
+				broadcast: broadcastAutoRunState.mock.calls.length,
+				flush: flushDebouncedUpdate.mock.calls.length,
+				stopTracking: mocks.timeTracking.stopTracking.mock.calls.length,
+				removeReason: removeReason.mock.calls.length,
+			};
+
+			await act(async () => {
+				emitExit('sess-batch-1');
+				await killing;
+			});
+
+			expect(onComplete).toHaveBeenCalledTimes(1);
+			expect({
+				dispatch: dispatch.mock.calls.length,
+				broadcast: broadcastAutoRunState.mock.calls.length,
+				flush: flushDebouncedUpdate.mock.calls.length,
+				stopTracking: mocks.timeTracking.stopTracking.mock.calls.length,
+				removeReason: removeReason.mock.calls.length,
+			}).toEqual(before);
+			expect(mocks.autoRunFlushStateRefs.current.sess).toBeDefined();
+			expect(mocks.stopRequestedRefs.current.sess).toBe(false);
+		});
+
+		it('waits for every process it killed', async () => {
+			getActiveProcesses.mockResolvedValue([
+				{ sessionId: 'sess-batch-1' },
+				{ sessionId: 'sess-batch-2' },
+			]);
+			killProcess.mockImplementation(killWithoutExit);
+			const { hook, onComplete } = setupHook();
+
+			const { killing } = await killUntilWaiting(hook);
+			await act(async () => {
+				emitExit('sess-batch-2');
+				// An unrelated process ending is not this run's.
+				emitExit('other-batch-9');
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			expect(onComplete).not.toHaveBeenCalled();
+
+			await act(async () => {
+				emitExit('sess-batch-1');
+				await killing;
+			});
+			expect(onComplete).toHaveBeenCalledTimes(1);
+		});
+
+		it('counts an exit that lands before the kill has answered', async () => {
+			getActiveProcesses.mockResolvedValue([{ sessionId: 'sess-batch-1' }]);
+			let answerKill: (started: boolean) => void = () => {};
+			killProcess.mockImplementation(
+				() =>
+					new Promise<boolean>((resolve) => {
+						answerKill = resolve;
+					})
+			);
+			const { hook, onComplete } = setupHook();
+
+			let killing: Promise<void> = Promise.resolve();
+			await act(async () => {
+				killing = hook.result.current.killBatchRun('sess');
+				await vi.advanceTimersByTimeAsync(0);
+				expect(killProcess).toHaveBeenCalledWith('sess-batch-1');
+				emitExit('sess-batch-1');
+				answerKill(true);
+				// No timer is advanced: had the exit been missed, this would not settle.
+				await killing;
+			});
+
+			expect(onComplete).toHaveBeenCalledTimes(1);
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it('still waits for a process that a second kill ended first', async () => {
+			// Force Kill pressed twice: the second kill overtakes this one while it
+			// writes history, and main stops listing a process once it is killed.
+			getActiveProcesses.mockResolvedValueOnce([{ sessionId: 'sess-batch-1' }]);
+			getActiveProcesses.mockResolvedValue([]);
+			killProcess.mockImplementation(killWithoutExit);
+			const { hook, onComplete } = setupHook();
+
+			const { killing } = await killUntilWaiting(hook);
+			// This kill found nothing left to kill but the legacy id...
+			expect(killProcess.mock.calls).toEqual([['sess']]);
+			// ...and still holds the report for the process that was alive when it began.
+			expect(onComplete).not.toHaveBeenCalled();
+
+			await act(async () => {
+				emitExit('sess-batch-1');
+				await killing;
+			});
+			expect(onComplete).toHaveBeenCalledTimes(1);
+		});
+
+		it('reports anyway, with a warning, when no exit is announced in time', async () => {
+			const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+			getActiveProcesses.mockResolvedValue([{ sessionId: 'sess-batch-1' }]);
+			killProcess.mockImplementation(killWithoutExit);
+			const { hook, onComplete } = setupHook();
+
+			const { killing } = await killUntilWaiting(hook);
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(KILLED_PROCESS_EXIT_WAIT_MS - 1);
+			});
+			expect(onComplete).not.toHaveBeenCalled();
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(1);
+				await killing;
+			});
+			expect(onComplete).toHaveBeenCalledTimes(1);
+			expect(warn).toHaveBeenCalledWith(
+				expect.stringContaining('No exit was announced'),
+				undefined,
+				expect.objectContaining({ sessionId: 'sess', processIds: ['sess-batch-1'] })
+			);
+			expect(exitListeners.size).toBe(0);
+		});
+
+		it('does not wait on the legacy id when main listed no process', async () => {
+			// Nothing is running. The kill of the legacy id can still answer `true`
+			// (a spawn cancelled before it had a process), and no exit follows that.
+			getActiveProcesses.mockResolvedValue([]);
+			killProcess.mockImplementation(killWithoutExit);
+			const { hook, onComplete } = setupHook();
+
+			await act(async () => {
+				// No timer is advanced: a wait here would leave this pending.
+				await hook.result.current.killBatchRun('sess');
+			});
+
+			expect(onComplete).toHaveBeenCalledTimes(1);
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it('does not wait at all in a kill that has no run to report', async () => {
+			// The loop's own cleanup, or an earlier kill, already owns the run's end.
+			getActiveProcesses.mockResolvedValue([{ sessionId: 'sess-batch-1' }]);
+			killProcess.mockImplementation(killWithoutExit);
+			const { hook, onComplete } = setupHook({ flushAtStart: null });
+
+			await act(async () => {
+				await hook.result.current.killBatchRun('sess');
+			});
+
+			expect(killProcess).toHaveBeenCalledWith('sess-batch-1');
+			expect(onComplete).not.toHaveBeenCalled();
+			expect(onExit).not.toHaveBeenCalled();
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it('reports without a wait when it cannot listen for exits', async () => {
+			vi.spyOn(logger, 'warn').mockImplementation(() => {});
+			onExit.mockImplementationOnce(() => {
+				throw new Error('bridge down');
+			});
+			getActiveProcesses.mockResolvedValue([{ sessionId: 'sess-batch-1' }]);
+			killProcess.mockImplementation(killWithoutExit);
+			const { hook, onComplete, dispatch } = setupHook();
+
+			await act(async () => {
+				await hook.result.current.killBatchRun('sess');
+			});
+
+			// The kill itself is not held up by it.
+			expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'COMPLETE_BATCH' }));
+			expect(onComplete).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	it('dispatches the stopping state before it sends the stopping frame, and both before it clears the run', async () => {
+		const running = { ...DEFAULT_BATCH_STATE, isRunning: true };
+		useBatchStore.setState({ batchRunStates: { sess: running } });
+		const { hook, broadcastAutoRunState, dispatch } = setupHook();
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		expect(broadcastAutoRunState.mock.calls).toEqual([
+			['sess', { ...running, isStopping: true }],
+			['sess', null],
+		]);
+		// The store is told first. (`dispatch` is a stub here; the store itself
+		// keeping the flag is covered through the real reducer in
+		// useBatchProcessor.test.ts.)
+		expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual([
+			'SET_STOPPING',
+			'COMPLETE_BATCH',
+		]);
+		expect(dispatch.mock.invocationCallOrder[0]).toBeLessThan(
+			broadcastAutoRunState.mock.invocationCallOrder[0]
+		);
+	});
+
+	it('does not mark a run that is already stopping a second time', async () => {
+		const stopping = { ...DEFAULT_BATCH_STATE, isRunning: true, isStopping: true };
+		useBatchStore.setState({ batchRunStates: { sess: stopping } });
+		const { hook, broadcastAutoRunState, dispatch } = setupHook();
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		expect(dispatch.mock.calls.map(([action]) => action.type)).toEqual(['COMPLETE_BATCH']);
+		expect(broadcastAutoRunState.mock.calls).toEqual([['sess', null]]);
 	});
 
 	it('kills processes filtered by the session prefix', async () => {

@@ -188,3 +188,6 @@ export { useWindowState } from './useWindowState';
 // Folds the Left Bar and Right Bar while Design Mode is up in a browser tab,
 // then brings back only what it closed (rules in utils/sidePanelCollapse.ts)
 export { useDesignModePanelCollapse } from './useDesignModePanelCollapse';
+
+// Reactive view of whether any composer shell command (`!`) is currently running
+export { useHasActiveShellCommands } from './useHasActiveShellCommands';

@@ -3,9 +3,12 @@
  * Manages quit confirmation flow and cleanup on application exit.
  */
 
+import { spawn } from 'child_process';
+import { accessSync, constants } from 'fs';
 import { app, ipcMain, BrowserWindow } from 'electron';
 import type Store from 'electron-store';
 import { logger } from '../utils/logger';
+import { resolveAppImagePath } from '../utils/app-image';
 import type { ProcessManager } from '../process-manager';
 import type { WebServer } from '../web-server';
 import type { WindowState } from '../stores/types';
@@ -20,6 +23,7 @@ import { stopAllCueRuns } from '../cue/cue-executor';
 import { captureException, captureMessage, flushSentry } from '../utils/sentry';
 import { powerManager as powerManagerInstance } from '../power-manager';
 import { isLinux, isMacOS } from '../../shared/platformDetection';
+import { isMaestroDeepLinkUrl, redactDeepLinkUrl } from '../../shared/deep-link-urls';
 import { flushTranscriptMirrorsSync } from '../storage/starred-transcript-mirror';
 import { flushPendingSessionWritesSync } from '../stores';
 import { flushCotConfigStoreSync } from '../cot-export/config-store';
@@ -41,6 +45,13 @@ const QUIT_CONFIRMATION_TIMEOUT_MS = 5000;
  * main complete the quit.
  */
 export const QUIT_SAVE_TIMEOUT_MS = 35_000;
+
+/**
+ * Deadline for post-flush restart preparation checks (Cue, terminal scan,
+ * checkpoint commit). Unlike {@link QUIT_SAVE_TIMEOUT_MS}, expiry disarms the
+ * pending state and keeps Maestro open instead of force-quitting.
+ */
+export const RESTART_PREP_TIMEOUT_MS = QUIT_SAVE_TIMEOUT_MS;
 
 /**
  * Grace window between running cleanup and hard-exiting on a normal user quit.
@@ -112,6 +123,95 @@ function hardExit(): void {
 	}
 }
 
+/** Result returned by `app:relaunch` IPC handler. */
+export interface RelaunchResult {
+	success: boolean;
+	/** True when relaunch was declined because live work (e.g. a Cue run) is active. */
+	busy?: boolean;
+	/** True when `busy` was caused by active main-side work that a forced restart can override. */
+	work?: boolean;
+	error?: string;
+}
+
+/** One-shot flags stripped when relaunching the app. */
+const ONE_SHOT_LAUNCH_FLAGS = new Set([
+	'--updated',
+	'--squirrel-install',
+	'--squirrel-updated',
+	'--squirrel-uninstall',
+	'--squirrel-obsolete',
+	'--squirrel-firstrun',
+]);
+
+/**
+ * Resolve the executable and arguments used to launch a fresh instance of
+ * Maestro after cleanup and before `hardExit()`.
+ *
+ * - Linux AppImage: `resolveAppImagePath()` (because `process.env.APPIMAGE`
+ *   is inherited by child processes and `process.execPath` points into the
+ *   ephemeral `/tmp/.mount_...` squashfs mount).
+ * - macOS `.app` bundle: `open -n <bundle.app>` so LaunchServices activates the
+ *   new instance properly, refreshes Dock/window association, and handles a
+ *   bundle replaced in place. Falls back to `process.execPath` if not inside a
+ *   standard `.app/Contents/MacOS/` layout.
+ * - Windows portable: `process.env.PORTABLE_EXECUTABLE_FILE` (because the
+ *   portable launcher extracts to a temp folder and sets `process.execPath` to
+ *   that copy, not the wrapper `.exe` replaced on disk).
+ * - Linux deb/rpm & Windows NSIS: `process.execPath`.
+ */
+export function resolveRelaunchCommand(
+	options: {
+		platform?: NodeJS.Platform;
+		execPath?: string;
+		argv?: string[];
+		appImage?: string;
+		appDir?: string;
+		portableExecutableFile?: string;
+	} = {}
+): { command: string; args: string[]; targetPath: string } {
+	const platform = options.platform ?? process.platform;
+	const execPath = options.execPath ?? process.execPath;
+	const rawArgs = options.argv ?? process.argv.slice(1);
+	const args = rawArgs.filter(
+		(arg) => !ONE_SHOT_LAUNCH_FLAGS.has(arg) && !isMaestroDeepLinkUrl(arg)
+	);
+
+	if (platform === 'linux') {
+		const appImage = resolveAppImagePath({
+			execPath,
+			...('appImage' in options && { appImage: options.appImage }),
+			...('appDir' in options && { appDir: options.appDir }),
+		});
+		if (appImage) {
+			return { command: appImage, args, targetPath: appImage };
+		}
+	}
+
+	if (platform === 'win32') {
+		const portableFile =
+			'portableExecutableFile' in options
+				? options.portableExecutableFile
+				: process.env.PORTABLE_EXECUTABLE_FILE;
+		if (portableFile) {
+			return { command: portableFile, args, targetPath: portableFile };
+		}
+	}
+
+	if (platform === 'darwin') {
+		const match = execPath.match(/^(.+\.app)\/Contents\/MacOS\/[^/]+$/);
+		if (match) {
+			const bundlePath = match[1];
+			return {
+				command: '/usr/bin/open',
+				args: args.length > 0 ? ['-n', bundlePath, '--args', ...args] : ['-n', bundlePath],
+				targetPath: bundlePath,
+			};
+		}
+	}
+
+	return { command: execPath, args, targetPath: execPath };
+}
+
 /** Dependencies for quit handler */
 export interface QuitHandlerDependencies {
 	/** Function to get the main window */
@@ -164,6 +264,20 @@ export interface QuitHandlerDependencies {
 	 * waiting: those changes stay only in the copies on this machine.
 	 */
 	listPendingRemoteWrites?: () => string[];
+	/**
+	 * Optional override for spawning the relaunched process (used by tests).
+	 */
+	spawnRelaunch?: () => void;
+	/**
+	 * Optional override for validating the relaunch target exists and can be
+	 * executed (used by tests).
+	 */
+	checkRelaunchTarget?: (targetPath: string) => RelaunchResult;
+	/**
+	 * Optional main-side check for active work (Cue runs, in-flight command-card
+	 * runs from any window). Returns a human-readable reason when busy, or null.
+	 */
+	getActiveWorkReason?: () => string | null;
 }
 
 /** Quit handler state */
@@ -174,6 +288,10 @@ interface QuitHandlerState {
 	isRequestingConfirmation: boolean;
 	/** Whether the renderer has entered the pre-quit save phase (prevents duplicate deadline resets) */
 	isSavingForQuit: boolean;
+	/** `webContents.id` of the renderer that started the active save phase, if known. */
+	saveOwnerWebContentsId: number | null;
+	/** True only when the active save phase was started by a deferred restart preparation. */
+	saveIsRestartPrep: boolean;
 	/** Safety timeout for quit confirmation - forces quit if renderer never responds */
 	confirmationTimeout: ReturnType<typeof setTimeout> | null;
 	/**
@@ -196,6 +314,18 @@ interface QuitHandlerState {
 	 */
 	awaitingRemoteWrites: boolean;
 	/**
+	 * Whether this quit was requested as a restart into the build on disk.
+	 * Launches a detached replacement after cleanup and lock release, just
+	 * before `hardExit()`.
+	 */
+	relaunchOnExit: boolean;
+	/**
+	 * True once a relaunch or update install is committed in main. Used by
+	 * `process:spawn` to refuse new turns during the final handoff, and cleared
+	 * if an update install fails and leaves the app running.
+	 */
+	restartCommitted: boolean;
+	/**
 	 * What the pending confirmation will do once the renderer answers: quit the
 	 * app, or only close the main window (the red X / Alt+F4). Closing the main
 	 * window kills every agent process too (macOS `window-all-closed`, and the
@@ -211,6 +341,11 @@ interface QuitHandlerState {
 	 * the timeout, and every later quit or close is ignored.
 	 */
 	detachRendererWatch: (() => void) | null;
+	/**
+	 * A user quit or main-window close that arrived while `isSavingForQuit` was
+	 * active. Replayed if the save aborts via `app:quitSaveCancelled`.
+	 */
+	queuedIntentDuringSave: ConfirmationIntent | null;
 }
 
 /** What a confirmed request does. */
@@ -227,8 +362,12 @@ export interface QuitHandler {
 	setup: () => void;
 	/** Check if quit has been confirmed */
 	isQuitConfirmed: () => boolean;
+	/** Check if a restart or update install is currently committed in main */
+	isRestartCommitted: () => boolean;
 	/** Mark quit as confirmed (for programmatic quit) */
 	confirmQuit: () => void;
+	/** Clear install confirmation if quitAndInstall fails and the app keeps running */
+	resetInstallConfirmation: () => void;
 	/**
 	 * Guard for the main window's 'close' event. Closing the main window ends
 	 * every running agent, so unless a quit or this close is already confirmed it
@@ -269,6 +408,9 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		getWindowRegistry,
 		flushPendingRemoteWrites,
 		listPendingRemoteWrites,
+		spawnRelaunch,
+		checkRelaunchTarget,
+		getActiveWorkReason,
 	} = deps;
 
 	/**
@@ -339,15 +481,73 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		quitConfirmed: false,
 		isRequestingConfirmation: false,
 		isSavingForQuit: false,
+		saveOwnerWebContentsId: null,
+		saveIsRestartPrep: false,
 		confirmationTimeout: null,
 		installingUpdate: false,
 		cleanupStarted: false,
 		controlledExit: false,
 		awaitingRemoteWrites: false,
+		relaunchOnExit: false,
+		restartCommitted: false,
 		pendingIntent: 'quit',
 		windowCloseConfirmed: false,
 		detachRendererWatch: null,
+		queuedIntentDuringSave: null,
 	};
+
+	/**
+	 * Validate that a relaunch can succeed before starting quit cleanup.
+	 * Checks `app.isPackaged` and verifies the resolved target exists (and is
+	 * executable on Linux), since `spawn()` reports ENOENT/EACCES asynchronously
+	 * after `hardExit()` has already run.
+	 */
+	function checkRelaunch(): RelaunchResult {
+		if (!app.isPackaged) {
+			logger.info('Refusing app:relaunch in unpackaged dev build', 'Window');
+			return {
+				success: false,
+				error: 'Restarting Maestro into a new build is only available in packaged builds.',
+			};
+		}
+		const { targetPath } = resolveRelaunchCommand();
+		if (checkRelaunchTarget) {
+			return checkRelaunchTarget(targetPath);
+		}
+		try {
+			const mode =
+				process.platform === 'win32'
+					? constants.F_OK
+					: process.platform === 'darwin'
+						? constants.R_OK
+						: constants.X_OK;
+			accessSync(targetPath, mode);
+			return { success: true };
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException | undefined)?.code;
+			logger.warn(`Refusing app:relaunch: target unavailable (${targetPath})`, 'Window', {
+				error: String(err),
+			});
+			return {
+				success: false,
+				error:
+					code === 'ENOENT'
+						? `Cannot restart: launch target was not found (${targetPath}).`
+						: `Cannot restart: launch target is not accessible (${targetPath}).`,
+			};
+		}
+	}
+
+	/** Reset pre-quit save/confirmation state when a relaunch request is refused or a deferred restart save is canceled. */
+	function resetPendingQuitState(): void {
+		if (state.quitConfirmed || state.cleanupStarted) return;
+		clearConfirmationTimeout();
+		state.isRequestingConfirmation = false;
+		state.isSavingForQuit = false;
+		state.saveOwnerWebContentsId = null;
+		state.saveIsRestartPrep = false;
+		state.queuedIntentDuringSave = null;
+	}
 
 	return {
 		setup: () => {
@@ -356,6 +556,69 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				logger.info('Quit confirmed by renderer', 'Window');
 				endPendingConfirmation();
 				proceed(state.pendingIntent);
+			});
+
+			// Pre-flight check so the renderer can refuse before saving or arming
+			// the pre-quit save timer.
+			ipcMain.handle('app:canRelaunch', (): RelaunchResult => checkRelaunch());
+
+			// Relaunch into the build currently on disk (local/manual builds).
+			// Refuses in dev builds or when the launch target is missing/unusable.
+			// On any refusal, clears a pending pre-quit save timer so the app does
+			// not force-quit itself after QUIT_SAVE_TIMEOUT_MS.
+			ipcMain.handle('app:relaunch', (): RelaunchResult => {
+				if (state.quitConfirmed || state.cleanupStarted) {
+					return {
+						success: false,
+						error: 'Maestro is already shutting down.',
+					};
+				}
+				const check = checkRelaunch();
+				if (!check.success) {
+					const queuedIntent = state.queuedIntentDuringSave;
+					resetPendingQuitState();
+					if (queuedIntent) {
+						requestConfirmation(queuedIntent);
+					}
+					return check;
+				}
+				const activeWorkReason = getActiveWorkReason?.() ?? null;
+				if (activeWorkReason) {
+					const queuedIntent = state.queuedIntentDuringSave;
+					logger.info(`Refusing app:relaunch: ${activeWorkReason}`, 'Window');
+					resetPendingQuitState();
+					if (queuedIntent) {
+						requestConfirmation(queuedIntent);
+					}
+					return {
+						success: false,
+						busy: true,
+						work: true,
+						error: activeWorkReason,
+					};
+				}
+				// A user quit (Cmd+Q) that arrived while the restart was preparing
+				// wins: the sessions are saved and no work is running, so quit now
+				// and do not reopen. A queued main-window close needs nothing: the
+				// restart closes every window anyway.
+				const quitQueuedDuringPrep = state.queuedIntentDuringSave === 'quit';
+				logger.info(
+					quitQueuedDuringPrep
+						? 'Relaunch confirmed by renderer, but a quit arrived during preparation - quitting without relaunch'
+						: 'Relaunch confirmed by renderer',
+					'Window'
+				);
+				clearConfirmationTimeout();
+				state.isRequestingConfirmation = false;
+				state.isSavingForQuit = false;
+				state.saveOwnerWebContentsId = null;
+				state.saveIsRestartPrep = false;
+				state.queuedIntentDuringSave = null;
+				state.relaunchOnExit = !quitQueuedDuringPrep;
+				state.restartCommitted = true;
+				state.quitConfirmed = true;
+				app.quit();
+				return { success: true };
 			});
 
 			// Handle quit cancellation (user declined)
@@ -385,7 +648,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// Re-arm (or start, for Quit when idle after cancelQuit()) the safety timeout
 			// to the longer save deadline instead of disarming it so a renderer crash or
 			// freeze during the save still lets the app quit.
-			ipcMain.on('app:quitSavePending', () => {
+			ipcMain.on('app:quitSavePending', (event, options?: { restartPrep?: boolean }) => {
 				if (state.quitConfirmed || state.cleanupStarted || state.isSavingForQuit) return;
 				logger.info(
 					state.isRequestingConfirmation
@@ -395,10 +658,79 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				);
 				state.isRequestingConfirmation = true;
 				state.isSavingForQuit = true;
-				armConfirmationTimeout(
-					QUIT_SAVE_TIMEOUT_MS,
-					'Quit save timed out - renderer did not confirm, forcing quit'
+				state.saveOwnerWebContentsId = event?.sender?.id ?? null;
+				state.saveIsRestartPrep = options?.restartPrep === true;
+				if (state.saveIsRestartPrep) {
+					armRestartPrepTimeout(
+						RESTART_PREP_TIMEOUT_MS,
+						'Restart preparation timed out - disarming save state without quitting'
+					);
+				} else {
+					armConfirmationTimeout(
+						QUIT_SAVE_TIMEOUT_MS,
+						'Quit save timed out - renderer did not confirm, forcing quit'
+					);
+				}
+			});
+
+			// Deferred restart finished flushing sessions and is now running post-flush
+			// safety checks (Cue, terminal scan, checkpoint commit). Replace the
+			// forced-quit save timeout with a restart-prep deadline whose expiry
+			// disarms the pending state instead of closing Maestro without relaunching.
+			// Only accepted for a restart-preparation save from the same sender so an
+			// ordinary user quit save or another window cannot have its deadline altered.
+			ipcMain.on('app:restartPrepPending', (event) => {
+				if (
+					state.quitConfirmed ||
+					state.cleanupStarted ||
+					!state.isSavingForQuit ||
+					!state.saveIsRestartPrep
+				) {
+					return;
+				}
+				if (
+					state.saveOwnerWebContentsId !== null &&
+					event?.sender?.id !== state.saveOwnerWebContentsId
+				) {
+					logger.warn('Ignoring app:restartPrepPending from non-owner sender', 'Window');
+					return;
+				}
+				logger.info(
+					'Restart preparation pending - replacing forced-quit save deadline with abort deadline',
+					'Window'
 				);
+				armRestartPrepTimeout(
+					RESTART_PREP_TIMEOUT_MS,
+					'Restart preparation timed out - disarming save state without quitting'
+				);
+			});
+
+			// Deferred restart aborted during its session flush (user canceled,
+			// flush failed, or new work arrived). Disarm the save deadline so main
+			// does not force-quit after QUIT_SAVE_TIMEOUT_MS. Only accepted for a
+			// restart-preparation save from the same sender; never cancels a user quit.
+			ipcMain.on('app:quitSaveCancelled', (event) => {
+				if (
+					state.quitConfirmed ||
+					state.cleanupStarted ||
+					!state.isSavingForQuit ||
+					!state.saveIsRestartPrep
+				) {
+					return;
+				}
+				if (
+					state.saveOwnerWebContentsId !== null &&
+					event?.sender?.id !== state.saveOwnerWebContentsId
+				) {
+					logger.warn('Ignoring app:quitSaveCancelled from non-owner sender', 'Window');
+					return;
+				}
+				const queuedIntent = state.queuedIntentDuringSave;
+				logger.info('Quit save cancelled by renderer - disarming save deadline', 'Window');
+				resetPendingQuitState();
+				if (queuedIntent) {
+					requestConfirmation(queuedIntent);
+				}
 			});
 
 			// IMPORTANT: This handler must be synchronous for event.preventDefault() to work!
@@ -471,10 +803,32 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				event.preventDefault();
 				const graceMs = state.installingUpdate ? UPDATE_EXIT_GRACE_MS : FORCE_EXIT_GRACE_MS;
 				const exit = () => {
+					if (state.relaunchOnExit) {
+						try {
+							app.releaseSingleInstanceLock();
+							if (spawnRelaunch) {
+								spawnRelaunch();
+							} else {
+								const { command, args } = resolveRelaunchCommand();
+								logger.info(`Spawning relaunched instance: ${command}`, 'Shutdown', {
+									args: args.map(redactDeepLinkUrl),
+								});
+								const child = spawn(command, args, {
+									detached: true,
+									stdio: 'ignore',
+								});
+								child.unref();
+							}
+						} catch (err) {
+							logger.error(`Failed to spawn relaunched instance: ${err}`, 'Shutdown');
+						}
+					}
 					logger.info(
 						forceExitOnInstall
 							? 'Hard-exiting after update-install grace window (installer handoff armed; dodging teardown deadlock)'
-							: 'Hard-exiting after cleanup grace window',
+							: state.relaunchOnExit
+								? 'Hard-exiting after relaunch spawn and cleanup grace window'
+								: 'Hard-exiting after cleanup grace window',
 						'Shutdown'
 					);
 					hardExit();
@@ -490,6 +844,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 
 		isQuitConfirmed: () => state.quitConfirmed,
 
+		isRestartCommitted: () => state.restartCommitted,
+
 		confirmQuit: () => {
 			clearConfirmationTimeout();
 			state.quitConfirmed = true;
@@ -499,6 +855,14 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// before-quit handler uses the update grace window (macOS, Linux) or the
 			// graceful will-quit/quit teardown (Windows).
 			state.installingUpdate = true;
+			state.restartCommitted = true;
+		},
+
+		resetInstallConfirmation: () => {
+			if (state.cleanupStarted) return;
+			state.quitConfirmed = false;
+			state.installingUpdate = false;
+			state.restartCommitted = false;
 		},
 
 		handleMainWindowClose: (event) => {
@@ -526,6 +890,9 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		// user's later "Quit Anyway" really quits.
 		if (state.isRequestingConfirmation) {
 			if (intent === 'quit') state.pendingIntent = 'quit';
+			if (state.isSavingForQuit) {
+				state.queuedIntentDuringSave = state.queuedIntentDuringSave === 'quit' ? 'quit' : intent;
+			}
 			logger.debug('Quit confirmation already in progress, ignoring duplicate request', 'Window');
 			return;
 		}
@@ -593,6 +960,9 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		state.detachRendererWatch = null;
 		state.isRequestingConfirmation = false;
 		state.isSavingForQuit = false;
+		state.saveOwnerWebContentsId = null;
+		state.saveIsRestartPrep = false;
+		state.queuedIntentDuringSave = null;
 	}
 
 	/** Clears the quit confirmation safety timeout if active. */
@@ -614,6 +984,25 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				logger.warn(message, 'Window');
 				endPendingConfirmation();
 				proceed(state.pendingIntent);
+			}
+		}, timeoutMs);
+	}
+
+	/**
+	 * Replaces the confirmation timeout with a restart-preparation deadline.
+	 * Unlike `armConfirmationTimeout`, expiry never force-quits Maestro: it
+	 * resets the pending save state and replays any user quit that arrived
+	 * during preparation.
+	 */
+	function armRestartPrepTimeout(timeoutMs: number, message: string): void {
+		clearConfirmationTimeout();
+		state.confirmationTimeout = setTimeout(() => {
+			if (state.quitConfirmed || state.cleanupStarted || !state.isSavingForQuit) return;
+			const queuedIntent = state.queuedIntentDuringSave;
+			logger.warn(message, 'Window');
+			resetPendingQuitState();
+			if (queuedIntent) {
+				requestConfirmation(queuedIntent);
 			}
 		}, timeoutMs);
 	}

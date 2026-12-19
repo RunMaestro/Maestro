@@ -44,8 +44,13 @@ export function useQuitWhenIdle(): void {
 				return;
 			}
 			if (!snapshot.hasActiveOperations) {
+				useQuitWhenIdleStore.getState().setQuitting(true);
 				useQuitWhenIdleStore.getState().cancel();
-				await quitApp({ resumeAutoRuns });
+				try {
+					await quitApp({ resumeAutoRuns });
+				} finally {
+					useQuitWhenIdleStore.getState().setQuitting(false);
+				}
 			}
 		};
 

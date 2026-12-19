@@ -65,6 +65,12 @@ function buildHaystack(
 		if (typeof p.filename === 'string') parts.push(p.filename);
 		if (typeof p.title === 'string') parts.push(p.title);
 		if (p.number !== undefined && p.number !== null) parts.push(`#${String(p.number)}`);
+		// What an `agent.completed` / `autorun.completed` row shows: the agent the
+		// event came from, and how its Auto Run ended.
+		if (typeof p.sourceSession === 'string') parts.push(p.sourceSession);
+		if (entry.event.type === 'autorun.completed' && typeof p.status === 'string') {
+			parts.push(p.status);
+		}
 	}
 	// Include the OUTPUT body so users can search by anything the run printed
 	// (PR URLs, file paths, error messages). Trim each stream to a sensible
@@ -278,6 +284,10 @@ export function ActivityLog({
 									eventType === 'task.pending' && entry.event.payload?.filename
 										? ` (${String(entry.event.payload.filename)}: ${String(entry.event.payload.taskCount ?? 0)} task(s))`
 										: '';
+								const autoRunPayload =
+									eventType === 'autorun.completed' && entry.event.payload?.sourceSession
+										? ` (${String(entry.event.payload.sourceSession)}: ${String(entry.event.payload.status ?? '')}, ${String(entry.event.payload.completedTasks ?? 0)}/${String(entry.event.payload.totalTasks ?? 0)} tasks)`
+										: '';
 								const githubPayload =
 									(eventType === 'github.pull_request' ||
 										eventType === 'github.issue' ||
@@ -356,6 +366,7 @@ export function ActivityLog({
 												<div className="truncate">
 													triggered ({eventType}){filePayload}
 													{taskPayload}
+													{autoRunPayload}
 													{githubPayload}
 													{githubLabelPayload}
 												</div>

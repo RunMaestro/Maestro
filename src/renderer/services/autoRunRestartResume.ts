@@ -28,9 +28,11 @@ import { useBatchStore } from '../stores/batchStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { notifyToast } from '../stores/notificationStore';
 import { logger } from '../utils/logger';
+import { generateId } from '../utils/ids';
 import { autoRunActiveElapsedMs } from '../hooks/batch/useTimeTracking';
 import {
 	carryOverFromEntry,
+	isRestartEntryCommitted,
 	isRestartEntryFresh,
 	remainingGoalIterations,
 	type AutoRunRestartEntry,
@@ -40,6 +42,8 @@ import {
 const LOG_CONTEXT = '[AutoRunRestartResume]';
 
 interface TrackedLaunch {
+	/** Unique id for this launch, so a replacement run never matches an old checkpoint. */
+	runId: string;
 	/** Launch config without any resume point or carry-over it was started from. */
 	config: BatchRunConfig;
 	folderPath: string;
@@ -60,7 +64,73 @@ export function trackAutoRunLaunch(
 	// The saved entry recomputes both from the live run, which already includes
 	// what this launch inherited; keeping them would count the inheritance twice.
 	const { resumeFrom: _resumeFrom, carryOver: _carryOver, ...launchConfig } = config;
-	launches.set(sessionId, { config: launchConfig, folderPath });
+	launches.set(sessionId, { runId: generateId(), config: launchConfig, folderPath });
+}
+
+/** Return the per-launch runId for an active tracked Auto Run, if any. */
+export function getTrackedAutoRunId(sessionId: string): string | undefined {
+	return launches.get(sessionId)?.runId;
+}
+
+/**
+ * Resume cursor snapshot for a running Auto Run: the exact fields
+ * `buildRestartEntries()` writes to disk so `performDeferredRestart()` can
+ * detect if the run advanced during an async flush or check.
+ */
+export interface AutoRunResumeCursor {
+	runId: string;
+	documentIndex: number;
+	loopIteration: number;
+	workingCopyPath?: string;
+	goalIterationsCompleted?: number;
+}
+
+function computeAutoRunCursor(
+	state: ReturnType<typeof useBatchStore.getState>['batchRunStates'][string],
+	launch: TrackedLaunch
+): AutoRunResumeCursor {
+	const lastDocumentIndex = Math.max(0, launch.config.documents.length - 1);
+	const documentIndex = Math.min(Math.max(0, state.currentDocumentIndex || 0), lastDocumentIndex);
+	const loopIteration = Math.max(0, state.loopIteration || 0);
+	const workingCopy = launch.workingCopy;
+	const workingCopyPath =
+		workingCopy &&
+		workingCopy.documentIndex === documentIndex &&
+		workingCopy.loopIteration === loopIteration
+			? workingCopy.path
+			: undefined;
+	return {
+		runId: launch.runId,
+		documentIndex,
+		loopIteration,
+		...(workingCopyPath && { workingCopyPath }),
+		...(state.goalMode && {
+			// The runner sets `goalIteration` only after a loop finishes, so it
+			// already counts finished loops (0 while the first loop runs).
+			goalIterationsCompleted: Math.max(0, state.goalIteration ?? 0),
+		}),
+	};
+}
+
+/** Read the current live resume cursor for a tracked Auto Run, if it is running. */
+export function getLiveAutoRunCursor(sessionId: string): AutoRunResumeCursor | undefined {
+	const launch = launches.get(sessionId);
+	const state = useBatchStore.getState().batchRunStates[sessionId];
+	if (!launch || !state || !state.isRunning || state.isStopping || state.mirrored) {
+		return undefined;
+	}
+	return computeAutoRunCursor(state, launch);
+}
+
+/** Compare two Auto Run resume cursors for exact equality. */
+export function autoRunCursorsMatch(a: AutoRunResumeCursor, b: AutoRunResumeCursor): boolean {
+	return (
+		a.runId === b.runId &&
+		a.documentIndex === b.documentIndex &&
+		a.loopIteration === b.loopIteration &&
+		a.workingCopyPath === b.workingCopyPath &&
+		a.goalIterationsCompleted === b.goalIterationsCompleted
+	);
 }
 
 /** Called by a runner once it knows the Usage Dashboard row it records into. */
@@ -104,7 +174,8 @@ export function selectResumableAutoRunIds(
 /** Build the entries for every resumable run. Exported for tests. */
 export function buildRestartEntries(
 	reason: AutoRunRestartReason,
-	now: number = Date.now()
+	now: number = Date.now(),
+	options?: { attemptId?: string; committed?: boolean }
 ): AutoRunRestartEntry<BatchRunConfig>[] {
 	const { batchRunStates } = useBatchStore.getState();
 	const sessionState = useSessionStore.getState();
@@ -113,16 +184,7 @@ export function buildRestartEntries(
 	for (const sessionId of selectResumableAutoRunIds(batchRunStates)) {
 		const state = batchRunStates[sessionId];
 		const launch = launches.get(sessionId)!;
-		const lastDocumentIndex = Math.max(0, launch.config.documents.length - 1);
-		const documentIndex = Math.min(Math.max(0, state.currentDocumentIndex || 0), lastDocumentIndex);
-		const loopIteration = Math.max(0, state.loopIteration || 0);
-		const workingCopy = launch.workingCopy;
-		const workingCopyPath =
-			workingCopy &&
-			workingCopy.documentIndex === documentIndex &&
-			workingCopy.loopIteration === loopIteration
-				? workingCopy.path
-				: undefined;
+		const cursor = computeAutoRunCursor(state, launch);
 		const sessionName = selectSessionById(sessionId)(sessionState)?.name;
 		const elapsedMs = Math.max(0, Math.round(autoRunActiveElapsedMs(state, now)));
 
@@ -131,15 +193,22 @@ export function buildRestartEntries(
 			...(sessionName && { sessionName }),
 			folderPath: launch.folderPath,
 			config: launch.config,
-			resumeFrom: { documentIndex, loopIteration, ...(workingCopyPath && { workingCopyPath }) },
-			...(state.goalMode && {
-				// The runner sets `goalIteration` only after a loop finishes, so it
-				// already counts finished loops (0 while the first loop runs).
-				goalIterationsCompleted: Math.max(0, state.goalIteration ?? 0),
+			resumeFrom: {
+				documentIndex: cursor.documentIndex,
+				loopIteration: cursor.loopIteration,
+				...(cursor.workingCopyPath && { workingCopyPath: cursor.workingCopyPath }),
+			},
+			...(cursor.goalIterationsCompleted !== undefined && {
+				goalIterationsCompleted: cursor.goalIterationsCompleted,
 			}),
 			elapsedMs,
 			...(launch.statsAutoRunId && { statsAutoRunId: launch.statsAutoRunId }),
 			reason,
+			runId: cursor.runId,
+			...(options?.attemptId && {
+				attemptId: options.attemptId,
+				committed: options.committed ?? false,
+			}),
 			savedAt: now,
 		});
 	}
@@ -151,8 +220,11 @@ export function buildRestartEntries(
  * number saved. Rejects when the save fails, so the caller can keep the app
  * running instead of restarting into a run that will not come back.
  */
-export async function saveAutoRunsForRestart(reason: AutoRunRestartReason): Promise<number> {
-	const entries = buildRestartEntries(reason);
+export async function saveAutoRunsForRestart(
+	reason: AutoRunRestartReason,
+	options?: { attemptId?: string; committed?: boolean }
+): Promise<number> {
+	const entries = buildRestartEntries(reason, Date.now(), options);
 	if (entries.length === 0) return 0;
 	const saved = await window.maestro.autorun.saveRestartResume(entries);
 	logger.info(`${LOG_CONTEXT} Saved Auto Runs for restart`, undefined, {
@@ -204,6 +276,13 @@ export async function resumeAutoRunsAfterRestart(
 	const skipped: string[] = [];
 
 	for (const entry of entries) {
+		if (!isRestartEntryCommitted(entry)) {
+			logger.info(`${LOG_CONTEXT} Dropping uncommitted saved Auto Run`, undefined, {
+				sessionId: entry.sessionId,
+				attemptId: entry.attemptId,
+			});
+			continue;
+		}
 		const label = entry.sessionName || entry.sessionId;
 		if (!isRestartEntryFresh(entry, now)) {
 			logger.warn(`${LOG_CONTEXT} Dropping stale saved Auto Run`, undefined, {

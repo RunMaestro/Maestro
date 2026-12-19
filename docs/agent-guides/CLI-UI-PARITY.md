@@ -779,6 +779,17 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     only shows the modal. The verbs belong over the same `resolveMemoryLayout()`
     and `memory-manager.ts` functions the IPC handlers call. `memory` is taken
     by Pianola, so the name is `agent-memory <list|show|write|delete> <agent>`.
+14. **Cue's `autorun.completed` for a CLI-run Auto Run.** A run the desktop
+    drives reports its end to Cue (`reportAutoRunCompletedToCue()` in
+    `src/renderer/services/autoRunCompletion.ts`), so `auto-run --launch` and
+    `goal-run --visible` fire the event. `maestro-cli playbook` and a headless
+    `goal-run` run the Auto Run in the CLI process, which never reports it, so
+    no `autorun.completed` subscription fires for them, even with the
+    desktop's engine running; the standalone `cue engine` has no Auto Run to
+    observe at all. Closing it means sending a `CueAutoRunCompletion` from the
+    CLI runners when the desktop is up (a WS route to
+    `cue:notifyAutoRunCompleted`), and deciding what a headless engine does
+    with it.
 
 ### Interactive shell code blocks
 
@@ -908,6 +919,17 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   `collectActiveOperations`, including busy group chats, and calls
   `confirmQuit` once everything goes idle); a CLI agent never quits the host
   desktop app.
+- **Restart Maestro When Idle** (Command Palette, sharing the
+  `QuitWhenIdleIndicator` pill with its Cancel button above the composers;
+  only one idle quit or restart request stays armed at a time). Reuses
+  `evaluateAutoUpdateRestart` (including running terminal and `!` shell
+  commands across all windows, Cue runs, and busy group chats;
+  `useRestartWhenIdle` saves any open Feedback draft, stages long resumable
+  Auto Runs in a separate staging file, promotes them at commit time, checks
+  the expected downloaded version for updates, and asks main to spawn a
+  detached replacement into the build on disk once allowed). A CLI agent
+  never quits or restarts the host desktop app, and an agent calling it is
+  itself active work that would hold the restart.
 - **Turn browser Design Mode on or off** (address-bar pointer button,
   Cmd+Shift+C, palette "Design Mode: Pick an Element"). The mode only arms
   a hover overlay for a person's pointer; there is nothing for a script to

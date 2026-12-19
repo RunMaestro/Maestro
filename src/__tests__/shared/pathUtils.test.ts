@@ -129,6 +129,15 @@ describe('compareVersions', () => {
 		it('should handle v18.20 vs v18.2 correctly (20 > 2)', () => {
 			expect(compareVersions('v18.20.0', 'v18.2.0')).toBe(1);
 		});
+
+		it('should compare numeric prerelease identifiers numerically (rc.10 > rc.9)', () => {
+			expect(compareVersions('1.0.0-rc.10', '1.0.0-rc.9')).toBe(1);
+			expect(compareVersions('1.0.0-rc.9', '1.0.0-rc.10')).toBe(-1);
+			expect(compareVersions('1.1.4-RC', '1.1.4')).toBe(-1);
+			expect(compareVersions('0.15.0-rc.1', '0.15.0')).toBe(-1);
+			expect(compareVersions('1.0.0-1', '1.0.0-alpha')).toBe(-1);
+			expect(compareVersions('1.0.0-rc', '1.0.0-rc.1')).toBe(-1);
+		});
 	});
 
 	describe('patch version comparison', () => {

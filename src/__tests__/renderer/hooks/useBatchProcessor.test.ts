@@ -809,6 +809,7 @@ describe('useBatchProcessor hook', () => {
 					kind: 'spec-driven',
 					// A run that never crossed a quit carries nothing.
 					carriedElapsedMs: 0,
+					failed: false,
 				})
 			);
 		});
@@ -2307,6 +2308,252 @@ describe('useBatchProcessor hook', () => {
 			expect(result.current.getBatchState('test-session-id').isRunning).toBe(false);
 			// Only one spawn attempt - didn't retry after abort
 			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+			// Ended from an agent error pause: stopped for the toast, failed for Cue.
+			expect(mockOnComplete).toHaveBeenCalledWith(
+				expect.objectContaining({ wasStopped: true, failed: true, documents: ['tasks'] })
+			);
+		});
+
+		it('reports failed when the run is stopped from an agent error pause with its task still in flight', async () => {
+			mockSingleTaskDoc(2, '- [ ] Task 1\n- [ ] Task 2', '- [x] Task 1\n- [ ] Task 2');
+
+			let finishTask: () => void = () => {};
+			let pauseHandler:
+				| ((sessionId: string, error: AgentError, documentIndex: number) => void)
+				| null = null;
+			// The agent error pauses the run while the task that raised it is still running.
+			mockOnSpawnAgent.mockImplementation(async () => {
+				pauseHandler?.(
+					'test-session-id',
+					{
+						type: 'agent_crashed',
+						message: 'boom',
+						recoverable: true,
+						timestamp: Date.now(),
+					},
+					0
+				);
+				await new Promise<void>((resolve) => {
+					finishTask = resolve;
+				});
+				return makeSpawnResult({});
+			});
+
+			const { result } = setupProcessor();
+			pauseHandler = result.current.pauseBatchOnError;
+
+			let startPromise: Promise<void> = Promise.resolve();
+			act(() => {
+				startPromise = result.current.startBatchRun(
+					'test-session-id',
+					{
+						documents: [{ filename: 'tasks', resetOnCompletion: false }],
+						prompt: 'Test',
+						loopEnabled: false,
+					},
+					'/test/folder'
+				);
+			});
+			await waitFor(() =>
+				expect(result.current.getBatchState('test-session-id').errorPaused).toBe(true)
+			);
+
+			// Stop clears the pause now; the runner only gets to look once the task settles.
+			act(() => {
+				result.current.stopBatchRun('test-session-id');
+			});
+			expect(result.current.getBatchState('test-session-id').errorPaused).toBe(false);
+			await act(async () => {
+				finishTask();
+				await startPromise;
+			});
+
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+			expect(mockOnComplete).toHaveBeenCalledWith(
+				expect.objectContaining({ wasStopped: true, failed: true })
+			);
+		});
+
+		it('reports failed once, from the kill, when a stopped run is killed and its task settles while the kill is still closing it', async () => {
+			mockSingleTaskDoc(2, '- [ ] Task 1\n- [ ] Task 2', '- [x] Task 1\n- [ ] Task 2');
+
+			let finishTask: () => void = () => {};
+			let pauseHandler:
+				| ((sessionId: string, error: AgentError, documentIndex: number) => void)
+				| null = null;
+			mockOnSpawnAgent.mockImplementation(async () => {
+				pauseHandler?.(
+					'test-session-id',
+					{
+						type: 'agent_crashed',
+						message: 'boom',
+						recoverable: true,
+						timestamp: Date.now(),
+					},
+					0
+				);
+				await new Promise<void>((resolve) => {
+					finishTask = resolve;
+				});
+				return makeSpawnResult({});
+			});
+
+			const { result } = setupProcessor();
+			pauseHandler = result.current.pauseBatchOnError;
+
+			let startPromise: Promise<void> = Promise.resolve();
+			act(() => {
+				startPromise = result.current.startBatchRun(
+					'test-session-id',
+					{
+						documents: [{ filename: 'tasks', resetOnCompletion: false }],
+						prompt: 'Test',
+						loopEnabled: false,
+					},
+					'/test/folder'
+				);
+			});
+			await waitFor(() =>
+				expect(result.current.getBatchState('test-session-id').errorPaused).toBe(true)
+			);
+
+			// Stop from the pause, then Kill. The kill claims the run's end and waits
+			// on the history read; the read is held here so the task can settle first.
+			act(() => {
+				result.current.stopBatchRun('test-session-id');
+			});
+			let releaseKill: () => void = () => {};
+			vi.mocked(window.maestro.history.getAll).mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						releaseKill = () => resolve([]);
+					})
+			);
+			let killing: Promise<void> = Promise.resolve();
+			act(() => {
+				killing = result.current.killBatchRun('test-session-id');
+			});
+
+			// The loop finishes its own cleanup inside the kill's wait. It lost the
+			// claim, so it reports nothing and must leave how the run ended alone.
+			await act(async () => {
+				finishTask();
+				await startPromise;
+			});
+			expect(mockOnComplete).not.toHaveBeenCalled();
+
+			await act(async () => {
+				releaseKill();
+				await killing;
+			});
+
+			expect(mockOnComplete).toHaveBeenCalledTimes(1);
+			expect(mockOnComplete).toHaveBeenCalledWith(
+				expect.objectContaining({ wasStopped: true, failed: true })
+			);
+		});
+
+		it('reports the Cue run that launched the run at its end, and at its end by Kill', async () => {
+			mockSingleTaskDoc();
+			const { result } = setupProcessor();
+			const config = {
+				documents: [{ filename: 'tasks', resetOnCompletion: false }],
+				prompt: 'Test',
+				loopEnabled: false,
+				cueRunId: 'cue-run-7',
+			};
+
+			await act(async () => {
+				await result.current.startBatchRun('test-session-id', config, '/test/folder');
+			});
+			expect(mockOnComplete).toHaveBeenLastCalledWith(
+				expect.objectContaining({ cueRunId: 'cue-run-7', wasStopped: false })
+			);
+
+			// The same launch, killed mid-task: the kill reports from the flush state.
+			mockOnComplete.mockClear();
+			mockSingleTaskDoc();
+			mockOnSpawnAgent.mockImplementation(() => new Promise(() => {}));
+			act(() => {
+				void result.current.startBatchRun('test-session-id', config, '/test/folder');
+			});
+			await waitFor(() => expect(mockOnSpawnAgent).toHaveBeenCalled());
+			await act(async () => {
+				await result.current.killBatchRun('test-session-id');
+			});
+			expect(mockOnComplete).toHaveBeenLastCalledWith(
+				expect.objectContaining({ cueRunId: 'cue-run-7', wasStopped: true })
+			);
+		});
+
+		it('keeps the stopping flag on every frame from a Kill to the end of the run', async () => {
+			mockSingleTaskDoc();
+			mockOnSpawnAgent.mockImplementation(() => new Promise(() => {}));
+			const { result } = setupProcessor();
+			act(() => {
+				void result.current.startBatchRun(
+					'test-session-id',
+					{
+						documents: [{ filename: 'tasks', resetOnCompletion: false }],
+						prompt: 'Test',
+						loopEnabled: false,
+					},
+					'/test/folder'
+				);
+			});
+			await waitFor(() => expect(mockOnSpawnAgent).toHaveBeenCalled());
+
+			// Hold the kill on its history read, with the run still in the store.
+			let releaseKill: () => void = () => {};
+			vi.mocked(window.maestro.history.getAll).mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						releaseKill = () => resolve([]);
+					})
+			);
+			mockBroadcastAutoRunState.mockClear();
+			let killing: Promise<void> = Promise.resolve();
+			act(() => {
+				killing = result.current.killBatchRun('test-session-id');
+			});
+
+			// The store has the flag, so a frame the loop builds from it now does too.
+			expect(result.current.getBatchState('test-session-id').isStopping).toBe(true);
+			await act(async () => {
+				releaseKill();
+				await killing;
+			});
+
+			// What a mirroring client saw after the Kill. It reads how the run ended
+			// off the last frame that still showed it, so every such frame has to
+			// say stopping: the one the kill sends itself, and the one built from
+			// the store when the kill flushes pending progress.
+			const frames = mockBroadcastAutoRunState.mock.calls.map(([, state]) => state);
+			const closing = frames.indexOf(null);
+			const whileRunning = frames.slice(0, closing);
+			expect(whileRunning.length).toBeGreaterThan(1);
+			for (const frame of whileRunning) {
+				expect(frame).toMatchObject({ isRunning: true, isStopping: true });
+			}
+			// Nothing after the closing frame shows the run again.
+			expect(frames.slice(closing).some((frame) => frame?.isRunning)).toBe(false);
+		});
+
+		it("reports the agent's halt marker as halted, not as stopped or failed", async () => {
+			mockSingleTaskDoc(
+				2,
+				'- [ ] Task 1\n- [ ] Task 2',
+				'- [x] Task 1\n- [ ] Task 2\n\n<!-- maestro:halt: nothing left to do -->'
+			);
+
+			await runBatch({
+				config: { documents: [{ filename: 'tasks', resetOnCompletion: false }] },
+			});
+
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+			expect(mockOnComplete).toHaveBeenCalledWith(
+				expect.objectContaining({ halted: true, wasStopped: false, failed: false })
+			);
 		});
 
 		it('should await error resolution when processTask throws on last task and resume re-reads document', async () => {

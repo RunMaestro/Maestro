@@ -11,6 +11,7 @@ import * as fsp from 'fs/promises';
 import { realpathSync } from 'fs';
 import * as path from 'path';
 import { ProcessManager } from '../../../process-manager';
+import { RESTART_COMMITTED_SPAWN_ERROR } from '../../../process-manager/constants';
 import { AgentDetector } from '../../../agents';
 import { checkBinaryExists, checkCustomPath } from '../../../agents/path-prober';
 import { withOpenCodeUserDenyRules } from '../../../agents/opencode-config';
@@ -182,9 +183,12 @@ export function cancelPendingDesktopSpawns(processId: string): boolean {
 	return true;
 }
 
+export { RESTART_COMMITTED_SPAWN_ERROR } from '../../../process-manager/constants';
+
 /** Dependencies injected into the `process:spawn` orchestration handler. */
 export interface SpawnHandlerDependencies {
 	assertQueueOwner?: () => void;
+	isRestartCommitted?: () => boolean;
 	getProcessManager: () => ProcessManager | null;
 	getAgentDetector: () => AgentDetector | null;
 	agentConfigsStore: Store<AgentConfigsData>;
@@ -1711,6 +1715,9 @@ async function handleProcessSpawnImpl(
 	};
 	const assertSpawnAllowed = () => {
 		signal.throwIfAborted();
+		if (deps.isRestartCommitted?.()) {
+			throw new Error(RESTART_COMMITTED_SPAWN_ERROR);
+		}
 		deps.assertQueueOwner?.();
 		admissionGuard();
 		// Exceptions after entering native spawn are uncertain; retain the fence.

@@ -307,7 +307,14 @@ function NodeConfigPanelInner({
 				minHeight: 0,
 			}}
 		>
-			{isTrigger && <TriggerConfig node={selectedNode} theme={theme} onUpdateNode={onUpdateNode} />}
+			{isTrigger && (
+				<TriggerConfig
+					node={selectedNode}
+					theme={theme}
+					sessions={sessions}
+					onUpdateNode={onUpdateNode}
+				/>
+			)}
 			{isCommand && (
 				<CommandConfigPanel
 					key={selectedNode.id}
