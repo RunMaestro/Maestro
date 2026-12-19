@@ -8,8 +8,9 @@
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mockTheme } from '../../../../helpers/mockTheme';
+import { LayerStackProvider } from '../../../../../renderer/contexts/LayerStackContext';
 
-let extensionsList: Array<{ key: string; id: string; flag?: string }> = [];
+let extensionsList: Array<{ key: string; id: string; name: string; flag?: string }> = [];
 
 vi.mock('../../../../../renderer/components/Settings/Extensions/useExtensions', () => ({
 	useExtensions: () => ({
@@ -38,13 +39,17 @@ import { ExtensionsView } from '../../../../../renderer/components/Settings/Exte
 
 function tiles() {
 	return [
-		{ key: 'builtin:aCappella', id: 'aCappella', flag: 'aCappella' },
-		{ key: 'builtin:maestroCue', id: 'maestroCue', flag: 'maestroCue' },
+		{ key: 'builtin:aCappella', id: 'aCappella', name: 'A Cappella', flag: 'aCappella' },
+		{ key: 'builtin:maestroCue', id: 'maestroCue', name: 'Maestro Cue', flag: 'maestroCue' },
 	];
 }
 
 function view(flag: 'aCappella' | 'maestroCue') {
-	return <ExtensionsView theme={mockTheme} tileRequest={{ flag }} settingsBodies={{}} />;
+	return (
+		<LayerStackProvider>
+			<ExtensionsView theme={mockTheme} tileRequest={{ flag }} settingsBodies={{}} />
+		</LayerStackProvider>
+	);
 }
 
 describe('ExtensionsView details scroll', () => {
