@@ -31,6 +31,10 @@
  *     under a lock and renaming a new copy into place, which keeps a hand edit
  *     made between its writes (see `resolveHermesHome` for which home).
  *
+ * Every provider also writes its own store, so a save carries the version the
+ * viewer read (`readMemoryEntryWithVersion`) and is refused when the file on
+ * disk is no longer that version: the agent's write since then would be lost.
+ *
  * Which account dir a store lives under is resolved by the caller (see
  * `memory-location.ts`); this module is pure filesystem work over the layout.
  */
@@ -42,16 +46,21 @@ import {
 	analyzeMemoryLinks,
 } from '../shared/maestro-lib/translation/memory';
 import { assertTranslationTarget } from '../shared/maestro-lib/translation/resource-projections';
+import { atomicWriteFile } from '../shared/maestro-lib/store/atomic-write';
+import { sha256Hex } from '../shared/maestro-lib/grok/host-seams';
+import { isWindows } from '../shared/platformDetection';
 import {
+	ABSENT_MEMORY_VERSION,
 	MEMORY_INDEX_FILE,
 	type MemoryEntry,
 	type MemoryLayoutInfo,
 	type MemorySearchMatch,
 	type MemoryStats,
+	type MemoryWriteConflict,
 } from '../shared/agentMemory';
 
-export type { MemoryEntry, MemoryStats, MemorySearchMatch, MemoryLayoutInfo };
-export { MEMORY_INDEX_FILE };
+export type { MemoryEntry, MemoryStats, MemorySearchMatch, MemoryLayoutInfo, MemoryWriteConflict };
+export { MEMORY_INDEX_FILE, ABSENT_MEMORY_VERSION };
 
 /**
  * Where a provider keeps its memory and how the viewer may treat it.
@@ -73,6 +82,12 @@ export interface MemoryLayout extends MemoryLayoutInfo {
 	 * shows each entry's creation date.
 	 */
 	replaceOnWrite?: boolean;
+	/**
+	 * Suffix of the lock file the provider takes beside an entry while it
+	 * rewrites it (Hermes: `MEMORY.md.lock`). The file stays after the lock is
+	 * released, so a save is refused only while the lock was taken moments ago.
+	 */
+	writeLockSuffix?: string;
 	/**
 	 * Explicitly bound translation knowledge (`providerTranslationKnowledgeDirectory`), not
 	 * native provider memory: every entry is checked against the root for symlink escapes
@@ -159,6 +174,7 @@ export function memoryLayoutFor(
 				allowsNewEntries: false,
 				fixedEntries: HERMES_MEMORY_FILES,
 				replaceOnWrite: true,
+				writeLockSuffix: '.lock',
 				// Deleting either file only empties what Hermes remembers; editing does that visibly.
 				isProtected: (name) => HERMES_MEMORY_FILES.includes(name),
 			};
@@ -319,38 +335,139 @@ export async function listMemoryEntries(layout: MemoryLayout): Promise<MemoryLis
 	};
 }
 
-export async function readMemoryEntry(layout: MemoryLayout, filename: string): Promise<string> {
+/**
+ * An entry's bytes, or null for a fixed file the provider has not created yet
+ * (it reads as empty, as the list shows it).
+ */
+async function readEntryBytes(layout: MemoryLayout, filename: string): Promise<Buffer | null> {
 	try {
-		return await fs.readFile(await guardedEntryPath(layout, filename), 'utf8');
+		return await fs.readFile(await guardedEntryPath(layout, filename));
 	} catch (err: unknown) {
-		// A fixed file the provider has not created yet reads as empty, as the list shows it.
 		if ((err as NodeJS.ErrnoException).code === 'ENOENT' && layout.fixedEntries?.includes(filename))
-			return '';
+			return null;
 		throw err;
 	}
 }
 
-/** Write `content` beside `full`, then rename it over `full` in one step. */
-async function replaceFile(full: string, content: string): Promise<void> {
-	const temp = path.join(
-		path.dirname(full),
-		// A dot name, so a listing taken mid-save never shows it.
-		`.${path.basename(full)}.${process.pid}.${Date.now()}.tmp`
-	);
+/** The version a save must match: the SHA-256 of the bytes, or `ABSENT_MEMORY_VERSION`. */
+function versionOf(bytes: Buffer | null): string {
+	return bytes ? sha256Hex(bytes) : ABSENT_MEMORY_VERSION;
+}
+
+export async function readMemoryEntry(layout: MemoryLayout, filename: string): Promise<string> {
+	return (await readEntryBytes(layout, filename))?.toString('utf8') ?? '';
+}
+
+/** An entry's text and the version a save of it must still find on disk. */
+export async function readMemoryEntryWithVersion(
+	layout: MemoryLayout,
+	filename: string
+): Promise<{ content: string; version: string }> {
+	const bytes = await readEntryBytes(layout, filename);
+	return { content: bytes?.toString('utf8') ?? '', version: versionOf(bytes) };
+}
+
+/**
+ * How recently a provider must have taken its write lock for a save to wait.
+ * Hermes holds it only while it re-reads, edits and renames one small file.
+ */
+export const PROVIDER_LOCK_ACTIVE_MS = 3000;
+
+/** A save refused because the file is not the one the viewer read. */
+export class MemoryWriteConflictError extends Error {
+	readonly conflict: MemoryWriteConflict;
+
+	constructor(conflict: MemoryWriteConflict, filename: string) {
+		super(
+			conflict === 'agent-writing'
+				? `The agent is saving ${filename} right now. Your edits were not saved; try again in a moment.`
+				: `${filename} changed on disk after you opened it, so saving would overwrite that change. Your edits were not saved: copy them, open the file again, and reapply them.`
+		);
+		this.name = 'MemoryWriteConflictError';
+		this.conflict = conflict;
+	}
+}
+
+/**
+ * Whether the provider took its write lock on `full` moments ago. Hermes leaves
+ * the lock file in place between writes, so its presence means nothing; taking
+ * the lock `fchmod`s it, which moves its change time, so a fresh ctime does.
+ */
+async function providerIsWriting(layout: MemoryLayout, full: string): Promise<boolean> {
+	if (!layout.writeLockSuffix) return false;
 	try {
-		await fs.writeFile(temp, content, { encoding: 'utf8', flag: 'wx' });
-		await fs.rename(temp, full);
+		const lock = await fs.stat(`${full}${layout.writeLockSuffix}`);
+		return Date.now() - lock.ctimeMs < PROVIDER_LOCK_ACTIVE_MS;
 	} catch (err) {
-		await fs.rm(temp, { force: true });
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
 		throw err;
 	}
 }
 
+/** Refuse a save that would drop a write the viewer never saw. */
+async function assertSafeToWrite(
+	layout: MemoryLayout,
+	full: string,
+	filename: string,
+	expectedVersion: string | undefined
+): Promise<void> {
+	if (await providerIsWriting(layout, full)) {
+		throw new MemoryWriteConflictError('agent-writing', filename);
+	}
+	if (expectedVersion === undefined) return;
+	let onDisk: Buffer | null;
+	try {
+		onDisk = await fs.readFile(full);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+		onDisk = null;
+	}
+	if (versionOf(onDisk) !== expectedVersion) {
+		throw new MemoryWriteConflictError('changed-on-disk', filename);
+	}
+}
+
+/**
+ * Write `content` to a sibling temp file, then rename it over `full` in one
+ * step. A link is written through to the file it names (a rename over the link
+ * would swap it for a regular file), and the file keeps its permission bits:
+ * a new file is created at the umask, so a 0600 store would come back 0644.
+ */
+async function replaceFile(full: string, content: string): Promise<void> {
+	let target = full;
+	let mode: number | undefined;
+	const entry = await fs.lstat(full).catch((err: NodeJS.ErrnoException) => {
+		if (err.code === 'ENOENT') return null;
+		throw err;
+	});
+	if (entry?.isSymbolicLink()) {
+		target = await fs.realpath(full).catch((err: NodeJS.ErrnoException) => {
+			if (err.code === 'ENOENT') {
+				throw new Error(`${path.basename(full)} is a link to a file that does not exist`);
+			}
+			throw err;
+		});
+		mode = (await fs.stat(target)).mode & 0o7777;
+	} else if (entry) {
+		mode = entry.mode & 0o7777;
+	}
+	await atomicWriteFile(target, content, mode === undefined ? undefined : { mode });
+	// The temp file's mode passed through the umask, which can drop bits the original had.
+	if (mode !== undefined && !isWindows()) await fs.chmod(target, mode);
+}
+
+/**
+ * Save an entry. `expectedVersion` is the version `readMemoryEntryWithVersion`
+ * returned for the content being replaced; when given, a file that changed since
+ * is left alone and a `MemoryWriteConflictError` is thrown. Returns the version
+ * written, for the next save.
+ */
 export async function writeMemoryEntry(
 	layout: MemoryLayout,
 	filename: string,
-	content: string
-): Promise<void> {
+	content: string,
+	options: { expectedVersion?: string } = {}
+): Promise<string> {
 	const full = resolveEntryPath(layout, filename);
 	await fs.mkdir(path.dirname(full), { recursive: true });
 	if (layout.boundKnowledge) {
@@ -363,19 +480,21 @@ export async function writeMemoryEntry(
 		}
 		await assertTranslationTarget(full, layout.directoryPath);
 	}
+	await assertSafeToWrite(layout, full, filename, options.expectedVersion);
 	if (layout.replaceOnWrite) {
 		await replaceFile(full, content);
-		return;
+	} else {
+		await fs.writeFile(full, content, {
+			encoding: 'utf8',
+			flag: layout.boundKnowledge
+				? fs.constants.O_WRONLY |
+					fs.constants.O_CREAT |
+					fs.constants.O_TRUNC |
+					fs.constants.O_NOFOLLOW
+				: 'w',
+		});
 	}
-	await fs.writeFile(full, content, {
-		encoding: 'utf8',
-		flag: layout.boundKnowledge
-			? fs.constants.O_WRONLY |
-				fs.constants.O_CREAT |
-				fs.constants.O_TRUNC |
-				fs.constants.O_NOFOLLOW
-			: 'w',
-	});
+	return versionOf(Buffer.from(content, 'utf8'));
 }
 
 /**

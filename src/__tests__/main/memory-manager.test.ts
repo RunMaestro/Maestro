@@ -10,7 +10,7 @@ import { getAgentCapabilities } from '../../shared/maestro-lib/providers/capabil
  * never touch the user's real ~/.claude/projects/<encoded>/memory/.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -20,7 +20,11 @@ import {
 	type MemoryLayout,
 	listMemoryEntries,
 	readMemoryEntry,
+	readMemoryEntryWithVersion,
 	writeMemoryEntry,
+	MemoryWriteConflictError,
+	PROVIDER_LOCK_ACTIVE_MS,
+	ABSENT_MEMORY_VERSION,
 	createMemoryEntry,
 	deleteMemoryEntry,
 	searchMemoryEntries,
@@ -578,6 +582,133 @@ describe('memory-manager', () => {
 			const before = fs.statSync(file, { bigint: true }).ino;
 			await writeMemoryEntry(claude(projectPath), 'note.md', 'new');
 			expect(fs.statSync(file, { bigint: true }).ino).toBe(before);
+		});
+
+		describe('a save Hermes wrote under', () => {
+			afterEach(() => {
+				vi.restoreAllMocks();
+			});
+
+			/** The conflict a refused save reports, or null when it saved. */
+			const conflictOf = async (save: Promise<unknown>) => {
+				try {
+					await save;
+					return null;
+				} catch (err) {
+					expect(err).toBeInstanceOf(MemoryWriteConflictError);
+					return (err as MemoryWriteConflictError).conflict;
+				}
+			};
+
+			it('saves a file that is unchanged since it was read, and returns the next version', async () => {
+				seed('MEMORY.md', 'First note.');
+				const { content, version } = await readMemoryEntryWithVersion(hermes(), 'MEMORY.md');
+				expect(content).toBe('First note.');
+
+				const next = await writeMemoryEntry(hermes(), 'MEMORY.md', 'Edited.', {
+					expectedVersion: version,
+				});
+
+				expect(fs.readFileSync(memoryFile('MEMORY.md'), 'utf8')).toBe('Edited.');
+				expect(next).toBe((await readMemoryEntryWithVersion(hermes(), 'MEMORY.md')).version);
+				// The returned version is what the next save carries.
+				await writeMemoryEntry(hermes(), 'MEMORY.md', 'Again.', { expectedVersion: next });
+				expect(fs.readFileSync(memoryFile('MEMORY.md'), 'utf8')).toBe('Again.');
+			});
+
+			it('refuses a save over an entry Hermes added since, leaving the file as Hermes wrote it', async () => {
+				seed('MEMORY.md', 'First note.');
+				const { version } = await readMemoryEntryWithVersion(hermes(), 'MEMORY.md');
+				// Hermes appends while the viewer has the file open.
+				seed('MEMORY.md', 'First note.\n§\nSecond note.');
+
+				expect(
+					await conflictOf(
+						writeMemoryEntry(hermes(), 'MEMORY.md', 'Edited.', { expectedVersion: version })
+					)
+				).toBe('changed-on-disk');
+				expect(fs.readFileSync(memoryFile('MEMORY.md'), 'utf8')).toBe(
+					'First note.\n§\nSecond note.'
+				);
+			});
+
+			it('refuses a first save of USER.md once Hermes has created it', async () => {
+				seed('MEMORY.md', 'note');
+				const { version } = await readMemoryEntryWithVersion(hermes(), 'USER.md');
+				expect(version).toBe(ABSENT_MEMORY_VERSION);
+				seed('USER.md', 'Prefers spaces.');
+
+				expect(
+					await conflictOf(
+						writeMemoryEntry(hermes(), 'USER.md', 'Prefers tabs.', { expectedVersion: version })
+					)
+				).toBe('changed-on-disk');
+				expect(fs.readFileSync(memoryFile('USER.md'), 'utf8')).toBe('Prefers spaces.');
+			});
+
+			it('refuses a save while Hermes holds its lock, and saves past a lock left from an earlier write', async () => {
+				seed('MEMORY.md', 'note');
+				const { version } = await readMemoryEntryWithVersion(hermes(), 'MEMORY.md');
+				// Taking the lock touches the lock file, as Hermes' fchmod does.
+				seed('MEMORY.md.lock', '');
+
+				expect(
+					await conflictOf(
+						writeMemoryEntry(hermes(), 'MEMORY.md', 'Edited.', { expectedVersion: version })
+					)
+				).toBe('agent-writing');
+				expect(fs.readFileSync(memoryFile('MEMORY.md'), 'utf8')).toBe('note');
+
+				// Hermes keeps the lock file after it lets go, so only a fresh one blocks.
+				const now = Date.now();
+				vi.spyOn(Date, 'now').mockReturnValue(now + PROVIDER_LOCK_ACTIVE_MS + 1000);
+				await writeMemoryEntry(hermes(), 'MEMORY.md', 'Edited.', { expectedVersion: version });
+				expect(fs.readFileSync(memoryFile('MEMORY.md'), 'utf8')).toBe('Edited.');
+			});
+
+			it('guards a Claude save the same way, without the rename', async () => {
+				const projectPath = path.join(tempHome, 'project');
+				await createMemoryEntry(claude(projectPath), 'note.md', 'old');
+				const file = path.join(claude(projectPath).directoryPath, 'note.md');
+				const { version } = await readMemoryEntryWithVersion(claude(projectPath), 'note.md');
+				fs.writeFileSync(file, 'Claude rewrote it');
+
+				expect(
+					await conflictOf(
+						writeMemoryEntry(claude(projectPath), 'note.md', 'mine', { expectedVersion: version })
+					)
+				).toBe('changed-on-disk');
+				expect(fs.readFileSync(file, 'utf8')).toBe('Claude rewrote it');
+			});
+
+			it.skipIf(process.platform === 'win32')(
+				'keeps the file mode a rename would reset',
+				async () => {
+					seed('MEMORY.md', 'private');
+					fs.chmodSync(memoryFile('MEMORY.md'), 0o600);
+
+					await writeMemoryEntry(hermes(), 'MEMORY.md', 'still private');
+
+					expect(fs.statSync(memoryFile('MEMORY.md')).mode & 0o777).toBe(0o600);
+					expect(fs.readFileSync(memoryFile('MEMORY.md'), 'utf8')).toBe('still private');
+				}
+			);
+
+			it.skipIf(process.platform === 'win32')(
+				'writes through a linked MEMORY.md instead of replacing the link',
+				async () => {
+					const real = path.join(tempHome, 'synced', 'MEMORY.md');
+					fs.mkdirSync(path.dirname(real), { recursive: true });
+					fs.writeFileSync(real, 'old');
+					fs.mkdirSync(path.join(hermesHome(), 'memories'), { recursive: true });
+					fs.symlinkSync(real, memoryFile('MEMORY.md'));
+
+					await writeMemoryEntry(hermes(), 'MEMORY.md', 'new');
+
+					expect(fs.lstatSync(memoryFile('MEMORY.md')).isSymbolicLink()).toBe(true);
+					expect(fs.readFileSync(real, 'utf8')).toBe('new');
+				}
+			);
 		});
 	});
 });

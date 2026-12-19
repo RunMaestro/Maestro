@@ -165,6 +165,10 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 
 	const [selectedName, setSelectedName] = useState<string | null>(null);
 	const [originalContent, setOriginalContent] = useState<string>('');
+	// The version of the open file as read from disk. A save hands it back, and
+	// main refuses one that would overwrite a write made since (the agent saves
+	// its memory itself while the viewer is open).
+	const loadedVersionRef = useRef<string | undefined>(undefined);
 	const [editedContent, setEditedContent] = useState<string>('');
 	const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
@@ -343,6 +347,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 					return;
 				}
 				setSelectedName(name);
+				loadedVersionRef.current = result.version;
 				setOriginalContent(result.content ?? '');
 				setEditedContent(result.content ?? '');
 				setHasUnsavedChanges(false);
@@ -392,6 +397,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 					await loadEntry(landing.name);
 				} else {
 					setSelectedName(null);
+					loadedVersionRef.current = undefined;
 					setOriginalContent('');
 					setEditedContent('');
 					setHasUnsavedChanges(false);
@@ -505,11 +511,18 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		setIsSaving(true);
 		setActionError(null);
 		try {
-			const result = await window.maestro.memory.write(target, selectedName, editedContent);
+			const result = await window.maestro.memory.write(
+				target,
+				selectedName,
+				editedContent,
+				loadedVersionRef.current
+			);
 			if (!result.success) {
+				// A refused save (the file changed on disk) keeps the edits in the editor.
 				setActionError(result.error || 'Failed to save memory');
 				return;
 			}
+			loadedVersionRef.current = result.version;
 			setOriginalContent(editedContent);
 			setHasUnsavedChanges(false);
 			setSuccessMessage('Changes saved');

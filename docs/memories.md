@@ -163,6 +163,8 @@ Click any file in the left pane to load it into the editor. Edits are local unti
 
 The list shows a modified marker next to the selected file when there are unsaved changes, and the stats bar refreshes after every save so file size and timestamps stay accurate.
 
+The agent writes its own memory while the viewer is open. If the file changed on disk after you opened it, **Save** refuses rather than overwrite that change, and your edits stay in the editor: copy them, open the file again, and reapply them.
+
 ## Creating a New Memory
 
 Click **+ New Memory** in the header. The first file you create in an empty project is suggested as `MEMORY.md` (the index); subsequent files default to `new-memory.md`, `new-memory-2.md`, and so on.
@@ -223,7 +225,7 @@ What differs from Claude Code:
 - **No New Memory button.** Hermes reads only these two files, so a new one would never load.
 - **Neither file can be deleted.** Edit a file down instead.
 - **`USER.md` may not exist yet.** Hermes creates it on its first save there. The viewer lists it as empty, and saving it here creates it.
-- **Saves replace the file in one step**, the way Hermes writes it, so Hermes never reads a half-saved file. Hermes keeps an edit made between its own writes, and the agent sees it from its next session.
+- **Saves replace the file in one step**, the way Hermes writes it, so Hermes never reads a half-saved file. Hermes keeps an edit made between its own writes, and the agent sees it from its next session. A save made while Hermes is writing the same file waits: try again in a moment. The file keeps its permissions, and a `MEMORY.md` that is a link to another file is written through the link.
 
 ## Related
 

@@ -75,6 +75,39 @@ export interface MemoryListResponse {
 	error?: string;
 }
 
+/**
+ * The version of a memory file that does not exist on disk (a fixed file the
+ * provider has not created yet). Every other version is the SHA-256 of the
+ * file's bytes, which the viewer hands back on save so main can refuse to
+ * overwrite a file that changed after it was read.
+ */
+export const ABSENT_MEMORY_VERSION = 'absent';
+
+/**
+ * Why a save was refused to keep a write the viewer never saw:
+ * - `changed-on-disk`: the file is not the one the viewer loaded (the agent, or
+ *   anything else, wrote it since);
+ * - `agent-writing`: the agent holds its write lock on the file right now.
+ */
+export type MemoryWriteConflict = 'changed-on-disk' | 'agent-writing';
+
+export interface MemoryReadResponse {
+	success: boolean;
+	content?: string;
+	/** Pass back as `expectedVersion` when saving this content. */
+	version?: string;
+	error?: string;
+}
+
+export interface MemoryWriteResponse {
+	success: boolean;
+	/** The version of the file as written, for the next save. */
+	version?: string;
+	error?: string;
+	/** Set when the save was refused because the file moved under the viewer. */
+	conflict?: MemoryWriteConflict;
+}
+
 /** The index every store pins to the top of its list. */
 export const MEMORY_INDEX_FILE = 'MEMORY.md';
 

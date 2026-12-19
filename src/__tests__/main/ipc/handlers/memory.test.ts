@@ -197,20 +197,50 @@ describe('memory IPC selected provider scope', () => {
 			await expect(call('read', ['note.md'], session.id)).resolves.toEqual({
 				success: true,
 				content: `account-${index} marker`,
+				version: expect.any(String),
 			});
 		}
 		await expect(call('write', ['note.md', 'updated-a'], sessions[0].id)).resolves.toEqual({
 			success: true,
+			version: expect.any(String),
 		});
 		await expect(call('read', ['note.md'], sessions[1].id)).resolves.toEqual({
 			success: true,
 			content: 'account-1 marker',
+			version: expect.any(String),
 		});
 		sessions[0].providerTranslationKnowledgeDirectory = path.join(root, 'outside');
 		await expect(call('write', ['note.md', 'escaped'], sessions[0].id)).resolves.toEqual({
 			success: false,
 			error: 'Error: Unsafe translation target',
 		});
+	});
+
+	it('saves over the version it read, and refuses with a typed conflict once the file changed', async () => {
+		vi.mocked(execGitReadOnly).mockResolvedValue({ exitCode: 1, stdout: '', stderr: '' });
+		const session = sessions[0];
+		session.toolType = 'claude-code';
+		const account = path.join(root, 'claude-conflict');
+		session.customEnvVars = { CLAUDE_CONFIG_DIR: account };
+		const file = path.join(resolveClaudeMemoryPath(project, account), 'note.md');
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		await fs.writeFile(file, 'original');
+
+		const read = await call('read', ['note.md'], session.id);
+		const saved = await call('write', ['note.md', 'mine', read.version as string], session.id);
+		expect(saved).toEqual({ success: true, version: expect.any(String) });
+
+		// The agent rewrites the file; a save carrying the old version is refused.
+		await fs.writeFile(file, 'the agent rewrote it');
+		await expect(
+			call('write', ['note.md', 'mine again', saved.version as string], session.id)
+		).resolves.toEqual({
+			success: false,
+			error: expect.stringContaining('changed on disk'),
+			conflict: 'changed-on-disk',
+		});
+		expect(await fs.readFile(file, 'utf8')).toBe('the agent rewrote it');
+		expect(logger.error).not.toHaveBeenCalled();
 	});
 
 	it('resolves Claude native memory from each selected account and preserves unsupported reference providers', async () => {
@@ -225,6 +255,7 @@ describe('memory IPC selected provider scope', () => {
 			await expect(call('read', ['note.md'], session.id)).resolves.toEqual({
 				success: true,
 				content: `claude-${index}`,
+				version: expect.any(String),
 			});
 		}
 		for (const provider of ['antigravity'] as const) {

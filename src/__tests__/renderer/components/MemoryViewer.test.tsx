@@ -1,11 +1,12 @@
 /**
  * Tests for MemoryViewer - how the layout a provider's store reports changes
- * what the viewer offers (a "New Memory" action, files not created yet).
+ * what the viewer offers (a "New Memory" action, files not created yet), and
+ * how a save the main process refuses reaches the user.
  */
 
 import React from 'react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryViewer } from '../../../renderer/components/MemoryViewer';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 import { mockTheme } from '../../helpers/mockTheme';
@@ -100,5 +101,48 @@ describe('MemoryViewer', () => {
 		renderViewer('claude-code');
 
 		await waitFor(() => expect(screen.getByText('New Memory')).toBeInTheDocument());
+	});
+
+	it('saves with the version it read, and keeps the edits when the file changed on disk', async () => {
+		installMemoryApi(
+			{
+				scope: 'account',
+				nested: false,
+				newEntryDir: '',
+				tracksLinks: false,
+				allowsNewEntries: false,
+			},
+			[{ name: 'MEMORY.md', size: 4, createdAt: now, modifiedAt: now, protected: true }]
+		);
+		const memory = (
+			window.maestro as unknown as {
+				memory: { read: ReturnType<typeof vi.fn>; write: ReturnType<typeof vi.fn> };
+			}
+		).memory;
+		memory.read.mockResolvedValue({ success: true, content: 'note', version: 'v1' });
+		const refusal = 'MEMORY.md changed on disk after you opened it';
+		memory.write.mockResolvedValue({
+			success: false,
+			error: refusal,
+			conflict: 'changed-on-disk',
+		});
+		renderViewer('hermes');
+
+		await waitFor(() => expect(memory.read).toHaveBeenCalled());
+		fireEvent.click(await screen.findByRole('radio', { name: 'Edit' }));
+		const editor = await screen.findByDisplayValue('note');
+		fireEvent.change(editor, { target: { value: 'my edit' } });
+		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+		await waitFor(() => expect(screen.getByText(refusal)).toBeInTheDocument());
+		expect(memory.write).toHaveBeenCalledWith(
+			expect.objectContaining({ toolType: 'hermes' }),
+			'MEMORY.md',
+			'my edit',
+			'v1'
+		);
+		// Nothing was saved, so the edits stay and Save stays armed.
+		expect(editor).toHaveValue('my edit');
+		expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
 	});
 });
