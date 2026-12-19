@@ -25,9 +25,13 @@ import { useSettingsStore } from '../stores/settingsStore';
 import {
 	getForceSendEligibility,
 	getForceSendTitle,
+	getQueueBusyContext,
+	getWaitingForOtherTabTitle,
 	shouldOfferForceSend,
 	resolveQueuedItemTabName,
+	WAITING_FOR_OTHER_TAB_LABEL,
 	type ForceSendEligibility,
+	type QueueBusyContext,
 } from '../utils/executionQueue';
 import { Modal, ModalFooter } from './ui/Modal';
 import { QueuedItemEditModal } from './QueuedItemEditModal';
@@ -446,6 +450,7 @@ export function ExecutionQueueBrowser({
 													onSelect={() => setSelectedIndex(flatIndex)}
 													tabLabel={resolveQueuedItemTabName(session, item)}
 													forceSend={forceSend}
+													busy={forceSend ?? getQueueBusyContext(session, item)}
 													onForceSend={forceSendAction(session, item, forceSend)}
 													onRemove={() => onRemoveItem(session.id, item.id)}
 													isPaused={!!item.paused}
@@ -617,6 +622,8 @@ interface QueueItemRowProps {
 	tabLabel?: string;
 	/** Null when the browser has no Force Send handler wired */
 	forceSend?: ForceSendEligibility | null;
+	/** Which tabs of the agent are mid-turn - names the tab a waiting item is behind */
+	busy?: QueueBusyContext;
 	/** Sends when allowed; opens the Forced Parallel explainer when that is the only block */
 	onForceSend?: () => void;
 	onRemove: () => void;
@@ -641,6 +648,7 @@ function QueueItemRow({
 	onSelect,
 	tabLabel,
 	forceSend,
+	busy,
 	onForceSend,
 	onRemove,
 	isPaused,
@@ -690,6 +698,7 @@ function QueueItemRow({
 	const canForceSend = !!forceSend?.canForce && !!onForceSend;
 	const showForceSend = shouldOfferForceSend(forceSend);
 	const forceSendTitle = forceSend ? getForceSendTitle(forceSend) : undefined;
+	const waitingForOtherTabTitle = isHeldForRetry ? null : getWaitingForOtherTabTitle(item, busy);
 
 	// Cleanup copy-feedback timer on unmount
 	useEffect(() => {
@@ -814,6 +823,14 @@ function QueueItemRow({
 								theme={theme}
 								color={theme.colors.warning}
 								title="This turn finishes once the agent it consulted replies"
+							/>
+						)}
+						{waitingForOtherTabTitle && (
+							<MiniBadge
+								label={WAITING_FOR_OTHER_TAB_LABEL}
+								theme={theme}
+								color={theme.colors.warning}
+								title={waitingForOtherTabTitle}
 							/>
 						)}
 					</div>

@@ -593,6 +593,42 @@ export function getForceSendTitle(eligibility: ForceSendEligibility): string {
 	}
 }
 
+/** Badge text for a queued item held back by another tab's turn. */
+export const WAITING_FOR_OTHER_TAB_LABEL = 'WAITING FOR OTHER TAB';
+
+/**
+ * The tooltip for a queued item that waits ONLY because a different tab of the
+ * same agent is mid-turn, or null when that is not why it waits.
+ *
+ * Write-mode messages run one at a time per agent, across tabs. The item's own
+ * tab can read idle while the message still sits in the queue, and without a
+ * reason on the card that reads as a stuck queue - or as inconsistent, since a
+ * read-only or force-sent turn on another tab does run alongside (#2398). The
+ * card names the tab it is waiting on.
+ *
+ * Returns null when another reason already explains the wait (held, waiting for
+ * the connection or a consult), when the item was force-sent (it waits only for
+ * its own tab), and when its own tab is the busy one (the ordinary case).
+ */
+export function getWaitingForOtherTabTitle(
+	item: Pick<QueuedItem, 'paused' | 'waitingForConnection' | 'awaitingConsult' | 'forceParallel'>,
+	busy: QueueBusyContext | null | undefined
+): string | null {
+	if (!busy || busy.targetTabBusy || busy.otherBusyTabs.length === 0) return null;
+	if (item.paused || item.waitingForConnection || item.awaitingConsult || item.forceParallel) {
+		return null;
+	}
+	const [first, ...rest] = busy.otherBusyTabs;
+	const names =
+		rest.length === 0
+			? `"${first.displayName}"`
+			: rest.length === 1
+				? `"${first.displayName}" and "${rest[0].displayName}"`
+				: `"${first.displayName}" and ${rest.length} other tabs`;
+	const verb = rest.length === 0 ? 'is' : 'are';
+	return `${names} ${verb} working. Messages run one at a time per agent, so this one starts when that turn ends. Read-only and force-sent messages can run in parallel.`;
+}
+
 /**
  * State transition for dispatching ONE specific queued item now: drop it from the
  * queue, mark its target tab busy (which appends the user-visible log entry), and

@@ -9,6 +9,8 @@ import {
 	hasWorkAheadOfNewMessage,
 	applyQueuedItemRelease,
 	getForceSendEligibility,
+	getQueueBusyContext,
+	getWaitingForOtherTabTitle,
 	shouldOfferForceSend,
 	applyQueuedItemEdit,
 	toQueuedCommandItem,
@@ -312,6 +314,66 @@ describe('shouldOfferForceSend', () => {
 	it('hides it when eligibility has not been computed', () => {
 		expect(shouldOfferForceSend(null)).toBe(false);
 		expect(shouldOfferForceSend(undefined)).toBe(false);
+	});
+});
+
+/**
+ * A write-mode message waits for EVERY tab of its agent, not only its own (#2398).
+ * The card must say so when another tab is the reason, or an idle tab with a
+ * queued message reads as a stuck queue.
+ */
+describe('getWaitingForOtherTabTitle', () => {
+	const tab = (id: string, state: 'idle' | 'busy', name = id) =>
+		({ id, state, name }) as unknown as AITab;
+	const session = (tabs: AITab[]) => ({ aiTabs: tabs }) as unknown as Session;
+	const queued: QueuedItem = tabItem('q1', 'tab-1');
+	const busy = (tabs: AITab[]) => getQueueBusyContext(session(tabs), queued);
+
+	it('names the other tab when the own tab is idle and another is working', () => {
+		const title = getWaitingForOtherTabTitle(
+			queued,
+			busy([tab('tab-1', 'idle'), tab('tab-2', 'busy', 'Refactor')])
+		);
+		expect(title).toContain('"Refactor" is working');
+	});
+
+	it('summarizes three or more working tabs', () => {
+		const title = getWaitingForOtherTabTitle(
+			queued,
+			busy([
+				tab('tab-1', 'idle'),
+				tab('tab-2', 'busy', 'A'),
+				tab('tab-3', 'busy', 'B'),
+				tab('tab-4', 'busy', 'C'),
+			])
+		);
+		expect(title).toContain('"A" and 2 other tabs are working');
+	});
+
+	it("is null when the item's own tab is the busy one", () => {
+		expect(
+			getWaitingForOtherTabTitle(queued, busy([tab('tab-1', 'busy'), tab('tab-2', 'busy')]))
+		).toBeNull();
+	});
+
+	it('is null when no other tab is working', () => {
+		expect(getWaitingForOtherTabTitle(queued, busy([tab('tab-1', 'idle')]))).toBeNull();
+	});
+
+	it('is null when another reason already explains the wait', () => {
+		const tabs = [tab('tab-1', 'idle'), tab('tab-2', 'busy')];
+		for (const patch of [
+			{ paused: true },
+			{ waitingForConnection: true },
+			{ awaitingConsult: true },
+			{ forceParallel: true },
+		]) {
+			expect(getWaitingForOtherTabTitle({ ...queued, ...patch }, busy(tabs))).toBeNull();
+		}
+	});
+
+	it('is null when no busy context was computed', () => {
+		expect(getWaitingForOtherTabTitle(queued, null)).toBeNull();
 	});
 });
 

@@ -482,6 +482,24 @@ describe('QueuedItemsList force send', () => {
 		expect(button.getAttribute('title')).toMatch(/Forced Parallel Execution/i);
 	});
 
+	it('badges a card that waits only on another tab, naming that tab (#2398)', () => {
+		withForceSend(
+			eligibility({
+				otherBusyTabs: [{ id: 'tab-2', displayName: 'Other' }],
+				requiresParallel: true,
+				canForce: false,
+				blockedReason: 'needs-forced-parallel',
+			})
+		);
+		const badge = screen.getByText('WAITING FOR OTHER TAB');
+		expect(badge.closest('[title]')?.getAttribute('title')).toMatch(/"Other" is working/);
+	});
+
+	it('shows no other-tab badge when nothing else is working', () => {
+		withForceSend(eligibility());
+		expect(screen.queryByText('WAITING FOR OTHER TAB')).toBeNull();
+	});
+
 	it('clicking the dimmed Force Send explains the block and links to the setting', () => {
 		const onForceSendQueuedItem = vi.fn();
 		withForceSend(
