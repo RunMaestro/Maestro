@@ -26,6 +26,7 @@ import {
 	type ResolvedCueEnterpriseCeiling,
 } from '../../../main/enterprise/cue-policy';
 import {
+	clearSettingsFilePresetCache,
 	createCuePolicyServiceForDataDir,
 	createDefaultSusFactorAdapter,
 	createSettingsFilePresetStore,
@@ -87,6 +88,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	clearSettingsFilePresetCache();
 	setInstalledCueEnterprisePolicyProvider(null);
 	setCueSusFactorDispatchHandler(null);
 	setDesktopCuePolicyService(null);
@@ -1450,5 +1452,68 @@ describe('self-edit cooldown rule', () => {
 				evaluation.violations.some((v) => v.policyId === 'cue.risk.file-watcher-broad-glob')
 			).toBe(false);
 		}
+	});
+});
+
+describe('settings-file preset store read cache', () => {
+	const writeSettings = (settingsDir: string, preset: string) =>
+		fs.writeFileSync(
+			path.join(settingsDir, 'maestro-settings.json'),
+			JSON.stringify({ cueBoundaryPreset: preset, padding: 'x'.repeat(64) }),
+			'utf8'
+		);
+
+	it('does not re-read or re-parse an unchanged settings file, across store instances', () => {
+		const settingsDir = path.join(dir, 'preset-cache');
+		fs.mkdirSync(settingsDir, { recursive: true });
+		writeSettings(settingsDir, 'strict');
+		expect(createSettingsFilePresetStore(settingsDir).getPreset()).toBe('strict');
+
+		const parseSpy = vi.spyOn(JSON, 'parse');
+		try {
+			// The engine builds a new store per call, so the cache must outlive the instance.
+			expect(createSettingsFilePresetStore(settingsDir).getPreset()).toBe('strict');
+			expect(createSettingsFilePresetStore(settingsDir).getPreset()).toBe('strict');
+			expect(parseSpy).not.toHaveBeenCalled();
+		} finally {
+			parseSpy.mockRestore();
+		}
+	});
+
+	it('picks up a changed file: an in-place write, an external write with the same size, and setPreset', () => {
+		const settingsDir = path.join(dir, 'preset-cache-change');
+		fs.mkdirSync(settingsDir, { recursive: true });
+		const settingsPath = path.join(settingsDir, 'maestro-settings.json');
+		const store = createSettingsFilePresetStore(settingsDir);
+		writeSettings(settingsDir, 'strict');
+		expect(store.getPreset()).toBe('strict');
+
+		writeSettings(settingsDir, 'power-user');
+		expect(store.getPreset()).toBe('power-user');
+
+		// Same byte length as 'power-user', with the mtime moved on so a coarse clock cannot hide it.
+		writeSettings(settingsDir, 'custom____');
+		const later = new Date(Date.now() + 60_000);
+		fs.utimesSync(settingsPath, later, later);
+		expect(store.getPreset()).toBe('balanced');
+
+		store.setPreset('custom');
+		expect(createSettingsFilePresetStore(settingsDir).getPreset()).toBe('custom');
+
+		fs.rmSync(settingsPath);
+		expect(store.getPreset()).toBe('balanced');
+	});
+
+	it('keeps throwing on invalid JSON until the file is fixed', () => {
+		const settingsDir = path.join(dir, 'preset-cache-invalid');
+		fs.mkdirSync(settingsDir, { recursive: true });
+		const settingsPath = path.join(settingsDir, 'maestro-settings.json');
+		fs.writeFileSync(settingsPath, '{ not valid json', 'utf8');
+		const store = createSettingsFilePresetStore(settingsDir);
+		expect(() => store.getPreset()).toThrow();
+		expect(() => store.getPreset()).toThrow();
+
+		writeSettings(settingsDir, 'strict');
+		expect(store.getPreset()).toBe('strict');
 	});
 });
