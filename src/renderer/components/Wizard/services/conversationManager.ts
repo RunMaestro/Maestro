@@ -706,6 +706,14 @@ class ConversationManager {
 				remoteId: this.session!.sshRemoteConfig?.remoteId || null,
 			});
 
+			// The session this spawn belongs to. A late answer must not touch a newer
+			// session started after it: cleanupListeners() clears whichever session
+			// is current, so it would strip that session's exit listener and timeout.
+			const spawningSession = this.session;
+			const releaseIfCurrent = () => {
+				if (this.session === spawningSession) this.cleanupListeners();
+			};
+
 			window.maestro.process
 				.spawn({
 					sessionId: this.session!.sessionId,
@@ -737,15 +745,18 @@ class ConversationManager {
 					// the send would wait out the 20-minute inactivity timeout.
 					if (spawnResult && spawnResult.success === false) {
 						wizardDebugLogger.log('error', 'Agent process was refused', {
-							sessionId: this.session?.sessionId,
-							cwd: this.session?.directoryPath,
+							sessionId: spawningSession?.sessionId,
+							cwd: spawningSession?.directoryPath,
 						});
-						const directory = this.session?.directoryPath;
-						this.cleanupListeners();
+						const directory = spawningSession?.directoryPath;
+						releaseIfCurrent();
+						// The main process returns this same result for an unusable folder
+						// and for a spawn that threw inside it, so name the folder as a
+						// thing to check, not as the cause.
 						resolve({
 							success: false,
 							error: directory
-								? `Failed to spawn agent: it could not start in ${directory}. Check that the folder exists and is accessible.`
+								? `Failed to spawn agent: the agent process did not start in ${directory}. If that folder is missing or not readable, fix it and try again.`
 								: 'Failed to spawn agent: the agent process did not start.',
 						});
 						return;
@@ -758,20 +769,20 @@ class ConversationManager {
 				})
 				.catch((error: Error) => {
 					wizardDebugLogger.log('error', 'Failed to spawn agent process', {
-						sessionId: this.session?.sessionId,
+						sessionId: spawningSession?.sessionId,
 						error: error.message,
 					});
-					this.cleanupListeners();
+					releaseIfCurrent();
 					// A local spawn that never started the binary is the same
 					// missing-CLI case as a non-zero exit, and a raw `spawn ENOENT`
 					// gives the user nothing to act on.
-					const local = !this.session?.sshRemoteConfig?.enabled;
+					const local = !spawningSession?.sshRemoteConfig?.enabled;
 					const missing = local && (error as NodeJS.ErrnoException).code === 'ENOENT';
 					resolve({
 						success: false,
 						error:
-							missing && this.session
-								? agentNotInstalledMessage(this.session.agentType, 'not-found', getPlatform())
+							missing && spawningSession
+								? agentNotInstalledMessage(spawningSession.agentType, 'not-found', getPlatform())
 								: `Failed to spawn agent: ${error.message}`,
 					});
 				});

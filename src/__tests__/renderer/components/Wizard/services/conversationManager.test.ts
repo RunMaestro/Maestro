@@ -136,6 +136,53 @@ describe('conversationManager (Onboarding Wizard)', () => {
 			await conversationManager.endConversation();
 		});
 
+		it('a refusal that lands after a newer session started leaves that session alone', async () => {
+			mockMaestro.agents.get.mockResolvedValue({
+				id: 'claude-code',
+				available: true,
+				command: 'claude',
+				args: [],
+			});
+			// Session A's spawn answers only when the test says so.
+			let refuseA: (value: { pid: number; success: boolean }) => void = () => {};
+			mockMaestro.process.spawn.mockImplementationOnce(
+				() => new Promise((resolve) => (refuseA = resolve))
+			);
+			await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/project-a',
+				projectName: 'A',
+			});
+			const sendA = conversationManager.sendMessage('Hello', [], {});
+			await new Promise((resolve) => setTimeout(resolve, 10));
+
+			// The user moves on: A ends and session B starts a send of its own.
+			await conversationManager.endConversation();
+			const exitCleanupB = vi.fn();
+			mockMaestro.process.onExit.mockReturnValueOnce(exitCleanupB);
+			mockMaestro.process.spawn.mockResolvedValueOnce(undefined);
+			const sessionB = await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/project-b',
+				projectName: 'B',
+			});
+			const sendB = conversationManager.sendMessage('Hello', [], {});
+			await new Promise((resolve) => setTimeout(resolve, 10));
+
+			refuseA({ pid: -1, success: false });
+			const resultA = await sendA;
+			expect(resultA).toMatchObject({ success: false });
+			expect((resultA as { error?: string }).error).toContain('/test/project-a');
+			// B keeps its exit listener, so its own exit still settles its send.
+			expect(exitCleanupB).not.toHaveBeenCalled();
+			const exitCallbackB = mockMaestro.process.onExit.mock.calls.at(-1)![0];
+			exitCallbackB(sessionB, 0);
+			await sendB;
+			expect(exitCleanupB).toHaveBeenCalled();
+
+			await conversationManager.endConversation();
+		});
+
 		it('should use agent.path when available instead of agent.command for spawn', async () => {
 			// This test verifies the fix for issue #171
 			// The wizard was using agent.command ("claude") instead of agent.path ("/opt/homebrew/bin/claude")
