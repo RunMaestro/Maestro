@@ -168,6 +168,7 @@ function createMockEngine() {
 		stopRun: vi.fn().mockReturnValue(true),
 		stopAll: vi.fn(),
 		triggerSubscription: vi.fn().mockReturnValue(true),
+		notifyAutoRunCompleted: vi.fn().mockReturnValue(1),
 		getQueueStatus: vi.fn().mockReturnValue(new Map()),
 		refreshSession: vi.fn(),
 		removeSession: vi.fn(),
@@ -233,6 +234,7 @@ describe('Cue IPC Handlers', () => {
 				'cue:stopRun',
 				'cue:stopAll',
 				'cue:triggerSubscription',
+				'cue:notifyAutoRunCompleted',
 				'cue:getQueueStatus',
 				'cue:refreshSession',
 				'cue:removeSession',
@@ -371,6 +373,40 @@ describe('Cue IPC Handlers', () => {
 			expect(mockEngine.triggerSubscription).not.toHaveBeenCalled();
 			expect(mockEngine.refreshSession).not.toHaveBeenCalled();
 			expect(writeCueConfigFile).not.toHaveBeenCalled();
+		});
+
+		it('answers an Auto Run end with 0 instead of refusing, and fires nothing', async () => {
+			const handler = registerAndGetHandler('cue:notifyAutoRunCompleted');
+			await expect(
+				handler(null, {
+					sessionId: 's1',
+					documents: [],
+					completedTasks: 1,
+					totalTasks: 1,
+					status: 'completed',
+					elapsedTimeMs: 5,
+				})
+			).resolves.toBe(0);
+			expect(mockEngine.notifyAutoRunCompleted).not.toHaveBeenCalled();
+		});
+
+		it('does not ask for the engine when an Auto Run ends, so a switched-off Cue is never built', async () => {
+			// In the app this getter builds the engine on first use.
+			const getCueEngine = vi.fn(() => mockEngine as any);
+			registerCueHandlers({ getCueEngine, settingsStore });
+			const handler = registeredHandlers.get('cue:notifyAutoRunCompleted')!;
+
+			await expect(
+				handler(null, {
+					sessionId: 's1',
+					documents: [],
+					completedTasks: 1,
+					totalTasks: 1,
+					status: 'completed',
+					elapsedTimeMs: 5,
+				})
+			).resolves.toBe(0);
+			expect(getCueEngine).not.toHaveBeenCalled();
 		});
 
 		it('still lets the engine be stopped', async () => {
@@ -1301,6 +1337,37 @@ describe('Cue IPC Handlers', () => {
 				'CueDisabled'
 			);
 			expect(setCuePipelinesEnabled).toHaveBeenCalledOnce();
+		});
+	});
+
+	describe('cue:notifyAutoRunCompleted', () => {
+		const report = {
+			sessionId: 's1',
+			documents: ['phase-1'],
+			completedTasks: 3,
+			totalTasks: 4,
+			status: 'stopped',
+			elapsedTimeMs: 9000,
+		};
+
+		it('hands the parsed report to the engine and answers how many subscriptions fired', async () => {
+			const handler = registerAndGetHandler('cue:notifyAutoRunCompleted');
+			await expect(handler(null, { ...report, extra: 'ignored' })).resolves.toBe(1);
+			expect(mockEngine.notifyAutoRunCompleted).toHaveBeenCalledWith(report);
+		});
+
+		it('rejects a malformed report without reaching the engine', async () => {
+			const handler = registerAndGetHandler('cue:notifyAutoRunCompleted');
+			await expect(handler(null, { ...report, status: 'exploded' })).rejects.toThrow(
+				'malformed Auto Run completion'
+			);
+			expect(mockEngine.notifyAutoRunCompleted).not.toHaveBeenCalled();
+		});
+
+		it('answers 0 when there is no engine', async () => {
+			registerCueHandlers({ getCueEngine: () => null, settingsStore });
+			const handler = registeredHandlers.get('cue:notifyAutoRunCompleted')!;
+			await expect(handler(null, report)).resolves.toBe(0);
 		});
 	});
 

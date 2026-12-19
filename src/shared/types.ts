@@ -1115,6 +1115,12 @@ export interface BatchRunConfig {
 	 * or its longest-run record. Never set by a launch modal.
 	 */
 	carryOver?: import('./autorunRestartResume').AutoRunCarryOver;
+	/**
+	 * Set only on a launch a Cue `action: autorun` run made: that Cue run's id.
+	 * The run reports it back when it ends, so its `autorun.completed` event
+	 * continues the chain of the run that started it. Never set by a launch modal.
+	 */
+	cueRunId?: string;
 }
 
 // ============================================================================

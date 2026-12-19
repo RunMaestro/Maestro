@@ -1232,6 +1232,7 @@ export function createMockMaestro() {
 			setActive: vi.fn().mockResolvedValue(undefined),
 			stopRun: vi.fn().mockResolvedValue(false),
 			stopAll: vi.fn().mockResolvedValue(undefined),
+			notifyAutoRunCompleted: vi.fn().mockResolvedValue(0),
 			refreshSession: vi.fn().mockResolvedValue(undefined),
 			readYaml: vi.fn().mockResolvedValue(null),
 			writeYaml: vi.fn().mockResolvedValue(undefined),

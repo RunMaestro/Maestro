@@ -195,8 +195,65 @@ describe('context:groomContext', () => {
 					housekeeping: { type: 'provider', agentId: 'codex', modelId: 'gpt-5.5-mini' },
 				},
 			})({}, '/project', 'codex', 'groom', { customModel: 'gpt-6-luna' });
-			expect(groomContext.mock.calls[0][0]).toMatchObject({ modelId: 'gpt-5.5-mini' });
+			// Sent once, as the session model: `modelId` would add a second model flag.
+			expect(groomContext.mock.calls[0][0].modelId).toBeUndefined();
 			expect(modelOf()).toBe('gpt-5.5-mini');
 		});
+	});
+
+	// Summaries follow the Model Map's Agent model, so these map that slot.
+	describe('the cheap tier of a summary', () => {
+		const optionsOf = () => groomContext.mock.calls[0][0];
+
+		it('comes from the mapped provider that runs it, not the calling agent', async () => {
+			await register({ modelMap: { agent: { type: 'provider', agentId: 'opencode' } } })(
+				{},
+				'/project',
+				'claude-code',
+				'summarize',
+				{
+					cheapTurn: true,
+				}
+			);
+			expect(optionsOf()).toMatchObject({ agentType: 'opencode' });
+			// Claude's `haiku` and `low` mean nothing to OpenCode, which has no cheap tier.
+			expect(optionsOf().sessionCustomModel).toBeUndefined();
+			expect(optionsOf().sessionCustomEffort).toBeUndefined();
+		});
+
+		it('gives a mapped Claude Code its own cheap model when the agent runs Codex', async () => {
+			await register({ modelMap: { agent: { type: 'provider', agentId: 'claude-code' } } })(
+				{},
+				'/project',
+				'codex',
+				'summarize',
+				{
+					cheapTurn: true,
+					customModel: 'gpt-6-luna',
+				}
+			);
+			expect(optionsOf()).toMatchObject({
+				agentType: 'claude-code',
+				sessionCustomModel: 'haiku',
+				sessionCustomEffort: 'low',
+			});
+		});
+
+		it.each([
+			['another provider', 'codex'],
+			['the same provider', 'claude-code'],
+		])(
+			'never replaces a Model Map model the user chose, for an agent on %s',
+			async (_label, agentType) => {
+				await register({
+					modelMap: { agent: { type: 'provider', agentId: 'claude-code', modelId: 'sonnet' } },
+				})({}, '/project', agentType, 'summarize', { cheapTurn: true, customModel: 'gpt-6-luna' });
+				expect(optionsOf()).toMatchObject({
+					agentType: 'claude-code',
+					sessionCustomModel: 'sonnet',
+				});
+				expect(optionsOf().modelId).toBeUndefined();
+			}
+		);
 	});
 });

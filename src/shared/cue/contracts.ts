@@ -42,6 +42,7 @@ export type CueEventType =
 	| 'time.once'
 	| 'file.changed'
 	| 'agent.completed'
+	| 'autorun.completed'
 	| 'github.pull_request'
 	| 'github.issue'
 	| 'github.label'
@@ -60,6 +61,7 @@ export const CUE_EVENT_TYPES: CueEventType[] = [
 	'time.once',
 	'file.changed',
 	'agent.completed',
+	'autorun.completed',
 	'github.pull_request',
 	'github.issue',
 	'github.label',
@@ -73,6 +75,86 @@ export const CUE_EVENT_TYPES: CueEventType[] = [
 
 /** Default `away_minutes` for `presence.*` subscriptions that omit it. */
 export const DEFAULT_PRESENCE_AWAY_MINUTES = 10;
+/** How an Auto Run ended, as an `autorun.completed` event reports it. */
+export type CueAutoRunEndStatus = 'completed' | 'stopped' | 'failed';
+
+/** All valid Auto Run end statuses. */
+export const CUE_AUTORUN_END_STATUSES: readonly CueAutoRunEndStatus[] = [
+	'completed',
+	'stopped',
+	'failed',
+];
+
+/**
+ * One finished Auto Run, as the client that drew its end reports it to the
+ * engine (`cue:notifyAutoRunCompleted`). It becomes the payload of an
+ * `autorun.completed` event: once per run, never once per task.
+ *
+ * `status` is how the run ended, not how well it went: `completed` ran to its
+ * natural end (tasks may still be unchecked, and the two counts do not say
+ * whether they are: the total includes tasks checked before the run),
+ * `stopped` was ended early on purpose (Stop, Kill, an agent's halt marker),
+ * `failed` ended on an agent error (ended while paused on one, or ran out
+ * with one still standing).
+ */
+export interface CueAutoRunCompletion {
+	/** The agent that ran the Auto Run. */
+	sessionId: string;
+	/** Folder-relative document names the run was given. Empty for a goal run. */
+	documents: string[];
+	completedTasks: number;
+	totalTasks: number;
+	status: CueAutoRunEndStatus;
+	elapsedTimeMs: number;
+	/**
+	 * Set when a Cue `action: autorun` run launched this Auto Run: that Cue run's
+	 * id, which the launch handed to the run and the run hands back here. The
+	 * engine looks its own record of that launch up by it, so the event continues
+	 * the launching run's chain. Absent for a run the user started.
+	 */
+	cueRunId?: string;
+}
+
+/** Most documents and longest name an `autorun.completed` report carries. */
+const AUTORUN_COMPLETION_MAX_DOCUMENTS = 200;
+const AUTORUN_COMPLETION_MAX_NAME_CHARS = 512;
+/** Longest Cue run id a report may name. A run id is a UUID. */
+const AUTORUN_COMPLETION_MAX_RUN_ID_CHARS = 128;
+
+function nonNegativeNumber(value: unknown): number {
+	return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Read an untyped `cue:notifyAutoRunCompleted` argument. The channel is also
+ * reachable over the web bridge, so the shape is checked here and never
+ * trusted: a report with no agent or an unknown status is refused (null).
+ */
+export function parseCueAutoRunCompletion(raw: unknown): CueAutoRunCompletion | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const value = raw as Record<string, unknown>;
+	if (typeof value.sessionId !== 'string' || value.sessionId === '') return null;
+	if (!CUE_AUTORUN_END_STATUSES.includes(value.status as CueAutoRunEndStatus)) return null;
+	const documents = Array.isArray(value.documents)
+		? value.documents
+				.filter((name): name is string => typeof name === 'string' && name !== '')
+				.slice(0, AUTORUN_COMPLETION_MAX_DOCUMENTS)
+				.map((name) => name.slice(0, AUTORUN_COMPLETION_MAX_NAME_CHARS))
+		: [];
+	return {
+		sessionId: value.sessionId,
+		documents,
+		completedTasks: Math.floor(nonNegativeNumber(value.completedTasks)),
+		totalTasks: Math.floor(nonNegativeNumber(value.totalTasks)),
+		status: value.status as CueAutoRunEndStatus,
+		elapsedTimeMs: Math.floor(nonNegativeNumber(value.elapsedTimeMs)),
+		...(typeof value.cueRunId === 'string' &&
+		value.cueRunId !== '' &&
+		value.cueRunId.length <= AUTORUN_COMPLETION_MAX_RUN_ID_CHARS
+			? { cueRunId: value.cueRunId }
+			: {}),
+	};
+}
 
 /**
  * Per-subscription config for `webhook.received` triggers.
@@ -368,7 +450,11 @@ export interface CueSubscription {
 	 *  Dual-written alongside `source_session` (session names) for backward
 	 *  compatibility. On load, IDs are preferred; names are consulted only
 	 *  when IDs are absent OR reference a deleted session. Using stable IDs
-	 *  protects chain edges from breaking when an upstream agent is renamed. */
+	 *  protects chain edges from breaking when an upstream agent is renamed.
+	 *
+	 *  `autorun.completed` reads both at run time: a finished Auto Run matches
+	 *  when its agent is in `source_session_ids`, or when `source_session`
+	 *  names it (by name or id). */
 	source_session_ids?: string | string[];
 	/** Subscription name(s) whose completion should fire this chain. Narrows
 	 *  `source_session` matching by `event.payload.triggeredBy` so a chain sub

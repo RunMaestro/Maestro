@@ -265,6 +265,19 @@ function applyTriggerEventConfig(sub: CueSubscription, triggerData: TriggerNodeD
 				sub.filter = triggerData.config.filter;
 			}
 			break;
+		case 'autorun.completed':
+			// Unlike `agent.completed`, the source here is the trigger's own config:
+			// the agent whose Auto Run it waits for, not an edge in the graph.
+			if (triggerData.config.source_session != null) {
+				sub.source_session = triggerData.config.source_session;
+			}
+			if (triggerData.config.source_session_ids != null) {
+				sub.source_session_ids = triggerData.config.source_session_ids;
+			}
+			if (triggerData.config.filter) {
+				sub.filter = triggerData.config.filter;
+			}
+			break;
 		case 'webhook.received': {
 			sub.webhook = webhookFromTriggerConfig(triggerData.config);
 			if (triggerData.config.filter) {

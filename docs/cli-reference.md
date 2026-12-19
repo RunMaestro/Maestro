@@ -455,9 +455,9 @@ List resources
 
 List all session groups
 
-| Option   | Description                          | Default |
-| -------- | ------------------------------------ | ------- |
-| `--json` | Output as JSON lines (for scripting) | -       |
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
 
 ```bash
 maestro-cli list groups --json
@@ -477,7 +477,7 @@ List all agents, with each one's group and what it is for
 | `--from <agent>`     | The caller for --reachable (default: this shell's agent, MAESTRO_CALLER_AGENT_ID)    | -       |
 | `--peer <name>`      | List the agents on one Federation peer (an SSH remote's name)                        | -       |
 | `--all-peers`        | List local agents, then the agents on every SSH remote that runs a Federation host   | -       |
-| `--json`             | Output as JSON lines (for scripting)                                                 | -       |
+| `--json`             | Output as JSON (for scripting)                                                       | -       |
 
 ```bash
 maestro-cli list agents --group <group-id> --json
@@ -492,7 +492,7 @@ List playbooks (optionally filter by agent)
 | Option             | Description                           | Default |
 | ------------------ | ------------------------------------- | ------- |
 | `-a, --agent <id>` | Agent ID (shows all if not specified) | -       |
-| `--json`           | Output as JSON lines (for scripting)  | -       |
+| `--json`           | Output as JSON (for scripting)        | -       |
 
 ```bash
 maestro-cli list playbooks --agent <agent-id>
@@ -4139,7 +4139,7 @@ maestro-cli create-agent "Local Coder" --cwd . --model-source maestro-server:<mo
 
 ## `maestro-cli duplicate-agent <agent>`
 
-Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show-agent)
+Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show agent &lt;id>)
 
 | Option              | Description                                                                                  | Default |
 | ------------------- | -------------------------------------------------------------------------------------------- | ------- |

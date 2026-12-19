@@ -1011,6 +1011,55 @@ describe('QuickActions command builders', () => {
 		expect(close).toHaveBeenCalledWith(false);
 	});
 
+	it('labels restartWhenIdle per mode and hides it once committed', () => {
+		const base = {
+			setQuickActionOpen: vi.fn(),
+			setSettingsModalOpen: vi.fn(),
+			setSettingsTab: vi.fn(),
+			setShortcutsHelpOpen: vi.fn(),
+			setAboutModalOpen: vi.fn(),
+			setFeedbackModalOpen: vi.fn(),
+			setLogViewerOpen: vi.fn(),
+			setProcessMonitorOpen: vi.fn(),
+			onToggleRestartWhenIdle: vi.fn(),
+			getFeedbackDraft: () => ({ isMinimized: false, setMinimized: vi.fn() }),
+			createDebugPackage: vi.fn(),
+			notifyToast: vi.fn(),
+			openUrl: vi.fn(),
+			toggleDevtools: vi.fn(),
+			shortcuts: {},
+		} as Parameters<typeof buildSupportCommands>[0];
+
+		const idle = buildSupportCommands({ ...base, restartMode: null }).find(
+			(c) => c.id === 'restartWhenIdle'
+		);
+		expect(idle?.label).toBe('Restart Maestro When Idle');
+		expect(idle?.subtext).toBe(
+			'Relaunch into the installed build when safe; long Auto Runs resume'
+		);
+
+		const pendingRelaunch = buildSupportCommands({ ...base, restartMode: 'relaunch' }).find(
+			(c) => c.id === 'restartWhenIdle'
+		);
+		expect(pendingRelaunch?.label).toBe('Cancel Pending Restart');
+		expect(pendingRelaunch?.subtext).toBe('Cancel the scheduled restart into the installed build');
+
+		const pendingUpdate = buildSupportCommands({ ...base, restartMode: 'update' }).find(
+			(c) => c.id === 'restartWhenIdle'
+		);
+		expect(pendingUpdate?.label).toBe('Cancel Pending Restart');
+		expect(pendingUpdate?.subtext).toBe(
+			'Cancel the scheduled restart to install the downloaded update'
+		);
+
+		const committed = buildSupportCommands({
+			...base,
+			restartMode: 'relaunch',
+			restartCommitted: true,
+		}).find((c) => c.id === 'restartWhenIdle');
+		expect(committed).toBeUndefined();
+	});
+
 	describe('buildTabGroupCommands', () => {
 		const groupSession = (activeGroupId: string | null) => {
 			const group = createGroupFromTabRefs(

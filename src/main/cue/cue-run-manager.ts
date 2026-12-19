@@ -334,6 +334,12 @@ export interface CueRunManagerDeps {
 	) => void;
 	/** Called when a run is manually stopped - pushes to activity log only (no chain propagation) */
 	onRunStopped: (result: CueRunResult) => void;
+	/**
+	 * Called when an `action: autorun` run's launch was accepted, with that run's
+	 * place in its chain. The Auto Run it started reports the run id back when it
+	 * ends, and its `autorun.completed` event continues the chain from here.
+	 */
+	onAutoRunLaunched?: (launch: { runId: string; chainDepth: number; chainRootId: string }) => void;
 	/** Optional metadata-only hook fired once when a run starts - threaded to the
 	 * plugin event bus to surface `cue.runStarted` to subscribed plugins; ids only. */
 	onRunStarted?: (info: { runId: string; sessionId: string; subscriptionName: string }) => void;
@@ -1703,6 +1709,17 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			result.stdout = runResult.stdout;
 			result.stderr = runResult.stderr;
 			result.exitCode = runResult.exitCode;
+			// An accepted `action: autorun` launch: the Auto Run it started is going
+			// now, and its end will name this run. Announced here, at acceptance, and
+			// not when this run finishes: an output prompt still runs below, and a
+			// short Auto Run could end before it does.
+			if (action === 'autorun' && runResult.status === 'completed') {
+				deps.onAutoRunLaunched?.({
+					runId,
+					chainDepth: chainDepth ?? 0,
+					chainRootId: effectiveChainRootId,
+				});
+			}
 			// Carry the main task's provider session id and stream-parsed usage
 			// for token attribution. The output-prompt phase (below) overwrites
 			// stdout but NOT these - it records its own session id/usage on its

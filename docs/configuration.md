@@ -346,7 +346,8 @@ You do not have to wait for an Auto Run to finish before you update. When you cl
 - A reset-on-completion document continues in the working copy it was using, so the tasks it already checked off in that pass stay done.
 - A run you already asked to stop does not resume.
 - Other agents that are mid-reply when you restart are still interrupted. Only Auto Runs resume.
-- If you would rather wait, choose **Wait Until Auto Runs Finish** and Maestro restarts on its own when they are done.
+- If Restart and Resume finds other work running that cannot resume, such as a terminal command, a Cue run, a queued message or a group chat, the dialog offers **Restart Now Anyway** instead. That restart interrupts the other work and still resumes your Auto Runs.
+- If you would rather wait, choose **Restart When Idle** and Maestro restarts once interactive work ends and any short Auto Runs finish (longer ones are saved and resumed).
 
 The same applies when you quit Maestro with an Auto Run going. Confirm the quit, and the next time you open Maestro each run continues where it stopped. A run saved by a quit stays resumable for 7 days; one saved by an update restart, for 1 hour.
 
@@ -364,13 +365,19 @@ The same checkbox works with **Quit when idle**:
 Turn on Settings → General → **Install updates automatically** (shown while update checks are on) and Maestro downloads a new version and restarts into it on its own, at a moment when no work is lost. It is off by default. With it on, the update window does not open for a new version. Maestro downloads the update and shows a **Maestro (version) Ready** notice. Then it checks again each time an agent or Auto Run finishes, and once a minute.
 
 - Nothing running: Maestro restarts into the update once it has downloaded.
-- An agent mid-reply, queued messages, or a Cue run in flight: Maestro waits until they finish. A reply cut off mid-turn could not be continued safely.
+- An agent mid-reply, queued messages, a running terminal or `!` shell command, a busy group chat, or a Cue run in flight: Maestro waits until they finish. A reply or command cut off mid-flight could not be continued safely.
 - An Auto Run projected to finish within **Wait for Auto Runs that finish within (hours)** (default 6): Maestro waits for it to finish. The projection is the run's remaining tasks times its own average time per task so far, with each remaining loop pass added.
 - An Auto Run that has not yet finished 3 tasks in this run has no projection yet. Maestro waits until it has one, unless the wait is `0`.
 - An Auto Run projected to take longer, or one with no projected finish (a goal-driven run, an endless loop, a run paused on an error): Maestro saves it, restarts, and continues it as described in [Updating During an Auto Run](#updating-during-an-auto-run), with its clock and Usage Dashboard row intact.
 - An Auto Run this window cannot save (one started from another Maestro window or a browser) holds the update until it finishes.
 
 Set the wait to `0` to never wait for an Auto Run that can resume. Automatic updates never install a rollback you downloaded, but they do bring you forward again from an earlier release, so turn them off to stay on one. From the CLI: `maestro-cli settings set autoInstallUpdates true` and `maestro-cli settings set autoInstallUpdatesMaxWaitHours 6`.
+
+### Restarting Into a Local Build When Idle
+
+If you build and package Maestro yourself and install the new build over the running one, open the Command Palette and choose **Restart Maestro When Idle**. Maestro waits using the same rules as [Installing Updates Automatically](#installing-updates-automatically): interactive turns, queued messages, running terminal or `!` shell commands, busy group chats, and active Cue runs hold the restart; Auto Runs projected to finish within your wait limit finish first; longer or unbounded resumable Auto Runs are saved and resumed after the relaunch.
+
+While armed, a pill above the composer shows **Restarting Maestro When Idle** with a **Cancel** button, and the Command Palette switches to **Cancel Pending Restart**; Cancel stops the restart until the last moment before it relaunches. Any open Feedback draft is saved before the restart commits, and arming **Restart Maestro When Idle** or **Quit When Idle** replaces the other while neither has committed. This action is available only in the main desktop window (not secondary windows or the browser) and refuses in unpackaged dev builds or if the launch target is missing. On Linux AppImages, Maestro relaunches the AppImage file itself.
 
 ### Quit Confirmation
 

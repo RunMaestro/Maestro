@@ -554,6 +554,34 @@ describe('TuiDriver', () => {
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 		});
 
+		it('answers the dialog under the one-line question claude 2.1.353 heads it with', async () => {
+			// The dialog rows of a 2.1.353 canary screen: a new heading, the same
+			// two options, "No, exit" highlighted.
+			const driver = await makeDriver();
+			const trustHandler = onEvent(driver, 'trust-accepted');
+			const frame = (onYes: boolean) => [
+				' Trust this folder?',
+				'',
+				' /private/tmp/harness-rules-canary',
+				'',
+				' Files here can run code without asking.',
+				'',
+				onYes ? '   No, exit' : ' ❯ No, exit',
+				onYes ? ' ❯ Yes, I trust this folder' : '   Yes, I trust this folder',
+				'',
+				' enter to confirm · esc to cancel',
+			];
+			const rows = frame(false).length;
+			feed(inkFrame(frame(false)));
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+
+			feed(inkRepaint(rows, frame(true)));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(trustHandler).toHaveBeenCalledTimes(1);
+		});
+
 		it('answers the dialog exactly as claude 2.1.339 paints it', async () => {
 			// A raw capture: words placed by cursor moves, the cursor parked on the
 			// selector row afterward.
@@ -924,6 +952,44 @@ describe('TuiDriver', () => {
 			feed(EDITOR);
 			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('sends no extra Down on a repaint that leaves the selector where it was', async () => {
+			// 2026-12-19, claude 2.1.353 under load: the dialog repainted unchanged
+			// while a Down waited in its input queue. Each such repaint drew a `❯`
+			// and read as the Down's repaint, so the driver sent another; the list
+			// wraps, and four Downs from "Exit Claude Code" park on "Change login".
+			const driver = await makeResumeDriver();
+			const accepted = onEvent(driver, 'account-switch-accepted');
+			const options = [
+				'Exit Claude Code',
+				'Change login',
+				'Copy to someone@example.com and continue',
+			];
+			const frame = (selected: number) => [
+				...options.map((option, i) => `${i === selected ? '❯' : ' '} ${option}`),
+				'',
+				'Enter to confirm · Esc to exit',
+			];
+			const downs = () => writes().filter((key) => key === '\x1b[B').length;
+			// Where claude's selector sits once it has read every Down sent so far.
+			const claudeSelection = () => downs() % options.length;
+
+			feed(dialog('someone@example.com'));
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(downs()).toBe(1);
+			// Two repaints before claude reads the key: the selector has not moved.
+			feed(inkRepaint(5, frame(0)));
+			feed(inkRepaint(5, frame(0)));
+			// Then claude reads its queued keys and repaints until the driver stops.
+			for (let i = 0; i < 6 && !writes().includes('\r'); i += 1) {
+				feed(inkRepaint(5, frame(claudeSelection())));
+				vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			}
+
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
+			expect(options[claudeSelection()]).toBe('Copy to someone@example.com and continue');
+			expect(accepted).toHaveBeenCalledTimes(1);
 		});
 
 		it('holds the blind taps while the options are still painting', async () => {

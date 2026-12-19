@@ -52,7 +52,7 @@ subscriptions:
     grace_minutes: number # Optional for time.once. Missed-fire window in minutes (default 360)
     self_destruct_on_failure: boolean # Optional for time.once. Remove sub on failed/timeout (default true)
     watch: string # Required for file.changed, task.pending (glob pattern)
-    source_session: string | list # Required for agent.completed (display name or list of names)
+    source_session: string | list # Required for agent.completed (display name or list of names). autorun.completed needs this or source_session_ids
     source_session_ids: string | list # Optional companion to source_session - agent UUID(s). Preferred at runtime; survives renames
     source_sub: string | list # Optional. Upstream subscription name(s) - required when action is "command". Aligns positionally with source_session arrays
     fan_out: list # Optional. Target agent display names for fan-out
@@ -152,7 +152,7 @@ Each subscription is a trigger-prompt pairing. When the trigger fires, Cue sends
 | Field    | Type   | Description                                                                   |
 | -------- | ------ | ----------------------------------------------------------------------------- |
 | `name`   | string | Unique identifier. Used in logs, history, and as a reference in chains        |
-| `event`  | string | One of the fourteen [event types](./maestro-cue-events)                       |
+| `event`  | string | One of the fifteen [event types](./maestro-cue-events)                        |
 | `prompt` | string | The prompt to send as inline text. Required unless `prompt_file` is specified |
 
 <Note>
@@ -524,22 +524,22 @@ settings:
 
 The engine validates your YAML on every load. Common validation errors:
 
-| Error                                       | Fix                                                                                                 |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `"name" is required`                        | Every subscription needs a unique `name` field                                                      |
-| `"event" is required`                       | Specify one of the fourteen event types                                                             |
-| `"prompt" is required`                      | Provide inline text or a file path                                                                  |
-| `"interval_minutes" is required`            | `time.heartbeat` events must specify a positive interval                                            |
-| `"schedule_times" is required`              | `time.scheduled` events must have at least one `HH:MM` time                                         |
-| `"fire_at" is required`                     | `time.once` events need an ISO-8601 timestamp with timezone offset (use `maestro-cli cue schedule`) |
-| `"fire_at" must include a timezone offset`  | `time.once` `fire_at` must end with `Z`, `±HH:MM`, or `±HHMM`                                       |
-| `"watch" is required`                       | `file.changed` and `task.pending` events need a glob pattern                                        |
-| `"source_session" is required`              | `agent.completed` events need the name of the source agent                                          |
-| `"max_concurrent" must be between 1 and 16` | Keep concurrent runs within the allowed range                                                       |
-| `"max_concurrent_commands" must be 0-10`    | Use an integer from 1 to 10, or `0` / remove the key to share `max_concurrent`                      |
-| `"queue_size" must be between 0 and 5000`   | Keep queue size within the allowed range                                                            |
-| `"failure_alert_threshold" must be 0-1000`  | Use a whole number of failed runs; `0` turns the alert off                                          |
-| `filter key must be string/number/bool`     | Filter values only accept primitive types                                                           |
+| Error                                       | Fix                                                                                                                                                         |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"name" is required`                        | Every subscription needs a unique `name` field                                                                                                              |
+| `"event" is required`                       | Specify one of the fifteen event types                                                                                                                      |
+| `"prompt" is required`                      | Provide inline text or a file path                                                                                                                          |
+| `"interval_minutes" is required`            | `time.heartbeat` events must specify a positive interval                                                                                                    |
+| `"schedule_times" is required`              | `time.scheduled` events must have at least one `HH:MM` time                                                                                                 |
+| `"fire_at" is required`                     | `time.once` events need an ISO-8601 timestamp with timezone offset (use `maestro-cli cue schedule`)                                                         |
+| `"fire_at" must include a timezone offset`  | `time.once` `fire_at` must end with `Z`, `±HH:MM`, or `±HHMM`                                                                                               |
+| `"watch" is required`                       | `file.changed` and `task.pending` events need a glob pattern                                                                                                |
+| `"source_session" is required`              | `agent.completed` needs the name of the source agent. `autorun.completed` needs `source_session` (name or id) or `source_session_ids`; either one is enough |
+| `"max_concurrent" must be between 1 and 16` | Keep concurrent runs within the allowed range                                                                                                               |
+| `"max_concurrent_commands" must be 0-10`    | Use an integer from 1 to 10, or `0` / remove the key to share `max_concurrent`                                                                              |
+| `"queue_size" must be between 0 and 5000`   | Keep queue size within the allowed range                                                                                                                    |
+| `"failure_alert_threshold" must be 0-1000`  | Use a whole number of failed runs; `0` turns the alert off                                                                                                  |
+| `filter key must be string/number/bool`     | Filter values only accept primitive types                                                                                                                   |
 
 | `"gate" must be a non-empty string` | A gate is one sentence in plain language, at most 1000 characters |
 | `"gate_on_unavailable" must be one of` | Use `run` or `skip` |

@@ -52,6 +52,49 @@ describe('validateSubscription - bounded plugin delivery', () => {
 	});
 });
 
+describe('validateSubscription - autorun.completed', () => {
+	const base = { name: 'review', event: 'autorun.completed', prompt: 'Review the run' };
+	const required =
+		'sub: "source_session" (the name or id of the agent whose Auto Run to wait for) is required for autorun.completed events';
+
+	it('requires the agent whose Auto Run it waits for', () => {
+		expect(errs(base)).toEqual([required]);
+	});
+
+	it.each([
+		['a name', { source_session: 'Worker' }],
+		['several names', { source_session: ['Worker', 'Other'] }],
+		['an id alone', { source_session_ids: 'worker-uuid' }],
+		['a name with its id', { source_session: 'Worker', source_session_ids: ['worker-uuid'] }],
+	])('accepts %s', (_label, source) => {
+		expect(errs({ ...base, ...source })).toEqual([]);
+	});
+
+	it.each([
+		['source_session', ''],
+		['source_session', []],
+		['source_session', ['Worker', ' ']],
+		['source_session', 7],
+		['source_session_ids', ''],
+		['source_session_ids', [3]],
+	])('rejects a malformed %s (%j)', (field, value) => {
+		expect(errs({ ...base, source_session: 'Worker', [field]: value })).toEqual([
+			`sub: "${field}" must be a non-empty string or non-empty array of non-empty strings for autorun.completed events`,
+		]);
+	});
+
+	it('does not ask for the chain fields agent.completed needs', () => {
+		expect(
+			errs({
+				...base,
+				source_session: 'Worker',
+				action: 'command',
+				command: { mode: 'shell', shell: 'true' },
+			})
+		).toEqual([]);
+	});
+});
+
 describe('validateSubscription - structured CLI send tab placement', () => {
 	const base = {
 		name: 'triage',

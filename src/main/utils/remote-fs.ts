@@ -1524,6 +1524,9 @@ export async function readFileTailRemote(
 	};
 }
 
+/** How long a cancelled read's ssh gets to exit on SIGTERM before SIGKILL. */
+const ABORTED_READ_STOP_GRACE_MS = 1000;
+
 /**
  * Read a remote file with abort support - used for user-initiated file previews
  * where the user may close the tab mid-load to cancel the SSH read.
@@ -1569,10 +1572,12 @@ export async function readFileRemoteAbortable(
 				aborted = true;
 				// SIGTERM lets ssh tear down its connection cleanly; if the child
 				// hasn't exited within a grace period, escalate to SIGKILL.
-				child.kill('SIGTERM');
-				setTimeout(() => {
-					if (!child.killed) child.kill('SIGKILL');
-				}, 1000).unref();
+				// `child.killed` turns true as soon as SIGTERM is sent, so it cannot
+				// decide the escalation; stopProcess checks whether the child exited.
+				stopProcess(
+					{ child },
+					{ from: 'terminate', graceMs: ABORTED_READ_STOP_GRACE_MS, label: 'remote-fs-read' }
+				);
 			};
 
 			signal.addEventListener('abort', onAbort, { once: true });

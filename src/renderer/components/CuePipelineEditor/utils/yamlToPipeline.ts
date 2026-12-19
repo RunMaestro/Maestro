@@ -349,6 +349,11 @@ function extractTriggerConfig(sub: CueSubscription): TriggerNodeData['config'] {
 			if (sub.settle_minutes != null) config.settle_minutes = sub.settle_minutes;
 			if (sub.filter != null) config.filter = sub.filter;
 			break;
+		case 'autorun.completed':
+			if (sub.source_session != null) config.source_session = sub.source_session;
+			if (sub.source_session_ids != null) config.source_session_ids = sub.source_session_ids;
+			if (sub.filter != null) config.filter = sub.filter;
+			break;
 		case 'webhook.received':
 			applyWebhookToTriggerConfig(sub.webhook, config);
 			break;
@@ -380,6 +385,8 @@ function triggerLabel(eventType: CueEventType): string {
 			return 'Task Pending';
 		case 'agent.completed':
 			return 'Agent Done';
+		case 'autorun.completed':
+			return 'Auto Run Done';
 		case 'cli.trigger':
 			return 'CLI Trigger';
 		case 'presence.return':

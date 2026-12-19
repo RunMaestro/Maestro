@@ -4,7 +4,10 @@ import {
 	useBatchControlActions,
 	type ErrorResolutionEntry,
 } from '../../../../renderer/hooks/batch/internal/useBatchControlActions';
-import { useBatchStore } from '../../../../renderer/stores/batchStore';
+import {
+	takeAutoRunEndedOnAgentError,
+	useBatchStore,
+} from '../../../../renderer/stores/batchStore';
 import { DEFAULT_BATCH_STATE } from '../../../../renderer/hooks/batch/batchReducer';
 import type { AgentError, BatchRunState } from '../../../../renderer/types';
 
@@ -172,6 +175,38 @@ describe('useBatchControlActions', () => {
 		expect(stopRequestedRefs.current.sess).toBe(true);
 		expect(dispatch).toHaveBeenCalledWith({ type: 'SET_STOPPING', sessionId: 'sess' });
 		await expect(entry!.promise).resolves.toBe('abort');
+	});
+
+	it.each(['stopBatchRun', 'abortBatchOnError'] as const)(
+		'%s from an agent error pause records that the run ended on the error',
+		(action) => {
+			useBatchStore.setState({
+				batchRunStates: { sess: mkRunningState({ errorPaused: true, error: mkError() }) },
+			});
+			const { hook } = setupHook();
+
+			act(() => hook.result.current[action]('sess'));
+			// SET_STOPPING clears the error, and the task in flight ends the run later.
+			useBatchStore.setState({ batchRunStates: { sess: mkRunningState({ isStopping: true }) } });
+
+			expect(takeAutoRunEndedOnAgentError('sess')).toBe(true);
+		}
+	);
+
+	it('stopBatchRun records nothing for a run that is not paused, or paused on a HITL gate', () => {
+		useBatchStore.setState({ batchRunStates: { sess: mkRunningState() } });
+		const { hook } = setupHook();
+		act(() => hook.result.current.stopBatchRun('sess'));
+		expect(takeAutoRunEndedOnAgentError('sess')).toBe(false);
+
+		useBatchStore.setState({
+			batchRunStates: {
+				sess: mkRunningState({ errorPaused: true, error: mkError({ type: 'hitl_gate' as never }) }),
+			},
+		});
+		act(() => hook.result.current.stopBatchRun('sess'));
+		useBatchStore.setState({ batchRunStates: {} });
+		expect(takeAutoRunEndedOnAgentError('sess')).toBe(false);
 	});
 
 	it('isMountedRef=false short-circuits pause/skip/resume/abort (but stopBatchRun still runs)', () => {

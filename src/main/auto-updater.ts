@@ -14,6 +14,7 @@ import path from 'path';
 import { isLinux } from '../shared/platformDetection';
 import { logger } from './utils/logger';
 import { captureException } from './utils/sentry';
+import { discardAutoRunRestartAttempt } from './autorun-restart-resume';
 import { isWebContentsAvailable } from './utils/safe-send';
 import { shellEscape } from './utils/shell-escape';
 import { getReleaseDownloadFeedUrl, rollbackTargetRefusal } from './update-checker';
@@ -37,8 +38,52 @@ let mainWindow: BrowserWindow | null = null;
 let currentStatus: UpdateStatus = { status: 'idle' };
 let ipcHandlersRegistered = false;
 let onBeforeQuitAndInstall: (() => void) | null = null;
+let onInstallFailed: (() => void) | null = null;
+let getActiveWorkReason: (() => string | null) | null = null;
+/**
+ * Tracks a `quitAndInstall()` handoff that returned normally (e.g. macOS
+ * MacUpdater waiting on the native updater). If an asynchronous `error` event
+ * arrives later, the permanent error listener resets install admission and
+ * discards this attempt's checkpoints.
+ */
+let pendingInstallActive = false;
+let pendingInstallAttemptId: string | null = null;
+let inFlightUpdaterOps = 0;
+export const INSTALL_PENDING_ERROR = 'An update installation is already in progress.';
+const UPDATER_OP_IN_FLIGHT_ERROR =
+	'An update check or download is already in progress. Please wait for it to finish before restarting.';
+
+/** Whether `updates:install` has handed off to the native updater and is awaiting exit or error. */
+export function isUpdateInstallPending(): boolean {
+	return pendingInstallActive;
+}
+
+export interface InstallUpdateOptions {
+	/** When true (deferred/unattended restarts), refuse as busy if main-side work (Cue or command-card runs) is active. */
+	requireCueIdle?: boolean;
+	/** Downloaded version approved by the deferred watcher; refuses as busy if currentStatus differs. */
+	expectedVersion?: string;
+	/** Deferred restart attempt id, discarded if a late asynchronous installer error arrives. */
+	attemptId?: string;
+}
+
+export interface InstallUpdateResult {
+	accepted: boolean;
+	/** True when install was declined because live work (e.g. a Cue run) is active. */
+	busy?: boolean;
+	/** True when `busy` was caused by active main-side work that a forced restart can override. */
+	work?: boolean;
+	error?: string;
+}
 /** Where electron-updater put the last package it downloaded (kept after a failed install). */
 let downloadedFile: string | null = null;
+/**
+ * The package on disk that the next install applies. A check only changes what
+ * the status shows; this changes when a download finishes or a new one starts.
+ */
+let downloadedInfo: UpdateInfo | null = null;
+/** Whether the pending install was started from Connection (`connectionUpdateAction('install')`). */
+let pendingInstallFromConnection = false;
 
 /** Number of attempts (1 initial + retries) for transient GitHub failures. */
 const UPDATE_MAX_ATTEMPTS = 3;
@@ -65,6 +110,19 @@ function isTransientUpdateError(error: unknown): boolean {
 	}
 	// Generic phrasing emitted by various layers.
 	return /(timed out|timeout|gateway time-?out|socket hang up|network|temporarily unavailable)/.test(
+		message
+	);
+}
+
+/**
+ * Expected late-install failures (transient network errors, user-cancelled
+ * elevation prompts, or OS permission denials) are surfaced to the user without
+ * paging Sentry.
+ */
+function isExpectedLateInstallError(error: unknown): boolean {
+	if (isTransientUpdateError(error)) return true;
+	const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+	return /\b(cancel(l)?ed|aborted)\b|user did not grant|authentication (was )?cancel(l)?ed|(eacces|eperm|permission denied|no_new_privs)/.test(
 		message
 	);
 }
@@ -201,6 +259,9 @@ function attachUpdaterListeners(autoUpdater: AppUpdater): void {
 
 	autoUpdater.on('update-available', (info: UpdateInfo) => {
 		logger.info(`Update available: ${info.version}`, 'AutoUpdater');
+		// A downloaded package still installs on the next restart, so a check
+		// (Connection's, say) must not turn the status back to "available".
+		if (downloadedInfo) return;
 		currentStatus = { status: 'available', info };
 		sendStatusToRenderer();
 	});
@@ -210,6 +271,7 @@ function attachUpdaterListeners(autoUpdater: AppUpdater): void {
 			`No update available via electron-updater (current: ${info.version})`,
 			'AutoUpdater'
 		);
+		if (downloadedInfo) return;
 		currentStatus = { status: 'not-available', info };
 		sendStatusToRenderer();
 	});
@@ -221,6 +283,7 @@ function attachUpdaterListeners(autoUpdater: AppUpdater): void {
 
 	autoUpdater.on('update-downloaded', (info: UpdateDownloadedEvent) => {
 		downloadedFile = info.downloadedFile || null;
+		downloadedInfo = info;
 		logger.info(`Update downloaded: ${info.version}`, 'AutoUpdater');
 		currentStatus = { status: 'downloaded', info };
 		sendStatusToRenderer();
@@ -230,6 +293,38 @@ function attachUpdaterListeners(autoUpdater: AppUpdater): void {
 		logger.error(`Auto-update error: ${err.message}`, 'AutoUpdater', {
 			stack: err.stack,
 		});
+		if (pendingInstallActive) {
+			const failedAttemptId = pendingInstallAttemptId;
+			const fromConnection = pendingInstallFromConnection;
+			pendingInstallActive = false;
+			pendingInstallAttemptId = null;
+			pendingInstallFromConnection = false;
+			onInstallFailed?.();
+			// Connection keeps its own status; without this it would still say the
+			// update is downloaded and ready to install, with no word of the failure.
+			if (fromConnection) recordConnectionUpdateFailure(err);
+			if (!isExpectedLateInstallError(err)) {
+				void captureException(err instanceof Error ? err : new Error(String(err)), {
+					module: 'AutoUpdater',
+					operation: 'updates:install',
+					phase: 'late-error',
+					attemptId: failedAttemptId ?? undefined,
+					platform: process.platform,
+				});
+			}
+			if (failedAttemptId) {
+				void discardAutoRunRestartAttempt(failedAttemptId).catch((discardErr) => {
+					logger.warn(
+						'Could not discard Auto Run checkpoints after late install error',
+						'AutoUpdater',
+						{
+							attemptId: failedAttemptId,
+							error: String(discardErr),
+						}
+					);
+				});
+			}
+		}
 		currentStatus = { status: 'error', error: describeUpdateError(err) };
 		sendStatusToRenderer();
 	});
@@ -296,6 +391,16 @@ export interface InitAutoUpdaterOptions {
 	 * - isn't orphaned by `before-quit` preventDefault.
 	 */
 	onBeforeQuitAndInstall?: () => void;
+	/**
+	 * Called if `autoUpdater.quitAndInstall()` fails and the app keeps running,
+	 * so the quit handler clears the install/restart confirmation flags.
+	 */
+	onInstallFailed?: () => void;
+	/**
+	 * Optional main-side check for active work (Cue runs, in-flight command-card
+	 * runs from any window); used when `updates:install` passes `requireCueIdle`.
+	 */
+	getActiveWorkReason?: () => string | null;
 }
 
 /**
@@ -304,6 +409,10 @@ export interface InitAutoUpdaterOptions {
 export function initAutoUpdater(window: BrowserWindow, options?: InitAutoUpdaterOptions): void {
 	mainWindow = window;
 	onBeforeQuitAndInstall = options?.onBeforeQuitAndInstall ?? null;
+	onInstallFailed = options?.onInstallFailed ?? null;
+	getActiveWorkReason = options?.getActiveWorkReason ?? null;
+	pendingInstallActive = false;
+	pendingInstallAttemptId = null;
 
 	// If a test injected a mock updater before initAutoUpdater(), attach listeners
 	// immediately so existing test harnesses can emit updater events directly.
@@ -317,12 +426,70 @@ export function initAutoUpdater(window: BrowserWindow, options?: InitAutoUpdater
 }
 
 /**
- * Send current status to renderer
+ * Send current status to every live desktop window (primary and secondary) so
+ * secondary windows also receive download completion and error events.
  */
 function sendStatusToRenderer(): void {
-	if (isWebContentsAvailable(mainWindow)) {
-		mainWindow.webContents.send('updates:status', currentStatus);
+	const targets = new Set<BrowserWindow>();
+	if (typeof BrowserWindow?.getAllWindows === 'function') {
+		for (const win of BrowserWindow.getAllWindows()) {
+			targets.add(win);
+		}
 	}
+	if (mainWindow) {
+		targets.add(mainWindow);
+	}
+	for (const win of targets) {
+		if (isWebContentsAvailable(win)) {
+			win.webContents.send('updates:status', currentStatus);
+		}
+	}
+}
+
+/**
+ * Invoke `quitAndInstall(false, true)` while capturing both synchronous throws
+ * and synchronous `'error'` events emitted by electron-updater.
+ */
+function runQuitAndInstall(
+	autoUpdater: AppUpdater,
+	context: { operation: string; version?: string; attemptId?: string | null }
+): Error | null {
+	const appImage = isLinux() && Boolean(process.env.APPIMAGE);
+	const install: { error: Error | null } = { error: null };
+	const noteInstallError = (err?: unknown) => {
+		install.error = err instanceof Error ? err : new Error(String(err ?? 'unknown error'));
+	};
+	// The AppImage updater spawns the new AppImage from inside quitAndInstall,
+	// while this process still holds the single-instance lock. The new process
+	// would find the lock taken, hand its argv to us, and exit, so Maestro
+	// closed without relaunching (#2223). Release the lock first, and take it
+	// back if the install failed and this process keeps running.
+	if (appImage) app.releaseSingleInstanceLock();
+	autoUpdater.once('error', noteInstallError);
+	try {
+		autoUpdater.quitAndInstall(false, true);
+	} catch (err) {
+		noteInstallError(err);
+		void captureException(err instanceof Error ? err : new Error(String(err)), {
+			module: 'AutoUpdater',
+			operation: context.operation,
+			...(context.version !== undefined && { version: context.version }),
+			platform: process.platform,
+		});
+	} finally {
+		autoUpdater.removeListener('error', noteInstallError);
+		if (appImage && install.error) app.requestSingleInstanceLock();
+	}
+	if (!install.error) {
+		// Keep tracking the install after quitAndInstall() returns so a late
+		// asynchronous error (e.g. macOS MacUpdater failing after handoff) resets
+		// restart admission and discards this attempt's checkpoints, and any second
+		// install attempt from either updates:install or connectionUpdateAction is refused.
+		pendingInstallActive = true;
+		pendingInstallAttemptId = context.attemptId ?? null;
+		pendingInstallFromConnection = context.operation === 'connection:install';
+	}
+	return install.error;
 }
 
 /**
@@ -336,14 +503,20 @@ function setupIpcHandlers(): void {
 
 	// Check for updates using electron-updater (different from manual GitHub API check)
 	ipcMain.handle('updates:checkAutoUpdater', async () => {
+		if (pendingInstallActive) {
+			return { success: false, error: INSTALL_PENDING_ERROR };
+		}
 		try {
+			inFlightUpdaterOps++;
 			const autoUpdater = getAutoUpdater();
 			logger.info(
 				`Checking for updates via electron-updater (allowPrerelease: ${autoUpdater.allowPrerelease})`,
 				'AutoUpdater'
 			);
-			currentStatus = { status: 'checking' };
-			sendStatusToRenderer();
+			if (!downloadedInfo) {
+				currentStatus = { status: 'checking' };
+				sendStatusToRenderer();
+			}
 			const result = await withUpdateRetry('electron-updater check', () =>
 				autoUpdater.checkForUpdates()
 			);
@@ -363,6 +536,8 @@ function setupIpcHandlers(): void {
 			currentStatus = { status: 'error', error: errorMessage };
 			sendStatusToRenderer();
 			return { success: false, error: errorMessage };
+		} finally {
+			inFlightUpdaterOps--;
 		}
 	});
 
@@ -378,98 +553,161 @@ function setupIpcHandlers(): void {
 	);
 
 	// Install update (quit and install)
-	ipcMain.handle('updates:install', () => {
-		const autoUpdater = getAutoUpdater();
-		const appImage = isLinux() && Boolean(process.env.APPIMAGE);
-		const packageType = isLinux() ? linuxPackageType() : '';
-		// A .deb/.rpm/pacman install runs the package manager through sudo or
-		// pkexec unless Maestro already runs as root.
-		const systemPackage = isLinux() && !appImage;
-		// Only a non-root install runs the package manager through sudo or pkexec.
-		const elevates = systemPackage && process.getuid?.() !== 0;
-		// The fields go in the message, not the data argument: the debug package's
-		// log sanitizer drops `data`, and a support trace is often the only place
-		// these values reach us.
-		const linuxPackage = isLinux() ? ` (${packageType})` : '';
-		const version = currentStatus.info?.version ?? 'unknown';
-		// Under no_new_privs no elevation helper can gain root, so the install
-		// cannot succeed (#2349). Say so before arming the quit, and keep the
-		// downloaded package where the person can install it by hand.
-		if (elevates && processHasNoNewPrivs()) {
-			const error = describeLinuxInstallFailure(
-				'this process runs with the no_new_privs flag, which stops sudo and pkexec from getting administrator rights',
-				packageType,
-				downloadedFile
-			);
-			logger.warn(
-				`Not installing update ${version}${linuxPackage}: no_new_privs is set, elevation is impossible`,
-				'AutoUpdater'
-			);
-			currentStatus = { status: 'error', info: currentStatus.info, error };
-			sendStatusToRenderer();
-			return;
-		}
-		logger.info(
-			`Installing update ${version} - quitting and restarting app on ${process.platform}${linuxPackage}`,
-			'AutoUpdater'
-		);
-		// Bypass the busy-agent quit confirmation gate. The user already opted in
-		// via the update modal, and on Windows quitAndInstall spawns the NSIS
-		// installer bound to our PID - if before-quit preventDefaults the quit, the
-		// installer is orphaned waiting for a parent exit that may never come.
-		try {
-			onBeforeQuitAndInstall?.();
-		} catch (err) {
-			logger.warn(
-				`onBeforeQuitAndInstall hook threw: ${err instanceof Error ? err.message : String(err)}`,
-				'AutoUpdater'
-			);
-			void captureException(err instanceof Error ? err : new Error(String(err)), {
-				module: 'AutoUpdater',
-				hook: 'onBeforeQuitAndInstall',
-				operation: 'updates:install',
-			});
-		}
-		// The AppImage updater spawns the new AppImage from inside quitAndInstall,
-		// while this process still holds the single-instance lock. The new process
-		// would find the lock taken, hand its argv to us, and exit, so Maestro
-		// closed without relaunching (#2223). Release the lock first, and take it
-		// back if the install failed and this process keeps running.
-		// An object, not a `let`: TypeScript does not see the listener assign it.
-		const install: { error: Error | null } = { error: null };
-		const noteInstallError = (err?: unknown) => {
-			install.error = err instanceof Error ? err : new Error(String(err ?? 'unknown error'));
-		};
-		const watchInstall = appImage || systemPackage;
-		if (appImage) app.releaseSingleInstanceLock();
-		if (watchInstall) autoUpdater.once('error', noteInstallError);
-		try {
-			autoUpdater.quitAndInstall(false, true);
-		} finally {
-			if (watchInstall) autoUpdater.removeListener('error', noteInstallError);
-			if (appImage && install.error) app.requestSingleInstanceLock();
-		}
-		// electron-updater reports a failed package manager run as a bare
-		// "Command sudo exited with code 1" and does not quit. Replace it with
-		// the steps that still get the update installed.
-		if (systemPackage && install.error) {
-			currentStatus = {
-				status: 'error',
-				info: currentStatus.info,
-				error: describeLinuxInstallFailure(
-					`the package manager did not finish (${install.error.message})`,
+	ipcMain.handle(
+		'updates:install',
+		(_event, options?: InstallUpdateOptions): InstallUpdateResult => {
+			if (pendingInstallActive) {
+				logger.info(
+					'Refusing updates:install: an update installation is already in progress',
+					'AutoUpdater'
+				);
+				return {
+					accepted: false,
+					error: INSTALL_PENDING_ERROR,
+				};
+			}
+			if (inFlightUpdaterOps > 0) {
+				logger.info(
+					'Refusing updates:install: an updater check or download is already in progress',
+					'AutoUpdater'
+				);
+				return {
+					accepted: false,
+					busy: true,
+					error: UPDATER_OP_IN_FLIGHT_ERROR,
+				};
+			}
+			if (options?.expectedVersion) {
+				if (downloadedInfo?.version !== options.expectedVersion) {
+					logger.info(
+						`Refusing updates:install: expected downloaded version ${options.expectedVersion}, got ${downloadedInfo?.version ?? 'none'} (status ${currentStatus.status})`,
+						'AutoUpdater'
+					);
+					return {
+						accepted: false,
+						busy: true,
+						error: 'Downloaded update changed before installation.',
+					};
+				}
+			}
+			if (options?.requireCueIdle) {
+				const activeWorkReason = getActiveWorkReason?.() ?? null;
+				if (activeWorkReason) {
+					logger.info(`Refusing updates:install: ${activeWorkReason}`, 'AutoUpdater');
+					return {
+						accepted: false,
+						busy: true,
+						work: true,
+						error: activeWorkReason,
+					};
+				}
+			}
+			const autoUpdater = getAutoUpdater();
+			const appImage = isLinux() && Boolean(process.env.APPIMAGE);
+			const packageType = isLinux() ? linuxPackageType() : '';
+			// A .deb/.rpm/pacman install runs the package manager through sudo or
+			// pkexec unless Maestro already runs as root.
+			const systemPackage = isLinux() && !appImage;
+			// Only a non-root install runs the package manager through sudo or pkexec.
+			const elevates = systemPackage && process.getuid?.() !== 0;
+			// The fields go in the message, not the data argument: the debug package's
+			// log sanitizer drops `data`, and a support trace is often the only place
+			// these values reach us.
+			const linuxPackage = isLinux() ? ` (${packageType})` : '';
+			const version = currentStatus.info?.version ?? 'unknown';
+			// Under no_new_privs no elevation helper can gain root, so the install
+			// cannot succeed (#2349). Say so before arming the quit, and keep the
+			// downloaded package where the person can install it by hand.
+			if (elevates && processHasNoNewPrivs()) {
+				const error = describeLinuxInstallFailure(
+					'this process runs with the no_new_privs flag, which stops sudo and pkexec from getting administrator rights',
 					packageType,
 					downloadedFile
-				),
-			};
-			sendStatusToRenderer();
+				);
+				logger.warn(
+					`Not installing update ${version}${linuxPackage}: no_new_privs is set, elevation is impossible`,
+					'AutoUpdater'
+				);
+				currentStatus = { status: 'error', info: currentStatus.info, error };
+				sendStatusToRenderer();
+				return { accepted: false, error };
+			}
+			logger.info(
+				`Installing update ${version} - quitting and restarting app on ${process.platform}${linuxPackage}`,
+				'AutoUpdater'
+			);
+			// Bypass the busy-agent quit confirmation gate. The user already opted in
+			// via the update modal, and on Windows quitAndInstall spawns the NSIS
+			// installer bound to our PID - if before-quit preventDefaults the quit, the
+			// installer is orphaned waiting for a parent exit that may never come.
+			try {
+				onBeforeQuitAndInstall?.();
+			} catch (err) {
+				logger.warn(
+					`onBeforeQuitAndInstall hook threw: ${err instanceof Error ? err.message : String(err)}`,
+					'AutoUpdater'
+				);
+				void captureException(err instanceof Error ? err : new Error(String(err)), {
+					module: 'AutoUpdater',
+					hook: 'onBeforeQuitAndInstall',
+					operation: 'updates:install',
+				});
+			}
+			// Watch synchronous updater error events on every platform (including
+			// Windows and macOS) so a failed quitAndInstall never returns accepted: true
+			// and leaves restartCommitted stuck set while the app stays open.
+			const installError = runQuitAndInstall(autoUpdater, {
+				operation: 'updates:install',
+				version,
+				attemptId: options?.attemptId ?? null,
+			});
+			// electron-updater reports a failed package manager run as a bare
+			// "Command sudo exited with code 1" and does not quit. Replace it with
+			// the steps that still get the update installed.
+			if (installError) {
+				onInstallFailed?.();
+				if (systemPackage) {
+					const error = describeLinuxInstallFailure(
+						`the package manager did not finish (${installError.message})`,
+						packageType,
+						downloadedFile
+					);
+					currentStatus = {
+						status: 'error',
+						info: currentStatus.info,
+						error,
+					};
+					sendStatusToRenderer();
+					return { accepted: false, error };
+				}
+				return { accepted: false, error: installError.message };
+			}
+			return { accepted: true };
 		}
-	});
+	);
 
 	// Get current status
 	ipcMain.handle('updates:getStatus', () => {
 		return currentStatus;
 	});
+}
+
+/**
+ * Called right before electron-updater starts a download, which replaces the
+ * package on disk.
+ *
+ * electron-updater's MacUpdater also marks Squirrel.Mac's staged package as ready
+ * (`squirrelDownloadedUpdate`) and never clears the mark (6.8.x). After a second
+ * download in one session (a newer release or a rollback), an install before
+ * Squirrel had staged the new package relaunched into the one it staged first.
+ * Clearing the mark makes quitAndInstall wait for Squirrel to stage this one.
+ */
+function beginPackageDownload(updater: AppUpdater): void {
+	downloadedInfo = null;
+	if ('squirrelDownloadedUpdate' in updater) {
+		(updater as AppUpdater & { squirrelDownloadedUpdate: boolean }).squirrelDownloadedUpdate =
+			false;
+	}
 }
 
 export interface DownloadReleaseResult {
@@ -499,27 +737,33 @@ export async function downloadRelease(
 	targetTag?: string,
 	options: { allowDowngrade?: boolean } = {}
 ): Promise<DownloadReleaseResult> {
-	const autoUpdater = getAutoUpdater();
+	if (pendingInstallActive) {
+		return { success: false, error: INSTALL_PENDING_ERROR };
+	}
 	const allowDowngrade = options.allowDowngrade === true;
+	let autoUpdater: AppUpdater | undefined;
 	try {
+		inFlightUpdaterOps++;
+		const updater = getAutoUpdater();
+		autoUpdater = updater;
 		if (targetTag) {
 			const feedUrl = getReleaseDownloadFeedUrl(targetTag);
-			autoUpdater.setFeedURL({ provider: 'generic', url: feedUrl });
+			updater.setFeedURL({ provider: 'generic', url: feedUrl });
 			logger.info(
 				`Pointing electron-updater at CDN release assets for ${targetTag} (bypasses releases.atom): ${feedUrl}`,
 				'AutoUpdater'
 			);
 		} else {
 			logger.info(
-				`Pre-download check via default GitHub provider (allowPrerelease: ${autoUpdater.allowPrerelease}) - no target tag supplied`,
+				`Pre-download check via default GitHub provider (allowPrerelease: ${updater.allowPrerelease}) - no target tag supplied`,
 				'AutoUpdater'
 			);
 		}
-		autoUpdater.allowDowngrade = allowDowngrade;
+		updater.allowDowngrade = allowDowngrade;
 		// electron-updater only downloads what its own check reported, so the
 		// check runs first even though the UI already knows the version.
 		const checkResult = await withUpdateRetry('pre-download check', () =>
-			autoUpdater.checkForUpdates()
+			updater.checkForUpdates()
 		);
 
 		// A check that found the running version (or, without allowDowngrade, an
@@ -531,7 +775,7 @@ export async function downloadRelease(
 			logger.error(
 				`No update found during pre-download check - electron-updater found nothing to download`,
 				'AutoUpdater',
-				{ allowPrerelease: autoUpdater.allowPrerelease, allowDowngrade, targetTag }
+				{ allowPrerelease: updater.allowPrerelease, allowDowngrade, targetTag }
 			);
 			currentStatus = { status: 'error', error };
 			sendStatusToRenderer();
@@ -548,12 +792,13 @@ export async function downloadRelease(
 				files: checkResult.updateInfo.files?.map((f) => f.url),
 			}
 		);
+		beginPackageDownload(updater);
 		currentStatus = {
 			status: 'downloading',
 			progress: { percent: 0, bytesPerSecond: 0, total: 0, transferred: 0, delta: 0 },
 		};
 		sendStatusToRenderer();
-		await withUpdateRetry('download', () => autoUpdater.downloadUpdate());
+		await withUpdateRetry('download', () => updater.downloadUpdate());
 		logger.info(`Download of v${version} completed successfully`, 'AutoUpdater');
 		return { success: true, version };
 	} catch (error) {
@@ -565,7 +810,10 @@ export async function downloadRelease(
 		sendStatusToRenderer();
 		return { success: false, error: errorMessage };
 	} finally {
-		autoUpdater.allowDowngrade = false;
+		if (autoUpdater) {
+			autoUpdater.allowDowngrade = false;
+		}
+		inFlightUpdaterOps--;
 	}
 }
 
@@ -576,6 +824,9 @@ export async function downloadRelease(
  * rollback, and a malformed one must never reach the feed URL.
  */
 export async function downloadRollback(version: string): Promise<DownloadReleaseResult> {
+	if (pendingInstallActive) {
+		return { success: false, error: INSTALL_PENDING_ERROR };
+	}
 	const currentVersion = app.getVersion();
 	const tag = normalizeReleaseTag(typeof version === 'string' ? version : '');
 	if (!isRollbackTarget(tag, currentVersion)) {
@@ -613,19 +864,33 @@ let connectionUpdate: { status: string; message: string; version?: string } = {
 	message: '',
 };
 let connectionUpdateBusy = false;
+function recordConnectionUpdateFailure(error: unknown): void {
+	connectionUpdate = {
+		status: 'error',
+		message:
+			'Update could not complete: ' +
+			describeUpdateError(error) +
+			' Retry the check; no remote host was changed.',
+	};
+}
 export async function connectionUpdateAction(action: string): Promise<typeof connectionUpdate> {
 	if (action === 'status') return { ...connectionUpdate };
 	if (!['check', 'download', 'install'].includes(action)) throw new Error('Unknown update action.');
+	if (pendingInstallActive) {
+		return { status: 'error', message: INSTALL_PENDING_ERROR };
+	}
 	if (connectionUpdateBusy) return { ...connectionUpdate };
 	connectionUpdateBusy = true;
+	const tracksInFlight = action === 'check' || action === 'download';
 	try {
+		if (tracksInFlight) inFlightUpdaterOps++;
 		const updater = getAutoUpdater();
 		if (action === 'check') {
 			connectionUpdate = { status: 'checking', message: 'Checking official Maestro releases…' };
 			const result = await withUpdateRetry('connection update check', () =>
 				updater.checkForUpdates()
 			);
-			const current = require('electron').app.getVersion();
+			const current = app.getVersion();
 			const newer =
 				result?.updateInfo?.version && require('semver').gt(result.updateInfo.version, current);
 			connectionUpdate = newer
@@ -650,6 +915,7 @@ export async function connectionUpdateAction(action: string): Promise<typeof con
 				status: 'downloading',
 				message: 'Downloading the official update. This app will not restart automatically.',
 			};
+			beginPackageDownload(updater);
 			await withUpdateRetry('connection update download', () => updater.downloadUpdate());
 			connectionUpdate = {
 				...connectionUpdate,
@@ -659,18 +925,20 @@ export async function connectionUpdateAction(action: string): Promise<typeof con
 			};
 		} else {
 			if (connectionUpdate.status !== 'downloaded') throw new Error('Download an update first.');
+			if (inFlightUpdaterOps > 0) {
+				return { status: 'error', message: UPDATER_OP_IN_FLIGHT_ERROR };
+			}
 			onBeforeQuitAndInstall?.();
-			updater.quitAndInstall(false, true);
+			const installError = runQuitAndInstall(updater, { operation: 'connection:install' });
+			if (installError) {
+				onInstallFailed?.();
+				throw installError;
+			}
 		}
 	} catch (error) {
-		connectionUpdate = {
-			status: 'error',
-			message:
-				'Update could not complete: ' +
-				describeUpdateError(error) +
-				' Retry the check; no remote host was changed.',
-		};
+		recordConnectionUpdateFailure(error);
 	} finally {
+		if (tracksInFlight) inFlightUpdaterOps--;
 		connectionUpdateBusy = false;
 	}
 	return { ...connectionUpdate };

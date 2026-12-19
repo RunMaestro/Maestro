@@ -174,6 +174,42 @@ describe('useAppRemoteEventListeners - Auto Run launch', () => {
 			expect(config.worktreeTarget).toBeUndefined();
 		});
 
+		it('hands the run the Cue run that launched it, whichever agent it executes in', async () => {
+			vi.mocked(resolveAutoRunDispatchTarget).mockResolvedValue({
+				ok: true,
+				sessionId: 'wt-child',
+			});
+			const startBatchRun = vi.fn(() => Promise.resolve());
+			setup(startBatchRun);
+
+			launch({
+				cueRunId: 'cue-run-7',
+				worktreeTarget: {
+					mode: 'create-new',
+					newBranchName: 'nightly',
+					createPROnCompletion: false,
+				},
+			});
+			await flush();
+
+			expect(startBatchRun.mock.calls[0]).toEqual([
+				'wt-child',
+				expect.objectContaining({ cueRunId: 'cue-run-7' }),
+				FOLDER,
+			]);
+		});
+
+		it('leaves a launch that Cue did not make without one', async () => {
+			const startBatchRun = vi.fn(() => Promise.resolve());
+			setup(startBatchRun);
+
+			launch({ cueRunId: 42 });
+			await flush();
+
+			const config = (startBatchRun.mock.calls[0] as unknown as [string, object])[1];
+			expect(config).not.toHaveProperty('cueRunId');
+		});
+
 		// A scheduled run names its target the way the Auto Run window does, in any
 		// of the three modes, and it is handed to the resolver as it arrived.
 		it('runs in the agent the worktree target resolves to', async () => {

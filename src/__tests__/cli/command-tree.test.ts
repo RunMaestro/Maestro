@@ -287,3 +287,48 @@ describe('maestro-cli reference', () => {
 		}
 	});
 });
+
+/**
+ * `--json` help must name the shape the verb prints, since a script picks its
+ * parser from it: one JSON document (`JSON.parse` the whole output) or JSON lines
+ * (one value per line). Each verb's own unit tests pin its output; this pins the
+ * label, so a verb cannot claim JSON lines while printing one document.
+ */
+describe('maestro-cli --json help', () => {
+	// Verbs that print one JSON value per line (events, or one row per line).
+	const JSON_LINES_VERBS = [
+		'goal-run',
+		'list ssh-remotes',
+		'models endpoints list',
+		'playbook',
+		'run-doc',
+		'settings agent list',
+		'settings list',
+	];
+	// Verbs that print a single (pretty-printed) JSON document.
+	const ONE_DOCUMENT_VERBS = ['list agents', 'list groups', 'list playbooks'];
+
+	const jsonHelp = () => {
+		const out = new Map<string, string>();
+		for (const entry of walked) {
+			const json = entry.command.options.find((option) => option.flags === '--json');
+			if (json) out.set(entry.path, json.description);
+		}
+		return out;
+	};
+
+	it('says JSON lines only for the verbs that print one value per line', () => {
+		const saysJsonLines = [...jsonHelp()]
+			.filter(([, description]) => /JSON lines/i.test(description))
+			.map(([command]) => command)
+			.sort();
+		expect(saysJsonLines).toEqual(JSON_LINES_VERBS);
+	});
+
+	it('does not call a one-document verb JSON lines', () => {
+		const help = jsonHelp();
+		for (const command of ONE_DOCUMENT_VERBS) {
+			expect(help.get(command), command).toBe('Output as JSON (for scripting)');
+		}
+	});
+});

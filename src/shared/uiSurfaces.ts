@@ -480,7 +480,7 @@ export const UI_SURFACES: UiSurface[] = [
 		aliases: ['memory'],
 		modal: 'memoryViewer',
 		description:
-			"The active agent's persistent memory files (Claude Code per project, Codex per account).",
+			"The active agent's persistent memory files (Claude Code per project, Codex per account, Hermes per profile).",
 		shortcutId: 'openMemoryViewer',
 		commandPalette: 'Memory',
 	},

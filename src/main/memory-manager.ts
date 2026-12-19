@@ -1,7 +1,7 @@
 /**
  * Memory Manager - read/write a provider's persistent memory files.
  *
- * Two providers keep a memory store Maestro can browse, and they lay it out
+ * Three providers keep a memory store Maestro can browse, and they lay it out
  * differently, so every operation here runs against a `MemoryLayout` rather
  * than a hard-coded path:
  *
@@ -22,10 +22,24 @@
  *     into the generated files on its next pass, so that is where a new memory
  *     is created.
  *
+ *   Hermes - one store PER HERMES HOME (its profile), flat, exactly two files:
+ *     <Hermes home>/memories/
+ *       ├── MEMORY.md   (the agent's notes)
+ *       └── USER.md     (notes about the user; created on Hermes' first save there)
+ *     Entries are separated by a line holding only `§`. Hermes reads no other
+ *     file, so the viewer adds none, and it writes each file by re-reading it
+ *     under a lock and renaming a new copy into place, which keeps a hand edit
+ *     made between its writes (see `resolveHermesHome` for which home).
+ *
+ * Every provider also writes its own store, so a save carries the version the
+ * viewer read (`readMemoryEntryWithVersion`) and is refused when the file on
+ * disk is no longer that version: the agent's write since then would be lost.
+ *
  * Which account dir a store lives under is resolved by the caller (see
  * `memory-location.ts`); this module is pure filesystem work over the layout.
  */
 
+import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import {
@@ -35,16 +49,20 @@ import {
 	resolveMemoryRepositoryRoot,
 } from '../shared/maestro-lib/translation/memory';
 import { assertTranslationTarget } from '../shared/maestro-lib/translation/resource-projections';
+import { atomicWriteFile } from '../shared/maestro-lib/store/atomic-write';
+import { isWindows } from '../shared/platformDetection';
 import {
+	ABSENT_MEMORY_VERSION,
 	MEMORY_INDEX_FILE,
 	type MemoryEntry,
 	type MemoryLayoutInfo,
 	type MemorySearchMatch,
 	type MemoryStats,
+	type MemoryWriteConflict,
 } from '../shared/agentMemory';
 
-export type { MemoryEntry, MemoryStats, MemorySearchMatch, MemoryLayoutInfo };
-export { MEMORY_INDEX_FILE };
+export type { MemoryEntry, MemoryStats, MemorySearchMatch, MemoryLayoutInfo, MemoryWriteConflict };
+export { MEMORY_INDEX_FILE, ABSENT_MEMORY_VERSION };
 
 /**
  * Where a provider keeps its memory and how the viewer may treat it.
@@ -57,6 +75,21 @@ export interface MemoryLayout extends MemoryLayoutInfo {
 	directoryPath: string;
 	/** Whether the viewer may delete this entry. */
 	isProtected: (name: string) => boolean;
+	/** Files the provider reads whether or not they exist yet, listed even when missing. */
+	fixedEntries?: readonly string[];
+	/**
+	 * Save by writing a sibling temp file and renaming it over the entry, so a
+	 * provider that re-reads the file before rewriting it (Hermes) never sees it
+	 * half written. Off elsewhere: a rename makes a new file, and Claude's list
+	 * shows each entry's creation date.
+	 */
+	replaceOnWrite?: boolean;
+	/**
+	 * Suffix of the lock file the provider takes beside an entry while it
+	 * rewrites it (Hermes: `MEMORY.md.lock`). The file stays after the lock is
+	 * released, so a save is refused only while the lock was taken moments ago.
+	 */
+	writeLockSuffix?: string;
 	/**
 	 * Explicitly bound translation knowledge (`providerTranslationKnowledgeDirectory`), not
 	 * native provider memory: every entry is checked against the root for symlink escapes
@@ -95,6 +128,9 @@ export interface OrphanMemoryReport {
 /** Files Codex regenerates on every consolidation pass. */
 const CODEX_GENERATED_FILES = new Set([MEMORY_INDEX_FILE, 'memory_summary.md', 'raw_memories.md']);
 
+/** The only two files Hermes reads from its memory folder. */
+const HERMES_MEMORY_FILES: readonly string[] = [MEMORY_INDEX_FILE, 'USER.md'];
+
 /** Longest body excerpt a search match carries back to the list row. */
 const SNIPPET_MAX_CHARS = 120;
 
@@ -114,6 +150,7 @@ export function memoryLayoutFor(
 				nested: false,
 				newEntryDir: '',
 				tracksLinks: true,
+				allowsNewEntries: true,
 				isProtected: (name) => name === MEMORY_INDEX_FILE,
 			};
 		case 'codex':
@@ -123,10 +160,25 @@ export function memoryLayoutFor(
 				nested: true,
 				newEntryDir: 'extensions/ad_hoc/notes',
 				tracksLinks: false,
+				allowsNewEntries: true,
 				// An extension's instructions.md is what tells Codex how to read
 				// that extension, so deleting it silently disables the extension.
 				isProtected: (name) =>
 					CODEX_GENERATED_FILES.has(name) || /^extensions\/[^/]+\/instructions\.md$/.test(name),
+			};
+		case 'hermes':
+			return {
+				directoryPath: path.join(options.accountDir, 'memories'),
+				scope: 'account',
+				nested: false,
+				newEntryDir: '',
+				tracksLinks: false,
+				allowsNewEntries: false,
+				fixedEntries: HERMES_MEMORY_FILES,
+				replaceOnWrite: true,
+				writeLockSuffix: '.lock',
+				// Deleting either file only empties what Hermes remembers; editing does that visibly.
+				isProtected: (name) => HERMES_MEMORY_FILES.includes(name),
 			};
 		case 'grok':
 			// Explicitly bound translation knowledge is separate from native provider memory.
@@ -176,7 +228,22 @@ function layoutInfo(layout: MemoryLayout): MemoryLayoutInfo {
 		nested: layout.nested,
 		newEntryDir: layout.newEntryDir,
 		tracksLinks: layout.tracksLinks,
+		allowsNewEntries: layout.allowsNewEntries,
 	};
+}
+
+/** The fixed files a store has not created yet, as empty entries the viewer can write. */
+function missingFixedEntries(layout: MemoryLayout, present: ReadonlySet<string>): MemoryEntry[] {
+	return (layout.fixedEntries ?? [])
+		.filter((name) => !present.has(name))
+		.map((name) => ({
+			name,
+			size: 0,
+			createdAt: '',
+			modifiedAt: '',
+			missing: true,
+			...(layout.isProtected(name) ? { protected: true } : {}),
+		}));
 }
 
 /**
@@ -241,7 +308,7 @@ export async function listMemoryEntries(layout: MemoryLayout): Promise<MemoryLis
 			return {
 				directoryPath,
 				exists: false,
-				entries: [],
+				entries: missingFixedEntries(layout, new Set()),
 				stats: { fileCount: 0, firstCreatedAt: null, lastModifiedAt: null, totalBytes: 0 },
 				layout: layoutInfo(layout),
 			};
@@ -275,6 +342,10 @@ export async function listMemoryEntries(layout: MemoryLayout): Promise<MemoryLis
 		}
 	}
 
+	// Stats count only files on disk; a fixed file not created yet is listed beside them.
+	const fileCount = entries.length;
+	entries.push(...missingFixedEntries(layout, new Set(entries.map((e) => e.name))));
+
 	// Sort: MEMORY.md pinned first, others alphabetical.
 	entries.sort((a, b) => {
 		const aIsIndex = a.name === MEMORY_INDEX_FILE;
@@ -289,7 +360,7 @@ export async function listMemoryEntries(layout: MemoryLayout): Promise<MemoryLis
 		exists: true,
 		entries,
 		stats: {
-			fileCount: entries.length,
+			fileCount,
 			firstCreatedAt: firstCreatedMs !== null ? new Date(firstCreatedMs).toISOString() : null,
 			lastModifiedAt: lastModifiedMs !== null ? new Date(lastModifiedMs).toISOString() : null,
 			totalBytes,
@@ -298,15 +369,139 @@ export async function listMemoryEntries(layout: MemoryLayout): Promise<MemoryLis
 	};
 }
 
-export async function readMemoryEntry(layout: MemoryLayout, filename: string): Promise<string> {
-	return fs.readFile(await guardedEntryPath(layout, filename), 'utf8');
+/**
+ * An entry's bytes, or null for a fixed file the provider has not created yet
+ * (it reads as empty, as the list shows it).
+ */
+async function readEntryBytes(layout: MemoryLayout, filename: string): Promise<Buffer | null> {
+	try {
+		return await fs.readFile(await guardedEntryPath(layout, filename));
+	} catch (err: unknown) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT' && layout.fixedEntries?.includes(filename))
+			return null;
+		throw err;
+	}
 }
 
+/** The version a save must match: the SHA-256 of the bytes, or `ABSENT_MEMORY_VERSION`. */
+function versionOf(bytes: Buffer | null): string {
+	return bytes ? createHash('sha256').update(bytes).digest('hex') : ABSENT_MEMORY_VERSION;
+}
+
+export async function readMemoryEntry(layout: MemoryLayout, filename: string): Promise<string> {
+	return (await readEntryBytes(layout, filename))?.toString('utf8') ?? '';
+}
+
+/** An entry's text and the version a save of it must still find on disk. */
+export async function readMemoryEntryWithVersion(
+	layout: MemoryLayout,
+	filename: string
+): Promise<{ content: string; version: string }> {
+	const bytes = await readEntryBytes(layout, filename);
+	return { content: bytes?.toString('utf8') ?? '', version: versionOf(bytes) };
+}
+
+/**
+ * How recently a provider must have taken its write lock for a save to wait.
+ * Hermes holds it only while it re-reads, edits and renames one small file.
+ */
+export const PROVIDER_LOCK_ACTIVE_MS = 3000;
+
+/** A save refused because the file is not the one the viewer read. */
+export class MemoryWriteConflictError extends Error {
+	readonly conflict: MemoryWriteConflict;
+
+	constructor(conflict: MemoryWriteConflict, filename: string) {
+		super(
+			conflict === 'agent-writing'
+				? `The agent is saving ${filename} right now. Your edits were not saved; try again in a moment.`
+				: `${filename} changed on disk after you opened it, so saving would overwrite that change. Your edits were not saved: copy them, open the file again, and reapply them.`
+		);
+		this.name = 'MemoryWriteConflictError';
+		this.conflict = conflict;
+	}
+}
+
+/**
+ * Whether the provider took its write lock on `full` moments ago. Hermes leaves
+ * the lock file in place between writes, so its presence means nothing; taking
+ * the lock `fchmod`s it, which moves its change time, so a fresh ctime does.
+ */
+async function providerIsWriting(layout: MemoryLayout, full: string): Promise<boolean> {
+	if (!layout.writeLockSuffix) return false;
+	try {
+		const lock = await fs.stat(`${full}${layout.writeLockSuffix}`);
+		return Date.now() - lock.ctimeMs < PROVIDER_LOCK_ACTIVE_MS;
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw err;
+	}
+}
+
+/** Refuse a save that would drop a write the viewer never saw. */
+async function assertSafeToWrite(
+	layout: MemoryLayout,
+	full: string,
+	filename: string,
+	expectedVersion: string | undefined
+): Promise<void> {
+	if (await providerIsWriting(layout, full)) {
+		throw new MemoryWriteConflictError('agent-writing', filename);
+	}
+	if (expectedVersion === undefined) return;
+	let onDisk: Buffer | null;
+	try {
+		onDisk = await fs.readFile(full);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+		onDisk = null;
+	}
+	if (versionOf(onDisk) !== expectedVersion) {
+		throw new MemoryWriteConflictError('changed-on-disk', filename);
+	}
+}
+
+/**
+ * Write `content` to a sibling temp file, then rename it over `full` in one
+ * step. A link is written through to the file it names (a rename over the link
+ * would swap it for a regular file), and the file keeps its permission bits:
+ * a new file is created at the umask, so a 0600 store would come back 0644.
+ */
+async function replaceFile(full: string, content: string): Promise<void> {
+	let target = full;
+	let mode: number | undefined;
+	const entry = await fs.lstat(full).catch((err: NodeJS.ErrnoException) => {
+		if (err.code === 'ENOENT') return null;
+		throw err;
+	});
+	if (entry?.isSymbolicLink()) {
+		target = await fs.realpath(full).catch((err: NodeJS.ErrnoException) => {
+			if (err.code === 'ENOENT') {
+				throw new Error(`${path.basename(full)} is a link to a file that does not exist`);
+			}
+			throw err;
+		});
+		mode = (await fs.stat(target)).mode & 0o7777;
+	} else if (entry) {
+		mode = entry.mode & 0o7777;
+	}
+	await atomicWriteFile(target, content, mode === undefined ? undefined : { mode });
+	// The temp file's mode passed through the umask, which can drop bits the original had.
+	if (mode !== undefined && !isWindows()) await fs.chmod(target, mode);
+}
+
+/**
+ * Save an entry. `expectedVersion` is the version `readMemoryEntryWithVersion`
+ * returned for the content being replaced; when given, a file that changed since
+ * is left alone and a `MemoryWriteConflictError` is thrown. Returns the version
+ * written, for the next save.
+ */
 export async function writeMemoryEntry(
 	layout: MemoryLayout,
 	filename: string,
-	content: string
-): Promise<void> {
+	content: string,
+	options: { expectedVersion?: string } = {}
+): Promise<string> {
 	const full = resolveEntryPath(layout, filename);
 	await fs.mkdir(path.dirname(full), { recursive: true });
 	if (layout.boundKnowledge) {
@@ -319,15 +514,21 @@ export async function writeMemoryEntry(
 		}
 		await assertTranslationTarget(full, layout.directoryPath);
 	}
-	await fs.writeFile(full, content, {
-		encoding: 'utf8',
-		flag: layout.boundKnowledge
-			? fs.constants.O_WRONLY |
-				fs.constants.O_CREAT |
-				fs.constants.O_TRUNC |
-				fs.constants.O_NOFOLLOW
-			: 'w',
-	});
+	await assertSafeToWrite(layout, full, filename, options.expectedVersion);
+	if (layout.replaceOnWrite) {
+		await replaceFile(full, content);
+	} else {
+		await fs.writeFile(full, content, {
+			encoding: 'utf8',
+			flag: layout.boundKnowledge
+				? fs.constants.O_WRONLY |
+					fs.constants.O_CREAT |
+					fs.constants.O_TRUNC |
+					fs.constants.O_NOFOLLOW
+				: 'w',
+		});
+	}
+	return versionOf(Buffer.from(content, 'utf8'));
 }
 
 /**
@@ -339,6 +540,9 @@ export async function createMemoryEntry(
 	filename: string,
 	content: string
 ): Promise<void> {
+	if (!layout.allowsNewEntries) {
+		throw new Error('This agent reads only its own memory files, so a new file would never load');
+	}
 	const full = resolveEntryPath(layout, filename);
 	await fs.mkdir(path.dirname(full), { recursive: true });
 	if (layout.boundKnowledge) {

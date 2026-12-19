@@ -38,6 +38,7 @@ import { resolveQueuedItemTarget } from '../utils/tabHelpers';
 import { generateId } from '../utils/ids';
 import { hostedTargetOf, type HostedTarget } from './hostedTurns';
 import { steerMirrorQueuedItem } from './peerMirror';
+import { broadcastUserInput } from './userInputBroadcast';
 import {
 	describeSteerBlocked,
 	getSteerEligibility,
@@ -180,6 +181,24 @@ function steeredLogEntry(item: QueuedItem): LogEntry {
 		steerState: 'pending',
 		...(item.readOnlyMode && { readOnly: true }),
 	};
+}
+
+/**
+ * Tell this desktop's other windows and its Federation clients about a steered message the agent
+ * has, as a dispatched queue item's message is announced (`processQueuedItem()`). The bubble is
+ * this window's own state: without the announcement a client of this host sees the message only
+ * when the turn ends and it reads the tab again (#2291). Announced again once the turn stamps what
+ * the agent did with it, so the client's copy takes the same header. A headless host announces
+ * its steered entry the same way (`createRuntimeTurns()`).
+ */
+function announceSteerBubble(sessionId: string, tabId: string, entryId: string): void {
+	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+	const entry = session?.aiTabs.find((t) => t.id === tabId)?.logs.find((l) => l.id === entryId);
+	if (entry?.source !== 'user') return;
+	broadcastUserInput(
+		{ sessionId, tabId, inputMode: 'ai', entry: { ...entry, source: 'user' } },
+		'[chatSteering] Failed to broadcast a steered message:'
+	);
 }
 
 /**
@@ -406,6 +425,7 @@ export async function steerQueuedItem(
 				),
 			}));
 			// No toast: the steer bubble in the transcript already shows it was sent.
+			announceSteerBubble(sessionId, target.tabId, logEntry.id);
 			const early = earlyVerdicts.get(`${processKey}:${steerId}`);
 			if (early) {
 				earlyVerdicts.delete(`${processKey}:${steerId}`);
@@ -418,6 +438,7 @@ export async function steerQueuedItem(
 			// Already settled; nothing left to wait for. The bubble stays.
 			const settled = result.verdict;
 			updateSessionWith(sessionId, (s) => settlePendingSteers(s, provisional, settled));
+			announceSteerBubble(sessionId, target.tabId, logEntry.id);
 			return { outcome: 'settled', verdict: result.verdict };
 		}
 
@@ -651,9 +672,11 @@ export function applySteeringVerdict(processKey: string, verdict: SteeringResult
 		case 'absorbed':
 			// The running turn changed course. The bubble's header says so; no toast.
 			updateSessionWith(sessionId, (s) => settlePendingSteers(s, ids, 'absorbed'));
+			if (pending.logEntryId) announceSteerBubble(sessionId, pending.tabId, pending.logEntryId);
 			return;
 		case 'queued':
 			updateSessionWith(sessionId, (s) => settlePendingSteers(s, ids, 'queued'));
+			if (pending.logEntryId) announceSteerBubble(sessionId, pending.tabId, pending.logEntryId);
 			notifyToast({
 				flashWhenToastsOff: true,
 				color: 'theme',

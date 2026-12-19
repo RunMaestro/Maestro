@@ -29,6 +29,9 @@ interface BuildSupportCommandsArgs {
 	setLogViewerOpen: (open: boolean) => void;
 	setProcessMonitorOpen: (open: boolean) => void;
 	setUpdateCheckModalOpen?: (open: boolean) => void;
+	restartMode?: 'update' | 'relaunch' | null;
+	restartCommitted?: boolean;
+	onToggleRestartWhenIdle?: () => void;
 	setDebugPackageModalOpen?: (open: boolean) => void;
 	startTour?: () => void;
 	getFeedbackDraft: () => FeedbackDraftActions;
@@ -65,6 +68,9 @@ export function buildSupportCommands({
 	setLogViewerOpen,
 	setProcessMonitorOpen,
 	setUpdateCheckModalOpen,
+	restartMode,
+	restartCommitted,
+	onToggleRestartWhenIdle,
 	setDebugPackageModalOpen,
 	startTour,
 	getFeedbackDraft,
@@ -300,6 +306,24 @@ export function buildSupportCommands({
 			subtext: 'Install the latest version, or roll back to an earlier release',
 			action: () => {
 				setUpdateCheckModalOpen(true);
+				setQuickActionOpen(false);
+			},
+		});
+	}
+
+	if (onToggleRestartWhenIdle && !restartCommitted) {
+		const isPending = Boolean(restartMode);
+		commands.push({
+			id: 'restartWhenIdle',
+			label: isPending ? 'Cancel Pending Restart' : 'Restart Maestro When Idle',
+			subtext:
+				restartMode === 'update'
+					? 'Cancel the scheduled restart to install the downloaded update'
+					: restartMode === 'relaunch'
+						? 'Cancel the scheduled restart into the installed build'
+						: 'Relaunch into the installed build when safe; long Auto Runs resume',
+			action: () => {
+				onToggleRestartWhenIdle();
 				setQuickActionOpen(false);
 			},
 		});

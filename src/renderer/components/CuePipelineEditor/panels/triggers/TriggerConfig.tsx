@@ -19,7 +19,11 @@ import {
 import { ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import { pluginJson } from '../../../../../shared/plugins/plugin-json';
 import type { Theme } from '../../../../types';
-import type { PipelineNode, TriggerNodeData } from '../../../../../shared/cue-pipeline-types';
+import type {
+	CuePipelineSessionInfo,
+	PipelineNode,
+	TriggerNodeData,
+} from '../../../../../shared/cue-pipeline-types';
 import { CUE_COLOR } from '../../../../../shared/cue-pipeline-types';
 import { DEFAULT_PRESENCE_AWAY_MINUTES } from '../../../../../shared/cue/contracts';
 import { normalizeWebhookPath } from '../../../../../shared/cue';
@@ -37,6 +41,13 @@ import { CueGateField, type CueGateFieldValue } from '../CueGateField';
 import { CueInjectionScreenField } from '../CueInjectionScreenField';
 import { hasWebhookTriggerConfig } from '../../utils/webhookTriggerConfig';
 import { useDebouncedNodeField } from '../useDebouncedNodeField';
+import {
+	autoRunSourceFields,
+	autoRunSourceKey,
+	autoRunSourceText,
+	autoRunSourceWords,
+	parseAgentList,
+} from './autoRunSource';
 
 /** Sentinel value matching `cue-github-poller.UNLIMITED_NOTIFICATIONS`. */
 const UNLIMITED_NOTIFICATIONS = 0;
@@ -82,10 +93,12 @@ type TriggerFieldSchema =
 interface TriggerConfigProps {
 	node: PipelineNode;
 	theme: Theme;
+	/** The agents on the canvas: names an `autorun.completed` source that YAML gave only by id. */
+	sessions?: CuePipelineSessionInfo[];
 	onUpdateNode: (nodeId: string, data: Partial<TriggerNodeData>) => void;
 }
 
-export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps) {
+export function TriggerConfig({ node, theme, sessions, onUpdateNode }: TriggerConfigProps) {
 	const data = node.data as TriggerNodeData;
 	const [pluginConfigError, setPluginConfigError] = useState('');
 	const pluginDraftValid = useRef(true);
@@ -111,9 +124,29 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 	const [githubWebhookOpen, setGithubWebhookOpen] = useState(() =>
 		hasWebhookTriggerConfig(data.config)
 	);
+	// The `autorun.completed` source box, as typed. Kept as text so a comma or a
+	// space the user is still typing survives the parse into sources.
+	const [sourceText, setSourceText] = useState(() => autoRunSourceText(data.config, sessions));
+
 	useEffect(() => {
 		setGithubWebhookOpen(hasWebhookTriggerConfig(data.config));
+		setSourceText(autoRunSourceText(data.config, sessions));
 	}, [node.id]);
+
+	// The sources changed underneath the box: Discard restores the saved config
+	// under the same node id. Typing changes them too, and then the box already
+	// names the same sources, so that text stays as typed (a trailing comma or
+	// space included).
+	const configuredSourceWords = autoRunSourceWords(localConfig, sessions);
+	const configuredSourceKey = autoRunSourceKey(configuredSourceWords, sessions);
+	const configuredSourceText = configuredSourceWords.join(', ');
+	useEffect(() => {
+		setSourceText((typed) =>
+			autoRunSourceKey(parseAgentList(typed), sessions) === configuredSourceKey
+				? typed
+				: configuredSourceText
+		);
+	}, [configuredSourceKey]);
 
 	const themedInputStyle = getInputStyle(theme);
 	const themedLabelStyle = getLabelStyle(theme);
@@ -141,6 +174,30 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 			commitConfig(next);
 		},
 		[localConfig, commitConfig]
+	);
+
+	/**
+	 * Read the `autorun.completed` source box back into the trigger's sources
+	 * (see autoRunSource.ts). Nothing is committed unless the set of sources
+	 * changed, so typing a space or a comma leaves the config, and the stable
+	 * ids a hand-written cue.yaml carries, alone. When it did change, both
+	 * fields are rewritten from the text: an agent the user removed takes its
+	 * id with it, and an agent the text names is stored with its id.
+	 */
+	const updateAutoRunSource = useCallback(
+		(raw: string) => {
+			setSourceText(raw);
+			const words = parseAgentList(raw);
+			if (autoRunSourceKey(words, sessions) === configuredSourceKey) return;
+			const { names, ids } = autoRunSourceFields(words, sessions);
+			const next = { ...localConfig };
+			if (names.length === 0) delete next.source_session;
+			else next.source_session = names.length === 1 ? names[0] : names;
+			if (ids.length === 0) delete next.source_session_ids;
+			else next.source_session_ids = ids;
+			commitConfig(next);
+		},
+		[localConfig, commitConfig, sessions, configuredSourceKey]
 	);
 
 	const updateNumericConfig = useCallback(
@@ -558,6 +615,25 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 						text: 'Source agent is determined by incoming edges. Connect a trigger or agent node to configure the source.',
 					},
 				])
+			);
+		case 'autorun.completed':
+			return wrap(
+				<>
+					<label style={themedLabelStyle}>
+						Source agent
+						<input
+							type="text"
+							value={sourceText}
+							onChange={(e) => updateAutoRunSource(e.target.value)}
+							placeholder="Agent name"
+							style={themedInputStyle}
+						/>
+					</label>
+					<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
+						Fires once when this agent&apos;s Auto Run ends, whether it completed, was stopped, or
+						failed. Separate several agents with commas; any one of them fires it.
+					</div>
+				</>
 			);
 		case 'github.pull_request':
 		case 'github.issue': {

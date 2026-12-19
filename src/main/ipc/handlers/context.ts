@@ -235,6 +235,8 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 
 				// Only summarization opts in (see `cheapTurn` above). Left undefined
 				// for grooming and transfer, which keep the agent's configured model.
+				// The tier belongs to the provider that runs the turn: a utility
+				// agent of another provider would get a model name it does not know.
 				const cheapTurn = options?.cheapTurn
 					? cheapTurnSettings(effectiveAgentType as ToolType)
 					: undefined;
@@ -253,8 +255,10 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 						projectRoot,
 						agentType: effectiveAgentType,
 						prompt,
-						// Only a mapped provider carries a model override.
-						modelId: utility.modelId,
+						// No `modelId`: a chosen utility model goes in once, as
+						// `sessionCustomModel` below. Both paths append a model flag, and
+						// Codex refuses `-m` given twice.
+
 						// Pass SSH and custom config for remote execution support.
 						// The store lets groomContext resolve `remoteId` and actually
 						// wrap the spawn with ssh - without it grooming would run the
@@ -270,12 +274,14 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 						sessionCustomEnvVars: usingMappedProvider ? undefined : options?.customEnvVars,
 						// Undefined unless the caller asked for a cheap turn, and
 						// undefined means "inherit the agent's own value" all the way
-						// down - so grooming and transfer are untouched by this. An
-						// explicit tier is not the caller's own setting leaking, so it
-						// applies to a mapped provider too. With no tier model, the model
-						// the agent's chat turns use (never on a mapped provider; see
-						// `chatModel`).
-						sessionCustomModel: utility.modelId ?? cheapTurn?.model ?? chatModel,
+						// down - so grooming and transfer are untouched by this. A Model
+						// Map model the user chose always decides. Without one, an explicit
+						// tier is not the caller's own setting leaking, so it applies to a
+						// mapped provider too; with no tier model, the model the agent's
+						// chat turns use (never on a mapped provider; see `chatModel`). This
+						// is the one model flag the turn gets, so the agent's configured
+						// model cannot follow and replace it.
+						sessionCustomModel: utility.modelId || (cheapTurn?.model ?? chatModel),
 						sessionCustomEffort: cheapTurn?.effort,
 						// The token source belongs to the session's agent, like its path
 						// and env above, so a mapped provider runs on its own default.

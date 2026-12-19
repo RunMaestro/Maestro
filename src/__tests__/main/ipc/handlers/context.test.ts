@@ -96,12 +96,13 @@ describe('context IPC handlers: Local Models routing', () => {
 		expect(groomContext).toHaveBeenCalledWith(
 			expect.objectContaining({
 				agentType: 'claude-code',
-				modelId: undefined,
 				sessionCustomPath: '/bin/claude',
 			}),
 			expect.anything(),
 			expect.anything()
 		);
+		// A chosen model goes in once, as the session model: `modelId` would add a second flag.
+		expect(vi.mocked(groomContext).mock.calls[0][0].modelId).toBeUndefined();
 	});
 
 	it('runs grooming on the Housekeeping model when it is a provider, never the Agent model', async () => {
@@ -113,11 +114,13 @@ describe('context IPC handlers: Local Models routing', () => {
 		expect(groomContext).toHaveBeenCalledWith(
 			expect.objectContaining({
 				agentType: 'codex',
-				modelId: 'utility-model',
+				sessionCustomModel: 'utility-model',
 			}),
 			expect.anything(),
 			expect.anything()
 		);
+		// A chosen model goes in once, as the session model: `modelId` would add a second flag.
+		expect(vi.mocked(groomContext).mock.calls[0][0].modelId).toBeUndefined();
 	});
 
 	it('runs a summary on the Agent model when it is a provider, since Summaries follows it by default', async () => {
@@ -127,10 +130,12 @@ describe('context IPC handlers: Local Models routing', () => {
 		});
 		await groom({ cheapTurn: true });
 		expect(groomContext).toHaveBeenCalledWith(
-			expect.objectContaining({ agentType: 'opencode', modelId: 'agent-model' }),
+			expect.objectContaining({ agentType: 'opencode', sessionCustomModel: 'agent-model' }),
 			expect.anything(),
 			expect.anything()
 		);
+		// A chosen model goes in once, as the session model: `modelId` would add a second flag.
+		expect(vi.mocked(groomContext).mock.calls[0][0].modelId).toBeUndefined();
 	});
 
 	it('runs a summary on the Housekeeping model when Summaries is pointed at it', async () => {
@@ -141,10 +146,12 @@ describe('context IPC handlers: Local Models routing', () => {
 		settings.set('localModelAssignments', { 'tab-summary': { type: 'housekeeping-model' } });
 		await groom({ cheapTurn: true });
 		expect(groomContext).toHaveBeenCalledWith(
-			expect.objectContaining({ agentType: 'codex', modelId: 'utility-model' }),
+			expect.objectContaining({ agentType: 'codex', sessionCustomModel: 'utility-model' }),
 			expect.anything(),
 			expect.anything()
 		);
+		// A chosen model goes in once, as the session model: `modelId` would add a second flag.
+		expect(vi.mocked(groomContext).mock.calls[0][0].modelId).toBeUndefined();
 	});
 
 	it('keeps a summary on the session provider when only the old Utility keys exist', async () => {
@@ -153,10 +160,12 @@ describe('context IPC handlers: Local Models routing', () => {
 		settings.set('utilityModelId', 'utility-model');
 		await groom({ cheapTurn: true });
 		expect(groomContext).toHaveBeenCalledWith(
-			expect.objectContaining({ agentType: 'claude-code', modelId: undefined }),
+			expect.objectContaining({ agentType: 'claude-code' }),
 			expect.anything(),
 			expect.anything()
 		);
+		// A chosen model goes in once, as the session model: `modelId` would add a second flag.
+		expect(vi.mocked(groomContext).mock.calls[0][0].modelId).toBeUndefined();
 	});
 
 	it('reads the old Utility provider keys as the Housekeeping model until a map is saved', async () => {
@@ -166,11 +175,13 @@ describe('context IPC handlers: Local Models routing', () => {
 		expect(groomContext).toHaveBeenCalledWith(
 			expect.objectContaining({
 				agentType: 'codex',
-				modelId: 'utility-model',
+				sessionCustomModel: 'utility-model',
 			}),
 			expect.anything(),
 			expect.anything()
 		);
+		// A chosen model goes in once, as the session model: `modelId` would add a second flag.
+		expect(vi.mocked(groomContext).mock.calls[0][0].modelId).toBeUndefined();
 	});
 
 	it('reads an old local Utility source as the Housekeeping model, so grooming stays on the session', async () => {
@@ -179,10 +190,12 @@ describe('context IPC handlers: Local Models routing', () => {
 		settings.set('utilityModelId', 'utility-model');
 		await groom();
 		expect(groomContext).toHaveBeenCalledWith(
-			expect.objectContaining({ agentType: 'claude-code', modelId: undefined }),
+			expect.objectContaining({ agentType: 'claude-code' }),
 			expect.anything(),
 			expect.anything()
 		);
+		// A chosen model goes in once, as the session model: `modelId` would add a second flag.
+		expect(vi.mocked(groomContext).mock.calls[0][0].modelId).toBeUndefined();
 	});
 
 	it('never sends an answer-only cheap turn to the summary model', async () => {

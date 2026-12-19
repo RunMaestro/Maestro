@@ -25,6 +25,10 @@ export function registerDevAutoUpdaterStubs(): void {
 
 	ipcMain.handle('updates:install', async () => {
 		logger.warn('Auto-update install called in development mode', 'AutoUpdater');
+		return {
+			accepted: false,
+			error: 'Auto-update is disabled in development mode.',
+		};
 	});
 
 	ipcMain.handle('updates:getStatus', async () => {

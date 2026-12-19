@@ -329,6 +329,7 @@ const TRIGGER_TYPE_LABELS: Record<string, string> = {
 	'time.scheduled': 'Scheduled',
 	'file.changed': 'File Change',
 	'agent.completed': 'Agent Completion',
+	'autorun.completed': 'Auto Run Completion',
 	'github.pull_request': 'GitHub PR',
 	'github.issue': 'GitHub Issue',
 	'task.pending': 'Task Pending',

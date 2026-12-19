@@ -58,6 +58,7 @@ import { logger } from '../../utils/logger';
 import { groupChatAutoRunSummary } from '../../../shared/maestro-lib/groupchat/autorun-summary';
 import {
 	notifyAutoRunComplete,
+	reportAutoRunCompletedToCue,
 	resolveAutoRunGroupName as resolveGroupName,
 } from '../../services/autoRunCompletion';
 
@@ -264,6 +265,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			const session = currentSessions.find((s) => s.id === info.sessionId);
 
 			notifyAutoRunComplete(info);
+			reportAutoRunCompletedToCue(info);
 
 			// Record achievement and check for badge unlocks
 			if (info.elapsedTimeMs > 0) {

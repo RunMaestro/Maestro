@@ -236,6 +236,25 @@ describe('executeCueAutoRun', () => {
 		expect(result.stderr).toContain('renderer webContents not available');
 	});
 
+	it('hands the launch its own run id, for the Auto Run to report back when it ends', async () => {
+		launchCueAutoRunMock.mockResolvedValue({ success: true });
+
+		await executeCueAutoRun({
+			runId: 'run-1',
+			session: createSession(),
+			subscription: createSubscription(),
+			event,
+			autoRun: {
+				documents: ['/proj/a.md'],
+				worktree: { mode: 'create-new', branch: 'nightly' },
+			},
+			launch: launchCueAutoRunMock,
+			onLog: vi.fn(),
+		});
+
+		expect(launchCueAutoRunMock.mock.calls[0][0].cueRunId).toBe('run-1');
+	});
+
 	it('logs an explanation when the launch fails so the failure is triageable', async () => {
 		launchCueAutoRunMock.mockResolvedValue({ success: false, error: 'boom' });
 		const onLog = vi.fn();

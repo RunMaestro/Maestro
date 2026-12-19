@@ -8,12 +8,18 @@ import * as os from 'os';
 import * as path from 'path';
 
 let sessions: Array<Record<string, unknown>> = [];
+let agentConfigs: Record<string, Record<string, unknown>> = {};
+let shellEnvVars: Record<string, string> = {};
 
 vi.mock('../../main/stores/instances', () => ({ isInitialized: () => true }));
 vi.mock('../../main/stores/getters', () => ({
 	getSessionsStore: () => ({ get: () => sessions }),
-	getSettingsStore: () => ({ get: (_key: string, fallback?: unknown) => fallback }),
-	getAgentConfigsStore: () => ({ get: (_key: string, fallback?: unknown) => fallback }),
+	getSettingsStore: () => ({
+		get: (key: string, fallback?: unknown) => (key === 'shellEnvVars' ? shellEnvVars : fallback),
+	}),
+	getAgentConfigsStore: () => ({
+		get: (key: string, fallback?: unknown) => (key === 'configs' ? agentConfigs : fallback),
+	}),
 }));
 vi.mock('../../main/utils/remote-git', () => ({
 	execGitReadOnly: vi.fn(async () => ({ exitCode: 1, stdout: '', stderr: '' })),
@@ -21,6 +27,7 @@ vi.mock('../../main/utils/remote-git', () => ({
 
 import { resolveMemoryLayout } from '../../main/memory-location';
 import { encodeClaudeProjectPath } from '../../shared/pathUtils';
+import { getProviderProfileConfig } from '../../shared/providerProfiles';
 
 let tempDir: string;
 
@@ -28,9 +35,12 @@ describe('resolveMemoryLayout', () => {
 	beforeEach(() => {
 		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-memory-location-'));
 		sessions = [];
+		agentConfigs = {};
+		shellEnvVars = {};
 	});
 
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		fs.rmSync(tempDir, { recursive: true, force: true });
 	});
 
@@ -161,6 +171,73 @@ describe('resolveMemoryLayout', () => {
 				agentId: 'a1',
 			});
 			expect(layout.directoryPath).toBe(path.join(projectPath, 'docs', 'memory'));
+		});
+	});
+	describe('Hermes', () => {
+		const projectPath = () => path.join(tempDir, 'project');
+		const hermesAgent = (fields: Record<string, unknown> = {}) => [
+			{ id: 'h1', toolType: 'hermes', projectRoot: projectPath(), ...fields },
+		];
+		const resolveHermes = () =>
+			resolveMemoryLayout({ projectPath: projectPath(), toolType: 'hermes', agentId: 'h1' });
+
+		it("reads the agent's store under its own HERMES_HOME, with no new files", async () => {
+			const home = path.join(tempDir, 'hermes-a');
+			sessions = hermesAgent({ customEnvVars: { HERMES_HOME: home } });
+			const layout = await resolveHermes();
+			expect(layout.directoryPath).toBe(path.join(home, 'memories'));
+			expect(layout.scope).toBe('account');
+			expect(layout.allowsNewEntries).toBe(false);
+		});
+
+		it('reads HERMES_HOME from Settings -> Environment when the agent sets none', async () => {
+			const home = path.join(tempDir, 'hermes-global');
+			shellEnvVars = { HERMES_HOME: home };
+			sessions = hermesAgent();
+			expect((await resolveHermes()).directoryPath).toBe(path.join(home, 'memories'));
+		});
+
+		it('follows a -p profile in the agent custom args', async () => {
+			const home = path.join(tempDir, 'hermes-root');
+			sessions = hermesAgent({ customEnvVars: { HERMES_HOME: home }, customArgs: '-p work' });
+			expect((await resolveHermes()).directoryPath).toBe(
+				path.join(home, 'profiles', 'work', 'memories')
+			);
+		});
+
+		it('falls back to the provider-level custom args', async () => {
+			const home = path.join(tempDir, 'hermes-root');
+			agentConfigs = { hermes: { customArgs: '--profile ops' } };
+			sessions = hermesAgent({ customEnvVars: { HERMES_HOME: home } });
+			expect((await resolveHermes()).directoryPath).toBe(
+				path.join(home, 'profiles', 'ops', 'memories')
+			);
+		});
+
+		it('follows the profile `hermes profile use` made sticky', async () => {
+			const home = path.join(tempDir, 'hermes-root');
+			fs.mkdirSync(home, { recursive: true });
+			fs.writeFileSync(path.join(home, 'active_profile'), 'lab\n');
+			sessions = hermesAgent({ customEnvVars: { HERMES_HOME: home } });
+			expect((await resolveHermes()).directoryPath).toBe(
+				path.join(home, 'profiles', 'lab', 'memories')
+			);
+		});
+
+		it("uses Maestro's own HERMES_HOME with no agent to read", async () => {
+			const home = path.join(tempDir, 'hermes-env');
+			vi.stubEnv('HERMES_HOME', home);
+			const layout = await resolveMemoryLayout({ projectPath: projectPath(), toolType: 'hermes' });
+			expect(layout.directoryPath).toBe(path.join(home, 'memories'));
+		});
+
+		it('refuses an SSH Hermes agent instead of reading local memory', async () => {
+			sessions = hermesAgent({ sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } });
+			await expect(resolveHermes()).rejects.toThrow('SSH remote');
+		});
+
+		it('is not a provider account, so Hermes folders never show up as accounts', () => {
+			expect(getProviderProfileConfig('hermes')).toBeUndefined();
 		});
 	});
 });

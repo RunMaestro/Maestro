@@ -85,6 +85,8 @@ export interface ActiveProcess {
 	cueEventType?: string;
 	/** Child processes running inside this process (e.g., commands in a terminal shell) */
 	childProcesses?: Array<{ pid: number; command: string }>;
+	/** True when main could not enumerate child processes for this terminal (e.g. wmic + PowerShell failed). */
+	childProcessesUnknown?: boolean;
 	/** With `includeUnsentAnswer`: the answer text main holds until the turn ends. */
 	unsentAnswer?: string;
 	/** With `includeUnsentAnswer`: a durable SSH turn a quit leaves running on its remote. */

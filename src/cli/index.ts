@@ -578,14 +578,16 @@ registerGroup(
 	{ json: true }
 );
 
-// List commands
+// List commands. `--json` help names the shape printed: JSON_DESC for one
+// document, JSONL_DESC for one value per line (command-tree.test.ts pins which).
+const JSON_DESC = 'Output as JSON (for scripting)';
 const JSONL_DESC = 'Output as JSON lines (for scripting)';
 registerGroup(
 	program,
 	'list',
 	'List resources',
 	{
-		groups: ['List all session groups', undefined, listGroups, { json: JSONL_DESC }],
+		groups: ['List all session groups', undefined, listGroups, { json: JSON_DESC }],
 		agents: [
 			"List all agents, with each one's group and what it is for",
 			{
@@ -602,13 +604,13 @@ registerGroup(
 					'List local agents, then the agents on every SSH remote that runs a Federation host',
 			},
 			listAgents,
-			{ json: JSONL_DESC },
+			{ json: JSON_DESC },
 		],
 		playbooks: [
 			'List playbooks (optionally filter by agent)',
 			{ '-a, --agent <id>': 'Agent ID (shows all if not specified)' },
 			listPlaybooks,
-			{ json: JSONL_DESC },
+			{ json: JSON_DESC },
 		],
 		'sessions <agent-id>': [
 			'List agent sessions (most recent first)',
@@ -2965,7 +2967,7 @@ registerSubcommands(
 				}),
 		],
 		'duplicate-agent <agent>': [
-			'Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show-agent)',
+			'Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show agent <id>)',
 			{
 				'-n, --name <name>': 'Name for the copy (default: "<source name> (Copy)")',
 				'-g, --group <id>': "Group ID or prefix for the copy (default: the source agent's group)",

@@ -1658,11 +1658,84 @@ describe('Tab Naming IPC Handlers', () => {
 			h.mockAgentDetector.getAgent.mockResolvedValue(NO_TIER_AGENT);
 			h.setSettings({ modelMap: housekeepingProvider('opencode', 'gpt-4o-mini') });
 
+			// Sent once, as the session model, so no later model flag can replace it.
 			expect(await nameWith({ agentType: 'opencode', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
 				'gpt-4o-mini'
 			);
-			expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBe('gpt-4o-mini');
+			expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBeUndefined();
 		});
+
+		// Codex refuses `-m` given twice ("cannot be used multiple times"), so the
+		// command line the real builders make from these inputs has one model flag.
+		it('puts one model flag on the command line for a chosen Model Map model', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+			h.setSettings({ modelMap: housekeepingProvider('codex', 'gpt-4o-mini') });
+			await nameWith({ agentType: 'claude-code' });
+
+			const actual = await vi.importActual<
+				typeof import('../../../../shared/maestro-lib/launch/agent-args')
+			>('../../../../shared/maestro-lib/launch/agent-args');
+			const codex = getAgentDefinition('codex')!;
+			const built = actual.buildAgentArgs(codex, (buildAgentArgs as Mock).mock.calls[0][1]);
+			const argv = actual.applyAgentConfigOverrides(
+				codex,
+				built,
+				(applyAgentConfigOverrides as Mock).mock.calls[0][2]
+			).args;
+
+			expect(argv.filter((arg) => arg === '-m')).toHaveLength(1);
+			expect(argv[argv.indexOf('-m') + 1]).toBe('gpt-4o-mini');
+		});
+	});
+
+	describe('cheap tier with a mapped provider of another provider', () => {
+		async function nameWith(request: Partial<TabNamingRequest>) {
+			const turn = await h.startTurn(request);
+			const { sessionCustomModel, sessionCustomEffort } = (applyAgentConfigOverrides as Mock).mock
+				.calls[0][2];
+			turn.finish('Login Form', 0);
+			await turn.resultPromise;
+			return { model: sessionCustomModel, effort: sessionCustomEffort };
+		}
+
+		it('takes it from the mapped provider that runs the turn', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue({
+				...BASE_CLAUDE_AGENT,
+				id: 'opencode',
+				name: 'OpenCode',
+				command: 'opencode',
+			});
+			h.setSettings({ modelMap: housekeepingProvider('opencode') });
+
+			// Claude's `haiku` and `low` mean nothing to OpenCode, which has no cheap tier.
+			expect(await nameWith({ agentType: 'claude-code' })).toEqual({
+				model: undefined,
+				effort: undefined,
+			});
+		});
+
+		it('gives a mapped Claude Code its own cheap model when the chat runs on Codex', async () => {
+			h.setSettings({ modelMap: housekeepingProvider('claude-code') });
+
+			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toEqual({
+				model: 'haiku',
+				effort: 'low',
+			});
+		});
+
+		it.each([
+			['another provider', 'codex'],
+			['the same provider', 'claude-code'],
+		])(
+			'never replaces a Model Map model the user chose, for a chat on %s',
+			async (_label, agentType) => {
+				h.setSettings({ modelMap: housekeepingProvider('claude-code', 'sonnet') });
+
+				const { model } = await nameWith({ agentType, sessionCustomModel: 'gpt-5.5-mini' });
+				expect(model).toBe('sonnet');
+				expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBeUndefined();
+			}
+		);
 	});
 
 	describe('Grok owned prompt-file naming', () => {

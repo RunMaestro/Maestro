@@ -43,13 +43,20 @@ export function useAutoInstallUpdates(): void {
 
 	const active = isLifecycleOwner && settingsLoaded && enabled;
 
+	const evaluatingRef = useRef(false);
+	const restartingRef = useRef(false);
+
 	// Track the downloaded version, including a download that finished before
-	// this hook mounted.
+	// this hook mounted. Clear `restartingRef` if a late updater error arrives
+	// after an accepted install so a later downloaded update is not stuck.
 	useEffect(() => {
 		if (!active) return;
 		let cancelled = false;
 		const apply = (status: { status: string; info?: { version: string } }) => {
 			if (cancelled) return;
+			if (status.status === 'error') {
+				restartingRef.current = false;
+			}
 			const version = status.status === 'downloaded' ? status.info?.version : undefined;
 			setDownloadedVersion(isForwardUpdate(version, __APP_VERSION__) ? (version as string) : null);
 		};
@@ -74,8 +81,6 @@ export function useAutoInstallUpdates(): void {
 		});
 	}, [active, downloadedVersion]);
 
-	const evaluatingRef = useRef(false);
-	const restartingRef = useRef(false);
 	useEffect(() => {
 		if (!active || !downloadedVersion) return;
 
@@ -89,7 +94,9 @@ export function useAutoInstallUpdates(): void {
 					return;
 				}
 				restartingRef.current = true;
-				const restarted = await performAutoUpdateRestart(decision);
+				const restarted = await performAutoUpdateRestart(decision, {
+					expectedVersion: downloadedVersion,
+				});
 				if (!restarted) restartingRef.current = false;
 			} catch (error) {
 				restartingRef.current = false;

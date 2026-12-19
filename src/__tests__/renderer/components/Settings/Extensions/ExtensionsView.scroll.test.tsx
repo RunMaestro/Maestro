@@ -5,10 +5,10 @@
  * new identity on every refresh; it must fire only when a different tile opens.
  */
 
-import { cleanup } from '@testing-library/react';
+import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mockTheme } from '../../../../helpers/mockTheme';
-import { renderWithLayerStack } from '../../../../helpers/renderWithLayerStack';
+import { LayerStackProvider } from '../../../../../renderer/contexts/LayerStackContext';
 
 let extensionsList: Array<{ key: string; id: string; name: string; flag?: string }> = [];
 
@@ -45,7 +45,11 @@ function tiles() {
 }
 
 function view(flag: 'aCappella' | 'maestroCue') {
-	return <ExtensionsView theme={mockTheme} tileRequest={{ flag }} settingsBodies={{}} />;
+	return (
+		<LayerStackProvider>
+			<ExtensionsView theme={mockTheme} tileRequest={{ flag }} settingsBodies={{}} />
+		</LayerStackProvider>
+	);
 }
 
 describe('ExtensionsView details scroll', () => {
@@ -57,7 +61,7 @@ describe('ExtensionsView details scroll', () => {
 		document.body.appendChild(scroller);
 
 		extensionsList = tiles();
-		const { rerender } = renderWithLayerStack(view('aCappella'), { container: scroller });
+		const { rerender } = render(view('aCappella'), { container: scroller });
 
 		scroller.scrollTop = 400;
 		// A refresh: same tiles, fresh objects.

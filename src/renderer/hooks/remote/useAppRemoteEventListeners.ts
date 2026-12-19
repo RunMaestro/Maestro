@@ -1093,6 +1093,10 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						...(typeof config.maxAutoResumes === 'number' && {
 							maxAutoResumes: config.maxAutoResumes,
 						}),
+						// A launch Cue made names the Cue run behind it; the run hands it
+						// back at its end, wherever it executes (a worktree agent included).
+						...(typeof config.cueRunId === 'string' &&
+							config.cueRunId && { cueRunId: config.cueRunId }),
 					};
 
 					if (config.worktreeTarget) {

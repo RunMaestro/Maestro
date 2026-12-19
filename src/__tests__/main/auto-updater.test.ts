@@ -20,13 +20,16 @@ const mockHandle = vi.fn((channel: string, fn: (...args: unknown[]) => unknown) 
 
 const mockReleaseSingleInstanceLock = vi.fn();
 const mockRequestSingleInstanceLock = vi.fn(() => true);
+const mockGetAllWindows = vi.fn<() => unknown[]>(() => []);
 vi.mock('electron', () => ({
 	app: {
 		getVersion: () => '1.0.4',
 		releaseSingleInstanceLock: () => mockReleaseSingleInstanceLock(),
 		requestSingleInstanceLock: () => mockRequestSingleInstanceLock(),
 	},
-	BrowserWindow: class {},
+	BrowserWindow: Object.assign(class {}, {
+		getAllWindows: () => mockGetAllWindows(),
+	}),
 	ipcMain: {
 		handle: (channel: string, fn: (...args: unknown[]) => unknown) => mockHandle(channel, fn),
 	},
@@ -38,8 +41,9 @@ vi.mock('../../shared/platformDetection', async (importOriginal) => ({
 	isLinux: () => mockIsLinux,
 }));
 
+let mockWebContentsAvailable = false;
 vi.mock('../../main/utils/safe-send', () => ({
-	isWebContentsAvailable: vi.fn(() => false),
+	isWebContentsAvailable: vi.fn((win: unknown) => Boolean(mockWebContentsAvailable && win)),
 }));
 
 // `/proc/self/status` and `resources/package-type` are Linux-only files; tests
@@ -58,6 +62,11 @@ vi.mock('fs', async (importOriginal) => {
 const mockCaptureException = vi.fn().mockResolvedValue(undefined);
 vi.mock('../../main/utils/sentry', () => ({
 	captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
+
+const mockDiscardAutoRunRestartAttempt = vi.fn().mockResolvedValue(undefined);
+vi.mock('../../main/autorun-restart-resume', () => ({
+	discardAutoRunRestartAttempt: (...args: unknown[]) => mockDiscardAutoRunRestartAttempt(...args),
 }));
 
 // The rollback guard looks the target release up on GitHub; tests decide the
@@ -223,6 +232,657 @@ describe('main/auto-updater', () => {
 			);
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
 		});
+
+		it('reports synchronous quitAndInstall throws to Sentry and resets install confirmation', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const installError = new Error('installer binary missing');
+			mockAutoUpdater.quitAndInstall.mockImplementation(() => {
+				throw installError;
+			});
+			const onInstallFailed = vi.fn();
+
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], {
+				onInstallFailed,
+			});
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			const result = installHandler();
+
+			expect(result).toEqual({ accepted: false, error: 'installer binary missing' });
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+			expect(mockCaptureException).toHaveBeenCalledWith(
+				installError,
+				expect.objectContaining({
+					module: 'AutoUpdater',
+					operation: 'updates:install',
+				})
+			);
+		});
+
+		it('captures synchronous updater error events on non-Linux platforms and resets install confirmation', async () => {
+			mockIsLinux = false;
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			let errorListener: ((err: Error) => void) | null = null;
+			mockAutoUpdater.once.mockImplementation((event: string, fn: (err: Error) => void) => {
+				if (event === 'error') errorListener = fn;
+			});
+			mockAutoUpdater.removeListener.mockImplementation(
+				(event: string, fn: (err: Error) => void) => {
+					if (event === 'error' && errorListener === fn) errorListener = null;
+				}
+			);
+			mockAutoUpdater.quitAndInstall.mockImplementation(() => {
+				errorListener?.(new Error('No downloaded installer path'));
+			});
+			const onInstallFailed = vi.fn();
+
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], {
+				onInstallFailed,
+			});
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			const result = installHandler();
+
+			expect(result).toEqual({ accepted: false, error: 'No downloaded installer path' });
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+			expect(mockAutoUpdater.removeListener).toHaveBeenCalledWith('error', expect.any(Function));
+		});
+
+		it('refuses updates:install as busy when requireCueIdle is set and main-side work is active', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onBeforeQuitAndInstall = vi.fn();
+
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], {
+				onBeforeQuitAndInstall,
+				getActiveWorkReason: () => 'A shell command is currently active.',
+			});
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			const result = installHandler({}, { requireCueIdle: true });
+
+			expect(result).toEqual({
+				accepted: false,
+				busy: true,
+				work: true,
+				error: 'A shell command is currently active.',
+			});
+			expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+		});
+
+		it('refuses updates:install as busy when expectedVersion does not match the downloaded package', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onBeforeQuitAndInstall = vi.fn();
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onBeforeQuitAndInstall });
+
+			// Simulate a rollback finishing download after the watcher approved 1.2.0.
+			listeners.get('update-downloaded')?.({ version: '1.0.0' });
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			const mismatch = installHandler({}, { expectedVersion: '1.2.0' });
+			expect(mismatch).toEqual({
+				accepted: false,
+				busy: true,
+				error: 'Downloaded update changed before installation.',
+			});
+			expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+			// Matching version proceeds normally.
+			const match = installHandler({}, { expectedVersion: '1.0.0' });
+			expect(match).toEqual({ accepted: true });
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+		});
+
+		it('keeps a downloaded package approved and installable after a Connection check', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting, connectionUpdateAction } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+			listeners.get('update-downloaded')?.({ version: '1.2.0' });
+
+			// The check reports a newer release through electron-updater's events,
+			// as a real check does; the 1.2.0 package is still on disk.
+			mockAutoUpdater.checkForUpdates.mockImplementationOnce(async () => {
+				listeners.get('update-available')?.({ version: '1.3.0' });
+				return { updateInfo: { version: '1.3.0' } };
+			});
+			await connectionUpdateAction('check');
+
+			const status = (await ipcHandlers.get('updates:getStatus')!()) as {
+				status: string;
+				info?: { version: string };
+			};
+			expect(status.status).toBe('downloaded');
+			expect(status.info?.version).toBe('1.2.0');
+			const result = ipcHandlers.get('updates:install')!({}, { expectedVersion: '1.2.0' });
+			expect(result).toEqual({ accepted: true });
+		});
+
+		it("clears Squirrel's staged-package mark before every download so a stale package never installs", async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting, connectionUpdateAction } =
+				await import('../../main/auto-updater');
+			// MacUpdater keeps this set once Squirrel.Mac staged any package.
+			const macUpdater = { ...mockAutoUpdater, squirrelDownloadedUpdate: true };
+			const markAtDownload: boolean[] = [];
+			mockAutoUpdater.downloadUpdate.mockImplementation(async () => {
+				markAtDownload.push(macUpdater.squirrelDownloadedUpdate);
+				macUpdater.squirrelDownloadedUpdate = true; // Squirrel staged it
+			});
+			mockAutoUpdater.checkForUpdates.mockResolvedValue({ updateInfo: { version: '1.3.0' } });
+			__setAutoUpdaterForTesting(
+				macUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			await ipcHandlers.get('updates:download')!({}, 'v1.3.0');
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+
+			expect(markAtDownload).toEqual([false, false]);
+		});
+
+		it('records a late Connection install failure in the Connection status, and only that one', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting, connectionUpdateAction } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+			mockAutoUpdater.checkForUpdates.mockResolvedValue({ updateInfo: { version: '9.9.9' } });
+			mockAutoUpdater.downloadUpdate.mockResolvedValue(undefined);
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+
+			// A desktop install that fails late leaves Connection's status alone.
+			expect(ipcHandlers.get('updates:install')!({}, {})).toEqual({ accepted: true });
+			listeners.get('error')?.(new Error('desktop install failed'));
+			expect((await connectionUpdateAction('status')).status).toBe('downloaded');
+
+			// A Connection install that fails after the handoff says so in Connection.
+			expect((await connectionUpdateAction('install')).status).toBe('downloaded');
+			listeners.get('error')?.(new Error('Squirrel could not apply the update'));
+			const after = await connectionUpdateAction('status');
+			expect(after.status).toBe('error');
+			expect(after.message).toContain('Squirrel could not apply the update');
+		});
+
+		it('resets install confirmation when a late asynchronous updater error arrives after quitAndInstall returns', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onInstallFailed = vi.fn();
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onInstallFailed });
+
+			// macOS MacUpdater returns without throwing, then emits 'error' asynchronously.
+			const installHandler = ipcHandlers.get('updates:install')!;
+			expect(installHandler({}, { attemptId: 'att-mac' })).toEqual({ accepted: true });
+			expect(onInstallFailed).not.toHaveBeenCalled();
+
+			listeners.get('error')?.(new Error('Native updater failed to apply'));
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+		});
+
+		it('reports unexpected late install errors to Sentry while filtering expected ones', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			expect(installHandler({}, { attemptId: 'att-expected' })).toEqual({ accepted: true });
+			listeners.get('error')?.(new Error('ETIMEDOUT connection timed out'));
+			expect(mockCaptureException).not.toHaveBeenCalled();
+
+			expect(installHandler({}, { attemptId: 'att-unexpected' })).toEqual({ accepted: true });
+			const unexpected = new Error('Native updater failed to apply');
+			listeners.get('error')?.(unexpected);
+			expect(mockCaptureException).toHaveBeenCalledTimes(1);
+			expect(mockCaptureException).toHaveBeenCalledWith(
+				unexpected,
+				expect.objectContaining({
+					module: 'AutoUpdater',
+					operation: 'updates:install',
+					attemptId: 'att-unexpected',
+				})
+			);
+		});
+
+		it('broadcasts updates:status to every live window including secondary windows', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const primarySend = vi.fn();
+			const secondarySend = vi.fn();
+			const primaryWin = { webContents: { send: primarySend } };
+			const secondaryWin = { webContents: { send: secondarySend } };
+			mockWebContentsAvailable = true;
+			mockGetAllWindows.mockReturnValue([primaryWin, secondaryWin]);
+
+			try {
+				initAutoUpdater(primaryWin as unknown as Parameters<typeof initAutoUpdater>[0]);
+				listeners.get('update-downloaded')?.({ version: '1.2.0' });
+
+				expect(primarySend).toHaveBeenCalledWith(
+					'updates:status',
+					expect.objectContaining({ status: 'downloaded', info: { version: '1.2.0' } })
+				);
+				expect(secondarySend).toHaveBeenCalledWith(
+					'updates:status',
+					expect.objectContaining({ status: 'downloaded', info: { version: '1.2.0' } })
+				);
+			} finally {
+				mockWebContentsAvailable = false;
+				mockGetAllWindows.mockReturnValue([]);
+			}
+		});
+
+		it('refuses unrelated updater operations while an install handoff is pending', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting, connectionUpdateAction } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			// Hand off install (returns accepted: true, setting pendingInstallActive).
+			const installHandler = ipcHandlers.get('updates:install')!;
+			expect(installHandler({}, { attemptId: 'att-pending' })).toEqual({ accepted: true });
+
+			const checkHandler = ipcHandlers.get('updates:checkAutoUpdater')!;
+			const downloadHandler = ipcHandlers.get('updates:download')!;
+			const rollbackHandler = ipcHandlers.get('updates:rollback')!;
+
+			expect(await checkHandler()).toEqual({
+				success: false,
+				error: 'An update installation is already in progress.',
+			});
+			expect(await downloadHandler({}, 'v1.2.0')).toEqual({
+				success: false,
+				error: 'An update installation is already in progress.',
+			});
+			expect(await rollbackHandler({}, 'v1.0.3')).toEqual({
+				success: false,
+				error: 'An update installation is already in progress.',
+			});
+			expect(await connectionUpdateAction('check')).toEqual({
+				status: 'error',
+				message: 'An update installation is already in progress.',
+			});
+			expect(mockAutoUpdater.checkForUpdates).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.downloadUpdate).not.toHaveBeenCalled();
+		});
+
+		it('refuses updates:install while an updater check or download is already in flight', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onInstallFailed = vi.fn();
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onInstallFailed });
+
+			let rejectCheck!: (err: Error) => void;
+			mockAutoUpdater.checkForUpdates.mockImplementationOnce(
+				() =>
+					new Promise((_resolve, reject) => {
+						rejectCheck = reject;
+					})
+			);
+
+			const checkHandler = ipcHandlers.get('updates:checkAutoUpdater')!;
+			const installHandler = ipcHandlers.get('updates:install')!;
+
+			const checkPromise = checkHandler();
+			const refused = installHandler({}, { attemptId: 'att-overlap' });
+			expect(refused).toEqual({
+				accepted: false,
+				busy: true,
+				error: expect.stringContaining('in progress'),
+			});
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+			// If the in-flight check fails and emits an updater error, no install was accepted.
+			const checkErr = new Error('Non-transient check failure');
+			listeners.get('error')?.(checkErr);
+			rejectCheck(checkErr);
+			await checkPromise;
+			expect(onInstallFailed).not.toHaveBeenCalled();
+
+			// Once the in-flight operation settles, install is accepted.
+			expect(installHandler({}, { attemptId: 'att-after' })).toEqual({ accepted: true });
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+		});
+
+		it('refuses a second updates:install while one is pending and preserves the first attemptId', async () => {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			const listeners = new Map<string, (...args: unknown[]) => void>();
+			mockAutoUpdater.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+				listeners.set(event, fn);
+			});
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onInstallFailed = vi.fn();
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onInstallFailed });
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			expect(installHandler({}, { attemptId: 'att-first' })).toEqual({ accepted: true });
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+
+			// Second install while first is pending must be refused without touching the updater or attemptId.
+			expect(installHandler({})).toEqual({
+				accepted: false,
+				error: 'An update installation is already in progress.',
+			});
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+
+			// A late updater error must still discard the first attempt's checkpoints.
+			listeners.get('error')?.(new Error('Native updater failed to apply'));
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+			expect(mockDiscardAutoRunRestartAttempt).toHaveBeenCalledTimes(1);
+			expect(mockDiscardAutoRunRestartAttempt).toHaveBeenCalledWith('att-first');
+		});
+
+		it('clears restart commitment and reports error when connectionUpdateAction("install") fails via error event', async () => {
+			const { initAutoUpdater, connectionUpdateAction, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			let errorListener: ((err: Error) => void) | null = null;
+			mockAutoUpdater.once.mockImplementation((event: string, fn: (err: Error) => void) => {
+				if (event === 'error') errorListener = fn;
+			});
+			mockAutoUpdater.removeListener.mockImplementation(
+				(event: string, fn: (err: Error) => void) => {
+					if (event === 'error' && errorListener === fn) errorListener = null;
+				}
+			);
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onBeforeQuitAndInstall = vi.fn();
+			const onInstallFailed = vi.fn();
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], {
+				onBeforeQuitAndInstall,
+				onInstallFailed,
+			});
+
+			// Prepare downloaded state in connectionUpdateAction.
+			mockAutoUpdater.checkForUpdates.mockResolvedValueOnce({ updateInfo: { version: '9.9.9' } });
+			mockAutoUpdater.downloadUpdate.mockResolvedValueOnce(undefined);
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+
+			// First test: error event emitted during quitAndInstall clears commitment and sets error status.
+			mockAutoUpdater.quitAndInstall.mockImplementationOnce(() => {
+				errorListener?.(new Error('NSIS failed'));
+			});
+			const failedResult = await connectionUpdateAction('install');
+			expect(onBeforeQuitAndInstall).toHaveBeenCalledTimes(1);
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+			expect(failedResult.status).toBe('error');
+			expect(failedResult.message).toContain('NSIS failed');
+
+			// Second test: successful handoff keeps commitment set (does not call onInstallFailed).
+			mockAutoUpdater.checkForUpdates.mockResolvedValueOnce({ updateInfo: { version: '9.9.9' } });
+			mockAutoUpdater.downloadUpdate.mockResolvedValueOnce(undefined);
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+			mockAutoUpdater.quitAndInstall.mockImplementationOnce(() => {});
+			const okResult = await connectionUpdateAction('install');
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
+			expect(okResult.status).toBe('downloaded');
+		});
+
+		it('releases and retakes the AppImage single-instance lock for connectionUpdateAction("install")', async () => {
+			mockIsLinux = true;
+			vi.stubEnv('APPIMAGE', '/tmp/Maestro.AppImage');
+			const { initAutoUpdater, connectionUpdateAction, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			let errorListener: ((err: Error) => void) | null = null;
+			mockAutoUpdater.once.mockImplementation((event: string, fn: (err: Error) => void) => {
+				if (event === 'error') errorListener = fn;
+			});
+			mockAutoUpdater.removeListener.mockImplementation(
+				(event: string, fn: (err: Error) => void) => {
+					if (event === 'error' && errorListener === fn) errorListener = null;
+				}
+			);
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			mockAutoUpdater.checkForUpdates.mockResolvedValueOnce({ updateInfo: { version: '9.9.9' } });
+			mockAutoUpdater.downloadUpdate.mockResolvedValueOnce(undefined);
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+
+			mockAutoUpdater.quitAndInstall.mockImplementationOnce(() => {
+				expect(mockReleaseSingleInstanceLock).toHaveBeenCalledTimes(1);
+				expect(mockRequestSingleInstanceLock).not.toHaveBeenCalled();
+				errorListener?.(new Error('AppImage spawn failed'));
+			});
+			const res = await connectionUpdateAction('install');
+			expect(res.status).toBe('error');
+			expect(mockReleaseSingleInstanceLock).toHaveBeenCalledTimes(1);
+			expect(mockRequestSingleInstanceLock).toHaveBeenCalledTimes(1);
+		});
+
+		it('marks install pending after connectionUpdateAction("install") succeeds so updates:install is refused', async () => {
+			const { initAutoUpdater, connectionUpdateAction, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			mockAutoUpdater.checkForUpdates.mockResolvedValueOnce({ updateInfo: { version: '9.9.9' } });
+			mockAutoUpdater.downloadUpdate.mockResolvedValueOnce(undefined);
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+
+			await connectionUpdateAction('install');
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			expect(installHandler({}, { attemptId: 'att-after-conn' })).toEqual({
+				accepted: false,
+				error: 'An update installation is already in progress.',
+			});
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+		});
+
+		it('refuses connectionUpdateAction("install") while an updater check or download is in flight', async () => {
+			const { initAutoUpdater, connectionUpdateAction, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			const onBeforeQuitAndInstall = vi.fn();
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onBeforeQuitAndInstall });
+
+			mockAutoUpdater.checkForUpdates.mockResolvedValueOnce({ updateInfo: { version: '9.9.9' } });
+			mockAutoUpdater.downloadUpdate.mockResolvedValueOnce(undefined);
+			await connectionUpdateAction('check');
+			await connectionUpdateAction('download');
+
+			let resolveCheck!: (val: unknown) => void;
+			mockAutoUpdater.checkForUpdates.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveCheck = resolve;
+					})
+			);
+			const checkPromise = ipcHandlers.get('updates:checkAutoUpdater')!();
+
+			const res = await connectionUpdateAction('install');
+			expect(res).toEqual({
+				status: 'error',
+				message: expect.stringContaining('in progress'),
+			});
+			expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+			resolveCheck({ updateInfo: { version: '9.9.9' } });
+			await checkPromise;
+		});
+
+		it('refuses updates:install while downloadRelease() is pending and accepts again after rejection', async () => {
+			const { initAutoUpdater, downloadRelease, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			let rejectCheck!: (err: Error) => void;
+			mockAutoUpdater.checkForUpdates.mockImplementationOnce(
+				() =>
+					new Promise((_resolve, reject) => {
+						rejectCheck = reject;
+					})
+			);
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			const downloadPromise = downloadRelease('v1.2.0');
+
+			expect(installHandler({}, { attemptId: 'att-dl-pending' })).toEqual({
+				accepted: false,
+				busy: true,
+				error: expect.stringContaining('in progress'),
+			});
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+			rejectCheck(new Error('Non-transient download check failure'));
+			await expect(downloadPromise).resolves.toEqual({
+				success: false,
+				error: 'Non-transient download check failure',
+			});
+
+			expect(installHandler({}, { attemptId: 'att-dl-after' })).toEqual({ accepted: true });
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+		});
+
+		it('refuses updates:install while connectionUpdateAction("check") is pending and accepts again after', async () => {
+			const { initAutoUpdater, connectionUpdateAction, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+			let resolveCheck!: (val: unknown) => void;
+			mockAutoUpdater.checkForUpdates.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveCheck = resolve;
+					})
+			);
+
+			const installHandler = ipcHandlers.get('updates:install')!;
+			const connPromise = connectionUpdateAction('check');
+
+			expect(installHandler({}, { attemptId: 'att-conn-pending' })).toEqual({
+				accepted: false,
+				busy: true,
+				error: expect.stringContaining('in progress'),
+			});
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+
+			resolveCheck({ updateInfo: { version: '1.0.4' } });
+			await connPromise;
+
+			expect(installHandler({}, { attemptId: 'att-conn-after' })).toEqual({ accepted: true });
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+		});
+
+		it('accepts updates:install again after getAutoUpdater() throws inside downloadRelease()', async () => {
+			const Module = await import('node:module');
+			const modAny = Module.default as unknown as {
+				_load: (request: string, parent: unknown, isMain: boolean) => unknown;
+			};
+			const origLoad = modAny._load;
+			modAny._load = function (request: string, parent: unknown, isMain: boolean) {
+				if (request === 'electron-updater') {
+					throw new Error('electron-updater failed to load');
+				}
+				return origLoad.call(this, request, parent, isMain);
+			};
+
+			try {
+				const { initAutoUpdater, downloadRelease, __setAutoUpdaterForTesting } =
+					await import('../../main/auto-updater');
+				initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0]);
+
+				await expect(downloadRelease('v1.2.0')).resolves.toEqual({
+					success: false,
+					error: 'electron-updater failed to load',
+				});
+
+				__setAutoUpdaterForTesting(
+					mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+				);
+				const installHandler = ipcHandlers.get('updates:install')!;
+				expect(installHandler({}, { attemptId: 'att-after-throw' })).toEqual({
+					accepted: true,
+				});
+				expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+			} finally {
+				modAny._load = origLoad;
+			}
+		});
 	});
 
 	describe('updates:install on a Linux AppImage (#2223)', () => {
@@ -342,13 +1002,16 @@ describe('main/auto-updater', () => {
 		});
 
 		/** Init the updater, report a downloaded .deb, and return the IPC handlers. */
-		async function setup(onBeforeQuitAndInstall = vi.fn()) {
+		async function setup(onBeforeQuitAndInstall = vi.fn(), onInstallFailed?: () => void) {
 			const { initAutoUpdater, __setAutoUpdaterForTesting } =
 				await import('../../main/auto-updater');
 			__setAutoUpdaterForTesting(
 				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
 			);
-			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onBeforeQuitAndInstall });
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], {
+				onBeforeQuitAndInstall,
+				onInstallFailed,
+			});
 			const downloaded = mockAutoUpdater.on.mock.calls.find(
 				([event]) => event === 'update-downloaded'
 			)?.[1] as (info: unknown) => void;
@@ -367,8 +1030,12 @@ describe('main/auto-updater', () => {
 			const onBeforeQuitAndInstall = vi.fn();
 			const { install, getStatus } = await setup(onBeforeQuitAndInstall);
 
-			await install();
+			const result = await install();
 
+			expect(result).toMatchObject({
+				accepted: false,
+				error: expect.stringContaining('no_new_privs'),
+			});
 			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
 			expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();
 			const status = getStatus();
@@ -382,8 +1049,9 @@ describe('main/auto-updater', () => {
 			fakeFiles.set('/proc/self/status', 'Name:\tmaestro\nNoNewPrivs:\t0\n');
 			const { install } = await setup();
 
-			await install();
+			const result = await install();
 
+			expect(result).toEqual({ accepted: true });
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
 		});
 
@@ -392,8 +1060,9 @@ describe('main/auto-updater', () => {
 			vi.mocked(process.getuid!).mockReturnValue(0);
 			const { install } = await setup();
 
-			await install();
+			const result = await install();
 
+			expect(result).toEqual({ accepted: true });
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
 		});
 
@@ -403,7 +1072,8 @@ describe('main/auto-updater', () => {
 			mockAutoUpdater.once.mockImplementation((event: string, fn: (err: Error) => void) => {
 				if (event === 'error') errorListeners.push(fn);
 			});
-			const { install, getStatus } = await setup();
+			const onInstallFailed = vi.fn();
+			const { install, getStatus } = await setup(vi.fn(), onInstallFailed);
 			const onError = mockAutoUpdater.on.mock.calls.find(([event]) => event === 'error')?.[1] as (
 				err: Error
 			) => void;
@@ -414,12 +1084,34 @@ describe('main/auto-updater', () => {
 				errorListeners.forEach((fn) => fn(err));
 			});
 
-			await install();
+			const result = await install();
 
+			expect(result).toMatchObject({
+				accepted: false,
+				error: expect.stringContaining('Command sudo exited with code 1'),
+			});
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
 			const status = getStatus();
 			expect(status.status).toBe('error');
 			expect(status.error).toContain('Command sudo exited with code 1');
 			expect(status.error).toContain(`sudo apt install '${DEB}'`);
+		});
+
+		it('catches a synchronous throw from quitAndInstall and resets install confirmation', async () => {
+			fakeFiles.set('/proc/self/status', 'NoNewPrivs:\t0\n');
+			const onInstallFailed = vi.fn();
+			const { install } = await setup(vi.fn(), onInstallFailed);
+			mockAutoUpdater.quitAndInstall.mockImplementation(() => {
+				throw new Error('installer boom');
+			});
+
+			const result = await install();
+
+			expect(result).toMatchObject({
+				accepted: false,
+				error: expect.stringContaining('installer boom'),
+			});
+			expect(onInstallFailed).toHaveBeenCalledTimes(1);
 		});
 	});
 

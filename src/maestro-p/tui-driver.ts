@@ -32,7 +32,12 @@ import { killPty } from '../shared/ptyKill';
 import { showsApiUsageBilling } from './billing-mode';
 import { BUILT_IN_HARNESS_RULES } from '../shared/harness-rules/builtInRules';
 import { looseHeadingRegex, type HarnessDialogRule } from '../shared/harness-rules/rules';
-import { readDialogSelection, readDialogShape, readDialogTargetDirection } from './dialog-shape';
+import {
+	readDialogSelection,
+	readDialogSelectorRow,
+	readDialogShape,
+	readDialogTargetDirection,
+} from './dialog-shape';
 import { replayTerminalScreen } from './screen-replay';
 import {
 	describeBlockingDialog,
@@ -320,8 +325,10 @@ const LIMIT_REGEX =
 // (see READY_TAP_INTERVAL_MS) still unsticks a gate whose wording the driver
 // does not know and whose default moves claude forward.
 export const TRUST_CONFIRM_QUIET_MS = 250;
-// A Down that draws no repaint within this window is assumed lost and retried.
-export const TRUST_REPAINT_WAIT_MS = 400;
+// A Down that moves no selector within this window is assumed lost and retried.
+// Keys wait in the PTY until claude reads them, so a retry that goes out while
+// claude is merely slow lands as well, and the lists wrap: keep it long.
+export const TRUST_REPAINT_WAIT_MS = 1000;
 // A startup dialog is answered only once the screen has held still this long.
 // `--resume` repaints the conversation in chunks before the input editor, and
 // one that quotes the dialog shows the editor below the quote only in a later
@@ -425,8 +432,10 @@ const FAILURE_SCREEN_MAX_ROWS = 24;
 interface TrustSelection {
 	dialog: HeldDialog;
 	downs: number;
-	/** A Down went out and its repaint has not arrived yet. */
+	/** A Down went out and the selector has not moved since. */
 	awaitingRepaint: boolean;
+	/** The selector row (readDialogSelectorRow) when the last key went out. */
+	keyFromRow: number | null;
 	repaintTimer: ReturnType<typeof setTimeout> | null;
 	confirmTimer: ReturnType<typeof setTimeout> | null;
 	confirmed: boolean;
@@ -742,6 +751,7 @@ export class TuiDriver extends EventEmitter {
 			dialog,
 			downs: 0,
 			awaitingRepaint: false,
+			keyFromRow: null,
 			repaintTimer: null,
 			confirmTimer: null,
 			confirmed: false,
@@ -834,17 +844,30 @@ export class TuiDriver extends EventEmitter {
 		}
 	}
 
-	// Feed dialog output to the selection. A chunk carrying the `❯` selector is
-	// the repaint a pending Down waited for.
-	private observeTrustSelection(text: string): void {
+	// Feed dialog output to the selection. A pending Down has been read once the
+	// selector sits on another row. Not on any chunk that draws a `❯`: claude
+	// repaints the dialog unchanged while a key still waits in its input, and a
+	// Down sent on that stale paint moves the selector twice.
+	private observeTrustSelection(): void {
 		const selection = this.trustSelection;
 		if (!selection || selection.confirmed) return;
-		if (selection.awaitingRepaint && text.includes('❯')) {
+		if (selection.awaitingRepaint && this.selectorMovedSinceKey(selection)) {
 			selection.awaitingRepaint = false;
 			if (selection.repaintTimer) clearTimeout(selection.repaintTimer);
 			selection.repaintTimer = null;
 		}
 		this.advanceTrustSelection();
+	}
+
+	private selectorRow(selection: TrustSelection): number | null {
+		const held = this.heldDialogRule(selection.dialog);
+		if (!held) return null;
+		return readDialogSelectorRow(replayTerminalScreen(this.startupCapture), held.rule.shape);
+	}
+
+	private selectorMovedSinceKey(selection: TrustSelection): boolean {
+		const row = this.selectorRow(selection);
+		return row !== null && row !== selection.keyFromRow;
 	}
 
 	// Where the selector of the dialog being answered sits, read off the replayed
@@ -877,12 +900,14 @@ export class TuiDriver extends EventEmitter {
 					'up'
 					? ARROW_UP
 					: ARROW_DOWN;
+			const fromRow = this.selectorRow(selection);
 			try {
 				this.ptyProcess?.write(key);
 			} catch {
 				return; // PTY tearing down; exit / ready-timeout will surface it.
 			}
 			selection.downs += 1;
+			selection.keyFromRow = fromRow;
 			selection.awaitingRepaint = true;
 			selection.repaintTimer = setTimeout(() => {
 				selection.repaintTimer = null;
@@ -1583,7 +1608,7 @@ export class TuiDriver extends EventEmitter {
 		// default (which would quit claude -> tui_exited).
 		this.handleBypassPrompt();
 		if (this.isSelectingTrust()) {
-			this.observeTrustSelection(stripped);
+			this.observeTrustSelection();
 			this.recheckTrustSelection();
 		} else if (!this.readyEmitted && !this.trustRefused) {
 			// Startup only: after `ready` the screen carries the conversation, which

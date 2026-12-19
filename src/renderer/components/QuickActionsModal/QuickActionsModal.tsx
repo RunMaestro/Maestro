@@ -128,6 +128,8 @@ import {
 import { buildSupportCommands } from './commands/supportCommands';
 import { publishPaletteCommands } from '../../services/paletteCommandRegistry';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
+import { useRestartPendingStore } from '../../stores/restartPendingStore';
+import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { buildNewTabCommands, buildTabCommands } from './commands/tabCommands';
 import { buildSketchBookCommands } from './commands/sketchBookCommands';
 import { createSketchInSession } from '../../services/sketchTabs';
@@ -146,6 +148,39 @@ import {
 const NO_QUICK_CHAT_HOTKEY: string[] = [];
 const EMPTY_ACTIONS: QuickAction[] = [];
 const EMPTY_PLUGIN_ACTIONS: Array<QuickAction & { pluginId: string }> = [];
+
+export function toggleRelaunchWhenIdle(
+	notifyToast: (toast: {
+		type: 'error';
+		title: string;
+		message: string;
+		dismissible: boolean;
+	}) => void
+): void {
+	const store = useRestartPendingStore.getState();
+	if (store.mode) {
+		if (store.committed) return;
+		store.cancel();
+		return;
+	}
+	const requestId = store.requestId;
+	void window.maestro.app.canRelaunch().then((check) => {
+		const latest = useRestartPendingStore.getState();
+		if (latest.mode || latest.requestId !== requestId) {
+			return;
+		}
+		if (!check.success) {
+			notifyToast({
+				type: 'error',
+				title: 'Restart Unavailable',
+				message: check.error ?? 'Restarting Maestro into a new build is not available.',
+				dismissible: true,
+			});
+			return;
+		}
+		latest.requestRestart('relaunch');
+	});
+}
 
 export const QuickActionsModal = memo(function QuickActionsModal(props: QuickActionsModalProps) {
 	const {
@@ -366,6 +401,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// Quick Chat is on by default, and only the Electron app has its window.
 	const quickChatAvailable =
 		useSettingsStore((s) => s.encoreFeatures.quickChat !== false) && !isWebDesktop();
+	const isLifecycleOwner = useIsLifecycleOwner();
+	const restartMode = useRestartPendingStore((s) => s.mode);
+	const restartCommitted = useRestartPendingStore((s) => s.committed);
 	const quickChatHotkey =
 		useSettingsStore((s) => s.quickChatSettings?.hotkey) ?? NO_QUICK_CHAT_HOTKEY;
 	const promptLinksEnabled = useSettingsStore((s) =>
@@ -904,6 +942,12 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				setLogViewerOpen,
 				setProcessMonitorOpen,
 				setUpdateCheckModalOpen,
+				restartMode,
+				restartCommitted,
+				onToggleRestartWhenIdle:
+					!isWebDesktop() && isLifecycleOwner
+						? () => toggleRelaunchWhenIdle(notifyToast)
+						: undefined,
 				setDebugPackageModalOpen,
 				startTour,
 				getFeedbackDraft: () => useFeedbackDraftStore.getState(),
@@ -994,6 +1038,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		onAutoRunResetTasks,
 		groups,
 		shortcuts,
+		restartMode,
+		restartCommitted,
+		isLifecycleOwner,
 	]);
 
 	// Session/agent/tab-dependent command groups. Memoized separately from

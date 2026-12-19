@@ -65,6 +65,11 @@ export function getTriggerConfigSummary(data: TriggerNodeData): string {
 			return config.watch ?? 'tasks';
 		case 'agent.completed':
 			return 'agent done';
+		case 'autorun.completed': {
+			const source = config.source_session;
+			const names = Array.isArray(source) ? source.join(', ') : source;
+			return names ? `after ${names}` : 'auto run done';
+		}
 		case 'cli.trigger':
 			return 'cli';
 		case 'presence.return': {

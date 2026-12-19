@@ -11,7 +11,12 @@ import type {
 import { gitService } from '../../../services/git';
 import { logger } from '../../../utils/logger';
 import { notifyToast } from '../../../stores/notificationStore';
-import { useBatchStore, isMirroredBatchRun } from '../../../stores/batchStore';
+import {
+	useBatchStore,
+	isAutoRunPausedOnAgentError,
+	isMirroredBatchRun,
+	takeAutoRunEndedOnAgentError,
+} from '../../../stores/batchStore';
 import { useSessionStore, selectSessionById } from '../../../stores/sessionStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { countUnfinishedTasks, findPendingHitlGate, uncheckAllTasks } from '../batchUtils';
@@ -346,6 +351,8 @@ export function useBatchRunner({
 				// Reset stop flag for this session
 				stopRequestedRefs.current[sessionId] = false;
 				delete errorResolutionRefs.current[sessionId];
+				// Nothing an earlier run left behind decides how this one ended.
+				takeAutoRunEndedOnAgentError(sessionId);
 
 				// Set up worktree if enabled using extracted hook.
 				// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
@@ -708,7 +715,9 @@ export function useBatchRunner({
 				getTotalCost: () => totalCost,
 				getDocumentsProcessed: () => documents.length,
 				getProgramme: () => programmeLedger.toRecord(),
+				getDocuments: () => documents.map((d) => d.filename),
 				kind: 'spec-driven',
+				cueRunId: config.cueRunId,
 			};
 
 			// Per-loop tracking for loop summary. The loop's time reads off the
@@ -740,6 +749,11 @@ export function useBatchRunner({
 			// iterations. Mirrors the CLI batch processor so desktop Auto Run honors
 			// the same agent-driven early-exit contract. (#231)
 			let haltRequest: { document: string; reason: string } | null = null;
+
+			// Set when the run is ended from a pause on an agent error (Abort, Stop or
+			// Kill while the error stands). It still counts as stopped everywhere
+			// else; Cue's `autorun.completed` reports it as `failed`.
+			let endedOnAgentError = false;
 
 			// Track the line of the currently-active HITL gate (null when none).
 			// Used to (a) dedupe the sticky toast on Resume-without-tick -
@@ -942,11 +956,13 @@ export function useBatchRunner({
 						// Pause processing until the user resolves the error state
 						const errorResolution = errorResolutionRefs.current[sessionId];
 						if (errorResolution) {
+							const pausedOnAgentError = isAutoRunPausedOnAgentError(sessionId);
 							const action = await errorResolution.promise;
 							delete errorResolutionRefs.current[sessionId];
 
 							if (action === 'abort') {
 								stopRequestedRefs.current[sessionId] = true;
+								endedOnAgentError = pausedOnAgentError;
 								break;
 							}
 
@@ -1526,11 +1542,13 @@ export function useBatchRunner({
 							// but processTask threw before the next loop iteration could check for it.
 							const postTaskErrorResolution = errorResolutionRefs.current[sessionId];
 							if (postTaskErrorResolution) {
+								const pausedOnAgentError = isAutoRunPausedOnAgentError(sessionId);
 								const action = await postTaskErrorResolution.promise;
 								delete errorResolutionRefs.current[sessionId];
 
 								if (action === 'abort') {
 									stopRequestedRefs.current[sessionId] = true;
+									endedOnAgentError = pausedOnAgentError;
 									break;
 								}
 
@@ -1981,6 +1999,14 @@ export function useBatchRunner({
 			// one has only just landed, and it is the one the operator is waiting on.
 			clearPendingSteeringNotes(sessionId);
 
+			// Before COMPLETE_BATCH drops the error: the run was ended from an agent
+			// error pause (Stop or Abort, even with a task still in flight), or ran
+			// out with the error still standing. Only the owner of the run's end reads
+			// it: when killBatchRun claimed the end, it read this with its claim and
+			// is the one that reports it.
+			const failed =
+				!alreadyFlushed && (takeAutoRunEndedOnAgentError(sessionId) || endedOnAgentError);
+
 			// Reset state for this session using COMPLETE_BATCH action
 			// (not updateBatchStateAndBroadcast which only supports UPDATE_PROGRESS)
 			dispatch({
@@ -2008,7 +2034,11 @@ export function useBatchRunner({
 					outputTokens: finalTotals.totalOutputTokens,
 					totalCostUsd: finalTotals.totalCost,
 					documentsProcessed: documents.length,
+					documents: documents.map((d) => d.filename),
+					failed,
+					halted: haltRequest !== null,
 					kind: 'spec-driven',
+					...(config.cueRunId ? { cueRunId: config.cueRunId } : {}),
 					result: finalDetails,
 					...(autoRunProgramme ? { programmeEntryId: finalEntryId } : {}),
 				});

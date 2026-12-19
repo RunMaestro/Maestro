@@ -22,7 +22,11 @@ import { app, BrowserWindow } from 'electron';
 import { logger } from './utils/logger';
 import { isWebContentsAvailable } from './utils/safe-send';
 import type { ParsedDeepLink } from '../shared/types';
-import { parseMaestroDeepLink, redactDeepLinkUrl } from '../shared/deep-link-urls';
+import {
+	isMaestroDeepLinkUrl,
+	parseMaestroDeepLink,
+	redactDeepLinkUrl,
+} from '../shared/deep-link-urls';
 import { firePromptLink } from './prompt-links';
 import { captureException } from './utils/sentry';
 
@@ -203,9 +207,7 @@ export function setupDeepLinkHandling(
 	});
 
 	// Check process.argv for cold-start deep link (Windows/Linux: app launched with URL as arg)
-	const deepLinkArg = process.argv.find(
-		(arg) => arg.startsWith(`${PROTOCOL}://`) || arg.startsWith(`${PROTOCOL}:`)
-	);
+	const deepLinkArg = process.argv.find(isMaestroDeepLinkUrl);
 	if (deepLinkArg) {
 		pendingDeepLinkUrl = deepLinkArg;
 		logger.info('Found deep link in process argv (cold start)', 'DeepLink', {

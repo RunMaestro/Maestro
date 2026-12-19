@@ -815,6 +815,26 @@ function validateEventSpecificFields(
 				errors.push(`${prefix}: "source_sub" must be a string when "source_session" is a string`);
 			}
 		}
+	} else if (event === 'autorun.completed') {
+		// Which agent's Auto Run to wait for. Required: a subscription with no
+		// source would fire on every Auto Run of every agent, its own included.
+		const byName = agentListState(sub.source_session);
+		const byId = agentListState(sub.source_session_ids);
+		if (byName === 'absent' && byId === 'absent') {
+			errors.push(
+				`${prefix}: "source_session" (the name or id of the agent whose Auto Run to wait for) is required for autorun.completed events`
+			);
+		}
+		if (byName === 'malformed') {
+			errors.push(
+				`${prefix}: "source_session" must be a non-empty string or non-empty array of non-empty strings for autorun.completed events`
+			);
+		}
+		if (byId === 'malformed') {
+			errors.push(
+				`${prefix}: "source_session_ids" must be a non-empty string or non-empty array of non-empty strings for autorun.completed events`
+			);
+		}
 	} else if (event === 'task.pending') {
 		if (!sub.watch || typeof sub.watch !== 'string') {
 			errors.push(
@@ -991,6 +1011,14 @@ function validateEventSpecificFields(
 			`${prefix}: unknown event type "${event}". Valid types: ${CUE_EVENT_TYPES.join(', ')}`
 		);
 	}
+}
+
+/** How a subscription spells a list of agents (`source_session`, `source_session_ids`). */
+function agentListState(value: unknown): 'absent' | 'ok' | 'malformed' {
+	if (value === undefined || value === null) return 'absent';
+	const isName = (entry: unknown) => typeof entry === 'string' && entry.trim().length > 0;
+	if (typeof value === 'string') return isName(value) ? 'ok' : 'malformed';
+	return Array.isArray(value) && value.length > 0 && value.every(isName) ? 'ok' : 'malformed';
 }
 
 /**

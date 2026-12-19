@@ -86,8 +86,27 @@ export interface BatchCompleteInfo {
 	totalCostUsd: number;
 	/** Number of documents processed */
 	documentsProcessed: number;
+	/** Folder-relative names of the documents the run was given. Absent or empty for a goal run. */
+	documents?: string[];
+	/**
+	 * True when the run ended on an agent error: it was ended while paused on
+	 * one (which also sets `wasStopped`), or ran out with one still standing.
+	 * Cue reports such a run as `failed`.
+	 */
+	failed?: boolean;
+	/**
+	 * True when the agent ended the run with a halt marker. The run's own
+	 * accounting still treats it as run to its end (`wasStopped` stays false);
+	 * Cue reports it as `stopped`.
+	 */
+	halted?: boolean;
 	/** Which engine ran it. Undefined is treated as spec-driven downstream. */
 	kind?: AutoRunKind;
+	/**
+	 * The Cue run whose `action: autorun` launched this run (`BatchRunConfig.cueRunId`).
+	 * Reported back to Cue so the run's `autorun.completed` event continues that chain.
+	 */
+	cueRunId?: string;
 	/** Full final batch result suitable for downstream handoffs. */
 	result?: string;
 	/** Id of the final History entry when it carries the run's programme ("View programme"). */
