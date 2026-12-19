@@ -375,6 +375,23 @@ describe('getWaitingForOtherTabTitle', () => {
 	it('is null when no busy context was computed', () => {
 		expect(getWaitingForOtherTabTitle(queued, null)).toBeNull();
 	});
+
+	it('is null for a read-only message, which runs beside a working write tab', () => {
+		const readOnly = { ...queued, readOnlyMode: true };
+		expect(
+			getWaitingForOtherTabTitle(readOnly, busy([tab('tab-1', 'idle'), tab('tab-2', 'busy')]))
+		).toBeNull();
+	});
+
+	it('counts a closed tab that is still working as a blocker', () => {
+		const closed = { ...tab('tab-2', 'busy', 'Closed'), id: 'tab-2' };
+		const withOrphan = {
+			aiTabs: [tab('tab-1', 'idle')],
+			orphanedThinkingTabs: [closed],
+		} as unknown as Session;
+		const title = getWaitingForOtherTabTitle(queued, getQueueBusyContext(withOrphan, queued));
+		expect(title).toContain('"Closed" is working');
+	});
 });
 
 /**

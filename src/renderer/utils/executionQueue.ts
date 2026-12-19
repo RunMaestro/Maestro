@@ -486,7 +486,9 @@ export function getQueueBusyContext(
 	session: Session,
 	item: Pick<QueuedItem, 'tabId'>
 ): QueueBusyContext {
-	const tabs = session.aiTabs ?? [];
+	// A closed tab that is still working lives in orphanedThinkingTabs. It still
+	// blocks write-mode dispatch, so it counts as busy here too.
+	const tabs = [...(session.aiTabs ?? []), ...(session.orphanedThinkingTabs ?? [])];
 	const targetTab = tabs.find((t) => t.id === item.tabId);
 	return {
 		targetTabBusy: targetTab?.state === 'busy',
@@ -611,10 +613,15 @@ export const WAITING_FOR_OTHER_TAB_LABEL = 'WAITING FOR OTHER TAB';
  * its own tab), and when its own tab is the busy one (the ordinary case).
  */
 export function getWaitingForOtherTabTitle(
-	item: Pick<QueuedItem, 'paused' | 'waitingForConnection' | 'awaitingConsult' | 'forceParallel'>,
+	item: Pick<
+		QueuedItem,
+		'paused' | 'waitingForConnection' | 'awaitingConsult' | 'forceParallel' | 'readOnlyMode'
+	>,
 	busy: QueueBusyContext | null | undefined
 ): string | null {
 	if (!busy || busy.targetTabBusy || busy.otherBusyTabs.length === 0) return null;
+	// Read-only messages run beside a working write tab, so another tab never holds them.
+	if (item.readOnlyMode) return null;
 	if (item.paused || item.waitingForConnection || item.awaitingConsult || item.forceParallel) {
 		return null;
 	}
