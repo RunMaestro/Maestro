@@ -4,8 +4,9 @@
  * Mirrors the Claude Sessions browser shell (same header pattern, close button) and reuses the
  * shared DualPaneFileEditor for the list + markdown editor layout. Gated by the
  * `supportsProjectMemory` capability on the active agent: Claude Code (one flat store per
- * project) and Codex (one nested store per account). The provider differences arrive with
- * the list as a `MemoryLayoutInfo`, so nothing below branches on the provider id.
+ * project), Codex (one nested store per account) and Hermes (two fixed files per Hermes
+ * profile). The provider differences arrive with the list as a `MemoryLayoutInfo`, so
+ * nothing below branches on the provider id.
  *
  * Chrome layout, top to bottom: a title header, a TOOLBAR that carries every
  * control (filter, unlinked chip, Graph, the Edit/Preview switch), the split
@@ -164,6 +165,10 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 
 	const [selectedName, setSelectedName] = useState<string | null>(null);
 	const [originalContent, setOriginalContent] = useState<string>('');
+	// The version of the open file as read from disk. A save hands it back, and
+	// main refuses one that would overwrite a write made since (the agent saves
+	// its memory itself while the viewer is open).
+	const loadedVersionRef = useRef<string | undefined>(undefined);
 	const [editedContent, setEditedContent] = useState<string>('');
 	const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
@@ -342,6 +347,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 					return;
 				}
 				setSelectedName(name);
+				loadedVersionRef.current = result.version;
 				setOriginalContent(result.content ?? '');
 				setEditedContent(result.content ?? '');
 				setHasUnsavedChanges(false);
@@ -391,6 +397,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 					await loadEntry(landing.name);
 				} else {
 					setSelectedName(null);
+					loadedVersionRef.current = undefined;
 					setOriginalContent('');
 					setEditedContent('');
 					setHasUnsavedChanges(false);
@@ -504,11 +511,18 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		setIsSaving(true);
 		setActionError(null);
 		try {
-			const result = await window.maestro.memory.write(target, selectedName, editedContent);
+			const result = await window.maestro.memory.write(
+				target,
+				selectedName,
+				editedContent,
+				loadedVersionRef.current
+			);
 			if (!result.success) {
+				// A refused save (the file changed on disk) keeps the edits in the editor.
 				setActionError(result.error || 'Failed to save memory');
 				return;
 			}
+			loadedVersionRef.current = result.version;
 			setOriginalContent(editedContent);
 			setHasUnsavedChanges(false);
 			setSuccessMessage('Changes saved');
@@ -620,8 +634,11 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 	useCommandKeyShortcut('g', handleOpenGraph, !createModalOpen);
 	useCommandKeyShortcut('u', toggleOrphanFilter, !createModalOpen);
 
+	// Hidden until the store says, and for a provider that reads a fixed set of files.
+	const canCreate = layout?.allowsNewEntries === true;
+
 	const handleCreate = useCallback(() => {
-		if (!projectPath) return;
+		if (!projectPath || !canCreate) return;
 		if (hasUnsavedChanges) {
 			const discard = window.confirm('You have unsaved changes on the current file. Discard them?');
 			if (!discard) return;
@@ -630,7 +647,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		setCreateName(suggestNewFilename(existing, layout));
 		setCreateError(null);
 		setCreateModalOpen(true);
-	}, [projectPath, entries, hasUnsavedChanges, layout]);
+	}, [projectPath, canCreate, entries, hasUnsavedChanges, layout]);
 
 	const closeCreateModal = useCallback(() => {
 		setCreateModalOpen(false);
@@ -678,7 +695,9 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 			filteredEntries.map((e) => {
 				const isCurrent = e.name === selectedName;
 				const snippet = matches?.get(e.name);
-				const meta = `${formatSize(e.size)} • modified ${formatRelativeTime(e.modifiedAt)}`;
+				const meta = e.missing
+					? 'not created yet - saving creates it'
+					: `${formatSize(e.size)} • modified ${formatRelativeTime(e.modifiedAt)}`;
 				const orphaned = orphanSet.has(e.name);
 				const description = orphaned ? `${meta}\nunlinked - nothing points at this` : meta;
 				return {
@@ -871,14 +890,16 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 					</span>
 				</div>
 				<div className="flex items-center gap-2">
-					<HeaderActionButton
-						theme={theme}
-						onClick={handleCreate}
-						icon={<Plus />}
-						title="Create a new memory file"
-					>
-						New Memory
-					</HeaderActionButton>
+					{canCreate && (
+						<HeaderActionButton
+							theme={theme}
+							onClick={handleCreate}
+							icon={<Plus />}
+							title="Create a new memory file"
+						>
+							New Memory
+						</HeaderActionButton>
+					)}
 					<button
 						onClick={onClose}
 						className="p-2 rounded hover:bg-white/5 transition-colors"
@@ -979,9 +1000,11 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 								? `${agentDisplayName} has not written any memories on this account yet.`
 								: 'No memory files yet for this project.'}
 						</div>
-						<HeaderActionButton theme={theme} onClick={handleCreate} icon={<Plus />}>
-							Create first memory
-						</HeaderActionButton>
+						{canCreate && (
+							<HeaderActionButton theme={theme} onClick={handleCreate} icon={<Plus />}>
+								Create first memory
+							</HeaderActionButton>
+						)}
 					</div>
 				) : (
 					<DualPaneFileEditor

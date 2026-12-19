@@ -9,7 +9,7 @@
 export interface MemoryTarget {
 	/** The agent's project root. Claude keys its memory store by it. */
 	projectPath: string;
-	/** Provider id (`claude-code`, `codex`). */
+	/** Provider id (`claude-code`, `codex`, `hermes`). */
 	toolType: string;
 	/**
 	 * The Maestro agent id. Resolves the account dir the agent actually runs
@@ -27,6 +27,12 @@ export interface MemoryEntry {
 	modifiedAt: string; // ISO8601
 	/** The viewer may not delete this file (an index, or a file the provider regenerates). */
 	protected?: boolean;
+	/**
+	 * A file the provider reads but has not created yet (Hermes creates `USER.md`
+	 * on its first save there). Listed so it can be written; empty when read,
+	 * `size` is 0, both dates are '', and it counts toward no stats.
+	 */
+	missing?: boolean;
 }
 
 export interface MemoryStats {
@@ -52,6 +58,11 @@ export interface MemoryLayoutInfo {
 	newEntryDir: string;
 	/** Whether entries link to each other, so an unreferenced entry means something. */
 	tracksLinks: boolean;
+	/**
+	 * Whether the viewer may add a file. False when the provider reads a fixed set
+	 * of files (Hermes: `MEMORY.md` and `USER.md`), so a new one would never load.
+	 */
+	allowsNewEntries: boolean;
 }
 
 export interface MemoryListResponse {
@@ -62,6 +73,39 @@ export interface MemoryListResponse {
 	stats?: MemoryStats;
 	layout?: MemoryLayoutInfo;
 	error?: string;
+}
+
+/**
+ * The version of a memory file that does not exist on disk (a fixed file the
+ * provider has not created yet). Every other version is the SHA-256 of the
+ * file's bytes, which the viewer hands back on save so main can refuse to
+ * overwrite a file that changed after it was read.
+ */
+export const ABSENT_MEMORY_VERSION = 'absent';
+
+/**
+ * Why a save was refused to keep a write the viewer never saw:
+ * - `changed-on-disk`: the file is not the one the viewer loaded (the agent, or
+ *   anything else, wrote it since);
+ * - `agent-writing`: the agent holds its write lock on the file right now.
+ */
+export type MemoryWriteConflict = 'changed-on-disk' | 'agent-writing';
+
+export interface MemoryReadResponse {
+	success: boolean;
+	content?: string;
+	/** Pass back as `expectedVersion` when saving this content. */
+	version?: string;
+	error?: string;
+}
+
+export interface MemoryWriteResponse {
+	success: boolean;
+	/** The version of the file as written, for the next save. */
+	version?: string;
+	error?: string;
+	/** Set when the save was refused because the file moved under the viewer. */
+	conflict?: MemoryWriteConflict;
 }
 
 /** The index every store pins to the top of its list. */

@@ -36,6 +36,7 @@ import { getAgentConfigsStore, getSessionsStore, getSettingsStore } from '../sto
 import { filterLiveAgents } from '../../shared/agentVisibility';
 import {
 	resolveAgentAccountDir as resolveAccountDirForAgent,
+	resolveAgentEnvValue,
 	type AgentAccountDirInput,
 } from '../../shared/agentAccountDir';
 import {
@@ -134,4 +135,24 @@ export function resolveLiveAgentAccountDir(
 		env: options.env ?? process.env,
 		homeDir: options.homeDir ?? os.homedir(),
 	});
+}
+
+/**
+ * The value one env var takes in an agent's local spawn (`resolveAgentEnvValue`),
+ * from the same stored layers as {@link resolveLiveAgentAccountDir}.
+ */
+export function resolveLiveAgentEnvValue(
+	agent: AgentAccountDirInput,
+	name: string,
+	options: AgentAccountDirOptions = {}
+): string | undefined {
+	return resolveAgentEnvValue(
+		agent,
+		{
+			agentLevelEnvVars: options.agentLevelEnvVars ?? readAgentLevelEnvVars(agent.toolType),
+			globalShellEnvVars: options.globalShellEnvVars ?? readGlobalShellEnvVars(),
+			env: options.env ?? process.env,
+		},
+		name
+	);
 }

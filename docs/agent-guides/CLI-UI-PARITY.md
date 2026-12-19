@@ -773,7 +773,13 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     task counts but not `truncated` / `totalFound`. Closing it means returning
     those two fields from that message and adding a verb over it
     (`auto-run docs <agent> --json`).
-13. **Cue's `autorun.completed` for a CLI-run Auto Run.** A run the desktop
+13. **The Memory Viewer's list, read, save, new and delete** (Claude Code,
+    Codex and Hermes). No verb reaches `memory:list`, `memory:read`,
+    `memory:write`, `memory:create` or `memory:delete`; `open memory-viewer`
+    only shows the modal. The verbs belong over the same `resolveMemoryLayout()`
+    and `memory-manager.ts` functions the IPC handlers call. `memory` is taken
+    by Pianola, so the name is `agent-memory <list|show|write|delete> <agent>`.
+14. **Cue's `autorun.completed` for a CLI-run Auto Run.** A run the desktop
     drives reports its end to Cue (`reportAutoRunCompletedToCue()` in
     `src/renderer/services/autoRunCompletion.ts`), so `auto-run --launch` and
     `goal-run --visible` fire the event. `maestro-cli playbook` and a headless
