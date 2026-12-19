@@ -479,6 +479,11 @@ export interface QueueBusyContext {
 	 * reply, so every message queued behind it stays put regardless of other tabs.
 	 */
 	targetTabConsultHeld: boolean;
+	/**
+	 * An item ahead of this one in the queue holds a connection barrier, so nothing
+	 * behind it dispatches until that barrier clears (see firstRunnableQueueIndex).
+	 */
+	precedingConnectionHold: boolean;
 }
 
 /**
@@ -489,15 +494,19 @@ export interface QueueBusyContext {
  */
 export function getQueueBusyContext(
 	session: Session,
-	item: Pick<QueuedItem, 'tabId'>
+	item: Pick<QueuedItem, 'id' | 'tabId'>
 ): QueueBusyContext {
 	// A closed tab that is still working lives in orphanedThinkingTabs. It still
 	// blocks write-mode dispatch, so it counts as busy here too.
 	const tabs = [...(session.aiTabs ?? []), ...(session.orphanedThinkingTabs ?? [])];
 	const targetTab = tabs.find((t) => t.id === item.tabId);
+	const queue = session.executionQueue ?? [];
+	const position = queue.findIndex((queued) => queued.id === item.id);
 	return {
 		targetTabBusy: targetTab?.state === 'busy',
-		targetTabConsultHeld: hasConsultHoldForTab(session.executionQueue ?? [], item.tabId),
+		targetTabConsultHeld: hasConsultHoldForTab(queue, item.tabId),
+		precedingConnectionHold:
+			position > 0 && queue.slice(0, position).some((queued) => queued.waitingForConnection),
 		otherBusyTabs: tabs
 			.filter((t) => t.id !== item.tabId && t.state === 'busy')
 			.map((t) => ({ id: t.id, displayName: getTabDisplayName(t) })),
@@ -529,7 +538,7 @@ export interface ForceSendEligibility extends QueueBusyContext {
  */
 export function getForceSendEligibility(
 	session: Session,
-	item: Pick<QueuedItem, 'tabId' | 'awaitingConsult'>,
+	item: Pick<QueuedItem, 'id' | 'tabId' | 'awaitingConsult'>,
 	opts: { forcedParallelEnabled: boolean }
 ): ForceSendEligibility {
 	const busy = getQueueBusyContext(session, item);
@@ -615,7 +624,8 @@ export const WAITING_FOR_OTHER_TAB_LABEL = 'WAITING FOR OTHER TAB';
  * card names the tab it is waiting on.
  *
  * Returns null when another reason already explains the wait (held, waiting for
- * the connection or a consult, or its tab is held by an earlier consult), when
+ * the connection or a consult, an earlier item waits for the connection, or its
+ * tab is held by an earlier consult), when
  * the item was force-sent (it waits only for its own tab), and when its own tab
  * is the busy one (the ordinary case). A pending provider retry on the item's tab
  * is handled by the caller, which knows the retry store's reactive state.
@@ -630,6 +640,8 @@ export function getWaitingForOtherTabTitle(
 	if (!busy || busy.targetTabBusy || busy.otherBusyTabs.length === 0) return null;
 	// Read-only messages run beside a working write tab, so another tab never holds them.
 	if (item.readOnlyMode) return null;
+	// An earlier connection barrier holds the whole queue, whatever the other tabs do.
+	if (busy.precedingConnectionHold) return null;
 	if (item.paused || item.waitingForConnection || item.awaitingConsult || item.forceParallel) {
 		return null;
 	}

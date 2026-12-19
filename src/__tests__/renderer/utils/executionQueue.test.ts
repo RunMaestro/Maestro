@@ -278,7 +278,7 @@ describe('resolveQueuedItemTabName', () => {
 describe('shouldOfferForceSend', () => {
 	const tab = (id: string, state: 'idle' | 'busy') => ({ id, state }) as unknown as AITab;
 	const session = (tabs: AITab[]) => ({ aiTabs: tabs }) as unknown as Session;
-	const queued = { tabId: 'tab-1' };
+	const queued = { id: 'q1', tabId: 'tab-1' };
 	const eligibility = (tabs: AITab[], forcedParallelEnabled = true) =>
 		getForceSendEligibility(session(tabs), queued, { forcedParallelEnabled });
 
@@ -423,6 +423,29 @@ describe('getWaitingForOtherTabTitle', () => {
 		expect(
 			getWaitingForOtherTabTitle(followUp, getQueueBusyContext(sessionElsewhere, followUp))
 		).toContain('"Refactor" is working');
+	});
+
+	it('is null for an item behind an earlier connection barrier, whose own flag is unset', () => {
+		// The barrier item sits ahead in the queue; the queue selector stops there.
+		const barrier: QueuedItem = { ...tabItem('barrier', 'tab-1'), waitingForConnection: true };
+		const followUp = tabItem('q2', 'tab-3');
+		const session = {
+			aiTabs: [tab('tab-1', 'idle'), tab('tab-2', 'busy', 'Refactor'), tab('tab-3', 'idle')],
+			executionQueue: [barrier, followUp],
+		} as unknown as Session;
+		expect(getWaitingForOtherTabTitle(followUp, getQueueBusyContext(session, followUp))).toBeNull();
+	});
+
+	it('still names the other tab for an item ahead of a connection barrier', () => {
+		const barrier: QueuedItem = { ...tabItem('barrier', 'tab-1'), waitingForConnection: true };
+		const first = tabItem('q1', 'tab-3');
+		const session = {
+			aiTabs: [tab('tab-1', 'idle'), tab('tab-2', 'busy', 'Refactor'), tab('tab-3', 'idle')],
+			executionQueue: [first, barrier],
+		} as unknown as Session;
+		expect(getWaitingForOtherTabTitle(first, getQueueBusyContext(session, first))).toContain(
+			'"Refactor" is working'
+		);
 	});
 });
 
