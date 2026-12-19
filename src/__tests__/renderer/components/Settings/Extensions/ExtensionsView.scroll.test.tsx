@@ -5,11 +5,12 @@
  * new identity on every refresh; it must fire only when a different tile opens.
  */
 
-import { cleanup, render } from '@testing-library/react';
+import { cleanup } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mockTheme } from '../../../../helpers/mockTheme';
+import { renderWithLayerStack } from '../../../../helpers/renderWithLayerStack';
 
-let extensionsList: Array<{ key: string; id: string; flag?: string }> = [];
+let extensionsList: Array<{ key: string; id: string; name: string; flag?: string }> = [];
 
 vi.mock('../../../../../renderer/components/Settings/Extensions/useExtensions', () => ({
 	useExtensions: () => ({
@@ -38,8 +39,8 @@ import { ExtensionsView } from '../../../../../renderer/components/Settings/Exte
 
 function tiles() {
 	return [
-		{ key: 'builtin:aCappella', id: 'aCappella', flag: 'aCappella' },
-		{ key: 'builtin:maestroCue', id: 'maestroCue', flag: 'maestroCue' },
+		{ key: 'builtin:aCappella', id: 'aCappella', name: 'A Cappella', flag: 'aCappella' },
+		{ key: 'builtin:maestroCue', id: 'maestroCue', name: 'Maestro Cue', flag: 'maestroCue' },
 	];
 }
 
@@ -56,7 +57,7 @@ describe('ExtensionsView details scroll', () => {
 		document.body.appendChild(scroller);
 
 		extensionsList = tiles();
-		const { rerender } = render(view('aCappella'), { container: scroller });
+		const { rerender } = renderWithLayerStack(view('aCappella'), { container: scroller });
 
 		scroller.scrollTop = 400;
 		// A refresh: same tiles, fresh objects.

@@ -126,6 +126,7 @@ describe('a participant’s !autorun in a headless chat', () => {
 			paths,
 			repository: {
 				listAgents: () => agents(),
+				listGroups: () => [],
 				getAgent: (id: string) => agents().find((agent) => agent.id === id),
 			} as never,
 			bus,
