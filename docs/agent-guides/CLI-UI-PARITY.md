@@ -773,6 +773,17 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     task counts but not `truncated` / `totalFound`. Closing it means returning
     those two fields from that message and adding a verb over it
     (`auto-run docs <agent> --json`).
+13. **Cue's `autorun.completed` for a CLI-run Auto Run.** A run the desktop
+    drives reports its end to Cue (`reportAutoRunCompletedToCue()` in
+    `src/renderer/services/autoRunCompletion.ts`), so `auto-run --launch` and
+    `goal-run --visible` fire the event. `maestro-cli playbook` and a headless
+    `goal-run` run the Auto Run in the CLI process, which never reports it, so
+    no `autorun.completed` subscription fires for them, even with the
+    desktop's engine running; the standalone `cue engine` has no Auto Run to
+    observe at all. Closing it means sending a `CueAutoRunCompletion` from the
+    CLI runners when the desktop is up (a WS route to
+    `cue:notifyAutoRunCompleted`), and deciding what a headless engine does
+    with it.
 
 ### Interactive shell code blocks
 

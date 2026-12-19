@@ -386,6 +386,7 @@ Either field alone identifies the source. Give both and an agent that matches ei
 - That link is held in memory while the run is going, so it does not survive Maestro restarting or Cue being switched off in the meantime: such a run ends as a new chain. A launch that starts no run (every task already checked, the agent busy with another Auto Run) fires no event at all
 - A run on a hosted (Federation) agent fires it too, from the desktop that shows the run end. Such a run reports `completed` or `stopped` only: a run that failed, or that its agent halted, reads as `completed` there. It always starts a new chain, and after a Kill on the host it can fire before the host's processes have exited
 - The Auto Run must be driven by the Maestro desktop app (or a browser connected to it). A headless `maestro-cli cue engine` has no Auto Run to observe
+- A run started with `maestro-cli playbook`, or with `maestro-cli goal-run` without `--visible`, fires no event: those commands run the Auto Run in the CLI process, outside the desktop app, so Cue never sees it end. `maestro-cli auto-run --launch` and `maestro-cli goal-run --visible` start the run in the desktop app, and that run does fire it
 
 **Example:**
 

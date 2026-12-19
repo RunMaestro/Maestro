@@ -266,6 +266,7 @@ Auto Run is renderer-owned, so the event starts there: the client that draws a r
 - **The return value counts subscriptions that had a run accepted**, not matches: `onDispatch` hands back `dispatchSubscription()`'s count.
 - **The IPC channel never throws for a switched-off Cue.** Every Auto Run reports, so `cue:notifyAutoRunCompleted` answers `0` when the Encore flag is off or there is no engine. It is on the web-bridge allowlist (`bridgeDenyList.ts`) so a run a browser client drives reports too; its argument goes through `parseCueAutoRunCompletion()`.
 - **Not in the standalone engine.** `maestro-cli cue engine` has no renderer and so no Auto Run end to observe.
+- **Not for a CLI-run playbook.** `maestro-cli playbook` and `maestro-cli goal-run` (without `--visible`) run the Auto Run in the CLI process (`src/cli/services/`), which never calls `cue:notifyAutoRunCompleted`, so such a run fires no `autorun.completed` even while the desktop's engine is up. `maestro-cli auto-run --launch` and `goal-run --visible` run in the renderer and do report. Tracked under Open gaps in `docs/agent-guides/CLI-UI-PARITY.md`.
 
 ### Presence (`cue-presence-monitor.ts`)
 
