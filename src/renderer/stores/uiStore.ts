@@ -106,6 +106,8 @@ export interface UIStoreState {
 	// Session list filter
 	showUnreadOnly: boolean;
 	showUnreadAgentsOnly: boolean;
+	foldWorkingAgents: boolean;
+	workingSectionCollapsed: boolean;
 	preFilterActiveTabId: string | null;
 	preTerminalFileTabId: string | null;
 
@@ -279,6 +281,10 @@ export interface UIStoreActions {
 	toggleShowUnreadOnly: () => void;
 	setShowUnreadAgentsOnly: (show: boolean | ((prev: boolean) => boolean)) => void;
 	toggleShowUnreadAgentsOnly: () => void;
+	setFoldWorkingAgents: (fold: boolean | ((prev: boolean) => boolean)) => void;
+	toggleFoldWorkingAgents: () => void;
+	setWorkingSectionCollapsed: (collapsed: boolean | ((prev: boolean) => boolean)) => void;
+	toggleWorkingSectionCollapsed: () => void;
 	setPreFilterActiveTabId: (id: string | null) => void;
 	setPreTerminalFileTabId: (id: string | null) => void;
 	setPianolaView: (view: 'chat' | 'dashboard') => void;
@@ -439,6 +445,8 @@ export const useUIStore = create<UIStore>()((set) => ({
 	bookmarksCollapsed: false,
 	showUnreadOnly: false,
 	showUnreadAgentsOnly: false,
+	foldWorkingAgents: false,
+	workingSectionCollapsed: true,
 	preFilterActiveTabId: null,
 	preTerminalFileTabId: null,
 	pianolaView: 'dashboard',
@@ -513,6 +521,16 @@ export const useUIStore = create<UIStore>()((set) => ({
 	setShowUnreadAgentsOnly: (v) =>
 		set((s) => ({ showUnreadAgentsOnly: resolve(v, s.showUnreadAgentsOnly) })),
 	toggleShowUnreadAgentsOnly: () => set((s) => ({ showUnreadAgentsOnly: !s.showUnreadAgentsOnly })),
+	setFoldWorkingAgents: (v) => set((s) => ({ foldWorkingAgents: resolve(v, s.foldWorkingAgents) })),
+	toggleFoldWorkingAgents: () =>
+		set((s) => ({
+			foldWorkingAgents: !s.foldWorkingAgents,
+			workingSectionCollapsed: !s.foldWorkingAgents ? true : s.workingSectionCollapsed,
+		})),
+	setWorkingSectionCollapsed: (v) =>
+		set((s) => ({ workingSectionCollapsed: resolve(v, s.workingSectionCollapsed) })),
+	toggleWorkingSectionCollapsed: () =>
+		set((s) => ({ workingSectionCollapsed: !s.workingSectionCollapsed })),
 	setPreFilterActiveTabId: (id) => set({ preFilterActiveTabId: id }),
 	setPreTerminalFileTabId: (id) => set({ preTerminalFileTabId: id }),
 	setPianolaView: (view) => set({ pianolaView: view }),

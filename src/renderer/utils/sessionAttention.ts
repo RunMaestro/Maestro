@@ -43,15 +43,66 @@ export function outageIdsFromSignature(signature: string): Set<string> {
  * semantics differ (parent-of-active rollup, active group chat, per-row), and
  * an active idle agent does not "need attention".
  */
-export function sessionNeedsAttention(session: Session, ctx: AttentionContext): boolean {
+/**
+ * Three-way inbox classification used when folding active background work out
+ * of the unread ("needs attention") Left Bar view:
+ * - `needs_human`: unread visible tab, error state, or stuck resilience outage.
+ * - `working`: actively running (busy, Auto Run batch, or headless process)
+ *   with nothing currently asking for human input.
+ * - `quiet`: idle and read.
+ */
+export type SessionInboxBucket = 'needs_human' | 'working' | 'quiet';
+
+/**
+ * True when an agent is actively waiting on human judgment (unread visible tab,
+ * error state, or stuck auto-retrying an outage).
+ */
+export function sessionNeedsHumanAttention(session: Session, ctx: AttentionContext): boolean {
 	// Visible tabs only: a hidden cross-agent consult tab draws no chip, so an
 	// unread on one is a badge the user has no way to clear.
 	if (hasUnreadVisibleTab(session.aiTabs)) return true;
-	if (session.state === 'busy' || session.state === 'error') return true;
-	if ((ctx.headlessCounts?.[session.id] ?? 0) > 0) return true;
-	if (ctx.batchSessionIds.has(session.id)) return true;
+	if (session.state === 'error') return true;
 	if (ctx.stuckOutageIds.has(session.id)) return true;
 	return false;
+}
+
+/**
+ * True when an agent is executing work in the background (busy turn, Auto Run
+ * batch, or host-owned headless process).
+ */
+export function sessionIsWorking(session: Session, ctx: AttentionContext): boolean {
+	if (session.state === 'busy') return true;
+	if ((ctx.headlessCounts?.[session.id] ?? 0) > 0) return true;
+	if (ctx.batchSessionIds.has(session.id)) return true;
+	return false;
+}
+
+/**
+ * Classify a parent agent together with its worktree children for Inbox-Zero
+ * triage. Any human-attention signal on parent or child wins over `working`.
+ */
+export function classifySessionInboxBucket(
+	session: Session,
+	children: readonly Session[] | undefined,
+	ctx: AttentionContext
+): SessionInboxBucket {
+	if (
+		sessionNeedsHumanAttention(session, ctx) ||
+		(children?.some((child) => sessionNeedsHumanAttention(child, ctx)) ?? false)
+	) {
+		return 'needs_human';
+	}
+	if (
+		sessionIsWorking(session, ctx) ||
+		(children?.some((child) => sessionIsWorking(child, ctx)) ?? false)
+	) {
+		return 'working';
+	}
+	return 'quiet';
+}
+
+export function sessionNeedsAttention(session: Session, ctx: AttentionContext): boolean {
+	return sessionNeedsHumanAttention(session, ctx) || sessionIsWorking(session, ctx);
 }
 
 /**
