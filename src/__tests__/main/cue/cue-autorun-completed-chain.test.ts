@@ -9,6 +9,9 @@
  * a launch, and `endOf()` is the report a run makes when it ends.
  */
 
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { CueConfig, CueSubscription } from '../../../main/cue/cue-types';
 
@@ -135,14 +138,27 @@ const depthsOf = (onCueRun: ReturnType<typeof startEngine>['onCueRun']) =>
 	onCueRun.mock.calls.map(([request]) => request.chainDepth ?? 0);
 
 describe('autorun.completed that starts the next Auto Run', () => {
+	// The engine falls back to the boundary preset saved in the data directory
+	// for its chain depth limit. Without a data directory of its own the suite
+	// reads the machine's live settings, and a saved preset with a higher limit
+	// (power-user allows 12 hops) moves the depth this suite asserts.
+	let userDataDir: string;
+	let prevUserData: string | undefined;
+
 	beforeEach(() => {
 		vi.clearAllMocks();
 		vi.useFakeTimers();
 		cueMocks.resetWatchers();
+		userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-autorun-chain-userdata-'));
+		prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = userDataDir;
 	});
 
 	afterEach(() => {
 		vi.useRealTimers();
+		if (prevUserData === undefined) delete process.env.MAESTRO_USER_DATA;
+		else process.env.MAESTRO_USER_DATA = prevUserData;
+		fs.rmSync(userDataDir, { recursive: true, force: true });
 	});
 
 	it('hands each launch the id of the Cue run making it', async () => {
