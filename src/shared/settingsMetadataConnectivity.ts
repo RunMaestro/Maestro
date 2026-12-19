@@ -112,6 +112,13 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: false,
 		category: 'updates',
 	},
+	harnessRulesFailureCue: {
+		description:
+			'For the machine that publishes Claude dialog fixes (harness rules): the name of the Cue subscription that runs the publisher cycle. When a Claude TUI turn or the canary fails and no newer rules pack cures it, Maestro fires that subscription at once (at most every 15 minutes) instead of waiting for its schedule. Empty does nothing.',
+		type: 'string',
+		default: '',
+		category: 'updates',
+	},
 	autoInstallUpdatesMaxWaitHours: {
 		description:
 			'With autoInstallUpdates on: the longest an Auto Run may still need for the update to wait for it to finish. A run projected to take longer is saved and resumed after the restart instead. 0 never waits for a run that can resume.',

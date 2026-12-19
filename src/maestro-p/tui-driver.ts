@@ -441,6 +441,10 @@ export function selectedRefusalOption(screen: string): string | null {
 // a resumed conversation's own "❯ No, ..." line must never stop a run.
 const DIALOG_FOOTER_REGEX = /Enter\s*to\s*confirm|Esc\s*to\s*(?:cancel|exit)/i;
 
+// A selector glyph in the ANSI-stripped output: the cheap cue that a chunk may
+// have painted a dialog's options.
+const SELECTOR_GLYPH_REGEX = /[›❯]/;
+
 // Rows of screen a failure report carries. A dialog or an error banner fits;
 // a whole transcript does not belong in an error message.
 const FAILURE_SCREEN_MAX_ROWS = 24;
@@ -613,6 +617,22 @@ export class TuiDriver extends EventEmitter {
 		return held ? readDialogShape(screen, held.rule.shape).kind : 'none';
 	}
 
+	/**
+	 * The select dialog a rule answers that `screen` shows whole, its selector
+	 * parked on an option the rule does not answer with: a dialog still waiting
+	 * for its answer. Read off the grid, not the rolling buffer, because claude
+	 * (2.1.353) repaints only the cells that change: a dialog that replaces
+	 * another one (the next add-dir dialog, once the last was answered) can come
+	 * up without its heading ever being written again.
+	 */
+	private waitingDialogOnScreen(screen: string): HeldDialog | null {
+		for (const held of this.heldDialogRules) {
+			if (held.rule.kind !== 'select-dialog') continue;
+			if (readDialogSelection(screen, held.rule.shape) === 'other') return held.rule.id;
+		}
+		return null;
+	}
+
 	async start(): Promise<void> {
 		if (this.ptyProcess) {
 			throw new Error('TuiDriver.start() called twice');
@@ -754,12 +774,18 @@ export class TuiDriver extends EventEmitter {
 	// A startup dialog this driver does not know, whose highlighted option quits
 	// or refuses: stop, never press Enter on it, and name it (see
 	// selectedRefusalOption). `requireFooter` is for the READY check, where the
-	// `❯` could also be the input prompt or an old conversation line. Returns
-	// whether the run was stopped.
+	// `❯` could also be the input prompt or an old conversation line. A dialog a
+	// rule answers is never unknown: it is held and answered instead, whatever
+	// the rolling-buffer cue missed. Returns whether a dialog holds the run (it
+	// was stopped, or a rule's dialog is being answered): no tap, no `ready`.
 	private blockRefusingDialog(requireFooter: boolean, screen = this.startupScreen()): boolean {
 		const refusal = selectedRefusalOption(screen);
 		if (refusal === null) return false;
 		if (requireFooter && !DIALOG_FOOTER_REGEX.test(screen)) return false;
+		if (this.waitingDialogOnScreen(screen) !== null) {
+			this.answerHeldDialogs(screen);
+			if (this.heldDialog !== null || this.isSelectingTrust()) return true;
+		}
 		this.trustRefused = true;
 		this.clearReadyTimers();
 		this.emit('startup-dialog-blocked', refusal);
@@ -789,18 +815,36 @@ export class TuiDriver extends EventEmitter {
 	// (answered "Copy to <email> and continue"). Until the replayed screen shows the whole
 	// dialog, wait: heldDialog holds off the blind taps and `ready` meanwhile.
 	// The add-dir dialog comes once per directory, so this runs again for each:
-	// confirming clears the rolling buffer, and the next dialog paints its
-	// heading afresh.
+	// confirming clears the rolling buffer, and the next dialog is found by its
+	// heading if claude paints it afresh, else by its options on the grid.
 	//
 	// Only a dialog that is the last thing on a screen held still for
 	// ADD_DIR_SETTLE_MS is answered (see dialog-shape.ts). Its wording elsewhere,
 	// such as a resumed conversation about the dialog, releases the hold.
-	private answerHeldDialogs(): void {
-		const candidates = this.heldDialogRules
+	//
+	// The heading cue misses a dialog claude repaints over the one just answered
+	// (see waitingDialogOnScreen), so once a dialog has been answered, a chunk
+	// that paints a selector before `ready` is read off the grid as well. After
+	// `ready` the editor's own `❯` is on nearly every chunk, so that would replay
+	// the grid per keystroke. `knownScreen` is a grid the caller already replayed.
+	private answerHeldDialogs(knownScreen?: string): void {
+		let screen = knownScreen;
+		let candidates = this.heldDialogRules
 			.filter((held) => held.rule.id === this.heldDialog || held.prompt.test(this.rollingBuffer))
 			.map((held) => held.rule.id);
+		if (
+			candidates.length === 0 &&
+			(screen !== undefined ||
+				(!this.readyEmitted &&
+					this.lastDialogAnswerAt !== null &&
+					SELECTOR_GLYPH_REGEX.test(this.rollingBuffer)))
+		) {
+			screen ??= replayTerminalScreen(this.startupCapture);
+			const waiting = this.waitingDialogOnScreen(screen);
+			if (waiting !== null) candidates = [waiting];
+		}
 		if (candidates.length === 0) return;
-		const screen = replayTerminalScreen(this.startupCapture);
+		screen ??= replayTerminalScreen(this.startupCapture);
 		// After `ready` a dialog replaces the input editor box. While the box is
 		// drawn, a heading on screen is text: the conversation's, or the prompt
 		// being typed, which can quote a dialog's wording on a row of its own.

@@ -8,6 +8,14 @@ import { claudeTurnMayUseTui, type ClaudeTokenModeSource } from '../claudeTokenM
 export const HARNESS_RULE_UPDATES_SETTING = 'harnessRuleUpdates';
 export const HARNESS_RULE_UPDATES_DEFAULT = true;
 
+/**
+ * Settings key, for the machine that publishes packs. The name of a Cue
+ * subscription (the publisher cycle) fired as soon as a Claude TUI turn or the
+ * canary fails and no newer pack cures it, instead of waiting for its schedule.
+ * Unset (the default) does nothing. No UI: set it with `maestro-cli settings set`.
+ */
+export const HARNESS_RULES_FAILURE_CUE_SETTING = 'harnessRulesFailureCue';
+
 /** The agent fields the effective state reads. */
 export type HarnessRulesAgentFields = ClaudeTokenModeSource & {
 	toolType: string;

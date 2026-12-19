@@ -57,6 +57,8 @@ export const HARNESS_RULES_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 export const HARNESS_RULES_CHECK_JITTER_MS = 30 * 60 * 1000;
 /** A failed turn or canary forces at most one check per this window. */
 export const HARNESS_RULES_FORCED_CHECK_MIN_INTERVAL_MS = 2 * 60 * 1000;
+/** An uncured failure is reported (onUncuredFailure) at most once per this window. */
+export const HARNESS_RULES_UNCURED_REPORT_MIN_INTERVAL_MS = 15 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 20 * 1000;
 const STATE_FILE = 'state.json';
 
@@ -77,6 +79,13 @@ export interface HarnessRulesServiceDeps {
 	maestroVersion: string;
 	/** The installed Claude Code version, or null when it cannot be read. */
 	readClaudeVersion: () => Promise<string | null>;
+	/**
+	 * A Claude TUI turn or the canary failed and the forced check brought no
+	 * newer pack: no rule anyone has published cures it. The publisher's machine
+	 * fires its publisher cycle from here (HARNESS_RULES_FAILURE_CUE_SETTING).
+	 * Throttled to one call per HARNESS_RULES_UNCURED_REPORT_MIN_INTERVAL_MS.
+	 */
+	onUncuredFailure?: () => void;
 	fetch?: typeof fetchWithBodyTimeout;
 	now?: () => number;
 	random?: () => number;
@@ -105,6 +114,7 @@ export class HarnessRulesService {
 	private nextCheckAt: number | null = null;
 	private inFlight: Promise<HarnessRulesCheckOutcome> | null = null;
 	private lastForcedAt = 0;
+	private lastUncuredReportAt: number | null = null;
 	private wasActive = false;
 
 	constructor(deps: HarnessRulesServiceDeps) {
@@ -235,7 +245,29 @@ export class HarnessRulesService {
 		await this.check('failure');
 		const serial = await this.currentSerial();
 		const newer = serial !== null && (ranWithSerial === null || serial > ranWithSerial);
+		if (!newer) this.reportUncuredFailure();
 		return { newer, serial };
+	}
+
+	/** The TUI canary failed. Forces a check; no pack it brings is newer: uncured. */
+	async recoverFromCanaryFailure(): Promise<void> {
+		const before = await this.currentSerial();
+		await this.check('canary');
+		if ((await this.currentSerial()) === before) this.reportUncuredFailure();
+	}
+
+	private reportUncuredFailure(): void {
+		const report = this.deps.onUncuredFailure;
+		if (!report) return;
+		const now = this.now();
+		if (
+			this.lastUncuredReportAt !== null &&
+			now - this.lastUncuredReportAt < HARNESS_RULES_UNCURED_REPORT_MIN_INTERVAL_MS
+		) {
+			return;
+		}
+		this.lastUncuredReportAt = now;
+		report();
 	}
 
 	/** The serial of the stored pack if it verifies now, else null (built-ins alone). */

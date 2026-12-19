@@ -188,6 +188,7 @@ import { HARNESS_RULES_DIR_NAME } from '../shared/harness-rules/contract';
 import {
 	HARNESS_RULE_UPDATES_DEFAULT,
 	HARNESS_RULE_UPDATES_SETTING,
+	HARNESS_RULES_FAILURE_CUE_SETTING,
 	type HarnessRulesAgentFields,
 } from '../shared/harness-rules/status';
 import type { ProcessConfig as ProcessSpawnConfig } from './process-manager/types';
@@ -1757,6 +1758,27 @@ app
 			return usageRefreshScheduler;
 		};
 
+		// The publisher's machine names its publisher cycle here: a failure no pack
+		// cures fires it at once instead of on its schedule.
+		const fireHarnessRulesFailureCue = (): void => {
+			const name = store.get(HARNESS_RULES_FAILURE_CUE_SETTING, '');
+			if (typeof name !== 'string' || name.trim() === '') return;
+			if (!isEncoreFeatureEnabled(store, 'maestroCue') || !cueEngine) {
+				logger.warn(
+					`A Claude TUI failure no pack cures could not fire "${name}": Maestro Cue is not running.`,
+					'[HarnessRules]'
+				);
+				return;
+			}
+			const fired = cueEngine.triggerSubscription(name.trim());
+			logger[fired ? 'info' : 'warn'](
+				fired
+					? `A Claude TUI failure no pack cures fired the Cue subscription "${name}".`
+					: `A Claude TUI failure no pack cures could not fire "${name}": no enabled Cue subscription has that name.`,
+				'[HarnessRules]'
+			);
+		};
+
 		const ensureHarnessRulesService = (): HarnessRulesService => {
 			if (!harnessRulesService) {
 				const { HarnessRulesService: RulesService, setHarnessRulesService } =
@@ -1773,6 +1795,7 @@ app
 						const claude = await agentDetector?.getAgent('claude-code');
 						return claude?.available ? readClaudeVersion(claude.path || claude.command) : null;
 					},
+					onUncuredFailure: fireHarnessRulesFailureCue,
 				});
 				setHarnessRulesService(harnessRulesService);
 			}
@@ -1790,7 +1813,7 @@ app
 					agentDetector: agentDetector!,
 					maestroVersion: app.getVersion(),
 					notifyToast: (toast) => safeSend('remote:notifyToast', toast),
-					onFailure: () => void ensureHarnessRulesService().check('canary'),
+					onFailure: () => void ensureHarnessRulesService().recoverFromCanaryFailure(),
 				});
 				setClaudeTuiCanary(claudeTuiCanary);
 			}

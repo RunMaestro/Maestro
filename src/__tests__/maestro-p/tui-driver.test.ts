@@ -847,6 +847,52 @@ describe('TuiDriver', () => {
 			expect(readyTimeout).not.toHaveBeenCalled();
 		});
 
+		it('answers the next dialog when claude repaints it over the last without its heading (2.1.353)', async () => {
+			// claude 2.1.353 repaints only the cells that change. The next directory's
+			// dialog keeps the heading row of the one just answered, so the heading is
+			// never written again: only the path and option rows are.
+			const driver = await makeAddDirDriver(['--add-dir', '/work/a', '--add-dir', '/work/b']);
+			const accepted = onEvent(driver, 'add-dir-accepted');
+			const blocked = onEvent(driver, 'startup-dialog-blocked');
+			const footer = 'enter to confirm · esc to exit';
+			const body =
+				"This session hasn't worked here before. Is this a directory you created or one you trust?";
+
+			feed(
+				inkFrame([
+					'─'.repeat(80),
+					'Adding a new directory:',
+					'',
+					'/work/a',
+					'',
+					body,
+					'',
+					'❯ No, start without it',
+					'  Yes, add it',
+					'',
+					footer,
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			feed(inkRepaint(4, ['  No, start without it', '❯ Yes, add it', '', footer]));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(1);
+
+			// The second dialog: path row, then the options back on their default.
+			feed(
+				`\x1b[8A\r\x1b[2K/work/b\r\n\x1b[3B\r${inkFrame(['❯ No, start without it', '  Yes, add it', '', footer])}`
+			);
+			expect(blocked).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r', '\x1b[B']);
+			feed(inkRepaint(4, ['  No, start without it', '❯ Yes, add it', '', footer]));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r', '\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(2);
+			expect(blocked).not.toHaveBeenCalled();
+		});
+
 		it('also answers "Yes, add it" for a directory not passed with --add-dir', async () => {
 			// Maestro always answers a directory-trust question "Yes": a directory
 			// from a project's settings gets the same answer as an --add-dir one.
