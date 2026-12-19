@@ -47,6 +47,7 @@ import {
 } from '../../stats/lifetime-usage/lifetime-usage-service';
 import type {
 	AgentSessionInfo,
+	AgentSessionStorage,
 	PaginatedSessionsResult,
 	SessionMessagesResult,
 	SessionSearchResult,
@@ -113,6 +114,44 @@ export interface AgentSessionsHandlerDependencies {
 	 * providers has to land in it rather than in the generic store.
 	 */
 	claudeSessionOriginsStore?: Store<ClaudeSessionOriginsData>;
+}
+
+/**
+ * Read a session from THIS machine when its SSH agent's host has no copy.
+ *
+ * An agent moved onto an SSH remote keeps the conversations it had before the
+ * move on the local disk, and the Starred section and history still list them.
+ * Reading only the remote returned nothing, so those conversations reported as
+ * aged out while their transcripts sat intact here. Returns null when the
+ * local disk has none either, so the caller keeps the remote's empty result.
+ * Resuming such a session still runs on the remote, which has no transcript
+ * for it.
+ */
+async function readLocalTranscriptFallback(
+	storage: AgentSessionStorage,
+	agentId: string,
+	projectPath: string,
+	sessionId: string,
+	options?: SessionReadOptions
+): Promise<SessionMessagesResult | null> {
+	if (!options?.offset) {
+		await restoreStarredTranscript({ agentId, projectPath, sessionId });
+	}
+	let local: SessionMessagesResult;
+	try {
+		local = await storage.readSessionMessages(projectPath, sessionId, options);
+	} catch (error) {
+		// A missing local file is the expected answer for a session that only
+		// ever lived on the remote; anything else is worth reporting.
+		if (!isExpectedSessionReadError(error)) void captureException(error);
+		return null;
+	}
+	if (local.total === 0) return null;
+	logger.info(
+		`Read ${local.messages.length} messages for session ${sessionId} (agent: ${agentId}) from the local disk: the SSH remote has no copy`,
+		LOG_CONTEXT
+	);
+	return local;
 }
 
 /** Resolve the selected owner before any native read or transcript restoration. */
@@ -490,6 +529,28 @@ export async function readOwnedAgentSessionMessages(
 				nativeSessionBinding: { version: 1, state: 'unknown', reason: 'unobserved' },
 			};
 		}
+	}
+	// An SSH agent's pre-move conversations stay on this disk. Same scope rule as
+	// the starred restore above: an owner- or account-scoped read never falls back.
+	if (
+		sshConfig &&
+		result.total === 0 &&
+		agentId !== 'grok' &&
+		options?.ownerAgentId === undefined &&
+		configDir === undefined
+	) {
+		const local = await readLocalTranscriptFallback(
+			storage,
+			agentId,
+			projectPath,
+			sessionId,
+			options && {
+				offset: options.offset,
+				limit: options.limit,
+				includeNativeRecords: options.includeNativeRecords,
+			}
+		);
+		if (local) return local;
 	}
 	logger.info(
 		`Read ${result.messages.length} messages for session ${sessionId} (agent: ${agentId})${sshRemoteId ? ' (remote via SSH)' : ''}`,

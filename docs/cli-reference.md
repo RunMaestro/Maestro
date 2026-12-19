@@ -2394,11 +2394,11 @@ Generate AI synopsis of recent activity (requires running Maestro app)
 
 ## `maestro-cli status`
 
-Check if the Maestro desktop app is running and reachable
+Check if the Maestro desktop app is running and reachable, and how long it has been up
 
 ## `maestro-cli version`
 
-Show the running Maestro app's version and build commit hash
+Show the running Maestro app's version, build commit hash, and uptime
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

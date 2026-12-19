@@ -5,6 +5,8 @@ import { formatAgentName } from './wizardHelpers';
 import { WizardMarkdown } from './WizardMarkdown';
 import { formatTimestamp } from '../../../../shared/formatters';
 import { displayImageSrc } from '../../../utils/sessionImageSrc';
+import type { PromptAttachment } from '../../../utils/promptAttachments';
+import { SentAttachmentList } from '../screens/ConversationScreen/components/AttachmentStrip';
 
 export interface WizardMessageBubbleMessage {
 	id: string;
@@ -17,6 +19,8 @@ export interface WizardMessageBubbleMessage {
 	ready?: boolean;
 	/** Optional base64-encoded image data URLs attached to this message */
 	images?: string[];
+	/** Files the user attached to this message, listed under it once sent */
+	attachments?: PromptAttachment[];
 }
 
 export interface WizardMessageBubbleProps {
@@ -131,6 +135,13 @@ export const WizardMessageBubble = React.memo(function WizardMessageBubble({
 							/>
 						))}
 					</div>
+				)}
+
+				{message.attachments && message.attachments.length > 0 && (
+					<SentAttachmentList
+						attachments={message.attachments}
+						color={isUser ? theme.colors.accentForeground : theme.colors.textDim}
+					/>
 				)}
 
 				<div

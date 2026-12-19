@@ -1,6 +1,6 @@
 import type { Theme } from '../../../constants/themes';
 import type { FileTreeIndices } from '../../../utils/remarkFileLinks';
-import type { SearchHit } from '../search/types';
+import type { SearchHit, SearchScrollSource } from '../search/types';
 
 /**
  * One rendered top-level block from a markdown document. The Fast tier emits an
@@ -57,7 +57,7 @@ export interface MarkdownFence {
  */
 export type MarkdownPreviewSearchMatch = SearchHit;
 
-export interface MarkdownPreviewFastHandle {
+export interface MarkdownPreviewFastHandle extends SearchScrollSource {
 	scrollToHeading: (slug: string) => boolean;
 	/**
 	 * Slug of the heading the reader is currently under, so the Table of Contents

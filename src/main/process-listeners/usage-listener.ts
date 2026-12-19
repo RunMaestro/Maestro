@@ -35,8 +35,8 @@ export function setupUsageListener(
 			// Record the RAW capture before it goes out, and stamp the assigned seq
 			// onto the very payload renderers receive. A renderer hydrating from the
 			// main-side log can then dedup live events against hydrated ones by seq
-			// instead of guessing (finding S1). Group-chat sessions never match an
-			// agent base session on retrieval, so skip recording them.
+			// instead of guessing (finding S1). Auto Run batch and synopsis events get
+			// a seq but are not kept: the timeline never shows them.
 			usageStats.captureSeq = appendUsageCapture(sessionId, usageStats);
 		}
 

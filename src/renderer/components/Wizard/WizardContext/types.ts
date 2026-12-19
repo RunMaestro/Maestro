@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { AdditionalDirectory, ToolType, AgentConfig } from '../../../types';
 import type { CodexTransport } from '../../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../../shared/maestro-lib/providers/native-control';
+import type { PromptAttachment } from '../../../utils/promptAttachments';
 
 export type WizardStep =
 	| 'agent-selection'
@@ -25,6 +26,12 @@ export interface WizardMessage {
 	timestamp: number;
 	confidence?: number;
 	ready?: boolean;
+	/**
+	 * Files the user attached to this message. Text files carry their content,
+	 * so every later turn (and plan generation) replays them; images keep only
+	 * their name, since the bytes went to the provider with this one turn.
+	 */
+	attachments?: PromptAttachment[];
 }
 
 export interface GeneratedDocument {

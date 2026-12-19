@@ -131,5 +131,38 @@ describe('inlineWizardConversation - Session Overrides', () => {
 
 			await messagePromise;
 		});
+
+		it('sends the images attached to the message, and no images field otherwise (#2346)', async () => {
+			mockMaestro.agents.get.mockResolvedValue({
+				id: 'claude-code',
+				available: true,
+				command: 'claude',
+				args: [],
+			});
+			mockMaestro.process.spawn.mockResolvedValue(undefined);
+
+			const session = await startInlineWizardConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/project',
+				projectName: 'Test Project',
+				mode: 'ask',
+			});
+
+			const withImages = sendWizardMessage(session, 'See this', [], undefined, [
+				'data:image/png;base64,AA',
+			]);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			expect(mockMaestro.process.spawn.mock.calls[0][0].images).toEqual([
+				'data:image/png;base64,AA',
+			]);
+			mockMaestro.process.onExit.mock.calls[0][0](session.sessionId, 0);
+			await withImages;
+
+			const withoutImages = sendWizardMessage(session, 'Hello', []);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			expect(mockMaestro.process.spawn.mock.calls[1][0]).not.toHaveProperty('images');
+			mockMaestro.process.onExit.mock.calls[1][0](session.sessionId, 0);
+			await withoutImages;
+		});
 	});
 });

@@ -2233,9 +2233,12 @@ registerSubcommands(
 
 // Status, version, and doctor commands
 registerSubcommands(program, {
-	status: ['Check if the Maestro desktop app is running and reachable', status],
+	status: [
+		'Check if the Maestro desktop app is running and reachable, and how long it has been up',
+		status,
+	],
 	version: [
-		"Show the running Maestro app's version and build commit hash",
+		"Show the running Maestro app's version, build commit hash, and uptime",
 		undefined,
 		(options) => version(cliVersion, options),
 		{ json: true },

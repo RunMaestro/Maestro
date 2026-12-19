@@ -56,5 +56,9 @@ describe('get_app_info handler', () => {
 		});
 		// The OS version comes from the machine: present, whatever it is.
 		expect(response.osVersion).toEqual(expect.any(String));
+		// Wall-clock start of this process: in the past, and recent.
+		expect(typeof response.startedAt).toBe('number');
+		expect(response.startedAt).toBeLessThanOrEqual(Date.now());
+		expect(response.startedAt).toBeGreaterThan(Date.now() - process.uptime() * 1000 - 5000);
 	});
 });

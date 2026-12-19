@@ -1894,5 +1894,130 @@ describe('useAutoRunDocumentLoader', () => {
 			});
 			expect(mockListDocs.mock.calls.length - listCallsBefore).toBe(1);
 		});
+
+		it('re-reads the open document past the cap when it changes, without listing the folder again', async () => {
+			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+
+			mockListDocs.mockResolvedValue({
+				success: true,
+				files: ['doc-a'],
+				tree: [],
+				truncated: true,
+				totalFound: 5000,
+			});
+			let openDocContent = 'before - [ ] Task';
+			mockReadDoc.mockImplementation(async (_folder: string, file: string) =>
+				file === 'doc-4999.md'
+					? { success: true, content: openDocContent }
+					: { success: true, content: '' }
+			);
+
+			const session = createMockSession({
+				id: 'session-1',
+				autoRunFolderPath: '/huge',
+				autoRunSelectedFile: 'doc-4999',
+				autoRunContent: '',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(fileChangedCallback).not.toBeNull();
+				expect(useBatchStore.getState().documentListTruncation).not.toBeNull();
+				const s = useSessionStore.getState().sessions.find((x) => x.id === 'session-1');
+				expect(s?.autoRunContent).toBe('before - [ ] Task');
+			});
+
+			const listCallsBefore = mockListDocs.mock.calls.length;
+			const countCallsBefore = mockCountTasks.mock.calls.length;
+
+			// The open document, past the cap, changes on disk.
+			openDocContent = 'after - [x] Task';
+			await act(async () => {
+				await fileChangedCallback!({
+					folderPath: '/huge',
+					filename: 'doc-4999',
+					eventType: 'change',
+				});
+			});
+
+			const s = useSessionStore.getState().sessions.find((x) => x.id === 'session-1');
+			expect(s?.autoRunContent).toBe('after - [x] Task');
+			expect(mockListDocs.mock.calls.length).toBe(listCallsBefore);
+			expect(mockCountTasks.mock.calls.length - countCallsBefore).toBe(1);
+			expect(mockCountTasks.mock.calls.at(-1)?.[1]).toEqual(['doc-4999']);
+
+			// Any other document past the cap is still ignored.
+			await act(async () => {
+				await fileChangedCallback!({
+					folderPath: '/huge',
+					filename: 'doc-4998',
+					eventType: 'change',
+				});
+			});
+			expect(mockListDocs.mock.calls.length).toBe(listCallsBefore);
+			expect(mockCountTasks.mock.calls.length - countCallsBefore).toBe(1);
+		});
+
+		it('raises and clears the folder size warning when an added or removed document crosses the cap', async () => {
+			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a'], tree: [] });
+
+			const session = createMockSession({ id: 'session-1', autoRunFolderPath: '/docs' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(fileChangedCallback).not.toBeNull();
+				expect(useBatchStore.getState().documentList).toEqual(['doc-a']);
+			});
+			expect(useBatchStore.getState().documentListTruncation).toBeNull();
+
+			const listCallsBefore = mockListDocs.mock.calls.length;
+
+			// A looping run adds a working copy that takes the folder past the cap.
+			mockListDocs.mockResolvedValue({
+				success: true,
+				files: ['doc-a', 'runs/doc-a-loop-01'],
+				tree: [],
+				truncated: true,
+				totalFound: 1001,
+			});
+			await act(async () => {
+				await fileChangedCallback!({
+					folderPath: '/docs',
+					filename: 'runs/doc-a-loop-01',
+					eventType: 'rename',
+				});
+			});
+			expect(mockListDocs.mock.calls.length - listCallsBefore).toBe(1);
+			expect(useBatchStore.getState().documentListTruncation).toEqual({
+				totalFound: 1001,
+				shown: 2,
+			});
+
+			// Removing it brings the folder back under the cap.
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a'], tree: [] });
+			await act(async () => {
+				await fileChangedCallback!({
+					folderPath: '/docs',
+					filename: 'runs/doc-a-loop-01',
+					eventType: 'rename',
+				});
+			});
+			expect(mockListDocs.mock.calls.length - listCallsBefore).toBe(2);
+			expect(useBatchStore.getState().documentListTruncation).toBeNull();
+		});
 	});
 });

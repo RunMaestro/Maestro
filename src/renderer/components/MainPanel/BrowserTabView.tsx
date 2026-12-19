@@ -47,6 +47,13 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { createHostBrowserPageView } from '../../utils/browserPageView';
 import { sanitizeJourneyUrl } from '../../../shared/userJourney';
 import { recordJourney } from '../../services/userJourney';
+import {
+	buildGuestFindPositionsScript,
+	buildGuestScrollToFractionScript,
+	parseGuestFindPositions,
+	type GuestFindPositions,
+} from '../../utils/guestFindMarkers';
+import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
 import { computeBrowserViewportBox, type BrowserViewportBox } from '../../utils/browserViewport';
 import {
 	DEFAULT_BROWSER_VIEWPORT_PRESET,
@@ -390,6 +397,11 @@ const NativeBrowserTabView = React.memo(
 		const [findOpen, setFindOpen] = useState(false);
 		const [findQuery, setFindQuery] = useState('');
 		const [findMatches, setFindMatches] = useState({ active: 0, total: 0 });
+		// Where the find hits sit in the page, read from the guest (findInPage
+		// reports only counts), plus the ruler width over the guest's scrollbar.
+		const [guestFind, setGuestFind] = useState<
+			(GuestFindPositions & { rulerWidth: number }) | null
+		>(null);
 		const findInputRef = useRef<HTMLInputElement | null>(null);
 		const findRequestIdRef = useRef(0);
 		// Two-step confirm for the destructive clear-browsing-data action: first
@@ -1203,6 +1215,50 @@ const NativeBrowserTabView = React.memo(
 			setFindMatches({ active: 0, total: 0 });
 		}, [tab.url, findOpen]);
 
+		// Read the hits' positions once Chromium has counted them. Re-read when the
+		// count moves (a page still loading adds hits); the active hit moving does
+		// not move any hit, so it reads nothing.
+		useEffect(() => {
+			const webview = webviewRef.current;
+			if (!webview || !findOpen || findQuery.length === 0 || findMatches.total === 0) {
+				setGuestFind(null);
+				return;
+			}
+			let cancelled = false;
+			webview
+				.executeJavaScript(buildGuestFindPositionsScript(findQuery))
+				.then((value) => {
+					const positions = parseGuestFindPositions(value);
+					if (cancelled) return;
+					const width = webview.getBoundingClientRect().width;
+					setGuestFind(
+						positions ? { ...positions, rulerWidth: positions.scrollbarShare * width } : null
+					);
+				})
+				// A guest mid-navigation rejects the script; the next count re-reads.
+				.catch(() => {
+					if (!cancelled) setGuestFind(null);
+				});
+			return () => {
+				cancelled = true;
+			};
+		}, [findOpen, findQuery, findMatches.total]);
+
+		const measureGuestFind = useCallback(() => guestFind?.fractions ?? [], [guestFind]);
+
+		// A tick click scrolls the page to that hit, as Chrome does for a click on
+		// its own find tickmarks; the active hit stays where Enter left it.
+		const scrollGuestToFind = useCallback(
+			(index: number) => {
+				const fraction = guestFind?.fractions[index];
+				const webview = webviewRef.current;
+				if (fraction === undefined || !webview) return;
+				// A guest mid-navigation rejects the script; there is nothing left to scroll.
+				webview.executeJavaScript(buildGuestScrollToFractionScript(fraction)).catch(() => {});
+			},
+			[guestFind]
+		);
+
 		const handleFindNext = useCallback(
 			(forward: boolean) => {
 				const webview = webviewRef.current;
@@ -1583,6 +1639,23 @@ const NativeBrowserTabView = React.memo(
 									onDeliver={handleDesignDeliver}
 									onQueue={onDesignQueue ? handleDesignQueue : undefined}
 									targets={designTargets}
+								/>
+							) : null}
+							{findOpen && guestFind && guestFind.fractions.length > 0 ? (
+								<SearchScrollMarkers
+									scrollRef={webviewRef}
+									matchCount={guestFind.fractions.length}
+									// Chromium's ordinal names our hit only when both counted the same hits.
+									currentIndex={
+										guestFind.fractions.length === findMatches.total ? findMatches.active - 1 : -1
+									}
+									revision={guestFind}
+									measure={measureGuestFind}
+									onSelect={scrollGuestToFind}
+									matchColor={theme.colors.warning}
+									currentColor={theme.colors.accent}
+									contentOverflows={guestFind.overflows}
+									rulerWidth={guestFind.rulerWidth}
 								/>
 							) : null}
 						</div>

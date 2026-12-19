@@ -51,16 +51,24 @@ export function useTerminalOutputSearch({
 		ariaLabel: 'Output Search',
 	});
 
-	const { currentMatchIndex, totalMatches, regexError, goToNextMatch, goToPrevMatch } =
-		useOutputSearchMatching({
-			containerRef: scrollContainerRef,
-			outputSearchOpen,
-			outputSearchRegex,
-			debouncedSearchQuery,
-			contentRevision: outputSearchOpen ? `${filteredLogsLength}:${logStartIndex}` : '',
-			pendingJumpMatchIdRef,
-			jumpIdAttribute: 'data-log-id',
-		});
+	const {
+		currentMatchIndex,
+		totalMatches,
+		regexError,
+		goToNextMatch,
+		goToPrevMatch,
+		goToMatch,
+		matchesRevision,
+		measureMatchPositions,
+	} = useOutputSearchMatching({
+		containerRef: scrollContainerRef,
+		outputSearchOpen,
+		outputSearchRegex,
+		debouncedSearchQuery,
+		contentRevision: outputSearchOpen ? `${filteredLogsLength}:${logStartIndex}` : '',
+		pendingJumpMatchIdRef,
+		jumpIdAttribute: 'data-log-id',
+	});
 
 	return {
 		currentMatchIndex,
@@ -68,6 +76,9 @@ export function useTerminalOutputSearch({
 		regexError,
 		goToNextMatch,
 		goToPrevMatch,
+		goToMatch,
+		matchesRevision,
+		measureMatchPositions,
 		// Exposed so the find bar's ESC pill runs the exact same dismissal the
 		// Escape layer does - a pointer-only user gets identical behavior.
 		closeSearch,

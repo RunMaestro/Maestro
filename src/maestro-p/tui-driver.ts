@@ -187,6 +187,22 @@ export const PROMPT_STALL_DRAIN_TIMEOUT_MS = 30_000;
 export const PROMPT_SETTLE_QUIET_MS = 300;
 export const PROMPT_SETTLE_MAX_MS = 3000;
 
+// claude can draw a dialog AFTER its input editor is up. Since 2.1.351 the LSP
+// plugin recommendation pops over a resumed conversation's editor a moment after
+// `ready`, takes the keyboard, and ignores what is typed into it until it closes
+// itself 30s later. Three turns on 2026-12-17 lost the first 512-769 bytes of
+// their prompt that way and failed as prompt_truncated. So the held-dialog rules
+// stay in force until the turn starts (see noteTurnStarted), send() pauses while
+// one of them is being answered, and when a dialog took the keyboard mid-type it
+// empties the composer and types the prompt again from the start.
+//
+// How long send() waits for such a dialog to be answered and go before it types
+// on regardless. A rule answers in well under a second; this only bounds one
+// that never finishes painting.
+export const PROMPT_DIALOG_CLEAR_MAX_MS = 10_000;
+// How many times send() starts the prompt over after a dialog took the keyboard.
+export const PROMPT_MAX_RETYPES = 2;
+
 // claude's input editor cannot hold a literal tab, so a tab in the prompt can
 // never reach the transcript as a tab. What it becomes depends on how claude
 // classifies the write: input it treats as a paste gets each `\t` replaced by
@@ -522,8 +538,16 @@ export class TuiDriver extends EventEmitter {
 	 * say why.
 	 */
 	private trustRefused = false;
-	/** Raw output until `ready`, replayed to read a held dialog's shape. */
+	/**
+	 * Raw output until the turn starts, replayed to read a held dialog's shape.
+	 * It runs past `ready` because a dialog can still take the keyboard while the
+	 * prompt is typed (see PROMPT_DIALOG_CLEAR_MAX_MS).
+	 */
 	private startupCapture = '';
+	/** Set by noteTurnStarted(): claude has the prompt, so no held dialog is answered after this. */
+	private turnStarted = false;
+	/** Times a held dialog took the keyboard after `ready`. send() retypes when it moves. */
+	private dialogInterruptions = 0;
 	/**
 	 * A held dialog (workspace trust, add-dir, account-switch) is on screen and
 	 * not answered yet.
@@ -777,20 +801,39 @@ export class TuiDriver extends EventEmitter {
 			.map((held) => held.rule.id);
 		if (candidates.length === 0) return;
 		const screen = replayTerminalScreen(this.startupCapture);
-		const found = candidates
-			.map((kind) => ({ kind, read: this.readHeldDialog(kind, screen) }))
-			.find(({ read }) => read !== 'none');
+		// After `ready` a dialog replaces the input editor box. While the box is
+		// drawn, a heading on screen is text: the conversation's, or the prompt
+		// being typed, which can quote a dialog's wording on a row of its own.
+		const editorShown = this.readyEmitted && editorIsAcceptingInput(screen);
+		const found = editorShown
+			? undefined
+			: candidates
+					.map((kind) => ({ kind, read: this.readHeldDialog(kind, screen) }))
+					.find(({ read }) => read !== 'none');
 		if (!found) {
 			this.releaseHeldDialog();
 			return;
 		}
 		const { kind, read } = found;
+		if (this.readyEmitted && this.heldDialog === null && !this.isSelectingTrust()) {
+			// After `ready` only a whole dialog counts. A heading with no options
+			// under it is also what a long prompt quoting the heading looks like once
+			// the editor's top has scrolled away, and treating that as a dialog would
+			// retype the prompt into itself.
+			if (read === 'painting') return;
+			// The dialog has taken the keyboard from the input editor, and whatever
+			// send() typed since it appeared went nowhere.
+			this.dialogInterruptions += 1;
+			process.stderr.write(
+				`maestro-p: the "${kind}" dialog took the keyboard from the input editor before the turn started; answering it.\n`
+			);
+		}
 		this.heldDialog = kind;
 		this.clearHeldDialogSettleTimer();
 		if (read === 'painting') return;
 		this.heldDialogSettleTimer = setTimeout(() => {
 			this.heldDialogSettleTimer = null;
-			if (this.exited || this.readyEmitted || this.trustRefused || this.isSelectingTrust()) return;
+			if (this.exited || this.turnStarted || this.trustRefused || this.isSelectingTrust()) return;
 			const settled = this.readHeldDialog(kind, replayTerminalScreen(this.startupCapture));
 			if (settled === 'none') {
 				this.releaseHeldDialog();
@@ -821,11 +864,11 @@ export class TuiDriver extends EventEmitter {
 	// dialog keeps its selection and fails through 'ready-timeout' instead.
 	private recheckTrustSelection(): void {
 		const selection = this.trustSelection;
-		if (!selection || selection.confirmed || this.readyEmitted) return;
+		if (!selection || selection.confirmed || this.turnStarted) return;
 		this.clearHeldDialogSettleTimer();
 		this.heldDialogSettleTimer = setTimeout(() => {
 			this.heldDialogSettleTimer = null;
-			if (this.exited || this.readyEmitted || this.trustSelection !== selection) return;
+			if (this.exited || this.turnStarted || this.trustSelection !== selection) return;
 			if (selection.confirmed) return;
 			const screen = replayTerminalScreen(this.startupCapture);
 			if (this.readHeldDialog(selection.dialog, screen) !== 'none') return;
@@ -1047,7 +1090,67 @@ export class TuiDriver extends EventEmitter {
 		// submit, so we re-tap a few times spaced out until the turn starts.
 		// Extra taps on an already-submitted (empty) input are no-ops.
 		// See PROMPT_TAB_SPACES: a raw `\t` would be read as the Tab key.
-		const chunks = chunkPromptForPty(expandPromptTabs(text));
+		const typed = expandPromptTabs(text);
+		const chunks = chunkPromptForPty(typed);
+		// See PROMPT_DIALOG_CLEAR_MAX_MS: a dialog that takes the keyboard mid-type
+		// loses what was typed into it, so the prompt is typed again from the start
+		// into an emptied composer once the dialog is answered.
+		let interruptionsBeforeTyping = this.dialogInterruptions;
+		for (let retypes = 0; ; retypes += 1) {
+			await this.waitForDialogToClear();
+			if (this.exited) return;
+			interruptionsBeforeTyping = this.dialogInterruptions;
+			const interrupted = await this.typeChunks(chunks);
+			if (this.exited) return;
+			if (!interrupted || retypes >= PROMPT_MAX_RETYPES) break;
+			// Ctrl+U sent before the editor is back would land in the dialog and
+			// leave the partial prompt in place, and one sent while claude is still
+			// mounting the editor can be discarded (see PROMPT_SETTLE_QUIET_MS).
+			await this.waitForDialogToClear();
+			await this.waitForQuietScreen();
+			if (this.exited) return;
+			if (!(await this.clearComposer(typed, chunks))) {
+				process.stderr.write(
+					'maestro-p: a dialog took the keyboard mid-prompt and the composer would not clear; not typing the prompt again.\n'
+				);
+				break;
+			}
+			process.stderr.write('maestro-p: typing the prompt again after the dialog.\n');
+		}
+		const sendEnter = () => {
+			if (this.exited) return;
+			// An Enter on a dialog confirms its highlighted option. And one that took
+			// the keyboard after the last pass began may hold part of the prompt, so
+			// the composer is not submitted here; resubmit() presses Enter later,
+			// once the dialog is gone.
+			if (this.dialogOwnsKeyboard() || this.dialogInterruptions !== interruptionsBeforeTyping) {
+				return;
+			}
+			try {
+				this.ptyProcess?.write('\r');
+			} catch {
+				// PTY may have torn down between writes; the exit/quit path will
+				// surface it.
+			}
+		};
+		for (let tap = 0; tap <= SUBMIT_ENTER_RETRIES; tap += 1) {
+			this.submitTapTimers.push(
+				setTimeout(sendEnter, SEND_ENTER_DELAY_MS + tap * SUBMIT_ENTER_RETRY_INTERVAL_MS)
+			);
+		}
+	}
+
+	/**
+	 * Write `chunks` with drain-aware pacing. Resolves true when a held dialog
+	 * took the keyboard while they were written (see PROMPT_DIALOG_CLEAR_MAX_MS),
+	 * in which case the rest are not written.
+	 */
+	private async typeChunks(chunks: readonly string[]): Promise<boolean> {
+		const ptyProcess = this.ptyProcess;
+		if (!ptyProcess || this.exited) return false;
+		const interruptionsAtStart = this.dialogInterruptions;
+		const interrupted = () =>
+			this.dialogInterruptions !== interruptionsAtStart || this.dialogOwnsKeyboard();
 		// Chunks written since claude last painted, i.e. possibly still unread.
 		let undrained = 0;
 		let stallWaitSpent = false;
@@ -1067,30 +1170,56 @@ export class TuiDriver extends EventEmitter {
 			const painted = await this.waitForPaint(
 				holdForStall ? PROMPT_STALL_DRAIN_TIMEOUT_MS : PROMPT_CHUNK_DRAIN_TIMEOUT_MS
 			);
-			if (this.exited) return;
+			if (this.exited) return false;
+			// A dialog's own paint is what ends the wait, so this is checked before
+			// another chunk goes into it.
+			if (interrupted()) return true;
 			if (painted) undrained = 0;
 			else if (holdForStall) stallWaitSpent = true;
 			await new Promise<void>((resolve) => setTimeout(resolve, PROMPT_CHUNK_INTERVAL_MS));
-			if (this.exited) return;
+			if (this.exited) return false;
 		}
-		const sendEnter = () => {
-			if (this.exited) return;
-			try {
-				this.ptyProcess?.write('\r');
-			} catch {
-				// PTY may have torn down between writes; the exit/quit path will
-				// surface it.
-			}
-		};
-		for (let tap = 0; tap <= SUBMIT_ENTER_RETRIES; tap += 1) {
-			this.submitTapTimers.push(
-				setTimeout(sendEnter, SEND_ENTER_DELAY_MS + tap * SUBMIT_ENTER_RETRY_INTERVAL_MS)
-			);
+		return interrupted();
+	}
+
+	/** A held dialog is on screen or being answered, so keystrokes go to it, not the editor. */
+	private dialogOwnsKeyboard(): boolean {
+		return this.heldDialog !== null || this.isSelectingTrust();
+	}
+
+	// Resolves once no held dialog owns the keyboard, after
+	// PROMPT_DIALOG_CLEAR_MAX_MS, or on exit. Its rule answers it meanwhile.
+	// Once a dialog has taken the keyboard, the input editor box must also be
+	// drawn again: answering a dialog does not close it, claude does, and a key
+	// sent before then still goes to the dialog.
+	private async waitForDialogToClear(): Promise<void> {
+		const deadline = Date.now() + PROMPT_DIALOG_CLEAR_MAX_MS;
+		const cleared = (): boolean =>
+			!this.dialogOwnsKeyboard() &&
+			(this.dialogInterruptions === 0 ||
+				editorIsAcceptingInput(replayTerminalScreen(this.startupCapture)));
+		while (!cleared() && !this.exited) {
+			const left = deadline - Date.now();
+			if (left <= 0) return;
+			await this.waitForPaint(Math.min(PROMPT_CHUNK_DRAIN_TIMEOUT_MS, left));
 		}
 	}
 
 	/**
-	 * Cancel send()'s submit taps that have not fired yet. The run-mode flow calls
+	 * Claude has the prompt: the run-mode flow calls this on the turn's first
+	 * transcript entry. The submit taps stop (see cancelSubmitRetries), and from
+	 * here on no held dialog is answered: the screen carries the reply, which can
+	 * quote a dialog's wording, and the startup capture is let go.
+	 */
+	noteTurnStarted(): void {
+		this.turnStarted = true;
+		this.startupCapture = '';
+		this.clearHeldDialogSettleTimer();
+		this.cancelSubmitRetries();
+	}
+
+	/**
+	 * Cancel send()'s submit taps that have not fired yet. noteTurnStarted() calls
 	 * this the moment the turn is proven to have started (its first transcript
 	 * entry), and inject() calls it before typing.
 	 *
@@ -1342,6 +1471,8 @@ export class TuiDriver extends EventEmitter {
 	// NOT done here: it would risk a double prompt if the original DID submit.
 	resubmit(): void {
 		if (!this.ptyProcess || this.exited) return;
+		// An Enter on a dialog confirms its highlighted option. Its rule answers it.
+		if (this.dialogOwnsKeyboard()) return;
 		try {
 			this.ptyProcess.write('\r');
 		} catch {
@@ -1529,31 +1660,41 @@ export class TuiDriver extends EventEmitter {
 	/**
 	 * Empty a composer an aborted injection left text in. Resolves true when the
 	 * composer is (now) free of our text, false when it still shows it - in which
-	 * case quit() must not type `/quit`.
-	 *
-	 * Ctrl+U clears the current line; it is sent generously (twice per logical
-	 * line, so a press that only joins a line onto the one above is covered) since
-	 * a surplus press on an empty composer does nothing. Whether it worked is then
-	 * READ OFF THE SCREEN rather than assumed: an injection only ever types with
-	 * the raw capture on, so the grid is always there to check.
+	 * case quit() must not type `/quit`. An injection only ever types with the raw
+	 * capture on, so clearComposer() always has the grid to check.
 	 */
 	private async clearUnsubmittedInjection(): Promise<boolean> {
 		const leftover = this.unsubmittedInjection;
 		if (leftover === null) return true;
-		const presses = leftover.split('\n').length * 2;
+		if (!(await this.clearComposer(leftover))) return false;
+		this.unsubmittedInjection = null;
+		return true;
+	}
+
+	/**
+	 * Empty a composer holding `text`, or any part of it. Resolves false when the
+	 * screen still shows it afterward (only checked with the raw capture on), or
+	 * when a dialog took the keyboard meanwhile.
+	 *
+	 * Ctrl+U clears the current line; it is sent generously (twice per logical
+	 * line, so a press that only joins a line onto the one above is covered) since
+	 * a surplus press on an empty composer does nothing. Whether it worked is then
+	 * READ OFF THE SCREEN rather than assumed. `pieces` are checked one by one: a
+	 * composer holding only the middle of a prompt shows neither of its ends.
+	 */
+	private async clearComposer(text: string, pieces: readonly string[] = [text]): Promise<boolean> {
+		const presses = text.split('\n').length * 2;
 		try {
-			this.ptyProcess?.write(CLEAR_LINE_KEY.repeat(presses));
+			if (await this.typeChunks(chunkPromptForPty(CLEAR_LINE_KEY.repeat(presses)))) return false;
 		} catch {
 			return false;
 		}
 		await this.waitForPaint(PROMPT_CHUNK_DRAIN_TIMEOUT_MS);
 		await new Promise<void>((resolve) => setTimeout(resolve, INJECT_ECHO_SETTLE_MS));
 		if (this.exited) return false;
-		if (this.options.captureScreen && editorShowsTypedText(this.readScreen(), leftover)) {
-			return false;
-		}
-		this.unsubmittedInjection = null;
-		return true;
+		if (!this.options.captureScreen) return true;
+		const screen = this.readScreen();
+		return !pieces.some((piece) => editorShowsTypedText(screen, piece));
 	}
 
 	// SIGTERM lets claude shut down its MCP servers; SIGKILL is the hard stop.
@@ -1582,7 +1723,7 @@ export class TuiDriver extends EventEmitter {
 				this.screenCapture = this.screenCapture.slice(-SCREEN_CAPTURE_TRIM_TO);
 			}
 		}
-		if (!this.readyEmitted) {
+		if (!this.turnStarted) {
 			this.startupCapture += data;
 			if (this.startupCapture.length > STARTUP_CAPTURE_CAP) {
 				this.startupCapture = this.startupCapture.slice(-STARTUP_CAPTURE_CAP);
@@ -1610,11 +1751,12 @@ export class TuiDriver extends EventEmitter {
 		if (this.isSelectingTrust()) {
 			this.observeTrustSelection();
 			this.recheckTrustSelection();
-		} else if (!this.readyEmitted && !this.trustRefused) {
-			// Startup only: after `ready` the screen carries the conversation, which
-			// can quote a dialog's wording. A resumed conversation is on the startup
-			// screen too, which answerHeldDialogs tells apart from the dialog. The
-			// blind-tap loop in start() still covers a gate whose wording changed.
+		} else if (!this.turnStarted && !this.trustRefused) {
+			// Until the turn starts: a dialog can still take the keyboard after
+			// `ready`, while the prompt is typed (see PROMPT_DIALOG_CLEAR_MAX_MS).
+			// The conversation on screen can quote a dialog's wording, which
+			// answerHeldDialogs tells apart from the dialog. The blind-tap loop in
+			// start() still covers a startup gate whose wording changed.
 			this.answerHeldDialogs();
 		}
 		this.maybeEmitReady();
@@ -1684,7 +1826,6 @@ export class TuiDriver extends EventEmitter {
 
 	private emitReady(): void {
 		this.readyEmitted = true;
-		this.startupCapture = '';
 		this.clearReadyTimers();
 		this.emit('ready');
 	}

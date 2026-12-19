@@ -12,6 +12,7 @@ import {
 	MAESTRO_NOT_RUNNING_MESSAGE,
 } from '../services/maestro-not-running';
 import { ExitCode } from '../exit-codes';
+import { describeAppUptime } from '../../shared/appUptime';
 
 /**
  * Said when no host is reachable: the one message every app-dependent verb
@@ -57,8 +58,15 @@ export async function status(): Promise<void> {
 			);
 
 			const sessionCount = sessionsResult.sessions?.length ?? 0;
+			const appInfo = await client.sendCommand<{ type: string; startedAt?: number }>(
+				{ type: 'get_app_info' },
+				'app_info'
+			);
+			const uptime =
+				typeof appInfo.startedAt === 'number' ? describeAppUptime(appInfo.startedAt) : null;
 			console.log(
-				`${describeHost(info)} is running on port ${info.port} with ${sessionCount} agent${sessionCount !== 1 ? 's' : ''}`
+				`${describeHost(info)} is running on port ${info.port} with ${sessionCount} agent${sessionCount !== 1 ? 's' : ''}` +
+					(uptime ? `, up ${uptime.duration} (since ${uptime.since})` : '')
 			);
 		});
 	} catch (error) {
