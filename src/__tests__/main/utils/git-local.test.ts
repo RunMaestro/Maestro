@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
-import * as os from 'os';
+import os from 'os';
 import * as path from 'path';
 import {
 	invalidateLocalGitCache,
@@ -30,14 +30,29 @@ function createGitDir(gitDir: string, headContent = 'ref: refs/heads/main\n'): v
 
 describe('git-local', () => {
 	let tempRoot: string;
+	let prevGlobalConfig: string | undefined;
 
 	beforeEach(() => {
 		invalidateLocalGitCache();
 		tempRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-git-local-')));
+		// The global git config is read from the home folder. A developer's own
+		// ~/.gitconfig with an [include] or [includeIf] turns config caching off by
+		// design, so an empty home keeps these tests from depending on that file.
+		const home = path.join(tempRoot, 'home');
+		fs.mkdirSync(home);
+		vi.spyOn(os, 'homedir').mockReturnValue(home);
+		// A GIT_CONFIG_GLOBAL set by the shell or CI replaces the home file, and an
+		// ambient XDG_CONFIG_HOME adds its own. Pinning GIT_CONFIG_GLOBAL inside the
+		// empty home covers both, since git reads no XDG file while it is set.
+		prevGlobalConfig = process.env.GIT_CONFIG_GLOBAL;
+		process.env.GIT_CONFIG_GLOBAL = path.join(home, '.gitconfig');
 	});
 
 	afterEach(() => {
 		invalidateLocalGitCache();
+		if (prevGlobalConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+		else process.env.GIT_CONFIG_GLOBAL = prevGlobalConfig;
+		vi.restoreAllMocks();
 		vi.useRealTimers();
 		fs.rmSync(tempRoot, { recursive: true, force: true });
 	});
