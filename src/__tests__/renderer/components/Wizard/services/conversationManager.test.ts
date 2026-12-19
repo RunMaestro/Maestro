@@ -570,4 +570,135 @@ describe('conversationManager (Onboarding Wizard)', () => {
 			await conversationManager.endConversation();
 		});
 	});
+
+	describe('model switch and attachments (#2346)', () => {
+		const claudeAgent = {
+			id: 'claude-code',
+			available: true,
+			command: 'claude',
+			path: '/opt/homebrew/bin/claude',
+			args: ['--print'],
+		};
+
+		async function runTurn(
+			sessionId: string,
+			send: () => Promise<unknown>,
+			callIndex: number
+		): Promise<Record<string, any>> {
+			const messagePromise = send();
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			const spawnCall = mockMaestro.process.spawn.mock.calls[callIndex][0];
+			const exitCallback = mockMaestro.process.onExit.mock.calls[callIndex][0];
+			exitCallback(sessionId, 0);
+			await messagePromise;
+			return spawnCall;
+		}
+
+		it('plans the next message on a model picked after the conversation started', async () => {
+			mockMaestro.agents.get.mockResolvedValue(claudeAgent);
+			mockMaestro.process.spawn.mockResolvedValue(undefined);
+
+			const sessionId = await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/project',
+				projectName: 'Project',
+				model: 'sonnet',
+			});
+
+			const first = await runTurn(
+				sessionId,
+				() => conversationManager.sendMessage('Hello', [], {}),
+				0
+			);
+			expect(first.sessionCustomModel).toBe('sonnet');
+
+			conversationManager.setModel('opus');
+			const second = await runTurn(
+				sessionId,
+				() => conversationManager.sendMessage('Go on', [], {}),
+				1
+			);
+			expect(second.sessionCustomModel).toBe('opus');
+
+			// Undefined hands the choice back to the agent's configured model.
+			conversationManager.setModel(undefined);
+			const third = await runTurn(
+				sessionId,
+				() => conversationManager.sendMessage('And then', [], {}),
+				2
+			);
+			expect(third.sessionCustomModel).toBeUndefined();
+
+			await conversationManager.endConversation();
+		});
+
+		it('inlines attached text, names attached images, and sends the image bytes', async () => {
+			mockMaestro.agents.get.mockResolvedValue(claudeAgent);
+			mockMaestro.process.spawn.mockResolvedValue(undefined);
+
+			const sessionId = await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/project',
+				projectName: 'Project',
+			});
+
+			const spawnCall = await runTurn(
+				sessionId,
+				() =>
+					conversationManager.sendMessage(
+						'Here is the spec',
+						[
+							{
+								id: 'm1',
+								role: 'user',
+								content: 'Earlier',
+								timestamp: 1,
+								attachments: [{ kind: 'text', name: 'notes.md', content: '# Old notes' }],
+							},
+						],
+						{},
+						{
+							attachments: [
+								{ kind: 'text', name: 'spec.ts', content: 'export const x = 1;' },
+								{ kind: 'image', name: 'mock.png' },
+							],
+							images: ['data:image/png;base64,AAAA'],
+						}
+					),
+				0
+			);
+
+			expect(spawnCall.images).toEqual(['data:image/png;base64,AAAA']);
+			// History attachments are replayed, so later turns still see them.
+			expect(spawnCall.prompt).toContain(
+				'User: Earlier\n\nAttached file `notes.md`:\n```md\n# Old notes\n```'
+			);
+			expect(spawnCall.prompt).toContain(
+				'Here is the spec\n\nAttached file `spec.ts`:\n```ts\nexport const x = 1;\n```'
+			);
+			expect(spawnCall.prompt).toContain('Attached image `mock.png`');
+
+			await conversationManager.endConversation();
+		});
+
+		it('sends no images field when nothing is attached', async () => {
+			mockMaestro.agents.get.mockResolvedValue(claudeAgent);
+			mockMaestro.process.spawn.mockResolvedValue(undefined);
+
+			const sessionId = await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/project',
+				projectName: 'Project',
+			});
+
+			const spawnCall = await runTurn(
+				sessionId,
+				() => conversationManager.sendMessage('Hello', [], {}),
+				0
+			);
+			expect(spawnCall).not.toHaveProperty('images');
+
+			await conversationManager.endConversation();
+		});
+	});
 });

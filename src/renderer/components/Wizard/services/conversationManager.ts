@@ -9,6 +9,7 @@
 import type { ToolType, LogEntry } from '../../../types';
 import type { AdditionalDirectory } from '../../../../shared/types';
 import type { WizardMessage } from '../WizardContext';
+import { messageWithAttachments, type PromptAttachment } from '../../../utils/promptAttachments';
 import {
 	generateSystemPrompt,
 	resolveWizardReadableDirectories,
@@ -66,6 +67,14 @@ export interface ConversationConfig {
 /**
  * Result of sending a message
  */
+/** What travels with one message besides its text. */
+export interface SendMessageOptions {
+	/** Files attached to this message, written into the prompt after the text. */
+	attachments?: PromptAttachment[];
+	/** Image data URLs for this message, delivered natively to the provider. */
+	images?: string[];
+}
+
 export interface SendMessageResult {
 	/** Whether the message was sent and response received successfully */
 	success: boolean;
@@ -252,7 +261,8 @@ class ConversationManager {
 	async sendMessage(
 		userMessage: string,
 		conversationHistory: WizardMessage[],
-		callbacks?: ConversationCallbacks
+		callbacks?: ConversationCallbacks,
+		options?: SendMessageOptions
 	): Promise<SendMessageResult> {
 		if (!this.session) {
 			return {
@@ -271,6 +281,9 @@ class ConversationManager {
 			sessionId: this.session.sessionId,
 			messageLength: userMessage.length,
 			historyLength: conversationHistory.length,
+			attachmentCount: options?.attachments?.length ?? 0,
+			imageCount: options?.images?.length ?? 0,
+			model: this.session.model ?? null,
 		});
 
 		// Notify sending
@@ -330,11 +343,14 @@ class ConversationManager {
 			}
 
 			// Build the full prompt with conversation context
-			const fullPrompt = this.buildPromptWithContext(userMessage, conversationHistory);
+			const fullPrompt = this.buildPromptWithContext(
+				messageWithAttachments(userMessage, options?.attachments),
+				conversationHistory
+			);
 
 			// Spawn the agent process and wait for completion
 			// spawnAgentForMessage returns when the agent exits with parsed response
-			const result = await this.spawnAgentForMessage(agent, fullPrompt);
+			const result = await this.spawnAgentForMessage(agent, fullPrompt, options?.images);
 
 			if (!result.success) {
 				wizardDebugLogger.log('error', 'Message send failed', {
@@ -375,6 +391,17 @@ class ConversationManager {
 	}
 
 	/**
+	 * Switch the planning model for the rest of this run. Each message spawns a
+	 * fresh process, so the very next send uses it. Undefined hands the choice
+	 * back to the agent's configured model.
+	 */
+	setModel(model: string | undefined): void {
+		if (this.session) {
+			this.session.model = model;
+		}
+	}
+
+	/**
 	 * Build the full prompt including conversation context
 	 */
 	private buildPromptWithContext(
@@ -393,7 +420,7 @@ class ConversationManager {
 			prompt += '## Previous Conversation\n\n';
 			for (const msg of conversationHistory) {
 				if (msg.role === 'user') {
-					prompt += `User: ${msg.content}\n\n`;
+					prompt += `User: ${messageWithAttachments(msg.content, msg.attachments)}\n\n`;
 				} else if (msg.role === 'assistant') {
 					prompt += `Assistant: ${msg.content}\n\n`;
 				}
@@ -410,7 +437,11 @@ class ConversationManager {
 	/**
 	 * Spawn the agent process for a single message exchange
 	 */
-	private async spawnAgentForMessage(agent: any, prompt: string): Promise<SendMessageResult> {
+	private async spawnAgentForMessage(
+		agent: any,
+		prompt: string,
+		images?: string[]
+	): Promise<SendMessageResult> {
 		if (!this.session) {
 			return { success: false, error: 'No active session' };
 		}
@@ -683,6 +714,9 @@ class ConversationManager {
 					command: commandToUse,
 					args: argsForSpawn,
 					prompt: prompt,
+					// Images attached to this message. The main process delivers them
+					// per provider (stream-json, -i temp files) locally and over SSH.
+					...(images && images.length > 0 ? { images } : {}),
 					// Planning model for this run. Undefined leaves the agent's own
 					// configured model in charge (see applyAgentConfigOverrides).
 					sessionCustomModel: this.session!.model,
@@ -1048,10 +1082,14 @@ export const conversationManager = new ConversationManager();
 /**
  * Helper function to create a user message for the conversation history
  */
-export function createUserMessage(content: string): Omit<WizardMessage, 'id' | 'timestamp'> {
+export function createUserMessage(
+	content: string,
+	attachments?: PromptAttachment[]
+): Omit<WizardMessage, 'id' | 'timestamp'> {
 	return {
 		role: 'user',
 		content,
+		...(attachments && attachments.length > 0 ? { attachments } : {}),
 	};
 }
 

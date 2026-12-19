@@ -290,4 +290,140 @@ describe('ConversationScreen components', () => {
 		expect(screen.getByRole('button', { name: /Send/i })).toBeDisabled();
 		expect(screen.queryByText('Your turn - continue the conversation')).not.toBeInTheDocument();
 	});
+
+	describe('attachments (#2346)', () => {
+		function renderPanel(
+			overrides: Partial<React.ComponentProps<typeof ConversationInputPanel>> = {}
+		) {
+			const props: React.ComponentProps<typeof ConversationInputPanel> = {
+				theme: mockTheme,
+				inputRef: { current: null },
+				inputValue: '',
+				setInputValue: vi.fn(),
+				isConversationLoading: false,
+				conversationHistory: [],
+				confidenceLevel: 0,
+				showThinking: false,
+				setShowThinking: vi.fn(),
+				onSendMessage: vi.fn(),
+				onAddFiles: vi.fn(),
+				onRemoveAttachment: vi.fn(),
+				...overrides,
+			};
+			render(<ConversationInputPanel {...props} />);
+			return props;
+		}
+
+		it('attaches picked, pasted and dropped files', () => {
+			const props = renderPanel();
+			const file = new File(['# Spec'], 'spec.md', { type: 'text/markdown' });
+
+			fireEvent.change(screen.getByTestId('wizard-attach-input'), { target: { files: [file] } });
+			expect(props.onAddFiles).toHaveBeenLastCalledWith([file]);
+
+			const textarea = screen.getByPlaceholderText('Describe your project...');
+			fireEvent.paste(textarea, { clipboardData: { files: [file], getData: () => '' } });
+			expect(props.onAddFiles).toHaveBeenCalledTimes(2);
+
+			const panel = textarea.closest('.border-t') as HTMLElement;
+			fireEvent.drop(panel, { dataTransfer: { types: ['Files'], files: [file] } });
+			expect(props.onAddFiles).toHaveBeenCalledTimes(3);
+		});
+
+		it('keeps the text of a paste that also carries files', () => {
+			const inputRef: React.MutableRefObject<HTMLTextAreaElement | null> = { current: null };
+			let value = 'See  please';
+			const setInputValue = vi.fn((next: string | ((prev: string) => string)) => {
+				value = typeof next === 'function' ? next(value) : next;
+			});
+			const props = renderPanel({ inputRef, inputValue: value, setInputValue });
+			const textarea = screen.getByPlaceholderText(
+				'Describe your project...'
+			) as HTMLTextAreaElement;
+			textarea.setSelectionRange(4, 4);
+			const file = new File(['x'], 'shot.png', { type: 'image/png' });
+
+			fireEvent.paste(textarea, {
+				clipboardData: { files: [file], getData: () => 'this mockup' },
+			});
+
+			expect(props.onAddFiles).toHaveBeenCalledWith([file]);
+			expect(value).toBe('See this mockup please');
+		});
+
+		it('does not paste a copied file name as text next to its chip', () => {
+			const setInputValue = vi.fn();
+			renderPanel({ setInputValue });
+			const file = new File(['# Spec'], 'spec.md', { type: 'text/markdown' });
+
+			fireEvent.paste(screen.getByPlaceholderText('Describe your project...'), {
+				clipboardData: { files: [file], getData: () => 'spec.md' },
+			});
+
+			expect(setInputValue).not.toHaveBeenCalled();
+		});
+
+		it('holds Send while attached files are still being read', () => {
+			renderPanel({ inputValue: 'Here is the spec', isReadingAttachments: true });
+
+			expect(screen.getByRole('button', { name: /Send/i })).toBeDisabled();
+			expect(screen.getByRole('status')).toHaveTextContent('Reading attachments');
+		});
+
+		it('leaves a plain-text paste alone', () => {
+			const props = renderPanel();
+			fireEvent.paste(screen.getByPlaceholderText('Describe your project...'), {
+				clipboardData: { files: [] },
+			});
+			expect(props.onAddFiles).not.toHaveBeenCalled();
+		});
+
+		it('lets attachments alone be sent, and each one be removed', () => {
+			const props = renderPanel({
+				attachments: [
+					{ id: 'a', kind: 'text', name: 'spec.md', size: 6, content: '# Spec' },
+					{ id: 'b', kind: 'path', name: 'plan.pdf', size: 2048, path: '/docs/plan.pdf' },
+				],
+				attachmentNotice: 'huge.bin was not attached: it is not a text file.',
+			});
+
+			expect(screen.getByRole('button', { name: /Send/i })).toBeEnabled();
+			expect(screen.getByText('spec.md')).toBeInTheDocument();
+			expect(screen.getByTitle('The agent reads it from /docs/plan.pdf')).toBeInTheDocument();
+			expect(screen.getByRole('status')).toHaveTextContent('huge.bin was not attached');
+
+			fireEvent.click(screen.getByRole('button', { name: 'Remove plan.pdf' }));
+			expect(props.onRemoveAttachment).toHaveBeenCalledWith('b');
+		});
+
+		it('hides every attach affordance when no handler is wired', () => {
+			renderPanel({ onAddFiles: undefined });
+			expect(screen.queryByTestId('wizard-attach-input')).not.toBeInTheDocument();
+		});
+
+		it('names what a sent message carried', () => {
+			render(
+				<MessageBubble
+					theme={mockTheme}
+					agentName="Project"
+					message={{
+						id: 'u1',
+						role: 'user',
+						content: 'See attached',
+						timestamp: 1_700_000_000_000,
+						attachments: [
+							{ kind: 'text', name: 'spec.md', content: '# Spec' },
+							{ kind: 'image', name: 'mock.png' },
+						],
+					}}
+				/>
+			);
+
+			const list = screen.getByTestId('wizard-message-attachments');
+			expect(list).toHaveTextContent('spec.md');
+			expect(list).toHaveTextContent('mock.png');
+			// The inlined content is for the model, not the bubble.
+			expect(screen.queryByText('# Spec')).not.toBeInTheDocument();
+		});
+	});
 });

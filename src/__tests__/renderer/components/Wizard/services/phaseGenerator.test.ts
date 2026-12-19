@@ -9,8 +9,10 @@
  * See: https://github.com/anthropics/maestro/issues/XXX
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
+	generateDocumentGenerationPrompt,
+	loadPhaseGeneratorPrompts,
 	parseGeneratedDocuments,
 	splitIntoPhases,
 	countTasks,
@@ -389,6 +391,42 @@ This phase establishes the project foundation and delivers a working prototype.
 			// This would be considered valid
 			const hasValidTasks = taskCount > 0;
 			expect(hasValidTasks).toBe(true);
+		});
+	});
+
+	describe('generateDocumentGenerationPrompt', () => {
+		it('passes attached file contents through verbatim, outside template expansion', async () => {
+			vi.mocked(window.maestro.prompts.get).mockResolvedValueOnce({
+				success: true,
+				content: 'Project at {{AGENT_PATH}}\n\n{{CONVERSATION_SUMMARY}}',
+			});
+			await loadPhaseGeneratorPrompts(true);
+
+			const prompt = generateDocumentGenerationPrompt({
+				agentType: 'claude-code',
+				directoryPath: '/repo/app',
+				projectName: 'App',
+				conversationHistory: [
+					{
+						id: 'm1',
+						role: 'user',
+						content: 'Use the attached template',
+						timestamp: 1,
+						attachments: [
+							{
+								kind: 'text',
+								name: 'template.md',
+								content: 'Install to {{AGENT_PATH}} or $& here',
+							},
+						],
+					},
+				],
+			});
+
+			// The template's own variable is expanded...
+			expect(prompt).toContain('Project at /repo/app');
+			// ...the attachment's is not, and `$&` is not a replacement pattern.
+			expect(prompt).toContain('Install to {{AGENT_PATH}} or $& here');
 		});
 	});
 });

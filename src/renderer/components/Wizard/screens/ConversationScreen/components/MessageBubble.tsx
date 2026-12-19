@@ -4,6 +4,7 @@ import { getConfidenceColor } from '../../../services/wizardPrompts';
 import { formatAgentName } from '../../../shared/wizardHelpers';
 import { WizardMarkdown } from '../../../shared/WizardMarkdown';
 import { formatTimestamp } from '../../../../../../shared/formatters';
+import { SentAttachmentList } from './AttachmentStrip';
 
 export function MessageBubble({
 	message,
@@ -75,6 +76,13 @@ export function MessageBubble({
 						<WizardMarkdown theme={theme} content={message.content} />
 					)}
 				</div>
+
+				{message.attachments && message.attachments.length > 0 && (
+					<SentAttachmentList
+						attachments={message.attachments}
+						color={isUser ? theme.colors.accentForeground : theme.colors.textDim}
+					/>
+				)}
 
 				<div
 					className="text-xs mt-1 text-right opacity-60"
