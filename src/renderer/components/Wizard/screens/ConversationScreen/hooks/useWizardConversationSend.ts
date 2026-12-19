@@ -45,6 +45,12 @@ interface WizardConversationSendParams {
 	/** Files staged in the composer; they go with the next typed message. */
 	stagedAttachments: StagedPromptAttachment[];
 	clearStagedAttachments: () => void;
+	/**
+	 * Puts a message's files back in the composer when it never reached the
+	 * agent (the spawn failed), so Retry can send them again. They are the
+	 * staged copies, image bytes included: the history keeps only their names.
+	 */
+	restoreStagedAttachments?: (attachments: StagedPromptAttachment[]) => void;
 	/** Files are still being read: hold the send so they go with this message. */
 	isReadingAttachments?: boolean;
 	showInitialQuestion: boolean;
@@ -239,6 +245,7 @@ export function useWizardConversationSend({
 	inputValue,
 	stagedAttachments,
 	clearStagedAttachments,
+	restoreStagedAttachments,
 	isReadingAttachments = false,
 	showInitialQuestion,
 	initialQuestion,
@@ -306,6 +313,7 @@ export function useWizardConversationSend({
 			setConversationLoading(true);
 			announce('Message sent. AI assistant is thinking...');
 
+			let delivered = false;
 			try {
 				if (!conversationManager.isConversationActive()) {
 					if (!state.selectedAgent) {
@@ -349,12 +357,16 @@ export function useWizardConversationSend({
 					{ attachments, images }
 				);
 
+				delivered = result.success;
 				applySendFailure(result, setConversationError, setters, handledByOnError);
 			} catch (error) {
 				const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
 				setConversationError(errorMessage);
 				setters.setErrorRetryCount((prev) => prev + 1);
 			} finally {
+				// The staged copies are the only place a pasted screenshot's bytes
+				// live, so a send that failed hands them back rather than losing them.
+				if (!delivered && staged.length > 0) restoreStagedAttachments?.(staged);
 				setConversationLoading(false);
 				refs.isSendingRef.current = false;
 				refs.inputRef.current?.focus();
@@ -364,6 +376,7 @@ export function useWizardConversationSend({
 			inputValue,
 			stagedAttachments,
 			clearStagedAttachments,
+			restoreStagedAttachments,
 			isReadingAttachments,
 			state.plannerModel,
 			showInitialQuestion,

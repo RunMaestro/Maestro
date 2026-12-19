@@ -87,6 +87,7 @@ function renderSendHook({
 	inputValue = 'Build a dashboard',
 	stagedAttachments = [],
 	clearStagedAttachments = vi.fn(),
+	restoreStagedAttachments = vi.fn(),
 	isReadingAttachments = false,
 	showInitialQuestion = true,
 	refs = createRefs(),
@@ -103,6 +104,7 @@ function renderSendHook({
 	inputValue: string;
 	stagedAttachments: StagedPromptAttachment[];
 	clearStagedAttachments: ReturnType<typeof vi.fn>;
+	restoreStagedAttachments: ReturnType<typeof vi.fn>;
 	isReadingAttachments: boolean;
 	showInitialQuestion: boolean;
 	refs: ConversationRefs;
@@ -121,6 +123,7 @@ function renderSendHook({
 			inputValue,
 			stagedAttachments,
 			clearStagedAttachments,
+			restoreStagedAttachments,
 			isReadingAttachments,
 			showInitialQuestion,
 			initialQuestion: 'Initial question?',
@@ -140,6 +143,7 @@ function renderSendHook({
 		...rendered,
 		state,
 		clearStagedAttachments,
+		restoreStagedAttachments,
 		refs,
 		setters,
 		addMessage,
@@ -405,6 +409,32 @@ describe('ConversationScreen hooks', () => {
 			expect(result.current.attachments).toMatchObject([{ kind: 'image', name: 'shot.png' }]);
 		});
 
+		it('puts restored files back ahead of later ones, keeping a file staged twice once', () => {
+			const { result } = renderHook(() =>
+				useConversationAttachments({ selectedAgent: 'claude-code' })
+			);
+			const shot: StagedPromptAttachment = {
+				id: 'a',
+				kind: 'image',
+				name: 'shot.png',
+				size: 9,
+				dataUrl: 'data:image/png;base64,AA',
+			};
+			const spec: StagedPromptAttachment = {
+				id: 'b',
+				kind: 'text',
+				name: 'spec.md',
+				size: 4,
+				content: '# Hi',
+			};
+
+			act(() => result.current.restoreAttachments([spec]));
+			act(() => result.current.restoreAttachments([shot, { ...spec, id: 'c' }]));
+
+			expect(result.current.attachments.map((a) => a.name)).toEqual(['shot.png', 'spec.md']);
+			expect(result.current.attachments[0].dataUrl).toBe('data:image/png;base64,AA');
+		});
+
 		it('clears the reading state when every file is refused', async () => {
 			const { result } = renderHook(() =>
 				useConversationAttachments({
@@ -496,6 +526,7 @@ describe('ConversationScreen hooks', () => {
 				{ kind: 'image', name: 'mock.png' },
 			];
 			expect(hook.clearStagedAttachments).toHaveBeenCalled();
+			expect(hook.restoreStagedAttachments).not.toHaveBeenCalled();
 			expect(hook.addMessage).toHaveBeenCalledWith({ role: 'user', content: '', attachments });
 			// The model picked mid-run reaches the very next spawn.
 			expect(conversationMocks.setModel).toHaveBeenCalledWith('gpt-6.1-mini');
@@ -540,6 +571,35 @@ describe('ConversationScreen hooks', () => {
 			);
 			// ...which stay staged for the message the user sends next.
 			expect(hook.clearStagedAttachments).not.toHaveBeenCalled();
+		});
+
+		it('hands staged files back, image bytes included, when the spawn fails', async () => {
+			const staged: StagedPromptAttachment[] = [
+				{ id: '1', kind: 'image', name: 'shot.png', size: 9, dataUrl: 'data:image/png;base64,AA' },
+				{ id: '2', kind: 'text', name: 'spec.md', size: 4, content: '# Hi' },
+			];
+			for (const fail of [
+				() =>
+					conversationMocks.sendMessage.mockResolvedValueOnce({
+						success: false,
+						error: 'spawn failed',
+					}),
+				() => conversationMocks.sendMessage.mockRejectedValueOnce(new Error('spawn failed')),
+			]) {
+				fail();
+				const hook = renderSendHook({ showInitialQuestion: false, stagedAttachments: staged });
+
+				await act(async () => {
+					await hook.result.current.handleSendMessage();
+				});
+
+				expect(hook.setConversationError).toHaveBeenCalledWith('spawn failed');
+				// Back in the composer, bytes and all, so Retry can send them again...
+				expect(hook.restoreStagedAttachments).toHaveBeenCalledWith(staged);
+				// ...while the history entry still carries no image bytes.
+				const sent = hook.addMessage.mock.calls.at(-1)?.[0];
+				expect(JSON.stringify(sent)).not.toContain('base64');
+			}
 		});
 
 		it('sends nothing with no text and no attachments', async () => {

@@ -30,6 +30,11 @@ export interface ConversationAttachments {
 	addFiles: (files: readonly File[]) => Promise<void>;
 	removeAttachment: (id: string) => void;
 	clearAttachments: () => void;
+	/**
+	 * Put the files of a message that never reached the agent back, ahead of
+	 * anything staged since (a file staged both ways is kept once).
+	 */
+	restoreAttachments: (restored: StagedPromptAttachment[]) => void;
 }
 
 /**
@@ -124,6 +129,14 @@ export function useConversationAttachments({
 		setNotice(null);
 	}, []);
 
+	const restoreAttachments = useCallback((restored: StagedPromptAttachment[]) => {
+		if (restored.length === 0) return;
+		setAttachments((prev) => [
+			...restored,
+			...prev.filter((later) => !restored.some((r) => isSamePromptAttachment(r, later))),
+		]);
+	}, []);
+
 	return {
 		attachments,
 		notice,
@@ -132,5 +145,6 @@ export function useConversationAttachments({
 		addFiles,
 		removeAttachment,
 		clearAttachments,
+		restoreAttachments,
 	};
 }

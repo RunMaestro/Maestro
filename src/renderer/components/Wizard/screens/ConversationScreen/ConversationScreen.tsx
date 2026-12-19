@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useWizard } from '../../WizardContext';
 import { getInitialQuestion } from '../../services/wizardPrompts';
 import type { WizardError } from '../../services/wizardErrorDetection';
@@ -169,6 +169,7 @@ export function ConversationScreen({
 		inputValue,
 		stagedAttachments: conversationAttachments.attachments,
 		clearStagedAttachments: conversationAttachments.clearAttachments,
+		restoreStagedAttachments: conversationAttachments.restoreAttachments,
 		isReadingAttachments: conversationAttachments.isReadingAttachments,
 		showInitialQuestion,
 		initialQuestion,
@@ -183,7 +184,13 @@ export function ConversationScreen({
 		scheduleAutoContinue,
 	});
 
-	useEffect(() => {
+	// A layout effect, so the ref holds this render's sender before ANY passive
+	// effect runs. The auto-continue effect (declared earlier, in
+	// useConversationAutoContinue) fires in the same commit that puts the
+	// continuation text in the composer; a passive update here would land after
+	// it, hand it the previous render's sender (which still sees an empty
+	// composer), and the continuation would sit unsent.
+	useLayoutEffect(() => {
 		sendAutoContinueRef.current = sendAutoContinue;
 	}, [sendAutoContinue]);
 
