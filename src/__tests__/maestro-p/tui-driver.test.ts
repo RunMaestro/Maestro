@@ -554,6 +554,34 @@ describe('TuiDriver', () => {
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 		});
 
+		it('answers the dialog under the one-line question claude 2.1.353 heads it with', async () => {
+			// The dialog rows of a 2.1.353 canary screen: a new heading, the same
+			// two options, "No, exit" highlighted.
+			const driver = await makeDriver();
+			const trustHandler = onEvent(driver, 'trust-accepted');
+			const frame = (onYes: boolean) => [
+				' Trust this folder?',
+				'',
+				' /private/tmp/harness-rules-canary',
+				'',
+				' Files here can run code without asking.',
+				'',
+				onYes ? '   No, exit' : ' ❯ No, exit',
+				onYes ? ' ❯ Yes, I trust this folder' : '   Yes, I trust this folder',
+				'',
+				' enter to confirm · esc to cancel',
+			];
+			const rows = frame(false).length;
+			feed(inkFrame(frame(false)));
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+
+			feed(inkRepaint(rows, frame(true)));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(trustHandler).toHaveBeenCalledTimes(1);
+		});
+
 		it('answers the dialog exactly as claude 2.1.339 paints it', async () => {
 			// A raw capture: words placed by cursor moves, the cursor parked on the
 			// selector row afterward.

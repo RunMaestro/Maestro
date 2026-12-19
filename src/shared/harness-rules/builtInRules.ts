@@ -15,7 +15,7 @@ export const BUILT_IN_HARNESS_RULE_WIRES: readonly HarnessRuleWire[] = [
 	{
 		id: 'workspace-trust',
 		kind: 'select-dialog',
-		heading: String.raw`^[\s│]*(?:Accessing\s*workspace|Quick\s*safety\s*check)`,
+		heading: String.raw`^[\s│]*(?:Accessing\s*workspace|Quick\s*safety\s*check|Trust\s*this\s*folder\s*\?)`,
 		option: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?(?:Yes,?\s*I\s*trust\s*this\s*folder|No,?\s*exit)[\s│]*$`,
 		target: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Yes,?\s*I\s*trust\s*this\s*folder[\s│]*$`,
 		flags: 'i',
