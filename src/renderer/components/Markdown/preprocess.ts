@@ -72,14 +72,14 @@ export function fixMarkdownLinkSpaces(text: string): string {
 		// inside <...> makes it part of the path, so absolute file links stop
 		// matching their project root. Already bracketed destinations keep their
 		// own path boundaries and any title that follows them.
-		const destination = text.slice(urlStart, i - 1).trim();
+		LINK_LABEL_REGEX.lastIndex = i;
+		const destination = text.slice(urlStart, i - 1).replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
 		if (destination.startsWith('<')) continue;
 
-		// Leave valid bare destinations with titles to CommonMark. A path that
+		// Leave valid bare destinations with quoted titles to CommonMark. A path that
 		// itself contains spaces still needs wrapping as a whole, including a
-		// folder suffix such as "my folder (copy)".
-		if (/^\S+\s+("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^)\\]|\\.)*\))$/.test(destination))
-			continue;
+		// folder suffix such as "my folder (copy)" or "Archive (2024)".
+		if (/^[^ \t\r\n]+[ \t\r\n]+("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/.test(destination)) continue;
 		const url = destination;
 
 		if (url.includes(' ')) {
@@ -91,7 +91,6 @@ export function fixMarkdownLinkSpaces(text: string): string {
 				result += `[${label}](<${url}>)`;
 			}
 			lastEnd = i;
-			LINK_LABEL_REGEX.lastIndex = i;
 		}
 	}
 

@@ -39,6 +39,25 @@ describe('fixMarkdownLinkSpaces', () => {
 		);
 	});
 
+	it.each([
+		'[report](</srv/project/report [draft](final proof).md>)',
+		'[report](/srv/project/report.md "[draft](final proof)")',
+	])('preserves nested link-like text in %s', (input) => {
+		expect(fixMarkdownLinkSpaces(input)).toBe(input);
+	});
+
+	it.each(['/a/file (1)', '/projects/Archive (2024)'])(
+		'preserves a parenthesized filename suffix in %s',
+		(path) => {
+			expect(fixMarkdownLinkSpaces(`[report](${path})`)).toBe(`[report](<${path}>)`);
+		}
+	);
+
+	it('preserves Unicode whitespace inside filename boundaries', () => {
+		const path = '/srv/project/my report.md\u00a0';
+		expect(fixMarkdownLinkSpaces(`[report]( ${path} )`)).toBe(`[report](<${path}>)`);
+	});
+
 	it('rewrites multiple links on one line', () => {
 		expect(fixMarkdownLinkSpaces('[a](x y) and [b](z w)')).toBe('[a](<x y>) and [b](<z w>)');
 	});
@@ -81,6 +100,16 @@ describe('preprocessMarkdown', () => {
 			relativePath: '.maestro/release proof/pilot.md',
 		},
 		{
+			name: 'a Unicode filename suffix',
+			destination: ' /srv/project/my report.md\u00a0 ',
+			relativePath: 'my report.md\u00a0',
+		},
+		{
+			name: 'link-like text inside an angle-bracketed destination',
+			destination: '</srv/project/report [draft](final proof).md>',
+			relativePath: 'report [draft](final proof).md',
+		},
+		{
 			name: 'a double-quoted title',
 			destination: '/srv/project/.maestro/release/pilot.md "Proof"',
 			relativePath: '.maestro/release/pilot.md',
@@ -93,10 +122,9 @@ describe('preprocessMarkdown', () => {
 			title: 'Proof',
 		},
 		{
-			name: 'a parenthesized title',
+			name: 'a parenthesized filename suffix',
 			destination: '/srv/project/.maestro/release/pilot.md (Proof)',
-			relativePath: '.maestro/release/pilot.md',
-			title: 'Proof',
+			relativePath: '.maestro/release/pilot.md (Proof)',
 		},
 		{
 			name: 'padding around an already bracketed destination and title',
