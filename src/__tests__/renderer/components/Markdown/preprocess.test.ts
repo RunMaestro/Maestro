@@ -139,6 +139,21 @@ describe('fixMarkdownLinkSpaces', () => {
 		expect(fixMarkdownLinkSpaces(input)).toBe(input);
 	});
 
+	it.each([String.raw`[x](<a\)> (unfinished `, String.raw`[x](a\) `])(
+		'keeps unfinished escaped candidates from obscuring a later report: %s',
+		(candidate) => {
+			const prefix = candidate.repeat(4000);
+			expect(fixMarkdownLinkSpaces(`${prefix}[report](/srv/project/my report.md)`)).toBe(
+				`${prefix}[report](</srv/project/my report.md>)`
+			);
+		}
+	);
+
+	it('preserves a quoted title with unmatched parentheses after a balanced URL path', () => {
+		const input = '[a](/srv/a(foo).md "title(")';
+		expect(fixMarkdownLinkSpaces(input)).toBe(input);
+	});
+
 	it('preserves Unicode whitespace inside filename boundaries', () => {
 		const path = '/srv/project/my report.md\u00a0';
 		expect(fixMarkdownLinkSpaces(`[report]( ${path} )`)).toBe(`[report](<${path}>)`);

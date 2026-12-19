@@ -53,6 +53,19 @@ export function fixMarkdownLinkSpaces(text: string): string {
 	let m;
 	let angleTerminatorMissing = false;
 
+	// Raw parenthesis matches are shared by all candidates. A failed bare
+	// destination must not repeatedly walk the same unbalanced suffix.
+	const balancedOpenings = new Set<number>();
+	const openings: number[] = [];
+	for (let offset = 0; offset < text.length; offset++) {
+		if (text[offset] === '\\') offset++;
+		else if (text[offset] === '(') openings.push(offset);
+		else if (text[offset] === ')') {
+			const opening = openings.pop();
+			if (opening !== undefined) balancedOpenings.add(opening);
+		}
+	}
+
 	LINK_LABEL_REGEX.lastIndex = 0;
 	while ((m = LINK_LABEL_REGEX.exec(text)) !== null) {
 		const label = m[1];
@@ -93,6 +106,7 @@ export function fixMarkdownLinkSpaces(text: string): string {
 		let titlePrefixValid = true;
 		let hasTitle = false;
 		while (i < text.length && depth > 0) {
+			if (!angleDestination && !titlePrefixValid && !balancedOpenings.has(urlStart - 1)) break;
 			if (text[i] === '\\') {
 				if (titlePadding || /[ \t\r\n]/.test(text[i + 1] ?? '')) titlePrefixValid = false;
 				i += 2;
@@ -110,13 +124,18 @@ export function fixMarkdownLinkSpaces(text: string): string {
 			) {
 				const delimiter = text[i] === '(' ? ')' : text[i];
 				let quoteEnd = i + 1;
-				while (quoteEnd < text.length && text[quoteEnd] !== delimiter) {
+				while (
+					quoteEnd < text.length &&
+					text[quoteEnd] !== delimiter &&
+					(delimiter !== ')' || text[quoteEnd] !== '(')
+				) {
 					quoteEnd += text[quoteEnd] === '\\' ? 2 : 1;
 				}
 				let close = quoteEnd + 1;
 				while (close < text.length && /[ \t\r\n]/.test(text[close])) close++;
 				if (
 					quoteEnd < text.length &&
+					text[quoteEnd] === delimiter &&
 					text[close] === ')' &&
 					!/(?:\r?\n|\r(?!\n))[ \t]*(?:\r?\n|\r)/.test(text.slice(destinationStart, quoteEnd))
 				) {
@@ -129,8 +148,10 @@ export function fixMarkdownLinkSpaces(text: string): string {
 			}
 			if (/[ \t\r\n]/.test(text[i])) titlePadding = true;
 			else if (titlePadding) titlePrefixValid = false;
-			if (text[i] === '(') depth++;
-			else if (text[i] === ')') depth--;
+			if (text[i] === '(') {
+				if (!balancedOpenings.has(i)) break;
+				depth++;
+			} else if (text[i] === ')') depth--;
 			i++;
 		}
 
