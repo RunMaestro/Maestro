@@ -39,6 +39,7 @@
  * `memory-location.ts`); this module is pure filesystem work over the layout.
  */
 
+import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import {
@@ -47,7 +48,6 @@ import {
 } from '../shared/maestro-lib/translation/memory';
 import { assertTranslationTarget } from '../shared/maestro-lib/translation/resource-projections';
 import { atomicWriteFile } from '../shared/maestro-lib/store/atomic-write';
-import { sha256Hex } from '../shared/maestro-lib/grok/host-seams';
 import { isWindows } from '../shared/platformDetection';
 import {
 	ABSENT_MEMORY_VERSION,
@@ -351,7 +351,7 @@ async function readEntryBytes(layout: MemoryLayout, filename: string): Promise<B
 
 /** The version a save must match: the SHA-256 of the bytes, or `ABSENT_MEMORY_VERSION`. */
 function versionOf(bytes: Buffer | null): string {
-	return bytes ? sha256Hex(bytes) : ABSENT_MEMORY_VERSION;
+	return bytes ? createHash('sha256').update(bytes).digest('hex') : ABSENT_MEMORY_VERSION;
 }
 
 export async function readMemoryEntry(layout: MemoryLayout, filename: string): Promise<string> {
