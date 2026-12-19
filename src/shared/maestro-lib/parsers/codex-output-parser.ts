@@ -612,8 +612,9 @@ export class CodexOutputParser extends BaseOutputParser {
 				callUsage: {
 					inputTokens: usage.input_tokens || 0,
 					// Output counted the way extractUsageFromRaw counts it, so the
-					// turn's report nets these out exactly.
-					outputTokens: (usage.output_tokens || 0) + (usage.reasoning_output_tokens || 0),
+					// turn's report nets these out exactly. `reasoning_output_tokens`
+					// is a subset of `output_tokens`, so it is never added to output.
+					outputTokens: usage.output_tokens || 0,
 					cacheReadInputTokens: usage.cached_input_tokens || 0,
 					cacheCreationInputTokens: 0,
 				},
