@@ -23,9 +23,11 @@ import {
 	ACHIEVEMENT_SHARE_STATS_WAIT_MS,
 	achievementShareFileName,
 	createRemoteImageLoader,
+	readRememberedAchievementCardBackground,
 	renderAchievementShareImage,
 	type AchievementShareGlobalStats,
 } from '../utils/achievementShareImage';
+import type { AchievementCardBackgroundId } from '../../shared/achievementCardBackgrounds';
 
 /** Report a card that could not be drawn. */
 export function reportShareImageFailure(error: unknown, action: string): void {
@@ -109,7 +111,9 @@ async function readGlobalStatsForCard(): Promise<AchievementShareGlobalStats | n
 }
 
 /** Draw the card from the figures this renderer holds (no surface open). */
-async function renderCardFromSettings(): Promise<{ dataUrl: string; fileName: string }> {
+async function renderCardFromSettings(
+	background: AchievementCardBackgroundId
+): Promise<{ dataUrl: string; fileName: string }> {
 	const { autoRunStats, usageStats, totalActiveTimeMs, leaderboardRegistration } =
 		useSettingsStore.getState();
 	const dataUrl = await renderAchievementShareImage(
@@ -118,21 +122,28 @@ async function renderCardFromSettings(): Promise<{ dataUrl: string; fileName: st
 			usageStats,
 			handsOnTimeMs: totalActiveTimeMs,
 			leaderboardRegistration,
+			background,
 		},
 		{ loadRemoteImage: createRemoteImageLoader(), resolveGlobalStats: readGlobalStatsForCard }
 	);
 	return { dataUrl, fileName: achievementShareFileName(autoRunStats) };
 }
 
-/** `maestro-cli achievement-card`: draw the card, and copy it when asked. */
+/**
+ * `maestro-cli achievement-card`: draw the card on the painting asked for (or
+ * the one last chosen in the preview), and copy it when asked. The choice is
+ * not remembered: `--background` names one draw, the preview's dots set the
+ * default.
+ */
 export async function runRemoteAchievementCardCommand(
 	request: AchievementCardCommandRequest
 ): Promise<AchievementCardCommandResult> {
-	const { dataUrl, fileName } = await renderCardFromSettings();
+	const background = request.background ?? readRememberedAchievementCardBackground();
+	const { dataUrl, fileName } = await renderCardFromSettings(background);
 	if (request.action === 'copy') {
 		const copied = await safeClipboardWriteImage(dataUrl);
 		if (!copied) return { success: false, error: 'The clipboard rejected the share image' };
-		return { success: true, dataUrl, fileName, copied: true };
+		return { success: true, dataUrl, fileName, copied: true, background };
 	}
-	return { success: true, dataUrl, fileName };
+	return { success: true, dataUrl, fileName, background };
 }

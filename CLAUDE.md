@@ -188,6 +188,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Capping stored tool output:** `compactToolOutput()`, `compactToolInput()`, `compactSessionToolOutputs()`, `compactLogToolOutputs()` in `src/shared/toolOutput.ts`
 - **Merging browser-deferred conversations:** `projectWebSession()`, `readDeferredContent()`, `mergeDeferredSessionContent()`, `keepHostTabLogs()` in `src/main/stores/deferred-session-content.ts`, over `mergeDeferredItems()`, `mergeDeferredLogs()`, `trimPersistedLogs()` in `src/shared/deferredSessionContent.ts`
 - **Turning Live mode (the web interface) or Remote Control (its tunnel) on or off:** `getLiveModeController()`, `createLiveModeController()` in `src/main/web-server/live-mode.ts`; wire types in `src/shared/liveMode.ts`
+- **Whether a new quick tunnel's address works yet:** `waitForTunnelAddress(origin, { onPending, isCancelled })` in `src/main/web-server/tunnel-address.ts`
 - **Asking a renderer window a question from main (request, reply, timeout):** `requestFromRenderer(win, channel, { fallback, parse, timeoutMs, args })` in `src/main/web-server/callbacks/remoteRequest.ts`
 - **HTTP request from the main process:** `fetchWithTimeout()`, `fetchWithBodyTimeout()`, `isFetchTimeoutError()` in `src/main/utils/fetchWithTimeout.ts` (never a bare `fetch()`)
 - **Sampling the main process's runtime to disk (opt-in, macOS):** `startMainRuntimeDiagnostics()` in `src/main/utils/main-runtime-diagnostics.ts`
@@ -297,7 +298,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Parsing a Codex assistant directive:** `parseCodexDirective()`, `findCodexDirectives()`, `KNOWN_CODEX_DIRECTIVES` in `src/shared/codexDirectives.ts`; U+E200 content references via `findCodexContentReferences()`, `KNOWN_CODEX_CONTENT_REFERENCES`
 - **Rendering a Codex `visualize` reference inline:** `loadCodexVisualization()`, `parseRenderPySources()`, `exportCodexVisualization()` in `src/main/codex-visualization.ts`, drawn by `CodexVisualizationFrame` in `src/renderer/components/Markdown/components/CodexVisualizationFrame.tsx`
 - **Acting on a clicked Codex followup chip:** `requestCodexFollowup()`, `resolveCodexFollowup()`, `codexDirectivesLiveForSource()` in `src/renderer/services/codexFollowup.ts`, drawn by `FollowupChip`
-- **Changing an agent's provider:** `switchAgentProvider()`, `switchTabProvider()`, `resolveTurnProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`
+- **Changing an agent's provider:** `switchAgentProvider()`, `switchTabProvider()`, `resolveTurnProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`; `swapProviderOverrides()` in `src/shared/maestro-lib/agents/providerOverrides.ts`
 - **Codex Cyber Access Program (Daybreak) and model compatibility:** `codexModelStatus()`, `filterModelsForCyberProgram()`, `describeCodexModelIssue()`, `codexCyberAccessArgs()`, `describeCodexModelReroute()` in `src/shared/codexCyberAccess.ts`, `readCodexAccountAccess()` in `src/main/agents/codex-model-access.ts`.
 - **A Claude cyber-safeguard refusal and the account's Cyber Verification Program (CVP) status:** `parseClaudeCyberRefusal()`, `describeClaudeCyberRefusal()` in `src/shared/claudeCyberRefusal.ts`, shown through the optional `AgentOutputParser.extractNotice()` hook.
 
@@ -508,7 +509,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Opening a clicked link:** `openUrl(url, { ctrlKey })` in `src/renderer/utils/openUrl.ts`, over `parseUrlRoutingHint()` / `isWebUrl()` / `stripUrlRoutingHint()` in `src/shared/urlRoutingHint.ts`
 - **Right-click menu on an image:** already app-wide via `<ImageContextMenuHost>` in `src/renderer/components/ImageContextMenuHost.tsx`; opt a surface out with `data-no-image-menu`
 - **Saving generated image bytes to disk:** `saveImageDataUrlToDisk()`, `saveImageElementToDisk()`, `saveImageToProject()` in `src/renderer/utils/imageExport.ts`
-- **The achievement share card image:** `renderAchievementShareImage()` in `src/renderer/utils/achievementShareImage.ts`; `useAchievementShareImage()` in `src/renderer/hooks/ui/useAchievementShareImage.ts`; `copyAchievementShareImage()`, `saveAchievementShareImage()` in `src/renderer/services/achievementShare.ts`
+- **The achievement share card image:** `renderAchievementShareImage()` in `src/renderer/utils/achievementShareImage.ts`; `resolveAchievementCardBackground()` in `src/shared/achievementCardBackgrounds.ts`; `copyAchievementShareImage()`, `saveAchievementShareImage()` in `src/renderer/services/achievementShare.ts`
 - **Reading a pasted or dropped image (or any Blob) as a data URL:** `readBlobAsDataUrl()`, `imageFilesIn()`, `downscaleImageDataUrl()` in `src/renderer/utils/imageData.ts`
 - **Screenshotting a surface exactly as it is painted:** `window.maestro.shell.capturePage(rect?)` (preload `src/main/preload/system.ts`, handler in `src/main/ipc/handlers/system.ts`)
 - **Loading an image for canvas compositing:** `loadImageElement(src)` in `src/renderer/utils/loadImage.ts`
@@ -544,7 +545,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Tiny uppercase state chip:** `<MiniBadge>` in `src/renderer/components/ui/MiniBadge.tsx`
 - **Maestro's outward links (website, Discord, docs, swag shop, privacy):** `MAESTRO_LINKS`, `DiscordIcon` in `src/renderer/components/ui/MaestroLinks.tsx`
 - **Pills between two groups of controls that must drop when space is tight:** `<FittingPillRow>`, `FITTING_PILL_GRID` in `src/renderer/components/ui/FittingPillRow.tsx`
-- **The gold ornate frame at any size:** `<GiltFrame>`, `<GiltFrameBorder>` in `src/renderer/components/ui/GiltFrame.tsx`; on a modal, `<Modal frame>`
+- **The gold ornate frame at any size:** `<GiltFrame>`, `<GiltFrameBorder>` in `src/renderer/components/ui/GiltFrame.tsx`; on a modal, `<Modal frame>`; on a canvas, `paintGiltFrame()`, `giltFrameLayout()` in `src/renderer/utils/giltFrameCanvas.ts`
 - **A modal hung in the gilt frame under the velvet bar (a theatre surface):** `<TheatreModal>`, `<TheatreModalBar>` in `src/renderer/components/ui/TheatreModal.tsx`; `theatreModalDefaultSize()` in `src/renderer/components/ui/theatreModalSize.ts`
 - **The house's cream admission ticket (stub, rows, a rule at the foot):** `<TheatreTicket>`, `<TheatreTicketRow>`, `<TheatreTicketHeading>`, `<TheatreTicketLine>` in `src/renderer/components/ui/TheatreTicket.tsx`
 - **The house's velvet and gilt buttons:** `<TheatreButton tone>` in `src/renderer/components/ui/TheatreButton.tsx`

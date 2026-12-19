@@ -416,9 +416,7 @@ describe('CueSafetyTab', () => {
 		expect(cards).toHaveTextContent(`up to ${balanced.max_concurrent} without asking`);
 		expect(cards).not.toHaveTextContent(`${balanced.max_concurrent} per agent /`);
 		// No Cue code enforces a global runs-per-hour cap, so the card does not claim one.
-		expect(cards).not.toHaveTextContent(
-			`${balanced.max_global_runs_per_hour}/hr across all agents`
-		);
+		expect(cards).not.toHaveTextContent('/hr across all agents');
 		expect(screen.getByTestId('cue-safety-limits-footnote')).toHaveTextContent(
 			'wherever cue.yaml does not set its own value'
 		);

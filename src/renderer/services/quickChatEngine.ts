@@ -85,6 +85,7 @@ import {
 import { reopenClosedConversation, routeQuickChatMessage } from './quickChatRouter';
 import {
 	describeSelectionChange,
+	liveTabBinding,
 	matchesNativeSessionBinding,
 	requiresNativeOwnership,
 	resumeSelectionKey,
@@ -562,16 +563,16 @@ function turnView(
 			requiresNativeOwnership(session.toolType, turn.nativeSessionBinding) &&
 			resumeSelectionKey(session) !== turn.selectionKey) ||
 			(turn.nativeSessionBinding !== undefined &&
-				!matchesNativeSessionBinding(turn.nativeSessionBinding, tab.nativeSessionBinding)) ||
+				!matchesNativeSessionBinding(turn.nativeSessionBinding, liveTabBinding(session, tab))) ||
 			(turn.agentSessionId && turn.agentSessionId !== tab.agentSessionId) ||
 			(session.toolType === 'grok' && !turn.selectionKey && !turn.nativeSessionBinding))
 	)
 		tab = undefined;
-	if (tab) {
+	if (session && tab) {
 		turn.tabName = pillName(tab, turn.origin);
 		turn.agentSessionId = tab.agentSessionId ?? turn.agentSessionId;
-		if (tab.nativeSessionBinding)
-			turn.nativeSessionBinding = structuredClone(tab.nativeSessionBinding);
+		const binding = liveTabBinding(session, tab);
+		if (binding) turn.nativeSessionBinding = structuredClone(binding);
 	}
 	const waitsForHost = !!turn.queuedItemId && !!queuedItemHostSend(turn.queuedItemId);
 	const waits = !!session?.executionQueue?.some((item) => item.id === turn.queuedItemId);
@@ -827,6 +828,55 @@ function endChat(): void {
 	settleEndedChats();
 }
 
+/** End the chat in the window, and send the next chat's first message to a new tab. */
+function startNewTabChat(): null {
+	endChat();
+	chat.choice = { kind: 'new' };
+	return null;
+}
+
+/**
+ * The newest chat in the recent chats list that lives in the agent's daily tab
+ * named `dailyTabName`, other than the chat in the window. Null when none does.
+ */
+async function dailyTabChatId(agentId: string, dailyTabName: string): Promise<string | null> {
+	const recents = await window.maestro.quickChat.getRecents();
+	const found = recents.find(
+		(r) => r.agentId === agentId && r.tabName === dailyTabName && r.id !== chat.id
+	);
+	return found?.id ?? null;
+}
+
+/**
+ * New chat (`Cmd+N`, the pencil, `maestro-cli quick-chat new`). Outside Daily tab
+ * mode it ends the chat. In Daily tab mode it steps between today's tab and a new
+ * tab, so pressing it again and again goes: today's chat, a new tab, today's chat.
+ *
+ * - The chat is in today's tab: end it, and send the next chat to a new tab.
+ * - Anything else: bring back the newest chat in today's tab. With none to bring
+ *   back, a blank chat already headed to today's tab moves on to a new tab, and
+ *   any other chat ends, so the next chat goes to today's tab.
+ */
+async function startNextChat(): Promise<string | null> {
+	if (!isDailyMode()) {
+		endChat();
+		return null;
+	}
+	const session = resolveAgent();
+	const today = quickChatDailyTabName(Date.now());
+	const next = nextTarget(session);
+	const headedToday = (next.kind === 'daily' || next.kind === 'tab') && next.name === today;
+	if (headedToday && chat.turns.length > 0) return startNewTabChat();
+	const current = chat;
+	const todaysChatId = session ? await dailyTabChatId(session.id, today) : null;
+	// Another command replaced the chat while the list was read: it wins.
+	if (chat !== current) return null;
+	if (todaysChatId) return recall(todaysChatId);
+	if (headedToday) return startNewTabChat();
+	endChat();
+	return null;
+}
+
 /** Whether any of a chat's work is still going: a message routed, queued, or answered. */
 function isInMotion(session: Session, c: Chat): boolean {
 	return (
@@ -894,10 +944,11 @@ function deliverToTab(
 	const session = findSession(sessionId);
 	const tab = session?.aiTabs.find((t) => t.id === tabId);
 	if (!session || !tab) return fail(turn, 'The selected conversation is no longer open');
+	const binding = liveTabBinding(session, tab);
 	if (
 		(turn.selectionKey && turn.selectionKey !== resumeSelectionKey(session)) ||
 		(turn.nativeSessionBinding &&
-			!matchesNativeSessionBinding(turn.nativeSessionBinding, tab.nativeSessionBinding)) ||
+			!matchesNativeSessionBinding(turn.nativeSessionBinding, binding)) ||
 		(turn.agentSessionId && turn.agentSessionId !== tab.agentSessionId)
 	) {
 		c.resumeRefusal = 'The selected conversation changed before delivery.';
@@ -905,7 +956,7 @@ function deliverToTab(
 	}
 	turn.selectionKey = resumeSelectionKey(session);
 	turn.agentSessionId = tab.agentSessionId;
-	turn.nativeSessionBinding = tab.nativeSessionBinding && structuredClone(tab.nativeSessionBinding);
+	turn.nativeSessionBinding = binding && structuredClone(binding);
 	c.homeSelectionKey = turn.selectionKey;
 	c.recalledHome = undefined;
 	// Before it runs, so its reasoning is recorded from the first chunk.
@@ -1060,7 +1111,7 @@ async function routeAndDeliver(
 				(previous?.nativeSessionBinding &&
 				!matchesNativeSessionBinding(
 					previous.nativeSessionBinding,
-					findTab(live, homeTabId)?.nativeSessionBinding
+					liveTabBinding(live, findTab(live, homeTabId))
 				)
 					? 'conversation owner'
 					: null);
@@ -1200,8 +1251,8 @@ async function resolveDailyTab(
 	const { open, closed } = findDailyTab(session, name);
 	if (open) {
 		turn.agentSessionId = open.agentSessionId ?? null;
-		turn.nativeSessionBinding =
-			open.nativeSessionBinding && structuredClone(open.nativeSessionBinding);
+		const binding = liveTabBinding(session, open);
+		turn.nativeSessionBinding = binding && structuredClone(binding);
 		return { tabId: open.id, origin: 'open' };
 	}
 	if (closed) {
@@ -1213,9 +1264,9 @@ async function resolveDailyTab(
 		});
 		if (result.success && result.tabId && result.tabType === 'ai') {
 			const tab = findTab(findSession(sessionId), result.tabId);
+			const binding = liveTabBinding(session, tab);
 			turn.agentSessionId = tab?.agentSessionId ?? null;
-			turn.nativeSessionBinding =
-				tab?.nativeSessionBinding && structuredClone(tab.nativeSessionBinding);
+			turn.nativeSessionBinding = binding && structuredClone(binding);
 			return { tabId: result.tabId, origin: 'reopened' };
 		}
 		// A tab that cannot come back is no reason to drop the message: start the day's tab fresh.
@@ -1258,20 +1309,20 @@ async function routeToTab(
 	if (target.kind === 'open') {
 		const before = findTab(session, target.tabId);
 		const after = findTab(current, target.tabId);
-		if (!after && session.toolType !== 'grok' && !before?.nativeSessionBinding) return null;
+		const beforeBinding = liveTabBinding(session, before);
+		const afterBinding = liveTabBinding(current, after);
+		if (!after && session.toolType !== 'grok' && !beforeBinding) return null;
 		if (
 			!after ||
 			before?.agentSessionId !== after.agentSessionId ||
-			((before?.nativeSessionBinding || after?.nativeSessionBinding) &&
-				!matchesNativeSessionBinding(before?.nativeSessionBinding, after?.nativeSessionBinding))
+			((beforeBinding || afterBinding) && !matchesNativeSessionBinding(beforeBinding, afterBinding))
 		) {
 			throw new SessionResumeRefusedError(
 				'The selected tab changed while finding this conversation.'
 			);
 		}
 		turn.agentSessionId = before?.agentSessionId ?? null;
-		turn.nativeSessionBinding =
-			before?.nativeSessionBinding && structuredClone(before.nativeSessionBinding);
+		turn.nativeSessionBinding = beforeBinding && structuredClone(beforeBinding);
 		return { tabId: target.tabId, origin: 'open' };
 	}
 	if (target.kind === 'closed') {
@@ -1818,7 +1869,7 @@ export async function runQuickChatCommand(
 			break;
 		}
 		case 'new':
-			endChat();
+			error = await startNextChat();
 			break;
 		case 'setPersistent':
 			error = setChatPersistence(command.persistent);

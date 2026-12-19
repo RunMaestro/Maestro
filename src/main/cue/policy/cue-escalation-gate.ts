@@ -68,14 +68,69 @@ import {
 } from '../cue-db';
 import { DISPATCH_POLICY_KEY, type CueDispatchPolicyContext } from '../cue-queue-persistence';
 import { captureException } from '../../utils/sentry';
+import * as yaml from 'js-yaml';
+import { readCueConfigFile } from '../config/cue-config-repository';
 import { CuePolicyError } from './cue-policy-receipt-ledger';
-import type { CuePolicyService } from './cue-policy-service';
+import type {
+	CueConfigPolicyInput,
+	CuePolicyService,
+	CueSubscriptionPolicyInput,
+} from './cue-policy-service';
 import type {
 	CueEscalationAbortInput,
 	CueEscalationApproveInput,
 	CueEscalationGateAdapter,
 	CueEscalationResolveResult,
 } from './cue-policy-runtime';
+
+/**
+ * Hash digests of a subscription as saved in the project's cue.yaml, so a
+ * waiver lookup matches a waiver pinned to that subscription (the CLI pins
+ * `subscriptionHash` when it grants one with `--project` and `--subscription`).
+ * Hashed with the same options the CLI uses. A changed subscription yields a
+ * different hash, which the waiver matcher rejects as drift. Returns no digest
+ * when the file or the subscription cannot be read; a pinned waiver then fails
+ * closed.
+ */
+function savedSubscriptionDigests(
+	service: CuePolicyService,
+	projectRoot: string,
+	subscriptionName: string
+): { subscriptionHash?: string; configHash?: string } {
+	try {
+		const file = readCueConfigFile(projectRoot);
+		if (!file) return {};
+		const doc = yaml.load(file.raw);
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return {};
+		const raw = doc as Record<string, unknown>;
+		const subscriptions = Array.isArray(raw.subscriptions)
+			? (raw.subscriptions.filter(
+					(sub) => sub && typeof sub === 'object' && !Array.isArray(sub)
+				) as CueSubscriptionPolicyInput[])
+			: [];
+		const baseName = subscriptionName.endsWith(':output')
+			? subscriptionName.slice(0, -':output'.length)
+			: subscriptionName;
+		const saved =
+			subscriptions.find((sub) => sub.name === subscriptionName) ??
+			subscriptions.find((sub) => sub.name === baseName);
+		if (!saved) return {};
+		const config: CueConfigPolicyInput = {
+			settings:
+				raw.settings && typeof raw.settings === 'object' && !Array.isArray(raw.settings)
+					? (raw.settings as CueConfigPolicyInput['settings'])
+					: {},
+			subscriptions,
+		};
+		const options = { projectRoot };
+		return {
+			subscriptionHash: service.computeSubscriptionHash(saved, options),
+			configHash: service.computeConfigHash(config, options),
+		};
+	} catch {
+		return {};
+	}
+}
 
 /** Default TTL for a parked runtime escalation (15 minutes). */
 export const ESCALATION_DEFAULT_TTL_MS = 15 * 60 * 1000;
@@ -89,6 +144,13 @@ export type CueEscalationGuardKind =
 	| 'susfactor'
 	| 'unattended_full_access'
 	| 'policy';
+
+/** Runtime guards whose repeat heartbeat hits join the approval already pending. */
+const COALESCED_HEARTBEAT_GUARD_KINDS: ReadonlySet<CueEscalationGuardKind> = new Set([
+	'cost_cap',
+	'rate_limit',
+	'circuit_breaker',
+]);
 
 /** Dispatch payload persisted alongside a parked escalation so approval can re-enqueue cleanly. */
 export interface CueEscalationDispatchContext {
@@ -772,7 +834,13 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 		// A capped polling subscription waits on one approval, rather than opening
 		// another audit record and alert on every heartbeat. Keep the original TTL
 		// and dispatch: changed work or policy bindings must get their own approval.
-		if (guardKind === 'cost_cap' && input.event.type === 'time.heartbeat') {
+		// Cost cap, rate limit and circuit breaker all stay shut across ticks
+		// (issue #2381); `max_chain_runs` is per chain root and never coalesces.
+		if (
+			guardKind &&
+			COALESCED_HEARTBEAT_GUARD_KINDS.has(guardKind) &&
+			input.event.type === 'time.heartbeat'
+		) {
 			const { queuedAt: _queuedAt, eventRowId: _eventRowId, ...work } = dispatchContext;
 			const pending = listPendingEscalationRows(
 				{
@@ -1329,6 +1397,49 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 			if (!page.nextCursor) return false;
 			cursor = page.nextCursor;
 		}
+	}
+
+	/**
+	 * Find a granted waiver that already covers a runtime cost-cap or rate-limit
+	 * hit, so the engine can lift the guard instead of parking an escalation
+	 * (issue #2381). Only timed waivers count: a `once` waiver belongs to an
+	 * approval, and an untimed scope cannot back a lift that must end. The
+	 * evaluation skips both kinds before it picks a match, so an untimed waiver
+	 * listed first cannot hide a timed one.
+	 */
+	async findGuardWaiver(input: {
+		policyId: string;
+		sessionId: string;
+		subscriptionName: string;
+		pipelineName?: string;
+		projectRoot?: string;
+	}): Promise<{ waiverId: string; expiresAt: number } | null> {
+		let service: CuePolicyService;
+		try {
+			service = await this.resolvePolicyService();
+		} catch {
+			return null;
+		}
+		const digests = input.projectRoot
+			? savedSubscriptionDigests(service, input.projectRoot, input.subscriptionName)
+			: {};
+		const decision = await service.evaluateAction({
+			policyId: input.policyId,
+			chokePoint: 'execute',
+			timedWaiversOnly: true,
+			sessionId: input.sessionId,
+			subscriptionName: input.subscriptionName,
+			...(input.pipelineName ? { pipelineName: input.pipelineName } : {}),
+			...(input.projectRoot ? { projectRoot: input.projectRoot } : {}),
+			...digests,
+		});
+		if (!decision.allowed) return null;
+		const now = this.now();
+		for (const applied of decision.evaluation.appliedWaivers) {
+			if (applied.expiresAt === null || applied.expiresAt <= now) continue;
+			return { waiverId: applied.waiverId, expiresAt: applied.expiresAt };
+		}
+		return null;
 	}
 
 	/**

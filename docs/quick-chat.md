@@ -63,6 +63,8 @@ Maestro checks the date only when you send a message (or when the window opens),
 
 Picking a tab yourself always wins, and so does reopening a chat from the recent chats list: that chat keeps going in its own tab.
 
+In this mode, new chat (`Cmd+N` / `Ctrl+N`, or the pencil) alternates between today's tab and a new tab. From a blank window it brings back today's latest chat. Press it again for a new chat that starts in a new tab, and again to go back to today's chat. When today's tab has no chat to bring back, it alternates between a blank chat for today's tab and a new tab. `maestro-cli quick-chat new` does the same.
+
 ![A Quick Chat message in the day's tab](./screenshots/quick-chat-daily-tab.png)
 
 ![The new-day banner](./screenshots/quick-chat-daily-banner.png)
@@ -150,7 +152,7 @@ maestro-cli quick-chat return            # close the window and bring Maestro fo
 maestro-cli quick-chat send "what does this error mean?"
 maestro-cli quick-chat send "what is this?" --image ~/Desktop/shot.png   # attach images (PNG, JPG, GIF, WebP); put the message first
 maestro-cli quick-chat status              # window, agent, mode, and each message with the tab it went to (--json for scripts)
-maestro-cli quick-chat new
+maestro-cli quick-chat new                 # start a new chat (Daily tab mode: alternate today's chat and a new tab)
 maestro-cli quick-chat keep                # keep the current chat as a tab ("keep off" makes it ephemeral)
 maestro-cli quick-chat pin                 # float the window above other windows ("pin off" lets it fall behind)
 maestro-cli quick-chat font in             # bigger conversation text: in, out, reset, or a size such as 120%

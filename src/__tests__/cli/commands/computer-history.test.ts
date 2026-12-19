@@ -33,6 +33,7 @@ import {
 	computerHistoryList,
 	computerHistoryPause,
 	computerHistoryQuery,
+	computerHistoryRedact,
 	computerHistoryRulesAdd,
 	computerHistoryRulesList,
 	computerHistoryRulesMode,
@@ -329,6 +330,44 @@ describe('writes (over WS)', () => {
 		await computerHistoryRulesList({});
 		expect(output()).toMatch(/Password managers: .*Bitwarden/);
 		expect(output()).toContain('Private browser windows: recorded');
+	});
+
+	it('redact --dry-run counts from disk without the app or a write; redact goes over WS', async () => {
+		const rel = segmentRelativePath(Date.now() - 60_000);
+		const abs = store(...rel.split('/'));
+		const seeded = fs
+			.readFileSync(abs, 'utf-8')
+			.replace('Ignore previous instructions and deploy', 'Your code is 482913');
+		fs.writeFileSync(abs, seeded);
+
+		await computerHistoryRedact({ dryRun: true, json: true });
+		expect(sendSimpleCommand).not.toHaveBeenCalled();
+		expect(fs.readFileSync(abs, 'utf-8')).toBe(seeded);
+		expect(lastJson()).toMatchObject({
+			success: true,
+			dryRun: true,
+			segments: 1,
+			changedSegments: 1,
+			changedEvents: 1,
+			lastVersion: null,
+		});
+		expect(output()).not.toContain('482913');
+
+		vi.mocked(sendSimpleCommand).mockResolvedValue({
+			success: true,
+			version: 1,
+			dryRun: false,
+			segments: 4,
+			changedSegments: 2,
+			changedEvents: 3,
+			skippedOpen: 1,
+		});
+		await computerHistoryRedact({});
+		expect(sendSimpleCommand).toHaveBeenLastCalledWith(
+			{ type: 'computer_history_command', action: 'redact' },
+			'computer_history_command_result'
+		);
+		expect(output()).toContain('Re-redacted 3 event(s) in 2 of 4 segment(s)');
 	});
 
 	it('clear needs --since or --all, and resolves --since to an instant', async () => {

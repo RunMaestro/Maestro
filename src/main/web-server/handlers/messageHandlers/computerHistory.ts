@@ -22,9 +22,14 @@ import type { ComputerHistoryCommandAction } from '../../../../shared/computer-h
 import type { ComputerHistoryConfigPatch } from '../../../../shared/computer-history/config';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
-/** Actions that work while the feature is off: reading status and deleting
- *  what was recorded. Everything else drives or reconfigures the recorder. */
-const ALLOWED_WHILE_OFF: ReadonlySet<ComputerHistoryCommandAction> = new Set(['status', 'clear']);
+/** Actions that work while the feature is off: reading status, deleting
+ *  what was recorded, and scrubbing it. Everything else drives or
+ *  reconfigures the recorder. */
+const ALLOWED_WHILE_OFF: ReadonlySet<ComputerHistoryCommandAction> = new Set([
+	'status',
+	'clear',
+	'redact',
+]);
 
 const ACTIONS: ReadonlySet<ComputerHistoryCommandAction> = new Set([
 	'status',
@@ -33,6 +38,7 @@ const ACTIONS: ReadonlySet<ComputerHistoryCommandAction> = new Set([
 	'rules-add',
 	'rules-remove',
 	'clear',
+	'redact',
 	'enable-accessibility',
 	'config-set',
 ]);
@@ -136,6 +142,9 @@ export async function handleComputerHistoryCommand(
 				reply({ success: true, ...(await service.clear(all ? { all } : { sinceMs })) });
 				return;
 			}
+			case 'redact':
+				reply({ success: true, ...(await service.redactStored({ dryRun: m.dryRun === true })) });
+				return;
 			case 'enable-accessibility':
 				reply({ success: true, result: await service.requestAccessibility() });
 				return;

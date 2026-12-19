@@ -1005,13 +1005,29 @@ describe('settingsStore', () => {
 			expect(window.maestro.settings.set).toHaveBeenCalledWith('totalActiveTimeMs', 120000);
 		});
 
-		it('addTotalActiveTimeMs increments the value and persists', () => {
+		it('addTotalActiveTimeMs increments the value and sends only the delta to main', () => {
 			useSettingsStore.setState({ totalActiveTimeMs: 50000 });
 			vi.clearAllMocks();
 
 			useSettingsStore.getState().addTotalActiveTimeMs(10000);
 			expect(useSettingsStore.getState().totalActiveTimeMs).toBe(60000);
-			expect(window.maestro.settings.set).toHaveBeenCalledWith('totalActiveTimeMs', 60000);
+			// Main sums against the value on disk, so a peer client's stale copy
+			// can never overwrite this one (#2346).
+			expect(window.maestro.settings.addTotalActiveTimeMs).toHaveBeenCalledWith(10000);
+			expect(window.maestro.settings.set).not.toHaveBeenCalledWith(
+				'totalActiveTimeMs',
+				expect.anything()
+			);
+		});
+
+		it('addTotalActiveTimeMs takes the total main returns, which includes other clients', async () => {
+			useSettingsStore.setState({ totalActiveTimeMs: 50000 });
+			vi.mocked(window.maestro.settings.addTotalActiveTimeMs).mockResolvedValueOnce(95000);
+
+			useSettingsStore.getState().addTotalActiveTimeMs(10000);
+			await vi.waitFor(() => {
+				expect(useSettingsStore.getState().totalActiveTimeMs).toBe(95000);
+			});
 		});
 
 		it('addTotalActiveTimeMs accumulates across multiple calls', () => {

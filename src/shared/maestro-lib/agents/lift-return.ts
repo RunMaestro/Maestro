@@ -37,6 +37,8 @@
 import type { ClientError, MaestroClient } from '../client/types';
 import { peerIdFor } from '../client/peer-connection';
 import type { AITabRecord, AgentRecord } from '../store/records';
+import { getTabDisplayName } from '../store/tab-display';
+import { formatDurationWords } from '../../duration';
 import { errorText } from '../../serializeError';
 import type { SshRemoteConfig } from '../../types';
 import { isStationPointer, peerAgentRef, readLiftedTo, type LiftedToPointer } from './lift-pointer';
@@ -73,6 +75,23 @@ export const RETURN_TRANSCRIPT_RETRY_TIMEOUT_MS = 120_000;
  * keeps its copy (marked), and the next return finishes it.
  */
 export const RETURN_LATE_QUEUE_PASSES = 3;
+
+/**
+ * The host tabs a busy refusal names, with how long the host says each turn has run, so a stale
+ * report reads as one: a desktop host built before `reportedAiTabState()` serves the `busy` its
+ * store kept after the turn ended, and a Stop from here cannot clear a turn that does not exist.
+ */
+export function busyTabsText(tabs: readonly AITabRecord[], now: number): string {
+	return tabs
+		.map((tab) => {
+			const name = `tab "${getTabDisplayName(tab)}"`;
+			const started = tab.thinkingStartTime;
+			return typeof started === 'number' && started > 0 && started <= now
+				? `${name}, started ${formatDurationWords(now - started, 1)} ago`
+				: name;
+		})
+		.join('; ');
+}
 
 /**
  * Thrown by `ReturnRunDeps.restore` when it cannot tell whether the restore was written (the window
@@ -378,13 +397,14 @@ export async function runReturnFromHost(
 				: undefined;
 
 		if (hostAgent.ok) {
-			const busy = (hostAgent.value.aiTabs ?? []).some((tab) => tab.state === 'busy');
-			if (busy) {
+			const busyTabs = (hostAgent.value.aiTabs ?? []).filter((tab) => tab.state === 'busy');
+			if (busyTabs.length > 0) {
+				const which = busyTabsText(busyTabs, now());
 				throw new LiftRunError(
 					'RETURN_BUSY',
 					left
-						? `The old copy of "${agent.name}" on its host is running a turn. Wait for it to finish, then it is removed.`
-						: `"${agent.name}" is running a turn on its host. Wait for it to finish, or stop it, then move it back.`
+						? `The old copy of "${agent.name}" on its host is running a turn (${which}). Wait for it to finish, then it is removed.`
+						: `"${agent.name}" is running a turn on its host (${which}). Wait for it to finish, or stop it, then move it back.`
 				);
 			}
 			/**

@@ -251,6 +251,8 @@ export function createProcessCoreApi() {
 		spawnTerminalTab: (config: {
 			sessionId: string;
 			cwd: string;
+			oneShotCommand?: string;
+			oneShotSshBinding?: string;
 			shell?: string;
 			shellArgs?: string;
 			shellEnvVars?: Record<string, string>;
@@ -263,7 +265,7 @@ export function createProcessCoreApi() {
 				remoteId: string | null;
 				workingDirOverride?: string;
 			};
-		}): Promise<{ pid: number; success: boolean; attached?: boolean }> =>
+		}): Promise<{ pid: number; success: boolean; attached?: boolean; error?: string }> =>
 			ipcRenderer.invoke('process:spawnTerminalTab', config),
 
 		/**

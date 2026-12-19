@@ -26,6 +26,8 @@ import * as path from 'path';
 import {
 	INDEX_FILE,
 	SEGMENT_MS,
+	STORE_DIR_MODE,
+	STORE_FILE_MODE,
 	resolveStorePath,
 	segmentRelativePath,
 	segmentStartMs,
@@ -53,13 +55,8 @@ export const INDEX_QUEUE_KEY = 'computer-history:index';
 /** A window is closed this long after it ends, so late events still land in it. */
 const CLOSE_GRACE_MS = 2_000;
 
-/**
- * The store holds the user's screen and typing history: owner-only. Modes
- * apply when a directory or file is CREATED (and are ignored on Windows,
- * where the per-user profile ACL is what protects it).
- */
-export const STORE_DIR_MODE = 0o700;
-export const STORE_FILE_MODE = 0o600;
+/** Owner-only store modes; defined with the layout so shared code writes with them too. */
+export { STORE_DIR_MODE, STORE_FILE_MODE };
 
 /**
  * Defense against a runaway helper: past this many bytes in one 15-minute

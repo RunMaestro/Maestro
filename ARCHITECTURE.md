@@ -1583,19 +1583,20 @@ src/cli/
 
 ### Available Commands
 
-| Command                      | Description                 |
-| ---------------------------- | --------------------------- |
-| `maestro list-agents`        | List available AI agents    |
-| `maestro list-groups`        | List session groups         |
-| `maestro list-playbooks`     | List saved playbooks        |
-| `maestro show-agent <id>`    | Show agent details          |
-| `maestro show-playbook <id>` | Show playbook configuration |
-| `maestro run-playbook <id>`  | Execute a playbook          |
+| Command                          | Description                 |
+| -------------------------------- | --------------------------- |
+| `maestro-cli list agents`        | List available AI agents    |
+| `maestro-cli list groups`        | List session groups         |
+| `maestro-cli list playbooks`     | List saved playbooks        |
+| `maestro-cli show agent <id>`    | Show agent details          |
+| `maestro-cli show playbook <id>` | Show playbook configuration |
+| `maestro-cli playbook <id>`      | Execute a playbook          |
 
 ### Output Formats
 
 - **Human-readable**: Formatted tables and text (default)
-- **JSONL**: Streaming JSON lines for programmatic use (`--format jsonl`)
+- **JSON**: `--json` on list and show commands prints one JSON document (`list ssh-remotes --json` is the exception: one JSON object per remote, one per line)
+- **JSONL**: `--json` on run commands (`playbook <id>`, `goal-run`) streams one JSON event per line
 
 ---
 

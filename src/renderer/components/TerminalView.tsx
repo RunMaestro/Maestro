@@ -527,7 +527,7 @@ export const TerminalView = memo(
 		//   - the shell was killed by a signal (OOM killer, SIGHUP, SIGTERM from a
 		//     crashing parent) - the user never asked for this and losing the tab
 		//     silently discards their scrollback,
-		//   - the tab carries a startup command (its config is durable), or
+		//   - the tab carries a startup command or shows a completed one-shot command, or
 		//   - the SSH connection under a remote tab dropped for reasons unrelated to
 		//     the user (sleep, network blip, server timeout). A remote tab's PTY runs
 		//     `ssh` itself, which exits 255 when the connection fails and with the
@@ -563,7 +563,7 @@ export const TerminalView = memo(
 					// for restart. A remote tab's transport drop ends this way; a local tab
 					// with the same code is treated the same.
 					const transportDropped = tab.exitCode != null && isSshConnectionFailure(tab.exitCode);
-					const isPersistent = !!tab.startupCommand;
+					const isPersistent = !!tab.startupCommand || tab.keepOpenOnExit === true;
 					const keepTab = isPersistent || wasKilled || transportDropped;
 					// Diagnostic: every PTY exit logs why the tab was kept or closed. This
 					// is the signal for the "terminal tabs vanish" reports - e.g. an SSH
@@ -579,7 +579,7 @@ export const TerminalView = memo(
 						wasKilled,
 						decision: keepTab ? 'keep-for-restart' : 'close',
 					});
-					if (age < 2000 && !wasKilled) {
+					if (age < 2000 && !wasKilled && !tab.keepOpenOnExit) {
 						// Exited almost immediately - surface as a startup failure toast.
 						notifySpawnFailure(
 							`Shell exited immediately${tab.exitCode != null ? ` (exit code: ${tab.exitCode})` : ''}.`

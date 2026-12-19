@@ -827,7 +827,7 @@ The flag table below covers `create-agent`:
 | `--focus`                         | Select the new agent after creating it (default)                                                                         | -                          |
 | `--json`                          | Machine-readable JSON output                                                                                             | -                          |
 
-`duplicate-agent <agent>` copies what the Left Bar's **Duplicate...** copies, through the same rules the New Agent modal prefills from: provider, working directory, group, additional directories, nudge and new session messages, custom path, args, env vars, model, effort, context window and provider path, Adaptive Mode, Agent Resilience, Codex automatic resets and transport, and the SSH remote. It does not copy tabs, history, the Auto Run folder (the copy gets `<cwd>/.maestro/playbooks`), or SSH history-sync flags. A name already in use is refused, as in the modal; sharing the source's directory prints a warning. The Pianola manager cannot be duplicated. Read the copy back with `show-agent <new-id>`.
+`duplicate-agent <agent>` copies what the Left Bar's **Duplicate...** copies, through the same rules the New Agent modal prefills from: provider, working directory, group, additional directories, nudge and new session messages, custom path, args, env vars, model, effort, context window and provider path, Adaptive Mode, Agent Resilience, Codex automatic resets and transport, and the SSH remote. It does not copy tabs, history, the Auto Run folder (the copy gets `<cwd>/.maestro/playbooks`), or SSH history-sync flags. A name already in use is refused, as in the modal; sharing the source's directory prints a warning. The Pianola manager cannot be duplicated. Read the copy back with `show agent <new-id> --json`: the text view shortens the nudge and new session messages and leaves out the SSH remote. Additional directories are not in either view yet.
 
 | Flag                | Description                                                                     | Default                |
 | ------------------- | ------------------------------------------------------------------------------- | ---------------------- |
@@ -2726,7 +2726,7 @@ The desktop app runs the same lift. Right-click the agent in the Left Bar and ch
 | A turn is running on the host         | `RETURN_BUSY`           |
 | The local agent could not be restored | `RETURN_RESTORE_FAILED` |
 
-When the host cannot be reached, `--offline` moves the agent back with only what this machine kept. Conversations started on the host stay there, and its copy is not removed: remove it on the host when it is back (`maestro-cli remove-agent <id>`).
+When the host cannot be reached, when it reports a turn running, or when it cannot hand its tabs over, `--offline` moves the agent back with only what this machine kept, and the error names it. A busy refusal names the tab and how long the host says its turn has run: a turn started days ago is often a stale report from a host that needs a restart. Conversations started on the host stay there, and its copy is not removed: remove it on the host when it is back (`maestro-cli remove-agent <id>`).
 
 `maestro-cli unlift --all` moves every agent that is on a host back, one at a time, and reports each one. An agent whose host does not answer stays on its host and is reported; the others still come back. With `--offline`, every agent comes back from this machine's copy without reaching any host.
 
@@ -2736,7 +2736,7 @@ maestro-cli unlift docs --offline --json
 maestro-cli unlift --all --json
 ```
 
-The desktop app runs the same steps: right-click a hosted agent and choose **Move Back from Host**, or run it from the command palette. It is offered for every agent on a host, whether hosted agents are on or off. When the host cannot be reached, it offers to move the agent back offline.
+The desktop app runs the same steps: right-click a hosted agent and choose **Move Back from Host**, or run it from the command palette. It is offered for every agent on a host, whether hosted agents are on or off. When the host cannot be reached, when it reports a turn running, or when it cannot hand its tabs over, it offers to move the agent back offline.
 
 ### One Host Per Data Directory
 

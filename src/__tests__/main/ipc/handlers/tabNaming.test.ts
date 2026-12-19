@@ -1300,13 +1300,16 @@ describe('Tab Naming IPC Handlers', () => {
 				);
 			}
 
-			it('a Grok utility agent refusing the requested provider cheap effort keeps the failure with one spawn', async () => {
+			it("a Grok utility agent's effort refusal keeps the failure with one spawn", async () => {
 				useGrokUtility();
 				const turn = await h.startTurn(SLACK_REQ);
 
-				expect((applyAgentConfigOverrides as Mock).mock.calls[0][2]).toMatchObject({
-					sessionCustomEffort: 'low',
-				});
+				// Grok's own ladder, not the requesting provider's `low`. With no
+				// advertised menu it sends no cheap effort, so the refused value is
+				// the agent's own and the failure stands.
+				expect(
+					(applyAgentConfigOverrides as Mock).mock.calls[0][2].sessionCustomEffort
+				).toBeUndefined();
 				expect((h.mockProcessManager.spawn.mock.calls[0][0] as ProcessConfig).toolType).toBe(
 					'grok'
 				);
@@ -1581,11 +1584,84 @@ describe('Tab Naming IPC Handlers', () => {
 			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
 			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
 
-			expect(
-				await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })
-			).toBeUndefined();
-			expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBe('gpt-4o-mini');
+			// Sent once, as the session model, so no later model flag can replace it.
+			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
+				'gpt-4o-mini'
+			);
+			expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBeUndefined();
 		});
+
+		// Codex refuses `-m` given twice ("cannot be used multiple times"), so the
+		// command line the real builders make from these inputs has one model flag.
+		it('puts one model flag on the command line for a chosen utility model', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
+			await nameWith({ agentType: 'claude-code' });
+
+			const actual = await vi.importActual<
+				typeof import('../../../../shared/maestro-lib/launch/agent-args')
+			>('../../../../shared/maestro-lib/launch/agent-args');
+			const codex = getAgentDefinition('codex')!;
+			const built = actual.buildAgentArgs(codex, (buildAgentArgs as Mock).mock.calls[0][1]);
+			const argv = actual.applyAgentConfigOverrides(
+				codex,
+				built,
+				(applyAgentConfigOverrides as Mock).mock.calls[0][2]
+			).args;
+
+			expect(argv.filter((arg) => arg === '-m')).toHaveLength(1);
+			expect(argv[argv.indexOf('-m') + 1]).toBe('gpt-4o-mini');
+		});
+	});
+
+	describe('cheap tier with a utility agent of another provider', () => {
+		async function nameWith(request: Partial<TabNamingRequest>) {
+			const turn = await h.startTurn(request);
+			const { sessionCustomModel, sessionCustomEffort } = (applyAgentConfigOverrides as Mock).mock
+				.calls[0][2];
+			turn.finish('Login Form', 0);
+			await turn.resultPromise;
+			return { model: sessionCustomModel, effort: sessionCustomEffort };
+		}
+
+		it('takes it from the utility agent that runs the turn', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue({
+				...BASE_CLAUDE_AGENT,
+				id: 'opencode',
+				name: 'OpenCode',
+				command: 'opencode',
+			});
+			h.setSettings({ utilityAgentId: 'opencode' });
+
+			// Claude's `haiku` and `low` mean nothing to OpenCode, which has no cheap tier.
+			expect(await nameWith({ agentType: 'claude-code' })).toEqual({
+				model: undefined,
+				effort: undefined,
+			});
+		});
+
+		it('gives a Claude Code utility agent its own cheap model when the chat runs on Codex', async () => {
+			h.setSettings({ utilityAgentId: 'claude-code' });
+
+			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toEqual({
+				model: 'haiku',
+				effort: 'low',
+			});
+		});
+
+		it.each([
+			['another provider', 'codex'],
+			['the same provider', 'claude-code'],
+		])(
+			'never replaces a utility model the user chose, for a chat on %s',
+			async (_label, agentType) => {
+				h.setSettings({ utilityAgentId: 'claude-code', utilityModelId: 'sonnet' });
+
+				const { model } = await nameWith({ agentType, sessionCustomModel: 'gpt-5.5-mini' });
+				expect(model).toBe('sonnet');
+				expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBeUndefined();
+			}
+		);
 	});
 
 	describe('Grok owned prompt-file naming', () => {

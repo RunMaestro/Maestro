@@ -69,6 +69,7 @@ import {
 	createStableLink,
 	deleteStableLinkFromRelay,
 	getLastStableLinkPublish,
+	isStableLinkAddressPending,
 	publishStableLink,
 	readStableLink,
 	setStableLinkChangeListener,
@@ -431,6 +432,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			slug: config.slug,
 			blocker,
 			lastPublish: getLastStableLinkPublish(config.slug),
+			addressPending: isStableLinkAddressPending(),
 		};
 	}
 

@@ -153,10 +153,13 @@ export const ScrollPositionRail = memo(function ScrollPositionRail({
 	});
 
 	return (
+		// z-[2]: the rail runs through the strip's items, including an active
+		// item that raises itself to z-index 1 (the active tab chip), and stays
+		// under the controls pinned over the edges (z-index 5).
 		<div
 			aria-hidden="true"
 			data-scroll-rail-anchor
-			className={`sticky right-0 w-0 shrink-0 self-stretch pointer-events-none ${className}`}
+			className={`sticky right-0 z-[2] w-0 shrink-0 self-stretch pointer-events-none ${className}`}
 		>
 			{rail && (
 				<div

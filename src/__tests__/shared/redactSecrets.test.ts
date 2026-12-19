@@ -97,6 +97,13 @@ describe('redactSecrets - typed placeholders', () => {
 		expect(redactSecrets('482913 is your Instagram code', otp).text).toBe(
 			'[REDACTED_CODE] is your Instagram code'
 		);
+		// Hyphenated words between "your" and "code" (real captures).
+		expect(
+			redactSecrets('123456 is your one-time code to use your Amex card online', otp).text
+		).toBe('[REDACTED_CODE] is your one-time code to use your Amex card online');
+		expect(redactSecrets('123456 is your Luma sign-in code', otp).text).toBe(
+			'[REDACTED_CODE] is your Luma sign-in code'
+		);
 		expect(redactSecrets('Use G-482913 to verify', otp).text).toBe('Use [REDACTED_CODE] to verify');
 		expect(redactSecrets('Security code 482-913', otp).text).toBe('Security code [REDACTED_CODE]');
 		expect(redactSecrets('Your one-time password is 482913', otp).text).toBe(
@@ -116,11 +123,39 @@ describe('redactSecrets - typed placeholders', () => {
 			'4040 is your status code',
 			'Your zip code is 94110',
 			'your code is well-known',
+			// A hyphenated word still passes the not-a-credential guard.
+			'94110 is your new zip code',
+			'4040 is your follow-up status code',
+			'5023 is your error-page code',
 		]) {
 			expect(redactSecrets(clean, otp).text).toBe(clean);
 		}
 		expect(redactSecrets('Your verification code is 482913').text).toBe(
 			'Your verification code is 482913'
+		);
+	});
+
+	it('never lets the one-time-code gap cross a sentence end', () => {
+		const otp = { oneTimeCodes: true };
+		for (const clean of [
+			'sign-in code. Your zip code is 78701',
+			'verification code! Area 51 is at 78701',
+			'Need a login code? Call 5551234',
+		]) {
+			expect(redactSecrets(clean, otp).text).toBe(clean);
+		}
+		expect(redactSecrets('Your code is 123456', otp).text).toBe('Your code is [REDACTED_CODE]');
+		expect(redactSecrets('verification code: 123456', otp).text).toBe(
+			'verification code: [REDACTED_CODE]'
+		);
+		expect(redactSecrets('your one-time code to use your Amex is 123456', otp).text).toBe(
+			'your one-time code to use your Amex is [REDACTED_CODE]'
+		);
+		expect(redactSecrets('Your code is 123456. Thanks', otp).text).toBe(
+			'Your code is [REDACTED_CODE]. Thanks'
+		);
+		expect(redactSecrets('device code. Enter WDJB-MJHT', otp).text).toBe(
+			'device code. Enter WDJB-MJHT'
 		);
 	});
 

@@ -40,7 +40,11 @@ import { noteSshExit } from '../../ssh-reachability';
 import { readHostingSwitches } from '../../federation/hosting-gate';
 import { MaestroSettings } from './persistence';
 import { getDefaultShell, resolveConfiguredShell } from '../../stores/defaults';
-import { handleProcessSpawn, cancelPendingDesktopSpawns } from './process/handle-spawn';
+import {
+	handleProcessSpawn,
+	cancelPendingDesktopSpawns,
+	registerPendingDesktopSpawn,
+} from './process/handle-spawn';
 import type { SpawnProcessConfig } from './process/spawn-types';
 import {
 	HOSTED_AGENTS_SETTING,
@@ -647,9 +651,10 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		withIpcErrorLogging(handlerOpts('interrupt'), async (sessionId: string) => {
 			const processManager = requireProcessManager(getProcessManager);
 			invalidateActiveProcessesCache();
+			const cancelledPendingSpawn = cancelPendingDesktopSpawns(sessionId);
 			if (
 				!processManager.get(sessionId) &&
-				(cancelPendingDesktopSpawns(sessionId) || cancelRelayConversationTurn(sessionId))
+				(cancelledPendingSpawn || cancelRelayConversationTurn(sessionId))
 			)
 				return true;
 			logger.info(`Interrupting process: ${sessionId}`, LOG_CONTEXT, { sessionId });
@@ -663,9 +668,10 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		withIpcErrorLogging(handlerOpts('kill'), async (sessionId: string) => {
 			const processManager = requireProcessManager(getProcessManager);
 			invalidateActiveProcessesCache();
+			const cancelledPendingSpawn = cancelPendingDesktopSpawns(sessionId);
 			if (
 				!processManager.get(sessionId) &&
-				(cancelPendingDesktopSpawns(sessionId) || cancelRelayConversationTurn(sessionId))
+				(cancelledPendingSpawn || cancelRelayConversationTurn(sessionId))
 			)
 				return true;
 			logger.info(`Killing process: ${sessionId}`, LOG_CONTEXT, { sessionId });
@@ -855,6 +861,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			async (config: {
 				sessionId: string;
 				cwd: string;
+				oneShotCommand?: unknown;
+				oneShotSshBinding?: unknown;
 				shell?: string;
 				shellArgs?: string;
 				shellEnvVars?: Record<string, string>;
@@ -871,6 +879,26 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					workingDirOverride?: string;
 				};
 			}) => {
+				const { oneShotCommand, oneShotSshBinding } = config;
+				if (oneShotCommand !== undefined && typeof oneShotCommand !== 'string') {
+					return {
+						success: false,
+						pid: 0,
+						error: 'The one-shot terminal command must be a string.',
+					};
+				}
+				const changedDestination = {
+					success: false,
+					pid: 0,
+					error: 'The terminal destination changed or is unavailable. Run the code block again.',
+				};
+				if (
+					oneShotCommand &&
+					oneShotSshBinding !== undefined &&
+					!config.sessionSshRemoteConfig?.enabled
+				) {
+					return changedDestination;
+				}
 				if (isPairedStationProcess(config.sessionId, config.sessionSshRemoteConfig)) {
 					logger.warn(
 						'Refusing terminal tab spawn for paired Zero-SSH station session',
@@ -926,6 +954,17 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					const sshResult = getSshRemoteConfig(sshStoreAdapter, {
 						sessionSshConfig: config.sessionSshRemoteConfig,
 					});
+					if (
+						oneShotCommand &&
+						(!sshResult.config ||
+							oneShotSshBinding !==
+								canonicalJson({
+									remote: sshResult.config,
+									cwd: config.sessionSshRemoteConfig.workingDirOverride,
+								}))
+					) {
+						return changedDestination;
+					}
 					if (sshResult.config) {
 						logger.info(`Terminal tab will connect via SSH`, LOG_CONTEXT, {
 							sessionId: config.sessionId,
@@ -948,8 +987,11 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						if (sshResult.config.privateKeyPath) {
 							sshArgs.push('-i', sshResult.config.privateKeyPath);
 						}
-						if (sshResult.config.port && sshResult.config.port !== 22) {
-							sshArgs.push('-p', String(sshResult.config.port));
+						// Match agent launches so a default Port in ~/.ssh/config cannot
+						// redirect commands for a remote configured with an explicit port.
+						const port = sshResult.config.port ?? 22;
+						if (!sshResult.config.useSshConfig || port !== 22) {
+							sshArgs.push('-p', String(port));
 						}
 
 						// -t forces PTY allocation, required for interactive SSH terminals
@@ -993,17 +1035,27 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						// missing every /etc/paths + /etc/paths.d entry (/opt/homebrew/bin, TeX, etc.)
 						// while still having the ~/.zshrc additions. Local terminals already spawn with
 						// `-l -i` (see PtySpawner), so this keeps remote terminals consistent.
-						remoteParts.push('exec "$SHELL" -l');
+						remoteParts.push(
+							oneShotCommand
+								? `exec "$SHELL" -l -i -c ${shellEscape(oneShotCommand)}`
+								: 'exec "$SHELL" -l'
+						);
 						sshArgs.push(remoteParts.join(' && '));
 
 						// The terminal shows ssh's own error text; also tell the reachability
 						// tracker, so a host that dropped raises the same dialog as an agent.
 						const terminalSessionId = config.sessionId;
 						const remoteId = sshResult.config.id;
+						const pending = oneShotCommand
+							? registerPendingDesktopSpawn(terminalSessionId)
+							: undefined;
 						let dispose: (() => void) | undefined;
 						let settledSuccessfully = false;
 						try {
 							const command = await resolveSshPath();
+							if (pending?.signal.aborted) {
+								return { success: false, pid: 0, error: 'The terminal command was cancelled.' };
+							}
 							const result = processManager.spawn({
 								sessionId: config.sessionId,
 								reuseTerminal: true,
@@ -1011,6 +1063,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 								cwd: os.homedir(),
 								command,
 								args: sshArgs,
+								...(oneShotCommand && { oneShotCommand }),
 								shellEnvVars: mergedEnvVars,
 								cols: config.cols || 80,
 								rows: config.rows || 24,
@@ -1050,6 +1103,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 							invalidateActiveProcessesCache();
 							return settled;
 						} finally {
+							pending?.release();
 							if (!settledSuccessfully) dispose?.();
 							const current = sshTerminalExits.get(terminalSessionId);
 							if (current && current.process !== processManager.get(terminalSessionId))
@@ -1073,6 +1127,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						sessionId: config.sessionId,
 						cwd: config.cwd,
 						shell: shellToUse,
+						...(oneShotCommand && { oneShotCommand }),
 						shellArgs: config.shellArgs || settingsStore.get('shellArgs', ''),
 						shellEnvVars: mergedEnvVars,
 						cols: config.cols || 80,

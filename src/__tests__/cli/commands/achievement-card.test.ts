@@ -3,7 +3,10 @@
  *
  * Pinned here: the verb asks the desktop to draw the card (it has no canvas),
  * `--output` writes the exact bytes the desktop drew with no dialog, `--copy`
- * asks the desktop to copy, and a failed draw exits 1 without writing a file.
+ * asks the desktop to copy, `--background` sends the painting by id (a number
+ * or a name resolved here, an unknown one refused before the desktop is
+ * asked), the result names the painting used, and a failed draw exits 1
+ * without writing a file.
  */
 
 import { describe, it, expect, vi } from 'vitest';
@@ -68,6 +71,38 @@ describe('maestro-cli achievement-card', () => {
 		expect(fs.readFileSync(target)).toEqual(PNG_BYTES);
 		expect(spies.getLogOutput()).toContain('Copied the achievement card to the clipboard');
 		expect(spies.getLogOutput()).toContain(`Saved: ${target}`);
+	});
+
+	it('sends --background as the painting id and reports the painting the desktop used', async () => {
+		reply = { ...reply, background: 'velvet-curtain' };
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-cli-card-'));
+		const target = path.join(dir, 'card.png');
+		await achievementCard({ output: target, background: 'Velvet Curtain' });
+		await achievementCard({ output: target, background: '2', json: true });
+
+		expect(sent).toEqual([
+			{ type: 'achievement_card_command', action: 'render', background: 'velvet-curtain' },
+			{ type: 'achievement_card_command', action: 'render', background: 'velvet-curtain' },
+		]);
+		expect(spies.getLogOutput()).toContain('Background: Velvet Curtain (velvet-curtain)');
+		// The first run printed two lines (Background, Saved); the JSON is the third.
+		expect(spies.getJsonOutput(2)).toMatchObject({ success: true, background: 'velvet-curtain' });
+	});
+
+	it('refuses a --background that names no painting, without asking the desktop', async () => {
+		await expect(
+			achievementCard({ output: '/tmp/never.png', background: '99', json: true })
+		).rejects.toThrow('process.exit');
+		expect(sent).toEqual([]);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+	});
+
+	it('lists the paintings with --list-backgrounds, without the desktop', async () => {
+		await achievementCard({ listBackgrounds: true, json: true });
+		expect(sent).toEqual([]);
+		const listed = spies.getJsonOutput() as Array<{ number: number; id: string }>;
+		expect(listed[0]).toMatchObject({ number: 1, id: 'grand-hall' });
+		expect(listed).toHaveLength(5);
 	});
 
 	it('refuses to run with neither --output nor --copy', async () => {

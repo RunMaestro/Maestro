@@ -8,6 +8,11 @@
  * all hand around the data URL this produces, so what the user sees is the
  * exact PNG that lands on the clipboard or on disk.
  *
+ * The card is drawn on one of the bundled theatre paintings (the user picks it
+ * in the preview; `ACHIEVEMENT_CARD_BACKGROUNDS` lists them) and hung in the
+ * gilt frame, which is part of the PNG: the preview shows the image and
+ * nothing around it, so the frame a person sees is the frame they share.
+ *
  * The drawing is fixed colours (it is a social card, not a themed surface);
  * keep edits in lockstep with the visual design.
  */
@@ -16,8 +21,50 @@ import type { AutoRunStats, MaestroUsageStats, LeaderboardRegistration } from '.
 import { getBadgeForTime, formatCumulativeTime } from '../constants/conductorBadges';
 import { formatTokensCompact } from './formatters';
 import maestroWandIcon from '../assets/icon-wand.png';
+import grandHallArt from '../assets/share-card/grand-hall.webp';
+import velvetCurtainArt from '../assets/share-card/velvet-curtain.webp';
+import spotlightArt from '../assets/share-card/spotlight.webp';
+import constellationArt from '../assets/share-card/constellation.webp';
+import artDecoArt from '../assets/share-card/art-deco.webp';
+import {
+	DEFAULT_ACHIEVEMENT_CARD_BACKGROUND,
+	isAchievementCardBackgroundId,
+	type AchievementCardBackgroundId,
+} from '../../shared/achievementCardBackgrounds';
 import { wrapCanvasText } from './canvasText';
+import { giltFrameInsets, loadGiltFramePieces, paintGiltFrame } from './giltFrameCanvas';
+import { loadImageElement } from './loadImage';
+import { safeStorageGet } from './safeLocalStorage';
+import { THEATRE_COLORS } from './theatrePalette';
 import { logger } from './logger';
+
+/** The painting behind the card, per background id. */
+const ACHIEVEMENT_SHARE_BACKGROUND_SRC: Record<AchievementCardBackgroundId, string> = {
+	'grand-hall': grandHallArt,
+	'velvet-curtain': velvetCurtainArt,
+	spotlight: spotlightArt,
+	constellation: constellationArt,
+	'art-deco': artDecoArt,
+};
+
+/** Where the preview remembers the painting last chosen (this machine only). */
+export const ACHIEVEMENT_SHARE_BACKGROUND_STORAGE_KEY = 'achievementShare.background';
+
+/**
+ * The painting last chosen in the preview, which every other surface that
+ * draws the card (the Usage Dashboard popover, the CLI without
+ * `--background`) uses too.
+ */
+export function readRememberedAchievementCardBackground(): AchievementCardBackgroundId {
+	const stored = safeStorageGet(ACHIEVEMENT_SHARE_BACKGROUND_STORAGE_KEY);
+	return isAchievementCardBackgroundId(stored) ? stored : DEFAULT_ACHIEVEMENT_CARD_BACKGROUND;
+}
+
+/** The gilt frame's top rail on the card, CSS px (the sides come out 4/3 of it). */
+export const ACHIEVEMENT_SHARE_FRAME_THICKNESS = 30;
+
+/** The card's own width inside the frame, CSS px. */
+const CARD_WIDTH = 600;
 
 export const GITHUB_LOGO_URL =
 	'https://github.githubassets.com/images/modules/logos_page/GitHub-Mark.png';
@@ -47,6 +94,8 @@ export interface AchievementShareImageData {
 	usageStats?: MaestroUsageStats | null;
 	handsOnTimeMs?: number;
 	leaderboardRegistration?: LeaderboardRegistration | null;
+	/** The painting to draw on; the default one when absent. */
+	background?: AchievementCardBackgroundId;
 }
 
 /** Resolves a remote image for the canvas, or `null` (a drawn placeholder stands in). */
@@ -140,12 +189,44 @@ export async function renderAchievementShareImage(
 	return canvas.toDataURL('image/png');
 }
 
-/** Draw the card on a 3x canvas (600 px wide, 540 or 580 tall in CSS pixels). */
+/** The outer size of the framed card in CSS px (the frame included). */
+export function achievementShareImageSize(hasSocialHandles: boolean) {
+	const inset = giltFrameInsets(ACHIEVEMENT_SHARE_FRAME_THICKNESS);
+	return {
+		width: CARD_WIDTH + inset.left + inset.right,
+		height: (hasSocialHandles ? 580 : 540) + inset.top + inset.bottom,
+	};
+}
+
+/**
+ * The source rectangle of a `sourceWidth` x `sourceHeight` image that fills a
+ * `targetWidth` x `targetHeight` box without distortion, centred (CSS
+ * `object-fit: cover`).
+ */
+export function coverCrop(
+	sourceWidth: number,
+	sourceHeight: number,
+	targetWidth: number,
+	targetHeight: number
+) {
+	const scale = Math.max(targetWidth / sourceWidth, targetHeight / sourceHeight);
+	const sw = targetWidth / scale;
+	const sh = targetHeight / scale;
+	return { sx: (sourceWidth - sw) / 2, sy: (sourceHeight - sh) / 2, sw, sh };
+}
+
+/** Draw the framed card on a 3x canvas (see `achievementShareImageSize`). */
 export async function renderAchievementShareCanvas(
 	data: AchievementShareImageData,
 	sources: AchievementShareImageSources
 ): Promise<HTMLCanvasElement> {
-	const { autoRunStats, usageStats, handsOnTimeMs, leaderboardRegistration } = data;
+	const {
+		autoRunStats,
+		usageStats,
+		handsOnTimeMs,
+		leaderboardRegistration,
+		background = DEFAULT_ACHIEVEMENT_CARD_BACKGROUND,
+	} = data;
 	const { loadRemoteImage, resolveGlobalStats } = sources;
 	const currentBadge = getBadgeForTime(autoRunStats.cumulativeTimeMs);
 
@@ -172,60 +253,82 @@ export async function renderAchievementShareCanvas(
 	const hasSocialHandles = socialHandles.length > 0;
 
 	const scale = 3;
-	const width = 600;
-	const height = hasSocialHandles ? 580 : 540;
-	canvas.width = width * scale;
-	canvas.height = height * scale;
-	canvas.style.width = `${width}px`;
-	canvas.style.height = `${height}px`;
+	const outer = achievementShareImageSize(hasSocialHandles);
+	const inset = giltFrameInsets(ACHIEVEMENT_SHARE_FRAME_THICKNESS);
+	// The card's own box: everything below `ctx.translate` is drawn in it.
+	const width = CARD_WIDTH;
+	const height = outer.height - inset.top - inset.bottom;
+	canvas.width = Math.round(outer.width * scale);
+	canvas.height = Math.round(outer.height * scale);
+	canvas.style.width = `${outer.width}px`;
+	canvas.style.height = `${outer.height}px`;
 	ctx.scale(scale, scale);
 	ctx.imageSmoothingEnabled = true;
 	ctx.imageSmoothingQuality = 'high';
 
-	const [avatarImage, githubLogoImage, globalStats] = await Promise.all([
-		githubUsername ? loadRemoteImage(githubAvatarUrl(githubUsername)) : Promise.resolve(null),
-		loadRemoteImage(GITHUB_LOGO_URL),
-		resolveGlobalStats(),
-	]);
+	// The painting and the frame are bundled assets: one that will not load is
+	// a broken build, so it fails the draw (and reaches Sentry) rather than
+	// quietly sharing a bare card.
+	const [avatarImage, githubLogoImage, globalStats, backgroundImage, framePieces] =
+		await Promise.all([
+			githubUsername ? loadRemoteImage(githubAvatarUrl(githubUsername)) : Promise.resolve(null),
+			loadRemoteImage(GITHUB_LOGO_URL),
+			resolveGlobalStats(),
+			loadImageElement(ACHIEVEMENT_SHARE_BACKGROUND_SRC[background]),
+			loadGiltFramePieces(),
+		]);
 
-	const wandIconImage = await new Promise<HTMLImageElement | null>((resolve) => {
-		const img = new Image();
-		img.onload = () => resolve(img);
-		img.onerror = () => resolve(null);
-		img.src = maestroWandIcon;
-	});
+	const wandIconImage = await loadImageElement(maestroWandIcon).catch(() => null);
 
-	const bgGradient = ctx.createRadialGradient(
+	// The painting fills the whole canvas, under the frame as well, so no
+	// transparent pixel shows past the frame's carved outer edge.
+	const crop = coverCrop(
+		backgroundImage.naturalWidth,
+		backgroundImage.naturalHeight,
+		outer.width,
+		outer.height
+	);
+	ctx.drawImage(
+		backgroundImage,
+		crop.sx,
+		crop.sy,
+		crop.sw,
+		crop.sh,
+		0,
+		0,
+		outer.width,
+		outer.height
+	);
+
+	ctx.save();
+	ctx.translate(inset.left, inset.top);
+
+	// A scrim over the painting: darkest behind the figures, lighter toward the
+	// frame so the painting still reads around them.
+	const scrim = ctx.createRadialGradient(
 		width / 2,
 		height / 2,
 		0,
 		width / 2,
 		height / 2,
-		width * 0.7
+		width * 0.8
 	);
-	bgGradient.addColorStop(0, '#2d1f4e');
-	bgGradient.addColorStop(1, '#1a1a2e');
-	ctx.fillStyle = bgGradient;
-	ctx.roundRect(0, 0, width, height, 20);
-	ctx.fill();
+	scrim.addColorStop(0, 'rgba(16, 7, 32, 0.74)');
+	scrim.addColorStop(0.6, 'rgba(16, 7, 32, 0.6)');
+	scrim.addColorStop(1, 'rgba(16, 7, 32, 0.35)');
+	ctx.fillStyle = scrim;
+	ctx.fillRect(0, 0, width, height);
 
-	const overlayGradient = ctx.createLinearGradient(0, 0, 0, height);
-	overlayGradient.addColorStop(0, 'rgba(139, 92, 246, 0.15)');
-	overlayGradient.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
-	overlayGradient.addColorStop(1, 'rgba(0, 0, 0, 0.2)');
-	ctx.fillStyle = overlayGradient;
-	ctx.roundRect(0, 0, width, height, 20);
-	ctx.fill();
-
-	ctx.strokeStyle = '#8B5CF6';
-	ctx.lineWidth = 2;
-	ctx.roundRect(0, 0, width, height, 20);
-	ctx.stroke();
-
-	ctx.strokeStyle = 'rgba(139, 92, 246, 0.3)';
-	ctx.lineWidth = 4;
-	ctx.roundRect(-2, -2, width + 4, height + 4, 22);
-	ctx.stroke();
+	/** A translucent panel behind a row of figures. */
+	const drawPanel = (y: number, panelHeight: number, fillAlpha: number, strokeAlpha: number) => {
+		ctx.beginPath();
+		ctx.roundRect(30, y, width - 60, panelHeight, 12);
+		ctx.fillStyle = `rgba(10, 4, 22, ${fillAlpha})`;
+		ctx.fill();
+		ctx.strokeStyle = `rgba(212, 160, 23, ${strokeAlpha})`;
+		ctx.lineWidth = 1;
+		ctx.stroke();
+	};
 
 	const iconX = width / 2;
 	const iconY = 70;
@@ -248,7 +351,7 @@ export async function renderAchievementShareCanvas(
 
 		ctx.beginPath();
 		ctx.arc(iconX, iconY, iconRadius + 2, 0, Math.PI * 2);
-		ctx.strokeStyle = '#FFD700';
+		ctx.strokeStyle = GOLD_COLOR;
 		ctx.lineWidth = 3;
 		ctx.stroke();
 
@@ -304,7 +407,7 @@ export async function renderAchievementShareCanvas(
 
 	const titleY = iconY + iconRadius + 32;
 	ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-	ctx.fillStyle = '#F472B6';
+	ctx.fillStyle = THEATRE_COLORS.parchment;
 	ctx.textAlign = 'center';
 	if (hasPersonalization && displayName) {
 		ctx.fillText(displayName.toUpperCase(), width / 2, titleY);
@@ -322,7 +425,7 @@ export async function renderAchievementShareCanvas(
 		ctx.fillText(`★ Level ${currentBadge.level} of 11 ★`, width / 2, levelY);
 
 		ctx.font = '700 26px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-		ctx.fillStyle = '#F472B6';
+		ctx.fillStyle = THEATRE_COLORS.goldBright;
 		ctx.fillText(currentBadge.name, width / 2, badgeNameY);
 
 		ctx.font = 'italic 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
@@ -376,13 +479,7 @@ export async function renderAchievementShareCanvas(
 	const rowGap = 10;
 
 	const row1Y = flavorEndY + 14;
-	ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-	ctx.roundRect(30, row1Y, width - 60, rowHeight, 12);
-	ctx.fill();
-	ctx.strokeStyle = 'rgba(139, 92, 246, 0.3)';
-	ctx.lineWidth = 1;
-	ctx.roundRect(30, row1Y, width - 60, rowHeight, 12);
-	ctx.stroke();
+	drawPanel(row1Y, rowHeight, 0.55, 0.45);
 
 	const row1ColWidth = (width - 60) / 2;
 	const row1CenterY = row1Y + rowHeight / 2;
@@ -408,13 +505,7 @@ export async function renderAchievementShareCanvas(
 	drawStatInRow(30 + row1ColWidth * 1.5, row1CenterY, tokensValue, 'Total Tokens', 22);
 
 	const row2Y = row1Y + rowHeight + rowGap;
-	ctx.fillStyle = 'rgba(0, 0, 0, 0.30)';
-	ctx.roundRect(30, row2Y, width - 60, rowHeight, 12);
-	ctx.fill();
-	ctx.strokeStyle = 'rgba(139, 92, 246, 0.25)';
-	ctx.lineWidth = 1;
-	ctx.roundRect(30, row2Y, width - 60, rowHeight, 12);
-	ctx.stroke();
+	drawPanel(row2Y, rowHeight, 0.5, 0.4);
 
 	const row2ColWidth = (width - 60) / 3;
 	const row2CenterY = row2Y + rowHeight / 2;
@@ -425,16 +516,10 @@ export async function renderAchievementShareCanvas(
 
 	const row3Y = row2Y + rowHeight + rowGap;
 	const row3Height = 66;
-	ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
-	ctx.roundRect(30, row3Y, width - 60, row3Height, 12);
-	ctx.fill();
-	ctx.strokeStyle = 'rgba(139, 92, 246, 0.2)';
-	ctx.lineWidth = 1;
-	ctx.roundRect(30, row3Y, width - 60, row3Height, 12);
-	ctx.stroke();
+	drawPanel(row3Y, row3Height, 0.45, 0.35);
 
 	ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-	ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+	ctx.fillStyle = 'rgba(243, 228, 194, 0.7)';
 	ctx.textAlign = 'center';
 	ctx.fillText('PEAK USAGE', width / 2, row3Y + 14);
 
@@ -567,9 +652,11 @@ export async function renderAchievementShareCanvas(
 
 	const footerY = height - 20;
 	ctx.font = '500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-	ctx.fillStyle = 'rgba(139, 92, 246, 0.8)';
+	ctx.fillStyle = THEATRE_COLORS.gold;
 	ctx.textAlign = 'center';
 	ctx.fillText('RunMaestro.ai • Agent Orchestration Command Center', width / 2, footerY);
+	ctx.restore();
 
+	paintGiltFrame(ctx, framePieces, outer.width, outer.height, ACHIEVEMENT_SHARE_FRAME_THICKNESS);
 	return canvas;
 }

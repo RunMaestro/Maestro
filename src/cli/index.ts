@@ -421,14 +421,16 @@ registerGroup(
 	{ json: true }
 );
 
-// List commands
+// List commands. `--json` help names the shape printed: JSON_DESC for one
+// document, JSONL_DESC for one value per line (command-tree.test.ts pins which).
+const JSON_DESC = 'Output as JSON (for scripting)';
 const JSONL_DESC = 'Output as JSON lines (for scripting)';
 registerGroup(
 	program,
 	'list',
 	'List resources',
 	{
-		groups: ['List all session groups', undefined, listGroups, { json: JSONL_DESC }],
+		groups: ['List all session groups', undefined, listGroups, { json: JSON_DESC }],
 		agents: [
 			'List all agents',
 			{
@@ -440,13 +442,13 @@ registerGroup(
 				'--hidden-only': 'Only agents in a hidden group',
 			},
 			listAgents,
-			{ json: JSONL_DESC },
+			{ json: JSON_DESC },
 		],
 		playbooks: [
 			'List playbooks (optionally filter by agent)',
 			{ '-a, --agent <id>': 'Agent ID (shows all if not specified)' },
 			listPlaybooks,
-			{ json: JSONL_DESC },
+			{ json: JSON_DESC },
 		],
 		'sessions <agent-id>': [
 			'List agent sessions (most recent first)',
@@ -2636,7 +2638,7 @@ registerSubcommands(
 			createAgent,
 		],
 		'duplicate-agent <agent>': [
-			'Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show-agent)',
+			'Duplicate an agent with the same settings the Left Bar "Duplicate..." copies (read back with show agent <id>)',
 			{
 				'-n, --name <name>': 'Name for the copy (default: "<source name> (Copy)")',
 				'-g, --group <id>': "Group ID or prefix for the copy (default: the source agent's group)",
@@ -3471,6 +3473,15 @@ registerSubcommands(
 			(options) => chCmd.computerHistoryClear(options),
 			{ wrap: allowWhileEncoreOff },
 		],
+		redact: [
+			// Scrubbing a recording only takes a footprint away, so it runs with the feature switched off.
+			'Re-redact stored history with the current rules (one-time codes, secrets). Counts only, never text',
+			{
+				'--dry-run': 'Count what would change without writing (reads the store; app may be closed)',
+			},
+			(options) => chCmd.computerHistoryRedact(options),
+			{ wrap: allowWhileEncoreOff },
+		],
 		'enable-accessibility': [
 			'macOS: show the Accessibility prompt. Linux: turn on the desktop accessibility bus. Windows: not needed',
 			(options) => chCmd.computerHistoryEnableAccessibility(options),
@@ -4258,7 +4269,7 @@ registerSubcommands(
 		],
 		new: qcSimple(
 			'new',
-			'Start a new chat (the previous one finishes any reply in progress; an ephemeral one is then deleted)'
+			"Start a new chat (the previous one finishes any reply in progress; an ephemeral one is then deleted). In Daily tab mode it alternates between today's chat and a new tab"
 		),
 		'keep [state]': qcState(
 			'keep',
@@ -4568,6 +4579,9 @@ registerSubcommands(program, {
 		{
 			'-o, --output <png>': 'Write the PNG here (no save dialog; ~ expanded)',
 			'--copy': 'Put the card on the clipboard',
+			'--background <n|name>':
+				'The painting to draw on, by number or name (default: the one last chosen in the preview)',
+			'--list-backgrounds': 'List the paintings and exit',
 		},
 		achievementCard,
 		{ json: 'Output the result as JSON' },

@@ -1240,6 +1240,137 @@ subscriptions:
 		});
 	});
 
+	it('folds repeat rate-limit and circuit-breaker heartbeat hits into the pending escalation (issue #2381)', async () => {
+		const opened: string[] = [];
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			onEscalationOpened: (summary) => opened.push(summary.escalationId),
+		});
+		const heartbeatHit = (guardKind: 'rate_limit' | 'circuit_breaker') =>
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind,
+				event: createCueEvent('time.heartbeat', 'chain-worker', { interval_minutes: 1 }),
+				dispatchContext: { prompt: 'heartbeat', guardKind },
+			});
+
+		for (const guardKind of ['rate_limit', 'circuit_breaker'] as const) {
+			const first = await gate.parkEscalation(heartbeatHit(guardKind));
+			clockMs += 60_000;
+			const second = await gate.parkEscalation(heartbeatHit(guardKind));
+			expect(second.escalation.escalationId).toBe(first.escalation.escalationId);
+		}
+		expect(opened).toHaveLength(2);
+		expect(await gate.listPending()).toHaveLength(2);
+	});
+
+	it('finds a granted duration waiver for the cost-cap policy and ignores revoked or once waivers (issue #2381)', async () => {
+		const gate = new CueEscalationGate({ policyService, now: () => clockMs });
+		const lookup = {
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			sessionId: 'session-1',
+			subscriptionName: 'heartbeat',
+			projectRoot: tempDir,
+		};
+		expect(await gate.findGuardWaiver(lookup)).toBeNull();
+
+		await policyService.grantWaiver({
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			scope: 'once',
+			actorSurface: 'cli-ws',
+		});
+		expect(await gate.findGuardWaiver(lookup)).toBeNull();
+
+		const waiver = await policyService.grantWaiver({
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			scope: 'duration',
+			durationMs: 12 * 60 * 60_000,
+			actorSurface: 'cli-ws',
+		});
+		const found = await gate.findGuardWaiver(lookup);
+		expect(found).toEqual({ waiverId: waiver.waiverId, expiresAt: waiver.expiresAt });
+		expect(gate.isGuardBypassActive({ waiverId: waiver.waiverId })).toBe(true);
+
+		await policyService.revokeWaiver(waiver.waiverId, { actorSurface: 'cli-ws', reason: 'done' });
+		expect(await gate.findGuardWaiver(lookup)).toBeNull();
+		expect(gate.isGuardBypassActive({ waiverId: waiver.waiverId })).toBe(false);
+	});
+
+	it('finds a duration waiver pinned to the saved subscription hash, and drops it once the subscription changes (issue #2381)', async () => {
+		const gate = new CueEscalationGate({ policyService, now: () => clockMs });
+		const writeYaml = (prompt: string) => {
+			fs.mkdirSync(path.join(tempDir, '.maestro'), { recursive: true });
+			fs.writeFileSync(
+				path.join(tempDir, '.maestro', 'cue.yaml'),
+				[
+					'subscriptions:',
+					'  - name: heartbeat',
+					'    event: time.heartbeat',
+					'    interval_minutes: 5',
+					`    prompt: ${prompt}`,
+					'',
+				].join('\n')
+			);
+		};
+		writeYaml('check the build');
+		const savedSub = {
+			name: 'heartbeat',
+			event: 'time.heartbeat',
+			interval_minutes: 5,
+			prompt: 'check the build',
+		} as const;
+		const waiver = await policyService.grantWaiver({
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			scope: 'duration',
+			durationMs: 12 * 60 * 60_000,
+			projectRoot: tempDir,
+			subscriptionName: 'heartbeat',
+			subscriptionHash: policyService.computeSubscriptionHash(savedSub, { projectRoot: tempDir }),
+			actorSurface: 'cli-ws',
+		});
+		const lookup = {
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			sessionId: 'session-1',
+			subscriptionName: 'heartbeat',
+			projectRoot: tempDir,
+		};
+		expect(await gate.findGuardWaiver(lookup)).toEqual({
+			waiverId: waiver.waiverId,
+			expiresAt: waiver.expiresAt,
+		});
+
+		writeYaml('check the build and deploy');
+		expect(await gate.findGuardWaiver(lookup)).toBeNull();
+	});
+
+	it('finds a duration waiver even when a newer untimed project waiver also matches (issue #2381)', async () => {
+		const gate = new CueEscalationGate({ policyService, now: () => clockMs });
+		const timed = await policyService.grantWaiver({
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			scope: 'duration',
+			durationMs: 12 * 60 * 60_000,
+			actorSurface: 'cli-ws',
+		});
+		clockMs += 1_000;
+		const untimed = await policyService.grantWaiver({
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			scope: 'project',
+			projectRoot: tempDir,
+			actorSurface: 'cli-ws',
+		});
+		expect(untimed.expiresAt).toBeNull();
+		expect(
+			await gate.findGuardWaiver({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				sessionId: 'session-1',
+				subscriptionName: 'heartbeat',
+				projectRoot: tempDir,
+			})
+		).toEqual({ waiverId: timed.waiverId, expiresAt: timed.expiresAt });
+	});
+
 	it('passes remaining waiver lifetime during crash recovery and skips expired or revoked waivers', async () => {
 		const liveGate = new CueEscalationGate({
 			policyService,

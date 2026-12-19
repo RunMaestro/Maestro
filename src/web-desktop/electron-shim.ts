@@ -207,6 +207,8 @@ const UNPROMPTED_SUBMISSION_CHANNELS = new Set([
 	'stats:start-autorun',
 	'stats:end-autorun',
 	'ompWorkbench:closeWarmSession',
+	// Hands-on time, added on every visibility change. Not idempotent: never replay it.
+	'settings:addTotalActiveTimeMs',
 ]);
 
 /**

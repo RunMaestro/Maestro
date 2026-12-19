@@ -1,11 +1,12 @@
 /**
- * About's "Share Your Card" preview: the card shown whole in the gilt frame,
- * with Copy to Clipboard and Save as Image under it.
+ * About's "Share Your Card" preview: the framed card shown whole, dots under it
+ * to pick its painting, then Copy to Clipboard and Save as Image.
  *
- * Pinned: the image on screen is the PNG both buttons hand out (one draw,
- * never a second rendering), the buttons wait for the draw, Copy shows its
- * success state, a failed draw offers Try Again, and Escape and the X close
- * back to whoever opened it.
+ * Pinned: the image on screen is the PNG both buttons hand out (one draw per
+ * painting, never a second rendering), the buttons wait for the draw, Copy
+ * shows its success state, a failed draw offers Try Again, a dot or an arrow
+ * key switches the painting (drawn on first view, kept after) and the choice
+ * is remembered, and Escape and the X close back to whoever opened it.
  */
 
 import { fireEvent, screen, waitFor } from '@testing-library/react';
@@ -15,8 +16,10 @@ import { renderWithLayerStack } from '../../../helpers/renderWithLayerStack';
 
 const DATA_URL = 'data:image/png;base64,Q0FSRA==';
 const MONTH = 30 * 24 * 60 * 60 * 1000;
+const STORAGE_KEY = 'achievementShare.background';
+const urlFor = (background: string) => `data:image/png;base64,${background}`;
 
-const generate = vi.fn<() => Promise<string>>();
+const generate = vi.fn<(background?: string) => Promise<string>>();
 vi.mock('../../../../renderer/hooks/ui/useAchievementShareImage', () => ({
 	useAchievementShareImage: () => ({ generate, prewarm: vi.fn() }),
 }));
@@ -61,8 +64,12 @@ function renderPreview(onClose = vi.fn()) {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	localStorage.clear();
 	generate.mockResolvedValue(DATA_URL);
 });
+
+const imageSrc = async () =>
+	(await screen.findByTestId('achievement-share-preview-image')).getAttribute('src');
 
 describe('AchievementSharePreviewModal', () => {
 	it('shows the drawn card whole, and copies and saves that exact PNG', async () => {
@@ -71,6 +78,7 @@ describe('AchievementSharePreviewModal', () => {
 		const image = await screen.findByTestId('achievement-share-preview-image');
 		expect(image.getAttribute('src')).toBe(DATA_URL);
 		expect(generate).toHaveBeenCalledTimes(1);
+		expect(generate).toHaveBeenCalledWith('grand-hall');
 
 		fireEvent.click(screen.getByTestId('achievement-share-copy'));
 		await waitFor(() => expect(copyAchievementShareImage).toHaveBeenCalledWith(DATA_URL));
@@ -110,6 +118,57 @@ describe('AchievementSharePreviewModal', () => {
 		expect(reportShareImageFailure).toHaveBeenCalledWith(expect.any(Error), 'preview');
 		await screen.findByTestId('achievement-share-preview-image');
 		expect(generate).toHaveBeenCalledTimes(2);
+	});
+
+	it('switches the painting from a dot, draws each once, and copies the one shown', async () => {
+		generate.mockImplementation(async (background) => urlFor(background ?? 'none'));
+		renderPreview();
+		expect(await imageSrc()).toBe(urlFor('grand-hall'));
+
+		fireEvent.click(screen.getByTestId('achievement-share-background-spotlight'));
+		await waitFor(async () => expect(await imageSrc()).toBe(urlFor('spotlight')));
+		expect(screen.getByTestId('achievement-share-background-label').textContent).toBe('Spotlight');
+		expect(
+			screen.getByTestId('achievement-share-background-spotlight').getAttribute('aria-pressed')
+		).toBe('true');
+		expect(localStorage.getItem(STORAGE_KEY)).toBe('spotlight');
+
+		fireEvent.click(screen.getByTestId('achievement-share-copy'));
+		await waitFor(() =>
+			expect(copyAchievementShareImage).toHaveBeenCalledWith(urlFor('spotlight'))
+		);
+
+		// Back to the first painting: shown from the kept draw, not drawn again.
+		fireEvent.click(screen.getByTestId('achievement-share-background-grand-hall'));
+		expect(await imageSrc()).toBe(urlFor('grand-hall'));
+		expect(generate.mock.calls.map(([background]) => background)).toEqual([
+			'grand-hall',
+			'spotlight',
+		]);
+	});
+
+	it('steps through the paintings with the arrow keys, wrapping at the ends', async () => {
+		generate.mockImplementation(async (background) => urlFor(background ?? 'none'));
+		renderPreview();
+		await imageSrc();
+
+		fireEvent.keyDown(window, { key: 'ArrowLeft' });
+		await waitFor(async () => expect(await imageSrc()).toBe(urlFor('art-deco')));
+
+		fireEvent.keyDown(window, { key: 'ArrowRight' });
+		fireEvent.keyDown(window, { key: 'ArrowRight' });
+		await waitFor(async () => expect(await imageSrc()).toBe(urlFor('velvet-curtain')));
+		expect(localStorage.getItem(STORAGE_KEY)).toBe('velvet-curtain');
+	});
+
+	it('opens on the painting chosen last time', async () => {
+		localStorage.setItem(STORAGE_KEY, 'constellation');
+		renderPreview();
+		await imageSrc();
+		expect(generate).toHaveBeenCalledWith('constellation');
+		expect(screen.getByTestId('achievement-share-background-label').textContent).toBe(
+			'Constellation'
+		);
 	});
 
 	it('closes on Escape and on the X', async () => {

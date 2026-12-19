@@ -600,9 +600,9 @@ export interface CueSettings {
 	circuit_breaker_failures?: number;
 	/** Cooldown in minutes after circuit breaker trips before half-open probe (default 15). */
 	circuit_breaker_cooldown_minutes?: number;
-	/** Rolling 24h USD spend cap across Cue runs. */
+	/** Rolling 24h USD spend cap across Cue runs. Estimated at API list price. Default: the preset's (none outside Strict). */
 	max_cost_usd_per_day?: number;
-	/** Rolling 24h token cap fallback when providers omit USD cost (default 2000000). */
+	/** Rolling 24h token cap. Default: the preset's (none outside Strict). */
 	max_tokens_per_day?: number;
 	/** Behavior when 0DIN SusFactor is unreachable or unconfigured. */
 	susfactor_fail_mode?: CueSusFactorFailMode;

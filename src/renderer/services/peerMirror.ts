@@ -43,8 +43,9 @@ export const MIRROR_TRANSCRIPT_TAIL = 500;
 
 /**
  * Read a mirrored tab's transcript from its host into `peerMirrorStore`. A failure (the peer is
- * down, the tab is gone) is an expected state of a remote: it is kept on the slot and shown in the
- * view with a retry, not raised.
+ * down, the tab is gone) is an expected state of a remote: it is kept on the slot and drawn as a
+ * note in the tab (`hostTranscriptNoteId()`), not raised. A reconnect or the next stale mark reads
+ * again.
  */
 export async function readMirrorTranscript(
 	peerId: string,

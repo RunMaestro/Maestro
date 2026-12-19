@@ -169,6 +169,9 @@ function which(name) {
 
 // ── trust preflight ──────────────────────────────────────────────────────
 
+// Cases that run in an untrusted temp folder instead of under --root.
+const UNTRUSTED_CASES = new Set(['T16', 'T17']);
+
 // claude records folder trust in the account's .claude.json and inherits it
 // from any parent folder. Returns true/false, or null when it cannot tell.
 function isTrusted(configDir, dir) {
@@ -959,7 +962,10 @@ async function main() {
 	const cmd = resolveCommand(opts);
 	const want = opts.only ? (c) => opts.only.has(c) : () => true;
 
-	const trusted = isTrusted(opts.configDir, opts.root);
+	// T16/T17 run in untrusted temp folders on purpose, so a run of only
+	// those needs no trusted --root (the harness-rules cycle runs just them).
+	const needsTrustedRoot = !opts.only || [...opts.only].some((c) => !UNTRUSTED_CASES.has(c));
+	const trusted = needsTrustedRoot ? isTrusted(opts.configDir, opts.root) : true;
 	if (trusted === false) {
 		fail(
 			`${opts.root} is not inside a folder claude trusts for ${opts.configDir}. ` +

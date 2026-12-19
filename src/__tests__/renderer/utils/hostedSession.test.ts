@@ -12,13 +12,16 @@ import type {
 	LogEntryToolState,
 } from '../../../shared/maestro-lib/store/transcript';
 import {
+	hostTranscriptNoteId,
+	hostTranscriptNoteText,
 	mergeHostedLogs,
 	projectHostedSession,
 	releaseHostedSession,
 	type HostedProjectionInput,
 } from '../../../renderer/utils/hostedSession';
 import { isRunnableQueueItem, nextRunnableQueueItem } from '../../../renderer/utils/executionQueue';
-import type { LogEntry } from '../../../renderer/types';
+import type { LogEntry, Session } from '../../../renderer/types';
+import { buildThinkingItems } from '../../../renderer/utils/thinkingItems';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
 
@@ -568,6 +571,56 @@ describe('projectHostedSession', () => {
 		});
 		expect(next.aiTabs[0].logs.map((entry) => entry.id)).toEqual(['old', 'new', 'streaming']);
 		expect(next.aiTabs[0].logs[2].hostLive).toBe(true);
+	});
+
+	it("draws the host's failed transcript read as one note, stable across passes, gone once a read lands", () => {
+		const key = liveTurnKey('h1', 't1');
+		const noteId = hostTranscriptNoteId('t1');
+		const failing: HostedProjectionInput = {
+			agent: host(),
+			transcripts: { [key]: { entries: [], loaded: false, error: 'Peer "box": no window' } },
+			now: 50,
+		};
+		const failed = projectHostedSession(hostedRow([createMockAITab({ id: 't1' })]), failing);
+		expect(failed.aiTabs[0].logs).toEqual([
+			{
+				id: noteId,
+				timestamp: 50,
+				source: 'system',
+				text: hostTranscriptNoteText('Peer "box": no window'),
+			},
+		]);
+
+		// The next pass draws the same: the store write is skipped.
+		expect(projectHostedSession(failed, { ...failing, now: 99 })).toBe(failed);
+
+		const loaded = projectHostedSession(failed, {
+			agent: host(),
+			transcripts: { [key]: { entries: [record('a')], loaded: true } },
+		});
+		expect(loaded.aiTabs[0].logs.map((entry) => entry.id)).toEqual(['a']);
+	});
+
+	it('drops the busy copies a refused close parked as orphans, keeping only an idle queue target', () => {
+		// A busy hosted tab closed here twice, each close refused by the host: two orphans, and the
+		// host's tab drawn back. No local process ever exits to clear them.
+		const parked = createMockAITab({ id: 't1', state: 'busy', thinkingStartTime: 5 });
+		const gone = createMockAITab({ id: 'gone', state: 'busy', thinkingStartTime: 5 });
+		const kept = createMockAITab({ id: 'queued', state: 'busy', thinkingStartTime: 5 });
+		const session = {
+			...hostedRow([createMockAITab({ id: 't1' })]),
+			orphanedThinkingTabs: [parked, parked, gone, kept],
+			executionQueue: [{ id: 'q1', tabId: 'queued', text: 'hi' }],
+		} as unknown as Session;
+
+		const next = projectHostedSession(session, { agent: host() });
+
+		expect(next.orphanedThinkingTabs).toEqual([
+			{ ...kept, state: 'idle', thinkingStartTime: undefined },
+		]);
+		expect(buildThinkingItems([next])).toEqual([]);
+		// Settled: the next pass leaves the record alone.
+		expect(projectHostedSession(next, { agent: host() })).toBe(next);
 	});
 
 	it('appends a host tab this record lacks and keeps a local tab the host does not have', () => {

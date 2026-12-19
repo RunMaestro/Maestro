@@ -592,9 +592,28 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 					</button>
 				</div>
 
+				{/* Turn Off Web Interface */}
+				<div className="p-3">
+					<button
+						type="button"
+						onClick={() => {
+							void toggleGlobalLive();
+							setLiveOverlayOpen(false);
+						}}
+						className="w-full py-1.5 rounded text-2xs font-medium transition-colors border hover:opacity-80"
+						style={{
+							color: theme.colors.error,
+							borderColor: `color-mix(in srgb, ${theme.colors.error} 30%, transparent)`,
+							backgroundColor: `color-mix(in srgb, ${theme.colors.error} 10%, transparent)`,
+						}}
+					>
+						Turn Off Web Interface
+					</button>
+				</div>
+
 				{/* Remote Desktop Access (Inbound Pairing) */}
 				{!isWebDesktop() && (
-					<div className="p-3 border-b" style={{ borderColor: theme.colors.border }}>
+					<div className="p-3 border-t" style={{ borderColor: theme.colors.border }}>
 						<div className="flex items-center justify-between gap-2">
 							<div>
 								<div
@@ -633,25 +652,6 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 						)}
 					</div>
 				)}
-
-				{/* Turn Off Web Interface */}
-				<div className="p-3">
-					<button
-						type="button"
-						onClick={() => {
-							void toggleGlobalLive();
-							setLiveOverlayOpen(false);
-						}}
-						className="w-full py-1.5 rounded text-2xs font-medium transition-colors border hover:opacity-80"
-						style={{
-							color: theme.colors.error,
-							borderColor: `color-mix(in srgb, ${theme.colors.error} 30%, transparent)`,
-							backgroundColor: `color-mix(in srgb, ${theme.colors.error} 10%, transparent)`,
-						}}
-					>
-						Turn Off Web Interface
-					</button>
-				</div>
 			</div>
 		</div>
 	);

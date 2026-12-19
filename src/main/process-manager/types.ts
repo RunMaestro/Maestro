@@ -114,6 +114,7 @@ export interface ProcessConfig extends BaseProcessConfig {
 	 */
 	promptArtifact?: Extract<PromptDelivery, { via: 'file' }>['artifact'];
 	shellArgs?: string;
+	oneShotCommand?: string;
 	shellEnvVars?: Record<string, string>;
 	imageArgs?: (imagePath: string) => string[];
 	imagePromptBuilder?: (imagePaths: string[]) => string;

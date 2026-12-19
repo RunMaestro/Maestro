@@ -10,6 +10,7 @@ import {
 	type ObserverSupervisorLike,
 } from '../../../main/computer-history/computer-history-service';
 import { parseSegmentText } from '../../../shared/computer-history/reader';
+import { SCREEN_REDACTION_VERSION } from '../../../shared/redactSecrets';
 import type { HelperCommand } from '../../../shared/computer-history/types';
 import type { ObserverSupervisorDeps } from '../../../main/computer-history/observer-supervisor';
 
@@ -564,6 +565,62 @@ describe('clear', () => {
 	});
 });
 
+describe('re-redaction of stored text', () => {
+	const OLD_SEGMENT = ['segments', '2026-10-03', '1400Z.jsonl'] as const;
+
+	function seedOldCode(): void {
+		// A line stored before the one-time-code rules existed.
+		const line = JSON.stringify({
+			...textEvent('482913 is your Luma sign-in code'),
+			ts: new Date(T0 - 60_000).toISOString(),
+			seq: 0,
+		});
+		fs.mkdirSync(path.dirname(storeFile(...OLD_SEGMENT)), { recursive: true });
+		fs.writeFileSync(storeFile(...OLD_SEGMENT), `${line}\n`);
+	}
+
+	it('scrubs stored codes once at start and marks the rules version', async () => {
+		seedOldCode();
+		const logs: string[] = [];
+		const service = makeService({ log: (_level, message) => logs.push(message) });
+		await service.start();
+		await vi.waitFor(() => expect(fs.existsSync(storeFile('redaction.json'))).toBe(true), {
+			interval: 5,
+		});
+		const stored = fs.readFileSync(storeFile(...OLD_SEGMENT), 'utf-8');
+		expect(stored).not.toContain('482913');
+		expect(JSON.parse(stored).seq).toBe(0);
+		const logLine = logs.find((l) => l.includes('re-redaction'));
+		expect(logLine).toContain('1 event(s) in 1 of 1 segment(s)');
+		expect(logLine).not.toContain('Luma');
+		await service.stop();
+
+		// Already at this version: a restart leaves the store alone.
+		fs.writeFileSync(storeFile(...OLD_SEGMENT), stored.replace('[REDACTED_CODE]', '111111 x'));
+		await service.start();
+		await service.redactStored({ dryRun: true });
+		expect(fs.readFileSync(storeFile(...OLD_SEGMENT), 'utf-8')).toContain('111111 x');
+		await service.stop();
+	});
+
+	it('skips the segment being written', async () => {
+		// Marked current, so no start-time pass races the explicit one.
+		fs.mkdirSync(storeFile(), { recursive: true });
+		fs.writeFileSync(
+			storeFile('redaction.json'),
+			JSON.stringify({ version: SCREEN_REDACTION_VERSION })
+		);
+		const service = makeService();
+		await service.start();
+		await service.ingest(textEvent('hello'));
+		seedOldCode();
+		const counts = await service.redactStored();
+		expect(counts).toMatchObject({ skippedOpen: 1, changedEvents: 1, segments: 1 });
+		expect(segmentEvents().map((e) => e.text)).toEqual(['hello']);
+		await service.stop();
+	});
+});
+
 describe('requestAccessibility', () => {
 	it('macOS prompts and opens the Accessibility pane only when not trusted', async () => {
 		const trusted = vi.fn((prompt: boolean) => !prompt && false);
@@ -588,6 +645,31 @@ describe('requestAccessibility', () => {
 		// Every outcome carries a message, so the button never reads as dead.
 		expect(result.detail).toBeTruthy();
 		expect(grantedPane).not.toHaveBeenCalled();
+	});
+
+	it('macOS asks the helper for every app when Electron sees only partial trust', async () => {
+		// macOS 27.3+: Electron's check is true when only some apps were allowed,
+		// while the helper, which checks every app, reports denied.
+		const trusted = vi.fn(() => true);
+		const openPane = vi.fn(async () => {});
+		const service = makeService({
+			isMacAccessibilityTrusted: trusted,
+			openMacAccessibilitySettings: openPane,
+		});
+		await service.start();
+		await service.ingest({
+			v: 1,
+			ts: new Date(now).toISOString(),
+			kind: 'helper.status',
+			status: { version: '0.1.0', platform: 'macos', state: 'blocked', permission: 'denied' },
+		});
+		const result = await service.requestAccessibility();
+		expect(result.outcome).toBe('prompted');
+		expect(result.detail).toContain('All Apps');
+		expect(sent.at(-1)).toEqual({ cmd: 'enable-accessibility' });
+		expect(trusted).not.toHaveBeenCalledWith(true);
+		expect(openPane).toHaveBeenCalledTimes(1);
+		await service.stop();
 	});
 
 	it('macOS still returns the instructions when the settings pane cannot open', async () => {

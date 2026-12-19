@@ -23,6 +23,7 @@ import type {
 } from '../../../shared/cue/policy-contracts';
 import {
 	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS,
+	formatCueDailyUsdCap,
 	getCueBoundaryPresetConfig,
 } from '../../../shared/cue/policy-registry';
 import { DEFAULT_CUE_SETTINGS } from '../../../shared/cue/contracts';
@@ -785,7 +786,7 @@ function CueSafetyTabInner({
 					<LimitCard
 						theme={theme}
 						label="Rate and spend"
-						value={`${presetConfig.max_runs_per_hour}/hr · $${presetConfig.max_cost_usd_per_day}/day`}
+						value={`${presetConfig.max_runs_per_hour}/hr · ${formatCueDailyUsdCap(presetConfig.max_cost_usd_per_day)}`}
 						note="Runs per subscription; spend across all of Cue"
 					/>
 					<LimitCard

@@ -9,6 +9,7 @@ import {
 	assertTranslationTarget,
 } from '../shared/maestro-lib/translation/resource-projections';
 import { TRANSLATION_KNOWLEDGE_ENV_VAR } from '../shared/maestro-lib/translation/knowledge-binding';
+import type { ProviderAgentOverrides } from '../shared/maestro-lib/agents/providerOverrides';
 import { estimateTokenCount } from '../shared/formatters';
 import { getContextWindowForAgent } from '../shared/agentConstants';
 import { app } from 'electron';
@@ -112,7 +113,7 @@ export class ProviderTranslationService {
 		});
 	}
 	private async identity(
-		session: StoredSession,
+		session: StoredSession & TranslatableSession,
 		provider: ToolType,
 		source: boolean,
 		checkpoint?: TranslationCheckpoint
@@ -121,11 +122,19 @@ export class ProviderTranslationService {
 		if (!detector) throw new Error('Agent detector unavailable');
 		const detected = await detector.getAgent(provider);
 		const providerConfig = this.deps.agentConfigsStore.get('configs', {})[provider] ?? {};
+		// The agent's own settings for this provider: live for the source, and for
+		// the destination only whatever it parked when it last left that provider
+		// (never the live fields, which belong to the source). A round trip
+		// (Claude -> Codex -> Claude) then returns to the agent's own Claude
+		// account, not the global default.
+		const overrides: ProviderAgentOverrides = source
+			? session
+			: (session.providerOverrides?.[provider] ?? {});
 		const env = buildAgentEnvironment({
 			surface: 'desktop',
 			globalShellEnvVars: this.deps.settingsStore.get('shellEnvVars', {}) as Record<string, string>,
 			defaultEnvVars: detected?.defaultEnvVars,
-			sessionCustomEnvVars: source ? session.customEnvVars : undefined,
+			sessionCustomEnvVars: overrides.customEnvVars,
 			agentCustomEnvVars: providerConfig.customEnvVars as Record<string, string> | undefined,
 		});
 		const selectedRoot = !source ? checkpoint?.providerRoots[provider]?.accountRoot : undefined;
@@ -139,7 +148,7 @@ export class ProviderTranslationService {
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 		}
-		const customBinary = source ? session.customPath : undefined;
+		const customBinary = overrides.customPath;
 		const binary = customBinary || detected?.path;
 		let version = '';
 		if (binary) {
@@ -772,11 +781,16 @@ export class ProviderTranslationService {
 							?.customEnvVars as Record<string, string> | undefined) ?? {}),
 					};
 					if (destinationProvider === 'grok') delete inherited.GROK_AUTH;
+					// The commit restored the env vars the agent last ran the destination
+					// with. A knowledge binding among them is from an earlier move.
+					const restored = { ...result.customEnvVars };
+					delete restored[TRANSLATION_KNOWLEDGE_ENV_VAR];
 					return {
 						...result,
 						providerMigration: { ...result.providerMigration!, state: 'committing' },
 						customEnvVars: {
 							...inherited,
+							...restored,
 							[envKey]: operation.plan.destination.accountRoot,
 							...(operation.knowledgeDirectory && {
 								[TRANSLATION_KNOWLEDGE_ENV_VAR]: operation.knowledgeDirectory,

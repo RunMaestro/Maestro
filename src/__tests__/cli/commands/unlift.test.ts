@@ -219,6 +219,22 @@ describe('maestro-cli unlift', () => {
 		expect(lastJson()).toMatchObject({ success: false, code: 'RETURN_NOT_HOSTED' });
 		expect(deps.connect).not.toHaveBeenCalled();
 	});
+
+	it('names --offline when the host reports a turn running, and not for a refusal it cannot help', async () => {
+		const errors = vi.mocked(console.error);
+		const { connection } = fakeConnection();
+		vi.mocked(connection.client.agents.get).mockResolvedValue(
+			ok({ id: 'host-1', aiTabs: [{ id: 'tab-1', state: 'busy' }] }) as never
+		);
+		const busy = depsWith({ connect: vi.fn().mockResolvedValue(connection) });
+		await unlift('Docs', {}, busy.deps);
+		expect(errors.mock.calls.flat().join('\n')).toContain('maestro-cli unlift "Docs" --offline');
+
+		errors.mockClear();
+		const { deps } = depsWith({ readAgents: () => [{ ...hosted, liftedTo: undefined }] });
+		await unlift('Docs', {}, deps);
+		expect(errors.mock.calls.flat().join('\n')).not.toContain('--offline');
+	});
 });
 
 describe('maestro-cli unlift --all', () => {
