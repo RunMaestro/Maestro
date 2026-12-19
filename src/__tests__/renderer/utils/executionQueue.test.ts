@@ -328,6 +328,10 @@ describe('getWaitingForOtherTabTitle', () => {
 	const session = (tabs: AITab[]) => ({ aiTabs: tabs }) as unknown as Session;
 	const queued: QueuedItem = tabItem('q1', 'tab-1');
 	const busy = (tabs: AITab[]) => getQueueBusyContext(session(tabs), queued);
+	const CONSULT_HOLD = {
+		pending: [{ targetSessionId: 's-b', targetAgentName: 'Backend' }],
+		replies: [],
+	};
 
 	it('names the other tab when the own tab is idle and another is working', () => {
 		const title = getWaitingForOtherTabTitle(
@@ -365,7 +369,7 @@ describe('getWaitingForOtherTabTitle', () => {
 		for (const patch of [
 			{ paused: true },
 			{ waitingForConnection: true },
-			{ awaitingConsult: true },
+			{ awaitingConsult: CONSULT_HOLD },
 			{ forceParallel: true },
 		]) {
 			expect(getWaitingForOtherTabTitle({ ...queued, ...patch }, busy(tabs))).toBeNull();
@@ -391,6 +395,34 @@ describe('getWaitingForOtherTabTitle', () => {
 		} as unknown as Session;
 		const title = getWaitingForOtherTabTitle(queued, getQueueBusyContext(withOrphan, queued));
 		expect(title).toContain('"Closed" is working');
+	});
+
+	it('is null for a follow-up behind its own tab consult hold, even without the flag', () => {
+		// The consult hold rides on the earlier item; the follow-up carries no awaitingConsult.
+		const held: QueuedItem = { ...tabItem('held', 'tab-1'), awaitingConsult: CONSULT_HOLD };
+		const followUp = tabItem('q2', 'tab-1');
+		const sessionWithHold = {
+			aiTabs: [tab('tab-1', 'idle'), tab('tab-2', 'busy', 'Refactor')],
+			executionQueue: [held, followUp],
+		} as unknown as Session;
+		expect(
+			getWaitingForOtherTabTitle(followUp, getQueueBusyContext(sessionWithHold, followUp))
+		).toBeNull();
+	});
+
+	it('still names the other tab when the consult hold sits on a different tab', () => {
+		const heldElsewhere: QueuedItem = {
+			...tabItem('held', 'tab-9'),
+			awaitingConsult: CONSULT_HOLD,
+		};
+		const followUp = tabItem('q2', 'tab-1');
+		const sessionElsewhere = {
+			aiTabs: [tab('tab-1', 'idle'), tab('tab-2', 'busy', 'Refactor')],
+			executionQueue: [heldElsewhere, followUp],
+		} as unknown as Session;
+		expect(
+			getWaitingForOtherTabTitle(followUp, getQueueBusyContext(sessionElsewhere, followUp))
+		).toContain('"Refactor" is working');
 	});
 });
 

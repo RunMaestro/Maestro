@@ -31,7 +31,7 @@ import { TurnSettingPills } from './ui/TurnSettingPills';
 import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
 import { MiniBadge } from './ui/MiniBadge';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
-import { useIsHeldRetryItem } from '../stores/retryStore';
+import { useIsHeldRetryItem, useIsRetryHeldTab } from '../stores/retryStore';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import { useUIStore } from '../stores/uiStore';
@@ -558,7 +558,8 @@ function QueuedItemRow({
 	const isWaitingForConnection = !!item.waitingForConnection;
 	const isAwaitingConsult = !!item.awaitingConsult;
 	const isHeldForRetry = useIsHeldRetryItem(item.id);
-	const isWaitingForOtherTab = !!waitingForOtherTabTitle && !isHeldForRetry;
+	const isTabRetryHeld = useIsRetryHeldTab(item.tabId);
+	const isWaitingForOtherTab = !!waitingForOtherTabTitle && !isHeldForRetry && !isTabRetryHeld;
 	const displayText = isCommand ? (item.command ?? '') : (item.text ?? '');
 	const hiddenChars = Math.max(0, displayText.length - QUEUE_PREVIEW_CHARS);
 	// Only collapse when collapsing actually buys back screen: a message that is a

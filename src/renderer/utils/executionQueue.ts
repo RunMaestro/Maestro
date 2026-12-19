@@ -474,6 +474,11 @@ export interface QueueBusyContext {
 	targetTabBusy: boolean;
 	/** Other tabs in the same agent that are mid-turn right now. */
 	otherBusyTabs: BusyTabSummary[];
+	/**
+	 * The item's own tab is held by an earlier consult: its turn is waiting on a
+	 * reply, so every message queued behind it stays put regardless of other tabs.
+	 */
+	targetTabConsultHeld: boolean;
 }
 
 /**
@@ -492,6 +497,7 @@ export function getQueueBusyContext(
 	const targetTab = tabs.find((t) => t.id === item.tabId);
 	return {
 		targetTabBusy: targetTab?.state === 'busy',
+		targetTabConsultHeld: hasConsultHoldForTab(session.executionQueue ?? [], item.tabId),
 		otherBusyTabs: tabs
 			.filter((t) => t.id !== item.tabId && t.state === 'busy')
 			.map((t) => ({ id: t.id, displayName: getTabDisplayName(t) })),
@@ -609,8 +615,10 @@ export const WAITING_FOR_OTHER_TAB_LABEL = 'WAITING FOR OTHER TAB';
  * card names the tab it is waiting on.
  *
  * Returns null when another reason already explains the wait (held, waiting for
- * the connection or a consult), when the item was force-sent (it waits only for
- * its own tab), and when its own tab is the busy one (the ordinary case).
+ * the connection or a consult, or its tab is held by an earlier consult), when
+ * the item was force-sent (it waits only for its own tab), and when its own tab
+ * is the busy one (the ordinary case). A pending provider retry on the item's tab
+ * is handled by the caller, which knows the retry store's reactive state.
  */
 export function getWaitingForOtherTabTitle(
 	item: Pick<
@@ -625,6 +633,9 @@ export function getWaitingForOtherTabTitle(
 	if (item.paused || item.waitingForConnection || item.awaitingConsult || item.forceParallel) {
 		return null;
 	}
+	// A follow-up queued behind an earlier consult hold has no awaitingConsult flag of
+	// its own, but the hold still blocks it, so another tab is not the reason.
+	if (busy.targetTabConsultHeld) return null;
 	const [first, ...rest] = busy.otherBusyTabs;
 	const names =
 		rest.length === 0

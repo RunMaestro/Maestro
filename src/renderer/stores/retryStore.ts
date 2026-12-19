@@ -540,6 +540,15 @@ export function useIsHeldRetryItem(itemId: string): boolean {
 }
 
 /**
+ * Whether this tab has a provider retry pending, for any item. A follow-up queued
+ * behind the retry is held by its tab, not by the failed item, so
+ * useIsHeldRetryItem misses it. Tab ids are unique across agents.
+ */
+export function useIsRetryHeldTab(tabId: string): boolean {
+	return useRetryStore((s) => Object.values(s.retries).some((e) => e.tabId === tabId));
+}
+
+/**
  * Whether the given agent+error should be auto-retried, honoring the per-agent
  * resilience toggles. Returns the strategy, or null to fall back to the modal.
  */
