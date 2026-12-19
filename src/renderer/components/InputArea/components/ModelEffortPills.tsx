@@ -33,6 +33,21 @@ interface ModelEffortPillsProps {
 	onRefreshModels?: () => void;
 	/** Spins the Refresh icon and blocks a second click while one is running. */
 	refreshingModels?: boolean;
+	/**
+	 * Which side of the pill the dropdowns open on. The composer sits at the
+	 * bottom of its pane, so `above` is the default; a pill near the top of a
+	 * surface (the wizard's planner line) opens `below`.
+	 */
+	menuPlacement?: 'above' | 'below';
+	/** Tooltip for the model pill, where "Change model" undersells what it changes. */
+	modelPillTitle?: string;
+	/**
+	 * Show the model pill even when discovery listed nothing (it failed, or the
+	 * agent lives only on an SSH host). The dropdown then still offers the
+	 * default row, Refresh, and the typed model ID. The composer hides it, since
+	 * an agent with no model list there usually has no model selection at all.
+	 */
+	showModelPillWhenEmpty?: boolean;
 	modelMenuOpen: boolean;
 	setModelMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
 	modelMenuRef: React.RefObject<HTMLDivElement>;
@@ -53,6 +68,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	onEffortChange,
 	onRefreshModels,
 	refreshingModels = false,
+	menuPlacement = 'above',
+	modelPillTitle = 'Change model',
+	showModelPillWhenEmpty = false,
 	modelMenuOpen,
 	setModelMenuOpen,
 	modelMenuRef,
@@ -61,6 +79,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	effortMenuRef,
 }: ModelEffortPillsProps) {
 	const [typedModel, setTypedModel] = useState('');
+	const menuPositionClass = menuPlacement === 'below' ? 'top-full mt-1' : 'bottom-full mb-1';
 
 	if (!isVisible) {
 		return null;
@@ -68,7 +87,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 
 	return (
 		<>
-			{onModelChange && availableModels.length > 0 && (
+			{onModelChange && (availableModels.length > 0 || showModelPillWhenEmpty) && (
 				<div className="relative" ref={modelMenuRef} data-tour="model-selector">
 					<button
 						onClick={() => {
@@ -81,14 +100,14 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							color: theme.colors.accent,
 							border: `1px solid ${theme.colors.accent}25`,
 						}}
-						title={`Change model${shortcutSuffix(shortcutKeys)}`}
+						title={`${modelPillTitle}${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Sparkles className="w-3 h-3" />
 						<span>{currentModel || 'default'}</span>
 					</button>
 					{modelMenuOpen && (
 						<div
-							className="absolute bottom-full left-0 mb-1 rounded z-50"
+							className={`absolute ${menuPositionClass} left-0 rounded z-50`}
 							style={{
 								...elevatedSurfaceStyle(theme),
 							}}
@@ -121,6 +140,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 									(model) => (
 										<button
 											key={model || '__default__'}
+											data-model-option={model}
+											aria-current={model === currentModel ? 'true' : undefined}
 											onClick={() => {
 												onModelChange(model);
 												setModelMenuOpen(false);
@@ -211,7 +232,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 					</button>
 					{effortMenuOpen && (
 						<div
-							className="absolute bottom-full left-0 mb-1 rounded z-50"
+							className={`absolute ${menuPositionClass} left-0 rounded z-50`}
 							style={{
 								...elevatedSurfaceStyle(theme),
 							}}

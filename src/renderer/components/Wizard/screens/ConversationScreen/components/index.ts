@@ -7,3 +7,4 @@ export { ReadyToProceedPanel } from './ReadyToProceedPanel';
 export { StreamingResponseBubble } from './StreamingResponseBubble';
 export { ThinkingDisplay } from './ThinkingDisplay';
 export { ToolExecutionEntry } from './ToolExecutionEntry';
+export { StagedAttachmentStrip, SentAttachmentList } from './AttachmentStrip';

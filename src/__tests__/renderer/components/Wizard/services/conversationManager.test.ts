@@ -103,6 +103,86 @@ describe('conversationManager (Onboarding Wizard)', () => {
 
 			await conversationManager.endConversation();
 		});
+
+		it('fails the send at once when the spawn is refused without throwing', async () => {
+			const exitCleanup = vi.fn();
+			mockMaestro.process.onExit.mockReturnValueOnce(exitCleanup);
+			mockMaestro.agents.get.mockResolvedValue({
+				id: 'claude-code',
+				available: true,
+				command: 'claude',
+				args: [],
+			});
+			// The main process refuses an unusable cwd this way: no throw, no exit event.
+			mockMaestro.process.spawn.mockResolvedValue({ pid: -1, success: false });
+
+			await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/missing-project',
+				projectName: 'Test Project',
+			});
+			const onReceiving = vi.fn();
+			const result = await Promise.race([
+				conversationManager.sendMessage('Hello', [], { onReceiving }),
+				new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 200)),
+			]);
+
+			expect(result).not.toBe('pending');
+			expect(result).toMatchObject({ success: false });
+			expect((result as { error?: string }).error).toContain('/test/missing-project');
+			expect(onReceiving).not.toHaveBeenCalled();
+			expect(exitCleanup).toHaveBeenCalled();
+
+			await conversationManager.endConversation();
+		});
+
+		it('a refusal that lands after a newer session started leaves that session alone', async () => {
+			mockMaestro.agents.get.mockResolvedValue({
+				id: 'claude-code',
+				available: true,
+				command: 'claude',
+				args: [],
+			});
+			// Session A's spawn answers only when the test says so.
+			let refuseA: (value: { pid: number; success: boolean }) => void = () => {};
+			mockMaestro.process.spawn.mockImplementationOnce(
+				() => new Promise((resolve) => (refuseA = resolve))
+			);
+			await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/project-a',
+				projectName: 'A',
+			});
+			const sendA = conversationManager.sendMessage('Hello', [], {});
+			await new Promise((resolve) => setTimeout(resolve, 10));
+
+			// The user moves on: A ends and session B starts a send of its own.
+			await conversationManager.endConversation();
+			const exitCleanupB = vi.fn();
+			mockMaestro.process.onExit.mockReturnValueOnce(exitCleanupB);
+			mockMaestro.process.spawn.mockResolvedValueOnce(undefined);
+			const sessionB = await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/project-b',
+				projectName: 'B',
+			});
+			const sendB = conversationManager.sendMessage('Hello', [], {});
+			await new Promise((resolve) => setTimeout(resolve, 10));
+
+			refuseA({ pid: -1, success: false });
+			const resultA = await sendA;
+			expect(resultA).toMatchObject({ success: false });
+			expect((resultA as { error?: string }).error).toContain('/test/project-a');
+			// B keeps its exit listener, so its own exit still settles its send.
+			expect(exitCleanupB).not.toHaveBeenCalled();
+			const exitCallbackB = mockMaestro.process.onExit.mock.calls.at(-1)![0];
+			exitCallbackB(sessionB, 0);
+			await sendB;
+			expect(exitCleanupB).toHaveBeenCalled();
+
+			await conversationManager.endConversation();
+		});
+
 		it('should use agent.path when available instead of agent.command for spawn', async () => {
 			// This test verifies the fix for issue #171
 			// The wizard was using agent.command ("claude") instead of agent.path ("/opt/homebrew/bin/claude")
@@ -567,6 +647,137 @@ describe('conversationManager (Onboarding Wizard)', () => {
 			const exitCallback = mockMaestro.process.onExit.mock.calls[0][0];
 			exitCallback(sessionId, 0);
 			await messagePromise;
+			await conversationManager.endConversation();
+		});
+	});
+
+	describe('model switch and attachments (#2346)', () => {
+		const claudeAgent = {
+			id: 'claude-code',
+			available: true,
+			command: 'claude',
+			path: '/opt/homebrew/bin/claude',
+			args: ['--print'],
+		};
+
+		async function runTurn(
+			sessionId: string,
+			send: () => Promise<unknown>,
+			callIndex: number
+		): Promise<Record<string, any>> {
+			const messagePromise = send();
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			const spawnCall = mockMaestro.process.spawn.mock.calls[callIndex][0];
+			const exitCallback = mockMaestro.process.onExit.mock.calls[callIndex][0];
+			exitCallback(sessionId, 0);
+			await messagePromise;
+			return spawnCall;
+		}
+
+		it('plans the next message on a model picked after the conversation started', async () => {
+			mockMaestro.agents.get.mockResolvedValue(claudeAgent);
+			mockMaestro.process.spawn.mockResolvedValue(undefined);
+
+			const sessionId = await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/project',
+				projectName: 'Project',
+				model: 'sonnet',
+			});
+
+			const first = await runTurn(
+				sessionId,
+				() => conversationManager.sendMessage('Hello', [], {}),
+				0
+			);
+			expect(first.sessionCustomModel).toBe('sonnet');
+
+			conversationManager.setModel('opus');
+			const second = await runTurn(
+				sessionId,
+				() => conversationManager.sendMessage('Go on', [], {}),
+				1
+			);
+			expect(second.sessionCustomModel).toBe('opus');
+
+			// Undefined hands the choice back to the agent's configured model.
+			conversationManager.setModel(undefined);
+			const third = await runTurn(
+				sessionId,
+				() => conversationManager.sendMessage('And then', [], {}),
+				2
+			);
+			expect(third.sessionCustomModel).toBeUndefined();
+
+			await conversationManager.endConversation();
+		});
+
+		it('inlines attached text, names attached images, and sends the image bytes', async () => {
+			mockMaestro.agents.get.mockResolvedValue(claudeAgent);
+			mockMaestro.process.spawn.mockResolvedValue(undefined);
+
+			const sessionId = await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/project',
+				projectName: 'Project',
+			});
+
+			const spawnCall = await runTurn(
+				sessionId,
+				() =>
+					conversationManager.sendMessage(
+						'Here is the spec',
+						[
+							{
+								id: 'm1',
+								role: 'user',
+								content: 'Earlier',
+								timestamp: 1,
+								attachments: [{ kind: 'text', name: 'notes.md', content: '# Old notes' }],
+							},
+						],
+						{},
+						{
+							attachments: [
+								{ kind: 'text', name: 'spec.ts', content: 'export const x = 1;' },
+								{ kind: 'image', name: 'mock.png' },
+							],
+							images: ['data:image/png;base64,AAAA'],
+						}
+					),
+				0
+			);
+
+			expect(spawnCall.images).toEqual(['data:image/png;base64,AAAA']);
+			// History attachments are replayed, so later turns still see them.
+			expect(spawnCall.prompt).toContain(
+				'User: Earlier\n\nAttached file `notes.md`:\n```md\n# Old notes\n```'
+			);
+			expect(spawnCall.prompt).toContain(
+				'Here is the spec\n\nAttached file `spec.ts`:\n```ts\nexport const x = 1;\n```'
+			);
+			expect(spawnCall.prompt).toContain('Attached image `mock.png`');
+
+			await conversationManager.endConversation();
+		});
+
+		it('sends no images field when nothing is attached', async () => {
+			mockMaestro.agents.get.mockResolvedValue(claudeAgent);
+			mockMaestro.process.spawn.mockResolvedValue(undefined);
+
+			const sessionId = await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/project',
+				projectName: 'Project',
+			});
+
+			const spawnCall = await runTurn(
+				sessionId,
+				() => conversationManager.sendMessage('Hello', [], {}),
+				0
+			);
+			expect(spawnCall).not.toHaveProperty('images');
+
 			await conversationManager.endConversation();
 		});
 	});

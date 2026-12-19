@@ -1,21 +1,25 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useConversationAnnouncements } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useConversationAnnouncements';
+import { useConversationAttachments } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useConversationAttachments';
 import { useConversationAutoContinue } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useConversationAutoContinue';
 import { useConversationBootstrap } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useConversationBootstrap';
 import { useWizardConversationSend } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useWizardConversationSend';
+import { clearCapabilitiesCache } from '../../../../../../renderer/hooks/agent/useAgentCapabilities';
 import { AUTO_CONTINUE_MESSAGE } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/utils/deferredResponse';
 import type {
 	ConversationRefs,
 	SendStateSetters,
 	WizardConversationState,
 } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/types';
+import type { StagedPromptAttachment } from '../../../../../../renderer/utils/promptAttachments';
 
 const conversationMocks = vi.hoisted(() => ({
 	startConversation: vi.fn(),
 	sendMessage: vi.fn(),
 	endConversation: vi.fn(),
 	isConversationActive: vi.fn(),
+	setModel: vi.fn(),
 }));
 
 const sentryMocks = vi.hoisted(() => ({
@@ -81,6 +85,10 @@ function createSetters(): SendStateSetters {
 function renderSendHook({
 	state = createState(),
 	inputValue = 'Build a dashboard',
+	stagedAttachments = [],
+	clearStagedAttachments = vi.fn(),
+	restoreStagedAttachments = vi.fn(),
+	isReadingAttachments = false,
 	showInitialQuestion = true,
 	refs = createRefs(),
 	setters = createSetters(),
@@ -94,6 +102,10 @@ function renderSendHook({
 }: Partial<{
 	state: WizardConversationState;
 	inputValue: string;
+	stagedAttachments: StagedPromptAttachment[];
+	clearStagedAttachments: ReturnType<typeof vi.fn>;
+	restoreStagedAttachments: ReturnType<typeof vi.fn>;
+	isReadingAttachments: boolean;
 	showInitialQuestion: boolean;
 	refs: ConversationRefs;
 	setters: SendStateSetters;
@@ -109,6 +121,10 @@ function renderSendHook({
 		useWizardConversationSend({
 			state,
 			inputValue,
+			stagedAttachments,
+			clearStagedAttachments,
+			restoreStagedAttachments,
+			isReadingAttachments,
 			showInitialQuestion,
 			initialQuestion: 'Initial question?',
 			refs,
@@ -126,6 +142,8 @@ function renderSendHook({
 	return {
 		...rendered,
 		state,
+		clearStagedAttachments,
+		restoreStagedAttachments,
 		refs,
 		setters,
 		addMessage,
@@ -182,7 +200,7 @@ describe('ConversationScreen hooks', () => {
 			const setInputValue = vi.fn();
 			const handleSend = vi.fn();
 			const isSendingRef = { current: false };
-			const handleSendMessageRef = { current: handleSend };
+			const sendAutoContinueRef = { current: handleSend };
 
 			const { result, rerender } = renderHook(
 				({ inputValue }) =>
@@ -191,7 +209,7 @@ describe('ConversationScreen hooks', () => {
 						isConversationLoading: false,
 						isSendingRef,
 						setInputValue,
-						handleSendMessageRef,
+						sendAutoContinueRef,
 					}),
 				{ initialProps: { inputValue: '' } }
 			);
@@ -216,7 +234,7 @@ describe('ConversationScreen hooks', () => {
 					isConversationLoading: false,
 					isSendingRef: { current: true },
 					setInputValue: vi.fn(),
-					handleSendMessageRef: { current: handleSend },
+					sendAutoContinueRef: { current: handleSend },
 				})
 			);
 
@@ -232,7 +250,7 @@ describe('ConversationScreen hooks', () => {
 					isConversationLoading: true,
 					isSendingRef: { current: false },
 					setInputValue,
-					handleSendMessageRef: { current: vi.fn() },
+					sendAutoContinueRef: { current: vi.fn() },
 				})
 			);
 
@@ -340,6 +358,102 @@ describe('ConversationScreen hooks', () => {
 		});
 	});
 
+	describe('useConversationAttachments', () => {
+		it('reports files as being read until they are staged', async () => {
+			const { result } = renderHook(() =>
+				useConversationAttachments({ selectedAgent: 'claude-code' })
+			);
+			expect(result.current.isReadingAttachments).toBe(false);
+
+			act(() => {
+				void result.current.addFiles([new File(['# Spec'], 'spec.md', { type: 'text/markdown' })]);
+			});
+			expect(result.current.isReadingAttachments).toBe(true);
+			expect(result.current.attachments).toHaveLength(0);
+
+			// waitFor, not an awaited act: jsdom's FileReader settles on
+			// setImmediate, which does not run while an async act holds the loop.
+			await waitFor(() => expect(result.current.isReadingAttachments).toBe(false));
+			expect(result.current.attachments).toMatchObject([
+				{ kind: 'text', name: 'spec.md', content: '# Spec' },
+			]);
+		});
+
+		it('classifies an image only once the provider capabilities are in', async () => {
+			clearCapabilitiesCache();
+			let resolveCapabilities: (caps: { supportsImageInput: boolean }) => void = () => {};
+			vi.mocked(window.maestro.agents.getCapabilities).mockReturnValueOnce(
+				new Promise((resolve) => {
+					resolveCapabilities = resolve as typeof resolveCapabilities;
+				}) as never
+			);
+			const { result } = renderHook(() =>
+				useConversationAttachments({
+					selectedAgent: 'claude-code',
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				})
+			);
+			expect(result.current.canAttachImages).toBe(false);
+
+			act(() => {
+				void result.current.addFiles([
+					new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' }),
+				]);
+			});
+			expect(result.current.isReadingAttachments).toBe(true);
+
+			act(() => resolveCapabilities({ supportsImageInput: true }));
+			await waitFor(() => expect(result.current.isReadingAttachments).toBe(false));
+			// Read against the placeholder, an SSH agent would have refused it.
+			expect(result.current.notice).toBeNull();
+			expect(result.current.attachments).toMatchObject([{ kind: 'image', name: 'shot.png' }]);
+		});
+
+		it('puts restored files back ahead of later ones, keeping a file staged twice once', () => {
+			const { result } = renderHook(() =>
+				useConversationAttachments({ selectedAgent: 'claude-code' })
+			);
+			const shot: StagedPromptAttachment = {
+				id: 'a',
+				kind: 'image',
+				name: 'shot.png',
+				size: 9,
+				dataUrl: 'data:image/png;base64,AA',
+			};
+			const spec: StagedPromptAttachment = {
+				id: 'b',
+				kind: 'text',
+				name: 'spec.md',
+				size: 4,
+				content: '# Hi',
+			};
+
+			act(() => result.current.restoreAttachments([spec]));
+			act(() => result.current.restoreAttachments([shot, { ...spec, id: 'c' }]));
+
+			expect(result.current.attachments.map((a) => a.name)).toEqual(['shot.png', 'spec.md']);
+			expect(result.current.attachments[0].dataUrl).toBe('data:image/png;base64,AA');
+		});
+
+		it('clears the reading state when every file is refused', async () => {
+			const { result } = renderHook(() =>
+				useConversationAttachments({
+					selectedAgent: 'claude-code',
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				})
+			);
+
+			act(() => {
+				void result.current.addFiles([
+					new File([new Uint8Array([0, 1, 2])], 'blob.bin', { type: 'application/octet-stream' }),
+				]);
+			});
+			await waitFor(() => expect(result.current.isReadingAttachments).toBe(false));
+			expect(result.current.attachments).toHaveLength(0);
+			expect(result.current.notice).toContain('blob.bin was not attached');
+		});
+	});
+
 	describe('useWizardConversationSend', () => {
 		it('sends a normal message, streams callbacks, and marks ready', async () => {
 			const response = {
@@ -382,6 +496,121 @@ describe('ConversationScreen hooks', () => {
 			expect(hook.setConversationLoading).toHaveBeenNthCalledWith(1, true);
 			expect(hook.setConversationLoading).toHaveBeenLastCalledWith(false);
 			expect(hook.refs.inputRef.current?.focus).toHaveBeenCalled();
+		});
+
+		it('sends staged attachments with the message, even with no typed text (#2346)', async () => {
+			conversationMocks.isConversationActive.mockReturnValue(true);
+			conversationMocks.sendMessage.mockResolvedValue({ success: true });
+			const hook = renderSendHook({
+				inputValue: '   ',
+				showInitialQuestion: false,
+				state: createState({ plannerModel: 'gpt-6.1-mini' }),
+				stagedAttachments: [
+					{ id: '1', kind: 'text', name: 'spec.md', size: 4, content: '# Hi' },
+					{
+						id: '2',
+						kind: 'image',
+						name: 'mock.png',
+						size: 9,
+						dataUrl: 'data:image/png;base64,AA',
+					},
+				],
+			});
+
+			await act(async () => {
+				await hook.result.current.handleSendMessage();
+			});
+
+			const attachments = [
+				{ kind: 'text', name: 'spec.md', content: '# Hi' },
+				{ kind: 'image', name: 'mock.png' },
+			];
+			expect(hook.clearStagedAttachments).toHaveBeenCalled();
+			expect(hook.restoreStagedAttachments).not.toHaveBeenCalled();
+			expect(hook.addMessage).toHaveBeenCalledWith({ role: 'user', content: '', attachments });
+			// The model picked mid-run reaches the very next spawn.
+			expect(conversationMocks.setModel).toHaveBeenCalledWith('gpt-6.1-mini');
+			expect(conversationMocks.sendMessage).toHaveBeenCalledWith('', [], expect.any(Object), {
+				attachments,
+				images: ['data:image/png;base64,AA'],
+			});
+		});
+
+		it('holds the send while attached files are still being read', async () => {
+			const hook = renderSendHook({ isReadingAttachments: true });
+
+			await act(async () => {
+				await hook.result.current.handleSendMessage();
+			});
+
+			expect(conversationMocks.sendMessage).not.toHaveBeenCalled();
+			expect(hook.setters.setInputValue).not.toHaveBeenCalled();
+			expect(hook.clearStagedAttachments).not.toHaveBeenCalled();
+		});
+
+		it('leaves staged and still-reading files alone on an automatic continuation', async () => {
+			conversationMocks.isConversationActive.mockReturnValue(true);
+			conversationMocks.sendMessage.mockResolvedValue({ success: true });
+			const hook = renderSendHook({
+				inputValue: AUTO_CONTINUE_MESSAGE,
+				showInitialQuestion: false,
+				isReadingAttachments: true,
+				stagedAttachments: [{ id: '1', kind: 'text', name: 'spec.md', size: 4, content: '# Hi' }],
+			});
+
+			await act(async () => {
+				await hook.result.current.sendAutoContinue();
+			});
+
+			// The continuation goes out on time, without the user's files...
+			expect(conversationMocks.sendMessage).toHaveBeenCalledWith(
+				AUTO_CONTINUE_MESSAGE,
+				[],
+				expect.any(Object),
+				{ attachments: [], images: [] }
+			);
+			// ...which stay staged for the message the user sends next.
+			expect(hook.clearStagedAttachments).not.toHaveBeenCalled();
+		});
+
+		it('hands staged files back, image bytes included, when the spawn fails', async () => {
+			const staged: StagedPromptAttachment[] = [
+				{ id: '1', kind: 'image', name: 'shot.png', size: 9, dataUrl: 'data:image/png;base64,AA' },
+				{ id: '2', kind: 'text', name: 'spec.md', size: 4, content: '# Hi' },
+			];
+			for (const fail of [
+				() =>
+					conversationMocks.sendMessage.mockResolvedValueOnce({
+						success: false,
+						error: 'spawn failed',
+					}),
+				() => conversationMocks.sendMessage.mockRejectedValueOnce(new Error('spawn failed')),
+			]) {
+				fail();
+				const hook = renderSendHook({ showInitialQuestion: false, stagedAttachments: staged });
+
+				await act(async () => {
+					await hook.result.current.handleSendMessage();
+				});
+
+				expect(hook.setConversationError).toHaveBeenCalledWith('spawn failed');
+				// Back in the composer, bytes and all, so Retry can send them again...
+				expect(hook.restoreStagedAttachments).toHaveBeenCalledWith(staged);
+				// ...while the history entry still carries no image bytes.
+				const sent = hook.addMessage.mock.calls.at(-1)?.[0];
+				expect(JSON.stringify(sent)).not.toContain('base64');
+			}
+		});
+
+		it('sends nothing with no text and no attachments', async () => {
+			const hook = renderSendHook({ inputValue: '  ' });
+
+			await act(async () => {
+				await hook.result.current.handleSendMessage();
+			});
+
+			expect(conversationMocks.sendMessage).not.toHaveBeenCalled();
+			expect(hook.clearStagedAttachments).not.toHaveBeenCalled();
 		});
 
 		it('prevents duplicate sends with the immediate guard', async () => {

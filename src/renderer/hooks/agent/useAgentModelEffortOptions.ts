@@ -86,19 +86,25 @@ export function useAgentModelEffortOptions(
 	agentIdRef.current = agentId;
 	const modelsRef = useRef(models);
 	modelsRef.current = models;
+	// Bumped whenever a forced discovery's list arrives or is asked for (Refresh
+	// here, or a refresh anywhere else). The first, cached discovery can land
+	// after one of those, and its older list must not replace the fresh one.
+	const forcedModelsGenerationRef = useRef(0);
 
 	useEffect(() => {
 		if (!agentId) return;
 		let stale = false;
 		setLoaded(false);
+		const generation = forcedModelsGenerationRef.current;
+		const superseded = () => stale || forcedModelsGenerationRef.current !== generation;
 
 		const modelsDone = window.maestro.agents
 			.getModels(agentId)
 			.then((fetched) => {
-				if (!stale) setModels(fetched);
+				if (!superseded()) setModels(fetched);
 			})
 			.catch(() => {
-				if (!stale) setModels([]);
+				if (!superseded()) setModels([]);
 			});
 
 		const effortsDone = Promise.all([
@@ -145,6 +151,7 @@ export function useAgentModelEffortOptions(
 		return window.maestro.agents.onModelsRefreshed((payload) => {
 			// This hook discovers on this machine, so a remote host's list is not ours.
 			if (payload.agentId !== agentId || payload.sshRemoteId !== null) return;
+			forcedModelsGenerationRef.current += 1;
 			setModels(payload.models);
 		});
 	}, [agentId]);
@@ -153,6 +160,7 @@ export function useAgentModelEffortOptions(
 		const target = agentId;
 		if (!target) return;
 		const previous = modelsRef.current;
+		forcedModelsGenerationRef.current += 1;
 		setRefreshingModels(true);
 		try {
 			const next = await window.maestro.agents.getModels(target, true);

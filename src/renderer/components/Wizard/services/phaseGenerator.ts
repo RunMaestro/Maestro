@@ -8,6 +8,7 @@
 
 import type { ToolType } from '../../../types';
 import type { WizardMessage, GeneratedDocument } from '../WizardContext';
+import { messageWithAttachments } from '../../../utils/promptAttachments';
 import {
 	substituteTemplateVariables,
 	type TemplateContext,
@@ -371,7 +372,7 @@ export function generateDocumentGenerationPrompt(config: GenerationConfig): stri
 		.filter((msg) => msg.role === 'user' || msg.role === 'assistant')
 		.map((msg) => {
 			const prefix = msg.role === 'user' ? 'User' : 'Assistant';
-			return `${prefix}: ${msg.content}`;
+			return `${prefix}: ${msg.role === 'user' ? messageWithAttachments(msg.content, msg.attachments) : msg.content}`;
 		})
 		.join('\n\n');
 
@@ -384,8 +385,7 @@ export function generateDocumentGenerationPrompt(config: GenerationConfig): stri
 	let prompt = getWizardDocumentGenerationPrompt()
 		.replace(/\{\{PROJECT_NAME\}\}/gi, projectDisplay)
 		.replace(/\{\{DIRECTORY_PATH\}\}/gi, directoryPath)
-		.replace(/\{\{AUTO_RUN_FOLDER_NAME\}\}/gi, autoRunFolderPath)
-		.replace(/\{\{CONVERSATION_SUMMARY\}\}/gi, conversationSummary);
+		.replace(/\{\{AUTO_RUN_FOLDER_NAME\}\}/gi, autoRunFolderPath);
 
 	// Build template context for remaining variables (date/time, etc.)
 	const templateContext: TemplateContext = {
@@ -400,6 +400,11 @@ export function generateDocumentGenerationPrompt(config: GenerationConfig): stri
 
 	// Substitute any remaining template variables using the central function
 	prompt = substituteTemplateVariables(prompt, templateContext);
+
+	// The conversation goes in last, and verbatim: what the user typed or
+	// attached (a template, a spec) may hold a literal {{AGENT_PATH}} or a `$&`
+	// that must reach the planner as written, not be expanded or reinterpreted.
+	prompt = prompt.replace(/\{\{CONVERSATION_SUMMARY\}\}/gi, () => conversationSummary);
 
 	// The plan was discussed against these folders; keep them readable here too.
 	const additionalDirsSection = formatAdditionalDirectoriesForPrompt(

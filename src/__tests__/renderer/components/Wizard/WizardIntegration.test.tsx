@@ -29,6 +29,18 @@ import type { AgentConfig } from '../../../../renderer/types';
 import { mockTheme } from '../../../helpers/mockTheme';
 // Mock lucide-react icons
 vi.mock('lucide-react', () => ({
+	Paperclip: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
+		<svg data-testid="paperclip-icon" className={className} style={style} />
+	),
+	Link2: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
+		<svg data-testid="link2-icon" className={className} style={style} />
+	),
+	Sparkles: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
+		<svg data-testid="sparkles-icon" className={className} style={style} />
+	),
+	Gauge: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
+		<svg data-testid="gauge-icon" className={className} style={style} />
+	),
 	X: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
 		<svg data-testid="x-icon" className={className} style={style} />
 	),
@@ -233,6 +245,12 @@ const mockMaestro = {
 		detect: vi.fn(),
 		get: vi.fn(),
 		getMaestroPDetectedPath: vi.fn().mockResolvedValue(null),
+		// The conversation screen's planner model picker reads these.
+		getModels: vi.fn().mockResolvedValue([]),
+		getConfigOptions: vi.fn().mockResolvedValue([]),
+		getConfig: vi.fn().mockResolvedValue({}),
+		getCapabilities: vi.fn().mockResolvedValue({}),
+		onModelsRefreshed: vi.fn().mockReturnValue(() => {}),
 	},
 	git: {
 		isRepo: vi.fn(),

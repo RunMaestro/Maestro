@@ -13,13 +13,13 @@ export function useConversationAutoContinue({
 	isConversationLoading,
 	isSendingRef,
 	setInputValue,
-	handleSendMessageRef,
+	sendAutoContinueRef,
 }: {
 	inputValue: string;
 	isConversationLoading: boolean;
 	isSendingRef: MutableRefObject<boolean>;
 	setInputValue: Dispatch<SetStateAction<string>>;
-	handleSendMessageRef: MutableRefObject<(() => void) | null>;
+	sendAutoContinueRef: MutableRefObject<(() => void) | null>;
 }): (message: string) => void {
 	const [pendingAutoContinue, setPendingAutoContinue] = useState<string | null>(null);
 	const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -53,11 +53,11 @@ export function useConversationAutoContinue({
 			inputValue === AUTO_CONTINUE_MESSAGE &&
 			!isConversationLoading &&
 			!isSendingRef.current &&
-			handleSendMessageRef.current
+			sendAutoContinueRef.current
 		) {
-			handleSendMessageRef.current();
+			sendAutoContinueRef.current();
 		}
-	}, [inputValue, isConversationLoading, isSendingRef, handleSendMessageRef]);
+	}, [inputValue, isConversationLoading, isSendingRef, sendAutoContinueRef]);
 
 	return setPendingAutoContinue;
 }
