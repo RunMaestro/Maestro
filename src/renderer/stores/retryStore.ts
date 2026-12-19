@@ -225,13 +225,19 @@ const snapshots = new Map<string, DispatchSnapshot>();
  * that almost never fires; a write per auth failure is rare and is precisely
  * when the data is about to be needed.
  *
- * The whole `DispatchSnapshot` is stored, not a reconstruction of it.
- * `ProcessQueuedItemDeps` is plain data (command lists and a profile string) and
- * `QueuedItem` carries the text, images, and settings codified at send time - so
- * the replay puts the EXACT message back on the wire. Rebuilding it from the
- * transcript instead would drop attachments and slash-command expansion and
- * resend something the user never typed, against a provider they just signed
- * back into.
+ * The whole `QueuedItem` is stored, not a reconstruction of it: it carries the
+ * text, images, and settings codified at send time, so the replay puts the
+ * EXACT message back on the wire. Rebuilding it from the transcript instead
+ * would drop attachments and slash-command expansion and resend something the
+ * user never typed, against a provider they just signed back into.
+ *
+ * The `ProcessQueuedItemDeps` are NOT stored whole. `processQueuedItem` reads
+ * them only to expand a slash command (the matching definition, and the
+ * conductor profile its template variables substitute), so a plain message
+ * persists none and replays against the live `getDispatchDeps()`, and a command
+ * persists just its own definition. Storing the whole set wrote every custom
+ * command and the conductor profile into the settings file on each auth outage:
+ * one field file carried 1.7 MB of snapshots, paid for by every settings write.
  */
 const PERSISTED_SNAPSHOTS_KEY = 'authReplaySnapshots';
 
@@ -242,8 +248,51 @@ const PERSISTED_SNAPSHOTS_KEY = 'authReplaySnapshots';
  */
 const PERSISTED_SNAPSHOT_TTL_MS = 24 * 60 * 60 * 1000;
 
-interface PersistedSnapshot extends DispatchSnapshot {
+interface PersistedSnapshot {
+	item: QueuedItem;
+	/**
+	 * The send-time deps a command replay needs (see `persistableDeps`), merged
+	 * over the live ones at replay. Absent for a plain message. Entries written
+	 * before this narrowing carry the whole set, which merges the same way.
+	 */
+	deps?: Partial<ProcessQueuedItemDeps>;
 	savedAt: number;
+}
+
+const EMPTY_DISPATCH_DEPS: ProcessQueuedItemDeps = {
+	conductorProfile: '',
+	customAICommands: [],
+	speckitCommands: [],
+	openspecCommands: [],
+	bmadCommands: [],
+};
+
+/**
+ * The part of `deps` a replay of `item` cannot re-resolve later: for a slash
+ * command, its own definition (the user may edit or delete it while signing
+ * back in) and the conductor profile its template substitutes. Undefined for
+ * anything else, which replays against the live deps.
+ */
+function persistableDeps(
+	item: QueuedItem,
+	deps: ProcessQueuedItemDeps
+): Partial<ProcessQueuedItemDeps> | undefined {
+	if (item.type !== 'command' || !item.command) return undefined;
+	const sameCommand = <T extends { command: string }>(list: T[] | undefined): T[] =>
+		(list ?? []).filter((cmd) => cmd.command === item.command);
+	return {
+		conductorProfile: deps.conductorProfile,
+		customAICommands: sameCommand(deps.customAICommands),
+		speckitCommands: sameCommand(deps.speckitCommands),
+		openspecCommands: sameCommand(deps.openspecCommands),
+		bmadCommands: sameCommand(deps.bmadCommands),
+	};
+}
+
+/** The deps a persisted snapshot replays against: the live set, with its own over the top. */
+function replayDepsFor(persisted: PersistedSnapshot): ProcessQueuedItemDeps {
+	const live = getDispatchDeps() ?? EMPTY_DISPATCH_DEPS;
+	return persisted.deps ? { ...live, ...persisted.deps } : live;
 }
 
 /** Mirror of what is on disk, hydrated once on first use. */
@@ -261,9 +310,13 @@ async function loadPersistedSnapshots(): Promise<Record<string, PersistedSnapsho
 			| Record<string, PersistedSnapshot>
 			| undefined;
 		const cutoff = Date.now() - PERSISTED_SNAPSHOT_TTL_MS;
-		persistedSnapshots = Object.fromEntries(
-			Object.entries(raw ?? {}).filter(([, v]) => (v?.savedAt ?? 0) > cutoff)
-		);
+		const entries = Object.entries(raw ?? {});
+		const live = entries.filter(([, v]) => (v?.savedAt ?? 0) > cutoff);
+		persistedSnapshots = Object.fromEntries(live);
+		// The TTL used to apply only in memory, so an expired snapshot stayed on
+		// disk until another auth outage happened to rewrite the key, and every
+		// settings write and read carried it meanwhile. Write the pruned set back.
+		if (live.length < entries.length) writePersistedSnapshots(persistedSnapshots);
 	} catch {
 		// A settings read failure costs the restart-resume, not the app - and it is
 		// deliberately NOT cached. Caching the empty result would turn one transient
@@ -277,7 +330,17 @@ async function loadPersistedSnapshots(): Promise<Record<string, PersistedSnapsho
 
 function writePersistedSnapshots(next: Record<string, PersistedSnapshot>): void {
 	persistedSnapshots = next;
+	// The settings IPC has no delete, so an emptied set is written as `{}`.
 	void window.maestro.settings.set(PERSISTED_SNAPSHOTS_KEY, next);
+}
+
+/**
+ * Drop expired snapshots from disk. Called once at startup, because the cache
+ * otherwise hydrates only when an auth outage or a replay needs it, and an
+ * expired entry would sit in the settings file until then.
+ */
+export async function prunePersistedSnapshots(): Promise<void> {
+	await loadPersistedSnapshots();
 }
 
 /**
@@ -292,7 +355,11 @@ export async function persistDispatchSnapshotForAuth(
 	const snapshot = snapshots.get(key);
 	if (!snapshot) return;
 	const store = await loadPersistedSnapshots();
-	writePersistedSnapshots({ ...store, [key]: { ...snapshot, savedAt: Date.now() } });
+	const deps = persistableDeps(snapshot.item, snapshot.deps);
+	writePersistedSnapshots({
+		...store,
+		[key]: { item: snapshot.item, ...(deps ? { deps } : {}), savedAt: Date.now() },
+	});
 }
 
 /** Drop a persisted snapshot once it has been replayed or is no longer wanted. */
@@ -1120,7 +1187,7 @@ async function replayPersistedSnapshot(
 			return;
 		}
 		logger.info('[retry] Replaying a turn from the persisted snapshot', undefined, { key, reason });
-		dispatchReplay(sessionId, { ...persisted.item, tabId }, persisted.deps, key, reason);
+		dispatchReplay(sessionId, { ...persisted.item, tabId }, replayDepsFor(persisted), key, reason);
 		return;
 	}
 

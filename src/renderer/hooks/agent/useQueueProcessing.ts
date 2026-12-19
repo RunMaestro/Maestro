@@ -42,6 +42,7 @@ import {
 import {
 	hasPendingRetry,
 	registerDispatchDepsProvider,
+	prunePersistedSnapshots,
 	useRetryStore,
 } from '../../stores/retryStore';
 import { queueIsHeldByRetry } from './internal/helpers/exitDequeue';
@@ -158,6 +159,7 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	// resolving slash commands exactly as a queued send would.
 	useEffect(() => {
 		registerDispatchDepsProvider(() => buildDispatchDeps(depsRef.current));
+		void prunePersistedSnapshots();
 		return () => registerDispatchDepsProvider(null);
 	}, []);
 
