@@ -82,6 +82,30 @@ describe('fixMarkdownLinkSpaces', () => {
 		);
 	});
 
+	it.each(['\n\n', '<'])(
+		'keeps later report links after an invalid angle destination ending at %j',
+		(boundary) => {
+			const prefix = `[bad](<bad)${boundary}`;
+			expect(fixMarkdownLinkSpaces(`${prefix}[report](/srv/project/my report.md)\n>)`)).toBe(
+				`${prefix}[report](</srv/project/my report.md>)\n>)`
+			);
+		}
+	);
+
+	it('bounds malformed angle candidates even when a final terminator exists', () => {
+		const prefix = '[x](<bad) '.repeat(4000);
+		expect(fixMarkdownLinkSpaces(`${prefix}> [report](/srv/project/my report.md)`)).toBe(
+			`${prefix}> [report](</srv/project/my report.md>)`
+		);
+	});
+
+	it('keeps escaped spaces from enabling a title that joins separate filenames', () => {
+		const input = String.raw`[a](/srv/project/my\ file 'draft.md) and [b](/srv/project/notes')`;
+		expect(fixMarkdownLinkSpaces(input)).toBe(
+			String.raw`[a](</srv/project/my\ file 'draft.md>) and [b](/srv/project/notes')`
+		);
+	});
+
 	it('preserves Unicode whitespace inside filename boundaries', () => {
 		const path = '/srv/project/my report.md\u00a0';
 		expect(fixMarkdownLinkSpaces(`[report]( ${path} )`)).toBe(`[report](<${path}>)`);

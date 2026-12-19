@@ -70,21 +70,22 @@ export function fixMarkdownLinkSpaces(text: string): string {
 		if (text[i] === '<') {
 			if (angleTerminatorMissing) continue;
 			i++;
-			while (i < text.length && text[i] !== '>') {
-				i += text[i] === '\\' ? 2 : 1;
+			while (i < text.length && text[i] !== '>' && text[i] !== '<' && !/[\r\n]/.test(text[i])) {
+				i += text[i] === '\\' && !/[\r\n]/.test(text[i + 1] ?? '') ? 2 : 1;
 			}
 			if (i >= text.length) {
 				// Every later angle candidate shares this terminator-free suffix.
 				angleTerminatorMissing = true;
 				continue;
 			}
+			if (text[i] !== '>') continue;
 			i++;
 		}
 		let titlePadding = false;
 		let titlePrefixValid = true;
 		while (i < text.length && depth > 0) {
 			if (text[i] === '\\') {
-				if (titlePadding) titlePrefixValid = false;
+				if (titlePadding || /[ \t\r\n]/.test(text[i + 1] ?? '')) titlePrefixValid = false;
 				i += 2;
 				continue;
 			}
