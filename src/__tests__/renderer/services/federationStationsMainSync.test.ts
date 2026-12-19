@@ -195,6 +195,53 @@ describe('federationStations main-process sync', () => {
 		).toMatchObject({ success: false });
 	});
 
+	it('settles a subgroup collapse request against storage before a sibling window event arrives', async () => {
+		const remoteId = 'ssh-alpha';
+		const group = { id: 'group', name: 'Work' };
+		const groupId = stationGroupId(remoteId, group.id);
+		const key = 'maestro.federation.station.group.collapsed:' + groupId;
+		mainRecords = [{ remoteId, name: 'Alpha', linked: true }];
+		usePeerMirrorStore
+			.getState()
+			.hydrate([{ ...connectedPeer(remoteId, 'Alpha'), groups: [group] }]);
+		window.localStorage.setItem(key, 'true');
+		const stop = followFederationStationLinks();
+		try {
+			await flushMicrotasks();
+			const request = { remoteId, group: group.id };
+			expect(stationGroupCollapsed(groupId)).toBe(true);
+
+			// Simulate a sibling's expansion write while its storage event is still queued.
+			window.localStorage.setItem(key, 'false');
+			expect(stationGroupCollapsed(groupId)).toBe(true);
+			const reply = await answerFederationStationRequest({
+				...request,
+				action: 'collapse-station',
+			});
+			expect(reply.success).toBe(true);
+			expect(window.localStorage.getItem(key)).toBe('true');
+
+			// An old storage event must read the latest value rather than replay the old one.
+			window.dispatchEvent(
+				Object.assign(new Event('storage'), { key, oldValue: 'true', newValue: 'false' })
+			);
+			expect(stationGroupCollapsed(groupId)).toBe(true);
+
+			// If storage already matches the request, repair the stale cache without a redundant write.
+			window.localStorage.setItem(key, 'false');
+			const write = vi.spyOn(window.localStorage, 'setItem');
+			const expanded = await answerFederationStationRequest({
+				...request,
+				action: 'expand-station',
+			});
+			expect(expanded.success).toBe(true);
+			expect(stationGroupCollapsed(groupId)).toBe(false);
+			expect(write).not.toHaveBeenCalled();
+		} finally {
+			stop();
+		}
+	});
+
 	it('performs idempotent one-time migration of legacy localStorage entries and preserves collapsed state', async () => {
 		window.localStorage.setItem(
 			'maestro.federation.station:ssh-legacy',

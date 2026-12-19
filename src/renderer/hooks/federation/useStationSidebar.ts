@@ -197,13 +197,15 @@ export function projectStationSidebar(
 							const { remoteId, agentId } = placement;
 							const hostAgents = hostAgentsByRemote.get(remoteId);
 							const agent = hostAgents?.get(agentId);
-							const parent = agent?.parentSessionId && hostAgents?.get(agent.parentSessionId);
-							// The sidebar renders a single level of worktrees, and only when its parent is visible in this window.
-							const localParent =
-								parent && !parent.parentSessionId && parent.id !== agentId
-									? byHostAgent.get(remoteId)?.get(parent.id)
+							const hostParent = agent?.parentSessionId && hostAgents?.get(agent.parentSessionId);
+							// The sidebar renders a single level of worktrees.
+							const parent =
+								hostParent && !hostParent.parentSessionId && hostParent.id !== agentId
+									? hostParent
 									: undefined;
-							const hostGroupId = localParent && parent ? parent.groupId : agent?.groupId;
+							const localParent = parent ? byHostAgent.get(remoteId)?.get(parent.id) : undefined;
+							// Inherit the host group's placement even when the parent row belongs to another window.
+							const hostGroupId = parent ? parent.groupId : agent?.groupId;
 							const groupId = hostGroupId && hostGroupsByRemote.get(remoteId)?.get(hostGroupId)?.id;
 							const worktreeBranch = agent ? agent.worktreeBranch : session.worktreeBranch;
 							return {

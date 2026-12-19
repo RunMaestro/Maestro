@@ -569,18 +569,24 @@ export function setStationGroupCollapsed(groupId: string, collapsed: boolean): b
 	) {
 		return false;
 	}
-	if (current === collapsed) return true;
 	const storage = safeLocalStorage();
 	if (!storage) return false;
 	try {
-		storage.setItem(GROUP_COLLAPSED_KEY_PREFIX + groupId, String(collapsed));
+		// Another window may have changed the preference before its storage event
+		// reaches this window. Acknowledge only what storage actually contains.
+		const key = GROUP_COLLAPSED_KEY_PREFIX + groupId;
+		if ((storage.getItem(key) === 'true') !== collapsed) {
+			storage.setItem(key, String(collapsed));
+		}
 	} catch (error) {
 		logger.warn('[Federation] Could not save station group collapsed state', undefined, error);
 		return false;
 	}
-	useFederationStationStore.setState((state) => ({
-		collapsedGroups: { ...state.collapsedGroups, [groupId]: collapsed },
-	}));
+	if (current !== collapsed) {
+		useFederationStationStore.setState((state) => ({
+			collapsedGroups: { ...state.collapsedGroups, [groupId]: collapsed },
+		}));
+	}
 	return true;
 }
 

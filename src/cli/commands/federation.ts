@@ -123,7 +123,15 @@ export async function federationStation(
 					remoteId: station.remoteId,
 					...(station.group !== undefined ? { group: station.group } : {}),
 				};
-	const reply = await request(station.action, options, extra);
+	// Older desktops ignore unknown fields on the root actions. Subgroups use distinct
+	// wire actions so an older desktop refuses the request before changing any collapse state.
+	const action =
+		station.action !== 'stations' &&
+		station.group !== undefined &&
+		(station.action === 'collapse-station' || station.action === 'expand-station')
+			? (`${station.action}-group` as const)
+			: station.action;
+	const reply = await request(action, options, extra);
 	if (!reply.success || !reply.stations) {
 		failCommand(reply.error || 'The desktop did not report its linked stations', options.json);
 	}

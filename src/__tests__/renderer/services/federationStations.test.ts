@@ -193,7 +193,7 @@ describe('linked station sidebar hierarchy', () => {
 		const secondary = projectStationSidebar([sessions[1]], groups, links, peers, true, true);
 		expect([...secondary.stationsByGroupId.keys()]).toEqual(['federation-station:ssh-first']);
 		expect(secondary.sessions[0].parentSessionId).toBeUndefined();
-		expect(stationRemoteOfGroup(secondary.sessions[0].groupId)).toBe(first.remoteId);
+		expect(secondary.sessions[0].groupId).toBe(firstGroup.id);
 
 		// Unlinking restores the manually added row's existing local placement.
 		const unlinked = projectStationSidebar(sessions, groups, [links[1]], peers, true, false);

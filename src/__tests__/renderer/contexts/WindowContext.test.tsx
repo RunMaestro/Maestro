@@ -22,6 +22,9 @@ import { notifyToast } from '../../../renderer/stores/notificationStore';
 import { isWebDesktop } from '../../../renderer/utils/runtimeContext';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
+import { useFederationStationStore } from '../../../renderer/services/federationStations';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { createMirroredPeer } from '../../../shared/maestro-lib/client/peer-mirror';
 
 // The primary-window-empty guard surfaces a toast; mock it so tests assert the
 // guard fired without the real toast's side effects (logger/notification IPC).
@@ -94,6 +97,8 @@ describe('WindowContext', () => {
 		// The empty-primary guard reads the live agent list; start each test from a
 		// clean store so a prior test's seed can't leak into one that doesn't seed.
 		useSessionStore.setState({ sessions: [] });
+		useFederationStationStore.setState({ links: [] });
+		usePeerMirrorStore.getState().reset();
 		// Default to the Electron desktop; web-desktop tests flip this.
 		vi.mocked(isWebDesktop).mockReturnValue(false);
 		// Reset the windows IPC mocks to their neutral baseline; tests override.
@@ -628,6 +633,142 @@ describe('WindowContext', () => {
 			});
 
 			expect(windows().moveSession).toHaveBeenCalledWith('a', 'win-2', 'win-3');
+		});
+	});
+
+	describe('linked station worktree units', () => {
+		function seedLinkedUnit(extraPrimary = true) {
+			const peer = createMirroredPeer({
+				remoteId: 'ssh-station',
+				peerId: 'station',
+				name: 'Station',
+			});
+			const pointer = (agentId: string) => ({
+				peer: peer.peerId,
+				agentId,
+				at: 1,
+				stationRemoteId: peer.remoteId,
+			});
+			usePeerMirrorStore.getState().hydrate([
+				{
+					...peer,
+					connection: 'connected',
+					agents: [
+						{ id: 'host-parent', name: 'Parent', toolType: 'claude-code' },
+						{
+							id: 'host-child',
+							name: 'Worktree',
+							toolType: 'claude-code',
+							parentSessionId: 'host-parent',
+						},
+					],
+				},
+			]);
+			useFederationStationStore.setState({
+				links: [{ remoteId: peer.remoteId, peerId: peer.peerId, name: peer.name, linked: true }],
+			});
+			const sessions = [
+				createMockSession({ id: 'parent', groupId: 'original', liftedTo: pointer('host-parent') }),
+				createMockSession({ id: 'child', groupId: 'original', liftedTo: pointer('host-child') }),
+				...(extraPrimary ? [createMockSession({ id: 'other' })] : []),
+			];
+			useSessionStore.setState({
+				sessions,
+				groups: [{ id: 'original', name: 'Original Group', emoji: '', collapsed: false }],
+			});
+			vi.mocked(windows().getState).mockResolvedValue(makeState({ id: 'primary-1' }));
+			vi.mocked(windows().list).mockResolvedValue([
+				makeInfo({ id: 'primary-1', isMain: true }),
+				makeInfo({ id: 'win-2', sessionIds: ['parent'] }),
+			]);
+			return sessions;
+		}
+
+		it('moves the hosted worktree unit into a new window from each actual owner', async () => {
+			const originalRows = seedLinkedUnit();
+			vi.mocked(windows().create).mockResolvedValue(makeInfo({ id: 'win-3' }));
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(2));
+			await act(async () => {
+				expect(await result.current.moveSessionToNewWindow('child')).toMatchObject({
+					moved: true,
+					movedAgentIds: ['parent', 'child'],
+				});
+			});
+			expect(windows().create).toHaveBeenCalledWith(['parent', 'child'], undefined);
+			expect(windows().moveSession).toHaveBeenCalledWith('parent', 'win-2', 'win-3');
+			expect(windows().moveSession).toHaveBeenCalledWith('child', 'primary-1', 'win-3');
+			expect(useSessionStore.getState().sessions).toBe(originalRows);
+		});
+
+		it('gathers a hosted worktree into the window already holding its parent', async () => {
+			seedLinkedUnit();
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(2));
+			await act(async () => {
+				expect(await result.current.moveSessionToWindow('parent', 'win-2')).toEqual({
+					moved: true,
+					windowId: 'win-2',
+					movedAgentIds: ['child'],
+				});
+			});
+			expect(windows().moveSession).toHaveBeenCalledTimes(1);
+			expect(windows().moveSession).toHaveBeenCalledWith('child', 'primary-1', 'win-2');
+		});
+
+		it('moves each hosted unit member only once when both pointers belong to a saved group', async () => {
+			seedLinkedUnit();
+			vi.mocked(windows().create).mockResolvedValue(makeInfo({ id: 'win-3' }));
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(2));
+			await act(async () => {
+				expect(await result.current.moveGroupToNewWindow('original')).toMatchObject({
+					moved: true,
+					movedAgentIds: ['parent', 'child'],
+				});
+			});
+			expect(windows().create).toHaveBeenCalledWith(['parent', 'child'], undefined);
+			expect(windows().moveSession).toHaveBeenCalledTimes(2);
+		});
+
+		it('guards the last primary-owned row even if it is a duplicate host pointer', async () => {
+			seedLinkedUnit(false);
+			const liftedTo = {
+				peer: 'station',
+				agentId: 'host-parent',
+				at: 1,
+				hostRemoteId: 'ssh-station',
+			};
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({ id: 'parent', liftedTo }),
+					createMockSession({ id: 'duplicate', liftedTo }),
+				],
+			});
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(2));
+			await act(async () => {
+				expect(await result.current.moveSessionToWindow('duplicate', 'win-2')).toMatchObject({
+					moved: false,
+					error: expect.stringMatching(/last agent/),
+				});
+			});
+			expect(windows().moveSession).not.toHaveBeenCalled();
+			expect(notifyToast).toHaveBeenCalled();
+		});
+
+		it('keeps the only primary-owned worktree from leaving the primary empty', async () => {
+			seedLinkedUnit(false);
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(2));
+			await act(async () => {
+				expect(await result.current.moveSessionToWindow('parent', 'win-2')).toMatchObject({
+					moved: false,
+					error: expect.stringMatching(/last agent/),
+				});
+			});
+			expect(windows().moveSession).not.toHaveBeenCalled();
+			expect(notifyToast).toHaveBeenCalled();
 		});
 	});
 

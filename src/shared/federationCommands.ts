@@ -82,7 +82,10 @@ export type FederationCommandAction =
 	| 'providers'
 	| 'models'
 	| FederationPairAction
-	| FederationStationAction;
+	| FederationStationAction
+	// Distinct wire actions so old desktops refuse a subgroup request instead of changing the station root.
+	| 'collapse-station-group'
+	| 'expand-station-group';
 
 export type FederationStationAction =
 	| 'stations'
@@ -117,6 +120,8 @@ export const FEDERATION_COMMAND_ACTIONS: readonly FederationCommandAction[] = [
 	'unlink-station',
 	'collapse-station',
 	'expand-station',
+	'collapse-station-group',
+	'expand-station-group',
 ];
 
 /**
@@ -236,7 +241,7 @@ export interface FederationCommandRequest {
 	take?: 'host' | 'local' | 'value';
 	/** `resolve-conflict` with `take: 'value'`: the merged text. */
 	value?: string;
-	/** `add-agent`: local group ID or name. Station collapse/expand: exact host group ID. */
+	/** `add-agent`: local group ID or name. `collapse-station-group` / `expand-station-group`: exact host group ID. */
 	group?: string;
 	/** `add-agent` only: leave the Left Bar selection where it is. */
 	background?: boolean;

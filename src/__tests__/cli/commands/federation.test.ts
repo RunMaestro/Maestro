@@ -125,7 +125,7 @@ describe('federation command', () => {
 			{
 				payload: {
 					type: 'federation_command',
-					action: 'collapse-station',
+					action: 'collapse-station-group',
 					remoteId: 'remote-1',
 					group: 'group-1',
 				},
@@ -134,6 +134,35 @@ describe('federation command', () => {
 		]);
 		expect(printed()).toContain('Research (group-1)  collapsed  parent: group-2');
 	});
+
+	it.each(['collapse-station', 'expand-station'] as const)(
+		'fails a subgroup %s on an older desktop without falling back to the root action',
+		async (action) => {
+			const wireAction = `${action}-group`;
+			const sent = mockDesktop({
+				success: false,
+				error: `Unknown federation action: ${wireAction}`,
+			});
+			await expect(
+				federationStation({ action, remoteId: 'remote-1', group: 'group-1' }, { json: true })
+			).rejects.toThrow('__exit__1');
+			expect(sent.map((call) => call.payload)).toEqual([
+				{ type: 'federation_command', action: wireAction, remoteId: 'remote-1', group: 'group-1' },
+			]);
+			expect(lastJson()).toMatchObject({ success: false });
+		}
+	);
+
+	it.each(['collapse-station', 'expand-station'] as const)(
+		'keeps the existing %s wire action for station roots',
+		async (action) => {
+			const sent = mockDesktop({ success: true, stations: [] });
+			await federationStation({ action, remoteId: 'remote-1' }, {});
+			expect(sent.map((call) => call.payload)).toEqual([
+				{ type: 'federation_command', action, remoteId: 'remote-1' },
+			]);
+		}
+	);
 
 	describe('federation peers', () => {
 		it('sends a peers federation_command and prints each peer', async () => {

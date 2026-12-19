@@ -105,20 +105,17 @@ export async function handleFederationCommand(
 			action === 'link-station' ||
 			action === 'unlink-station' ||
 			action === 'collapse-station' ||
-			action === 'expand-station'
+			action === 'expand-station' ||
+			action === 'collapse-station-group' ||
+			action === 'expand-station-group'
 		) {
 			const { remoteId, group } = message as Record<string, unknown>;
 			if (typeof remoteId !== 'string' || !remoteId.trim()) {
 				reply({ success: false, error: 'Name the station by its SSH remote ID' });
 				return;
 			}
-			if (
-				group !== undefined &&
-				(action === 'link-station' ||
-					action === 'unlink-station' ||
-					typeof group !== 'string' ||
-					!group.trim())
-			) {
+			const groupAction = action === 'collapse-station-group' || action === 'expand-station-group';
+			if (groupAction ? typeof group !== 'string' || !group.trim() : group !== undefined) {
 				reply({
 					success: false,
 					error: 'Name a host group by its ID for station collapse or expand',
@@ -127,7 +124,12 @@ export async function handleFederationCommand(
 			}
 			reply(
 				await requestFederationWindow({
-					action,
+					action:
+						action === 'collapse-station-group'
+							? 'collapse-station'
+							: action === 'expand-station-group'
+								? 'expand-station'
+								: action,
 					remoteId: remoteId.trim(),
 					...(typeof group === 'string' ? { group } : {}),
 				})
