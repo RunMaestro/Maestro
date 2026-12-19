@@ -116,7 +116,13 @@ export async function federationStation(
 	station: FederationStationRequest,
 	options: FederationOptions
 ): Promise<void> {
-	const extra = station.action === 'stations' ? undefined : { remoteId: station.remoteId };
+	const extra =
+		station.action === 'stations'
+			? undefined
+			: {
+					remoteId: station.remoteId,
+					...(station.group !== undefined ? { group: station.group } : {}),
+				};
 	const reply = await request(station.action, options, extra);
 	if (!reply.success || !reply.stations) {
 		failCommand(reply.error || 'The desktop did not report its linked stations', options.json);
@@ -129,8 +135,14 @@ export async function federationStation(
 		console.log('No linked stations.');
 		return;
 	}
-	for (const { name, remoteId, connection, collapsed } of reply.stations) {
+	for (const { name, remoteId, connection, collapsed, groups } of reply.stations) {
 		console.log(`${name} (${remoteId})  ${connection}  ${collapsed ? 'collapsed' : 'expanded'}`);
+		for (const group of groups ?? []) {
+			const parent = group.parentGroupId === undefined ? '' : `  parent: ${group.parentGroupId}`;
+			console.log(
+				`  ${group.name} (${group.id})  ${group.collapsed ? 'collapsed' : 'expanded'}${parent}`
+			);
+		}
 	}
 }
 

@@ -187,6 +187,8 @@ To add one, open **Add Hosted Agent** from the command palette. It lists every a
 
 Turn on **Run hosted agents on their host** in **Settings > SSH Hosts** and make sure the remote has a reachable Maestro host. Open **Link Station** from the command palette and select that host. The Left Bar adds a collapsible group with the station's connection status, even when its roster is empty. The link and collapse state are saved on this desktop. A station shows its own agents and can have its own links to other stations.
 
+Each station includes the host's groups and subgroups, with worktree agents nested under their parent agent. Ungrouped agents appear directly under the station. Group membership follows the host's live roster. Expand or collapse the displayed groups independently on this desktop.
+
 Select an agent in the group to use the usual chat, tabs, streaming output, and Stop control. The host owns the turns and queue. During a disconnect, the group keeps its last known rows, and work already on the host can continue there. When the connection returns, Maestro refreshes the roster and open conversation from the host. For rows added by a station, the host also owns any retry of work it already accepted. Those rows can run AI turns only on their station.
 
 Use **Unlink Station** on the group header or in the palette to remove the link from this desktop. Rows the station added are removed locally. Agents you added individually or moved to that host return to their previous placement with their existing tabs. The host keeps its agents and continues running its work.
@@ -203,8 +205,12 @@ maestro-cli federation station link <remote-id>
 maestro-cli federation station list
 maestro-cli federation station collapse <remote-id>
 maestro-cli federation station expand <remote-id>
+maestro-cli federation station collapse <remote-id> --group <host-group-id>
+maestro-cli federation station expand <remote-id> --group <host-group-id>
 maestro-cli federation station unlink <remote-id>
 ```
+
+Use the group IDs from `federation station list --json` to fold or unfold a group inside a station.
 
 Individual agent and peer commands are still available.
 

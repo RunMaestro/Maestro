@@ -12,6 +12,7 @@ import {
 	sidebarWorktreesExpanded,
 	withFoldedWorktreeChildren,
 } from '../../../renderer/utils/sidebarRowOrder';
+import { orderLeftBarGroups } from '../../../renderer/utils/leftBarOrder';
 import { createMockSession } from '../../helpers/mockSession';
 import type { Group, Session } from '../../../renderer/types';
 
@@ -67,9 +68,7 @@ describe('worktree children', () => {
 describe('layoutGroupSections', () => {
 	const ctx = (overrides: Partial<Parameters<typeof layoutGroupSections>[1]> = {}) => ({
 		sessionsByGroupId: new Map<string, Session[]>(),
-		groupById: new Map<string, Group>(),
 		childrenByParentId: new Map<string, Group[]>(),
-		groupsPlusEnabled: false,
 		showUnreadAgentsOnly: false,
 		...overrides,
 	});
@@ -96,19 +95,52 @@ describe('layoutGroupSections', () => {
 			const layouts = layoutGroupSections(
 				[parent, child],
 				ctx({
-					groupsPlusEnabled: true,
 					showUnreadAgentsOnly,
 					sessionsByGroupId: new Map([['child', [session('a')]]]),
-					groupById: new Map([
-						['parent', parent],
-						['child', child],
-					]),
 					childrenByParentId: new Map([['parent', [child]]]),
 				})
 			);
 			expect(layouts.map((l) => [l.group.id, l.expanded])).toEqual([['parent', false]]);
 		}
 	);
+
+	it('keeps linked station groups and subgroups nested with Groups+ disabled', () => {
+		const station = group('station');
+		const hostGroup = group('host-group', { parentGroupId: station.id });
+		const subgroup = group('subgroup', { parentGroupId: hostGroup.id });
+		const unrelated = group('other');
+		const groups = [hostGroup, unrelated, station, subgroup];
+		const stationRoots = new Map([[station.id, {}]]);
+		const layout = () => {
+			const { orderedGroups, childrenByParentId } = orderLeftBarGroups(
+				groups,
+				new Map(groups.map((g) => [g.id, g])),
+				false,
+				stationRoots
+			);
+			return layoutGroupSections(
+				orderedGroups,
+				ctx({
+					childrenByParentId,
+					showUnreadAgentsOnly: true,
+					alwaysShowGroupIds: stationRoots,
+					sessionsByGroupId: new Map([[subgroup.id, [session('a')]]]),
+				})
+			);
+		};
+		expect(layout().map((entry) => [entry.group.id, entry.depth])).toEqual([
+			['station', 0],
+			['host-group', 1],
+			['subgroup', 2],
+		]);
+		hostGroup.collapsed = true;
+		expect(layout().map((entry) => [entry.group.id, entry.expanded])).toEqual([
+			['station', true],
+			['host-group', false],
+		]);
+		station.collapsed = true;
+		expect(layout().map((entry) => entry.group.id)).toEqual(['station']);
+	});
 });
 
 describe('layoutVirtualGroupSections', () => {

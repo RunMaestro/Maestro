@@ -1,22 +1,23 @@
 import { useMemo } from 'react';
 import { shallow } from 'zustand/shallow';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
+import { normalizeGroupHierarchy } from '../../../shared/groupHierarchy';
 import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import type { MirroredPeer } from '../../../shared/maestro-lib/client/peer-mirror';
 import {
 	linkedStationRemoteId,
+	stationGroupId,
 	useFederationStationStore,
 } from '../../services/federationStations';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import type { Group, Session } from '../../types';
 
-const STATION_GROUP_PREFIX = 'federation-station:';
-
-export function stationRemoteOfGroup(groupId: string | undefined): string | undefined {
-	return groupId?.startsWith(STATION_GROUP_PREFIX)
-		? groupId.slice(STATION_GROUP_PREFIX.length)
-		: undefined;
-}
+export {
+	stationRemoteOfGroup,
+	stationGroupCollapsed,
+	setStationGroupCollapsed,
+} from '../../services/federationStations';
 
 /** Ignore roster, queue and turn updates that leave the station controls unchanged. */
 export function useStationPeers() {
@@ -32,7 +33,39 @@ export function useStationPeers() {
 }
 
 type StationLinks = ReturnType<typeof useFederationStationStore.getState>['links'];
-type StationPeers = ReturnType<typeof useStationPeers>;
+type StationPeer = ReturnType<typeof useStationPeers>[number];
+type StationPeers = (StationPeer & Partial<Pick<MirroredPeer, 'agents' | 'groups'>>)[];
+
+/** Subscribe to membership and hierarchy without re-projecting for every streamed turn. */
+function useStationPlacementPeers() {
+	return useStoreWithEqualityFn(
+		usePeerMirrorStore,
+		({ order, peers }) => order.map((id) => peers[id]),
+		(a, b) =>
+			a.length === b.length &&
+			a.every((peer, index) => {
+				const before = b[index];
+				return (
+					peer.remoteId === before.remoteId &&
+					peer.peerId === before.peerId &&
+					peer.name === before.name &&
+					peer.connection === before.connection &&
+					peer.groups === before.groups &&
+					(peer.agents === before.agents ||
+						(peer.agents.length === before.agents.length &&
+							peer.agents.every((agent, i) => {
+								const previous = before.agents[i];
+								return (
+									agent.id === previous.id &&
+									agent.groupId === previous.groupId &&
+									agent.parentSessionId === previous.parentSessionId &&
+									agent.worktreeBranch === previous.worktreeBranch
+								);
+							})))
+				);
+			})
+	);
+}
 
 export function describeLinkedStations(links: StationLinks, peers: StationPeers) {
 	const byRemote = new Map(peers.map((peer) => [peer.remoteId, peer]));
@@ -57,20 +90,21 @@ export function projectStationSidebar(
 	links: StationLinks,
 	peers: StationPeers,
 	hosting: boolean,
-	isSecondaryWindow: boolean
+	isSecondaryWindow: boolean,
+	collapsedGroups: Readonly<Record<string, boolean>> = {}
 ) {
 	const stations = describeLinkedStations(links, peers);
 	const remoteIds = new Set(stations.map((station) => station.remoteId));
-	const bySessionId = new Map<string, string>();
+	const bySessionId = new Map<string, { remoteId: string; agentId: string }>();
 	const duplicateIds = new Set<string>();
+	const byHostAgent = new Map<string, Map<string, { id: string; createdByStation: boolean }>>();
 	if (remoteIds.size) {
-		const byHostAgent = new Map<string, Map<string, { id: string; createdByStation: boolean }>>();
 		for (const session of sessions) {
 			const pointer = readLiftedTo(session.liftedTo);
 			if (!pointer) continue;
 			const remoteId = linkedStationRemoteId(pointer, links, peers);
 			if (!remoteId || !remoteIds.has(remoteId)) continue;
-			bySessionId.set(session.id, remoteId);
+			bySessionId.set(session.id, { remoteId, agentId: pointer.agentId });
 			const seen =
 				byHostAgent.get(remoteId) ?? new Map<string, { id: string; createdByStation: boolean }>();
 			byHostAgent.set(remoteId, seen);
@@ -84,46 +118,99 @@ export function projectStationSidebar(
 			}
 		}
 	}
-	const ownedRemoteIds = new Set(bySessionId.values());
-	const stationsByGroupId = new Map(
-		stations
-			.filter(({ remoteId }) => !isSecondaryWindow || ownedRemoteIds.has(remoteId))
-			.map((station) => {
-				const { remoteId, label, collapsed, peer } = station;
-				const connection = peer?.connection;
-				const group: Group = {
-					id: STATION_GROUP_PREFIX + remoteId,
-					name: label,
-					emoji: '',
-					collapsed: collapsed === true,
-				};
-				const status = !hosting
-					? 'Federation off'
-					: connection === 'connected'
-						? 'Connected'
-						: connection === 'reconnecting'
-							? 'Reconnecting'
-							: connection === 'connecting'
-								? 'Connecting'
-								: 'Offline';
-				return [group.id, { remoteId, group, status }] as const;
-			})
+	const ownedRemoteIds = new Set(byHostAgent.keys());
+	const visibleStations = stations.filter(
+		({ remoteId }) => !isSecondaryWindow || ownedRemoteIds.has(remoteId)
 	);
+	const stationsByGroupId = new Map(
+		visibleStations.map((station) => {
+			const { remoteId, label, collapsed, peer } = station;
+			const connection = peer?.connection;
+			const group: Group = {
+				id: stationGroupId(remoteId),
+				name: label,
+				emoji: '',
+				collapsed: collapsed === true,
+			};
+			const status = !hosting
+				? 'Federation off'
+				: connection === 'connected'
+					? 'Connected'
+					: connection === 'reconnecting'
+						? 'Reconnecting'
+						: connection === 'connecting'
+							? 'Connecting'
+							: 'Offline';
+			return [group.id, { remoteId, group, status }] as const;
+		})
+	);
+	const hostGroupsByRemote = new Map<string, Map<string, Group>>();
+	const hostAgentsByRemote = new Map(
+		visibleStations.map(({ remoteId, peer }) => [
+			remoteId,
+			new Map(peer?.agents?.map((agent) => [agent.id, agent])),
+		])
+	);
+	const hostGroups: Group[] = [];
+	for (const { remoteId, peer } of visibleStations) {
+		const hostGroupRecords = normalizeGroupHierarchy(
+			(peer?.groups ?? []).map((group) => ({
+				id: group.id,
+				name: group.name,
+				emoji: typeof group.emoji === 'string' ? group.emoji : '',
+				kind: group.kind,
+				icon: typeof group.icon === 'string' ? group.icon : undefined,
+				color: typeof group.color === 'string' ? group.color : undefined,
+				parentGroupId: group.parentGroupId,
+				collapsed: false,
+			}))
+		);
+		const byId = new Map<string, Group>();
+		for (const group of hostGroupRecords) {
+			const id = stationGroupId(remoteId, group.id);
+			const projected = {
+				...group,
+				id,
+				parentGroupId: stationGroupId(remoteId, group.parentGroupId),
+				collapsed: collapsedGroups[id] === true,
+			};
+			byId.set(group.id, projected);
+			hostGroups.push(projected);
+		}
+		hostGroupsByRemote.set(remoteId, byId);
+	}
 	return {
 		stationsByGroupId,
 		groups: stationsByGroupId.size
-			? [...groups, ...Array.from(stationsByGroupId.values(), (station) => station.group)]
+			? [
+					...groups,
+					...Array.from(stationsByGroupId.values(), (station) => station.group),
+					...hostGroups,
+				]
 			: groups,
 		sessions: bySessionId.size
 			? sessions
 					.filter((session) => !duplicateIds.has(session.id))
 					.map((session) => {
-						const remoteId = bySessionId.get(session.id);
-						if (remoteId) {
+						const placement = bySessionId.get(session.id);
+						if (placement) {
+							const { remoteId, agentId } = placement;
+							const hostAgents = hostAgentsByRemote.get(remoteId);
+							const agent = hostAgents?.get(agentId);
+							const parent = agent?.parentSessionId && hostAgents?.get(agent.parentSessionId);
+							// The sidebar renders a single level of worktrees, and only when its parent is visible in this window.
+							const localParent =
+								parent && !parent.parentSessionId && parent.id !== agentId
+									? byHostAgent.get(remoteId)?.get(parent.id)
+									: undefined;
+							const hostGroupId = localParent && parent ? parent.groupId : agent?.groupId;
+							const groupId = hostGroupId && hostGroupsByRemote.get(remoteId)?.get(hostGroupId)?.id;
+							const worktreeBranch = agent ? agent.worktreeBranch : session.worktreeBranch;
 							return {
 								...session,
-								groupId: STATION_GROUP_PREFIX + remoteId,
-								parentSessionId: undefined,
+								groupId: groupId || stationGroupId(remoteId),
+								parentSessionId: localParent?.id,
+								worktreeBranch: typeof worktreeBranch === 'string' ? worktreeBranch : undefined,
 							};
 						}
 						// A local worktree keeps its own placement when its parent is shown at a station.
@@ -142,10 +229,20 @@ export function useStationSidebar(
 	isSecondaryWindow: boolean
 ) {
 	const links = useFederationStationStore((s) => s.links);
-	const peers = useStationPeers();
+	const collapsedGroups = useFederationStationStore((s) => s.collapsedGroups);
+	const peers = useStationPlacementPeers();
 	const hosting = useSettingsStore((s) => s.federationHostedAgents === true);
 	return useMemo(
-		() => projectStationSidebar(sessions, groups, links, peers, hosting, isSecondaryWindow),
-		[sessions, groups, links, peers, hosting, isSecondaryWindow]
+		() =>
+			projectStationSidebar(
+				sessions,
+				groups,
+				links,
+				peers,
+				hosting,
+				isSecondaryWindow,
+				collapsedGroups
+			),
+		[sessions, groups, links, peers, hosting, isSecondaryWindow, collapsedGroups]
 	);
 }

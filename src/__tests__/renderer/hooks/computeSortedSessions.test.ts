@@ -137,6 +137,63 @@ describe('computeSortedSessions - unread filter jump-badge visibility', () => {
 	});
 });
 
+describe('computeSortedSessions - linked station hierarchy', () => {
+	it('keeps host groups together, worktrees below their parent, and collapsed descendants out of jump targets', () => {
+		const station = { id: 'station', name: 'Zulu Station', emoji: '', collapsed: false };
+		const hostGroup = {
+			id: 'host-group',
+			name: 'Alpha Group',
+			emoji: '',
+			collapsed: false,
+			parentGroupId: station.id,
+		};
+		const subgroup = {
+			id: 'subgroup',
+			name: 'Subgroup',
+			emoji: '',
+			collapsed: false,
+			parentGroupId: hostGroup.id,
+		};
+		const local = { id: 'local', name: 'Local', emoji: '', collapsed: false };
+		const parent = createMockSession({ id: 'parent', groupId: subgroup.id, bookmarked: true });
+		const child = createMockSession({
+			id: 'worktree',
+			groupId: subgroup.id,
+			parentSessionId: parent.id,
+		});
+		const sessions = [
+			parent,
+			child,
+			createMockSession({ id: 'direct', groupId: station.id }),
+			createMockSession({ id: 'local-agent', groupId: local.id }),
+		];
+		const input = {
+			sessions,
+			groups: [station, hostGroup, subgroup, local],
+			stationGroups: new Map([[station.id, {}]]),
+			bookmarksCollapsed: false,
+		};
+		const expanded = computeSortedSessions(input);
+		expect(expanded.sortedSessions.map((s) => s.id)).toEqual([
+			'local-agent',
+			'direct',
+			'parent',
+			'worktree',
+		]);
+		expect(expanded.navSessions.map((s) => s.id)).toEqual(expanded.sortedSessions.map((s) => s.id));
+		expect(expanded.bookmarkNavSize).toBe(0);
+		expect(expanded.navIndexMap.get('group:subgroup:wt:worktree')).toBe(3);
+		expect(expanded.visibleSessions.map((s) => s.id)).toEqual(['local-agent', 'direct', 'parent']);
+		hostGroup.collapsed = true;
+		expect(computeSortedSessions(input).visibleSessions.map((s) => s.id)).toEqual([
+			'local-agent',
+			'direct',
+		]);
+		station.collapsed = true;
+		expect(computeSortedSessions(input).visibleSessions.map((s) => s.id)).toEqual(['local-agent']);
+	});
+});
+
 describe('computeSortedSessions - hidden groups', () => {
 	const hiddenGroup = {
 		id: 'g-hidden',

@@ -107,12 +107,31 @@ export async function handleFederationCommand(
 			action === 'collapse-station' ||
 			action === 'expand-station'
 		) {
-			const remoteId = (message as Record<string, unknown>).remoteId;
+			const { remoteId, group } = message as Record<string, unknown>;
 			if (typeof remoteId !== 'string' || !remoteId.trim()) {
 				reply({ success: false, error: 'Name the station by its SSH remote ID' });
 				return;
 			}
-			reply(await requestFederationWindow({ action, remoteId: remoteId.trim() }));
+			if (
+				group !== undefined &&
+				(action === 'link-station' ||
+					action === 'unlink-station' ||
+					typeof group !== 'string' ||
+					!group.trim())
+			) {
+				reply({
+					success: false,
+					error: 'Name a host group by its ID for station collapse or expand',
+				});
+				return;
+			}
+			reply(
+				await requestFederationWindow({
+					action,
+					remoteId: remoteId.trim(),
+					...(typeof group === 'string' ? { group } : {}),
+				})
+			);
 			return;
 		}
 

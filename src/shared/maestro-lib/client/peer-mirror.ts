@@ -139,6 +139,8 @@ export type MirrorEvent =
 	| { type: 'peer.state'; peer: MirrorPeerSummary }
 	/** The whole agent list, after a snapshot or a reload. */
 	| { type: 'peer.agents'; agents: AgentRecord[]; groups: GroupRecord[]; lastSyncAt?: number }
+	/** The host's groups changed independently of the agent roster. */
+	| { type: 'peer.groups'; groups: GroupRecord[] }
 	/** Added or changed. */
 	| { type: 'agent.updated'; agent: AgentRecord }
 	| { type: 'agent.removed'; agentId: string }
@@ -693,7 +695,10 @@ export function applyPeerEvent(
 		case 'agent.removed':
 			return removeAgent(peer, event.agentId);
 		case 'groups.changed':
-			return { peer: { ...peer, groups: event.groups }, push: [] };
+			return {
+				peer: { ...peer, groups: event.groups },
+				push: [{ type: 'peer.groups', groups: event.groups }],
+			};
 		case 'turn':
 			return applyTurn(peer, event.agentId, event.tabId, event.event, ctx);
 		case 'queue.changed':

@@ -23,7 +23,8 @@ export interface LeftBarGroupOrder {
  *
  * @param sortedGroups The visible groups, already alphabetical.
  * @param groupById EVERY group, to resolve a nested group's parent.
- * @param nested Whether Groups+ nesting is on. Off, the order is flat.
+ * @param nested Whether Groups+ nesting is on for local groups.
+ * @param stationRoots Station sections always nest their host groups.
  *
  * A child is placed under its parent only when that parent is itself drawn. A
  * child of a missing or suppressed parent draws as a root rather than vanishing
@@ -32,16 +33,21 @@ export interface LeftBarGroupOrder {
 export function orderLeftBarGroups(
 	sortedGroups: Group[],
 	groupById: ReadonlyMap<string, Group>,
-	nested: boolean
+	nested: boolean,
+	stationRoots?: ReadonlyMap<string, unknown>
 ): LeftBarGroupOrder {
 	const childrenByParentId = new Map<string, Group[]>();
-	if (!nested) return { orderedGroups: sortedGroups, childrenByParentId };
+	if (!nested && !stationRoots?.size) return { orderedGroups: sortedGroups, childrenByParentId };
 
 	const drawn = new Set(sortedGroups.map((g) => g.id));
 	const rootGroups: Group[] = [];
 	for (const group of sortedGroups) {
 		const parent = group.parentGroupId ? groupById.get(group.parentGroupId) : undefined;
-		if (!parent || parent.parentGroupId || !drawn.has(parent.id)) {
+		const stationChild =
+			parent &&
+			(stationRoots?.has(parent.id) ||
+				(parent.parentGroupId && stationRoots?.has(parent.parentGroupId)));
+		if (!parent || !drawn.has(parent.id) || (!stationChild && (!nested || parent.parentGroupId))) {
 			rootGroups.push(group);
 			continue;
 		}
@@ -49,13 +55,13 @@ export function orderLeftBarGroups(
 		if (children) children.push(group);
 		else childrenByParentId.set(parent.id, [group]);
 	}
-	return {
-		orderedGroups: rootGroups.flatMap((group) => [
-			group,
-			...(childrenByParentId.get(group.id) ?? []),
-		]),
-		childrenByParentId,
+	const orderedGroups: Group[] = [];
+	const append = (group: Group) => {
+		orderedGroups.push(group);
+		for (const child of childrenByParentId.get(group.id) ?? []) append(child);
 	};
+	for (const group of rootGroups) append(group);
+	return { orderedGroups, childrenByParentId };
 }
 
 export interface LeftBarAgentOrderInput {

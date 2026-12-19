@@ -9,11 +9,11 @@ import type { SidebarNavigationSection } from '../../utils/sidebarRowOrder';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
 import { isImeComposing } from '../../utils/ime';
-import { stationRemoteOfGroup } from '../federation/useStationSidebar';
 import {
-	setFederationStationCollapsed,
-	useFederationStationStore,
-} from '../../services/federationStations';
+	setStationGroupCollapsed,
+	stationGroupCollapsed,
+	stationRemoteOfGroup,
+} from '../federation/useStationSidebar';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
@@ -450,18 +450,14 @@ export function useKeyboardNavigation(
 	}, [navSessionsProp]);
 
 	const groupCollapsed = useCallback((groupId: string | undefined) => {
-		const remoteId = stationRemoteOfGroup(groupId);
-		if (remoteId) {
-			return useFederationStationStore.getState().links.find((link) => link.remoteId === remoteId)
-				?.collapsed;
-		}
+		if (groupId && stationRemoteOfGroup(groupId)) return stationGroupCollapsed(groupId);
 		return groupsRef.current.find((group) => group.id === groupId)?.collapsed;
 	}, []);
 
 	const setGroupCollapsed = useCallback(
 		(groupId: string | undefined, collapsed: boolean) => {
-			const remoteId = stationRemoteOfGroup(groupId);
-			if (remoteId) return setFederationStationCollapsed(remoteId, collapsed);
+			if (groupId && stationRemoteOfGroup(groupId))
+				return setStationGroupCollapsed(groupId, collapsed);
 			setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, collapsed } : g)));
 			return true;
 		},
@@ -699,10 +695,15 @@ export function useKeyboardNavigation(
 
 				// The published layout still includes this group and its nested sections
 				// until React renders the collapse.
+				const collapsingSections = new Set([currentEntry.section]);
+				for (const section of useSidebarNavStore.getState().navigationSections ?? []) {
+					if (section.parentSectionId && collapsingSections.has(section.parentSectionId)) {
+						collapsingSections.add(section.id);
+					}
+				}
 				const willBeVisible = (entry: VirtualEntry) =>
 					entry.type !== 'control' &&
-					entry.section !== currentEntry.section &&
-					entry.layout?.parentSectionId !== currentEntry.section &&
+					!collapsingSections.has(entry.section) &&
 					isEntryVisible(entry);
 
 				let target: number | undefined;

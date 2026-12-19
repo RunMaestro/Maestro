@@ -163,6 +163,13 @@ export interface FederationStationSummary {
 	peerId?: string;
 	connection: PeerMirrorConnection | 'federation-off' | 'offline';
 	collapsed: boolean;
+	/** The host's groups, with this conductor's collapse preferences. */
+	groups?: {
+		id: string;
+		name: string;
+		parentGroupId?: string;
+		collapsed: boolean;
+	}[];
 }
 
 interface ListFederationStationsRequest {
@@ -172,6 +179,8 @@ interface ListFederationStationsRequest {
 interface UpdateFederationStationRequest {
 	action: Exclude<FederationStationAction, 'stations'>;
 	remoteId: string;
+	/** `collapse-station` / `expand-station`: the exact host group ID. */
+	group?: string;
 }
 
 export type FederationStationRequest =
@@ -227,7 +236,7 @@ export interface FederationCommandRequest {
 	take?: 'host' | 'local' | 'value';
 	/** `resolve-conflict` with `take: 'value'`: the merged text. */
 	value?: string;
-	/** `add-agent` only: the local group (id or name) the row goes in. */
+	/** `add-agent`: local group ID or name. Station collapse/expand: exact host group ID. */
 	group?: string;
 	/** `add-agent` only: leave the Left Bar selection where it is. */
 	background?: boolean;

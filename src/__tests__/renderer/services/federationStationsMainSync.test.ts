@@ -6,6 +6,8 @@ import {
 	linkFederationStationAsync,
 	refreshFederationStationLinks,
 	setFederationStationCollapsed,
+	stationGroupCollapsed,
+	stationGroupId,
 	unlinkFederationStation,
 	unlinkFederationStationAsync,
 	useFederationStationStore,
@@ -150,6 +152,47 @@ describe('federationStations main-process sync', () => {
 		]);
 
 		stop();
+	});
+
+	it('answers subgroup collapse and expansion using the same local preference as the station tree', async () => {
+		const remoteId = 'ssh-alpha';
+		mainRecords = [{ remoteId, name: 'Alpha', linked: true }];
+		const groups = [
+			{ id: 'parent', name: 'Work', collapsed: true },
+			{ id: 'child', name: 'Research', parentGroupId: 'parent' },
+		];
+		usePeerMirrorStore.getState().hydrate([{ ...connectedPeer(remoteId, 'Alpha'), groups }]);
+		await refreshFederationStationLinks();
+
+		const request = { remoteId, group: 'child' };
+		const collapsed = await answerFederationStationRequest({
+			...request,
+			action: 'collapse-station',
+		});
+		expect(collapsed).toMatchObject({
+			success: true,
+			stations: [
+				{
+					remoteId,
+					collapsed: false,
+					groups: [
+						{ id: 'parent', name: 'Work', collapsed: false },
+						{ id: 'child', name: 'Research', parentGroupId: 'parent', collapsed: true },
+					],
+				},
+			],
+		});
+		expect(stationGroupCollapsed(stationGroupId(remoteId, 'child'))).toBe(true);
+		const expanded = await answerFederationStationRequest({ ...request, action: 'expand-station' });
+		expect(expanded.stations?.[0].groups?.[1].collapsed).toBe(false);
+		expect(stationGroupCollapsed(stationGroupId(remoteId, 'child'))).toBe(false);
+		expect(
+			await answerFederationStationRequest({
+				...request,
+				action: 'collapse-station',
+				group: 'missing',
+			})
+		).toMatchObject({ success: false });
 	});
 
 	it('performs idempotent one-time migration of legacy localStorage entries and preserves collapsed state', async () => {

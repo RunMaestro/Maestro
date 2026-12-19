@@ -106,6 +106,35 @@ describe('federation command', () => {
 		expect(lastJson()).toEqual(stations);
 	});
 
+	it('targets a station subgroup by its host group ID and reports the resulting state', async () => {
+		const stations = [
+			{
+				remoteId: 'remote-1',
+				name: 'buildbox',
+				collapsed: false,
+				connection: 'connected' as const,
+				groups: [{ id: 'group-1', name: 'Research', collapsed: true, parentGroupId: 'group-2' }],
+			},
+		];
+		const sent = mockDesktop({ success: true, stations });
+		await federationStation(
+			{ action: 'collapse-station', remoteId: 'remote-1', group: 'group-1' },
+			{}
+		);
+		expect(sent).toEqual([
+			{
+				payload: {
+					type: 'federation_command',
+					action: 'collapse-station',
+					remoteId: 'remote-1',
+					group: 'group-1',
+				},
+				responseType: 'federation_command_result',
+			},
+		]);
+		expect(printed()).toContain('Research (group-1)  collapsed  parent: group-2');
+	});
+
 	describe('federation peers', () => {
 		it('sends a peers federation_command and prints each peer', async () => {
 			const sent = mockDesktop({ success: true, peers: [BUILDBOX, GPU] });

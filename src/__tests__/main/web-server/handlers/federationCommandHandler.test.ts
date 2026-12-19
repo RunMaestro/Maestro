@@ -112,6 +112,19 @@ describe('federation_command handler', () => {
 		expect(service.reconnect).not.toHaveBeenCalled();
 	});
 
+	it('forwards a CLI group collapse by its exact host group ID and validates the target', async () => {
+		const request = { action: 'collapse-station', remoteId: 'remote-1', group: 'group-1' };
+		expect(await send(client(false), request)).toMatchObject({ success: false });
+		expect(await send(client(true), { ...request, group: '' })).toMatchObject({ success: false });
+		expect(await send(client(true), { ...request, group: 123 })).toMatchObject({ success: false });
+		expect(await send(client(true), { ...request, action: 'unlink-station' })).toMatchObject({
+			success: false,
+		});
+		expect(hosted.request).not.toHaveBeenCalled();
+		expect(await send(client(true), request)).toMatchObject({ success: true });
+		expect(hosted.request).toHaveBeenCalledWith(request);
+	});
+
 	it('lists the peers the service mirrors', async () => {
 		expect(await send(client(true), { action: 'peers' })).toEqual({
 			type: 'federation_command_result',
