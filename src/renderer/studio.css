@@ -2340,10 +2340,6 @@ html[data-studio] .header-cost-widget {
 	display: none !important;
 }
 
-html[data-studio] [data-testid='git-change-counts'] > span {
-	color: var(--studio-muted) !important;
-}
-
 html[data-studio] .header-context-widget {
 	gap: 0.375rem;
 	padding: 0.25rem 0.375rem;
