@@ -597,14 +597,24 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 						error: activeWorkReason,
 					};
 				}
-				logger.info('Relaunch confirmed by renderer', 'Window');
+				// A user quit (Cmd+Q) that arrived while the restart was preparing
+				// wins: the sessions are saved and no work is running, so quit now
+				// and do not reopen. A queued main-window close needs nothing: the
+				// restart closes every window anyway.
+				const quitQueuedDuringPrep = state.queuedIntentDuringSave === 'quit';
+				logger.info(
+					quitQueuedDuringPrep
+						? 'Relaunch confirmed by renderer, but a quit arrived during preparation - quitting without relaunch'
+						: 'Relaunch confirmed by renderer',
+					'Window'
+				);
 				clearConfirmationTimeout();
 				state.isRequestingConfirmation = false;
 				state.isSavingForQuit = false;
 				state.saveOwnerWebContentsId = null;
 				state.saveIsRestartPrep = false;
 				state.queuedIntentDuringSave = null;
-				state.relaunchOnExit = true;
+				state.relaunchOnExit = !quitQueuedDuringPrep;
 				state.restartCommitted = true;
 				state.quitConfirmed = true;
 				app.quit();
