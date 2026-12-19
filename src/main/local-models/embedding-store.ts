@@ -86,6 +86,20 @@ const CREATE_EMBEDDING_CHUNKS_INDEXES_SQL = [
 	'CREATE INDEX IF NOT EXISTS idx_embedding_chunks_model_hash ON embedding_chunks(model_id, text_hash)',
 ];
 
+/**
+ * Serves the indexer's scan ({@link EmbeddingStore.sourceChunkHashes}) from the
+ * index alone, already in order. Without it the scan read every matching row
+ * of the table, vectors and all, then sorted them: on a 250 MB store that was
+ * a 1-2 second synchronous stall of the main process at the start of each pass.
+ */
+const CREATE_SOURCE_CHUNK_HASHES_INDEX_SQL =
+	'CREATE INDEX IF NOT EXISTS idx_embedding_chunks_model_source ON embedding_chunks(model_id, source_type, source_id, chunk_index, text_hash)';
+
+/** Every chunk hash of one source type under one model, by source then chunk. */
+export const SOURCE_CHUNK_HASHES_SQL = `SELECT source_id, text_hash FROM embedding_chunks
+	WHERE model_id = ? AND source_type = ?
+	ORDER BY source_id, chunk_index`;
+
 const EMBEDDING_MIGRATIONS: SqliteMigration[] = [
 	{
 		version: 1,
@@ -93,6 +107,13 @@ const EMBEDDING_MIGRATIONS: SqliteMigration[] = [
 		up: (db) => {
 			db.prepare(CREATE_EMBEDDING_CHUNKS_SQL).run();
 			for (const sql of CREATE_EMBEDDING_CHUNKS_INDEXES_SQL) db.prepare(sql).run();
+		},
+	},
+	{
+		version: 2,
+		description: 'Covering index for the per-model, per-type chunk hash scan',
+		up: (db) => {
+			db.prepare(CREATE_SOURCE_CHUNK_HASHES_INDEX_SQL).run();
 		},
 	},
 ];
@@ -504,13 +525,10 @@ export class EmbeddingStore {
 	 * same text each need a row of their own to be found.
 	 */
 	sourceChunkHashes(modelId: string, sourceType: EmbeddingSourceType): Map<string, string[]> {
-		const rows = this.db
-			.prepare(
-				`SELECT source_id, text_hash FROM embedding_chunks
-				 WHERE model_id = ? AND source_type = ?
-				 ORDER BY source_id, chunk_index`
-			)
-			.all(modelId, sourceType) as Array<{ source_id: string; text_hash: string }>;
+		const rows = this.db.prepare(SOURCE_CHUNK_HASHES_SQL).all(modelId, sourceType) as Array<{
+			source_id: string;
+			text_hash: string;
+		}>;
 		const bySource = new Map<string, string[]>();
 		for (const row of rows) {
 			const hashes = bySource.get(row.source_id);

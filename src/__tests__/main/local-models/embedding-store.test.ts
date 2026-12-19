@@ -15,7 +15,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { canLoadNodeSqlite, nodeSqliteBetterSqlite3Mock } from '../../helpers/nodeSqlite';
+import {
+	canLoadNodeSqlite,
+	nodeSqliteBetterSqlite3Mock,
+	openNodeSqliteDb,
+} from '../../helpers/nodeSqlite';
 
 vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
 
@@ -26,6 +30,7 @@ vi.mock('../../../main/utils/logger', () => ({
 import {
 	EmbeddingStore,
 	EMBEDDINGS_DB_FILENAME,
+	SOURCE_CHUNK_HASHES_SQL,
 	closeEmbeddingStore,
 	embeddingChunkId,
 	embeddingTextHash,
@@ -448,6 +453,55 @@ describe.skipIf(!canLoadNodeSqlite())('EmbeddingStore', () => {
 			// Written out of order; read back by chunk index.
 			expect(hashes.get('entry-1')).toEqual(['h-1a', 'h-1b']);
 			expect(hashes.get('entry-2')).toEqual(['h-2a']);
+		});
+
+		it('answers the scan from a covering index, already in order', () => {
+			// The scan runs synchronously on the main process at the start of every
+			// pass. Reading table rows (vectors and all) and sorting them stalled a
+			// 250 MB store for over a second.
+			const db = openNodeSqliteDb<{
+				prepare(sql: string): { all(...args: unknown[]): Array<{ detail: string }> };
+				close(): void;
+			}>(dbPath);
+			try {
+				const plan = db
+					.prepare(`EXPLAIN QUERY PLAN ${SOURCE_CHUNK_HASHES_SQL}`)
+					.all(MODEL, 'history')
+					.map((row) => row.detail)
+					.join('\n');
+				expect(plan).toContain('COVERING INDEX idx_embedding_chunks_model_source');
+				expect(plan).not.toContain('TEMP B-TREE');
+			} finally {
+				db.close();
+			}
+		});
+
+		it('adds the scan index to a store created before it existed', () => {
+			store.close();
+			const db = openNodeSqliteDb<{
+				prepare(sql: string): { run(): void };
+				close(): void;
+			}>(dbPath);
+			db.prepare('DROP INDEX idx_embedding_chunks_model_source').run();
+			db.prepare('PRAGMA user_version = 1').run();
+			db.close();
+
+			store = new EmbeddingStore(dbPath);
+			expect(store.sourceChunkHashes(MODEL, 'history').get('entry-1')).toEqual(['h-1a', 'h-1b']);
+
+			const check = openNodeSqliteDb<{
+				prepare(sql: string): { get(...args: unknown[]): unknown };
+				close(): void;
+			}>(dbPath);
+			try {
+				expect(
+					check
+						.prepare(`SELECT 1 AS present FROM sqlite_master WHERE type = 'index' AND name = ?`)
+						.get('idx_embedding_chunks_model_source')
+				).toBeDefined();
+			} finally {
+				check.close();
+			}
 		});
 
 		it('reads one model and one source type, never another', () => {
