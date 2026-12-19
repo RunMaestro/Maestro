@@ -124,6 +124,21 @@ describe('fixMarkdownLinkSpaces', () => {
 		}
 	);
 
+	it.each(['[x](<bad)> ', '[x](<bad)>(unfinished) '])(
+		'keeps malformed angle continuations local: %s',
+		(candidate) => {
+			const prefix = candidate.repeat(4000);
+			expect(fixMarkdownLinkSpaces(`${prefix}[report](/srv/project/my report.md)`)).toBe(
+				`${prefix}[report](</srv/project/my report.md>)`
+			);
+		}
+	);
+
+	it('preserves parenthesized titles after angle destinations', () => {
+		const input = '[a](</srv/project/my report.md> (Proof))';
+		expect(fixMarkdownLinkSpaces(input)).toBe(input);
+	});
+
 	it('preserves Unicode whitespace inside filename boundaries', () => {
 		const path = '/srv/project/my report.md\u00a0';
 		expect(fixMarkdownLinkSpaces(`[report]( ${path} )`)).toBe(`[report](<${path}>)`);

@@ -67,7 +67,8 @@ export function fixMarkdownLinkSpaces(text: string): string {
 		let depth = 1;
 		let i = destinationStart;
 		// Parentheses inside <...> do not balance the surrounding link.
-		if (text[i] === '<') {
+		const angleDestination = text[i] === '<';
+		if (angleDestination) {
 			if (angleTerminatorMissing) continue;
 			i++;
 			while (i < text.length && text[i] !== '>' && text[i] !== '<' && !/[\r\n]/.test(text[i])) {
@@ -80,10 +81,17 @@ export function fixMarkdownLinkSpaces(text: string): string {
 			}
 			if (text[i] !== '>') continue;
 			i++;
+			let continuation = i;
+			while (continuation < text.length && /[ \t\r\n]/.test(text[continuation])) continuation++;
+			if (
+				text[continuation] !== ')' &&
+				(continuation === i || !['"', "'", '('].includes(text[continuation]))
+			)
+				continue;
 		}
 		let titlePadding = false;
 		let titlePrefixValid = true;
-		let hasQuotedTitle = false;
+		let hasTitle = false;
 		while (i < text.length && depth > 0) {
 			if (text[i] === '\\') {
 				if (titlePadding || /[ \t\r\n]/.test(text[i + 1] ?? '')) titlePrefixValid = false;
@@ -96,12 +104,13 @@ export function fixMarkdownLinkSpaces(text: string): string {
 				titlePrefixValid &&
 				titlePadding &&
 				depth === 1 &&
-				(text[i] === '"' || text[i] === "'") &&
+				(text[i] === '"' || text[i] === "'" || (angleDestination && text[i] === '(')) &&
 				i > destinationStart &&
 				/[ \t\r\n]/.test(text[i - 1])
 			) {
+				const delimiter = text[i] === '(' ? ')' : text[i];
 				let quoteEnd = i + 1;
-				while (quoteEnd < text.length && text[quoteEnd] !== text[i]) {
+				while (quoteEnd < text.length && text[quoteEnd] !== delimiter) {
 					quoteEnd += text[quoteEnd] === '\\' ? 2 : 1;
 				}
 				let close = quoteEnd + 1;
@@ -111,11 +120,12 @@ export function fixMarkdownLinkSpaces(text: string): string {
 					text[close] === ')' &&
 					!/(?:\r?\n|\r(?!\n))[ \t]*(?:\r?\n|\r)/.test(text.slice(destinationStart, quoteEnd))
 				) {
-					hasQuotedTitle = true;
+					hasTitle = true;
 					i = close + 1;
 					depth = 0;
 					break;
 				}
+				if (angleDestination) break;
 			}
 			if (/[ \t\r\n]/.test(text[i])) titlePadding = true;
 			else if (titlePadding) titlePrefixValid = false;
@@ -138,7 +148,7 @@ export function fixMarkdownLinkSpaces(text: string): string {
 		const destination = text.slice(destinationStart, destinationEnd);
 		// These destinations already have valid boundaries; filenames with a
 		// parenthesized suffix still follow the normal space-wrapping path.
-		if (destination.startsWith('<') || hasQuotedTitle) continue;
+		if (destination.startsWith('<') || hasTitle) continue;
 
 		const url = destination;
 
