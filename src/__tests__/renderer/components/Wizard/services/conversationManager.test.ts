@@ -103,6 +103,39 @@ describe('conversationManager (Onboarding Wizard)', () => {
 
 			await conversationManager.endConversation();
 		});
+
+		it('fails the send at once when the spawn is refused without throwing', async () => {
+			const exitCleanup = vi.fn();
+			mockMaestro.process.onExit.mockReturnValueOnce(exitCleanup);
+			mockMaestro.agents.get.mockResolvedValue({
+				id: 'claude-code',
+				available: true,
+				command: 'claude',
+				args: [],
+			});
+			// The main process refuses an unusable cwd this way: no throw, no exit event.
+			mockMaestro.process.spawn.mockResolvedValue({ pid: -1, success: false });
+
+			await conversationManager.startConversation({
+				agentType: 'claude-code',
+				directoryPath: '/test/missing-project',
+				projectName: 'Test Project',
+			});
+			const onReceiving = vi.fn();
+			const result = await Promise.race([
+				conversationManager.sendMessage('Hello', [], { onReceiving }),
+				new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 200)),
+			]);
+
+			expect(result).not.toBe('pending');
+			expect(result).toMatchObject({ success: false });
+			expect((result as { error?: string }).error).toContain('/test/missing-project');
+			expect(onReceiving).not.toHaveBeenCalled();
+			expect(exitCleanup).toHaveBeenCalled();
+
+			await conversationManager.endConversation();
+		});
+
 		it('should use agent.path when available instead of agent.command for spawn', async () => {
 			// This test verifies the fix for issue #171
 			// The wizard was using agent.command ("claude") instead of agent.path ("/opt/homebrew/bin/claude")

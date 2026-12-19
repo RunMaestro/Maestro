@@ -731,7 +731,25 @@ class ConversationManager {
 					// The wizard's process id names no agent, so the TUI pick travels inline.
 					...getClaudeTokenSourceFields(this.session!.claudeTokenSource),
 				})
-				.then(() => {
+				.then((spawnResult) => {
+					// The main process can refuse a spawn without throwing (an unusable
+					// local cwd, for one). No exit event follows, so without settling here
+					// the send would wait out the 20-minute inactivity timeout.
+					if (spawnResult && spawnResult.success === false) {
+						wizardDebugLogger.log('error', 'Agent process was refused', {
+							sessionId: this.session?.sessionId,
+							cwd: this.session?.directoryPath,
+						});
+						const directory = this.session?.directoryPath;
+						this.cleanupListeners();
+						resolve({
+							success: false,
+							error: directory
+								? `Failed to spawn agent: it could not start in ${directory}. Check that the folder exists and is accessible.`
+								: 'Failed to spawn agent: the agent process did not start.',
+						});
+						return;
+					}
 					wizardDebugLogger.log('spawn', 'Agent process spawned successfully', {
 						sessionId: this.session?.sessionId,
 					});
