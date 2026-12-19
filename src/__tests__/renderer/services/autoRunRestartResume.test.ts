@@ -289,7 +289,12 @@ describe('restart resume: mode parity (local, SSH, hosted)', () => {
 		const toasts = useNotificationStore
 			.getState()
 			.toasts.map(({ type, title, message }) => ({ type, title, message }));
-		return { entries, resumed, starts: startBatchRun.mock.calls, toasts };
+		return {
+			entries: entries.map(({ runId: _runId, ...rest }) => rest),
+			resumed,
+			starts: startBatchRun.mock.calls,
+			toasts,
+		};
 	}
 
 	it('saves, restarts, and announces the run the same way in every mode', async () => {

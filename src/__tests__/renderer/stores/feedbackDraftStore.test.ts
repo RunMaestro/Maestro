@@ -32,6 +32,38 @@ describe('feedbackDraftStore', () => {
 		window.maestro.feedback.drafts.delete.mockResolvedValue({});
 	});
 
+	it('counts a content change as an edit but not a re-serialize that only stamps the saved id', () => {
+		const store = useFeedbackDraftStore.getState();
+		const messages: FeedbackDraft['messages'] = [];
+		const attachments: FeedbackDraft['attachments'] = [];
+		store.setActiveDraft(makeDraft({ id: '', messages, attachments, inputDraft: 'hello' }));
+		const afterFirst = useFeedbackDraftStore.getState().draftRevision;
+
+		// The editor rebuilds the snapshot after the first save stamps the id,
+		// with fresh timestamps and the same content: not an edit.
+		store.setActiveDraft(
+			makeDraft({
+				id: 'saved-1',
+				messages,
+				attachments,
+				inputDraft: 'hello',
+				createdAt: 2,
+				updatedAt: 2,
+			})
+		);
+		expect(useFeedbackDraftStore.getState().draftRevision).toBe(afterFirst);
+
+		// Typing is an edit.
+		store.setActiveDraft(
+			makeDraft({ id: 'saved-1', messages, attachments, inputDraft: 'hello there' })
+		);
+		expect(useFeedbackDraftStore.getState().draftRevision).toBe(afterFirst + 1);
+
+		// Clearing the editor is an edit too.
+		store.setActiveDraft(null);
+		expect(useFeedbackDraftStore.getState().draftRevision).toBe(afterFirst + 2);
+	});
+
 	it('loadDrafts populates the drafts list from the IPC bridge', async () => {
 		const draft = makeDraft();
 		window.maestro.feedback.drafts.list.mockResolvedValue({ drafts: [draft] });
@@ -136,6 +168,51 @@ describe('feedbackDraftStore', () => {
 		expect(state.saveError).toBeNull();
 	});
 
+	it('does not stamp a save that finishes after the editor closed onto the next editor', async () => {
+		let finishSave!: (value: { draft: FeedbackDraft }) => void;
+		window.maestro.feedback.drafts.save.mockImplementationOnce(
+			() => new Promise((resolve) => (finishSave = resolve))
+		);
+		useFeedbackDraftStore.setState({ activeDraft: makeDraft({ id: 'A', inputDraft: 'first' }) });
+
+		// A restart watcher saves the open draft; the user closes the editor and
+		// starts a new one before that save returns.
+		const saving = useFeedbackDraftStore.getState().saveActiveDraft();
+		useFeedbackDraftStore.getState().reset();
+		useFeedbackDraftStore
+			.getState()
+			.setActiveDraft(makeDraft({ id: '', inputDraft: 'second', suggestedName: 'New' }));
+		finishSave({ draft: makeDraft({ id: 'A', inputDraft: 'first' }) });
+
+		expect(await saving).toBe('A');
+		const state = useFeedbackDraftStore.getState();
+		expect(state.activeDraftId).toBeNull();
+		expect(state.activeDraft?.id).toBe('');
+	});
+
+	it('gives a new editor its own draft row instead of reusing a closed editor in-flight id', async () => {
+		let finishFirst!: (value: { draft: FeedbackDraft }) => void;
+		window.maestro.feedback.drafts.save
+			.mockImplementationOnce(() => new Promise((resolve) => (finishFirst = resolve)))
+			.mockImplementationOnce(async (incoming: FeedbackDraft) => ({
+				draft: { ...incoming, id: incoming.id || 'minted-new' },
+			}));
+
+		const oldSave = useFeedbackDraftStore.getState().saveDraft(makeDraft({ id: '' }));
+		useFeedbackDraftStore.getState().reset();
+		const newSave = useFeedbackDraftStore
+			.getState()
+			.saveDraft(makeDraft({ id: '', inputDraft: 'new editor' }));
+		finishFirst({ draft: makeDraft({ id: 'minted-old' }) });
+
+		expect(await newSave).toBe('minted-new');
+		expect(await oldSave).toBe('minted-old');
+		expect(window.maestro.feedback.drafts.save).toHaveBeenLastCalledWith(
+			expect.objectContaining({ id: '', inputDraft: 'new editor' })
+		);
+		expect(useFeedbackDraftStore.getState().activeDraftId).toBe('minted-new');
+	});
+
 	it('dedupes concurrent first-saves of a new draft into a single draft row', async () => {
 		// Mirror the main-process handler: an empty id mints a fresh UUID per
 		// call, while an existing id upserts the matching row in place.
@@ -164,5 +241,18 @@ describe('feedbackDraftStore', () => {
 		expect(id1).toBe('minted-1');
 		expect(id2).toBe('minted-1');
 		expect(useFeedbackDraftStore.getState().activeDraftId).toBe('minted-1');
+	});
+
+	it('increments draftRevision on reset() so closing, reopening, and editing never reuses an earlier revision', () => {
+		const store = useFeedbackDraftStore.getState();
+		store.setActiveDraft(makeDraft({ id: 'd1', summary: 'draft A' }));
+		const revA = useFeedbackDraftStore.getState().draftRevision;
+
+		// Closing the editor calls reset(); reopening and typing once must yield a strictly newer revision.
+		useFeedbackDraftStore.getState().reset();
+		expect(useFeedbackDraftStore.getState().draftRevision).toBeGreaterThan(revA);
+
+		useFeedbackDraftStore.getState().setActiveDraft(makeDraft({ id: '', summary: 'draft B' }));
+		expect(useFeedbackDraftStore.getState().draftRevision).toBeGreaterThan(revA);
 	});
 });

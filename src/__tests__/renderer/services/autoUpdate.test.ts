@@ -2,8 +2,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { BatchRunConfig, BatchRunState } from '../../../renderer/types';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
+import { useFeedbackDraftStore } from '../../../renderer/stores/feedbackDraftStore';
+import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
 import {
 	resetAutoRunRestartTrackingForTests,
 	trackAutoRunLaunch,
@@ -14,6 +17,7 @@ import {
 	evaluateAutoUpdateRestart,
 	isForwardUpdate,
 	performAutoUpdateRestart,
+	performDeferredRestart,
 } from '../../../renderer/services/autoUpdate';
 import { createMockSession } from '../../helpers/mockSession';
 
@@ -49,10 +53,32 @@ const updates = {
 	getStatus: vi.fn(),
 	download: vi.fn(),
 };
+const canRelaunch = vi.fn();
+const relaunch = vi.fn();
+const quitSavePending = vi.fn();
+const restartPrepPending = vi.fn();
+const cancelQuitSave = vi.fn();
+const commitRestartResume = vi.fn();
+const discardRestartResume = vi.fn();
+const getActiveProcesses = vi.fn();
+const runCommand = vi.fn();
+const onData = vi.fn(() => () => {});
+const onStderr = vi.fn(() => () => {});
+const onCommandExit = vi.fn(() => () => {});
 
 beforeEach(() => {
 	resetAutoRunRestartTrackingForTests();
+	registerSessionPersistenceFlush(null);
+	useFeedbackDraftStore.getState().reset();
 	useBatchStore.setState({ batchRunStates: {} });
+	useGroupChatStore.setState({
+		groupChats: [],
+		activeGroupChatId: null,
+		groupChatState: 'idle',
+		participantStates: new Map(),
+		groupChatStates: new Map(),
+		allGroupChatParticipantStates: new Map(),
+	});
 	useSessionStore.setState({
 		sessions: [
 			createMockSession({ id: 'agent-a', name: 'Alpha' }),
@@ -63,10 +89,41 @@ beforeEach(() => {
 		autoInstallUpdatesMaxWaitHours: 6,
 		encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: false },
 	});
-	updates.install.mockReset().mockResolvedValue(undefined);
+	updates.install.mockReset().mockResolvedValue({ accepted: true });
 	updates.getStatus.mockReset().mockResolvedValue({ status: 'idle' });
 	updates.download.mockReset().mockResolvedValue({ success: true });
-	Object.assign(window.maestro, { updates });
+	canRelaunch.mockReset().mockResolvedValue({ success: true });
+	relaunch.mockReset().mockResolvedValue({ success: true });
+	quitSavePending.mockReset();
+	restartPrepPending.mockReset();
+	cancelQuitSave.mockReset();
+	commitRestartResume.mockReset().mockResolvedValue(undefined);
+	discardRestartResume.mockReset().mockResolvedValue(undefined);
+	getActiveProcesses.mockReset().mockResolvedValue([]);
+	runCommand.mockReset().mockResolvedValue({ exitCode: 0 });
+	onData.mockReset().mockReturnValue(() => {});
+	onStderr.mockReset().mockReturnValue(() => {});
+	onCommandExit.mockReset().mockReturnValue(() => {});
+	Object.assign(window.maestro, {
+		updates,
+		app: {
+			...window.maestro.app,
+			canRelaunch,
+			relaunch,
+			quitSavePending,
+			restartPrepPending,
+			cancelQuitSave,
+		},
+		autorun: { ...window.maestro.autorun, commitRestartResume, discardRestartResume },
+		process: {
+			...window.maestro.process,
+			getActiveProcesses,
+			runCommand,
+			onData,
+			onStderr,
+			onCommandExit,
+		},
+	});
 	vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
 	vi.mocked(window.maestro.cue.getActiveRuns).mockReset().mockResolvedValue([]);
 });
@@ -125,6 +182,30 @@ describe('buildAutoUpdateRestartInput', () => {
 			kind: 'eta',
 			remainingMs: 0,
 		});
+	});
+
+	it('counts a busy group chat as interactive work', () => {
+		useGroupChatStore.setState({
+			groupChats: [{ id: 'room-1', name: 'Room' } as never],
+			activeGroupChatId: 'room-1',
+			groupChatState: 'moderator-thinking',
+			participantStates: new Map(),
+			groupChatStates: new Map(),
+			allGroupChatParticipantStates: new Map(),
+		});
+		expect(buildAutoUpdateRestartInput(NOW).interactiveWork).toBe(true);
+	});
+
+	it('counts a busy group chat participant as interactive work', () => {
+		useGroupChatStore.setState({
+			groupChats: [{ id: 'room-2', name: 'Room 2' } as never],
+			activeGroupChatId: 'other',
+			groupChatState: 'idle',
+			participantStates: new Map(),
+			groupChatStates: new Map(),
+			allGroupChatParticipantStates: new Map([['room-2', new Map([['agent-a', 'working']])]]),
+		});
+		expect(buildAutoUpdateRestartInput(NOW).interactiveWork).toBe(true);
 	});
 });
 
@@ -213,5 +294,942 @@ describe('downloadUpdateForAutoInstall', () => {
 		updates.getStatus.mockResolvedValue({ status: 'downloaded', info: { version: '0.0.1' } });
 		await downloadUpdateForAutoInstall('v99.0.0');
 		expect(updates.download).not.toHaveBeenCalled();
+	});
+});
+
+describe('performDeferredRestart (relaunch)', () => {
+	it('saves Auto Runs, flushes sessions, then calls app.relaunch', async () => {
+		const order: string[] = [];
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementation(async () => {
+			order.push('save-autorun');
+			return 1;
+		});
+		registerSessionPersistenceFlush(async () => {
+			order.push('flush-sessions');
+		});
+		relaunch.mockImplementation(async () => {
+			order.push('relaunch');
+			return { success: true };
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(result).toEqual({ ok: true });
+		expect(order).toEqual(['save-autorun', 'flush-sessions', 'relaunch']);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('stops before relaunch when saving Auto Runs fails', async () => {
+		const error = new Error('disk full');
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockRejectedValue(error);
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(result).toEqual({ ok: false, stage: 'save', error });
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('stops before saving or arming quitSavePending when canRelaunch refuses', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		canRelaunch.mockResolvedValue({
+			success: false,
+			error: 'Only available in packaged builds.',
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(result).toEqual({
+			ok: false,
+			stage: 'relaunch',
+			message: 'Only available in packaged builds.',
+		});
+		expect(window.maestro.autorun.saveRestartResume).not.toHaveBeenCalled();
+		expect(quitSavePending).not.toHaveBeenCalled();
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('returns the refusal message when main refuses to relaunch', async () => {
+		relaunch.mockResolvedValue({ success: false, error: 'Not available in dev builds.' });
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: [],
+		});
+		expect(result).toEqual({
+			ok: false,
+			stage: 'relaunch',
+			message: 'Not available in dev builds.',
+		});
+	});
+
+	it('aborts and clears saved Auto Runs when cancelled during Auto Run save', async () => {
+		let cancelled = false;
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementation(async () => {
+			cancelled = true;
+			return 1;
+		});
+
+		const result = await performDeferredRestart(
+			'relaunch',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ isCancelled: () => cancelled }
+		);
+
+		expect(result).toEqual({ ok: false, stage: 'cancelled' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(quitSavePending).not.toHaveBeenCalled();
+		expect(relaunch).not.toHaveBeenCalled();
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('aborts, disarms save deadline, and clears Auto Runs when cancelled during session flush', async () => {
+		let cancelled = false;
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		registerSessionPersistenceFlush(async () => {
+			cancelled = true;
+			return true;
+		});
+
+		const result = await performDeferredRestart(
+			'relaunch',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ isCancelled: () => cancelled }
+		);
+
+		expect(result).toEqual({ ok: false, stage: 'cancelled' });
+		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('aborts relaunch and disarms save deadline when session persistence fails', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		registerSessionPersistenceFlush(async () => false);
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'flush' });
+		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('returns busy and disarms save deadline when new work starts during session flush', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		registerSessionPersistenceFlush(async () => {
+			useSessionStore.setState({
+				sessions: [createMockSession({ id: 'agent-b', name: 'Beta', state: 'busy' })],
+			});
+			return true;
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toEqual({
+			ok: false,
+			stage: 'busy',
+			decision: { action: 'wait', reason: 'interactive-work', sessionIds: [] },
+			work: true,
+		});
+		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('waits for all Auto Runs when allowAutoRunResume is false (rollback)', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+
+		const decision = await evaluateAutoUpdateRestart(NOW, { allowAutoRunResume: false });
+		expect(decision).toEqual({
+			action: 'wait',
+			reason: 'auto-run-not-resumable',
+			sessionIds: ['agent-a'],
+		});
+	});
+
+	it('waits when a terminal child process is running (both deferred restart and auto-update)', async () => {
+		getActiveProcesses.mockResolvedValue([
+			{
+				sessionId: 'agent-a-term',
+				isTerminal: true,
+				childProcesses: [{ pid: 999, command: 'npm test' }],
+			},
+		]);
+
+		const decision = await evaluateAutoUpdateRestart(NOW);
+		expect(decision).toEqual({
+			action: 'wait',
+			reason: 'interactive-work',
+			sessionIds: [],
+		});
+	});
+
+	it('waits when a turn starts while the Cue IPC read is delayed', async () => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
+		});
+		let resolveCue!: (runs: unknown[]) => void;
+		vi.mocked(window.maestro.cue.getActiveRuns).mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolveCue = resolve;
+				})
+		);
+
+		const evalPromise = evaluateAutoUpdateRestart(NOW);
+		// Turn starts while Cue IPC is in flight.
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'agent-a', name: 'Alpha', state: 'busy' })],
+		});
+		resolveCue([]);
+
+		expect(await evalPromise).toEqual({
+			action: 'wait',
+			reason: 'interactive-work',
+			sessionIds: [],
+		});
+	});
+
+	it('drops finished runs from commitRestartResume when a run finishes during flush', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		registerSessionPersistenceFlush(async () => {
+			// Run finishes during session flush.
+			useBatchStore.setState({ batchRunStates: {} });
+			return true;
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toEqual({ ok: true });
+		expect(commitRestartResume).toHaveBeenCalledWith(expect.any(String), []);
+	});
+
+	it('rejects a replacement run on the same agent instead of matching an old checkpoint', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		registerSessionPersistenceFlush(async () => {
+			// A brand-new run starts on the same agent with a new runId.
+			trackAutoRunLaunch('agent-a', docConfig, '/f');
+			return true;
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(commitRestartResume).not.toHaveBeenCalled();
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('reports stage checkpoint when discarding a canceled attempt fails', async () => {
+		let cancelled = false;
+		const discardErr = new Error('EACCES');
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementation(async () => {
+			cancelled = true;
+			return 1;
+		});
+		discardRestartResume.mockRejectedValue(discardErr);
+
+		const result = await performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ isCancelled: () => cancelled }
+		);
+
+		expect(result).toEqual({ ok: false, stage: 'checkpoint', error: discardErr });
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('rechecks before installing on the update branch and returns busy if new work started', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementation(async () => {
+			useSessionStore.setState({
+				sessions: [createMockSession({ id: 'agent-b', name: 'Beta', state: 'busy' })],
+			});
+			return 1;
+		});
+
+		const result = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('saves sessions before installing an update, without arming the quit deadline', async () => {
+		const order: string[] = [];
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementation(async () => {
+			order.push('save-autorun');
+			return 1;
+		});
+		registerSessionPersistenceFlush(async () => {
+			order.push('flush-sessions');
+		});
+		updates.install.mockImplementation(async () => {
+			order.push('install');
+			return { accepted: true };
+		});
+
+		const result = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toEqual({ ok: true });
+		expect(order).toEqual(['save-autorun', 'flush-sessions', 'install']);
+		// main quits through its install path, so no quit-save timer is armed
+		expect(quitSavePending).not.toHaveBeenCalled();
+	});
+
+	it('installs nothing and discards the checkpoints when the session save fails before an update', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		registerSessionPersistenceFlush(async () => false);
+
+		const result = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'flush' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('discards attempt checkpoints and reports install failure when updates.install refuses', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		updates.install.mockResolvedValue({ accepted: false, error: 'no_new_privs blocked sudo' });
+
+		const result = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toEqual({
+			ok: false,
+			stage: 'install',
+			message: 'no_new_privs blocked sudo',
+		});
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+	});
+
+	it('says so when a refused install also fails to clear the committed checkpoints', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		updates.install.mockResolvedValue({ accepted: false, error: 'no_new_privs blocked sudo' });
+		discardRestartResume.mockRejectedValueOnce(new Error('disk full'));
+
+		const result = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'install' });
+		expect(result.ok === false && result.stage === 'install' && result.message).toMatch(
+			/^no_new_privs blocked sudo The saved Auto Run progress could not be cleared either: .*disk full/
+		);
+	});
+
+	it('serializes overlapping performDeferredRestart calls and releases the guard after success, failure, and throw', async () => {
+		let resolveFlush!: (ok: boolean) => void;
+		registerSessionPersistenceFlush(
+			() =>
+				new Promise<boolean>((resolve) => {
+					resolveFlush = resolve;
+				})
+		);
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+
+		const first = performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		await vi.waitFor(() => expect(resolveFlush).toBeDefined(), { interval: 5 });
+
+		// Overlapping second call gets busy immediately and does not overwrite the first checkpoint.
+		const second = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(second).toMatchObject({ ok: false, stage: 'busy' });
+		expect(window.maestro.autorun.saveRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+
+		// First attempt finishes and releases the guard.
+		resolveFlush(true);
+		expect(await first).toEqual({ ok: true });
+		expect(commitRestartResume).toHaveBeenCalledTimes(1);
+
+		// Guard is released after a failure.
+		useBatchStore.setState({ batchRunStates: {} });
+		relaunch.mockResolvedValueOnce({ success: false, error: 'refused' });
+		registerSessionPersistenceFlush(async () => true);
+		expect(
+			await performDeferredRestart('relaunch', { action: 'restart', resumeSessionIds: [] })
+		).toMatchObject({ ok: false, stage: 'relaunch' });
+
+		// Guard is released after a thrown error.
+		canRelaunch.mockRejectedValueOnce(new Error('ipc crashed'));
+		await expect(
+			performDeferredRestart('relaunch', { action: 'restart', resumeSessionIds: [] })
+		).rejects.toThrow('ipc crashed');
+
+		// Next call acquires the guard cleanly.
+		relaunch.mockResolvedValueOnce({ success: true });
+		expect(
+			await performDeferredRestart('relaunch', { action: 'restart', resumeSessionIds: [] })
+		).toEqual({ ok: true });
+	});
+
+	it('discards the attempt and returns busy when a run finishes during commitRestartResume', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		commitRestartResume.mockImplementationOnce(async () => {
+			// Run completes while commitRestartResume is in flight.
+			useBatchStore.setState({ batchRunStates: {} });
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('discards the attempt and returns busy when a terminal command starts during commitRestartResume', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		commitRestartResume.mockImplementationOnce(async () => {
+			getActiveProcesses.mockResolvedValue([
+				{
+					sessionId: 'agent-a-term',
+					isTerminal: true,
+					childProcesses: [{ pid: 4242, command: 'npm run build' }],
+				},
+			]);
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('discards the attempt and returns busy when a Cue run starts during commitRestartResume', async () => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
+		});
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		commitRestartResume.mockImplementationOnce(async () => {
+			vi.mocked(window.maestro.cue.getActiveRuns).mockResolvedValue([{ runId: 'cue-1' }] as never);
+		});
+
+		const result = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('calls restartPrepPending after session flush succeeds so post-flush checks cannot force-quit', async () => {
+		const callOrder: string[] = [];
+		registerSessionPersistenceFlush(async () => {
+			callOrder.push('flush');
+			return true;
+		});
+		restartPrepPending.mockImplementation(() => {
+			callOrder.push('restartPrepPending');
+		});
+		getActiveProcesses.mockImplementation(async () => {
+			callOrder.push('getActiveProcesses');
+			return [];
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: [],
+		});
+
+		expect(result).toEqual({ ok: true });
+		expect(callOrder.indexOf('flush')).toBeGreaterThanOrEqual(0);
+		expect(callOrder.indexOf('restartPrepPending')).toBeGreaterThan(callOrder.indexOf('flush'));
+		expect(callOrder.indexOf('getActiveProcesses')).toBeGreaterThan(
+			callOrder.indexOf('restartPrepPending')
+		);
+	});
+
+	it('re-checks terminal activity before commit even when no Auto Runs were saved', async () => {
+		// First scan (during reEvaluate) reports idle; second scan (pre-commit) sees a running build.
+		getActiveProcesses.mockResolvedValueOnce([]).mockResolvedValueOnce([
+			{
+				sessionId: 'agent-a-term',
+				isTerminal: true,
+				childProcesses: [{ pid: 9001, command: 'sleep 300' }],
+			},
+		]);
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: [],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(relaunch).not.toHaveBeenCalled();
+		expect(cancelQuitSave).toHaveBeenCalledTimes(1);
+	});
+
+	it('discards the attempt and returns busy when a saved Auto Run advances its cursor before commit', async () => {
+		const twoDocConfig: BatchRunConfig = {
+			documents: [
+				{ id: 'd1', filename: 'tasks-1', resetOnCompletion: false, isDuplicate: false },
+				{ id: 'd2', filename: 'tasks-2', resetOnCompletion: false, isDuplicate: false },
+			],
+			prompt: 'Do the next task',
+			loopEnabled: false,
+		};
+		trackAutoRunLaunch('agent-a', twoDocConfig, '/f');
+		useBatchStore.setState({
+			batchRunStates: { 'agent-a': taskRun(4, 100, { currentDocumentIndex: 0 }) },
+		});
+		commitRestartResume.mockImplementationOnce(async () => {
+			// Run advances to document 1 while commitRestartResume is in flight.
+			useBatchStore.setState({
+				batchRunStates: { 'agent-a': taskRun(5, 100, { currentDocumentIndex: 1 }) },
+			});
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('treats main-process Cue busy refusal from updates.install and app.relaunch as stage busy', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		updates.install.mockResolvedValueOnce({
+			accepted: false,
+			busy: true,
+			error: 'A Maestro Cue run is currently active.',
+		});
+
+		const updateRes = await performDeferredRestart('update', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(updateRes).toMatchObject({ ok: false, stage: 'busy' });
+		expect(updates.install).toHaveBeenCalledWith(
+			expect.objectContaining({ requireCueIdle: true, attemptId: expect.any(String) })
+		);
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+
+		relaunch.mockResolvedValueOnce({
+			success: false,
+			busy: true,
+			error: 'A Maestro Cue run is currently active.',
+		});
+		const relaunchRes = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(relaunchRes).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(2);
+	});
+
+	it('holds restart while a command-card shell run is active and clears when it settles', async () => {
+		const { runShellCommand } = await import('../../../renderer/services/shellCommand');
+		let resolveCmd!: (value: { exitCode: number }) => void;
+		runCommand.mockImplementationOnce(
+			() =>
+				new Promise<{ exitCode: number }>((resolve) => {
+					resolveCmd = resolve;
+				})
+		);
+		const session = useSessionStore.getState().sessions[0];
+		const cmdPromise = runShellCommand({
+			session,
+			tabId: session.aiTabs[0]?.id ?? 'tab-1',
+			command: 'sleep 300',
+		});
+
+		expect(buildAutoUpdateRestartInput(NOW).interactiveWork).toBe(true);
+		expect(await evaluateAutoUpdateRestart(NOW)).toEqual({
+			action: 'wait',
+			reason: 'interactive-work',
+			sessionIds: [],
+		});
+
+		resolveCmd({ exitCode: 0 });
+		await cmdPromise;
+		expect(buildAutoUpdateRestartInput(NOW).interactiveWork).toBe(false);
+	});
+
+	it('saves an active Feedback draft before restart and aborts with stage draft when saving fails', async () => {
+		const saveActiveDraft = vi.fn().mockResolvedValue('draft-1');
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: '', summary: 'unsaved' } as never,
+			saveActiveDraft,
+			saveError: null,
+		});
+
+		const okRes = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: [],
+		});
+		expect(okRes).toEqual({ ok: true });
+		expect(saveActiveDraft).toHaveBeenCalledTimes(1);
+
+		const failSave = vi.fn().mockImplementation(async () => {
+			useFeedbackDraftStore.setState({
+				saveError: 'Could not save your draft. Your changes are still here; try again.',
+			});
+			return null;
+		});
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: '', summary: 'unsaved' } as never,
+			saveActiveDraft: failSave,
+			saveError: null,
+		});
+		relaunch.mockClear();
+
+		const failRes = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: [],
+		});
+		expect(failRes).toEqual({
+			ok: false,
+			stage: 'draft',
+			message: 'Could not save your draft. Your changes are still here; try again.',
+		});
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('returns busy and discards checkpoints when Feedback draft is edited during preparation', async () => {
+		const saveActiveDraft = vi.fn().mockResolvedValue('draft-1');
+		useFeedbackDraftStore.setState({
+			activeDraft: { id: 'draft-1', summary: 'v1' } as never,
+			draftRevision: 1,
+			saveActiveDraft,
+			saveError: null,
+		});
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+
+		registerSessionPersistenceFlush(async () => {
+			// User edits the Feedback draft while session flush is in flight.
+			useFeedbackDraftStore.getState().setActiveDraft({ id: 'draft-1', summary: 'v2' } as never);
+			return true;
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('returns busy and discards attempt when commitRestartResume does not promote every saved run', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		commitRestartResume.mockResolvedValueOnce([]);
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('discards attempt checkpoints when commitRestartResume rejects', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		commitRestartResume.mockRejectedValueOnce(new Error('disk full'));
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+
+		expect(result).toMatchObject({ ok: false, stage: 'checkpoint' });
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('passes expectedVersion to updates.install for deferred update restarts', async () => {
+		const result = await performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: [] },
+			{ expectedVersion: '1.2.0' }
+		);
+
+		expect(result).toEqual({ ok: true });
+		expect(updates.install).toHaveBeenCalledWith(
+			expect.objectContaining({
+				requireCueIdle: true,
+				expectedVersion: '1.2.0',
+				attemptId: expect.any(String),
+			})
+		);
+	});
+
+	it('discards checkpoints and aborts a forced restart if a resumable Auto Run finishes during save', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 10) } });
+		let resolveSave!: (count: number) => void;
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementationOnce(
+			() =>
+				new Promise<number>((resolve) => {
+					resolveSave = resolve;
+				})
+		);
+
+		const restartPromise = performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ force: true, allowAutoRunResume: true }
+		);
+		await vi.waitFor(() => expect(resolveSave).toBeDefined(), { interval: 5 });
+
+		// Run finishes while save is in flight.
+		useBatchStore.setState({ batchRunStates: {} });
+		resolveSave(1);
+
+		const result = await restartPromise;
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(commitRestartResume).not.toHaveBeenCalled();
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('discards checkpoints and aborts a forced restart if a resumable Auto Run advances to another task during save', async () => {
+		const twoDocConfig: BatchRunConfig = {
+			documents: [
+				{ id: 'd1', filename: 'tasks-1', resetOnCompletion: false, isDuplicate: false },
+				{ id: 'd2', filename: 'tasks-2', resetOnCompletion: false, isDuplicate: false },
+			],
+			prompt: 'Do the next task',
+			loopEnabled: false,
+		};
+		trackAutoRunLaunch('agent-a', twoDocConfig, '/f');
+		useBatchStore.setState({
+			batchRunStates: { 'agent-a': taskRun(4, 10, { currentDocumentIndex: 0 }) },
+		});
+		let resolveSave!: (count: number) => void;
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementationOnce(
+			() =>
+				new Promise<number>((resolve) => {
+					resolveSave = resolve;
+				})
+		);
+
+		const restartPromise = performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ force: true, allowAutoRunResume: true }
+		);
+		await vi.waitFor(() => expect(resolveSave).toBeDefined(), { interval: 5 });
+
+		// Run advances to documentIndex 1 while save is in flight.
+		useBatchStore.setState({
+			batchRunStates: {
+				'agent-a': taskRun(5, 10, { currentDocumentIndex: 1 }),
+			},
+		});
+		resolveSave(1);
+
+		const result = await restartPromise;
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(commitRestartResume).not.toHaveBeenCalled();
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('discards checkpoints and aborts a forced restart if a resumable Auto Run is replaced on the same session during save', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 10) } });
+		let resolveSave!: (count: number) => void;
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementationOnce(
+			() =>
+				new Promise<number>((resolve) => {
+					resolveSave = resolve;
+				})
+		);
+
+		const restartPromise = performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ force: true, allowAutoRunResume: true }
+		);
+		await vi.waitFor(() => expect(resolveSave).toBeDefined(), { interval: 5 });
+
+		// Auto Run A finishes and Auto Run B starts on the same session ('agent-a').
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 10) } });
+		resolveSave(1);
+
+		const result = await restartPromise;
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(commitRestartResume).not.toHaveBeenCalled();
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('discards checkpoints and aborts a forced restart if another Auto Run starts during save', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 10) } });
+		let resolveSave!: (count: number) => void;
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementationOnce(
+			() =>
+				new Promise<number>((resolve) => {
+					resolveSave = resolve;
+				})
+		);
+
+		const restartPromise = performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ force: true, allowAutoRunResume: true }
+		);
+		await vi.waitFor(() => expect(resolveSave).toBeDefined(), { interval: 5 });
+
+		// Auto Run B starts on another agent while A's checkpoint is being saved.
+		trackAutoRunLaunch('agent-b', docConfig, '/f');
+		useBatchStore.setState({
+			batchRunStates: { 'agent-a': taskRun(4, 10), 'agent-b': taskRun(0, 10) },
+		});
+		resolveSave(1);
+
+		const result = await restartPromise;
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(commitRestartResume).not.toHaveBeenCalled();
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('discards checkpoints and aborts a forced restart if another Auto Run starts during commit', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 10) } });
+		commitRestartResume.mockImplementationOnce(async () => {
+			// Auto Run B starts on another agent while the checkpoints are committed.
+			trackAutoRunLaunch('agent-b', docConfig, '/f');
+			useBatchStore.setState({
+				batchRunStates: { 'agent-a': taskRun(4, 10), 'agent-b': taskRun(0, 10) },
+			});
+			return undefined;
+		});
+
+		const result = await performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ force: true, allowAutoRunResume: true }
+		);
+
+		expect(result).toMatchObject({ ok: false, stage: 'busy' });
+		expect(commitRestartResume).toHaveBeenCalledTimes(1);
+		expect(discardRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('lets a forced restart interrupt an Auto Run that was already running and cannot resume', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		// agent-c's run was running before the click and is not tracked, so it cannot resume.
+		useBatchStore.setState({
+			batchRunStates: { 'agent-a': taskRun(4, 10), 'agent-c': taskRun(1, 10) },
+		});
+
+		const result = await performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ force: true, allowAutoRunResume: true, expectedVersion: '1.2.0' }
+		);
+
+		expect(result).toEqual({ ok: true });
+		expect(updates.install).toHaveBeenCalledWith(
+			expect.objectContaining({ requireCueIdle: false, expectedVersion: '1.2.0' })
+		);
+	});
+
+	it('allows a forced restart to proceed when an unrelated agent is busy', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 10) } });
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'agent-busy', state: 'busy' })],
+		});
+
+		const result = await performDeferredRestart(
+			'update',
+			{ action: 'restart', resumeSessionIds: ['agent-a'] },
+			{ force: true, allowAutoRunResume: true, expectedVersion: '1.2.0' }
+		);
+
+		expect(result).toEqual({ ok: true });
+		expect(commitRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).toHaveBeenCalledWith(
+			expect.objectContaining({
+				requireCueIdle: false,
+				expectedVersion: '1.2.0',
+				attemptId: expect.any(String),
+			})
+		);
 	});
 });

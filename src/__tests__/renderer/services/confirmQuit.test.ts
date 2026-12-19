@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	QUIT_SAVE_MAX_MS,
+	flushSessionsBeforeQuit,
 	saveSessionsAndConfirmQuit,
 } from '../../../renderer/services/confirmQuit';
 import {
@@ -90,5 +91,16 @@ describe('saveSessionsAndConfirmQuit', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('returns ok: false from flushSessionsBeforeQuit on failure while explicit quit stays fail-open', async () => {
+		const failure = new Error('disk full');
+		registerSessionPersistenceFlush(() => Promise.reject(failure));
+
+		const flushResult = await flushSessionsBeforeQuit();
+		expect(flushResult).toEqual({ ok: false, error: failure });
+
+		await saveSessionsAndConfirmQuit();
+		expect(confirmQuit).toHaveBeenCalledTimes(1);
 	});
 });

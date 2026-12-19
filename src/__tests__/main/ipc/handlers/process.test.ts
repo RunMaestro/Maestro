@@ -2910,6 +2910,30 @@ describe('process IPC handlers', () => {
 			expect(getChildProcesses).not.toHaveBeenCalled();
 		});
 
+		it('reports a terminal whose pid has not settled as unknown, not idle', async () => {
+			// Windows ConPTY: pid stays 0 until settleTerminalPid fills it in.
+			mockProcessManager.getAll.mockReturnValue([
+				{
+					sessionId: 'session-1-terminal',
+					toolType: 'terminal',
+					pid: 0,
+					cwd: 'C:\\project',
+					isTerminal: true,
+					isBatchMode: false,
+					startTime: 1700000000000,
+					command: 'pwsh.exe',
+					args: [],
+				},
+			]);
+
+			const handler = handlers.get('process:getActiveProcesses');
+			const result = await handler!({} as any, { bypassCache: true });
+
+			expect(result[0].childProcessesUnknown).toBe(true);
+			expect(result[0].childProcesses).toBeUndefined();
+			expect(getChildProcesses).not.toHaveBeenCalled();
+		});
+
 		it('should strip non-serializable properties from process objects', async () => {
 			const mockProcesses = [
 				{
@@ -5176,5 +5200,104 @@ describe('process IPC handlers', () => {
 				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
 			}
 		);
+	});
+
+	describe('process:spawn restart admission gate', () => {
+		it('refuses process:spawn while a restart is committed and allows it once cleared', async () => {
+			let committed = true;
+			const localDeps = {
+				...deps,
+				isRestartCommitted: () => committed,
+			};
+			handlers.clear();
+			registerProcessHandlers(localDeps);
+			const spawnHandler = handlers.get('process:spawn')!;
+
+			await expect(
+				spawnHandler(
+					{ sender: { id: 1, isDestroyed: () => false } },
+					{
+						sessionId: 'session-1-ai-tab1',
+						toolType: 'claude-code',
+						cwd: '/project',
+						command: 'claude',
+						args: [],
+					}
+				)
+			).rejects.toThrow('Maestro is restarting; new turns cannot start right now.');
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+
+			committed = false;
+			mockProcessManager.spawn.mockReturnValue({ success: true, pid: 123 });
+			const allowed = await spawnHandler(
+				{ sender: { id: 1, isDestroyed: () => false } },
+				{
+					sessionId: 'session-1-ai-tab1',
+					toolType: 'terminal',
+					cwd: '/project',
+					command: '/bin/sh',
+					args: [],
+				}
+			);
+			expect(allowed).toBeDefined();
+		});
+
+		it('refuses a spawn that passed entry check when restart commits before final admission', async () => {
+			let committed = false;
+			mockAgentDetector.getAgent.mockImplementationOnce(async () => {
+				// Restart commits while agent detection is awaiting.
+				committed = true;
+				return {
+					id: 'claude-code',
+					name: 'Claude Code',
+					command: 'claude',
+					args: [],
+					available: true,
+					path: '/usr/local/bin/claude',
+				};
+			});
+			const localDeps = {
+				...deps,
+				isRestartCommitted: () => committed,
+			};
+			handlers.clear();
+			registerProcessHandlers(localDeps);
+			const spawnHandler = handlers.get('process:spawn')!;
+
+			await expect(
+				spawnHandler(
+					{ sender: { id: 1, isDestroyed: () => false } },
+					{
+						sessionId: 'session-1-ai-tab1',
+						toolType: 'claude-code',
+						cwd: '/project',
+						command: 'claude',
+						args: [],
+					}
+				)
+			).rejects.toThrow('Maestro is restarting; new turns cannot start right now.');
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+		});
+
+		it('refuses process:spawnTerminalTab while a restart is committed', async () => {
+			const localDeps = {
+				...deps,
+				isRestartCommitted: () => true,
+			};
+			handlers.clear();
+			registerProcessHandlers(localDeps);
+			const spawnTerminalTabHandler = handlers.get('process:spawnTerminalTab')!;
+
+			await expect(
+				spawnTerminalTabHandler(
+					{ sender: { id: 1, isDestroyed: () => false } },
+					{
+						sessionId: 'session-1-term',
+						cwd: '/project',
+					}
+				)
+			).rejects.toThrow('Maestro is restarting; new turns cannot start right now.');
+			expect(mockProcessManager.spawnTerminalTab).not.toHaveBeenCalled();
+		});
 	});
 });

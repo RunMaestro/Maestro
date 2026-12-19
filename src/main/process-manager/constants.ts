@@ -22,3 +22,7 @@ export { STANDARD_UNIX_PATHS } from '../../shared/maestro-lib/launch/spawn-path'
  * Common shell binary locations for path resolution
  */
 export const COMMON_SHELL_PATHS = ['/bin/', '/usr/bin/', '/usr/local/bin/', '/opt/homebrew/bin/'];
+
+/** Error for a spawn refused because a restart or update install is committed in main. */
+export const RESTART_COMMITTED_SPAWN_ERROR =
+	'Maestro is restarting; new turns cannot start right now.';
