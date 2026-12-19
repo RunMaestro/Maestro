@@ -223,6 +223,8 @@ export interface PlanAgentLiftInput {
 	peer: string;
 	/** The provider-level env (Settings -> Agents), which an agent with no record of its own inherits. */
 	providerEnvVars?: Record<string, string>;
+	/** Settings -> Environment, which an SSH turn sends beneath the agent's env (`planLiftEnv()`). */
+	globalEnvVars?: Record<string, string>;
 	/** Send secret env vars too (`--with-env`). */
 	withEnv: boolean;
 	/**
@@ -392,6 +394,7 @@ export function planAgentLift(input: PlanAgentLiftInput): LiftPlan {
 		provider: agent.toolType,
 		customEnvVars: agent.customEnvVars,
 		providerEnvVars: input.providerEnvVars,
+		globalEnvVars: input.globalEnvVars,
 		withEnv: input.withEnv,
 	});
 
