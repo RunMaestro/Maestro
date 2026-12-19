@@ -83,6 +83,7 @@ export function fixMarkdownLinkSpaces(text: string): string {
 		}
 		let titlePadding = false;
 		let titlePrefixValid = true;
+		let hasQuotedTitle = false;
 		while (i < text.length && depth > 0) {
 			if (text[i] === '\\') {
 				if (titlePadding || /[ \t\r\n]/.test(text[i + 1] ?? '')) titlePrefixValid = false;
@@ -105,7 +106,12 @@ export function fixMarkdownLinkSpaces(text: string): string {
 				}
 				let close = quoteEnd + 1;
 				while (close < text.length && /[ \t\r\n]/.test(text[close])) close++;
-				if (quoteEnd < text.length && text[close] === ')') {
+				if (
+					quoteEnd < text.length &&
+					text[close] === ')' &&
+					!/(?:\r?\n|\r(?!\n))[ \t]*(?:\r?\n|\r)/.test(text.slice(destinationStart, quoteEnd))
+				) {
+					hasQuotedTitle = true;
 					i = close + 1;
 					depth = 0;
 					break;
@@ -130,12 +136,10 @@ export function fixMarkdownLinkSpaces(text: string): string {
 			destinationEnd--;
 		}
 		const destination = text.slice(destinationStart, destinationEnd);
-		if (destination.startsWith('<')) continue;
+		// These destinations already have valid boundaries; filenames with a
+		// parenthesized suffix still follow the normal space-wrapping path.
+		if (destination.startsWith('<') || hasQuotedTitle) continue;
 
-		// Leave valid bare destinations with quoted titles to CommonMark. A path that
-		// itself contains spaces still needs wrapping as a whole, including a
-		// folder suffix such as "my folder (copy)" or "Archive (2024)".
-		if (/^[^ \t\r\n]+[ \t\r\n]+("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/.test(destination)) continue;
 		const url = destination;
 
 		if (url.includes(' ')) {

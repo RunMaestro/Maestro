@@ -106,6 +106,24 @@ describe('fixMarkdownLinkSpaces', () => {
 		);
 	});
 
+	it.each(['\n\n', '\r\n\r\n', '\r\r', '\\\n\n', '\n \t\n'])(
+		'keeps title lookahead within a paragraph at %j',
+		(boundary) => {
+			const input = `[a](/a 'draft.md)${boundary}[b](/srv/project/my notes')`;
+			expect(fixMarkdownLinkSpaces(input)).toBe(
+				`[a](</a 'draft.md>)${boundary}[b](</srv/project/my notes'>)`
+			);
+		}
+	);
+
+	it.each(['\n', '\r\n', '\r', '\\\n'])(
+		'preserves valid single-line-ending titles at %j',
+		(ending) => {
+			const input = `[a](/a 'first${ending}second')`;
+			expect(fixMarkdownLinkSpaces(input)).toBe(input);
+		}
+	);
+
 	it('preserves Unicode whitespace inside filename boundaries', () => {
 		const path = '/srv/project/my report.md\u00a0';
 		expect(fixMarkdownLinkSpaces(`[report]( ${path} )`)).toBe(`[report](<${path}>)`);
