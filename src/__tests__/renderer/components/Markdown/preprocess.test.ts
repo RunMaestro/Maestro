@@ -1,9 +1,13 @@
 import { describe, it, expect } from 'vitest';
+import { unified } from 'unified';
+import remarkParse from 'remark-parse';
+import type { Link, Paragraph } from 'mdast';
 import {
 	fixMarkdownLinkSpaces,
 	hardBreakInlineFields,
 	preprocessMarkdown,
 } from '../../../../renderer/components/Markdown/preprocess';
+import { remarkFileLinks } from '../../../../renderer/utils/remarkFileLinks';
 
 describe('fixMarkdownLinkSpaces', () => {
 	it('leaves links without spaces untouched', () => {
@@ -29,6 +33,12 @@ describe('fixMarkdownLinkSpaces', () => {
 		);
 	});
 
+	it('keeps a parenthesized folder suffix in a path containing spaces', () => {
+		expect(fixMarkdownLinkSpaces('[folder]( /path/my folder (copy) )')).toBe(
+			'[folder](</path/my folder (copy)>)'
+		);
+	});
+
 	it('rewrites multiple links on one line', () => {
 		expect(fixMarkdownLinkSpaces('[a](x y) and [b](z w)')).toBe('[a](<x y>) and [b](<z w>)');
 	});
@@ -44,6 +54,79 @@ describe('fixMarkdownLinkSpaces', () => {
 });
 
 describe('preprocessMarkdown', () => {
+	it.each([
+		{
+			name: 'the remote report link with a leading space',
+			destination: ' /srv/project/.maestro/release/pilot.md',
+			relativePath: '.maestro/release/pilot.md',
+		},
+		{
+			name: 'a trailing space',
+			destination: '/srv/project/.maestro/release/pilot.md ',
+			relativePath: '.maestro/release/pilot.md',
+		},
+		{
+			name: 'padding on both sides',
+			destination: ' \t/srv/project/.maestro/release/pilot.md\t ',
+			relativePath: '.maestro/release/pilot.md',
+		},
+		{
+			name: 'padding around a path containing a space',
+			destination: ' /srv/project/.maestro/release proof/pilot.md ',
+			relativePath: '.maestro/release proof/pilot.md',
+		},
+		{
+			name: 'an already bracketed destination containing a space',
+			destination: '</srv/project/.maestro/release proof/pilot.md>',
+			relativePath: '.maestro/release proof/pilot.md',
+		},
+		{
+			name: 'a double-quoted title',
+			destination: '/srv/project/.maestro/release/pilot.md "Proof"',
+			relativePath: '.maestro/release/pilot.md',
+			title: 'Proof',
+		},
+		{
+			name: 'a single-quoted title',
+			destination: "/srv/project/.maestro/release/pilot.md 'Proof'",
+			relativePath: '.maestro/release/pilot.md',
+			title: 'Proof',
+		},
+		{
+			name: 'a parenthesized title',
+			destination: '/srv/project/.maestro/release/pilot.md (Proof)',
+			relativePath: '.maestro/release/pilot.md',
+			title: 'Proof',
+		},
+		{
+			name: 'padding around an already bracketed destination and title',
+			destination: ' </srv/project/.maestro/release proof/pilot.md> "Proof" ',
+			relativePath: '.maestro/release proof/pilot.md',
+			title: 'Proof',
+		},
+	])(
+		'keeps $name openable before the file tree refreshes',
+		async ({ destination, relativePath, title }) => {
+			const processor = unified().use(remarkParse).use(remarkFileLinks, {
+				fileTree: [],
+				cwd: '',
+				projectRoot: '/srv/project',
+			});
+			const content = preprocessMarkdown(`[Ausführlicher Prüfbeleg](${destination})`);
+			const tree = await processor.run(processor.parse(content));
+			const paragraph = tree.children[0] as Paragraph;
+			const link = paragraph.children[0] as Link;
+
+			expect(link).toMatchObject({
+				type: 'link',
+				url: `maestro-file://${relativePath}`,
+				title: title ?? null,
+				data: { hProperties: { 'data-maestro-file': relativePath } },
+				children: [{ type: 'text', value: 'Ausführlicher Prüfbeleg' }],
+			});
+		}
+	);
+
 	it('always applies the link-space fix', () => {
 		expect(preprocessMarkdown('[f](/a b/c.ts)')).toBe('[f](</a b/c.ts>)');
 	});

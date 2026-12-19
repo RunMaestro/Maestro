@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MarkdownRenderer } from '../../../renderer/components/MarkdownRenderer';
 import { mockTheme } from '../../helpers/mockTheme';
 
@@ -54,6 +54,22 @@ const defaultProps = {
 function renderMd(content: string, extra: Record<string, unknown> = {}) {
 	return render(<MarkdownRenderer {...defaultProps} content={content} {...extra} />);
 }
+
+describe('MarkdownRenderer file links', () => {
+	it('opens a hosted report with destination padding before the file tree has loaded', async () => {
+		const onFileClick = vi.fn();
+		renderMd('[Ausführlicher Prüfbeleg]( /srv/project/.maestro/release/pilot.md)', {
+			projectRoot: '/srv/project',
+			fileTree: [],
+			sshRemoteId: 'report-host',
+			onFileClick,
+		});
+
+		fireEvent.click(await screen.findByRole('link', { name: 'Ausführlicher Prüfbeleg' }));
+
+		expect(onFileClick).toHaveBeenCalledWith('.maestro/release/pilot.md');
+	});
+});
 
 describe('MarkdownRenderer XSS and HTML sanitization', () => {
 	describe('raw HTML sanitization with allowRawHtml', () => {
