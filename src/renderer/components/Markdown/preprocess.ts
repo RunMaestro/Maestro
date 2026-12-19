@@ -51,6 +51,7 @@ export function fixMarkdownLinkSpaces(text: string): string {
 	let result = '';
 	let lastEnd = 0;
 	let m;
+	let angleTerminatorMissing = false;
 
 	LINK_LABEL_REGEX.lastIndex = 0;
 	while ((m = LINK_LABEL_REGEX.exec(text)) !== null) {
@@ -67,21 +68,31 @@ export function fixMarkdownLinkSpaces(text: string): string {
 		let i = destinationStart;
 		// Parentheses inside <...> do not balance the surrounding link.
 		if (text[i] === '<') {
+			if (angleTerminatorMissing) continue;
 			i++;
 			while (i < text.length && text[i] !== '>') {
 				i += text[i] === '\\' ? 2 : 1;
 			}
-			if (i >= text.length) continue;
+			if (i >= text.length) {
+				// Every later angle candidate shares this terminator-free suffix.
+				angleTerminatorMissing = true;
+				continue;
+			}
 			i++;
 		}
+		let titlePadding = false;
+		let titlePrefixValid = true;
 		while (i < text.length && depth > 0) {
 			if (text[i] === '\\') {
+				if (titlePadding) titlePrefixValid = false;
 				i += 2;
 				continue;
 			}
 			// A complete quoted title can contain unbalanced parentheses. Only
 			// recognize it when its closing quote is followed by the link's ).
 			if (
+				titlePrefixValid &&
+				titlePadding &&
 				depth === 1 &&
 				(text[i] === '"' || text[i] === "'") &&
 				i > destinationStart &&
@@ -99,6 +110,8 @@ export function fixMarkdownLinkSpaces(text: string): string {
 					break;
 				}
 			}
+			if (/[ \t\r\n]/.test(text[i])) titlePadding = true;
+			else if (titlePadding) titlePrefixValid = false;
 			if (text[i] === '(') depth++;
 			else if (text[i] === ')') depth--;
 			i++;

@@ -69,6 +69,19 @@ describe('fixMarkdownLinkSpaces', () => {
 		}
 	);
 
+	it('keeps apostrophes in separate filenames instead of joining links', () => {
+		expect(
+			fixMarkdownLinkSpaces("[a](/srv/project/my file 'draft.md) and [b](/srv/project/notes')")
+		).toBe("[a](</srv/project/my file 'draft.md>) and [b](/srv/project/notes')");
+	});
+
+	it('continues normalizing bare links after repeated unterminated angle destinations', () => {
+		const malformed = '[x](<bad) '.repeat(4000);
+		expect(fixMarkdownLinkSpaces(`${malformed}[report](/srv/project/my report.md)`)).toBe(
+			`${malformed}[report](</srv/project/my report.md>)`
+		);
+	});
+
 	it('preserves Unicode whitespace inside filename boundaries', () => {
 		const path = '/srv/project/my report.md\u00a0';
 		expect(fixMarkdownLinkSpaces(`[report]( ${path} )`)).toBe(`[report](<${path}>)`);
