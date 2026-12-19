@@ -163,13 +163,18 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 
 	const rootRef = useRef<HTMLDivElement>(null);
 
+	// Keyed on WHICH tile is open, never on the tile object: `selected` is
+	// re-resolved from the live list, so every list refresh (a plugin poll, a
+	// setting written from inside a details pane) hands it a new identity, and
+	// keying on that threw the user back to the top mid-scroll.
+	const selectedTileKey = selected?.key;
 	useEffect(() => {
-		if (!selected) return;
+		if (!selectedTileKey) return;
 		const scrollParent = rootRef.current?.closest('.overflow-y-auto, [data-settings-scroll]');
 		if (scrollParent instanceof HTMLElement) {
 			scrollParent.scrollTop = 0;
 		}
-	}, [selected]);
+	}, [selectedTileKey]);
 
 	return (
 		<div ref={rootRef} data-testid="extensions-view" data-setting-id="encore-plugins">
