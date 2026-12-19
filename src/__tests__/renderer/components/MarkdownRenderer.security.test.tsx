@@ -56,6 +56,21 @@ function renderMd(content: string, extra: Record<string, unknown> = {}) {
 }
 
 describe('MarkdownRenderer file links', () => {
+	it.each([
+		['angle brackets', '[Report](</srv/project/my report.md >)'],
+		['percent encoding', '[Report](/srv/project/my%20report.md%20)'],
+	])(
+		'preserves a literal trailing filename space through %s at the click boundary',
+		async (_name, content) => {
+			const onFileClick = vi.fn();
+			renderMd(content, { projectRoot: '/srv/project', fileTree: [], onFileClick });
+
+			fireEvent.click(await screen.findByRole('link', { name: 'Report' }));
+
+			expect(onFileClick).toHaveBeenCalledWith('my report.md ');
+		}
+	);
+
 	it('opens a hosted report with destination padding before the file tree has loaded', async () => {
 		const onFileClick = vi.fn();
 		renderMd('[Ausführlicher Prüfbeleg]( /srv/project/.maestro/release/pilot.md)', {
