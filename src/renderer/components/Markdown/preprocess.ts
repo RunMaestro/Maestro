@@ -57,10 +57,48 @@ export function fixMarkdownLinkSpaces(text: string): string {
 		const label = m[1];
 		const urlStart = m.index + m[0].length;
 
-		// Walk forward to find the closing ) with balanced parens
+		// Padding is Markdown syntax; Unicode spaces remain filename characters.
+		let destinationStart = urlStart;
+		while (destinationStart < text.length && /[ \t\r\n]/.test(text[destinationStart])) {
+			destinationStart++;
+		}
+
 		let depth = 1;
-		let i = urlStart;
+		let i = destinationStart;
+		// Parentheses inside <...> do not balance the surrounding link.
+		if (text[i] === '<') {
+			i++;
+			while (i < text.length && text[i] !== '>') {
+				i += text[i] === '\\' ? 2 : 1;
+			}
+			if (i >= text.length) continue;
+			i++;
+		}
 		while (i < text.length && depth > 0) {
+			if (text[i] === '\\') {
+				i += 2;
+				continue;
+			}
+			// A complete quoted title can contain unbalanced parentheses. Only
+			// recognize it when its closing quote is followed by the link's ).
+			if (
+				depth === 1 &&
+				(text[i] === '"' || text[i] === "'") &&
+				i > destinationStart &&
+				/[ \t\r\n]/.test(text[i - 1])
+			) {
+				let quoteEnd = i + 1;
+				while (quoteEnd < text.length && text[quoteEnd] !== text[i]) {
+					quoteEnd += text[quoteEnd] === '\\' ? 2 : 1;
+				}
+				let close = quoteEnd + 1;
+				while (close < text.length && /[ \t\r\n]/.test(text[close])) close++;
+				if (quoteEnd < text.length && text[close] === ')') {
+					i = close + 1;
+					depth = 0;
+					break;
+				}
+			}
 			if (text[i] === '(') depth++;
 			else if (text[i] === ')') depth--;
 			i++;
@@ -73,7 +111,11 @@ export function fixMarkdownLinkSpaces(text: string): string {
 		// matching their project root. Already bracketed destinations keep their
 		// own path boundaries and any title that follows them.
 		LINK_LABEL_REGEX.lastIndex = i;
-		const destination = text.slice(urlStart, i - 1).replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+		let destinationEnd = i - 1;
+		while (destinationEnd > destinationStart && /[ \t\r\n]/.test(text[destinationEnd - 1])) {
+			destinationEnd--;
+		}
+		const destination = text.slice(destinationStart, destinationEnd);
 		if (destination.startsWith('<')) continue;
 
 		// Leave valid bare destinations with quoted titles to CommonMark. A path that

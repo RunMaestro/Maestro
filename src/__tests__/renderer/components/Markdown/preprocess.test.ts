@@ -53,6 +53,22 @@ describe('fixMarkdownLinkSpaces', () => {
 		}
 	);
 
+	it('normalizes the next link after an angle destination containing an unmatched parenthesis', () => {
+		expect(
+			fixMarkdownLinkSpaces('See ([a](</srv/project/a(>) and [b](/srv/project/bar baz.md))')
+		).toBe('See ([a](</srv/project/a(>) and [b](</srv/project/bar baz.md>))');
+	});
+
+	it.each(['"t)"', "'t)'", '"t( [draft](final proof)"'])(
+		'preserves a quoted title containing parentheses: %s',
+		(title) => {
+			const input = `[f](/srv/project/a.md ${title}) and [next](/srv/project/bar baz.md)`;
+			expect(fixMarkdownLinkSpaces(input)).toBe(
+				`[f](/srv/project/a.md ${title}) and [next](</srv/project/bar baz.md>)`
+			);
+		}
+	);
+
 	it('preserves Unicode whitespace inside filename boundaries', () => {
 		const path = '/srv/project/my report.md\u00a0';
 		expect(fixMarkdownLinkSpaces(`[report]( ${path} )`)).toBe(`[report](<${path}>)`);
