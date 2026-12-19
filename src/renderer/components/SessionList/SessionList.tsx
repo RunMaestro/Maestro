@@ -123,6 +123,7 @@ const LiveOverlayPanel = lazy(() =>
 import { useSessionCategories } from '../../hooks/session/useSessionCategories';
 import { useSessionFilterMode } from '../../hooks/session/useSessionFilterMode';
 import {
+	classifySessionInboxBucket,
 	sessionNeedsAttention,
 	outageIdsFromSignature,
 	type AttentionContext,
@@ -852,6 +853,10 @@ function SessionListInner(props: SessionListProps) {
 	const setSessionFilterOpen = useUIStore((s) => s.setSessionFilterOpen);
 	const showUnreadAgentsOnly = useUIStore((s) => s.showUnreadAgentsOnly);
 	const toggleShowUnreadAgentsOnly = useUIStore((s) => s.toggleShowUnreadAgentsOnly);
+	const foldWorkingAgents = useUIStore((s) => s.foldWorkingAgents);
+	const toggleFoldWorkingAgents = useUIStore((s) => s.toggleFoldWorkingAgents);
+	const workingSectionCollapsed = useUIStore((s) => s.workingSectionCollapsed);
+	const setWorkingSectionCollapsed = useUIStore((s) => s.setWorkingSectionCollapsed);
 	// Agent Resilience: agents stuck auto-retrying an outage count as "needs
 	// attention" and surface in the unread filter (see useSessionCategories).
 	const stuckOutageSignature = useActiveOutageSessionSignature();
@@ -1255,14 +1260,59 @@ function SessionListInner(props: SessionListProps) {
 	const renderStudioThreadsSection = studio && !isSecondaryWindow && !activeVirtualGrouping;
 	const studioSavedProjects = useStudioThreadsStore((s) => s.projectFolders);
 	const studioCollapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
+	// Working-only sessions eligible to fold out of the Needs-You inbox list.
+	// Never fold the active session (or parent of an active worktree child) so
+	// toggling Fold working never hides the row currently in focus.
+	const workingOnlySessions = useMemo(() => {
+		if (!showUnreadAgentsOnly) return [];
+		return sortedFilteredSessions.filter((s) => {
+			if (isArchivedConversation(s)) return false;
+			const children = sortedWorktreeChildrenByParentId.get(s.id) ?? [];
+			const isActiveOrParentOfActive =
+				s.id === activeSessionId || children.some((child) => child.id === activeSessionId);
+			if (isActiveOrParentOfActive) return false;
+			return classifySessionInboxBucket(s, children, attentionCtx) === 'working';
+		});
+	}, [
+		showUnreadAgentsOnly,
+		sortedFilteredSessions,
+		sortedWorktreeChildrenByParentId,
+		activeSessionId,
+		attentionCtx,
+	]);
+	const foldedWorkingSessions = useMemo(
+		() => (showUnreadAgentsOnly && foldWorkingAgents ? workingOnlySessions : []),
+		[showUnreadAgentsOnly, foldWorkingAgents, workingOnlySessions]
+	);
+	const foldedWorkingIds = useMemo(
+		() => new Set(foldedWorkingSessions.map((s) => s.id)),
+		[foldedWorkingSessions]
+	);
+	const needsHumanFilteredSessions = useMemo(
+		() =>
+			foldedWorkingIds.size > 0
+				? sortedFilteredSessions.filter((s) => !foldedWorkingIds.has(s.id))
+				: sortedFilteredSessions,
+		[sortedFilteredSessions, foldedWorkingIds]
+	);
+	const visibleGroupSessionsById = useMemo(() => {
+		if (foldedWorkingIds.size === 0) return sortedGroupSessionsById;
+		const filtered = new Map<string, Session[]>();
+		sortedGroupSessionsById.forEach((list, groupId) => {
+			const kept = list.filter((s) => !foldedWorkingIds.has(s.id));
+			if (kept.length > 0) filtered.set(groupId, kept);
+		});
+		return filtered;
+	}, [sortedGroupSessionsById, foldedWorkingIds]);
+
 	const studioConversationSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
-				? sortedFilteredSessions.filter(
+				? needsHumanFilteredSessions.filter(
 						(s) => isStudioProjectThread(s) && !isArchivedConversation(s)
 					)
 				: [],
-		[renderStudioThreadsSection, sortedFilteredSessions]
+		[renderStudioThreadsSection, needsHumanFilteredSessions]
 	);
 	const archivedConversationSessions = useMemo(
 		() => sortedFilteredSessions.filter((s) => isArchivedConversation(s)),
@@ -1271,30 +1321,30 @@ function SessionListInner(props: SessionListProps) {
 	const flatAgentSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
-				? sortedFilteredSessions.filter(
+				? needsHumanFilteredSessions.filter(
 						(s) => !isStudioProjectThread(s) && !isArchivedConversation(s)
 					)
-				: sortedFilteredSessions.filter((s) => !isArchivedConversation(s)),
-		[renderStudioThreadsSection, sortedFilteredSessions]
+				: needsHumanFilteredSessions.filter((s) => !isArchivedConversation(s)),
+		[renderStudioThreadsSection, needsHumanFilteredSessions]
 	);
-	const ungroupedAgentSessions = useMemo(
-		() =>
-			renderStudioThreadsSection
-				? sortedUngroupedSessions.filter(
-						(s) => !isStudioProjectThread(s) && !isArchivedConversation(s)
-					)
-				: sortedUngroupedSessions.filter((s) => !isArchivedConversation(s)),
-		[renderStudioThreadsSection, sortedUngroupedSessions]
-	);
-	const ungroupedAgentParentSessions = useMemo(
-		() =>
-			renderStudioThreadsSection
-				? sortedUngroupedParentSessions.filter(
-						(s) => !isStudioProjectThread(s) && !isArchivedConversation(s)
-					)
-				: sortedUngroupedParentSessions.filter((s) => !isArchivedConversation(s)),
-		[renderStudioThreadsSection, sortedUngroupedParentSessions]
-	);
+	const ungroupedAgentSessions = useMemo(() => {
+		const base =
+			foldedWorkingIds.size > 0
+				? sortedUngroupedSessions.filter((s) => !foldedWorkingIds.has(s.id))
+				: sortedUngroupedSessions;
+		return renderStudioThreadsSection
+			? base.filter((s) => !isStudioProjectThread(s) && !isArchivedConversation(s))
+			: base.filter((s) => !isArchivedConversation(s));
+	}, [renderStudioThreadsSection, sortedUngroupedSessions, foldedWorkingIds]);
+	const ungroupedAgentParentSessions = useMemo(() => {
+		const base =
+			foldedWorkingIds.size > 0
+				? sortedUngroupedParentSessions.filter((s) => !foldedWorkingIds.has(s.id))
+				: sortedUngroupedParentSessions;
+		return renderStudioThreadsSection
+			? base.filter((s) => !isStudioProjectThread(s) && !isArchivedConversation(s))
+			: base.filter((s) => !isArchivedConversation(s));
+	}, [renderStudioThreadsSection, sortedUngroupedParentSessions, foldedWorkingIds]);
 	const studioThreadGroups = useMemo(
 		() =>
 			renderStudioThreadsSection
@@ -1379,7 +1429,7 @@ function SessionListInner(props: SessionListProps) {
 					? displayGroups.filter((group) => stationsByGroupId.has(group.id))
 					: displayGroups,
 				{
-					sessionsByGroupId: sortedGroupSessionsById,
+					sessionsByGroupId: visibleGroupSessionsById,
 					groupById,
 					childrenByParentId,
 					groupsPlusEnabled,
@@ -1389,7 +1439,7 @@ function SessionListInner(props: SessionListProps) {
 			),
 		[
 			displayGroups,
-			sortedGroupSessionsById,
+			visibleGroupSessionsById,
 			groupById,
 			childrenByParentId,
 			groupsPlusEnabled,
@@ -1404,10 +1454,10 @@ function SessionListInner(props: SessionListProps) {
 				? layoutVirtualGroupSections(
 						virtualGrouping,
 						virtualCollapsed,
-						sortedFilteredSessions.filter((s) => !isArchivedConversation(s))
+						needsHumanFilteredSessions.filter((s) => !isArchivedConversation(s))
 					)
 				: [],
-		[virtualGrouping, virtualCollapsed, sortedFilteredSessions]
+		[virtualGrouping, virtualCollapsed, needsHumanFilteredSessions]
 	);
 
 	// 'flat' when no groups are drawn, 'folder' for the Ungrouped Agents folder.
@@ -1539,6 +1589,17 @@ function SessionListInner(props: SessionListProps) {
 				ungroupedCollapsed
 			);
 		}
+		if (foldedWorkingSessions.length > 0) {
+			addAgentSection(
+				'working',
+				{ variant: 'flat', sessions: foldedWorkingSessions },
+				workingSectionCollapsed,
+				(next) => {
+					setWorkingSectionCollapsed(next);
+					return true;
+				}
+			);
+		}
 		if (groupChatSectionDrawn) {
 			const rows = buildSidebarRowOrder({
 				starredItems: [],
@@ -1577,6 +1638,9 @@ function SessionListInner(props: SessionListProps) {
 		ungroupedCollapsed,
 		flatAgentSessions,
 		ungroupedAgentSessions,
+		foldedWorkingSessions,
+		workingSectionCollapsed,
+		setWorkingSectionCollapsed,
 		starredSectionDrawn,
 		starredSectionCollapsed,
 		starredItems,
@@ -2434,6 +2498,45 @@ function SessionListInner(props: SessionListProps) {
 							</div>
 						)}
 
+					{/* Inbox-Zero bar under the unread filter: lets users fold active
+					    background work into a collapsed Working shelf so only agents
+					    actually needing human judgment stay in the top list. */}
+					{showUnreadAgentsOnly && (workingOnlySessions.length > 0 || foldWorkingAgents) && (
+						<div
+							data-testid="unread-inbox-bar"
+							className="mx-2 mb-2 px-2.5 py-1.5 rounded flex items-center justify-between gap-2 text-2xs"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								border: `1px solid ${theme.colors.border}`,
+								color: theme.colors.textDim,
+							}}
+						>
+							<span className="font-semibold uppercase tracking-wider truncate">
+								Needs you (
+								{needsHumanFilteredSessions.filter((s) => !isArchivedConversation(s)).length})
+							</span>
+							<button
+								type="button"
+								data-testid="fold-working-toggle"
+								aria-pressed={foldWorkingAgents}
+								onClick={toggleFoldWorkingAgents}
+								className="px-2 py-0.5 rounded-full font-medium transition-colors shrink-0 hover:opacity-90"
+								style={{
+									backgroundColor: foldWorkingAgents ? theme.colors.accent : 'transparent',
+									color: foldWorkingAgents ? theme.colors.accentForeground : theme.colors.textMain,
+									border: `1px solid ${foldWorkingAgents ? theme.colors.accent : theme.colors.border}`,
+								}}
+								title={
+									foldWorkingAgents
+										? 'Show working agents inline with Needs you'
+										: 'Fold running agents into the Working drawer until they finish or need input'
+								}
+							>
+								Fold working ({workingOnlySessions.length})
+							</button>
+						</div>
+					)}
+
 					{/* Empty state for unread agents filter */}
 					{showUnreadAgentsOnly && sortedFilteredSessions.length === 0 && (
 						<div
@@ -2444,6 +2547,26 @@ function SessionListInner(props: SessionListProps) {
 							<span className="text-xs italic">No unread, working, or errored agents</span>
 						</div>
 					)}
+
+					{/* Inbox-clear state when all remaining attention sessions are folded into Working */}
+					{showUnreadAgentsOnly &&
+						foldWorkingAgents &&
+						foldedWorkingSessions.length > 0 &&
+						needsHumanFilteredSessions.filter((s) => !isArchivedConversation(s)).length === 0 && (
+							<div
+								data-testid="inbox-zero-clear"
+								className="px-4 py-6 flex flex-col items-center text-center gap-1"
+								style={{ color: theme.colors.textDim }}
+							>
+								<span className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
+									Inbox clear
+								</span>
+								<span className="text-2xs opacity-80">
+									{foldedWorkingSessions.length}{' '}
+									{foldedWorkingSessions.length === 1 ? 'agent' : 'agents'} working in background
+								</span>
+							</div>
+						)}
 
 					{/* STARRED SESSIONS SECTION - under the unread filter, drawn only when
 					    "Show starred tabs when filtering by unread" is on.
@@ -3080,6 +3203,46 @@ function SessionListInner(props: SessionListProps) {
 							)}
 						</div>
 					) : null}
+
+					{/* WORKING AGENTS DRAWER - collapsed shelf for busy/Auto-Run agents
+					    folded out of the Needs-You inbox list until they finish or error. */}
+					{foldedWorkingSessions.length > 0 && (
+						<div className="mt-2 mb-1 rounded" data-testid="working-agents-drawer">
+							<button
+								id="sidebar-header:working"
+								type="button"
+								data-testid="working-agents-toggle"
+								aria-expanded={!workingSectionCollapsed}
+								onClick={() => setWorkingSectionCollapsed(!workingSectionCollapsed)}
+								className="w-full px-3 py-1.5 flex items-center justify-between cursor-pointer row-hover"
+								style={{ color: theme.colors.textDim }}
+							>
+								<div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider">
+									{workingSectionCollapsed ? (
+										<ChevronRight className="w-3 h-3" />
+									) : (
+										<ChevronDown className="w-3 h-3" />
+									)}
+									<Radio
+										className="w-3.5 h-3.5 animate-pulse"
+										style={{ color: theme.colors.warning }}
+									/>
+									<span>Working ({foldedWorkingSessions.length})</span>
+								</div>
+							</button>
+							{!workingSectionCollapsed && (
+								<div
+									className="flex flex-col border-l ml-4"
+									data-group-body
+									style={{ borderColor: theme.colors.border }}
+								>
+									{foldedWorkingSessions.map((session) =>
+										renderSessionWithWorktrees(session, 'flat', { keyPrefix: 'working' })
+									)}
+								</div>
+							)}
+						</div>
+					)}
 
 					{/* ARCHIVED THREADS FALLBACK - when Studio's Threads section is not
 					    drawn (Classic mode, plugin virtual grouping, or secondary windows),

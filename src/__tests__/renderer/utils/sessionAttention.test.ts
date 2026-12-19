@@ -6,7 +6,10 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+	classifySessionInboxBucket,
+	sessionIsWorking,
 	sessionNeedsAttention,
+	sessionNeedsHumanAttention,
 	sessionOrChildrenNeedAttention,
 	outageIdsFromSignature,
 	type AttentionContext,
@@ -136,5 +139,69 @@ describe('sessionOrChildrenNeedAttention', () => {
 		expect(
 			sessionOrChildrenNeedAttention(createMockSession({ id: 'p2' }), undefined, EMPTY_CTX)
 		).toBe(false);
+	});
+});
+
+describe('classifySessionInboxBucket', () => {
+	it('classifies idle read sessions as quiet', () => {
+		expect(classifySessionInboxBucket(createMockSession({ id: 'a' }), [], EMPTY_CTX)).toBe('quiet');
+	});
+
+	it('classifies busy, Auto Run batch, and headless-active sessions as working', () => {
+		expect(
+			classifySessionInboxBucket(createMockSession({ id: 'a', state: 'busy' }), [], EMPTY_CTX)
+		).toBe('working');
+		expect(
+			classifySessionInboxBucket(createMockSession({ id: 'b' }), [], {
+				batchSessionIds: new Set(['b']),
+				stuckOutageIds: new Set(),
+			})
+		).toBe('working');
+		expect(
+			classifySessionInboxBucket(createMockSession({ id: 'h' }), [], {
+				batchSessionIds: new Set(),
+				stuckOutageIds: new Set(),
+				headlessCounts: { h: 1 },
+			})
+		).toBe('working');
+	});
+
+	it('prioritizes needs_human over working when an agent is both busy and unread or errored', () => {
+		const busyUnread = createMockSession({
+			id: 'a',
+			state: 'busy',
+			aiTabs: [createMockAITab({ hasUnread: true })],
+		});
+		expect(sessionIsWorking(busyUnread, EMPTY_CTX)).toBe(true);
+		expect(sessionNeedsHumanAttention(busyUnread, EMPTY_CTX)).toBe(true);
+		expect(classifySessionInboxBucket(busyUnread, [], EMPTY_CTX)).toBe('needs_human');
+
+		const batchOutage = createMockSession({ id: 'o', state: 'busy' });
+		expect(
+			classifySessionInboxBucket(batchOutage, [], {
+				batchSessionIds: new Set(['o']),
+				stuckOutageIds: new Set(['o']),
+			})
+		).toBe('needs_human');
+	});
+
+	it('ignores hidden consult unread tabs so background busy agents stay in working', () => {
+		const busyHiddenConsult = createMockSession({
+			id: 'a',
+			state: 'busy',
+			aiTabs: [createMockAITab({ hasUnread: true, hidden: true })],
+		});
+		expect(classifySessionInboxBucket(busyHiddenConsult, [], EMPTY_CTX)).toBe('working');
+	});
+
+	it('rolls worktree child states up with needs_human taking precedence over working', () => {
+		const idleParent = createMockSession({ id: 'p' });
+		const busyChild = createMockSession({ id: 'c1', parentSessionId: 'p', state: 'busy' });
+		const errorChild = createMockSession({ id: 'c2', parentSessionId: 'p', state: 'error' });
+
+		expect(classifySessionInboxBucket(idleParent, [busyChild], EMPTY_CTX)).toBe('working');
+		expect(classifySessionInboxBucket(idleParent, [busyChild, errorChild], EMPTY_CTX)).toBe(
+			'needs_human'
+		);
 	});
 });
