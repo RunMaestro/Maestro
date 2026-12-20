@@ -31,6 +31,11 @@ import { contentTracing } from 'electron';
 import { logger } from '../utils/logger';
 import { buildTraceConfig, DEFAULT_TRACE_CATEGORIES, TRACE_BUFFER_SIZE_KB } from './categories';
 import type { ProfilingStatus, StopProfilingOutcome } from './types';
+import type {
+	ProfilingAutoStopReason,
+	ProfilingSendTarget,
+	ProfilingStartOptions,
+} from '../../shared/profilingOptions';
 
 const LOG_CONTEXT = '[Profiling]';
 
@@ -83,9 +88,16 @@ interface RecordingState {
 	bufferPercent: number;
 	/** Highest usage seen during this recording, 0-1. */
 	peakBufferPercent: number;
-	/** True once the watchdog has asked for a stop (it only ever asks once). */
+	/** True once the watchdog or the time cap has asked for a stop (only ever once). */
 	autoStopRequested: boolean;
+	/** Which of the two asked, so the message the user reads names the real reason. */
+	autoStopReason: ProfilingAutoStopReason | null;
 	pollTimer: NodeJS.Timeout | null;
+	/** Time cap in ms chosen at start, or null for "until the buffer fills". */
+	maxDurationMs: number | null;
+	capTimer: NodeJS.Timeout | null;
+	/** Agent that receives the saved bundle, whoever stops the recording. */
+	sendTo: ProfilingSendTarget | null;
 }
 
 let recording: RecordingState | null = null;
@@ -98,11 +110,11 @@ let recording: RecordingState | null = null;
  * take byte-identical paths - including the save dialog, the progress modal,
  * and the bundling. Registered once by the IPC layer.
  */
-let autoStopHandler: ((reason: 'buffer-full') => void) | null = null;
+let autoStopHandler: ((reason: ProfilingAutoStopReason) => void) | null = null;
 
 /** Register the auto-stop handler. Passing null clears it. */
 export function setProfilingAutoStopHandler(
-	handler: ((reason: 'buffer-full') => void) | null
+	handler: ((reason: ProfilingAutoStopReason) => void) | null
 ): void {
 	autoStopHandler = handler;
 }
@@ -122,17 +134,27 @@ export function getProfilingStatus(): ProfilingStatus {
 			peakBufferPercent: 0,
 			bufferSizeKb: TRACE_BUFFER_SIZE_KB,
 			autoStopRequested: false,
+			autoStopReason: null,
+			maxDurationMs: null,
+			remainingMs: null,
+			sendTo: null,
 		};
 	}
+	const elapsedMs = Date.now() - recording.startedAt;
 	return {
 		active: true,
 		startedAt: recording.startedAt,
-		elapsedMs: Date.now() - recording.startedAt,
+		elapsedMs,
 		categories: recording.categories,
 		bufferPercent: recording.bufferPercent,
 		peakBufferPercent: recording.peakBufferPercent,
 		bufferSizeKb: TRACE_BUFFER_SIZE_KB,
 		autoStopRequested: recording.autoStopRequested,
+		autoStopReason: recording.autoStopReason,
+		maxDurationMs: recording.maxDurationMs,
+		remainingMs:
+			recording.maxDurationMs === null ? null : Math.max(0, recording.maxDurationMs - elapsedMs),
+		sendTo: recording.sendTo,
 	};
 }
 
@@ -169,12 +191,23 @@ async function sampleBuffer(): Promise<void> {
 
 	if (percentage < BUFFER_STOP_THRESHOLD || recording.autoStopRequested) return;
 
-	recording.autoStopRequested = true;
-	const elapsedMs = Date.now() - recording.startedAt;
 	logger.info(
-		`${LOG_CONTEXT} Trace buffer at ${(percentage * 100).toFixed(0)}% after ${elapsedMs}ms; ` +
-			`requesting auto-stop to keep the capture complete`
+		`${LOG_CONTEXT} Trace buffer at ${(percentage * 100).toFixed(0)}% after ` +
+			`${Date.now() - recording.startedAt}ms; requesting auto-stop to keep the capture complete`
 	);
+	requestAutoStop('buffer-full');
+}
+
+/**
+ * Ask for the recording to end now. The one path for both triggers - the buffer
+ * watchdog and the time cap - so a capped capture ends exactly the way a full
+ * buffer ends it: through the registered handler, which runs the ordinary
+ * stop-and-save flow. Only the first request counts.
+ */
+function requestAutoStop(reason: ProfilingAutoStopReason): void {
+	if (!recording || recording.autoStopRequested) return;
+	recording.autoStopRequested = true;
+	recording.autoStopReason = reason;
 
 	if (recording.origin === 'cli') {
 		// Nothing to do but flag it. The CLI owns its own output path and its own
@@ -194,7 +227,7 @@ async function sampleBuffer(): Promise<void> {
 		return;
 	}
 	try {
-		autoStopHandler('buffer-full');
+		autoStopHandler(reason);
 	} catch (err) {
 		logger.error(`${LOG_CONTEXT} auto-stop handler threw`, undefined, err);
 	}
@@ -215,16 +248,38 @@ function stopBufferWatchdog(state: RecordingState): void {
 		clearInterval(state.pollTimer);
 		state.pollTimer = null;
 	}
+	if (state.capTimer) {
+		clearTimeout(state.capTimer);
+		state.capTimer = null;
+	}
+}
+
+/** End the recording through the auto-stop path once its time cap runs out. */
+function startCapTimer(): void {
+	if (!recording || recording.maxDurationMs === null || recording.capTimer) return;
+	const { maxDurationMs } = recording;
+	const timer = setTimeout(() => {
+		if (!recording) return;
+		recording.capTimer = null;
+		logger.info(`${LOG_CONTEXT} Time limit of ${maxDurationMs}ms reached; requesting auto-stop`);
+		requestAutoStop('time-limit');
+	}, maxDurationMs);
+	timer.unref?.();
+	recording.capTimer = timer;
 }
 
 /**
  * Begin a recording. Returns the resulting status. No-ops (returns the existing
  * active status) if a recording is already in flight, so a double "Start" can
  * never desync the singleton.
+ *
+ * `options` carry the time cap and the agent that receives the bundle. They
+ * stay with the recording, so whichever path stops it honors them.
  */
 export async function startProfiling(
 	categories: string[] = DEFAULT_TRACE_CATEGORIES,
-	origin: ProfilingOrigin = 'desktop'
+	origin: ProfilingOrigin = 'desktop',
+	options: ProfilingStartOptions = { maxDurationMs: null, sendTo: null }
 ): Promise<ProfilingStatus> {
 	if (recording) {
 		logger.warn(`${LOG_CONTEXT} startProfiling called while already recording; ignoring`);
@@ -239,11 +294,21 @@ export async function startProfiling(
 		bufferPercent: 0,
 		peakBufferPercent: 0,
 		autoStopRequested: false,
+		autoStopReason: null,
 		pollTimer: null,
+		maxDurationMs:
+			typeof options.maxDurationMs === 'number' && options.maxDurationMs > 0
+				? options.maxDurationMs
+				: null,
+		capTimer: null,
+		sendTo: options.sendTo,
 	};
 	startBufferWatchdog();
+	startCapTimer();
 	logger.info(
-		`${LOG_CONTEXT} Recording started (${categories.length} categories, origin ${origin})`
+		`${LOG_CONTEXT} Recording started (${categories.length} categories, origin ${origin}` +
+			`${recording.maxDurationMs !== null ? `, cap ${recording.maxDurationMs}ms` : ''}` +
+			`${recording.sendTo ? `, send to ${recording.sendTo.agentName}` : ''})`
 	);
 	return getProfilingStatus();
 }
@@ -283,6 +348,8 @@ export async function stopProfiling(outputPath: string): Promise<StopProfilingOu
 		categories: state.categories,
 		peakBufferPercent: state.peakBufferPercent,
 		autoStopped: state.autoStopRequested,
+		autoStopReason: state.autoStopReason,
+		sendTo: state.sendTo,
 		// Only a near-full buffer means loss. Crossing the STOP threshold is the
 		// watchdog succeeding, not failing. Usage is sampled once a second, so
 		// this cannot be certain either way - the analyzer corroborates it by

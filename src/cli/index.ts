@@ -3971,6 +3971,12 @@ registerGroup(
 	{
 		start: [
 			'Begin a performance capture (no-ops if one is already recording)',
+			{
+				'--max <duration>':
+					'Stop after 30s, 1m, 2m, or 5m (or "full": run until the trace buffer fills). The app then ends and saves the capture itself',
+				'--send-to <agent>':
+					'Agent (name or ID) that gets the saved profile in a new tab for analysis, however the capture ends',
+			},
 			profilingCmd.profilingStart,
 		],
 		stop: [
@@ -3981,7 +3987,10 @@ registerGroup(
 			},
 			profilingCmd.profilingStop,
 		],
-		status: ['Report whether a capture is currently recording', profilingCmd.profilingStatus],
+		status: [
+			'Report whether a capture is recording, its buffer use, time cap, time left, and target agent',
+			profilingCmd.profilingStatus,
+		],
 	},
 	{ json: true }
 );

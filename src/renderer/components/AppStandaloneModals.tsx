@@ -59,6 +59,9 @@ const WidgetGallery = createRetryableLazy(async () => ({
 const ProfilingCaptureModal = createRetryableLazy(async () => ({
 	default: (await import('./ProfilingCaptureModal')).ProfilingCaptureModal,
 }));
+const ProfilingStartModal = createRetryableLazy(async () => ({
+	default: (await import('./ProfilingStartModal')).ProfilingStartModal,
+}));
 const WindowsWarningModal = createRetryableLazy(async () => ({
 	default: (await import('./WindowsWarningModal')).WindowsWarningModal,
 }));
@@ -416,6 +419,7 @@ function AppStandaloneModalsInner({
 	const debugApplicationStatsOpen = useModalStore(selectModalOpen('debugApplicationStats'));
 	const debugAgentProbeOpen = useModalStore(selectModalOpen('debugAgentProbe'));
 	const profilingCaptureOpen = useModalStore(selectModalOpen('profilingCapture'));
+	const profilingStartOpen = useModalStore(selectModalOpen('profilingStart'));
 	const playgroundOpen = useModalStore(selectModalOpen('playground'));
 	const marketplaceModalOpen = useModalStore(selectModalOpen('marketplace'));
 	const symphonyModalOpen = useModalStore(selectModalOpen('symphony'));
@@ -740,6 +744,23 @@ function AppStandaloneModalsInner({
 				}
 			>
 				{widgetGalleryOpen && <WidgetGallery theme={theme} />}
+			</LazyBoundary>
+
+			{/* --- PERFORMANCE PROFILING: START (time cap, target agent) --- */}
+			<LazyBoundary
+				errorFallback={
+					profilingStartOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Start Performance Profiling',
+								modalCloser('profilingStart')
+							)
+						: null
+				}
+			>
+				{profilingStartOpen && (
+					<ProfilingStartModal theme={theme} onClose={modalCloser('profilingStart')} />
+				)}
 			</LazyBoundary>
 
 			{/* --- PERFORMANCE PROFILING: STOP + BUNDLE PROGRESS --- */}

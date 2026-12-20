@@ -364,6 +364,12 @@ export const MODAL_PRIORITIES = {
 	/** Debug: Performance-profiling capture progress modal */
 	DEBUG_PROFILING_CAPTURE: 606,
 
+	/** Debug: Start Performance Profiling dialog (time cap, target agent) */
+	DEBUG_PROFILING_START: 607,
+
+	/** The agent picker menu inside the Start Performance Profiling dialog */
+	DEBUG_PROFILING_START_AGENT_MENU: 608,
+
 	/** Windows warning modal - shown on startup for Windows users */
 	WINDOWS_WARNING: 615,
 

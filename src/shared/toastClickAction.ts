@@ -29,6 +29,8 @@ import { CUE_MODAL_TABS, type CueSurfaceTabId } from './uiSurfaces';
  *   open-url      - open a URL in the system browser (no agent involved)
  *   open-surface  - open an in-app surface (e.g. Cue modal on a specific tab / escalation)
  *   open-autorun-programme - open a finished Auto Run's printed programme (History entry id)
+ *   copy-text     - copy `text` to the clipboard (no navigation)
+ *   reveal-path   - show `path` in the OS file manager (Finder / Explorer)
  */
 export type ToastClickAction =
 	| { kind: 'jump-session'; sessionId: string; tabId?: string }
@@ -56,7 +58,19 @@ export type ToastClickAction =
 	  }
 	| { kind: 'open-url'; url: string }
 	| { kind: 'open-surface'; surface: 'cue'; tab?: CueSurfaceTabId; escalationId?: string }
-	| { kind: 'open-autorun-programme'; sessionId: string; entryId: string };
+	| { kind: 'open-autorun-programme'; sessionId: string; entryId: string }
+	| { kind: 'copy-text'; text: string }
+	| { kind: 'reveal-path'; path: string };
+
+/**
+ * A labeled button on a toast, beside its message: "Copy path", "Reveal". Data,
+ * like `clickAction`, so it survives the notification history and the IPC
+ * bridge, and runs through the same dispatcher.
+ */
+export interface ToastActionButton {
+	label: string;
+	action: ToastClickAction;
+}
 
 /** Every valid `kind`, for validation messages and CLI help. */
 export const TOAST_CLICK_ACTION_KINDS = [
@@ -67,6 +81,8 @@ export const TOAST_CLICK_ACTION_KINDS = [
 	'open-url',
 	'open-surface',
 	'open-autorun-programme',
+	'copy-text',
+	'reveal-path',
 ] as const;
 
 const VALID_CUE_TABS = new Set<string>(CUE_MODAL_TABS.map((t) => t.id));
@@ -163,9 +179,43 @@ export function parseToastClickAction(raw: unknown): {
 			}
 			return { action: { kind, sessionId, entryId } };
 		}
+		case 'copy-text': {
+			const text = str(obj, 'text');
+			if (!text) return { error: "clickAction kind 'copy-text' requires text" };
+			return { action: { kind, text } };
+		}
+		case 'reveal-path': {
+			const path = str(obj, 'path');
+			if (!path) return { error: "clickAction kind 'reveal-path' requires path" };
+			return { action: { kind, path } };
+		}
 		default:
 			return {
 				error: `Invalid clickAction kind: ${String(kind)}. Must be one of: ${TOAST_CLICK_ACTION_KINDS.join(', ')}`,
 			};
 	}
+}
+
+/**
+ * Validate an untrusted list of toast buttons. Returns `{}` when absent, and an
+ * error naming the first bad entry otherwise, the same contract as
+ * {@link parseToastClickAction}.
+ */
+export function parseToastActionButtons(raw: unknown): {
+	actions?: ToastActionButton[];
+	error?: string;
+} {
+	if (raw === undefined || raw === null) return {};
+	if (!Array.isArray(raw)) return { error: 'actions must be an array' };
+	const actions: ToastActionButton[] = [];
+	for (const entry of raw) {
+		const obj = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : null;
+		const label = obj ? str(obj, 'label') : undefined;
+		if (!obj || !label) return { error: 'each toast action needs a label' };
+		const parsed = parseToastClickAction(obj.action);
+		if (parsed.error) return { error: parsed.error };
+		if (!parsed.action) return { error: `toast action '${label}' needs an action` };
+		actions.push({ label, action: parsed.action });
+	}
+	return { actions };
 }

@@ -31,6 +31,8 @@ import {
 	replayAfterAuth,
 	stopRetriesForAgent,
 	resetPersistedSnapshotsForTests,
+	persistDispatchSnapshotForAuth,
+	prunePersistedSnapshots,
 	useRetryStore,
 	noteFailedTurnExited,
 	cancelContextCompaction,
@@ -1774,6 +1776,154 @@ describe('replayAfterAuth', () => {
 			resetPersistedSnapshotsForTests();
 			(window as any).maestro = { ...(window as any).maestro, settings: prevSettings };
 		}
+	});
+});
+
+/**
+ * Auth replay snapshots live in the settings file, so every byte in them is paid
+ * on each settings write and each sync read. A field file carried 1.7 MB of
+ * them: two entries days past their TTL (only ever filtered in memory), each
+ * holding the whole custom-command list and conductor profile.
+ */
+describe('persisted auth replay snapshots', () => {
+	const HOUR = 60 * 60 * 1000;
+	const ship = { command: '/ship', description: 'Ship', prompt: 'ship {{CONDUCTOR_PROFILE}}' };
+	const bigDeps = {
+		conductorProfile: 'a long conductor profile',
+		customAICommands: [ship, { command: '/other', description: 'Other', prompt: 'x'.repeat(5000) }],
+		speckitCommands: [{ command: '/speckit.plan', description: 'Plan', prompt: 'plan' }],
+		openspecCommands: [],
+		bmadCommands: [],
+	} as unknown as ProcessQueuedItemDeps;
+	const message = (tabId: string) => ({
+		id: 'item-m',
+		timestamp: 1,
+		tabId,
+		type: 'message' as const,
+		text: 'hi',
+	});
+	const command = (tabId: string) => ({
+		id: 'item-c',
+		timestamp: 1,
+		tabId,
+		type: 'command' as const,
+		command: '/ship',
+		text: '/ship',
+	});
+
+	let settingsGet: ReturnType<typeof vi.fn>;
+	let settingsSet: ReturnType<typeof vi.fn>;
+	let prevSettings: unknown;
+
+	function onDisk(value: unknown) {
+		settingsGet.mockResolvedValue(value);
+	}
+
+	beforeEach(() => {
+		resetPersistedSnapshotsForTests();
+		settingsGet = vi.fn().mockResolvedValue(undefined);
+		settingsSet = vi.fn().mockResolvedValue(undefined);
+		prevSettings = (window as any).maestro?.settings;
+		(window as any).maestro = {
+			...(window as any).maestro,
+			settings: { get: settingsGet, set: settingsSet },
+		};
+	});
+
+	afterEach(() => {
+		resetPersistedSnapshotsForTests();
+		(window as any).maestro = { ...(window as any).maestro, settings: prevSettings };
+	});
+
+	it('writes the pruned set back when an entry has expired', async () => {
+		const live = { item: message('tab-1'), savedAt: NOW - HOUR };
+		onDisk({
+			'sess:tab-1': live,
+			'sess:tab-old': { item: message('tab-old'), savedAt: NOW - 25 * HOUR },
+		});
+
+		await prunePersistedSnapshots();
+
+		expect(settingsSet).toHaveBeenCalledTimes(1);
+		expect(settingsSet).toHaveBeenCalledWith('authReplaySnapshots', { 'sess:tab-1': live });
+	});
+
+	it('empties the key when every entry has expired', async () => {
+		onDisk({ 'sess:tab-old': { item: message('tab-old'), savedAt: NOW - 48 * HOUR } });
+
+		await prunePersistedSnapshots();
+
+		expect(settingsSet).toHaveBeenCalledWith('authReplaySnapshots', {});
+	});
+
+	it('leaves the settings file alone when nothing has expired', async () => {
+		onDisk({ 'sess:tab-1': { item: message('tab-1'), savedAt: NOW - HOUR } });
+
+		await prunePersistedSnapshots();
+		await prunePersistedSnapshots();
+
+		expect(settingsGet).toHaveBeenCalledTimes(1);
+		expect(settingsSet).not.toHaveBeenCalled();
+	});
+
+	it('persists a plain message without any deps', async () => {
+		setupSession('sess-pm', 'tab-1');
+		noteDispatch('sess-pm', message('tab-1'), bigDeps);
+
+		await persistDispatchSnapshotForAuth('sess-pm', 'tab-1');
+
+		const written = settingsSet.mock.calls[0][1]['sess-pm:tab-1'];
+		expect(written).toEqual({ item: expect.objectContaining({ text: 'hi' }), savedAt: NOW });
+		expect(written).not.toHaveProperty('deps');
+	});
+
+	it('persists only the definition a command replay needs', async () => {
+		setupSession('sess-pc', 'tab-1');
+		noteDispatch('sess-pc', command('tab-1'), bigDeps);
+
+		await persistDispatchSnapshotForAuth('sess-pc', 'tab-1');
+
+		expect(settingsSet.mock.calls[0][1]['sess-pc:tab-1'].deps).toEqual({
+			conductorProfile: 'a long conductor profile',
+			customAICommands: [ship],
+			speckitCommands: [],
+			openspecCommands: [],
+			bmadCommands: [],
+		});
+	});
+
+	it('replays a persisted message against the live deps', async () => {
+		setupSession('sess-rm', 'tab-1');
+		registerDispatchDepsProvider(() => bigDeps);
+		onDisk({ 'sess-rm:tab-1': { item: message('tab-1'), savedAt: NOW - HOUR } });
+
+		replayAfterAuth('sess-rm', ['tab-1']);
+
+		await vi.waitFor(() => expect(processQueuedItem).toHaveBeenCalledTimes(1));
+		expect(processQueuedItem).toHaveBeenCalledWith(
+			'sess-rm',
+			expect.objectContaining({ text: 'hi', tabId: 'tab-1' }),
+			bigDeps
+		);
+	});
+
+	it('replays a persisted command with its send-time definition over the live deps', async () => {
+		setupSession('sess-rc', 'tab-1');
+		const edited = { ...ship, prompt: 'edited while signing back in' };
+		registerDispatchDepsProvider(() => ({ ...bigDeps, customAICommands: [edited] }));
+		const savedDeps = {
+			conductorProfile: 'send-time profile',
+			customAICommands: [ship],
+			speckitCommands: [],
+			openspecCommands: [],
+			bmadCommands: [],
+		};
+		onDisk({ 'sess-rc:tab-1': { item: command('tab-1'), deps: savedDeps, savedAt: NOW - HOUR } });
+
+		replayAfterAuth('sess-rc', ['tab-1']);
+
+		await vi.waitFor(() => expect(processQueuedItem).toHaveBeenCalledTimes(1));
+		expect(processQueuedItem.mock.calls[0][2]).toEqual(savedDeps);
 	});
 });
 

@@ -8,7 +8,7 @@ import {
 } from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { hasNotificationLink, openNotificationLink } from '../services/notificationInbox';
-import { runToastClick } from '../services/toastClickActions';
+import { dispatchToastClickAction, runToastClick } from '../services/toastClickActions';
 import { formatDurationParts as formatDuration, formatTimestamp } from '../../shared/formatters';
 import { getToastWidthDimensions, TOAST_VIEWPORT_GUTTER } from '../../shared/toastWidth';
 import { useMediaPlaybackStore } from '../stores/mediaPlaybackStore';
@@ -294,8 +294,11 @@ const ToastItem = memo(function ToastItem({
 						)}
 					</div>
 
-					{/* Message */}
-					<div className="text-xs mt-1 leading-relaxed" style={{ color: theme.colors.textDim }}>
+					{/* Message. break-words: a full file path has no spaces to wrap at. */}
+					<div
+						className="text-xs mt-1 leading-relaxed break-words"
+						style={{ color: theme.colors.textDim }}
+					>
 						{toast.message}
 					</div>
 
@@ -320,6 +323,33 @@ const ToastItem = memo(function ToastItem({
 							</svg>
 							<span className="truncate">{toast.actionLabel || toast.actionUrl}</span>
 						</button>
+					)}
+
+					{/* Action buttons ("Copy path", "Reveal"). They act without dismissing,
+					    so a toast that carries a result can be used more than once. */}
+					{toast.actions && toast.actions.length > 0 && (
+						<div className="flex flex-wrap items-center gap-1.5 mt-2">
+							{toast.actions.map((button) => (
+								<button
+									key={button.label}
+									type="button"
+									className="px-2 py-0.5 rounded text-xs border transition-colors hover:brightness-110"
+									style={{
+										color: theme.colors.accent,
+										borderColor: `${theme.colors.accent}50`,
+										backgroundColor: `${theme.colors.accent}14`,
+									}}
+									onClick={(e) => {
+										e.stopPropagation();
+										useNotificationStore.getState().markNotificationRead(toast.id);
+										dispatchToastClickAction(button.action, { onSessionClick });
+									}}
+									data-testid="toast-action"
+								>
+									{button.label}
+								</button>
+							))}
+						</div>
 					)}
 
 					{/* Duration badge */}

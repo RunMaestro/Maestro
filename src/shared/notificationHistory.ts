@@ -1,4 +1,9 @@
-import { parseToastClickAction, type ToastClickAction } from './toastClickAction';
+import {
+	parseToastActionButtons,
+	parseToastClickAction,
+	type ToastActionButton,
+	type ToastClickAction,
+} from './toastClickAction';
 
 /**
  * Five canonical Toast colors - same design language as Center Flash.
@@ -76,6 +81,11 @@ export interface ToastData {
 	// `onClick` wins (it can do anything; `clickAction` is the limited subset
 	// that survives serialization).
 	clickAction?: ToastClickAction;
+	/**
+	 * Labeled buttons under the message ("Copy path", "Reveal"), run through the
+	 * same dispatcher as `clickAction`. A button acts without dismissing the toast.
+	 */
+	actions?: ToastActionButton[];
 }
 
 /** Serializable durable notification data, shared by main and every renderer. */
@@ -114,6 +124,7 @@ function isNotificationRecord(value: unknown): value is NotificationHistoryRecor
 		v.onClick === undefined &&
 		!parseToastClickAction(v.clickAction).error &&
 		!parseToastClickAction(v.actionClick).error &&
+		!parseToastActionButtons(v.actions).error &&
 		typeof v.read === 'boolean'
 	);
 }
@@ -128,6 +139,7 @@ export function parseNotificationHistory(value: unknown): NotificationHistoryRec
 			...record,
 			clickAction: parseToastClickAction(record.clickAction).action,
 			actionClick: parseToastClickAction(record.actionClick).action,
+			actions: parseToastActionButtons(record.actions).actions,
 		}));
 }
 
