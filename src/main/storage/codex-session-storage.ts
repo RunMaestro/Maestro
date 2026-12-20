@@ -1057,6 +1057,15 @@ export class CodexSessionStorage extends BaseSessionStorage {
 				if (parseHeaderSessionId(firstLine) === sessionId) {
 					return filePath;
 				}
+				// No header within the bound is either an empty rollout or one whose header ran past
+				// it; only the first proves this rollout is not the session, so the second is unread.
+				if (
+					firstLine === null &&
+					unreadable &&
+					(isZstdTranscript(filePath) ||
+						(await fs.stat(filePath)).size >= FALLBACK_HEADER_LINE_MAX_BYTES)
+				)
+					unreadable.files++;
 			} catch (error) {
 				// Skip files that can't be read; a caller that asked is told one was skipped.
 				if (unreadable && (error as NodeJS.ErrnoException)?.code !== 'ENOENT') unreadable.files++;

@@ -77,6 +77,7 @@ import {
 	NativeSessionMissingError,
 	TranslationSourceBusyError,
 } from '../shared/maestro-lib/translation/types';
+import { ipcErrorMessage } from '../shared/serializeError';
 
 export interface ProviderTranslationDependencies {
 	sessionsStore: Store<SessionsData>;
@@ -386,15 +387,25 @@ export class ProviderTranslationService {
 				const parkedId = tab.providerSessions?.[destination.provider]?.agentSessionId;
 				if (parkedId) {
 					const parked = await this.conversation(destination, tab.id, parkedId);
-					if (isTranscriptMissing(parked))
+					if (isTranscriptMissing(parked)) {
 						// The source conversation is still carried; the generic fresh-start text would be wrong here.
 						limitations.push({
 							code: 'native-session-missing',
 							severity: 'warning',
 							tabId: tab.id,
-							message: `The parked ${getAgentDisplayName(destination.provider)} transcript for native session ${parkedId} is no longer on disk. The source conversation is still carried; only the parked session's own history is lost.`,
+							message: isTranscriptMissing(native)
+								? `The parked ${getAgentDisplayName(destination.provider)} transcript for native session ${parkedId} is no longer on disk either. Accepting starts this tab without carried context.`
+								: `The parked ${getAgentDisplayName(destination.provider)} transcript for native session ${parkedId} is no longer on disk. The source conversation is still carried; only the parked session's own history is lost.`,
 						});
-					else {
+						// The checkpoint's copy of the parked transcript stays archived, but its file is gone:
+						// apply must not re-read it from disk.
+						const parkedOrigin = `${destination.provider}:${parkedId}`;
+						reconciled.conversation.artifacts = reconciled.conversation.artifacts.map((artifact) =>
+							artifact.kind === 'transcript' && artifact.originPath === parkedOrigin
+								? { ...artifact, metadata: { ...artifact.metadata, nativeSessionMissing: true } }
+								: artifact
+						);
+					} else {
 						const parkedResult = reconcileConversation(parked, checkpoint);
 						limitations.push(...parkedResult.limitations);
 						if (parkedResult.newRecords > 0)
@@ -437,7 +448,9 @@ export class ProviderTranslationService {
 					for (const record of native.records)
 						nextCheckpoint.observed[nativeRecordKey(source, nativeId, record.nativeId)] =
 							record.semanticHash;
-				} catch {
+				} catch (error) {
+					// A closed history is best effort: one that cannot be read is named, never imported,
+					// and never refuses the review of the open tabs.
 					conversations.push({
 						tabId: key,
 						nativeSessionId: entry.agentSessionId,
@@ -449,7 +462,7 @@ export class ProviderTranslationService {
 					limitations.push({
 						code: 'history-provider-ownership',
 						severity: 'warning',
-						message: `History ${entry.agentSessionId} has no current-provider ownership proof. Its Maestro record remains intact; it is not imported under a guessed provider.`,
+						message: `History ${entry.agentSessionId} could not be read from the current ${getAgentDisplayName(source.provider)} account (${ipcErrorMessage(error)}). Its Maestro record remains intact; it is not imported.`,
 					});
 				}
 			}
@@ -804,7 +817,11 @@ export class ProviderTranslationService {
 					}
 				for (const conversation of operation.conversations)
 					for (const artifact of conversation.artifacts) {
-						if (artifact.kind === 'transcript' && path.isAbsolute(artifact.sourcePath)) {
+						if (
+							artifact.kind === 'transcript' &&
+							path.isAbsolute(artifact.sourcePath) &&
+							!artifact.metadata?.nativeSessionMissing
+						) {
 							const identity = [
 								operation.plan.source,
 								operation.plan.destination,

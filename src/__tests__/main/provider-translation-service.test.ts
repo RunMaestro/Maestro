@@ -5,7 +5,10 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { createMockSession } from '../helpers/mockSession';
 import { createMockAITab } from '../helpers/mockTab';
-import { extractNativeConversation } from '../../shared/maestro-lib/translation/native-records';
+import {
+	encodeGrokCwdDirname,
+	extractNativeConversation,
+} from '../../shared/maestro-lib/translation/native-records';
 import { execFileNoThrow } from '../../main/utils/execFile';
 import { execGitReadOnly } from '../../main/utils/remote-git';
 import { encodeClaudeProjectPath } from '../../shared/pathUtils';
@@ -184,6 +187,57 @@ describe('provider translation read scope', () => {
 			expect(conversation.limitations).toEqual([
 				expect.objectContaining({ code: 'native-session-missing', severity: 'warning' }),
 			]);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('refuses a Grok session folder that is a symlink, never calling it missing (#2406)', async () => {
+		const root = await fs.realpath(
+			await fs.mkdtemp(path.join(os.tmpdir(), 'translation-grok-link-'))
+		);
+		try {
+			const accountRoot = path.join(root, 'grok');
+			const projectRoot = path.join(root, 'project');
+			const projectFolder = path.join(accountRoot, 'sessions', encodeGrokCwdDirname(projectRoot)!);
+			const elsewhere = path.join(accountRoot, 'sessions', 'elsewhere');
+			await fs.mkdir(projectFolder, { recursive: true });
+			await fs.mkdir(elsewhere);
+			await fs.mkdir(projectRoot);
+			await fs.symlink(elsewhere, path.join(projectFolder, 'linked-session'), 'dir');
+			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
+			const identity = {
+				provider: 'grok' as const,
+				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				accountRoot,
+				projectRoot,
+			};
+			await expect(
+				(service as any).conversation(identity, 'tab', 'linked-session')
+			).rejects.toThrow('not a plain directory');
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('refuses a Grok project whose folder name is too long to look up, never calling it missing (#2406)', async () => {
+		const root = await fs.realpath(
+			await fs.mkdtemp(path.join(os.tmpdir(), 'translation-grok-long-'))
+		);
+		try {
+			const accountRoot = path.join(root, 'grok');
+			// Each segment is a legal name, but encoded as one Grok folder it passes 255 bytes.
+			const projectRoot = path.join(root, 'p'.repeat(100), 'q'.repeat(100), 'r'.repeat(100));
+			await fs.mkdir(path.join(accountRoot, 'sessions'), { recursive: true });
+			expect(encodeGrokCwdDirname(projectRoot)).toBeNull();
+			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
+			const identity = {
+				provider: 'grok' as const,
+				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				accountRoot,
+				projectRoot,
+			};
+			await expect((service as any).conversation(identity, 'tab', 'any-session')).rejects.toThrow(
+				'no supported session folder layout'
+			);
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
 		}
@@ -1141,6 +1195,82 @@ describe('provider translation Grok boundary', () => {
 				expect.objectContaining({ code: 'native-session-missing', tabId: 'tab' })
 			);
 			expect(plan.tabs).toEqual([expect.objectContaining({ tabId: 'tab', records: 0 })]);
+		} finally {
+			await fixture.cleanup();
+		}
+	});
+
+	it('carries a tab whose parked transcript is gone without re-reading that file at apply (#2406)', async () => {
+		const fixture = await claudeToGrok();
+		try {
+			const root = path.resolve(fixture.transcript, '../../../..');
+			const agent = fixture.stored();
+			fixture.setStored({
+				...agent,
+				aiTabs: [
+					{ ...agent.aiTabs[0], providerSessions: { grok: { agentSessionId: 'parked-grok' } } },
+				],
+			} as typeof agent);
+			// A previous migration of this tab archived the parked Grok transcript; its file is gone now.
+			const archived = {
+				...translationArtifact(
+					'transcript',
+					'grok:parked-grok',
+					'parked-grok/chat_history.jsonl',
+					Buffer.from('SYNTHETIC-parked')
+				),
+				sourcePath: path.join(
+					root,
+					'grok',
+					'sessions',
+					'gone',
+					'parked-grok',
+					'chat_history.jsonl'
+				),
+			};
+			vi.mocked(TranslationArchive.prototype.checkpoint).mockResolvedValue({
+				observed: {},
+				lineage: {},
+				conversations: [
+					{
+						tabId: 'tab',
+						nativeSessionId: 'native-one',
+						identity: { provider: 'claude-code' },
+						records: [],
+						artifacts: [archived],
+						limitations: [],
+					},
+				],
+				resources: [],
+				resourceBases: {},
+				providerRoots: {},
+			} as any);
+			const report = await fixture.service.run({
+				agentId: 'agent',
+				destination: 'grok',
+				action: 'plan',
+			});
+			expect(report.success).toBe(true);
+			expect(report.plan!.status).toBe('ready');
+			expect(report.plan!.limitations).toContainEqual(
+				expect.objectContaining({
+					code: 'native-session-missing',
+					tabId: 'tab',
+					message: expect.stringContaining('The source conversation is still carried'),
+				})
+			);
+			const journal = await new TranslationArchive('/unused').read('agent', report.plan!.id);
+			// The archived bytes stay with the tab, marked so apply does not look for the file.
+			expect(journal.conversations[0].artifacts).toContainEqual(
+				expect.objectContaining({
+					originPath: 'grok:parked-grok',
+					bytesBase64: archived.bytesBase64,
+					metadata: { nativeSessionMissing: true },
+				})
+			);
+			await expect(
+				(fixture.service as any).host(journal).assertSourceUnchanged(journal)
+			).resolves.toBeUndefined();
 		} finally {
 			await fixture.cleanup();
 		}

@@ -414,6 +414,8 @@ export async function readGrokSessionSnapshot(
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 	}
 	const found: string[] = [];
+	// Absence is confirmed only by a supported folder that was looked at and was not there.
+	let checked = 0;
 	for (const cwd of cwds) {
 		const folder = encodeGrokCwdDirname(cwd);
 		if (!folder) continue;
@@ -421,11 +423,20 @@ export async function readGrokSessionSnapshot(
 		await assertTranslationTarget(path.join(dir, 'summary.json'), confinement);
 		try {
 			const stat = await fs.lstat(dir);
-			if (stat.isDirectory()) found.push(dir);
+			if (!stat.isDirectory())
+				throw new Error(
+					'Selected Grok session folder is not a plain directory; it cannot be read as the session'
+				);
+			found.push(dir);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 		}
+		checked++;
 	}
+	if (checked === 0)
+		throw new Error(
+			'Selected Grok project path has no supported session folder layout; the session cannot be located'
+		);
 	if (found.length === 0)
 		throw new NativeSessionMissingError(
 			'Selected Grok session is missing under the selected account and project'
