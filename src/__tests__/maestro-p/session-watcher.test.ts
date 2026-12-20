@@ -17,6 +17,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import {
+	CLAUDE_PROJECT_SLUG_MAX,
 	DEFAULT_DISCOVERY_POLL_INTERVAL_MS,
 	DEFAULT_DISCOVERY_TIMEOUT_MS,
 	cwdSlug,
@@ -25,6 +26,7 @@ import {
 	findLatestSessionId,
 	isForkedFromRow,
 	noConversationFoundMessage,
+	projectDirsFor,
 	sessionTranscriptPath,
 } from '../../maestro-p/session-watcher';
 import { getErrorPatterns, matchErrorPattern } from '../../shared/agentErrorPatterns';
@@ -161,6 +163,50 @@ describe('session-watcher', () => {
 		it('points at <configDir>/projects/<slug>/<id>.jsonl, where claude writes it', () => {
 			const written = writeJsonl('abc-123');
 			expect(sessionTranscriptPath(configDir, cwd, 'abc-123')).toBe(written);
+		});
+	});
+
+	describe('a cwd whose slug is longer than claude keeps', () => {
+		// Measured on claude 2.1.353: a 245-character cwd got the folder of the first
+		// 200 slug characters plus `-attqyc`, and maestro-p crashed on ENAMETOOLONG
+		// looking for the full slug.
+		const longCwd = `/Users/test/${'x'.repeat(80)}/${'y'.repeat(80)}/${'z'.repeat(80)}/end`;
+		const capped = cwdSlug(longCwd).slice(0, CLAUDE_PROJECT_SLUG_MAX);
+
+		function writeLongJsonl(hash: string, sessionId: string): string {
+			const dir = path.join(configDir, 'projects', `${capped}-${hash}`);
+			fs.mkdirSync(dir, { recursive: true });
+			const full = path.join(dir, `${sessionId}.jsonl`);
+			fs.writeFileSync(full, '');
+			return full;
+		}
+
+		it('finds the capped folder by its prefix, and only hash-suffixed ones', () => {
+			writeLongJsonl('attqyc', 's1');
+			fs.mkdirSync(path.join(configDir, 'projects', `${capped}-x-other`), { recursive: true });
+			expect(projectDirsFor(configDir, longCwd)).toEqual([
+				path.join(configDir, 'projects', `${capped}-attqyc`),
+			]);
+		});
+
+		it('resolves a resumed transcript in whichever capped folder holds it', () => {
+			writeLongJsonl('aaaa1', 'other');
+			const written = writeLongJsonl('bbbb2', 'wanted');
+			expect(sessionTranscriptPath(configDir, longCwd, 'wanted')).toBe(written);
+		});
+
+		it('discovers a session whose folder appears after discovery starts', async () => {
+			const discovering = discoverSessionId({
+				configDir,
+				cwd: longCwd,
+				spawnTimestamp: Date.now() - 1000,
+				expectSessionId: 'late',
+				pollIntervalMs: FAST_POLL_MS,
+				timeoutMs: 2000,
+			});
+			await sleep(FAST_POLL_MS * 3);
+			const written = writeLongJsonl('cccc3', 'late');
+			await expect(discovering).resolves.toEqual({ sessionId: 'late', jsonlPath: written });
 		});
 	});
 

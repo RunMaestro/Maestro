@@ -83,6 +83,7 @@ import {
 	expandPromptTabs,
 	opensEmojiPicker,
 	screenShowsEmojiPicker,
+	submitKeystrokes,
 	PICKER_ESCAPE_GAP_MS,
 	PICKER_ESCAPE_SETTLE_MS,
 	normalizeInjectedText,
@@ -2154,6 +2155,26 @@ describe('TuiDriver', () => {
 			expect(mockPtyProcess.write).toHaveBeenLastCalledWith('\r');
 		});
 
+		it('moves to the line start before each Enter when the prompt ends in a backslash', async () => {
+			// Measured live (claude 2.1.353): Enter right after `\` is the editor's
+			// line-break key, so the run failed as prompt_truncated minus its `\`.
+			const driver = await makeDriver();
+			feed('❯ \n');
+			mockPtyProcess.write.mockClear();
+			const sending = driver.send('the path is C:\\temp\\');
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			await sending;
+			vi.advanceTimersByTime(SEND_ENTER_DELAY_MS + SUBMIT_ENTER_RETRY_INTERVAL_MS);
+			expect(mockPtyProcess.write.mock.calls.slice(1)).toEqual([['\u0001\r'], ['\u0001\r']]);
+			driver.resubmit();
+			expect(mockPtyProcess.write).toHaveBeenLastCalledWith('\u0001\r');
+		});
+
+		it('submits a prompt with a backslash mid-text with a plain Enter', () => {
+			expect(submitKeystrokes('a \\\nb')).toBe('\r');
+			expect(submitKeystrokes('a\\ \n')).toBe('\u0001\r');
+		});
+
 		it('never types a raw tab, which claude would read as the Tab key', async () => {
 			const driver = await makeDriver();
 			feed('❯ \n');
@@ -2873,6 +2894,20 @@ describe('TuiDriver', () => {
 				expect(outcome).toMatchObject({ submitted: false, refusal: 'editor-unavailable' });
 			}
 			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+		});
+
+		it('moves to the line start before submitting a steer that ends in a backslash', async () => {
+			// Measured live: Enter right after `\` added a line break and dropped the `\`.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			simulateEditorEcho();
+
+			const outcome = await driver.inject('the path is C:\\temp\\');
+
+			expect(outcome).toMatchObject({ submitted: true });
+			const writes = mockPtyProcess.write.mock.calls.map((c) => c[0] as string);
+			expect(writes.at(-1)).toBe('\u0001\r');
 		});
 
 		it('sends no Escape when no picker painted, as mid-turn it would interrupt', async () => {

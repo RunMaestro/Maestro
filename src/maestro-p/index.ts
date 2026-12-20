@@ -32,6 +32,7 @@ import { JsonlTailer, type ParseErrorPayload } from './jsonl-tailer';
 import {
 	isSlashCommandPrompt,
 	localCommandOutput,
+	promptBlockedByHookMessage,
 	unknownSlashCommandError,
 } from './local-command-row';
 import { extractExitPlanText } from './plan-mode';
@@ -479,6 +480,11 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	let graceTimer: NodeJS.Timeout | null = null;
 	// A slash-command prompt's output row arrived: the turn ends with its grace.
 	let localCommandEnded = false;
+	// True once this turn wrote an assistant row; see promptBlockedByHookMessage.
+	let assistantRowSeen = false;
+	// claude put the prompt back in its editor (see promptBlockedByHookMessage),
+	// where `/quit` would be appended to it and submitted.
+	let promptBackInComposer = false;
 	// Fires if no JSONL entry has arrived within firstByteTimeoutSeconds of the
 	// TUI starting. Distinct from the idle watchdog: this catches a turn that
 	// NEVER produces output (prompt lost to a startup modal, claude wedged
@@ -807,7 +813,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		// session. The next turn to resume it then reads that row as its own
 		// echo and fails with prompt_truncated. So a turn that never started
 		// is ended without typing anything (see TuiDriver.quit).
-		const quitOptions = { discardTypedInput: !firstEntrySeen };
+		const quitOptions = { discardTypedInput: !firstEntrySeen || promptBackInComposer };
 
 		if (options.stopped) {
 			stopTailers();
@@ -897,6 +903,20 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			return;
 		}
 
+		// A UserPromptSubmit hook blocked the prompt, so no turn is coming: end
+		// as `claude -p` does, with the hook's notice as a successful result, rather
+		// than waiting out `--max-wait` and failing as a timeout. Only before the
+		// turn's first reply: a steer the hook blocks mid-turn writes the same row,
+		// and that turn goes on.
+		const blockedByHook = assistantRowSeen ? null : promptBlockedByHookMessage(e);
+		if (blockedByHook !== null) {
+			process.stderr.write(`maestro-p: a UserPromptSubmit hook blocked the prompt.\n`);
+			promptBackInComposer = true;
+			reply.setIfEmpty(blockedByHook);
+			finalize({ isError: false, exitCode: 0 });
+			return;
+		}
+
 		// A local slash command (`/compact`, `/clear`) ends with its output row
 		// instead of an `end_turn`, so that row is the end of the turn (see
 		// local-command-row.ts). The result carries the session id the row was
@@ -943,6 +963,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		if (message && message.model === '<synthetic>') return;
 
 		if (e.type === 'assistant' && message) {
+			assistantRowSeen = true;
 			// Any new entry invalidates a pending end_turn grace timer.
 			if (graceTimer) {
 				clearTimeout(graceTimer);

@@ -72,13 +72,32 @@ export function localCommandOutput(entry: unknown): string | null {
  * every other row.
  */
 export function unknownSlashCommandError(entry: unknown): string | null {
+	const text = informationalText(entry);
+	return text !== null && UNKNOWN_COMMAND.test(text) ? text : null;
+}
+
+// A UserPromptSubmit hook that exits 2 blocks the prompt: claude records this
+// informational row, puts the prompt back in its editor, and no turn follows
+// (claude 2.1.353). `claude -p` ends there too, with the row's text as a
+// successful result and no turns.
+const PROMPT_BLOCKED_BY_HOOK = /^UserPromptSubmit operation blocked by hook\b/;
+
+/**
+ * Claude's notice that a UserPromptSubmit hook blocked the prompt, ANSI-stripped
+ * and trimmed, when `entry` is that row. Null for every other row.
+ */
+export function promptBlockedByHookMessage(entry: unknown): string | null {
+	const text = informationalText(entry);
+	return text !== null && PROMPT_BLOCKED_BY_HOOK.test(text) ? text : null;
+}
+
+function informationalText(entry: unknown): string | null {
 	if (!entry || typeof entry !== 'object') return null;
 	const e = entry as Record<string, unknown>;
 	if (e.type !== 'system' || e.subtype !== 'informational' || typeof e.content !== 'string') {
 		return null;
 	}
-	const text = stripAnsiCodes(e.content).trim();
-	return UNKNOWN_COMMAND.test(text) ? text : null;
+	return stripAnsiCodes(e.content).trim();
 }
 
 function contentText(content: unknown): string | null {

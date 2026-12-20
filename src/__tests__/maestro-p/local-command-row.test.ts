@@ -14,6 +14,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	isSlashCommandPrompt,
 	localCommandOutput,
+	promptBlockedByHookMessage,
 	unknownSlashCommandError,
 } from '../../maestro-p/local-command-row';
 
@@ -183,6 +184,29 @@ describe('unknownSlashCommandError', () => {
 		expect(unknownSlashCommandError(systemOutputRow)).toBeNull();
 		expect(unknownSlashCommandError(compactOutputRow)).toBeNull();
 		expect(unknownSlashCommandError(null)).toBeNull();
+	});
+});
+
+describe('promptBlockedByHookMessage', () => {
+	// The row claude 2.1.353 wrote when a UserPromptSubmit hook exited 2.
+	const blockedRow = {
+		type: 'system',
+		subtype: 'informational',
+		content:
+			'UserPromptSubmit operation blocked by hook:\n[exit 2]: blocked by policy\n\n\nOriginal prompt: hi',
+		level: 'warning',
+	};
+
+	it('returns the notice for the hook-block row', () => {
+		expect(promptBlockedByHookMessage(blockedRow)).toBe(blockedRow.content);
+	});
+
+	it('does not fire on other informational rows', () => {
+		expect(
+			promptBlockedByHookMessage({ ...blockedRow, content: 'Unknown command: /commit' })
+		).toBeNull();
+		expect(promptBlockedByHookMessage({ ...blockedRow, subtype: 'local_command' })).toBeNull();
+		expect(promptBlockedByHookMessage(null)).toBeNull();
 	});
 });
 

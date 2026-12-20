@@ -283,6 +283,19 @@ const PANEL_SCREEN = /\besc\s*(?:to\s*)?(?:can|clo|go\s*ba|exi)|\btype to sea/i;
 // Bound on afterPromptScreen; the refusal is one short line.
 const AFTER_PROMPT_SCREEN_CAP = 4096;
 
+// claude's editor reads an Enter right after a `\` as its line-break shortcut: it
+// drops the `\`, adds a newline and submits nothing, and the next Enter submits
+// the prompt without its last backslash, which the echo check fails as
+// prompt_truncated (claude 2.1.353). Ctrl+A first moves the cursor to the start
+// of the line, where Enter submits the whole text. Both keys can share a write.
+const LINE_START_KEY = '\u0001';
+const ENDS_WITH_BACKSLASH = /\\\s*$/;
+
+/** The keys that submit `typed` from claude's editor (see LINE_START_KEY). */
+export function submitKeystrokes(typed: string): string {
+	return ENDS_WITH_BACKSLASH.test(typed) ? `${LINE_START_KEY}\r` : '\r';
+}
+
 export function escapeComposerModeKey(text: string): string {
 	return COMPOSER_MODE_KEYS.test(text) ? ` ${text}` : text;
 }
@@ -684,6 +697,8 @@ export class TuiDriver extends EventEmitter {
 	private injectionsInFlight = 0;
 	/** send()'s pending submit taps; see cancelSubmitRetries(). */
 	private submitTapTimers: Array<ReturnType<typeof setTimeout>> = [];
+	/** What send()'s taps and resubmit() write; see submitKeystrokes(). */
+	private submitKeys = '\r';
 	private tapsSent = 0;
 	/** Date.now() when confirmHeldDialog last answered a dialog; see DIALOG_ANSWER_TAP_QUIET_MS. */
 	private lastDialogAnswerAt: number | null = null;
@@ -1268,6 +1283,7 @@ export class TuiDriver extends EventEmitter {
 			process.stderr.write('maestro-p: typing the prompt again after the dialog.\n');
 		}
 		const slashCommand = typed.trimStart().startsWith('/');
+		this.submitKeys = submitKeystrokes(typed);
 		const sendEnter = (tap: number) => {
 			if (this.exited) return;
 			if (tap > 0 && slashCommand && !this.slashRetryIsSafe(typed)) return;
@@ -1279,7 +1295,7 @@ export class TuiDriver extends EventEmitter {
 				return;
 			}
 			try {
-				this.ptyProcess?.write('\r');
+				this.ptyProcess?.write(this.submitKeys);
 			} catch {
 				// PTY may have torn down between writes; the exit/quit path will
 				// surface it.
@@ -1598,7 +1614,7 @@ export class TuiDriver extends EventEmitter {
 		}
 
 		try {
-			this.ptyProcess.write('\r');
+			this.ptyProcess.write(submitKeystrokes(typed));
 		} catch {
 			return { submitted: false, refusal: 'tui-exited' };
 		}
@@ -1671,7 +1687,7 @@ export class TuiDriver extends EventEmitter {
 		// An Enter on a dialog confirms its highlighted option. Its rule answers it.
 		if (this.dialogOwnsKeyboard()) return;
 		try {
-			this.ptyProcess.write('\r');
+			this.ptyProcess.write(this.submitKeys);
 		} catch {
 			// PTY may already be tearing down; exit/quit path will surface it.
 		}
