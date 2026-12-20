@@ -16,7 +16,7 @@ const METHODS: Record<string, string> = {
 	app: 'getDiagnostics',
 	attachments: 'delete getPath list load save',
 	autorun:
-		'createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
+		'countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
 	bmad: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	browser: 'clearSessionData createTab relayAction relayClose relayFrame relayInput relayOpen',
 	campaign: 'list record show',

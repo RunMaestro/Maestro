@@ -93,7 +93,7 @@ import { isCodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { isHarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import { TAB_EDITABLE_KEYS, withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
 import { setTabThinkingMode } from '../../services/tabThinkingMode';
-import { starHostedTab, updateHostedTab } from '../../services/hostedTurns';
+import { hostedTargetOf, starHostedTab, updateHostedTab } from '../../services/hostedTurns';
 import {
 	isStationPointer,
 	liftBusyReason,
@@ -1046,6 +1046,17 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						return;
 					}
 
+					// A hosted agent's start settles once its host took the run, or refused it,
+					// so the caller hears which. Any other run's start settles when the run ends.
+					if (hostedTargetOf(findSession(dispatch.sessionId))) {
+						try {
+							await startBatchRun(dispatch.sessionId, batchConfig, folderPath);
+							reply.ok();
+						} catch (err) {
+							reply.fail(errorMessage(err));
+						}
+						return;
+					}
 					reply.ok();
 					startBatchRun(dispatch.sessionId, batchConfig, folderPath).catch((err) => {
 						logger.error('[Remote] Failed to start auto-run:', undefined, err);
@@ -1129,7 +1140,11 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					logger.error('[Remote] Visible goal run failed:', undefined, err);
 				});
 
-				if (!(await waitForGoalRunStart(sessionId, runPromise))) {
+				if (
+					!(await waitForGoalRunStart(sessionId, runPromise, {
+						settlesOnStart: !!hostedTargetOf(session),
+					}))
+				) {
 					reply.fail(
 						'The desktop app did not start the goal run (check the Auto Run prompt template and Settings)',
 						{ code: 'LAUNCH_FAILED' }

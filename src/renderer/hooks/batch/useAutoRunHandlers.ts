@@ -27,6 +27,7 @@ import {
 	waitForGoalRunStart,
 } from '../remote/goalRunLaunch';
 import { autoRunListingTruncation } from '../../../shared/autoRunDocumentLimit';
+import { HostedAutoRunNotStartedError, hostedTargetOf } from '../../services/hostedTurns';
 
 /**
  * Tree node structure for Auto Run document tree
@@ -317,6 +318,8 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			// Documents stay with the parent session's autoRunFolderPath; execution targets the worktree agent
 			const runPromise = Promise.resolve(startBatchRun(targetSessionId, config, folderPath));
 			void runPromise.catch((error: unknown) => {
+				// The host's refusal already has its own toast, with the host's reason.
+				if (error instanceof HostedAutoRunNotStartedError) return;
 				notifyToast({
 					type: 'error',
 					title: 'Auto Run failed',
@@ -324,7 +327,11 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 				});
 			});
 			// Confirm startup, not completion. The existing runner keeps ownership after this reply.
-			return requestedSessionId ? waitForGoalRunStart(targetSessionId, runPromise) : true;
+			if (!requestedSessionId) return true;
+			const target = selectSessionById(targetSessionId)(useSessionStore.getState());
+			return waitForGoalRunStart(targetSessionId, runPromise, {
+				settlesOnStart: !!hostedTargetOf(target),
+			});
 		},
 		[startBatchRun, setBatchRunnerModalOpen]
 	);

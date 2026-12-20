@@ -63,13 +63,24 @@ export function clearGoalRunLaunches(): void {
  * settles when the whole run ENDS - so losing this race means "bailed during
  * startup", not "finished". Either way the store is re-read rather than assumed,
  * because a very short run could legitimately complete before we observe it.
+ *
+ * `settlesOnStart` is for a hosted agent: its `startBatchRun` resolves once the
+ * host took the run (and rejects when the host refused it), while the run's
+ * state reaches this store later, through the mirror. A resolution is then the
+ * start itself, not a run that bailed.
  */
 export function waitForGoalRunStart(
 	sessionId: string,
 	runPromise: Promise<void>,
-	options: { timeoutMs?: number } = {}
+	options: { timeoutMs?: number; settlesOnStart?: boolean } = {}
 ): Promise<boolean> {
-	const { timeoutMs = 15000 } = options;
+	const { timeoutMs = 15000, settlesOnStart = false } = options;
+	if (settlesOnStart) {
+		return runPromise.then(
+			() => true,
+			() => false
+		);
+	}
 	if (isBatchRunning(sessionId)) return Promise.resolve(true);
 
 	return new Promise<boolean>((resolve) => {
