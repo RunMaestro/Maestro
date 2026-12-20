@@ -349,7 +349,7 @@ export function AgentEnvVarsSection({
 									knownAuthDirs={knownAuthDirs}
 									onChange={(updatedValue) => onEnvVarValueChange(key, updatedValue, enabled)}
 									onBlur={() => onEnvVarsBlur()}
-									className="flex-[2] p-2 rounded border bg-transparent outline-none text-xs font-mono"
+									className="p-2 rounded border bg-transparent outline-none text-xs font-mono"
 									containerClassName="flex-[2] min-w-0"
 									style={{
 										borderColor: theme.colors.border,
