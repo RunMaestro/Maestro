@@ -974,35 +974,43 @@ describe('ToastContainer over the floating media player', () => {
 		// margin is assertable here.)
 		expect(screen.getByTestId('toast-stack').style.bottom).toBe('172px');
 	});
+});
 
-	describe('action buttons', () => {
-		it('renders each button and runs its action without dismissing the toast', () => {
-			const showItemInFolder = vi.fn().mockResolvedValue(undefined);
-			(window as any).maestro = { ...(window as any).maestro, shell: { showItemInFolder } };
-			setStoreToasts([
-				createMockToast({
-					dismissible: true,
-					duration: 0,
-					actions: [
-						{ label: 'Copy path', action: { kind: 'copy-text', text: '/Desktop/p.zip' } },
-						{ label: 'Reveal', action: { kind: 'reveal-path', path: '/Desktop/p.zip' } },
-					],
-				}),
-			]);
+describe('Toast action buttons', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
 
-			render(<ToastContainer theme={mockTheme} />);
-			expect(screen.getAllByTestId('toast-action').map((b) => b.textContent)).toEqual([
-				'Copy path',
-				'Reveal',
-			]);
+	afterEach(() => {
+		vi.useRealTimers();
+	});
 
-			fireEvent.click(screen.getByText('Reveal'));
-			act(() => {
-				vi.advanceTimersByTime(500);
-			});
+	it('renders each button and runs its action without dismissing the toast', () => {
+		const showItemInFolder = vi.fn().mockResolvedValue(undefined);
+		(window as any).maestro = { ...(window as any).maestro, shell: { showItemInFolder } };
+		setStoreToasts([
+			createMockToast({
+				dismissible: true,
+				duration: 0,
+				actions: [
+					{ label: 'Copy path', action: { kind: 'copy-text', text: '/Desktop/p.zip' } },
+					{ label: 'Reveal', action: { kind: 'reveal-path', path: '/Desktop/p.zip' } },
+				],
+			}),
+		]);
 
-			expect(showItemInFolder).toHaveBeenCalledWith('/Desktop/p.zip');
-			expect(useNotificationStore.getState().toasts).toHaveLength(1);
+		render(<ToastContainer theme={mockTheme} />);
+		expect(screen.getAllByTestId('toast-action').map((b) => b.textContent)).toEqual([
+			'Copy path',
+			'Reveal',
+		]);
+
+		fireEvent.click(screen.getByText('Reveal'));
+		act(() => {
+			vi.advanceTimersByTime(500);
 		});
+
+		expect(showItemInFolder).toHaveBeenCalledWith('/Desktop/p.zip');
+		expect(useNotificationStore.getState().toasts).toHaveLength(1);
 	});
 });
