@@ -2059,6 +2059,12 @@ html[data-studio] [data-composer-card] [data-studio-composer-menu] {
 	order: 0;
 }
 
+/* The inner toggle row becomes a toolbar item when its parent dissolves.
+   Leave the spare space to the picker dock instead of splitting it here. */
+html[data-studio] [data-composer-card] [data-testid='toolbar-toggle-group'] > div {
+	margin-left: 0;
+}
+
 html[data-studio] [data-composer-card] [data-permission-mode] {
 	order: 1;
 }
