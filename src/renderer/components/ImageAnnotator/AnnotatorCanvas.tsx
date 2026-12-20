@@ -36,12 +36,13 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { getStroke } from 'perfect-freehand';
 import getSvgPathFromStroke from './getSvgPathFromStroke';
-import type {
-	Shape,
-	ShapeKind,
-	ShapeStyle,
-	TextBox,
-	UseAnnotatorStateReturn,
+import {
+	isFillableShapeTool,
+	type Shape,
+	type ShapeKind,
+	type ShapeStyle,
+	type TextBox,
+	type UseAnnotatorStateReturn,
 } from './useAnnotatorState';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useEventListener } from '../../hooks/utils/useEventListener';
@@ -209,6 +210,7 @@ export const AnnotatorCanvas = forwardRef<SVGSVGElement, AnnotatorCanvasProps>(
 			editingTextId,
 			selectedTextId,
 			tool,
+			shapeFilled,
 			view,
 			setView,
 			beginStroke,
@@ -521,7 +523,13 @@ export const AnnotatorCanvas = forwardRef<SVGSVGElement, AnnotatorCanvasProps>(
 						y1: pt[1],
 						x2: pt[0],
 						y2: pt[1],
-						style: { color: penColor, size: penSize, filled: true },
+						// Arrows ignore `filled` (the head is always solid); squares and
+						// circles take the S / C toggle, border by default.
+						style: {
+							color: penColor,
+							size: penSize,
+							filled: isFillableShapeTool(tool) ? shapeFilled : true,
+						},
 					});
 				}
 				return;

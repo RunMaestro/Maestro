@@ -15,6 +15,8 @@ function makeState(overrides: Partial<UseAnnotatorStateReturn> = {}): UseAnnotat
 	return {
 		tool: 'pen',
 		setTool: vi.fn(),
+		activateTool: vi.fn(),
+		shapeFilled: false,
 		strokes: [],
 		shapes: [],
 		texts: [],

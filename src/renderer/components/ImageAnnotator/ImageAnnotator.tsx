@@ -209,10 +209,12 @@ function ImageAnnotatorContent({
 	const handleKeepEditing = useCallback(() => setConfirmingDiscard(false), []);
 
 	// Single-key tool hotkeys. Mnemonic where the tool value diverges from the
-	// key: S -> rect (Square), C -> ellipse (Circle). Skipped while one of the
-	// annotator's own text fields is being edited (the textarea must receive the
-	// letters) and whenever a modifier is held so app-level shortcuts still work.
-	const setTool = state.setTool;
+	// key: S -> rect (Square), C -> ellipse (Circle). Pressing S or C again while
+	// that tool is active toggles filled / border (see `activateTool`). Skipped
+	// while one of the annotator's own text fields is being edited (the textarea
+	// must receive the letters) and whenever a modifier is held so app-level
+	// shortcuts still work.
+	const activateTool = state.activateTool;
 	useEventListener(
 		'keydown',
 		(event) => {
@@ -222,7 +224,7 @@ function ImageAnnotatorContent({
 			const tool = TOOL_HOTKEYS[e.key.toLowerCase()];
 			if (!tool) return;
 			e.preventDefault();
-			setTool(tool);
+			activateTool(tool);
 		},
 		{ target: typeof document !== 'undefined' ? document : null }
 	);
