@@ -731,6 +731,114 @@ describe('WindowContext', () => {
 			expect(windows().moveSession).toHaveBeenCalledTimes(2);
 		});
 
+		it.each(['duplicate-parent', 'child'])(
+			'moves the unit shown together in its own window when moving %s',
+			async (target) => {
+				const [parent, child, other] = seedLinkedUnit();
+				const liftedTo = {
+					peer: 'station',
+					agentId: 'host-parent',
+					at: 1,
+					hostRemoteId: 'ssh-station',
+				};
+				useSessionStore.setState({
+					sessions: [
+						{ ...parent, liftedTo },
+						createMockSession({ id: 'duplicate-parent', liftedTo }),
+						child,
+						other,
+					],
+				});
+				vi.mocked(windows().list).mockResolvedValue([
+					makeInfo({ id: 'primary-1', isMain: true }),
+					makeInfo({ id: 'win-2', sessionIds: ['parent'] }),
+					makeInfo({ id: 'win-3', sessionIds: ['duplicate-parent', 'child'] }),
+				]);
+				vi.mocked(windows().create).mockResolvedValue(makeInfo({ id: 'win-4' }));
+				const { result } = renderHook(() => useWindowContext(), { wrapper });
+				await waitFor(() => expect(result.current.windows).toHaveLength(3));
+				await act(async () => {
+					expect(await result.current.moveSessionToNewWindow(target)).toMatchObject({
+						moved: true,
+						movedAgentIds: ['duplicate-parent', 'child'],
+					});
+				});
+				expect(windows().create).toHaveBeenCalledWith(['duplicate-parent', 'child'], undefined);
+				expect(windows().moveSession).toHaveBeenCalledTimes(2);
+				expect(windows().moveSession).toHaveBeenCalledWith('duplicate-parent', 'win-3', 'win-4');
+				expect(windows().moveSession).toHaveBeenCalledWith('child', 'win-3', 'win-4');
+			}
+		);
+
+		it('collects a split duplicate worktree using its host identity', async () => {
+			const [parent, child, other] = seedLinkedUnit();
+			const duplicate = { ...child, id: 'duplicate-child' };
+			useSessionStore.setState({ sessions: [parent, child, duplicate, other] });
+			vi.mocked(windows().list).mockResolvedValue([
+				makeInfo({ id: 'primary-1', isMain: true }),
+				makeInfo({ id: 'win-2', sessionIds: ['parent', 'child'] }),
+				makeInfo({ id: 'win-3', sessionIds: ['duplicate-child'] }),
+			]);
+			vi.mocked(windows().create).mockResolvedValue(makeInfo({ id: 'win-4' }));
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(3));
+			await act(async () => {
+				expect(await result.current.moveSessionToNewWindow('duplicate-child')).toMatchObject({
+					moved: true,
+					movedAgentIds: ['parent', 'child', 'duplicate-child'],
+				});
+			});
+			expect(windows().create).toHaveBeenCalledWith(
+				['parent', 'child', 'duplicate-child'],
+				undefined
+			);
+			expect(windows().moveSession).toHaveBeenCalledWith('parent', 'win-2', 'win-4');
+			expect(windows().moveSession).toHaveBeenCalledWith('child', 'win-2', 'win-4');
+			expect(windows().moveSession).toHaveBeenCalledWith('duplicate-child', 'win-3', 'win-4');
+		});
+
+		it('keeps saved worktree parentage while the host roster is unavailable', async () => {
+			const [parent, child, other] = seedLinkedUnit();
+			usePeerMirrorStore.getState().reset();
+			useSessionStore.setState({
+				sessions: [parent, { ...child, parentSessionId: parent.id }, other],
+			});
+			vi.mocked(windows().create).mockResolvedValue(makeInfo({ id: 'win-3' }));
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(2));
+			await act(async () => {
+				expect(await result.current.moveSessionToNewWindow('child')).toMatchObject({
+					moved: true,
+					movedAgentIds: ['parent', 'child'],
+				});
+			});
+			expect(windows().create).toHaveBeenCalledWith(['parent', 'child'], undefined);
+		});
+
+		it('honors a known host agent with no parent over its stale saved worktree parentage', async () => {
+			const [parent, child, other] = seedLinkedUnit();
+			const [peer] = Object.values(usePeerMirrorStore.getState().peers);
+			usePeerMirrorStore.getState().hydrate([
+				{
+					...peer,
+					agents: peer.agents.map((agent) => ({ ...agent, parentSessionId: undefined })),
+				},
+			]);
+			useSessionStore.setState({
+				sessions: [parent, { ...child, parentSessionId: parent.id }, other],
+			});
+			vi.mocked(windows().create).mockResolvedValue(makeInfo({ id: 'win-3' }));
+			const { result } = renderHook(() => useWindowContext(), { wrapper });
+			await waitFor(() => expect(result.current.windows).toHaveLength(2));
+			await act(async () => {
+				expect(await result.current.moveSessionToNewWindow('child')).toMatchObject({
+					moved: true,
+					movedAgentIds: ['child'],
+				});
+			});
+			expect(windows().create).toHaveBeenCalledWith(['child'], undefined);
+		});
+
 		it('guards the last primary-owned row even if it is a duplicate host pointer', async () => {
 			seedLinkedUnit(false);
 			const liftedTo = {

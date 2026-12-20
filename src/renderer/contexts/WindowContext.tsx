@@ -38,6 +38,7 @@ import {
 } from 'react';
 import { formatWindowTitle, type WindowInfo } from '../../shared/window-types';
 import type { WindowCommandResult } from '../../shared/windowCommands';
+import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { selectNeedsInputCount, useSessionStore } from '../stores/sessionStore';
 import { notifyToast } from '../stores/notificationStore';
 import { selectGroupsPlusEnabled, useSettingsStore } from '../stores/settingsStore';
@@ -200,25 +201,55 @@ export interface WindowMoveResult {
 	error?: string;
 }
 
-/** Read linked station relationships at gesture time, while keeping local worktree units intact. */
-function agentMoveSessions(): Session[] {
+/** Read each window's visible station relationships, retaining raw local worktree units. */
+function agentMoveSessions(resolveOwner: (sessionId: string) => string | null): Session[] {
 	const { sessions, groups } = useSessionStore.getState();
 	const { links } = useFederationStationStore.getState();
 	if (!links.some((link) => link.linked)) return sessions;
-	const projected = projectStationSidebar(
-		sessions,
-		groups,
-		links,
-		Object.values(usePeerMirrorStore.getState().peers),
-		useSettingsStore.getState().federationHostedAgents === true,
-		false
+	const peers = Object.values(usePeerMirrorStore.getState().peers);
+	const hosting = useSettingsStore.getState().federationHostedAgents === true;
+	const project = (rows: Session[]) =>
+		projectStationSidebar(rows, groups, links, peers, hosting, false).sessions;
+
+	// A station's pointers are deduplicated separately in each window. Prefer the
+	// parent row actually shown beside a worktree over the global canonical pointer.
+	const sessionsByOwner = new Map<string | null, Session[]>();
+	for (const session of sessions) {
+		const owner = resolveOwner(session.id);
+		const owned = sessionsByOwner.get(owner) ?? [];
+		owned.push(session);
+		sessionsByOwner.set(owner, owned);
+	}
+	const localRows = new Map(
+		[...sessionsByOwner.values()].flatMap(project).map((session) => [session.id, session])
 	);
-	const projectedRows = new Map(projected.sessions.map((session) => [session.id, session]));
-	// The sidebar deduplicates pointers within each window. Keep every stored row
-	// here, since another window may show a row the all-session projection omitted.
+
+	// Only when the parent lives elsewhere, consult the all-session projection.
+	// Use the host identity rather than a local row ID, since a duplicate child
+	// can be visible in its window without surviving global deduplication.
+	const globalRows = new Map<string, Map<string, Session>>();
+	for (const row of project(sessions)) {
+		const remoteId = stationRemoteOfGroup(row.groupId);
+		const pointer = readLiftedTo(row.liftedTo);
+		if (!remoteId || !pointer) continue;
+		const hostRows = globalRows.get(remoteId) ?? new Map<string, Session>();
+		hostRows.set(pointer.agentId, row);
+		globalRows.set(remoteId, hostRows);
+	}
+	const knownAgents = new Map(
+		peers.map((peer) => [peer.remoteId, new Set(peer.agents.map((agent) => agent.id))])
+	);
+	// Registry moves and the primary-empty guard still account for every stored
+	// row, including pointers omitted by a window's sidebar projection.
 	return sessions.map((session) => {
-		const row = projectedRows.get(session.id);
-		return row && stationRemoteOfGroup(row.groupId) ? row : session;
+		const row = localRows.get(session.id);
+		const remoteId = stationRemoteOfGroup(row?.groupId);
+		const pointer = readLiftedTo(row?.liftedTo);
+		if (!row || !remoteId || !pointer || !knownAgents.get(remoteId)?.has(pointer.agentId))
+			return session;
+		const parentSessionId =
+			row.parentSessionId ?? globalRows.get(remoteId)?.get(pointer.agentId)?.parentSessionId;
+		return { ...row, parentSessionId };
 	});
 }
 
@@ -595,7 +626,7 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 	 */
 	const moveUnitsToNewWindow = useCallback(
 		async (rootIds: string[], bounds?: { x: number; y: number }): Promise<WindowMoveResult> => {
-			const sessions = agentMoveSessions();
+			const sessions = agentMoveSessions(resolveOwnerWindowId);
 			const allIds = [...new Set(rootIds.flatMap((id) => resolveAgentUnit(sessions, id)))];
 			if (allIds.length === 0) return { moved: false, error: 'No agents to move' };
 			const blocked = blocksEmptyingPrimary(sessions, allIds);
@@ -630,7 +661,7 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 	 */
 	const moveUnitsToWindow = useCallback(
 		async (rootIds: string[], targetWindowId: string): Promise<WindowMoveResult> => {
-			const sessions = agentMoveSessions();
+			const sessions = agentMoveSessions(resolveOwnerWindowId);
 			const allIds = [...new Set(rootIds.flatMap((id) => resolveAgentUnit(sessions, id)))];
 			const moves: Array<{ sessionId: string; fromWindowId: string }> = [];
 			for (const id of allIds) {
