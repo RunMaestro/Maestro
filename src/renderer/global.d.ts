@@ -3283,9 +3283,15 @@ interface MaestroAPI {
 			peakBufferPercent: number;
 			bufferSizeKb: number;
 			autoStopRequested: boolean;
+			autoStopReason?: import('../shared/profilingOptions').ProfilingAutoStopReason | null;
+			maxDurationMs?: number | null;
+			remainingMs?: number | null;
+			sendTo?: import('../shared/profilingOptions').ProfilingSendTarget | null;
 			error?: string;
 		}>;
-		startProfiling: () => Promise<{
+		startProfiling: (
+			options?: import('../shared/profilingOptions').ProfilingStartOptions
+		) => Promise<{
 			success: boolean;
 			active: boolean;
 			startedAt: number;
@@ -3295,6 +3301,10 @@ interface MaestroAPI {
 			peakBufferPercent: number;
 			bufferSizeKb: number;
 			autoStopRequested: boolean;
+			autoStopReason?: import('../shared/profilingOptions').ProfilingAutoStopReason | null;
+			maxDurationMs?: number | null;
+			remainingMs?: number | null;
+			sendTo?: import('../shared/profilingOptions').ProfilingSendTarget | null;
 			error?: string;
 		}>;
 		stopProfiling: () => Promise<{
@@ -3306,7 +3316,9 @@ interface MaestroAPI {
 			durationMs: number;
 			peakBufferPercent?: number;
 			autoStopped?: boolean;
+			autoStopReason?: import('../shared/profilingOptions').ProfilingAutoStopReason | null;
 			bufferExhausted?: boolean;
+			handoff?: import('../shared/profilingOptions').ProfilingHandoffResult | null;
 			error?: string;
 		}>;
 		profilingRunInBackground: () => Promise<{ success: boolean }>;
@@ -3334,7 +3346,7 @@ interface MaestroAPI {
 		) => () => void;
 		onProfilingAutoStopped: (
 			handler: (event: {
-				reason: 'buffer-full';
+				reason: import('../shared/profilingOptions').ProfilingAutoStopReason;
 				active: boolean;
 				startedAt: number;
 				elapsedMs: number;

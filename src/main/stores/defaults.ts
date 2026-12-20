@@ -128,6 +128,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	totalActiveTimeMs: 0,
 	delegationMilestone: 0,
 	lastSelectedPromptId: null,
+	profilingStartChoice: null,
 	modalSizes: {},
 	concertoStageFloating: false,
 	concertoStagePosition: null,

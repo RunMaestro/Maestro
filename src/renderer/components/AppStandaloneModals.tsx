@@ -17,6 +17,7 @@ import { DebugApplicationStatsModal } from './DebugApplicationStatsModal';
 import { DebugAgentProbeModal } from './DebugAgentProbeModal';
 import { WidgetGallery } from './widgets/WidgetGallery';
 import { ProfilingCaptureModal } from './ProfilingCaptureModal';
+import { ProfilingStartModal } from './ProfilingStartModal';
 import { useProfilingAutoStop } from '../hooks/ui/useProfilingAutoStop';
 import { WindowsWarningModal } from './WindowsWarningModal';
 import { OnboardingSeriesHost } from './OnboardingSeriesHost';
@@ -253,6 +254,8 @@ function AppStandaloneModalsInner({
 		setDebugAgentProbeOpen,
 		profilingCaptureOpen,
 		setProfilingCaptureOpen,
+		profilingStartOpen,
+		setProfilingStartOpen,
 		playgroundOpen,
 		setPlaygroundOpen,
 		marketplaceModalOpen,
@@ -380,6 +383,11 @@ function AppStandaloneModalsInner({
 
 			{/* --- DEBUG: WIDGET GALLERY (self-subscribes to the widgetGallery modal) --- */}
 			<WidgetGallery theme={theme} />
+
+			{/* --- PERFORMANCE PROFILING: START (time cap, target agent) --- */}
+			{profilingStartOpen && (
+				<ProfilingStartModal theme={theme} onClose={() => setProfilingStartOpen(false)} />
+			)}
 
 			{/* --- PERFORMANCE PROFILING: STOP + BUNDLE PROGRESS --- */}
 			{profilingCaptureOpen && (

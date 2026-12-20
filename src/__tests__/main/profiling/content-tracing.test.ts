@@ -275,4 +275,103 @@ describe('profiling/content-tracing', () => {
 			expect(mockGetTraceBufferUsage.mock.calls.length).toBe(callsWhileRecording);
 		});
 	});
+
+	describe('time cap and target agent', () => {
+		const target = { agentId: 'agent-1', agentName: 'Maestro' };
+
+		it('ends a capped recording through the same auto-stop handler, naming the cap', async () => {
+			vi.useFakeTimers();
+			const mod = await loadModule();
+			const onAutoStop = vi.fn();
+			mod.setProfilingAutoStopHandler(onAutoStop);
+			await mod.startProfiling(['toplevel'], 'desktop', { maxDurationMs: 30_000, sendTo: null });
+
+			await vi.advanceTimersByTimeAsync(29_000);
+			expect(onAutoStop).not.toHaveBeenCalled();
+			expect(mod.getProfilingStatus().remainingMs).toBe(1_000);
+
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(onAutoStop).toHaveBeenCalledTimes(1);
+			expect(onAutoStop).toHaveBeenCalledWith('time-limit');
+			expect(mod.getProfilingStatus()).toMatchObject({
+				autoStopRequested: true,
+				autoStopReason: 'time-limit',
+			});
+		});
+
+		it('lets a full buffer end a capped recording first, and asks only once', async () => {
+			vi.useFakeTimers();
+			const mod = await loadModule();
+			const onAutoStop = vi.fn();
+			mod.setProfilingAutoStopHandler(onAutoStop);
+			await mod.startProfiling(['toplevel'], 'desktop', { maxDurationMs: 5_000, sendTo: null });
+
+			mockGetTraceBufferUsage.mockResolvedValue({ value: 1, percentage: 0.9 });
+			await tickWatchdog();
+			await vi.advanceTimersByTimeAsync(10_000);
+
+			expect(onAutoStop).toHaveBeenCalledTimes(1);
+			expect(onAutoStop).toHaveBeenCalledWith('buffer-full');
+			expect(mod.getProfilingStatus().autoStopReason).toBe('buffer-full');
+		});
+
+		it('never fires the cap after the recording was stopped', async () => {
+			vi.useFakeTimers();
+			const mod = await loadModule();
+			const onAutoStop = vi.fn();
+			mod.setProfilingAutoStopHandler(onAutoStop);
+			await mod.startProfiling(['toplevel'], 'desktop', { maxDurationMs: 5_000, sendTo: null });
+
+			await mod.stopProfiling('/tmp/trace.json');
+			await vi.advanceTimersByTimeAsync(10_000);
+
+			expect(onAutoStop).not.toHaveBeenCalled();
+		});
+
+		it('reports the cap, time left, and target while recording', async () => {
+			vi.useFakeTimers();
+			const mod = await loadModule();
+			await mod.startProfiling(['toplevel'], 'desktop', { maxDurationMs: 60_000, sendTo: target });
+			await vi.advanceTimersByTimeAsync(15_000);
+
+			expect(mod.getProfilingStatus()).toMatchObject({
+				maxDurationMs: 60_000,
+				remainingMs: 45_000,
+				sendTo: target,
+			});
+		});
+
+		it('reports no cap for a "buffer full" recording', async () => {
+			const mod = await loadModule();
+			await mod.startProfiling(['toplevel']);
+			expect(mod.getProfilingStatus()).toMatchObject({
+				maxDurationMs: null,
+				remainingMs: null,
+				sendTo: null,
+			});
+		});
+
+		it('carries the target and the stop reason into the outcome', async () => {
+			vi.useFakeTimers();
+			const mod = await loadModule();
+			mod.setProfilingAutoStopHandler(vi.fn());
+			await mod.startProfiling(['toplevel'], 'desktop', { maxDurationMs: 1_000, sendTo: target });
+			await vi.advanceTimersByTimeAsync(1_000);
+
+			const outcome = await mod.stopProfiling('/tmp/trace.json');
+
+			expect(outcome).toMatchObject({
+				autoStopped: true,
+				autoStopReason: 'time-limit',
+				sendTo: target,
+			});
+		});
+
+		it('reports a user stop with no auto-stop reason', async () => {
+			const mod = await loadModule();
+			await mod.startProfiling(['toplevel'], 'desktop', { maxDurationMs: 60_000, sendTo: target });
+			const outcome = await mod.stopProfiling('/tmp/trace.json');
+			expect(outcome).toMatchObject({ autoStopped: false, autoStopReason: null, sendTo: target });
+		});
+	});
 });

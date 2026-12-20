@@ -16,8 +16,13 @@ The built-in profiler records what Maestro is doing while you reproduce the slow
 
 Open the command palette with `Cmd+K` (`Ctrl+K` on Windows and Linux), type **profiling**, and choose **Debug: Start Performance Profiling**.
 
+A small dialog opens first. Press `Enter` to start, or `Escape` to cancel.
+
+- **Stop after**: `30s`, `1m`, `2m`, `5m`, or `Buffer full`. The capture ends itself when the time is up. It still ends early if the trace buffer fills first, because past that point events are dropped. The first default is `1m`; after that the dialog opens on your last choice.
+- **Send the result to an agent for analysis**: pick an agent (type to filter the list). When the profile is saved, that agent gets a new tab with a prompt to analyze the file. An agent named "Maestro" is picked for you the first time, if you have one. An agent on an SSH remote is marked "file is on this Mac", because the profile is saved on this computer.
+
 <Note>
-While a trace is recording, the wand icon in the top-left corner glows red and pulses. That's your reminder that profiling is on - it keeps running until you stop it.
+While a trace is recording, the wand icon in the top-left corner glows red and pulses. That's your reminder that profiling is on - it keeps running until the time limit, a full trace buffer, or you stop it.
 </Note>
 
 ### Step 2: Reproduce the slowness
@@ -37,6 +42,10 @@ With recording on, do the things that feel slow:
 Open the command palette again (`Cmd+K`) and choose **Debug: End Performance Profiling**. This option only appears while a recording is active.
 
 Maestro opens a Save dialog with a default name like `maestro-profile-2026-06-28T14-30-00.zip` on your Desktop. Pick a location and save. A progress window then shows the capture being stopped and compressed - a large trace can take tens of seconds to zip, so the bar keeps you posted until the file is written.
+
+When the time limit or a full trace buffer ends the capture, there is no Save dialog: the profile goes to your Desktop. A notification then shows the full path, with **Copy path** and **Reveal** buttons, and names the agent that got the file if you chose one. It stays until you dismiss it, and it shows even when in-app notifications are turned off, because it is the result of something you asked for.
+
+You can do the same from a terminal. `maestro-cli profiling start --max 1m --send-to Maestro` starts a capture that ends itself after a minute and sends the result to the agent named Maestro. `maestro-cli profiling status` shows the time left and the target.
 
 ### Step 4: Send us the trace
 

@@ -128,9 +128,13 @@ describe('Debug Preload API', () => {
 					categories: ['toplevel'],
 				});
 
-				const result = await api.startProfiling();
+				const options = {
+					maxDurationMs: 60_000,
+					sendTo: { agentId: 'agent-1', agentName: 'Maestro' },
+				};
+				const result = await api.startProfiling(options);
 
-				expect(mockInvoke).toHaveBeenCalledWith('debug:startProfiling');
+				expect(mockInvoke).toHaveBeenCalledWith('debug:startProfiling', options);
 				expect(result.active).toBe(true);
 			});
 

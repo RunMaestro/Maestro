@@ -2474,9 +2474,11 @@ Start/stop a Chromium performance capture in the desktop app (for perf iteration
 
 Begin a performance capture (no-ops if one is already recording)
 
-| Option   | Description                    | Default |
-| -------- | ------------------------------ | ------- |
-| `--json` | Output as JSON (for scripting) | -       |
+| Option              | Description                                                                                                                 | Default |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--max <duration>`  | Stop after 30s, 1m, 2m, or 5m (or "full": run until the trace buffer fills). The app then ends and saves the capture itself | -       |
+| `--send-to <agent>` | Agent (name or ID) that gets the saved profile in a new tab for analysis, however the capture ends                          | -       |
+| `--json`            | Output as JSON (for scripting)                                                                                              | -       |
 
 ## `maestro-cli profiling stop`
 
@@ -2489,7 +2491,7 @@ Stop the capture and write the compressed .zip bundle to --output
 
 ## `maestro-cli profiling status`
 
-Report whether a capture is currently recording
+Report whether a capture is recording, its buffer use, time cap, time left, and target agent
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

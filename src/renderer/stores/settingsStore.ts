@@ -15,6 +15,10 @@
  */
 
 import { create } from 'zustand';
+import {
+	parseProfilingStartChoice,
+	type ProfilingStartChoice,
+} from '../../shared/profilingOptions';
 import type { BrowserConfirmPolicy } from '../../shared/coworkingBrowser';
 import { isWindowsPlatform } from '../utils/platformUtils';
 import type {
@@ -481,6 +485,8 @@ export interface SettingsStoreState
 	openspecEnabled: boolean;
 	bmadEnabled: boolean;
 	lastSelectedPromptId: string | null;
+	/** Last choices in the performance-profiling start dialog; null until first used. */
+	profilingStartChoice: ProfilingStartChoice | null;
 	spellCheck: boolean;
 	confirmQuitWhileBusy: boolean;
 }
@@ -597,6 +603,7 @@ export interface SettingsStoreActions
 	setOpenspecEnabled: (value: boolean) => void;
 	setBmadEnabled: (value: boolean) => void;
 	setLastSelectedPromptId: (value: string | null) => void;
+	setProfilingStartChoice: (value: ProfilingStartChoice) => void;
 	setSpellCheck: (value: boolean) => void;
 	setConfirmQuitWhileBusy: (value: boolean) => void;
 
@@ -848,6 +855,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		openspecEnabled: true,
 		bmadEnabled: true,
 		lastSelectedPromptId: null,
+		profilingStartChoice: null,
 		spellCheck: false,
 		confirmQuitWhileBusy: true,
 
@@ -1479,6 +1487,11 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		setLastSelectedPromptId: (value) => {
 			set({ lastSelectedPromptId: value });
 			window.maestro.settings.set('lastSelectedPromptId', value);
+		},
+
+		setProfilingStartChoice: (value) => {
+			set({ profilingStartChoice: value });
+			window.maestro.settings.set('profilingStartChoice', value);
 		},
 
 		setSpellCheck: (value) => {
@@ -2687,6 +2700,9 @@ export async function loadAllSettings(): Promise<void> {
 		if (allSettings['lastSelectedPromptId'] !== undefined)
 			patch.lastSelectedPromptId = allSettings['lastSelectedPromptId'] as string | null;
 
+		if (allSettings['profilingStartChoice'] !== undefined)
+			patch.profilingStartChoice = parseProfilingStartChoice(allSettings['profilingStartChoice']);
+
 		if (allSettings['spellCheck'] !== undefined)
 			patch.spellCheck = allSettings['spellCheck'] as boolean;
 
@@ -2955,6 +2971,7 @@ export function getSettingsActions() {
 		setAutoRunInactivityTimeoutMin: state.setAutoRunInactivityTimeoutMin,
 		setAutoRunMaxTaskDurationMin: state.setAutoRunMaxTaskDurationMin,
 		setLastSelectedPromptId: state.setLastSelectedPromptId,
+		setProfilingStartChoice: state.setProfilingStartChoice,
 		setAnnotatorPenColor: state.setAnnotatorPenColor,
 		setAnnotatorPenSize: state.setAnnotatorPenSize,
 		setAnnotatorThinning: state.setAnnotatorThinning,

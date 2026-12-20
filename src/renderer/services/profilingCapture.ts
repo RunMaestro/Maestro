@@ -15,8 +15,14 @@
 import { create } from 'zustand';
 import { useModalStore } from '../stores/modalStore';
 import { notifyToast, useNotificationStore } from '../stores/notificationStore';
+import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { useUIStore } from '../stores/uiStore';
 import { captureException } from '../utils/sentry';
+import type {
+	ProfilingAutoStopReason,
+	ProfilingHandoffResult,
+	ProfilingStartOptions,
+} from '../../shared/profilingOptions';
 
 export type ProfilingCapturePhase =
 	| 'idle'
@@ -39,6 +45,10 @@ export interface ProfilingCaptureState {
 	errorMessage: string | null;
 	/** The user dismissed the modal while the flow was still running. */
 	backgrounded: boolean;
+	/** Why the app ended the recording itself; null when the user stopped it. */
+	autoStopReason: ProfilingAutoStopReason | null;
+	/** What became of handing the bundle to the agent chosen at start; null when none was. */
+	handoff: ProfilingHandoffResult | null;
 }
 
 const INITIAL: ProfilingCaptureState = {
@@ -52,6 +62,8 @@ const INITIAL: ProfilingCaptureState = {
 	peakBufferPercent: 0,
 	errorMessage: null,
 	backgrounded: false,
+	autoStopReason: null,
+	handoff: null,
 };
 
 export const useProfilingCaptureStore = create<ProfilingCaptureState>()(() => INITIAL);
@@ -74,17 +86,41 @@ function reopenModal(): void {
 	useModalStore.getState().openModal('profilingCapture');
 }
 
+/**
+ * One sentence on where the bundle went after it was saved, or null when no
+ * agent was chosen. Shared by the result toast and the capture modal.
+ */
+export function describeProfilingHandoff(handoff: ProfilingHandoffResult | null): string | null {
+	if (!handoff) return null;
+	if (handoff.delivered) return `Sent to ${handoff.agentName} for analysis in a new tab.`;
+	return `Not sent to ${handoff.agentName}: ${handoff.error || 'the agent did not accept it'}. The file is kept.`;
+}
+
+/**
+ * The result of a capture the user started and waited for. Stays until
+ * dismissed and shows even with in-app toasts off: it is the answer to an
+ * explicit action, not ambient noise, and its buttons are the next step.
+ */
 function announceBackgroundResult(): void {
 	dropProgressToast();
 	const s = useProfilingCaptureStore.getState();
 	if (s.phase === 'done') {
+		const handoffLine = describeProfilingHandoff(s.handoff);
 		notifyToast({
-			color: s.bufferExhausted ? 'yellow' : 'green',
+			color: s.bufferExhausted || (s.handoff && !s.handoff.delivered) ? 'yellow' : 'green',
 			title: 'Performance profile saved',
-			message: s.savedPath ? `Saved to ${s.savedPath}` : 'Click for details.',
+			message: [s.savedPath ? `Saved to ${s.savedPath}` : 'Click for details.', handoffLine]
+				.filter(Boolean)
+				.join(' '),
 			dismissible: true,
+			showWhenToastsOff: true,
 			onClick: reopenModal,
-			flashWhenToastsOff: true,
+			actions: s.savedPath
+				? [
+						{ label: 'Copy path', action: { kind: 'copy-text', text: s.savedPath } },
+						{ label: 'Reveal', action: { kind: 'reveal-path', path: s.savedPath } },
+					]
+				: undefined,
 		});
 	} else if (s.phase === 'error') {
 		notifyToast({
@@ -92,8 +128,8 @@ function announceBackgroundResult(): void {
 			title: 'Performance profile failed',
 			message: s.errorMessage || 'Failed to save profile',
 			dismissible: true,
+			showWhenToastsOff: true,
 			onClick: reopenModal,
-			flashWhenToastsOff: true,
 		});
 	}
 }
@@ -154,6 +190,8 @@ export function startProfilingCapture(): void {
 					bundleSize: res.bundleSizeBytes,
 					bufferExhausted: Boolean(res.bufferExhausted),
 					peakBufferPercent: res.peakBufferPercent ?? 0,
+					autoStopReason: res.autoStopReason ?? null,
+					handoff: res.handoff ?? null,
 				});
 			}
 		} catch (err) {
@@ -191,4 +229,55 @@ export function runProfilingCaptureInBackground(): void {
 export function resetProfilingCapture(): void {
 	if (isProfilingCaptureRunning(useProfilingCaptureStore.getState().phase)) return;
 	useProfilingCaptureStore.setState(INITIAL);
+}
+
+/**
+ * Begin a recording with the options chosen in the start dialog (time cap,
+ * target agent). The options live with the recording in the main process, so a
+ * stop from the palette, the cap, the buffer watchdog, or the CLI honors them.
+ * @returns Whether the recording started.
+ */
+export async function startProfilingRecording(options: ProfilingStartOptions): Promise<boolean> {
+	const ui = useUIStore.getState();
+	try {
+		const res = await window.maestro.debug.startProfiling(options);
+		if (res?.success && res.active) {
+			// A finished earlier run (its result toast dismissed) is still parked in
+			// the store; a new recording starts its stop flow clean.
+			resetProfilingCapture();
+			ui.setProfilingActive(true);
+			ui.setProfilingBufferPercent(0);
+			notifyCenterFlash({
+				message: 'Performance profiling started',
+				color: 'green',
+				detail: describeProfilingStart(options),
+			});
+			return true;
+		}
+		notifyToast({
+			color: 'red',
+			title: 'Profiling',
+			message: res?.error || 'Failed to start profiling',
+			flashWhenToastsOff: true,
+		});
+	} catch (err) {
+		notifyToast({
+			color: 'red',
+			title: 'Profiling',
+			message: 'Failed to start profiling',
+			flashWhenToastsOff: true,
+		});
+		captureException(err);
+	}
+	return false;
+}
+
+/** The flash detail after a start: how it ends, and where the result goes. */
+export function describeProfilingStart(options: ProfilingStartOptions): string {
+	const seconds = options.maxDurationMs === null ? null : Math.round(options.maxDurationMs / 1000);
+	const ends =
+		seconds === null
+			? 'Reproduce the lag. Ends automatically when the trace buffer fills.'
+			: `Reproduce the lag. Ends after ${seconds < 60 ? `${seconds}s` : `${Math.round(seconds / 60)}m`}, or sooner if the trace buffer fills.`;
+	return options.sendTo ? `${ends} The result goes to ${options.sendTo.agentName}.` : ends;
 }

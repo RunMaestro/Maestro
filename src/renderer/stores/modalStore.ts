@@ -458,6 +458,7 @@ export type ModalId =
 	| 'debugAgentProbe'
 	| 'widgetGallery'
 	| 'profilingCapture'
+	| 'profilingStart'
 	| 'playground'
 	| 'logViewer'
 	| 'processMonitor'
@@ -1010,6 +1011,10 @@ export function getModalActions() {
 		setProfilingCaptureOpen: (open: boolean) =>
 			open ? openModal('profilingCapture') : closeModal('profilingCapture'),
 
+		// Start Performance Profiling dialog (time cap, target agent)
+		setProfilingStartOpen: (open: boolean) =>
+			open ? openModal('profilingStart') : closeModal('profilingStart'),
+
 		// Confirmation Modal
 		setConfirmModalOpen: (open: boolean) => (open ? openModal('confirm') : closeModal('confirm')),
 		setConfirmModalMessage: (message: string) => updateModalData('confirm', { message }),
@@ -1346,6 +1351,7 @@ export function useModalActions() {
 	const debugApplicationStatsOpen = useModalStore(selectModalOpen('debugApplicationStats'));
 	const debugAgentProbeOpen = useModalStore(selectModalOpen('debugAgentProbe'));
 	const profilingCaptureOpen = useModalStore(selectModalOpen('profilingCapture'));
+	const profilingStartOpen = useModalStore(selectModalOpen('profilingStart'));
 	const confirmModalOpen = useModalStore(selectModalOpen('confirm'));
 	const confirmData = useModalStore(selectModalData('confirm'));
 	const quitConfirmModalOpen = useModalStore(selectModalOpen('quitConfirm'));
@@ -1482,6 +1488,7 @@ export function useModalActions() {
 
 		// Profiling Capture Modal
 		profilingCaptureOpen,
+		profilingStartOpen,
 
 		// Confirmation Modal
 		confirmModalOpen,

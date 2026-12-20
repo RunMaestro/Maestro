@@ -25,6 +25,7 @@ export {
 export { DEFAULT_TRACE_CATEGORIES, TRACE_BUFFER_SIZE_KB } from './categories';
 export type { ProfilingStatus, StopProfilingResult, StopProfilingOutcome } from './types';
 export type { ProfilingOrigin } from './content-tracing';
+export { handOffProfileToAgent, type NewAITabWithPromptSender } from './handoff';
 
 function buildMetadata(tracePath: string, outcome: StopProfilingOutcome): ProfileMetadata {
 	const mem = process.memoryUsage();

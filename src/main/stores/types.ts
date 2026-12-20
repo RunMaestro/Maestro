@@ -131,6 +131,8 @@ export interface MaestroSettings {
 	delegationMilestone: number;
 	// Last prompt edited in Settings → Maestro Prompts (restored on reopen)
 	lastSelectedPromptId: string | null;
+	// Last choices in the Start Performance Profiling dialog (null until first used)
+	profilingStartChoice: import('../../shared/profilingOptions').ProfilingStartChoice | null;
 	// Spell check in input areas
 	spellCheck: boolean;
 	// Ask before quitting or closing the main window while agents are working
