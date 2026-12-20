@@ -69,6 +69,16 @@ import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import { MAX_CLOSED_TAB_HISTORY } from '../../../shared/closedTabHistory';
 import { reopenClosedTabWithTiling } from '../../../renderer/utils/panelLayout';
+import { planLiftedSettingsSync } from '../../../shared/maestro-lib/agents/lift-settings-sync';
+import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
+import { startLiftedAgentSettingsSync } from '../../../renderer/services/liftedAgentSettingsSync';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import * as notificationStore from '../../../renderer/stores/notificationStore';
+import {
+	createMirroredPeer,
+	replacePeerAgents,
+} from '../../../shared/maestro-lib/client/peer-mirror';
 
 const mockGitService = gitService as {
 	isRepo: ReturnType<typeof vi.fn>;
@@ -301,6 +311,34 @@ describe('restoreSession - Migration logic', () => {
 			'/projects/myapp/.maestro/playbooks',
 		],
 		[
+			'sets the default Auto Run folder for a legacy SSH agent',
+			{
+				autoRunFolderPath: undefined,
+				projectRoot: '/projects/myapp',
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'r-box' },
+			},
+			'autoRunFolderPath',
+			'/projects/myapp/.maestro/playbooks',
+		],
+		[
+			'preserves a hosted agent existing Auto Run folder',
+			{
+				autoRunFolderPath: '/shared/playbooks',
+				liftedTo: { peer: 'box', agentId: 'host-1', at: 1 },
+			},
+			'autoRunFolderPath',
+			'/shared/playbooks',
+		],
+		[
+			'fills the default Auto Run folder for a malformed hosted pointer',
+			{
+				autoRunFolderPath: undefined,
+				liftedTo: { peer: 'box', agentId: '', at: 1 },
+			},
+			'autoRunFolderPath',
+			'/projects/myapp/.maestro/playbooks',
+		],
+		[
 			'sets fileTreeAutoRefreshInterval to 180 when missing',
 			{ fileTreeAutoRefreshInterval: undefined as any },
 			'fileTreeAutoRefreshInterval',
@@ -321,6 +359,94 @@ describe('restoreSession - Migration logic', () => {
 	])('%s', async (_label, overrides, field, expected) => {
 		const restored = await runRestore(overrides);
 		expect(restored[field]).toBe(expected);
+	});
+
+	it.each([
+		['legacy', undefined, false],
+		['legacy', '', true],
+		['station', undefined, true],
+		['station', '', false],
+	] as const)(
+		'preserves an unset hosted Auto Run folder (%s, folder=%s, hosting=%s)',
+		async (kind, folder, hosting) => {
+			const previousHosting = useSettingsStore.getState().federationHostedAgents;
+			useSettingsStore.setState({ federationHostedAgents: hosting });
+			try {
+				const restored = await runRestore({
+					autoRunFolderPath: folder,
+					liftedTo: {
+						peer: 'box',
+						agentId: 'host-1',
+						at: 1,
+						...(kind === 'station' ? { stationRemoteId: 'r-box' } : {}),
+					},
+				});
+				expect(restored.autoRunFolderPath).toBe(folder);
+			} finally {
+				useSettingsStore.setState({ federationHostedAgents: previousHosting });
+			}
+		}
+	);
+
+	it('does not turn a hosted agent restore into an Auto Run folder edit', async () => {
+		const session = createMockSession({
+			cwd: '/home/me/worktrees/build/x',
+			projectRoot: '/home/me/worktrees/build/x',
+			autoRunFolderPath: undefined,
+			liftedTo: { peer: 'box', agentId: 'host-1', at: 1 },
+		});
+		const host = {
+			...session,
+			id: 'host-1',
+			liftedTo: undefined,
+			autoRunFolderPath: '/home/me/maestro/.maestro/playbooks',
+		} as unknown as AgentRecord;
+		const baseline = planLiftedSettingsSync({
+			local: session as unknown as AgentRecord,
+			host,
+			now: 0,
+		}).baseline;
+		const restored = await runRestore(session);
+		const peer = replacePeerAgents(
+			createMirroredPeer({ peerId: 'box', remoteId: 'r-box', name: 'box' }),
+			[host],
+			[],
+			1
+		).peer;
+		const storageKey = 'maestro:federation:lifted-settings-baseline:v1';
+		const previousBaseline = localStorage.getItem(storageKey);
+		const previousHosting = useSettingsStore.getState().federationHostedAgents;
+		const previousFederation = window.maestro.federation;
+		const notify = vi.spyOn(notificationStore, 'notifyToast').mockReturnValue('toast-1');
+		const hostAction = vi.fn().mockResolvedValue({
+			ok: false,
+			code: 'invalid',
+			error:
+				'Peer "box": Error: ENOENT: no such file or directory, stat \'/home/me/worktrees/build/x/.maestro/playbooks\'',
+		});
+		let stop: (() => void) | undefined;
+		try {
+			vi.useFakeTimers();
+			localStorage.setItem(storageKey, JSON.stringify({ [session.id]: baseline }));
+			useSettingsStore.setState({ federationHostedAgents: true });
+			usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+			useSessionStore.setState({ sessionsReadOk: true, sessions: [restored] });
+			window.maestro.federation = { act: hostAction } as typeof window.maestro.federation;
+			stop = startLiftedAgentSettingsSync();
+			await act(async () => vi.advanceTimersByTimeAsync(300));
+
+			expect.soft(notify).not.toHaveBeenCalled();
+			expect(hostAction).not.toHaveBeenCalled();
+		} finally {
+			stop?.();
+			vi.useRealTimers();
+			notify.mockRestore();
+			window.maestro.federation = previousFederation;
+			useSettingsStore.setState({ federationHostedAgents: previousHosting });
+			usePeerMirrorStore.getState().hydrate([]);
+			if (previousBaseline === null) localStorage.removeItem(storageKey);
+			else localStorage.setItem(storageKey, previousBaseline);
+		}
 	});
 
 	it('drops persisted file-tree scan state so the Files panel reloads', async () => {
