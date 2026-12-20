@@ -502,7 +502,7 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 	{
 		id: 'local-models-refusal-side-step',
 		...inPanel('system-two'),
-		label: 'Side-step refusals automatically',
+		label: 'Side-step refusals',
 		description:
 			'When a model refuses a chat message, delete it with the refusal, ask the Refusal model, then continue on your own model',
 		keywords: [

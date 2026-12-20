@@ -184,7 +184,7 @@ export function modelMapOptionLabel(
 	endpoints: readonly LocalModelEndpoint[]
 ): string {
 	const label = MODEL_MAP_ROLE_LABELS[role];
-	return modelMap ? `${label}: ${modelMapSlotLabel(modelMap[role], endpoints)}` : label;
+	return modelMap ? `${label}: ${modelMapSlotLabel(modelMap[role], endpoints, role)}` : label;
 }
 
 export function buildAssignmentOptionGroups(

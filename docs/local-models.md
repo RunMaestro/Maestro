@@ -309,7 +309,7 @@ maestro-cli models assign git-drafts agent-model           # point a task at a s
 
 ### Side-step refusals
 
-Sometimes a model declines a message its safeguards flag by mistake. With **Side-step refusals automatically** on (**Models -> System Two**, above the tasks), Maestro handles it in the same tab:
+Sometimes a model declines a message its safeguards flag by mistake. With **Side-step refusals** set to the Refusal model (**Models -> System Two**, the first row of the task list), Maestro handles it in the same tab:
 
 1. It waits for the refused turn to end.
 2. It deletes your message and the refusal, from the tab and from the agent's own session, so the refusal does not color the rest of the conversation.

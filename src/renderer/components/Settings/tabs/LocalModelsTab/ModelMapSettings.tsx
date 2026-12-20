@@ -91,7 +91,7 @@ export function ModelMapSettings({ theme, models, endpoints }: ModelMapSettingsP
 		if (!isModelMapTaskRole(role)) {
 			return sideStepsRefusals
 				? 'Used when a model refuses a chat message.'
-				: 'Not used while "Side-step refusals automatically" is off.';
+				: 'Not used while Side-step refusals is Off.';
 		}
 		const tasks = tasksInheritingModelMapRole(assignments, role);
 		return tasks.length > 0

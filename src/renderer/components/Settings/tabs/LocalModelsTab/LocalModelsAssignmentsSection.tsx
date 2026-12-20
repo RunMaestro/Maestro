@@ -29,7 +29,7 @@
  * when it changes.
  */
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { getLocalModel } from '../../../../../shared/local-models/model-catalog';
 import { ToggleButtonGroup } from '../../../ToggleButtonGroup';
 import { AlertTriangle, Download, Loader2, Power, RefreshCw } from 'lucide-react';
@@ -87,6 +87,11 @@ export interface LocalModelsAssignmentsSectionProps {
 	 * the tab's `useSystemOne()`. Omitted where no task can run on it (System Two).
 	 */
 	systemOneEngine?: SystemOneEngineStanding;
+	/**
+	 * Rows drawn above the task rows, in the same card and the same columns. A
+	 * row whose choice is not a task assignment (Side-step refusals) goes here.
+	 */
+	leadingRows?: ReactNode;
 }
 
 /** What a System One source option and its readiness depend on. */
@@ -121,7 +126,8 @@ const FAIL_POLICY_COLUMN_STYLE = {
 	),
 };
 const FAIL_POLICY_COLUMN_CLASS = 'flex-shrink-0';
-const SOURCE_COLUMN_CLASS = 'w-56 flex-shrink-0';
+/** The width of a row's source picker, shared by every row of the card so the pickers line up. */
+export const SOURCE_COLUMN_CLASS = 'w-56 flex-shrink-0';
 
 export function LocalModelsAssignmentsSection({
 	theme,
@@ -130,6 +136,7 @@ export function LocalModelsAssignmentsSection({
 	endpoints,
 	failPolicies,
 	systemOneEngine,
+	leadingRows,
 }: LocalModelsAssignmentsSectionProps) {
 	const tasks = useMemo(() => tasksForSystem(system), [system]);
 	const assignments = useSettingsStore((s) => s.localModelAssignments);
@@ -211,6 +218,7 @@ export function LocalModelsAssignmentsSection({
 						<span className={SOURCE_COLUMN_CLASS}>Source</span>
 					</div>
 				)}
+				{leadingRows}
 				{tasks.map((task) => (
 					<TaskAssignmentRow
 						key={task.id}

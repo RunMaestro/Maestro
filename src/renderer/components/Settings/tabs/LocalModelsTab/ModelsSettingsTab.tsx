@@ -189,15 +189,13 @@ export function ModelsSettingsTab({ theme, nav }: ModelsSettingsTabProps) {
 						>
 							{MODELS_SETTINGS_PANEL_LABELS['system-two']}
 						</SettingsSectionHeading>
-						<div className="space-y-3">
-							<RefusalSideStepSetting theme={theme} />
-							<LocalModelsAssignmentsSection
-								theme={theme}
-								system="two"
-								models={models}
-								endpoints={endpoints}
-							/>
-						</div>
+						<LocalModelsAssignmentsSection
+							theme={theme}
+							system="two"
+							models={models}
+							endpoints={endpoints}
+							leadingRows={<RefusalSideStepSetting theme={theme} endpoints={endpoints.endpoints} />}
+						/>
 					</div>
 					<div data-setting-id="models-tier-defaults">
 						<SettingsSectionHeading

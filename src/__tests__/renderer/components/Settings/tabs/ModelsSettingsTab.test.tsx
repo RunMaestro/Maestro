@@ -401,26 +401,32 @@ describe('ModelsSettingsTab', () => {
 		expect(screen.getByTestId('model-map-refusal')).toBeInTheDocument();
 	});
 
-	it('puts the refusal switch between the Model Map and the tasks, and warns while no model is set', () => {
+	it('lists Side-step refusals as the first System Two row, picked Off or the Refusal model', () => {
 		useSettingsStore.setState({ refusalSideStepEnabled: false, modelMap: DEFAULT_MODEL_MAP });
 		render(<Harness />);
 		openPanel('System Two');
 
 		const setting = document.querySelector('[data-setting-id="local-models-refusal-side-step"]')!;
-		const modelMap = document.querySelector('[data-setting-id="local-models-model-map"]')!;
+		const tasks = screen.getByTestId('local-models-assignments-section-two');
 		const firstTask = screen.getByTestId(`local-models-task-${tasksForSystem('two')[0].id}`);
-		expect(
-			modelMap.compareDocumentPosition(setting) & Node.DOCUMENT_POSITION_FOLLOWING
-		).toBeTruthy();
+		expect(tasks).toContainElement(setting as HTMLElement);
 		expect(
 			setting.compareDocumentPosition(firstTask) & Node.DOCUMENT_POSITION_FOLLOWING
 		).toBeTruthy();
 		expect(setting).not.toHaveTextContent(/Nothing happens until/);
 
-		fireEvent.click(screen.getByRole('switch', { name: 'Side-step refusals automatically' }));
+		const picker = screen.getByLabelText('Side-step refusals') as HTMLSelectElement;
+		expect(picker.value).toBe('off');
+		// The option names the Model Map slot it maps to, and says when it is unset.
+		expect(screen.getByRole('option', { name: 'Refusal model: Not set' })).toBeInTheDocument();
+
+		fireEvent.change(picker, { target: { value: 'refusal' } });
 
 		expect(useSettingsStore.getState().refusalSideStepEnabled).toBe(true);
 		expect(setting).toHaveTextContent(/Nothing happens until you pick a Refusal model/);
+
+		fireEvent.change(picker, { target: { value: 'off' } });
+		expect(useSettingsStore.getState().refusalSideStepEnabled).toBe(false);
 	});
 
 	it('shows the tier defaults table on System Two, and on no other inner tab', () => {
