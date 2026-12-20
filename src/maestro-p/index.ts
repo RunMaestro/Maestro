@@ -78,6 +78,7 @@ import {
 import {
 	PROMPT_TAB_SPACES,
 	TuiDriver,
+	composerCommandWord,
 	escapeComposerModeKey,
 	expandPromptTabs,
 	normalizeInjectedText,
@@ -314,6 +315,28 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	const binPath = resolveBinPath();
 	const emitter = new JsonEmitter();
 	const startMs = Date.now();
+
+	// `exit` and its kin quit claude's TUI, and a lone `/` runs whatever command
+	// heads its list (see composerCommandWord). Nothing typed keeps them text, so
+	// refuse before spawning rather than end the turn as an anonymous tui_exited.
+	const commandWord = composerCommandWord(prompt);
+	if (commandWord !== null) {
+		const message =
+			commandWord === '/'
+				? 'A lone "/" runs the first command in claude\'s command list, so Maestro did not send it. Name the command, for example "/compact".'
+				: `"${commandWord}" on its own quits claude's TUI, so Maestro did not send it. Add a word to send it to the model.`;
+		process.stderr.write(`maestro-p: ${message}\n`);
+		emitter.emitInit({ sessionId: args.resumeSessionId ?? '', model: null, cwd });
+		emitter.emitResult({
+			sessionId: args.resumeSessionId ?? '',
+			durationMs: Date.now() - startMs,
+			isError: true,
+			error: message,
+		});
+		cleanupStreamJsonImages(tempImagePaths);
+		process.stdout.write('', () => process.exit(8));
+		return new Promise<never>(() => undefined);
+	}
 
 	// Resuming an id with no transcript behind it cannot work: claude's TUI quits
 	// on it and the turn dies as an anonymous `tui_exited`. That is every tab of

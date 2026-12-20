@@ -115,6 +115,16 @@ export const SEND_ENTER_DELAY_MS = 80;
 export const SUBMIT_ENTER_RETRIES = 4;
 export const SUBMIT_ENTER_RETRY_INTERVAL_MS = 750;
 
+// A prompt that ends in a `:` word (see EMOJI_PICKER_TAIL) gets one Escape
+// before its Enter, to close the emoji picker the word opened: Escape closes it
+// and leaves the text, and with no picker open it does nothing. The Escape waits
+// PICKER_ESCAPE_SETTLE_MS for the picker to open, and the Enter taps wait
+// PICKER_ESCAPE_GAP_MS more, as a terminal reads an ESC directly followed by CR
+// as Alt+Enter. Never before a slash command: there the Escape submitted nothing
+// (claude 2.1.353).
+export const PICKER_ESCAPE_SETTLE_MS = 300;
+export const PICKER_ESCAPE_GAP_MS = 300;
+
 // How many unread input bytes a macOS PTY holds. Every prompt loss seen in the
 // field has been an exact multiple of it. Named so the chunk budget below can
 // be checked against it rather than against a number in a comment.
@@ -229,6 +239,28 @@ export const PROMPT_TAB_SPACES = 4;
 // 2.1.353), which the echo and steer checks ignore as whitespace.
 const COMPOSER_MODE_KEYS = /^[!?]/;
 
+// Submitted alone, these quit claude's TUI instead of reaching the model, and a
+// lone `/` runs the first command of the autocomplete list (claude 2.1.353
+// compares the trimmed composer text, case-sensitively). `claude -p` sends any
+// of them as text. No keystroke keeps them text: spaces are trimmed, and a
+// zero-width space did not help. See composerCommandWord().
+const COMPOSER_COMMAND_WORDS: ReadonlySet<string> = new Set([
+	'exit',
+	'quit',
+	':q',
+	':q!',
+	':wq',
+	':wq!',
+	'/',
+]);
+
+// claude's editor opens its emoji picker on a `:` word at the cursor (a `:` at
+// the start or after whitespace, then at least one more character), and Enter
+// then CHOOSES the highlighted emoji: "about :qa" was sent as "about " plus the
+// Qatar flag (claude 2.1.353). Only the last word is at risk, as the cursor sits
+// at the end on submit. See PICKER_ESCAPE_SETTLE_MS.
+const EMOJI_PICKER_TAIL = /(?:^|\s):[^\s:]+$/;
+
 // claude's refusal of a slash command it does not have. On a fresh session it is
 // only painted, never written to the transcript (claude 2.1.353), so the run
 // would wait out its whole first-byte budget for a turn that is not coming.
@@ -247,6 +279,20 @@ const AFTER_PROMPT_SCREEN_CAP = 4096;
 
 export function escapeComposerModeKey(text: string): string {
 	return COMPOSER_MODE_KEYS.test(text) ? ` ${text}` : text;
+}
+
+/**
+ * The prompt itself when it is one of the words claude's TUI runs as its own
+ * command when submitted alone (see COMPOSER_COMMAND_WORDS), else null.
+ */
+export function composerCommandWord(text: string): string | null {
+	const word = text.trim();
+	return COMPOSER_COMMAND_WORDS.has(word) ? word : null;
+}
+
+/** True when submitting `text` would choose an emoji (see EMOJI_PICKER_TAIL). */
+export function opensEmojiPicker(text: string): boolean {
+	return !text.trimStart().startsWith('/') && EMOJI_PICKER_TAIL.test(text.trimEnd());
 }
 
 export function expandPromptTabs(text: string): string {
@@ -1227,9 +1273,20 @@ export class TuiDriver extends EventEmitter {
 			}
 		};
 		if (!this.turnStarted) this.afterPromptScreen = '';
+		let firstEnterAt = SEND_ENTER_DELAY_MS;
+		if (opensEmojiPicker(typed)) {
+			// See PICKER_ESCAPE_SETTLE_MS. On a dialog the Escape would cancel it.
+			this.submitTapTimers.push(
+				setTimeout(() => {
+					if (this.exited || this.dialogOwnsKeyboard()) return;
+					this.writeKey(ESCAPE);
+				}, PICKER_ESCAPE_SETTLE_MS)
+			);
+			firstEnterAt = PICKER_ESCAPE_SETTLE_MS + PICKER_ESCAPE_GAP_MS;
+		}
 		for (let tap = 0; tap <= SUBMIT_ENTER_RETRIES; tap += 1) {
 			this.submitTapTimers.push(
-				setTimeout(sendEnter, SEND_ENTER_DELAY_MS + tap * SUBMIT_ENTER_RETRY_INTERVAL_MS)
+				setTimeout(sendEnter, firstEnterAt + tap * SUBMIT_ENTER_RETRY_INTERVAL_MS)
 			);
 		}
 	}

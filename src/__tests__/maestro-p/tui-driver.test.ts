@@ -78,8 +78,12 @@ import {
 	DIALOG_ANSWER_TAP_QUIET_MS,
 	INJECT_ECHO_SETTLE_MS,
 	CLAUDE_PASTE_THRESHOLD_CHARS,
+	composerCommandWord,
 	escapeComposerModeKey,
 	expandPromptTabs,
+	opensEmojiPicker,
+	PICKER_ESCAPE_GAP_MS,
+	PICKER_ESCAPE_SETTLE_MS,
 	normalizeInjectedText,
 	MACOS_PTY_INPUT_QUEUE_BYTES,
 	PROMPT_CHUNK_DRAIN_TIMEOUT_MS,
@@ -1956,6 +1960,49 @@ describe('TuiDriver', () => {
 		});
 	});
 
+	describe('composerCommandWord()', () => {
+		it('names the words claude runs as its own command when submitted alone', () => {
+			for (const word of ['exit', 'quit', ':q', ':q!', ':wq', ':wq!', '/']) {
+				expect(composerCommandWord(word)).toBe(word);
+			}
+			// claude trims before it compares, so spaces do not keep the word text.
+			expect(composerCommandWord('  exit \n')).toBe('exit');
+		});
+
+		it('passes everything else, including other spellings claude sends to the model', () => {
+			for (const text of [
+				'Exit',
+				'EXIT',
+				'exit()',
+				'quit.',
+				':x',
+				':qa',
+				'bye',
+				'exit now',
+				'/compact',
+			]) {
+				expect(composerCommandWord(text)).toBeNull();
+			}
+		});
+	});
+
+	describe('opensEmojiPicker()', () => {
+		it('is true when the prompt ends in a `:` word at the start or after whitespace', () => {
+			expect(opensEmojiPicker(':qa')).toBe(true);
+			expect(opensEmojiPicker('Reply OK then :smile')).toBe(true);
+			expect(opensEmojiPicker('Reply OK then :smile  ')).toBe(true);
+			expect(opensEmojiPicker('thumbs\n:+1')).toBe(true);
+		});
+
+		it('is false for a `:` inside a word, earlier in the prompt, or in a slash command', () => {
+			expect(opensEmojiPicker('see foo:qa')).toBe(false);
+			expect(opensEmojiPicker('at 10:30')).toBe(false);
+			expect(opensEmojiPicker('the key :qa is fine')).toBe(false);
+			expect(opensEmojiPicker('ends with a colon:')).toBe(false);
+			expect(opensEmojiPicker('/model :qa')).toBe(false);
+		});
+	});
+
 	describe('between the typed prompt and the turn', () => {
 		useFakeTimersLifecycle();
 
@@ -2012,6 +2059,22 @@ describe('TuiDriver', () => {
 
 	describe('send()', () => {
 		useFakeTimersLifecycle();
+
+		it('closes the emoji picker with one Escape, then waits before the first Enter', async () => {
+			const driver = await makeDriver();
+			feed('❯ \n');
+			mockPtyProcess.write.mockClear();
+			const sending = driver.send('Reply OK then :smile');
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			await sending;
+			vi.advanceTimersByTime(PICKER_ESCAPE_SETTLE_MS);
+			expect(mockPtyProcess.write.mock.calls.slice(1)).toEqual([['\u001b']]);
+			// An ESC directly followed by CR reads as Alt+Enter.
+			vi.advanceTimersByTime(PICKER_ESCAPE_GAP_MS - 1);
+			expect(mockPtyProcess.write).toHaveBeenCalledTimes(2);
+			vi.advanceTimersByTime(1);
+			expect(mockPtyProcess.write).toHaveBeenLastCalledWith('\r');
+		});
 
 		it('never types a raw tab, which claude would read as the Tab key', async () => {
 			const driver = await makeDriver();
