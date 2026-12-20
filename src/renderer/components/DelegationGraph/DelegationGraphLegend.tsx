@@ -3,9 +3,13 @@
  * Delegation Graph mean, and how much of each is on screen.
  *
  * Every sample is drawn from the table the canvas itself draws from
- * (`DELEGATION_EDGE_LINES`, `DelegationEdgeBadge`,
+ * (`DELEGATION_EDGE_LINES`, `delegationEdgeWidth`, `DelegationEdgeBadge`,
  * `AGENT_DELEGATION_NODE_BORDER_STYLE`), so the legend cannot show a line or a
  * border the graph does not use.
+ *
+ * The dash and the badge say what an edge ALLOWS. Its width says how much
+ * travelled along it in the traffic window, so the width samples are drawn
+ * from traffic counts and not from a kind.
  *
  * It also ties two vocabularies together. The Peers tab of an agent's settings
  * writes the two bits as `R` and `W`; an edge writes them as `C` and `D`.
@@ -16,6 +20,7 @@ import { Plus, Unplug, X } from 'lucide-react';
 import { KeycapHint } from '../ui/Keycap';
 import type { Theme } from '../../types';
 import {
+	DELEGATION_TRAFFIC_WINDOW_DAYS,
 	describeDelegationGraphStats,
 	type DelegationGraphStats,
 } from '../../../shared/delegationGraph';
@@ -25,6 +30,7 @@ import {
 	DelegationEdgeBadge,
 	delegationEdgeColor,
 	delegationEdgeOpacity,
+	delegationEdgeWidth,
 	type DelegationEdgeKind,
 } from './edges/DelegationEdge';
 import {
@@ -45,7 +51,24 @@ export interface DelegationGraphLegendProps {
 	onDecreaseSpacing?: () => void;
 }
 
-const EDGE_KINDS: readonly DelegationEdgeKind[] = ['consult', 'delegate', 'both'];
+/**
+ * Without badges (View draws none) a `both` edge is a solid line like `delegate`,
+ * so View lists the two lines it can tell apart and Edit lists all three.
+ */
+const EDGE_KINDS: Record<'view' | 'edit', readonly DelegationEdgeKind[]> = {
+	view: ['consult', 'delegate'],
+	edit: ['consult', 'delegate', 'both'],
+};
+
+/** The access samples are drawn at the width of one hand-off. */
+const KIND_SAMPLE_TRAFFIC = { consults: 0, delegations: 1 };
+
+/** The width samples: none, a few, and enough to reach the widest line. */
+const TRAFFIC_SAMPLES: ReadonlyArray<{ count: number; label: string }> = [
+	{ count: 0, label: 'Hairline: nothing went this way' },
+	{ count: 4, label: 'A few consults or delegations' },
+	{ count: 49, label: 'Many: 49 or more draws the widest' },
+];
 
 const NODE_STATES: ReadonlyArray<{ state: AgentDelegationNodeState; label: string }> = [
 	{ state: 'in-scope', label: 'In this scope' },
@@ -61,12 +84,16 @@ function EdgeSample({
 	kind,
 	theme,
 	faint,
+	count = KIND_SAMPLE_TRAFFIC.delegations,
 }: {
 	kind: DelegationEdgeKind;
 	theme: Theme;
 	faint?: boolean;
+	/** The hand-offs the sample's width stands for. */
+	count?: number;
 }) {
 	const line = DELEGATION_EDGE_LINES[kind];
+	const width = delegationEdgeWidth({ consults: 0, delegations: count });
 	return (
 		<svg
 			width={SAMPLE_WIDTH}
@@ -80,7 +107,7 @@ function EdgeSample({
 				x2={SAMPLE_WIDTH}
 				y2={SAMPLE_HEIGHT / 2}
 				stroke={delegationEdgeColor(theme)}
-				strokeWidth={line.width}
+				strokeWidth={width}
 				strokeDasharray={line.dash}
 			/>
 		</svg>
@@ -167,7 +194,7 @@ export const DelegationGraphLegend = memo(function DelegationGraphLegend({
 						An arrow: who may reach whom
 					</h4>
 					<ul className="space-y-1.5">
-						{EDGE_KINDS.map((kind) => (
+						{EDGE_KINDS[mode].map((kind) => (
 							<li key={kind} className="flex items-center gap-2" data-edge-kind={kind}>
 								<EdgeSample kind={kind} theme={theme} />
 								{mode === 'edit' && <DelegationEdgeBadge kind={kind} theme={theme} />}
@@ -182,6 +209,25 @@ export const DelegationGraphLegend = memo(function DelegationGraphLegend({
 					<p className="mt-1.5" style={heading}>
 						<b>C</b> is consult, the <b>R</b> box on an agent&apos;s Peers tab. <b>D</b> is
 						delegate, the <b>W</b> box. Two arrows between a pair mean each can reach the other.
+					</p>
+				</section>
+
+				<section data-testid="delegation-graph-legend-traffic">
+					<h4 className="font-medium mb-1.5" style={heading}>
+						Its width: how much went that way
+					</h4>
+					<ul className="space-y-1.5">
+						{TRAFFIC_SAMPLES.map(({ count, label }) => (
+							<li key={count} className="flex items-center gap-2" data-traffic-count={count}>
+								<EdgeSample kind="delegate" theme={theme} count={count} />
+								<span style={text}>{label}</span>
+							</li>
+						))}
+					</ul>
+					<p className="mt-1.5" style={heading}>
+						Consults and delegations together, last {DELEGATION_TRAFFIC_WINDOW_DAYS} days. Each
+						direction is its own line.
+						{mode === 'edit' && ' Hover a badge for the counts.'}
 					</p>
 				</section>
 

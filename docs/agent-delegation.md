@@ -248,14 +248,16 @@ An agent's cluster follows both incoming and outgoing arrows, including indirect
 
 ### Reading the Graph
 
-An arrow from A to B means **A may reach B**. Two arrows between a pair mean each can reach the other, and the two can carry different access. All arrows have one color. The line tells the kinds apart:
+An arrow from A to B means **A may reach B**. Two arrows between a pair mean each can reach the other, and the two can carry different access. Each one is drawn as its own line, side by side. All arrows have one color. The dash and the badge tell the kinds apart:
 
 | Line                      | Badge   | Meaning                                                             |
 | ------------------------- | ------- | ------------------------------------------------------------------- |
-| Thin and dashed           | **C**   | Consult                                                             |
-| Thin and solid            | **D**   | Delegate                                                            |
-| Thick and solid           | **C D** | Consult and delegate                                                |
+| Dashed                    | **C**   | Consult                                                             |
+| Solid                     | **D**   | Delegate                                                            |
+| Solid                     | **C D** | Consult and delegate                                                |
 | Any of the three, fainter |         | The arrow comes from a group or worktree grant, and no row names it |
+
+The **width** of an arrow shows how much went that way in the last 30 days: the consults and delegations from A to B, counted together. An arrow nothing travelled is a hairline, and the width stops growing at about 50. The counts come from what the conversations keep: the questions in a consult tab, and the **Delegated to** notes `maestro-cli dispatch` leaves in the delegating agent's chat. A closed tab, or an old message dropped from a long chat, no longer counts.
 
 **C** is consult, the **R** square of the Peers tab. **D** is delegate, the **W** square. Badges appear on the editor's arrows and in the selected-agent panel. The buttons of the graph and the CLI call an arrow an **edge**.
 
@@ -270,7 +272,7 @@ In Edit mode, the border of a box tells you the state of the agent:
 
 To learn more about one relationship or one agent:
 
-- **Hover an arrow in Edit** to read it as a sentence ("Backend may consult Frontend"), with the source that produced it and the note on the row.
+- **Hover an arrow in Edit** to read it as a sentence ("Backend may consult Frontend"), with how much went that way ("3 consults, 1 delegation, last 30d"), the source that produced it, and the note on the row.
 - **Click an agent** to highlight its relationships. A panel lists who it **can reach** and who it is **reachable by**, and has an **Open Peers tab** button that takes you to that agent's settings.
 - **Legend** in the toolbar explains the lines and cluster navigation, and counts the agents, arrows, and mutual pairs on screen. In Edit it also explains node borders. The legend is open the first time, and the graph remembers whether you closed it.
 

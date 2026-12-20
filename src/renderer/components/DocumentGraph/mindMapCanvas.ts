@@ -238,7 +238,9 @@ export function drawLink(
 				: targetX > sourceX
 					? 0
 					: Math.PI;
-		const arrowSize = 9;
+		// Grows with a wide line (a busy Delegation Graph edge) so the head stays
+		// wider than the line it ends; every line up to 3 wide keeps the 9px head.
+		const arrowSize = Math.max(9, 3 + 2 * lineWidth);
 		ctx.beginPath();
 		ctx.moveTo(targetX, targetY);
 		ctx.lineTo(

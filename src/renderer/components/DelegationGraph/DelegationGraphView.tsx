@@ -94,6 +94,7 @@ import {
 	connectedAgentIds,
 	delegationEdgeId,
 	delegationEdgeRefusal,
+	delegationEdgeTraffic,
 	delegationGraphStats,
 	edgeBetween,
 	type DelegationGraphEdge,
@@ -175,6 +176,7 @@ import {
 import {
 	delegationEdgeMarker,
 	delegationEdgeTypes,
+	delegationEdgeWidth,
 	type DelegationEdgeData,
 } from './edges/DelegationEdge';
 import {
@@ -185,7 +187,11 @@ import {
 	type AgentDelegationNodeData,
 } from './nodes/AgentDelegationNode';
 import { useDelegationGraphLayout } from './useDelegationGraphLayout';
-import { useAgentsOffDelegationGraph, useDelegationGraphModel } from './useDelegationGraphModel';
+import {
+	useAgentsOffDelegationGraph,
+	useDelegationGraphModel,
+	useDelegationTraffic,
+} from './useDelegationGraphModel';
 
 export interface DelegationGraphViewProps {
 	theme: Theme;
@@ -373,7 +379,8 @@ function DelegationGraphCanvas({
 			),
 		};
 	}, [fullModel, connectedIds, hideUnconnected.value, isEditing, placedIds]);
-	const mindMapData = useMemo(() => delegationMindMapData(model), [model]);
+	const traffic = useDelegationTraffic();
+	const mindMapData = useMemo(() => delegationMindMapData(model, traffic), [model, traffic]);
 	const addableAgents = useAgentsOffDelegationGraph(model);
 	const stats = useMemo(() => delegationGraphStats(model), [model]);
 	const isEmpty = stats.agents === 0;
@@ -552,7 +559,6 @@ function DelegationGraphCanvas({
 
 	const edges = useMemo<Edge<DelegationEdgeData>[]>(() => {
 		const edgeIds = new Set(model.edges.map((edge) => edge.id));
-		const markerEnd = delegationEdgeMarker(theme);
 		const emphasisOf = (edge: DelegationGraphEdge): DelegationEdgeData['emphasis'] => {
 			if (edge.id === editedEdgeId) return 'highlighted';
 			if (!focus) return undefined;
@@ -562,12 +568,13 @@ function DelegationGraphCanvas({
 		};
 		return model.edges.map((edge) => {
 			const emphasis = emphasisOf(edge);
+			const edgeTraffic = delegationEdgeTraffic(traffic, edge.id);
 			return {
 				id: edge.id,
 				source: edge.sourceId,
 				target: edge.targetId,
 				type: 'delegation',
-				markerEnd,
+				markerEnd: delegationEdgeMarker(theme, delegationEdgeWidth(edgeTraffic)),
 				// Never selected and never focused through reactflow: the edges are
 				// controlled and no change is applied to them, so a selection would
 				// not show, and reactflow's own key handling opens nothing. An edge is
@@ -578,13 +585,14 @@ function DelegationGraphCanvas({
 				data: {
 					edge,
 					hasReverse: edgeIds.has(delegationEdgeId(edge.targetId, edge.sourceId)),
+					traffic: edgeTraffic,
 					...(emphasis ? { emphasis } : {}),
 					...(isEditing ? { onOpen: handleEdgeOpen } : {}),
 					theme,
 				},
 			};
 		});
-	}, [model, theme, focus, editedEdgeId, isEditing, handleEdgeOpen]);
+	}, [model, traffic, theme, focus, editedEdgeId, isEditing, handleEdgeOpen]);
 
 	// Fit after a rearrangement and after a change of scope. The delay lets the
 	// moved nodes be drawn and measured, so the fit covers where they ARE.

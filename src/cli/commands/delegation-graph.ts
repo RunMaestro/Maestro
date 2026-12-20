@@ -5,15 +5,24 @@
 // (`buildDelegationGraph`) from the stored agents, so the listing cannot
 // disagree with the graph, and it needs no running app. An edge is written with
 // `update-agent --peer` / `--remove-peer`; this verb has no drawing mode.
+//
+// `--json` also carries each edge's traffic (`aggregateDelegationTraffic`): the
+// consults and delegations that travelled it in the last
+// `DELEGATION_TRAFFIC_WINDOW_DAYS` days, which the canvas draws as the edge's
+// width and its tooltip states.
 
 import { readGroups, readSessions, resolveGroupId } from '../services/storage';
 import { failCommand, failFromError } from '../services/session-command';
 import { formatDelegationGraph } from '../output/formatter';
 import {
+	aggregateDelegationTraffic,
 	buildDelegationGraph,
+	DELEGATION_TRAFFIC_WINDOW_DAYS,
 	delegationAdjacency,
+	delegationEdgesWithTraffic,
 	delegationGraphStats,
 	type DelegationGraphScope,
+	type DelegationTrafficSession,
 } from '../../shared/delegationGraph';
 
 interface DelegationGraphOptions {
@@ -40,12 +49,34 @@ export function delegationGraph(options: DelegationGraphOptions): void {
 	const scope: DelegationGraphScope = group
 		? { kind: 'group', groupId: group.id }
 		: { kind: 'all' };
-	const model = buildDelegationGraph(scope, readSessions(), { groups: readGroups() });
+	const sessions = readSessions();
+	const model = buildDelegationGraph(scope, sessions, { groups: readGroups() });
 	const stats = delegationGraphStats(model);
 
 	if (options.json) {
-		// `nodes` and `edges` are the model as it is built, with nothing renamed.
-		console.log(JSON.stringify({ success: true, scope, group, stats, ...model }, null, 2));
+		// The stored agent records carry their tabs, which `SessionInfo` does not
+		// declare: the traffic count reads them defensively.
+		const traffic = aggregateDelegationTraffic(
+			sessions as unknown as DelegationTrafficSession[],
+			Date.now()
+		);
+		// `nodes` and `edges` are the model as it is built, with nothing renamed;
+		// each edge only gains its `traffic`.
+		console.log(
+			JSON.stringify(
+				{
+					success: true,
+					scope,
+					group,
+					stats,
+					trafficWindowDays: DELEGATION_TRAFFIC_WINDOW_DAYS,
+					nodes: model.nodes,
+					edges: delegationEdgesWithTraffic(model, traffic),
+				},
+				null,
+				2
+			)
+		);
 		return;
 	}
 	console.log(formatDelegationGraph({ group, stats, agents: delegationAdjacency(model) }));

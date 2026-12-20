@@ -6,9 +6,17 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { DelegationGraphLegend } from '../../../../renderer/components/DelegationGraph/DelegationGraphLegend';
-import { DELEGATION_EDGE_LINES } from '../../../../renderer/components/DelegationGraph/edges/DelegationEdge';
+import {
+	DELEGATION_EDGE_LINES,
+	delegationEdgeWidth,
+} from '../../../../renderer/components/DelegationGraph/edges/DelegationEdge';
+import {
+	DELEGATION_IDLE_EDGE_WIDTH,
+	DELEGATION_MAX_EDGE_WIDTH,
+	DELEGATION_TRAFFIC_WINDOW_DAYS,
+	type DelegationGraphStats,
+} from '../../../../shared/delegationGraph';
 import { AGENT_DELEGATION_NODE_BORDER_STYLE } from '../../../../renderer/components/DelegationGraph/nodes/AgentDelegationNode';
-import type { DelegationGraphStats } from '../../../../shared/delegationGraph';
 import { mockTheme } from '../../../helpers/mockTheme';
 
 const STATS: DelegationGraphStats = {
@@ -81,13 +89,42 @@ describe('DelegationGraphLegend', () => {
 		for (const kind of ['consult', 'delegate', 'both'] as const) {
 			const row = legend.querySelector(`li[data-edge-kind="${kind}"]`) as HTMLElement;
 			const line = row.querySelector('line') as SVGLineElement;
-			expect(line.getAttribute('stroke-width')).toBe(String(DELEGATION_EDGE_LINES[kind].width));
 			expect(line.getAttribute('stroke-dasharray')).toBe(DELEGATION_EDGE_LINES[kind].dash ?? null);
 			expect(within(row).getByTestId('delegation-edge-badge')).toHaveAttribute(
 				'data-edge-kind',
 				kind
 			);
 		}
+	});
+
+	// Width is traffic, not access: the samples run from the idle hairline to
+	// the widest line, at the widths the canvas draws for those counts.
+	it('explains width as traffic over the window, from hairline to the widest line', () => {
+		renderLegend();
+		const section = screen.getByTestId('delegation-graph-legend-traffic');
+		const widthOf = (count: number) =>
+			Number(
+				section
+					.querySelector(`li[data-traffic-count="${count}"] line`)!
+					.getAttribute('stroke-width')
+			);
+
+		expect(widthOf(0)).toBe(DELEGATION_IDLE_EDGE_WIDTH);
+		expect(widthOf(4)).toBe(delegationEdgeWidth({ consults: 0, delegations: 4 }));
+		expect(widthOf(49)).toBe(DELEGATION_MAX_EDGE_WIDTH);
+		expect(section).toHaveTextContent(`last ${DELEGATION_TRAFFIC_WINDOW_DAYS} days`);
+	});
+
+	// View draws no badges, so a `both` line would look like a `delegate` one.
+	it('lists only the two lines View can tell apart', () => {
+		render(<DelegationGraphLegend theme={mockTheme} stats={STATS} onClose={vi.fn()} mode="view" />);
+		const legend = screen.getByTestId('delegation-graph-legend');
+
+		expect(
+			[...legend.querySelectorAll('li[data-edge-kind]')].map((row) =>
+				row.getAttribute('data-edge-kind')
+			)
+		).toEqual(['consult', 'delegate']);
 	});
 
 	it('draws one sample per agent state, with the border of that state', () => {

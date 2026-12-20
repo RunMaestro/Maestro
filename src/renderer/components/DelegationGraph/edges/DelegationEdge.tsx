@@ -6,13 +6,20 @@
  * `utils/graphEdgeGeometry` for why this edge runs between node bodies.
  *
  * One edge carries two independent bits, and a reader must not need color to
- * tell them apart, so each bit is written twice:
+ * tell them apart. The dash and the badge say which bits are lit:
  *
- *   | Access            | Line         | Badge |
- *   | ----------------- | ------------ | ----- |
- *   | consult only      | dashed, thin | `C`   |
- *   | delegate only     | solid, thin  | `D`   |
- *   | consult, delegate | solid, thick | `CD`  |
+ *   | Access            | Line   | Badge |
+ *   | ----------------- | ------ | ----- |
+ *   | consult only      | dashed | `C`   |
+ *   | delegate only     | solid  | `D`   |
+ *   | consult, delegate | solid  | `CD`  |
+ *
+ * The WIDTH says something else: how much delegation actually flowed along the
+ * edge in the last `DELEGATION_TRAFFIC_WINDOW_DAYS` days, consults and
+ * delegations together (`delegationTrafficWidth`: `1 + sqrt(count)`, at most
+ * `DELEGATION_MAX_EDGE_WIDTH`). An edge nothing travelled is a hairline. The
+ * two edges of a mutual pair run in separate lanes (`graphEdgeGeometry`), so
+ * A->B and B->A are two lines of their own widths.
  *
  * The badge has two fixed slots, `C` on the left and `D` on the right. A bit
  * that is off leaves its slot empty, so the POSITION of a letter says the same
@@ -44,7 +51,12 @@ import {
 	type ReactFlowState,
 } from 'reactflow';
 import type { Theme } from '../../../types';
-import type { DelegationGraphEdge } from '../../../../shared/delegationGraph';
+import {
+	delegationTrafficWidth,
+	describeDelegationEdgeTraffic,
+	type DelegationEdgeTraffic,
+	type DelegationGraphEdge,
+} from '../../../../shared/delegationGraph';
 import { derivedPeerSourcePhrase } from '../../../../shared/peerAgents';
 import { selectSessionById, useSessionStore } from '../../../stores/sessionStore';
 import { HoverTooltip } from '../../ui/HoverTooltip';
@@ -67,6 +79,8 @@ export interface DelegationEdgeData {
 	edge: DelegationGraphEdge;
 	/** The opposite edge exists too: `isMutual(model, edge.sourceId, edge.targetId)`. */
 	hasReverse: boolean;
+	/** What travelled along this edge in the traffic window. Absent reads as none. */
+	traffic?: DelegationEdgeTraffic;
 	emphasis?: DelegationEdgeEmphasis;
 	/**
 	 * Open this edge for editing, at a point of the window. Present only while
@@ -77,17 +91,24 @@ export interface DelegationEdgeData {
 }
 
 export interface DelegationEdgeLine {
-	width: number;
 	/** An SVG `stroke-dasharray`. Absent for a solid line. */
 	dash?: string;
 }
 
-/** The line of each kind. The legend draws its samples from the same table. */
+/**
+ * The line of each kind. Only the dash: the width is the edge's traffic
+ * (`delegationEdgeWidth`). The legend draws its samples from the same table.
+ */
 export const DELEGATION_EDGE_LINES: Record<DelegationEdgeKind, DelegationEdgeLine> = {
-	consult: { width: 1.5, dash: '6 4' },
-	delegate: { width: 1.5 },
-	both: { width: 3 },
+	consult: { dash: '6 4' },
+	delegate: {},
+	both: {},
 };
+
+/** The stroke width of an edge: its traffic, consults and delegations together. */
+export function delegationEdgeWidth(traffic: DelegationEdgeTraffic | undefined): number {
+	return delegationTrafficWidth(traffic ? traffic.consults + traffic.delegations : 0);
+}
 
 export const DELEGATION_EDGE_KIND_LABELS: Record<DelegationEdgeKind, string> = {
 	consult: 'Consult',
@@ -99,10 +120,13 @@ export const DELEGATION_EDGE_KIND_LABELS: Record<DelegationEdgeKind, string> = {
 const DERIVED_OPACITY = 0.5;
 /** How much fainter an edge is while another agent has the focus. */
 const DIMMED_OPACITY = 0.3;
-/** How much a raised edge thickens. Added, so thin and thick stay apart. */
+/** How much a raised edge thickens. Added, so a busier edge stays the wider one. */
 const RAISED_EXTRA_WIDTH = 1;
 const GLOW_EXTRA_WIDTH = 6;
 const TOOLTIP_MAX_WIDTH = 280;
+/** The arrowhead's size at zero width, and how much each unit of line width adds. */
+const MARKER_BASE_SIZE = 16;
+const MARKER_SIZE_PER_WIDTH = 3;
 
 /** The two slots of the badge, left to right. */
 const BADGE_SLOTS: ReadonlyArray<{ letter: string; emptyFor: DelegationEdgeKind }> = [
@@ -150,15 +174,23 @@ export function delegationEdgeColor(theme: Theme): string {
 }
 
 /**
- * The arrowhead of every edge, for the `markerEnd` of the reactflow edge. It is
- * painted with the line, so it fades with the line and needs no state of its own.
+ * The arrowhead of an edge `strokeWidth` wide, for the `markerEnd` of the
+ * reactflow edge. It is painted with the line, so it fades with the line and
+ * needs no state of its own.
+ *
+ * Sized in user space, not reactflow's default `strokeWidth` units: those scale
+ * the head with the line, so the widest traffic line would carry a head five
+ * times the size of an idle one. Here the head grows by a fraction of the line
+ * (`16 + 3 * width`), enough to stay wider than the line it ends.
  */
-export function delegationEdgeMarker(theme: Theme): EdgeMarker {
+export function delegationEdgeMarker(theme: Theme, strokeWidth: number): EdgeMarker {
+	const size = Math.round(MARKER_BASE_SIZE + MARKER_SIZE_PER_WIDTH * strokeWidth);
 	return {
 		type: MarkerType.ArrowClosed,
 		color: delegationEdgeColor(theme),
-		width: 16,
-		height: 16,
+		width: size,
+		height: size,
+		markerUnits: 'userSpaceOnUse',
 	};
 }
 
@@ -176,20 +208,23 @@ export function delegationEdgeOpacity(
 }
 
 /**
- * The tooltip of an edge, one line per entry: what the source may do, which
- * grant says so, and the peer description when the row has one. The names are
- * passed in, so the caller decides where they come from. Empty for an edge with
+ * The tooltip of an edge, one line per entry: what the source may do, what
+ * travelled along the edge ("N consults, M delegations, last 30d"), which grant
+ * says so, and the peer description when the row has one. The names are passed
+ * in, so the caller decides where they come from. Empty for an edge with
  * neither bit.
  */
 export function describeDelegationEdge(
 	edge: Pick<DelegationGraphEdge, 'read' | 'write' | 'source' | 'description'>,
 	sourceName: string,
-	targetName: string
+	targetName: string,
+	traffic: DelegationEdgeTraffic = { consults: 0, delegations: 0 }
 ): string[] {
 	const kind = delegationEdgeKind(edge);
 	if (!kind) return [];
 	const lines = [
 		delegationAccessSentence(kind, sourceName, targetName),
+		describeDelegationEdgeTraffic(traffic),
 		edge.source === 'explicit'
 			? `Named in the peer list of ${sourceName}`
 			: `From the ${derivedPeerSourcePhrase(edge.source, sourceName)}`,
@@ -275,7 +310,7 @@ export const DelegationEdge = memo(function DelegationEdge({
 
 	const kind = data ? delegationEdgeKind(data.edge) : null;
 	if (!data || !kind) return null;
-	const { edge, hasReverse, emphasis, onOpen, theme } = data;
+	const { edge, hasReverse, traffic, emphasis, onOpen, theme } = data;
 
 	const { path, labelX, labelY } = graphEdgeGeometry(
 		anchorOfNode(sourceNode, sourceX, sourceY),
@@ -284,12 +319,13 @@ export const DelegationEdge = memo(function DelegationEdge({
 	);
 
 	const line = DELEGATION_EDGE_LINES[kind];
+	const width = delegationEdgeWidth(traffic);
 	const opacity = delegationEdgeOpacity(edge.source, emphasis);
 	const raised = selected || emphasis === 'highlighted';
 	// An agent can be deleted a render before the graph drops its edges.
 	const sourceLabel = sourceName ?? removedAgentLabel(sourceId);
 	const targetLabel = targetName ?? removedAgentLabel(targetId);
-	const lines = describeDelegationEdge(edge, sourceLabel, targetLabel);
+	const lines = describeDelegationEdge(edge, sourceLabel, targetLabel, traffic);
 
 	const openAtPointer = (event: MouseEvent) => {
 		// The canvas opens the line. See the file comment.
@@ -314,7 +350,7 @@ export const DelegationEdge = memo(function DelegationEdge({
 					fill="none"
 					style={{
 						stroke: theme.colors.accent,
-						strokeWidth: line.width + GLOW_EXTRA_WIDTH,
+						strokeWidth: width + GLOW_EXTRA_WIDTH,
 						strokeLinecap: 'round',
 						opacity: 0.3,
 						pointerEvents: 'none',
@@ -327,7 +363,7 @@ export const DelegationEdge = memo(function DelegationEdge({
 				markerEnd={markerEnd}
 				style={{
 					stroke: delegationEdgeColor(theme),
-					strokeWidth: raised ? line.width + RAISED_EXTRA_WIDTH : line.width,
+					strokeWidth: raised ? width + RAISED_EXTRA_WIDTH : width,
 					strokeDasharray: line.dash,
 					opacity,
 				}}

@@ -11,7 +11,14 @@ import { describe, it, expect } from 'vitest';
 
 import {
 	agentsOffGraph,
+	aggregateDelegationTraffic,
 	buildDelegationGraph,
+	DELEGATION_IDLE_EDGE_WIDTH,
+	DELEGATION_MAX_EDGE_WIDTH,
+	DELEGATION_TRAFFIC_WINDOW_DAYS,
+	delegationEdgesWithTraffic,
+	delegationTrafficWidth,
+	describeDelegationEdgeTraffic,
 	connectedAgentIds,
 	delegationAdjacency,
 	delegationEdgeId,
@@ -835,5 +842,206 @@ describe('delegationAdjacency', () => {
 		delegationAdjacency(model);
 
 		expect(JSON.stringify(model)).toBe(before);
+	});
+});
+
+describe('delegationTrafficWidth', () => {
+	it('draws no traffic as the idle hairline', () => {
+		expect(delegationTrafficWidth(0)).toBe(DELEGATION_IDLE_EDGE_WIDTH);
+		expect(delegationTrafficWidth(-1)).toBe(DELEGATION_IDLE_EDGE_WIDTH);
+		expect(delegationTrafficWidth(Number.NaN)).toBe(DELEGATION_IDLE_EDGE_WIDTH);
+	});
+
+	it('maps a count to 1 + sqrt(count)', () => {
+		expect(delegationTrafficWidth(1)).toBe(2);
+		expect(delegationTrafficWidth(4)).toBe(3);
+		expect(delegationTrafficWidth(9)).toBe(4);
+		expect(delegationTrafficWidth(25)).toBe(6);
+	});
+
+	it('clamps at the widest line from 49 on', () => {
+		expect(delegationTrafficWidth(49)).toBe(DELEGATION_MAX_EDGE_WIDTH);
+		expect(delegationTrafficWidth(5000)).toBe(DELEGATION_MAX_EDGE_WIDTH);
+	});
+
+	it('never draws one hand-off thinner than the idle hairline', () => {
+		expect(delegationTrafficWidth(1)).toBeGreaterThan(DELEGATION_IDLE_EDGE_WIDTH);
+	});
+
+	it('only grows as the count grows', () => {
+		let previous = delegationTrafficWidth(0);
+		for (let count = 1; count <= 60; count++) {
+			const width = delegationTrafficWidth(count);
+			expect(width).toBeGreaterThanOrEqual(previous);
+			previous = width;
+		}
+	});
+});
+
+describe('aggregateDelegationTraffic', () => {
+	const DAY = 24 * 60 * 60 * 1000;
+	const NOW = Date.UTC(2026, 11, 20);
+	const recent = NOW - DAY;
+
+	const user = (timestamp: number) => ({ source: 'user', timestamp });
+	const answer = (timestamp: number) => ({ source: 'ai', timestamp });
+	const pill = (kind: string, toSessionId: string, timestamp: number) => ({
+		source: 'system',
+		timestamp,
+		delegation: { kind, toSessionId },
+	});
+
+	it('counts each question in a consult tab as a consult from the asker to its owner', () => {
+		const traffic = aggregateDelegationTraffic(
+			[
+				{
+					id: 'b',
+					aiTabs: [
+						{
+							consultOrigin: { sourceSessionId: 'a' },
+							logs: [user(recent), answer(recent), user(recent), answer(recent)],
+						},
+					],
+				},
+			],
+			NOW
+		);
+
+		expect(Object.fromEntries(traffic)).toEqual({
+			[delegationEdgeId('a', 'b')]: { consults: 2, delegations: 0 },
+		});
+	});
+
+	it('counts a dispatch pill as a delegation from the tab owner to its target', () => {
+		const traffic = aggregateDelegationTraffic(
+			[{ id: 'a', aiTabs: [{ logs: [user(recent), pill('dispatch', 'b', recent)] }] }],
+			NOW
+		);
+
+		expect(Object.fromEntries(traffic)).toEqual({
+			'a->b': { consults: 0, delegations: 1 },
+		});
+	});
+
+	// The question of an `ask` is already in the target's consult tab.
+	it('does not count an ask pill, so a CLI consult is counted once', () => {
+		const traffic = aggregateDelegationTraffic(
+			[
+				{ id: 'a', aiTabs: [{ logs: [pill('ask', 'b', recent)] }] },
+				{
+					id: 'b',
+					aiTabs: [{ consultOrigin: { sourceSessionId: 'a' }, logs: [user(recent)] }],
+				},
+			],
+			NOW
+		);
+
+		expect(Object.fromEntries(traffic)).toEqual({ 'a->b': { consults: 1, delegations: 0 } });
+	});
+
+	it('keeps the two directions of a pair apart', () => {
+		const traffic = aggregateDelegationTraffic(
+			[
+				{
+					id: 'a',
+					aiTabs: [
+						{ logs: [pill('dispatch', 'b', recent), pill('dispatch', 'b', recent)] },
+						{ consultOrigin: { sourceSessionId: 'b' }, logs: [user(recent)] },
+					],
+				},
+				{ id: 'b', aiTabs: [{ logs: [pill('dispatch', 'a', recent)] }] },
+			],
+			NOW
+		);
+
+		expect(traffic.get('a->b')).toEqual({ consults: 0, delegations: 2 });
+		expect(traffic.get('b->a')).toEqual({ consults: 1, delegations: 1 });
+	});
+
+	it(`counts only the last ${DELEGATION_TRAFFIC_WINDOW_DAYS} days`, () => {
+		const windowStart = NOW - DELEGATION_TRAFFIC_WINDOW_DAYS * DAY;
+		const traffic = aggregateDelegationTraffic(
+			[
+				{
+					id: 'a',
+					aiTabs: [
+						{
+							logs: [
+								pill('dispatch', 'b', windowStart - 1),
+								pill('dispatch', 'b', windowStart),
+								pill('dispatch', 'b', NOW),
+								pill('dispatch', 'b', NOW + 1),
+							],
+						},
+					],
+				},
+			],
+			NOW
+		);
+
+		expect(traffic.get('a->b')).toEqual({ consults: 0, delegations: 2 });
+	});
+
+	it('ignores self traffic, entries without a time, and tabs or logs of the wrong shape', () => {
+		const traffic = aggregateDelegationTraffic(
+			[
+				{
+					id: 'a',
+					aiTabs: [
+						{ consultOrigin: { sourceSessionId: 'a' }, logs: [user(recent)] },
+						{ logs: [pill('dispatch', 'a', recent), pill('dispatch', '', recent)] },
+						{ logs: [{ source: 'system', delegation: { kind: 'dispatch', toSessionId: 'b' } }] },
+						{ logs: 'not a list' as unknown as [] },
+						null as unknown as {},
+					],
+				},
+				{ id: 'c', aiTabs: 'not a list' as unknown as [] },
+				{ id: 'd' },
+			],
+			NOW
+		);
+
+		expect(traffic.size).toBe(0);
+	});
+
+	it('reads events through the function it is handed', () => {
+		const traffic = aggregateDelegationTraffic([{ id: 'a', aiTabs: [{}] }], NOW, () => [
+			{ edgeId: 'a->b', kind: 'consults', at: recent },
+		]);
+
+		expect(traffic.get('a->b')).toEqual({ consults: 1, delegations: 0 });
+	});
+});
+
+describe('describeDelegationEdgeTraffic', () => {
+	it('names both counts and the window', () => {
+		expect(describeDelegationEdgeTraffic({ consults: 1, delegations: 0 })).toBe(
+			`1 consult, 0 delegations, last ${DELEGATION_TRAFFIC_WINDOW_DAYS}d`
+		);
+		expect(describeDelegationEdgeTraffic({ consults: 3, delegations: 1 })).toBe(
+			`3 consults, 1 delegation, last ${DELEGATION_TRAFFIC_WINDOW_DAYS}d`
+		);
+	});
+});
+
+describe('delegationEdgesWithTraffic', () => {
+	it('gives every edge its counts, zero for an edge with none, and changes nothing else', () => {
+		const model: DelegationGraphModel = {
+			nodes: [],
+			edges: [
+				{ id: 'a->b', sourceId: 'a', targetId: 'b', read: true, write: false, source: 'explicit' },
+				{ id: 'b->a', sourceId: 'b', targetId: 'a', read: false, write: true, source: 'group' },
+			],
+		};
+
+		const edges = delegationEdgesWithTraffic(
+			model,
+			new Map([['a->b', { consults: 2, delegations: 0 }]])
+		);
+
+		expect(edges).toEqual([
+			{ ...model.edges[0], traffic: { consults: 2, delegations: 0 } },
+			{ ...model.edges[1], traffic: { consults: 0, delegations: 0 } },
+		]);
 	});
 });

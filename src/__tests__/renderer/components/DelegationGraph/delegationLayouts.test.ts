@@ -21,10 +21,11 @@ import {
 	AGENT_DELEGATION_NODE_HEIGHT,
 	estimateAgentDelegationNodeWidth,
 } from '../../../../renderer/components/DelegationGraph/nodes/agentDelegationNodeSize';
-import type {
-	DelegationGraphEdge,
-	DelegationGraphModel,
-	DelegationGraphNode,
+import {
+	DELEGATION_IDLE_EDGE_WIDTH,
+	type DelegationGraphEdge,
+	type DelegationGraphModel,
+	type DelegationGraphNode,
 } from '../../../../shared/delegationGraph';
 import type { DelegationSavedPositions } from '../../../../shared/delegationGraphLayout';
 
@@ -122,10 +123,28 @@ describe('computeDelegationLayout', () => {
 				type: 'internal',
 				directed: true,
 				dashed: true,
-				strokeWidth: 1.5,
+				strokeWidth: DELEGATION_IDLE_EDGE_WIDTH,
 				opacity: 1,
 			},
 		]);
+	});
+
+	it('draws a link as wide as the traffic on its edge', () => {
+		const model: DelegationGraphModel = {
+			nodes: [
+				{ sessionId: 'a', name: 'Alpha', scope: 'in-scope' },
+				{ sessionId: 'b', name: 'Beta', scope: 'in-scope' },
+			],
+			edges: [
+				{ id: 'a->b', sourceId: 'a', targetId: 'b', read: true, write: true, source: 'explicit' },
+				{ id: 'b->a', sourceId: 'b', targetId: 'a', read: true, write: false, source: 'explicit' },
+			],
+		};
+		const traffic = new Map([['a->b', { consults: 2, delegations: 2 }]]);
+
+		const widths = delegationMindMapData(model, traffic).links.map((link) => link.strokeWidth);
+
+		expect(widths).toEqual([3, DELEGATION_IDLE_EDGE_WIDTH]);
 	});
 	describe.each(DELEGATION_ALGORITHM_LAYOUTS.map((layout) => [layout]))('%s', (layout) => {
 		const positions = computeDelegationLayout(layout as DelegationAlgorithmLayout, TEAM);

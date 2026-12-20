@@ -92,6 +92,7 @@ describe('delegation graph command', () => {
 				scope: { kind: 'all' },
 				group: null,
 				stats: { agents: 5, edges: 3, mutual: 1, isolated: 2, spill: 0, placed: 0 },
+				trafficWindowDays: 30,
 			});
 			expect(out.nodes.map((node: { name: string }) => node.name)).toEqual([
 				'Employee',
@@ -100,8 +101,17 @@ describe('delegation graph command', () => {
 				'Xavier',
 				'Yara',
 			]);
+			const none = { consults: 0, delegations: 0 };
 			expect(out.edges).toEqual([
-				{ id: 'e->m', sourceId: 'e', targetId: 'm', read: true, write: false, source: 'explicit' },
+				{
+					id: 'e->m',
+					sourceId: 'e',
+					targetId: 'm',
+					read: true,
+					write: false,
+					source: 'explicit',
+					traffic: none,
+				},
 				{
 					id: 'm->e',
 					sourceId: 'm',
@@ -110,9 +120,59 @@ describe('delegation graph command', () => {
 					write: true,
 					description: 'Owns the backend',
 					source: 'explicit',
+					traffic: none,
 				},
-				{ id: 'x->m', sourceId: 'x', targetId: 'm', read: true, write: false, source: 'explicit' },
+				{
+					id: 'x->m',
+					sourceId: 'x',
+					targetId: 'm',
+					read: true,
+					write: false,
+					source: 'explicit',
+					traffic: none,
+				},
 			]);
+		});
+
+		// The same counts the canvas draws as width: per direction, from the
+		// transcripts the stored agents carry.
+		it('gives each edge its traffic under --json, one count per direction', () => {
+			const now = Date.now();
+			const agents = fleet() as Array<SessionInfo & { aiTabs?: unknown[] }>;
+			// The manager dispatched to the employee twice; the employee asked the
+			// manager once (its question sits in the manager's consult tab).
+			agents[0].aiTabs = [
+				{
+					logs: [
+						{
+							source: 'system',
+							timestamp: now,
+							delegation: { kind: 'dispatch', toSessionId: 'e' },
+						},
+						{
+							source: 'system',
+							timestamp: now,
+							delegation: { kind: 'dispatch', toSessionId: 'e' },
+						},
+					],
+				},
+				{
+					consultOrigin: { sourceSessionId: 'e', sourceTabId: 'cli-ask' },
+					logs: [
+						{ source: 'user', timestamp: now },
+						{ source: 'ai', timestamp: now },
+					],
+				},
+			];
+			vi.mocked(readSessions).mockReturnValue(agents);
+
+			delegationGraph({ json: true });
+
+			const trafficOf = (id: string) =>
+				json().edges.find((edge: { id: string }) => edge.id === id).traffic;
+			expect(trafficOf('m->e')).toEqual({ consults: 0, delegations: 2 });
+			expect(trafficOf('e->m')).toEqual({ consults: 1, delegations: 0 });
+			expect(trafficOf('x->m')).toEqual({ consults: 0, delegations: 0 });
 		});
 
 		it('says so when there is no agent', () => {

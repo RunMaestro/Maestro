@@ -14,13 +14,15 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import {
+	delegationTrafficEqual,
 	useAgentsOffDelegationGraph,
 	useDelegationGraphModel,
+	useDelegationTraffic,
 } from '../../../../renderer/components/DelegationGraph/useDelegationGraphModel';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import type { Session } from '../../../../renderer/types';
 import type { DelegationGraphScope } from '../../../../shared/delegationGraph';
-import { createMockSession } from '../../../helpers/mockSession';
+import { createMockSession, createMockSessionWithTab } from '../../../helpers/mockSession';
 
 const ALL: DelegationGraphScope = { kind: 'all' };
 /** Stable lists: the hook rebuilds the model when the array it is handed changes. */
@@ -253,5 +255,81 @@ describe('useAgentsOffDelegationGraph', () => {
 		});
 
 		expect(result.current.map((agent) => agent.name)).toEqual(['Echo', 'Gamma', 'Zulu']);
+	});
+});
+
+describe('useDelegationTraffic', () => {
+	const pill = (toSessionId: string) => ({
+		id: `pill-${Math.random()}`,
+		source: 'system' as const,
+		text: '',
+		timestamp: Date.now(),
+		delegation: {
+			kind: 'dispatch' as const,
+			toSessionId,
+			toAgentName: 'Beta',
+			toToolType: 'claude-code' as const,
+			subject: 'work',
+		},
+	});
+
+	function logsOf(id: string) {
+		return useSessionStore.getState().sessions.find((session) => session.id === id)!.aiTabs[0].logs;
+	}
+
+	beforeEach(() => {
+		useSessionStore.setState({
+			sessions: [
+				createMockSessionWithTab({ id: 'a', name: 'Alpha' }, { logs: [pill('b')] }),
+				createMockSession({ id: 'b', name: 'Beta' }),
+			],
+		});
+	});
+
+	it('counts the hand-offs in the live transcripts, per direction', () => {
+		const { result } = renderHook(() => useDelegationTraffic());
+
+		expect(Object.fromEntries(result.current)).toEqual({
+			'a->b': { consults: 0, delegations: 1 },
+		});
+	});
+
+	// Streamed output replaces the sessions array without moving a count.
+	it('keeps the same reading while no count moves', () => {
+		const { result } = renderHook(() => useDelegationTraffic());
+		const first = result.current;
+
+		patchSession('a', { name: 'Alpha renamed' });
+
+		expect(result.current).toBe(first);
+	});
+
+	it('recounts when a transcript gains a hand-off', () => {
+		const { result } = renderHook(() => useDelegationTraffic());
+
+		patchSession('a', {
+			aiTabs: [
+				{ ...useSessionStore.getState().sessions[0].aiTabs[0], logs: [...logsOf('a'), pill('b')] },
+			],
+		});
+
+		expect(result.current.get('a->b')).toEqual({ consults: 0, delegations: 2 });
+	});
+});
+
+describe('delegationTrafficEqual', () => {
+	it('compares the counts, not the maps', () => {
+		const one = new Map([['a->b', { consults: 1, delegations: 0 }]]);
+
+		expect(delegationTrafficEqual(one, new Map([['a->b', { consults: 1, delegations: 0 }]]))).toBe(
+			true
+		);
+		expect(delegationTrafficEqual(one, new Map([['a->b', { consults: 2, delegations: 0 }]]))).toBe(
+			false
+		);
+		expect(delegationTrafficEqual(one, new Map([['b->a', { consults: 1, delegations: 0 }]]))).toBe(
+			false
+		);
+		expect(delegationTrafficEqual(one, new Map())).toBe(false);
 	});
 });

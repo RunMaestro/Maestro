@@ -463,3 +463,184 @@ export function delegationAdjacency(model: DelegationGraphModel): DelegationAdja
 		reachedBy: entry.reachedBy.sort(byPeerOrder),
 	}));
 }
+
+// ---------------------------------------------------------------------------
+// Traffic: how much delegation actually flowed along an edge.
+//
+// An edge says who MAY reach whom. Traffic says how often they did. There is
+// no ledger of its own for it: every hand-off already leaves a record with
+// both agents in it, in the transcripts the session store persists, and the
+// count is read from there.
+//
+//   - A consult (a typed `@mention`, or `maestro-cli ask` from an agent) is
+//     answered in a hidden consult tab on the TARGET. The tab's `consultOrigin`
+//     names the asking agent, and each question is one `user` entry in it.
+//   - A delegation (`maestro-cli dispatch` from an agent turn) leaves a pill in
+//     the SOURCE's transcript: an entry whose `delegation.kind` is `dispatch`,
+//     naming the target in `toSessionId`.
+//
+// An `ask` also leaves a pill on the source, kind `ask`. It is NOT counted: its
+// question is already counted in the target's consult tab, and counting both
+// would make every CLI consult two. A hand-off the transcripts no longer hold
+// (a closed tab, an entry trimmed past the stored cap) is not counted either:
+// this is a reading of what is kept, not an audit log.
+// ---------------------------------------------------------------------------
+
+/** How far back traffic is counted. The legend, the tooltip and the CLI state it. */
+export const DELEGATION_TRAFFIC_WINDOW_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The traffic of one directed edge in the window. */
+export interface DelegationEdgeTraffic {
+	/** Questions the source put to the target. */
+	consults: number;
+	/** Hand-offs of work from the source to the target. */
+	delegations: number;
+}
+
+/** Traffic by edge id (`delegationEdgeId`). A pair with no traffic has no entry. */
+export type DelegationTraffic = ReadonlyMap<string, DelegationEdgeTraffic>;
+
+/** The fields of a transcript entry the traffic count reads. */
+export interface DelegationTrafficLogEntry {
+	source?: string;
+	timestamp?: number;
+	delegation?: { kind?: string; toSessionId?: string };
+}
+
+/** The fields of an AI tab the traffic count reads. */
+export interface DelegationTrafficTab {
+	consultOrigin?: { sourceSessionId?: string };
+	logs?: readonly DelegationTrafficLogEntry[];
+}
+
+/** The fields of an agent the traffic count reads. */
+export interface DelegationTrafficSession {
+	id: string;
+	aiTabs?: readonly DelegationTrafficTab[];
+}
+
+/** One hand-off found in a transcript, with the edge it travelled. */
+export interface DelegationTrafficEvent {
+	edgeId: string;
+	kind: keyof DelegationEdgeTraffic;
+	at: number;
+}
+
+/**
+ * Every hand-off one tab of `ownerId` records, at any time. Pure and keyed only
+ * by the tab, so a caller that recounts often can keep the result per `logs`
+ * array and scan only the tabs that changed.
+ */
+export function delegationTrafficEventsOfTab(
+	ownerId: string,
+	tab: DelegationTrafficTab
+): DelegationTrafficEvent[] {
+	const logs = Array.isArray(tab.logs) ? tab.logs : [];
+	const askerId = tab.consultOrigin?.sourceSessionId;
+	const consultEdgeId =
+		typeof askerId === 'string' && askerId !== '' && askerId !== ownerId
+			? delegationEdgeId(askerId, ownerId)
+			: null;
+	const events: DelegationTrafficEvent[] = [];
+	for (const entry of logs) {
+		const at = entry?.timestamp;
+		if (typeof at !== 'number' || !Number.isFinite(at)) continue;
+		if (consultEdgeId && entry.source === 'user') {
+			events.push({ edgeId: consultEdgeId, kind: 'consults', at });
+			continue;
+		}
+		const delegation = entry.delegation;
+		if (
+			delegation?.kind === 'dispatch' &&
+			typeof delegation.toSessionId === 'string' &&
+			delegation.toSessionId !== '' &&
+			delegation.toSessionId !== ownerId
+		) {
+			events.push({
+				edgeId: delegationEdgeId(ownerId, delegation.toSessionId),
+				kind: 'delegations',
+				at,
+			});
+		}
+	}
+	return events;
+}
+
+/**
+ * The traffic of every directed pair over the last `DELEGATION_TRAFFIC_WINDOW_DAYS`
+ * days before `now`, read from the agents' transcripts. A consult from A to B and
+ * a consult from B to A are two different entries, the same as their edges.
+ *
+ * `eventsOfTab` defaults to `delegationTrafficEventsOfTab`; the renderer passes
+ * a cached copy of it so a recount does not rescan every transcript.
+ */
+export function aggregateDelegationTraffic(
+	sessions: readonly DelegationTrafficSession[],
+	now: number,
+	eventsOfTab: (
+		ownerId: string,
+		tab: DelegationTrafficTab
+	) => readonly DelegationTrafficEvent[] = delegationTrafficEventsOfTab
+): Map<string, DelegationEdgeTraffic> {
+	const since = now - DELEGATION_TRAFFIC_WINDOW_DAYS * DAY_MS;
+	const traffic = new Map<string, DelegationEdgeTraffic>();
+	for (const session of sessions) {
+		const tabs = Array.isArray(session.aiTabs) ? session.aiTabs : [];
+		for (const tab of tabs) {
+			if (!tab) continue;
+			for (const event of eventsOfTab(session.id, tab)) {
+				if (event.at < since || event.at > now) continue;
+				let counts = traffic.get(event.edgeId);
+				if (!counts) {
+					counts = { consults: 0, delegations: 0 };
+					traffic.set(event.edgeId, counts);
+				}
+				counts[event.kind]++;
+			}
+		}
+	}
+	return traffic;
+}
+
+/** The traffic of one edge: zero for an edge with none. */
+export function delegationEdgeTraffic(
+	traffic: DelegationTraffic | undefined,
+	edgeId: string
+): DelegationEdgeTraffic {
+	return traffic?.get(edgeId) ?? { consults: 0, delegations: 0 };
+}
+
+/** The width of an edge with no traffic in the window: a hairline, still there to be seen. */
+export const DELEGATION_IDLE_EDGE_WIDTH = 0.75;
+/** The widest an edge gets. Past it, more traffic draws no thicker. */
+export const DELEGATION_MAX_EDGE_WIDTH = 8;
+
+/**
+ * The stroke width of an edge that carried `count` hand-offs (consults plus
+ * delegations): `1 + sqrt(count)`, at most `DELEGATION_MAX_EDGE_WIDTH`, and the
+ * idle hairline for none. Square root, so the first few hand-offs are plain to
+ * see and a busy pair does not swallow the canvas: 1 draws 2, 4 draws 3, 9
+ * draws 4, and 49 or more draws the maximum.
+ */
+export function delegationTrafficWidth(count: number): number {
+	if (!Number.isFinite(count) || count <= 0) return DELEGATION_IDLE_EDGE_WIDTH;
+	return Math.min(DELEGATION_MAX_EDGE_WIDTH, 1 + Math.sqrt(count));
+}
+
+/** The traffic of an edge in words: "3 consults, 1 delegation, last 30d". */
+export function describeDelegationEdgeTraffic(traffic: DelegationEdgeTraffic): string {
+	return `${countOf(traffic.consults, 'consult', 'consults')}, ${countOf(
+		traffic.delegations,
+		'delegation',
+		'delegations'
+	)}, last ${DELEGATION_TRAFFIC_WINDOW_DAYS}d`;
+}
+
+/** The model's edges, each with its traffic attached: the shape `delegation graph --json` prints. */
+export function delegationEdgesWithTraffic(
+	model: DelegationGraphModel,
+	traffic: DelegationTraffic
+): Array<DelegationGraphEdge & { traffic: DelegationEdgeTraffic }> {
+	return model.edges.map((edge) => ({ ...edge, traffic: delegationEdgeTraffic(traffic, edge.id) }));
+}

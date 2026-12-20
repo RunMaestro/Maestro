@@ -1180,6 +1180,8 @@ maestro-cli delegation graph --json
 | `-g, --group <id>` | Only one agent group, and the agents outside it that an edge joins to it |
 | `--json`           | Output the graph model (nodes and edges) as JSON                         |
 
+With `--json`, each edge also has a `traffic` object: the `consults` and `delegations` that went along it in the last `trafficWindowDays` (30) days. These are the counts the Delegation Graph draws as the width of an arrow.
+
 The listing has one block per agent:
 
 ```
