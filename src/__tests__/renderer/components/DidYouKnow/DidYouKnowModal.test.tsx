@@ -5,8 +5,9 @@
 /**
  * Did You Know pages with a swipe on a phone or tablet: swipe left for the next
  * tip, right for the previous one, the same steps as the arrow buttons. Its way
- * out (an X plus an "esc to close" hint) and its way to stop ("Don't show this
- * again") are plain buttons in both the framed gallery and the reading card.
+ * out (an X, plus Escape) and its way to stop ("Don't show this again") are
+ * plain buttons in both the framed gallery and the reading card. The gallery
+ * carries no counter, no Esc hint, and no button that opens another surface.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -84,18 +85,38 @@ describe('DidYouKnowModal close and stop controls', () => {
 	it.each([
 		['gallery', false],
 		['reading', true],
-	])('the %s header has an X that closes, beside an Esc hint only a phone drops', (_, reading) => {
+	])('the %s header has an X that closes, with no Esc hint or tip counter', (_, reading) => {
 		rotation.forceReading = reading;
-		const { onClose } = renderModal();
+		const { onClose, dialog } = renderModal();
 		const close = screen.getByRole('button', { name: 'Close' });
 		// A phone hides every `data-shortcut-hint`: the X must never be one.
 		expect(close.closest('[data-shortcut-hint]')).toBeNull();
-		const hint = screen.getByText('to close');
-		expect(hint.closest('[data-shortcut-hint]')).not.toBeNull();
-		expect(hint.querySelector('[data-shortcut-keys="Escape"]')).not.toBeNull();
+		expect(screen.queryByText('to close')).toBeNull();
+		expect(dialog.querySelector('[data-shortcut-keys="Escape"]')).toBeNull();
+		expect(screen.queryByText(/^\d+ of \d+$/)).toBeNull();
 
 		fireEvent.click(close);
 		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it('offers no button that opens another surface or turns a feature on', () => {
+		renderModal();
+		expect(screen.queryByRole('button', { name: /^(Open|Turn on) / })).toBeNull();
+	});
+
+	it('puts Read more and the arrows right after "Don\'t show this again" in the gallery', () => {
+		const { dialog } = renderModal();
+		const footer = dialog.querySelector('footer');
+		const labels = Array.from(footer?.querySelectorAll('button') ?? []).map(
+			(button) => button.getAttribute('aria-label') ?? button.textContent
+		);
+		const docs = labels.includes('Read more') ? ['Read more'] : [];
+		expect(labels.slice(0, docs.length + 3)).toEqual([
+			"Don't show this again",
+			...docs,
+			'Previous tip',
+			'Next tip',
+		]);
 	});
 
 	it('closes on Escape through the layer stack', () => {
