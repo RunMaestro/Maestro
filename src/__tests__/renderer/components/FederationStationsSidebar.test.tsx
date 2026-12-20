@@ -22,7 +22,7 @@ import {
 } from '../../../renderer/services/federationStations';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
-import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { updateSessionWith, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useSidebarNavStore } from '../../../renderer/stores/sidebarNavStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
@@ -30,7 +30,7 @@ import {
 	createMirroredPeer,
 	replacePeerAgents,
 } from '../../../shared/maestro-lib/client/peer-mirror';
-import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
+import type { AgentRecord, GroupRecord } from '../../../shared/maestro-lib/store/records';
 import { createMockSession } from '../../helpers/mockSession';
 import { mockTheme } from '../../helpers/mockTheme';
 import { resetStores } from '../../helpers/resetStores';
@@ -125,9 +125,9 @@ const agent: AgentRecord = {
 	cwd: '/host/project',
 };
 
-function peer(remoteId: string, agents: AgentRecord[]) {
+function peer(remoteId: string, agents: AgentRecord[], groups: GroupRecord[] = []) {
 	const entry = createMirroredPeer({ remoteId, peerId: remoteId, name: 'Lab' });
-	return { ...replacePeerAgents(entry, agents, [], 1).peer, connection: 'connected' as const };
+	return { ...replacePeerAgents(entry, agents, groups, 1).peer, connection: 'connected' as const };
 }
 
 let dispose: (() => void) | undefined;
@@ -217,6 +217,12 @@ function renderStationSidebar() {
 					addNewSession={noop}
 					onEditAgent={noop}
 					onNewAgentSession={noop}
+					onToggleWorktreeExpanded={(id) =>
+						updateSessionWith(id, (row) => ({
+							...row,
+							worktreesExpanded: !(row.worktreesExpanded ?? true),
+						}))
+					}
 				/>
 			</SidebarKeys>
 			<LinkStationModalHost theme={mockTheme} />
@@ -230,6 +236,93 @@ function renderStationSidebar() {
 function press(key: string) {
 	fireEvent.keyDown(document.activeElement ?? document.body, { key });
 }
+
+it('draws host groups and worktrees inside a station and folds them without editing local group membership', async () => {
+	const { first, empty, saved } = renderStationSidebar();
+	const hostGroups = [
+		{ id: 'group', name: 'Host projects' },
+		{ id: 'nested', name: 'Host apps', parentGroupId: 'group' },
+	];
+	const worktree = {
+		id: 'remote-worktree',
+		name: 'Feature agent',
+		toolType: 'claude-code',
+		cwd: '/host/worktree',
+		parentSessionId: agent.id,
+		worktreeBranch: 'feature/sidebar',
+	};
+	await act(async () => {
+		usePeerMirrorStore
+			.getState()
+			.hydrate([
+				peer(first.remoteId, [{ ...agent, groupId: 'nested' }, worktree], hostGroups),
+				empty,
+			]);
+		expect(linkFederationStation(first.remoteId)).toBe(true);
+	});
+
+	const rows = () =>
+		useSidebarNavStore
+			.getState()
+			.visibleRows?.flatMap((row) => (row.type === 'session' ? [row.id] : []));
+	const treeSession = useSessionStore
+		.getState()
+		.sessions.find((row) => row.liftedTo?.agentId === worktree.id)!;
+	const group = screen.getByRole('button', { name: 'Host projects' });
+	const subgroup = screen.getByRole('button', { name: 'Host apps' });
+	const parent = screen.getByText(saved.name);
+	const child = screen.getByText(worktree.name);
+	expect(group.compareDocumentPosition(subgroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	expect(subgroup.compareDocumentPosition(parent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	expect(parent.compareDocumentPosition(child) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	expect(child.closest('.tree-child')).toBeInTheDocument();
+	const drawn = rows()!;
+	expect(drawn).toContain(saved.id);
+	expect(drawn[drawn.indexOf(saved.id) + 1]).toBe(treeSession.id);
+
+	fireEvent.click(screen.getByLabelText('Collapse worktrees'));
+	expect(screen.queryByText(worktree.name)).toBeNull();
+	expect(rows()).not.toContain(treeSession.id);
+	fireEvent.click(screen.getByLabelText('Expand worktrees'));
+	expect(screen.getByText(worktree.name)).toBeInTheDocument();
+
+	fireEvent.click(group);
+	expect(screen.queryByRole('button', { name: 'Host apps' })).toBeNull();
+	expect(rows()).not.toContain(saved.id);
+	expect(screen.getByRole('button', { name: `Switch to ${saved.name}` })).toBeInTheDocument();
+	fireEvent.click(group);
+	expect(screen.getByText(worktree.name)).toBeInTheDocument();
+
+	const expandedChild = screen.getByText(worktree.name);
+	fireEvent.click(expandedChild);
+	act(() => useUIStore.setState({ activeFocus: 'sidebar' }));
+	fireEvent.keyDown(expandedChild, { key: 'ArrowDown' });
+	const expandedSubgroup = screen.getByRole('button', { name: 'Host apps' });
+	expect(expandedSubgroup).toHaveFocus();
+	press('ArrowLeft');
+	expect(expandedSubgroup).toHaveAttribute('aria-expanded', 'false');
+	expect(screen.queryByText(worktree.name)).toBeNull();
+	press('ArrowRight');
+	expect(expandedSubgroup).toHaveAttribute('aria-expanded', 'true');
+	expect(screen.getByText(worktree.name)).toBeInTheDocument();
+
+	const station = screen.getByLabelText('Lab, Connected');
+	fireEvent.click(station);
+	expect(station).toHaveAttribute('aria-expanded', 'false');
+	expect(screen.queryByRole('button', { name: 'Host projects' })).toBeNull();
+	expect(rows()).not.toContain(saved.id);
+	expect(rows()).not.toContain(treeSession.id);
+	fireEvent.click(screen.getByRole('button', { name: `Switch to ${saved.name}` }));
+	expect(useSessionStore.getState().activeSessionId).toBe(saved.id);
+	fireEvent.click(screen.getByRole('button', { name: `Switch to ${worktree.name}` }));
+	expect(useSessionStore.getState().activeSessionId).toBe(treeSession.id);
+	expect(station).toHaveAttribute('aria-expanded', 'false');
+
+	expect(useSessionStore.getState().sessions[0].groupId).toBe(saved.groupId);
+	expect(
+		useSessionStore.getState().sessions.find((row) => row.id === treeSession.id)?.parentSessionId
+	).toBeUndefined();
+});
 
 it('reaches and operates all controls on an empty connected station using the sidebar cursor', async () => {
 	const { empty, local, earlyLocal } = renderStationSidebar();

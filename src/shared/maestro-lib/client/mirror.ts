@@ -42,6 +42,8 @@ export interface ProjectedAgent {
 	inputMode?: string;
 	cwd?: string;
 	groupId?: string | null;
+	parentSessionId?: string | null;
+	worktreeBranch?: string | null;
 	bookmarked?: boolean;
 	activeTabId?: string;
 	aiTabs?: ProjectedTab[];
@@ -294,6 +296,12 @@ export class ClientMirror {
 		if (groupId !== before.groupId) {
 			if (groupId === undefined) delete next.groupId;
 			else next.groupId = groupId;
+		}
+		// Older headless hosts omit these fields. Keep their last full record unless the
+		// projection includes the current value (null means the worktree was detached).
+		for (const field of ['parentSessionId', 'worktreeBranch'] as const) {
+			if (projected[field] === null) delete next[field];
+			else if (projected[field] !== undefined) next[field] = projected[field];
 		}
 		const bookmarked = projected.bookmarked === true;
 		if (bookmarked !== (before.bookmarked === true)) next.bookmarked = bookmarked;

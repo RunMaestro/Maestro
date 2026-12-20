@@ -104,6 +104,16 @@ describe('applyPeerEvent', () => {
 		expect(step.push[0]).toMatchObject({ type: 'peer.agents', lastSyncAt: 1000 });
 	});
 
+	it('pushes group changes to windows without replacing the agent roster', () => {
+		const peer = peerWith([agent('a1')]);
+		const groups = [{ id: 'group', name: 'Renamed' }];
+		const step = applyPeerEvent(peer, { type: 'groups.changed', groups }, ctx());
+		expect(step.peer.groups).toEqual(groups);
+		expect(step.peer.agents).toBe(peer.agents);
+		expect(step.peer.lastSyncAt).toBe(peer.lastSyncAt);
+		expect(step.push).toEqual([{ type: 'peer.groups', groups }]);
+	});
+
 	it('agent.added appends and reports the new count; agent.updated replaces in place', () => {
 		const peer = peerWith([agent('a1')]);
 		const added = applyPeerEvent(peer, { type: 'agent.added', agent: agent('a2') }, ctx());

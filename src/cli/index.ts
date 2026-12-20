@@ -2413,7 +2413,7 @@ registerGroup(
 	"Manage the desktop's linked station groups",
 	{
 		list: [
-			'List linked stations with their SSH remote IDs and connection and collapse state',
+			'List linked stations and host groups with their IDs and connection and collapse state',
 			undefined,
 			(options) => fedCmd.federationStation({ action: 'stations' }, options),
 			{ json: true },
@@ -2430,8 +2430,15 @@ registerGroup(
 				`${verb} <remote-id>`,
 				[
 					desc,
+					verb === 'collapse' || verb === 'expand'
+						? { '--group <host-group-id>': 'Target a group on the station' }
+						: undefined,
 					(remoteId: string, options) =>
-						fedCmd.federationStation({ action: `${verb}-station`, remoteId }, options),
+						fedCmd.federationStation(
+							{ action: `${verb}-station`, remoteId, group: options.group },
+							options
+						),
+					{},
 				],
 			])
 		),

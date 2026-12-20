@@ -499,6 +499,8 @@ async function projectSessions(client: MaestroClient, live: LiveAgent): Promise<
 				...(typeof agent.inputMode === 'string' ? { inputMode: agent.inputMode } : {}),
 				...(agent.cwd ? { cwd: agent.cwd } : {}),
 				groupId: agent.groupId ?? null,
+				parentSessionId: agent.parentSessionId ?? null,
+				worktreeBranch: agent.worktreeBranch ?? null,
 				...(agent.bookmarked !== undefined ? { bookmarked: agent.bookmarked } : {}),
 				...(typeof agent.activeTabId === 'string' ? { activeTabId: agent.activeTabId } : {}),
 				// A list that failed says nothing about the tabs: send none, so a client keeps the tabs

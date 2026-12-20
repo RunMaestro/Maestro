@@ -21,6 +21,27 @@ import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 
 const STATION_KEY_PREFIX = 'maestro.federation.station:';
 const COLLAPSED_KEY_PREFIX = 'maestro.federation.station.collapsed:';
+const GROUP_COLLAPSED_KEY_PREFIX = 'maestro.federation.station.group.collapsed:';
+const STATION_GROUP_PREFIX = 'federation-station:';
+const HOST_GROUP_PREFIX = 'federation-station-group:';
+
+export function stationGroupId(remoteId: string, hostGroupId?: string): string {
+	return hostGroupId === undefined
+		? STATION_GROUP_PREFIX + remoteId
+		: `${HOST_GROUP_PREFIX}${encodeURIComponent(remoteId)}:${encodeURIComponent(hostGroupId)}`;
+}
+
+export function stationRemoteOfGroup(groupId: string | undefined): string | undefined {
+	if (groupId?.startsWith(STATION_GROUP_PREFIX)) return groupId.slice(STATION_GROUP_PREFIX.length);
+	if (groupId?.startsWith(HOST_GROUP_PREFIX)) {
+		try {
+			return decodeURIComponent(groupId.slice(HOST_GROUP_PREFIX.length).split(':')[0]);
+		} catch {
+			return undefined;
+		}
+	}
+	return undefined;
+}
 
 export interface LinkedStationRecord {
 	remoteId: string;
@@ -204,9 +225,26 @@ function upsertStoreLink(next: StationLink): void {
 
 interface FederationStationState {
 	links: StationLink[];
+	collapsedGroups: Record<string, boolean>;
 }
 
-export const useFederationStationStore = create<FederationStationState>()(() => ({ links: [] }));
+function readGroupCollapsedPreferences(): Record<string, boolean> {
+	const storage = safeLocalStorage();
+	const preferences: Record<string, boolean> = {};
+	if (!storage) return preferences;
+	for (let index = 0; index < storage.length; index++) {
+		const key = storage.key(index);
+		if (key?.startsWith(GROUP_COLLAPSED_KEY_PREFIX)) {
+			preferences[key.slice(GROUP_COLLAPSED_KEY_PREFIX.length)] = safeStorageGet(key) === 'true';
+		}
+	}
+	return preferences;
+}
+
+export const useFederationStationStore = create<FederationStationState>()(() => ({
+	links: [],
+	collapsedGroups: {},
+}));
 
 /** The exact remote identity, undefined for ordinary label routing, or null for a conflicting alias. */
 export function linkedStationRemoteId(
@@ -255,6 +293,7 @@ export async function refreshFederationStationLinks(options?: {
 export function followFederationStationLinks(): () => void {
 	let disposed = false;
 	const api = getStationsIpc();
+	useFederationStationStore.setState({ collapsedGroups: readGroupCollapsedPreferences() });
 
 	// Synchronously seed from any localStorage entries so immediate reads and localStorage-only
 	// tests see links without waiting for IPC.
@@ -264,6 +303,10 @@ export function followFederationStationLinks(): () => void {
 	}
 
 	const onStorage = (event: StorageEvent) => {
+		if (event.key === null || event.key.startsWith(GROUP_COLLAPSED_KEY_PREFIX)) {
+			useFederationStationStore.setState({ collapsedGroups: readGroupCollapsedPreferences() });
+			if (event.key !== null) return;
+		}
 		if (event.key === null) {
 			if (!api?.stations) {
 				useFederationStationStore.setState({ links: readLegacyStationLinks() });
@@ -502,6 +545,51 @@ export function setFederationStationCollapsed(remoteId: string, collapsed: boole
 	return true;
 }
 
+/** Host group expansion is a conductor preference keyed by the exact remote and group IDs. */
+export function stationGroupCollapsed(groupId: string): boolean | undefined {
+	const remoteId = stationRemoteOfGroup(groupId);
+	const link = getCurrentStationLinks().find((candidate) => candidate.remoteId === remoteId);
+	if (!link?.linked) return undefined;
+	if (groupId === stationGroupId(link.remoteId)) return link.collapsed === true;
+	return useFederationStationStore.getState().collapsedGroups[groupId] === true;
+}
+
+export function setStationGroupCollapsed(groupId: string, collapsed: boolean): boolean {
+	const remoteId = stationRemoteOfGroup(groupId);
+	if (!remoteId) return false;
+	if (groupId === stationGroupId(remoteId))
+		return setFederationStationCollapsed(remoteId, collapsed);
+	const current = stationGroupCollapsed(groupId);
+	const peer = Object.values(usePeerMirrorStore.getState().peers).find(
+		(candidate) => candidate.remoteId === remoteId
+	);
+	if (
+		current === undefined ||
+		!peer?.groups.some((group) => stationGroupId(remoteId, group.id) === groupId)
+	) {
+		return false;
+	}
+	const storage = safeLocalStorage();
+	if (!storage) return false;
+	try {
+		// Another window may have changed the preference before its storage event
+		// reaches this window. Acknowledge only what storage actually contains.
+		const key = GROUP_COLLAPSED_KEY_PREFIX + groupId;
+		if ((storage.getItem(key) === 'true') !== collapsed) {
+			storage.setItem(key, String(collapsed));
+		}
+	} catch (error) {
+		logger.warn('[Federation] Could not save station group collapsed state', undefined, error);
+		return false;
+	}
+	if (current !== collapsed) {
+		useFederationStationStore.setState((state) => ({
+			collapsedGroups: { ...state.collapsedGroups, [groupId]: collapsed },
+		}));
+	}
+	return true;
+}
+
 function startUnlinkFederationStation(
 	remoteId: string
 ): { started: false } | { started: true; persisted: Promise<boolean> } {
@@ -565,20 +653,25 @@ export async function answerFederationStationRequest(
 	request: FederationStationRequest
 ): Promise<FederationWindowReply> {
 	if (request.action !== 'stations') {
-		const { action, remoteId } = request;
+		const { action, remoteId, group } = request;
 		const saved =
 			action === 'link-station'
 				? await linkFederationStationAsync(remoteId)
 				: action === 'unlink-station'
 					? await unlinkFederationStationAsync(remoteId)
-					: setFederationStationCollapsed(remoteId, action === 'collapse-station');
+					: setStationGroupCollapsed(
+							stationGroupId(remoteId, group),
+							action === 'collapse-station'
+						);
 		if (!saved) {
 			return {
 				success: false,
 				error:
 					action === 'link-station'
 						? 'Could not link the station. Enable hosted agents and check that the host is reachable.'
-						: 'Could not update the station. Check the linked remote ID and try again.',
+						: group !== undefined
+							? 'Could not update the station group. Check the linked remote ID and host group ID.'
+							: 'Could not update the station. Check the linked remote ID and try again.',
 			};
 		}
 	}
@@ -598,6 +691,12 @@ export async function answerFederationStationRequest(
 					peerId: peer?.peerId ?? link.peerId,
 					collapsed: link.collapsed === true,
 					connection: hosting ? (peer?.connection ?? 'offline') : 'federation-off',
+					groups: (peer?.groups ?? []).map((group) => ({
+						id: group.id,
+						name: group.name,
+						parentGroupId: group.parentGroupId,
+						collapsed: stationGroupCollapsed(stationGroupId(link.remoteId, group.id)) === true,
+					})),
 				},
 			];
 		}),

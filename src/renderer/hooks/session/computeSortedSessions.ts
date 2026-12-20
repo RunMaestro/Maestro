@@ -7,6 +7,7 @@ import {
 	resolveHiddenGroupIds,
 } from '../../utils/sidebarMembership';
 import { sidebarWorktreesExpanded } from '../../utils/sidebarRowOrder';
+import { orderLeftBarGroups } from '../../utils/leftBarOrder';
 import {
 	groupConversationsByProject,
 	isArchivedConversation,
@@ -108,7 +109,26 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		}
 	};
 
-	const sortedGroups = [...groups].sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
+	const groupsById = new Map(groups.map((group) => [group.id, group]));
+	const { orderedGroups: sortedGroups, childrenByParentId } = orderLeftBarGroups(
+		[...groups].sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name)),
+		groupsById,
+		false,
+		stationGroups
+	);
+	// Station members have exactly one placement. All descendants of the
+	// station header participate in the same bookmark and collapse rules.
+	const stationGroupIds = new Set(stationGroups?.keys());
+	const hiddenByStationCollapse = new Set<string>();
+	for (const group of sortedGroups) {
+		if (!stationGroupIds.has(group.id)) continue;
+		for (const child of childrenByParentId.get(group.id) ?? []) {
+			stationGroupIds.add(child.id);
+			if (group.collapsed || hiddenByStationCollapse.has(group.id)) {
+				hiddenByStationCollapse.add(child.id);
+			}
+		}
+	}
 	sortedGroups.forEach((group) => {
 		const groupSessions = sessions
 			.filter((s) => s.groupId === group.id && !s.parentSessionId && !isArchivedConversation(s))
@@ -120,11 +140,6 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		.filter((s) => !s.groupId && !s.parentSessionId)
 		.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 	ungroupedSessions.forEach(addSessionWithWorktrees);
-
-	const groupsById = new Map<string, Group>();
-	for (const g of groups) {
-		groupsById.set(g.id, g);
-	}
 
 	// Both projections below number or step through what is ON SCREEN, so a
 	// hidden group's agents are in neither - the same suppression
@@ -177,7 +192,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		.filter(
 			(s) =>
 				s.bookmarked &&
-				!(s.groupId && stationGroups?.has(s.groupId)) &&
+				!(s.groupId && stationGroupIds.has(s.groupId)) &&
 				!s.parentSessionId &&
 				!isArchivedConversation(s) &&
 				passesHiddenGroupFilter(s, hiddenGroupIds)
@@ -234,7 +249,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 			.filter(
 				(s) =>
 					s.bookmarked &&
-					!(s.groupId && stationGroups?.has(s.groupId)) &&
+					!(s.groupId && stationGroupIds.has(s.groupId)) &&
 					!s.parentSessionId &&
 					!isArchivedConversation(s) &&
 					passesHiddenGroupFilter(s, hiddenGroupIds)
@@ -254,7 +269,12 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		if (!isDrawn(session)) return false;
 		if (!session.groupId) return true;
 		const group = groupsById.get(session.groupId);
-		return group && !group.collapsed && !hiddenGroupIds.has(group.id);
+		return (
+			group &&
+			!group.collapsed &&
+			!hiddenGroupIds.has(group.id) &&
+			!hiddenByStationCollapse.has(group.id)
+		);
 	});
 	visibleSessions.push(...groupAndUngrouped);
 

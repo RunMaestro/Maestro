@@ -2561,7 +2561,7 @@ Manage the desktop's linked station groups
 
 ## `maestro-cli federation station list`
 
-List linked stations with their SSH remote IDs and connection and collapse state
+List linked stations and host groups with their IDs and connection and collapse state
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -2587,17 +2587,19 @@ Remove a station group and its automatically added rows from this desktop
 
 Collapse a station's group in the Left Bar
 
-| Option   | Description                                    | Default |
-| -------- | ---------------------------------------------- | ------- |
-| `--json` | Output linked stations as JSON (for scripting) | -       |
+| Option                    | Description                                    | Default |
+| ------------------------- | ---------------------------------------------- | ------- |
+| `--group <host-group-id>` | Target a group on the station                  | -       |
+| `--json`                  | Output linked stations as JSON (for scripting) | -       |
 
 ## `maestro-cli federation station expand <remote-id>`
 
 Expand a station's group in the Left Bar
 
-| Option   | Description                                    | Default |
-| -------- | ---------------------------------------------- | ------- |
-| `--json` | Output linked stations as JSON (for scripting) | -       |
+| Option                    | Description                                    | Default |
+| ------------------------- | ---------------------------------------------- | ------- |
+| `--group <host-group-id>` | Target a group on the station                  | -       |
+| `--json`                  | Output linked stations as JSON (for scripting) | -       |
 
 ## `maestro-cli federation auto`
 
