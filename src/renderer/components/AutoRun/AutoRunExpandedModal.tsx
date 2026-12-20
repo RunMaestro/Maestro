@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { useEffect, useRef, useCallback, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
 	X,
@@ -31,6 +31,11 @@ import {
 	MIRRORED_RUN_CONTROL_TITLE,
 	useIsMirroredBatchRun,
 } from '../../hooks/batch/useAutoRunStateMirror';
+import {
+	AutoFollowToggle,
+	AutoRunDocumentProgress,
+	AutoRunOverallProgress,
+} from './AutoRunRunProgress';
 
 interface AutoRunExpandedModalProps {
 	theme: Theme;
@@ -86,6 +91,21 @@ interface AutoRunExpandedModalProps {
 	sessionState?: SessionState;
 	shortcuts?: Record<string, Shortcut>;
 	onOpenMarketplace?: () => void;
+	autoFollowEnabled?: boolean;
+	/**
+	 * Run Book mode: the view is scoped to the running Auto Run. The document
+	 * picker lists only the run's documents (in run order), and the run's
+	 * progress strip and "Follow active task" toggle sit under the header.
+	 * Only passed while a run is in progress.
+	 */
+	runBook?: AutoRunBookProps;
+}
+
+export interface AutoRunBookProps {
+	/** Live active elapsed time, from `useAutoRunElapsedMs`. */
+	elapsedMs: number | null;
+	errorPaused: boolean;
+	onAutoFollowChange: (enabled: boolean) => void;
 }
 
 export function AutoRunExpandedModal({
@@ -105,8 +125,20 @@ export function AutoRunExpandedModal({
 	shortcuts,
 	sessionId,
 	onOpenMarketplace,
+	autoFollowEnabled,
+	runBook,
+	documentList,
+	documentTree,
 	...autoRunProps
 }: AutoRunExpandedModalProps) {
+	// Run Book: only the run's own documents, flat and in run order (a run can
+	// list the same document twice; the picker shows it once).
+	const runDocuments = runBook ? batchRunState?.documents : undefined;
+	const scopedDocumentList = useMemo(
+		() => (runDocuments ? Array.from(new Set(runDocuments)) : documentList),
+		[runDocuments, documentList]
+	);
+
 	const onCloseRef = useRef(onClose);
 	const handleCloseRef = useRef<() => void>(() => {});
 	const autoRunRef = useRef<AutoRunHandle>(null);
@@ -345,7 +377,7 @@ export function AutoRunExpandedModal({
 				>
 					{/* Left side - Title */}
 					<h2 className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
-						Auto Run
+						{runBook ? 'Run Book' : 'Auto Run'}
 					</h2>
 
 					{/* Center - Mode controls */}
@@ -485,7 +517,7 @@ export function AutoRunExpandedModal({
 						)}
 						{/* Playbook Exchange button - full name fits in the expanded header
 						    (the right-panel AutoRun shortens it to "PlayBooks"). */}
-						{onOpenMarketplace && (
+						{onOpenMarketplace && !runBook && (
 							<button
 								onClick={onOpenMarketplace}
 								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
@@ -523,6 +555,35 @@ export function AutoRunExpandedModal({
 					</div>
 				</div>
 
+				{/* Run Book: the run's progress, the document it is on, and the
+				    follow toggle - the same pieces as the Auto Run card. */}
+				{runBook && batchRunState && (
+					<div
+						className="px-4 pt-3 pb-2 border-b shrink-0"
+						style={{ borderColor: theme.colors.border }}
+					>
+						<AutoRunOverallProgress
+							theme={theme}
+							batchState={batchRunState}
+							elapsedMs={runBook.elapsedMs}
+							errorPaused={runBook.errorPaused}
+						/>
+						<div className="flex items-center gap-4 min-w-0">
+							<div className="flex-1 min-w-0">
+								<AutoRunDocumentProgress theme={theme} batchState={batchRunState} />
+							</div>
+							{/* Goal runs iterate one goal, with no task list to follow. */}
+							{!batchRunState.goalMode && (
+								<AutoFollowToggle
+									theme={theme}
+									checked={!!autoFollowEnabled}
+									onChange={runBook.onAutoFollowChange}
+								/>
+							)}
+						</div>
+					</div>
+				)}
+
 				{/* AutoRun Content - hide top controls since they're in header */}
 				<div className="flex-1 min-h-0 overflow-hidden p-4">
 					<AutoRun
@@ -541,6 +602,9 @@ export function AutoRunExpandedModal({
 						sessionId={sessionId}
 						hideTopControls
 						showLineNumbers
+						autoFollowEnabled={autoFollowEnabled}
+						documentList={scopedDocumentList}
+						documentTree={runBook ? undefined : documentTree}
 						{...autoRunProps}
 					/>
 				</div>

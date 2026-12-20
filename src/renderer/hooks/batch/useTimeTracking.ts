@@ -40,7 +40,7 @@
  * - Proper cleanup on unmount
  */
 
-import { useRef, useEffect, useCallback } from 'react';
+import { useRef, useEffect, useCallback, useState } from 'react';
 import { onSystemSleep, sleepAwareElapsedSince } from '../../services/systemSleep';
 import type { BatchRunState } from '../../types';
 
@@ -64,6 +64,44 @@ export function autoRunActiveElapsedMs(
 	}
 	const live = lastActiveTimestamp !== undefined ? Math.max(0, now - lastActiveTimestamp) : 0;
 	return (accumulatedElapsedMs ?? 0) + live;
+}
+
+/**
+ * Live active elapsed time of a running Auto Run, ticking once a second.
+ * Null while the run is not running (or has no start time yet). Every surface
+ * that shows a run's Elapsed column reads it here, so they tick together and
+ * agree with the duration the run records.
+ */
+export function useAutoRunElapsedMs(
+	state:
+		| Pick<
+				BatchRunState,
+				'isRunning' | 'startTime' | 'accumulatedElapsedMs' | 'lastActiveTimestamp'
+		  >
+		| null
+		| undefined
+): number | null {
+	const [elapsedMs, setElapsedMs] = useState<number | null>(null);
+	const isRunning = state?.isRunning ?? false;
+	const startTime = state?.startTime;
+	const accumulatedElapsedMs = state?.accumulatedElapsedMs;
+	const lastActiveTimestamp = state?.lastActiveTimestamp;
+
+	useEffect(() => {
+		if (!isRunning || !startTime) {
+			setElapsedMs(null);
+			return;
+		}
+		const update = () =>
+			setElapsedMs(
+				autoRunActiveElapsedMs({ startTime, accumulatedElapsedMs, lastActiveTimestamp })
+			);
+		update();
+		const interval = setInterval(update, 1000);
+		return () => clearInterval(interval);
+	}, [isRunning, startTime, accumulatedElapsedMs, lastActiveTimestamp]);
+
+	return elapsedMs;
 }
 
 /**

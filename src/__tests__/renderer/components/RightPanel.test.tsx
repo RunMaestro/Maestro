@@ -61,6 +61,19 @@ vi.mock('../../../renderer/components/AutoRun', () => ({
 	AutoRun: vi.fn((props) => <div data-testid="auto-run">AutoRun</div>),
 }));
 
+// The expanded modal is exercised in its own test; here we only check what
+// the Right Bar opens it with.
+vi.mock('../../../renderer/components/AutoRun/AutoRunExpandedModal', () => ({
+	AutoRunExpandedModal: vi.fn((props) => (
+		<div data-testid="auto-run-expanded-modal">
+			<span data-testid="expanded-run-book">{String(!!props.runBook)}</span>
+			<button data-testid="expanded-close" onClick={props.onClose}>
+				close
+			</button>
+		</div>
+	)),
+}));
+
 vi.mock('../../../renderer/utils/shortcutFormatter', () => ({
 	formatShortcutKeys: vi.fn((keys) => keys.join('+')),
 	isMacOS: vi.fn(() => false),
@@ -1678,6 +1691,76 @@ describe('RightPanel', () => {
 
 				expect(screen.queryByText('Follow active task')).not.toBeInTheDocument();
 				expect(getControlsGroup().parentElement).toHaveClass('justify-end');
+			});
+		});
+
+		describe('Run Book', () => {
+			const runState: BatchRunState = {
+				isRunning: true,
+				isStopping: false,
+				documents: ['plan/01-setup', 'plan/02-build'],
+				currentDocumentIndex: 1,
+				totalTasks: 10,
+				completedTasks: 5,
+				currentDocTasksTotal: 4,
+				currentDocTasksCompleted: 1,
+				totalTasksAcrossAllDocs: 10,
+				completedTasksAcrossAllDocs: 5,
+				loopEnabled: false,
+				loopIteration: 0,
+			};
+
+			it('opens the expanded view in Run Book mode on the active run document', () => {
+				const onAutoRunSelectDocument = vi.fn();
+				const props = createDefaultProps({
+					currentSessionBatchState: runState,
+					onAutoRunSelectDocument,
+				});
+				render(<RightPanel {...props} />);
+
+				expect(screen.queryByTestId('auto-run-expanded-modal')).not.toBeInTheDocument();
+				fireEvent.click(screen.getByText('Run Book'));
+
+				expect(screen.getByTestId('expanded-run-book')).toHaveTextContent('true');
+				// The panel's selected document is not part of the run, so the
+				// Run Book lands on the document the run is working.
+				expect(onAutoRunSelectDocument).toHaveBeenCalledWith('plan/02-build');
+			});
+
+			it('keeps the selection when it is already one of the run documents', () => {
+				useSessionStore.setState({
+					sessions: [{ ...mockSession, autoRunSelectedFile: 'plan/01-setup' }],
+				});
+				const onAutoRunSelectDocument = vi.fn();
+				const props = createDefaultProps({
+					currentSessionBatchState: runState,
+					onAutoRunSelectDocument,
+				});
+				render(<RightPanel {...props} />);
+
+				fireEvent.click(screen.getByText('Run Book'));
+				expect(onAutoRunSelectDocument).not.toHaveBeenCalled();
+			});
+
+			it('the expand shortcut opens the plain view, not the Run Book', () => {
+				const ref = createRef<RightPanelHandle>();
+				const props = createDefaultProps({ currentSessionBatchState: runState });
+				render(<RightPanel {...props} ref={ref} />);
+
+				fireEvent.click(screen.getByText('Run Book'));
+				fireEvent.click(screen.getByTestId('expanded-close'));
+				expect(screen.queryByTestId('auto-run-expanded-modal')).not.toBeInTheDocument();
+
+				act(() => ref.current?.toggleAutoRunExpanded());
+				expect(screen.getByTestId('expanded-run-book')).toHaveTextContent('false');
+			});
+
+			it('hides the Run Book button when Auto Run is disabled', () => {
+				useSettingsStore.setState({ autoRunDisabled: true });
+				const props = createDefaultProps({ currentSessionBatchState: runState });
+				render(<RightPanel {...props} />);
+
+				expect(screen.queryByText('Run Book')).not.toBeInTheDocument();
 			});
 		});
 	});

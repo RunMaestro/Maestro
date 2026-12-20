@@ -479,6 +479,13 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     the draft itself (`draft` verbs) or the file. Lives in
     `src/renderer/services/textFieldMultiSelection.ts` and
     `markdownEditor/occurrenceKeymap.ts`.
+20. **Open the Run Book, and set "Follow active task".** The Run Book is the
+    expanded Auto Run scoped to the running run's documents; the Auto Run card's
+    **Run Book** button is the only way in, and `open` reaches only the plain
+    expanded view. The Follow toggle has no CLI path (no verb reads or writes
+    `autoFollowEnabled`). Lives in `src/renderer/components/RightPanel.tsx`
+    (`handleOpenRunBook`) and `src/renderer/components/AutoRun/AutoRunExpandedModal.tsx`
+    (`runBook`).
 
 ### Audit backlog (2026-09-27)
 

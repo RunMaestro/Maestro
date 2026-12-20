@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import {
 	autoRunActiveElapsedMs,
+	useAutoRunElapsedMs,
 	useTimeTracking,
 } from '../../../../renderer/hooks/batch/useTimeTracking';
 import {
@@ -329,5 +330,57 @@ describe('autoRunActiveElapsedMs', () => {
 		const now = Date.now();
 		expect(autoRunActiveElapsedMs({ startTime: now - 45_000 })).toBe(45_000);
 		expect(autoRunActiveElapsedMs({})).toBe(0);
+	});
+});
+
+describe('useAutoRunElapsedMs', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-12-19T10:00:00Z'));
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('is null when there is no running run', () => {
+		const { result } = renderHook(() => useAutoRunElapsedMs(undefined));
+		expect(result.current).toBeNull();
+	});
+
+	it('ticks once a second from the tracker fields, and resets when the run ends', () => {
+		const now = Date.now();
+		const running = {
+			isRunning: true,
+			startTime: now - 120_000,
+			accumulatedElapsedMs: 60_000,
+			lastActiveTimestamp: now,
+		};
+		const { result, rerender } = renderHook(({ state }) => useAutoRunElapsedMs(state), {
+			initialProps: { state: running as typeof running | undefined },
+		});
+		expect(result.current).toBe(60_000);
+
+		act(() => {
+			vi.advanceTimersByTime(2_000);
+		});
+		expect(result.current).toBe(62_000);
+
+		rerender({ state: { ...running, isRunning: false } });
+		expect(result.current).toBeNull();
+	});
+
+	it('stops the clock while paused (no live span)', () => {
+		const state = {
+			isRunning: true,
+			startTime: Date.now() - 120_000,
+			accumulatedElapsedMs: 30_000,
+			lastActiveTimestamp: undefined,
+		};
+		const { result } = renderHook(() => useAutoRunElapsedMs(state));
+		act(() => {
+			vi.advanceTimersByTime(5_000);
+		});
+		expect(result.current).toBe(30_000);
 	});
 });

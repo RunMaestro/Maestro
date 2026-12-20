@@ -18,6 +18,7 @@ import {
 	Square,
 	Brain,
 	ScrollText,
+	BookOpen,
 } from 'lucide-react';
 import { Spinner } from './ui/Spinner';
 import type { Session, Theme, RightPanelTab, BatchRunState } from '../types';
@@ -44,7 +45,6 @@ import { isAutoRunDocumentLocked, reconcileDiskContent } from '../utils/autoRunD
 import type { FileNode } from '../types/fileTree';
 import { workingDirectoryFileTree } from '../utils/fileTreeRoot';
 import { workingDirectoryOf } from '../../shared/fileTreeRoot';
-import { StartTruncatedText } from './ui/StartTruncatedText';
 import type { FileClickOptions } from '../hooks/ui/useAppHandlers';
 import {
 	RIGHT_PANEL_MIN_WIDTH,
@@ -53,9 +53,12 @@ import {
 	RIGHT_PANEL_TAB_LINE_HEIGHT,
 } from '../constants/rightPanel';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
-import { autoRunActiveElapsedMs } from '../hooks/batch/useTimeTracking';
-import { AutoRunProgressStats } from './AutoRun/AutoRunProgressStats';
-import { autoRunProgressPercent } from '../../shared/autorunProgress';
+import { useAutoRunElapsedMs } from '../hooks/batch/useTimeTracking';
+import {
+	AutoFollowToggle,
+	AutoRunDocumentProgress,
+	AutoRunOverallProgress,
+} from './AutoRun/AutoRunRunProgress';
 import { goalLoopInFlight } from '../../shared/goalDriven/goalExitEvaluator';
 import {
 	MIRRORED_RUN_CONTROL_TITLE,
@@ -281,9 +284,6 @@ export const RightPanel = memo(
 			widthCssVar: SIDE_PANEL_WIDTH_CSS_VAR,
 		});
 
-		// Elapsed time for Auto Run display - active run time, excluding sleep and pauses
-		const [elapsedMs, setElapsedMs] = useState<number | null>(null);
-
 		// Kill confirmation modal for force-killing during Auto Run stop
 		const [showKillConfirm, setShowKillConfirm] = useState(false);
 
@@ -366,15 +366,35 @@ export const RightPanel = memo(
 
 		// Expanded modal state for Auto Run
 		const [autoRunExpanded, setAutoRunExpanded] = useState(false);
-		const handleExpandAutoRun = useCallback(() => setAutoRunExpanded(true), []);
+		// Run Book: the expanded view scoped to the running Auto Run's documents.
+		// Opened only from the Auto Run card; any other way in opens the plain view.
+		const [autoRunRunBook, setAutoRunRunBook] = useState(false);
+		const handleExpandAutoRun = useCallback(() => {
+			setAutoRunRunBook(false);
+			setAutoRunExpanded(true);
+		}, []);
+		const handleOpenRunBook = useCallback(() => {
+			// Land on the document the run is working, not whatever the panel last
+			// showed: that document may not be in the run at all.
+			const runDocs = currentSessionBatchState?.documents ?? [];
+			const activeDoc = runDocs[currentSessionBatchState?.currentDocumentIndex ?? -1];
+			const selected = session?.autoRunSelectedFile ?? null;
+			if (activeDoc && (!selected || !runDocs.includes(selected))) {
+				onAutoRunSelectDocument(activeDoc);
+			}
+			setAutoRunRunBook(true);
+			setAutoRunExpanded(true);
+		}, [currentSessionBatchState, session?.autoRunSelectedFile, onAutoRunSelectDocument]);
 		const handleCollapseAutoRun = useCallback(() => {
 			setAutoRunExpanded(false);
+			setAutoRunRunBook(false);
 			// Refocus the AutoRun panel after modal closes
 			requestAnimationFrame(() => {
 				autoRunRef.current?.focus();
 			});
 		}, []);
 		const toggleAutoRunExpanded = useCallback(() => {
+			setAutoRunRunBook(false);
 			setAutoRunExpanded((prev) => {
 				const newValue = !prev;
 				// If collapsing, refocus the AutoRun panel
@@ -387,35 +407,10 @@ export const RightPanel = memo(
 			});
 		}, []);
 
-		// Update elapsed time display from the run's tracker fields, so the live
-		// counter matches the duration the run actually records: machine sleep and
-		// paused spans (error, HITL gate) are excluded, and a paused run's clock stops.
-		// Uses an interval to update every second while running
-		const runStartTime = currentSessionBatchState?.startTime;
-		const runAccumulatedMs = currentSessionBatchState?.accumulatedElapsedMs;
-		const runActiveSince = currentSessionBatchState?.lastActiveTimestamp;
-		useEffect(() => {
-			if (!currentSessionBatchState?.isRunning || !runStartTime) {
-				setElapsedMs(null);
-				return;
-			}
-
-			// Calculate elapsed immediately
-			const updateElapsed = () => {
-				setElapsedMs(
-					autoRunActiveElapsedMs({
-						startTime: runStartTime,
-						accumulatedElapsedMs: runAccumulatedMs,
-						lastActiveTimestamp: runActiveSince,
-					})
-				);
-			};
-
-			updateElapsed();
-			const interval = setInterval(updateElapsed, 1000);
-
-			return () => clearInterval(interval);
-		}, [currentSessionBatchState?.isRunning, runStartTime, runAccumulatedMs, runActiveSince]);
+		// Elapsed time from the run's tracker fields, so the live counter matches the
+		// duration the run actually records: machine sleep and paused spans (error,
+		// HITL gate) are excluded, and a paused run's clock stops.
+		const elapsedMs = useAutoRunElapsedMs(currentSessionBatchState);
 
 		// Expose methods to parent
 		useImperativeHandle(
@@ -712,7 +707,19 @@ export const RightPanel = memo(
 
 				{/* Auto Run Expanded Modal */}
 				{autoRunExpanded && session && !autoRunDisabled && (
-					<AutoRunExpandedModal {...autoRunSharedProps} onClose={handleCollapseAutoRun} />
+					<AutoRunExpandedModal
+						{...autoRunSharedProps}
+						onClose={handleCollapseAutoRun}
+						runBook={
+							autoRunRunBook && currentSessionBatchState?.isRunning
+								? {
+										elapsedMs,
+										errorPaused,
+										onAutoFollowChange: setAutoFollowEnabled,
+									}
+								: undefined
+						}
+					/>
 				)}
 
 				{/* Batch Run Progress - shown at bottom of all tabs (only for current session) */}
@@ -769,34 +776,32 @@ export const RightPanel = memo(
 									</button>
 								)}
 							</div>
+							{/* Run Book: the expanded Auto Run view scoped to this run's
+							    documents. This card is its only way in. */}
+							{!autoRunDisabled && (
+								<button
+									onClick={handleOpenRunBook}
+									className="flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-medium whitespace-nowrap transition-colors hover:opacity-80"
+									style={{
+										color: theme.colors.accent,
+										border: `1px solid ${theme.colors.accent}40`,
+										backgroundColor: `${theme.colors.accent}15`,
+									}}
+									title="Open the Run Book: this run's documents, progress, and active task"
+								>
+									<BookOpen className="w-3 h-3" />
+									Run Book
+								</button>
+							)}
 						</div>
 
-						{/* Progress / Elapsed / Remaining. Elapsed lived in this header row
-						    before; it moved into the strip beside the ETA it feeds. */}
-						<AutoRunProgressStats
+						{/* Progress / Elapsed / Remaining strip and the overall bar under it */}
+						<AutoRunOverallProgress
 							theme={theme}
 							batchState={currentSessionBatchState}
 							elapsedMs={elapsedMs}
-							halted={currentSessionBatchState.isStopping || errorPaused}
 							errorPaused={errorPaused}
 						/>
-
-						{/* Overall progress bar - same percent as the strip above it */}
-						<div
-							className="h-1.5 rounded-full overflow-hidden mb-2"
-							style={{ backgroundColor: theme.colors.border }}
-						>
-							<div
-								className="h-full transition-all duration-500 ease-out"
-								style={{
-									width: `${autoRunProgressPercent(currentSessionBatchState)}%`,
-									backgroundColor:
-										currentSessionBatchState.isStopping || errorPaused
-											? theme.colors.error
-											: theme.colors.warning,
-								}}
-							/>
-						</div>
 
 						{/* Live playbook status from .maestro/STATUS.json */}
 						{currentSessionBatchState.playbookStatus && (
@@ -852,60 +857,8 @@ export const RightPanel = memo(
 							</div>
 						)}
 
-						{/* Current document name - for single document runs */}
-						{currentSessionBatchState.documents &&
-							currentSessionBatchState.documents.length === 1 && (
-								<div>
-									<StartTruncatedText
-										className="text-xs block"
-										style={{ color: theme.colors.textDim }}
-										title={`${currentSessionBatchState.documents[0]}.md`}
-									>
-										{currentSessionBatchState.documents[0]}.md
-									</StartTruncatedText>
-								</div>
-							)}
-
-						{/* Document progress with inline progress bar - only for multi-document runs */}
-						{currentSessionBatchState.documents &&
-							currentSessionBatchState.documents.length > 1 && (
-								<div>
-									{/* Document name with progress bar */}
-									<div className="flex items-center gap-2 min-w-0">
-										<StartTruncatedText
-											className="text-xs font-medium"
-											style={{ color: theme.colors.textMain }}
-											title={`Document ${currentSessionBatchState.currentDocumentIndex + 1}/${currentSessionBatchState.documents.length}: ${currentSessionBatchState.documents[currentSessionBatchState.currentDocumentIndex]}.md`}
-										>
-											Document {currentSessionBatchState.currentDocumentIndex + 1}/
-											{currentSessionBatchState.documents.length}:{' '}
-											{
-												currentSessionBatchState.documents[
-													currentSessionBatchState.currentDocumentIndex
-												]
-											}
-										</StartTruncatedText>
-										<div
-											className="flex-1 h-1 rounded-full overflow-hidden shrink-0"
-											style={{ backgroundColor: theme.colors.border, minWidth: '60px' }}
-										>
-											<div
-												className="h-full transition-all duration-300 ease-out"
-												style={{
-													width: `${
-														currentSessionBatchState.currentDocTasksTotal > 0
-															? (currentSessionBatchState.currentDocTasksCompleted /
-																	currentSessionBatchState.currentDocTasksTotal) *
-																100
-															: 0
-													}%`,
-													backgroundColor: theme.colors.accent,
-												}}
-											/>
-										</div>
-									</div>
-								</div>
-							)}
+						{/* The document the run is on (with its own bar for multi-document runs) */}
+						<AutoRunDocumentProgress theme={theme} batchState={currentSessionBatchState} />
 
 						{/* Status line on its own row so it can use the full card width and
 						    truncate cleanly, without competing with the controls row below
@@ -961,18 +914,12 @@ export const RightPanel = memo(
 							    through a document. Goal mode iterates a single goal with no
 							    discrete task list to follow, so hide the checkbox there. */}
 							{!currentSessionBatchState.goalMode && (
-								<label className="flex items-center gap-1.5 cursor-pointer shrink-0 mr-auto">
-									<input
-										type="checkbox"
-										checked={autoFollowEnabled}
-										onChange={(e) => setAutoFollowEnabled(e.target.checked)}
-										className="w-3 h-3 rounded cursor-pointer accent-current"
-										style={{ accentColor: theme.colors.accent }}
-									/>
-									<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-										Follow active task
-									</span>
-								</label>
+								<AutoFollowToggle
+									theme={theme}
+									checked={autoFollowEnabled}
+									onChange={setAutoFollowEnabled}
+									className="mr-auto"
+								/>
 							)}
 							{/* Wraps internally too, so the links/Stop stay inside the card even
 							    at the narrowest panel width where they alone can't fit a line. */}

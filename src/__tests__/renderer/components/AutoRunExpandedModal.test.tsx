@@ -113,6 +113,9 @@ vi.mock('../../../renderer/components/AutoRun/AutoRun', () => ({
 				<span data-testid="autorun-content">{props.content}</span>
 				<span data-testid="autorun-hidetopcontrols">{String(props.hideTopControls)}</span>
 				<span data-testid="autorun-showlinenumbers">{String(props.showLineNumbers)}</span>
+				<span data-testid="autorun-documentlist">{(props.documentList ?? []).join(',')}</span>
+				<span data-testid="autorun-has-documenttree">{String(!!props.documentTree)}</span>
+				<span data-testid="autorun-autofollow">{String(props.autoFollowEnabled)}</span>
 				<textarea
 					data-testid="autorun-textarea"
 					value={props.content}
@@ -1076,6 +1079,104 @@ describe('AutoRunExpandedModal', () => {
 
 			expect(autoRunRefMethods.switchMode).not.toHaveBeenCalled();
 			expect(stopPropagation).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('Run Book', () => {
+		const runState = (overrides: Partial<BatchRunState> = {}): BatchRunState =>
+			({
+				isRunning: true,
+				isStopping: false,
+				documents: ['plan/01-setup', 'plan/02-build', 'plan/01-setup'],
+				currentDocumentIndex: 1,
+				currentDocTasksTotal: 4,
+				currentDocTasksCompleted: 1,
+				totalTasksAcrossAllDocs: 10,
+				completedTasksAcrossAllDocs: 3,
+				totalTasks: 10,
+				completedTasks: 3,
+				startTime: Date.now() - 60_000,
+				...overrides,
+			}) as BatchRunState;
+		const runBook = (overrides = {}) => ({
+			elapsedMs: 60_000,
+			errorPaused: false,
+			onAutoFollowChange: vi.fn(),
+			...overrides,
+		});
+
+		it('titles the view Run Book and scopes the picker to the run documents, once each, in run order', () => {
+			const props = createDefaultProps({
+				documentList: ['other', 'plan/01-setup', 'plan/02-build'],
+				documentTree: [{ name: 'plan', type: 'folder', path: 'plan', children: [] }],
+				batchRunState: runState(),
+				runBook: runBook(),
+			});
+			renderWithProvider(<AutoRunExpandedModal {...props} />);
+
+			expect(screen.getByText('Run Book')).toBeInTheDocument();
+			expect(screen.queryByText('Auto Run')).not.toBeInTheDocument();
+			expect(screen.getByTestId('autorun-documentlist')).toHaveTextContent(
+				'plan/01-setup,plan/02-build'
+			);
+			expect(screen.getByTestId('autorun-has-documenttree')).toHaveTextContent('false');
+		});
+
+		it('shows the run progress, the active document, and drives the follow toggle', () => {
+			const onAutoFollowChange = vi.fn();
+			const props = createDefaultProps({
+				batchRunState: runState(),
+				runBook: runBook({ onAutoFollowChange }),
+				autoFollowEnabled: false,
+				onOpenMarketplace: vi.fn(),
+			});
+			renderWithProvider(<AutoRunExpandedModal {...props} />);
+
+			expect(screen.getByText('Progress')).toBeInTheDocument();
+			expect(screen.getByText(/Document 2\/3: plan\/02-build/)).toBeInTheDocument();
+			// The Run Book is about the run; Playbook Exchange stays in the plain view.
+			expect(screen.queryByText('Playbook Exchange')).not.toBeInTheDocument();
+
+			const toggle = screen.getByLabelText('Follow active task') as HTMLInputElement;
+			expect(toggle.checked).toBe(false);
+			fireEvent.click(toggle);
+			expect(onAutoFollowChange).toHaveBeenCalledWith(true);
+		});
+
+		it('passes the follow state through to the embedded Auto Run', () => {
+			const props = createDefaultProps({
+				batchRunState: runState(),
+				runBook: runBook(),
+				autoFollowEnabled: true,
+			});
+			renderWithProvider(<AutoRunExpandedModal {...props} />);
+
+			expect(screen.getByTestId('autorun-autofollow')).toHaveTextContent('true');
+			expect((screen.getByLabelText('Follow active task') as HTMLInputElement).checked).toBe(true);
+		});
+
+		it('hides the follow toggle for a goal run', () => {
+			const props = createDefaultProps({
+				batchRunState: runState({ goalMode: true }),
+				runBook: runBook(),
+			});
+			renderWithProvider(<AutoRunExpandedModal {...props} />);
+
+			expect(screen.queryByLabelText('Follow active task')).not.toBeInTheDocument();
+		});
+
+		it('without runBook keeps the full document list, tree, and no progress strip', () => {
+			const props = createDefaultProps({
+				documentList: ['other', 'plan/01-setup'],
+				documentTree: [{ name: 'plan', type: 'folder', path: 'plan', children: [] }],
+				batchRunState: runState(),
+			});
+			renderWithProvider(<AutoRunExpandedModal {...props} />);
+
+			expect(screen.getByText('Auto Run')).toBeInTheDocument();
+			expect(screen.getByTestId('autorun-documentlist')).toHaveTextContent('other,plan/01-setup');
+			expect(screen.getByTestId('autorun-has-documenttree')).toHaveTextContent('true');
+			expect(screen.queryByLabelText('Follow active task')).not.toBeInTheDocument();
 		});
 	});
 });
