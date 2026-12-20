@@ -84,6 +84,8 @@ export interface LiftRunDeps {
 	resolveAgentId?(ref: string): string;
 	/** The provider-level env vars (Settings -> Agents) for a provider. */
 	providerEnvVars(provider: string): Record<string, string> | undefined;
+	/** Settings -> Environment, which an SSH turn sends beneath the agent's env. */
+	globalEnvVars?(): Record<string, string> | undefined;
 	/** Why the agent is busy where its record cannot show it (a CLI run, a live process). */
 	busyReason(agentId: string): string | undefined;
 	/** A refusal of the caller's own, checked last before the host is reached. */
@@ -552,6 +554,7 @@ export async function runLift(
 			remote,
 			peer,
 			providerEnvVars: deps.providerEnvVars(record.toolType),
+			globalEnvVars: deps.globalEnvVars?.(),
 			withEnv: options.withEnv === true,
 			hostKeepsHeld,
 		});

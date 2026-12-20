@@ -442,8 +442,21 @@ The programme never opens by itself. Open it in one of these ways:
 In the programme:
 
 - **Save as image** writes the programme as a PNG.
-- **Finish the last task** starts a new Auto Run over the documents that still have unchecked tasks, with the agent's saved Auto Run prompt. It shows only when tasks remain.
+- **Finish the last task** starts a new Auto Run over the documents that still have unchecked tasks, with the agent's saved Auto Run prompt. It shows only when tasks remain. The run leaves the review queue and the programme closes.
 - The **X** in the top corner, or `Esc`, closes it.
+
+### When several runs finish together
+
+Each finished run keeps its own programme. The runs wait in a review queue, oldest finish first, until you dismiss them. Nothing opens by itself: open any of them in the usual ways, and the programme opens on that run with the others one step away.
+
+- The strip at the top reads **Auto Run 2 of 5**. The arrows beside it, or the `Left` and `Right` keys, step to the previous and next run. They stop at the first and the last run.
+- **Dismiss** takes the run on screen out of the queue and shows the next one. After the last run, the programme closes.
+- **Dismiss all** empties the queue and closes the programme.
+- A run that finishes while the programme is open joins the queue. The counter grows; the run you are reading stays on screen.
+- The **X** and `Esc` close the programme and keep the queue. Open any programme again to go on where the queue stands.
+- A run you open from History that is not in the queue joins it only while the programme is open, and leaves when it closes. A single run opened this way shows no strip.
+
+The queue lasts while Maestro runs. After a restart, each run's History entry still has its **View programme** button.
 
 A Goal-Driven run prints one act per pass. Its tally is the progress the pass reached, and the undone line says where the goal stopped. Goal runs do not offer Finish the last task: run the goal again instead.
 
@@ -455,9 +468,15 @@ From the CLI:
 maestro-cli autorun programme --json            # the newest run, every agent
 maestro-cli autorun programme <run-id> -a <agent>
 maestro-cli autorun programme --output ~/Desktop/programme.png
+
+maestro-cli autorun programme --queue           # the review queue, the run on screen marked
+maestro-cli autorun programme --step next       # or prev: the arrows in the strip
+maestro-cli autorun programme <run-id> --dismiss
+maestro-cli autorun programme --dismiss         # the run on screen
+maestro-cli autorun programme --dismiss-all
 ```
 
-`--json` reads History directly and works with Maestro closed. `--output` asks the running app to draw the image and writes it without a dialog.
+`--json` reads History directly and works with Maestro closed. `--output` asks the running app to draw the image and writes it without a dialog. The review queue lives in the running app, so `--queue`, `--step`, `--dismiss` and `--dismiss-all` need it; each prints the queue as it stands afterwards.
 
 ## Expanded Editor View
 

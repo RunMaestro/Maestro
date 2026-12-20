@@ -194,6 +194,18 @@ describe('liftAgentFromDesktop', () => {
 		await liftAgentFromDesktop('agent-1', { withEnv: true }, deps);
 		expect(importAgent.mock.calls[0][0].agent.env).toHaveProperty('ANTHROPIC_API_KEY', 'sk');
 	});
+
+	it("sends Settings -> Environment beneath the agent's env, as its SSH turns had it", async () => {
+		const { deps, importAgent } = depsWith({
+			readAgentConfigs: () => ({ 'claude-code': { customEnvVars: { SHARED: 'provider' } } }),
+			readGlobalEnvVars: () => ({ ENABLE_LSP_TOOL: '1', SHARED: 'global' }),
+		});
+		await liftAgentFromDesktop('agent-1', {}, deps);
+		expect(importAgent.mock.calls[0][0].agent.env).toMatchObject({
+			ENABLE_LSP_TOOL: '1',
+			SHARED: 'provider',
+		});
+	});
 });
 
 describe('returnAgentFromDesktop', () => {
@@ -514,6 +526,7 @@ describe('buildDesktopLiftDeps', () => {
 			readSessions: () => [sshAgent()],
 			readSshRemotes: () => 'not an array',
 			readAgentConfigs: () => ['bad'],
+			readShellEnvVars: () => ({ ENABLE_LSP_TOOL: '1', BAD: 2 }),
 			getMainWindow: () => null,
 			getProcessManager: () => processManager,
 			service: () => null,
@@ -521,6 +534,7 @@ describe('buildDesktopLiftDeps', () => {
 		expect(deps.readAgents().map((a) => a.id)).toEqual(['agent-1']);
 		expect(deps.readRemotes()).toEqual([]);
 		expect(deps.readAgentConfigs()).toEqual({});
+		expect(deps.readGlobalEnvVars?.()).toEqual({ ENABLE_LSP_TOOL: '1' });
 		isAgentBusy.mockReturnValue(true);
 		expect(deps.isAgentRunning(sshAgent())).toBe(true);
 		expect(isAgentBusy).toHaveBeenCalledWith(

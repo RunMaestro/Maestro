@@ -128,6 +128,10 @@ export function AchievementSharePreviewModal({
 	const draw: Draw = draws[background] ?? { state: 'drawing' };
 	const dataUrl = draw.state === 'ready' ? draw.dataUrl : null;
 
+	// Capture phase: Modal stops every keydown that starts inside it from
+	// bubbling, and focus sits inside it from the moment it opens (the dialog,
+	// a dot, Copy, Save), so a bubbling window listener would never hear the
+	// arrows. The top-layer gate keeps them off while a layer sits on top.
 	const isTopLayer = useIsTopLayer(MODAL_PRIORITIES.ACHIEVEMENT_SHARE_PREVIEW);
 	useEventListener(
 		'keydown',
@@ -139,7 +143,7 @@ export function AchievementSharePreviewModal({
 			key.preventDefault();
 			setBackground(stepBackground(background, key.key === 'ArrowRight' ? 1 : -1));
 		},
-		{ enabled: isTopLayer }
+		{ enabled: isTopLayer, capture: true }
 	);
 
 	const handleCopy = useCallback(async () => {

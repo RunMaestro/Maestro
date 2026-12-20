@@ -1,7 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const transcript = vi.hoisted(() => vi.fn());
-const mirror = vi.hoisted(() => ({ service: null as null | { transcript: typeof transcript } }));
+const hostedTabBusy = vi.hoisted(() => vi.fn());
+const mirror = vi.hoisted(() => ({
+	service: null as null | {
+		transcript: typeof transcript;
+		hostedTabBusy?: typeof hostedTabBusy;
+	},
+}));
 vi.mock('../../../../main/federation', () => ({ getPeerMirrorService: () => mirror.service }));
 
 import { registerSessionCallbacks } from '../../../../main/web-server/callbacks/sessionCallbacks';
@@ -468,5 +474,64 @@ describe('hosted session history callback', () => {
 	it('rejects when Federation is not running, so the caller is told why', async () => {
 		mirror.service = null;
 		await expect(setupHosted([hostedAgent({ peer: 'pedtome' })])('tab-1')).rejects.toThrow();
+	});
+});
+
+// `tab show` / `session list` on a hosted agent: its turns run on the host, so no process here
+// says whether a tab is busy. The host's report decides, as it does for the Left Bar.
+describe('hosted tab state', () => {
+	function listWith(sessions: unknown[]) {
+		const registered: Record<string, (...args: unknown[]) => any> = {};
+		registerSessionCallbacks(
+			{
+				registerCallbacks: (partial: Record<string, (...args: unknown[]) => any>) =>
+					Object.assign(registered, partial),
+			} as never,
+			{
+				sessionsStore: { get: vi.fn(() => sessions) },
+				groupsStore: { get: vi.fn(() => []) },
+				// A process table with no turn in it: a local tab reads idle.
+				getProcessManager: () => ({ get: () => undefined, getAll: () => [] }),
+				settingsStore: { get: vi.fn(() => true) },
+			} as never
+		);
+		return () =>
+			registered.listDesktopSessions().sessions.map((e: any) => [e.agentId, e.tabId, e.state]);
+	}
+
+	const hosted = {
+		id: 'pointer',
+		toolType: 'codex',
+		liftedTo: { peer: 'pedtome', agentId: 'host-agent', at: 1 },
+		aiTabs: [
+			{ id: 'running', state: 'idle', logs: [] },
+			{ id: 'done', state: 'busy', logs: [] },
+			{ id: 'unknown', state: 'idle', logs: [] },
+		],
+	};
+
+	beforeEach(() => {
+		hostedTabBusy.mockReset();
+		hostedTabBusy.mockImplementation((_peer: unknown, _agent: string, tabId: string) =>
+			tabId === 'running' ? true : tabId === 'done' ? false : undefined
+		);
+		mirror.service = { transcript, hostedTabBusy };
+	});
+
+	it("reports a hosted tab busy or idle as its host does, whatever this machine's record says", () => {
+		const local = {
+			id: 'local',
+			toolType: 'codex',
+			aiTabs: [{ id: 'l1', state: 'busy', logs: [] }],
+		};
+		expect(listWith([hosted, local])()).toEqual([
+			['pointer', 'running', 'busy'],
+			['pointer', 'done', 'idle'],
+			// The host cannot be read: the stored record, judged as a local tab is.
+			['pointer', 'unknown', 'idle'],
+			['local', 'l1', 'idle'],
+		]);
+		expect(hostedTabBusy).toHaveBeenCalledWith('pedtome', 'host-agent', 'running');
+		expect(hostedTabBusy).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), 'l1');
 	});
 });

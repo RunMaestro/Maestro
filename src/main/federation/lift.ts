@@ -66,6 +66,8 @@ export interface DesktopLiftDeps {
 	readRemotes(): SshRemoteConfig[];
 	/** The provider configs (Settings -> Agents), by provider id. */
 	readAgentConfigs(): Record<string, Record<string, unknown> | undefined>;
+	/** Settings -> Environment, which an SSH turn sends beneath the agent's env. */
+	readGlobalEnvVars?(): Record<string, string> | undefined;
 	/** A turn is running on any of the agent's tabs right now. */
 	isAgentRunning(agent: AgentRecord): boolean;
 	/** The running mirror, or null before boot started it. */
@@ -163,6 +165,7 @@ export async function liftAgentFromDesktop(
 		readRemotes: deps.readRemotes,
 		providerEnvVars: (provider) =>
 			providerEnvVarsOf(deps.readAgentConfigs()[provider]?.customEnvVars),
+		globalEnvVars: () => deps.readGlobalEnvVars?.(),
 		busyReason: (id) => {
 			const agent = deps.readAgents().find((record) => record.id === id);
 			return agent && deps.isAgentRunning(agent) ? 'a turn is running' : undefined;
@@ -281,6 +284,8 @@ export interface DesktopLiftRuntime {
 	readSshRemotes(): unknown;
 	/** The provider configs (`maestro-agent-configs.json` `configs`). */
 	readAgentConfigs(): unknown;
+	/** Settings -> Environment (settings `shellEnvVars`). */
+	readShellEnvVars?(): unknown;
 	getMainWindow(): BrowserWindow | null;
 	getProcessManager(): ProcessLivenessProbe | null;
 	service(): PeerMirrorService | null;
@@ -301,6 +306,7 @@ export function buildDesktopLiftDeps(runtime: DesktopLiftRuntime): DesktopLiftDe
 				? (configs as Record<string, Record<string, unknown> | undefined>)
 				: {};
 		},
+		readGlobalEnvVars: () => providerEnvVarsOf(runtime.readShellEnvVars?.()),
 		isAgentRunning: (agent) => isAgentBusy(agent, runtime.getProcessManager()),
 		service: runtime.service,
 		setPointer: (agentId, pointer, moved) =>

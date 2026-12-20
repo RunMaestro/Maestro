@@ -37,6 +37,7 @@ import {
 } from '../../web-desktop/remote-file-dialog';
 import { useWizard } from './Wizard/WizardContext';
 import { fileOpRemoteId, pathPickerRemoteId, UnresolvedRemoteError } from '../services/pathPicker';
+import { closeAutoRunReview } from '../services/autoRunProgramme';
 import type { GistInfo } from './GistPublishModal';
 import type { SymphonyContributionData } from './SymphonyModal';
 import type { MindMapLayoutType } from './DocumentGraph/mindMapLayouts';
@@ -433,7 +434,6 @@ function AppStandaloneModalsInner({
 	const didYouKnowOpen = useModalStore(selectModalOpen('didYouKnow'));
 	const didYouKnowData = useModalStore(selectModalData('didYouKnow'));
 	const crewHqOpen = useModalStore(selectModalOpen('crewHq'));
-	const autoRunProgramme = useModalStore(selectModalData('autoRunProgramme'))?.programme;
 	const autoRunProgrammeOpen = useModalStore(selectModalOpen('autoRunProgramme'));
 	const widgetGalleryOpen = useModalStore(selectModalOpen('widgetGallery'));
 	const agentExportOpen = useModalStore(selectModalOpen('agentExport'));
@@ -594,21 +594,11 @@ function AppStandaloneModalsInner({
 			<LazyBoundary
 				errorFallback={
 					autoRunProgrammeOpen
-						? renderLazyModalErrorFallback(
-								theme,
-								'Auto Run Programme',
-								modalCloser('autoRunProgramme')
-							)
+						? renderLazyModalErrorFallback(theme, 'Auto Run Programme', closeAutoRunReview)
 						: null
 				}
 			>
-				{autoRunProgrammeOpen && autoRunProgramme && (
-					<AutoRunProgrammeModal
-						theme={theme}
-						programme={autoRunProgramme}
-						onClose={modalCloser('autoRunProgramme')}
-					/>
-				)}
+				{autoRunProgrammeOpen && <AutoRunProgrammeModal theme={theme} />}
 			</LazyBoundary>
 
 			{/* --- FIRST-RUN SERIES: typography -> theme -> updates -> agent powers ---

@@ -2752,6 +2752,12 @@ describe('web-server/web-server-factory', () => {
 			{ action: 'render', sessionId: 'session-1', entryId: 'entry-1' },
 		],
 		[
+			'autoRunProgramme review queue callback (no agent: the main window)',
+			'autoRunProgrammeCommand',
+			'remote:autoRunProgrammeCommand',
+			{ action: 'queue' },
+		],
+		[
 			'achievementCard callback',
 			'achievementCardCommand',
 			'remote:achievementCardCommand',

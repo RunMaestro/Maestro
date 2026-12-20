@@ -478,6 +478,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **When an automatic update may restart (wait vs. resume):** `decideAutoUpdateRestart()`, `projectAutoRunRemaining()` in `src/shared/autoUpdatePolicy.ts`; `evaluateAutoUpdateRestart()` in `src/renderer/services/autoUpdate.ts`
 - **Auto Run percent complete and ETA:** `autoRunProgressPercent()`, `estimateAutoRunEta()` in `src/shared/autorunProgress.ts`, drawn by `<AutoRunProgressStats>`
 - **An Auto Run as a printed programme:** `createAutoRunProgrammeLedger()`, `buildAutoRunProgramme()` in `src/shared/autoRunProgramme.ts`; `renderAutoRunProgrammeImage()` in `src/renderer/components/AutoRunProgramme/programmeImage.ts`
+- **Several Auto Runs finishing together (the review queue):** `enqueueReview()`, `focusReview()`, `stepReview()`, `dismissReview()` in `src/shared/autoRunReviewQueue.ts`; `queueAutoRunReview()`, `showAutoRunReview()` in `src/renderer/services/autoRunProgramme.ts`
 - **An Auto Run's progress frame on the wire:** `parseAutoRunProgress()` in `src/shared/maestro-lib/autorun/progress.ts`; `progressToWire()` in `src/shared/maestro-lib/runtime/server-frames.ts`
 - **Which agent an Auto Run executes in (worktree targets):** `resolveAutoRunDispatchTarget()` in `src/renderer/services/autoRunDispatchTarget.ts`; cue.yaml spelling in `src/shared/cue/autorun-worktree.ts`
 - **Bucketing Director's Notes bullets:** `bucketNarrativeItems()`, `shouldRenderBuckets()`, `buildNarrativeGroupLookup()` in `src/shared/directorNotesGrouping.ts`
@@ -736,11 +737,11 @@ Use "agent" in user-facing language. Reserve "session" for provider-level conver
 - **Voice floor** - Which microphone currently holds the session. One floor app-wide, held locally or by a paired device.
 - **Local Models** - The core service A Cappella CONSUMES for every model: the catalog, downloads, native runtimes, speech-to-text engines, and the assigned Brain (`src/shared/local-models/`, `src/main/local-models/`). It is not an Encore Feature and serves other features too (tab naming, AI command mode, semantic search, the Cue gate, dictation), so voice owns no model stack: see [LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md#voice-owns-no-model-stack). Architecture: [docs/architecture/local-models.md](docs/architecture/local-models.md). User docs: [docs/local-models.md](docs/local-models.md).
 
-Three invariants worth knowing before touching any of it, because each was a shipped bug:
+Three invariants to know before touching it, each once a shipped bug:
 
 1. **Nothing starts itself.** Enabling the feature opens no device, downloads nothing, and registers no hotkey. A session begins only from an explicit trigger. Voice Setup, the one surface that appears on its own, is a consent prompt: see [LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md#voice-setup-is-consent-not-a-session).
-2. **One session belongs to ONE window.** Voice events are broadcast to every renderer like every other main -> renderer push, so a surface that does not gate on `useOwnsVoiceSession()` appears in all of them at once.
-3. **A missing capability is refused by name, never substituted.** The gate (`models/capability-gate.ts`) reports the specific slot and its recovery. It never quietly swaps in a cloud provider for a local one that will not load - that would spend the user's money and ship their microphone somewhere they did not choose.
+2. **One session belongs to ONE window.** Voice events reach every renderer, so a surface that does not gate on `useOwnsVoiceSession()` appears in all of them at once.
+3. **A missing capability is refused by name, never substituted.** The gate (`models/capability-gate.ts`) reports the specific slot and its recovery. It never swaps in a cloud provider for a local one that will not load: that spends the user's money and ships their microphone where they did not choose.
 
 ### Agent States (color-coded)
 

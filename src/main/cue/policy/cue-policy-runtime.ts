@@ -153,9 +153,40 @@ function normalizeBoundaryPreset(raw: unknown): CueBoundaryPreset {
 	return DEFAULT_CUE_BOUNDARY_PRESET;
 }
 
+/** File identity a cached preset read is valid for: any write changes one of these. */
+interface SettingsFileIdentity {
+	ino: number;
+	size: number;
+	mtimeMs: number;
+	ctimeMs: number;
+}
+
+type CachedPresetRead =
+	| { identity: SettingsFileIdentity; preset: CueBoundaryPreset }
+	| { identity: SettingsFileIdentity; error: unknown };
+
+/**
+ * Last preset read per settings file, keyed on the file's stat identity. The
+ * Cue engine asks for the preset on every agent completion and several times
+ * per queue drain; the settings file can be megabytes, so re-reading and
+ * re-parsing it each time blocked the main thread for seconds in total.
+ */
+const presetReadCache = new Map<string, CachedPresetRead>();
+
+function sameIdentity(a: SettingsFileIdentity, b: SettingsFileIdentity): boolean {
+	return a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+
+/** Test seam: forget every cached preset read. */
+export function clearSettingsFilePresetCache(): void {
+	presetReadCache.clear();
+}
+
 /**
  * File-backed `CuePresetStore` reading/writing `cueBoundaryPreset` inside
- * `<dataDir>/maestro-settings.json` (used by offline CLI commands).
+ * `<dataDir>/maestro-settings.json` (offline CLI commands, and the engine
+ * before the desktop policy service exists). `getPreset()` costs one `stat`
+ * while the file is unchanged.
  */
 export function createSettingsFilePresetStore(dataDir: string): CuePresetStore {
 	const settingsFile = path.join(dataDir, 'maestro-settings.json');
@@ -178,7 +209,41 @@ export function createSettingsFilePresetStore(dataDir: string): CuePresetStore {
 
 	return {
 		getPreset(): CueBoundaryPreset {
-			return normalizeBoundaryPreset(readObj()[CUE_BOUNDARY_PRESET_SETTING_KEY]);
+			let stat: fs.Stats;
+			try {
+				stat = fs.statSync(settingsFile);
+			} catch (err) {
+				if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+					presetReadCache.delete(settingsFile);
+					return DEFAULT_CUE_BOUNDARY_PRESET;
+				}
+				throw err;
+			}
+			const identity: SettingsFileIdentity = {
+				ino: stat.ino,
+				size: stat.size,
+				mtimeMs: stat.mtimeMs,
+				ctimeMs: stat.ctimeMs,
+			};
+			const cached = presetReadCache.get(settingsFile);
+			if (cached && sameIdentity(cached.identity, identity)) {
+				if ('error' in cached) throw cached.error;
+				return cached.preset;
+			}
+			// Stat before read: a write landing in between is cached under the
+			// older identity, so the next call sees a mismatch and reads again.
+			try {
+				const preset = normalizeBoundaryPreset(readObj()[CUE_BOUNDARY_PRESET_SETTING_KEY]);
+				presetReadCache.set(settingsFile, { identity, preset });
+				return preset;
+			} catch (err) {
+				// Cache a bad file (invalid JSON, not an object) until it changes;
+				// an I/O error may be transient, so the next call tries again.
+				if (!(err as NodeJS.ErrnoException)?.code) {
+					presetReadCache.set(settingsFile, { identity, error: err });
+				}
+				throw err;
+			}
 		},
 		setPreset(preset: CueBoundaryPreset): void {
 			const current = readObj();
@@ -191,6 +256,7 @@ export function createSettingsFilePresetStore(dataDir: string): CuePresetStore {
 				flag: 'wx',
 			});
 			fs.renameSync(tmp, settingsFile);
+			presetReadCache.delete(settingsFile);
 		},
 	};
 }

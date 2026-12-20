@@ -15,7 +15,7 @@
  * ```
  */
 
-import { memo, useCallback } from 'react';
+import { memo, useCallback, type CSSProperties } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { Theme } from '../../types';
 import { GhostIconButton } from './GhostIconButton';
@@ -30,6 +30,13 @@ export interface PagerProps {
 	canGoNext: boolean;
 	/** Accessible label for the group, e.g. "Tab pages". */
 	ariaLabel?: string;
+	/** Text between the arrows; defaults to `page / totalPages`. */
+	label?: string;
+	/** What one step is, for the arrows' labels: `Previous ${itemNoun}`. Defaults to "page". */
+	itemNoun?: string;
+	/** Colors for a surface that does not use the theme (the programme's card stock). */
+	colors?: { text: string; dim: string };
+	labelStyle?: CSSProperties;
 	testId?: string;
 }
 
@@ -42,13 +49,22 @@ export const Pager = memo(function Pager({
 	canGoPrev,
 	canGoNext,
 	ariaLabel = 'Pagination',
+	label,
+	itemNoun = 'page',
+	colors,
+	labelStyle,
 	testId,
 }: PagerProps) {
+	const textColor = colors?.text ?? theme.colors.textMain;
+	const dimColor = colors?.dim ?? theme.colors.textDim;
 	// Left/Right anywhere in the group pages the list. The buttons are the only
 	// focusable children, so this fires with either one focused - no roving
 	// tabindex needed for two controls.
 	const handleKeyDown = useCallback(
 		(e: React.KeyboardEvent<HTMLDivElement>) => {
+			// A surface that already steps on the arrows (a window listener) has
+			// handled this key; stepping again would skip one.
+			if (e.defaultPrevented) return;
 			if (e.key === 'ArrowLeft' && canGoPrev) {
 				e.preventDefault();
 				onPrev();
@@ -71,10 +87,10 @@ export const Pager = memo(function Pager({
 			<GhostIconButton
 				onClick={onPrev}
 				disabled={!canGoPrev}
-				ariaLabel="Previous page"
-				title="Previous page"
+				ariaLabel={`Previous ${itemNoun}`}
+				title={`Previous ${itemNoun}`}
 				padding="p-0.5"
-				color={canGoPrev ? theme.colors.textMain : theme.colors.textDim}
+				color={canGoPrev ? textColor : dimColor}
 				style={{ opacity: canGoPrev ? 1 : 0.4 }}
 				testId={testId ? `${testId}-prev` : undefined}
 			>
@@ -82,21 +98,21 @@ export const Pager = memo(function Pager({
 			</GhostIconButton>
 			<span
 				className="text-xs tabular-nums whitespace-nowrap px-1"
-				style={{ color: theme.colors.textDim }}
+				style={{ color: dimColor, ...labelStyle }}
 				// The page number changes without moving focus, so a screen reader
 				// would otherwise never announce that the list turned over.
 				aria-live="polite"
 				data-testid={testId ? `${testId}-label` : undefined}
 			>
-				{page} / {totalPages}
+				{label ?? `${page} / ${totalPages}`}
 			</span>
 			<GhostIconButton
 				onClick={onNext}
 				disabled={!canGoNext}
-				ariaLabel="Next page"
-				title="Next page"
+				ariaLabel={`Next ${itemNoun}`}
+				title={`Next ${itemNoun}`}
 				padding="p-0.5"
-				color={canGoNext ? theme.colors.textMain : theme.colors.textDim}
+				color={canGoNext ? textColor : dimColor}
 				style={{ opacity: canGoNext ? 1 : 0.4 }}
 				testId={testId ? `${testId}-next` : undefined}
 			>

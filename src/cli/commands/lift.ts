@@ -56,6 +56,7 @@ import {
 	getSyncDir,
 	readAgentConfig,
 	readSessions,
+	readSettingValue,
 	readSshRemotes,
 	resolveAgentId,
 } from '../services/storage';
@@ -79,6 +80,8 @@ export interface LiftDeps {
 	resolveAgentId(ref: string): string;
 	/** The provider-level env vars (Settings -> Agents) for a provider. */
 	providerEnvVars(provider: string): Record<string, string> | undefined;
+	/** Settings -> Environment, which an SSH turn sends beneath the agent's env. */
+	globalEnvVars?(): Record<string, string> | undefined;
 	/** A run another CLI instance started on the agent. */
 	cliBusy(agentId: string): BusyCheckResult;
 	localStoreOwner(): LocalStoreOwner;
@@ -133,6 +136,7 @@ const defaultDeps: LiftDeps = {
 	readRemotes: () => readSshRemotes(),
 	resolveAgentId: (ref) => resolveAgentId(ref),
 	providerEnvVars: (provider) => providerEnvVarsOf(readAgentConfig(provider).customEnvVars),
+	globalEnvVars: () => providerEnvVarsOf(readSettingValue('shellEnvVars')),
 	cliBusy: (agentId) => checkAgentBusy(agentId),
 	localStoreOwner,
 	connect: (peerRef) => connectPeer(peerRef),
@@ -196,6 +200,7 @@ function sharedDeps(deps: LiftDeps): LiftRunDeps {
 		readRemotes: deps.readRemotes,
 		resolveAgentId: deps.resolveAgentId,
 		providerEnvVars: deps.providerEnvVars,
+		globalEnvVars: deps.globalEnvVars,
 		busyReason: (agentId) => {
 			const busy = deps.cliBusy(agentId);
 			return busy.busy ? busy.reason : undefined;

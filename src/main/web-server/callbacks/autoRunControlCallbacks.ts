@@ -79,17 +79,22 @@ export function registerAutoRunControlCallbacks(
 			),
 
 		// The programme image is drawn on a canvas, which only a renderer has.
-		// Loading the art and the fonts can take a moment on a cold window.
+		// Loading the art and the fonts can take a moment on a cold window. The
+		// review queue is renderer state as well: a request that names an agent
+		// goes to that agent's window, the rest to the main window.
 		autoRunProgrammeCommand: (request: ProgrammeCommandRequest) =>
-			sessionBridge(request.sessionId).request<ProgrammeCommandResult>(
+			(request.sessionId
+				? sessionBridge(request.sessionId)
+				: mainBridge
+			).request<ProgrammeCommandResult>(
 				'autoRunProgrammeCommand',
 				'remote:autoRunProgrammeCommand',
 				{
 					args: [request],
 					fallback: { success: false, error: 'Maestro did not answer the programme request' },
 					unavailableFallback: { success: false, error: 'Maestro window is not available' },
-					parse: normalizeProgrammeCommandResult,
-					timeoutMs: 20000,
+					parse: (raw) => normalizeProgrammeCommandResult(raw, request.action),
+					timeoutMs: request.action === 'render' ? 20000 : 5000,
 				}
 			),
 	});
