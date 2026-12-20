@@ -924,7 +924,6 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 			resizeKey="linkStation"
 			defaultSize={{ width: 560, height: 680 }}
 			minSize={{ width: 460, height: 380 }}
-			fitContentHeight
 			contentClassName="p-5 select-none overflow-y-auto flex-1 min-h-0"
 			footer={
 				activeTab === 'link' || webDesktop ? (
