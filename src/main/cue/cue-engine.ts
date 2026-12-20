@@ -100,6 +100,7 @@ import {
 import { triggerGroupKey } from '../../shared/cue/trigger-group-key';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
 import { formatCueStartFailureReason } from '../../shared/cue/lease-reason';
+import { recordActivityCounter } from '../stats/record-activity';
 
 const MAX_CHAIN_DEPTH = 10;
 /**
@@ -304,12 +305,15 @@ export class CueEngine {
 			onCueRun: deps.onCueRun,
 			onStopCueRun: deps.onStopCueRun,
 			onLog: meteredOnLog,
-			onRunStarted: (info) =>
+			onRunStarted: (info) => {
+				// Lifetime Cue run count (leaderboard delegation stats). Never throws.
+				recordActivityCounter('cueRuns');
 				this.safeEmitPluginEvent({
 					topic: 'cue.runStarted',
 					at: new Date().toISOString(),
 					payload: info,
-				}),
+				});
+			},
 			onRunCompleted: (sessionId, result, subscriptionName, chainDepth, chainRootId) => {
 				this.pushActivityLog(result);
 				this.recordFailureStreak(result);

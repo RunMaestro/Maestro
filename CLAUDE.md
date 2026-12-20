@@ -68,7 +68,9 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Format relative time:** `formatRelativeTime()` in `src/shared/formatters.ts`
 - **Format a calendar day:** `formatCalendarDay()` in `src/shared/formatters.ts` renders a `YYYY-MM-DD` string as `"Jul 10, 2026"`.
 - **How long the app has been up:** `describeAppUptime()` in `src/shared/appUptime.ts`, over main's `getAppStartedAt()` (renderer: `useAppStartedAt()`).
-- **Local calendar day keys:** `toLocalYmd()`, `parseLocalYmd()`, `addLocalDays()`, `startOfLocalDay()` in `src/shared/localDay.ts`.
+- **Local calendar day keys:** `toLocalYmd()`, `parseLocalYmd()`, `addLocalDays()`, `startOfLocalDay()` in `src/shared/localDay.ts`, with `toLocalIsoWeek()`, `startOfLocalIsoWeek()`, `addLocalIsoWeeks()` beside them for ISO weeks.
+- **Agent busy time and concurrency per ISO week:** `summarizeAgentActivityWeeks()` in `src/shared/agentActivityWeeks.ts`, fed by `getAgentActivityWeeks()` in `src/main/stats/usage-dashboard-reads.ts`.
+- **Counting a delegation action (consult, dispatch, group chat round, Cue run):** `recordActivityCounter()` in `src/main/stats/record-activity.ts`, over `ACTIVITY_COUNTERS` in `src/shared/activityCounters.ts`.
 - **Where a dashboard time range starts:** `getTimeRangeStart()` in `src/shared/statsTimeRange.ts` (re-exported from `src/main/stats/utils.ts`).
 - **Format an hour of day:** `formatHourOfDay()` in `src/shared/formatters.ts` (`13` -> `"1 PM"`).
 - **Format cost:** `formatCost()` in `src/shared/formatters.ts`

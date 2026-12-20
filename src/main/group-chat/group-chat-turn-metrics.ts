@@ -34,6 +34,7 @@ import {
 import { parseParticipantSessionId } from './session-parser';
 import { recordTurnUsage, drainTurnUsage, type TurnUsage } from '../../shared/turnUsageLedger';
 import type { UsageStats } from '../../shared/types';
+import { recordActivityCounter } from '../stats/record-activity';
 
 /**
  * Name the router stamps on moderator history entries. The metrics key has to
@@ -107,7 +108,13 @@ export function beginGroupChatTurn(sessionId: string): void {
 	// the abandoned one can no longer produce a history entry to claim it.
 	const mapKey = turnKey(key.groupChatId, key.participantName);
 	const previous = inFlight.get(mapKey);
-	if (previous) drainTurnUsage(previous.sessionId);
+	if (previous) {
+		drainTurnUsage(previous.sessionId);
+	} else if (key.participantName === GROUP_CHAT_MODERATOR_NAME) {
+		// A moderator turn is one round of the chat (leaderboard delegation
+		// stats). A respawn retries the same round, so it is not counted again.
+		recordActivityCounter('groupChatRounds');
+	}
 
 	if (inFlight.size >= MAX_TRACKED_TURNS) {
 		const oldest = inFlight.keys().next();

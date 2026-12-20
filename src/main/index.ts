@@ -147,6 +147,7 @@ import {
 import { setupIpcHandlers } from './ipc/bootstrap';
 import { stopCoworkingBridge } from './coworking/coworking-bridge';
 import { initializeStatsDB, closeStatsDB } from './stats';
+import { wireActivityCounters } from './stats/activity-counter-sink';
 import { createSshRemoteStoreAdapter } from './utils/ssh-remote-resolver';
 import { stopSessionCleanup } from './group-chat/group-chat-moderator';
 import { addParticipantByAgentId } from './group-chat/group-chat-router';
@@ -3052,6 +3053,7 @@ app
 		logger.info('Initializing stats database', 'Startup');
 		try {
 			initializeStatsDB();
+			wireActivityCounters(store);
 			logger.info('Stats database initialized', 'Startup');
 		} catch (error) {
 			void captureException(error);

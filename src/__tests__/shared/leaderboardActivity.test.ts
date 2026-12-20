@@ -1,0 +1,114 @@
+import { describe, it, expect } from 'vitest';
+import {
+	LEADERBOARD_MAX_PROVIDERS,
+	LEADERBOARD_WEEK_MS,
+	leaderboardActivityWeeks,
+	leaderboardTokenUsage,
+	type AgentTypeTokenTotals,
+} from '../../shared/leaderboardActivity';
+import { toActivityCounts } from '../../shared/activityCounters';
+
+const row = (agentType: string, inputTokens: number, costUsd = 0): AgentTypeTokenTotals => ({
+	agentType,
+	inputTokens,
+	outputTokens: 0,
+	cacheReadTokens: 0,
+	cacheCreationTokens: 0,
+	costUsd,
+	pricedTurns: 1,
+});
+
+describe('leaderboardTokenUsage', () => {
+	it('sums providers and lists them most tokens first', () => {
+		const usage = leaderboardTokenUsage([row('codex', 10, 0.1), row('claude-code', 30, 0.2)]);
+		expect(usage).toMatchObject({ inputTokens: 40, costUsd: 0.3, pricedTurns: 2 });
+		expect(usage?.byProvider?.map((p) => p.agentType)).toEqual(['claude-code', 'codex']);
+	});
+
+	it('returns null when nothing was recorded', () => {
+		expect(leaderboardTokenUsage([])).toBeNull();
+		expect(leaderboardTokenUsage([row('claude-code', 0)])).toBeNull();
+	});
+
+	it('drops a provider row with a bad figure or id instead of sending it half wrong', () => {
+		const usage = leaderboardTokenUsage([
+			row('claude-code', 30),
+			row('codex', Number.NaN),
+			row('Bad Agent!', 50),
+			{ ...row('opencode', 5), costUsd: -1 },
+		]);
+		expect(usage?.inputTokens).toBe(30);
+		expect(usage?.byProvider?.map((p) => p.agentType)).toEqual(['claude-code']);
+	});
+
+	it('caps the provider list', () => {
+		const rows = Array.from({ length: LEADERBOARD_MAX_PROVIDERS + 5 }, (_, i) =>
+			row(`p${i}`, i + 1)
+		);
+		expect(leaderboardTokenUsage(rows)?.byProvider).toHaveLength(LEADERBOARD_MAX_PROVIDERS);
+	});
+
+	it('sends integer counts, since the site drops the group on a fraction', () => {
+		const usage = leaderboardTokenUsage([
+			{ ...row('claude-code', 10.6, 0.25), cacheReadTokens: 2.4, pricedTurns: 1.5 },
+		]);
+		expect(usage).toMatchObject({
+			inputTokens: 11,
+			cacheReadTokens: 2,
+			pricedTurns: 2,
+			costUsd: 0.25,
+		});
+		expect(usage?.byProvider?.[0]).toMatchObject({ inputTokens: 11, cacheReadTokens: 2 });
+	});
+});
+
+describe('leaderboardActivityWeeks', () => {
+	const HOUR = 60 * 60 * 1000;
+	const WEEK = LEADERBOARD_WEEK_MS;
+	const week = (busyMs: number, agentBusyMs: number, peakConcurrentAgents: number) => ({
+		week: '2026-W44',
+		busyMs,
+		agentBusyMs,
+		peakConcurrentAgents,
+	});
+
+	it('passes a valid week through unchanged', () => {
+		expect(leaderboardActivityWeeks([week(HOUR, 3 * HOUR, 3)])).toEqual([week(HOUR, 3 * HOUR, 3)]);
+	});
+
+	it('clamps the autumn DST week (169 h) to the one-week cap', () => {
+		expect(leaderboardActivityWeeks([week(WEEK + HOUR, WEEK + HOUR, 1)])).toEqual([
+			week(WEEK, WEEK, 1),
+		]);
+		expect(leaderboardActivityWeeks([week(WEEK + HOUR, 2 * WEEK + 2 * HOUR, 2)])).toEqual([
+			week(WEEK, 2 * WEEK, 2),
+		]);
+	});
+
+	it('rounds fractional ms and keeps agent time at least the busy time', () => {
+		expect(leaderboardActivityWeeks([week(1000.6, 1000.4, 1)])).toEqual([week(1001, 1001, 1)]);
+	});
+
+	it('leaves out a week the site would reject, keeping the rest', () => {
+		expect(
+			leaderboardActivityWeeks([
+				week(0.4, 0.4, 1),
+				week(HOUR, HOUR, 0),
+				week(Number.NaN, HOUR, 1),
+				week(HOUR, 2 * HOUR, 2),
+			])
+		).toEqual([week(HOUR, 2 * HOUR, 2)]);
+	});
+});
+
+describe('toActivityCounts', () => {
+	it('fills every counter, ignoring unknown names and invalid counts', () => {
+		expect(
+			toActivityCounts([
+				{ counter: 'consults', count: 3 },
+				{ counter: 'cueRuns', count: -2 },
+				{ counter: 'retired', count: 9 },
+			])
+		).toEqual({ consults: 3, dispatches: 0, groupChatRounds: 0, cueRuns: 0 });
+	});
+});

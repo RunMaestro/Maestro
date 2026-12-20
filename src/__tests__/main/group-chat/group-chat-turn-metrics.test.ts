@@ -10,6 +10,11 @@
  */
 
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+
+const mockRecordActivityCounter = vi.fn();
+vi.mock('../../../main/stats/record-activity', () => ({
+	recordActivityCounter: (...args: unknown[]) => mockRecordActivityCounter(...args),
+}));
 import {
 	beginGroupChatTurn,
 	recordGroupChatTurnUsage,
@@ -140,5 +145,20 @@ describe('group-chat-turn-metrics', () => {
 	it('ignores sessions that are not group chat turns', () => {
 		beginGroupChatTurn('agent-123-ai-tab1');
 		expect(getGroupChatTurnCount()).toBe(0);
+	});
+
+	it('counts a moderator turn as one group chat round, and not its respawn', () => {
+		mockRecordActivityCounter.mockClear();
+		beginGroupChatTurn(`group-chat-${CHAT}-participant-rc-1`);
+		expect(mockRecordActivityCounter).not.toHaveBeenCalled();
+
+		beginGroupChatTurn(`group-chat-${CHAT}-moderator-1702934567890`);
+		beginGroupChatTurn(`group-chat-${CHAT}-moderator-1702934567999`);
+		expect(mockRecordActivityCounter).toHaveBeenCalledTimes(1);
+		expect(mockRecordActivityCounter).toHaveBeenCalledWith('groupChatRounds');
+
+		finishGroupChatTurn(CHAT, 'Moderator');
+		beginGroupChatTurn(`group-chat-${CHAT}-moderator-1702934568000`);
+		expect(mockRecordActivityCounter).toHaveBeenCalledTimes(2);
 	});
 });

@@ -225,6 +225,23 @@ export const CREATE_TOKEN_SPEED_HOURLY_SQL = `
 `;
 
 // ============================================================================
+// Activity Counters (Migration v16)
+// ============================================================================
+
+/**
+ * Lifetime counters for delegation actions (consults, dispatches, group chat
+ * rounds, Cue runs). One row per counter name, so the table never grows past
+ * the handful of names in `ACTIVITY_COUNTERS` (`src/shared/activityCounters.ts`).
+ */
+export const CREATE_ACTIVITY_COUNTERS_SQL = `
+  CREATE TABLE IF NOT EXISTS activity_counters (
+    counter TEXT PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )
+`;
+
+// ============================================================================
 // Multi-Window Usage Daily (Migration v8)
 // ============================================================================
 export const CREATE_MULTI_WINDOW_USAGE_DAILY_SQL = `

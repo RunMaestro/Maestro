@@ -110,6 +110,11 @@ vi.mock('../../../main/cue/cue-db', () => ({
 }));
 
 // Mock crypto
+const mockRecordActivityCounter = vi.fn();
+vi.mock('../../../main/stats/record-activity', () => ({
+	recordActivityCounter: (...args: unknown[]) => mockRecordActivityCounter(...args),
+}));
+
 vi.mock('crypto', () => ({
 	randomUUID: vi.fn(() => `uuid-${Math.random().toString(36).slice(2, 8)}`),
 }));
@@ -3837,6 +3842,8 @@ describe('CueEngine', () => {
 				subscriptionName: 'periodic',
 			});
 			expect(started.payload).toHaveProperty('runId');
+			// Every started run is one Cue run in the lifetime activity counter.
+			expect(mockRecordActivityCounter).toHaveBeenCalledWith('cueRuns');
 
 			const finished = emitPluginEvent.mock.calls.find((c) => c[0].topic === 'cue.runFinished')![0];
 			expect(finished.payload).toMatchObject({

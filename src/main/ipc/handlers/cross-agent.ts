@@ -37,6 +37,7 @@ import {
 	cancelCrossAgentRequestsForSource,
 	type CrossAgentTargetSession,
 } from '../../cross-agent/cross-agent-router';
+import { recordActivityCounter } from '../../stats/record-activity';
 
 const LOG_CONTEXT = '[CrossAgent]';
 
@@ -166,6 +167,10 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 					transcriptEntries: payload.transcript.length,
 					writable,
 				});
+
+				// Lifetime consult count (leaderboard delegation stats). Every
+				// consult, typed `@mention` or `maestro-cli ask`, passes here once.
+				recordActivityCounter('consults');
 
 				// Fire-and-forget: startCrossAgentRequest resolves once the spawn is
 				// initiated; response chunks arrive over time via onChunk. Any error

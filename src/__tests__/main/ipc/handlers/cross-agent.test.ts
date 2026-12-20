@@ -7,13 +7,26 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import { ipcMain } from 'electron';
 
 vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
+const mockStartCrossAgentRequest = vi.fn(() => Promise.resolve());
+vi.mock('../../../../main/cross-agent/cross-agent-router', () => ({
+	startCrossAgentRequest: (...args: unknown[]) => mockStartCrossAgentRequest(...args),
+	cancelCrossAgentRequestsForSource: vi.fn(),
+}));
+const mockRecordActivityCounter = vi.fn();
+vi.mock('../../../../main/stats/record-activity', () => ({
+	recordActivityCounter: (...args: unknown[]) => mockRecordActivityCounter(...args),
+}));
 
-import { resolveCrossAgentWritable } from '../../../../main/ipc/handlers/cross-agent';
+import {
+	registerCrossAgentHandlers,
+	resolveCrossAgentWritable,
+} from '../../../../main/ipc/handlers/cross-agent';
 
 /** A settings store holding only `values`; anything else gets the caller's default. */
 function store(values: Record<string, unknown>) {
@@ -38,5 +51,40 @@ describe('resolveCrossAgentWritable', () => {
 	it('treats an empty answer as a hand-off, not a consult', () => {
 		// The field's presence is the marker; an agent can legitimately answer with "".
 		expect(resolveCrossAgentWritable({ handoffAnswer: '' }, store({}))).toBe(true);
+	});
+});
+
+describe('cross-agent:send', () => {
+	it('counts every consult it starts in the lifetime consults counter', async () => {
+		const handlers = new Map<string, Function>();
+		vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: Function) => {
+			handlers.set(channel, handler);
+			return undefined as never;
+		});
+		registerCrossAgentHandlers({
+			getProcessManager: () => ({}) as never,
+			getAgentDetector: () => ({}) as never,
+			sessionsStore: store({ sessions: [] }) as never,
+			agentConfigsStore: store({ configs: {} }) as never,
+			settingsStore: store({}) as never,
+			sshStore: null,
+			safeSend: vi.fn(),
+		});
+
+		const result = await handlers.get('cross-agent:send')!(
+			{},
+			{
+				sourceSessionId: 'source',
+				sourceAgentName: 'Source',
+				targetSessionId: 'target',
+				userPrompt: 'what changed?',
+				transcript: [],
+				strategy: 'recent',
+			}
+		);
+
+		expect(result).toEqual({ requestId: expect.any(String) });
+		expect(mockStartCrossAgentRequest).toHaveBeenCalledTimes(1);
+		expect(mockRecordActivityCounter).toHaveBeenCalledWith('consults');
 	});
 });
