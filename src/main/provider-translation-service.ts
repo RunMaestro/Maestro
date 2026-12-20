@@ -247,9 +247,32 @@ export class ProviderTranslationService {
 						`${sessionId}.jsonl`
 					)
 				: await new CodexSessionStorage().findSessionFile(sessionId, identity.accountRoot);
-		if (!file) throw new Error(`Selected native session missing for tab ${tabId}`);
+		// A transcript the provider no longer has is a limitation of this tab, never a refusal of
+		// the whole review: the plan still lists it, and accepting it starts the tab fresh.
+		const missing = (): PortableConversation => ({
+			tabId,
+			nativeSessionId: sessionId,
+			identity,
+			records: [],
+			artifacts: [],
+			limitations: [
+				{
+					code: 'native-session-missing',
+					severity: 'warning',
+					tabId,
+					message: `The ${getAgentDisplayName(identity.provider)} transcript for native session ${sessionId} is no longer on disk. Its Maestro record remains intact; accepting starts this tab without carried context.`,
+				},
+			],
+		});
+		if (!file) return missing();
 		await assertTranslationTarget(file, identity.nativeSessionRoot ?? identity.accountRoot);
-		const stat = await fs.stat(file);
+		let stat: Awaited<ReturnType<typeof fs.stat>>;
+		try {
+			stat = await fs.stat(file);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+			return missing();
+		}
 		const bytes = await fs.readFile(file);
 		const after = await fs.stat(file);
 		if (stat.size !== after.size || stat.mtimeMs !== after.mtimeMs)

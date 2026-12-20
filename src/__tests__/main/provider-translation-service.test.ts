@@ -23,6 +23,7 @@ import { openCodexTranslationConnection } from '../../shared/maestro-lib/codex/c
 import { applyTranslation } from '../../shared/maestro-lib/translation/transaction';
 import { TRANSLATION_PROVIDER_VERSIONS } from '../../shared/maestro-lib/translation/support';
 import { TranslationSourceBusyError } from '../../shared/maestro-lib/translation/types';
+import { CodexSessionStorage } from '../../main/storage/codex-session-storage';
 
 vi.mock('node:fs/promises', async (importOriginal) => ({
 	...(await importOriginal<typeof import('node:fs/promises')>()),
@@ -109,6 +110,34 @@ describe('provider translation read scope', () => {
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
 		}
+	});
+	it('reports a Codex session whose rollout file is gone as a limitation, not a thrown error (#2406)', async () => {
+		const findSessionFile = vi.fn(async () => null);
+		vi.mocked(CodexSessionStorage).mockImplementation(function () {
+			return { findSessionFile } as unknown as CodexSessionStorage;
+		});
+		const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
+		const identity = {
+			provider: 'codex' as const,
+			version: '0.0.0',
+			accountRoot: '/isolated/codex',
+			projectRoot: '/isolated/project',
+		};
+		const conversation = await (service as any).conversation(identity, 'tab', 'gone-session');
+		expect(findSessionFile).toHaveBeenCalledWith('gone-session', '/isolated/codex');
+		expect(conversation).toMatchObject({
+			tabId: 'tab',
+			nativeSessionId: 'gone-session',
+			records: [],
+			artifacts: [],
+		});
+		expect(conversation.limitations).toEqual([
+			expect.objectContaining({
+				code: 'native-session-missing',
+				severity: 'warning',
+				tabId: 'tab',
+			}),
+		]);
 	});
 	it.each([false, true])(
 		'counts projected context rather than archived diagnostics (oversized=%s)',
@@ -999,6 +1028,33 @@ describe('provider translation Grok boundary', () => {
 			// A plan is a preview: the stored agent is never switched by it.
 			expect(fixture.sessionsStore.set).not.toHaveBeenCalled();
 			expect(fixture.stored().toolType).toBe('claude-code');
+		} finally {
+			await fixture.cleanup();
+		}
+	});
+
+	it('plans a tab whose native transcript is gone as a warning, never an error (#2406)', async () => {
+		const fixture = await claudeToGrok();
+		try {
+			await fs.unlink(fixture.transcript);
+			const report = await fixture.service.run({
+				agentId: 'agent',
+				destination: 'grok',
+				action: 'plan',
+			});
+			expect(report.success).toBe(true);
+			const plan = report.plan!;
+			expect(plan.status).toBe('ready');
+			expect(plan.limitations).toContainEqual(
+				expect.objectContaining({
+					code: 'native-session-missing',
+					severity: 'warning',
+					tabId: 'tab',
+				})
+			);
+			expect(plan.tabs).toEqual([
+				expect.objectContaining({ tabId: 'tab', sourceSessionId: 'native-one', records: 0 }),
+			]);
 		} finally {
 			await fixture.cleanup();
 		}
