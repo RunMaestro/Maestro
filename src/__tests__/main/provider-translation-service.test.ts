@@ -124,7 +124,10 @@ describe('provider translation read scope', () => {
 			projectRoot: '/isolated/project',
 		};
 		const conversation = await (service as any).conversation(identity, 'tab', 'gone-session');
-		expect(findSessionFile).toHaveBeenCalledWith('gone-session', '/isolated/codex');
+		expect(findSessionFile).toHaveBeenCalledWith('gone-session', '/isolated/codex', undefined, {
+			dirs: 0,
+			files: 0,
+		});
 		expect(conversation).toMatchObject({
 			tabId: 'tab',
 			nativeSessionId: 'gone-session',
@@ -138,6 +141,52 @@ describe('provider translation read scope', () => {
 				tabId: 'tab',
 			}),
 		]);
+	});
+	it('refuses a Codex lookup that could not read every session folder, never calling it missing (#2406)', async () => {
+		const findSessionFile = vi.fn(
+			async (_id: string, _root: string, _ssh: unknown, unreadable: { dirs: number }) => {
+				unreadable.dirs++;
+				return null;
+			}
+		);
+		vi.mocked(CodexSessionStorage).mockImplementation(function () {
+			return { findSessionFile } as unknown as CodexSessionStorage;
+		});
+		const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
+		const identity = {
+			provider: 'codex' as const,
+			version: '0.0.0',
+			accountRoot: '/isolated/codex',
+			projectRoot: '/isolated/project',
+		};
+		await expect((service as any).conversation(identity, 'tab', 'hidden-session')).rejects.toThrow(
+			'could not be fully read'
+		);
+	});
+	it('reports a Grok session whose folder is gone as a limitation, not a thrown error (#2406)', async () => {
+		const root = await fs.realpath(
+			await fs.mkdtemp(path.join(os.tmpdir(), 'translation-grok-gone-'))
+		);
+		try {
+			const accountRoot = path.join(root, 'grok');
+			const projectRoot = path.join(root, 'project');
+			await fs.mkdir(path.join(accountRoot, 'sessions'), { recursive: true });
+			await fs.mkdir(projectRoot);
+			const service = new ProviderTranslationService({} as ProviderTranslationDependencies);
+			const identity = {
+				provider: 'grok' as const,
+				version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
+				accountRoot,
+				projectRoot,
+			};
+			const conversation = await (service as any).conversation(identity, 'tab', 'gone-session');
+			expect(conversation.records).toEqual([]);
+			expect(conversation.limitations).toEqual([
+				expect.objectContaining({ code: 'native-session-missing', severity: 'warning' }),
+			]);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
 	});
 	it.each([false, true])(
 		'counts projected context rather than archived diagnostics (oversized=%s)',
@@ -1055,6 +1104,43 @@ describe('provider translation Grok boundary', () => {
 			expect(plan.tabs).toEqual([
 				expect.objectContaining({ tabId: 'tab', sourceSessionId: 'native-one', records: 0 }),
 			]);
+		} finally {
+			await fixture.cleanup();
+		}
+	});
+
+	it('plans a missing transcript the checkpoint already observed as a warning, not truncated history (#2406)', async () => {
+		const fixture = await claudeToGrok();
+		try {
+			const first = await fixture.service.run({
+				agentId: 'agent',
+				destination: 'grok',
+				action: 'plan',
+			});
+			expect(first.plan!.tabs[0].records).toBeGreaterThan(0);
+			const written = vi.mocked(TranslationArchive.prototype.write).mock.calls.at(-1)![0];
+			// The checkpoint a previous translation of this tab left behind.
+			vi.mocked(TranslationArchive.prototype.checkpoint).mockResolvedValue({
+				...written.checkpoint!,
+				conversations: written.conversations,
+			});
+			expect(Object.keys(written.checkpoint!.observed).length).toBeGreaterThan(0);
+			await fs.unlink(fixture.transcript);
+			const report = await fixture.service.run({
+				agentId: 'agent',
+				destination: 'grok',
+				action: 'plan',
+			});
+			expect(report.success).toBe(true);
+			const plan = report.plan!;
+			expect(plan.status).toBe('ready');
+			expect(plan.limitations).not.toContainEqual(
+				expect.objectContaining({ code: 'truncated-native-history' })
+			);
+			expect(plan.limitations).toContainEqual(
+				expect.objectContaining({ code: 'native-session-missing', tabId: 'tab' })
+			);
+			expect(plan.tabs).toEqual([expect.objectContaining({ tabId: 'tab', records: 0 })]);
 		} finally {
 			await fixture.cleanup();
 		}

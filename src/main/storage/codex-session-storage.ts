@@ -1012,7 +1012,12 @@ export class CodexSessionStorage extends BaseSessionStorage {
 	async findSessionFile(
 		sessionId: string,
 		accountDir?: string,
-		sshConfig?: SshRemoteConfig
+		sshConfig?: SshRemoteConfig,
+		/**
+		 * Local only: counts folders that could not be listed and rollouts whose header could not
+		 * be read. A null result with a nonzero count is not proof the session is absent.
+		 */
+		unreadable?: { dirs: number; files: number }
 	): Promise<string | null> {
 		const cached = await this.lookupCachedSessionFilePath(sessionId, accountDir, sshConfig);
 		if (cached) return cached;
@@ -1020,7 +1025,7 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		const remoteFiles = sshConfig
 			? await this.findAllRemoteSessionFilesWithStats(accountDir, sshConfig)
 			: null;
-		const allFiles = remoteFiles ?? (await this.findAllSessionFiles(accountDir, undefined));
+		const allFiles = remoteFiles ?? (await this.findAllSessionFiles(accountDir, unreadable));
 
 		for (const { filePath, filename } of allFiles) {
 			const fileSessionId = extractSessionIdFromFilename(filename);
@@ -1052,8 +1057,9 @@ export class CodexSessionStorage extends BaseSessionStorage {
 				if (parseHeaderSessionId(firstLine) === sessionId) {
 					return filePath;
 				}
-			} catch {
-				// Skip files that can't be read
+			} catch (error) {
+				// Skip files that can't be read; a caller that asked is told one was skipped.
+				if (unreadable && (error as NodeJS.ErrnoException)?.code !== 'ENOENT') unreadable.files++;
 			}
 		}
 

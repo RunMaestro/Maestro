@@ -73,7 +73,10 @@ import type {
 	TranslationReport,
 	TranslationRequest,
 } from '../shared/maestro-lib/translation/types';
-import { TranslationSourceBusyError } from '../shared/maestro-lib/translation/types';
+import {
+	NativeSessionMissingError,
+	TranslationSourceBusyError,
+} from '../shared/maestro-lib/translation/types';
 
 export interface ProviderTranslationDependencies {
 	sessionsStore: Store<SessionsData>;
@@ -81,6 +84,11 @@ export interface ProviderTranslationDependencies {
 	agentConfigsStore: Store<AgentConfigsData>;
 	getAgentDetector(): AgentDetector | null;
 	getProcessManager(): ProcessLivenessProbe | null;
+}
+
+/** Whether `conversation()` found the provider no longer has this tab's transcript. */
+function isTranscriptMissing(conversation: PortableConversation): boolean {
+	return conversation.limitations.some((l) => l.code === 'native-session-missing');
 }
 
 export class ProviderTranslationService {
@@ -232,23 +240,9 @@ export class ProviderTranslationService {
 				],
 			};
 		if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) throw new Error('Unsafe native session ID');
-		if (identity.provider === 'grok') {
-			// Two files under the selected account and project, sampled twice by the reader.
-			const snapshot = await readGrokSessionSnapshot(identity, sessionId);
-			const bundle = adapter.extract(identity, tabId, sessionId, snapshot.bytes);
-			bundle.artifacts[0].sourcePath = snapshot.transcriptPath;
-			return bundle;
-		}
-		const file =
-			identity.provider === 'claude-code'
-				? path.join(
-						identity.nativeSessionRoot ?? path.join(identity.accountRoot, 'projects'),
-						encodeClaudeProjectPath(identity.projectRoot),
-						`${sessionId}.jsonl`
-					)
-				: await new CodexSessionStorage().findSessionFile(sessionId, identity.accountRoot);
 		// A transcript the provider no longer has is a limitation of this tab, never a refusal of
-		// the whole review: the plan still lists it, and accepting it starts the tab fresh.
+		// the whole review: the plan still lists it, and accepting it starts the tab fresh. Only a
+		// confirmed absence lands here; an unreadable folder or file still refuses the review.
 		const missing = (): PortableConversation => ({
 			tabId,
 			nativeSessionId: sessionId,
@@ -264,6 +258,39 @@ export class ProviderTranslationService {
 				},
 			],
 		});
+		if (identity.provider === 'grok') {
+			// Two files under the selected account and project, sampled twice by the reader.
+			let snapshot: Awaited<ReturnType<typeof readGrokSessionSnapshot>>;
+			try {
+				snapshot = await readGrokSessionSnapshot(identity, sessionId);
+			} catch (error) {
+				if (error instanceof NativeSessionMissingError) return missing();
+				throw error;
+			}
+			const bundle = adapter.extract(identity, tabId, sessionId, snapshot.bytes);
+			bundle.artifacts[0].sourcePath = snapshot.transcriptPath;
+			return bundle;
+		}
+		let file: string | null;
+		if (identity.provider === 'claude-code')
+			file = path.join(
+				identity.nativeSessionRoot ?? path.join(identity.accountRoot, 'projects'),
+				encodeClaudeProjectPath(identity.projectRoot),
+				`${sessionId}.jsonl`
+			);
+		else {
+			const unreadable = { dirs: 0, files: 0 };
+			file = await new CodexSessionStorage().findSessionFile(
+				sessionId,
+				identity.accountRoot,
+				undefined,
+				unreadable
+			);
+			if (!file && (unreadable.dirs > 0 || unreadable.files > 0))
+				throw new Error(
+					`Codex session history could not be fully read (${unreadable.dirs} folder(s), ${unreadable.files} file(s)); native session ${sessionId} may still exist`
+				);
+		}
 		if (!file) return missing();
 		await assertTranslationTarget(file, identity.nativeSessionRoot ?? identity.accountRoot);
 		let stat: Awaited<ReturnType<typeof fs.stat>>;
@@ -350,22 +377,37 @@ export class ProviderTranslationService {
 						message:
 							'Displayed conversation has no native identity. A flattened transcript cannot be used as transport.',
 					});
-				const reconciled = reconcileConversation(native, checkpoint);
+				// A transcript that is gone is not a truncated one: reconciling it would restore the
+				// checkpoint's records and block on `truncated-native-history`, so it stays empty.
+				const reconciled = isTranscriptMissing(native)
+					? { conversation: native, newRecords: 0 }
+					: reconcileConversation(native, checkpoint);
 				// A parked destination with independently authored deltas is a real fork, not an overwrite warrant.
 				const parkedId = tab.providerSessions?.[destination.provider]?.agentSessionId;
 				if (parkedId) {
 					const parked = await this.conversation(destination, tab.id, parkedId);
-					const parkedResult = reconcileConversation(parked, checkpoint);
-					limitations.push(...parkedResult.limitations);
-					if (parkedResult.newRecords > 0)
+					if (isTranscriptMissing(parked))
+						// The source conversation is still carried; the generic fresh-start text would be wrong here.
 						limitations.push({
-							code: 'destination-divergence',
-							severity: 'block',
+							code: 'native-session-missing',
+							severity: 'warning',
 							tabId: tab.id,
-							message:
-								'Parked destination has new native events. Both branches are retained; choose the branch before applying.',
+							message: `The parked ${getAgentDisplayName(destination.provider)} transcript for native session ${parkedId} is no longer on disk. The source conversation is still carried; only the parked session's own history is lost.`,
 						});
-					for (const artifact of parked.artifacts) reconciled.conversation.artifacts.push(artifact);
+					else {
+						const parkedResult = reconcileConversation(parked, checkpoint);
+						limitations.push(...parkedResult.limitations);
+						if (parkedResult.newRecords > 0)
+							limitations.push({
+								code: 'destination-divergence',
+								severity: 'block',
+								tabId: tab.id,
+								message:
+									'Parked destination has new native events. Both branches are retained; choose the branch before applying.',
+							});
+						for (const artifact of parked.artifacts)
+							reconciled.conversation.artifacts.push(artifact);
+					}
 				}
 				conversations.push(reconciled.conversation);
 				newRecords[tab.id] = reconciled.newRecords;
@@ -387,7 +429,11 @@ export class ProviderTranslationService {
 					const nativeId = mapped ?? entry.agentSessionId;
 					if (mapped && tabs.some((tab) => tab.agentSessionId === mapped)) continue;
 					const native = await this.conversation(source, key, nativeId);
-					conversations.push(reconcileConversation(native, checkpoint).conversation);
+					conversations.push(
+						isTranscriptMissing(native)
+							? native
+							: reconcileConversation(native, checkpoint).conversation
+					);
 					for (const record of native.records)
 						nextCheckpoint.observed[nativeRecordKey(source, nativeId, record.nativeId)] =
 							record.semanticHash;
