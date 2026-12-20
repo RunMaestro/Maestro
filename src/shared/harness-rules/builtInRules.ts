@@ -15,11 +15,11 @@ export const BUILT_IN_HARNESS_RULE_WIRES: readonly HarnessRuleWire[] = [
 	{
 		id: 'workspace-trust',
 		kind: 'select-dialog',
-		heading: String.raw`^[\s│]*(?:Accessing\s*workspace|Quick\s*safety\s*check|Trust\s*this\s*folder\s*\?)`,
-		option: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?(?:Yes,?\s*I\s*trust\s*this\s*folder|No,?\s*exit)[\s│]*$`,
-		target: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Yes,?\s*I\s*trust\s*this\s*folder[\s│]*$`,
+		heading: String.raw`^[\s│]*(?:Accessing\s*workspace|Quick\s*safety\s*check|Trust\s*this\s*(?:folder|repository)\s*\?)`,
+		option: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?(?:Yes,?\s*I\s*trust\s*this\s*(?:folder|repository)|No,?\s*exit)[\s│]*$`,
+		target: String.raw`^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Yes,?\s*I\s*trust\s*this\s*(?:folder|repository)[\s│]*$`,
 		flags: 'i',
-		note: 'Maestro always trusts the folder an agent works in.',
+		note: 'Maestro always trusts the folder an agent works in. Claude 2.1.353 names the folder a repository when it is inside a git checkout.',
 	},
 	{
 		id: 'add-dir',
