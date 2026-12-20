@@ -263,7 +263,7 @@ describe('runLift', () => {
 		{ savedPeer: 'build-box', savedRemote: undefined },
 		{ savedPeer: 'former-name', savedRemote: 'remote-1' },
 	])(
-		'checks held messages when it replaces a stale host copy saved as $savedPeer (R63)',
+		'preserves held messages and an unset folder when replacing a stale copy saved as $savedPeer (R63)',
 		async ({ savedPeer, savedRemote }) => {
 			const conn = connectionWith();
 			const capabilitiesCall = vi.fn().mockResolvedValue({ ok: true, value: [] });
@@ -279,6 +279,7 @@ describe('runLift', () => {
 				transcript: vi.fn(),
 			};
 			const agent = sshAgent({
+				projectRoot: '/home/me/project',
 				leftOnHost: { peer: savedPeer, agentId: 'host-old', at: 1, hostRemoteId: savedRemote },
 				executionQueue: [
 					{ id: 'q1', tabId: 'tab-1', type: 'message', text: 'ready' },
@@ -288,6 +289,7 @@ describe('runLift', () => {
 			const { deps, importAgent } = depsWith(agent, {}, conn);
 			await runLift('agent-1', {}, deps);
 			expect(capabilitiesCall).toHaveBeenCalledTimes(1);
+			expect(importAgent.mock.calls[0][0].agent).not.toHaveProperty('autoRunFolderPath');
 			expect(importAgent.mock.calls[0][0]).toMatchObject({
 				replacesAgentId: 'host-old',
 				queue: [{ tabId: 'tab-1', text: 'ready' }],
