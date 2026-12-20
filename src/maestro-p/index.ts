@@ -55,6 +55,7 @@ import {
 	type SteeringResultFrame,
 } from '../shared/chatSteering';
 import { expandTilde } from '../shared/pathUtils';
+import { createAwakeClock, type AwakeTimer } from '../shared/awakeClock';
 import {
 	ensureSteeringSocketDir,
 	startSteeringServer,
@@ -74,7 +75,13 @@ import {
 	readyTimeoutMessage,
 	startupDialogBlockedMessage,
 } from './timeout-report';
-import { PROMPT_TAB_SPACES, TuiDriver } from './tui-driver';
+import {
+	PROMPT_TAB_SPACES,
+	TuiDriver,
+	escapeComposerModeKey,
+	expandPromptTabs,
+	normalizeInjectedText,
+} from './tui-driver';
 import { OpenToolCalls, skipsPermissionPrompts, withPermissionBypass } from './open-tool-calls';
 import { parseStreamTokenCount, StreamProgress } from './stream-progress';
 import {
@@ -288,6 +295,19 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			`maestro-p: warning: the prompt contains tab characters; claude's TUI input cannot hold a literal tab, so each one is sent as ${PROMPT_TAB_SPACES} spaces.\n`
 		);
 	}
+	// Typed raw, a CR is the Enter key (a Windows CRLF paste submits its first
+	// line alone) and every other control byte is a keystroke: the ESC opening a
+	// pasted color code interrupts, Ctrl+C quits. A leading `!` would open shell
+	// mode and run the prompt as a command. Steering already types its text
+	// through normalizeInjectedText; the prompt goes the same way, and the echo
+	// check compares against what was typed, not the raw input.
+	const typedPrompt = normalizeInjectedText(prompt);
+	if (typedPrompt !== escapeComposerModeKey(expandPromptTabs(prompt.replace(/\r\n?/g, '\n')))) {
+		process.stderr.write(
+			"maestro-p: warning: the prompt contains terminal control characters or escape sequences; they are keystrokes to claude's TUI, so they were removed.\n"
+		);
+	}
+	prompt = typedPrompt;
 
 	const cwd = process.cwd();
 	const configDir = resolveConfigDir();
@@ -374,6 +394,9 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// otherwise leaves this off, so it is enabled exactly when a steering socket was
 	// named rather than unconditionally: the capture is bounded but not free.
 	const steeringEnabled = !!process.env[STEERING_SOCKET_ENV_VAR]?.trim();
+	// Every budget below (ready, first byte, silence) is measured in awake time:
+	// a Mac that sleeps mid-turn must not have the turn killed on its next wake.
+	const clock = createAwakeClock();
 	const driver = new TuiDriver({
 		binPath,
 		args: withEnvApiKeyHelper(passThroughArgs, childEnv),
@@ -381,6 +404,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		env: childEnv,
 		captureScreen: steeringEnabled,
 		readyTimeoutMs: args.readyTimeoutSeconds * 1000,
+		clock,
 		dialogRules: dialogRules.rules,
 	});
 
@@ -423,12 +447,14 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	let resultEmitted = false;
 	let watchdogTimer: NodeJS.Timeout | null = null;
 	let graceTimer: NodeJS.Timeout | null = null;
+	// A slash-command prompt's output row arrived: the turn ends with its grace.
+	let localCommandEnded = false;
 	// Fires if no JSONL entry has arrived within firstByteTimeoutSeconds of the
 	// TUI starting. Distinct from the idle watchdog: this catches a turn that
 	// NEVER produces output (prompt lost to a startup modal, claude wedged
 	// pre-turn), failing fast instead of riding the full idle budget. Cleared
 	// the moment the first entry lands (see handleEntry).
-	let firstByteTimer: NodeJS.Timeout | null = null;
+	let firstByteTimer: AwakeTimer | null = null;
 	// Re-presses Enter on an interval until the first transcript byte lands, so
 	// a prompt parked behind slow MCP/plugin init still gets submitted. Cleared
 	// the instant the turn starts (markFirstEntrySeen) and on any finalize.
@@ -544,7 +570,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			graceTimer = null;
 		}
 		if (firstByteTimer) {
-			clearTimeout(firstByteTimer);
+			firstByteTimer.clear();
 			firstByteTimer = null;
 		}
 		if (resubmitTimer) {
@@ -564,7 +590,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		// stray tap would land inside a half-typed steer.
 		driver.noteTurnStarted();
 		if (firstByteTimer) {
-			clearTimeout(firstByteTimer);
+			firstByteTimer.clear();
 			firstByteTimer = null;
 		}
 		if (resubmitTimer) {
@@ -858,6 +884,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			}
 			const commandOutput = localCommandOutput(e);
 			if (commandOutput !== null) {
+				localCommandEnded = true;
 				if (graceTimer) clearTimeout(graceTimer);
 				reply.setIfEmpty(commandOutput);
 				if (typeof e.sessionId === 'string' && e.sessionId) resolvedSessionId = e.sessionId;
@@ -924,6 +951,11 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			if (message.stop_reason === 'end_turn') armEndTurnGrace();
 			return;
 		}
+
+		// What a local command writes after its output row is its own record for
+		// the model (`/context` logs its table again as a meta user row), not a
+		// new turn, so it must not reopen the turn its output row ended.
+		if (e.type === 'user' && message && localCommandEnded && e.isMeta === true) return;
 
 		if (e.type === 'user' && message) {
 			// A user entry after end_turn is typically a tool_result row;
@@ -1265,6 +1297,25 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			screen: driver.getFailureScreen(),
 		});
 	});
+	// The screen side of the transcript's unknown-command row (see handleEntry): on
+	// a fresh session claude only paints the refusal, so without this the run
+	// waited out its whole first-byte budget.
+	driver.on('unknown-command', (refusal: string) => {
+		if (finalized || !slashCommandPrompt) return;
+		process.stderr.write(`maestro-p: claude refused the slash command: ${refusal}\n`);
+		finalize({ isError: true, error: refusal, exitCode: 8 });
+	});
+	// A slash command that opens a panel or picker (`/help`, a bare `/model`)
+	// never starts a turn, and an Enter would choose for the user. Close it
+	// unanswered and say why, instead of waiting out the first-byte budget.
+	driver.on('panel-opened', () => {
+		if (finalized || !slashCommandPrompt) return;
+		driver.closePanel();
+		const command = prompt.trim().split(/\s+/, 1)[0];
+		const message = `${command} opened an interactive panel that only works in a terminal, so Maestro closed it without choosing anything. Give the command its argument instead, for example "/model sonnet".`;
+		process.stderr.write(`maestro-p: ${message}\n`);
+		finalize({ isError: true, error: message, exitCode: 8 });
+	});
 
 	// A Stop (SIGINT from the desktop's interrupt, or SIGTERM) ends the turn like
 	// any other ending: result envelope, `/quit`, then exit. Installed before
@@ -1306,7 +1357,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// covers a TUI that never reaches its prompt; this covers a TUI that reaches
 	// the prompt but never starts a turn.
 	const firstByteTimeoutMs = args.firstByteTimeoutSeconds * 1000;
-	firstByteTimer = setTimeout(() => {
+	firstByteTimer = clock.setTimeout(() => {
 		if (finalized || firstEntrySeen) return;
 		// Dump the last screenful so the failure is diagnosable from stderr
 		// alone: an MCP-connecting banner, a blocking modal, or un-submitted
@@ -1345,6 +1396,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 				cwd,
 				fromSessionId: resumeSessionId,
 				since: accountSwitchAnsweredAt,
+				clock,
 			});
 			if (finalized) return settled();
 			if (fork) {
@@ -1399,6 +1451,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			// "no first byte" - both should fail fast rather than ride the full
 			// --max-wait window. The FLOOR still covers a slow cold start.
 			timeoutMs: Math.max(DISCOVERY_TIMEOUT_FLOOR_MS, firstByteTimeoutMs),
+			clock,
 		});
 		if (freshSessionId) watchRotatedSession(freshSessionId, Date.now());
 		// Await the whole paced prompt before the resubmit loop can press Enter.
@@ -1440,7 +1493,8 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	}
 	if (finalized) return settled();
 
-	// Watchdog: trips when no JSONL bytes have arrived for maxWaitSeconds.
+	// Watchdog: trips when no JSONL bytes have arrived for maxWaitSeconds of
+	// awake time (time the machine slept is not the turn's silence).
 	// JsonlTailer seeds lastByteAt at start() time, so a fresh tailer with
 	// no data still gets the full window before timeout.
 	const streamProgress = new StreamProgress();
@@ -1462,7 +1516,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			streamProgress.observe(parseStreamTokenCount(driver.getLiveScreen()), now);
 		}
 		const lastByteAt = Math.max(transcriptAt, streamProgress.getLastProgressAt());
-		const idleMs = now - lastByteAt;
+		const idleMs = clock.awakeSince(lastByteAt);
 		if (idleMs > args.maxWaitSeconds * 1000) {
 			// A tool still running unattended (a long `npm test`, a subagent) is
 			// expected silence, not a stall, up to the ceiling (see open-tool-calls.ts).

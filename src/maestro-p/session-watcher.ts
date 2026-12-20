@@ -26,6 +26,17 @@
 
 import * as path from 'path';
 import { promises as fsp } from 'fs';
+import type { AwakeClock } from '../shared/awakeClock';
+
+/**
+ * Measures a discovery timeout. Run mode passes its awake clock so a Mac that
+ * sleeps mid-discovery does not time out on wake; plain wall time otherwise.
+ */
+type DiscoveryClock = Pick<AwakeClock, 'awakeSince'>;
+
+function elapsedSince(startedAt: number, clock: DiscoveryClock | undefined): number {
+	return clock ? clock.awakeSince(startedAt) : Date.now() - startedAt;
+}
 
 export interface DiscoverSessionIdOptions {
 	/** Resolved Claude config dir (caller already applied env fallback). */
@@ -55,6 +66,7 @@ export interface DiscoverSessionIdOptions {
 	 * TUI rotated onto (`/clear`).
 	 */
 	excludeSessionIds?: ReadonlySet<string>;
+	clock?: DiscoveryClock;
 }
 
 export interface DiscoverSessionIdResult {
@@ -111,7 +123,7 @@ export async function discoverSessionId(
 	const timeoutMs = options.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
 	const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_DISCOVERY_POLL_INTERVAL_MS;
 	const projectsDir = path.join(options.configDir, 'projects', cwdSlug(options.cwd));
-	const deadline = Date.now() + timeoutMs;
+	const startedAt = Date.now();
 
 	// Scan immediately so a file already on disk (claude wrote it before
 	// we started polling) is picked up without waiting a full interval.
@@ -122,7 +134,7 @@ export async function discoverSessionId(
 		if (candidate) {
 			return { sessionId: candidate.sessionId, jsonlPath: candidate.jsonlPath };
 		}
-		if (Date.now() >= deadline) {
+		if (elapsedSince(startedAt, options.clock) >= timeoutMs) {
 			// Preserve the legacy wording for the earliest-new path (callers and
 			// tests match on it); use a distinct message for the expected-id path.
 			const detail = options.expectSessionId
@@ -287,6 +299,7 @@ export interface FindForkedSessionOptions {
 	since: number;
 	timeoutMs?: number;
 	pollIntervalMs?: number;
+	clock?: DiscoveryClock;
 }
 
 /**
@@ -304,7 +317,7 @@ export async function findForkedSession(
 	const timeoutMs = options.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
 	const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_DISCOVERY_POLL_INTERVAL_MS;
 	const projectsDir = path.join(options.configDir, 'projects', cwdSlug(options.cwd));
-	const deadline = Date.now() + timeoutMs;
+	const startedAt = Date.now();
 	for (;;) {
 		let entries: string[] = [];
 		try {
@@ -334,7 +347,7 @@ export async function findForkedSession(
 			}
 		}
 		if (best) return { sessionId: best.sessionId, jsonlPath: best.jsonlPath };
-		if (Date.now() >= deadline) return null;
+		if (elapsedSince(startedAt, options.clock) >= timeoutMs) return null;
 		await sleep(pollIntervalMs);
 	}
 }

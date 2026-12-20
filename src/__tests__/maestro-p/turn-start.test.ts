@@ -40,6 +40,34 @@ describe('isPreTurnRow', () => {
 		expect(isPreTurnRow({ type: 'assistant', message: { content: [] } })).toBe(false);
 	});
 
+	it('treats the reply claude makes up for an unanswered message at resume as pre-turn', () => {
+		// Written as a session whose last row is a /context meta row (or a stopped
+		// prompt) loads, before claude reads the new prompt (claude 2.1.353).
+		expect(
+			isPreTurnRow({
+				type: 'assistant',
+				message: {
+					model: '<synthetic>',
+					stop_reason: 'stop_sequence',
+					content: [{ type: 'text', text: 'No response requested.' }],
+				},
+			})
+		).toBe(true);
+	});
+
+	it('counts any other synthetic reply, such as an API error, as the turn starting', () => {
+		expect(
+			isPreTurnRow({
+				type: 'assistant',
+				message: {
+					model: '<synthetic>',
+					stop_reason: 'stop_sequence',
+					content: [{ type: 'text', text: 'API Error: 529 Overloaded' }],
+				},
+			})
+		).toBe(false);
+	});
+
 	it('counts attachments from other hooks as the turn starting', () => {
 		expect(
 			isPreTurnRow({

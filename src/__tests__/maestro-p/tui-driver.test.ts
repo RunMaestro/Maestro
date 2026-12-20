@@ -78,6 +78,7 @@ import {
 	DIALOG_ANSWER_TAP_QUIET_MS,
 	INJECT_ECHO_SETTLE_MS,
 	CLAUDE_PASTE_THRESHOLD_CHARS,
+	escapeComposerModeKey,
 	expandPromptTabs,
 	normalizeInjectedText,
 	MACOS_PTY_INPUT_QUEUE_BYTES,
@@ -1931,6 +1932,81 @@ describe('TuiDriver', () => {
 		it('leaves a prompt without tabs untouched', () => {
 			const text = 'no tabs here\n  indented with spaces';
 			expect(expandPromptTabs(text)).toBe(text);
+		});
+	});
+
+	describe('escapeComposerModeKey()', () => {
+		it('puts a space before a leading ! or ?, so claude types it instead of switching modes', () => {
+			// Typed first into an empty composer, `!` opens shell mode and runs the
+			// prompt as a command; `?` opens the shortcuts panel and is never typed.
+			expect(escapeComposerModeKey('!rm -rf build failed, why?')).toBe(
+				' !rm -rf build failed, why?'
+			);
+			expect(escapeComposerModeKey('?')).toBe(' ?');
+		});
+
+		it('leaves every other prompt alone', () => {
+			expect(escapeComposerModeKey('why? because!')).toBe('why? because!');
+			expect(escapeComposerModeKey(' !already spaced')).toBe(' !already spaced');
+			expect(escapeComposerModeKey('/compact')).toBe('/compact');
+		});
+
+		it('is applied by normalizeInjectedText once the controls before the key are gone', () => {
+			expect(normalizeInjectedText('\u001b[31m!ls')).toBe(' !ls');
+		});
+	});
+
+	describe('between the typed prompt and the turn', () => {
+		useFakeTimersLifecycle();
+
+		const typePrompt = async (text: string): Promise<TuiDriver> => {
+			const driver = await makeDriver();
+			feed('❯ \n');
+			const sending = driver.send(text);
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			await sending;
+			return driver;
+		};
+
+		it("emits 'unknown-command' with the refusal a fresh session only paints", async () => {
+			const driver = await typePrompt('/compactly now');
+			const unknown = onEvent(driver, 'unknown-command');
+			feed('\r∷Unknown command: /compactly. Did you mean /compact?\r');
+			expect(unknown).toHaveBeenCalledWith('Unknown command: /compactly. Did you mean /compact?');
+		});
+
+		it('ignores a refusal painted before the prompt was typed, or after the turn started', async () => {
+			const driver = await makeDriver();
+			const unknown = onEvent(driver, 'unknown-command');
+			feed('Unknown command: /old\n❯ \n');
+			const sending = driver.send('/compact');
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			await sending;
+			driver.noteTurnStarted();
+			feed('Unknown command: /new\n');
+			expect(unknown).not.toHaveBeenCalled();
+		});
+
+		it("emits 'panel-opened' for a picker, and closePanel() leaves it with one Esc and no Enter", async () => {
+			const driver = await typePrompt('/model');
+			const panel = onEvent(driver, 'panel-opened');
+			// The stripped stream of a repaint can drop letters ("esc to cloe").
+			feed('  enter to save · esc to canc\n');
+			expect(panel).toHaveBeenCalledTimes(1);
+			mockPtyProcess.write.mockClear();
+			driver.closePanel();
+			// An Enter would choose the highlighted option, so no submit tap may follow.
+			vi.advanceTimersByTime(
+				SEND_ENTER_DELAY_MS + (SUBMIT_ENTER_RETRIES + 1) * SUBMIT_ENTER_RETRY_INTERVAL_MS
+			);
+			expect(mockPtyProcess.write.mock.calls).toEqual([['\u001b']]);
+		});
+
+		it("does not take a running turn's footer for a panel", async () => {
+			const driver = await typePrompt('explain this');
+			const panel = onEvent(driver, 'panel-opened');
+			feed('✻ Pondering… · esc to interrupt\n');
+			expect(panel).not.toHaveBeenCalled();
 		});
 	});
 

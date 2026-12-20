@@ -10,10 +10,28 @@
 // fired, or until a Stop typed `/quit` onto the end of it and submitted
 // "<prompt>/quit" into the session (rc synopsis runs, 2026-10-20).
 
+// The same holds for the reply claude makes up as it loads a session whose last
+// row is a user message nothing answered: the meta row a local command such as
+// `/context` leaves, or a prompt whose turn was stopped. It closes that message
+// with a synthetic assistant row, "No response requested.", before reading any
+// input (claude 2.1.353).
+const UNANSWERED_CLOSE_TEXT = 'No response requested.';
+
+function closesUnansweredMessage(row: { type?: unknown; message?: unknown }): boolean {
+	if (row.type !== 'assistant' || !row.message || typeof row.message !== 'object') return false;
+	const message = row.message as { model?: unknown; content?: unknown };
+	if (message.model !== '<synthetic>' || !Array.isArray(message.content)) return false;
+	const text = message.content
+		.map((block) => (block && typeof block === 'object' ? (block as { text?: unknown }).text : ''))
+		.join('');
+	return typeof text === 'string' && text.trim() === UNANSWERED_CLOSE_TEXT;
+}
+
 /** True for a row claude writes before it has read the prompt. */
 export function isPreTurnRow(entry: unknown): boolean {
 	if (!entry || typeof entry !== 'object') return false;
-	const row = entry as { type?: unknown; attachment?: unknown };
+	const row = entry as { type?: unknown; attachment?: unknown; message?: unknown };
+	if (closesUnansweredMessage(row)) return true;
 	if (row.type !== 'attachment' || !row.attachment || typeof row.attachment !== 'object') {
 		return false;
 	}
