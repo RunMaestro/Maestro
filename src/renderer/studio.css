@@ -2439,13 +2439,6 @@ html[data-studio] [data-panel='left'] [data-panel-header] {
 	border-bottom-color: var(--studio-line) !important;
 }
 
-/* Held and queued agent messages live in the strip above the composer (which
-   opens the queue browser to edit, reorder, or send them); Group Chat keeps its
-   inline queue list visible because it has no replacement strip. */
-html[data-studio] [data-queued-list='studio-replaced'] {
-	display: none !important;
-}
-
 /* A folded run of tool calls (StudioToolRunSummary) and the call that is
    still running read as one activity group: plain rows on the same indent,
    the running call marked by its spinner rather than a card of its own. */
