@@ -37,7 +37,12 @@ import {
 } from './local-command-row';
 import { extractExitPlanText } from './plan-mode';
 import { extractAskUserQuestionText } from './ask-user-question';
-import { checkPromptEcho, isPromptEchoVerifiable, promptEchoText } from './prompt-echo';
+import {
+	checkPromptEcho,
+	echoHasUntypedText,
+	isPromptEchoVerifiable,
+	promptEchoText,
+} from './prompt-echo';
 import {
 	closesUnfinishedToolCall,
 	isRowFromBeforeRun,
@@ -1056,6 +1061,14 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		promptEchoChecked = true;
 		promptEchoRow = e;
 		const mismatch = isPromptEchoVerifiable(prompt) ? checkPromptEcho(prompt, echo) : null;
+		if (mismatch && echoHasUntypedText(prompt, echo)) {
+			process.stderr.write(
+				'maestro-p: claude recorded a prompt this run did not type. Another turn is most likely running in the same session at the same time. Stopping the turn and failing with prompt_replaced.\n'
+			);
+			driver.kill('SIGTERM');
+			finalize({ isError: true, error: 'prompt_replaced', exitCode: 12 });
+			return;
+		}
 		if (mismatch) {
 			process.stderr.write(
 				`maestro-p: claude received a damaged prompt (${mismatch.receivedBytes} of ${mismatch.sentBytes} bytes; first missing text: "${mismatch.missingFrom}"). The terminal dropped part of the input. Stopping the turn and failing with prompt_truncated.\n`

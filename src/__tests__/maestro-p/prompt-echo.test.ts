@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
 	checkPromptEcho,
+	echoHasUntypedText,
 	isPromptEchoVerifiable,
 	normalizePromptForEcho,
 	promptEchoText,
@@ -80,6 +81,24 @@ describe('promptEchoText', () => {
 			promptEchoText({ type: 'user', message: { content: [{ type: 'image', source: {} }] } })
 		).toBeNull();
 		expect(promptEchoText({ type: 'user' })).toBeNull();
+	});
+});
+
+describe('echoHasUntypedText', () => {
+	it('is false for an echo that only lost text, wherever the hole is', () => {
+		const sent = 'first part. middle part. last part.';
+		expect(echoHasUntypedText(sent, sent)).toBe(false);
+		expect(echoHasUntypedText(sent, 'first part.')).toBe(false);
+		expect(echoHasUntypedText(sent, 'last part.')).toBe(false);
+		expect(echoHasUntypedText(sent, 'first part. last part.')).toBe(false);
+		expect(echoHasUntypedText('ends in C:\\temp\\', 'ends in C:\\temp')).toBe(false);
+	});
+
+	// Measured live: two runs resumed one session, and the first one to read a
+	// prompt row read the OTHER run's prompt.
+	it("is true for another run's prompt", () => {
+		expect(echoHasUntypedText('Reply with exactly R1-OK', 'Reply with exactly R2-OK')).toBe(true);
+		expect(echoHasUntypedText('summarize the diff', 'Write a one-line synopsis')).toBe(true);
 	});
 });
 

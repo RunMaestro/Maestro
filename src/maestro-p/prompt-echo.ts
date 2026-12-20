@@ -107,6 +107,23 @@ export function checkPromptEcho(sent: string, received: string): PromptEchoMisma
 	};
 }
 
+// A damaged prompt only LOSES characters, so what claude recorded is still drawn
+// from what was typed, in order. A row holding characters that were never typed
+// is someone else's prompt: two runs resuming one session at once both tail the
+// same transcript, and the first one to read a prompt row checks it (measured
+// 2026-12-20: the loser failed as prompt_truncated while nothing was lost).
+export function echoHasUntypedText(sent: string, received: string): boolean {
+	const want = normalizePromptForEcho(sent);
+	const got = normalizePromptForEcho(received);
+	let w = 0;
+	for (const char of got) {
+		w = want.indexOf(char, w);
+		if (w < 0) return true;
+		w += char.length;
+	}
+	return false;
+}
+
 // Map an offset in the normalized text back to the original text.
 function originalOffset(text: string, normalizedOffset: number): number {
 	let kept = 0;
