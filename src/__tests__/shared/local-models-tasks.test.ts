@@ -10,7 +10,11 @@ import {
 	LOCAL_MODEL_TASK_IDS,
 	LOCAL_MODEL_TASKS,
 	SYSTEM_ONE_ASSIGNMENT,
+	LOCAL_ENSEMBLE_ASSIGNMENT,
+	LOCAL_ENSEMBLE_ASSIGNMENT_LABEL,
 	buildSystemOneTaskRequest,
+	localEnsembleModelIds,
+	taskAcceptsLocalEnsemble,
 	taskAcceptsLocalKind,
 	taskAcceptsSystemOne,
 	taskLocalModelKinds,
@@ -47,6 +51,7 @@ import {
 } from '../../shared/local-models/system-one';
 import {
 	BGE_SMALL_EN_ID,
+	DEBERTA_INJECTION_V2_ID,
 	KOKORO_82M_ID,
 	PROMPT_GUARD_2_22M_ID,
 	QWEN3_1_7B_ID,
@@ -478,7 +483,7 @@ describe('localModelAssignmentProblem', () => {
 			localModelAssignmentProblem('git-drafts', { type: 'endpoint', endpointId: 'ep' })
 		).toMatch(/endpoint id and a model name/);
 		expect(localModelAssignmentProblem('git-drafts', { type: 'cloud' })).toMatch(
-			/must be one of: off, agent-model, housekeeping-model, local, endpoint, system-one\./
+			/must be one of: off, agent-model, housekeeping-model, local, endpoint, system-one, local-ensemble\./
 		);
 	});
 
@@ -817,6 +822,7 @@ describe('assignment spec', () => {
 			{ type: 'agent-model' },
 			{ type: 'housekeeping-model' },
 			{ type: 'system-one' },
+			{ type: 'local-ensemble' },
 			{ type: 'local', modelId: BGE_SMALL_EN_ID },
 			{ type: 'endpoint', endpointId: 'ep-1', model: 'qwen3' },
 		] as const) {
@@ -851,6 +857,53 @@ describe('assignment spec', () => {
 		for (const spec of ['', 'on', 'local:', 'endpoint:ep-1', 'endpoint::m', 'endpoint:ep-1:']) {
 			expect(parseLocalModelAssignmentSpec(spec)).toBeNull();
 		}
+	});
+});
+
+describe('the local-ensemble assignment', () => {
+	const classifierTasks = LOCAL_MODEL_TASK_IDS.filter(
+		(taskId) => LOCAL_MODEL_TASKS[taskId].needs === 'classifier'
+	);
+
+	it('is accepted by the classifier tasks and refused, with the reason, by every other', () => {
+		expect(classifierTasks).toEqual(['injection-screen', 'secret-screen']);
+		for (const taskId of LOCAL_MODEL_TASK_IDS) {
+			const accepts = classifierTasks.includes(taskId);
+			expect(taskAcceptsLocalEnsemble(LOCAL_MODEL_TASKS[taskId])).toBe(accepts);
+			expect(parseLocalModelAssignment(taskId, { type: 'local-ensemble' })).toEqual(
+				accepts ? LOCAL_ENSEMBLE_ASSIGNMENT : null
+			);
+			const problem = localModelAssignmentProblem(taskId, { type: 'local-ensemble' });
+			if (accepts) expect(problem).toBeNull();
+			else expect(problem).toMatch(/only a classifier task combines scores/);
+		}
+	});
+
+	it('runs every classifier the screen offers, in catalog order, and none for another task', () => {
+		expect(localEnsembleModelIds('injection-screen')).toEqual([
+			PROMPT_GUARD_2_22M_ID,
+			DEBERTA_INJECTION_V2_ID,
+		]);
+		expect(localEnsembleModelIds('cue-gate')).toEqual([]);
+	});
+
+	it('counts as using each member, so removing a member names the screen', () => {
+		const assignments = { 'injection-screen': LOCAL_ENSEMBLE_ASSIGNMENT };
+		for (const modelId of [PROMPT_GUARD_2_22M_ID, DEBERTA_INJECTION_V2_ID]) {
+			expect(tasksUsingLocalModel(assignments, modelId).map((task) => task.id)).toContain(
+				'injection-screen'
+			);
+		}
+		expect(tasksUsingLocalModel(assignments, QWEN3_1_7B_ID).map((task) => task.id)).not.toContain(
+			'injection-screen'
+		);
+	});
+
+	it('is named for what it does, not for a model', () => {
+		expect(localModelAssignmentSourceLabel(LOCAL_ENSEMBLE_ASSIGNMENT, [])).toBe(
+			LOCAL_ENSEMBLE_ASSIGNMENT_LABEL
+		);
+		expect(LOCAL_MODEL_ASSIGNMENT_TYPES).toContain('local-ensemble');
 	});
 });
 

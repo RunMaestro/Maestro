@@ -36,7 +36,12 @@ import {
 import { readSettingValue } from '../../../cli/services/storage';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { ExitCode } from '../../../cli/exit-codes';
-import { BGE_SMALL_EN_ID, QWEN3_1_7B_ID } from '../../../shared/local-models/model-catalog';
+import {
+	BGE_SMALL_EN_ID,
+	DEBERTA_INJECTION_V2_ID,
+	PROMPT_GUARD_2_22M_ID,
+	QWEN3_1_7B_ID,
+} from '../../../shared/local-models/model-catalog';
 import { LOCAL_MODEL_TASK_IDS } from '../../../shared/local-models/tasks';
 import type { LocalModelEndpoint } from '../../../shared/local-models/endpoints';
 import { DEFAULT_MODEL_MAP } from '../../../shared/local-models/model-map';
@@ -113,6 +118,22 @@ describe('models assign / tasks commands', () => {
 			logSpy.mockClear();
 			modelsAssign('tab-naming', `local:${QWEN3_1_7B_ID}`, { json: true });
 			expect(JSON.parse(String(logSpy.mock.calls[0][0]))).not.toHaveProperty('caution');
+		});
+
+		it('stores every installed classifier on a screen, naming the members, and refuses it elsewhere', () => {
+			modelsAssign('injection-screen', 'local-ensemble', {});
+
+			expect(writeLocalModelAssignments).toHaveBeenCalledWith({
+				'injection-screen': { type: 'local-ensemble' },
+			});
+			const printed = logSpy.mock.calls.map(([line]) => String(line)).join('\n');
+			expect(printed).toMatch(/Prompt-injection screen -> local-ensemble/);
+			expect(printed).toContain(`${PROMPT_GUARD_2_22M_ID}, ${DEBERTA_INJECTION_V2_ID}`);
+
+			vi.mocked(writeLocalModelAssignments).mockClear();
+			expect(() => modelsAssign('tab-naming', 'local-ensemble', {})).toThrow('__exit__');
+			expect(errorSpy.mock.calls[0][0]).toMatch(/only a classifier task combines scores/);
+			expect(writeLocalModelAssignments).not.toHaveBeenCalled();
 		});
 
 		it('refuses a model of the wrong kind without writing', () => {
@@ -216,7 +237,7 @@ describe('models assign / tasks commands', () => {
 		it('refuses a malformed spec and an unknown task as usage errors', () => {
 			expect(() => modelsAssign('tab-naming', 'ollama/qwen3', {})).toThrow('__exit__');
 			expect(errorSpy.mock.calls[0][0]).toMatch(
-				/Assignment must be off, agent-model, housekeeping-model, system-one, local:<model-id>, or endpoint/
+				/Assignment must be off, agent-model, housekeeping-model, system-one, local-ensemble, local:<model-id>, or endpoint/
 			);
 
 			expect(() => modelsAssign('tab-nameing', 'off', {})).toThrow('__exit__');

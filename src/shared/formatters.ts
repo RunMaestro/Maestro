@@ -173,6 +173,18 @@ export function formatCountNoun(count: number, one: string, many = `${one}s`): s
 }
 
 /**
+ * Names as a prose list: `A`, `A and B`, `A, B and C` (no serial comma). Pass
+ * `or` for a list of choices. An empty list is an empty string.
+ */
+export function formatNameList(
+	names: readonly string[],
+	conjunction: 'and' | 'or' = 'and'
+): string {
+	if (names.length <= 1) return names[0] ?? '';
+	return `${names.slice(0, -1).join(', ')} ${conjunction} ${names[names.length - 1]}`;
+}
+
+/**
  * Format a token count with K/M/B suffix for compact display.
  * Uses approximate (~) prefix for larger numbers.
  *

@@ -10,6 +10,7 @@ import {
 	formatContextWindow,
 	formatCount,
 	formatCountNoun,
+	formatNameList,
 	formatTokens,
 	formatTokensCompact,
 	formatRelativeTime,
@@ -133,6 +134,21 @@ describe('shared/formatters', () => {
 	// ==========================================================================
 	// formatCountNoun tests (a count with its noun)
 	// ==========================================================================
+	describe('formatNameList', () => {
+		it('joins names as prose, with no serial comma', () => {
+			expect(formatNameList([])).toBe('');
+			expect(formatNameList(['A'])).toBe('A');
+			expect(formatNameList(['A', 'B'])).toBe('A and B');
+			expect(formatNameList(['A', 'B', 'C'])).toBe('A, B and C');
+		});
+
+		it('joins a list of choices with or', () => {
+			expect(formatNameList(['off', 'a local model', 'an endpoint'], 'or')).toBe(
+				'off, a local model or an endpoint'
+			);
+		});
+	});
+
 	describe('formatCountNoun', () => {
 		it('makes the noun agree with the count', () => {
 			expect(formatCountNoun(1, 'request')).toBe('1 request');

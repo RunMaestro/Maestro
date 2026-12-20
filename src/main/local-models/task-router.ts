@@ -63,6 +63,7 @@ import {
 	buildSystemOneTaskRequest,
 	isLocalModelTaskId,
 	LOCAL_MODEL_TASKS,
+	localEnsembleModelIds,
 	resolveLocalModelAssignment,
 	taskAcceptsLocalKind,
 	type LocalModelAssignment,
@@ -87,6 +88,7 @@ import {
 	isSystemOneError,
 } from './errors';
 import { getEmbeddingRouter, type EmbeddingRouteDecision } from './model-router';
+import { isInstalled } from './model-store';
 import { readLocalModelAssignments, sourceForAssignment, type LocalModelSource } from './sources';
 import { transcribeSpeech } from './speech-to-text';
 import { keepSystemOneDecision, type SystemOneDecision } from './system-one/decisions';
@@ -342,6 +344,12 @@ export async function runClassifierTask(
 	input: ClassifierTaskInput
 ): Promise<ClassifierTaskResult> {
 	requireTaskNeed(taskId, 'classifier', 'runClassifierTask');
+	if (
+		!input.localModelId &&
+		resolveLocalModelAssignment(readLocalModelAssignments(), taskId).type === 'local-ensemble'
+	) {
+		return runClassifierEnsemble(taskId, input);
+	}
 	const verdict = await runThroughAssignment(
 		taskId,
 		(source) => classifyText(source, input.text, input.signal ? { signal: input.signal } : {}),
@@ -363,6 +371,42 @@ export async function runClassifierTask(
 		source: verdict.source,
 		durationMs: verdict.durationMs,
 	};
+}
+
+/**
+ * A `local-ensemble` assignment: each installed member classifier scores the
+ * text on its own (and is recorded as its own run), and the highest score
+ * stands, with the member that gave it as the source. One member that could
+ * not answer means the ensemble cannot vouch for the text, so that member's
+ * verdict is returned as the task's: a screen never reports clean on fewer
+ * models than it was asked to use. With no member installed, the first runs
+ * anyway so its own `model-not-installed` verdict says what to download.
+ */
+async function runClassifierEnsemble(
+	taskId: LocalModelTaskId,
+	input: ClassifierTaskInput
+): Promise<ClassifierTaskResult> {
+	const memberIds = localEnsembleModelIds(taskId);
+	const installed: string[] = [];
+	for (const modelId of memberIds) {
+		if (await isInstalled(modelId)) installed.push(modelId);
+	}
+	const members = installed.length > 0 ? installed : memberIds.slice(0, 1);
+	if (members.length === 0) {
+		throw new Error(`${LOCAL_MODEL_TASKS[taskId].label} has no classifier models to combine.`);
+	}
+
+	let highest: Extract<ClassifierTaskResult, { status: 'ok' }> | null = null;
+	let durationMs = 0;
+	// One at a time: the members share this machine's CPU, and a member that
+	// cannot answer stops the rest from loading for nothing.
+	for (const localModelId of members) {
+		const verdict = await runClassifierTask(taskId, { ...input, localModelId });
+		if (verdict.status !== 'ok') return verdict;
+		durationMs += verdict.durationMs;
+		if (!highest || verdict.score > highest.score) highest = verdict;
+	}
+	return { ...highest!, durationMs };
 }
 
 /**

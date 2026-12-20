@@ -67,7 +67,7 @@ This is the INDEX: one line per entry (name, canonical symbols, home file). If a
 
 Keep rationale OUT of this list. `npm run docs:verify` fails when an index line grows past one line of symbols and paths, when an entry exists in only one of the two files, or when this file grows past its size budget (`MAX_INDEX_DOC_CHARS`; Claude Code stops loading CLAUDE.md in full at 150k characters). Over budget, move a domain's lines to its guide and add the guide to `SPILL_DOCS` in `scripts/verify-docs-paths.mjs`.
 
-Some domains keep their index lines in their own guide, under `## Commonly-reimplemented functions: <domain>`. Read that section before writing code in the domain: Federation and hosted agents ([FEDERATION.md](docs/agent-guides/FEDERATION.md)), the SQLite viewer ([SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)), stats and the Usage Dashboard ([STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)), Cue ([CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)), group chat ([GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)), Dataview ([DATAVIEW.md](docs/agent-guides/DATAVIEW.md)), phone and touch ([WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md)), Local Models and voice ([LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md)), providers and translation ([AGENT-INFRA.md](docs/agent-guides/AGENT-INFRA.md)), peers and consults ([PEER-AGENTS.md](docs/agent-guides/PEER-AGENTS.md)), UI components, theatre surfaces, settings forms and Sketch Book ([UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md)), CLI verbs ([CLI-PLAYBOOKS.md](docs/agent-guides/CLI-PLAYBOOKS.md)), and processes and logs ([PROCESS-SYSTEM.md](docs/agent-guides/PROCESS-SYSTEM.md)).
+Some domains keep their index lines in their own guide, under `## Commonly-reimplemented functions: <domain>`. Read that section before writing code in the domain: Federation and hosted agents ([FEDERATION.md](docs/agent-guides/FEDERATION.md)), the SQLite viewer ([SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)), stats and the Usage Dashboard ([STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)), Cue ([CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)), group chat ([GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)), Dataview ([DATAVIEW.md](docs/agent-guides/DATAVIEW.md)), phone and touch ([WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md)), Local Models and voice ([LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md)), providers and translation ([AGENT-INFRA.md](docs/agent-guides/AGENT-INFRA.md)), peers and consults ([PEER-AGENTS.md](docs/agent-guides/PEER-AGENTS.md)), UI components, keyboard shortcuts, theatre surfaces, settings forms and Sketch Book ([UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md)), CLI verbs ([CLI-PLAYBOOKS.md](docs/agent-guides/CLI-PLAYBOOKS.md)), and processes and logs ([PROCESS-SYSTEM.md](docs/agent-guides/PROCESS-SYSTEM.md)).
 
 #### Formatting, IDs, and pricing
 
@@ -80,6 +80,7 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Format tokens:** `formatTokens()`, `formatTokensCompact()`, `estimateTokenCount()`, `estimateTokensFromBytes()` in `src/shared/formatters.ts`
 - **Model display names:** `formatModelDisplayName()` in `src/renderer/utils/modelFamily.ts`
 - **Truncate prose without splitting a word:** `truncateAtWordBoundary()` in `src/shared/formatters.ts`
+- **Names as a prose list (`A, B and C`):** `formatNameList(names, conjunction?)` in `src/shared/formatters.ts`
 - **A history `summary` from free-form text, and the part of one a row renders:** `historySummaryLine()`, `historySummaryPreview()`, `clampHistoryEntry()` in `src/shared/history.ts`
 - **Searching history entries:** `createHistorySearchMatcher()` in `src/shared/history.ts`
 - **Format elapsed time:** `formatElapsedTimeColon()` in `src/shared/formatters.ts`
@@ -522,22 +523,6 @@ Some domains keep their index lines in their own guide, under `## Commonly-reimp
 - **Rendering agent-written mermaid (grammar repair):** `prepareMermaidSource()`, `normalizeMermaidSource()` in `src/shared/mermaidSource.ts`; per-diagram repairs in `src/shared/mermaidDiagramRepairs.ts`
 - **Overlapping x-axis labels on a mermaid xychart:** `xyChartLabelRotation()`, `withXyChartLabelRotation()`, `anchorRotatedXyChartLabels()` in `src/renderer/utils/xyChartAxisLabels.ts`
 - **The message of a rejected IPC call:** `ipcErrorMessage(error, fallback?)` in `src/shared/serializeError.ts` (renderer compatibility export in `src/renderer/utils/ipcErrorMessage.ts`)
-
-#### Keyboard and shortcuts
-
-- **Modifier-key display text:** `formatKey()`, `formatShortcutKeys()`, `formatMetaKey()`, `formatMetaKeyName()`, `formatAltKeyName()` in `src/renderer/utils/shortcutFormatter.ts`; outside the renderer `formatShortcutKeysFor()` in `src/shared/shortcutKeys.ts`
-- **Advertising a shortcut next to the control that fires it:** `<ShortcutHint>`, `<ShortcutKeys>`, `shortcutText()`, `shortcutSuffix(keys)` in `src/renderer/components/ui/ShortcutHint.tsx` (also the tab overlay-menu badge)
-- **Keyboard-shortcut hint / kbd pill:** `<Keycap>` and `<KeycapHint>` in `src/renderer/components/ui/Keycap.tsx`
-- **A system-wide (OS-level) hotkey:** `setNamedGlobalHotkey(id, keys, onPress)`, `keysToAccelerator(keys)` in `src/main/global-hotkey-manager.ts`
-- **Whether a chord may be bound at all:** `findReservedShortcutCombo(keys)` in `src/shared/shortcutKeys.ts`
-- **Whether a keystroke belongs to a text field (guard before `preventDefault`):** `isTextInputTarget()`, `isTextEntryTarget()` in `src/renderer/utils/messageScrollNavigation.ts`; `isEditingTextTarget()`, `isEditingTextFocused()` in `src/renderer/utils/editableTarget.ts`
-- **Hiding a switched-off Encore Feature's shortcut, menu item, or setting:** `availableShortcuts()`, `isShortcutAvailable()`, `SHORTCUT_ENCORE_FLAGS` in `src/renderer/utils/encoreShortcuts.ts`; `requiresEncore` on `SearchableSetting`; `encoreFlag` on a `MenuCommand` in `src/main/app-menu.ts`
-- **Hiding a switched-off Encore Feature's prompts and template variables:** `isPromptAvailable()` in `src/shared/promptDefinitions.ts`; `availableTemplateVariables()` in `src/shared/templateVariables.ts`, read through `useAvailableTemplateVariables()` in `src/renderer/hooks/input/useAvailableTemplateVariables.ts`
-- **How much of the keyboard the user has mastered:** `collectBoundShortcuts()`, `countUsedBoundShortcuts()` in `src/renderer/constants/keyboardMastery.ts`
-- **Arrow-key navigation over a list or grid:** `useListNavigation()` in `src/renderer/hooks/keyboard/useListNavigation.ts`; a grid feeds it `useGridColumnCount()` from `src/renderer/hooks/ui/useGridColumnCount.ts`
-- **Cmd/Ctrl+Shift+[ / ] on a surface with its own tabs:** `useBracketTabCycle()` (a list of tabs) or `useBracketCycle()` (any other step) in `src/renderer/hooks/utils/useBracketTabCycle.ts`; never a hand-rolled keydown listener (a source-scan test fails on one).
-- **Bare `+` / `-` / `0` zoom on a surface:** `useScaleShortcuts(control, { enabled })` in `src/renderer/hooks/ui/useScaleShortcuts.ts`
-- **Keyboard navigation in a `<DualPaneFileEditor>` list:** built in: Up/Down walk the visible rows, Backspace/Delete raise `onDeleteItem`; pass `autoFocusList`, bump `listFocusToken` after a delete
 
 #### UI components and widgets
 

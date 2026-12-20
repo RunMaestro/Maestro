@@ -37,6 +37,7 @@ import {
 	isLocalModelTaskId,
 	LOCAL_MODEL_TASK_IDS,
 	LOCAL_MODEL_TASKS,
+	localEnsembleModelIds,
 	localModelAssignmentCaution,
 	localModelAssignmentProblem,
 	modelMapRoleOf,
@@ -72,7 +73,7 @@ interface JsonOption {
 }
 
 const SPEC_FORMS =
-	'off, agent-model, housekeeping-model, system-one, local:<model-id>, or endpoint:<endpoint>:<model>';
+	'off, agent-model, housekeeping-model, system-one, local-ensemble, local:<model-id>, or endpoint:<endpoint>:<model>';
 
 const SLOT_SPEC_FORMS =
 	'provider, provider:<agent-id>, provider:<agent-id>:<model>, local:<model-id>, or endpoint:<endpoint>:<model>';
@@ -160,6 +161,12 @@ export function modelsAssign(taskId: string, spec: string, options: JsonOption):
 	if (assignment.type === 'system-one') {
 		// The assignment names no engine, so say where the engine is chosen.
 		console.log('  It asks the System One engine in force: maestro-cli s1 status');
+	}
+	if (assignment.type === 'local-ensemble') {
+		// The assignment names no model, so say which ones score.
+		console.log(
+			`  Every installed classifier of ${localEnsembleModelIds(taskId).join(', ')} scores; the highest stands.`
+		);
 	}
 	const role = modelMapRoleOf(assignment);
 	if (role) {

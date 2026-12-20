@@ -24,12 +24,14 @@
  *     verdict costs no request and tells an engine nothing.
  */
 
+import { formatNameList } from '../../shared/formatters';
 import { getLocalModel } from '../../shared/local-models/model-catalog';
 import {
 	endpointServesNeed,
 	isLocalModelTaskId,
 	LOCAL_MODEL_TASK_IDS,
 	LOCAL_MODEL_TASKS,
+	localEnsembleModelIds,
 	modelMapRoleOf,
 	OFF_ASSIGNMENT,
 	resolveLocalModelAssignment,
@@ -257,7 +259,46 @@ async function resolveForAssignment(
 			};
 		case 'system-one':
 			return { ...base, ...(await resolveSystemOne(task, options)) };
+		case 'local-ensemble':
+			return { ...base, ...(await resolveLocalEnsemble(task, options)) };
 	}
+}
+
+/**
+ * Every installed screen model scores (`local-ensemble`): ready while at least
+ * one member is, naming the members that score and the ones that do not. With
+ * none ready, the first member's own verdict says what to fix.
+ */
+async function resolveLocalEnsemble(
+	task: LocalModelTaskDefinition,
+	options: ResolveTaskReadinessOptions
+): Promise<Verdict> {
+	const memberIds = localEnsembleModelIds(task.id);
+	if (memberIds.length === 0) {
+		return unavailable(
+			'model-unknown',
+			`${task.label} has no classifier models to combine in this build.`,
+			`Assign one model in ${taskAssignmentLocation(task.id)}.`
+		);
+	}
+	const verdicts = await Promise.all(
+		memberIds.map(async (modelId) => ({
+			name: getLocalModel(modelId)?.displayName ?? modelId,
+			verdict: await resolveLocal(task, modelId, options),
+		}))
+	);
+	const ready = verdicts.filter((member) => member.verdict.state === 'ready');
+	const idle = verdicts.filter((member) => member.verdict.state !== 'ready');
+	if (ready.length === 0) return verdicts[0].verdict;
+	const idleNote =
+		idle.length > 0
+			? ` ${formatNameList(idle.map((member) => member.name))} ${idle.length === 1 ? 'is' : 'are'} not ready, so ${idle.length === 1 ? 'it does' : 'they do'} not score.`
+			: '';
+	return {
+		state: 'ready',
+		detail: `Scores with ${formatNameList(ready.map((member) => member.name))} on this machine; the highest score stands.${idleNote}`,
+		...(ready[0].verdict.runtimeId ? { runtimeId: ready[0].verdict.runtimeId } : {}),
+	};
 }
 
 type Verdict = Omit<LocalModelTaskReadiness, 'taskId' | 'label' | 'needs' | 'assignment'>;

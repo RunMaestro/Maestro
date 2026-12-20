@@ -252,6 +252,7 @@ The picker only offers sources that can do the job:
 - **Off**: the feature does not use a model.
 - **Agent model** and **Housekeeping model**: follow that slot of the [Model Map](#model-map) on **System Two**. Each option names what its slot runs on, for example **Housekeeping model: Qwen3 1.7B**. Every System Two task offers both. Summaries and Git drafts default to **Agent model**, and the other System Two tasks to **Housekeeping model**. Git drafts, Spoken notices, Token proxy, and Computer History digests run only on a model: while their slot is a provider, they are off, and the readiness line says so. The General tab keeps only the switch for automatic tab naming, with a link to System Two for the model choice.
 - **An installed model** of the kind the task needs.
+- **Every installed classifier, highest score wins**, for the Prompt-injection screen and the Secret screen, while two or more of their classifiers are installed. Each one scores the text, and the highest score stands, so the screen blocks what either model flags. Use it when missing an injection costs more than a false block: Llama Prompt Guard 2 is tuned for override and jailbreak phrasing, and DeBERTa v3 Prompt Injection v2 flags plain instructions more often (and more false positives). If an installed model cannot run, the screen reports that it could not score, and its fail policy decides.
 - **A model on an enabled endpoint**, for tasks an endpoint can serve (text generation, embeddings, and speech-to-text).
 - **System One**, for a task that asks typed questions, while an [engine](#system-one-engines) is chosen. See [System One](#system-one).
 
@@ -270,7 +271,7 @@ Some fixes are outside Maestro (for example, starting Ollama), and the line tell
 
 ```bash
 maestro-cli models tasks                          # every task, its assignment, and readiness
-maestro-cli models assign <task-id> <source>      # off, agent-model, housekeeping-model, system-one, local:<model-id>, or endpoint:<endpoint>:<model>
+maestro-cli models assign <task-id> <source>      # off, agent-model, housekeeping-model, system-one, local-ensemble, local:<model-id>, or endpoint:<endpoint>:<model>
 maestro-cli models status <task-id>               # would it run; exits 0 only when ready or on a provider agent
 ```
 

@@ -29,6 +29,7 @@ import {
 } from '../../../../../shared/local-models/tasks';
 import {
 	BGE_SMALL_EN_ID,
+	DEBERTA_INJECTION_V2_ID,
 	PARAKEET_TDT_V2_ID,
 	GEMMA_4_E4B_ID,
 	LOCAL_MODEL_CATALOG,
@@ -544,6 +545,29 @@ describe('buildAssignmentOptionGroups', () => {
 		).flatMap((group) => group.options.map((option) => option.value));
 		expect(values).not.toContain('agent-model');
 		expect(values).not.toContain('housekeeping-model');
+	});
+
+	it('offers every installed classifier together once two are installed, and keeps it marked below that', () => {
+		const screen = LOCAL_MODEL_TASKS['injection-screen'];
+		const offered = (ids: string[], current: LocalModelAssignment = { type: 'off' }) =>
+			buildAssignmentOptionGroups(screen, current, {
+				listings: ids.map(installed),
+				endpoints: [],
+				endpointModels: {},
+			}).flatMap((group) => group.options);
+
+		expect(offered([PROMPT_GUARD_2_22M_ID, DEBERTA_INJECTION_V2_ID]).at(-1)).toEqual({
+			value: 'local-ensemble',
+			label: 'Every installed classifier, highest score wins',
+		});
+		expect(offered([PROMPT_GUARD_2_22M_ID]).map((option) => option.value)).not.toContain(
+			'local-ensemble'
+		);
+		expect(
+			offered([PROMPT_GUARD_2_22M_ID], { type: 'local-ensemble' }).find(
+				(option) => option.value === 'local-ensemble'
+			)?.label
+		).toBe('Every installed classifier, highest score wins (fewer than two installed)');
 	});
 
 	describe('the fail policy column', () => {

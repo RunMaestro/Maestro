@@ -12,7 +12,7 @@
  */
 
 import { scanMentionSpans } from './mentionPatterns';
-import { truncateAtWordBoundary } from './formatters';
+import { formatNameList, truncateAtWordBoundary } from './formatters';
 
 // ============================================================================
 // TYPES
@@ -473,8 +473,7 @@ export function selectContextWindow<T extends TranscriptEntryLike>(
 
 /** "A", "A and B", "A, B and C". */
 export function formatConsultedAgentNames(names: string[]): string {
-	if (names.length <= 1) return names[0] ?? 'another agent';
-	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+	return formatNameList(names) || 'another agent';
 }
 
 /** The agent-only note appended to the local turn's prompt. */

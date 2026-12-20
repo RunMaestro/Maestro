@@ -30,7 +30,8 @@ import { secretScreenSystemOneRequest, type SecretScreenSystemOneInput } from '.
 import { tabCleanupSystemOneRequest, type TabCleanupSystemOneInput } from '../tabCleanup';
 import type { LocalModelEndpoint } from './endpoints';
 import type { ModelMap, ModelMapTaskRole } from './model-map';
-import { QWEN3_1_7B_ID, getLocalModel } from './model-catalog';
+import { formatNameList } from '../formatters';
+import { QWEN3_1_7B_ID, allLocalModels, getLocalModel } from './model-catalog';
 import { modelRoutingSystemOneRequest, type ModelRoutingInput } from './model-routing-task';
 import { MODEL_SERVER_ENDPOINT_ID, MODEL_SERVER_NAME } from './model-server';
 import type { SystemOneFailPolicy, SystemOneTaskRequest } from './system-one';
@@ -62,6 +63,13 @@ export type LocalModelTaskNeed = Extract<
  *   questions. It names no engine: the engine is one choice for every task, so
  *   changing it moves them all. Only a task that declares its questions accepts
  *   it ({@link taskAcceptsSystemOne}), and it runs through `runSystemOneTask`.
+ * - `local-ensemble`: every installed catalog classifier the task offers
+ *   ({@link localEnsembleModelIds}) scores the text, and the highest score
+ *   stands. A screen that must not miss what one model misses (Prompt Guard
+ *   reads override and jailbreak phrasing, the DeBERTa screen reads plain
+ *   instructions) runs both. Only a classifier task accepts it
+ *   ({@link taskAcceptsLocalEnsemble}). It names no model: installing or
+ *   removing a screen model changes who scores, so a download is the opt-in.
  */
 export type LocalModelAssignment =
 	| { type: 'off' }
@@ -69,7 +77,8 @@ export type LocalModelAssignment =
 	| { type: 'housekeeping-model' }
 	| { type: 'local'; modelId: string; language?: string }
 	| { type: 'endpoint'; endpointId: string; model: string }
-	| { type: 'system-one' };
+	| { type: 'system-one' }
+	| { type: 'local-ensemble' };
 
 export type LocalModelAssignmentType = LocalModelAssignment['type'];
 
@@ -111,6 +120,7 @@ export const LOCAL_MODEL_ASSIGNMENT_TYPES: readonly LocalModelAssignmentType[] =
 	'local',
 	'endpoint',
 	'system-one',
+	'local-ensemble',
 ]);
 
 export const OFF_ASSIGNMENT: LocalModelAssignment = Object.freeze({ type: 'off' });
@@ -140,6 +150,12 @@ export function modelMapRoleOf(assignment: LocalModelAssignment): ModelMapTaskRo
 	return null;
 }
 export const SYSTEM_ONE_ASSIGNMENT: LocalModelAssignment = Object.freeze({ type: 'system-one' });
+export const LOCAL_ENSEMBLE_ASSIGNMENT: LocalModelAssignment = Object.freeze({
+	type: 'local-ensemble',
+});
+
+/** What a person calls `local-ensemble`, on every surface that names it. */
+export const LOCAL_ENSEMBLE_ASSIGNMENT_LABEL = 'Every installed classifier, highest score wins';
 
 export const LOCAL_MODEL_TASK_IDS = [
 	'tab-naming',
@@ -611,6 +627,34 @@ export function taskAcceptsSystemOne(
 }
 
 /**
+ * Whether a task can be assigned `local-ensemble`: it is a classifier task,
+ * where every model answers the same question with a score and the highest
+ * score is the strictest reading. A text or speech task has no such merge.
+ */
+export function taskAcceptsLocalEnsemble(task: Pick<LocalModelTaskDefinition, 'needs'>): boolean {
+	return task.needs === 'classifier';
+}
+
+/**
+ * The catalog models a `local-ensemble` assignment runs for a task, in catalog
+ * order: every classifier the task accepts and offers as a fresh choice.
+ * Whether each is installed is the router's question; an empty list means the
+ * task takes no ensemble.
+ */
+export function localEnsembleModelIds(taskId: LocalModelTaskId): string[] {
+	const task = LOCAL_MODEL_TASKS[taskId];
+	if (!taskAcceptsLocalEnsemble(task)) return [];
+	return allLocalModels()
+		.filter(
+			(entry) =>
+				entry.kind === 'classifier' &&
+				taskAcceptsLocalKind(task, entry.kind) &&
+				isLocalModelOfferedForTask(taskId, entry.id)
+		)
+		.map((entry) => entry.id);
+}
+
+/**
  * The System One request for one run of a task, built by the task's own
  * `systemOneQuestions`. Throws for a task that declares none: no assignment can
  * send such a task here, so reaching this is a caller bug.
@@ -668,6 +712,8 @@ export function parseLocalModelAssignment(
 		}
 		case 'system-one':
 			return taskAcceptsSystemOne(LOCAL_MODEL_TASKS[taskId]) ? SYSTEM_ONE_ASSIGNMENT : null;
+		case 'local-ensemble':
+			return taskAcceptsLocalEnsemble(LOCAL_MODEL_TASKS[taskId]) ? LOCAL_ENSEMBLE_ASSIGNMENT : null;
 		default:
 			return null;
 	}
@@ -801,6 +847,9 @@ export function localModelAssignmentProblem(
 					: 'it writes text, and System One answers typed questions only';
 			return `${task.label} cannot run on System One: ${why}. Choose ${otherSourceChoices(task)}.`;
 		}
+		if (type === 'local-ensemble') {
+			return `${task.label} cannot run on every installed classifier: it needs a ${task.needs} model, and only a classifier task combines scores. Choose ${otherSourceChoices(task)}.`;
+		}
 		if (type === 'local') return 'A local assignment needs a model id.';
 		if (type === 'endpoint') return 'An endpoint assignment needs an endpoint id and a model name.';
 		return `Assignment type must be one of: ${LOCAL_MODEL_ASSIGNMENT_TYPES.join(', ')}.`;
@@ -830,7 +879,7 @@ function otherSourceChoices(task: LocalModelTaskDefinition): string {
 	if (task.allowsModelMap) choices.push('the Agent model', 'the Housekeeping model');
 	choices.push('a local model');
 	if (endpointServesNeed(task.needs)) choices.push('an endpoint');
-	return `${choices.slice(0, -1).join(', ')} or ${choices[choices.length - 1]}`;
+	return formatNameList(choices, 'or');
 }
 
 /**
@@ -886,6 +935,8 @@ export function tasksUsingLocalModel(
 ): LocalModelTaskDefinition[] {
 	return LOCAL_MODEL_TASK_IDS.filter((taskId) => {
 		const assignment = resolveLocalModelAssignment(assignments, taskId, modelMap);
+		if (assignment.type === 'local-ensemble')
+			return localEnsembleModelIds(taskId).includes(modelId);
 		return assignment.type === 'local' && assignment.modelId === modelId;
 	}).map((taskId) => LOCAL_MODEL_TASKS[taskId]);
 }
@@ -923,7 +974,8 @@ export function tasksUsingEndpoint(
 
 /**
  * What a person calls the model a `local` or `endpoint` assignment runs on: the
- * catalog display name, or `<model> on <endpoint name>`. `null` for `off` and
+ * catalog display name, or `<model> on <endpoint name>`. `local-ensemble` is
+ * {@link LOCAL_ENSEMBLE_ASSIGNMENT_LABEL}. `null` for `off` and
  * the Model Map slots, which name no model of their own, and for `system-one`,
  * whose name depends on the engine in force (`systemOneAssignmentLabel` in
  * `system-one-settings.ts`).
@@ -940,6 +992,7 @@ export function localModelAssignmentSourceLabel(
 	if (assignment.type === 'local') {
 		return getLocalModel(assignment.modelId)?.displayName ?? assignment.modelId;
 	}
+	if (assignment.type === 'local-ensemble') return LOCAL_ENSEMBLE_ASSIGNMENT_LABEL;
 	if (assignment.type === 'endpoint') {
 		// The Maestro model server is built in, so no saved list carries it.
 		if (assignment.endpointId === MODEL_SERVER_ENDPOINT_ID) {
@@ -953,7 +1006,7 @@ export function localModelAssignmentSourceLabel(
 
 /**
  * The one-string spelling of an assignment: `off`, `agent-model`,
- * `housekeeping-model`, `system-one`, `local:<model-id>`, or `endpoint:<endpoint-id>:<model>`. The
+ * `housekeeping-model`, `system-one`, `local-ensemble`, `local:<model-id>`, or `endpoint:<endpoint-id>:<model>`. The
  * settings picker
  * uses it as an option value and `maestro-cli models assign` takes it as an
  * argument, so the two cannot disagree about what a choice means. Endpoint ids
@@ -966,6 +1019,7 @@ export function formatLocalModelAssignmentSpec(assignment: LocalModelAssignment)
 		case 'agent-model':
 		case 'housekeeping-model':
 		case 'system-one':
+		case 'local-ensemble':
 			return assignment.type;
 		case 'local':
 			return `local:${assignment.modelId}${assignment.language ? `?language=${encodeURIComponent(assignment.language)}` : ''}`;
@@ -987,6 +1041,7 @@ export function parseLocalModelAssignmentSpec(spec: string): LocalModelAssignmen
 		return HOUSEKEEPING_MODEL_ASSIGNMENT;
 	}
 	if (trimmed === 'system-one') return SYSTEM_ONE_ASSIGNMENT;
+	if (trimmed === 'local-ensemble') return LOCAL_ENSEMBLE_ASSIGNMENT;
 	if (trimmed.startsWith('local:')) {
 		const rest = trimmed.slice('local:'.length);
 		const separator = rest.indexOf('?language=');

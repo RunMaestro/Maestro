@@ -43,6 +43,7 @@ import { systemOneEngineHost } from '../../shared/local-models/system-one';
 import { taskAssignmentLocation } from '../../shared/local-models/settings-location';
 import {
 	isLocalModelOfferedForTask,
+	LOCAL_ENSEMBLE_ASSIGNMENT_LABEL,
 	LOCAL_MODEL_TASKS,
 	localModelAssignmentSourceLabel,
 	resolveLocalModelAssignment,
@@ -129,6 +130,13 @@ export function injectionSourceFromSystemOne(
 export function classifierScreenSource(
 	assignment: LocalModelAssignment
 ): InjectionSourceInfo | null {
+	if (assignment.type === 'local-ensemble') {
+		return {
+			kind: 'local-classifier',
+			locality: 'local',
+			label: LOCAL_ENSEMBLE_ASSIGNMENT_LABEL,
+		};
+	}
 	if (assignment.type !== 'local') return null;
 	return {
 		kind: 'local-classifier',

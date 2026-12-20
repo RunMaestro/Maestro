@@ -41,6 +41,7 @@ import type { LocalModelEndpoint } from '../../../shared/local-models/endpoints'
 import { DEFAULT_SYSTEM_ONE_SETTINGS } from '../../../shared/local-models/system-one-settings';
 import {
 	BGE_SMALL_EN_ID,
+	DEBERTA_INJECTION_V2_ID,
 	KOKORO_82M_ID,
 	PROMPT_GUARD_2_22M_ID,
 	QWEN3_1_7B_ID,
@@ -699,6 +700,48 @@ describe('a task assigned to System One', () => {
 		const verdict = await resolveTaskReadiness('semantic-search', options);
 		expect(verdict.state).toBe('off');
 		expect(options.readSystemOne).not.toHaveBeenCalled();
+	});
+});
+
+describe('a screen assigned to every installed classifier', () => {
+	const ENSEMBLE = { type: 'local-ensemble' as const };
+
+	it('is ready on the members that are, naming the ones that do not score', async () => {
+		const options = healthy({
+			assignments: { 'injection-screen': ENSEMBLE },
+			readModelStatus: vi.fn(async (modelId: string) =>
+				status(modelId === PROMPT_GUARD_2_22M_ID ? 'installed' : 'not-installed')
+			),
+		});
+		const verdict = await resolveTaskReadiness('injection-screen', options);
+		expect(verdict).toMatchObject({ state: 'ready', assignment: ENSEMBLE, runtimeId: 'onnx' });
+		expect(verdict.detail).toBe(
+			'Scores with Llama Prompt Guard 2 22M on this machine; the highest score stands. DeBERTa v3 Prompt Injection v2 is not ready, so it does not score.'
+		);
+		expect(options.readModelStatus).toHaveBeenCalledWith(DEBERTA_INJECTION_V2_ID);
+	});
+
+	it('names every member when all of them score', async () => {
+		const verdict = await resolveTaskReadiness(
+			'injection-screen',
+			healthy({ assignments: { 'injection-screen': ENSEMBLE } })
+		);
+		expect(verdict.detail).toBe(
+			'Scores with Llama Prompt Guard 2 22M and DeBERTa v3 Prompt Injection v2 on this machine; the highest score stands.'
+		);
+	});
+
+	it("with no member ready, gives the first member's own verdict and its fix", async () => {
+		const verdict = await resolveTaskReadiness(
+			'injection-screen',
+			healthy({
+				assignments: { 'injection-screen': ENSEMBLE },
+				readModelStatus: vi.fn(async () => status('not-installed')),
+			})
+		);
+		expect(verdict).toMatchObject({ state: 'unavailable', reason: 'model-not-installed' });
+		expect(verdict.detail).toMatch(/Prompt Guard 2 22M is not downloaded/);
+		expect(verdict.suggestedAction).toMatch(/Download it in/);
 	});
 });
 

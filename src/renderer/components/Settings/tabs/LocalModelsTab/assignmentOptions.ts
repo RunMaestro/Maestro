@@ -13,6 +13,9 @@
  *   in force (`systemOneAssignmentLabel`), so a local judge is never read as Jev.
  * - Installed local models of a kind the task accepts (`taskAcceptsLocalKind`),
  *   except one the task records as measured-unfit (`unofferedLocalModels`).
+ * - Every installed classifier together (`local-ensemble`), after them, only
+ *   for a classifier task (`taskAcceptsLocalEnsemble`) with two or more of
+ *   them installed: with one, the choice is that model.
  * - Models of enabled endpoints, only when an endpoint can serve that need
  *   (`endpointServesNeed`). Endpoints do not report a model's kind, so every
  *   listed model is offered and readiness names a wrong pick.
@@ -48,10 +51,13 @@ import {
 	endpointServesNeed,
 	formatLocalModelAssignmentSpec,
 	isLocalModelOfferedForTask,
+	LOCAL_ENSEMBLE_ASSIGNMENT,
+	LOCAL_ENSEMBLE_ASSIGNMENT_LABEL,
 	LOCAL_MODEL_TASKS,
 	localModelAssignmentSourceLabel,
 	OFF_ASSIGNMENT,
 	SYSTEM_ONE_ASSIGNMENT,
+	taskAcceptsLocalEnsemble,
 	taskAcceptsLocalKind,
 	taskAcceptsSystemOne,
 	type LocalModelAssignment,
@@ -164,6 +170,8 @@ function unlistedLabel(
 	// System One is offered whenever an engine is chosen, so this is a task left
 	// on it after the engine was switched off. The label says so.
 	if (assignment.type === 'system-one') return systemOneAssignmentLabel(systemOneEngine);
+	// Offered while two or more members are installed, so fewer are left.
+	if (assignment.type === 'local-ensemble') return `${source} (fewer than two installed)`;
 	// Off and the Model Map slots are always offered when they are valid, so
 	// this is only reached for a slot the task does not accept.
 	return 'Model Map slot (not available for this task)';
@@ -230,6 +238,9 @@ export function buildAssignmentOptionGroups(
 				listing.entry.displayName
 			)
 		);
+	if (taskAcceptsLocalEnsemble(task) && localOptions.length >= 2) {
+		localOptions.push(option(LOCAL_ENSEMBLE_ASSIGNMENT, LOCAL_ENSEMBLE_ASSIGNMENT_LABEL));
+	}
 	if (localOptions.length > 0) {
 		groups.push({ label: LOCAL_MODELS_GROUP_LABEL, options: localOptions });
 	}
