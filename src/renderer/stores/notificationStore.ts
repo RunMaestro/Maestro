@@ -404,6 +404,14 @@ export type NotifyToastInput = Omit<Toast, 'id' | 'timestamp' | 'color' | 'type'
 	 * Flash with the same title and message. Renderer-only: never stored.
 	 */
 	flashWhenToastsOff?: boolean;
+	/**
+	 * Show the real popup even when in-app toasts are turned off. Only for the
+	 * RESULT of something the user explicitly started and is waiting on (a
+	 * performance capture they ran), which is not ambient noise and usually
+	 * carries buttons a Center Flash cannot. Pair with `dismissible`, so it stays
+	 * until the user deals with it. Renderer-only: never stored.
+	 */
+	showWhenToastsOff?: boolean;
 };
 
 /** How long a {@link NotifyToastInput.flashWhenToastsOff} flash stays: long enough to read a sentence. */
@@ -426,13 +434,14 @@ export const TOAST_FALLBACK_FLASH_MS = 4000;
  * or auto-dismiss timer. Callers preserve any existing audio policy separately.
  *
  * `flashWhenToastsOff` shows a Center Flash instead of the popup when toasts are off.
+ * `showWhenToastsOff` shows the popup itself when toasts are off (explicit results only).
  *
  * Callable from React components and non-React code alike.
  *
  * @returns The generated toast ID
  */
 export function notifyToast(input: NotifyToastInput): string {
-	const { flashWhenToastsOff, ...toast } = input;
+	const { flashWhenToastsOff, showWhenToastsOff, ...toast } = input;
 	const store = useNotificationStore.getState();
 	const { config } = store;
 
@@ -471,7 +480,7 @@ export function notifyToast(input: NotifyToastInput): string {
 	};
 
 	// Only add to visible toast queue if not disabled
-	if (!toastsDisabled && !toast.historyOnly) {
+	if ((!toastsDisabled || showWhenToastsOff) && !toast.historyOnly) {
 		store.addToast(newToast);
 	} else if (toastsDisabled && flashWhenToastsOff && !toast.historyOnly) {
 		notifyCenterFlash({

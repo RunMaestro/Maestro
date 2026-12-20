@@ -373,6 +373,45 @@ describe('notificationStore', () => {
 				});
 			});
 
+			describe('showWhenToastsOff', () => {
+				beforeEach(() => {
+					dismissCenterFlash();
+				});
+
+				it('shows the real, sticky popup when toasts are off', () => {
+					useNotificationStore.getState().setDefaultDuration(-1);
+					notifyToast({
+						title: 'Performance profile saved',
+						message: 'Saved to /Desktop/p.zip',
+						dismissible: true,
+						showWhenToastsOff: true,
+					});
+
+					const toasts = useNotificationStore.getState().toasts;
+					expect(toasts).toHaveLength(1);
+					expect(toasts[0].duration).toBe(0);
+					expect(toasts[0]).not.toHaveProperty('showWhenToastsOff');
+					expect(useCenterFlashStore.getState().active).toBeNull();
+				});
+
+				it('leaves every other toast off when toasts are off', () => {
+					useNotificationStore.getState().setDefaultDuration(-1);
+					notifyToast({ title: 'Ambient', message: 'Nobody asked.' });
+
+					expect(useNotificationStore.getState().toasts).toHaveLength(0);
+				});
+
+				it('keeps action buttons on the toast and in the history', () => {
+					const actions = [
+						{ label: 'Reveal', action: { kind: 'reveal-path' as const, path: '/Desktop/p.zip' } },
+					];
+					notifyToast({ title: 'Saved', message: 'p.zip', actions });
+
+					expect(useNotificationStore.getState().toasts[0].actions).toEqual(actions);
+					expect(useNotificationStore.getState().history[0].actions).toEqual(actions);
+				});
+			});
+
 			it('sets timestamp on toast', () => {
 				const before = Date.now();
 				notifyToast({ type: 'success', title: 'Test', message: 'msg' });

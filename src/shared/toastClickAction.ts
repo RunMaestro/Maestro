@@ -25,6 +25,8 @@
  *   open-terminal - switch to the agent and focus one of its terminal tabs
  *   open-browser  - focus an existing in-app browser tab, or open `url` in a new one
  *   open-url      - open a URL in the system browser (no agent involved)
+ *   copy-text     - copy `text` to the clipboard (no navigation)
+ *   reveal-path   - show `path` in the OS file manager (Finder / Explorer)
  */
 export type ToastClickAction =
 	| { kind: 'jump-session'; sessionId: string; tabId?: string }
@@ -50,7 +52,19 @@ export type ToastClickAction =
 			 */
 			url?: string;
 	  }
-	| { kind: 'open-url'; url: string };
+	| { kind: 'open-url'; url: string }
+	| { kind: 'copy-text'; text: string }
+	| { kind: 'reveal-path'; path: string };
+
+/**
+ * A labeled button on a toast, beside its message: "Copy path", "Reveal". Data,
+ * like `clickAction`, so it survives the notification history and the IPC
+ * bridge, and runs through the same dispatcher.
+ */
+export interface ToastActionButton {
+	label: string;
+	action: ToastClickAction;
+}
 
 /** Every valid `kind`, for validation messages and CLI help. */
 export const TOAST_CLICK_ACTION_KINDS = [
@@ -59,6 +73,8 @@ export const TOAST_CLICK_ACTION_KINDS = [
 	'open-terminal',
 	'open-browser',
 	'open-url',
+	'copy-text',
+	'reveal-path',
 ] as const;
 
 export type ToastClickActionKind = (typeof TOAST_CLICK_ACTION_KINDS)[number];
@@ -119,9 +135,43 @@ export function parseToastClickAction(raw: unknown): {
 			if (!url) return { error: "clickAction kind 'open-url' requires url" };
 			return { action: { kind, url } };
 		}
+		case 'copy-text': {
+			const text = str(obj, 'text');
+			if (!text) return { error: "clickAction kind 'copy-text' requires text" };
+			return { action: { kind, text } };
+		}
+		case 'reveal-path': {
+			const path = str(obj, 'path');
+			if (!path) return { error: "clickAction kind 'reveal-path' requires path" };
+			return { action: { kind, path } };
+		}
 		default:
 			return {
 				error: `Invalid clickAction kind: ${String(kind)}. Must be one of: ${TOAST_CLICK_ACTION_KINDS.join(', ')}`,
 			};
 	}
+}
+
+/**
+ * Validate an untrusted list of toast buttons. Returns `{}` when absent, and an
+ * error naming the first bad entry otherwise, the same contract as
+ * {@link parseToastClickAction}.
+ */
+export function parseToastActionButtons(raw: unknown): {
+	actions?: ToastActionButton[];
+	error?: string;
+} {
+	if (raw === undefined || raw === null) return {};
+	if (!Array.isArray(raw)) return { error: 'actions must be an array' };
+	const actions: ToastActionButton[] = [];
+	for (const entry of raw) {
+		const obj = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : null;
+		const label = obj ? str(obj, 'label') : undefined;
+		if (!obj || !label) return { error: 'each toast action needs a label' };
+		const parsed = parseToastClickAction(obj.action);
+		if (parsed.error) return { error: parsed.error };
+		if (!parsed.action) return { error: `toast action '${label}' needs an action` };
+		actions.push({ label, action: parsed.action });
+	}
+	return { actions };
 }

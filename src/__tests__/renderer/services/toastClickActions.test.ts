@@ -12,6 +12,7 @@ import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useFileExplorerStore } from '../../../renderer/stores/fileExplorerStore';
 import { createMockSession } from '../../helpers/mockSession';
+import { useCenterFlashStore, dismissCenterFlash } from '../../../renderer/stores/centerFlashStore';
 import type { BrowserTab, Session, TerminalTab } from '../../../renderer/types';
 
 function terminalTab(overrides: Partial<TerminalTab> = {}): TerminalTab {
@@ -225,5 +226,39 @@ describe('dispatchToastClickAction', () => {
 		dispatchToastClickAction({ kind: 'open-terminal', sessionId: 's1', tabRef: 'term-1' });
 
 		expect(useFileExplorerStore.getState().isGraphViewOpen).toBe(false);
+	});
+});
+
+describe('dispatchToastClickAction: copy and reveal buttons', () => {
+	beforeEach(() => {
+		useNotificationStore.setState({ toasts: [] });
+		dismissCenterFlash();
+	});
+
+	it('copy-text copies the text and shows the Copied flash', async () => {
+		const copyTextToClipboard = vi.fn().mockResolvedValue(undefined);
+		(window as any).maestro = {
+			...(window as any).maestro,
+			shell: { ...(window as any).maestro?.shell, copyTextToClipboard },
+		};
+
+		expect(dispatchToastClickAction({ kind: 'copy-text', text: '/Desktop/p.zip' })).toBe(true);
+
+		await vi.waitFor(() =>
+			expect(useCenterFlashStore.getState().active).toMatchObject({
+				message: 'Copied to Clipboard',
+				detail: '/Desktop/p.zip',
+			})
+		);
+		expect(copyTextToClipboard).toHaveBeenCalledWith('/Desktop/p.zip');
+	});
+
+	it('reveal-path shows the file in the OS file manager', () => {
+		const showItemInFolder = vi.fn().mockResolvedValue(undefined);
+		(window as any).maestro = { ...(window as any).maestro, shell: { showItemInFolder } };
+
+		expect(dispatchToastClickAction({ kind: 'reveal-path', path: '/Desktop/p.zip' })).toBe(true);
+
+		expect(showItemInFolder).toHaveBeenCalledWith('/Desktop/p.zip');
 	});
 });
