@@ -21,7 +21,9 @@
 // Test folders are created under --root, which must be inside a folder claude
 // already trusts on that account: claude inherits trust from a parent folder,
 // and an untrusted folder parks the TUI on its "trust this folder?" dialog.
-// T16/T17 test that dialog on purpose, in an untrusted temp folder.
+// T16/T17 test that dialog on purpose, in an untrusted temp folder, and T25
+// in a folder inside an untrusted git checkout, which claude asks about by
+// another name.
 //
 // T23 runs plain `claude -p` (no maestro-p) on the plan login. It is the
 // tripwire for Anthropic making `--bare` the default for `-p`: bare mode never
@@ -170,7 +172,7 @@ function which(name) {
 // ── trust preflight ──────────────────────────────────────────────────────
 
 // Cases that run in an untrusted temp folder instead of under --root.
-const UNTRUSTED_CASES = new Set(['T16', 'T17']);
+const UNTRUSTED_CASES = new Set(['T16', 'T17', 'T25']);
 
 // claude records folder trust in the account's .claude.json and inherits it
 // from any parent folder. Returns true/false, or null when it cannot tell.
@@ -430,6 +432,13 @@ async function parallelCases(s, want) {
 			untrusted: true,
 			env: { MAESTRO_P_ACCEPT_WORKSPACE_TRUST: '1' },
 		},
+		T25: {
+			prompt: 'Reply with exactly: REPO-TRUST-OK',
+			extra: ['--max-wait', '60'],
+			untrusted: true,
+			gitCheckout: true,
+			env: { MAESTRO_P_ACCEPT_WORKSPACE_TRUST: '1' },
+		},
 		T19: { prompt: 'Reply with exactly: READY-OK', extra: ['--ready-timeout', '1'] },
 		T21: { prompt: 'Reply with exactly: PROMPT-FLAG-OK', viaPromptFlag: true },
 	};
@@ -438,8 +447,15 @@ async function parallelCases(s, want) {
 	const ids = Object.keys(jobs).filter((k) => want(k) || (k === 'T01' && needT01));
 	const results = await pool(
 		ids.map((id) => () => {
-			const { untrusted, viaPromptFlag, ...kw } = jobs[id];
+			const { untrusted, gitCheckout, viaPromptFlag, ...kw } = jobs[id];
 			if (untrusted) kw.cwd = s.mkdir(id, { trusted: false });
+			if (gitCheckout) {
+				// claude 2.1.353 asks about the checkout's root, not the cwd.
+				execFileSync('git', ['init', '-q'], { cwd: kw.cwd });
+				kw.cwd = path.join(kw.cwd, 'sub');
+				fs.mkdirSync(kw.cwd);
+				s.dirs.push(kw.cwd);
+			}
 			if (viaPromptFlag) {
 				kw.extra = ['--prompt', kw.prompt];
 				delete kw.prompt;
@@ -639,6 +655,16 @@ function judge(s, R, want) {
 			'T17',
 			'untrusted cwd with MAESTRO_P_ACCEPT_WORKSPACE_TRUST=1 runs',
 			r.rc === EXIT.ok && r.text.includes('TRUST-OPTIN-OK'),
+			`error=${r.error} text=${clip(r.text)}`,
+			[r]
+		);
+	}
+	if (R.T25) {
+		const r = R.T25;
+		s.verdict(
+			'T25',
+			'folder in an untrusted git checkout with MAESTRO_P_ACCEPT_WORKSPACE_TRUST=1 runs',
+			r.rc === EXIT.ok && r.text.includes('REPO-TRUST-OK'),
 			`error=${r.error} text=${clip(r.text)}`,
 			[r]
 		);
