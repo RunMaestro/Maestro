@@ -39,7 +39,7 @@ import { AgentDelegationCard } from '../../AgentDelegationCard';
 import { DispatchCallbackCard } from '../../DispatchCallbackCard';
 import { parseDispatchCallbackPrompt } from '../../../../shared/dispatchCallbackCard';
 import { ContextCompactionCard } from '../../ContextCompactionCard';
-import { RefusalSideStepCard } from '../../RefusalSideStepCard';
+import { RefusalSideStepCard, refusalSideStepColor } from '../../RefusalSideStepCard';
 import { ContextTranslationCard } from '../../ContextTranslationCard';
 import { ShellCommandCard } from '../../ShellCommandCard';
 import { getTokenSourcePill } from '../../../../shared/claudeTokenModeLabel';
@@ -260,6 +260,7 @@ const LogItemInner = memo(
 		responseDurationMs,
 		showTurnProvider,
 		steerRunContinues,
+		refusalSideStepRow,
 		codexDirectives,
 		codexFollowupTabId,
 		isClaudeCode,
@@ -625,6 +626,10 @@ const LogItemInner = memo(
 			);
 		}
 
+		// A side-step pill whose question is in the transcript is that question's
+		// header (see refusalSideStepRows), not a row of its own.
+		if (refusalSideStepRow?.role === 'marker') return null;
+
 		// Context changes share the compact hand-off row, outside response grouping.
 		if (log.contextCompaction || log.contextTranslation || log.refusalSideStep) {
 			return (
@@ -638,7 +643,7 @@ const LogItemInner = memo(
 					{log.contextTranslation ? (
 						<ContextTranslationCard translation={log.contextTranslation} theme={theme} />
 					) : log.refusalSideStep ? (
-						<RefusalSideStepCard log={log} theme={theme} />
+						<RefusalSideStepCard record={log.refusalSideStep} theme={theme} />
 					) : (
 						<ContextCompactionCard log={log} theme={theme} />
 					)}
@@ -679,6 +684,14 @@ const LogItemInner = memo(
 		const crossAgentBubbleBorder = isCrossAgentError
 			? theme.colors.error + '66'
 			: (theme.colors.crossAgentBubbleBorder ?? theme.colors.accent + '55');
+		// A side-stepped refusal: the message asked again and the Refusal model's
+		// answer share one hue, so the detour reads as a pair in the conversation.
+		const sideStepColor = refusalSideStepRow ? refusalSideStepColor(theme) : undefined;
+		const sideStepBubbleBg = sideStepColor
+			? isUserMessage
+				? `color-mix(in srgb, ${sideStepColor} 20%, ${theme.colors.bgSidebar})`
+				: `color-mix(in srgb, ${sideStepColor} 10%, ${theme.colors.bgActivity})`
+			: undefined;
 
 		return (
 			<div
@@ -701,6 +714,8 @@ const LogItemInner = memo(
 				// Styling hooks only (studio.css): who spoke, the bubble, and the time gutter.
 				data-log-role={isUserMessage ? 'user' : 'agent'}
 				data-log-source={log.source}
+				// Styling hook (studio.css): this row is half of a side-stepped refusal.
+				data-refusal-side-step={refusalSideStepRow?.role}
 				// PERF: the transcript is not virtualized, so every message stays in the
 				// DOM. content-visibility:auto lets the browser skip style/layout/paint for
 				// off-screen rows (the dominant scroll cost - a huge static layer tree the
@@ -758,24 +773,35 @@ const LogItemInner = memo(
 					style={{
 						backgroundColor: crossAgent
 							? crossAgentBubbleBg
-							: isUserMessage
-								? isAIMode
-									? `color-mix(in srgb, ${theme.colors.accent} 20%, ${theme.colors.bgSidebar})`
-									: `color-mix(in srgb, ${theme.colors.accent} 15%, ${theme.colors.bgActivity})`
-								: log.source === 'stderr' || log.source === 'error'
-									? `color-mix(in srgb, ${theme.colors.error} 8%, ${theme.colors.bgActivity})`
-									: isAIMode
-										? theme.colors.bgActivity
-										: 'transparent',
+							: sideStepBubbleBg
+								? sideStepBubbleBg
+								: isUserMessage
+									? isAIMode
+										? `color-mix(in srgb, ${theme.colors.accent} 20%, ${theme.colors.bgSidebar})`
+										: `color-mix(in srgb, ${theme.colors.accent} 15%, ${theme.colors.bgActivity})`
+									: log.source === 'stderr' || log.source === 'error'
+										? `color-mix(in srgb, ${theme.colors.error} 8%, ${theme.colors.bgActivity})`
+										: isAIMode
+											? theme.colors.bgActivity
+											: 'transparent',
 						borderColor: crossAgent
 							? crossAgentBubbleBorder
-							: isStitchedSteer
-								? theme.colors.accent + 'AA'
-								: isUserMessage && isAIMode
-									? theme.colors.accent + '40'
-									: log.source === 'stderr' || log.source === 'error'
-										? theme.colors.error
-										: theme.colors.border,
+							: sideStepColor
+								? sideStepColor + '66'
+								: isStitchedSteer
+									? theme.colors.accent + 'AA'
+									: isUserMessage && isAIMode
+										? theme.colors.accent + '40'
+										: log.source === 'stderr' || log.source === 'error'
+											? theme.colors.error
+											: theme.colors.border,
+						// Studio draws its own bubbles; these let it keep the side-step pair's hue.
+						...(sideStepColor
+							? ({
+									'--side-step-bg': sideStepBubbleBg,
+									'--side-step-border': sideStepColor + '66',
+								} as React.CSSProperties)
+							: {}),
 						// Drives the accent hue of the streaming pulse (.animate-status-glow).
 						...(isCrossAgentStreaming
 							? ({ '--status-glow-color': theme.colors.accent } as React.CSSProperties)
@@ -790,6 +816,11 @@ const LogItemInner = memo(
 					    response apart. */}
 					{crossAgent && <CrossAgentResponseHeader crossAgent={crossAgent} theme={theme} />}
 					{isSteered && <SteeredMessageHeader state={log.steerState} theme={theme} />}
+					{refusalSideStepRow?.role === 'question' && (
+						<div className="mb-2" data-testid="refusal-side-step-header">
+							<RefusalSideStepCard record={refusalSideStepRow.record} theme={theme} />
+						</div>
+					)}
 					{/* Local filter icon for system output only */}
 					{log.source !== 'user' && isTerminal && (
 						<div className="absolute top-2 right-2 flex items-center gap-2">
@@ -1534,6 +1565,7 @@ const LogItemInner = memo(
 			// neighbor's verdict changes whether this row's connector runs on.
 			prevProps.log.steerState === nextProps.log.steerState &&
 			prevProps.steerRunContinues === nextProps.steerRunContinues &&
+			prevProps.refusalSideStepRow === nextProps.refusalSideStepRow &&
 			prevProps.log.renderStyle === nextProps.log.renderStyle &&
 			prevProps.log.turnProvider === nextProps.log.turnProvider &&
 			prevProps.log.contextTranslation === nextProps.log.contextTranslation &&

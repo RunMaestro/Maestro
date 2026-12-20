@@ -12,6 +12,7 @@ import type {
 } from '../../types';
 import type { FileNode } from '../../types/fileTree';
 import type Convert from 'ansi-to-html';
+import type { RefusalSideStepRow } from './utils/refusalSideStepRows';
 
 /** Structured result from summarizeToolInput for richer rendering */
 export interface ToolSummary {
@@ -117,6 +118,12 @@ export interface LogItemProps {
 	 * down to it instead of ending at its own header.
 	 */
 	steerRunContinues?: boolean;
+	/**
+	 * This row's part in a side-stepped refusal (`refusalSideStepRows`): the
+	 * message asked again, an entry of the Refusal model's answer, or the pill
+	 * the question's header draws instead.
+	 */
+	refusalSideStepRow?: RefusalSideStepRow;
 	/**
 	 * Draw Codex's assistant directives (`:codex-followup[...]{...}`) as chips
 	 * on this entry's markdown body. True only for a Codex agent: the syntax is

@@ -1,30 +1,36 @@
 /**
- * RefusalSideStepCard - the transcript pill under a message one model refused
- * and Maestro asked another.
+ * RefusalSideStepCard - the pill that says a message was refused by one model
+ * and asked of another.
  *
  * The refused exchange is deleted, from the agent's context as well as the
  * transcript, so this pill is the whole record that it happened and of who
- * wrote the reply below it. Driven by `LogEntry.refusalSideStep`, written by
- * `services/refusalSideStep.ts`.
+ * wrote the reply below it. The transcript draws it as the header of the
+ * message asked again (`utils/refusalSideStepRows.ts`), and as a row of its own
+ * only when that message is gone. Driven by `LogEntry.refusalSideStep`, written
+ * by `services/refusalSideStep.ts`.
  */
 
 import type React from 'react';
 import { CornerDownRight } from 'lucide-react';
 import type { LogEntry, Theme } from '../types';
 
+/** The side-step color: the pair it marks is drawn in the same hue. */
+export function refusalSideStepColor(theme: Theme): string {
+	return theme.colors.warning;
+}
+
 export interface RefusalSideStepCardProps {
-	log: LogEntry;
+	record: LogEntry['refusalSideStep'];
 	theme: Theme;
 }
 
 export function RefusalSideStepCard({
-	log,
+	record,
 	theme,
 }: RefusalSideStepCardProps): React.ReactElement | null {
-	const record = log.refusalSideStep;
 	if (!record) return null;
 
-	const accent = theme.colors.accent;
+	const accent = refusalSideStepColor(theme);
 	const detail = `${record.fromModel ?? 'The model'} refused this message${
 		record.category ? ` (${record.category.replace(/_/g, ' ')})` : ''
 	}.`;

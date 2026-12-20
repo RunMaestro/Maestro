@@ -1223,6 +1223,18 @@ html[data-studio] [data-log-role='agent'] > [data-log-bubble] > button.absolute.
 	padding: 0.25rem;
 }
 
+/* A side-stepped refusal: the message asked again and the Refusal model's
+   answer keep their shared hue, so the detour still reads as a pair. */
+html[data-studio] [data-refusal-side-step] > [data-log-bubble] {
+	border-color: var(--side-step-border) !important;
+	background-color: var(--side-step-bg) !important;
+}
+
+html[data-studio] [data-log-role='agent'][data-refusal-side-step] > [data-log-bubble] {
+	padding: 0.5rem 0.75rem 1.5rem;
+	border-radius: 12px !important;
+}
+
 /* Thinking and tool activity: a quiet aside between replies, not a card of
    its own. Muted text on a hairline rail, with a neutral tag. */
 html[data-studio] [data-log-source='thinking'],

@@ -313,7 +313,7 @@ Sometimes a model declines a message its safeguards flag by mistake. With **Side
 
 1. It waits for the refused turn to end.
 2. It deletes your message and the refusal, from the tab and from the agent's own session, so the refusal does not color the rest of the conversation.
-3. It asks the **Refusal model** the same message. A small marker, **Asked ... instead**, shows which model wrote the reply.
+3. It asks the **Refusal model** the same message. Your message and the Refusal model's reply are drawn in their own color, as one pair. Your message carries a marker, **Asked ... instead**, that names the model that refused and the model that answered, and the reply's model pills name the Refusal model.
 4. Your next message goes to the tab's own model again. Nothing has to be switched back, because the tab never left it.
 
 The switch is off by default and does nothing until you pick a Refusal model. Pick one that differs from the model your agents run on.

@@ -53,6 +53,7 @@ import {
 	createTurnDurationsCache,
 	type TurnDurationsCache,
 } from './utils/turnDurations';
+import { refusalSideStepRows } from './utils/refusalSideStepRows';
 import {
 	groupSubagentToolLogs,
 	createSubagentToolLogsCache,
@@ -875,6 +876,9 @@ export const TerminalOutput = memo(
 			}
 			return ids;
 		}, [filteredLogs]);
+		// The question and answer of each side-stepped refusal, over the complete
+		// transcript so a pair cut by the render window still draws as one.
+		const refusalSideStepRowById = useMemo(() => refusalSideStepRows(filteredLogs), [filteredLogs]);
 		const claudeTokenMode = getClaudeTokenMode(providerOverridesFor(session, 'claude-code'));
 		const debouncedSearchQuery = useDebouncedValue(outputSearchQuery, 150);
 
@@ -1807,6 +1811,7 @@ export const TerminalOutput = memo(
 											responseDurationMs={responseDurationByLogId.get(log.id)}
 											showTurnProvider={providerPillLogIds.has(log.id)}
 											steerRunContinues={steerJoinsRunningTurn(visibleLogs[visibleIndex + 1])}
+											refusalSideStepRow={refusalSideStepRowById.get(log.id)}
 											// Codex's assistant directives are Codex's own emitting
 											// convention, so the same string from another provider is a
 											// message about the format. The tab comes from the resolved

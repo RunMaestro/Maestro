@@ -1,27 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { RefusalSideStepCard } from '../../../renderer/components/RefusalSideStepCard';
-import type { LogEntry } from '../../../renderer/types';
 import { mockTheme } from '../../helpers/mockTheme';
-
-const entry = (refusalSideStep?: LogEntry['refusalSideStep']): LogEntry => ({
-	id: 'log-1',
-	timestamp: 0,
-	source: 'system',
-	text: '',
-	refusalSideStep,
-});
 
 describe('RefusalSideStepCard', () => {
 	it('says who refused, why, and who was asked instead', () => {
 		render(
 			<RefusalSideStepCard
-				log={entry({
+				record={{
 					fromModel: 'Opus 5.5',
 					toModel: 'Codex',
 					category: 'reasoning_extraction',
 					explanation: 'Flagged.',
-				})}
+				}}
 				theme={mockTheme}
 			/>
 		);
@@ -32,7 +23,7 @@ describe('RefusalSideStepCard', () => {
 	});
 
 	it('still reads as a sentence when the provider named no model or category', () => {
-		render(<RefusalSideStepCard log={entry({ toModel: 'Codex' })} theme={mockTheme} />);
+		render(<RefusalSideStepCard record={{ toModel: 'Codex' }} theme={mockTheme} />);
 		expect(screen.getByTestId('refusal-side-step-card')).toHaveTextContent(
 			'The model refused this message.'
 		);
