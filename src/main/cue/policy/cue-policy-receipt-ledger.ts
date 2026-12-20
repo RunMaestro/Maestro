@@ -434,6 +434,12 @@ export class CuePolicyReceiptLedger {
 					}
 					const { anchor: initial, key } = createInitialAnchor();
 					anchor.write(initial);
+					if (canonicalJson(anchor.read()) !== canonicalJson(initial)) {
+						throw new CuePolicyError(
+							'CUE_ANCHOR_UNAVAILABLE',
+							'Policy receipt initial checkpoint readback failed; initialization metadata was not published'
+						);
+					}
 					const meta: CuePolicyAnchorMeta = {
 						version: 1,
 						anchorKind,

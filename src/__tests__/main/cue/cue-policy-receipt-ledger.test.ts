@@ -200,6 +200,57 @@ describe('CuePolicyReceiptLedger core storage, prefix listing, and audit hash ch
 });
 
 describe('INV-CUE-POL-06 anchor.meta.json anti-downgrade sentinel', () => {
+	it.each(['missing', 'different'] as const)(
+		'does not publish initialization metadata when the initial checkpoint readback is %s',
+		(mode) => {
+			const holder: Parameters<typeof fakeAnchor>[0] = { value: null };
+			const anchor = fakeAnchor(holder);
+			vi.spyOn(anchor, 'write').mockImplementationOnce((initial) => {
+				holder.value = mode === 'missing' ? null : { ...initial, epoch: initial.epoch + 1 };
+			});
+			const ledger = new CuePolicyReceiptLedger({
+				baseDir: policyDir,
+				keyringAnchor: anchor,
+			});
+
+			expect(() => ledger.anchorInfo()).toThrow(
+				expect.objectContaining({ code: 'CUE_ANCHOR_UNAVAILABLE' })
+			);
+			expect(fs.existsSync(path.join(policyDir, 'anchor.meta.json'))).toBe(false);
+			expect(fs.existsSync(path.join(policyDir, 'policy-receipts.sqlite'))).toBe(false);
+
+			if (mode === 'missing') {
+				// A failed first write must not prevent a later healthy attempt.
+				expect(ledger.anchorInfo()).toMatchObject({ anchorKind: 'keyring' });
+				expect(ledger.verifyIntegrity()).toMatchObject({ ok: true });
+			}
+		}
+	);
+
+	it.each([false, true])(
+		'does not recreate a missing checkpoint (database missing: %s)',
+		(missing) => {
+			const holder: Parameters<typeof fakeAnchor>[0] = { value: null };
+			const anchor = fakeAnchor(holder);
+			const ledger = new CuePolicyReceiptLedger({
+				baseDir: policyDir,
+				keyringAnchor: anchor,
+			});
+			ledger.anchorInfo();
+			const metaPath = path.join(policyDir, 'anchor.meta.json');
+			const originalMeta = fs.readFileSync(metaPath, 'utf8');
+			if (missing) fs.unlinkSync(path.join(policyDir, 'policy-receipts.sqlite'));
+			holder.value = null;
+			const write = vi.spyOn(anchor, 'write');
+
+			expect(() => ledger.anchorInfo()).toThrow(
+				expect.objectContaining({ code: 'CUE_ANCHOR_UNAVAILABLE' })
+			);
+			expect(write).not.toHaveBeenCalled();
+			expect(fs.readFileSync(metaPath, 'utf8')).toBe(originalMeta);
+		}
+	);
+
 	it('refuses silent keyring -> local-file downgrade when headless process opens Desktop dataDir', () => {
 		const keyring = fakeAnchor({ value: null });
 		const desktopLedger = new CuePolicyReceiptLedger({
