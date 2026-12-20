@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
 vi.mock('../../../main/utils/app-user-data', () => ({ getAppUserDataDir: () => os.tmpdir() }));
@@ -56,5 +57,46 @@ describe('CodexSessionStorage.findSessionFile unread headers', () => {
 		);
 		expect(found).toBeNull();
 		expect(unreadable).toEqual({ dirs: 0, files: 0 });
+	});
+
+	/** Runs a lookup for a session no rollout names and returns the unread count. */
+	async function unreadFiles(): Promise<number> {
+		const unreadable = { dirs: 0, files: 0 };
+		const found = await new CodexSessionStorage().findSessionFile(
+			'33333333-3333-4333-8333-333333333333',
+			root,
+			undefined,
+			unreadable
+		);
+		expect(found).toBeNull();
+		return unreadable.files;
+	}
+
+	it('counts a short header that is not JSON as unread, but not a JSON header naming no session (#2406)', async () => {
+		await fs.writeFile(
+			rollout('00000000-0000-4000-8000-000000000003'),
+			'{"type":"session_meta",\n'
+		);
+		expect(await unreadFiles()).toBe(1);
+		await fs.writeFile(
+			rollout('00000000-0000-4000-8000-000000000003'),
+			JSON.stringify({ type: 'session_meta', payload: {} }) + '\n'
+		);
+		expect(await unreadFiles()).toBe(0);
+	});
+
+	it('does not count an empty compressed rollout, but counts a compressed header past the bound (#2406)', async () => {
+		const packed = `${rollout('00000000-0000-4000-8000-000000000004')}.zst`;
+		await fs.writeFile(packed, zlib.zstdCompressSync(Buffer.alloc(0)));
+		expect(await unreadFiles()).toBe(0);
+		await fs.writeFile(
+			packed,
+			zlib.zstdCompressSync(
+				Buffer.from(
+					JSON.stringify({ type: 'session_meta', payload: { pad: 'x'.repeat(70 * 1024) } }) + '\n'
+				)
+			)
+		);
+		expect(await unreadFiles()).toBe(1);
 	});
 });

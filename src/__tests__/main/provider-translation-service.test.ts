@@ -1228,6 +1228,13 @@ describe('provider translation Grok boundary', () => {
 					'chat_history.jsonl'
 				),
 			};
+			// An older round's transcript of this tab, archived the same way; its file is gone too.
+			const older = translationArtifact(
+				'transcript',
+				path.join(path.dirname(fixture.transcript), 'older-claude.jsonl'),
+				'older-claude.jsonl',
+				Buffer.from('SYNTHETIC-older')
+			);
 			vi.mocked(TranslationArchive.prototype.checkpoint).mockResolvedValue({
 				observed: {},
 				lineage: {},
@@ -1237,7 +1244,7 @@ describe('provider translation Grok boundary', () => {
 						nativeSessionId: 'native-one',
 						identity: { provider: 'claude-code' },
 						records: [],
-						artifacts: [archived],
+						artifacts: [older, archived],
 						limitations: [],
 					},
 				],
@@ -1260,17 +1267,25 @@ describe('provider translation Grok boundary', () => {
 				})
 			);
 			const journal = await new TranslationArchive('/unused').read('agent', report.plan!.id);
-			// The archived bytes stay with the tab, marked so apply does not look for the file.
-			expect(journal.conversations[0].artifacts).toContainEqual(
-				expect.objectContaining({
-					originPath: 'grok:parked-grok',
-					bytesBase64: archived.bytesBase64,
-					metadata: { nativeSessionMissing: true },
-				})
+			// Every inherited transcript keeps its archived bytes, marked so apply does not look
+			// for its file; the source transcript this plan read is still checked at apply.
+			const artifacts = journal.conversations[0].artifacts;
+			for (const inherited of [archived, older])
+				expect(artifacts).toContainEqual(
+					expect.objectContaining({
+						id: inherited.id,
+						bytesBase64: inherited.bytesBase64,
+						metadata: { archivedOnly: true },
+					})
+				);
+			const source = artifacts.find((artifact) => artifact.sourcePath === fixture.transcript);
+			expect(source?.metadata?.archivedOnly).toBeUndefined();
+			const host = (fixture.service as any).host(journal);
+			await expect(host.assertSourceUnchanged(journal)).resolves.toBeUndefined();
+			await fs.appendFile(fixture.transcript, '\n');
+			await expect(host.assertSourceUnchanged(journal)).rejects.toThrow(
+				'Native source changed since preflight'
 			);
-			await expect(
-				(fixture.service as any).host(journal).assertSourceUnchanged(journal)
-			).resolves.toBeUndefined();
 		} finally {
 			await fixture.cleanup();
 		}

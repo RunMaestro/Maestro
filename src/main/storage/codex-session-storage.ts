@@ -97,6 +97,16 @@ function parseHeaderSessionId(firstLine: string | null | undefined): string | nu
 	}
 }
 
+/** Whether a rollout's first line parses as JSON at all (a header naming no session still does). */
+function isJsonText(line: string): boolean {
+	try {
+		JSON.parse(line);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Get Codex sessions base directory (platform-specific)
  * - Linux/macOS: ~/.codex/sessions
@@ -1051,20 +1061,19 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		}
 		for (const { filePath } of allFiles) {
 			try {
+				let overLimit = false;
 				const firstLine = await readFirstJsonlLine(filePath, {
 					maxBytes: FALLBACK_HEADER_LINE_MAX_BYTES,
+					onOverLimit: () => {
+						overLimit = true;
+					},
 				});
 				if (parseHeaderSessionId(firstLine) === sessionId) {
 					return filePath;
 				}
-				// No header within the bound is either an empty rollout or one whose header ran past
-				// it; only the first proves this rollout is not the session, so the second is unread.
-				if (
-					firstLine === null &&
-					unreadable &&
-					(isZstdTranscript(filePath) ||
-						(await fs.stat(filePath)).size >= FALLBACK_HEADER_LINE_MAX_BYTES)
-				)
+				// An empty rollout, or a JSON header naming no or another session, proves this rollout
+				// is not the session. A header past the bound, or one that is not JSON, proves nothing.
+				if (unreadable && (overLimit || (firstLine !== null && !isJsonText(firstLine))))
 					unreadable.files++;
 			} catch (error) {
 				// Skip files that can't be read; a caller that asked is told one was skipped.

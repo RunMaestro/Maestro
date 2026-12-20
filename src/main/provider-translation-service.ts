@@ -397,12 +397,13 @@ export class ProviderTranslationService {
 								? `The parked ${getAgentDisplayName(destination.provider)} transcript for native session ${parkedId} is no longer on disk either. Accepting starts this tab without carried context.`
 								: `The parked ${getAgentDisplayName(destination.provider)} transcript for native session ${parkedId} is no longer on disk. The source conversation is still carried; only the parked session's own history is lost.`,
 						});
-						// The checkpoint's copy of the parked transcript stays archived, but its file is gone:
-						// apply must not re-read it from disk.
-						const parkedOrigin = `${destination.provider}:${parkedId}`;
+						// The checkpoint's transcripts (the parked one and any older round's) stay archived
+						// with their bytes, but their files may be gone: apply re-reads only the source
+						// transcript this plan just read, never an inherited one.
+						const live = new Set(native.artifacts.map((artifact) => artifact.id));
 						reconciled.conversation.artifacts = reconciled.conversation.artifacts.map((artifact) =>
-							artifact.kind === 'transcript' && artifact.originPath === parkedOrigin
-								? { ...artifact, metadata: { ...artifact.metadata, nativeSessionMissing: true } }
+							artifact.kind === 'transcript' && !live.has(artifact.id)
+								? { ...artifact, metadata: { ...artifact.metadata, archivedOnly: true } }
 								: artifact
 						);
 					} else {
@@ -820,7 +821,7 @@ export class ProviderTranslationService {
 						if (
 							artifact.kind === 'transcript' &&
 							path.isAbsolute(artifact.sourcePath) &&
-							!artifact.metadata?.nativeSessionMissing
+							!artifact.metadata?.archivedOnly
 						) {
 							const identity = [
 								operation.plan.source,
