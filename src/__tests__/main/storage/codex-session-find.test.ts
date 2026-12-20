@@ -12,6 +12,7 @@ vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
 vi.mock('../../../main/utils/app-user-data', () => ({ getAppUserDataDir: () => os.tmpdir() }));
 
 import { CodexSessionStorage } from '../../../main/storage/codex-session-storage';
+import { supportsZstdTranscripts } from '../../../main/utils/jsonl-stream';
 
 describe('CodexSessionStorage.findSessionFile unread headers', () => {
 	let root: string;
@@ -85,18 +86,21 @@ describe('CodexSessionStorage.findSessionFile unread headers', () => {
 		expect(await unreadFiles()).toBe(0);
 	});
 
-	it('does not count an empty compressed rollout, but counts a compressed header past the bound (#2406)', async () => {
-		const packed = `${rollout('00000000-0000-4000-8000-000000000004')}.zst`;
-		await fs.writeFile(packed, zlib.zstdCompressSync(Buffer.alloc(0)));
-		expect(await unreadFiles()).toBe(0);
-		await fs.writeFile(
-			packed,
-			zlib.zstdCompressSync(
-				Buffer.from(
-					JSON.stringify({ type: 'session_meta', payload: { pad: 'x'.repeat(70 * 1024) } }) + '\n'
+	it.skipIf(!supportsZstdTranscripts())(
+		'does not count an empty compressed rollout, but counts a compressed header past the bound (#2406)',
+		async () => {
+			const packed = `${rollout('00000000-0000-4000-8000-000000000004')}.zst`;
+			await fs.writeFile(packed, zlib.zstdCompressSync(Buffer.alloc(0)));
+			expect(await unreadFiles()).toBe(0);
+			await fs.writeFile(
+				packed,
+				zlib.zstdCompressSync(
+					Buffer.from(
+						JSON.stringify({ type: 'session_meta', payload: { pad: 'x'.repeat(70 * 1024) } }) + '\n'
+					)
 				)
-			)
-		);
-		expect(await unreadFiles()).toBe(1);
-	});
+			);
+			expect(await unreadFiles()).toBe(1);
+		}
+	);
 });
