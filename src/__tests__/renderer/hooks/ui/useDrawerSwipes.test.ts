@@ -146,6 +146,16 @@ describe('useDrawerSwipes', () => {
 			expect(actions.closeLeft).toHaveBeenCalledTimes(1);
 		});
 
+		it('closes the Right Bar drawer from the backdrop, never the Left Bar column', () => {
+			// An iPad held sideways: the Left Bar is a column and the Right Bar a
+			// drawer, so the backdrop is the drawer's alone.
+			const { swipes, actions } = setup({ leftOpen: true, rightOpen: true });
+			swipe(swipes.backdrop, shell, { fromX: 400, toX: 600 });
+			expect(actions.closeRight).toHaveBeenCalledTimes(1);
+			swipe(swipes.backdrop, shell, { fromX: 600, toX: 400 });
+			expect(actions.closeLeft).not.toHaveBeenCalled();
+		});
+
 		it('gives a closed panel no close gesture', () => {
 			const { swipes } = setup();
 			expect(swipes.leftPanel).toEqual({});

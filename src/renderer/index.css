@@ -1899,6 +1899,18 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 }
 
 /*
+ * Above sm the Left Bar is a column, not a drawer, so a backdrop on the screen
+ * there belongs to the Right Bar drawer. The backdrop covers the whole window
+ * (fixed, inset 0, z-40), which dimmed the Left Bar column and took every tap
+ * meant for it. Lift the column over the backdrop; the drawer (z-50) stays on
+ * top of both, so a drawer dragged wide still covers the column.
+ */
+:root:not([data-bp='xs'], [data-bp='sm'], [data-phone='true']):has(.maestro-mobile-backdrop)
+	[data-panel='left'] {
+	z-index: 45;
+}
+
+/*
  * Edge-swipe drawer openers have no element. They used to be two invisible
  * fixed strips here, which sat in the hit-test order above the tab bar and
  * swallowed taps on its magnifier and first chip. The gesture now rides the

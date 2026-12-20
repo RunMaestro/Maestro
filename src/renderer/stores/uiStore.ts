@@ -253,6 +253,16 @@ export interface UIStoreActions {
 	 * can never change for it.
 	 */
 	closeRightPanelForNavigation: () => void;
+	/**
+	 * A tap on the dimmed backdrop behind an open drawer. It closes the Right Bar
+	 * and folds the Left Bar ONLY where the Left Bar is a drawer too (xs, sm, or a
+	 * phone). Above that the Left Bar is a column beside the main panel, and the
+	 * backdrop there belongs to the Right Bar drawer alone: dismissing it used to
+	 * fold the column as well (an iPad held sideways lost its Left Bar every time
+	 * the user closed the Right Bar). The Left Bar stays open unless the user
+	 * closes it, at every width where it is a column.
+	 */
+	closeDrawersFromBackdrop: () => void;
 
 	// Focus
 	setActiveFocus: (focus: FocusArea | ((prev: FocusArea) => FocusArea)) => void;
@@ -484,6 +494,15 @@ export const useUIStore = create<UIStore>()((set) => ({
 		set((s) => (s.leftSidebarOpen && isNarrowViewportNow() ? { leftSidebarOpen: false } : s)),
 	closeRightPanelForNavigation: () =>
 		set((s) => (s.rightPanelOpen && isMdDownViewportNow() ? { rightPanelOpen: false } : s)),
+	closeDrawersFromBackdrop: () =>
+		set((s) => {
+			const closeLeft = s.leftSidebarOpen && isNarrowViewportNow();
+			if (!closeLeft && !s.rightPanelOpen) return s;
+			return {
+				rightPanelOpen: false,
+				leftSidebarOpen: closeLeft ? false : s.leftSidebarOpen,
+			};
+		}),
 
 	setActiveFocus: (v) => set((s) => ({ activeFocus: resolve(v, s.activeFocus) })),
 	setActiveRightTab: (v) => set((s) => ({ activeRightTab: resolve(v, s.activeRightTab) })),

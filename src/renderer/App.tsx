@@ -814,9 +814,9 @@ function MaestroConsoleInner() {
 		prevRightPanelOpenRef.current = rightPanelOpen;
 	}, [isNarrowViewport, leftSidebarOpen, rightPanelOpen]);
 
-	// Above the drawer breakpoints the panels are columns, and on a small
-	// tablet both do not always fit beside the main panel (see useSidePanelFit).
-	useSidePanelFit(isNarrowViewport);
+	// Where both panels are columns, both do not always fit beside the main
+	// panel (see useSidePanelFit). A Right Bar drawer takes no room from the row.
+	useSidePanelFit(isMdDownViewport);
 
 	// Narrow viewports: picking an agent from the left drawer is a request to
 	// LOOK at that agent, so the drawer gets out of the way - on a phone it
@@ -3326,10 +3326,9 @@ function MaestroConsoleInner() {
 	// Scoped to the group chat container so only that region reacts.
 	const groupChatDropZone = useChatFileDropZone(theme, handleGroupChatDrop);
 
-	const handleCloseDrawers = useCallback(() => {
-		setLeftSidebarOpen(false);
-		setRightPanelOpen(false);
-	}, [setLeftSidebarOpen, setRightPanelOpen]);
+	// The backdrop folds the Left Bar only where it is a drawer: above sm it is a
+	// column, and the backdrop belongs to the Right Bar drawer alone.
+	const handleCloseDrawers = useUIStore.getState().closeDrawersFromBackdrop;
 
 	// Narrow map for GroupChatRightPanel: participant id → projectRoot.
 	// Dedicated equality (not sidebar): sidebar ignores projectRoot, so a
