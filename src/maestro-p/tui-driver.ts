@@ -45,7 +45,7 @@ import {
 	editorIsAcceptingInput,
 	editorShowsTypedText,
 } from './steering-screen';
-import type { SteeringRefusal } from '../shared/chatSteering';
+import { readsAsTuiCommand, TUI_EXIT_WORDS, type SteeringRefusal } from '../shared/chatSteering';
 
 export interface TuiDriverOptions {
 	binPath: string;
@@ -239,20 +239,11 @@ export const PROMPT_TAB_SPACES = 4;
 // 2.1.353), which the echo and steer checks ignore as whitespace.
 const COMPOSER_MODE_KEYS = /^[!?]/;
 
-// Submitted alone, these quit claude's TUI instead of reaching the model, and a
-// lone `/` runs the first command of the autocomplete list (claude 2.1.353
-// compares the trimmed composer text, case-sensitively). `claude -p` sends any
-// of them as text. No keystroke keeps them text: spaces are trimmed, and a
-// zero-width space did not help. See composerCommandWord().
-const COMPOSER_COMMAND_WORDS: ReadonlySet<string> = new Set([
-	'exit',
-	'quit',
-	':q',
-	':q!',
-	':wq',
-	':wq!',
-	'/',
-]);
+// Submitted alone, an exit word (see TUI_EXIT_WORDS) quits claude's TUI instead
+// of reaching the model, and a lone `/` runs the first command of the
+// autocomplete list. `claude -p` sends either as text. No keystroke keeps them
+// text: spaces are trimmed, and a zero-width space did not help (claude 2.1.353).
+// See composerCommandWord().
 
 // claude's editor opens its emoji picker on a `:` word at the cursor (a `:` at
 // the start or after whitespace, then at least one more character), and Enter
@@ -285,11 +276,11 @@ export function escapeComposerModeKey(text: string): string {
 
 /**
  * The prompt itself when it is one of the words claude's TUI runs as its own
- * command when submitted alone (see COMPOSER_COMMAND_WORDS), else null.
+ * command when submitted alone (an exit word or a lone `/`), else null.
  */
 export function composerCommandWord(text: string): string | null {
 	const word = text.trim();
-	return COMPOSER_COMMAND_WORDS.has(word) ? word : null;
+	return word === '/' || TUI_EXIT_WORDS.has(word) ? word : null;
 }
 
 /** True when the replayed screen shows claude's emoji picker. */
@@ -1496,6 +1487,17 @@ export class TuiDriver extends EventEmitter {
 		const gate = this.readScreen();
 		if (!editorIsAcceptingInput(gate)) return this.editorRefusal(gate);
 
+		// Callers hold these back (see readsAsTuiCommand); this is the last check
+		// before the keyboard, for a caller that did not. `exit` alone quits the TUI
+		// and the turn with it. Judged on the text as sent: typing escapes a leading
+		// `!`, which would hide it here.
+		if (readsAsTuiCommand(text)) {
+			return {
+				submitted: false,
+				refusal: 'editor-unavailable',
+				detail: "the message would run as a command in claude's TUI, so it was not typed",
+			};
+		}
 		const typed = normalizeInjectedText(text);
 		if (typed.replace(/\s+/g, '').length === 0) {
 			// Nothing printable survived normalization (a steer of only control

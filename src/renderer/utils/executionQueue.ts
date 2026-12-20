@@ -24,7 +24,7 @@ import type {
 import { generateId } from './ids';
 import {
 	STEERING_TOO_LONG_DETAIL,
-	startsWithTuiCommandPrefix,
+	readsAsTuiCommand,
 	steeringTextTooLong,
 } from '../../shared/chatSteering';
 import { resolveCodexTransport } from '../../shared/codexTransport';
@@ -1010,11 +1010,7 @@ export function getSteerEligibility(
 	// leading `!` switches the editor to bash mode. Neither is the message the user
 	// queued, so it waits and dispatches normally. Codex receives `turn/steer` as
 	// plain input, so it is unaffected.
-	if (
-		session.toolType === 'claude-code' &&
-		!nativeSteering &&
-		startsWithTuiCommandPrefix(item.text)
-	) {
+	if (session.toolType === 'claude-code' && !nativeSteering && readsAsTuiCommand(item.text)) {
 		return { canSteer: false, blockedReason: 'tui-command-prefix' };
 	}
 	if (item.waitingForConnection) {
@@ -1121,7 +1117,7 @@ const STEER_BLOCKED_DETAILS: Record<SteerBlockedReason, string> = {
 	'maestro-p-outdated': 'Update maestro-p on this remote to steer.',
 	'steer-in-flight': 'A steer for this message is already waiting for an answer.',
 	'tui-command-prefix':
-		'A message that starts with / or ! would run as a command in the running turn.',
+		'A message that starts with / or !, or is only exit or quit, would run as a command in the running turn.',
 	'read-only': 'The message is read-only and the running turn is not.',
 	'dispatch-callback':
 		'A dispatch result runs as its own turn once this tab is idle, never inside the running one.',

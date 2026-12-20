@@ -2795,6 +2795,19 @@ describe('TuiDriver', () => {
 			expect(writes.slice(-2)).toEqual(['\u001b', '\r']);
 		});
 
+		it('refuses, without typing, a steer claude would run as a command', async () => {
+			// Measured live: a steer of `exit` was delivered and quit the TUI mid-turn.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+
+			for (const text of ['exit', '/compact', '!ls']) {
+				const outcome = await driver.inject(text);
+				expect(outcome).toMatchObject({ submitted: false, refusal: 'editor-unavailable' });
+			}
+			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+		});
+
 		it('sends no Escape when no picker painted, as mid-turn it would interrupt', async () => {
 			const driver = await makeSteerableDriver();
 			feed(EDITOR_FRAME);

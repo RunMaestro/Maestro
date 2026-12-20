@@ -24,7 +24,7 @@
  */
 
 import {
-	startsWithTuiCommandPrefix,
+	readsAsTuiCommand,
 	STEERING_REPLY_TIMEOUT_MS,
 	type QueueSteerResult,
 	type SteerBubbleState,
@@ -131,9 +131,10 @@ export function runtimeSteerBlockedReason(
 	if (!item.text.trim()) return 'nothing-to-type';
 	// Held on purpose, by the person or by an unconfirmed steer (typing it again doubles it).
 	if (item.paused) return 'paused';
-	// A leading `/` or `!` is a command to Claude's TUI, not the message the person queued.
+	// A leading `/` or `!`, or an exit word alone, is a command to Claude's TUI, not the
+	// message the person queued.
 	// Codex receives `turn/steer` as plain input, so it is unaffected.
-	if (turn.provider === 'claude-code' && startsWithTuiCommandPrefix(item.text)) {
+	if (turn.provider === 'claude-code' && readsAsTuiCommand(item.text)) {
 		return 'tui-command-prefix';
 	}
 	// The text runs with the running turn's access: a read-only message never gains access.
