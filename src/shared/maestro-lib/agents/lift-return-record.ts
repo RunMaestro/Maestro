@@ -9,6 +9,7 @@
 import { canonicalJson } from '../../canonicalJson';
 import { sessionImageRefSha256 } from '../../sessionImageRefs';
 import { collapseWhitespace } from '../../stringUtils';
+import { PLAYBOOKS_DIR } from '../../maestro-paths';
 import type { QueuedTurn } from '../client/types';
 import type { AITabRecord } from '../store/records';
 import { isStationPointer, readLiftedTo, type LiftedToPointer } from './lift-pointer';
@@ -650,8 +651,16 @@ export function withReturnedFromHost<T extends Record<string, unknown>>(
 		hostCopyLeft: _hostCopyLeft,
 		...rest
 	} = record;
+	// Ownership is local again, so a missing folder may now receive the legacy default
+	// without creating a shared settings edit while the agent still belongs to its host.
+	const root = record.projectRoot || record.cwd;
+	const folderDefault =
+		!record.autoRunFolderPath && typeof root === 'string' && root
+			? { autoRunFolderPath: `${root}/${PLAYBOOKS_DIR}` }
+			: {};
 	return {
 		...rest,
+		...folderDefault,
 		...(returned.hostCopyLeft
 			? {
 					hostCopyLeft: {
