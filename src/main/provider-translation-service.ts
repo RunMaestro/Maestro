@@ -73,7 +73,11 @@ import type {
 	TranslationReport,
 	TranslationRequest,
 } from '../shared/maestro-lib/translation/types';
-import { TranslationSourceBusyError } from '../shared/maestro-lib/translation/types';
+import {
+	NativeSessionMissingError,
+	TranslationSourceBusyError,
+} from '../shared/maestro-lib/translation/types';
+import { ipcErrorMessage } from '../shared/serializeError';
 
 export interface ProviderTranslationDependencies {
 	sessionsStore: Store<SessionsData>;
@@ -81,6 +85,11 @@ export interface ProviderTranslationDependencies {
 	agentConfigsStore: Store<AgentConfigsData>;
 	getAgentDetector(): AgentDetector | null;
 	getProcessManager(): ProcessLivenessProbe | null;
+}
+
+/** Whether `conversation()` found the provider no longer has this tab's transcript. */
+function isTranscriptMissing(conversation: PortableConversation): boolean {
+	return conversation.limitations.some((l) => l.code === 'native-session-missing');
 }
 
 export class ProviderTranslationService {
@@ -232,24 +241,66 @@ export class ProviderTranslationService {
 				],
 			};
 		if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) throw new Error('Unsafe native session ID');
+		// A transcript the provider no longer has is a limitation of this tab, never a refusal of
+		// the whole review: the plan still lists it, and accepting it starts the tab fresh. Only a
+		// confirmed absence lands here; an unreadable folder or file still refuses the review.
+		const missing = (): PortableConversation => ({
+			tabId,
+			nativeSessionId: sessionId,
+			identity,
+			records: [],
+			artifacts: [],
+			limitations: [
+				{
+					code: 'native-session-missing',
+					severity: 'warning',
+					tabId,
+					message: `The ${getAgentDisplayName(identity.provider)} transcript for native session ${sessionId} is no longer on disk. Its Maestro record remains intact; accepting starts this tab without carried context.`,
+				},
+			],
+		});
 		if (identity.provider === 'grok') {
 			// Two files under the selected account and project, sampled twice by the reader.
-			const snapshot = await readGrokSessionSnapshot(identity, sessionId);
+			let snapshot: Awaited<ReturnType<typeof readGrokSessionSnapshot>>;
+			try {
+				snapshot = await readGrokSessionSnapshot(identity, sessionId);
+			} catch (error) {
+				if (error instanceof NativeSessionMissingError) return missing();
+				throw error;
+			}
 			const bundle = adapter.extract(identity, tabId, sessionId, snapshot.bytes);
 			bundle.artifacts[0].sourcePath = snapshot.transcriptPath;
 			return bundle;
 		}
-		const file =
-			identity.provider === 'claude-code'
-				? path.join(
-						identity.nativeSessionRoot ?? path.join(identity.accountRoot, 'projects'),
-						encodeClaudeProjectPath(identity.projectRoot),
-						`${sessionId}.jsonl`
-					)
-				: await new CodexSessionStorage().findSessionFile(sessionId, identity.accountRoot);
-		if (!file) throw new Error(`Selected native session missing for tab ${tabId}`);
+		let file: string | null;
+		if (identity.provider === 'claude-code')
+			file = path.join(
+				identity.nativeSessionRoot ?? path.join(identity.accountRoot, 'projects'),
+				encodeClaudeProjectPath(identity.projectRoot),
+				`${sessionId}.jsonl`
+			);
+		else {
+			const unreadable = { dirs: 0, files: 0 };
+			file = await new CodexSessionStorage().findSessionFile(
+				sessionId,
+				identity.accountRoot,
+				undefined,
+				unreadable
+			);
+			if (!file && (unreadable.dirs > 0 || unreadable.files > 0))
+				throw new Error(
+					`Codex session history could not be fully read (${unreadable.dirs} folder(s), ${unreadable.files} file(s)); native session ${sessionId} may still exist`
+				);
+		}
+		if (!file) return missing();
 		await assertTranslationTarget(file, identity.nativeSessionRoot ?? identity.accountRoot);
-		const stat = await fs.stat(file);
+		let stat: Awaited<ReturnType<typeof fs.stat>>;
+		try {
+			stat = await fs.stat(file);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+			return missing();
+		}
 		const bytes = await fs.readFile(file);
 		const after = await fs.stat(file);
 		if (stat.size !== after.size || stat.mtimeMs !== after.mtimeMs)
@@ -327,22 +378,48 @@ export class ProviderTranslationService {
 						message:
 							'Displayed conversation has no native identity. A flattened transcript cannot be used as transport.',
 					});
-				const reconciled = reconcileConversation(native, checkpoint);
+				// A transcript that is gone is not a truncated one: reconciling it would restore the
+				// checkpoint's records and block on `truncated-native-history`, so it stays empty.
+				const reconciled = isTranscriptMissing(native)
+					? { conversation: native, newRecords: 0 }
+					: reconcileConversation(native, checkpoint);
 				// A parked destination with independently authored deltas is a real fork, not an overwrite warrant.
 				const parkedId = tab.providerSessions?.[destination.provider]?.agentSessionId;
 				if (parkedId) {
 					const parked = await this.conversation(destination, tab.id, parkedId);
-					const parkedResult = reconcileConversation(parked, checkpoint);
-					limitations.push(...parkedResult.limitations);
-					if (parkedResult.newRecords > 0)
+					if (isTranscriptMissing(parked)) {
+						// The source conversation is still carried; the generic fresh-start text would be wrong here.
 						limitations.push({
-							code: 'destination-divergence',
-							severity: 'block',
+							code: 'native-session-missing',
+							severity: 'warning',
 							tabId: tab.id,
-							message:
-								'Parked destination has new native events. Both branches are retained; choose the branch before applying.',
+							message: isTranscriptMissing(native)
+								? `The parked ${getAgentDisplayName(destination.provider)} transcript for native session ${parkedId} is no longer on disk either. Accepting starts this tab without carried context.`
+								: `The parked ${getAgentDisplayName(destination.provider)} transcript for native session ${parkedId} is no longer on disk. The source conversation is still carried; only the parked session's own history is lost.`,
 						});
-					for (const artifact of parked.artifacts) reconciled.conversation.artifacts.push(artifact);
+						// The checkpoint's transcripts (the parked one and any older round's) stay archived
+						// with their bytes, but their files may be gone: apply re-reads only the source
+						// transcript this plan just read, never an inherited one.
+						const live = new Set(native.artifacts.map((artifact) => artifact.id));
+						reconciled.conversation.artifacts = reconciled.conversation.artifacts.map((artifact) =>
+							artifact.kind === 'transcript' && !live.has(artifact.id)
+								? { ...artifact, metadata: { ...artifact.metadata, archivedOnly: true } }
+								: artifact
+						);
+					} else {
+						const parkedResult = reconcileConversation(parked, checkpoint);
+						limitations.push(...parkedResult.limitations);
+						if (parkedResult.newRecords > 0)
+							limitations.push({
+								code: 'destination-divergence',
+								severity: 'block',
+								tabId: tab.id,
+								message:
+									'Parked destination has new native events. Both branches are retained; choose the branch before applying.',
+							});
+						for (const artifact of parked.artifacts)
+							reconciled.conversation.artifacts.push(artifact);
+					}
 				}
 				conversations.push(reconciled.conversation);
 				newRecords[tab.id] = reconciled.newRecords;
@@ -364,11 +441,17 @@ export class ProviderTranslationService {
 					const nativeId = mapped ?? entry.agentSessionId;
 					if (mapped && tabs.some((tab) => tab.agentSessionId === mapped)) continue;
 					const native = await this.conversation(source, key, nativeId);
-					conversations.push(reconcileConversation(native, checkpoint).conversation);
+					conversations.push(
+						isTranscriptMissing(native)
+							? native
+							: reconcileConversation(native, checkpoint).conversation
+					);
 					for (const record of native.records)
 						nextCheckpoint.observed[nativeRecordKey(source, nativeId, record.nativeId)] =
 							record.semanticHash;
-				} catch {
+				} catch (error) {
+					// A closed history is best effort: one that cannot be read is named, never imported,
+					// and never refuses the review of the open tabs.
 					conversations.push({
 						tabId: key,
 						nativeSessionId: entry.agentSessionId,
@@ -380,7 +463,7 @@ export class ProviderTranslationService {
 					limitations.push({
 						code: 'history-provider-ownership',
 						severity: 'warning',
-						message: `History ${entry.agentSessionId} has no current-provider ownership proof. Its Maestro record remains intact; it is not imported under a guessed provider.`,
+						message: `History ${entry.agentSessionId} could not be read from the current ${getAgentDisplayName(source.provider)} account (${ipcErrorMessage(error)}). Its Maestro record remains intact; it is not imported.`,
 					});
 				}
 			}
@@ -735,7 +818,11 @@ export class ProviderTranslationService {
 					}
 				for (const conversation of operation.conversations)
 					for (const artifact of conversation.artifacts) {
-						if (artifact.kind === 'transcript' && path.isAbsolute(artifact.sourcePath)) {
+						if (
+							artifact.kind === 'transcript' &&
+							path.isAbsolute(artifact.sourcePath) &&
+							!artifact.metadata?.archivedOnly
+						) {
 							const identity = [
 								operation.plan.source,
 								operation.plan.destination,
