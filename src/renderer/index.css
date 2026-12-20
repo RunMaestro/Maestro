@@ -2185,6 +2185,18 @@ html[data-runtime='web-desktop'][data-bp='sm'] [data-panel='right'] {
 }
 
 /*
+ * The Right Bar drawer above sm (md, compact lg, a landscape phone) takes the
+ * dragged width too, in every runtime. The base drawer rule pinned it at
+ * `min(85vw, 340px) !important`: on a landscape iPad mini or an upright iPad the
+ * grip was there, the drawer never moved, and each drag still rewrote the stored
+ * width with the clamped rendered one. A window this wide has room for a wider
+ * drawer, so Electron keeps a working grip rather than a hidden one.
+ */
+:root[data-right-drawer='true']:not([data-bp='xs'], [data-bp='sm']) [data-panel='right'] {
+	width: min(85vw, var(--maestro-side-panel-width, 340px)) !important;
+}
+
+/*
  * A drawer whose width the stylesheet pins has no grip. That is every phone
  * drawer (full-width on web-desktop, 320px in a narrow Electron window) and the
  * sm drawer outside web-desktop. The grip there moved nothing and still
