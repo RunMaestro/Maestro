@@ -125,6 +125,17 @@ export const SUBMIT_ENTER_RETRY_INTERVAL_MS = 750;
 export const PICKER_ESCAPE_SETTLE_MS = 300;
 export const PICKER_ESCAPE_GAP_MS = 300;
 
+// A slash command's Enter retries go only on proof the previous Enter was
+// dropped: the screen has been quiet this long, and the editor still shows the
+// command. An Enter on the panel some commands open CHOOSES its highlighted
+// option (see PANEL_SCREEN), and under load the panel can paint later
+// than the next tap, so the footer check never sees it first: a bare `/model`,
+// sent with 18 turns running, saved the session's model as the user's global
+// default. A submit that went through always clears the editor, and a TUI that
+// took the Enter repaints within this window. Without a captured screen there is
+// no proof, so a slash command gets no retries.
+export const SLASH_RETRY_QUIET_MS = 1000;
+
 // How many unread input bytes a macOS PTY holds. Every prompt loss seen in the
 // field has been an exact multiple of it. Named so the chunk budget below can
 // be checked against it rather than against a number in a comment.
@@ -258,15 +269,17 @@ const EMOJI_PICKER_ROW = /^\s*\S+\s+:[a-z0-9_+-]+:\s*$/im;
 // only painted, never written to the transcript (claude 2.1.353), so the run
 // would wait out its whole first-byte budget for a turn that is not coming.
 const UNKNOWN_COMMAND_SCREEN = /Unknown command: \/[^\s.?]+(?:\. Did you mean \/[^\s?]+\?)?/;
-// The footer of a panel or picker a slash command opens in place of a turn
-// (`/help`: "esc to close", `/model`: "enter to save · esc to cancel",
-// `/config`: "esc to go back"; claude 2.1.353). Nothing reaches the transcript
-// while one is up, and an Enter, such as send()'s submit retries, CHOOSES its
-// highlighted option: a bare `/model` saved the session's model as the user's
-// global default. "esc to interrupt" is a running turn's footer, not a panel's.
-// Matched on the first letters only: the stripped stream of a repaint drops
-// the cells that did not change, and `/help`'s footer arrived as "esc to cloe".
-const PANEL_FOOTER_SCREEN = /\besc to (?:can|clo|go |ex)/i;
+// What a panel or picker a slash command opens in place of a turn paints: its
+// footer (`/help`: "esc to close", `/model`: "enter to save · esc to cancel",
+// `/config` and `/hooks`: "esc to go back"), or, for a list with no footer
+// (`/release-notes`, `/resume`), its search line "type to search" (claude
+// 2.1.353). Nothing reaches the transcript while one is up, and an Enter, such
+// as send()'s submit retries, CHOOSES its highlighted option: a bare `/model`
+// saved the session's model as the user's global default. "esc to interrupt" is
+// a running turn's footer, not a panel's. Matched loosely: the stripped stream
+// of a repaint drops the cells that did not change, so `/help`'s footer arrived
+// as "esc to cloe" and `/hooks`'s as "escgo back".
+const PANEL_SCREEN = /\besc\s*(?:to\s*)?(?:can|clo|go\s*ba|exi)|\btype to sea/i;
 // Bound on afterPromptScreen; the refusal is one short line.
 const AFTER_PROMPT_SCREEN_CAP = 4096;
 
@@ -1254,8 +1267,10 @@ export class TuiDriver extends EventEmitter {
 			}
 			process.stderr.write('maestro-p: typing the prompt again after the dialog.\n');
 		}
-		const sendEnter = () => {
+		const slashCommand = typed.trimStart().startsWith('/');
+		const sendEnter = (tap: number) => {
 			if (this.exited) return;
+			if (tap > 0 && slashCommand && !this.slashRetryIsSafe(typed)) return;
 			// An Enter on a dialog confirms its highlighted option. And one that took
 			// the keyboard after the last pass began may hold part of the prompt, so
 			// the composer is not submitted here; resubmit() presses Enter later,
@@ -1284,9 +1299,17 @@ export class TuiDriver extends EventEmitter {
 		}
 		for (let tap = 0; tap <= SUBMIT_ENTER_RETRIES; tap += 1) {
 			this.submitTapTimers.push(
-				setTimeout(sendEnter, firstEnterAt + tap * SUBMIT_ENTER_RETRY_INTERVAL_MS)
+				setTimeout(() => sendEnter(tap), firstEnterAt + tap * SUBMIT_ENTER_RETRY_INTERVAL_MS)
 			);
 		}
+	}
+
+	// See SLASH_RETRY_QUIET_MS.
+	private slashRetryIsSafe(typed: string): boolean {
+		if (!this.options.captureScreen) return false;
+		if (Date.now() - this.lastDataAt < SLASH_RETRY_QUIET_MS) return false;
+		const screen = this.readScreen();
+		return editorShowsTypedText(screen, typed) && !PANEL_SCREEN.test(screen);
 	}
 
 	/**
@@ -1884,7 +1907,7 @@ export class TuiDriver extends EventEmitter {
 	// Between the typed prompt and the start of the turn, reports what a slash
 	// command did instead of starting one: 'unknown-command' with claude's refusal
 	// (see UNKNOWN_COMMAND_SCREEN), or 'panel-opened' when a panel took over (see
-	// PANEL_FOOTER_SCREEN). Once each run; the caller decides, as only it knows
+	// PANEL_SCREEN). Once each run; the caller decides, as only it knows
 	// whether the prompt was a slash command.
 	private watchAfterPrompt(stripped: string): void {
 		if (this.afterPromptScreen === null) return;
@@ -1899,8 +1922,8 @@ export class TuiDriver extends EventEmitter {
 			this.emit('unknown-command', refusal[0]);
 			return;
 		}
-		const footer = PANEL_FOOTER_SCREEN.exec(this.afterPromptScreen);
-		if (footer) {
+		const panel = PANEL_SCREEN.exec(this.afterPromptScreen);
+		if (panel) {
 			this.afterPromptScreen = null;
 			this.emit('panel-opened');
 		}

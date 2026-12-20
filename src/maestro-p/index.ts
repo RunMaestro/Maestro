@@ -430,7 +430,9 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		args: withEnvApiKeyHelper(passThroughArgs, childEnv),
 		cwd,
 		env: childEnv,
-		captureScreen: steeringEnabled,
+		// A slash command's Enter retries need the screen as proof (see
+		// SLASH_RETRY_QUIET_MS); such a turn is short, so its capture stays small.
+		captureScreen: steeringEnabled || isSlashCommandPrompt(prompt),
 		readyTimeoutMs: args.readyTimeoutSeconds * 1000,
 		clock,
 		dialogRules: dialogRules.rules,
@@ -1343,7 +1345,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		if (finalized || !slashCommandPrompt) return;
 		driver.closePanel();
 		const command = prompt.trim().split(/\s+/, 1)[0];
-		const message = `${command} opened an interactive panel that only works in a terminal, so Maestro closed it without choosing anything. Give the command its argument instead, for example "/model sonnet".`;
+		const message = `${command} opened an interactive panel that only works in a terminal, so Maestro closed it without choosing anything. If it takes an argument, give it one (for example "/export notes.md"); otherwise run it in a terminal.`;
 		process.stderr.write(`maestro-p: ${message}\n`);
 		finalize({ isError: true, error: message, exitCode: 8 });
 	});

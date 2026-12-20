@@ -105,6 +105,7 @@ import {
 	resumesConversation,
 	selectedRefusalOption,
 	SEND_ENTER_DELAY_MS,
+	SLASH_RETRY_QUIET_MS,
 	SUBMIT_ENTER_RETRIES,
 	SUBMIT_ENTER_RETRY_INTERVAL_MS,
 	TRUST_CONFIRM_QUIET_MS,
@@ -222,6 +223,10 @@ const LSP_DIALOG_ROWS = [
 
 describe('TuiDriver', () => {
 	beforeEach(() => {
+		// End the drivers the last test left alive before dropping their listeners:
+		// on real timers their blind ready taps would go on writing into later tests'
+		// counts on the shared mock PTY.
+		triggerExit(0);
 		dataListeners.length = 0;
 		exitListeners.length = 0;
 		mockSpawn.mockClear();
@@ -2058,6 +2063,68 @@ describe('TuiDriver', () => {
 				SEND_ENTER_DELAY_MS + (SUBMIT_ENTER_RETRIES + 1) * SUBMIT_ENTER_RETRY_INTERVAL_MS
 			);
 			expect(mockPtyProcess.write.mock.calls).toEqual([['\u001b']]);
+		});
+
+		describe("a slash command's Enter retries", () => {
+			const RULE = '\u2500'.repeat(60);
+			const editorShowing = (text: string) =>
+				`\u001b[2J\u001b[H${RULE}\r\n\u276f ${text}\r\n${RULE}\r\n`;
+			const enters = () => mockPtyProcess.write.mock.calls.filter(([chunk]) => chunk === '\r');
+
+			const typeSlash = async (captureScreen: boolean): Promise<TuiDriver> => {
+				const driver = new TuiDriver({
+					binPath: 'claude',
+					args: [],
+					cwd: '/tmp',
+					env: { HOME: '/home/test' },
+					captureScreen,
+				});
+				await driver.start();
+				feed(editorShowing(''));
+				const sending = driver.send('/model');
+				await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+				await sending;
+				mockPtyProcess.write.mockClear();
+				return driver;
+			};
+
+			it('never retries without a captured screen to prove the Enter was dropped', async () => {
+				await typeSlash(false);
+				vi.advanceTimersByTime(
+					SEND_ENTER_DELAY_MS + (SUBMIT_ENTER_RETRIES + 1) * SUBMIT_ENTER_RETRY_INTERVAL_MS
+				);
+				expect(enters()).toHaveLength(1);
+			});
+
+			it('never retries once the editor no longer shows the command', async () => {
+				// The submit went through and a panel is opening but has not painted.
+				await typeSlash(true);
+				vi.advanceTimersByTime(SEND_ENTER_DELAY_MS);
+				feed(editorShowing(''));
+				vi.advanceTimersByTime((SUBMIT_ENTER_RETRIES + 1) * SUBMIT_ENTER_RETRY_INTERVAL_MS);
+				expect(enters()).toHaveLength(1);
+			});
+
+			it('retries when the screen went quiet with the command still in the editor', async () => {
+				await typeSlash(true);
+				feed(editorShowing('/model'));
+				vi.advanceTimersByTime(SEND_ENTER_DELAY_MS);
+				expect(enters()).toHaveLength(1);
+				vi.advanceTimersByTime(SLASH_RETRY_QUIET_MS + SUBMIT_ENTER_RETRY_INTERVAL_MS);
+				expect(enters().length).toBeGreaterThan(1);
+			});
+		});
+
+		it('takes a footer missing its "to", or a footerless list, for a panel', async () => {
+			for (const screen of [
+				'To change this hook, ask Claude.\nescgo back\n',
+				'  Changelog\n  \u2315 type to search\n',
+			]) {
+				const driver = await typePrompt('/hooks');
+				const panel = onEvent(driver, 'panel-opened');
+				feed(screen);
+				expect(panel).toHaveBeenCalledTimes(1);
+			}
 		});
 
 		it("does not take a running turn's footer for a panel", async () => {
