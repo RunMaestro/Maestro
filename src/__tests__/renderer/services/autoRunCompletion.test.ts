@@ -1,13 +1,21 @@
 /**
- * The Cue report an Auto Run's end raises (`autorun.completed`).
+ * What an Auto Run's end raises: the Cue report (`autorun.completed`), and the
+ * finished notice with its queued review, one per run however close together
+ * the runs finish.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import {
 	autoRunEndStatus,
+	notifyAutoRunComplete,
 	reportAutoRunCompletedToCue,
 } from '../../../renderer/services/autoRunCompletion';
+import { useAutoRunReviewStore } from '../../../renderer/stores/autoRunReviewStore';
+import { useModalStore } from '../../../renderer/stores/modalStore';
+import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { resetStore } from '../../helpers/resetStores';
+import type { ToastClickAction } from '../../../shared/toastClickAction';
 
 const notifyAutoRunCompleted = vi.fn();
 
@@ -82,5 +90,49 @@ describe('reportAutoRunCompletedToCue', () => {
 		expect(() => reportAutoRunCompletedToCue(info)).not.toThrow();
 		// Let the rejected call settle inside the service's own handler.
 		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+});
+
+describe('notifyAutoRunComplete: runs that finish together', () => {
+	beforeEach(() => {
+		resetStore(useAutoRunReviewStore);
+		resetStore(useModalStore);
+		resetStore(useNotificationStore);
+		useNotificationStore.setState((state) => ({
+			config: { ...state.config, historyEnabled: true, osNotificationsEnabled: false },
+		}));
+	});
+
+	afterEach(() => {
+		useNotificationStore.getState().clearToasts();
+	});
+
+	it('raises one notice and one inbox entry per run, each opening its own run, and queues each review', () => {
+		const runs = ['run-1', 'run-2', 'run-3', 'run-4'];
+		for (const [index, entryId] of runs.entries()) {
+			notifyAutoRunComplete({ ...info, sessionId: `agent-${index}`, programmeEntryId: entryId });
+		}
+
+		const { toasts, history } = useNotificationStore.getState();
+		const opened = (records: ReadonlyArray<{ actionClick?: ToastClickAction }>) =>
+			records.map((toast) =>
+				toast.actionClick?.kind === 'open-autorun-programme' ? toast.actionClick.entryId : null
+			);
+		expect(toasts).toHaveLength(4);
+		expect(new Set(toasts.map((toast) => toast.id)).size).toBe(4);
+		expect(opened(toasts)).toEqual(runs);
+		expect(opened(history).sort()).toEqual(runs);
+
+		expect(useAutoRunReviewStore.getState().queue.reviews.map((review) => review.entryId)).toEqual(
+			runs
+		);
+		// The programme opens on request only.
+		expect(useModalStore.getState().isOpen('autoRunProgramme')).toBe(false);
+	});
+
+	it('queues nothing for a run with no programme (a hosted run, or one from before programmes)', () => {
+		notifyAutoRunComplete(info);
+		expect(useNotificationStore.getState().toasts).toHaveLength(1);
+		expect(useAutoRunReviewStore.getState().queue.reviews).toEqual([]);
 	});
 });

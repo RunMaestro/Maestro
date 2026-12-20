@@ -17,6 +17,7 @@ import type { BatchCompleteInfo } from '../hooks/batch/useBatchProcessor';
 import { autoRunActiveElapsedMs } from '../hooks/batch/useTimeTracking';
 import { notifyToast } from '../stores/notificationStore';
 import { useSessionStore } from '../stores/sessionStore';
+import { queueAutoRunReview } from './autoRunProgramme';
 import { cueService } from './cue';
 
 /** What the toast and the Cue report read off a finished run. */
@@ -81,8 +82,16 @@ export function resolveAutoRunGroupName(
 	return group?.name || 'Ungrouped';
 }
 
-/** Raise the "Auto-Run Complete" toast for a finished run. */
+/**
+ * Raise the "Auto-Run Complete" toast for a finished run, and queue its review.
+ * Each run gets its own toast (and inbox entry) carrying its own run id, and
+ * its own place in the review queue: runs that finish together never replace
+ * one another. Nothing opens here; the programme opens on request.
+ */
 export function notifyAutoRunComplete(info: AutoRunCompleteToastInfo): void {
+	if (info.programmeEntryId) {
+		queueAutoRunReview({ sessionId: info.sessionId, entryId: info.programmeEntryId });
+	}
 	const { sessions, groups } = useSessionStore.getState();
 	const allDone = info.completedTasks === info.totalTasks;
 	const type = info.wasStopped ? 'warning' : allDone ? 'success' : 'info';

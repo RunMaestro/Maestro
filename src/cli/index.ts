@@ -1397,6 +1397,13 @@ registerGroup(program, 'autorun', 'Read finished Auto Runs', {
 			...agentOpt('Only runs of this agent (default: every agent)'),
 			'-o, --output <png>':
 				'Also draw the programme image and write it to this PNG path (needs Maestro running)',
+			'--queue':
+				'List the finished runs waiting in the review queue, with the one on screen (needs Maestro running)',
+			'--step <direction>':
+				'Move the review to the next or prev run in the queue, as the arrows do (needs Maestro running)',
+			'--dismiss':
+				'Take the run out of the review queue (the one under review when no id is given; needs Maestro running)',
+			'--dismiss-all': 'Empty the review queue (needs Maestro running)',
 		},
 		autoRunProgramme,
 		{ json: 'Output the programme as JSON' },

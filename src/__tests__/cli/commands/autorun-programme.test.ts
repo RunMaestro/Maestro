@@ -4,6 +4,8 @@
  * Pinned here: the run is found in History with the app closed (newest run by
  * default, or a unique id prefix), the JSON is the same programme the modal
  * draws, and `--output` writes the PNG the desktop drew, without a dialog.
+ * The review queue: `--queue` reads it from the app, `--dismiss` takes out the
+ * run named (or the one under review) and `--dismiss-all` empties it.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -180,5 +182,108 @@ describe('maestro-cli autorun programme', () => {
 		]);
 		expect(fs.readFileSync(target)).toEqual(PNG_BYTES);
 		expect(spies.getJsonOutput().output).toBe(target);
+	});
+
+	describe('the review queue', () => {
+		const queued = [
+			{
+				entryId: 'run-old',
+				sessionId: 'agent-1',
+				finishedAt: 10,
+				title: 'Older run',
+				current: false,
+			},
+			{ entryId: 'run-new', sessionId: 'agent-2', finishedAt: 20, current: true },
+		];
+
+		beforeEach(() => {
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({
+					sendCommand: vi.fn().mockImplementation((msg: Record<string, unknown>) => {
+						sent.push(msg);
+						const reviews =
+							msg.action === 'dismiss-all'
+								? []
+								: msg.action === 'dismiss'
+									? queued.filter((review) => review.entryId !== msg.entryId)
+									: queued;
+						return {
+							success: true,
+							queue: {
+								open: true,
+								counter: reviews.length ? `Auto Run 1 of ${reviews.length}` : null,
+								reviews,
+							},
+						};
+					}),
+				} as never)
+			);
+		});
+
+		it('reads the queue from the app', async () => {
+			await autoRunProgramme(undefined, { queue: true, json: true });
+			expect(sent).toEqual([{ type: 'auto_run_programme_command', action: 'queue' }]);
+			const out = spies.getJsonOutput();
+			expect(out.action).toBe('queue');
+			expect(out.queue.reviews.map((review: { entryId: string }) => review.entryId)).toEqual([
+				'run-old',
+				'run-new',
+			]);
+		});
+
+		it('prints one line per run for a reader, the one under review marked', async () => {
+			await autoRunProgramme(undefined, { queue: true });
+			const text = spies.getLogOutput();
+			expect(text).toContain('Auto Run 1 of 2 (on screen)');
+			expect(text).toMatch(/^ {2}run-old .*Older run.*Alpha$/m);
+			expect(text).toMatch(/^> run-new .*\(programme not built yet\).*Beta$/m);
+		});
+
+		it('dismisses the run named, found in History, to the window that owns its agent', async () => {
+			await autoRunProgramme('run-o', { dismiss: true, json: true });
+			expect(sent).toEqual([
+				{
+					type: 'auto_run_programme_command',
+					action: 'dismiss',
+					entryId: 'run-old',
+					sessionId: 'agent-1',
+				},
+			]);
+			expect(spies.getJsonOutput().queue.reviews).toHaveLength(1);
+		});
+
+		it('dismisses the run under review when none is named', async () => {
+			await autoRunProgramme(undefined, { dismiss: true, json: true });
+			expect(sent.map((msg) => msg.action)).toEqual(['queue', 'dismiss']);
+			expect(sent[1]).toMatchObject({ entryId: 'run-new', sessionId: 'agent-2' });
+		});
+
+		it('steps the review with --step, and refuses any other direction', async () => {
+			await autoRunProgramme(undefined, { step: 'next', json: true });
+			expect(sent).toEqual([
+				{ type: 'auto_run_programme_command', action: 'step', direction: 'next' },
+			]);
+			await expect(autoRunProgramme(undefined, { step: 'last', json: true })).rejects.toThrow(
+				'process.exit'
+			);
+			expect(spies.getJsonOutput(1).error).toBe('--step takes next or prev');
+			expect(sent).toHaveLength(1);
+		});
+
+		it('empties the queue with --dismiss-all', async () => {
+			await autoRunProgramme(undefined, { dismissAll: true });
+			expect(sent).toEqual([{ type: 'auto_run_programme_command', action: 'dismiss-all' }]);
+			expect(spies.getLogOutput()).toContain('The review queue is empty.');
+		});
+
+		it('refuses two queue actions at once, or one with --output', async () => {
+			await expect(
+				autoRunProgramme(undefined, { queue: true, dismissAll: true, json: true })
+			).rejects.toThrow('process.exit');
+			await expect(
+				autoRunProgramme(undefined, { queue: true, output: '/tmp/x.png', json: true })
+			).rejects.toThrow('process.exit');
+			expect(sent).toEqual([]);
+		});
 	});
 });

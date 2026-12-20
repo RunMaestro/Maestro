@@ -6,6 +6,11 @@
 // so `--json` works with the desktop closed. `--output <png>` needs the app:
 // the CLI has no canvas, so the renderer draws the image with the modal's own
 // "Save as image" renderer and the CLI writes the bytes. No dialog opens.
+//
+// The review queue (the finished runs waiting to be reviewed, which the modal
+// steps through) is the app's state, so `--queue`, `--step`, `--dismiss` and
+// `--dismiss-all` ask the renderer, through the same functions the modal's
+// strip calls, and print the queue as it is afterwards.
 
 import * as fs from 'fs';
 import * as path from 'path';
@@ -16,7 +21,11 @@ import {
 	programmeRunWindow,
 	type AutoRunProgramme,
 } from '../../shared/autoRunProgramme';
-import type { ProgrammeCommandResult } from '../../shared/autoRunProgrammeCommands';
+import type {
+	ProgrammeCommandRequest,
+	ProgrammeCommandResult,
+	ProgrammeQueueSnapshot,
+} from '../../shared/autoRunProgrammeCommands';
 import { parseBase64DataUrl } from '../../shared/dataUrl';
 import {
 	findHistoryEntries,
@@ -33,6 +42,10 @@ export interface AutoRunProgrammeOptions {
 	agent?: string;
 	json?: boolean;
 	output?: string;
+	queue?: boolean;
+	step?: string;
+	dismiss?: boolean;
+	dismissAll?: boolean;
 }
 
 /** The field every programme-bearing History line holds: a cheap prefilter. */
@@ -96,17 +109,89 @@ export function formatProgramme(programme: AutoRunProgramme): string {
 	return lines.join('\n');
 }
 
+/** Send one programme command to the desktop; a failure throws its message. */
+async function sendProgrammeCommand(
+	request: ProgrammeCommandRequest
+): Promise<ProgrammeCommandResult> {
+	const result = (await sendSimpleCommand(
+		{ type: 'auto_run_programme_command', ...request },
+		'auto_run_programme_command_result'
+	)) as ProgrammeCommandResult;
+	if (!result.success) throw new Error(result.error || 'Maestro could not answer the request');
+	return result;
+}
+
+/** The review queue for a reader: one line per run, the one on screen marked. */
+export function formatReviewQueue(
+	queue: ProgrammeQueueSnapshot,
+	agentNames: Map<string, string> = new Map()
+): string {
+	if (queue.reviews.length === 0) return 'The review queue is empty.';
+	const lines = [
+		`${queue.counter ?? `${queue.reviews.length} runs`}${queue.open ? ' (on screen)' : ''}`,
+	];
+	for (const review of queue.reviews) {
+		const agent = review.sessionId ? (agentNames.get(review.sessionId) ?? review.sessionId) : '';
+		const parts = [
+			new Date(review.finishedAt).toLocaleString(),
+			review.title ?? '(programme not built yet)',
+			agent,
+		].filter(Boolean);
+		lines.push(`${review.current ? '>' : ' '} ${review.entryId}  ${parts.join('  ')}`);
+	}
+	return lines.join('\n');
+}
+
+/** `--queue`, `--step`, `--dismiss`, `--dismiss-all`: the review queue, read or changed. */
+async function reviewQueueCommand(
+	run: string | undefined,
+	options: AutoRunProgrammeOptions,
+	sessions: ReturnType<typeof readLiveSessions>,
+	agentIds: string[]
+): Promise<void> {
+	let request: ProgrammeCommandRequest;
+	if (options.dismissAll) {
+		request = { action: 'dismiss-all' };
+	} else if (options.step !== undefined) {
+		if (options.step !== 'next' && options.step !== 'prev') {
+			throw new Error('--step takes next or prev');
+		}
+		request = { action: 'step', direction: options.step };
+	} else if (options.dismiss && run?.trim()) {
+		const match = await findProgrammeEntry(run, agentIds);
+		request = { action: 'dismiss', entryId: match.entry.id, sessionId: match.agentId };
+	} else if (options.dismiss) {
+		// No run named: the one the review is on, as the modal's Dismiss does.
+		const { queue } = await sendProgrammeCommand({ action: 'queue' });
+		const current = queue?.reviews.find((review) => review.current);
+		if (!current) throw new Error('The review queue is empty.');
+		request = {
+			action: 'dismiss',
+			entryId: current.entryId,
+			...(current.sessionId ? { sessionId: current.sessionId } : {}),
+		};
+	} else {
+		request = { action: 'queue' };
+	}
+	const { queue } = await sendProgrammeCommand(request);
+	if (!queue) throw new Error('Maestro returned no review queue');
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, action: request.action, queue }, null, 2));
+		return;
+	}
+	console.log(formatReviewQueue(queue, new Map(sessions.map((s) => [s.id, s.name]))));
+}
+
 /** Ask the desktop to draw the programme and write the PNG to `output`. */
 async function writeProgrammeImage(programme: AutoRunProgramme, output: string): Promise<string> {
 	const sessionId = programme.sessionId;
 	if (!sessionId) throw new Error('This run does not name the agent that ran it');
-	const result = (await sendSimpleCommand(
-		{ type: 'auto_run_programme_command', action: 'render', sessionId, entryId: programme.entryId },
-		'auto_run_programme_command_result'
-	)) as ProgrammeCommandResult;
-	if (!result.success || !result.dataUrl) {
-		throw new Error(result.error || 'Maestro could not draw the programme');
-	}
+	const result = await sendProgrammeCommand({
+		action: 'render',
+		sessionId,
+		entryId: programme.entryId,
+	});
+	if (!result.dataUrl) throw new Error('Maestro could not draw the programme');
 	const parsed = parseBase64DataUrl(result.dataUrl);
 	if (!parsed) throw new Error('Maestro returned an image that is not base64 data');
 	const target = resolveCliPath(output);
@@ -124,6 +209,21 @@ export async function autoRunProgramme(
 		const agentIds = options.agent
 			? [resolveAgentId(options.agent, sessions)]
 			: sessions.map((s) => s.id);
+		const queueActions = [
+			options.queue,
+			options.step !== undefined,
+			options.dismiss,
+			options.dismissAll,
+		].filter(Boolean).length;
+		if (queueActions > 0) {
+			if (queueActions > 1 || options.output) {
+				throw new Error(
+					'Use one of --queue, --step, --dismiss and --dismiss-all, without --output'
+				);
+			}
+			await reviewQueueCommand(run, options, sessions, agentIds);
+			return;
+		}
 		const match = await findProgrammeEntry(run, agentIds);
 		// The run's own turns, for the notes of a run that kept no summaries.
 		const runWindow = programmeRunWindow(match.entry);
