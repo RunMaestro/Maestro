@@ -8,6 +8,8 @@
  * Enforces `INV-CUE-POL-06` via an immutable `<baseDir>/anchor.meta.json` sentinel:
  * once a data directory initializes with `'keyring'` or `'managed-host'` anchoring,
  * no process may silently downgrade it to `'local-file'`.
+ * `anchor.intent.json` reserves the storage kind during first-open retries without
+ * claiming that a checkpoint has been verified or a receipt database initialized.
  */
 
 import Database from 'better-sqlite3';
@@ -44,6 +46,7 @@ export const CUE_POLICY_META_COUNTS_KEY = 'cue-policy:meta:counts';
 export const CUE_POLICY_META_AUDIT_EPOCH_PREFIX = 'cue-policy:meta:audit-epoch:';
 
 const ANCHOR_META_FILENAME = 'anchor.meta.json';
+const ANCHOR_INTENT_FILENAME = 'anchor.intent.json';
 const LEDGER_DB_FILENAME = 'policy-receipts.sqlite';
 const LEDGER_LOCK_FILENAME = 'policy-receipt-lock.sqlite';
 const DEFAULT_LOCAL_KEY_FILENAME = 'cue-policy-anchor.key';
@@ -71,11 +74,14 @@ export const CUE_POLICY_RECEIPT_LEDGER_LIMITS: Readonly<CuePolicyReceiptLedgerLi
 		bucketEntries: 512,
 	});
 
-export interface CuePolicyAnchorMeta {
+interface CuePolicyAnchorBinding {
 	version: 1;
 	anchorKind: CueReceiptAnchorKind;
-	keyFingerprint: string;
 	createdAt: number;
+}
+
+export interface CuePolicyAnchorMeta extends CuePolicyAnchorBinding {
+	keyFingerprint: string;
 }
 
 export interface CuePolicyAnchorInfo {
@@ -289,7 +295,7 @@ function prefixUpperBound(prefix: string): string | null {
 	return null;
 }
 
-function readAnchorMeta(metaPath: string): CuePolicyAnchorMeta | null {
+function readAnchorBinding(metaPath: string): CuePolicyAnchorBinding | null {
 	assertPolicyPrivatePath(metaPath, false);
 	if (!fs.existsSync(metaPath)) return null;
 	let parsed: unknown;
@@ -298,17 +304,30 @@ function readAnchorMeta(metaPath: string): CuePolicyAnchorMeta | null {
 	} catch {
 		throw new CuePolicyError(
 			'CUE_SAFETY_FLOOR_VIOLATION',
-			'Policy receipt anchor.meta.json is corrupt or unreadable'
+			`Policy receipt ${path.basename(metaPath)} is corrupt or unreadable`
 		);
 	}
 	if (
 		typeof parsed !== 'object' ||
 		parsed === null ||
-		(parsed as CuePolicyAnchorMeta).version !== 1 ||
-		!VALID_ANCHOR_KINDS.has((parsed as CuePolicyAnchorMeta).anchorKind) ||
+		(parsed as CuePolicyAnchorBinding).version !== 1 ||
+		!VALID_ANCHOR_KINDS.has((parsed as CuePolicyAnchorBinding).anchorKind) ||
+		typeof (parsed as CuePolicyAnchorBinding).createdAt !== 'number'
+	) {
+		throw new CuePolicyError(
+			'CUE_SAFETY_FLOOR_VIOLATION',
+			`Policy receipt ${path.basename(metaPath)} failed schema verification`
+		);
+	}
+	return parsed as CuePolicyAnchorBinding;
+}
+
+function readAnchorMeta(metaPath: string): CuePolicyAnchorMeta | null {
+	const parsed = readAnchorBinding(metaPath);
+	if (!parsed) return null;
+	if (
 		typeof (parsed as CuePolicyAnchorMeta).keyFingerprint !== 'string' ||
-		!/^[0-9a-f]{64}$/.test((parsed as CuePolicyAnchorMeta).keyFingerprint) ||
-		typeof (parsed as CuePolicyAnchorMeta).createdAt !== 'number'
+		!/^[0-9a-f]{64}$/.test((parsed as CuePolicyAnchorMeta).keyFingerprint)
 	) {
 		throw new CuePolicyError(
 			'CUE_SAFETY_FLOOR_VIOLATION',
@@ -318,7 +337,7 @@ function readAnchorMeta(metaPath: string): CuePolicyAnchorMeta | null {
 	return parsed as CuePolicyAnchorMeta;
 }
 
-function writeAnchorMetaExclusive(metaPath: string, meta: CuePolicyAnchorMeta): void {
+function writeAnchorBindingExclusive(metaPath: string, meta: CuePolicyAnchorBinding): void {
 	const dir = path.dirname(metaPath);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	assertPolicyPrivatePath(dir, true);
@@ -379,6 +398,7 @@ export class CuePolicyReceiptLedger {
 	private readonly baseDir: string;
 	private readonly cueDbPath?: string;
 	private readonly metaFile: string;
+	private readonly intentFile: string;
 	private readonly limits: CuePolicyReceiptLedgerLimits;
 	private readonly options: CuePolicyReceiptLedgerOptions;
 	private readonly core: MerkleCheckpointLedger<CuePolicyAnchorInfo>;
@@ -388,6 +408,7 @@ export class CuePolicyReceiptLedger {
 		this.baseDir = path.resolve(options.baseDir);
 		this.cueDbPath = options.cueDbPath;
 		this.metaFile = path.join(this.baseDir, ANCHOR_META_FILENAME);
+		this.intentFile = path.join(this.baseDir, ANCHOR_INTENT_FILENAME);
 		this.limits = { ...CUE_POLICY_RECEIPT_LEDGER_LIMITS, ...options.limits };
 
 		for (const value of Object.values(this.limits)) {
@@ -400,7 +421,7 @@ export class CuePolicyReceiptLedger {
 			baseDir: this.baseDir,
 			dbFilename: LEDGER_DB_FILENAME,
 			lockFilename: LEDGER_LOCK_FILENAME,
-			extraPrivateFiles: [this.metaFile],
+			extraPrivateFiles: [this.metaFile, this.intentFile],
 			pages: this.limits.pages,
 			bucketEntries: this.limits.bucketEntries,
 			label: 'Policy receipt',
@@ -414,6 +435,13 @@ export class CuePolicyReceiptLedger {
 			createError: policyErrorFactory,
 			resolveAnchor: ({ dbFile, emptyRoot, createInitialAnchor }) => {
 				let existingMeta = readAnchorMeta(this.metaFile);
+				const intent = readAnchorBinding(this.intentFile);
+				if (existingMeta && intent && existingMeta.anchorKind !== intent.anchorKind) {
+					throw new CuePolicyError(
+						'CUE_SAFETY_FLOOR_VIOLATION',
+						'Policy receipt anchor kind does not match initialization intent'
+					);
+				}
 				if (!existingMeta && fs.existsSync(dbFile)) {
 					throw new CuePolicyError(
 						'CUE_SAFETY_FLOOR_VIOLATION',
@@ -421,8 +449,17 @@ export class CuePolicyReceiptLedger {
 					);
 				}
 
-				const { anchor, anchorKind, explicitPolicyKeyFile } =
-					this.resolveAnchorForOpen(existingMeta);
+				const { anchor, anchorKind, explicitPolicyKeyFile } = this.resolveAnchorForOpen(
+					existingMeta ?? intent
+				);
+				if (!existingMeta && !intent) {
+					// Reserve only the storage kind, not an unverified key or initialized ledger.
+					writeAnchorBindingExclusive(this.intentFile, {
+						version: 1,
+						anchorKind,
+						createdAt: Date.now(),
+					});
+				}
 
 				const priorAnchor = anchor.read();
 				if (!priorAnchor) {
@@ -446,7 +483,7 @@ export class CuePolicyReceiptLedger {
 						keyFingerprint: computeKeyFingerprint(key),
 						createdAt: Date.now(),
 					};
-					writeAnchorMetaExclusive(this.metaFile, meta);
+					writeAnchorBindingExclusive(this.metaFile, meta);
 					existingMeta = meta;
 				} else if (!existingMeta) {
 					// Anchor exists (e.g. reused keyring slot) while baseDir is fresh; bind meta if DB is still empty.
@@ -469,7 +506,7 @@ export class CuePolicyReceiptLedger {
 						keyFingerprint: computeKeyFingerprint(parsedSecret.key),
 						createdAt: Date.now(),
 					};
-					writeAnchorMetaExclusive(this.metaFile, meta);
+					writeAnchorBindingExclusive(this.metaFile, meta);
 					existingMeta = meta;
 				} else if (
 					!fs.existsSync(dbFile) &&
@@ -506,7 +543,7 @@ export class CuePolicyReceiptLedger {
 		});
 	}
 
-	private resolveAnchorForOpen(existingMeta: CuePolicyAnchorMeta | null): {
+	private resolveAnchorForOpen(existingMeta: CuePolicyAnchorBinding | null): {
 		anchor: AnchorStore;
 		anchorKind: CueReceiptAnchorKind;
 		explicitPolicyKeyFile: boolean;
@@ -522,7 +559,7 @@ export class CuePolicyReceiptLedger {
 
 		const defaultLocalKeyPath = path.join(this.baseDir, DEFAULT_LOCAL_KEY_FILENAME);
 
-		// When anchor.meta.json exists, EVERY process MUST match its anchorKind (INV-CUE-POL-06).
+		// Both completed initialization and a pending intent bind the storage kind (INV-CUE-POL-06).
 		if (existingMeta) {
 			const required = existingMeta.anchorKind;
 
