@@ -27,11 +27,23 @@ function closesUnansweredMessage(row: { type?: unknown; message?: unknown }): bo
 	return typeof text === 'string' && text.trim() === UNANSWERED_CLOSE_TEXT;
 }
 
+/**
+ * True for the result claude makes up, as it loads a session, for a tool call
+ * the last run started and never finished: the turn was stopped mid-tool. It is
+ * marked `toolCallEnded: "end_unknown"` and written before claude reads any
+ * input (claude 2.1.353), and it belongs to that run's turn, not this one.
+ */
+export function closesUnfinishedToolCall(entry: unknown): boolean {
+	if (!entry || typeof entry !== 'object') return false;
+	const row = entry as { type?: unknown; toolCallEnded?: unknown };
+	return row.type === 'user' && row.toolCallEnded === 'end_unknown';
+}
+
 /** True for a row claude writes before it has read the prompt. */
 export function isPreTurnRow(entry: unknown): boolean {
 	if (!entry || typeof entry !== 'object') return false;
 	const row = entry as { type?: unknown; attachment?: unknown; message?: unknown };
-	if (closesUnansweredMessage(row)) return true;
+	if (closesUnansweredMessage(row) || closesUnfinishedToolCall(row)) return true;
 	if (row.type !== 'attachment' || !row.attachment || typeof row.attachment !== 'object') {
 		return false;
 	}

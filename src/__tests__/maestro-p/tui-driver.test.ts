@@ -82,6 +82,7 @@ import {
 	escapeComposerModeKey,
 	expandPromptTabs,
 	opensEmojiPicker,
+	screenShowsEmojiPicker,
 	PICKER_ESCAPE_GAP_MS,
 	PICKER_ESCAPE_SETTLE_MS,
 	normalizeInjectedText,
@@ -2003,6 +2004,16 @@ describe('TuiDriver', () => {
 		});
 	});
 
+	describe('screenShowsEmojiPicker()', () => {
+		it('finds a picker row: an emoji, then its :name:', () => {
+			expect(screenShowsEmojiPicker('x\n    \u{1F603}   :smiley:\n\u276f hi :smile')).toBe(true);
+		});
+
+		it('ignores a :name: inside a line of text', () => {
+			expect(screenShowsEmojiPicker('\u23fa Use :smile: here\n\u276f hi')).toBe(false);
+		});
+	});
+
 	describe('between the typed prompt and the turn', () => {
 		useFakeTimersLifecycle();
 
@@ -2756,6 +2767,45 @@ describe('TuiDriver', () => {
 			const writes = mockPtyProcess.write.mock.calls.map((c) => c[0] as string);
 			expect(writes.filter((w) => w === '\r')).toHaveLength(1);
 			expect(writes.join('')).toContain('go left');
+		});
+
+		it('closes an emoji picker the steer opened with one Escape before its Enter', async () => {
+			// Measured live: the Enter chose the emoji and never submitted, so the steer
+			// was lost; one Escape closed the picker without interrupting the turn.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			let typed = '';
+			let pickerOpen = false;
+			mockPtyProcess.write.mockImplementation((chunk: string) => {
+				if (chunk === '\r') return;
+				if (chunk === '\u001b') pickerOpen = false;
+				else {
+					typed += chunk;
+					pickerOpen = /\s:\w+$/.test(typed);
+				}
+				const picker = pickerOpen ? `    \u{1F604}   :smile:\r\n` : '';
+				feed(`\u001b[2J\u001b[H${picker}${RULE}\r\n\u276f ${typed}\r\n${RULE}\r\n`);
+			});
+
+			const outcome = await driver.inject('also end with :smile');
+
+			expect(outcome).toEqual({ submitted: true, typed: 'also end with :smile' });
+			const writes = mockPtyProcess.write.mock.calls.map((c) => c[0] as string);
+			expect(writes.slice(-2)).toEqual(['\u001b', '\r']);
+		});
+
+		it('sends no Escape when no picker painted, as mid-turn it would interrupt', async () => {
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			simulateEditorEcho();
+
+			await driver.inject('try the flag :zzqq');
+
+			const writes = mockPtyProcess.write.mock.calls.map((c) => c[0] as string);
+			expect(writes).not.toContain('\u001b');
+			expect(writes.at(-1)).toBe('\r');
 		});
 
 		it('serializes concurrent injections so two steers never share one editor', async () => {

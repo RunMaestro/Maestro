@@ -37,7 +37,12 @@ import {
 import { extractExitPlanText } from './plan-mode';
 import { extractAskUserQuestionText } from './ask-user-question';
 import { checkPromptEcho, isPromptEchoVerifiable, promptEchoText } from './prompt-echo';
-import { isRowFromBeforeRun, provesTurnStarted, rowTimestampMs } from './turn-start';
+import {
+	closesUnfinishedToolCall,
+	isRowFromBeforeRun,
+	provesTurnStarted,
+	rowTimestampMs,
+} from './turn-start';
 import { collectAssistantText, ReplyText } from './reply-text';
 import {
 	discoverSessionId,
@@ -1124,6 +1129,9 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		// row: it may be the previous claude's exit flush, and on --resume those
 		// arrive while the TUI is still booting. See provesTurnStarted.
 		if (provesTurnStarted(entry, startMs)) markFirstEntrySeen();
+		// It closes a tool call of the turn a stop cut short; on the wire it would
+		// be a result for a call this turn never made.
+		if (closesUnfinishedToolCall(entry)) return;
 		if (!initEmitted) {
 			if (entry && typeof entry === 'object') {
 				checkPromptEchoRow(entry as Record<string, unknown>);

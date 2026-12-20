@@ -260,6 +260,8 @@ const COMPOSER_COMMAND_WORDS: ReadonlySet<string> = new Set([
 // Qatar flag (claude 2.1.353). Only the last word is at risk, as the cursor sits
 // at the end on submit. See PICKER_ESCAPE_SETTLE_MS.
 const EMOJI_PICKER_TAIL = /(?:^|\s):[^\s:]+$/;
+// A row of that picker on the replayed screen: an emoji, then its `:name:`.
+const EMOJI_PICKER_ROW = /^\s*\S+\s+:[a-z0-9_+-]+:\s*$/im;
 
 // claude's refusal of a slash command it does not have. On a fresh session it is
 // only painted, never written to the transcript (claude 2.1.353), so the run
@@ -288,6 +290,11 @@ export function escapeComposerModeKey(text: string): string {
 export function composerCommandWord(text: string): string | null {
 	const word = text.trim();
 	return COMPOSER_COMMAND_WORDS.has(word) ? word : null;
+}
+
+/** True when the replayed screen shows claude's emoji picker. */
+export function screenShowsEmojiPicker(screen: string): boolean {
+	return EMOJI_PICKER_ROW.test(screen);
 }
 
 /** True when submitting `text` would choose an emoji (see EMOJI_PICKER_TAIL). */
@@ -1549,6 +1556,20 @@ export class TuiDriver extends EventEmitter {
 				refusal: 'echo-missing',
 				detail: 'the text never appeared in the editor, so it was not submitted',
 			};
+		}
+
+		// A steer ending in a `:` word opens the emoji picker, and the Enter would
+		// choose an emoji instead of submitting, losing the steer (see
+		// EMOJI_PICKER_TAIL). Escape closes the picker without interrupting the turn
+		// (claude 2.1.353), but with no picker open it interrupts, so it is sent only
+		// when the picker is on screen. See PICKER_ESCAPE_GAP_MS for the wait.
+		if (opensEmojiPicker(typed) && screenShowsEmojiPicker(beforeEnter)) {
+			this.writeKey(ESCAPE);
+			await new Promise<void>((resolve) => setTimeout(resolve, PICKER_ESCAPE_GAP_MS));
+			if (this.exited) return { submitted: false, refusal: 'tui-exited' };
+			if (this.shuttingDown) return this.shutdownRefusal();
+			const afterEscape = this.readScreen();
+			if (!editorIsAcceptingInput(afterEscape)) return this.editorRefusal(afterEscape);
 		}
 
 		try {

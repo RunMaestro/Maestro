@@ -55,6 +55,27 @@ describe('isPreTurnRow', () => {
 		).toBe(true);
 	});
 
+	it('treats the result claude makes up at resume for a call a stop cut short as pre-turn', () => {
+		expect(
+			isPreTurnRow({
+				type: 'user',
+				toolCallEnded: 'end_unknown',
+				toolDenialKind: 'interrupted',
+				message: {
+					role: 'user',
+					content: [{ type: 'tool_result', tool_use_id: 'toolu_1', is_error: true, content: '' }],
+				},
+			})
+		).toBe(true);
+		// An ordinary tool result is this turn's work.
+		expect(
+			isPreTurnRow({
+				type: 'user',
+				message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_2' }] },
+			})
+		).toBe(false);
+	});
+
 	it('counts any other synthetic reply, such as an API error, as the turn starting', () => {
 		expect(
 			isPreTurnRow({
