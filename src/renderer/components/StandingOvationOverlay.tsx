@@ -19,6 +19,7 @@ import { logger } from '../utils/logger';
 import { Z_LAYERS } from '../constants/zLayers';
 import { MAESTRO_LINKS } from './ui/MaestroLinks';
 import { HoverTooltip } from './ui/HoverTooltip';
+import { FittingLabel } from './ui/FittingLabel';
 
 /** The swag shop entry of the shared Maestro links, so icon and copy match the About modal. */
 const SWAG_LINK = MAESTRO_LINKS.find((link) => link.id === 'swag')!;
@@ -586,15 +587,18 @@ export function StandingOvationOverlay({
 							<div className="relative flex-1 min-w-0">
 								<button
 									onClick={() => setShareMenuOpen(!shareMenuOpen)}
-									className="w-full py-2 rounded-lg text-sm font-medium transition-all flex items-center justify-center gap-2 hover:opacity-90"
+									className="w-full px-3 py-2 rounded-lg text-sm font-medium transition-all flex items-center hover:opacity-90"
 									style={{
 										backgroundColor: theme.colors.bgActivity,
 										color: theme.colors.textMain,
 										border: `1px solid ${theme.colors.border}`,
 									}}
 								>
-									<Share2 className="w-4 h-4" />
-									Share Achievement
+									<FittingLabel
+										label="Share Achievement"
+										shortLabel="Share"
+										icon={<Share2 className="w-4 h-4" />}
+									/>
 								</button>
 
 								{shareMenuOpen && (
@@ -642,15 +646,18 @@ export function StandingOvationOverlay({
 										onClose();
 										onOpenLeaderboardRegistration();
 									}}
-									className="flex-1 min-w-0 py-2 rounded-lg text-sm font-medium transition-all flex items-center justify-center gap-2 hover:opacity-90"
+									className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm font-medium transition-all flex items-center hover:opacity-90"
 									style={{
 										backgroundColor: `${goldColor}20`,
 										color: goldColor,
 										border: `1px solid ${goldColor}60`,
 									}}
 								>
-									<Trophy className="w-4 h-4" />
-									Join Global Leaderboard
+									<FittingLabel
+										label="Join Global Leaderboard"
+										shortLabel="Leaderboard"
+										icon={<Trophy className="w-4 h-4" />}
+									/>
 								</button>
 							)}
 

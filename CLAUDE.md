@@ -288,6 +288,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Keeping toasts off a surface the user works in:** `useToastAvoidZone()`, `toastBottomInset()` in `src/renderer/hooks/ui/useToastAvoidZone.ts`
 - **Usage Dashboard card tile:** `<EntityTile>` in `src/renderer/components/UsageDashboard/EntityTile.tsx`.
 - **A label that must not truncate:** `useOptionalLabelFits(rowRef)` in `src/renderer/hooks/ui/useOptionalLabelFits.ts`
+- **A button label that must never wrap (swap to a short label):** `<FittingLabel>` in `src/renderer/components/ui/FittingLabel.tsx`
 - **Usage Dashboard metric tile:** `MetricCard` in `src/renderer/components/UsageDashboard/SummaryCards.tsx`; outside the Overview use the widget `StatCard`.
 - **Loading / error / empty states for a dashboard panel:** `useDashboardResource(key, fetcher, operation, { tables })` (refetches only when a `StatsTable` it reads changes, debounced) with `<DashboardPanelState>` in `src/renderer/components/UsageDashboard/`.
 - **Per-day chart series with idle days kept:** `fillDaySeries()`, `localDaysBetween()` in `src/shared/daySeries.ts`, over `StatsAggregation.window`; the range window itself is `usageReadWindow()` in `src/shared/statsTimeRange.ts`.

@@ -26,6 +26,7 @@ import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { formatDurationVerbose as formatDuration } from '../../shared/formatters';
 import { Z_LAYERS } from '../constants/zLayers';
+import { FittingLabel } from './ui/FittingLabel';
 
 // 15 minutes in milliseconds - threshold for "Standing Ovation" variation
 const STANDING_OVATION_THRESHOLD_MS = 15 * 60 * 1000;
@@ -426,15 +427,18 @@ export function FirstRunCelebration({
 									}, 1100); // Wait for close animation
 								}}
 								disabled={isClosing}
-								className="w-full py-2.5 rounded-lg font-medium transition-all flex items-center justify-center gap-2 hover:opacity-90 disabled:opacity-50"
+								className="w-full px-3 py-2.5 rounded-lg font-medium transition-all flex items-center hover:opacity-90 disabled:opacity-50"
 								style={{
 									backgroundColor: `${goldColor}20`,
 									color: goldColor,
 									border: `1px solid ${goldColor}60`,
 								}}
 							>
-								<Trophy className="w-4 h-4" />
-								Join Global Leaderboard
+								<FittingLabel
+									label="Join Global Leaderboard"
+									shortLabel="Leaderboard"
+									icon={<Trophy className="w-4 h-4" />}
+								/>
 							</button>
 						)}
 

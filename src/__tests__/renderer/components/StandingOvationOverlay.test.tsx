@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import StandingOvationOverlay, {
 	StandingOvationOverlay as NamedStandingOvationOverlay,
@@ -611,6 +611,42 @@ describe('StandingOvationOverlay', () => {
 			expect(actions).toContainElement(screen.getByText('Take a Bow'));
 			expect(actions).toContainElement(screen.getByText('Share Achievement'));
 			expect(actions).toContainElement(screen.getByText('Join Global Leaderboard'));
+		});
+
+		it('swaps the secondary action labels to their short forms instead of wrapping', () => {
+			// A narrow card under a wide font: every label row "wants" 10px per
+			// character but has only 120px, so the full labels would wrap.
+			const scrollWidth = vi
+				.spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+				.mockImplementation(function (this: HTMLElement) {
+					return this.hasAttribute('data-label-fits') ? (this.textContent ?? '').length * 10 : 0;
+				});
+			const clientWidth = vi
+				.spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+				.mockImplementation(function (this: HTMLElement) {
+					return this.hasAttribute('data-label-fits') ? 120 : 0;
+				});
+			onTestFinished(() => {
+				scrollWidth.mockRestore();
+				clientWidth.mockRestore();
+			});
+
+			render(
+				<StandingOvationOverlay
+					theme={createTheme()}
+					themeMode="dark"
+					badge={createBadge()}
+					cumulativeTimeMs={3600000}
+					onClose={mockOnClose}
+					onOpenLeaderboardRegistration={vi.fn()}
+				/>
+			);
+
+			const actions = screen.getByTestId('standing-ovation-actions');
+			expect(actions).toContainElement(screen.getByText('Leaderboard'));
+			expect(actions).toContainElement(screen.getByText('Share'));
+			expect(screen.queryByText('Join Global Leaderboard')).not.toBeInTheDocument();
+			expect(screen.queryByText('Share Achievement')).not.toBeInTheDocument();
 		});
 
 		it('prevents multiple close actions when isClosing is true', async () => {
