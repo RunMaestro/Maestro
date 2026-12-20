@@ -52,6 +52,8 @@ import { orderLeftBarGroups } from '../../utils/leftBarOrder';
 import { resolveGroupAppearance } from '../ui/groupAppearanceOptions';
 import { SafeSvgIcon } from '../ui/SafeSvgIcon';
 import { getBadgeForTime } from '../../constants/conductorBadges';
+import { COLORBLIND_STATUS_COLORS } from '../../constants/colorblindPalettes';
+import { getConnectingColor } from '../../utils/theme';
 import { SessionItem, selectSessionItemDisplayPrefs } from '../SessionItem';
 import { LongPressable, longPressMouseEvent } from '../shared/LongPressable';
 import { GroupChatList } from '../GroupChatList';
@@ -2668,6 +2670,22 @@ function SessionListInner(props: SessionListProps) {
 								const isPairingRevoked = isPaired && peerMeta?.connection === 'pairing-revoked';
 								const isTemporary = isPaired && peerMeta?.temporary === true;
 								const stationConnected = station.status === 'Connected';
+								const stationConnecting =
+									station.status === 'Connecting' || station.status === 'Reconnecting';
+								const statusColors = sessionItemDisplayPrefs.colorBlindMode
+									? COLORBLIND_STATUS_COLORS
+									: theme.colors;
+								const statusColor = isPairingRevoked
+									? statusColors.warning
+									: stationConnected
+										? statusColors.success
+										: stationConnecting
+											? sessionItemDisplayPrefs.colorBlindMode
+												? COLORBLIND_STATUS_COLORS.connecting
+												: getConnectingColor(theme)
+											: station.status === 'Federation off'
+												? theme.colors.textDim
+												: statusColors.error;
 								const statusDisplay = isPairingRevoked
 									? 'Pairing revoked - re-pair to reconnect'
 									: station.status;
@@ -2718,11 +2736,13 @@ function SessionListInner(props: SessionListProps) {
 													</span>
 												)}
 												<span
-													className="ml-auto shrink-0 normal-case font-normal truncate max-w-[140px]"
-													style={isPairingRevoked ? { color: theme.colors.warning } : undefined}
-												>
-													{statusDisplay}
-												</span>
+													className={`ml-auto shrink-0 w-2 h-2 rounded-full${stationConnecting ? ' animate-pulse' : ''}`}
+													style={{
+														backgroundColor: statusColor,
+													}}
+													title={statusDisplay}
+													aria-hidden="true"
+												/>
 											</button>
 											{stationConnected && (
 												<GhostIconButton
