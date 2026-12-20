@@ -290,15 +290,84 @@ describe('LiveOverlayPanel', () => {
 			service: 'http://127.0.0.1:3456',
 		};
 
-		it('offers a fixed address while Remote Control uses a quick tunnel', () => {
+		it('offers a fixed address inline at the end of the Remote Control description', () => {
 			render(<LiveOverlayPanel {...createDefaultProps()} />);
-			expect(screen.getByText(/a new address every start/)).toBeInTheDocument();
-			expect(screen.getByRole('button', { name: 'Use your own domain' })).toBeInTheDocument();
+			const link = screen.getByRole('button', { name: 'Use your own domain' });
+			const description = screen.getByText(
+				'Uses Cloudflare tunnel for access outside your network.'
+			).parentElement;
+			expect(description).toContainElement(link);
+			expect(description?.textContent).toBe(
+				'Uses Cloudflare tunnel for access outside your network. Use your own domain'
+			);
+			expect(screen.queryByText(/Quick tunnel/)).not.toBeInTheDocument();
+			expect(screen.queryByText(/a new address every start/)).not.toBeInTheDocument();
 			expect(
 				screen.getByText(
 					/The remote URL still changes unless you turn on Stable Link or use your own domain/
 				)
 			).toBeInTheDocument();
+		});
+
+		it('opens the form under the row and hides the link while it is open', () => {
+			render(<LiveOverlayPanel {...createDefaultProps()} />);
+			fireEvent.click(screen.getByRole('button', { name: 'Use your own domain' }));
+
+			expect(screen.getByLabelText('Public hostname')).toHaveValue('');
+			expect(screen.getByLabelText('Tunnel token or tunnel name')).toHaveValue('');
+			expect(screen.queryByRole('button', { name: 'Use your own domain' })).not.toBeInTheDocument();
+
+			fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+			expect(screen.queryByLabelText('Public hostname')).not.toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'Use your own domain' })).toBeInTheDocument();
+		});
+
+		it('starts a reopened form empty, without the last error', async () => {
+			const saveNamedTunnel = vi.fn().mockResolvedValue('Enter the public hostname');
+			render(<LiveOverlayPanel {...createDefaultProps({ saveNamedTunnel })} />);
+
+			fireEvent.click(screen.getByRole('button', { name: 'Use your own domain' }));
+			fireEvent.change(screen.getByLabelText('Public hostname'), { target: { value: 'nope' } });
+			fireEvent.change(screen.getByLabelText('Tunnel token or tunnel name'), {
+				target: { value: 'maestro' },
+			});
+			await act(async () => {
+				fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+			});
+			fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+			fireEvent.click(screen.getByRole('button', { name: 'Use your own domain' }));
+
+			expect(screen.getByLabelText('Public hostname')).toHaveValue('');
+			expect(screen.queryByText('Enter the public hostname')).not.toBeInTheDocument();
+		});
+
+		it('hides the link when a named tunnel is saved', () => {
+			render(<LiveOverlayPanel {...createDefaultProps({ namedTunnel: NAMED })} />);
+			expect(screen.queryByRole('button', { name: 'Use your own domain' })).not.toBeInTheDocument();
+		});
+
+		it('hides the link until cloudflared is known to be installed', () => {
+			render(<LiveOverlayPanel {...createDefaultProps({ cloudflaredInstalled: null })} />);
+			expect(screen.queryByRole('button', { name: 'Use your own domain' })).not.toBeInTheDocument();
+		});
+
+		it('Edit opens the form filled from the saved tunnel', () => {
+			render(
+				<LiveOverlayPanel
+					{...createDefaultProps({
+						namedTunnel: {
+							hostname: 'maestro.example.com',
+							kind: 'name',
+							name: 'maestro',
+							service: null,
+						},
+					})}
+				/>
+			);
+			fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+			expect(screen.getByLabelText('Public hostname')).toHaveValue('maestro.example.com');
+			expect(screen.getByLabelText('Tunnel token or tunnel name')).toHaveValue('maestro');
+			expect(screen.queryByRole('button', { name: 'Use your own domain' })).not.toBeInTheDocument();
 		});
 
 		it('saves the hostname and token the user enters', async () => {
